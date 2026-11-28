@@ -107,3 +107,82 @@ func BenchmarkCacheBytesWideRows(b *testing.B) {
 	b.ReportMetric(float64(stats.ChunkBytes)/(1<<20), "chunk-MiB")
 	b.ReportMetric(float64(stats.RowBytes)/(1<<20), "row-MiB")
 }
+
+// readWide reads 15 rows of each chunk of a wideGrid(40, 256, 100), as
+// BenchmarkCacheBytesWideRows does.
+func readWide(b *testing.B, g *Grid) {
+	b.Helper()
+
+	for ci := range int64(40) {
+		for r := range int64(15) {
+			if _, _, err := g.Cell((ci*256+r*17)*100, 0); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+// BenchmarkCacheBytesGrids opens N wide grids, reads each as
+// BenchmarkCacheBytesWideRows does, and reports what their caches hold
+// together (cache-MiB, the deterministic estimate, and retained-MiB, the
+// heap after GC) and the chunk loads. reread-loads counts the loads when
+// the first grid's last 10 chunks are read again (through Row, which
+// skips the row cache) after the other grids: the regime a shared cache
+// budget makes worse. Run with -benchtime=1x.
+func BenchmarkCacheBytesGrids(b *testing.B) {
+	for _, n := range []int{1, 2, 4} {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			var retained, cache float64
+
+			var loads, reread int
+
+			for b.Loop() {
+				var m0, m1 runtime.MemStats
+
+				runtime.GC()
+				runtime.GC()
+				runtime.ReadMemStats(&m0)
+
+				grids := make([]*Grid, n)
+				stores := make([]*wideStore, n)
+
+				for i := range grids {
+					grids[i], stores[i] = wideGrid(40, 256, 100)
+					readWide(b, grids[i])
+				}
+
+				before := stores[0].loads
+
+				for ci := range int64(10) {
+					if _, err := grids[0].Row((30 + ci) * 256); err != nil {
+						b.Fatal(err)
+					}
+				}
+
+				runtime.GC()
+				runtime.ReadMemStats(&m1)
+
+				retained = float64(m1.HeapAlloc) - float64(m0.HeapAlloc)
+				cache, loads, reread = 0, 0, stores[0].loads-before
+
+				for i, g := range grids {
+					st := g.CacheStats()
+					cache += float64(st.ChunkBytes + st.RowBytes)
+					loads += stores[i].loads
+				}
+
+				runtime.KeepAlive(grids)
+				releaseGrids(grids)
+			}
+
+			b.ReportMetric(retained/(1<<20), "retained-MiB")
+			b.ReportMetric(cache/(1<<20), "cache-MiB")
+			b.ReportMetric(float64(loads), "loads")
+			b.ReportMetric(float64(reread), "reread-loads")
+		})
+	}
+}
+
+// releaseGrids drops what the grids hold before the next iteration. Each
+// grid owns its caches, so dropping the grids is enough.
+func releaseGrids([]*Grid) {}
