@@ -16,8 +16,10 @@ import (
 )
 
 // Fake query behavior: every SELECT returns deterministic nested "orders"
-// rows (LIMIT n picks the count, default 1000), "SELEC" is a syntax error,
-// and CREATE/INSERT/... are statements without results.
+// rows (LIMIT n picks the count, default 1000), "SELEC" is a syntax error
+// (at its real position), a reference to secret.forbidden is denied (403
+// accessDenied, naming bqui-demo:secret.forbidden), and CREATE/INSERT/...
+// are statements without results.
 const (
 	fakeDefaultRows = 1000
 	fakeMaxRows     = 500_000
@@ -29,7 +31,29 @@ const (
 var (
 	fakeLimit        = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)`)
 	fakeStorageQuery = regexp.MustCompile(`(?i)\borders_storage\b`)
+	fakeSyntaxError  = regexp.MustCompile(`(?i)\bSELEC\b`)
+	fakeForbidden    = regexp.MustCompile(`(?i)\bsecret\.forbidden\b`)
 )
+
+// fakeQueryError is the error BigQuery would report for sql in the fake's
+// world, or nil.
+func fakeQueryError(sql string) error {
+	if loc := fakeSyntaxError.FindStringIndex(sql); loc != nil {
+		p := googleSQLPos(sql, loc[0])
+
+		return &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: fmt.Sprintf(
+			`Syntax error: Unexpected identifier "SELEC" at [%d:%d]`, p.Line, p.Column)}
+	}
+
+	if fakeForbidden.MatchString(sql) {
+		const t = FakeProject + ":secret.forbidden"
+
+		return &bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: Table " + t +
+			": User does not have permission to query table " + t + ", or perhaps it does not exist."}
+	}
+
+	return nil
+}
 
 var _ QueryBackend = (*FakeBackend)(nil)
 
@@ -83,8 +107,8 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 		}
 	}
 
-	if strings.Contains(upper, "SELEC ") || strings.HasPrefix(upper, "SELEC\n") {
-		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: `Syntax error: Unexpected identifier "SELEC" at [1:1]`}
+	if err := fakeQueryError(req.SQL); err != nil {
+		return nil, err
 	}
 
 	res = &bq.QueryResult{Job: &job, JobDetails: fakeJob(job, fakeStages), SlotMs: 1234, BytesProc: 2 << 20, BytesBilled: 10 << 20}

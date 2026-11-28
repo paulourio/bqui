@@ -30,7 +30,11 @@ var tableKeywords = map[string]bool{
 // similar keywords, so column references such as t.col are not mistaken
 // for tables. Bare names that are CTEs are skipped.
 func ObjectRefAt(text string, line, character int, defProject, defDataset string) (ObjectAt, bool) {
-	lines := strings.Split(text, "\n")
+	return objectRefAtLines(strings.Split(text, "\n"), text, line, character, defProject, defDataset)
+}
+
+// objectRefAtLines is ObjectRefAt on text already split into lines.
+func objectRefAtLines(lines []string, text string, line, character int, defProject, defDataset string) (ObjectAt, bool) {
 	if line < 0 || line >= len(lines) {
 		return ObjectAt{}, false
 	}
