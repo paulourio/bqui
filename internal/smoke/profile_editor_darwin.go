@@ -19,10 +19,10 @@ const editorPoll = 10 * time.Millisecond
 
 const methodDiagnostics = "textDocument/publishDiagnostics"
 
-// waitMainEvery polls cond on the main thread every interval until it
-// holds or timeout elapses.
-func waitMainEvery(timeout, every time.Duration, cond func() bool) bool {
-	deadline := time.Now().Add(timeout)
+// waitEditor polls cond on the main thread every editorPoll until it
+// holds or loadTimeout elapses.
+func waitEditor(cond func() bool) bool {
+	deadline := time.Now().Add(loadTimeout)
 
 	for time.Now().Before(deadline) {
 		var ok bool
@@ -33,7 +33,7 @@ func waitMainEvery(timeout, every time.Duration, cond func() bool) bool {
 			return true
 		}
 
-		time.Sleep(every)
+		time.Sleep(editorPoll)
 	}
 
 	return false
@@ -46,7 +46,7 @@ func relayed(b *editor.Bridge, method string) int64 {
 
 // waitRelayed waits until bqls sent more than n frames of method.
 func waitRelayed(b *editor.Bridge, method string, n int64) bool {
-	return waitMainEvery(loadTimeout, editorPoll, func() bool { return relayed(b, method) > n })
+	return waitEditor(func() bool { return relayed(b, method) > n })
 }
 
 // relayWatch measures the bridge and page traffic of one editor phase.
@@ -183,7 +183,7 @@ func insertOps(s *ui.Shell, ph *phaseRun, texts []string) []time.Duration {
 
 		onMain(func() { s.Editor.InsertText(t) })
 
-		if !waitMainEvery(loadTimeout, editorPoll, func() bool { return s.Editor.Changes() > c }) {
+		if !waitEditor(func() bool { return s.Editor.Changes() > c }) {
 			ph.fail("timed out waiting for change %d", len(ops))
 
 			return ops
