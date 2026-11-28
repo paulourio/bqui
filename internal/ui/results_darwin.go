@@ -146,7 +146,9 @@ func (p *ResultsPane) Reset() {
 		go old.Close()
 	}
 
-	p.run, p.grid, p.cols, p.lines = nil, nil, nil, 0
+	// The snapshot holds the grid, its caches and the first page: drop it
+	// so the pane does not keep the last run alive.
+	p.run, p.snap, p.grid, p.cols, p.lines = nil, app.RunSnapshot{}, nil, nil, 0
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
 	appkit.SetHidden(p.Table.Scroll, true)

@@ -4,11 +4,13 @@ package ui
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 	"weak"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -20,37 +22,13 @@ type runRefs struct {
 	grid weak.Pointer[results.Grid]
 }
 
-// runToEnd runs sql in the Shell, waits until the run finished and its
-// final update reached the main thread, and returns weak references only.
-func runToEnd(t *testing.T, s *Shell, sql string) runRefs {
+// live reports whether the run or its grid is still reachable.
+func (r runRefs) live() bool { return r.run.Value() != nil || r.grid.Value() != nil }
+
+// newReleaseShell builds a Shell over the fake backend.
+func newReleaseShell(t *testing.T) *Shell {
 	t.Helper()
 
-	var r *app.Run
-
-	onMain(t, func() {
-		s.RunSQL(sql)
-		r = s.Results.Current()
-	})
-
-	if r == nil {
-		t.Fatalf("RunSQL(%q) started no run", sql)
-	}
-
-	select {
-	case <-r.Done():
-	case <-time.After(30 * time.Second):
-		t.Fatalf("run %q did not finish", sql)
-	}
-
-	// The final OnUpdate is posted before Done closes; drain it.
-	onMain(t, func() {})
-
-	return runRefs{run: weak.Make(r), grid: weak.Make(r.Snapshot().Grid)}
-}
-
-// TestShellReleasesFinishedRuns checks that the Shell drops every run but
-// the one on screen: each old run holds its grid and decoded rows.
-func TestShellReleasesFinishedRuns(t *testing.T) {
 	fake := &app.FakeBackend{}
 
 	var s *Shell
@@ -71,6 +49,77 @@ func TestShellReleasesFinishedRuns(t *testing.T) {
 		}
 	})
 
+	return s
+}
+
+// waitDone waits until r finished and its final update reached the main
+// thread.
+func waitDone(t *testing.T, r *app.Run) {
+	t.Helper()
+
+	select {
+	case <-r.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatalf("run %q did not finish", r.Snapshot().SQL)
+	}
+
+	// The final OnUpdate is posted before Done closes; drain it.
+	onMain(t, func() {})
+}
+
+// runToEnd runs sql in the Shell, waits until the run finished and its
+// final update reached the main thread, and returns weak references only.
+func runToEnd(t *testing.T, s *Shell, sql string) runRefs {
+	t.Helper()
+
+	var r *app.Run
+
+	onMain(t, func() {
+		s.RunSQL(sql)
+		r = s.Results.Current()
+	})
+
+	if r == nil {
+		t.Fatalf("RunSQL(%q) started no run", sql)
+	}
+
+	waitDone(t, r)
+
+	return runRefs{run: weak.Make(r), grid: weak.Make(r.Snapshot().Grid)}
+}
+
+// stillLive GCs until no ref is live or 5 s pass, and returns the indexes
+// of the refs still reachable.
+func stillLive(t *testing.T, refs ...runRefs) []int {
+	t.Helper()
+
+	var live []int
+
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		runtime.GC()
+		onMain(t, func() {})
+
+		live = live[:0]
+
+		for i, ref := range refs {
+			if ref.live() {
+				live = append(live, i)
+			}
+		}
+
+		if len(live) == 0 || time.Now().After(deadline) {
+			return slices.Clone(live)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestShellReleasesFinishedRuns checks that the Shell drops every run but
+// the one on screen: each old run holds its grid and decoded rows.
+func TestShellReleasesFinishedRuns(t *testing.T) {
+	s := newReleaseShell(t)
+
 	sqls := []string{
 		"SELEC broken", // fails: the results banner explains the error
 		"SELECT order_id FROM orders LIMIT 100",
@@ -85,28 +134,7 @@ func TestShellReleasesFinishedRuns(t *testing.T) {
 
 	last := len(refs) - 1
 
-	var live []int
-
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		runtime.GC()
-		onMain(t, func() {})
-
-		live = live[:0]
-
-		for i, ref := range refs[:last] {
-			if ref.run.Value() != nil || ref.grid.Value() != nil {
-				live = append(live, i)
-			}
-		}
-
-		if len(live) == 0 || time.Now().After(deadline) {
-			break
-		}
-
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	if len(live) > 0 {
+	if live := stillLive(t, refs[:last]...); len(live) > 0 {
 		t.Errorf("finished runs still reachable (indexes): %v", live)
 	}
 
@@ -115,4 +143,43 @@ func TestShellReleasesFinishedRuns(t *testing.T) {
 	}
 
 	runtime.KeepAlive(s)
+}
+
+// TestResultsPaneResetReleasesRun checks that Reset (the inspector
+// preview, on selecting something that is not a table) drops the run and
+// its grid: the pane's snapshot used to keep both.
+func TestResultsPaneResetReleasesRun(t *testing.T) {
+	s := newReleaseShell(t)
+	pp := s.Inspector.PreviewPane()
+
+	refs := showToEnd(t, pp, s.Runner.Start)
+	if refs.grid.Value() == nil {
+		t.Fatal("the preview run has no grid")
+	}
+
+	onMain(t, pp.Reset)
+
+	if live := stillLive(t, refs); len(live) > 0 {
+		t.Errorf("reset pane still reaches the run (run %v, grid %v)",
+			refs.run.Value() != nil, refs.grid.Value() != nil)
+	}
+
+	runtime.KeepAlive(s)
+}
+
+// showToEnd shows a 100-row run in p, waits for it, and returns weak
+// references only.
+func showToEnd(t *testing.T, p *ResultsPane, start func(bq.QueryRequest) *app.Run) runRefs {
+	t.Helper()
+
+	var r *app.Run
+
+	onMain(t, func() {
+		r = start(bq.QueryRequest{SQL: "SELECT order_id FROM orders LIMIT 100", Project: "bqui-test"})
+		p.Show(r)
+	})
+
+	waitDone(t, r)
+
+	return runRefs{run: weak.Make(r), grid: weak.Make(r.Snapshot().Grid)}
 }
