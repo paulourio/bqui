@@ -27,6 +27,29 @@ type QueryBackend interface {
 
 var _ QueryBackend = (*bq.Client)(nil)
 
+// rawPager is an optional QueryBackend method: result pages whose rows
+// stay raw JSON, so they decode without the generic map[string]any tree.
+type rawPager interface {
+	ResultPageRaw(ctx context.Context, job bq.JobRef, pageToken string, maxRows int64) (*bq.RawPage, error)
+}
+
+var _ rawPager = (*bq.Client)(nil)
+
+// resultPage fetches a page with raw rows, re-encoding the decoded page
+// of backends without raw access.
+func (rn *Runner) resultPage(ctx context.Context, job bq.JobRef, token string, maxRows int64) (*bq.RawPage, error) {
+	if rp, ok := rn.opts.Backend.(rawPager); ok {
+		return rp.ResultPageRaw(ctx, job, token, maxRows)
+	}
+
+	page, err := rn.opts.Backend.ResultPage(ctx, job, token, maxRows)
+	if err != nil {
+		return nil, err
+	}
+
+	return bq.RawPageFrom(page)
+}
+
 // StorageSession streams a table through the Storage Read API.
 type StorageSession interface {
 	RawBatches(ctx context.Context) iter.Seq2[bqstorage.RawBatch, error]
@@ -431,8 +454,14 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 		return err
 	}
 
+	// Publish the result without its first page: the rows are decoded
+	// below and kept by the grid, so the generic JSON tree would only
+	// stay alive as long as the run.
+	pub := *res
+	pub.Rows = nil
+
 	r.update(func(s *RunSnapshot) {
-		s.Result = res
+		s.Result = &pub
 		s.ResultTable = res.Destination
 		if res.Job != nil {
 			s.Job = res.Job
@@ -462,7 +491,12 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	case rn.opts.Storage != nil && res.Destination != nil:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
 	case res.Job != nil:
-		return rn.restResult(ctx, r, fields, res.Schema.Fields, *res.Job, rows, res.PageToken)
+		first, err := bq.EncodeRows(res.Rows)
+		if err != nil {
+			return err
+		}
+
+		return rn.restResult(ctx, r, fields, res.Schema.Fields, *res.Job, first, res.PageToken)
 	default:
 		return rn.memoryResult(r, fields, rows, "inline")
 	}
@@ -480,56 +514,139 @@ func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, sou
 	return nil
 }
 
+// restChunkRows and restChunkBytes bound one spilled REST chunk (rows,
+// and raw JSON bytes, 1 KiB per row, so wide rows make shorter chunks).
+// A chunk is one REST page: the grid's chunk cache holds a fixed number
+// of entries, so 10k-row chunks keep a 200k-row result fully cached
+// within the cache's byte budget, where 1024-row chunks held only 32k
+// rows and random scrolling missed on most jumps.
+const (
+	restChunkRows  = restPageRows
+	restChunkBytes = restChunkRows << 10
+)
+
+// restSink stores REST pages in a grid: as raw JSON chunks in a spill
+// file, decoded on demand, or decoded into memory when no spill file
+// could be created.
+type restSink struct {
+	g     *results.Grid
+	spill *results.SpillStore // nil: mem
+	mem   *results.MemoryStore
+	dec   *bq.RowDecoder
+
+	chunkRows, chunkBytes int
+}
+
+func newRESTSink(dir string, fields []results.Field, schema []*bigquery.TableFieldSchema, log *slog.Logger) restSink {
+	dec := bq.NewRowDecoder(schema)
+
+	spill, err := results.NewSpillStore(dir, dec.Decode)
+	if err != nil {
+		log.Warn("REST results stay in memory", slog.Any("error", err))
+
+		m := &results.MemoryStore{}
+
+		return restSink{g: results.NewGrid(fields, m), mem: m, dec: dec}
+	}
+
+	return restSink{g: results.NewGrid(fields, spill), spill: spill, dec: dec, chunkRows: restChunkRows, chunkBytes: restChunkBytes}
+}
+
+// appendPage stores a page's "rows" array and returns its row count.
+func (k restSink) appendPage(raw []byte) (int64, error) {
+	if k.spill == nil {
+		rows, err := k.dec.Decode(raw)
+		if err != nil {
+			return 0, err
+		}
+
+		results.AppendRows(k.g, k.mem, rows)
+
+		return int64(len(rows)), nil
+	}
+
+	chunks, n, err := bq.SplitRows(raw, k.chunkRows, k.chunkBytes)
+	if err != nil {
+		return 0, err
+	}
+
+	for _, c := range chunks {
+		if err := results.AppendSpilled(k.g, k.spill, c); err != nil {
+			return 0, err
+		}
+	}
+
+	return int64(n), nil
+}
+
+// full reports whether the spill file reached max bytes.
+func (k restSink) full(maxBytes int64) bool {
+	return k.spill != nil && k.spill.Bytes() >= maxBytes
+}
+
 // restResult pages getQueryResults (used when storage is unavailable, e.g.
-// script results without a destination table).
+// script results without a destination table). first is the first page's
+// "rows" array.
 func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field, schema []*bigquery.TableFieldSchema,
-	job bq.JobRef, first [][]any, token string,
+	job bq.JobRef, first []byte, token string,
 ) error {
-	m := &results.MemoryStore{}
-	g := results.NewGrid(fields, m)
-	results.AppendRows(g, m, first)
+	sink := newRESTSink(rn.opts.SpillDir, fields, schema, rn.log)
+
+	if sink.spill != nil {
+		r.mu.Lock()
+		r.spill = sink.spill
+		r.mu.Unlock()
+	}
+
+	loaded, err := sink.appendPage(first)
+	if err != nil {
+		return err
+	}
 
 	r.update(func(s *RunSnapshot) {
-		s.Grid, s.Source, s.State = g, "rest", RunFetching
+		s.Grid, s.Source, s.State = sink.g, "rest", RunFetching
 	})
 
 	return r.fetchInBackground(func(ready func()) error {
-		loaded := int64(len(first))
+		return rn.pageREST(ctx, r, sink, job, token, loaded, ready)
+	})
+}
 
-		for token != "" {
-			if loaded >= rn.opts.MaxRESTRows {
-				r.update(func(s *RunSnapshot) { s.Truncated = true })
+// pageREST appends the pages after token, pausing after each window
+// until more rows are wanted.
+func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, job bq.JobRef, token string, loaded int64, ready func()) error {
+	for token != "" {
+		if loaded >= rn.opts.MaxRESTRows || sink.full(rn.maxSpill.Load()) {
+			r.update(func(s *RunSnapshot) { s.Truncated = true })
 
-				return nil
-			}
-
-			if loaded >= r.pager.want.Load() {
-				ready()
-
-				if !r.waitDemand(ctx, loaded) {
-					return nil
-				}
-			}
-
-			page, err := rn.opts.Backend.ResultPage(ctx, job, token, restPageRows)
-			if err != nil {
-				return err
-			}
-
-			rows, err := bq.DecodeRows(schema, page.Rows)
-			if err != nil {
-				return err
-			}
-
-			results.AppendRows(g, m, rows)
-			loaded += int64(len(rows))
-			token = page.PageToken
-
-			r.update(func(*RunSnapshot) {})
+			return nil
 		}
 
-		return nil
-	})
+		if loaded >= r.pager.want.Load() {
+			ready()
+
+			if !r.waitDemand(ctx, loaded) {
+				return nil
+			}
+		}
+
+		page, err := rn.resultPage(ctx, job, token, restPageRows)
+		if err != nil {
+			return err
+		}
+
+		n, err := sink.appendPage(page.Rows)
+		if err != nil {
+			return err
+		}
+
+		loaded += n
+		token = page.PageToken
+
+		r.update(func(*RunSnapshot) {})
+	}
+
+	return nil
 }
 
 // storageResult streams a table into a spill-backed grid, a window at a
@@ -661,7 +778,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		}
 	}
 
-	page, err := rn.opts.Backend.ResultPage(ctx, ref, "", restPageRows)
+	page, err := rn.resultPage(ctx, ref, "", restPageRows)
 	if err != nil {
 		return err
 	}
@@ -670,12 +787,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return nil
 	}
 
-	rows, err := bq.DecodeRows(page.Schema.Fields, page.Rows)
-	if err != nil {
-		return err
-	}
-
-	return rn.restResult(ctx, r, results.FieldsFromREST(page.Schema.Fields), page.Schema.Fields, ref, rows, page.PageToken)
+	return rn.restResult(ctx, r, results.FieldsFromREST(page.Schema.Fields), page.Schema.Fields, ref, page.Rows, page.PageToken)
 }
 
 // jobResult summarizes a finished job for the status line.

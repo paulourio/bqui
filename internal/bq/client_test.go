@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,8 @@ type fakeBQ struct {
 	polls    atomic.Int32
 	lastReq  atomic.Pointer[bigquery.QueryRequest]
 	jobError string
+	// pageQuery is the query string of the last job_page request.
+	pageQuery atomic.Pointer[url.Values]
 }
 
 func (f *fakeBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +62,16 @@ func (f *fakeBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Rows:        []*bigquery.TableRow{{F: []*bigquery.TableCell{{V: "7"}}}},
 			TotalRows:   1,
 		})
+	case r.Method == http.MethodGet && path == "/projects/p/queries/job_page":
+		q := r.URL.Query()
+		f.pageQuery.Store(&q)
+
+		if q.Get("formatOptions.useInt64Timestamp") != "true" {
+			f.t.Errorf("getQueryResults without int64 timestamps: %s", r.URL.RawQuery)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(pageBody))
 	case r.Method == http.MethodGet && path == "/projects/p/jobs/job_1":
 		job := bigquery.Job{
 			JobReference: &bigquery.JobReference{ProjectId: "p", JobId: "job_1", Location: "US"},

@@ -54,6 +54,7 @@ type Options struct {
 // Client talks to the BigQuery REST v2 API.
 type Client struct {
 	svc      *bigquery.Service
+	raw      *http.Client // same auth as svc, for responses read as raw JSON
 	project  string
 	location string
 	tokens   oauth2.TokenSource
@@ -74,7 +75,12 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 		return nil, fmt.Errorf("bq: new service: %w", err)
 	}
 
-	return &Client{svc: svc, project: opts.Project, location: opts.Location, tokens: ts}, nil
+	raw, err := newRawHTTPClient(ctx, clientOpts)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Client{svc: svc, raw: raw, project: opts.Project, location: opts.Location, tokens: ts}, nil
 }
 
 // Project returns the default billing project.
