@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,7 @@ type Bridge struct {
 	closed    atomic.Bool
 
 	stats relayCounter
+	diags *diagStore
 }
 
 // outFrame is one framed message queued for bqls; body is the offset of
@@ -135,6 +137,7 @@ func New(opts Options) (*Bridge, error) {
 		pending:   make(map[string]chan rpcMessage),
 		sendWake:  make(chan struct{}, 1),
 		sendDone:  make(chan struct{}),
+		diags:     newDiagStore(),
 	}
 
 	go b.writeLoop()
@@ -343,6 +346,22 @@ func (b *Bridge) queueServer(body []byte, page bool) error {
 	return nil
 }
 
+// restoreDiagnostics gives a code action request from the page the full
+// diagnostics bqpls published (see diagStore). It runs on writeLoop, off
+// the main thread.
+func (b *Bridge) restoreDiagnostics(f outFrame) outFrame {
+	body := f.frame[f.body:]
+
+	out := b.diags.restore(body)
+	if len(out) == len(body) && bytes.Equal(out, body) {
+		return f
+	}
+
+	frame := fmt.Appendf(make([]byte, 0, len(out)+32), "Content-Length: %d\r\n\r\n", len(out))
+
+	return outFrame{frame: append(frame, out...), body: len(frame), page: true}
+}
+
 func (b *Bridge) wake() {
 	select {
 	case b.sendWake <- struct{}{}:
@@ -366,9 +385,10 @@ func (b *Bridge) writeLoop() {
 			}
 
 			for _, f := range q {
-				// Counted here, off the main thread, and before bqls can
-				// reply, so replies find their request method.
 				if f.page {
+					f = b.restoreDiagnostics(f)
+					// Counted here, off the main thread, and before bqls
+					// can reply, so replies find their request method.
 					b.stats.pageFrame(f.frame[f.body:])
 				}
 
@@ -448,6 +468,8 @@ func (b *Bridge) route(body []byte) {
 			if p.Version != nil {
 				b.stats.diagnostics(*p.Version)
 			}
+
+			b.diags.publish(p.URI, p.Diagnostics)
 
 			if b.opts.OnDiagnostics != nil {
 				b.opts.OnDiagnostics(p.URI, len(p.Diagnostics))

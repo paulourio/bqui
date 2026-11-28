@@ -202,9 +202,16 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) initialize(t *testing.T) rpcMessage {
 	t.Helper()
 
+	return h.initializeWith(t, map[string]any{})
+}
+
+// initializeWith performs the handshake with the given client capabilities.
+func (h *harness) initializeWith(t *testing.T, caps map[string]any) rpcMessage {
+	t.Helper()
+
 	h.b.Receive(lspMsg(t, map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "initialize",
-		"params": map[string]any{"processId": nil, "rootUri": nil, "capabilities": map[string]any{}},
+		"params": map[string]any{"processId": nil, "rootUri": nil, "capabilities": caps},
 	}))
 
 	// Responses are held back until the page says it is ready.
