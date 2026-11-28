@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"iter"
 	"math/rand/v2"
 	"runtime"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -523,6 +526,62 @@ func BenchmarkStorageAppend(b *testing.B) {
 	fields := storageFields()
 
 	spill, err := results.NewSpillStore(b.TempDir(), decodeRawRows(sc, sm, fields))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer spill.Close()
+
+	g := results.NewGrid(fields, spill)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if err := results.AppendSpilled(g, spill, raws[0]); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// fixtureSession serves the storage fixture as a StorageSession with the
+// line counter the real session has.
+type fixtureSession struct {
+	sc        *arrow.Schema
+	schemaMsg []byte
+}
+
+func (f fixtureSession) RawBatches(context.Context) iter.Seq2[bqstorage.RawBatch, error] {
+	return func(func(bqstorage.RawBatch, error) bool) {}
+}
+
+func (f fixtureSession) DecodeRecord(raw []byte) (arrow.RecordBatch, error) {
+	return decodeRaw(f.sc, f.schemaMsg, raw)
+}
+
+func (f fixtureSession) DecodeRows(fields []results.Field, raw []byte) ([][]any, error) {
+	return decodeRawRows(f.sc, f.schemaMsg, fields)(raw)
+}
+
+func (f fixtureSession) LineCounts(fields []results.Field, raw []byte) ([]int, error) {
+	rec, err := f.DecodeRecord(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer rec.Release()
+
+	return results.RecordLines(fields, rec)
+}
+
+func (f fixtureSession) Schema() *arrow.Schema { return f.sc }
+func (f fixtureSession) EstimatedRows() int64  { return 0 }
+func (f fixtureSession) EstimatedBytes() int64 { return 0 }
+
+// BenchmarkStorageAppendLines is BenchmarkStorageAppend through the app's
+// spill store, which counts lines from Arrow without decoding rows.
+func BenchmarkStorageAppendLines(b *testing.B) {
+	sc, sm, raws := storageFixture(b, 1, benchBatchRows)
+	fields := storageFields()
+
+	spill, err := newStorageSpill(b.TempDir(), fixtureSession{sc: sc, schemaMsg: sm}, fields)
 	if err != nil {
 		b.Fatal(err)
 	}
