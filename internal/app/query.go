@@ -313,9 +313,10 @@ type Runner struct {
 
 	maxSpill atomic.Int64
 
-	mu     sync.Mutex
-	nextID int
-	lastUI map[int]time.Time
+	mu      sync.Mutex
+	nextID  int
+	lastUI  map[int]time.Time
+	trailer map[int]bool // a throttled update is scheduled
 }
 
 // SetMaxSpillBytes changes the per-run spill cap (<= 0 restores the default).
@@ -350,7 +351,7 @@ func NewRunner(opts RunnerOptions) *Runner {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	rn := &Runner{opts: opts, log: log, lastUI: make(map[int]time.Time)}
+	rn := &Runner{opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool)}
 	rn.maxSpill.Store(opts.MaxSpillBytes)
 
 	return rn
@@ -369,17 +370,30 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	return r, ctx
 }
 
-// notify posts the run to the UI, throttled while results stream in.
+// notify posts the run to the UI, throttled while results stream in. A
+// throttled update is delivered when the interval ends, so the UI always
+// ends up with the latest state (the last rows, a pause for demand).
 func (rn *Runner) notify(r *Run) {
 	s := r.Snapshot()
 	final := s.State == RunDone || s.State == RunFailed || s.State == RunCancelled
 
 	rn.mu.Lock()
 	last := rn.lastUI[s.ID]
-	throttled := !final && s.State == RunFetching && time.Since(last) < updateEvery
+	wait := updateEvery - time.Since(last)
+	throttled := !final && s.State == RunFetching && wait > 0
 
 	if !throttled {
 		rn.lastUI[s.ID] = time.Now()
+	} else if !rn.trailer[s.ID] {
+		rn.trailer[s.ID] = true
+
+		time.AfterFunc(wait, func() {
+			rn.mu.Lock()
+			delete(rn.trailer, s.ID)
+			rn.mu.Unlock()
+
+			rn.notify(r)
+		})
 	}
 
 	if final {
