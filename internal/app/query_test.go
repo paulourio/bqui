@@ -650,3 +650,84 @@ func TestRunCloseReleasesGridCaches(t *testing.T) {
 		t.Fatalf("closed run's grid still caches %+v", st)
 	}
 }
+
+// TestStorageSpillSplitsHugeBatches checks that a batch over
+// storageChunkRows rows becomes several chunks that read exactly like the
+// whole batch.
+func TestStorageSpillSplitsHugeBatches(t *testing.T) {
+	const rows = 40_000 // 3 chunks: 13334, 13333, 13333 rows
+
+	sc, sm, raws := storageFixture(t, 1, rows)
+	fields := storageFields()
+
+	build := func(spill *results.SpillStore, err error) (*results.Grid, *countingStore) {
+		t.Helper()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = spill.Close() })
+
+		cs := &countingStore{ChunkStore: spill}
+		g := results.NewGrid(fields, cs)
+
+		if err := results.AppendSpilled(g, spill, raws[0]); err != nil {
+			t.Fatal(err)
+		}
+
+		g.Finish(nil)
+
+		return g, cs
+	}
+
+	split, splitLoads := build(newStorageSpill(t.TempDir(), fixtureSession{sc: sc, schemaMsg: sm}, fields))
+	whole, wholeLoads := build(results.NewSpillStore(t.TempDir(), decodeRawRows(sc, sm, fields)))
+
+	// The first and last rows are in different chunks only when split.
+	for _, row := range []int64{0, rows - 1} {
+		if _, err := split.Row(row); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := whole.Row(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if splitLoads.loads != 2 || wholeLoads.loads != 1 {
+		t.Fatalf("loads: split %d, whole %d; want 2 and 1", splitLoads.loads, wholeLoads.loads)
+	}
+
+	nRows, lines, _ := whole.Size()
+	if r, l, _ := split.Size(); r != nRows || l != lines {
+		t.Fatalf("size %d/%d split vs %d/%d whole", r, l, nRows, lines)
+	}
+
+	for row := range nRows {
+		rw, _ := whole.Row(row)
+		if rs, err := split.Row(row); err != nil || !reflect.DeepEqual(rs, rw) {
+			t.Fatalf("row %d differs across the split (err %v)", row, err)
+		}
+	}
+
+	// Every cell of the lines around the chunk boundaries.
+	for _, boundary := range []int64{13_334, 26_667} {
+		first, err := whole.FirstLine(boundary - 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		last, err := whole.FirstLine(boundary + 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for line := first; line < last; line++ {
+			cw, _, _ := whole.LineCells(line, nil)
+			if cs, _, err := split.LineCells(line, nil); err != nil || !reflect.DeepEqual(cs, cw) {
+				t.Fatalf("line %d differs across the split (err %v)", line, err)
+			}
+		}
+	}
+}
