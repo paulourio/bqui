@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	"google.golang.org/api/option"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -118,6 +119,7 @@ func main() {
 			// The restore smoke test checks AppKit autosave too, under
 			// names of its own.
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
+			Config:         configLoader(*smokeDir),
 		})
 		if err != nil {
 			fatal(err)
@@ -134,8 +136,10 @@ func main() {
 				closeDB()
 				closeLogs()
 			},
+			DidBecomeActive: shell.ApplyUserSettings,
 			DidFinishLaunching: func() {
 				shell.ResolveBillingProject()
+				shell.ApplyUserSettings()
 				ui.WatchStalls(slog.Default())
 				// A launch that gets this far without crashing or hanging
 				// restores everything next time.
@@ -349,6 +353,22 @@ func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset boo
 	}
 
 	return st
+}
+
+// configLoader resolves bqlang.toml for runs and the editor. Smoke runs use
+// a user file of their own, so they never read the machine's.
+func configLoader(smokeDir string) *bqconfig.Loader {
+	var opts []bqconfig.LoaderOption
+	if smokeDir != "" {
+		opts = append(opts, bqconfig.WithUserConfig(filepath.Join(smokeDir, "state", bqconfig.FileName)))
+	}
+
+	l, err := bqconfig.NewLoader("", opts...)
+	if err != nil {
+		fatal(err)
+	}
+
+	return l
 }
 
 func smokeAutosaveSuffix(phase string) string {

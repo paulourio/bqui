@@ -72,7 +72,10 @@ type RunRequest struct {
 
 // EditorOptions configures the editor pane.
 type EditorOptions struct {
-	LSP         *bqconfig.LSPOptions
+	LSP *bqconfig.LSPOptions
+	// Config is shared with the in-process bqpls, so the editor and runs
+	// resolve bqlang.toml from one cache.
+	Config      *bqconfig.Loader
 	Inspectable bool
 	OnRun       func(RunRequest)            // main thread
 	OnCost      func(cost app.DocCost)      // main thread
@@ -99,6 +102,7 @@ type EditorPane struct {
 	readyOnce sync.Once
 	selfTest  chan json.RawMessage
 	menuProbe chan json.RawMessage
+	optsProbe chan json.RawMessage
 
 	mu            sync.Mutex
 	uri           string
@@ -117,7 +121,7 @@ type EditorPane struct {
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -138,7 +142,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 	}
 
 	bridge, err := editor.New(editor.Options{
-		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Logger: opts.Logger},
+		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
 		Schedule: objc.Main,
 		OnApp:    p.onApp,
@@ -394,6 +398,19 @@ func (p *EditorPane) ProbeContextMenu(timeout time.Duration) (json.RawMessage, e
 	}
 }
 
+// ProbeOptions reports the live Monaco options set from [ui.editor] and the
+// model URI (smoke checks).
+func (p *EditorPane) ProbeOptions(timeout time.Duration) (json.RawMessage, error) {
+	objc.Main(func() { _ = p.Bridge.SendApp("probeOptions", nil) })
+
+	select {
+	case r := <-p.optsProbe:
+		return r, nil
+	case <-time.After(timeout):
+		return nil, errors.New("editor options probe timed out")
+	}
+}
+
 // CloseContextMenu dismisses the editor's context menu.
 func (p *EditorPane) CloseContextMenu() { p.Web.Eval("window.bqui.closeMenu()") }
 
@@ -491,6 +508,11 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 
 		if json.Unmarshal(params, &r) == nil {
 			_ = p.Bridge.SendApp("clipboardText", map[string]any{"id": r.ID, "text": appkit.PasteboardString()})
+		}
+	case "optionsProbe":
+		select {
+		case p.optsProbe <- params:
+		default:
 		}
 	case "menuProbe":
 		select {
@@ -622,6 +644,11 @@ func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 // the text and the view state.
 func (p *EditorPane) SetPath(path string) {
 	_ = p.Bridge.SendApp("setPath", map[string]string{"path": path})
+}
+
+// SetOptions applies Monaco editor options (nested objects allowed).
+func (p *EditorPane) SetOptions(opts map[string]any) {
+	_ = p.Bridge.SendApp("setOptions", opts)
 }
 
 // SetReadOnly makes the editor read-only (job documents) or editable.

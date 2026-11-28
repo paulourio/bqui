@@ -255,6 +255,9 @@
       case 'profile':
         setProfiling(!!(p && p.on));
         break;
+      case 'probeOptions':
+        window.bqui.optionsProbe();
+        break;
       case 'insertText': {
         var sel = ed.getSelection();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
@@ -338,6 +341,19 @@
     },
     // selfTest is used by the smoke harness: it exercises completion, markers
     // and semantic tokens end to end and reports what Monaco actually shows.
+    // optionsProbe reports the live editor options that bqlang.toml [ui.editor]
+    // sets, and the model's URI (smoke checks).
+    optionsProbe: function () {
+      var ed = state.editor, O = monaco.editor.EditorOption;
+      var model = ed.getModel();
+      app('optionsProbe', {
+        minimap: ed.getOption(O.minimap).enabled,
+        rulers: ed.getOption(O.rulers).map(function (r) { return r.column; }),
+        wordWrap: ed.getOption(O.wordWrap),
+        tabSize: model.getOptions().tabSize,
+        uri: model.uri.toString(true),
+      });
+    },
     // menuProbe opens the editor context menu and reports how its menu
     // element is styled (smoke checks); closeMenu dismisses it.
     menuProbe: function () {

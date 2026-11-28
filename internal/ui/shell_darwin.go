@@ -7,6 +7,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -87,6 +88,9 @@ type Options struct {
 	// AutosaveSuffix is appended to the AppKit autosave names (window
 	// frame, split views), so tests keep their own.
 	AutosaveSuffix string
+	// Config resolves bqlang.toml configuration for runs and for the
+	// editor's bqpls, from one shared cache (nil: default locations).
+	Config *bqconfig.Loader
 }
 
 // Shell is the main window and its panes.
@@ -140,6 +144,7 @@ type Shell struct {
 
 	opts     Options
 	settings *store.Settings
+	warned   map[string]bool        // configuration warnings already logged
 	docPath  string                 // the path the editor's model is named after
 	billing  atomic.Pointer[string] // readable from any goroutine
 	projects objc.ID                // sidebar project picker (NSPopUpButton)
@@ -162,6 +167,15 @@ func NewShell(opts Options) (*Shell, error) {
 	// The public datasets project is browsable but cannot bill jobs.
 	if opts.Settings.BillingProject == store.DefaultPinned {
 		opts.Settings.BillingProject = ""
+	}
+
+	if opts.Config == nil {
+		loader, err := bqconfig.NewLoader("")
+		if err != nil {
+			return nil, err
+		}
+
+		opts.Config = loader
 	}
 
 	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, State: opts.State, prompt: appkit.Prompt}
@@ -190,6 +204,7 @@ func NewShell(opts Options) (*Shell, error) {
 
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:         s.lspOptions(),
+		Config:      opts.Config,
 		Inspectable: opts.Inspectable,
 		OnRun:       s.onRun,
 		OnCost:      s.onCost,
@@ -650,6 +665,12 @@ func (s *Shell) RunSQL(sql string) {
 	req := bq.QueryRequest{SQL: sql, Project: s.settings.BillingProject, MaxInlineRows: firstPageRows, RequireJob: true}
 	app.ApplyPreferences(s.settings.Prefs, &req)
 
+	if err := s.applyConfig(&req); err != nil {
+		s.status("bqlang.toml: " + err.Error())
+
+		return
+	}
+
 	s.Workspace.Prepare(&req)
 
 	run := s.Runner.Start(req)
@@ -662,6 +683,54 @@ func (s *Shell) RunSQL(sql string) {
 	}
 
 	s.showRun(run)
+}
+
+// Config is the shared bqlang.toml loader (smoke checks).
+func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
+
+// ApplyUserSettings applies the [ui] table of the user's bqlang.toml to the
+// editor. It runs at launch and whenever the app comes to the front, so
+// edits made in another editor take effect without a restart.
+func (s *Shell) ApplyUserSettings() {
+	path := s.Workspace.DocPath()
+
+	cfg, err := s.opts.Config.ConfigFor(path, path == "")
+	if err != nil {
+		s.status("bqlang.toml: " + err.Error())
+
+		return
+	}
+
+	opts, warnings := app.EditorOptions(cfg.UI)
+	s.Editor.SetOptions(opts)
+
+	for _, w := range append(cfg.Warnings, warnings...) {
+		if !s.warned[w] {
+			if s.warned == nil {
+				s.warned = map[string]bool{}
+			}
+
+			s.warned[w] = true
+			slog.Default().Warn("configuration", "warning", w)
+		}
+	}
+
+	if len(warnings) > 0 {
+		s.status(cfg.UserConfigPath + ": " + warnings[0])
+	}
+}
+
+// applyConfig adds the labels and byte limit of the open document's
+// bqlang.toml configuration to a run.
+func (s *Shell) applyConfig(req *bq.QueryRequest) error {
+	path := s.Workspace.DocPath()
+
+	cfg, err := s.opts.Config.ConfigFor(path, path == "")
+	if err != nil {
+		return err
+	}
+
+	return app.ApplyConfig(cfg, req)
 }
 
 // Preview shows the first rows of a table (Storage Read API, no query cost).

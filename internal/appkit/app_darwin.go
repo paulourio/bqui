@@ -24,6 +24,8 @@ type AppDelegate struct {
 	// to let the quit continue. WillTerminate then runs.
 	ShouldTerminate func(reply func())
 	WillTerminate   func()
+	// DidBecomeActive runs each time the app comes to the front.
+	DidBecomeActive func()
 }
 
 // NSApplicationTerminateReply values.
@@ -50,6 +52,11 @@ var (
 				d.ShouldTerminate(func() { objc.Msg(app, "replyToApplicationShouldTerminate:", true) })
 
 				return terminateLater
+			}},
+			{Sel: "applicationDidBecomeActive:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+				if d, ok := appDelegates.Get(self); ok && d.DidBecomeActive != nil {
+					d.DidBecomeActive()
+				}
 			}},
 			{Sel: "applicationWillTerminate:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 				if d, ok := appDelegates.Get(self); ok && d.WillTerminate != nil {
