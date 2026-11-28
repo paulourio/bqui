@@ -17,8 +17,13 @@ const ChunkRows = 1024
 // any grid). Each cache always keeps its minimum entries: a viewport
 // spanning a chunk boundary needs two chunks, and the row being read must
 // stay cached even when it alone exceeds the budget.
+//
+// The chunk count cap is only a backstop: the byte budget is the limit.
+// It binds only for chunks under 128 KiB (estimated), so a result of many
+// small chunks (1024-row REST pages) uses the whole budget, where a cap of
+// 32 held 32 small chunks and left most of it unused.
 const (
-	defaultChunkCache = 32        // decoded chunks kept in memory
+	defaultChunkCache = 1024      // decoded chunks kept in memory
 	chunkCacheBytes   = 128 << 20 // estimated bytes of decoded chunks
 	minChunkCache     = 2
 	defaultRowCache   = 512      // rendered rows kept in memory
