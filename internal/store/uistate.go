@@ -97,7 +97,17 @@ func (d *DB) SaveViewStates(ctx context.Context, states map[string]string, keep 
 		return fmt.Errorf("store: view states: %w", err)
 	}
 
-	now := time.Now().UnixMilli()
+	// Pruning keeps the most recently updated states, so updated must
+	// grow across saves even within one millisecond; with a tie, the
+	// file_id order could prune the newest state instead.
+	var last int64
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(updated), 0) FROM view_states`).Scan(&last); err != nil {
+		_ = tx.Rollback()
+
+		return fmt.Errorf("store: view states: %w", err)
+	}
+
+	now := max(time.Now().UnixMilli(), last+1)
 
 	for id, st := range states {
 		if _, err := tx.ExecContext(ctx, `
