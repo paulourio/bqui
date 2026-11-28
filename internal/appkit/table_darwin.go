@@ -656,10 +656,8 @@ func (t *Table) VisibleText(row int, column string) CellText { return t.src.Cell
 
 const nsNotFound = uint64(1<<63 - 1)
 
-type nsRange struct {
-	Location uint64
-	Length   uint64
-}
+// nsRange is NSRange; objc defines it next to the code that sends it.
+type nsRange = objc.Range
 
 func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 	rowID := identifierString(&rowViewNS, rowViewID)
