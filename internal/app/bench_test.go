@@ -216,6 +216,37 @@ func BenchmarkCopyLines(b *testing.B) {
 	}
 }
 
+// BenchmarkCopyLinesLineCells is BenchmarkCopyLines through Grid.LineCells,
+// one call per line instead of one Cell call per column.
+func BenchmarkCopyLinesLineCells(b *testing.B) {
+	g := restGrid(b, benchRows)
+	cols := g.Columns()
+
+	var cells []results.Cell
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		var sb strings.Builder
+
+		for line := range int64(20_001) {
+			cells, _, _ = g.LineCells(line, cells)
+
+			for i, cell := range cells {
+				if i > 0 {
+					sb.WriteByte('\t')
+				}
+
+				if cell.Kind == results.Value {
+					sb.WriteString(results.FormatCell(cols[i].Type, cell.V))
+				}
+			}
+
+			sb.WriteByte('\n')
+		}
+	}
+}
+
 // BenchmarkJSONLine renders one JSON-pane cell (row JSON + syntax spans).
 func BenchmarkJSONLine(b *testing.B) {
 	g := restGrid(b, 20_000)

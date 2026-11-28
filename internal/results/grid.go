@@ -144,6 +144,27 @@ func (g *Grid) Cell(line int64, col int) (Cell, Pos, error) {
 	return rr.cells[col][pos.Sub], pos, nil
 }
 
+// LineCells appends the cells of every leaf column at a visual line to
+// dst[:0]: Cell for each column, with one lock and one lookup for the
+// whole line. Reusing dst across lines avoids allocations.
+func (g *Grid) LineCells(line int64, dst []Cell) ([]Cell, Pos, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	dst = dst[:0]
+
+	pos, rr, err := g.renderLocked(line)
+	if err != nil {
+		return dst, Pos{}, err
+	}
+
+	for _, col := range rr.cells {
+		dst = append(dst, col[pos.Sub])
+	}
+
+	return dst, pos, nil
+}
+
 // Locate maps a visual line to its row. It reads only chunk metadata, so it
 // never loads rows and fails only for lines out of range.
 func (g *Grid) Locate(line int64) (Pos, error) {
