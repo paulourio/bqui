@@ -107,6 +107,7 @@ type Shell struct {
 	Runs         *RunsPane
 	Runner       *app.Runner
 	Workspace    *app.Workspace
+	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
 	tabResizeObs objc.ID
@@ -227,12 +228,13 @@ func NewShell(opts Options) (*Shell, error) {
 		return name
 	}
 
-	content := appkit.SplitViewController(false, autosave("BQUIEditorResults"), []appkit.SplitItem{
+	content := appkit.SplitViewController(false, autosave(editorSplitAutosave), []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},
 		{Controller: appkit.ViewController(s.bottomPane()), MinThickness: resultsMin, HoldingWeight: resultsHolding},
 	})
 
-	s.Split = appkit.SplitViewController(true, autosave("BQUIMainSplit"), []appkit.SplitItem{
+	s.contentSplit = content
+	s.Split = appkit.SplitViewController(true, autosave(mainSplitAutosave), []appkit.SplitItem{
 		{Kind: appkit.SplitSidebar, Controller: appkit.ViewController(s.sidebar()), MinThickness: sidebarMin, MaxThickness: sidebarMax},
 		{Kind: appkit.SplitContent, Controller: content, MinThickness: contentMin},
 		{Kind: appkit.SplitInspector, Controller: appkit.ViewController(s.Inspector.View), MinThickness: inspectorMin, MaxThickness: inspectorMax},
@@ -250,20 +252,13 @@ func NewShell(opts Options) (*Shell, error) {
 	s.rebuildMenus() // theme check marks
 	s.watchAppearance()
 
-	// Give the editor ~55% of the content height on first launch; autosave
-	// restores the user's divider afterwards.
-	objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
-	innerSplit := objc.Msg(content, "splitView")
-	h := objc.Send[appkit.Rect](innerSplit, "bounds").Size.Height
-	objc.Msg(innerSplit, "setPosition:ofDividerAtIndex:", h*editorShare, int64(0))
-
-	// Inspector starts wide enough for a schema (divider 1: content | inspector).
-	outer := objc.Msg(s.Split, "splitView")
-	w := objc.Send[appkit.Rect](outer, "bounds").Size.Width
-	objc.Msg(outer, "setPosition:ofDividerAtIndex:", w-inspectorWidth, int64(1))
-
 	if !opts.Deterministic {
 		objc.Send[bool](s.Window, "setFrameAutosaveName:", objc.String(windowAutosaveID))
+	}
+
+	// The saved divider positions, or the defaults on first launch.
+	if !s.restoreSplits() {
+		s.applyDefaultSplits()
 	}
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)

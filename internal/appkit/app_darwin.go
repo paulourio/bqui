@@ -72,3 +72,6 @@ func Run(app objc.ID) {
 func Terminate(app objc.ID) {
 	objc.Msg(app, "terminate:", objc.Nil)
 }
+
+// SplitAutosaveKey is the user-defaults key of an NSSplitView autosave name.
+func SplitAutosaveKey(name string) string { return "NSSplitView Subview Frames " + name }
