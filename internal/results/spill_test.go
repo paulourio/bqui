@@ -201,6 +201,28 @@ func TestSpillSplitMatchesWhole(t *testing.T) {
 	}
 }
 
+// TestWithRowSplitRejectsBadArguments checks that a split without a range
+// decoder, or without a positive row bound, fails when configured rather
+// than on the first load of a split chunk.
+func TestWithRowSplitRejectsBadArguments(t *testing.T) {
+	decodeRange := func([]byte, int, int) ([][]any, error) { return nil, nil }
+
+	for name, opt := range map[string]func(){
+		"nil decoder":  func() { WithRowSplit(7, nil) },
+		"zero maxRows": func() { WithRowSplit(0, decodeRange) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: WithRowSplit did not panic", name)
+				}
+			}()
+
+			opt()
+		}()
+	}
+}
+
 func TestSpillStoreRejectsBadBlob(t *testing.T) {
 	s, err := NewSpillStore(t.TempDir(), jsonDecode)
 	if err != nil {

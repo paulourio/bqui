@@ -29,8 +29,13 @@ type RangeDecodeFunc func(data []byte, lo, hi int) ([][]any, error)
 // WithRowSplit makes AppendSpilled register a blob of more than maxRows
 // rows as ceil(rows/maxRows) chunks of equal size (within one row), each
 // loaded with decodeRange, so a cache miss decodes at most maxRows rows
-// and the grid's cache holds smaller entries. Append never splits.
+// and the grid's cache holds smaller entries. Append never splits. It
+// panics if maxRows is not positive or decodeRange is nil.
 func WithRowSplit(maxRows int, decodeRange RangeDecodeFunc) SpillOption {
+	if maxRows <= 0 || decodeRange == nil {
+		panic("results: WithRowSplit needs maxRows > 0 and a range decoder")
+	}
+
 	return func(s *SpillStore) { s.maxRows, s.decodeRange = maxRows, decodeRange }
 }
 
