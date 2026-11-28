@@ -117,7 +117,7 @@ type Shell struct {
 	fittingTabs  bool
 	sideTabs     *appkit.Segmented
 	sideViews    []objc.ID
-	recorded     map[*app.Run]bool
+	recorded     map[int]bool         // run IDs already recorded
 	runFiles     map[*app.Run]string  // file ID a run started from
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 

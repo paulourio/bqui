@@ -95,6 +95,7 @@ type Explorer struct {
 	state  map[uint64]loadState
 	filter string
 	vis    map[uint64]bool // nil when no filter
+	cache  explorerCache
 
 	starred     map[string]bool // "project.dataset"
 	starredOnly bool
@@ -154,33 +155,37 @@ func (e *Explorer) Loaded(id uint64) bool {
 	return s == loaded || s == failed
 }
 
-// Find returns the node for project[.dataset[.name]], if it is in the tree.
+// Find returns the node for project[.dataset[.name]], if it is in the tree,
+// whether or not the filter shows it. When several nodes share a name, it
+// returns the first in tree order.
 func (e *Explorer) Find(project, dataset, name string) (uint64, bool) {
-	for id, o := range e.info {
-		if o.Project == project && o.Dataset == dataset && o.Name == name {
-			return id, true
-		}
+	c := e.view()
+	if c.refs == nil {
+		c.refs = e.buildRefs()
 	}
 
-	return 0, false
+	id, ok := c.refs[objectKey{project, dataset, name}]
+
+	return id, ok
 }
 
-// Children returns the visible children of id.
+// Children returns the visible children of id. The slice is shared;
+// callers must not modify it.
 func (e *Explorer) Children(id uint64) []uint64 {
-	kids := e.tree.Children(id)
-	if e.vis == nil {
+	c := e.view()
+	if kids, ok := c.kids[id]; ok {
 		return kids
 	}
 
-	out := kids[:0]
-
-	for _, k := range kids {
-		if e.vis[k] {
-			out = append(out, k)
-		}
+	// A fresh copy: cached slices are never filtered in place.
+	kids := e.tree.Children(id)
+	if e.vis != nil {
+		kids = slices.DeleteFunc(kids, func(k uint64) bool { return !e.vis[k] })
 	}
 
-	return out
+	c.kids[id] = kids
+
+	return kids
 }
 
 // Expandable reports whether id shows a disclosure triangle.
@@ -250,6 +255,9 @@ func (e *Explorer) Refresh(id uint64) {
 		}
 	}
 
+	// The tree may not change (a shard group does not reload), so the Find
+	// index would still resolve the forgotten nodes.
+	e.cache.refs = nil
 	e.state[id] = unloaded
 	e.Expand(id)
 }
@@ -343,6 +351,7 @@ func (e *Explorer) starVisible(id uint64) bool {
 }
 
 func (e *Explorer) refilter() {
+	e.cache = explorerCache{}
 	e.vis = nil
 
 	if e.filter != "" {
@@ -374,30 +383,7 @@ func (e *Explorer) refilter() {
 }
 
 func (e *Explorer) textFilter() {
-	e.vis = make(map[uint64]bool)
-
-	var walk func(id uint64, ancestorMatch bool) bool
-
-	walk = func(id uint64, ancestorMatch bool) bool {
-		n, _ := e.tree.Node(id)
-		match := strings.Contains(strings.ToLower(n.Title), e.filter) && n.Kind != KindPlaceholder
-		childVisible := false
-
-		for _, k := range n.Children {
-			if walk(k, ancestorMatch || match) {
-				childVisible = true
-			}
-		}
-
-		visible := match || ancestorMatch || childVisible
-		if visible {
-			e.vis[id] = true
-		}
-
-		return visible
-	}
-
-	walk(RootID, false)
+	e.vis = e.tree.textVisible(e.filter)
 }
 
 func (e *Explorer) fail(id uint64, err error) func() {

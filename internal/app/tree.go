@@ -3,7 +3,9 @@
 package app
 
 import (
+	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // NodeKind classifies explorer tree nodes.
@@ -73,6 +75,8 @@ type Node struct {
 	Title    string
 	Detail   string // tooltip / secondary text
 	Children []uint64
+
+	lower string // Title folded to lower case, for filtering
 }
 
 // Tree is a concurrency-safe tree with stable, small integer handles, suitable
@@ -81,6 +85,9 @@ type Tree struct {
 	mu    sync.RWMutex
 	nodes map[uint64]*Node
 	next  uint64
+	// version changes on every mutation, so views derived from the tree
+	// can tell when they are stale.
+	version atomic.Uint64
 }
 
 // NewTree returns an empty tree containing only the root.
@@ -104,8 +111,9 @@ func (t *Tree) Add(parent uint64, kind NodeKind, title, detail string) uint64 {
 
 	id := t.next
 	t.next++
-	t.nodes[id] = &Node{ID: id, Parent: parent, Kind: kind, Title: title, Detail: detail}
+	t.nodes[id] = &Node{ID: id, Parent: parent, Kind: kind, Title: title, Detail: detail, lower: strings.ToLower(title)}
 	p.Children = append(p.Children, id)
+	t.version.Add(1)
 
 	return id
 }
@@ -125,6 +133,7 @@ func (t *Tree) Clear(id uint64) {
 	}
 
 	n.Children = nil
+	t.version.Add(1)
 }
 
 func (t *Tree) removeLocked(id uint64) {
@@ -175,9 +184,14 @@ func (t *Tree) SetTitle(id uint64, title, detail string) {
 	defer t.mu.Unlock()
 
 	if n, ok := t.nodes[id]; ok {
-		n.Title, n.Detail = title, detail
+		n.Title, n.Detail, n.lower = title, detail, strings.ToLower(title)
+		t.version.Add(1)
 	}
 }
+
+// generation identifies the tree's current contents: it differs after any
+// Add, Clear or SetTitle.
+func (t *Tree) generation() uint64 { return t.version.Load() }
 
 // Path returns the titles from the top-level ancestor down to id.
 func (t *Tree) Path(id uint64) []string {
@@ -199,4 +213,39 @@ func (t *Tree) Len() int {
 	defer t.mu.RUnlock()
 
 	return len(t.nodes) - 1
+}
+
+// textVisible returns the nodes the text filter q (lower case) shows: those
+// whose title contains q, their ancestors, and the descendants of matching
+// containers. Placeholders never match. It walks the tree once under one
+// read lock.
+func (t *Tree) textVisible(q string) map[uint64]bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	vis := make(map[uint64]bool)
+
+	var walk func(n *Node, ancestorMatch bool) bool
+
+	walk = func(n *Node, ancestorMatch bool) bool {
+		match := n.Kind != KindPlaceholder && strings.Contains(n.lower, q)
+		childVisible := false
+
+		for _, k := range n.Children {
+			if c, ok := t.nodes[k]; ok && walk(c, ancestorMatch || match) {
+				childVisible = true
+			}
+		}
+
+		visible := match || ancestorMatch || childVisible
+		if visible {
+			vis[n.ID] = true
+		}
+
+		return visible
+	}
+
+	walk(t.nodes[RootID], false)
+
+	return vis
 }
