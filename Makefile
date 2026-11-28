@@ -142,6 +142,10 @@ vm-restore-locked:
 # CPU/heap profiles, profile.json and native sample/vmmap/leaks output into
 # dist/profile-vm. PROFILE_ONLY=query,churn limits the phases. Pass
 # LDFLAGS='-X main.version=prof' to keep symbols for macOS sample.
+# Phases: idle, query, scroll-seq, scroll-random, autofit, copy, json,
+# query-storage and the same grid phases with -storage, explorer,
+# explorer-filter, editor, editor-typical, editor-burst, churn,
+# idle-after. Grid phases read the rows their query phase loads.
 PROFILE_ONLY ?=
 vm-profile: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
@@ -154,6 +158,12 @@ vm-profile-locked:
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
 	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
+	test -f $(DIST)/profile-vm/profile.json
+	@# open -W does not pass on the app's exit status, so failed phase
+	@# assertions show only as main's fatal line in the log. Other
+	@# "bqui: " lines are warnings. grep exits 1 when the fatal line is
+	@# absent and 2 when the log is missing: only 1 passes.
+	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
 # Cross-compile every package's tests for darwin/amd64 and run them in the VM,
 # then run the appkit tests again with the objc bridge's safety valve on

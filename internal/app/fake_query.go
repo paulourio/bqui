@@ -26,7 +26,10 @@ const (
 	fakeStages      = 3
 )
 
-var fakeLimit = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)`)
+var (
+	fakeLimit        = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)`)
+	fakeStorageQuery = regexp.MustCompile(`(?i)\borders_storage\b`)
+)
 
 var _ QueryBackend = (*FakeBackend)(nil)
 
@@ -121,6 +124,10 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 
 	if first < n {
 		res.PageToken = fmt.Sprintf("%d/%d", first, n)
+	}
+
+	if f.StorageResults && fakeStorageQuery.MatchString(sql) {
+		res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: fakeStorageTable + strconv.Itoa(n)}
 	}
 
 	return res, nil

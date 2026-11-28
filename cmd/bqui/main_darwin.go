@@ -93,6 +93,10 @@ func main() {
 		fatal(err)
 	}
 
+	if *profile && *smokeDir != "" && *smokeRestore == "" {
+		profileStorage(&backends)
+	}
+
 	objc.WithPool(func() {
 		var err error
 
@@ -222,6 +226,40 @@ func newBackends(fake bool, billing func() string) (backends, error) {
 	return backends{
 		metadata: client, queries: client, jobs: client, storage: app.NewStorageOpener(sc, billing),
 	}, nil
+}
+
+// Profile runs read 500,000 fake orders through the Storage Read path.
+const (
+	profileStorageRows  = 500_000
+	profileStorageBatch = 10_000
+)
+
+// profileStorage serves fake "orders_storage" queries through an
+// in-process Storage Read server, for the profile's -storage phases.
+//
+// With an opener set, table previews, job reopening and table exports
+// also take the Storage Read path, and the fake serves only
+// _storage.orders_<n>: other tables fail with NotFound instead of the
+// fake backend's LIMIT-query fallback. That is harmless today because
+// it is set only for --profile with --smoke-test (no restore phase),
+// which runs nothing but smoke.Profile, and no profile phase previews,
+// reopens or exports. A phase that does must serve its tables here first.
+func profileStorage(b *backends) {
+	f, ok := b.queries.(*app.FakeBackend)
+	if !ok {
+		return
+	}
+
+	fs, err := app.NewFakeStorage(spillDir(), profileStorageRows, profileStorageBatch)
+	if err != nil {
+		slog.Default().Warn("profile: no fake storage", "error", err)
+
+		return
+	}
+
+	f.StorageResults = true
+	b.storage = fs.Opener()
+	smoke.FakeStorage = fs
 }
 
 const staleSpill = 24 * time.Hour

@@ -24,6 +24,8 @@ type fakePage struct {
 	evals  int
 	recv   []Envelope
 	notify chan struct{}
+	// onEnvelope, when set, sees each delivered envelope (on the run loop).
+	onEnvelope func(Envelope)
 }
 
 func newFakePage() *fakePage { return &fakePage{notify: make(chan struct{}, 1024)} }
@@ -43,7 +45,14 @@ func (p *fakePage) eval(js string) {
 	p.mu.Lock()
 	p.evals++
 	p.recv = append(p.recv, batch...)
+	hook := p.onEnvelope
 	p.mu.Unlock()
+
+	for _, e := range batch {
+		if hook != nil {
+			hook(e)
+		}
+	}
 
 	p.notify <- struct{}{}
 }
