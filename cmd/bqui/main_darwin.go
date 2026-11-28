@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,10 @@ func main() {
 	fake := flag.Bool("fake", os.Getenv("BQUI_FAKE") == "1", "serve recorded fixture metadata instead of BigQuery")
 	hold := flag.Duration("smoke-hold", 0, "keep the window open this long after a passing smoke test (for screen captures)")
 	library := flag.String("library", store.DefaultLibrary, "library of workbooks to open (~/Documents/bqui/libraries/<name>)")
+	profile := flag.Bool("profile", false, "with --smoke-test: run the profiling workload instead of the smoke checks")
 	flag.Parse()
+
+	startBootProfile(*profile, *smokeDir)
 
 	if *smokeDir != "" {
 		*fake = true
@@ -119,7 +123,7 @@ func main() {
 					return
 				}
 
-				go smoke.Start(shell, *smokeDir, version, func(err error) {
+				go smokeRunner(*profile)(shell, *smokeDir, version, func(err error) {
 					if err != nil {
 						fatal(err)
 					}
@@ -131,6 +135,30 @@ func main() {
 
 		appkit.Run(shell.App)
 	})
+}
+
+// startBootProfile starts the CPU profile that covers launch; the first
+// profiled phase stops it.
+func startBootProfile(profile bool, dir string) {
+	if !profile || dir == "" {
+		return
+	}
+
+	_ = os.MkdirAll(dir, 0o700)
+
+	if f, err := os.Create(filepath.Join(dir, "cpu-boot.pprof")); err == nil {
+		_ = pprof.StartCPUProfile(f)
+		smoke.BootProfile = f
+	}
+}
+
+// smokeRunner picks the smoke checks or the profiling workload.
+func smokeRunner(profile bool) func(*ui.Shell, string, string, func(error)) {
+	if profile {
+		return func(s *ui.Shell, dir, _ string, done func(error)) { smoke.Profile(s, dir, done) }
+	}
+
+	return smoke.Start
 }
 
 type backends struct {

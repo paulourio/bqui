@@ -19,7 +19,7 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-screen vm-screen-locked vm-test clean
+.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -77,6 +77,23 @@ vm-smoke-locked:
 		if [ "$$n" -gt 0 ]; then echo "note: $$n AppKit table reentrancy warnings (known issue, see ROADMAP M8)"; fi; exit $$rc'
 	rm -rf $(DIST)/smoke-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm
 	cat $(DIST)/smoke-vm/report.json
+
+# Run the --profile workload (fixture data) in the VM and fetch per-phase
+# CPU/heap profiles, profile.json and native sample/vmmap/leaks output into
+# dist/profile-vm. PROFILE_ONLY=query,churn limits the phases. Pass
+# LDFLAGS='-X main.version=prof' to keep symbols for macOS sample.
+PROFILE_ONLY ?=
+vm-profile: vm-deploy
+	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
+	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
+
+vm-profile-locked:
+	$(SSH) 'rm -rf $(VM_DIR)/profile && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
+		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
+		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
+	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
+	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
 
 # Cross-compile every package's tests for darwin/amd64 and run them in the VM.
 VMTEST := $(DIST)/vmtest
