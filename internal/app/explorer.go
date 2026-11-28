@@ -99,6 +99,8 @@ type Explorer struct {
 	starred     map[string]bool // "project.dataset"
 	starredOnly bool
 
+	exp expansion
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -127,6 +129,7 @@ func (e *Explorer) Tree() *Tree { return e.tree }
 
 // SetProjects replaces the top-level project list.
 func (e *Explorer) SetProjects(projects []string) {
+	e.keepExpansion(projects)
 	e.tree.Clear(RootID)
 	e.info = make(map[uint64]ObjectInfo)
 	e.state = make(map[uint64]loadState)
@@ -250,6 +253,8 @@ func (e *Explorer) Refresh(id uint64) {
 		}
 	}
 
+	e.exp.init()
+	e.reexpandUnder(e.info[id].FullID())
 	e.state[id] = unloaded
 	e.Expand(id)
 }

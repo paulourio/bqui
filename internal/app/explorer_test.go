@@ -377,3 +377,81 @@ func TestExplorerStarredOnly(t *testing.T) {
 		t.Errorf("cleared = %d roots", n)
 	}
 }
+
+func TestExplorerRestoresExpansionAsParentsLoad(t *testing.T) {
+	e, l := newTestExplorer(t, &FakeBackend{})
+	l.do(func() {
+		e.RestoreExpanded([]string{"bigquery-public-data", "bigquery-public-data.samples", "gone-project"})
+		e.SetProjects([]string{"bigquery-public-data", FakeProject})
+	})
+
+	pub := find(t, e, l, "bigquery-public-data", "", "")
+
+	var pending []uint64
+
+	l.do(func() { pending = e.PendingExpansions(RootID) })
+
+	if len(pending) != 1 || pending[0] != pub {
+		t.Fatalf("root pending = %v, want the public project %d", pending, pub)
+	}
+
+	expandAndWait(t, e, l, pub)
+	samples := find(t, e, l, "bigquery-public-data", "samples", "")
+
+	l.do(func() {
+		pending = e.PendingExpansions(pub)
+		e.SetExpanded(pub, true)
+		e.SetExpanded(samples, true)
+	})
+
+	if len(pending) != 1 || pending[0] != samples {
+		t.Fatalf("project pending = %v, want samples %d", pending, samples)
+	}
+
+	l.do(func() { pending = e.PendingExpansions(pub) })
+
+	if len(pending) != 0 {
+		t.Fatalf("pending expansions are not consumed: %v", pending)
+	}
+
+	var keys []string
+
+	l.do(func() { keys = e.ExpandedKeys() })
+
+	if strings.Join(keys, ",") != "bigquery-public-data,bigquery-public-data.samples" {
+		t.Fatalf("expanded keys = %v", keys)
+	}
+
+	// Re-listing projects (pin/unpin) builds new nodes and asks for the
+	// recorded expansion again; unlisted projects are forgotten.
+	l.do(func() {
+		e.SetProjects([]string{FakeProject, "bigquery-public-data"})
+		pending = e.PendingExpansions(RootID)
+	})
+
+	if pub = find(t, e, l, "bigquery-public-data", "", ""); len(pending) != 1 || pending[0] != pub {
+		t.Fatalf("after re-listing pending = %v, want %d", pending, pub)
+	}
+
+	l.do(func() {
+		e.SetProjects([]string{FakeProject})
+		keys = e.ExpandedKeys()
+	})
+
+	if len(keys) != 0 {
+		t.Fatalf("keys of an unpinned project kept: %v", keys)
+	}
+
+	// Collapsing forgets the key.
+	l.do(func() { e.SetProjects([]string{"bigquery-public-data"}) })
+	pub = find(t, e, l, "bigquery-public-data", "", "")
+	l.do(func() {
+		e.SetExpanded(pub, true)
+		e.SetExpanded(pub, false)
+		keys = e.ExpandedKeys()
+	})
+
+	if len(keys) != 0 {
+		t.Fatalf("collapsed key kept: %v", keys)
+	}
+}
