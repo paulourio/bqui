@@ -33,6 +33,13 @@ const (
 	segSchema                       = 0
 	segDetails                      = 1
 	segPreview                      = 2
+
+	// A row's value tree beyond inspectorHeavyNodes nodes (or holding a
+	// value to truncate) is built off the main thread: a nested row of 1M
+	// values took 130–210 ms. "Loading…" shows only if it is not ready
+	// after inspectorLoadingDelay.
+	inspectorHeavyNodes   = 20_000
+	inspectorLoadingDelay = 100 * time.Millisecond
 )
 
 // InspectorPane shows the selected object's schema and details.
@@ -55,9 +62,10 @@ type InspectorPane struct {
 	detailsSrc              *detailsSource
 	s                       *Shell
 
-	gen     uint64
-	current app.ObjectInfo
-	table   *bigquery.Table // current table/view metadata (nil otherwise)
+	gen       uint64
+	valuesGen uint64 // gen whose value tree is shown
+	current   app.ObjectInfo
+	table     *bigquery.Table // current table/view metadata (nil otherwise)
 
 	preview       *ResultsPane
 	previewHolder objc.ID
@@ -275,7 +283,45 @@ func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, 
 	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields")
 	p.setActions(app.ObjectInfo{}, "")
 
-	p.valueSrc.set(results.Tree(fields, row))
+	build := func() *valueSource {
+		src := &valueSource{}
+		src.set(results.Tree(fields, row))
+
+		return src
+	}
+
+	if !results.HeavyTree(fields, row, inspectorHeavyNodes) {
+		p.showValues(build(), focus)
+
+		return
+	}
+
+	gen := p.gen
+
+	go func() {
+		src := build()
+
+		objc.Main(func() {
+			if gen == p.gen {
+				p.showValues(src, focus)
+			}
+		})
+	}()
+
+	time.AfterFunc(inspectorLoadingDelay, func() {
+		objc.Main(func() {
+			if gen == p.gen && p.valuesGen != gen {
+				appkit.SetString(p.status, "Loading…")
+				p.setState(stateLoading)
+			}
+		})
+	})
+}
+
+// showValues shows a built value tree, revealing and selecting focus.
+func (p *InspectorPane) showValues(src *valueSource, focus string) {
+	p.valuesGen = p.gen
+	*p.valueSrc = *src // the outline keeps its data source pointer
 	p.values.Reload(0)
 	p.setState(stateValue)
 

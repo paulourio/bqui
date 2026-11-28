@@ -155,3 +155,33 @@ func TestTruncateRunesMatchesRuneSlice(t *testing.T) {
 		}
 	}
 }
+
+func TestHeavyTree(t *testing.T) {
+	arr := func(n int) []any {
+		items := make([]any, n)
+		for i := range items {
+			items[i] = "x"
+		}
+
+		return items
+	}
+
+	fields := []Field{{Name: "id", Type: TypeInt64}, {Name: "tags", Type: TypeString, Repeated: true}}
+
+	if HeavyTree(fields, []any{int64(1), arr(10)}, 100) {
+		t.Error("12 nodes reported heavy at limit 100")
+	}
+
+	if !HeavyTree(fields, []any{int64(1), arr(1000)}, 100) {
+		t.Error("1002 nodes not heavy at limit 100")
+	}
+
+	long := []Field{{Name: "s", Type: TypeString}}
+	if !HeavyTree(long, []any{strings.Repeat("x", MaxInspectorRunes+1)}, 100) {
+		t.Error("a value to truncate is not heavy")
+	}
+
+	if HeavyTree(ordersFields(), order(1, "ann", "gold", item("a", 1, "x")), 1000) {
+		t.Error("a small order is heavy")
+	}
+}

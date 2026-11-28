@@ -100,6 +100,79 @@ func truncateRunes(s string, limit int) string {
 	return s[:i] + "… (truncated; copy the value for all of it)"
 }
 
+// HeavyTree reports whether a row's value tree is costly to build: more
+// than limit nodes, or a value long enough to be truncated. It walks at most
+// limit values, so it is cheap for any row.
+func HeavyTree(fields []Field, row []any, limit int) bool {
+	w := treeWalk{left: limit}
+
+	for i, f := range fields {
+		var v any
+		if i < len(row) {
+			v = row[i]
+		}
+
+		if w.field(f, v) {
+			return true
+		}
+	}
+
+	return false
+}
+
+type treeWalk struct{ left int }
+
+// field counts f's nodes and reports whether the walk went over budget.
+func (w *treeWalk) field(f Field, v any) bool {
+	if !f.Repeated {
+		return w.elem(f, v)
+	}
+
+	items, _ := v.([]any)
+	if w.left--; w.left < 0 { // the array node; elem counts the items
+		return true
+	}
+
+	for _, it := range items {
+		if w.elem(f, it) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (w *treeWalk) elem(f Field, v any) bool {
+	if w.left--; w.left < 0 {
+		return true
+	}
+
+	switch s := v.(type) {
+	case string:
+		return len(s) > MaxInspectorRunes
+	case []byte:
+		return len(s) > MaxInspectorRunes/2 // shown as base64
+	}
+
+	if v == nil || !IsStructType(f.Type) {
+		return false
+	}
+
+	s, _ := v.([]any)
+	for i, c := range f.Fields {
+		var cv any
+		if i < len(s) {
+			cv = s[i]
+		}
+
+		if w.field(c, cv) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func typeName(f Field) string {
 	if IsStructType(f.Type) {
 		return TypeStruct
