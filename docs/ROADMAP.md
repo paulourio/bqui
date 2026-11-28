@@ -730,6 +730,66 @@ These are pending items, collected from the milestone notes above.
 - The toolbar overflows at 1280 pt width.
 - The binary is about 190 MB, mostly bqlang's wasm2go parser.
 
+### Performance backlog (profiling, 2026-11-27)
+
+A profiling pass on HEAD `5c97752` found the items below; the user agreed all of them, to be scheduled later. The data came from a scripted `--profile` workload in the macOS VM (fake backend, 200k nested rows, a 2,000-table dataset, a 3,000-statement editor buffer) plus host benchmarks of `internal/results` and `internal/bq`. The host was busy during the runs. Allocation counts, heap sizes and profile shares are reliable; every wall-clock figure is indicative only. Only item 1 has a measured fix. Every other gain stays pending until a before/after run on an idle host.
+
+1. **Every run stays in memory for the whole session.** The field `Shell.recorded` (`map[*app.Run]bool`, `internal/ui/shell_darwin.go`, written in `recordFinished`) is never pruned. It keeps each old run reachable, along with its grid, decoded rows, raw first page and storage chunk cache.
+   - An A/B run that changed only the map key, to `snap.ID`, measured heap after GC at 384.7 MB before and 57.9 MB after. RSS went from 814 MB to 461 MB. The workload was one 200k-row query followed by 20 small queries.
+   - Fix: key the map by run ID. The smoke suite needs a probe that fails without the fix.
+2. **The editor's language server does whole-document work on every change.** With a 3,000-statement buffer, 300 one-character inserts allocated 23 GB. Insert-to-change-report latency was 300–400 ms, at the driver's 100 ms poll resolution. The main thread stayed responsive (lag p99 0.2 ms).
+   - The GoogleSQL WASM memory (`googlesqlwasm2go/base.MemoryGrow`) grew to 1.4 GB and can never shrink, which brought RSS to 4.7 GB. bqlang should recycle the module instance once its memory passes a limit.
+   - bqlang already caches ASTs and resolved statements by SHA-256 of the exact statement text (`internal/analysis/engine.go`). The user chose to key both caches by a hash of the statement with each line trimmed at both ends, so that indentation and trailing-space edits skip re-analysis.
+   - Accepted false cache hits: leading or trailing spaces inside multiline strings and JavaScript UDF bodies.
+   - Risk to handle: cached results carry columns (parse errors, semantic tokens, diagnostics). A cache hit after an indentation change must shift those columns by each line's indent delta, or the editor draws them in the wrong place.
+   - Debounce analysis of rapid `didChange` bursts.
+3. **Catalog misses are retried against SQLite on every pass** (bqlang). On each cache hit, `anyUnresolvedNowCached` calls `catalog.Store.GetTable` for every unresolved table, so each miss falls through to `tryLoadDiskCache`. That means one SQLite query per unresolved table per keystroke, and `modernc.org/sqlite.interruptOnDone` spawns a goroutine per query.
+   - In the editor phase, about 55% of CPU went to waking threads for those goroutines (`pthread_cond_signal`).
+   - Fix: cache negative lookups in memory, invalidated when the catalog generation changes, and avoid cancellable contexts on hot lookups. This item, not re-analysis, dominated the measured editor cost.
+4. **Explorer child lookup is quadratic.** The delegate method `outlineView:child:ofItem:` (`internal/appkit/outline_darwin.go`) calls `Explorer.Children` for every index. Each call copies the parent's whole child list (`Tree.Children`) and filters it.
+   - Expanding and filtering the 2,000-table dataset allocated 276 MB in 1.3 s, 93% of the phase. Filter keystrokes took 80 ms at p95.
+   - Fix: cache the visible children per parent and rebuild them when the tree or the filter changes. Index `Explorer.Find`, which scans every node.
+5. **Storage batches are decoded twice.** The method `SpillStore.Append` (`internal/results/spill.go`) decodes each batch into `[][]any` only to count lines, then discards the rows. Every chunk-cache miss decodes the batch again on the main thread.
+   - A 10k-row batch costs 12.9 ms and 328k allocations, of which the IPC read and LZ4 take 0.53 ms. `decimal128.Num.ToString` (through `big.Int`) accounts for 23%.
+   - Fix: count lines from Arrow list offsets without materializing rows. Format NUMERIC only for visible cells. Preallocate repeated-field slices (`out := []any{}` in `fieldGetter`, `internal/results/arrow.go`).
+6. **The grid chunk cache is bounded by count, not bytes.** The constant `defaultChunkCache = 32` (`internal/results/grid.go`). A decoded 10k-row chunk of the 5-column fixture holds 5.3 MiB, against 383 KiB on the wire. Thirty-two such chunks hold about 170 MiB, and wide tables scale with row width.
+   - REST results (`MemoryStore`) hold 565 B and 20 heap objects per row, so the 1M-row REST cap reaches about 540 MB and makes every GC scan slower.
+   - Fix: a byte budget for the cache. Consider spilling REST pages the same way Storage batches are spilled.
+7. **AutoFit rebuilds every column.** The method `ResultsPane.AutoFit` (`internal/ui/results_darwin.go`) calls `SetColumns` and `Reload`, which recreates every column and cell view. One call costs 91 ms on the main thread, and text measurement is only 9% of that.
+   - Fix: reuse `applyColumnWidths`, and sample the grid row by row instead of column by column.
+8. **Scrolling triggers AppKit layout work.** In a native `sample` of the main thread during scrolling, `_setDefaultKeyViewLoop` took about 29% of busy time; it runs for every new row view. The constraint engine took about 600 of 2,300 busy samples, because `newGridCell` (`internal/appkit/table_darwin.go`) places each cell's text field with three constraints.
+   - Fix: frame-based cell layout. Find why AppKit recalculates the key-view loop, since bqui never enables it.
+9. **The objc bridge is 4–7× slower than a raw call** (VM figures; `internal/objc/objc_darwin.go`).
+
+   | Call | ns/op | allocs/op |
+   | :--- | ---: | ---: |
+   | `purego.SyscallN` (floor) | 59 | 1 |
+   | `objc.Msg` | 263 | 5 |
+   | `objc.Send[T]` | 410 | 8 |
+   | `objc.Send[T]`, function registered once | 200 | 4 |
+   | `objc.Cls` | 258 | 5 |
+   | `objc.String` | 780 | 14 |
+   | `objc.GoString` | 420 | 9 |
+   | `objc.WithPool` | 1,100 | 20 |
+
+   - `Send[T]` pays for `purego.RegisterFunc` (reflection) on every call, and `Cls` calls `objc_getClass` with a fresh C string every time.
+   - A grid cell costs about 3–4 µs of bridge overhead. That includes the column identifier, converted to a Go string for every cell.
+   - Fix: cache classes, constant NSStrings and one registered function per signature. Map column identifiers to indexes once.
+   - In the JSON pane, `attributed` costs 13% of the phase, because it builds an NSString, an NSAttributedString and an autorelease pool for every span.
+10. **Grid model hot paths.**
+    - Copying 20,001 lines spends 43% in `Grid.Cell`, which takes the lock, runs two binary searches and touches the LRU for every column. A row-level cell API would do that once per line.
+    - On random scrolling, 35% goes to `Lines`, because `chunkLocked` rebuilds the line prefixes after each eviction although `AppendRows` already counted them. The prefixes should be stored with the chunk.
+    - REST decoding (`bq.DecodeRows`) spends 21% in map lookups over the API client's `map[string]any` cells. A streaming decoder of the raw JSON would avoid them.
+
+**Not yet measured**
+- Wall-clock gains of items 2–10, with controlled A/B runs on an idle host. Each runs as `ONLY=<phases> run-prof.sh` before and after the change.
+- An editor buffer of typical size. The 3,000-statement buffer is the adversarial case, and the profiled build predates the 300 ms change debounce in `bqui-editor.js`.
+- Latency on the JavaScript side of the editor bridge. The driver times only the round trip.
+- The Storage Read API path inside the app. The fake backend serves REST pages only, so items 5 and 6 come from host benchmarks.
+- Results with more than 32 storage chunks, where random scrolling misses the chunk cache.
+- Real Apple silicon (see "Verification still owed").
+- The profiling driver (`--profile`, `internal/smoke/profile_darwin.go`, plus the benchmark files) lives in a scratch worktree. It should become its own commit, so that later runs can repeat these measurements.
+
 ### User feedback (polish backlog, 2026-11-27)
 
 These come from a user's hands-on testing. Each item must be discussed and agreed before any implementation starts, including the defects: the scope, the approach and whether to do it at all are still open. The causes noted below are guesses to check, not decisions.
