@@ -186,7 +186,7 @@ func (p *ExplorerPane) onDoubleClick(id uint64) {
 	switch info.Kind {
 	case app.KindProject, app.KindDataset:
 		if p.Outline.IsExpanded(id) {
-			objc.Msg(p.Outline.View, "collapseItem:", objc.Number(id))
+			p.Outline.Collapse(id, false)
 		} else {
 			p.Outline.Expand(id, false)
 		}

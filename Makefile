@@ -70,13 +70,33 @@ vm-smoke: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-smoke-locked
 
+# AppKit reports table reentrancy through os_log; the log file only holds
+# what reaches stderr. VM_TABLE_LOG (run in the VM after the app exits,
+# with $$t0 set to the launch time) appends this bundle's warnings from
+# the unified log to log file $(1), after a pause for late entries, and
+# sets rc=1 if the query fails. VM_TABLE_CHECK sets rc=1 when $(1) holds
+# such a warning (from either source) or a Go detector stack.
+VM_TABLE_WARNING := performed a reentrant operation
+VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
+	--predicate "processImagePath CONTAINS \"/$(VM_DIR)/bqui.app/\" AND eventMessage CONTAINS \"$(VM_TABLE_WARNING)\"" \
+	> $(1).unified || { echo "FAIL: log show could not read the unified log"; rc=1; }; \
+	grep "$(VM_TABLE_WARNING)" $(1).unified >> $(1)
+VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
+	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
+
+# The app's exit status never reaches us (open -W returns 0), so the
+# fetched report decides. Artifacts are fetched even when a check fails.
 vm-smoke-locked:
-	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
-		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; cat $(VM_DIR)/smoke.log; \
-		n=$$(grep -c "WARNING: Application performed" $(VM_DIR)/smoke.log); \
-		if [ "$$n" -gt 0 ]; then echo "note: $$n AppKit table reentrancy warnings (known issue, see ROADMAP M8)"; fi; exit $$rc'
-	rm -rf $(DIST)/smoke-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm
-	cat $(DIST)/smoke-vm/report.json
+	rm -rf $(DIST)/smoke-vm
+	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
+		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
+		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
+		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
+		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'; rc=$$?; \
+	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm || rc=1; \
+	cat $(DIST)/smoke-vm/report.json; \
+	jq -e '.failed == 0' $(DIST)/smoke-vm/report.json > /dev/null || { echo "FAIL: failed smoke checks or no report in $(DIST)/smoke-vm/report.json"; rc=1; }; \
+	exit $$rc
 
 # Relaunch test: set up a layout and quit (save), relaunch on that state
 # and check it came back (check), then relaunch after a simulated crash at
@@ -86,15 +106,22 @@ vm-restore: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-restore-locked
 
 vm-restore-locked:
+	rm -rf $(DIST)/restore-vm
 	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
+		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe; do echo "== $$p"; \
 			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
 				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p || rc=1; \
 			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
 			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \
-		done; grep -i "error\|panic" $(VM_DIR)/restore.log | grep -v "WARNING: Application performed" | tail -20; exit $$rc'
-	rm -rf $(DIST)/restore-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm
-	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json
+		done; $(call VM_TABLE_LOG,$(VM_DIR)/restore.log); \
+		grep -i "error\|panic" $(VM_DIR)/restore.log | tail -20; \
+		$(call VM_TABLE_CHECK,$(VM_DIR)/restore.log); exit $$rc'; rc=$$?; \
+	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm || rc=1; \
+	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json; \
+	for p in save check safe; do f=$(DIST)/restore-vm/report-restore-$$p.json; \
+		jq -e '.failed == 0 and all(.checks[]; .ok)' $$f > /dev/null || { echo "FAIL: failed restore checks or no report in $$f"; rc=1; }; \
+	done; exit $$rc
 
 # Run the --profile workload (fixture data) in the VM and fetch per-phase
 # CPU/heap profiles, profile.json and native sample/vmmap/leaks output into

@@ -28,6 +28,7 @@ const (
 	layoutInspectorNarrow = 300.0
 	layoutNarrowWidth     = 900.0
 	layoutNarrowHeight    = 600.0
+	layoutToolbarWidth    = 1280.0
 	layoutLineBreakWord   = 0
 	layoutLineBreakChar   = 1
 	layoutMinJSONPx       = 2400.0
@@ -690,11 +691,28 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 		layoutWindow(s.Window)
 
 		r.BottomTabsOK, r.BottomTabsDetail = checkBottomTabsFit(s)
-
-		total, vis, overflowed := appkit.ToolbarOverflow(s.Window)
-		r.ToolbarOK = total >= 5 && vis == total && len(overflowed) == 0
-		r.ToolbarDetail = fmt.Sprintf("toolbar total=%d visible=%d hidden=%d (%v)", total, vis, len(overflowed), overflowed)
 		r.ProjectPickerOK, r.ProjectPickerDetail = checkProjectPicker(s)
+	})
+
+	// The toolbar must fit at 1280 pt whatever the smoke window's size.
+	var origFrame appkit.Rect
+
+	onMain(func() {
+		origFrame = objc.Send[appkit.Rect](s.Window, "frame")
+		h := appkit.ViewBounds(objc.Msg(s.Window, "contentView")).Size.Height
+		appkit.WindowResize(s.Window, layoutToolbarWidth, h)
+		layoutWindow(s.Window)
+	})
+	pumpMainLoop()
+
+	onMain(func() {
+		w := appkit.ViewBounds(objc.Msg(s.Window, "contentView")).Size.Width
+		total, vis, overflowed := appkit.ToolbarOverflow(s.Window)
+		r.ToolbarOK = math.Abs(w-layoutToolbarWidth) <= 1.5 && total >= 5 && vis == total && len(overflowed) == 0
+		r.ToolbarDetail = fmt.Sprintf("toolbar@%.0f total=%d visible=%d hidden=%d (%v)", w, total, vis, len(overflowed), overflowed)
+
+		objc.Msg(s.Window, "setFrame:display:", origFrame, true)
+		layoutWindow(s.Window)
 	})
 }
 

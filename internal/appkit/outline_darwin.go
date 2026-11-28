@@ -453,6 +453,38 @@ func (o *Outline) ExpandAll(items []uint64) {
 	}
 }
 
+// Collapse collapses item; children also collapses its descendants. Item 0
+// is the root, so Collapse(0, true) collapses the whole tree.
+func (o *Outline) Collapse(item uint64, children bool) {
+	if o == nil || o.View == objc.Nil {
+		return
+	}
+
+	checkReentrancy("outline collapse")
+
+	target := objc.Nil
+	if item != 0 {
+		target = objc.Number(item)
+	}
+
+	objc.Msg(o.View, "collapseItem:collapseChildren:", target, children)
+}
+
+// SetColumnWidth sets the width of the column with identifier id, if any.
+func (o *Outline) SetColumnWidth(id string, w float64) {
+	checkReentrancy("outline set column width")
+
+	if col := objc.Msg(o.View, "tableColumnWithIdentifier:", objc.String(id)); col != objc.Nil {
+		objc.Msg(col, "setWidth:", w)
+	}
+}
+
+// SizeLastColumnToFit resizes the last column to fill the outline's width.
+func (o *Outline) SizeLastColumnToFit() {
+	checkReentrancy("outline size last column")
+	objc.Msg(o.View, "sizeLastColumnToFit")
+}
+
 // IsExpanded reports whether item is expanded.
 func (o *Outline) IsExpanded(item uint64) bool {
 	return objc.Send[bool](o.View, "isItemExpanded:", objc.Number(item))

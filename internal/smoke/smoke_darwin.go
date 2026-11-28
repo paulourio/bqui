@@ -211,6 +211,11 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 	}
 
 	screenshots(s, dir, rep, func(err error) {
+		// Last, so it covers every check above (the stacks are on stderr).
+		ops := appkit.ReentrantMutations()
+		rep.check("table-reentrancy", len(ops) == 0,
+			"%d table mutations inside delegate callbacks %v", len(ops), ops)
+
 		if err == nil {
 			err = writeJSON(filepath.Join(dir, "report.json"), rep)
 		}
