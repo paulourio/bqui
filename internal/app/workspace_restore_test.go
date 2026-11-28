@@ -51,3 +51,38 @@ func TestWorkspaceRestoresTheCursorOfALibraryQuery(t *testing.T) {
 		t.Fatalf("relaunch cursor = %d:%d (text %q), want 2:4", tab.CursorLine, tab.CursorCol, tab.SQL)
 	}
 }
+
+func TestWorkspaceCursorMovesSaveOnlyTheCursor(t *testing.T) {
+	dir := t.TempDir()
+
+	w, db := openLibraryWorkspace(t, dir)
+	if err := w.Flush(); err != nil { // first save writes the whole tab
+		t.Fatal(err)
+	}
+
+	path := w.Tab().File
+
+	w.Moved(0, 3)
+	w.Moved(0, 3) // unchanged: nothing more to do
+
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	tabs, err := db.Tabs(t.Context())
+	if err != nil || len(tabs) != 1 || tabs[0].CursorCol != 3 || tabs[0].File != path {
+		t.Fatalf("tabs = %+v, %v", tabs, err)
+	}
+
+	// A text edit after a move still writes the text.
+	w.Moved(0, 1)
+	w.Edited("SELECT 2", 0, 8)
+
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	if tabs, _ = db.Tabs(t.Context()); tabs[0].SQL != "SELECT 2" || tabs[0].CursorCol != 8 {
+		t.Fatalf("after edit = %+v", tabs[0])
+	}
+}

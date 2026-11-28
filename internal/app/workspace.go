@@ -49,15 +49,18 @@ type WorkspaceOptions struct {
 type Workspace struct {
 	opts WorkspaceOptions
 
-	mu        sync.Mutex
-	tab       store.Tab
-	fileText  string     // text as last read from/written to tab.File
-	fileID    string     // tab.File's stable ID (run history)
-	jobDoc    *bq.JobRef // read-only job document shown (M16)
-	timer     *time.Timer
-	pending   bool
-	saveErr   error
-	saveCount int
+	mu       sync.Mutex
+	tab      store.Tab
+	fileText string     // text as last read from/written to tab.File
+	fileID   string     // tab.File's stable ID (run history)
+	jobDoc   *bq.JobRef // read-only job document shown (M16)
+	timer    *time.Timer
+	pending  bool
+	// cursorOnly means every pending change is a cursor move, so the
+	// autosave updates the cursor without rewriting the text.
+	cursorOnly bool
+	saveErr    error
+	saveCount  int
 }
 
 // OpenWorkspace restores the last workspace (or starts a new one).
@@ -238,7 +241,31 @@ func (w *Workspace) Edited(text string, line, col int) {
 	w.scheduleLocked()
 }
 
+// Moved records a cursor move without a text change. Its autosave updates
+// only the cursor.
+func (w *Workspace) Moved(line, col int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.jobDoc != nil || w.tab.CursorLine == line && w.tab.CursorCol == col {
+		return
+	}
+
+	w.tab.CursorLine, w.tab.CursorCol = line, col
+
+	if !w.pending {
+		w.cursorOnly = true
+	}
+
+	w.scheduleTimerLocked()
+}
+
 func (w *Workspace) scheduleLocked() {
+	w.cursorOnly = false
+	w.scheduleTimerLocked()
+}
+
+func (w *Workspace) scheduleTimerLocked() {
 	if w.opts.DB == nil && w.opts.Library == nil || w.jobDoc != nil {
 		return
 	}
@@ -270,15 +297,25 @@ func (w *Workspace) Flush() error {
 	}
 
 	w.pending = false
-	tab := w.tab
+	tab, cursorOnly := w.tab, w.cursorOnly
 	w.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
-	err := w.opts.DB.SaveTab(ctx, tab)
-	if err == nil {
-		err = w.opts.DB.SetMeta(ctx, activeTabKey, tab.ID)
+	var err error
+	if cursorOnly {
+		var found bool
+		if found, err = w.opts.DB.SaveCursor(ctx, tab.ID, tab.CursorLine, tab.CursorCol); err == nil && !found {
+			cursorOnly = false // first save of this tab: write it whole
+		}
+	}
+
+	if !cursorOnly && err == nil {
+		err = w.opts.DB.SaveTab(ctx, tab)
+		if err == nil {
+			err = w.opts.DB.SetMeta(ctx, activeTabKey, tab.ID)
+		}
 	}
 
 	w.mu.Lock()
