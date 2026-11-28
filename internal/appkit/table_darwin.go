@@ -93,6 +93,9 @@ var (
 
 	fontsOnce                         bool
 	fontRegular, fontItalic, fontMono objc.ID
+	// measureRegular and measureMono are retained {NSFont: font} attribute
+	// dictionaries for measuring text, rebuilt with the fonts.
+	measureRegular, measureMono objc.ID
 )
 
 // SetGridFontSize changes the grid and mono cell font size (tables must be
@@ -107,9 +110,11 @@ func SetGridFontSize(size float64) {
 	if fontsOnce {
 		fontsOnce = false
 
-		for _, f := range []objc.ID{fontRegular, fontItalic, fontMono} {
+		for _, f := range []objc.ID{fontRegular, fontItalic, fontMono, measureRegular, measureMono} {
 			objc.Release(f)
 		}
+
+		measureRegular, measureMono = objc.Nil, objc.Nil
 	}
 }
 
@@ -179,14 +184,14 @@ func MeasureGridTextWidth(text string, mono bool) float64 {
 	var w float64
 
 	objc.WithPool(func() {
-		regular, _, monoFont := gridFonts()
+		gridFonts()
 
-		font := regular
+		attrs := measureRegular
 		if mono {
-			font = monoFont
+			attrs = measureMono
 		}
 
-		if font == objc.Nil {
+		if attrs == objc.Nil {
 			return
 		}
 
@@ -195,9 +200,6 @@ func MeasureGridTextWidth(text string, mono bool) float64 {
 			return
 		}
 
-		fontKey, _ := attributeKeys()
-		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
-			objc.Array(font), objc.Array(fontKey))
 		w = objc.Send[Size](s, "sizeWithAttributes:", attrs).Width
 	})
 
@@ -211,9 +213,23 @@ func gridFonts() (regular, italic, mono objc.ID) {
 		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
 		fontItalic = objc.Retain(objc.Msg(fm, "convertFont:toHaveTrait:", fontRegular, italicFontMask))
 		fontMono = objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", gridMonoSize, 0.0))
+		measureRegular = fontAttributes(fontRegular)
+		measureMono = fontAttributes(fontMono)
 	}
 
 	return fontRegular, fontItalic, fontMono
+}
+
+// fontAttributes returns a retained {NSFont: font} dictionary (nil for a nil
+// font).
+func fontAttributes(font objc.ID) objc.ID {
+	if font == objc.Nil {
+		return objc.Nil
+	}
+
+	fontKey, _ := attributeKeys()
+
+	return objc.Retain(objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey))
 }
 
 func tableMethods() []objc.Method {
