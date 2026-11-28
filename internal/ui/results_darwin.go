@@ -648,11 +648,11 @@ func (p *ResultsPane) requestMore() {
 	})
 }
 
-// AutoFit re-sizes the columns to the header and the visible/sampled rows.
+// AutoFit re-sizes the columns to the header and the sampled rows, in
+// place: the columns keep their order and the view its scroll position.
 func (p *ResultsPane) AutoFit() {
 	if p.grid != nil {
-		p.Table.SetColumns(p.columns())
-		p.Table.Reload()
+		p.applyColumnWidths()
 	}
 }
 
