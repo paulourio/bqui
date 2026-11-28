@@ -50,6 +50,20 @@ type Table struct {
 	// identifiers and back (rebuilt by SetColumns; the table retains them).
 	colIDs  map[objc.ID]string
 	colByID map[string]objc.ID
+
+	// cells holds what each grid cell's text field last received, so reused
+	// cells skip unchanged setters. A missing entry means unknown, so the
+	// map may be cleared at any time.
+	cells map[objc.ID]*gridCellState
+}
+
+// gridCellState is what a grid cell's text field was last given. Nil
+// font/color and alignUnknown mean unknown (always applied). Comparing
+// pointers is safe: the text field retains its font and color, so their
+// addresses cannot be reused while recorded here.
+type gridCellState struct {
+	tf, font, color objc.ID
+	align           int64
 }
 
 const (
@@ -66,6 +80,9 @@ const (
 	autoresizeMaxY     = uint64(1 << 5)
 	columnNoAutoSize   = uint64(0)
 	italicFontMask     = uint64(1)
+	alignUnknown       = int64(-1)
+	// maxCellStates bounds Table.cells (entries of freed cells linger).
+	maxCellStates = 8192
 )
 
 var (
@@ -98,6 +115,8 @@ var (
 
 	// rowViewNS and gridCellNS are the retained identifier NSStrings.
 	rowViewNS, gridCellNS objc.ID
+	// labelColor and secondaryColor are the retained system text colors.
+	labelColor, secondaryColor objc.ID
 
 	fontsOnce                         bool
 	fontRegular, fontItalic, fontMono objc.ID
@@ -263,7 +282,7 @@ func tableMethods() []objc.Method {
 
 			c := t.src.CellText(int(row), t.columnID(col))
 
-			return gridCell(tv, c)
+			return t.gridCell(tv, c)
 		}},
 		{Sel: "tableView:rowViewForRow:", Fn: func(self objc.ID, _ objc.SEL, tv objc.ID, row int64) objc.ID {
 			defer enterDelegate()()
@@ -353,6 +372,8 @@ func (t *Table) SetColumns(cols []TableColumn) {
 	for _, c := range objc.ArrayItems(colsCopy) {
 		objc.Msg(t.View, "removeTableColumn:", c)
 	}
+
+	clear(t.cells)
 
 	t.colIDs = make(map[objc.ID]string, len(cols))
 	t.colByID = make(map[string]objc.ID, len(cols))
@@ -598,15 +619,36 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	}
 }
 
-func gridCell(tv objc.ID, c CellText) objc.ID {
+func (t *Table) gridCell(tv objc.ID, c CellText) objc.ID {
 	cellID := identifierString(&gridCellNS, gridCellID)
 
 	cell := objc.Msg(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
-	if cell == objc.Nil {
+	isNew := cell == objc.Nil
+
+	if isNew {
 		cell = newGridCell(cellID)
 	}
 
-	tf := objc.Msg(cell, "textField")
+	t.fillGridCell(cell, isNew, c)
+
+	return cell
+}
+
+// fillGridCell shows c in a grid cell, sending only the setters whose value
+// changed since the cell was last filled. isNew marks a cell just made by
+// newGridCell, whose address may be that of a freed cell still recorded.
+func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
+	st := t.cells[cell]
+	if isNew || st == nil {
+		if t.cells == nil || len(t.cells) >= maxCellStates {
+			t.cells = make(map[objc.ID]*gridCellState, 256)
+		}
+
+		st = &gridCellState{tf: objc.Msg(cell, "textField"), align: alignUnknown}
+		t.cells[cell] = st
+	}
+
+	tf := st.tf
 
 	regular, italic, mono := gridFonts()
 
@@ -619,15 +661,26 @@ func gridCell(tv objc.ID, c CellText) objc.ID {
 		font = mono
 	}
 
-	objc.Msg(tf, "setFont:", font)
-	setSecondary(tf, c.Secondary)
+	if font != st.font {
+		objc.Msg(tf, "setFont:", font)
+		st.font = font
+	}
 
-	if c.Color != objc.Nil {
-		objc.Msg(tf, "setTextColor:", c.Color)
+	color := c.Color
+	if color == objc.Nil {
+		color = textColor(c.Secondary)
+	}
+
+	if color != st.color {
+		objc.Msg(tf, "setTextColor:", color)
+		st.color = color
 	}
 
 	if len(c.Spans) > 0 {
 		objc.Msg(tf, "setAttributedStringValue:", attributed(c.Spans, font))
+		// The attributed string may change the field's font, color and
+		// alignment.
+		st.font, st.color, st.align = objc.Nil, objc.Nil, alignUnknown
 	} else {
 		SetString(tf, c.Text)
 	}
@@ -637,9 +690,24 @@ func gridCell(tv objc.ID, c CellText) objc.ID {
 		align = TextAlignmentRight
 	}
 
-	objc.Msg(tf, "setAlignment:", align)
+	if align != st.align {
+		objc.Msg(tf, "setAlignment:", align)
+		st.align = align
+	}
+}
 
-	return cell
+// textColor returns the retained label or secondary label color.
+func textColor(secondary bool) objc.ID {
+	if labelColor == objc.Nil {
+		labelColor = objc.Retain(SystemColor("labelColor"))
+		secondaryColor = objc.Retain(SystemColor("secondaryLabelColor"))
+	}
+
+	if secondary {
+		return secondaryColor
+	}
+
+	return labelColor
 }
 
 func newGridCell(id objc.ID) objc.ID {

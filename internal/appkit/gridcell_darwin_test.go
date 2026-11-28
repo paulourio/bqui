@@ -130,3 +130,88 @@ func TestGridCellAllocs(t *testing.T) {
 		}
 	})
 }
+
+// TestGridCellReuseAppliesChanges fills one cell with a sequence of
+// different cells, as reuse does, and checks the text field after each.
+func TestGridCellReuseAppliesChanges(t *testing.T) {
+	onMain(t, func() {
+		orig := GridFontSize()
+		defer SetGridFontSize(orig)
+
+		tbl := NewTable(echoSrc{}, TableOptions{})
+		cellID := identifierString(&gridCellNS, gridCellID)
+		cell := newGridCell(cellID)
+		tf := objc.Msg(cell, "textField")
+
+		nullColor := objc.Retain(RGB(0.6, 0.6, 0.6, 1))
+		numberColor := objc.Retain(RGB(0.1, 0.4, 0.9, 1))
+		spanColor := objc.Retain(RGB(0.8, 0.2, 0.1, 1))
+
+		defer func() {
+			for _, c := range []objc.ID{nullColor, numberColor, spanColor} {
+				objc.Release(c)
+			}
+		}()
+
+		label, secondary := SystemColor("labelColor"), SystemColor("secondaryLabelColor")
+
+		type want struct {
+			text  string
+			font  func() objc.ID
+			color objc.ID // nil: not checked (attributed strings)
+			align int64
+		}
+
+		regular := func() objc.ID { r, _, _ := gridFonts(); return r }
+		italic := func() objc.ID { _, i, _ := gridFonts(); return i }
+		mono := func() objc.ID { _, _, m := gridFonts(); return m }
+
+		steps := []struct {
+			name string
+			cell CellText
+			want want
+		}{
+			{"value", CellText{Text: "alpha"}, want{"alpha", regular, label, TextAlignmentLeft}},
+			{"null", CellText{Text: "null", Secondary: true, Italic: true, Color: nullColor}, want{"null", italic, nullColor, TextAlignmentLeft}},
+			{"null default color", CellText{Text: "null", Secondary: true, Italic: true}, want{"null", italic, secondary, TextAlignmentLeft}},
+			{"number", CellText{Text: "42", Right: true, Color: numberColor}, want{"42", regular, numberColor, TextAlignmentRight}},
+			{"gutter", CellText{Text: "7", Secondary: true, Right: true}, want{"7", regular, secondary, TextAlignmentRight}},
+			{"spans", CellText{Text: `{"a":1}`, Mono: true, Spans: []Span{{Text: `{"a"`, Color: spanColor}, {Text: ":1}"}}}, want{`{"a":1}`, nil, objc.Nil, TextAlignmentLeft}},
+			{"plain after spans", CellText{Text: "beta"}, want{"beta", regular, label, TextAlignmentLeft}},
+			{"mono", CellText{Text: "gamma", Mono: true}, want{"gamma", mono, label, TextAlignmentLeft}},
+			{"font size change", CellText{Text: "delta"}, want{"delta", regular, label, TextAlignmentLeft}},
+		}
+
+		for i, step := range steps {
+			if step.name == "font size change" {
+				SetGridFontSize(20)
+			}
+
+			tbl.fillGridCell(cell, i == 0, step.cell)
+
+			got := objc.GoString(objc.Msg(objc.Msg(tf, "attributedStringValue"), "string"))
+			if got != step.want.text {
+				t.Errorf("%s: text = %q, want %q", step.name, got, step.want.text)
+			}
+
+			if step.want.font != nil {
+				if f, w := objc.Msg(tf, "font"), step.want.font(); !objc.Send[bool](f, "isEqual:", w) {
+					t.Errorf("%s: font = %s %v, want %s %v", step.name,
+						objc.GoString(objc.Msg(f, "fontName")), objc.Send[float64](f, "pointSize"),
+						objc.GoString(objc.Msg(w, "fontName")), objc.Send[float64](w, "pointSize"))
+				}
+			}
+
+			if step.want.color != objc.Nil {
+				if c := objc.Msg(tf, "textColor"); !objc.Send[bool](c, "isEqual:", step.want.color) {
+					t.Errorf("%s: text color = %s, want %s", step.name,
+						objc.GoString(objc.Msg(c, "description")), objc.GoString(objc.Msg(step.want.color, "description")))
+				}
+			}
+
+			if a := objc.Send[int64](tf, "alignment"); a != step.want.align {
+				t.Errorf("%s: alignment = %d, want %d", step.name, a, step.want.align)
+			}
+		}
+	})
+}
