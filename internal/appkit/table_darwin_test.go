@@ -150,3 +150,63 @@ func TestTableWideColumnsCellsAndSelection(t *testing.T) {
 		}
 	})
 }
+
+// echoSrc shows each cell's column identifier as its text.
+type echoSrc struct{ rows int }
+
+func (s echoSrc) NumberOfRows() int                    { return s.rows }
+func (echoSrc) CellText(_ int, column string) CellText { return CellText{Text: column} }
+func (echoSrc) RowSeparator(int) bool                  { return false }
+
+// checkColumnIDs reports cells whose text is not their column's identifier.
+func checkColumnIDs(t *testing.T, tbl *Table, step string) {
+	t.Helper()
+
+	for ci, col := range objc.ArrayItems(objc.Msg(tbl.View, "tableColumns")) {
+		want := objc.GoString(objc.Msg(col, "identifier"))
+
+		for row := range 3 {
+			cv := objc.Msg(tbl.View, "viewAtColumn:row:makeIfNecessary:", int64(ci), int64(row), true)
+			if got := StringValue(objc.Msg(cv, "textField")); got != want {
+				t.Errorf("%s: cell (%d, column %d) = %q, want %q", step, row, ci, got, want)
+			}
+		}
+	}
+}
+
+// TestTableColumnIDsAfterMoveAndReplace checks that cells and width changes
+// reach the right column after the user reorders columns and after the
+// columns are replaced.
+func TestTableColumnIDsAfterMoveAndReplace(t *testing.T) {
+	onMain(t, func() {
+		tbl := NewTable(echoSrc{rows: 3}, TableOptions{})
+		win := NewWindow("table-column-ids", MakeRect(0, 0, 800, 300))
+		defer objc.Msg(win, "close")
+
+		AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+
+		tbl.SetColumns([]TableColumn{{ID: "a", Width: 80}, {ID: "b", Width: 80}, {ID: "c", Width: 80}})
+		tbl.Reload()
+		checkColumnIDs(t, tbl, "initial")
+
+		objc.Msg(tbl.View, "moveColumn:toColumn:", int64(2), int64(0))
+		tbl.Reload()
+		checkColumnIDs(t, tbl, "after move")
+
+		tbl.SetColumnWidth("b", 222)
+
+		if w := objc.Send[float64](objc.Msg(tbl.View, "tableColumnWithIdentifier:", objc.String("b")), "width"); w != 222 {
+			t.Errorf("after move: column b width = %v, want 222", w)
+		}
+
+		tbl.SetColumns([]TableColumn{{ID: "x", Width: 90}, {ID: "y", Width: 90}})
+		tbl.Reload()
+		checkColumnIDs(t, tbl, "after replace")
+
+		tbl.SetColumnWidth("y", 150)
+
+		if w := objc.Send[float64](objc.Msg(tbl.View, "tableColumnWithIdentifier:", objc.String("y")), "width"); w != 150 {
+			t.Errorf("after replace: column y width = %v, want 150", w)
+		}
+	})
+}

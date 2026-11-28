@@ -3,6 +3,10 @@
 package appkit
 
 import (
+	"math"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -45,6 +49,30 @@ type Table struct {
 	src     TableSource
 	opts    TableOptions
 	targets []objc.ID
+
+	// colIDs and colByID map the table's NSTableColumns to their
+	// identifiers and back (rebuilt by SetColumns; the table retains them).
+	colIDs  map[objc.ID]string
+	colByID map[string]objc.ID
+
+	// cells holds what each grid cell's text field last received, so reused
+	// cells skip unchanged setters. A missing entry means unknown, so the
+	// map may be cleared at any time.
+	cells map[objc.ID]*gridCellState
+	// rowH is the row height grid cells are laid out for.
+	rowH float64
+}
+
+// gridCellState is what a grid cell's text field was last given. Nil
+// font/color and alignUnknown mean unknown (always applied). Comparing
+// pointers is safe: the text field retains its font and color, so their
+// addresses cannot be reused while recorded here.
+type gridCellState struct {
+	tf, font, color objc.ID
+	align           int64
+	// rowH and textH are the row and text heights the text field's frame
+	// was computed for (zero: not laid out yet).
+	rowH, textH float64
 }
 
 const (
@@ -61,6 +89,11 @@ const (
 	autoresizeMaxY     = uint64(1 << 5)
 	columnNoAutoSize   = uint64(0)
 	italicFontMask     = uint64(1)
+	alignUnknown       = int64(-1)
+	// cellInset is the text field's leading and trailing inset in a cell.
+	cellInset = 2.0
+	// maxCellStates bounds Table.cells (entries of freed cells linger).
+	maxCellStates = 8192
 )
 
 var (
@@ -91,8 +124,22 @@ var (
 		}
 	})
 
+	// rowViewNS and gridCellNS are the retained identifier NSStrings.
+	rowViewNS, gridCellNS objc.ID
+	// labelColor and secondaryColor are the retained system text colors.
+	labelColor, secondaryColor objc.ID
+	// textHeights caches a single-line label's height per grid font;
+	// heightLabel is the label measuring them.
+	textHeights = map[objc.ID]float64{}
+	// spanAttrs caches retained {font, label color} dictionaries per font.
+	spanAttrs   = map[objc.ID]objc.ID{}
+	heightLabel objc.ID
+
 	fontsOnce                         bool
 	fontRegular, fontItalic, fontMono objc.ID
+	// measureRegular and measureMono are retained {NSFont: font} attribute
+	// dictionaries for measuring text, rebuilt with the fonts.
+	measureRegular, measureMono objc.ID
 )
 
 // SetGridFontSize changes the grid and mono cell font size (tables must be
@@ -107,21 +154,120 @@ func SetGridFontSize(size float64) {
 	if fontsOnce {
 		fontsOnce = false
 
-		for _, f := range []objc.ID{fontRegular, fontItalic, fontMono} {
+		for _, f := range []objc.ID{fontRegular, fontItalic, fontMono, measureRegular, measureMono} {
 			objc.Release(f)
 		}
+
+		measureRegular, measureMono = objc.Nil, objc.Nil
+
+		clear(textHeights)
+
+		for _, a := range spanAttrs {
+			objc.Release(a)
+		}
+
+		clear(spanAttrs)
 	}
 }
 
 // GridFontSize returns the current grid cell font size.
 func GridFontSize() float64 { return gridFontSize }
 
-// attributed builds an attributed string from colored spans.
+// attributed builds an attributed string from colored spans in one pass:
+// one string with the font and label color, then one color attribute per
+// run of colored text. It falls back to attributedPerSpan if NSString's
+// length disagrees with the UTF-16 length counted in Go.
 func attributed(spans []Span, font objc.ID) objc.ID {
 	if font == objc.Nil {
 		font, _, _ = gridFonts()
 	}
 
+	text, runs, length := spanRuns(spans)
+
+	s := objc.String(text)
+	if s == objc.Nil || objc.Send[uint64](s, "length") != length {
+		return attributedPerSpan(spans, font)
+	}
+
+	out := objc.Msg(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"),
+		"initWithString:attributes:", s, spanAttributes(font))
+
+	_, colorKey := attributeKeys()
+	for _, r := range runs {
+		objc.Msg(out, "addAttribute:value:range:", colorKey, r.color, r.rng)
+	}
+
+	return objc.Msg(out, "autorelease")
+}
+
+// colorRun is a run of text in one color, as a UTF-16 range.
+type colorRun struct {
+	color objc.ID
+	rng   nsRange
+}
+
+// spanRuns concatenates the spans' text as attributedPerSpan shows it (each
+// span cut at its first NUL and without a leading byte order mark, spans
+// that are not valid UTF-8 dropped) and
+// returns the runs of non-nil colors, adjacent equal colors merged, with
+// the text's UTF-16 length.
+func spanRuns(spans []Span) (text string, runs []colorRun, length uint64) {
+	var b strings.Builder
+
+	for _, sp := range spans {
+		t := sp.Text
+		if i := strings.IndexByte(t, 0); i >= 0 {
+			t = t[:i]
+		}
+
+		// NSString drops one leading byte order mark from UTF-8.
+		t = strings.TrimPrefix(t, "\ufeff")
+
+		if !utf8.ValidString(t) || t == "" {
+			continue
+		}
+
+		var n uint64
+		for _, r := range t {
+			n++
+			if r >= 0x10000 {
+				n++
+			}
+		}
+
+		b.WriteString(t)
+
+		if sp.Color != objc.Nil {
+			if k := len(runs) - 1; k >= 0 && runs[k].color == sp.Color && runs[k].rng.Location+runs[k].rng.Length == length {
+				runs[k].rng.Length += n
+			} else {
+				runs = append(runs, colorRun{color: sp.Color, rng: nsRange{Location: length, Length: n}})
+			}
+		}
+
+		length += n
+	}
+
+	return b.String(), runs, length
+}
+
+// spanAttributes returns the cached {font, label color} attributes for
+// font (released when the grid font size changes).
+func spanAttributes(font objc.ID) objc.ID {
+	if a, ok := spanAttrs[font]; ok {
+		return a
+	}
+
+	fontKey, colorKey := attributeKeys()
+	a := objc.Retain(objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
+		objc.Array(font, textColor(false)), objc.Array(fontKey, colorKey)))
+	spanAttrs[font] = a
+
+	return a
+}
+
+// attributedPerSpan builds an attributed string span by span.
+func attributedPerSpan(spans []Span, font objc.ID) objc.ID {
 	fontKey, colorKey := attributeKeys()
 	out := objc.Msg(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"), "init")
 
@@ -179,14 +325,14 @@ func MeasureGridTextWidth(text string, mono bool) float64 {
 	var w float64
 
 	objc.WithPool(func() {
-		regular, _, monoFont := gridFonts()
+		gridFonts()
 
-		font := regular
+		attrs := measureRegular
 		if mono {
-			font = monoFont
+			attrs = measureMono
 		}
 
-		if font == objc.Nil {
+		if attrs == objc.Nil {
 			return
 		}
 
@@ -195,9 +341,6 @@ func MeasureGridTextWidth(text string, mono bool) float64 {
 			return
 		}
 
-		fontKey, _ := attributeKeys()
-		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
-			objc.Array(font), objc.Array(fontKey))
 		w = objc.Send[Size](s, "sizeWithAttributes:", attrs).Width
 	})
 
@@ -211,9 +354,23 @@ func gridFonts() (regular, italic, mono objc.ID) {
 		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
 		fontItalic = objc.Retain(objc.Msg(fm, "convertFont:toHaveTrait:", fontRegular, italicFontMask))
 		fontMono = objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", gridMonoSize, 0.0))
+		measureRegular = fontAttributes(fontRegular)
+		measureMono = fontAttributes(fontMono)
 	}
 
 	return fontRegular, fontItalic, fontMono
+}
+
+// fontAttributes returns a retained {NSFont: font} dictionary (nil for a nil
+// font).
+func fontAttributes(font objc.ID) objc.ID {
+	if font == objc.Nil {
+		return objc.Nil
+	}
+
+	fontKey, _ := attributeKeys()
+
+	return objc.Retain(objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey))
 }
 
 func tableMethods() []objc.Method {
@@ -237,9 +394,9 @@ func tableMethods() []objc.Method {
 				return objc.Nil
 			}
 
-			c := t.src.CellText(int(row), objc.GoString(objc.Msg(col, "identifier")))
+			c := t.src.CellText(int(row), t.columnID(col))
 
-			return gridCell(tv, c)
+			return t.gridCell(tv, c)
 		}},
 		{Sel: "tableView:rowViewForRow:", Fn: func(self objc.ID, _ objc.SEL, tv objc.ID, row int64) objc.ID {
 			defer enterDelegate()()
@@ -279,6 +436,8 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	if h <= 0 {
 		h = defaultRowHeight
 	}
+
+	t.rowH = h
 
 	objc.Msg(t.View, "setStyle:", tableStylePlain)
 	objc.Msg(t.View, "setRowHeight:", h)
@@ -330,8 +489,16 @@ func (t *Table) SetColumns(cols []TableColumn) {
 		objc.Msg(t.View, "removeTableColumn:", c)
 	}
 
+	clear(t.cells)
+
+	t.colIDs = make(map[objc.ID]string, len(cols))
+	t.colByID = make(map[string]objc.ID, len(cols))
+
 	for _, c := range cols {
 		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
+		t.colIDs[col] = c.ID
+		t.colByID[c.ID] = col
+
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
 
 		if c.ToolTip != "" {
@@ -367,14 +534,39 @@ func (t *Table) SetColumnWidth(id string, width float64) {
 		return
 	}
 
-	if i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(id)); i >= 0 {
-		col := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
-		if maxW := objc.Send[float64](col, "maxWidth"); width > maxW {
-			objc.Msg(col, "setMaxWidth:", width)
+	col, ok := t.colByID[id]
+	if !ok {
+		i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(id))
+		if i < 0 {
+			return
 		}
 
-		objc.Msg(col, "setWidth:", width)
+		col = objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
 	}
+
+	if maxW := objc.Send[float64](col, "maxWidth"); width > maxW {
+		objc.Msg(col, "setMaxWidth:", width)
+	}
+
+	objc.Msg(col, "setWidth:", width)
+}
+
+// columnID returns the identifier of one of the table's columns.
+func (t *Table) columnID(col objc.ID) string {
+	if id, ok := t.colIDs[col]; ok {
+		return id
+	}
+
+	return objc.GoString(objc.Msg(col, "identifier"))
+}
+
+// identifierString returns the retained NSString for s cached in *p.
+func identifierString(p *objc.ID, s string) objc.ID {
+	if *p == objc.Nil {
+		*p = objc.Retain(objc.String(s))
+	}
+
+	return *p
 }
 
 // Reload reloads everything.
@@ -406,9 +598,7 @@ func (t *Table) ClickedColumn() string {
 		return ""
 	}
 
-	c := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
-
-	return objc.GoString(objc.Msg(c, "identifier"))
+	return t.columnID(objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i)))
 }
 
 // ScrollToColumn scrolls horizontally so the column is visible.
@@ -472,7 +662,9 @@ type nsRange struct {
 }
 
 func (t *Table) rowView(tv objc.ID, row int) objc.ID {
-	rv := objc.Msg(tv, "makeViewWithIdentifier:owner:", objc.String(rowViewID), objc.Nil)
+	rowID := identifierString(&rowViewNS, rowViewID)
+
+	rv := objc.Msg(tv, "makeViewWithIdentifier:owner:", rowID, objc.Nil)
 	if rv == objc.Nil {
 		// Create the row view at its final height so autoresizing never
 		// moves the separator, and put the separator on the bottom edge in
@@ -481,7 +673,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 
 		h := objc.Send[float64](tv, "rowHeight")
 		rv = objc.Msg(objc.Msg(objc.Cls("NSTableRowView"), "alloc"), "initWithFrame:", MakeRect(0, 0, width, h))
-		SetIdentifier(rv, rowViewID)
+		objc.Msg(rv, "setIdentifier:", rowID)
 
 		y, mask := 0.0, autoresizeWidth|autoresizeMaxY
 		if objc.Send[bool](rv, "isFlipped") {
@@ -524,8 +716,7 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	col := ""
 
 	if colIdx >= 0 {
-		c := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(colIdx))
-		col = objc.GoString(objc.Msg(c, "identifier"))
+		col = t.columnID(objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(colIdx)))
 	}
 
 	for _, it := range t.opts.Menu(row, col) {
@@ -544,13 +735,36 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	}
 }
 
-func gridCell(tv objc.ID, c CellText) objc.ID {
-	cell := objc.Msg(tv, "makeViewWithIdentifier:owner:", objc.String(gridCellID), objc.Nil)
-	if cell == objc.Nil {
-		cell = newGridCell(gridCellID)
+func (t *Table) gridCell(tv objc.ID, c CellText) objc.ID {
+	cellID := identifierString(&gridCellNS, gridCellID)
+
+	cell := objc.Msg(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
+	isNew := cell == objc.Nil
+
+	if isNew {
+		cell = newGridCell(cellID, t.rowH)
 	}
 
-	tf := objc.Msg(cell, "textField")
+	t.fillGridCell(cell, isNew, c)
+
+	return cell
+}
+
+// fillGridCell shows c in a grid cell, sending only the setters whose value
+// changed since the cell was last filled. isNew marks a cell just made by
+// newGridCell, whose address may be that of a freed cell still recorded.
+func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
+	st := t.cells[cell]
+	if isNew || st == nil {
+		if t.cells == nil || len(t.cells) >= maxCellStates {
+			t.cells = make(map[objc.ID]*gridCellState, 256)
+		}
+
+		st = &gridCellState{tf: objc.Msg(cell, "textField"), align: alignUnknown}
+		t.cells[cell] = st
+	}
+
+	tf := st.tf
 
 	regular, italic, mono := gridFonts()
 
@@ -563,15 +777,26 @@ func gridCell(tv objc.ID, c CellText) objc.ID {
 		font = mono
 	}
 
-	objc.Msg(tf, "setFont:", font)
-	setSecondary(tf, c.Secondary)
+	if font != st.font {
+		objc.Msg(tf, "setFont:", font)
+		st.font = font
+	}
 
-	if c.Color != objc.Nil {
-		objc.Msg(tf, "setTextColor:", c.Color)
+	color := c.Color
+	if color == objc.Nil {
+		color = textColor(c.Secondary)
+	}
+
+	if color != st.color {
+		objc.Msg(tf, "setTextColor:", color)
+		st.color = color
 	}
 
 	if len(c.Spans) > 0 {
 		objc.Msg(tf, "setAttributedStringValue:", attributed(c.Spans, font))
+		// The attributed string may change the field's font, color and
+		// alignment.
+		st.font, st.color, st.align = objc.Nil, objc.Nil, alignUnknown
 	} else {
 		SetString(tf, c.Text)
 	}
@@ -581,34 +806,91 @@ func gridCell(tv objc.ID, c CellText) objc.ID {
 		align = TextAlignmentRight
 	}
 
-	objc.Msg(tf, "setAlignment:", align)
+	if align != st.align {
+		objc.Msg(tf, "setAlignment:", align)
+		st.align = align
+	}
 
-	return cell
+	if h := textHeight(font); st.rowH != t.rowH || st.textH != h {
+		t.layOutGridCell(cell, tf, h)
+		st.rowH, st.textH = t.rowH, h
+	}
 }
 
-func newGridCell(id string) objc.ID {
-	cell := objc.New("NSTableCellView")
-	SetIdentifier(cell, id)
+// layOutGridCell sizes cell to the row height and centers its text field
+// vertically, inset on both sides, aligned to the backing pixels. The text
+// field's autoresizing mask keeps that when the table sets the cell's width.
+// Frames instead of constraints keep the row layout that AppKit runs before
+// building each row's key-view loop from re-measuring every text field.
+func (t *Table) layOutGridCell(cell, tf objc.ID, h float64) {
+	w := objc.Send[Rect](cell, "frame").Size.Width
+	objc.Msg(cell, "setFrameSize:", Size{Width: w, Height: t.rowH})
+
+	// h is an alignment-rect height (intrinsicContentSize), so place the
+	// alignment rect and let the field add its insets. Like the constraint
+	// engine, round the vertical origin half up to the backing pixel grid.
+	scale := 1.0
+	if win := objc.Msg(t.View, "window"); win != objc.Nil {
+		scale = max(objc.Send[float64](win, "backingScaleFactor"), 1)
+	}
+
+	y := math.Floor((t.rowH-h)/2*scale+0.5) / scale
+	r := objc.Send[Rect](tf, "frameForAlignmentRect:", MakeRect(cellInset, y, max(w-2*cellInset, 0), h))
+	objc.Msg(tf, "setFrame:", r)
+}
+
+// textHeight returns the height of a single-line grid label in font.
+func textHeight(font objc.ID) float64 {
+	if h, ok := textHeights[font]; ok {
+		return h
+	}
+
+	if heightLabel == objc.Nil {
+		heightLabel = objc.Retain(Label("X", 0))
+	}
+
+	objc.Msg(heightLabel, "setFont:", font)
+	h := objc.Send[Size](heightLabel, "intrinsicContentSize").Height
+	textHeights[font] = h
+
+	return h
+}
+
+// textColor returns the retained label or secondary label color.
+func textColor(secondary bool) objc.ID {
+	if labelColor == objc.Nil {
+		labelColor = objc.Retain(SystemColor("labelColor"))
+		secondaryColor = objc.Retain(SystemColor("secondaryLabelColor"))
+	}
+
+	if secondary {
+		return secondaryColor
+	}
+
+	return labelColor
+}
+
+// newGridCell makes a grid cell for rows of height rowH. Its text field uses
+// frame layout (see layOutGridCell), never constraints.
+func newGridCell(id objc.ID, rowH float64) objc.ID {
+	cell := objc.Msg(objc.Msg(objc.Cls("NSTableCellView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, rowH))
+	objc.Msg(cell, "setIdentifier:", id)
 
 	tf := Label("", 0)
 	objc.Msg(tf, "setSelectable:", false)
 	objc.Msg(tf, "setUsesSingleLineMode:", true)
 	objc.Msg(tf, "setMaximumNumberOfLines:", int64(1))
-	UseAutoLayout(tf)
+	objc.Msg(tf, "setTranslatesAutoresizingMaskIntoConstraints:", true)
+	objc.Msg(tf, "setAutoresizingMask:", autoresizeWidth|autoresizeMinY|autoresizeMaxY)
 	objc.Msg(cell, "addSubview:", tf)
 	objc.Msg(cell, "setTextField:", tf)
-
-	Activate(
-		Equal(Anchor(tf, "leadingAnchor"), Anchor(cell, "leadingAnchor"), 2),
-		Equal(Anchor(tf, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2),
-		Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
-	)
 
 	return objc.Msg(cell, "autorelease")
 }
 
 // SetRowHeight changes the row height (for a new grid font size).
 func (t *Table) SetRowHeight(h float64) {
+	t.rowH = h
 	objc.Msg(t.View, "setRowHeight:", h)
 }
 

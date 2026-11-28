@@ -16,6 +16,10 @@ const (
 
 const headerFontSize = 11.0
 
+// headerAttrs is the retained {NSFont: header font} dictionary TextWidth
+// measures headers with (the header font never changes).
+var headerAttrs objc.ID
+
 // TextWidth returns the rendered single-line width of text in the grid's
 // regular or mono cell font, or in the table header font.
 func TextWidth(text string, font TextFont) float64 {
@@ -30,10 +34,11 @@ func TextWidth(text string, font TextFont) float64 {
 	var w float64
 
 	objc.WithPool(func() {
-		fontKey, _ := attributeKeys()
-		f := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", headerFontSize)
-		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", f, fontKey)
-		w = objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs).Width
+		if headerAttrs == objc.Nil {
+			headerAttrs = fontAttributes(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", headerFontSize))
+		}
+
+		w = objc.Send[Size](objc.String(text), "sizeWithAttributes:", headerAttrs).Width
 	})
 
 	return w
