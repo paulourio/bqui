@@ -380,30 +380,7 @@ func (e *Explorer) refilter() {
 }
 
 func (e *Explorer) textFilter() {
-	e.vis = make(map[uint64]bool)
-
-	var walk func(id uint64, ancestorMatch bool) bool
-
-	walk = func(id uint64, ancestorMatch bool) bool {
-		n, _ := e.tree.Node(id)
-		match := strings.Contains(strings.ToLower(n.Title), e.filter) && n.Kind != KindPlaceholder
-		childVisible := false
-
-		for _, k := range n.Children {
-			if walk(k, ancestorMatch || match) {
-				childVisible = true
-			}
-		}
-
-		visible := match || ancestorMatch || childVisible
-		if visible {
-			e.vis[id] = true
-		}
-
-		return visible
-	}
-
-	walk(RootID, false)
+	e.vis = e.tree.textVisible(e.filter)
 }
 
 func (e *Explorer) fail(id uint64, err error) func() {

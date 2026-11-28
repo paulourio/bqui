@@ -216,3 +216,20 @@ func TestExplorerFindFollowsRefresh(t *testing.T) {
 		t.Errorf("Find after Refresh returned the stale ID %d", id)
 	}
 }
+
+func TestExplorerFilterFoldsCaseCheaply(t *testing.T) {
+	e, l, scale := loadedScale(t, &mixedCaseBackend{})
+
+	l.do(func() { e.SetFilter("TABLE_000") })
+
+	if got := titles(e, l, scale); len(got) != 10 || got[0] != "Table_0000" {
+		t.Fatalf("filter table_000 shows %d tables (%v)", len(got), got)
+	}
+
+	l.do(func() {
+		allocs := testing.AllocsPerRun(10, func() { e.SetFilter("table_000") })
+		if allocs >= 500 {
+			t.Errorf("one filter keystroke: %.0f allocs, want < 500", allocs)
+		}
+	})
+}
