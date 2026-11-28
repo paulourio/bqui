@@ -45,6 +45,12 @@ func (s *Shell) ResetLayout() {
 	s.Explorer.Model.ResetExpansion()
 	s.Inspector.wantSeg = segSchema
 	s.Inspector.schema.SetColumnOrder(schemaColumnIDs)
+
+	// Columns sized by hand fit their content again.
+	for _, t := range []*appkit.Table{s.Results.Table, s.Inspector.preview.Table, s.History.Table, s.Runs.Table} {
+		t.ResetColumnWidths()
+	}
+
 	s.SelectSidebar(SidebarExplorer)
 	s.SelectTab(TabResults)
 	s.status("Layout reset.")
