@@ -68,6 +68,33 @@ func TestNilReceiverParity(t *testing.T) {
 	})
 }
 
+func TestRangeArgumentParity(t *testing.T) {
+	const nsNotFound = 1<<63 - 1
+
+	WithPool(func() {
+		for _, r := range []Range{{}, {Location: nsNotFound}, {Location: 1 << 63, Length: math.MaxUint64}, {Location: 5, Length: 7}} {
+			v := Msg(Cls("NSValue"), "valueWithRange:", r)
+			if got := sendGeneric[Range](v, "rangeValue"); got != r {
+				t.Errorf("valueWithRange:(%+v) read back %+v", r, got)
+			}
+
+			if !Send[bool](v, "isEqualToValue:", msgGeneric(Cls("NSValue"), "valueWithRange:", r)) {
+				t.Errorf("valueWithRange:(%+v) differs from the generic path", r)
+			}
+		}
+
+		set := Msg(Cls("NSIndexSet"), "indexSetWithIndexesInRange:", Range{Location: 10, Length: 5})
+		if n, first := Send[uint64](set, "count"), Send[uint64](set, "firstIndex"); n != 5 || first != 10 {
+			t.Errorf("indexSetWithIndexesInRange:{10,5}: count %d, firstIndex %d", n, first)
+		}
+
+		s := String("0123456789")
+		if got := GoString(Msg(s, "substringWithRange:", Range{Location: 2, Length: 3})); got != "234" {
+			t.Errorf("substringWithRange:{2,3} = %q", got)
+		}
+	})
+}
+
 // callbackClass implements the two delegate shapes bqui uses most: a void
 // notification and a table view-for-row style lookup.
 var callbackClass = LazyClass("BQUITestCallbackCost", "NSObject", nil, func() []Method {
@@ -141,7 +168,7 @@ func TestGenericPathCosts(t *testing.T) {
 			fn   func()
 		}{
 			{"Send[size]", func() { _ = Send[size](v, "sizeValue") }},
-			{"Msg(Range)", func() { _ = Msg(ms, "substringWithRange:", nsRange{Location: 1, Length: 3}) }},
+			{"Msg(16-byte struct)", func() { _ = Msg(ms, "substringWithRange:", nsRange{Location: 1, Length: 3}) }},
 			{"Msg(ID)", func() { _ = Msg(s, "isEqual:", s) }},
 			{"Number", func() { _ = Number(1 << 40) }},
 			{"ArrayItems(3)", func() { _ = ArrayItems(Array(s, s, s)) }},
