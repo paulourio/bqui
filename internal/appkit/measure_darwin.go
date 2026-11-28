@@ -4,16 +4,6 @@ package appkit
 
 import "github.com/paulourio/bqui/internal/objc"
 
-// TextFont selects the font TextWidth measures with.
-type TextFont int
-
-// Fonts for TextWidth.
-const (
-	FontRegular TextFont = iota
-	FontMono
-	FontHeader
-)
-
 const headerFontSize = 11.0
 
 // headerAttrs is the retained {NSFont: header font} dictionary TextWidth

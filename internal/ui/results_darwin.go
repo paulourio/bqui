@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -374,27 +373,30 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 
 	// Auto-fit: the widest of the header and the sampled cells, measured in
 	// the fonts they render with (proportional, so not by character count).
-	// The sample is read line by line, the order a row-level cell API serves.
-	header := make([]float64, len(p.cols))
-	texts := make([][]string, len(p.cols))
+	// The sample is read line by line, the order a row-level cell API serves,
+	// and bounded in cells, measures and text length.
+	lim := appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: maxW}.WithDefaults()
+	fit := make([]appkit.FitColumn, len(p.cols))
 
 	for i, c := range p.cols {
-		header[i] = appkit.TextWidth(c.Name, appkit.FontHeader)
+		fit[i].Header = c.Name
 	}
 
 	var cells []results.Cell
 
-	for line := range min(p.lines, sampleLines) {
+	n := appkit.FitSampleRows(int(min(p.lines, sampleLines)), len(p.cols), sampleLines, lim.Cells)
+	for line := range int64(n) {
 		cells = lineCells(p.grid, line, len(p.cols), cells)
 		for i, cell := range cells {
 			if cell.Kind == results.Value {
-				texts[i] = append(texts[i], results.FormatCell(p.cols[i].Type, cell.V))
+				text := appkit.ClipFitText(results.FormatCell(p.cols[i].Type, cell.V), lim.TextBytes)
+				fit[i].Texts = append(fit[i].Texts, appkit.FitCell{Text: text})
 			}
 		}
 	}
 
-	measure := func(s string) float64 { return appkit.TextWidth(s, appkit.FontRegular) }
-	widths := fitWidths(header, texts, measure, colPadding, colMinWidth, maxW)
+	measure := func(c appkit.FitCell) float64 { return appkit.TextWidth(c.Text, c.Font) }
+	widths := appkit.FitWidths(fit, measure, nil, lim)
 
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
@@ -418,43 +420,6 @@ func lineCells(g *results.Grid, line int64, n int, dst []results.Cell) []results
 	}
 
 	return dst
-}
-
-// fitWidths returns each column's width: the widest of its header width and
-// its measured texts, plus pad, clamped to [minW, maxW]. It measures each
-// distinct text once, longest first, and stops a column once it reaches
-// maxW, so the result equals measuring everything. texts is sorted in place.
-func fitWidths(header []float64, texts [][]string, measure func(string) float64, pad, minW, maxW float64) []float64 {
-	out := make([]float64, len(header))
-
-	for i, h := range header {
-		w := h + pad
-		col := texts[i]
-
-		slices.SortFunc(col, func(a, b string) int {
-			if c := cmp.Compare(len(b), len(a)); c != 0 {
-				return c
-			}
-
-			return strings.Compare(a, b)
-		})
-
-		for j, t := range col {
-			if w >= maxW {
-				break
-			}
-
-			if t == "" || (j > 0 && t == col[j-1]) {
-				continue
-			}
-
-			w = max(w, measure(t)+pad)
-		}
-
-		out[i] = min(max(w, minW), maxW)
-	}
-
-	return out
 }
 
 func (p *ResultsPane) checkFontSize(sync bool) {
