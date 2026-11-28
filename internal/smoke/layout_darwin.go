@@ -689,7 +689,7 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 		r.BottomTabsOK, r.BottomTabsDetail = checkBottomTabsFit(s)
 
 		total, vis, overflowed := appkit.ToolbarOverflow(s.Window)
-		r.ToolbarOK = total >= 6 && vis == total && len(overflowed) == 0
+		r.ToolbarOK = total >= 5 && vis == total && len(overflowed) == 0
 		r.ToolbarDetail = fmt.Sprintf("toolbar total=%d visible=%d hidden=%d (%v)", total, vis, len(overflowed), overflowed)
 	})
 }
@@ -1044,8 +1044,8 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 
 func checkNarrowToolbar(s *ui.Shell) []string {
 	_, vis, over := appkit.ToolbarOverflow(s.Window)
-	if vis < 6 {
-		return []string{fmt.Sprintf("toolbar@900x600 visible=%d < 6 over=%v", vis, over)}
+	if vis < 5 {
+		return []string{fmt.Sprintf("toolbar@900x600 visible=%d < 5 over=%v", vis, over)}
 	}
 
 	if len(over) > 0 {

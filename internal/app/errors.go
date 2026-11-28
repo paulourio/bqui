@@ -57,10 +57,10 @@ func Explain(err error) Problem {
 		return Problem{
 			Title:  "Can't run jobs in this project",
 			Detail: clean(msg),
-			Hint:   "Choose a billing project you can run queries in from the project menu in the toolbar.",
+			Hint:   "Choose a billing project you can run queries in from the project menu atop the sidebar.",
 		}
 	case strings.Contains(lower, "error 403") || strings.Contains(lower, "access denied") || strings.Contains(lower, "permission"):
-		return Problem{Title: "Permission denied", Detail: clean(msg), Hint: "Ask for access, or pick another billing project in the toolbar."}
+		return Problem{Title: "Permission denied", Detail: clean(msg), Hint: "Ask for access, or pick another billing project atop the sidebar."}
 	case errors.Is(err, bq.ErrQueryFailed):
 		return Problem{Title: "Query failed", Detail: clean(msg)}
 	}

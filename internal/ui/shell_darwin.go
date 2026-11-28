@@ -46,8 +46,6 @@ const (
 	windowAutosaveID               = "BQUIMainWindow"
 	editorShare                    = 0.55
 	projectsTimeout                = 30 * time.Second
-	projectPickerW                 = 80
-	projectPickerMinW              = 64
 	bottomTabFontSize              = 11.0
 	bottomTabPadding               = 12.0
 	bottomTabMinWidth              = 36.0
@@ -143,7 +141,7 @@ type Shell struct {
 	opts     Options
 	settings *store.Settings
 	billing  atomic.Pointer[string] // readable from any goroutine
-	projects objc.ID                // toolbar project picker (NSPopUpButton)
+	projects objc.ID                // sidebar project picker (NSPopUpButton)
 	all      []string
 
 	projectsLoading bool
@@ -578,15 +576,13 @@ func (s *Shell) menus() []appkit.Menu {
 	}
 }
 
-func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
-	s.projects = objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, projectPickerW, 24), false)
+// newProjectPicker builds the billing project picker shown atop the
+// sidebar; it stretches to the sidebar width and truncates long IDs.
+func (s *Shell) newProjectPicker() objc.ID {
+	s.projects = objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false)
 	appkit.UseAutoLayout(s.projects)
 	appkit.SetCompressionResistance(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetHuggingPriority(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-	appkit.Activate(
-		appkit.GreaterOrEqualConst(appkit.Anchor(s.projects, "widthAnchor"), projectPickerMinW),
-		appkit.LessOrEqualConst(appkit.Anchor(s.projects, "widthAnchor"), projectPickerW),
-	)
 
 	if cell := objc.Msg(s.projects, "cell"); cell != objc.Nil {
 		objc.Msg(cell, "setLineBreakMode:", lineBreakTruncatingTail)
@@ -597,10 +593,13 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 	objc.Msg(s.projects, "setTarget:", objc.NewTarget(func(objc.ID) { s.onProjectPicked() }))
 	objc.Msg(s.projects, "setAction:", objc.Sel(objc.ActionSelector))
 
+	return s.projects
+}
+
+func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 	return []*appkit.ToolbarItem{
 		{Kind: appkit.ToolbarToggleSidebar},
 		{Kind: appkit.ToolbarSidebarSeparator},
-		{ID: "project", Kind: appkit.ToolbarCustomView, Label: "Project", View: s.projects, VisibilityPriority: appkit.ToolbarVisibilityHigh},
 		{Kind: appkit.ToolbarFlexibleSpace},
 		{ID: "run", Kind: appkit.ToolbarButton, Label: "Run", Symbol: "play.fill", ToolTip: "Run (⌘↩)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.RequestRun(false) }},
 		{ID: "stop", Kind: appkit.ToolbarButton, Label: "Stop", Symbol: "stop.fill", ToolTip: "Stop (⌘.)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: s.Stop},
@@ -637,7 +636,7 @@ func (s *Shell) RunSQL(sql string) {
 	}
 
 	if s.settings.BillingProject == "" {
-		s.status("Choose a billing project in the toolbar first.")
+		s.status("Choose a billing project atop the sidebar first.")
 
 		return
 	}

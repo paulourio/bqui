@@ -20,13 +20,17 @@ const (
 	SidebarWorkbooks
 )
 
-// sidebar stacks the Explorer and Workbooks panes under a switcher.
+// sidebar stacks the Explorer and Workbooks panes under the billing project
+// picker and a switcher.
 func (s *Shell) sidebar() objc.ID {
 	s.Workbooks = newWorkbooksPane(s)
 	s.sideTabs = appkit.NewSegmented([]string{"Explorer", "Workbooks"}, s.SelectSidebar)
 	s.sideViews = []objc.ID{s.Explorer.View, s.Workbooks.View}
 
 	v := appkit.NewView()
+	picker := s.newProjectPicker()
+	objc.Msg(v, "addSubview:", picker)
+
 	appkit.UseAutoLayout(s.sideTabs.View)
 	objc.Msg(v, "addSubview:", s.sideTabs.View)
 
@@ -40,7 +44,10 @@ func (s *Shell) sidebar() objc.ID {
 
 	safeTop := objc.Msg(objc.Msg(v, "safeAreaLayoutGuide"), "topAnchor")
 	appkit.Activate(
-		appkit.Equal(appkit.Anchor(s.sideTabs.View, "topAnchor"), safeTop, sidebarInset),
+		appkit.Equal(appkit.Anchor(picker, "topAnchor"), safeTop, sidebarInset),
+		appkit.Equal(appkit.Anchor(picker, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), sidebarInset),
+		appkit.Equal(appkit.Anchor(picker, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -sidebarInset),
+		appkit.Equal(appkit.Anchor(s.sideTabs.View, "topAnchor"), appkit.Anchor(picker, "bottomAnchor"), sidebarInset),
 		appkit.Equal(appkit.Anchor(s.sideTabs.View, "centerXAnchor"), appkit.Anchor(v, "centerXAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(s.sideTabs.View, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
