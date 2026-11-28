@@ -290,7 +290,7 @@ func (w *Workspace) docKeyLocked() string {
 }
 
 // DocPath is the path the editor's document resolves as, for its editor
-// URI and its bqlang.toml configuration: the query file, or a virtual file
+// URI and its .bqlang/config.toml configuration: the query file, or a virtual file
 // at the library root for a job document or an unlinked buffer
 // (docs/config.md: text without a path resolves at the library root). It is
 // "" when there is neither a file nor a library.

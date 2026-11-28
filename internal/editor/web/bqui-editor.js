@@ -153,7 +153,7 @@
   // didOpen/didChange/didClose but not in requests: a mixed-case path would
   // make every request name a document the server never opened. macOS
   // volumes are case-insensitive by default, so the server still finds the
-  // file's bqlang.toml through the lowercased path.
+  // file's .bqlang/config.toml through the lowercased path.
   function showModel(ed, path, text) {
     var uri = monaco.Uri.file(path.toLowerCase());
     var cur = ed.getModel();
@@ -181,7 +181,7 @@
         // p: { text, doc?, path?, view?, line?, character? }. Reports pending
         // for the outgoing document go first, tagged with its key. With a
         // path the document gets its own model under that file URI, so the
-        // language server resolves the file's bqlang.toml.
+        // language server resolves the file's .bqlang/config.toml.
         state.flushReports();
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
@@ -341,7 +341,7 @@
     },
     // selfTest is used by the smoke harness: it exercises completion, markers
     // and semantic tokens end to end and reports what Monaco actually shows.
-    // optionsProbe reports the live editor options that bqlang.toml [ui.editor]
+    // optionsProbe reports the live editor options that the user file's [ui.editor]
     // sets, and the model's URI (smoke checks).
     optionsProbe: function () {
       var ed = state.editor, O = monaco.editor.EditorOption;

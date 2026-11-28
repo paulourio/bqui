@@ -14,7 +14,7 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// configResult captures a workbook's bqlang.toml reaching bqpls through the
+// configResult captures a workbook's .bqlang/config.toml reaching bqpls through the
 // query's real file URI.
 type configResult struct {
 	Formatted string // the query after Format, with the workbook's style
@@ -34,8 +34,8 @@ type configResult struct {
 
 const configSQL = "SELECT a FROM t WHERE b = 1"
 
-// configFlow writes a bqlang.toml that lowercases keywords next to the open
-// query and formats it through bqpls. Only a document under its real path
+// configFlow writes a .bqlang/config.toml that lowercases keywords next to
+// the open query and formats it through bqpls. Only a document under its real path
 // can find that file; the old fixed editor URI kept the default upper case.
 func configFlow(s *ui.Shell, dir string) configResult {
 	var r configResult
@@ -47,14 +47,20 @@ func configFlow(s *ui.Shell, dir string) configResult {
 		return r
 	}
 
-	cfg := filepath.Join(filepath.Dir(q.Path), bqconfig.FileName)
-	if err := os.WriteFile(cfg, []byte("[format]\nkeyword_style = \"LOWER_CASE\"\n"), filePerm); err != nil {
+	cfg := bqconfig.FolderConfigPath(filepath.Dir(q.Path))
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o750); err != nil {
 		r.Err = err.Error()
 
 		return r
 	}
 
-	defer func() { _ = os.Remove(cfg) }()
+	defer func() { _ = os.RemoveAll(filepath.Dir(cfg)) }()
+
+	if err := os.WriteFile(cfg, []byte("[format]\nkeyword_style = \"LOWER_CASE\"\n"), filePerm); err != nil {
+		r.Err = err.Error()
+
+		return r
+	}
 
 	sqlIs := func(want string) func() bool {
 		return func() bool { return s.Workspace.Tab().SQL == want }

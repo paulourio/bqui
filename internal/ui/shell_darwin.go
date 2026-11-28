@@ -88,7 +88,7 @@ type Options struct {
 	// AutosaveSuffix is appended to the AppKit autosave names (window
 	// frame, split views), so tests keep their own.
 	AutosaveSuffix string
-	// Config resolves bqlang.toml configuration for runs and for the
+	// Config resolves .bqlang/config.toml configuration for runs and for the
 	// editor's bqpls, from one shared cache (nil: default locations).
 	Config *bqconfig.Loader
 }
@@ -520,7 +520,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "About " + AppName, Action: "orderFrontStandardAboutPanel:"},
 			{},
 			{Title: "Settings…", Key: ",", Run: s.ShowPreferences},
-			{Title: "Open bqlang.toml", Run: s.OpenUserConfig},
+			{Title: "Open bqlang Settings File", Run: s.OpenUserConfig},
 			{},
 			{Title: "Hide " + AppName, Action: "hide:", Key: "h"},
 			{Title: "Hide Others", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
@@ -667,7 +667,7 @@ func (s *Shell) RunSQL(sql string) {
 	app.ApplyPreferences(s.settings.Prefs, &req)
 
 	if err := s.applyConfig(&req); err != nil {
-		s.status("bqlang.toml: " + err.Error())
+		s.status("bqlang config: " + err.Error())
 
 		return
 	}
@@ -686,18 +686,18 @@ func (s *Shell) RunSQL(sql string) {
 	s.showRun(run)
 }
 
-// Config is the shared bqlang.toml loader (smoke checks).
+// Config is the shared configuration loader (smoke checks).
 func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 
-// ApplyUserSettings applies the [ui] table of the user's bqlang.toml to the
-// editor. It runs at launch and whenever the app comes to the front, so
-// edits made in another editor take effect without a restart.
+// ApplyUserSettings applies the [ui] table of the user file to the editor.
+// It runs at launch and whenever the app comes to the front, so edits made
+// in another editor take effect without a restart.
 func (s *Shell) ApplyUserSettings() {
 	path := s.Workspace.DocPath()
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
-		s.status("bqlang.toml: " + err.Error())
+		s.status("bqlang config: " + err.Error())
 
 		return
 	}
@@ -733,7 +733,7 @@ func (s *Shell) ApplyUserSettings() {
 }
 
 // applyConfig adds the labels and byte limit of the open document's
-// bqlang.toml configuration to a run.
+// .bqlang/config.toml configuration to a run.
 func (s *Shell) applyConfig(req *bq.QueryRequest) error {
 	path := s.Workspace.DocPath()
 

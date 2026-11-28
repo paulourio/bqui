@@ -358,7 +358,7 @@ func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset boo
 	return st
 }
 
-// configLoader resolves bqlang.toml for runs and the editor. Smoke runs use
+// configLoader resolves .bqlang/config.toml for runs and the editor. Smoke runs use
 // a user file of their own, so they never read the machine's.
 func configLoader(smokeDir string) *bqconfig.Loader {
 	var opts []bqconfig.LoaderOption
@@ -375,7 +375,7 @@ func configLoader(smokeDir string) *bqconfig.Loader {
 }
 
 // migratePreferences moves the byte limit, cost warning and spill limit
-// from settings.json into the user's bqlang.toml, once. Settings that are not
+// from settings.json into the user's config.toml, once. Settings that are not
 // persisted (fake and smoke runs) are never migrated.
 func migratePreferences(settings *store.Settings, settingsPath, userFile string) {
 	if settingsPath == "" {
@@ -384,7 +384,7 @@ func migratePreferences(settings *store.Settings, settingsPath, userFile string)
 
 	p, ok, err := app.MigratePreferences(settings.Prefs, userFile)
 	if err != nil {
-		slog.Default().Warn("preferences not moved to bqlang.toml", "err", err)
+		slog.Default().Warn("preferences not moved to the bqlang user file", "err", err)
 
 		return
 	}
@@ -395,10 +395,10 @@ func migratePreferences(settings *store.Settings, settingsPath, userFile string)
 
 	settings.Prefs = p
 	if err := settings.Save(settingsPath); err != nil {
-		slog.Default().Warn("saving settings after the move to bqlang.toml", "err", err)
+		slog.Default().Warn("saving settings after the move to the bqlang user file", "err", err)
 	}
 
-	slog.Default().Info("moved preferences to bqlang.toml", "path", userFile)
+	slog.Default().Info("moved preferences to the bqlang user file", "path", userFile)
 }
 
 func smokeAutosaveSuffix(phase string) string {

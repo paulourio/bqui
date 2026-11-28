@@ -12,7 +12,7 @@ import (
 
 func TestMigratePreferences(t *testing.T) {
 	dir := t.TempDir()
-	user := filepath.Join(dir, "bqlang", "bqlang.toml")
+	user := filepath.Join(dir, "bqlang", bqconfig.FileName)
 	prefs := store.Preferences{Location: "EU", MaxBytesBilled: 10e9, CostWarningUSD: 1.5, MaxSpillBytes: 20e9}
 
 	got, ok, err := MigratePreferences(prefs, user)

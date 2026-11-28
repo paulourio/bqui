@@ -46,7 +46,7 @@ type Document struct {
 	Key, Text, View string
 	// Path names the document's file (or a virtual file at the library
 	// root); the page shows it under that file URI, so bqpls resolves the
-	// file's bqlang.toml. "" keeps the current model.
+	// file's .bqlang/config.toml. "" keeps the current model.
 	Path            string
 	Line, Character int
 }
@@ -74,7 +74,7 @@ type RunRequest struct {
 type EditorOptions struct {
 	LSP *bqconfig.LSPOptions
 	// Config is shared with the in-process bqpls, so the editor and runs
-	// resolve bqlang.toml from one cache.
+	// resolve .bqlang/config.toml from one cache.
 	Config      *bqconfig.Loader
 	Inspectable bool
 	OnRun       func(RunRequest)            // main thread

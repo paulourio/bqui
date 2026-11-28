@@ -29,7 +29,12 @@ func loadConfig(t *testing.T, user, folder string) *bqconfig.LoadedConfig {
 	}
 
 	if folder != "" {
-		if err := os.WriteFile(filepath.Join(root, "home", "lib", bqconfig.FileName), []byte(folder), 0o600); err != nil {
+		cfgPath := bqconfig.FolderConfigPath(filepath.Join(root, "home", "lib"))
+		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(cfgPath, []byte(folder), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

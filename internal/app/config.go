@@ -11,7 +11,8 @@ import (
 )
 
 // ApplyConfig sets a query request's job labels and byte limit from the
-// bqlang.toml configuration of the query's file (docs/config.md in bqlang).
+// .bqlang/config.toml configuration of the query's file (docs/config.md in
+// bqlang).
 // Labels come from the user file, the billing project and the folder chain;
 // the byte limit is the strictest of the request's and the configuration's.
 func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest) error {

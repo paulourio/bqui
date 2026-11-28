@@ -66,7 +66,7 @@ func (s *Shell) ShowPreferences() {
 func (s *Shell) newPrefsWindow() *prefsWindow {
 	p := &prefsWindow{window: appkit.NewPanelWindow(AppName+" Settings", appkit.MakeRect(0, 0, prefsWidth, prefsHeight))}
 
-	// The byte limit, cost warning and spill limit live in bqlang.toml.
+	// The byte limit, cost warning and spill limit live in the user file.
 	labels := []string{"Default location:", "Default dataset:"}
 	placeholders := []string{"Automatic (where the data lives)", "project.dataset"}
 
@@ -92,7 +92,7 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 		}
 	})
 
-	configButton := appkit.Button("Open bqlang.toml", s.OpenUserConfig)
+	configButton := appkit.Button("Open bqlang Settings File", s.OpenUserConfig)
 
 	rows = append(rows,
 		[]objc.ID{appkit.GridEmptyCell(), p.message},
@@ -113,7 +113,7 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 }
 
 func (s *Shell) applyPrefsWindow() {
-	// Preferences that moved to bqlang.toml pass through unchanged; they
+	// Preferences that moved to the user file pass through unchanged; they
 	// are only set for users whose user file predates the move.
 	f := s.prefs.fields
 	text := s.settings.Prefs.Text()
@@ -148,7 +148,7 @@ func (p *prefsWindow) setMessage(text string) {
 	objc.Msg(p.message, "setLineBreakMode:", mode)
 }
 
-// OpenUserConfig opens the user's bqlang.toml in its default editor,
+// OpenUserConfig opens the user's bqlang config.toml in its default editor,
 // creating it first. Edits apply when bqui comes back to the front.
 func (s *Shell) OpenUserConfig() {
 	path := s.opts.Config.UserConfigPath()
@@ -179,7 +179,7 @@ func (s *Shell) ApplyPreferences(text store.PreferenceText) error {
 
 	s.settings.Prefs = p
 	s.saveSettings()
-	s.ApplyUserSettings() // the spill limit: bqlang.toml, else the old preference
+	s.ApplyUserSettings() // the spill limit: the user file, else the old preference
 	s.Editor.ConfigureLSP(s.lspOptions())
 
 	return nil

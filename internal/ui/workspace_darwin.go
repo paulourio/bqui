@@ -87,7 +87,7 @@ func (s *Shell) restoreWorkspace() {
 
 // syncDocPath moves the editor's document under its current path after the
 // open query or its workbook is renamed or moved, so bqpls resolves the new
-// folder's bqlang.toml.
+// folder's .bqlang/config.toml.
 func (s *Shell) syncDocPath() {
 	if path := s.Workspace.DocPath(); path != s.docPath {
 		s.docPath = path

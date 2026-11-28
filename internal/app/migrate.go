@@ -16,12 +16,13 @@ import (
 
 // userConfigHeader starts a user file that bqui creates.
 const userConfigHeader = `# Your bqlang settings: bqui, bqfmt, bqlint and bqpls read this file.
-# See docs/config.md in bqlang. A bqlang.toml in a folder decides [format],
-# [lint] and [cost] for the queries below it; this file fills in elsewhere.
+# See docs/config.md in bqlang. A .bqlang/config.toml in a folder decides
+# [format], [lint] and [cost] for the queries below it; this file fills in
+# elsewhere.
 `
 
 // MigratePreferences moves the byte limit, the cost warning and the spill
-// limit from bqui's settings into the user's bqlang.toml, where they now
+// limit from bqui's settings into the user's config.toml, where they now
 // live. It only creates the file: when one already exists it is left alone
 // and the preferences stay in force (ok is false). The returned preferences
 // have the moved fields cleared when the migration happened.
