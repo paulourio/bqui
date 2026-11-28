@@ -654,3 +654,97 @@ func BenchmarkRetainedDecodedChunk(b *testing.B) {
 	b.ReportMetric(bytes/benchBatchRows, "B/row")
 	b.ReportMetric(objects/benchBatchRows, "objects/row")
 }
+
+const hugeBatchRows = 100_000
+
+// hugeBatch is one 100k-row Storage batch with its session.
+type hugeBatch struct {
+	sess   fixtureSession
+	raw    []byte
+	fields []results.Field
+}
+
+func newHugeBatch(b *testing.B) hugeBatch {
+	b.Helper()
+
+	sc, sm, raws := storageFixture(b, 1, hugeBatchRows)
+
+	return hugeBatch{sess: fixtureSession{sc: sc, schemaMsg: sm}, raw: raws[0], fields: storageFields()}
+}
+
+// grid spills and counts the batch as the app does; close removes the
+// spill file.
+func (h hugeBatch) grid(b *testing.B) (g *results.Grid, cs *countingStore, closeFn func()) {
+	b.Helper()
+
+	spill, err := newStorageSpill(b.TempDir(), h.sess, h.fields)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	cs = &countingStore{ChunkStore: spill}
+	g = results.NewGrid(h.fields, cs)
+
+	if err := results.AppendSpilled(g, spill, h.raw); err != nil {
+		b.Fatal(err)
+	}
+
+	g.Finish(nil)
+
+	return g, cs, func() { _ = spill.Close() }
+}
+
+// BenchmarkStorageHugeBatchMiss reads one random cell of a 100k-row batch
+// per op with caching off, so every op is a chunk miss: the worst case of
+// a viewport that crosses into an uncached part of a huge batch.
+func BenchmarkStorageHugeBatchMiss(b *testing.B) {
+	g, cs, closeFn := newHugeBatch(b).grid(b)
+	defer closeFn()
+
+	g.Release() // no caching: every read loads its chunk
+
+	_, lines, _ := g.Size()
+	rng := rand.New(rand.NewPCG(3, 4))
+	cs.loads = 0
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, _, err := g.Cell(rng.Int64N(lines), 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ReportMetric(float64(cs.loads)/float64(b.N), "loads/op")
+}
+
+// BenchmarkStorageHugeBatchScan reads every row of a fresh 100k-row grid
+// in order, as an export does: the regime that splitting a batch into
+// several chunks makes costlier. Building the grid is not timed.
+func BenchmarkStorageHugeBatchScan(b *testing.B) {
+	h := newHugeBatch(b)
+
+	var loads int
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		b.StopTimer()
+		g, cs, closeFn := h.grid(b)
+		b.StartTimer()
+
+		for row := range int64(hugeBatchRows) {
+			if _, err := g.Row(row); err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		b.StopTimer()
+		loads += cs.loads
+		g.Release()
+		closeFn()
+		b.StartTimer()
+	}
+
+	b.ReportMetric(float64(loads)/float64(b.N), "loads/op")
+}
