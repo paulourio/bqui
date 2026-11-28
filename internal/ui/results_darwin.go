@@ -65,7 +65,11 @@ func newResultsPane() *ResultsPane {
 	p := &ResultsPane{fontSize: appkit.GridFontSize()}
 	p.src = &gridSource{p: p}
 
-	p.Table = appkit.NewTable(p.src, appkit.TableOptions{Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine})
+	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
+		Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine,
+		// Columns fit the header and the first lines as they arrive.
+		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
+	})
 	p.status = appkit.WrappingLabel("", statusFontSize)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
 	p.empty = appkit.SecondaryLabel("Run a query with ⌘↩ to see results here.")
@@ -207,12 +211,11 @@ func (p *ResultsPane) Update(r *app.Run) {
 			first := p.lines == 0
 			p.lines = lines
 
+			// The table refits while its sample of lines fills.
+			p.Table.NoteRowsChanged()
+
 			if first {
-				p.Table.SetColumns(p.columns()) // widths sampled from real data
-				p.Table.Reload()
 				p.Table.ScrollToTop()
-			} else {
-				p.Table.NoteRowsChanged()
 			}
 		}
 	}
@@ -356,56 +359,30 @@ func seconds(d time.Duration) string {
 	return strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + "\u00a0s"
 }
 
-// columns builds table columns: a row-number gutter, then one per leaf with
-// a width sampled from the first lines.
+// columns builds table columns: a row-number gutter, then one per leaf.
+// The table fits the leaf columns to their header and first lines.
 func (p *ResultsPane) columns() []appkit.TableColumn {
+	out := []appkit.TableColumn{{ID: gutterID, Title: "Row", Width: p.gutterWidth(), MinWidth: 32, Fixed: true}}
+
+	for i, c := range p.cols {
+		out = append(out, appkit.TableColumn{
+			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
+			Width: colMinWidth, MinWidth: colMinWidth,
+		})
+	}
+
+	return out
+}
+
+// gutterWidth is the row-number gutter's width at the pane's font size.
+func (p *ResultsPane) gutterWidth() float64 {
 	fs := p.fontSize
 	if fs <= 0 {
 		fs = appkit.GridFontSize()
 		p.fontSize = fs
 	}
 
-	scale := fs / defaultGridFontSize
-	maxW := max(colMaxWidth, colMaxWidth*scale)
-	gutterW := max(gutterWidth, gutterWidth*scale)
-
-	out := []appkit.TableColumn{{ID: gutterID, Title: "Row", Width: gutterW, MinWidth: 32}}
-
-	// Auto-fit: the widest of the header and the sampled cells, measured in
-	// the fonts they render with (proportional, so not by character count).
-	// The sample is read line by line, the order a row-level cell API serves,
-	// and bounded in cells, measures and text length.
-	lim := appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: maxW}.WithDefaults()
-	fit := make([]appkit.FitColumn, len(p.cols))
-
-	for i, c := range p.cols {
-		fit[i].Header = c.Name
-	}
-
-	var cells []results.Cell
-
-	n := appkit.FitSampleRows(int(min(p.lines, sampleLines)), len(p.cols), sampleLines, lim.Cells)
-	for line := range int64(n) {
-		cells = lineCells(p.grid, line, len(p.cols), cells)
-		for i, cell := range cells {
-			if cell.Kind == results.Value {
-				text := appkit.ClipFitText(results.FormatCell(p.cols[i].Type, cell.V), lim.TextBytes)
-				fit[i].Texts = append(fit[i].Texts, appkit.FitCell{Text: text})
-			}
-		}
-	}
-
-	measure := func(c appkit.FitCell) float64 { return appkit.TextWidth(c.Text, c.Font) }
-	widths := appkit.FitWidths(fit, measure, nil, lim)
-
-	for i, c := range p.cols {
-		out = append(out, appkit.TableColumn{
-			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
-			Width: widths[i], MinWidth: colMinWidth,
-		})
-	}
-
-	return out
+	return max(gutterWidth, gutterWidth*fs/defaultGridFontSize)
 }
 
 // lineCells returns the first n cells of a visual line in dst (cells that
@@ -447,11 +424,9 @@ func (p *ResultsPane) checkFontSize(sync bool) {
 	})
 }
 
-func (p *ResultsPane) applyColumnWidths() {
-	for _, col := range p.columns() {
-		p.Table.SetColumnWidth(col.ID, col.Width)
-	}
-}
+// applyColumnWidths resizes the gutter for the font size; the table refits
+// the other columns itself.
+func (p *ResultsPane) applyColumnWidths() { p.Table.SetColumnWidth(gutterID, p.gutterWidth()) }
 
 func columnIndex(id string) (int, bool) {
 	if !strings.HasPrefix(id, colPrefix) {
@@ -528,6 +503,22 @@ func (s *gridSource) CellText(row int, column string) appkit.CellText {
 
 	if i == 0 {
 		s.p.nearEnd(row)
+	}
+
+	return s.FitText(row, column)
+}
+
+// FitText is CellText without the drawing side effect (asking for more
+// rows near the end), for auto-fit's sampling.
+func (s *gridSource) FitText(row int, column string) appkit.CellText {
+	g := s.p.grid
+	if g == nil {
+		return appkit.CellText{}
+	}
+
+	i, ok := columnIndex(column)
+	if !ok || i >= len(s.p.cols) {
+		return appkit.CellText{}
 	}
 
 	cells, ok := s.lineCells(g, int64(row))
@@ -783,9 +774,10 @@ func (p *ResultsPane) requestMore() {
 
 // AutoFit re-sizes the columns to the header and the sampled rows, in
 // place: the columns keep their order and the view its scroll position.
+// Columns the user resized are fitted again too.
 func (p *ResultsPane) AutoFit() {
 	if p.grid != nil {
-		p.applyColumnWidths()
+		p.Table.ResetColumnWidths()
 	}
 }
 

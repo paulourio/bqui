@@ -85,10 +85,18 @@ func TestAutoFitResizesColumnsInPlace(t *testing.T) {
 		}
 
 		for _, c := range p.columns() {
-			col := objc.Msg(tv, "tableColumnWithIdentifier:", objc.String(c.ID))
-			if got := objc.Send[float64](col, "width"); got != c.Width {
-				t.Errorf("column %s width = %v, want %v", c.ID, got, c.Width)
+			want := c.Width
+			if !c.Fixed {
+				want = p.Table.FitWidth(c.ID)
 			}
+
+			if got := p.Table.ColumnWidth(c.ID); got != want {
+				t.Errorf("column %s width = %v, want %v", c.ID, got, want)
+			}
+		}
+
+		if p.Table.ColumnWidth("c1") == 30 {
+			t.Error("auto-fit left c1 at the width set by hand")
 		}
 	})
 }
