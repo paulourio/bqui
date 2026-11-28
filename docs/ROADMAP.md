@@ -905,9 +905,9 @@ These come from a user's hands-on testing. Each item must be discussed and agree
 **Requests**
 - **Inspector, copy the table name:** done. A copy button, grouped with the actions at the trailing end of the name's row, copies the object's full ID (a job's ID for jobs). The header also gained Query and Insert Reference actions, replacing the editor insert that double-clicking a table used to do. They are icon buttons at the trailing end of the name's row and are named in their tooltips: a magnifying glass for Query, and for Insert Reference a mirrored `text.insert` symbol, whose arrow points left, toward the editor. All three icons highlight on hover (a soft rounded fill and the accent color) to show they are clickable.
 - **Results, copy or export the output:** add a button to copy or export the results.
-- **Editor, expose Monaco configuration:** give access to editor settings, keymaps and snippets, in the style of VS Code.
+- **Editor, expose Monaco configuration:** give access to editor settings, keymaps and snippets, in the style of VS Code. Editor settings are done through `[ui.editor]`; keymaps and snippets are open (see "Settings file" below).
   - User-defined snippets matter most: users write their own in VS Code's snippet format (prefix, body with `$1`/`${2:default}` placeholders, description), and they appear in completion.
-- **Editor, lint severity:** let the user choose the diagnostic level, for example off, basic or restricted.
+- **Editor, lint severity:** let the user choose the diagnostic level, for example off, basic or restricted. Done: `[lint.severity]` in `bqlang.toml`.
 
 **Working well**
 - Session restore: after a macOS restart, the app reopened in the last session.
@@ -935,6 +935,28 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
   - A launch that does not survive 10 s or reach a clean quit leaves a `starting` marker. The next launch then skips the last results, explorer expansion, the inspected object and view states, and says so in the status bar.
   - Query files, run history and settings are never touched by any of these.
 - **Not verified:** the Shift key check (`appkit.ShiftHeld`) could not be exercised over SSH in the VM.
+
+### Settings file: `bqlang.toml` (2026-11-28)
+
+bqui and the bqlang tools share one configuration file, specified in bqlang's `docs/config.md`. A query follows the nearest `bqlang.toml` above it, which decides `[format]`, `[lint]` and `[cost]`; the user file (`~/Library/Application Support/bqlang/bqlang.toml`) fills in when no folder file exists and always supplies `[labels]`, the byte limit and `[ui]`. The design choices came from a planning session with the user: one file, sections named for users, no project, dataset or location, labels where the specific level wins, and the walk stopping below the home folder.
+
+- **Done (branch `feat/config`, with bqlang `feat/config`):**
+  - Each query's Monaco model is named after its file (`Workspace.DocPath`), and follows the file when the query or its workbook is renamed. Before this, the fixed URI `file:///bqui/tab-1.sql` hid every folder configuration from bqpls.
+  - Model URIs are lowercased, because Monaco 0.57's LSP client lowercases them in `didOpen` but not in requests.
+  - One `bqconfig.Loader` serves runs and the in-process bqpls. Runs carry the job labels and the strictest `max_bytes_billed`.
+  - `[ui.editor]` (minimap, word wrap, rulers, tab size, line numbers, whitespace, sticky scroll, cursor style, bracket colors) applies at launch and whenever bqui becomes active.
+  - The byte limit, cost warning and spill limit moved from `settings.json` to the user file, once; Settings keeps location and default dataset and opens `bqlang.toml`.
+  - bqlang renamed `bqls` to `bqpls`, including the custom methods and the settings wrapper; bqui follows.
+  - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`.
+- **Merge order:** the branch needs a bqlang release after v1.2.0. Release bqlang, bump `go.mod`, then merge; until then it builds through an uncommitted `go.work`.
+- **Open:**
+  - Snippets (`snippets/*.code-snippets` in VS Code's format) and keybindings (`keybindings.json`).
+  - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query.
+  - Showing `[ui]` and configuration warnings in the app; they only reach the log and the status bar.
+  - The `[ui]` theme and font size: themes still own fonts and the theme menu still owns the choice.
+  - Open Folder for libraries outside `~/Documents/bqui/libraries`.
+  - Application state (billing project, pinned and starred) still lives in `settings.json`.
+  - In bqlang: removing `schema_dirs` and seeding its tests into the catalog cache; parsing `file://` URIs whose paths contain `#` or `%`; moving `[lint]` cache keys to flags.
 
 ### Deferred features
 - **Editor:**
