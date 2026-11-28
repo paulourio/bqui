@@ -248,7 +248,7 @@ func (s *Shell) sessionOn() bool {
 
 // recordFinished stores a finished run once (session ID, history, and the
 // query file it ran from).
-func (s *Shell) recordFinished(r *app.Run, snap app.RunSnapshot) {
+func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	// Keyed by ID: a *Run key would keep every finished run, with its
 	// grid and rows, alive for the whole session.
 	if s.recorded[snap.ID] {
@@ -261,14 +261,16 @@ func (s *Shell) recordFinished(r *app.Run, snap app.RunSnapshot) {
 
 	s.recorded[snap.ID] = true
 
+	// Forget the file before the end-session early return: every run
+	// started from a file has an entry.
+	fileID := s.runFiles[snap.ID]
+	delete(s.runFiles, snap.ID)
+
 	if snap.SQL == app.EndSessionSQL {
 		s.History.LocalChanged()
 
 		return
 	}
-
-	fileID := s.runFiles[r]
-	delete(s.runFiles, r)
 
 	s.Workspace.Finished(snap, s.BillingProject(), fileID)
 	s.History.LocalChanged()

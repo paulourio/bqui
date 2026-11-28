@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
@@ -206,6 +208,47 @@ func TestResultsPaneShowReleasesDrawnGrid(t *testing.T) {
 	if live := stillLive(t, first); len(live) > 0 {
 		t.Errorf("first run still reachable (run %v, grid %v)",
 			first.run.Value() != nil, first.grid.Value() != nil)
+	}
+
+	runtime.KeepAlive(s)
+}
+
+// TestShellReleasesEndSessionRunFromFile checks that an end-session run
+// typed in a query file leaves the file map: the map used to be cleared
+// after the end-session early return, keeping the run and its grid.
+func TestShellReleasesEndSessionRunFromFile(t *testing.T) {
+	s := newReleaseShell(t)
+
+	path := filepath.Join(t.TempDir(), "q.sql")
+	if err := os.WriteFile(path, []byte(app.EndSessionSQL+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		if _, err := s.Workspace.Open(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	end := runToEnd(t, s, app.EndSessionSQL)
+	if end.grid.Value() == nil {
+		t.Fatal("the end-session run has no grid")
+	}
+
+	// Move the screen to another run so only the map could hold it.
+	runToEnd(t, s, "SELECT order_id FROM orders LIMIT 100")
+
+	var files int
+
+	onMain(t, func() { files = len(s.runFiles) })
+
+	if files != 0 {
+		t.Errorf("runFiles keeps %d finished runs", files)
+	}
+
+	if live := stillLive(t, end); len(live) > 0 {
+		t.Errorf("end-session run still reachable (run %v, grid %v)",
+			end.run.Value() != nil, end.grid.Value() != nil)
 	}
 
 	runtime.KeepAlive(s)
