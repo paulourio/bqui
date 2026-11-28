@@ -264,15 +264,52 @@ var scrollMoves = []struct {
 // layout and drawing passes. It prints the counts (vm-test runs without -v).
 // Horizontal sweeps prepare no cells (the table keeps every column of the
 // visible rows), so only the vertical workloads must prepare some.
+//
+// Grid rows must build no key-view loops. A control table with stock
+// NSTableRowView rows, run alongside, must still build them (so the
+// counter works), and the grid must not lay out its text fields more often
+// than the control: skipping the loop moves the row layout, it does not
+// add one.
 func TestGridScrollCounts(t *testing.T) {
 	onMain(t, func() {
+		// The override is inert if AppKit renames the private method:
+		// revisit gridRowViewClass then.
+		if !objc.Send[bool](objc.Cls("NSTableRowView"), "instancesRespondToSelector:", objc.Sel("_setDefaultKeyViewLoop")) {
+			t.Error("NSTableRowView no longer implements _setDefaultKeyViewLoop; gridRowViewClass overrides nothing")
+		}
+
+		stock := func() objc.ID { return objc.Cls("NSTableRowView") }
+
 		for _, w := range scrollMoves {
 			got := scrollWorkload(w.steps, w.move)
-			fmt.Fprintf(os.Stderr, "gridscroll: %s %s\n", w.name, got)
 
-			if got.cells == 0 && w.name != "horizontal" {
+			prod := gridRowClass
+			gridRowClass = stock
+			ctl := scrollWorkload(w.steps, w.move)
+			gridRowClass = prod
+
+			fmt.Fprintf(os.Stderr, "gridscroll: %s grid    %s\n", w.name, got)
+			fmt.Fprintf(os.Stderr, "gridscroll: %s control %s\n", w.name, ctl)
+
+			if w.name == "horizontal" {
+				continue
+			}
+
+			if got.cells == 0 {
 				// Errorf, not Fatal: Goexit on the main thread hangs the suite.
 				t.Errorf("%s: scrolling prepared no cells", w.name)
+			}
+
+			if got.loops != 0 {
+				t.Errorf("%s: grid rows built %d key-view loops, want 0", w.name, got.loops)
+			}
+
+			if ctl.loops <= 0 {
+				t.Errorf("%s: control shows no key-view loops (%d); the counter no longer sees them", w.name, ctl.loops)
+			}
+
+			if got.textLayouts > ctl.textLayouts {
+				t.Errorf("%s: grid laid out %d text fields, control %d", w.name, got.textLayouts, ctl.textLayouts)
 			}
 		}
 	})

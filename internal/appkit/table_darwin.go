@@ -672,7 +672,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 		const width = 100.0
 
 		h := objc.Send[float64](tv, "rowHeight")
-		rv = objc.Msg(objc.Msg(objc.Cls("NSTableRowView"), "alloc"), "initWithFrame:", MakeRect(0, 0, width, h))
+		rv = objc.Msg(objc.Msg(gridRowClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, width, h))
 		objc.Msg(rv, "setIdentifier:", rowID)
 
 		y, mask := 0.0, autoresizeWidth|autoresizeMaxY
@@ -820,8 +820,8 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 // layOutGridCell sizes cell to the row height and centers its text field
 // vertically, inset on both sides, aligned to the backing pixels. The text
 // field's autoresizing mask keeps that when the table sets the cell's width.
-// Frames instead of constraints keep the row layout that AppKit runs before
-// building each row's key-view loop from re-measuring every text field.
+// Frames instead of constraints keep the row layout of each prepared row
+// from re-measuring every text field.
 func (t *Table) layOutGridCell(cell, tf objc.ID, h float64) {
 	w := objc.Send[Rect](cell, "frame").Size.Width
 	objc.Msg(cell, "setFrameSize:", Size{Width: w, Height: t.rowH})
