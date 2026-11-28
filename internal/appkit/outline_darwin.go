@@ -557,7 +557,7 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 		id += "Auto"
 	}
 
-	cell := objc.Msg(ov, "makeViewWithIdentifier:owner:", objc.String(id), objc.Nil)
+	cell := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
 	if cell == objc.Nil {
 		cell = newOutlineCellWithBreak(id, hasIcon, c.Wrap, c.CharWrap, auto)
 	}
@@ -663,7 +663,7 @@ func textCell(ov objc.ID, c CellText, auto bool) objc.ID {
 		id += "Auto"
 	}
 
-	cell := objc.Msg(ov, "makeViewWithIdentifier:owner:", objc.String(id), objc.Nil)
+	cell := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
 	if cell == objc.Nil {
 		cell = newTextCellWithBreak(id, c.Wrap, c.CharWrap, auto)
 	}
