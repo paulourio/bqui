@@ -4,67 +4,130 @@ package appkit
 
 import "github.com/paulourio/bqui/internal/objc"
 
-// TabBar is a row of borderless buttons with colored titles that behaves
-// like a select-one segmented control. Inspector panes use it because, in
-// the macOS 26 inspector, bezeled controls (segmented controls and push
-// buttons alike) draw nothing for their unselected parts; titles colored
-// explicitly render like labels.
+// TabBar is a select-one segmented control: a rounded track split into
+// equal segments, the selected one drawn as a raised pill. Inspector panes
+// use it because, in the macOS 26 inspector, bezeled controls (segmented
+// controls and push buttons alike) draw nothing for their unselected
+// parts. The track and pill are drawn by the bar itself; each segment is a
+// borderless button that fills its whole segment, so a click anywhere in
+// it selects the tab, not only a click on its title.
 type TabBar struct {
 	View    objc.ID
 	buttons []objc.ID
 	labels  []string
 	enabled []bool
 	sel     int
+	change  func(int)
 }
 
 const (
-	tabSpacing  = 14.0
-	tabFontSize = 13.0
+	tabBarHeight = 26.0
+	tabInset     = 2.0 // between the track and the segments
+	tabRadius    = 7.0
+	tabFontSize  = 12.0
 )
 
 // NewTabBar creates a tab bar; onChange receives the clicked index.
 func NewTabBar(labels []string, onChange func(index int)) *TabBar {
-	t := &TabBar{}
+	t := &TabBar{change: onChange}
 
 	for i, l := range labels {
-		b := Button(l, func() {
-			if t.enabled[i] {
-				t.Select(i)
-				onChange(i)
-			}
-		})
+		b := Button(l, func() { t.click(i) })
 		objc.Msg(b, "setBordered:", false)
 		t.buttons = append(t.buttons, b)
 		t.labels = append(t.labels, l)
 		t.enabled = append(t.enabled, true)
 	}
 
-	t.View = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(t.buttons...))
-	objc.Msg(t.View, "setSpacing:", tabSpacing)
+	t.View = NewCanvas(t)
+	UseAutoLayout(t.View)
+
+	row := objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(t.buttons...))
+	objc.Msg(row, "setSpacing:", 0.0)
+	objc.Msg(row, "setDistribution:", int64(stackFillEqually))
+	AddFilling(t.View, row, tabInset)
+	Activate(EqualConst(Anchor(t.View, "heightAnchor"), tabBarHeight))
+
+	for _, b := range t.buttons {
+		Activate(Equal(Anchor(b, "heightAnchor"), Anchor(row, "heightAnchor"), 0))
+	}
+
 	t.Select(0)
 
 	return t
 }
 
-// restyle colors each title: accent and bold when selected, secondary
-// otherwise, tertiary when disabled.
+// stackFillEqually is NSStackViewDistributionFillEqually.
+const stackFillEqually = 1
+
+func (t *TabBar) click(i int) {
+	if i < 0 || i >= len(t.buttons) || !t.enabled[i] {
+		return
+	}
+
+	t.Select(i)
+	t.change(i)
+}
+
+// segment returns tab i's rectangle in the bar's (flipped) coordinates.
+func (t *TabBar) segment(bounds Rect, i int) Rect {
+	w := (bounds.Size.Width - 2*tabInset) / float64(len(t.buttons))
+
+	return MakeRect(tabInset+float64(i)*w, tabInset, w, bounds.Size.Height-2*tabInset)
+}
+
+// Draw paints the track and the selected tab's pill. It runs inside
+// drawRect:, so the dynamic system colors resolve for the bar's
+// appearance and follow light and dark mode.
+func (t *TabBar) Draw(bounds Rect) {
+	FillRoundedRect(bounds, tabRadius, SystemColor("quaternaryLabelColor"))
+
+	if t.sel < 0 || t.sel >= len(t.buttons) {
+		return
+	}
+
+	pill := t.segment(bounds, t.sel)
+	FillRoundedRect(pill, tabRadius-tabInset, SystemColor("controlColor"))
+	StrokeRoundedRect(pill, tabRadius-tabInset, 0.5, SystemColor("separatorColor"))
+}
+
+// MouseDown selects the tab under a click on the track's margin, outside
+// every button.
+func (t *TabBar) MouseDown(p Point) {
+	bounds := objc.Send[Rect](t.View, "bounds")
+	w := (bounds.Size.Width - 2*tabInset) / float64(len(t.buttons))
+
+	i := int((p.X - tabInset) / w)
+	t.click(min(max(i, 0), len(t.buttons)-1))
+}
+
+// restyle colors each title (the selected one semibold in the label
+// color, others secondary, disabled ones tertiary) and redraws the pill.
 func (t *TabBar) restyle() {
 	fontKey, colorKey := attributeKeys()
+	style := objc.New("NSMutableParagraphStyle")
+	defer objc.Release(style)
+
+	objc.Msg(style, "setAlignment:", TextAlignmentCenter)
+	paraKey := constant("NSParagraphStyleAttributeName", "NSParagraphStyle")
 
 	for i, b := range t.buttons {
-		color, font := SystemColor("secondaryLabelColor"), objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", tabFontSize)
+		color, weight := SystemColor("secondaryLabelColor"), WeightRegular
 
 		switch {
 		case !t.enabled[i]:
 			color = SystemColor("tertiaryLabelColor")
 		case i == t.sel:
-			color, font = SystemColor("controlAccentColor"), objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", tabFontSize)
+			color, weight = SystemColor("labelColor"), WeightSemibold
 		}
 
-		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:", objc.Array(font, color), objc.Array(fontKey, colorKey))
+		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
+			objc.Array(SystemFont(tabFontSize, weight, false), color, style), objc.Array(fontKey, colorKey, paraKey))
 		title := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(t.labels[i]), attrs), "autorelease")
 		objc.Msg(b, "setAttributedTitle:", title)
 	}
+
+	SetNeedsDisplay(t.View)
 }
 
 // Selected returns the selected tab.

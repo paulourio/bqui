@@ -200,6 +200,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		appkit.Equal(appkit.Anchor(p.subtitle, "trailingAnchor"), trail, -inspectorInset),
 		appkit.Equal(appkit.Anchor(p.seg.View, "topAnchor"), appkit.Anchor(p.subtitle, "bottomAnchor"), segGap),
 		appkit.Equal(appkit.Anchor(p.seg.View, "leadingAnchor"), lead, inspectorInset),
+		appkit.Equal(appkit.Anchor(p.seg.View, "trailingAnchor"), trail, -inspectorInset),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(p.seg.View, "bottomAnchor"), 8),
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), lead, 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), trail, 0),
@@ -671,7 +672,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 
 const (
 	copyGap     = 6.0 // between the title and the copy button
-	segGap      = 10.0
+	segGap      = 14.0
 	subtitleGap = 2.0
 	// subtitlePullPrio keeps the subtitle against the title unless an icon
 	// reaches lower (NSLayoutPriorityDefaultLow).

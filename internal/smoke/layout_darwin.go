@@ -391,6 +391,8 @@ func checkInspectorSegments(s *ui.Shell) (string, []string) {
 		errs = append(errs, detail)
 	}
 
+	errs = append(errs, checkTabHitAreas(tb)...)
+
 	return s.Inspector.SegmentGeometry(), errs
 }
 
@@ -410,6 +412,35 @@ func captureIconHover(s *ui.Shell, dir string, r *layoutResult) []string {
 	r.Screenshots = append(r.Screenshots, "pane-inspector-hover.png")
 
 	return nil
+}
+
+// checkTabHitAreas clicks, by hit-testing, 3pt inside each segment's
+// edges, well away from its centered title: the whole segment must belong
+// to its tab, not only the title text.
+func checkTabHitAreas(tb *appkit.TabBar) []string {
+	bar := tb.View
+	b := appkit.ViewBounds(bar)
+
+	var errs []string
+
+	if b.Size.Height < 24 {
+		errs = append(errs, fmt.Sprintf("tab bar height %.0f, want >= 24", b.Size.Height))
+	}
+
+	n := 3
+	segW := b.Size.Width / float64(n)
+
+	for i := range n {
+		for _, x := range []float64{float64(i)*segW + 3, float64(i+1)*segW - 3} {
+			p := objc.Send[appkit.Point](bar, "convertPoint:toView:", appkit.Point{X: x, Y: b.Size.Height / 2}, objc.Msg(bar, "superview"))
+			hit := objc.Msg(bar, "hitTest:", p)
+			if btn := tb.Button(i); hit != btn && !objc.Send[bool](hit, "isDescendantOf:", btn) {
+				errs = append(errs, fmt.Sprintf("tab %d: a click at x=%.0f of %.0f misses it", i, x, b.Size.Width))
+			}
+		}
+	}
+
+	return errs
 }
 
 func checkInspectorDetails440And300(s *ui.Shell, dir string, r *layoutResult) (h440KMS, h440Desc float64, segDetail string, errs, segErrs []string) {
