@@ -133,6 +133,22 @@ func TestTier3PairwiseCombinations(t *testing.T) {
 
 			g.Finish(nil)
 
+			// The grid's layout must match the REST rows' (empty arrays
+			// and NULL structs take one line each).
+			restRows, err := bq.DecodeRows(ds.restFields, ds.restRows)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var wantLines int64
+			for _, n := range results.LineCounts(fields, restRows) {
+				wantLines += int64(n)
+			}
+
+			if rows, lines, _ := g.Size(); rows != int64(len(restRows)) || lines != wantLines {
+				t.Fatalf("size = %d rows / %d lines, want %d / %d", rows, lines, len(restRows), wantLines)
+			}
+
 			outDir := t.TempDir()
 			rn := app.NewRunner(app.RunnerOptions{Post: func(fn func()) { fn() }})
 
