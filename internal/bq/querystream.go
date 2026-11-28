@@ -23,6 +23,11 @@ import (
 // in ~0.3 s and stays inline. A variable for tests.
 var inlineRowsWait = time.Second
 
+// maxErrorBodyBytes bounds the error body of a failed jobs.query read.
+// BigQuery's error replies are a few hundred bytes; a longer body is cut
+// (it then fails to parse as JSON and is kept as googleapi.Error.Body).
+const maxErrorBodyBytes = 1 << 20
+
 // postQuery sends jobs.query as the generated JobsQueryCall does and
 // decodes the response as it streams in. With skipJobRows, the rows of a
 // response that names a job are dropped when they cannot be the whole
@@ -58,8 +63,12 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 	}
 	defer func() { _ = res.Body.Close() }()
 
-	if err = googleapi.CheckResponse(res); err != nil {
-		return nil, false, err
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		// googleapi.CheckResponse reads the whole body; a broken proxy
+		// can send any amount, so read at most maxErrorBodyBytes.
+		slurp, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBodyBytes))
+
+		return nil, false, googleapi.CheckResponseWithBody(res, slurp)
 	}
 
 	resp, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, cancel)
