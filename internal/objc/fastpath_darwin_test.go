@@ -297,12 +297,26 @@ func TestPackInts(t *testing.T) {
 
 	var a [maxFastArgs]uintptr
 
-	if !packInts([]any{int8(-1), uint16(0xffff), true, ID(7)}, &a) {
-		t.Fatal("integer arguments rejected")
-	}
+	// Signed values are sign-extended to the full register and unsigned
+	// ones zero-extended. The callee may read 32 bits of a narrow argument
+	// (arm64 leaves that extension to the caller), so a zero-extended
+	// negative would arrive as a large positive number.
+	for _, c := range []struct {
+		args []any
+		want [maxFastArgs]uintptr
+	}{
+		{[]any{int8(-1), uint16(0xffff), true, ID(7)}, [maxFastArgs]uintptr{^uintptr(0), 0xffff, 1, 7}},
+		{[]any{int16(-2), int32(-3), int(-4), int64(-5)}, [maxFastArgs]uintptr{^uintptr(1), ^uintptr(2), ^uintptr(3), ^uintptr(4)}},
+		{[]any{uint8(0xff), uint32(0xffff_ffff), false, uint64(1 << 63)}, [maxFastArgs]uintptr{0xff, 0xffff_ffff, 0, 1 << 63}},
+		{[]any{SEL(8), Class(9), uintptr(10), uint(11)}, [maxFastArgs]uintptr{8, 9, 10, 11}},
+	} {
+		if !packInts(c.args, &a) {
+			t.Fatalf("packInts(%v) rejected integer arguments", c.args)
+		}
 
-	if want := [maxFastArgs]uintptr{^uintptr(0), 0xffff, 1, 7}; a != want {
-		t.Errorf("packed %#x, want %#x", a, want)
+		if a != c.want {
+			t.Errorf("packInts(%v) = %#x, want %#x", c.args, a, c.want)
+		}
 	}
 
 	for _, args := range [][]any{
@@ -353,5 +367,34 @@ func TestWithPoolUnlockedGoroutine(t *testing.T) {
 
 	if got := retainCount(obj); got != 1 {
 		t.Errorf("after pools retainCount = %d, want 1", got)
+	}
+}
+
+// TestFromReg pins how integer results are read from the result register:
+// only the low sizeof(T) bytes count, since the callee leaves the rest
+// undefined, and BOOL is its low byte (as purego reads it).
+func TestFromReg(t *testing.T) {
+	if fromReg[bool](0x100) {
+		t.Error("bool from 0x100 = true, want false: only the low byte is BOOL")
+	}
+
+	if !fromReg[bool](0xffff_ff02) {
+		t.Error("bool from 0xffffff02 = false, want true")
+	}
+
+	if got := fromReg[int8](0xdead_beef_ffff_ff85); got != -123 {
+		t.Errorf("int8 = %d, want -123", got)
+	}
+
+	if got := fromReg[uint16](0x1234_5678); got != 0x5678 {
+		t.Errorf("uint16 = %#x, want 0x5678", got)
+	}
+
+	if got := fromReg[int32](0x7_ffff_fffb); got != -5 {
+		t.Errorf("int32 = %d, want -5", got)
+	}
+
+	if got := fromReg[myInt](^uintptr(0)); got != -1 {
+		t.Errorf("named int64 = %d, want -1", got)
 	}
 }
