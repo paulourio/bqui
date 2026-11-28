@@ -85,7 +85,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p.detailsSrc = &detailsSource{}
 
 	p.schema = appkit.NewOutline(p.schemaSrc, appkit.OutlineOptions{
-		Columns: []appkit.Column{
+		Columns: []appkit.Column{ // in schemaColumnIDs order
 			{ID: "name", Title: "Field name", Width: 118, MinWidth: 40},
 			{ID: "type", Title: "Type", Width: 62, MinWidth: 30},
 			{ID: "attr", Title: "Attr", Width: 30, MinWidth: 20},
@@ -96,8 +96,9 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		NoHorizontalScroll:  true,
 		Menu:                p.schemaMenu,
 		// Name and Type widths follow the rows on show.
-		OnExpanded: func(uint64) { p.refitSchemaSoon() },
-		OnCollapse: func(uint64) { p.refitSchemaSoon() },
+		OnExpanded:     func(uint64) { p.refitSchemaSoon() },
+		OnCollapse:     func(uint64) { p.refitSchemaSoon() },
+		OnColumnsMoved: func() { p.s.recordSchemaColumns(p.schema.ColumnOrder()) },
 	})
 	objc.Msg(p.schema.View, "setColumnAutoresizingStyle:", tableAutoresizingUniform)
 	objc.Msg(p.schema.Scroll, "setPostsFrameChangedNotifications:", true)

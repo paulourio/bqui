@@ -16,8 +16,9 @@ func TestUIStateRoundTripAndReset(t *testing.T) {
 
 	want := UIState{
 		Sidebar: "workbooks", BottomTab: "json", InspectorTab: "preview",
-		Inspected: &ObjectKey{Kind: "table", Project: "p", Dataset: "d", Name: "t"},
-		Expanded:  []string{"p", "p.d"}, CollapsedWorkbooks: []string{"old"}, JobsCollapsed: true,
+		SchemaColumns: []string{"type", "name", "attr", "description"},
+		Inspected:     &ObjectKey{Kind: "table", Project: "p", Dataset: "d", Name: "t"},
+		Expanded:      []string{"p", "p.d"}, CollapsedWorkbooks: []string{"old"}, JobsCollapsed: true,
 		Results: &ResultsRef{Project: "p", Location: "US", JobID: "job_1"},
 	}
 
@@ -47,7 +48,8 @@ func TestUIStateRoundTripAndReset(t *testing.T) {
 	defer db2.Close()
 
 	got, err := db2.LoadUIState(ctx)
-	if err != nil || fmt.Sprint(got.Expanded) != "[p p.d]" || got.Results.JobID != "job_1" || got.Inspected.Name != "t" || !got.JobsCollapsed {
+	if err != nil || fmt.Sprint(got.Expanded) != "[p p.d]" || got.Results.JobID != "job_1" || got.Inspected.Name != "t" || !got.JobsCollapsed ||
+		fmt.Sprint(got.SchemaColumns) != "[type name attr description]" {
 		t.Fatalf("restored = %+v, %v", got, err)
 	}
 

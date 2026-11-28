@@ -18,6 +18,8 @@ var (
 		TabGraph: "graph", TabJob: "job", TabHistory: "history",
 	}
 	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview"}
+	// schemaColumnIDs is the schema's default column order.
+	schemaColumnIDs = []string{"name", "type", "attr", "description"}
 )
 
 func nameIndex(names []string, name string, fallback int) int {
@@ -49,6 +51,7 @@ func (s *Shell) restoreLayout() {
 	s.Workbooks.jobsCollapsed = l.JobsCollapsed
 	s.SelectSidebar(nameIndex(sidebarNames, l.Sidebar, SidebarExplorer))
 	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
+	s.Inspector.schema.SetColumnOrder(l.SchemaColumns)
 
 	if l.Inspected != nil {
 		if info, ok := app.ObjectFromKey(*l.Inspected); ok {
@@ -90,6 +93,16 @@ func (s *Shell) recordBottomTab(i int) {
 
 func (s *Shell) recordInspectorTab(i int) {
 	s.updateUI(func(u *store.UIState) { u.InspectorTab = nameAt(inspectorTabNames, i) })
+}
+
+// recordSchemaColumns saves the schema's column order after the user
+// moved a column (the default order saves as none).
+func (s *Shell) recordSchemaColumns(ids []string) {
+	if slices.Equal(ids, schemaColumnIDs) {
+		ids = nil
+	}
+
+	s.updateUI(func(u *store.UIState) { u.SchemaColumns = ids })
 }
 
 // recordInspected saves the object in the inspector (nil: something that

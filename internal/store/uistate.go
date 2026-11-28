@@ -22,6 +22,9 @@ type UIState struct {
 	// InspectorTab is the inspector tab the user picked ("schema",
 	// "details" or "preview").
 	InspectorTab string `json:"inspectorTab,omitempty"`
+	// SchemaColumns is the inspector schema's column order, by column
+	// ID ("name", "type", "attr", "description"); empty is the default.
+	SchemaColumns []string `json:"schemaColumns,omitempty"`
 	// Expanded lists the expanded explorer containers ("project",
 	// "project.dataset"), parents first.
 	Expanded []string `json:"explorerExpanded,omitempty"`

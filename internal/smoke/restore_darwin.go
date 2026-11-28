@@ -15,6 +15,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
@@ -207,6 +208,11 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 			s.Inspector.SelectSegment(1) // Details
 		}
 
+		// Drag Type to the front: moveColumn posts the same notification
+		// as a header drag, which the shell records.
+		schema := s.Inspector.SchemaOutline().View
+		objc.Msg(schema, "moveColumn:toColumn:", objc.Send[int64](schema, "columnWithIdentifier:", objc.String("type")), int64(0))
+
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.CollapseJobs()
 		s.SelectTab(ui.TabJSON)
@@ -316,6 +322,12 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	rep.check("restore-sidebar", side == ui.SidebarWorkbooks, "sidebar section %d", side)
 	rep.check("restore-bottom-tab", tab == ui.TabJSON, "bottom tab %d", tab)
 	rep.check("restore-jobs-collapsed", !jobs, "Job History expanded: %v", jobs)
+
+	var order []string
+
+	onMain(func() { order = s.Inspector.SchemaOutline().ColumnOrder() })
+	rep.check("restore-schema-columns", strings.Join(order, ",") == "type,name,attr,description",
+		"schema columns %v (Type was dragged first)", order)
 }
 
 // restoreSafeCheck verifies the launch after a crashed launch: panes come

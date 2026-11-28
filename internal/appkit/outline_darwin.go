@@ -69,12 +69,15 @@ type Column struct {
 
 // OutlineOptions configures an Outline.
 type OutlineOptions struct {
-	Columns       []Column // empty: one headerless column
-	OnSelect      func(item uint64)
-	OnExpand      func(item uint64) // before an item expands (user or programmatic)
-	OnExpanded    func(item uint64) // after an item expands (user or programmatic)
-	OnCollapse    func(item uint64) // after an item collapses
-	OnDoubleClick func(item uint64)
+	Columns    []Column // empty: one headerless column
+	OnSelect   func(item uint64)
+	OnExpand   func(item uint64) // before an item expands (user or programmatic)
+	OnExpanded func(item uint64) // after an item expands (user or programmatic)
+	OnCollapse func(item uint64) // after an item collapses
+	// OnColumnsMoved runs after the user drags a column to a new place
+	// (not after SetColumnOrder).
+	OnColumnsMoved func()
+	OnDoubleClick  func(item uint64)
 	// Menu builds the context menu for the clicked item (0 = empty area).
 	Menu        func(item uint64) []MenuItem
 	Alternating bool // alternating row backgrounds
@@ -118,6 +121,7 @@ type Outline struct {
 	targets       []objc.ID // context-menu targets of the last built menu
 	resizePending bool
 	expanding     bool
+	moving        bool // SetColumnOrder is moving columns
 }
 
 const (
@@ -225,6 +229,7 @@ func outlineMethods() []objc.Method {
 		}},
 		{Sel: "outlineViewItemDidExpand:", Fn: outlineDidExpand},
 		{Sel: "outlineViewItemDidCollapse:", Fn: outlineDidCollapse},
+		{Sel: "outlineViewColumnDidMove:", Fn: outlineColumnDidMove},
 		{Sel: "outlineViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
@@ -365,6 +370,16 @@ func outlineDidExpand(self objc.ID, _ objc.SEL, notif objc.ID) {
 
 	if o, ok := outlines.Get(self); ok && o.opts.OnExpanded != nil {
 		o.opts.OnExpanded(notificationItem(notif))
+	}
+}
+
+// outlineColumnDidMove is outlineViewColumnDidMove: (user drags, not
+// SetColumnOrder).
+func outlineColumnDidMove(self objc.ID, _ objc.SEL, _ objc.ID) {
+	defer enterDelegate()()
+
+	if o, ok := outlines.Get(self); ok && !o.moving && o.opts.OnColumnsMoved != nil {
+		o.opts.OnColumnsMoved()
 	}
 }
 

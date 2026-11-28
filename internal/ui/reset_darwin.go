@@ -44,6 +44,7 @@ func (s *Shell) ResetLayout() {
 	s.Explorer.Outline.Collapse(0, true)
 	s.Explorer.Model.ResetExpansion()
 	s.Inspector.wantSeg = segSchema
+	s.Inspector.schema.SetColumnOrder(schemaColumnIDs)
 	s.SelectSidebar(SidebarExplorer)
 	s.SelectTab(TabResults)
 	s.status("Layout reset.")

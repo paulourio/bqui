@@ -4,6 +4,7 @@ package appkit
 
 import (
 	"math"
+	"slices"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -153,4 +154,31 @@ func (o *Outline) ColumnOrder() []string {
 	}
 
 	return ids
+}
+
+// SetColumnOrder moves the named columns to the front in the given
+// order; unknown IDs are skipped and unnamed columns keep their relative
+// order after them. OnColumnsMoved does not run.
+func (o *Outline) SetColumnOrder(ids []string) {
+	checkReentrancy("outline move column")
+
+	o.moving = true
+	defer func() { o.moving = false }()
+
+	var next int64
+
+	for _, id := range ids {
+		if !slices.Contains(o.ColumnOrder(), id) {
+			continue
+		}
+
+		cur := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String(id))
+		if cur > next {
+			objc.Msg(o.View, "moveColumn:toColumn:", cur, next)
+		}
+
+		if cur >= next {
+			next++
+		}
+	}
 }

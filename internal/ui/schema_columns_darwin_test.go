@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -163,5 +164,28 @@ func TestSchemaColumnsNameFillsWithoutDescriptions(t *testing.T) {
 
 		assertNamesOnOneLine(t, p, "model")
 		assertNoOutlineHorizontalOverflow(t, p.schema, "model")
+	})
+}
+
+func TestSchemaColumnOrder(t *testing.T) {
+	p := schemaPane(t, "order", &bigquery.Table{Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+		{Name: "id", Type: "INTEGER", Mode: "REQUIRED", Description: "Row id"},
+	}}})
+
+	onMain(t, func() {
+		p.schema.SetColumnOrder([]string{"description", "bogus", "type"})
+
+		if got := fmt.Sprint(p.schema.ColumnOrder()); got != "[description type name attr]" {
+			t.Errorf("after SetColumnOrder: %s", got)
+		}
+
+		// Widths do not depend on the order.
+		assertNamesOnOneLine(t, p, "reordered")
+
+		p.schema.SetColumnOrder(schemaColumnIDs)
+
+		if got := fmt.Sprint(p.schema.ColumnOrder()); got != fmt.Sprint(schemaColumnIDs) {
+			t.Errorf("back to default: %s", got)
+		}
 	})
 }
