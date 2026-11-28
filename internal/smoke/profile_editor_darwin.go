@@ -4,13 +4,13 @@ package smoke
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/ui"
+	"github.com/paulourio/bqui/internal/workload"
 )
 
 // editorPoll is how often editor phases poll for reports: op latencies
@@ -197,19 +197,9 @@ func insertOps(s *ui.Shell, ph *phaseRun, texts []string) []time.Duration {
 	return ops
 }
 
-// bigEditorSQL is the adversarial buffer: 3000 one-line statements.
-func bigEditorSQL() string {
-	var b strings.Builder
-	for i := range 3000 {
-		fmt.Fprintf(&b, "SELECT col_%d, SUM(x) AS s FROM `proj.ds.table_%d` WHERE y > %d GROUP BY 1;\n", i, i%50, i)
-	}
-
-	return b.String()
-}
-
 // editorPhase types 300 characters into the 3000-statement buffer.
 func (pr *profiler) editorPhase(s *ui.Shell, ph *phaseRun, pid string) ([]time.Duration, string) {
-	setTextAndWait(s, ph, func() { s.Editor.SetText(bigEditorSQL()) })
+	setTextAndWait(s, ph, func() { s.Editor.SetText(workload.Big()) })
 
 	go pr.tool("sample-editor.txt", "sample", pid, "10", "-mayDie")
 
