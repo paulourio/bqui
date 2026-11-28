@@ -34,26 +34,24 @@ var ErrBadRow = errors.New("bq: row does not match schema")
 
 // DecodeRows converts REST rows into Go values following fields.
 func DecodeRows(fields []*bigquery.TableFieldSchema, rows []*bigquery.TableRow) ([][]any, error) {
-	out := make([][]any, 0, len(rows))
+	out := make([][]any, len(rows))
 
 	for i, r := range rows {
-		cells := make([]any, len(r.F))
-		for j, c := range r.F {
-			cells[j] = c.V
-		}
-
-		vals, err := decodeStruct(fields, cells)
+		vals, err := decodeCells(fields, r.F, func(c *bigquery.TableCell) any { return c.V })
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i, err)
 		}
 
-		out = append(out, vals)
+		out[i] = vals
 	}
 
 	return out, nil
 }
 
-func decodeStruct(fields []*bigquery.TableFieldSchema, cells []any) ([]any, error) {
+// decodeCells decodes one row or RECORD value: a cell per field, whose raw
+// value raw extracts. Reading the cells in place avoids copying them into
+// an intermediate slice first.
+func decodeCells[C any](fields []*bigquery.TableFieldSchema, cells []C, raw func(C) any) ([]any, error) {
 	if len(cells) != len(fields) {
 		return nil, fmt.Errorf("%w: %d cells for %d fields", ErrBadRow, len(cells), len(fields))
 	}
@@ -61,7 +59,7 @@ func decodeStruct(fields []*bigquery.TableFieldSchema, cells []any) ([]any, erro
 	vals := make([]any, len(fields))
 
 	for i, f := range fields {
-		v, err := decodeField(f, cells[i])
+		v, err := decodeField(f, raw(cells[i]))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.Name, err)
 		}
@@ -121,13 +119,8 @@ func decodeValue(f *bigquery.TableFieldSchema, raw any) (any, error) {
 		}
 
 		cells, _ := m["f"].([]any)
-		vals := make([]any, len(cells))
 
-		for i, c := range cells {
-			vals[i] = cellValue(c)
-		}
-
-		return decodeStruct(f.Fields, vals)
+		return decodeCells(f.Fields, cells, cellValue)
 	}
 
 	s, ok := raw.(string)
