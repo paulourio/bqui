@@ -75,12 +75,29 @@ func elemNode(f Field, name, path string, v any) ValueNode {
 		return n
 	}
 
-	n.Display = FormatValue(f.Type, v)
-	if utf8.RuneCountInString(n.Display) > MaxInspectorRunes {
-		n.Display = string([]rune(n.Display)[:MaxInspectorRunes]) + "… (truncated; copy the value for all of it)"
-	}
+	n.Display = truncateRunes(FormatValue(f.Type, v), MaxInspectorRunes)
 
 	return n
+}
+
+// truncateRunes cuts s after limit runes, scanning only that far (a 10 MiB
+// value is not converted to runes to show its first 64k).
+func truncateRunes(s string, limit int) string {
+	if len(s) <= limit { // bytes bound runes
+		return s
+	}
+
+	i := 0
+	for k := 0; k < limit && i < len(s); k++ {
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+
+	if i >= len(s) {
+		return s
+	}
+
+	return s[:i] + "… (truncated; copy the value for all of it)"
 }
 
 func typeName(f Field) string {

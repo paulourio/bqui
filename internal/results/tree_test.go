@@ -3,6 +3,7 @@ package results
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTreeNestedValues(t *testing.T) {
@@ -122,5 +123,35 @@ func TestColumnPathBlankContinuationAndNestedRepeated(t *testing.T) {
 	// Negative sub line must safely fall back without indexing.
 	if got := ColumnPath(fields, row, cols[1], -1); got != "short.tags" {
 		t.Errorf("ColumnPath(short.tags, line -1) = %q, want %q", got, "short.tags")
+	}
+}
+
+// truncateRunes keeps what the []rune conversion kept: the first limit
+// runes, multibyte and invalid bytes included.
+func TestTruncateRunesMatchesRuneSlice(t *testing.T) {
+	old := func(s string, limit int) string {
+		if utf8.RuneCountInString(s) > limit {
+			return string([]rune(s)[:limit]) + "… (truncated; copy the value for all of it)"
+		}
+
+		return s
+	}
+
+	for _, s := range []string{"", "abc", "héllo wörld", strings.Repeat("ç", 40), strings.Repeat("日本", 30), "ab\xffcd" + strings.Repeat("é", 20)} {
+		for _, limit := range []int{1, 5, 10, 25, 100} {
+			got, want := truncateRunes(s, limit), old(s, limit)
+			if !utf8.ValidString(s) {
+				// []rune maps invalid bytes to U+FFFD; the slice keeps them.
+				if utf8.RuneCountInString(got) != utf8.RuneCountInString(want) {
+					t.Errorf("%q/%d: %q vs %q", s, limit, got, want)
+				}
+
+				continue
+			}
+
+			if got != want {
+				t.Errorf("truncateRunes(%q, %d) = %q, want %q", s, limit, got, want)
+			}
+		}
 	}
 }
