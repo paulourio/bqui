@@ -872,9 +872,11 @@
       var t0 = performance.now();
       var model = ed.getModel();
       if (!model) return;
-      var lines = {};
+      var lines = {}, syntax = 0;
       monaco.editor.getModelMarkers({ resource: model.uri }).forEach(function (m) {
         if (m.severity < S.Warning) return;
+        var code = m.code && typeof m.code === 'object' ? m.code.value : m.code;
+        if (m.severity >= S.Error && code === 'syntax') syntax++;
         var prev = lines[m.startLineNumber];
         if (!prev || m.severity > prev.severity) {
           lines[m.startLineNumber] = { severity: m.severity, messages: [m.message] };
@@ -899,7 +901,7 @@
       stats.gutterUpdates++;
       stats.decorations += decorations.length;
       stats.gutterMs += performance.now() - t0;
-      app('gutter', { errorLines: errors, warningLines: warnings });
+      app('gutter', { errorLines: errors, warningLines: warnings, syntaxErrors: syntax });
     }
     monaco.editor.onDidChangeMarkers(function (uris) {
       var model = ed.getModel();

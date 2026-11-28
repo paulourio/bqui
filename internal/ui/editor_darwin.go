@@ -109,7 +109,10 @@ type EditorOptions struct {
 	// (Go to Definition); OnOpenObject reveals "project.dataset.name".
 	ObjectAt     func(text string, line, character int) (app.ObjectAt, bool)
 	OnOpenObject func(ref string)
-	Logger       *slog.Logger
+	// OnSyntax reports when the open document gains or loses its last
+	// syntax error (bqpls diagnostic code "syntax"; main thread).
+	OnSyntax func(hasError bool)
+	Logger   *slog.Logger
 }
 
 // EditorPane is the Monaco editor hosted in a WKWebView.
@@ -137,6 +140,7 @@ type EditorPane struct {
 	flushes       map[int]func()
 	nextFlush     int
 	gutterErrors  int // lines with an error dot
+	syntaxErrors  int // error markers with code "syntax"
 	objectLookups int
 	objectOpens   int
 	appliedTheme  string
@@ -481,17 +485,36 @@ func (p *EditorPane) Diagnostics() (consoleErrors []string, bootError string) {
 	return append([]string(nil), p.consoleErrors...), p.bootError
 }
 
-// onGutter records how many lines carry an error dot.
+// onGutter records how many lines carry an error dot and how many syntax
+// errors the document has.
 func (p *EditorPane) onGutter(params json.RawMessage) {
 	var g struct {
-		ErrorLines int `json:"errorLines"`
+		ErrorLines   int `json:"errorLines"`
+		SyntaxErrors int `json:"syntaxErrors"`
 	}
 
-	if json.Unmarshal(params, &g) == nil {
-		p.mu.Lock()
-		p.gutterErrors = g.ErrorLines
-		p.mu.Unlock()
+	if json.Unmarshal(params, &g) != nil {
+		return
 	}
+
+	p.mu.Lock()
+	p.gutterErrors = g.ErrorLines
+	had := p.syntaxErrors > 0
+	p.syntaxErrors = g.SyntaxErrors
+	p.mu.Unlock()
+
+	if has := g.SyntaxErrors > 0; has != had && p.opts.OnSyntax != nil {
+		p.opts.OnSyntax(has)
+	}
+}
+
+// SyntaxErrors is the number of syntax error markers in the open document
+// (smoke checks).
+func (p *EditorPane) SyntaxErrors() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.syntaxErrors
 }
 
 // GutterErrors is the number of lines marked with an error dot (smoke checks).
