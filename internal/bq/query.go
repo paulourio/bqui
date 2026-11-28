@@ -191,7 +191,7 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 		return fmt.Errorf("%w: incomplete query without a job reference", ErrQueryFailed)
 	}
 
-	rows := firstPositive(req.MaxInlineRows, defaultInlineRows)
+	rows := rowsOrDefault(req.MaxInlineRows)
 	if req.SkipJobRows {
 		rows = 0 // read from the destination table
 	}
@@ -287,7 +287,7 @@ func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 func (c *Client) ResultPage(ctx context.Context, job JobRef, pageToken string, maxRows int64) (*bigquery.GetQueryResultsResponse, error) {
 	call := c.svc.Jobs.GetQueryResults(job.Project, job.JobID).
 		PageToken(pageToken).
-		MaxResults(firstPositive(maxRows, defaultInlineRows)).
+		MaxResults(rowsOrDefault(maxRows)).
 		FormatOptionsUseInt64Timestamp(true).
 		Context(ctx)
 	if job.Location != "" {
@@ -320,12 +320,13 @@ func errorsOf(errs []*bigquery.ErrorProto) error {
 	return fmt.Errorf("%w: %s", ErrQueryFailed, strings.Join(msgs, "; "))
 }
 
-func firstPositive(v, def int64) int64 {
+// rowsOrDefault is a page size, defaultInlineRows when not positive.
+func rowsOrDefault(v int64) int64 {
 	if v > 0 {
 		return v
 	}
 
-	return def
+	return defaultInlineRows
 }
 
 // requestID returns a random RFC 4122 v4 UUID so retried jobs.query calls

@@ -113,13 +113,36 @@ func (c *Client) ResultPageRaw(ctx context.Context, job JobRef, pageToken string
 	return page, nil
 }
 
+// ListRowsRaw reads a page of a table's rows with tabledata.list (free,
+// no job; the response has no schema), keeping the rows as raw JSON.
+func (c *Client) ListRowsRaw(ctx context.Context, ref TableRef, pageToken string, maxRows int64) (*RawPage, error) {
+	params := url.Values{
+		"maxResults":                      {strconv.FormatInt(rowsOrDefault(maxRows), 10)},
+		"formatOptions.useInt64Timestamp": {"true"},
+	}
+	if pageToken != "" {
+		params.Set("pageToken", pageToken)
+	}
+
+	body, err := c.getRawBody(ctx, "projects/{+projectId}/datasets/{+datasetId}/tables/{+tableId}/data",
+		map[string]string{"projectId": ref.Project, "datasetId": ref.Dataset, "tableId": ref.Table}, params)
+	if err != nil {
+		return nil, fmt.Errorf("bq: list rows %s: %w", ref, err)
+	}
+
+	page, err := ParseRawPage(body)
+	if err != nil {
+		return nil, fmt.Errorf("bq: list rows %s: %w", ref, err)
+	}
+
+	return page, nil
+}
+
 // getQueryResultsBody sends the request JobsGetQueryResultsCall.Do sends
 // and returns the response body.
 func (c *Client) getQueryResultsBody(ctx context.Context, job JobRef, pageToken string, maxRows int64) ([]byte, error) {
 	params := url.Values{
-		"alt":                             {"json"},
-		"prettyPrint":                     {"false"},
-		"maxResults":                      {strconv.FormatInt(firstPositive(maxRows, defaultInlineRows), 10)},
+		"maxResults":                      {strconv.FormatInt(rowsOrDefault(maxRows), 10)},
 		"formatOptions.useInt64Timestamp": {"true"},
 		"pageToken":                       {pageToken}, // set even when empty, as the generated call does
 	}
@@ -128,13 +151,22 @@ func (c *Client) getQueryResultsBody(ctx context.Context, job JobRef, pageToken 
 		params.Set("location", job.Location)
 	}
 
+	return c.getRawBody(ctx, "projects/{+projectId}/queries/{+jobId}", map[string]string{"projectId": job.Project, "jobId": job.JobID}, params)
+}
+
+// getRawBody GETs a REST path (a URI template relative to the service base
+// path) the way the generated calls do and returns the response body.
+func (c *Client) getRawBody(ctx context.Context, tmpl string, vars map[string]string, params url.Values) ([]byte, error) {
+	params.Set("alt", "json")
+	params.Set("prettyPrint", "false")
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		googleapi.ResolveRelative(c.svc.BasePath, "projects/{+projectId}/queries/{+jobId}")+"?"+params.Encode(), http.NoBody)
+		googleapi.ResolveRelative(c.svc.BasePath, tmpl)+"?"+params.Encode(), http.NoBody)
 	if err != nil {
 		return nil, err
 	}
 
-	googleapi.Expand(req.URL, map[string]string{"projectId": job.Project, "jobId": job.JobID})
+	googleapi.Expand(req.URL, vars)
 	req.Header.Set("User-Agent", googleapi.UserAgent)
 
 	res, err := c.raw.Do(req)
