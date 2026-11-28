@@ -1,0 +1,156 @@
+//go:build darwin
+
+package appkit
+
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+const (
+	// cellTextInset is what a cell adds around its text on one line: the
+	// text field's 2pt constraints on each side plus NSTextField's own
+	// 2pt text inset on each side.
+	cellTextInset = 8.0
+	// headerTextInset is the header cell's padding around its title.
+	headerTextInset = 12.0
+	// cellIconWidth is an outline cell's symbol and the gap after it.
+	cellIconWidth = 22.0
+)
+
+// ContentWidths returns, for each visible column ID, the width that
+// shows its header and every cell of the rows now in the outline on one
+// line: expanded items count, collapsed children and group rows (which
+// span the row) do not. The outline column includes each row's
+// indentation and disclosure triangle. Text is measured in the fonts
+// the cells draw with.
+func (o *Outline) ContentWidths() map[string]float64 {
+	type column struct {
+		id      string
+		index   int64
+		outline bool
+	}
+
+	out := make(map[string]float64)
+
+	var cols []column
+
+	all := objc.Msg(o.View, "tableColumns")
+	outlineCol := objc.Msg(o.View, "outlineTableColumn")
+
+	for i := range objc.Send[uint64](all, "count") {
+		col := objc.Msg(all, "objectAtIndex:", i)
+		if objc.Send[bool](col, "isHidden") {
+			continue
+		}
+
+		id := objc.GoString(objc.Msg(col, "identifier"))
+		title := objc.GoString(objc.Msg(objc.Msg(col, "headerCell"), "stringValue"))
+		out[id] = math.Ceil(TextWidth(title, FontHeader)) + headerTextInset
+		cols = append(cols, column{id: id, index: int64(i), outline: col == outlineCol})
+	}
+
+	cs, _ := o.src.(ColumnSource)
+
+	objc.WithPool(func() {
+		for row := range o.Rows() {
+			item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
+
+			cell := o.src.Cell(item)
+			if cell.Group {
+				continue
+			}
+
+			for _, c := range cols {
+				var w float64
+
+				switch {
+				case c.outline:
+					indent := objc.Send[Rect](o.View, "frameOfCellAtColumn:row:", c.index, row).Origin.X -
+						objc.Send[Rect](o.View, "rectOfColumn:", c.index).Origin.X
+
+					w = indent + cellTextWidth(cell.Title, false)
+					if cell.Symbol != "" {
+						w += cellIconWidth
+					}
+				case cs != nil:
+					t := cs.CellText(item, c.id)
+					w = cellTextWidth(t.Text, t.Mono)
+				}
+
+				out[c.id] = max(out[c.id], w)
+			}
+		}
+	})
+
+	return out
+}
+
+// cellTextWidth is the one-line width of a cell showing text, in the
+// font textCell and outline cells use, insets included ("" needs none).
+func cellTextWidth(text string, mono bool) float64 {
+	if text == "" {
+		return 0
+	}
+
+	font := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", objc.Send[float64](objc.Cls("NSFont"), "systemFontSize"))
+	if mono {
+		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0)
+	}
+
+	fontKey, _ := attributeKeys()
+	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
+
+	return math.Ceil(objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs).Width) + cellTextInset
+}
+
+// RemeasureRowHeights recomputes every automatic row height from
+// scratch, for after columns change width. InvalidateRowHeights lets
+// rows grow, but rows measured while a column was narrower stay too tall
+// after it widens; switching automatic row heights off and on drops the
+// cached heights.
+func (o *Outline) RemeasureRowHeights() {
+	if o == nil || o.View == objc.Nil || !o.opts.AutomaticRowHeights {
+		return
+	}
+
+	checkReentrancy("outline remeasure heights")
+	objc.Msg(o.View, "setUsesAutomaticRowHeights:", false)
+	objc.Msg(o.View, "setUsesAutomaticRowHeights:", true)
+	o.InvalidateRowHeights()
+}
+
+// ColumnWidth returns the width of the column with identifier id (0 if
+// there is none).
+func (o *Outline) ColumnWidth(id string) float64 {
+	col := objc.Msg(o.View, "tableColumnWithIdentifier:", objc.String(id))
+	if col == objc.Nil {
+		return 0
+	}
+
+	return objc.Send[float64](col, "width")
+}
+
+// SetColumnHidden hides or shows the column with identifier id, if any.
+func (o *Outline) SetColumnHidden(id string, hidden bool) {
+	checkReentrancy("outline hide column")
+
+	if col := objc.Msg(o.View, "tableColumnWithIdentifier:", objc.String(id)); col != objc.Nil {
+		objc.Msg(col, "setHidden:", hidden)
+	}
+}
+
+// ColumnOrder returns the column IDs in display order, hidden ones
+// included.
+func (o *Outline) ColumnOrder() []string {
+	all := objc.Msg(o.View, "tableColumns")
+	n := objc.Send[uint64](all, "count")
+	ids := make([]string, 0, n)
+
+	for i := range n {
+		ids = append(ids, objc.GoString(objc.Msg(objc.Msg(all, "objectAtIndex:", i), "identifier")))
+	}
+
+	return ids
+}

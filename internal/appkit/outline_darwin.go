@@ -72,6 +72,7 @@ type OutlineOptions struct {
 	Columns       []Column // empty: one headerless column
 	OnSelect      func(item uint64)
 	OnExpand      func(item uint64) // before an item expands (user or programmatic)
+	OnExpanded    func(item uint64) // after an item expands (user or programmatic)
 	OnCollapse    func(item uint64) // after an item collapses
 	OnDoubleClick func(item uint64)
 	// Menu builds the context menu for the clicked item (0 = empty area).
@@ -222,6 +223,7 @@ func outlineMethods() []objc.Method {
 				o.onItemWillExpand(notif)
 			}
 		}},
+		{Sel: "outlineViewItemDidExpand:", Fn: outlineDidExpand},
 		{Sel: "outlineViewItemDidCollapse:", Fn: outlineDidCollapse},
 		{Sel: "outlineViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
@@ -357,6 +359,15 @@ func (o *Outline) onItemWillExpand(notif objc.ID) {
 	o.opts.OnExpand(notificationItem(notif))
 }
 
+// outlineDidExpand is outlineViewItemDidExpand:.
+func outlineDidExpand(self objc.ID, _ objc.SEL, notif objc.ID) {
+	defer enterDelegate()()
+
+	if o, ok := outlines.Get(self); ok && o.opts.OnExpanded != nil {
+		o.opts.OnExpanded(notificationItem(notif))
+	}
+}
+
 // outlineDidCollapse is outlineViewItemDidCollapse:.
 func outlineDidCollapse(self objc.ID, _ objc.SEL, notif objc.ID) {
 	defer enterDelegate()()
@@ -477,12 +488,6 @@ func (o *Outline) SetColumnWidth(id string, w float64) {
 	if col := objc.Msg(o.View, "tableColumnWithIdentifier:", objc.String(id)); col != objc.Nil {
 		objc.Msg(col, "setWidth:", w)
 	}
-}
-
-// SizeLastColumnToFit resizes the last column to fill the outline's width.
-func (o *Outline) SizeLastColumnToFit() {
-	checkReentrancy("outline size last column")
-	objc.Msg(o.View, "sizeLastColumnToFit")
 }
 
 // IsExpanded reports whether item is expanded.

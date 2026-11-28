@@ -65,10 +65,9 @@ type InspectorPane struct {
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
 
-	attrWidth       float64 // Attr column width (0 = hidden)
-	typeWidth       float64 // Type column's preferred width
 	schemaResizeObs objc.ID
 	fittingSchema   bool
+	refitPending    bool // a refit after expand/collapse is queued
 	lastSchemaW     float64
 
 	cacheMu sync.Mutex
@@ -81,21 +80,24 @@ type cached struct {
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
-	p := &InspectorPane{s: s, be: be, cache: make(map[string]cached), typeWidth: typeWide}
+	p := &InspectorPane{s: s, be: be, cache: make(map[string]cached)}
 	p.schemaSrc = &schemaSource{}
 	p.detailsSrc = &detailsSource{}
 
 	p.schema = appkit.NewOutline(p.schemaSrc, appkit.OutlineOptions{
 		Columns: []appkit.Column{
-			{ID: "name", Title: "Field name", Width: 118, MinWidth: 80},
-			{ID: "type", Title: "Type", Width: 62, MinWidth: 48},
-			{ID: "attr", Title: "Attr", Width: attrMinWidth, MinWidth: attrMinWidth},
-			{ID: "description", Title: "Description", Width: 126, MinWidth: 48},
+			{ID: "name", Title: "Field name", Width: 118, MinWidth: 40},
+			{ID: "type", Title: "Type", Width: 62, MinWidth: 30},
+			{ID: "attr", Title: "Attr", Width: 30, MinWidth: 20},
+			{ID: "description", Title: "Description", Width: 126, MinWidth: 40},
 		},
 		Alternating:         true,
 		AutomaticRowHeights: true,
 		NoHorizontalScroll:  true,
 		Menu:                p.schemaMenu,
+		// Name and Type widths follow the rows on show.
+		OnExpanded: func(uint64) { p.refitSchemaSoon() },
+		OnCollapse: func(uint64) { p.refitSchemaSoon() },
 	})
 	objc.Msg(p.schema.View, "setColumnAutoresizingStyle:", tableAutoresizingUniform)
 	objc.Msg(p.schema.Scroll, "setPostsFrameChangedNotifications:", true)
@@ -408,61 +410,95 @@ func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
 
 	p.lastSchemaW = avail
 
-	attrCol := objc.Msg(p.schema.View, "tableColumnWithIdentifier:", objc.String("attr"))
-	showAttr := attrCol != objc.Nil && !objc.Send[bool](attrCol, "isHidden")
+	// Each visible column wants its content on one line (over the rows
+	// on show); Description, or Field name when Description is hidden,
+	// takes what is left. Attr never shrinks: its codes do not wrap.
+	want := p.schema.ContentWidths()
+	_, hasDesc := want["description"]
 
-	visibleCols := 3
-	if showAttr {
-		visibleCols = 4
+	var (
+		ids   []string
+		needs []app.ColumnNeed
+	)
+
+	for _, id := range p.schema.ColumnOrder() {
+		w, visible := want[id]
+		if !visible {
+			continue
+		}
+
+		need := app.ColumnNeed{Want: w, Min: schemaColumnMin[id], Fill: id == "description" || (id == "name" && !hasDesc)}
+		if id == "attr" {
+			need.Min = w
+		}
+
+		ids = append(ids, id)
+		needs = append(needs, need)
 	}
 
 	spacing := objc.Send[appkit.Size](p.schema.View, "intercellSpacing").Width
-	budget := max(0.0, avail-float64(visibleCols)*spacing)
+	widths := app.FitColumns(max(0, avail-float64(len(ids))*spacing), needs)
 
-	type colSpec struct {
-		id        string
-		min, wide float64
+	changed := false
+
+	for i, id := range ids {
+		changed = changed || math.Abs(p.schema.ColumnWidth(id)-widths[i]) > 0.5
+		p.schema.SetColumnWidth(id, widths[i])
 	}
 
-	specs := []colSpec{
-		{id: "name", min: 80, wide: 118},
-		{id: "type", min: 48, wide: p.typeWidth},
-	}
-	if showAttr {
-		// Exactly as wide as its widest code (or its header), never more.
-		specs = append(specs, colSpec{id: "attr", min: p.attrWidth, wide: p.attrWidth})
-	}
-
-	const descMin, descWide = 48.0, 126.0
-
-	var minFixed, wideFixed float64
-	for _, sp := range specs {
-		minFixed += sp.min
-		wideFixed += sp.wide
-	}
-
-	minTotal := minFixed + descMin
-	wideTotal := wideFixed + descWide
-
-	var ratio float64
-	if wideTotal > minTotal {
-		ratio = min(1.0, max(0.0, (budget-minTotal)/(wideTotal-minTotal)))
-	}
-
-	var usedFixed float64
-	for _, sp := range specs {
-		w := math.Floor(sp.min + ratio*(sp.wide-sp.min))
-		usedFixed += w
-
-		p.schema.SetColumnWidth(sp.id, w)
-	}
-
-	descW := max(descMin, budget-usedFixed)
-	p.schema.SetColumnWidth("description", descW)
-	p.schema.SizeLastColumnToFit()
-	if invalidate {
+	// Rows measured at the old widths (a nested field shown while Field
+	// name was narrow) would keep their wrapped heights.
+	switch {
+	case changed:
+		p.schema.RemeasureRowHeights()
+	case invalidate:
 		p.schema.InvalidateRowHeights()
 	}
+}
+
+// schemaColumnMin is how narrow each schema column may get before the
+// columns overflow the pane (Attr is never narrower than its codes).
+var schemaColumnMin = map[string]float64{"name": 80, "type": 48, "description": 80}
+
+// refitSchemaSoon refits the schema columns once the outline settles
+// after items expand or collapse (an Option-click fires one per item).
+func (p *InspectorPane) refitSchemaSoon() {
+	if p.refitPending {
+		return
+	}
+
+	p.refitPending = true
+
+	objc.Main(func() {
+		p.refitPending = false
+		p.fitSchemaColumns(true)
+	})
+}
+
+// showSchemaColumns hides the Type, Attr and Description columns when
+// no field has a value for them.
+func (p *InspectorPane) showSchemaColumns(fields []app.SchemaField) {
+	values := map[string]func(app.SchemaField) string{
+		"type":        func(f app.SchemaField) string { return f.Type },
+		"attr":        app.SchemaField.Attr,
+		"description": func(f app.SchemaField) string { return f.Description },
+	}
+
+	for id, value := range values {
+		p.schema.SetColumnHidden(id, !anyField(fields, value))
+	}
+}
+
+// anyField reports whether some field, nested ones included, has a
+// non-empty value.
+func anyField(fields []app.SchemaField, value func(app.SchemaField) string) bool {
+	for _, f := range fields {
+		if value(f) != "" || anyField(f.Children, value) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Current returns the object being shown.
@@ -764,14 +800,11 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	p.schemaSrc.set(fields)
 	p.detailsSrc.set(sections)
 
-	// The Attr column only earns its space when some field has a code.
-	// Reload before unhiding so NSOutlineView does not query stale handles.
+	// Columns no field fills are hidden. Reload before unhiding so
+	// NSOutlineView does not query stale handles.
 	p.schema.Reload(0)
 	p.schema.ExpandAll(p.schemaSrc.groups())
-	p.attrWidth = attrWidth(fields)
-	p.typeWidth = typeWidth(fields)
-	attrCol := objc.Msg(p.schema.View, "tableColumnWithIdentifier:", objc.String("attr"))
-	objc.Msg(attrCol, "setHidden:", p.attrWidth == 0)
+	p.showSchemaColumns(fields)
 	p.fitSchemaColumns(true)
 	p.details.Reload(0)
 	p.details.Expand(0, true)
@@ -831,55 +864,6 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 
 	return items
 }
-
-// attrWidth is the Attr column's width: its widest code string or its
-// header, plus cell padding; 0 when no field has a code (column hidden).
-func attrWidth(fields []app.SchemaField) float64 {
-	widest := widestAttr(fields)
-	if widest == 0 {
-		return 0
-	}
-
-	return math.Ceil(max(widest, appkit.TextWidth("Attr", appkit.FontHeader))) + attrPadding
-}
-
-func widestAttr(fields []app.SchemaField) float64 {
-	var w float64
-
-	for _, f := range fields {
-		if a := f.Attr(); a != "" {
-			w = max(w, appkit.TextWidth(a, appkit.FontRegular))
-		}
-
-		w = max(w, widestAttr(f.Children))
-	}
-
-	return w
-}
-
-// typeWidth is the Type column's preferred width: its widest type, so
-// TIMESTAMP and NUMERIC(10, 2) fit on one line when the pane has room,
-// within typeWide…typeWidest.
-func typeWidth(fields []app.SchemaField) float64 {
-	return min(typeWidest, max(typeWide, math.Ceil(widestType(fields))+attrPadding))
-}
-
-func widestType(fields []app.SchemaField) float64 {
-	var w float64
-
-	for _, f := range fields {
-		w = max(w, appkit.TextWidth(f.Type, appkit.FontMono), widestType(f.Children))
-	}
-
-	return w
-}
-
-const (
-	attrMinWidth = 30.0
-	attrPadding  = 12.0
-	typeWide     = 62.0
-	typeWidest   = 120.0
-)
 
 // schemaSource flattens a SchemaField tree into outline handles.
 type schemaSource struct {
