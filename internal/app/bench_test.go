@@ -719,8 +719,9 @@ func BenchmarkStorageHugeBatchMiss(b *testing.B) {
 }
 
 // BenchmarkStorageHugeBatchScan reads every row of a fresh 100k-row grid
-// in order, as an export does: the regime that splitting a batch into
-// several chunks makes costlier. Building the grid is not timed.
+// in order, as Select All then Copy does (exports of Storage results read
+// Storage, not the grid): the regime that splitting a batch into several
+// chunks makes costlier. Building the grid is not timed.
 func BenchmarkStorageHugeBatchScan(b *testing.B) {
 	h := newHugeBatch(b)
 
