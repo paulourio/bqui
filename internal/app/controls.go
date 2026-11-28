@@ -1,0 +1,54 @@
+package app
+
+// Run kinds (RunSnapshot.Kind).
+const (
+	RunKindQuery   = "query"   // a query typed or opened in the editor
+	RunKindPreview = "preview" // a table or view preview (no job shown)
+	RunKindJob     = "job"     // a finished job's results, reopened
+)
+
+// ControlInputs is what the window's command states depend on.
+type ControlInputs struct {
+	// Run is the run shown in the Results pane (nil: none).
+	Run *RunSnapshot
+	// Exporting is true while an export runs.
+	Exporting bool
+	// SyntaxError is true while the open document has a syntax error.
+	SyntaxError bool
+	// JobDoc is true while a read-only job document is open.
+	JobDoc bool
+}
+
+// Controls says which commands are enabled.
+type Controls struct {
+	// Run covers Run and Run Statement at Cursor: off while a query run
+	// in the Results pane is active (Stop cancels it first). A preview or
+	// reopened results loading do not block it: a new run replaces them.
+	Run bool
+	// Stop is on while there is something to cancel.
+	Stop bool
+	// Format is off when formatting would do nothing: on a syntax error
+	// (bqpls returns no edits) and on the read-only job document.
+	Format bool
+	// JobPlan enables Execution details and Execution graph, which follow
+	// the run in Results: it has a job, or will have one.
+	JobPlan bool
+	// JobInfo enables Job information, which also shows the job
+	// document's job.
+	JobInfo bool
+}
+
+// ControlsFor derives the command states from in.
+func ControlsFor(in ControlInputs) Controls {
+	r := in.Run
+	active := r != nil && (r.State == RunRunning || r.State == RunFetching)
+	plan := r != nil && (r.Job != nil || active && r.Kind != RunKindPreview)
+
+	return Controls{
+		Run:     !active || r.Kind != RunKindQuery,
+		Stop:    in.Exporting || active,
+		Format:  !in.SyntaxError && !in.JobDoc,
+		JobPlan: plan,
+		JobInfo: plan || in.JobDoc,
+	}
+}

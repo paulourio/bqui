@@ -389,9 +389,9 @@ func ResultsRefOf(s RunSnapshot) (store.ResultsRef, bool) {
 	}
 
 	switch {
-	case s.Job != nil && (s.Kind == "query" || s.Kind == "job"):
+	case s.Job != nil && (s.Kind == RunKindQuery || s.Kind == RunKindJob):
 		return store.ResultsRef{Project: s.Job.Project, Location: s.Job.Location, JobID: s.Job.JobID}, true
-	case s.Kind == "preview" && s.ResultTable != nil:
+	case s.Kind == RunKindPreview && s.ResultTable != nil:
 		t := s.ResultTable
 
 		return store.ResultsRef{Project: t.Project, Dataset: t.Dataset, Table: t.Table}, true

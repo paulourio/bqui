@@ -624,7 +624,7 @@ func (w *Workspace) Prepare(req *bq.QueryRequest) {
 // job, and appends to the local run history under fileID (the query file
 // open when the run started; "" for none).
 func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
-	if snap.Kind != "query" {
+	if snap.Kind != RunKindQuery {
 		return
 	}
 

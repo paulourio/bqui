@@ -1,0 +1,48 @@
+package app
+
+import (
+	"testing"
+
+	"github.com/paulourio/bqui/internal/bq"
+)
+
+func TestControlsFor(t *testing.T) {
+	job := &bq.JobRef{Project: "p", JobID: "j"}
+	run := func(kind string, st RunState, j *bq.JobRef) *RunSnapshot {
+		return &RunSnapshot{Kind: kind, State: st, Job: j}
+	}
+
+	tests := []struct {
+		name string
+		in   ControlInputs
+		want Controls
+	}{
+		{"no run", ControlInputs{}, Controls{Run: true, Format: true}},
+		{"query running, no job yet", ControlInputs{Run: run(RunKindQuery, RunRunning, nil)}, Controls{Stop: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query running", ControlInputs{Run: run(RunKindQuery, RunRunning, job)}, Controls{Stop: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query fetching", ControlInputs{Run: run(RunKindQuery, RunFetching, job)}, Controls{Stop: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query done", ControlInputs{Run: run(RunKindQuery, RunDone, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query failed with job", ControlInputs{Run: run(RunKindQuery, RunFailed, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query failed without job", ControlInputs{Run: run(RunKindQuery, RunFailed, nil)}, Controls{Run: true, Format: true}},
+		{"query cancelled", ControlInputs{Run: run(RunKindQuery, RunCancelled, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"preview running", ControlInputs{Run: run(RunKindPreview, RunRunning, nil)}, Controls{Run: true, Stop: true, Format: true}},
+		{"preview fetching", ControlInputs{Run: run(RunKindPreview, RunFetching, nil)}, Controls{Run: true, Stop: true, Format: true}},
+		{"preview done", ControlInputs{Run: run(RunKindPreview, RunDone, nil)}, Controls{Run: true, Format: true}},
+		{"reopened job running", ControlInputs{Run: run(RunKindJob, RunRunning, nil)}, Controls{Run: true, Stop: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"reopened job fetching", ControlInputs{Run: run(RunKindJob, RunFetching, job)}, Controls{Run: true, Stop: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"reopened job done", ControlInputs{Run: run(RunKindJob, RunDone, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"export, no run", ControlInputs{Exporting: true}, Controls{Run: true, Stop: true, Format: true}},
+		{"syntax error", ControlInputs{SyntaxError: true}, Controls{Run: true}},
+		{"job document", ControlInputs{JobDoc: true}, Controls{Run: true, JobInfo: true}},
+		{"job document over a preview", ControlInputs{JobDoc: true, Run: run(RunKindPreview, RunDone, nil)}, Controls{Run: true, JobInfo: true}},
+		{"job document over a query", ControlInputs{JobDoc: true, Run: run(RunKindQuery, RunDone, job)}, Controls{Run: true, JobPlan: true, JobInfo: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ControlsFor(tt.in); got != tt.want {
+				t.Errorf("ControlsFor = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

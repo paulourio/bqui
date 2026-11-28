@@ -177,7 +177,7 @@ func (s RunState) String() string {
 // RunSnapshot is a consistent view of a run for the UI.
 type RunSnapshot struct {
 	ID         int
-	Kind       string // "query" or "preview"
+	Kind       string // RunKindQuery, RunKindPreview or RunKindJob
 	Title      string
 	SQL        string // full query text (queries only)
 	State      RunState
@@ -387,7 +387,7 @@ func NewRunner(opts RunnerOptions) *Runner {
 
 func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	windowBytes := rn.opts.FetchWindowBytes
-	if kind == "preview" {
+	if kind == RunKindPreview {
 		windowBytes = rn.opts.PreviewWindowBytes // a preview shows a screen or two
 	}
 
@@ -441,7 +441,7 @@ func (rn *Runner) notify(r *Run) {
 
 // Start runs a query asynchronously.
 func (rn *Runner) Start(req bq.QueryRequest) *Run {
-	r, ctx := rn.newRun("query", firstLine(req.SQL))
+	r, ctx := rn.newRun(RunKindQuery, firstLine(req.SQL))
 	r.snap.SQL = req.SQL
 
 	go func() {
@@ -462,7 +462,7 @@ func (rn *Runner) Preview(ref bq.TableRef) *Run { return rn.PreviewTable(ref, ni
 // PreviewTable previews a table whose metadata the caller already has
 // (nil: looked up), saving that round trip.
 func (rn *Runner) PreviewTable(ref bq.TableRef, t *bigquery.Table) *Run {
-	r, ctx := rn.newRun("preview", "Preview of "+ref.String())
+	r, ctx := rn.newRun(RunKindPreview, "Preview of "+ref.String())
 
 	go func() {
 		defer close(r.done)
@@ -816,7 +816,7 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 // OpenJob shows a finished job's results: its destination table through the
 // Storage Read API, or getQueryResults pages when storage is unavailable.
 func (rn *Runner) OpenJob(ref bq.JobRef) *Run {
-	r, ctx := rn.newRun("job", "Results of "+ref.JobID)
+	r, ctx := rn.newRun(RunKindJob, "Results of "+ref.JobID)
 
 	go func() {
 		defer close(r.done)
@@ -1103,7 +1103,7 @@ var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
 // project. If it takes longer than timeout the job is cancelled and the run
 // fails with ErrPreviewTimeout.
 func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Duration) *Run {
-	r, ctx := rn.newRun("preview", "Preview of "+ref.String())
+	r, ctx := rn.newRun(RunKindPreview, "Preview of "+ref.String())
 
 	go func() {
 		defer close(r.done)
