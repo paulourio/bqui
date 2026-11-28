@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // TestRESTFirstPageNotRetained checks the published result drops the
@@ -72,6 +74,105 @@ func checkRESTRows(t *testing.T, s RunSnapshot, rows []int) {
 			t.Errorf("row %d = %#v, want %#v", i, got, want[0])
 		}
 	}
+}
+
+func spillFiles(t *testing.T, dir string) []string {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(dir, "bqui-result-*.spill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return files
+}
+
+// TestRESTResultsSpill checks REST pages are stored as raw JSON chunks in
+// the run's spill file, read back through the grid's chunk cache with
+// the same rows and line counts as the old in-memory decode.
+func TestRESTResultsSpill(t *testing.T) {
+	dir := t.TempDir()
+	rn := NewRunner(RunnerOptions{Backend: &FakeBackend{}, Post: func(fn func()) { fn() }, SpillDir: dir})
+
+	r := rn.Start(bq.QueryRequest{SQL: "SELECT * FROM orders LIMIT 25000"})
+	if s := wait(t, r); s.State != RunDone || s.Source != "rest" {
+		t.Fatalf("snapshot = %+v", s)
+	}
+
+	if files := spillFiles(t, dir); len(files) != 1 {
+		t.Fatalf("spill files after the first window = %v", files)
+	}
+
+	if rows := fetchAll(t, r); rows != 25000 {
+		t.Fatalf("rows = %d", rows)
+	}
+
+	s := r.Snapshot()
+	checkRESTRows(t, s, []int{0, 999, 1000, 1023, 1024, 10999, 11000, 24999})
+
+	want, err := bq.DecodeRows(FakeOrdersSchema().Fields, fakeOrderRows(0, 25000))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lines := 0
+	for _, n := range results.LineCounts(s.Grid.Fields(), want) {
+		lines += n
+	}
+
+	if rows, got, complete := s.Grid.Size(); rows != 25000 || got != int64(lines) || !complete {
+		t.Errorf("grid size = %d rows, %d lines (want %d), complete %v", rows, got, lines, complete)
+	}
+
+	if st := s.Grid.CacheStats(); st.ChunkEntries == 0 {
+		t.Errorf("rows did not come through the chunk cache: %+v", st)
+	}
+
+	r.Close()
+
+	if files := spillFiles(t, dir); len(files) != 0 {
+		t.Errorf("spill files after Close = %v", files)
+	}
+}
+
+// TestRESTSpillFallback checks a run still pages REST results, in memory,
+// when no spill file can be created.
+func TestRESTSpillFallback(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	rn := NewRunner(RunnerOptions{Backend: &FakeBackend{}, Post: func(fn func()) { fn() }, SpillDir: missing})
+
+	r := rn.Start(bq.QueryRequest{SQL: "SELECT * FROM orders LIMIT 25000"})
+	if s := wait(t, r); s.State != RunDone || s.Source != "rest" {
+		t.Fatalf("snapshot = %+v", s)
+	}
+
+	if rows := fetchAll(t, r); rows != 25000 {
+		t.Fatalf("rows = %d", rows)
+	}
+
+	checkRESTRows(t, r.Snapshot(), []int{0, 1024, 24999})
+	r.Close()
+}
+
+// TestRESTSpillCap checks REST paging stops, truncated, once the spill
+// file reaches the per-run cap.
+func TestRESTSpillCap(t *testing.T) {
+	rn := NewRunner(RunnerOptions{
+		Backend: &FakeBackend{}, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		FetchWindow: 1_000_000,
+	})
+	rn.SetMaxSpillBytes(1)
+
+	r := rn.Start(bq.QueryRequest{SQL: "SELECT * FROM orders LIMIT 25000"})
+	s := wait(t, r)
+
+	waitFor(t, func() bool { s = r.Snapshot(); return !s.More && !s.LoadingMore })
+
+	if rows, _, _ := s.Grid.Size(); !s.Truncated || rows != 1000 {
+		t.Errorf("truncated = %v at %d rows, want true at the first page", s.Truncated, rows)
+	}
+
+	r.Close()
 }
 
 // TestRESTPagesUseRawPager checks REST paging and OpenJob take the raw

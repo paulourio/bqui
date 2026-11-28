@@ -3,8 +3,10 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -244,4 +246,155 @@ func BenchmarkRESTViewport(b *testing.B) {
 
 	b.Run("memory/random", func(b *testing.B) { benchRESTViewport(b, g, true) })
 	b.Run("memory/sequential", func(b *testing.B) { benchRESTViewport(b, g, false) })
+
+	sg := spillRESTGrid(b, benchRows)
+
+	for _, random := range []bool{true, false} {
+		name := map[bool]string{true: "spill/random", false: "spill/sequential"}[random]
+
+		b.Run(name, func(b *testing.B) {
+			sg.loads.Store(0)
+			benchRESTViewport(b, sg.g, random)
+			b.ReportMetric(float64(sg.loads.Load())/float64(b.N), "loads/op")
+
+			st := sg.g.CacheStats()
+			b.ReportMetric(float64(st.ChunkBytes+st.RowBytes)/(1<<20), "cache-MiB")
+		})
+	}
+
+	_ = sg.sink.spill.Close()
+}
+
+// spilledREST is a REST grid built by the production sink, with its
+// chunk decodes counted.
+type spilledREST struct {
+	g     *results.Grid
+	sink  restSink
+	loads *atomic.Int64
+}
+
+// spillRESTGrid ingests n rows as wire pages through restSink's spill
+// path, as restResult does; loads counts chunk decodes after ingest.
+func spillRESTGrid(tb testing.TB, n int) spilledREST {
+	tb.Helper()
+
+	schema := FakeOrdersSchema().Fields
+	dec := bq.NewRowDecoder(schema)
+	loads := new(atomic.Int64)
+
+	spill, err := results.NewSpillStore(tb.TempDir(), func(raw []byte) ([][]any, error) {
+		loads.Add(1)
+
+		return dec.Decode(raw)
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	sink := restSink{g: results.NewGrid(results.FieldsFromREST(schema), spill), spill: spill, dec: dec}
+
+	for start := 0; start < n; start += restPageRows {
+		page, err := bq.ParseRawPage(restWirePage(tb, start, min(restPageRows, n-start)))
+		if err != nil {
+			tb.Fatal(err)
+		}
+
+		if _, err := sink.appendPage(page.Rows); err != nil {
+			tb.Fatal(err)
+		}
+	}
+
+	loads.Store(0)
+
+	return spilledREST{g: sink.g, sink: sink, loads: loads}
+}
+
+// BenchmarkRESTSpillIngest appends one 10k-row wire page to an empty
+// spilled grid: parse, split, count lines, write.
+func BenchmarkRESTSpillIngest(b *testing.B) {
+	body := restWirePage(b, 0, restPageRows)
+	fields := results.FieldsFromREST(FakeOrdersSchema().Fields)
+	schema := FakeOrdersSchema().Fields
+	dir := b.TempDir()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		page, err := bq.ParseRawPage(body)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		sink := newRESTSink(dir, fields, schema, slog.New(slog.DiscardHandler))
+		if _, err := sink.appendPage(page.Rows); err != nil {
+			b.Fatal(err)
+		}
+
+		_ = sink.spill.Close()
+	}
+}
+
+// BenchmarkRetainedHeapRESTSpill reports the heap a spilled REST grid
+// retains after ingest ("ingested") and after reading every row once
+// ("scanned", the chunk cache full), plus the spill file size.
+func BenchmarkRetainedHeapRESTSpill(b *testing.B) {
+	for _, n := range []int{10_000, 100_000, 1_000_000} {
+		for _, scan := range []bool{false, true} {
+			name := fmt.Sprintf("%s/%dk", map[bool]string{false: "ingested", true: "scanned"}[scan], n/1000)
+
+			b.Run(name, func(b *testing.B) {
+				var (
+					bytes, objects float64
+					spilled        int64
+				)
+
+				for b.Loop() {
+					var keep any
+
+					bytes, objects, keep = retainedHeap(func() any {
+						sg := spillRESTGrid(b, n)
+						if scan {
+							scanRows(b, sg.g, n)
+						}
+
+						return sg
+					})
+
+					sg, _ := keep.(spilledREST)
+					spilled = sg.sink.spill.Bytes()
+					_ = sg.sink.spill.Close()
+				}
+
+				b.ReportMetric(bytes/float64(n), "B/row")
+				b.ReportMetric(objects/float64(n), "objects/row")
+				b.ReportMetric(float64(spilled)/float64(n), "spill-B/row")
+			})
+		}
+	}
+}
+
+func scanRows(tb testing.TB, g *results.Grid, n int) {
+	tb.Helper()
+
+	for i := range int64(n) {
+		if _, err := g.Row(i); err != nil {
+			tb.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkRESTChunkLoad reads and decodes one spilled 1024-row chunk,
+// the work of a chunk cache miss.
+func BenchmarkRESTChunkLoad(b *testing.B) {
+	sg := spillRESTGrid(b, restPageRows)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := sg.sink.spill.Load(3); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	_ = sg.sink.spill.Close()
 }
