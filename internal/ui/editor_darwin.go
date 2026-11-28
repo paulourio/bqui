@@ -319,7 +319,7 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 		settings["cost_warning_threshold_usd"] = o.CostWarningThresholdUSD
 	}
 
-	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqls": settings}})
+	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})
 }
 
 // RequestRun asks the page for the current text/selection and triggers OnRun.

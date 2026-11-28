@@ -39,7 +39,7 @@ type Options struct {
 	// OnApp receives app-level messages from the page ("ready", "run", ...).
 	// It is called on the caller of Receive (the UI thread).
 	OnApp func(method string, params json.RawMessage)
-	// OnCost receives bqls/queryCost notifications (background goroutine).
+	// OnCost receives bqpls/queryCost notifications (background goroutine).
 	OnCost func(params json.RawMessage)
 	// OnDiagnostics observes textDocument/publishDiagnostics (background goroutine).
 	OnDiagnostics func(uri string, count int)
@@ -251,7 +251,7 @@ func (b *Bridge) Notify(method string, params any) error {
 func (b *Bridge) Statements(ctx context.Context, uri string) ([]lsp.StatementInfo, error) {
 	var res lsp.StatementsResult
 
-	err := b.Call(ctx, "bqls/statements", lsp.StatementsParams{TextDocument: lsp.TextDocumentIdentifier{URI: strings.ToLower(uri)}}, &res)
+	err := b.Call(ctx, "bqpls/statements", lsp.StatementsParams{TextDocument: lsp.TextDocumentIdentifier{URI: strings.ToLower(uri)}}, &res)
 
 	return res.Statements, err
 }
@@ -429,7 +429,7 @@ func (b *Bridge) route(body []byte) {
 	}
 
 	switch msg.Method {
-	case "bqls/queryCost":
+	case "bqpls/queryCost":
 		if b.opts.OnCost != nil {
 			b.opts.OnCost(msg.Params)
 		}

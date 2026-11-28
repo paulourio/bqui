@@ -241,7 +241,7 @@ func TestBridgeHandshakeAndCapabilities(t *testing.T) {
 	var res struct {
 		Capabilities struct {
 			Experimental struct {
-				Statements bool `json:"bqlsStatements"`
+				Statements bool `json:"bqplsStatements"`
 			} `json:"experimental"`
 			SemanticTokens json.RawMessage `json:"semanticTokensProvider"`
 			Completion     json.RawMessage `json:"completionProvider"`

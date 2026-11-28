@@ -6,7 +6,7 @@ import (
 	"strconv"
 )
 
-// DocCost is bqls' bqls/queryCost notification for the open document: the
+// DocCost is bqls' bqpls/queryCost notification for the open document: the
 // per-statement estimates (the same ones its code lenses show) and the
 // local SQL errors it found.
 type DocCost struct {
