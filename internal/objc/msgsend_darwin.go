@@ -1,0 +1,243 @@
+//go:build darwin
+
+package objc
+
+import (
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+)
+
+// LibObjC is the Objective-C runtime library.
+const LibObjC = "/usr/lib/libobjc.A.dylib"
+
+// Entry points of the Objective-C runtime, resolved once at package init.
+var (
+	msgSendFn      uintptr
+	msgSendStretFn uintptr // amd64 only
+	poolPushFn     uintptr
+	poolPopFn      uintptr
+
+	selUTF8String         SEL
+	selStringWithUTF8Cstr SEL
+)
+
+func init() {
+	h, err := purego.Dlopen(LibObjC, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		panic(err)
+	}
+
+	msgSendFn = mustDlsym(h, "objc_msgSend")
+	// What clang emits for @autoreleasepool; not in the public headers but
+	// part of the runtime's stable ABI.
+	poolPushFn = mustDlsym(h, "objc_autoreleasePoolPush")
+	poolPopFn = mustDlsym(h, "objc_autoreleasePoolPop")
+
+	if runtime.GOARCH == "amd64" {
+		msgSendStretFn = mustDlsym(h, "objc_msgSend_stret")
+	}
+
+	selUTF8String = Sel("UTF8String")
+	selStringWithUTF8Cstr = Sel("stringWithUTF8String:")
+}
+
+func mustDlsym(h uintptr, name string) uintptr {
+	addr, err := purego.Dlsym(h, name)
+	if err != nil {
+		panic(err)
+	}
+
+	return addr
+}
+
+// maxRegStructSize is the largest struct returned in registers on amd64;
+// larger ones go through objc_msgSend_stret (same rule as purego's Send).
+const maxRegStructSize = 16
+
+// sendFuncs holds one purego-registered objc_msgSend wrapper per result
+// type, keyed by reflect.Type. purego's own Send registers a new function,
+// with reflection, on every call.
+var sendFuncs sync.Map
+
+// sendFunc returns the registered objc_msgSend wrapper returning T.
+func sendFunc[T any]() func(ID, SEL, ...any) T {
+	t := reflect.TypeFor[T]()
+	if f, ok := sendFuncs.Load(t); ok {
+		if fn, ok := f.(func(ID, SEL, ...any) T); ok {
+			return fn
+		}
+	}
+
+	sym := msgSendFn
+	if runtime.GOARCH == "amd64" && t.Kind() == reflect.Struct && t.Size() > maxRegStructSize {
+		sym = msgSendStretFn
+	}
+
+	var fn func(ID, SEL, ...any) T
+
+	purego.RegisterFunc(&fn, sym)
+
+	// Another goroutine may have registered the same type first; use that
+	// one, so each type keeps a single registration.
+	if f, loaded := sendFuncs.LoadOrStore(t, fn); loaded {
+		if prev, ok := f.(func(ID, SEL, ...any) T); ok {
+			return prev
+		}
+	}
+
+	return fn
+}
+
+// maxFastArgs is the number of message arguments the fast path takes. With
+// the receiver and selector that makes six integer registers, which both
+// the amd64 (rdi-r9) and arm64 (x0-x7) conventions pass without touching
+// the stack.
+const maxFastArgs = 4
+
+// packInts stores args as integer register values and reports whether all
+// of them qualify. Only the exact types listed do; anything else (pointers,
+// floats, structs, strings, other named types) goes through purego, which
+// handles their ABI and lifetime. Narrow values are sign- or zero-extended
+// to 64 bits, as purego does; both ABIs accept that.
+func packInts(args []any, a *[maxFastArgs]uintptr) bool {
+	if len(args) > maxFastArgs {
+		return false
+	}
+
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case ID:
+			a[i] = uintptr(v)
+		case SEL:
+			a[i] = uintptr(v)
+		case Class:
+			a[i] = uintptr(v)
+		case uintptr:
+			a[i] = v
+		case uint:
+			a[i] = uintptr(v)
+		case uint64:
+			a[i] = uintptr(v)
+		case uint32:
+			a[i] = uintptr(v)
+		case uint16:
+			a[i] = uintptr(v)
+		case uint8:
+			a[i] = uintptr(v)
+		case int:
+			a[i] = signExtend(int64(v))
+		case int64:
+			a[i] = signExtend(v)
+		case int32:
+			a[i] = signExtend(int64(v))
+		case int16:
+			a[i] = signExtend(int64(v))
+		case int8:
+			a[i] = signExtend(int64(v))
+		case bool:
+			a[i] = 0
+			if v {
+				a[i] = 1
+			}
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// signExtend returns the 64-bit two's-complement register image of v.
+func signExtend(v int64) uintptr {
+	return uintptr(v) //nolint:gosec // reinterpreting the bits is the point
+}
+
+// msgSend calls objc_msgSend through purego.SyscallN, which does no
+// reflection, and returns the integer result register. SyscallN also
+// copies the arguments into the float registers, which is why only integer
+// arguments may take this path, and it returns no float result. Registers
+// beyond the method's arity are scratch in both ABIs, so passing all four
+// is harmless.
+func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
+	r, _, _ := purego.SyscallN(msgSendFn, uintptr(id), uintptr(sel), a[0], a[1], a[2], a[3])
+
+	return r
+}
+
+// intResult reports whether T is returned in the integer result register
+// and can be read from it by truncation: integer kinds and bool.
+func intResult[T any]() bool {
+	switch reflect.TypeFor[T]().Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	default:
+		return false
+	}
+}
+
+// fromReg converts the integer result register to T, which intResult
+// accepted. Both targets are little-endian, so the first sizeof(T) bytes of
+// r are its low bytes: reading them truncates, and the bits above the
+// result's width, which the callee leaves undefined, are ignored. BOOL is
+// normalized the way purego does it: any non-zero low byte is true.
+func fromReg[T any](r uintptr) T {
+	if reflect.TypeFor[T]().Kind() == reflect.Bool {
+		b := r&0xff != 0
+
+		return *(*T)(unsafe.Pointer(&b))
+	}
+
+	return *(*T)(unsafe.Pointer(&r))
+}
+
+// newNSString returns [NSString stringWithUTF8String:s]. s is copied into a
+// NUL-terminated buffer unless it already ends with NUL (purego does the
+// same), so the C string ends at the first NUL either way.
+func newNSString(s string) ID {
+	var b []byte
+	if strings.HasSuffix(s, "\x00") {
+		b = unsafe.Slice(unsafe.StringData(s), len(s))
+	} else {
+		b = make([]byte, len(s)+1)
+		copy(b, s)
+	}
+
+	// The pointer conversion must stay inside the call expression: that is
+	// what makes SyscallN's go:uintptrescapes keep b alive and in place.
+	r, _, _ := purego.SyscallN(msgSendFn, uintptr(Cls("NSString")), uintptr(selStringWithUTF8Cstr),
+		uintptr(unsafe.Pointer(&b[0])))
+	runtime.KeepAlive(b)
+
+	return ID(r)
+}
+
+// utf8String returns the UTF-8 bytes of the NSString s up to the first NUL,
+// copied into Go memory.
+func utf8String(s ID) string {
+	p, _, _ := purego.SyscallN(msgSendFn, uintptr(s), uintptr(selUTF8String))
+
+	return cString(p)
+}
+
+// cString copies the NUL-terminated C string at p ("" for NULL).
+func cString(p uintptr) string {
+	// The double indirection keeps go vet's unsafeptr check satisfied, as
+	// in Const.
+	ptr := *(*unsafe.Pointer)(unsafe.Pointer(&p))
+	if ptr == nil {
+		return ""
+	}
+
+	n := 0
+	for *(*byte)(unsafe.Add(ptr, n)) != 0 {
+		n++
+	}
+
+	return string(unsafe.Slice((*byte)(ptr), n))
+}
