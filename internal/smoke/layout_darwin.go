@@ -54,6 +54,9 @@ type layoutResult struct {
 	ToolbarOK     bool
 	ToolbarDetail string
 
+	ProjectPickerOK     bool
+	ProjectPickerDetail string
+
 	HistoryNotesThemeOK     bool
 	HistoryNotesThemeDetail string
 
@@ -691,6 +694,7 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 		total, vis, overflowed := appkit.ToolbarOverflow(s.Window)
 		r.ToolbarOK = total >= 5 && vis == total && len(overflowed) == 0
 		r.ToolbarDetail = fmt.Sprintf("toolbar total=%d visible=%d hidden=%d (%v)", total, vis, len(overflowed), overflowed)
+		r.ProjectPickerOK, r.ProjectPickerDetail = checkProjectPicker(s)
 	})
 }
 
@@ -1042,6 +1046,26 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 	return errs
 }
 
+// checkProjectPicker verifies the billing project picker heads the
+// sidebar: visible, showing the billing project, inside the sidebar and
+// above the Explorer's search field.
+func checkProjectPicker(s *ui.Shell) (ok bool, detail string) {
+	picker := s.ProjectPicker()
+	search, _ := s.Explorer.HeaderViews()
+	title := objc.GoString(objc.Msg(picker, "titleOfSelectedItem"))
+	p := appkit.ViewFrameIn(picker, objc.Nil)
+	f := appkit.ViewFrameIn(search, objc.Nil)
+	side := appkit.ViewFrameIn(s.Explorer.View, objc.Nil)
+
+	// Window coordinates grow upward.
+	above := p.Origin.Y >= f.Origin.Y+f.Size.Height
+	inside := p.Origin.X >= side.Origin.X && p.Origin.X+p.Size.Width <= side.Origin.X+side.Size.Width+0.5
+	ok = appkit.IsVisible(picker) && title == app.FakeProject && above && inside && p.Size.Width >= 100
+
+	return ok, fmt.Sprintf("picker %q visible %v frame %+v, above search %v, inside sidebar %+v %v",
+		title, appkit.IsVisible(picker), p, above, side, inside)
+}
+
 func checkNarrowToolbar(s *ui.Shell) []string {
 	_, vis, over := appkit.ToolbarOverflow(s.Window)
 	if vis < 5 {
@@ -1172,6 +1196,7 @@ func layoutChecks(rep *Report, r layoutResult) {
 	rep.check("inspector-segments", r.InspectorSegOK, "%s", r.InspectorSegDetail)
 	rep.check("bottom-tabs-fit", r.BottomTabsOK, "%s", r.BottomTabsDetail)
 	rep.check("toolbar-layout", r.ToolbarOK, "%s", r.ToolbarDetail)
+	rep.check("project-picker-sidebar", r.ProjectPickerOK, "%s", r.ProjectPickerDetail)
 	rep.check("history-notes-theme-layout", r.HistoryNotesThemeOK, "%s", r.HistoryNotesThemeDetail)
 	rep.check("narrow-window-900x600", r.NarrowWindowOK, "%s", r.NarrowWindowDetail)
 	rep.Screenshots = append(rep.Screenshots, r.Screenshots...)

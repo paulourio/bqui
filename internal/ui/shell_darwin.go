@@ -596,6 +596,9 @@ func (s *Shell) newProjectPicker() objc.ID {
 	return s.projects
 }
 
+// ProjectPicker returns the billing project picker (smoke checks).
+func (s *Shell) ProjectPicker() objc.ID { return s.projects }
+
 func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 	return []*appkit.ToolbarItem{
 		{Kind: appkit.ToolbarToggleSidebar},
