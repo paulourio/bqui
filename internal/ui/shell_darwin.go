@@ -689,10 +689,13 @@ func (s *Shell) RunSQL(sql string) {
 // Config is the shared configuration loader (smoke checks).
 func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 
-// ApplyUserSettings applies the [ui] table of the user file to the editor.
-// It runs at launch and whenever the app comes to the front, so edits made
-// in another editor take effect without a restart.
+// ApplyUserSettings applies the [ui] table of the user file to the editor and
+// has bqpls re-read the open query's configuration. It runs at launch and
+// whenever the app comes to the front, so edits made in another editor take
+// effect without a restart.
 func (s *Shell) ApplyUserSettings() {
+	s.Editor.ReloadConfig()
+
 	path := s.Workspace.DocPath()
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")

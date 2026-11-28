@@ -646,6 +646,12 @@ func (p *EditorPane) SetPath(path string) {
 	_ = p.Bridge.SendApp("setPath", map[string]string{"path": path})
 }
 
+// ReloadConfig makes bqpls re-resolve the configuration of the open
+// document, which another program may have edited (bqpls/reloadConfig).
+func (p *EditorPane) ReloadConfig() {
+	_ = p.Bridge.Notify("bqpls/reloadConfig", map[string]any{})
+}
+
 // SetOptions applies Monaco editor options (nested objects allowed).
 func (p *EditorPane) SetOptions(opts map[string]any) {
 	_ = p.Bridge.SendApp("setOptions", opts)
