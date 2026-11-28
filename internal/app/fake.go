@@ -38,6 +38,10 @@ var ErrFakeNotFound = errors.New("fake: not found")
 type FakeBackend struct {
 	// Latency is added to every call to exercise loading states.
 	Latency time.Duration
+	// StorageResults gives queries that read "orders_storage" a
+	// destination table in FakeStorageDataset, so their results load
+	// through the Storage Read path (FakeStorage serves them).
+	StorageResults bool
 
 	mu      sync.Mutex
 	nextJob int
