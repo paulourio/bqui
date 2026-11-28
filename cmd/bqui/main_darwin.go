@@ -45,6 +45,7 @@ func main() {
 	hold := flag.Duration("smoke-hold", 0, "keep the window open this long after a passing smoke test (for screen captures)")
 	library := flag.String("library", store.DefaultLibrary, "library of workbooks to open (~/Documents/bqui/libraries/<name>)")
 	resetState := flag.Bool("reset-state", false, "start with the default layout, forgetting the saved one (queries and settings are kept)")
+	smokeRestore := flag.String("smoke-restore", "", "with --smoke-test: run a restore test phase ('save', then 'check' or 'safe' on the state it left)")
 	flag.Parse()
 
 	if *smokeDir != "" {
@@ -75,10 +76,11 @@ func main() {
 
 	settings, settingsPath := loadSettings(*fake, *smokeDir != "")
 
-	workspace, db, closeDB := openWorkspace(*fake, *smokeDir, *library)
+	keepState := *smokeRestore == smoke.RestoreCheck || *smokeRestore == smoke.RestoreSafe
+	workspace, db, closeDB := openWorkspace(*fake, *smokeDir, *library, keepState)
 	defer closeDB()
 
-	state := openLaunchState(db, *smokeDir != "", *resetState)
+	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 
 	var shell *ui.Shell
 
@@ -91,7 +93,8 @@ func main() {
 		var err error
 
 		shell, err = ui.NewShell(ui.Options{
-			Deterministic: *smokeDir != "",
+			// The restore test keeps AppKit autosave on (it checks it).
+			Deterministic: *smokeDir != "" && *smokeRestore == "",
 			Inspectable:   *inspect,
 			Backend:       backends.metadata,
 			Queries:       backends.queries,
@@ -104,6 +107,9 @@ func main() {
 			Workspace:     workspace,
 			State:         state,
 			ThemesDir:     themesDir(*smokeDir),
+			// The restore smoke test checks AppKit autosave too, under
+			// names of its own.
+			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
 		})
 		if err != nil {
 			fatal(err)
@@ -127,21 +133,36 @@ func main() {
 				// restores everything next time.
 				time.AfterFunc(launchGrace, state.Started)
 
-				if *smokeDir == "" {
-					return
+				if *smokeDir != "" {
+					startSmoke(shell, *smokeDir, *smokeRestore, *hold)
 				}
-
-				go smoke.Start(shell, *smokeDir, version, func(err error) {
-					if err != nil {
-						fatal(err)
-					}
-
-					time.AfterFunc(*hold, func() { objc.Main(func() { appkit.Terminate(shell.App) }) })
-				})
 			},
 		})
 
 		appkit.Run(shell.App)
+	})
+}
+
+// startSmoke runs the smoke test, or a restore test phase, then quits.
+func startSmoke(shell *ui.Shell, dir, restorePhase string, hold time.Duration) {
+	if restorePhase != "" {
+		go smoke.StartRestore(shell, dir, restorePhase, func(err error) {
+			if err != nil {
+				fatal(err)
+			}
+
+			appkit.Terminate(shell.App)
+		})
+
+		return
+	}
+
+	go smoke.Start(shell, dir, version, func(err error) {
+		if err != nil {
+			fatal(err)
+		}
+
+		time.AfterFunc(hold, func() { objc.Main(func() { appkit.Terminate(shell.App) }) })
 	})
 }
 
@@ -239,9 +260,14 @@ const launchGrace = 10 * time.Second
 // openLaunchState opens the saved layout. Shift held at launch skips it,
 // like other Mac apps; reset (--reset-state) forgets it, and the window
 // frame and split sizes too.
-func openLaunchState(db *store.DB, smokeRun, reset bool) *app.State {
+func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset bool) *app.State {
 	if reset {
-		ui.ResetSavedFrames()
+		ui.ResetSavedFrames(smokeAutosaveSuffix(restorePhase))
+	}
+
+	if restorePhase == smoke.RestoreSafe && db != nil {
+		// Simulate a launch that crashed before it finished starting.
+		_, _ = db.MarkLaunch(context.Background(), store.LaunchStarting)
 	}
 
 	skip := reset || !smokeRun && appkit.ShiftHeld()
@@ -262,16 +288,27 @@ func openLaunchState(db *store.DB, smokeRun, reset bool) *app.State {
 	return st
 }
 
+func smokeAutosaveSuffix(phase string) string {
+	if phase == "" {
+		return ""
+	}
+
+	return "Smoke"
+}
+
 // openWorkspace opens the local database and saved-queries folder. Smoke
-// runs use a fresh database and folder under the smoke directory; fake runs
-// keep nothing.
-func openWorkspace(fake bool, smokeDir, library string) (*app.Workspace, *store.DB, func()) {
+// runs use a fresh database and folder under the smoke directory (keep
+// reuses the last one: the restore test's check phase); fake runs keep
+// nothing.
+func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspace, *store.DB, func()) {
 	var dbPath, queries, libraries string
 
 	switch {
 	case smokeDir != "":
 		state := filepath.Join(smokeDir, "state")
-		_ = os.RemoveAll(state)
+		if !keep {
+			_ = os.RemoveAll(state)
+		}
 		dbPath, queries, libraries = filepath.Join(state, "bqui.db"), filepath.Join(state, "queries"), filepath.Join(state, "libraries")
 	case !fake:
 		var err error

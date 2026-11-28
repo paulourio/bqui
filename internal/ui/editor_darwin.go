@@ -99,6 +99,7 @@ type EditorPane struct {
 	mu            sync.Mutex
 	uri           string
 	changes       int
+	textReports   int // change reports that carried the text
 	views         int
 	flushes       map[int]func()
 	nextFlush     int
@@ -233,6 +234,9 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 
 	p.mu.Lock()
 	p.changes++
+	if c.Text != nil {
+		p.textReports++
+	}
 	p.mu.Unlock()
 
 	if p.opts.OnChange != nil {
@@ -274,6 +278,15 @@ func (p *EditorPane) onFlushed(params json.RawMessage) {
 	if done != nil {
 		done()
 	}
+}
+
+// Reports counts change reports, those that carried the text, and view
+// state reports (smoke checks).
+func (p *EditorPane) Reports() (changes, withText, views int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.changes, p.textReports, p.views
 }
 
 // Changes counts change reports from the page (smoke checks).

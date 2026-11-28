@@ -1149,4 +1149,5 @@ func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
 	p.wantSeg = i
 	p.showSegment(i)
+	p.s.recordInspectorTab(i)
 }

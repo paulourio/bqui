@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -129,4 +130,12 @@ func (s *Shell) recordResults(snap app.RunSnapshot) {
 	if ref, ok := app.ResultsRefOf(snap); ok {
 		s.updateUI(func(u *store.UIState) { u.Results = &ref })
 	}
+}
+
+// JobsExpanded reports whether Job History is expanded.
+func (p *WorkbooksPane) JobsExpanded() bool { return p.Outline.IsExpanded(jobsGroupID) }
+
+// CollapseJobs folds Job History, as clicking its disclosure arrow would.
+func (p *WorkbooksPane) CollapseJobs() {
+	objc.Msg(p.Outline.View, "collapseItem:", objc.Number(jobsGroupID))
 }

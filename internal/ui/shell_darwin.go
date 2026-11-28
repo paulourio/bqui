@@ -86,6 +86,9 @@ type Options struct {
 	// State keeps the layout and editor view states across launches (nil:
 	// an in-memory state).
 	State *app.State
+	// AutosaveSuffix is appended to the AppKit autosave names (window
+	// frame, split views), so tests keep their own.
+	AutosaveSuffix string
 }
 
 // Shell is the main window and its panes.
@@ -239,7 +242,7 @@ func NewShell(opts Options) (*Shell, error) {
 			return ""
 		}
 
-		return name
+		return name + opts.AutosaveSuffix
 	}
 
 	content := appkit.SplitViewController(false, autosave(editorSplitAutosave), []appkit.SplitItem{
@@ -267,7 +270,7 @@ func NewShell(opts Options) (*Shell, error) {
 	s.watchAppearance()
 
 	if !opts.Deterministic {
-		objc.Send[bool](s.Window, "setFrameAutosaveName:", objc.String(windowAutosaveID))
+		objc.Send[bool](s.Window, "setFrameAutosaveName:", objc.String(windowAutosaveID+opts.AutosaveSuffix))
 	}
 
 	// The saved divider positions, or the defaults on first launch.

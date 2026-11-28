@@ -19,7 +19,7 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-screen vm-screen-locked vm-test clean
+.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-test clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -77,6 +77,24 @@ vm-smoke-locked:
 		if [ "$$n" -gt 0 ]; then echo "note: $$n AppKit table reentrancy warnings (known issue, see ROADMAP M8)"; fi; exit $$rc'
 	rm -rf $(DIST)/smoke-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm
 	cat $(DIST)/smoke-vm/report.json
+
+# Relaunch test: set up a layout and quit (save), relaunch on that state
+# and check it came back (check), then relaunch after a simulated crash at
+# launch (safe). Each phase is a separate app process.
+vm-restore: vm-deploy
+	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
+	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-restore-locked
+
+vm-restore-locked:
+	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
+		for p in save check safe; do echo "== $$p"; \
+			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
+				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p || rc=1; \
+			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
+			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \
+		done; grep -i "error\|panic" $(VM_DIR)/restore.log | grep -v "WARNING: Application performed" | tail -20; exit $$rc'
+	rm -rf $(DIST)/restore-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm
+	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json
 
 # Cross-compile every package's tests for darwin/amd64 and run them in the VM.
 VMTEST := $(DIST)/vmtest
