@@ -907,7 +907,7 @@ These come from a user's hands-on testing. Each item must be discussed and agree
 - **Results, copy or export the output:** add a button to copy or export the results.
 - **Editor, expose Monaco configuration:** give access to editor settings, keymaps and snippets, in the style of VS Code. Editor settings are done through `[ui.editor]`; keymaps and snippets are open (see "Settings file" below).
   - User-defined snippets matter most: users write their own in VS Code's snippet format (prefix, body with `$1`/`${2:default}` placeholders, description), and they appear in completion.
-- **Editor, lint severity:** let the user choose the diagnostic level, for example off, basic or restricted. Done: `[lint.severity]` in `bqlang.toml`.
+- **Editor, lint severity:** let the user choose the diagnostic level, for example off, basic or restricted. Done: `[lint.severity]` in `.bqlang/config.toml`.
 
 **Working well**
 - Session restore: after a macOS restart, the app reopened in the last session.
@@ -936,18 +936,19 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
   - Query files, run history and settings are never touched by any of these.
 - **Not verified:** the Shift key check (`appkit.ShiftHeld`) could not be exercised over SSH in the VM.
 
-### Settings file: `bqlang.toml` (2026-11-28)
+### Settings file: `.bqlang/config.toml` (2026-11-28)
 
-bqui and the bqlang tools share one configuration file, specified in bqlang's `docs/config.md`. A query follows the nearest `bqlang.toml` above it, which decides `[format]`, `[lint]` and `[cost]`; the user file (`~/Library/Application Support/bqlang/bqlang.toml`) fills in when no folder file exists and always supplies `[labels]`, the byte limit and `[ui]`. The design choices came from a planning session with the user: one file, sections named for users, no project, dataset or location, labels where the specific level wins, and the walk stopping below the home folder.
+bqui and the bqlang tools share one configuration file, specified in bqlang's `docs/config.md`. A query follows the nearest `.bqlang/config.toml` above it, which decides `[format]`, `[lint]` and `[cost]`; the user file (`~/Library/Application Support/bqlang/config.toml`) fills in when no folder file exists and always supplies `[labels]`, the byte limit and `[ui]`. The design choices came from a planning session with the user: one file, sections named for users, no project, dataset or location, labels where the specific level wins, and the walk stopping below the home folder. A later session renamed the folder file from `bqlang.toml` to `.bqlang/config.toml` before any release: the `.bqlang` folder leaves room for snippets (`.bqlang/snippets/`), `.bq.toml` read as a file of Google's `bq` CLI, and folder and user files now share the `bqlang/config.toml` layout.
 
-- **Done (branch `feat/config`, with bqlang `feat/config`):**
+- **Done (branch `feat/config`, with bqlang branch `worktree-feat+config`):**
   - Each query's Monaco model is named after its file (`Workspace.DocPath`), and follows the file when the query or its workbook is renamed. Before this, the fixed URI `file:///bqui/tab-1.sql` hid every folder configuration from bqpls.
   - Model URIs are lowercased, because Monaco 0.57's LSP client lowercases them in `didOpen` but not in requests.
   - One `bqconfig.Loader` serves runs and the in-process bqpls. Runs carry the job labels and the strictest `max_bytes_billed`.
   - `[ui.editor]` (minimap, word wrap, rulers, tab size, line numbers, whitespace, sticky scroll, cursor style, bracket colors) applies at launch and whenever bqui becomes active.
-  - The byte limit, cost warning and spill limit moved from `settings.json` to the user file, once; Settings keeps location and default dataset and opens `bqlang.toml`.
+  - The byte limit, cost warning and spill limit moved from `settings.json` to the user file, once; Settings keeps location and default dataset and opens the user file ("Open bqlang Settings File").
+  - Coming to the front also sends `bqpls/reloadConfig`, so the in-process bqpls re-reads `[format]`, `[lint]` and `[cost]` for the open query after an edit in another editor. Before, its diagnostics kept the old configuration until the query was saved.
   - bqlang renamed `bqls` to `bqpls`, including the custom methods and the settings wrapper; bqui follows.
-  - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`.
+  - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`. Not yet run against the `.bqlang/` layout (needs the macOS VM).
 - **Merge order:** the branch needs a bqlang release after v1.2.0. Release bqlang, bump `go.mod`, then merge; until then it builds through an uncommitted `go.work`.
 - **Open:**
   - Snippets (`snippets/*.code-snippets` in VS Code's format) and keybindings (`keybindings.json`).
@@ -957,6 +958,7 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
   - Open Folder for libraries outside `~/Documents/bqui/libraries`.
   - Application state (billing project, pinned and starred) still lives in `settings.json`.
   - In bqlang: removing `schema_dirs` and seeding its tests into the catalog cache; parsing `file://` URIs whose paths contain `#` or `%`; moving `[lint]` cache keys to flags.
+  - A smoke check that an external edit of `.bqlang/config.toml` changes the open query's diagnostics on activation (bqlang covers the server side in `lsp/config_reload_test.go`).
 
 ### Deferred features
 - **Editor:**
