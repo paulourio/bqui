@@ -44,6 +44,7 @@ type ResultsPane struct {
 	// Banner explains failures (red box under the status line).
 	Banner   *appkit.Banner
 	bannerID int // ID of the run whose failure the banner showed (0: none)
+	noteID   int // ID of the run whose note the banner showed (0: none)
 	// NullColor and NumberColor come from the theme (nil = system colors).
 	NullColor, NumberColor objc.ID
 
@@ -218,7 +219,28 @@ func (p *ResultsPane) Update(r *app.Run) {
 	}
 
 	p.setStatus()
+	p.showNote()
 	p.tick()
+}
+
+// showNote shows a finished run's neutral note (a table without columns)
+// in the quiet banner style, once per run.
+func (p *ResultsPane) showNote() {
+	if p.snap.State != app.RunDone || p.snap.Note == "" || p.noteID == p.snap.ID {
+		return
+	}
+
+	p.noteID = p.snap.ID
+	p.Banner.ShowNote(p.snap.Note, "", "")
+	appkit.SetHidden(p.empty, true)
+}
+
+// NoteShown returns the banner's title and whether it shows in the quiet
+// note style (smoke checks).
+func (p *ResultsPane) NoteShown() (title string, quiet bool) {
+	title, _, _ = p.Banner.Text()
+
+	return title, p.Banner.Visible() && p.Banner.Quiet()
 }
 
 // tick keeps the elapsed time moving while the run is active.

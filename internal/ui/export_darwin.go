@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,9 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 		case p.Cancelled:
 			s.exportCancel = nil
 			s.status("Export cancelled.")
+		case errors.Is(p.Err, app.ErrNoColumns):
+			s.exportCancel = nil
+			s.status("Nothing to export: the table has no columns.")
 		case p.Err != nil:
 			s.exportCancel = nil
 			s.status("✕ Export failed: " + p.Err.Error())

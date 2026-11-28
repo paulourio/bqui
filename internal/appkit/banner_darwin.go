@@ -299,6 +299,9 @@ func (b *Banner) Hide() { SetHidden(b.View, true) }
 // Visible reports whether the banner is shown.
 func (b *Banner) Visible() bool { return !objc.Send[bool](b.View, "isHidden") }
 
+// Quiet reports whether the banner is in the note style (no border).
+func (b *Banner) Quiet() bool { return objc.Send[float64](b.View, "borderWidth") == 0 }
+
 // Text returns title, detail and hint (smoke checks).
 func (b *Banner) Text() (title, detail, hint string) {
 	return StringValue(b.title), StringValue(b.detail), StringValue(b.hint)

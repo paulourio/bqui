@@ -67,6 +67,7 @@ type InspectorPane struct {
 	current   app.ObjectInfo
 	table     *bigquery.Table // current table/view metadata (nil otherwise)
 
+	schemaEmpty   objc.ID // "This table has no columns." (Schema tab, no fields)
 	preview       *ResultsPane
 	previewHolder objc.ID
 	viewPrompt    objc.ID
@@ -182,6 +183,10 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	appkit.AddFilling(content, p.newPreview(), 0)
 	appkit.AddCenteredWrapping(content, p.status, inspectorCenteredInset)
 
+	p.schemaEmpty = appkit.SecondaryLabel("")
+	appkit.AddCenteredWrapping(content, p.schemaEmpty, inspectorCenteredInset)
+	appkit.SetHidden(p.schemaEmpty, true)
+
 	safeTop := objc.Msg(objc.Msg(p.View, "safeAreaLayoutGuide"), "topAnchor")
 	lead, trail := appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
 	subtitleTop := appkit.Equal(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.title, "bottomAnchor"), subtitleGap)
@@ -243,6 +248,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 	appkit.SetHidden(p.values.Scroll, st != stateValue)
 
 	if st != stateReady {
+		appkit.SetHidden(p.schemaEmpty, true)
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)
 		appkit.SetHidden(p.previewHolder, true)
@@ -430,7 +436,10 @@ func (s *valueSource) CellText(item uint64, column string) appkit.CellText {
 }
 
 func (p *InspectorPane) showSegment(i int) {
-	appkit.SetHidden(p.schema.Scroll, i != segSchema)
+	// A table without columns shows a plain note in place of the schema.
+	noColumns := len(p.schemaSrc.fields) == 0
+	appkit.SetHidden(p.schemaEmpty, i != segSchema || !noColumns)
+	appkit.SetHidden(p.schema.Scroll, i != segSchema || noColumns)
 	appkit.SetHidden(p.details.Scroll, i != segDetails)
 	appkit.SetHidden(p.previewHolder, i != segPreview)
 
@@ -579,6 +588,17 @@ func (p *InspectorPane) DetailRows() int64 { return p.details.Rows() }
 
 // SchemaFields reports the number of schema fields, nested included.
 func (p *InspectorPane) SchemaFields() int { return len(p.schemaSrc.fields) }
+
+// SegmentEnabled reports whether tab i can be clicked (smoke checks).
+func (p *InspectorPane) SegmentEnabled(i int) bool { return p.seg.Enabled(i) }
+
+// SchemaEmptyText returns the Schema tab's "has no columns" note and
+// whether it shows in place of the schema list (smoke checks).
+func (p *InspectorPane) SchemaEmptyText() (string, bool) {
+	shown := !objc.Send[bool](p.schemaEmpty, "isHidden") && objc.Send[bool](p.schema.Scroll, "isHidden")
+
+	return appkit.StringValue(p.schemaEmpty), shown
+}
 
 // Segment reports the selected tab (0 schema, 1 details).
 func (p *InspectorPane) Segment() int { return p.seg.Selected() }
@@ -886,9 +906,15 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	p.details.Reload(0)
 	p.details.Expand(0, true)
 
+	// Both tabs follow the value received: p.table may still hold the
+	// previous table while a job is shown.
+	_, isTable := v.(*bigquery.Table)
 	hasSchema := len(fields) > 0
-	canPreview := p.table != nil && info.Kind != app.KindShardGroup
-	p.seg.SetEnabled(segSchema, hasSchema)
+	canPreview := isTable && info.Kind != app.KindShardGroup
+	// A table-like object without fields still opens its Schema tab, which
+	// says so, rather than looking broken.
+	p.seg.SetEnabled(segSchema, hasSchema || isTable)
+	appkit.SetString(p.schemaEmpty, "This "+info.Kind.String()+" has no columns.")
 	p.seg.SetEnabled(segPreview, canPreview)
 	p.setState(stateReady)
 
