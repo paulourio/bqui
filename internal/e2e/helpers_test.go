@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -702,6 +703,82 @@ func (s *mockStorageSession) DecodeRecord(raw []byte) (arrow.RecordBatch, error)
 func (s *mockStorageSession) Schema() *arrow.Schema { return s.schema }
 func (s *mockStorageSession) EstimatedRows() int64  { return s.estRows }
 func (s *mockStorageSession) EstimatedBytes() int64 { return 1024 }
+
+// arrowLineCounts counts the visual lines of a raw batch straight from
+// Arrow, as the app's Storage sessions do.
+func arrowLineCounts(fields []results.Field, raw []byte) ([]int, error) {
+	rec, err := decodeArrowBatch(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer rec.Release()
+
+	return results.RecordLines(fields, rec)
+}
+
+// lineCountingSession adds the optional line counter to the mock session
+// and counts its calls, so tests see the app taking that path.
+type lineCountingSession struct {
+	*mockStorageSession
+
+	calls *atomic.Int32
+}
+
+func (s lineCountingSession) LineCounts(fields []results.Field, raw []byte) ([]int, error) {
+	s.calls.Add(1)
+
+	return arrowLineCounts(fields, raw)
+}
+
+// spillVariants runs fn with spill stores over Arrow batches twice: once
+// counting lines by decoding rows, once with WithLineCounter (RecordLines),
+// as the app's Storage path does. Both must give the same grid.
+func spillVariants(t *testing.T, fn func(t *testing.T, newSpill func([]results.Field) *results.SpillStore)) {
+	t.Helper()
+
+	for _, counted := range []bool{false, true} {
+		name := "decode"
+		if counted {
+			name = "line_counter"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+
+			fn(t, func(fields []results.Field) *results.SpillStore {
+				var opts []results.SpillOption
+				if counted {
+					opts = append(opts, results.WithLineCounter(func(raw []byte) ([]int, error) {
+						calls.Add(1)
+
+						return arrowLineCounts(fields, raw)
+					}))
+				}
+
+				sp, err := results.NewSpillStore(t.TempDir(), func(raw []byte) ([][]any, error) {
+					rec, derr := decodeArrowBatch(raw)
+					if derr != nil {
+						return nil, derr
+					}
+					defer rec.Release()
+
+					return results.RowsFromRecord(fields, rec)
+				}, opts...)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { _ = sp.Close() })
+
+				return sp
+			})
+
+			if counted && calls.Load() == 0 {
+				t.Error("the line counter was never called")
+			}
+		})
+	}
+}
 
 type mockMetadataBackend struct {
 	app.Backend

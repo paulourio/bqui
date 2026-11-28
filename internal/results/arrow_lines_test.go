@@ -8,6 +8,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
@@ -241,6 +242,139 @@ func TestRecordLinesRejectsMismatch(t *testing.T) {
 
 		if !errors.Is(rerr, ErrArrowMismatch) || !errors.Is(lerr, ErrArrowMismatch) {
 			t.Errorf("fields %+v: RowsFromRecord %v, RecordLines %v; want ErrArrowMismatch", bad, rerr, lerr)
+		}
+	}
+}
+
+// nullOverValues returns arr with about one in four valid, non-empty list
+// slots marked NULL while their offsets still span child values, at any
+// nesting depth. ListBuilder.AppendNull writes an empty range, so the
+// generator alone never produces this shape; Storage batches may. nulled
+// counts the slots changed.
+func (g *lineGen) nullOverValues(arr arrow.Array, nulled *int) arrow.Array {
+	data := arr.Data()
+
+	switch a := arr.(type) {
+	case *array.List:
+		child := array.MakeFromData(data.Children()[0])
+		defer child.Release()
+
+		values := g.nullOverValues(child, nulled)
+		defer values.Release()
+
+		off, n := data.Offset(), data.Len()
+		bitmap := make([]byte, bitutil.BytesForBits(int64(off+n)))
+
+		for i := range n {
+			start, end := a.ValueOffsets(i)
+
+			switch {
+			case a.IsNull(i):
+			case start < end && g.rng.IntN(4) == 0:
+				*nulled++
+			default:
+				bitutil.SetBit(bitmap, off+i)
+			}
+		}
+
+		out := array.NewData(data.DataType(), n,
+			[]*memory.Buffer{memory.NewBufferBytes(bitmap), data.Buffers()[1]},
+			[]arrow.ArrayData{values.Data()}, array.UnknownNullCount, off)
+		defer out.Release()
+
+		return array.MakeFromData(out)
+	case *array.Struct:
+		children := make([]arrow.ArrayData, len(data.Children()))
+
+		for i, cd := range data.Children() {
+			child := array.MakeFromData(cd)
+			fixed := g.nullOverValues(child, nulled)
+			children[i] = fixed.Data()
+
+			defer child.Release()
+			defer fixed.Release()
+		}
+
+		out := array.NewData(data.DataType(), data.Len(), data.Buffers(), children, data.NullN(), data.Offset())
+		defer out.Release()
+
+		return array.MakeFromData(out)
+	}
+
+	arr.Retain()
+
+	return arr
+}
+
+// TestRecordLinesNullListsOverValues checks RecordLines and RowsFromRecord
+// on NULL list slots whose offsets still span values: both must read them
+// as NULL (one line, an empty REST array), never as their range.
+func TestRecordLinesNullListsOverValues(t *testing.T) {
+	g := &lineGen{rng: rand.New(rand.NewPCG(13, 17)), tb: t}
+
+	nulled := 0
+
+	for s := range 300 {
+		fields := make([]Field, 1+g.rng.IntN(4))
+		for i := range fields {
+			fields[i] = g.field(fmt.Sprintf("f%d_%d", s, i), 0)
+		}
+
+		base := g.record(fields, 40)
+
+		cols := make([]arrow.Array, len(fields))
+		for i := range cols {
+			cols[i] = g.nullOverValues(base.Column(i), &nulled)
+		}
+
+		rec := array.NewRecordBatch(base.Schema(), cols, base.NumRows())
+		for _, c := range cols {
+			c.Release()
+		}
+
+		base.Release()
+
+		checkNullArrays(t, fields, rec)
+		checkRecordLines(t, fields, rec)
+
+		sliced := rec.NewSlice(1, rec.NumRows()-1)
+		checkNullArrays(t, fields, sliced)
+		checkRecordLines(t, fields, sliced)
+		sliced.Release()
+		rec.Release()
+	}
+
+	t.Logf("%d NULL list slots span values", nulled)
+
+	if nulled == 0 {
+		t.Error("no NULL list slot spans values; the generator lost that shape")
+	}
+}
+
+// checkNullArrays checks that every NULL top-level repeated slot decodes
+// to an empty, non-nil slice, as REST decodes NULL arrays.
+func checkNullArrays(t *testing.T, fields []Field, rec arrow.RecordBatch) {
+	t.Helper()
+
+	rows, err := RowsFromRecord(fields, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for c, f := range fields {
+		if !f.Repeated {
+			continue
+		}
+
+		col := rec.Column(c)
+		for i := range col.Len() {
+			if !col.IsNull(i) {
+				continue
+			}
+
+			if v, ok := rows[i][c].([]any); !ok || v == nil || len(v) != 0 {
+				t.Fatalf("row %d field %s: NULL array decoded as %#v, want []any{}", i, f.Name, rows[i][c])
+			}
 		}
 	}
 }

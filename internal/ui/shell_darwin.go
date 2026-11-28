@@ -124,7 +124,7 @@ type Shell struct {
 	sideTabs     *appkit.Segmented
 	sideViews    []objc.ID
 	recorded     map[int]bool         // run IDs already recorded
-	runFiles     map[*app.Run]string  // file ID a run started from
+	runFiles     map[int]string       // file ID a run started from, by run ID
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 
 	Themes      []*theme.Theme
@@ -653,10 +653,10 @@ func (s *Shell) RunSQL(sql string) {
 	run := s.Runner.Start(req)
 	if id := s.Workspace.FileID(); id != "" {
 		if s.runFiles == nil {
-			s.runFiles = map[*app.Run]string{}
+			s.runFiles = map[int]string{}
 		}
 
-		s.runFiles[run] = id
+		s.runFiles[run.Snapshot().ID] = id
 	}
 
 	s.showRun(run)
@@ -846,7 +846,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	snap := r.Snapshot()
 
 	if snap.State == app.RunDone || snap.State == app.RunFailed || snap.State == app.RunCancelled {
-		s.recordFinished(r, snap)
+		s.recordFinished(snap)
 	}
 
 	if r != s.Results.Current() {

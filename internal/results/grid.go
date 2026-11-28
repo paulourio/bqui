@@ -3,6 +3,7 @@ package results
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"sync"
 )
@@ -10,10 +11,12 @@ import (
 // ChunkRows is the chunk size for in-memory sources.
 const ChunkRows = 1024
 
-// Cache bounds. Each cache holds at most its item count and byte budget,
-// but always keeps its minimum entries: a viewport spanning a chunk
-// boundary needs two chunks, and the row being read must stay cached even
-// when it alone exceeds the budget.
+// Cache bounds. Each grid's caches hold at most their item count and byte
+// budget, and all grids together at most the same byte budgets (one
+// process-wide budget per kind, evicting the least recently used entry of
+// any grid). Each cache always keeps its minimum entries: a viewport
+// spanning a chunk boundary needs two chunks, and the row being read must
+// stay cached even when it alone exceeds the budget.
 const (
 	defaultChunkCache = 32        // decoded chunks kept in memory
 	chunkCacheBytes   = 128 << 20 // estimated bytes of decoded chunks
@@ -21,6 +24,12 @@ const (
 	defaultRowCache   = 512      // rendered rows kept in memory
 	rowCacheBytes     = 32 << 20 // bytes of rendered cells
 	minRowCache       = 1
+)
+
+// The process-wide cache budgets shared by every grid.
+var (
+	chunkBudget = newBudget[int, [][]any](chunkCacheBytes)
+	rowBudget   = newBudget[int64, *renderedRow](rowCacheBytes)
 )
 
 // ErrOutOfRange is returned for lines or rows beyond the loaded data.
@@ -73,13 +82,51 @@ type Grid struct {
 	rowCache   *lru[int64, *renderedRow]
 }
 
-// NewGrid creates an empty grid over store.
+// NewGrid creates an empty grid over store. Its caches share the process
+// budgets; Release (or the grid becoming unreachable) returns their share.
 func NewGrid(fields []Field, store ChunkStore) *Grid {
-	return &Grid{
+	return newGridIn(fields, store, chunkBudget, rowBudget)
+}
+
+// gridAccts lets a cleanup return a collected grid's share of the
+// budgets. It holds only the shards' accounts, never the shards, so the
+// cached data is freed with the grid.
+type gridAccts struct {
+	chunkB *budget[int, [][]any]
+	chunks *shardAcct
+	rowB   *budget[int64, *renderedRow]
+	rows   *shardAcct
+}
+
+func (a gridAccts) drop() {
+	a.chunkB.drop(a.chunks)
+	a.rowB.drop(a.rows)
+}
+
+// newGridIn creates a grid whose caches share the given budgets.
+func newGridIn(fields []Field, store ChunkStore, chunks *budget[int, [][]any], rows *budget[int64, *renderedRow]) *Grid {
+	g := &Grid{
 		fields: fields, leaves: Leaves(fields), store: store,
-		chunkCache: newLRU[int, [][]any](defaultChunkCache, chunkCacheBytes, minChunkCache),
-		rowCache:   newLRU[int64, *renderedRow](defaultRowCache, rowCacheBytes, minRowCache),
+		chunkCache: chunks.shard(defaultChunkCache, chunkCacheBytes, minChunkCache),
+		rowCache:   rows.shard(defaultRowCache, rowCacheBytes, minRowCache),
 	}
+
+	// Grids dropped without Release must not keep their share.
+	runtime.AddCleanup(g, gridAccts.drop, gridAccts{chunkB: chunks, chunks: g.chunkCache.acct, rowB: rows, rows: g.rowCache.acct})
+
+	return g
+}
+
+// Release drops the grid's cached chunks and rows and stops caching for
+// it, returning its share of the process budgets at once. The grid still
+// answers every query, loading from its store. It is idempotent.
+func (g *Grid) Release() {
+	g.chunkCache.release()
+	g.rowCache.release()
+
+	// Release may be the grid's last use (Run.Close): keep it reachable
+	// until both shards are released, so its cleanup cannot run first.
+	runtime.KeepAlive(g)
 }
 
 // Fields returns the result schema.
@@ -309,10 +356,22 @@ func (g *Grid) CacheStats() CacheStats {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return CacheStats{
-		ChunkBytes: g.chunkCache.cost, ChunkEntries: g.chunkCache.len(),
-		RowBytes: g.rowCache.cost, RowEntries: g.rowCache.len(),
-	}
+	var st CacheStats
+
+	st.ChunkBytes, st.ChunkEntries = g.chunkCache.stats()
+	st.RowBytes, st.RowEntries = g.rowCache.stats()
+
+	return st
+}
+
+// totals returns what the caches of all grids in the budgets hold.
+func totals(chunks *budget[int, [][]any], rows *budget[int64, *renderedRow]) CacheStats {
+	var st CacheStats
+
+	st.ChunkBytes, st.ChunkEntries = chunks.totals()
+	st.RowBytes, st.RowEntries = rows.totals()
+
+	return st
 }
 
 // MemoryStore keeps decoded rows in memory (REST results).

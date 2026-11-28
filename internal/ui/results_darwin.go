@@ -49,6 +49,7 @@ type ResultsPane struct {
 
 	status, empty objc.ID
 
+	src      *gridSource
 	run      *app.Run
 	snap     app.RunSnapshot
 	grid     *results.Grid
@@ -62,9 +63,9 @@ type ResultsPane struct {
 
 func newResultsPane() *ResultsPane {
 	p := &ResultsPane{fontSize: appkit.GridFontSize()}
-	src := &gridSource{p: p}
+	p.src = &gridSource{p: p}
 
-	p.Table = appkit.NewTable(src, appkit.TableOptions{Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine})
+	p.Table = appkit.NewTable(p.src, appkit.TableOptions{Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine})
 	p.status = appkit.WrappingLabel("", statusFontSize)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
 	p.empty = appkit.SecondaryLabel("Run a query with ⌘↩ to see results here.")
@@ -107,6 +108,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 	}
 
 	p.run, p.grid, p.cols, p.lines, p.fontSize = r, nil, nil, 0, appkit.GridFontSize()
+	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
 	appkit.SetHidden(p.Table.Scroll, true)
@@ -146,7 +148,10 @@ func (p *ResultsPane) Reset() {
 		go old.Close()
 	}
 
-	p.run, p.grid, p.cols, p.lines = nil, nil, nil, 0
+	// The snapshot holds the grid, its caches and the first page: drop it
+	// so the pane does not keep the last run alive.
+	p.run, p.snap, p.grid, p.cols, p.lines = nil, app.RunSnapshot{}, nil, nil, 0
+	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
 	appkit.SetHidden(p.Table.Scroll, true)
@@ -485,6 +490,13 @@ type gridSource struct {
 	memoGrid  *results.Grid
 	memoLine  int64
 	memoCells []results.Cell
+}
+
+// forget drops the memoized line: it would keep the last drawn grid
+// reachable after the pane moved to another run (or to none).
+func (s *gridSource) forget() {
+	clear(s.memoCells[:cap(s.memoCells)]) // values point into the rows, even past len
+	s.memoGrid, s.memoCells = nil, s.memoCells[:0]
 }
 
 // lineCells returns the cells of a visual line, reusing the last lookup.

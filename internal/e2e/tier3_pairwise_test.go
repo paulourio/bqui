@@ -38,65 +38,55 @@ func TestTier3PairwiseCombinations(t *testing.T) {
 	t.Run("P01_GithubNested_REST_vs_ArrowStorage_SpillStore_Grid_JSON", func(t *testing.T) {
 		t.Parallel()
 
-		ds := buildGithubNestedSubsetDataset(t)
-		fields := results.FieldsFromREST(ds.restFields)
+		spillVariants(t, func(t *testing.T, newSpill func([]results.Field) *results.SpillStore) {
+			ds := buildGithubNestedSubsetDataset(t)
+			fields := results.FieldsFromREST(ds.restFields)
 
-		restRows, err := bq.DecodeRows(ds.restFields, ds.restRows)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		m := &results.MemoryStore{}
-		gMem := results.NewGrid(fields, m)
-		results.AppendRows(gMem, m, restRows)
-		gMem.Finish(nil)
-
-		sp, err := results.NewSpillStore(t.TempDir(), func(raw []byte) ([][]any, error) {
-			rec, derr := decodeArrowBatch(raw)
-			if derr != nil {
-				return nil, derr
+			restRows, err := bq.DecodeRows(ds.restFields, ds.restRows)
+			if err != nil {
+				t.Fatal(err)
 			}
-			defer rec.Release()
 
-			return results.RowsFromRecord(fields, rec)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sp.Close()
+			m := &results.MemoryStore{}
+			gMem := results.NewGrid(fields, m)
+			results.AppendRows(gMem, m, restRows)
+			gMem.Finish(nil)
 
-		gSpill := results.NewGrid(fields, sp)
-		if err := results.AppendSpilled(gSpill, sp, ds.arrowBatch); err != nil {
-			t.Fatal(err)
-		}
+			sp := newSpill(fields)
 
-		gSpill.Finish(nil)
+			gSpill := results.NewGrid(fields, sp)
+			if err := results.AppendSpilled(gSpill, sp, ds.arrowBatch); err != nil {
+				t.Fatal(err)
+			}
 
-		_, linesMem, _ := gMem.Size()
-		_, linesSpill, _ := gSpill.Size()
-		if linesMem != linesSpill {
-			t.Fatalf("line count mismatch: mem=%d spill=%d", linesMem, linesSpill)
-		}
+			gSpill.Finish(nil)
 
-		for line := range linesMem {
-			for col := range len(gMem.Columns()) {
-				cA, _, _ := gMem.Cell(line, col)
-				cB, _, _ := gSpill.Cell(line, col)
-				if !reflect.DeepEqual(cA, cB) {
-					t.Fatalf("cell(%d,%d) mismatch: %+v vs %+v", line, col, cA, cB)
+			_, linesMem, _ := gMem.Size()
+			_, linesSpill, _ := gSpill.Size()
+			if linesMem != linesSpill {
+				t.Fatalf("line count mismatch: mem=%d spill=%d", linesMem, linesSpill)
+			}
+
+			for line := range linesMem {
+				for col := range len(gMem.Columns()) {
+					cA, _, _ := gMem.Cell(line, col)
+					cB, _, _ := gSpill.Cell(line, col)
+					if !reflect.DeepEqual(cA, cB) {
+						t.Fatalf("cell(%d,%d) mismatch: %+v vs %+v", line, col, cA, cB)
+					}
 				}
 			}
-		}
 
-		for r := range int64(2) {
-			rowA, _ := gMem.Row(r)
-			rowB, _ := gSpill.Row(r)
-			jsA := string(results.AppendRowJSON(nil, fields, rowA))
-			jsB := string(results.AppendRowJSON(nil, fields, rowB))
-			if jsA != jsB {
-				t.Fatalf("row %d JSON mismatch:\n%s\nvs\n%s", r, jsA, jsB)
+			for r := range int64(2) {
+				rowA, _ := gMem.Row(r)
+				rowB, _ := gSpill.Row(r)
+				jsA := string(results.AppendRowJSON(nil, fields, rowA))
+				jsB := string(results.AppendRowJSON(nil, fields, rowB))
+				if jsA != jsB {
+					t.Fatalf("row %d JSON mismatch:\n%s\nvs\n%s", r, jsA, jsB)
+				}
 			}
-		}
+		})
 	})
 
 	t.Run("P02_GASessions222_SchemaTree_Leaves_Grid_JSON", func(t *testing.T) {
@@ -130,62 +120,68 @@ func TestTier3PairwiseCombinations(t *testing.T) {
 	t.Run("P03_DeepNested_EmptyArrays_NullStructs_SpillStore_CSVLines_NDJSON", func(t *testing.T) {
 		t.Parallel()
 
-		ds := buildDeepNestedDataset(t)
-		fields := results.FieldsFromREST(ds.restFields)
+		spillVariants(t, func(t *testing.T, newSpill func([]results.Field) *results.SpillStore) {
+			ds := buildDeepNestedDataset(t)
+			fields := results.FieldsFromREST(ds.restFields)
 
-		sp, err := results.NewSpillStore(t.TempDir(), func(raw []byte) ([][]any, error) {
-			rec, derr := decodeArrowBatch(raw)
-			if derr != nil {
-				return nil, derr
+			sp := newSpill(fields)
+
+			g := results.NewGrid(fields, sp)
+			if aerr := results.AppendSpilled(g, sp, ds.arrowBatch); aerr != nil {
+				t.Fatal(aerr)
 			}
-			defer rec.Release()
 
-			return results.RowsFromRecord(fields, rec)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sp.Close()
+			g.Finish(nil)
 
-		g := results.NewGrid(fields, sp)
-		if aerr := results.AppendSpilled(g, sp, ds.arrowBatch); aerr != nil {
-			t.Fatal(aerr)
-		}
+			// The grid's layout must match the REST rows' (empty arrays
+			// and NULL structs take one line each).
+			restRows, err := bq.DecodeRows(ds.restFields, ds.restRows)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		g.Finish(nil)
+			var wantLines int64
+			for _, n := range results.LineCounts(fields, restRows) {
+				wantLines += int64(n)
+			}
 
-		outDir := t.TempDir()
-		rn := app.NewRunner(app.RunnerOptions{Post: func(fn func()) { fn() }})
+			if rows, lines, _ := g.Size(); rows != int64(len(restRows)) || lines != wantLines {
+				t.Fatalf("size = %d rows / %d lines, want %d / %d", rows, lines, len(restRows), wantLines)
+			}
 
-		csvPath := filepath.Join(outDir, "deep.csv")
-		ch1 := make(chan app.ExportProgress, 1)
-		rn.Export(app.ExportSource{Grid: g}, csvPath, export.CSV, export.Options{CSVNesting: export.CSVLines}, func(p app.ExportProgress) {
-			if p.Done {
-				ch1 <- p
+			outDir := t.TempDir()
+			rn := app.NewRunner(app.RunnerOptions{Post: func(fn func()) { fn() }})
+
+			csvPath := filepath.Join(outDir, "deep.csv")
+			ch1 := make(chan app.ExportProgress, 1)
+			rn.Export(app.ExportSource{Grid: g}, csvPath, export.CSV, export.Options{CSVNesting: export.CSVLines}, func(p app.ExportProgress) {
+				if p.Done {
+					ch1 <- p
+				}
+			})
+			p1 := <-ch1
+			if p1.Err != nil {
+				t.Fatalf("CSV export: %v", p1.Err)
+			}
+
+			csvBytes, _ := os.ReadFile(csvPath)
+			recs, err := csv.NewReader(bytes.NewReader(csvBytes)).ReadAll()
+			if err != nil || len(recs) != 5 {
+				t.Fatalf("CSV lines = %d, err = %v", len(recs), err)
+			}
+
+			ndPath := filepath.Join(outDir, "deep.ndjson")
+			ch2 := make(chan app.ExportProgress, 1)
+			rn.Export(app.ExportSource{Grid: g}, ndPath, export.NDJSON, export.Options{}, func(p app.ExportProgress) {
+				if p.Done {
+					ch2 <- p
+				}
+			})
+			p2 := <-ch2
+			if p2.Err != nil || p2.Rows != 2 {
+				t.Fatalf("NDJSON export: %+v", p2)
 			}
 		})
-		p1 := <-ch1
-		if p1.Err != nil {
-			t.Fatalf("CSV export: %v", p1.Err)
-		}
-
-		csvBytes, _ := os.ReadFile(csvPath)
-		recs, err := csv.NewReader(bytes.NewReader(csvBytes)).ReadAll()
-		if err != nil || len(recs) != 5 {
-			t.Fatalf("CSV lines = %d, err = %v", len(recs), err)
-		}
-
-		ndPath := filepath.Join(outDir, "deep.ndjson")
-		ch2 := make(chan app.ExportProgress, 1)
-		rn.Export(app.ExportSource{Grid: g}, ndPath, export.NDJSON, export.Options{}, func(p app.ExportProgress) {
-			if p.Done {
-				ch2 <- p
-			}
-		})
-		p2 := <-ch2
-		if p2.Err != nil || p2.Rows != 2 {
-			t.Fatalf("NDJSON export: %+v", p2)
-		}
 	})
 
 	t.Run("P04_ZeroRowNested_Runner_Grid_JSON_CSVHeaderOnly", func(t *testing.T) {
@@ -307,77 +303,67 @@ func TestTier3PairwiseCombinations(t *testing.T) {
 	t.Run("P07_LargeGrid_Over1024Rows_SpillStore_RandomAccess_ColumnPath_Tree", func(t *testing.T) {
 		t.Parallel()
 
-		arrowSchema := arrow.NewSchema([]arrow.Field{
-			{Name: "id", Type: arrow.PrimitiveTypes.Int64},
-			{Name: "tags", Type: arrow.ListOf(arrow.BinaryTypes.String)},
-		}, nil)
-		fields := []results.Field{
-			{Name: "id", Type: results.TypeInt64},
-			{Name: "tags", Type: results.TypeString, Repeated: true},
-		}
-
-		buildBatch := func(start, n int) []byte {
-			mem := memory.NewGoAllocator()
-			b := array.NewRecordBuilder(mem, arrowSchema)
-			defer b.Release()
-
-			lb := b.Field(1).(*array.ListBuilder)
-			vb := lb.ValueBuilder().(*array.StringBuilder)
-
-			for i := range n {
-				b.Field(0).(*array.Int64Builder).Append(int64(start + i))
-				lb.Append(true)
-				vb.Append("x")
-				vb.Append("y")
+		spillVariants(t, func(t *testing.T, newSpill func([]results.Field) *results.SpillStore) {
+			arrowSchema := arrow.NewSchema([]arrow.Field{
+				{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+				{Name: "tags", Type: arrow.ListOf(arrow.BinaryTypes.String)},
+			}, nil)
+			fields := []results.Field{
+				{Name: "id", Type: results.TypeInt64},
+				{Name: "tags", Type: results.TypeString, Repeated: true},
 			}
 
-			rec := b.NewRecordBatch()
-			defer rec.Release()
+			buildBatch := func(start, n int) []byte {
+				mem := memory.NewGoAllocator()
+				b := array.NewRecordBuilder(mem, arrowSchema)
+				defer b.Release()
 
-			return serializeArrowRecord(t, rec)
-		}
+				lb := b.Field(1).(*array.ListBuilder)
+				vb := lb.ValueBuilder().(*array.StringBuilder)
 
-		sp, err := results.NewSpillStore(t.TempDir(), func(raw []byte) ([][]any, error) {
-			rec, derr := decodeArrowBatch(raw)
-			if derr != nil {
-				return nil, derr
+				for i := range n {
+					b.Field(0).(*array.Int64Builder).Append(int64(start + i))
+					lb.Append(true)
+					vb.Append("x")
+					vb.Append("y")
+				}
+
+				rec := b.NewRecordBatch()
+				defer rec.Release()
+
+				return serializeArrowRecord(t, rec)
 			}
-			defer rec.Release()
 
-			return results.RowsFromRecord(fields, rec)
+			sp := newSpill(fields)
+
+			g := results.NewGrid(fields, sp)
+			for chunk := range 3 {
+				if aerr := results.AppendSpilled(g, sp, buildBatch(chunk*400, 400)); aerr != nil {
+					t.Fatal(aerr)
+				}
+			}
+
+			g.Finish(nil)
+
+			rows, lines, complete := g.Size()
+			if rows != 1200 || lines != 2400 || !complete {
+				t.Fatalf("size = (%d, %d, %v)", rows, lines, complete)
+			}
+
+			c, pos, err := g.Cell(2399, 1)
+			if err != nil || c.V != "y" || pos.Row != 1199 {
+				t.Fatalf("last cell = (%+v, %+v, %v)", c, pos, err)
+			}
+
+			row1199, err := g.Row(1199)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := results.ColumnPath(fields, row1199, g.Columns()[1], pos.Sub); got != "tags[1]" {
+				t.Fatalf("ColumnPath = %q, want tags[1]", got)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sp.Close()
-
-		g := results.NewGrid(fields, sp)
-		for chunk := range 3 {
-			if aerr := results.AppendSpilled(g, sp, buildBatch(chunk*400, 400)); aerr != nil {
-				t.Fatal(aerr)
-			}
-		}
-
-		g.Finish(nil)
-
-		rows, lines, complete := g.Size()
-		if rows != 1200 || lines != 2400 || !complete {
-			t.Fatalf("size = (%d, %d, %v)", rows, lines, complete)
-		}
-
-		c, pos, err := g.Cell(2399, 1)
-		if err != nil || c.V != "y" || pos.Row != 1199 {
-			t.Fatalf("last cell = (%+v, %+v, %v)", c, pos, err)
-		}
-
-		row1199, err := g.Row(1199)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if got := results.ColumnPath(fields, row1199, g.Columns()[1], pos.Sub); got != "tags[1]" {
-			t.Fatalf("ColumnPath = %q, want tags[1]", got)
-		}
 	})
 
 	t.Run("P08_Runner_History_LocalRuns_Filter_JobSections_PlanFromJob", func(t *testing.T) {

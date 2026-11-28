@@ -93,11 +93,29 @@ func (s storageSession) LineCounts(fields []results.Field, raw []byte) ([]int, e
 	return results.RecordLines(fields, rec)
 }
 
+// storageChunkRows bounds the rows of a grid chunk over Storage batches:
+// larger batches are split, so a cache miss decodes at most this many
+// rows. Batches up to it stay one chunk.
+const storageChunkRows = 16384
+
 // newStorageSpill creates the spill store for a session's batches: rows
 // are decoded on demand, and ingest counts lines straight from Arrow when
 // the session supports it, so each batch is decoded only on cache misses.
+// Batches over storageChunkRows rows become several chunks.
 func newStorageSpill(dir string, sess StorageSession, fields []results.Field) (*results.SpillStore, error) {
-	var opts []results.SpillOption
+	opts := []results.SpillOption{results.WithRowSplit(storageChunkRows, func(raw []byte, lo, hi int) ([][]any, error) {
+		rec, err := sess.DecodeRecord(raw)
+		if err != nil {
+			return nil, err
+		}
+		defer rec.Release()
+
+		part := rec.NewSlice(int64(lo), int64(hi))
+		defer part.Release()
+
+		return results.RowsFromRecord(fields, part)
+	})}
+
 	if lc, ok := sess.(lineCounter); ok {
 		opts = append(opts, results.WithLineCounter(func(raw []byte) ([]int, error) {
 			return lc.LineCounts(fields, raw)
@@ -211,12 +229,18 @@ func (r *Run) Close() {
 	r.pager.wg.Wait() // the fetcher may still be appending to the spill file
 
 	r.mu.Lock()
-	sp := r.spill
+	sp, g := r.spill, r.snap.Grid
 	r.spill = nil
 	r.mu.Unlock()
 
 	if sp != nil {
 		_ = sp.Close()
+	}
+
+	// Return the grid's share of the shared cache budgets now rather than
+	// when the grid is collected.
+	if g != nil {
+		g.Release()
 	}
 }
 
