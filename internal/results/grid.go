@@ -28,7 +28,7 @@ const (
 	minChunkCache     = 2
 	defaultRowCache   = 512      // rendered rows kept in memory
 	rowCacheBytes     = 32 << 20 // bytes of rendered cells
-	minRowCache       = 1
+	minRowCache       = 2        // a screen spanning two big rows keeps both
 )
 
 // The process-wide cache budgets shared by every grid.

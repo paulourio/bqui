@@ -112,8 +112,10 @@ func TestBudgetKeepsEachGridFloor(t *testing.T) {
 
 	readChunks(t, a, 0, 1)
 
-	if _, _, err := a.Cell(0, 0); err != nil {
-		t.Fatal(err)
+	for _, line := range []int64{0, budgetLines} { // two rows: the floor
+		if _, _, err := a.Cell(line, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for ci := range 8 {
