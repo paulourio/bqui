@@ -448,6 +448,9 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}
+	// A job's rows are read from its destination table: inline rows only
+	// stay when they are the whole result and arrive quickly.
+	req.SkipJobRows = rn.opts.Storage != nil
 
 	res, err := rn.opts.Backend.Query(ctx, req)
 	if err != nil {
@@ -486,10 +489,18 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	r.update(func(s *RunSnapshot) { s.TotalRows = int64(res.TotalRows) }) //nolint:gosec // row counts fit int64
 
 	switch {
-	case uint64(len(rows)) >= res.TotalRows:
+	case !res.RowsSkipped && uint64(len(rows)) >= res.TotalRows:
 		return rn.memoryResult(r, fields, rows, "inline")
 	case rn.opts.Storage != nil && res.Destination != nil:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
+	case res.Job != nil && res.RowsSkipped:
+		// No destination to read (scripts): page from the start.
+		page, err := rn.resultPage(ctx, *res.Job, "", restPageRows)
+		if err != nil {
+			return err
+		}
+
+		return rn.restResult(ctx, r, fields, res.Schema.Fields, *res.Job, page.Rows, page.PageToken)
 	case res.Job != nil:
 		first, err := bq.EncodeRows(res.Rows)
 		if err != nil {
