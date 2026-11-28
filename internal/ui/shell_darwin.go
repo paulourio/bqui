@@ -99,7 +99,7 @@ type Shell struct {
 	Explorer  *ExplorerPane
 	Inspector *InspectorPane
 	Editor    *EditorPane
-	Cost      objc.ID // toolbar cost estimate label
+	Cost      objc.ID // cost estimate label under the editor
 	// SQLErrors explains bqls' SQL errors under the editor (hidden when
 	// there are none).
 	SQLErrors    *appkit.Banner
@@ -597,11 +597,6 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 	objc.Msg(s.projects, "setTarget:", objc.NewTarget(func(objc.ID) { s.onProjectPicked() }))
 	objc.Msg(s.projects, "setAction:", objc.Sel(objc.ActionSelector))
 
-	cost := appkit.SecondaryLabel("—")
-	appkit.SetCompressionResistance(cost, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-	objc.Msg(cost, "setToolTip:", objc.String("Estimated bytes processed (bqls dry run)"))
-	s.Cost = cost
-
 	return []*appkit.ToolbarItem{
 		{Kind: appkit.ToolbarToggleSidebar},
 		{Kind: appkit.ToolbarSidebarSeparator},
@@ -610,7 +605,6 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 		{ID: "run", Kind: appkit.ToolbarButton, Label: "Run", Symbol: "play.fill", ToolTip: "Run (⌘↩)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.RequestRun(false) }},
 		{ID: "stop", Kind: appkit.ToolbarButton, Label: "Stop", Symbol: "stop.fill", ToolTip: "Stop (⌘.)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: s.Stop},
 		{ID: "format", Kind: appkit.ToolbarButton, Label: "Format", Symbol: "text.alignleft", ToolTip: "Format SQL (⇧⌘F)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.Format() }},
-		{ID: "cost", Kind: appkit.ToolbarCustomView, Label: "Estimate", View: cost, VisibilityPriority: appkit.ToolbarVisibilityLow},
 		{Kind: appkit.ToolbarInspectorSeparator},
 		{Kind: appkit.ToolbarToggleInspector},
 	}
@@ -922,7 +916,7 @@ func (s *Shell) Stop() {
 // Status returns the results-pane status text. Main thread only.
 func (s *Shell) Status() string { return s.Results.StatusText() }
 
-// editorArea stacks the editor over the SQL error bar.
+// editorArea stacks the editor over the SQL error bar and the cost bar.
 func (s *Shell) editorArea() objc.ID {
 	s.SQLErrors = appkit.NewBanner()
 	s.SQLErrors.Hide()
@@ -936,7 +930,7 @@ func (s *Shell) editorArea() objc.ID {
 	appkit.SetHuggingPriority(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 	appkit.SetCompressionResistance(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 
-	stack := appkit.VStack(0, 0, s.Editor.Web.View, bar)
+	stack := appkit.VStack(0, 0, s.Editor.Web.View, bar, s.costBar())
 	objc.Msg(stack, "setDistribution:", int64(0)) // NSStackViewDistributionFill
 
 	area := appkit.NewView()
@@ -945,54 +939,59 @@ func (s *Shell) editorArea() objc.ID {
 	return area
 }
 
-const sqlErrorInset = 8.0
+const (
+	sqlErrorInset = 8.0
+	costBarHeight = 22.0
+)
 
-// onCost shows bqls' estimate in the toolbar and its SQL errors in the
+// costBar is a fixed-height strip under the editor holding the estimate.
+// Its height never changes, so new estimates don't shift the layout.
+func (s *Shell) costBar() objc.ID {
+	s.Cost = appkit.Label("—", statusFontSize)
+	objc.Msg(s.Cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(s.Cost, "setToolTip:", objc.String("Estimated bytes processed (bqls dry run)"))
+	appkit.SetCompressionResistance(s.Cost, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	appkit.UseAutoLayout(s.Cost)
+
+	bar := appkit.NewView()
+	objc.Msg(bar, "addSubview:", s.Cost)
+	appkit.Activate(
+		appkit.EqualConst(appkit.Anchor(bar, "heightAnchor"), costBarHeight),
+		appkit.Equal(appkit.Anchor(s.Cost, "leadingAnchor"), appkit.Anchor(bar, "leadingAnchor"), statusInset),
+		appkit.LessOrEqual(appkit.Anchor(s.Cost, "trailingAnchor"), appkit.Anchor(bar, "trailingAnchor"), -statusInset),
+		appkit.Equal(appkit.Anchor(s.Cost, "centerYAnchor"), appkit.Anchor(bar, "centerYAnchor"), 0),
+	)
+
+	return bar
+}
+
+// onCost shows bqls' estimate under the editor and its SQL errors in the
 // error bar. The estimate matches the editor's code lenses even when some
-// statement has an error; the error count follows it after a red dot.
+// statement has an error.
 func (s *Shell) onCost(c app.DocCost) {
-	var runs []appkit.TextRun
-
-	if est := c.Estimate(); est != "" {
-		runs = append(runs, appkit.TextRun{Text: est, Color: "secondaryLabelColor"})
+	est := c.Estimate()
+	if est == "" {
+		est = "—"
 	}
 
-	if badge := c.ErrorBadge(); badge != "" {
-		if len(runs) > 0 {
-			runs = append(runs, appkit.TextRun{Text: " · ", Color: "secondaryLabelColor"})
-		}
-
-		// A red dot (like the gutter's) marks it; the text stays quiet.
-		runs = append(runs, appkit.TextRun{Text: "● ", Color: "systemRedColor"}, appkit.TextRun{Text: badge, Color: "secondaryLabelColor"})
-	}
-
-	if len(runs) == 0 {
-		runs = []appkit.TextRun{{Text: "—", Color: "secondaryLabelColor"}}
-	}
-
-	appkit.SetColoredText(s.Cost, runs...)
-	objc.Msg(s.Cost, "sizeToFit")
-	objc.Msg(s.Cost, "invalidateIntrinsicContentSize")
-
-	tip := "Estimated bytes processed (bqls dry run)"
+	appkit.SetString(s.Cost, est)
 
 	if c.Errored() {
-		detail, more := c.ErrorDetail()
-		tip = c.ErrorTitle() + "\n" + detail
-		s.SQLErrors.ShowNoteLinks(c.ErrorTitle(), s.errorLinks(c), more)
+		links, more := s.errorLinks(c)
+		s.SQLErrors.ShowNoteLinks(c.ErrorTitle(), links, more)
 	} else {
 		s.SQLErrors.Hide()
 	}
 
-	objc.Msg(s.Cost, "setToolTip:", objc.String(tip))
 	appkit.SetHidden(s.sqlErrorBar, !c.Errored())
 }
 
 // errorLinks lists SQL errors as links ("Line 2, column 1") that move the
-// editor's cursor there, each followed by its message.
-func (s *Shell) errorLinks(c app.DocCost) []appkit.BannerLink {
-	errs, _ := c.ErrorList()
-	links := make([]appkit.BannerLink, len(errs))
+// editor's cursor there, each followed by its message, and how many more
+// were left out.
+func (s *Shell) errorLinks(c app.DocCost) (links []appkit.BannerLink, more string) {
+	errs, more := c.ErrorList()
+	links = make([]appkit.BannerLink, len(errs))
 
 	for i, e := range errs {
 		label := e.Where()
@@ -1003,7 +1002,7 @@ func (s *Shell) errorLinks(c app.DocCost) []appkit.BannerLink {
 		links[i] = appkit.BannerLink{Label: label, Text: e.Message, Run: func() { s.Editor.GoTo(max(e.Line, 1), max(e.Column, 1)) }}
 	}
 
-	return links
+	return links, more
 }
 
 // SetPrompt replaces the text prompt for rename dialogs (smoke checks; nil
@@ -1016,7 +1015,7 @@ func (s *Shell) SetPrompt(fn func(message, info, value string) (string, bool)) {
 	s.prompt = fn
 }
 
-// CostText returns the toolbar estimate text (smoke checks).
+// CostText returns the estimate shown under the editor (smoke checks).
 func (s *Shell) CostText() string { return appkit.StringValue(s.Cost) }
 
 func (s *Shell) status(msg string) { s.Results.Notice(msg) }

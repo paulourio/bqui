@@ -115,7 +115,7 @@ Each milestone lists deliverables, then tests, then the exit criteria (**Exit**)
 
 **App shell**
 - `NSApplication` with a main menu: App, File, Edit, View, Query, Window, Help, with standard key equivalents.
-- `NSWindow` with full-size content and a unified `NSToolbar`. It contains project picker, run, stop, format, cost label and a search field.
+- `NSWindow` with full-size content and a unified `NSToolbar`. It contains project picker, run, stop, format and a search field. The cost estimate sits in a strip under the editor.
 - `NSSplitViewController` holding:
   - a **sidebar item** (Explorer / Saved / History source list), which picks up Liquid Glass automatically on Tahoe;
   - a **content** area with tabs (`NSTabView` or a custom tab bar) holding editor/results split views;
@@ -167,7 +167,6 @@ Each milestone lists deliverables, then tests, then the exit criteria (**Exit**)
 - **Binding-layer finding:** purego callbacks cannot return floating-point values, so delegate methods that return `CGFloat` (such as `heightOfRowByItem:`) cannot be implemented in Go. Use `usesAutomaticRowHeights` and Auto Layout instead.
 - **To check on real hardware:**
   - In the QEMU VM, the unselected segment of the inspector's segmented control is invisible on screen, though a CPU render of the same control draws it correctly. This is most likely vibrancy compositing without a GPU.
-  - At 1280 points wide, the toolbar overflows and hides the cost label.
 - **Exit:** the VM smoke test drives the real UI path (expand through the outline delegate, select to update the inspector, filter). Reloading the 2,000-table dataset takes 71 ms on the main thread in the GPU-less VM.
 
 **Sidebar `NSOutlineView`**
@@ -222,7 +221,7 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
   - `formatting` → `DocumentFormattingEditProvider` (bqfmt)
   - `codeLens` → `CodeLensProvider` (cost per statement)
   - `semanticTokens/full/delta` → `DocumentSemanticTokensProvider`, with the bqls legend including the `partitioned`, `clustered` and `pseudo` modifiers
-  - `bqls/queryCost` → a `bqui/cost` message to the toolbar label
+  - `bqls/queryCost` → a `bqui/cost` message to the estimate under the editor
 - Monaco `addCommand` bindings:
   - ⌘↩ runs the selection or the whole script
   - ⇧⌘↩ runs the statement at the cursor (`bqls/statements`)

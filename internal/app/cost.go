@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 )
 
 // DocCost is bqls' bqls/queryCost notification for the open document: the
@@ -81,22 +80,17 @@ func (c DocCost) Errored() bool { return c.ErrorCount > 0 || len(c.Errors) > 0 }
 
 func (c DocCost) errorCount() int { return max(c.ErrorCount, len(c.Errors)) }
 
-// ErrorBadge is the toolbar's short error marker ("1 error", "3 errors").
-func (c DocCost) ErrorBadge() string {
+// ErrorTitle heads the error bar under the editor ("1 error in this
+// query"): matter-of-fact, since unfinished SQL is the normal case.
+func (c DocCost) ErrorTitle() string {
 	switch n := c.errorCount(); n {
 	case 0:
 		return ""
 	case 1:
-		return "1 error"
+		return "1 error in this query"
 	default:
-		return strconv.Itoa(n) + " errors"
+		return strconv.Itoa(n) + " errors in this query"
 	}
-}
-
-// ErrorTitle heads the error bar under the editor ("1 error in this
-// query"): matter-of-fact, since unfinished SQL is the normal case.
-func (c DocCost) ErrorTitle() string {
-	return c.ErrorBadge() + " in this query"
 }
 
 // ErrorList returns the first errors to spell out (messages cleaned up)
@@ -120,19 +114,6 @@ func (c DocCost) ErrorList() (errs []CostError, more string) {
 	return errs, more
 }
 
-// ErrorDetail lists the errors, one per line with their position, and how
-// many more were left out.
-func (c DocCost) ErrorDetail() (detail, more string) {
-	errs, more := c.ErrorList()
-	lines := make([]string, len(errs))
-
-	for i, e := range errs {
-		lines[i] = e.Position() + e.Message
-	}
-
-	return strings.Join(lines, "\n"), more
-}
-
 // Where is "Line 2, column 5" ("" when unknown).
 func (e CostError) Where() string {
 	switch {
@@ -140,15 +121,6 @@ func (e CostError) Where() string {
 		return "Line " + strconv.Itoa(e.Line) + ", column " + strconv.Itoa(e.Column)
 	case e.Line > 0:
 		return "Line " + strconv.Itoa(e.Line)
-	}
-
-	return ""
-}
-
-// Position is Where followed by ": " ("" when unknown).
-func (e CostError) Position() string {
-	if w := e.Where(); w != "" {
-		return w + ": "
 	}
 
 	return ""

@@ -684,13 +684,12 @@ func checkInspectorValueTree(s *ui.Shell, dir string, r *layoutResult) []string 
 func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 	onMain(func() {
 		s.SetBillingProject(app.FakeProject)
-		appkit.SetString(s.Cost, "~14.2 GiB ($0.09)")
 		layoutWindow(s.Window)
 
 		r.BottomTabsOK, r.BottomTabsDetail = checkBottomTabsFit(s)
 
 		total, vis, overflowed := appkit.ToolbarOverflow(s.Window)
-		r.ToolbarOK = total >= 7 && vis == total && len(overflowed) == 0
+		r.ToolbarOK = total >= 6 && vis == total && len(overflowed) == 0
 		r.ToolbarDetail = fmt.Sprintf("toolbar total=%d visible=%d hidden=%d (%v)", total, vis, len(overflowed), overflowed)
 	})
 }
@@ -1049,10 +1048,8 @@ func checkNarrowToolbar(s *ui.Shell) []string {
 		return []string{fmt.Sprintf("toolbar@900x600 visible=%d < 6 over=%v", vis, over)}
 	}
 
-	for _, id := range over {
-		if id != "cost" {
-			return []string{fmt.Sprintf("toolbar@900x600 critical item %q overflowed: %v", id, over)}
-		}
+	if len(over) > 0 {
+		return []string{fmt.Sprintf("toolbar@900x600 items overflowed: %v", over)}
 	}
 
 	return nil

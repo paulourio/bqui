@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -22,27 +21,24 @@ func TestDocCostKeepsEstimateWithErrors(t *testing.T) {
 		t.Errorf("estimate = %q", got)
 	}
 
-	if !c.Errored() || c.ErrorBadge() != "1 error" || c.ErrorTitle() != "1 error in this query" {
-		t.Errorf("errors: %v %q %q", c.Errored(), c.ErrorBadge(), c.ErrorTitle())
+	if !c.Errored() || c.ErrorTitle() != "1 error in this query" {
+		t.Errorf("errors: %v %q", c.Errored(), c.ErrorTitle())
 	}
 
-	if detail, more := c.ErrorDetail(); detail != "Line 3, column 8: Unrecognized name: wrod" || more != "" {
-		t.Errorf("detail = %q more %q", detail, more)
+	errs, more := c.ErrorList()
+	if len(errs) != 1 || errs[0].Where() != "Line 3, column 8" || errs[0].Line != 3 || errs[0].Column != 8 ||
+		errs[0].Message != "Unrecognized name: wrod" || more != "" {
+		t.Errorf("list = %+v more %q", errs, more)
 	}
 
-	errs, _ := c.ErrorList()
-	if len(errs) != 1 || errs[0].Where() != "Line 3, column 8" || errs[0].Line != 3 || errs[0].Column != 8 {
-		t.Errorf("list = %+v", errs)
-	}
-
-	if (CostError{Line: 4}).Where() != "Line 4" || (CostError{}).Position() != "" {
+	if (CostError{Line: 4}).Where() != "Line 4" || (CostError{}).Where() != "" {
 		t.Error("partial positions")
 	}
 }
 
 func TestDocCostSummaries(t *testing.T) {
 	one := DocCost{Summary: "Est. 5 B", Statements: []CostStatement{{Label: "Est. 5 B ($0.00)", Source: "dry_run"}}}
-	if one.Estimate() != "Est. 5 B ($0.00)" || one.Errored() || one.ErrorBadge() != "" {
+	if one.Estimate() != "Est. 5 B ($0.00)" || one.Errored() || one.ErrorTitle() != "" {
 		t.Errorf("one = %q %v", one.Estimate(), one.Errored())
 	}
 
@@ -54,19 +50,19 @@ func TestDocCostSummaries(t *testing.T) {
 		t.Errorf("dry = %q", dry.Estimate())
 	}
 
-	// Nothing to estimate: no estimate, only the error marker.
+	// Nothing to estimate: no estimate, only the errors.
 	bad := DocCost{Summary: "Invalid SQL", ErrorCount: 7}
 	for i := range 7 {
 		bad.Errors = append(bad.Errors, CostError{Line: i + 1, Message: "Syntax error"})
 	}
 
-	if bad.Estimate() != "" || bad.ErrorBadge() != "7 errors" || bad.ErrorTitle() != "7 errors in this query" {
-		t.Errorf("bad = %q %q %q", bad.Estimate(), bad.ErrorBadge(), bad.ErrorTitle())
+	if bad.Estimate() != "" || bad.ErrorTitle() != "7 errors in this query" {
+		t.Errorf("bad = %q %q", bad.Estimate(), bad.ErrorTitle())
 	}
 
-	detail, more := bad.ErrorDetail()
-	if strings.Count(detail, "\n") != maxListedErrors-1 || !strings.HasPrefix(detail, "Line 1: Syntax error") || more != "and 2 more" {
-		t.Errorf("detail = %q more %q", detail, more)
+	errs, more := bad.ErrorList()
+	if len(errs) != maxListedErrors || errs[0].Where() != "Line 1" || errs[0].Message != "Syntax error" || more != "and 2 more" {
+		t.Errorf("list = %+v more %q", errs, more)
 	}
 
 	if (DocCost{Summary: "—"}).Estimate() != "—" {
