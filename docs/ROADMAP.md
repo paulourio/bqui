@@ -913,6 +913,62 @@ These come from a user's hands-on testing. Each item must be discussed and agree
 - Session restore: after a macOS restart, the app reopened in the last session.
 - VS Code-style multi-cursor shortcuts.
 
+### User feedback (polish backlog, 2026-11-28)
+
+A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with the 2026-11-27 list, each item needs to be discussed and agreed before work starts. Notes in parentheses are guesses or facts checked while writing them down, not decisions.
+
+**Defects**
+- **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong".
+  - A syntax error from BigQuery should say "Syntax error" and keep the server's message. The other error kinds need better titles too.
+  - In the user's tests, the note box below the editor never appeared for a failed run. Reproduce it and find out why.
+  - For permission denied, find the object the error names and underline its reference in the editor in red.
+- **Undo did not work reliably.** It may be the VM's keyboard forwarding; reproduce it there first, then on real hardware.
+- **Preview of an empty table without a schema:** `bigquery-public-data.america_health_rankings.america_health_rankings` shows 0 rows in Details, its Schema tab can't be clicked, and Preview shows "Something went wrong: table has no schema".
+  - (Checked 2026-11-28: the API returns `type: TABLE`, `numRows: 0`, `numBytes: 0` and no `schema` field, so the table really has no columns.)
+  - Preview should not treat this as an error. Show a neutral note, not red, saying that the table is empty and has no schema.
+- **Preview column widths** are not fitted to the content the way the query results grid's columns are.
+
+**Requests**
+- **Inspector buttons:** in the current theme, the table panel's buttons are blue. Make them look like the other buttons, with a small effect that shows they can be clicked.
+- **Disabled toolbar actions:** disable Stop when no query is running, and Format when the query has a syntax error, in the same way that Run is disabled while a query runs.
+- **Disabled bottom tabs:** when there is no job to show, disable Execution details, Execution graph and Job information (decided 2026-11-28).
+- **Workbooks tree selection:** query rows should use the explorer's selection style (a background fill). The query shown in the editor should always be selected in the tree when it is visible.
+- **Query context menu:** add "Copy Contents", which copies the query's SQL.
+- **Snapshots of a query:** right-clicking a query opens a short list of earlier versions to restore.
+  - A snapshot is taken after a successful run, and after a save, whenever the text differs from the newest snapshot (decided 2026-11-28).
+  - The last 20 per query are kept, a number the user can change in the settings (decided 2026-11-28).
+- **Keyboard shortcuts for the whole app:** a shortcut works the same whether the Monaco editor or a native view has focus. Proposed:
+  - ⌘T: a new query in the current workbook.
+  - ⌘S: save.
+  - ⌘N: a new window, with a new query in the same workbook. Today ⌘N creates a query and ⇧⌘N a workbook; ⌘T takes over creating a query (decided 2026-11-28).
+  - ⌘I: insert a reference to the selected object, unless the standard macOS menus already use ⌘I for something else.
+  - ⌘C on a table in the explorer or the tree: copy its reference.
+- **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector; still to plan is what they share (the explorer, the library, the bqpls server and the cache budget) and how the saved layout restores several windows.
+- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**.
+  - Each is a project › dataset › table tree, with the same actions as the explorer.
+  - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
+  - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
+- **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`.
+- **Show which statement runs:** Run Statement at Cursor marks the statement it runs with a decoration (decided 2026-11-28).
+  - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
+  - Not a selection, because a selection is what Run executes, and not a bar that always follows the cursor.
+  - The range comes from bqpls (`StatementInfo.Range`). Its start line also lets error positions, which are relative to the statement that ran, be mapped to the file.
+- **A status bar:** a strip along the bottom of the window. It starts small and gains more information over time.
+  - (Today there is no window-wide bar. App messages such as "Nothing to run." or configuration warnings go to the results pane's notice line through `Shell.status`, and the bqpls cost estimate sits in its own strip under the editor, `Shell.costBar`.)
+  - First contents (decided 2026-11-28): app messages, moved out of the results notice line; the cost estimate, moved out of its strip under the editor, which gives that height back to the editor; and the billing project and location the next run will use.
+  - Later candidates: the cursor's line and column, the settings file that governs the open query, and a running job's state.
+- **Fit column widths in every table:** every table in the app fits its columns to their content automatically, always, with no manual action (decided 2026-11-28). That covers History, Runs, the explorer's lists, the results and preview grids, and the schema.
+  - A column the user resizes by hand keeps that width until the next query or a layout reset; auto-fit no longer touches it (decided 2026-11-28).
+- **History tab:**
+  - **Scopes:** Runs, My jobs and Project jobs. "This Mac" is dropped, to keep the header uncluttered (decided 2026-11-28).
+  - **Runs moves into History:** the Runs bottom tab becomes History's first scope, named Runs. It still shows the open query's runs, with the same columns and menu as today, and the separate tab goes away (decided 2026-11-28).
+  - **Columns:** Job ID becomes the second column, after the state icon, and User the last.
+  - **SQL in the inspector:** a selected job's SQL is shown with syntax highlighting.
+- **Run a job again:** a button next to the copy button in the job's inspector header.
+  - If the job's SQL matches the editor's text, it runs the open query.
+  - Otherwise it looks for a query in the library's workbooks whose text matches. If it finds one, it opens that query and runs it as if the user had pressed Run.
+  - If nothing matches, it creates a workbook named "New run of <job id>" holding a query with the job's SQL, runs it there, and attributes the run to that query.
+
 ### GUI state restore (2026-11-27)
 
 The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs three app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, and `safe` relaunches after a simulated crash at launch.
