@@ -255,6 +255,9 @@ func (e *Explorer) Refresh(id uint64) {
 		}
 	}
 
+	// The tree may not change (a shard group does not reload), so the Find
+	// index would still resolve the forgotten nodes.
+	e.cache.refs = nil
 	e.state[id] = unloaded
 	e.Expand(id)
 }

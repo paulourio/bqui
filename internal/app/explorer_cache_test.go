@@ -233,3 +233,26 @@ func TestExplorerFilterFoldsCaseCheaply(t *testing.T) {
 		}
 	})
 }
+
+// Refresh on a node that does not reload (a shard group) forgets its
+// descendants without changing the tree, so Find must not keep returning
+// them from the cached index.
+func TestExplorerFindForgetsRefreshedShards(t *testing.T) {
+	e, l := newTestExplorer(t, &FakeBackend{})
+	l.do(func() { e.SetProjects([]string{fakePublic}) })
+	expandAndWait(t, e, l, find(t, e, l, fakePublic, "", ""))
+
+	ga := find(t, e, l, fakePublic, "google_analytics_sample", "")
+	expandAndWait(t, e, l, ga)
+
+	group := find(t, e, l, fakePublic, "google_analytics_sample", "ga_sessions_")
+	shard := find(t, e, l, fakePublic, "google_analytics_sample", "ga_sessions_20170801")
+
+	l.do(func() {
+		e.Refresh(group)
+
+		if id, ok := e.Find(fakePublic, "google_analytics_sample", "ga_sessions_20170801"); ok {
+			t.Errorf("Find after Refresh of the shard group = %d (was %d), want none", id, shard)
+		}
+	})
+}
