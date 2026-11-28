@@ -56,6 +56,12 @@ var schema = []string{
 	// M15: runs per query file (stable file ID from the file header).
 	`ALTER TABLE runs ADD COLUMN file_id TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX runs_file ON runs(file_id, started)`,
+	// Editor view state (cursor, selections, scroll, folds) per query file.
+	`CREATE TABLE view_states (
+		file_id TEXT PRIMARY KEY,
+		state TEXT NOT NULL,
+		updated INTEGER NOT NULL
+	)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -163,6 +169,24 @@ func (d *DB) SaveTab(ctx context.Context, t Tab) error {
 	}
 
 	return nil
+}
+
+// SaveCursor updates only a tab's cursor (an autosave after cursor moves
+// alone, which need not rewrite the text). It reports whether the tab
+// exists.
+func (d *DB) SaveCursor(ctx context.Context, id string, line, col int) (bool, error) {
+	res, err := d.db.ExecContext(ctx, `UPDATE tabs SET cursor_line = ?, cursor_col = ?, updated = ? WHERE id = ?`,
+		line, col, time.Now().UnixMilli(), id)
+	if err != nil {
+		return false, fmt.Errorf("store: save cursor: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: save cursor: %w", err)
+	}
+
+	return n > 0, nil
 }
 
 // DeleteTab removes a tab.
