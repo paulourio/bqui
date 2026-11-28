@@ -258,6 +258,9 @@
       case 'probeOptions':
         window.bqui.optionsProbe();
         break;
+      case 'snippets':
+        state.snippets = (p && p.snippets) || [];
+        break;
       case 'insertText': {
         var sel = ed.getSelection();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
@@ -702,6 +705,32 @@
 
     nativeClipboardReads();
     markGutter(ed);
+
+    // The user's snippets (VS Code format, loaded by Go from .bqlang/snippets
+    // folders and the user folder) join bqpls' completions.
+    state.snippets = state.snippets || [];
+    monaco.languages.registerCompletionItemProvider('sql', {
+      provideCompletionItems: function (m, position) {
+        if (!state.snippets.length) return { suggestions: [] };
+        var word = m.getWordUntilPosition(position);
+        var range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+        var out = [];
+        state.snippets.forEach(function (sn) {
+          sn.prefixes.forEach(function (prefix) {
+            out.push({
+              label: { label: prefix, description: sn.name },
+              kind: monaco.languages.CompletionItemKind.Snippet,
+              insertText: sn.body,
+              insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+              detail: sn.name,
+              documentation: sn.description || sn.body,
+              range: range,
+            });
+          });
+        });
+        return { suggestions: out };
+      },
+    });
 
     // Fix All applies bqpls' safe lint fixes (source.fixAll.bqpls). Monaco's
     // own editor.action.fixAll stays disabled: the LSP client registers its

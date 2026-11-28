@@ -92,6 +92,7 @@ func (s *Shell) syncDocPath() {
 	if path := s.Workspace.DocPath(); path != s.docPath {
 		s.docPath = path
 		s.Editor.SetPath(path)
+		s.reloadSnippets(false)
 	}
 }
 

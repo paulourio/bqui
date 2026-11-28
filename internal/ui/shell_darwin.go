@@ -146,8 +146,9 @@ type Shell struct {
 
 	opts     Options
 	settings *store.Settings
-	warned   map[string]bool        // configuration warnings already logged
-	docPath  string                 // the path the editor's model is named after
+	warned   map[string]bool // configuration warnings already logged
+	docPath  string          // the path the editor's model is named after
+	snippets snippetLoads
 	billing  atomic.Pointer[string] // readable from any goroutine
 	projects objc.ID                // sidebar project picker (NSPopUpButton)
 	all      []string
@@ -701,6 +702,7 @@ func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 // effect without a restart.
 func (s *Shell) ApplyUserSettings() {
 	s.Editor.ReloadConfig()
+	s.reloadSnippets(true)
 
 	path := s.Workspace.DocPath()
 
