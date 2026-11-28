@@ -19,7 +19,7 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test clean
+.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -35,6 +35,21 @@ lint:
 	golangci-lint run ./...
 	GOOS=darwin GOARCH=arm64 golangci-lint run ./...
 	GOOS=darwin GOARCH=amd64 golangci-lint run ./...
+
+# Link every package's darwin test binary for both arches, and the arm64
+# commands. vet type-checks darwin code but never links it, so a bad
+# go:linkname or a missing symbol would only show up in the VM (amd64) or
+# on a Mac (arm64).
+XTEST := $(DIST)/xtest
+test-build:
+	rm -rf $(XTEST)
+	for a in arm64 amd64; do \
+		mkdir -p $(XTEST)/$$a; \
+		for p in $$(GOOS=darwin go list ./...); do \
+			GOOS=darwin GOARCH=$$a go test -c -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
+		done; \
+	done
+	GOOS=darwin GOARCH=arm64 go build -o $(XTEST)/arm64/ ./cmd/...
 
 build-linux:
 	go build -o $(DIST)/linux/ ./cmd/...
