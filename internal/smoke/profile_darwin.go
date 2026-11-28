@@ -501,38 +501,7 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 	pr.phase("explorer", func(ph *phaseRun) ([]time.Duration, string) { return explorerPhase(s, ph) })
 	pr.phase("explorer-filter", func(ph *phaseRun) ([]time.Duration, string) { return explorerFilterPhase(s, ph) })
 
-	pr.phase("editor", func(_ *phaseRun) ([]time.Duration, string) {
-		var b strings.Builder
-		for i := range 3000 {
-			fmt.Fprintf(&b, "SELECT col_%d, SUM(x) AS s FROM `proj.ds.table_%d` WHERE y > %d GROUP BY 1;\n", i, i%50, i)
-		}
-
-		var c0 int
-
-		onMain(func() { c0 = s.Editor.Changes() })
-		onMain(func() { s.Editor.SetText(b.String()) })
-		waitMain(loadTimeout, func() bool { return s.Editor.Changes() > c0 })
-
-		ops := make([]time.Duration, 0, 300)
-
-		for range 300 {
-			var c int
-
-			onMain(func() { c = s.Editor.Changes() })
-
-			t0 := time.Now()
-
-			onMain(func() { s.Editor.InsertText("x") })
-
-			if !waitMain(loadTimeout, func() bool { return s.Editor.Changes() > c }) {
-				return ops, "timed out waiting for change"
-			}
-
-			ops = append(ops, time.Since(t0))
-		}
-
-		return ops, "300 inserts into 3000-line doc (op = insert->Go change report)"
-	})
+	pr.phase("editor", func(ph *phaseRun) ([]time.Duration, string) { return pr.editorPhase(s, ph, pid) })
 
 	pr.phase("churn", func(_ *phaseRun) ([]time.Duration, string) {
 		ops := make([]time.Duration, 0, 20)

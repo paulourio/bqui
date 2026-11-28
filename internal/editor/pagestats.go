@@ -41,6 +41,38 @@ type PageStats struct {
 	Lag           PageLag              `json:"lag"`
 }
 
+// Sub returns the change from prev to s. RecvMaxMs and Lag keep s's
+// values: they are maxima, and the lag probe restarts with profiling.
+func (s PageStats) Sub(prev PageStats) PageStats {
+	d := s
+	d.RecvCalls -= prev.RecvCalls
+	d.RecvEnvelopes -= prev.RecvEnvelopes
+	d.RecvMs -= prev.RecvMs
+	d.Posts -= prev.Posts
+	d.PostChars -= prev.PostChars
+	d.GutterUpdates -= prev.GutterUpdates
+	d.GutterMs -= prev.GutterMs
+	d.Decorations -= prev.Decorations
+	d.Changes -= prev.Changes
+	d.RecvByKey = subCounts(s.RecvByKey, prev.RecvByKey)
+	d.PostsByKind = subCounts(s.PostsByKind, prev.PostsByKind)
+
+	return d
+}
+
+func subCounts(cur, prev map[string]PageCount) map[string]PageCount {
+	out := make(map[string]PageCount, len(cur))
+
+	for k, v := range cur {
+		p := prev[k]
+		if v.N != p.N {
+			out[k] = PageCount{N: v.N - p.N, Chars: v.Chars - p.Chars, Ms: v.Ms - p.Ms}
+		}
+	}
+
+	return out
+}
+
 // PageStats asks the page for its counters. The request is queued behind
 // every message sent before it, so the reply covers them.
 func (b *Bridge) PageStats(ctx context.Context) (PageStats, error) {
