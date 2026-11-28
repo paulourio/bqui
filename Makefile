@@ -112,6 +112,9 @@ vm-profile-locked:
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
 	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
+	@# open -W does not pass on the app's exit status: a fatal error
+	@# (failed phase assertions) is only in the log.
+	$(SSH) '! grep "^bqui: " $(VM_DIR)/profile.log'
 
 # Cross-compile every package's tests for darwin/amd64 and run them in the VM.
 VMTEST := $(DIST)/vmtest
