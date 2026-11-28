@@ -62,7 +62,8 @@ func compilePlan(fields []*bigquery.TableFieldSchema) []colPlan {
 	return plan
 }
 
-// DecodeRowsJSON decodes a REST "rows" array; see RowDecoder.Decode.
+// DecodeRowsJSON decodes a REST "rows" array; see RowDecoder.Decode,
+// including its valid-JSON precondition.
 func DecodeRowsJSON(fields []*bigquery.TableFieldSchema, raw []byte) ([][]any, error) {
 	return NewRowDecoder(fields).Decode(raw)
 }
@@ -72,6 +73,12 @@ func DecodeRowsJSON(fields []*bigquery.TableFieldSchema, raw []byte) ([][]any, e
 // json.Unmarshal into []*bigquery.TableRow followed by DecodeRows, except
 // that a null row or a null top-level cell is ErrBadRow (DecodeRows
 // panics on those).
+//
+// Precondition: raw must already be valid JSON, as ParseRawPage
+// (encoding/json over the whole body), EncodeRows and SplitRows chunks of
+// those are. The fast path does not validate skipped values, so some
+// invalid JSON (e.g. a missing comma inside an unknown key's value) is
+// accepted instead of rejected. Decode never panics on any input.
 func (d *RowDecoder) Decode(raw []byte) ([][]any, error) {
 	s := &scanner{b: raw}
 
@@ -519,6 +526,10 @@ func foldsTo(k []byte, lower byte) bool {
 // most maxRows rows and about maxBytes bytes each (a larger row gets a
 // chunk of its own), copying the bytes without decoding them. It returns
 // the chunks and the total row count; empty input and null are zero rows.
+//
+// Precondition: raw must already be valid JSON (see Decode). SplitRows
+// finds row boundaries without validating the rows, so invalid rows (a
+// bare token, an object missing a colon) are counted and copied as is.
 func SplitRows(raw []byte, maxRows, maxBytes int) ([][]byte, int, error) {
 	s := &scanner{b: raw}
 
