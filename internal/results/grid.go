@@ -123,6 +123,10 @@ func newGridIn(fields []Field, store ChunkStore, chunks *budget[int, [][]any], r
 func (g *Grid) Release() {
 	g.chunkCache.release()
 	g.rowCache.release()
+
+	// Release may be the grid's last use (Run.Close): keep it reachable
+	// until both shards are released, so its cleanup cannot run first.
+	runtime.KeepAlive(g)
 }
 
 // Fields returns the result schema.

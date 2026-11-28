@@ -198,6 +198,54 @@ func TestReleaseDropsGridCaches(t *testing.T) {
 	}
 }
 
+// checkBudget fails unless b's cost is non-negative and equals the sum of
+// its registered accounts.
+func checkBudget[K comparable, V any](t *testing.T, name string, b *budget[K, V]) {
+	t.Helper()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	var sum int64
+	for acct := range b.shards {
+		sum += acct.cost
+	}
+
+	if b.cost < 0 || b.cost != sum {
+		t.Errorf("%s budget: cost %d, accounts sum %d", name, b.cost, sum)
+	}
+}
+
+// TestCleanupBeforeReleaseKeepsBudget forces the order Release used to
+// allow when it was a grid's last use: the GC cleanup drops the grid's
+// accounts first, then Release (or a put) runs on the same shards. The
+// budget must still return to exactly zero.
+func TestCleanupBeforeReleaseKeepsBudget(t *testing.T) {
+	cb := newBudget[int, [][]any](chunkCacheBytes)
+	rb := newBudget[int64, *renderedRow](rowCacheBytes)
+
+	g, _ := wideGridIn(cb, rb, 4, budgetRows, budgetLines)
+	for line := range int64(4 * budgetRows * budgetLines) {
+		if _, _, err := g.Cell(line, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	accts := gridAccts{chunkB: cb, chunks: g.chunkCache.acct, rowB: rb, rows: g.rowCache.acct}
+	accts.drop()
+
+	// A put after the drop must not count either.
+	g.chunkCache.put(99, nil, 1<<20)
+	g.Release()
+
+	checkBudget(t, "chunk", cb)
+	checkBudget(t, "row", rb)
+
+	if st := totals(cb, rb); st != (CacheStats{}) {
+		t.Errorf("budgets hold %+v after drop and release, want zero", st)
+	}
+}
+
 func TestUnreachableGridLeavesBudget(t *testing.T) {
 	cb := newBudget[int, [][]any](chunkCacheBytes)
 	rb := newBudget[int64, *renderedRow](rowCacheBytes)

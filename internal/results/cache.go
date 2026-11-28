@@ -32,10 +32,13 @@ type lru[K comparable, V any] struct {
 // shardAcct is what a budget knows of one shard without holding it: the
 // budget keeps only a weak pointer to the shard, so an unreachable grid
 // frees its cached data in the same GC as before budgets existed, and a
-// cleanup then removes the shard's cost through its account.
+// cleanup then removes the shard's cost through its account. Once
+// dropped, the account never counts toward the budget again, whatever
+// the shard does afterwards.
 type shardAcct struct {
 	cost    int64
 	entries int
+	dropped bool
 }
 
 type lruEntry[K comparable, V any] struct {
@@ -124,7 +127,7 @@ func (c *lru[K, V]) put(k K, v V, cost int64) {
 		c.items[k] = c.ll.PushFront(en)
 		c.addCost(cost)
 
-		if c.b != nil {
+		if c.counted() {
 			c.acct.entries++
 			if c.ll.Len() == 1 {
 				c.b.shards[c.acct] = weak.Make(c)
@@ -143,9 +146,13 @@ func (c *lru[K, V]) put(k K, v V, cost int64) {
 	}
 }
 
+// counted reports whether the shard's entries count toward its budget
+// (lock held).
+func (c *lru[K, V]) counted() bool { return c.b != nil && !c.acct.dropped }
+
 func (c *lru[K, V]) addCost(d int64) {
 	c.cost += d
-	if c.b != nil {
+	if c.counted() {
 		c.b.cost += d
 		c.acct.cost += d
 	}
@@ -159,7 +166,7 @@ func (c *lru[K, V]) removeBack() {
 	delete(c.items, en.k)
 	c.addCost(-en.cost)
 
-	if c.b != nil {
+	if c.counted() {
 		c.acct.entries--
 		if c.ll.Len() == 0 {
 			delete(c.b.shards, c.acct)
@@ -219,6 +226,8 @@ func (b *budget[K, V]) shard(maxItems int, maxCost int64, minItems int) *lru[K, 
 }
 
 // drop removes the cost of a shard that was collected without release.
+// The account stays dropped, so a late release or put of the same shard
+// cannot subtract or add its cost again.
 func (b *budget[K, V]) drop(acct *shardAcct) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -227,6 +236,8 @@ func (b *budget[K, V]) drop(acct *shardAcct) {
 		b.cost -= acct.cost
 		delete(b.shards, acct)
 	}
+
+	acct.dropped = true
 }
 
 // evict removes the globally least recently used entries, among shards
