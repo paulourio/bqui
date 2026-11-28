@@ -122,6 +122,18 @@ func BenchmarkDecodeRESTChunk(b *testing.B) {
 			}
 		}
 	})
+
+	b.Run("raw", func(b *testing.B) {
+		dec := bq.NewRowDecoder(fields)
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			if _, err := dec.Decode(raw); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 // BenchmarkRESTIngest appends one 10k-row wire page to an empty grid.
