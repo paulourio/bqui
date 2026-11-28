@@ -398,6 +398,78 @@
       });
       state.editor.focus();
     },
+    // lspProbe drives three bqpls features through Monaco's own LSP client
+    // and reports what they did (smoke checks): accepting a completion
+    // after a typed prefix, the quick fixes offered for a lint finding, and
+    // Fix All (source.fixAll). The editor text and cursor are restored.
+    lspProbe: function (fixSQL, fixCode) {
+      var ed = state.editor;
+      var model = ed.getModel();
+      var saved = model.getValue(), pos = ed.getPosition();
+      var out = { completion: {}, quickFix: {}, fixAll: {} };
+      function later(ms, fn) { setTimeout(fn, ms); }
+      function markerCodes() {
+        return monaco.editor.getModelMarkers({ resource: model.uri }).map(function (m) {
+          return typeof m.code === 'object' && m.code ? String(m.code.value) : String(m.code || '');
+        });
+      }
+      // waitMarker polls until a marker with the code appears, up to 8 s.
+      function waitMarker(code, fn) {
+        var t0 = Date.now();
+        (function poll() {
+          if (markerCodes().indexOf(code) >= 0 || Date.now() - t0 > 8000) return fn();
+          later(100, poll);
+        })();
+      }
+      function listLabels(sel) {
+        var rows = document.querySelectorAll(sel);
+        return Array.prototype.slice.call(rows, 0, 10).map(function (r) {
+          return (r.getAttribute('aria-label') || r.textContent || '').trim();
+        });
+      }
+      function finish() {
+        model.setValue(saved);
+        if (pos) ed.setPosition(pos);
+        app('lspProbe', out);
+      }
+      ed.focus();
+      model.setValue('SEL');
+      ed.setPosition({ lineNumber: 1, column: 4 });
+      later(800, function () {
+        ed.trigger('lspProbe', 'editor.action.triggerSuggest', {});
+        later(2000, function () {
+          out.completion.labels = listLabels('.suggest-widget .monaco-list-row').slice(0, 3);
+          ed.trigger('lspProbe', 'acceptSelectedSuggestion', {});
+          later(300, function () {
+            out.completion.line = model.getLineContent(1);
+            model.setValue(fixSQL);
+            ed.setPosition({ lineNumber: 1, column: 1 });
+            waitMarker(fixCode, function () {
+              out.quickFix.markers = markerCodes();
+              var m = monaco.editor.getModelMarkers({ resource: model.uri }).filter(function (k) {
+                var c = typeof k.code === 'object' && k.code ? String(k.code.value) : String(k.code || '');
+                return c === fixCode;
+              })[0];
+              if (m) ed.setPosition({ lineNumber: m.startLineNumber, column: m.startColumn });
+              ed.trigger('lspProbe', 'editor.action.quickFix', {});
+              later(1500, function () {
+                out.quickFix.items = listLabels('.action-widget .monaco-list-row');
+                ed.trigger('lspProbe', 'hideCodeActionWidget', {});
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+                out.fixAll.before = model.getValue();
+                var builtin = ed.getAction('editor.action.fixAll');
+                out.fixAll.builtinSupported = !!(builtin && builtin.isSupported());
+                window.bqui.fixAll();
+                later(2500, function () {
+                  out.fixAll.after = model.getValue();
+                  finish();
+                });
+              });
+            });
+          });
+        });
+      });
+    },
     selfTest: function (sql, line, column) {
       var ed = state.editor;
       var model = ed.getModel();

@@ -101,11 +101,13 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		runStatus string
 		pageStats editor.PageStats
 		psErr     error
+		lsp       lspResult
 	)
 
 	if ready {
 		selfTest, stErr = s.Editor.RunSelfTest(selfTestSQL, 3, 8, selfTestTimeout)
 		runStatus = runAtCursor(s)
+		lsp = lspFlow(s)
 
 		ctx, cancel := context.WithTimeout(context.Background(), selfTestTimeout)
 		pageStats, psErr = s.Editor.Bridge.PageStats(ctx)
@@ -175,6 +177,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		if ready {
 			// Cursor is on line 3 ("SELECT "): only that statement runs.
 			rep.check("editor-run-at-cursor", runStatus == "SELECT", "ran statement %q", runStatus)
+			lspChecks(rep, lsp)
 
 			opened := pageStats.PostsByKind["lsp:textDocument/didOpen"].N
 			rep.check("editor-page-stats", psErr == nil && pageStats.RecvEnvelopes > 0 && opened > 0,

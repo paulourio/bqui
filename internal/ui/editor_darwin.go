@@ -103,6 +103,7 @@ type EditorPane struct {
 	selfTest  chan json.RawMessage
 	menuProbe chan json.RawMessage
 	optsProbe chan json.RawMessage
+	lspProbe  chan json.RawMessage
 
 	mu            sync.Mutex
 	uri           string
@@ -121,7 +122,7 @@ type EditorPane struct {
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -416,6 +417,21 @@ func (p *EditorPane) ProbeOptions(timeout time.Duration) (json.RawMessage, error
 	}
 }
 
+// ProbeLSP makes the page accept a completion after a typed prefix, list
+// the quick fixes for a finding with code fixCode in fixSQL, and run Fix
+// All, then restores the text (smoke checks). Call from a worker goroutine.
+func (p *EditorPane) ProbeLSP(fixSQL, fixCode string, timeout time.Duration) (json.RawMessage, error) {
+	js := fmt.Sprintf("window.bqui.lspProbe(%s,%s)", mustJSON(fixSQL), mustJSON(fixCode))
+	objc.Main(func() { p.Web.Eval(js) })
+
+	select {
+	case r := <-p.lspProbe:
+		return r, nil
+	case <-time.After(timeout):
+		return nil, errors.New("editor LSP probe timed out")
+	}
+}
+
 // CloseContextMenu dismisses the editor's context menu.
 func (p *EditorPane) CloseContextMenu() { p.Web.Eval("window.bqui.closeMenu()") }
 
@@ -522,6 +538,11 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 	case "menuProbe":
 		select {
 		case p.menuProbe <- params:
+		default:
+		}
+	case "lspProbe":
+		select {
+		case p.lspProbe <- params:
 		default:
 		}
 	case "selftest":
