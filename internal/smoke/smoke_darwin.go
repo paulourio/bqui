@@ -157,6 +157,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	rn := renameFlow(s)
 	phase("config")
 	cf := configFlow(s, dir)
+	phase("refresh")
+	rf := refreshFlow(s)
 	phase("checks")
 
 	queued := time.Now()
@@ -202,6 +204,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		activeChecks(rep, ac)
 		renameChecks(rep, rn)
 		configChecks(rep, cf)
+		refreshChecks(rep, rf)
 		pagingChecks(rep, pg)
 		attrChecks(rep, at)
 		copyChecks(rep, cp)
