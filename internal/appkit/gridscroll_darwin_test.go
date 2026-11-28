@@ -178,18 +178,19 @@ func scrollWorkload(steps int, move func(tbl *Table, i int)) scrollCounts {
 	settle()
 
 	loops := countMethod("NSView", "_setDefaultKeyViewLoop", objc.Cls("NSTableRowView"))
+	defer loops.restore()
+
 	layouts := countMethod("NSTextField", "layout", objc.Cls("NSTextField"))
+	defer layouts.restore()
+
 	draws := countMethod("NSTextField", "updateLayer", objc.Cls("NSTextField"))
+	defer draws.restore()
 
 	calls0 := src.calls
 
 	for i := range steps {
 		move(tbl, i)
 		settle()
-	}
-
-	for _, c := range []*methodCounter{loops, layouts, draws} {
-		c.restore()
 	}
 
 	return scrollCounts{
@@ -228,8 +229,10 @@ func (s *wideSrc) CellText(row int, column string) CellText {
 
 func (*wideSrc) RowSeparator(row int) bool { return row%3 == 2 }
 
-// scrollMoves are the scroll workloads: sequential pages, random far jumps
-// and horizontal sweeps between the last and first columns.
+// scrollMoves are the scroll workloads: sequential pages and random far
+// jumps. There is no horizontal one: the table prepares every column of
+// the rows it shows (even 100 columns, ten window widths), so horizontal
+// scrolling prepares no cells or rows.
 var scrollMoves = []struct {
 	name  string
 	steps int
@@ -249,27 +252,18 @@ var scrollMoves = []struct {
 			objc.Msg(tbl.View, "scrollRowToVisible:", int64(rng.IntN(scrollRows)))
 		}
 	}()},
-	{"horizontal", 10, func(tbl *Table, i int) {
-		col := int64(scrollCols - 1)
-		if i%2 == 1 {
-			col = 0
-		}
-
-		objc.Msg(tbl.View, "scrollColumnToVisible:", col)
-	}},
 }
 
 // TestGridScrollCounts counts the AppKit work per grid scroll step: the
 // key-view loops AppKit builds for prepared row views and the NSTextField
 // layout and drawing passes. It prints the counts (vm-test runs without -v).
-// Horizontal sweeps prepare no cells (the table keeps every column of the
-// visible rows), so only the vertical workloads must prepare some.
 //
 // Grid rows must build no key-view loops. A control table with stock
-// NSTableRowView rows, run alongside, must still build them (so the
-// counter works), and the grid must not lay out its text fields more often
-// than the control: skipping the loop moves the row layout, it does not
-// add one.
+// NSTableRowView rows, run alongside on the same workload, must still
+// build them (so the counter works) and prepare the same cells. Skipping
+// the loop moves the row layout, it neither drops nor adds one: every
+// prepared cell gets new text, so the grid must lay out at least one text
+// field per prepared cell, and no more often than the control.
 func TestGridScrollCounts(t *testing.T) {
 	onMain(t, func() {
 		// The override is inert if AppKit renames the private method:
@@ -278,22 +272,21 @@ func TestGridScrollCounts(t *testing.T) {
 			t.Error("NSTableRowView no longer implements _setDefaultKeyViewLoop; gridRowViewClass overrides nothing")
 		}
 
-		stock := func() objc.ID { return objc.Cls("NSTableRowView") }
+		control := func(steps int, move func(tbl *Table, i int)) scrollCounts {
+			prod := gridRowClass
+			defer func() { gridRowClass = prod }()
+
+			gridRowClass = func() objc.ID { return objc.Cls("NSTableRowView") }
+
+			return scrollWorkload(steps, move)
+		}
 
 		for _, w := range scrollMoves {
 			got := scrollWorkload(w.steps, w.move)
-
-			prod := gridRowClass
-			gridRowClass = stock
-			ctl := scrollWorkload(w.steps, w.move)
-			gridRowClass = prod
+			ctl := control(w.steps, w.move)
 
 			fmt.Fprintf(os.Stderr, "gridscroll: %s grid    %s\n", w.name, got)
 			fmt.Fprintf(os.Stderr, "gridscroll: %s control %s\n", w.name, ctl)
-
-			if w.name == "horizontal" {
-				continue
-			}
 
 			if got.cells == 0 {
 				// Errorf, not Fatal: Goexit on the main thread hangs the suite.
@@ -306,6 +299,14 @@ func TestGridScrollCounts(t *testing.T) {
 
 			if ctl.loops <= 0 {
 				t.Errorf("%s: control shows no key-view loops (%d); the counter no longer sees them", w.name, ctl.loops)
+			}
+
+			if got.cells != ctl.cells {
+				t.Errorf("%s: grid prepared %d cells, control %d", w.name, got.cells, ctl.cells)
+			}
+
+			if got.textLayouts < got.cells {
+				t.Errorf("%s: grid laid out %d text fields for %d prepared cells", w.name, got.textLayouts, got.cells)
 			}
 
 			if got.textLayouts > ctl.textLayouts {
