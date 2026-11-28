@@ -10,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -42,6 +43,10 @@ type HistoryPane struct {
 	search  objc.ID
 	shown   bool
 	asking  bool
+	// shownN and shownFirst are the rows the table last showed, to tell an
+	// appended page from replaced rows.
+	shownN     int
+	shownFirst bq.JobRef
 
 	filter   string
 	filtered []app.JobRow // BigQuery rows matching filter
@@ -130,6 +135,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 
 			return b.String()
 		},
+		AutoFit: true, Fit: listFit,
 	})
 	p.Table.SetColumns([]appkit.TableColumn{
 		{ID: "state", Title: "", Width: 24, MinWidth: 20},
@@ -227,15 +233,27 @@ func (p *HistoryPane) RefreshIfShown() {
 }
 
 func (p *HistoryPane) changed() {
+	asked := p.asking
 	p.asking = false
 
 	if !p.Local() && p.filter != "" {
 		p.filtered = app.FilterJobRows(p.Model.Rows(), p.filter)
 	}
 
-	p.Table.Reload()
+	// A page loaded while scrolling must not move the columns.
+	rows := p.rows()
+	if rowsAppended(p.shownN, p.shownFirst, rows, asked) {
+		p.Table.NoteRowsAppended()
+	} else {
+		p.Table.Reload()
+	}
 
-	n := len(p.rows())
+	p.shownN, p.shownFirst = len(rows), bq.JobRef{}
+	if len(rows) > 0 {
+		p.shownFirst = rows[0].Ref
+	}
+
+	n := len(rows)
 
 	switch {
 	case p.Local() && p.localErr != nil:
@@ -254,6 +272,13 @@ func (p *HistoryPane) changed() {
 
 		appkit.SetString(p.count, app.Count(uint64(n))+more+" jobs")
 	}
+}
+
+// rowsAppended reports whether rows extend what the table showed (prev
+// rows starting with first) with a page the table asked for, rather than
+// replacing them.
+func rowsAppended(prev int, first bq.JobRef, rows []app.JobRow, asked bool) bool {
+	return asked && prev > 0 && len(rows) > prev && rows[0].Ref == first
 }
 
 func (p *HistoryPane) row(i int) (app.JobRow, bool) {
@@ -314,16 +339,27 @@ func (s historySource) NumberOfRows() int { return len(s.p.rows()) }
 func (s historySource) RowSeparator(int) bool { return true }
 
 func (s historySource) CellText(i int, column string) appkit.CellText {
-	r, ok := s.p.row(i)
-	if !ok {
-		return appkit.CellText{}
-	}
-
 	// Load the next page as the user nears the end (outside this callback).
-	if !s.p.Local() && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
+	r, ok := s.p.row(i)
+	if ok && !s.p.Local() && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
 		s.p.asking = true
 
 		objc.Main(s.p.Model.LoadMore)
+	}
+
+	if ok && column == "query" {
+		return appkit.CellText{Text: r.Summary(), ToolTip: r.SQL}
+	}
+
+	return s.FitText(i, column)
+}
+
+// FitText is CellText without loading more history, and with the query
+// summary bounded before it is built, for auto-fit.
+func (s historySource) FitText(i int, column string) appkit.CellText {
+	r, ok := s.p.row(i)
+	if !ok {
+		return appkit.CellText{}
 	}
 
 	switch column {
@@ -348,7 +384,7 @@ func (s historySource) CellText(i int, column string) appkit.CellText {
 	case "user":
 		return appkit.CellText{Text: r.User, Secondary: true}
 	case "query":
-		return appkit.CellText{Text: r.Summary(), ToolTip: r.SQL}
+		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes)}
 	case "job":
 		return appkit.CellText{Text: r.Ref.JobID, Secondary: true}
 	}

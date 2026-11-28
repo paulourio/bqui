@@ -27,6 +27,10 @@ type RunsPane struct {
 	gen  int
 }
 
+// listFit bounds the History and Runs columns: the query column may grow
+// to its former fixed width.
+var listFit = appkit.FitLimits{Max: 420}
+
 func newRunsPane(s *Shell) *RunsPane {
 	p := &RunsPane{s: s}
 
@@ -41,6 +45,7 @@ func newRunsPane(s *Shell) *RunsPane {
 
 			return b.String()
 		},
+		AutoFit: true, Fit: listFit,
 	})
 	p.Table.SetColumns([]appkit.TableColumn{
 		{ID: "state", Title: "", Width: 24, MinWidth: 20},
@@ -143,6 +148,21 @@ type runsSource struct{ p *RunsPane }
 func (s runsSource) NumberOfRows() int { return len(s.p.runs) }
 
 func (s runsSource) RowSeparator(int) bool { return true }
+
+// FitText is CellText with the query summary bounded before it is built:
+// auto-fit samples up to 200 runs, each up to 16 MiB of SQL.
+func (s runsSource) FitText(i int, column string) appkit.CellText {
+	if column != "query" {
+		return s.CellText(i, column)
+	}
+
+	r, ok := s.p.run(i)
+	if !ok {
+		return appkit.CellText{}
+	}
+
+	return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes)}
+}
 
 func (s runsSource) CellText(i int, column string) appkit.CellText {
 	r, ok := s.p.run(i)

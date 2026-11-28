@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
@@ -39,6 +40,38 @@ type JobRow struct {
 // Summary returns the query collapsed to one line.
 func (r JobRow) Summary() string {
 	return strings.Join(strings.Fields(r.SQL), " ")
+}
+
+// SummaryPrefix returns the first n bytes of Summary(sql), cut at a rune
+// boundary, reading at most 16n bytes of sql: its cost does not grow with
+// the query (a summary of SQL that is mostly whitespace may come out
+// shorter).
+func SummaryPrefix(sql string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+
+	if scan := 16 * n; len(sql) > scan {
+		sql = sql[:runeCut(sql, scan)]
+	}
+
+	s := strings.Join(strings.Fields(sql), " ")
+
+	return s[:runeCut(s, n)]
+}
+
+// runeCut returns the largest index <= n (and <= len(s)) at a rune
+// boundary of s.
+func runeCut(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+
+	return n
 }
 
 // JobRowFromList converts a jobs.list entry.
