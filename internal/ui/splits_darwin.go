@@ -43,3 +43,11 @@ func (s *Shell) applyDefaultSplits() {
 	w := objc.Send[appkit.Rect](outer, "bounds").Size.Width
 	objc.Msg(outer, "setPosition:ofDividerAtIndex:", w-inspectorWidth, int64(1))
 }
+
+// ResetSavedFrames forgets the window frame and split sizes AppKit saved
+// (--reset-state; call before NewShell).
+func ResetSavedFrames() {
+	appkit.RemoveDefault(appkit.WindowAutosaveKey(windowAutosaveID))
+	appkit.RemoveDefault(appkit.SplitAutosaveKey(editorSplitAutosave))
+	appkit.RemoveDefault(appkit.SplitAutosaveKey(mainSplitAutosave))
+}

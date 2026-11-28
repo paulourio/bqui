@@ -546,6 +546,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Run History", Key: "y", Run: s.RunHistory},
 			{},
 			s.themeMenu(),
+			{Title: "Reset Layout and Saved State…", Run: s.ConfirmResetLayout},
 			{},
 			{Title: "Enter Full Screen", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
 		}},

@@ -44,6 +44,7 @@ func main() {
 	fake := flag.Bool("fake", os.Getenv("BQUI_FAKE") == "1", "serve recorded fixture metadata instead of BigQuery")
 	hold := flag.Duration("smoke-hold", 0, "keep the window open this long after a passing smoke test (for screen captures)")
 	library := flag.String("library", store.DefaultLibrary, "library of workbooks to open (~/Documents/bqui/libraries/<name>)")
+	resetState := flag.Bool("reset-state", false, "start with the default layout, forgetting the saved one (queries and settings are kept)")
 	flag.Parse()
 
 	if *smokeDir != "" {
@@ -77,7 +78,7 @@ func main() {
 	workspace, db, closeDB := openWorkspace(*fake, *smokeDir, *library)
 	defer closeDB()
 
-	state := openLaunchState(db)
+	state := openLaunchState(db, *smokeDir != "", *resetState)
 
 	var shell *ui.Shell
 
@@ -235,14 +236,27 @@ func fatal(err error) {
 // started (see app.RestoreSafe).
 const launchGrace = 10 * time.Second
 
-// openLaunchState opens the saved layout (in memory if the database is
-// unavailable).
-func openLaunchState(db *store.DB) *app.State {
-	st, err := app.OpenState(app.StateOptions{DB: db})
+// openLaunchState opens the saved layout. Shift held at launch skips it,
+// like other Mac apps; reset (--reset-state) forgets it, and the window
+// frame and split sizes too.
+func openLaunchState(db *store.DB, smokeRun, reset bool) *app.State {
+	if reset {
+		ui.ResetSavedFrames()
+	}
+
+	skip := reset || !smokeRun && appkit.ShiftHeld()
+
+	st, err := app.OpenState(app.StateOptions{DB: db, Skip: skip})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bqui: saved layout unavailable:", err)
 
-		st, _ = app.OpenState(app.StateOptions{})
+		st, _ = app.OpenState(app.StateOptions{Skip: skip})
+	}
+
+	if reset {
+		if err := st.Reset(); err != nil {
+			fmt.Fprintln(os.Stderr, "bqui: resetting the layout:", err)
+		}
 	}
 
 	return st

@@ -93,6 +93,12 @@ func Terminate(app objc.ID) {
 	objc.Msg(app, "terminate:", objc.Nil)
 }
 
+// ShiftHeld reports whether Shift is down now (held at launch, it skips
+// restoring the saved layout, like other Mac apps).
+func ShiftHeld() bool {
+	return objc.Send[uint64](objc.Cls("NSEvent"), "modifierFlags")&ModShift != 0
+}
+
 // After runs fn on the main thread after delay seconds. Unlike objc.Main
 // it fires inside modal loops and while the app waits to terminate, and
 // even while a main-queue block is running (it is a run-loop timer, not a
@@ -108,6 +114,16 @@ func After(delay float64, fn func()) {
 	modes := objc.Array(objc.String("kCFRunLoopCommonModes"))
 	objc.Msg(target, "performSelector:withObject:afterDelay:inModes:", objc.Sel(objc.ActionSelector), objc.Nil, delay, modes)
 }
+
+// RemoveDefault deletes key from the user defaults.
+func RemoveDefault(key string) {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+	objc.Msg(defaults, "removeObjectForKey:", objc.String(key))
+}
+
+// WindowAutosaveKey is the user-defaults key of an NSWindow frame autosave
+// name.
+func WindowAutosaveKey(name string) string { return "NSWindow Frame " + name }
 
 // SplitAutosaveKey is the user-defaults key of an NSSplitView autosave name.
 func SplitAutosaveKey(name string) string { return "NSSplitView Subview Frames " + name }
