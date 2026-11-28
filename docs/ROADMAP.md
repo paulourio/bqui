@@ -725,10 +725,17 @@ These are pending items, collected from the milestone notes above.
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
 
 ### Known issues
-- AppKit "reentrant operation in its NSTableView delegate" warnings (6 per smoke run). These need `lldb` with a symbolic breakpoint (M8).
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar` (borderless buttons with colored titles). Check on real hardware whether other bezeled controls there need the same treatment.
-- The toolbar overflows at 1280 pt width.
-- The binary is about 190 MB, mostly bqlang's wasm2go parser.
+- The darwin/amd64 binary is about 200 MB with `-s -w`: 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself.
+  - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
+  - The embedded editor assets take 5.4 MB, and both fonts are in use.
+  - No safe cut was found on the bqui side (measured 2026-11-28).
+- A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run fails with that error instead of finishing.
+- Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
+- **Fixed, with gates (2026-11-28):**
+  - The AppKit "reentrant operation in its NSTableView delegate" warnings had already stopped after `df17f0a`. AppKit writes them to the unified log, not to stderr, so the old smoke grep could never see them. The `make vm-smoke` and `make vm-restore` targets now read the unified log and fail on any such warning or any Go-side detector report.
+  - The toolbar overflow at 1280 pt went away when the project picker and the cost estimate left the toolbar. A unit test proves the overflow probe can fail, and the smoke checks the toolbar at a forced 1280 pt width.
+  - `open -W` always exits 0, so failed smoke and restore checks used to pass `make`. Both targets now decide from the fetched reports.
 
 ### Performance backlog (profiling, 2026-11-27)
 
@@ -758,6 +765,40 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Deferred:**
   - Item 2's trimmed-line cache key. It would change about 70 offset computations and conflicts with the linter's use of indentation. The benchmark's whitespace case measures what it would still save, one parse per edit.
   - Item 2's WASM memory bound. go-googlesql has one process-global module with no reset API, so this needs an upstream change.
+
+**Round 2 (2026-11-28).** The follow-ups below were done on the integration branch `worktree-feat+perf-fixes`. As in round 1, each change went through a plan, an implementation and an independent review, tests that fail without the fix, and deterministic before/after counts from one harness. A final peer review covered the interactions between the changes. The host was busy, so every wall-clock gain is still pending.
+- **Results lifetime:**
+  - `ResultsPane.Reset` kept the run snapshot, the cell memo kept the last drawn grid after `Show` or `Reset`, and an end-session run from a file stayed in `runFiles`. All three are fixed, and each has a weak-pointer test.
+  - The raw first page of a run is no longer kept for the run's lifetime.
+- **One cache budget per process.** All grids share 128 MiB of decoded chunks and 32 MiB of rows, with global LRU eviction and per-grid floors. Closing a run (`Run.Close`) releases a grid's share at once.
+  - With two open grids the caches hold 156.8 MiB instead of 313.7 MiB; with four, 156.8 MiB instead of 627.4 MiB.
+  - Regressing regime: a grid read again after other grids filled the budget reloads its chunks (10 loads instead of 0 in the benchmark).
+  - The per-grid count cap rose from 32 to 1024 chunks, so the byte budget is what binds.
+- **REST results:**
+  - Result pages are fetched as raw JSON (`bq.Client.ResultPageRaw`) and decoded by a streaming decoder that matches `DecodeRows` exactly. One 10k-row page took 1,414,433 allocations and 70.4 MB, and now takes 246,009 and 8.75 MB.
+  - Pages are spilled to disk as raw JSON chunks of 1024 rows and decoded on demand through the grid cache. Retained heap for 1M rows fell from 561.5 B/row (535 MiB) to 127.8 MiB after a full read.
+  - Warm random scrolling of 200k and 300k rows costs the same as before (237 allocations per viewport). At 500k and 1M rows it costs 13,341 and 19,343, because the budget no longer holds every decoded row.
+- **Storage results.** Batches over 16,384 rows are split into chunks. A cache miss on a 100k-row batch allocates 0.37M objects instead of 2.56M. Regressing regime: Select All followed by Copy of such a batch allocates 148% more bytes.
+- **objc bridge.** Messages with value arguments go through one allocation-free primitive. It reuses purego's own `syscallX` trampoline with a pooled frame, so no assembly was added.
+  - `Msg` and `Send[uint64]` take 0 allocations instead of 1, `Send[float64]` 0 instead of 5, `Send[Size]` 0 instead of 6, and an `NSRange` argument 1 instead of 6. A grid cell takes 5.5 allocations instead of 9.8 while scrolling.
+  - VM mallocs per op: scroll-random 1,297 → 616, autofit 5,295 → 2,236, json 4,087 → 2,353, explorer 2,535 → 1,318, copy 139.7k → 119.7k. No phase rose.
+  - Only argument and result shapes that the amd64 and arm64 ABIs assign alike take the fast path. A safety valve sends every new path back through purego. It is on by default for arm64 until the paths have run there, and off for amd64; `BQUI_OBJC_SAFE=1` or `0` overrides it (for an app started from Finder, `launchctl setenv BQUI_OBJC_SAFE 0` and relaunch). The `make vm-test` target runs the objc and appkit tests both ways.
+  - The new `make test-build` target links every darwin test binary for arm64 and amd64.
+- **Grid scrolling.**
+  - NSTableView rebuilt a key-view loop for every prepared row, although grid labels can never take focus. Grid rows now use a row-view subclass that overrides the private `_setDefaultKeyViewLoop` with a no-op, so key-view loops per scroll step fell from about 916 to 0.
+  - Text-field layouts per cell stay at 1.0, because the row layout moves to the window pass. In the scroll sample, key-view work plus window layout fell from 32.2% to 27.5% of busy main-thread time (indicative).
+  - A test fails if AppKit renames the method. The smoke screenshots match the old ones pixel for pixel.
+- **Profile harness:**
+  - profile.json has deterministic counts per phase, and `make vm-profile` fails when a phase assertion fails.
+  - The explorer phase now scrolls all 2,004 rows; it used to end with 2.
+  - The editor phase waits for diagnostics of the new document version instead of burning a 15 s timeout.
+  - New phases: `editor-typical` (40 statements, about 320 lines), `editor-burst`, and grid phases on Storage results served by an in-process fake Storage Read server (`query-storage`, `scroll-random-storage` and the rest). The fake is wired only in `--profile` runs.
+  - The bridge counts relayed frames, bytes and methods, and the page reports its own counters.
+- **Editor lag finding (indicative).**
+  - The round-1 reading of 586 ms used a bqlang build whose custom methods had been renamed to `bqpls/…`, while bqui still listened for `bqls/…`. A three-way A/B separated the rename from the perf work, with 3 trials per build: module v1.2.0; the rename only; the rename plus `perf/bqls`.
+  - With bqui's `f8f8ae9` rename applied, the perf build's worst main-thread lag was 41–49 ms.
+  - The relay used at most 0.31% of editor-phase CPU, and at most 4.8 KB was relayed per insert.
+  - Today's v1.2.0 build also stalled once for 698 ms, so single maxima on this host are noise.
 
 1. **Every run stays in memory for the whole session.** The field `Shell.recorded` (`map[*app.Run]bool`, `internal/ui/shell_darwin.go`, written in `recordFinished`) is never pruned. It keeps each old run reachable, along with its grid, decoded rows, raw first page and storage chunk cache.
    - An A/B run that changed only the map key, to `snap.ID`, measured heap after GC at 384.7 MB before and 57.9 MB after. RSS went from 814 MB to 461 MB. The workload was one 200k-row query followed by 20 small queries.
@@ -810,37 +851,34 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Shipping the bqlang branch.** Merge `perf/bqls` into bqlang master, then tag a release and bump bqui's `go.mod`.
   - Four hunks in `internal/analysis/engine.go` conflict with uncommitted bqlang work.
   - The merge must also make `rescanIfDirtyLocked` compute `triggerMask` with `syntax.ScanWithFlags`, or that mask goes stale silently.
-- **Editor main-thread lag.** In the bqui editor phase with the bqlang branch, the worst main-thread lag rose from 28 ms to 586 ms, and the worst insert from 0.4 s to 1.1 s. That run was on a busy host, so check it on an idle one before the bump.
-- **Wall-clock A/B on an idle host** for every item, with warmed trials: `make vm-profile PROFILE_ONLY=<phases>` before and after. Include `query` in the list, because the other phases read its rows.
+  - bqlang renamed its custom methods to `bqpls/…`, so the bump must land together with `f8f8ae9` from bqui's `feat/config`. Without it, the cost bar and Run Statement at Cursor stop working, and three bridge tests fail.
+- **Editor main-thread lag.** Round 2 did not reproduce the 586 ms reading (see above), but the matrix ran on a busy host. Repeat it on an idle one before the bump.
+- **Wall-clock A/B on an idle host** for every item of both rounds, with warmed trials: `make vm-profile PROFILE_ONLY=<phases>` before and after. Include `query` in the list, because the other grid phases read its rows, and `query-storage` for the `-storage` phases.
 - **Real Apple silicon** (see "Verification still owed"):
-  - the objc fast paths, which are only compiled for arm64 so far;
+  - Run `go test ./internal/objc ./internal/appkit` and `BQUI_OBJC_SAFE=0 go test ./internal/appkit` once. The round-2 objc primitive is linked and reviewed for arm64 but has never run there, and a slip could hang the app at launch, since autorelease pools use it. Until that run passes, arm64 builds start in safe mode and get none of the round-2 bridge gains; then flip the default in `safeMode` (`internal/objc/call_darwin.go`).
   - cell geometry at 2x, where half-point rounding and the prototype text height are unverified;
   - moving a window between 1x and 2x displays.
-- **Measurement gaps:**
-  - a typical-size editor buffer;
-  - the JavaScript side of the editor bridge;
-  - the Storage Read API path inside the app, because the fake backend serves REST pages only;
-  - the explorer profile phase, which ends with two outline rows and may not scroll the 2,000 rows;
+- **Live BigQuery check** of the raw REST fetch: `go test -tags live ./internal/app -run Live` and `go test -tags 'e2e live' ./internal/e2e -run Tier4`.
+- **Measurement gaps (bqlang):**
   - disk-cache misses with a real clock, where each missing table is queried again every 5 s;
   - more than 4,096 distinct missing tables, which clears the miss memo in the middle of a pass.
-- **Test gaps:**
-  - a generator for NULL list slots that point at non-empty ranges (`RecordLines`);
-  - a `WithLineCounter` variant of the e2e parity tests;
-  - a test of `storageSession.LineCounts` itself.
 - **Pre-existing failure.** bqlang's `TestViewProbeStage3AuthorizedViewBinarySearch7TemporalColumns` fails from 2026-11-27 on. It mixes a fixed 2026-11-26 clock with a real-clock store that uses a 24 h TTL.
 
 **Deferred follow-ups**
 - **Results:**
-  - Spill REST pages by re-encoding them as Arrow IPC.
-  - Decode REST pages from the raw JSON stream.
-  - Split huge storage batches into smaller chunks.
-  - Use one cache budget for the whole process, since each open grid has its own 128 + 32 MiB.
-  - Decode chunks off the UI thread.
+  - Decode chunks off the UI thread, or prefetch them. Cold random scrolling decodes each chunk on its first visit on the main thread, and results larger than the budget miss again on every jump.
+  - Remember the last decoded Arrow record for split storage batches, which would remove the Select All + Copy regression.
+  - Count REST lines without decoding at ingest, and serve raw JSON from the fake backend. The VM `query` phase allocates 49% more than base, but 90% of the extra objects come from the fake backend's re-encoding, which `bq.Client` never runs.
+  - Decode the `jobs.query` first page from raw JSON too.
+  - The REST and Storage fakes format NUMERIC differently (`10.10` against `10.1`), in 12,000 of 270,000 lines of one result. The parity test passes only because its sampled rows avoid them.
+  - The profile's storage decode counter misses the split decode path, so a full read over 50k-row batches reports 0 decodes.
 - **objc:**
-  - Add `MsgIDs` and `StaticString` helpers.
-  - Add fast paths for float arguments.
-  - Write our own callback trampolines, since callbacks still use reflection.
-- **Grid:** the key-view loop still takes about 30% of busy main-thread time while scrolling, now from `-[NSTextField layout]`. Removing it means drawing cell text without a text field.
+  - Fast paths for float arguments: no hot call site was measured.
+  - Own callback trampolines. Callbacks still cost 1 to 3 allocations each through reflection, and the work needs arm64 assembly that cannot run here.
+  - A typed `Send` for ID arguments, boxing-free `Table.SelectedRows`, and cached outline `textCell` fonts.
+- **Grid:** `NSTextField` layout and drawing still take about 18% of busy main-thread time while scrolling. A cell-based control was tried and rejected: no pixel or accessibility parity.
+- **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it.
+- **Editor:** every change report sends the full document text to Go, about 240 KB per insert at 3,000 statements.
 - **bqlang:**
   - Cache DocumentSymbols per statement; it is 54% of editor CPU after the fixes.
   - Compute document cost once per snapshot.
@@ -848,9 +886,7 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
   - Stop `catalogGen` from invalidating every statement.
   - Make `SuggestTableName` cheaper.
   - Update semantic tokens and diagnostics incrementally.
-- **Small items:**
-  - `ResultsPane.Reset` keeps the last snapshot.
-  - An end-session run started from a file stays in `runFiles`.
+  - Publish only changed cost and diagnostics; both are O(statements) per keystroke.
 
 ### User feedback (polish backlog, 2026-11-27)
 
@@ -944,7 +980,7 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
 
 ## Verification
 
-- **Linux (every change):** `CGO_ENABLED=0 go test ./...` across `app`, `bq`, `bqstorage`, `results`, `plan`, `export`, `store`, `editor` (bridge + LSP relay), `theme`, plus `golangci-lint run`, and `GOOS=darwin GOARCH=arm64` and `amd64` builds to catch build-tag breakage.
+- **Linux (every change):** `CGO_ENABLED=0 go test ./...` across `app`, `bq`, `bqstorage`, `results`, `plan`, `export`, `store`, `editor` (bridge + LSP relay), `theme`, plus `golangci-lint run`, and `GOOS=darwin GOARCH=arm64` and `amd64` builds to catch build-tag breakage. The `make test-build` target also links every darwin test binary for both architectures.
 - **bquictl against a sandbox GCP project:** `bquictl query`, `export`, `plan --layout-json`, `layout --bench`.
 - **QEMU Tahoe VM:** `make vm-deploy`, then hands-on UI checks per milestone. It also runs `bqui --smoke-test` and `leaks`.
 - **GitHub Actions arm64 (macos-26):** objc ABI tests, the smoke test producing PNG and AX artifacts, and memory benchmarks.
