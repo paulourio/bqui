@@ -407,8 +407,14 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 		return err
 	}
 
+	// Publish the result without its first page: the rows are decoded
+	// below and kept by the grid, so the generic JSON tree would only
+	// stay alive as long as the run.
+	pub := *res
+	pub.Rows = nil
+
 	r.update(func(s *RunSnapshot) {
-		s.Result = res
+		s.Result = &pub
 		s.ResultTable = res.Destination
 		if res.Job != nil {
 			s.Job = res.Job
