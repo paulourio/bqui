@@ -626,7 +626,7 @@ func TestHistoryHeaderAndPrefsWindow(t *testing.T) {
 		pw := s.PreferencesWindow()
 		defer objc.Msg(pw, "orderOut:", objc.Nil)
 
-		appkit.SetString(s.prefs.fields[3], "not-a-number")
+		appkit.SetString(s.prefs.fields[1], "not-a-dataset")
 		s.applyPrefsWindow()
 		if got := appkit.StringValue(s.prefs.message); !strings.HasPrefix(got, "✕ ") {
 			t.Errorf("expected error prefix in prefs.message, got %q", got)

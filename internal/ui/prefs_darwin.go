@@ -3,6 +3,11 @@
 package ui
 
 import (
+	"net/url"
+
+	"github.com/paulourio/bqlang/bqconfig"
+
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/logs"
 	"github.com/paulourio/bqui/internal/objc"
@@ -11,7 +16,7 @@ import (
 
 const (
 	prefsWidth   = 520.0
-	prefsHeight  = 300.0
+	prefsHeight  = 220.0
 	prefsField   = 260.0
 	prefsPadding = 20.0
 )
@@ -19,7 +24,7 @@ const (
 // prefsWindow is the Settings window.
 type prefsWindow struct {
 	window  objc.ID
-	fields  []objc.ID // location, dataset, max billed, cost warning, spill
+	fields  []objc.ID // location, dataset
 	message objc.ID
 }
 
@@ -48,7 +53,7 @@ func (s *Shell) ShowPreferences() {
 	}
 
 	t := s.settings.Prefs.Text()
-	for i, v := range []string{t.Location, t.DefaultDataset, t.MaxBytesBilled, t.CostWarningUSD, t.MaxSpillBytes} {
+	for i, v := range []string{t.Location, t.DefaultDataset} {
 		appkit.SetString(s.prefs.fields[i], v)
 	}
 
@@ -61,11 +66,9 @@ func (s *Shell) ShowPreferences() {
 func (s *Shell) newPrefsWindow() *prefsWindow {
 	p := &prefsWindow{window: appkit.NewPanelWindow(AppName+" Settings", appkit.MakeRect(0, 0, prefsWidth, prefsHeight))}
 
-	labels := []string{"Default location:", "Default dataset:", "Maximum bytes billed:", "Cost warning:", "Result spill limit:"}
-	placeholders := []string{
-		"Automatic (where the data lives)", "project.dataset",
-		"No limit — e.g. 10 GB", "Off — e.g. 1.50 ($ per query)", "8 GiB (default) — e.g. 20 GB",
-	}
+	// The byte limit, cost warning and spill limit live in bqlang.toml.
+	labels := []string{"Default location:", "Default dataset:"}
+	placeholders := []string{"Automatic (where the data lives)", "project.dataset"}
 
 	rows := make([][]objc.ID, 0, len(labels)+2)
 
@@ -89,7 +92,12 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 		}
 	})
 
-	rows = append(rows, []objc.ID{appkit.GridEmptyCell(), p.message}, []objc.ID{logsButton, apply})
+	configButton := appkit.Button("Open bqlang.toml", s.OpenUserConfig)
+
+	rows = append(rows,
+		[]objc.ID{appkit.GridEmptyCell(), p.message},
+		[]objc.ID{configButton, appkit.GridEmptyCell()},
+		[]objc.ID{logsButton, apply})
 
 	grid := appkit.Grid(rows)
 	content := objc.Msg(p.window, "contentView")
@@ -105,11 +113,11 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 }
 
 func (s *Shell) applyPrefsWindow() {
+	// Preferences that moved to bqlang.toml pass through unchanged; they
+	// are only set for users whose user file predates the move.
 	f := s.prefs.fields
-	text := store.PreferenceText{
-		Location: appkit.StringValue(f[0]), DefaultDataset: appkit.StringValue(f[1]),
-		MaxBytesBilled: appkit.StringValue(f[2]), CostWarningUSD: appkit.StringValue(f[3]), MaxSpillBytes: appkit.StringValue(f[4]),
-	}
+	text := s.settings.Prefs.Text()
+	text.Location, text.DefaultDataset = appkit.StringValue(f[0]), appkit.StringValue(f[1])
 
 	if err := s.ApplyPreferences(text); err != nil {
 		s.prefs.setMessage("✕ " + err.Error())
@@ -140,6 +148,27 @@ func (p *prefsWindow) setMessage(text string) {
 	objc.Msg(p.message, "setLineBreakMode:", mode)
 }
 
+// OpenUserConfig opens the user's bqlang.toml in its default editor,
+// creating it first. Edits apply when bqui comes back to the front.
+func (s *Shell) OpenUserConfig() {
+	path := s.opts.Config.UserConfigPath()
+	if path == "" {
+		s.status("The bqlang user file is disabled (" + bqconfig.UserConfigEnv + ").")
+
+		return
+	}
+
+	if err := app.EnsureUserConfig(path); err != nil {
+		s.status(err.Error())
+
+		return
+	}
+
+	if !appkit.OpenURL((&url.URL{Scheme: "file", Path: path}).String()) {
+		appkit.RevealInFinder(path)
+	}
+}
+
 // ApplyPreferences validates, saves and applies preferences (runs, bqls,
 // spill limit).
 func (s *Shell) ApplyPreferences(text store.PreferenceText) error {
@@ -150,7 +179,7 @@ func (s *Shell) ApplyPreferences(text store.PreferenceText) error {
 
 	s.settings.Prefs = p
 	s.saveSettings()
-	s.Runner.SetMaxSpillBytes(p.MaxSpillBytes)
+	s.ApplyUserSettings() // the spill limit: bqlang.toml, else the old preference
 	s.Editor.ConfigureLSP(s.lspOptions())
 
 	return nil

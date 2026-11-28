@@ -520,6 +520,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "About " + AppName, Action: "orderFrontStandardAboutPanel:"},
 			{},
 			{Title: "Settings…", Key: ",", Run: s.ShowPreferences},
+			{Title: "Open bqlang.toml", Run: s.OpenUserConfig},
 			{},
 			{Title: "Hide " + AppName, Action: "hide:", Key: "h"},
 			{Title: "Hide Others", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
@@ -703,6 +704,17 @@ func (s *Shell) ApplyUserSettings() {
 
 	opts, warnings := app.EditorOptions(cfg.UI)
 	s.Editor.SetOptions(opts)
+
+	spill, ok, warning := app.SpillLimit(cfg.UI)
+	if !ok {
+		spill = s.settings.Prefs.MaxSpillBytes // not migrated, or 0: the default
+	}
+
+	s.Runner.SetMaxSpillBytes(spill)
+
+	if warning != "" {
+		warnings = append(warnings, warning)
+	}
 
 	for _, w := range append(cfg.Warnings, warnings...) {
 		if !s.warned[w] {

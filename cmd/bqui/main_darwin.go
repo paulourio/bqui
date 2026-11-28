@@ -101,6 +101,9 @@ func main() {
 	objc.WithPool(func() {
 		var err error
 
+		config := configLoader(*smokeDir)
+		migratePreferences(settings, settingsPath, config.UserConfigPath())
+
 		shell, err = ui.NewShell(ui.Options{
 			// The restore test keeps AppKit autosave on (it checks it).
 			Deterministic: *smokeDir != "" && *smokeRestore == "",
@@ -119,7 +122,7 @@ func main() {
 			// The restore smoke test checks AppKit autosave too, under
 			// names of its own.
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
-			Config:         configLoader(*smokeDir),
+			Config:         config,
 		})
 		if err != nil {
 			fatal(err)
@@ -369,6 +372,33 @@ func configLoader(smokeDir string) *bqconfig.Loader {
 	}
 
 	return l
+}
+
+// migratePreferences moves the byte limit, cost warning and spill limit
+// from settings.json into the user's bqlang.toml, once. Settings that are not
+// persisted (fake and smoke runs) are never migrated.
+func migratePreferences(settings *store.Settings, settingsPath, userFile string) {
+	if settingsPath == "" {
+		return
+	}
+
+	p, ok, err := app.MigratePreferences(settings.Prefs, userFile)
+	if err != nil {
+		slog.Default().Warn("preferences not moved to bqlang.toml", "err", err)
+
+		return
+	}
+
+	if !ok {
+		return
+	}
+
+	settings.Prefs = p
+	if err := settings.Save(settingsPath); err != nil {
+		slog.Default().Warn("saving settings after the move to bqlang.toml", "err", err)
+	}
+
+	slog.Default().Info("moved preferences to bqlang.toml", "path", userFile)
 }
 
 func smokeAutosaveSuffix(phase string) string {
