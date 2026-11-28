@@ -83,14 +83,19 @@ VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
 VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
 	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
 
+# The app's exit status never reaches us (open -W returns 0), so the
+# fetched report decides. Artifacts are fetched even when a check fails.
 vm-smoke-locked:
+	rm -rf $(DIST)/smoke-vm
 	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
 		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
-		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'
-	rm -rf $(DIST)/smoke-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm
-	cat $(DIST)/smoke-vm/report.json
+		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'; rc=$$?; \
+	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm || rc=1; \
+	cat $(DIST)/smoke-vm/report.json; \
+	jq -e '.failed == 0' $(DIST)/smoke-vm/report.json > /dev/null || { echo "FAIL: failed smoke checks or no report in $(DIST)/smoke-vm/report.json"; rc=1; }; \
+	exit $$rc
 
 # Relaunch test: set up a layout and quit (save), relaunch on that state
 # and check it came back (check), then relaunch after a simulated crash at
@@ -100,6 +105,7 @@ vm-restore: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-restore-locked
 
 vm-restore-locked:
+	rm -rf $(DIST)/restore-vm
 	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe; do echo "== $$p"; \
@@ -109,9 +115,12 @@ vm-restore-locked:
 			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \
 		done; $(call VM_TABLE_LOG,$(VM_DIR)/restore.log); \
 		grep -i "error\|panic" $(VM_DIR)/restore.log | tail -20; \
-		$(call VM_TABLE_CHECK,$(VM_DIR)/restore.log); exit $$rc'
-	rm -rf $(DIST)/restore-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm
-	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json
+		$(call VM_TABLE_CHECK,$(VM_DIR)/restore.log); exit $$rc'; rc=$$?; \
+	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm || rc=1; \
+	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json; \
+	for p in save check safe; do f=$(DIST)/restore-vm/report-restore-$$p.json; \
+		jq -e '.failed == 0 and all(.checks[]; .ok)' $$f > /dev/null || { echo "FAIL: failed restore checks or no report in $$f"; rc=1; }; \
+	done; exit $$rc
 
 # Run the --profile workload (fixture data) in the VM and fetch per-phase
 # CPU/heap profiles, profile.json and native sample/vmmap/leaks output into
