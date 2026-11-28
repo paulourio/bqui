@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -73,9 +74,16 @@ type StorageOpener func(ctx context.Context, ref bq.TableRef) (StorageSession, e
 // NewStorageOpener adapts a bqstorage client; billing returns the project
 // that owns read sessions.
 func NewStorageOpener(c *bqstorage.Client, billing func() string) StorageOpener {
+	return NewStorageOpenerStreams(c, billing, 0)
+}
+
+// NewStorageOpenerStreams is NewStorageOpener with at most streams parallel
+// streams per session (0 = bqstorage's default). Previews use one: they
+// read one window, and more streams only read ahead.
+func NewStorageOpenerStreams(c *bqstorage.Client, billing func() string, streams int) StorageOpener {
 	return func(ctx context.Context, ref bq.TableRef) (StorageSession, error) {
 		s, err := c.Open(ctx, bqstorage.Table{Project: ref.Project, Dataset: ref.Dataset, Table: ref.Table},
-			bqstorage.ReadOptions{BillingProject: billing()})
+			bqstorage.ReadOptions{BillingProject: billing(), MaxStreams: streams})
 		if err != nil {
 			return nil, err
 		}
@@ -281,6 +289,12 @@ type RunnerOptions struct {
 	Metadata Backend       // table schemas for previews
 	Jobs     JobsBackend   // past jobs (OpenJob)
 	Storage  StorageOpener // nil disables the Storage Read API path
+	// PreviewStorage opens table previews' read sessions (nil: Storage);
+	// the app gives it a single stream, as a preview reads one window.
+	PreviewStorage StorageOpener
+	// PreviewWindowBytes bounds a preview's window by fetched bytes
+	// (0 = DefaultPreviewWindowBytes).
+	PreviewWindowBytes int64
 	// Post runs fn on the UI thread; OnUpdate is called there.
 	Post     func(fn func())
 	OnUpdate func(*Run)
@@ -346,6 +360,14 @@ func NewRunner(opts RunnerOptions) *Runner {
 		opts.FetchWindowBytes = DefaultFetchWindowBytes
 	}
 
+	if opts.PreviewWindowBytes <= 0 {
+		opts.PreviewWindowBytes = DefaultPreviewWindowBytes
+	}
+
+	if opts.PreviewStorage == nil {
+		opts.PreviewStorage = opts.Storage
+	}
+
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -358,13 +380,18 @@ func NewRunner(opts RunnerOptions) *Runner {
 }
 
 func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
+	windowBytes := rn.opts.FetchWindowBytes
+	if kind == "preview" {
+		windowBytes = rn.opts.PreviewWindowBytes // a preview shows a screen or two
+	}
+
 	rn.mu.Lock()
 	rn.nextID++
 	id := rn.nextID
 	rn.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &Run{runner: rn, cancel: cancel, done: make(chan struct{}), pager: newPager(rn.opts.FetchWindow, rn.opts.FetchWindowBytes)}
+	r := &Run{runner: rn, cancel: cancel, done: make(chan struct{}), pager: newPager(rn.opts.FetchWindow, windowBytes)}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
 
 	return r, ctx
@@ -424,13 +451,17 @@ func (rn *Runner) Start(req bq.QueryRequest) *Run {
 
 // Preview reads the first rows of a table through the Storage Read API
 // (free of query cost), or runs a LIMIT query when storage is unavailable.
-func (rn *Runner) Preview(ref bq.TableRef) *Run {
+func (rn *Runner) Preview(ref bq.TableRef) *Run { return rn.PreviewTable(ref, nil) }
+
+// PreviewTable previews a table whose metadata the caller already has
+// (nil: looked up), saving that round trip.
+func (rn *Runner) PreviewTable(ref bq.TableRef, t *bigquery.Table) *Run {
 	r, ctx := rn.newRun("preview", "Preview of "+ref.String())
 
 	go func() {
 		defer close(r.done)
 
-		r.finish(ctx, rn.preview(ctx, r, ref))
+		r.finish(ctx, rn.preview(ctx, r, ref, t))
 	}()
 
 	rn.notify(r)
@@ -700,6 +731,11 @@ func (rn *Runner) storageResult(ctx context.Context, r *Run, fields []results.Fi
 		return err
 	}
 
+	return rn.sessionResult(ctx, r, fields, sess, window)
+}
+
+// sessionResult streams an open read session like storageResult.
+func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Field, sess StorageSession, window int64) error {
 	if window > 0 {
 		r.pager.want.Store(window)
 	}
@@ -849,7 +885,18 @@ func jobResult(j *bigquery.Job) *bq.QueryResult {
 	return res
 }
 
-func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef) error {
+// tableLister reads a table's rows over REST (tabledata.list).
+type tableLister interface {
+	ListRowsRaw(ctx context.Context, ref bq.TableRef, pageToken string, maxRows int64) (*bq.RawPage, error)
+}
+
+// opened is a read session being opened ahead of the table lookup.
+type opened struct {
+	sess StorageSession
+	err  error
+}
+
+func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigquery.Table) error {
 	if rn.opts.Storage == nil {
 		// Without storage (fake backend), fall back to a LIMIT query.
 		//nolint:unqueryvet // previews show every column, like the console
@@ -860,9 +907,22 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef) error {
 		return errors.New("app: preview needs table metadata")
 	}
 
-	t, err := rn.opts.Metadata.GetTable(ctx, ref)
-	if err != nil {
-		return err
+	// Unknown metadata: open the read session while the table is looked
+	// up (each takes ~0.3-0.6 s); it is dropped if the rows come over REST.
+	var early chan opened
+
+	if t == nil {
+		early = make(chan opened, 1)
+
+		go func() {
+			sess, err := rn.opts.PreviewStorage(ctx, ref)
+			early <- opened{sess, err}
+		}()
+
+		var err error
+		if t, err = rn.opts.Metadata.GetTable(ctx, ref); err != nil {
+			return err
+		}
 	}
 
 	if t.Type == "VIEW" || t.Type == "MATERIALIZED_VIEW" {
@@ -875,7 +935,61 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef) error {
 
 	r.update(func(s *RunSnapshot) { s.ResultTable = &ref })
 
-	return rn.storageResult(ctx, r, results.FieldsFromREST(t.Schema.Fields), ref, PreviewWindow)
+	fields := results.FieldsFromREST(t.Schema.Fields)
+
+	if lister, ok := rn.opts.Metadata.(tableLister); ok && previewOverREST(t) {
+		return rn.tableDataResult(ctx, r, fields, t.Schema.Fields, lister, ref)
+	}
+
+	var o opened
+	if early != nil {
+		o = <-early
+	} else {
+		o.sess, o.err = rn.opts.PreviewStorage(ctx, ref)
+	}
+
+	if o.err != nil {
+		return o.err
+	}
+
+	return rn.sessionResult(ctx, r, fields, o.sess, PreviewWindow)
+}
+
+// Table previews of small rows read tabledata.list: live, a first page of
+// 50-100 rows took 0.4-0.7 s and 1000 rows of 128 B 0.66 s, where a Storage
+// session and its first batch took 1.1-1.3 s. Wider rows go to Storage:
+// tabledata.list sent 50 rows of 8.9 KB in 1.2 s and 1000 in 10.7 s.
+const (
+	previewRESTRowBytes = 1 << 10 // average stored row size (numBytes / numRows)
+	previewFirstPage    = 100     // rows of the first page: the first screen
+)
+
+// previewOverREST reports whether a table's rows are small enough to
+// preview over REST. Tables BigQuery reports no rows for (streaming
+// buffers, external data) use Storage.
+func previewOverREST(t *bigquery.Table) bool {
+	return t.Type == "TABLE" && t.NumRows > 0 && uint64(max(0, t.NumBytes))/t.NumRows <= previewRESTRowBytes
+}
+
+// tableDataResult previews a table over tabledata.list: a short first page,
+// then the rest of the window.
+func (rn *Runner) tableDataResult(ctx context.Context, r *Run, fields []results.Field, schema []*bigquery.TableFieldSchema,
+	lister tableLister, ref bq.TableRef,
+) error {
+	r.pager.want.Store(PreviewWindow)
+
+	page, err := lister.ListRowsRaw(ctx, ref, "", previewFirstPage)
+	if err != nil {
+		return err
+	}
+
+	r.update(func(s *RunSnapshot) { s.TotalRows = int64(min(page.TotalRows, math.MaxInt64)) })
+
+	next := func(ctx context.Context, token string, maxRows int64) (*bq.RawPage, error) {
+		return lister.ListRowsRaw(ctx, ref, token, maxRows)
+	}
+
+	return rn.restResult(ctx, r, fields, schema, next, page.Rows, page.PageToken)
 }
 
 func (s *RunSnapshot) progress(j *bigquery.Job) {

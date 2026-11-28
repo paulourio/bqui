@@ -15,6 +15,9 @@ const (
 	DefaultFetchWindow      = 10_000
 	DefaultFetchWindowBytes = 256 << 20
 	PreviewWindow           = 1_000
+	// DefaultPreviewWindowBytes bounds a preview's window: a few big rows
+	// (previews of 10-16 MB rows read the whole 60-98 MB table).
+	DefaultPreviewWindowBytes = 32 << 20
 )
 
 // pager is a run's on-demand row fetching state.
