@@ -3,7 +3,6 @@
 package appkit
 
 import (
-	"os"
 	"runtime"
 	"strconv"
 	"testing"
@@ -134,13 +133,14 @@ func TestGridCellAllocs(t *testing.T) {
 }
 
 // skipInSafeMode skips allocation budgets that only the objc bridge's fast
-// paths meet. BQUI_OBJC_SAFE=1 turns those paths off; make vm-test runs this
-// package a second time that way, for everything else.
+// paths meet. The bridge's safety valve turns those paths off (by default on
+// arm64, or with BQUI_OBJC_SAFE=1); make vm-test runs this package a second
+// time that way, for everything else.
 func skipInSafeMode(t *testing.T) {
 	t.Helper()
 
-	if os.Getenv("BQUI_OBJC_SAFE") == "1" {
-		t.Skip("BQUI_OBJC_SAFE=1: the bridge's fast paths are off")
+	if objc.SafeMode() {
+		t.Skip("objc safe mode: the bridge's fast paths are off")
 	}
 }
 

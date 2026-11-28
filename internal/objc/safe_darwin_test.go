@@ -5,6 +5,7 @@ package objc
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -21,17 +22,39 @@ func skipInSafeMode(t *testing.T) {
 }
 
 func TestSafeModeFromEnv(t *testing.T) {
-	if want := os.Getenv("BQUI_OBJC_SAFE") == "1"; safeSend != want {
+	if want := safeMode(os.Getenv("BQUI_OBJC_SAFE"), runtime.GOARCH); safeSend != want {
 		t.Fatalf("safeSend = %v, want %v from the environment", safeSend, want)
 	}
 }
 
+func TestSafeModeDefaults(t *testing.T) {
+	cases := []struct {
+		env, arch string
+		want      bool
+	}{
+		{"", "arm64", true},
+		{"", "amd64", false},
+		{"1", "amd64", true},
+		{"1", "arm64", true},
+		{"0", "arm64", false},
+		{"0", "amd64", false},
+		{"yes", "arm64", true},
+		{"yes", "amd64", false},
+	}
+	for _, c := range cases {
+		if got := safeMode(c.env, c.arch); got != c.want {
+			t.Errorf("safeMode(%q, %q) = %v, want %v", c.env, c.arch, got, c.want)
+		}
+	}
+}
+
 // TestSafeModeRunsTheSuite runs this package's tests again in a child
-// process with the safety valve on, so every parity and round-trip test
-// also covers the purego paths the valve falls back to.
+// process with the safety valve flipped, so every parity and round-trip
+// test covers both the fast paths and the purego paths the valve falls back
+// to, whichever one the architecture uses by default.
 func TestSafeModeRunsTheSuite(t *testing.T) {
-	if safeSend {
-		t.Skip("already the safe-mode run")
+	if _, set := os.LookupEnv("BQUI_OBJC_SAFE"); set {
+		t.Skip("BQUI_OBJC_SAFE is set: this is the flipped run, or the caller chose a mode")
 	}
 
 	exe, err := os.Executable()
@@ -41,18 +64,22 @@ func TestSafeModeRunsTheSuite(t *testing.T) {
 
 	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.count=1",
 		"-test.skip=^TestSafeModeRunsTheSuite$")
-	cmd.Env = append(os.Environ(), "BQUI_OBJC_SAFE=1")
+	flipped := "BQUI_OBJC_SAFE=1"
+	if safeSend {
+		flipped = "BQUI_OBJC_SAFE=0"
+	}
+	cmd.Env = append(os.Environ(), flipped)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("safe-mode run failed: %v\n%s", err, out)
+		t.Fatalf("run with %s failed: %v\n%s", flipped, err, out)
 	}
 
 	if !strings.Contains(string(out), "--- PASS: TestSafeModeFromEnv") {
-		t.Fatalf("safe-mode run did not check the valve:\n%s", out)
+		t.Fatalf("run with %s did not check the valve:\n%s", flipped, out)
 	}
 
-	t.Logf("safe-mode run: %d tests passed, %d skipped",
+	t.Logf("run with %s: %d tests passed, %d skipped", flipped,
 		strings.Count(string(out), "--- PASS"), strings.Count(string(out), "--- SKIP"))
 }
 
