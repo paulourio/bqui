@@ -153,7 +153,18 @@ func (g *Grid) Cell(line int64, col int) (Cell, Pos, error) {
 		return Cell{}, pos, fmt.Errorf("%w: column %d", ErrOutOfRange, col)
 	}
 
-	return rr.cells[col][pos.Sub], pos, nil
+	return cellAt(rr.cells[col], pos.Sub), pos, nil
+}
+
+// cellAt returns the cell on line sub of a rendered column. Line counts
+// come from ingest (RecordLines) and cells from Render; should the two ever
+// disagree, the extra lines read as blank instead of panicking.
+func cellAt(col []Cell, sub int) Cell {
+	if sub < 0 || sub >= len(col) {
+		return Cell{Kind: Blank}
+	}
+
+	return col[sub]
 }
 
 // LineCells appends the cells of every leaf column at a visual line to
@@ -171,7 +182,7 @@ func (g *Grid) LineCells(line int64, dst []Cell) ([]Cell, Pos, error) {
 	}
 
 	for _, col := range rr.cells {
-		dst = append(dst, col[pos.Sub])
+		dst = append(dst, cellAt(col, pos.Sub))
 	}
 
 	return dst, pos, nil
