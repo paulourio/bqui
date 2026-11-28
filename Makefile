@@ -76,7 +76,7 @@ vm-smoke: vm-deploy
 # the unified log to log file $(1), after a pause for late entries, and
 # sets rc=1 if the query fails. VM_TABLE_CHECK sets rc=1 when $(1) holds
 # such a warning (from either source) or a Go detector stack.
-VM_TABLE_WARNING := reentrant operation in its NSTableView delegate
+VM_TABLE_WARNING := performed a reentrant operation
 VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
 	--predicate "processImagePath CONTAINS \"/$(VM_DIR)/bqui.app/\" AND eventMessage CONTAINS \"$(VM_TABLE_WARNING)\"" \
 	> $(1).unified || { echo "FAIL: log show could not read the unified log"; rc=1; }; \
