@@ -45,6 +45,11 @@ type Table struct {
 	src     TableSource
 	opts    TableOptions
 	targets []objc.ID
+
+	// colIDs and colByID map the table's NSTableColumns to their
+	// identifiers and back (rebuilt by SetColumns; the table retains them).
+	colIDs  map[objc.ID]string
+	colByID map[string]objc.ID
 }
 
 const (
@@ -90,6 +95,9 @@ var (
 			}},
 		}
 	})
+
+	// rowViewNS and gridCellNS are the retained identifier NSStrings.
+	rowViewNS, gridCellNS objc.ID
 
 	fontsOnce                         bool
 	fontRegular, fontItalic, fontMono objc.ID
@@ -253,7 +261,7 @@ func tableMethods() []objc.Method {
 				return objc.Nil
 			}
 
-			c := t.src.CellText(int(row), objc.GoString(objc.Msg(col, "identifier")))
+			c := t.src.CellText(int(row), t.columnID(col))
 
 			return gridCell(tv, c)
 		}},
@@ -346,8 +354,14 @@ func (t *Table) SetColumns(cols []TableColumn) {
 		objc.Msg(t.View, "removeTableColumn:", c)
 	}
 
+	t.colIDs = make(map[objc.ID]string, len(cols))
+	t.colByID = make(map[string]objc.ID, len(cols))
+
 	for _, c := range cols {
 		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
+		t.colIDs[col] = c.ID
+		t.colByID[c.ID] = col
+
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
 
 		if c.ToolTip != "" {
@@ -383,14 +397,39 @@ func (t *Table) SetColumnWidth(id string, width float64) {
 		return
 	}
 
-	if i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(id)); i >= 0 {
-		col := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
-		if maxW := objc.Send[float64](col, "maxWidth"); width > maxW {
-			objc.Msg(col, "setMaxWidth:", width)
+	col, ok := t.colByID[id]
+	if !ok {
+		i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(id))
+		if i < 0 {
+			return
 		}
 
-		objc.Msg(col, "setWidth:", width)
+		col = objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
 	}
+
+	if maxW := objc.Send[float64](col, "maxWidth"); width > maxW {
+		objc.Msg(col, "setMaxWidth:", width)
+	}
+
+	objc.Msg(col, "setWidth:", width)
+}
+
+// columnID returns the identifier of one of the table's columns.
+func (t *Table) columnID(col objc.ID) string {
+	if id, ok := t.colIDs[col]; ok {
+		return id
+	}
+
+	return objc.GoString(objc.Msg(col, "identifier"))
+}
+
+// identifierString returns the retained NSString for s cached in *p.
+func identifierString(p *objc.ID, s string) objc.ID {
+	if *p == objc.Nil {
+		*p = objc.Retain(objc.String(s))
+	}
+
+	return *p
 }
 
 // Reload reloads everything.
@@ -422,9 +461,7 @@ func (t *Table) ClickedColumn() string {
 		return ""
 	}
 
-	c := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
-
-	return objc.GoString(objc.Msg(c, "identifier"))
+	return t.columnID(objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i)))
 }
 
 // ScrollToColumn scrolls horizontally so the column is visible.
@@ -488,7 +525,9 @@ type nsRange struct {
 }
 
 func (t *Table) rowView(tv objc.ID, row int) objc.ID {
-	rv := objc.Msg(tv, "makeViewWithIdentifier:owner:", objc.String(rowViewID), objc.Nil)
+	rowID := identifierString(&rowViewNS, rowViewID)
+
+	rv := objc.Msg(tv, "makeViewWithIdentifier:owner:", rowID, objc.Nil)
 	if rv == objc.Nil {
 		// Create the row view at its final height so autoresizing never
 		// moves the separator, and put the separator on the bottom edge in
@@ -497,7 +536,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 
 		h := objc.Send[float64](tv, "rowHeight")
 		rv = objc.Msg(objc.Msg(objc.Cls("NSTableRowView"), "alloc"), "initWithFrame:", MakeRect(0, 0, width, h))
-		SetIdentifier(rv, rowViewID)
+		objc.Msg(rv, "setIdentifier:", rowID)
 
 		y, mask := 0.0, autoresizeWidth|autoresizeMaxY
 		if objc.Send[bool](rv, "isFlipped") {
@@ -540,8 +579,7 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	col := ""
 
 	if colIdx >= 0 {
-		c := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(colIdx))
-		col = objc.GoString(objc.Msg(c, "identifier"))
+		col = t.columnID(objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(colIdx)))
 	}
 
 	for _, it := range t.opts.Menu(row, col) {
@@ -561,9 +599,11 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 }
 
 func gridCell(tv objc.ID, c CellText) objc.ID {
-	cell := objc.Msg(tv, "makeViewWithIdentifier:owner:", objc.String(gridCellID), objc.Nil)
+	cellID := identifierString(&gridCellNS, gridCellID)
+
+	cell := objc.Msg(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
 	if cell == objc.Nil {
-		cell = newGridCell(gridCellID)
+		cell = newGridCell(cellID)
 	}
 
 	tf := objc.Msg(cell, "textField")
@@ -602,9 +642,9 @@ func gridCell(tv objc.ID, c CellText) objc.ID {
 	return cell
 }
 
-func newGridCell(id string) objc.ID {
+func newGridCell(id objc.ID) objc.ID {
 	cell := objc.New("NSTableCellView")
-	SetIdentifier(cell, id)
+	objc.Msg(cell, "setIdentifier:", id)
 
 	tf := Label("", 0)
 	objc.Msg(tf, "setSelectable:", false)
