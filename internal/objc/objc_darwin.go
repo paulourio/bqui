@@ -326,3 +326,9 @@ func popPool(tok uintptr) {
 
 	send(poolPopFn, ID(tok), 0, &none)
 }
+
+// SendSuper sends cmd to the superclass implementation of self (from a
+// method of a Go-registered class) and returns its result as T.
+func SendSuper[T any](self ID, cmd SEL, args ...any) T {
+	return pobjc.SendSuper[T](self, cmd, args...)
+}

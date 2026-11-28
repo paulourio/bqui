@@ -91,6 +91,10 @@ type OutlineOptions struct {
 	// selected item (0 = none); returning true consumes the key, false
 	// leaves it to NSOutlineView (arrows, type-select).
 	OnKey func(item uint64, key Key) bool
+	// OnBlur runs after the outline stops being the first responder
+	// (deferred to the next main-loop turn, outside AppKit's focus
+	// change).
+	OnBlur func()
 }
 
 // Key is a pressed key: its hardware key code and modifier flags.
@@ -155,6 +159,13 @@ var (
 			}
 
 			self.SendSuper(cmd, event)
+		}}, {Sel: "resignFirstResponder", Fn: func(self objc.ID, cmd objc.SEL) bool {
+			ok := objc.SendSuper[bool](self, cmd)
+			if o, found := outlineViews.Get(self); ok && found && o.opts.OnBlur != nil {
+				objc.Main(o.opts.OnBlur)
+			}
+
+			return ok
 		}}}
 	})
 
@@ -594,6 +605,12 @@ func (o *Outline) Select(item uint64) bool {
 	return true
 }
 
+// Deselect clears the selection.
+func (o *Outline) Deselect() {
+	checkReentrancy("outline deselect")
+	objc.Msg(o.View, "deselectAll:", objc.Nil)
+}
+
 // Selected returns the selected item handle, or 0.
 func (o *Outline) Selected() uint64 {
 	row := objc.Send[int64](o.View, "selectedRow")
@@ -921,6 +938,13 @@ func stringOrNil(s string) objc.ID {
 	}
 
 	return objc.String(s)
+}
+
+// Focused reports whether the outline is its window's first responder.
+func (o *Outline) Focused() bool {
+	w := objc.Msg(o.View, "window")
+
+	return w != objc.Nil && objc.Msg(w, "firstResponder") == o.View
 }
 
 // Focus makes the outline the window's first responder.
