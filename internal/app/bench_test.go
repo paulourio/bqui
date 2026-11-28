@@ -1,0 +1,563 @@
+package app
+
+import (
+	"bytes"
+	"io"
+	"math/rand/v2"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+// Benchmarks of the result pipeline: REST decoding, grid viewports, copy,
+// JSON lines and the Storage Read API spill path. Run them pinned to one
+// core, e.g.
+//
+//	taskset -c 4 go test ./internal/app -run '^$' -bench . -benchmem -count 6
+//
+// The retained-heap benchmarks report B/row, B/chunk and objects/row; run
+// them with -benchtime=1x.
+
+const (
+	benchRows      = 200_000
+	benchBatchRows = 10_000
+)
+
+// benchSink keeps benchmark results observable.
+var benchSink int
+
+func restGrid(tb testing.TB, n int) *results.Grid {
+	tb.Helper()
+
+	schema := FakeOrdersSchema()
+	fields := results.FieldsFromREST(schema.Fields)
+	m := &results.MemoryStore{}
+	g := results.NewGrid(fields, m)
+
+	for start := 0; start < n; start += restPageRows {
+		rows, err := bq.DecodeRows(schema.Fields, fakeOrderRows(start, min(restPageRows, n-start)))
+		if err != nil {
+			tb.Fatal(err)
+		}
+
+		results.AppendRows(g, m, rows)
+	}
+
+	return g
+}
+
+// heapDelta measures the live heap retained by build's result.
+func heapDelta(build func() any) (bytes, objects float64, keep any) {
+	var m0, m1 runtime.MemStats
+
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+
+	keep = build()
+
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+
+	return float64(m1.HeapAlloc) - float64(m0.HeapAlloc), float64(m1.HeapObjects) - float64(m0.HeapObjects), keep
+}
+
+// BenchmarkDecodeRESTPage decodes one 10k-row getQueryResults page (JSON
+// already parsed).
+func BenchmarkDecodeRESTPage(b *testing.B) {
+	schema := FakeOrdersSchema()
+	page := fakeOrderRows(0, restPageRows)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := bq.DecodeRows(schema.Fields, page); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkRetainedHeapREST reports the heap a REST (MemoryStore) grid of
+// 200k rows retains.
+func BenchmarkRetainedHeapREST(b *testing.B) {
+	var bytes, objects float64
+
+	for b.Loop() {
+		var keep any
+
+		bytes, objects, keep = heapDelta(func() any { return restGrid(b, benchRows) })
+		runtime.KeepAlive(keep)
+	}
+
+	b.ReportMetric(bytes/benchRows, "B/row")
+	b.ReportMetric(objects/benchRows, "objects/row")
+}
+
+// viewport mimics one NSTableView pass over visible lines: per line the
+// row view (RowSeparator → Locate), the gutter (Locate) and every column
+// (Cell + FormatCell), as gridSource does.
+func viewport(g *results.Grid, cols []results.Column, first int64, n int) int {
+	total := 0
+
+	for line := first; line < first+int64(n); line++ {
+		if pos, err := g.Locate(line); err == nil && pos.Last() {
+			total++
+		}
+
+		if pos, err := g.Locate(line); err == nil && pos.First() {
+			total += len(Count(uint64(pos.Row + 1)))
+		}
+
+		for i, c := range cols {
+			id := "c" + strconv.Itoa(i) // objc identifier → Go string, then parsed
+
+			j, err := strconv.Atoi(id[1:])
+			if err != nil {
+				continue
+			}
+
+			cell, _, err := g.Cell(line, j)
+			if err != nil {
+				continue
+			}
+
+			if cell.Kind == results.Value {
+				total += len(results.FormatCell(c.Type, cell.V))
+			}
+		}
+	}
+
+	return total
+}
+
+func BenchmarkGridViewportRandom(b *testing.B) {
+	g := restGrid(b, benchRows)
+	_, lines, _ := g.Size()
+	cols := g.Columns()
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		benchSink += viewport(g, cols, rng.Int64N(lines-40), 40)
+	}
+}
+
+func BenchmarkGridViewportSequential(b *testing.B) {
+	g := restGrid(b, benchRows)
+	_, lines, _ := g.Size()
+	cols := g.Columns()
+
+	var first int64
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		benchSink += viewport(g, cols, first, 40)
+		first = (first + 37) % (lines - 40)
+	}
+}
+
+// BenchmarkColumnsSample is ResultsPane.columns() minus the AppKit
+// measuring: 200 lines per column, column-major.
+func BenchmarkColumnsSample(b *testing.B) {
+	g := restGrid(b, 20_000)
+	cols := g.Columns()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		n := 0
+
+		for i, c := range cols {
+			for line := range int64(200) {
+				if cell, _, err := g.Cell(line, i); err == nil && cell.Kind == results.Value {
+					n += len(results.FormatCell(c.Type, cell.V))
+				}
+			}
+		}
+
+		_ = n
+	}
+}
+
+// BenchmarkCopyLines is ResultsPane.copyLines for 20,001 lines.
+func BenchmarkCopyLines(b *testing.B) {
+	g := restGrid(b, benchRows)
+	cols := g.Columns()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		var sb strings.Builder
+
+		for line := range int64(20_001) {
+			for i, c := range cols {
+				if i > 0 {
+					sb.WriteByte('\t')
+				}
+
+				if cell, _, err := g.Cell(line, i); err == nil && cell.Kind == results.Value {
+					sb.WriteString(results.FormatCell(c.Type, cell.V))
+				}
+			}
+
+			sb.WriteByte('\n')
+		}
+	}
+}
+
+// BenchmarkJSONLine renders one JSON-pane cell (row JSON + syntax spans).
+func BenchmarkJSONLine(b *testing.B) {
+	g := restGrid(b, 20_000)
+	fields := g.Fields()
+
+	var i int64
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		row, err := g.Row(i % 20_000)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		text := results.AppendRowJSON(nil, fields, row)
+		_ = results.JSONSpans(string(text))
+		i++
+	}
+}
+
+// --- Storage Read API path: LZ4 Arrow IPC batches, as BigQuery sends them.
+
+func ordersArrowSchema() *arrow.Schema {
+	item := arrow.StructOf(
+		arrow.Field{Name: "sku", Type: arrow.BinaryTypes.String, Nullable: true},
+		arrow.Field{Name: "qty", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		arrow.Field{Name: "price", Type: &arrow.Decimal128Type{Precision: 38, Scale: 9}, Nullable: true},
+		arrow.Field{Name: "tags", Type: arrow.ListOf(arrow.BinaryTypes.String)},
+	)
+
+	return arrow.NewSchema([]arrow.Field{
+		{Name: "order_id", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "created_at", Type: &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}, Nullable: true},
+		{Name: "customer", Type: arrow.StructOf(
+			arrow.Field{Name: "name", Type: arrow.BinaryTypes.String, Nullable: true},
+			arrow.Field{Name: "tier", Type: arrow.BinaryTypes.String, Nullable: true},
+		), Nullable: true},
+		{Name: "items", Type: arrow.ListOf(item)},
+		{Name: "total", Type: arrow.PrimitiveTypes.Float64, Nullable: true},
+	}, nil)
+}
+
+func builder[T any](tb testing.TB, v any) T {
+	tb.Helper()
+
+	t, ok := v.(T)
+	if !ok {
+		tb.Fatalf("builder is %T", v)
+	}
+
+	return t
+}
+
+func ordersBatch(tb testing.TB, sc *arrow.Schema, start, n int) arrow.RecordBatch {
+	tb.Helper()
+
+	bld := array.NewRecordBuilder(memory.DefaultAllocator, sc)
+	defer bld.Release()
+
+	ids := builder[*array.Int64Builder](tb, bld.Field(0))
+	ts := builder[*array.TimestampBuilder](tb, bld.Field(1))
+	cust := builder[*array.StructBuilder](tb, bld.Field(2))
+	name := builder[*array.StringBuilder](tb, cust.FieldBuilder(0))
+	tier := builder[*array.StringBuilder](tb, cust.FieldBuilder(1))
+	items := builder[*array.ListBuilder](tb, bld.Field(3))
+	total := builder[*array.Float64Builder](tb, bld.Field(4))
+	it := builder[*array.StructBuilder](tb, items.ValueBuilder())
+	sku := builder[*array.StringBuilder](tb, it.FieldBuilder(0))
+	qty := builder[*array.Int64Builder](tb, it.FieldBuilder(1))
+	price := builder[*array.Decimal128Builder](tb, it.FieldBuilder(2))
+	tags := builder[*array.ListBuilder](tb, it.FieldBuilder(3))
+	tag := builder[*array.StringBuilder](tb, tags.ValueBuilder())
+
+	for id := start; id < start+n; id++ {
+		ids.Append(int64(id + 1))
+		ts.Append(arrow.Timestamp(int64(1_704_067_200_000_000) + int64(id)*3_600_000_000))
+		cust.Append(true)
+		name.Append([]string{"Ana", "Bruno", "Carla", "Diego", "Elisa"}[id%5])
+
+		if id%3 == 2 {
+			tier.AppendNull()
+		} else {
+			tier.Append([]string{"gold", "silver"}[id%3])
+		}
+
+		items.Append(true)
+
+		for k := range id % 4 {
+			it.Append(true)
+			sku.Append([]string{"A-1", "B-7", "C-3", "D-9"}[(id+k)%4])
+			qty.Append(int64(k + 1))
+			price.Append(decimal128.FromI64(int64((10+k)*1_000_000_000 + id%100*10_000_000)))
+			tags.Append(true)
+
+			for t := range (id + k) % 3 {
+				tag.Append("tag" + strconv.Itoa(t))
+			}
+		}
+
+		total.Append(float64(id%1000) * 1.25)
+	}
+
+	return bld.NewRecordBatch()
+}
+
+// storageFixture returns the schema message and the LZ4 batch messages.
+func storageFixture(tb testing.TB, batches, rowsPer int) (sc *arrow.Schema, schemaMsg []byte, raws [][]byte) {
+	tb.Helper()
+
+	sc = ordersArrowSchema()
+
+	var schemaBuf bytes.Buffer
+
+	if err := ipc.NewWriter(&schemaBuf, ipc.WithSchema(sc)).Close(); err != nil {
+		tb.Fatal(err)
+	}
+
+	schemaOnly := schemaBuf.Bytes()
+	raws = make([][]byte, 0, batches)
+
+	for i := range batches {
+		var b bytes.Buffer
+
+		w := ipc.NewWriter(&b, ipc.WithSchema(sc), ipc.WithLZ4())
+		rec := ordersBatch(tb, sc, i*rowsPer, rowsPer)
+
+		if err := w.Write(rec); err != nil {
+			tb.Fatal(err)
+		}
+
+		rec.Release()
+
+		if err := w.Close(); err != nil {
+			tb.Fatal(err)
+		}
+
+		// Drop the schema header and the end-of-stream marker.
+		raw := b.Bytes()[len(schemaOnly)-8:]
+		raws = append(raws, append([]byte(nil), raw[:len(raw)-8]...))
+	}
+
+	return sc, schemaOnly[:len(schemaOnly)-8], raws
+}
+
+func decodeRaw(sc *arrow.Schema, schemaMsg, raw []byte) (arrow.RecordBatch, error) {
+	rdr, err := ipc.NewReader(io.MultiReader(bytes.NewReader(schemaMsg), bytes.NewReader(raw)),
+		ipc.WithAllocator(memory.DefaultAllocator), ipc.WithSchema(sc))
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	if !rdr.Next() {
+		return nil, rdr.Err()
+	}
+
+	rec := rdr.RecordBatch()
+	rec.Retain()
+
+	return rec, nil
+}
+
+func storageFields() []results.Field {
+	return results.FieldsFromREST(FakeOrdersSchema().Fields)
+}
+
+func decodeRawRows(sc *arrow.Schema, schemaMsg []byte, fields []results.Field) results.DecodeFunc {
+	return func(raw []byte) ([][]any, error) {
+		rec, err := decodeRaw(sc, schemaMsg, raw)
+		if err != nil {
+			return nil, err
+		}
+		defer rec.Release()
+
+		return results.RowsFromRecord(fields, rec)
+	}
+}
+
+// countingStore counts chunk loads (the Grid calls it under its lock).
+type countingStore struct {
+	results.ChunkStore
+
+	loads int
+}
+
+func (c *countingStore) Load(i int) ([][]any, error) {
+	c.loads++
+
+	return c.ChunkStore.Load(i)
+}
+
+// spillGrid builds a spill-backed grid of the given batches; grid chunks
+// are storage batches.
+func spillGrid(tb testing.TB, batches int) (*results.Grid, *countingStore) {
+	tb.Helper()
+
+	sc, sm, raws := storageFixture(tb, batches, benchBatchRows)
+	fields := storageFields()
+
+	spill, err := results.NewSpillStore(tb.TempDir(), decodeRawRows(sc, sm, fields))
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	tb.Cleanup(func() { _ = spill.Close() })
+
+	cs := &countingStore{ChunkStore: spill}
+	g := results.NewGrid(fields, cs)
+
+	for _, r := range raws {
+		if err := results.AppendSpilled(g, spill, r); err != nil {
+			tb.Fatal(err)
+		}
+	}
+
+	g.Finish(nil)
+
+	return g, cs
+}
+
+func TestStorageFixtureDecodes(t *testing.T) {
+	sc, sm, raws := storageFixture(t, 2, 1000)
+
+	rows, err := decodeRawRows(sc, sm, storageFields())(raws[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 1000 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+
+	if rows[0][0] != int64(1001) {
+		t.Fatalf("first order_id = %v", rows[0][0])
+	}
+}
+
+// BenchmarkStorageDecodeChunk is what SpillStore.Load pays per chunk: IPC
+// read + LZ4 + RowsFromRecord for a 10k-row batch.
+func BenchmarkStorageDecodeChunk(b *testing.B) {
+	sc, sm, raws := storageFixture(b, 1, benchBatchRows)
+	decode := decodeRawRows(sc, sm, storageFields())
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := decode(raws[0]); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkStorageDecodeOnly is IPC read + LZ4 without materializing rows.
+func BenchmarkStorageDecodeOnly(b *testing.B) {
+	sc, sm, raws := storageFixture(b, 1, benchBatchRows)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		rec, err := decodeRaw(sc, sm, raws[0])
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		rec.Release()
+	}
+}
+
+// BenchmarkStorageAppend is the ingest cost of one 10k-row batch
+// (AppendSpilled: spill write + line counting).
+func BenchmarkStorageAppend(b *testing.B) {
+	sc, sm, raws := storageFixture(b, 1, benchBatchRows)
+	fields := storageFields()
+
+	spill, err := results.NewSpillStore(b.TempDir(), decodeRawRows(sc, sm, fields))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer spill.Close()
+
+	g := results.NewGrid(fields, spill)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if err := results.AppendSpilled(g, spill, raws[0]); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func benchStorageViewport(b *testing.B, batches int) {
+	b.Helper()
+
+	g, cs := spillGrid(b, batches)
+	_, lines, _ := g.Size()
+	cols := g.Columns()
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	cs.loads = 0
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		benchSink += viewport(g, cols, rng.Int64N(lines-40), 40)
+	}
+
+	b.ReportMetric(float64(cs.loads)/float64(b.N), "loads/op")
+}
+
+// BenchmarkStorageViewport scrolls randomly over 20 x 10k-row batches
+// (fits the chunk cache).
+func BenchmarkStorageViewport(b *testing.B) { benchStorageViewport(b, 20) }
+
+// BenchmarkStorageViewportMiss scrolls randomly over 48 x 10k-row batches,
+// more than the chunk cache holds.
+func BenchmarkStorageViewportMiss(b *testing.B) { benchStorageViewport(b, 48) }
+
+// BenchmarkRetainedDecodedChunk reports the heap one decoded 10k-row chunk
+// retains.
+func BenchmarkRetainedDecodedChunk(b *testing.B) {
+	sc, sm, raws := storageFixture(b, 1, benchBatchRows)
+	decode := decodeRawRows(sc, sm, storageFields())
+
+	var bytes, objects float64
+
+	for b.Loop() {
+		var keep any
+
+		bytes, objects, keep = heapDelta(func() any {
+			rows, err := decode(raws[0])
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			return rows
+		})
+		runtime.KeepAlive(keep)
+	}
+
+	b.ReportMetric(bytes, "B/chunk")
+	b.ReportMetric(bytes/benchBatchRows, "B/row")
+	b.ReportMetric(objects/benchBatchRows, "objects/row")
+}
