@@ -495,7 +495,7 @@ type gridSource struct {
 // forget drops the memoized line: it would keep the last drawn grid
 // reachable after the pane moved to another run (or to none).
 func (s *gridSource) forget() {
-	clear(s.memoCells) // the cells' values point into the grid's rows
+	clear(s.memoCells[:cap(s.memoCells)]) // values point into the rows, even past len
 	s.memoGrid, s.memoCells = nil, s.memoCells[:0]
 }
 

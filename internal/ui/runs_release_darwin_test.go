@@ -253,3 +253,33 @@ func TestShellReleasesEndSessionRunFromFile(t *testing.T) {
 
 	runtime.KeepAlive(s)
 }
+
+// TestGridSourceForgetClearsCapacity checks that forget also clears cells
+// past the memo's length: after a LineCells error the memo is empty but
+// its backing array still holds the previous line's values.
+func TestGridSourceForgetClearsCapacity(t *testing.T) {
+	s := &gridSource{}
+	ref := s.memoLeftover()
+
+	s.forget()
+
+	for deadline := time.Now().Add(2 * time.Second); ref.Value() != nil && time.Now().Before(deadline); {
+		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if ref.Value() != nil {
+		t.Error("forget kept a value past the memo's length")
+	}
+
+	runtime.KeepAlive(s)
+}
+
+// memoLeftover leaves one value in the memo's backing array, past its
+// length, as a failed LineCells does, and returns a weak reference to it.
+func (s *gridSource) memoLeftover() weak.Pointer[[256]byte] {
+	v := new([256]byte)
+	s.memoCells = []results.Cell{{Kind: results.Value, V: v}}[:0]
+
+	return weak.Make(v)
+}
