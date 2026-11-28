@@ -182,6 +182,44 @@ func TestRangeArgumentParity(t *testing.T) {
 	})
 }
 
+func TestMsgIDsMatchesMsg(t *testing.T) {
+	WithPool(func() {
+		obj := Msg(Msg(signedClass(), "alloc"), "init")
+		defer Release(obj)
+
+		a, b, c, d, e := ID(0x1000), ID(0x20000), ID(0x300000), ID(0x4000000), ID(0x50000000)
+
+		if got, want := MsgIDs(obj, "four:b:c:d:", a, b, c, d), msgGeneric(obj, "four:b:c:d:", a, b, c, d); got != want {
+			t.Errorf("four: MsgIDs %#x, generic %#x", got, want)
+		}
+
+		if got, want := MsgIDs(obj, "five:b:c:d:e:", a, b, c, d, e), Msg(obj, "five:b:c:d:e:", a, b, c, d, e); got != want {
+			t.Errorf("five (fallback): MsgIDs %#x, Msg %#x", got, want)
+		}
+
+		if got := MsgIDs(obj, "self"); got != obj {
+			t.Errorf("self = %#x, want %#x", got, obj)
+		}
+
+		s := String("abc")
+		if MsgIDs(s, "isEqual:", String("abc")) == Nil || MsgIDs(s, "isEqual:", String("abd")) != Nil {
+			t.Error("isEqual: mismatch")
+		}
+
+		if got := MsgIDs(Nil, "isEqual:", s); got != Nil {
+			t.Errorf("MsgIDs(nil) = %#x", got)
+		}
+
+		if got := Uint64(Number(1 << 40)); got != 1<<40 {
+			t.Errorf("Number(1<<40) = %d", got)
+		}
+
+		if !RespondsTo(s, "length") || RespondsTo(s, "bogusSelector:") || RespondsTo(Nil, "length") {
+			t.Error("RespondsTo mismatch")
+		}
+	})
+}
+
 // callbackClass implements the two delegate shapes bqui uses most: a void
 // notification and a table view-for-row style lookup.
 var callbackClass = LazyClass("BQUITestCallbackCost", "NSObject", nil, func() []Method {

@@ -297,6 +297,20 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		ms := Msg(Msg(Cls("NSMutableString"), "alloc"), "initWithString:", s)
 		defer Release(ms)
 
+		// A Go method as the target would add its callback's allocations.
+		appendSel := ID(Sel("stringByAppendingString:"))
+
+		allocBound(t, "MsgIDs(0)", 0, func() { _ = MsgIDs(s, "self") })
+		allocBound(t, "MsgIDs(1)", 0, func() { _ = MsgIDs(s, "isEqual:", s) })
+		allocBound(t, "MsgIDs(3)", 0, func() {
+			_ = MsgIDs(s, "performSelector:withObject:withObject:", appendSel, s, s)
+		})
+		allocBound(t, "Number", 0, func() { _ = Number(1 << 40) })
+		allocBound(t, "RespondsTo", 0, func() { _ = RespondsTo(s, "length") })
+
+		arr := Array(s, s, s)
+		allocBound(t, "ArrayItems(3)", 1, func() { _ = ArrayItems(arr) })
+
 		allocBound(t, "Msg(Range)", 1, func() { _ = Msg(ms, "substringWithRange:", Range{Location: 1, Length: 3}) })
 	})
 }
