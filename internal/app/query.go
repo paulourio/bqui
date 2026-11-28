@@ -516,12 +516,10 @@ func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, sou
 
 // restChunkRows and restChunkBytes bound one spilled REST chunk (rows,
 // and raw JSON bytes, 1 KiB per row, so wide rows make shorter chunks).
-// A chunk is one REST page: the grid's chunk cache holds a fixed number
-// of entries, so 10k-row chunks keep a 200k-row result fully cached
-// within the cache's byte budget, where 1024-row chunks held only 32k
-// rows and random scrolling missed on most jumps.
+// The chunk cache is bounded by bytes, so small chunks cache as many rows
+// as large ones and a cache miss decodes a tenth of a 10k-row page.
 const (
-	restChunkRows  = restPageRows
+	restChunkRows  = results.ChunkRows
 	restChunkBytes = restChunkRows << 10
 )
 
