@@ -31,6 +31,21 @@ const (
 	maxConsoleLines  = 200
 )
 
+// Change is an editor report after edits or cursor moves.
+type Change struct {
+	Doc  string  // key of the document it came from (Document.Key)
+	Text *string // the new text; nil when only the cursor moved
+	// Line and Character are the 0-based cursor position.
+	Line, Character int
+}
+
+// Document is what the editor shows. Key tags the page's reports about
+// it; the cursor goes to Line:Character (0-based).
+type Document struct {
+	Key, Text       string
+	Line, Character int
+}
+
 // RunRequest is what the editor asks to run.
 type RunRequest struct {
 	URI       string `json:"uri"`
@@ -57,8 +72,8 @@ type EditorOptions struct {
 	OnRun       func(RunRequest)            // main thread
 	OnCost      func(cost app.DocCost)      // main thread
 	OnConsole   func(level, message string) // main thread
-	// OnChange receives the text and cursor after edits (debounced; main thread).
-	OnChange func(text string, line, character int)
+	// OnChange receives edits and cursor moves (debounced; main thread).
+	OnChange func(Change)
 	// ObjectAt resolves a table/view/routine/model reference at a position
 	// (Go to Definition); OnOpenObject reveals "project.dataset.name".
 	ObjectAt     func(text string, line, character int) (app.ObjectAt, bool)
@@ -166,9 +181,38 @@ func (p *EditorPane) AppliedTheme() string {
 }
 
 // SetTextAt replaces the contents and places the cursor (0-based), without
-// reporting a change.
+// reporting a change. The document key is unchanged.
 func (p *EditorPane) SetTextAt(text string, line, character int) {
 	_ = p.Bridge.SendApp("setText", map[string]any{"text": text, "line": line, "character": character})
+}
+
+// SetDocument shows another document. The page first sends its pending
+// reports for the current one.
+func (p *EditorPane) SetDocument(d Document) {
+	_ = p.Bridge.SendApp("setText", map[string]any{
+		"text": d.Text, "doc": d.Key, "line": d.Line, "character": d.Character,
+	})
+}
+
+func (p *EditorPane) onChanged(params json.RawMessage) {
+	var c struct {
+		Doc       string  `json:"doc"`
+		Text      *string `json:"text"`
+		Line      int     `json:"line"`
+		Character int     `json:"character"`
+	}
+
+	if json.Unmarshal(params, &c) != nil {
+		return
+	}
+
+	p.mu.Lock()
+	p.changes++
+	p.mu.Unlock()
+
+	if p.opts.OnChange != nil {
+		p.opts.OnChange(Change{Doc: c.Doc, Text: c.Text, Line: c.Line, Character: c.Character})
+	}
 }
 
 // Changes counts change reports from the page (smoke checks).
@@ -326,21 +370,7 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 			p.resolveRun(req)
 		}
 	case "changed":
-		var c struct {
-			Text      string `json:"text"`
-			Line      int    `json:"line"`
-			Character int    `json:"character"`
-		}
-
-		if json.Unmarshal(params, &c) == nil {
-			p.mu.Lock()
-			p.changes++
-			p.mu.Unlock()
-
-			if p.opts.OnChange != nil {
-				p.opts.OnChange(c.Text, c.Line, c.Character)
-			}
-		}
+		p.onChanged(params)
 	case "objectAt":
 		p.mu.Lock()
 		p.objectLookups++

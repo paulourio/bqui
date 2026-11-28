@@ -82,6 +82,7 @@ func (w *Workspace) OpenJobDoc(ref bq.JobRef, sql string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	w.leaveLocked()
 	w.jobDoc = &ref
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = sql, "", ref.JobID, 0, 0
 	w.fileText, w.fileID = "", ""

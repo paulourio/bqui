@@ -54,6 +54,7 @@ type Workspace struct {
 	fileText string     // text as last read from/written to tab.File
 	fileID   string     // tab.File's stable ID (run history)
 	jobDoc   *bq.JobRef // read-only job document shown (M16)
+	prev     shownDoc   // the document shown before this one
 	timer    *time.Timer
 	pending  bool
 	// cursorOnly means every pending change is a cursor move, so the
@@ -61,6 +62,11 @@ type Workspace struct {
 	cursorOnly bool
 	saveErr    error
 	saveCount  int
+}
+
+// shownDoc is a document the editor showed: its key and file.
+type shownDoc struct {
+	key, path string
 }
 
 // OpenWorkspace restores the last workspace (or starts a new one).
@@ -205,6 +211,10 @@ func (w *Workspace) Relink(from, to store.Query) {
 		w.tab.File, w.tab.Title = to.Path, to.Name
 		w.scheduleLocked()
 	}
+
+	if w.prev.path == from.Path {
+		w.prev.path = to.Path
+	}
 }
 
 // FileRuns returns the open query's runs, newest first.
@@ -258,6 +268,68 @@ func (w *Workspace) Moved(line, col int) {
 	}
 
 	w.scheduleTimerLocked()
+}
+
+// DocKey identifies the document in the editor: the query file's stable
+// ID, "job:<id>" for a job document, or "" for an unlinked buffer. The
+// editor tags its reports with it, so a report that arrives after a switch
+// is not applied to the next document.
+func (w *Workspace) DocKey() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.docKeyLocked()
+}
+
+func (w *Workspace) docKeyLocked() string {
+	if w.jobDoc != nil {
+		return "job:" + w.jobDoc.JobID
+	}
+
+	return w.fileID
+}
+
+// EditedDoc applies an editor report tagged with the document it came
+// from; text is nil when only the cursor moved. A report from the current
+// document is an edit or a move. A late edit of the previous document (the
+// last keystrokes before a switch, flushed by the page as it switches) is
+// written to that library query. Anything else is stale and dropped.
+func (w *Workspace) EditedDoc(doc string, text *string, line, col int) {
+	w.mu.Lock()
+	current, prev := w.docKeyLocked(), w.prev
+	w.mu.Unlock()
+
+	switch {
+	case doc == current && text != nil:
+		w.Edited(*text, line, col)
+	case doc == current:
+		w.Moved(line, col)
+	case doc != "" && doc == prev.key && text != nil:
+		w.lateEdit(prev.path, *text)
+	}
+}
+
+// lateEdit saves text to a library query that is no longer open, if it
+// differs from the file.
+func (w *Workspace) lateEdit(path, text string) {
+	if _, ok := w.libraryQuery(path); !ok {
+		return
+	}
+
+	meta, body, err := store.ReadQuery(path)
+	if err != nil || strings.TrimRight(body, "\n") == strings.TrimRight(text, "\n") {
+		return
+	}
+
+	meta.Path = path
+	if err := store.WriteQuery(meta, text); err != nil {
+		w.opts.Logger.Warn("saving the last edits failed", "path", path, "err", err)
+	}
+}
+
+// leaveLocked remembers the shown document before another replaces it.
+func (w *Workspace) leaveLocked() {
+	w.prev = shownDoc{key: w.docKeyLocked(), path: w.tab.File}
 }
 
 func (w *Workspace) scheduleLocked() {
@@ -396,6 +468,7 @@ func (w *Workspace) New() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	w.leaveLocked()
 	w.clearJobDocLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = "", "", "Untitled", 0, 0
 	w.fileText = ""
@@ -423,6 +496,7 @@ func (w *Workspace) Open(path string) (string, error) {
 		title = lq.Name
 	}
 
+	w.leaveLocked()
 	w.clearJobDocLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
 	w.fileText, w.fileID = body, id

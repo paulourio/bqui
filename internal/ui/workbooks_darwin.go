@@ -455,14 +455,13 @@ func (s *Shell) queryTip(q store.Query) string {
 // OpenLibraryQuery switches the editor to a library query (the current one
 // is saved first).
 func (s *Shell) OpenLibraryQuery(path string) {
-	sql, err := s.Workspace.Switch(path)
-	if err != nil {
+	if _, err := s.Workspace.Switch(path); err != nil {
 		s.status("✕ " + err.Error())
 
 		return
 	}
 
-	s.Editor.SetTextAt(sql, 0, 0)
+	s.showDocument()
 	s.updateTitle()
 	s.Workbooks.selectCurrent()
 	s.Runs.Reload()
@@ -485,7 +484,7 @@ func (s *Shell) NewQueryIn(workbook string) {
 		return
 	}
 
-	s.Editor.SetTextAt("", 0, 0)
+	s.showDocument()
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
@@ -645,14 +644,13 @@ func (s *Shell) openAfterRemoval(workbook string) {
 
 // openWithoutSaving opens a query when the open file no longer exists.
 func (s *Shell) openWithoutSaving(path string) {
-	sql, err := s.Workspace.Open(path)
-	if err != nil {
+	if _, err := s.Workspace.Open(path); err != nil {
 		s.status("✕ " + err.Error())
 
 		return
 	}
 
-	s.Editor.SetTextAt(sql, 0, 0)
+	s.showDocument()
 	s.updateTitle()
 	s.Runs.Reload()
 }

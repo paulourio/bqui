@@ -186,7 +186,7 @@ func (s *Shell) OpenJobDoc(r app.JobRow) {
 		return
 	}
 
-	s.Editor.SetTextAt(r.SQL, 0, 0)
+	s.showDocument()
 	s.updateTitle()
 	s.Inspector.ShowJob(r.Ref)
 	s.Job.ShowJob(r.Ref)
@@ -217,7 +217,7 @@ func (s *Shell) SaveJobDocToWorkbook() {
 		return
 	}
 
-	s.Editor.SetTextAt(s.Workspace.Tab().SQL, 0, 0)
+	s.showDocument()
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()

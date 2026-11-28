@@ -68,18 +68,12 @@ func (s *Shell) SelectSidebar(i int) {
 
 // restoreWorkspace puts the persisted tab into the editor.
 func (s *Shell) restoreWorkspace() {
-	t := s.Workspace.Tab()
-	s.Editor.SetTextAt(t.SQL, t.CursorLine, t.CursorCol)
+	s.showDocument()
 	s.updateTitle()
 
 	if on, id := s.Workspace.SessionMode(); on && id != "" {
 		s.status("BigQuery session restored: " + id)
 	}
-}
-
-func (s *Shell) onEdited(text string, line, character int) {
-	s.Workspace.Edited(text, line, character)
-	s.updateTitle()
 }
 
 func (s *Shell) updateTitle() {
@@ -147,14 +141,13 @@ func (s *Shell) OpenQuery(path string) {
 		return
 	}
 
-	sql, err := s.Workspace.Open(path)
-	if err != nil {
+	if _, err := s.Workspace.Open(path); err != nil {
 		s.status("✕ " + err.Error())
 
 		return
 	}
 
-	s.Editor.SetTextAt(sql, 0, 0)
+	s.showDocument()
 	s.updateTitle()
 	s.status("Opened " + filepath.Base(path) + ".")
 	s.Editor.Focus()

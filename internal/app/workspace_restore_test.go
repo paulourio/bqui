@@ -86,3 +86,50 @@ func TestWorkspaceCursorMovesSaveOnlyTheCursor(t *testing.T) {
 		t.Fatalf("after edit = %+v", tabs[0])
 	}
 }
+
+func TestWorkspaceRoutesReportsByDocument(t *testing.T) {
+	w, _ := openLibraryWorkspace(t, t.TempDir())
+
+	first, firstKey := w.Tab().File, w.DocKey()
+	if firstKey == "" {
+		t.Fatal("a library query must have a document key")
+	}
+
+	q, _ := w.CurrentQuery()
+
+	second, err := w.Library().CreateQuery(q.Workbook, "SELECT 'second'")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := w.Switch(second.Path); err != nil {
+		t.Fatal(err)
+	}
+
+	late := "SELECT 1 -- typed just before switching"
+	w.EditedDoc(firstKey, &late, 0, 5)
+
+	if w.Tab().SQL != "SELECT 'second'\n" {
+		t.Fatalf("a late report changed the open query: %q", w.Tab().SQL)
+	}
+
+	if _, body, _ := store.ReadQuery(first); body != late+"\n" {
+		t.Fatalf("late edit not saved to the first query: %q", body)
+	}
+
+	stale := "SELECT 'stale'"
+	w.EditedDoc("some-older-doc", &stale, 0, 0)
+	w.EditedDoc(firstKey, nil, 9, 9) // a late cursor move is dropped
+
+	if tab := w.Tab(); tab.SQL != "SELECT 'second'\n" || tab.CursorLine != 0 {
+		t.Fatalf("stale reports applied: %+v", tab)
+	}
+
+	text := "SELECT 'edited'"
+	w.EditedDoc(w.DocKey(), &text, 0, 3)
+	w.EditedDoc(w.DocKey(), nil, 0, 7)
+
+	if tab := w.Tab(); tab.SQL != text || tab.CursorCol != 7 {
+		t.Fatalf("current reports = %+v", tab)
+	}
+}

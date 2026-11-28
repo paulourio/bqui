@@ -66,7 +66,13 @@
     },
   };
 
-  var state = { editor: null, mode: 'system', pendingObjects: {}, nextObject: 1, pendingClips: {}, nextClip: 1 };
+  // doc is the key of the shown document (set by Go with setText); every
+  // report is tagged with it, so Go applies late reports to the document
+  // they came from. flushReports sends pending reports at once.
+  var state = {
+    editor: null, mode: 'system', pendingObjects: {}, nextObject: 1, pendingClips: {}, nextClip: 1,
+    doc: '', flushReports: function () {}, textSent: function () {}, reportChange: null,
+  };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
   var CLIPBOARD_TIMEOUT_MS = 2000;
@@ -100,16 +106,22 @@
     var ed = state.editor;
     if (!ed) return;
     switch (method) {
-      case 'setText':
+      case 'setText': {
+        // p: { text, doc?, line?, character? }. Reports pending for
+        // the outgoing document go first, tagged with its key.
+        state.flushReports();
+        if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
         ed.getModel().setValue(p.text || '');
-        state.quiet = false;
         if (p.line !== undefined) {
           var at = { lineNumber: (p.line || 0) + 1, column: (p.character || 0) + 1 };
           ed.setPosition(at);
           ed.revealPositionInCenter(at);
         }
+        state.quiet = false;
+        state.textSent();
         break;
+      }
       case 'setTheme':
         // p: { light, dark: IStandaloneThemeData, mode: system|light|dark,
         //      fontSize, ligatures }
@@ -485,15 +497,26 @@
     ed.addCommand(K.CtrlCmd | K.Shift | C.KeyF, function () { window.bqui.format(); });
 
     // Report edits (debounced) so the app can autosave text and cursor.
-    var changeTimer = null;
+    // The text goes only when it changed since it was last sent (or set by
+    // Go); cursor moves alone send just the position.
+    var changeTimer = null, sentVersion = model.getVersionId();
+    function sendChange() {
+      changeTimer = null;
+      var pos = ed.getPosition() || { lineNumber: 1, column: 1 };
+      var msg = { doc: state.doc, line: pos.lineNumber - 1, character: pos.column - 1 };
+      var v = model.getVersionId();
+      if (v !== sentVersion) { msg.text = model.getValue(); sentVersion = v; }
+      app('changed', msg);
+    }
     function changed() {
       if (changeTimer) clearTimeout(changeTimer);
-      changeTimer = setTimeout(function () {
-        changeTimer = null;
-        var pos = ed.getPosition() || { lineNumber: 1, column: 1 };
-        app('changed', { text: model.getValue(), line: pos.lineNumber - 1, character: pos.column - 1 });
-      }, CHANGE_DEBOUNCE_MS);
+      changeTimer = setTimeout(sendChange, CHANGE_DEBOUNCE_MS);
     }
+    state.textSent = function () { sentVersion = model.getVersionId(); };
+
+    state.flushReports = function () {
+      if (changeTimer) { clearTimeout(changeTimer); sendChange(); }
+    };
     state.reportChange = changed;
     model.onDidChangeContent(function () { if (!state.quiet) changed(); });
     ed.onDidChangeCursorPosition(function (e) { if (!state.quiet && e.source !== 'api') changed(); });
