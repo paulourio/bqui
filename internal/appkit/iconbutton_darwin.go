@@ -34,7 +34,9 @@ var iconButtonClass = objc.LazyClass("BQUIIconButton", "NSButton", nil, func() [
 })
 
 // IconButton creates a borderless image-only button that runs fn, names
-// itself in its tooltip and highlights on hover.
+// itself in its tooltip and highlights on hover. Like a toolbar button its
+// glyph stays neutral: secondary label color at rest, label color on hover,
+// never the accent color (which reads as a selected or default button).
 func IconButton(img objc.ID, tip string, fn func()) objc.ID {
 	// Auto Layout sizes a button's alignment rect, which AppKit derives
 	// from a symbol's own alignment rect; the frame (and the hover fill)
@@ -49,6 +51,7 @@ func IconButton(img objc.ID, tip string, fn func()) objc.ID {
 		img, objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
 	objc.Msg(b, "setBordered:", false)
 	objc.Msg(b, "setToolTip:", objc.String(tip))
+	objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))
 	objc.Msg(b, "setWantsLayer:", true)
 	objc.Msg(objc.Msg(b, "layer"), "setCornerRadius:", iconButtonRadius)
 	UseAutoLayout(b)
@@ -65,21 +68,48 @@ func IconButton(img objc.ID, tip string, fn func()) objc.ID {
 	return b
 }
 
+// Icon button glyph tints: dynamic system colors, so they follow the
+// appearance.
+const (
+	iconRestTint  = "secondaryLabelColor"
+	iconHoverTint = "labelColor"
+)
+
 // SetIconHover shows or clears an icon button's hover highlight: a soft
-// rounded fill behind the glyph, and the glyph in the accent color. The
-// fill is a translucent gray, so it reads in light and dark appearances
-// alike (a layer color does not follow appearance changes).
+// rounded fill behind the glyph, which brightens from the secondary to the
+// primary label color. The fill is a translucent gray, so it reads in
+// light and dark appearances alike (a layer color does not follow
+// appearance changes).
 func SetIconHover(b objc.ID, on bool) {
 	layer := objc.Msg(b, "layer")
 	if !on {
 		objc.Msg(layer, "setBackgroundColor:", objc.Nil)
-		objc.Msg(b, "setContentTintColor:", objc.Nil)
+		objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))
 
 		return
 	}
 
 	objc.Msg(layer, "setBackgroundColor:", objc.Msg(RGB(0.5, 0.5, 0.5, 0.22), "CGColor"))
-	objc.Msg(b, "setContentTintColor:", SystemColor("controlAccentColor"))
+	objc.Msg(b, "setContentTintColor:", SystemColor(iconHoverTint))
+}
+
+// IconTint names an icon button's glyph tint: "rest", "hover", "accent",
+// "none" or "other" (smoke checks).
+func IconTint(b objc.ID) string {
+	tint := objc.Msg(b, "contentTintColor")
+
+	switch {
+	case tint == objc.Nil:
+		return "none"
+	case objc.Send[bool](tint, "isEqual:", SystemColor(iconRestTint)):
+		return "rest"
+	case objc.Send[bool](tint, "isEqual:", SystemColor(iconHoverTint)):
+		return "hover"
+	case objc.Send[bool](tint, "isEqual:", SystemColor("controlAccentColor")):
+		return "accent"
+	}
+
+	return "other"
 }
 
 // IconHovered reports whether an icon button shows its hover highlight

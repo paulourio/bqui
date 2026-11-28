@@ -168,17 +168,21 @@ func actionsRowProblem(pane, title, copyButton, actions objc.ID) string {
 }
 
 // hoverProblem sends each icon button the pointer's enter and exit
-// events: it must highlight on enter and clear on exit.
+// events: it must highlight on enter and clear on exit, with a neutral
+// glyph (never the accent color) in both states.
 func hoverProblem(buttons []objc.ID) string {
 	for _, b := range buttons {
 		tip := objc.GoString(objc.Msg(b, "toolTip"))
+		rest := appkit.IconTint(b)
 
 		objc.Msg(b, "mouseEntered:", objc.Nil)
-		on := appkit.IconHovered(b) && objc.Msg(b, "contentTintColor") != objc.Nil
+		onFill, onTint := appkit.IconHovered(b), appkit.IconTint(b)
 		objc.Msg(b, "mouseExited:", objc.Nil)
+		offFill, offTint := appkit.IconHovered(b), appkit.IconTint(b)
 
-		if off := !appkit.IconHovered(b) && objc.Msg(b, "contentTintColor") == objc.Nil; !on || !off {
-			return fmt.Sprintf("%s: highlighted on enter %v, cleared on exit %v", tip, on, off)
+		if rest != "rest" || !onFill || onTint != "hover" || offFill || offTint != "rest" {
+			return fmt.Sprintf("%s: tint %s at rest; on enter fill %v tint %s; on exit fill %v tint %s",
+				tip, rest, onFill, onTint, offFill, offTint)
 		}
 	}
 
