@@ -184,3 +184,81 @@ func BenchmarkRegistryGet(b *testing.B) {
 		_, _ = r.Get(ID(42))
 	}
 }
+
+func BenchmarkMsgIDArg(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	WithPool(func() {
+		key := Retain(String("key, not tagged pointer"))
+		defer Release(key)
+
+		dict := Retain(Msg(Cls("NSDictionary"), "dictionaryWithObject:forKey:", key, key))
+		defer Release(dict)
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			_ = Msg(dict, "objectForKey:", key)
+		}
+	})
+}
+
+func BenchmarkSendBool(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	WithPool(func() {
+		s := Retain(String("hello world, not tagged"))
+		defer Release(s)
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			_ = Send[bool](s, "isEqual:", s)
+		}
+	})
+}
+
+func BenchmarkSendFloat64(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	WithPool(func() {
+		n := Retain(Msg(Cls("NSNumber"), "numberWithDouble:", 3.25))
+		defer Release(n)
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			_ = Send[float64](n, "doubleValue")
+		}
+	})
+}
+
+func BenchmarkSendRect(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	WithPool(func() {
+		v := Retain(Msg(Cls("NSValue"), "valueWithRect:", rect{X: 1, Y: 2, W: 3, H: 4}))
+		defer Release(v)
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			_ = Send[rect](v, "rectValue")
+		}
+	})
+}
+
+func BenchmarkNew(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		Release(New("NSObject"))
+	}
+}
