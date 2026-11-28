@@ -157,16 +157,12 @@ func signExtend(v int64) uintptr {
 	return uintptr(v) //nolint:gosec // reinterpreting the bits is the point
 }
 
-// msgSend calls objc_msgSend through purego.SyscallN, which does no
-// reflection, and returns the integer result register. SyscallN also
-// copies the arguments into the float registers, which is why only integer
-// arguments may take this path, and it returns no float result. Registers
-// beyond the method's arity are scratch in both ABIs, so passing all four
-// is harmless.
+// msgSend calls objc_msgSend through send, which neither reflects nor
+// allocates, and returns the integer result register. Only integer
+// arguments may take this path. Registers beyond the method's arity are
+// scratch in both ABIs, so passing all four is harmless.
 func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
-	r, _, _ := purego.SyscallN(msgSendFn, uintptr(id), uintptr(sel), a[0], a[1], a[2], a[3])
-
-	return r
+	return send(msgSendFn, id, sel, a)
 }
 
 // intResult reports whether T is returned in the integer result register
@@ -220,9 +216,11 @@ func newNSString(s string) ID {
 // utf8String returns the UTF-8 bytes of the NSString s up to the first NUL,
 // copied into Go memory.
 func utf8String(s ID) string {
-	p, _, _ := purego.SyscallN(msgSendFn, uintptr(s), uintptr(selUTF8String))
+	// The result is a C pointer into storage the NSString owns; only its
+	// value passes through send.
+	var none [maxFastArgs]uintptr
 
-	return cString(p)
+	return cString(msgSend(s, selUTF8String, &none))
 }
 
 // cString copies the NUL-terminated C string at p ("" for NULL).

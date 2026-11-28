@@ -272,8 +272,17 @@ func WithPool(fn func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	tok, _, _ := purego.SyscallN(poolPushFn)
-	defer purego.SyscallN(poolPopFn, tok)
+	var none [maxFastArgs]uintptr
+
+	tok := send(poolPushFn, Nil, 0, &none)
+	defer popPool(tok)
 
 	fn()
+}
+
+// popPool pops the autorelease pool tok, passed as the first argument.
+func popPool(tok uintptr) {
+	var none [maxFastArgs]uintptr
+
+	send(poolPopFn, ID(tok), 0, &none)
 }

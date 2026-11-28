@@ -273,6 +273,7 @@ func allocBound(t *testing.T, name string, limit float64, fn func()) {
 }
 
 func TestBridgeAllocationBounds(t *testing.T) {
+	skipInSafeMode(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -284,11 +285,11 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		allocBound(t, "Send[float64]", 5, func() { _ = Send[float64](n, "doubleValue") })
 
 		s := String("not a tagged pointer, long enough")
-		allocBound(t, "Msg", 1, func() { _ = Msg(s, "self") })
-		allocBound(t, "Send[uint64]", 1, func() { _ = Send[uint64](s, "length") })
-		allocBound(t, "GoString", 2, func() { _ = GoString(s) })
+		allocBound(t, "Msg", 0, func() { _ = Msg(s, "self") })
+		allocBound(t, "Send[uint64]", 0, func() { _ = Send[uint64](s, "length") })
+		allocBound(t, "GoString", 1, func() { _ = GoString(s) })
 		allocBound(t, "String", 2, func() { _ = String("2024-01-02 03:04:05.123456 UTC") })
-		allocBound(t, "WithPool", 2, func() { WithPool(func() {}) })
+		allocBound(t, "WithPool", 0, func() { WithPool(func() {}) })
 	})
 }
 
