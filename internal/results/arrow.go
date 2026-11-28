@@ -131,7 +131,7 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 
 		scale := dt.Scale
 
-		return nullable(func(i int) any { return trimDecimal(a.Value(i).ToString(scale)) }), nil
+		return nullable(func(i int) any { return formatDecimal128(a.Value(i), scale) }), nil
 	case *array.Decimal256:
 		dt, ok := a.DataType().(*arrow.Decimal256Type)
 		if !ok {
@@ -140,7 +140,7 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 
 		scale := dt.Scale
 
-		return nullable(func(i int) any { return trimDecimal(a.Value(i).ToString(scale)) }), nil
+		return nullable(func(i int) any { return formatDecimal256(a.Value(i), scale) }), nil
 	case *array.Date32:
 		return nullable(func(i int) any { return a.Value(i).ToTime().Format(time.DateOnly) }), nil
 	case *array.Time64:
