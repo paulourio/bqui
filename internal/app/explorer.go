@@ -155,15 +155,18 @@ func (e *Explorer) Loaded(id uint64) bool {
 	return s == loaded || s == failed
 }
 
-// Find returns the node for project[.dataset[.name]], if it is in the tree.
+// Find returns the node for project[.dataset[.name]], if it is in the tree,
+// whether or not the filter shows it. When several nodes share a name, it
+// returns the first in tree order.
 func (e *Explorer) Find(project, dataset, name string) (uint64, bool) {
-	for id, o := range e.info {
-		if o.Project == project && o.Dataset == dataset && o.Name == name {
-			return id, true
-		}
+	c := e.view()
+	if c.refs == nil {
+		c.refs = e.buildRefs()
 	}
 
-	return 0, false
+	id, ok := c.refs[objectKey{project, dataset, name}]
+
+	return id, ok
 }
 
 // Children returns the visible children of id. The slice is shared;

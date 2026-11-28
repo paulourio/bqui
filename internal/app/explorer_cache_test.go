@@ -180,3 +180,39 @@ func TestExplorerEnumerationAllocs(t *testing.T) {
 		}
 	})
 }
+
+func TestExplorerFindIgnoresFilter(t *testing.T) {
+	e, l, scale := loadedScale(t, &FakeBackend{})
+
+	l.do(func() { e.SetFilter("zzz") })
+
+	if got := len(titles(e, l, scale)); got != 0 {
+		t.Fatalf("filter zzz shows %d tables", got)
+	}
+
+	id := find(t, e, l, FakeProject, FakeScaleDataset, "table_1234")
+
+	l.do(func() {
+		if n, _ := e.Tree().Node(id); n.Title != "table_1234" || n.Parent != scale {
+			t.Errorf("Find returned %q under %d", n.Title, n.Parent)
+		}
+	})
+}
+
+func TestExplorerFindFollowsRefresh(t *testing.T) {
+	e, l, scale := loadedScale(t, &FakeBackend{})
+	old := find(t, e, l, FakeProject, FakeScaleDataset, "table_0042")
+
+	l.do(func() {
+		e.Refresh(scale)
+
+		if id, ok := e.Find(FakeProject, FakeScaleDataset, "table_0042"); ok {
+			t.Errorf("Find while reloading = %d, want none", id)
+		}
+	})
+	expandAndWait(t, e, l, scale)
+
+	if id := find(t, e, l, FakeProject, FakeScaleDataset, "table_0042"); id == old {
+		t.Errorf("Find after Refresh returned the stale ID %d", id)
+	}
+}
