@@ -520,14 +520,14 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 			return err
 		}
 
-		return rn.restResult(ctx, r, fields, res.Schema.Fields, *res.Job, page.Rows, page.PageToken)
+		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), page.Rows, page.PageToken)
 	case res.Job != nil:
 		first, err := bq.EncodeRows(res.Rows)
 		if err != nil {
 			return err
 		}
 
-		return rn.restResult(ctx, r, fields, res.Schema.Fields, *res.Job, first, res.PageToken)
+		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), first, res.PageToken)
 	default:
 		return rn.memoryResult(r, fields, rows, "inline")
 	}
@@ -617,7 +617,7 @@ func (k restSink) full(maxBytes int64) bool {
 // script results without a destination table). first is the first page's
 // "rows" array.
 func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field, schema []*bigquery.TableFieldSchema,
-	job bq.JobRef, first []byte, token string,
+	next pageFunc, first []byte, token string,
 ) error {
 	sink := newRESTSink(rn.opts.SpillDir, fields, schema, rn.log)
 
@@ -637,13 +637,24 @@ func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field
 	})
 
 	return r.fetchInBackground(func(ready func()) error {
-		return rn.pageREST(ctx, r, sink, job, token, loaded, ready)
+		return rn.pageREST(ctx, r, sink, next, token, loaded, ready)
 	})
 }
 
+// pageFunc reads the REST page at token, of at most maxRows rows.
+type pageFunc func(ctx context.Context, token string, maxRows int64) (*bq.RawPage, error)
+
+// jobPages pages a job's results (getQueryResults).
+func (rn *Runner) jobPages(job bq.JobRef) pageFunc {
+	return func(ctx context.Context, token string, maxRows int64) (*bq.RawPage, error) {
+		return rn.resultPage(ctx, job, token, maxRows)
+	}
+}
+
 // pageREST appends the pages after token, pausing after each window
-// until more rows are wanted.
-func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, job bq.JobRef, token string, loaded int64, ready func()) error {
+// until more rows are wanted. A page asks for the rest of the window, at
+// most restPageRows rows.
+func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, next pageFunc, token string, loaded int64, ready func()) error {
 	var fetched int64 // raw JSON bytes of the pages after the first
 
 	for token != "" {
@@ -661,7 +672,7 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, job bq.Jo
 			}
 		}
 
-		page, err := rn.resultPage(ctx, job, token, restPageRows)
+		page, err := next(ctx, token, min(restPageRows, max(1, r.pager.want.Load()-loaded)))
 		if err != nil {
 			return err
 		}
@@ -819,7 +830,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return nil
 	}
 
-	return rn.restResult(ctx, r, results.FieldsFromREST(page.Schema.Fields), page.Schema.Fields, ref, page.Rows, page.PageToken)
+	return rn.restResult(ctx, r, results.FieldsFromREST(page.Schema.Fields), page.Schema.Fields, rn.jobPages(ref), page.Rows, page.PageToken)
 }
 
 // jobResult summarizes a finished job for the status line.
