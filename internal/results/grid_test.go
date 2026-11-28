@@ -226,11 +226,11 @@ func checkLineCells(t *testing.T, g *Grid) {
 }
 
 func TestLRUEvicts(t *testing.T) {
-	c := newLRU[int, string](2)
-	c.put(1, "a")
-	c.put(2, "b")
+	c := newLRU[int, string](2, 1<<20, 1)
+	c.put(1, "a", 1)
+	c.put(2, "b", 1)
 	c.get(1)
-	c.put(3, "c")
+	c.put(3, "c", 1)
 
 	if _, ok := c.get(2); ok {
 		t.Error("2 should be evicted")
@@ -238,5 +238,30 @@ func TestLRUEvicts(t *testing.T) {
 
 	if v, ok := c.get(1); !ok || v != "a" {
 		t.Error("1 should survive")
+	}
+
+	if c.cost != 2 || c.len() != 2 {
+		t.Errorf("cost %d len %d, want 2/2", c.cost, c.len())
+	}
+}
+
+func TestLRUEvictsByCost(t *testing.T) {
+	c := newLRU[int, string](10, 100, 2)
+	c.put(1, "a", 40)
+	c.put(2, "b", 40)
+	c.put(3, "c", 40) // 120 > 100: evicts 1
+
+	if _, ok := c.get(1); ok || c.cost != 80 || c.len() != 2 {
+		t.Fatalf("after 3: has 1=%v cost %d len %d", ok, c.cost, c.len())
+	}
+
+	c.put(4, "d", 500) // alone over budget: keeps minItems entries
+	if c.len() != 2 || c.cost != 540 {
+		t.Fatalf("after 4: cost %d len %d, want 540/2", c.cost, c.len())
+	}
+
+	c.put(4, "d", 10) // replacing updates the cost
+	if c.cost != 50 {
+		t.Fatalf("after replace: cost %d, want 50", c.cost)
 	}
 }

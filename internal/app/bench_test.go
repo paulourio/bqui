@@ -615,6 +615,9 @@ func benchStorageViewport(b *testing.B, batches int) {
 	}
 
 	b.ReportMetric(float64(cs.loads)/float64(b.N), "loads/op")
+
+	st := g.CacheStats()
+	b.ReportMetric(float64(st.ChunkBytes+st.RowBytes)/(1<<20), "cache-MiB")
 }
 
 // BenchmarkStorageViewport scrolls randomly over 20 x 10k-row batches

@@ -1,7 +1,6 @@
 package results
 
 import (
-	"container/list"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,9 +10,17 @@ import (
 // ChunkRows is the chunk size for in-memory sources.
 const ChunkRows = 1024
 
+// Cache bounds. Each cache holds at most its item count and byte budget,
+// but always keeps its minimum entries: a viewport spanning a chunk
+// boundary needs two chunks, and the row being read must stay cached even
+// when it alone exceeds the budget.
 const (
-	defaultChunkCache = 32  // decoded chunks kept in memory
-	defaultRowCache   = 512 // rendered rows kept in memory
+	defaultChunkCache = 32       // decoded chunks kept in memory
+	chunkCacheBytes   = 64 << 20 // estimated bytes of decoded chunks
+	minChunkCache     = 2
+	defaultRowCache   = 512      // rendered rows kept in memory
+	rowCacheBytes     = 32 << 20 // bytes of rendered cells
+	minRowCache       = 1
 )
 
 // ErrOutOfRange is returned for lines or rows beyond the loaded data.
@@ -23,6 +30,11 @@ var ErrOutOfRange = errors.New("results: out of range")
 type ChunkStore interface {
 	Load(chunk int) ([][]any, error)
 }
+
+// residentStore marks stores whose chunks already live in memory: caching
+// them frees nothing on eviction and Load costs nothing, so the grid
+// bypasses its chunk cache for them.
+type residentStore interface{ resident() }
 
 type chunkMeta struct {
 	rows      int
@@ -65,8 +77,8 @@ type Grid struct {
 func NewGrid(fields []Field, store ChunkStore) *Grid {
 	return &Grid{
 		fields: fields, leaves: Leaves(fields), store: store,
-		chunkCache: newLRU[int, [][]any](defaultChunkCache),
-		rowCache:   newLRU[int64, *renderedRow](defaultRowCache),
+		chunkCache: newLRU[int, [][]any](defaultChunkCache, chunkCacheBytes, minChunkCache),
+		rowCache:   newLRU[int64, *renderedRow](defaultRowCache, rowCacheBytes, minRowCache),
 	}
 }
 
@@ -251,7 +263,7 @@ func (g *Grid) renderLocked(line int64) (Pos, *renderedRow, error) {
 	}
 
 	rr := &renderedRow{cells: Render(g.fields, rows[pos.Row-g.chunks[ci].startRow]), lines: pos.Lines}
-	g.rowCache.put(pos.Row, rr)
+	g.rowCache.put(pos.Row, rr, rr.bytes())
 
 	return pos, rr, nil
 }
@@ -266,9 +278,30 @@ func (g *Grid) chunkLocked(ci int) ([][]any, error) {
 		return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
 	}
 
-	g.chunkCache.put(ci, rows)
+	if _, ok := g.store.(residentStore); !ok {
+		g.chunkCache.put(ci, rows, rowsBytes(rows))
+	}
 
 	return rows, nil
+}
+
+// CacheStats reports what a grid's caches hold.
+type CacheStats struct {
+	ChunkBytes   int64 // estimated bytes of cached decoded chunks
+	ChunkEntries int
+	RowBytes     int64 // bytes of cached rendered rows
+	RowEntries   int
+}
+
+// CacheStats returns the current cache occupancy.
+func (g *Grid) CacheStats() CacheStats {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return CacheStats{
+		ChunkBytes: g.chunkCache.cost, ChunkEntries: g.chunkCache.len(),
+		RowBytes: g.rowCache.cost, RowEntries: g.rowCache.len(),
+	}
 }
 
 // MemoryStore keeps decoded rows in memory (REST results).
@@ -276,6 +309,8 @@ type MemoryStore struct {
 	mu     sync.RWMutex
 	chunks [][][]any
 }
+
+func (*MemoryStore) resident() {}
 
 // Load implements ChunkStore.
 func (m *MemoryStore) Load(i int) ([][]any, error) {
@@ -312,56 +347,4 @@ func LineCounts(fields []Field, rows [][]any) []int {
 	}
 
 	return counts
-}
-
-// lru is a minimal least-recently-used cache (callers hold their own lock).
-type lru[K comparable, V any] struct {
-	max   int
-	ll    *list.List
-	items map[K]*list.Element
-}
-
-type lruEntry[K comparable, V any] struct {
-	k K
-	v V
-}
-
-func newLRU[K comparable, V any](n int) *lru[K, V] {
-	return &lru[K, V]{max: n, ll: list.New(), items: make(map[K]*list.Element)}
-}
-
-func (c *lru[K, V]) get(k K) (V, bool) {
-	if e, ok := c.items[k]; ok {
-		c.ll.MoveToFront(e)
-
-		return entry[K, V](e).v, true
-	}
-
-	var zero V
-
-	return zero, false
-}
-
-// entry unwraps a list element; only *lruEntry values are ever stored.
-func entry[K comparable, V any](e *list.Element) *lruEntry[K, V] {
-	en, _ := e.Value.(*lruEntry[K, V])
-
-	return en
-}
-
-func (c *lru[K, V]) put(k K, v V) {
-	if e, ok := c.items[k]; ok {
-		entry[K, V](e).v = v
-		c.ll.MoveToFront(e)
-
-		return
-	}
-
-	c.items[k] = c.ll.PushFront(&lruEntry[K, V]{k: k, v: v})
-
-	if c.ll.Len() > c.max {
-		old := c.ll.Back()
-		c.ll.Remove(old)
-		delete(c.items, entry[K, V](old).k)
-	}
 }
