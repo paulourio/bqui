@@ -681,7 +681,7 @@ func textCell(ov objc.ID, c CellText, auto bool) objc.ID {
 		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0)
 	}
 
-	objc.Msg(tf, "setFont:", font)
+	objc.MsgIDs(tf, "setFont:", font)
 
 	align := TextAlignmentLeft
 	if c.Right {

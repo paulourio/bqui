@@ -100,7 +100,7 @@ func WrappingLabel(text string, pointSize float64) objc.ID {
 
 // SetString sets the stringValue of a control.
 func SetString(control objc.ID, s string) {
-	objc.Msg(control, "setStringValue:", objc.String(s))
+	objc.MsgIDs(control, "setStringValue:", objc.String(s))
 }
 
 // SymbolImage returns an SF Symbols image, or nil when the symbol is unknown.

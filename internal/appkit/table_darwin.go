@@ -189,7 +189,7 @@ func attributed(spans []Span, font objc.ID) objc.ID {
 		return attributedPerSpan(spans, font)
 	}
 
-	out := objc.Msg(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"),
+	out := objc.MsgIDs(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"),
 		"initWithString:attributes:", s, spanAttributes(font))
 
 	_, colorKey := attributeKeys()
@@ -662,7 +662,7 @@ type nsRange = objc.Range
 func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 	rowID := identifierString(&rowViewNS, rowViewID)
 
-	rv := objc.Msg(tv, "makeViewWithIdentifier:owner:", rowID, objc.Nil)
+	rv := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", rowID, objc.Nil)
 	if rv == objc.Nil {
 		// Create the row view at its final height so autoresizing never
 		// moves the separator, and put the separator on the bottom edge in
@@ -736,7 +736,7 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 func (t *Table) gridCell(tv objc.ID, c CellText) objc.ID {
 	cellID := identifierString(&gridCellNS, gridCellID)
 
-	cell := objc.Msg(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
+	cell := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
 	isNew := cell == objc.Nil
 
 	if isNew {
@@ -776,7 +776,7 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 	}
 
 	if font != st.font {
-		objc.Msg(tf, "setFont:", font)
+		objc.MsgIDs(tf, "setFont:", font)
 		st.font = font
 	}
 
@@ -786,12 +786,12 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 	}
 
 	if color != st.color {
-		objc.Msg(tf, "setTextColor:", color)
+		objc.MsgIDs(tf, "setTextColor:", color)
 		st.color = color
 	}
 
 	if len(c.Spans) > 0 {
-		objc.Msg(tf, "setAttributedStringValue:", attributed(c.Spans, font))
+		objc.MsgIDs(tf, "setAttributedStringValue:", attributed(c.Spans, font))
 		// The attributed string may change the field's font, color and
 		// alignment.
 		st.font, st.color, st.align = objc.Nil, objc.Nil, alignUnknown
