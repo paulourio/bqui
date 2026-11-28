@@ -601,8 +601,43 @@ func EncodeRows(rows []*bigquery.TableRow) ([]byte, error) {
 // reference decoder validates every row the fast path rejects, and page
 // bodies are validated by encoding/json before their rows get here.
 type scanner struct {
-	b []byte
-	i int
+	b       []byte
+	i       int
+	strings *[internSlots]string // recent short strings (see intern)
+}
+
+const (
+	internSlots  = 256
+	internMaxLen = 16
+)
+
+// intern copies a short string, reusing an equal string decoded earlier
+// in the same call. Results repeat short values (enums, tags, names)
+// row after row; sharing them saves an allocation and retained bytes per
+// value, as encoding/json does for object keys and short strings.
+func (s *scanner) intern(b []byte) string {
+	if len(b) == 0 || len(b) > internMaxLen {
+		return string(b)
+	}
+
+	if s.strings == nil {
+		s.strings = new([internSlots]string)
+	}
+
+	h := uint32(2166136261) // FNV-1a
+
+	for _, c := range b {
+		h = (h ^ uint32(c)) * 16777619
+	}
+
+	slot := &s.strings[h%internSlots]
+	if *slot == string(b) {
+		return *slot
+	}
+
+	*slot = string(b)
+
+	return *slot
 }
 
 func (s *scanner) ws() {
@@ -739,7 +774,7 @@ func (s *scanner) str() (string, error) {
 
 	span := s.b[start+1 : end]
 	if !escaped && plainString(span) {
-		return string(span), nil
+		return s.intern(span), nil
 	}
 
 	var out string
