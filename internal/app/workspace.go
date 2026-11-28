@@ -115,9 +115,17 @@ func (w *Workspace) adopt() error {
 
 	if w.tab.File != "" {
 		if _, ok := l.Find(w.tab.File); ok {
-			_, err := w.Open(w.tab.File)
+			line, col := w.tab.CursorLine, w.tab.CursorCol
+			if _, err := w.Open(w.tab.File); err != nil {
+				return err
+			}
 
-			return err
+			// Reopening the same file keeps the restored cursor.
+			w.mu.Lock()
+			w.tab.CursorLine, w.tab.CursorCol = line, col
+			w.mu.Unlock()
+
+			return nil
 		}
 	}
 
