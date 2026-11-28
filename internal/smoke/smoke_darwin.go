@@ -1320,7 +1320,7 @@ func jobsChecks(rep *Report, r jobsResult) {
 }
 
 func resultsChecks(rep *Report, r resultsResult) {
-	rep.check("results-error", strings.HasPrefix(r.ErrorStatus, "Failed after") && r.BannerTitle == "Query failed" && strings.Contains(r.BannerDetail, "Syntax error"),
+	rep.check("results-error", strings.HasPrefix(r.ErrorStatus, "Failed after") && r.BannerTitle == "Syntax error" && strings.Contains(r.BannerDetail, "Syntax error"),
 		"status %q, banner %q / %q", r.ErrorStatus, r.BannerTitle, r.BannerDetail)
 	rep.check("project-choices", slices.Contains(r.ProjectChoices, app.FakeProject) && !slices.Contains(r.ProjectChoices, "bigquery-public-data"),
 		"billing choices %q", r.ProjectChoices)

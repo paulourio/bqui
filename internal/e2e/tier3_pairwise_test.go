@@ -448,7 +448,7 @@ func TestTier3PairwiseCombinations(t *testing.T) {
 		}
 
 		prob := app.Explain(snap.Err)
-		if prob.Title != "Query failed" || !strings.Contains(prob.Detail, "exceeded limit for bytes billed") {
+		if prob.Title != "Over the bytes-billed limit" || !strings.Contains(prob.Detail, "exceeded limit for bytes billed") {
 			t.Fatalf("unexpected Explain output: %+v", prob)
 		}
 	})

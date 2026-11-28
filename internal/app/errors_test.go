@@ -18,7 +18,7 @@ func TestExplain(t *testing.T) {
 		hint         bool
 	}{
 		{noCreds, "Not signed in to Google Cloud", "gcloud CLI", true},
-		{fmt.Errorf("%w: Syntax error: Unexpected identifier \"SELEC\" at [1:1]", bq.ErrQueryFailed), "Query failed", `Syntax error: Unexpected identifier "SELEC" at [1:1]`, false},
+		{fmt.Errorf("%w: Unrecognized name: x", bq.ErrQueryFailed), "Query failed", "Unrecognized name: x", false},
 		{errors.New(`googleapi: Error 403: Access Denied: Project bigquery-public-data: User does not have bigquery.jobs.create permission in project bigquery-public-data., accessDenied`), "Can't run jobs in this project", "User does not have bigquery.jobs.create permission", true},
 		{errors.New("googleapi: Error 403: Access Denied: Table x: denied, accessDenied"), "Permission denied", "Access Denied: Table x: denied", true},
 		{errors.New("disk on fire"), "Something went wrong", "disk on fire", false},
@@ -32,6 +32,86 @@ func TestExplain(t *testing.T) {
 
 		if strings.Contains(p.Detail, "googleapi:") || strings.Contains(p.Detail, "accessDenied") {
 			t.Errorf("detail not cleaned: %q", p.Detail)
+		}
+	}
+}
+
+// Errors BigQuery reports for a query are titled by their reason and keep
+// the server's message verbatim.
+func TestExplainQueryErrors(t *testing.T) {
+	cases := []struct {
+		qe    bq.QueryError
+		title string
+		hint  bool
+	}{
+		{bq.QueryError{Status: 401, Message: "Request had invalid authentication credentials."}, "Google Cloud sign-in expired", true},
+		{bq.QueryError{Status: 403, Reason: "authError", Message: "x"}, "Google Cloud sign-in expired", true},
+		{bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: Project p: User does not have bigquery.jobs.create permission in project p."}, "Can't run jobs in this project", true},
+		{bq.QueryError{Status: 403, Reason: "billingNotEnabled", Message: "Billing has not been enabled for this project."}, "Can't run jobs in this project", true},
+		{bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: Table p:d.t: User does not have permission to query table p:d.t."}, "Permission denied", true},
+		{bq.QueryError{Status: 400, Reason: "invalidQuery", Message: `Syntax error: Unexpected identifier "SELEC" at [2:7]`}, "Syntax error", false},
+		{bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "Unrecognized name: x at [1:8]"}, "Invalid query", false},
+		{bq.QueryError{Status: 404, Reason: "notFound", Message: "Not found: Table p:d.t was not found in location US"}, "Not found", true},
+		{bq.QueryError{Status: 409, Reason: "duplicate", Message: "Already Exists: Table p:d.t"}, "Already exists", false},
+		{bq.QueryError{Status: 400, Reason: "bytesBilledLimitExceeded", Message: "Query exceeded limit for bytes billed: 1. 2 or higher required."}, "Over the bytes-billed limit", true},
+		{bq.QueryError{Status: 400, Reason: "invalid", Message: "Query exceeded limit for bytes billed: 1. 2 or higher required."}, "Over the bytes-billed limit", true},
+		{bq.QueryError{Status: 403, Reason: "quotaExceeded", Message: "Quota exceeded"}, "Quota exceeded", false},
+		{bq.QueryError{Status: 403, Reason: "rateLimitExceeded", Message: "Exceeded rate limits"}, "Too many requests", true},
+		{bq.QueryError{Status: 400, Reason: "resourcesExceeded", Message: "Resources exceeded"}, "Query used too many resources", false},
+		{bq.QueryError{Status: 403, Reason: "responseTooLarge", Message: "Response too large"}, "Result too large", true},
+		{bq.QueryError{Reason: "timeout", Message: "Timed out"}, "Query timed out", false},
+		{bq.QueryError{Reason: "stopped", Message: "Job execution was cancelled"}, "Query stopped", false},
+		{bq.QueryError{Status: 500, Reason: "backendError", Message: "Backend error"}, "BigQuery internal error", true},
+		{bq.QueryError{Reason: "jobInternalError", Message: "Internal"}, "BigQuery internal error", true},
+		{bq.QueryError{Status: 503, Message: "Service Unavailable"}, "BigQuery internal error", true},
+		{bq.QueryError{Status: 400, Reason: "invalid", Message: "Invalid table"}, "Invalid request", false},
+		{bq.QueryError{Status: 400, Reason: "badRequest", Message: "Bad"}, "Invalid request", false},
+		{bq.QueryError{Status: 400, Reason: "somethingNew", Message: "Odd"}, "Query failed", false},
+	}
+
+	for _, c := range cases {
+		qe := c.qe
+		err := fmt.Errorf("app: run: %w", &qe)
+
+		p := Explain(err)
+		if p.Title != c.title || p.Detail != qe.Message || (p.Hint != "") != c.hint {
+			t.Errorf("Explain(%+v) = %+v", qe, p)
+		}
+	}
+}
+
+// The googleapi-shaped error a live run used to produce (HTTP 400 of
+// jobs.query) is a QueryError now; this is the case that read "Something
+// went wrong" before.
+func TestExplainSyntaxErrorNotGeneric(t *testing.T) {
+	p := Explain(&bq.QueryError{Status: 400, Reason: "invalidQuery", Message: `Syntax error: Expected end of input but got identifier "x" at [2:7]`})
+	if p.Title != "Syntax error" || strings.HasPrefix(p.Detail, "query: ") || p.Pos != (SQLPos{2, 7}) {
+		t.Errorf("Explain = %+v", p)
+	}
+}
+
+func TestExplainPosAndObject(t *testing.T) {
+	cases := []struct {
+		msg string
+		pos SQLPos
+		obj bq.TableRef
+	}{
+		{"Syntax error at [3:14]", SQLPos{3, 14}, bq.TableRef{}},
+		{"In view p.d.v: Unrecognized name: a at [1:8]; at [12:3]", SQLPos{12, 3}, bq.TableRef{}},
+		{"Unrecognized name: a", SQLPos{}, bq.TableRef{}},
+		{"bad at [0:3]", SQLPos{}, bq.TableRef{}},
+		{"Access Denied: Table p:d.t: User does not have permission to query table p:d.t, or perhaps it does not exist.", SQLPos{}, bq.TableRef{Project: "p", Dataset: "d", Table: "t"}},
+		{"Not found: Table my-proj:sales.orders was not found in location US", SQLPos{}, bq.TableRef{Project: "my-proj", Dataset: "sales", Table: "orders"}},
+		{"Access Denied: Dataset p:d: Permission bigquery.datasets.get denied on dataset p:d (or it may not exist).", SQLPos{}, bq.TableRef{Project: "p", Dataset: "d"}},
+		{"Access Denied: Table example.com:proj:d.t: denied", SQLPos{}, bq.TableRef{Project: "example.com:proj", Dataset: "d", Table: "t"}},
+		{"Access Denied: Project p: User does not have bigquery.jobs.create permission in project p.", SQLPos{}, bq.TableRef{}},
+		{"Not found: View p:d.v at [4:15]", SQLPos{4, 15}, bq.TableRef{Project: "p", Dataset: "d", Table: "v"}},
+	}
+
+	for _, c := range cases {
+		p := Explain(&bq.QueryError{Status: 400, Reason: "invalidQuery", Message: c.msg})
+		if p.Pos != c.pos || p.Object != c.obj {
+			t.Errorf("%q: Pos %+v Object %+v", c.msg, p.Pos, p.Object)
 		}
 	}
 }
