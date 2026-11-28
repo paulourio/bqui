@@ -896,7 +896,7 @@ These come from a user's hands-on testing. Each item must be discussed and agree
   - It is intermittent: sometimes the completion replaces the prefix correctly.
   - The likely cause is the replace range: either bqls sends a `textEdit` range that doesn't cover the prefix, or Monaco's word range doesn't match it. A stale document version on the bqls side would also explain the intermittency.
   - A smoke check should type a prefix, accept the suggestion and compare the line text.
-  - bqlang v1.3.0 gives every completion item a `textEdit` covering the typed word (`bc7d02b`), and Monaco 0.57's client applies `textEdit` ranges. Likely fixed in bqui; the smoke check above would confirm it.
+  - **Fixed** with bqlang v1.3.0, which gives every completion item a `textEdit` covering the typed word (`bc7d02b`); Monaco 0.57's client applies it. The smoke check `editor-completion-replaces-prefix` types `SEL`, accepts `SELECT` and compares the line (`d5c4fdf`).
 - **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping.
 - **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog. bqlang v1.3.0 provides the commands, `bqpls.refreshTable` and `bqpls.refreshCatalog`; bqui still needs the UI (see "bqlang v1.3.0 integration").
 
@@ -1036,14 +1036,14 @@ Live probes against BigQuery (`internal/app/*_live_test.go`, build tag `live`) m
 bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses only part of what it offers. Monaco 0.57's built-in LSP client requests code actions, resolves them and sends `workspace/executeCommand`, so some of the features below may already appear in the editor. None has been checked in bqui yet.
 
 - **Fixes:**
-  - Per-diagnostic quick fixes and "Disable CODE for this line" come as code actions. Check that the light bulb and ⌘. show them, and that applying one edits the query.
-  - Fix All: `source.fixAll.bqpls`, or the `bqpls.applyFixAll` command. Add Query ▸ Fix All and a context menu item.
+  - **Done:** per-diagnostic quick fixes and "Disable CODE for this line". Monaco's client echoes diagnostics without their code and data, so bqpls matched none; the bridge now restores them from the last published diagnostics (`3d5ebc1`). Smoke check `editor-quick-fix`.
+  - **Done:** Query ▸ Fix All Lint Problems and the editor's context menu apply `source.fixAll.bqpls` through Monaco's generic code action command, because Monaco's own Fix All never enables with this client (`5343c2e`). Smoke check `editor-fix-all`.
   - Fix on save, an option off by default, like the bundled VS Code client's `bqpls.lint.fixOnSave`.
   - "Explain Rule" (`bqpls.explainRule`) from a diagnostic's hover, and diagnostic links to the rule docs (`codeDescription`).
   - Lint levels: v1.3.0's rule sets (`@default`, `@all`, `@ast-only`, `@semantic`, `@fixable`, `@safe-fix`) work in `select` and `ignore`. bqui could offer the off, basic and restricted levels users asked for on top of them instead of listing rule codes.
 - **Snippets:** user-defined snippets in VS Code's `.code-snippets` format, from `.bqlang/snippets/` next to the SQL and from the user folder, shown in completion. bqlang v1.3.0 only reserves the folder name (`docs/config.md`). Loading and serving the snippets is bqui's work: a Monaco completion provider, or a bqpls feature if the bqlang CLIs should share them.
 - **Metadata refresh:** "Refresh Metadata" on a table in the explorer and the inspector calls `bqpls.refreshTable`, and View ▸ Refresh All Metadata calls `bqpls.refreshCatalog`. Neither waits for the network. When the fetch queue is full, `refreshTable` returns an error that bqui must show.
-- **Completion:** confirm that the `SELSELECT` defect is gone (see the 2026-11-27 backlog).
+- **Completion: done.** The `SELSELECT` defect is gone (smoke check `editor-completion-replaces-prefix`).
 - **Measurements:** rerun `make vm-profile` to see the editor and memory gains of v1.3.0 in bqui (outline per changed statement, fewer re-analyses, parser memory). Do it on an idle host, with the A/B against `f991274`.
 
 ### Deferred features
