@@ -51,8 +51,13 @@ func (w *wideStore) Load(ci int) ([][]any, error) {
 }
 
 func wideGrid(chunks, rows, lines int) (*Grid, *wideStore) {
+	return wideGridIn(chunkBudget, rowBudget, chunks, rows, lines)
+}
+
+// wideGridIn is wideGrid with caches in the given budgets.
+func wideGridIn(cb *budget[int, [][]any], rb *budget[int64, *renderedRow], chunks, rows, lines int) (*Grid, *wideStore) {
 	st := &wideStore{rows: rows, lines: lines}
-	g := NewGrid(wideFields(), st)
+	g := newGridIn(wideFields(), st, cb, rb)
 
 	counts := make([]int, rows)
 	for i := range counts {
@@ -183,6 +188,10 @@ func BenchmarkCacheBytesGrids(b *testing.B) {
 	}
 }
 
-// releaseGrids drops what the grids hold before the next iteration. Each
-// grid owns its caches, so dropping the grids is enough.
-func releaseGrids([]*Grid) {}
+// releaseGrids returns the grids' share of the process budgets before the
+// next iteration.
+func releaseGrids(grids []*Grid) {
+	for _, g := range grids {
+		g.Release()
+	}
+}

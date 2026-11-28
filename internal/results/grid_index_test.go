@@ -114,7 +114,7 @@ func TestLocateDoesNotLoadChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g.chunkCache = newLRU[int, [][]any](defaultChunkCache, chunkCacheBytes, minChunkCache)
+	g.chunkCache.purge()
 	cs.loads = 0
 
 	if _, _, err := g.Cell(1, 0); err != nil {
