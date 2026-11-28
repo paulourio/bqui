@@ -29,11 +29,35 @@ func (s *Shell) syncControls() {
 		return
 	}
 
+	tabsChanged := !s.controlsSynced || c.JobPlan != s.controls.JobPlan || c.JobInfo != s.controls.JobInfo
 	s.controls, s.controlsSynced = c, true
 
 	if s.Window != 0 {
 		appkit.ValidateToolbar(s.Window)
 	}
+
+	if tabsChanged && s.tabs != nil {
+		for _, i := range []int{TabPlan, TabGraph, TabJob} {
+			s.tabs.SetEnabled(i, s.tabEnabled(i))
+		}
+
+		if !s.tabEnabled(s.tabs.Selected()) {
+			s.SelectTab(TabResults)
+		}
+	}
+}
+
+// tabEnabled reports whether bottom tab i has something to show: the job
+// tabs need a job (see app.Controls).
+func (s *Shell) tabEnabled(i int) bool {
+	switch i {
+	case TabPlan, TabGraph:
+		return s.controls.JobPlan
+	case TabJob:
+		return s.controls.JobInfo
+	}
+
+	return true
 }
 
 // Controls returns the cached command states (smoke checks).

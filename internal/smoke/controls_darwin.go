@@ -8,6 +8,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -54,15 +55,42 @@ type controlsResult struct {
 	Idle, Running, Stopped, Syntax, Fixed map[string]commandState
 	Blocked                               bool   // ⌘↩ during the run was ignored
 	BlockedStatus                         string // the status line saying so
-	SameRun                               bool   // and the run kept going
-	StopStatus                            string
-	SyntaxErrors                          int
-	Err                                   string
+	// Reopening results is not a query: Run stays enabled while it loads.
+	Reopening    map[string]commandState
+	SameRun      bool // and the run kept going
+	StopStatus   string
+	SyntaxErrors int
+	Err          string
+
+	// Job tabs (Execution details, Execution graph, Job information)
+	// enabled at launch, after the cancelled query, after a run that ended
+	// without a job and after a finished query; the tab selected after the
+	// jobless run.
+	IdleTabs, CancelledTabs, JoblessTabs, JobTabs []bool
+	JoblessSelected                               int
+}
+
+// jobTabsEnabled reads the job tabs' enabled state (main thread).
+func jobTabsEnabled(s *ui.Shell) []bool {
+	return []bool{s.Tabs().Enabled(ui.TabPlan), s.Tabs().Enabled(ui.TabGraph), s.Tabs().Enabled(ui.TabJob)}
+}
+
+func all(v []bool, want bool) bool {
+	for _, b := range v {
+		if b != want {
+			return false
+		}
+	}
+
+	return len(v) > 0
 }
 
 // launchControls reads the command states before anything ran.
 func launchControls(s *ui.Shell, r *controlsResult) {
-	onMain(func() { r.Idle = commandStates(s) })
+	onMain(func() {
+		r.Idle = commandStates(s)
+		r.IdleTabs = jobTabsEnabled(s)
+	})
 }
 
 // controlsFlow checks that Run is disabled and Stop enabled while a query
@@ -98,6 +126,26 @@ func controlsFlow(s *ui.Shell, r *controlsResult) {
 	onMain(func() {
 		r.StopStatus = s.Status()
 		r.Stopped = commandStates(s)
+		r.CancelledTabs = jobTabsEnabled(s)
+		s.SelectTab(ui.TabPlan)
+	})
+
+	// Reopening a missing job's results ends without a job: the job tabs
+	// turn off and Results is shown. (The fake backend previews tables
+	// with a LIMIT query, which has a job; live previews read through the
+	// Storage API without one. app.TestControlsFor covers previews.)
+	waitRun(s, func() {
+		s.ShowRun(s.Runner.OpenJob(bq.JobRef{Project: app.FakeProject, JobID: "smoke_missing_job"}))
+		r.Reopening = commandStates(s)
+	})
+	onMain(func() {
+		r.JoblessTabs = jobTabsEnabled(s)
+		r.JoblessSelected = s.Tabs().Selected()
+	})
+	// Later checks and screenshots expect a job in the job tabs.
+	waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 10") })
+	onMain(func() {
+		r.JobTabs = jobTabsEnabled(s)
 		s.Editor.SetText(sqlErrorsBad)
 	})
 
@@ -132,6 +180,8 @@ func controlsChecks(rep *Report, r controlsResult) {
 	rep.check("controls-stop-running", running, "while running: %+v; ⌘↩ ignored %v, same run %v",
 		r.Running, r.Blocked, r.SameRun)
 	rep.check("controls-run-blocked-status", strings.Contains(r.BlockedStatus, "Stop it first"), "status %q", r.BlockedStatus)
+	rep.check("controls-run-reopening", r.Reopening["run"].is(true) && r.Reopening["stop"].is(true),
+		"while reopened results load: %+v", r.Reopening)
 
 	stopped := r.Stopped["stop"].is(false) && r.Stopped["run"].is(true) && strings.HasPrefix(r.StopStatus, "Cancelled")
 	rep.check("controls-stop-stopped", stopped, "after Stop (%q): %+v %s", r.StopStatus, r.Stopped, r.Err)
@@ -139,4 +189,10 @@ func controlsChecks(rep *Report, r controlsResult) {
 	syntax := r.SyntaxErrors > 0 && r.Syntax["format"].is(false) && r.Fixed["format"].is(true) && r.Err == ""
 	rep.check("controls-format-syntax", syntax, "%d syntax errors: %+v; fixed: %+v %s",
 		r.SyntaxErrors, r.Syntax["format"], r.Fixed["format"], r.Err)
+
+	rep.check("bottom-tabs-no-job", all(r.IdleTabs, false), "job tabs enabled at launch: %v", r.IdleTabs)
+	rep.check("bottom-tabs-jobless", all(r.CancelledTabs, true) && all(r.JoblessTabs, false) && r.JoblessSelected == ui.TabResults,
+		"enabled after a cancelled query %v, after a run without a job %v (selected tab %d)",
+		r.CancelledTabs, r.JoblessTabs, r.JoblessSelected)
+	rep.check("bottom-tabs-job", all(r.JobTabs, true), "job tabs enabled after a query: %v", r.JobTabs)
 }

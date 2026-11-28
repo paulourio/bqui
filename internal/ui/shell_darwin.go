@@ -876,8 +876,13 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.tabs.FitWidths(pad, minW)
 }
 
-// SelectTab switches the bottom pane.
+// SelectTab switches the bottom pane. Without a job to show, the job tabs
+// are disabled and Results is shown instead.
 func (s *Shell) SelectTab(i int) {
+	if s.syncControls(); !s.tabEnabled(i) {
+		i = TabResults
+	}
+
 	s.tabs.Select(i)
 	s.scrollTabToVisible(i)
 
