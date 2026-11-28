@@ -766,7 +766,7 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
   - A fix for cached `DECLARE` and temp-table definition spans comes with this work; the larger cache made those spans go stale.
 - **Deferred:**
   - Item 2's trimmed-line cache key. It would change about 70 offset computations and conflicts with the linter's use of indentation. The benchmark's whitespace case measures what it would still save, one parse per edit.
-  - Item 2's WASM memory bound. go-googlesql has one process-global module with no reset API, so this needs an upstream change.
+  - Item 2's WASM memory bound. Settled in bqlang v1.3.0: the growth came from bqlang's own shared parser options, not from go-googlesql (`6fa11bf`). A `make vm-profile` run would confirm it in bqui.
 
 **Round 2 (2026-11-28).** The follow-ups below were done on the integration branch `worktree-feat+perf-fixes`. As in round 1, each change went through a plan, an implementation and an independent review, tests that fail without the fix, and deterministic before/after counts from one harness. A final peer review covered the interactions between the changes. The host was busy, so every wall-clock gain is still pending.
 - **Results lifetime:**
@@ -850,7 +850,7 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
     - REST decoding (`bq.DecodeRows`) spends 21% in map lookups over the API client's `map[string]any` cells. A streaming decoder of the raw JSON would avoid them.
 
 **Still owed**
-- **Releasing bqlang.** `perf/bqls` is merged into bqlang master, with the trigger mask computed by `syntax.ScanWithFlags`, and bqui follows the `bqpls` rename (`3398846`). bqui already builds against that work through the pseudo-version of bqlang `81a4305`. What remains is a bqlang release tag (v1.3.0) and switching `go.mod` to it, both waiting for the user's OK because the tag is public and cached by the Go proxy.
+- **Releasing bqlang: done.** bqlang v1.3.0 is tagged, and bqui requires it (`0312920`, 2026-11-28). The gate, the darwin tests in the VM, `make vm-smoke` (110 checks) and `make vm-restore` pass on it. What v1.3.0 adds for bqui is listed under "bqlang v1.3.0 integration" below.
 - **Editor main-thread lag.** Round 2 did not reproduce the 586 ms reading (see above), but the matrix ran on a busy host. Repeat it on an idle one.
 - **Wall-clock A/B on an idle host** for every item of both rounds, with warmed trials: `make vm-profile PROFILE_ONLY=<phases>` before and after. Include `query` in the list, because the other grid phases read its rows, and `query-storage` for the `-storage` phases.
 - **Real Apple silicon** (see "Verification still owed"):
@@ -860,8 +860,8 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Live BigQuery check** of the raw REST fetch. Partly done: the 2026-11-28 live probes (`TestLiveBigRowPaths`, `TestLiveJobless`, `TestLiveSmallPaths`, `TestLivePreview`) read real results through the Runner's REST and Storage paths. Still owed: `go test -tags 'e2e live' ./internal/e2e -run Tier4`.
 - **Measurement gaps (bqlang):**
   - disk-cache misses with a real clock, where each missing table is queried again every 5 s;
-  - more than 4,096 distinct missing tables, which clears the miss memo in the middle of a pass.
-- **Pre-existing failure.** bqlang's `TestViewProbeStage3AuthorizedViewBinarySearch7TemporalColumns` fails from 2026-11-27 on. It mixes a fixed 2026-11-26 clock with a real-clock store that uses a 24 h TTL.
+  - more than 4,096 distinct missing tables. v1.3.0 no longer clears the miss memo mid-pass (`b4c88e3`); new misses past the limit wait for older ones to expire, with a warning.
+- **Pre-existing failure: fixed** in bqlang v1.3.0, which pins the test's clock (`3a89803`).
 
 **Deferred follow-ups**
 - **Results:**
@@ -878,11 +878,11 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Grid:** `NSTextField` layout and drawing still take about 18% of busy main-thread time while scrolling. A cell-based control was tried and rejected: no pixel or accessibility parity.
 - **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it.
 - **Editor:** every change report sends the full document text to Go, about 240 KB per insert at 3,000 statements.
-- **bqlang:**
-  - Cache DocumentSymbols per statement; it is 54% of editor CPU after the fixes.
+- **bqlang** (v1.3.0 ships three of these; none is re-measured in bqui yet):
+  - Cache DocumentSymbols per statement; it is 54% of editor CPU after the fixes. v1.3.0 computes the outline only for changed statements.
   - Compute document cost once per snapshot.
-  - Remove the double scan per change.
-  - Stop `catalogGen` from invalidating every statement.
+  - Remove the double scan per change. v1.3.0 splits statements with the document's own tokens when there is no Jinja and no comment.
+  - Stop `catalogGen` from invalidating every statement. v1.3.0 re-analyzes only the statements that read the updated table.
   - Make `SuggestTableName` cheaper.
   - Update semantic tokens and diagnostics incrementally.
   - Publish only changed cost and diagnostics; both are O(statements) per keystroke.
@@ -896,8 +896,9 @@ These come from a user's hands-on testing. Each item must be discussed and agree
   - It is intermittent: sometimes the completion replaces the prefix correctly.
   - The likely cause is the replace range: either bqls sends a `textEdit` range that doesn't cover the prefix, or Monaco's word range doesn't match it. A stale document version on the bqls side would also explain the intermittency.
   - A smoke check should type a prefix, accept the suggestion and compare the line text.
+  - bqlang v1.3.0 gives every completion item a `textEdit` covering the typed word (`bc7d02b`), and Monaco 0.57's client applies `textEdit` ranges. Likely fixed in bqui; the smoke check above would confirm it.
 - **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping.
-- **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog.
+- **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog. bqlang v1.3.0 provides the commands, `bqpls.refreshTable` and `bqpls.refreshCatalog`; bqui still needs the UI (see "bqlang v1.3.0 integration").
 
 **Requests**
 - **Inspector, copy the table name:** done. A copy button, grouped with the actions at the trailing end of the name's row, copies the object's full ID (a job's ID for jobs). The header also gained Query and Insert Reference actions, replacing the editor insert that double-clicking a table used to do. They are icon buttons at the trailing end of the name's row and are named in their tooltips: a magnifying glass for Query, and for Insert Reference a mirrored `text.insert` symbol, whose arrow points left, toward the editor. All three icons highlight on hover (a soft rounded fill and the accent color) to show they are clickable.
@@ -1002,7 +1003,7 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
   - Coming to the front also sends `bqpls/reloadConfig`, so the in-process bqpls re-reads `[format]`, `[lint]` and `[cost]` for the open query after an edit in another editor. Before, its diagnostics kept the old configuration until the query was saved.
   - bqlang renamed `bqls` to `bqpls`, including the custom methods and the settings wrapper; bqui follows.
   - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`. They pass against the `.bqlang/` layout in the VM (2026-11-28).
-- **Release:** bqui requires a pseudo-version of bqlang `81a4305`; the bqlang tag and the `go.mod` switch are pending (see "Releasing bqlang" above).
+- **Release:** done. bqui requires bqlang v1.3.0.
 - **Open:**
   - Snippets (`snippets/*.code-snippets` in VS Code's format) and keybindings (`keybindings.json`).
   - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query.
@@ -1029,6 +1030,21 @@ Live probes against BigQuery (`internal/app/*_live_test.go`, build tag `live`) m
   - The first-page cap A/B: `TestLiveSmallPaths` with `BQUI_BIGROW_LIVE_MODES=optional_2k,optional_3k`. Today's 1,000-row cap costs 0.7–0.9 s for results of 1,500–2,000 rows.
   - An offline A/B of the grid changes (timeline, operations and benchmarks) against `2eee875`.
   - The inspector still says "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query.
+
+### bqlang v1.3.0 integration (2026-11-28)
+
+bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses only part of what it offers. Monaco 0.57's built-in LSP client requests code actions, resolves them and sends `workspace/executeCommand`, so some of the features below may already appear in the editor. None has been checked in bqui yet.
+
+- **Fixes:**
+  - Per-diagnostic quick fixes and "Disable CODE for this line" come as code actions. Check that the light bulb and ⌘. show them, and that applying one edits the query.
+  - Fix All: `source.fixAll.bqpls`, or the `bqpls.applyFixAll` command. Add Query ▸ Fix All and a context menu item.
+  - Fix on save, an option off by default, like the bundled VS Code client's `bqpls.lint.fixOnSave`.
+  - "Explain Rule" (`bqpls.explainRule`) from a diagnostic's hover, and diagnostic links to the rule docs (`codeDescription`).
+  - Lint levels: v1.3.0's rule sets (`@default`, `@all`, `@ast-only`, `@semantic`, `@fixable`, `@safe-fix`) work in `select` and `ignore`. bqui could offer the off, basic and restricted levels users asked for on top of them instead of listing rule codes.
+- **Snippets:** user-defined snippets in VS Code's `.code-snippets` format, from `.bqlang/snippets/` next to the SQL and from the user folder, shown in completion. bqlang v1.3.0 only reserves the folder name (`docs/config.md`). Loading and serving the snippets is bqui's work: a Monaco completion provider, or a bqpls feature if the bqlang CLIs should share them.
+- **Metadata refresh:** "Refresh Metadata" on a table in the explorer and the inspector calls `bqpls.refreshTable`, and View ▸ Refresh All Metadata calls `bqpls.refreshCatalog`. Neither waits for the network. When the fetch queue is full, `refreshTable` returns an error that bqui must show.
+- **Completion:** confirm that the `SELSELECT` defect is gone (see the 2026-11-27 backlog).
+- **Measurements:** rerun `make vm-profile` to see the editor and memory gains of v1.3.0 in bqui (outline per changed statement, fewer re-analyses, parser memory). Do it on an idle host, with the A/B against `f991274`.
 
 ### Deferred features
 - **Editor:**
