@@ -205,18 +205,21 @@ func Release(id ID) {
 	}
 }
 
-// String converts a Go string to an autoreleased NSString.
+// String converts a Go string to an autoreleased NSString through
+// stringWithUTF8String:. The text ends at the first NUL byte, and invalid
+// UTF-8 yields nil.
 func String(s string) ID {
-	return Msg(Cls("NSString"), "stringWithUTF8String:", s)
+	return newNSString(s)
 }
 
-// GoString converts an NSString to a Go string.
+// GoString converts an NSString to a Go string (its UTF8String). An NSString
+// containing U+0000 is cut at that character; nil yields "".
 func GoString(s ID) string {
 	if s == Nil {
 		return ""
 	}
 
-	return Send[string](s, "UTF8String")
+	return utf8String(s)
 }
 
 // Number returns an autoreleased NSNumber holding v. Values below 2^55 are

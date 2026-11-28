@@ -5,6 +5,7 @@ package objc
 import (
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -18,6 +19,9 @@ const LibObjC = "/usr/lib/libobjc.A.dylib"
 var (
 	msgSendFn      uintptr
 	msgSendStretFn uintptr // amd64 only
+
+	selUTF8String         SEL
+	selStringWithUTF8Cstr SEL
 )
 
 func init() {
@@ -31,6 +35,9 @@ func init() {
 	if runtime.GOARCH == "amd64" {
 		msgSendStretFn = mustDlsym(h, "objc_msgSend_stret")
 	}
+
+	selUTF8String = Sel("UTF8String")
+	selStringWithUTF8Cstr = Sel("stringWithUTF8String:")
 }
 
 func mustDlsym(h uintptr, name string) uintptr {
@@ -181,4 +188,50 @@ func fromReg[T any](r uintptr) T {
 	}
 
 	return *(*T)(unsafe.Pointer(&r))
+}
+
+// newNSString returns [NSString stringWithUTF8String:s]. s is copied into a
+// NUL-terminated buffer unless it already ends with NUL (purego does the
+// same), so the C string ends at the first NUL either way.
+func newNSString(s string) ID {
+	var b []byte
+	if strings.HasSuffix(s, "\x00") {
+		b = unsafe.Slice(unsafe.StringData(s), len(s))
+	} else {
+		b = make([]byte, len(s)+1)
+		copy(b, s)
+	}
+
+	// The pointer conversion must stay inside the call expression: that is
+	// what makes SyscallN's go:uintptrescapes keep b alive and in place.
+	r, _, _ := purego.SyscallN(msgSendFn, uintptr(Cls("NSString")), uintptr(selStringWithUTF8Cstr),
+		uintptr(unsafe.Pointer(&b[0])))
+	runtime.KeepAlive(b)
+
+	return ID(r)
+}
+
+// utf8String returns the UTF-8 bytes of the NSString s up to the first NUL,
+// copied into Go memory.
+func utf8String(s ID) string {
+	p, _, _ := purego.SyscallN(msgSendFn, uintptr(s), uintptr(selUTF8String))
+
+	return cString(p)
+}
+
+// cString copies the NUL-terminated C string at p ("" for NULL).
+func cString(p uintptr) string {
+	// The double indirection keeps go vet's unsafeptr check satisfied, as
+	// in Const.
+	ptr := *(*unsafe.Pointer)(unsafe.Pointer(&p))
+	if ptr == nil {
+		return ""
+	}
+
+	n := 0
+	for *(*byte)(unsafe.Add(ptr, n)) != 0 {
+		n++
+	}
+
+	return string(unsafe.Slice((*byte)(ptr), n))
 }

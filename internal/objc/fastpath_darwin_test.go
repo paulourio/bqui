@@ -286,6 +286,8 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		s := String("not a tagged pointer, long enough")
 		allocBound(t, "Msg", 1, func() { _ = Msg(s, "self") })
 		allocBound(t, "Send[uint64]", 1, func() { _ = Send[uint64](s, "length") })
+		allocBound(t, "GoString", 2, func() { _ = GoString(s) })
+		allocBound(t, "String", 2, func() { _ = String("2024-01-02 03:04:05.123456 UTC") })
 	})
 }
 
