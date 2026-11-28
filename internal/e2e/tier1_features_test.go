@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -341,35 +342,55 @@ func TestTier1F2LiveBQContractOffline(t *testing.T) {
 			Post:     func(fn func()) { fn() },
 			SpillDir: t.TempDir(),
 		})
-		rnStorage := app.NewRunner(app.RunnerOptions{
-			Backend:  storageBE,
-			Post:     func(fn func()) { fn() },
-			SpillDir: t.TempDir(),
-			Storage: func(context.Context, bq.TableRef) (app.StorageSession, error) {
-				return &mockStorageSession{schema: ds.arrowSchema, batches: [][]byte{ds.arrowBatch}, estRows: 2}, nil
-			},
-		})
-
 		sInline := waitRunDone(t, rnInline.Start(bq.QueryRequest{SQL: "SELECT 1"}))
-		sStorage := waitRunDone(t, rnStorage.Start(bq.QueryRequest{SQL: "SELECT 1"}))
 
-		if sInline.Source != "inline" || sStorage.Source != "storage" {
-			t.Fatalf("sources = %q / %q, want inline / storage", sInline.Source, sStorage.Source)
-		}
+		// Storage sessions with and without the optional line counter.
+		for _, counted := range []bool{false, true} {
+			var calls atomic.Int32
 
-		for r := range int64(2) {
-			rowA, err := sInline.Grid.Row(r)
-			if err != nil {
-				t.Fatalf("inline row %d: %v", r, err)
+			rnStorage := app.NewRunner(app.RunnerOptions{
+				Backend:  storageBE,
+				Post:     func(fn func()) { fn() },
+				SpillDir: t.TempDir(),
+				Storage: func(context.Context, bq.TableRef) (app.StorageSession, error) {
+					sess := &mockStorageSession{schema: ds.arrowSchema, batches: [][]byte{ds.arrowBatch}, estRows: 2}
+					if counted {
+						return lineCountingSession{mockStorageSession: sess, calls: &calls}, nil
+					}
+
+					return sess, nil
+				},
+			})
+
+			sStorage := waitRunDone(t, rnStorage.Start(bq.QueryRequest{SQL: "SELECT 1"}))
+
+			if sInline.Source != "inline" || sStorage.Source != "storage" {
+				t.Fatalf("sources = %q / %q, want inline / storage", sInline.Source, sStorage.Source)
 			}
 
-			rowB, err := sStorage.Grid.Row(r)
-			if err != nil {
-				t.Fatalf("storage row %d: %v", r, err)
+			if counted && calls.Load() == 0 {
+				t.Fatal("the storage spill never used the session's line counter")
 			}
 
-			if !reflect.DeepEqual(rowA, rowB) {
-				t.Fatalf("row %d mismatch inline vs storage", r)
+			_, linesA, _ := sInline.Grid.Size()
+			if _, linesB, _ := sStorage.Grid.Size(); linesA != linesB {
+				t.Fatalf("line counter %v: lines %d inline vs %d storage", counted, linesA, linesB)
+			}
+
+			for r := range int64(2) {
+				rowA, err := sInline.Grid.Row(r)
+				if err != nil {
+					t.Fatalf("inline row %d: %v", r, err)
+				}
+
+				rowB, err := sStorage.Grid.Row(r)
+				if err != nil {
+					t.Fatalf("storage row %d: %v", r, err)
+				}
+
+				if !reflect.DeepEqual(rowA, rowB) {
+					t.Fatalf("line counter %v: row %d mismatch inline vs storage", counted, r)
+				}
 			}
 		}
 	})
