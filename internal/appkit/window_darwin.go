@@ -66,6 +66,10 @@ type ToolbarItem struct {
 	View               objc.ID // for ToolbarCustomView
 	VisibilityPriority int64
 	Run                func()
+	// Enabled, if set with Run, enables the button while it returns true.
+	// AppKit calls it on every validation pass: read cached state only.
+	// After a change without a user event, call ValidateToolbar.
+	Enabled func() bool
 
 	item objc.ID
 }
@@ -184,7 +188,11 @@ func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {
 
 	if it.Run != nil {
 		run := it.Run
-		objc.Msg(item, "setTarget:", objc.NewTarget(func(objc.ID) { run() }))
+		if it.Enabled != nil {
+			objc.Msg(item, "setTarget:", newCommandTarget(func(objc.ID) { run() }, it.Enabled))
+		} else {
+			objc.Msg(item, "setTarget:", objc.NewTarget(func(objc.ID) { run() }))
+		}
 		objc.Msg(item, "setAction:", objc.Sel(objc.ActionSelector))
 	}
 

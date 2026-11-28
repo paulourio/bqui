@@ -40,6 +40,10 @@ type MenuItem struct {
 	Checked func() bool
 	// WorksWhenModal keeps a Run item enabled while a modal window runs.
 	WorksWhenModal bool
+	// Enabled, if set with Run, enables the item while it returns true.
+	// AppKit calls it on every validation pass: read cached state only.
+	// It is not combined with WorksWhenModal.
+	Enabled func() bool
 }
 
 func (it MenuItem) separator() bool {
@@ -105,18 +109,22 @@ func buildItem(it MenuItem) objc.ID {
 
 	if it.Run != nil {
 		run, checked := it.Run, it.Checked
-		newTarget := objc.NewTarget
-		if it.WorksWhenModal {
-			newTarget = objc.NewModalTarget
-		}
-
-		objc.Msg(mi, "setTarget:", newTarget(func(sender objc.ID) {
+		fn := func(sender objc.ID) {
 			run()
 
 			if checked != nil {
 				objc.Msg(sender, "setState:", menuState(checked()))
 			}
-		}))
+		}
+
+		switch {
+		case it.Enabled != nil:
+			objc.Msg(mi, "setTarget:", newCommandTarget(fn, it.Enabled))
+		case it.WorksWhenModal:
+			objc.Msg(mi, "setTarget:", objc.NewModalTarget(fn))
+		default:
+			objc.Msg(mi, "setTarget:", objc.NewTarget(fn))
+		}
 	}
 
 	if it.Checked != nil {

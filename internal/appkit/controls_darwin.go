@@ -68,6 +68,11 @@ func (s *Segmented) SetEnabled(i int, enabled bool) {
 	objc.Msg(s.View, "setEnabled:forSegment:", enabled, int64(i))
 }
 
+// Enabled reports whether segment i is enabled.
+func (s *Segmented) Enabled(i int) bool {
+	return objc.Send[bool](s.View, "isEnabledForSegment:", int64(i))
+}
+
 // SegmentCount returns the number of segments.
 func (s *Segmented) SegmentCount() int {
 	if s == nil || s.View == objc.Nil {
