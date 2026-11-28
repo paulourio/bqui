@@ -247,15 +247,17 @@ func (s *Shell) sessionOn() bool {
 // recordFinished stores a finished run once (session ID, history, and the
 // query file it ran from).
 func (s *Shell) recordFinished(r *app.Run, snap app.RunSnapshot) {
-	if s.recorded[r] {
+	// Keyed by ID: a *Run key would keep every finished run, with its
+	// grid and rows, alive for the whole session.
+	if s.recorded[snap.ID] {
 		return
 	}
 
 	if s.recorded == nil {
-		s.recorded = map[*app.Run]bool{}
+		s.recorded = map[int]bool{}
 	}
 
-	s.recorded[r] = true
+	s.recorded[snap.ID] = true
 
 	if snap.SQL == app.EndSessionSQL {
 		s.History.LocalChanged()

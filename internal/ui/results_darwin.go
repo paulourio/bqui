@@ -41,8 +41,8 @@ type ResultsPane struct {
 	// ExportMenu builds the Export submenu for the context menu.
 	ExportMenu func() appkit.MenuItem
 	// Banner explains failures (red box under the status line).
-	Banner    *appkit.Banner
-	bannerRun *app.Run // run whose failure the banner showed
+	Banner   *appkit.Banner
+	bannerID int // ID of the run whose failure the banner showed (0: none)
 	// NullColor and NumberColor come from the theme (nil = system colors).
 	NullColor, NumberColor objc.ID
 
@@ -259,8 +259,8 @@ func (p *ResultsPane) setStatus() {
 		text = p.doneText()
 	case app.RunFailed:
 		// Once per run: later updates must not cover a newer notice.
-		if p.bannerRun != p.run {
-			p.bannerRun = p.run
+		if p.bannerID != s.ID {
+			p.bannerID = s.ID
 			pr := app.Explain(s.Err)
 			p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
 		}
