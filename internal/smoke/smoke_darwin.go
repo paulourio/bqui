@@ -153,6 +153,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	ac := activeFlow(s, dir)
 	phase("rename")
 	rn := renameFlow(s)
+	phase("config")
+	cf := configFlow(s, dir)
 	phase("checks")
 
 	queued := time.Now()
@@ -196,6 +198,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		sqlErrorsChecks(rep, se)
 		activeChecks(rep, ac)
 		renameChecks(rep, rn)
+		configChecks(rep, cf)
 		pagingChecks(rep, pg)
 		attrChecks(rep, at)
 		copyChecks(rep, cp)

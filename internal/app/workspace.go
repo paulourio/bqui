@@ -289,6 +289,30 @@ func (w *Workspace) docKeyLocked() string {
 	return w.fileID
 }
 
+// DocPath is the path the editor's document resolves as, for its editor
+// URI and its bqlang.toml configuration: the query file, or a virtual file
+// at the library root for a job document or an unlinked buffer
+// (docs/config.md: text without a path resolves at the library root). It is
+// "" when there is neither a file nor a library.
+func (w *Workspace) DocPath() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.jobDoc == nil && w.tab.File != "" {
+		return w.tab.File
+	}
+
+	if w.opts.Library == nil || w.opts.Library.Root == "" {
+		return ""
+	}
+
+	if w.jobDoc != nil {
+		return filepath.Join(w.opts.Library.Root, ".bqui-job-"+w.jobDoc.JobID+".sql")
+	}
+
+	return filepath.Join(w.opts.Library.Root, "untitled.sql")
+}
+
 // EditedDoc applies an editor report tagged with the document it came
 // from; text is nil when only the cursor moved. A report from the current
 // document is an edit or a move. A late edit of the previous document (the

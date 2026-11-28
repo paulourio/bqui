@@ -44,6 +44,10 @@ type Change struct {
 // otherwise the cursor goes to Line:Character (0-based).
 type Document struct {
 	Key, Text, View string
+	// Path names the document's file (or a virtual file at the library
+	// root); the page shows it under that file URI, so bqpls resolves the
+	// file's bqlang.toml. "" keeps the current model.
+	Path            string
 	Line, Character int
 }
 
@@ -198,7 +202,7 @@ func (p *EditorPane) SetTextAt(text string, line, character int) {
 // reports for the current one.
 func (p *EditorPane) SetDocument(d Document) {
 	_ = p.Bridge.SendApp("setText", map[string]any{
-		"text": d.Text, "doc": d.Key, "view": d.View, "line": d.Line, "character": d.Character,
+		"text": d.Text, "doc": d.Key, "path": d.Path, "view": d.View, "line": d.Line, "character": d.Character,
 	})
 }
 
@@ -612,6 +616,12 @@ func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 	defer p.mu.Unlock()
 
 	return p.objectLookups, p.objectOpens
+}
+
+// SetPath renames the shown document's model after its file moved, keeping
+// the text and the view state.
+func (p *EditorPane) SetPath(path string) {
+	_ = p.Bridge.SendApp("setPath", map[string]string{"path": path})
 }
 
 // SetReadOnly makes the editor read-only (job documents) or editable.

@@ -140,6 +140,7 @@ type Shell struct {
 
 	opts     Options
 	settings *store.Settings
+	docPath  string                 // the path the editor's model is named after
 	billing  atomic.Pointer[string] // readable from any goroutine
 	projects objc.ID                // sidebar project picker (NSPopUpButton)
 	all      []string
@@ -648,6 +649,7 @@ func (s *Shell) RunSQL(sql string) {
 	// no query plan, and the run has no job ID for history.
 	req := bq.QueryRequest{SQL: sql, Project: s.settings.BillingProject, MaxInlineRows: firstPageRows, RequireJob: true}
 	app.ApplyPreferences(s.settings.Prefs, &req)
+
 	s.Workspace.Prepare(&req)
 
 	run := s.Runner.Start(req)

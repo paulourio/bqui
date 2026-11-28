@@ -85,8 +85,19 @@ func (s *Shell) restoreWorkspace() {
 	}
 }
 
+// syncDocPath moves the editor's document under its current path after the
+// open query or its workbook is renamed or moved, so bqpls resolves the new
+// folder's bqlang.toml.
+func (s *Shell) syncDocPath() {
+	if path := s.Workspace.DocPath(); path != s.docPath {
+		s.docPath = path
+		s.Editor.SetPath(path)
+	}
+}
+
 func (s *Shell) updateTitle() {
 	s.syncReadOnly()
+	s.syncDocPath()
 
 	edited := s.Workspace.Dirty() && s.Workspace.Tab().File != ""
 	group, name := s.Workspace.Heading()

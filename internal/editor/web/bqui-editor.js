@@ -9,6 +9,7 @@
 
   var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bqui;
   var DEFAULT_URI = 'file:///bqui/tab-1.sql';
+  var MODEL_DISPOSE_DELAY_MS = 3000;
   var FONT_FAMILY = '"bqui mono", ui-monospace, Menlo, monospace';
   var FONT_LOAD_TIMEOUT_MS = 3000;
   var CHANGE_DEBOUNCE_MS = 300;
@@ -146,6 +147,27 @@
     };
   }
 
+  // showModel puts the document at path in the editor under its file URI.
+  // The previous model is disposed, which closes it in the language server.
+  // The URI is lowercased because Monaco's LSP client lowercases it in
+  // didOpen/didChange/didClose but not in requests: a mixed-case path would
+  // make every request name a document the server never opened. macOS
+  // volumes are case-insensitive by default, so the server still finds the
+  // file's bqlang.toml through the lowercased path.
+  function showModel(ed, path, text) {
+    var uri = monaco.Uri.file(path.toLowerCase());
+    var cur = ed.getModel();
+    if (cur && cur.uri.toString() === uri.toString()) { cur.setValue(text); return; }
+    var next = monaco.editor.getModel(uri) || monaco.editor.createModel(text, 'sql', uri);
+    if (next.getValue() !== text) next.setValue(text);
+    ed.setModel(next);
+    // Requests still running on the old model (semantic tokens, code lenses)
+    // reject if it is disposed under them, so dispose it a little later.
+    if (cur && cur !== next) {
+      setTimeout(function () { if (ed.getModel() !== cur && !cur.isDisposed()) cur.dispose(); }, MODEL_DISPOSE_DELAY_MS);
+    }
+  }
+
   function applyTheme() {
     state.themeName = state.isDark() ? 'bqui-dark' : 'bqui-light';
     monaco.editor.setTheme(state.themeName);
@@ -156,12 +178,15 @@
     if (!ed) return;
     switch (method) {
       case 'setText': {
-        // p: { text, doc?, view?, line?, character? }. Reports pending for
-        // the outgoing document go first, tagged with its key.
+        // p: { text, doc?, path?, view?, line?, character? }. Reports pending
+        // for the outgoing document go first, tagged with its key. With a
+        // path the document gets its own model under that file URI, so the
+        // language server resolves the file's bqlang.toml.
         state.flushReports();
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
-        ed.getModel().setValue(p.text || '');
+        if (p.path) showModel(ed, p.path, p.text || '');
+        else ed.getModel().setValue(p.text || '');
         var restored = false;
         if (p.view) {
           try { ed.restoreViewState(JSON.parse(p.view)); restored = true; } catch (err) {
@@ -206,6 +231,18 @@
         ed.revealPositionInCenterIfOutsideViewport(to);
         ed.focus();
         if (state.reportChange) state.reportChange();
+        break;
+      }
+      case 'setPath': {
+        // p: { path }. The shown file was renamed or moved: keep its text,
+        // undo-free, and its view state under the new file URI.
+        if (!p.path) break;
+        var view = ed.saveViewState();
+        state.quiet = true;
+        showModel(ed, p.path, ed.getModel().getValue());
+        if (view) ed.restoreViewState(view);
+        state.quiet = false;
+        state.textSent();
         break;
       }
       case 'setOptions':
@@ -474,11 +511,13 @@
 
   // markGutter puts a dot in the glyph margin of each line with an error or
   // warning marker (bqls diagnostics), in addition to Monaco's squiggles.
-  function markGutter(ed, model) {
+  function markGutter(ed) {
     var gutter = ed.createDecorationsCollection();
     var S = monaco.MarkerSeverity;
     function update() {
       var t0 = performance.now();
+      var model = ed.getModel();
+      if (!model) return;
       var lines = {};
       monaco.editor.getModelMarkers({ resource: model.uri }).forEach(function (m) {
         if (m.severity < S.Warning) return;
@@ -509,10 +548,13 @@
       app('gutter', { errorLines: errors, warningLines: warnings });
     }
     monaco.editor.onDidChangeMarkers(function (uris) {
+      var model = ed.getModel();
+      if (!model) return;
       for (var i = 0; i < uris.length; i++) {
         if (uris[i].toString() === model.uri.toString()) { update(); return; }
       }
     });
+    ed.onDidChangeModel(update);
   }
 
   function start() {
@@ -570,7 +612,7 @@
     });
 
     nativeClipboardReads();
-    markGutter(ed, model);
+    markGutter(ed);
 
     var K = monaco.KeyMod, C = monaco.KeyCode;
     ed.addCommand(K.CtrlCmd | C.Enter, function () { window.bqui.requestRun(false); });
@@ -580,13 +622,16 @@
     // Report edits (debounced) so the app can autosave text and cursor.
     // The text goes only when it changed since it was last sent (or set by
     // Go); cursor moves alone send just the position.
+    // Monaco version ids are per model; a model switch resets sentVersion
+    // through textSent.
     var changeTimer = null, sentVersion = model.getVersionId();
     function sendChange() {
       changeTimer = null;
+      var cur = ed.getModel();
       var pos = ed.getPosition() || { lineNumber: 1, column: 1 };
       var msg = { doc: state.doc, line: pos.lineNumber - 1, character: pos.column - 1 };
-      var v = model.getVersionId();
-      if (v !== sentVersion) { msg.text = model.getValue(); sentVersion = v; }
+      var v = cur.getVersionId();
+      if (v !== sentVersion) { msg.text = cur.getValue(); sentVersion = v; }
       stats.changes++;
       app('changed', msg);
     }
@@ -594,7 +639,7 @@
       if (changeTimer) clearTimeout(changeTimer);
       changeTimer = setTimeout(sendChange, CHANGE_DEBOUNCE_MS);
     }
-    state.textSent = function () { sentVersion = model.getVersionId(); };
+    state.textSent = function () { sentVersion = ed.getModel().getVersionId(); };
 
     // Report the view state (cursor, selections, scroll, folds) for the
     // app to restore per query; debounced apart from edits.
@@ -614,7 +659,7 @@
       if (viewTimer) { clearTimeout(viewTimer); sendView(); }
     };
     state.reportChange = changed;
-    model.onDidChangeContent(function () { if (!state.quiet) { changed(); viewChanged(); } });
+    ed.onDidChangeModelContent(function () { if (!state.quiet) { changed(); viewChanged(); } });
     ed.onDidChangeCursorPosition(function (e) { if (!state.quiet && e.source !== 'api') changed(); });
     ed.onDidChangeCursorSelection(viewChanged);
     ed.onDidScrollChange(function (e) { if (e.scrollTopChanged || e.scrollLeftChanged) viewChanged(); });

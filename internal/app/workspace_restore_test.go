@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -131,5 +132,22 @@ func TestWorkspaceRoutesReportsByDocument(t *testing.T) {
 
 	if tab := w.Tab(); tab.SQL != text || tab.CursorCol != 7 {
 		t.Fatalf("current reports = %+v", tab)
+	}
+}
+
+func TestWorkspaceDocPath(t *testing.T) {
+	w, _ := openLibraryWorkspace(t, t.TempDir())
+
+	if got, want := w.DocPath(), w.Tab().File; got != want || want == "" {
+		t.Fatalf("library query DocPath = %q, want its file %q", got, want)
+	}
+
+	if err := w.OpenJobDoc(bq.JobRef{Project: "p", JobID: "j1"}, "SELECT 42"); err != nil {
+		t.Fatal(err)
+	}
+
+	want := filepath.Join(w.Library().Root, ".bqui-job-j1.sql")
+	if got := w.DocPath(); got != want {
+		t.Fatalf("job document DocPath = %q, want %q (resolved at the library root)", got, want)
 	}
 }

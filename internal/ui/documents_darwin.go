@@ -24,7 +24,11 @@ func (s *Shell) showDocument() {
 		view = s.State.ViewState(key)
 	}
 
-	s.Editor.SetDocument(Document{Key: key, Text: t.SQL, View: view, Line: t.CursorLine, Character: t.CursorCol})
+	s.docPath = s.Workspace.DocPath()
+	s.Editor.SetDocument(Document{
+		Key: key, Text: t.SQL, View: view, Path: s.docPath,
+		Line: t.CursorLine, Character: t.CursorCol,
+	})
 }
 
 func (s *Shell) onEdited(c Change) {
