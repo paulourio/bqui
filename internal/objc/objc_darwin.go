@@ -158,14 +158,29 @@ func New(name string) ID {
 	return Msg(Msg(Cls(name), "alloc"), "init")
 }
 
-// Msg sends sel to id and returns an object result.
+// Msg sends sel to id and returns an object result. Messages with up to
+// four integer-typed arguments (see packInts) skip purego's reflection.
 func Msg(id ID, sel string, args ...any) ID {
+	var a [maxFastArgs]uintptr
+	if packInts(args, &a) {
+		return ID(msgSend(id, Sel(sel), &a))
+	}
+
 	return id.Send(Sel(sel), args...)
 }
 
 // Send sends sel to id and returns a result of type T (struct returns larger
-// than 16 bytes are routed through objc_msgSend_stret on amd64).
+// than 16 bytes are routed through objc_msgSend_stret on amd64). Integer and
+// bool results with up to four integer-typed arguments skip purego's
+// reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
+	if intResult[T]() {
+		var a [maxFastArgs]uintptr
+		if packInts(args, &a) {
+			return fromReg[T](msgSend(id, Sel(sel), &a))
+		}
+	}
+
 	return sendFunc[T]()(id, Sel(sel), args...)
 }
 

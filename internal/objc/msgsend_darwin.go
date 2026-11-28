@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"runtime"
 	"sync"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
@@ -77,4 +78,107 @@ func sendFunc[T any]() func(ID, SEL, ...any) T {
 	}
 
 	return fn
+}
+
+// maxFastArgs is the number of message arguments the fast path takes. With
+// the receiver and selector that makes six integer registers, which both
+// the amd64 (rdi-r9) and arm64 (x0-x7) conventions pass without touching
+// the stack.
+const maxFastArgs = 4
+
+// packInts stores args as integer register values and reports whether all
+// of them qualify. Only the exact types listed do; anything else (pointers,
+// floats, structs, strings, other named types) goes through purego, which
+// handles their ABI and lifetime. Narrow values are sign- or zero-extended
+// to 64 bits, as purego does; both ABIs accept that.
+func packInts(args []any, a *[maxFastArgs]uintptr) bool {
+	if len(args) > maxFastArgs {
+		return false
+	}
+
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case ID:
+			a[i] = uintptr(v)
+		case SEL:
+			a[i] = uintptr(v)
+		case Class:
+			a[i] = uintptr(v)
+		case uintptr:
+			a[i] = v
+		case uint:
+			a[i] = uintptr(v)
+		case uint64:
+			a[i] = uintptr(v)
+		case uint32:
+			a[i] = uintptr(v)
+		case uint16:
+			a[i] = uintptr(v)
+		case uint8:
+			a[i] = uintptr(v)
+		case int:
+			a[i] = signExtend(int64(v))
+		case int64:
+			a[i] = signExtend(v)
+		case int32:
+			a[i] = signExtend(int64(v))
+		case int16:
+			a[i] = signExtend(int64(v))
+		case int8:
+			a[i] = signExtend(int64(v))
+		case bool:
+			a[i] = 0
+			if v {
+				a[i] = 1
+			}
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// signExtend returns the 64-bit two's-complement register image of v.
+func signExtend(v int64) uintptr {
+	return uintptr(v) //nolint:gosec // reinterpreting the bits is the point
+}
+
+// msgSend calls objc_msgSend through purego.SyscallN, which does no
+// reflection, and returns the integer result register. SyscallN also
+// copies the arguments into the float registers, which is why only integer
+// arguments may take this path, and it returns no float result. Registers
+// beyond the method's arity are scratch in both ABIs, so passing all four
+// is harmless.
+func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
+	r, _, _ := purego.SyscallN(msgSendFn, uintptr(id), uintptr(sel), a[0], a[1], a[2], a[3])
+
+	return r
+}
+
+// intResult reports whether T is returned in the integer result register
+// and can be read from it by truncation: integer kinds and bool.
+func intResult[T any]() bool {
+	switch reflect.TypeFor[T]().Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	default:
+		return false
+	}
+}
+
+// fromReg converts the integer result register to T, which intResult
+// accepted. Both targets are little-endian, so the first sizeof(T) bytes of
+// r are its low bytes: reading them truncates, and the bits above the
+// result's width, which the callee leaves undefined, are ignored. BOOL is
+// normalized the way purego does it: any non-zero low byte is true.
+func fromReg[T any](r uintptr) T {
+	if reflect.TypeFor[T]().Kind() == reflect.Bool {
+		b := r&0xff != 0
+
+		return *(*T)(unsafe.Pointer(&b))
+	}
+
+	return *(*T)(unsafe.Pointer(&r))
 }

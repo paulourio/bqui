@@ -282,5 +282,37 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		n := Msg(Cls("NSNumber"), "numberWithDouble:", 1.5)
 
 		allocBound(t, "Send[float64]", 5, func() { _ = Send[float64](n, "doubleValue") })
+
+		s := String("not a tagged pointer, long enough")
+		allocBound(t, "Msg", 1, func() { _ = Msg(s, "self") })
+		allocBound(t, "Send[uint64]", 1, func() { _ = Send[uint64](s, "length") })
 	})
+}
+
+func TestPackInts(t *testing.T) {
+	type named int64
+
+	var a [maxFastArgs]uintptr
+
+	if !packInts([]any{int8(-1), uint16(0xffff), true, ID(7)}, &a) {
+		t.Fatal("integer arguments rejected")
+	}
+
+	if want := [maxFastArgs]uintptr{^uintptr(0), 0xffff, 1, 7}; a != want {
+		t.Errorf("packed %#x, want %#x", a, want)
+	}
+
+	for _, args := range [][]any{
+		{1.5},
+		{float32(1)},
+		{"s"},
+		{unsafe.Pointer(&a)},
+		{named(1)},
+		{rect{}},
+		{ID(1), ID(2), ID(3), ID(4), ID(5)},
+	} {
+		if packInts(args, &a) {
+			t.Errorf("packInts(%T...) accepted, want the purego path", args[0])
+		}
+	}
 }
