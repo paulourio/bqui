@@ -93,7 +93,7 @@ func main() {
 		fatal(err)
 	}
 
-	if *profile {
+	if *profile && *smokeDir != "" && *smokeRestore == "" {
 		profileStorage(&backends)
 	}
 
@@ -236,6 +236,14 @@ const (
 
 // profileStorage serves fake "orders_storage" queries through an
 // in-process Storage Read server, for the profile's -storage phases.
+//
+// With an opener set, table previews, job reopening and table exports
+// also take the Storage Read path, and the fake serves only
+// _storage.orders_<n>: other tables fail with NotFound instead of the
+// fake backend's LIMIT-query fallback. That is harmless today because
+// it is set only for --profile with --smoke-test (no restore phase),
+// which runs nothing but smoke.Profile, and no profile phase previews,
+// reopens or exports. A phase that does must serve its tables here first.
 func profileStorage(b *backends) {
 	f, ok := b.queries.(*app.FakeBackend)
 	if !ok {
