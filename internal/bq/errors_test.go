@@ -2,13 +2,16 @@ package bq
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	bigquery "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/option"
 )
 
@@ -40,11 +43,18 @@ func (b *countingBody) Read(p []byte) (int, error) {
 func errorClient(t *testing.T, status int, body string) (*Client, *countingTransport) {
 	t.Helper()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}))
+}
+
+// handlerClient is a client of a test server running h.
+func handlerClient(t *testing.T, h http.Handler) (*Client, *countingTransport) {
+	t.Helper()
+
+	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
 	tr := &countingTransport{}
@@ -83,7 +93,113 @@ func TestQueryErrorBodyBound(t *testing.T) {
 	c, _ = errorClient(t, http.StatusBadRequest, under)
 
 	_, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT 1"})
-	if err == nil || !strings.Contains(err.Error(), "Syntax error yyy") || !strings.Contains(err.Error(), "invalidQuery") {
-		t.Errorf("body under the bound not parsed: %.200v", err)
+
+	var qe *QueryError
+	if !errors.As(err, &qe) || qe.Reason != "invalidQuery" || !strings.HasPrefix(qe.Message, "Syntax error yyy") {
+		t.Fatalf("body under the bound not parsed: %.200v", err)
+	}
+
+	if len(qe.Message) > maxErrorMessageBytes || !strings.HasSuffix(qe.Message, "…") {
+		t.Errorf("message of %d bytes not cut to %d", len(qe.Message), maxErrorMessageBytes)
+	}
+}
+
+// BigQuery's HTTP errors of jobs.query keep their status, reason and
+// message, and match ErrQueryFailed.
+func TestQueryHTTPErrors(t *testing.T) {
+	cases := []struct {
+		status      int
+		reason, msg string
+	}{
+		{400, "invalidQuery", `Syntax error: Unexpected identifier \"SELEC\" at [2:7]`},
+		{403, "accessDenied", "Access Denied: Table p:d.t: User does not have permission to query table p:d.t, or perhaps it does not exist."},
+		{404, "notFound", "Not found: Table p:d.t was not found in location US"},
+		{500, "backendError", "Backend error"},
+		{401, "", "Request had invalid authentication credentials."},
+	}
+
+	for _, tc := range cases {
+		body := `{"error":{"code":` + strconv.Itoa(tc.status) + `,"message":"` + tc.msg + `","errors":[{"reason":"` + tc.reason + `","message":"x"}],"status":"S"}}`
+		c, _ := errorClient(t, tc.status, body)
+
+		_, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT 1"})
+
+		var qe *QueryError
+		if !errors.As(err, &qe) || !errors.Is(err, ErrQueryFailed) {
+			t.Fatalf("%d: err = %v (%T)", tc.status, err, err)
+		}
+
+		want := strings.ReplaceAll(tc.msg, `\"`, `"`)
+		if qe.Status != tc.status || qe.Reason != tc.reason || qe.Message != want {
+			t.Errorf("%d: got %+v", tc.status, qe)
+		}
+	}
+}
+
+// A job that fails while polled is reported as an HTTP error of
+// jobs.getQueryResults: a QueryError too.
+func TestGetQueryResultsJobError(t *testing.T) {
+	c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if r.Method == http.MethodPost {
+			_, _ = io.WriteString(w, `{"jobReference":{"projectId":"p","jobId":"j","location":"US"},"jobComplete":false}`)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":400,"message":"Unrecognized name: x at [1:8]","errors":[{"reason":"invalidQuery"}]}}`)
+	}))
+
+	_, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT x"})
+
+	var qe *QueryError
+	if !errors.As(err, &qe) || qe.Reason != "invalidQuery" || qe.Message != "Unrecognized name: x at [1:8]" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A finished job's error list and error result keep their reason, and no
+// "(query)" location suffix is added to the message.
+func TestJobErrorReason(t *testing.T) {
+	c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jobComplete":true,"errors":[{"reason":"invalidQuery","location":"query","message":"Bad thing at [1:3]"},{"reason":"other","message":"Bad thing at [1:3]"},{"message":"Second"}]}`)
+	}))
+
+	_, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT 1"})
+
+	var qe *QueryError
+	if !errors.As(err, &qe) || qe.Reason != "invalidQuery" || qe.Message != "Bad thing at [1:3]; Second" {
+		t.Fatalf("err = %#v", err)
+	}
+
+	err = JobError(&bigquery.ErrorProto{Reason: "stopped", Location: "query", Message: "Job execution was cancelled"})
+	if !errors.As(err, &qe) || qe.Reason != "stopped" || qe.Message != "Job execution was cancelled" || !errors.Is(err, ErrQueryFailed) {
+		t.Errorf("JobError = %#v", err)
+	}
+
+	if JobError(nil) != nil {
+		t.Error("JobError(nil) != nil")
+	}
+}
+
+// Transport failures stay wrapped as "bq: query:" errors, not QueryErrors.
+func TestQueryTransportErrorIsNotQueryError(t *testing.T) {
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint("http://127.0.0.1:1/bigquery/v2/")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = c.Query(context.Background(), QueryRequest{SQL: "SELECT 1"})
+
+	var qe *QueryError
+	if err == nil || errors.As(err, &qe) || !strings.HasPrefix(err.Error(), "bq: query: ") {
+		t.Errorf("err = %v", err)
 	}
 }

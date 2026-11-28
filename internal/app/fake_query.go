@@ -84,14 +84,14 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 	}
 
 	if strings.Contains(upper, "SELEC ") || strings.HasPrefix(upper, "SELEC\n") {
-		return nil, fmt.Errorf("%w: Syntax error: Unexpected identifier \"SELEC\" at [1:1]", bq.ErrQueryFailed)
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: `Syntax error: Unexpected identifier "SELEC" at [1:1]`}
 	}
 
 	res = &bq.QueryResult{Job: &job, JobDetails: fakeJob(job, fakeStages), SlotMs: 1234, BytesProc: 2 << 20, BytesBilled: 10 << 20}
 
 	if req.MaxBytesBilled > 0 && req.MaxBytesBilled < res.BytesBilled {
-		return nil, fmt.Errorf("%w: query exceeded limit for bytes billed: %d; %d or higher required",
-			bq.ErrQueryFailed, req.MaxBytesBilled, res.BytesBilled)
+		return nil, &bq.QueryError{Status: 400, Reason: "bytesBilledLimitExceeded", Message: fmt.Sprintf(
+			"Query exceeded limit for bytes billed: %d. %d or higher required.", req.MaxBytesBilled, res.BytesBilled)}
 	}
 
 	switch {
@@ -275,7 +275,7 @@ func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *
 	case err != nil && errors.Is(err, context.Canceled):
 		j.Status.ErrorResult = &bigquery.ErrorProto{Reason: "stopped", Message: "Job execution was cancelled: User requested cancellation"}
 	case err != nil:
-		j.Status.ErrorResult = &bigquery.ErrorProto{Reason: "invalidQuery", Message: strings.TrimPrefix(err.Error(), "bq: query failed: ")}
+		j.Status.ErrorResult = fakeErrorProto(err)
 	case res != nil:
 		j.Statistics.TotalSlotMs = res.SlotMs
 		j.Statistics.Query = &bigquery.JobStatistics2{
@@ -408,4 +408,13 @@ func (f *FakeBackend) GetJob(ctx context.Context, ref bq.JobRef) (*bigquery.Job,
 	}
 
 	return nil, fmt.Errorf("%w: job %s", ErrFakeNotFound, ref.JobID)
+}
+
+// fakeErrorProto is the job error result of a failed fake query.
+func fakeErrorProto(err error) *bigquery.ErrorProto {
+	if qe, ok := errors.AsType[*bq.QueryError](err); ok {
+		return &bigquery.ErrorProto{Reason: qe.Reason, Message: qe.Message}
+	}
+
+	return &bigquery.ErrorProto{Reason: "invalidQuery", Message: strings.TrimPrefix(err.Error(), "bq: query failed: ")}
 }

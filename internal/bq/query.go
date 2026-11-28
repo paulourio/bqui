@@ -5,13 +5,12 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 )
 
-// ErrQueryFailed wraps errors BigQuery reports for a finished job.
+// ErrQueryFailed matches errors BigQuery reports for a query (QueryError).
 var ErrQueryFailed = errors.New("bq: query failed")
 
 const (
@@ -88,6 +87,10 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 
 	resp, skipped, err := c.postQuery(ctx, project, c.queryRequest(req), req.SkipJobRows)
 	if err != nil {
+		if qe, ok := queryErrorOf(err); ok {
+			return nil, qe // already reads "bq: query failed: …"
+		}
+
 		return nil, fmt.Errorf("bq: query: %w", err)
 	}
 
@@ -98,7 +101,7 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 		req.OnJob(*res.Job)
 	}
 
-	if err := errorsOf(resp.Errors); err != nil && resp.JobComplete {
+	if err := queryErrorFromProtos(resp.Errors); err != nil && resp.JobComplete {
 		return res, err
 	}
 
@@ -197,22 +200,13 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 	}
 
 	for {
-		call := c.svc.Jobs.GetQueryResults(res.Job.Project, res.Job.JobID).
-			TimeoutMs(pollWait.Milliseconds()).
-			MaxResults(rows).
-			FormatOptionsUseInt64Timestamp(true).
-			Context(ctx)
-		if res.Job.Location != "" {
-			call = call.Location(res.Job.Location)
-		}
-
-		qr, err := call.Do()
+		qr, err := c.pollResults(ctx, *res.Job, rows)
 		if err != nil {
-			return fmt.Errorf("bq: get query results %s: %w", res.Job.JobID, err)
+			return err
 		}
 
 		if qr.JobComplete {
-			if err := errorsOf(qr.Errors); err != nil {
+			if err := queryErrorFromProtos(qr.Errors); err != nil {
 				return err
 			}
 
@@ -236,6 +230,30 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 	}
 }
 
+// pollResults long-polls getQueryResults once. A failed job comes back as
+// an HTTP error, returned as a *QueryError.
+func (c *Client) pollResults(ctx context.Context, job JobRef, rows int64) (*bigquery.GetQueryResultsResponse, error) {
+	call := c.svc.Jobs.GetQueryResults(job.Project, job.JobID).
+		TimeoutMs(pollWait.Milliseconds()).
+		MaxResults(rows).
+		FormatOptionsUseInt64Timestamp(true).
+		Context(ctx)
+	if job.Location != "" {
+		call = call.Location(job.Location)
+	}
+
+	qr, err := call.Do()
+	if err != nil {
+		if qe, ok := queryErrorOf(err); ok {
+			return nil, qe
+		}
+
+		return nil, fmt.Errorf("bq: get query results %s: %w", job.JobID, err)
+	}
+
+	return qr, nil
+}
+
 // attachJob loads full job metadata (statistics, plan, destination).
 func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 	job, err := c.GetJob(ctx, *res.Job)
@@ -246,7 +264,7 @@ func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 	res.JobDetails = job
 
 	if job.Status != nil && job.Status.ErrorResult != nil {
-		return fmt.Errorf("%w: %s", ErrQueryFailed, job.Status.ErrorResult.Message)
+		return JobError(job.Status.ErrorResult)
 	}
 
 	if job.Configuration != nil && job.Configuration.Query != nil && job.Configuration.Query.DestinationTable != nil {
@@ -300,24 +318,6 @@ func (c *Client) ResultPage(ctx context.Context, job JobRef, pageToken string, m
 	}
 
 	return resp, nil
-}
-
-func errorsOf(errs []*bigquery.ErrorProto) error {
-	if len(errs) == 0 {
-		return nil
-	}
-
-	msgs := make([]string, 0, len(errs))
-	for _, e := range errs {
-		msg := e.Message
-		if e.Location != "" {
-			msg += " (" + e.Location + ")"
-		}
-
-		msgs = append(msgs, msg)
-	}
-
-	return fmt.Errorf("%w: %s", ErrQueryFailed, strings.Join(msgs, "; "))
 }
 
 // rowsOrDefault is a page size, defaultInlineRows when not positive.

@@ -846,7 +846,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 	})
 
 	if job.Status != nil && job.Status.ErrorResult != nil {
-		return fmt.Errorf("%w: %s", bq.ErrQueryFailed, job.Status.ErrorResult.Message)
+		return bq.JobError(job.Status.ErrorResult)
 	}
 
 	dest := Destination(job)
