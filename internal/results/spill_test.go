@@ -81,11 +81,59 @@ func TestSpillStoreRejectsBadBlob(t *testing.T) {
 	}
 	defer s.Close()
 
-	if _, err := s.Append([]byte("{nope")); err == nil {
+	if _, err := s.Append(nil, []byte("{nope")); err == nil {
 		t.Fatal("expected decode error")
 	}
 
 	if s.Bytes() != 0 {
 		t.Error("bad blob must not be written")
+	}
+}
+
+func TestSpillStoreLineCounter(t *testing.T) {
+	fields := []Field{{Name: "id", Type: TypeInt64}, {Name: "tags", Type: TypeString, Repeated: true}}
+	blob := []byte(`[[1, ["a","b","c"]], [2, []]]`)
+
+	decodes := 0
+	decode := func(data []byte) ([][]any, error) {
+		decodes++
+
+		return jsonDecode(data)
+	}
+
+	counter := func(data []byte) ([]int, error) {
+		rows, err := jsonDecode(data)
+		if err != nil {
+			return nil, err
+		}
+
+		return LineCounts(fields, rows), nil
+	}
+
+	s, err := NewSpillStore(t.TempDir(), decode, WithLineCounter(counter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	g := NewGrid(fields, s)
+	if err := AppendSpilled(g, s, blob); err != nil {
+		t.Fatal(err)
+	}
+
+	if decodes != 0 {
+		t.Fatalf("Append decoded %d times with a line counter", decodes)
+	}
+
+	if rows, lines, _ := g.Size(); rows != 2 || lines != 4 {
+		t.Fatalf("size = %d rows / %d lines", rows, lines)
+	}
+
+	if c, _, err := g.Cell(2, 1); err != nil || c.V != "c" || decodes != 1 {
+		t.Fatalf("cell(2,1) = %+v %v after %d decodes", c, err, decodes)
+	}
+
+	if _, err := s.Append(fields, []byte("{nope")); err == nil || s.Bytes() != int64(len(blob)) {
+		t.Fatalf("bad blob: err %v, spill size %d", err, s.Bytes())
 	}
 }

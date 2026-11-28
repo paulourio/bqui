@@ -38,6 +38,12 @@ type StorageSession interface {
 	EstimatedBytes() int64
 }
 
+// lineCounter is an optional StorageSession method: the visual line count
+// of every row of a raw batch, read from Arrow without decoding the rows.
+type lineCounter interface {
+	LineCounts(fields []results.Field, raw []byte) ([]int, error)
+}
+
 // StorageOpener opens a read session for a table (nil when unavailable).
 type StorageOpener func(ctx context.Context, ref bq.TableRef) (StorageSession, error)
 
@@ -75,6 +81,32 @@ func (s storageSession) DecodeRows(fields []results.Field, raw []byte) ([][]any,
 	defer rec.Release()
 
 	return results.RowsFromRecord(fields, rec)
+}
+
+func (s storageSession) LineCounts(fields []results.Field, raw []byte) ([]int, error) {
+	rec, err := s.s.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer rec.Release()
+
+	return results.RecordLines(fields, rec)
+}
+
+// newStorageSpill creates the spill store for a session's batches: rows
+// are decoded on demand, and ingest counts lines straight from Arrow when
+// the session supports it, so each batch is decoded only on cache misses.
+func newStorageSpill(dir string, sess StorageSession, fields []results.Field) (*results.SpillStore, error) {
+	var opts []results.SpillOption
+	if lc, ok := sess.(lineCounter); ok {
+		opts = append(opts, results.WithLineCounter(func(raw []byte) ([]int, error) {
+			return lc.LineCounts(fields, raw)
+		}))
+	}
+
+	return results.NewSpillStore(dir, func(raw []byte) ([][]any, error) {
+		return sess.DecodeRows(fields, raw)
+	}, opts...)
 }
 
 // RunState is the lifecycle of a run.
@@ -496,9 +528,7 @@ func (rn *Runner) storageResult(ctx context.Context, r *Run, fields []results.Fi
 		})
 	}
 
-	spill, err := results.NewSpillStore(rn.opts.SpillDir, func(raw []byte) ([][]any, error) {
-		return sess.DecodeRows(fields, raw)
-	})
+	spill, err := newStorageSpill(rn.opts.SpillDir, sess, fields)
 	if err != nil {
 		return err
 	}
