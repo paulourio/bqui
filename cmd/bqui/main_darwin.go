@@ -93,6 +93,10 @@ func main() {
 		fatal(err)
 	}
 
+	if *profile {
+		profileStorage(&backends)
+	}
+
 	objc.WithPool(func() {
 		var err error
 
@@ -222,6 +226,32 @@ func newBackends(fake bool, billing func() string) (backends, error) {
 	return backends{
 		metadata: client, queries: client, jobs: client, storage: app.NewStorageOpener(sc, billing),
 	}, nil
+}
+
+// Profile runs read 500,000 fake orders through the Storage Read path.
+const (
+	profileStorageRows  = 500_000
+	profileStorageBatch = 10_000
+)
+
+// profileStorage serves fake "orders_storage" queries through an
+// in-process Storage Read server, for the profile's -storage phases.
+func profileStorage(b *backends) {
+	f, ok := b.queries.(*app.FakeBackend)
+	if !ok {
+		return
+	}
+
+	fs, err := app.NewFakeStorage(spillDir(), profileStorageRows, profileStorageBatch)
+	if err != nil {
+		slog.Default().Warn("profile: no fake storage", "error", err)
+
+		return
+	}
+
+	f.StorageResults = true
+	b.storage = fs.Opener()
+	smoke.FakeStorage = fs
 }
 
 const staleSpill = 24 * time.Hour

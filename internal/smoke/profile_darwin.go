@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -331,7 +330,7 @@ func (pr *profiler) tool(name string, args ...string) {
 // Profile drives a fixed workload through the real UI and writes CPU and
 // heap profiles per phase plus profile.json to dir.
 //
-//nolint:funlen,gocognit,cyclop // one linear script
+//nolint:funlen,cyclop // one linear script
 func Profile(s *ui.Shell, dir string, done func(error)) {
 	pr := &profiler{dir: dir}
 	pid := strconv.Itoa(os.Getpid())
@@ -354,149 +353,15 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 	pr.tool("vmmap-boot.txt", "vmmap", "--summary", pid)
 
-	const bigSQL = "SELECT order_id, created_at, customer, items, total FROM orders LIMIT 200000"
-
-	var run *app.Run
-
-	pr.phase("query", func(ph *phaseRun) ([]time.Duration, string) {
-		run = waitRun(s, func() { s.SelectTab(ui.TabResults); s.RunSQL(bigSQL) })
-		if run == nil {
-			ph.fail("query did not start")
-
-			return nil, "no run"
-		}
-
-		// Load every window.
-		for range 200 {
-			var more bool
-
-			onMain(func() {
-				_, more = s.Results.LoadedRows()
-				run.FetchMore(1_000_000)
-			})
-
-			if !more {
-				break
-			}
-
-			time.Sleep(50 * time.Millisecond)
-		}
-
-		waitMain(loadTimeout, func() bool { _, more := s.Results.LoadedRows(); return !more })
-
-		var rows, lines int64
-
-		onMain(func() {
-			rows, _ = s.Results.LoadedRows()
-			lines = int64(s.Results.Table.Rows())
-		})
-
-		if rows != 200_000 {
-			ph.fail("loaded %d rows, want 200000", rows)
-		}
-
-		ph.count("rows", rows)
-		ph.count("lines", lines)
-		ph.cacheCounts(runGrid(run))
-
-		return nil, fmt.Sprintf("rows=%d lines=%d", rows, lines)
-	})
+	run := pr.queryPhase(s, "query", restSQL, "rest", restRows)
 
 	pr.tool("vmmap-query.txt", "vmmap", "--summary", pid)
+	pr.gridPhases(s, "", run, pid)
 
-	var lines int
-
-	onMain(func() { lines = s.Results.Table.Rows() })
-
-	pr.phase("scroll-seq", func(ph *phaseRun) ([]time.Duration, string) {
-		var ops []time.Duration
-
-		go pr.tool("sample-scroll.txt", "sample", pid, "6", "-mayDie")
-
-		end := time.Now().Add(7 * time.Second)
-
-		for row := 0; time.Now().Before(end); row += 37 {
-			r := row % max(lines, 1)
-			ops = append(ops, timedMain(s, func() { objc.Msg(s.Results.Table.View, "scrollRowToVisible:", int64(r)) }))
-		}
-
-		var made int
-
-		onMain(func() {
-			cols := objc.Send[int64](s.Results.Table.View, "numberOfColumns")
-			for c := range cols {
-				if objc.Msg(s.Results.Table.View, "viewAtColumn:row:makeIfNecessary:", c, int64(0), false) != objc.Nil {
-					made++
-				}
-			}
-		})
-
-		ph.count("steps", int64(len(ops)))
-		ph.count("cell_views_row0", int64(made))
-		ph.cacheCounts(runGrid(run))
-
-		return ops, fmt.Sprintf("steps=%d cellViewsRow0=%d", len(ops), made)
-	})
-
-	pr.phase("scroll-random", func(ph *phaseRun) ([]time.Duration, string) {
-		rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // deterministic workload
-		ops := make([]time.Duration, 0, 400)
-
-		for range 400 {
-			r := rng.IntN(max(lines, 1))
-			ops = append(ops, timedMain(s, func() { objc.Msg(s.Results.Table.View, "scrollRowToVisible:", int64(r)) }))
-		}
-
-		// Horizontal sweep.
-		for range 5 {
-			for _, c := range []string{"c9", "c0"} {
-				ops = append(ops, timedMain(s, func() { s.Results.Table.ScrollToColumn(c) }))
-			}
-		}
-
-		ph.cacheCounts(runGrid(run))
-
-		return ops, ""
-	})
-
-	pr.phase("autofit", func(_ *phaseRun) ([]time.Duration, string) {
-		ops := make([]time.Duration, 0, 10)
-		for range 10 {
-			ops = append(ops, timedMain(s, s.Results.AutoFit))
-		}
-
-		return ops, ""
-	})
-
-	pr.phase("copy", func(_ *phaseRun) ([]time.Duration, string) {
-		ops := make([]time.Duration, 0, 3)
-
-		for range 3 {
-			ops = append(ops, timedMain(s, func() {
-				s.Results.Table.SelectRows(0, 20_000)
-				objc.Msg(s.Results.Table.View, "copy:", objc.Nil)
-			}))
-		}
-
-		onMain(func() { s.Results.Table.SelectRows(0, 0) })
-
-		return ops, "20001 lines x3"
-	})
-
-	pr.phase("json", func(ph *phaseRun) ([]time.Duration, string) {
-		ops := []time.Duration{timedMain(s, func() { s.SelectTab(ui.TabJSON) })}
-		rng := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // deterministic workload
-
-		for range 300 {
-			r := rng.IntN(200_000)
-			ops = append(ops, timedMain(s, func() { objc.Msg(s.JSON.Table.View, "scrollRowToVisible:", int64(r)) }))
-		}
-
-		onMain(func() { s.SelectTab(ui.TabResults) })
-		ph.cacheCounts(runGrid(run))
-
-		return ops, ""
-	})
+	if FakeStorage != nil {
+		srun := pr.queryPhase(s, "query-storage", storageSQL, "storage", storageRows)
+		pr.gridPhases(s, "-storage", srun, pid)
+	}
 
 	pr.phase("explorer", func(ph *phaseRun) ([]time.Duration, string) { return explorerPhase(s, ph) })
 	pr.phase("explorer-filter", func(ph *phaseRun) ([]time.Duration, string) { return explorerFilterPhase(s, ph) })
@@ -538,6 +403,10 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 	b, _ := json.MarshalIndent(pr.phases, "", "  ")
 	_ = os.WriteFile(filepath.Join(dir, "profile.json"), b, 0o600)
+
+	if FakeStorage != nil {
+		_ = FakeStorage.Close()
+	}
 
 	if f := pr.failures(); len(f) > 0 {
 		done(fmt.Errorf("%w: %s", errProfileChecks, strings.Join(f, "; ")))
