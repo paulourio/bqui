@@ -322,10 +322,6 @@ func (p *ResultsPane) doneText() string {
 
 	parts = append(parts, seconds(s.Elapsed))
 
-	if s.Source == "storage" {
-		parts = append(parts, "via Storage Read API")
-	}
-
 	return strings.Join(parts, " · ")
 }
 
