@@ -566,6 +566,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Toggle Inspector", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
 			{},
 			{Title: "Run History", Key: "y", Run: s.RunHistory},
+			{Title: "Refresh All Table Metadata", Run: s.RefreshAllMetadata},
 			{},
 			s.themeMenu(),
 			{Title: "Reset Layout and Saved State…", Run: s.ConfirmResetLayout},

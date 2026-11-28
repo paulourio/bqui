@@ -1,0 +1,61 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/paulourio/bqlang/catalog"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// refreshTimeout bounds a metadata refresh request. bqpls answers without
+// waiting for BigQuery, so only a stuck server reaches it.
+const refreshTimeout = 10 * time.Second
+
+// RefreshMetadata makes the editor's language server refetch one table's
+// metadata, so hover, completion and diagnostics see a changed schema
+// before its cache expires. It reports the outcome in the status line.
+func (s *Shell) RefreshMetadata(info app.ObjectInfo) {
+	ref := info.ObjectRef().String()
+
+	s.refreshMetadata("Refreshing metadata of "+ref+"…", func(ctx context.Context) (catalog.RefreshStats, error) {
+		return s.Editor.Bridge.RefreshTable(ctx, ref)
+	})
+}
+
+// RefreshAllMetadata marks every table the language server has cached for a
+// refetch on its next lookup.
+func (s *Shell) RefreshAllMetadata() {
+	s.refreshMetadata("Refreshing all table metadata…", s.Editor.Bridge.RefreshCatalog)
+}
+
+// refreshMetadata runs call on a worker goroutine, so the main thread never
+// waits on the language server, and reports back on the main thread.
+func (s *Shell) refreshMetadata(start string, call func(context.Context) (catalog.RefreshStats, error)) {
+	s.status(start)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+		defer cancel()
+
+		st, err := call(ctx)
+
+		objc.Main(func() { s.status(refreshMessage(st, err)) })
+	}()
+}
+
+// refreshMessage describes a refresh outcome for the status line.
+func refreshMessage(st catalog.RefreshStats, err error) string {
+	if err != nil {
+		return "Could not refresh metadata: " + app.Explain(err).Detail
+	}
+
+	if st.Queued == 0 && st.Stale == 0 && st.Evicted == 0 {
+		return "Metadata refreshed: nothing was cached yet."
+	}
+
+	return fmt.Sprintf("Metadata refreshed: %d fetched again, %d marked stale, %d reloaded from disk.", st.Queued, st.Stale, st.Evicted)
+}

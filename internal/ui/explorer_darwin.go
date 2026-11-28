@@ -251,6 +251,8 @@ func (p *ExplorerPane) menu(id uint64) []appkit.MenuItem {
 			}
 		}
 
+		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Run: func() { p.s.RefreshMetadata(info) }})
+
 		return append(items, appkit.MenuItem{}, copyID, copySQL, console)
 	case app.KindRoutine:
 		return []appkit.MenuItem{
