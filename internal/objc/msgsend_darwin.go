@@ -101,52 +101,82 @@ const maxFastArgs = 4
 
 // packInts stores args as integer register values and reports whether all
 // of them qualify. Only the exact types listed do; anything else (pointers,
-// floats, structs, strings, other named types) goes through purego, which
-// handles their ABI and lifetime. Narrow values are sign- or zero-extended
-// to 64 bits, as purego does; both ABIs accept that.
+// floats, other structs, strings, other named types) goes through purego,
+// which handles their ABI and lifetime. Narrow values are sign- or
+// zero-extended to 64 bits, as purego does; both ABIs accept that.
+//
+// A Range takes two words, Location then Length. Both ABIs pass a 16-byte
+// struct of two integers in two consecutive integer registers when two are
+// free (SysV classifies it INTEGER/INTEGER, AAPCS64 as a composite of two
+// doublewords), and with at most four words after self and _cmd they always
+// are. The safety valve (safeSend) turns that off.
 func packInts(args []any, a *[maxFastArgs]uintptr) bool {
 	if len(args) > maxFastArgs {
 		return false
 	}
 
-	for i, arg := range args {
-		switch v := arg.(type) {
-		case ID:
-			a[i] = uintptr(v)
-		case SEL:
-			a[i] = uintptr(v)
-		case Class:
-			a[i] = uintptr(v)
-		case uintptr:
-			a[i] = v
-		case uint:
-			a[i] = uintptr(v)
-		case uint64:
-			a[i] = uintptr(v)
-		case uint32:
-			a[i] = uintptr(v)
-		case uint16:
-			a[i] = uintptr(v)
-		case uint8:
-			a[i] = uintptr(v)
-		case int:
-			a[i] = signExtend(int64(v))
-		case int64:
-			a[i] = signExtend(v)
-		case int32:
-			a[i] = signExtend(int64(v))
-		case int16:
-			a[i] = signExtend(int64(v))
-		case int8:
-			a[i] = signExtend(int64(v))
-		case bool:
-			a[i] = 0
-			if v {
-				a[i] = 1
+	n := 0
+
+	for _, arg := range args {
+		if r, ok := arg.(Range); ok {
+			if safeSend || n+2 > maxFastArgs {
+				return false
 			}
-		default:
+
+			a[n], a[n+1] = uintptr(r.Location), uintptr(r.Length)
+			n += 2
+
+			continue
+		}
+
+		if n == maxFastArgs || !packInt(arg, &a[n]) {
 			return false
 		}
+
+		n++
+	}
+
+	return true
+}
+
+// packInt stores one integer-typed argument (see packInts) in w.
+func packInt(arg any, w *uintptr) bool {
+	switch v := arg.(type) {
+	case ID:
+		*w = uintptr(v)
+	case SEL:
+		*w = uintptr(v)
+	case Class:
+		*w = uintptr(v)
+	case uintptr:
+		*w = v
+	case uint:
+		*w = uintptr(v)
+	case uint64:
+		*w = uintptr(v)
+	case uint32:
+		*w = uintptr(v)
+	case uint16:
+		*w = uintptr(v)
+	case uint8:
+		*w = uintptr(v)
+	case int:
+		*w = signExtend(int64(v))
+	case int64:
+		*w = signExtend(v)
+	case int32:
+		*w = signExtend(int64(v))
+	case int16:
+		*w = signExtend(int64(v))
+	case int8:
+		*w = signExtend(int64(v))
+	case bool:
+		*w = 0
+		if v {
+			*w = 1
+		}
+	default:
+		return false
 	}
 
 	return true
@@ -157,14 +187,12 @@ func signExtend(v int64) uintptr {
 	return uintptr(v) //nolint:gosec // reinterpreting the bits is the point
 }
 
-// msgSend calls objc_msgSend through purego.SyscallN, which does no
-// reflection, and returns the integer result register. SyscallN also
-// copies the arguments into the float registers, which is why only integer
-// arguments may take this path, and it returns no float result. Registers
-// beyond the method's arity are scratch in both ABIs, so passing all four
-// is harmless.
+// msgSend calls objc_msgSend through send, which neither reflects nor
+// allocates, and returns the integer result register. Only integer
+// arguments may take this path. Registers beyond the method's arity are
+// scratch in both ABIs, so passing all four is harmless.
 func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
-	r, _, _ := purego.SyscallN(msgSendFn, uintptr(id), uintptr(sel), a[0], a[1], a[2], a[3])
+	r, _, _ := send(msgSendFn, id, sel, a)
 
 	return r
 }
@@ -196,6 +224,33 @@ func fromReg[T any](r uintptr) T {
 	return *(*T)(unsafe.Pointer(&r))
 }
 
+// floatWords reports how many float result registers hold T: one for the
+// float64 kinds, two for Size and Point, zero otherwise. Both ABIs return a
+// double in xmm0/d0 and a struct of two doubles in xmm0:xmm1 (SysV
+// SSE/SSE) or d0:d1 (an AAPCS64 HFA), and objc_msgSend clears those
+// registers for a nil receiver. float32 and larger structs are left to
+// purego: no hot message returns them.
+func floatWords[T any]() int {
+	t := reflect.TypeFor[T]()
+
+	switch {
+	case t.Kind() == reflect.Float64:
+		return 1
+	case t == reflect.TypeFor[Size]() || t == reflect.TypeFor[Point]():
+		return 2
+	default:
+		return 0
+	}
+}
+
+// fromFloatRegs converts the float result registers to T, which
+// floatWords accepted: the bits of f0, then of f1, in field order.
+func fromFloatRegs[T any](f0, f1 uintptr) T {
+	regs := [2]uintptr{f0, f1}
+
+	return *(*T)(unsafe.Pointer(&regs))
+}
+
 // newNSString returns [NSString stringWithUTF8String:s]. s is copied into a
 // NUL-terminated buffer unless it already ends with NUL (purego does the
 // same), so the C string ends at the first NUL either way.
@@ -220,9 +275,11 @@ func newNSString(s string) ID {
 // utf8String returns the UTF-8 bytes of the NSString s up to the first NUL,
 // copied into Go memory.
 func utf8String(s ID) string {
-	p, _, _ := purego.SyscallN(msgSendFn, uintptr(s), uintptr(selUTF8String))
+	// The result is a C pointer into storage the NSString owns; only its
+	// value passes through send.
+	var none [maxFastArgs]uintptr
 
-	return cString(p)
+	return cString(msgSend(s, selUTF8String, &none))
 }
 
 // cString copies the NUL-terminated C string at p ("" for NULL).

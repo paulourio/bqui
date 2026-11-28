@@ -170,15 +170,44 @@ func Msg(id ID, sel string, args ...any) ID {
 	return id.Send(Sel(sel), args...)
 }
 
+// MsgIDs sends sel to id with object, class or selector arguments (convert
+// with ID(x)) and returns the object result. Unlike Msg it boxes nothing:
+// with up to four arguments it neither reflects nor allocates. More
+// arguments go through Msg.
+func MsgIDs(id ID, sel string, args ...ID) ID {
+	if len(args) > maxFastArgs {
+		boxed := make([]any, len(args))
+		for i, v := range args {
+			boxed[i] = v
+		}
+
+		return Msg(id, sel, boxed...)
+	}
+
+	var a [maxFastArgs]uintptr
+	for i, v := range args {
+		a[i] = uintptr(v)
+	}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
 // Send sends sel to id and returns a result of type T (struct returns larger
-// than 16 bytes are routed through objc_msgSend_stret on amd64). Integer and
-// bool results with up to four integer-typed arguments skip purego's
-// reflection, like Msg.
+// than 16 bytes are routed through objc_msgSend_stret on amd64). Integer,
+// bool, float64, Size and Point results with up to four integer-typed
+// arguments skip purego's reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
 	if intResult[T]() {
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
 			return fromReg[T](msgSend(id, Sel(sel), &a))
+		}
+	} else if !safeSend && floatWords[T]() > 0 {
+		var a [maxFastArgs]uintptr
+		if packInts(args, &a) {
+			_, f0, f1 := send(msgSendFn, id, Sel(sel), &a)
+
+			return fromFloatRegs[T](f0, f1)
 		}
 	}
 
@@ -187,7 +216,13 @@ func Send[T any](id ID, sel string, args ...any) T {
 
 // RespondsTo reports whether id responds to sel.
 func RespondsTo(id ID, sel string) bool {
-	return id != Nil && Send[bool](id, "respondsToSelector:", Sel(sel))
+	if id == Nil {
+		return false
+	}
+
+	a := [maxFastArgs]uintptr{uintptr(Sel(sel))}
+
+	return fromReg[bool](msgSend(id, Sel("respondsToSelector:"), &a))
 }
 
 // Retain retains id and returns it.
@@ -227,7 +262,9 @@ func GoString(s ID) string {
 // tagged pointers, so equal values are identical objects and need no
 // lifetime management; bqui relies on that for outline item handles.
 func Number(v uint64) ID {
-	return Msg(Cls("NSNumber"), "numberWithUnsignedLongLong:", v)
+	a := [maxFastArgs]uintptr{uintptr(v)}
+
+	return ID(msgSend(Cls("NSNumber"), Sel("numberWithUnsignedLongLong:"), &a))
 }
 
 // Uint64 returns the unsigned value of an NSNumber (0 for nil).
@@ -241,9 +278,11 @@ func Uint64(n ID) uint64 {
 
 // Array builds an autoreleased NSArray from items.
 func Array(items ...ID) ID {
-	arr := Msg(Cls("NSMutableArray"), "arrayWithCapacity:", uint64(len(items)))
+	a := [maxFastArgs]uintptr{uintptr(len(items))}
+	arr := ID(msgSend(Cls("NSMutableArray"), Sel("arrayWithCapacity:"), &a))
+
 	for _, it := range items {
-		Msg(arr, "addObject:", it)
+		MsgIDs(arr, "addObject:", it)
 	}
 
 	return arr
@@ -259,7 +298,8 @@ func ArrayItems(arr ID) []ID {
 	out := make([]ID, 0, n)
 
 	for i := range n {
-		out = append(out, Msg(arr, "objectAtIndex:", i))
+		a := [maxFastArgs]uintptr{uintptr(i)}
+		out = append(out, ID(msgSend(arr, Sel("objectAtIndex:"), &a)))
 	}
 
 	return out
@@ -272,8 +312,17 @@ func WithPool(fn func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	tok, _, _ := purego.SyscallN(poolPushFn)
-	defer purego.SyscallN(poolPopFn, tok)
+	var none [maxFastArgs]uintptr
+
+	tok, _, _ := send(poolPushFn, Nil, 0, &none)
+	defer popPool(tok)
 
 	fn()
+}
+
+// popPool pops the autorelease pool tok, passed as the first argument.
+func popPool(tok uintptr) {
+	var none [maxFastArgs]uintptr
+
+	send(poolPopFn, ID(tok), 0, &none)
 }

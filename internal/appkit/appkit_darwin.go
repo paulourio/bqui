@@ -11,17 +11,12 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// Point mirrors CGPoint.
-type Point struct {
-	X float64 `json:"x"`
-	Y float64 `json:"y"`
-}
+// Point mirrors CGPoint. objc defines it, and Size, next to the code that
+// sends them.
+type Point = objc.Point
 
 // Size mirrors CGSize.
-type Size struct {
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-}
+type Size = objc.Size
 
 // Rect mirrors CGRect/NSRect.
 type Rect struct {
@@ -105,7 +100,7 @@ func WrappingLabel(text string, pointSize float64) objc.ID {
 
 // SetString sets the stringValue of a control.
 func SetString(control objc.ID, s string) {
-	objc.Msg(control, "setStringValue:", objc.String(s))
+	objc.MsgIDs(control, "setStringValue:", objc.String(s))
 }
 
 // SymbolImage returns an SF Symbols image, or nil when the symbol is unknown.

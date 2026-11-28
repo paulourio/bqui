@@ -56,3 +56,28 @@ func TestMeasureCachedAttributes(t *testing.T) {
 		}
 	})
 }
+
+// measureAllocs is the most Go allocations one auto-fit width measurement
+// may cost: the NSString (its C copy and the send that keeps it pinned),
+// and the boxed attributes argument with its argument slice.
+const measureAllocs = 4
+
+func TestMeasureAllocs(t *testing.T) {
+	skipInSafeMode(t)
+	onMain(t, func() {
+		for _, mono := range []bool{false, true} {
+			MeasureGridTextWidth("warm", mono)
+
+			got := testing.AllocsPerRun(200, func() { MeasureGridTextWidth("2024-01-02 03:04:05 UTC", mono) })
+			if got > measureAllocs {
+				t.Errorf("MeasureGridTextWidth(mono=%v): %v allocs per call, want <= %v", mono, got, measureAllocs)
+			}
+		}
+
+		TextWidth("warm", FontHeader)
+
+		if got := testing.AllocsPerRun(200, func() { TextWidth("column_name", FontHeader) }); got > measureAllocs {
+			t.Errorf("TextWidth(header): %v allocs per call, want <= %v", got, measureAllocs)
+		}
+	})
+}

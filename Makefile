@@ -19,7 +19,7 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test clean
+.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -35,6 +35,21 @@ lint:
 	golangci-lint run ./...
 	GOOS=darwin GOARCH=arm64 golangci-lint run ./...
 	GOOS=darwin GOARCH=amd64 golangci-lint run ./...
+
+# Link every package's darwin test binary for both arches, and the arm64
+# commands. vet type-checks darwin code but never links it, so a bad
+# go:linkname or a missing symbol would only show up in the VM (amd64) or
+# on a Mac (arm64).
+XTEST := $(DIST)/xtest
+test-build:
+	rm -rf $(XTEST)
+	for a in arm64 amd64; do \
+		mkdir -p $(XTEST)/$$a; \
+		for p in $$(GOOS=darwin go list ./...); do \
+			GOOS=darwin GOARCH=$$a go test -c -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
+		done; \
+	done
+	GOOS=darwin GOARCH=arm64 go build -o $(XTEST)/arm64/ ./cmd/...
 
 build-linux:
 	go build -o $(DIST)/linux/ ./cmd/...
@@ -140,7 +155,9 @@ vm-profile-locked:
 	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
 
-# Cross-compile every package's tests for darwin/amd64 and run them in the VM.
+# Cross-compile every package's tests for darwin/amd64 and run them in the VM,
+# then run the appkit tests again with the objc bridge's safety valve on
+# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 VMTEST := $(DIST)/vmtest
 vm-test:
 	rm -rf $(VMTEST)
@@ -150,7 +167,9 @@ vm-test:
 	done
 	$(SSH) 'rm -rf $(VM_DIR)/vmtest && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
-	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; exit $$rc'
+	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; \
+		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 || rc=1; done; \
+		exit $$rc'
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording
 # permission for /usr/libexec/sshd-keygen-wrapper in the VM (one-time, GUI).

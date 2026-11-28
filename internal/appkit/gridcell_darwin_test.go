@@ -3,6 +3,7 @@
 package appkit
 
 import (
+	"os"
 	"runtime"
 	"strconv"
 	"testing"
@@ -13,7 +14,7 @@ import (
 // gridAllocBudget is the most Go heap allocations a grid cell may cost while
 // scrolling (row gutter, plain, number and null cells mixed). It keeps
 // the bridge work per cell from creeping back up.
-const gridAllocBudget = 37.0
+const gridAllocBudget = 7.0
 
 const (
 	allocCols     = 8
@@ -74,6 +75,7 @@ func (*countingSrc) RowSeparator(row int) bool { return row%3 == 2 }
 // TestGridCellAllocs measures Go allocations per grid cell over far scroll
 // jumps, where every visible cell is prepared again.
 func TestGridCellAllocs(t *testing.T) {
+	skipInSafeMode(t)
 	onMain(t, func() {
 		src := newCountingSrc()
 		tbl := NewTable(src, TableOptions{})
@@ -129,6 +131,17 @@ func TestGridCellAllocs(t *testing.T) {
 			t.Errorf("allocs per grid cell = %.1f, budget %.1f", perCell, gridAllocBudget)
 		}
 	})
+}
+
+// skipInSafeMode skips allocation budgets that only the objc bridge's fast
+// paths meet. BQUI_OBJC_SAFE=1 turns those paths off; make vm-test runs this
+// package a second time that way, for everything else.
+func skipInSafeMode(t *testing.T) {
+	t.Helper()
+
+	if os.Getenv("BQUI_OBJC_SAFE") == "1" {
+		t.Skip("BQUI_OBJC_SAFE=1: the bridge's fast paths are off")
+	}
 }
 
 // TestGridCellReuseAppliesChanges fills one cell with a sequence of

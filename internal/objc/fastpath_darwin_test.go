@@ -273,6 +273,7 @@ func allocBound(t *testing.T, name string, limit float64, fn func()) {
 }
 
 func TestBridgeAllocationBounds(t *testing.T) {
+	skipInSafeMode(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -281,17 +282,41 @@ func TestBridgeAllocationBounds(t *testing.T) {
 	WithPool(func() {
 		n := Msg(Cls("NSNumber"), "numberWithDouble:", 1.5)
 
-		allocBound(t, "Send[float64]", 5, func() { _ = Send[float64](n, "doubleValue") })
+		allocBound(t, "Send[float64]", 0, func() { _ = Send[float64](n, "doubleValue") })
+
+		sz := Msg(Cls("NSValue"), "valueWithSize:", Size{Width: 3, Height: 4})
+		allocBound(t, "Send[Size]", 0, func() { _ = Send[Size](sz, "sizeValue") })
 
 		s := String("not a tagged pointer, long enough")
-		allocBound(t, "Msg", 1, func() { _ = Msg(s, "self") })
-		allocBound(t, "Send[uint64]", 1, func() { _ = Send[uint64](s, "length") })
-		allocBound(t, "GoString", 2, func() { _ = GoString(s) })
+		allocBound(t, "Msg", 0, func() { _ = Msg(s, "self") })
+		allocBound(t, "Send[uint64]", 0, func() { _ = Send[uint64](s, "length") })
+		allocBound(t, "GoString", 1, func() { _ = GoString(s) })
 		allocBound(t, "String", 2, func() { _ = String("2024-01-02 03:04:05.123456 UTC") })
-		allocBound(t, "WithPool", 2, func() { WithPool(func() {}) })
+		allocBound(t, "WithPool", 0, func() { WithPool(func() {}) })
+
+		ms := Msg(Msg(Cls("NSMutableString"), "alloc"), "initWithString:", s)
+		defer Release(ms)
+
+		// A Go method as the target would add its callback's allocations.
+		appendSel := ID(Sel("stringByAppendingString:"))
+
+		allocBound(t, "MsgIDs(0)", 0, func() { _ = MsgIDs(s, "self") })
+		allocBound(t, "MsgIDs(1)", 0, func() { _ = MsgIDs(s, "isEqual:", s) })
+		allocBound(t, "MsgIDs(3)", 0, func() {
+			_ = MsgIDs(s, "performSelector:withObject:withObject:", appendSel, s, s)
+		})
+		allocBound(t, "Number", 0, func() { _ = Number(1 << 40) })
+		allocBound(t, "RespondsTo", 0, func() { _ = RespondsTo(s, "length") })
+
+		arr := Array(s, s, s)
+		allocBound(t, "ArrayItems(3)", 1, func() { _ = ArrayItems(arr) })
+
+		allocBound(t, "Msg(Range)", 1, func() { _ = Msg(ms, "substringWithRange:", Range{Location: 1, Length: 3}) })
 	})
 }
 
+// TestPackInts runs in safe mode too: there the valve's NSRange check must
+// send every argument list holding a Range to purego instead.
 func TestPackInts(t *testing.T) {
 	type named int64
 
@@ -309,7 +334,19 @@ func TestPackInts(t *testing.T) {
 		{[]any{int16(-2), int32(-3), int(-4), int64(-5)}, [maxFastArgs]uintptr{^uintptr(1), ^uintptr(2), ^uintptr(3), ^uintptr(4)}},
 		{[]any{uint8(0xff), uint32(0xffff_ffff), false, uint64(1 << 63)}, [maxFastArgs]uintptr{0xff, 0xffff_ffff, 0, 1 << 63}},
 		{[]any{SEL(8), Class(9), uintptr(10), uint(11)}, [maxFastArgs]uintptr{8, 9, 10, 11}},
+		{[]any{ID(1), Range{Location: 2, Length: 3}, ID(4)}, [maxFastArgs]uintptr{1, 2, 3, 4}},
+		{[]any{Range{Location: 1 << 63, Length: ^uint64(0)}, Range{Location: 5, Length: 6}}, [maxFastArgs]uintptr{1 << 63, ^uintptr(0), 5, 6}},
 	} {
+		a = [maxFastArgs]uintptr{}
+
+		if safeSend && hasRange(c.args) {
+			if packInts(c.args, &a) {
+				t.Errorf("packInts(%v) packed a Range with BQUI_OBJC_SAFE=1", c.args)
+			}
+
+			continue
+		}
+
 		if !packInts(c.args, &a) {
 			t.Fatalf("packInts(%v) rejected integer arguments", c.args)
 		}
@@ -327,11 +364,24 @@ func TestPackInts(t *testing.T) {
 		{named(1)},
 		{rect{}},
 		{ID(1), ID(2), ID(3), ID(4), ID(5)},
+		{ID(1), ID(2), ID(3), Range{}},
+		{Range{}, Range{}, ID(1)},
+		{&Range{}},
 	} {
 		if packInts(args, &a) {
 			t.Errorf("packInts(%T...) accepted, want the purego path", args[0])
 		}
 	}
+}
+
+func hasRange(args []any) bool {
+	for _, a := range args {
+		if _, ok := a.(Range); ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 // TestWithPoolUnlockedGoroutine runs pools on goroutines that are not locked
