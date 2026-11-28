@@ -60,7 +60,8 @@ type ResultsPane struct {
 	fontSize float64
 
 	ticking bool
-	asking  bool // a FetchMore is queued
+	asking  bool   // a FetchMore is queued
+	hint    string // appended to the status while the run is active
 }
 
 func newResultsPane() *ResultsPane {
@@ -113,7 +114,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 		go old.Close()
 	}
 
-	p.run, p.grid, p.cols, p.lines, p.fontSize = r, nil, nil, 0, appkit.GridFontSize()
+	p.run, p.grid, p.cols, p.lines, p.fontSize, p.hint = r, nil, nil, 0, appkit.GridFontSize(), ""
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -171,6 +172,10 @@ func (p *ResultsPane) SetEmptyText(text string) { appkit.SetString(p.empty, text
 
 // Current returns the run being shown (nil before the first run).
 func (p *ResultsPane) Current() *app.Run { return p.run }
+
+// Snapshot returns the shown run's state as of its last update; false
+// when no run is shown.
+func (p *ResultsPane) Snapshot() (app.RunSnapshot, bool) { return p.snap, p.run != nil }
 
 // StatusText returns the status line (smoke checks).
 func (p *ResultsPane) StatusText() string { return objc.GoString(objc.Msg(p.status, "stringValue")) }
@@ -308,9 +313,24 @@ func (p *ResultsPane) setStatus() {
 		text = "Cancelled after " + seconds(s.Elapsed)
 	}
 
+	if p.hint != "" && (s.State == app.RunRunning || s.State == app.RunFetching) {
+		text += " — " + p.hint
+	}
+
 	appkit.SetHidden(p.status, false)
 	appkit.SetString(p.status, text)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), color))
+}
+
+// Hint adds msg to the status line until the shown run ends (a plain
+// notice would be redrawn over by the running status).
+func (p *ResultsPane) Hint(msg string) {
+	if p.run == nil {
+		return
+	}
+
+	p.hint = msg
+	p.setStatus()
 }
 
 func (p *ResultsPane) doneText() string {

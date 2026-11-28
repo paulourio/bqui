@@ -158,7 +158,7 @@ func (p *WorkbooksPane) jobMenu(id uint64) ([]appkit.MenuItem, bool) {
 		{Title: "Open SQL", Run: func() { p.s.OpenJobDoc(r) }},
 		{Title: "Save to Workbook", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
 		{},
-		{Title: "Show Results", Run: func() { p.s.SelectTab(TabResults); p.s.Results.Show(p.s.Runner.OpenJob(r.Ref)) }},
+		{Title: "Show Results", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
 		{Title: "Show Details", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
 		{},
 		{Title: "Copy Job ID", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},

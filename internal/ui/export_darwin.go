@@ -104,18 +104,22 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 			s.status(exportText("Exporting "+name+"…", p))
 		case p.Cancelled:
 			s.exportCancel = nil
+			s.syncControls()
 			s.status("Export cancelled.")
 		case errors.Is(p.Err, app.ErrNoColumns):
 			s.exportCancel = nil
 			s.status("Nothing to export: the table has no columns.")
 		case p.Err != nil:
 			s.exportCancel = nil
+			s.syncControls()
 			s.status("✕ Export failed: " + p.Err.Error())
 		default:
 			s.exportCancel = nil
+			s.syncControls()
 			s.status(exportText("✓ Exported to "+path, p))
 		}
 	})
+	s.syncControls()
 }
 
 // LastExport returns the most recent export progress (smoke checks).

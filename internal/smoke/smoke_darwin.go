@@ -102,7 +102,10 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		pageStats editor.PageStats
 		psErr     error
 		lsp       lspResult
+		ctl       controlsResult
 	)
+
+	launchControls(s, &ctl)
 
 	if ready {
 		selfTest, stErr = s.Editor.RunSelfTest(selfTestSQL, 3, 8, selfTestTimeout)
@@ -169,6 +172,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	rf := refreshFlow(s)
 	phase("snippets")
 	sn := snippetsFlow(s)
+	phase("controls")
+	controlsFlow(s, &ctl)
 	phase("checks")
 
 	queued := time.Now()
@@ -219,6 +224,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		refreshChecks(rep, rf)
 		snippetsChecks(rep, sn)
 		autofitChecks(rep, af)
+		controlsChecks(rep, ctl)
 		pagingChecks(rep, pg)
 		attrChecks(rep, at)
 		noSchemaChecks(rep, ns)

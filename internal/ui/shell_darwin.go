@@ -144,6 +144,11 @@ type Shell struct {
 	exportCancel func()
 	lastExport   app.ExportProgress
 
+	controls       app.Controls // what syncControls last derived
+	controlsSynced bool
+	syntaxError    bool // the editor reports a syntax error
+	blockedRuns    int  // run requests ignored during a run
+
 	opts     Options
 	settings *store.Settings
 	warned   map[string]bool // configuration warnings already logged
@@ -223,6 +228,7 @@ func NewShell(opts Options) (*Shell, error) {
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
 		},
+		OnSyntax: s.onSyntax,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
@@ -316,6 +322,7 @@ func NewShell(opts Options) (*Shell, error) {
 	}
 	s.LoadProjects()
 
+	s.syncControls()
 	objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
 	objc.Msg(s.Window, "makeFirstResponder:", s.Editor.Web.View)
 
@@ -584,11 +591,11 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Enter Full Screen", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
 		}},
 		{Title: "Query", Items: []appkit.MenuItem{
-			{Title: "Run", Key: "\r", Run: func() { s.Editor.RequestRun(false) }},
-			{Title: "Run Statement at Cursor", Key: "\r", Mods: cmd | shift, Run: func() { s.Editor.RequestRun(true) }},
-			{Title: "Stop", Key: ".", Run: s.Stop},
+			{Title: "Run", Key: "\r", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
+			{Title: "Run Statement at Cursor", Key: "\r", Mods: cmd | shift, Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
+			{Title: "Stop", Key: ".", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
-			{Title: "Format", Key: "f", Mods: cmd | shift, Run: func() { s.Editor.Format() }},
+			{Title: "Format", Key: "f", Mods: cmd | shift, Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
 			{Title: "Fix All Lint Problems", Run: func() { s.Editor.FixAll() }},
 			{Title: "Go to Definition", Run: func() { s.Editor.GoToDefinition() }},
 			{},
@@ -637,17 +644,26 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 		{Kind: appkit.ToolbarToggleSidebar},
 		{Kind: appkit.ToolbarSidebarSeparator},
 		{Kind: appkit.ToolbarFlexibleSpace},
-		{ID: "run", Kind: appkit.ToolbarButton, Label: "Run", Symbol: "play.fill", ToolTip: "Run (⌘↩)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.RequestRun(false) }},
-		{ID: "stop", Kind: appkit.ToolbarButton, Label: "Stop", Symbol: "stop.fill", ToolTip: "Stop (⌘.)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: s.Stop},
-		{ID: "format", Kind: appkit.ToolbarButton, Label: "Format", Symbol: "text.alignleft", ToolTip: "Format SQL (⇧⌘F)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.Format() }},
+		{ID: "run", Kind: appkit.ToolbarButton, Label: "Run", Symbol: "play.fill", ToolTip: "Run (⌘↩)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
+		{ID: "stop", Kind: appkit.ToolbarButton, Label: "Stop", Symbol: "stop.fill", ToolTip: "Stop (⌘.)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: s.Stop, Enabled: s.stopEnabled},
+		{ID: "format", Kind: appkit.ToolbarButton, Label: "Format", Symbol: "text.alignleft", ToolTip: "Format SQL (⇧⌘F)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
 		{Kind: appkit.ToolbarInspectorSeparator},
 		{Kind: appkit.ToolbarToggleInspector},
 	}
 }
 
+// runBlockedHint explains an ignored run request.
+const runBlockedHint = "a query is running: Stop it first (⌘.)"
+
 // onRun receives the SQL the editor resolved (selection, statement at the
-// cursor, or whole script) and runs it in the billing project.
+// cursor, or whole script) and runs it in the billing project. While a query
+// runs it is ignored, like the disabled Run command: the editor's own ⌘↩
+// binding reaches here without menu validation.
 func (s *Shell) onRun(req RunRequest) {
+	if s.runBlocked() {
+		return
+	}
+
 	s.runFromEditor(req)
 }
 
@@ -739,6 +755,7 @@ func (s *Shell) showRun(r *app.Run) {
 	s.dropOtherRun(r)
 	s.Results.Show(r)
 	s.JSON.Update(r.Snapshot())
+	s.syncControls()
 }
 
 // ShowRun displays r in both the Results and JSON panes (smoke checks).
@@ -924,6 +941,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 		return
 	}
 
+	s.syncControls()
 	s.JSON.Update(snap)
 
 	pl := plan.FromJob(snap.JobDetails)

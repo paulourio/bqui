@@ -112,6 +112,8 @@ func (s *Shell) updateTitle() {
 	if s.Workbooks != nil {
 		s.Workbooks.markActive()
 	}
+
+	s.syncControls()
 }
 
 // keepChanges asks before replacing edited text; false cancels.

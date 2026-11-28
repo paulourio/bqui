@@ -739,6 +739,10 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 	items := []appkit.MenuItem{
 		{Title: "Open", Run: func() { p.s.OpenLibraryQuery(q.Path) }},
 		{Title: "Run", Run: func() {
+			if p.s.runBlocked() {
+				return
+			}
+
 			if _, body, err := store.ReadQuery(q.Path); err == nil {
 				p.s.RunSQL(body)
 			}

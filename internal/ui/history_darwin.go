@@ -304,7 +304,12 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 
 	items := []appkit.MenuItem{
 		{Title: "Open Query in Editor", Run: func() { p.openInEditor(i) }},
-		{Title: "Run Again", Run: func() { p.s.SelectTab(TabResults); p.s.RunSQL(r.SQL) }},
+		{Title: "Run Again", Run: func() {
+			if !p.s.runBlocked() {
+				p.s.SelectTab(TabResults)
+				p.s.RunSQL(r.SQL)
+			}
+		}},
 	}
 
 	if r.Ref.JobID == "" {
