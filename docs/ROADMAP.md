@@ -850,17 +850,14 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
     - REST decoding (`bq.DecodeRows`) spends 21% in map lookups over the API client's `map[string]any` cells. A streaming decoder of the raw JSON would avoid them.
 
 **Still owed**
-- **Shipping the bqlang branch.** Merge `perf/bqls` into bqlang master, then tag a release and bump bqui's `go.mod`.
-  - Four hunks in `internal/analysis/engine.go` conflict with uncommitted bqlang work.
-  - The merge must also make `rescanIfDirtyLocked` compute `triggerMask` with `syntax.ScanWithFlags`, or that mask goes stale silently.
-  - bqlang renamed its custom methods to `bqpls/…`, so the bump must land together with `f8f8ae9` from bqui's `feat/config`. Without it, the cost bar and Run Statement at Cursor stop working, and three bridge tests fail.
-- **Editor main-thread lag.** Round 2 did not reproduce the 586 ms reading (see above), but the matrix ran on a busy host. Repeat it on an idle one before the bump.
+- **Releasing bqlang.** `perf/bqls` is merged into bqlang master, with the trigger mask computed by `syntax.ScanWithFlags`, and bqui follows the `bqpls` rename (`3398846`). bqui already builds against that work through the pseudo-version of bqlang `81a4305`. What remains is a bqlang release tag (v1.3.0) and switching `go.mod` to it, both waiting for the user's OK because the tag is public and cached by the Go proxy.
+- **Editor main-thread lag.** Round 2 did not reproduce the 586 ms reading (see above), but the matrix ran on a busy host. Repeat it on an idle one.
 - **Wall-clock A/B on an idle host** for every item of both rounds, with warmed trials: `make vm-profile PROFILE_ONLY=<phases>` before and after. Include `query` in the list, because the other grid phases read its rows, and `query-storage` for the `-storage` phases.
 - **Real Apple silicon** (see "Verification still owed"):
   - Run `go test ./internal/objc ./internal/appkit` and `BQUI_OBJC_SAFE=0 go test ./internal/appkit` once. The round-2 objc primitive is linked and reviewed for arm64 but has never run there, and a slip could hang the app at launch, since autorelease pools use it. Until that run passes, arm64 builds start in safe mode and get none of the round-2 bridge gains; then flip the default in `safeMode` (`internal/objc/call_darwin.go`).
   - cell geometry at 2x, where half-point rounding and the prototype text height are unverified;
   - moving a window between 1x and 2x displays.
-- **Live BigQuery check** of the raw REST fetch: `go test -tags live ./internal/app -run Live` and `go test -tags 'e2e live' ./internal/e2e -run Tier4`.
+- **Live BigQuery check** of the raw REST fetch. Partly done: the 2026-11-28 live probes (`TestLiveBigRowPaths`, `TestLiveJobless`, `TestLiveSmallPaths`, `TestLivePreview`) read real results through the Runner's REST and Storage paths. Still owed: `go test -tags 'e2e live' ./internal/e2e -run Tier4`.
 - **Measurement gaps (bqlang):**
   - disk-cache misses with a real clock, where each missing table is queried again every 5 s;
   - more than 4,096 distinct missing tables, which clears the miss memo in the middle of a pass.
@@ -996,7 +993,7 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
 
 bqui and the bqlang tools share one configuration file, specified in bqlang's `docs/config.md`. A query follows the nearest `.bqlang/config.toml` above it, which decides `[format]`, `[lint]` and `[cost]`; the user file (`~/Library/Application Support/bqlang/config.toml`) fills in when no folder file exists and always supplies `[labels]`, the byte limit and `[ui]`. The design choices came from a planning session with the user: one file, sections named for users, no project, dataset or location, labels where the specific level wins, and the walk stopping below the home folder. A later session renamed the folder file from `bqlang.toml` to `.bqlang/config.toml` before any release: the `.bqlang` folder leaves room for snippets (`.bqlang/snippets/`), `.bq.toml` read as a file of Google's `bq` CLI, and folder and user files now share the `bqlang/config.toml` layout.
 
-- **Done (branch `feat/config`, with bqlang branch `worktree-feat+config`):**
+- **Done (merged into master on 2026-11-28, with bqlang `81a4305`):**
   - Each query's Monaco model is named after its file (`Workspace.DocPath`), and follows the file when the query or its workbook is renamed. Before this, the fixed URI `file:///bqui/tab-1.sql` hid every folder configuration from bqpls.
   - Model URIs are lowercased, because Monaco 0.57's LSP client lowercases them in `didOpen` but not in requests.
   - One `bqconfig.Loader` serves runs and the in-process bqpls. Runs carry the job labels and the strictest `max_bytes_billed`.
@@ -1004,8 +1001,8 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
   - The byte limit, cost warning and spill limit moved from `settings.json` to the user file, once; Settings keeps location and default dataset and opens the user file ("Open bqlang Settings File").
   - Coming to the front also sends `bqpls/reloadConfig`, so the in-process bqpls re-reads `[format]`, `[lint]` and `[cost]` for the open query after an edit in another editor. Before, its diagnostics kept the old configuration until the query was saved.
   - bqlang renamed `bqls` to `bqpls`, including the custom methods and the settings wrapper; bqui follows.
-  - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`. Not yet run against the `.bqlang/` layout (needs the macOS VM).
-- **Merge order:** the branch needs a bqlang release after v1.2.0. Release bqlang, bump `go.mod`, then merge; until then it builds through an uncommitted `go.work`.
+  - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`. They pass against the `.bqlang/` layout in the VM (2026-11-28).
+- **Release:** bqui requires a pseudo-version of bqlang `81a4305`; the bqlang tag and the `go.mod` switch are pending (see "Releasing bqlang" above).
 - **Open:**
   - Snippets (`snippets/*.code-snippets` in VS Code's format) and keybindings (`keybindings.json`).
   - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query.
@@ -1015,6 +1012,23 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
   - Application state (billing project, pinned and starred) still lives in `settings.json`.
   - In bqlang: removing `schema_dirs` and seeding its tests into the catalog cache; parsing `file://` URIs whose paths contain `#` or `%`; moving `[lint]` cache keys to flags.
   - A smoke check that an external edit of `.bqlang/config.toml` changes the open query's diagnostics on activation (bqlang covers the server side in `lsp/config_reload_test.go`).
+
+### Big results and previews (2026-11-28)
+
+Live probes against BigQuery (`internal/app/*_live_test.go`, build tag `live`) measured how results and previews load, from single rows of 10 MB with nested fields down to a few small rows. The fixes below are in master (`68f4905..02bf76e`). Each A/B ran on the same project and pinned CPUs, before and after.
+
+- **Done:**
+  - Tokens: every request gets the auth provider's current token. Before, a cached token went stale and runs failed with 401 after one hour.
+  - `jobs.query` is read as a stream. When BigQuery creates a job and a Storage session is available, the inline rows are skipped and the rows come from the Storage Read API. Big single rows went from 36.5–42.7 s to 3.4–8.3 s, and 100 wide rows from 14.4 s to 4.5–5.2 s. Small results did not change beyond noise.
+  - The fetch window is bounded in bytes as well as rows: 256 MiB for results, 32 MiB for previews.
+  - The grid is told about the last rows of a burst (a trailing notify), keeps rendered rows sparse, and keeps at least 2 rows in its row cache. The inspector builds heavy value trees off the main thread.
+  - Previews of tables with small rows (1 KiB or less on average) read a 100-row first page through `tabledata.list`; other tables use one Storage stream. A preview reuses the inspector's metadata and opens the session during the table lookup. First rows in the inspector went from 0.97–1.20 s to 0.33–0.43 s, and from the explorer from 1.11–1.44 s to 0.63–0.74 s.
+  - A view's preview times out on its query only, so view previews of big rows now load (16 of 16, against 0 of 16 before).
+- **Regressing regime:** reading a full 1,000-row preview window over REST takes up to 0.4 s longer, because it takes two requests.
+- **Open:**
+  - The first-page cap A/B: `TestLiveSmallPaths` with `BQUI_BIGROW_LIVE_MODES=optional_2k,optional_3k`. Today's 1,000-row cap costs 0.7–0.9 s for results of 1,500–2,000 rows.
+  - An offline A/B of the grid changes (timeline, operations and benchmarks) against `2eee875`.
+  - The inspector still says "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query.
 
 ### Deferred features
 - **Editor:**
