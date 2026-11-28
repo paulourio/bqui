@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
-	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -137,5 +136,5 @@ func (p *WorkbooksPane) JobsExpanded() bool { return p.Outline.IsExpanded(jobsGr
 
 // CollapseJobs folds Job History, as clicking its disclosure arrow would.
 func (p *WorkbooksPane) CollapseJobs() {
-	objc.Msg(p.Outline.View, "collapseItem:", objc.Number(jobsGroupID))
+	p.Outline.Collapse(jobsGroupID, false)
 }

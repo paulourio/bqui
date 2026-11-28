@@ -454,17 +454,12 @@ func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
 		w := math.Floor(sp.min + ratio*(sp.wide-sp.min))
 		usedFixed += w
 
-		if col := objc.Msg(p.schema.View, "tableColumnWithIdentifier:", objc.String(sp.id)); col != objc.Nil {
-			objc.Msg(col, "setWidth:", w)
-		}
+		p.schema.SetColumnWidth(sp.id, w)
 	}
 
 	descW := max(descMin, budget-usedFixed)
-	if col := objc.Msg(p.schema.View, "tableColumnWithIdentifier:", objc.String("description")); col != objc.Nil {
-		objc.Msg(col, "setWidth:", descW)
-	}
-
-	objc.Msg(p.schema.View, "sizeLastColumnToFit")
+	p.schema.SetColumnWidth("description", descW)
+	p.schema.SizeLastColumnToFit()
 	if invalidate {
 		p.schema.InvalidateRowHeights()
 	}

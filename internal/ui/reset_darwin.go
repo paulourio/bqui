@@ -41,7 +41,7 @@ func (s *Shell) ResetLayout() {
 	s.applyDefaultSplits()
 
 	s.Workbooks.collapsed, s.Workbooks.jobsCollapsed = nil, false
-	objc.Msg(s.Explorer.Outline.View, "collapseItem:collapseChildren:", objc.Nil, true)
+	s.Explorer.Outline.Collapse(0, true)
 	s.Explorer.Model.ResetExpansion()
 	s.Inspector.wantSeg = segSchema
 	s.SelectSidebar(SidebarExplorer)

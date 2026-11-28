@@ -890,6 +890,8 @@ func newGridCell(id objc.ID, rowH float64) objc.ID {
 
 // SetRowHeight changes the row height (for a new grid font size).
 func (t *Table) SetRowHeight(h float64) {
+	checkReentrancy("table row height")
+
 	t.rowH = h
 	objc.Msg(t.View, "setRowHeight:", h)
 }
