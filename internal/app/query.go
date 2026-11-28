@@ -490,9 +490,16 @@ func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, sou
 	return nil
 }
 
-// restChunkBytes caps the raw JSON of one spilled REST chunk, so a chunk
-// of wide rows stays cheap to decode on a cache miss.
-const restChunkBytes = 1 << 20
+// restChunkRows and restChunkBytes bound one spilled REST chunk (rows,
+// and raw JSON bytes, 1 KiB per row, so wide rows make shorter chunks).
+// A chunk is one REST page: the grid's chunk cache holds a fixed number
+// of entries, so 10k-row chunks keep a 200k-row result fully cached
+// within the cache's byte budget, where 1024-row chunks held only 32k
+// rows and random scrolling missed on most jumps.
+const (
+	restChunkRows  = restPageRows
+	restChunkBytes = restChunkRows << 10
+)
 
 // restSink stores REST pages in a grid: as raw JSON chunks in a spill
 // file, decoded on demand, or decoded into memory when no spill file
@@ -502,6 +509,8 @@ type restSink struct {
 	spill *results.SpillStore // nil: mem
 	mem   *results.MemoryStore
 	dec   *bq.RowDecoder
+
+	chunkRows, chunkBytes int
 }
 
 func newRESTSink(dir string, fields []results.Field, schema []*bigquery.TableFieldSchema, log *slog.Logger) restSink {
@@ -516,7 +525,7 @@ func newRESTSink(dir string, fields []results.Field, schema []*bigquery.TableFie
 		return restSink{g: results.NewGrid(fields, m), mem: m, dec: dec}
 	}
 
-	return restSink{g: results.NewGrid(fields, spill), spill: spill, dec: dec}
+	return restSink{g: results.NewGrid(fields, spill), spill: spill, dec: dec, chunkRows: restChunkRows, chunkBytes: restChunkBytes}
 }
 
 // appendPage stores a page's "rows" array and returns its row count.
@@ -532,7 +541,7 @@ func (k restSink) appendPage(raw []byte) (int64, error) {
 		return int64(len(rows)), nil
 	}
 
-	chunks, n, err := bq.SplitRows(raw, results.ChunkRows, restChunkBytes)
+	chunks, n, err := bq.SplitRows(raw, k.chunkRows, k.chunkBytes)
 	if err != nil {
 		return 0, err
 	}

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -278,6 +279,14 @@ type spilledREST struct {
 func spillRESTGrid(tb testing.TB, n int) spilledREST {
 	tb.Helper()
 
+	return spillRESTGridSized(tb, n, restChunkRows)
+}
+
+// spillRESTGridSized is spillRESTGrid with chunks of chunkRows rows (and
+// the matching byte cap, 1 KiB per row).
+func spillRESTGridSized(tb testing.TB, n, chunkRows int) spilledREST {
+	tb.Helper()
+
 	schema := FakeOrdersSchema().Fields
 	dec := bq.NewRowDecoder(schema)
 	loads := new(atomic.Int64)
@@ -291,7 +300,10 @@ func spillRESTGrid(tb testing.TB, n int) spilledREST {
 		tb.Fatal(err)
 	}
 
-	sink := restSink{g: results.NewGrid(results.FieldsFromREST(schema), spill), spill: spill, dec: dec}
+	sink := restSink{
+		g: results.NewGrid(results.FieldsFromREST(schema), spill), spill: spill, dec: dec,
+		chunkRows: chunkRows, chunkBytes: chunkRows << 10,
+	}
 
 	for start := 0; start < n; start += restPageRows {
 		page, err := bq.ParseRawPage(restWirePage(tb, start, min(restPageRows, n-start)))
@@ -397,4 +409,113 @@ func BenchmarkRESTChunkLoad(b *testing.B) {
 	}
 
 	_ = sg.sink.spill.Close()
+}
+
+// restChunkSizes are the REST chunk sizes compared by the sweep below.
+var restChunkSizes = []int{1024, 4096, 10_000}
+
+// scrollPass runs viewports at the given first lines and returns the
+// mallocs and chunk decodes per viewport.
+func scrollPass(sg spilledREST, firsts []int64) (allocs, loads float64) {
+	cols := sg.g.Columns()
+
+	var m0, m1 runtime.MemStats
+
+	sg.loads.Store(0)
+	runtime.ReadMemStats(&m0)
+
+	for _, first := range firsts {
+		benchSink += viewport(sg.g, cols, first, restViewLines)
+	}
+
+	runtime.ReadMemStats(&m1)
+	n := float64(len(firsts))
+
+	return float64(m1.Mallocs-m0.Mallocs) / n, float64(sg.loads.Load()) / n
+}
+
+// BenchmarkRESTScrollChunkSizes scrolls a 200k-row spilled REST grid by
+// 410 random jumps (the VM scroll-random phase's count), first on a cold
+// cache, then the same jumps again ("warm"), per chunk size. Run with
+// -benchtime=1x.
+func BenchmarkRESTScrollChunkSizes(b *testing.B) {
+	for _, size := range restChunkSizes {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			var coldA, coldL, warmA, warmL float64
+
+			for b.Loop() {
+				sg := spillRESTGridSized(b, benchRows, size)
+				_, lines, _ := sg.g.Size()
+				rng := rand.New(rand.NewPCG(1, 2))
+
+				firsts := make([]int64, 410)
+				for i := range firsts {
+					firsts[i] = rng.Int64N(lines - restViewLines)
+				}
+
+				coldA, coldL = scrollPass(sg, firsts)
+				warmA, warmL = scrollPass(sg, firsts)
+
+				st := sg.g.CacheStats()
+				b.ReportMetric(float64(st.ChunkEntries), "cached-chunks")
+
+				_ = sg.sink.spill.Close()
+			}
+
+			b.ReportMetric(coldA, "cold-allocs/view")
+			b.ReportMetric(coldL, "cold-loads/view")
+			b.ReportMetric(warmA, "warm-allocs/view")
+			b.ReportMetric(warmL, "warm-loads/view")
+		})
+	}
+}
+
+// BenchmarkRESTChunkLoadSizes is one cache miss per chunk size.
+func BenchmarkRESTChunkLoadSizes(b *testing.B) {
+	for _, size := range restChunkSizes {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			sg := spillRESTGridSized(b, 3*restPageRows, size)
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				if _, err := sg.sink.spill.Load(1); err != nil {
+					b.Fatal(err)
+				}
+			}
+
+			_ = sg.sink.spill.Close()
+		})
+	}
+}
+
+// BenchmarkRetainedHeapRESTChunkSizes reports the heap a spilled REST
+// grid retains after every row was read once, per chunk size, at 200k
+// and 1M rows. Run with -benchtime=1x.
+func BenchmarkRetainedHeapRESTChunkSizes(b *testing.B) {
+	for _, size := range restChunkSizes {
+		for _, n := range []int{benchRows, 1_000_000} {
+			b.Run(fmt.Sprintf("%d/%dk", size, n/1000), func(b *testing.B) {
+				var bytes, objects float64
+
+				for b.Loop() {
+					var keep any
+
+					bytes, objects, keep = retainedHeap(func() any {
+						sg := spillRESTGridSized(b, n, size)
+						scanRows(b, sg.g, n)
+
+						return sg
+					})
+
+					sg, _ := keep.(spilledREST)
+					_ = sg.sink.spill.Close()
+				}
+
+				b.ReportMetric(bytes/(1<<20), "MiB")
+				b.ReportMetric(bytes/float64(n), "B/row")
+				b.ReportMetric(objects/float64(n), "objects/row")
+			})
+		}
+	}
 }
