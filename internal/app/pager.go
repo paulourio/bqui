@@ -7,28 +7,55 @@ import (
 )
 
 // Fetch windows: results load a window of rows, then more on demand (when
-// the grid scrolls near the end), instead of the whole result at once.
+// the grid scrolls near the end), instead of the whole result at once. A
+// window also ends after DefaultFetchWindowBytes of fetched data, so rows
+// of megabytes pause too (10k rows of 10 MiB would otherwise fetch until
+// the spill cap).
 const (
-	DefaultFetchWindow = 10_000
-	PreviewWindow      = 1_000
+	DefaultFetchWindow      = 10_000
+	DefaultFetchWindowBytes = 256 << 20
+	PreviewWindow           = 1_000
 )
 
 // pager is a run's on-demand row fetching state.
 type pager struct {
-	want   atomic.Int64  // rows wanted so far
-	demand chan struct{} // wakes a paused fetcher
-	wg     sync.WaitGroup
+	want        atomic.Int64 // rows wanted so far
+	wantBytes   atomic.Int64 // fetched bytes wanted so far
+	haveBytes   atomic.Int64 // fetched bytes so far (reported by the fetcher)
+	windowBytes int64
+	demand      chan struct{} // wakes a paused fetcher
+	wg          sync.WaitGroup
 }
 
-func newPager(window int64) *pager {
-	p := &pager{demand: make(chan struct{}, 1)}
+func newPager(window, windowBytes int64) *pager {
+	p := &pager{demand: make(chan struct{}, 1), windowBytes: windowBytes}
 	p.want.Store(window)
+	p.wantBytes.Store(windowBytes)
 
 	return p
 }
 
-// FetchMore asks for n more rows than currently loaded (no-op when the
-// results are complete or still loading the current window).
+// raise sets v to at least n.
+func raise(v *atomic.Int64, n int64) {
+	for {
+		cur := v.Load()
+		if cur >= n || v.CompareAndSwap(cur, n) {
+			return
+		}
+	}
+}
+
+// satisfied reports whether the fetcher, having rows rows and bytes bytes,
+// has filled the current window.
+func (p *pager) satisfied(rows, bytes int64) bool {
+	p.haveBytes.Store(bytes)
+
+	return rows >= p.want.Load() || bytes >= p.wantBytes.Load()
+}
+
+// FetchMore asks for n more rows than currently loaded, and another
+// window of bytes (no-op when the results are complete or still loading
+// the current window).
 func (r *Run) FetchMore(n int64) {
 	r.mu.Lock()
 	more := r.snap.More
@@ -43,12 +70,8 @@ func (r *Run) FetchMore(n int64) {
 		rows, _, _ = g.Size()
 	}
 
-	for {
-		cur := r.pager.want.Load()
-		if cur >= rows+n || r.pager.want.CompareAndSwap(cur, rows+n) {
-			break
-		}
-	}
+	raise(&r.pager.want, rows+n)
+	raise(&r.pager.wantBytes, r.pager.haveBytes.Load()+r.pager.windowBytes)
 
 	select {
 	case r.pager.demand <- struct{}{}:
@@ -56,16 +79,17 @@ func (r *Run) FetchMore(n int64) {
 	}
 }
 
-// waitDemand pauses the fetcher until more than have rows are wanted. It
-// returns false when the run is cancelled or closed.
-func (r *Run) waitDemand(ctx context.Context, have int64) bool {
-	if r.pager.want.Load() > have {
+// waitDemand pauses the fetcher, which has rows rows and bytes bytes,
+// until another window is wanted. It returns false when the run is
+// cancelled or closed.
+func (r *Run) waitDemand(ctx context.Context, rows, bytes int64) bool {
+	if !r.pager.satisfied(rows, bytes) {
 		return true
 	}
 
 	r.update(func(s *RunSnapshot) { s.More, s.LoadingMore = true, false })
 
-	for r.pager.want.Load() <= have {
+	for r.pager.satisfied(rows, bytes) {
 		select {
 		case <-ctx.Done():
 			return false

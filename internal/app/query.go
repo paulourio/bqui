@@ -286,8 +286,10 @@ type RunnerOptions struct {
 	OnUpdate func(*Run)
 	SpillDir string
 	// FetchWindow is how many rows load before pausing for demand
-	// (0 = DefaultFetchWindow).
-	FetchWindow int64
+	// (0 = DefaultFetchWindow), FetchWindowBytes how many fetched bytes
+	// (0 = DefaultFetchWindowBytes); whichever comes first.
+	FetchWindow      int64
+	FetchWindowBytes int64
 	// MaxRESTRows caps rows paged over REST when storage is unavailable.
 	MaxRESTRows int64
 	// MaxSpillBytes caps the spill file per run.
@@ -339,6 +341,10 @@ func NewRunner(opts RunnerOptions) *Runner {
 		opts.FetchWindow = DefaultFetchWindow
 	}
 
+	if opts.FetchWindowBytes <= 0 {
+		opts.FetchWindowBytes = DefaultFetchWindowBytes
+	}
+
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -357,7 +363,7 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	rn.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &Run{runner: rn, cancel: cancel, done: make(chan struct{}), pager: newPager(rn.opts.FetchWindow)}
+	r := &Run{runner: rn, cancel: cancel, done: make(chan struct{}), pager: newPager(rn.opts.FetchWindow, rn.opts.FetchWindowBytes)}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
 
 	return r, ctx
@@ -624,6 +630,8 @@ func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field
 // pageREST appends the pages after token, pausing after each window
 // until more rows are wanted.
 func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, job bq.JobRef, token string, loaded int64, ready func()) error {
+	var fetched int64 // raw JSON bytes of the pages after the first
+
 	for token != "" {
 		if loaded >= rn.opts.MaxRESTRows || sink.full(rn.maxSpill.Load()) {
 			r.update(func(s *RunSnapshot) { s.Truncated = true })
@@ -631,10 +639,10 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, job bq.Jo
 			return nil
 		}
 
-		if loaded >= r.pager.want.Load() {
+		if r.pager.satisfied(loaded, fetched) {
 			ready()
 
-			if !r.waitDemand(ctx, loaded) {
+			if !r.waitDemand(ctx, loaded, fetched) {
 				return nil
 			}
 		}
@@ -650,6 +658,7 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, job bq.Jo
 		}
 
 		loaded += n
+		fetched += int64(len(page.Rows))
 		token = page.PageToken
 
 		r.update(func(*RunSnapshot) {})
@@ -721,10 +730,10 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 			return nil
 		}
 
-		if rows, _, _ := g.Size(); rows >= r.pager.want.Load() {
+		if rows, _, _ := g.Size(); r.pager.satisfied(rows, spill.Bytes()) {
 			ready()
 
-			if !r.waitDemand(ctx, rows) {
+			if !r.waitDemand(ctx, rows, spill.Bytes()) {
 				return nil
 			}
 		}
