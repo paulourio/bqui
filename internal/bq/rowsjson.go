@@ -538,16 +538,20 @@ func SplitRows(raw []byte, maxRows, maxBytes int) ([][]byte, int, error) {
 	}
 
 	var (
-		chunks [][]byte
-		cur    []byte
-		inCur  int
-		total  int
+		chunks   [][]byte
+		from, to int // the current chunk's rows, separators included
+		inCur    int
+		total    int
 	)
 
+	// A chunk is "[" + its rows as sent, with their separators, + "]":
+	// one exact-size copy.
 	flush := func() {
 		if inCur > 0 {
-			chunks = append(chunks, append(cur, ']'))
-			cur, inCur = nil, 0
+			c := make([]byte, 0, to-from+2)
+			c = append(append(append(c, '['), raw[from:to]...), ']')
+			chunks = append(chunks, c)
+			inCur = 0
 		}
 	}
 
@@ -566,18 +570,15 @@ func SplitRows(raw []byte, maxRows, maxBytes int) ([][]byte, int, error) {
 			return nil, 0, err
 		}
 
-		row := raw[start:s.i]
-		if inCur >= maxRows || inCur > 0 && len(cur)+len(row)+2 > maxBytes {
+		if inCur >= maxRows || inCur > 0 && s.i-from+2 > maxBytes {
 			flush()
 		}
 
 		if inCur == 0 {
-			cur = append(make([]byte, 0, min(maxBytes, len(raw)-start+2)), '[')
-		} else {
-			cur = append(cur, ',')
+			from = start
 		}
 
-		cur = append(cur, row...)
+		to = s.i
 		inCur++
 		total++
 	}
