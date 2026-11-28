@@ -330,6 +330,7 @@
     },
     requestRun: function (atCursor) { if (state.editor) app('run', runPayload(atCursor)); },
     format: function () { if (state.editor) state.editor.getAction('editor.action.formatDocument').run(); },
+    fixAll: function () { if (state.editor) state.editor.getAction('bqui.fixAll').run(); },
     action: function (id) {
       var ed = state.editor;
       if (!ed) return;
@@ -629,6 +630,21 @@
 
     nativeClipboardReads();
     markGutter(ed);
+
+    // Fix All applies bqpls' safe lint fixes (source.fixAll.bqpls). Monaco's
+    // own editor.action.fixAll stays disabled: the LSP client registers its
+    // code action provider without listing the kinds it provides, and that
+    // action's precondition asks for source.fixAll among them. The generic
+    // code action command has no such precondition.
+    ed.addAction({
+      id: 'bqui.fixAll',
+      label: 'Fix All Lint Problems',
+      contextMenuGroupId: '1_modification',
+      contextMenuOrder: 2,
+      run: function (e) {
+        e.trigger('bqui', 'editor.action.codeAction', { kind: 'source.fixAll', apply: 'first' });
+      },
+    });
 
     var K = monaco.KeyMod, C = monaco.KeyCode;
     ed.addCommand(K.CtrlCmd | C.Enter, function () { window.bqui.requestRun(false); });

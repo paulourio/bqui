@@ -578,6 +578,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Stop", Key: ".", Run: s.Stop},
 			{},
 			{Title: "Format", Key: "f", Mods: cmd | shift, Run: func() { s.Editor.Format() }},
+			{Title: "Fix All Lint Problems", Run: func() { s.Editor.FixAll() }},
 			{Title: "Go to Definition", Run: func() { s.Editor.GoToDefinition() }},
 			{},
 			{Title: "BigQuery Session Mode", Run: s.ToggleSessionMode, Checked: s.sessionOn},

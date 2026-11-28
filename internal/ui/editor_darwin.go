@@ -348,6 +348,11 @@ func (p *EditorPane) Format() {
 	p.Web.Eval("window.bqui&&window.bqui.format()")
 }
 
+// FixAll applies bqpls' safe lint fixes to the document.
+func (p *EditorPane) FixAll() {
+	p.Web.Eval("window.bqui&&window.bqui.fixAll()")
+}
+
 // Focus moves keyboard focus into Monaco.
 func (p *EditorPane) Focus() {
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
