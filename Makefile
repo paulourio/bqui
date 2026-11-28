@@ -70,11 +70,25 @@ vm-smoke: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-smoke-locked
 
+# AppKit reports table reentrancy through os_log; the log file only holds
+# what reaches stderr. VM_TABLE_LOG (run in the VM after the app exits,
+# with $$t0 set to the launch time) appends this bundle's warnings from
+# the unified log to log file $(1), after a pause for late entries.
+# VM_TABLE_CHECK sets rc=1 when $(1) holds such a warning (from either
+# source) or a Go detector stack.
+VM_TABLE_WARNING := reentrant operation in its NSTableView delegate
+VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
+	--predicate "processImagePath CONTAINS \"/$(VM_DIR)/bqui.app/\" AND eventMessage CONTAINS \"$(VM_TABLE_WARNING)\"" \
+	| grep "$(VM_TABLE_WARNING)" >> $(1)
+VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
+	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
+
 vm-smoke-locked:
-	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
-		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; cat $(VM_DIR)/smoke.log; \
-		n=$$(grep -c "WARNING: Application performed" $(VM_DIR)/smoke.log); \
-		if [ "$$n" -gt 0 ]; then echo "note: $$n AppKit table reentrancy warnings (known issue, see ROADMAP M8)"; fi; exit $$rc'
+	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
+		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
+		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
+		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
+		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'
 	rm -rf $(DIST)/smoke-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm
 	cat $(DIST)/smoke-vm/report.json
 
