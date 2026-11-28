@@ -65,6 +65,16 @@ func decodeGenericPage(body []byte) ([][]any, error) {
 	return bq.DecodeRows(resp.Schema.Fields, resp.Rows)
 }
 
+// decodeRawPage is ResultPageRaw's parse followed by a RowDecoder.
+func decodeRawPage(body []byte) ([][]any, error) {
+	page, err := bq.ParseRawPage(body)
+	if err != nil {
+		return nil, err
+	}
+
+	return bq.DecodeRowsJSON(page.Schema.Fields, page.Rows)
+}
+
 func decodeGenericRows(fields []*bigquery.TableFieldSchema, raw []byte) ([][]any, error) {
 	var rows []*bigquery.TableRow
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -74,15 +84,16 @@ func decodeGenericRows(fields []*bigquery.TableFieldSchema, raw []byte) ([][]any
 	return bq.DecodeRows(fields, rows)
 }
 
-// memoryRESTGrid ingests n rows as wire pages into a MemoryStore grid.
-func memoryRESTGrid(tb testing.TB, n int) *results.Grid {
+// memoryRESTGrid ingests n rows as wire pages into a MemoryStore grid,
+// decoding each body with decode.
+func memoryRESTGrid(tb testing.TB, n int, decode func([]byte) ([][]any, error)) *results.Grid {
 	tb.Helper()
 
 	m := &results.MemoryStore{}
 	g := results.NewGrid(results.FieldsFromREST(FakeOrdersSchema().Fields), m)
 
 	for start := 0; start < n; start += restPageRows {
-		rows, err := decodeGenericPage(restWirePage(tb, start, min(restPageRows, n-start)))
+		rows, err := decode(restWirePage(tb, start, min(restPageRows, n-start)))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -97,15 +108,17 @@ func memoryRESTGrid(tb testing.TB, n int) *results.Grid {
 func BenchmarkRESTPageFromJSON(b *testing.B) {
 	body := restWirePage(b, 0, restPageRows)
 
-	b.Run("generic", func(b *testing.B) {
-		b.ReportAllocs()
+	for name, decode := range map[string]func([]byte) ([][]any, error){"generic": decodeGenericPage, "raw": decodeRawPage} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
 
-		for b.Loop() {
-			if _, err := decodeGenericPage(body); err != nil {
-				b.Fatal(err)
+			for b.Loop() {
+				if _, err := decode(body); err != nil {
+					b.Fatal(err)
+				}
 			}
-		}
-	})
+		})
+	}
 }
 
 // BenchmarkDecodeRESTChunk decodes one 1024-row "rows" array.
@@ -141,38 +154,64 @@ func BenchmarkRESTIngest(b *testing.B) {
 	body := restWirePage(b, 0, restPageRows)
 	fields := results.FieldsFromREST(FakeOrdersSchema().Fields)
 
-	b.Run("memory", func(b *testing.B) {
-		b.ReportAllocs()
+	for name, decode := range map[string]func([]byte) ([][]any, error){"memory": decodeGenericPage, "rawmemory": decodeRawPage} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
 
-		for b.Loop() {
-			rows, err := decodeGenericPage(body)
-			if err != nil {
-				b.Fatal(err)
+			for b.Loop() {
+				rows, err := decode(body)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				m := &results.MemoryStore{}
+				results.AppendRows(results.NewGrid(fields, m), m, rows)
 			}
+		})
+	}
+}
 
-			m := &results.MemoryStore{}
-			results.AppendRows(results.NewGrid(fields, m), m, rows)
-		}
-	})
+// retainedHeap is heapDelta with two collections after build: one GC
+// leaves sync.Pool victims alive, and encoding/json pools a buffer the
+// size of the last page body, which would count as retained rows.
+func retainedHeap(build func() any) (bytes, objects float64, keep any) {
+	var m0, m1 runtime.MemStats
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+
+	keep = build()
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+
+	return float64(m1.HeapAlloc) - float64(m0.HeapAlloc), float64(m1.HeapObjects) - float64(m0.HeapObjects), keep
 }
 
 // BenchmarkRetainedHeapRESTSizes reports the heap a REST grid retains
 // after ingesting 10k, 100k and 1M rows of wire pages.
 func BenchmarkRetainedHeapRESTSizes(b *testing.B) {
 	for _, n := range []int{10_000, 100_000, 1_000_000} {
-		b.Run(fmt.Sprintf("memory/%dk", n/1000), func(b *testing.B) {
-			var bytes, objects float64
+		for _, v := range []struct {
+			name   string
+			decode func([]byte) ([][]any, error)
+		}{{"memory", decodeGenericPage}, {"rawmemory", decodeRawPage}} {
+			b.Run(fmt.Sprintf("%s/%dk", v.name, n/1000), func(b *testing.B) {
+				var bytes, objects float64
 
-			for b.Loop() {
-				var keep any
+				for b.Loop() {
+					var keep any
 
-				bytes, objects, keep = heapDelta(func() any { return memoryRESTGrid(b, n) })
-				runtime.KeepAlive(keep)
-			}
+					bytes, objects, keep = retainedHeap(func() any { return memoryRESTGrid(b, n, v.decode) })
+					runtime.KeepAlive(keep)
+				}
 
-			b.ReportMetric(bytes/float64(n), "B/row")
-			b.ReportMetric(objects/float64(n), "objects/row")
-		})
+				b.ReportMetric(bytes/float64(n), "B/row")
+				b.ReportMetric(objects/float64(n), "objects/row")
+			})
+		}
 	}
 }
 
@@ -201,7 +240,7 @@ func benchRESTViewport(b *testing.B, g *results.Grid, random bool) {
 }
 
 func BenchmarkRESTViewport(b *testing.B) {
-	g := memoryRESTGrid(b, benchRows)
+	g := memoryRESTGrid(b, benchRows, decodeGenericPage)
 
 	b.Run("memory/random", func(b *testing.B) { benchRESTViewport(b, g, true) })
 	b.Run("memory/sequential", func(b *testing.B) { benchRESTViewport(b, g, false) })

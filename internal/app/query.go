@@ -27,6 +27,29 @@ type QueryBackend interface {
 
 var _ QueryBackend = (*bq.Client)(nil)
 
+// rawPager is an optional QueryBackend method: result pages whose rows
+// stay raw JSON, so they decode without the generic map[string]any tree.
+type rawPager interface {
+	ResultPageRaw(ctx context.Context, job bq.JobRef, pageToken string, maxRows int64) (*bq.RawPage, error)
+}
+
+var _ rawPager = (*bq.Client)(nil)
+
+// resultPage fetches a page with raw rows, re-encoding the decoded page
+// of backends without raw access.
+func (rn *Runner) resultPage(ctx context.Context, job bq.JobRef, token string, maxRows int64) (*bq.RawPage, error) {
+	if rp, ok := rn.opts.Backend.(rawPager); ok {
+		return rp.ResultPageRaw(ctx, job, token, maxRows)
+	}
+
+	page, err := rn.opts.Backend.ResultPage(ctx, job, token, maxRows)
+	if err != nil {
+		return nil, err
+	}
+
+	return bq.RawPageFrom(page)
+}
+
 // StorageSession streams a table through the Storage Read API.
 type StorageSession interface {
 	RawBatches(ctx context.Context) iter.Seq2[bqstorage.RawBatch, error]
@@ -475,6 +498,8 @@ func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field
 		s.Grid, s.Source, s.State = g, "rest", RunFetching
 	})
 
+	dec := bq.NewRowDecoder(schema)
+
 	return r.fetchInBackground(func(ready func()) error {
 		loaded := int64(len(first))
 
@@ -493,12 +518,12 @@ func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field
 				}
 			}
 
-			page, err := rn.opts.Backend.ResultPage(ctx, job, token, restPageRows)
+			page, err := rn.resultPage(ctx, job, token, restPageRows)
 			if err != nil {
 				return err
 			}
 
-			rows, err := bq.DecodeRows(schema, page.Rows)
+			rows, err := dec.Decode(page.Rows)
 			if err != nil {
 				return err
 			}
@@ -643,7 +668,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		}
 	}
 
-	page, err := rn.opts.Backend.ResultPage(ctx, ref, "", restPageRows)
+	page, err := rn.resultPage(ctx, ref, "", restPageRows)
 	if err != nil {
 		return err
 	}
@@ -652,7 +677,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return nil
 	}
 
-	rows, err := bq.DecodeRows(page.Schema.Fields, page.Rows)
+	rows, err := bq.DecodeRowsJSON(page.Schema.Fields, page.Rows)
 	if err != nil {
 		return err
 	}
