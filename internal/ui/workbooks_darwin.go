@@ -98,8 +98,13 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 }
 
 func symbolButton(symbol, tip string, fn func()) objc.ID {
+	return imageButton(appkit.SymbolImage(symbol, tip), tip, fn)
+}
+
+// imageButton is a borderless image-only button whose tooltip names it.
+func imageButton(img objc.ID, tip string, fn func()) objc.ID {
 	b := objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
-		appkit.SymbolImage(symbol, tip), objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
+		img, objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
 	objc.Msg(b, "setBordered:", false)
 	objc.Msg(b, "setToolTip:", objc.String(tip))
 
