@@ -36,6 +36,13 @@ type QueryRequest struct {
 	MaxInlineRows int64
 	// RequireJob forces a job (needed for query plans of fast queries).
 	RequireJob bool
+	// SkipJobRows is set by callers that read a job's results from its
+	// destination table (Storage Read API): when BigQuery creates a job,
+	// the inline rows are dropped once they cannot be the whole result or
+	// are slow to arrive (they stream at ~0.3 MB/s), and polls ask for
+	// none. QueryResult.RowsSkipped reports it. Jobless answers keep their
+	// rows.
+	SkipJobRows bool
 	// Session mode: CreateSession starts a session; SessionID joins one.
 	CreateSession bool
 	SessionID     string
@@ -53,6 +60,7 @@ type QueryResult struct {
 	Schema      *bigquery.TableSchema
 	TotalRows   uint64
 	Rows        []*bigquery.TableRow // first page, inline
+	RowsSkipped bool                 // the first page was not read (QueryRequest.SkipJobRows)
 	PageToken   string               // more rows via getQueryResults
 	Destination *TableRef            // anonymous or explicit result table
 	CacheHit    bool
@@ -78,13 +86,13 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 
 	started := time.Now()
 
-	resp, err := c.svc.Jobs.Query(project, c.queryRequest(req)).Context(ctx).Do()
+	resp, skipped, err := c.postQuery(ctx, project, c.queryRequest(req), req.SkipJobRows)
 	if err != nil {
 		return nil, fmt.Errorf("bq: query: %w", err)
 	}
 
 	res := fromQueryResponse(resp)
-	res.DryRun = req.DryRun
+	res.DryRun, res.RowsSkipped = req.DryRun, skipped
 
 	if res.Job != nil && req.OnJob != nil {
 		req.OnJob(*res.Job)
@@ -183,10 +191,15 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 		return fmt.Errorf("%w: incomplete query without a job reference", ErrQueryFailed)
 	}
 
+	rows := firstPositive(req.MaxInlineRows, defaultInlineRows)
+	if req.SkipJobRows {
+		rows = 0 // read from the destination table
+	}
+
 	for {
 		call := c.svc.Jobs.GetQueryResults(res.Job.Project, res.Job.JobID).
 			TimeoutMs(pollWait.Milliseconds()).
-			MaxResults(firstPositive(req.MaxInlineRows, defaultInlineRows)).
+			MaxResults(rows).
 			FormatOptionsUseInt64Timestamp(true).
 			Context(ctx)
 		if res.Job.Location != "" {
@@ -206,6 +219,7 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 			res.Schema, res.Rows, res.PageToken = qr.Schema, qr.Rows, qr.PageToken
 			res.TotalRows, res.CacheHit = qr.TotalRows, qr.CacheHit
 			res.BytesProc, res.DMLAffected = qr.TotalBytesProcessed, qr.NumDmlAffectedRows
+			res.RowsSkipped = rows == 0 && qr.TotalRows > 0
 
 			return nil
 		}
@@ -240,6 +254,14 @@ func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 		res.Destination = &TableRef{Project: d.ProjectId, Dataset: d.DatasetId, Table: d.TableId}
 	}
 
+	if res.CreationReason == "" && job.JobCreationReason != nil {
+		res.CreationReason = job.JobCreationReason.Code
+	}
+
+	if res.QueryID == "" {
+		res.QueryID = res.Job.JobID // a job's query id is its job id
+	}
+
 	if st := job.Statistics; st != nil {
 		res.SlotMs = st.TotalSlotMs
 
@@ -247,6 +269,10 @@ func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 			res.Statement = q.StatementType
 			res.BytesBilled = q.TotalBytesBilled
 			res.CacheHit = q.CacheHit
+
+			if res.BytesProc == 0 {
+				res.BytesProc = q.TotalBytesProcessed
+			}
 		}
 
 		if st.SessionInfo != nil && res.SessionID == "" {

@@ -1,0 +1,185 @@
+package bq
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+	"google.golang.org/api/googleapi"
+)
+
+// inlineRowsWait bounds how long a jobs.query response that names a job
+// may spend sending its rows when the caller reads job results elsewhere
+// (QueryRequest.SkipJobRows). BigQuery streams rows at ~0.2–0.4 MB/s (a
+// 10 MB row takes ~36 s) while the Storage Read API reads them at tens of
+// MB/s after ~0.7 s of setup; a page of 1000 small rows (~550 KB) arrives
+// in ~0.3 s and stays inline. A variable for tests.
+var inlineRowsWait = time.Second
+
+// postQuery sends jobs.query as the generated JobsQueryCall does and
+// decodes the response as it streams in. With skipJobRows, the rows of a
+// response that names a job are dropped when they cannot be the whole
+// result (totalRows beyond maxRows) or take longer than inlineRowsWait;
+// skipped reports that. Jobless responses are always read in full: their
+// rows exist nowhere else.
+func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.QueryRequest, skipJobRows bool) (resp *bigquery.QueryResponse, skipped bool, err error) {
+	body, err := json.Marshal(qr)
+	if err != nil {
+		return nil, false, err
+	}
+
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(rctx, http.MethodPost,
+		googleapi.ResolveRelative(c.svc.BasePath, "projects/{+projectId}/queries")+"?alt=json&prettyPrint=false", bytes.NewReader(body))
+	if err != nil {
+		return nil, false, err
+	}
+
+	googleapi.Expand(req.URL, map[string]string{"projectId": project})
+	req.Header.Set("User-Agent", googleapi.UserAgent)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := c.raw.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+
+		return nil, false, err
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	if err = googleapi.CheckResponse(res); err != nil {
+		return nil, false, err
+	}
+
+	resp, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, cancel)
+	if err != nil && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+
+	return resp, skipped, err
+}
+
+// readQueryResponse decodes a jobs.query body field by field. BigQuery
+// sends schema, jobReference and totalRows before the rows, so whether the
+// rows are needed is known when they start. cut cancels the request when
+// the rows run past inlineRowsWait.
+func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut context.CancelFunc) (*bigquery.QueryResponse, bool, error) {
+	dec := json.NewDecoder(body)
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false, fmt.Errorf("bq: query response is not an object: %v (%w)", tok, err)
+	}
+
+	var (
+		resp    bigquery.QueryResponse
+		meta    = map[string]json.RawMessage{}
+		skipped bool
+	)
+
+	for !skipped && dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, false, fmt.Errorf("bq: query response: %w", err)
+		}
+
+		if key, _ := tok.(string); key != "rows" {
+			var v json.RawMessage
+			if err = dec.Decode(&v); err != nil {
+				return nil, false, fmt.Errorf("bq: query response %s: %w", key, err)
+			}
+
+			meta[key] = v
+
+			continue
+		}
+
+		if skipped, err = readRows(dec, meta, &resp.Rows, maxRows, skipJobRows, cut); err != nil {
+			return nil, false, fmt.Errorf("bq: query response rows: %w", err)
+		}
+	}
+
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if err := json.Unmarshal(raw, &resp); err != nil { // keeps resp.Rows: meta has none
+		return nil, false, fmt.Errorf("bq: query response: %w", err)
+	}
+
+	if skipped {
+		// Rows are only sent for a finished query; what follows them
+		// (cache hit, bytes, statement, creation reason) comes from jobs.get.
+		resp.Rows, resp.JobComplete = nil, true
+	}
+
+	return &resp, skipped, nil
+}
+
+// readRows decodes the rows array, or (with skipJobRows, for a response
+// naming a job) leaves it unread when it cannot be the whole result and
+// abandons it when it takes longer than inlineRowsWait.
+func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *[]*bigquery.TableRow, maxRows int64,
+	skipJobRows bool, cut context.CancelFunc,
+) (skipped bool, err error) {
+	if _, job := meta["jobReference"]; !skipJobRows || !job {
+		return false, dec.Decode(rows)
+	}
+
+	if total, ok := totalRowsOf(meta); ok && total > uint64(max(0, maxRows)) {
+		return true, nil
+	}
+
+	return decodeRowsWithin(dec, rows, cut)
+}
+
+// decodeRowsWithin decodes the rows array unless it takes longer than
+// inlineRowsWait, in which case cut aborts the request and the rows are
+// reported skipped.
+func decodeRowsWithin(dec *json.Decoder, rows *[]*bigquery.TableRow, cut context.CancelFunc) (bool, error) {
+	var late atomic.Bool
+
+	timer := time.AfterFunc(inlineRowsWait, func() {
+		late.Store(true)
+		cut()
+	})
+
+	err := dec.Decode(rows)
+	timer.Stop()
+
+	if late.Load() {
+		*rows = nil
+
+		return true, nil
+	}
+
+	return false, err
+}
+
+// totalRowsOf reads totalRows (a decimal string) from decoded metadata.
+func totalRowsOf(meta map[string]json.RawMessage) (uint64, bool) {
+	raw, ok := meta["totalRows"]
+	if !ok {
+		return 0, false
+	}
+
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return 0, false
+	}
+
+	n, err := strconv.ParseUint(s, 10, 64)
+
+	return n, err == nil
+}

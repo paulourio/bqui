@@ -1,0 +1,239 @@
+package bq
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/api/option"
+)
+
+// streamBQ serves jobs.query bodies the way BigQuery does: schema,
+// jobReference and totalRows first, then the rows, sent slowly (BigQuery
+// streams rows at ~0.3 MB/s: a 10 MB row takes ~36 s), then metadata.
+type streamBQ struct {
+	job      bool          // the response names a job
+	total    int           // totalRows
+	rows     int           // rows in the body
+	rowDelay time.Duration // pause before each row
+	polls    atomic.Int32  // getQueryResults calls
+	pollMax  atomic.Value  // maxResults of the last poll
+	pending  bool          // the query response is incomplete (no rows)
+}
+
+func (f *streamBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/bigquery/v2")
+	flush := func() {
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	switch {
+	case r.Method == http.MethodPost && path == "/projects/p/queries":
+		ref := ""
+		if f.job {
+			ref = `"jobReference":{"projectId":"p","jobId":"job_s","location":"US"},`
+		}
+
+		if f.pending {
+			_, _ = fmt.Fprintf(w, `{"kind":"bigquery#queryResponse",%s"jobComplete":false}`, ref)
+
+			return
+		}
+
+		_, _ = fmt.Fprintf(w, `{"kind":"bigquery#queryResponse","schema":{"fields":[{"name":"n","type":"INTEGER"}]},%s"totalRows":"%d","rows":[`, ref, f.total)
+		flush()
+
+		for i := range f.rows {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(f.rowDelay):
+			}
+
+			if i > 0 {
+				_, _ = w.Write([]byte(","))
+			}
+
+			_, _ = fmt.Fprintf(w, `{"f":[{"v":"%d"}]}`, i)
+			flush()
+		}
+
+		_, _ = w.Write([]byte(`],"totalBytesProcessed":"5","jobComplete":true,"cacheHit":true,"queryId":"q_s","statementType":"SELECT"}`))
+	case r.Method == http.MethodGet && path == "/projects/p/queries/job_s":
+		f.polls.Add(1)
+		f.pollMax.Store(r.URL.Query().Get("maxResults"))
+
+		_, _ = fmt.Fprintf(w, `{"jobComplete":true,"schema":{"fields":[{"name":"n","type":"INTEGER"}]},"totalRows":"%d","jobReference":{"projectId":"p","jobId":"job_s","location":"US"}}`, f.total)
+	case r.Method == http.MethodGet && path == "/projects/p/jobs/job_s":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jobReference":      map[string]any{"projectId": "p", "jobId": "job_s", "location": "US"},
+			"status":            map[string]any{"state": "DONE"},
+			"jobCreationReason": map[string]any{"code": "LARGE_RESULTS"},
+			"configuration": map[string]any{"query": map[string]any{
+				"destinationTable": map[string]any{"projectId": "p", "datasetId": "_anon", "tableId": "anon_s"},
+			}},
+			"statistics": map[string]any{"query": map[string]any{"statementType": "SELECT", "totalBytesProcessed": "5", "cacheHit": true}},
+		})
+	default:
+		http.Error(w, `{"error":{"code":404,"message":"not found"}}`, http.StatusNotFound)
+	}
+}
+
+func newStreamClient(t *testing.T, f *streamBQ) *Client {
+	t.Helper()
+
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint(srv.URL + "/bigquery/v2/")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c
+}
+
+func withInlineRowsWait(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	old := inlineRowsWait
+	inlineRowsWait = d
+
+	t.Cleanup(func() { inlineRowsWait = old })
+}
+
+// A job whose rows trickle in past the wait is cut: the rows are left for
+// the Storage Read API, the job's metadata comes from jobs.get.
+func TestQuerySkipsSlowJobRows(t *testing.T) {
+	withInlineRowsWait(t, 50*time.Millisecond)
+
+	f := &streamBQ{job: true, total: 1, rows: 1, rowDelay: 10 * time.Second}
+	c := newStreamClient(t, f)
+
+	start := time.Now()
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Query waited %v for rows it skips", d)
+	}
+
+	if !res.RowsSkipped || len(res.Rows) != 0 || res.TotalRows != 1 {
+		t.Fatalf("skipped = %v, rows = %d, total = %d", res.RowsSkipped, len(res.Rows), res.TotalRows)
+	}
+
+	if res.Destination == nil || res.Destination.Table != "anon_s" || res.Statement != "SELECT" ||
+		res.BytesProc != 5 || !res.CacheHit || res.CreationReason != "LARGE_RESULTS" {
+		t.Fatalf("metadata after the cut = %+v", res)
+	}
+}
+
+// More rows than the first page can hold: the Runner reads them all from
+// the destination anyway, so none are read here, however fast they come.
+func TestQuerySkipsPartialJobPage(t *testing.T) {
+	withInlineRowsWait(t, time.Hour)
+
+	f := &streamBQ{job: true, total: 5000, rows: 1000, rowDelay: 10 * time.Second}
+	c := newStreamClient(t, f)
+
+	start := time.Now()
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if d := time.Since(start); d > 5*time.Second || !res.RowsSkipped || len(res.Rows) != 0 {
+		t.Fatalf("after %v: skipped = %v, rows = %d", d, res.RowsSkipped, len(res.Rows))
+	}
+}
+
+// Rows that arrive within the wait are kept: small job results stay inline
+// (Storage would add ~0.7 s).
+func TestQueryKeepsFastJobRows(t *testing.T) {
+	withInlineRowsWait(t, 5*time.Second)
+
+	f := &streamBQ{job: true, total: 3, rows: 3}
+	c := newStreamClient(t, f)
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.RowsSkipped || len(res.Rows) != 3 || res.QueryID != "q_s" || res.BytesProc != 5 {
+		t.Fatalf("skipped = %v, rows = %d, result = %+v", res.RowsSkipped, len(res.Rows), res)
+	}
+}
+
+// Jobless answers carry the only copy of their rows: never cut, however
+// slow (BigQuery bounds them at ~2 MB).
+func TestQueryReadsJoblessRows(t *testing.T) {
+	withInlineRowsWait(t, time.Millisecond)
+
+	f := &streamBQ{total: 3, rows: 3, rowDelay: 20 * time.Millisecond}
+	c := newStreamClient(t, f)
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Job != nil || res.RowsSkipped || len(res.Rows) != 3 {
+		t.Fatalf("job = %v, skipped = %v, rows = %d", res.Job, res.RowsSkipped, len(res.Rows))
+	}
+}
+
+// Without SkipJobRows every row is read, as before.
+func TestQueryReadsJobRowsByDefault(t *testing.T) {
+	withInlineRowsWait(t, time.Millisecond)
+
+	f := &streamBQ{job: true, total: 2, rows: 2, rowDelay: 20 * time.Millisecond}
+	c := newStreamClient(t, f)
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.RowsSkipped || len(res.Rows) != 2 {
+		t.Fatalf("skipped = %v, rows = %d", res.RowsSkipped, len(res.Rows))
+	}
+}
+
+// A query still running after jobs.query's wait is polled for completion
+// without rows (maxResults=0) when they are read elsewhere.
+func TestQueryPollsWithoutRows(t *testing.T) {
+	f := &streamBQ{job: true, total: 7, pending: true}
+	c := newStreamClient(t, f)
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if f.polls.Load() == 0 || f.pollMax.Load() != "0" {
+		t.Fatalf("polls = %d, maxResults = %v", f.polls.Load(), f.pollMax.Load())
+	}
+
+	if !res.RowsSkipped || res.TotalRows != 7 {
+		t.Fatalf("skipped = %v, total = %d", res.RowsSkipped, res.TotalRows)
+	}
+}
