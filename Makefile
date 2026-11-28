@@ -101,12 +101,15 @@ vm-restore: vm-deploy
 
 vm-restore-locked:
 	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
+		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe; do echo "== $$p"; \
 			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
 				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p || rc=1; \
 			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
 			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \
-		done; grep -i "error\|panic" $(VM_DIR)/restore.log | grep -v "WARNING: Application performed" | tail -20; exit $$rc'
+		done; $(call VM_TABLE_LOG,$(VM_DIR)/restore.log); \
+		grep -i "error\|panic" $(VM_DIR)/restore.log | tail -20; \
+		$(call VM_TABLE_CHECK,$(VM_DIR)/restore.log); exit $$rc'
 	rm -rf $(DIST)/restore-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm
 	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json
 
