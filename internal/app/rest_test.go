@@ -128,16 +128,17 @@ func TestRESTResultsSpill(t *testing.T) {
 		t.Errorf("rows did not come through the chunk cache: %+v", st)
 	}
 
-	// One chunk per REST page (1000, 10k, 10k and 4k rows), so reading
-	// every row leaves all four cached.
+	// Pages of 1000, 10k, 10k and 4k rows split into 1024-row chunks:
+	// 1 + 10 + 10 + 4. They fit the cache's byte budget, so reading every
+	// row leaves all of them cached.
 	for i := range int64(25000) {
 		if _, err := s.Grid.Row(i); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if st := s.Grid.CacheStats(); st.ChunkEntries != 4 {
-		t.Errorf("chunks after reading every row = %d, want 4 (one per REST page)", st.ChunkEntries)
+	if st := s.Grid.CacheStats(); st.ChunkEntries != 25 {
+		t.Errorf("chunks after reading every row = %d, want 25 (pages in 1024-row chunks, all cached)", st.ChunkEntries)
 	}
 
 	r.Close()

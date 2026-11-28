@@ -263,7 +263,7 @@ func BenchmarkRESTViewport(b *testing.B) {
 		})
 	}
 
-	_ = sg.sink.spill.Close()
+	sg.release()
 }
 
 // spilledREST is a REST grid built by the production sink, with its
@@ -272,6 +272,14 @@ type spilledREST struct {
 	g     *results.Grid
 	sink  restSink
 	loads *atomic.Int64
+}
+
+// release returns the grid's share of the process-wide cache budgets and
+// deletes the spill file, as Run.Close does, so one benchmark's cache does
+// not crowd the next one's out of the shared budget.
+func (sg spilledREST) release() {
+	sg.g.Release()
+	_ = sg.sink.spill.Close()
 }
 
 // spillRESTGrid ingests n rows as wire pages through restSink's spill
@@ -374,7 +382,7 @@ func BenchmarkRetainedHeapRESTSpill(b *testing.B) {
 
 					sg, _ := keep.(spilledREST)
 					spilled = sg.sink.spill.Bytes()
-					_ = sg.sink.spill.Close()
+					sg.release()
 				}
 
 				b.ReportMetric(bytes/float64(n), "B/row")
@@ -408,7 +416,7 @@ func BenchmarkRESTChunkLoad(b *testing.B) {
 		}
 	}
 
-	_ = sg.sink.spill.Close()
+	sg.release()
 }
 
 // restChunkSizes are the REST chunk sizes compared by the sweep below.
@@ -440,34 +448,42 @@ func scrollPass(sg spilledREST, firsts []int64) (allocs, loads float64) {
 // -benchtime=1x.
 func BenchmarkRESTScrollChunkSizes(b *testing.B) {
 	for _, size := range restChunkSizes {
-		b.Run(strconv.Itoa(size), func(b *testing.B) {
-			var coldA, coldL, warmA, warmL float64
+		for _, rows := range []int{benchRows, 300_000, 500_000, 1_000_000} {
+			benchRESTScroll(b, size, rows)
+		}
+	}
+}
 
-			for b.Loop() {
-				sg := spillRESTGridSized(b, benchRows, size)
-				_, lines, _ := sg.g.Size()
-				rng := rand.New(rand.NewPCG(1, 2))
+func benchRESTScroll(b *testing.B, size, rows int) {
+	b.Helper()
 
-				firsts := make([]int64, 410)
-				for i := range firsts {
-					firsts[i] = rng.Int64N(lines - restViewLines)
-				}
+	b.Run(fmt.Sprintf("%d/%dk", size, rows/1000), func(b *testing.B) {
+		var coldA, coldL, warmA, warmL float64
 
-				coldA, coldL = scrollPass(sg, firsts)
-				warmA, warmL = scrollPass(sg, firsts)
+		for b.Loop() {
+			sg := spillRESTGridSized(b, rows, size)
+			_, lines, _ := sg.g.Size()
+			rng := rand.New(rand.NewPCG(1, 2))
 
-				st := sg.g.CacheStats()
-				b.ReportMetric(float64(st.ChunkEntries), "cached-chunks")
-
-				_ = sg.sink.spill.Close()
+			firsts := make([]int64, 410)
+			for i := range firsts {
+				firsts[i] = rng.Int64N(lines - restViewLines)
 			}
 
-			b.ReportMetric(coldA, "cold-allocs/view")
-			b.ReportMetric(coldL, "cold-loads/view")
-			b.ReportMetric(warmA, "warm-allocs/view")
-			b.ReportMetric(warmL, "warm-loads/view")
-		})
-	}
+			coldA, coldL = scrollPass(sg, firsts)
+			warmA, warmL = scrollPass(sg, firsts)
+
+			st := sg.g.CacheStats()
+			b.ReportMetric(float64(st.ChunkEntries), "cached-chunks")
+
+			sg.release()
+		}
+
+		b.ReportMetric(coldA, "cold-allocs/view")
+		b.ReportMetric(coldL, "cold-loads/view")
+		b.ReportMetric(warmA, "warm-allocs/view")
+		b.ReportMetric(warmL, "warm-loads/view")
+	})
 }
 
 // BenchmarkRESTChunkLoadSizes is one cache miss per chunk size.
@@ -484,7 +500,7 @@ func BenchmarkRESTChunkLoadSizes(b *testing.B) {
 				}
 			}
 
-			_ = sg.sink.spill.Close()
+			sg.release()
 		})
 	}
 }
@@ -509,7 +525,7 @@ func BenchmarkRetainedHeapRESTChunkSizes(b *testing.B) {
 					})
 
 					sg, _ := keep.(spilledREST)
-					_ = sg.sink.spill.Close()
+					sg.release()
 				}
 
 				b.ReportMetric(bytes/(1<<20), "MiB")
