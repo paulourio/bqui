@@ -118,16 +118,36 @@ func MirroredSymbolImage(name, description string) objc.ID {
 		return objc.Nil
 	}
 
+	img := redrawnImage(src, description, true)
+
+	// Mirror the alignment rect too, so the glyph sits where the symbol
+	// would when a button centers it.
+	size := objc.Send[Size](src, "size")
+	ar := objc.Send[Rect](src, "alignmentRect")
+	ar.Origin.X = size.Width - ar.Origin.X - ar.Size.Width
+	objc.Msg(img, "setAlignmentRect:", ar)
+
+	return img
+}
+
+// redrawnImage returns a template image that draws src on demand,
+// optionally flipped left to right. It stays vector, so buttons tint it
+// and it renders sharply at any backing scale. Unlike a symbol image it
+// takes a custom alignment rect (AppKit ignores one set on a symbol).
+func redrawnImage(src objc.ID, description string, mirror bool) objc.ID {
 	objc.Retain(src) // drawn lazily, for as long as the image lives
 	size := objc.Send[Size](src, "size")
 
 	// The rep draws by sending its delegate the selector with itself as
 	// the argument; the target lives as long as the image (forever).
 	draw := objc.NewTarget(func(objc.ID) {
-		t := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
-		objc.Msg(t, "translateXBy:yBy:", size.Width, 0.0)
-		objc.Msg(t, "scaleXBy:yBy:", -1.0, 1.0)
-		objc.Msg(t, "concat")
+		if mirror {
+			t := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
+			objc.Msg(t, "translateXBy:yBy:", size.Width, 0.0)
+			objc.Msg(t, "scaleXBy:yBy:", -1.0, 1.0)
+			objc.Msg(t, "concat")
+		}
+
 		objc.Msg(src, "drawInRect:", MakeRect(0, 0, size.Width, size.Height))
 	})
 	rep := objc.Msg(objc.Msg(objc.Cls("NSCustomImageRep"), "alloc"),
@@ -139,12 +159,6 @@ func MirroredSymbolImage(name, description string) objc.ID {
 	objc.Release(rep)
 	objc.Msg(img, "setTemplate:", true)
 	objc.Msg(img, "setAccessibilityDescription:", objc.String(description))
-
-	// Mirror the alignment rect too, so the glyph sits where the symbol
-	// would when a button centers it.
-	ar := objc.Send[Rect](src, "alignmentRect")
-	ar.Origin.X = size.Width - ar.Origin.X - ar.Size.Width
-	objc.Msg(img, "setAlignmentRect:", ar)
 
 	return img
 }
