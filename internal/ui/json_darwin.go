@@ -361,7 +361,10 @@ func (s jsonSource) CellText(i int, column string) appkit.CellText {
 	c := appkit.CellText{Text: text, Mono: true}
 
 	if colors := s.p.colors; colors != nil {
-		for _, sp := range results.JSONSpans(text) {
+		spans := results.JSONSpans(text)
+		c.Spans = make([]appkit.Span, 0, len(spans))
+
+		for _, sp := range spans {
 			c.Spans = append(c.Spans, appkit.Span{Text: text[sp.Start:sp.End], Color: colors[sp.Kind]})
 		}
 	}
