@@ -19,6 +19,7 @@ const (
 )
 
 func TestOutlineCellAllocs(t *testing.T) {
+	skipInSafeMode(t)
 	onMain(t, func() {
 		o := NewOutline(&stubOutlineSrc{items: []uint64{1, 2}}, OutlineOptions{
 			Columns: []Column{{ID: "key", Title: "Property", Width: 100}},

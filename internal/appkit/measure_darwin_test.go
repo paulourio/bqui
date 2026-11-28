@@ -63,6 +63,7 @@ func TestMeasureCachedAttributes(t *testing.T) {
 const measureAllocs = 4
 
 func TestMeasureAllocs(t *testing.T) {
+	skipInSafeMode(t)
 	onMain(t, func() {
 		for _, mono := range []bool{false, true} {
 			MeasureGridTextWidth("warm", mono)

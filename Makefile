@@ -128,7 +128,9 @@ vm-profile-locked:
 	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
 
-# Cross-compile every package's tests for darwin/amd64 and run them in the VM.
+# Cross-compile every package's tests for darwin/amd64 and run them in the VM,
+# then run the appkit tests again with the objc bridge's safety valve on
+# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 VMTEST := $(DIST)/vmtest
 vm-test:
 	rm -rf $(VMTEST)
@@ -138,7 +140,9 @@ vm-test:
 	done
 	$(SSH) 'rm -rf $(VM_DIR)/vmtest && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
-	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; exit $$rc'
+	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; \
+		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 || rc=1; done; \
+		exit $$rc'
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording
 # permission for /usr/libexec/sshd-keygen-wrapper in the VM (one-time, GUI).

@@ -315,9 +315,9 @@ func TestBridgeAllocationBounds(t *testing.T) {
 	})
 }
 
+// TestPackInts runs in safe mode too: there the valve's NSRange check must
+// send every argument list holding a Range to purego instead.
 func TestPackInts(t *testing.T) {
-	skipInSafeMode(t) // the valve rejects Range
-
 	type named int64
 
 	var a [maxFastArgs]uintptr
@@ -338,6 +338,14 @@ func TestPackInts(t *testing.T) {
 		{[]any{Range{Location: 1 << 63, Length: ^uint64(0)}, Range{Location: 5, Length: 6}}, [maxFastArgs]uintptr{1 << 63, ^uintptr(0), 5, 6}},
 	} {
 		a = [maxFastArgs]uintptr{}
+
+		if safeSend && hasRange(c.args) {
+			if packInts(c.args, &a) {
+				t.Errorf("packInts(%v) packed a Range with BQUI_OBJC_SAFE=1", c.args)
+			}
+
+			continue
+		}
 
 		if !packInts(c.args, &a) {
 			t.Fatalf("packInts(%v) rejected integer arguments", c.args)
@@ -364,6 +372,16 @@ func TestPackInts(t *testing.T) {
 			t.Errorf("packInts(%T...) accepted, want the purego path", args[0])
 		}
 	}
+}
+
+func hasRange(args []any) bool {
+	for _, a := range args {
+		if _, ok := a.(Range); ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 // TestWithPoolUnlockedGoroutine runs pools on goroutines that are not locked
