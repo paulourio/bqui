@@ -6,6 +6,7 @@
 package smoke
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,11 +97,20 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		stErr    error
 	)
 
-	var runStatus string
+	var (
+		runStatus string
+		pageStats editor.PageStats
+		psErr     error
+	)
 
 	if ready {
 		selfTest, stErr = s.Editor.RunSelfTest(selfTestSQL, 3, 8, selfTestTimeout)
 		runStatus = runAtCursor(s)
+
+		ctx, cancel := context.WithTimeout(context.Background(), selfTestTimeout)
+		pageStats, psErr = s.Editor.Bridge.PageStats(ctx)
+
+		cancel()
 	}
 
 	phase("explorer")
@@ -163,6 +173,11 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		if ready {
 			// Cursor is on line 3 ("SELECT "): only that statement runs.
 			rep.check("editor-run-at-cursor", runStatus == "SELECT", "ran statement %q", runStatus)
+
+			opened := pageStats.PostsByKind["lsp:textDocument/didOpen"].N
+			rep.check("editor-page-stats", psErr == nil && pageStats.RecvEnvelopes > 0 && opened > 0,
+				"page received %d envelopes in %d calls, posted %d didOpen (error: %s)",
+				pageStats.RecvEnvelopes, pageStats.RecvCalls, opened, errText(psErr))
 		}
 
 		resultsChecks(rep, rs)

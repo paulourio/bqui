@@ -65,9 +65,10 @@ type Bridge struct {
 	sendWake chan struct{}
 	sendDone chan struct{}
 
-	nextID  atomic.Int64
-	pendMu  sync.Mutex
-	pending map[string]chan rpcMessage
+	nextID    atomic.Int64
+	pendMu    sync.Mutex
+	pending   map[string]chan rpcMessage
+	statsWait map[int64]chan json.RawMessage // PageStats callers by id
 
 	outMu     sync.Mutex
 	outbox    []Envelope
@@ -196,6 +197,12 @@ func (b *Bridge) Receive(raw string) {
 
 		if method == "ready" {
 			b.markReady()
+		}
+
+		if method == "stats" {
+			b.pageStatsReply(env.P)
+
+			return
 		}
 
 		if b.opts.OnApp != nil {

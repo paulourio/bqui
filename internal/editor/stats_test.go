@@ -2,6 +2,8 @@ package editor
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -107,6 +109,72 @@ func TestBridgeStatsCountsByMethod(t *testing.T) {
 
 	if s.MaxEval <= 0 || s.RelayedBytes < s.MaxEval {
 		t.Errorf("MaxEval %d, RelayedBytes %d", s.MaxEval, s.RelayedBytes)
+	}
+}
+
+func TestBridgePageStats(t *testing.T) {
+	h := newHarness(t)
+	h.initialize(t)
+
+	var profile []string
+
+	h.page.mu.Lock()
+	h.page.onEnvelope = func(e Envelope) {
+		var method string
+		if e.T != "app" || json.Unmarshal(e.M, &method) != nil {
+			return
+		}
+
+		switch method {
+		case "profile":
+			h.page.mu.Lock()
+			profile = append(profile, string(e.P))
+			h.page.mu.Unlock()
+		case "stats":
+			var p struct {
+				ID int64 `json:"id"`
+			}
+
+			_ = json.Unmarshal(e.P, &p)
+			h.b.Receive(appMsg("stats", map[string]any{"id": p.ID, "stats": map[string]any{
+				"recvEnvelopes": 7,
+				"postsByKind":   map[string]any{"lsp:textDocument/didOpen": map[string]any{"n": 1, "chars": 40}},
+				"lag":           map[string]any{"samples": 3, "maxMs": 1.5},
+			}}))
+		}
+	}
+	h.page.mu.Unlock()
+
+	if err := h.b.SetPageProfiling(true); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+
+	ps, err := h.b.PageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ps.RecvEnvelopes != 7 || ps.PostsByKind["lsp:textDocument/didOpen"] != (PageCount{N: 1, Chars: 40}) || ps.Lag.Samples != 3 {
+		t.Errorf("PageStats = %+v", ps)
+	}
+
+	h.page.mu.Lock()
+	gotProfile := slices.Clone(profile)
+	h.page.mu.Unlock()
+
+	if len(gotProfile) != 1 || gotProfile[0] != `{"on":true}` {
+		t.Errorf("profile messages = %v", gotProfile)
+	}
+
+	// The reply is the bridge's own; the app never sees it.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if slices.Contains(h.apps, "stats") {
+		t.Errorf("stats reply reached OnApp: %v", h.apps)
 	}
 }
 

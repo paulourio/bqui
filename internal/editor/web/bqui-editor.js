@@ -27,8 +27,56 @@
     });
   }
 
+  // stats counts what crosses the bridge on the page side; Go reads it
+  // with the app message "stats" (Bridge.PageStats). Times come from
+  // performance.now() and are indicative only.
+  var stats = newStats();
+  function newStats() {
+    return {
+      recvCalls: 0, recvEnvelopes: 0, recvMs: 0, recvMaxMs: 0, recvByKey: {},
+      posts: 0, postChars: 0, postsByKind: {},
+      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0,
+      lag: { samples: 0, maxMs: 0, over50: 0, over100: 0 },
+    };
+  }
+  function envKey(t, m) {
+    if (t === 'app') return 'app:' + m;
+    return 'lsp:' + ((m && m.method) || 'response');
+  }
+  function bump(map, key, n, field) {
+    var s = map[key] || (map[key] = { n: 0 });
+    s.n++;
+    s[field] = (s[field] || 0) + n;
+  }
+
+  // The lag probe measures how late a 16 ms timer fires on the page's
+  // thread; it runs only while Go profiles ("profile" app message).
+  var LAG_INTERVAL_MS = 16;
+  var lagTimer = null;
+  function setProfiling(on) {
+    if (lagTimer) { clearInterval(lagTimer); lagTimer = null; }
+    if (!on) return;
+    stats.lag = { samples: 0, maxMs: 0, over50: 0, over100: 0 };
+    var last = performance.now();
+    lagTimer = setInterval(function () {
+      var now = performance.now();
+      var late = now - last - LAG_INTERVAL_MS;
+      last = now;
+      var l = stats.lag;
+      l.samples++;
+      if (late > l.maxMs) l.maxMs = late;
+      if (late > 50) l.over50++;
+      if (late > 100) l.over100++;
+    }, LAG_INTERVAL_MS);
+  }
+
   function post(env) {
-    if (handler) handler.postMessage(JSON.stringify(env));
+    if (!handler) return;
+    var s = JSON.stringify(env);
+    stats.posts++;
+    stats.postChars += s.length;
+    bump(stats.postsByKind, envKey(env.t, env.m), s.length, 'chars');
+    handler.postMessage(s);
   }
 
   function app(method, params) {
@@ -163,6 +211,13 @@
       case 'setOptions':
         ed.updateOptions(p || {});
         break;
+      case 'stats':
+        // The snapshot is taken before this reply is counted.
+        app('stats', { id: p.id, stats: JSON.parse(JSON.stringify(stats)) });
+        break;
+      case 'profile':
+        setProfiling(!!(p && p.on));
+        break;
       case 'insertText': {
         var sel = ed.getSelection();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
@@ -216,14 +271,22 @@
 
   window.bqui = {
     recv: function (batch) {
+      var t0 = performance.now();
+      stats.recvCalls++;
+      stats.recvEnvelopes += batch.length;
       for (var i = 0; i < batch.length; i++) {
         var e = batch[i];
+        var te = performance.now();
         if (e.t === 'lsp') {
           for (var j = 0; j < lspListeners.length; j++) lspListeners[j]({ data: e.m });
         } else if (e.t === 'app') {
           handleApp(e.m, e.p);
         }
+        bump(stats.recvByKey, envKey(e.t, e.m), performance.now() - te, 'ms');
       }
+      var d = performance.now() - t0;
+      stats.recvMs += d;
+      if (d > stats.recvMaxMs) stats.recvMaxMs = d;
     },
     requestRun: function (atCursor) { if (state.editor) app('run', runPayload(atCursor)); },
     format: function () { if (state.editor) state.editor.getAction('editor.action.formatDocument').run(); },
@@ -415,6 +478,7 @@
     var gutter = ed.createDecorationsCollection();
     var S = monaco.MarkerSeverity;
     function update() {
+      var t0 = performance.now();
       var lines = {};
       monaco.editor.getModelMarkers({ resource: model.uri }).forEach(function (m) {
         if (m.severity < S.Warning) return;
@@ -439,6 +503,9 @@
         });
       });
       gutter.set(decorations);
+      stats.gutterUpdates++;
+      stats.decorations += decorations.length;
+      stats.gutterMs += performance.now() - t0;
       app('gutter', { errorLines: errors, warningLines: warnings });
     }
     monaco.editor.onDidChangeMarkers(function (uris) {
@@ -520,6 +587,7 @@
       var msg = { doc: state.doc, line: pos.lineNumber - 1, character: pos.column - 1 };
       var v = model.getVersionId();
       if (v !== sentVersion) { msg.text = model.getValue(); sentVersion = v; }
+      stats.changes++;
       app('changed', msg);
     }
     function changed() {
