@@ -121,12 +121,7 @@ func AppendSpilled(g *Grid, s *SpillStore, data []byte) error {
 		return err
 	}
 
-	var lines int64
-	for _, r := range rows {
-		lines += int64(Lines(g.fields, r))
-	}
-
-	g.AddChunk(len(rows), lines)
+	g.AddChunk(LineCounts(g.fields, rows))
 
 	return nil
 }
