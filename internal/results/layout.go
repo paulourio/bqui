@@ -1,5 +1,10 @@
 package results
 
+import (
+	"math"
+	"slices"
+)
+
 // CellKind distinguishes what a grid cell shows.
 type CellKind uint8
 
@@ -101,6 +106,62 @@ func Render(fields []Field, row []any) [][]Cell {
 	}
 
 	r := renderer{cells: cells, lines: lines}
+	r.row(fields, row)
+
+	return cells
+}
+
+// column is one leaf column of a rendered row, holding only its non-blank
+// cells: cells[i] sits on line lines[i] (ascending). A column with a cell
+// on every line drops the index (lines == nil, cells[line]).
+type column struct {
+	cells []Cell
+	lines []int32
+}
+
+// at returns the cell on a line; lines without one are Blank.
+func (c *column) at(line int) Cell {
+	if c.lines == nil {
+		return cellAt(c.cells, line)
+	}
+
+	i, ok := slices.BinarySearch(c.lines, int32(min(line, math.MaxInt32))) //nolint:gosec // clamped
+	if !ok {
+		return Cell{Kind: Blank}
+	}
+
+	return c.cells[i]
+}
+
+// renderColumns lays out a row like Render, keeping each column sparse:
+// a wide row of mostly blank lines (500 scalars beside a 10k-element
+// array) holds its values, not columns × lines cells.
+func renderColumns(fields []Field, row []any) []column {
+	cols := 0
+	for _, f := range fields {
+		cols += leafCount(f)
+	}
+
+	r := renderer{sparse: make([]column, cols), lines: Lines(fields, row)}
+	r.row(fields, row)
+
+	for i := range r.sparse {
+		if c := &r.sparse[i]; len(c.cells) == r.lines { // ascending and unique: line i at i
+			c.lines = nil
+		}
+	}
+
+	return r.sparse
+}
+
+// renderer writes a row's cells into dense columns (cells) or sparse ones.
+type renderer struct {
+	cells  [][]Cell
+	sparse []column
+	lines  int
+}
+
+func (r *renderer) row(fields []Field, row []any) {
 	col := 0
 
 	for i, f := range fields {
@@ -112,19 +173,38 @@ func Render(fields []Field, row []any) [][]Cell {
 		r.field(f, v, col, 0)
 		col += leafCount(f)
 	}
-
-	return cells
-}
-
-type renderer struct {
-	cells [][]Cell
-	lines int
 }
 
 func (r *renderer) set(col, line int, c Cell) {
-	if line < r.lines {
-		r.cells[col][line] = c
+	if line >= r.lines {
+		return
 	}
+
+	if r.sparse == nil {
+		r.cells[col][line] = c
+
+		return
+	}
+
+	// Lines arrive in ascending order per column (elements are laid out
+	// top to bottom); the search keeps it correct regardless.
+	sc := &r.sparse[col]
+	l := int32(line) //nolint:gosec // line < lines ≤ MaxLinesPerRow
+
+	if n := len(sc.lines); n == 0 || sc.lines[n-1] < l {
+		sc.lines, sc.cells = append(sc.lines, l), append(sc.cells, c)
+
+		return
+	}
+
+	i, found := slices.BinarySearch(sc.lines, l)
+	if found {
+		sc.cells[i] = c
+
+		return
+	}
+
+	sc.lines, sc.cells = slices.Insert(sc.lines, i, l), slices.Insert(sc.cells, i, c)
 }
 
 // field renders f's value starting at line and returns the lines it used.

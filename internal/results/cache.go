@@ -288,15 +288,16 @@ const (
 	cellSize     = 24 // Cell{Kind, V}
 )
 
-// bytes is the memory a rendered row holds: its cells, the per-column
-// slice headers and the struct itself with its cache entry.
+// bytes is the memory a rendered row holds: its cells and line indexes,
+// the column headers and the struct itself with its cache entry.
 func (r *renderedRow) bytes() int64 {
-	n := int64(0)
-	for _, c := range r.cells {
-		n += int64(len(c))
+	n, idx := int64(0), int64(0)
+	for i := range r.cols {
+		n += int64(len(r.cols[i].cells))
+		idx += int64(len(r.cols[i].lines))
 	}
 
-	return cellSize*n + sliceHeader*int64(len(r.cells)) + 48
+	return cellSize*n + 4*idx + 2*sliceHeader*int64(len(r.cols)) + 48
 }
 
 // rowsBytes estimates the heap a decoded chunk holds, from a deterministic

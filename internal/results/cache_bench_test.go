@@ -10,18 +10,20 @@ import (
 
 // wideStore produces fresh wide chunks on every Load, as a spill store
 // decoding batches does: wideCols columns where the first is a repeated
-// STRING of wideLines elements, so every row takes wideLines lines.
+// STRING of wideLines elements, so every row takes wideLines lines. With
+// dense, every column is such an array (no blank cells).
 type wideStore struct {
 	rows, lines int
 	loads       int
+	dense       bool
 }
 
 const wideCols = 200
 
-func wideFields() []Field {
+func wideFieldsOf(dense bool) []Field {
 	fs := []Field{{Name: "arr", Type: TypeString, Repeated: true}}
 	for i := 1; i < wideCols; i++ {
-		fs = append(fs, Field{Name: fmt.Sprintf("c%d", i), Type: TypeString})
+		fs = append(fs, Field{Name: fmt.Sprintf("c%d", i), Type: TypeString, Repeated: dense})
 	}
 
 	return fs
@@ -42,6 +44,9 @@ func (w *wideStore) Load(ci int) ([][]any, error) {
 
 		for c := 1; c < wideCols; c++ {
 			row[c] = strings.Repeat("x", 48) + strconv.Itoa(ci)
+			if w.dense {
+				row[c] = arr
+			}
 		}
 
 		rows[r] = row
@@ -56,8 +61,18 @@ func wideGrid(chunks, rows, lines int) (*Grid, *wideStore) {
 
 // wideGridIn is wideGrid with caches in the given budgets.
 func wideGridIn(cb *budget[int, [][]any], rb *budget[int64, *renderedRow], chunks, rows, lines int) (*Grid, *wideStore) {
-	st := &wideStore{rows: rows, lines: lines}
-	g := newGridIn(wideFields(), st, cb, rb)
+	return wideGridOf(cb, rb, &wideStore{rows: rows, lines: lines}, chunks)
+}
+
+// denseGrid is wideGrid where every cell holds a value: rendered rows of
+// wideCols × lines cells (4.8 MB at 1000 lines).
+func denseGrid(chunks, rows, lines int) (*Grid, *wideStore) {
+	return wideGridOf(chunkBudget, rowBudget, &wideStore{rows: rows, lines: lines, dense: true}, chunks)
+}
+
+func wideGridOf(cb *budget[int, [][]any], rb *budget[int64, *renderedRow], st *wideStore, chunks int) (*Grid, *wideStore) {
+	rows, lines := st.rows, st.lines
+	g := newGridIn(wideFieldsOf(st.dense), st, cb, rb)
 
 	counts := make([]int, rows)
 	for i := range counts {

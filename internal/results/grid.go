@@ -59,7 +59,7 @@ type chunkMeta struct {
 }
 
 type renderedRow struct {
-	cells [][]Cell
+	cols  []column
 	lines int
 }
 
@@ -201,11 +201,11 @@ func (g *Grid) Cell(line int64, col int) (Cell, Pos, error) {
 		return Cell{}, Pos{}, err
 	}
 
-	if col < 0 || col >= len(rr.cells) {
+	if col < 0 || col >= len(rr.cols) {
 		return Cell{}, pos, fmt.Errorf("%w: column %d", ErrOutOfRange, col)
 	}
 
-	return cellAt(rr.cells[col], pos.Sub), pos, nil
+	return rr.cols[col].at(pos.Sub), pos, nil
 }
 
 // cellAt returns the cell on line sub of a rendered column. Line counts
@@ -233,8 +233,8 @@ func (g *Grid) LineCells(line int64, dst []Cell) ([]Cell, Pos, error) {
 		return dst, Pos{}, err
 	}
 
-	for _, col := range rr.cells {
-		dst = append(dst, cellAt(col, pos.Sub))
+	for i := range rr.cols {
+		dst = append(dst, rr.cols[i].at(pos.Sub))
 	}
 
 	return dst, pos, nil
@@ -325,7 +325,7 @@ func (g *Grid) renderLocked(line int64) (Pos, *renderedRow, error) {
 		return Pos{}, nil, err
 	}
 
-	rr := &renderedRow{cells: Render(g.fields, rows[pos.Row-g.chunks[ci].startRow]), lines: pos.Lines}
+	rr := &renderedRow{cols: renderColumns(g.fields, rows[pos.Row-g.chunks[ci].startRow]), lines: pos.Lines}
 	g.rowCache.put(pos.Row, rr, rr.bytes())
 
 	return pos, rr, nil

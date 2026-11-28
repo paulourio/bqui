@@ -43,7 +43,7 @@ func TestChunkCacheByteBound(t *testing.T) {
 }
 
 func TestRowCacheByteBound(t *testing.T) {
-	g, _ := wideGrid(1, 64, 1000) // 200 cols x 1000 lines = 4.8 MB per row
+	g, _ := denseGrid(1, 64, 1000) // 200 cols x 1000 lines = 4.8 MB per row
 
 	for r := range int64(20) {
 		if _, _, err := g.Cell(r*1000, 0); err != nil {
@@ -59,15 +59,15 @@ func TestRowCacheByteBound(t *testing.T) {
 		t.Fatalf("%d rows cached; the byte budget never applied", st.RowEntries)
 	}
 
-	huge, _ := wideGrid(1, 2, MaxLinesPerRow) // one row alone exceeds the budget
-	for _, line := range []int64{0, MaxLinesPerRow} {
+	huge, _ := denseGrid(1, 3, MaxLinesPerRow) // one row alone exceeds the budget
+	for _, line := range []int64{0, MaxLinesPerRow, 2 * MaxLinesPerRow} {
 		if _, _, err := huge.Cell(line, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	if st := huge.CacheStats(); st.RowEntries != minRowCache || st.RowBytes <= rowCacheBytes {
-		t.Fatalf("huge rows: %d entries, %d B; want %d entry over budget", st.RowEntries, st.RowBytes, minRowCache)
+		t.Fatalf("huge rows: %d entries, %d B; want %d entries over budget", st.RowEntries, st.RowBytes, minRowCache)
 	}
 }
 
