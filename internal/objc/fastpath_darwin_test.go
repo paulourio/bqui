@@ -273,5 +273,14 @@ func allocBound(t *testing.T, name string, limit float64, fn func()) {
 }
 
 func TestBridgeAllocationBounds(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	allocBound(t, "Cls", 0, func() { _ = Cls("NSString") })
+
+	WithPool(func() {
+		n := Msg(Cls("NSNumber"), "numberWithDouble:", 1.5)
+
+		allocBound(t, "Send[float64]", 5, func() { _ = Send[float64](n, "doubleValue") })
+	})
 }

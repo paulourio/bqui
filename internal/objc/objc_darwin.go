@@ -163,10 +163,10 @@ func Msg(id ID, sel string, args ...any) ID {
 	return id.Send(Sel(sel), args...)
 }
 
-// Send sends sel to id and returns a result of type T (struct returns are
-// routed through objc_msgSend_stret on amd64 by purego).
+// Send sends sel to id and returns a result of type T (struct returns larger
+// than 16 bytes are routed through objc_msgSend_stret on amd64).
 func Send[T any](id ID, sel string, args ...any) T {
-	return pobjc.Send[T](id, Sel(sel), args...)
+	return sendFunc[T]()(id, Sel(sel), args...)
 }
 
 // RespondsTo reports whether id responds to sel.
