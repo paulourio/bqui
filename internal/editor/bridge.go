@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/paulourio/bqlang/lsp"
 )
@@ -60,7 +61,7 @@ type Bridge struct {
 	// block until bqls reads, and callers include the main thread (every
 	// keystroke), which must never wait on the language server.
 	sendMu   sync.Mutex
-	sendQ    [][]byte
+	sendQ    []outFrame
 	sendWake chan struct{}
 	sendDone chan struct{}
 
@@ -73,6 +74,16 @@ type Bridge struct {
 	scheduled bool
 	ready     bool
 	closed    atomic.Bool
+
+	stats relayCounter
+}
+
+// outFrame is one framed message queued for bqls; body is the offset of
+// the JSON body, and page marks messages that came from the page.
+type outFrame struct {
+	frame []byte
+	body  int
+	page  bool
 }
 
 type rpcMessage struct {
@@ -161,6 +172,11 @@ func (b *Bridge) Close() error {
 
 // Receive handles one message posted by the page (a JSON Envelope).
 func (b *Bridge) Receive(raw string) {
+	t0 := time.Now()
+	app := ""
+
+	defer func() { b.stats.received(len(raw), app, time.Since(t0)) }()
+
 	var env Envelope
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		b.log.Warn("editor: bad message from page", slog.Any("error", err))
@@ -170,12 +186,13 @@ func (b *Bridge) Receive(raw string) {
 
 	switch env.T {
 	case "lsp":
-		if err := b.writeServer(env.M); err != nil {
+		if err := b.queueServer(env.M, true); err != nil {
 			b.log.Warn("editor: forward to bqls", slog.Any("error", err))
 		}
 	case "app":
 		var method string
 		_ = json.Unmarshal(env.M, &method)
+		app = method
 
 		if method == "ready" {
 			b.markReady()
@@ -286,19 +303,33 @@ func (b *Bridge) Call(ctx context.Context, method string, params, out any) error
 	}
 }
 
+// Stats returns what the bridge relayed since it started.
+func (b *Bridge) Stats() RelayStats { return b.stats.snapshot() }
+
+// ResetStatsMax clears the maxima in Stats (largest script, longest
+// Receive and flush), so a caller can measure them over an interval.
+func (b *Bridge) ResetStatsMax() {
+	b.stats.mu.Lock()
+	b.stats.s.MaxEval, b.stats.s.ReceiveMax, b.stats.s.FlushMax = 0, 0, 0
+	b.stats.mu.Unlock()
+}
+
 // writeServer queues one framed message for bqls and returns at once;
 // frames are written in order by writeLoop.
-func (b *Bridge) writeServer(body []byte) error {
+func (b *Bridge) writeServer(body []byte) error { return b.queueServer(body, false) }
+
+func (b *Bridge) queueServer(body []byte, page bool) error {
 	if b.closed.Load() {
 		return ErrClosed
 	}
 
 	frame := make([]byte, 0, len(body)+32)
 	frame = fmt.Appendf(frame, "Content-Length: %d\r\n\r\n", len(body))
+	off := len(frame)
 	frame = append(frame, body...)
 
 	b.sendMu.Lock()
-	b.sendQ = append(b.sendQ, frame)
+	b.sendQ = append(b.sendQ, outFrame{frame: frame, body: off, page: page})
 	b.sendMu.Unlock()
 	b.wake()
 
@@ -327,8 +358,14 @@ func (b *Bridge) writeLoop() {
 				break
 			}
 
-			for _, frame := range q {
-				if _, err := b.toServer.Write(frame); err != nil {
+			for _, f := range q {
+				// Counted here, off the main thread, and before bqls can
+				// reply, so replies find their request method.
+				if f.page {
+					b.stats.pageFrame(f.frame[f.body:])
+				}
+
+				if _, err := b.toServer.Write(f.frame); err != nil {
 					b.log.Warn("editor: write to bqls", slog.Any("error", err))
 
 					return
@@ -371,6 +408,8 @@ func (b *Bridge) route(body []byte) {
 	}
 
 	if msg.Method == "" && strings.HasPrefix(string(msg.ID), `"`+ownIDPrefix) {
+		b.stats.serverFrame(len(body), "", msg.ID, true)
+
 		b.pendMu.Lock()
 		ch := b.pending[string(msg.ID)]
 		b.pendMu.Unlock()
@@ -388,6 +427,8 @@ func (b *Bridge) route(body []byte) {
 			b.opts.OnCost(msg.Params)
 		}
 
+		b.stats.serverFrame(len(body), msg.Method, msg.ID, true)
+
 		return // Monaco has no use for it
 	case "textDocument/publishDiagnostics":
 		if b.opts.OnDiagnostics != nil {
@@ -402,6 +443,7 @@ func (b *Bridge) route(body []byte) {
 		}
 	}
 
+	b.stats.serverFrame(len(body), msg.Method, msg.ID, false)
 	b.enqueue(Envelope{T: "lsp", M: body})
 }
 
@@ -452,6 +494,8 @@ func (b *Bridge) flush() {
 		return
 	}
 
+	t0 := time.Now()
+
 	data, err := json.Marshal(batch)
 	if err != nil {
 		b.log.Warn("editor: marshal batch", slog.Any("error", err))
@@ -459,7 +503,9 @@ func (b *Bridge) flush() {
 		return
 	}
 
-	b.opts.Eval("window.bqui&&window.bqui.recv(" + string(data) + ");")
+	js := "window.bqui&&window.bqui.recv(" + string(data) + ");"
+	b.opts.Eval(js)
+	b.stats.flushed(len(batch), len(js), time.Since(t0))
 }
 
 const maxFrame = 64 << 20
