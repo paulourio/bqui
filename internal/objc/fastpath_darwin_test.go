@@ -257,3 +257,21 @@ func TestWithPoolDrainsOnPanic(t *testing.T) {
 		t.Errorf("after panicking pool retainCount = %d, want 1", got)
 	}
 }
+
+// allocBound fails when fn allocates more than max times per call.
+func allocBound(t *testing.T, name string, limit float64, fn func()) {
+	t.Helper()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	fn() // warm caches
+
+	if got := testing.AllocsPerRun(200, fn); got > limit {
+		t.Errorf("%s: %v allocs per call, want <= %v", name, got, limit)
+	}
+}
+
+func TestBridgeAllocationBounds(t *testing.T) {
+	allocBound(t, "Cls", 0, func() { _ = Cls("NSString") })
+}

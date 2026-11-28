@@ -43,6 +43,9 @@ var (
 
 	selMu    sync.RWMutex
 	selCache = make(map[string]SEL)
+
+	clsMu    sync.RWMutex
+	clsCache = make(map[string]ID)
 )
 
 // Load dlopens Foundation and AppKit so their classes are registered with the
@@ -129,8 +132,25 @@ func Sel(name string) SEL {
 }
 
 // Cls returns the class object for name as an ID, ready to receive messages.
+// Found classes are cached. Misses are not: a class can appear later, when a
+// framework is loaded (Load) or a Go class is registered.
 func Cls(name string) ID {
-	return ID(pobjc.GetClass(name))
+	clsMu.RLock()
+	c, ok := clsCache[name]
+	clsMu.RUnlock()
+
+	if ok {
+		return c
+	}
+
+	c = ID(pobjc.GetClass(name))
+	if c != Nil {
+		clsMu.Lock()
+		clsCache[name] = c
+		clsMu.Unlock()
+	}
+
+	return c
 }
 
 // New returns [[name alloc] init] (+1 retained).
