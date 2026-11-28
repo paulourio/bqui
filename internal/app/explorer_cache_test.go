@@ -1,0 +1,182 @@
+package app
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// loadedScale returns an explorer with the demo project, its 2,000-table
+// dataset and a public dataset expanded.
+func loadedScale(t *testing.T, be Backend) (e *Explorer, l *uiLoop, scale uint64) {
+	t.Helper()
+
+	e, l = newTestExplorer(t, be)
+	l.do(func() { e.SetProjects([]string{FakeProject, fakePublic}) })
+
+	expandAndWait(t, e, l, find(t, e, l, FakeProject, "", ""))
+	scale = find(t, e, l, FakeProject, FakeScaleDataset, "")
+	expandAndWait(t, e, l, scale)
+
+	pub := find(t, e, l, fakePublic, "", "")
+	expandAndWait(t, e, l, pub)
+	expandAndWait(t, e, l, find(t, e, l, fakePublic, "samples", ""))
+
+	return e, l, scale
+}
+
+// naiveVisible is the filter rule written out over the raw tree: a node is
+// visible when its title contains q, an ancestor matches, or a descendant
+// is visible. Placeholders never match.
+func naiveVisible(tr *Tree, q string) map[uint64]bool {
+	vis := map[uint64]bool{}
+
+	var walk func(id uint64, ancestorMatch bool) bool
+
+	walk = func(id uint64, ancestorMatch bool) bool {
+		n, _ := tr.Node(id)
+		match := n.Kind != KindPlaceholder && strings.Contains(strings.ToLower(n.Title), q)
+		child := false
+
+		for _, k := range n.Children {
+			if walk(k, ancestorMatch || match) {
+				child = true
+			}
+		}
+
+		if match || ancestorMatch || child {
+			vis[id] = true
+		}
+
+		return vis[id]
+	}
+
+	walk(RootID, false)
+
+	return vis
+}
+
+func TestExplorerChildrenMatchNaiveFilter(t *testing.T) {
+	e, l, _ := loadedScale(t, &FakeBackend{})
+
+	for _, q := range []string{"", "table_1", "TABLE_19", "events", "samples", "shakes", "zzz"} {
+		l.do(func() {
+			e.SetFilter(q)
+
+			lq := strings.ToLower(q)
+			vis := naiveVisible(e.Tree(), lq)
+
+			// Errorf, not Fatalf: this runs on the UI loop goroutine.
+			var check func(id uint64) bool
+
+			check = func(id uint64) bool {
+				want := e.Tree().Children(id)
+				if lq != "" {
+					want = slices.DeleteFunc(want, func(k uint64) bool { return !vis[k] })
+				}
+
+				// Twice: the first call fills the cache, the second reads it.
+				for range 2 {
+					if got := e.Children(id); !slices.Equal(got, want) {
+						t.Errorf("filter %q: Children(%d) = %d nodes, want %d", q, id, len(got), len(want))
+
+						return false
+					}
+				}
+
+				for _, k := range e.Tree().Children(id) {
+					if !check(k) {
+						return false
+					}
+				}
+
+				return true
+			}
+
+			check(RootID)
+		})
+	}
+}
+
+func TestExplorerChildrenSliceSurvivesRefilter(t *testing.T) {
+	e, l, scale := loadedScale(t, &FakeBackend{})
+
+	l.do(func() {
+		for _, step := range [][2]string{{"", "table_1"}, {"table_1", "table_19"}, {"table_19", ""}} {
+			e.SetFilter(step[0])
+			kids := e.Children(scale)
+			before := slices.Clone(kids)
+
+			e.SetFilter(step[1])
+			_ = e.Children(scale)
+
+			if !slices.Equal(kids, before) {
+				t.Errorf("Children slice taken under %q changed after SetFilter(%q)", step[0], step[1])
+
+				return
+			}
+		}
+	})
+}
+
+func TestExplorerChildrenFollowTreeChanges(t *testing.T) {
+	e, l, scale := loadedScale(t, &FakeBackend{})
+
+	l.do(func() {
+		n := len(e.Children(scale))
+		e.Tree().Add(scale, KindTable, "zz_new", "")
+
+		if got := len(e.Children(scale)); got != n+1 {
+			t.Errorf("after Tree().Add: %d children, want %d", got, n+1)
+		}
+	})
+
+	var old []uint64
+
+	l.do(func() {
+		old = slices.Clone(e.Children(scale))
+		e.Refresh(scale)
+	})
+	expandAndWait(t, e, l, scale)
+
+	l.do(func() {
+		kids := e.Children(scale)
+		if len(kids) != FakeScaleTables {
+			t.Errorf("after Refresh: %d children, want %d", len(kids), FakeScaleTables)
+
+			return
+		}
+
+		for _, k := range kids {
+			if slices.Contains(old, k) {
+				t.Errorf("after Refresh: child %d kept its old ID", k)
+
+				return
+			}
+		}
+	})
+}
+
+func TestExplorerEnumerationAllocs(t *testing.T) {
+	e, l, scale := loadedScale(t, &FakeBackend{})
+
+	l.do(func() {
+		// Cold: every filter change drops the cache; one enumeration
+		// copies the child list once, not once per index.
+		cold := testing.AllocsPerRun(10, func() {
+			e.SetFilter("")
+			enumerate(e, scale)
+		})
+		if cold > 20 {
+			t.Errorf("cold enumeration: %.0f allocs, want <= 20", cold)
+		}
+
+		e.SetFilter("table_1")
+		enumerate(e, scale)
+
+		warm := testing.AllocsPerRun(10, func() { enumerate(e, scale) })
+		if warm > 1 {
+			t.Errorf("warm filtered enumeration: %.0f allocs, want <= 1", warm)
+		}
+	})
+}

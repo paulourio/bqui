@@ -95,6 +95,7 @@ type Explorer struct {
 	state  map[uint64]loadState
 	filter string
 	vis    map[uint64]bool // nil when no filter
+	cache  explorerCache
 
 	starred     map[string]bool // "project.dataset"
 	starredOnly bool
@@ -165,22 +166,23 @@ func (e *Explorer) Find(project, dataset, name string) (uint64, bool) {
 	return 0, false
 }
 
-// Children returns the visible children of id.
+// Children returns the visible children of id. The slice is shared;
+// callers must not modify it.
 func (e *Explorer) Children(id uint64) []uint64 {
-	kids := e.tree.Children(id)
-	if e.vis == nil {
+	c := e.view()
+	if kids, ok := c.kids[id]; ok {
 		return kids
 	}
 
-	out := kids[:0]
-
-	for _, k := range kids {
-		if e.vis[k] {
-			out = append(out, k)
-		}
+	// A fresh copy: cached slices are never filtered in place.
+	kids := e.tree.Children(id)
+	if e.vis != nil {
+		kids = slices.DeleteFunc(kids, func(k uint64) bool { return !e.vis[k] })
 	}
 
-	return out
+	c.kids[id] = kids
+
+	return kids
 }
 
 // Expandable reports whether id shows a disclosure triangle.
@@ -343,6 +345,7 @@ func (e *Explorer) starVisible(id uint64) bool {
 }
 
 func (e *Explorer) refilter() {
+	e.cache = explorerCache{}
 	e.vis = nil
 
 	if e.filter != "" {

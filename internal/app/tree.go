@@ -4,6 +4,7 @@ package app
 
 import (
 	"sync"
+	"sync/atomic"
 )
 
 // NodeKind classifies explorer tree nodes.
@@ -81,6 +82,9 @@ type Tree struct {
 	mu    sync.RWMutex
 	nodes map[uint64]*Node
 	next  uint64
+	// version changes on every mutation, so views derived from the tree
+	// can tell when they are stale.
+	version atomic.Uint64
 }
 
 // NewTree returns an empty tree containing only the root.
@@ -106,6 +110,7 @@ func (t *Tree) Add(parent uint64, kind NodeKind, title, detail string) uint64 {
 	t.next++
 	t.nodes[id] = &Node{ID: id, Parent: parent, Kind: kind, Title: title, Detail: detail}
 	p.Children = append(p.Children, id)
+	t.version.Add(1)
 
 	return id
 }
@@ -125,6 +130,7 @@ func (t *Tree) Clear(id uint64) {
 	}
 
 	n.Children = nil
+	t.version.Add(1)
 }
 
 func (t *Tree) removeLocked(id uint64) {
@@ -176,8 +182,13 @@ func (t *Tree) SetTitle(id uint64, title, detail string) {
 
 	if n, ok := t.nodes[id]; ok {
 		n.Title, n.Detail = title, detail
+		t.version.Add(1)
 	}
 }
+
+// generation identifies the tree's current contents: it differs after any
+// Add, Clear or SetTitle.
+func (t *Tree) generation() uint64 { return t.version.Load() }
 
 // Path returns the titles from the top-level ancestor down to id.
 func (t *Tree) Path(id uint64) []string {
