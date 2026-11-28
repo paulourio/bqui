@@ -4,7 +4,9 @@ package smoke
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +20,9 @@ import (
 const editorPoll = 10 * time.Millisecond
 
 const methodDiagnostics = "textDocument/publishDiagnostics"
+
+// sampleSecs is how long macOS sample records the editor phase.
+const sampleSecs = 10
 
 // backlogTimeout bounds the wait for diagnostics of a new text: a slow
 // bqls may first work through every change queued by the previous phase
@@ -214,11 +219,15 @@ func insertOps(s *ui.Shell, ph *phaseRun, texts []string) []time.Duration {
 func (pr *profiler) editorPhase(s *ui.Shell, ph *phaseRun, pid string) ([]time.Duration, string) {
 	setTextAndWait(s, ph, func() { s.Editor.SetText(workload.Big()) })
 
-	go pr.tool("sample-editor.txt", "sample", pid, "10", "-mayDie")
+	// sample suspends the process to take stacks, so it overlaps (and
+	// perturbs) the first sampleSecs of the measured inserts and lag.
+	go pr.tool("sample-editor.txt", "sample", pid, strconv.Itoa(sampleSecs), "-mayDie")
+	ph.count("sample_overlap_s", sampleSecs)
 
 	w := watchRelay(s.Editor.Bridge)
 	ops := insertOps(s, ph, slices.Repeat([]string{"x"}, 300))
 	w.finish(ph)
 
-	return ops, "300 inserts into 3000-line doc (op = insert->Go change report)"
+	return ops, fmt.Sprintf("300 inserts into 3000-line doc (op = insert->Go change report); "+
+		"macOS sample runs during the first %d s", sampleSecs)
 }
