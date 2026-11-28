@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 // Appearance selects the app appearance.
@@ -249,7 +251,12 @@ func mergePalette(p, base Palette) Palette {
 func Load(path string) (*Theme, error) {
 	var t Theme
 
-	if _, err := toml.DecodeFile(path, &t); err != nil {
+	b, err := fsbound.ReadFile(path, MaxFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("theme: %w", err)
+	}
+
+	if _, err := toml.Decode(string(b), &t); err != nil {
 		return nil, fmt.Errorf("theme: %s: %w", filepath.Base(path), err)
 	}
 
@@ -300,6 +307,10 @@ const (
 	dirPerm  = 0o750
 	filePerm = 0o600
 	themeExt = ".toml"
+
+	// MaxFileBytes caps a theme or VS Code theme file; real ones are a few
+	// hundred KiB.
+	MaxFileBytes = 4 << 20
 )
 
 // FileName returns a file name for a theme name ("My Theme" →

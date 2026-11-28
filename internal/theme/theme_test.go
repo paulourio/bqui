@@ -2,10 +2,13 @@ package theme
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 func TestBuiltinsAreCompleteAndValid(t *testing.T) {
@@ -201,5 +204,26 @@ func TestStripJSONCKeepsStrings(t *testing.T) {
 
 	if v["a"] != "x // not a comment, ]" || v["d"] != `"/*` || len(v["b"].([]any)) != 2 {
 		t.Errorf("parsed = %v", v)
+	}
+}
+
+func TestLoadRefusesOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.toml")
+	if err := os.WriteFile(path, []byte("name = \"Big\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Truncate(path, MaxFileBytes+1); err != nil { // sparse
+		t.Fatal(err)
+	}
+
+	if _, err := Load(path); !errors.Is(err, fsbound.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+
+	// List reports the file instead of loading it, and keeps the builtins.
+	themes, errs := List(filepath.Dir(path))
+	if len(errs) != 1 || !errors.Is(errs[0], fsbound.ErrTooLarge) || len(themes) != len(Builtins()) {
+		t.Fatalf("list: %d themes, errs %v", len(themes), errs)
 	}
 }

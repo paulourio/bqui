@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/theme"
@@ -202,7 +203,7 @@ func (s *Shell) chooseVSCodeTheme() {
 // ImportVSCodeTheme converts a VS Code theme, saves it to the themes folder
 // and applies it.
 func (s *Shell) ImportVSCodeTheme(path string) (*theme.Theme, error) {
-	data, err := os.ReadFile(path)
+	data, err := fsbound.ReadFile(path, theme.MaxFileBytes)
 	if err != nil {
 		return nil, err
 	}
