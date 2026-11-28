@@ -732,7 +732,32 @@ These are pending items, collected from the milestone notes above.
 
 ### Performance backlog (profiling, 2026-11-27)
 
-A profiling pass on HEAD `5c97752` found the items below; the user agreed all of them, to be scheduled later. The data came from a scripted `--profile` workload in the macOS VM (fake backend, 200k nested rows, a 2,000-table dataset, a 3,000-statement editor buffer) plus host benchmarks of `internal/results` and `internal/bq`. The host was busy during the runs. Allocation counts, heap sizes and profile shares are reliable; every wall-clock figure is indicative only. Only item 1 has a measured fix. Every other gain stays pending until a before/after run on an idle host.
+A profiling pass on HEAD `5c97752` found the items below; the user agreed all of them, to be scheduled later. The data came from a scripted `--profile` workload in the macOS VM (fake backend, 200k nested rows, a 2,000-table dataset, a 3,000-statement editor buffer) plus host benchmarks of `internal/results` and `internal/bq`. The host was busy during the runs. Allocation counts, heap sizes and profile shares are reliable; every wall-clock figure is indicative only. Wall-clock gains stay pending until a before/after run on an idle host.
+
+**Status (2026-11-27).** The bqui items merged into master in `44598e5`, and the bqlang items wait on branch `perf/bqls`. Each item went through a plan, an implementation and an independent review, with tests that fail without the fix. The figures below are deterministic counts from the same harness, before and after.
+- **Done in bqui:**
+  - **Item 1.** Heap after GC in the churn workload fell from 384.7 MB to 58.0 MB.
+  - **Item 4.** Enumerating 2,000 tables took 2,007 allocations and now takes 5. The explorer phase allocates 12 MB instead of 288 MB.
+  - **Items 5, 6 and 10.**
+    - Ingesting a 10k-row storage batch took 328,305 allocations and now takes 241.
+    - The retained cache for wide rows fell from 405 MiB to 167 MiB. The budget is 128 MiB of decoded chunks per grid.
+    - Locating a line no longer loads rows, and `Grid.LineCells` reads a whole line in one call.
+  - **Items 7 and 8.**
+    - Grid cells use frame layout. Scrolling has no `intrinsicContentSize` or constraint updates left.
+    - Auto-fit resizes the columns in place, and now keeps column order and horizontal scroll.
+    - Mallocs per auto-fit fell from 132,811 to 5,288.
+  - **Item 9.**
+    - `Cls` went from 5 allocations to 0, `String` from 14 to 2, `WithPool` from 20 to 1.
+    - Mallocs per scroll step fell from 9,772 to 1,332, and per JSON-pane op from 31,632 to 4,086.
+- **Done in bqlang (branch `perf/bqls`, reviewed, not merged yet):**
+  - **Item 3.** Disk-cache misses are memoized for 5 s, reads run without a cancellable context, and each pass probes every unresolved table once.
+  - **Item 2.** The statement cache covers every live statement, and queued `didChange` bursts are coalesced into one analysis.
+  - One edit in a 3,000-statement buffer used to parse and analyze all 3,000 statements, run 5,800 SQLite queries and start 11,600 goroutines. It now parses and analyzes one statement, with no queries and no goroutines.
+  - In the bqui editor phase, heap after GC fell from 1,546 MB to 228 MB, and RSS from 4.7 GB to 663 MB.
+  - A fix for cached `DECLARE` and temp-table definition spans comes with this work; the larger cache made those spans go stale.
+- **Deferred:**
+  - Item 2's trimmed-line cache key. It would change about 70 offset computations and conflicts with the linter's use of indentation. The benchmark's whitespace case measures what it would still save, one parse per edit.
+  - Item 2's WASM memory bound. go-googlesql has one process-global module with no reset API, so this needs an upstream change.
 
 1. **Every run stays in memory for the whole session.** The field `Shell.recorded` (`map[*app.Run]bool`, `internal/ui/shell_darwin.go`, written in `recordFinished`) is never pruned. It keeps each old run reachable, along with its grid, decoded rows, raw first page and storage chunk cache.
    - An A/B run that changed only the map key, to `snap.ID`, measured heap after GC at 384.7 MB before and 57.9 MB after. RSS went from 814 MB to 461 MB. The workload was one 200k-row query followed by 20 small queries.
@@ -781,14 +806,51 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
     - On random scrolling, 35% goes to `Lines`, because `chunkLocked` rebuilds the line prefixes after each eviction although `AppendRows` already counted them. The prefixes should be stored with the chunk.
     - REST decoding (`bq.DecodeRows`) spends 21% in map lookups over the API client's `map[string]any` cells. A streaming decoder of the raw JSON would avoid them.
 
-**Not yet measured**
-- Wall-clock gains of items 2–10, with controlled A/B runs on an idle host. Each runs as `ONLY=<phases> run-prof.sh` before and after the change.
-- An editor buffer of typical size. The 3,000-statement buffer is the adversarial case, and the profiled build predates the 300 ms change debounce in `bqui-editor.js`.
-- Latency on the JavaScript side of the editor bridge. The driver times only the round trip.
-- The Storage Read API path inside the app. The fake backend serves REST pages only, so items 5 and 6 come from host benchmarks.
-- Results with more than 32 storage chunks, where random scrolling misses the chunk cache.
-- Real Apple silicon (see "Verification still owed").
-- The profiling driver (`--profile`, `internal/smoke/profile_darwin.go`, plus the benchmark files) lives in a scratch worktree. It should become its own commit, so that later runs can repeat these measurements.
+**Still owed**
+- **Shipping the bqlang branch.** Merge `perf/bqls` into bqlang master, then tag a release and bump bqui's `go.mod`.
+  - Four hunks in `internal/analysis/engine.go` conflict with uncommitted bqlang work.
+  - The merge must also make `rescanIfDirtyLocked` compute `triggerMask` with `syntax.ScanWithFlags`, or that mask goes stale silently.
+- **Editor main-thread lag.** In the bqui editor phase with the bqlang branch, the worst main-thread lag rose from 28 ms to 586 ms, and the worst insert from 0.4 s to 1.1 s. That run was on a busy host, so check it on an idle one before the bump.
+- **Wall-clock A/B on an idle host** for every item, with warmed trials: `make vm-profile PROFILE_ONLY=<phases>` before and after. Include `query` in the list, because the other phases read its rows.
+- **Real Apple silicon** (see "Verification still owed"):
+  - the objc fast paths, which are only compiled for arm64 so far;
+  - cell geometry at 2x, where half-point rounding and the prototype text height are unverified;
+  - moving a window between 1x and 2x displays.
+- **Measurement gaps:**
+  - a typical-size editor buffer;
+  - the JavaScript side of the editor bridge;
+  - the Storage Read API path inside the app, because the fake backend serves REST pages only;
+  - the explorer profile phase, which ends with two outline rows and may not scroll the 2,000 rows;
+  - disk-cache misses with a real clock, where each missing table is queried again every 5 s;
+  - more than 4,096 distinct missing tables, which clears the miss memo in the middle of a pass.
+- **Test gaps:**
+  - a generator for NULL list slots that point at non-empty ranges (`RecordLines`);
+  - a `WithLineCounter` variant of the e2e parity tests;
+  - a test of `storageSession.LineCounts` itself.
+- **Pre-existing failure.** bqlang's `TestViewProbeStage3AuthorizedViewBinarySearch7TemporalColumns` fails from 2026-11-27 on. It mixes a fixed 2026-11-26 clock with a real-clock store that uses a 24 h TTL.
+
+**Deferred follow-ups**
+- **Results:**
+  - Spill REST pages by re-encoding them as Arrow IPC.
+  - Decode REST pages from the raw JSON stream.
+  - Split huge storage batches into smaller chunks.
+  - Use one cache budget for the whole process, since each open grid has its own 128 + 32 MiB.
+  - Decode chunks off the UI thread.
+- **objc:**
+  - Add `MsgIDs` and `StaticString` helpers.
+  - Add fast paths for float arguments.
+  - Write our own callback trampolines, since callbacks still use reflection.
+- **Grid:** the key-view loop still takes about 30% of busy main-thread time while scrolling, now from `-[NSTextField layout]`. Removing it means drawing cell text without a text field.
+- **bqlang:**
+  - Cache DocumentSymbols per statement; it is 54% of editor CPU after the fixes.
+  - Compute document cost once per snapshot.
+  - Remove the double scan per change.
+  - Stop `catalogGen` from invalidating every statement.
+  - Make `SuggestTableName` cheaper.
+  - Update semantic tokens and diagnostics incrementally.
+- **Small items:**
+  - `ResultsPane.Reset` keeps the last snapshot.
+  - An end-session run started from a file stays in `runFiles`.
 
 ### User feedback (polish backlog, 2026-11-27)
 
