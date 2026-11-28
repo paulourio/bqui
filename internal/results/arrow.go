@@ -79,15 +79,15 @@ func fieldGetter(f Field, arr arrow.Array) (getter, error) {
 	}
 
 	return func(i int) any {
-		out := []any{} // REST decodes NULL/empty arrays as empty slices
-
 		if list.IsNull(i) {
-			return out
+			return []any{} // REST decodes NULL arrays as empty slices
 		}
 
 		start, end := list.ValueOffsets(i)
-		for j := start; j < end; j++ {
-			out = append(out, elem(int(j)))
+		out := make([]any, end-start) // non-nil when empty, as REST decodes it
+
+		for j := range out {
+			out[j] = elem(int(start) + j)
 		}
 
 		return out
