@@ -19,8 +19,18 @@ const (
 // AppDelegate holds the Go callbacks of the NSApplication delegate.
 type AppDelegate struct {
 	DidFinishLaunching func()
-	WillTerminate      func()
+	// ShouldTerminate, if set, runs when the app is asked to quit; it must
+	// call reply exactly once (it may do so later, from the main thread)
+	// to let the quit continue. WillTerminate then runs.
+	ShouldTerminate func(reply func())
+	WillTerminate   func()
 }
+
+// NSApplicationTerminateReply values.
+const (
+	terminateNow   uint64 = 1
+	terminateLater uint64 = 2
+)
 
 var (
 	appDelegates     objc.Registry[*AppDelegate]
@@ -30,6 +40,16 @@ var (
 				if d, ok := appDelegates.Get(self); ok && d.DidFinishLaunching != nil {
 					d.DidFinishLaunching()
 				}
+			}},
+			{Sel: "applicationShouldTerminate:", Fn: func(self objc.ID, _ objc.SEL, app objc.ID) uint64 {
+				d, ok := appDelegates.Get(self)
+				if !ok || d.ShouldTerminate == nil {
+					return terminateNow
+				}
+
+				d.ShouldTerminate(func() { objc.Msg(app, "replyToApplicationShouldTerminate:", true) })
+
+				return terminateLater
 			}},
 			{Sel: "applicationWillTerminate:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 				if d, ok := appDelegates.Get(self); ok && d.WillTerminate != nil {
@@ -71,6 +91,22 @@ func Run(app objc.ID) {
 // Terminate asks NSApp to terminate.
 func Terminate(app objc.ID) {
 	objc.Msg(app, "terminate:", objc.Nil)
+}
+
+// After runs fn on the main thread after delay seconds. Unlike objc.Main
+// it fires inside modal loops and while the app waits to terminate, and
+// even while a main-queue block is running (it is a run-loop timer, not a
+// dispatch block).
+func After(delay float64, fn func()) {
+	var target objc.ID
+
+	target = objc.NewTarget(func(objc.ID) {
+		fn()
+		objc.ReleaseTarget(target)
+	})
+
+	modes := objc.Array(objc.String("kCFRunLoopCommonModes"))
+	objc.Msg(target, "performSelector:withObject:afterDelay:inModes:", objc.Sel(objc.ActionSelector), objc.Nil, delay, modes)
 }
 
 // SplitAutosaveKey is the user-defaults key of an NSSplitView autosave name.

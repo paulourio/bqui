@@ -106,6 +106,9 @@ func main() {
 		}
 
 		appkit.SetDelegate(shell.App, &appkit.AppDelegate{
+			// Quitting waits (briefly) for the editor's last keystrokes,
+			// which the page sends debounced.
+			ShouldTerminate: shell.PrepareQuit,
 			WillTerminate: func() {
 				_ = workspace.Flush()
 				closeDB()

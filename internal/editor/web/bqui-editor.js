@@ -122,6 +122,11 @@
         state.textSent();
         break;
       }
+      case 'flush':
+        // Go is about to quit: send pending reports now.
+        state.flushReports();
+        app('flushed', { id: p.id });
+        break;
       case 'setTheme':
         // p: { light, dark: IStandaloneThemeData, mode: system|light|dark,
         //      fontSize, ligatures }

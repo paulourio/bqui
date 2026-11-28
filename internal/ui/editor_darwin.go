@@ -95,6 +95,8 @@ type EditorPane struct {
 	mu            sync.Mutex
 	uri           string
 	changes       int
+	flushes       map[int]func()
+	nextFlush     int
 	gutterErrors  int // lines with an error dot
 	objectLookups int
 	objectOpens   int
@@ -194,6 +196,24 @@ func (p *EditorPane) SetDocument(d Document) {
 	})
 }
 
+// Flush asks the page to send its pending reports (debounced edits and
+// view state) and calls done on the main thread once they arrived. done
+// is never called if the page does not answer; callers wait with a
+// timeout.
+func (p *EditorPane) Flush(done func()) {
+	p.mu.Lock()
+	if p.flushes == nil {
+		p.flushes = map[int]func(){}
+	}
+
+	p.nextFlush++
+	id := p.nextFlush
+	p.flushes[id] = done
+	p.mu.Unlock()
+
+	_ = p.Bridge.SendApp("flush", map[string]int{"id": id})
+}
+
 func (p *EditorPane) onChanged(params json.RawMessage) {
 	var c struct {
 		Doc       string  `json:"doc"`
@@ -212,6 +232,23 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 
 	if p.opts.OnChange != nil {
 		p.opts.OnChange(Change{Doc: c.Doc, Text: c.Text, Line: c.Line, Character: c.Character})
+	}
+}
+
+func (p *EditorPane) onFlushed(params json.RawMessage) {
+	var f struct {
+		ID int `json:"id"`
+	}
+
+	_ = json.Unmarshal(params, &f)
+
+	p.mu.Lock()
+	done := p.flushes[f.ID]
+	delete(p.flushes, f.ID)
+	p.mu.Unlock()
+
+	if done != nil {
+		done()
 	}
 }
 
@@ -371,6 +408,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "changed":
 		p.onChanged(params)
+	case "flushed":
+		p.onFlushed(params)
 	case "objectAt":
 		p.mu.Lock()
 		p.objectLookups++
