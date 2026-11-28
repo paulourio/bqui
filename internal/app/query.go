@@ -214,6 +214,9 @@ type Run struct {
 	spill *results.SpillStore
 	done  chan struct{}
 	pager *pager
+	// queried, if set, runs when the query has returned (before its rows
+	// load); set before the run starts.
+	queried func()
 }
 
 // Snapshot returns the run's current state.
@@ -506,6 +509,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	res, err := rn.opts.Backend.Query(ctx, req)
 	if err != nil {
 		return err
+	}
+
+	if r.queried != nil {
+		r.queried()
 	}
 
 	// Publish the result without its first page: the rows are decoded
@@ -1044,7 +1051,7 @@ const (
 
 // ErrPreviewTimeout means a view preview query did not finish in time; its
 // job was cancelled.
-var ErrPreviewTimeout = errors.New("app: preview did not load in time")
+var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
 
 // PreviewQuery previews a view (or any table) with a LIMIT query billed to
 // project. If it takes longer than timeout the job is cancelled and the run
@@ -1061,6 +1068,10 @@ func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Dur
 			timedOut.Store(true)
 			r.Cancel() // stops local work and cancels the BigQuery job
 		})
+
+		// The timeout bounds the query; its rows then load like any
+		// preview's (a slow window used to cancel rows already shown).
+		r.queried = func() { timer.Stop() }
 
 		//nolint:unqueryvet // previews show every column, like the console
 		err := rn.execute(ctx, r, bq.QueryRequest{
