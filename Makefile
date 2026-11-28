@@ -116,9 +116,12 @@ vm-profile-locked:
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
 	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
-	@# open -W does not pass on the app's exit status: a fatal error
-	@# (failed phase assertions) is only in the log.
-	$(SSH) '! grep "^bqui: " $(VM_DIR)/profile.log'
+	test -f $(DIST)/profile-vm/profile.json
+	@# open -W does not pass on the app's exit status, so failed phase
+	@# assertions show only as main's fatal line in the log. Other
+	@# "bqui: " lines are warnings. grep exits 1 when the fatal line is
+	@# absent and 2 when the log is missing: only 1 passes.
+	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
 # Cross-compile every package's tests for darwin/amd64 and run them in the VM.
 VMTEST := $(DIST)/vmtest

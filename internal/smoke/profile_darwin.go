@@ -60,6 +60,8 @@ type PhaseStats struct {
 }
 
 // errProfileChecks is returned when a phase broke one of its assertions.
+// main prints it as "bqui: profile: phase assertions failed: ..." and
+// make vm-profile fails on exactly that line: keep them in step.
 var errProfileChecks = errors.New("profile: phase assertions failed")
 
 // phaseRun collects what one phase reports besides its op latencies.
