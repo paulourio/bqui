@@ -73,13 +73,14 @@ vm-smoke: vm-deploy
 # AppKit reports table reentrancy through os_log; the log file only holds
 # what reaches stderr. VM_TABLE_LOG (run in the VM after the app exits,
 # with $$t0 set to the launch time) appends this bundle's warnings from
-# the unified log to log file $(1), after a pause for late entries.
-# VM_TABLE_CHECK sets rc=1 when $(1) holds such a warning (from either
-# source) or a Go detector stack.
+# the unified log to log file $(1), after a pause for late entries, and
+# sets rc=1 if the query fails. VM_TABLE_CHECK sets rc=1 when $(1) holds
+# such a warning (from either source) or a Go detector stack.
 VM_TABLE_WARNING := reentrant operation in its NSTableView delegate
 VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
 	--predicate "processImagePath CONTAINS \"/$(VM_DIR)/bqui.app/\" AND eventMessage CONTAINS \"$(VM_TABLE_WARNING)\"" \
-	| grep "$(VM_TABLE_WARNING)" >> $(1)
+	> $(1).unified || { echo "FAIL: log show could not read the unified log"; rc=1; }; \
+	grep "$(VM_TABLE_WARNING)" $(1).unified >> $(1)
 VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
 	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
 
