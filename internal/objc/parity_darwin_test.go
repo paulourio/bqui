@@ -1,0 +1,153 @@
+//go:build darwin
+
+package objc
+
+import (
+	"math"
+	"runtime"
+	"testing"
+)
+
+// These tests compare the fast call paths with purego's generic ones on the
+// same objects, and pin what the paths that stay generic cost, so a change
+// to either side shows up as a difference rather than as a crash later.
+
+// msgGeneric sends sel through purego's reflective ID.Send, bypassing the
+// fast paths.
+func msgGeneric(id ID, sel string, args ...any) ID { return id.Send(Sel(sel), args...) }
+
+// sendGeneric sends sel through the registered purego wrapper for T,
+// bypassing the fast paths.
+func sendGeneric[T any](id ID, sel string, args ...any) T {
+	return sendFunc[T]()(id, Sel(sel), args...)
+}
+
+func TestIntegerFastPathParity(t *testing.T) {
+	WithPool(func() {
+		for _, v := range []uint64{0, 1, 1<<55 - 1, 1 << 55, 1 << 63, math.MaxUint64} {
+			n := msgGeneric(Cls("NSNumber"), "numberWithUnsignedLongLong:", v)
+			fast, slow := Send[uint64](n, "unsignedLongLongValue"), sendGeneric[uint64](n, "unsignedLongLongValue")
+
+			if fast != v || slow != v {
+				t.Errorf("unsignedLongLongValue(%d): fast %d, generic %d", v, fast, slow)
+			}
+
+			if m := Msg(Cls("NSNumber"), "numberWithUnsignedLongLong:", v); sendGeneric[uint64](m, "unsignedLongLongValue") != v {
+				t.Errorf("numberWithUnsignedLongLong:(%d) on the fast path", v)
+			}
+		}
+
+		for _, v := range []int64{math.MinInt64, -1, 0, math.MaxInt64} {
+			n := Msg(Cls("NSNumber"), "numberWithLongLong:", v)
+			fast, slow := Send[int64](n, "longLongValue"), sendGeneric[int64](n, "longLongValue")
+
+			if fast != v || slow != v {
+				t.Errorf("longLongValue(%d): fast %d, generic %d", v, fast, slow)
+			}
+		}
+	})
+}
+
+func TestNilReceiverParity(t *testing.T) {
+	WithPool(func() {
+		if got := Send[uint64](Nil, "length"); got != 0 {
+			t.Errorf("Send[uint64](nil) = %d", got)
+		}
+
+		if Send[bool](Nil, "boolValue") {
+			t.Error("Send[bool](nil) = true")
+		}
+
+		if got := Msg(Nil, "self"); got != Nil {
+			t.Errorf("Msg(nil) = %#x", got)
+		}
+
+		if got := sendGeneric[uint64](Nil, "length"); got != 0 {
+			t.Errorf("generic Send[uint64](nil) = %d", got)
+		}
+	})
+}
+
+// callbackClass implements the two delegate shapes bqui uses most: a void
+// notification and a table view-for-row style lookup.
+var callbackClass = LazyClass("BQUITestCallbackCost", "NSObject", nil, func() []Method {
+	return []Method{
+		{Sel: "ping", Fn: func(_ ID, _ SEL) {}},
+		{Sel: "view:column:row:", Fn: func(_ ID, _ SEL, a, b ID, row int64) ID { return a ^ b ^ ID(row) }},
+	}
+})
+
+// Callback allocation costs per delegate call, through purego's reflective
+// callback trampoline, on top of the cost of the send that triggers them.
+// Own callback trampolines would remove them (deferred); the bounds keep
+// them from growing.
+const (
+	callbackVoidAllocs = 1
+	callbackViewAllocs = 3
+)
+
+func TestCallbackAllocs(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	WithPool(func() {
+		obj := Msg(Msg(callbackClass(), "alloc"), "init")
+		defer Release(obj)
+
+		var a [maxFastArgs]uintptr
+
+		floor := testing.AllocsPerRun(200, func() { msgSend(obj, Sel("self"), &a) })
+
+		ping := testing.AllocsPerRun(200, func() { msgSend(obj, Sel("ping"), &a) }) - floor
+
+		b := [maxFastArgs]uintptr{0x1000, 0x20, 7}
+		view := testing.AllocsPerRun(200, func() { msgSend(obj, Sel("view:column:row:"), &b) }) - floor
+
+		t.Logf("send floor %v; callback allocs: ping %v, view:column:row: %v", floor, ping, view)
+
+		if ping > callbackVoidAllocs {
+			t.Errorf("void callback: %v allocs, want <= %v", ping, callbackVoidAllocs)
+		}
+
+		if view > callbackViewAllocs {
+			t.Errorf("view callback: %v allocs, want <= %v", view, callbackViewAllocs)
+		}
+
+		if got := ID(msgSend(obj, Sel("view:column:row:"), &b)); got != 0x1000^0x20^7 {
+			t.Errorf("view:column:row: = %#x", got)
+		}
+	})
+}
+
+// TestGenericPathCosts logs what the message shapes that still take
+// purego's reflective path cost, as the baseline for moving them.
+func TestGenericPathCosts(t *testing.T) {
+	type size struct{ W, H float64 }
+
+	type nsRange struct{ Location, Length uint64 }
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	WithPool(func() {
+		s := String("not a tagged pointer, long enough")
+		v := Msg(Cls("NSValue"), "valueWithSize:", size{W: 1, H: 2})
+		ms := Msg(Msg(Cls("NSMutableString"), "alloc"), "initWithString:", s)
+
+		defer Release(ms)
+
+		for _, c := range []struct {
+			name string
+			fn   func()
+		}{
+			{"Send[size]", func() { _ = Send[size](v, "sizeValue") }},
+			{"Msg(Range)", func() { _ = Msg(ms, "substringWithRange:", nsRange{Location: 1, Length: 3}) }},
+			{"Msg(ID)", func() { _ = Msg(s, "isEqual:", s) }},
+			{"Number", func() { _ = Number(1 << 40) }},
+			{"ArrayItems(3)", func() { _ = ArrayItems(Array(s, s, s)) }},
+		} {
+			c.fn()
+			t.Logf("%s: %v allocs per call", c.name, testing.AllocsPerRun(200, c.fn))
+		}
+	})
+}
