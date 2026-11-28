@@ -288,6 +288,7 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		allocBound(t, "Send[uint64]", 1, func() { _ = Send[uint64](s, "length") })
 		allocBound(t, "GoString", 2, func() { _ = GoString(s) })
 		allocBound(t, "String", 2, func() { _ = String("2024-01-02 03:04:05.123456 UTC") })
+		allocBound(t, "WithPool", 2, func() { WithPool(func() {}) })
 	})
 }
 
@@ -316,5 +317,41 @@ func TestPackInts(t *testing.T) {
 		if packInts(args, &a) {
 			t.Errorf("packInts(%T...) accepted, want the purego path", args[0])
 		}
+	}
+}
+
+// TestWithPoolUnlockedGoroutine runs pools on goroutines that are not locked
+// to a thread and yield inside the pool; WithPool must keep them on the
+// pushing thread, or the pop would hit another thread's pool stack.
+func TestWithPoolUnlockedGoroutine(t *testing.T) {
+	obj := New("NSObject")
+	defer Release(obj)
+
+	const n = 8
+
+	done := make(chan struct{})
+
+	for range n {
+		Retain(obj)
+
+		go func() {
+			defer func() { done <- struct{}{} }()
+
+			WithPool(func() {
+				Msg(obj, "autorelease")
+
+				for range 50 {
+					runtime.Gosched()
+				}
+			})
+		}()
+	}
+
+	for range n {
+		<-done
+	}
+
+	if got := retainCount(obj); got != 1 {
+		t.Errorf("after pools retainCount = %d, want 1", got)
 	}
 }

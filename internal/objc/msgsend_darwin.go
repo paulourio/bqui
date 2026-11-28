@@ -19,6 +19,8 @@ const LibObjC = "/usr/lib/libobjc.A.dylib"
 var (
 	msgSendFn      uintptr
 	msgSendStretFn uintptr // amd64 only
+	poolPushFn     uintptr
+	poolPopFn      uintptr
 
 	selUTF8String         SEL
 	selStringWithUTF8Cstr SEL
@@ -31,6 +33,10 @@ func init() {
 	}
 
 	msgSendFn = mustDlsym(h, "objc_msgSend")
+	// What clang emits for @autoreleasepool; not in the public headers but
+	// part of the runtime's stable ABI.
+	poolPushFn = mustDlsym(h, "objc_autoreleasePoolPush")
+	poolPopFn = mustDlsym(h, "objc_autoreleasePoolPop")
 
 	if runtime.GOARCH == "amd64" {
 		msgSendStretFn = mustDlsym(h, "objc_msgSend_stret")

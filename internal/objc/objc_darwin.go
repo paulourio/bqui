@@ -8,6 +8,7 @@ package objc
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -264,10 +265,15 @@ func ArrayItems(arr ID) []ID {
 	return out
 }
 
-// WithPool runs fn inside an autorelease pool.
+// WithPool runs fn inside an autorelease pool. Pools are per thread and must
+// be popped in LIFO order on the thread that pushed them, so the goroutine
+// stays on its OS thread until the pool is popped, also when fn panics.
 func WithPool(fn func()) {
-	pool := New("NSAutoreleasePool")
-	defer Msg(pool, "drain")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	tok, _, _ := purego.SyscallN(poolPushFn)
+	defer purego.SyscallN(poolPopFn, tok)
 
 	fn()
 }
