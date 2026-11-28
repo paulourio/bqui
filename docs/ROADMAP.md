@@ -464,7 +464,7 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
   - History ▸ This Mac (local runs, full-text search), plus a search field for job lists.
 - **Not done:**
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
-  - Scroll position and split sizes; splits use AppKit autosave.
+  - Scroll position and split sizes. Both are done since 2026-11-27; see "GUI state restore" under Follow-ups.
   - Watching the folder with FSEvents; the list rereads on show and save.
   - Query parameters in the header.
 
@@ -754,6 +754,29 @@ These come from a user's hands-on testing. Each item must be discussed and agree
 - Session restore: after a macOS restart, the app reopened in the last session.
 - VS Code-style multi-cursor shortcuts.
 
+### GUI state restore (2026-11-27)
+
+The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs three app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, and `safe` relaunches after a simulated crash at launch.
+
+- **Two defects fixed:**
+  - The cursor of a library query was reset to line 1 on every launch, because `Workspace.adopt` reopened the file with `Open`, which zeroes the cursor.
+  - The inspector width and the editor/results divider were reset on every launch, because `NewShell` always applied the first-launch positions. AppKit also restores a nested split before the toolbar exists, which left the editor 52 pt too tall. The new `appkit.RestoreSplit` reapplies the saved positions once the window is set up.
+- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object and inspector tab, expanded explorer containers (at most 64), folded workbooks and Job History, and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
+- **Per-query view state (`view_states`, keyed by file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries.
+- **Cheaper writes:**
+  - The editor page sends the text only when the model version changed, so cursor moves send the position alone and update one row with `DB.SaveCursor`.
+  - `app.State` debounces writes for one second and skips a write when the encoded layout is unchanged.
+- **No lost keystrokes:**
+  - Every report from the page carries the key of its document, so a report that arrives after a switch is never applied to the next query.
+  - The page flushes its pending reports before replacing a document, and a late edit is saved to the query it came from.
+  - Quitting waits up to 1.5 s for the page's last reports, through `applicationShouldTerminate:`.
+- **Recovery:**
+  - Holding Shift at launch, or `bqui --reset-state`, starts with the default layout. The flag also forgets the window frame and split sizes.
+  - View ▸ Reset Layout and Saved State… does the same while the app runs.
+  - A launch that does not survive 10 s or reach a clean quit leaves a `starting` marker. The next launch then skips the last results, explorer expansion, the inspected object and view states, and says so in the status bar.
+  - Query files, run history and settings are never touched by any of these.
+- **Not verified:** the Shift key check (`appkit.ShiftHeld`) could not be exercised over SSH in the VM.
+
 ### Deferred features
 - **Editor:**
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
@@ -775,7 +798,6 @@ These come from a user's hands-on testing. Each item must be discussed and agree
 - **Saved queries:**
   - Watching the folder with FSEvents.
   - Query parameters in the header.
-  - Scroll position in session restore.
 - **Release:**
   - Notarization (needs an Apple Developer account).
   - Update checks against Gitea releases.
