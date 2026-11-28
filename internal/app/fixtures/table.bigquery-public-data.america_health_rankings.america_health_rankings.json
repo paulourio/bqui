@@ -1,0 +1,12 @@
+{
+ "kind": "bigquery#table",
+ "location": "US",
+ "numBytes": "0",
+ "numRows": "0",
+ "tableReference": {
+  "datasetId": "america_health_rankings",
+  "projectId": "bigquery-public-data",
+  "tableId": "america_health_rankings"
+ },
+ "type": "TABLE"
+}

@@ -202,6 +202,9 @@ type RunSnapshot struct {
 	More, LoadingMore bool
 	// FetchErr is an error while fetching more rows after the first window.
 	FetchErr error
+	// Note is a neutral message shown instead of rows (a preview of a table
+	// without columns). It is plain text, never an error.
+	Note string
 }
 
 // Run is one query execution or table preview.
@@ -905,9 +908,7 @@ type opened struct {
 
 func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigquery.Table) error {
 	if rn.opts.Storage == nil {
-		// Without storage (fake backend), fall back to a LIMIT query.
-		//nolint:unqueryvet // previews show every column, like the console
-		return rn.execute(ctx, r, bq.QueryRequest{SQL: fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), previewRows)})
+		return rn.previewQuery(ctx, r, ref, t)
 	}
 
 	if rn.opts.Metadata == nil {
@@ -936,8 +937,10 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 		return fmt.Errorf("preview is not available for %s; run a query instead", lowerType(t.Type))
 	}
 
-	if t.Schema == nil {
-		return errors.New("app: table has no schema")
+	// An early session opened for a table without columns is dropped, as
+	// it is for views and REST previews.
+	if !hasColumns(t) {
+		return noColumns(r, t)
 	}
 
 	r.update(func(s *RunSnapshot) { s.ResultTable = &ref })
@@ -960,6 +963,49 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 	}
 
 	return rn.sessionResult(ctx, r, fields, o.sess, PreviewWindow)
+}
+
+// previewQuery previews without Storage (fake backend) through a LIMIT
+// query, unless the table has no columns to select.
+func (rn *Runner) previewQuery(ctx context.Context, r *Run, ref bq.TableRef, t *bigquery.Table) error {
+	if t == nil && rn.opts.Metadata != nil {
+		if got, err := rn.opts.Metadata.GetTable(ctx, ref); err == nil {
+			t = got
+		}
+	}
+
+	if t != nil && !hasColumns(t) {
+		return noColumns(r, t)
+	}
+
+	//nolint:unqueryvet // previews show every column, like the console
+	return rn.execute(ctx, r, bq.QueryRequest{SQL: fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), previewRows)})
+}
+
+// Notes a preview of a table without columns shows instead of rows.
+const (
+	NoteEmptyNoSchema = "This table is empty and has no schema."
+	NoteNoSchema      = "This table has no schema, so there are no columns to preview."
+)
+
+// ErrNoColumns means a table has no schema or no fields, so there is
+// nothing to read from it.
+var ErrNoColumns = errors.New("table has no columns")
+
+// hasColumns reports whether a table's schema has at least one field.
+func hasColumns(t *bigquery.Table) bool { return t.Schema != nil && len(t.Schema.Fields) > 0 }
+
+// noColumns ends a preview of a table without columns with a neutral note:
+// the run is done, with no rows and no result table.
+func noColumns(r *Run, t *bigquery.Table) error {
+	note := NoteNoSchema
+	if t.NumRows == 0 {
+		note = NoteEmptyNoSchema
+	}
+
+	r.update(func(s *RunSnapshot) { s.Note = note })
+
+	return nil
 }
 
 // Table previews of small rows read tabledata.list: live, a first page of

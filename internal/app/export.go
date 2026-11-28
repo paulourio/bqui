@@ -181,8 +181,8 @@ func (ex *exporter) openTable(ctx context.Context) ([]results.Field, StorageSess
 		return nil, nil, fmt.Errorf("cannot export a %s directly; query it and export the results", lowerType(t.Type))
 	}
 
-	if t.Schema == nil {
-		return nil, nil, errors.New("app: table has no schema")
+	if !hasColumns(t) {
+		return nil, nil, fmt.Errorf("%w: %s", ErrNoColumns, *ex.src.Table)
 	}
 
 	sess, err := ex.rn.opts.Storage(ctx, *ex.src.Table)
