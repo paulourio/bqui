@@ -4,6 +4,8 @@ package appkit
 
 import (
 	"math"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -129,6 +131,8 @@ var (
 	// textHeights caches a single-line label's height per grid font;
 	// heightLabel is the label measuring them.
 	textHeights = map[objc.ID]float64{}
+	// spanAttrs caches retained {font, label color} dictionaries per font.
+	spanAttrs   = map[objc.ID]objc.ID{}
 	heightLabel objc.ID
 
 	fontsOnce                         bool
@@ -157,18 +161,113 @@ func SetGridFontSize(size float64) {
 		measureRegular, measureMono = objc.Nil, objc.Nil
 
 		clear(textHeights)
+
+		for _, a := range spanAttrs {
+			objc.Release(a)
+		}
+
+		clear(spanAttrs)
 	}
 }
 
 // GridFontSize returns the current grid cell font size.
 func GridFontSize() float64 { return gridFontSize }
 
-// attributed builds an attributed string from colored spans.
+// attributed builds an attributed string from colored spans in one pass:
+// one string with the font and label color, then one color attribute per
+// run of colored text. It falls back to attributedPerSpan if NSString's
+// length disagrees with the UTF-16 length counted in Go.
 func attributed(spans []Span, font objc.ID) objc.ID {
 	if font == objc.Nil {
 		font, _, _ = gridFonts()
 	}
 
+	text, runs, length := spanRuns(spans)
+
+	s := objc.String(text)
+	if s == objc.Nil || objc.Send[uint64](s, "length") != length {
+		return attributedPerSpan(spans, font)
+	}
+
+	out := objc.Msg(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"),
+		"initWithString:attributes:", s, spanAttributes(font))
+
+	_, colorKey := attributeKeys()
+	for _, r := range runs {
+		objc.Msg(out, "addAttribute:value:range:", colorKey, r.color, r.rng)
+	}
+
+	return objc.Msg(out, "autorelease")
+}
+
+// colorRun is a run of text in one color, as a UTF-16 range.
+type colorRun struct {
+	color objc.ID
+	rng   nsRange
+}
+
+// spanRuns concatenates the spans' text as attributedPerSpan shows it (each
+// span cut at its first NUL and without a leading byte order mark, spans
+// that are not valid UTF-8 dropped) and
+// returns the runs of non-nil colors, adjacent equal colors merged, with
+// the text's UTF-16 length.
+func spanRuns(spans []Span) (text string, runs []colorRun, length uint64) {
+	var b strings.Builder
+
+	for _, sp := range spans {
+		t := sp.Text
+		if i := strings.IndexByte(t, 0); i >= 0 {
+			t = t[:i]
+		}
+
+		// NSString drops one leading byte order mark from UTF-8.
+		t = strings.TrimPrefix(t, "\ufeff")
+
+		if !utf8.ValidString(t) || t == "" {
+			continue
+		}
+
+		var n uint64
+		for _, r := range t {
+			n++
+			if r >= 0x10000 {
+				n++
+			}
+		}
+
+		b.WriteString(t)
+
+		if sp.Color != objc.Nil {
+			if k := len(runs) - 1; k >= 0 && runs[k].color == sp.Color && runs[k].rng.Location+runs[k].rng.Length == length {
+				runs[k].rng.Length += n
+			} else {
+				runs = append(runs, colorRun{color: sp.Color, rng: nsRange{Location: length, Length: n}})
+			}
+		}
+
+		length += n
+	}
+
+	return b.String(), runs, length
+}
+
+// spanAttributes returns the cached {font, label color} attributes for
+// font (released when the grid font size changes).
+func spanAttributes(font objc.ID) objc.ID {
+	if a, ok := spanAttrs[font]; ok {
+		return a
+	}
+
+	fontKey, colorKey := attributeKeys()
+	a := objc.Retain(objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
+		objc.Array(font, textColor(false)), objc.Array(fontKey, colorKey)))
+	spanAttrs[font] = a
+
+	return a
+}
+
+// attributedPerSpan builds an attributed string span by span.
+func attributedPerSpan(spans []Span, font objc.ID) objc.ID {
 	fontKey, colorKey := attributeKeys()
 	out := objc.Msg(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"), "init")
 
