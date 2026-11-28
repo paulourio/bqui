@@ -73,6 +73,8 @@ type Options struct {
 	// previews through the Storage Read API.
 	Queries app.QueryBackend
 	Storage app.StorageOpener
+	// PreviewStorage (optional) opens table previews' read sessions.
+	PreviewStorage app.StorageOpener
 	// Jobs lists and inspects job history.
 	Jobs app.JobsBackend
 	// SpillDir holds result spill files ("" = OS temp dir).
@@ -245,9 +247,11 @@ func NewShell(opts Options) (*Shell, error) {
 		Metadata: opts.Backend,
 		Jobs:     opts.Jobs,
 		Storage:  opts.Storage,
-		Post:     objc.Main,
-		OnUpdate: s.onRunUpdate,
-		SpillDir: opts.SpillDir,
+		// Previews read one window: a single stream (nil: Storage).
+		PreviewStorage: opts.PreviewStorage,
+		Post:           objc.Main,
+		OnUpdate:       s.onRunUpdate,
+		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
 

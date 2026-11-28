@@ -1195,7 +1195,7 @@ func (p *InspectorPane) preparePreview() {
 	}
 
 	appkit.SetHidden(p.viewPrompt, true)
-	p.preview.Show(p.s.Runner.Preview(p.current.ObjectRef()))
+	p.preview.Show(p.s.Runner.PreviewTable(p.current.ObjectRef(), p.table)) // metadata already loaded
 }
 
 // LoadViewPreview runs the view preview query (capped at 1,024 rows and 10

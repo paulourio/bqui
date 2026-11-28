@@ -106,19 +106,20 @@ func main() {
 
 		shell, err = ui.NewShell(ui.Options{
 			// The restore test keeps AppKit autosave on (it checks it).
-			Deterministic: *smokeDir != "" && *smokeRestore == "",
-			Inspectable:   *inspect,
-			Backend:       backends.metadata,
-			Queries:       backends.queries,
-			Storage:       backends.storage,
-			Jobs:          backends.jobs,
-			Live:          !*fake,
-			Settings:      settings,
-			SettingsPath:  settingsPath,
-			SpillDir:      spillDir(),
-			Workspace:     workspace,
-			State:         state,
-			ThemesDir:     themesDir(*smokeDir),
+			Deterministic:  *smokeDir != "" && *smokeRestore == "",
+			Inspectable:    *inspect,
+			Backend:        backends.metadata,
+			Queries:        backends.queries,
+			Storage:        backends.storage,
+			PreviewStorage: backends.preview,
+			Jobs:           backends.jobs,
+			Live:           !*fake,
+			Settings:       settings,
+			SettingsPath:   settingsPath,
+			SpillDir:       spillDir(),
+			Workspace:      workspace,
+			State:          state,
+			ThemesDir:      themesDir(*smokeDir),
 			// The restore smoke test checks AppKit autosave too, under
 			// names of its own.
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
@@ -206,6 +207,7 @@ type backends struct {
 	metadata app.Backend
 	queries  app.QueryBackend
 	storage  app.StorageOpener
+	preview  app.StorageOpener // table previews: one stream
 	jobs     app.JobsBackend
 }
 
@@ -232,6 +234,7 @@ func newBackends(fake bool, billing func() string) (backends, error) {
 
 	return backends{
 		metadata: client, queries: client, jobs: client, storage: app.NewStorageOpener(sc, billing),
+		preview: app.NewStorageOpenerStreams(sc, billing, 1),
 	}, nil
 }
 
