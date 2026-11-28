@@ -682,6 +682,57 @@ func TestSplitRowsEmptyAndInvalid(t *testing.T) {
 	}
 }
 
+// TestDecodedValuesDoNotAliasInput checks decoded values (interned short
+// strings, long strings, escaped strings, bytes) and split chunks own
+// their memory: overwriting the input afterwards must not change them.
+// Values aliasing a spill read buffer would pin it, and would change if
+// buffers were ever reused.
+func TestDecodedValuesDoNotAliasInput(t *testing.T) {
+	fields := []*bigquery.TableFieldSchema{
+		{Name: "short", Type: "STRING"},
+		{Name: "long", Type: "STRING"},
+		{Name: "esc", Type: "STRING"},
+		{Name: "num", Type: "NUMERIC"},
+		{Name: "tags", Type: "STRING", Mode: "REPEATED"},
+		{Name: "rec", Type: "RECORD", Fields: []*bigquery.TableFieldSchema{{Name: "s", Type: "STRING"}}},
+	}
+	row := `{"f":[{"v":"short"},{"v":"a string longer than the sixteen-byte intern limit"},` +
+		`{"v":"q\"uote"},{"v":"12.5"},{"v":[{"v":"tag"},{"v":"tag"}]},{"v":{"f":[{"v":"nested"}]}}]}`
+	pristine := []byte("[" + row + "," + row + "]")
+
+	want, err := DecodeRowsJSON(fields, pristine)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buf := bytes.Clone(pristine)
+
+	got, err := DecodeRowsJSON(fields, buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chunks, _, err := SplitRows(buf, 1, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range buf {
+		buf[i] = 'Z'
+	}
+
+	if !sameRows(got, want) {
+		t.Errorf("decoded values changed with their input:\n%#v\nwant %#v", got, want)
+	}
+
+	for i, c := range chunks {
+		part, err := DecodeRowsJSON(fields, c)
+		if err != nil || !sameRows(part, want[i:i+1]) {
+			t.Errorf("chunk %d changed with its input: %q, %v", i, c, err)
+		}
+	}
+}
+
 func TestEncodeRowsRoundTrip(t *testing.T) {
 	var row bigquery.TableRow
 	if err := json.Unmarshal([]byte(rowJSON), &row); err != nil {
