@@ -498,39 +498,8 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 		return ops, ""
 	})
 
-	pr.phase("explorer", func(_ *phaseRun) ([]time.Duration, string) {
-		m := s.Explorer.Model
-		out := s.Explorer.Outline
-
-		var ops []time.Duration
-
-		var scale uint64
-
-		onMain(func() {
-			demo, _ := m.Find(app.FakeProject, "", "")
-			m.Expand(demo)
-			out.Expand(demo, false)
-		})
-		waitMain(loadTimeout, func() bool { id, ok := m.Find(app.FakeProject, app.FakeScaleDataset, ""); scale = id; return ok })
-		ops = append(ops, timedMain(s, func() { m.Expand(scale); out.Expand(scale, false) }))
-		waitMain(loadTimeout, func() bool { return m.Loaded(scale) })
-		onMain(func() {})
-
-		for _, q := range []string{"t", "ta", "tab", "tabl", "table", "table_1", "table_19", "table_199", "", "s", "sh", "sha", ""} {
-			ops = append(ops, timedMain(s, func() { s.Explorer.SetFilter(q) }))
-		}
-
-		for i := range 60 {
-			r := int64(i * 31)
-			ops = append(ops, timedMain(s, func() { objc.Msg(out.View, "scrollRowToVisible:", r) }))
-		}
-
-		var rows int64
-
-		onMain(func() { rows = out.Rows() })
-
-		return ops, fmt.Sprintf("outline rows=%d", rows)
-	})
+	pr.phase("explorer", func(ph *phaseRun) ([]time.Duration, string) { return explorerPhase(s, ph) })
+	pr.phase("explorer-filter", func(ph *phaseRun) ([]time.Duration, string) { return explorerFilterPhase(s, ph) })
 
 	pr.phase("editor", func(_ *phaseRun) ([]time.Duration, string) {
 		var b strings.Builder
