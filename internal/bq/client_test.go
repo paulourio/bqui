@@ -263,3 +263,63 @@ func TestRequestIDIsUUIDv4(t *testing.T) {
 		t.Error("request IDs must differ")
 	}
 }
+
+// The provider (bqlang's ADC→gcloud chain) owns token lifetimes: ADC hands
+// out a cached token until 10 s before it expires. A token must therefore
+// be used as the provider returns it, never cached past that; a minute of
+// reuse sent expired tokens for up to 50 s every hour (401 "Invalid
+// Credentials" in a long live run).
+func TestTokenSourceFollowsProviderRotation(t *testing.T) {
+	current := atomic.Value{}
+	current.Store("tok-1")
+
+	ts := TokenSource(func(context.Context) (string, error) { return current.Load().(string), nil })
+
+	if tok, err := ts.Token(); err != nil || tok.AccessToken != "tok-1" {
+		t.Fatalf("first token = %v, %v", tok, err)
+	}
+
+	current.Store("tok-2") // the provider refreshed: tok-1 is about to expire
+
+	if tok, err := ts.Token(); err != nil || tok.AccessToken != "tok-2" {
+		t.Fatalf("token after rotation = %v, %v; want tok-2", tok, err)
+	}
+}
+
+// The same through the REST client, whose transport keeps its own token
+// cache keyed on the reported expiry: the header must follow rotation too.
+func TestRequestsFollowProviderRotation(t *testing.T) {
+	var seen atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Store(r.Header.Get("Authorization"))
+		http.Error(w, `{"error":{"code":404,"message":"nope"}}`, http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	current := atomic.Value{}
+	current.Store("tok-1")
+
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return current.Load().(string), nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint(srv.URL + "/bigquery/v2/")}, // production auth path
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"tok-1", "tok-2", "tok-3"} {
+		current.Store(want)
+
+		_, _ = c.GetTable(context.Background(), TableRef{"p", "d", "t"})
+		if got := seen.Load(); got != "Bearer "+want {
+			t.Fatalf("generated client Authorization = %v, want Bearer %s", got, want)
+		}
+
+		_, _ = c.ResultPageRaw(context.Background(), JobRef{Project: "p", JobID: "j"}, "", 0)
+		if got := seen.Load(); got != "Bearer "+want {
+			t.Fatalf("raw client Authorization = %v, want Bearer %s", got, want)
+		}
+	}
+}

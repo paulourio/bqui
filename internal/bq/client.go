@@ -29,7 +29,6 @@ const (
 )
 
 const (
-	tokenReuse    = time.Minute
 	tokenTimeout  = 30 * time.Second
 	gcloudTimeout = 10 * time.Second
 )
@@ -107,11 +106,15 @@ func (c *Client) projectOr(p string) (string, error) {
 	return "", ErrNoProject
 }
 
-// TokenSource adapts a bqlang TokenProvider to oauth2. Tokens are reported
-// with a short expiry so the (internally cached) provider is consulted
-// regularly and picks up refreshed credentials.
+// TokenSource adapts a bqlang TokenProvider to oauth2. The provider caches
+// tokens and owns their real expiry (ADC hands one out until 10 s before it
+// expires), so every request must come back to it: reusing a token here for
+// a minute sent it for up to 50 s past its expiry. Tokens are reported as
+// expiring when issued, so the transports' own caches (which keep a token
+// they consider valid, and a zero expiry as never expiring) ask again on
+// the next request.
 func TokenSource(tp catalog.TokenProvider) oauth2.TokenSource {
-	return oauth2.ReuseTokenSource(nil, providerSource{tp: tp})
+	return providerSource{tp: tp}
 }
 
 type providerSource struct{ tp catalog.TokenProvider }
@@ -125,7 +128,7 @@ func (s providerSource) Token() (*oauth2.Token, error) {
 		return nil, fmt.Errorf("bq: token: %w", err)
 	}
 
-	return &oauth2.Token{AccessToken: tok, TokenType: "Bearer", Expiry: time.Now().Add(tokenReuse)}, nil
+	return &oauth2.Token{AccessToken: tok, TokenType: "Bearer", Expiry: time.Now()}, nil
 }
 
 // DefaultProject returns $GOOGLE_CLOUD_PROJECT, $CLOUDSDK_CORE_PROJECT, or
