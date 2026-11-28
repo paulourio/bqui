@@ -192,7 +192,9 @@ func signExtend(v int64) uintptr {
 // arguments may take this path. Registers beyond the method's arity are
 // scratch in both ABIs, so passing all four is harmless.
 func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
-	return send(msgSendFn, id, sel, a)
+	r, _, _ := send(msgSendFn, id, sel, a)
+
+	return r
 }
 
 // intResult reports whether T is returned in the integer result register
@@ -220,6 +222,33 @@ func fromReg[T any](r uintptr) T {
 	}
 
 	return *(*T)(unsafe.Pointer(&r))
+}
+
+// floatWords reports how many float result registers hold T: one for the
+// float64 kinds, two for Size and Point, zero otherwise. Both ABIs return a
+// double in xmm0/d0 and a struct of two doubles in xmm0:xmm1 (SysV
+// SSE/SSE) or d0:d1 (an AAPCS64 HFA), and objc_msgSend clears those
+// registers for a nil receiver. float32 and larger structs are left to
+// purego: no hot message returns them.
+func floatWords[T any]() int {
+	t := reflect.TypeFor[T]()
+
+	switch {
+	case t.Kind() == reflect.Float64:
+		return 1
+	case t == reflect.TypeFor[Size]() || t == reflect.TypeFor[Point]():
+		return 2
+	default:
+		return 0
+	}
+}
+
+// fromFloatRegs converts the float result registers to T, which
+// floatWords accepted: the bits of f0, then of f1, in field order.
+func fromFloatRegs[T any](f0, f1 uintptr) T {
+	regs := [2]uintptr{f0, f1}
+
+	return *(*T)(unsafe.Pointer(&regs))
 }
 
 // newNSString returns [NSString stringWithUTF8String:s]. s is copied into a

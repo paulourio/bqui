@@ -48,6 +48,93 @@ func TestIntegerFastPathParity(t *testing.T) {
 	})
 }
 
+type myFloat float64
+
+// floatCases holds the doubles whose bits must survive the float result
+// path, signed zeros, infinities and NaN payloads included.
+var floatCases = []float64{
+	0, math.Copysign(0, -1), 1, -1, math.Pi, math.MaxFloat64, math.SmallestNonzeroFloat64,
+	math.Inf(1), math.Inf(-1), math.NaN(), math.Float64frombits(0x7ff80000deadbeef),
+}
+
+func TestFloatResultParity(t *testing.T) {
+	WithPool(func() {
+		for _, v := range floatCases {
+			n := msgGeneric(Cls("NSNumber"), "numberWithDouble:", v)
+			fast, slow := Send[float64](n, "doubleValue"), sendGeneric[float64](n, "doubleValue")
+
+			// NSNumber may quiet or drop a NaN payload; both paths must
+			// still read the same bits.
+			if math.Float64bits(fast) != math.Float64bits(slow) {
+				t.Errorf("doubleValue(%v): fast %#x, generic %#x", v, math.Float64bits(fast), math.Float64bits(slow))
+			}
+
+			if !math.IsNaN(v) && math.Float64bits(fast) != math.Float64bits(v) {
+				t.Errorf("doubleValue(%v) = %v", v, fast)
+			}
+
+			if got := Send[myFloat](n, "doubleValue"); math.Float64bits(float64(got)) != math.Float64bits(slow) {
+				t.Errorf("named doubleValue(%v) = %v", v, got)
+			}
+		}
+
+		if got := Send[float32](Msg(Cls("NSNumber"), "numberWithFloat:", float32(-2.5)), "floatValue"); got != -2.5 {
+			t.Errorf("float32 floatValue = %v", got)
+		}
+	})
+}
+
+func TestSizeAndPointResultParity(t *testing.T) {
+	same := func(a, b float64) bool { return math.Float64bits(a) == math.Float64bits(b) }
+
+	WithPool(func() {
+		for i := range floatCases {
+			w, h := floatCases[i], floatCases[len(floatCases)-1-i]
+
+			vs := msgGeneric(Cls("NSValue"), "valueWithSize:", Size{Width: w, Height: h})
+			fs, gs := Send[Size](vs, "sizeValue"), sendGeneric[Size](vs, "sizeValue")
+
+			if !same(fs.Width, gs.Width) || !same(fs.Height, gs.Height) {
+				t.Errorf("sizeValue(%v, %v): fast %+v, generic %+v", w, h, fs, gs)
+			}
+
+			if !math.IsNaN(w) && !math.IsNaN(h) && (!same(fs.Width, w) || !same(fs.Height, h)) {
+				t.Errorf("sizeValue(%v, %v) = %+v", w, h, fs)
+			}
+
+			vp := msgGeneric(Cls("NSValue"), "valueWithPoint:", Point{X: h, Y: w})
+			fp, gp := Send[Point](vp, "pointValue"), sendGeneric[Point](vp, "pointValue")
+
+			if !same(fp.X, gp.X) || !same(fp.Y, gp.Y) {
+				t.Errorf("pointValue(%v, %v): fast %+v, generic %+v", h, w, fp, gp)
+			}
+		}
+
+		// A nil receiver right after a non-zero result must not see the
+		// previous registers or frame contents.
+		vs := Msg(Cls("NSValue"), "valueWithSize:", Size{Width: 7, Height: 8})
+		if got := Send[Size](vs, "sizeValue"); got != (Size{Width: 7, Height: 8}) {
+			t.Fatalf("sizeValue = %+v", got)
+		}
+
+		if got := Send[Size](Nil, "sizeValue"); got != (Size{}) {
+			t.Errorf("Send[Size](nil) after a result = %+v", got)
+		}
+
+		if got := Send[Point](Nil, "pointValue"); got != (Point{}) {
+			t.Errorf("Send[Point](nil) = %+v", got)
+		}
+
+		if got := Send[float64](Nil, "doubleValue"); math.Float64bits(got) != 0 {
+			t.Errorf("Send[float64](nil) = %v", got)
+		}
+
+		if got := sendGeneric[Size](Nil, "sizeValue"); got != (Size{}) {
+			t.Errorf("generic Send[Size](nil) = %+v", got)
+		}
+	})
+}
+
 func TestNilReceiverParity(t *testing.T) {
 	WithPool(func() {
 		if got := Send[uint64](Nil, "length"); got != 0 {
@@ -167,7 +254,7 @@ func TestGenericPathCosts(t *testing.T) {
 			name string
 			fn   func()
 		}{
-			{"Send[size]", func() { _ = Send[size](v, "sizeValue") }},
+			{"Send[unnamed 16-byte float struct]", func() { _ = Send[size](v, "sizeValue") }},
 			{"Msg(16-byte struct)", func() { _ = Msg(ms, "substringWithRange:", nsRange{Location: 1, Length: 3}) }},
 			{"Msg(ID)", func() { _ = Msg(s, "isEqual:", s) }},
 			{"Number", func() { _ = Number(1 << 40) }},

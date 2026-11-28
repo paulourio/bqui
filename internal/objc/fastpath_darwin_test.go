@@ -282,7 +282,10 @@ func TestBridgeAllocationBounds(t *testing.T) {
 	WithPool(func() {
 		n := Msg(Cls("NSNumber"), "numberWithDouble:", 1.5)
 
-		allocBound(t, "Send[float64]", 5, func() { _ = Send[float64](n, "doubleValue") })
+		allocBound(t, "Send[float64]", 0, func() { _ = Send[float64](n, "doubleValue") })
+
+		sz := Msg(Cls("NSValue"), "valueWithSize:", Size{Width: 3, Height: 4})
+		allocBound(t, "Send[Size]", 0, func() { _ = Send[Size](sz, "sizeValue") })
 
 		s := String("not a tagged pointer, long enough")
 		allocBound(t, "Msg", 0, func() { _ = Msg(s, "self") })

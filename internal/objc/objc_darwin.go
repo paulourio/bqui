@@ -171,14 +171,21 @@ func Msg(id ID, sel string, args ...any) ID {
 }
 
 // Send sends sel to id and returns a result of type T (struct returns larger
-// than 16 bytes are routed through objc_msgSend_stret on amd64). Integer and
-// bool results with up to four integer-typed arguments skip purego's
-// reflection, like Msg.
+// than 16 bytes are routed through objc_msgSend_stret on amd64). Integer,
+// bool, float64, Size and Point results with up to four integer-typed
+// arguments skip purego's reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
 	if intResult[T]() {
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
 			return fromReg[T](msgSend(id, Sel(sel), &a))
+		}
+	} else if !safeSend && floatWords[T]() > 0 {
+		var a [maxFastArgs]uintptr
+		if packInts(args, &a) {
+			_, f0, f1 := send(msgSendFn, id, Sel(sel), &a)
+
+			return fromFloatRegs[T](f0, f1)
 		}
 	}
 
@@ -274,7 +281,7 @@ func WithPool(fn func()) {
 
 	var none [maxFastArgs]uintptr
 
-	tok := send(poolPushFn, Nil, 0, &none)
+	tok, _, _ := send(poolPushFn, Nil, 0, &none)
 	defer popPool(tok)
 
 	fn()
