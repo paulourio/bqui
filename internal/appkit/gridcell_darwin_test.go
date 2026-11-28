@@ -13,7 +13,7 @@ import (
 // gridAllocBudget is the most Go heap allocations a grid cell may cost while
 // scrolling (row gutter, plain, number and null cells mixed). It keeps
 // the bridge work per cell from creeping back up.
-const gridAllocBudget = 109.0
+const gridAllocBudget = 37.0
 
 const (
 	allocCols     = 8
@@ -140,7 +140,7 @@ func TestGridCellReuseAppliesChanges(t *testing.T) {
 
 		tbl := NewTable(echoSrc{}, TableOptions{})
 		cellID := identifierString(&gridCellNS, gridCellID)
-		cell := newGridCell(cellID)
+		cell := newGridCell(cellID, defaultRowHeight)
 		tf := objc.Msg(cell, "textField")
 
 		nullColor := objc.Retain(RGB(0.6, 0.6, 0.6, 1))

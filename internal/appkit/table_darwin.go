@@ -3,6 +3,8 @@
 package appkit
 
 import (
+	"math"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -55,6 +57,8 @@ type Table struct {
 	// cells skip unchanged setters. A missing entry means unknown, so the
 	// map may be cleared at any time.
 	cells map[objc.ID]*gridCellState
+	// rowH is the row height grid cells are laid out for.
+	rowH float64
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -64,6 +68,9 @@ type Table struct {
 type gridCellState struct {
 	tf, font, color objc.ID
 	align           int64
+	// rowH and textH are the row and text heights the text field's frame
+	// was computed for (zero: not laid out yet).
+	rowH, textH float64
 }
 
 const (
@@ -81,6 +88,8 @@ const (
 	columnNoAutoSize   = uint64(0)
 	italicFontMask     = uint64(1)
 	alignUnknown       = int64(-1)
+	// cellInset is the text field's leading and trailing inset in a cell.
+	cellInset = 2.0
 	// maxCellStates bounds Table.cells (entries of freed cells linger).
 	maxCellStates = 8192
 )
@@ -117,6 +126,10 @@ var (
 	rowViewNS, gridCellNS objc.ID
 	// labelColor and secondaryColor are the retained system text colors.
 	labelColor, secondaryColor objc.ID
+	// textHeights caches a single-line label's height per grid font;
+	// heightLabel is the label measuring them.
+	textHeights = map[objc.ID]float64{}
+	heightLabel objc.ID
 
 	fontsOnce                         bool
 	fontRegular, fontItalic, fontMono objc.ID
@@ -142,6 +155,8 @@ func SetGridFontSize(size float64) {
 		}
 
 		measureRegular, measureMono = objc.Nil, objc.Nil
+
+		clear(textHeights)
 	}
 }
 
@@ -322,6 +337,8 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	if h <= 0 {
 		h = defaultRowHeight
 	}
+
+	t.rowH = h
 
 	objc.Msg(t.View, "setStyle:", tableStylePlain)
 	objc.Msg(t.View, "setRowHeight:", h)
@@ -626,7 +643,7 @@ func (t *Table) gridCell(tv objc.ID, c CellText) objc.ID {
 	isNew := cell == objc.Nil
 
 	if isNew {
-		cell = newGridCell(cellID)
+		cell = newGridCell(cellID, t.rowH)
 	}
 
 	t.fillGridCell(cell, isNew, c)
@@ -694,6 +711,50 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 		objc.Msg(tf, "setAlignment:", align)
 		st.align = align
 	}
+
+	if h := textHeight(font); st.rowH != t.rowH || st.textH != h {
+		t.layOutGridCell(cell, tf, h)
+		st.rowH, st.textH = t.rowH, h
+	}
+}
+
+// layOutGridCell sizes cell to the row height and centers its text field
+// vertically, inset on both sides, aligned to the backing pixels. The text
+// field's autoresizing mask keeps that when the table sets the cell's width.
+// Frames instead of constraints keep the row layout that AppKit runs before
+// building each row's key-view loop from re-measuring every text field.
+func (t *Table) layOutGridCell(cell, tf objc.ID, h float64) {
+	w := objc.Send[Rect](cell, "frame").Size.Width
+	objc.Msg(cell, "setFrameSize:", Size{Width: w, Height: t.rowH})
+
+	// h is an alignment-rect height (intrinsicContentSize), so place the
+	// alignment rect and let the field add its insets. Like the constraint
+	// engine, round the vertical origin half up to the backing pixel grid.
+	scale := 1.0
+	if win := objc.Msg(t.View, "window"); win != objc.Nil {
+		scale = max(objc.Send[float64](win, "backingScaleFactor"), 1)
+	}
+
+	y := math.Floor((t.rowH-h)/2*scale+0.5) / scale
+	r := objc.Send[Rect](tf, "frameForAlignmentRect:", MakeRect(cellInset, y, max(w-2*cellInset, 0), h))
+	objc.Msg(tf, "setFrame:", r)
+}
+
+// textHeight returns the height of a single-line grid label in font.
+func textHeight(font objc.ID) float64 {
+	if h, ok := textHeights[font]; ok {
+		return h
+	}
+
+	if heightLabel == objc.Nil {
+		heightLabel = objc.Retain(Label("X", 0))
+	}
+
+	objc.Msg(heightLabel, "setFont:", font)
+	h := objc.Send[Size](heightLabel, "intrinsicContentSize").Height
+	textHeights[font] = h
+
+	return h
 }
 
 // textColor returns the retained label or secondary label color.
@@ -710,29 +771,27 @@ func textColor(secondary bool) objc.ID {
 	return labelColor
 }
 
-func newGridCell(id objc.ID) objc.ID {
-	cell := objc.New("NSTableCellView")
+// newGridCell makes a grid cell for rows of height rowH. Its text field uses
+// frame layout (see layOutGridCell), never constraints.
+func newGridCell(id objc.ID, rowH float64) objc.ID {
+	cell := objc.Msg(objc.Msg(objc.Cls("NSTableCellView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, rowH))
 	objc.Msg(cell, "setIdentifier:", id)
 
 	tf := Label("", 0)
 	objc.Msg(tf, "setSelectable:", false)
 	objc.Msg(tf, "setUsesSingleLineMode:", true)
 	objc.Msg(tf, "setMaximumNumberOfLines:", int64(1))
-	UseAutoLayout(tf)
+	objc.Msg(tf, "setTranslatesAutoresizingMaskIntoConstraints:", true)
+	objc.Msg(tf, "setAutoresizingMask:", autoresizeWidth|autoresizeMinY|autoresizeMaxY)
 	objc.Msg(cell, "addSubview:", tf)
 	objc.Msg(cell, "setTextField:", tf)
-
-	Activate(
-		Equal(Anchor(tf, "leadingAnchor"), Anchor(cell, "leadingAnchor"), 2),
-		Equal(Anchor(tf, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2),
-		Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
-	)
 
 	return objc.Msg(cell, "autorelease")
 }
 
 // SetRowHeight changes the row height (for a new grid font size).
 func (t *Table) SetRowHeight(h float64) {
+	t.rowH = h
 	objc.Msg(t.View, "setRowHeight:", h)
 }
 
