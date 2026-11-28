@@ -46,7 +46,8 @@ type InspectorPane struct {
 	title, subtitle, status objc.ID
 	copyButton, actions     objc.ID // actions: Query and Insert Reference
 	queryButton, insertBtn  objc.ID
-	copyText                string // what the copy button copies ("" hides it)
+	copyToActions           objc.ID // copy button trailing → actions leading
+	copyText                string  // what the copy button copies ("" hides it)
 	seg                     *appkit.TabBar
 	schema, details, values *appkit.Outline
 	valueSrc                *valueSource
@@ -128,20 +129,24 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		p.s.recordInspectorTab(i)
 	})
 
-	// The copy button follows the title text: the title hugs its text and
-	// wraps only when the pane is too narrow for both.
-	p.copyButton = symbolButton("doc.on.doc", "Copy ID", func() { appkit.CopyToPasteboard(p.copyText) })
-	appkit.SetHuggingPriority(p.title, 0, hugHigh)
-	appkit.SetCompressionResistance(p.copyButton, 0, hugRequired)
-	// The editor actions sit at the trailing edge of the title row. The
-	// insert arrow points left, from the inspector toward the editor.
-	p.queryButton = symbolButton("magnifyingglass", "Query", p.QueryCurrent)
-	p.insertBtn = imageButton(appkit.MirroredSymbolImage("text.insert", "Insert Reference"), "Insert Reference", p.InsertCurrent)
+	// The copy button and the editor actions form one icon group at the
+	// trailing edge of the title row; the title fills the row before it
+	// and wraps there. The insert arrow points left, from the inspector
+	// toward the editor.
+	// Icon buttons have a fixed frame and highlight on hover, so they read
+	// as clickable.
+	p.copyButton = appkit.IconButton(appkit.SymbolImage("doc.on.doc", "Copy ID"), "Copy ID", func() { appkit.CopyToPasteboard(p.copyText) })
+	p.queryButton = appkit.IconButton(appkit.SymbolImage("magnifyingglass", "Query"), "Query", p.QueryCurrent)
+	p.insertBtn = appkit.IconButton(appkit.MirroredSymbolImage("text.insert", "Insert Reference"), "Insert Reference", p.InsertCurrent)
+	// The title takes the row's spare width.
+	appkit.SetHuggingPriority(p.title, 0, hugLowest)
+
 	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.queryButton, p.insertBtn))
 	objc.Msg(p.actions, "setSpacing:", actionSpacing)
-	// A stack view hugs weakly; without this it stretches left over the
-	// title, which gives way first (low compression resistance).
-	appkit.SetHuggingPriority(p.actions, 0, hugRequired)
+	// A stack view hugs weakly; without this it stretches over the title's
+	// space and its icons drift left with the leading gravity. A stack has
+	// no intrinsic size, so content hugging would not apply here.
+	objc.Msg(p.actions, "setHuggingPriority:forOrientation:", float32(hugRequired), int64(0))
 
 	p.View = appkit.NewView()
 	content := appkit.NewView()
@@ -171,17 +176,26 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 
 	safeTop := objc.Msg(objc.Msg(p.View, "safeAreaLayoutGuide"), "topAnchor")
 	lead, trail := appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
+	subtitleTop := appkit.Equal(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.title, "bottomAnchor"), subtitleGap)
+	objc.Msg(subtitleTop, "setPriority:", subtitlePullPrio)
 	appkit.Activate(
 		appkit.Equal(appkit.Anchor(p.title, "topAnchor"), safeTop, inspectorInset),
 		appkit.Equal(appkit.Anchor(p.title, "leadingAnchor"), lead, inspectorInset),
-		appkit.Equal(appkit.Anchor(p.copyButton, "leadingAnchor"), appkit.Anchor(p.title, "trailingAnchor"), copyGap),
-		appkit.LessOrEqual(appkit.Anchor(p.copyButton, "trailingAnchor"), appkit.Anchor(p.actions, "leadingAnchor"), -actionsGap),
+		// A wrapping label has no intrinsic width, so the title is pinned
+		// to the icons: with only an upper bound it collapses.
+		appkit.Equal(appkit.Anchor(p.title, "trailingAnchor"), appkit.Anchor(p.copyButton, "leadingAnchor"), -copyGap),
 		appkit.Equal(appkit.Anchor(p.copyButton, "firstBaselineAnchor"), appkit.Anchor(p.title, "firstBaselineAnchor"), 0),
 		// The copy button keeps its frame while hidden, so it pins the
 		// actions to the title's first line whether or not it shows.
 		appkit.Equal(appkit.Anchor(p.actions, "centerYAnchor"), appkit.Anchor(p.copyButton, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.actions, "trailingAnchor"), trail, -inspectorInset),
-		appkit.Equal(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.title, "bottomAnchor"), 2),
+		// The subtitle sits under the title, and under the icons when they
+		// reach lower than the title's line; it spans the full width, so
+		// a long subtitle would otherwise run beneath them.
+		appkit.GreaterOrEqual(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.title, "bottomAnchor"), subtitleGap),
+		appkit.GreaterOrEqual(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.copyButton, "bottomAnchor"), subtitleGap),
+		appkit.GreaterOrEqual(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.actions, "bottomAnchor"), subtitleGap),
+		subtitleTop,
 		appkit.Equal(appkit.Anchor(p.subtitle, "leadingAnchor"), lead, inspectorInset),
 		appkit.Equal(appkit.Anchor(p.subtitle, "trailingAnchor"), trail, -inspectorInset),
 		appkit.Equal(appkit.Anchor(p.seg.View, "topAnchor"), appkit.Anchor(p.subtitle, "bottomAnchor"), segGap),
@@ -192,6 +206,11 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
 	)
 
+	// The copy button sits just before the actions; setActions drops the
+	// gap when they are hidden (jobs), so it then ends at the inset. The
+	// constraint is retained because setActions changes it later.
+	p.copyToActions = objc.Retain(appkit.Equal(appkit.Anchor(p.copyButton, "trailingAnchor"), appkit.Anchor(p.actions, "leadingAnchor"), -actionSpacing))
+	appkit.Activate(p.copyToActions)
 	p.setActions(app.ObjectInfo{}, "")
 
 	p.setState(stateEmpty)
@@ -651,12 +670,15 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 }
 
 const (
-	copyGap       = 6.0
-	segGap        = 10.0
-	actionsGap    = 8.0 // between the copy button and the actions
-	actionSpacing = 8.0
-	hugHigh       = 750 // NSLayoutPriorityDefaultHigh
-	hugRequired   = 1000
+	copyGap     = 6.0 // between the title and the copy button
+	segGap      = 10.0
+	subtitleGap = 2.0
+	// subtitlePullPrio keeps the subtitle against the title unless an icon
+	// reaches lower (NSLayoutPriorityDefaultLow).
+	subtitlePullPrio = float32(250)
+	actionSpacing    = 2.0 // between the icons' frames (each has a margin)
+	hugLowest        = 1
+	hugRequired      = 1000
 )
 
 // setActions shows the copy button (copying copyText) and the editor
@@ -681,6 +703,13 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	appkit.SetHidden(p.queryButton, !query)
 	appkit.SetHidden(p.insertBtn, !insert)
 	appkit.SetHidden(p.actions, !shown)
+
+	gap := 0.0
+	if shown {
+		gap = actionSpacing
+	}
+
+	objc.Msg(p.copyToActions, "setConstant:", -gap)
 }
 
 // QueryCurrent appends a SELECT of the shown object to the editor and

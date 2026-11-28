@@ -394,6 +394,24 @@ func checkInspectorSegments(s *ui.Shell) (string, []string) {
 	return s.Inspector.SegmentGeometry(), errs
 }
 
+// captureIconHover captures the inspector with the pointer over Query, to
+// review the hover glow.
+func captureIconHover(s *ui.Shell, dir string, r *layoutResult) []string {
+	_, actions := s.Inspector.ActionViews()
+	query := objc.ArrayItems(objc.Msg(actions, "arrangedSubviews"))[0]
+
+	appkit.SetIconHover(query, true)
+	defer appkit.SetIconHover(query, false)
+
+	if err := capturePane(s.Inspector.View, filepath.Join(dir, "pane-inspector-hover.png")); err != nil {
+		return []string{"pane-inspector-hover.png: " + err.Error()}
+	}
+
+	r.Screenshots = append(r.Screenshots, "pane-inspector-hover.png")
+
+	return nil
+}
+
 func checkInspectorDetails440And300(s *ui.Shell, dir string, r *layoutResult) (h440KMS, h440Desc float64, segDetail string, errs, segErrs []string) {
 	cmekInfo := app.ObjectInfo{
 		Kind:    app.KindView,
@@ -414,6 +432,7 @@ func checkInspectorDetails440And300(s *ui.Shell, dir string, r *layoutResult) (h
 		layoutWindow(s.Window)
 		segDetail, segErrs = checkInspectorSegments(s)
 		h440KMS, h440Desc, errs = inspectDetailsAt440(s, dir, r)
+		errs = append(errs, headerProblems(s, "cmek@440")...)
 		setInspectorWidth(s, layoutInspectorNarrow)
 	})
 	pumpMainLoop()
@@ -421,6 +440,7 @@ func checkInspectorDetails440And300(s *ui.Shell, dir string, r *layoutResult) (h
 	onMain(func() {
 		layoutWindow(s.Window)
 		errs = append(errs, inspectDetailsAt300(s, h440KMS, h440Desc)...)
+		errs = append(errs, headerProblems(s, "cmek@300")...)
 		setInspectorWidth(s, layoutInspectorWide)
 	})
 	pumpMainLoop()
@@ -521,6 +541,40 @@ func inspectDetailsAt300(s *ui.Shell, h440KMS, h440Desc float64) []string {
 	return errs
 }
 
+// headerProblems checks the inspector's title row (see actionsRowProblem)
+// and that neither the title nor the subtitle runs under a visible icon.
+func headerProblems(s *ui.Shell, where string) []string {
+	copyButton, actions := s.Inspector.ActionViews()
+
+	var errs []string
+
+	if d := actionsRowProblem(s.Inspector.View, s.Inspector.TitleView(), copyButton, actions); d != "" {
+		errs = append(errs, where+" header: "+d)
+	}
+
+	icons := append([]objc.ID{copyButton}, objc.ArrayItems(objc.Msg(actions, "arrangedSubviews"))...)
+	texts := []objc.ID{s.Inspector.TitleView(), s.Inspector.SubtitleView()}
+
+	for _, icon := range icons {
+		if !appkit.IsVisible(icon) {
+			continue
+		}
+
+		name := objc.GoString(objc.Msg(icon, "toolTip"))
+		if f := appkit.ViewBounds(icon).Size; math.Abs(f.Width-24) > 0.5 || math.Abs(f.Height-22) > 0.5 {
+			errs = append(errs, fmt.Sprintf("%s header: %s is %.1fx%.1f, want 24x22", where, name, f.Width, f.Height))
+		}
+
+		for i, text := range texts {
+			if ok, d := checkNoOverlap(s.Inspector.View, []objc.ID{text, icon}, []string{[]string{"title", "subtitle"}[i], name}); !ok {
+				errs = append(errs, where+" header: "+d)
+			}
+		}
+	}
+
+	return errs
+}
+
 func checkInspectorNatalitySchema(s *ui.Shell, dir string, r *layoutResult) []string {
 	natTbl, err := (&app.FakeBackend{}).GetTable(context.Background(), bq.TableRef{
 		Project: "bigquery-public-data", Dataset: "samples", Table: "natality",
@@ -558,12 +612,15 @@ func checkInspectorNatalitySchema(s *ui.Shell, dir string, r *layoutResult) []st
 			errs = append(errs, "natality@440 child_race: "+d)
 		}
 
+		errs = append(errs, headerProblems(s, "natality@440")...)
+
 		if err := capturePane(s.Inspector.View, filepath.Join(dir, "pane-inspector-schema.png")); err != nil {
 			errs = append(errs, "pane-inspector-schema.png: "+err.Error())
 		} else {
 			r.Screenshots = append(r.Screenshots, "pane-inspector-schema.png")
 		}
 
+		errs = append(errs, captureIconHover(s, dir, r)...)
 		setInspectorWidth(s, layoutInspectorNarrow)
 	})
 	pumpMainLoop()

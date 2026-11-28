@@ -26,6 +26,7 @@ type pagingResult struct {
 	ActionsShown           bool   // the inspector shows the copy button and actions
 	ActionsRow             string // where the actions sit ("" when on the title row)
 	Tips                   []string
+	Hover                  string // how the icons fail to glow on hover ("" when they do)
 	CopyText, WantCopy     string // what the copy button copies, and the table ID
 	Inserted, Queried      bool   // Insert Reference / Query edited the buffer
 	Focused                bool   // the editor has focus after Insert Reference
@@ -112,7 +113,8 @@ func pagingFlow(s *ui.Shell) pagingResult {
 		r.ClickEdited = s.Workspace.Tab().SQL != before
 		copyButton, actions := s.Inspector.ActionViews()
 		r.ActionsShown = !objc.Send[bool](copyButton, "isHidden") && !objc.Send[bool](actions, "isHidden")
-		r.ActionsRow = actionsRowProblem(s.Inspector.View, copyButton, actions)
+		r.ActionsRow = actionsRowProblem(s.Inspector.View, s.Inspector.TitleView(), copyButton, actions)
+		r.Hover = hoverProblem(append([]objc.ID{copyButton}, objc.ArrayItems(objc.Msg(actions, "arrangedSubviews"))...))
 		views := objc.Msg(actions, "arrangedSubviews")
 		for i := range objc.Send[uint64](views, "count") {
 			r.Tips = append(r.Tips, objc.GoString(objc.Msg(objc.Msg(views, "objectAtIndex:", i), "toolTip")))
@@ -132,24 +134,52 @@ func pagingFlow(s *ui.Shell) pagingResult {
 	return r
 }
 
+// maxActionsWidth bounds the action group: two icons and their spacing.
+const maxActionsWidth = 60
+
 // actionsRowProblem describes how the inspector's actions miss their
-// place: centered on the copy button (the title's first line), after it,
-// and at the pane's trailing edge. It returns "" when they are in place.
-func actionsRowProblem(pane, copyButton, actions objc.ID) string {
+// place: centered on the copy button (the title's first line), just after
+// it as one icon group, and at the pane's trailing edge, with the title
+// filling the row before them. It returns "" when they are in place.
+func actionsRowProblem(pane, title, copyButton, actions objc.ID) string {
 	inPane := func(v objc.ID) appkit.Rect {
 		return objc.Send[appkit.Rect](pane, "convertRect:fromView:", objc.Send[appkit.Rect](v, "bounds"), v)
 	}
-	c, a := inPane(copyButton), inPane(actions)
+	t, c, a := inPane(title), inPane(copyButton), inPane(actions)
 	paneW := objc.Send[appkit.Rect](pane, "bounds").Size.Width
 	gap := paneW - (a.Origin.X + a.Size.Width)
 
 	switch {
+	case t.Size.Width < c.Origin.X-t.Origin.X-12 || t.Origin.X+t.Size.Width > c.Origin.X:
+		return fmt.Sprintf("title x %.0f+%.0f, copy button x %.0f", t.Origin.X, t.Size.Width, c.Origin.X)
 	case math.Abs((a.Origin.Y+a.Size.Height/2)-(c.Origin.Y+c.Size.Height/2)) > 1:
 		return fmt.Sprintf("actions y %.0f+%.0f, copy button y %.0f+%.0f", a.Origin.Y, a.Size.Height, c.Origin.Y, c.Size.Height)
 	case a.Origin.X < c.Origin.X+c.Size.Width:
 		return fmt.Sprintf("actions x %.0f overlap the copy button ending at %.0f", a.Origin.X, c.Origin.X+c.Size.Width)
+	case a.Size.Width > maxActionsWidth:
+		return fmt.Sprintf("actions stretched to %.0fpt", a.Size.Width)
+	case a.Origin.X-(c.Origin.X+c.Size.Width) > 12:
+		return fmt.Sprintf("copy button ends %.0fpt before the actions", a.Origin.X-(c.Origin.X+c.Size.Width))
 	case gap < 0 || gap > 16:
 		return fmt.Sprintf("actions end %.0fpt from the trailing edge", gap)
+	}
+
+	return ""
+}
+
+// hoverProblem sends each icon button the pointer's enter and exit
+// events: it must highlight on enter and clear on exit.
+func hoverProblem(buttons []objc.ID) string {
+	for _, b := range buttons {
+		tip := objc.GoString(objc.Msg(b, "toolTip"))
+
+		objc.Msg(b, "mouseEntered:", objc.Nil)
+		on := appkit.IconHovered(b) && objc.Msg(b, "contentTintColor") != objc.Nil
+		objc.Msg(b, "mouseExited:", objc.Nil)
+
+		if off := !appkit.IconHovered(b) && objc.Msg(b, "contentTintColor") == objc.Nil; !on || !off {
+			return fmt.Sprintf("%s: highlighted on enter %v, cleared on exit %v", tip, on, off)
+		}
 	}
 
 	return ""
@@ -171,4 +201,5 @@ func pagingChecks(rep *Report, r pagingResult) {
 		r.ActionsShown, r.CopyText, r.WantCopy, r.Inserted, r.Queried, r.Focused)
 	rep.check("inspector-actions-row", r.ActionsRow == "" && strings.Join(r.Tips, "|") == "Query|Insert Reference",
 		"tooltips %q %s", r.Tips, r.ActionsRow)
+	rep.check("inspector-icons-hover", r.Hover == "", "%s", r.Hover)
 }
