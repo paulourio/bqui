@@ -23,19 +23,9 @@ type getter func(i int) any
 // data over REST, so both paths render identically. Strings and bytes are
 // copied: rows outlive the record.
 func RowsFromRecord(fields []Field, rec arrow.RecordBatch) ([][]any, error) {
-	if int(rec.NumCols()) != len(fields) {
-		return nil, fmt.Errorf("%w: %d columns for %d fields", ErrArrowMismatch, rec.NumCols(), len(fields))
-	}
-
-	getters := make([]getter, len(fields))
-
-	for i, f := range fields {
-		g, err := fieldGetter(f, rec.Column(i))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.Name, err)
-		}
-
-		getters[i] = g
+	getters, err := recordGetters(fields, rec)
+	if err != nil {
+		return nil, err
 	}
 
 	n := int(rec.NumRows())
@@ -51,6 +41,26 @@ func RowsFromRecord(fields []Field, rec arrow.RecordBatch) ([][]any, error) {
 	}
 
 	return rows, nil
+}
+
+// recordGetters checks rec against fields and returns a getter per column.
+func recordGetters(fields []Field, rec arrow.RecordBatch) ([]getter, error) {
+	if int(rec.NumCols()) != len(fields) {
+		return nil, fmt.Errorf("%w: %d columns for %d fields", ErrArrowMismatch, rec.NumCols(), len(fields))
+	}
+
+	getters := make([]getter, len(fields))
+
+	for i, f := range fields {
+		g, err := fieldGetter(f, rec.Column(i))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Name, err)
+		}
+
+		getters[i] = g
+	}
+
+	return getters, nil
 }
 
 func fieldGetter(f Field, arr arrow.Array) (getter, error) {
@@ -69,15 +79,15 @@ func fieldGetter(f Field, arr arrow.Array) (getter, error) {
 	}
 
 	return func(i int) any {
-		out := []any{} // REST decodes NULL/empty arrays as empty slices
-
 		if list.IsNull(i) {
-			return out
+			return []any{} // REST decodes NULL arrays as empty slices
 		}
 
 		start, end := list.ValueOffsets(i)
-		for j := start; j < end; j++ {
-			out = append(out, elem(int(j)))
+		out := make([]any, end-start) // non-nil when empty, as REST decodes it
+
+		for j := range out {
+			out[j] = elem(int(start) + j)
 		}
 
 		return out
@@ -121,7 +131,7 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 
 		scale := dt.Scale
 
-		return nullable(func(i int) any { return trimDecimal(a.Value(i).ToString(scale)) }), nil
+		return nullable(func(i int) any { return formatDecimal128(a.Value(i), scale) }), nil
 	case *array.Decimal256:
 		dt, ok := a.DataType().(*arrow.Decimal256Type)
 		if !ok {
@@ -130,7 +140,7 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 
 		scale := dt.Scale
 
-		return nullable(func(i int) any { return trimDecimal(a.Value(i).ToString(scale)) }), nil
+		return nullable(func(i int) any { return formatDecimal256(a.Value(i), scale) }), nil
 	case *array.Date32:
 		return nullable(func(i int) any { return a.Value(i).ToTime().Format(time.DateOnly) }), nil
 	case *array.Time64:

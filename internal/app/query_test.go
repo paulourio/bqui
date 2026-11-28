@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,6 +332,7 @@ type arrowStorage struct {
 	schema  *arrow.Schema
 	batches [][]byte
 	rows    int64
+	decodes atomic.Int64 // DecodeRows calls
 }
 
 func (a *arrowStorage) RawBatches(ctx context.Context) iter.Seq2[bqstorage.RawBatch, error] {
@@ -370,7 +372,19 @@ func (a *arrowStorage) DecodeRecord(raw []byte) (arrow.RecordBatch, error) {
 	return rec, nil
 }
 
+func (a *arrowStorage) LineCounts(fields []results.Field, raw []byte) ([]int, error) {
+	rec, err := a.DecodeRecord(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer rec.Release()
+
+	return results.RecordLines(fields, rec)
+}
+
 func (a *arrowStorage) DecodeRows(fields []results.Field, raw []byte) ([][]any, error) {
+	a.decodes.Add(1)
+
 	rec, err := a.DecodeRecord(raw)
 	if err != nil {
 		return nil, err
@@ -513,6 +527,12 @@ func TestRunnerArrowStorageNestedPipeline(t *testing.T) {
 	rows, lines, complete := s.Grid.Size()
 	if rows != 3 || lines != 5 || !complete {
 		t.Fatalf("grid = %d rows %d lines complete=%v", rows, lines, complete)
+	}
+
+	// Ingest counts lines from Arrow: no batch is decoded into rows until
+	// the grid reads cells.
+	if n := sess.decodes.Load(); n != 0 {
+		t.Fatalf("streaming decoded %d batches into rows, want 0", n)
 	}
 
 	// Verify Grid.Cell across sub-rows and NULL struct expansion.

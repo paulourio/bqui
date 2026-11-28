@@ -2,6 +2,7 @@ package results
 
 import (
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -163,12 +164,73 @@ func TestGridConcurrentIngestAndRead(t *testing.T) {
 	}
 }
 
+func TestLineCellsMatchesCell(t *testing.T) {
+	g, _ := buildGrid(t, 3*ChunkRows+17)
+	checkLineCells(t, g)
+
+	fields := []Field{{Name: "id", Type: TypeInt64}, {Name: "tags", Type: TypeString, Repeated: true}}
+
+	s, err := NewSpillStore(t.TempDir(), jsonDecode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	sg := NewGrid(fields, s)
+	for _, b := range []string{`[[1, ["a","b"]], [2, []], [3, null]]`, `[[4, ["c","d","e"]]]`} {
+		if err := AppendSpilled(sg, s, []byte(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checkLineCells(t, sg)
+}
+
+func checkLineCells(t *testing.T, g *Grid) {
+	t.Helper()
+
+	_, lines, _ := g.Size()
+	cols := len(g.Columns())
+
+	var buf []Cell
+
+	for line := range lines {
+		got, pos, err := g.LineCells(line, buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want, _ := g.Locate(line); pos != want {
+			t.Fatalf("line %d: pos %+v, Locate %+v", line, pos, want)
+		}
+
+		if len(got) != cols {
+			t.Fatalf("line %d: %d cells for %d columns", line, len(got), cols)
+		}
+
+		for c := range cols {
+			want, _, err := g.Cell(line, c)
+			if err != nil || !reflect.DeepEqual(got[c], want) {
+				t.Fatalf("line %d col %d: LineCells %+v, Cell %+v (%v)", line, c, got[c], want, err)
+			}
+		}
+
+		buf = got
+	}
+
+	for _, line := range []int64{-1, lines} {
+		if got, _, err := g.LineCells(line, buf); !errors.Is(err, ErrOutOfRange) || len(got) != 0 {
+			t.Errorf("LineCells(%d) = %v, %v; want ErrOutOfRange", line, got, err)
+		}
+	}
+}
+
 func TestLRUEvicts(t *testing.T) {
-	c := newLRU[int, string](2)
-	c.put(1, "a")
-	c.put(2, "b")
+	c := newLRU[int, string](2, 1<<20, 1)
+	c.put(1, "a", 1)
+	c.put(2, "b", 1)
 	c.get(1)
-	c.put(3, "c")
+	c.put(3, "c", 1)
 
 	if _, ok := c.get(2); ok {
 		t.Error("2 should be evicted")
@@ -176,5 +238,30 @@ func TestLRUEvicts(t *testing.T) {
 
 	if v, ok := c.get(1); !ok || v != "a" {
 		t.Error("1 should survive")
+	}
+
+	if c.cost != 2 || c.len() != 2 {
+		t.Errorf("cost %d len %d, want 2/2", c.cost, c.len())
+	}
+}
+
+func TestLRUEvictsByCost(t *testing.T) {
+	c := newLRU[int, string](10, 100, 2)
+	c.put(1, "a", 40)
+	c.put(2, "b", 40)
+	c.put(3, "c", 40) // 120 > 100: evicts 1
+
+	if _, ok := c.get(1); ok || c.cost != 80 || c.len() != 2 {
+		t.Fatalf("after 3: has 1=%v cost %d len %d", ok, c.cost, c.len())
+	}
+
+	c.put(4, "d", 500) // alone over budget: keeps minItems entries
+	if c.len() != 2 || c.cost != 540 {
+		t.Fatalf("after 4: cost %d len %d, want 540/2", c.cost, c.len())
+	}
+
+	c.put(4, "d", 10) // replacing updates the cost
+	if c.cost != 50 {
+		t.Fatalf("after replace: cost %d, want 50", c.cost)
 	}
 }

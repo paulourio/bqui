@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"time"
@@ -46,7 +47,10 @@ func main() {
 	library := flag.String("library", store.DefaultLibrary, "library of workbooks to open (~/Documents/bqui/libraries/<name>)")
 	resetState := flag.Bool("reset-state", false, "start with the default layout, forgetting the saved one (queries and settings are kept)")
 	smokeRestore := flag.String("smoke-restore", "", "with --smoke-test: run a restore test phase ('save', then 'check' or 'safe' on the state it left)")
+	profile := flag.Bool("profile", false, "with --smoke-test: run the profiling workload instead of the smoke checks")
 	flag.Parse()
+
+	startBootProfile(*profile, *smokeDir)
 
 	if *smokeDir != "" {
 		*fake = true
@@ -134,7 +138,7 @@ func main() {
 				time.AfterFunc(launchGrace, state.Started)
 
 				if *smokeDir != "" {
-					startSmoke(shell, *smokeDir, *smokeRestore, *hold)
+					startSmoke(shell, *smokeDir, *smokeRestore, *profile, *hold)
 				}
 			},
 		})
@@ -143,8 +147,9 @@ func main() {
 	})
 }
 
-// startSmoke runs the smoke test, or a restore test phase, then quits.
-func startSmoke(shell *ui.Shell, dir, restorePhase string, hold time.Duration) {
+// startSmoke runs the smoke test, a restore test phase, or the profiling
+// workload, then quits.
+func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold time.Duration) {
 	if restorePhase != "" {
 		go smoke.StartRestore(shell, dir, restorePhase, func(err error) {
 			if err != nil {
@@ -157,13 +162,33 @@ func startSmoke(shell *ui.Shell, dir, restorePhase string, hold time.Duration) {
 		return
 	}
 
-	go smoke.Start(shell, dir, version, func(err error) {
+	run := smoke.Start
+	if profile {
+		run = func(s *ui.Shell, dir, _ string, done func(error)) { smoke.Profile(s, dir, done) }
+	}
+
+	go run(shell, dir, version, func(err error) {
 		if err != nil {
 			fatal(err)
 		}
 
 		time.AfterFunc(hold, func() { objc.Main(func() { appkit.Terminate(shell.App) }) })
 	})
+}
+
+// startBootProfile starts the CPU profile that covers launch; the first
+// profiled phase stops it.
+func startBootProfile(profile bool, dir string) {
+	if !profile || dir == "" {
+		return
+	}
+
+	_ = os.MkdirAll(dir, 0o700)
+
+	if f, err := os.Create(filepath.Join(dir, "cpu-boot.pprof")); err == nil {
+		_ = pprof.StartCPUProfile(f)
+		smoke.BootProfile = f
+	}
 }
 
 type backends struct {

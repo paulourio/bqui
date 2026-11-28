@@ -1,7 +1,6 @@
 package results
 
 import (
-	"container/list"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,9 +10,17 @@ import (
 // ChunkRows is the chunk size for in-memory sources.
 const ChunkRows = 1024
 
+// Cache bounds. Each cache holds at most its item count and byte budget,
+// but always keeps its minimum entries: a viewport spanning a chunk
+// boundary needs two chunks, and the row being read must stay cached even
+// when it alone exceeds the budget.
 const (
-	defaultChunkCache = 32  // decoded chunks kept in memory
-	defaultRowCache   = 512 // rendered rows kept in memory
+	defaultChunkCache = 32        // decoded chunks kept in memory
+	chunkCacheBytes   = 128 << 20 // estimated bytes of decoded chunks
+	minChunkCache     = 2
+	defaultRowCache   = 512      // rendered rows kept in memory
+	rowCacheBytes     = 32 << 20 // bytes of rendered cells
+	minRowCache       = 1
 )
 
 // ErrOutOfRange is returned for lines or rows beyond the loaded data.
@@ -24,16 +31,17 @@ type ChunkStore interface {
 	Load(chunk int) ([][]any, error)
 }
 
+// residentStore marks stores whose chunks already live in memory: caching
+// them frees nothing on eviction and Load costs nothing, so the grid
+// bypasses its chunk cache for them.
+type residentStore interface{ resident() }
+
 type chunkMeta struct {
 	rows      int
 	lines     int64
 	startRow  int64
 	startLine int64
-}
-
-type loadedChunk struct {
-	rows   [][]any
-	prefix []int64 // prefix[i] = first line of row i, relative to the chunk
+	idx       *lineIndex // nil when every row takes one line
 }
 
 type renderedRow struct {
@@ -43,7 +51,8 @@ type renderedRow struct {
 
 // Grid indexes a growing result as chunks of rows and answers visual-line
 // queries for the console layout. Only per-chunk metadata is kept for the
-// whole result; rows are loaded and rendered on demand through small LRU
+// whole result, including each chunk's line index, so locating a line never
+// loads rows; rows are loaded and rendered on demand through small LRU
 // caches, so memory stays bounded for any result size.
 //
 // It is safe for concurrent use: an ingest goroutine appends chunks while the
@@ -60,7 +69,7 @@ type Grid struct {
 	complete   bool
 	err        error
 
-	chunkCache *lru[int, *loadedChunk]
+	chunkCache *lru[int, [][]any]
 	rowCache   *lru[int64, *renderedRow]
 }
 
@@ -68,8 +77,8 @@ type Grid struct {
 func NewGrid(fields []Field, store ChunkStore) *Grid {
 	return &Grid{
 		fields: fields, leaves: Leaves(fields), store: store,
-		chunkCache: newLRU[int, *loadedChunk](defaultChunkCache),
-		rowCache:   newLRU[int64, *renderedRow](defaultRowCache),
+		chunkCache: newLRU[int, [][]any](defaultChunkCache, chunkCacheBytes, minChunkCache),
+		rowCache:   newLRU[int64, *renderedRow](defaultRowCache, rowCacheBytes, minRowCache),
 	}
 }
 
@@ -79,14 +88,18 @@ func (g *Grid) Fields() []Field { return g.fields }
 // Columns returns the flattened leaf columns.
 func (g *Grid) Columns() []Column { return g.leaves }
 
-// AddChunk registers a chunk the store can now load (ingest side).
-func (g *Grid) AddChunk(rows int, lines int64) {
+// AddChunk registers a chunk the store can now load (ingest side), given the
+// visual line count of each of its rows (see Lines).
+func (g *Grid) AddChunk(lineCounts []int) {
+	meta := chunkMeta{rows: len(lineCounts), lines: sumLines(lineCounts), idx: newLineIndex(lineCounts)}
+
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.chunks = append(g.chunks, chunkMeta{rows: rows, lines: lines, startRow: g.totalRows, startLine: g.totalLines})
-	g.totalRows += int64(rows)
-	g.totalLines += lines
+	meta.startRow, meta.startLine = g.totalRows, g.totalLines
+	g.chunks = append(g.chunks, meta)
+	g.totalRows += int64(meta.rows)
+	g.totalLines += meta.lines
 }
 
 // Finish marks the result complete (err != nil if ingestion failed).
@@ -140,10 +153,43 @@ func (g *Grid) Cell(line int64, col int) (Cell, Pos, error) {
 		return Cell{}, pos, fmt.Errorf("%w: column %d", ErrOutOfRange, col)
 	}
 
-	return rr.cells[col][pos.Sub], pos, nil
+	return cellAt(rr.cells[col], pos.Sub), pos, nil
 }
 
-// Locate maps a visual line to its row.
+// cellAt returns the cell on line sub of a rendered column. Line counts
+// come from ingest (RecordLines) and cells from Render; should the two ever
+// disagree, the extra lines read as blank instead of panicking.
+func cellAt(col []Cell, sub int) Cell {
+	if sub < 0 || sub >= len(col) {
+		return Cell{Kind: Blank}
+	}
+
+	return col[sub]
+}
+
+// LineCells appends the cells of every leaf column at a visual line to
+// dst[:0]: Cell for each column, with one lock and one lookup for the
+// whole line. Reusing dst across lines avoids allocations.
+func (g *Grid) LineCells(line int64, dst []Cell) ([]Cell, Pos, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	dst = dst[:0]
+
+	pos, rr, err := g.renderLocked(line)
+	if err != nil {
+		return dst, Pos{}, err
+	}
+
+	for _, col := range rr.cells {
+		dst = append(dst, cellAt(col, pos.Sub))
+	}
+
+	return dst, pos, nil
+}
+
+// Locate maps a visual line to its row. It reads only chunk metadata, so it
+// never loads rows and fails only for lines out of range.
 func (g *Grid) Locate(line int64) (Pos, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -158,63 +204,62 @@ func (g *Grid) Row(row int64) ([]any, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	ci := sort.Search(len(g.chunks), func(i int) bool { return g.chunks[i].startRow+int64(g.chunks[i].rows) > row })
-	if row < 0 || ci == len(g.chunks) {
-		return nil, fmt.Errorf("%w: row %d", ErrOutOfRange, row)
-	}
-
-	lc, err := g.chunkLocked(ci)
+	ci, err := g.rowChunkLocked(row)
 	if err != nil {
 		return nil, err
 	}
 
-	return lc.rows[row-g.chunks[ci].startRow], nil
+	rows, err := g.chunkLocked(ci)
+	if err != nil {
+		return nil, err
+	}
+
+	return rows[row-g.chunks[ci].startRow], nil
 }
 
-// FirstLine returns the first visual line of a logical row.
+// FirstLine returns the first visual line of a logical row. Like Locate it
+// reads only chunk metadata.
 func (g *Grid) FirstLine(row int64) (int64, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	ci, err := g.rowChunkLocked(row)
+	if err != nil {
+		return 0, err
+	}
+
+	meta := g.chunks[ci]
+
+	return meta.startLine + meta.idx.firstLine(int(row-meta.startRow)), nil
+}
+
+// rowChunkLocked returns the chunk holding a logical row.
+func (g *Grid) rowChunkLocked(row int64) (int, error) {
 	ci := sort.Search(len(g.chunks), func(i int) bool { return g.chunks[i].startRow+int64(g.chunks[i].rows) > row })
 	if row < 0 || ci == len(g.chunks) {
 		return 0, fmt.Errorf("%w: row %d", ErrOutOfRange, row)
 	}
 
-	lc, err := g.chunkLocked(ci)
-	if err != nil {
-		return 0, err
-	}
-
-	return g.chunks[ci].startLine + lc.prefix[row-g.chunks[ci].startRow], nil
+	return ci, nil
 }
 
-func (g *Grid) locateLocked(line int64) (Pos, *loadedChunk, error) {
+// locateLocked maps a line to its position and chunk from metadata alone.
+func (g *Grid) locateLocked(line int64) (Pos, int, error) {
 	if line < 0 || line >= g.totalLines {
-		return Pos{}, nil, fmt.Errorf("%w: line %d of %d", ErrOutOfRange, line, g.totalLines)
+		return Pos{}, 0, fmt.Errorf("%w: line %d of %d", ErrOutOfRange, line, g.totalLines)
 	}
 
 	ci := sort.Search(len(g.chunks), func(i int) bool { return g.chunks[i].startLine+g.chunks[i].lines > line })
 	meta := g.chunks[ci]
+	row, sub, lines := meta.idx.locate(line - meta.startLine)
 
-	lc, err := g.chunkLocked(ci)
-	if err != nil {
-		return Pos{}, nil, err
-	}
-
-	rel := line - meta.startLine
-	ri := sort.Search(len(lc.prefix), func(i int) bool { return lc.prefix[i] > rel }) - 1
-
-	next := meta.lines
-	if ri+1 < len(lc.prefix) {
-		next = lc.prefix[ri+1]
-	}
-
-	return Pos{Row: meta.startRow + int64(ri), Sub: int(rel - lc.prefix[ri]), Lines: int(next - lc.prefix[ri])}, lc, nil
+	return Pos{Row: meta.startRow + int64(row), Sub: sub, Lines: lines}, ci, nil
 }
 
+// renderLocked returns a line's rendered row, loading its chunk only when
+// the row is not cached.
 func (g *Grid) renderLocked(line int64) (Pos, *renderedRow, error) {
-	pos, lc, err := g.locateLocked(line)
+	pos, ci, err := g.locateLocked(line)
 	if err != nil {
 		return Pos{}, nil, err
 	}
@@ -223,17 +268,20 @@ func (g *Grid) renderLocked(line int64) (Pos, *renderedRow, error) {
 		return pos, rr, nil
 	}
 
-	ci := sort.Search(len(g.chunks), func(i int) bool { return g.chunks[i].startRow+int64(g.chunks[i].rows) > pos.Row })
-	row := lc.rows[pos.Row-g.chunks[ci].startRow]
-	rr := &renderedRow{cells: Render(g.fields, row), lines: pos.Lines}
-	g.rowCache.put(pos.Row, rr)
+	rows, err := g.chunkLocked(ci)
+	if err != nil {
+		return Pos{}, nil, err
+	}
+
+	rr := &renderedRow{cells: Render(g.fields, rows[pos.Row-g.chunks[ci].startRow]), lines: pos.Lines}
+	g.rowCache.put(pos.Row, rr, rr.bytes())
 
 	return pos, rr, nil
 }
 
-func (g *Grid) chunkLocked(ci int) (*loadedChunk, error) {
-	if lc, ok := g.chunkCache.get(ci); ok {
-		return lc, nil
+func (g *Grid) chunkLocked(ci int) ([][]any, error) {
+	if rows, ok := g.chunkCache.get(ci); ok {
+		return rows, nil
 	}
 
 	rows, err := g.store.Load(ci)
@@ -241,17 +289,30 @@ func (g *Grid) chunkLocked(ci int) (*loadedChunk, error) {
 		return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
 	}
 
-	lc := &loadedChunk{rows: rows, prefix: make([]int64, len(rows))}
-
-	var acc int64
-	for i, r := range rows {
-		lc.prefix[i] = acc
-		acc += int64(Lines(g.fields, r))
+	if _, ok := g.store.(residentStore); !ok {
+		g.chunkCache.put(ci, rows, rowsBytes(rows))
 	}
 
-	g.chunkCache.put(ci, lc)
+	return rows, nil
+}
 
-	return lc, nil
+// CacheStats reports what a grid's caches hold.
+type CacheStats struct {
+	ChunkBytes   int64 // estimated bytes of cached decoded chunks
+	ChunkEntries int
+	RowBytes     int64 // bytes of cached rendered rows
+	RowEntries   int
+}
+
+// CacheStats returns the current cache occupancy.
+func (g *Grid) CacheStats() CacheStats {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return CacheStats{
+		ChunkBytes: g.chunkCache.cost, ChunkEntries: g.chunkCache.len(),
+		RowBytes: g.rowCache.cost, RowEntries: g.rowCache.len(),
+	}
 }
 
 // MemoryStore keeps decoded rows in memory (REST results).
@@ -259,6 +320,8 @@ type MemoryStore struct {
 	mu     sync.RWMutex
 	chunks [][][]any
 }
+
+func (*MemoryStore) resident() {}
 
 // Load implements ChunkStore.
 func (m *MemoryStore) Load(i int) ([][]any, error) {
@@ -279,67 +342,20 @@ func AppendRows(g *Grid, m *MemoryStore, rows [][]any) {
 		chunk := rows[:n]
 		rows = rows[n:]
 
-		var lines int64
-		for _, r := range chunk {
-			lines += int64(Lines(g.fields, r))
-		}
-
 		m.mu.Lock()
 		m.chunks = append(m.chunks, chunk)
 		m.mu.Unlock()
 
-		g.AddChunk(n, lines)
+		g.AddChunk(LineCounts(g.fields, chunk))
 	}
 }
 
-// lru is a minimal least-recently-used cache (callers hold their own lock).
-type lru[K comparable, V any] struct {
-	max   int
-	ll    *list.List
-	items map[K]*list.Element
-}
-
-type lruEntry[K comparable, V any] struct {
-	k K
-	v V
-}
-
-func newLRU[K comparable, V any](n int) *lru[K, V] {
-	return &lru[K, V]{max: n, ll: list.New(), items: make(map[K]*list.Element)}
-}
-
-func (c *lru[K, V]) get(k K) (V, bool) {
-	if e, ok := c.items[k]; ok {
-		c.ll.MoveToFront(e)
-
-		return entry[K, V](e).v, true
+// LineCounts returns Lines for every row.
+func LineCounts(fields []Field, rows [][]any) []int {
+	counts := make([]int, len(rows))
+	for i, r := range rows {
+		counts[i] = Lines(fields, r)
 	}
 
-	var zero V
-
-	return zero, false
-}
-
-// entry unwraps a list element; only *lruEntry values are ever stored.
-func entry[K comparable, V any](e *list.Element) *lruEntry[K, V] {
-	en, _ := e.Value.(*lruEntry[K, V])
-
-	return en
-}
-
-func (c *lru[K, V]) put(k K, v V) {
-	if e, ok := c.items[k]; ok {
-		entry[K, V](e).v = v
-		c.ll.MoveToFront(e)
-
-		return
-	}
-
-	c.items[k] = c.ll.PushFront(&lruEntry[K, V]{k: k, v: v})
-
-	if c.ll.Len() > c.max {
-		old := c.ll.Back()
-		c.ll.Remove(old)
-		delete(c.items, entry[K, V](old).k)
-	}
+	return counts
 }

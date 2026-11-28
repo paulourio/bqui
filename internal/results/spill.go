@@ -10,6 +10,19 @@ import (
 // DecodeFunc turns one stored blob (e.g. a raw Arrow batch) into rows.
 type DecodeFunc func(data []byte) ([][]any, error)
 
+// LineCountFunc returns the visual line count of every row of a blob (see
+// Lines), ideally without materializing the rows (see RecordLines).
+type LineCountFunc func(data []byte) ([]int, error)
+
+// SpillOption configures a SpillStore.
+type SpillOption func(*SpillStore)
+
+// WithLineCounter makes Append count lines with count instead of decoding
+// the blob into rows.
+func WithLineCounter(count LineCountFunc) SpillOption {
+	return func(s *SpillStore) { s.count = count }
+}
+
 // ErrClosed is returned after Close.
 var ErrClosed = errors.New("results: spill store closed")
 
@@ -19,6 +32,7 @@ var ErrClosed = errors.New("results: spill store closed")
 // re-encoded. Memory holds only offsets plus the Grid's small chunk cache.
 type SpillStore struct {
 	decode DecodeFunc
+	count  LineCountFunc // nil: decode and count with Lines
 
 	mu     sync.RWMutex
 	f      *os.File
@@ -29,19 +43,25 @@ type SpillStore struct {
 }
 
 // NewSpillStore creates a spill file in dir ("" = the OS temp dir).
-func NewSpillStore(dir string, decode DecodeFunc) (*SpillStore, error) {
+func NewSpillStore(dir string, decode DecodeFunc, opts ...SpillOption) (*SpillStore, error) {
 	f, err := os.CreateTemp(dir, "bqui-result-*.spill")
 	if err != nil {
 		return nil, fmt.Errorf("results: create spill: %w", err)
 	}
 
-	return &SpillStore{decode: decode, f: f}, nil
+	s := &SpillStore{decode: decode, f: f}
+	for _, o := range opts {
+		o(s)
+	}
+
+	return s, nil
 }
 
-// Append stores a blob as the next chunk and returns its decoded rows (the
-// caller uses them to count lines, then drops them).
-func (s *SpillStore) Append(data []byte) ([][]any, error) {
-	rows, err := s.decode(data)
+// Append stores a blob as the next chunk and returns the line count of each
+// of its rows under fields. A blob that fails to decode or count is not
+// stored.
+func (s *SpillStore) Append(fields []Field, data []byte) ([]int, error) {
+	counts, err := s.lineCounts(fields, data)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +81,20 @@ func (s *SpillStore) Append(data []byte) ([][]any, error) {
 	s.lens = append(s.lens, len(data))
 	s.size += int64(len(data))
 
-	return rows, nil
+	return counts, nil
+}
+
+func (s *SpillStore) lineCounts(fields []Field, data []byte) ([]int, error) {
+	if s.count != nil {
+		return s.count(data)
+	}
+
+	rows, err := s.decode(data)
+	if err != nil {
+		return nil, err
+	}
+
+	return LineCounts(fields, rows), nil
 }
 
 // Load implements ChunkStore.
@@ -116,17 +149,12 @@ func (s *SpillStore) Close() error {
 
 // AppendSpilled stores a blob in the spill store and registers its chunk.
 func AppendSpilled(g *Grid, s *SpillStore, data []byte) error {
-	rows, err := s.Append(data)
+	counts, err := s.Append(g.fields, data)
 	if err != nil {
 		return err
 	}
 
-	var lines int64
-	for _, r := range rows {
-		lines += int64(Lines(g.fields, r))
-	}
-
-	g.AddChunk(len(rows), lines)
+	g.AddChunk(counts)
 
 	return nil
 }

@@ -8,6 +8,7 @@ package objc
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -43,6 +44,9 @@ var (
 
 	selMu    sync.RWMutex
 	selCache = make(map[string]SEL)
+
+	clsMu    sync.RWMutex
+	clsCache = make(map[string]ID)
 )
 
 // Load dlopens Foundation and AppKit so their classes are registered with the
@@ -129,8 +133,25 @@ func Sel(name string) SEL {
 }
 
 // Cls returns the class object for name as an ID, ready to receive messages.
+// Found classes are cached. Misses are not: a class can appear later, when a
+// framework is loaded (Load) or a Go class is registered.
 func Cls(name string) ID {
-	return ID(pobjc.GetClass(name))
+	clsMu.RLock()
+	c, ok := clsCache[name]
+	clsMu.RUnlock()
+
+	if ok {
+		return c
+	}
+
+	c = ID(pobjc.GetClass(name))
+	if c != Nil {
+		clsMu.Lock()
+		clsCache[name] = c
+		clsMu.Unlock()
+	}
+
+	return c
 }
 
 // New returns [[name alloc] init] (+1 retained).
@@ -138,15 +159,30 @@ func New(name string) ID {
 	return Msg(Msg(Cls(name), "alloc"), "init")
 }
 
-// Msg sends sel to id and returns an object result.
+// Msg sends sel to id and returns an object result. Messages with up to
+// four integer-typed arguments (see packInts) skip purego's reflection.
 func Msg(id ID, sel string, args ...any) ID {
+	var a [maxFastArgs]uintptr
+	if packInts(args, &a) {
+		return ID(msgSend(id, Sel(sel), &a))
+	}
+
 	return id.Send(Sel(sel), args...)
 }
 
-// Send sends sel to id and returns a result of type T (struct returns are
-// routed through objc_msgSend_stret on amd64 by purego).
+// Send sends sel to id and returns a result of type T (struct returns larger
+// than 16 bytes are routed through objc_msgSend_stret on amd64). Integer and
+// bool results with up to four integer-typed arguments skip purego's
+// reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
-	return pobjc.Send[T](id, Sel(sel), args...)
+	if intResult[T]() {
+		var a [maxFastArgs]uintptr
+		if packInts(args, &a) {
+			return fromReg[T](msgSend(id, Sel(sel), &a))
+		}
+	}
+
+	return sendFunc[T]()(id, Sel(sel), args...)
 }
 
 // RespondsTo reports whether id responds to sel.
@@ -170,18 +206,21 @@ func Release(id ID) {
 	}
 }
 
-// String converts a Go string to an autoreleased NSString.
+// String converts a Go string to an autoreleased NSString through
+// stringWithUTF8String:. The text ends at the first NUL byte, and invalid
+// UTF-8 yields nil.
 func String(s string) ID {
-	return Msg(Cls("NSString"), "stringWithUTF8String:", s)
+	return newNSString(s)
 }
 
-// GoString converts an NSString to a Go string.
+// GoString converts an NSString to a Go string (its UTF8String). An NSString
+// containing U+0000 is cut at that character; nil yields "".
 func GoString(s ID) string {
 	if s == Nil {
 		return ""
 	}
 
-	return Send[string](s, "UTF8String")
+	return utf8String(s)
 }
 
 // Number returns an autoreleased NSNumber holding v. Values below 2^55 are
@@ -226,10 +265,15 @@ func ArrayItems(arr ID) []ID {
 	return out
 }
 
-// WithPool runs fn inside an autorelease pool.
+// WithPool runs fn inside an autorelease pool. Pools are per thread and must
+// be popped in LIFO order on the thread that pushed them, so the goroutine
+// stays on its OS thread until the pool is popped, also when fn panics.
 func WithPool(fn func()) {
-	pool := New("NSAutoreleasePool")
-	defer Msg(pool, "drain")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	tok, _, _ := purego.SyscallN(poolPushFn)
+	defer purego.SyscallN(poolPopFn, tok)
 
 	fn()
 }

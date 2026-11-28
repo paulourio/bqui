@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -41,8 +42,8 @@ type ResultsPane struct {
 	// ExportMenu builds the Export submenu for the context menu.
 	ExportMenu func() appkit.MenuItem
 	// Banner explains failures (red box under the status line).
-	Banner    *appkit.Banner
-	bannerRun *app.Run // run whose failure the banner showed
+	Banner   *appkit.Banner
+	bannerID int // ID of the run whose failure the banner showed (0: none)
 	// NullColor and NumberColor come from the theme (nil = system colors).
 	NullColor, NumberColor objc.ID
 
@@ -259,8 +260,8 @@ func (p *ResultsPane) setStatus() {
 		text = p.doneText()
 	case app.RunFailed:
 		// Once per run: later updates must not cover a newer notice.
-		if p.bannerRun != p.run {
-			p.bannerRun = p.run
+		if p.bannerID != s.ID {
+			p.bannerID = s.ID
 			pr := app.Explain(s.Err)
 			p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
 		}
@@ -348,23 +349,86 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 
 	out := []appkit.TableColumn{{ID: gutterID, Title: "Row", Width: gutterW, MinWidth: 32}}
 
-	sample := min(p.lines, sampleLines)
-
 	// Auto-fit: the widest of the header and the sampled cells, measured in
 	// the fonts they render with (proportional, so not by character count).
-	for i, c := range p.cols {
-		w := appkit.TextWidth(c.Name, appkit.FontHeader) + colPadding
+	// The sample is read line by line, the order a row-level cell API serves.
+	header := make([]float64, len(p.cols))
+	texts := make([][]string, len(p.cols))
 
-		for line := range sample {
-			if cell, _, err := p.grid.Cell(line, i); err == nil && cell.Kind == results.Value {
-				w = max(w, appkit.TextWidth(results.FormatCell(c.Type, cell.V), appkit.FontRegular)+colPadding)
+	for i, c := range p.cols {
+		header[i] = appkit.TextWidth(c.Name, appkit.FontHeader)
+	}
+
+	var cells []results.Cell
+
+	for line := range min(p.lines, sampleLines) {
+		cells = lineCells(p.grid, line, len(p.cols), cells)
+		for i, cell := range cells {
+			if cell.Kind == results.Value {
+				texts[i] = append(texts[i], results.FormatCell(p.cols[i].Type, cell.V))
 			}
 		}
+	}
 
+	measure := func(s string) float64 { return appkit.TextWidth(s, appkit.FontRegular) }
+	widths := fitWidths(header, texts, measure, colPadding, colMinWidth, maxW)
+
+	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
 			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
-			Width: min(max(w, colMinWidth), maxW), MinWidth: colMinWidth,
+			Width: widths[i], MinWidth: colMinWidth,
 		})
+	}
+
+	return out
+}
+
+// lineCells returns the first n cells of a visual line in dst (cells that
+// cannot be read are blank).
+func lineCells(g *results.Grid, line int64, n int, dst []results.Cell) []results.Cell {
+	dst, _, err := g.LineCells(line, dst)
+	if err != nil || len(dst) != n {
+		dst = dst[:0]
+		for range n {
+			dst = append(dst, results.Cell{Kind: results.Blank})
+		}
+	}
+
+	return dst
+}
+
+// fitWidths returns each column's width: the widest of its header width and
+// its measured texts, plus pad, clamped to [minW, maxW]. It measures each
+// distinct text once, longest first, and stops a column once it reaches
+// maxW, so the result equals measuring everything. texts is sorted in place.
+func fitWidths(header []float64, texts [][]string, measure func(string) float64, pad, minW, maxW float64) []float64 {
+	out := make([]float64, len(header))
+
+	for i, h := range header {
+		w := h + pad
+		col := texts[i]
+
+		slices.SortFunc(col, func(a, b string) int {
+			if c := cmp.Compare(len(b), len(a)); c != 0 {
+				return c
+			}
+
+			return strings.Compare(a, b)
+		})
+
+		for j, t := range col {
+			if w >= maxW {
+				break
+			}
+
+			if t == "" || (j > 0 && t == col[j-1]) {
+				continue
+			}
+
+			w = max(w, measure(t)+pad)
+		}
+
+		out[i] = min(max(w, minW), maxW)
 	}
 
 	return out
@@ -412,7 +476,34 @@ func columnIndex(id string) (int, bool) {
 }
 
 // gridSource adapts the current grid to appkit.TableSource.
-type gridSource struct{ p *ResultsPane }
+type gridSource struct {
+	p *ResultsPane
+
+	// The table asks for a line's cells one column at a time; the cells of
+	// the last line are kept so a line costs one grid lookup. Appended rows
+	// never change, so (grid, line) identifies the cells.
+	memoGrid  *results.Grid
+	memoLine  int64
+	memoCells []results.Cell
+}
+
+// lineCells returns the cells of a visual line, reusing the last lookup.
+func (s *gridSource) lineCells(g *results.Grid, line int64) ([]results.Cell, bool) {
+	if s.memoGrid != g || s.memoLine != line {
+		cells, _, err := g.LineCells(line, s.memoCells)
+		s.memoCells = cells
+
+		if err != nil {
+			s.memoGrid = nil
+
+			return nil, false
+		}
+
+		s.memoGrid, s.memoLine = g, line
+	}
+
+	return s.memoCells, true
+}
 
 func (s *gridSource) NumberOfRows() int {
 	s.p.checkFontSize(false)
@@ -444,12 +535,12 @@ func (s *gridSource) CellText(row int, column string) appkit.CellText {
 		s.p.nearEnd(row)
 	}
 
-	cell, _, err := g.Cell(int64(row), i)
-	if err != nil {
+	cells, ok := s.lineCells(g, int64(row))
+	if !ok || i >= len(cells) {
 		return appkit.CellText{}
 	}
 
-	switch cell.Kind {
+	switch cell := cells[i]; cell.Kind {
 	case results.Null:
 		return appkit.CellText{Text: "null", Secondary: true, Italic: true, Color: s.p.NullColor}
 	case results.Value:
@@ -537,20 +628,22 @@ func (p *ResultsPane) copyLines(lines []int) string {
 
 	b.WriteByte('\n')
 
+	var cells []results.Cell
+
 	for _, line := range lines {
+		cells = lineCells(p.grid, int64(line), len(p.cols), cells)
+
 		for i, c := range p.cols {
 			if i > 0 {
 				b.WriteByte('\t')
 			}
 
-			if cell, _, err := p.grid.Cell(int64(line), i); err == nil {
-				switch cell.Kind {
-				case results.Value:
-					b.WriteString(results.FormatCell(c.Type, cell.V))
-				case results.Null:
-					b.WriteString("null")
-				case results.Blank:
-				}
+			switch cell := cells[i]; cell.Kind {
+			case results.Value:
+				b.WriteString(results.FormatCell(c.Type, cell.V))
+			case results.Null:
+				b.WriteString("null")
+			case results.Blank:
 			}
 		}
 
@@ -693,11 +786,11 @@ func (p *ResultsPane) requestMore() {
 	})
 }
 
-// AutoFit re-sizes the columns to the header and the visible/sampled rows.
+// AutoFit re-sizes the columns to the header and the sampled rows, in
+// place: the columns keep their order and the view its scroll position.
 func (p *ResultsPane) AutoFit() {
 	if p.grid != nil {
-		p.Table.SetColumns(p.columns())
-		p.Table.Reload()
+		p.applyColumnWidths()
 	}
 }
 
