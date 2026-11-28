@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 // SavedQuery is a .sql file in the saved-queries folder. An optional
@@ -40,6 +41,13 @@ const (
 	headerClose = "*/\n"
 	queriesDir  = "bqui/queries"
 	sqlExt      = ".sql"
+
+	// MaxQueryBytes caps a query file read whole (opening, running,
+	// moving); the editor slows down well before this size.
+	MaxQueryBytes = 16 << 20
+	// listHeadBytes is how much of each file ListQueries reads for its
+	// header; a longer header lists the file under its file name.
+	listHeadBytes = 64 << 10
 )
 
 // DefaultQueriesDir is ~/Documents/bqui/queries.
@@ -53,34 +61,29 @@ func DefaultQueriesDir() (string, error) {
 }
 
 // ListQueries returns the .sql files under dir (recursively), by path.
-// The header is parsed; bodies are not read.
+// The header is parsed from the first bytes of each file; bodies are not
+// read. The walk stays within fsbound.DefaultLimits and skips hidden and
+// dependency folders, so a cut-off listing omits files silently.
 func ListQueries(dir string) ([]SavedQuery, error) {
 	var out []SavedQuery
 
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) && path == dir {
-				return filepath.SkipAll
-			}
-
-			return err
-		}
-
-		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") && path != dir {
-				return filepath.SkipDir
-			}
-
+	_, err := fsbound.Walk(dir, fsbound.DefaultLimits, func(path string, _ fs.DirEntry) error {
+		if !strings.EqualFold(filepath.Ext(path), sqlExt) {
 			return nil
 		}
 
-		if !strings.EqualFold(filepath.Ext(d.Name()), sqlExt) {
-			return nil
-		}
-
-		q, _, rerr := ReadQuery(path)
+		head, rerr := fsbound.ReadHead(path, listHeadBytes)
 		if rerr != nil {
 			return nil //nolint:nilerr // unreadable files are skipped, not fatal for the list
+		}
+
+		q, _, perr := parseQuery(path, head)
+		if perr != nil {
+			return nil //nolint:nilerr // a bad header skips the file, as before
+		}
+
+		if info, serr := os.Stat(path); serr == nil {
+			q.Modified = info.ModTime()
 		}
 
 		out = append(out, q)
@@ -97,19 +100,28 @@ func ListQueries(dir string) ([]SavedQuery, error) {
 }
 
 // ReadQuery reads a saved query: metadata and the SQL body.
+// A file over MaxQueryBytes fails with fsbound.ErrTooLarge.
 func ReadQuery(path string) (SavedQuery, string, error) {
-	b, err := os.ReadFile(path)
+	b, err := fsbound.ReadFile(path, MaxQueryBytes)
 	if err != nil {
 		return SavedQuery{}, "", fmt.Errorf("store: read query: %w", err)
 	}
 
-	info, _ := os.Stat(path)
-	q := SavedQuery{Path: path}
+	q, body, err := parseQuery(path, b)
+	if err != nil {
+		return SavedQuery{}, "", err
+	}
 
-	if info != nil {
+	if info, serr := os.Stat(path); serr == nil {
 		q.Modified = info.ModTime()
 	}
 
+	return q, body, nil
+}
+
+// parseQuery splits a query file's header from its SQL body.
+func parseQuery(path string, b []byte) (SavedQuery, string, error) {
+	q := SavedQuery{Path: path}
 	body := string(b)
 
 	if rest, ok := strings.CutPrefix(body, headerOpen); ok {
