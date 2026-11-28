@@ -157,6 +157,8 @@ func TestResultsPaneResetReleasesRun(t *testing.T) {
 		t.Fatal("the preview run has no grid")
 	}
 
+	// Fill the cell memo as a draw would: it must not keep the grid.
+	onMain(t, func() { pp.src.CellText(0, colPrefix+"0") })
 	onMain(t, pp.Reset)
 
 	if live := stillLive(t, refs); len(live) > 0 {
@@ -182,4 +184,29 @@ func showToEnd(t *testing.T, p *ResultsPane, start func(bq.QueryRequest) *app.Ru
 	waitDone(t, r)
 
 	return runRefs{run: weak.Make(r), grid: weak.Make(r.Snapshot().Grid)}
+}
+
+// TestResultsPaneShowReleasesDrawnGrid checks that a run without a grid
+// (a failure here) does not leave the previous grid reachable through
+// the cell memo of the last drawn line.
+func TestResultsPaneShowReleasesDrawnGrid(t *testing.T) {
+	s := newReleaseShell(t)
+
+	first := runToEnd(t, s, "SELECT order_id FROM orders LIMIT 100")
+	if first.grid.Value() == nil {
+		t.Fatal("the first run has no grid")
+	}
+
+	onMain(t, func() { s.Results.src.CellText(0, colPrefix+"0") })
+
+	if failed := runToEnd(t, s, "SELEC broken"); failed.grid.Value() != nil {
+		t.Fatal("the failed run has a grid")
+	}
+
+	if live := stillLive(t, first); len(live) > 0 {
+		t.Errorf("first run still reachable (run %v, grid %v)",
+			first.run.Value() != nil, first.grid.Value() != nil)
+	}
+
+	runtime.KeepAlive(s)
 }
