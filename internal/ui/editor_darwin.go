@@ -104,6 +104,7 @@ type EditorPane struct {
 	menuProbe chan json.RawMessage
 	optsProbe chan json.RawMessage
 	lspProbe  chan json.RawMessage
+	compProbe chan json.RawMessage
 
 	mu            sync.Mutex
 	uri           string
@@ -122,7 +123,7 @@ type EditorPane struct {
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -432,6 +433,20 @@ func (p *EditorPane) ProbeLSP(fixSQL, fixCode string, timeout time.Duration) (js
 	}
 }
 
+// ProbeCompletion types text into an empty document, accepts the first
+// completion and returns the labels offered and the resulting text, then
+// restores the document (smoke checks). Call from a worker goroutine.
+func (p *EditorPane) ProbeCompletion(text string, timeout time.Duration) (json.RawMessage, error) {
+	objc.Main(func() { _ = p.Bridge.SendApp("completionProbe", map[string]string{"text": text}) })
+
+	select {
+	case r := <-p.compProbe:
+		return r, nil
+	case <-time.After(timeout):
+		return nil, errors.New("editor completion probe timed out")
+	}
+}
+
 // CloseContextMenu dismisses the editor's context menu.
 func (p *EditorPane) CloseContextMenu() { p.Web.Eval("window.bqui.closeMenu()") }
 
@@ -538,6 +553,11 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 	case "menuProbe":
 		select {
 		case p.menuProbe <- params:
+		default:
+		}
+	case "completionProbe":
+		select {
+		case p.compProbe <- params:
 		default:
 		}
 	case "lspProbe":

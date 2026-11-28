@@ -261,6 +261,9 @@
       case 'snippets':
         state.snippets = (p && p.snippets) || [];
         break;
+      case 'completionProbe':
+        window.bqui.completionProbe(p.text);
+        break;
       case 'insertText': {
         var sel = ed.getSelection();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
@@ -400,6 +403,33 @@
         document.body.dispatchEvent(new MouseEvent(type, { bubbles: true }));
       });
       state.editor.focus();
+    },
+    // completionProbe types text on an empty document, accepts the first
+    // suggestion and reports the labels offered and the resulting text,
+    // then restores the document (smoke checks).
+    completionProbe: function (text) {
+      var ed = state.editor;
+      var model = ed.getModel();
+      var saved = model.getValue(), pos = ed.getPosition();
+      ed.focus();
+      model.setValue(text);
+      ed.setPosition({ lineNumber: 1, column: text.length + 1 });
+      setTimeout(function () {
+        ed.trigger('completionProbe', 'editor.action.triggerSuggest', {});
+        setTimeout(function () {
+          var rows = document.querySelectorAll('.suggest-widget .monaco-list-row');
+          var labels = Array.prototype.slice.call(rows, 0, 5).map(function (r) {
+            return (r.getAttribute('aria-label') || r.textContent || '').trim();
+          });
+          ed.trigger('completionProbe', 'acceptSelectedSuggestion', {});
+          setTimeout(function () {
+            var value = model.getValue();
+            model.setValue(saved);
+            if (pos) ed.setPosition(pos);
+            app('completionProbe', { labels: labels, value: value });
+          }, 300);
+        }, 2000);
+      }, 500);
     },
     // lspProbe drives three bqpls features through Monaco's own LSP client
     // and reports what they did (smoke checks): accepting a completion
