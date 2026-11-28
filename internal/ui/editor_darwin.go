@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,12 +63,25 @@ type RunRequest struct {
 		Character int `json:"character"`
 	} `json:"cursor"`
 	AtCursor bool `json:"atCursor"`
+	// SelStart and SelEnd bound a non-empty selection (0-based).
+	SelStart *lsp.Position `json:"selStart"`
+	SelEnd   *lsp.Position `json:"selEnd"`
 
 	// SQL is the text to execute: the selection, the statement at the cursor,
 	// or the whole script.
 	SQL string `json:"-"`
 	// Kind is the bqls statement kind when a single statement was picked.
 	Kind string `json:"-"`
+	// Origin is where SQL starts in the document; Placed reports that it
+	// is known to be right (a statement range from a stale bqpls snapshot
+	// is not).
+	Origin app.RunOrigin `json:"-"`
+	Placed bool          `json:"-"`
+	// Range is the run's span in the document (nil: the whole text);
+	// Highlight asks for the visible statement mark (Run Statement at
+	// Cursor).
+	Range     *lsp.Range `json:"-"`
+	Highlight bool       `json:"-"`
 }
 
 // EditorOptions configures the editor pane.
@@ -85,6 +99,12 @@ type EditorOptions struct {
 	// OnView receives a document's view state: cursor, selections, scroll
 	// and folds as Monaco JSON (debounced; main thread).
 	OnView func(doc, state string)
+	// OnRunMarkCleared hears that the page dropped run id's marks: an edit
+	// touched its lines, or the text changed under it (main thread).
+	OnRunMarkCleared func(id int)
+	// OnRunMarkPlaced hears where the page underlined run id's error, after
+	// edits above the run moved it (1-based; main thread).
+	OnRunMarkPlaced func(id int, e app.RunError)
 	// ObjectAt resolves a table/view/routine/model reference at a position
 	// (Go to Definition); OnOpenObject reveals "project.dataset.name".
 	ObjectAt     func(text string, line, character int) (app.ObjectAt, bool)
@@ -105,6 +125,7 @@ type EditorPane struct {
 	optsProbe chan json.RawMessage
 	lspProbe  chan json.RawMessage
 	compProbe chan json.RawMessage
+	markProbe chan json.RawMessage
 
 	mu            sync.Mutex
 	uri           string
@@ -123,7 +144,7 @@ type EditorPane struct {
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -570,6 +591,12 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		case p.selfTest <- params:
 		default:
 		}
+	case "runMarkProbe":
+		deliverProbe(p.markProbe, params)
+	case "runMarkCleared":
+		p.onRunMarkCleared(params)
+	case "runMarkPlaced":
+		p.onRunMarkPlaced(params)
 	case "console":
 		p.console(params)
 	case "bootError":
@@ -615,8 +642,13 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 	switch {
 	case req.Selection != "":
 		req.SQL = req.Selection
+		if req.SelStart != nil && req.SelEnd != nil {
+			req.Origin = app.RunOrigin{Line: req.SelStart.Line, Character: req.SelStart.Character}
+			req.Range = &lsp.Range{Start: *req.SelStart, End: *req.SelEnd}
+			req.Placed = true
+		}
 	case !req.AtCursor:
-		req.SQL = req.Text
+		req.SQL, req.Placed = req.Text, true
 	default:
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), statementTimeout)
@@ -625,8 +657,16 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 			sts, err := p.Bridge.Statements(ctx, req.URI)
 			if st, ok := editor.StatementAt(sts, req.Cursor.Line, req.Cursor.Character); err == nil && ok {
 				req.SQL, req.Kind = st.Text, string(st.Kind)
+				req.Origin = app.RunOrigin{Line: st.Range.Start.Line, Character: st.Range.Start.Character}
+				// bqpls' snapshot can lag the editor: place the run only
+				// when the statement is where its range says.
+				off, ok := app.OffsetAt(req.Text, st.Range.Start.Line, st.Range.Start.Character)
+				if ok && strings.HasPrefix(req.Text[off:], st.Text) {
+					rng := st.Range
+					req.Range, req.Placed, req.Highlight = &rng, true, true
+				}
 			} else {
-				req.SQL = req.Text
+				req.SQL, req.Placed = req.Text, true
 			}
 
 			objc.Main(func() { p.deliverRun(req) })
@@ -690,6 +730,75 @@ func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 // the text and the view state.
 func (p *EditorPane) SetPath(path string) {
 	_ = p.Bridge.SendApp("setPath", map[string]string{"path": path})
+}
+
+// StartRunMark marks the span a run executes (nil: the whole text) in the
+// page, provided the text is still at version; highlight shows it (Run
+// Statement at Cursor). Queued in order with setText.
+func (p *EditorPane) StartRunMark(id, version int, r *lsp.Range, highlight bool) {
+	_ = p.Bridge.SendApp("runMark", map[string]any{"id": id, "version": version, "range": r, "highlight": highlight})
+}
+
+// EndRunMark ends run id's mark with outcome ("ok", "failed" or
+// "cancelled") and, when e is placed, underlines the error.
+func (p *EditorPane) EndRunMark(id int, outcome string, e *app.RunError) {
+	msg := map[string]any{"id": id, "outcome": outcome}
+	if e.Placed() {
+		msg["error"] = map[string]any{
+			"line": e.Line, "column": e.Column, "endLine": e.EndLine, "endColumn": e.EndColumn, "message": e.Message,
+		}
+	}
+
+	_ = p.Bridge.SendApp("runMarkEnd", msg)
+}
+
+func (p *EditorPane) onRunMarkCleared(params json.RawMessage) {
+	var c struct {
+		ID int `json:"id"`
+	}
+
+	if json.Unmarshal(params, &c) == nil && p.opts.OnRunMarkCleared != nil {
+		p.opts.OnRunMarkCleared(c.ID)
+	}
+}
+
+func (p *EditorPane) onRunMarkPlaced(params json.RawMessage) {
+	var c struct {
+		ID        int `json:"id"`
+		Line      int `json:"line"`
+		Column    int `json:"column"`
+		EndLine   int `json:"endLine"`
+		EndColumn int `json:"endColumn"`
+	}
+
+	if json.Unmarshal(params, &c) == nil && p.opts.OnRunMarkPlaced != nil {
+		p.opts.OnRunMarkPlaced(c.ID, app.RunError{Line: c.Line, Column: c.Column, EndLine: c.EndLine, EndColumn: c.EndColumn})
+	}
+}
+
+// deliverProbe hands a probe's report to its waiter, if one is waiting
+// (the channel holds one report).
+func deliverProbe(ch chan json.RawMessage, params json.RawMessage) {
+	select {
+	case ch <- params:
+	default:
+	}
+}
+
+// ClearRunMark removes the run's mark and error underline.
+func (p *EditorPane) ClearRunMark() { _ = p.Bridge.SendApp("runMarkClear", nil) }
+
+// ProbeRunMark reports the run mark's lines, its classes and the run
+// error markers (smoke checks). Call from a worker goroutine.
+func (p *EditorPane) ProbeRunMark(timeout time.Duration) (json.RawMessage, error) {
+	objc.Main(func() { _ = p.Bridge.SendApp("runMarkProbe", nil) })
+
+	select {
+	case r := <-p.markProbe:
+		return r, nil
+	case <-time.After(timeout):
+		return nil, errors.New("editor run mark probe timed out")
+	}
 }
 
 // SetSnippets replaces the user snippets the editor offers in completion.

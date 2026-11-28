@@ -14,6 +14,8 @@
   var FONT_LOAD_TIMEOUT_MS = 3000;
   var CHANGE_DEBOUNCE_MS = 300;
   var VIEW_DEBOUNCE_MS = 500;
+  var RUN_FADE_MS = 2000;
+  var RUN_MARKER_OWNER = 'bqui-run';
 
   // loadFonts resolves once the embedded font is usable (or after a timeout,
   // falling back to system monospace) so Monaco measures the right metrics.
@@ -137,7 +139,7 @@
     var model = ed.getModel();
     var sel = ed.getSelection();
     var pos = ed.getPosition();
-    return {
+    var out = {
       uri: modelURI(model),
       version: model.getVersionId(),
       text: model.getValue(),
@@ -145,6 +147,145 @@
       cursor: { line: pos.lineNumber - 1, character: pos.column - 1 },
       atCursor: !!atCursor,
     };
+    if (out.selection) {
+      out.selStart = { line: sel.startLineNumber - 1, character: sel.startColumn - 1 };
+      out.selEnd = { line: sel.endLineNumber - 1, character: sel.endColumn - 1 };
+    }
+    return out;
+  }
+
+  // Run marks: the SQL a run executes is tracked by a decoration from the
+  // run's start (Go's runMark) to its end (runMarkEnd). Run Statement at
+  // Cursor shows it (a faint tint and a gutter bar, then a green or red bar
+  // that fades); other runs track it invisibly. A placed run error is a
+  // marker of owner bqui-run. An edit touching the run's lines, another
+  // run or another document clears both, and Go hears runMarkCleared.
+  function runMarkOptions(highlight, outcome) {
+    var o = {
+      description: 'bqui-run',
+      stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+    };
+    if (!highlight) return o;
+    o.isWholeLine = true;
+    if (outcome) {
+      o.linesDecorationsClassName = 'bqui-run-bar bqui-run-' + outcome;
+    } else {
+      o.className = 'bqui-run-tint';
+      o.linesDecorationsClassName = 'bqui-run-bar';
+    }
+    return o;
+  }
+
+  function runMarkLines(m) {
+    var r = m.coll.getRange(0);
+    if (r) m.lines = [r.startLineNumber, r.endLineNumber];
+  }
+
+  // clearRunMark removes the run's decoration and error marker; with
+  // notify, Go hears that the page dropped them.
+  function clearRunMark(notify) {
+    var m = state.runMark;
+    var model = state.editor && state.editor.getModel();
+    if (m) {
+      state.runMark = null;
+      if (m.fade) clearTimeout(m.fade);
+      m.coll.clear();
+      // Monaco keeps markers by URI, past the model's disposal.
+      if (!m.model.isDisposed()) monaco.editor.setModelMarkers(m.model, RUN_MARKER_OWNER, []);
+      if (notify) app('runMarkCleared', { id: m.id });
+    }
+    if (model) monaco.editor.setModelMarkers(model, RUN_MARKER_OWNER, []);
+  }
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  // runErrorMarker underlines a placed run error: its span, or the word at
+  // its position (one character when there is none).
+  function runErrorMarker(model, e) {
+    var sl = clamp(e.line, 1, model.getLineCount());
+    var sc = clamp(e.column, 1, model.getLineMaxColumn(sl));
+    var el = sl, ec;
+    if (e.endLine) {
+      el = clamp(e.endLine, sl, model.getLineCount());
+      ec = clamp(e.endColumn, 1, model.getLineMaxColumn(el));
+    } else {
+      var w = model.getWordAtPosition({ lineNumber: sl, column: sc });
+      if (w) { sc = w.startColumn; ec = w.endColumn; } else ec = Math.min(sc + 1, model.getLineMaxColumn(sl));
+    }
+    return {
+      severity: monaco.MarkerSeverity.Error, source: 'BigQuery', message: e.message || '',
+      startLineNumber: sl, startColumn: sc, endLineNumber: el, endColumn: ec,
+    };
+  }
+
+  function startRunMark(ed, p) {
+    clearRunMark(false);
+    var model = ed.getModel();
+    if (model.getVersionId() !== p.version) {
+      // The text changed since the run was asked for: nothing to mark.
+      app('runMarkCleared', { id: p.id });
+      return;
+    }
+    var r = model.getFullModelRange();
+    if (p.range) {
+      var s = p.range.start, e = p.range.end;
+      r = model.validateRange(new monaco.Range(s.line + 1, s.character + 1, e.line + 1, e.character + 1));
+      // A range ending at the start of a line does not cover that line.
+      if (r.endColumn === 1 && r.endLineNumber > r.startLineNumber) {
+        r = new monaco.Range(r.startLineNumber, r.startColumn, r.endLineNumber - 1, model.getLineMaxColumn(r.endLineNumber - 1));
+      }
+    }
+    var coll = ed.createDecorationsCollection([{ range: r, options: runMarkOptions(p.highlight, '') }]);
+    state.runMark = {
+      id: p.id, coll: coll, model: model, highlight: !!p.highlight,
+      lines: [r.startLineNumber, r.endLineNumber], startLine: r.startLineNumber,
+    };
+  }
+
+  // placeRunError underlines the run's error where it is now: Go placed it
+  // for the run's start, and edits above the run since then moved the
+  // region (edits in the run's lines clear the mark instead). The page
+  // reports the position back, so the note under the editor follows.
+  function placeRunError(m) {
+    var r = m.coll.getRange(0);
+    if (!m.err || !r || m.model.isDisposed()) return;
+    var shift = r.startLineNumber - m.startLine;
+    var e = {
+      line: m.err.line + shift, column: m.err.column, message: m.err.message,
+      endLine: m.err.endLine ? m.err.endLine + shift : 0, endColumn: m.err.endColumn || 0,
+    };
+    monaco.editor.setModelMarkers(m.model, RUN_MARKER_OWNER, [runErrorMarker(m.model, e)]);
+    if (m.placedLine !== e.line) {
+      m.placedLine = e.line;
+      app('runMarkPlaced', { id: m.id, line: e.line, column: e.column, endLine: e.endLine, endColumn: e.endColumn });
+    }
+  }
+
+  function endRunMark(ed, p) {
+    var m = state.runMark;
+    if (!m || m.id !== p.id) return;
+    var model = ed.getModel();
+    if (model !== m.model || p.outcome === 'cancelled') { clearRunMark(false); return; }
+    var r = m.coll.getRange(0);
+    if (!r) { clearRunMark(false); return; }
+    if (p.error) {
+      m.err = p.error;
+      m.placedLine = p.error.line; // Go's own placement
+      placeRunError(m);
+    }
+    if (!m.highlight) {
+      if (!p.error) clearRunMark(false);
+      return;
+    }
+    m.coll.set([{ range: r, options: runMarkOptions(true, p.outcome) }]);
+    m.fade = setTimeout(function () {
+      m.fade = null;
+      if (state.runMark !== m) return;
+      var still = m.coll.getRange(0);
+      // The region stays tracked (invisibly) while the error marker lives.
+      if (p.error && still) m.coll.set([{ range: still, options: runMarkOptions(false, '') }]);
+      else clearRunMark(false);
+    }, RUN_FADE_MS);
   }
 
   // showModel puts the document at path in the editor under its file URI.
@@ -183,6 +324,7 @@
         // path the document gets its own model under that file URI, so the
         // language server resolves the file's .bqlang/config.toml.
         state.flushReports();
+        clearRunMark(true);
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
         if (p.path) showModel(ed, p.path, p.text || '');
@@ -237,6 +379,7 @@
         // p: { path }. The shown file was renamed or moved: keep its text,
         // undo-free, and its view state under the new file URI.
         if (!p.path) break;
+        clearRunMark(true);
         var view = ed.saveViewState();
         state.quiet = true;
         showModel(ed, p.path, ed.getModel().getValue());
@@ -247,6 +390,21 @@
       }
       case 'setOptions':
         ed.updateOptions(p || {});
+        break;
+      case 'runMark':
+        // p: { id, version, range: LSP range | null (whole text), highlight }
+        startRunMark(ed, p);
+        break;
+      case 'runMarkEnd':
+        // p: { id, outcome: ok | failed | cancelled, error?: { line, column,
+        //      endLine, endColumn, message } (1-based, Monaco columns) }
+        endRunMark(ed, p);
+        break;
+      case 'runMarkClear':
+        clearRunMark(false);
+        break;
+      case 'runMarkProbe':
+        window.bqui.runMarkProbe();
         break;
       case 'stats':
         // The snapshot is taken before this reply is counted.
@@ -345,6 +503,26 @@
       // Some contributed actions (e.g. revealDefinition) are not returned by
       // getAction; trigger dispatches them through the command service.
       if (a) a.run(); else ed.trigger('bqui', id, {});
+    },
+    // runMarkProbe reports the run mark's lines, the classes it shows and
+    // the run error markers (smoke checks).
+    runMarkProbe: function () {
+      var ed = state.editor, model = ed.getModel(), m = state.runMark;
+      var out = { region: null, classes: [], markers: [] };
+      if (m) {
+        var r = m.coll.getRange(0);
+        if (r) out.region = [r.startLineNumber, r.endLineNumber];
+        model.getDecorationsInRange(model.getFullModelRange()).forEach(function (d) {
+          if (d.options.description !== 'bqui-run') return;
+          [d.options.className, d.options.linesDecorationsClassName].forEach(function (c) {
+            if (c) out.classes = out.classes.concat(String(c).split(' '));
+          });
+        });
+      }
+      out.markers = monaco.editor.getModelMarkers({ owner: RUN_MARKER_OWNER, resource: model.uri }).map(function (k) {
+        return { line: k.startLineNumber, col: k.startColumn, endLine: k.endLineNumber, endCol: k.endColumn, msg: k.message };
+      });
+      app('runMarkProbe', out);
     },
     // selfTest is used by the smoke harness: it exercises completion, markers
     // and semantic tokens end to end and reports what Monaco actually shows.
@@ -823,6 +1001,19 @@
     };
     state.reportChange = changed;
     ed.onDidChangeModelContent(function () { if (!state.quiet) { changed(); viewChanged(); } });
+    // An edit touching the run's lines (pre-edit coordinates, as e.changes)
+    // clears its marks.
+    ed.onDidChangeModelContent(function (e) {
+      var m = state.runMark;
+      if (!m) return;
+      for (var i = 0; i < e.changes.length; i++) {
+        var r = e.changes[i].range;
+        if (r.startLineNumber <= m.lines[1] && r.endLineNumber >= m.lines[0]) { clearRunMark(true); return; }
+      }
+      var before = m.lines[0];
+      runMarkLines(m);
+      if (m.lines[0] !== before) placeRunError(m);
+    });
     ed.onDidChangeCursorPosition(function (e) { if (!state.quiet && e.source !== 'api') changed(); });
     ed.onDidChangeCursorSelection(viewChanged);
     ed.onDidScrollChange(function (e) { if (e.scrollTopChanged || e.scrollLeftChanged) viewChanged(); });
