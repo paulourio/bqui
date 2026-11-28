@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/paulourio/bqlang/catalog"
 	"github.com/paulourio/bqlang/lsp"
 )
 
@@ -257,6 +258,29 @@ func (b *Bridge) Statements(ctx context.Context, uri string) ([]lsp.StatementInf
 	err := b.Call(ctx, "bqpls/statements", lsp.StatementsParams{TextDocument: lsp.TextDocumentIdentifier{URI: strings.ToLower(uri)}}, &res)
 
 	return res.Statements, err
+}
+
+// RefreshTable makes bqpls refetch the cached metadata of one table, given
+// as project.dataset.table, so hover, completion and diagnostics see a
+// changed schema before the cache expires. bqpls answers without waiting
+// for BigQuery; it fails when the reference is incomplete or its fetch
+// queue is full.
+func (b *Bridge) RefreshTable(ctx context.Context, ref string) (catalog.RefreshStats, error) {
+	var st catalog.RefreshStats
+
+	err := b.Call(ctx, "workspace/executeCommand", map[string]any{"command": lsp.CommandRefreshTable, "arguments": []any{ref}}, &st)
+
+	return st, err
+}
+
+// RefreshCatalog marks every table bqpls has cached for a refetch on its
+// next lookup.
+func (b *Bridge) RefreshCatalog(ctx context.Context) (catalog.RefreshStats, error) {
+	var st catalog.RefreshStats
+
+	err := b.Call(ctx, "workspace/executeCommand", map[string]any{"command": lsp.CommandRefreshCatalog, "arguments": []any{}}, &st)
+
+	return st, err
 }
 
 // Call sends a request to bqls on the bridge's own ID space and decodes the
