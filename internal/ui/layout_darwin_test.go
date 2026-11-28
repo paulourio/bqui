@@ -798,9 +798,8 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 
 		assertTabsLayout(true, "tabs@1280")
 
-		// 2. Toolbar overflow at 1280px with long project and cost estimate.
-		s.SetBillingProject("very-long-billing-project-identifier-2026")
-		s.onCost(app.DocCost{Statements: []app.CostStatement{{Label: "~14.2 GiB ($0.09) · cached 0 B"}}})
+		// 2. No toolbar overflow at 1280px. The project picker and the cost
+		// estimate live outside the toolbar, so their widths do not matter.
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
 		total, vis, overflowed := appkit.ToolbarOverflow(s.Window)
