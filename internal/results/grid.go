@@ -15,8 +15,8 @@ const ChunkRows = 1024
 // boundary needs two chunks, and the row being read must stay cached even
 // when it alone exceeds the budget.
 const (
-	defaultChunkCache = 32       // decoded chunks kept in memory
-	chunkCacheBytes   = 64 << 20 // estimated bytes of decoded chunks
+	defaultChunkCache = 32        // decoded chunks kept in memory
+	chunkCacheBytes   = 128 << 20 // estimated bytes of decoded chunks
 	minChunkCache     = 2
 	defaultRowCache   = 512      // rendered rows kept in memory
 	rowCacheBytes     = 32 << 20 // bytes of rendered cells

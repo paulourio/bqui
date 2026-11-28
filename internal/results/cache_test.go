@@ -8,12 +8,12 @@ import (
 )
 
 func TestChunkCacheByteBound(t *testing.T) {
-	g, _ := wideGrid(40, 256, 2) // ~4 MB per chunk
+	g, _ := wideGrid(40, 512, 2) // ~8 MB per chunk
 
 	var maxEntry int64
 
 	for ci := range int64(40) {
-		if _, err := g.Row(ci * 256); err != nil {
+		if _, err := g.Row(ci * 512); err != nil {
 			t.Fatal(err)
 		}
 
@@ -30,9 +30,9 @@ func TestChunkCacheByteBound(t *testing.T) {
 	}
 
 	// One chunk larger than the budget still keeps the minimum entries.
-	big, _ := wideGrid(4, 200, MaxLinesPerRow)
+	big, _ := wideGrid(4, 400, MaxLinesPerRow)
 	for ci := range int64(4) {
-		if _, err := big.Row(ci * 200); err != nil {
+		if _, err := big.Row(ci * 400); err != nil {
 			t.Fatal(err)
 		}
 	}
