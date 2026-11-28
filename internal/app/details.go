@@ -631,7 +631,7 @@ func (f SchemaField) AttrDetail() string {
 
 	switch f.Mode {
 	case "REQUIRED":
-		lines = append(lines, "R: REQUIRED, never NULL")
+		lines = append(lines, "R: REQUIRED")
 	case "REPEATED":
 		lines = append(lines, "A: REPEATED, an array of values")
 	}

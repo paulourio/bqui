@@ -163,9 +163,9 @@ func TestSchemaAttrCodes(t *testing.T) {
 	}
 
 	details := map[string]string{
-		"line":        "R: REQUIRED, never NULL\nPK: primary key (column 2 of 2)",
+		"line":        "R: REQUIRED\nPK: primary key (column 2 of 2)",
 		"customer_id": "FK: foreign key fk_customer → p.d.customers.id\nC2: clustering column 2 of 2",
-		"created_at":  "R: REQUIRED, never NULL\nP: partitioning column (DAY)\nC1: clustering column 1 of 2",
+		"created_at":  "R: REQUIRED\nP: partitioning column (DAY)\nC1: clustering column 1 of 2",
 		"email":       "T: policy tags pii",
 		"items":       "A: REPEATED, an array of values",
 	}
