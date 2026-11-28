@@ -19,10 +19,17 @@ const editorPoll = 10 * time.Millisecond
 
 const methodDiagnostics = "textDocument/publishDiagnostics"
 
+// backlogTimeout bounds the wait for diagnostics of a new text: a slow
+// bqls may first work through every change queued by the previous phase
+// (minutes, with bqlang v1.2.0 after the 3000-statement buffer).
+const backlogTimeout = 5 * time.Minute
+
 // waitEditor polls cond on the main thread every editorPoll until it
 // holds or loadTimeout elapses.
-func waitEditor(cond func() bool) bool {
-	deadline := time.Now().Add(loadTimeout)
+func waitEditor(cond func() bool) bool { return waitEditorFor(loadTimeout, cond) }
+
+func waitEditorFor(timeout time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(timeout)
 
 	for time.Now().Before(deadline) {
 		var ok bool
@@ -42,11 +49,6 @@ func waitEditor(cond func() bool) bool {
 // relayed returns how many frames of method bqls has sent so far.
 func relayed(b *editor.Bridge, method string) int64 {
 	return b.Stats().ServerByMethod[method].N
-}
-
-// waitRelayed waits until bqls sent more than n frames of method.
-func waitRelayed(b *editor.Bridge, method string, n int64) bool {
-	return waitEditor(func() bool { return relayed(b, method) > n })
 }
 
 // relayWatch measures the bridge and page traffic of one editor phase.
@@ -139,7 +141,10 @@ func (w *relayWatch) finish(ph *phaseRun) {
 func ms(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
 
 // setTextAndWait shows text and waits for bqls to publish diagnostics for
-// it. setText is not an edit, so the page sends no change report.
+// it. setText is not an edit, so the page sends no change report; it
+// does send the new text to bqls with a new document version, and only
+// diagnostics for that version count (a late publish for the previous
+// text must not end the wait).
 func setTextAndWait(s *ui.Shell, ph *phaseRun, set func()) {
 	b := s.Editor.Bridge
 
@@ -147,12 +152,16 @@ func setTextAndWait(s *ui.Shell, ph *phaseRun, set func()) {
 
 	onMain(func() { c0 = s.Editor.Changes() })
 
-	d0 := relayed(b, methodDiagnostics)
+	st0 := b.Stats()
 	t0 := time.Now()
 
 	onMain(set)
 
-	ok := waitRelayed(b, methodDiagnostics, d0)
+	var v int64
+
+	ok := waitEditor(func() bool { v = b.Stats().DocVersion; return v != st0.DocVersion }) &&
+		waitEditorFor(backlogTimeout, func() bool { return b.Stats().DiagVersion >= v })
+
 	ph.timing("initial_wait", time.Since(t0))
 
 	var c1 int
@@ -160,12 +169,16 @@ func setTextAndWait(s *ui.Shell, ph *phaseRun, set func()) {
 	onMain(func() { c1 = s.Editor.Changes() })
 
 	ph.count("initial_change_reports", int64(c1-c0))
+	ph.count("initial_doc_version", v)
+	// Diagnostics frames that arrived during the wait besides the one for
+	// the new text: publishes for the previous text.
+	ph.count("initial_stale_diags", relayed(b, methodDiagnostics)-st0.ServerByMethod[methodDiagnostics].N-1)
 
 	if ok {
 		ph.count("initial_wait_ok", 1)
 	} else {
 		ph.count("initial_wait_ok", 0)
-		ph.fail("no diagnostics after setting the text")
+		ph.fail("no diagnostics for the new text (document version %d)", v)
 	}
 }
 
