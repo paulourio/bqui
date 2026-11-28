@@ -1011,13 +1011,18 @@ func TestTier1F7InspectorMetadataAndSchema(t *testing.T) {
 			t.Fatalf("RoutineSections = %d, want 3", len(rtSecs))
 		}
 
-		mdSecs := f.ModelSections(&bigquery.Model{
+		md := &bigquery.Model{
 			ModelReference: &bigquery.ModelReference{ProjectId: "p", DatasetId: "d", ModelId: "m"},
 			ModelType:      "KMEANS",
 			FeatureColumns: []*bigquery.StandardSqlField{{Name: "f1", Type: &bigquery.StandardSqlDataType{TypeKind: "FLOAT64"}}},
-		})
-		if len(mdSecs) != 2 {
-			t.Fatalf("ModelSections = %d, want 2", len(mdSecs))
+		}
+		// Model info only: the columns live in the schema tree.
+		if mdSecs := f.ModelSections(md); len(mdSecs) != 1 {
+			t.Fatalf("ModelSections = %d, want 1", len(mdSecs))
+		}
+
+		if tree := app.ModelSchema(md); len(tree) != 1 || app.CountFields(tree) != 2 {
+			t.Fatalf("ModelSchema = %+v, want one group with f1", tree)
 		}
 	})
 

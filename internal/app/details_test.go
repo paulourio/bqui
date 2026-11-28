@@ -244,6 +244,76 @@ func TestDatasetRoutineModelSections(t *testing.T) {
 	}
 }
 
+func TestModelSchema(t *testing.T) {
+	m, err := (&FakeBackend{}).GetModel(context.Background(),
+		bq.ObjectRef{Project: "bigquery-public-data", Dataset: "ml_datasets", Table: "bqml_kmeans_model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A k-means model has inputs only: one group, no empty Labels group.
+	tree := ModelSchema(m)
+	if len(tree) != 1 || !tree[0].Group || tree[0].Name != "Input features (13)" || len(tree[0].Children) != 13 {
+		t.Fatalf("kmeans schema = %+v", tree)
+	}
+
+	if age := tree[0].Children[0]; age.Name != "age" || age.Type != "INT64" || age.Mode != "NULLABLE" || age.Group || age.Attr() != "" {
+		t.Errorf("first feature = %+v", age)
+	}
+
+	// The columns live in the Schema tab only, not repeated in Details.
+	for _, s := range testFmt.ModelSections(m) {
+		if s.Title != "Model info" && s.Title != "Training" {
+			t.Errorf("unexpected details section %q", s.Title)
+		}
+	}
+
+	kind := func(k string) *bigquery.StandardSqlDataType { return &bigquery.StandardSqlDataType{TypeKind: k} }
+	tree = ModelSchema(&bigquery.Model{
+		FeatureColumns: []*bigquery.StandardSqlField{
+			nil,
+			{Name: "age", Type: kind("INT64")},
+			{Name: "visits", Type: &bigquery.StandardSqlDataType{TypeKind: "ARRAY", ArrayElementType: &bigquery.StandardSqlDataType{
+				TypeKind: "STRUCT", StructType: &bigquery.StandardSqlStructType{Fields: []*bigquery.StandardSqlField{
+					{Name: "page", Type: kind("STRING")}, {Name: "secs", Type: kind("FLOAT64")},
+				}},
+			}}},
+		},
+		LabelColumns: []*bigquery.StandardSqlField{{Name: "predicted_churned", Type: kind("BOOL")}},
+		TransformColumns: []*bigquery.TransformColumn{
+			nil,
+			{Name: "age_bucket", Type: kind("STRING"), TransformSql: " ML.BUCKETIZE(age, [18, 30, 50]) "},
+		},
+	})
+
+	var names []string
+	for _, g := range tree {
+		names = append(names, g.Name)
+	}
+
+	if strings.Join(names, "|") != "Input features (2)|Labels (1)|Transform outputs (1)" {
+		t.Fatalf("groups = %q", names)
+	}
+
+	visits := tree[0].Children[1]
+	if visits.Type != "STRUCT" || visits.Mode != "REPEATED" || visits.Attr() != "A" || len(visits.Children) != 2 ||
+		visits.Children[1].Name != "secs" || visits.Children[1].Type != "FLOAT64" {
+		t.Errorf("ARRAY<STRUCT> feature = %+v", visits)
+	}
+
+	if tr := tree[2].Children[0]; tr.Type != "STRING" || tr.Description != "ML.BUCKETIZE(age, [18, 30, 50])" {
+		t.Errorf("transform column = %+v", tr)
+	}
+
+	if CountFields(tree) != 3+2+2+2 {
+		t.Errorf("CountFields = %d, want 9 (3 groups, 6 fields)", CountFields(tree))
+	}
+
+	if ModelSchema(nil) != nil || ModelSchema(&bigquery.Model{}) != nil {
+		t.Error("ModelSchema of nil or column-less model should be nil")
+	}
+}
+
 func TestFormattingHelpers(t *testing.T) {
 	cases := map[string]string{
 		Count(0):                      "0",

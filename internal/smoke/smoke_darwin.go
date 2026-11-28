@@ -114,7 +114,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	}
 
 	phase("explorer")
-	ex := exploreFlow(s)
+	ex := exploreFlow(s, dir)
 	phase("results")
 	rs := resultsFlow(s, dir)
 	phase("jobs")
@@ -305,6 +305,9 @@ type exploreResult struct {
 	SchemaFields                             int
 	SchemaRows                               int64
 	SchemaSegment                            int
+	ModelFields                              int
+	ModelRows                                int64
+	ModelSegment                             int
 	DatasetDetails                           int64
 	DatasetSegment                           int
 	FilterRows                               int64
@@ -315,7 +318,7 @@ type exploreResult struct {
 // exploreFlow drives the explorer through the real UI path: expanding via
 // the outline view (which fires the will-expand delegate), selecting rows
 // (which fires the inspector), filtering, and loading a 2000-table dataset.
-func exploreFlow(s *ui.Shell) exploreResult {
+func exploreFlow(s *ui.Shell, dir string) exploreResult {
 	var r exploreResult
 
 	m := s.Explorer.Model
@@ -403,6 +406,12 @@ func exploreFlow(s *ui.Shell) exploreResult {
 		})
 	}
 
+	if ml := find("bigquery-public-data", "ml_datasets", ""); expand(ml) {
+		if model := find("bigquery-public-data", "ml_datasets", "bqml_kmeans_model"); model != 0 {
+			inspectModel(s, model, dir, &r)
+		}
+	}
+
 	onMain(func() {
 		r.MaxReload = s.Explorer.MaxReload
 		r.SegGeometry = s.Inspector.SegmentGeometry()
@@ -423,6 +432,36 @@ func explorerChecks(rep *Report, r exploreResult) {
 	rep.check("inspector-dataset", r.DatasetDetails > 3 && r.DatasetSegment == 1, "%d detail rows, segment %d", r.DatasetDetails, r.DatasetSegment)
 	rep.check("inspector-schema", r.SchemaFields > 20 && r.SchemaRows > 5 && r.SchemaSegment == 0,
 		"%d fields (%d top-level rows), segment %d", r.SchemaFields, r.SchemaRows, r.SchemaSegment)
+	// bqml_kmeans_model: one "Input features (13)" group, expanded.
+	rep.check("inspector-model-schema", r.ModelFields == 14 && r.ModelRows == 14 && r.ModelSegment == 0,
+		"%d schema handles, %d visible rows, segment %d", r.ModelFields, r.ModelRows, r.ModelSegment)
+	rep.Screenshots = append(rep.Screenshots, modelShot)
+}
+
+// modelShot is the inspector showing bqml_kmeans_model's schema tab.
+const modelShot = "pane-inspector-model.png"
+
+// inspectModel selects the bqml_kmeans_model explorer node and records
+// its schema tab: the model's columns under open group rows.
+func inspectModel(s *ui.Shell, node uint64, dir string, r *exploreResult) {
+	onMain(func() { s.Explorer.Outline.Select(node) })
+
+	ok := waitMain(loadTimeout, func() bool {
+		return s.Inspector.Current().Name == "bqml_kmeans_model" && !objc.Send[bool](s.Inspector.SegmentView(), "isHidden")
+	})
+	if !ok {
+		r.Errors = append(r.Errors, "model metadata did not load")
+	}
+
+	onMain(func() {
+		r.ModelFields = s.Inspector.SchemaFields()
+		r.ModelRows = s.Inspector.SchemaRows()
+		r.ModelSegment = s.Inspector.Segment()
+
+		if err := capturePane(s.Inspector.View, filepath.Join(dir, modelShot)); err != nil {
+			r.Errors = append(r.Errors, modelShot+": "+err.Error())
+		}
+	})
 }
 
 // runAtCursor triggers "Run Statement at Cursor" (page → Go → bqls

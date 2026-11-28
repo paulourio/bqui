@@ -481,23 +481,82 @@ func (f Formatter) ModelSections(m *bigquery.Model) []Section {
 	info.add("Data location", m.Location)
 	info.add("Labels", labels(m.Labels))
 
-	cols := Section{Title: "Features and labels"}
-
-	for _, c := range m.FeatureColumns {
-		cols.mono("feature "+c.Name, StandardSQLType(c.Type))
-	}
-
-	for _, c := range m.LabelColumns {
-		cols.mono("label "+c.Name, StandardSQLType(c.Type))
-	}
-
 	runs := Section{Title: "Training"}
 
 	for i, r := range m.TrainingRuns {
 		runs.add(fmt.Sprintf("Run %d", i+1), r.StartTime)
 	}
 
-	return nonEmpty(info, cols, runs)
+	return nonEmpty(info, runs)
+}
+
+// ModelSchema lists a BigQuery ML model's columns for the schema tree,
+// under group rows: the input features, the labels and, when the model
+// has a TRANSFORM clause, the transformed columns it trains on (with
+// their SQL as the description). Empty groups are left out.
+func ModelSchema(m *bigquery.Model) []SchemaField {
+	if m == nil {
+		return nil
+	}
+
+	var out []SchemaField
+
+	group := func(title string, fields []SchemaField) {
+		if len(fields) > 0 {
+			out = append(out, SchemaField{Name: fmt.Sprintf("%s (%d)", title, len(fields)), Group: true, Children: fields})
+		}
+	}
+
+	group("Input features", standardFields(m.FeatureColumns))
+	group("Labels", standardFields(m.LabelColumns))
+
+	transforms := make([]SchemaField, 0, len(m.TransformColumns))
+
+	for _, c := range m.TransformColumns {
+		if c != nil {
+			f := standardField(c.Name, c.Type)
+			f.Description = strings.TrimSpace(c.TransformSql)
+			transforms = append(transforms, f)
+		}
+	}
+
+	group("Transform outputs", transforms)
+
+	return out
+}
+
+func standardFields(fields []*bigquery.StandardSqlField) []SchemaField {
+	out := make([]SchemaField, 0, len(fields))
+
+	for _, f := range fields {
+		if f != nil {
+			out = append(out, standardField(f.Name, f.Type))
+		}
+	}
+
+	return out
+}
+
+// standardField converts a GoogleSQL-typed column the way the table tree
+// shows REST fields: an array is a REPEATED field of its element type,
+// and a struct's fields are its children.
+func standardField(name string, t *bigquery.StandardSqlDataType) SchemaField {
+	f := SchemaField{Name: name, Mode: "NULLABLE"}
+
+	if t != nil && t.TypeKind == "ARRAY" {
+		f.Mode, t = "REPEATED", t.ArrayElementType
+	}
+
+	f.Type = StandardSQLType(t)
+
+	if t != nil && t.TypeKind == "STRUCT" {
+		f.Type = "STRUCT"
+		if t.StructType != nil {
+			f.Children = standardFields(t.StructType.Fields)
+		}
+	}
+
+	return f
 }
 
 // SchemaField is one row of the schema tree.
@@ -516,6 +575,7 @@ type SchemaField struct {
 	PKRank      int    // 1-based position in the primary key; 0 if not part of it
 	PKSize      int    // number of primary key columns
 	ForeignKeys []ForeignKeyRef
+	Group       bool // a heading over the fields in Children, not a field
 	Children    []SchemaField
 }
 

@@ -753,6 +753,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	case *bigquery.Routine:
 		sections = p.fmt.RoutineSections(x)
 	case *bigquery.Model:
+		fields = app.ModelSchema(x)
 		sections = p.fmt.ModelSections(x)
 	case *bigquery.Job:
 		sections = p.fmt.JobSections(x)
@@ -766,6 +767,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	// The Attr column only earns its space when some field has a code.
 	// Reload before unhiding so NSOutlineView does not query stale handles.
 	p.schema.Reload(0)
+	p.schema.ExpandAll(p.schemaSrc.groups())
 	p.attrWidth = attrWidth(fields)
 	p.typeWidth = typeWidth(fields)
 	attrCol := objc.Msg(p.schema.View, "tableColumnWithIdentifier:", objc.String("attr"))
@@ -797,7 +799,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 
 func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {
 	f, ok := p.schemaSrc.fields[item]
-	if !ok {
+	if !ok || f.Group {
 		return nil
 	}
 
@@ -909,13 +911,30 @@ func (s *schemaSource) set(fields []app.SchemaField) {
 	add(0, fields)
 }
 
+// path is the field's dotted path; group headings are not part of it.
 func (s *schemaSource) path(id uint64) string {
 	var parts []string
+
 	for ; id != 0; id = s.parent[id] {
-		parts = append([]string{s.fields[id].Name}, parts...)
+		if f := s.fields[id]; !f.Group {
+			parts = append([]string{f.Name}, parts...)
+		}
 	}
 
 	return strings.Join(parts, ".")
+}
+
+// groups returns the top-level group headings, to expand on load.
+func (s *schemaSource) groups() []uint64 {
+	var out []uint64
+
+	for _, id := range s.children[0] {
+		if s.fields[id].Group {
+			out = append(out, id)
+		}
+	}
+
+	return out
 }
 
 func (s *schemaSource) Children(parent uint64) []uint64 { return s.children[parent] }
@@ -925,6 +944,10 @@ func (s *schemaSource) Cell(item uint64) appkit.OutlineCell {
 	f, ok := s.fields[item]
 	if !ok || f == nil {
 		return appkit.OutlineCell{}
+	}
+
+	if f.Group {
+		return appkit.OutlineCell{Title: f.Name, Group: true}
 	}
 
 	return appkit.OutlineCell{Title: f.Name, ToolTip: f.Description, Wrap: true, CharWrap: needsCharWrap(f.Name)}
