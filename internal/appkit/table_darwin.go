@@ -26,6 +26,8 @@ type TableColumn struct {
 	Width    float64
 	MinWidth float64
 	MaxWidth float64
+	// Fixed columns keep their width under auto-fit (a row-number gutter).
+	Fixed bool
 }
 
 // TableOptions configures a Table.
@@ -39,6 +41,12 @@ type TableOptions struct {
 	OnDoubleClick func(row int)
 	// OnSelect receives the selected rows after the selection changes.
 	OnSelect func(rows []int)
+	// AutoFit fits each column to its header and its first rows: when the
+	// columns are set, on reloads, while the first rows arrive and after
+	// the grid font changes. A column the user resizes keeps its width
+	// until SetColumns or ResetColumnWidths. Fit bounds the measuring.
+	AutoFit bool
+	Fit     FitLimits
 }
 
 // Table is a view-based NSTableView for large virtual grids.
@@ -61,6 +69,10 @@ type Table struct {
 	cells map[objc.ID]*gridCellState
 	// rowH is the row height grid cells are laid out for.
 	rowH float64
+
+	// cols are the columns as last set; fit is the auto-fit state.
+	cols []TableColumn
+	fit  tableFit
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -415,6 +427,13 @@ func tableMethods() []objc.Method {
 				t.rebuildMenu(menu)
 			}
 		}},
+		{Sel: "tableViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, notif objc.ID) {
+			defer enterDelegate()()
+
+			if t, ok := get(self); ok {
+				t.onColumnDidResize(notif)
+			}
+		}},
 		{Sel: "tableViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
@@ -493,6 +512,8 @@ func (t *Table) SetColumns(cols []TableColumn) {
 
 	t.colIDs = make(map[objc.ID]string, len(cols))
 	t.colByID = make(map[string]objc.ID, len(cols))
+	t.cols = append(t.cols[:0], cols...)
+	clear(t.fit.manual)
 
 	for _, c := range cols {
 		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
@@ -523,6 +544,8 @@ func (t *Table) SetColumns(cols []TableColumn) {
 		objc.Msg(t.View, "addTableColumn:", col)
 		objc.Release(col)
 	}
+
+	t.fitNow()
 }
 
 // SetColumnWidth resizes an existing column by identifier, expanding its
@@ -573,11 +596,21 @@ func identifierString(p *objc.ID, s string) objc.ID {
 func (t *Table) Reload() {
 	checkReentrancy("table reload")
 	objc.Msg(t.View, "reloadData")
+	t.queueFit()
 }
 
 // NoteRowsChanged tells the table the row count changed (keeps scrolling).
 func (t *Table) NoteRowsChanged() {
 	checkReentrancy("table rows changed")
+	objc.Msg(t.View, "noteNumberOfRowsChanged")
+	t.noteRowsForFit()
+}
+
+// NoteRowsAppended tells the table rows were added at the end (a page
+// loaded while the user scrolls). Unlike NoteRowsChanged it never refits
+// the columns, so they do not move under the user; the next Reload does.
+func (t *Table) NoteRowsAppended() {
+	checkReentrancy("table rows appended")
 	objc.Msg(t.View, "noteNumberOfRowsChanged")
 }
 
@@ -892,6 +925,7 @@ func (t *Table) SetRowHeight(h float64) {
 
 	t.rowH = h
 	objc.Msg(t.View, "setRowHeight:", h)
+	t.queueFit()
 }
 
 // ScrollToEnd scrolls the last row into view.

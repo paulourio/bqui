@@ -1,0 +1,266 @@
+//go:build darwin
+
+package appkit
+
+import (
+	"strings"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// FitTextSource is an optional TableSource extension that supplies the text
+// auto-fit measures. CellText may have side effects (fetching more rows when
+// a line near the end is drawn); FitText must not. Without it, auto-fit
+// reads CellText.
+type FitTextSource interface {
+	FitText(row int, column string) CellText
+}
+
+const (
+	// fitSampleRows is how many rows auto-fit samples: a wider value further
+	// down does not widen its column, so columns do not jump while scrolling.
+	fitSampleRows = 200
+	// maxFitCache bounds the cached text widths (cleared when full).
+	maxFitCache = 4096
+)
+
+// tableFit is a Table's auto-fit state (main thread only).
+type tableFit struct {
+	// manual holds the columns the user resized; auto-fit leaves them alone
+	// until SetColumns or ResetColumnWidths. Bounded by the column count.
+	manual map[string]bool
+	// rows and cols are the rows and columns the last fit sampled, font the
+	// grid font size it measured with.
+	rows, cols int
+	font       float64
+	// pending: a fit is queued; applying: widths are being set by a fit.
+	pending, applying bool
+	// cache holds measured widths for the grid font size cacheFont.
+	cache     map[FitCell]float64
+	cacheFont float64
+}
+
+// fitLimits returns the table's limits, Max scaled with the grid font.
+func (t *Table) fitLimits() FitLimits {
+	lim := t.opts.Fit.WithDefaults()
+	lim.Max *= max(1, GridFontSize()/defaultGridFont)
+
+	return lim
+}
+
+// defaultGridFont is the grid font size the fit limits are given for.
+const defaultGridFont = 12.0
+
+// queueFit fits the columns once on the main loop, outside any delegate
+// callback (several triggers coalesce into one fit).
+func (t *Table) queueFit() {
+	if !t.opts.AutoFit || t.fit.pending {
+		return
+	}
+
+	t.fit.pending = true
+
+	objc.Main(func() {
+		t.fit.pending = false
+		t.fitNow()
+	})
+}
+
+// noteRowsForFit queues a fit while the sample is still filling, or after
+// the grid font changed.
+func (t *Table) noteRowsForFit() {
+	if !t.opts.AutoFit {
+		return
+	}
+
+	want := FitSampleRows(t.src.NumberOfRows(), max(1, t.fit.cols), fitSampleRows, t.fitLimits().Cells)
+	if want > t.fit.rows || GridFontSize() != t.fit.font {
+		t.queueFit()
+	}
+}
+
+// fitColumns returns the columns auto-fit sizes: visible, not fixed and,
+// unless withManual, not resized by the user.
+func (t *Table) fitColumns(withManual string) []TableColumn {
+	var out []TableColumn
+
+	for _, c := range t.cols {
+		if c.Fixed || (t.fit.manual[c.ID] && c.ID != withManual) {
+			continue
+		}
+
+		if col, ok := t.colByID[c.ID]; !ok || objc.Send[bool](col, "isHidden") {
+			continue
+		}
+
+		out = append(out, c)
+	}
+
+	return out
+}
+
+// measureFit computes widths for cols from the first sampled rows.
+func (t *Table) measureFit(cols []TableColumn) (widths []float64, rows int) {
+	lim := t.fitLimits()
+
+	if font := GridFontSize(); font != t.fit.cacheFont || len(t.fit.cache) >= maxFitCache {
+		t.fit.cache, t.fit.cacheFont = make(map[FitCell]float64), font
+	}
+
+	fit := make([]FitColumn, len(cols))
+	for i, c := range cols {
+		fit[i] = FitColumn{Header: c.Title, Min: c.MinWidth}
+	}
+
+	rows = FitSampleRows(t.src.NumberOfRows(), len(cols), fitSampleRows, lim.Cells)
+	fts, hasFit := t.src.(FitTextSource)
+
+	for row := range rows {
+		for i, c := range cols {
+			var ct CellText
+			if hasFit {
+				ct = fts.FitText(row, c.ID)
+			} else {
+				ct = t.src.CellText(row, c.ID)
+			}
+
+			if text := fitCellText(ct, lim.TextBytes); text.Text != "" {
+				fit[i].Texts = append(fit[i].Texts, text)
+			}
+		}
+	}
+
+	measure := func(c FitCell) float64 {
+		w := TextWidth(c.Text, c.Font)
+		if len(t.fit.cache) < maxFitCache {
+			t.fit.cache[c] = w
+		}
+
+		return w
+	}
+	known := func(c FitCell) (float64, bool) {
+		w, ok := t.fit.cache[c]
+
+		return w, ok
+	}
+
+	return FitWidths(fit, measure, known, lim), rows
+}
+
+// fitCellText is the text auto-fit measures for a cell, clipped to n bytes:
+// spans are joined, and italic text is measured in the regular font.
+func fitCellText(c CellText, n int) FitCell {
+	text := c.Text
+
+	if len(c.Spans) > 0 {
+		var b strings.Builder
+
+		for _, s := range c.Spans {
+			if b.Len() >= n {
+				break
+			}
+
+			b.WriteString(s.Text)
+		}
+
+		text = b.String()
+	}
+
+	font := FontRegular
+	if c.Mono {
+		font = FontMono
+	}
+
+	return FitCell{Text: ClipFitText(text, n), Font: font}
+}
+
+// fitNow fits every auto-fitted column to its header and sampled rows.
+func (t *Table) fitNow() {
+	if !t.opts.AutoFit || t.View == objc.Nil {
+		return
+	}
+
+	cols := t.fitColumns("")
+	widths, rows := t.measureFit(cols)
+	t.fit.rows, t.fit.cols, t.fit.font = rows, len(cols), GridFontSize()
+
+	t.fit.applying = true
+	defer func() { t.fit.applying = false }()
+
+	for i, c := range cols {
+		t.SetColumnWidth(c.ID, widths[i])
+	}
+}
+
+// ResetColumnWidths forgets the columns the user resized and fits every
+// column again.
+func (t *Table) ResetColumnWidths() {
+	clear(t.fit.manual)
+	t.fitNow()
+}
+
+// FitWidth returns the width auto-fit gives column id now, whether or not
+// the user resized it (0 if the column is not auto-fitted).
+func (t *Table) FitWidth(id string) float64 {
+	cols := t.fitColumns(id)
+	widths, _ := t.measureFit(cols)
+
+	for i, c := range cols {
+		if c.ID == id {
+			return widths[i]
+		}
+	}
+
+	return 0
+}
+
+// ColumnWidth returns column id's current width (0 if there is none).
+func (t *Table) ColumnWidth(id string) float64 {
+	col, ok := t.colByID[id]
+	if !ok {
+		return 0
+	}
+
+	return objc.Send[float64](col, "width")
+}
+
+// UserSized reports whether the user resized column id by hand.
+func (t *Table) UserSized(id string) bool { return t.fit.manual[id] }
+
+// noteColumnResized records a column the user resized. userIndex is the
+// header's resizedColumn: AppKit sets it only while the user drags a
+// divider, so resizes made by code, and the compensating resizes of other
+// columns, are not the user's.
+func (t *Table) noteColumnResized(col objc.ID, userIndex int64) {
+	if t.fit.applying || userIndex < 0 || col == objc.Nil {
+		return
+	}
+
+	cols := objc.Msg(t.View, "tableColumns")
+	if uint64(userIndex) >= objc.Send[uint64](cols, "count") || objc.Msg(cols, "objectAtIndex:", uint64(userIndex)) != col {
+		return
+	}
+
+	if t.fit.manual == nil {
+		t.fit.manual = make(map[string]bool)
+	}
+
+	t.fit.manual[t.columnID(col)] = true
+}
+
+// onColumnDidResize handles NSTableViewColumnDidResizeNotification.
+func (t *Table) onColumnDidResize(notif objc.ID) {
+	if !t.opts.AutoFit || notif == objc.Nil {
+		return
+	}
+
+	col := objc.Msg(objc.Msg(notif, "userInfo"), "objectForKey:", objc.String("NSTableColumn"))
+	header := objc.Msg(t.View, "headerView")
+
+	userIndex := int64(-1)
+	if header != objc.Nil {
+		userIndex = objc.Send[int64](header, "resizedColumn")
+	}
+
+	t.noteColumnResized(col, userIndex)
+}
