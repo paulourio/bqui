@@ -114,6 +114,46 @@ func SymbolImage(name, description string) objc.ID {
 		objc.String(name), objc.String(description))
 }
 
+// MirroredSymbolImage returns an SF Symbols image flipped left to right,
+// or nil when the symbol is unknown. It stays a vector template image, so
+// buttons tint it and it renders sharply at any backing scale.
+func MirroredSymbolImage(name, description string) objc.ID {
+	src := SymbolImage(name, description)
+	if src == objc.Nil {
+		return objc.Nil
+	}
+
+	objc.Retain(src) // drawn lazily, for as long as the image lives
+	size := objc.Send[Size](src, "size")
+
+	// The rep draws by sending its delegate the selector with itself as
+	// the argument; the target lives as long as the image (forever).
+	draw := objc.NewTarget(func(objc.ID) {
+		t := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
+		objc.Msg(t, "translateXBy:yBy:", size.Width, 0.0)
+		objc.Msg(t, "scaleXBy:yBy:", -1.0, 1.0)
+		objc.Msg(t, "concat")
+		objc.Msg(src, "drawInRect:", MakeRect(0, 0, size.Width, size.Height))
+	})
+	rep := objc.Msg(objc.Msg(objc.Cls("NSCustomImageRep"), "alloc"),
+		"initWithDrawSelector:delegate:", objc.Sel(objc.ActionSelector), draw)
+	objc.Msg(rep, "setSize:", size)
+
+	img := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSImage"), "alloc"), "initWithSize:", size), "autorelease")
+	objc.Msg(img, "addRepresentation:", rep)
+	objc.Release(rep)
+	objc.Msg(img, "setTemplate:", true)
+	objc.Msg(img, "setAccessibilityDescription:", objc.String(description))
+
+	// Mirror the alignment rect too, so the glyph sits where the symbol
+	// would when a button centers it.
+	ar := objc.Send[Rect](src, "alignmentRect")
+	ar.Origin.X = size.Width - ar.Origin.X - ar.Size.Width
+	objc.Msg(img, "setAlignmentRect:", ar)
+
+	return img
+}
+
 // NewView returns an empty NSView that uses Auto Layout.
 func NewView() objc.ID {
 	v := objc.New("NSView")
