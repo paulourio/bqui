@@ -386,15 +386,12 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 // lineCells returns the first n cells of a visual line in dst (cells that
 // cannot be read are blank).
 func lineCells(g *results.Grid, line int64, n int, dst []results.Cell) []results.Cell {
-	dst = dst[:0]
-
-	for i := range n {
-		c, _, err := g.Cell(line, i)
-		if err != nil {
-			c = results.Cell{Kind: results.Blank}
+	dst, _, err := g.LineCells(line, dst)
+	if err != nil || len(dst) != n {
+		dst = dst[:0]
+		for range n {
+			dst = append(dst, results.Cell{Kind: results.Blank})
 		}
-
-		dst = append(dst, c)
 	}
 
 	return dst
@@ -479,7 +476,34 @@ func columnIndex(id string) (int, bool) {
 }
 
 // gridSource adapts the current grid to appkit.TableSource.
-type gridSource struct{ p *ResultsPane }
+type gridSource struct {
+	p *ResultsPane
+
+	// The table asks for a line's cells one column at a time; the cells of
+	// the last line are kept so a line costs one grid lookup. Appended rows
+	// never change, so (grid, line) identifies the cells.
+	memoGrid  *results.Grid
+	memoLine  int64
+	memoCells []results.Cell
+}
+
+// lineCells returns the cells of a visual line, reusing the last lookup.
+func (s *gridSource) lineCells(g *results.Grid, line int64) ([]results.Cell, bool) {
+	if s.memoGrid != g || s.memoLine != line {
+		cells, _, err := g.LineCells(line, s.memoCells)
+		s.memoCells = cells
+
+		if err != nil {
+			s.memoGrid = nil
+
+			return nil, false
+		}
+
+		s.memoGrid, s.memoLine = g, line
+	}
+
+	return s.memoCells, true
+}
 
 func (s *gridSource) NumberOfRows() int {
 	s.p.checkFontSize(false)
@@ -511,12 +535,12 @@ func (s *gridSource) CellText(row int, column string) appkit.CellText {
 		s.p.nearEnd(row)
 	}
 
-	cell, _, err := g.Cell(int64(row), i)
-	if err != nil {
+	cells, ok := s.lineCells(g, int64(row))
+	if !ok || i >= len(cells) {
 		return appkit.CellText{}
 	}
 
-	switch cell.Kind {
+	switch cell := cells[i]; cell.Kind {
 	case results.Null:
 		return appkit.CellText{Text: "null", Secondary: true, Italic: true, Color: s.p.NullColor}
 	case results.Value:
@@ -604,20 +628,22 @@ func (p *ResultsPane) copyLines(lines []int) string {
 
 	b.WriteByte('\n')
 
+	var cells []results.Cell
+
 	for _, line := range lines {
+		cells = lineCells(p.grid, int64(line), len(p.cols), cells)
+
 		for i, c := range p.cols {
 			if i > 0 {
 				b.WriteByte('\t')
 			}
 
-			if cell, _, err := p.grid.Cell(int64(line), i); err == nil {
-				switch cell.Kind {
-				case results.Value:
-					b.WriteString(results.FormatCell(c.Type, cell.V))
-				case results.Null:
-					b.WriteString("null")
-				case results.Blank:
-				}
+			switch cell := cells[i]; cell.Kind {
+			case results.Value:
+				b.WriteString(results.FormatCell(c.Type, cell.V))
+			case results.Null:
+				b.WriteString("null")
+			case results.Blank:
 			}
 		}
 
