@@ -898,13 +898,13 @@ These come from a user's hands-on testing. Each item must be discussed and agree
   - A smoke check should type a prefix, accept the suggestion and compare the line text.
   - **Fixed** with bqlang v1.3.0, which gives every completion item a `textEdit` covering the typed word (`bc7d02b`); Monaco 0.57's client applies it. The smoke check `editor-completion-replaces-prefix` types `SEL`, accepts `SELECT` and compares the line (`d5c4fdf`).
 - **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping.
-- **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog. bqlang v1.3.0 provides the commands, `bqpls.refreshTable` and `bqpls.refreshCatalog`; bqui still needs the UI (see "bqlang v1.3.0 integration").
+- **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog. bqlang v1.3.0 provides the commands, `bqpls.refreshTable` and `bqpls.refreshCatalog`; bqui still needs the UI (see "bqlang v1.3.0 integration"). **Done** (`6a047a4`): the explorer's Refresh Metadata on a table, and View ▸ Refresh All Table Metadata.
 
 **Requests**
 - **Inspector, copy the table name:** done. A copy button, grouped with the actions at the trailing end of the name's row, copies the object's full ID (a job's ID for jobs). The header also gained Query and Insert Reference actions, replacing the editor insert that double-clicking a table used to do. They are icon buttons at the trailing end of the name's row and are named in their tooltips: a magnifying glass for Query, and for Insert Reference a mirrored `text.insert` symbol, whose arrow points left, toward the editor. All three icons highlight on hover (a soft rounded fill and the accent color) to show they are clickable.
 - **Results, copy or export the output:** add a button to copy or export the results.
 - **Editor, expose Monaco configuration:** give access to editor settings, keymaps and snippets, in the style of VS Code. Editor settings are done through `[ui.editor]`; keymaps and snippets are open (see "Settings file" below).
-  - User-defined snippets matter most: users write their own in VS Code's snippet format (prefix, body with `$1`/`${2:default}` placeholders, description), and they appear in completion.
+  - User-defined snippets matter most: users write their own in VS Code's snippet format (prefix, body with `$1`/`${2:default}` placeholders, description), and they appear in completion. **Done** (`8378d36`): see "bqlang v1.3.0 integration".
 - **Editor, lint severity:** let the user choose the diagnostic level, for example off, basic or restricted. Done: `[lint.severity]` in `.bqlang/config.toml`.
 
 **Working well**
@@ -1005,7 +1005,7 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
   - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`. They pass against the `.bqlang/` layout in the VM (2026-11-28).
 - **Release:** done. bqui requires bqlang v1.3.0.
 - **Open:**
-  - Snippets (`snippets/*.code-snippets` in VS Code's format) and keybindings (`keybindings.json`).
+  - Keybindings (`keybindings.json`). Snippets are done (see "bqlang v1.3.0 integration").
   - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query.
   - Showing `[ui]` and configuration warnings in the app; they only reach the log and the status bar.
   - The `[ui]` theme and font size: themes still own fonts and the theme menu still owns the choice.
@@ -1041,8 +1041,13 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
   - Fix on save, an option off by default, like the bundled VS Code client's `bqpls.lint.fixOnSave`.
   - "Explain Rule" (`bqpls.explainRule`) from a diagnostic's hover, and diagnostic links to the rule docs (`codeDescription`).
   - Lint levels: v1.3.0's rule sets (`@default`, `@all`, `@ast-only`, `@semantic`, `@fixable`, `@safe-fix`) work in `select` and `ignore`. bqui could offer the off, basic and restricted levels users asked for on top of them instead of listing rule codes.
-- **Snippets:** user-defined snippets in VS Code's `.code-snippets` format, from `.bqlang/snippets/` next to the SQL and from the user folder, shown in completion. bqlang v1.3.0 only reserves the folder name (`docs/config.md`). Loading and serving the snippets is bqui's work: a Monaco completion provider, or a bqpls feature if the bqlang CLIs should share them.
-- **Metadata refresh:** "Refresh Metadata" on a table in the explorer and the inspector calls `bqpls.refreshTable`, and View ▸ Refresh All Metadata calls `bqpls.refreshCatalog`. Neither waits for the network. When the fetch queue is full, `refreshTable` returns an error that bqui must show.
+- **Snippets: done** (`187076d`, `8378d36`, smoke check `editor-user-snippet`).
+  - bqui reads `*.code-snippets` and `sql.json` in VS Code's format, with comments and trailing commas allowed. It reads them from the `.bqlang/snippets/` folder of the query's folder and of each folder above it, stopping below the home folder as the configuration walk does, and from `snippets/` next to the user's `bqlang/config.toml`.
+  - A snippet in a nearer folder hides one of the same name further out. Entries scoped to other languages are skipped.
+  - The snippets reload on a worker goroutine when the open query moves to another folder and whenever bqui becomes active.
+  - Bounds: 1 MiB per file, 64 files and 1,024 entries per folder, 2,000 snippets in all, each with a warning in the log and the status line.
+  - Open: a bqpls-side feature if the bqlang command-line tools should share snippets.
+- **Metadata refresh: done** (`da4cd70`, `6a047a4`, smoke checks `refresh-table-metadata` and `refresh-all-metadata`). The explorer's context menu on a table, view or other table-like object has Refresh Metadata, and View ▸ Refresh All Table Metadata covers every cached table. The request runs off the main thread with a 10 s bound, and the status line reports what bqpls did or why it refused. Open: the same action in the inspector's header.
 - **Completion: done.** The `SELSELECT` defect is gone (smoke check `editor-completion-replaces-prefix`).
 - **Measurements:** rerun `make vm-profile` to see the editor and memory gains of v1.3.0 in bqui (outline per changed statement, fewer re-analyses, parser memory). Do it on an idle host, with the A/B against `f991274`.
 
