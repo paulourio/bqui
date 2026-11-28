@@ -211,12 +211,18 @@ func (r *Run) Close() {
 	r.pager.wg.Wait() // the fetcher may still be appending to the spill file
 
 	r.mu.Lock()
-	sp := r.spill
+	sp, g := r.spill, r.snap.Grid
 	r.spill = nil
 	r.mu.Unlock()
 
 	if sp != nil {
 		_ = sp.Close()
+	}
+
+	// Return the grid's share of the shared cache budgets now rather than
+	// when the grid is collected.
+	if g != nil {
+		g.Release()
 	}
 }
 

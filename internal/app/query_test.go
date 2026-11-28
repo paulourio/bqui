@@ -599,3 +599,54 @@ func TestRunnerCloseWhilePaused(t *testing.T) {
 	// Asking for more after Close is harmless.
 	r.FetchMore(DefaultFetchWindow)
 }
+
+// streamedFixture streams the storage fixture's batches.
+type streamedFixture struct {
+	fixtureSession
+
+	raws [][]byte
+}
+
+func (f streamedFixture) RawBatches(context.Context) iter.Seq2[bqstorage.RawBatch, error] {
+	return func(yield func(bqstorage.RawBatch, error) bool) {
+		for _, raw := range f.raws {
+			if !yield(bqstorage.RawBatch{Data: raw}, nil) {
+				return
+			}
+		}
+	}
+}
+
+// TestRunCloseReleasesGridCaches checks that closing a run returns its
+// grid's share of the shared cache budgets at once, instead of after the
+// grid is collected.
+func TestRunCloseReleasesGridCaches(t *testing.T) {
+	sc, sm, raws := storageFixture(t, 2, 1000)
+	sess := streamedFixture{sc: sc, schemaMsg: sm, raws: raws}
+	rn := NewRunner(RunnerOptions{
+		Backend: &arrowNestedBackend{schema: FakeOrdersSchema()}, Metadata: &FakeBackend{},
+		Storage: func(context.Context, bq.TableRef) (StorageSession, error) { return sess, nil },
+		Post:    func(fn func()) { fn() }, SpillDir: t.TempDir(),
+	})
+
+	r := rn.Start(bq.QueryRequest{SQL: "SELECT * FROM orders"})
+
+	s := wait(t, r)
+	if s.State != RunDone || s.Source != "storage" || s.Grid == nil {
+		t.Fatalf("snapshot = %v %q %v", s.State, s.Source, s.Err)
+	}
+
+	if _, _, err := s.Grid.Cell(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if st := s.Grid.CacheStats(); st.ChunkEntries == 0 || st.RowEntries == 0 {
+		t.Fatalf("nothing cached before Close: %+v", st)
+	}
+
+	r.Close()
+
+	if st := s.Grid.CacheStats(); st != (results.CacheStats{}) {
+		t.Fatalf("closed run's grid still caches %+v", st)
+	}
+}
