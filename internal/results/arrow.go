@@ -23,19 +23,9 @@ type getter func(i int) any
 // data over REST, so both paths render identically. Strings and bytes are
 // copied: rows outlive the record.
 func RowsFromRecord(fields []Field, rec arrow.RecordBatch) ([][]any, error) {
-	if int(rec.NumCols()) != len(fields) {
-		return nil, fmt.Errorf("%w: %d columns for %d fields", ErrArrowMismatch, rec.NumCols(), len(fields))
-	}
-
-	getters := make([]getter, len(fields))
-
-	for i, f := range fields {
-		g, err := fieldGetter(f, rec.Column(i))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.Name, err)
-		}
-
-		getters[i] = g
+	getters, err := recordGetters(fields, rec)
+	if err != nil {
+		return nil, err
 	}
 
 	n := int(rec.NumRows())
@@ -51,6 +41,26 @@ func RowsFromRecord(fields []Field, rec arrow.RecordBatch) ([][]any, error) {
 	}
 
 	return rows, nil
+}
+
+// recordGetters checks rec against fields and returns a getter per column.
+func recordGetters(fields []Field, rec arrow.RecordBatch) ([]getter, error) {
+	if int(rec.NumCols()) != len(fields) {
+		return nil, fmt.Errorf("%w: %d columns for %d fields", ErrArrowMismatch, rec.NumCols(), len(fields))
+	}
+
+	getters := make([]getter, len(fields))
+
+	for i, f := range fields {
+		g, err := fieldGetter(f, rec.Column(i))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Name, err)
+		}
+
+		getters[i] = g
+	}
+
+	return getters, nil
 }
 
 func fieldGetter(f Field, arr arrow.Array) (getter, error) {
