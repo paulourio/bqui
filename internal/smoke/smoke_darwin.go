@@ -147,6 +147,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	pg := pagingFlow(s)
 	phase("attr")
 	at := attrFlow(s, dir)
+	phase("no schema")
+	ns := noSchemaFlow(s, dir)
 	phase("copy")
 	cp := copyFlow(s)
 	phase("sql errors")
@@ -210,6 +212,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		snippetsChecks(rep, sn)
 		pagingChecks(rep, pg)
 		attrChecks(rep, at)
+		noSchemaChecks(rep, ns)
 		copyChecks(rep, cp)
 
 		if err := run(s, dir, rep, done); err != nil {
