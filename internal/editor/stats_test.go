@@ -81,6 +81,10 @@ func TestBridgeStatsCountsByMethod(t *testing.T) {
 		t.Errorf("no publishDiagnostics counted: %v", s.ServerByMethod)
 	}
 
+	if s.DocVersion != 1 || s.DiagVersion != 1 {
+		t.Errorf("versions: doc %d, diagnostics %d, want 1 and 1", s.DocVersion, s.DiagVersion)
+	}
+
 	if s.ServerByMethod["response:unknown"].N != 0 {
 		t.Errorf("unattributed replies: %v", s.ServerByMethod)
 	}

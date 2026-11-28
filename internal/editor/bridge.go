@@ -438,13 +438,18 @@ func (b *Bridge) route(body []byte) {
 
 		return // Monaco has no use for it
 	case "textDocument/publishDiagnostics":
-		if b.opts.OnDiagnostics != nil {
-			var p struct {
-				URI         string            `json:"uri"`
-				Diagnostics []json.RawMessage `json:"diagnostics"`
+		var p struct {
+			URI         string            `json:"uri"`
+			Version     *int64            `json:"version"`
+			Diagnostics []json.RawMessage `json:"diagnostics"`
+		}
+
+		if json.Unmarshal(msg.Params, &p) == nil {
+			if p.Version != nil {
+				b.stats.diagnostics(*p.Version)
 			}
 
-			if json.Unmarshal(msg.Params, &p) == nil {
+			if b.opts.OnDiagnostics != nil {
 				b.opts.OnDiagnostics(p.URI, len(p.Diagnostics))
 			}
 		}

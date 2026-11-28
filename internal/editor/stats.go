@@ -34,6 +34,12 @@ type RelayStats struct {
 	ReceiveTime, ReceiveMax time.Duration
 	FlushTime, FlushMax     time.Duration
 
+	// DocVersion is the newest document version the page sent (didOpen,
+	// didChange) and DiagVersion the version of the newest
+	// publishDiagnostics, over all documents: a caller with one document
+	// tells diagnostics for its text from stale ones by comparing them.
+	DocVersion, DiagVersion int64
+
 	// ServerByMethod keys bqls frames by notification or request method,
 	// "response:<request method>" for replies to the page, and
 	// "response:bridge" for replies to the bridge's own calls.
@@ -43,8 +49,8 @@ type RelayStats struct {
 	PageByMethod map[string]MethodStats
 }
 
-// Sub returns the change from prev to s. Durations that are maxima keep
-// s's value.
+// Sub returns the change from prev to s. Maxima and versions keep s's
+// values.
 func (s RelayStats) Sub(prev RelayStats) RelayStats {
 	d := s
 	d.PageMessages -= prev.PageMessages
@@ -134,6 +140,11 @@ func (c *relayCounter) pageFrame(body []byte) {
 	var m struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
+		Params struct {
+			TextDocument struct {
+				Version int64 `json:"version"`
+			} `json:"textDocument"`
+		} `json:"params"`
 	}
 
 	_ = json.Unmarshal(body, &m)
@@ -148,6 +159,10 @@ func (c *relayCounter) pageFrame(body []byte) {
 
 	addMethod(&c.s.PageByMethod, key, len(body))
 
+	if m.Method == "textDocument/didOpen" || m.Method == "textDocument/didChange" {
+		c.s.DocVersion = m.Params.TextDocument.Version
+	}
+
 	if m.Method != "" && len(m.ID) > 0 {
 		if c.methods == nil || len(c.methods) >= maxPendingMethods {
 			c.methods = map[string]string{}
@@ -155,6 +170,13 @@ func (c *relayCounter) pageFrame(body []byte) {
 
 		c.methods[string(m.ID)] = m.Method
 	}
+}
+
+// diagnostics records the document version of a publishDiagnostics.
+func (c *relayCounter) diagnostics(version int64) {
+	c.mu.Lock()
+	c.s.DiagVersion = version
+	c.mu.Unlock()
 }
 
 // serverFrame records one bqls frame. A reply (no method) is keyed by the
