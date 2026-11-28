@@ -378,7 +378,29 @@ func TestSharedBudgetConcurrentGrids(t *testing.T) {
 		t.Error(e)
 	}
 
-	if tot := totals(cb, rb); tot.ChunkEntries > 2*minChunkCache && tot.ChunkBytes > cb.max {
+	// At rest, each budget's total is exactly what the grids cache, and
+	// stays within the budget unless every grid is at its floor.
+	checkBudget(t, "chunk", cb)
+	checkBudget(t, "row", rb)
+
+	var sum CacheStats
+
+	for _, s := range grids {
+		st := s.g.CacheStats()
+		sum.ChunkBytes += st.ChunkBytes
+		sum.ChunkEntries += st.ChunkEntries
+		sum.RowBytes += st.RowBytes
+		sum.RowEntries += st.RowEntries
+	}
+
+	tot := totals(cb, rb)
+	if tot != sum {
+		t.Errorf("budgets hold %+v, the grids cache %+v", tot, sum)
+	}
+
+	if tot.ChunkBytes > cb.max && tot.ChunkEntries > len(grids)*minChunkCache {
 		t.Errorf("grids hold %+v, chunk budget %d", tot, cb.max)
 	}
+
+	runtime.KeepAlive(grids)
 }
