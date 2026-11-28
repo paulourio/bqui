@@ -12,6 +12,7 @@
   var FONT_FAMILY = '"bqui mono", ui-monospace, Menlo, monospace';
   var FONT_LOAD_TIMEOUT_MS = 3000;
   var CHANGE_DEBOUNCE_MS = 300;
+  var VIEW_DEBOUNCE_MS = 500;
 
   // loadFonts resolves once the embedded font is usable (or after a timeout,
   // falling back to system monospace) so Monaco measures the right metrics.
@@ -107,19 +108,27 @@
     if (!ed) return;
     switch (method) {
       case 'setText': {
-        // p: { text, doc?, line?, character? }. Reports pending for
+        // p: { text, doc?, view?, line?, character? }. Reports pending for
         // the outgoing document go first, tagged with its key.
         state.flushReports();
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
         ed.getModel().setValue(p.text || '');
-        if (p.line !== undefined) {
+        var restored = false;
+        if (p.view) {
+          try { ed.restoreViewState(JSON.parse(p.view)); restored = true; } catch (err) {
+            console.warn('bqui: view state not restored', fmt(err));
+          }
+        }
+        if (!restored && p.line !== undefined) {
           var at = { lineNumber: (p.line || 0) + 1, column: (p.character || 0) + 1 };
           ed.setPosition(at);
           ed.revealPositionInCenter(at);
         }
         state.quiet = false;
         state.textSent();
+        // Tell Go where the restored cursor is (a cursor-only report).
+        if (restored) state.reportChange();
         break;
       }
       case 'flush':
@@ -519,12 +528,29 @@
     }
     state.textSent = function () { sentVersion = model.getVersionId(); };
 
+    // Report the view state (cursor, selections, scroll, folds) for the
+    // app to restore per query; debounced apart from edits.
+    var viewTimer = null;
+    function sendView() {
+      viewTimer = null;
+      if (state.doc) app('view', { doc: state.doc, state: JSON.stringify(ed.saveViewState()) });
+    }
+    function viewChanged() {
+      if (state.quiet) return;
+      if (viewTimer) clearTimeout(viewTimer);
+      viewTimer = setTimeout(sendView, VIEW_DEBOUNCE_MS);
+    }
+
     state.flushReports = function () {
       if (changeTimer) { clearTimeout(changeTimer); sendChange(); }
+      if (viewTimer) { clearTimeout(viewTimer); sendView(); }
     };
     state.reportChange = changed;
-    model.onDidChangeContent(function () { if (!state.quiet) changed(); });
+    model.onDidChangeContent(function () { if (!state.quiet) { changed(); viewChanged(); } });
     ed.onDidChangeCursorPosition(function (e) { if (!state.quiet && e.source !== 'api') changed(); });
+    ed.onDidChangeCursorSelection(viewChanged);
+    ed.onDidScrollChange(function (e) { if (e.scrollTopChanged || e.scrollLeftChanged) viewChanged(); });
+    if (ed.onDidChangeHiddenAreas) ed.onDidChangeHiddenAreas(viewChanged); // folding
 
     // In case the font finished loading after layout (timeout path).
     document.fonts.ready.then(function () { monaco.editor.remeasureFonts(); });

@@ -83,6 +83,9 @@ type Options struct {
 	Workspace *app.Workspace
 	// ThemesDir holds user themes (TOML).
 	ThemesDir string
+	// State keeps the layout and editor view states across launches (nil:
+	// an in-memory state).
+	State *app.State
 }
 
 // Shell is the main window and its panes.
@@ -107,6 +110,7 @@ type Shell struct {
 	Runs         *RunsPane
 	Runner       *app.Runner
 	Workspace    *app.Workspace
+	State        *app.State
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
@@ -158,8 +162,17 @@ func NewShell(opts Options) (*Shell, error) {
 		opts.Settings.BillingProject = ""
 	}
 
-	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, prompt: appkit.Prompt}
+	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, State: opts.State, prompt: appkit.Prompt}
 	s.billing.Store(&opts.Settings.BillingProject)
+
+	if s.State == nil {
+		st, err := app.OpenState(app.StateOptions{})
+		if err != nil {
+			return nil, err
+		}
+
+		s.State = st
+	}
 
 	if s.Workspace == nil {
 		w, err := app.OpenWorkspace(app.WorkspaceOptions{InitialSQL: SampleSQL})
@@ -179,6 +192,7 @@ func NewShell(opts Options) (*Shell, error) {
 		OnRun:       s.onRun,
 		OnCost:      s.onCost,
 		OnChange:    s.onEdited,
+		OnView:      s.onView,
 		ObjectAt:    s.objectAt,
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
@@ -260,6 +274,8 @@ func NewShell(opts Options) (*Shell, error) {
 	if !s.restoreSplits() {
 		s.applyDefaultSplits()
 	}
+
+	s.restoreLayout()
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
 	s.Explorer.Model.SetStarred(s.settings.Starred)
@@ -783,6 +799,8 @@ func (s *Shell) SelectTab(i int) {
 		appkit.SetHidden(tv, j != i)
 	}
 
+	s.recordBottomTab(i)
+
 	if i == TabHistory {
 		s.History.Shown()
 	}
@@ -843,6 +861,8 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 
 	switch snap.State {
 	case app.RunDone, app.RunFailed, app.RunCancelled:
+		s.recordResults(snap)
+
 		if snap.Job != nil {
 			s.Job.ShowJob(*snap.Job)
 		} else {

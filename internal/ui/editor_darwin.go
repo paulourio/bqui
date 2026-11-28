@@ -40,9 +40,10 @@ type Change struct {
 }
 
 // Document is what the editor shows. Key tags the page's reports about
-// it; the cursor goes to Line:Character (0-based).
+// it; View, if set, restores its cursor, selections, scroll and folds,
+// otherwise the cursor goes to Line:Character (0-based).
 type Document struct {
-	Key, Text       string
+	Key, Text, View string
 	Line, Character int
 }
 
@@ -74,6 +75,9 @@ type EditorOptions struct {
 	OnConsole   func(level, message string) // main thread
 	// OnChange receives edits and cursor moves (debounced; main thread).
 	OnChange func(Change)
+	// OnView receives a document's view state: cursor, selections, scroll
+	// and folds as Monaco JSON (debounced; main thread).
+	OnView func(doc, state string)
 	// ObjectAt resolves a table/view/routine/model reference at a position
 	// (Go to Definition); OnOpenObject reveals "project.dataset.name".
 	ObjectAt     func(text string, line, character int) (app.ObjectAt, bool)
@@ -95,6 +99,7 @@ type EditorPane struct {
 	mu            sync.Mutex
 	uri           string
 	changes       int
+	views         int
 	flushes       map[int]func()
 	nextFlush     int
 	gutterErrors  int // lines with an error dot
@@ -192,7 +197,7 @@ func (p *EditorPane) SetTextAt(text string, line, character int) {
 // reports for the current one.
 func (p *EditorPane) SetDocument(d Document) {
 	_ = p.Bridge.SendApp("setText", map[string]any{
-		"text": d.Text, "doc": d.Key, "line": d.Line, "character": d.Character,
+		"text": d.Text, "doc": d.Key, "view": d.View, "line": d.Line, "character": d.Character,
 	})
 }
 
@@ -232,6 +237,25 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 
 	if p.opts.OnChange != nil {
 		p.opts.OnChange(Change{Doc: c.Doc, Text: c.Text, Line: c.Line, Character: c.Character})
+	}
+}
+
+func (p *EditorPane) onView(params json.RawMessage) {
+	var v struct {
+		Doc   string `json:"doc"`
+		State string `json:"state"`
+	}
+
+	if json.Unmarshal(params, &v) != nil {
+		return
+	}
+
+	p.mu.Lock()
+	p.views++
+	p.mu.Unlock()
+
+	if p.opts.OnView != nil {
+		p.opts.OnView(v.Doc, v.State)
 	}
 }
 
@@ -408,6 +432,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "changed":
 		p.onChanged(params)
+	case "view":
+		p.onView(params)
 	case "flushed":
 		p.onFlushed(params)
 	case "objectAt":

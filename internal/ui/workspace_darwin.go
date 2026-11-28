@@ -61,6 +61,8 @@ func (s *Shell) SelectSidebar(i int) {
 		appkit.SetHidden(sv, j != i)
 	}
 
+	s.recordSidebar(i)
+
 	if i == SidebarWorkbooks {
 		s.Workbooks.Reload()
 	}

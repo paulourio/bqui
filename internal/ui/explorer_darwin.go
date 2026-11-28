@@ -38,7 +38,11 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 		OnSelect: p.onSelect,
 		// Expanding reloads the outline; never do that inside its own
 		// delegate callback (AppKit warns about reentrancy), so defer it.
-		OnExpand:      func(id uint64) { objc.Main(func() { p.Model.Expand(id) }) },
+		OnExpand: func(id uint64) {
+			p.recordExpansion(id, true)
+			objc.Main(func() { p.Model.Expand(id) })
+		},
+		OnCollapse:    func(id uint64) { p.recordExpansion(id, false) },
 		OnDoubleClick: p.onDoubleClick,
 		Menu:          p.menu,
 	})
@@ -74,6 +78,17 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	)
 
 	return p
+}
+
+// recordExpansion saves the tree's expansion. Expansion done to show
+// filter matches is not the user's and is not saved.
+func (p *ExplorerPane) recordExpansion(id uint64, open bool) {
+	if p.filter {
+		return
+	}
+
+	p.Model.SetExpanded(id, open)
+	p.s.recordExplorerExpansion()
 }
 
 // HeaderViews returns the filter field and starred-only button (smoke checks).
@@ -123,6 +138,12 @@ func (p *ExplorerPane) changed(id uint64) {
 
 	if p.filter {
 		p.expandLoaded(app.RootID)
+	}
+
+	// Restored expansion: expand what was open once its parent loaded.
+	for _, k := range p.Model.PendingExpansions(id) {
+		p.Model.Expand(k)
+		p.Outline.Expand(k, false)
 	}
 
 	p.LastReload = time.Since(start)

@@ -124,6 +124,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p.seg = appkit.NewTabBar([]string{"Schema", "Details", "Preview"}, func(i int) {
 		p.wantSeg = i
 		p.showSegment(i)
+		p.s.recordInspectorTab(i)
 	})
 
 	// The copy button follows the title text: the title hugs its text and
@@ -220,6 +221,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 
 // ShowSections shows prepared detail sections (plan stages).
 func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Section) {
+	p.s.recordInspected(nil)
 	p.gen++
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
 
@@ -243,6 +245,7 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 // ShowRow shows one result row as a typed value tree, revealing and
 // selecting focus (a value path such as "items[1].sku"; "" for none).
 func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, focus string) {
+	p.s.recordInspected(nil)
 	p.gen++
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: "Row " + app.Count(uint64(index+1))} //nolint:gosec // non-negative
 
@@ -528,6 +531,7 @@ func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
 
 // ShowTable loads table metadata directly on the main thread (smoke checks).
 func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
+	p.s.recordInspected(&info)
 	p.gen++
 	if info.FullID() != p.current.FullID() {
 		p.table = nil
@@ -547,6 +551,7 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 		return
 	}
 
+	p.s.recordInspected(nil)
 	p.gen++
 	gen := p.gen
 	info := app.ObjectInfo{Kind: app.KindPlaceholder, Project: ref.Project, Name: ref.JobID}
@@ -570,6 +575,7 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 
 // Show displays an explorer object, fetching its metadata off the main thread.
 func (p *InspectorPane) Show(info app.ObjectInfo) {
+	p.s.recordInspected(&info)
 	p.gen++
 	gen := p.gen
 

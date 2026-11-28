@@ -72,6 +72,7 @@ type OutlineOptions struct {
 	Columns       []Column // empty: one headerless column
 	OnSelect      func(item uint64)
 	OnExpand      func(item uint64) // before an item expands (user or programmatic)
+	OnCollapse    func(item uint64) // after an item collapses
 	OnDoubleClick func(item uint64)
 	// Menu builds the context menu for the clicked item (0 = empty area).
 	Menu        func(item uint64) []MenuItem
@@ -221,6 +222,7 @@ func outlineMethods() []objc.Method {
 				o.onItemWillExpand(notif)
 			}
 		}},
+		{Sel: "outlineViewItemDidCollapse:", Fn: outlineDidCollapse},
 		{Sel: "outlineViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
@@ -352,9 +354,24 @@ func (o *Outline) onItemWillExpand(notif objc.ID) {
 		return
 	}
 
+	o.opts.OnExpand(notificationItem(notif))
+}
+
+// outlineDidCollapse is outlineViewItemDidCollapse:.
+func outlineDidCollapse(self objc.ID, _ objc.SEL, notif objc.ID) {
+	defer enterDelegate()()
+
+	if o, ok := outlines.Get(self); ok && o.opts.OnCollapse != nil {
+		o.opts.OnCollapse(notificationItem(notif))
+	}
+}
+
+// notificationItem is the item an outline expand/collapse notification is
+// about.
+func notificationItem(notif objc.ID) uint64 {
 	info := objc.Msg(notif, "userInfo")
-	item := objc.Msg(info, "objectForKey:", objc.String(notificationObjectKeyString))
-	o.opts.OnExpand(objc.Uint64(item))
+
+	return objc.Uint64(objc.Msg(info, "objectForKey:", objc.String(notificationObjectKeyString)))
 }
 
 // Reload reloads item and its children (0 reloads everything). Expanded

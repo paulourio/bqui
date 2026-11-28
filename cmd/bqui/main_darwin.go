@@ -74,8 +74,10 @@ func main() {
 
 	settings, settingsPath := loadSettings(*fake, *smokeDir != "")
 
-	workspace, closeDB := openWorkspace(*fake, *smokeDir, *library)
+	workspace, db, closeDB := openWorkspace(*fake, *smokeDir, *library)
 	defer closeDB()
+
+	state := openLaunchState(db)
 
 	var shell *ui.Shell
 
@@ -99,6 +101,7 @@ func main() {
 			SettingsPath:  settingsPath,
 			SpillDir:      spillDir(),
 			Workspace:     workspace,
+			State:         state,
 			ThemesDir:     themesDir(*smokeDir),
 		})
 		if err != nil {
@@ -106,17 +109,22 @@ func main() {
 		}
 
 		appkit.SetDelegate(shell.App, &appkit.AppDelegate{
-			// Quitting waits (briefly) for the editor's last keystrokes,
-			// which the page sends debounced.
+			// Quitting waits (briefly) for the editor's last keystrokes and
+			// view state, which the page sends debounced.
 			ShouldTerminate: shell.PrepareQuit,
 			WillTerminate: func() {
 				_ = workspace.Flush()
+				_ = state.Flush()
+				state.Started() // a quick quit is not a failed launch
 				closeDB()
 				closeLogs()
 			},
 			DidFinishLaunching: func() {
 				shell.ResolveBillingProject()
 				ui.WatchStalls(slog.Default())
+				// A launch that gets this far without crashing or hanging
+				// restores everything next time.
+				time.AfterFunc(launchGrace, state.Started)
 
 				if *smokeDir == "" {
 					return
@@ -223,10 +231,27 @@ func fatal(err error) {
 	os.Exit(1)
 }
 
+// launchGrace is how long a launch must survive before it counts as
+// started (see app.RestoreSafe).
+const launchGrace = 10 * time.Second
+
+// openLaunchState opens the saved layout (in memory if the database is
+// unavailable).
+func openLaunchState(db *store.DB) *app.State {
+	st, err := app.OpenState(app.StateOptions{DB: db})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bqui: saved layout unavailable:", err)
+
+		st, _ = app.OpenState(app.StateOptions{})
+	}
+
+	return st
+}
+
 // openWorkspace opens the local database and saved-queries folder. Smoke
 // runs use a fresh database and folder under the smoke directory; fake runs
 // keep nothing.
-func openWorkspace(fake bool, smokeDir, library string) (*app.Workspace, func()) {
+func openWorkspace(fake bool, smokeDir, library string) (*app.Workspace, *store.DB, func()) {
 	var dbPath, queries, libraries string
 
 	switch {
@@ -280,7 +305,7 @@ func openWorkspace(fake bool, smokeDir, library string) (*app.Workspace, func())
 
 	var once sync.Once
 
-	return w, func() {
+	return w, opts.DB, func() {
 		once.Do(func() {
 			if db != nil {
 				_ = db.Close()

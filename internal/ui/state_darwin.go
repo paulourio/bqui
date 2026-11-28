@@ -1,0 +1,132 @@
+//go:build darwin
+
+package ui
+
+import (
+	"slices"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// Names of panes and tabs in the saved layout (stable across releases,
+// unlike the tab indexes).
+var (
+	sidebarNames   = []string{SidebarExplorer: "explorer", SidebarWorkbooks: "workbooks"}
+	bottomTabNames = []string{
+		TabResults: "results", TabRuns: "runs", TabJSON: "json", TabPlan: "plan",
+		TabGraph: "graph", TabJob: "job", TabHistory: "history",
+	}
+	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview"}
+)
+
+func nameIndex(names []string, name string, fallback int) int {
+	if i := slices.Index(names, name); i >= 0 {
+		return i
+	}
+
+	return fallback
+}
+
+func nameAt(names []string, i int) string {
+	if i >= 0 && i < len(names) {
+		return names[i]
+	}
+
+	return ""
+}
+
+// restoreLayout applies the saved layout at launch: panes, tabs, tree
+// expansion, the inspected object and the last results. The editor text
+// and view state are restored by restoreWorkspace, the window frame by
+// AppKit and the split sizes by restoreSplits.
+func (s *Shell) restoreLayout() {
+	l := s.State.Launch()
+
+	// Expansion first: showing the Workbooks section builds its tree.
+	s.Explorer.Model.RestoreExpanded(l.Expanded)
+	s.Workbooks.collapsed = slices.Clone(l.CollapsedWorkbooks)
+	s.Workbooks.jobsCollapsed = l.JobsCollapsed
+	s.SelectSidebar(nameIndex(sidebarNames, l.Sidebar, SidebarExplorer))
+	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
+
+	if l.Inspected != nil {
+		if info, ok := app.ObjectFromKey(*l.Inspected); ok {
+			s.Inspector.Show(info)
+		}
+	}
+
+	if l.Results != nil {
+		s.showRun(s.Runner.Reopen(*l.Results))
+	}
+
+	s.SelectTab(nameIndex(bottomTabNames, l.BottomTab, TabResults))
+
+	switch s.State.Mode() {
+	case app.RestoreSafe:
+		s.status("bqui did not finish starting last time, so the last results, explorer tree and editor scroll " +
+			"were not restored.")
+	case app.RestoreNone:
+		s.status("Started without the saved layout. Your queries are unchanged.")
+	case app.RestoreAll:
+	}
+}
+
+// updateUI changes the saved layout. Panes built without a shell (unit
+// tests) record nothing.
+func (s *Shell) updateUI(fn func(*store.UIState)) {
+	if s != nil && s.State != nil {
+		s.State.UpdateUI(fn)
+	}
+}
+
+func (s *Shell) recordSidebar(i int) {
+	s.updateUI(func(u *store.UIState) { u.Sidebar = nameAt(sidebarNames, i) })
+}
+
+func (s *Shell) recordBottomTab(i int) {
+	s.updateUI(func(u *store.UIState) { u.BottomTab = nameAt(bottomTabNames, i) })
+}
+
+func (s *Shell) recordInspectorTab(i int) {
+	s.updateUI(func(u *store.UIState) { u.InspectorTab = nameAt(inspectorTabNames, i) })
+}
+
+// recordInspected saves the object in the inspector (nil: something that
+// is not restored, like a job or a result row).
+func (s *Shell) recordInspected(info *app.ObjectInfo) {
+	var key *store.ObjectKey
+
+	if info != nil {
+		if k, ok := app.ObjectKeyOf(*info); ok {
+			key = &k
+		}
+	}
+
+	s.updateUI(func(u *store.UIState) { u.Inspected = key })
+}
+
+func (s *Shell) recordExplorerExpansion() {
+	if s == nil {
+		return
+	}
+
+	keys := s.Explorer.Model.ExpandedKeys()
+	s.updateUI(func(u *store.UIState) { u.Expanded = keys })
+}
+
+func (s *Shell) recordWorkbooksExpansion() {
+	if s == nil {
+		return
+	}
+
+	collapsed, jobs := slices.Clone(s.Workbooks.collapsed), s.Workbooks.jobsCollapsed
+	s.updateUI(func(u *store.UIState) { u.CollapsedWorkbooks, u.JobsCollapsed = collapsed, jobs })
+}
+
+// recordResults saves the results shown when a run finishes.
+func (s *Shell) recordResults(snap app.RunSnapshot) {
+	if ref, ok := app.ResultsRefOf(snap); ok {
+		s.updateUI(func(u *store.UIState) { u.Results = &ref })
+	}
+}

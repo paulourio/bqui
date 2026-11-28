@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/paulourio/bqui/internal/appkit"
@@ -12,10 +13,18 @@ import (
 // quitting (seconds).
 const quitFlushTimeout = 1.5
 
-// showDocument puts the workspace's current document in the editor.
+// showDocument puts the workspace's current document in the editor, with
+// its saved view state (cursor, scroll, folds) when there is one.
 func (s *Shell) showDocument() {
 	t := s.Workspace.Tab()
-	s.Editor.SetDocument(Document{Key: s.Workspace.DocKey(), Text: t.SQL, Line: t.CursorLine, Character: t.CursorCol})
+	key := s.Workspace.DocKey()
+
+	var view string
+	if !strings.HasPrefix(key, "job:") {
+		view = s.State.ViewState(key)
+	}
+
+	s.Editor.SetDocument(Document{Key: key, Text: t.SQL, View: view, Line: t.CursorLine, Character: t.CursorCol})
 }
 
 func (s *Shell) onEdited(c Change) {
@@ -27,9 +36,15 @@ func (s *Shell) onEdited(c Change) {
 	}
 }
 
-// PrepareQuit collects the editor's last reports (keystrokes within the
-// debounce), then calls reply. reply runs once, after the reports arrive
-// or a timeout.
+func (s *Shell) onView(doc, state string) {
+	if !strings.HasPrefix(doc, "job:") {
+		s.State.SetViewState(doc, state)
+	}
+}
+
+// PrepareQuit collects the editor's last reports (keystrokes and view
+// state within the debounce), then calls reply. reply runs once, after
+// the reports arrive or a timeout.
 func (s *Shell) PrepareQuit(reply func()) {
 	var once sync.Once
 

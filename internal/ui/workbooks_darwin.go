@@ -5,6 +5,7 @@ package ui
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +44,11 @@ type WorkbooksPane struct {
 	jobs jobTree
 
 	active uint64 // the row marked as open in the editor (0 = none)
+
+	// collapsed lists the workbooks the user folded (the rest start
+	// expanded); jobsCollapsed folds Job History.
+	collapsed     []string
+	jobsCollapsed bool
 }
 
 func newWorkbooksPane(s *Shell) *WorkbooksPane {
@@ -53,6 +59,8 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		OnDoubleClick: func(id uint64) { objc.Main(func() { p.open(id) }) },
 		Menu:          p.menu,
 		OnKey:         p.onKey,
+		OnExpand:      func(id uint64) { p.setCollapsed(id, false) },
+		OnCollapse:    func(id uint64) { p.setCollapsed(id, true) },
 	})
 	p.initJobs()
 
@@ -130,11 +138,42 @@ func (p *WorkbooksPane) rebuild() {
 	p.Outline.Reload(0)
 
 	for _, id := range p.roots {
-		p.Outline.Expand(id, false)
+		if n, ok := p.nodes[id]; !ok || n.workbook == nil || !slices.Contains(p.collapsed, n.workbook.Name) {
+			p.Outline.Expand(id, false)
+		}
 	}
 
-	p.Outline.Expand(jobsGroupID, false)
+	if !p.jobsCollapsed {
+		p.Outline.Expand(jobsGroupID, false)
+	}
+
 	p.selectCurrent()
+}
+
+// setCollapsed records a workbook or Job History being folded or opened.
+func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
+	if id == jobsGroupID {
+		if p.jobsCollapsed != collapsed {
+			p.jobsCollapsed = collapsed
+			p.s.recordWorkbooksExpansion()
+		}
+
+		return
+	}
+
+	n, ok := p.nodes[id]
+	if !ok || n.workbook == nil || slices.Contains(p.collapsed, n.workbook.Name) == collapsed {
+		return
+	}
+
+	if collapsed {
+		p.collapsed = append(p.collapsed, n.workbook.Name)
+		slices.Sort(p.collapsed)
+	} else {
+		p.collapsed = slices.DeleteFunc(p.collapsed, func(w string) bool { return w == n.workbook.Name })
+	}
+
+	p.s.recordWorkbooksExpansion()
 }
 
 func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
