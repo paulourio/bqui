@@ -48,7 +48,7 @@ The box is a Monaco view zone, so the editor stays usable while a request runs.
 
 Esc and ⌘⏎ act on Compose only while the focus is inside the box. With the focus in the query text, Esc keeps closing Monaco's suggestions, find and hover widgets, so an Esc meant for them never cancels a request or discards a change, and ⌘⏎ keeps meaning Run.
 
-The draft is per query and held in memory; ⇧⌘I in the same query reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
+The instruction field takes several lines: ⏎ sends and ⇧⏎ starts a new line. The field grows with the text up to six lines, then scrolls. The draft is per query and held in memory; ⇧⌘I in the same query reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus.
 
@@ -114,7 +114,7 @@ Compose is optional, and a broken CLI must never break the rest of bqui. Four ru
 | Notification flood | over 10,000 messages in one request | "kiro-cli sent too many updates" | request cancelled |
 | Process dies mid-request | stdout closes, or the process exits | "kiro-cli stopped unexpectedly" plus the stderr tail | next request restarts it |
 | Agent asks for files, a terminal or a tool | `fs/*`, `terminal/*`, `session/request_permission` | nothing; bqui refuses and counts it | an answer with no text becomes "The agent tried to use tools instead of answering" |
-| Repeated start failures | 3 failed starts within a minute | "Compose unavailable: <last reason>" in the box and the status bar | Retry, or a settings change, resets the count |
+| Repeated start failures | 3 failed starts within a minute; a missing login or binary does not count, since its retries back off on their own | "Compose unavailable: <last reason>" in the box and the status bar | Retry, or a settings change, resets the count |
 
 Defensive details:
 - **Process group:** each CLI runs in its own process group, so killing it also kills its children. At quit bqui sends SIGTERM, then SIGKILL after 2 s.
@@ -129,9 +129,9 @@ Failures never open a dialog. Each one appears inside the box, keeps the instruc
 
 - **Menu and shortcut:** **Compose…** and ⇧⌘I stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` disables them.
 - **Checking when the box opens:** opening the box starts the CLI and creates the session in the background (`initialize`, then `session/new`), so a problem shows while the user is still typing, and the first answer arrives about 1 s sooner. Kiro reports a missing login only at `session/new`, which is why the check goes that far. A box closed without sending deletes its session, as every closed box does. The session is reused when the user sends; Send before the start finishes waits for it inside the box.
-- **Retry on return:** when bqui becomes active again while the box shows a login or missing-CLI error, it retries once by itself. The user typically ran `kiro-cli login` in Terminal and switched back.
+- **Retry on return:** when bqui becomes active again while the box shows a login or missing-CLI error, it starts the CLI again by itself. The user typically ran `kiro-cli login` in Terminal and switched back. The retries back off: the first waits 5 s after the failure, and each failed retry doubles the wait, up to 5 minutes, so switching apps often never floods the CLI or its service. A retry only starts the CLI and a session; it sends no prompt, so it spends no credits, and the user presses Send. A broken CLI (a crash, a start timeout) is not retried this way; Retry in the box starts it.
 - **Another CLI:** **Use agy** (or **Use Kiro**) appears when the other CLI was detected and applies to this request only. bqui never switches CLIs by itself: Kiro sends the query to AWS and Antigravity to Google, and a workplace may allow one vendor and not the other.
-- **Box closed:** a failure for a request whose box is closed, such as an answer that was waiting for another query, becomes one status bar line, "Compose failed in *orders.sql*: Kiro isn't logged in". Clicking it opens that query with the box.
+- **Query not shown:** an answer that arrives while the user is in another query becomes the status bar line "Compose ready in *orders*", and a failure becomes "Compose failed in *orders*: Quota exceeded". Clicking the line opens that query, where the box shows the review or the error.
 - **Repeated failures:** after 3 failed starts within a minute, ⇧⌘I opens the box straight into the last error and starts nothing until the user presses Retry.
 
 | Problem | Box | Actions |
@@ -315,6 +315,8 @@ The app changes the common keys too, and writes them back into the same file:
 
 bqui changes only the lines of the keys it sets, so comments, other keys and other tables stay as they were. It parses the result before writing it and replaces the file atomically. It refuses a file that already has a TOML error, or that defines these keys as dotted keys or an inline table, and leaves that file as it was.
 
+**Status bar.** A Compose segment at the right of the status bar names the agent and model in use, such as "✦ Kiro · Claude Haiku 4.5". Its menu lists the models the agent's last session offered, with the one in use checked. Choosing one writes `model` into that agent's `[ui.compose.agents.<key>]` table, and the next box uses it. The menu also holds the agent choices, Stop Agents Now and Compose Settings. Before the first box of a launch the agent has not listed its models, so the menu shows only the configured or default one.
+
 **Memory.** A warm CLI is a separate process with its own memory. On the Linux host, with one open session, Kiro held about 404 MiB (`kiro-cli` plus a `node` child) and Antigravity about 188 MiB. The `keep_warm` setting trades that memory against the start time of the next Compose, about 1.3 s; the default of 30 minutes keeps a working session fast. Stopping a CLI returns all of its memory: **Stop Agents Now** stops every CLI, and `agent = "off"` stops them, ends any open box with a message, and returns bqui's freed heap to the system. What Compose keeps inside bqui is small: the open box's snapshot of the query, and the parser memory it shares with bqpls, which the check no longer grows on large queries.
 
 ## Bounds
@@ -366,11 +368,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 
 These parts of the design are not in the first version:
 - **Cost check:** the review shows no dry-run cost change and no dropped-partition warning.
-- **Status bar:** an answer that arrives while its query is not shown waits and merges when the query is shown again, but the status bar does not say "Compose ready in *orders.sql*", and a failure in a closed box is not reported there.
-- **Retry on return** to the app after a login, and the **Open Terminal** action. **Copy command** is there.
-- **Model picker** in the box: the box names the model; `model` in `[ui.compose.agents.<key>]` changes it.
-- **"No CLI at all" smoke check** with an empty `PATH`. A host test covers the error the box shows.
-- The instruction field is a single line.
+- The **Open Terminal** action. **Copy command** is there.
 
 ## Rejected alternatives
 
