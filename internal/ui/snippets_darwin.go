@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // snippetLoads tracks snippet reloads, so a slow load that finishes after a
@@ -40,7 +39,7 @@ func (s *Shell) reloadSnippets(force bool) {
 	go func() {
 		list, warnings := app.LoadSnippets(folders)
 
-		objc.Main(func() {
+		s.main(func() {
 			if gen != s.snippets.gen {
 				return
 			}

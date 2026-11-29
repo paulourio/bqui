@@ -21,10 +21,11 @@ type JobPane struct {
 	src  *detailsSource
 	note objc.ID
 	gen  int
+	post func(func()) // the window's main-thread dispatch (Shell.main)
 }
 
-func newJobPane(be app.JobsBackend) *JobPane {
-	p := &JobPane{be: be, src: &detailsSource{}}
+func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
+	p := &JobPane{be: be, src: &detailsSource{}, post: post}
 	p.Outline = appkit.NewOutline(p.src, appkit.OutlineOptions{
 		Columns: []appkit.Column{
 			{ID: "key", Title: "Property", Width: 140, MinWidth: 70},
@@ -75,7 +76,7 @@ func (p *JobPane) ShowJob(ref bq.JobRef) {
 			sections = f.JobSections(job)
 		}
 
-		objc.Main(func() { p.apply(gen, sections, err) })
+		p.post(func() { p.apply(gen, sections, err) })
 	}()
 }
 

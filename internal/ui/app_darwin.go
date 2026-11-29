@@ -260,7 +260,7 @@ func (a *App) watchAppearance() {
 	center := objc.Msg(objc.Cls("NSDistributedNotificationCenter"), "defaultCenter")
 	target := objc.TargetFor(a.NSApp, func(objc.ID) {
 		// The app's effective appearance updates after the notification.
-		objc.Main(func() {
+		objc.Main(func() { // app-wide
 			for _, s := range a.windows {
 				s.restyle()
 			}

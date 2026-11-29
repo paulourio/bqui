@@ -3,6 +3,8 @@
 package smoke
 
 import (
+	"fmt"
+	"os"
 	"runtime"
 	"time"
 
@@ -33,8 +35,10 @@ type windowsResult struct {
 	WebBefore, WebAfter       [2]int
 	TargetsBefore             int
 	TargetsAfter              int
+	RegistriesBefore          []appkit.RegistryStat
 	RegistriesAfter           []appkit.RegistryStat
 	HeapBeforeMB, HeapAfterMB float64
+	FootBeforeKB, FootAfterKB int64
 }
 
 // openWindow opens a window from s (⌘N) and waits for its editor.
@@ -139,10 +143,12 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 	onMain(func() {
 		r.TargetsBefore = objc.TargetCount()
 		r.WebBefore[0], r.WebBefore[1] = webkit.Owners()
+		r.RegistriesBefore = appkit.RegistryStats()
 	})
 
 	r.GoroutinesBefore = runtime.NumGoroutine()
 	r.HeapBeforeMB = liveHeapMB()
+	r.FootBeforeKB = footprintKB(os.Getpid())
 
 	for range windowCycles {
 		w := openWindow(s)
@@ -157,6 +163,7 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 
 	r.GoroutinesAfter = runtime.NumGoroutine()
 	r.HeapAfterMB = liveHeapMB()
+	r.FootAfterKB = footprintKB(os.Getpid())
 
 	onMain(func() {
 		r.TargetsAfter = objc.TargetCount()
@@ -172,11 +179,38 @@ func windowsChecks(rep *Report, r windowsResult) {
 	rep.check("windows-theme-both", r.BothThemed, "Midnight reached both editors: %v", r.BothThemed)
 	rep.check("windows-close", r.Closed && r.WindowsAfter == 1, "closed %v, %d windows left", r.Closed, r.WindowsAfter)
 	rep.check("windows-cycles", r.Cycles == windowCycles && r.WebAfter == r.WebBefore &&
-		r.GoroutinesAfter <= r.GoroutinesBefore+windowGoroutineSlack,
-		"%d cycles; web handlers %v → %v; goroutines %d → %d; targets %d → %d; heap %.1f → %.1f MB; registries %+v",
+		r.GoroutinesAfter <= r.GoroutinesBefore+windowGoroutineSlack &&
+		r.TargetsAfter <= r.TargetsBefore+windowTargetSlack && len(grownRegistries(r)) == 0,
+		"%d cycles; web handlers %v → %v; goroutines %d → %d; targets %d → %d; heap %.1f → %.1f MB; "+
+			"footprint %d → %d KB; grown registries %v; registries %+v",
 		r.Cycles, r.WebBefore, r.WebAfter, r.GoroutinesBefore, r.GoroutinesAfter,
-		r.TargetsBefore, r.TargetsAfter, r.HeapBeforeMB, r.HeapAfterMB, r.RegistriesAfter)
+		r.TargetsBefore, r.TargetsAfter, r.HeapBeforeMB, r.HeapAfterMB,
+		r.FootBeforeKB, r.FootAfterKB, grownRegistries(r), r.RegistriesAfter)
 }
+
+// grownRegistries names the registries with more live entries after the
+// cycles than before: each closed window's views, controllers and their
+// Go state must go with it.
+func grownRegistries(r windowsResult) []string {
+	before := make(map[string]int, len(r.RegistriesBefore))
+	for _, st := range r.RegistriesBefore {
+		before[st.Name] = st.Live
+	}
+
+	var grown []string
+
+	for _, st := range r.RegistriesAfter {
+		if st.Live > before[st.Name] {
+			grown = append(grown, fmt.Sprintf("%s %d→%d", st.Name, before[st.Name], st.Live))
+		}
+	}
+
+	return grown
+}
+
+// windowTargetSlack allows for targets of app-wide controls rebuilt while
+// windows come and go (the main menu is rebuilt for the main window).
+const windowTargetSlack = 10
 
 // windowGoroutineSlack allows for goroutines that come and go on their own
 // (timers, the watchdog) between the two counts.

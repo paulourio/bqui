@@ -101,10 +101,15 @@ VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate cal
 
 # The app's exit status never reaches us (open -W returns 0), so the
 # fetched report decides. Artifacts are fetched even when a check fails.
+# VM_SMOKE_ENV sets environment variables for the smoke run, for example
+# VM_SMOKE_ENV=NSZombieEnabled=YES to catch messages to freed objects.
+VM_SMOKE_ENV ?=
+
 vm-smoke-locked:
 	rm -rf $(DIST)/smoke-vm
 	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
+		$(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
 		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
 		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'; rc=$$?; \

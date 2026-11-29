@@ -8,7 +8,6 @@ import (
 	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/app"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // refreshTimeout bounds a metadata refresh request. bqpls answers without
@@ -56,7 +55,7 @@ func (s *Shell) refreshMetadata(start string, call func(context.Context) (catalo
 
 		st, err := call(ctx)
 
-		objc.Main(func() {
+		s.main(func() {
 			s.refresh.done++
 			s.refresh.last = refreshMessage(st, err)
 

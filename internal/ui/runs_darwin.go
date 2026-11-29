@@ -105,7 +105,7 @@ func (p *RunsPane) Reload() {
 
 		runs, more, _ := p.s.Workspace.FileRuns(ctx, filter)
 
-		objc.Main(func() {
+		p.s.main(func() {
 			if gen != p.gen {
 				return
 			}

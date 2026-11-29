@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // quitFlushTimeout bounds the wait for the editor's last reports when
@@ -76,7 +75,7 @@ func (s *Shell) SaveNow() {
 	key := s.Workspace.DocKey()
 
 	s.afterEditorReports(func() {
-		objc.Main(func() {
+		s.main(func() {
 			if s.Workspace.DocKey() == key {
 				s.SaveQuery()
 			}

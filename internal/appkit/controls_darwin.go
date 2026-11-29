@@ -19,7 +19,7 @@ type Segmented struct {
 // NewSegmented creates a select-one segmented control.
 func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 	s := &Segmented{}
-	s.View = objc.New("NSSegmentedControl")
+	s.View = objc.Msg(objc.New("NSSegmentedControl"), "autorelease") // see NewView
 	objc.Msg(s.View, "setSegmentCount:", int64(len(labels)))
 	objc.Msg(s.View, "setTrackingMode:", segmentSwitchTrackingSelectOne)
 
@@ -181,7 +181,7 @@ func (s *Segmented) FitWidths(padding, minWidth float64) {
 
 // NewSearchField creates an NSSearchField that calls onChange as the user types.
 func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
-	f := objc.New("NSSearchField")
+	f := objc.Msg(objc.New("NSSearchField"), "autorelease") // see NewView
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	objc.Msg(f, "setSendsSearchStringImmediately:", true)
 	objc.Msg(f, "setTarget:", objc.TargetFor(f, func(sender objc.ID) {

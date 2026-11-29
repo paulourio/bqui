@@ -57,12 +57,12 @@ func eventPoint(view, event objc.ID) Point {
 	return objc.Send[Point](view, "convertPoint:fromView:", win, objc.Nil)
 }
 
-// NewCanvas creates a flipped view drawn by h.
+// NewCanvas creates a flipped, autoreleased view drawn by h (see NewView).
 func NewCanvas(h CanvasHandler) objc.ID {
 	v := objc.Msg(objc.Msg(canvasClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100))
 	canvases.Bind(v, h)
 
-	return v
+	return objc.Msg(v, "autorelease")
 }
 
 // SetNeedsDisplay schedules a redraw.
@@ -150,8 +150,8 @@ func DrawText(s string, r Rect, font, color objc.ID) {
 	objc.Msg(objc.String(s), "drawInRect:withAttributes:", r, attrs)
 }
 
-// MagnifyingScroll wraps a document view in a scroll view with pinch and
-// ⌘-scroll zoom.
+// MagnifyingScroll wraps a document view in an autoreleased scroll view
+// with pinch and ⌘-scroll zoom (see NewView).
 func MagnifyingScroll(doc objc.ID, minZoom, maxZoom float64) objc.ID {
 	sv := objc.New("NSScrollView")
 	objc.Msg(sv, "setDocumentView:", doc)
@@ -162,7 +162,7 @@ func MagnifyingScroll(doc objc.ID, minZoom, maxZoom float64) objc.ID {
 	objc.Msg(sv, "setMinMagnification:", minZoom)
 	objc.Msg(sv, "setMaxMagnification:", maxZoom)
 
-	return sv
+	return objc.Msg(sv, "autorelease")
 }
 
 // Notifications OnScrollChange observes (their values are their names).

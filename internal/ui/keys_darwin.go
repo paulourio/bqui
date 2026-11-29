@@ -177,7 +177,7 @@ func (s *Shell) reloadKeybindings() {
 	go func() {
 		km, warnings := app.LoadKeybindings(path)
 
-		objc.Main(func() {
+		objc.Main(func() { // app-wide: the keymap is the App's
 			s.keys.loading = false
 			s.keys.loads++
 

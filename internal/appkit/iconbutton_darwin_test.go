@@ -12,7 +12,7 @@ import (
 // enabled again it hovers as before.
 func TestIconButtonDisabled(t *testing.T) {
 	onMain(t, func() {
-		b := IconButton(SymbolImage("play", "Run"), "Run", func() {})
+		b := IconButton(Icon{Symbol: "play"}, "Run", func() {})
 
 		hover := func() (bool, string) {
 			objc.Msg(b, "mouseEntered:", objc.Nil)

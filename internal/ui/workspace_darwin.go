@@ -305,7 +305,7 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 
 	// Recording is asynchronous; refresh the Runs tab shortly after.
 	if fileID != "" && fileID == s.Workspace.FileID() {
-		time.AfterFunc(runsRefreshDelay, func() { objc.Main(s.Runs.Reload) })
+		time.AfterFunc(runsRefreshDelay, func() { s.main(s.Runs.Reload) })
 	}
 }
 

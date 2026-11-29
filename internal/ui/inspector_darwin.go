@@ -147,10 +147,10 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	// toward the editor.
 	// Icon buttons have a fixed frame and highlight on hover, so they read
 	// as clickable.
-	p.copyButton = appkit.IconButton(appkit.SymbolImage("doc.on.doc", "Copy ID"), "Copy ID", func() { appkit.CopyToPasteboard(p.copyText) })
-	p.queryButton = appkit.IconButton(appkit.SymbolImage("magnifyingglass", "Query"), "Query", p.QueryCurrent)
-	p.insertBtn = appkit.IconButton(appkit.MirroredSymbolImage("text.insert", "Insert Reference"), "Insert Reference", p.InsertCurrent)
-	p.runAgainBtn = appkit.IconButton(appkit.SymbolImage("play", runAgainTitle), runAgainTitle, p.RunAgain)
+	p.copyButton = appkit.IconButton(appkit.Icon{Symbol: "doc.on.doc"}, "Copy ID", func() { appkit.CopyToPasteboard(p.copyText) })
+	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query", p.QueryCurrent)
+	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
+	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
 	// The title takes the row's spare width.
 	appkit.SetHuggingPriority(p.title, 0, hugLowest)
 
@@ -315,7 +315,7 @@ func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, 
 	go func() {
 		src := build()
 
-		objc.Main(func() {
+		p.s.main(func() {
 			if gen == p.gen {
 				p.showValues(src, focus)
 			}
@@ -323,7 +323,7 @@ func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, 
 	}()
 
 	time.AfterFunc(inspectorLoadingDelay, func() {
-		objc.Main(func() {
+		p.s.main(func() {
 			if gen == p.gen && p.valuesGen != gen {
 				appkit.SetString(p.status, "Loading…")
 				p.setState(stateLoading)
@@ -471,7 +471,7 @@ func (p *InspectorPane) fitSchemaColumnsIfResized() {
 	}
 
 	p.fitSchemaColumns(false)
-	objc.Main(func() { p.schema.InvalidateRowHeights() })
+	p.s.main(func() { p.schema.InvalidateRowHeights() })
 }
 
 func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
@@ -559,7 +559,7 @@ func (p *InspectorPane) refitSchemaSoon() {
 
 	p.refitPending = true
 
-	objc.Main(func() {
+	p.s.main(func() {
 		p.refitPending = false
 		p.fitSchemaColumns(true)
 	})
@@ -751,7 +751,7 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 			v = jobView{job: job, sections: f.JobSections(job)}
 		}
 
-		objc.Main(func() { p.apply(gen, info, v, err) })
+		p.s.main(func() { p.apply(gen, info, v, err) })
 	}()
 }
 
@@ -804,7 +804,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 			p.store(info.FullID(), v)
 		}
 
-		objc.Main(func() { p.apply(gen, info, v, err) })
+		p.s.main(func() { p.apply(gen, info, v, err) })
 	}()
 }
 
@@ -1252,7 +1252,7 @@ func (p *InspectorPane) setSubtitle(text string) {
 // newPreview builds the Preview tab: a results grid, and a prompt with a
 // Load Preview button for views (whose preview runs a query).
 func (p *InspectorPane) newPreview() objc.ID {
-	p.preview = newResultsPane()
+	p.preview = newResultsPane(p.s.main)
 	p.preview.SetEmptyText("Select a table to preview its rows.")
 
 	p.promptText = appkit.WrappingLabel("", 0)

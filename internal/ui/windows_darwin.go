@@ -114,7 +114,7 @@ func (s *Shell) shouldClose() bool {
 
 	s.closing = true
 	s.afterEditorReports(func() {
-		objc.Main(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
+		s.main(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
 	})
 
 	return false
@@ -161,7 +161,24 @@ func (s *Shell) Close() {
 
 	// The window object goes once AppKit is done closing it.
 	w := s.Window
-	objc.Main(func() { objc.Release(w) })
+	objc.Main(func() { objc.Release(w) }) // app-wide: after the window
+}
+
+// main runs fn on the main thread unless the window has closed by then.
+// Every window-scoped callback goes through it, so nothing touches a
+// closed window's views once Close has let them go.
+func (s *Shell) main(fn func()) {
+	if s == nil {
+		objc.Main(fn) // no window: panes built on their own in tests
+
+		return
+	}
+
+	objc.Main(func() { // the guard
+		if !s.closed {
+			fn()
+		}
+	})
 }
 
 // Closed reports whether the window was closed for good (smoke checks).

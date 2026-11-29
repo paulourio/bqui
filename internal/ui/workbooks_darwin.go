@@ -56,16 +56,16 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 
 	p.Outline = appkit.NewOutline(workbooksSource{p}, appkit.OutlineOptions{
 		OnSelect:      p.onSelect,
-		OnDoubleClick: func(id uint64) { objc.Main(func() { p.open(id) }) },
+		OnDoubleClick: func(id uint64) { p.s.main(func() { p.open(id) }) },
 		Menu:          p.menu,
 		OnKey:         p.onKey,
 		OnExpand:      func(id uint64) { p.setCollapsed(id, false) },
 		// Expanding or collapsing may move the selection (to a folded
 		// parent, say): put it back on the open document.
-		OnExpanded: func(uint64) { objc.Main(p.selectCurrent) },
+		OnExpanded: func(uint64) { p.s.main(p.selectCurrent) },
 		OnCollapse: func(id uint64) {
 			p.setCollapsed(id, true)
-			objc.Main(p.selectCurrent)
+			p.s.main(p.selectCurrent)
 		},
 		// The user may select a workbook (F2, New Query target) while
 		// the tree has focus; afterwards the open query is selected.
@@ -383,10 +383,10 @@ func (p *WorkbooksPane) onKey(id uint64, key appkit.Key) bool {
 	switch {
 	case n.workbook != nil:
 		w := *n.workbook
-		objc.Main(func() { p.s.RenameWorkbook(w) })
+		p.s.main(func() { p.s.RenameWorkbook(w) })
 	case n.query != nil:
 		q := *n.query
-		objc.Main(func() { p.s.RenameQuery(q) })
+		p.s.main(func() { p.s.RenameQuery(q) })
 	default:
 		return false
 	}

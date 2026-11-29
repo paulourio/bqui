@@ -506,7 +506,7 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 func TestJobPaneAndCenteredNotes(t *testing.T) {
 	onMain(t, func() {
 		be := &app.FakeBackend{}
-		jobPane := newJobPane(be)
+		jobPane := newJobPane(be, objc.Main)
 		win := appkit.NewWindow("job-pane-wrap", appkit.MakeRect(0, 0, 440, 480))
 		defer objc.Msg(win, "close")
 
@@ -531,7 +531,7 @@ func TestJobPaneAndCenteredNotes(t *testing.T) {
 		planPane := newPlanPane(nil)
 		graphPane := newGraphPane(nil)
 		runsPane := newRunsPane(nil, nil)
-		resPane := newResultsPane()
+		resPane := newResultsPane(objc.Main)
 		jsonPane := newJSONPane(nil)
 
 		notes := []struct {

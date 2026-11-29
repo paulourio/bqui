@@ -9,12 +9,13 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// ViewController wraps view in a plain NSViewController.
+// ViewController wraps view in a plain, autoreleased NSViewController;
+// the split view item or parent controller it is given to keeps it.
 func ViewController(view objc.ID) objc.ID {
 	vc := objc.New("NSViewController")
 	objc.Msg(vc, "setView:", view)
 
-	return vc
+	return objc.Msg(vc, "autorelease")
 }
 
 // SplitItemKind selects the NSSplitViewItem behavior.
@@ -37,10 +38,11 @@ type SplitItem struct {
 	HoldingWeight float32 // NSLayoutPriority; lower panes give space first
 }
 
-// SplitViewController builds an NSSplitViewController. vertical=true lays the
-// panes side by side.
+// SplitViewController builds an autoreleased NSSplitViewController (its
+// parent controller or window keeps it). vertical=true lays the panes side
+// by side.
 func SplitViewController(vertical bool, autosave string, items []SplitItem) objc.ID {
-	svc := objc.New("NSSplitViewController")
+	svc := objc.Msg(objc.New("NSSplitViewController"), "autorelease")
 	sv := objc.Msg(svc, "splitView")
 	objc.Msg(sv, "setVertical:", vertical)
 
@@ -241,9 +243,11 @@ var rootViewControllerClass = objc.LazyClass("BQUIRootViewController", "NSViewCo
 
 // RootViewController makes view the content of a window whose panes are
 // held by children (for example a split view controller over a status
-// bar). The children's views must already be subviews of view.
+// bar). The children's views must already be subviews of view. The
+// controller is autoreleased: the window it becomes the content of keeps
+// it.
 func RootViewController(view objc.ID, children ...objc.ID) objc.ID {
-	vc := objc.Msg(objc.Msg(rootViewControllerClass(), "alloc"), "init")
+	vc := objc.Msg(objc.Msg(objc.Msg(rootViewControllerClass(), "alloc"), "init"), "autorelease")
 	objc.Msg(vc, "setView:", view)
 
 	for _, c := range children {

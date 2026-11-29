@@ -8,7 +8,6 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // Job History tree item IDs, above the per-path workbook and query IDs
@@ -34,7 +33,7 @@ func (p *WorkbooksPane) initJobs() {
 		return
 	}
 
-	p.jobs.model = app.NewHistory(p.s.opts.Jobs, objc.Main, p.rebuild)
+	p.jobs.model = app.NewHistory(p.s.opts.Jobs, p.s.main, p.rebuild)
 }
 
 // ReloadJobs refetches the first page of the user's jobs.

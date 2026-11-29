@@ -196,7 +196,7 @@ var (
 		}}, {Sel: "resignFirstResponder", Fn: func(self objc.ID, cmd objc.SEL) bool {
 			ok := objc.SendSuperOf[bool](self, objc.Cls("NSOutlineView"), cmd)
 			if o, found := outlineViews.Get(self); ok && found && o.opts.OnBlur != nil {
-				objc.Main(o.opts.OnBlur)
+				o.later(o.opts.OnBlur)
 			}
 
 			return ok
@@ -270,7 +270,7 @@ func outlineMethods() []objc.Method {
 
 			if o, ok := get(self); ok && o.opts.OnSelect != nil {
 				// Run after AppKit finishes delivering the selection change.
-				objc.Main(func() { o.opts.OnSelect(o.Selected()) })
+				o.later(func() { o.opts.OnSelect(o.Selected()) })
 			}
 		}},
 		{Sel: "outlineViewItemWillExpand:", Fn: func(self objc.ID, _ objc.SEL, notif objc.ID) {
@@ -298,6 +298,17 @@ func outlineMethods() []objc.Method {
 			}
 		}},
 	}
+}
+
+// later runs fn on the next turn of the main loop if o's view still
+// exists then: a window that closes meanwhile frees its views, and their
+// registry entries with them.
+func (o *Outline) later(fn func()) {
+	objc.Main(func() {
+		if got, ok := outlineViews.Get(o.View); ok && got == o {
+			fn()
+		}
+	})
 }
 
 // NewOutline creates an outline view fed by src.
@@ -370,8 +381,11 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 		objc.Release(menu)
 	}
 
-	o.Scroll = objc.New("NSScrollView")
+	// The scroll view keeps the outline view; the caller's view tree keeps
+	// the scroll view (see NewView).
+	o.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
 	objc.Msg(o.Scroll, "setDocumentView:", o.View)
+	objc.Release(o.View)
 	objc.Msg(o.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(o.Scroll, "setHasHorizontalScroller:", len(cols) > 1 && !opts.NoHorizontalScroll)
 	objc.Msg(o.Scroll, "setAutohidesScrollers:", true)
@@ -416,7 +430,7 @@ func (o *Outline) onColumnDidResize(notif objc.ID) {
 	}
 
 	o.resizePending = true
-	objc.Main(func() {
+	o.later(func() {
 		o.resizePending = false
 		o.InvalidateRowHeights()
 	})

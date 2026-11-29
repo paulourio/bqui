@@ -8,7 +8,6 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 const (
@@ -71,7 +70,7 @@ func (s *Shell) RevealObject(ref string) {
 			return
 		}
 
-		time.AfterFunc(revealStep, func() { objc.Main(step) })
+		time.AfterFunc(revealStep, func() { s.main(step) })
 	}
 
 	step()

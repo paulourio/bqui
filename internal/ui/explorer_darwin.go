@@ -32,7 +32,7 @@ type ExplorerPane struct {
 
 func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	p := &ExplorerPane{s: s}
-	p.Model = app.NewExplorer(be, objc.Main, p.changed)
+	p.Model = app.NewExplorer(be, p.s.main, p.changed)
 
 	p.Outline = appkit.NewOutline(explorerSource{p}, appkit.OutlineOptions{
 		OnSelect: p.onSelect,
@@ -40,7 +40,7 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 		// delegate callback (AppKit warns about reentrancy), so defer it.
 		OnExpand: func(id uint64) {
 			p.recordExpansion(id, true)
-			objc.Main(func() { p.Model.Expand(id) })
+			p.s.main(func() { p.Model.Expand(id) })
 		},
 		OnCollapse:    func(id uint64) { p.recordExpansion(id, false) },
 		OnDoubleClick: p.onDoubleClick,

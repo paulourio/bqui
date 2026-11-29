@@ -78,7 +78,7 @@ func (p *HistoryPane) SetFilter(q string) {
 
 func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p := &HistoryPane{s: s}
-	p.Model = app.NewHistory(be, objc.Main, p.changed)
+	p.Model = app.NewHistory(be, s.main, p.changed)
 	p.Runs = newRunsPane(s, p.runsChanged)
 
 	p.Table = appkit.NewTable(historySource{p}, appkit.TableOptions{
@@ -383,7 +383,7 @@ func (s historySource) CellText(i int, column string) appkit.CellText {
 	if ok && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
 		s.p.asking = true
 
-		objc.Main(s.p.Model.LoadMore)
+		s.p.s.main(s.p.Model.LoadMore)
 	}
 
 	if ok && column == "query" {

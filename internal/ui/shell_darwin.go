@@ -177,7 +177,7 @@ type Shell struct {
 func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	opts := a.opts
 	s := &Shell{App: a, Workspace: ws, prompt: appkit.Prompt}
-	s.Bar = newStatusBar(s.onProjectPicked) // before anything posts a message
+	s.Bar = newStatusBar(s.onProjectPicked, s.main) // before anything posts a message
 	s.Cost = s.Bar.CostView()
 
 	if s.Workspace == nil {
@@ -200,6 +200,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		LSP:         s.lspOptions(),
 		Config:      opts.Config,
 		Inspectable: opts.Inspectable,
+		Post:        s.main,
 		OnRun:       s.onRun,
 		OnCost:      s.onCost,
 		OnChange:    s.onEdited,
@@ -228,14 +229,14 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Inspector.jobs = opts.Jobs
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
-	s.Results = newResultsPane()
+	s.Results = newResultsPane(s.main)
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
 	s.JSON = newJSONPane(s)
 	s.Plan = newPlanPane(s)
 	s.Graph = newGraphPane(s)
-	s.Job = newJobPane(opts.Jobs)
+	s.Job = newJobPane(opts.Jobs, s.main)
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()
@@ -246,7 +247,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		Storage:  opts.Storage,
 		// Previews read one window: a single stream (nil: Storage).
 		PreviewStorage: opts.PreviewStorage,
-		Post:           objc.Main,
+		Post:           s.main,
 		OnUpdate:       s.onRunUpdate,
 		SpillDir:       opts.SpillDir,
 	})
@@ -358,7 +359,7 @@ func (a *App) LoadProjects() {
 
 		slices.Sort(ids)
 
-		objc.Main(func() {
+		objc.Main(func() { // app-wide
 			a.projectsLoading = false
 
 			if err != nil {
@@ -535,7 +536,8 @@ func (s *Shell) menus() []appkit.Menu {
 // newProjectPicker builds the billing project picker shown atop the
 // sidebar; it stretches to the sidebar width and truncates long IDs.
 func (s *Shell) newProjectPicker() objc.ID {
-	s.projects = objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false)
+	s.projects = objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
+		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false), "autorelease") // see appkit.NewView
 	appkit.UseAutoLayout(s.projects)
 	appkit.SetCompressionResistance(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetHuggingPriority(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
@@ -709,7 +711,7 @@ func (s *Shell) bottomPane() objc.ID {
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
 
-	tabScroll := objc.New("NSScrollView")
+	tabScroll := objc.Msg(objc.New("NSScrollView"), "autorelease") // see appkit.NewView
 	objc.Msg(tabScroll, "setBorderType:", uint64(0))
 	objc.Msg(tabScroll, "setDrawsBackground:", false)
 	objc.Msg(tabScroll, "setHasVerticalScroller:", false)
@@ -907,7 +909,7 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 
 		err := s.opts.Jobs.CancelJob(ctx, ref)
 
-		objc.Main(func() {
+		s.main(func() {
 			if err != nil {
 				s.status("Cancel failed: " + err.Error())
 			}
@@ -998,7 +1000,7 @@ func (s *Shell) ResolveBillingProject() {
 		defer cancel()
 
 		if p := bq.DefaultProject(ctx); p != "" {
-			objc.Main(func() {
+			objc.Main(func() { // app-wide
 				if s.settings.BillingProject == "" {
 					s.SetBillingProject(p)
 				}

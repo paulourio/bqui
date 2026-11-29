@@ -61,13 +61,16 @@ type ResultsPane struct {
 	lines    int64
 	fontSize float64
 
+	post    func(func()) // the window's main-thread dispatch (Shell.main)
 	ticking bool
 	asking  bool // a FetchMore is queued
 	problem bool // the banner shows an app error (ShowProblem), not the run's
 }
 
-func newResultsPane() *ResultsPane {
-	p := &ResultsPane{}
+// newResultsPane builds a results pane whose deferred work goes through
+// post (Shell.main).
+func newResultsPane(post func(func())) *ResultsPane {
+	p := &ResultsPane{post: post}
 	p.src = &gridSource{p: p}
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
@@ -281,7 +284,7 @@ func (p *ResultsPane) tick() {
 	r := p.run
 
 	time.AfterFunc(tickInterval, func() {
-		objc.Main(func() {
+		p.post(func() {
 			p.ticking = false
 
 			// A run that finished meanwhile was already rendered; updating
@@ -461,7 +464,7 @@ func (p *ResultsPane) checkFontSize(sync bool) {
 	}
 
 	grid := p.grid
-	objc.Main(func() {
+	p.post(func() {
 		if p.grid == grid && p.fontSize == fs {
 			p.applyColumnWidths()
 		}
@@ -810,7 +813,7 @@ func (p *ResultsPane) requestMore() {
 	p.asking = true
 	run := p.run
 
-	objc.Main(func() {
+	p.post(func() {
 		p.asking = false
 		run.FetchMore(app.DefaultFetchWindow)
 	})

@@ -485,10 +485,20 @@ func tableMethods() []objc.Method {
 
 			if t, ok := get(self); ok && t.opts.OnSelect != nil {
 				// Run after AppKit finishes delivering the selection change.
-				objc.Main(func() { t.opts.OnSelect(t.SelectedRows()) })
+				t.later(func() { t.opts.OnSelect(t.SelectedRows()) })
 			}
 		}},
 	}
+}
+
+// later runs fn on the next turn of the main loop if t's view still
+// exists then (see Outline.later).
+func (t *Table) later(fn func()) {
+	objc.Main(func() {
+		if got, ok := tableByView.Get(t.View); ok && got == t {
+			fn()
+		}
+	})
 }
 
 // NewTable creates an empty grid table.
@@ -536,8 +546,11 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 		objc.Msg(t.View, "setDoubleAction:", objc.Sel(objc.ActionSelector))
 	}
 
-	t.Scroll = objc.New("NSScrollView")
+	// The scroll view keeps the table view; the caller's view tree keeps
+	// the scroll view (see NewView).
+	t.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
 	objc.Msg(t.Scroll, "setDocumentView:", t.View)
+	objc.Release(t.View)
 	objc.Msg(t.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
 	objc.Msg(t.Scroll, "setAutohidesScrollers:", true)
