@@ -30,6 +30,7 @@ type StatusBar struct {
 	icon     objc.ID
 	message  objc.ID
 	trailing objc.ID
+	cost     objc.ID
 
 	line  app.StatusLine
 	stop  func() bool // stops the expiry timer (nil: none armed)
@@ -70,6 +71,15 @@ func newStatusBar() *StatusBar {
 	objc.Msg(b.trailing, "setSpacing:", statusBarSpacing)
 	objc.Msg(b.trailing, "setDetachesHiddenViews:", true)
 	appkit.UseAutoLayout(b.trailing)
+
+	// The estimate truncates last: it gives way after the message.
+	b.cost = appkit.Label("—", statusFontSize)
+	objc.Msg(b.cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(b.cost, "setToolTip:", objc.String("Estimated bytes processed (bqls dry run)"))
+	objc.Msg(b.cost, "setLineBreakMode:", lineBreakTruncatingTail)
+	appkit.SetCompressionResistance(b.cost, appkit.OrientHorizontal, appkit.PriorityDefaultHigh)
+	appkit.SetAccessibilityLabel(b.cost, "Cost estimate")
+	b.AddSegment(b.cost)
 
 	for _, v := range []objc.ID{sep, lead, b.trailing} {
 		objc.Msg(b.View, "addSubview:", v)
@@ -172,6 +182,9 @@ func (b *StatusBar) IconView() objc.ID { return b.icon }
 
 // TrailingView returns the stack holding the trailing segments (checks).
 func (b *StatusBar) TrailingView() objc.ID { return b.trailing }
+
+// CostView returns the cost estimate label.
+func (b *StatusBar) CostView() objc.ID { return b.cost }
 
 // AddSegment appends a view to the trailing segments.
 func (b *StatusBar) AddSegment(v objc.ID) {

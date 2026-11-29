@@ -103,7 +103,7 @@ type Shell struct {
 	Explorer  *ExplorerPane
 	Inspector *InspectorPane
 	Editor    *EditorPane
-	Cost      objc.ID // cost estimate label under the editor
+	Cost      objc.ID // cost estimate label in the status bar
 	Bar       *StatusBar
 	// SQLErrors explains bqls' SQL errors under the editor (hidden when
 	// there are none).
@@ -196,6 +196,7 @@ func NewShell(opts Options) (*Shell, error) {
 	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, State: opts.State, prompt: appkit.Prompt}
 	s.billing.Store(&opts.Settings.BillingProject)
 	s.Bar = newStatusBar() // before anything posts a message
+	s.Cost = s.Bar.CostView()
 
 	if s.State == nil {
 		st, err := app.OpenState(app.StateOptions{})
@@ -1012,7 +1013,7 @@ func (s *Shell) Stop() {
 // Status returns the results pane's run status. Main thread only.
 func (s *Shell) Status() string { return s.Results.StatusText() }
 
-// editorArea stacks the editor over the SQL error bar and the cost bar.
+// editorArea stacks the editor over the SQL error bar.
 func (s *Shell) editorArea() objc.ID {
 	s.SQLErrors = appkit.NewBanner()
 	s.SQLErrors.Hide()
@@ -1026,7 +1027,7 @@ func (s *Shell) editorArea() objc.ID {
 	appkit.SetHuggingPriority(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 	appkit.SetCompressionResistance(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 
-	stack := appkit.VStack(0, 0, s.Editor.Web.View, bar, s.costBar())
+	stack := appkit.VStack(0, 0, s.Editor.Web.View, bar)
 	objc.Msg(stack, "setDistribution:", int64(0)) // NSStackViewDistributionFill
 
 	area := appkit.NewView()
@@ -1035,33 +1036,9 @@ func (s *Shell) editorArea() objc.ID {
 	return area
 }
 
-const (
-	sqlErrorInset = 8.0
-	costBarHeight = 22.0
-)
+const sqlErrorInset = 8.0
 
-// costBar is a fixed-height strip under the editor holding the estimate.
-// Its height never changes, so new estimates don't shift the layout.
-func (s *Shell) costBar() objc.ID {
-	s.Cost = appkit.Label("—", statusFontSize)
-	objc.Msg(s.Cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
-	objc.Msg(s.Cost, "setToolTip:", objc.String("Estimated bytes processed (bqls dry run)"))
-	appkit.SetCompressionResistance(s.Cost, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-	appkit.UseAutoLayout(s.Cost)
-
-	bar := appkit.NewView()
-	objc.Msg(bar, "addSubview:", s.Cost)
-	appkit.Activate(
-		appkit.EqualConst(appkit.Anchor(bar, "heightAnchor"), costBarHeight),
-		appkit.Equal(appkit.Anchor(s.Cost, "leadingAnchor"), appkit.Anchor(bar, "leadingAnchor"), statusInset),
-		appkit.LessOrEqual(appkit.Anchor(s.Cost, "trailingAnchor"), appkit.Anchor(bar, "trailingAnchor"), -statusInset),
-		appkit.Equal(appkit.Anchor(s.Cost, "centerYAnchor"), appkit.Anchor(bar, "centerYAnchor"), 0),
-	)
-
-	return bar
-}
-
-// onCost shows bqls' estimate under the editor and its SQL errors in the
+// onCost shows bqls' estimate in the status bar and its SQL errors in the
 // error bar. The estimate matches the editor's code lenses even when some
 // statement has an error.
 func (s *Shell) onCost(c app.DocCost) {
@@ -1086,7 +1063,7 @@ func (s *Shell) SetPrompt(fn func(message, info, value string) (string, bool)) {
 	s.prompt = fn
 }
 
-// CostText returns the estimate shown under the editor (smoke checks).
+// CostText returns the estimate shown in the status bar (smoke checks).
 func (s *Shell) CostText() string { return appkit.StringValue(s.Cost) }
 
 // ResolveBillingProject fills in the billing project from gcloud/env when

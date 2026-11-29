@@ -14,7 +14,15 @@ func SetAccessibilityGroup(v objc.ID, label, identifier string) {
 	objc.Msg(v, "setAccessibilityIdentifier:", objc.String(identifier))
 }
 
-// SetAccessibilityLabel names a control or text for VoiceOver.
+// SetAccessibilityLabel names a control or text for VoiceOver. A cell
+// based control (a text field, a pop-up button) is represented by its
+// cell, so the cell gets the label too.
 func SetAccessibilityLabel(v objc.ID, label string) {
 	objc.Msg(v, "setAccessibilityLabel:", objc.String(label))
+
+	if objc.RespondsTo(v, "cell") {
+		if cell := objc.Msg(v, "cell"); cell != objc.Nil {
+			objc.Msg(cell, "setAccessibilityLabel:", objc.String(label))
+		}
+	}
 }

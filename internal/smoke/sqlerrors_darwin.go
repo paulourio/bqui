@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,14 +14,14 @@ import (
 )
 
 // sqlErrorsResult captures the window title split and how SQL errors are
-// shown: the error bar and the gutter dots, with the estimate under the
-// editor unchanged in place.
+// shown: the error bar and the gutter dots, with the estimate in the
+// status bar unchanged in place.
 type sqlErrorsResult struct {
 	Title, Subtitle  string
 	WantTitle        string
 	WantSubtitle     string
 	Cost             string
-	CostBelow        bool // the estimate sits under the editor and the error bar
+	CostInBar        bool // the estimate sits in the status bar
 	CostMoved        bool // the error bar moved or resized the estimate
 	BarShown         bool
 	BarTitle, Detail string
@@ -31,6 +32,7 @@ type sqlErrorsResult struct {
 	ClearedBar       bool
 	ClearedGutter    bool
 	ClearedCost      string
+	EditorGap        float64 // editor bottom over its area's bottom, error bar hidden
 	Shot, Err        string
 }
 
@@ -65,10 +67,9 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 	onMain(func() {
 		r.Cost = s.CostText()
 		cost := appkit.ViewFrameIn(s.Cost, objc.Nil)
-		editor := appkit.ViewFrameIn(s.Editor.Web.View, objc.Nil)
-		bar := appkit.ViewFrameIn(s.SQLErrors.View, objc.Nil)
-		// Window coordinates grow upward.
-		r.CostBelow = cost.Origin.Y+cost.Size.Height <= bar.Origin.Y && bar.Origin.Y+bar.Size.Height <= editor.Origin.Y
+		bar := appkit.ViewFrameIn(s.Bar.View, objc.Nil)
+		r.CostInBar = cost.Size.Width > 0 && cost.Origin.X >= bar.Origin.X && cost.Origin.X+cost.Size.Width <= bar.Origin.X+bar.Size.Width &&
+			cost.Origin.Y >= bar.Origin.Y && cost.Origin.Y+cost.Size.Height <= bar.Origin.Y+bar.Size.Height
 		r.CostMoved = cost.Origin.Y != costBefore.Origin.Y || cost.Size.Height != costBefore.Size.Height
 		r.BarShown = s.SQLErrors.Visible()
 		r.BarTitle, _, _ = s.SQLErrors.Text()
@@ -95,7 +96,15 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 
 	r.ClearedBar = waitMain(loadTimeout, func() bool { return !s.SQLErrors.Visible() })
 	r.ClearedGutter = waitMain(loadTimeout, func() bool { return s.Editor.GutterErrors() == 0 })
-	onMain(func() { r.ClearedCost = s.CostText() })
+	onMain(func() {
+		r.ClearedCost = s.CostText()
+
+		// The editor fills its area: no strip under it any more.
+		layoutWindow(s.Window)
+		ed := s.Editor.Web.View
+		area := objc.Msg(objc.Msg(ed, "superview"), "superview")
+		r.EditorGap = appkit.ViewFrameIn(ed, objc.Nil).Origin.Y - appkit.ViewFrameIn(area, objc.Nil).Origin.Y
+	})
 
 	return r
 }
@@ -106,8 +115,10 @@ func sqlErrorsChecks(rep *Report, r sqlErrorsResult) {
 	rep.check("sql-errors-shown", r.Err == "" && r.BarShown && r.BarTitle == "1 error in this query" &&
 		strings.HasPrefix(r.Detail, "Line 2, column 1 Syntax error") && r.GutterErrors == 1 && !strings.HasPrefix(r.Shot, "✕"),
 		"bar %v %q %q, gutter error lines %d, %s %s", r.BarShown, r.BarTitle, r.Detail, r.GutterErrors, r.Shot, r.Err)
-	rep.check("cost-under-editor", r.CostBelow && !r.CostMoved && !strings.Contains(r.Cost, "error"),
-		"estimate %q under editor and error bar %v, moved by the error bar %v", r.Cost, r.CostBelow, r.CostMoved)
+	rep.check("cost-in-status-bar", r.CostInBar && !r.CostMoved && !strings.Contains(r.Cost, "error"),
+		"estimate %q in the status bar %v, moved by the error bar %v", r.Cost, r.CostInBar, r.CostMoved)
+	rep.check("editor-fills-area", r.ClearedBar && math.Abs(r.EditorGap) <= 0.5,
+		"editor bottom %.1f pt above its area's bottom (error bar hidden %v)", r.EditorGap, r.ClearedBar)
 	rep.check("sql-errors-link", r.JumpedLine == 1 && r.JumpFocused && r.LinkCursor,
 		"cursor line %d (want 1, 0-based), editor focused %v, pointing-hand link %v", r.JumpedLine, r.JumpFocused, r.LinkCursor)
 	rep.check("sql-errors-cleared", r.ClearedBar && r.ClearedGutter && !strings.Contains(r.ClearedCost, "error"),
