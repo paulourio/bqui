@@ -32,12 +32,30 @@ var (
 					return
 				}
 
-				win := objc.Send[Point](event, "locationInWindow")
-				h.MouseDown(objc.Send[Point](self, "convertPoint:fromView:", win, objc.Nil))
+				h.MouseDown(eventPoint(self, event))
+			}},
+			{Sel: "mouseDragged:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if h, ok := canvases.Get(self); ok {
+					if d, ok := h.(CanvasDragHandler); ok {
+						d.MouseDragged(eventPoint(self, event))
+					}
+				}
 			}},
 		}
 	})
 )
+
+// CanvasDragHandler is a CanvasHandler that also follows mouse drags.
+type CanvasDragHandler interface {
+	MouseDragged(p Point)
+}
+
+// eventPoint is a mouse event's location in view's coordinates.
+func eventPoint(view, event objc.ID) Point {
+	win := objc.Send[Point](event, "locationInWindow")
+
+	return objc.Send[Point](view, "convertPoint:fromView:", win, objc.Nil)
+}
 
 // NewCanvas creates a flipped view drawn by h.
 func NewCanvas(h CanvasHandler) objc.ID {
@@ -59,6 +77,11 @@ func SystemColor(name string) objc.ID { return objc.Msg(objc.Cls("NSColor"), nam
 // RGB returns an sRGB NSColor.
 func RGB(r, g, b, a float64) objc.ID {
 	return objc.Msg(objc.Cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", r, g, b, a)
+}
+
+// WithAlpha returns color with its alpha replaced.
+func WithAlpha(color objc.ID, alpha float64) objc.ID {
+	return objc.Msg(color, "colorWithAlphaComponent:", alpha)
 }
 
 // Blend mixes two colors (0 = a, 1 = b).
@@ -140,4 +163,34 @@ func MagnifyingScroll(doc objc.ID, minZoom, maxZoom float64) objc.ID {
 	objc.Msg(sv, "setMaxMagnification:", maxZoom)
 
 	return sv
+}
+
+// Notifications OnScrollChange observes (their values are their names).
+const (
+	viewBoundsChanged = "NSViewBoundsDidChangeNotification"
+	viewFrameChanged  = "NSViewFrameDidChangeNotification"
+)
+
+// OnScrollChange calls fn (main thread) whenever scroll's visible area
+// moves, is magnified or resizes. The observer lives as long as the app,
+// so call it once per scroll view.
+func OnScrollChange(scroll objc.ID, fn func()) {
+	clip := objc.Msg(scroll, "contentView")
+	objc.Msg(clip, "setPostsBoundsChangedNotifications:", true)
+	objc.Msg(scroll, "setPostsFrameChangedNotifications:", true)
+
+	target := objc.NewTarget(func(objc.ID) { fn() })
+	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
+	sel := objc.Sel(objc.ActionSelector)
+
+	objc.Msg(center, "addObserver:selector:name:object:", target, sel, objc.String(viewBoundsChanged), clip)
+	objc.Msg(center, "addObserver:selector:name:object:", target, sel, objc.String(viewFrameChanged), scroll)
+}
+
+// ScrollDocumentTo scrolls so the document point origin is the visible
+// area's top-left corner (flipped documents), and updates the scrollers.
+func ScrollDocumentTo(scroll objc.ID, origin Point) {
+	clip := objc.Msg(scroll, "contentView")
+	objc.Msg(clip, "scrollToPoint:", origin)
+	objc.Msg(scroll, "reflectScrolledClipView:", clip)
 }
