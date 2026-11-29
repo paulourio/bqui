@@ -324,9 +324,9 @@ func structuralChecks(s *ui.Shell, rep *Report) {
 	rows := s.Explorer.Outline.Rows()
 	rep.check("sidebar-rows", rows >= 2, "%d visible outline rows", rows)
 
-	wins := s.App.Windows()
-	rep.check("app-windows", len(wins) == 1 && wins[0] == s && s.App.Main() == s,
-		"%d windows; the smoke window is main: %v", len(wins), s.App.Main() == s)
+	wins := s.Windows()
+	rep.check("app-windows", len(wins) == 1 && wins[0] == s && s.Main() == s,
+		"%d windows; the smoke window is main: %v", len(wins), s.Main() == s)
 }
 
 // phase logs a timestamped marker so AppKit log lines can be attributed.
