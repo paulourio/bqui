@@ -817,7 +817,27 @@ func textCell(ov objc.ID, c CellText, auto bool) objc.ID {
 	objc.Msg(tf, "setAlignment:", align)
 	objc.Msg(cell, "setToolTip:", stringOrNil(c.ToolTip))
 
+	// Colored runs replace the plain text; a reused cell gets plain text
+	// again from SetString above.
+	if len(c.Spans) > 0 {
+		setAttributedCellText(tf, attributed(c.Spans, font), align)
+	}
+
 	return cell
+}
+
+// setAttributedCellText shows text (an NSMutableAttributedString) in tf
+// with tf's own line breaking and alignment: an attributed value's default
+// paragraph style would replace them.
+func setAttributedCellText(tf, text objc.ID, align int64) {
+	style := objc.Msg(objc.Msg(objc.Cls("NSMutableParagraphStyle"), "alloc"), "init")
+	objc.Msg(style, "setLineBreakMode:", objc.Send[uint64](tf, "lineBreakMode"))
+	objc.Msg(style, "setAlignment:", align)
+
+	length := objc.Send[uint64](text, "length")
+	objc.Msg(text, "addAttribute:value:range:", objc.String("NSParagraphStyle"), style, objc.Range{Location: 0, Length: length})
+	objc.Release(style)
+	objc.Msg(tf, "setAttributedStringValue:", text)
 }
 
 func newTextCell(id string, wrap, auto bool) objc.ID {

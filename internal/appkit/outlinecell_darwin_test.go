@@ -45,3 +45,43 @@ func TestOutlineCellAllocs(t *testing.T) {
 		}
 	})
 }
+
+// TestTextCellSpans checks that spans color an outline text cell while
+// keeping its text and line breaking; without spans the cell is plain.
+func TestTextCellSpans(t *testing.T) {
+	onMain(t, func() {
+		o := NewOutline(&stubOutlineSrc{items: []uint64{1}}, OutlineOptions{
+			Columns: []Column{{ID: "key", Title: "Property", Width: 100}},
+		})
+
+		red := SystemColor("systemRedColor")
+
+		objc.WithPool(func() {
+			cell := textCell(o.View, CellText{
+				Spans: []Span{{Text: "SELECT", Color: red}, {Text: " 1"}},
+				Text:  "SELECT 1", Mono: true, Wrap: true, CharWrap: true,
+			}, false)
+			tf := objc.Msg(cell, "textField")
+			as := objc.Msg(tf, "attributedStringValue")
+
+			if got := objc.GoString(objc.Msg(as, "string")); got != "SELECT 1" {
+				t.Errorf("text %q, want %q", got, "SELECT 1")
+			}
+
+			color := objc.Msg(as, "attribute:atIndex:effectiveRange:", objc.String("NSColor"), uint64(0), objc.Nil)
+			if !objc.Send[bool](color, "isEqual:", red) {
+				t.Error("first span is not red")
+			}
+
+			style := objc.Msg(as, "attribute:atIndex:effectiveRange:", objc.String("NSParagraphStyle"), uint64(0), objc.Nil)
+			if style == objc.Nil || objc.Send[uint64](style, "lineBreakMode") != lineBreakByCharWrapping {
+				t.Error("spans lost the cell's character wrapping")
+			}
+
+			plain := textCell(o.View, CellText{Text: "plain"}, false)
+			if got := objc.GoString(objc.Msg(objc.Msg(plain, "textField"), "stringValue")); got != "plain" {
+				t.Errorf("plain cell text %q", got)
+			}
+		})
+	})
+}
