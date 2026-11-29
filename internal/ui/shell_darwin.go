@@ -689,6 +689,10 @@ func (s *Shell) ApplyUserSettings() {
 
 	s.Runner.SetMaxSpillBytes(spill)
 
+	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
+	s.Workspace.SetSnapshotKeep(keep)
+	warnings = append(warnings, keepWarnings...)
+
 	if warning != "" {
 		warnings = append(warnings, warning)
 	}

@@ -185,7 +185,18 @@ func (s *Shell) SaveQuery() bool {
 		return s.SaveQueryAs()
 	}
 
-	return s.saved(err)
+	if !s.saved(err) {
+		return false
+	}
+
+	switch serr := s.Workspace.SnapshotSaved(); {
+	case errors.Is(serr, store.ErrSnapshotTooLarge):
+		s.warn("Saved " + filepath.Base(s.Workspace.Tab().File) + ". No snapshot kept: the query is over 1 MiB.")
+	case errors.Is(serr, app.ErrSnapshotBacklog):
+		s.warn("Saved " + filepath.Base(s.Workspace.Tab().File) + ". No snapshot kept: earlier snapshots are still being written.")
+	}
+
+	return true
 }
 
 // SaveQueryAs asks for a file name in the saved-queries folder.
@@ -280,6 +291,7 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	// started from a file has an entry.
 	fileID := s.runFiles[snap.ID]
 	delete(s.runFiles, snap.ID)
+	s.Workspace.SnapshotRun(snap)
 
 	if snap.SQL == app.EndSessionSQL {
 		return

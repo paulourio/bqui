@@ -54,6 +54,11 @@ type Document struct {
 
 // RunRequest is what the editor asks to run.
 type RunRequest struct {
+	// Doc is the document the run was requested in (Workspace.DocKey when
+	// the page last showed it), which can differ from the document open
+	// when the run starts: Run Statement at Cursor resolves its statement
+	// first.
+	Doc       string `json:"doc"`
 	URI       string `json:"uri"`
 	Version   int    `json:"version"`
 	Text      string `json:"text"`

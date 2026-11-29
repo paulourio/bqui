@@ -29,7 +29,18 @@ type editorRun struct {
 // cursor, or whole script) and marks it in the page.
 func (s *Shell) runFromEditor(req RunRequest) {
 	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed}
-	if s.startRun(req.SQL, mark) == nil || !mark.placed {
+
+	run := s.startRun(req.SQL, mark)
+	if run == nil {
+		return
+	}
+
+	// The document text the run was requested from becomes a snapshot if
+	// the run succeeds. It is keyed by the requesting document: if another
+	// query opened while the statement was resolved, NoteRunText drops it.
+	s.Workspace.NoteRunText(run.Snapshot().ID, req.Doc, req.Text)
+
+	if !mark.placed {
 		return
 	}
 

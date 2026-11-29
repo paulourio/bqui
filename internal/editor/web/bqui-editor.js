@@ -142,6 +142,7 @@
     var sel = ed.getSelection();
     var pos = ed.getPosition();
     var out = {
+      doc: state.doc || '',
       uri: modelURI(model),
       version: model.getVersionId(),
       text: model.getValue(),

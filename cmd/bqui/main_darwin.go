@@ -136,6 +136,7 @@ func main() {
 			WillTerminate: func() {
 				_ = workspace.Flush()
 				_ = state.Flush()
+				workspace.FinishSnapshots(time.Second)
 				state.Started() // a quick quit is not a failed launch
 				closeDB()
 				closeLogs()
