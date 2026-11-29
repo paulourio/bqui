@@ -62,6 +62,10 @@ func (s *Shell) ApplyTheme(name string) {
 	objc.Msg(s.App, "setAppearance:", appearance)
 	s.Editor.SetTheme(t)
 
+	if s.prefs != nil {
+		s.prefs.setTheme(themePayload(t))
+	}
+
 	appkit.SetGridFontSize(t.Fonts.GridSize)
 
 	h := gridRowHeight(t.Fonts.GridSize)

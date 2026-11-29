@@ -721,6 +721,10 @@ func (s *Shell) ApplyUserSettings() {
 	if len(warnings) > 0 {
 		s.warn(cfg.UserConfigPath + ": " + warnings[0])
 	}
+
+	if s.prefs != nil {
+		s.prefs.refreshFromDisk()
+	}
 }
 
 // applyConfig adds the labels and byte limit of the open document's

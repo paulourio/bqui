@@ -8,8 +8,9 @@ restart.
 
 An invalid value keeps the default. bqui logs a warning and shows the first
 one in the status line, prefixed with the file's path. An unknown key in a
-table below gets the same warning. The tables below are generated from
-bqui's settings schema by `go run ./tools/settingsdoc`.
+table below gets the same warning. The Settings window (⌘,) lists every key
+below with its description. The tables are generated from bqui's settings
+schema by `go run ./tools/settingsdoc`.
 
 ## `[ui.editor]`
 

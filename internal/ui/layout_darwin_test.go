@@ -629,7 +629,7 @@ func TestHistoryHeaderAndPrefsWindow(t *testing.T) {
 		defer objc.Msg(pw, "orderOut:", objc.Nil)
 
 		appkit.SetString(s.prefs.fields[1], "not-a-dataset")
-		s.applyPrefsWindow()
+		s.prefs.applyThisMac()
 		if got := appkit.StringValue(s.prefs.message); !strings.HasPrefix(got, "✕ ") {
 			t.Errorf("expected error prefix in prefs.message, got %q", got)
 		}
@@ -655,8 +655,8 @@ func TestHistoryHeaderAndPrefsWindow(t *testing.T) {
 		}
 
 		msgCharF := appkit.ViewFrameIn(s.prefs.message, cv)
-		if msgCharF.Size.Width > prefsField+4.5 || msgCharF.Size.Height <= appkit.MeasureText(s.prefs.message, 0).Height {
-			t.Errorf("prefs long-token message frame %+v did not wrap cleanly inside %vpt", msgCharF, prefsField)
+		if msgCharF.Size.Width > settingsField+148+4.5 || msgCharF.Size.Height <= appkit.MeasureText(s.prefs.message, 0).Height {
+			t.Errorf("prefs long-token message frame %+v did not wrap cleanly inside %vpt", msgCharF, settingsField+148)
 		}
 
 		if msgF.Origin.X < 0 || msgF.Origin.X+msgF.Size.Width > cvB.Size.Width+0.5 ||
@@ -664,12 +664,12 @@ func TestHistoryHeaderAndPrefsWindow(t *testing.T) {
 			t.Errorf("prefs message frame %+v exceeds content bounds %+v", msgF, cvB)
 		}
 
-		if cvB.Size.Width > prefsWidth+1 {
-			t.Errorf("prefs content width expanded to %v > %v", cvB.Size.Width, prefsWidth)
+		if cvB.Size.Width > settingsWidth+1 {
+			t.Errorf("prefs content width expanded to %v > %v", cvB.Size.Width, settingsWidth)
 		}
 
-		if cvB.Size.Height < prefsHeight-1 {
-			t.Errorf("prefs content height %v < %v", cvB.Size.Height, prefsHeight)
+		if cvB.Size.Height < settingsHeight-1 {
+			t.Errorf("prefs content height %v < %v", cvB.Size.Height, settingsHeight)
 		}
 
 		// Verify the grid (including bottom buttons) remains inside content bounds.

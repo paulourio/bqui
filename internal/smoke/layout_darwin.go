@@ -1020,7 +1020,7 @@ func checkPrefsMultiLineError(s *ui.Shell) []string {
 	s.ShowPreferences()
 	pw := s.PreferencesWindow()
 	msg := s.PreferencesMessageView()
-	appkit.SetString(msg, "✕ Invalid preference configuration: cost warning threshold must be a positive dollar amount such as 1.50 or blank to disable. Please review all fields.")
+	s.SetPreferencesMessage("✕ Invalid preference configuration: cost warning threshold must be a positive dollar amount such as 1.50 or blank to disable. Please review all fields.")
 	layoutWindow(pw)
 
 	cv := objc.Msg(pw, "contentView")
