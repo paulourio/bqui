@@ -383,10 +383,6 @@ func (s *Shell) SetBillingProject(project string) {
 	s.Editor.ConfigureLSP(s.lspOptions())
 	s.refreshTables() // queued behind didChangeConfiguration
 	s.rebuildProjectPicker()
-
-	if s.Workbooks != nil && s.sideTabs.Selected() == SidebarWorkbooks {
-		s.Workbooks.ReloadJobs()
-	}
 	s.saveSettings()
 }
 

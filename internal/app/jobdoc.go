@@ -2,8 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/store"
@@ -12,58 +10,8 @@ import (
 // ErrNoJobDoc is returned when no job document is open.
 var ErrNoJobDoc = errors.New("app: no job document is open")
 
-// JobHistoryTitle names the Job History node and job documents.
+// JobHistoryTitle titles job documents ("Job History / job_x").
 const JobHistoryTitle = "Job History"
-
-const tooltipSQLLines = 10
-
-// JobTooltip describes a job for its hover tooltip: the head of its SQL,
-// then state, timing, bytes, statement type and where it ran.
-func JobTooltip(r JobRow) string {
-	var b strings.Builder
-
-	sql := strings.TrimSpace(r.SQL)
-	if sql == "" {
-		sql = "(no SQL: " + strings.ToLower(r.Type) + " job)"
-	}
-
-	lines := strings.Split(sql, "\n")
-	if len(lines) > tooltipSQLLines {
-		lines = append(lines[:tooltipSQLLines], fmt.Sprintf("… %d more lines", len(lines)-tooltipSQLLines))
-	}
-
-	b.WriteString(strings.Join(lines, "\n"))
-	b.WriteString("\n\n")
-
-	facts := []string{strings.ToUpper(r.State[:min(1, len(r.State))]) + r.State[min(1, len(r.State)):]}
-	if !r.Created.IsZero() {
-		facts = append(facts, r.Created.Local().Format("2006-01-02 15:04:05"))
-	}
-
-	if r.Duration > 0 {
-		facts = append(facts, r.Duration.Round(10*1e6).String())
-	}
-
-	switch {
-	case r.CacheHit:
-		facts = append(facts, "cached")
-	case r.Processed > 0:
-		facts = append(facts, Bytes(r.Processed)+" processed")
-	}
-
-	if r.Statement != "" {
-		facts = append(facts, r.Statement)
-	}
-
-	b.WriteString(strings.Join(facts, " · "))
-	b.WriteString("\n" + r.Ref.Project + " · " + r.Ref.Location + " · " + r.Ref.JobID)
-
-	if r.Error != "" {
-		b.WriteString("\n✕ " + r.Error)
-	}
-
-	return b.String()
-}
 
 // OpenJobDoc shows a job's SQL as a read-only document. The open query is
 // saved first; the job document itself is never autosaved or persisted, so

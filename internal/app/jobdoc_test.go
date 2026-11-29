@@ -10,31 +10,6 @@ import (
 	"github.com/paulourio/bqui/internal/store"
 )
 
-func TestJobTooltip(t *testing.T) {
-	sql := strings.Repeat("SELECT 1\n", 14) + "FROM t"
-	r := JobRow{
-		Ref: bq.JobRef{Project: "p", Location: "US", JobID: "job_1"}, State: "done", Type: "QUERY",
-		Created: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC), Duration: 1234 * time.Millisecond,
-		Processed: 2 << 20, Statement: "SELECT", SQL: sql,
-	}
-
-	got := JobTooltip(r)
-	for _, want := range []string{"SELECT 1\nSELECT 1", "… 5 more lines", "Done · ", "1.23s", "2.00 MiB processed", "SELECT\np · US · job_1"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("tooltip lacks %q:\n%s", want, got)
-		}
-	}
-
-	if strings.Count(got, "SELECT 1") != tooltipSQLLines {
-		t.Errorf("tooltip shows %d SQL lines", strings.Count(got, "SELECT 1"))
-	}
-
-	r = JobRow{Ref: bq.JobRef{JobID: "j"}, State: "error", Type: "LOAD", CacheHit: true, Error: "boom"}
-	if got := JobTooltip(r); !strings.Contains(got, "(no SQL: load job)") || !strings.Contains(got, "cached") || !strings.HasSuffix(got, "✕ boom") {
-		t.Errorf("load tooltip:\n%s", got)
-	}
-}
-
 func TestJobDocIsReadOnlyAndNotPersisted(t *testing.T) {
 	tmp := t.TempDir()
 

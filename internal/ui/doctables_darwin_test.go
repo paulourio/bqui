@@ -71,6 +71,13 @@ func TestDocTablesGroups(t *testing.T) {
 			}
 		}
 
+		// Job History left the tree for History (negative control).
+		for _, id := range root {
+			if c := src.Cell(id); c.Title == app.JobHistoryTitle {
+				t.Errorf("root row %d is %q", id, c.Title)
+			}
+		}
+
 		p.showTablesView(tablesView(">smoke-proj.scratch.summary", "bigquery-public-data.samples.shakespeare", "smoke-proj.scratch.summary"))
 
 		if got := p.TableGroup("destination"); !slices.Equal(got, []string{"smoke-proj/scratch/summary"}) {

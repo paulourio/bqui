@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -34,6 +35,10 @@ type activeResult struct {
 	SavedFocus, LaterFocus       bool
 }
 
+// activeScrollTables is how many tables the open query reads during the
+// flow.
+const activeScrollTables = 40
+
 func activeFlow(s *ui.Shell, dir string) activeResult {
 	var r activeResult
 
@@ -53,15 +58,30 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	r.Open = q.Path
 	folder := filepath.Dir(q.Path)
 
+	// Enough Reference Tables rows to make the tree taller than its view,
+	// for workbooks-scroll-kept.
+	var tables strings.Builder
+	for i := range activeScrollTables {
+		fmt.Fprintf(&tables, "SELECT x FROM `smoke-proj.scroll.t_%02d`;\n", i)
+	}
+
+	// The cursor leaves the appended (selected) text, which typing below
+	// would replace.
+	onMain(func() {
+		s.Editor.AppendText(tables.String())
+		s.Editor.GoTo(1, 1)
+	})
+	waitMain(loadTimeout, func() bool { return len(s.Workbooks.TableGroup("reference")) >= activeScrollTables })
+
 	onMain(func() {
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.Reload()
 		r.Selected = selected()
 		r.CellFill = openCellFilled(s, q.Path)
 	})
-	// Reload refetches Job History, and its arrival rebuilds the tree
-	// (which reselects the open query too): let it land first.
-	waitMain(loadTimeout, func() bool { return !s.Workbooks.JobsLoading() })
+	// Reload asks for the open query's tables again, and their arrival may
+	// reload a table group (which reselects the open query too): let it
+	// land first.
 	time.Sleep(settleDelay)
 	onMain(func() {
 		// Select the folder while the tree has focus, as a click would.

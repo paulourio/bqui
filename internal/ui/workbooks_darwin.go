@@ -16,16 +16,16 @@ import (
 )
 
 // Workbooks and queries get stable tree IDs per path (so selection and
-// expansion survive reloads); the Job History section uses fixed IDs
-// above them (see jobtree_darwin.go).
+// expansion survive reloads); the table groups use fixed IDs above them
+// (see doctables_darwin.go).
 
 type wbNode struct {
 	workbook *store.Workbook
 	query    *store.Query
 }
 
-// WorkbooksPane is the Library › Workbook › Query tree, plus the Job
-// History section.
+// WorkbooksPane is the Library › Workbook › Query tree, plus the
+// Destination Tables and Reference Tables groups of the open query.
 type WorkbooksPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
@@ -41,7 +41,6 @@ type WorkbooksPane struct {
 	kids    map[uint64][]uint64
 	loadErr error
 
-	jobs   jobTree
 	tables docTables
 
 	libraryReads int // rebuilds that read the library (tests)
@@ -49,9 +48,8 @@ type WorkbooksPane struct {
 	newWorkbookBtn, newQueryBtn objc.ID
 
 	// collapsed lists the workbooks the user folded (the rest start
-	// expanded); jobsCollapsed folds Job History.
-	collapsed     []string
-	jobsCollapsed bool
+	// expanded).
+	collapsed []string
 }
 
 func newWorkbooksPane(s *Shell) *WorkbooksPane {
@@ -81,7 +79,6 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		OnBlur: p.selectCurrent,
 		Copy:   p.copyText,
 	})
-	p.initJobs()
 	p.initTables()
 
 	search := appkit.NewSearchField("Filter", func(q string) {
@@ -143,11 +140,9 @@ func (p *WorkbooksPane) id(path string) uint64 {
 	return p.next
 }
 
-// Reload rereads the library, refetches the job history and asks for the
-// open query's tables again.
+// Reload rereads the library and asks for the open query's tables again.
 func (p *WorkbooksPane) Reload() {
 	p.rebuild()
-	p.ReloadJobs()
 	p.tables.loader.Refresh()
 }
 
@@ -166,7 +161,6 @@ func (p *WorkbooksPane) rebuild() {
 		p.loadErr = p.addLibrary(lib)
 	}
 
-	p.filterJobs()
 	p.rebuildTables()
 	p.reloadOutline(0)
 
@@ -174,10 +168,6 @@ func (p *WorkbooksPane) rebuild() {
 		if n, ok := p.nodes[id]; !ok || n.workbook == nil || !slices.Contains(p.collapsed, n.workbook.Name) {
 			p.Outline.Expand(id, false)
 		}
-	}
-
-	if !p.jobsCollapsed {
-		p.Outline.Expand(jobsGroupID, false)
 	}
 
 	for role := range tableGroupIDs {
@@ -193,19 +183,10 @@ func (p *WorkbooksPane) rebuild() {
 	p.selectCurrent()
 }
 
-// setCollapsed records a workbook, Job History or a table group row being
-// folded or opened.
+// setCollapsed records a workbook or a table group row being folded or
+// opened.
 func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 	if p.setTableFolded(id, collapsed) {
-		return
-	}
-
-	if id == jobsGroupID {
-		if p.jobsCollapsed != collapsed {
-			p.jobsCollapsed = collapsed
-			p.s.recordWorkbooksExpansion()
-		}
-
 		return
 	}
 
@@ -263,9 +244,8 @@ func (p *WorkbooksPane) matches(text string) bool {
 }
 
 // selectCurrent selects the open document's row, with the tree's native
-// selection: the open query, or the job document's job under Job History.
-// Nothing is selected when that row is hidden (folded, filtered out, or
-// not listed). It does not switch documents (the row is already open).
+// selection: the open query. Nothing is selected when that row is hidden
+// (folded, filtered out) or when a job document is open. It does not switch documents (the row is already open).
 //
 // It leaves the tree alone when the open row is already selected (no
 // scroll on every edit report or save), and while the tree has focus with
@@ -289,22 +269,11 @@ func (p *WorkbooksPane) selectCurrent() {
 
 // currentRow is the tree item of the open document.
 func (p *WorkbooksPane) currentRow() (uint64, bool) {
-	if ref, ok := p.s.Workspace.JobDoc(); ok {
-		return p.JobRowID(ref.JobID)
+	if _, ok := p.s.Workspace.JobDoc(); ok {
+		return 0, false
 	}
 
 	return p.ID(p.s.Workspace.Tab().File)
-}
-
-// JobRowID returns the Job History row of a job (smoke checks).
-func (p *WorkbooksPane) JobRowID(jobID string) (uint64, bool) {
-	for i, r := range p.jobs.shown {
-		if r.Ref.JobID == jobID {
-			return jobBase + 1 + uint64(i), true
-		}
-	}
-
-	return 0, false
 }
 
 // Workbooks returns the listed workbooks; Queries a workbook's queries
@@ -417,19 +386,13 @@ func (p *WorkbooksPane) onKey(id uint64, key appkit.Key) bool {
 }
 
 func (p *WorkbooksPane) open(id uint64) {
-	if !p.tableActivate(id) {
-		p.jobActivate(id)
-	}
+	p.tableActivate(id)
 }
 
 func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	lib := p.s.Workspace.Library()
 	newWorkbook := appkit.MenuItem{Title: "New Workbook", Symbol: "folder.badge.plus", Run: p.s.NewWorkbook}
 	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: p.Reload}
-
-	if items, ok := p.jobMenu(id); ok {
-		return items
-	}
 
 	if items, ok := p.tableMenu(id); ok {
 		return items
@@ -470,19 +433,8 @@ type workbooksSource struct{ p *WorkbooksPane }
 func (s workbooksSource) Children(parent uint64) []uint64 {
 	p := s.p
 
-	switch parent {
-	case 0:
-		out := append([]uint64(nil), p.roots...)
-
-		out = append(out, tableGroupIDs[:]...)
-
-		if p.jobs.model != nil {
-			out = append(out, jobsGroupID)
-		}
-
-		return out
-	case jobsGroupID:
-		return p.jobChildren()
+	if parent == 0 {
+		return slices.Concat(p.roots, tableGroupIDs[:])
 	}
 
 	if ids, ok := p.tableChildren(parent); ok {
@@ -493,10 +445,6 @@ func (s workbooksSource) Children(parent uint64) []uint64 {
 }
 
 func (s workbooksSource) Expandable(id uint64) bool {
-	if id == jobsGroupID {
-		return true
-	}
-
 	if exp, ok := s.p.tableExpandable(id); ok {
 		return exp
 	}
@@ -508,10 +456,6 @@ func (s workbooksSource) Expandable(id uint64) bool {
 
 func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	p := s.p
-
-	if cell, ok := p.jobCell(id); ok {
-		return cell
-	}
 
 	if cell, ok := p.tableCell(id); ok {
 		return cell
@@ -527,17 +471,6 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	}
 
 	return appkit.OutlineCell{}
-}
-
-func emptyText(err error, filter, empty string) string {
-	switch {
-	case err != nil:
-		return "✕ " + err.Error()
-	case filter != "":
-		return "No matches"
-	}
-
-	return empty
 }
 
 // queryTip describes a query file for its tooltip (path and last run).

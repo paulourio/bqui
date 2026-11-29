@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func TestUIStateRoundTripAndReset(t *testing.T) {
 		Sidebar: "workbooks", BottomTab: "json", InspectorTab: "preview",
 		SchemaColumns: []string{"type", "name", "attr", "description"},
 		Inspected:     &ObjectKey{Kind: "table", Project: "p", Dataset: "d", Name: "t"},
-		Expanded:      []string{"p", "p.d"}, CollapsedWorkbooks: []string{"old"}, JobsCollapsed: true,
+		Expanded:      []string{"p", "p.d"}, CollapsedWorkbooks: []string{"old"},
 		CollapsedTableGroups: []string{"reference"},
 		Results:              &ResultsRef{Project: "p", Location: "US", JobID: "job_1"},
 		EditorZoom:           2, ResultsZoom: -3, PreviewZoom: 5,
@@ -50,7 +51,7 @@ func TestUIStateRoundTripAndReset(t *testing.T) {
 	defer db2.Close()
 
 	got, err := db2.LoadUIState(ctx)
-	if err != nil || fmt.Sprint(got.Expanded) != "[p p.d]" || got.Results.JobID != "job_1" || got.Inspected.Name != "t" || !got.JobsCollapsed ||
+	if err != nil || fmt.Sprint(got.Expanded) != "[p p.d]" || got.Results.JobID != "job_1" || got.Inspected.Name != "t" ||
 		fmt.Sprint(got.CollapsedTableGroups) != "[reference]" ||
 		fmt.Sprint(got.SchemaColumns) != "[type name attr description]" ||
 		got.EditorZoom != 2 || got.ResultsZoom != -3 || got.PreviewZoom != 5 {
@@ -71,6 +72,29 @@ func TestUIStateRoundTripAndReset(t *testing.T) {
 
 	if v, _ := db2.ViewState(ctx, "f1"); v != "" {
 		t.Errorf("view state after reset = %q", v)
+	}
+}
+
+// TestUIStateDropsJobHistoryFold loads a row saved while the Workbooks
+// tree had a Job History section: it decodes, and its key is gone once
+// the state is encoded again.
+func TestUIStateDropsJobHistoryFold(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+
+	old := []byte(`{"sidebar":"workbooks","collapsedWorkbooks":["w"],"jobHistoryCollapsed":true}`)
+	if err := db.SaveUIState(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.LoadUIState(ctx)
+	if err != nil || got.Sidebar != "workbooks" || fmt.Sprint(got.CollapsedWorkbooks) != "[w]" {
+		t.Fatalf("old row = %+v, %v", got, err)
+	}
+
+	enc, err := EncodeUIState(got)
+	if err != nil || strings.Contains(string(enc), "jobHistory") || !strings.Contains(string(enc), `"collapsedWorkbooks"`) {
+		t.Fatalf("re-encoded = %s, %v", enc, err)
 	}
 }
 

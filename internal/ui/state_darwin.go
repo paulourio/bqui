@@ -63,7 +63,6 @@ func (s *Shell) restoreLayout() {
 	// Expansion first: showing the Workbooks section builds its tree.
 	s.Explorer.Model.RestoreExpanded(l.Expanded)
 	s.Workbooks.collapsed = slices.Clone(l.CollapsedWorkbooks)
-	s.Workbooks.jobsCollapsed = l.JobsCollapsed
 	s.Workbooks.restoreTableGroups(l.CollapsedTableGroups)
 	s.SelectSidebar(nameIndex(sidebarNames, l.Sidebar, SidebarExplorer))
 	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
@@ -156,10 +155,8 @@ func (s *Shell) recordWorkbooksExpansion() {
 		return
 	}
 
-	collapsed, jobs, groups := slices.Clone(s.Workbooks.collapsed), s.Workbooks.jobsCollapsed, s.Workbooks.collapsedTableGroups()
-	s.updateUI(func(u *store.UIState) {
-		u.CollapsedWorkbooks, u.JobsCollapsed, u.CollapsedTableGroups = collapsed, jobs, groups
-	})
+	collapsed, groups := slices.Clone(s.Workbooks.collapsed), s.Workbooks.collapsedTableGroups()
+	s.updateUI(func(u *store.UIState) { u.CollapsedWorkbooks, u.CollapsedTableGroups = collapsed, groups })
 }
 
 // recordResults saves the results shown when a run finishes.
@@ -167,12 +164,4 @@ func (s *Shell) recordResults(snap app.RunSnapshot) {
 	if ref, ok := app.ResultsRefOf(snap); ok {
 		s.updateUI(func(u *store.UIState) { u.Results = &ref })
 	}
-}
-
-// JobsExpanded reports whether Job History is expanded.
-func (p *WorkbooksPane) JobsExpanded() bool { return p.Outline.IsExpanded(jobsGroupID) }
-
-// CollapseJobs folds Job History, as clicking its disclosure arrow would.
-func (p *WorkbooksPane) CollapseJobs() {
-	p.Outline.Collapse(jobsGroupID, false)
 }

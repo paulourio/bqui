@@ -219,7 +219,6 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 		objc.Msg(schema, "moveColumn:toColumn:", objc.Send[int64](schema, "columnWithIdentifier:", objc.String("type")), int64(0))
 
 		s.SelectSidebar(ui.SidebarWorkbooks)
-		s.Workbooks.CollapseJobs()
 		s.Workbooks.CollapseTableGroup("reference")
 		s.SelectTab(ui.TabJSON)
 		s.SetSplitPositions(editorSplit, inspectorSplit)
@@ -363,15 +362,11 @@ func restoreCheck(s *ui.Shell, dir string, rep *Report) {
 func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	var side, tab int
 
-	var jobs bool
-
 	waitMain(loadTimeout, func() bool { return s.Workbooks.Outline.Rows() > 0 })
-	onMain(func() { side, tab, jobs = s.SideTabs().Selected(), s.Tabs().Selected(), s.Workbooks.JobsExpanded() })
+	onMain(func() { side, tab = s.SideTabs().Selected(), s.Tabs().Selected() })
 
 	rep.check("restore-sidebar", side == ui.SidebarWorkbooks, "sidebar section %d", side)
 	rep.check("restore-bottom-tab", tab == ui.TabJSON, "bottom tab %d", tab)
-	rep.check("restore-jobs-collapsed", !jobs, "Job History expanded: %v", jobs)
-
 	var dstOpen, refOpen bool
 
 	onMain(func() {

@@ -457,9 +457,27 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 	return appkit.CellText{}
 }
 
-// stateCell shows a job or run state (see jobSymbol) as the symbol the
-// Job History tree uses, with tip (else the state) as its tooltip. An
-// unknown state stays text.
+// jobSymbol names the SF Symbol for a job state, or "" for an unknown
+// state. History and Runs tables share it.
+func jobSymbol(state string) string {
+	switch state {
+	case "done":
+		return "checkmark.circle"
+	case "error":
+		return "xmark.circle"
+	case "running":
+		return "circle.dotted"
+	case "fetching": // a run reading its results
+		return "arrow.down.circle"
+	case "pending":
+		return "clock"
+	}
+
+	return ""
+}
+
+// stateCell shows a job or run state as its jobSymbol, with tip (else the
+// state) as its tooltip. An unknown state stays text.
 func stateCell(state, tip string) appkit.CellText {
 	tip = cmp.Or(tip, state)
 
