@@ -55,10 +55,10 @@ func nameAt(names []string, i int) string {
 
 // restoreLayout applies the saved layout at launch: panes, tabs, tree
 // expansion, the inspected object and the last results. The editor text
-// and view state are restored by restoreWorkspace, the window frame by
-// AppKit and the split sizes by restoreSplits.
+// and view state are restored by restoreWorkspace, the window frame and
+// split sizes by restoreFrames.
 func (s *Shell) restoreLayout() {
-	l := s.State.Launch()
+	l := s.layout.Launch()
 
 	// Expansion first: showing the Workbooks section builds its tree.
 	s.Explorer.Model.RestoreExpanded(l.Expanded)
@@ -100,8 +100,8 @@ func (s *Shell) restoreLayout() {
 // updateUI changes the saved layout. Panes built without a shell (unit
 // tests) record nothing.
 func (s *Shell) updateUI(fn func(*store.UIState)) {
-	if s != nil && s.State != nil {
-		s.State.UpdateUI(fn)
+	if s != nil && s.App != nil && s.State != nil {
+		s.layout.UpdateUI(fn)
 	}
 }
 

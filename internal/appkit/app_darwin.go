@@ -126,6 +126,19 @@ func RemoveDefault(key string) {
 	objc.Msg(defaults, "removeObjectForKey:", objc.String(key))
 }
 
+// SetDefault stores value (an NSString, NSArray…) in the user defaults.
+func SetDefault(key string, value objc.ID) {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+	objc.Msg(defaults, "setObject:forKey:", value, objc.String(key))
+}
+
+// HasDefault reports whether the user defaults hold key.
+func HasDefault(key string) bool {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+
+	return objc.Msg(defaults, "objectForKey:", objc.String(key)) != objc.Nil
+}
+
 // WindowAutosaveKey is the user-defaults key of an NSWindow frame autosave
 // name.
 func WindowAutosaveKey(name string) string { return "NSWindow Frame " + name }

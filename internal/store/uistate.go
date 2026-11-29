@@ -3,15 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 )
 
-// UIState is the window layout restored on launch. The editor text lives
-// in tabs and query files, preferences in settings.json, and the window
-// frame and split sizes in AppKit's own autosave.
+// UIState is a window's panes and tabs, restored on launch (see Layout,
+// which adds the window frame and split sizes). The editor text lives in
+// tabs and query files, preferences in settings.json.
 type UIState struct {
 	// Sidebar is the sidebar section ("explorer" or "workbooks").
 	Sidebar string `json:"sidebar,omitempty"`
@@ -65,41 +64,10 @@ const (
 	launchKey  = "launch"
 )
 
-// LoadUIState reads the saved layout (zero if none was saved).
-func (d *DB) LoadUIState(ctx context.Context) (UIState, error) {
-	var s UIState
-
-	v, err := d.Meta(ctx, uiStateKey)
-	if err != nil || v == "" {
-		return s, err
-	}
-
-	if err := json.Unmarshal([]byte(v), &s); err != nil {
-		return UIState{}, fmt.Errorf("store: ui state: %w", err)
-	}
-
-	return s, nil
-}
-
-// SaveUIState stores the layout as encoded by EncodeUIState.
-func (d *DB) SaveUIState(ctx context.Context, encoded []byte) error {
-	return d.SetMeta(ctx, uiStateKey, string(encoded))
-}
-
-// EncodeUIState encodes the layout canonically, so equal layouts encode to
-// equal bytes (callers skip writes that would change nothing).
-func EncodeUIState(s UIState) ([]byte, error) {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return nil, fmt.Errorf("store: ui state: %w", err)
-	}
-
-	return b, nil
-}
-
-// SaveViewStates upserts editor view states (file ID → opaque state) in one
-// transaction and keeps only the keep most recently updated rows.
-func (d *DB) SaveViewStates(ctx context.Context, states map[string]string, keep int) error {
+// SaveViewStates upserts editor view states (window and file ID → opaque
+// state) in one transaction and keeps only the keep most recently updated
+// rows.
+func (d *DB) SaveViewStates(ctx context.Context, states map[ViewKey]string, keep int) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: view states: %w", err)
@@ -117,10 +85,11 @@ func (d *DB) SaveViewStates(ctx context.Context, states map[string]string, keep 
 
 	now := max(time.Now().UnixMilli(), last+1)
 
-	for id, st := range states {
+	for k, st := range states {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO view_states (file_id, state, updated) VALUES (?, ?, ?)
-			ON CONFLICT(file_id) DO UPDATE SET state=excluded.state, updated=excluded.updated`, id, st, now); err != nil {
+			INSERT INTO view_states (window_id, file_id, state, updated) VALUES (?, ?, ?, ?)
+			ON CONFLICT(window_id, file_id) DO UPDATE SET state=excluded.state, updated=excluded.updated`,
+			k.Window, k.File, st, now); err != nil {
 			_ = tx.Rollback()
 
 			return fmt.Errorf("store: view states: %w", err)
@@ -128,8 +97,8 @@ func (d *DB) SaveViewStates(ctx context.Context, states map[string]string, keep 
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM view_states WHERE file_id NOT IN (
-			SELECT file_id FROM view_states ORDER BY updated DESC, file_id LIMIT ?)`, keep); err != nil {
+		DELETE FROM view_states WHERE rowid NOT IN (
+			SELECT rowid FROM view_states ORDER BY updated DESC, window_id, file_id LIMIT ?)`, keep); err != nil {
 		_ = tx.Rollback()
 
 		return fmt.Errorf("store: view states: %w", err)
@@ -142,11 +111,14 @@ func (d *DB) SaveViewStates(ctx context.Context, states map[string]string, keep 
 	return nil
 }
 
-// ViewState returns a file's saved editor view state ("" if none).
-func (d *DB) ViewState(ctx context.Context, fileID string) (string, error) {
+// ViewState returns a window's saved editor view state of a file, or the
+// newest state any window saved for it, or "" if none.
+func (d *DB) ViewState(ctx context.Context, k ViewKey) (string, error) {
 	var st string
 
-	err := d.db.QueryRowContext(ctx, `SELECT state FROM view_states WHERE file_id = ?`, fileID).Scan(&st)
+	err := d.db.QueryRowContext(ctx, `
+		SELECT state FROM view_states WHERE file_id = ?
+		ORDER BY window_id = ? DESC, updated DESC LIMIT 1`, k.File, k.Window).Scan(&st)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("store: view state: %w", err)
 	}

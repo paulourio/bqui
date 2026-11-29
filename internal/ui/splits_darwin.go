@@ -3,31 +3,170 @@
 package ui
 
 import (
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
-// Split view autosave names (AppKit keeps their divider positions).
+// AppKit autosave names bqui used before the window frame and split sizes
+// moved into its own layout (store.Layout); they are read once to migrate.
 const (
 	editorSplitAutosave = "BQUIEditorResults"
 	mainSplitAutosave   = "BQUIMainSplit"
 )
 
-// restoreSplits puts the dividers where the user left them, once the
-// window is set up; it reports false when nothing was saved (first launch)
-// so the defaults apply.
-func (s *Shell) restoreSplits() bool {
+// Panes of the outer split view that can be collapsed.
+const (
+	sidebarItem   = 0
+	inspectorItem = 2
+)
+
+// restoreFrames puts the window and its dividers where the user left them,
+// once the window is set up. It reports false when no split sizes were
+// saved (first launch), so the defaults apply. A layout saved before
+// version 2 reads them from AppKit's autosave instead, once. Either way
+// the old autosave keys are removed.
+func (s *Shell) restoreFrames() bool {
 	if s.opts.Deterministic {
 		return false
 	}
 
+	defer ResetSavedFrames(s.opts.AutosaveSuffix)
+
+	if s.State.FromAutosave() && s.id == store.FirstWindow {
+		return s.restoreFromAutosave()
+	}
+
+	frame, splits := s.layout.LaunchFrame()
+	if frame != "" {
+		objc.Msg(s.Window, "setFrameFromString:", objc.String(frame))
+	}
+
+	if splits == nil {
+		return false
+	}
+
+	s.applySplits(*splits)
+
+	return true
+}
+
+// restoreFromAutosave reads the frame and split sizes AppKit saved for the
+// single window of earlier versions, and records them in the layout.
+func (s *Shell) restoreFromAutosave() bool {
+	suffix := s.opts.AutosaveSuffix
+
+	if frame := appkit.DefaultString(appkit.WindowAutosaveKey(windowAutosaveID + suffix)); frame != "" {
+		objc.Msg(s.Window, "setFrameFromString:", objc.String(frame))
+	}
+
 	objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
-	suffix := s.opts.AutosaveSuffix
 	outer := appkit.RestoreSplit(objc.Msg(s.Split, "splitView"), mainSplitAutosave+suffix)
 	inner := appkit.RestoreSplit(objc.Msg(s.contentSplit, "splitView"), editorSplitAutosave+suffix)
 
+	if folded := appkit.SplitAutosaveFolded(mainSplitAutosave + suffix); len(folded) > inspectorItem {
+		s.setPaneCollapsed(sidebarItem, folded[sidebarItem])
+		s.setPaneCollapsed(inspectorItem, folded[inspectorItem])
+	}
+
+	s.recordFrame()
+
 	return outer && inner
+}
+
+// applySplits moves the dividers to splits and collapses the panes it
+// says were collapsed.
+func (s *Shell) applySplits(sp store.Splits) {
+	objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+	inner := objc.Msg(s.contentSplit, "splitView")
+	outer := objc.Msg(s.Split, "splitView")
+
+	if sp.Editor > 0 {
+		objc.Msg(inner, "setPosition:ofDividerAtIndex:", sp.Editor, int64(0))
+	}
+
+	if sp.Sidebar > 0 {
+		objc.Msg(outer, "setPosition:ofDividerAtIndex:", sp.Sidebar, int64(0))
+	}
+
+	if sp.Inspector > 0 {
+		w := objc.Send[appkit.Rect](outer, "bounds").Size.Width
+		objc.Msg(outer, "setPosition:ofDividerAtIndex:", w-sp.Inspector, int64(1))
+	}
+
+	s.setPaneCollapsed(sidebarItem, sp.SidebarCollapsed)
+	s.setPaneCollapsed(inspectorItem, sp.InspectorCollapsed)
+	s.splits = sp
+}
+
+func (s *Shell) setPaneCollapsed(i int, collapsed bool) {
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+	if i < len(items) && objc.Send[bool](items[i], "isCollapsed") != collapsed {
+		objc.Msg(items[i], "setCollapsed:", collapsed)
+	}
+}
+
+// currentSplits reads the divider positions; a collapsed pane keeps the
+// size it had before it collapsed, so expanding it after a relaunch
+// restores that size.
+func (s *Shell) currentSplits() store.Splits {
+	sp := s.splits
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+	collapsed := func(i int) bool { return i < len(items) && objc.Send[bool](items[i], "isCollapsed") }
+	sp.SidebarCollapsed, sp.InspectorCollapsed = collapsed(sidebarItem), collapsed(inspectorItem)
+
+	outer := objc.ArrayItems(objc.Msg(objc.Msg(s.Split, "splitView"), "arrangedSubviews"))
+	inner := objc.ArrayItems(objc.Msg(objc.Msg(s.contentSplit, "splitView"), "arrangedSubviews"))
+
+	if !sp.SidebarCollapsed && len(outer) > sidebarItem {
+		sp.Sidebar = appkit.ViewBounds(outer[sidebarItem]).Size.Width
+	}
+
+	if !sp.InspectorCollapsed && len(outer) > inspectorItem {
+		sp.Inspector = appkit.ViewBounds(outer[inspectorItem]).Size.Width
+	}
+
+	if len(inner) > 0 {
+		sp.Editor = appkit.ViewBounds(inner[0]).Size.Height
+	}
+
+	s.splits = sp
+
+	return sp
+}
+
+// recordFrame saves the window frame and divider positions in the layout.
+func (s *Shell) recordFrame() {
+	if s.opts.Deterministic || s.Window == objc.Nil {
+		return
+	}
+
+	s.layout.SetFrame(objc.GoString(objc.Msg(s.Window, "stringWithSavedFrame")), s.currentSplits())
+}
+
+// watchFrames records the frame and dividers whenever the window moves or
+// resizes or a divider moves (the layout write is debounced). The
+// observers live as long as the window and its split views.
+func (s *Shell) watchFrames() {
+	if s.opts.Deterministic {
+		return
+	}
+
+	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
+	sel := objc.Sel(objc.ActionSelector)
+	record := func(objc.ID) { s.recordFrame() }
+
+	for _, n := range []string{"NSWindowDidMoveNotification", "NSWindowDidResizeNotification"} {
+		objc.Msg(center, "addObserver:selector:name:object:", objc.TargetFor(s.Window, record), sel, objc.String(n), s.Window)
+	}
+
+	for _, sv := range []objc.ID{objc.Msg(s.Split, "splitView"), objc.Msg(s.contentSplit, "splitView")} {
+		objc.Msg(center, "addObserver:selector:name:object:", objc.TargetFor(sv, record), sel,
+			objc.String("NSSplitViewDidResizeSubviewsNotification"), sv)
+	}
 }
 
 // applyDefaultSplits gives the editor ~55% of the content height and the
@@ -46,11 +185,39 @@ func (s *Shell) applyDefaultSplits() {
 }
 
 // ResetSavedFrames forgets the window frame and split sizes AppKit saved
-// under the autosave suffix (--reset-state; call before NewShell).
+// under the autosave suffix before bqui kept them in its layout
+// (--reset-state, and every launch once they are migrated).
 func ResetSavedFrames(suffix string) {
 	appkit.RemoveDefault(appkit.WindowAutosaveKey(windowAutosaveID + suffix))
 	appkit.RemoveDefault(appkit.SplitAutosaveKey(editorSplitAutosave + suffix))
 	appkit.RemoveDefault(appkit.SplitAutosaveKey(mainSplitAutosave + suffix))
+}
+
+// AutosaveKeys are the user-defaults keys AppKit used for the window frame,
+// the outer split and the editor/results split under suffix (smoke checks
+// of the migration).
+func AutosaveKeys(suffix string) (window, mainSplit, editorSplit string) {
+	return appkit.WindowAutosaveKey(windowAutosaveID + suffix),
+		appkit.SplitAutosaveKey(mainSplitAutosave + suffix),
+		appkit.SplitAutosaveKey(editorSplitAutosave + suffix)
+}
+
+// SidebarWidth is the sidebar's width, and collapsed reports whether the
+// sidebar and the inspector are collapsed (smoke checks).
+func (s *Shell) SidebarWidth() (width float64, sidebarCollapsed, inspectorCollapsed bool) {
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+	outer := objc.ArrayItems(objc.Msg(objc.Msg(s.Split, "splitView"), "arrangedSubviews"))
+
+	if len(outer) > sidebarItem {
+		width = appkit.ViewBounds(outer[sidebarItem]).Size.Width
+	}
+
+	if len(items) > inspectorItem {
+		sidebarCollapsed = objc.Send[bool](items[sidebarItem], "isCollapsed")
+		inspectorCollapsed = objc.Send[bool](items[inspectorItem], "isCollapsed")
+	}
+
+	return width, sidebarCollapsed, inspectorCollapsed
 }
 
 // SplitPositions returns the editor height and the inspector width.
@@ -79,3 +246,13 @@ func (s *Shell) SetSplitPositions(editorHeight, inspectorWidth float64) {
 // ForgetSavedFrames removes the window frame and split sizes saved under
 // the shell's autosave suffix (smoke clean-up).
 func (s *Shell) ForgetSavedFrames() { ResetSavedFrames(s.opts.AutosaveSuffix) }
+
+// Layout is the window's part of the saved state (smoke checks).
+func (s *Shell) Layout() app.Window { return s.layout }
+
+// AutosaveSuffix is the suffix of the AppKit autosave names the window
+// migrates from (smoke checks).
+func (s *Shell) AutosaveSuffix() string { return s.opts.AutosaveSuffix }
+
+// WindowID is the window's ID in the saved layout.
+func (s *Shell) WindowID() string { return s.id }

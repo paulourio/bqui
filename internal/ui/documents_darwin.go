@@ -22,7 +22,7 @@ func (s *Shell) showDocument() {
 
 	var view string
 	if !strings.HasPrefix(key, "job:") {
-		view = s.State.ViewState(key)
+		view = s.layout.ViewState(key)
 	}
 
 	s.docPath = s.Workspace.DocPath()
@@ -45,7 +45,7 @@ func (s *Shell) onEdited(c Change) {
 
 func (s *Shell) onView(doc, state string) {
 	if !strings.HasPrefix(doc, "job:") {
-		s.State.SetViewState(doc, state)
+		s.layout.SetViewState(doc, state)
 	}
 }
 

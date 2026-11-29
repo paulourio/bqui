@@ -117,7 +117,7 @@ func zoomFlow(s *ui.Shell) zoomResult {
 
 	onMain(func() { viewMenu(s, "Zoom In") })
 	r.MenuIn = sizes()
-	onMain(func() { r.SavedResults = s.State.UI().ResultsZoom })
+	onMain(func() { r.SavedResults = s.Layout().UI().ResultsZoom })
 
 	onMain(func() { sendCmdKey(s, "+", virtualKeyEqual, appkit.ModShift) })
 	r.KeyPlus = sizes()

@@ -98,6 +98,11 @@ type Options struct {
 type Shell struct {
 	*App
 
+	// id names the window in the saved layout; layout is its part of it.
+	id     string
+	layout app.Window
+	splits store.Splits // divider positions last recorded
+
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
 	Explorer  *ExplorerPane
@@ -181,6 +186,9 @@ func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
 		s.Workspace = w
 	}
 
+	// Every window is the first one until several windows exist.
+	s.id = store.FirstWindow
+	s.layout = a.State.Window(s.id)
 	a.windows = append(a.windows, s)
 	a.last = s
 
@@ -242,21 +250,13 @@ func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
 
-	autosave := func(name string) string {
-		if opts.Deterministic {
-			return ""
-		}
-
-		return name + opts.AutosaveSuffix
-	}
-
-	content := appkit.SplitViewController(false, autosave(editorSplitAutosave), []appkit.SplitItem{
+	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},
 		{Controller: appkit.ViewController(s.bottomPane()), MinThickness: resultsMin, HoldingWeight: resultsHolding},
 	})
 
 	s.contentSplit = content
-	s.Split = appkit.SplitViewController(true, autosave(mainSplitAutosave), []appkit.SplitItem{
+	s.Split = appkit.SplitViewController(true, "", []appkit.SplitItem{
 		{Kind: appkit.SplitSidebar, Controller: appkit.ViewController(s.sidebar()), MinThickness: sidebarMin, MaxThickness: sidebarMax},
 		{Kind: appkit.SplitContent, Controller: content, MinThickness: contentMin},
 		{Kind: appkit.SplitInspector, Controller: appkit.ViewController(s.Inspector.View), MinThickness: inspectorMin, MaxThickness: inspectorMax},
@@ -279,16 +279,14 @@ func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
 
 	s.RebuildMenus() // theme check marks
 
-	if !opts.Deterministic {
-		objc.Send[bool](s.Window, "setFrameAutosaveName:", objc.String(windowAutosaveID+opts.AutosaveSuffix))
-	}
-
-	// The saved divider positions, or the defaults on first launch.
-	if !s.restoreSplits() {
+	// The saved frame and divider positions, or the defaults on first
+	// launch; then keep recording them.
+	if !s.restoreFrames() {
 		s.applyDefaultSplits()
 	}
 
 	s.restoreLayout()
+	s.watchFrames()
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
 	s.Explorer.Model.SetStarred(s.settings.Starred)

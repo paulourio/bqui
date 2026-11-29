@@ -77,6 +77,20 @@ var schema = []string{
 		text TEXT NOT NULL
 	)`,
 	`CREATE INDEX snapshots_file ON snapshots(file_id, id, bytes)`,
+	// Multiple windows: a view state per window and file. The rows saved
+	// before become the first window's.
+	`CREATE TABLE view_states_by_window (
+		window_id TEXT NOT NULL,
+		file_id TEXT NOT NULL,
+		state TEXT NOT NULL,
+		updated INTEGER NOT NULL,
+		PRIMARY KEY (window_id, file_id)
+	)`,
+	`INSERT INTO view_states_by_window (window_id, file_id, state, updated)
+		SELECT 'main', file_id, state, updated FROM view_states`,
+	`DROP TABLE view_states`,
+	`ALTER TABLE view_states_by_window RENAME TO view_states`,
+	`CREATE INDEX view_states_file ON view_states(file_id, updated)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ func mustOpenState(t *testing.T, db *store.DB, skip bool) *State {
 	return s
 }
 
+// win is the window the single-window tests use.
+const win = store.FirstWindow
+
 func fullLayout() store.UIState {
 	return store.UIState{
 		Sidebar: "workbooks", BottomTab: "plan",
@@ -45,27 +49,27 @@ func TestStateRestoresAfterACleanLaunch(t *testing.T) {
 	db := openStateDB(t)
 
 	s := mustOpenState(t, db, false)
-	if s.Mode() != RestoreAll || s.Launch().Sidebar != "" {
-		t.Fatalf("first launch: mode %v, layout %+v", s.Mode(), s.Launch())
+	if s.Mode() != RestoreAll || s.Window(win).Launch().Sidebar != "" {
+		t.Fatalf("first launch: mode %v, layout %+v", s.Mode(), s.Window(win).Launch())
 	}
 
 	s.Started()
-	s.UpdateUI(func(u *store.UIState) { *u = fullLayout() })
-	s.SetViewState("file-1", `{"scrollTop":120}`)
-	s.SetViewState("", "ignored")
+	s.Window(win).UpdateUI(func(u *store.UIState) { *u = fullLayout() })
+	s.Window(win).SetViewState("file-1", `{"scrollTop":120}`)
+	s.Window(win).SetViewState("", "ignored")
 
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)
 	}
 
 	s2 := mustOpenState(t, db, false)
-	got := s2.Launch()
+	got := s2.Window(win).Launch()
 
 	if s2.Mode() != RestoreAll || got.Sidebar != "workbooks" || got.Results == nil || len(got.Expanded) != 2 || got.Inspected == nil {
 		t.Fatalf("relaunch: mode %v, layout %+v", s2.Mode(), got)
 	}
 
-	if v := s2.ViewState("file-1"); v != `{"scrollTop":120}` {
+	if v := s2.Window(win).ViewState("file-1"); v != `{"scrollTop":120}` {
 		t.Fatalf("view state = %q", v)
 	}
 }
@@ -74,11 +78,11 @@ func TestStateSkipsUnchangedWrites(t *testing.T) {
 	db := openStateDB(t)
 	s := mustOpenState(t, db, false)
 
-	s.UpdateUI(func(u *store.UIState) { u.BottomTab = "json" })
+	s.Window(win).UpdateUI(func(u *store.UIState) { u.BottomTab = "json" })
 	_ = s.Flush()
-	s.UpdateUI(func(u *store.UIState) { u.BottomTab = "json" }) // same value
-	s.SetViewState("f", "a")
-	s.SetViewState("f", "a") // same value
+	s.Window(win).UpdateUI(func(u *store.UIState) { u.BottomTab = "json" }) // same value
+	s.Window(win).SetViewState("f", "a")
+	s.Window(win).SetViewState("f", "a") // same value
 	_ = s.Flush()
 	_ = s.Flush() // nothing pending
 
@@ -92,15 +96,15 @@ func TestStateSafeModeAfterAnUnfinishedLaunch(t *testing.T) {
 
 	s := mustOpenState(t, db, false)
 	s.Started()
-	s.UpdateUI(func(u *store.UIState) { *u = fullLayout() })
-	s.SetViewState("f", "v")
+	s.Window(win).UpdateUI(func(u *store.UIState) { *u = fullLayout() })
+	s.Window(win).SetViewState("f", "v")
 	_ = s.Flush()
 
 	// This launch crashes before Started.
 	mustOpenState(t, db, false)
 
 	s3 := mustOpenState(t, db, false)
-	got := s3.Launch()
+	got := s3.Window(win).Launch()
 
 	if s3.Mode() != RestoreSafe {
 		t.Fatalf("mode = %v, want RestoreSafe", s3.Mode())
@@ -110,19 +114,19 @@ func TestStateSafeModeAfterAnUnfinishedLaunch(t *testing.T) {
 		t.Fatalf("safe layout = %+v; want panes kept, data-loading parts dropped", got)
 	}
 
-	if v := s3.ViewState("f"); v != "" {
+	if v := s3.Window(win).ViewState("f"); v != "" {
 		t.Errorf("safe mode restored a view state: %q", v)
 	}
 
 	// The saved layout is kept for when the launch succeeds.
-	if u := s3.UI(); u.Results == nil {
+	if u := s3.Window(win).UI(); u.Results == nil {
 		t.Error("safe mode forgot the saved results")
 	}
 
 	s3.Started()
 
-	if s4 := mustOpenState(t, db, false); s4.Mode() != RestoreAll || s4.Launch().Results == nil {
-		t.Errorf("after a good launch: mode %v, layout %+v", s4.Mode(), s4.Launch())
+	if s4 := mustOpenState(t, db, false); s4.Mode() != RestoreAll || s4.Window(win).Launch().Results == nil {
+		t.Errorf("after a good launch: mode %v, layout %+v", s4.Mode(), s4.Window(win).Launch())
 	}
 }
 
@@ -131,13 +135,13 @@ func TestStateSkipAndReset(t *testing.T) {
 
 	s := mustOpenState(t, db, false)
 	s.Started()
-	s.UpdateUI(func(u *store.UIState) { *u = fullLayout() })
-	s.SetViewState("f", "v")
+	s.Window(win).UpdateUI(func(u *store.UIState) { *u = fullLayout() })
+	s.Window(win).SetViewState("f", "v")
 	_ = s.Flush()
 
 	skipped := mustOpenState(t, db, true)
-	if skipped.Mode() != RestoreNone || skipped.Launch().Sidebar != "" || skipped.UI().Sidebar != "" || skipped.ViewState("f") != "" {
-		t.Fatalf("skip: mode %v, launch %+v, ui %+v", skipped.Mode(), skipped.Launch(), skipped.UI())
+	if skipped.Mode() != RestoreNone || skipped.Window(win).Launch().Sidebar != "" || skipped.Window(win).UI().Sidebar != "" || skipped.Window(win).ViewState("f") != "" {
+		t.Fatalf("skip: mode %v, launch %+v, ui %+v", skipped.Mode(), skipped.Window(win).Launch(), skipped.Window(win).UI())
 	}
 
 	skipped.Started()
@@ -147,12 +151,12 @@ func TestStateSkipAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if s2.UI().Sidebar != "" || s2.ViewState("f") != "" {
-		t.Fatalf("reset kept state: %+v", s2.UI())
+	if s2.Window(win).UI().Sidebar != "" || s2.Window(win).ViewState("f") != "" {
+		t.Fatalf("reset kept state: %+v", s2.Window(win).UI())
 	}
 
-	if s3 := mustOpenState(t, db, false); s3.Launch().Sidebar != "" || s3.ViewState("f") != "" {
-		t.Fatalf("reset did not reach the database: %+v", s3.Launch())
+	if s3 := mustOpenState(t, db, false); s3.Window(win).Launch().Sidebar != "" || s3.Window(win).ViewState("f") != "" {
+		t.Fatalf("reset did not reach the database: %+v", s3.Window(win).Launch())
 	}
 }
 
@@ -191,14 +195,113 @@ func TestStateWithoutDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.UpdateUI(func(u *store.UIState) { u.Sidebar = "workbooks" })
-	s.SetViewState("f", "v")
+	s.Window(win).UpdateUI(func(u *store.UIState) { u.Sidebar = "workbooks" })
+	s.Window(win).SetViewState("f", "v")
 
-	if err := s.Flush(); err != nil || s.UI().Sidebar != "workbooks" || s.ViewState("f") != "v" {
-		t.Fatalf("in-memory state: %+v %v", s.UI(), err)
+	if err := s.Flush(); err != nil || s.Window(win).UI().Sidebar != "workbooks" || s.Window(win).ViewState("f") != "v" {
+		t.Fatalf("in-memory state: %+v %v", s.Window(win).UI(), err)
 	}
 
 	s.Started()
+}
+
+func TestStateWindowFrames(t *testing.T) {
+	db := openStateDB(t)
+
+	s := mustOpenState(t, db, false)
+	s.Started()
+
+	splits := store.Splits{Sidebar: 250, Inspector: 400, Editor: 380, SidebarCollapsed: true}
+	s.Window(win).SetFrame("10 20 1200 700 0 0 1728 1080", splits)
+	_ = s.Flush()
+
+	frame, got := mustOpenState(t, db, false).Window(win).LaunchFrame()
+	if frame != "10 20 1200 700 0 0 1728 1080" || got == nil || *got != splits {
+		t.Fatalf("relaunch frame %q, splits %+v", frame, got)
+	}
+
+	// Control: a launch from the default layout restores neither.
+	if frame, got := mustOpenState(t, db, true).Window(win).LaunchFrame(); frame != "" || got != nil {
+		t.Errorf("skip: frame %q, splits %+v", frame, got)
+	}
+}
+
+// TestStateUpgradesAVersion1Layout opens a layout saved before windows had
+// entries: its panes become the first window's, the launch reads frames
+// from AppKit's autosave once, and the first flush writes version 2.
+func TestStateUpgradesAVersion1Layout(t *testing.T) {
+	db := openStateDB(t)
+	ctx := t.Context()
+
+	if err := db.SetMeta(ctx, "ui_state", `{"sidebar":"workbooks","bottomTab":"plan"}`); err != nil {
+		t.Fatal(err)
+	}
+
+	s := mustOpenState(t, db, false)
+	if !s.FromAutosave() || s.Window(win).Launch().Sidebar != "workbooks" || s.Window(win).Launch().BottomTab != "plan" {
+		t.Fatalf("v1 launch: autosave %v, layout %+v", s.FromAutosave(), s.Window(win).Launch())
+	}
+
+	s.Started()
+
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	if l, v1, err := db.LoadLayout(ctx); err != nil || v1 || len(l.Windows) != 1 || l.Windows[0].UI.Sidebar != "workbooks" {
+		t.Fatalf("after the first flush: %+v, v1 %v, %v", l, v1, err)
+	}
+
+	// Control: the next launch reads version 2 and leaves autosave alone.
+	if s2 := mustOpenState(t, db, false); s2.FromAutosave() {
+		t.Error("a version 2 layout asked for AppKit's autosave")
+	}
+}
+
+// TestStateViewStatesPerWindow keeps each window's view state of a file;
+// after a relaunch a window without one gets the newest another saved.
+func TestStateViewStatesPerWindow(t *testing.T) {
+	db := openStateDB(t)
+
+	s := mustOpenState(t, db, false)
+	s.Started()
+	s.Window("a").SetViewState("f", "from a")
+	_ = s.Flush()
+	s.Window("b").SetViewState("f", "from b")
+	_ = s.Flush()
+
+	if a, b := s.Window("a").ViewState("f"), s.Window("b").ViewState("f"); a != "from a" || b != "from b" {
+		t.Fatalf("this session: a %q, b %q", a, b)
+	}
+
+	s2 := mustOpenState(t, db, false)
+	for w, want := range map[string]string{"a": "from a", "b": "from b", "c": "from b"} {
+		if got := s2.Window(w).ViewState("f"); got != want {
+			t.Errorf("relaunch, window %s: %q, want %q", w, got, want)
+		}
+	}
+}
+
+// TestStateKeepsAtMostMaxWindows adds one window more than the bound; the
+// window being updated always keeps its entry.
+func TestStateKeepsAtMostMaxWindows(t *testing.T) {
+	s, err := OpenState(StateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range store.MaxLayoutWindows + 1 {
+		s.Window(fmt.Sprint("w", i)).UpdateUI(func(u *store.UIState) { u.Sidebar = "workbooks" })
+	}
+
+	s.mu.Lock()
+	n := len(s.layout.Windows)
+	_, newest := s.layout.Window(fmt.Sprint("w", store.MaxLayoutWindows))
+	s.mu.Unlock()
+
+	if n != store.MaxLayoutWindows || !newest {
+		t.Errorf("%d windows kept (newest kept: %v), want %d", n, newest, store.MaxLayoutWindows)
+	}
 }
 
 func TestObjectKeysAndResultsRefs(t *testing.T) {

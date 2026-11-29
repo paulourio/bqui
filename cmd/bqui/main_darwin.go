@@ -105,7 +105,7 @@ func main() {
 		migratePreferences(settings, settingsPath, config.UserConfigPath())
 
 		bqui, err = ui.NewApp(ui.Options{
-			// The restore test keeps AppKit autosave on (it checks it).
+			// The restore test keeps the frame and splits on (it checks them).
 			Deterministic:  *smokeDir != "" && *smokeRestore == "",
 			Inspectable:    *inspect,
 			Backend:        backends.metadata,
@@ -120,8 +120,8 @@ func main() {
 			Workspace:      workspace,
 			State:          state,
 			ThemesDir:      themesDir(*smokeDir),
-			// The restore smoke test checks AppKit autosave too, under
-			// names of its own.
+			// The restore smoke test migrates from AppKit autosave keys
+			// under names of its own.
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
 			Config:         config,
 		})
@@ -344,6 +344,13 @@ func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset boo
 	if restorePhase == smoke.RestoreSafe && db != nil {
 		// Simulate a launch that crashed before it finished starting.
 		_, _ = db.MarkLaunch(context.Background(), store.LaunchStarting)
+	}
+
+	if restorePhase == smoke.RestoreMigrate && db != nil {
+		// Start from what bqui saved before layout version 2.
+		if err := smoke.SeedVersion1Layout(db, smokeAutosaveSuffix(restorePhase)); err != nil {
+			fmt.Fprintln(os.Stderr, "bqui: seeding the version 1 layout:", err)
+		}
 	}
 
 	skip := reset || !smokeRun && appkit.ShiftHeld()

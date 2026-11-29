@@ -124,7 +124,7 @@ vm-restore-locked:
 	rm -rf $(DIST)/restore-vm
 	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
-		for p in save check safe; do echo "== $$p"; \
+		for p in save check safe migrate; do echo "== $$p"; \
 			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
 				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p || rc=1; \
 			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
@@ -134,7 +134,7 @@ vm-restore-locked:
 		$(call VM_TABLE_CHECK,$(VM_DIR)/restore.log); exit $$rc'; rc=$$?; \
 	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm || rc=1; \
 	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json; \
-	for p in save check safe; do f=$(DIST)/restore-vm/report-restore-$$p.json; \
+	for p in save check safe migrate; do f=$(DIST)/restore-vm/report-restore-$$p.json; \
 		jq -e '.failed == 0 and all(.checks[]; .ok)' $$f > /dev/null || { echo "FAIL: failed restore checks or no report in $$f"; rc=1; }; \
 	done; exit $$rc
 

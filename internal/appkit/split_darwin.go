@@ -113,6 +113,41 @@ func RestoreSplit(splitView objc.ID, name string) bool {
 	return true
 }
 
+// SplitAutosaveFolded reports, for each pane of the NSSplitView autosave
+// name, whether it was saved collapsed or hidden (nil when nothing was
+// saved). AppKit's autosave restored those itself; bqui reads them once
+// to move them into its own layout.
+func SplitAutosaveFolded(name string) []bool {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+
+	saved := objc.Msg(defaults, "arrayForKey:", objc.String(SplitAutosaveKey(name)))
+	if saved == objc.Nil {
+		return nil
+	}
+
+	var out []bool
+
+	for _, f := range objc.ArrayItems(saved) {
+		parts := strings.Split(objc.GoString(f), ",")
+		folded := false
+
+		for _, flag := range parts[min(4, len(parts)):] {
+			folded = folded || strings.TrimSpace(flag) == "YES"
+		}
+
+		out = append(out, folded)
+	}
+
+	return out
+}
+
+// DefaultString reads a string from the user defaults ("" if none).
+func DefaultString(key string) string {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+
+	return objc.GoString(objc.Msg(defaults, "stringForKey:", objc.String(key)))
+}
+
 // DividerPositions turns NSSplitView autosave frames ("x, y, w, h,
 // collapsed, hidden" per pane) into divider positions; a divider next to
 // a collapsed or hidden pane gets -1 (left alone, AppKit restores the
