@@ -235,6 +235,24 @@ func (w *Workspace) Tab() store.Tab {
 	return w.tab
 }
 
+// QueryText returns a query file's SQL without its header: the editor's
+// text for the open query (it may be newer than the file), else the file's
+// body, read up to store.MaxQueryBytes.
+func (w *Workspace) QueryText(path string) (string, error) {
+	w.mu.Lock()
+	open := w.jobDoc == nil && path != "" && path == w.tab.File
+	sql := w.tab.SQL
+	w.mu.Unlock()
+
+	if open {
+		return sql, nil
+	}
+
+	_, body, err := store.ReadQuery(path)
+
+	return body, err
+}
+
 // QueriesDir is the saved-queries folder.
 func (w *Workspace) QueriesDir() string { return w.opts.QueriesDir }
 
