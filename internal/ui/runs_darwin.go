@@ -117,6 +117,18 @@ func (p *RunsPane) openResults(i int) {
 	p.s.showRun(p.s.Runner.OpenJob(bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location}))
 }
 
+// RunAgain runs run i's SQL in the open query, unless a query is running:
+// like Run, it is ignored then (and says so).
+func (p *RunsPane) RunAgain(i int) {
+	r, ok := p.run(i)
+	if !ok || p.s.runBlocked() {
+		return
+	}
+
+	p.s.SelectTab(TabResults)
+	p.s.RunSQL(r.SQL)
+}
+
 func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	r, ok := p.run(i)
 	if !ok {
@@ -125,7 +137,7 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 
 	items := []appkit.MenuItem{
 		{Title: "Insert This SQL into the Editor", Run: func() { p.s.Editor.AppendText(r.SQL) }},
-		{Title: "Run Again", Run: func() { p.s.SelectTab(TabResults); p.s.RunSQL(r.SQL) }},
+		{Title: "Run Again", Run: func() { p.RunAgain(i) }},
 		{Title: "Copy SQL", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
 	}
 
