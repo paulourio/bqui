@@ -102,6 +102,9 @@ type Shell struct {
 	id     string
 	layout app.Window
 	splits store.Splits // divider positions last recorded
+	// closing is set once a close is decided (shouldClose); closed once
+	// Close released the window.
+	closing, closed bool
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
@@ -171,7 +174,7 @@ type Shell struct {
 
 // newWindow builds a window, its toolbar and panes, showing ws (nil: an
 // in-memory workspace), and makes it the window commands act on.
-func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
+func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	opts := a.opts
 	s := &Shell{App: a, Workspace: ws, prompt: appkit.Prompt}
 	s.Bar = newStatusBar(s.onProjectPicked) // before anything posts a message
@@ -186,8 +189,7 @@ func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
 		s.Workspace = w
 	}
 
-	// Every window is the first one until several windows exist.
-	s.id = store.FirstWindow
+	s.id = id
 	s.layout = a.State.Window(s.id)
 	a.windows = append(a.windows, s)
 	a.last = s
@@ -264,6 +266,7 @@ func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
+	appkit.SetWindowCloseHandlers(s.Window, appkit.WindowCloseHandlers{ShouldClose: s.shouldClose, WillClose: s.willClose})
 	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))
 	objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: defaultWidth, Height: defaultHeight})
 	appkit.SetContentMinSize(s.Window, windowMinWidth, windowMinHeight)
@@ -294,7 +297,11 @@ func (a *App) newWindow(ws *app.Workspace) (*Shell, error) {
 	if s.settings.StarredOnly {
 		s.Explorer.SetStarredOnly(true)
 	}
-	s.LoadProjects()
+	if len(a.windows) == 1 {
+		a.LoadProjects()
+	} else {
+		s.rebuildProjectPicker()
+	}
 
 	s.syncControls()
 	objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
@@ -331,15 +338,18 @@ func (s *Shell) showPinned() {
 // LoadProjects lists the user's projects in the background for the picker.
 // Failures are explained in the results pane and offered for retry; a
 // project ID can always be typed in.
-func (s *Shell) LoadProjects() {
-	s.projectsLoading, s.projectsErr = true, nil
-	s.rebuildProjectPicker()
+func (a *App) LoadProjects() {
+	a.projectsLoading, a.projectsErr = true, nil
+
+	for _, s := range a.windows {
+		s.rebuildProjectPicker()
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), projectsTimeout)
 		defer cancel()
 
-		ps, err := s.opts.Backend.ListProjects(ctx)
+		ps, err := a.opts.Backend.ListProjects(ctx)
 
 		ids := make([]string, 0, len(ps))
 		for _, p := range ps {
@@ -349,17 +359,22 @@ func (s *Shell) LoadProjects() {
 		slices.Sort(ids)
 
 		objc.Main(func() {
-			s.projectsLoading = false
+			a.projectsLoading = false
 
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "bqui: list projects:", err)
-				s.projectsErr = err
-				s.Results.ShowProblem(app.Explain(err))
+				a.projectsErr = err
+
+				if s := a.Main(); s != nil {
+					s.Results.ShowProblem(app.Explain(err))
+				}
 			} else {
-				s.all = ids
+				a.all = ids
 			}
 
-			s.rebuildProjectPicker()
+			for _, s := range a.windows {
+				s.rebuildProjectPicker()
+			}
 		})
 	}()
 }
@@ -443,6 +458,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Quit " + AppName, Action: "terminate:", Key: "q"},
 		}},
 		{Title: "File", Items: []appkit.MenuItem{
+			{Title: "New Window", ID: "bqui.newWindow", Run: func() { s.NewWindow() }},
 			{Title: "New Query", ID: "bqui.newQuery", Run: s.NewQuery},
 			{Title: "Open…", ID: "bqui.open", Run: s.ChooseQuery},
 			{},

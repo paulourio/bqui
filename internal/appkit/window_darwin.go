@@ -35,6 +35,41 @@ func NewWindow(title string, frame Rect) objc.ID {
 	return w
 }
 
+// WindowCloseHandlers decide and observe a window's close.
+type WindowCloseHandlers struct {
+	// ShouldClose answers windowShouldClose: (the close button, ⌘W,
+	// performClose:); false keeps the window open.
+	ShouldClose func() bool
+	// WillClose runs in windowWillClose:, once the close is decided.
+	WillClose func()
+}
+
+var (
+	windowDelegates     objc.Registry[WindowCloseHandlers]
+	windowDelegateClass = objc.LazyClass("BQUIWindowDelegate", "NSObject", []string{"NSWindowDelegate"}, func() []objc.Method {
+		return []objc.Method{
+			{Sel: "windowShouldClose:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) bool {
+				h, ok := windowDelegates.Get(self)
+
+				return !ok || h.ShouldClose == nil || h.ShouldClose()
+			}},
+			{Sel: "windowWillClose:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+				if h, ok := windowDelegates.Get(self); ok && h.WillClose != nil {
+					h.WillClose()
+				}
+			}},
+		}
+	})
+)
+
+// SetWindowCloseHandlers makes h window's delegate for closing; the window
+// keeps the delegate.
+func SetWindowCloseHandlers(window objc.ID, h WindowCloseHandlers) {
+	del := objc.Msg(objc.Msg(windowDelegateClass(), "alloc"), "init")
+	windowDelegates.Bind(del, h)
+	objc.Msg(window, "setDelegate:", objc.Own(window, del))
+}
+
 // KeyEvent is a key-down event offered to a window's key-equivalent
 // handler.
 type KeyEvent struct {

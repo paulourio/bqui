@@ -26,6 +26,7 @@ func RegistryStats() []RegistryStat {
 		stat("canvases", &canvases),
 		stat("toolbars", &toolbars),
 		stat("keyHandlers", &keyHandlers),
+		stat("windowDelegates", &windowDelegates),
 	}
 }
 

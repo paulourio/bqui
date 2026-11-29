@@ -85,7 +85,7 @@ func NewApp(opts Options) (*App, error) {
 	a.loadThemes()
 	a.keys.keymap = app.DefaultKeymap()
 
-	if _, err := a.newWindow(opts.Workspace); err != nil {
+	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
 		return nil, err
 	}
 
@@ -268,6 +268,40 @@ func (a *App) watchAppearance() {
 	})
 
 	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector), objc.String(interfaceThemeChanged), objc.Nil)
+}
+
+// PrepareQuit collects every window's last editor reports, then calls
+// reply once (each window waits at most quitFlushTimeout, all at once).
+func (a *App) PrepareQuit(reply func()) {
+	wins := a.Windows()
+	left := len(wins)
+
+	if left == 0 {
+		reply()
+
+		return
+	}
+
+	for _, s := range wins {
+		s.afterEditorReports(func() {
+			if left--; left == 0 {
+				reply()
+			}
+		})
+	}
+}
+
+// Flush saves every window's query text and tab now (quit).
+func (a *App) Flush() error {
+	var first error
+
+	for _, s := range a.windows {
+		if err := s.Workspace.Flush(); err != nil && first == nil {
+			first = err
+		}
+	}
+
+	return first
 }
 
 // ApplyUserSettings rereads the user's configuration files into every

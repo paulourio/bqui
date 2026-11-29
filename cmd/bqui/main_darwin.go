@@ -134,9 +134,9 @@ func main() {
 		appkit.SetDelegate(bqui.NSApp, &appkit.AppDelegate{
 			// Quitting waits (briefly) for the editor's last keystrokes and
 			// view state, which the page sends debounced.
-			ShouldTerminate: shell.PrepareQuit,
+			ShouldTerminate: bqui.PrepareQuit,
 			WillTerminate: func() {
-				_ = workspace.Flush()
+				_ = bqui.Flush()
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)
 				state.Started() // a quick quit is not a failed launch
@@ -467,7 +467,7 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 		}
 	}
 
-	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib}
+	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: store.FirstWindow}
 	if lib != nil {
 		opts.QueriesDir = lib.Root
 	}

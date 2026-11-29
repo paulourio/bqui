@@ -566,10 +566,16 @@ func (p *EditorPane) GutterErrors() int {
 	return p.gutterErrors
 }
 
-// Close stops bqls and detaches the page (webkit.WebView.Close), so
-// nothing evaluates in a web view that is going away (main thread).
+// Close stops bqls, takes the web view out of its window and detaches the
+// page (webkit.WebView.Close), so the view and its WebKit process go even
+// while views around it live on, and nothing evaluates in it (main thread).
 func (p *EditorPane) Close() error {
 	err := p.Bridge.Close()
+
+	if p.Web.View != objc.Nil {
+		objc.Msg(p.Web.View, "removeFromSuperview")
+	}
+
 	p.Web.Close()
 
 	return err

@@ -279,6 +279,24 @@ func (s *State) windowLocked(id string) *store.WindowLayout {
 	return &s.layout.Windows[0]
 }
 
+// RemoveWindow forgets a window closed for good: its layout entry, and the
+// key window when it was that one. Its view states age out of the table.
+func (s *State) RemoveWindow(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.layout.Windows = slices.DeleteFunc(s.layout.Windows, func(w store.WindowLayout) bool { return w.ID == id })
+
+	if s.layout.Key == id {
+		s.layout.Key = ""
+		if len(s.layout.Windows) > 0 {
+			s.layout.Key = s.layout.Windows[0].ID
+		}
+	}
+
+	s.scheduleLocked()
+}
+
 // ViewState returns the window's editor view state of a query file ("" if
 // none); a window without one gets the newest any window saved. In
 // RestoreSafe and RestoreNone launches only states saved during this

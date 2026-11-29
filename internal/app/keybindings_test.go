@@ -93,7 +93,7 @@ func TestDefaultKeymap(t *testing.T) {
 	}
 
 	for key, want := range map[string]string{
-		"cmd+t": "bqui.newQuery", "cmd+n": "bqui.newQuery", "cmd+i": "bqui.insertReference",
+		"cmd+t": "bqui.newQuery", "cmd+n": "bqui.newWindow", "cmd+i": "bqui.insertReference",
 		"cmd+.": "bqui.stop", "cmd+s": "bqui.save", "cmd+enter": "bqui.run",
 	} {
 		for _, ctx := range []Context{0, CtxEditor | CtxTextInput, CtxList | CtxExplorer} {
@@ -132,7 +132,7 @@ func TestResolveKeymapRules(t *testing.T) {
 	t.Run("1 removal", func(t *testing.T) {
 		km, w := resolve(t, `[
 			{"key": "cmd+.", "command": "-bqui.stop"},
-			{"key": "cmd+n", "command": "-bqui.newQuery"},
+			{"key": "cmd+n", "command": "-bqui.newWindow"},
 			{"key": "cmd+j", "command": "-bqui.stop"},
 			{"key": "cmd+k", "command": "-editor.action.deleteLines"}
 		]`)
@@ -140,8 +140,12 @@ func TestResolveKeymapRules(t *testing.T) {
 			t.Error("cmd+. still bound")
 		}
 
+		if _, _, ok := lookup(t, km, "cmd+n", 0); ok {
+			t.Error("cmd+n still opens a window")
+		}
+
 		if cmd, _, _ := lookup(t, km, "cmd+t", 0); cmd != "bqui.newQuery" {
-			t.Error("removing cmd+n also removed cmd+t")
+			t.Error("removing New Window's cmd+n also removed New Query's cmd+t")
 		}
 
 		if _, ok := km.MenuShortcut("bqui.stop"); ok {
@@ -167,8 +171,8 @@ func TestResolveKeymapRules(t *testing.T) {
 			t.Errorf("cmd+t = %q", cmd)
 		}
 
-		if sc, _ := km.MenuShortcut("bqui.newQuery"); sc.String() != "cmd+n" {
-			t.Errorf("New Query shows %v, want its remaining default cmd+n", sc)
+		if sc, ok := km.MenuShortcut("bqui.newQuery"); ok {
+			t.Errorf("New Query shows %v, want none: the user took its only key", sc)
 		}
 
 		if sc, _ := km.MenuShortcut("bqui.run"); sc.String() != "cmd+t" {

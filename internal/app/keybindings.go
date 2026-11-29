@@ -41,6 +41,7 @@ var Commands = []Command{
 	{"bqui.settings", "Settings…"},
 	{"bqui.openUserConfig", "Open bqlang Settings File"},
 	{"bqui.openKeybindings", "Open Keyboard Shortcuts File"},
+	{"bqui.newWindow", "New Window"},
 	{"bqui.newQuery", "New Query"},
 	{"bqui.open", "Open…"},
 	{"bqui.save", "Save"},
@@ -75,7 +76,7 @@ var defaultKeys = []struct {
 }{
 	{"cmd+,", "bqui.settings", false},
 	{"cmd+t", "bqui.newQuery", false},
-	{"cmd+n", "bqui.newQuery", false}, // until ⌘N opens a new window
+	{"cmd+n", "bqui.newWindow", false},
 	{"cmd+o", "bqui.open", false},
 	{"cmd+s", "bqui.save", false},
 	{"cmd+shift+s", "bqui.saveAs", false},

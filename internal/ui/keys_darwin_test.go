@@ -83,6 +83,7 @@ func TestMenusFollowKeymap(t *testing.T) {
 			mods            uint64
 		}{
 			{"File", "New Query", "t", cmd},
+			{"File", "New Window", "n", cmd},
 			{"File", "New Workbook", "n", cmd | shift},
 			{"Edit", "Insert Reference", "i", cmd},
 			{"Edit", "Copy SQL Reference", "", 0},
@@ -103,7 +104,6 @@ func TestMenusFollowKeymap(t *testing.T) {
 		s.applyKeymap(userKeymap(t, `[
 			{"key": "cmd+shift+t", "command": "bqui.newQuery"},
 			{"key": "cmd+t", "command": "-bqui.newQuery"},
-			{"key": "cmd+n", "command": "-bqui.newQuery"},
 			{"key": "cmd+r", "command": "bqui.run"},
 			{"key": "cmd+f", "command": "bqui.format"},
 			{"key": "cmd+g", "command": "bqui.fixAll", "when": "editorFocus"},

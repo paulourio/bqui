@@ -192,6 +192,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	mm := minimapFlow(s, dir)
 	phase("release")
 	rl := releaseFlow(s)
+	phase("windows")
+	wn := windowsFlow(s)
 	phase("controls")
 	controlsFlow(s, &ctl)
 	phase("checks")
@@ -259,6 +261,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		noSchemaChecks(rep, ns)
 		copyChecks(rep, cp)
 		releaseChecks(rep, rl)
+		windowsChecks(rep, wn)
 
 		if err := run(s, dir, rep, done); err != nil {
 			done(err)

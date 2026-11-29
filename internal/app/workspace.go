@@ -37,6 +37,12 @@ type WorkspaceOptions struct {
 	Library *store.Library
 	// InitialSQL fills a brand-new workspace.
 	InitialSQL string
+	// TabID is the window's row in the tabs table. Empty means the single
+	// window of earlier versions: the row last marked active, or the first.
+	TabID string
+	// NewQueryIn is the workbook a brand-new tab's query is created in
+	// ("": the library's first workbook).
+	NewQueryIn string
 	// Delay is the autosave debounce (0 = 2s).
 	Delay  time.Duration
 	Logger *slog.Logger
@@ -82,7 +88,12 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		opts.Logger = slog.Default()
 	}
 
-	w := &Workspace{opts: opts, tab: store.Tab{ID: DefaultTabID, Title: "Untitled", SQL: opts.InitialSQL}}
+	id := opts.TabID
+	if id == "" {
+		id = DefaultTabID
+	}
+
+	w := &Workspace{opts: opts, tab: store.Tab{ID: id, Title: "Untitled", SQL: opts.InitialSQL}}
 	w.snaps = newSnapshotWriter(opts.DB, opts.Logger)
 
 	if opts.DB == nil {
@@ -100,7 +111,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	active, _ := opts.DB.Meta(ctx, activeTabKey)
 
 	for i, t := range tabs {
-		if i == 0 || t.ID == active {
+		if opts.TabID != "" && t.ID == opts.TabID || opts.TabID == "" && (i == 0 || t.ID == active) {
 			w.tab = t
 		}
 	}
@@ -145,6 +156,12 @@ func (w *Workspace) adopt() error {
 	q, err := l.EnsureStarted(w.tab.SQL, time.Now())
 	if err != nil {
 		return err
+	}
+
+	if q.Path == "" && w.opts.NewQueryIn != "" {
+		if q, err = l.CreateQuery(w.opts.NewQueryIn, w.tab.SQL); err != nil {
+			return err
+		}
 	}
 
 	if q.Path == "" {
@@ -405,6 +422,34 @@ func (w *Workspace) scheduleTimerLocked() {
 	}
 }
 
+// Sibling opens the workspace of another window, on the same database and
+// library, in the tab row tabID: restored if the row exists, otherwise a
+// new query in workbook ("": the library's first).
+func (w *Workspace) Sibling(tabID, workbook string) (*Workspace, error) {
+	opts := w.opts
+	opts.TabID, opts.NewQueryIn, opts.InitialSQL = tabID, workbook, ""
+
+	return OpenWorkspace(opts)
+}
+
+// Forget deletes the workspace's tab row, for a window closed for good. The
+// query file stays in the library.
+func (w *Workspace) Forget() error {
+	w.mu.Lock()
+	w.pending = false
+	id := w.tab.ID
+	w.mu.Unlock()
+
+	if w.opts.DB == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+	defer cancel()
+
+	return w.opts.DB.DeleteTab(ctx, id)
+}
+
 // Flush writes pending state now (also called on quit).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
@@ -439,7 +484,7 @@ func (w *Workspace) Flush() error {
 
 	if !cursorOnly && err == nil {
 		err = w.opts.DB.SaveTab(ctx, tab)
-		if err == nil {
+		if err == nil && w.opts.TabID == "" {
 			err = w.opts.DB.SetMeta(ctx, activeTabKey, tab.ID)
 		}
 	}

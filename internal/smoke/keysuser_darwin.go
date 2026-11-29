@@ -19,7 +19,6 @@ const smokeKeybindings = `// bqui smoke
 [
 	{"key": "cmd+shift+t", "command": "bqui.newQuery"},
 	{"key": "cmd+t", "command": "-bqui.newQuery"},
-	{"key": "cmd+n", "command": "-bqui.newQuery"},
 	{"key": "cmd+r", "command": "bqui.run"},
 	{"key": "cmd+u", "command": "editor.action.transformToUppercase"},
 	{"key": "cmd+e", "command": "bqui.noSuchCommand"},
