@@ -210,7 +210,7 @@ func (p *ExplorerPane) menu(id uint64) []appkit.MenuItem {
 		items = append(items, appkit.MenuItem{})
 	}
 
-	return append(items, appkit.MenuItem{Title: "Collapse All", Run: p.CollapseAll})
+	return append(items, appkit.MenuItem{Title: "Collapse All", Symbol: "arrow.down.right.and.arrow.up.left", Run: p.CollapseAll})
 }
 
 // CollapseAll folds every project and dataset back to the top level and
