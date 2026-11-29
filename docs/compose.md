@@ -161,6 +161,8 @@ A logged-out Kiro 3.7.1, tested on 2026-11-28, behaves like this:
 
 The capabilities a process reports belong to its login state, and Kiro asks the client to reconnect after a login. On `-32000` bqui therefore kills the process instead of keeping it warm, and the next request starts and initializes a new one. The box shows the agent's own message, cut to 300 characters, which also names `KIRO_API_KEY`; bqui passes the environment through unchanged, so that variable works.
 
+A logged-out Antigravity 1.5.20, tested on macOS on 2026-11-29, behaves the same way. Its `initialize` succeeds and lists four `authMethods` (Google, Gemini Enterprise, a Gemini API key, Agent Platform), and `session/new` fails with "Authentication required". Antigravity keeps its login in the macOS keychain, outside `--gemini-dir`, so bqui's empty folder does not hide it. In an SSH session, though, it switches to file-based token storage ("Using file-based token storage because SSH session detected"), so a login made in the GUI looks absent there. Tests that run Antigravity from SSH must launch through `open`, as `make vm-smoke` does.
+
 ## Prompt
 
 Each request carries four parts, in this order:
@@ -353,7 +355,6 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 ## To verify during implementation
 
 - Kiro isolation on macOS. The `HOME` override was verified on Linux only. On macOS Kiro's data folder is probably `~/Library/Application Support/kiro-cli`, and the login might live in the keychain instead, which a different `HOME` does not hide. One run on a Mac settles both.
-- How Antigravity reports a missing login. Its credentials survived both an empty `--gemini-dir` and a temporary `HOME`, so they live outside those folders, probably in the OS keyring; only a real `agy` logout can test it. Kiro's case is settled; see [Login failures](#login-failures).
 - How each CLI reports exhausted credits or a rate limit.
 - Whether provider prompt caching carries across new sessions, which decides what the brief costs per box.
 - How the answer feels on a long statement: a 300-line `<replace_statement>` streams for many seconds on a small model. The find/replace tag under [Roadmap after the first version](#roadmap-after-the-first-version) waits on this measurement.
@@ -394,6 +395,18 @@ These Kiro runs on 2026-11-29 used Claude Haiku 4.5 and the bqui agent selected 
 | default agent, user `HOME` | 1,513 | 77,968 | 0.113 |
 | bqui agent, `disableInheritingDefaultResources` in the workspace | 1,513 | 77,442 | 0.115 |
 | bqui agent, `HOME` in bqui's folder | 0 | 4,412 | 0.008 |
+
+Real answers through Compose, on 2026-11-29: the `live` test `TestLiveCompose` sent five tasks through the whole path (brief, table block, markers, reply parser, parse check) to Antigravity 1.5.20 with Gemini 3.8 Flash (Low), from the macOS VM with bqui's empty `--gemini-dir`. Every reply carried exactly one scope tag, no Markdown fences and no markers, and every result parsed.
+
+| Task | Reply | First text |
+| :--- | :--- | :--- |
+| keep users with more than 10 events (cursor) | `<insert_at_cursor>` `HAVING COUNT(*) > 10` | 2.15 s |
+| move the subquery into a CTE | `<replace_statement>` with a summary; the partition filter kept | 2.19 s |
+| count distinct sessions instead (selection) | `<replace_selection>` `COUNT(DISTINCT session_id) AS session_qty` | 2.54 s |
+| what does this query count? | `<answer>`, no edit | 2.21 s |
+| also select session_id, under `{{ ref('events') }}` | `<insert_at_cursor>` `, session_id`; the template tag kept | 2.02 s |
+
+The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` line; the formatter tidies that when the original statement was formatted.
 
 ## Roadmap after the first version
 
