@@ -87,3 +87,31 @@ func TestEnabledFollowsState(t *testing.T) {
 		}
 	})
 }
+
+// TestMenuItemsWithoutImage checks that the smoke audit reports exactly
+// the items with no image, ignoring separators.
+func TestMenuItemsWithoutImage(t *testing.T) {
+	onMain(t, func() {
+		app := objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+		saved := objc.Retain(objc.Msg(app, "mainMenu"))
+
+		defer func() {
+			objc.Msg(app, "setMainMenu:", saved)
+			objc.Release(saved)
+		}()
+
+		SetMainMenu(app, []Menu{
+			{Title: "App", Role: MenuApp, Items: []MenuItem{{Title: "About", Symbol: "info.circle", Run: func() {}}}},
+			{Title: "Cmds", Items: []MenuItem{
+				{Title: "With", Symbol: "play.fill", Run: func() {}},
+				{},
+				{Title: "Without", Run: func() {}},
+			}},
+		})
+
+		got := MenuItemsWithoutImage(app)
+		if len(got) != 1 || got[0] != "Cmds › Without" {
+			t.Errorf("MenuItemsWithoutImage = %q, want [Cmds › Without]", got)
+		}
+	})
+}

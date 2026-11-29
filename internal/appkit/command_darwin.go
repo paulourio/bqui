@@ -113,3 +113,40 @@ func MenuItemEnabled(app objc.ID, menu, item string) (enabled, found bool) {
 
 	return objc.Send[bool](mi, "isEnabled"), true
 }
+
+// MenuItemsWithoutImage lists the main menu's items, one level below each
+// menu title, that show no image, as "Menu › Item" (smoke checks). It
+// skips separators, hidden items and the window list AppKit keeps in the
+// Window menu.
+func MenuItemsWithoutImage(app objc.ID) []string {
+	bar := objc.Msg(app, "mainMenu")
+	if bar == objc.Nil {
+		return []string{"no main menu"}
+	}
+
+	windowItem := objc.ID(objc.Sel("makeKeyAndOrderFront:"))
+
+	var out []string
+
+	for _, top := range objc.ArrayItems(objc.Msg(bar, "itemArray")) {
+		sub := objc.Msg(top, "submenu")
+		if sub == objc.Nil {
+			continue
+		}
+
+		title := objc.GoString(objc.Msg(sub, "title"))
+
+		for _, mi := range objc.ArrayItems(objc.Msg(sub, "itemArray")) {
+			if objc.Send[bool](mi, "isSeparatorItem") || objc.Send[bool](mi, "isHidden") ||
+				objc.Msg(mi, "action") == windowItem {
+				continue
+			}
+
+			if objc.Msg(mi, "image") == objc.Nil {
+				out = append(out, title+" › "+objc.GoString(objc.Msg(mi, "title")))
+			}
+		}
+	}
+
+	return out
+}

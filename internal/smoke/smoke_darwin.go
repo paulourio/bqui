@@ -307,6 +307,11 @@ func structuralChecks(s *ui.Shell, rep *Report) {
 	menus := objc.Send[int64](menu, "numberOfItems")
 	rep.check("main-menu", menus == 7, "%d top-level menus", menus)
 
+	// Every command shows a symbol: an item without one leaves a gap
+	// beside the items AppKit and bqui give images.
+	bare := appkit.MenuItemsWithoutImage(s.App)
+	rep.check("menu-symbols", len(bare) == 0, "items without an image: %s", strings.Join(bare, "; "))
+
 	tb := objc.Msg(s.Window, "toolbar")
 	items := 0
 	if tb != objc.Nil {
