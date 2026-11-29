@@ -147,6 +147,7 @@ type Shell struct {
 	controlsSynced bool
 	syntaxError    bool // the editor reports a syntax error
 	blockedRuns    int  // run requests ignored during a run
+	runAgain       runAgainState
 
 	opts     Options
 	settings *store.Settings

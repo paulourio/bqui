@@ -32,6 +32,10 @@ func (s *Shell) syncControls() {
 	tabsChanged := !s.controlsSynced || c.JobPlan != s.controls.JobPlan || c.JobInfo != s.controls.JobInfo
 	s.controls, s.controlsSynced = c, true
 
+	if s.Inspector != nil {
+		s.Inspector.syncRunAgain()
+	}
+
 	if s.Window != 0 {
 		appkit.ValidateToolbar(s.Window)
 	}

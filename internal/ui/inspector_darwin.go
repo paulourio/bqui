@@ -52,10 +52,12 @@ type InspectorPane struct {
 	fmt  app.Formatter
 
 	title, subtitle, status objc.ID
-	copyButton, actions     objc.ID // actions: Query and Insert Reference
+	copyButton, actions     objc.ID // actions: Query, Insert Reference, Run Again
 	queryButton, insertBtn  objc.ID
-	copyToActions           objc.ID // copy button trailing → actions leading
-	copyText                string  // what the copy button copies ("" hides it)
+	runAgainBtn             objc.ID   // shown for jobs (see syncRunAgain)
+	job                     *jobAgain // the job shown, nil for other objects
+	copyToActions           objc.ID   // copy button trailing → actions leading
+	copyText                string    // what the copy button copies ("" hides it)
 	seg                     *appkit.TabBar
 	schema, details, values *appkit.Outline
 	valueSrc                *valueSource
@@ -148,10 +150,11 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p.copyButton = appkit.IconButton(appkit.SymbolImage("doc.on.doc", "Copy ID"), "Copy ID", func() { appkit.CopyToPasteboard(p.copyText) })
 	p.queryButton = appkit.IconButton(appkit.SymbolImage("magnifyingglass", "Query"), "Query", p.QueryCurrent)
 	p.insertBtn = appkit.IconButton(appkit.MirroredSymbolImage("text.insert", "Insert Reference"), "Insert Reference", p.InsertCurrent)
+	p.runAgainBtn = appkit.IconButton(appkit.SymbolImage("play", runAgainTitle), runAgainTitle, p.RunAgain)
 	// The title takes the row's spare width.
 	appkit.SetHuggingPriority(p.title, 0, hugLowest)
 
-	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.queryButton, p.insertBtn))
+	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.queryButton, p.insertBtn, p.runAgainBtn))
 	objc.Msg(p.actions, "setSpacing:", actionSpacing)
 	// A stack view hugs weakly; without this it stretches over the title's
 	// space and its icons drift left with the leading gravity. A stack has
@@ -725,6 +728,7 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 	p.setTitle(ref.JobID)
 	p.setSubtitle("job · " + ref.Project + " · " + ref.Location)
 	p.setActions(app.ObjectInfo{}, ref.JobID)
+	p.showJobActions(ref)
 	appkit.SetString(p.status, "Loading…")
 	p.setState(stateLoading)
 
@@ -814,8 +818,10 @@ const (
 
 // setActions shows the copy button (copying copyText) and the editor
 // actions that fit the object: Query for tables and table-like objects,
-// Insert Reference for those and routines.
+// Insert Reference for those and routines. It forgets the job Run Again
+// would run; ShowJob sets it after.
 func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
+	p.job = nil
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
 
@@ -830,9 +836,16 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	case app.KindRoot, app.KindProject, app.KindDataset, app.KindSection, app.KindModel, app.KindPlaceholder:
 	}
 
-	shown := (query || insert) && p.s != nil
+	p.layoutActions(query, insert)
+}
+
+// layoutActions shows the editor actions given and, for a job, Run Again.
+func (p *InspectorPane) layoutActions(query, insert bool) {
+	job := p.job != nil
+	shown := (query || insert || job) && p.s != nil
 	appkit.SetHidden(p.queryButton, !query)
 	appkit.SetHidden(p.insertBtn, !insert)
+	appkit.SetHidden(p.runAgainBtn, !job)
 	appkit.SetHidden(p.actions, !shown)
 
 	gap := 0.0
@@ -923,6 +936,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	if err != nil {
 		appkit.SetString(p.status, "Could not load metadata: "+err.Error())
 		p.setState(stateError)
+		p.jobLoaded(nil, err)
 
 		return
 	}
@@ -954,6 +968,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 		sections = p.fmt.ModelSections(x)
 	case jobView:
 		sections = x.sections
+		p.jobLoaded(x.job, nil)
 	default:
 		sections = []app.Section{{Title: "Project", Rows: []app.Detail{{Key: "Project ID", Value: info.Project, Mono: true}}}}
 	}
