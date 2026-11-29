@@ -8,11 +8,16 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// ConfirmResetLayout asks before resetting the layout (View menu).
+// resetInterfaceTitle names the command in the app menu and in messages.
+const resetInterfaceTitle = "Reset Interface to Defaults…"
+
+// ConfirmResetLayout asks before returning the interface to its defaults
+// (bqui menu).
 func (s *Shell) ConfirmResetLayout() {
-	if appkit.Confirm("Reset the layout and saved state?",
-		"Panes, tabs, split sizes, text sizes, tree expansion, the editor scroll of each query and the last results go back to "+
-			"their defaults. Your queries, run history and settings are kept.",
+	if appkit.Confirm("Reset the interface to its defaults?",
+		"The window size, pane sizes, text sizes, column widths, tree expansion and the editor scroll of other queries "+
+			"go back to their defaults. The open query, its results and the inspector stay as they are. Your queries, "+
+			"run history and settings are kept.",
 		"Reset", "Cancel") != appkit.AlertFirst {
 		return
 	}
@@ -20,10 +25,10 @@ func (s *Shell) ConfirmResetLayout() {
 	s.ResetLayout()
 }
 
-// ResetLayout forgets the saved layout and view states and applies the
-// default layout now.
+// ResetLayout returns the interface to its defaults now, keeping the open
+// query, the results shown and the inspector (app.State.ResetInterface).
 func (s *Shell) ResetLayout() {
-	if err := s.State.Reset(); err != nil {
+	if err := s.State.ResetInterface(s.Workspace.FileID()); err != nil {
 		s.status("✕ Reset failed: " + err.Error())
 
 		return
@@ -44,7 +49,6 @@ func (s *Shell) ResetLayout() {
 	s.Workbooks.collapsed, s.Workbooks.jobsCollapsed = nil, false
 	s.Explorer.Outline.Collapse(0, true)
 	s.Explorer.Model.ResetExpansion()
-	s.Inspector.wantSeg = segSchema
 	s.Inspector.schema.SetColumnOrder(schemaColumnIDs)
 	s.zoom = app.Zoom{}
 	s.applyZoom()
@@ -59,5 +63,5 @@ func (s *Shell) ResetLayout() {
 
 	s.SelectSidebar(SidebarExplorer)
 	s.SelectTab(TabResults)
-	s.status("Layout reset.")
+	s.status("Interface reset to its defaults.")
 }

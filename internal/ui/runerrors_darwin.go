@@ -191,11 +191,13 @@ func (s *Shell) onRunMarkCleared(id int) {
 }
 
 // onRunMarkPlaced moves the run error to where the page underlines it now
-// (edits above the run shifted it), so the note's link follows.
+// (edits above the run shifted it), so the note's link and the results
+// banner's "in the editor" hint follow.
 func (s *Shell) onRunMarkPlaced(id int, at app.RunError) {
 	if m := s.editorRun; m != nil && m.id == id && m.err.Placed() && at.Line > 0 {
-		m.err.Line, m.err.Column, m.err.EndLine, m.err.EndColumn = at.Line, at.Column, at.EndLine, at.EndColumn
+		m.err.MoveTo(at)
 		s.renderEditorNote()
+		s.Results.RefreshFailure(id)
 	}
 }
 

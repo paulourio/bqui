@@ -20,6 +20,8 @@ const (
 	statusBarInset   = 12.0 // clears the window's rounded corners
 	statusBarSpacing = 14.0 // between trailing segments
 	boxTypeSeparator = int64(2)
+	// NSLineBreakByTruncatingMiddle.
+	lineBreakTruncatingMiddle uint64 = 5
 	// billingResistance sits between the message (truncates first) and
 	// the cost estimate (last).
 	billingResistance float32 = 500
@@ -70,7 +72,9 @@ func newStatusBar(onBilling func(popup objc.ID)) *StatusBar {
 	objc.Msg(b.message, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	objc.Msg(b.message, "setUsesSingleLineMode:", true)
 	objc.Msg(b.message, "setMaximumNumberOfLines:", int64(1))
-	objc.Msg(b.message, "setLineBreakMode:", lineBreakTruncatingTail)
+	// A long message keeps its start and its end (often a file name or a
+	// count); the tooltip has the full text.
+	objc.Msg(b.message, "setLineBreakMode:", lineBreakTruncatingMiddle)
 	appkit.SetCompressionResistance(b.message, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetHuggingPriority(b.message, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 

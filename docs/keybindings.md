@@ -41,6 +41,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.settings` | bqui > Settings… | ⌘, |
 | `bqui.openUserConfig` | bqui > Open bqlang Settings File | none |
 | `bqui.openKeybindings` | bqui > Open Keyboard Shortcuts File | none |
+| `bqui.resetLayout` | bqui > Reset Interface to Defaults… | none |
 | `bqui.newQuery` | File > New Query | ⌘T, ⌘N |
 | `bqui.open` | File > Open… | ⌘O |
 | `bqui.save` | File > Save | ⌘S |
@@ -55,7 +56,6 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
 | `bqui.showHistory` | View > History | ⌘Y |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
-| `bqui.resetLayout` | View > Reset Layout and Saved State… | none |
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
 | `bqui.stop` | Query > Stop | ⌘. |

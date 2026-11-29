@@ -1178,7 +1178,7 @@ var requiredResultTabs = []string{
 	"JSON",
 	"Execution details",
 	"Execution graph",
-	"Job information",
+	"Job info",
 	"History",
 }
 

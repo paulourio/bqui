@@ -200,7 +200,26 @@ func (p *ExplorerPane) onDoubleClick(id uint64) {
 	}
 }
 
+// menu is the context menu of item id (0: empty space), which always ends
+// with Collapse All.
 func (p *ExplorerPane) menu(id uint64) []appkit.MenuItem {
+	items := p.itemMenu(id)
+	if len(items) > 0 {
+		items = append(items, appkit.MenuItem{})
+	}
+
+	return append(items, appkit.MenuItem{Title: "Collapse All", Run: p.CollapseAll})
+}
+
+// CollapseAll folds every project and dataset back to the top level and
+// forgets their expansion, so the saved layout holds the folded tree.
+func (p *ExplorerPane) CollapseAll() {
+	p.Outline.Collapse(0, true)
+	p.Model.ResetExpansion()
+	p.s.recordExplorerExpansion()
+}
+
+func (p *ExplorerPane) itemMenu(id uint64) []appkit.MenuItem {
 	info, ok := p.Model.Info(id)
 	if !ok {
 		// Empty space: add a project.

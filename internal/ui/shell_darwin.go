@@ -533,6 +533,8 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Open bqlang Settings File", ID: "bqui.openUserConfig", Run: s.OpenUserConfig},
 			{Title: "Open Keyboard Shortcuts File", ID: "bqui.openKeybindings", Run: s.OpenKeybindings},
 			{},
+			{Title: resetInterfaceTitle, ID: "bqui.resetLayout", Run: s.ConfirmResetLayout},
+			{},
 			{Title: "Hide " + AppName, Action: "hide:", Key: "h"},
 			{Title: "Hide Others", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
 			{Title: "Show All", Action: "unhideAllApplications:"},
@@ -583,7 +585,6 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Refresh All Table Metadata", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
 			{},
 			s.themeMenu(),
-			{Title: "Reset Layout and Saved State…", ID: "bqui.resetLayout", Run: s.ConfirmResetLayout},
 			{},
 			{Title: "Enter Full Screen", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
 		}},
@@ -784,10 +785,14 @@ const (
 	TabHistory
 )
 
-// bottomPane stacks the Results, Job information and History tabs under a
+// bottomTabLabels names the bottom tabs, in TabResults..TabHistory order.
+// A narrow pane switches to the compact labels in fitBottomTabs.
+var bottomTabLabels = []string{"Results", "JSON", "Execution details", "Execution graph", "Job info", "History"}
+
+// bottomPane stacks the Results, Job info and History tabs under a
 // segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
-	s.tabs = appkit.NewSegmented([]string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}, s.SelectTab)
+	s.tabs = appkit.NewSegmented(bottomTabLabels, s.SelectTab)
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
@@ -849,10 +854,12 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.fittingTabs = true
 	defer func() { s.fittingTabs = false }()
 
-	full := []string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}
+	full := bottomTabLabels
 	compactLabels := []string{"Results", "JSON", "Plan", "Graph", "Job", "History"}
 
-	var fullSum float64
+	// The control's border and dividers count too: without them a row
+	// that misses by a few points is taken as fitting, and scrolls.
+	fullSum := s.tabs.ChromeWidth()
 	for _, w := range s.tabs.MeasureWidths(full, bottomTabPadding, bottomTabMinWidth) {
 		fullSum += w
 	}

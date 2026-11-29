@@ -156,6 +156,60 @@ func TestStateSkipAndReset(t *testing.T) {
 	}
 }
 
+// Resetting the interface returns the layout to its defaults but keeps the
+// inspected object, the results and the open query's view state.
+func TestStateResetInterfaceKeepsWhatIsShown(t *testing.T) {
+	db := openStateDB(t)
+
+	s := mustOpenState(t, db, false)
+	s.Started()
+
+	full := fullLayout()
+	full.InspectorTab = "preview"
+	Zoom{Editor: 2, Results: -1}.Save(&full)
+	s.UpdateUI(func(u *store.UIState) { *u = full })
+	s.SetViewState("open", "cursor-open")
+	s.SetViewState("other", "cursor-other")
+	_ = s.Flush()
+
+	s2 := mustOpenState(t, db, false)
+	s2.Started()
+
+	if err := s2.ResetInterface("open"); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = s2.Flush()
+
+	for name, st := range map[string]*State{"in memory": s2, "relaunched": mustOpenState(t, db, false)} {
+		u := st.UI()
+		if name == "relaunched" {
+			u = st.Launch()
+		}
+
+		if u.Sidebar != "" || u.BottomTab != "" || len(u.Expanded) != 0 || u.EditorZoom != 0 || u.ResultsZoom != 0 {
+			t.Errorf("%s: layout not reset: %+v", name, u)
+		}
+
+		if u.Inspected == nil || *u.Inspected != *full.Inspected || u.InspectorTab != "preview" {
+			t.Errorf("%s: inspector not kept: %+v / %q", name, u.Inspected, u.InspectorTab)
+		}
+
+		if u.Results == nil || *u.Results != *full.Results {
+			t.Errorf("%s: results not kept: %+v", name, u.Results)
+		}
+
+		if st.ViewState("open") != "cursor-open" || st.ViewState("other") != "" {
+			t.Errorf("%s: view states open %q, other %q", name, st.ViewState("open"), st.ViewState("other"))
+		}
+	}
+
+	// No open query: every view state goes.
+	if err := s2.ResetInterface(""); err != nil || s2.ViewState("open") != "" {
+		t.Errorf("no open query: err %v, open view %q", err, s2.ViewState("open"))
+	}
+}
+
 func TestStateCapsRestoredExpansion(t *testing.T) {
 	keys := make([]string, maxExpanded+10)
 	for i := range keys {

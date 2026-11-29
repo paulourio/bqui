@@ -21,6 +21,10 @@ const (
 	virtualKey0     = 29
 )
 
+// inspectorPreviewTab is the inspector's Preview tab (Schema 0, Details
+// 1), as the other flows select it.
+const inspectorPreviewTab = 2
+
 // zoomQuery fills the results grid (fake backend rows).
 const zoomQuery = "SELECT order_id, customer, total FROM orders LIMIT 50"
 
@@ -56,7 +60,18 @@ type zoomResult struct {
 	// Reset Layout after zooming the results and the preview.
 	ResetZoom  app.Zoom
 	ResetSizes zoomSizes
-	Err        string
+	// What the reset keeps: the inspected object and its tab, and the run
+	// the results show, before and after; SavedInspected and SavedRun come
+	// from the layout after it.
+	InspectedBefore, InspectedAfter string
+	SegBefore, SegAfter             int
+	RunBefore, RunAfter             int
+	SavedInspected                  string
+	SavedRun                        bool
+	// Collapse All: expanded containers before, and recorded and saved
+	// after.
+	ExpandedBefore, ExpandedAfter, SavedExpanded int
+	Err                                          string
 }
 
 // zoomFlow zooms each pane by keys, the View menu and ⌘-scroll, and checks
@@ -158,16 +173,61 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		r.PreviewBack = s.Zoom().Preview
 	})
 
-	// Reset Layout returns every pane to Actual Size.
+	// Reset Layout returns every pane to Actual Size and keeps the
+	// inspected object, its tab and the results.
+	runID := func() int {
+		if snap, ok := s.Results.Snapshot(); ok {
+			return snap.ID
+		}
+
+		return 0
+	}
+
 	onMain(func() {
 		appkit.SendScroll(s.Results.Table.View, 1, false, appkit.ModCommand)
 		appkit.SendScroll(preview, 1, false, appkit.ModCommand)
+		// Preview, not Schema: the old reset sent the inspector to Schema.
+		s.Inspector.SelectSegment(inspectorPreviewTab)
+		r.InspectedBefore, r.SegBefore, r.RunBefore = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
 		s.ResetLayout()
 		r.ResetZoom = s.Zoom()
+		r.InspectedAfter, r.SegAfter, r.RunAfter = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
+
+		u := s.State.UI()
+		if k := u.Inspected; k != nil {
+			r.SavedInspected = k.Name
+		}
+
+		r.SavedRun = u.Results != nil
 	})
 	r.ResetSizes = sizes()
 
+	collapseAll(s, &r)
+
 	return r
+}
+
+// collapseAll expands a project and one of its datasets, then folds the
+// tree with the explorer's Collapse All.
+func collapseAll(s *ui.Shell, r *zoomResult) {
+	m := s.Explorer.Model
+
+	for _, ds := range []string{"", "samples"} {
+		var id uint64
+
+		onMain(func() {
+			id, _ = m.Find("bigquery-public-data", ds, "")
+			m.Expand(id)
+			s.Explorer.Outline.Expand(id, false)
+		})
+		waitMain(loadTimeout, func() bool { return m.Loaded(id) })
+	}
+
+	onMain(func() {
+		r.ExpandedBefore = len(m.ExpandedKeys())
+		s.Explorer.CollapseAll()
+		r.ExpandedAfter, r.SavedExpanded = len(m.ExpandedKeys()), len(s.State.UI().Expanded)
+	})
 }
 
 // zoomEditor zooms the editor from the View menu while it has focus, then
@@ -338,4 +398,17 @@ func zoomChecks(rep *Report, r zoomResult) {
 	d = unchanged(r.ResetSizes, "editor", "results", "json", "preview", "history")
 	rep.check("zoom-reset-layout", r.ResetZoom == (app.Zoom{}) && d == "",
 		"after Reset Layout: levels %+v;%s", r.ResetZoom, d)
+
+	resetChecks(rep, r)
+}
+
+// resetChecks reports what the interface reset keeps and Collapse All.
+func resetChecks(rep *Report, r zoomResult) {
+	rep.check("reset-keeps-inspector", r.InspectedBefore != "" && r.InspectedAfter == r.InspectedBefore &&
+		r.SegBefore == inspectorPreviewTab && r.SegAfter == r.SegBefore && r.SavedInspected != "" && strings.HasSuffix(r.InspectedBefore, r.SavedInspected),
+		"inspector %q tab %d → %q tab %d, saved %q", r.InspectedBefore, r.SegBefore, r.InspectedAfter, r.SegAfter, r.SavedInspected)
+	rep.check("reset-keeps-results", r.RunBefore != 0 && r.RunAfter == r.RunBefore && r.SavedRun,
+		"results run %d → %d, saved reference kept %v", r.RunBefore, r.RunAfter, r.SavedRun)
+	rep.check("explorer-collapse-all", r.ExpandedBefore >= 2 && r.ExpandedAfter == 0 && r.SavedExpanded == 0,
+		"expanded %d before Collapse All, %d after, %d saved", r.ExpandedBefore, r.ExpandedAfter, r.SavedExpanded)
 }

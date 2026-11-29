@@ -767,6 +767,7 @@ These are pending items, collected from the milestone notes above.
   - No safe cut was found on the bqui side (measured 2026-11-28).
 - A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run fails with that error instead of finishing.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
+- The inspector toggle in the toolbar drew its "Hide Inspector" text over the button (reported 2026-11-29). **Fixed** (see "Cosmetics round (2026-11-29)").
 - **Fixed, with gates (2026-11-28):**
   - The AppKit "reentrant operation in its NSTableView delegate" warnings had already stopped after `df17f0a`. AppKit writes them to the unified log, not to stderr, so the old smoke grep could never see them. The `make vm-smoke` and `make vm-restore` targets now read the unified log and fail on any such warning or any Go-side detector report.
   - The toolbar overflow at 1280 pt went away when the project picker and the cost estimate left the toolbar. A unit test proves the overflow probe can fail, and the smoke checks the toolbar at a forced 1280 pt width.
@@ -965,7 +966,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Open from this round:**
   - The inspector's other lists (Details, the value inspector, Job information, Execution details) still have fixed widths.
   - Detecting a column resized with a real mouse drag is untested; check it on hardware.
-  - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits.
+  - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits. **Done** (cosmetics round).
   - The permission-denied and not-found message formats were written from memory, not checked against live BigQuery; an unknown format is shown without an underline.
   - The generated API client still reads error bodies of `getQueryResults`, `jobs.get` and metadata calls without a limit.
   - Each main-menu rebuild leaks its command targets, as the older menu targets already did.
@@ -995,7 +996,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Run Again and the billing pick have no menu item, so they have no shortcut.
   - The History scope is not saved across relaunches.
   - Writing a new query's 16 MiB of SQL for Run Again still happens on the main thread.
-  - Status bar messages are not announced to VoiceOver, there is no message history, and long messages are cut at the end rather than in the middle.
+  - Status bar messages are not announced to VoiceOver, there is no message history, and long messages were cut at the end rather than in the middle (**done** in the cosmetics round).
   - Not yet checked:
     - key ordering and Shift with punctuation on real hardware, which the VM's Dvorak layout cannot cover;
     - non-Latin keyboard layouts;
@@ -1038,6 +1039,22 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Open:**
   - A check on a real trackpad: the editor's ⌘-scroll does not filter inertia, since the page sees no scroll phase.
 
+**Cosmetics round (2026-11-29):** small fixes the user picked from the open items, on `worktree-feat+cosmetics` (one commit each, every commit gated).
+
+- **Done:**
+  - **Inspector toggle text:** the toolbar's inspector toggle drew "Hide Inspector" over its icon. The status bar's `RootViewController` forwarded toolbar validation to the split view controller, which titles validated items as it does menu items, and a toolbar item draws its title inside the button. The forward now keeps a toolbar item's title; a VM test compares the titles with the ones AppKit gives without the root controller.
+  - **Job info:** the bottom tab is now "Job info". The labels live in one list, and the narrow-pane fit counts the tab bar's border and dividers, which it used to leave out.
+  - **Row column:** the results grid and the JSON view fit their Row column to the wider of its title and the widest row number (rows read, or the known total), at the pane's font size.
+  - **Collapse All** ends every explorer context menu and saves the folded tree.
+  - **Reset Interface to Defaults…** moved from View to the bqui menu (command ID `bqui.resetLayout` unchanged). It resets the window size, panes, zoom levels, column widths and tree expansion, and keeps the open query's view state, the results shown and the inspector's object and tab (`State.ResetInterface`). The launch-time recovery still resets everything.
+  - **Run error hint:** the results banner's "Line L, column C in the editor" follows the underline when edits move it.
+  - **Preview timeout:** titled "The view's query took more than 10 seconds", with the number taken from `PreviewQueryTimeout`.
+  - **Status bar:** long messages are cut in the middle.
+  - Smoke checks `reset-keeps-inspector`, `reset-keeps-results` and `explorer-collapse-all`.
+- **Open:**
+  - Whether View should keep a Reset entry next to the bqui menu's.
+  - Reset for each window once multiple windows merge.
+
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
   - A syntax error from BigQuery should say "Syntax error" and keep the server's message. The other error kinds need better titles too.
@@ -1055,7 +1072,51 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **No Run for templated SQL:** bqui does not render Jinja, so a query with `{{ }}`, `{% %}` or `{# #}` reaches BigQuery unrendered and fails with a syntax error. While the open query contains a template, disable Run and Run Statement at Cursor, and explain why in the button's tooltip and in a note below the editor.
   - (The formatter, linter and bqpls already handle templates through placeholder projections; only running needs a render step, which is out of scope for now.)
   - Still to decide: whether template detection comes from bqpls (its scanner already finds the constructs) or from a local check, and whether Run Statement at Cursor stays enabled for a statement with no template in a templated file.
+- **Zoom the editor and the grids** (requested 2026-11-29): View › Zoom In, Zoom Out and Actual Size (⌘+, ⌘−, ⌘0), plus ⌘-scroll over the editor or a grid.
+  - Editor: send a new `fontSize` to Monaco, the same path the theme's `Fonts.EditorSize` uses today. Monaco's `mouseWheelZoom` option gives ⌘-scroll; WKWebView page zoom stays off, since it scales the whole view and breaks Monaco's measurements.
+  - Grids (results, preview, JSON): call `appkit.SetGridFontSize` with the theme size times the zoom factor; `checkFontSize` and the column-fit cache already follow live changes. ⌘-scroll needs a `scrollWheel:` override that checks the Command modifier and passes plain scrolling through.
+  - ⌘+, ⌘− and ⌘0 act on the focused pane only; the editor and the grids keep separate zoom levels (decided 2026-11-29).
+  - Clamp the size to a range (proposed 8–32 pt).
+  - Save and restore the sizes: each zoom level is part of the GUI state, so it survives a relaunch, and a layout reset returns them to Actual Size (decided 2026-11-29). Cover it in the `make vm-restore` end-to-end test.
+  - Auto-fit columns again after a zoom, but keep the widths of columns the user sized by hand, scaled by the same factor.
+  - Still to decide: whether a trackpad pinch zooms too.
+  - The rest of the interface (sidebar, trees, History, inspector, labels) uses fixed font sizes in `internal/appkit` and stays out of scope; zooming it needs one scale factor shared by every font constructor and a way to update views that already exist.
+- **Format result columns** (requested 2026-11-29): right-clicking a column title in the results grid opens Format ›, with:
+  - **Data Size (MiB):** a byte count shown in binary units, for example `1.5 MiB`.
+  - **Currency (R$):** two decimals with the currency symbol, for example `R$ 1.234,56`.
+  - **Quantity:** an integer with thousands separators.
+  - **Percentage:** a ratio times 100 with a `%` sign, for example `0.125` → `12.5%`.
+  - **Compact Number (SI):** SI prefixes, for example `1.2k`, `3.4M`.
+  - **Number:** a fixed number of decimals with separators.
+  - **Round Ratio:** a ratio rounded to a few decimals.
+  - **Affirmative:** a boolean or 0/1 shown as Yes/No.
+  - **Local Time:** a timestamp converted to the Mac's time zone.
+  - **Duration (from ms):** milliseconds shown as `1h 2m 3s`.
+  - A format is for the GUI only: it changes how cells are shown, and exported data always keeps the raw values (decided 2026-11-29). Copying and the inspector keep the raw value too (to confirm). Formatted numbers align right.
+  - Only the formats that suit the column's type are enabled, and a cell whose value can't be formatted shows the raw value.
+  - Still to decide: whether the format is remembered per query and column name, the decimals and units for each format (a submenu, or a setting), whether Currency and the separators follow the Mac's locale, and whether the preview grid and JSON view get the same menu.
+- **Background colour scales for result columns** (requested 2026-11-29): the same column-title menu gains Background ›, with two choices for numeric columns. Both colour cells on a green–yellow–red gradient:
+  - **Gradient Percentiles (10-50-90):** green at the 10th percentile, yellow at the median, red at the 90th; values beyond the ends keep the end colours.
+  - **Gradient Min-Avg-Max:** green at the minimum, yellow at the mean, red at the maximum.
+  - Like formats, a background is for the GUI only and never reaches exported data. NULLs and values that are not numbers stay uncoloured.
+  - The percentiles and the mean come from a bounded pass over the rows the grid holds, off the main thread; a result larger than that bound says that the scale covers only the rows read.
+  - Still to decide: whether the scale can be reversed (red for low values), how the colours read in light and dark themes and with selected rows, and whether the choice is remembered with the column's format.
+- **Sortable result columns** (requested 2026-11-29): clicking a column title in the results grid sorts by that column, ascending then descending, with the usual arrow in the title; a third click, or a menu item, returns to the server's order.
+  - Sorting is local and changes only the view; it never edits the SQL or reruns the query, and export keeps the server's order (to confirm).
+  - Three tiers by the result's size (decided 2026-11-29):
+    - Up to 10,000 rows, with every row already downloaded: sorted locally, from the rows the results cache and spill file hold, off the main thread. The limit can be raised after measuring.
+    - Up to 1,000,000 rows and a result table under 1 GiB, within the configured byte limit: sorted transparently on the server, by querying the job's temporary destination table with `SELECT * … ORDER BY` and showing that result in place of the original rows. The original job and the editor's SQL stay as they are. (To check: what this second query costs in bytes billed, how it shows in History and Runs, and whether it honours the byte limit.)
+    - Beyond those limits: sorting is not offered; the column titles do not react to clicks, and the menu entry is disabled with a note naming the limit.
+    - The server sort is a new job: History and Runs label it as a re-sort of the original job, and a "resources exceeded" failure gets a plain message instead of the raw error.
+  - A result whose destination table is gone (expired after about 24 hours, or a script with no single result table) only gets the local tier.
+  - Values sort by their BigQuery type, not by their shown text; NULLs go last.
 - **Disabled bottom tabs:** when there is no job to show, disable Execution details, Execution graph and Job information (decided 2026-11-28). **Done** (see the status above).
+- **Rename the Job information tab to "Job info"** (requested 2026-11-29): a shorter label for the bottom tab. **Done** (cosmetics round). The label appears in `internal/ui/shell_darwin.go` (the tab list at lines 773 and 835), the section title in `internal/app/jobs.go:175`, and the tests that list the tabs (`internal/ui/layout_darwin_test.go`, `internal/e2e/helpers_test.go`).
+- **Collapse All in the explorer** (requested 2026-11-29): the explorer's context menu gains "Collapse All", which folds every expanded project and dataset back to the top level. The GUI state restore then saves the folded tree. **Done** (cosmetics round).
+- **Reset the GUI from the app menu** (requested 2026-11-29): **Done** (cosmetics round). View ▸ Reset Layout and Saved State… already resets panes, tabs, split sizes, text sizes, tree expansion, editor scroll and the last results (`internal/ui/reset_darwin.go`), but the user looked for it in the app menu (bqui ▸). Add it there too, or move it, with a name that says it returns the GUI to its defaults (for example "Reset Interface to Defaults…"). Still to decide: whether to keep the View entry.
+  - What it resets (decided 2026-11-29): the GUI defaults of every window. That covers window sizes, pane proportions, collapsed panes, zoom levels and font sizes, tree expansion, and hand-sized column widths.
+  - What it keeps (decided 2026-11-29): the selected query, its results if there are any, and the inspector (the right panel) with the object it shows and its tab. Today's reset drops the inspected object and the results reference from the saved state, sends the inspector to its Schema tab, and forgets the open query's cursor and scroll; all of that has to change.
+  - Multiple windows (`worktree-feat+multiple-windows`, not merged) must reset each window when it lands.
 - **Workbooks tree selection:** query rows should use the explorer's selection style (a background fill). The query shown in the editor should always be selected in the tree when it is visible. **Done** (see the status above).
 - **Query context menu:** add "Copy Contents", which copies the query's SQL. **Done** (see the status above).
 - **Snapshots of a query:** right-clicking a query opens a short list of earlier versions to restore. **Done** (see the feature round above).
@@ -1073,6 +1134,14 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
 - **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`. **Done** (see the feature round above).
+- **Copy icon in the inspector** (requested 2026-11-29): a small copy icon in the inspector copies what it shows (the row's values, or its JSON) in one click.
+- **Tiered JSON in the inspector** (requested 2026-11-29), replacing today's single 64 KiB cut:
+  - Up to X: shown with syntax highlighting.
+  - From X to Y: shown as plain text, without highlighting.
+  - Above Y: not shown. A note gives the JSON's size and its number of rows (or lines; to confirm), and the inspector's copy icon still copies the whole value, indented.
+  - X and Y are still to be chosen by measuring how long highlighting and plain text views take on real hardware.
+- **Copy Row as Indented JSON** (requested 2026-11-29): the results context menu gains this next to Copy Row as JSON, with the same 2-space indenting as the inspector.
+  - Both copies are built off the main thread and stop at a cap that the note names (Copy All as NDJSON stops at 16 MiB, `copyAllCap`); past it, point to export.
 - **Show which statement runs:** Run Statement at Cursor marks the statement it runs with a decoration (decided 2026-11-28). **Done** (see the status above).
   - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
   - Not a selection, because a selection is what Run executes, and not a bar that always follows the cursor.
@@ -1081,7 +1150,20 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - (Today there is no window-wide bar. App messages such as "Nothing to run." or configuration warnings go to the results pane's notice line through `Shell.status`, and the bqpls cost estimate sits in its own strip under the editor, `Shell.costBar`.)
   - First contents (decided 2026-11-28): app messages, moved out of the results notice line; the cost estimate, moved out of its strip under the editor, which gives that height back to the editor; and the billing project and location the next run will use.
   - Later candidates: the cursor's line and column, the settings file that governs the open query, and a running job's state.
+  - **Service health item** (idea, 2026-11-29; nothing decided): one status bar item sums up the services bqui depends on, for example a dot that is green when all are fine and turns yellow or red when one is not. Hovering over it or clicking it opens a box above the bar that lists each service with its state and a short reason when it is not fine:
+    - BigQuery (credentials, reachability), the language server (bqpls running, restarting or crashed), Compose (CLI found, logged in, quota), Autocomplete (ghost text backend), and more as they appear.
+    - The status bar may hold several such items over time; each opens its own box.
+  - **Usage per day** (requested 2026-11-29): bqui adds up the cost of the queries it runs, measured in total slot milliseconds (`statistics.totalSlotMs` of each finished job), for the session and per calendar day.
+    - The daily totals are stored locally (the state database), so they survive relaunches. Each day keeps its slot-ms, its job count and, cheaply, its bytes billed. Days older than a bound (proposed 400) are deleted.
+    - The status bar shows the running total; clicking it opens a box above the bar with a bar chart of the past 30 days, one bar per day, days without jobs shown as zero. The chart reuses `internal/chart`.
+    - Only jobs bqui itself started count, including re-sorts and previews (to confirm), each once, even if the app sees it finish again after a restart.
+    - Days are UTC days, and failed and cancelled jobs count too (decided 2026-11-29).
+    - Still to decide: whether the total is per billing project, and how it sits next to the cost estimate already in the status bar.
+  - **Actual cost from slot time** (requested 2026-11-29): the cost estimate before a run stays a dry-run estimate in bytes, but the cost of a finished job, and the usage totals above, are priced from slot time: `totalSlotMs / 3,600,000` slot-hours times a price per slot-hour.
+    - The default price is BigQuery Enterprise edition pay-as-you-go, 0.06 USD per slot-hour, and a setting changes it (for another edition, region or a commitment). The setting lives in the user file's `[ui]` section, so folder configs cannot change it (decided 2026-11-29); document the key in `docs/settings.md`.
+    - Wherever a cost is shown, the label says which kind it is: estimated bytes before the run, slot time after it.
 - **Fit column widths in every table:** every table in the app fits its columns to their content automatically, always, with no manual action (decided 2026-11-28). That covers History, Runs, the explorer's lists, the results and preview grids, and the schema. **Done** (see the status above).
+  - **Still not satisfying** (user feedback, 2026-11-29): column widths are still wrong across most of the GUI. For example, the results grid's Row column was too wide: its gutter was a fixed 56 pt scaled by the font size (now fitted to the widest row number, cosmetics round). Review every table and list for widths that are too wide or too narrow, decide the rules together (padding, minimum and maximum widths, which column takes the spare space), and apply them in one place.
   - A column the user resizes by hand keeps that width until the next query or a layout reset; auto-fit no longer touches it (decided 2026-11-28).
 - **History tab:** **Done** (see the status above).
   - **Scopes:** Runs, My jobs and Project jobs. "This Mac" is dropped, to keep the header uncluttered (decided 2026-11-28).
@@ -1111,7 +1193,7 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
   - Quitting waits up to 1.5 s for the page's last reports, through `applicationShouldTerminate:`.
 - **Recovery:**
   - Holding Shift at launch, or `bqui --reset-state`, starts with the default layout. The flag also forgets the window frame and split sizes.
-  - View ▸ Reset Layout and Saved State… does the same while the app runs.
+  - bqui ▸ Reset Interface to Defaults… does the same while the app runs, but keeps the open query's view state, the results and the inspector.
   - A launch that does not survive 10 s or reach a clean quit leaves a `starting` marker. The next launch then skips the last results, explorer expansion, the inspected object and view states, and says so in the status bar.
   - Query files, run history and settings are never touched by any of these.
 - **Not verified:** the Shift key check (`appkit.ShiftHeld`) could not be exercised over SSH in the VM.
@@ -1155,7 +1237,7 @@ Live probes against BigQuery (`internal/app/*_live_test.go`, build tag `live`) m
 - **Open:**
   - The first-page cap A/B: `TestLiveSmallPaths` with `BQUI_BIGROW_LIVE_MODES=optional_2k,optional_3k`. Today's 1,000-row cap costs 0.7–0.9 s for results of 1,500–2,000 rows.
   - An offline A/B of the grid changes (timeline, operations and benchmarks) against `2eee875`.
-  - The inspector still says "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query.
+  - The inspector said "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query. **Done** (cosmetics round).
 
 ### bqlang v1.3.0 integration (2026-11-28)
 
@@ -1202,7 +1284,13 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
 - **Release:**
   - Notarization (needs an Apple Developer account).
   - Update checks against Gitea releases.
-- **Extras:** a charts tab and a lineage view.
+- **Extras:**
+  - A lineage view.
+  - A charts tab (initial idea, 2026-11-29; nothing decided): simple line and bar charts of a query's results.
+    - (Checked 2026-11-29: no new dependency is needed. `appkit.NewCanvas` and the drawing helpers in `internal/appkit/draw_darwin.go` already draw the execution graph natively, `MagnifyingScroll` gives zoom, and the rows come from the results cache.)
+    - New work: polyline and bar drawing, axis ticks and labels (possibly reusing the column formats), hover values, a legend, and a palette for light and dark themes.
+    - Bounds: downsample lines to about one point per pixel and cap the number of bars, with a visible note when either applies.
+    - Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
 
 ## Critical files
 

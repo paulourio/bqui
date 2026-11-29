@@ -332,6 +332,29 @@ func (s *State) Reset() error {
 	return s.opts.DB.ResetUIState(ctx)
 }
 
+// ResetInterface returns the GUI to its defaults like Reset, but keeps
+// what the user is looking at: the inspected object and its tab, the
+// results shown, and the editor view state of the open query file (""
+// when none is open).
+func (s *State) ResetInterface(openFile string) error {
+	kept := s.UI()
+	view := s.ViewState(openFile)
+
+	if err := s.Reset(); err != nil {
+		return err
+	}
+
+	s.UpdateUI(func(u *store.UIState) {
+		u.Inspected, u.InspectorTab, u.Results = kept.Inspected, kept.InspectorTab, kept.Results
+	})
+
+	if view != "" {
+		s.SetViewState(openFile, view)
+	}
+
+	return nil
+}
+
 func cloneUI(u store.UIState) store.UIState {
 	u.Expanded = slices.Clone(u.Expanded)
 	u.CollapsedWorkbooks = slices.Clone(u.CollapsedWorkbooks)

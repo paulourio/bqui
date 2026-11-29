@@ -188,14 +188,34 @@ var rootViewControllerClass = objc.LazyClass("BQUIRootViewController", "NSViewCo
 	}
 
 	// Menu items for the two actions validate (enable, Show/Hide title)
-	// through the child that performs them.
+	// through the child that performs them. The system toolbar toggles
+	// validate here too, and the child would title them "Hide Inspector"
+	// as it does menu items; a toolbar item draws its title inside the
+	// button, over the icon, so a toolbar item keeps the title it had.
 	validate := objc.Method{Sel: "validateUserInterfaceItem:", Fn: func(self objc.ID, _ objc.SEL, item objc.ID) bool {
 		action := objc.Send[objc.SEL](item, "action")
 
 		for _, child := range objc.ArrayItems(objc.Msg(self, "childViewControllers")) {
-			if objc.Send[bool](child, "respondsToSelector:", action) && objc.RespondsTo(child, "validateUserInterfaceItem:") {
+			if !objc.Send[bool](child, "respondsToSelector:", action) || !objc.RespondsTo(child, "validateUserInterfaceItem:") {
+				continue
+			}
+
+			if !objc.Send[bool](item, "isKindOfClass:", objc.Cls("NSToolbarItem")) {
 				return objc.Send[bool](child, "validateUserInterfaceItem:", item)
 			}
+
+			title := objc.Msg(item, "title")
+			if title == objc.Nil {
+				return objc.Send[bool](child, "validateUserInterfaceItem:", item)
+			}
+
+			objc.Retain(title)
+			defer objc.Release(title)
+
+			ok := objc.Send[bool](child, "validateUserInterfaceItem:", item)
+			objc.Msg(item, "setTitle:", title)
+
+			return ok
 		}
 
 		return true

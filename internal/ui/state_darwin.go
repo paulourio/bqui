@@ -90,7 +90,7 @@ func (s *Shell) restoreLayout() {
 	switch s.State.Mode() {
 	case app.RestoreSafe:
 		s.warn("bqui did not finish starting last time, so the last results, explorer tree and editor scroll " +
-			"were not restored. If problems continue, use View ▸ Reset Layout and Saved State.")
+			"were not restored. If problems continue, use bqui ▸ Reset Interface to Defaults.")
 	case app.RestoreNone:
 		s.status("Started with the default layout. Your queries are unchanged.")
 	case app.RestoreAll:
