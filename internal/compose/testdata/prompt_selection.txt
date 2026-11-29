@@ -1,0 +1,14 @@
+<query>
+SELECT 1;
+
+⟦STMT⟧SELECT user_id, ⟦SEL⟧COUNT(*) AS n⟦/SEL⟧
+FROM `p.d.events`
+GROUP BY user_id⟦/STMT⟧;
+
+</query>
+
+Allowed tags: <replace_selection>, <replace_statement>, <replace_document>, <answer>.
+
+<instruction>
+count distinct sessions instead
+</instruction>

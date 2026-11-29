@@ -1,0 +1,10 @@
+Revise your previous answer. It replaces that answer, against the same query and markers as before.
+Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>.
+
+<instruction>
+shorter
+</instruction>
+---
+Your answer does not parse: Syntax error: Unexpected end of script [at 1:9]
+Fix it. If the change needs text outside the scope you used, answer with a wider tag.
+Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>.

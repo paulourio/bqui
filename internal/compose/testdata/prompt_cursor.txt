@@ -1,0 +1,19 @@
+<tables>
+-- read: p.d.events  TABLE
+user_id STRING
+</tables>
+
+<query>
+SELECT 1;
+
+⟦STMT⟧SELECT user_id, COUNT(*) AS n
+FROM `p.d.events`
+GROUP BY user_id⟦CURSOR⟧⟦/STMT⟧;
+
+</query>
+
+Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>.
+
+<instruction>
+keep users with more than 10 events
+</instruction>
