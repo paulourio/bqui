@@ -17,6 +17,14 @@ VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
+# Recipes delete paths under DIST (here) and VM_DIR (the VM home), and both
+# can be overridden on the command line. Refuse a value that would point
+# those deletions elsewhere: empty, absolute, ~, ., .. or with spaces.
+check_rel = $(if $(or $(filter-out 1,$(words $(1))),$(filter /% ~% . ./,$(1)),$(findstring ..,$(1))),\
+	$(error $(2) must be a relative path without '..', got '$(1)'))
+$(call check_rel,$(DIST),DIST)
+$(call check_rel,$(VM_DIR),VM_DIR)
+
 export CGO_ENABLED := 0
 
 .PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
@@ -42,7 +50,7 @@ lint:
 # on a Mac (arm64).
 XTEST := $(DIST)/xtest
 test-build:
-	rm -rf $(XTEST)
+	rm -rf -- '$(XTEST)'
 	for a in arm64 amd64; do \
 		mkdir -p $(XTEST)/$$a; \
 		for p in $$(GOOS=darwin go list ./...); do \
@@ -73,7 +81,7 @@ release-%: build-darwin-%
 
 # Copy the amd64 bundle into the VM.
 vm-deploy: bundle-amd64
-	$(SSH) 'mkdir -p $(VM_DIR) && rm -rf $(VM_DIR)/bqui.app'
+	$(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"'
 	scp -q -P $(VM_PORT) -r $(DIST)/darwin-amd64/bqui.app $(VM_HOST):$(VM_DIR)/
 
 # Launch the app in the VM's GUI session.
@@ -102,8 +110,8 @@ VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate cal
 # The app's exit status never reaches us (open -W returns 0), so the
 # fetched report decides. Artifacts are fetched even when a check fails.
 vm-smoke-locked:
-	rm -rf $(DIST)/smoke-vm
-	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
+	rm -rf -- '$(DIST)/smoke-vm'
+	$(SSH) 'rm -rf -- "$(VM_DIR)/smoke" && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
 		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
@@ -121,8 +129,8 @@ vm-restore: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-restore-locked
 
 vm-restore-locked:
-	rm -rf $(DIST)/restore-vm
-	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
+	rm -rf -- '$(DIST)/restore-vm'
+	$(SSH) 'rm -rf -- "$(VM_DIR)/restore" && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe; do echo "== $$p"; \
 			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
@@ -152,11 +160,11 @@ vm-profile: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
-	$(SSH) 'rm -rf $(VM_DIR)/profile && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
 		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
-	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
+	rm -rf -- '$(DIST)/profile-vm' && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
 	test -f $(DIST)/profile-vm/profile.json
 	@# open -W does not pass on the app's exit status, so failed phase
@@ -170,12 +178,12 @@ vm-profile-locked:
 # (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 VMTEST := $(DIST)/vmtest
 vm-test:
-	rm -rf $(VMTEST)
+	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
 	for p in $$(GOOS=darwin go list ./...); do \
 		GOOS=darwin GOARCH=amd64 go test -c -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
-	$(SSH) 'rm -rf $(VM_DIR)/vmtest && mkdir -p $(VM_DIR)/vmtest'
+	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
 	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; \
 		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 || rc=1; done; \
@@ -189,7 +197,7 @@ vm-screen: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-screen-locked
 
 vm-screen-locked:
-	$(SSH) 'pkill -x bqui; rm -f $(VM_DIR)/shot/report.json; \
+	$(SSH) 'pkill -x bqui; rm -f -- "$(VM_DIR)/shot/report.json"; \
 		: > $(VM_DIR)/shot.log; \
 		open -n --stdout $$HOME/$(VM_DIR)/shot.log --stderr $$HOME/$(VM_DIR)/shot.log \
 			$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/shot --smoke-hold=20s; \
@@ -199,6 +207,6 @@ vm-screen-locked:
 	@echo "wrote $(DIST)/screen-vm.png"
 
 clean:
-	rm -rf $(DIST)
+	rm -rf -- '$(DIST)'
 
 FORCE:
