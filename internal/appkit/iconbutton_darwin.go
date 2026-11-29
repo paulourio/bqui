@@ -25,7 +25,11 @@ const (
 // clickable (registered once; see objc.LazyClass).
 var iconButtonClass = objc.LazyClass("BQUIIconButton", "NSButton", nil, func() []objc.Method {
 	return []objc.Method{
-		{Sel: "mouseEntered:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) { SetIconHover(self, true) }},
+		{Sel: "mouseEntered:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+			if objc.Send[bool](self, "isEnabled") {
+				SetIconHover(self, true)
+			}
+		}},
 		{Sel: "mouseExited:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) { SetIconHover(self, false) }},
 		// A button hidden under the pointer gets no exit event; without
 		// this it would still glow when shown again.
@@ -71,9 +75,25 @@ func IconButton(img objc.ID, tip string, fn func()) objc.ID {
 // Icon button glyph tints: dynamic system colors, so they follow the
 // appearance.
 const (
-	iconRestTint  = "secondaryLabelColor"
-	iconHoverTint = "labelColor"
+	iconRestTint     = "secondaryLabelColor"
+	iconHoverTint    = "labelColor"
+	iconDisabledTint = "tertiaryLabelColor"
 )
+
+// SetIconEnabled enables or disables an icon button. A disabled one shows
+// a dimmer glyph and no hover highlight.
+func SetIconEnabled(b objc.ID, on bool) {
+	objc.Msg(b, "setEnabled:", on)
+
+	if on {
+		objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))
+
+		return
+	}
+
+	objc.Msg(objc.Msg(b, "layer"), "setBackgroundColor:", objc.Nil)
+	objc.Msg(b, "setContentTintColor:", SystemColor(iconDisabledTint))
+}
 
 // SetIconHover shows or clears an icon button's hover highlight: a soft
 // rounded fill behind the glyph, which brightens from the secondary to the
@@ -82,6 +102,12 @@ const (
 // appearance changes).
 func SetIconHover(b objc.ID, on bool) {
 	layer := objc.Msg(b, "layer")
+	if !objc.Send[bool](b, "isEnabled") {
+		objc.Msg(layer, "setBackgroundColor:", objc.Nil)
+
+		return
+	}
+
 	if !on {
 		objc.Msg(layer, "setBackgroundColor:", objc.Nil)
 		objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))
@@ -93,8 +119,8 @@ func SetIconHover(b objc.ID, on bool) {
 	objc.Msg(b, "setContentTintColor:", SystemColor(iconHoverTint))
 }
 
-// IconTint names an icon button's glyph tint: "rest", "hover", "accent",
-// "none" or "other" (smoke checks).
+// IconTint names an icon button's glyph tint: "rest", "hover",
+// "disabled", "accent", "none" or "other" (smoke checks).
 func IconTint(b objc.ID) string {
 	tint := objc.Msg(b, "contentTintColor")
 
@@ -105,6 +131,8 @@ func IconTint(b objc.ID) string {
 		return "rest"
 	case objc.Send[bool](tint, "isEqual:", SystemColor(iconHoverTint)):
 		return "hover"
+	case objc.Send[bool](tint, "isEqual:", SystemColor(iconDisabledTint)):
+		return "disabled"
 	case objc.Send[bool](tint, "isEqual:", SystemColor("controlAccentColor")):
 		return "accent"
 	}

@@ -114,10 +114,10 @@ func pagingFlow(s *ui.Shell) pagingResult {
 		copyButton, actions := s.Inspector.ActionViews()
 		r.ActionsShown = !objc.Send[bool](copyButton, "isHidden") && !objc.Send[bool](actions, "isHidden")
 		r.ActionsRow = actionsRowProblem(s.Inspector.View, s.Inspector.TitleView(), copyButton, actions)
-		r.Hover = hoverProblem(append([]objc.ID{copyButton}, objc.ArrayItems(objc.Msg(actions, "arrangedSubviews"))...))
-		views := objc.Msg(actions, "arrangedSubviews")
-		for i := range objc.Send[uint64](views, "count") {
-			r.Tips = append(r.Tips, objc.GoString(objc.Msg(objc.Msg(views, "objectAtIndex:", i), "toolTip")))
+		icons := shownIcons(actions)
+		r.Hover = hoverProblem(append([]objc.ID{copyButton}, icons...))
+		for _, v := range icons {
+			r.Tips = append(r.Tips, objc.GoString(objc.Msg(v, "toolTip")))
 		}
 		r.CopyText, r.WantCopy = s.Inspector.CopyText(), info.FullID()
 		s.Inspector.InsertCurrent()
@@ -165,6 +165,20 @@ func actionsRowProblem(pane, title, copyButton, actions objc.ID) string {
 	}
 
 	return ""
+}
+
+// shownIcons returns the action group's buttons that are not hidden (the
+// group holds every action; each object shows only its own).
+func shownIcons(actions objc.ID) []objc.ID {
+	var out []objc.ID
+
+	for _, v := range objc.ArrayItems(objc.Msg(actions, "arrangedSubviews")) {
+		if !objc.Send[bool](v, "isHidden") {
+			out = append(out, v)
+		}
+	}
+
+	return out
 }
 
 // hoverProblem sends each icon button the pointer's enter and exit

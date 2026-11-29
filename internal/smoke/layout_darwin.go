@@ -400,7 +400,12 @@ func checkInspectorSegments(s *ui.Shell) (string, []string) {
 // review the hover glow.
 func captureIconHover(s *ui.Shell, dir string, r *layoutResult) []string {
 	_, actions := s.Inspector.ActionViews()
-	query := objc.ArrayItems(objc.Msg(actions, "arrangedSubviews"))[0]
+	icons := shownIcons(actions)
+	if len(icons) == 0 {
+		return []string{"pane-inspector-hover.png: no inspector action shown"}
+	}
+
+	query := icons[0]
 
 	appkit.SetIconHover(query, true)
 	defer appkit.SetIconHover(query, false)
@@ -583,7 +588,7 @@ func headerProblems(s *ui.Shell, where string) []string {
 		errs = append(errs, where+" header: "+d)
 	}
 
-	icons := append([]objc.ID{copyButton}, objc.ArrayItems(objc.Msg(actions, "arrangedSubviews"))...)
+	icons := append([]objc.ID{copyButton}, shownIcons(actions)...)
 	texts := []objc.ID{s.Inspector.TitleView(), s.Inspector.SubtitleView()}
 
 	for _, icon := range icons {
