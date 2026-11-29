@@ -1,0 +1,393 @@
+package compose
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqui/internal/acp"
+	"github.com/paulourio/bqui/internal/fakeacp"
+)
+
+const fakeEnv = "BQUI_FAKEACP"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(fakeEnv) == "1" {
+		os.Exit(fakeacp.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
+	os.Exit(m.Run())
+}
+
+// fakeService runs profile key as the fake agent with the script. The
+// fake inherits the test's environment, where fakeEnv is set.
+func fakeService(t *testing.T, key string, s fakeacp.Script, model string) (*Service, string) {
+	t.Helper()
+
+	t.Setenv(fakeEnv, "1")
+
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "script.json")
+	record := filepath.Join(tmp, "record.jsonl")
+
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = os.WriteFile(script, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	set := DefaultSettings()
+	set.Agent = key
+	set.Agents = map[string]AgentSettings{key: {Command: []string{self, "-script", script, "-record", record}, Model: model}}
+	set.FirstText, set.Silence, set.Total = 5*time.Second, 5*time.Second, 10*time.Second
+
+	svc := NewService(ServiceOptions{Dir: filepath.Join(tmp, "compose"), Logger: slog.New(slog.DiscardHandler)})
+	svc.Configure(set, "")
+	t.Cleanup(svc.Stop)
+
+	return svc, record
+}
+
+// received reads the fake's record: the methods and params it got.
+func received(t *testing.T, record string) []map[string]json.RawMessage {
+	t.Helper()
+
+	f, err := os.Open(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	var out []map[string]json.RawMessage
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 4<<20)
+
+	for sc.Scan() {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(sc.Bytes(), &m); err == nil {
+			out = append(out, m)
+		}
+	}
+
+	return out
+}
+
+func params(t *testing.T, record, method string) []string {
+	t.Helper()
+
+	var out []string
+
+	for _, m := range received(t, record) {
+		var name string
+		_ = json.Unmarshal(m["method"], &name)
+
+		if name == method {
+			out = append(out, string(m["params"]))
+		}
+	}
+
+	return out
+}
+
+const stmtDoc = "SELECT 1;\n\nSELECT user_id FROM t GROUP BY user_id;\n"
+
+func stmtRequest(t *testing.T) Request {
+	t.Helper()
+
+	s := span(t, stmtDoc, "SELECT user_id FROM t GROUP BY user_id")
+
+	return Request{Doc: stmtDoc, Statement: s, Cursor: s.End, Instruction: "count rows"}
+}
+
+func TestServiceKiro(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Prepare's Kiro layout is checked on Linux")
+	}
+
+	svc, record := fakeService(t, "kiro", fakeacp.Script{
+		ModelStyle: "kiro", SessionCaps: []string{"delete"},
+		Turns: []fakeacp.Turn{{Chunks: []string{
+			"<summary>Counted rows.</summary>\n<replace_sta", "tement>\nSELECT user_id, COUNT(*) AS n FROM t GROUP BY user_id;\n",
+			"</replace_statement>",
+		}, ChunkDelayMS: 5}},
+	}, "fast-1")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if box.Warning != "" || box.Profile().Kind != KindKiro {
+		t.Errorf("warning %q, profile %+v", box.Warning, box.Profile())
+	}
+
+	var (
+		mu     sync.Mutex
+		scopes []Scope
+	)
+
+	a, err := box.Send(t.Context(), stmtRequest(t), func(p Progress) {
+		mu.Lock()
+		scopes = append(scopes, p.Scope)
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	box.Close()
+
+	if got := a.Prompt.Apply(a.Edit); got != "SELECT 1;\n\nSELECT user_id, COUNT(*) AS n FROM t GROUP BY user_id;\n" ||
+		a.Reply.Summary != "Counted rows." || !a.HasEdit {
+		t.Errorf("answer %q, summary %q", got, a.Reply.Summary)
+	}
+
+	mu.Lock()
+	if len(scopes) != 3 || scopes[0] != ScopeNone || scopes[2] != ScopeStatement {
+		t.Errorf("progress scopes %v", scopes)
+	}
+	mu.Unlock()
+
+	// The session asked for bqui's agent; the model went through the
+	// config option, then autopilot was turned off.
+	if p := params(t, record, "session/new"); len(p) != 1 || !strings.Contains(p[0], `"modeId":"bqui-compose"`) {
+		t.Errorf("session/new %q", p)
+	}
+
+	cfg := params(t, record, "session/set_config_option")
+	if len(cfg) != 2 || !strings.Contains(cfg[0], `"value":"fast-1"`) || !strings.Contains(cfg[1], `"configId":"autopilot"`) {
+		t.Errorf("config %q", cfg)
+	}
+
+	prompt := params(t, record, "session/prompt")
+	if len(prompt) != 1 || !strings.Contains(prompt[0], "⟦STMT⟧SELECT user_id") || strings.Contains(prompt[0], "GoogleSQL practice") {
+		t.Errorf("prompt %q", prompt)
+	}
+
+	// The box's session is deleted in the background.
+	waitFor(t, func() bool { return len(params(t, record, "session/delete")) == 1 })
+
+	agent := filepath.Join(svc.dir, "kiro-ws", ".kiro", "agents", "bqui-compose.md")
+	if b, err := os.ReadFile(agent); err != nil || !strings.Contains(string(b), "# GoogleSQL practice") {
+		t.Errorf("agent file: %v", err)
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// An agent bqui cannot isolate gets the brief in its first prompt only.
+func TestServiceOtherAgent(t *testing.T) {
+	svc, record := fakeService(t, "local", fakeacp.Script{
+		Turns: []fakeacp.Turn{{Chunks: []string{"<answer>It groups by user.</answer>"}}},
+	}, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	a, err := box.Send(t.Context(), stmtRequest(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if a.HasEdit || a.Reply.Body != "It groups by user." {
+		t.Errorf("answer %+v", a)
+	}
+
+	if _, err = box.Refine(t.Context(), "shorter", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	prompts := params(t, record, "session/prompt")
+	if len(prompts) != 2 || !strings.Contains(prompts[0], "GoogleSQL practice") || strings.Contains(prompts[1], "GoogleSQL practice") ||
+		!strings.Contains(prompts[1], "Revise your previous answer") {
+		t.Errorf("prompts %q", prompts)
+	}
+}
+
+func TestServiceModelUnavailable(t *testing.T) {
+	svc, _ := fakeService(t, "local", fakeacp.Script{}, "no-such-model")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if !strings.Contains(box.Warning, "no-such-model unavailable") || box.Model() != "Big 1" {
+		t.Errorf("warning %q, model %q", box.Warning, box.Model())
+	}
+}
+
+func TestServiceReplyErrors(t *testing.T) {
+	svc, _ := fakeService(t, "local", fakeacp.Script{
+		Turns: []fakeacp.Turn{{Chunks: []string{"SELECT 1"}}},
+	}, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if _, err = box.Send(t.Context(), stmtRequest(t), nil); !errors.Is(err, ErrNoEdit) {
+		t.Errorf("no tag: %v", err)
+	}
+
+	// Each turn counts, up to MaxTurns.
+	for i := 1; i < MaxTurns; i++ {
+		_, _ = box.Refine(t.Context(), "again", nil)
+	}
+
+	if _, err = box.Refine(t.Context(), "again", nil); !errors.Is(err, ErrTurns) {
+		t.Errorf("turn %d: %v", MaxTurns+1, err)
+	}
+}
+
+func TestServiceAuth(t *testing.T) {
+	svc, _ := fakeService(t, "local", fakeacp.Script{AuthRequired: true}, "")
+
+	_, err := svc.Open(t.Context(), "")
+
+	var ae *acp.Error
+	if !errors.As(err, &ae) || ae.Kind != acp.KindAuth {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A settings change stops the CLI; the next box starts a new process.
+func TestServiceConfigureRestarts(t *testing.T) {
+	svc, record := fakeService(t, "local", fakeacp.Script{}, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	box.Close()
+
+	set := svc.Settings()
+	set.Total = 20 * time.Second
+	svc.Configure(set, "")
+
+	if box, err = svc.Open(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	box.Close()
+
+	if n := len(params(t, record, "initialize")); n != 2 {
+		t.Errorf("%d processes started, want 2", n)
+	}
+
+	// The same settings again change nothing.
+	svc.Configure(set, "")
+
+	if box, err = svc.Open(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	box.Close()
+
+	if n := len(params(t, record, "initialize")); n != 2 {
+		t.Errorf("%d processes started after an unchanged Configure", n)
+	}
+}
+
+func TestServiceResolve(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	none := func() *Service {
+		return NewService(ServiceOptions{Dir: t.TempDir(), Finder: &Finder{
+			Shell: func(context.Context, string) (string, error) { return "", errors.New("no") },
+			Dirs:  []string{},
+		}})
+	}
+
+	svc := none()
+	if _, _, err := svc.Resolve(t.Context(), ""); !errors.Is(err, ErrNoCLI) {
+		t.Errorf("auto: %v", err)
+	}
+
+	var ae *acp.Error
+	if _, _, err := svc.Resolve(t.Context(), "agy"); !errors.As(err, &ae) || ae.Kind != acp.KindNotFound || ae.Error() != "agy not found" {
+		t.Errorf("named: %v", err)
+	}
+
+	set := DefaultSettings()
+	set.Agent = AgentOff
+	svc.Configure(set, "")
+
+	if _, _, err := svc.Resolve(t.Context(), ""); !errors.Is(err, ErrOff) {
+		t.Errorf("off: %v", err)
+	}
+
+	if got := svc.Available(t.Context()); got != nil {
+		t.Errorf("available %q", got)
+	}
+}
+
+func TestLoadRules(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(home, "rules.md"), []byte("Alias tables.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := LoadRules("~/rules.md"); err != nil || got != "Alias tables.\n" {
+		t.Errorf("got %q, %v", got, err)
+	}
+
+	big := filepath.Join(home, "big.md")
+	if err := os.WriteFile(big, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Truncate(big, MaxRulesBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadRules(big); err != nil {
+		t.Errorf("at the bound: %v", err)
+	}
+
+	if err := os.Truncate(big, MaxRulesBytes+1); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadRules(big); err == nil || !strings.Contains(err.Error(), "[ui.compose] rules") {
+		t.Errorf("over the bound: %v", err)
+	}
+}

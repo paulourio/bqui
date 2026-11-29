@@ -1,0 +1,449 @@
+package compose
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/paulourio/bqui/internal/acp"
+	"github.com/paulourio/bqui/internal/fsbound"
+)
+
+// MaxTurns caps the turns of one box: the first request, refinements and
+// the automatic retry.
+const MaxTurns = 10
+
+// ErrTurns is the box's text past MaxTurns.
+const ErrTurns RequestError = "This box reached 10 turns. Close it and start a fresh one."
+
+// closeTimeout bounds deleting a session when its box closes.
+const closeTimeout = 5 * time.Second
+
+// Service runs Compose for the app: the binary lookup, one supervisor per
+// profile (each a warm CLI process) and the sessions of open boxes. It is
+// safe for concurrent use; every method that talks to a CLI may block and
+// never runs on the main thread.
+type Service struct {
+	dir    string
+	log    *slog.Logger
+	finder *Finder
+
+	mu       sync.Mutex
+	settings Settings
+	rules    string
+	running  map[string]*running // by profile key
+}
+
+// running is a prepared profile and its supervisor.
+type running struct {
+	launch Launch
+	sup    *acp.Supervisor
+}
+
+// ServiceOptions configures a Service.
+type ServiceOptions struct {
+	// Dir is bqui's folder for the CLIs, os.UserCacheDir()/bqui/compose.
+	Dir    string
+	Logger *slog.Logger
+	// Finder looks up binaries; nil uses a default one.
+	Finder *Finder
+}
+
+// NewService returns a Service with the default settings.
+func NewService(o ServiceOptions) *Service {
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+
+	if o.Finder == nil {
+		o.Finder = &Finder{}
+	}
+
+	return &Service{
+		dir: o.Dir, log: o.Logger, finder: o.Finder,
+		settings: DefaultSettings(), running: map[string]*running{},
+	}
+}
+
+// Configure applies [ui.compose] and the rules file's text. A change stops
+// the running CLIs; the next Compose starts the new ones.
+func (s *Service) Configure(set Settings, rules string) {
+	s.mu.Lock()
+
+	if reflect.DeepEqual(set, s.settings) && rules == s.rules {
+		s.mu.Unlock()
+
+		return
+	}
+
+	s.settings, s.rules = set, rules
+	old := s.running
+	s.running = map[string]*running{}
+	s.mu.Unlock()
+
+	s.finder.Reset()
+
+	for _, r := range old {
+		r.sup.Stop()
+	}
+}
+
+// Settings returns the settings in use.
+func (s *Service) Settings() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.settings
+}
+
+// Reset is Retry after a failure: lookups run again, and each profile is
+// prepared and started afresh, which also clears the restart limit.
+func (s *Service) Reset() {
+	s.mu.Lock()
+	old := s.running
+	s.running = map[string]*running{}
+	s.mu.Unlock()
+
+	s.finder.Reset()
+
+	for _, r := range old {
+		r.sup.Stop()
+	}
+}
+
+// Stop stops every CLI, at quit.
+func (s *Service) Stop() { s.Reset() }
+
+// Resolve picks the profile to use: key names one ("kiro", "agy", a
+// configured agent) for "Use agy", or "" follows the agent setting. It
+// returns the binary's path.
+func (s *Service) Resolve(ctx context.Context, key string) (Profile, string, error) {
+	set := s.Settings()
+	if key != "" {
+		set.Agent = key
+	}
+
+	if set.Agent == AgentOff {
+		return Profile{}, "", ErrOff
+	}
+
+	candidates := Candidates(set)
+	for _, p := range candidates {
+		if path := s.finder.Find(ctx, p); path != "" {
+			return p, path, nil
+		}
+	}
+
+	if set.Agent == AgentAuto {
+		return Profile{}, "", ErrNoCLI
+	}
+
+	return candidates[0], "", &acp.Error{Kind: acp.KindNotFound, Agent: candidates[0].Command[0]}
+}
+
+// Available lists the keys of profiles whose binary is found, for the
+// box's "Use agy" action. It may run the login-shell lookup.
+func (s *Service) Available(ctx context.Context) []string {
+	set := s.Settings()
+	set.Agent = AgentAuto
+
+	var out []string
+
+	for _, p := range Candidates(set) {
+		if s.finder.Find(ctx, p) != "" {
+			out = append(out, p.Key)
+		}
+	}
+
+	return out
+}
+
+// Open starts the profile's CLI if needed, creates a session for one box,
+// and selects the model. It is called when the box opens, so a missing
+// login shows while the user types.
+func (s *Service) Open(ctx context.Context, key string) (*Box, error) {
+	p, path, err := s.Resolve(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+
+	r, err := s.prepared(p, path)
+	if err != nil {
+		return nil, err
+	}
+
+	sess, err := r.sup.Open(ctx, r.launch.Session)
+	if err != nil {
+		return nil, err
+	}
+
+	b := &Box{svc: s, launch: r.launch, sess: sess}
+
+	if p.Model != "" {
+		if err := sess.SelectModel(ctx, p.Model); err != nil {
+			var ae *acp.Error
+			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
+				b.Close()
+
+				return nil, err
+			}
+
+			b.Warning = ae.Error()
+		}
+	}
+
+	for _, kv := range r.launch.Config {
+		if err := sess.SetConfigOption(ctx, kv[0], kv[1]); err != nil {
+			s.log.WarnContext(ctx, "compose: config option", "agent", p.Key, "option", kv[0], "error", err)
+		}
+	}
+
+	return b, nil
+}
+
+// prepared returns the profile's supervisor, laying out its folder on
+// first use. The folder is not touched again while the CLI may run.
+func (s *Service) prepared(p Profile, path string) (*running, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if r, ok := s.running[p.Key]; ok && r.launch.Command.Path == path {
+		return r, nil
+	}
+
+	l, err := Prepare(p, path, s.dir, Brief(s.rules))
+	if err != nil {
+		return nil, fmt.Errorf("compose folder: %w", err)
+	}
+
+	s.log.Info("compose: agent", "profile", p.Key, "command", append([]string{path}, l.Command.Args...))
+
+	r := &running{launch: l, sup: acp.NewSupervisor(acp.SupervisorConfig{
+		Command: l.Command,
+		Options: acp.Options{Logger: s.log, ClientName: "bqui"},
+	})}
+	s.running[p.Key] = r
+
+	return r, nil
+}
+
+// Box is one Compose box's session: its turns share the conversation.
+type Box struct {
+	svc    *Service
+	launch Launch
+	sess   *acp.Session
+	// Warning is a problem that did not stop the box, such as a model the
+	// agent does not offer.
+	Warning string
+
+	mu        sync.Mutex
+	turns     int
+	prompt    Prompt
+	briefSent bool
+	closed    bool
+}
+
+// Profile is the box's agent profile.
+func (b *Box) Profile() Profile { return b.launch.Profile }
+
+// Model is the model in use, as the agent names it.
+func (b *Box) Model() string {
+	cur := b.sess.CurrentModel()
+	for _, m := range b.sess.Models() {
+		if m.ID == cur && m.Name != "" {
+			return m.Name
+		}
+	}
+
+	return cur
+}
+
+// Progress reports a streaming answer, from the agent's reader goroutine.
+type Progress struct {
+	// Scope is set once the opening tag has arrived.
+	Scope Scope
+	// BodyBytes counts the answer's bytes after the tag.
+	BodyBytes int
+	// Tail is the last part of the body, at most PreviewBytes, for the grey
+	// preview inside the box.
+	Tail string
+}
+
+// PreviewBytes bounds Progress.Tail.
+const PreviewBytes = 4 << 10
+
+// Answer is a complete, parsed reply.
+type Answer struct {
+	Reply Reply
+	// Edit is the answer placed against the snapshot; HasEdit is false for
+	// an <answer>.
+	Edit    Edit
+	HasEdit bool
+	// Prompt is the request the answer belongs to.
+	Prompt Prompt
+	Result acp.Result
+}
+
+// Send builds the request and sends it as the box's first turn, or as a
+// fresh request in the same conversation.
+func (b *Box) Send(ctx context.Context, r Request, progress func(Progress)) (Answer, error) {
+	p, err := Build(r)
+	if err != nil {
+		return Answer{}, err
+	}
+
+	return b.turn(ctx, p, p.Text, progress)
+}
+
+// Refine sends a follow-up about the last answer, against the same query.
+func (b *Box) Refine(ctx context.Context, instruction string, progress func(Progress)) (Answer, error) {
+	b.mu.Lock()
+	p := b.prompt
+	b.mu.Unlock()
+
+	text, err := p.Refine(instruction)
+	if err != nil {
+		return Answer{}, err
+	}
+
+	return b.turn(ctx, p, text, progress)
+}
+
+// RetryParse is the automatic retry after an answer that broke parsing.
+func (b *Box) RetryParse(ctx context.Context, parseErr string, progress func(Progress)) (Answer, error) {
+	b.mu.Lock()
+	p := b.prompt
+	b.mu.Unlock()
+
+	return b.turn(ctx, p, p.RetryParse(parseErr), progress)
+}
+
+func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Progress)) (Answer, error) {
+	b.mu.Lock()
+
+	if b.turns >= MaxTurns {
+		b.mu.Unlock()
+
+		return Answer{}, ErrTurns
+	}
+
+	b.turns++
+	b.prompt = p
+
+	if b.launch.BriefInPrompt && !b.briefSent {
+		text = Brief(b.svc.rules) + "\n" + text
+		b.briefSent = true
+	}
+
+	b.mu.Unlock()
+
+	set := b.svc.Settings()
+
+	var st Stream
+
+	opts := acp.PromptOptions{
+		FirstText: set.FirstText, Silence: set.Silence, Total: set.Total,
+		OnText: func(chunk string) {
+			st.Write(chunk)
+
+			if progress != nil {
+				progress(Progress{Scope: st.Scope(), BodyBytes: st.BodyBytes(), Tail: st.tail(PreviewBytes)})
+			}
+		},
+	}
+
+	b.svc.log.DebugContext(ctx, "compose: prompt", "agent", b.launch.Profile.Key, "text", text)
+
+	res, err := b.sess.Prompt(ctx, []acp.ContentBlock{acp.Text(text)}, opts)
+
+	b.svc.log.InfoContext(ctx, "compose: answer", "agent", b.launch.Profile.Key,
+		"first_text", res.FirstText.Round(time.Millisecond), "total", res.Elapsed.Round(time.Millisecond),
+		"bytes", len(res.Text), "tools", res.Tools, "error", err)
+
+	if err != nil {
+		return Answer{}, err
+	}
+
+	reply, err := ParseReply(res.Text, p.Scopes)
+	if err != nil {
+		return Answer{Result: res, Prompt: p}, err
+	}
+
+	a := Answer{Reply: reply, Prompt: p, Result: res}
+	a.Edit, a.HasEdit = p.Place(reply)
+
+	return a, nil
+}
+
+// Close deletes the box's session in the background; the CLI stays warm
+// for the next box.
+func (b *Box) Close() {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+
+		return
+	}
+
+	b.closed = true
+	b.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+
+		b.sess.Close(ctx)
+	}()
+}
+
+// tail returns at most n last bytes of the body, cut at a rune start.
+func (st *Stream) tail(n int) string {
+	if st.scope == ScopeNone {
+		return ""
+	}
+
+	body := st.buf.String()[st.body:]
+	if len(body) <= n {
+		return body
+	}
+
+	body = body[len(body)-n:]
+	for i := range min(len(body), 4) {
+		if body[i]&0xC0 != 0x80 {
+			return body[i:]
+		}
+	}
+
+	return body
+}
+
+// LoadRules reads the user's rules file (the rules setting), with "~/"
+// meaning the home folder. It fails past MaxRulesBytes.
+func LoadRules(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+
+		path = filepath.Join(home, rest)
+	}
+
+	b, err := fsbound.ReadFile(path, MaxRulesBytes)
+	if err != nil {
+		return "", fmt.Errorf("[ui.compose] rules: %w", err)
+	}
+
+	return string(b), nil
+}
