@@ -371,6 +371,7 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 	pr.phase("editor", func(ph *phaseRun) ([]time.Duration, string) { return pr.editorPhase(s, ph, pid) })
 	pr.phase("editor-typical", func(ph *phaseRun) ([]time.Duration, string) { return typicalPhase(s, ph) })
 	pr.phase("editor-burst", func(ph *phaseRun) ([]time.Duration, string) { return burstPhase(s, ph) })
+	pr.windowPhases(s, os.Getpid())
 
 	pr.phase("churn", func(_ *phaseRun) ([]time.Duration, string) {
 		ops := make([]time.Duration, 0, 20)
