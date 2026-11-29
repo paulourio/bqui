@@ -14,6 +14,11 @@ type Size struct {
 	Height float64 `json:"height"`
 }
 
+// EdgeInsets mirrors NSEdgeInsets.
+type EdgeInsets struct {
+	Top, Left, Bottom, Right float64
+}
+
 // Range mirrors NSRange.
 type Range struct {
 	Location uint64
