@@ -31,6 +31,9 @@ func NewWindow(title string, frame Rect) objc.ID {
 		"initWithContentRect:styleMask:backing:defer:", frame, style, backingStoreBuffered, false)
 	objc.Msg(w, "setTitle:", objc.String(title))
 	objc.Msg(w, "setReleasedWhenClosed:", false)
+	// bqui saves and restores its windows itself (store.Layout); AppKit's
+	// state restoration would also keep a record of each window.
+	objc.Msg(w, "setRestorable:", false)
 
 	return w
 }
@@ -237,6 +240,17 @@ var (
 		}
 	})
 )
+
+// DetachContent takes a closed window's content view controller, content
+// view and toolbar away from it, so they and everything under them go now:
+// AppKit may keep a closed window object itself for a while (seen in the
+// VM after windows close in quick succession), but then only an empty
+// one.
+func DetachContent(window objc.ID) {
+	objc.Msg(window, "setContentViewController:", objc.Nil)
+	objc.Msg(window, "setContentView:", NewView())
+	objc.Msg(window, "setToolbar:", objc.Nil)
+}
 
 // SetToolbar installs a unified, icon-only toolbar on window.
 func SetToolbar(window objc.ID, identifier string, items []*ToolbarItem) {

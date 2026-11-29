@@ -159,9 +159,13 @@ func (s *Shell) Close() {
 	s.Explorer.Model.Close()
 	s.removeWindow(s)
 
-	// The window object goes once AppKit is done closing it.
+	// Once AppKit is done closing the window, its views and toolbar go,
+	// then the window object as soon as AppKit lets it go.
 	w := s.Window
-	objc.Main(func() { objc.Release(w) }) // app-wide: after the window
+	objc.Main(func() { // app-wide: after the window
+		appkit.DetachContent(w)
+		objc.Release(w)
+	})
 }
 
 // main runs fn on the main thread unless the window has closed by then.
