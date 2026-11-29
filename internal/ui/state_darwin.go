@@ -14,13 +14,28 @@ import (
 var (
 	sidebarNames   = []string{SidebarExplorer: "explorer", SidebarWorkbooks: "workbooks"}
 	bottomTabNames = []string{
-		TabResults: "results", TabRuns: "runs", TabJSON: "json", TabPlan: "plan",
+		TabResults: "results", TabJSON: "json", TabPlan: "plan",
 		TabGraph: "graph", TabJob: "job", TabHistory: "history",
 	}
 	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview"}
 	// schemaColumnIDs is the schema's default column order.
 	schemaColumnIDs = []string{"name", "type", "attr", "description"}
 )
+
+// legacyRunsTab is the saved name of the former Runs tab, now History's
+// Runs scope.
+const legacyRunsTab = "runs"
+
+// bottomTabFor maps a saved bottom tab name to a tab, and reports whether
+// History opens in its Runs scope (the former Runs tab). Unknown names
+// give Results.
+func bottomTabFor(name string) (tab int, runsScope bool) {
+	if name == legacyRunsTab {
+		return TabHistory, true
+	}
+
+	return nameIndex(bottomTabNames, name, TabResults), false
+}
 
 func nameIndex(names []string, name string, fallback int) int {
 	if i := slices.Index(names, name); i >= 0 {
@@ -63,7 +78,12 @@ func (s *Shell) restoreLayout() {
 		s.showRun(s.Runner.Reopen(*l.Results))
 	}
 
-	s.SelectTab(nameIndex(bottomTabNames, l.BottomTab, TabResults))
+	tab, runsScope := bottomTabFor(l.BottomTab)
+	if runsScope {
+		s.History.SetScope(HistoryScopeRuns)
+	}
+
+	s.SelectTab(tab)
 
 	switch s.State.Mode() {
 	case app.RestoreSafe:

@@ -123,7 +123,6 @@ type Shell struct {
 	tabScroll    objc.ID
 	tabResizeObs objc.ID
 	tabViews     []objc.ID
-	runsCount    int
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
 	fittingTabs  bool
@@ -257,7 +256,7 @@ func NewShell(opts Options) (*Shell, error) {
 	s.Graph = newGraphPane(s)
 	s.Job = newJobPane(opts.Jobs)
 	s.History = newHistoryPane(s, opts.Jobs)
-	s.Runs = newRunsPane(s)
+	s.Runs = s.History.Runs
 	s.Runner = app.NewRunner(app.RunnerOptions{
 		Backend:  opts.Queries,
 		Metadata: opts.Backend,
@@ -774,7 +773,6 @@ func (s *Shell) SideTabs() *appkit.Segmented { return s.sideTabs }
 // Bottom-pane tabs.
 const (
 	TabResults = iota
-	TabRuns
 	TabJSON
 	TabPlan
 	TabGraph
@@ -785,12 +783,12 @@ const (
 // bottomPane stacks the Results, Job information and History tabs under a
 // segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
-	s.tabs = appkit.NewSegmented([]string{"Results", "Runs", "JSON", "Execution details", "Execution graph", "Job information", "History"}, s.SelectTab)
+	s.tabs = appkit.NewSegmented([]string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}, s.SelectTab)
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
-	s.tabViews = []objc.ID{s.Results.View, s.Runs.View, s.JSON.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
+	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
 
 	tabScroll := objc.New("NSScrollView")
 	objc.Msg(tabScroll, "setBorderType:", uint64(0))
@@ -847,13 +845,8 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.fittingTabs = true
 	defer func() { s.fittingTabs = false }()
 
-	runsTitle := "Runs"
-	if s.runsCount > 0 {
-		runsTitle += " (" + app.CountInt(int64(s.runsCount)) + ")"
-	}
-
-	full := []string{"Results", runsTitle, "JSON", "Execution details", "Execution graph", "Job information", "History"}
-	compactLabels := []string{"Results", runsTitle, "JSON", "Plan", "Graph", "Job", "History"}
+	full := []string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}
+	compactLabels := []string{"Results", "JSON", "Plan", "Graph", "Job", "History"}
 
 	var fullSum float64
 	for _, w := range s.tabs.MeasureWidths(full, bottomTabPadding, bottomTabMinWidth) {

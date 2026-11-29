@@ -1202,15 +1202,6 @@ func TestTier2F8ShellAndAXBoundaries(t *testing.T) {
 		}
 	})
 
-	t.Run("AXTree_accepts_Runs_with_count_label", func(t *testing.T) {
-		t.Parallel()
-
-		withRunsCount := bytes.Replace(goldenAXTreeJSON(), []byte(`"Runs"`), []byte(`"Runs (2)"`), 1)
-		if err := validateAXTree(withRunsCount); err != nil {
-			t.Fatalf("expected Runs (2) tab label to pass, got: %v", err)
-		}
-	})
-
 	t.Run("Report_rejects_narrow_window_failure", func(t *testing.T) {
 		t.Parallel()
 

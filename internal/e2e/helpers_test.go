@@ -1175,7 +1175,6 @@ func validateLayoutCheckCoverage(checks []smokeCheck) error {
 
 var requiredResultTabs = []string{
 	"Results",
-	"Runs",
 	"JSON",
 	"Execution details",
 	"Execution graph",
@@ -1224,23 +1223,6 @@ func validateAXTree(data []byte) error {
 	}
 
 	for _, tab := range requiredResultTabs {
-		if tab == "Runs" {
-			var foundRuns bool
-			for label := range labels {
-				if label == "Runs" || strings.HasPrefix(label, "Runs (") {
-					foundRuns = true
-
-					break
-				}
-			}
-
-			if !foundRuns {
-				return fmt.Errorf("ax.json missing bottom tab %q", tab)
-			}
-
-			continue
-		}
-
 		if !labels[tab] {
 			return fmt.Errorf("ax.json missing bottom tab %q", tab)
 		}

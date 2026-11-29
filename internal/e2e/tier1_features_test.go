@@ -1047,16 +1047,11 @@ func TestTier1F7InspectorMetadataAndSchema(t *testing.T) {
 func TestTier1F8ShellTabsToolbarAndBanners(t *testing.T) {
 	t.Parallel()
 
-	t.Run("AXTree_7_Bottom_Tabs_Present", func(t *testing.T) {
+	t.Run("AXTree_6_Bottom_Tabs_Present", func(t *testing.T) {
 		t.Parallel()
 
 		if err := validateAXTree(goldenAXTreeJSON()); err != nil {
 			t.Fatalf("validateAXTree: %v", err)
-		}
-
-		withRunsCount := bytes.Replace(goldenAXTreeJSON(), []byte(`"Runs"`), []byte(`"Runs (2)"`), 1)
-		if err := validateAXTree(withRunsCount); err != nil {
-			t.Fatalf("validateAXTree with Runs (2): %v", err)
 		}
 	})
 

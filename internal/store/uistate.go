@@ -15,7 +15,7 @@ import (
 type UIState struct {
 	// Sidebar is the sidebar section ("explorer" or "workbooks").
 	Sidebar string `json:"sidebar,omitempty"`
-	// BottomTab is the selected bottom-pane tab ("results", "runs", …).
+	// BottomTab is the selected bottom-pane tab ("results", "history", …).
 	BottomTab string `json:"bottomTab,omitempty"`
 	// Inspected is the explorer object shown in the inspector.
 	Inspected *ObjectKey `json:"inspected,omitempty"`

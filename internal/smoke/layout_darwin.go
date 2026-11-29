@@ -804,11 +804,15 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 	})
 }
 
+// bottomTabCount is the number of bottom-pane tabs: Results, JSON,
+// Execution details, Execution graph, Job information and History.
+const bottomTabCount = 6
+
 func checkBottomTabsFit(s *ui.Shell) (bool, string) {
 	tabs := s.Tabs()
 	n := tabs.SegmentCount()
-	if n != 7 {
-		return false, fmt.Sprintf("segment count=%d, want 7", n)
+	if n != bottomTabCount {
+		return false, fmt.Sprintf("segment count=%d, want %d", n, bottomTabCount)
 	}
 
 	var segSum float64
@@ -851,10 +855,10 @@ func checkBottomTabsFit(s *ui.Shell) (bool, string) {
 
 	tabF := appkit.ViewFrameIn(tabs.View, clip)
 	if tabF.Origin.X < -layoutBoundTol || tabF.Origin.X+tabF.Size.Width > clipB.Size.Width+layoutBoundTol {
-		return false, fmt.Sprintf("7 bottom tabs clipped by NSClipView: tabF=%+v clipB=%+v", tabF, clipB)
+		return false, fmt.Sprintf("%d bottom tabs clipped by NSClipView: tabF=%+v clipB=%+v", n, tabF, clipB)
 	}
 
-	return true, fmt.Sprintf("7 bottom tabs fit (sum=%.0f <= clip=%.0f)", segSum, clipB.Size.Width)
+	return true, fmt.Sprintf("%d bottom tabs fit (sum=%.0f <= clip=%.0f)", n, segSum, clipB.Size.Width)
 }
 
 func runHistoryNotesAndThemeChecks(s *ui.Shell, dir string, r *layoutResult) {
@@ -863,6 +867,7 @@ func runHistoryNotesAndThemeChecks(s *ui.Shell, dir string, r *layoutResult) {
 	onMain(func() {
 		s.SelectTab(ui.TabHistory)
 		s.History.Shown()
+		s.History.SetScope(ui.HistoryScopeMine)
 	})
 	waitMain(loadTimeout, func() bool { return len(s.History.Rows()) > 0 && !s.History.Model.Loading() })
 
@@ -930,20 +935,29 @@ func checkPlanAndGraphRuntime(s *ui.Shell) []string {
 func capturePaneTabs(s *ui.Shell, dir string, r *layoutResult) []string {
 	var errs []string
 
+	const noScope = -1
+
 	tabs := []struct {
-		tab  int
-		view objc.ID
-		name string
+		tab, scope int
+		view       objc.ID
+		name       string
 	}{
-		{ui.TabHistory, s.History.View, "pane-history.png"},
-		{ui.TabPlan, s.Plan.View, "pane-plan.png"},
-		{ui.TabGraph, s.Graph.View, "pane-graph.png"},
-		{ui.TabJob, s.Job.View, "pane-job.png"},
-		{ui.TabRuns, s.Runs.View, "pane-runs.png"},
+		{ui.TabHistory, ui.HistoryScopeMine, s.History.View, "pane-history.png"},
+		{ui.TabPlan, noScope, s.Plan.View, "pane-plan.png"},
+		{ui.TabGraph, noScope, s.Graph.View, "pane-graph.png"},
+		{ui.TabJob, noScope, s.Job.View, "pane-job.png"},
+		{ui.TabHistory, ui.HistoryScopeRuns, s.History.View, "pane-runs.png"},
 	}
+
+	defer s.History.SetScope(ui.HistoryScopeMine)
 
 	for _, tc := range tabs {
 		s.SelectTab(tc.tab)
+
+		if tc.scope != noScope {
+			s.History.SetScope(tc.scope)
+		}
+
 		layoutWindow(s.Window)
 
 		if err := capturePane(tc.view, filepath.Join(dir, tc.name)); err != nil {
@@ -958,6 +972,13 @@ func capturePaneTabs(s *ui.Shell, dir string, r *layoutResult) []string {
 
 func checkCenteredNotes(s *ui.Shell) []string {
 	var errs []string
+
+	// The runs note sits in History's Runs scope: show it so it has a frame.
+	s.SelectTab(ui.TabHistory)
+	s.History.SetScope(ui.HistoryScopeRuns)
+	layoutWindow(s.Window)
+
+	defer s.History.SetScope(ui.HistoryScopeMine)
 
 	notes := []struct {
 		name   string

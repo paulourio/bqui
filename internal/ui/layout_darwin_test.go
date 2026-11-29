@@ -15,6 +15,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
 )
 
@@ -528,7 +529,7 @@ func TestJobPaneAndCenteredNotes(t *testing.T) {
 		ins.apply(ins.gen, app.ObjectInfo{Kind: app.KindTable, Name: "bad"}, nil, context.DeadlineExceeded)
 		planPane := newPlanPane(nil)
 		graphPane := newGraphPane(nil)
-		runsPane := newRunsPane(nil)
+		runsPane := newRunsPane(nil, nil)
 		resPane := newResultsPane()
 		jsonPane := newJSONPane(nil)
 
@@ -733,8 +734,8 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 		}
 		defer appkit.SetGridFontSize(defaultGridFontSize)
 
-		// 1. Bottom tabs: 7 exact labels, fitted inside bottomPane at 1280px, including "Runs (12)".
-		wantTabs := []string{"Results", "Runs", "JSON", "Execution details", "Execution graph", "Job information", "History"}
+		// 1. Bottom tabs: 6 exact labels, fitted inside bottomPane at 1280px.
+		wantTabs := []string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}
 		if got := s.Tabs().SegmentCount(); got != len(wantTabs) {
 			t.Fatalf("Tabs().SegmentCount() = %d, want %d", got, len(wantTabs))
 		}
@@ -745,7 +746,21 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 			}
 		}
 
-		s.setRunsCount(12)
+		// The runs count moved from a bottom tab to History's Runs scope.
+		s.Runs.runs = make([]store.Run, 12)
+		s.History.runsChanged()
+
+		if got := s.History.ScopeLabels()[HistoryScopeRuns]; got != "Runs (12)" {
+			t.Errorf("Runs scope label = %q, want \"Runs (12)\"", got)
+		}
+
+		s.Runs.runs, s.Runs.more = make([]store.Run, 200), true
+		s.History.runsChanged()
+
+		if got := s.History.ScopeLabels()[HistoryScopeRuns]; got != "Runs (200+)" {
+			t.Errorf("Runs scope label = %q, want \"Runs (200+)\"", got)
+		}
+
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
 		assertTabsLayout := func(requireUnscrolled bool, label string) {

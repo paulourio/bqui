@@ -698,7 +698,10 @@ func jobsFlow(s *ui.Shell) jobsResult {
 	waitMain(loadTimeout, func() bool { return s.Job.Rows() > 5 })
 	onMain(func() { r.JobRows = s.Job.Rows() })
 
-	onMain(func() { s.SelectTab(ui.TabHistory) })
+	onMain(func() {
+		s.SelectTab(ui.TabHistory)
+		s.History.SetScope(ui.HistoryScopeMine)
+	})
 	waitMain(loadTimeout, func() bool { return len(s.History.Model.Rows()) > 0 && !s.History.Model.Loading() })
 	onMain(func() {
 		rows := s.History.Model.Rows()
@@ -739,7 +742,7 @@ func jobsFlow(s *ui.Shell) jobsResult {
 	onMain(func() { r.ReopenedStatus = s.Status() })
 
 	// Project-wide history includes other users and pages on.
-	onMain(func() { s.History.SetScope(1) })
+	onMain(func() { s.History.SetScope(ui.HistoryScopeProject) })
 	waitMain(loadTimeout, func() bool { return len(s.History.Model.Rows()) >= app.HistoryPage && !s.History.Model.Loading() })
 	onMain(func() { r.HistoryAll = len(s.History.Model.Rows()) })
 
@@ -867,6 +870,9 @@ type workspaceResult struct {
 	RunsTab                             string
 	HistoryTab                          int
 	HistoryScopes, HistoryColumns       []string
+	HistoryRunsShown                    bool   // Runs scope: runs list shown, jobs table hidden
+	HistoryRunsCount                    string // header count in the Runs scope
+	HistoryRunsListed                   int
 }
 
 func workspaceFlow(s *ui.Shell) workspaceResult {
@@ -946,7 +952,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	// Runs per file: the two session runs belong to reports/Untitled-1; the
 	// renamed query keeps the runs made before (same file ID).
 	waitMain(loadTimeout, func() bool { return len(s.Runs.Runs()) >= 2 })
-	onMain(func() { r.FileRuns, r.RunsTab = len(s.Runs.Runs()), s.TabTitle(ui.TabRuns) })
+	onMain(func() { r.FileRuns, r.RunsTab = len(s.Runs.Runs()), s.History.ScopeLabels()[ui.HistoryScopeRuns] })
 	onMain(func() {
 		q, _ := s.Workspace.Library().Find(filepath.Join(s.Workspace.Library().Root, first.Workbook, "smoke query.sql"))
 		s.OpenLibraryQuery(q.Path)
@@ -954,12 +960,24 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	waitMain(loadTimeout, func() bool { return len(s.Runs.Runs()) != r.FileRuns })
 	onMain(func() { r.OtherFileRuns = len(s.Runs.Runs()) })
 
-	// View ▸ History (⌘Y) shows the History tab: My jobs and Project jobs.
+	// View ▸ History (⌘Y) shows the History tab: Runs, My jobs and
+	// Project jobs. The Runs scope lists the open query's runs.
+	_, _, count, _ := s.History.HeaderViews()
+	countIs := func() bool {
+		return appkit.StringValue(count) == app.CountInt(int64(len(s.Runs.Runs())))+" runs"
+	}
+
 	onMain(func() {
 		s.ShowHistory()
 		r.HistoryTab = s.Tabs().Selected()
 		r.HistoryScopes = s.History.ScopeLabels()
 		r.HistoryColumns = s.History.Table.ColumnIDs()
+		s.History.SetScope(ui.HistoryScopeRuns)
+	})
+	waitMain(loadTimeout, func() bool { return countIs() && len(s.Runs.Runs()) == r.OtherFileRuns })
+	onMain(func() {
+		r.HistoryRunsShown = appkit.IsVisible(s.Runs.View) && !appkit.IsVisible(s.History.Table.Scroll)
+		r.HistoryRunsCount, r.HistoryRunsListed = appkit.StringValue(count), len(s.Runs.Runs())
 		s.SelectTab(ui.TabResults)
 	})
 
@@ -1317,7 +1335,11 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 	rep.check("workbook-runs", r.FileRuns == 2 && r.RunsTab == "Runs (2)" && r.OtherFileRuns > 2,
 		"runs of reports/Untitled-1 %d (tab %q); smoke query %d", r.FileRuns, r.RunsTab, r.OtherFileRuns)
 	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ History selected tab %d", r.HistoryTab)
-	rep.check("history-scopes", slices.Equal(r.HistoryScopes, []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
+	rep.check("history-scopes", len(r.HistoryScopes) == 3 && strings.HasPrefix(r.HistoryScopes[0], "Runs") &&
+		slices.Equal(r.HistoryScopes[1:], []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
+	rep.check("history-runs-scope", r.HistoryRunsShown && r.HistoryRunsListed == r.OtherFileRuns &&
+		r.HistoryRunsCount == app.CountInt(int64(r.HistoryRunsListed))+" runs",
+		"runs list shown %v, %d runs listed (smoke query %d), count %q", r.HistoryRunsShown, r.HistoryRunsListed, r.OtherFileRuns, r.HistoryRunsCount)
 	rep.check("history-columns", slices.Equal(r.HistoryColumns, []string{"state", "job", "created", "duration", "processed", "statement", "query", "user"}),
 		"columns %q", r.HistoryColumns)
 }

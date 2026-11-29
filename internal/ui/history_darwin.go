@@ -13,8 +13,14 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// History scopes, in the scope control's order.
 const (
-	historyScopeMine      = 0
+	HistoryScopeRuns    = iota // the open query's runs, from the local database
+	HistoryScopeMine           // the user's BigQuery jobs
+	HistoryScopeProject        // the project's BigQuery jobs
+)
+
+const (
 	historyLoadAhead      = 10 // rows from the end that trigger the next page
 	historyInset          = 8.0
 	historySearchW        = 220.0
@@ -26,11 +32,13 @@ const (
 	historySearchPrefPrio = float32(200)
 )
 
-// HistoryPane lists the project's jobs (personal or project-wide).
+// HistoryPane lists the open query's runs, or the project's jobs
+// (personal or project-wide), by scope.
 type HistoryPane struct {
 	View  objc.ID
-	Table *appkit.Table
+	Table *appkit.Table // jobs scopes
 	Model *app.History
+	Runs  *RunsPane // Runs scope
 
 	s       *Shell
 	scope   *appkit.Segmented
@@ -60,15 +68,18 @@ func (p *HistoryPane) rows() []app.JobRow {
 // Rows returns the listed rows (smoke checks).
 func (p *HistoryPane) Rows() []app.JobRow { return p.rows() }
 
-// SetFilter filters the listed jobs (substring of SQL or job ID).
+// SetFilter filters every scope: the jobs by substring of SQL or job ID,
+// the runs in the database (see RunsPane.SetFilter).
 func (p *HistoryPane) SetFilter(q string) {
 	p.filter = q
+	p.Runs.SetFilter(q)
 	p.changed()
 }
 
 func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p := &HistoryPane{s: s}
 	p.Model = app.NewHistory(be, objc.Main, p.changed)
+	p.Runs = newRunsPane(s, p.runsChanged)
 
 	p.Table = appkit.NewTable(historySource{p}, appkit.TableOptions{
 		Menu:          p.menu,
@@ -99,7 +110,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		{ID: "user", Title: "User", Width: 160},
 	})
 
-	p.scope = appkit.NewSegmented(historyScopes, func(int) { p.Reload() })
+	p.scope = appkit.NewSegmented(historyScopes, func(int) { p.scopeChanged() })
 	objc.Msg(p.scope.View, "setControlSize:", controlSizeSmall)
 	p.scope.SetFont(historyTabFontSize)
 	p.scope.FitWidths(historyTabPadding, historyTabMinW)
@@ -114,7 +125,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 
 	p.View = appkit.NewView()
 
-	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.Table.Scroll} {
+	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.Table.Scroll, p.Runs.View} {
 		appkit.UseAutoLayout(v)
 		objc.Msg(p.View, "addSubview:", v)
 	}
@@ -141,7 +152,13 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.Equal(appkit.Anchor(p.Table.Scroll, "leadingAnchor"), lead, 0),
 		appkit.Equal(appkit.Anchor(p.Table.Scroll, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(p.Table.Scroll, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.Runs.View, "topAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
+		appkit.Equal(appkit.Anchor(p.Runs.View, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(p.Runs.View, "trailingAnchor"), trail, 0),
+		appkit.Equal(appkit.Anchor(p.Runs.View, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
 	)
+
+	p.showScope()
 
 	return p
 }
@@ -152,7 +169,7 @@ func (p *HistoryPane) HeaderViews() (scope *appkit.Segmented, refresh, count, se
 }
 
 // historyScopes are the scope switcher's labels.
-var historyScopes = []string{"My jobs", "Project jobs"}
+var historyScopes = []string{HistoryScopeRuns: "Runs", HistoryScopeMine: "My jobs", HistoryScopeProject: "Project jobs"}
 
 // ScopeLabels returns the scope switcher's labels (smoke checks).
 func (p *HistoryPane) ScopeLabels() []string {
@@ -164,10 +181,28 @@ func (p *HistoryPane) ScopeLabels() []string {
 	return out
 }
 
-// SetScope selects My jobs (0) or Project jobs (1) and reloads.
+// SetScope selects a scope (HistoryScopeRuns, …) and reloads it.
 func (p *HistoryPane) SetScope(i int) {
 	p.scope.Select(i)
+	p.scopeChanged()
+}
+
+// Scope returns the selected scope.
+func (p *HistoryPane) Scope() int { return p.scope.Selected() }
+
+func (p *HistoryPane) jobsScope() bool { return p.scope.Selected() != HistoryScopeRuns }
+
+func (p *HistoryPane) scopeChanged() {
+	p.showScope()
 	p.Reload()
+	p.updateCount()
+}
+
+// showScope shows the runs list or the jobs table, whichever the scope
+// lists.
+func (p *HistoryPane) showScope() {
+	appkit.SetHidden(p.Table.Scroll, !p.jobsScope())
+	appkit.SetHidden(p.Runs.View, p.jobsScope())
 }
 
 // Shown loads the history the first time the tab is opened.
@@ -178,16 +213,63 @@ func (p *HistoryPane) Shown() {
 	}
 }
 
-// Reload refetches for the billing project and the selected scope.
+// Reload refetches the selected scope: the open query's runs, or the
+// billing project's jobs.
 func (p *HistoryPane) Reload() {
-	p.Model.Reload(p.s.BillingProject(), p.scope.Selected() != historyScopeMine)
+	if !p.jobsScope() {
+		p.Runs.Reload()
+
+		return
+	}
+
+	p.Model.Reload(p.s.BillingProject(), p.scope.Selected() == HistoryScopeProject)
 }
 
-// RefreshIfShown reloads after a run finishes, if the tab was ever opened.
+// RefreshIfShown reloads the jobs after a run finishes, if the tab was
+// ever opened in a jobs scope (the runs list reloads on its own).
 func (p *HistoryPane) RefreshIfShown() {
-	if p.shown {
+	if p.shown && p.jobsScope() {
 		p.Reload()
 	}
+}
+
+// runsChanged shows the runs count in the Runs segment ("Runs (12)",
+// "Runs (200+)" when the list was cut) and, in that scope, the header.
+func (p *HistoryPane) runsChanged() {
+	n, more := p.Runs.Count()
+	p.scope.SetSegmentLabel(HistoryScopeRuns, runsLabel(n, more))
+	p.scope.FitWidths(historyTabPadding, historyTabMinW)
+	p.updateCount()
+}
+
+// runsLabel is the Runs segment's label for n listed runs.
+func runsLabel(n int, more bool) string {
+	switch {
+	case more:
+		return "Runs (" + app.CountInt(int64(n)) + "+)"
+	case n > 0:
+		return "Runs (" + app.CountInt(int64(n)) + ")"
+	}
+
+	return historyScopes[HistoryScopeRuns]
+}
+
+// updateCount writes the header count for the selected scope.
+func (p *HistoryPane) updateCount() {
+	if p.jobsScope() {
+		p.writeJobsCount(len(p.rows()))
+
+		return
+	}
+
+	n, more := p.Runs.Count()
+
+	plus := ""
+	if more {
+		plus = "+"
+	}
+
+	appkit.SetString(p.count, app.CountInt(int64(n))+plus+" runs")
 }
 
 func (p *HistoryPane) changed() {
@@ -211,8 +293,13 @@ func (p *HistoryPane) changed() {
 		p.shownFirst = rows[0].Ref
 	}
 
-	n := len(rows)
+	if p.jobsScope() {
+		p.writeJobsCount(len(rows))
+	}
+}
 
+// writeJobsCount writes the jobs count, the loading state or the error.
+func (p *HistoryPane) writeJobsCount(n int) {
 	switch {
 	case p.Model.Err() != nil:
 		appkit.SetString(p.count, "✕ "+p.Model.Err().Error())
@@ -224,7 +311,7 @@ func (p *HistoryPane) changed() {
 			more = "+"
 		}
 
-		appkit.SetString(p.count, app.Count(uint64(n))+more+" jobs")
+		appkit.SetString(p.count, app.CountInt(int64(n))+more+" jobs")
 	}
 }
 

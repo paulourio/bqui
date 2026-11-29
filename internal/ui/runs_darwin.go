@@ -16,27 +16,48 @@ import (
 
 const runsTimeout = 5 * time.Second
 
-// RunsPane lists the runs of the open query file, newest first.
+// RunsPane lists the runs of the open query file, newest first: History's
+// Runs scope.
 type RunsPane struct {
 	View  objc.ID
 	Table *appkit.Table
 
-	s    *Shell
-	runs []store.Run
-	note objc.ID
-	gen  int
+	s        *Shell
+	runs     []store.Run
+	more     bool   // the list was cut at its bound
+	filter   string // search words (see SetFilter)
+	note     objc.ID
+	gen      int
+	onChange func() // after each reload (counts)
+
+	// One database query at a time: a new Reload cancels the one in
+	// flight, and typing waits runsFilterDelay before reloading.
+	loading   context.Context // the load in flight
+	cancel    context.CancelFunc
+	filterGen int
+	queries   int // database queries started (tests)
 }
+
+// runsFilterDelay is how long the search waits after a keystroke before
+// it queries the database (seconds).
+const runsFilterDelay = 0.15
+
+const (
+	runsEmptyNote   = "Runs of this query appear here."
+	runsNoMatchNote = "No runs match."
+)
 
 // listFit bounds the History and Runs columns: the query column may grow
 // to its former fixed width.
 var listFit = appkit.FitLimits{Max: 420}
 
-func newRunsPane(s *Shell) *RunsPane {
-	p := &RunsPane{s: s}
+func newRunsPane(s *Shell, onChange func()) *RunsPane {
+	p := &RunsPane{s: s, onChange: onChange}
 
 	p.Table = appkit.NewTable(runsSource{p}, appkit.TableOptions{
 		Menu:          p.menu,
 		OnDoubleClick: p.openResults,
+		OnSelect:      p.selected,
 		Copy: func(rows []int) string {
 			var b strings.Builder
 			for _, r := range rows {
@@ -57,7 +78,7 @@ func newRunsPane(s *Shell) *RunsPane {
 		{ID: "job", Title: "Job ID", Width: 260},
 	})
 
-	p.note = appkit.SecondaryLabel("Runs of this query appear here.")
+	p.note = appkit.SecondaryLabel(runsEmptyNote)
 	p.View = appkit.NewView()
 	appkit.AddFilling(p.View, p.Table.Scroll, 0)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
@@ -65,36 +86,90 @@ func newRunsPane(s *Shell) *RunsPane {
 	return p
 }
 
-// Reload loads the open query's runs (off the main thread).
+// Reload loads the open query's runs matching the filter (off the main
+// thread), cancelling a load still in flight.
 func (p *RunsPane) Reload() {
 	p.gen++
-	gen := p.gen
+	gen, filter, file := p.gen, p.filter, p.s.Workspace.Tab().File
+
+	if p.cancel != nil {
+		p.cancel()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
+	p.loading, p.cancel = ctx, cancel
+	p.queries++
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
 		defer cancel()
 
-		runs, _, _ := p.s.Workspace.FileRuns(ctx, "")
+		runs, more, _ := p.s.Workspace.FileRuns(ctx, filter)
 
 		objc.Main(func() {
 			if gen != p.gen {
 				return
 			}
 
-			p.runs = runs
+			p.loading, p.cancel = nil, nil
+			p.runs, p.more = runs, more
 			p.Table.Reload()
 			appkit.SetHidden(p.note, len(runs) > 0)
-			p.s.setRunsCount(len(runs))
 
-			if len(runs) > 0 {
-				p.s.rememberLastRun(p.s.Workspace.Tab().File, runs[0])
+			note := runsEmptyNote
+			if filter != "" {
+				note = runsNoMatchNote
+			}
+
+			appkit.SetString(p.note, note)
+
+			if filter == "" && len(runs) > 0 {
+				p.s.rememberLastRun(file, runs[0])
+			}
+
+			if p.onChange != nil {
+				p.onChange()
 			}
 		})
 	}()
 }
 
+// SetFilter lists only the runs whose SQL or job ID matches q, searched in
+// the database: each word of q matches as a prefix of a word, and "_" and
+// "-" count as word characters (unlike the jobs scopes' substring match).
+// A burst of keystrokes reloads once, runsFilterDelay after the last.
+func (p *RunsPane) SetFilter(q string) {
+	if q == p.filter {
+		return
+	}
+
+	p.filter = q
+	p.filterGen++
+	g := p.filterGen
+
+	appkit.After(runsFilterDelay, func() {
+		if g == p.filterGen {
+			p.Reload()
+		}
+	})
+}
+
+// Count returns how many runs are listed and whether the list was cut.
+func (p *RunsPane) Count() (n int, more bool) { return len(p.runs), p.more }
+
 // Runs returns the listed runs (smoke checks).
 func (p *RunsPane) Runs() []store.Run { return p.runs }
+
+// selected shows a selected run's job in the inspector, as the jobs
+// scopes do.
+func (p *RunsPane) selected(rows []int) {
+	if len(rows) != 1 {
+		return
+	}
+
+	if r, ok := p.run(rows[0]); ok && r.JobID != "" {
+		p.s.Inspector.ShowJob(bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location})
+	}
+}
 
 // NoteView returns the placeholder note label (smoke checks).
 func (p *RunsPane) NoteView() objc.ID { return p.note }
@@ -211,12 +286,6 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 	return appkit.CellText{}
 }
 
-// setRunsCount shows the count in the bottom tab title ("Runs (12)").
-func (s *Shell) setRunsCount(n int) {
-	s.runsCount = n
-	s.fitBottomTabs(true)
-}
-
 // rememberLastRun keeps a file's latest run for its tree tooltip.
 func (s *Shell) rememberLastRun(path string, r store.Run) {
 	if s.lastRuns == nil {
@@ -224,9 +293,4 @@ func (s *Shell) rememberLastRun(path string, r store.Run) {
 	}
 
 	s.lastRuns[path] = r
-}
-
-// TabTitle returns a bottom tab's title (smoke checks).
-func (s *Shell) TabTitle(i int) string {
-	return objc.GoString(objc.Msg(s.tabs.View, "labelForSegment:", int64(i)))
 }
