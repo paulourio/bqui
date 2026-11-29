@@ -51,6 +51,9 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 - bqls cost warning threshold.
 - Result spill limit.
 
+bqui also reads `[ui]` keys from the bqlang user file: editor options, the spill limit and
+how many query snapshots to keep. [docs/settings.md](docs/settings.md) lists them.
+
 ## Build and test
 
 Everything cross-compiles from Linux with `CGO_ENABLED=0`:
