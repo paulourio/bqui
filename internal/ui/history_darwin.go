@@ -344,12 +344,30 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 		return nil
 	}
 
+	return p.jobMenu(r)
+}
+
+// jobMenu is the context menu of a listed job.
+func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 	items := []appkit.MenuItem{
-		{Title: "Open Query in Editor", Symbol: "square.and.pencil", Run: func() { p.openInEditor(i) }},
+		{Title: "Open Query in Editor", Symbol: "square.and.pencil", Run: func() {
+			if r.SQL != "" {
+				p.s.Editor.AppendText(r.SQL)
+			}
+		}},
 		{Title: "Run Again", Symbol: "play", Run: func() { p.s.RunJobAgain(r.Ref, r.SQL) }},
 	}
 
-	items = append(items,
+	// A job's SQL as a read-only document, and its editable copy.
+	hasSQL := strings.TrimSpace(r.SQL) != ""
+	if hasSQL {
+		items = append(items,
+			appkit.MenuItem{Title: "Open SQL", Symbol: "doc.text", Run: func() { p.s.OpenJobDoc(r) }},
+			appkit.MenuItem{Title: "Save to Workbook", Symbol: "tray.and.arrow.down", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
+		)
+	}
+
+	items = append(items, appkit.MenuItem{},
 		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
 		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
 	)
@@ -358,11 +376,20 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 		items = append(items, appkit.MenuItem{Title: "Cancel Job", Symbol: "xmark.octagon", Run: func() { p.s.CancelJob(r.Ref) }})
 	}
 
-	return append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},
+	items = append(items, appkit.MenuItem{},
+		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }})
+
+	if hasSQL {
+		items = append(items, appkit.MenuItem{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }})
+	}
+
+	return append(items,
 		appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
 	)
 }
+
+// Menu returns a listed row's context menu (smoke checks).
+func (p *HistoryPane) Menu(i int) []appkit.MenuItem { return p.menu(i, "") }
 
 func jobConsoleURL(r app.JobRow) string {
 	q := url.Values{"project": {r.Ref.Project}, "j": {"bq:" + r.Ref.Location + ":" + r.Ref.JobID}, "page": {"queryresults"}}

@@ -117,5 +117,5 @@ func copyContentsChecks(rep *Report, r copyContentsResult) {
 	rep.check("workbooks-copy-contents", r.Err == "" && r.Other == r.OtherWant && strings.Contains(r.Other, "other contents") &&
 		!strings.Contains(r.Other, "/* bqui") && r.HasMarker && r.Open == r.OpenWant,
 		"other query copied %q (want %q); open query copied %q (marker %v, editor text %q) %s",
-		firstLines(r.Other, 2), firstLines(r.OtherWant, 2), firstLines(r.Open, 2), r.HasMarker, firstLines(r.OpenWant, 2), r.Err)
+		firstLines(r.Other), firstLines(r.OtherWant), firstLines(r.Open), r.HasMarker, firstLines(r.OpenWant), r.Err)
 }
