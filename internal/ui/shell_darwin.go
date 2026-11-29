@@ -238,7 +238,8 @@ func NewShell(opts Options) (*Shell, error) {
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
 		},
-		OnSyntax: s.onSyntax,
+		OnSyntax:      s.onSyntax,
+		OnDiagnostics: s.onDiagnostics,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
@@ -380,6 +381,7 @@ func (s *Shell) SetBillingProject(project string) {
 	}
 
 	s.Editor.ConfigureLSP(s.lspOptions())
+	s.refreshTables() // queued behind didChangeConfiguration
 	s.rebuildProjectPicker()
 
 	if s.Workbooks != nil && s.sideTabs.Selected() == SidebarWorkbooks {
@@ -691,6 +693,7 @@ func (s *Shell) ApplyUserSettings() {
 
 	opts, warnings := app.EditorOptions(cfg.UI)
 	s.Editor.SetOptions(opts)
+	s.refreshTables() // the open query's configuration may set other defaults
 
 	spill, ok, warning := app.SpillLimit(cfg.UI)
 	if !ok {

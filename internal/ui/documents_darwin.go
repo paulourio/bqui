@@ -31,6 +31,7 @@ func (s *Shell) showDocument() {
 		Key: key, Text: t.SQL, View: view, Path: s.docPath,
 		Line: t.CursorLine, Character: t.CursorCol,
 	})
+	s.followDocument()
 	s.reloadSnippets(false)
 }
 

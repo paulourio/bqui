@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 	restoreExpectFile = "restore-expect.json"
 	restoreLines      = 240
 	restoreCursorLine = 180 // 1-based
+	restoreTable      = "bigquery-public-data.samples.shakespeare"
 	lateEditMarker    = "-- typed right before switching"
 	editorSplit       = 210.0
 	inspectorSplit    = 330.0
@@ -90,6 +92,9 @@ func restoreText() string {
 	for i := 1; i <= restoreLines; i++ {
 		fmt.Fprintf(&b, "SELECT %d AS line_%d;\n", i, i)
 	}
+
+	// A table for the Reference Tables group after relaunch.
+	b.WriteString("SELECT word FROM `" + restoreTable + "`;\n")
 
 	return b.String()
 }
@@ -215,6 +220,7 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.CollapseJobs()
+		s.Workbooks.CollapseTableGroup("reference")
 		s.SelectTab(ui.TabJSON)
 		s.SetSplitPositions(editorSplit, inspectorSplit)
 	})
@@ -365,6 +371,25 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	rep.check("restore-sidebar", side == ui.SidebarWorkbooks, "sidebar section %d", side)
 	rep.check("restore-bottom-tab", tab == ui.TabJSON, "bottom tab %d", tab)
 	rep.check("restore-jobs-collapsed", !jobs, "Job History expanded: %v", jobs)
+
+	var dstOpen, refOpen bool
+
+	onMain(func() {
+		dstOpen, refOpen = s.Workbooks.TableGroupExpanded("destination"), s.Workbooks.TableGroupExpanded("reference")
+	})
+	rep.check("restore-tables-collapsed", !refOpen && dstOpen,
+		"Reference Tables expanded: %v (folded before quitting), Destination Tables expanded: %v", refOpen, dstOpen)
+
+	want := strings.ReplaceAll(restoreTable, ".", "/")
+
+	var refs []string
+
+	listed := waitMain(loadTimeout, func() bool {
+		refs = s.Workbooks.TableGroup("reference")
+
+		return slices.Contains(refs, want)
+	})
+	rep.check("restore-tables-groups", listed, "Reference Tables of the restored query: %q", refs)
 
 	var order []string
 

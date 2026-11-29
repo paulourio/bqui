@@ -93,6 +93,7 @@ func (s *Shell) syncDocPath() {
 		s.docPath = path
 		s.clearEditorRun()
 		s.Editor.SetPath(path)
+		s.followDocument()
 		s.reloadSnippets(false)
 	}
 }

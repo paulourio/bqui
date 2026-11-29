@@ -64,6 +64,7 @@ func (s *Shell) restoreLayout() {
 	s.Explorer.Model.RestoreExpanded(l.Expanded)
 	s.Workbooks.collapsed = slices.Clone(l.CollapsedWorkbooks)
 	s.Workbooks.jobsCollapsed = l.JobsCollapsed
+	s.Workbooks.restoreTableGroups(l.CollapsedTableGroups)
 	s.SelectSidebar(nameIndex(sidebarNames, l.Sidebar, SidebarExplorer))
 	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
 	s.Inspector.schema.SetColumnOrder(l.SchemaColumns)
@@ -155,8 +156,10 @@ func (s *Shell) recordWorkbooksExpansion() {
 		return
 	}
 
-	collapsed, jobs := slices.Clone(s.Workbooks.collapsed), s.Workbooks.jobsCollapsed
-	s.updateUI(func(u *store.UIState) { u.CollapsedWorkbooks, u.JobsCollapsed = collapsed, jobs })
+	collapsed, jobs, groups := slices.Clone(s.Workbooks.collapsed), s.Workbooks.jobsCollapsed, s.Workbooks.collapsedTableGroups()
+	s.updateUI(func(u *store.UIState) {
+		u.CollapsedWorkbooks, u.JobsCollapsed, u.CollapsedTableGroups = collapsed, jobs, groups
+	})
 }
 
 // recordResults saves the results shown when a run finishes.

@@ -95,6 +95,10 @@ func (s *Shell) runBlocked() bool {
 func (s *Shell) onSyntax(hasError bool) {
 	s.syntaxError = hasError
 	s.syncControls()
+
+	if s.Workbooks != nil {
+		s.Workbooks.reloadTables() // the syntax note; nothing is fetched
+	}
 }
 
 func (s *Shell) runEnabled() bool    { return s.controls.Run }

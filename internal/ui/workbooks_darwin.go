@@ -41,7 +41,10 @@ type WorkbooksPane struct {
 	kids    map[uint64][]uint64
 	loadErr error
 
-	jobs jobTree
+	jobs   jobTree
+	tables docTables
+
+	libraryReads int // rebuilds that read the library (tests)
 
 	newWorkbookBtn, newQueryBtn objc.ID
 
@@ -61,8 +64,14 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		OnKey:         p.onKey,
 		OnExpand:      func(id uint64) { p.setCollapsed(id, false) },
 		// Expanding or collapsing may move the selection (to a folded
-		// parent, say): put it back on the open document.
-		OnExpanded: func(uint64) { objc.Main(p.selectCurrent) },
+		// parent, say): put it back on the open document. An opened
+		// table group also reopens its rows (tableGroupOpened).
+		OnExpanded: func(id uint64) {
+			objc.Main(func() {
+				p.tableGroupOpened(id)
+				p.selectCurrent()
+			})
+		},
 		OnCollapse: func(id uint64) {
 			p.setCollapsed(id, true)
 			objc.Main(p.selectCurrent)
@@ -70,8 +79,10 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		// The user may select a workbook (F2, New Query target) while
 		// the tree has focus; afterwards the open query is selected.
 		OnBlur: p.selectCurrent,
+		Copy:   p.copyText,
 	})
 	p.initJobs()
+	p.initTables()
 
 	search := appkit.NewSearchField("Filter", func(q string) {
 		p.filter = strings.ToLower(strings.TrimSpace(q))
@@ -132,10 +143,12 @@ func (p *WorkbooksPane) id(path string) uint64 {
 	return p.next
 }
 
-// Reload rereads the library and refetches the job history.
+// Reload rereads the library, refetches the job history and asks for the
+// open query's tables again.
 func (p *WorkbooksPane) Reload() {
 	p.rebuild()
 	p.ReloadJobs()
+	p.tables.loader.Refresh()
 }
 
 // rebuild rereads the library from disk (it is small: folder listings).
@@ -147,13 +160,15 @@ func (p *WorkbooksPane) rebuild() {
 	}
 
 	p.roots, p.kids, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
+	p.libraryReads++
 
 	if lib := p.s.Workspace.Library(); lib != nil {
 		p.loadErr = p.addLibrary(lib)
 	}
 
 	p.filterJobs()
-	p.Outline.Reload(0)
+	p.rebuildTables()
+	p.reloadOutline(0)
 
 	for _, id := range p.roots {
 		if n, ok := p.nodes[id]; !ok || n.workbook == nil || !slices.Contains(p.collapsed, n.workbook.Name) {
@@ -165,6 +180,10 @@ func (p *WorkbooksPane) rebuild() {
 		p.Outline.Expand(jobsGroupID, false)
 	}
 
+	for role := range tableGroupIDs {
+		p.expandTableGroup(role)
+	}
+
 	if kept != 0 && p.Outline.Selected() != kept {
 		p.selecting = true
 		p.Outline.Select(kept)
@@ -174,8 +193,13 @@ func (p *WorkbooksPane) rebuild() {
 	p.selectCurrent()
 }
 
-// setCollapsed records a workbook or Job History being folded or opened.
+// setCollapsed records a workbook, Job History or a table group row being
+// folded or opened.
 func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
+	if p.setTableFolded(id, collapsed) {
+		return
+	}
+
 	if id == jobsGroupID {
 		if p.jobsCollapsed != collapsed {
 			p.jobsCollapsed = collapsed
@@ -357,7 +381,7 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 // onSelect opens a query when it is selected (one click, like a file
 // browser); selecting the open query again does nothing.
 func (p *WorkbooksPane) onSelect(id uint64) {
-	if p.selecting {
+	if p.tableSelect(id) || p.selecting {
 		return
 	}
 
@@ -393,7 +417,9 @@ func (p *WorkbooksPane) onKey(id uint64, key appkit.Key) bool {
 }
 
 func (p *WorkbooksPane) open(id uint64) {
-	p.jobActivate(id)
+	if !p.tableActivate(id) {
+		p.jobActivate(id)
+	}
 }
 
 func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
@@ -402,6 +428,10 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: p.Reload}
 
 	if items, ok := p.jobMenu(id); ok {
+		return items
+	}
+
+	if items, ok := p.tableMenu(id); ok {
 		return items
 	}
 
@@ -444,6 +474,8 @@ func (s workbooksSource) Children(parent uint64) []uint64 {
 	case 0:
 		out := append([]uint64(nil), p.roots...)
 
+		out = append(out, tableGroupIDs[:]...)
+
 		if p.jobs.model != nil {
 			out = append(out, jobsGroupID)
 		}
@@ -453,12 +485,20 @@ func (s workbooksSource) Children(parent uint64) []uint64 {
 		return p.jobChildren()
 	}
 
+	if ids, ok := p.tableChildren(parent); ok {
+		return ids
+	}
+
 	return p.kids[parent]
 }
 
 func (s workbooksSource) Expandable(id uint64) bool {
 	if id == jobsGroupID {
 		return true
+	}
+
+	if exp, ok := s.p.tableExpandable(id); ok {
+		return exp
 	}
 
 	n, ok := s.p.nodes[id]
@@ -470,6 +510,10 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	p := s.p
 
 	if cell, ok := p.jobCell(id); ok {
+		return cell
+	}
+
+	if cell, ok := p.tableCell(id); ok {
 		return cell
 	}
 
