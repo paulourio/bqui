@@ -264,3 +264,12 @@ func (s *Shell) editCommand(cmd string) {
 		}
 	}
 }
+
+// isOpenQuery reports whether path is the library query in the editor.
+// Opening it again would save and reload it: the reload resets the cursor
+// and, as the saved text differs (a final newline), wipes Monaco's undo.
+func (s *Shell) isOpenQuery(path string) bool {
+	q, ok := s.Workspace.CurrentQuery()
+
+	return ok && q.Path == path
+}

@@ -497,8 +497,14 @@ func (s *Shell) queryTip(q store.Query) string {
 // --- Shell actions ---------------------------------------------------------
 
 // OpenLibraryQuery switches the editor to a library query (the current one
-// is saved first).
+// is saved first). The open query only gets the focus.
 func (s *Shell) OpenLibraryQuery(path string) {
+	if s.isOpenQuery(path) {
+		s.Editor.Focus()
+
+		return
+	}
+
 	if _, err := s.Workspace.Switch(path); err != nil {
 		s.status("✕ " + err.Error())
 
