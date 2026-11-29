@@ -29,13 +29,19 @@ const (
 // When Run is set the item targets a Go callback; otherwise Action is sent
 // through the responder chain (e.g. "copy:", "toggleSidebar:").
 type MenuItem struct {
-	Title   string
-	Action  string
-	Run     func()
-	Key     string // key equivalent; "" for none
-	Mods    uint64 // modifier mask; 0 means Command only (AppKit default)
-	Tag     int64
-	Submenu *Menu
+	Title string
+	// ID names the bqui command the item runs (app.Commands); AppKit
+	// ignores it.
+	ID     string
+	Action string
+	Run    func()
+	Key    string // key equivalent; "" for none
+	Mods   uint64 // modifier mask; 0 means Command only (AppKit default)
+	// NoModifiers makes the key equivalent take no modifier at all (a
+	// bare function key), since Mods 0 means Command.
+	NoModifiers bool
+	Tag         int64
+	Submenu     *Menu
 	// Checked, if set, shows a check mark (refreshed after each Run).
 	Checked func() bool
 	// WorksWhenModal keeps a Run item enabled while a modal window runs.
@@ -131,7 +137,10 @@ func buildItem(it MenuItem) objc.ID {
 		objc.Msg(mi, "setState:", menuState(it.Checked()))
 	}
 
-	if it.Mods != 0 {
+	switch {
+	case it.NoModifiers:
+		objc.Msg(mi, "setKeyEquivalentModifierMask:", uint64(0))
+	case it.Mods != 0:
 		objc.Msg(mi, "setKeyEquivalentModifierMask:", it.Mods)
 	}
 

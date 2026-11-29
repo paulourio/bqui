@@ -3,6 +3,8 @@
 package appkit
 
 import (
+	"github.com/ebitengine/purego"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -134,3 +136,19 @@ func WindowAutosaveKey(name string) string { return "NSWindow Frame " + name }
 
 // SplitAutosaveKey is the user-defaults key of an NSSplitView autosave name.
 func SplitAutosaveKey(name string) string { return "NSSplitView Subview Frames " + name }
+
+var beepFn uintptr
+
+// Beep plays the system alert sound, as a disabled menu item's key does.
+func Beep() {
+	if beepFn == 0 {
+		addr, err := objc.Symbol(objc.AppKit, "NSBeep")
+		if err != nil {
+			return
+		}
+
+		beepFn = addr
+	}
+
+	purego.SyscallN(beepFn)
+}

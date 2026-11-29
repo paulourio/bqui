@@ -27,12 +27,102 @@ func NewWindow(title string, frame Rect) objc.ID {
 	style := WindowStyleTitled | WindowStyleClosable | WindowStyleMiniaturizable |
 		WindowStyleResizable | WindowStyleFullSizeContentView
 
-	w := objc.Msg(objc.Msg(objc.Cls("NSWindow"), "alloc"),
+	w := objc.Msg(objc.Msg(windowClass(), "alloc"),
 		"initWithContentRect:styleMask:backing:defer:", frame, style, backingStoreBuffered, false)
 	objc.Msg(w, "setTitle:", objc.String(title))
 	objc.Msg(w, "setReleasedWhenClosed:", false)
 
 	return w
+}
+
+// KeyEvent is a key-down event offered to a window's key-equivalent
+// handler.
+type KeyEvent struct {
+	Chars     string // charactersIgnoringModifiers (carries Shift: "T", ">")
+	Unshifted string // the same key without Shift; set only with Shift down
+	Flags     uint64 // NSEventModifierFlags
+	Repeat    bool   // an auto-repeat of a held key
+}
+
+const (
+	eventTypeKeyDown uint64 = 10
+	modifierMaskAll  uint64 = 0xffff0000
+)
+
+// keyHandlers maps windows to their key-equivalent handlers.
+var keyHandlers objc.Registry[func(KeyEvent) bool]
+
+// windowClass is NSWindow with a Go performKeyEquivalent:, which AppKit
+// calls for Command, Control and function keys before the first responder
+// (the WKWebView, a text field) and before the main menu. The main window
+// is KVO-observed, which isa-swizzles it to a runtime subclass, so the
+// override calls NSWindow's implementation by name (objc.SendSuperOf).
+var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Method {
+	return []objc.Method{{Sel: "performKeyEquivalent:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) bool {
+		if h, ok := keyHandlers.Get(self); ok && handleKeyEquivalent(self, event, h) {
+			return true
+		}
+
+		return objc.SendSuperOf[bool](self, objc.Cls("NSWindow"), cmd, event)
+	}}}
+})
+
+func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
+	if objc.Send[uint64](event, "type") != eventTypeKeyDown || !objc.Send[bool](window, "isKeyWindow") {
+		return false
+	}
+
+	flags := objc.Send[uint64](event, "modifierFlags")
+	ev := KeyEvent{
+		Chars:  objc.GoString(objc.Msg(event, "charactersIgnoringModifiers")),
+		Flags:  flags,
+		Repeat: objc.Send[bool](event, "isARepeat"),
+	}
+
+	if flags&ModShift != 0 {
+		ev.Unshifted = objc.GoString(objc.Msg(event, "charactersByApplyingModifiers:", flags&modifierMaskAll&^ModShift))
+	}
+
+	return h(ev)
+}
+
+// SetKeyEquivalentHandler has a window made by NewWindow offer key-down
+// key equivalents to h first, while the window is key. h returns true when
+// it consumed the event; otherwise AppKit handles it as usual (the focused
+// view, then the menus). Other windows keep the menus only.
+func SetKeyEquivalentHandler(window objc.ID, h func(KeyEvent) bool) {
+	keyHandlers.Put(window, h)
+}
+
+// SetToolbarToolTip sets the tooltip of a window's toolbar item.
+func SetToolbarToolTip(window objc.ID, id, tip string) {
+	tb := objc.Msg(window, "toolbar")
+	if tb == objc.Nil {
+		return
+	}
+
+	for _, it := range objc.ArrayItems(objc.Msg(tb, "items")) {
+		if objc.GoString(objc.Msg(it, "itemIdentifier")) == id {
+			objc.Msg(it, "setToolTip:", objc.String(tip))
+		}
+	}
+}
+
+// ToolbarToolTip returns the tooltip of a window's toolbar item (tests and
+// smoke checks).
+func ToolbarToolTip(window objc.ID, id string) string {
+	tb := objc.Msg(window, "toolbar")
+	if tb == objc.Nil {
+		return ""
+	}
+
+	for _, it := range objc.ArrayItems(objc.Msg(tb, "items")) {
+		if objc.GoString(objc.Msg(it, "itemIdentifier")) == id {
+			return objc.GoString(objc.Msg(it, "toolTip"))
+		}
+	}
+
+	return ""
 }
 
 // ToolbarItemKind selects how a toolbar item is built.
