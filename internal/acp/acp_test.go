@@ -614,21 +614,7 @@ func TestCloseKillsProcessGroup(t *testing.T) {
 
 	f := newFake(t, fakeacp.Script{SpawnChild: true})
 	a := start(t, f)
-
-	var pid int
-
-	for _, l := range f.lines(t) {
-		var m struct {
-			Child int `json:"child"`
-		}
-		if json.Unmarshal([]byte(l), &m) == nil && m.Child != 0 {
-			pid = m.Child
-		}
-	}
-
-	if pid == 0 {
-		t.Fatal("no child recorded")
-	}
+	pid := childPID(t, f)
 
 	a.Close()
 
@@ -639,6 +625,57 @@ func TestCloseKillsProcessGroup(t *testing.T) {
 		}
 
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// childPID returns the PID of the child the fake recorded.
+func childPID(t *testing.T, f fake) int {
+	t.Helper()
+
+	for _, l := range f.lines(t) {
+		var m struct {
+			Child int `json:"child"`
+		}
+		if json.Unmarshal([]byte(l), &m) == nil && m.Child != 0 {
+			return m.Child
+		}
+	}
+
+	t.Fatal("no child recorded")
+
+	return 0
+}
+
+// A grandchild outside the process group keeps stderr open after the
+// agent exits: the start failure waits stderrDrain for the rest of
+// stderr, then reports what it has.
+func TestEscapedChildHoldsStderr(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, fakeacp.Script{EscapeChild: true, ExitBeforeInit: 3, Stderr: []string{"boom"}})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	began := time.Now()
+	a, err := Start(ctx, f.cmd, Options{})
+	took := time.Since(began)
+
+	pid := childPID(t, f)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	if a != nil {
+		t.Fatal("Start returned an agent")
+	}
+
+	e := wantKind(t, err, KindExited)
+	if !slices.Equal(e.Stderr, []string{"boom"}) {
+		t.Errorf("Stderr = %q", e.Stderr)
+	}
+
+	// The child sleeps a minute; the wait ends at stderrDrain.
+	if took < stderrDrain || took > 10*time.Second {
+		t.Errorf("Start took %v, want about %v", took, stderrDrain)
 	}
 }
 

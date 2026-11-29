@@ -52,6 +52,10 @@ const (
 	// protocolVersion is the ACP version bqui speaks.
 	protocolVersion = 1
 	maxStderrLine   = 1 << 10
+	// stderrDrain bounds the wait for the rest of stderr once the agent
+	// has exited: a grandchild that left the process group can hold the
+	// pipe open for as long as it runs.
+	stderrDrain = time.Second
 )
 
 // cancelGrace is CancelGrace; tests shorten it.
@@ -112,6 +116,7 @@ type Agent struct {
 
 	readerDone chan struct{}
 	exitDone   chan struct{}
+	stderrDone chan struct{} // closed when stderr is read to its end
 	done       chan struct{} // closed when the agent is gone for good
 	exitDesc   string
 }
@@ -183,7 +188,7 @@ func spawn(cmd Command, opts Options) (*Agent, error) {
 		name: name, cmd: c, stdin: inW, log: log, stderr: newRing(StderrBytes),
 		pending: map[int64]chan *message{}, turns: map[string]*turn{},
 		lastUse: time.Now(), readerDone: make(chan struct{}),
-		exitDone: make(chan struct{}), done: make(chan struct{}),
+		exitDone: make(chan struct{}), stderrDone: make(chan struct{}), done: make(chan struct{}),
 	}
 
 	go a.copyStderr(errR)
@@ -192,6 +197,16 @@ func spawn(cmd Command, opts Options) (*Agent, error) {
 	go func() {
 		<-a.readerDone
 		<-a.exitDone
+		// Errors built after done quote the stderr tail: let the copy
+		// reach the lines the agent wrote before it exited.
+		t := time.NewTimer(stderrDrain)
+		select {
+		case <-a.stderrDone:
+		case <-t.C:
+			a.log.Warn("acp stderr still open after exit", "agent", a.name, "waited", stderrDrain)
+			_ = errR.Close() // ends the copy's read
+		}
+		t.Stop()
 		a.failPending()
 		close(a.done)
 	}()
@@ -369,6 +384,7 @@ func (a *Agent) wait() {
 }
 
 func (a *Agent) copyStderr(r *os.File) {
+	defer close(a.stderrDone)
 	defer func() { _ = r.Close() }()
 
 	sc := bufio.NewScanner(io.TeeReader(r, a.stderr))

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -40,6 +41,10 @@ type Script struct {
 	// SpawnChild starts a sleeping child process in the same group and
 	// writes its PID to the record as {"child":pid}.
 	SpawnChild bool `json:"spawnChild,omitempty"`
+	// EscapeChild starts a sleeping child in a session of its own that
+	// keeps the agent's stderr open after the agent exits, and records its
+	// PID as SpawnChild does.
+	EscapeChild bool `json:"escapeChild,omitempty"`
 	// Turns answer session/prompt in order; the last one repeats.
 	Turns []Turn `json:"turns,omitempty"`
 }
@@ -147,7 +152,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if a.script.SpawnChild {
-		a.spawnChild(stderr)
+		a.spawnChild(stderr, nil)
+	}
+
+	if a.script.EscapeChild {
+		a.spawnChild(stderr, &syscall.SysProcAttr{Setsid: true})
 	}
 
 	if s := a.script; s.ExitBeforeInit != 0 {
@@ -167,14 +176,21 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return <-a.exitCode
 }
 
-func (a *agent) spawnChild(stderr io.Writer) {
+// spawnChild starts a sleeping child. With attr set (EscapeChild) it
+// leaves the process group and inherits the agent's stderr.
+func (a *agent) spawnChild(stderr io.Writer, attr *syscall.SysProcAttr) {
 	self, err := os.Executable()
 	if err != nil {
 		return
 	}
 
-	c := exec.Command(self, "-sleep") //nolint:noctx // the child outlives no one: it dies with the process group
+	c := exec.Command(self, "-sleep") //nolint:noctx // a SpawnChild dies with the process group; tests kill an EscapeChild
 	c.Env = os.Environ()
+
+	if attr != nil {
+		c.SysProcAttr = attr
+		c.Stderr = os.Stderr
+	}
 
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(stderr, "fakeacp: child:", err)
