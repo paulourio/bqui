@@ -2,11 +2,11 @@
 
 Compose lets the user type an instruction into a box inside the editor, sends it to an AI coding CLI (Kiro CLI or Antigravity CLI), and applies the answer to the query only after the user reviews it. bqui talks to both CLIs through the Agent Client Protocol (ACP, JSON-RPC over stdio), keeps one warm process per CLI, refuses every tool request, and runs each CLI with bqui's own instructions instead of the user's skills and steering. The answer names its scope (cursor, selection, statement, whole query, or no edit), and bqui merges it with any edits the user made while waiting.
 
-Status: design agreed with the user on 2026-11-28. The ACP client and process supervisor (`internal/acp`) and the fake agent (`cmd/fakeacp`) are built and pass live runs against both CLIs; the prompt, the merge and the editor box are not started. Measurements behind the choices are in [Measurements](#measurements).
+Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP client (`internal/acp`) passes live runs against both CLIs, and the box passes the VM smoke against the fake agent. A few parts of this design are not built yet; [Not built yet](#not-built-yet) lists them. Measurements behind the choices are in [Measurements](#measurements).
 
 ## User flow
 
-The user opens Compose with ⌘I, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. A box opens below the cursor line, or below the selection:
+The user opens Compose with ⌘J, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. ⌘I was the first choice, but bqui already binds it to Insert Reference, and ⌘K starts Monaco's chords (⌘K ⌘C); `keybindings.json` can move `bqui.compose`. A box opens below the cursor line, or below the selection:
 
 ```
  12 │ SELECT user_id, COUNT(*) AS n
@@ -48,7 +48,7 @@ The box is a Monaco view zone, so the editor stays usable while a request runs.
 
 Esc and ⌘⏎ act on Compose only while the focus is inside the box. With the focus in the query text, Esc keeps closing Monaco's suggestions, find and hover widgets, so an Esc meant for them never cancels a request or discards a change, and ⌘⏎ keeps meaning Run.
 
-The draft is per query and held in memory; ⌘I at the same place reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
+The draft is per query and held in memory; ⌘J in the same query reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus.
 
@@ -89,7 +89,7 @@ An app started from Finder does not inherit the shell's `PATH`, so bqui looks fo
 2. `$SHELL -l -c 'command -v kiro-cli'`, run once off the main thread with a 3 s timeout.
 3. `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 
-bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No AI CLI found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, the menu items and ⌘I are removed.
+bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No AI CLI found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, **Compose…** is disabled.
 
 ## Failure handling
 
@@ -127,12 +127,12 @@ Defensive details:
 
 Failures never open a dialog. Each one appears inside the box, keeps the instruction the user typed, and offers the action that fixes it.
 
-- **Menu and shortcut:** **Compose…** and ⌘I stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` removes them.
+- **Menu and shortcut:** **Compose…** and ⌘J stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` disables them.
 - **Checking when the box opens:** opening the box starts the CLI and creates the session in the background (`initialize`, then `session/new`), so a problem shows while the user is still typing, and the first answer arrives about 1 s sooner. Kiro reports a missing login only at `session/new`, which is why the check goes that far. A box closed without sending deletes its session, as every closed box does. The session is reused when the user sends; Send before the start finishes waits for it inside the box.
 - **Retry on return:** when bqui becomes active again while the box shows a login or missing-CLI error, it retries once by itself. The user typically ran `kiro-cli login` in Terminal and switched back.
 - **Another CLI:** **Use agy** (or **Use Kiro**) appears when the other CLI was detected and applies to this request only. bqui never switches CLIs by itself: Kiro sends the query to AWS and Antigravity to Google, and a workplace may allow one vendor and not the other.
 - **Box closed:** a failure for a request whose box is closed, such as an answer that was waiting for another query, becomes one status bar line, "Compose failed in *orders.sql*: Kiro isn't logged in". Clicking it opens that query with the box.
-- **Repeated failures:** after 3 failed starts within a minute, ⌘I opens the box straight into the last error and starts nothing until the user presses Retry.
+- **Repeated failures:** after 3 failed starts within a minute, ⌘J opens the box straight into the last error and starts nothing until the user presses Retry.
 
 | Problem | Box | Actions |
 | :--- | :--- | :--- |
@@ -165,7 +165,7 @@ The capabilities a process reports belong to its login state, and Kiro asks the 
 
 Each request carries four parts, in this order:
 
-1. **Brief**, once per session: a curated GoogleSQL guide of at most 4,000 tokens, vendored in `internal/compose/brief/` and embedded with `go:embed`. It covers the core rules from the `bigquery-googlesql` skill: column projection, partition filters, CTE flattening, chained calls, `WITH()` expressions, `QUALIFY`, `COUNTIF`, `GROUP BY ALL` and the naming class words. It also holds the reply contract, the rule to keep Jinja2/dbt template tags verbatim, and the request for an optional one-line summary. Formatting rules stay out, because bqlang's formatter formats the result. The maintainer target `make update-compose-brief` copies the source text by hand; builds never fetch it. An optional user rules file (`rules` setting) is appended.
+1. **Brief**, once per session: a curated GoogleSQL guide of at most 4,000 tokens, vendored in `internal/compose/brief/` and embedded with `go:embed`. It covers the core rules from the `bigquery-googlesql` skill: column projection, partition filters, CTE flattening, chained calls, `WITH()` expressions, `QUALIFY`, `COUNTIF`, `GROUP BY ALL` and the naming class words. It also holds the reply contract, the rule to keep Jinja2/dbt template tags verbatim, and the request for an optional one-line summary. Formatting rules stay out, because bqlang's formatter formats the result. The brief is `internal/compose/brief/brief.md`, curated by hand from the skill and edited in this repository; builds never fetch it. A test keeps it under 4,000 tokens at three bytes per token, and checks that it names every tag the parser accepts and every marker the prompt uses. An optional user rules file (`rules` setting) is appended.
 2. **Tables**: the metadata of tables the query reads and writes, described below.
 3. **Query**: the document text with markers. The marker pair `⟦STMT⟧ … ⟦/STMT⟧` surrounds the statement that holds the cursor or selection, taken from `bqpls/statements`. Inside it, `⟦CURSOR⟧` marks the cursor when nothing is selected, or `⟦SEL⟧ … ⟦/SEL⟧` marks the selection.
 4. **Instruction**: the user's text.
@@ -190,7 +190,7 @@ The reply may also carry one optional `<summary>` line before the edit tag, one 
 
 ### Table metadata
 
-bqui asks bqpls for the tables the query reads and writes, with their cached metadata, through the request `bqpls/documentTables`. bqlang v1.5.1, which bqui requires, serves that request. bqui still sends the table block only when bqpls advertises `capabilities.experimental.bqplsDocumentTables`, so a build without it degrades instead of failing. Against a bqpls without it, the prompt has no table block, as with `send_schemas = false`, and bqui logs the missing capability once per launch. The model then works from the query text alone: edits that rearrange the query lose little, while edits that bring in new tables or columns may guess at names the parse check cannot catch. bqui also passes the table names written in the instruction (`join with sales.customer_dim`), so they are looked up the same way. A table whose metadata is not cached appears in the prompt as "schema not loaded"; a write target that does not exist yet appears as "not found: will be created".
+bqui asks bqpls for the tables the query reads and writes, with their cached metadata, through the request `bqpls/documentTables`. bqlang v1.5.1, which bqui requires, serves that request (and advertises it as `capabilities.experimental.bqplsDocumentTables`). The bridge does not keep the server's capabilities, so bqui simply sends the request: a bqpls without it answers "method not found", and the prompt goes without a table block, as with `send_schemas = false`, with a line in the log. The model then works from the query text alone: edits that rearrange the query lose little, while edits that bring in new tables or columns may guess at names the parse check cannot catch. bqui also passes the table names written in the instruction (`join with sales.customer_dim`), so they are looked up the same way. A table whose metadata is not cached appears in the prompt as "schema not loaded". bqpls returns no metadata both for an uncached table and for a write target that does not exist yet, so a write target without metadata appears as "schema not loaded, or the table does not exist yet". Tables named in the instruction appear only when the cache holds them, so a false match costs nothing.
 
 The prompt describes tables in DDL-like text, which costs fewer tokens than JSON:
 
@@ -200,7 +200,7 @@ The prompt describes tables in DDL-like text, which costs fewer tokens than JSON
 order_id     INT64 NOT NULL,  -- order business key
 customer_id  STRING,
 items        ARRAY<STRUCT<sku STRING, qty INT64, price_amt NUMERIC>>,
--- write: proj.sales_02_met.customer_order_met  (not found: will be created)
+-- write: proj.sales_02_met.customer_order_met  (schema not loaded, or the table does not exist yet)
 ```
 
 Column names and descriptions leave the machine; `send_schemas = false` turns the table block off.
@@ -332,9 +332,10 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 ## Modules
 
 - `internal/acp`: ACP client and process supervisor. It covers `initialize`, `session/new`, model and config selection, `session/prompt`, `session/cancel` and permission refusal. It also owns the warm process, idle stop, crash restart and the stderr ring.
-- `internal/compose`: pure logic, tested on Linux. It builds the prompt, renders the table block, parses the streamed tags, runs the three-way merge, and holds the agent profiles and the embedded brief.
-- `internal/ui` and `internal/editor/web`: the Monaco box, the diff decorations and the keys, plus the `compose/*` app messages over the existing bridge.
-- bqlang v1.5.1: the `bqpls/documentTables` request, used when bqpls advertises it.
+- `internal/compose`: everything that does not need macOS, tested on Linux. The pure parts build the prompt, render the table block, parse the streamed tags, check and format the answer, and run the three-way merge; the agent profiles, the settings and the embedded brief live here too. `Service` finds and starts the CLIs, one supervisor per profile, and `Controller` turns the page's compose messages into service calls on goroutines; its tests drive the fake agent.
+- `internal/editor/web/bqui-compose.js`: the box, an overlay widget drawn over a view zone, the review's decorations, the Run guard and the switch between queries.
+- `internal/ui/compose_darwin.go`: the controller's host (the bridge to the page, bqpls and the query's print options), the menu item and the settings.
+- bqlang v1.5.1: the `bqpls/documentTables` request; a bqpls without it leaves the table block out.
 
 ## Testing
 
@@ -342,7 +343,7 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 - **Host tests:** the ACP client and supervisor run against the fake agent. The merge, the tag parser and the prompt builder are tested as pure functions against golden files.
 - **Live tests** (build tag `live`, run by hand): the ACP client against real `agy` and `kiro-cli` on the Linux host. Each Kiro run costs credits on the 50-credit free tier, so the suite stays small.
 - **No CLI at all:** a host test and a smoke check run with an empty `PATH` and `agent = "auto"`. The app must launch, run queries and open the box with the "No AI CLI found" message. A second check points `command` at a binary that exits at once.
-- **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` drives the box, the review, Stop, a timeout and a conflict against the fake agent.
+- **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` runs the bqui binary itself as the fake agent (`--fake-acp`) and drives the box: open, an edit under review, Run held during the review, Accept, Stop, a text answer, Discard, and a deleted session per closed box. Timeouts and conflicts are covered by the host tests of `internal/acp` and `internal/compose`.
 
 ## To verify during implementation
 
@@ -350,7 +351,17 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 - How Antigravity reports a missing login. Its credentials survived both an empty `--gemini-dir` and a temporary `HOME`, so they live outside those folders, probably in the OS keyring; only a real `agy` logout can test it. Kiro's case is settled; see [Login failures](#login-failures).
 - How each CLI reports exhausted credits or a rate limit.
 - Whether provider prompt caching carries across new sessions, which decides what the brief costs per box.
-- Whether ⌘I is free in Monaco 0.57. Monaco may bind it to suggestions as a secondary key; Ctrl+Space would stay for suggestions.
+- How the answer feels on a long statement: a 300-line `<replace_statement>` streams for many seconds on a small model. The find/replace tag under [Roadmap after the first version](#roadmap-after-the-first-version) waits on this measurement.
+
+## Not built yet
+
+These parts of the design are not in the first version:
+- **Cost check:** the review shows no dry-run cost change and no dropped-partition warning.
+- **Status bar:** an answer that arrives while its query is not shown waits and merges when the query is shown again, but the status bar does not say "Compose ready in *orders.sql*", and a failure in a closed box is not reported there.
+- **Retry on return** to the app after a login, and the **Open Terminal** action. **Copy command** is there.
+- **Model picker** in the box: the box names the model; `model` in `[ui.compose.agents.<key>]` changes it.
+- **"No CLI at all" smoke check** with an empty `PATH`. A host test covers the error the box shows.
+- The instruction field is a single line.
 
 ## Rejected alternatives
 

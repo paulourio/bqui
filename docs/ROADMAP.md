@@ -715,8 +715,8 @@ What had shipped, and where it differed from the plan below:
 
 ### M17 — Compose: inline AI edits through Kiro CLI and Antigravity CLI
 
-**Status: designed 2026-11-28; the ACP client, supervisor and fake agent built 2026-11-29 and passing against both CLIs.** The spec is [compose.md](compose.md).
-- **Trigger:** ⌘I or **Compose…** in the editor's context menu opens an instruction box inside the editor.
+**Status: designed 2026-11-28; built 2026-11-29. The ACP client passes live runs against both CLIs, and the box passes the VM smoke against the fake agent; compose.md lists what is not built yet.** The spec is [compose.md](compose.md).
+- **Trigger:** ⌘J (⌘I is Insert Reference) or **Compose…** in the editor's context menu opens an instruction box inside the editor.
 - **Agents:** bqui talks ACP to a warm `kiro-cli acp` or `agy acp` process, refuses every tool request, and runs it in its own folder without the user's skills or steering: `agy` with an empty `--gemini-dir`, Kiro with its own `HOME`, which cut a prompt from 0.115 to 0.008 credits.
 - **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, in bqlang v1.5.1), and the query with cursor, selection and statement markers.
 - **Reply:** one scope tag picks the edit — insert at cursor, replace selection, statement or document, or a text answer — with an optional one-line summary; template tags are kept verbatim.
@@ -726,8 +726,9 @@ What had shipped, and where it differed from the plan below:
 - **Steps:**
   1. **Done:** bqlang v1.5.1 ships `bqpls/documentTables`. The prompt still adds the table block only when bqpls advertises it, and goes without it otherwise, as with `send_schemas = false`.
   2. **Done:** `internal/acp` and `cmd/fakeacp`, with host tests that cross every bound and `live` tests against both CLIs.
-  3. `internal/compose`: brief, prompt, tag parser, three-way merge.
-  4. Editor box, review and settings; VM smoke against the fake agent.
+  3. **Done:** `internal/compose`: profiles and launch folders, brief, prompt and table block, tag parser, parse check and formatting, three-way merge, the service and the controller behind the box.
+  4. **Done:** the editor box, review and settings, with 10 VM smoke checks against the fake agent (the bqui binary run with `--fake-acp`).
+  5. Not built yet: the cost check, the status bar lines, retry on return, the model picker, the empty-`PATH` smoke check (compose.md, "Not built yet").
 - **Later:**
   - An evaluation set of 15–20 SQL tasks with automatic checks, run by hand against both CLIs before the brief or default model changes (shared with M18).
   - A `bquictl compose check` diagnostic that exercises detection, login, one prompt and one completion (shared with M18).
