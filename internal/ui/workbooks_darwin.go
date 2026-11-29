@@ -81,10 +81,7 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 	})
 	p.initTables()
 
-	search := appkit.NewSearchField("Filter", func(q string) {
-		p.filter = strings.ToLower(strings.TrimSpace(q))
-		p.rebuild()
-	})
+	search := appkit.NewSearchField("Filter", p.SetFilter)
 
 	newWorkbook := symbolButton("folder.badge.plus", s.shortcutTip("New Workbook", "bqui.newWorkbook"), s.NewWorkbook)
 	newQuery := symbolButton("square.and.pencil", s.shortcutTip("New Query", "bqui.newQuery"), s.NewQuery)

@@ -869,6 +869,21 @@ var baselineRequiredChecks = []string{
 	"ax-AXOutline",
 	"ax-AXSplitGroup",
 	"ax-AXToolbar",
+	// The Workbooks table groups and job documents from History.
+	"tables-groups",
+	"tables-roles",
+	"tables-inspector",
+	"tables-menu",
+	"tables-live-edit",
+	"tables-switch",
+	"tables-unfold",
+	"tables-syntax",
+	"tables-filter",
+	"tables-cut",
+	"tables-reset-layout",
+	"jobs-history-menu",
+	"jobs-open-readonly",
+	"jobs-save-to-workbook",
 }
 
 // baselineDiagnosticChecks lists additional pre-M4 smoke checks emitted by

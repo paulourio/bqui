@@ -188,6 +188,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	kus := keysUserFlow(s)
 	phase("zoom")
 	zm := zoomFlow(s)
+	phase("doc tables") // after zoom: both end with Reset Layout
+	dt := docTablesFlow(s, dir)
 	phase("graph minimap")
 	mm := minimapFlow(s, dir)
 	phase("controls")
@@ -249,6 +251,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		keysChecks(rep, kys)
 		keysUserChecks(rep, kus)
 		zoomChecks(rep, zm)
+		docTablesChecks(rep, dt)
 		minimapChecks(rep, mm)
 		autofitChecks(rep, af)
 		controlsChecks(rep, ctl)

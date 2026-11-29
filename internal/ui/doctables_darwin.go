@@ -561,6 +561,24 @@ func (p *WorkbooksPane) TablesMenu(id uint64) []appkit.MenuItem {
 	return items
 }
 
+// RootTitles lists the titles of the tree's top-level rows.
+func (p *WorkbooksPane) RootTitles() []string {
+	src := workbooksSource{p}
+
+	var out []string
+	for _, id := range src.Children(0) {
+		out = append(out, src.Cell(id).Title)
+	}
+
+	return out
+}
+
+// SetFilter filters the tree as typing in its search field does.
+func (p *WorkbooksPane) SetFilter(q string) {
+	p.filter = strings.ToLower(strings.TrimSpace(q))
+	p.rebuild()
+}
+
 // TablesStatus reports the loader's state.
 func (p *WorkbooksPane) TablesStatus() app.DocTablesStatus { return p.tables.loader.Status() }
 
