@@ -62,6 +62,9 @@ type Workspace struct {
 	cursorOnly bool
 	saveErr    error
 	saveCount  int
+
+	snaps    *snapshotWriter // nil without a DB
+	runNotes map[int]runNote // editor runs still going, by run ID
 }
 
 // shownDoc is a document the editor showed: its key and file.
@@ -80,6 +83,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	}
 
 	w := &Workspace{opts: opts, tab: store.Tab{ID: DefaultTabID, Title: "Untitled", SQL: opts.InitialSQL}}
+	w.snaps = newSnapshotWriter(opts.DB, opts.Logger)
 
 	if opts.DB == nil {
 		return w, w.adopt()
