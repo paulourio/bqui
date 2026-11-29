@@ -1,0 +1,288 @@
+package chart
+
+import (
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/numfmt"
+)
+
+func ticksOf(lo, hi float64, n int) []float64 {
+	_, _, _, vs := linearLayout(lo, hi, n, false)
+
+	return vs
+}
+
+func near(a, b []float64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range a {
+		if math.Abs(a[i]-b[i]) > 1e-12*math.Max(1, math.Abs(b[i])) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// TestLinearReference uses values of d3-array's ticks (probed).
+func TestLinearReference(t *testing.T) {
+	t.Parallel()
+
+	tenths := []float64{0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1}
+	fifths := []float64{0, 0.2, 0.4, 0.6, 0.8, 1}
+	cases := []struct {
+		lo, hi float64
+		n      int
+		want   []float64
+	}{
+		{0, 1, 10, tenths},
+		{0, 1, 8, tenths},
+		{0, 1, 7, fifths},
+		{0, 1, 4, fifths},
+		{0, 1, 3, []float64{0, 0.5, 1}},
+		{0, 1, 2, []float64{0, 0.5, 1}},
+		{0, 1, 1, []float64{0, 1}},
+		{-10, 10, 10, []float64{-10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10}},
+		{105, 543, 5, []float64{200, 300, 400, 500}},
+		{-543, -105, 5, []float64{-500, -400, -300, -200}},
+		{0.001, 0.0037, 5, []float64{0.001, 0.0015, 0.002, 0.0025, 0.003, 0.0035}},
+		{0, 1234567, 6, []float64{0, 200000, 400000, 600000, 800000, 1000000, 1200000}},
+	}
+
+	for _, c := range cases {
+		if got := ticksOf(c.lo, c.hi, c.n); !near(got, c.want) {
+			t.Errorf("ticks(%v, %v, %d) = %v, want %v", c.lo, c.hi, c.n, got, c.want)
+		}
+	}
+
+	lo, hi, st, _ := linearLayout(105, 543, 5, true)
+	if lo != 100 || hi != 600 || st.value() != 100 {
+		t.Errorf("nice(105, 543, 5) = [%v, %v] step %v, want [100, 600] step 100", lo, hi, st.value())
+	}
+}
+
+// TestLinearExtremes: exact tick values where d3's float products drift.
+func TestLinearExtremes(t *testing.T) {
+	t.Parallel()
+
+	got := ticksOf(1e-300, 5e-300, 4)
+	if want := []float64{1e-300, 2e-300, 3e-300, 4e-300, 5e-300}; !slices.Equal(got, want) {
+		t.Errorf("ticks(1e-300, 5e-300) = %v, want %v", got, want)
+	}
+
+	if got := ticksOf(1e-315, 5e-315, 4); len(got) == 0 || got[0] != 1e-315 {
+		t.Errorf("ticks(1e-315, 5e-315) = %v", got)
+	}
+
+	for _, v := range ticksOf(1e300, 1.7e308, 5) {
+		if mant, _, _ := strings.Cut(strconv.FormatFloat(v, 'e', -1, 64), "e"); len(mant) > 3 {
+			t.Errorf("tick %v is not a round number", v)
+		}
+	}
+
+	a := Linear(Domain{1e300, 1.7e308}, Space{ExtentPx: 600}, LinearOptions{Nice: true})
+	if a.Scale.Domain.Max != 1.7e308 || len(a.Ticks) == 0 {
+		t.Errorf("overflowing nice end: domain %+v, %d ticks", a.Scale.Domain, len(a.Ticks))
+	}
+}
+
+func TestLinearDomains(t *testing.T) {
+	t.Parallel()
+
+	sp := Space{ExtentPx: 400}
+	cases := []struct {
+		d      Domain
+		o      LinearOptions
+		lo, hi float64
+	}{
+		{Domain{0, 0}, LinearOptions{}, -1, 1},
+		{Domain{5, 5}, LinearOptions{}, 4.5, 5.5},
+		{Domain{5e-324, 5e-324}, LinearOptions{}, -1, 1},
+		{Domain{math.MaxFloat64, math.MaxFloat64}, LinearOptions{}, math.MaxFloat64 * 0.9, math.MaxFloat64},
+		{Domain{-math.MaxFloat64, -math.MaxFloat64}, LinearOptions{}, -math.MaxFloat64, -math.MaxFloat64 * 0.9},
+		{Domain{3, 7}, LinearOptions{IncludeZero: true}, 0, 7},
+		{Domain{-7, -3}, LinearOptions{IncludeZero: true}, -7, 0},
+		{Domain{0, 10}, LinearOptions{Pad: 0.1}, -1, 11},
+		{Domain{0, 10}, LinearOptions{Pad: 9}, -5, 15},
+		{Domain{0.3, 9.7}, LinearOptions{Nice: true}, 0, 10},
+		{Domain{-3.5, 9.7}, LinearOptions{Nice: true}, -4, 10},
+	}
+
+	for _, c := range cases {
+		a := Linear(c.d, sp, c.o)
+		if d := a.Scale.Domain; math.Abs(d.Min-c.lo) > 1e-9*math.Abs(c.lo) || math.Abs(d.Max-c.hi) > 1e-9*math.Abs(c.hi) {
+			t.Errorf("%+v %+v: domain %+v, want [%v, %v]", c.d, c.o, d, c.lo, c.hi)
+		}
+
+		checkTicks(t, a)
+	}
+
+	full := Linear(Domain{-math.MaxFloat64, math.MaxFloat64}, sp, LinearOptions{Nice: true})
+	checkTicks(t, full)
+
+	if len(full.Ticks) == 0 {
+		t.Error("full float64 range: no ticks")
+	}
+}
+
+func TestLinearExtent(t *testing.T) {
+	t.Parallel()
+
+	for _, e := range []float64{0, -10, math.NaN(), math.Inf(1)} {
+		if a := Linear(Domain{0, 1}, Space{ExtentPx: e}, LinearOptions{}); len(a.Ticks) != 0 {
+			t.Errorf("extent %v: %d ticks", e, len(a.Ticks))
+		}
+	}
+
+	for _, d := range []Domain{{1, 0}, {math.NaN(), 1}, {0, math.Inf(1)}} {
+		if a := Linear(d, Space{ExtentPx: 100}, LinearOptions{}); len(a.Ticks) != 0 {
+			t.Errorf("domain %+v: %d ticks", d, len(a.Ticks))
+		}
+	}
+
+	a := Linear(Domain{0, 1}, Space{ExtentPx: 1e9}, LinearOptions{})
+	if a.Scale.To != MaxExtentPx || len(a.Ticks) > MaxTicks {
+		t.Errorf("huge extent: range to %v, %d ticks", a.Scale.To, len(a.Ticks))
+	}
+}
+
+func TestLinearLabels(t *testing.T) {
+	t.Parallel()
+
+	a := Linear(Domain{0, 1234567}, Space{ExtentPx: 600}, LinearOptions{Nice: true})
+
+	var labels []string
+	for _, tk := range a.Ticks {
+		labels = append(labels, tk.Label)
+	}
+
+	if got := strings.Join(labels, " "); got != "0 200,000 400,000 600,000 800,000 1,000,000 1,200,000 1,400,000" {
+		t.Errorf("labels: %s", got)
+	}
+
+	wide := Space{ExtentPx: 400, LabelPx: func(string) float64 { return 200 }}
+	if a := Linear(Domain{0, 1}, wide, LinearOptions{}); len(a.Ticks) > 2 {
+		t.Errorf("200 pt labels on 400 pt: %d ticks", len(a.Ticks))
+	}
+
+	vert := Linear(Domain{0, 100}, Space{ExtentPx: 300, Vertical: true}, LinearOptions{})
+	if vert.Scale.From != 300 || vert.Scale.To != 0 || vert.Ticks[0].Pos != 300 {
+		t.Errorf("vertical scale %+v, first tick %+v", vert.Scale, vert.Ticks[0])
+	}
+
+	bad := Linear(Domain{0, 1}, Space{ExtentPx: 300}, LinearOptions{Format: numfmt.Currency("")})
+	if len(bad.Ticks) == 0 || bad.Ticks[0].Label != "" {
+		t.Errorf("invalid format: %+v", bad.Ticks)
+	}
+
+	mib := float64(1 << 20)
+
+	bytes := Linear(Domain{0, 1000 * mib}, Space{ExtentPx: 600}, LinearOptions{Format: numfmt.Bytes(numfmt.IEC)})
+	labels = labels[:0]
+
+	for _, tk := range bytes.Ticks {
+		labels = append(labels, tk.Label)
+	}
+
+	if got := strings.Join(labels, ", "); got != "0 MiB, 200 MiB, 400 MiB, 600 MiB, 800 MiB, 1,000 MiB" {
+		t.Errorf("byte labels: %s", got)
+	}
+}
+
+func TestScale(t *testing.T) {
+	t.Parallel()
+
+	s := Scale{Domain: Domain{10, 20}, From: 100, To: 0}
+	if s.Pos(10) != 100 || s.Pos(20) != 0 || s.Pos(15) != 50 || s.Value(50) != 15 {
+		t.Errorf("flipped scale: %v %v %v %v", s.Pos(10), s.Pos(20), s.Pos(15), s.Value(50))
+	}
+
+	z := Scale{Domain: Domain{3, 3}, From: 0, To: 10}
+	if z.Pos(3) != 5 || z.Pos(100) != 5 {
+		t.Error("zero span does not map to the middle")
+	}
+
+	full := Scale{Domain: Domain{-math.MaxFloat64, math.MaxFloat64}, From: 0, To: 10}
+	if full.Pos(0) != 5 || full.Value(5) != 0 {
+		t.Errorf("full range: %v, %v", full.Pos(0), full.Value(5))
+	}
+}
+
+func TestDomainOf(t *testing.T) {
+	t.Parallel()
+
+	d, ok := DomainOf([]float64{math.NaN(), 3, math.Inf(1), -2, math.Inf(-1), 7})
+	if !ok || d != (Domain{-2, 7}) {
+		t.Errorf("DomainOf = %+v, %v", d, ok)
+	}
+
+	if _, ok := DomainOf([]float64{math.NaN()}); ok {
+		t.Error("all NaN: ok")
+	}
+
+	vs := make([]float64, MaxInputPoints+1)
+	vs[MaxInputPoints] = 99
+
+	if d, _ := DomainOf(vs); d.Max != 0 {
+		t.Errorf("read past MaxInputPoints: %+v", d)
+	}
+
+	vs[MaxInputPoints-1] = 98
+	if d, _ := DomainOf(vs); d.Max != 98 {
+		t.Errorf("last point under the cap ignored: %+v", d)
+	}
+}
+
+// checkTicks asserts the axis invariants.
+func checkTicks(t *testing.T, a Axis) {
+	t.Helper()
+
+	if len(a.Ticks) > MaxTicks {
+		t.Fatalf("%d ticks", len(a.Ticks))
+	}
+
+	for i, tk := range a.Ticks {
+		if math.IsNaN(tk.Value) || math.IsInf(tk.Value, 0) || tk.Value < a.Scale.Domain.Min || tk.Value > a.Scale.Domain.Max {
+			t.Fatalf("tick %v outside %+v", tk.Value, a.Scale.Domain)
+		}
+
+		if i > 0 && tk.Value <= a.Ticks[i-1].Value {
+			t.Fatalf("ticks not increasing: %v after %v", tk.Value, a.Ticks[i-1].Value)
+		}
+	}
+}
+
+func FuzzLinear(f *testing.F) {
+	f.Add(0.0, 1.0, 400.0, uint8(0))
+	f.Add(1e-300, 5e-300, 600.0, uint8(1))
+	f.Add(1e-315, 5e-315, 600.0, uint8(3))
+	f.Add(1e300, 1.7e308, 900.0, uint8(1))
+	f.Add(-math.MaxFloat64, math.MaxFloat64, 100.0, uint8(1))
+	f.Add(5.0, 5.0, 10.0, uint8(2))
+
+	f.Fuzz(func(t *testing.T, lo, hi, extent float64, opts uint8) {
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+
+		o := LinearOptions{Nice: opts&1 != 0, IncludeZero: opts&2 != 0, Pad: float64(opts>>4) / 30}
+		a := Linear(Domain{lo, hi}, Space{ExtentPx: extent}, o)
+		checkTicks(t, a)
+
+		if len(a.Ticks) == 0 || o.Nice {
+			return
+		}
+
+		// Without Nice the ticks reach within one step of each end.
+		d := a.Scale.Domain
+		if a.Ticks[0].Value-d.Min > a.Step*(1+1e-9) || d.Max-a.Ticks[len(a.Ticks)-1].Value > a.Step*(1+1e-9) {
+			t.Fatalf("ticks %v leave a gap over one step %v in %+v", a.Ticks, a.Step, d)
+		}
+	})
+}

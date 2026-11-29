@@ -1,0 +1,5 @@
+go test fuzz v1
+float64(4.99999999e-315)
+float64(5e-315)
+float64(63.71428571428571)
+byte('\x00')

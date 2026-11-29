@@ -1,0 +1,224 @@
+// Package chart computes what a chart view draws, without drawing it:
+// scales from data to pixels, axis ticks with labels that fit the pixel
+// extent, and (in later files) series downsampled to the pixel width.
+// Labels are formatted by numfmt. It is UI-agnostic and tested on Linux.
+//
+// Axis functions are cheap and bounded (at most MaxFitPasses layouts of
+// at most MaxTicks labels), so a view may call them during layout.
+// Functions proportional to the data say so and run off the main thread.
+//
+// Every input is bounded: MaxTicks ticks per axis, MaxExtentPx points of
+// axis length, MaxInputPoints values read from a series.
+package chart
+
+import "math"
+
+// Limits.
+const (
+	// MaxTicks caps the ticks of one axis.
+	MaxTicks = 50
+	// MaxExtentPx caps the axis length; longer extents are clamped, and
+	// zero, negative or non-finite ones give an axis without ticks.
+	MaxExtentPx = 65536
+	// MaxInputPoints caps the values read from one series (16 MiB of x, y
+	// pairs); the rest are ignored and the caller says so.
+	MaxInputPoints = 1 << 20
+	// MaxFitPasses caps the layouts tried while fitting labels.
+	MaxFitPasses = 4
+)
+
+const (
+	defaultRunePx   = 7  // horizontal label width per rune without LabelPx
+	defaultHeightPx = 14 // vertical label height without LabelPx
+	defaultGapPx    = 12
+)
+
+// Domain is a closed range of data values, Min ≤ Max, both finite.
+type Domain struct{ Min, Max float64 }
+
+func (d Domain) valid() bool {
+	return !math.IsNaN(d.Min) && !math.IsNaN(d.Max) && !math.IsInf(d.Min, 0) && !math.IsInf(d.Max, 0) && d.Min <= d.Max
+}
+
+// DomainOf is the range of the finite values of vs (NaN and ±Inf are
+// skipped), reading at most MaxInputPoints of them; ok is false when none
+// is finite. It is proportional to len(vs): call it off the main thread.
+func DomainOf(vs []float64) (d Domain, ok bool) {
+	vs = vs[:min(len(vs), MaxInputPoints)]
+	d = Domain{Min: math.Inf(1), Max: math.Inf(-1)}
+
+	for _, v := range vs {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+
+		d.Min, d.Max, ok = min(d.Min, v), max(d.Max, v), true
+	}
+
+	if !ok {
+		return Domain{}, false
+	}
+
+	return d, true
+}
+
+// Scale maps a domain onto the pixel range From → To; To < From flips a
+// vertical axis. A zero-span domain maps every value to the middle.
+type Scale struct {
+	Domain   Domain
+	From, To float64
+}
+
+// Pos is the pixel position of v.
+func (s Scale) Pos(v float64) float64 {
+	span := s.Domain.Max/2 - s.Domain.Min/2 // halves: the span may overflow
+	if span == 0 {
+		return (s.From + s.To) / 2
+	}
+
+	return s.From + (v/2-s.Domain.Min/2)/span*(s.To-s.From)
+}
+
+// Value is the data value at pixel px, the inverse of Pos.
+func (s Scale) Value(px float64) float64 {
+	if s.To == s.From {
+		return s.Domain.Min
+	}
+
+	t := (px - s.From) / (s.To - s.From)
+
+	return s.Domain.Min + t*(s.Domain.Max/2-s.Domain.Min/2)*2
+}
+
+// Space is the room an axis has for its labels.
+type Space struct {
+	ExtentPx float64 // axis length in points
+	Vertical bool
+	// LabelPx measures a label along the axis: width when horizontal,
+	// height when vertical. Nil means 7 pt per rune horizontally and
+	// 14 pt vertically.
+	LabelPx func(string) float64
+	GapPx   float64 // minimum room between labels; 0 means 12 pt
+}
+
+// extent is the clamped axis length; ok is false when there is no room.
+func (sp Space) extent() (float64, bool) {
+	e := sp.ExtentPx
+	if math.IsNaN(e) || math.IsInf(e, 0) || e <= 0 {
+		return 0, false
+	}
+
+	return min(e, MaxExtentPx), true
+}
+
+func (sp Space) labelSize(s string) float64 {
+	if sp.LabelPx != nil {
+		return sp.LabelPx(s)
+	}
+
+	if sp.Vertical {
+		return defaultHeightPx
+	}
+
+	return defaultRunePx * float64(len([]rune(s)))
+}
+
+func (sp Space) gap() float64 {
+	if sp.GapPx > 0 {
+		return sp.GapPx
+	}
+
+	return defaultGapPx
+}
+
+func (sp Space) widest(labels []string) float64 {
+	w := 0.0
+	for _, l := range labels {
+		w = max(w, sp.labelSize(l))
+	}
+
+	return w
+}
+
+func (sp Space) scale(lo, hi, ext float64) Scale {
+	if sp.Vertical {
+		return Scale{Domain: Domain{lo, hi}, From: ext, To: 0}
+	}
+
+	return Scale{Domain: Domain{lo, hi}, From: 0, To: ext}
+}
+
+// Tick is one axis tick.
+type Tick struct {
+	Value float64
+	Pos   float64 // pixels along the axis
+	Label string
+}
+
+// Axis is a laid-out axis.
+type Axis struct {
+	Scale Scale  // the final domain mapped onto [0, ExtentPx], flipped when Vertical
+	Ticks []Tick // strictly increasing, inside Scale.Domain, at most MaxTicks
+	Step  float64
+}
+
+// layout is one attempt at ticks for a target count.
+type layout struct {
+	lo, hi float64
+	values []float64
+	labels []string
+	step   float64
+}
+
+// targetCount is how many labels of size w fit along ext.
+func targetCount(ext, w, gap float64) int {
+	n := math.Floor(ext / (w + gap))
+	if !(n >= 1) { // also NaN
+		return 1
+	}
+
+	return int(min(n, MaxTicks))
+}
+
+// fit lays out ticks with the largest target count whose labels do not
+// overlap, starting from labels of size w0 and trying at most
+// MaxFitPasses counts.
+func (sp Space) fit(ext, w0 float64, lay func(n int) layout) Axis {
+	gap := sp.gap()
+	n := targetCount(ext, w0, gap)
+
+	var (
+		l  layout
+		sc Scale
+	)
+
+	for range MaxFitPasses {
+		l = lay(n)
+		sc = sp.scale(l.lo, l.hi, ext)
+		room := minSpacing(sc, l.values)
+		need := sp.widest(l.labels) + gap
+
+		if room >= need || n == 1 {
+			break
+		}
+
+		n = max(1, min(n-1, int(float64(n)*room/need)))
+	}
+
+	ticks := make([]Tick, len(l.values))
+	for i, v := range l.values {
+		ticks[i] = Tick{Value: v, Pos: sc.Pos(v), Label: l.labels[i]}
+	}
+
+	return Axis{Scale: sc, Ticks: ticks, Step: l.step}
+}
+
+// minSpacing is the smallest pixel distance between neighbouring values.
+func minSpacing(sc Scale, vs []float64) float64 {
+	room := math.Inf(1)
+	for i := 1; i < len(vs); i++ {
+		room = min(room, math.Abs(sc.Pos(vs[i])-sc.Pos(vs[i-1])))
+	}
+
+	return room
+}
