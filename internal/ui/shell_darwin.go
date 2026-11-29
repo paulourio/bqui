@@ -520,7 +520,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "New Query", Key: "n", Run: s.NewQuery},
 			{Title: "Open…", Key: "o", Run: s.ChooseQuery},
 			{},
-			{Title: "Save", Key: "s", Run: func() { s.SaveQuery() }},
+			{Title: "Save", Key: "s", Run: s.SaveNow},
 			{Title: "Save As…", Key: "s", Mods: cmd | shift, Run: func() { s.SaveQueryAs() }},
 			{Title: "Save Job SQL to Workbook", Run: func() { s.SaveJobDocToWorkbook() }},
 			{Title: "New Workbook", Key: "n", Mods: cmd | shift, Run: func() { s.NewWorkbook() }},

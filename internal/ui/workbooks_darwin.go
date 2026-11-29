@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -802,12 +801,7 @@ func (s *Shell) CopyQueryContents(path string) {
 		return
 	}
 
-	var once sync.Once
-
-	done := func() { once.Do(copyText) }
-
-	s.Editor.Flush(done)
-	appkit.After(quitFlushTimeout, done)
+	s.afterEditorReports(copyText)
 }
 
 // QueryMenu returns a library query's context menu (smoke checks).

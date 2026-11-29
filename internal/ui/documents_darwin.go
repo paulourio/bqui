@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // quitFlushTimeout bounds the wait for the editor's last reports when
@@ -52,10 +53,33 @@ func (s *Shell) onView(doc, state string) {
 // state within the debounce), then calls reply. reply runs once, after
 // the reports arrive or a timeout.
 func (s *Shell) PrepareQuit(reply func()) {
+	s.afterEditorReports(reply)
+}
+
+// afterEditorReports asks the editor for its pending reports and calls fn
+// once, on the main thread, when they arrived or after quitFlushTimeout.
+func (s *Shell) afterEditorReports(fn func()) {
 	var once sync.Once
 
-	done := func() { once.Do(reply) }
+	done := func() { once.Do(fn) }
 
 	s.Editor.Flush(done)
 	appkit.After(quitFlushTimeout, done)
+}
+
+// SaveNow saves the open query with the text the editor shows, including
+// keystrokes still in the page's debounce (File ▸ Save, ⌘S). The save runs
+// on the next main-loop turn, outside WebKit's message callback, because
+// Save As runs a modal panel. It is skipped when another document opened
+// meanwhile.
+func (s *Shell) SaveNow() {
+	key := s.Workspace.DocKey()
+
+	s.afterEditorReports(func() {
+		objc.Main(func() {
+			if s.Workspace.DocKey() == key {
+				s.SaveQuery()
+			}
+		})
+	})
 }
