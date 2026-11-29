@@ -190,7 +190,7 @@ The reply may also carry one optional `<summary>` line before the edit tag, one 
 
 ### Table metadata
 
-bqui asks bqpls for the tables the query reads and writes, with their cached metadata, through the request `bqpls/documentTables`. That request is bqlang work, specified in bqlang's `docs/TODO.md` ("Document tables request"), and no released bqlang has it yet. Compose does not wait for it: bqui sends the table block only when bqpls advertises `capabilities.experimental.bqplsDocumentTables`. Against a bqpls without it, the prompt has no table block, as with `send_schemas = false`, and bqui logs the missing capability once per launch. The model then works from the query text alone: edits that rearrange the query lose little, while edits that bring in new tables or columns may guess at names the parse check cannot catch. bqui also passes the table names written in the instruction (`join with sales.customer_dim`), so they are looked up the same way. A table whose metadata is not cached appears in the prompt as "schema not loaded"; a write target that does not exist yet appears as "not found: will be created".
+bqui asks bqpls for the tables the query reads and writes, with their cached metadata, through the request `bqpls/documentTables`. bqlang v1.5.1, which bqui requires, serves that request. bqui still sends the table block only when bqpls advertises `capabilities.experimental.bqplsDocumentTables`, so a build without it degrades instead of failing. Against a bqpls without it, the prompt has no table block, as with `send_schemas = false`, and bqui logs the missing capability once per launch. The model then works from the query text alone: edits that rearrange the query lose little, while edits that bring in new tables or columns may guess at names the parse check cannot catch. bqui also passes the table names written in the instruction (`join with sales.customer_dim`), so they are looked up the same way. A table whose metadata is not cached appears in the prompt as "schema not loaded"; a write target that does not exist yet appears as "not found: will be created".
 
 The prompt describes tables in DDL-like text, which costs fewer tokens than JSON:
 
@@ -334,7 +334,7 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 - `internal/acp`: ACP client and process supervisor. It covers `initialize`, `session/new`, model and config selection, `session/prompt`, `session/cancel` and permission refusal. It also owns the warm process, idle stop, crash restart and the stderr ring.
 - `internal/compose`: pure logic, tested on Linux. It builds the prompt, renders the table block, parses the streamed tags, runs the three-way merge, and holds the agent profiles and the embedded brief.
 - `internal/ui` and `internal/editor/web`: the Monaco box, the diff decorations and the keys, plus the `compose/*` app messages over the existing bridge.
-- bqlang (tracked in its `docs/TODO.md`): the `bqpls/documentTables` request, used when bqpls advertises it.
+- bqlang v1.5.1: the `bqpls/documentTables` request, used when bqpls advertises it.
 
 ## Testing
 

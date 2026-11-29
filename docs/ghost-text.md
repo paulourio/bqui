@@ -2,7 +2,7 @@
 
 Ghost text shows a grey suggestion after the cursor that Tab accepts. bqui fills it from two layers. The first is bqpls, bqlang's language server running inside bqui, which knows the query's structure and schemas, costs nothing and runs automatically. The second is an AI completion service; it runs on request by default, and Kiro's completion API is the first backend. The agent CLIs that Compose uses ([compose.md](compose.md)) are not involved: an agent request takes 2–5 s and spends chat credits, while ghost text needs an answer within a few hundred milliseconds, many times a minute.
 
-Status: design agreed with the user on 2026-11-28; nothing is implemented.
+Status: design agreed with the user on 2026-11-28. The Kiro completion client (`internal/kiroapi`) is built and passes against the live service; the editor side is not started.
 
 ## Keys
 
@@ -44,7 +44,7 @@ The AI layer sends query text to the provider, so the first AI completion in a l
 
 ## Layer 1: bqpls
 
-bqpls answers LSP 3.18's `textDocument/inlineCompletion` request with suggestions it derives with certainty from the parsed query and the catalog cache, such as the `GROUP BY` expressions of a `SELECT` or the closing `END` of a `CASE`. The suggestions themselves are bqlang work, specified in bqlang's `docs/TODO.md` ("Inline completion").
+bqpls answers LSP 3.18's `textDocument/inlineCompletion` request with suggestions it derives with certainty from the parsed query and the catalog cache, such as the `GROUP BY` expressions of a `SELECT` or the closing `END` of a `CASE`. bqlang v1.5.1 serves the suggestions.
 
 On the bqui side, the editor asks bqpls after a 150 ms pause through the existing bridge (`Bridge.Call`). When bqpls has a suggestion, bqui shows it at once and asks the AI nothing, even in automatic mode. An empty answer passes the turn to the AI layer, if that layer is in automatic mode.
 
@@ -136,7 +136,7 @@ A suggestion with license references shows the license name in Monaco's ghost-te
 
 ## Modules
 
-- bqlang (tracked in its `docs/TODO.md`): `textDocument/inlineCompletion` in bqpls.
+- bqlang v1.5.1: `textDocument/inlineCompletion` in bqpls.
 - `internal/complete`: pure logic. Context building, the cache, the merge with bqpls, and the `Source` interface.
 - `internal/kiroapi`: token reading and the HTTP client.
 - Editor page: a Monaco inline-completions provider. It asks Go through an app message carrying a request ID and document version, and binds ⌘↓ and ⌥\.
