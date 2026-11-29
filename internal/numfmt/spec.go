@@ -51,6 +51,10 @@ type Spec struct {
 	style   DurStyle
 	pinned  bool // pin holds the prefix power (Bytes, SI) or ladder step (Compact); see ForTicks
 	pin     int
+	// tickSci writes scientific notation rounded at 10^tickPlace (in
+	// display units); see ForTicks.
+	tickSci   bool
+	tickPlace int
 }
 
 // Number formats plain numbers. Automatic decimals show the value

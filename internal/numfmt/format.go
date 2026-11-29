@@ -20,16 +20,18 @@ func (s Spec) Format(n Value) (string, error) {
 		neg  bool
 	)
 
-	switch s.kind {
-	case KindPercent:
+	switch {
+	case s.tickSci:
+		body, neg = s.sciTick(d)
+	case s.kind == KindPercent:
 		body, neg = s.percent(d)
-	case KindCurrency:
+	case s.kind == KindCurrency:
 		body, neg = s.currency(d)
-	case KindBytes:
+	case s.kind == KindBytes:
 		body, neg = s.byteCount(d)
-	case KindSI:
+	case s.kind == KindSI:
 		body, neg = s.si(d)
-	case KindDuration:
+	case s.kind == KindDuration:
 		body, neg = s.duration(d)
 	default:
 		body, neg = s.number(n, d)

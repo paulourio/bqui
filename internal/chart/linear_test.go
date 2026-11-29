@@ -2,6 +2,7 @@ package chart
 
 import (
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,9 +277,11 @@ func FuzzLinear(f *testing.F) {
 			lo, hi = hi, lo
 		}
 
-		o := LinearOptions{Nice: opts&1 != 0, IncludeZero: opts&2 != 0, Pad: float64(opts>>4) / 30}
+		formats := []numfmt.Spec{numfmt.Number(), numfmt.Percent(), numfmt.Bytes(numfmt.IEC), numfmt.SI()}
+		o := LinearOptions{Nice: opts&1 != 0, IncludeZero: opts&2 != 0, Pad: float64(opts>>4) / 30, Format: formats[opts>>2&3]}
 		a := Linear(Domain{lo, hi}, Space{ExtentPx: extent}, o)
 		checkTicks(t, a)
+		checkLabels(t, a)
 
 		if len(a.Ticks) == 0 || o.Nice {
 			return
@@ -290,4 +293,68 @@ func FuzzLinear(f *testing.F) {
 			t.Fatalf("ticks %v leave a gap over one step %v in %+v", a.Ticks, a.Step, d)
 		}
 	})
+}
+
+// checkLabels asserts labels are non-empty and tell neighbours apart.
+func checkLabels(t *testing.T, a Axis) {
+	t.Helper()
+
+	for i, tk := range a.Ticks {
+		if tk.Label == "" {
+			t.Fatalf("empty label at %v", tk.Value)
+		}
+
+		if i > 0 && tk.Label == a.Ticks[i-1].Label {
+			t.Fatalf("ticks %v and %v share label %q (step %v)", a.Ticks[i-1].Value, tk.Value, tk.Label, a.Step)
+		}
+	}
+}
+
+// TestLinearLabelPrecision: across float64's whole range, labels are
+// distinct and read back to the tick within half a step.
+func TestLinearLabelPrecision(t *testing.T) {
+	t.Parallel()
+
+	for e := -320; e <= 307; e++ {
+		v := math.Pow10(e)
+		for _, d := range []Domain{{v, 3 * v}, {-v, v}, {v, v * (1 + 1e-6)}, {0, v}} {
+			a := Linear(d, Space{ExtentPx: 600}, LinearOptions{})
+			checkTicks(t, a)
+			checkLabels(t, a)
+			checkReadBack(t, a)
+		}
+	}
+
+	specs := []numfmt.Spec{numfmt.Percent(), numfmt.Currency("$"), numfmt.Bytes(numfmt.IEC), numfmt.Bytes(numfmt.SIBytes), numfmt.SI()}
+	for _, f := range specs {
+		for _, d := range []Domain{{0, 1e-10}, {1e41, 3e41}, {1e300, 1.7e308}, {1e-300, 5e-300}, {1e39, 1.2e39}} {
+			checkLabels(t, Linear(d, Space{ExtentPx: 600}, LinearOptions{Format: f}))
+		}
+	}
+
+	if l := Linear(Domain{1e39, 1.2e39}, Space{ExtentPx: 600}, LinearOptions{}).Ticks[0].Label; len(l) > 12 {
+		t.Errorf("label %q at 1e39 is positional", l)
+	}
+}
+
+// checkReadBack asserts each Number label reads back within half a step.
+func checkReadBack(t *testing.T, a Axis) {
+	t.Helper()
+
+	half := new(big.Rat).SetFloat64(a.Step / 2)
+	if a.Step/2 == 0 {
+		half = new(big.Rat).SetFloat64(a.Step)
+	}
+
+	for _, tk := range a.Ticks {
+		got, ok := new(big.Rat).SetString(strings.ReplaceAll(tk.Label, ",", ""))
+		if !ok {
+			t.Fatalf("label %q does not parse", tk.Label)
+		}
+
+		diff := got.Sub(got, new(big.Rat).SetFloat64(tk.Value))
+		if diff.Abs(diff).Cmp(half) > 0 {
+			t.Fatalf("label %q of tick %v is off by more than half the step %v", tk.Label, tk.Value, a.Step)
+		}
+	}
 }

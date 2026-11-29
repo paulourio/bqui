@@ -3,6 +3,8 @@ package numfmt
 import (
 	"math"
 	"math/big"
+	"strconv"
+	"strings"
 )
 
 var (
@@ -139,16 +141,21 @@ func (s Spec) si(d decimal) (string, bool) {
 // ForTicks returns the spec for the labels of axis ticks spaced step
 // apart, up to maxAbs in magnitude. Bytes, SI and Compact durations pin
 // the prefix or unit Format picks for maxAbs, so every tick of an axis
-// shares one unit; Units and Clock durations are returned unchanged. The
-// others get the fewest fixed decimals that tell neighbouring ticks apart,
-// replacing the spec's own decimals. Non-finite arguments count as 0.
+// shares one unit; Units and Clock durations are returned unchanged.
+//
+// The labels keep the step's precision, replacing the spec's own
+// decimals: fixed decimals down to the step's last digit (at least two for
+// currency, unless the step is whole), or, when the largest value in
+// display units is at least 1e21 or below 1e-6 (the grid's rule for
+// FLOAT64), scientific notation rounded at that digit. Neighbouring ticks
+// therefore never share a label. Non-finite arguments count as 0.
 func (s Spec) ForTicks(step, maxAbs float64) Spec {
 	step, maxAbs = finite(math.Abs(step)), finite(math.Abs(maxAbs))
-	x := step
+	scale := 1.0
 
 	switch s.kind {
 	case KindPercent:
-		x = step * 100
+		scale = 0.01
 	case KindBytes:
 		base := 1024.0
 		if s.bytes == SIBytes {
@@ -156,10 +163,15 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 		}
 
 		s.pinned, s.pin = true, bytePower(floatDecimal(maxAbs), int64(base))
-		x = step / math.Pow(base, float64(s.pin))
+		scale = math.Pow(base, float64(s.pin))
 	case KindSI:
-		s.pinned, s.pin = true, min(max(siPower(floatDecimal(maxAbs)), -siMaxPower), siMaxPower)
-		x = step / math.Pow(1000, float64(s.pin))
+		k := siPower(floatDecimal(maxAbs))
+		if k < -siMaxPower || k > siMaxPower {
+			k = 0 // beyond the prefixes: plain scientific notation
+		}
+
+		s.pinned, s.pin = true, k
+		scale = math.Pow(1000, float64(k))
 	case KindDuration:
 		if s.style != Compact {
 			return s // Units and Clock labels need no pinning
@@ -167,11 +179,23 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 
 		ns := float64(unitNanos[s.unit])
 		s.pinned, s.pin = true, ladderIndex(floatDecimal(maxAbs*ns), ladderDays)
-		x = step * ns / float64(durLadder[s.pin].ns)
+		step *= ns / float64(durLadder[s.pin].ns)
 	default:
 	}
 
-	return s.WithDecimals(tickDecimals(x))
+	place := lastPlace(step / scale)
+	if top := maxAbs / scale; s.kind != KindDuration && top != 0 && (top >= 1e21 || top < 1e-6) {
+		s.tickSci, s.tickPlace = true, place
+
+		return s
+	}
+
+	dec := max(0, -place)
+	if s.kind == KindCurrency && dec > 0 {
+		dec = max(dec, 2)
+	}
+
+	return s.WithDecimals(dec)
 }
 
 func finite(f float64) float64 {
@@ -182,19 +206,53 @@ func finite(f float64) float64 {
 	return f
 }
 
-// tickDecimals is the fewest decimals that show x (a tick step in display
-// units) without loss: |round(y) − y| ≤ 1e-9·max(1, |y|) for y = x·10^d.
-func tickDecimals(x float64) int {
-	if x == 0 {
+// tickSigDigits is the precision a tick step is read with: steps are round
+// numbers, so twelve digits clear float noise such as 5.000000000000001.
+const tickSigDigits = 12
+
+// lastPlace is the power of ten of the last significant digit of x read
+// to tickSigDigits digits (0.25 → -2, 200 → 2); 0 for x = 0.
+func lastPlace(x float64) int {
+	if x == 0 || math.IsNaN(x) || math.IsInf(x, 0) {
 		return 0
 	}
 
-	for d := range MaxDecimals {
-		y := x * math.Pow(10, float64(d))
-		if math.Abs(math.Round(y)-y) <= 1e-9*math.Max(1, math.Abs(y)) {
-			return d
+	mant, exp, _ := strings.Cut(strconv.FormatFloat(x, 'e', tickSigDigits-1, 64), "e")
+	digits := strings.TrimRight(strings.Replace(mant, ".", "", 1), "0")
+	e, _ := strconv.Atoi(exp)
+
+	return e - len(digits) + 1
+}
+
+// sciTick renders a tick label in scientific notation rounded at
+// s.tickPlace, in the kind's display unit.
+func (s Spec) sciTick(d decimal) (string, bool) {
+	var pre, suf string
+
+	switch s.kind {
+	case KindPercent:
+		d, suf = d.shift(2), "%"
+	case KindCurrency:
+		pre = s.symbol
+		if isCode(pre) {
+			pre += " "
 		}
+	case KindBytes:
+		units := iecUnits
+		if s.bytes == SIBytes {
+			units = siByteUnits
+		}
+
+		d, suf = divBytes(d, s.bytes == IEC, s.pin), " "+units[s.pin]
+	case KindSI:
+		d, suf = d.shift(-3*s.pin), siPrefixes[s.pin+siMaxPower]
+	default:
 	}
 
-	return MaxDecimals
+	r := d.round(-s.tickPlace)
+	if r.isZero() {
+		return pre + "0" + suf, false
+	}
+
+	return pre + r.sci(-1) + suf, r.negative()
 }

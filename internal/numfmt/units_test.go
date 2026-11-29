@@ -104,7 +104,14 @@ func TestForTicks(t *testing.T) {
 		{Number(), 0.25, []float64{0, 0.25, 0.5}, "0.00, 0.25, 0.50"},
 		{Number(), 200000, []float64{0, 200000}, "0, 200,000"},
 		{Percent(), 0.05, []float64{0, 0.05, 0.1}, "0%, 5%, 10%"},
-		{Currency("$"), 0.5, []float64{0, 0.5}, "$0.0, $0.5"},
+		{Currency("$"), 0.5, []float64{0, 0.5}, "$0.00, $0.50"},
+		{Currency("$"), 5, []float64{0, 5}, "$0, $5"},
+		{Number(), 1e-10, []float64{0, 1e-10, 2e-10}, "0, 1e-10, 2e-10"},
+		{Number(), 1e40, []float64{1e41, 1.1e41}, "1e+41, 1.1e+41"},
+		{Number(), 1e307, []float64{1.6e308, 1.7e308}, "1.6e+308, 1.7e+308"},
+		{Percent(), 1e-10, []float64{1e-10, 2e-10}, "1e-08%, 2e-08%"},
+		{SI(), 1e33, []float64{1e34, 1.1e34}, "1e+34, 1.1e+34"},
+		{Bytes(IEC), 0x1p80, []float64{0, 0x1p80, 0x1p81}, "0 YiB, 1 YiB, 2 YiB"},
 	}
 
 	for _, c := range cases {

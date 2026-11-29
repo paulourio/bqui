@@ -2,6 +2,7 @@ package chart
 
 import (
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/paulourio/bqui/internal/numfmt"
@@ -242,7 +243,10 @@ func Linear(d Domain, sp Space, o LinearOptions) Axis {
 
 	return sp.fit(ext, w0, func(n int) layout {
 		nlo, nhi, st, vs := linearLayout(lo/u, hi/u, n, o.Nice)
-		nlo, nhi = nlo*u, nhi*u
+		// Back from display units; a niced end or tick that leaves
+		// float64 there is dropped, as linearLayout does in plain units.
+		nlo, nhi = keepFinite(nlo*u, lo), keepFinite(nhi*u, hi)
+		vs = slices.DeleteFunc(vs, func(v float64) bool { return math.IsInf(v*u, 0) })
 
 		for i := range vs {
 			vs[i] *= u
@@ -257,6 +261,15 @@ func Linear(d Domain, sp Space, o LinearOptions) Axis {
 
 		return layout{lo: nlo, hi: nhi, values: vs, labels: labels, step: st.value() * u}
 	})
+}
+
+// keepFinite is v, or fallback when v is infinite.
+func keepFinite(v, fallback float64) float64 {
+	if math.IsInf(v, 0) {
+		return fallback
+	}
+
+	return v
 }
 
 // tickUnit is the factor ticks are nice in: 1024^p for IEC byte labels,
