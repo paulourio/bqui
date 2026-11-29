@@ -51,6 +51,13 @@ func TestDownsampleShapes(t *testing.T) {
 		t.Errorf("virtual columns: %v", out)
 	}
 
+	// The left virtual column is its own: with a non-monotonic y, the
+	// last point left of the view survives as that column's last pick.
+	left := flat(Downsample([]float64{-5, -4, -3, 0, 1, 2}, []float64{1, 9, 2, 4, 5, 6}, Domain{0, 2}, 2))
+	if !slices.Contains(left, Point{-3, 2}) || left[0] != (Point{-5, 1}) {
+		t.Errorf("left virtual column: %v", left)
+	}
+
 	// Zero-span x: everything in one column.
 	z := flat(Downsample([]float64{3, 3, 3, 3, 3}, []float64{1, 5, 2, 0, 4}, Domain{3, 3}, 100))
 	if !reflect.DeepEqual(z, []Point{{3, 1}, {3, 5}, {3, 0}, {3, 4}}) {
@@ -142,6 +149,23 @@ func TestDownsampleOracle(t *testing.T) {
 		if got := Downsample(sx, sy, d, cols); !reflect.DeepEqual(got, l) {
 			t.Fatal("unordered input gives a different line")
 		}
+	}
+}
+
+// TestDownsampleStableOrder: equal x keep row order when the input is
+// sorted, so each column's first and last picks are its first and last
+// rows.
+func TestDownsampleStableOrder(t *testing.T) {
+	t.Parallel()
+
+	xs, ys := make([]float64, 100), make([]float64, 100)
+	for i := range xs {
+		xs[i], ys[i] = float64(1-i%2), float64(i) // x 1, 0, 1, 0, …; y the row
+	}
+
+	got := flat(Downsample(xs, ys, Domain{0, 1}, 2))
+	if want := []Point{{0, 1}, {0, 99}, {1, 0}, {1, 98}}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

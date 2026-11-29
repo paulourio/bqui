@@ -108,6 +108,17 @@ func TestTimeKolkataAndLordHowe(t *testing.T) {
 		}
 	}
 
+	// Fixed steps align in local time: Kathmandu is +05:45, so 30-minute
+	// ticks fall on local :00 and :30, which is UTC :15 and :45.
+	ktm := zone(t, "Asia/Kathmandu")
+	thirty := timeStep{fixedStep, 30 * usPerMinute, 30 * usPerMinute}
+
+	for _, tk := range ticksWith(thirty, time.Date(2026, 5, 1, 0, 10, 0, 0, ktm), time.Date(2026, 5, 1, 4, 0, 0, 0, ktm), TimeOptions{}) {
+		if tk.Minute()%30 != 0 || tk.UTC().Minute()%30 != 15 {
+			t.Errorf("Kathmandu 30-minute tick %v", tk)
+		}
+	}
+
 	half := timeStep{fixedStep, 30 * usPerMinute, 30 * usPerMinute}
 	ts = ticksWith(half, time.Date(2026, 10, 4, 0, 0, 0, 0, lh), time.Date(2026, 10, 4, 5, 0, 0, 0, lh), TimeOptions{})
 	checkIncreasing(t, ts)
