@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -264,7 +265,7 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 			state = "error"
 		}
 
-		return appkit.CellText{Text: stateSymbol(state), Secondary: state != "error", ToolTip: r.Error}
+		return stateCell(state, cmp.Or(r.Error, r.State))
 	case "started":
 		return appkit.CellText{Text: r.Started.Local().Format(time.DateTime)}
 	case "duration":

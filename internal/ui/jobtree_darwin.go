@@ -113,15 +113,23 @@ func (p *WorkbooksPane) jobCell(id uint64) (appkit.OutlineCell, bool) {
 	return appkit.OutlineCell{Title: r.Ref.JobID, Symbol: jobSymbol(r.State), ToolTip: app.JobTooltip(r)}, true
 }
 
+// jobSymbol names the SF Symbol for a job state, or "" for an unknown
+// state. The Job History tree, History and Runs tables share it.
 func jobSymbol(state string) string {
 	switch state {
+	case "done":
+		return "checkmark.circle"
 	case "error":
 		return "xmark.circle"
-	case "running", "pending":
+	case "running":
+		return "circle.dotted"
+	case "fetching": // a run reading its results
+		return "arrow.down.circle"
+	case "pending":
 		return "clock"
 	}
 
-	return "checkmark.circle"
+	return ""
 }
 
 // jobActivate handles double-click/select on Job History items; it reports

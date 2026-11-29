@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"net/url"
 	"strings"
 	"time"
@@ -401,7 +402,7 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 
 	switch column {
 	case "state":
-		return appkit.CellText{Text: stateSymbol(r.State), Secondary: r.State != "error", ToolTip: r.Error}
+		return stateCell(r.State, r.Error)
 	case "created":
 		return appkit.CellText{Text: r.Created.Local().Format(time.DateTime)}
 	case "duration":
@@ -429,17 +430,16 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 	return appkit.CellText{}
 }
 
-func stateSymbol(state string) string {
-	switch state {
-	case "done":
-		return "✓"
-	case "error":
-		return "✕"
-	case "running":
-		return "…"
-	case "pending":
-		return "◷"
+// stateCell shows a job or run state (see jobSymbol) as the symbol the
+// Job History tree uses, with tip (else the state) as its tooltip. An
+// unknown state stays text.
+func stateCell(state, tip string) appkit.CellText {
+	tip = cmp.Or(tip, state)
+
+	sym := jobSymbol(state)
+	if sym == "" {
+		return appkit.CellText{Text: state, Secondary: true, ToolTip: tip}
 	}
 
-	return state
+	return appkit.CellText{Symbol: sym, Secondary: state != "error", ToolTip: tip}
 }
