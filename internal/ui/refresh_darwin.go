@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/paulourio/bqlang/catalog"
@@ -21,15 +22,46 @@ const refreshTimeout = 10 * time.Second
 func (s *Shell) RefreshMetadata(info app.ObjectInfo) {
 	ref := info.ObjectRef().String()
 
-	s.refreshMetadata("Refreshing metadata of "+ref+"…", func(ctx context.Context) (catalog.RefreshStats, error) {
-		return s.Editor.Bridge.RefreshTable(ctx, ref)
-	})
+	call := func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
+		return func(ctx context.Context) (catalog.RefreshStats, error) { return w.Editor.Bridge.RefreshTable(ctx, ref) }
+	}
+
+	s.refreshMetadata("Refreshing metadata of "+ref+"…", call(s))
+	s.refreshOthers(call)
 }
 
 // RefreshAllMetadata marks every table the language server has cached for a
 // refetch on its next lookup.
 func (s *Shell) RefreshAllMetadata() {
 	s.refreshMetadata("Refreshing all table metadata…", s.Editor.Bridge.RefreshCatalog)
+	s.refreshOthers(func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
+		return w.Editor.Bridge.RefreshCatalog
+	})
+}
+
+// refreshOthers runs the same refresh in every other window's bqls, so no
+// window keeps the stale metadata in memory. s reports the outcome; the
+// others only log a failure. One goroutine per window, each bounded by
+// refreshTimeout.
+func (s *Shell) refreshOthers(call func(w *Shell) func(context.Context) (catalog.RefreshStats, error)) {
+	for _, w := range s.windows {
+		if w == s {
+			continue
+		}
+
+		fn := call(w)
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+			defer cancel()
+
+			if _, err := fn(ctx); err != nil {
+				slog.Default().Warn("metadata refresh in another window", "err", err)
+			}
+
+			w.main(func() { w.refresh.done++ })
+		}()
+	}
 }
 
 // refreshState records the outcome of the last metadata refresh. Main

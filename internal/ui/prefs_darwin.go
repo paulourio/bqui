@@ -190,19 +190,25 @@ func (s *Shell) OpenKeybindings() {
 	}
 }
 
-// ApplyPreferences validates, saves and applies preferences (runs, bqls,
-// spill limit).
-func (s *Shell) ApplyPreferences(text store.PreferenceText) error {
+// Preferences returns the saved preferences.
+func (a *App) Preferences() store.Preferences { return a.settings.Prefs }
+
+// ApplyPreferences validates, saves and applies preferences to every
+// window (runs, bqls, spill limit).
+func (a *App) ApplyPreferences(text store.PreferenceText) error {
 	p, err := text.Parse()
 	if err != nil {
 		return err
 	}
 
-	s.settings.Prefs = p
-	s.saveSettings()
-	s.ApplyUserSettings() // the spill limit: the user file, else the old preference
-	s.Editor.ConfigureLSP(s.lspOptions())
-	s.rebuildProjectPicker() // the status bar shows the location
+	a.settings.Prefs = p
+	a.saveSettings()
+	a.ApplyUserSettings() // the spill limit: the user file, else the old preference
+
+	for _, s := range a.windows {
+		s.Editor.ConfigureLSP(a.lspOptions())
+		s.rebuildProjectPicker() // the status bar shows the location
+	}
 
 	return nil
 }
