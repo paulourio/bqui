@@ -42,6 +42,11 @@ type MenuItem struct {
 	NoModifiers bool
 	Tag         int64
 	Submenu     *Menu
+	// Symbol names an SF Symbols image shown before the title ("" for
+	// none). Leave it empty on items that list names (themes, projects).
+	Symbol string
+	// Mirror flips Symbol left to right (text.insert pointing at the editor).
+	Mirror bool
 	// Checked, if set, shows a check mark (refreshed after each Run).
 	Checked func() bool
 	// WorksWhenModal keeps a Run item enabled while a modal window runs.
@@ -133,6 +138,10 @@ func buildItem(it MenuItem) objc.ID {
 		}
 	}
 
+	if img := it.image(); img != objc.Nil {
+		objc.Msg(mi, "setImage:", img)
+	}
+
 	if it.Checked != nil {
 		objc.Msg(mi, "setState:", menuState(it.Checked()))
 	}
@@ -153,6 +162,19 @@ func buildItem(it MenuItem) objc.ID {
 	}
 
 	return mi
+}
+
+// image returns the item's symbol image, or nil when it has none or the
+// symbol is unknown on this macOS.
+func (it MenuItem) image() objc.ID {
+	switch {
+	case it.Symbol == "":
+		return objc.Nil
+	case it.Mirror:
+		return MirroredSymbolImage(it.Symbol, it.Title)
+	default:
+		return SymbolImage(it.Symbol, it.Title)
+	}
 }
 
 func menuState(on bool) int64 {
