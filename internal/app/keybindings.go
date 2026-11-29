@@ -50,6 +50,9 @@ var Commands = []Command{
 	{"bqui.showWorkbooks", "Show Workbooks"},
 	{"bqui.insertReference", "Insert Reference"},
 	{"bqui.copyReference", "Copy SQL Reference"},
+	{"bqui.zoomIn", "Zoom In"},
+	{"bqui.zoomOut", "Zoom Out"},
+	{"bqui.actualSize", "Actual Size"},
 	{"bqui.showHistory", "History"},
 	{"bqui.refreshAllMetadata", "Refresh All Table Metadata"},
 	{"bqui.resetLayout", "Reset Layout and Saved State…"},
@@ -79,6 +82,13 @@ var defaultKeys = []struct {
 	{"cmd+shift+n", "bqui.newWorkbook", false},
 	{"cmd+alt+1", "bqui.showWorkbooks", false},
 	{"cmd+i", "bqui.insertReference", false},
+	// ⌘+ is ⇧⌘= on most layouts and a key of its own on others; plain
+	// ⌘= zooms in too, as in other Mac apps.
+	{"cmd++", "bqui.zoomIn", false},
+	{"cmd+=", "bqui.zoomIn", false},
+	{"cmd+shift++", "bqui.zoomIn", false},
+	{"cmd+-", "bqui.zoomOut", false},
+	{"cmd+0", "bqui.actualSize", false},
 	{"cmd+y", "bqui.showHistory", false},
 	{"cmd+enter", "bqui.run", false},
 	{"cmd+shift+enter", "bqui.runStatement", false},

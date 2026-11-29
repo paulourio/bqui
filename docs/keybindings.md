@@ -50,6 +50,9 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.showWorkbooks` | File > Show Workbooks | ⌥⌘1 |
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
+| `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
+| `bqui.zoomOut` | View > Zoom Out | ⌘- |
+| `bqui.actualSize` | View > Actual Size | ⌘0 |
 | `bqui.showHistory` | View > History | ⌘Y |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
 | `bqui.resetLayout` | View > Reset Layout and Saved State… | none |

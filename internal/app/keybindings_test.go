@@ -41,6 +41,36 @@ func resolve(t *testing.T, src string) (Keymap, []string) {
 	return km, append(warnings, more...)
 }
 
+// TestZoomKeys checks the zoom shortcuts as the keyboard sends them: ⌘+
+// is ⇧⌘= on US and Dvorak layouts (the unshifted character depends on the
+// layout) and its own key on others, and ⌘= zooms in too.
+func TestZoomKeys(t *testing.T) {
+	km := DefaultKeymap()
+
+	for _, k := range []struct {
+		chars, unshifted string
+		mods             Mod
+		want             string
+	}{
+		{"+", "=", ModCmd | ModShift, "bqui.zoomIn"}, // US ⇧⌘=
+		{"+", "]", ModCmd | ModShift, "bqui.zoomIn"}, // Dvorak's key code read as US
+		{"=", "", ModCmd, "bqui.zoomIn"},
+		{"+", "", ModCmd, "bqui.zoomIn"}, // a layout with a + key
+		{"-", "", ModCmd, "bqui.zoomOut"},
+		{"0", "", ModCmd, "bqui.actualSize"},
+		{"0", "", ModCmd | ModAlt, ""}, // control: another chord stays unbound
+	} {
+		cmd, _, _ := km.Lookup(KeyCandidates(k.chars, k.unshifted, k.mods), 0)
+		if cmd != k.want {
+			t.Errorf("%q/%q %v → %q, want %q", k.chars, k.unshifted, k.mods, cmd, k.want)
+		}
+	}
+
+	if sc, _ := km.MenuShortcut("bqui.zoomIn"); sc.Symbols() != "⌘+" {
+		t.Errorf("Zoom In shows %s, want ⌘+", sc.Symbols())
+	}
+}
+
 func TestDefaultKeymap(t *testing.T) {
 	km := DefaultKeymap()
 	seen := map[Shortcut]string{}
