@@ -416,7 +416,7 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
 - **Live test** (`-tags live`): `bigquery-public-data.samples.shakespeare` (164,656 rows) exports to Parquet (1.0 MB) and CSV (4.6 MB).
 - **UI:** Export Results submenus in the Query menu and the results context menu, and Export Table in the explorer, each with a save panel.
 - **Not done:**
-  - XLSX.
+  - XLSX menu entries; the writer is done (see "Feature round (2026-11-29)").
   - Resume.
   - A large-export confirmation dialog; the cost appears in the status line instead.
   - EXPORT DATA / extract jobs to GCS.
@@ -968,6 +968,32 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - non-Latin keyboard layouts;
     - full-screen layout.
 
+**Feature round (2026-11-29):** four items that did not wait on other branches, built by four chains, each planned, built and reviewed, with every commit gated. On the merged tip, `make vm-test`, `make vm-smoke` (203 checks) and `make vm-restore` passed in the VM. The user has not yet confirmed the choices listed below; each one changes in one place.
+
+- **Done:**
+  - **Snapshots of a query:** a Snapshots submenu in the query menu lists earlier versions, labelled like `Today 14:05 · Run · SELECT … (12 lines)`. Choosing one replaces the editor text as one undoable edit (`3a306e3`..`ae95d0f`).
+    - Taken after a successful editor run (Run, Run Statement at Cursor, a selection, Run Again) from the text the run started with, and after an explicit File ▸ Save, never after autosave. Identical text is skipped by a SHA-256 check.
+    - `[ui.snapshots] keep`, 0–100, default 20; 0 stops new snapshots. Lowering it hides the extra snapshots at once and deletes them at that query's next snapshot. The `[ui]` keys are now listed in `docs/settings.md` (`ef39ce7`).
+    - Bounds: 1 MiB per snapshot, 16 MiB per query, and 128 MiB or 10,000 rows in all, evicting the oldest. The menu reads metadata only, at most 100 rows, within 250 ms.
+    - Rename, move and Move to Trash keep a query's snapshots; Duplicate starts with none.
+    - The query menu no longer leaks its submenu targets on every right-click (`84ddb10`).
+  - **JSON view, the row in the inspector:** selecting a JSON-view row shows it in the inspector as JSON indented by 2 spaces, in the JSON view's colours, in a read-only wrapping text view (`521bbf2`..`85a390d`).
+    - The row follows the bottom tab both ways, so Results shows the table and JSON shows the JSON, unless a newer result replaced the row's.
+    - Text is capped at 64 KiB with a note naming the row's size, and built off the main thread: one build at a time, the newest selection wins.
+  - **XLSX export writer:** a new `internal/export` format with no new dependency, streamed through `archive/zip` with inline strings, and wired into `Runner.Export` (`eab3278`..`7cbbbe3`). The menu entries are not added yet.
+    - Nested data is flattened as in CSV. Values Excel cannot hold exactly become text one by one: integers past 15 digits, dates before 1900-03-01. Times keep whole milliseconds, and TIMESTAMP is UTC, shown with " UTC" in the number format.
+    - At 1,048,576 rows or 4 GiB of sheet data, the sheet ends at a whole row, the file stays valid, and `ExportProgress.Truncated` reports it. More than 16,384 columns fails before writing. Cells over 32,767 characters are cut with "…", and characters XML forbids become U+FFFD.
+    - Checked by parsing every part in tests and, with `BQUI_LIBREOFFICE=1`, by a LibreOffice round trip.
+  - **Number formats and chart math:** two pure packages with no GUI yet (`c50d0f3`..`e550398`).
+    - `internal/numfmt` formats numbers, percent, currency, bytes (IEC or SI), SI prefixes and durations with exact decimal rounding, half away from zero. INT64 never goes through float64. A short text form, such as `bytes iec decimals=1`, parses and prints. The grid hookup points, `results.CheckFormat` and `results.FormatNumber`, are ready.
+    - `internal/chart` has linear, elapsed-time, calendar and time-of-day axes, with nice 1-2-5 ticks, daylight-saving-safe steps and 24-hour labels. It also downsamples lines by keeping each pixel column's first, last, lowest and highest point, capped at 1,048,576 points, and thins category labels.
+- **Open from this round:**
+  - Choices for the user to confirm. XLSX: text for values Excel can't hold exactly, millisecond times, the " UTC" marker, text for dates before 1900-03-01, empty cells for NULL, keeping a cut file, U+FFFD. Snapshots: the triggers above and the lowering rule. JSON row: the 64 KiB cap, following the tab both ways, the text view, the note's place, the fixed 11 pt font. Charts: 1-2-5 ticks, rounding half away from zero, unsigned zero, no LTTB, Sunday weeks, DATE, DATETIME and TIME in UTC.
+  - XLSX menu entries (Export Results, Export Table, Open in Excel) and showing `Truncated`. Opening the files in Excel and Numbers on hardware.
+  - Format result columns in the grid, after zoom merges. The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
+  - Snapshots: a long write holding the single SQLite connection can push the menu read past 250 ms (writes measured at 2–37 ms). The fix is a read-only pool in `store.DB`. A run keeps up to 16 MiB of its start text until it ends.
+  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` after zoom. The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
+
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
   - A syntax error from BigQuery should say "Syntax error" and keep the server's message. The other error kinds need better titles too.
@@ -988,7 +1014,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Disabled bottom tabs:** when there is no job to show, disable Execution details, Execution graph and Job information (decided 2026-11-28). **Done** (see the status above).
 - **Workbooks tree selection:** query rows should use the explorer's selection style (a background fill). The query shown in the editor should always be selected in the tree when it is visible. **Done** (see the status above).
 - **Query context menu:** add "Copy Contents", which copies the query's SQL. **Done** (see the status above).
-- **Snapshots of a query:** right-clicking a query opens a short list of earlier versions to restore.
+- **Snapshots of a query:** right-clicking a query opens a short list of earlier versions to restore. **Done** (see the feature round above).
   - A snapshot is taken after a successful run, and after a save, whenever the text differs from the newest snapshot (decided 2026-11-28).
   - The last 20 per query are kept, a number the user can change in the settings (decided 2026-11-28).
 - **Keyboard shortcuts for the whole app:** a shortcut works the same whether the Monaco editor or a native view has focus. Proposed: **Done** (see the status above).
@@ -1002,7 +1028,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Each is a project › dataset › table tree, with the same actions as the explorer.
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
-- **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`.
+- **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`. **Done** (see the feature round above).
 - **Show which statement runs:** Run Statement at Cursor marks the statement it runs with a decoration (decided 2026-11-28). **Done** (see the status above).
   - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
   - Not a selection, because a selection is what Run executes, and not a bar that always follows the cursor.
@@ -1112,7 +1138,7 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
   - A keybinding editor and Vim mode.
 - **Export:**
-  - XLSX.
+  - XLSX menu entries (Export Results, Export Table, Open in Excel); the writer is done.
   - Resume.
   - A large-export confirmation.
   - EXPORT DATA / extract jobs to GCS.
