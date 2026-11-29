@@ -46,6 +46,9 @@ type CellText struct {
 	Color objc.ID
 	// Spans, if set, replace Text with colored runs (grid cells).
 	Spans []Span
+	// Symbol, if set, shows this SF Symbols image centered in place of
+	// Text (table state columns), tinted like Text, with ToolTip on hover.
+	Symbol string
 }
 
 // Span is a run of colored text (nil Color = label color).
