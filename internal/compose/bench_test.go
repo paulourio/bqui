@@ -46,6 +46,29 @@ func benchDoc(n int) string {
 	return b.String()
 }
 
+// benchStatements are the statements of a benchDoc: each from WITH to
+// its semicolon.
+func benchStatements(doc string) []Span {
+	var out []Span
+
+	for i := 0; ; {
+		j := strings.Index(doc[i:], "WITH ")
+		if j < 0 {
+			return out
+		}
+
+		start := i + j
+
+		end := strings.IndexByte(doc[start:], ';')
+		if end < 0 {
+			return out
+		}
+
+		out = append(out, Span{start, start + end})
+		i = start + end + 1
+	}
+}
+
 // editLine replaces the line holding old once.
 func editLine(doc, old, repl string) string { return strings.Replace(doc, old, repl, 1) }
 
@@ -127,20 +150,29 @@ func BenchmarkCheck(b *testing.B) {
 		name  string
 		doc   string
 		stmt  Span
+		all   []Span // every statement, as bqpls reports them
 		reply Reply
 	}{
 		{
 			"statement", "SELECT 1;\n\n" + stmt + ";\n",
 			Span{11, 11 + len(stmt)},
+			nil,
 			Reply{Scope: ScopeStatement, Body: strings.Replace(stmt, "LIMIT 100", "LIMIT 10", 1)},
 		},
 		{
-			"document/256KiB", big,
+			"document/256KiB/whole", big,
 			Span{0, strings.Index(big, ";")},
+			nil,
+			Reply{Scope: ScopeDocument, Body: strings.Replace(big, "LIMIT 100", "LIMIT 10", 1)},
+		},
+		{
+			"document/256KiB/statements", big,
+			Span{0, strings.Index(big, ";")},
+			benchStatements(big),
 			Reply{Scope: ScopeDocument, Body: strings.Replace(big, "LIMIT 100", "LIMIT 10", 1)},
 		},
 	} {
-		p, err := Build(Request{Doc: c.doc, Statement: c.stmt, Cursor: c.stmt.End, Instruction: "x"})
+		p, err := Build(Request{Doc: c.doc, Statement: c.stmt, Statements: c.all, Cursor: c.stmt.End, Instruction: "x"})
 		if err != nil {
 			b.Fatal(err)
 		}

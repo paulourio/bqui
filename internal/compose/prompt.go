@@ -46,6 +46,10 @@ type Request struct {
 	// Statement is the statement holding the cursor or selection, from
 	// bqpls/statements; empty when the document has none.
 	Statement Span
+	// Statements are all the document's statements, in order, from
+	// bqpls/statements; nil when unknown. Check uses them to parse and
+	// format only the statements an answer changes.
+	Statements []Span
 	// Cursor is the cursor offset; used when Selection is empty.
 	Cursor int
 	// Selection is the selected text; empty when nothing is selected.
@@ -62,10 +66,11 @@ type Prompt struct {
 	// Scopes are the tags the reply may use.
 	Scopes Scopes
 
-	doc       string
-	statement Span
-	cursor    int
-	selection Span
+	doc        string
+	statement  Span
+	statements []Span
+	cursor     int
+	selection  Span
 }
 
 // RequestError is a request that cannot be sent. Its text is what the
@@ -100,6 +105,12 @@ func Build(r Request) (Prompt, error) {
 	}
 
 	p.statement = p.targetStatement()
+
+	for _, st := range r.Statements {
+		if st = clampSpan(st, len(r.Doc)); !st.Empty() {
+			p.statements = append(p.statements, st)
+		}
+	}
 
 	window := Span{0, len(r.Doc)}
 	if len(r.Doc) > MaxQueryBytes {

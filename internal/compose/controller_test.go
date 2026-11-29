@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -310,6 +311,63 @@ func TestControllerConflictAndStaleStatements(t *testing.T) {
 	// The brief describes the markers; the query must have none.
 	if p := params(t, record, "session/prompt"); calls != 3 || strings.Contains(p[0], markStmt+"SELECT") {
 		t.Errorf("%d statement calls; prompt %s", calls, p[0])
+	}
+}
+
+func TestStatementSpans(t *testing.T) {
+	doc := "SELECT 'é😀';\nSELECT 2; SELECT 3\n"
+	sts := []lsp.StatementInfo{
+		{Text: "SELECT 'é😀'", Range: lsp.Range{End: lsp.Position{Character: 12}}},
+		{Text: "SELECT 2", Range: lsp.Range{Start: lsp.Position{Line: 1}, End: lsp.Position{Line: 1, Character: 8}}},
+		{Text: "SELECT 3", Range: lsp.Range{Start: lsp.Position{Line: 1, Character: 10}, End: lsp.Position{Line: 1, Character: 18}}},
+	}
+
+	spans, ok := statementSpans(doc, sts)
+	if !ok || len(spans) != 3 || doc[spans[0].Start:spans[0].End] != "SELECT 'é😀'" || doc[spans[2].Start:spans[2].End] != "SELECT 3" {
+		t.Fatalf("spans %v, ok %v", spans, ok)
+	}
+
+	if sp, i := statementAt(spans, strings.Index(doc, "; SELECT 3"), Span{}); i != 1 || sp != spans[1] {
+		t.Errorf("cursor after SELECT 2: statement %d", i)
+	}
+
+	stale := append([]lsp.StatementInfo(nil), sts...)
+	stale[1].Text = "SELECT 9"
+
+	if _, ok := statementSpans(doc, stale); ok {
+		t.Error("a statement whose text differs was accepted")
+	}
+
+	if _, ok := statementSpans(doc, []lsp.StatementInfo{{Range: lsp.Range{Start: lsp.Position{Line: 9}}}}); ok {
+		t.Error("a line past the end was accepted")
+	}
+}
+
+// A 16 MiB query of 100,000 statements converts in linear time (the
+// test would take minutes if each position scanned from the start).
+func TestStatementSpansLarge(t *testing.T) {
+	var b strings.Builder
+
+	sts := make([]lsp.StatementInfo, 0, 100_000)
+
+	for i := range 100_000 {
+		line := fmt.Sprintf("SELECT %0150d;\n", i)
+		text := line[:len(line)-2]
+		sts = append(sts, lsp.StatementInfo{Text: text, Range: lsp.Range{
+			Start: lsp.Position{Line: i}, End: lsp.Position{Line: i, Character: len(text)},
+		}})
+		b.WriteString(line)
+	}
+
+	start := time.Now()
+
+	spans, ok := statementSpans(b.String(), sts)
+	if !ok || len(spans) != len(sts) {
+		t.Fatalf("ok %v, %d spans", ok, len(spans))
+	}
+
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
 	}
 }
 

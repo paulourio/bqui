@@ -437,8 +437,9 @@ func (c *Controller) buildRequest(ctx context.Context, st *boxState, r request, 
 			break
 		}
 
-		if span, i, ok := statementAt(doc, sts, req.Cursor, req.Selection); ok {
-			req.Statement, stmtIndex = span, i
+		if spans, ok := statementSpans(doc, sts); ok && len(spans) > 0 {
+			req.Statements = spans
+			req.Statement, stmtIndex = statementAt(spans, req.Cursor, req.Selection)
 
 			break
 		}
@@ -467,37 +468,78 @@ func (c *Controller) buildRequest(ctx context.Context, st *boxState, r request, 
 	return req
 }
 
-// statementAt finds the statement holding the cursor, or the selection's
-// start, as byte spans of doc; ok is false when a statement's text does
-// not match doc.
-func statementAt(doc string, sts []lsp.StatementInfo, cursor int, sel Span) (Span, int, bool) {
+// statementSpans converts bqpls statements to byte spans of doc. ok is
+// false when a statement's text does not match doc: bqpls answered for
+// another version of the text. Line starts are indexed once, so a large
+// query with many statements converts in linear time.
+func statementSpans(doc string, sts []lsp.StatementInfo) ([]Span, bool) {
+	lines := []int{0}
+	for i := 0; ; {
+		j := strings.IndexByte(doc[i:], '\n')
+		if j < 0 {
+			break
+		}
+
+		i += j + 1
+		lines = append(lines, i)
+	}
+
+	offset := func(p lsp.Position) (int, bool) {
+		if p.Line < 0 || p.Line >= len(lines) {
+			return 0, false
+		}
+
+		start := lines[p.Line]
+		end := len(doc)
+
+		if p.Line+1 < len(lines) {
+			end = lines[p.Line+1] - 1
+		}
+
+		off, ok := lspOffset(doc[start:end], lsp.Position{Character: p.Character})
+
+		return start + off, ok
+	}
+
+	out := make([]Span, 0, len(sts))
+
+	for _, s := range sts {
+		start, ok1 := offset(s.Range.Start)
+		end, ok2 := offset(s.Range.End)
+
+		if !ok1 || !ok2 || end < start || doc[start:end] != s.Text {
+			return nil, false
+		}
+
+		out = append(out, Span{start, end})
+	}
+
+	return out, true
+}
+
+// statementAt picks the statement holding the cursor, or the selection's
+// start: the last one starting at or before it, or the first.
+func statementAt(spans []Span, cursor int, sel Span) (Span, int) {
 	at := cursor
 	if !sel.Empty() {
 		at = sel.Start
 	}
 
-	best, bestIdx := Span{}, -1
+	best := 0
 
-	for i, s := range sts {
-		start, ok1 := lspOffset(doc, s.Range.Start)
-		end, ok2 := lspOffset(doc, s.Range.End)
-
-		if !ok1 || !ok2 || end < start || doc[start:end] != s.Text {
-			return Span{}, -1, false
-		}
-
-		if start > at && bestIdx >= 0 {
+	for i, sp := range spans {
+		if sp.Start > at {
 			break
 		}
 
-		best, bestIdx = Span{start, end}, i
+		best = i
 
-		if at <= end {
+		if at <= sp.End {
 			break
 		}
 	}
 
-	return best, bestIdx, bestIdx >= 0
+	return spans[best], best
 }
 
 // progress throttles streaming updates to the page.
