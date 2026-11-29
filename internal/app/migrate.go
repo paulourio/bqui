@@ -9,8 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/paulourio/bqlang/bqconfig"
-
+	"github.com/paulourio/bqui/internal/settings"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -100,22 +99,12 @@ func writeUserConfig(path, content string) error {
 // SpillLimit returns [ui.results] spill_limit of the user file; ok is false
 // when it is unset or invalid (the warning says why).
 func SpillLimit(ui map[string]any) (limit int64, ok bool, warning string) {
-	results, _ := ui["results"].(map[string]any)
+	values, warnings := settings.ReadUI(ui, "results")
+	limit, ok = values["spill_limit"].(int64)
 
-	raw, set := results["spill_limit"]
-	if !set {
-		return 0, false, ""
+	if len(warnings) > 0 {
+		warning = warnings[0]
 	}
 
-	s, isString := raw.(string)
-	if !isString {
-		return 0, false, fmt.Sprintf("[ui.results] spill_limit: use a size such as \"20 GB\", not %v", raw)
-	}
-
-	n, err := bqconfig.ParseBytes(s)
-	if err != nil || n <= 0 {
-		return 0, false, fmt.Sprintf("[ui.results] spill_limit %q: use a size such as \"20 GB\"", s)
-	}
-
-	return n, true, ""
+	return limit, ok, warning
 }

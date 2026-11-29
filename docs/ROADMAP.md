@@ -1257,7 +1257,12 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
 - **Release:** done. bqui requires bqlang v1.3.0.
 - **Open:**
   - Keybindings and snippets are done (see the 2026-11-29 status and "bqlang v1.3.0 integration").
-  - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query.
+  - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query. The Settings window plan covers the first part: see below.
+  - **Settings window** (planned 2026-11-29): a VS Code-style window with User, Library and Workbook tabs, a searchable list of settings, a Monaco TOML view and markers naming the file that decides each value. Plan and decisions: [`settings-window.md`](settings-window.md).
+    - **Built** (2026-11-29). bqui requires bqlang v1.8.0. The pieces are `internal/settings` (schema, rows, markers, search, write path), `internal/tomledit`, the page `settings.html` with `bqui-settings.js`, `internal/ui/settings_darwin.go`, and `WebView.Close`.
+    - **Verified in the VM:** 17 smoke checks `settings-*` cover search and the sidebar, the check box, pop-up, text-field, Reset and label controls writing the files, an invalid value, the source markers, a file changed by another program, the Workbook menu, read-only and unresolved files, the TOML view (page state, a refused save, a good save, Save, Discard or Cancel on unsaved edits, Reload after a change on disk), the WebContent release on close, and six screenshots, light mode included. Smoke: 237 checks, 0 failed; `vm-test` and `vm-restore` pass.
+    - **Measured** (`make vm-profile PROFILE_ONLY=settings-open,settings-closed`, one run in the VM): opening the window and each first tab visit take 118 ms at the median and 443 ms at the 95th percentile (the first open), with a longest main-thread wait of 436 ms; the TOML view is ready after 0.92 s. With the TOML view open, the WebContent processes hold 342 MB; after closing, 189 MB, and their count is back from 3 to 2.
+    - **Rows are a table:** a stack view of all about 70 rows stalled the main thread for over a second in AppKit's layout pass; `appkit.ViewList` lays out only the visible rows. Not measured on a Mac yet.
   - Showing `[ui]` and configuration warnings in the app; they only reach the log and the status bar.
   - The `[ui]` theme and font size: themes still own fonts and the theme menu still owns the choice.
   - Open Folder for libraries outside `~/Documents/bqui/libraries`.

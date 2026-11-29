@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -24,90 +23,6 @@ const composeOffText = string(compose.ErrOff)
 // agentsStatusDelay lets a stopped CLI exit before the status reads it.
 const agentsStatusDelay = 500 * time.Millisecond
 
-// composePrefs are the Compose controls of the Settings window.
-type composePrefs struct {
-	agent, keepWarm  objc.ID // pop-up buttons
-	schemas, format  objc.ID // check boxes
-	status           objc.ID // running agents and their memory
-	agents, keepings []compose.Choice
-}
-
-// composeRows builds the Compose section of the Settings window.
-func (s *Shell) composeRows(p *prefsWindow) [][]objc.ID {
-	c := &composePrefs{}
-	p.compose = c
-
-	c.agent = appkit.PopUp(nil, 0, nil)
-	c.keepWarm = appkit.PopUp(nil, 0, nil)
-	c.schemas = appkit.Checkbox("Send table schemas with the query", true, nil)
-	c.format = appkit.Checkbox("Format results like the query", true, nil)
-	c.status = appkit.SecondaryLabel("")
-	stop := appkit.Button("Stop Agents Now", s.StopComposeAgents)
-
-	return [][]objc.ID{
-		{appkit.BoldLabel("Compose", 0), appkit.GridEmptyCell()},
-		{appkit.Label("Agent:", 0), c.agent},
-		{appkit.Label("Keep agent running:", 0), c.keepWarm},
-		{appkit.GridEmptyCell(), c.schemas},
-		{appkit.GridEmptyCell(), c.format},
-		{appkit.GridEmptyCell(), c.status},
-		{appkit.GridEmptyCell(), stop},
-	}
-}
-
-// showComposePrefs fills the Compose controls from the settings in use.
-func (s *Shell) showComposePrefs(c *composePrefs) {
-	set := s.compose.Settings()
-
-	c.agents = compose.AgentChoices(set)
-	c.keepings = compose.KeepWarmChoices(set.KeepWarm)
-
-	appkit.SetPopUpItems(c.agent, titles(c.agents), choiceIndex(c.agents, set.Agent))
-	appkit.SetPopUpItems(c.keepWarm, titles(c.keepings), choiceIndex(c.keepings, compose.FormatDuration(set.KeepWarm)))
-	appkit.SetChecked(c.schemas, set.SendSchemas)
-	appkit.SetChecked(c.format, set.FormatResult)
-	s.refreshAgentsStatus()
-}
-
-func titles(cs []compose.Choice) []string {
-	out := make([]string, len(cs))
-	for i, c := range cs {
-		out[i] = c.Title
-	}
-
-	return out
-}
-
-func choiceIndex(cs []compose.Choice, value string) int {
-	return max(slices.IndexFunc(cs, func(c compose.Choice) bool { return c.Value == value }), 0)
-}
-
-// composePrefsKeys are the [ui.compose] keys whose controls differ from
-// the settings in use; only those are written.
-func (s *Shell) composePrefsKeys(c *composePrefs) []app.UserKey {
-	set := s.compose.Settings()
-
-	var keys []app.UserKey
-
-	if i := appkit.PopUpIndex(c.agent); i >= 0 && i < len(c.agents) && c.agents[i].Value != set.Agent {
-		keys = append(keys, app.UserKey{Name: "agent", Value: c.agents[i].Value})
-	}
-
-	if i := appkit.PopUpIndex(c.keepWarm); i >= 0 && i < len(c.keepings) && c.keepings[i].Value != compose.FormatDuration(set.KeepWarm) {
-		keys = append(keys, app.UserKey{Name: "keep_warm", Value: c.keepings[i].Value})
-	}
-
-	if on := appkit.Checked(c.schemas); on != set.SendSchemas {
-		keys = append(keys, app.UserKey{Name: "send_schemas", Value: on})
-	}
-
-	if on := appkit.Checked(c.format); on != set.FormatResult {
-		keys = append(keys, app.UserKey{Name: "format_result", Value: on})
-	}
-
-	return keys
-}
-
 // setComposeKeys writes [ui.compose] keys to the user file and applies
 // them, as if the user had edited the file.
 func (s *Shell) setComposeKeys(keys []app.UserKey) error {
@@ -126,6 +41,10 @@ func (s *Shell) setComposeKeys(keys []app.UserKey) error {
 
 	_ = s.opts.Config.Invalidate()
 	s.ApplyUserSettings()
+
+	if s.prefs != nil && s.prefs.view != nil {
+		s.prefs.reload() // the Settings window shows the new value
+	}
 
 	return nil
 }
@@ -150,19 +69,19 @@ func (s *Shell) StopComposeAgents() {
 }
 
 // refreshAgentsStatus shows the running agents and their memory in the
-// Settings window. ps runs off the main thread.
-func (s *Shell) refreshAgentsStatus() {
-	if s.prefs == nil || s.prefs.compose == nil {
+// Settings window's Compose section. ps runs off the main thread.
+func (a *App) refreshAgentsStatus() {
+	if a.prefs == nil || a.prefs.agentsStatus == objc.Nil {
 		return
 	}
 
-	label := s.prefs.compose.status
+	label := a.prefs.agentsStatus
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
-		text := agentsStatusText(s.compose.Agents(ctx))
+		text := agentsStatusText(a.compose.Agents(ctx))
 
 		objc.Main(func() { appkit.SetString(label, text) }) // app-wide: the Settings window
 	}()
@@ -214,17 +133,27 @@ func (s *Shell) composeAgentMenu() appkit.MenuItem {
 	return appkit.MenuItem{Title: "Compose Agent", Symbol: "cpu", Submenu: &appkit.Menu{Title: "Compose Agent", Items: items}}
 }
 
-// ComposePrefsState reports the Compose controls of the Settings window:
-// the selected agent and keep-warm titles, the agent count, and the
-// status line (smoke checks).
+// ComposePrefsState reports the Settings window's Compose section: the
+// agent pop-up's selected title and item count, the keep-warm value shown
+// (the field's text, or the inherited value it shows as a placeholder),
+// and the running-agents line (smoke checks).
 func (s *Shell) ComposePrefsState() (agent, keepWarm, status string, agents int) {
-	if s.prefs == nil || s.prefs.compose == nil {
+	p := s.prefs
+	if p == nil || p.pane == nil || p.agentsStatus == objc.Nil {
 		return "", "", "", 0
 	}
 
-	c := s.prefs.compose
-	title := func(p objc.ID) string { return objc.GoString(objc.Msg(p, "titleOfSelectedItem")) }
+	if row := p.rowFor(p.pane, "ui.compose.agent"); row != nil && row.control != objc.Nil {
+		agent = objc.GoString(objc.Msg(row.control, "titleOfSelectedItem"))
+		agents = int(objc.Send[int64](row.control, "numberOfItems"))
+	}
 
-	return title(c.agent), title(c.keepWarm), objc.GoString(objc.Msg(c.status, "stringValue")),
-		int(objc.Send[int64](c.agent, "numberOfItems"))
+	if row := p.rowFor(p.pane, "ui.compose.keep_warm"); row != nil && row.control != objc.Nil {
+		keepWarm = appkit.StringValue(row.control)
+		if keepWarm == "" {
+			keepWarm = objc.GoString(objc.Msg(row.control, "placeholderString"))
+		}
+	}
+
+	return agent, keepWarm, appkit.StringValue(p.agentsStatus), agents
 }

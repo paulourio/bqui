@@ -51,7 +51,7 @@ func PopUp(titles []string, selected int, onChange func(index int)) objc.ID {
 	SelectPopUp(p, selected)
 
 	if onChange != nil {
-		objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { onChange(PopUpIndex(p)) }))
+		objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { onChange(PopUpIndex(p)) }))
 		objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
 	}
 
@@ -82,12 +82,15 @@ func PopUpIndex(p objc.ID) int { return int(objc.Send[int64](p, "indexOfSelected
 func Checkbox(title string, on bool, onChange func(on bool)) objc.ID {
 	var b objc.ID
 
+	// The button keeps its target (controls do not retain one).
+	t := objc.NewTarget(func(objc.ID) {
+		if onChange != nil {
+			onChange(Checked(b))
+		}
+	})
 	b = objc.Msg(objc.Cls("NSButton"), "checkboxWithTitle:target:action:", objc.String(title),
-		objc.NewTarget(func(objc.ID) {
-			if onChange != nil {
-				onChange(Checked(b))
-			}
-		}), objc.Sel(objc.ActionSelector))
+		t, objc.Sel(objc.ActionSelector))
+	objc.Own(b, t)
 	SetChecked(b, on)
 
 	return b

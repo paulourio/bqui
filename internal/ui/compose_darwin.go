@@ -87,10 +87,12 @@ func (a *App) newAppCompose() {
 	// Each window's status bar segment follows boxes opening and
 	// settings changes.
 	a.compose.SetOnChange(func() {
-		objc.Main(func() { // app-wide: every window's segment
+		objc.Main(func() { // app-wide: every window's segment and Settings
 			for _, s := range a.windows {
 				s.refreshComposeSegment()
 			}
+
+			a.refreshAgentsStatus()
 		})
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paulourio/bqui/internal/settings"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -30,23 +31,8 @@ var ErrSnapshotBacklog = fmt.Errorf("app: snapshot skipped: %d writes pending", 
 // none). A missing key gives store.DefaultSnapshotKeep; an invalid value
 // keeps it and returns a warning, as does an unknown key.
 func SnapshotKeep(ui map[string]any) (keep int, warnings []string) {
-	table, _ := ui["snapshots"].(map[string]any)
-	keep = store.DefaultSnapshotKeep
-
-	if raw, ok := table["keep"]; ok {
-		n, err := intRange(0, store.MaxSnapshotKeep)(raw)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("[ui.snapshots] keep: %v", err))
-		} else {
-			keep, _ = n.(int)
-		}
-	}
-
-	for _, k := range slices.Sorted(maps.Keys(table)) {
-		if k != "keep" {
-			warnings = append(warnings, fmt.Sprintf("[ui.snapshots] %s: unknown option", k))
-		}
-	}
+	values, warnings := settings.ReadUI(ui, "snapshots")
+	keep, _ = values["keep"].(int)
 
 	return keep, warnings
 }

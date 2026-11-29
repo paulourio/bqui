@@ -1,0 +1,338 @@
+// Package settings is the model behind the Settings window: the list of
+// configuration keys, the rows a level's file shows, and the write path that
+// edits one key of a config.toml without losing comments. It holds no AppKit
+// code.
+package settings
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/paulourio/bqlang/bqconfig"
+
+	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// KindIntList is a [ui] kind bqconfig does not have: a list of whole numbers,
+// such as the editor's rulers.
+const KindIntList bqconfig.SettingKind = "int_list"
+
+// Setting is one key the Settings window lists: a bqconfig key of [format],
+// [lint], [cost] or the labels, or one of bqui's [ui] keys.
+type Setting struct {
+	bqconfig.Setting
+
+	// UserOnly marks the [ui] keys, which only the user file supplies.
+	UserOnly bool
+	// Max is the largest accepted number, when there is one.
+	Max *float64
+
+	// convert checks a [ui] value and returns it in the form bqui uses
+	// (int, []int, string or bool); nil for bqconfig keys.
+	convert func(v any) (any, error)
+	// enumFrom, when set, lists an enum's values from the tab's own file
+	// (the Compose agents it defines).
+	enumFrom func(own map[string]any) []string
+	// docValues, when set, is the doc's Values column.
+	docValues string
+}
+
+// Validate checks a value as a TOML file would hold it (bool, int64,
+// float64, string, []any or []string) and returns the decoder's message.
+func (s Setting) Validate(v any) error {
+	if s.convert != nil {
+		_, err := s.convert(v)
+
+		return err
+	}
+
+	return s.Setting.Validate(v)
+}
+
+// Convert checks a [ui] value and returns it in the form bqui applies; for a
+// bqconfig key it only validates and returns v.
+func (s Setting) Convert(v any) (any, error) {
+	if s.convert != nil {
+		return s.convert(v)
+	}
+
+	return v, s.Setting.Validate(v)
+}
+
+// Editable reports whether the window has a control for the key; the
+// others are edited in the TOML view.
+func (s Setting) Editable() bool {
+	return s.Kind != bqconfig.KindComplex && s.Combine != bqconfig.CombineFile
+}
+
+// Section names the group the window lists a key under: the first segment
+// of its path ("format", "labels"), the first two for [ui] keys
+// ("ui.editor"), and "" for the keys about the file itself (extends,
+// unset).
+func (s Setting) Section() string {
+	parts := strings.Split(s.Path, ".")
+
+	switch {
+	case len(parts) > 2 && parts[0] == "ui":
+		return parts[0] + "." + parts[1]
+	case s.Combine == bqconfig.CombineFile:
+		return ""
+	default:
+		return parts[0]
+	}
+}
+
+// All returns every key the window lists: bqconfig's in file order, then
+// bqui's [ui] keys.
+func All() []Setting {
+	schema := bqconfig.Schema()
+	out := make([]Setting, 0, len(schema)+len(uiSettings))
+
+	for _, s := range schema {
+		out = append(out, Setting{Setting: s})
+	}
+
+	return append(out, UI()...)
+}
+
+// UI returns bqui's [ui] keys, the single description of what the user
+// file's [ui] table accepts (docs/settings.md is generated from it).
+func UI() []Setting { return slices.Clone(uiSettings) }
+
+// Lookup returns the setting at a dotted path.
+func Lookup(path string) (Setting, bool) {
+	for _, s := range All() {
+		if s.Path == path {
+			return s, true
+		}
+	}
+
+	return Setting{}, false
+}
+
+const (
+	maxRulerColumn = 1000
+	maxTabSize     = 16
+	// Monaco's own default and a bound past which suggestions feel broken.
+	defaultSuggestDelay = 10
+	maxSuggestDelay     = 2000
+)
+
+// uiSettings are bqui's [ui] keys: its own and Compose's.
+var uiSettings = append(slices.Clone(coreUISettings), composeSettings()...)
+
+var coreUISettings = []Setting{
+	uiKey("ui.editor.minimap", "Minimap", "Show a narrow overview of the query beside the editor.",
+		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.editor.word_wrap", "Word Wrap", "How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded).",
+		bqconfig.KindEnum, "off", []string{"off", "on", "bounded"}, oneOf("off", "on", "bounded")),
+	{
+		Path: "ui.editor.rulers", Title: "Rulers", Description: "Columns at which the editor draws vertical guide lines.",
+		Kind: KindIntList, Default: []int64{}, Min: new(float64(1)), Combine: bqconfig.CombineNearest,
+		UserOnly: true, Max: new(float64(maxRulerColumn)), convert: asInts,
+	},
+	{
+		Path: "ui.editor.tab_size", Title: "Tab Size", Description: "Spaces the Tab key inserts and a tab character spans.",
+		Kind: bqconfig.KindInt, Default: int64(2), Min: new(float64(1)), Combine: bqconfig.CombineNearest,
+		UserOnly: true, Max: new(float64(maxTabSize)), convert: intRange(1, maxTabSize),
+	},
+	uiKey("ui.editor.line_numbers", "Line Numbers", "Line numbers in the gutter: absolute (on), none (off), or counted from the cursor (relative).",
+		bqconfig.KindEnum, "on", []string{"on", "off", "relative"}, oneOf("on", "off", "relative")),
+	uiKey("ui.editor.render_whitespace", "Render Whitespace", "Which spaces and tabs the editor draws as dots and arrows.",
+		bqconfig.KindEnum, "selection", []string{"none", "boundary", "selection", "trailing", "all"},
+		oneOf("none", "boundary", "selection", "trailing", "all")),
+	uiKey("ui.editor.sticky_scroll", "Sticky Scroll", "Keep the enclosing statement's first lines at the top while scrolling through it.",
+		bqconfig.KindBool, false, nil, asBool),
+	uiKey("ui.editor.cursor_style", "Cursor Style", "Shape of the text cursor.",
+		bqconfig.KindEnum, "line", []string{"line", "block", "underline", "line-thin", "block-outline", "underline-thin"},
+		oneOf("line", "block", "underline", "line-thin", "block-outline", "underline-thin")),
+	uiKey("ui.editor.bracket_pair_colorization", "Bracket Pair Colors", "Color matching brackets by nesting depth.",
+		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.editor.suggest_as_you_type", "Suggest as You Type",
+		"Open the completion list while typing; when off, Ctrl-Space still opens it.",
+		bqconfig.KindBool, true, nil, asBool),
+	{
+		Path: "ui.editor.suggest_delay", Title: "Suggest Delay", Description: "Milliseconds of typing pause before the completion list opens.",
+		Kind: bqconfig.KindInt, Default: int64(defaultSuggestDelay), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
+		UserOnly: true, Max: new(float64(maxSuggestDelay)), convert: intRange(0, maxSuggestDelay),
+	},
+	uiKey("ui.results.spill_limit", "Spill Limit", "Largest spill file one big result may write to disk.",
+		bqconfig.KindSize, nil, nil, asSize),
+	{
+		Path: "ui.snapshots.keep", Title: "Snapshots per Query", Description: "Earlier versions of each query to keep; 0 takes no snapshots.",
+		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
+		UserOnly: true, Max: new(float64(store.MaxSnapshotKeep)), convert: intRange(0, store.MaxSnapshotKeep),
+	},
+}
+
+// composeSettings describes [ui.compose] from Compose's own key list, so
+// the window, the doc and compose.ParseSettings agree.
+func composeSettings() []Setting {
+	keys := compose.Keys()
+	out := make([]Setting, 0, len(keys))
+
+	for _, k := range keys {
+		check := k.Check
+		s := Setting{
+			Path: "ui.compose." + k.Name, Title: k.Title, Description: k.Description,
+			Kind: bqconfig.KindString, Default: k.Default, Combine: bqconfig.CombineNearest,
+			UserOnly:  true,
+			docValues: k.Values,
+			convert: func(v any) (any, error) {
+				if err := check(v); err != nil {
+					return nil, err
+				}
+
+				return v, nil
+			},
+		}
+
+		switch k.Kind {
+		case "bool":
+			s.Kind = bqconfig.KindBool
+		case "enum":
+			s.Kind = bqconfig.KindEnum
+			s.Enum = compose.AgentValues(nil)
+			s.enumFrom = func(own map[string]any) []string {
+				ui, _ := own["ui"].(map[string]any)
+
+				return compose.AgentValues(ui)
+			}
+		case "table":
+			s.Kind = bqconfig.KindComplex
+		}
+
+		out = append(out, s)
+	}
+
+	return out
+}
+
+// ReadUI reads one table of the user file's [ui] table, such as "editor"
+// for [ui.editor], through the schema. It returns every key of that table
+// in the form bqui applies: the file's value when it is valid, else the
+// default; a key without a default that is unset or invalid is left out.
+// Each invalid value and unknown key adds a warning naming the table.
+func ReadUI(ui map[string]any, table string) (map[string]any, []string) {
+	raw, _ := ui[table].(map[string]any)
+	prefix := "ui." + table + "."
+	out := map[string]any{}
+	known := map[string]bool{}
+
+	var warnings []string
+
+	for _, s := range uiSettings {
+		key, ok := strings.CutPrefix(s.Path, prefix)
+		if !ok {
+			continue
+		}
+
+		known[key] = true
+
+		if v, set := raw[key]; set {
+			conv, err := s.convert(v)
+			if err == nil {
+				out[key] = conv
+
+				continue
+			}
+
+			warnings = append(warnings, fmt.Sprintf("[ui.%s] %s: %v", table, key, err))
+		}
+
+		if s.Default != nil {
+			out[key], _ = s.convert(s.Default)
+		}
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(raw)) {
+		if !known[k] {
+			warnings = append(warnings, fmt.Sprintf("[ui.%s] %s: unknown option", table, k))
+		}
+	}
+
+	return out, warnings
+}
+
+func uiKey(path, title, desc string, kind bqconfig.SettingKind, def any, enum []string, conv func(any) (any, error)) Setting {
+	return Setting{
+		Path: path, Title: title, Description: desc, Kind: kind, Enum: enum, Default: def,
+		Combine: bqconfig.CombineNearest, UserOnly: true, convert: conv,
+	}
+}
+
+func asBool(v any) (any, error) {
+	b, ok := v.(bool)
+	if !ok {
+		return nil, fmt.Errorf("use true or false, not %v", v)
+	}
+
+	return b, nil
+}
+
+func oneOf(values ...string) func(any) (any, error) {
+	return func(v any) (any, error) {
+		s, ok := v.(string)
+		if !ok || !slices.Contains(values, s) {
+			return nil, fmt.Errorf("use one of %q, not %v", values, v)
+		}
+
+		return s, nil
+	}
+}
+
+func intRange(lo, hi int64) func(any) (any, error) {
+	return func(v any) (any, error) {
+		n, ok := v.(int64)
+		if !ok || n < lo || n > hi {
+			return nil, fmt.Errorf("use a whole number from %d to %d, not %v", lo, hi, v)
+		}
+
+		return int(n), nil
+	}
+}
+
+func asInts(v any) (any, error) {
+	var list []any
+
+	switch l := v.(type) {
+	case []any:
+		list = l
+	case []int64:
+		for _, n := range l {
+			list = append(list, n)
+		}
+	default:
+		return nil, fmt.Errorf("use a list of columns such as [80, 120], not %v", v)
+	}
+
+	out := make([]int, 0, len(list))
+
+	for _, item := range list {
+		n, ok := item.(int64)
+		if !ok || n < 1 || n > maxRulerColumn {
+			return nil, fmt.Errorf("column %v: use whole numbers from 1 to %d", item, maxRulerColumn)
+		}
+
+		out = append(out, int(n))
+	}
+
+	return out, nil
+}
+
+func asSize(v any) (any, error) {
+	s, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("use a size such as \"20 GB\", not %v", v)
+	}
+
+	n, err := bqconfig.ParseBytes(s)
+	if err != nil || n <= 0 {
+		return nil, fmt.Errorf("%q: use a size such as \"20 GB\"", s)
+	}
+
+	return n, nil
+}

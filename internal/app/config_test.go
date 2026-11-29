@@ -4,11 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/settings"
 )
 
 func loadConfig(t *testing.T, user, folder string) *bqconfig.LoadedConfig {
@@ -78,6 +80,26 @@ func TestApplyConfigLabelsAndLimit(t *testing.T) {
 
 	if _, ok := dev.Labels["cost_center"]; ok || dev.MaxBytesBilled != 10e9 {
 		t.Fatalf("acme-dev request = %+v", dev)
+	}
+}
+
+func TestMonacoOptionsCoverSchema(t *testing.T) {
+	keys := map[string]bool{}
+
+	for _, s := range settings.UI() {
+		if key, ok := strings.CutPrefix(s.Path, "ui.editor."); ok {
+			keys[key] = true
+
+			if monacoOptions[key] == "" {
+				t.Errorf("[ui.editor] %s has no Monaco option", key)
+			}
+		}
+	}
+
+	for key := range monacoOptions {
+		if !keys[key] {
+			t.Errorf("Monaco option for %s, which the schema does not list", key)
+		}
 	}
 }
 

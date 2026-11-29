@@ -248,12 +248,18 @@ func (p *EditorPane) SetText(text string) {
 
 // SetTheme compiles a theme for Monaco and applies it (and its fonts).
 func (p *EditorPane) SetTheme(t *theme.Theme) {
+	_ = p.Bridge.SendApp("setTheme", themePayload(t))
+}
+
+// themePayload is a theme as the Monaco pages take it: the editor and the
+// Settings window's TOML view.
+func themePayload(t *theme.Theme) map[string]any {
 	lig := t.Fonts.Ligatures == nil || *t.Fonts.Ligatures
 
-	_ = p.Bridge.SendApp("setTheme", map[string]any{
+	return map[string]any{
 		"light": theme.Monaco(t.Light, false), "dark": theme.Monaco(t.Dark, true),
 		"mode": string(t.Appearance), "fontSize": t.Fonts.EditorSize, "ligatures": lig,
-	})
+	}
 }
 
 // onZoomScroll passes a ⌘-scroll the page reported to OnZoomScroll.

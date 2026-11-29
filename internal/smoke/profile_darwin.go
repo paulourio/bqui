@@ -375,6 +375,17 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 	pr.phase("compose", func(ph *phaseRun) ([]time.Duration, string) { return composePhase(s, dir, ph) })
 
+	var webBefore int
+
+	pr.phase("settings-open", func(ph *phaseRun) ([]time.Duration, string) {
+		webBefore = countWebContent()
+
+		return settingsOpenPhase(s, ph, webBefore)
+	})
+	pr.phase("settings-closed", func(ph *phaseRun) ([]time.Duration, string) {
+		return settingsClosedPhase(s, ph, webBefore)
+	})
+
 	pr.phase("churn", func(_ *phaseRun) ([]time.Duration, string) {
 		ops := make([]time.Duration, 0, 20)
 

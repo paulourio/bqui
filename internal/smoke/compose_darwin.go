@@ -277,7 +277,10 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 func composeSettingsFlow(s *ui.Shell, d composeDriver, user string) {
 	r := d.r
 
-	onMain(s.ShowPreferences)
+	onMain(func() {
+		s.ShowPreferences()
+		s.SettingsSelectTab(0) // the User tab holds [ui.compose]
+	})
 	waitMain(loadTimeout, func() bool {
 		_, _, status, _ := s.ComposePrefsState()
 
@@ -391,7 +394,7 @@ func composeChecks(rep *Report, r composeResult) {
 		!r.Discarded.Open && r.Discarded.Text == composeEdited,
 		"under review %q (%q), after discard open %v, text %q", r.Discarding.Phase, r.Discarding.Text, r.Discarded.Open, r.Discarded.Text)
 	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
-	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30 minutes" && r.PrefsAgents == 5 &&
+	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30m" && r.PrefsAgents == 5 &&
 		strings.HasPrefix(r.PrefsStatus, "fake running, "),
 		"agent %q of %d, keep warm %q, status %q", r.PrefsAgent, r.PrefsAgents, r.PrefsKeepWarm, r.PrefsStatus)
 	rep.check("compose-stop-agents", len(r.AgentsBefore) == 1 && r.AgentsBefore[0].Bytes > 0 && len(r.AgentsAfter) == 0,

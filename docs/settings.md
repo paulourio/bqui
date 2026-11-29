@@ -8,40 +8,47 @@ restart.
 
 An invalid value keeps the default. bqui logs a warning and shows the first
 one in the status line, prefixed with the file's path. An unknown key in a
-table below gets the same warning.
+table below gets the same warning. The Settings window (⌘,) lists every key
+below with its description. The tables are generated from bqui's settings
+schema by `go run ./tools/settingsdoc`.
 
 ## `[ui.editor]`
 
-| Key | Values | Default |
-|---|---|---|
-| `minimap` | `true` or `false` | `true` |
-| `word_wrap` | `"off"`, `"on"`, `"bounded"` | `"off"` |
-| `rulers` | list of columns from 1 to 1000, such as `[80, 120]` | `[]` |
-| `tab_size` | whole number from 1 to 16 | `2` |
-| `line_numbers` | `"on"`, `"off"`, `"relative"` | `"on"` |
-| `render_whitespace` | `"none"`, `"boundary"`, `"selection"`, `"trailing"`, `"all"` | `"selection"` |
-| `sticky_scroll` | `true` or `false` | `false` |
-| `cursor_style` | `"line"`, `"block"`, `"underline"`, `"line-thin"`, `"block-outline"`, `"underline-thin"` | `"line"` |
-| `bracket_pair_colorization` | `true` or `false` | `true` |
-| `suggest_as_you_type` | `true` or `false`: whether the completion list opens while typing; with `false`, Ctrl-Space still opens it | `true` |
-| `suggest_delay` | milliseconds from 0 to 2000 before the completion list opens while typing | `10` |
+<!-- generated: ui.editor -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `minimap` | `true` or `false` | `true` | Show a narrow overview of the query beside the editor. |
+| `word_wrap` | `"off"`, `"on"`, `"bounded"` | `"off"` | How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded). |
+| `rulers` | list of whole numbers from 1 to 1000, such as `[80, 120]` | `[]` | Columns at which the editor draws vertical guide lines. |
+| `tab_size` | whole number from 1 to 16 | `2` | Spaces the Tab key inserts and a tab character spans. |
+| `line_numbers` | `"on"`, `"off"`, `"relative"` | `"on"` | Line numbers in the gutter: absolute (on), none (off), or counted from the cursor (relative). |
+| `render_whitespace` | `"none"`, `"boundary"`, `"selection"`, `"trailing"`, `"all"` | `"selection"` | Which spaces and tabs the editor draws as dots and arrows. |
+| `sticky_scroll` | `true` or `false` | `false` | Keep the enclosing statement's first lines at the top while scrolling through it. |
+| `cursor_style` | `"line"`, `"block"`, `"underline"`, `"line-thin"`, `"block-outline"`, `"underline-thin"` | `"line"` | Shape of the text cursor. |
+| `bracket_pair_colorization` | `true` or `false` | `true` | Color matching brackets by nesting depth. |
+| `suggest_as_you_type` | `true` or `false` | `true` | Open the completion list while typing; when off, Ctrl-Space still opens it. |
+| `suggest_delay` | whole number from 0 to 2000 | `10` | Milliseconds of typing pause before the completion list opens. |
+<!-- end generated -->
 
 Removing a key returns the editor to its default.
 
 ## `[ui.compose]`
 
-Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md). Settings ▸ Compose and Query ▸ Compose Agent change the first four keys and write them back to this file, changing only those lines.
+Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md). The Settings window's Compose section edits these keys, except `agents`, which its TOML view edits, and lists the running agents with a Stop button. Query ▸ Compose Agent and the status bar set `agent`. Both write only the lines they change.
 
-| Key | Values | Default |
-|---|---|---|
-| `agent` | `"auto"`, `"kiro"`, `"agy"`, a key under `[ui.compose.agents]`, or `"off"` | `"auto"` |
-| `keep_warm` | duration from `"0s"` to `"24h"`: how long an agent CLI keeps running after its last box closes; `"0s"` stops it at once | `"30m"` |
-| `send_schemas` | `true` or `false`: send the metadata of the query's tables | `true` |
-| `format_result` | `true` or `false`: format an answer when the original was formatted | `true` |
-| `first_text_timeout` | duration from `"1s"` to `"30m"` until the first text of an answer | `"60s"` |
-| `silence_timeout` | duration from `"1s"` to `"30m"` between chunks of an answer | `"30s"` |
-| `total_timeout` | duration from `"1s"` to `"30m"` for a whole answer | `"180s"` |
-| `rules` | path of a file of the user's own rules, at most 64 KiB; `~/` is the home folder | none |
+<!-- generated: ui.compose -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `agent` | `"auto"`, `"kiro"`, `"agy"`, a key under `[ui.compose.agents]`, or `"off"` | `"auto"` | The CLI that answers Compose boxes; auto tries Kiro, then Antigravity. |
+| `keep_warm` | duration from `"0s"` to `"24h"` | `"30m"` | How long an agent CLI keeps running after its last box closes; 0s stops it at once. |
+| `send_schemas` | `true` or `false` | `true` | Send the metadata of the query's tables with each request. |
+| `format_result` | `true` or `false` | `true` | Format an answer when the original query was formatted. |
+| `first_text_timeout` | duration from `"1s"` to `"30m"` | `"60s"` | How long a request waits for the first text of an answer. |
+| `silence_timeout` | duration from `"1s"` to `"30m"` | `"30s"` | How long a request waits between chunks of an answer. |
+| `total_timeout` | duration from `"1s"` to `"30m"` | `"180s"` | How long a whole answer may take. |
+| `rules` | a file path | none | A file of your own rules added to every request, at most 64 KiB; ~/ is the home folder. |
+| `agents` | tables `[ui.compose.agents.<key>]` | none | Profiles by key: command (a list such as ["/usr/local/bin/kiro-cli", "acp"]) and model; kiro and agy override the built-in ones. |
+<!-- end generated -->
 
 A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/local/bin/kiro-cli", "acp"]`, and `model`. For `kiro` and `agy` it overrides the built-in profile; any other key adds an ACP agent.
 
@@ -56,14 +63,22 @@ model = "claude-haiku-4.5"
 
 ## `[ui.results]`
 
-The key `spill_limit` caps the spill file of one large result. It takes a size
-string such as `"20 GB"`. Without the key, bqui uses the limit from
-Settings (⌘,), or 8 GiB when none is set.
+<!-- generated: ui.results -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `spill_limit` | a size such as `"20 GB"` | none | Largest spill file one big result may write to disk. |
+<!-- end generated -->
+
+Without `spill_limit`, bqui uses the limit an earlier version kept in its own
+settings, or 8 GiB when there is none.
 
 ## `[ui.snapshots]`
 
-The key `keep` sets how many earlier versions of each query bqui keeps, as a whole
-number from 0 to 100. The default is 20.
+<!-- generated: ui.snapshots -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `keep` | whole number from 0 to 100 | `20` | Earlier versions of each query to keep; 0 takes no snapshots. |
+<!-- end generated -->
 
 ```toml
 [ui.snapshots]

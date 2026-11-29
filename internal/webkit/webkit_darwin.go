@@ -157,14 +157,20 @@ func (w *WebView) Eval(js string) {
 	objc.Msg(w.View, "evaluateJavaScript:completionHandler:", objc.String(js), objc.Nil)
 }
 
-// Close detaches the page from Go: it removes the message handler, drops
-// the reference New keeps, and makes Eval a no-op. The view lives on while
-// its superview holds it, and goes with its WebKit process once nothing
-// does. Main thread only; safe to call more than once.
+// Close detaches the page from Go: it stops loading, takes the view out of
+// its superview, removes the message handler, drops the reference New
+// keeps, and makes Eval a no-op. The view then goes with its WebKit
+// process once nothing else holds it. Main thread only; safe to call more
+// than once.
 func (w *WebView) Close() {
 	if w.View == objc.Nil {
 		return
 	}
+
+	// A view still in a window (the Settings window's TOML page) is
+	// retained by its superview until it is taken out.
+	objc.Msg(w.View, "stopLoading")
+	objc.Msg(w.View, "removeFromSuperview")
 
 	if w.opts.MessageName != "" {
 		ucc := objc.Msg(objc.Msg(w.View, "configuration"), "userContentController")

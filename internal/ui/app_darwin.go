@@ -248,6 +248,10 @@ func (a *App) ApplyTheme(name string) {
 	objc.Msg(a.NSApp, "setAppearance:", appearance)
 	appkit.SetGridFontSize(t.Fonts.GridSize)
 
+	if a.prefs != nil {
+		a.prefs.setTheme(themePayload(t)) // the Settings window's TOML page
+	}
+
 	for _, s := range a.windows {
 		s.applyTheme(t)
 	}

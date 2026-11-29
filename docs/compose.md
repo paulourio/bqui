@@ -306,7 +306,7 @@ model = "claude-haiku-4.5"
 The `kiro` and `agy` profiles work without an agents table. A table only overrides the command or the model. A settings change stops the running CLI; the next Compose starts the new one. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
 
 The app changes the common keys too, and writes them back into the same file:
-- **Settings window (⌘,):** a Compose section with the agent, how long to keep it running, and the two checkboxes. It also shows which CLIs run and how much memory each holds, with **Stop Agents Now**. Apply writes only the keys that changed.
+- **Settings window (⌘,):** a Compose section on the User tab with a row for each `[ui.compose]` key; `agents` opens in the TOML view. The agent menu lists the profiles the user file defines. The section ends with the CLIs that run and how much memory each holds, with **Stop Agents Now**. Each change is written at once, as everywhere in the window (see [settings-window.md](settings-window.md)).
 - **Query ▸ Compose Agent:** the agent choices as checked items, and **Stop Agents Now**.
 
 bqui changes only the lines of the keys it sets, so comments, other keys and other tables stay as they were. It parses the result before writing it and replaces the file atomically. It refuses a file that already has a TOML error, or that defines these keys as dotted keys or an inline table, and leaves that file as it was.

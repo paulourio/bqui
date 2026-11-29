@@ -1,0 +1,1437 @@
+//go:build darwin
+
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/paulourio/bqlang/bqconfig"
+
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/editor"
+	"github.com/paulourio/bqui/internal/fsbound"
+	"github.com/paulourio/bqui/internal/logs"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/settings"
+	"github.com/paulourio/bqui/internal/tomledit"
+	"github.com/paulourio/bqui/internal/webkit"
+)
+
+const (
+	settingsWidth   = 880.0
+	settingsHeight  = 640.0
+	settingsInset   = 16.0
+	settingsSidebar = 150.0
+	settingsField   = 260.0
+	// maxSettingsWorkbooks bounds the workbooks the Workbook menu lists.
+	maxSettingsWorkbooks = 500
+	// sectionThisMac is the User tab's group for settings.json values.
+	sectionThisMac = "This Mac"
+	// sectionCompose ends with the running agents (settings.SectionTitle
+	// of ui.compose).
+	sectionCompose = "Compose"
+	// agentsWords are what a search may match to keep the agents line.
+	agentsWords = "compose running agents stop"
+	// Return values of NSAlert's first three buttons.
+	alertFirst  = 1000
+	alertSecond = 1001
+)
+
+// Views of the Settings window: the list of settings, or the file's TOML.
+const (
+	settingsModeList = iota
+	settingsModeTOML
+)
+
+// prefsWindow is the Settings window: tabs for the User, Library and
+// Workbook files, a searchable list of their settings, and a TOML view in
+// Monaco. The model is package settings; this type only draws it.
+type prefsWindow struct {
+	// s is the window that first opened Settings; the open query comes
+	// from the main window (s.Main()), since s may have closed since.
+	s      *Shell
+	window objc.ID
+
+	tabs     *appkit.Segmented
+	workbook objc.ID // pop-up: which workbook the Workbook tab edits
+	modes    *appkit.Segmented
+	search   objc.ID
+	count    objc.ID
+	banner   *appkit.Banner
+	header   objc.ID
+	content  objc.ID
+	webHost  objc.ID
+	// panes are the tabs' lists, built once; pane is the shown one.
+	panes [3]*settingsPane
+	pane  *settingsPane
+
+	// The TOML view exists only while the window is open and has shown it.
+	web   *webkit.WebView
+	page  *editor.SettingsPage
+	dirty bool
+	// afterSave continues the action that asked to save the TOML view.
+	afterSave func()
+	// confirm asks a question with buttons (appkit.Confirm; smoke checks
+	// answer it instead).
+	confirm func(message, info string, buttons ...string) int
+
+	// This Mac: location and dataset, kept in settings.json.
+	fields  []objc.ID
+	message objc.ID
+	mac     objc.ID
+	macCell objc.ID
+
+	// The Compose section's running agents and Stop.
+	agents       objc.ID
+	agentsCell   objc.ID
+	agentsStatus objc.ID
+
+	tabList   []settings.Tab
+	workbooks []string // workbook folders, for the pop-up
+	wbIndex   int
+	view      *settings.View
+	query     string
+}
+
+// settingsPane is one tab's list and sidebar. The list is a view-based
+// table: AppKit asks only for the rows it shows, and a row's views are made
+// on its first display and kept (rows) for the window's life, so a tab
+// costs the layout of its visible rows, not of all about 60.
+type settingsPane struct {
+	list     *appkit.ViewList
+	side     objc.ID
+	sections []string
+	// items are the shown entries, in order, after the search.
+	items   []paneItem
+	rows    map[string]*settingRow
+	headers map[string]objc.ID
+}
+
+// paneItem is one entry of a pane's list: a section header, the This Mac
+// group, or a setting.
+type paneItem struct {
+	header string
+	mac    bool
+	agents bool // the running Compose agents and Stop
+	path   string
+}
+
+// settingRow is the views of one setting.
+type settingRow struct {
+	setting settings.Setting
+	view    objc.ID
+	marker  objc.ID
+	reset   objc.ID
+	control objc.ID
+	error   objc.ID
+	// cell wraps view for the list (retained for the window's life).
+	cell objc.ID
+	// labels holds one line per effective label and the Add line; its
+	// controls' targets are released when it is refilled.
+	labels       objc.ID
+	labelTargets []objc.ID
+	// enum is what a pop-up lists now: the agent menu follows the
+	// profiles the user file defines.
+	enum []string
+}
+
+// PreferencesWindow is the Settings window, once shown (smoke checks).
+func (s *Shell) PreferencesWindow() objc.ID {
+	if s.prefs == nil {
+		return objc.Nil
+	}
+
+	return s.prefs.window
+}
+
+// PreferencesMessageView returns the This Mac message label (smoke checks).
+func (s *Shell) PreferencesMessageView() objc.ID {
+	if s.prefs == nil {
+		return objc.Nil
+	}
+
+	return s.prefs.message
+}
+
+// ShowPreferences opens the Settings window on the User tab, created on
+// first use, with the Library and Workbook tabs following the open query.
+func (s *Shell) ShowPreferences() {
+	if s.prefs == nil {
+		s.prefs = s.newPrefsWindow()
+	}
+
+	p := s.prefs
+	p.followOpenQuery()
+
+	t := s.settings.Prefs.Text()
+	for i, v := range []string{t.Location, t.DefaultDataset} {
+		appkit.SetString(p.fields[i], v)
+	}
+
+	p.setMessage("")
+	p.selectTab(p.tabs.Selected())
+	s.refreshAgentsStatus()
+
+	if !objc.Send[bool](p.window, "isVisible") {
+		objc.Msg(p.window, "center")
+	}
+
+	objc.Msg(p.window, "makeKeyAndOrderFront:", objc.Nil)
+}
+
+func (s *Shell) newPrefsWindow() *prefsWindow {
+	p := &prefsWindow{s: s, confirm: appkit.Confirm}
+	p.window = appkit.NewPlainWindow(AppName+" Settings", appkit.MakeRect(0, 0, settingsWidth, settingsHeight))
+	objc.Msg(p.window, "setContentMinSize:", objc.Size{Width: 640, Height: 420})
+	appkit.SetIdentifier(objc.Msg(p.window, "contentView"), "settings")
+
+	p.tabs = appkit.NewSegmented([]string{"User", "Library", "Workbook"}, p.selectTab)
+	appkit.SetIdentifier(p.tabs.View, "settings-tabs")
+	p.workbook = appkit.PopUp(nil, -1, func(i int) {
+		p.wbIndex = i
+		p.selectTab(p.tabs.Selected())
+	})
+	p.modes = appkit.NewSegmented([]string{"Settings", "TOML"}, p.selectMode)
+	appkit.SetIdentifier(p.modes.View, "settings-mode")
+
+	spacer := appkit.NewView()
+	appkit.SetHuggingPriority(spacer, 0, 1)
+
+	top := appkit.HStack(8, p.tabs.View, p.workbook, spacer, p.modes.View)
+
+	p.search = appkit.NewSearchField("Search settings", p.filter)
+	appkit.SetIdentifier(p.search, "settings-search")
+	p.count = appkit.SecondaryLabel("")
+	appkit.SetHuggingPriority(p.count, 0, 750)
+	searchRow := appkit.HStack(10, p.search, p.count)
+	appkit.SetHuggingPriority(p.search, 0, 1)
+
+	p.banner = appkit.NewBanner()
+	p.banner.Hide()
+
+	p.header = appkit.VStack(8, 0, top, searchRow, p.banner.View)
+
+	p.webHost = appkit.NewView()
+	appkit.SetIdentifier(p.webHost, "settings-toml")
+	appkit.SetHidden(p.webHost, true)
+
+	content := objc.Msg(p.window, "contentView")
+	p.content = content
+
+	for _, v := range []objc.ID{p.header, p.webHost} {
+		appkit.UseAutoLayout(v)
+		objc.Msg(content, "addSubview:", v)
+	}
+
+	c := appkit.Anchor
+	appkit.Activate(
+		appkit.Equal(c(p.header, "topAnchor"), c(content, "topAnchor"), 12),
+		appkit.Equal(c(p.header, "leadingAnchor"), c(content, "leadingAnchor"), settingsInset),
+		appkit.Equal(c(p.header, "trailingAnchor"), c(content, "trailingAnchor"), -settingsInset),
+
+		appkit.Equal(c(p.webHost, "topAnchor"), c(p.header, "bottomAnchor"), 10),
+		appkit.Equal(c(p.webHost, "leadingAnchor"), c(content, "leadingAnchor"), 0),
+		appkit.Equal(c(p.webHost, "trailingAnchor"), c(content, "trailingAnchor"), 0),
+		appkit.Equal(c(p.webHost, "bottomAnchor"), c(content, "bottomAnchor"), 0),
+	)
+
+	p.buildThisMac()
+	p.buildAgents()
+
+	appkit.SetKeyEquivalentHandler(p.window, p.keyEquivalent)
+	appkit.SetWindowCloseHandlers(p.window, appkit.WindowCloseHandlers{ShouldClose: p.shouldClose, WillClose: p.closed})
+
+	return p
+}
+
+// buildThisMac makes the User tab's settings.json group once; selectTab
+// shows it on the User tab only.
+func (p *prefsWindow) buildThisMac() {
+	labels := []string{"Default location", "Default dataset"}
+	placeholders := []string{"Automatic (where the data lives)", "project.dataset"}
+
+	views := []objc.ID{appkit.SecondaryLabel("Kept by bqui on this Mac, not in config.toml.")}
+
+	for i, l := range labels {
+		f := appkit.TextField(placeholders[i], settingsField)
+		p.fields = append(p.fields, f)
+		views = append(views, appkit.HStack(8, rowTitle(l, 140), f))
+	}
+
+	p.message = appkit.WrappingLabel("", 0)
+	objc.Msg(p.message, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	appkit.UseAutoLayout(p.message)
+	appkit.Activate(appkit.EqualConst(appkit.Anchor(p.message, "widthAnchor"), settingsField+148))
+
+	apply := appkit.Button("Apply", p.applyThisMac)
+	logsButton := appkit.Button("Open Logs Folder", func() {
+		if dir, err := logs.DefaultDir(); err == nil {
+			appkit.RevealInFinder(dir)
+		}
+	})
+
+	views = append(views, p.message, appkit.HStack(8, apply, logsButton))
+	// The window keeps this group across rebuilds, which remove it from
+	// the list on the folder tabs, so it holds its own reference.
+	p.mac = objc.Retain(appkit.LeadingStack(8, views...))
+	objc.Msg(p.mac, "setEdgeInsets:", objc.EdgeInsets{Bottom: 8})
+}
+
+// buildAgents makes the Compose section's line of running agents and its
+// Stop button once.
+func (p *prefsWindow) buildAgents() {
+	p.agentsStatus = appkit.SecondaryLabel("")
+	appkit.SetIdentifier(p.agentsStatus, "settings-compose-agents")
+
+	stop := appkit.Button("Stop Agents Now", func() { p.s.Main().StopComposeAgents() })
+	p.agents = objc.Retain(appkit.LeadingStack(8, appkit.HStack(8, rowTitle("Running agents", 140), p.agentsStatus), stop))
+	objc.Msg(p.agents, "setEdgeInsets:", objc.EdgeInsets{Bottom: 8})
+}
+
+func rowTitle(text string, width float64) objc.ID {
+	l := appkit.Label(text, 0)
+	appkit.UseAutoLayout(l)
+	appkit.Activate(appkit.EqualConst(appkit.Anchor(l, "widthAnchor"), width))
+
+	return l
+}
+
+// followOpenQuery points the Workbook tab at the open query's workbook.
+func (p *prefsWindow) followOpenQuery() {
+	p.workbooks = nil
+
+	lib := p.s.Main().Workspace.Library()
+	if lib == nil || lib.Root == "" {
+		return
+	}
+
+	entries, truncated, err := fsbound.ReadDir(lib.Root, maxSettingsWorkbooks)
+	if err != nil {
+		return
+	}
+
+	names := []string{}
+
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			p.workbooks = append(p.workbooks, filepath.Join(lib.Root, e.Name()))
+			names = append(names, e.Name())
+		}
+	}
+
+	if truncated {
+		names = append(names, fmt.Sprintf("(only the first %d folders are listed)", maxSettingsWorkbooks))
+	}
+
+	appkit.SetPopUpItems(p.workbook, names, -1)
+
+	p.wbIndex = 0
+
+	if doc := p.s.Main().Workspace.DocPath(); doc != "" {
+		if i := slices.Index(p.workbooks, filepath.Dir(doc)); i >= 0 {
+			p.wbIndex = i
+		}
+	}
+
+	appkit.SelectPopUp(p.workbook, p.wbIndex)
+}
+
+// env builds the tabs and the reference query of the selected tab.
+func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
+	s := p.s
+	user := settings.Tab{Level: settings.LevelUser, Path: s.opts.Config.UserConfigPath()}
+	p.tabList = []settings.Tab{user}
+
+	doc := s.Workspace.DocPath()
+	ref := doc
+
+	var lib, wb settings.Tab
+
+	if l := s.Workspace.Library(); l != nil && l.Root != "" {
+		lib = settings.FolderTab(settings.LevelLibrary, l.Root)
+		p.tabList = append(p.tabList, lib)
+
+		if ref == "" {
+			ref = filepath.Join(l.Root, "untitled.sql")
+		}
+	}
+
+	if p.wbIndex < len(p.workbooks) {
+		wb = settings.FolderTab(settings.LevelWorkbook, p.workbooks[p.wbIndex])
+		p.tabList = append(p.tabList, wb)
+	}
+
+	tab := user
+
+	switch level {
+	case settings.LevelLibrary:
+		tab = lib
+
+		if lib.Dir != "" && !strings.HasPrefix(ref, lib.Dir+string(filepath.Separator)) {
+			ref = filepath.Join(lib.Dir, "untitled.sql")
+		}
+	case settings.LevelWorkbook:
+		tab = wb
+
+		if wb.Dir != "" && filepath.Dir(ref) != wb.Dir {
+			ref = filepath.Join(wb.Dir, "untitled.sql")
+		}
+	case settings.LevelUser:
+	}
+
+	return settings.Env{Loader: s.opts.Config, Ref: ref, Billing: s.BillingProject(), Tabs: p.tabList}, tab
+}
+
+// selectTab loads a tab's file and rebuilds the list. A dirty TOML buffer
+// is saved or discarded first.
+func (p *prefsWindow) selectTab(i int) {
+	if !p.resolveDirty(func() { p.selectTab(i) }) {
+		if p.view != nil {
+			p.tabs.Select(int(p.view.Tab.Level))
+		}
+
+		return
+	}
+
+	p.tabs.Select(i)
+	level := settings.Level(i)
+
+	env, tab := p.env(level)
+	if tab.Path == "" && level != settings.LevelUser {
+		p.view = nil
+		p.showBanner("No "+level.String()+" folder", "Open a query in a library to edit its folder settings.", "")
+		p.rebuild()
+
+		return
+	}
+
+	p.view = settings.Load(env, tab)
+	p.tabs.SetSegmentLabel(1, tabLabel(p.tabList, settings.LevelLibrary))
+	p.tabs.SetSegmentLabel(2, "Workbook")
+	p.tabs.FitWidths(18, 60)
+	appkit.SetHidden(p.workbook, level != settings.LevelWorkbook || len(p.workbooks) == 0)
+
+	p.rebuild()
+	p.showViewBanner()
+
+	if p.modes.Selected() == settingsModeTOML {
+		p.showTOML(0)
+	}
+}
+
+func tabLabel(tabs []settings.Tab, level settings.Level) string {
+	for _, t := range tabs {
+		if t.Level == level {
+			return t.Name()
+		}
+	}
+
+	return level.String()
+}
+
+// showViewBanner explains a read-only or unresolved view, or hides the
+// banner.
+func (p *prefsWindow) showViewBanner() {
+	v := p.view
+
+	switch {
+	case v == nil:
+	case v.ReadOnly != "":
+		p.showBanner("This file can only be edited as text", v.ReadOnly, v.Tab.Path)
+	case v.Unresolved != "":
+		p.showBanner("The settings that apply could not be resolved", v.Unresolved, "Values shown are this file's only.")
+	case !v.Stamp.Exists && v.Tab.Level == settings.LevelUser:
+		p.banner.ShowNote("You have no user settings file yet", "The first change creates "+v.Tab.Path+".", "")
+	case !v.Stamp.Exists:
+		p.banner.ShowNote("This "+strings.ToLower(v.Tab.Level.String())+" has no settings file yet",
+			"The first change creates "+v.Tab.Path+". From then on it alone decides the format, lint and cost settings of the queries below it.", "")
+	default:
+		p.banner.Hide()
+	}
+}
+
+func (p *prefsWindow) showBanner(title, detail, hint string) {
+	p.banner.ShowStyled(title, detail, hint, true)
+}
+
+// rebuild shows the current tab's pane with the view's values.
+func (p *prefsWindow) rebuild() {
+	level := settings.LevelUser
+	if p.view != nil {
+		level = p.view.Tab.Level
+	}
+
+	p.pane = p.paneFor(level)
+
+	if p.view != nil {
+		p.refill()
+	}
+
+	p.showLists(p.modes.Selected() == settingsModeList)
+	p.filter(p.query)
+}
+
+// paneFor returns a tab's pane, creating its list and sidebar on first use.
+func (p *prefsWindow) paneFor(level settings.Level) *settingsPane {
+	if pn := p.panes[level]; pn != nil {
+		return pn
+	}
+
+	pn := &settingsPane{rows: map[string]*settingRow{}, headers: map[string]objc.ID{}}
+	pn.sections = settings.Sections(level)
+
+	if level == settings.LevelUser {
+		pn.sections = append([]string{sectionThisMac}, pn.sections...)
+	}
+
+	pn.list = appkit.NewViewList(func() int { return len(pn.items) }, func(i int) objc.ID {
+		if i < 0 || i >= len(pn.items) {
+			return objc.Nil
+		}
+
+		return p.itemCell(pn, pn.items[i])
+	})
+	appkit.SetIdentifier(pn.list.Scroll, "settings-list")
+	objc.Msg(pn.list.Scroll, "setContentInsets:", objc.EdgeInsets{Top: 4, Bottom: 24})
+
+	pn.side = appkit.LeadingStack(4)
+
+	for _, title := range pn.sections {
+		link := appkit.LinkButton(func() { p.scrollTo(title) })
+		objc.Msg(link, "setTitle:", objc.String(title))
+		appkit.SetIdentifier(link, "settings-section-"+title)
+		objc.Msg(pn.side, "addArrangedSubview:", link)
+	}
+
+	for _, v := range []objc.ID{pn.side, pn.list.Scroll} {
+		appkit.UseAutoLayout(v)
+		objc.Msg(p.content, "addSubview:", v)
+	}
+
+	c := appkit.Anchor
+	appkit.Activate(
+		appkit.Equal(c(pn.side, "topAnchor"), c(p.header, "bottomAnchor"), 14),
+		appkit.Equal(c(pn.side, "leadingAnchor"), c(p.content, "leadingAnchor"), settingsInset),
+		appkit.EqualConst(c(pn.side, "widthAnchor"), settingsSidebar),
+
+		appkit.Equal(c(pn.list.Scroll, "topAnchor"), c(p.header, "bottomAnchor"), 10),
+		appkit.Equal(c(pn.list.Scroll, "leadingAnchor"), c(pn.side, "trailingAnchor"), 12),
+		appkit.Equal(c(pn.list.Scroll, "trailingAnchor"), c(p.content, "trailingAnchor"), 0),
+		appkit.Equal(c(pn.list.Scroll, "bottomAnchor"), c(p.content, "bottomAnchor"), 0),
+	)
+
+	p.panes[level] = pn
+
+	return pn
+}
+
+// itemCell returns the list cell of an item, making it on first use (main
+// thread, inside the table's callback: it builds views only).
+func (p *prefsWindow) itemCell(pn *settingsPane, it paneItem) objc.ID {
+	switch {
+	case it.mac:
+		if p.macCell == objc.Nil {
+			p.macCell = objc.Retain(appkit.ListCell(p.mac, 0))
+		}
+
+		return p.macCell
+	case it.agents:
+		if p.agentsCell == objc.Nil {
+			p.agentsCell = objc.Retain(appkit.ListCell(p.agents, 0))
+		}
+
+		return p.agentsCell
+	case it.header != "":
+		h, ok := pn.headers[it.header]
+		if !ok {
+			label := appkit.BoldLabel(it.header, 15)
+			appkit.SetIdentifier(label, "settings-header-"+it.header)
+			h = objc.Retain(appkit.ListCell(label, 0))
+			pn.headers[it.header] = h
+		}
+
+		return h
+	default:
+		if row := p.rowFor(pn, it.path); row != nil {
+			return row.cell
+		}
+
+		return objc.Nil
+	}
+}
+
+// rowFor returns a setting's row views in a pane, making them on first use
+// with the current view's values.
+func (p *prefsWindow) rowFor(pn *settingsPane, path string) *settingRow {
+	if row, ok := pn.rows[path]; ok {
+		return row
+	}
+
+	if p.view == nil {
+		return nil
+	}
+
+	for _, r := range p.view.Rows {
+		if r.Path == path {
+			row := p.newRow(r)
+			row.cell = objc.Retain(appkit.ListCell(row.view, 0))
+			pn.rows[path] = row
+
+			return row
+		}
+	}
+
+	return nil
+}
+
+// showLists shows the current pane and the search row (the list view), or
+// hides every pane (the TOML view).
+func (p *prefsWindow) showLists(on bool) {
+	for _, pn := range p.panes {
+		if pn != nil {
+			shown := on && pn == p.pane
+			appkit.SetHidden(pn.list.Scroll, !shown)
+			appkit.SetHidden(pn.side, !shown)
+		}
+	}
+
+	appkit.SetHidden(objc.Msg(p.search, "superview"), !on)
+	appkit.SetHidden(p.webHost, on)
+}
+
+// refill shows the current view's values in the rows made so far; rows
+// made later read them when they are made.
+func (p *prefsWindow) refill() {
+	byPath := map[string]settings.Row{}
+	for _, r := range p.view.Rows {
+		byPath[r.Path] = r
+	}
+
+	for path, row := range p.pane.rows {
+		if r, ok := byPath[path]; ok {
+			p.fill(row, r)
+			appkit.SetHidden(row.error, true)
+		}
+	}
+
+	p.pane.list.RefreshHeights()
+}
+
+// newRow builds the views of one setting: a title with its marker and a
+// reset link, a description, and the control.
+func (p *prefsWindow) newRow(r settings.Row) *settingRow {
+	row := &settingRow{setting: r.Setting}
+
+	title := appkit.BoldLabel(r.Title, 13)
+	objc.Msg(title, "setToolTip:", objc.String(r.Path))
+	row.marker = appkit.SecondaryLabel("")
+	row.reset = appkit.LinkButton(func() { p.reset(row.setting.Path) })
+	objc.Msg(row.reset, "setTitle:", objc.String("Reset"))
+	appkit.SetIdentifier(row.reset, "settings-reset-"+r.Path)
+
+	titleRow := appkit.HStack(8, title, row.marker, row.reset)
+
+	desc := appkit.WrappingLabel(r.Description, 0)
+	objc.Msg(desc, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+
+	row.error = appkit.WrappingLabel("", 0)
+	objc.Msg(row.error, "setTextColor:", appkit.SystemColor("systemRedColor"))
+	appkit.SetHidden(row.error, true)
+
+	row.control = p.newControl(row)
+
+	parts := []objc.ID{titleRow}
+
+	switch {
+	case r.Kind == bqconfig.KindBool && row.control != objc.Nil:
+		// A check box beside its description, as VS Code draws it.
+		parts = append(parts, appkit.HStack(6, row.control, desc))
+	case row.control != objc.Nil:
+		parts = append(parts, desc, row.control)
+	default:
+		parts = append(parts, desc)
+	}
+
+	if r.Path == "labels" {
+		row.labels = appkit.LeadingStack(6)
+		appkit.SetIdentifier(row.labels, "settings-labels")
+		parts = append(parts, row.labels)
+	}
+
+	parts = append(parts, row.error)
+	row.view = appkit.LeadingStack(4, parts...)
+	appkit.SetIdentifier(row.view, "settings-row-"+r.Path)
+
+	// Everything below the title stays within the row, so long text wraps.
+	for _, v := range parts[1:] {
+		appkit.UseAutoLayout(v)
+		appkit.Activate(appkit.LessOrEqual(appkit.Anchor(v, "widthAnchor"), appkit.Anchor(row.view, "widthAnchor"), 0))
+	}
+
+	appkit.UseAutoLayout(desc)
+	appkit.Activate(appkit.LessOrEqual(appkit.Anchor(desc, "widthAnchor"), appkit.Anchor(row.view, "widthAnchor"), -28))
+
+	p.fill(row, r)
+
+	return row
+}
+
+// newControl makes the control for a setting's kind, or a link to the
+// TOML view for the kinds without one.
+func (p *prefsWindow) newControl(row *settingRow) objc.ID {
+	s := row.setting
+	path := s.Path
+
+	var c objc.ID
+
+	switch {
+	case path == "labels":
+		return objc.Nil
+	case !s.Editable():
+		c = appkit.LinkButton(func() { p.editInTOML(path) })
+		objc.Msg(c, "setTitle:", objc.String("Edit in TOML…"))
+	case s.Kind == bqconfig.KindBool:
+		c = appkit.Checkbox("", false, func(on bool) { p.commit(path, on) })
+	case s.Kind == bqconfig.KindEnum || s.Kind == bqconfig.KindBoolOrEnum:
+		row.enum = s.Enum
+		c = appkit.PopUp(enumTitles(s.Enum), -1, func(i int) {
+			if e := row.enum; i >= 0 && i < len(e) {
+				p.commit(path, enumValue(row.setting, e[i]))
+			}
+		})
+	default:
+		c = appkit.TextField("", settingsField)
+		objc.Msg(c, "setTarget:", objc.TargetFor(c, func(sender objc.ID) { p.commitText(row, appkit.StringValue(sender)) }))
+		objc.Msg(c, "setAction:", objc.Sel(objc.ActionSelector))
+	}
+
+	appkit.SetIdentifier(c, "settings-control-"+path)
+
+	return c
+}
+
+func enumTitles(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = v
+		if v == "" {
+			out[i] = "(empty)"
+		}
+	}
+
+	return out
+}
+
+// enumValue spells an enum choice as the file does: true and false of a
+// bool-or-enum key are TOML booleans.
+func enumValue(s settings.Setting, v string) any {
+	if s.Kind == bqconfig.KindBoolOrEnum && (v == "true" || v == "false") {
+		return v == "true"
+	}
+
+	return v
+}
+
+// fill shows a row's values: the control holds the value in effect, the
+// marker says where it comes from.
+func (p *prefsWindow) fill(row *settingRow, r settings.Row) {
+	row.setting = r.Setting
+	appkit.SetString(row.marker, r.Note)
+	appkit.SetHidden(row.reset, !r.Set || p.readOnly())
+
+	color := "secondaryLabelColor"
+	if r.Marker == settings.MarkOverridden || r.Marker == settings.MarkStricter {
+		color = "systemOrangeColor"
+	}
+
+	objc.Msg(row.marker, "setTextColor:", appkit.SystemColor(color))
+
+	shown := r.Effective
+	if r.Set {
+		shown = r.Value
+	}
+
+	c := row.control
+
+	switch {
+	case c == objc.Nil:
+	case !r.Editable():
+	case r.Kind == bqconfig.KindBool:
+		on, _ := shown.(bool)
+		appkit.SetChecked(c, on)
+	case r.Kind == bqconfig.KindEnum || r.Kind == bqconfig.KindBoolOrEnum:
+		if !slices.Equal(row.enum, r.Enum) {
+			row.enum = slices.Clone(r.Enum)
+			appkit.SetPopUpItems(c, enumTitles(row.enum), -1)
+		}
+
+		appkit.SelectPopUp(c, slices.Index(row.enum, fmt.Sprint(shown)))
+	default:
+		text := ""
+		if r.Set {
+			text = formatValue(r.Value)
+		}
+
+		appkit.SetString(c, text)
+		objc.Msg(c, "setPlaceholderString:", objc.String(formatValue(r.Effective)))
+	}
+
+	if c != objc.Nil && r.Editable() {
+		objc.Msg(c, "setEnabled:", !p.readOnly())
+	}
+
+	if row.labels != objc.Nil {
+		p.fillLabels(row, r.Labels)
+	}
+}
+
+func (p *prefsWindow) readOnly() bool { return p.view == nil || p.view.ReadOnly != "" }
+
+// fillLabels shows the labels in effect: one line per label with its value
+// in a field (editing it sets the label in this tab's file), where it comes
+// from, and Remove for the labels this file sets; then a line to add one.
+// At most settings.MaxLabels lines exist, the most BigQuery accepts.
+func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
+	for _, t := range row.labelTargets {
+		objc.Release(t) // the registry forgets it when it is destroyed
+	}
+
+	row.labelTargets = row.labelTargets[:0]
+
+	for _, v := range objc.ArrayItems(objc.Msg(row.labels, "arrangedSubviews")) {
+		objc.Msg(row.labels, "removeArrangedSubview:", v)
+		objc.Msg(v, "removeFromSuperview")
+	}
+
+	target := func(fn func(sender objc.ID)) objc.ID {
+		t := objc.NewTarget(fn)
+		row.labelTargets = append(row.labelTargets, t)
+
+		return t
+	}
+	editable := !p.readOnly()
+
+	for _, l := range labels {
+		key := appkit.Label(l.Key, 0)
+		objc.Msg(key, "setFont:", objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", 12.0, 0.0))
+		appkit.UseAutoLayout(key)
+		appkit.Activate(appkit.EqualConst(appkit.Anchor(key, "widthAnchor"), 150))
+
+		value := appkit.TextField("", 200)
+		appkit.SetString(value, l.Value)
+		appkit.SetIdentifier(value, "settings-label-"+l.Key)
+		objc.Msg(value, "setEnabled:", editable)
+
+		path, was := "labels."+l.Key, l.Value
+		objc.Msg(value, "setTarget:", target(func(sender objc.ID) {
+			if v := strings.TrimSpace(appkit.StringValue(sender)); v != was {
+				p.commit(path, v)
+			}
+		}))
+		objc.Msg(value, "setAction:", objc.Sel(objc.ActionSelector))
+
+		views := []objc.ID{key, value, appkit.SecondaryLabel(l.Note)}
+
+		if l.SetHere && editable {
+			remove := objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:", objc.String("Remove"),
+				target(func(objc.ID) { p.reset(path) }), objc.Sel(objc.ActionSelector))
+			appkit.SetIdentifier(remove, "settings-label-remove-"+l.Key)
+			views = append(views, remove)
+		}
+
+		objc.Msg(row.labels, "addArrangedSubview:", appkit.HStack(8, views...))
+	}
+
+	newKey := appkit.TextField("key", 150)
+	newValue := appkit.TextField("value", 200)
+	appkit.SetIdentifier(newKey, "settings-label-new-key")
+	appkit.SetIdentifier(newValue, "settings-label-new-value")
+
+	add := objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:", objc.String("Add Label"),
+		target(func(objc.ID) {
+			if k := strings.TrimSpace(appkit.StringValue(newKey)); k != "" {
+				p.commit("labels."+k, strings.TrimSpace(appkit.StringValue(newValue)))
+			}
+		}), objc.Sel(objc.ActionSelector))
+	appkit.SetIdentifier(add, "settings-label-add")
+
+	full := len(labels) >= settings.MaxLabels
+	for _, c := range []objc.ID{newKey, newValue, add} {
+		objc.Msg(c, "setEnabled:", editable && !full)
+	}
+
+	if full {
+		objc.Msg(add, "setToolTip:", objc.String(fmt.Sprintf("A job takes at most %d labels.", settings.MaxLabels)))
+	}
+
+	count := appkit.SecondaryLabel(fmt.Sprintf("%d of %d labels", len(labels), settings.MaxLabels))
+	objc.Msg(row.labels, "addArrangedSubview:", appkit.HStack(8, newKey, newValue, add, count))
+}
+
+func formatValue(v any) string {
+	switch l := v.(type) {
+	case nil:
+		return ""
+	case []any:
+		parts := make([]string, len(l))
+		for i, x := range l {
+			parts[i] = fmt.Sprint(x)
+		}
+
+		return strings.Join(parts, ", ")
+	case []string:
+		return strings.Join(l, ", ")
+	case []int64:
+		parts := make([]string, len(l))
+		for i, x := range l {
+			parts[i] = strconv.FormatInt(x, 10)
+		}
+
+		return strings.Join(parts, ", ")
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// parseValue reads a text field as the setting's kind; an empty field
+// removes the key.
+func parseValue(s settings.Setting, text string) (value any, remove bool, err error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, true, nil
+	}
+
+	split := func() []string {
+		var out []string
+
+		for part := range strings.SplitSeq(text, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+
+		return out
+	}
+
+	switch s.Kind {
+	case bqconfig.KindInt:
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return nil, false, fmt.Errorf("use a whole number, not %q", text)
+		}
+
+		return n, false, nil
+	case bqconfig.KindFloat:
+		f, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return nil, false, fmt.Errorf("use a number such as 6.25, not %q", text)
+		}
+
+		return f, false, nil
+	case settings.KindIntList:
+		var out []int64
+
+		for _, part := range split() {
+			n, err := strconv.ParseInt(part, 10, 64)
+			if err != nil {
+				return nil, false, fmt.Errorf("use whole numbers separated by commas, not %q", part)
+			}
+
+			out = append(out, n)
+		}
+
+		return out, false, nil
+	case bqconfig.KindStringList, bqconfig.KindRuleSelectors, bqconfig.KindGlobs:
+		return split(), false, nil
+	default:
+		return text, false, nil
+	}
+}
+
+func (p *prefsWindow) commitText(row *settingRow, text string) {
+	if row.setting.Path == "" || p.view == nil {
+		return
+	}
+
+	for _, r := range p.view.Rows {
+		if r.Path == row.setting.Path && r.Set && formatValue(r.Value) == strings.TrimSpace(text) {
+			return // unchanged
+		}
+	}
+
+	value, remove, err := parseValue(row.setting, text)
+
+	switch {
+	case err != nil:
+		p.showRowError(row.setting.Path, err)
+	case remove:
+		p.reset(row.setting.Path)
+	default:
+		p.commit(row.setting.Path, value)
+	}
+}
+
+// commit writes one key and applies it.
+func (p *prefsWindow) commit(path string, value any) {
+	if p.view == nil {
+		return
+	}
+
+	_, err := settings.Set(p.view, path, value)
+	p.afterWrite(path, err)
+}
+
+func (p *prefsWindow) reset(path string) {
+	if p.view == nil {
+		return
+	}
+
+	_, err := settings.Reset(p.view, path)
+	p.afterWrite(path, err)
+}
+
+// afterWrite reloads the tab and applies the change live, or shows why the
+// write was refused.
+func (p *prefsWindow) afterWrite(path string, err error) {
+	switch {
+	case errors.Is(err, settings.ErrChangedOnDisk):
+		p.reload()
+		p.banner.ShowNote("The file changed on disk", "Another program wrote it, so it was reloaded. Make the change again.", "")
+
+		return
+	case err != nil:
+		p.showRowError(path, err)
+
+		return
+	}
+
+	p.reload()
+	p.s.ApplyUserSettings()
+}
+
+func (p *prefsWindow) showRowError(path string, err error) {
+	if label, ok := strings.CutPrefix(path, "labels."); ok && label != "" {
+		path = "labels"
+	}
+
+	if row := p.rowFor(p.pane, path); row != nil {
+		appkit.SetString(row.error, "✕ "+err.Error())
+		appkit.SetHidden(row.error, false)
+		p.pane.list.RefreshHeights()
+
+		return
+	}
+
+	p.showBanner("Could not save the setting", err.Error(), "")
+}
+
+// reload rereads the tab's file and refreshes the rows in place.
+func (p *prefsWindow) reload() {
+	if p.view == nil {
+		return
+	}
+
+	env, tab := p.env(p.view.Tab.Level)
+	p.view = settings.Load(env, tab)
+	p.refill()
+
+	p.showViewBanner()
+	p.filter(p.query)
+}
+
+// filter lists the rows that match the search under their section
+// headers; a section without a match is left out.
+func (p *prefsWindow) filter(query string) {
+	p.query = query
+
+	pn := p.pane
+	if pn == nil {
+		return
+	}
+
+	var rows []settings.Row
+	if p.view != nil {
+		rows = settings.Filter(p.view.Rows, query)
+	}
+
+	pn.items = paneItems(pn.sections, rows, query)
+	pn.list.Reload()
+
+	set := 0
+
+	if p.view != nil {
+		for _, r := range p.view.Rows {
+			if r.Set {
+				set++
+			}
+		}
+	}
+
+	appkit.SetString(p.count, fmt.Sprintf("%d set in this file", set))
+}
+
+// paneItems lists sections with their matching rows under a header; a
+// section without a match is left out. This Mac matches its own words.
+func paneItems(sections []string, rows []settings.Row, query string) []paneItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	var items []paneItem
+
+	for _, title := range sections {
+		var section []paneItem
+
+		if title == sectionThisMac {
+			if q == "" || strings.Contains(strings.ToLower(sectionThisMac+" location dataset"), q) {
+				section = append(section, paneItem{mac: true})
+			}
+		}
+
+		for _, r := range rows {
+			if settings.SectionTitle(r.Section()) == title {
+				section = append(section, paneItem{path: r.Path})
+			}
+		}
+
+		if title == sectionCompose && (q == "" || strings.Contains(agentsWords, q)) {
+			section = append(section, paneItem{agents: true})
+		}
+
+		if len(section) > 0 {
+			items = append(items, paneItem{header: title})
+			items = append(items, section...)
+		}
+	}
+
+	return items
+}
+
+func (p *prefsWindow) scrollTo(section string) {
+	for i, it := range p.pane.items {
+		if it.header == section {
+			p.pane.list.ScrollToRow(i)
+
+			return
+		}
+	}
+}
+
+// editInTOML switches to the TOML view with the cursor on a key.
+func (p *prefsWindow) editInTOML(path string) {
+	line := 0
+	if p.view != nil {
+		line = tomledit.Locate(p.view.Text, strings.Split(path, "."))
+	}
+
+	p.modes.Select(settingsModeTOML)
+	p.showTOML(line)
+}
+
+func (p *prefsWindow) selectMode(mode int) {
+	if mode == settingsModeList {
+		if !p.resolveDirty(func() {
+			p.modes.Select(settingsModeList)
+			p.selectMode(settingsModeList)
+		}) {
+			p.modes.Select(settingsModeTOML)
+
+			return
+		}
+
+		p.showLists(true)
+		p.reload()
+
+		return
+	}
+
+	p.showTOML(0)
+}
+
+// showTOML shows the file in the TOML view, creating the view on first use.
+func (p *prefsWindow) showTOML(line int) {
+	if p.view == nil {
+		p.modes.Select(settingsModeList)
+
+		return
+	}
+
+	if err := p.ensureWeb(); err != nil {
+		p.modes.Select(settingsModeList)
+		p.showBanner("The TOML view could not start", err.Error(), "")
+
+		return
+	}
+
+	p.showLists(false)
+
+	p.page.SetText(string(p.view.Text), line)
+	p.page.SetMarkers(markers(p.view.Problems))
+	p.page.Focus()
+}
+
+func markers(problems []bqconfig.Problem) []editor.Marker {
+	out := make([]editor.Marker, 0, len(problems))
+	for _, pr := range problems {
+		out = append(out, editor.Marker{Line: pr.Line, Column: pr.Column, Message: pr.Message, Warning: pr.Warning})
+	}
+
+	return out
+}
+
+func (p *prefsWindow) ensureWeb() error {
+	if p.web != nil {
+		return nil
+	}
+
+	page := &editor.SettingsPage{}
+
+	web, err := webkit.New(webkit.Options{
+		Scheme:      editorScheme,
+		Serve:       serveEditorAsset,
+		MessageName: editor.SettingsMessageName,
+		OnMessage:   page.Receive,
+		Inspectable: p.s.opts.Inspectable,
+	})
+	if err != nil {
+		return err
+	}
+
+	page.Eval = web.Eval
+	page.OnDirty = func(d bool) {
+		p.dirty = d
+		objc.Msg(p.window, "setDocumentEdited:", d)
+	}
+	page.OnSave = p.saveText
+	page.OnCheck = func(text string) {
+		if p.view != nil && len(text) <= bqconfig.MaxFileBytes {
+			page.SetMarkers(markers(bqconfig.CheckFile(p.view.Tab.Path, []byte(text))))
+		}
+	}
+
+	p.web, p.page = web, page
+	appkit.AddFilling(p.webHost, web.View, 0)
+	web.Load(editor.SettingsURL)
+
+	if p.s.Theme != nil {
+		page.SetTheme(themePayload(p.s.Theme))
+	}
+
+	return nil
+}
+
+// saveText saves the TOML view's buffer.
+func (p *prefsWindow) saveText(text string, version int) {
+	if p.view == nil {
+		return
+	}
+
+	_, err := settings.SaveText(p.view, []byte(text))
+
+	var perr *settings.ProblemsError
+
+	switch {
+	case errors.As(err, &perr):
+		p.page.SetMarkers(markers(perr.Problems))
+		p.showBanner("Not saved", err.Error(), "Fix the marked line and save again (⌘S).")
+	case errors.Is(err, settings.ErrChangedOnDisk):
+		p.showChangedOnDisk()
+	case err != nil:
+		p.showBanner("Not saved", err.Error(), "")
+	default:
+		p.page.Saved(version)
+		p.dirty = false
+		objc.Msg(p.window, "setDocumentEdited:", false)
+		p.reload()
+		p.page.SetMarkers(markers(p.view.Problems))
+		p.s.ApplyUserSettings()
+
+		if then := p.afterSave; then != nil {
+			p.afterSave = nil
+			then()
+		}
+
+		return
+	}
+
+	p.afterSave = nil // a refused save keeps the window as it is
+}
+
+// refreshFromDisk picks up an edit made in another program when bqui
+// comes to the front: a clean TOML view or the list reloads; a dirty
+// buffer keeps the user's edits and says the file changed.
+func (p *prefsWindow) refreshFromDisk() {
+	if p.view == nil || !objc.Send[bool](p.window, "isVisible") {
+		return
+	}
+
+	env, tab := p.env(p.view.Tab.Level)
+	fresh := settings.Load(env, tab)
+
+	if fresh.Stamp == p.view.Stamp {
+		return
+	}
+
+	if p.dirty {
+		p.showChangedOnDisk()
+
+		return
+	}
+
+	p.reload()
+
+	if p.web != nil && p.modes.Selected() == settingsModeTOML {
+		p.page.SetText(string(p.view.Text), 0)
+		p.page.SetMarkers(markers(p.view.Problems))
+	}
+}
+
+// showChangedOnDisk offers the ways out when another program wrote the
+// file under unsaved TOML edits.
+func (p *prefsWindow) showChangedOnDisk() {
+	p.banner.ShowNoteLinks("The file changed on disk", []appkit.BannerLink{
+		{Label: "Reload", Text: "Discard your edits and show the file as it is now.", Run: p.reloadTOML},
+		{Label: "Overwrite", Text: "Save your edits over the other program's.", Run: p.overwriteTOML},
+		{Label: "Keep editing", Text: "Saving stays refused until you reload or overwrite.", Run: p.banner.Hide},
+	}, "")
+}
+
+// reloadTOML drops the TOML edits and shows the file as it is on disk.
+func (p *prefsWindow) reloadTOML() {
+	p.dirty = false
+	objc.Msg(p.window, "setDocumentEdited:", false)
+	p.reload()
+
+	if p.page != nil {
+		p.page.SetText(string(p.view.Text), 0)
+		p.page.SetMarkers(markers(p.view.Problems))
+	}
+}
+
+// overwriteTOML saves the TOML edits over the file as it is now.
+func (p *prefsWindow) overwriteTOML() {
+	if p.view == nil || p.page == nil {
+		return
+	}
+
+	env, tab := p.env(p.view.Tab.Level)
+	p.view = settings.Load(env, tab)
+	p.page.Save()
+}
+
+// resolveDirty asks what to do with unsaved TOML edits before an action;
+// true lets the action go on now. Save returns false: the page sends its
+// text, and then runs after a successful save, so a refused save keeps the
+// edits on screen. Cancel returns false.
+func (p *prefsWindow) resolveDirty(then func()) bool {
+	if !p.dirty || p.page == nil {
+		return true
+	}
+
+	switch p.confirm("Save the changes to the settings file?", "Your edits in the TOML view are not saved.",
+		"Save", "Discard", "Cancel") {
+	case alertFirst:
+		p.afterSave = then
+		p.page.Save() // the page answers through OnSave
+
+		return false
+	case alertSecond:
+		p.dirty = false
+		objc.Msg(p.window, "setDocumentEdited:", false)
+
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *prefsWindow) keyEquivalent(ev appkit.KeyEvent) bool {
+	if ev.Flags&appkit.ModCommand == 0 {
+		return false
+	}
+
+	switch ev.Chars {
+	case "s":
+		if p.page != nil && p.modes.Selected() == settingsModeTOML {
+			p.page.Save()
+
+			return true
+		}
+	case "f":
+		if p.modes.Selected() == settingsModeList {
+			objc.Msg(p.window, "makeFirstResponder:", p.search)
+
+			return true
+		}
+	case "w":
+		objc.Msg(p.window, "performClose:", objc.Nil)
+
+		return true
+	}
+
+	return false
+}
+
+func (p *prefsWindow) shouldClose() bool {
+	return p.resolveDirty(func() { objc.Msg(p.window, "performClose:", objc.Nil) })
+}
+
+// closed releases the TOML view and its WebContent process.
+func (p *prefsWindow) closed() {
+	if p.web != nil {
+		p.web.Close()
+		p.web, p.page, p.dirty, p.afterSave = nil, nil, false, nil
+	}
+
+	p.modes.Select(settingsModeList)
+	p.showLists(true)
+}
+
+// setTheme follows the editor's theme in the TOML view.
+func (p *prefsWindow) setTheme(payload map[string]any) {
+	if p.page != nil {
+		p.page.SetTheme(payload)
+	}
+}
+
+func (p *prefsWindow) applyThisMac() {
+	f := p.fields
+	text := p.s.settings.Prefs.Text()
+	text.Location, text.DefaultDataset = appkit.StringValue(f[0]), appkit.StringValue(f[1])
+
+	if err := p.s.ApplyPreferences(text); err != nil {
+		p.setMessage("✕ " + err.Error())
+
+		return
+	}
+
+	p.setMessage("✓ Saved. Applies to the next run.")
+}
+
+// SetPreferencesMessage updates the This Mac message (smoke checks).
+func (s *Shell) SetPreferencesMessage(text string) {
+	if s.prefs == nil {
+		return
+	}
+
+	s.prefs.setMessage(text)
+}
+
+func (p *prefsWindow) setMessage(text string) {
+	appkit.SetString(p.message, text)
+	appkit.SetHidden(p.message, text == "")
+
+	if p.pane != nil {
+		p.pane.list.RefreshHeights()
+	}
+
+	mode := lineBreakWordWrap
+	if needsCharWrap(text) {
+		mode = lineBreakCharWrap
+	}
+
+	objc.Msg(p.message, "setLineBreakMode:", mode)
+}
