@@ -68,7 +68,7 @@ BQUI_LIVE_PROJECT=my-project go test -tags live ./internal/app/   # against BigQ
 
 `bqui -fake` runs against recorded fixtures, with no credentials and no network.
 
-Builds and CI download only Go modules, through `GOPROXY`. Monaco and the Fira Code Nerd Font
+Builds and CI download only Go modules, through `GOPROXY`. Monaco and the Fira Code font
 are vendored under `internal/editor/web`. `make update-assets` refreshes them, and you run it
 by hand only.
 

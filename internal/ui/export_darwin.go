@@ -52,7 +52,7 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 		}})
 	}
 
-	return appkit.MenuItem{Title: title, Submenu: &appkit.Menu{Title: title, Items: items}}
+	return appkit.MenuItem{Title: title, Symbol: "square.and.arrow.up", Submenu: &appkit.Menu{Title: title, Items: items}}
 }
 
 // resultsExportSource exports the current results (full destination table

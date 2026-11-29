@@ -46,7 +46,8 @@ func (s *Shell) ResetLayout() {
 
 	s.applyDefaultSplits()
 
-	s.Workbooks.collapsed, s.Workbooks.jobsCollapsed = nil, false
+	s.Workbooks.collapsed = nil
+	s.Workbooks.resetTableFolds()
 	s.Explorer.Outline.Collapse(0, true)
 	s.Explorer.Model.ResetExpansion()
 	s.Inspector.schema.SetColumnOrder(schemaColumnIDs)

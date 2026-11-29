@@ -13,17 +13,14 @@ full license texts are vendored alongside the assets.
 - Full text: `internal/editor/web/monaco/LICENSE`; bundled third-party
   components are listed in `internal/editor/web/monaco/ThirdPartyNotices.txt`
 
-## FiraCode Nerd Font Mono (Nerd Fonts v3.5.1)
+## Fira Code 6.2
 
-- Fira Code: Copyright (c) 2014, The Fira Code Project Authors
+- Copyright (c) 2014, The Fira Code Project Authors
   (https://github.com/tonsky/FiraCode), licensed under the
   SIL Open Font License, Version 1.1. Full text: `internal/editor/web/fonts/LICENSE`.
-- Patched by Nerd Fonts (https://github.com/ryanoasis/nerd-fonts), whose
-  patcher is MIT licensed. The added icon glyphs keep their upstream
-  licenses (including MIT, Apache 2.0, CC BY 4.0 and SIL OFL 1.1); the
-  per-icon-set table is in `internal/editor/web/fonts/NERD_FONTS_README.md`.
-- The font is used unmodified and embedded only for rendering the editor,
-  under a private CSS family name. It is not sold separately.
+- The Regular and Bold WOFF2 files of the release are used unmodified and
+  embedded only for rendering the editor, under a private CSS family name.
+  They are not sold separately.
 
 ## Go modules
 

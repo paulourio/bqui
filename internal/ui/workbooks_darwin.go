@@ -16,16 +16,16 @@ import (
 )
 
 // Workbooks and queries get stable tree IDs per path (so selection and
-// expansion survive reloads); the Job History section uses fixed IDs
-// above them (see jobtree_darwin.go).
+// expansion survive reloads); the table groups use fixed IDs above them
+// (see doctables_darwin.go).
 
 type wbNode struct {
 	workbook *store.Workbook
 	query    *store.Query
 }
 
-// WorkbooksPane is the Library › Workbook › Query tree, plus the Job
-// History section.
+// WorkbooksPane is the Library › Workbook › Query tree, plus the
+// Destination Tables and Reference Tables groups of the open query.
 type WorkbooksPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
@@ -41,14 +41,15 @@ type WorkbooksPane struct {
 	kids    map[uint64][]uint64
 	loadErr error
 
-	jobs jobTree
+	tables docTables
+
+	libraryReads int // rebuilds that read the library (tests)
 
 	newWorkbookBtn, newQueryBtn objc.ID
 
 	// collapsed lists the workbooks the user folded (the rest start
-	// expanded); jobsCollapsed folds Job History.
-	collapsed     []string
-	jobsCollapsed bool
+	// expanded).
+	collapsed []string
 }
 
 func newWorkbooksPane(s *Shell) *WorkbooksPane {
@@ -61,8 +62,14 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		OnKey:         p.onKey,
 		OnExpand:      func(id uint64) { p.setCollapsed(id, false) },
 		// Expanding or collapsing may move the selection (to a folded
-		// parent, say): put it back on the open document.
-		OnExpanded: func(uint64) { objc.Main(p.selectCurrent) },
+		// parent, say): put it back on the open document. An opened
+		// table group also reopens its rows (tableGroupOpened).
+		OnExpanded: func(id uint64) {
+			objc.Main(func() {
+				p.tableGroupOpened(id)
+				p.selectCurrent()
+			})
+		},
 		OnCollapse: func(id uint64) {
 			p.setCollapsed(id, true)
 			objc.Main(p.selectCurrent)
@@ -70,13 +77,11 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		// The user may select a workbook (F2, New Query target) while
 		// the tree has focus; afterwards the open query is selected.
 		OnBlur: p.selectCurrent,
+		Copy:   p.copyText,
 	})
-	p.initJobs()
+	p.initTables()
 
-	search := appkit.NewSearchField("Filter", func(q string) {
-		p.filter = strings.ToLower(strings.TrimSpace(q))
-		p.rebuild()
-	})
+	search := appkit.NewSearchField("Filter", p.SetFilter)
 
 	newWorkbook := symbolButton("folder.badge.plus", s.shortcutTip("New Workbook", "bqui.newWorkbook"), s.NewWorkbook)
 	newQuery := symbolButton("square.and.pencil", s.shortcutTip("New Query", "bqui.newQuery"), s.NewQuery)
@@ -132,10 +137,10 @@ func (p *WorkbooksPane) id(path string) uint64 {
 	return p.next
 }
 
-// Reload rereads the library and refetches the job history.
+// Reload rereads the library and asks for the open query's tables again.
 func (p *WorkbooksPane) Reload() {
 	p.rebuild()
-	p.ReloadJobs()
+	p.tables.loader.Refresh()
 }
 
 // rebuild rereads the library from disk (it is small: folder listings).
@@ -147,13 +152,14 @@ func (p *WorkbooksPane) rebuild() {
 	}
 
 	p.roots, p.kids, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
+	p.libraryReads++
 
 	if lib := p.s.Workspace.Library(); lib != nil {
 		p.loadErr = p.addLibrary(lib)
 	}
 
-	p.filterJobs()
-	p.Outline.Reload(0)
+	p.rebuildTables()
+	p.reloadOutline(0)
 
 	for _, id := range p.roots {
 		if n, ok := p.nodes[id]; !ok || n.workbook == nil || !slices.Contains(p.collapsed, n.workbook.Name) {
@@ -161,8 +167,8 @@ func (p *WorkbooksPane) rebuild() {
 		}
 	}
 
-	if !p.jobsCollapsed {
-		p.Outline.Expand(jobsGroupID, false)
+	for role := range tableGroupIDs {
+		p.expandTableGroup(role)
 	}
 
 	if kept != 0 && p.Outline.Selected() != kept {
@@ -174,14 +180,10 @@ func (p *WorkbooksPane) rebuild() {
 	p.selectCurrent()
 }
 
-// setCollapsed records a workbook or Job History being folded or opened.
+// setCollapsed records a workbook or a table group row being folded or
+// opened.
 func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
-	if id == jobsGroupID {
-		if p.jobsCollapsed != collapsed {
-			p.jobsCollapsed = collapsed
-			p.s.recordWorkbooksExpansion()
-		}
-
+	if p.setTableFolded(id, collapsed) {
 		return
 	}
 
@@ -239,9 +241,8 @@ func (p *WorkbooksPane) matches(text string) bool {
 }
 
 // selectCurrent selects the open document's row, with the tree's native
-// selection: the open query, or the job document's job under Job History.
-// Nothing is selected when that row is hidden (folded, filtered out, or
-// not listed). It does not switch documents (the row is already open).
+// selection: the open query. Nothing is selected when that row is hidden
+// (folded, filtered out) or when a job document is open. It does not switch documents (the row is already open).
 //
 // It leaves the tree alone when the open row is already selected (no
 // scroll on every edit report or save), and while the tree has focus with
@@ -265,22 +266,11 @@ func (p *WorkbooksPane) selectCurrent() {
 
 // currentRow is the tree item of the open document.
 func (p *WorkbooksPane) currentRow() (uint64, bool) {
-	if ref, ok := p.s.Workspace.JobDoc(); ok {
-		return p.JobRowID(ref.JobID)
+	if _, ok := p.s.Workspace.JobDoc(); ok {
+		return 0, false
 	}
 
 	return p.ID(p.s.Workspace.Tab().File)
-}
-
-// JobRowID returns the Job History row of a job (smoke checks).
-func (p *WorkbooksPane) JobRowID(jobID string) (uint64, bool) {
-	for i, r := range p.jobs.shown {
-		if r.Ref.JobID == jobID {
-			return jobBase + 1 + uint64(i), true
-		}
-	}
-
-	return 0, false
 }
 
 // Workbooks returns the listed workbooks; Queries a workbook's queries
@@ -357,7 +347,7 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 // onSelect opens a query when it is selected (one click, like a file
 // browser); selecting the open query again does nothing.
 func (p *WorkbooksPane) onSelect(id uint64) {
-	if p.selecting {
+	if p.tableSelect(id) || p.selecting {
 		return
 	}
 
@@ -393,15 +383,15 @@ func (p *WorkbooksPane) onKey(id uint64, key appkit.Key) bool {
 }
 
 func (p *WorkbooksPane) open(id uint64) {
-	p.jobActivate(id)
+	p.tableActivate(id)
 }
 
 func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	lib := p.s.Workspace.Library()
-	newWorkbook := appkit.MenuItem{Title: "New Workbook", Run: p.s.NewWorkbook}
-	refresh := appkit.MenuItem{Title: "Refresh", Run: p.Reload}
+	newWorkbook := appkit.MenuItem{Title: "New Workbook", Symbol: "folder.badge.plus", Run: p.s.NewWorkbook}
+	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: p.Reload}
 
-	if items, ok := p.jobMenu(id); ok {
+	if items, ok := p.tableMenu(id); ok {
 		return items
 	}
 
@@ -412,12 +402,12 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 		w := *n.workbook
 
 		return []appkit.MenuItem{
-			{Title: "New Query", Run: func() { p.s.NewQueryIn(w.Name) }},
+			{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn(w.Name) }},
 			{},
-			{Title: "Rename…", Run: func() { p.s.RenameWorkbook(w) }},
-			{Title: "Show in Finder", Run: func() { appkit.RevealInFinder(w.Path) }},
+			{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameWorkbook(w) }},
+			{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(w.Path) }},
 			{},
-			{Title: "Move to Trash…", Run: func() { p.s.TrashWorkbook(w) }},
+			{Title: "Move to Trash…", Symbol: "trash", Run: func() { p.s.TrashWorkbook(w) }},
 			{},
 			newWorkbook, refresh,
 		}
@@ -427,7 +417,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 
 	return []appkit.MenuItem{
 		newWorkbook, refresh,
-		{Title: "Show Library in Finder", Run: func() {
+		{Title: "Show Library in Finder", Symbol: "folder", Run: func() {
 			if lib != nil {
 				appkit.RevealInFinder(lib.Root)
 			}
@@ -440,25 +430,20 @@ type workbooksSource struct{ p *WorkbooksPane }
 func (s workbooksSource) Children(parent uint64) []uint64 {
 	p := s.p
 
-	switch parent {
-	case 0:
-		out := append([]uint64(nil), p.roots...)
+	if parent == 0 {
+		return slices.Concat(p.roots, tableGroupIDs[:])
+	}
 
-		if p.jobs.model != nil {
-			out = append(out, jobsGroupID)
-		}
-
-		return out
-	case jobsGroupID:
-		return p.jobChildren()
+	if ids, ok := p.tableChildren(parent); ok {
+		return ids
 	}
 
 	return p.kids[parent]
 }
 
 func (s workbooksSource) Expandable(id uint64) bool {
-	if id == jobsGroupID {
-		return true
+	if exp, ok := s.p.tableExpandable(id); ok {
+		return exp
 	}
 
 	n, ok := s.p.nodes[id]
@@ -469,7 +454,7 @@ func (s workbooksSource) Expandable(id uint64) bool {
 func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	p := s.p
 
-	if cell, ok := p.jobCell(id); ok {
+	if cell, ok := p.tableCell(id); ok {
 		return cell
 	}
 
@@ -483,17 +468,6 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	}
 
 	return appkit.OutlineCell{}
-}
-
-func emptyText(err error, filter, empty string) string {
-	switch {
-	case err != nil:
-		return "✕ " + err.Error()
-	case filter != "":
-		return "No matches"
-	}
-
-	return empty
 }
 
 // queryTip describes a query file for its tooltip (path and last run).
@@ -754,8 +728,8 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Open", Run: func() { p.s.OpenLibraryQuery(q.Path) }},
-		{Title: "Run", Run: func() {
+		{Title: "Open", Symbol: "doc.text", Run: func() { p.s.OpenLibraryQuery(q.Path) }},
+		{Title: "Run", Symbol: "play.fill", Run: func() {
 			if p.s.runBlocked() {
 				return
 			}
@@ -765,22 +739,22 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 			}
 		}},
 		{},
-		{Title: "Rename…", Run: func() { p.s.RenameQuery(q) }},
-		{Title: "Duplicate", Run: func() { p.s.DuplicateQuery(q) }},
+		{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameQuery(q) }},
+		{Title: "Duplicate", Symbol: "plus.square.on.square", Run: func() { p.s.DuplicateQuery(q) }},
 		p.snapshotsItem(q),
 	}
 
 	if len(moves) > 0 {
-		items = append(items, appkit.MenuItem{Title: "Move to", Submenu: &appkit.Menu{Title: "Move to", Items: moves}})
+		items = append(items, appkit.MenuItem{Title: "Move to", Symbol: "arrow.right.doc.on.clipboard", Submenu: &appkit.Menu{Title: "Move to", Items: moves}})
 	}
 
 	return append(items,
 		appkit.MenuItem{},
-		appkit.MenuItem{Title: "Show in Finder", Run: func() { appkit.RevealInFinder(q.Path) }},
-		appkit.MenuItem{Title: "Copy Path", Run: func() { appkit.CopyToPasteboard(q.Path) }},
-		appkit.MenuItem{Title: "Copy Contents", Run: func() { p.s.CopyQueryContents(q.Path) }},
+		appkit.MenuItem{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(q.Path) }},
+		appkit.MenuItem{Title: "Copy Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(q.Path) }},
+		appkit.MenuItem{Title: "Copy Contents", Symbol: "doc.on.doc", Run: func() { p.s.CopyQueryContents(q.Path) }},
 		appkit.MenuItem{},
-		appkit.MenuItem{Title: "Move to Trash", Run: func() { p.s.TrashQuery(q) }},
+		appkit.MenuItem{Title: "Move to Trash", Symbol: "trash", Run: func() { p.s.TrashQuery(q) }},
 	)
 }
 

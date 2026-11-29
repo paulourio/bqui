@@ -928,7 +928,9 @@
     return;
   }
 
-  require.config({ paths: { vs: 'monaco/vs' } });
+  // English is built into Monaco; fetchassets leaves out the translations
+  // (vs/nls/lang), which the loader requests only for another language.
+  require.config({ paths: { vs: 'monaco/vs' }, 'vs/nls': { availableLanguages: { '*': 'en' } } });
   require(['vs/editor/editor.main'], function () {
     loadFonts().then(function () { start(); });
   }, function (err) {

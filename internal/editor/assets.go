@@ -14,6 +14,7 @@ import (
 	"mime"
 	"path"
 	"strings"
+	"sync"
 )
 
 // web holds index.html, bqui-editor.js, the gzip-compressed Monaco build
@@ -26,6 +27,40 @@ var web embed.FS
 
 // ErrNotFound is returned for unknown asset paths.
 var ErrNotFound = errors.New("editor: asset not found")
+
+// maxMissPaths bounds the missed paths Misses keeps; the count keeps going.
+const maxMissPaths = 16
+
+// misses records asset requests Open could not serve. fetchassets leaves
+// out the Monaco files bqui never loads, so a miss means one of them was
+// needed after all; the smoke test fails on any.
+var misses struct {
+	sync.Mutex
+
+	n     int
+	paths []string // the most recent, at most maxMissPaths
+}
+
+// Misses reports how many asset requests found no file, and the most
+// recent missed paths (at most 16).
+func Misses() (int, []string) {
+	misses.Lock()
+	defer misses.Unlock()
+
+	return misses.n, append([]string(nil), misses.paths...)
+}
+
+func recordMiss(p string) {
+	misses.Lock()
+	defer misses.Unlock()
+
+	misses.n++
+	if len(misses.paths) == maxMissPaths {
+		misses.paths = misses.paths[1:]
+	}
+
+	misses.paths = append(misses.paths, p)
+}
 
 // Asset is one servable file.
 type Asset struct {
@@ -47,6 +82,8 @@ func Open(urlPath string) (Asset, error) {
 	if err != nil {
 		gz, gzErr := web.ReadFile(name + ".gz")
 		if gzErr != nil {
+			recordMiss(p)
+
 			return Asset{}, fmt.Errorf("%w: %s", ErrNotFound, p)
 		}
 
@@ -96,6 +133,8 @@ func contentType(p string) string {
 		return "application/json"
 	case ".ttf":
 		return "font/ttf"
+	case ".woff2":
+		return "font/woff2"
 	}
 
 	if t := mime.TypeByExtension(path.Ext(p)); t != "" {

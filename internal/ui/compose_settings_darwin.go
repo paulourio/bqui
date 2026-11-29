@@ -207,11 +207,11 @@ func (s *Shell) composeAgentMenu() appkit.MenuItem {
 	}
 
 	items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-		Title: "Stop Agents Now", Run: s.StopComposeAgents,
+		Title: "Stop Agents Now", Symbol: "stop.circle", Run: s.StopComposeAgents,
 		Enabled: func() bool { return s.compose != nil && s.compose.Running() },
 	})
 
-	return appkit.MenuItem{Title: "Compose Agent", Submenu: &appkit.Menu{Title: "Compose Agent", Items: items}}
+	return appkit.MenuItem{Title: "Compose Agent", Symbol: "cpu", Submenu: &appkit.Menu{Title: "Compose Agent", Items: items}}
 }
 
 // ComposePrefsState reports the Compose controls of the Settings window:

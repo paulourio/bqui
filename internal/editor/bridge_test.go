@@ -404,15 +404,18 @@ func TestOpenAssets(t *testing.T) {
 		t.Fatal("vendored assets missing under internal/editor/web (see make update-assets)")
 	}
 
-	for _, name := range []string{"/monaco/LICENSE", "/fonts/LICENSE", "/fonts/NERD_FONTS_README.md"} {
+	for _, name := range []string{"/monaco/LICENSE", "/fonts/LICENSE"} {
 		if lic, lerr := Open(name); lerr != nil || len(lic.Body) < 500 {
 			t.Errorf("license %s missing: %v", name, lerr)
 		}
 	}
 
-	font, ferr := Open("/fonts/FiraCodeNerdFontMono-Regular.ttf")
-	if ferr != nil || font.ContentType != "font/ttf" || len(font.Body) < 1<<20 || string(font.Body[:4]) != "\x00\x01\x00\x00" {
-		t.Fatalf("font: %v %q %d", ferr, font.ContentType, len(font.Body))
+	// index.html names both faces; Fira Code has no italic.
+	for _, name := range []string{"/fonts/FiraCode-Regular.woff2", "/fonts/FiraCode-Bold.woff2"} {
+		font, ferr := Open(name)
+		if ferr != nil || font.ContentType != "font/woff2" || len(font.Body) < 50<<10 || string(font.Body[:4]) != "wOF2" {
+			t.Fatalf("font %s: %v %q %d", name, ferr, font.ContentType, len(font.Body))
+		}
 	}
 
 	loader, err := Open("/monaco/vs/loader.js")

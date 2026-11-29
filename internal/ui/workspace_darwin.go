@@ -93,6 +93,7 @@ func (s *Shell) syncDocPath() {
 		s.docPath = path
 		s.clearEditorRun()
 		s.Editor.SetPath(path)
+		s.followDocument()
 		s.reloadSnippets(false)
 	}
 }
@@ -298,10 +299,6 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	}
 
 	s.Workspace.Finished(snap, s.BillingProject(), fileID)
-
-	if snap.Job != nil && s.sideTabs.Selected() == SidebarWorkbooks {
-		s.Workbooks.ReloadJobs()
-	}
 
 	// Recording is asynchronous; refresh the Runs tab shortly after.
 	if fileID != "" && fileID == s.Workspace.FileID() {

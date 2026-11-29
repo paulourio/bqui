@@ -110,6 +110,20 @@ var ErrClosed = errors.New("editor: bridge closed")
 // errRPC wraps JSON-RPC error responses.
 var errRPC = errors.New("editor: rpc error")
 
+// RPCError is a JSON-RPC error response to one of the bridge's own
+// requests. It wraps errRPC.
+type RPCError struct {
+	Method  string
+	Code    int
+	Message string
+}
+
+func (e *RPCError) Error() string {
+	return fmt.Sprintf("%v: %s: %d %s", errRPC, e.Method, e.Code, e.Message)
+}
+
+func (e *RPCError) Unwrap() error { return errRPC }
+
 const ownIDPrefix = "bqui:"
 
 // New starts the bqls server and returns a Bridge.
@@ -324,7 +338,7 @@ func (b *Bridge) Call(ctx context.Context, method string, params, out any) error
 		}
 
 		if resp.Error != nil {
-			return fmt.Errorf("%w: %s: %d %s", errRPC, method, resp.Error.Code, resp.Error.Message)
+			return &RPCError{Method: method, Code: resp.Error.Code, Message: resp.Error.Message}
 		}
 
 		if out != nil && len(resp.Result) > 0 {

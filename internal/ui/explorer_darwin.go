@@ -4,6 +4,7 @@ package ui
 
 import (
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -226,57 +227,83 @@ func (p *ExplorerPane) itemMenu(id uint64) []appkit.MenuItem {
 		return []appkit.MenuItem{p.s.addProjectMenu()}
 	}
 
-	copyID := appkit.MenuItem{Title: "Copy ID", Run: func() { appkit.CopyToPasteboard(info.FullID()) }}
-	copySQL := appkit.MenuItem{Title: "Copy SQL Reference", Run: func() { appkit.CopyToPasteboard(info.SQLName()) }}
-	console := appkit.MenuItem{Title: "Open in BigQuery Console", Run: func() { appkit.OpenURL(consoleURL(info)) }}
-	refresh := appkit.MenuItem{Title: "Refresh", Run: func() { p.Model.Refresh(id); p.Outline.Expand(id, false) }}
+	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: func() { p.Model.Refresh(id); p.Outline.Expand(id, false) }}
+
+	return p.s.objectMenu(info, objectMenuOptions{Refresh: &refresh, Starred: p.Model.IsStarred(id), Pinned: true})
+}
+
+// objectMenuOptions adapts the object menu to the tree showing it.
+type objectMenuOptions struct {
+	// Refresh reloads the object's listing (nil: the tree lists none).
+	Refresh *appkit.MenuItem
+	// Starred reports a starred dataset.
+	Starred bool
+	// Pinned adds the explorer's pinned-project items.
+	Pinned bool
+	// Reveal adds Show in Explorer to tables (trees other than the
+	// explorer).
+	Reveal bool
+}
+
+// objectMenu is the context menu of a BigQuery object: the explorer's, and
+// the Workbooks table groups' with their options.
+func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.MenuItem {
+	copyID := appkit.MenuItem{Title: "Copy ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(info.FullID()) }}
+	copySQL := appkit.MenuItem{Title: "Copy SQL Reference", Symbol: "chevron.left.forwardslash.chevron.right", Run: func() { appkit.CopyToPasteboard(info.SQLName()) }}
+	console := appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(consoleURL(info)) }}
+
+	// refresh is the listing's Refresh and its separator, if any.
+	var refresh []appkit.MenuItem
+	if o.Refresh != nil {
+		refresh = []appkit.MenuItem{*o.Refresh, {}}
+	}
 
 	switch info.Kind {
 	case app.KindProject:
-		return []appkit.MenuItem{
-			refresh,
-			{},
-			{Title: "Use as Billing Project", Run: func() { p.s.SetBillingProject(info.Project) }},
-			{Title: "Unpin Project", Run: func() { p.s.UnpinProject(info.Project) }},
-			p.s.addProjectMenu(),
-			{},
-			copyID, console,
-		}
-	case app.KindDataset:
-		star := "Add to Starred"
-		if p.Model.IsStarred(id) {
-			star = "Remove from Starred"
+		items := slices.Concat(refresh, []appkit.MenuItem{{Title: "Use as Billing Project", Symbol: "creditcard", Run: func() { s.SetBillingProject(info.Project) }}})
+		if o.Pinned {
+			items = append(items,
+				appkit.MenuItem{Title: "Unpin Project", Symbol: "pin.slash", Run: func() { s.UnpinProject(info.Project) }},
+				s.addProjectMenu())
 		}
 
-		return []appkit.MenuItem{
-			{Title: star, Run: func() { p.ToggleStar(info) }},
-			{},
-			refresh,
-			{},
-			copyID, copySQL, console,
+		return append(items, appkit.MenuItem{}, copyID, console)
+	case app.KindDataset:
+		star, starSymbol := "Add to Starred", "star"
+		if o.Starred {
+			star, starSymbol = "Remove from Starred", "star.slash"
 		}
+
+		items := []appkit.MenuItem{{Title: star, Symbol: starSymbol, Run: func() { s.Explorer.ToggleStar(info) }}, {}}
+
+		return append(append(items, refresh...), copyID, copySQL, console)
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
 		app.KindSnapshot, app.KindShardGroup:
 		items := []appkit.MenuItem{
-			{Title: "Query", Run: func() { p.s.Editor.AppendText(selectStar(info)) }},
-			{Title: "Insert Reference", Run: func() { p.s.Editor.InsertText(info.SQLName()) }},
+			{Title: "Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }},
+			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
 		}
 
 		// Storage Read API previews cover native tables, snapshots and shards.
 		if info.Kind == app.KindTable || info.Kind == app.KindSnapshot || info.Kind == app.KindShardGroup {
-			items = append(items, appkit.MenuItem{Title: "Preview", Run: func() { p.s.Preview(info) }})
+			items = append(items, appkit.MenuItem{Title: "Preview", Symbol: "eye", Run: func() { s.Preview(info) }})
 
-			if p.s.opts.Storage != nil {
-				items = append(items, p.s.exportMenu("Export Table", tableExportSource(info)))
+			if s.opts.Storage != nil {
+				items = append(items, s.exportMenu("Export Table", tableExportSource(info)))
 			}
 		}
 
-		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Run: func() { p.s.RefreshMetadata(info) }})
+		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Symbol: "arrow.clockwise", Run: func() { s.RefreshMetadata(info) }})
+		items = append(items, appkit.MenuItem{}, copyID, copySQL, console)
 
-		return append(items, appkit.MenuItem{}, copyID, copySQL, console)
+		if o.Reveal {
+			items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Show in Explorer", Symbol: "sidebar.left", Run: func() { s.RevealObject(info.FullID()) }})
+		}
+
+		return items
 	case app.KindRoutine:
 		return []appkit.MenuItem{
-			{Title: "Insert Reference", Run: func() { p.s.Editor.InsertText(info.SQLName()) }},
+			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
 			{},
 			copyID, copySQL, console,
 		}

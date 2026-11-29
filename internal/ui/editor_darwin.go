@@ -118,6 +118,9 @@ type EditorOptions struct {
 	// OnSyntax reports when the open document gains or loses its last
 	// syntax error (bqpls diagnostic code "syntax"; main thread).
 	OnSyntax func(hasError bool)
+	// OnDiagnostics hears that bqpls published diagnostics for a
+	// document, so its analysis is current (main thread).
+	OnDiagnostics func(uri string)
 	// OnZoomScroll receives a ⌘-scroll over the editor in points
 	// (positive zooms in; main thread).
 	OnZoomScroll func(dy float64)
@@ -194,6 +197,11 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		Eval:     web.Eval,
 		Schedule: objc.Main,
 		OnApp:    p.onApp,
+		OnDiagnostics: func(uri string, _ int) {
+			if opts.OnDiagnostics != nil {
+				objc.Main(func() { opts.OnDiagnostics(uri) })
+			}
+		},
 		OnCost: func(params json.RawMessage) {
 			var c app.DocCost
 			if json.Unmarshal(params, &c) == nil && opts.OnCost != nil {

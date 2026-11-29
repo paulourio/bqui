@@ -249,6 +249,7 @@ func NewShell(opts Options) (*Shell, error) {
 			s.RevealObject(ref)
 		},
 		OnSyntax:        s.onSyntax,
+		OnDiagnostics:   s.onDiagnostics,
 		OnComposeOpen:   s.onComposeOpen,
 		OnComposeStatus: s.onComposeStatus,
 		OnConsole: func(level, msg string) {
@@ -393,11 +394,8 @@ func (s *Shell) SetBillingProject(project string) {
 	}
 
 	s.Editor.ConfigureLSP(s.lspOptions())
+	s.refreshTables() // queued behind didChangeConfiguration
 	s.rebuildProjectPicker()
-
-	if s.Workbooks != nil && s.sideTabs.Selected() == SidebarWorkbooks {
-		s.Workbooks.ReloadJobs()
-	}
 	s.saveSettings()
 }
 
@@ -527,92 +525,92 @@ func (s *Shell) menus() []appkit.Menu {
 
 	return []appkit.Menu{
 		{Role: appkit.MenuApp, Title: AppName, Items: []appkit.MenuItem{
-			{Title: "About " + AppName, Action: "orderFrontStandardAboutPanel:"},
+			{Title: "About " + AppName, Symbol: "info.circle", Action: "orderFrontStandardAboutPanel:"},
 			{},
-			{Title: "Settings…", ID: "bqui.settings", Run: s.ShowPreferences},
-			{Title: "Open bqlang Settings File", ID: "bqui.openUserConfig", Run: s.OpenUserConfig},
-			{Title: "Open Keyboard Shortcuts File", ID: "bqui.openKeybindings", Run: s.OpenKeybindings},
+			{Title: "Settings…", Symbol: "gearshape", ID: "bqui.settings", Run: s.ShowPreferences},
+			{Title: "Open bqlang Settings File", Symbol: "doc.badge.gearshape", ID: "bqui.openUserConfig", Run: s.OpenUserConfig},
+			{Title: "Open Keyboard Shortcuts File", Symbol: "keyboard", ID: "bqui.openKeybindings", Run: s.OpenKeybindings},
 			{},
-			{Title: resetInterfaceTitle, ID: "bqui.resetLayout", Run: s.ConfirmResetLayout},
+			{Title: resetInterfaceTitle, Symbol: "arrow.counterclockwise", ID: "bqui.resetLayout", Run: s.ConfirmResetLayout},
 			{},
-			{Title: "Hide " + AppName, Action: "hide:", Key: "h"},
-			{Title: "Hide Others", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
-			{Title: "Show All", Action: "unhideAllApplications:"},
+			{Title: "Hide " + AppName, Symbol: "eye.slash", Action: "hide:", Key: "h"},
+			{Title: "Hide Others", Symbol: "eye.slash.circle", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
+			{Title: "Show All", Symbol: "eye", Action: "unhideAllApplications:"},
 			{},
-			{Title: "Quit " + AppName, Action: "terminate:", Key: "q"},
+			{Title: "Quit " + AppName, Symbol: "power", Action: "terminate:", Key: "q"},
 		}},
 		{Title: "File", Items: []appkit.MenuItem{
-			{Title: "New Query", ID: "bqui.newQuery", Run: s.NewQuery},
-			{Title: "Open…", ID: "bqui.open", Run: s.ChooseQuery},
+			{Title: "New Query", Symbol: "square.and.pencil", ID: "bqui.newQuery", Run: s.NewQuery},
+			{Title: "Open…", Symbol: "folder", ID: "bqui.open", Run: s.ChooseQuery},
 			{},
-			{Title: "Save", ID: "bqui.save", Run: s.SaveNow},
-			{Title: "Save As…", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
-			{Title: "Save Job SQL to Workbook", ID: "bqui.saveJobToWorkbook", Run: func() { s.SaveJobDocToWorkbook() }},
-			{Title: "New Workbook", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
-			{Title: "Show Workbooks", ID: "bqui.showWorkbooks", Run: func() { s.SelectSidebar(SidebarWorkbooks) }},
+			{Title: "Save", Symbol: "square.and.arrow.down", ID: "bqui.save", Run: s.SaveNow},
+			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
+			{Title: "Save Job SQL to Workbook", Symbol: "tray.and.arrow.down", ID: "bqui.saveJobToWorkbook", Run: func() { s.SaveJobDocToWorkbook() }},
+			{Title: "New Workbook", Symbol: "folder.badge.plus", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
+			{Title: "Show Workbooks", Symbol: "books.vertical", ID: "bqui.showWorkbooks", Run: func() { s.SelectSidebar(SidebarWorkbooks) }},
 			{},
-			{Title: "Close Window", Action: "performClose:", Key: "w"},
+			{Title: "Close Window", Symbol: "xmark.square", Action: "performClose:", Key: "w"},
 		}},
 		{Title: "Edit", Items: []appkit.MenuItem{
-			{Title: "Undo", Run: func() { s.editCommand("undo") }, Key: "z", WorksWhenModal: true},
-			{Title: "Redo", Run: func() { s.editCommand("redo") }, Key: "z", Mods: cmd | shift, WorksWhenModal: true},
+			{Title: "Undo", Symbol: "arrow.uturn.backward", Run: func() { s.editCommand("undo") }, Key: "z", WorksWhenModal: true},
+			{Title: "Redo", Symbol: "arrow.uturn.forward", Run: func() { s.editCommand("redo") }, Key: "z", Mods: cmd | shift, WorksWhenModal: true},
 			{},
-			{Title: "Cut", Action: "cut:", Key: "x"},
-			{Title: "Copy", Action: "copy:", Key: "c"},
-			{Title: "Paste", Action: "paste:", Key: "v"},
-			{Title: "Select All", Action: "selectAll:", Key: "a"},
+			{Title: "Cut", Symbol: "scissors", Action: "cut:", Key: "x"},
+			{Title: "Copy", Symbol: "doc.on.doc", Action: "copy:", Key: "c"},
+			{Title: "Paste", Symbol: "doc.on.clipboard", Action: "paste:", Key: "v"},
+			{Title: "Select All", Symbol: "selection.pin.in.out", Action: "selectAll:", Key: "a"},
 			{},
-			{Title: "Insert Reference", ID: "bqui.insertReference", Run: s.InsertReference, Enabled: s.insertEnabled},
-			{Title: "Copy SQL Reference", ID: "bqui.copyReference", Run: s.CopyReference, Enabled: s.copyEnabled},
+			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, ID: "bqui.insertReference", Run: s.InsertReference, Enabled: s.insertEnabled},
+			{Title: "Copy SQL Reference", Symbol: "chevron.left.forwardslash.chevron.right", ID: "bqui.copyReference", Run: s.CopyReference, Enabled: s.copyEnabled},
 			{},
 			// Monaco handles these keys itself; the menu items cover mouse use.
-			{Title: "Find…", Key: "f", Run: func() { s.Editor.Action("actions.find") }},
-			{Title: "Find and Replace…", Key: "f", Mods: cmd | opt, Run: func() { s.Editor.Action("editor.action.startFindReplaceAction") }},
-			{Title: "Find Next", Key: "g", Run: func() { s.Editor.Action("editor.action.nextMatchFindAction") }},
-			{Title: "Find Previous", Key: "g", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.previousMatchFindAction") }},
+			{Title: "Find…", Symbol: "magnifyingglass", Key: "f", Run: func() { s.Editor.Action("actions.find") }},
+			{Title: "Find and Replace…", Symbol: "text.magnifyingglass", Key: "f", Mods: cmd | opt, Run: func() { s.Editor.Action("editor.action.startFindReplaceAction") }},
+			{Title: "Find Next", Symbol: "chevron.down", Key: "g", Run: func() { s.Editor.Action("editor.action.nextMatchFindAction") }},
+			{Title: "Find Previous", Symbol: "chevron.up", Key: "g", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.previousMatchFindAction") }},
 			{},
-			{Title: "Command Palette…", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }},
+			{Title: "Command Palette…", Symbol: "command", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }},
 		}},
 		{Title: "View", Items: []appkit.MenuItem{
-			{Title: "Toggle Sidebar", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
-			{Title: "Toggle Inspector", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
+			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
+			{Title: "Toggle Inspector", Symbol: "sidebar.right", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
 			{},
-			{Title: "Zoom In", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
-			{Title: "Zoom Out", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},
-			{Title: "Actual Size", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
+			{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
+			{Title: "Zoom Out", Symbol: "minus.magnifyingglass", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},
+			{Title: "Actual Size", Symbol: "1.magnifyingglass", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
 			{},
-			{Title: "History", ID: "bqui.showHistory", Run: s.ShowHistory},
-			{Title: "Refresh All Table Metadata", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
+			{Title: "History", Symbol: "clock.arrow.circlepath", ID: "bqui.showHistory", Run: s.ShowHistory},
+			{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
 			{},
 			s.themeMenu(),
 			{},
-			{Title: "Enter Full Screen", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
+			{Title: "Enter Full Screen", Symbol: "arrow.up.left.and.arrow.down.right", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
 		}},
 		{Title: "Query", Items: []appkit.MenuItem{
-			{Title: "Run", ID: "bqui.run", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
-			{Title: "Run Statement at Cursor", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
-			{Title: "Stop", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
+			{Title: "Run", Symbol: "play.fill", ID: "bqui.run", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
+			{Title: "Run Statement at Cursor", Symbol: "text.line.first.and.arrowtriangle.forward", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
+			{Title: "Stop", Symbol: "stop.fill", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
-			{Title: "Compose…", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
+			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
 			s.composeAgentMenu(),
 			{},
-			{Title: "Format", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
-			{Title: "Fix All Lint Problems", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},
-			{Title: "Go to Definition", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }},
+			{Title: "Format", Symbol: "text.alignleft", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
+			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},
+			{Title: "Go to Definition", Symbol: "arrow.right.circle", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }},
 			{},
-			{Title: "BigQuery Session Mode", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
-			{Title: "End Session", ID: "bqui.endSession", Run: s.EndSession},
+			{Title: "BigQuery Session Mode", Symbol: "link", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
+			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession},
 			{},
 			s.exportMenu("Export Results", s.resultsExportSource),
 		}},
 		{Role: appkit.MenuWindows, Title: "Window", Items: []appkit.MenuItem{
-			{Title: "Minimize", Action: "performMiniaturize:", Key: "m"},
-			{Title: "Zoom", Action: "performZoom:"},
+			{Title: "Minimize", Symbol: "minus.square", Action: "performMiniaturize:", Key: "m"},
+			{Title: "Zoom", Symbol: "plus.square", Action: "performZoom:"},
 			{},
-			{Title: "Bring All to Front", Action: "arrangeInFront:"},
+			{Title: "Bring All to Front", Symbol: "square.stack.3d.up", Action: "arrangeInFront:"},
 		}},
 		{Role: appkit.MenuHelp, Title: "Help", Items: []appkit.MenuItem{
-			{Title: AppName + " Help", Run: func() { s.status("Help is not written yet.") }},
+			{Title: AppName + " Help", Symbol: "questionmark.circle", Run: func() { s.status("Help is not written yet.") }},
 		}},
 	}
 }
@@ -708,6 +706,7 @@ func (s *Shell) ApplyUserSettings() {
 
 	opts, warnings := app.EditorOptions(cfg.UI)
 	s.Editor.SetOptions(opts)
+	s.refreshTables() // the open query's configuration may set other defaults
 
 	spill, ok, warning := app.SpillLimit(cfg.UI)
 	if !ok {

@@ -10,8 +10,10 @@
 //   - Monaco editor (MIT): the AMD "min/vs" build. Language services bqui
 //     never uses (TypeScript, CSS, HTML workers) are skipped; Monaco only
 //     loads them when a model of that language exists.
-//   - FiraCode Nerd Font Mono (SIL OFL 1.1, Nerd Fonts glyphs under their own
-//     licenses): Regular and Bold, which keep Fira Code's ligatures (calt).
+//   - Fira Code (SIL OFL 1.1): the Regular and Bold WOFF2 files of the
+//     release, which keep the ligatures (calt). Fira Code has no italic, so
+//     WebKit slants Regular for italic tokens. The release zip holds no
+//     license, so the OFL text comes from the repository at the same tag.
 //
 // License and notice files are extracted next to the assets.
 package main
@@ -34,6 +36,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -49,6 +52,17 @@ type asset struct {
 	dir     string // output directory under -web
 	// pick maps an archive entry to its output path (relative to dir).
 	pick func(entry string) (string, bool)
+	// filter, if set, sees every picked file (output path → contents)
+	// before any is written, and may delete some.
+	filter func(files map[string][]byte) error
+	// files are single files downloaded next to the archive's, each pinned
+	// by its own digest (a license the archive leaves out).
+	files []sideFile
+}
+
+// sideFile is one pinned file download written to dir/name.
+type sideFile struct {
+	url, digest, name string
 }
 
 var assets = []asset{
@@ -60,15 +74,22 @@ var assets = []asset{
 		format:  "tgz",
 		dir:     "monaco",
 		pick:    pickMonaco,
+		filter:  keepLanguages("sql"),
 	},
 	{
-		name:    "FiraCode Nerd Font Mono",
-		version: "nerd-fonts v3.5.1",
-		url:     "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/FiraCode.zip",
-		digest:  "sha256:239395baf60c89b2eaf4862b6b09db0ef95605cd3e8eef51c00345822a81a665",
+		// The release publishes no digest; these were taken on 2026-11-29.
+		name:    "Fira Code",
+		version: "6.2",
+		url:     "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip",
+		digest:  "sha256:0949915ba8eb24d89fd93d10a7ff623f42830d7c5ffc3ecbf960e4ecad3e3e79",
 		format:  "zip",
 		dir:     "fonts",
 		pick:    pickFont,
+		files: []sideFile{{
+			url:    "https://raw.githubusercontent.com/tonsky/FiraCode/6.2/LICENSE",
+			digest: "sha256:1d41e10031ab125302780a05ec4c91d218e47db0c7e37cf315cce5e608cdc25c",
+			name:   "LICENSE",
+		}},
 	},
 }
 
@@ -76,6 +97,13 @@ var assets = []asset{
 var monacoSkipped = []string{
 	"language/typescript/", "language/css/", "language/html/",
 	"assets/ts.worker-", "assets/css.worker-", "assets/html.worker-",
+	// The JSON language service and worker: bqui creates only SQL models.
+	"language/json/", "assets/json.worker-",
+	// The ESM bundler's editor worker; the AMD build loads
+	// assets/editor.worker-* instead.
+	"assets/editorWebWorkerMain-",
+	// UI translations: bqui-editor.js sets English, which is built in.
+	"nls/lang/",
 }
 
 func pickMonaco(entry string) (string, bool) {
@@ -103,12 +131,8 @@ func pickMonaco(entry string) (string, bool) {
 
 func pickFont(entry string) (string, bool) {
 	switch entry {
-	case "FiraCodeNerdFontMono-Regular.ttf", "FiraCodeNerdFontMono-Bold.ttf":
-		return entry, true
-	case "LICENSE":
-		return "LICENSE", true // SIL OFL 1.1 for Fira Code
-	case "README.md":
-		return "NERD_FONTS_README.md", true // lists the icon sets and their licenses
+	case "woff2/FiraCode-Regular.woff2", "woff2/FiraCode-Bold.woff2":
+		return path.Base(entry), true
 	}
 
 	return "", false
@@ -117,6 +141,8 @@ func pickFont(entry string) (string, bool) {
 const (
 	maxDownload = 64 << 20
 	maxFile     = 32 << 20
+	// maxPicked bounds the uncompressed files one archive contributes.
+	maxPicked   = 256 << 20
 	stampFile   = "VERSION"
 	dirPerm     = 0o755
 	filePerm    = 0o644
@@ -127,6 +153,7 @@ var (
 	errDigest  = errors.New("fetchassets: digest mismatch")
 	errUnsafe  = errors.New("fetchassets: refusing to replace directory")
 	errMissing = errors.New("fetchassets: expected files missing from archive")
+	errTooBig  = errors.New("fetchassets: archive too large")
 )
 
 func main() {
@@ -173,6 +200,25 @@ func fetch(a asset, web string, force bool) error {
 	n, size, err := extract(a, data, out)
 	if err != nil {
 		return err
+	}
+
+	for _, f := range a.files {
+		body, err := download(f.url)
+		if err != nil {
+			return err
+		}
+
+		if verr := verify(body, f.digest); verr != nil {
+			return fmt.Errorf("%s %s: %w", a.name, f.name, verr)
+		}
+
+		written, err := writeGzip(filepath.Join(out, f.name+".gz"), bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+
+		n++
+		size += written
 	}
 
 	fmt.Fprintf(os.Stderr, "fetchassets: %s %s: %d files, %.1f MiB compressed\n", a.name, a.version, n, float64(size)/(1<<20))
@@ -225,8 +271,12 @@ func verify(data []byte, want string) error {
 
 type entryFunc func(name string, r io.Reader) error
 
+// extract writes the archive entries a picks under out, gzip-compressed,
+// after a's filter has seen them all.
 func extract(a asset, data []byte, out string) (files int, compressed int64, err error) {
-	write := func(name string, r io.Reader) error {
+	picked := map[string][]byte{}
+	total := 0
+	collect := func(name string, r io.Reader) error {
 		rel, ok := a.pick(name)
 		if !ok {
 			return nil
@@ -237,31 +287,150 @@ func extract(a asset, data []byte, out string) (files int, compressed int64, err
 			return nil
 		}
 
-		n, werr := writeGzip(filepath.Join(out, filepath.FromSlash(rel)+".gz"), io.LimitReader(r, maxFile))
-		if werr != nil {
-			return werr
+		body, rerr := io.ReadAll(io.LimitReader(r, maxFile))
+		if rerr != nil {
+			return fmt.Errorf("fetchassets: %s: %w", name, rerr)
 		}
 
-		files++
-		compressed += n
+		if total += len(body); total > maxPicked {
+			return fmt.Errorf("%w: %s picks more than %d MiB", errTooBig, a.name, maxPicked>>20)
+		}
+
+		picked[rel] = body
 
 		return nil
 	}
 
 	switch a.format {
 	case "tgz":
-		err = walkTarGz(data, write)
+		err = walkTarGz(data, collect)
 	case "zip":
-		err = walkZip(data, write)
+		err = walkZip(data, collect)
 	default:
 		err = fmt.Errorf("fetchassets: unknown format %q", a.format)
 	}
 
-	if err == nil && files == 0 {
+	if err == nil && len(picked) == 0 {
 		err = fmt.Errorf("%w: %s", errMissing, a.name)
 	}
 
-	return files, compressed, err
+	if err == nil && a.filter != nil {
+		err = a.filter(picked)
+	}
+
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for rel, body := range picked {
+		n, werr := writeGzip(filepath.Join(out, filepath.FromSlash(rel)+".gz"), bytes.NewReader(body))
+		if werr != nil {
+			return files, compressed, werr
+		}
+
+		files++
+		compressed += n
+	}
+
+	return files, compressed, nil
+}
+
+// monacoRegistry is Monaco's basic-languages registry: each language's id
+// and the chunk its loader requires.
+const monacoRegistry = "vs/basic-languages/monaco.contribution.js"
+
+// keepLanguages returns a Monaco filter that drops the syntax-mode chunk of
+// every language in the registry except keep. bqui creates models of those
+// languages only, and the standalone editor has no command that changes a
+// model's language, so the other chunks are never loaded. A chunk that any
+// other kept file also names stays.
+func keepLanguages(keep ...string) func(map[string][]byte) error {
+	return func(files map[string][]byte) error {
+		reg, ok := files[monacoRegistry]
+		if !ok {
+			return fmt.Errorf("%w: %s", errMissing, monacoRegistry)
+		}
+
+		drop, err := otherLanguageChunks(languageChunks(reg), keep)
+		if err != nil {
+			return err
+		}
+
+		keepShared(files, drop)
+
+		for chunk := range drop {
+			delete(files, chunk+".js")
+		}
+
+		fmt.Fprintf(os.Stderr, "fetchassets: Monaco: left out %d syntax modes, kept %v\n", len(drop), keep)
+
+		return nil
+	}
+}
+
+// otherLanguageChunks returns the chunks of the registry's languages other
+// than keep, less any chunk a kept language also uses.
+func otherLanguageChunks(chunks map[string]string, keep []string) (map[string]bool, error) {
+	drop := map[string]bool{}
+
+	for lang, chunk := range chunks {
+		if !slices.Contains(keep, lang) {
+			drop[chunk] = true
+		}
+	}
+
+	for _, lang := range keep {
+		chunk, ok := chunks[lang]
+		if !ok {
+			return nil, fmt.Errorf("%w: language %q in %s", errMissing, lang, monacoRegistry)
+		}
+
+		delete(drop, chunk)
+	}
+
+	return drop, nil
+}
+
+// keepShared removes from drop every chunk that a file staying in files
+// names, so a module shared with the core is never left out.
+func keepShared(files map[string][]byte, drop map[string]bool) {
+	for rel, body := range files {
+		if rel == monacoRegistry || drop[strings.TrimSuffix(rel, ".js")] {
+			continue
+		}
+
+		for chunk := range drop {
+			if bytes.Contains(body, []byte(path.Base(chunk))) {
+				delete(drop, chunk)
+			}
+		}
+	}
+}
+
+// languageChunks maps each language id in Monaco's basic-languages registry
+// to the chunk its loader requires, as an output path without ".js"
+// ("vs/sql-32GpJSV2"). Each registration reads i({id:"sql",…,loader:…
+// a(["../sql-32GpJSV2"],…)}).
+func languageChunks(registry []byte) map[string]string {
+	out := map[string]string{}
+
+	for _, seg := range strings.Split(string(registry), `{id:"`)[1:] {
+		id, rest, ok := strings.Cut(seg, `"`)
+		if !ok {
+			continue
+		}
+
+		_, after, ok := strings.Cut(rest, `["../`)
+		if !ok {
+			continue
+		}
+
+		if chunk, _, ok := strings.Cut(after, `"]`); ok {
+			out[id] = "vs/" + chunk
+		}
+	}
+
+	return out
 }
 
 func walkTarGz(data []byte, fn entryFunc) error {

@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"net/url"
 	"strings"
 	"time"
@@ -343,25 +344,52 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 		return nil
 	}
 
+	return p.jobMenu(r)
+}
+
+// jobMenu is the context menu of a listed job.
+func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 	items := []appkit.MenuItem{
-		{Title: "Open Query in Editor", Run: func() { p.openInEditor(i) }},
-		{Title: "Run Again", Run: func() { p.s.RunJobAgain(r.Ref, r.SQL) }},
+		{Title: "Open Query in Editor", Symbol: "square.and.pencil", Run: func() {
+			if r.SQL != "" {
+				p.s.Editor.AppendText(r.SQL)
+			}
+		}},
+		{Title: "Run Again", Symbol: "play", Run: func() { p.s.RunJobAgain(r.Ref, r.SQL) }},
 	}
 
-	items = append(items,
-		appkit.MenuItem{Title: "Show Results", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
-		appkit.MenuItem{Title: "Show Details", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
+	// A job's SQL as a read-only document, and its editable copy.
+	hasSQL := strings.TrimSpace(r.SQL) != ""
+	if hasSQL {
+		items = append(items,
+			appkit.MenuItem{Title: "Open SQL", Symbol: "doc.text", Run: func() { p.s.OpenJobDoc(r) }},
+			appkit.MenuItem{Title: "Save to Workbook", Symbol: "tray.and.arrow.down", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
+		)
+	}
+
+	items = append(items, appkit.MenuItem{},
+		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
+		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
 	)
 
 	if r.State == "running" || r.State == "pending" {
-		items = append(items, appkit.MenuItem{Title: "Cancel Job", Run: func() { p.s.CancelJob(r.Ref) }})
+		items = append(items, appkit.MenuItem{Title: "Cancel Job", Symbol: "xmark.octagon", Run: func() { p.s.CancelJob(r.Ref) }})
 	}
 
-	return append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Copy Job ID", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},
-		appkit.MenuItem{Title: "Open in BigQuery Console", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
+	items = append(items, appkit.MenuItem{},
+		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }})
+
+	if hasSQL {
+		items = append(items, appkit.MenuItem{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }})
+	}
+
+	return append(items,
+		appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
 	)
 }
+
+// Menu returns a listed row's context menu (smoke checks).
+func (p *HistoryPane) Menu(i int) []appkit.MenuItem { return p.menu(i, "") }
 
 func jobConsoleURL(r app.JobRow) string {
 	q := url.Values{"project": {r.Ref.Project}, "j": {"bq:" + r.Ref.Location + ":" + r.Ref.JobID}, "page": {"queryresults"}}
@@ -401,7 +429,7 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 
 	switch column {
 	case "state":
-		return appkit.CellText{Text: stateSymbol(r.State), Secondary: r.State != "error", ToolTip: r.Error}
+		return stateCell(r.State, r.Error)
 	case "created":
 		return appkit.CellText{Text: r.Created.Local().Format(time.DateTime)}
 	case "duration":
@@ -429,17 +457,34 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 	return appkit.CellText{}
 }
 
-func stateSymbol(state string) string {
+// jobSymbol names the SF Symbol for a job state, or "" for an unknown
+// state. History and Runs tables share it.
+func jobSymbol(state string) string {
 	switch state {
 	case "done":
-		return "✓"
+		return "checkmark.circle"
 	case "error":
-		return "✕"
+		return "xmark.circle"
 	case "running":
-		return "…"
+		return "circle.dotted"
+	case "fetching": // a run reading its results
+		return "arrow.down.circle"
 	case "pending":
-		return "◷"
+		return "clock"
 	}
 
-	return state
+	return ""
+}
+
+// stateCell shows a job or run state as its jobSymbol, with tip (else the
+// state) as its tooltip. An unknown state stays text.
+func stateCell(state, tip string) appkit.CellText {
+	tip = cmp.Or(tip, state)
+
+	sym := jobSymbol(state)
+	if sym == "" {
+		return appkit.CellText{Text: state, Secondary: true, ToolTip: tip}
+	}
+
+	return appkit.CellText{Symbol: sym, Secondary: state != "error", ToolTip: tip}
 }

@@ -198,7 +198,7 @@ The Dataset tab shows location, default expiration, labels, access and table cou
 The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebView`. Monaco gives us multi-cursor, folding, minimap, bracket colorization, find/replace, the command palette, and the completion/hover/signature UI for free. Everything else in the window stays native AppKit. The WebView is still driven from Go through purego, so there is still no cgo.
 
 **Assets**
-- Monaco (and the FiraCode Nerd Font Mono editor font) are **vendored**: the gzip-compressed files and their licenses are committed under `internal/editor/web/`. Builds and CI make no network calls except Go module downloads through GOPROXY. `make update-assets` (`tools/fetchassets`, a maintainer-only tool) downloads a pinned release from npm or GitHub, verifies its digest, and rewrites the vendored files for review. A test fails if the committed files drift from the pins. No Node.js is needed.
+- Monaco (and the Fira Code editor font) are **vendored**: the gzip-compressed files and their licenses are committed under `internal/editor/web/`. Builds and CI make no network calls except Go module downloads through GOPROXY. `make update-assets` (`tools/fetchassets`, a maintainer-only tool) downloads a pinned release from npm or GitHub, verifies its digest, and rewrites the vendored files for review. A test fails if the committed files drift from the pins. No Node.js is needed.
 - Assets are embedded with `go:embed` and served to the WebView by a Go `WKURLSchemeHandler` on `bqui://editor/...`. Nothing is extracted to disk, and nothing loads from the network: the CSP is `default-src bqui:`.
 - Monaco's web workers are created from same-origin `bqui://` URLs via `MonacoEnvironment.getWorkerUrl`. The editor falls back to main-thread mode if workers are unavailable.
 - Only the languages we need are kept (SQL tokenizer as a fallback, plus JSON), to keep the binary small.
@@ -690,7 +690,7 @@ What had shipped, and where it differed from the plan below:
 
 ### M16 — Job browser
 
-**Status: done.** What shipped:
+**Status: done, and the tree node is replaced (2026-11-29).** The Job History node left the Workbooks tree for the Destination Tables and Reference Tables groups (see the polish backlog). Past jobs are in History's My jobs scope, whose menu now has Open SQL (the read-only job document), Save to Workbook and Copy SQL. `app.JobTooltip` went with the node. What shipped:
 - **Job History in the Workbooks tree:** your own jobs in the billing project, newest first, one page at a time, with a "Load older jobs…" row. Rows show a state icon, and the tree filter applies.
   - The list refreshes when the billing project changes and after each run while the Workbooks tab is showing.
 - **Hover:** `app.JobTooltip` shows the first 10 lines of SQL, then state, created time, duration, bytes processed or "cached", statement type, project, location and job ID, plus the error if there is one.
@@ -758,14 +758,16 @@ These are pending items, collected from the milestone notes above.
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
+- **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
 ### Known issues
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar`, a segmented control it draws itself: a rounded track, a raised pill for the selected tab, and borderless buttons that each fill a whole segment, so a click anywhere in a segment selects it. Check on real hardware whether other bezeled controls there need the same treatment.
 - The darwin/amd64 binary is about 200 MB with `-s -w`: 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself.
   - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
-  - The embedded editor assets take 5.4 MB, and both fonts are in use.
-  - No safe cut was found on the bqui side (measured 2026-11-28).
+  - The embedded editor assets took 5.4 MB. They now take 1.6 MB (2026-11-29): Fira Code 6.2 as WOFF2 instead of the Nerd Fonts build (3.3 MB to 0.2 MB), and without the Monaco files a full smoke run never requests (other languages' syntax modes, the JSON service, the ESM worker, translations). The `editor-assets` smoke check fails if the editor requests a file that was left out.
+  - No other safe cut was found on the bqui side (measured 2026-11-28).
 - A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run fails with that error instead of finishing.
+- One reply from bqls larger than the bridge's 64 MiB frame limit (`maxFrame`, `internal/editor/bridge.go`) stops the bridge's read loop, so completion, diagnostics and formatting stop for the session. bqlang v1.7.0 bounds `bqpls/documentTables`, but any other request could still cross the limit. The bridge should skip the oversized body, fail only the request it answers with an error naming the limit, log a warning and keep reading, with a test that sends a 65 MiB frame and expects the next one to arrive.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
 - The inspector toggle in the toolbar drew its "Hide Inspector" text over the button (reported 2026-11-29). **Fixed** (see "Cosmetics round (2026-11-29)").
 - **Fixed, with gates (2026-11-28):**
@@ -1055,6 +1057,46 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Whether View should keep a Reset entry next to the bqui menu's.
   - Reset for each window once multiple windows merge.
 
+**Icons (2026-11-29):** menus, job states and the app itself had placeholder icons or none. Built on master `72e9aaa` in `worktree-feat+icons`, where `make vm-test`, `make vm-smoke` (221 checks) and `make vm-restore` (36 checks) passed in the VM, then rebased onto `61f494f` with the document tables round, whose gates cover both.
+
+- **Done:**
+  - **Menu symbols:** every command in the main menu and the context menus shows an SF Symbol, the same one wherever an action recurs (`27d5cb1`, `83cc1d5`). Lists of names (themes, projects, export formats, snapshots, move targets) stay plain.
+    - The test `TestSymbolsResolve` checks every symbol name in `internal/ui` against macOS, so a typo fails `make vm-test`. The `menu-symbols` smoke check fails on any main-menu item without an image (`5bdf36f`).
+  - **Job states:** History's scopes show the Job History tree's symbols instead of the glyphs ✓ ✕ … ◷, with the error or the state as a tooltip. A run that is reading its results gets its own symbol (`c26c160`, `e728bf5`).
+  - **App icon:** `bqui.app` ships `AppIcon.icns` (`267f944`). The artwork is the "Run" concept: SQL over a results grid with a teal run button, chosen from three rounds of concepts. A simplified version fills the 16 and 32 pt slots.
+    - Only the three Retina slots ship (32, 64 and 1024 px, 104 KiB). macOS scales the closest image for other sizes, including on a 1x external display.
+    - The SVG sources live in `tools/bundle/appicon`. The target `make app-icon` renders them with `rsvg-convert` and recompresses them losslessly with `zopflipng`, and the bundle tests fail when an SVG changes without a re-render.
+- **Open:**
+  - A look at the menus on screen. The checks prove every item has an image, not how the images read.
+  - The tinted and clear icon styles of macOS 26 need an Icon Composer file compiled by Xcode. macOS derives them from the `.icns`; check how that looks on hardware.
+
+**Document tables (2026-11-29):** the Workbooks tree lists the tables of the query in the editor, from `bqpls/documentTables` (since bqlang v1.7.0, always with `omitColumns`). Built on the icon round, on master `61f494f` with bqlang v1.8.0. On the tip, `make vm-test`, `make vm-smoke` (233 checks) and `make vm-restore` (38 checks) passed in the VM.
+
+- **Decided (2026-11-29):**
+  - A table that is both read and written (an UPDATE, DELETE or MERGE target) is listed in both groups, and each tooltip names the other role.
+  - The groups update live: 250 ms after bqpls publishes diagnostics for the shown document, one request in flight, cancelled when another query opens.
+  - Open SQL, Save to Workbook and Copy SQL moved into History's job menu before the node was removed.
+  - Destination Tables lists only tables the SQL writes, never the last run's temporary result table.
+- **Done:**
+  - `editor.Bridge.DocumentTables`, and `app.DocTablesLoader`: the URI comes from the diagnostics, so bqui never guesses how the page spelled it. Debounce, single flight with one follow-up, cancel on switch, and a 32-entry URI memory.
+  - `app.DocTablesOf` and `app.DocTableGroups`: per-role merge, kinds from the cached metadata, then the explorer's listing, then table; stable keys; names without a project under "Unresolved"; templated names counted in a note; the filter; and a note at bqpls' 256-entry cap.
+  - The rows use the explorer's menu (`Shell.objectMenu`) plus Show in Explorer; selection inspects; ⌘C copies the SQL reference. A group reloads only when its rows changed, so typing keeps selection, scroll and folds. Folded groups are saved (`collapsedTableGroups`); folded projects and datasets are kept in memory, at most 256.
+  - Smoke checks `tables-*` (roles with the CTE as control, inspector, menu parity, live edit, switch, unfolding a group whose rows changed while folded, syntax error, filter, the 256/257 cut, Reset Layout) and `jobs-history-menu`; restore checks `restore-tables-collapsed` and `restore-tables-groups`.
+- **Open:**
+  - Models and routines are not listed: `bqpls/documentTables` returns tables only.
+  - The selection returns to the open query when the tree loses focus (the existing rule); the inspector keeps the table.
+  - If bqpls stopped pushing diagnostics, the groups would stay at "Analyzing…" until Refresh.
+  - Review notes left as they are (2026-11-29), each small:
+    - Nothing calls `DocTablesLoader.Close` yet. The multiple-windows `Shell.Close` must call it, or a closed window's loader keeps fetching and reloading its outline after diagnostics.
+    - A switch cancels the request on the client only; no `$/cancelRequest` reaches bqpls. Each request reads the cache only, so the cost is small.
+    - A debounce timer that has fired but not yet run on the main thread can clear the stop handle of the timer that replaced it: one extra fetch, no wrong result. A per-trigger sequence number fixes it.
+    - The note on templated names counts distinct names per role, so two different templates that bqpls names alike count once.
+    - Refresh on a group header does nothing while the loader waits for the first diagnostics, without saying so.
+    - A table's kind (table, view) comes from the explorer's listing at each reload, so its icon stays Table until the next diagnostics when the listing arrives later.
+    - The package `internal/app` imports `internal/editor` for `SamePath`, `URIPath`, `ErrNotOpen` and `ErrClosed`, so the core depends on the I/O package. Move those helpers into `app`, or pass in an `isNotOpen(error) bool`.
+    - No test covers temp tables (`CREATE TEMP TABLE tmp AS SELECT 1; SELECT * FROM tmp` must list no `tmp`), and `tables-syntax` checks recovery by reopening another query rather than fixing the same one.
+    - Show in Explorer on a shard row narrower than the explorer's group (`events_2024*` against `events_`) ends in a "not found" status.
+
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
   - A syntax error from BigQuery should say "Syntax error" and keep the server's message. The other error kinds need better titles too.
@@ -1129,10 +1171,11 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - ⌘I: insert a reference to the selected object, unless the standard macOS menus already use ⌘I for something else.
   - ⌘C on a table in the explorer or the tree: copy its reference.
 - **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector; still to plan is what they share (the explorer, the library, the bqpls server and the cache budget) and how the saved layout restores several windows.
-- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**.
+- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**. **Done** (see "Document tables" above).
   - Each is a project › dataset › table tree, with the same actions as the explorer.
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
+
 - **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`. **Done** (see the feature round above).
 - **Copy icon in the inspector** (requested 2026-11-29): a small copy icon in the inspector copies what it shows (the row's values, or its JSON) in one click.
 - **Tiered JSON in the inspector** (requested 2026-11-29), replacing today's single 64 KiB cut:
@@ -1182,7 +1225,7 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
 - **Two defects fixed:**
   - The cursor of a library query was reset to line 1 on every launch, because `Workspace.adopt` reopened the file with `Open`, which zeroes the cursor.
   - The inspector width and the editor/results divider were reset on every launch, because `NewShell` always applied the first-launch positions. AppKit also restores a nested split before the toolbar exists, which left the editor 52 pt too tall. The new `appkit.RestoreSplit` reapplies the saved positions once the window is set up.
-- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and Job History, and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
+- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and table groups (Job History until 2026-11-29), and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
 - **Per-query view state (`view_states`, keyed by file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries.
 - **Cheaper writes:**
   - The editor page sends the text only when the model version changed, so cursor moves send the position alone and update one row with `DB.SaveCursor`.

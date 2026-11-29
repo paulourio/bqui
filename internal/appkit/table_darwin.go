@@ -98,6 +98,7 @@ type gridCellState struct {
 const (
 	rowViewID          = "BQUIGridRow"
 	gridCellID         = "BQUIGridCell"
+	symbolCellID       = "BQUISymbolCell"
 	defaultRowHeight   = 22.0
 	defaultMaxColWidth = 100_000.0
 	tableStylePlain    = int64(4)
@@ -152,8 +153,9 @@ var (
 		}
 	})
 
-	// rowViewNS and gridCellNS are the retained identifier NSStrings.
-	rowViewNS, gridCellNS objc.ID
+	// rowViewNS, gridCellNS and symbolCellNS are the retained identifier
+	// NSStrings.
+	rowViewNS, gridCellNS, symbolCellNS objc.ID
 	// labelColor and secondaryColor are the retained system text colors.
 	labelColor, secondaryColor objc.ID
 	// textHeights caches a single-line label's height per grid font;
@@ -454,6 +456,9 @@ func tableMethods() []objc.Method {
 			}
 
 			c := t.src.CellText(int(row), t.columnID(col))
+			if c.Symbol != "" {
+				return symbolCell(tv, c)
+			}
 
 			return t.gridCell(tv, c)
 		}},
@@ -958,6 +963,46 @@ func textColor(secondary bool) objc.ID {
 	}
 
 	return labelColor
+}
+
+// symbolCell shows c.Symbol centered in a cell. Symbol cells are reused
+// apart from text cells, so the text cells' fast path never sees them.
+func symbolCell(tv objc.ID, c CellText) objc.ID {
+	id := identifierString(&symbolCellNS, symbolCellID)
+
+	cell := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", id, objc.Nil)
+	if cell == objc.Nil {
+		cell = objc.Msg(objc.New("NSTableCellView"), "autorelease")
+		objc.Msg(cell, "setIdentifier:", id)
+
+		img := objc.New("NSImageView")
+		UseAutoLayout(img)
+		objc.Msg(cell, "addSubview:", img)
+		objc.Msg(cell, "setImageView:", img)
+		objc.Release(img)
+		Activate(
+			Equal(Anchor(img, "centerXAnchor"), Anchor(cell, "centerXAnchor"), 0),
+			Equal(Anchor(img, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
+		)
+	}
+
+	label := c.ToolTip
+	if label == "" {
+		label = c.Text
+	}
+
+	img := objc.Msg(cell, "imageView")
+	objc.Msg(img, "setImage:", SymbolImage(c.Symbol, label))
+
+	tint := c.Color
+	if tint == objc.Nil {
+		tint = textColor(c.Secondary)
+	}
+
+	objc.Msg(img, "setContentTintColor:", tint)
+	objc.Msg(cell, "setToolTip:", stringOrNil(c.ToolTip))
+
+	return cell
 }
 
 // newGridCell makes a grid cell for rows of height rowH. Its text field uses

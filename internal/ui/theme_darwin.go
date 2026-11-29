@@ -169,13 +169,13 @@ func (s *Shell) themeMenu() appkit.MenuItem {
 	}
 
 	items = append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Import VS Code Theme…", Run: s.chooseVSCodeTheme},
-		appkit.MenuItem{Title: "Duplicate Current Theme", Run: s.duplicateTheme},
-		appkit.MenuItem{Title: "Reload Themes", Run: func() { s.ReloadThemes() }},
-		appkit.MenuItem{Title: "Show Themes Folder", Run: s.showThemesFolder},
+		appkit.MenuItem{Title: "Import VS Code Theme…", Symbol: "square.and.arrow.down", Run: s.chooseVSCodeTheme},
+		appkit.MenuItem{Title: "Duplicate Current Theme", Symbol: "plus.square.on.square", Run: s.duplicateTheme},
+		appkit.MenuItem{Title: "Reload Themes", Symbol: "arrow.clockwise", Run: func() { s.ReloadThemes() }},
+		appkit.MenuItem{Title: "Show Themes Folder", Symbol: "folder", Run: s.showThemesFolder},
 	)
 
-	return appkit.MenuItem{Title: "Theme", Submenu: &appkit.Menu{Title: "Theme", Items: items}}
+	return appkit.MenuItem{Title: "Theme", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Theme", Items: items}}
 }
 
 // rebuildMenus reinstalls the main menu (theme list, checks or keymap

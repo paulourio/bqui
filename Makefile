@@ -19,7 +19,7 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -59,6 +59,22 @@ build-linux:
 # internal/editor/web. Never run by builds or CI; review and commit the result.
 update-assets:
 	go run ./tools/fetchassets -web internal/editor/web
+
+# Maintainer-only: render the app icon's SVG sources into the PNGs that
+# tools/bundle packs into AppIcon.icns, and record the sources' digests
+# (tools/bundle's tests fail when an SVG changes without a re-render).
+# Needs rsvg-convert (librsvg) and zopflipng, which recompresses the PNGs
+# losslessly (28% smaller; about a minute for the 1024 px one). Point
+# ZOPFLIPNG at it when it is not on PATH. Builds and CI only read the
+# committed PNGs.
+APPICON   := tools/bundle/appicon
+ZOPFLIPNG ?= zopflipng
+app-icon:
+	tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
+	for s in 32 64; do rsvg-convert -w $$s -h $$s $(APPICON)/appicon-small.svg -o $$tmp/small-$$s.png || exit 1; done && \
+	rsvg-convert -w 1024 -h 1024 $(APPICON)/appicon.svg -o $$tmp/full-1024.png && \
+	for f in small-32 small-64 full-1024; do $(ZOPFLIPNG) -y $$tmp/$$f.png $(APPICON)/$$f.png > /dev/null || exit 1; done
+	cd $(APPICON) && sha256sum appicon.svg appicon-small.svg > SOURCES.sha256
 
 build-darwin-%: FORCE
 	GOOS=darwin GOARCH=$* go build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/darwin-$*/bqui ./cmd/bqui

@@ -947,7 +947,7 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 
 func TestWorkbooksSentinelIdentityAndShardGuard(t *testing.T) {
 	onMain(t, func() {
-		for _, id := range []uint64{jobsGroupID, jobsEmptyID, jobsMoreID, jobBase + 1} {
+		for _, id := range []uint64{tablesDstID, tablesRefID, 1<<40 + 1} {
 			if id >= 1<<55 {
 				t.Errorf("sentinel ID %d >= 2^55 violates tagged-pointer contract", id)
 			}
@@ -973,8 +973,10 @@ func TestWorkbooksSentinelIdentityAndShardGuard(t *testing.T) {
 		s.SelectSidebar(SidebarWorkbooks)
 		s.Workbooks.rebuild()
 
-		if !s.Workbooks.Outline.IsExpanded(jobsGroupID) {
-			t.Error("expected WorkbooksPane Job History group to be expanded after rebuild")
+		for _, id := range tableGroupIDs {
+			if !s.Workbooks.Outline.IsExpanded(id) {
+				t.Errorf("table group %d not expanded after rebuild", id)
+			}
 		}
 
 		// GAP-3: KindShardGroup with empty Shards must not panic.

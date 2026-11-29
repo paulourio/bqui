@@ -143,7 +143,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	phase("definition")
 	gd := definitionFlow(s)
 	phase("jobs")
-	jb := jobTreeFlow(s, dir)
+	jb := historyJobDocFlow(s, dir)
 	phase("layout")
 	ly := layoutFlow(s, dir)
 	phase("menu")
@@ -188,6 +188,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	kus := keysUserFlow(s)
 	phase("zoom")
 	zm := zoomFlow(s)
+	phase("doc tables") // after zoom: both end with Reset Layout
+	dt := docTablesFlow(s, dir)
 	phase("compose")
 	cm := composeFlow(s, dir)
 	phase("graph minimap")
@@ -233,7 +235,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		prefsChecks(rep, pr)
 		inspectChecks(rep, is)
 		definitionChecks(rep, gd)
-		jobTreeChecks(rep, jb)
+		jobDocChecks(rep, jb)
 		layoutChecks(rep, ly)
 		menuChecks(rep, mn)
 		sqlErrorsChecks(rep, se)
@@ -252,6 +254,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		keysUserChecks(rep, kus)
 		zoomChecks(rep, zm)
 		composeChecks(rep, cm)
+		docTablesChecks(rep, dt)
 		minimapChecks(rep, mm)
 		autofitChecks(rep, af)
 		controlsChecks(rep, ctl)
@@ -291,6 +294,11 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 		rep.check("table-reentrancy", len(ops) == 0,
 			"%d table mutations inside delegate callbacks %v", len(ops), ops)
 
+		// fetchassets leaves out the Monaco files bqui never loads; a
+		// request for one fails here rather than in a user's editor.
+		missed, paths := editor.Misses()
+		rep.check("editor-assets", missed == 0, "%d editor asset requests found no file %q", missed, paths)
+
 		if err == nil {
 			err = writeJSON(filepath.Join(dir, "report.json"), rep)
 		}
@@ -309,6 +317,11 @@ func structuralChecks(s *ui.Shell, rep *Report) {
 	menu := objc.Msg(s.App, "mainMenu")
 	menus := objc.Send[int64](menu, "numberOfItems")
 	rep.check("main-menu", menus == 7, "%d top-level menus", menus)
+
+	// Every command shows a symbol: an item without one leaves a gap
+	// beside the items AppKit and bqui give images.
+	bare := appkit.MenuItemsWithoutImage(s.App)
+	rep.check("menu-symbols", len(bare) == 0, "items without an image: %s", strings.Join(bare, "; "))
 
 	tb := objc.Msg(s.Window, "toolbar")
 	items := 0
