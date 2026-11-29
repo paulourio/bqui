@@ -34,6 +34,12 @@ type ExportProgress struct {
 	Err        error
 	Cancelled  bool
 	ScannedEst int64 // Storage Read API bytes (pricing hint)
+	// Truncated is non-nil when a format limit ended the export early
+	// (XLSX: *export.SheetFullError at Excel's row limit or the sheet
+	// size cap). The file is complete and valid; Rows counts the rows it
+	// holds. A final update with Err or Cancelled set never carries
+	// Truncated: the export failed and its file was removed, so Err wins.
+	Truncated error
 }
 
 // ErrNoSpace is returned when the destination volume is clearly too small.
@@ -64,6 +70,10 @@ func (rn *Runner) Export(src ExportSource, path string, f export.Format, opts ex
 
 		if !p.Cancelled {
 			p.Err = err
+		}
+
+		if err != nil {
+			p.Truncated = nil // the file is gone; only the failure counts
 		}
 
 		rn.opts.Post(func() { progress(p) })
@@ -232,7 +242,7 @@ func (ex *exporter) writeRecords(ctx context.Context, cw *countingWriter, sess S
 	return rw.Close()
 }
 
-// writeRows streams decoded rows into CSV or NDJSON.
+// writeRows streams decoded rows into CSV, NDJSON or XLSX.
 func (ex *exporter) writeRows(ctx context.Context, cw *countingWriter, sess StorageSession, fields []results.Field) error {
 	rw, err := export.NewRowWriter(cw, ex.format, fields, ex.opts)
 	if err != nil {
@@ -249,14 +259,41 @@ func (ex *exporter) writeRows(ctx context.Context, cw *countingWriter, sess Stor
 			return derr
 		}
 
-		if werr := rw.WriteRows(rows); werr != nil {
+		full, werr := ex.writeBatch(rw, rows, cw)
+		if werr != nil {
 			return werr
 		}
 
-		ex.report(int64(len(rows)), cw.n)
+		if full {
+			break // cancels and drains the read streams
+		}
 	}
 
 	return rw.Close()
+}
+
+// writeBatch writes rows and reports them. full is true when the
+// writer's sheet filled up: the rows that fit are reported, Truncated is
+// set, and the caller stops reading and closes the writer.
+func (ex *exporter) writeBatch(rw export.RowWriter, rows [][]any, cw *countingWriter) (full bool, err error) {
+	err = rw.WriteRows(rows)
+
+	if sf, ok := errors.AsType[*export.SheetFullError](err); ok {
+		ex.mu.Lock()
+		ex.p.Truncated = sf
+		ex.mu.Unlock()
+		ex.report(int64(sf.Rows), cw.n)
+
+		return true, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	ex.report(int64(len(rows)), cw.n)
+
+	return false, nil
 }
 
 func (ex *exporter) fromGrid(ctx context.Context, cw *countingWriter) error {
@@ -291,11 +328,15 @@ func (ex *exporter) fromGrid(ctx context.Context, cw *countingWriter) error {
 		batch = append(batch, row)
 
 		if len(batch) == exportChunk || i == total-1 {
-			if err := rw.WriteRows(batch); err != nil {
+			full, err := ex.writeBatch(rw, batch, cw)
+			if err != nil {
 				return err
 			}
 
-			ex.report(int64(len(batch)), cw.n)
+			if full {
+				break
+			}
+
 			batch = batch[:0]
 		}
 	}
