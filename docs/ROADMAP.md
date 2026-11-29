@@ -690,7 +690,7 @@ What had shipped, and where it differed from the plan below:
 
 ### M16 — Job browser
 
-**Status: done.** What shipped:
+**Status: done, and the tree node is replaced (2026-11-29).** The Job History node left the Workbooks tree for the Destination Tables and Reference Tables groups (see the polish backlog). Past jobs are in History's My jobs scope, whose menu now has Open SQL (the read-only job document), Save to Workbook and Copy SQL. `app.JobTooltip` went with the node. What shipped:
 - **Job History in the Workbooks tree:** your own jobs in the billing project, newest first, one page at a time, with a "Load older jobs…" row. Rows show a state icon, and the tree filter applies.
   - The list refreshes when the billing project changes and after each run while the Workbooks tab is showing.
 - **Hover:** `app.JobTooltip` shows the first 10 lines of SQL, then state, created time, duration, bytes processed or "cached", statement type, project, location and job ID, plus the error if there is one.
@@ -1017,6 +1017,23 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - A look at the menus on screen. The checks prove every item has an image, not how the images read.
   - The tinted and clear icon styles of macOS 26 need an Icon Composer file compiled by Xcode. macOS derives them from the `.icns`; check how that looks on hardware.
 
+**Document tables (2026-11-29):** the Workbooks tree lists the tables of the query in the editor, from `bqpls/documentTables` (since bqlang v1.7.0, always with `omitColumns`). Built on the icon round, on master `61f494f` with bqlang v1.8.0. On the tip, `make vm-test`, `make vm-smoke` (233 checks) and `make vm-restore` (38 checks) passed in the VM.
+
+- **Decided (2026-11-29):**
+  - A table that is both read and written (an UPDATE, DELETE or MERGE target) is listed in both groups, and each tooltip names the other role.
+  - The groups update live: 250 ms after bqpls publishes diagnostics for the shown document, one request in flight, cancelled when another query opens.
+  - Open SQL, Save to Workbook and Copy SQL moved into History's job menu before the node was removed.
+  - Destination Tables lists only tables the SQL writes, never the last run's temporary result table.
+- **Done:**
+  - `editor.Bridge.DocumentTables`, and `app.DocTablesLoader`: the URI comes from the diagnostics, so bqui never guesses how the page spelled it. Debounce, single flight with one follow-up, cancel on switch, and a 32-entry URI memory.
+  - `app.DocTablesOf` and `app.DocTableGroups`: per-role merge, kinds from the cached metadata, then the explorer's listing, then table; stable keys; names without a project under "Unresolved"; templated names counted in a note; the filter; and a note at bqpls' 256-entry cap.
+  - The rows use the explorer's menu (`Shell.objectMenu`) plus Show in Explorer; selection inspects; ⌘C copies the SQL reference. A group reloads only when its rows changed, so typing keeps selection, scroll and folds. Folded groups are saved (`collapsedTableGroups`); folded projects and datasets are kept in memory, at most 256.
+  - Smoke checks `tables-*` (roles with the CTE as control, inspector, menu parity, live edit, switch, unfolding a group whose rows changed while folded, syntax error, filter, the 256/257 cut, Reset Layout) and `jobs-history-menu`; restore checks `restore-tables-collapsed` and `restore-tables-groups`.
+- **Open:**
+  - Models and routines are not listed: `bqpls/documentTables` returns tables only.
+  - The selection returns to the open query when the tree loses focus (the existing rule); the inspector keeps the table.
+  - If bqpls stopped pushing diagnostics, the groups would stay at "Analyzing…" until Refresh.
+
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
   - A syntax error from BigQuery should say "Syntax error" and keep the server's message. The other error kinds need better titles too.
@@ -1047,10 +1064,11 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - ⌘I: insert a reference to the selected object, unless the standard macOS menus already use ⌘I for something else.
   - ⌘C on a table in the explorer or the tree: copy its reference.
 - **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector; still to plan is what they share (the explorer, the library, the bqpls server and the cache budget) and how the saved layout restores several windows.
-- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**.
+- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**. **Done** (see "Document tables" above).
   - Each is a project › dataset › table tree, with the same actions as the explorer.
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
+
 - **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`. **Done** (see the feature round above).
 - **Show which statement runs:** Run Statement at Cursor marks the statement it runs with a decoration (decided 2026-11-28). **Done** (see the status above).
   - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
@@ -1079,7 +1097,7 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
 - **Two defects fixed:**
   - The cursor of a library query was reset to line 1 on every launch, because `Workspace.adopt` reopened the file with `Open`, which zeroes the cursor.
   - The inspector width and the editor/results divider were reset on every launch, because `NewShell` always applied the first-launch positions. AppKit also restores a nested split before the toolbar exists, which left the editor 52 pt too tall. The new `appkit.RestoreSplit` reapplies the saved positions once the window is set up.
-- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and Job History, and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
+- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and table groups (Job History until 2026-11-29), and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
 - **Per-query view state (`view_states`, keyed by file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries.
 - **Cheaper writes:**
   - The editor page sends the text only when the model version changed, so cursor moves send the position alone and update one row with `DB.SaveCursor`.
