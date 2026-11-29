@@ -1,0 +1,157 @@
+package editor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqlang/lsp"
+)
+
+// openAndWait opens text under testURI and waits for its first diagnostics,
+// so bqls has analysed it.
+func (h *harness) openAndWait(t *testing.T, text string) {
+	t.Helper()
+
+	h.open(t, text)
+	h.page.waitLSP(t, func(m rpcMessage) bool { return m.Method == "textDocument/publishDiagnostics" })
+}
+
+func docTables(t *testing.T, h *harness, uri string) lsp.DocumentTablesResult {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+
+	res, err := h.b.DocumentTables(ctx, uri, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return res
+}
+
+func entryKeys(res lsp.DocumentTablesResult) []string {
+	var out []string
+	for _, e := range res.Tables {
+		out = append(out, fmt.Sprintf("%s %s@%d", e.Ref, e.Role, e.Statement))
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+func TestDocumentTablesRoles(t *testing.T) {
+	h := newHarness(t)
+	h.initialize(t)
+	h.openAndWait(t, "CREATE OR REPLACE TABLE d.out AS SELECT x FROM d.src;\n"+
+		"MERGE d.out t USING d.src s ON TRUE WHEN MATCHED THEN DELETE;\n"+
+		"WITH c AS (SELECT 1) SELECT x FROM c")
+
+	got := entryKeys(docTables(t, h, strings.ToUpper(testURI)))
+	want := []string{
+		"p.d.out read@1", "p.d.out write@0", "p.d.out write@1",
+		"p.d.src read@0", "p.d.src read@1",
+	}
+
+	// The CTE c is not a table (negative control).
+	if !slices.Equal(got, want) {
+		t.Fatalf("entries = %q, want %q", got, want)
+	}
+}
+
+func TestDocumentTablesNotOpen(t *testing.T) {
+	h := newHarness(t)
+	h.initialize(t)
+	h.openAndWait(t, "SELECT x FROM d.t")
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+
+	res, err := h.b.DocumentTables(ctx, "file:///bqui/other.sql", nil)
+	if !errors.Is(err, ErrNotOpen) || len(res.Tables) != 0 {
+		t.Fatalf("unknown URI: %v, %+v", err, res)
+	}
+
+	// Control: the open document answers.
+	if got := docTables(t, h, testURI); len(got.Tables) != 1 {
+		t.Fatalf("open document: %+v", got)
+	}
+}
+
+// TestDocumentTablesBound crosses bqpls' 256-entry cap, with a control at it.
+func TestDocumentTablesBound(t *testing.T) {
+	for _, tc := range []struct {
+		n         int
+		truncated bool
+	}{{256, false}, {257, true}} {
+		t.Run(strconv.Itoa(tc.n), func(t *testing.T) {
+			h := newHarness(t)
+			h.initialize(t)
+
+			var sb strings.Builder
+			for i := range tc.n {
+				fmt.Fprintf(&sb, "SELECT x FROM d.t_%d;\n", i)
+			}
+
+			h.openAndWait(t, sb.String())
+
+			res := docTables(t, h, testURI)
+			if len(res.Tables) != 256 || res.Truncated != tc.truncated {
+				t.Fatalf("%d statements: %d entries, truncated %v", tc.n, len(res.Tables), res.Truncated)
+			}
+		})
+	}
+}
+
+// TestDocumentTablesTemplated records what a template in a table path
+// becomes, which the model's placeholder rule (app.DocTablesOf) relies on.
+func TestDocumentTablesTemplated(t *testing.T) {
+	h := newHarness(t)
+	h.initialize(t)
+	h.openAndWait(t, "SELECT x FROM {{ ref('x') }};\nSELECT x FROM `p.{{ ds }}.t`;\nSELECT x FROM d.plain")
+
+	res := docTables(t, h, testURI)
+
+	var refs []string
+	for _, e := range res.Tables {
+		refs = append(refs, e.Ref)
+	}
+
+	t.Logf("templated refs: %q", refs)
+
+	if !slices.Contains(refs, "p.d.plain") {
+		t.Fatalf("refs = %q, want p.d.plain among them", refs)
+	}
+
+	// A bare template becomes bqpls' projection placeholder; a template
+	// inside a quoted path stays as written. The model drops both forms.
+	want := []string{"__bqpls_expr_0__", "p.d.plain", "p.{{ ds }}.t"}
+	if slices.Sort(refs); !slices.Equal(refs, want) {
+		t.Errorf("refs = %q, want %q", refs, want)
+	}
+}
+
+func TestSamePath(t *testing.T) {
+	for _, tc := range []struct {
+		uri, path string
+		want      bool
+	}{
+		{"file:///users/me/library/wb/q.sql", "/Users/Me/Library/wb/Q.sql", true},
+		{"file:///users/me/my%20wb/q%231.sql", "/Users/me/My WB/q#1.sql", true},
+		{"file:///users/me/relat%c3%b3rio.sql", "/Users/me/Relatório.sql", true},
+		{"file:///users/me/relatório.sql", "/Users/me/Relatório.sql", true},
+		{"file:///users/me/a.sql", "/Users/me/b.sql", false},
+		{"bqui-object:/p.d.t", "/p.d.t", false},
+		{"file:///users/me/a.sql", "", false},
+	} {
+		if got := SamePath(tc.uri, tc.path); got != tc.want {
+			t.Errorf("SamePath(%q, %q) = %v, want %v", tc.uri, tc.path, got, tc.want)
+		}
+	}
+}
