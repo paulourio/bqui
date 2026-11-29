@@ -40,6 +40,8 @@ type ResultsPane struct {
 	Inspect func(fields []results.Field, row []any, index int64, path string)
 	// ExportMenu builds the Export submenu for the context menu.
 	ExportMenu func() appkit.MenuItem
+	// Explain explains a failed run for the banner (nil: app.Explain).
+	Explain func(app.RunSnapshot) app.Problem
 	// Banner explains failures (red box under the status line).
 	Banner   *appkit.Banner
 	bannerID int // ID of the run whose failure the banner showed (0: none)
@@ -292,6 +294,10 @@ func (p *ResultsPane) setStatus() {
 		if p.bannerID != s.ID {
 			p.bannerID = s.ID
 			pr := app.Explain(s.Err)
+			if p.Explain != nil {
+				pr = p.Explain(s)
+			}
+
 			p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
 		}
 

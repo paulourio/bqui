@@ -91,6 +91,7 @@ func (s *Shell) restoreWorkspace() {
 func (s *Shell) syncDocPath() {
 	if path := s.Workspace.DocPath(); path != s.docPath {
 		s.docPath = path
+		s.clearEditorRun()
 		s.Editor.SetPath(path)
 		s.reloadSnippets(false)
 	}

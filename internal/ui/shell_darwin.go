@@ -160,6 +160,11 @@ type Shell struct {
 	// prompt asks for one line of text (appkit.Prompt; smoke checks
 	// answer it with SetPrompt).
 	prompt func(message, info, value string) (string, bool)
+
+	// lastCost is bqpls' last estimate and local errors; editorRun is the
+	// run the editor asked for (runerrors_darwin.go).
+	lastCost  app.DocCost
+	editorRun *editorRun
 }
 
 // NewShell builds the application menu, main window, toolbar and panes.
@@ -229,6 +234,8 @@ func NewShell(opts Options) (*Shell, error) {
 	}
 
 	s.Editor = ed
+	s.Editor.opts.OnRunMarkCleared = s.onRunMarkCleared // before the page loads
+	s.Editor.opts.OnRunMarkPlaced = s.onRunMarkPlaced
 	appkit.SetIdentifier(s.Editor.Web.View, "editor")
 
 	s.Inspector = newInspectorPane(s, opts.Backend)
@@ -236,6 +243,7 @@ func NewShell(opts Options) (*Shell, error) {
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.Results = newResultsPane()
+	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
 	s.JSON = newJSONPane(s)
@@ -640,7 +648,7 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 // onRun receives the SQL the editor resolved (selection, statement at the
 // cursor, or whole script) and runs it in the billing project.
 func (s *Shell) onRun(req RunRequest) {
-	s.RunSQL(req.SQL)
+	s.runFromEditor(req)
 }
 
 // RunHistory shows this Mac's run history in the History tab.
@@ -656,42 +664,7 @@ const firstPageRows = 5000
 
 // RunSQL runs a query and shows its results.
 func (s *Shell) RunSQL(sql string) {
-	sql = strings.TrimSpace(sql)
-	if sql == "" {
-		s.status("Nothing to run.")
-
-		return
-	}
-
-	if s.settings.BillingProject == "" {
-		s.status("Choose a billing project atop the sidebar first.")
-
-		return
-	}
-
-	// Always create a job (like the console): without one BigQuery returns
-	// no query plan, and the run has no job ID for history.
-	req := bq.QueryRequest{SQL: sql, Project: s.settings.BillingProject, MaxInlineRows: firstPageRows, RequireJob: true}
-	app.ApplyPreferences(s.settings.Prefs, &req)
-
-	if err := s.applyConfig(&req); err != nil {
-		s.status("bqlang config: " + err.Error())
-
-		return
-	}
-
-	s.Workspace.Prepare(&req)
-
-	run := s.Runner.Start(req)
-	if id := s.Workspace.FileID(); id != "" {
-		if s.runFiles == nil {
-			s.runFiles = map[int]string{}
-		}
-
-		s.runFiles[run.Snapshot().ID] = id
-	}
-
-	s.showRun(run)
+	s.startRun(sql, nil)
 }
 
 // Config is the shared configuration loader (smoke checks).
@@ -763,6 +736,7 @@ func (s *Shell) Preview(info app.ObjectInfo) {
 }
 
 func (s *Shell) showRun(r *app.Run) {
+	s.dropOtherRun(r)
 	s.Results.Show(r)
 	s.JSON.Update(r.Snapshot())
 }
@@ -944,6 +918,8 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 		s.recordFinished(snap)
 	}
 
+	s.finishEditorRun(snap)
+
 	if r != s.Results.Current() {
 		return
 	}
@@ -1073,33 +1049,8 @@ func (s *Shell) onCost(c app.DocCost) {
 
 	appkit.SetString(s.Cost, est)
 
-	if c.Errored() {
-		links, more := s.errorLinks(c)
-		s.SQLErrors.ShowNoteLinks(c.ErrorTitle(), links, more)
-	} else {
-		s.SQLErrors.Hide()
-	}
-
-	appkit.SetHidden(s.sqlErrorBar, !c.Errored())
-}
-
-// errorLinks lists SQL errors as links ("Line 2, column 1") that move the
-// editor's cursor there, each followed by its message, and how many more
-// were left out.
-func (s *Shell) errorLinks(c app.DocCost) (links []appkit.BannerLink, more string) {
-	errs, more := c.ErrorList()
-	links = make([]appkit.BannerLink, len(errs))
-
-	for i, e := range errs {
-		label := e.Where()
-		if label == "" {
-			label = "Error"
-		}
-
-		links[i] = appkit.BannerLink{Label: label, Text: e.Message, Run: func() { s.Editor.GoTo(max(e.Line, 1), max(e.Column, 1)) }}
-	}
-
-	return links, more
+	s.lastCost = c
+	s.renderEditorNote()
 }
 
 // SetPrompt replaces the text prompt for rename dialogs (smoke checks; nil
