@@ -33,6 +33,9 @@ type UIState struct {
 	CollapsedWorkbooks []string `json:"collapsedWorkbooks,omitempty"`
 	// JobsCollapsed folds the Job History section.
 	JobsCollapsed bool `json:"jobHistoryCollapsed,omitempty"`
+	// CollapsedTableGroups lists the Workbooks table groups the user
+	// folded ("destination", "reference"); the rest start expanded.
+	CollapsedTableGroups []string `json:"collapsedTableGroups,omitempty"`
 	// Results are the results shown at quit.
 	Results *ResultsRef `json:"results,omitempty"`
 	// Zoom levels in points over the theme's font size (0: Actual Size)

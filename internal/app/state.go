@@ -335,6 +335,7 @@ func (s *State) Reset() error {
 func cloneUI(u store.UIState) store.UIState {
 	u.Expanded = slices.Clone(u.Expanded)
 	u.CollapsedWorkbooks = slices.Clone(u.CollapsedWorkbooks)
+	u.CollapsedTableGroups = slices.Clone(u.CollapsedTableGroups)
 	u.SchemaColumns = slices.Clone(u.SchemaColumns)
 
 	if u.Inspected != nil {
