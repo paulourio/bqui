@@ -71,6 +71,11 @@ func TestLinearReference(t *testing.T) {
 func TestLinearExtremes(t *testing.T) {
 	t.Parallel()
 
+	// Exact decimals: 3 × 0.1 would be 0.30000000000000004.
+	if got, want := ticksOf(0, 1, 10), []float64{0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1}; !slices.Equal(got, want) {
+		t.Errorf("ticks(0, 1, 10) = %v, want exactly %v", got, want)
+	}
+
 	got := ticksOf(1e-300, 5e-300, 4)
 	if want := []float64{1e-300, 2e-300, 3e-300, 4e-300, 5e-300}; !slices.Equal(got, want) {
 		t.Errorf("ticks(1e-300, 5e-300) = %v, want %v", got, want)
