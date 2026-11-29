@@ -169,7 +169,9 @@ func (s *Supervisor) failed(ctx context.Context, a *Agent, err error) error {
 		a.Close() // a timed-out or broken start leaves no process
 	}
 
-	if e.Kind != KindCanceled {
+	// The failure limit stops crash loops. A missing login or binary is
+	// a state the user fixes, and the caller paces its own retries.
+	if e.Kind != KindCanceled && e.Kind != KindAuth && e.Kind != KindNotFound {
 		s.mu.Lock()
 		s.failures = append(s.failures, time.Now())
 		s.lastErr = e

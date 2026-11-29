@@ -701,6 +701,21 @@ func TestSupervisorReusesProcess(t *testing.T) {
 	}
 }
 
+// A missing login is not a crash: any number of them never reaches the
+// failure limit, so the caller's paced retries keep working.
+func TestSupervisorAuthIsNotAFailure(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, fakeacp.Script{AuthRequired: true})
+	s := NewSupervisor(SupervisorConfig{Command: f.cmd, MaxFailures: 2})
+	t.Cleanup(s.Stop)
+
+	for range 4 {
+		_, err := s.Open(t.Context(), SessionParams{})
+		wantKind(t, err, KindAuth)
+	}
+}
+
 func TestSupervisorFailureLimit(t *testing.T) {
 	t.Parallel()
 
