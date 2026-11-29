@@ -38,9 +38,11 @@ func TestPickers(t *testing.T) {
 		{pickMonaco, "package/LICENSE", "LICENSE", true},
 		{pickMonaco, "package/min/vs/language/typescript/ts.worker.js", "", false},
 		{pickMonaco, "package/esm/vs/editor/editor.api.js", "", false},
-		{pickFont, "FiraCodeNerdFontMono-Regular.ttf", "FiraCodeNerdFontMono-Regular.ttf", true},
-		{pickFont, "FiraCodeNerdFont-Regular.ttf", "", false},
-		{pickFont, "README.md", "NERD_FONTS_README.md", true},
+		{pickFont, "woff2/FiraCode-Regular.woff2", "FiraCode-Regular.woff2", true},
+		{pickFont, "woff2/FiraCode-Bold.woff2", "FiraCode-Bold.woff2", true},
+		{pickFont, "woff2/FiraCode-Light.woff2", "", false},
+		{pickFont, "ttf/FiraCode-Regular.ttf", "", false},
+		{pickFont, "README.txt", "", false},
 	}
 
 	for _, c := range cases {

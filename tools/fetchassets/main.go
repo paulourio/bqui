@@ -10,8 +10,10 @@
 //   - Monaco editor (MIT): the AMD "min/vs" build. Language services bqui
 //     never uses (TypeScript, CSS, HTML workers) are skipped; Monaco only
 //     loads them when a model of that language exists.
-//   - FiraCode Nerd Font Mono (SIL OFL 1.1, Nerd Fonts glyphs under their own
-//     licenses): Regular and Bold, which keep Fira Code's ligatures (calt).
+//   - Fira Code (SIL OFL 1.1): the Regular and Bold WOFF2 files of the
+//     release, which keep the ligatures (calt). Fira Code has no italic, so
+//     WebKit slants Regular for italic tokens. The release zip holds no
+//     license, so the OFL text comes from the repository at the same tag.
 //
 // License and notice files are extracted next to the assets.
 package main
@@ -49,6 +51,14 @@ type asset struct {
 	dir     string // output directory under -web
 	// pick maps an archive entry to its output path (relative to dir).
 	pick func(entry string) (string, bool)
+	// files are single files downloaded next to the archive's, each pinned
+	// by its own digest (a license the archive leaves out).
+	files []sideFile
+}
+
+// sideFile is one pinned file download written to dir/name.
+type sideFile struct {
+	url, digest, name string
 }
 
 var assets = []asset{
@@ -62,13 +72,19 @@ var assets = []asset{
 		pick:    pickMonaco,
 	},
 	{
-		name:    "FiraCode Nerd Font Mono",
-		version: "nerd-fonts v3.5.1",
-		url:     "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/FiraCode.zip",
-		digest:  "sha256:239395baf60c89b2eaf4862b6b09db0ef95605cd3e8eef51c00345822a81a665",
+		// The release publishes no digest; these were taken on 2026-11-29.
+		name:    "Fira Code",
+		version: "6.2",
+		url:     "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip",
+		digest:  "sha256:0949915ba8eb24d89fd93d10a7ff623f42830d7c5ffc3ecbf960e4ecad3e3e79",
 		format:  "zip",
 		dir:     "fonts",
 		pick:    pickFont,
+		files: []sideFile{{
+			url:    "https://raw.githubusercontent.com/tonsky/FiraCode/6.2/LICENSE",
+			digest: "sha256:1d41e10031ab125302780a05ec4c91d218e47db0c7e37cf315cce5e608cdc25c",
+			name:   "LICENSE",
+		}},
 	},
 }
 
@@ -103,12 +119,8 @@ func pickMonaco(entry string) (string, bool) {
 
 func pickFont(entry string) (string, bool) {
 	switch entry {
-	case "FiraCodeNerdFontMono-Regular.ttf", "FiraCodeNerdFontMono-Bold.ttf":
-		return entry, true
-	case "LICENSE":
-		return "LICENSE", true // SIL OFL 1.1 for Fira Code
-	case "README.md":
-		return "NERD_FONTS_README.md", true // lists the icon sets and their licenses
+	case "woff2/FiraCode-Regular.woff2", "woff2/FiraCode-Bold.woff2":
+		return path.Base(entry), true
 	}
 
 	return "", false
@@ -173,6 +185,25 @@ func fetch(a asset, web string, force bool) error {
 	n, size, err := extract(a, data, out)
 	if err != nil {
 		return err
+	}
+
+	for _, f := range a.files {
+		body, err := download(f.url)
+		if err != nil {
+			return err
+		}
+
+		if verr := verify(body, f.digest); verr != nil {
+			return fmt.Errorf("%s %s: %w", a.name, f.name, verr)
+		}
+
+		written, err := writeGzip(filepath.Join(out, f.name+".gz"), bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+
+		n++
+		size += written
 	}
 
 	fmt.Fprintf(os.Stderr, "fetchassets: %s %s: %d files, %.1f MiB compressed\n", a.name, a.version, n, float64(size)/(1<<20))

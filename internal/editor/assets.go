@@ -133,6 +133,8 @@ func contentType(p string) string {
 		return "application/json"
 	case ".ttf":
 		return "font/ttf"
+	case ".woff2":
+		return "font/woff2"
 	}
 
 	if t := mime.TypeByExtension(path.Ext(p)); t != "" {
