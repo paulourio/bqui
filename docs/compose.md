@@ -300,6 +300,7 @@ total_timeout = "180s"
 send_schemas = true
 format_result = true
 rules = "~/notes/sql-rules.md" # optional, at most 64 KiB
+keep_warm = "30m"              # how long a CLI keeps running after its last box closes; "0s" stops it at once
 
 [ui.compose.agents.kiro]
 command = ["/Users/me/.local/bin/kiro-cli", "acp"]
@@ -307,6 +308,14 @@ model = "claude-haiku-4.5"
 ```
 
 The `kiro` and `agy` profiles work without an agents table. A table only overrides the command or the model. A settings change stops the running CLI; the next Compose starts the new one. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
+
+The app changes the common keys too, and writes them back into the same file:
+- **Settings window (⌘,):** a Compose section with the agent, how long to keep it running, and the two checkboxes. It also shows which CLIs run and how much memory each holds, with **Stop Agents Now**. Apply writes only the keys that changed.
+- **Query ▸ Compose Agent:** the agent choices as checked items, and **Stop Agents Now**.
+
+bqui changes only the lines of the keys it sets, so comments, other keys and other tables stay as they were. It parses the result before writing it and replaces the file atomically. It refuses a file that already has a TOML error, or that defines these keys as dotted keys or an inline table, and leaves that file as it was.
+
+**Memory.** A warm CLI is a separate process with its own memory. On the Linux host, with one open session, Kiro held about 404 MiB (`kiro-cli` plus a `node` child) and Antigravity about 188 MiB. The `keep_warm` setting trades that memory against the start time of the next Compose, about 1.3 s; the default of 30 minutes keeps a working session fast. Stopping a CLI returns all of its memory: **Stop Agents Now** stops every CLI, and `agent = "off"` stops them, ends any open box with a message, and returns bqui's freed heap to the system. What Compose keeps inside bqui is small: the open box's snapshot of the query, and the parser memory it shares with bqpls, which the check no longer grows on large queries.
 
 ## Bounds
 
@@ -320,7 +329,7 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 | Refine turns | 10 per box | offers a fresh start |
 | Automatic retries after a parse failure | 1 per answer | opens the review with "Result doesn't parse" |
 | Compose requests | 1 app-wide | a new one discards the old, with a notice |
-| CLI processes | 1 per profile; stopped after 10 min idle | started again on demand |
+| CLI processes | 1 per profile; stopped `keep_warm` after the last box closes (30 min by default) | started again on demand |
 | CLI start (`initialize` plus `session/new`) | 15 s | process killed: "did not start within 15 s" |
 | CLI restarts | 3 failed starts per minute | "Compose unavailable" until Retry or a settings change |
 | One JSON-RPC line from the CLI | 2 MiB; the largest seen was 613 KB, from a Kiro that loaded 1,513 user skills | process killed: malformed message |
