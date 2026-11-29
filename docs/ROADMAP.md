@@ -715,9 +715,9 @@ What had shipped, and where it differed from the plan below:
 
 ### M17 — Compose: inline AI edits through Kiro CLI and Antigravity CLI
 
-**Status: designed 2026-11-28, not started.** The spec is [compose.md](compose.md).
+**Status: designed 2026-11-28; the ACP client, supervisor and fake agent built 2026-11-29 and passing against both CLIs.** The spec is [compose.md](compose.md).
 - **Trigger:** ⌘I or **Compose…** in the editor's context menu opens an instruction box inside the editor.
-- **Agents:** bqui talks ACP to a warm `kiro-cli acp` or `agy acp` process, refuses every tool request, and runs it in its own folder without the user's skills or steering.
+- **Agents:** bqui talks ACP to a warm `kiro-cli acp` or `agy acp` process, refuses every tool request, and runs it in its own folder without the user's skills or steering: `agy` with an empty `--gemini-dir`, Kiro with its own `HOME`, which cut a prompt from 0.115 to 0.008 credits.
 - **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, once bqlang has it), and the query with cursor, selection and statement markers.
 - **Reply:** one scope tag picks the edit — insert at cursor, replace selection, statement or document, or a text answer — with an optional one-line summary; template tags are kept verbatim.
 - **Failures:** a missing, logged-out or broken CLI shows inside the box with the fixing action, never as a dialog; the CLI starts when the box opens, so problems show while the user types. Run is held while a change is under review.
@@ -725,7 +725,7 @@ What had shipped, and where it differed from the plan below:
 - **Privacy:** a one-time per-backend notice states that the query and its schemas go to the provider; `send_schemas = false` drops the schemas.
 - **Steps:**
   1. Nothing waits on bqlang. The table block is added when bqpls advertises `bqpls/documentTables` (bqlang `docs/TODO.md`); until then the prompt goes without it, as with `send_schemas = false`.
-  2. `internal/acp` and `cmd/fakeacp`, with host tests and `live` tests against both CLIs.
+  2. **Done:** `internal/acp` and `cmd/fakeacp`, with host tests that cross every bound and `live` tests against both CLIs.
   3. `internal/compose`: brief, prompt, tag parser, three-way merge.
   4. Editor box, review and settings; VM smoke against the fake agent.
 - **Later:**

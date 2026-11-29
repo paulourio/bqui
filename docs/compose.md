@@ -2,7 +2,7 @@
 
 Compose lets the user type an instruction into a box inside the editor, sends it to an AI coding CLI (Kiro CLI or Antigravity CLI), and applies the answer to the query only after the user reviews it. bqui talks to both CLIs through the Agent Client Protocol (ACP, JSON-RPC over stdio), keeps one warm process per CLI, refuses every tool request, and runs each CLI with bqui's own instructions instead of the user's skills and steering. The answer names its scope (cursor, selection, statement, whole query, or no edit), and bqui merges it with any edits the user made while waiting.
 
-Status: design agreed with the user on 2026-11-28; nothing is implemented. Measurements behind the choices are in [Measurements](#measurements).
+Status: design agreed with the user on 2026-11-28. The ACP client and process supervisor (`internal/acp`) and the fake agent (`cmd/fakeacp`) are built and pass live runs against both CLIs; the prompt, the merge and the editor box are not started. Measurements behind the choices are in [Measurements](#measurements).
 
 ## User flow
 
@@ -63,7 +63,7 @@ bqui knows two agent profiles. A profile holds the launch command, the fast defa
 | Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
 | Model list for the picker | `configOptions` entry `model` in the `session/new` reply | `models.availableModels` in the `session/new` reply |
 | Extra session setup | set `autopilot` to `off`; select bqui's agent with `_meta.kiro.modeId` | none |
-| Brief delivery | body of the workspace agent file | system-prompt append (`_meta.antigravity.systemPrompt`, field name to verify), else an embedded `resource` block |
+| Brief delivery | body of the workspace agent file | `_meta.antigravity.systemPrompt.append` in `session/new` (a plain string there is ignored) |
 | Usage reporting | none | `usage` in the `session/prompt` result |
 
 Any other ACP agent can be configured by command, but bqui cannot isolate it from the user's setup and says so in the box.
@@ -73,7 +73,7 @@ Any other ACP agent can be configured by command, but bqui cannot isolate it fro
 Each CLI runs in a folder bqui owns, `os.UserCacheDir()/bqui/compose` (`~/Library/Caches/bqui/compose` on macOS). bqui recreates the folder's contents when it starts the CLI, so a cache purge does no harm.
 
 - **Antigravity:** `--gemini-dir` points at the empty folder `agy-home`. That flag drops the user's `~/.gemini/GEMINI.md` and skills: input per request fell from 34,067 tokens to 9,838 while login kept working. bqui empties `agy-home` at launch, because Antigravity writes its conversations there.
-- **Kiro:** bqui writes `.kiro/agents/bqui-compose.md` into its folder, with no tools in the front matter and the brief as the body. It also sets `chat.disableInheritingDefaultResources` for that workspace only, which per Kiro's docs drops steering, skills and `AGENTS.md`. Kiro has no `session/delete`, so each Compose box leaves one saved session, indexed under bqui's folder rather than the user's projects.
+- **Kiro:** bqui runs `kiro-cli acp` with `HOME` set to `kiro-home` inside its folder, which hides the user's `~/.kiro` (steering, hooks, agents, saved sessions) and `~/.agents/skills`. A link from `kiro-home` to Kiro's real data folder keeps the login; on Linux that folder is `$XDG_DATA_HOME/kiro-cli` (`~/.local/share/kiro-cli`), and `XDG_DATA_HOME` is pointed into `kiro-home` too. bqui also writes `.kiro/agents/bqui-compose.md` into the workspace, with `tools: []`, `includeMcpJson: false` and `includePowers: false` in the front matter and the brief as the body, and selects it with `_meta.kiro.modeId`. Kiro's documented switch, `chat.disableInheritingDefaultResources` in the workspace's `.kiro/settings/cli.json`, was tried first and did not drop the user's 1,513 skills ([Measurements](#measurements)). Kiro 3.7.1 advertises `session/delete`, which removes the saved session's files, so bqui deletes each session when its box closes.
 
 Both CLIs also get the same guards:
 - **Tools:** bqui refuses every `session/request_permission` and advertises no `fs` or `terminal` capability.
@@ -128,7 +128,7 @@ Defensive details:
 Failures never open a dialog. Each one appears inside the box, keeps the instruction the user typed, and offers the action that fixes it.
 
 - **Menu and shortcut:** **Compose…** and ⌘I stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` removes them.
-- **Checking when the box opens:** opening the box starts the CLI and creates the session in the background (`initialize`, then `session/new`), so a problem shows while the user is still typing, and the first answer arrives about 1 s sooner. Kiro reports a missing login only at `session/new`, which is why the check goes that far. The accepted cost: a box closed without sending leaves one empty saved session in Kiro's storage. The session is reused when the user sends; Send before the start finishes waits for it inside the box.
+- **Checking when the box opens:** opening the box starts the CLI and creates the session in the background (`initialize`, then `session/new`), so a problem shows while the user is still typing, and the first answer arrives about 1 s sooner. Kiro reports a missing login only at `session/new`, which is why the check goes that far. A box closed without sending deletes its session, as every closed box does. The session is reused when the user sends; Send before the start finishes waits for it inside the box.
 - **Retry on return:** when bqui becomes active again while the box shows a login or missing-CLI error, it retries once by itself. The user typically ran `kiro-cli login` in Terminal and switched back.
 - **Another CLI:** **Use agy** (or **Use Kiro**) appears when the other CLI was detected and applies to this request only. bqui never switches CLIs by itself: Kiro sends the query to AWS and Antigravity to Google, and a workplace may allow one vendor and not the other.
 - **Box closed:** a failure for a request whose box is closed, such as an answer that was waiting for another query, becomes one status bar line, "Compose failed in *orders.sql*: Kiro isn't logged in". Clicking it opens that query with the box.
@@ -323,7 +323,7 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 | CLI processes | 1 per profile; stopped after 10 min idle | started again on demand |
 | CLI start (`initialize` plus `session/new`) | 15 s | process killed: "did not start within 15 s" |
 | CLI restarts | 3 failed starts per minute | "Compose unavailable" until Retry or a settings change |
-| One JSON-RPC line from the CLI | 2 MiB | process killed: malformed message |
+| One JSON-RPC line from the CLI | 2 MiB; the largest seen was 613 KB, from a Kiro that loaded 1,513 user skills | process killed: malformed message |
 | Messages per request | 10,000 | request cancelled |
 | Unknown or unmatched messages per request | 100 | treated as a malformed stream |
 | Binary lookup through the login shell | 3 s, once per launch | falls back to the fixed folders |
@@ -346,8 +346,7 @@ The `kiro` and `agy` profiles work without an agents table. A table only overrid
 
 ## To verify during implementation
 
-- The exact Antigravity field for appending to the system prompt.
-- Kiro isolation: the docs disagree on whether custom agents inherit steering, do not cover hooks (`~/.kiro/hooks/workspace-status.json` might run on every prompt), and do not say whether the workspace-trust prompt appears under ACP or what `tools: []` means. One or two live runs settle these points.
+- Kiro isolation on macOS. The `HOME` override was verified on Linux only. On macOS Kiro's data folder is probably `~/Library/Application Support/kiro-cli`, and the login might live in the keychain instead, which a different `HOME` does not hide. One run on a Mac settles both.
 - How Antigravity reports a missing login. Its credentials survived both an empty `--gemini-dir` and a temporary `HOME`, so they live outside those folders, probably in the OS keyring; only a real `agy` logout can test it. Kiro's case is settled; see [Login failures](#login-failures).
 - How each CLI reports exhausted credits or a rate limit.
 - Whether provider prompt caching carries across new sessions, which decides what the brief costs per box.
@@ -379,6 +378,14 @@ These are single runs on 2026-11-28 from the Linux host, network-bound, with the
 | default | 34,067 |
 | `--include-default-customizations=false` | 34,062 |
 | `--gemini-dir <empty>` | 9,838 |
+
+These Kiro runs on 2026-11-29 used Claude Haiku 4.5 and the bqui agent selected with `_meta.kiro.modeId`. The credits are Kiro's own per-turn report.
+
+| Kiro ACP variant | Skills loaded | Tool tokens | Credits per prompt |
+| :--- | :--- | :--- | :--- |
+| default agent, user `HOME` | 1,513 | 77,968 | 0.113 |
+| bqui agent, `disableInheritingDefaultResources` in the workspace | 1,513 | 77,442 | 0.115 |
+| bqui agent, `HOME` in bqui's folder | 0 | 4,412 | 0.008 |
 
 ## Roadmap after the first version
 
