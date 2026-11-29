@@ -178,8 +178,9 @@ func (s *Shell) themeMenu() appkit.MenuItem {
 	return appkit.MenuItem{Title: "Theme", Submenu: &appkit.Menu{Title: "Theme", Items: items}}
 }
 
-// rebuildMenus reinstalls the main menu (theme list or checks changed).
-func (s *Shell) rebuildMenus() { appkit.SetMainMenu(s.App, s.menus()) }
+// rebuildMenus reinstalls the main menu (theme list, checks or keymap
+// changed).
+func (s *Shell) rebuildMenus() { appkit.SetMainMenu(s.App, s.boundMenus()) }
 
 // ReloadThemes rereads theme files (after editing them) and reapplies.
 func (s *Shell) ReloadThemes() {

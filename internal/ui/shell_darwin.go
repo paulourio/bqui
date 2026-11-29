@@ -139,6 +139,7 @@ type Shell struct {
 	themeColors []objc.ID
 	prefs       *prefsWindow
 	readOnly    bool // editor read-only (job document)
+	keys        keyState
 	revealGen   int
 
 	exportCancel func()
@@ -217,7 +218,8 @@ func NewShell(opts Options) (*Shell, error) {
 	}
 
 	s.loadThemes()
-	appkit.SetMainMenu(s.App, s.menus())
+	s.keys.keymap = app.DefaultKeymap()
+	s.rebuildMenus()
 
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:         s.lspOptions(),
@@ -295,6 +297,7 @@ func NewShell(opts Options) (*Shell, error) {
 	})
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
+	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
 	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))
 	objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: defaultWidth, Height: defaultHeight})
 	appkit.SetContentMinSize(s.Window, windowMinWidth, windowMinHeight)
@@ -507,8 +510,8 @@ func (s *Shell) menus() []appkit.Menu {
 		{Role: appkit.MenuApp, Title: AppName, Items: []appkit.MenuItem{
 			{Title: "About " + AppName, Action: "orderFrontStandardAboutPanel:"},
 			{},
-			{Title: "Settings…", Key: ",", Run: s.ShowPreferences},
-			{Title: "Open bqlang Settings File", Run: s.OpenUserConfig},
+			{Title: "Settings…", ID: "bqui.settings", Run: s.ShowPreferences},
+			{Title: "Open bqlang Settings File", ID: "bqui.openUserConfig", Run: s.OpenUserConfig},
 			{},
 			{Title: "Hide " + AppName, Action: "hide:", Key: "h"},
 			{Title: "Hide Others", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
@@ -517,14 +520,14 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Quit " + AppName, Action: "terminate:", Key: "q"},
 		}},
 		{Title: "File", Items: []appkit.MenuItem{
-			{Title: "New Query", Key: "n", Run: s.NewQuery},
-			{Title: "Open…", Key: "o", Run: s.ChooseQuery},
+			{Title: "New Query", ID: "bqui.newQuery", Run: s.NewQuery},
+			{Title: "Open…", ID: "bqui.open", Run: s.ChooseQuery},
 			{},
-			{Title: "Save", Key: "s", Run: s.SaveNow},
-			{Title: "Save As…", Key: "s", Mods: cmd | shift, Run: func() { s.SaveQueryAs() }},
-			{Title: "Save Job SQL to Workbook", Run: func() { s.SaveJobDocToWorkbook() }},
-			{Title: "New Workbook", Key: "n", Mods: cmd | shift, Run: func() { s.NewWorkbook() }},
-			{Title: "Show Workbooks", Key: "1", Mods: cmd | opt, Run: func() { s.SelectSidebar(SidebarWorkbooks) }},
+			{Title: "Save", ID: "bqui.save", Run: s.SaveNow},
+			{Title: "Save As…", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
+			{Title: "Save Job SQL to Workbook", ID: "bqui.saveJobToWorkbook", Run: func() { s.SaveJobDocToWorkbook() }},
+			{Title: "New Workbook", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
+			{Title: "Show Workbooks", ID: "bqui.showWorkbooks", Run: func() { s.SelectSidebar(SidebarWorkbooks) }},
 			{},
 			{Title: "Close Window", Action: "performClose:", Key: "w"},
 		}},
@@ -552,25 +555,25 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Toggle Sidebar", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
 			{Title: "Toggle Inspector", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
 			{},
-			{Title: "History", Key: "y", Run: s.ShowHistory},
-			{Title: "Refresh All Table Metadata", Run: s.RefreshAllMetadata},
+			{Title: "History", ID: "bqui.showHistory", Run: s.ShowHistory},
+			{Title: "Refresh All Table Metadata", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
 			{},
 			s.themeMenu(),
-			{Title: "Reset Layout and Saved State…", Run: s.ConfirmResetLayout},
+			{Title: "Reset Layout and Saved State…", ID: "bqui.resetLayout", Run: s.ConfirmResetLayout},
 			{},
 			{Title: "Enter Full Screen", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
 		}},
 		{Title: "Query", Items: []appkit.MenuItem{
-			{Title: "Run", Key: "\r", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
-			{Title: "Run Statement at Cursor", Key: "\r", Mods: cmd | shift, Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
-			{Title: "Stop", Key: ".", Run: s.Stop, Enabled: s.stopEnabled},
+			{Title: "Run", ID: "bqui.run", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
+			{Title: "Run Statement at Cursor", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
+			{Title: "Stop", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
-			{Title: "Format", Key: "f", Mods: cmd | shift, Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
-			{Title: "Fix All Lint Problems", Run: func() { s.Editor.FixAll() }},
-			{Title: "Go to Definition", Run: func() { s.Editor.GoToDefinition() }},
+			{Title: "Format", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
+			{Title: "Fix All Lint Problems", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},
+			{Title: "Go to Definition", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }},
 			{},
-			{Title: "BigQuery Session Mode", Run: s.ToggleSessionMode, Checked: s.sessionOn},
-			{Title: "End Session", Run: s.EndSession},
+			{Title: "BigQuery Session Mode", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
+			{Title: "End Session", ID: "bqui.endSession", Run: s.EndSession},
 			{},
 			s.exportMenu("Export Results", s.resultsExportSource),
 		}},
@@ -614,16 +617,13 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 		{Kind: appkit.ToolbarToggleSidebar},
 		{Kind: appkit.ToolbarSidebarSeparator},
 		{Kind: appkit.ToolbarFlexibleSpace},
-		{ID: "run", Kind: appkit.ToolbarButton, Label: "Run", Symbol: "play.fill", ToolTip: "Run (⌘↩)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
-		{ID: "stop", Kind: appkit.ToolbarButton, Label: "Stop", Symbol: "stop.fill", ToolTip: "Stop (⌘.)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: s.Stop, Enabled: s.stopEnabled},
-		{ID: "format", Kind: appkit.ToolbarButton, Label: "Format", Symbol: "text.alignleft", ToolTip: "Format SQL (⇧⌘F)", VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
+		{ID: "run", Kind: appkit.ToolbarButton, Label: "Run", Symbol: "play.fill", ToolTip: s.shortcutTip("Run", "bqui.run"), VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
+		{ID: "stop", Kind: appkit.ToolbarButton, Label: "Stop", Symbol: "stop.fill", ToolTip: s.shortcutTip("Stop", "bqui.stop"), VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: s.Stop, Enabled: s.stopEnabled},
+		{ID: "format", Kind: appkit.ToolbarButton, Label: "Format", Symbol: "text.alignleft", ToolTip: s.shortcutTip("Format SQL", "bqui.format"), VisibilityPriority: appkit.ToolbarVisibilityHigh, Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
 		{Kind: appkit.ToolbarInspectorSeparator},
 		{Kind: appkit.ToolbarToggleInspector},
 	}
 }
-
-// runBlockedHint explains an ignored run request.
-const runBlockedHint = "A query is running: Stop it first (⌘.)"
 
 // onRun receives the SQL the editor resolved (selection, statement at the
 // cursor, or whole script) and runs it in the billing project. While a query

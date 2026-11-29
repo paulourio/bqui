@@ -36,8 +36,9 @@ func (s *Shell) syncControls() {
 		s.Inspector.syncRunAgain()
 	}
 
-	if c.Run && s.Bar != nil {
-		s.Bar.Retract(runBlockedHint) // the run it was about has ended
+	if c.Run && s.Bar != nil && s.keys.hint != "" {
+		s.Bar.Retract(s.keys.hint) // the run it was about has ended
+		s.keys.hint = ""
 	}
 
 	if s.Window != 0 {
@@ -84,7 +85,8 @@ func (s *Shell) runBlocked() bool {
 	}
 
 	s.blockedRuns++
-	s.status(runBlockedHint)
+	s.keys.hint = s.runBlockedHint()
+	s.status(s.keys.hint)
 
 	return true
 }

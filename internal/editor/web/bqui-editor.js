@@ -1030,10 +1030,8 @@
       if (e.metaKey && (e.key === 'z' || e.key === 'Z')) state.cmdZ = (state.cmdZ || 0) + 1;
     }, true);
 
-    var K = monaco.KeyMod, C = monaco.KeyCode;
-    ed.addCommand(K.CtrlCmd | C.Enter, function () { window.bqui.requestRun(false); });
-    ed.addCommand(K.CtrlCmd | K.Shift | C.Enter, function () { window.bqui.requestRun(true); });
-    ed.addCommand(K.CtrlCmd | K.Shift | C.KeyF, function () { window.bqui.format(); });
+    // Run (⌘↩), Run Statement (⇧⌘↩) and Format (⇧⌘F) come from the app's
+    // keymap: the window routes them before the page sees the key.
 
     // Report edits (debounced) so the app can autosave text and cursor.
     // The text goes only when it changed since it was last sent (or set by

@@ -43,6 +43,8 @@ type WorkbooksPane struct {
 
 	jobs jobTree
 
+	newWorkbookBtn, newQueryBtn objc.ID
+
 	// collapsed lists the workbooks the user folded (the rest start
 	// expanded); jobsCollapsed folds Job History.
 	collapsed     []string
@@ -76,8 +78,9 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		p.rebuild()
 	})
 
-	newWorkbook := symbolButton("folder.badge.plus", "New Workbook (⇧⌘N)", s.NewWorkbook)
-	newQuery := symbolButton("square.and.pencil", "New Query (⌘N)", s.NewQuery)
+	newWorkbook := symbolButton("folder.badge.plus", s.shortcutTip("New Workbook", "bqui.newWorkbook"), s.NewWorkbook)
+	newQuery := symbolButton("square.and.pencil", s.shortcutTip("New Query", "bqui.newQuery"), s.NewQuery)
+	p.newWorkbookBtn, p.newQueryBtn = newWorkbook, newQuery
 
 	p.View = appkit.NewView()
 
@@ -813,4 +816,10 @@ func (p *WorkbooksPane) QueryMenu(path string) []appkit.MenuItem {
 	}
 
 	return nil
+}
+
+// setShortcutTips shows the keymap's shortcuts in the buttons' tooltips.
+func (p *WorkbooksPane) setShortcutTips() {
+	objc.Msg(p.newWorkbookBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Workbook", "bqui.newWorkbook")))
+	objc.Msg(p.newQueryBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Query", "bqui.newQuery")))
 }

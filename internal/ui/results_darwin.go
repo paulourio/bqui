@@ -74,7 +74,7 @@ func newResultsPane() *ResultsPane {
 	})
 	p.status = appkit.WrappingLabel("", statusFontSize)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
-	p.empty = appkit.SecondaryLabel("Run a query with ⌘↩ to see results here.")
+	p.empty = appkit.SecondaryLabel(runPlaceholder("⌘↩"))
 
 	p.Banner = appkit.NewBanner()
 
@@ -861,4 +861,19 @@ func (p *ResultsPane) rowsText() []string {
 	}
 
 	return parts
+}
+
+// runPlaceholder is the empty results text naming Run's shortcut sym.
+func runPlaceholder(sym string) string {
+	if sym == "" {
+		return "Run a query to see results here."
+	}
+
+	return "Run a query with " + sym + " to see results here."
+}
+
+// SetRunShortcut shows Run's shortcut sym ("" for none) in the empty
+// results text.
+func (p *ResultsPane) SetRunShortcut(sym string) {
+	appkit.SetString(p.empty, runPlaceholder(sym))
 }
