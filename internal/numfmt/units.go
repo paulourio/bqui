@@ -137,9 +137,10 @@ func (s Spec) si(d decimal) (string, bool) {
 }
 
 // ForTicks returns the spec for the labels of axis ticks spaced step
-// apart, up to maxAbs in magnitude. Bytes and SI pin the prefix Format
-// picks for maxAbs, so every tick of an axis shares one unit; every kind
-// gets the fewest fixed decimals that tell neighbouring ticks apart,
+// apart, up to maxAbs in magnitude. Bytes, SI and Compact durations pin
+// the prefix or unit Format picks for maxAbs, so every tick of an axis
+// shares one unit; Units and Clock durations are returned unchanged. The
+// others get the fewest fixed decimals that tell neighbouring ticks apart,
 // replacing the spec's own decimals. Non-finite arguments count as 0.
 func (s Spec) ForTicks(step, maxAbs float64) Spec {
 	step, maxAbs = finite(math.Abs(step)), finite(math.Abs(maxAbs))
@@ -159,6 +160,14 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 	case KindSI:
 		s.pinned, s.pin = true, min(max(siPower(floatDecimal(maxAbs)), -siMaxPower), siMaxPower)
 		x = step / math.Pow(1000, float64(s.pin))
+	case KindDuration:
+		if s.style != Compact {
+			return s // Units and Clock labels need no pinning
+		}
+
+		ns := float64(unitNanos[s.unit])
+		s.pinned, s.pin = true, ladderIndex(floatDecimal(maxAbs*ns), ladderDays)
+		x = step * ns / float64(durLadder[s.pin].ns)
 	default:
 	}
 

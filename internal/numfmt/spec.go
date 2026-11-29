@@ -16,6 +16,7 @@ const (
 	KindCurrency             // amount with a symbol: "$1,234.50"
 	KindBytes                // byte count with a binary or decimal prefix: "1.50 KiB"
 	KindSI                   // SI prefix: "1.5k", "250µ"
+	KindDuration             // duration: "1h 02m 03s"
 )
 
 // ByteUnits picks the prefixes of a byte count.
@@ -46,7 +47,9 @@ type Spec struct {
 	neg     Negative
 	symbol  string
 	bytes   ByteUnits
-	pinned  bool // pin holds the prefix power (Bytes, SI); see ForTicks
+	unit    TimeUnit
+	style   DurStyle
+	pinned  bool // pin holds the prefix power (Bytes, SI) or ladder step (Compact); see ForTicks
 	pin     int
 }
 
@@ -118,7 +121,7 @@ func (s Spec) ByteUnits() ByteUnits { return s.bytes }
 
 // Validate reports whether s can format values; the error wraps ErrSpec.
 func (s Spec) Validate() error {
-	if s.kind > KindSI {
+	if s.kind > KindDuration {
 		return fmt.Errorf("%w: unknown kind %d", ErrSpec, s.kind)
 	}
 
@@ -128,6 +131,10 @@ func (s Spec) Validate() error {
 
 	if s.bytes > SIBytes || (s.bytes != IEC && s.kind != KindBytes) {
 		return fmt.Errorf("%w: byte units %d on kind %d", ErrSpec, s.bytes, s.kind)
+	}
+
+	if s.unit > Days || s.style > Compact || (s.kind != KindDuration && (s.unit != Millis || s.style != Units)) {
+		return fmt.Errorf("%w: duration unit %d, style %d on kind %d", ErrSpec, s.unit, s.style, s.kind)
 	}
 
 	if s.kind != KindCurrency {

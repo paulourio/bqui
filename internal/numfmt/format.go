@@ -29,6 +29,8 @@ func (s Spec) Format(n Value) (string, error) {
 		body, neg = s.byteCount(d)
 	case KindSI:
 		body, neg = s.si(d)
+	case KindDuration:
+		body, neg = s.duration(d)
 	default:
 		body, neg = s.number(n, d)
 	}

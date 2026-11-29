@@ -325,6 +325,7 @@ func fuzzSpecs() []Spec {
 	return []Spec{
 		Number(), Percent(), Currency("USD").WithNegative(Parens),
 		Bytes(IEC), Bytes(SIBytes), SI(),
+		Duration(Nanos, Units), Duration(Days, Units), Duration(Millis, Clock), Duration(Seconds, Compact),
 	}
 }
 
