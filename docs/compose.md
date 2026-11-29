@@ -2,7 +2,7 @@
 
 Compose lets the user type an instruction into a box inside the editor, sends it to an AI coding CLI (Kiro CLI or Antigravity CLI), and applies the answer to the query only after the user reviews it. bqui talks to both CLIs through the Agent Client Protocol (ACP, JSON-RPC over stdio), keeps one warm process per CLI, refuses every tool request, and runs each CLI with bqui's own instructions instead of the user's skills and steering. The answer names its scope (cursor, selection, statement, whole query, or no edit), and bqui merges it with any edits the user made while waiting.
 
-Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP client (`internal/acp`) passes live runs against both CLIs, and the box passes the VM smoke against the fake agent. A few parts of this design are not built yet; [Not built yet](#not-built-yet) lists them. Measurements behind the choices are in [Measurements](#measurements).
+Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP client (`internal/acp`) passes live runs against both CLIs, and the box passes the VM smoke against the fake agent. Measurements behind the choices are in [Measurements](#measurements).
 
 ## User flow
 
@@ -137,7 +137,7 @@ Failures never open a dialog. Each one appears inside the box, keeps the instruc
 | Problem | Box | Actions |
 | :--- | :--- | :--- |
 | No CLI found | ⚠ No AI CLI found. Compose works with kiro-cli or agy. | **How to set up** (expands to the install commands and `[ui.compose]` lines, with copy buttons), **Open settings**, **Retry** |
-| Not logged in | ⚠ Kiro isn't logged in. Run `kiro-cli login` in a terminal. | **Copy command**, **Open Terminal**, **Retry**, **Use agy** |
+| Not logged in | ⚠ Kiro isn't logged in. Run `kiro-cli login` in a terminal. | **Copy command**, **Retry**, **Use agy** |
 | CLI broken (crash, not ACP, start timeout) | ✕ kiro-cli stopped unexpectedly (exit 2). | **Retry**, **Show details** (version, command line, stderr tail, **Copy details**), **Use agy** |
 | Failure after Send (credits, timeout, crash) | ✕ the reason, for example "No reply after 60 s" | **Retry** resends the same instruction; the query is unchanged |
 
@@ -147,7 +147,7 @@ Example, with the login failure found while the user types:
     ┌────────────────────────────────────────────────────────────┐
     │ ✦ rewrite this as CTEs▏                                    │
     │ ⚠ Kiro isn't logged in. Run kiro-cli login in a terminal.  │
-    │   [Copy command]  [Open Terminal]  [Retry]  [Use agy]      │
+    │   [Copy command]  [Retry]  [Use agy]                       │
     └────────────────────────────────────────────────────────────┘
 ```
 
@@ -358,12 +358,9 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 - Whether provider prompt caching carries across new sessions, which decides what the brief costs per box.
 - How the answer feels on a long statement: a 300-line `<replace_statement>` streams for many seconds on a small model. The find/replace tag under [Roadmap after the first version](#roadmap-after-the-first-version) waits on this measurement.
 
-## Not built yet
-
-These parts of the design are not in the first version:
-- The **Open Terminal** action. **Copy command** is there.
-
 ## Rejected alternatives
+
+- **Open Terminal** beside Copy command in the login error: the user pastes the copied command into a terminal of their choice. Opening Terminal.app with the command typed in needs AppleScript or a `.command` file, and many users work in another terminal.
 
 - **Print mode** (`agy -p`, `kiro-cli chat --no-interactive`): each request starts a process, and Kiro's headless mode can run tools only with `--trust-all-tools`. ACP gives a warm process, streaming, cancel and permission refusal.
 - **Vendoring the whole skill:** its own files are about 820 KB and the fetched Google docs 5 MB, more than a small model's context.
