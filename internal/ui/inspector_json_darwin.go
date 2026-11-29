@@ -20,6 +20,18 @@ type rowJSONState struct {
 	want     *rowJSONReq // newest request waiting (nil: none); replaced, never queued
 	shown    app.RowJSON // what text shows
 	shownGen uint64      // p.gen of shown
+
+	row *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
+}
+
+// inspectedRow is the shown row, kept so a bottom tab switch can show it
+// the other way.
+type inspectedRow struct {
+	fields []results.Field
+	row    []any
+	index  int64
+	focus  string // the tree's focused value path (from a grid double-click)
+	asJSON bool
 }
 
 type rowJSONReq struct {
@@ -49,6 +61,7 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 	p.setTitle(p.current.Name)
 	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields · JSON")
 	p.setActions(app.ObjectInfo{}, "")
+	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, asJSON: true}
 
 	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row}
 	if !p.rj.busy {
@@ -66,6 +79,27 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 		})
 	})
 }
+
+// SyncRowForm shows the inspected row as JSON (asJSON) or as the value
+// tree when the inspector shows a row in the other form: the row follows
+// the bottom tab between JSON and Results. The tree's focus is kept.
+func (p *InspectorPane) SyncRowForm(asJSON bool) {
+	r := p.rj.row
+	if r == nil || r.asJSON == asJSON {
+		return
+	}
+
+	if asJSON {
+		p.ShowRowJSON(r.fields, r.row, r.index)
+		p.rj.row.focus = r.focus
+	} else {
+		p.ShowRow(r.fields, r.row, r.index, r.focus)
+	}
+}
+
+// ForgetRow stops the shown row from following the bottom tab (its
+// result was replaced); the inspector keeps showing it.
+func (p *InspectorPane) ForgetRow() { p.rj.row = nil }
 
 // startRowJSON builds the waiting request in a goroutine (main thread).
 func (p *InspectorPane) startRowJSON() {

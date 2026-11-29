@@ -296,6 +296,7 @@ func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, 
 	p.setTitle(p.current.Name)
 	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields")
 	p.setActions(app.ObjectInfo{}, "")
+	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, focus: focus}
 
 	build := func() *valueSource {
 		src := &valueSource{}
@@ -823,9 +824,11 @@ const (
 // setActions shows the copy button (copying copyText) and the editor
 // actions that fit the object: Query for tables and table-like objects,
 // Insert Reference for those and routines. It forgets the job Run Again
-// would run; ShowJob sets it after.
+// would run and the inspected row; ShowJob, ShowRow and ShowRowJSON set
+// them after.
 func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.job = nil
+	p.rj.row = nil
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
 

@@ -864,6 +864,11 @@ func (s *Shell) SelectTab(i int) {
 		appkit.SetHidden(tv, j != i)
 	}
 
+	// A row shown from one view is shown the way the other view does.
+	if i == TabResults || i == TabJSON {
+		s.Inspector.SyncRowForm(i == TabJSON)
+	}
+
 	s.recordBottomTab(i)
 
 	if i == TabHistory {

@@ -196,3 +196,83 @@ func TestInspectorRowJSONLatestWins(t *testing.T) {
 		}
 	})
 }
+
+// The inspected row follows the bottom tab: JSON and tree, focus kept;
+// another object stops it.
+func TestInspectorRowFollowsView(t *testing.T) {
+	var p *InspectorPane
+
+	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+
+	onMain(t, func() {
+		p.ShowRow(jsonRowFields, jsonRow(3), 2, "items[1].sku")
+		p.SyncRowForm(false) // already a tree: no change
+		p.SyncRowForm(true)
+	})
+
+	waitMain(t, "row JSON", p.ShowsRowJSON)
+
+	onMain(t, func() {
+		if p.Current().Name != "Row 3" {
+			t.Errorf("title %q", p.Current().Name)
+		}
+
+		p.SyncRowForm(false)
+
+		if _, path := p.ValueRows(); p.ShowsRowJSON() || path != "items[1].sku" {
+			t.Errorf("back to the tree: JSON %v, path %q", p.ShowsRowJSON(), path)
+		}
+
+		p.ShowSections("Stage S00", "plan stage", nil)
+		p.SyncRowForm(true)
+		p.SyncRowForm(false)
+
+		if p.Current().Name != "Stage S00" || p.ShowsRowJSON() {
+			t.Errorf("after another object: title %q, JSON %v", p.Current().Name, p.ShowsRowJSON())
+		}
+	})
+}
+
+// A row from a replaced result stays shown but no longer follows the tab.
+func TestInspectorRowOfReplacedResult(t *testing.T) {
+	grid := func() *results.Grid {
+		m := &results.MemoryStore{}
+		g := results.NewGrid(jsonRowFields, m)
+		results.AppendRows(g, m, [][]any{jsonRow(1), jsonRow(2)})
+
+		return g
+	}
+
+	s := &Shell{}
+
+	onMain(t, func() {
+		s.Inspector = newInspectorPane(nil, &app.FakeBackend{})
+		s.JSON = newJSONPane(s)
+		s.JSON.Update(app.RunSnapshot{Grid: grid()})
+		s.JSON.inspect(1)
+	})
+
+	waitMain(t, "row JSON", s.Inspector.ShowsRowJSON)
+
+	onMain(t, func() {
+		s.JSON.Update(app.RunSnapshot{Grid: grid()}) // a new result
+		s.Inspector.SyncRowForm(false)
+
+		if !s.Inspector.ShowsRowJSON() || s.Inspector.Current().Name != "Row 2" {
+			t.Errorf("after a new result: JSON %v, title %q", s.Inspector.ShowsRowJSON(), s.Inspector.Current().Name)
+		}
+
+		// Control: a row of the current result still follows the tab.
+		s.JSON.inspect(0)
+	})
+
+	waitMain(t, "row 1 JSON", func() bool { return strings.Contains(s.Inspector.RowJSONText(), `"id": "1"`) })
+
+	onMain(t, func() {
+		s.Inspector.SyncRowForm(false)
+
+		if s.Inspector.ShowsRowJSON() {
+			t.Error("a row of the current result did not follow the tab")
+		}
+	})
+}

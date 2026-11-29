@@ -75,6 +75,12 @@ func (p *JSONPane) columns(jsonW float64) []appkit.TableColumn {
 // Update follows the current run's grid (main thread).
 func (p *JSONPane) Update(snap app.RunSnapshot) {
 	if snap.Grid != p.grid {
+		// A row from the replaced result stays in the inspector, as it
+		// did before, but no longer follows the bottom tab.
+		if p.s != nil && p.s.Inspector != nil {
+			p.s.Inspector.ForgetRow()
+		}
+
 		p.grid, p.rows, p.width, p.appliedWidth = snap.Grid, 0, jsonMinWidth, jsonMinWidth
 		p.fontSize = appkit.GridFontSize()
 		appkit.SetHidden(p.Table.Scroll, p.grid == nil)
