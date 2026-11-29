@@ -848,8 +848,8 @@ type workspaceResult struct {
 	SessionEnded                        bool
 	FileRuns, OtherFileRuns             int
 	RunsTab                             string
-	LocalRuns, LocalMatches             int
-	LocalSQL                            string
+	HistoryTab                          int
+	HistoryScopes                       []string
 }
 
 func workspaceFlow(s *ui.Shell) workspaceResult {
@@ -937,18 +937,11 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	waitMain(loadTimeout, func() bool { return len(s.Runs.Runs()) != r.FileRuns })
 	onMain(func() { r.OtherFileRuns = len(s.Runs.Runs()) })
 
-	// Local run history: everything above was recorded; FTS finds it.
-	onMain(s.RunHistory)
-	waitMain(loadTimeout, func() bool { return len(s.History.Rows()) >= 3 })
-	onMain(func() { r.LocalRuns = len(s.History.Rows()); s.History.SetFilter("smoke_t create") })
-	waitMain(loadTimeout, func() bool { return len(s.History.Rows()) == 1 })
+	// View ▸ History (⌘Y) shows the History tab: My jobs and Project jobs.
 	onMain(func() {
-		r.LocalMatches = len(s.History.Rows())
-		if r.LocalMatches > 0 {
-			r.LocalSQL = s.History.Rows()[0].SQL
-		}
-
-		s.History.SetFilter("")
+		s.ShowHistory()
+		r.HistoryTab = s.Tabs().Selected()
+		r.HistoryScopes = s.History.ScopeLabels()
 		s.SelectTab(ui.TabResults)
 	})
 
@@ -1305,8 +1298,8 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 		"session %q, after second run %q, ended %v", r.SessionID, r.SessionAfter, r.SessionEnded)
 	rep.check("workbook-runs", r.FileRuns == 2 && r.RunsTab == "Runs (2)" && r.OtherFileRuns > 2,
 		"runs of reports/Untitled-1 %d (tab %q); smoke query %d", r.FileRuns, r.RunsTab, r.OtherFileRuns)
-	rep.check("workspace-history", r.LocalRuns >= 3 && r.LocalMatches == 1 && strings.Contains(r.LocalSQL, "CREATE TEMP TABLE smoke_t"),
-		"%d local runs; search found %d: %q", r.LocalRuns, r.LocalMatches, r.LocalSQL)
+	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ History selected tab %d", r.HistoryTab)
+	rep.check("history-scopes", slices.Equal(r.HistoryScopes, []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
 }
 
 func exportChecks(rep *Report, r exportResult) {

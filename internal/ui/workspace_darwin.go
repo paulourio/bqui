@@ -282,13 +282,10 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	delete(s.runFiles, snap.ID)
 
 	if snap.SQL == app.EndSessionSQL {
-		s.History.LocalChanged()
-
 		return
 	}
 
 	s.Workspace.Finished(snap, s.BillingProject(), fileID)
-	s.History.LocalChanged()
 
 	if snap.Job != nil && s.sideTabs.Selected() == SidebarWorkbooks {
 		s.Workbooks.ReloadJobs()

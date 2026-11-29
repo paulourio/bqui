@@ -582,7 +582,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Toggle Sidebar", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
 			{Title: "Toggle Inspector", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
 			{},
-			{Title: "Run History", Key: "y", Run: s.RunHistory},
+			{Title: "History", Key: "y", Run: s.ShowHistory},
 			{Title: "Refresh All Table Metadata", Run: s.RefreshAllMetadata},
 			{},
 			s.themeMenu(),
@@ -667,11 +667,15 @@ func (s *Shell) onRun(req RunRequest) {
 	s.runFromEditor(req)
 }
 
-// RunHistory shows this Mac's run history in the History tab.
-func (s *Shell) RunHistory() {
-	s.History.scope.Select(historyScopeLocal)
-	s.SelectTab(TabHistory)
-	s.History.Reload()
+// ShowHistory shows the History tab in its current scope, refreshed.
+func (s *Shell) ShowHistory() {
+	first := !s.History.shown
+
+	s.SelectTab(TabHistory) // loads on the first visit
+
+	if !first {
+		s.History.Reload()
+	}
 }
 
 // firstPageRows is how many rows the first jobs.query page returns inline;

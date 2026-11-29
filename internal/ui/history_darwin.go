@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"context"
 	"net/url"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 
 const (
 	historyScopeMine      = 0
-	historyScopeLocal     = 2
 	historyLoadAhead      = 10 // rows from the end that trigger the next page
 	historyInset          = 8.0
 	historySearchW        = 220.0
@@ -26,8 +24,6 @@ const (
 	historyTabPadding     = 18.0
 	historyTabMinW        = 44.0
 	historySearchPrefPrio = float32(200)
-	localRefreshDelay     = 150 * time.Millisecond
-	localSearchTimeout    = 5 * time.Second
 )
 
 // HistoryPane lists the project's jobs (personal or project-wide).
@@ -50,17 +46,11 @@ type HistoryPane struct {
 
 	filter   string
 	filtered []app.JobRow // BigQuery rows matching filter
-	local    []app.JobRow // local runs matching filter (FTS)
-	localErr error
-	localGen int
 }
 
 // rows returns what the table shows for the selected scope and filter.
 func (p *HistoryPane) rows() []app.JobRow {
-	switch {
-	case p.Local():
-		return p.local
-	case p.filter != "":
+	if p.filter != "" {
 		return p.filtered
 	}
 
@@ -70,49 +60,10 @@ func (p *HistoryPane) rows() []app.JobRow {
 // Rows returns the listed rows (smoke checks).
 func (p *HistoryPane) Rows() []app.JobRow { return p.rows() }
 
-// Local reports whether the pane shows this Mac's run history.
-func (p *HistoryPane) Local() bool { return p.scope != nil && p.scope.Selected() == historyScopeLocal }
-
-// SetFilter filters jobs (substring) or searches local runs (full text).
+// SetFilter filters the listed jobs (substring of SQL or job ID).
 func (p *HistoryPane) SetFilter(q string) {
 	p.filter = q
-
-	if p.Local() {
-		p.loadLocal()
-
-		return
-	}
-
 	p.changed()
-}
-
-// LocalChanged refreshes local runs after a run is recorded.
-func (p *HistoryPane) LocalChanged() {
-	if p.shown && p.Local() {
-		// Recording is asynchronous; give it a moment before searching.
-		time.AfterFunc(localRefreshDelay, func() { objc.Main(p.loadLocal) })
-	}
-}
-
-func (p *HistoryPane) loadLocal() {
-	p.localGen++
-	gen, q := p.localGen, p.filter
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), localSearchTimeout)
-		defer cancel()
-
-		runs, err := p.s.Workspace.SearchRuns(ctx, q)
-
-		objc.Main(func() {
-			if gen != p.localGen {
-				return // a newer search superseded this one
-			}
-
-			p.local, p.localErr = app.JobRowsFromRuns(runs), err
-			p.changed()
-		})
-	}()
 }
 
 func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
@@ -148,7 +99,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		{ID: "job", Title: "Job ID", Width: 260},
 	})
 
-	p.scope = appkit.NewSegmented([]string{"My jobs", "Project jobs", "This Mac"}, func(int) { p.Reload() })
+	p.scope = appkit.NewSegmented(historyScopes, func(int) { p.Reload() })
 	objc.Msg(p.scope.View, "setControlSize:", controlSizeSmall)
 	p.scope.SetFont(historyTabFontSize)
 	p.scope.FitWidths(historyTabPadding, historyTabMinW)
@@ -200,7 +151,20 @@ func (p *HistoryPane) HeaderViews() (scope *appkit.Segmented, refresh, count, se
 	return p.scope, p.refresh, p.count, p.search
 }
 
-// SetScope selects My jobs (0), Project jobs (1) or This Mac (2) and reloads.
+// historyScopes are the scope switcher's labels.
+var historyScopes = []string{"My jobs", "Project jobs"}
+
+// ScopeLabels returns the scope switcher's labels (smoke checks).
+func (p *HistoryPane) ScopeLabels() []string {
+	out := make([]string, p.scope.SegmentCount())
+	for i := range out {
+		out[i] = p.scope.SegmentLabel(i)
+	}
+
+	return out
+}
+
+// SetScope selects My jobs (0) or Project jobs (1) and reloads.
 func (p *HistoryPane) SetScope(i int) {
 	p.scope.Select(i)
 	p.Reload()
@@ -216,18 +180,12 @@ func (p *HistoryPane) Shown() {
 
 // Reload refetches for the billing project and the selected scope.
 func (p *HistoryPane) Reload() {
-	if p.Local() {
-		p.loadLocal()
-
-		return
-	}
-
 	p.Model.Reload(p.s.BillingProject(), p.scope.Selected() != historyScopeMine)
 }
 
 // RefreshIfShown reloads after a run finishes, if the tab was ever opened.
 func (p *HistoryPane) RefreshIfShown() {
-	if p.shown && !p.Local() {
+	if p.shown {
 		p.Reload()
 	}
 }
@@ -236,7 +194,7 @@ func (p *HistoryPane) changed() {
 	asked := p.asking
 	p.asking = false
 
-	if !p.Local() && p.filter != "" {
+	if p.filter != "" {
 		p.filtered = app.FilterJobRows(p.Model.Rows(), p.filter)
 	}
 
@@ -256,10 +214,6 @@ func (p *HistoryPane) changed() {
 	n := len(rows)
 
 	switch {
-	case p.Local() && p.localErr != nil:
-		appkit.SetString(p.count, "✕ "+p.localErr.Error())
-	case p.Local():
-		appkit.SetString(p.count, app.Count(uint64(n))+" local runs")
 	case p.Model.Err() != nil:
 		appkit.SetString(p.count, "✕ "+p.Model.Err().Error())
 	case p.Model.Loading() && n == 0:
@@ -312,10 +266,6 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 		}},
 	}
 
-	if r.Ref.JobID == "" {
-		return append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Copy Query", Run: func() { appkit.CopyToPasteboard(r.SQL) }})
-	}
-
 	items = append(items,
 		appkit.MenuItem{Title: "Show Results", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
 		appkit.MenuItem{Title: "Show Details", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
@@ -346,7 +296,7 @@ func (s historySource) RowSeparator(int) bool { return true }
 func (s historySource) CellText(i int, column string) appkit.CellText {
 	// Load the next page as the user nears the end (outside this callback).
 	r, ok := s.p.row(i)
-	if ok && !s.p.Local() && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
+	if ok && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
 		s.p.asking = true
 
 		objc.Main(s.p.Model.LoadMore)
