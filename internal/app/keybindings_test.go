@@ -1,0 +1,411 @@
+package app
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func mustShortcut(t *testing.T, s string) Shortcut {
+	t.Helper()
+
+	sc, err := ParseShortcut(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sc
+}
+
+// lookup resolves key s (canonical keybindings.json form) in ctx.
+func lookup(t *testing.T, km Keymap, s string, ctx Context) (string, bool, bool) {
+	t.Helper()
+
+	return km.Lookup([]Shortcut{mustShortcut(t, s)}, ctx)
+}
+
+func resolve(t *testing.T, src string) (Keymap, []string) {
+	t.Helper()
+
+	entries, warnings, err := ParseKeybindings([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	km, more := ResolveKeymap(entries)
+
+	return km, append(warnings, more...)
+}
+
+func TestDefaultKeymap(t *testing.T) {
+	km := DefaultKeymap()
+	seen := map[Shortcut]string{}
+
+	for _, d := range defaultKeys {
+		sc := mustShortcut(t, d.key)
+		if !IsCommand(d.cmd) || !sc.Dispatchable() {
+			t.Errorf("default %s → %s: command known %v, dispatchable %v", d.key, d.cmd, IsCommand(d.cmd), sc.Dispatchable())
+		}
+
+		if prev, dup := seen[sc]; dup {
+			t.Errorf("%s is bound to both %s and %s", d.key, prev, d.cmd)
+		}
+
+		seen[sc] = d.cmd
+	}
+
+	if sc, ok := km.MenuShortcut("bqui.newQuery"); !ok || sc.String() != "cmd+t" {
+		t.Errorf("New Query shows %v, %v; want cmd+t", sc, ok)
+	}
+
+	for key, want := range map[string]string{
+		"cmd+t": "bqui.newQuery", "cmd+n": "bqui.newQuery", "cmd+i": "bqui.insertReference",
+		"cmd+.": "bqui.stop", "cmd+s": "bqui.save", "cmd+enter": "bqui.run",
+	} {
+		for _, ctx := range []Context{0, CtxEditor | CtxTextInput, CtxList | CtxExplorer} {
+			if cmd, editor, ok := lookup(t, km, key, ctx); !ok || editor || cmd != want {
+				t.Errorf("%s in %b = %q, %v, %v; want %s", key, ctx, cmd, editor, ok, want)
+			}
+		}
+	}
+
+	// ⌘. stays cancelOperation: in a native text field; the editor and
+	// other views stop the run.
+	if cmd, _, ok := lookup(t, km, "cmd+.", CtxTextInput); ok {
+		t.Errorf("cmd+. in a text field = %q, want it left to the field", cmd)
+	}
+
+	if cmd, _, _ := lookup(t, km, "cmd+t", CtxTextInput); cmd != "bqui.newQuery" {
+		t.Errorf("cmd+t in a text field = %q", cmd)
+	}
+
+	for _, key := range []string{"cmd+z", "cmd+c", "cmd+v", "cmd+f"} {
+		if cmd, _, ok := lookup(t, km, key, CtxEditor); ok {
+			t.Errorf("%s is bound to %s; it must stay native", key, cmd)
+		}
+	}
+
+	if _, ok := km.MenuShortcut("bqui.fixAll"); ok {
+		t.Error("Fix All has a default shortcut")
+	}
+
+	if len(km.EditorRules()) != 0 || km.TakesKey(mustShortcut(t, "cmd+t")) {
+		t.Error("defaults have editor rules or take built-in keys")
+	}
+}
+
+func TestResolveKeymapRules(t *testing.T) {
+	t.Run("1 removal", func(t *testing.T) {
+		km, w := resolve(t, `[
+			{"key": "cmd+.", "command": "-bqui.stop"},
+			{"key": "cmd+n", "command": "-bqui.newQuery"},
+			{"key": "cmd+j", "command": "-bqui.stop"},
+			{"key": "cmd+k", "command": "-editor.action.deleteLines"}
+		]`)
+		if _, _, ok := lookup(t, km, "cmd+.", CtxEditor); ok {
+			t.Error("cmd+. still bound")
+		}
+
+		if cmd, _, _ := lookup(t, km, "cmd+t", 0); cmd != "bqui.newQuery" {
+			t.Error("removing cmd+n also removed cmd+t")
+		}
+
+		if _, ok := km.MenuShortcut("bqui.stop"); ok {
+			t.Error("Stop still shows a shortcut")
+		}
+
+		if len(w) != 1 || !strings.Contains(w[0], "entry 3") || !strings.Contains(w[0], "cmd+j") {
+			t.Errorf("warnings %q, want one for entry 3", w)
+		}
+
+		if r := km.EditorRules(); len(r) != 1 || r[0].Command != "-editor.action.deleteLines" || r[0].Code != "KeyK" {
+			t.Errorf("editor rules %+v", r)
+		}
+	})
+
+	t.Run("2 replaces defaults on the key", func(t *testing.T) {
+		km, w := resolve(t, `[{"key": "cmd+t", "command": "bqui.run"}]`)
+		if len(w) != 0 {
+			t.Fatal(w)
+		}
+
+		if cmd, _, _ := lookup(t, km, "cmd+t", 0); cmd != "bqui.run" {
+			t.Errorf("cmd+t = %q", cmd)
+		}
+
+		if sc, _ := km.MenuShortcut("bqui.newQuery"); sc.String() != "cmd+n" {
+			t.Errorf("New Query shows %v, want its remaining default cmd+n", sc)
+		}
+
+		if sc, _ := km.MenuShortcut("bqui.run"); sc.String() != "cmd+t" {
+			t.Errorf("Run shows %v, want the user's cmd+t", sc)
+		}
+	})
+
+	t.Run("3 last wins in context", func(t *testing.T) {
+		km, _ := resolve(t, `[
+			{"key": "cmd+r", "command": "bqui.run"},
+			{"key": "cmd+r", "command": "bqui.format", "when": "editorFocus"},
+			{"key": "cmd+u", "command": "editor.action.transformToUppercase"}
+		]`)
+		if cmd, _, _ := lookup(t, km, "cmd+r", CtxEditor|CtxTextInput); cmd != "bqui.format" {
+			t.Errorf("editor cmd+r = %q", cmd)
+		}
+
+		if cmd, _, _ := lookup(t, km, "cmd+r", CtxList); cmd != "bqui.run" {
+			t.Errorf("list cmd+r = %q", cmd)
+		}
+
+		if cmd, editor, ok := lookup(t, km, "cmd+u", CtxEditor); !ok || !editor || cmd != "editor.action.transformToUppercase" {
+			t.Errorf("editor cmd+u = %q, %v, %v", cmd, editor, ok)
+		}
+
+		if _, _, ok := lookup(t, km, "cmd+u", CtxList); ok {
+			t.Error("an editor command matched outside the editor")
+		}
+	})
+
+	t.Run("4 built-in keys", func(t *testing.T) {
+		km, _ := resolve(t, `[
+			{"key": "cmd+f", "command": "bqui.format"},
+			{"key": "cmd+c", "command": "bqui.copyReference", "when": "listFocus"},
+			{"key": "cmd+g", "command": "editor.action.selectAll"}
+		]`)
+		if !km.TakesKey(mustShortcut(t, "cmd+f")) {
+			t.Error("an unconditional binding does not take cmd+f")
+		}
+
+		if km.TakesKey(mustShortcut(t, "cmd+c")) || km.TakesKey(mustShortcut(t, "cmd+g")) {
+			t.Error("a when binding or an editor command took a built-in key")
+		}
+
+		if cmd, _, ok := lookup(t, km, "cmd+c", CtxTextInput); ok {
+			t.Errorf("cmd+c in a text field = %q", cmd)
+		}
+
+		if cmd, _, _ := lookup(t, km, "cmd+c", CtxList|CtxExplorer); cmd != "bqui.copyReference" {
+			t.Errorf("cmd+c in a list = %q", cmd)
+		}
+	})
+
+	t.Run("5 menus", func(t *testing.T) {
+		km, _ := resolve(t, `[
+			{"key": "cmd+e", "command": "bqui.fixAll", "when": "editorFocus"},
+			{"key": "cmd+r", "command": "bqui.format"},
+			{"key": "cmd+j", "command": "bqui.format"},
+			{"key": "cmd+r", "command": "bqui.run"}
+		]`)
+		if _, ok := km.MenuShortcut("bqui.fixAll"); ok {
+			t.Error("a when binding shows in the menu")
+		}
+
+		if sc, _ := km.MenuShortcut("bqui.format"); sc.String() != "cmd+j" {
+			t.Errorf("Format shows %v; cmd+r went to Run, so want cmd+j", sc)
+		}
+
+		if sc, _ := km.MenuShortcut("bqui.run"); sc.String() != "cmd+r" {
+			t.Errorf("Run shows %v", sc)
+		}
+	})
+
+	t.Run("equal", func(t *testing.T) {
+		a, _ := resolve(t, `[{"key": "cmd+u", "command": "editor.action.transformToUppercase"}]`)
+		b, _ := resolve(t, `[{"key": "cmd+u", "command": "editor.action.transformToUppercase"}]`)
+		c, _ := resolve(t, `[{"key": "cmd+u", "command": "editor.action.transformToLowercase"}]`)
+
+		if !a.Equal(b) || a.Equal(c) || a.Equal(DefaultKeymap()) || !DefaultKeymap().Equal(DefaultKeymap()) {
+			t.Error("Equal is wrong")
+		}
+	})
+}
+
+func TestParseKeybindingsSkipsInvalid(t *testing.T) {
+	long := strings.Repeat("x", maxWhenBytes+1)
+	src := `// comment
+	[
+		{"key": "cmd+r", "command": "bqui.run"}, // valid
+		42,
+		{"command": "bqui.run"},
+		{"key": "cmd+k cmd+c", "command": "bqui.run"},
+		{"key": "cmd+nope", "command": "bqui.run"},
+		{"key": "cmd+e", "command": "bqui.noSuchCommand"},
+		{"key": "shift+j", "command": "bqui.run"},
+		{"key": "cmd+j", "command": "bqui.run", "when": "a || b"},
+		{"key": "cmd+j", "command": "bqui.run", "args": {"x": 1}},
+		{"key": "cmd+j", "command": "bqui.run", "when": "` + long + `"},
+		{"key": "cmd+>", "command": "editor.action.selectAll"},
+		{"key": "cmd+j", "command": "editor action"},
+		/* valid */ {"key": "cmd+u", "command": "editor.action.transformToUppercase"},
+	]`
+
+	entries, warnings, err := ParseKeybindings([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 2 || entries[0].Command != "bqui.run" || entries[1].Command != "editor.action.transformToUppercase" {
+		t.Errorf("entries %+v", entries)
+	}
+
+	want := []string{
+		"entry 2:", "entry 3 (", "entry 4 (\"cmd+k cmd+c\"", "entry 5 (\"cmd+nope\"",
+		"entry 6 (\"cmd+e\" → \"bqui.noSuchCommand\")", "entry 7 (", "entry 8 (", "entry 9 (",
+		"entry 10 (", "entry 11 (\"cmd+>\"", "entry 12 (",
+	}
+	if len(warnings) != len(want) {
+		t.Fatalf("%d warnings, want %d: %q", len(warnings), len(want), warnings)
+	}
+
+	for i, w := range want {
+		if !strings.Contains(warnings[i], w) {
+			t.Errorf("warning %d = %q, want it to contain %q", i, warnings[i], w)
+		}
+	}
+
+	if !strings.Contains(warnings[2], "chords") || !strings.Contains(warnings[7], "args") || !strings.Contains(warnings[5], "cmd or ctrl") {
+		t.Errorf("warnings do not say why: %q", warnings)
+	}
+
+	if _, _, err := ParseKeybindings([]byte(`{"key": "cmd+r"}`)); err == nil {
+		t.Error("an object instead of an array parsed")
+	}
+}
+
+func writeFile(t *testing.T, path, s string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadKeybindingsBounds(t *testing.T) {
+	t.Run("size", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), KeybindingsFile)
+		writeFile(t, path, "[")
+
+		if err := os.Truncate(path, MaxKeybindingsFileBytes+1); err != nil {
+			t.Fatal(err)
+		}
+
+		km, w := LoadKeybindings(path)
+		if len(w) != 1 || !strings.Contains(w[0], "1 MiB limit") || !km.Equal(DefaultKeymap()) {
+			t.Errorf("over the bound: warnings %q", w)
+		}
+
+		// Control: exactly the limit reads ("[", spaces, "]").
+		writeFile(t, path, "["+strings.Repeat(" ", MaxKeybindingsFileBytes-2)+"]")
+
+		if _, w := LoadKeybindings(path); len(w) != 0 {
+			t.Errorf("at the bound: warnings %q", w)
+		}
+	})
+
+	t.Run("count", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), KeybindingsFile)
+		entries := func(n int) string {
+			var b strings.Builder
+
+			b.WriteString("[")
+
+			for range n - 1 {
+				b.WriteString(`{"key": "cmd+j", "command": "bqui.run"},`)
+			}
+
+			b.WriteString(`{"key": "cmd+j", "command": "bqui.format"}]`)
+
+			return b.String()
+		}
+
+		// MaxKeybindings+1 entries: the last (Format) is past the bound.
+		writeFile(t, path, strings.TrimSuffix(entries(MaxKeybindings), "]")+`,{"key": "cmd+j", "command": "bqui.stop"}]`)
+
+		km, w := LoadKeybindings(path)
+		if len(w) != 1 || !strings.Contains(w[0], fmt.Sprintf("only the first %d", MaxKeybindings)) {
+			t.Errorf("over the bound: warnings %q", w)
+		}
+
+		if cmd, _, _ := lookup(t, km, "cmd+j", 0); cmd != "bqui.format" {
+			t.Errorf("cmd+j = %q, want entry %d (bqui.format), not the ignored one", cmd, MaxKeybindings)
+		}
+
+		// Control: exactly MaxKeybindings entries.
+		writeFile(t, path, entries(MaxKeybindings))
+
+		if _, w := LoadKeybindings(path); len(w) != 0 {
+			t.Errorf("at the bound: warnings %q", w)
+		}
+	})
+
+	t.Run("missing and empty", func(t *testing.T) {
+		if km, w := LoadKeybindings(filepath.Join(t.TempDir(), "none.json")); len(w) != 0 || !km.Equal(DefaultKeymap()) {
+			t.Errorf("missing: %q", w)
+		}
+
+		if km, w := LoadKeybindings(""); len(w) != 0 || !km.Equal(DefaultKeymap()) {
+			t.Errorf("no path: %q", w)
+		}
+	})
+
+	t.Run("invalid json", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), KeybindingsFile)
+		writeFile(t, path, `[{"key": "cmd+r", "command": "bqui.run"`)
+
+		if km, w := LoadKeybindings(path); len(w) != 1 || !strings.Contains(w[0], "default shortcuts") || !km.Equal(DefaultKeymap()) {
+			t.Errorf("invalid: %q", w)
+		}
+	})
+
+	t.Run("warnings", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), KeybindingsFile)
+		writeFile(t, path, "["+strings.Repeat(`{"key": "cmd+j", "command": "bqui.nope"},`, MaxKeybindingWarnings+5)+"]")
+
+		_, w := LoadKeybindings(path)
+		if len(w) != MaxKeybindingWarnings+1 || !strings.Contains(w[MaxKeybindingWarnings], "and 5 more") {
+			t.Errorf("%d warnings, last %q", len(w), w[len(w)-1])
+		}
+
+		// Control: exactly the cap, no summary line.
+		writeFile(t, path, "["+strings.Repeat(`{"key": "cmd+j", "command": "bqui.nope"},`, MaxKeybindingWarnings)+"]")
+
+		if _, w := LoadKeybindings(path); len(w) != MaxKeybindingWarnings || strings.Contains(w[len(w)-1], "more") {
+			t.Errorf("at the cap: %d warnings", len(w))
+		}
+	})
+}
+
+func TestKeybindingsTemplate(t *testing.T) {
+	tpl := KeybindingsTemplate()
+
+	entries, warnings, err := ParseKeybindings([]byte(tpl))
+	if err != nil || len(entries) != 0 || len(warnings) != 0 {
+		t.Fatalf("template parses to %d entries, %q, %v", len(entries), warnings, err)
+	}
+
+	for _, c := range Commands {
+		if !strings.Contains(tpl, c.ID) {
+			t.Errorf("template does not list %s", c.ID)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "sub", KeybindingsFile)
+	if err := EnsureKeybindings(path); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, path, "[]")
+
+	if err := EnsureKeybindings(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if b, _ := os.ReadFile(path); string(b) != "[]" {
+		t.Error("EnsureKeybindings overwrote the file")
+	}
+
+	if KeybindingsPath("") != "" || KeybindingsPath(filepath.Join("a", "config.toml")) != filepath.Join("a", KeybindingsFile) {
+		t.Error("KeybindingsPath")
+	}
+}
