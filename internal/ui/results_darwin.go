@@ -48,6 +48,9 @@ type ResultsPane struct {
 	noteID   int // ID of the run whose note the banner showed (0: none)
 	// NullColor and NumberColor come from the theme (nil = system colors).
 	NullColor, NumberColor objc.ID
+	// OnZoomScroll receives a ⌘-scroll over the grid in points (positive
+	// zooms in).
+	OnZoomScroll func(dy float64)
 
 	status, empty objc.ID
 
@@ -65,14 +68,20 @@ type ResultsPane struct {
 }
 
 func newResultsPane() *ResultsPane {
-	p := &ResultsPane{fontSize: appkit.GridFontSize()}
+	p := &ResultsPane{}
 	p.src = &gridSource{p: p}
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
 		Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
+		OnCommandScroll: func(dy float64, precise bool) {
+			if p.OnZoomScroll != nil {
+				p.OnZoomScroll(wheelPoints(dy, precise))
+			}
+		},
 	})
+	p.fontSize = p.Table.FontSize()
 	p.status = appkit.WrappingLabel("", statusFontSize)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
 	p.empty = appkit.SecondaryLabel("Run a query with ⌘↩ to see results here.")
@@ -114,7 +123,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 		go old.Close()
 	}
 
-	p.run, p.grid, p.cols, p.lines, p.fontSize, p.hint = r, nil, nil, 0, appkit.GridFontSize(), ""
+	p.run, p.grid, p.cols, p.lines, p.fontSize, p.hint = r, nil, nil, 0, p.Table.FontSize(), ""
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -198,7 +207,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 	if gridAdded {
 		p.grid = p.snap.Grid
 		p.cols = p.grid.Columns()
-		p.fontSize = appkit.GridFontSize()
+		p.fontSize = p.Table.FontSize()
 		appkit.SetHidden(p.Table.Scroll, false)
 	}
 
@@ -406,7 +415,7 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 func (p *ResultsPane) gutterWidth() float64 {
 	fs := p.fontSize
 	if fs <= 0 {
-		fs = appkit.GridFontSize()
+		fs = p.Table.FontSize()
 		p.fontSize = fs
 	}
 
@@ -427,8 +436,20 @@ func lineCells(g *results.Grid, line int64, n int, dst []results.Cell) []results
 	return dst
 }
 
+// SetFontSize zooms the grid: its font, the row height and the gutter.
+func (p *ResultsPane) SetFontSize(size float64) {
+	p.Table.SetFontSize(size)
+	p.Table.SetRowHeight(gridRowHeight(p.Table.FontSize()))
+	p.checkFontSize(true)
+}
+
 func (p *ResultsPane) checkFontSize(sync bool) {
-	fs := appkit.GridFontSize()
+	// NewTable asks for the row count before p.Table is set.
+	if p.Table == nil {
+		return
+	}
+
+	fs := p.Table.FontSize()
 	if fs <= 0 || fs == p.fontSize {
 		return
 	}

@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -10,7 +11,7 @@ import (
 // ConfirmResetLayout asks before resetting the layout (View menu).
 func (s *Shell) ConfirmResetLayout() {
 	if appkit.Confirm("Reset the layout and saved state?",
-		"Panes, tabs, split sizes, tree expansion, the editor scroll of each query and the last results go back to "+
+		"Panes, tabs, split sizes, text sizes, tree expansion, the editor scroll of each query and the last results go back to "+
 			"their defaults. Your queries, run history and settings are kept.",
 		"Reset", "Cancel") != appkit.AlertFirst {
 		return
@@ -45,6 +46,8 @@ func (s *Shell) ResetLayout() {
 	s.Explorer.Model.ResetExpansion()
 	s.Inspector.wantSeg = segSchema
 	s.Inspector.schema.SetColumnOrder(schemaColumnIDs)
+	s.zoom = app.Zoom{}
+	s.applyZoom()
 
 	// Columns sized by hand fit their content again.
 	for _, t := range []*appkit.Table{s.Results.Table, s.Inspector.preview.Table, s.History.Table, s.Runs.Table} {
