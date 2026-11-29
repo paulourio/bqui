@@ -60,13 +60,13 @@ func Prepare(p Profile, path, dir, brief string) (Launch, error) {
 			args = append(args, "--gemini-dir", home)
 		}
 
-		l.Command = acp.Command{Path: path, Args: args, Dir: ws}
+		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(nil, searchPath(path, p.Path))}
 		l.Session = acp.SessionParams{Cwd: ws, Meta: map[string]any{
 			"antigravity": map[string]any{"systemPrompt": map[string]any{"append": brief}},
 		}}
 	case KindKiro:
 		var err error
-		if l.Command, l.Session, err = prepareKiro(path, args, dir, brief); err != nil {
+		if l.Command, l.Session, err = prepareKiro(path, args, p.Path, dir, brief); err != nil {
 			return Launch{}, err
 		}
 
@@ -77,7 +77,7 @@ func Prepare(p Profile, path, dir, brief string) (Launch, error) {
 			return Launch{}, err
 		}
 
-		l.Command = acp.Command{Path: path, Args: args, Dir: ws}
+		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(nil, searchPath(path, p.Path))}
 		l.Session = acp.SessionParams{Cwd: ws}
 		l.BriefInPrompt = true
 	}
@@ -88,7 +88,7 @@ func Prepare(p Profile, path, dir, brief string) (Launch, error) {
 // prepareKiro runs Kiro with HOME in bqui's folder, which hides the user's
 // ~/.kiro and ~/.agents/skills, and links Kiro's real data folder there so
 // the login keeps working.
-func prepareKiro(path string, args []string, dir, brief string) (acp.Command, acp.SessionParams, error) {
+func prepareKiro(path string, args, dirs []string, dir, brief string) (acp.Command, acp.SessionParams, error) {
 	home := filepath.Join(dir, "kiro-home")
 	ws := filepath.Join(dir, "kiro-ws")
 
@@ -120,41 +120,40 @@ func prepareKiro(path string, args []string, dir, brief string) (acp.Command, ac
 
 	// The macOS kiro-cli is a launcher that starts kiro-cli-chat from
 	// $HOME/.local/bin or PATH. Neither the isolated HOME nor Finder's
-	// PATH holds it, so link the real bin folder and put the binary's own
-	// folders first on PATH.
+	// PATH holds it, so link the real bin folder and put it on PATH too.
 	bin := filepath.Join(realHome, ".local", "bin")
 	if err := relink(bin, filepath.Join(home, ".local", "bin")); err != nil {
 		return acp.Command{}, acp.SessionParams{}, err
 	}
 
-	env := []string{"HOME=" + home, "PATH=" + kiroPath(path, bin, os.Getenv("PATH"))}
+	// XDG_DATA_HOME is dropped on macOS, where Kiro does not read it.
+	set := []string{"HOME=" + home, "XDG_DATA_HOME="}
 	if runtime.GOOS != "darwin" {
-		env = append(env, "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
+		set[1] += filepath.Join(home, ".local", "share")
 	}
 
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_DATA_HOME=") &&
-			!strings.HasPrefix(kv, "PATH=") {
-			env = append(env, kv)
-		}
-	}
+	env := agentEnv(set, searchPath(path, append(slices.Clone(dirs), bin)))
 
 	return acp.Command{Path: path, Args: args, Dir: ws, Env: env},
 		acp.SessionParams{Cwd: ws, Meta: map[string]any{"kiro": map[string]any{"modeId": kiroAgent}}},
 		nil
 }
 
-// kiroPath is PATH with the folder of the binary bqui found, the folder
-// of its link target, and the real ~/.local/bin in front, without
-// duplicates.
-func kiroPath(path, bin, cur string) string {
-	dirs := []string{filepath.Dir(path)}
+// searchPath is the PATH an agent runs with: the folders of the path
+// setting (with ~/.local/bin after them for Kiro), the folder of the
+// binary bqui found and of its link target, then bqui's own PATH, without
+// duplicates. A CLI that starts helpers by name,
+// or a script run through env, finds them although bqui was started from
+// Finder.
+func searchPath(path string, setting []string) string {
+	dirs := slices.Clone(setting)
+	dirs = append(dirs, filepath.Dir(path))
+
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		dirs = append(dirs, filepath.Dir(target))
 	}
 
-	dirs = append(dirs, bin)
-	if cur != "" {
+	if cur := os.Getenv("PATH"); cur != "" {
 		dirs = append(dirs, filepath.SplitList(cur)...)
 	}
 
@@ -166,6 +165,28 @@ func kiroPath(path, bin, cur string) string {
 	}
 
 	return strings.Join(out, string(filepath.ListSeparator))
+}
+
+// agentEnv is bqui's environment with set's variables and PATH replaced.
+// A variable set to "" is removed.
+func agentEnv(set []string, path string) []string {
+	set = append(slices.Clone(set), "PATH="+path)
+	env := make([]string, 0, len(set))
+
+	for _, kv := range set {
+		if !strings.HasSuffix(kv, "=") {
+			env = append(env, kv)
+		}
+	}
+
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.ContainsFunc(set, func(s string) bool { return strings.HasPrefix(s, name+"=") }) {
+			env = append(env, kv)
+		}
+	}
+
+	return env
 }
 
 // kiroDataDirs returns Kiro's real data folder and where its link goes in

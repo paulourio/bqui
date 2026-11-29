@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -46,6 +49,9 @@ type Settings struct {
 	KeepWarm time.Duration
 	// Rules is the path of the user's rules file, or "".
 	Rules string
+	// Path lists absolute folders, in order, searched for the agent
+	// binaries before the login shell and put first on each agent's PATH.
+	Path []string
 	// Agents overrides or adds profiles, by key.
 	Agents map[string]AgentSettings
 }
@@ -106,6 +112,8 @@ func ParseSettings(ui map[string]any) (Settings, []string) {
 			s.KeepWarm, err = asKeepWarm(v)
 		case "rules":
 			s.Rules, err = asString(v)
+		case "path":
+			s.Path, err = asPathList(v)
 		case "agents":
 			var w []string
 
@@ -239,6 +247,70 @@ func asKeepWarm(v any) (time.Duration, error) {
 	}
 
 	return d, nil
+}
+
+// MaxPathDirs bounds the path setting.
+const MaxPathDirs = 64
+
+// asPathList reads the path setting: a list of absolute folders, "~/"
+// meaning the home folder. The TOML file gives []any, the Settings
+// window []string.
+func asPathList(v any) ([]string, error) {
+	var items []any
+
+	switch l := v.(type) {
+	case []any:
+		items = l
+	case []string:
+		for _, s := range l {
+			items = append(items, s)
+		}
+	default:
+		return nil, fmt.Errorf(`use a list of folders such as ["~/.local/bin", "/opt/homebrew/bin"], not %v`, v)
+	}
+
+	if len(items) > MaxPathDirs {
+		return nil, fmt.Errorf("use at most %d folders, not %d", MaxPathDirs, len(items))
+	}
+
+	out := make([]string, 0, len(items))
+
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("every folder must be a string, not %v", item)
+		}
+
+		dir, err := expandHome(s)
+		if err != nil {
+			return nil, err
+		}
+
+		if !filepath.IsAbs(dir) {
+			return nil, fmt.Errorf("use an absolute folder or one under ~/, not %q", s)
+		}
+
+		if !slices.Contains(out, filepath.Clean(dir)) {
+			out = append(out, filepath.Clean(dir))
+		}
+	}
+
+	return out, nil
+}
+
+// expandHome replaces a leading "~/" with the home folder.
+func expandHome(s string) (string, error) {
+	rest, ok := strings.CutPrefix(s, "~/")
+	if !ok {
+		return s, nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(home, rest), nil
 }
 
 func asCommand(v any) ([]string, error) {

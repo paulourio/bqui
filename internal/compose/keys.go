@@ -10,8 +10,8 @@ import (
 // same checks, so the window cannot accept a value Compose rejects.
 type Key struct {
 	Name, Title, Description string
-	// Kind is "enum" (agent), "bool", "duration", "path" or "table"
-	// (agents, edited in the TOML view).
+	// Kind is "enum" (agent), "bool", "duration", "path", "path_list" or
+	// "table" (agents, edited in the TOML view).
 	Kind string
 	// Values says in words what the key accepts (the doc's Values column).
 	Values string
@@ -89,6 +89,16 @@ func Keys() []Key {
 			Values:      "a file path",
 			Check: func(v any) error {
 				_, err := asString(v)
+
+				return err
+			},
+		},
+		{
+			Name: "path", Title: "Search Path", Kind: "path_list",
+			Description: "Folders searched first for the agent CLIs and put first on their PATH, which an app started from Finder lacks; ~/ is the home folder.",
+			Values:      fmt.Sprintf("list of at most %d absolute folders, such as `[\"~/.local/bin\"]`", MaxPathDirs),
+			Check: func(v any) error {
+				_, err := asPathList(v)
 
 				return err
 			},

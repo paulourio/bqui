@@ -22,8 +22,9 @@ const ErrOff RequestError = "Compose is off. Turn it on in Settings or Query ▸
 
 // Finder looks up agent binaries. An app started from Finder does not
 // inherit the shell's PATH, so after an absolute path from the settings it
-// asks the user's login shell, then tries the usual install folders. It
-// caches results for the launch; Reset forgets them.
+// tries the folders of the path setting, asks the user's login shell, then
+// tries the usual install folders. It caches results for the launch;
+// Reset forgets them, as Configure does when the path setting changes.
 type Finder struct {
 	// Shell runs the login-shell lookup; nil uses $SHELL.
 	Shell func(ctx context.Context, name string) (string, error)
@@ -62,7 +63,7 @@ func (f *Finder) Find(ctx context.Context, p Profile) string {
 		return path
 	}
 
-	path = f.lookup(ctx, name)
+	path = f.lookup(ctx, name, p.Path)
 
 	f.mu.Lock()
 	if f.cache == nil {
@@ -82,9 +83,15 @@ func (f *Finder) Reset() {
 	f.mu.Unlock()
 }
 
-func (f *Finder) lookup(ctx context.Context, name string) string {
+func (f *Finder) lookup(ctx context.Context, name string, first []string) string {
 	if !plainName.MatchString(name) {
 		return ""
+	}
+
+	for _, d := range first {
+		if p := filepath.Join(d, name); executable(p) {
+			return p
+		}
 	}
 
 	shell := f.Shell

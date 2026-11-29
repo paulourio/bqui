@@ -31,7 +31,7 @@ func TestKeysMatchParseSettings(t *testing.T) {
 
 	bad := map[string]any{
 		"agent": 7, "keep_warm": "25h", "send_schemas": "yes", "format_result": 1,
-		"first_text_timeout": "0s", "silence_timeout": "31m", "total_timeout": 5, "rules": false, "agents": "x",
+		"first_text_timeout": "0s", "silence_timeout": "31m", "total_timeout": 5, "rules": false, "path": []any{"bin"}, "agents": "x",
 	}
 
 	for _, k := range Keys() {

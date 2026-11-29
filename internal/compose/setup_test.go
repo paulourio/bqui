@@ -3,6 +3,7 @@ package compose
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,6 +104,58 @@ func TestParseSettings(t *testing.T) {
 	for i := range want {
 		if !strings.HasPrefix(w[i], want[i]) {
 			t.Errorf("warning %d = %q, want prefix %q", i, w[i], want[i])
+		}
+	}
+}
+
+func TestParsePathSetting(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	parse := func(v any) ([]string, []string) {
+		s, w := ParseSettings(map[string]any{"compose": map[string]any{"path": v}})
+
+		return s.Path, w
+	}
+
+	// The file gives []any, the Settings window []string; ~/ is the home
+	// folder; repeats collapse.
+	for _, v := range []any{
+		[]any{"~/.local/bin", "/opt/homebrew/bin/", "/opt/homebrew/bin"},
+		[]string{"~/.local/bin", "/opt/homebrew/bin/", "/opt/homebrew/bin"},
+	} {
+		got, w := parse(v)
+		if want := []string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin"}; !slices.Equal(got, want) || w != nil {
+			t.Errorf("path %v = %q, warnings %q", v, got, w)
+		}
+	}
+
+	// The profiles carry it.
+	s, _ := ParseSettings(map[string]any{"compose": map[string]any{"path": []any{"/opt/x"}}})
+	for _, p := range Candidates(s) {
+		if !slices.Equal(p.Path, []string{"/opt/x"}) {
+			t.Errorf("profile %s path %q", p.Key, p.Path)
+		}
+	}
+
+	atBound := make([]any, 0, MaxPathDirs+1)
+	for i := range MaxPathDirs {
+		atBound = append(atBound, fmt.Sprintf("/d%d", i))
+	}
+
+	if got, w := parse(atBound); len(got) != MaxPathDirs || w != nil {
+		t.Errorf("%d folders: %d kept, warnings %q", MaxPathDirs, len(got), w)
+	}
+
+	for _, bad := range []any{
+		"/opt/bin",
+		[]any{"bin"},
+		[]any{"~"},
+		[]any{"/opt/bin", int64(1)},
+		append(atBound, "/one-more"),
+	} {
+		if got, w := parse(bad); got != nil || len(w) != 1 || !strings.HasPrefix(w[0], "[ui.compose] path: ") {
+			t.Errorf("path %v = %q, warnings %q", bad, got, w)
 		}
 	}
 }
@@ -240,6 +293,18 @@ func TestFinder(t *testing.T) {
 	if calls != before+1 {
 		t.Errorf("Reset kept the cache: %d calls", calls-before)
 	}
+
+	// The path setting's folders come before the login shell.
+	inSetting := filepath.Join(dir, "setting", "kiro-cli")
+	writeExec(t, inSetting)
+	f.Reset()
+
+	before = calls
+	p := Profile{Command: []string{"kiro-cli", "acp"}, Path: []string{filepath.Join(dir, "empty"), filepath.Dir(inSetting)}}
+
+	if got := f.Find(ctx, p); got != inSetting || calls != before {
+		t.Errorf("setting lookup = %q after %d shell calls", got, calls-before)
+	}
 }
 
 // The login shell is cut off at ShellTimeout, and the folders are tried.
@@ -289,13 +354,33 @@ func TestPrepareAntigravity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+	if _, statErr := os.Stat(old); !errors.Is(statErr, os.ErrNotExist) {
 		t.Error("agy-home not emptied")
 	}
 
 	if !slices.Equal(l.Command.Args, []string{"acp", "--gemini-dir", filepath.Join(dir, "agy-home")}) ||
-		l.Command.Env != nil || l.Session.Cwd != filepath.Join(dir, "agy-ws") {
+		l.Session.Cwd != filepath.Join(dir, "agy-ws") {
 		t.Errorf("launch %+v", l)
+	}
+
+	// The binary's folder leads PATH, so a script run through env finds
+	// its interpreter; the rest of the environment is bqui's.
+	t.Setenv("BQUI_PROBE", "kept")
+
+	p0 := *builtin("agy")
+	p0.Path = []string{"/opt/agy/bin"}
+
+	if l, err = Prepare(p0, "/usr/bin/agy", dir, "BRIEF"); err != nil {
+		t.Fatal(err)
+	}
+
+	sep := string(filepath.ListSeparator)
+	if got := envValue(l.Command.Env, "PATH"); !strings.HasPrefix(got, "/opt/agy/bin"+sep+"/usr/bin"+sep) {
+		t.Errorf("PATH = %q", got)
+	}
+
+	if envValue(l.Command.Env, "BQUI_PROBE") != "kept" || envValue(l.Command.Env, "HOME") != os.Getenv("HOME") {
+		t.Error("the environment was not inherited")
 	}
 
 	sp := l.Session.Meta["antigravity"].(map[string]any)["systemPrompt"].(map[string]any)["append"]
@@ -367,7 +452,6 @@ func TestPrepareKiro(t *testing.T) {
 
 	// The macOS launcher finds kiro-cli-chat in $HOME/.local/bin or PATH.
 	bin := filepath.Join(realHome, ".local", "bin")
-
 	var paths []string
 
 	for _, kv := range l.Command.Env {
@@ -377,8 +461,20 @@ func TestPrepareKiro(t *testing.T) {
 	}
 
 	sep := string(filepath.ListSeparator)
-	if len(paths) != 1 || !strings.HasPrefix(paths[0], "PATH=/usr/bin"+sep+bin+sep) {
-		t.Errorf("want one PATH starting with the binary's folder and ~/.local/bin, got %q", paths)
+	if len(paths) != 1 || !strings.HasPrefix(paths[0], "PATH="+bin+sep+"/usr/bin"+sep) {
+		t.Errorf("want one PATH starting with ~/.local/bin and the binary's folder, got %q", paths)
+	}
+
+	// The path setting's folders come first.
+	p := *builtin("kiro")
+	p.Path = []string{"/opt/kiro/bin"}
+
+	if l, err = Prepare(p, "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := envValue(l.Command.Env, "PATH"); !strings.HasPrefix(got, "/opt/kiro/bin"+sep+bin+sep+"/usr/bin"+sep) {
+		t.Errorf("PATH with the setting = %q", got)
 	}
 
 	if got, _ := os.Readlink(filepath.Join(dir, "kiro-home", ".local", "bin")); got != "" {
@@ -433,4 +529,23 @@ func TestPrepareOther(t *testing.T) {
 	if _, err := Prepare(Profile{Kind: KindOther, Command: []string{"x"}}, "/bin/x", "relative", ""); err == nil {
 		t.Error("a relative folder was accepted")
 	}
+}
+
+// envValue is the value of name in env, or "".
+func envValue(env []string, name string) string {
+	n := 0
+	v := ""
+
+	for _, kv := range env {
+		if rest, ok := strings.CutPrefix(kv, name+"="); ok {
+			n++
+			v = rest
+		}
+	}
+
+	if n > 1 {
+		return "set more than once"
+	}
+
+	return v
 }

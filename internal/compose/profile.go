@@ -31,6 +31,9 @@ type Profile struct {
 	Provider string
 	// Login is the command that logs the CLI in, shown when it is not.
 	Login string
+	// Path lists the folders of the path setting: searched first for
+	// Command[0] and put first on the CLI's PATH.
+	Path []string
 }
 
 var builtins = []Profile{
@@ -94,6 +97,8 @@ func profile(s Settings, key string) Profile {
 			p.Model = a.Model
 		}
 	}
+
+	p.Path = slices.Clone(s.Path)
 
 	return *p
 }

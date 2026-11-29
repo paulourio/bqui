@@ -201,6 +201,8 @@ func composeSettings() []Setting {
 
 				return compose.AgentValues(ui)
 			}
+		case "path_list":
+			s.Kind = bqconfig.KindStringList
 		case "table":
 			s.Kind = bqconfig.KindComplex
 		}

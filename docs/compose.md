@@ -86,10 +86,11 @@ The `agent` setting picks the backend: `auto` (the default), `kiro`, `agy`, a ke
 
 An app started from Finder does not inherit the shell's `PATH`, so bqui looks for a binary in this order:
 1. The absolute `command` from the settings, when one is set.
-2. `$SHELL -l -c 'command -v kiro-cli'`, run once off the main thread with a 3 s timeout.
-3. `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+2. The folders of the `path` setting, in order.
+3. `$SHELL -l -c 'command -v kiro-cli'`, run once off the main thread with a 3 s timeout.
+4. `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 
-On macOS `kiro-cli` is a launcher that starts `kiro-cli-chat` from `$HOME/.local/bin` or `PATH`. Neither the isolated `HOME` nor the bare `PATH` Finder gives bqui holds it, so Kiro runs with the found binary's folder, the folder of its link target and the real `~/.local/bin` in front of `PATH`, and `kiro-home/.local/bin` links to the real `~/.local/bin`.
+The CLI runs with the `path` folders, then the found binary's folder and the folder of its link target, in front of bqui's own `PATH`. A CLI that starts helpers by name, or a script started through `env`, finds them although Finder gave bqui a bare `PATH`. On macOS `kiro-cli` is a launcher that starts `kiro-cli-chat` from `$HOME/.local/bin` or `PATH`, so for Kiro bqui also puts the real `~/.local/bin` on `PATH` and links it into `kiro-home`.
 
 bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No AI CLI found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, **Compose…** is disabled.
 

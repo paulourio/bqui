@@ -47,6 +47,7 @@ Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md).
 | `silence_timeout` | duration from `"1s"` to `"30m"` | `"30s"` | How long a request waits between chunks of an answer. |
 | `total_timeout` | duration from `"1s"` to `"30m"` | `"180s"` | How long a whole answer may take. |
 | `rules` | a file path | none | A file of your own rules added to every request, at most 64 KiB; ~/ is the home folder. |
+| `path` | list of at most 64 absolute folders, such as `["~/.local/bin"]` | none | Folders searched first for the agent CLIs and put first on their PATH, which an app started from Finder lacks; ~/ is the home folder. |
 | `agents` | tables `[ui.compose.agents.<key>]` | none | Profiles by key: command (a list such as ["/usr/local/bin/kiro-cli", "acp"]) and model; kiro and agy override the built-in ones. |
 <!-- end generated -->
 
