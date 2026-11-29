@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqlang/formatter"
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -18,6 +19,8 @@ type Detail struct {
 	Key   string
 	Value string
 	Mono  bool // render in a monospace font (IDs, SQL)
+	// SQL, if set, colors Value as SQL (HighlightSQL of Value).
+	SQL []SQLSpan
 }
 
 // Section groups detail rows under a heading.
@@ -187,6 +190,27 @@ func yesNo(b bool) string {
 	}
 
 	return "No"
+}
+
+// MaxShownSQLBytes caps the job SQL shown in details: longer SQL is cut,
+// and neither formatted nor highlighted past the cut.
+const MaxShownSQLBytes = 64 << 10
+
+// ShownSQL is a job's SQL as details show it: formatted, or, over
+// MaxShownSQLBytes, its first MaxShownSQLBytes (cut on a rune boundary)
+// unformatted, with a closing comment saying how much is left out.
+func ShownSQL(sql string) string {
+	if len(sql) <= MaxShownSQLBytes {
+		return FormatSQL(sql)
+	}
+
+	cut := MaxShownSQLBytes
+	for cut > 0 && !utf8.RuneStart(sql[cut]) {
+		cut--
+	}
+
+	return strings.TrimRight(sql[:cut], " \t\n") + "\n-- … " + Bytes(int64(len(sql)-cut)) +
+		" more not shown (open the job's SQL in the editor for all of it)"
 }
 
 // FormatSQL formats GoogleSQL with bqfmt, returning the input on failure.
