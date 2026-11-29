@@ -5,11 +5,13 @@ package smoke
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -30,6 +32,16 @@ type statusBarResult struct {
 	Tracking          []string // tracking separators not following the outer split
 	Toggled, Restored bool     // Toggle Sidebar / Inspector through the responder chain
 	ToggleDetail      string
+	Billing           billingResult
+}
+
+// billingResult captures the status bar's billing pull-down.
+type billingResult struct {
+	Title, TitleEU, TitleBack string   // the shown title: location "", "EU", then "" again
+	Projects, Choices         []string // the pull-down's projects and the shell's choices
+	Checked                   []string // checked items
+	Picked, Sidebar, Shown    string   // billing project, sidebar picker and title after a pick
+	Back                      string   // billing project after picking the old one again
 }
 
 func statusBarFlow(s *ui.Shell) statusBarResult {
@@ -58,6 +70,57 @@ func statusBarFlow(s *ui.Shell) statusBarResult {
 	})
 
 	r.Toggled, r.Restored, r.ToggleDetail = toggleSidePanes(s)
+	onMain(func() { r.Billing = billingFlow(s) })
+
+	return r
+}
+
+const smokeBarProject = "smoke-bar-project"
+
+// billingFlow reads the billing pull-down, changes the location, and
+// picks a project from it the way a click does (never performClick:,
+// which would open the menu modally). It leaves the billing project,
+// location and sidebar section as it found them.
+func billingFlow(s *ui.Shell) billingResult {
+	var r billingResult
+
+	p := s.BillingPicker()
+	title := func() string { return objc.GoString(objc.Msg(objc.Msg(p, "itemAtIndex:", int64(0)), "title")) }
+	// What choosing an item does, without opening the menu.
+	pick := func(project string) {
+		i := objc.Send[int64](p, "indexOfItemWithTitle:", objc.String(project))
+		objc.Msg(objc.Msg(p, "menu"), "performActionForItemAtIndex:", i)
+	}
+
+	r.Title, r.Choices = title(), s.ProjectChoices()
+
+	for i, it := range objc.ArrayItems(objc.Msg(p, "itemArray")) {
+		name := objc.GoString(objc.Msg(it, "title"))
+		if i > 0 && objc.Send[int64](it, "tag") == int64(app.PickProject) && objc.Send[bool](it, "isEnabled") {
+			r.Projects = append(r.Projects, name)
+		}
+
+		if objc.Send[int64](it, "state") == 1 {
+			r.Checked = append(r.Checked, name)
+		}
+	}
+
+	_ = s.ApplyPreferences(store.PreferenceText{Location: "EU"})
+	r.TitleEU = title()
+	_ = s.ApplyPreferences(store.PreferenceText{}) // as the prefs flow left it
+	r.TitleBack = title()
+
+	prev, old := s.SideTabs().Selected(), s.BillingProject()
+	s.AddProject(smokeBarProject) // pins it: now a choice
+	pick(smokeBarProject)
+	r.Picked = s.BillingProject()
+	r.Sidebar = objc.GoString(objc.Msg(s.ProjectPicker(), "titleOfSelectedItem"))
+	r.Shown = title()
+
+	pick(old)
+	s.UnpinProject(smokeBarProject)
+	s.SelectSidebar(prev)
+	r.Back = s.BillingProject()
 
 	return r
 }
@@ -193,4 +256,13 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 	rep.check("statusbar-layout", len(r.LayoutErrs) == 0, "%s", strings.Join(r.LayoutErrs, "; "))
 	rep.check("toolbar-tracking-separators", len(r.Tracking) == 0, "%s", strings.Join(r.Tracking, "; "))
 	rep.check("toggle-side-panes", r.Toggled && r.Restored, "%s", r.ToggleDetail)
+
+	b := r.Billing
+	rep.check("statusbar-billing", b.Title == app.FakeProject+" · Auto" && b.TitleEU == app.FakeProject+" · EU" &&
+		b.TitleBack == b.Title && slices.Equal(b.Projects, b.Choices) && slices.Equal(b.Checked, []string{app.FakeProject}),
+		"title %q, with EU %q, back %q; projects %q (choices %q), checked %q",
+		b.Title, b.TitleEU, b.TitleBack, b.Projects, b.Choices, b.Checked)
+	rep.check("statusbar-billing-pick", b.Picked == smokeBarProject && b.Sidebar == smokeBarProject &&
+		strings.HasPrefix(b.Shown, smokeBarProject+" · ") && b.Back == app.FakeProject,
+		"picked %q, sidebar %q, title %q; back to %q", b.Picked, b.Sidebar, b.Shown, b.Back)
 }

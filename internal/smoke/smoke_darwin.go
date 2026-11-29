@@ -1455,8 +1455,11 @@ func accessibilityChecks(ax *appkit.AXNode, rep *Report) {
 	// empty; statusbar-message checks what VoiceOver reads from it.
 	bar := ax.Find(func(n *appkit.AXNode) bool { return n.Identifier == "statusbar" })
 	cost := bar != nil && bar.Find(func(n *appkit.AXNode) bool { return n.Role == "AXStaticText" && n.Label == "Cost estimate" }) != nil
-	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar" && cost,
-		"status bar group %+v, cost estimate %v", bar, cost)
+	billing := bar != nil && bar.Find(func(n *appkit.AXNode) bool {
+		return (n.Role == "AXPopUpButton" || n.Role == "AXMenuButton") && n.Label == "Billing project"
+	}) != nil
+	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar" && cost && billing,
+		"status bar group %+v, cost estimate %v, billing project %v", bar, cost, billing)
 }
 
 // screenshots captures the window per appearance. The WindowServer capture

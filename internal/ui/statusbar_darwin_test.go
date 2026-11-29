@@ -29,7 +29,7 @@ func TestStatusBarExpiry(t *testing.T) {
 
 	onMain(t, func() {
 		now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-		bar = newStatusBar()
+		bar = newStatusBar(nil)
 		bar.now = func() time.Time { return now }
 		bar.after = func(d time.Duration, fn func()) func() bool {
 			timers = append(timers, armed{d, fn})
@@ -119,6 +119,11 @@ func TestShellStatusRouting(t *testing.T) {
 
 		if got := s.Status(); got != "" {
 			t.Errorf("results status %q, want app messages kept out of it", got)
+		}
+
+		title := objc.GoString(objc.Msg(objc.Msg(s.BillingPicker(), "itemAtIndex:", int64(0)), "title"))
+		if title != "bqui-test · Auto" {
+			t.Errorf("billing pull-down title %q", title)
 		}
 	})
 }

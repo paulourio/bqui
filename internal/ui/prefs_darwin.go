@@ -181,6 +181,7 @@ func (s *Shell) ApplyPreferences(text store.PreferenceText) error {
 	s.saveSettings()
 	s.ApplyUserSettings() // the spill limit: the user file, else the old preference
 	s.Editor.ConfigureLSP(s.lspOptions())
+	s.rebuildProjectPicker() // the status bar shows the location
 
 	return nil
 }

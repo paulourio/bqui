@@ -195,7 +195,7 @@ func NewShell(opts Options) (*Shell, error) {
 
 	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, State: opts.State, prompt: appkit.Prompt}
 	s.billing.Store(&opts.Settings.BillingProject)
-	s.Bar = newStatusBar() // before anything posts a message
+	s.Bar = newStatusBar(s.onProjectPicked) // before anything posts a message
 	s.Cost = s.Bar.CostView()
 
 	if s.State == nil {
@@ -456,14 +456,17 @@ func (s *Shell) ProjectChoices() []string {
 	return out
 }
 
-// rebuildProjectPicker lists the user's projects; the selection is the
-// billing project.
+// rebuildProjectPicker lists the user's projects in the sidebar picker,
+// whose selection is the billing project, and in the status bar.
 func (s *Shell) rebuildProjectPicker() {
+	in := s.projectMenuInput()
+	s.Bar.SetBillingMenu(app.ProjectMenu(in, true))
+
 	if s.projects == objc.Nil {
 		return
 	}
 
-	fillProjectMenu(s.projects, app.ProjectMenu(s.projectMenuInput(), false))
+	fillProjectMenu(s.projects, app.ProjectMenu(in, false))
 
 	if s.settings.BillingProject != "" {
 		objc.Msg(s.projects, "selectItemWithTitle:", objc.String(s.settings.BillingProject))
@@ -472,8 +475,10 @@ func (s *Shell) rebuildProjectPicker() {
 	}
 }
 
-func (s *Shell) onProjectPicked() {
-	item := objc.Msg(s.projects, "selectedItem")
+// onProjectPicked acts on the item chosen in popup (the sidebar picker or
+// the status bar's pull-down).
+func (s *Shell) onProjectPicked(popup objc.ID) {
+	item := objc.Msg(popup, "selectedItem")
 	tag := objc.Send[int64](item, "tag")
 	title := objc.GoString(objc.Msg(item, "title"))
 
@@ -592,7 +597,7 @@ func (s *Shell) newProjectPicker() objc.ID {
 
 	objc.Msg(s.projects, "setToolTip:", objc.String("Billing project for queries (also bqls' default project)"))
 	objc.Msg(s.projects, "setAutoenablesItems:", false)
-	objc.Msg(s.projects, "setTarget:", objc.NewTarget(func(objc.ID) { s.onProjectPicked() }))
+	objc.Msg(s.projects, "setTarget:", objc.NewTarget(func(objc.ID) { s.onProjectPicked(s.projects) }))
 	objc.Msg(s.projects, "setAction:", objc.Sel(objc.ActionSelector))
 
 	return s.projects

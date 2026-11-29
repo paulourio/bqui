@@ -20,6 +20,9 @@ const (
 	statusBarInset   = 12.0 // clears the window's rounded corners
 	statusBarSpacing = 14.0 // between trailing segments
 	boxTypeSeparator = int64(2)
+	// billingResistance sits between the message (truncates first) and
+	// the cost estimate (last).
+	billingResistance float32 = 500
 )
 
 // StatusBar is the strip along the bottom of the window: an app message
@@ -31,6 +34,7 @@ type StatusBar struct {
 	message  objc.ID
 	trailing objc.ID
 	cost     objc.ID
+	billing  objc.ID // pull-down: billing project and location
 
 	line  app.StatusLine
 	stop  func() bool // stops the expiry timer (nil: none armed)
@@ -41,7 +45,9 @@ type StatusBar struct {
 // afterFunc runs fn after d on its own goroutine (StatusBar.after).
 func afterFunc(d time.Duration, fn func()) func() bool { return time.AfterFunc(d, fn).Stop }
 
-func newStatusBar() *StatusBar {
+// newStatusBar builds the bar; onBilling receives the billing pull-down
+// when an item of it is chosen.
+func newStatusBar(onBilling func(popup objc.ID)) *StatusBar {
 	b := &StatusBar{now: time.Now, after: afterFunc}
 
 	b.View = appkit.NewView()
@@ -80,6 +86,8 @@ func newStatusBar() *StatusBar {
 	appkit.SetCompressionResistance(b.cost, appkit.OrientHorizontal, appkit.PriorityDefaultHigh)
 	appkit.SetAccessibilityLabel(b.cost, "Cost estimate")
 	b.AddSegment(b.cost)
+	b.billing = newBillingPullDown(onBilling)
+	b.AddSegment(b.billing)
 
 	for _, v := range []objc.ID{sep, lead, b.trailing} {
 		objc.Msg(b.View, "addSubview:", v)
@@ -183,6 +191,38 @@ func (b *StatusBar) IconView() objc.ID { return b.icon }
 // TrailingView returns the stack holding the trailing segments (checks).
 func (b *StatusBar) TrailingView() objc.ID { return b.trailing }
 
+// newBillingPullDown builds the borderless pull-down naming the billing
+// project and location; its menu is the sidebar picker's.
+func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
+	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
+	objc.Msg(p, "setBordered:", false)
+	objc.Msg(p, "setControlSize:", controlSizeSmall)
+	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", statusFontSize))
+	objc.Msg(p, "setAutoenablesItems:", false)
+	objc.Msg(p, "setToolTip:", objc.String("Billing project and location of the next run. Choose another project here; set the location in Settings."))
+
+	if cell := objc.Msg(p, "cell"); cell != objc.Nil {
+		objc.Msg(cell, "setLineBreakMode:", lineBreakTruncatingTail)
+	}
+
+	appkit.SetCompressionResistance(p, appkit.OrientHorizontal, billingResistance)
+	appkit.SetAccessibilityLabel(p, "Billing project")
+
+	if onPick != nil {
+		objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { onPick(p) }))
+		objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
+	}
+
+	return p
+}
+
+// SetBillingMenu fills the billing pull-down (its first item is the
+// title it shows).
+func (b *StatusBar) SetBillingMenu(items []app.ProjectMenuItem) { fillProjectMenu(b.billing, items) }
+
+// BillingView returns the billing pull-down.
+func (b *StatusBar) BillingView() objc.ID { return b.billing }
+
 // CostView returns the cost estimate label.
 func (b *StatusBar) CostView() objc.ID { return b.cost }
 
@@ -275,3 +315,6 @@ func (s *Shell) Message() app.StatusMessage { return s.Bar.Message() }
 // LastMessages returns the last app messages posted to the status bar,
 // oldest first (smoke checks: a message may expire before it is read).
 func (s *Shell) LastMessages() []app.StatusMessage { return s.Bar.Recent() }
+
+// BillingPicker returns the status bar's billing pull-down (smoke checks).
+func (s *Shell) BillingPicker() objc.ID { return s.Bar.BillingView() }
