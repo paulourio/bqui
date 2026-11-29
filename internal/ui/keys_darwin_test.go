@@ -20,7 +20,7 @@ import (
 func mainMenuKey(t *testing.T, s *Shell, menu, item string) (string, uint64) {
 	t.Helper()
 
-	bar := objc.Msg(s.App, "mainMenu")
+	bar := objc.Msg(s.NSApp, "mainMenu")
 
 	for k := range objc.Send[int64](bar, "numberOfItems") {
 		sub := objc.Msg(objc.Msg(bar, "itemAtIndex:", k), "submenu")

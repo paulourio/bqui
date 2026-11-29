@@ -50,7 +50,7 @@ const (
 
 // editMenu runs an item of the Edit menu as a click would.
 func editMenu(s *ui.Shell, title string) {
-	bar := objc.Msg(s.App, "mainMenu")
+	bar := objc.Msg(s.NSApp, "mainMenu")
 
 	for k := range objc.Send[int64](bar, "numberOfItems") {
 		sub := objc.Msg(objc.Msg(bar, "itemAtIndex:", k), "submenu")
@@ -192,7 +192,7 @@ func sendCmdZ(s *ui.Shell, window objc.ID) {
 		ev := objc.Msg(objc.Cls("NSEvent"),
 			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
 			typ, objc.Point{}, uint64(nsCommandKey), float64(0), win, objc.Nil, objc.String("z"), objc.String("z"), false, uint16(virtualKeyZ))
-		objc.Msg(s.App, "sendEvent:", ev)
+		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }
 
@@ -244,7 +244,7 @@ func undoSettings(s *ui.Shell, r *undoResult) {
 		objc.Msg(win, "makeFirstResponder:", field)
 		objc.Msg(objc.Msg(win, "firstResponder"), "insertText:", objc.String("zzq"))
 		r.SettingsTyped = objc.GoString(objc.Msg(field, "stringValue"))
-		r.SettingsKey = objc.Msg(s.App, "keyWindow") == win
+		r.SettingsKey = objc.Msg(s.NSApp, "keyWindow") == win
 	})
 	time.Sleep(settleDelay)
 	onMain(func() { sendCmdZ(s, win) })

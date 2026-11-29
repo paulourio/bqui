@@ -229,14 +229,14 @@ func sendCmdKey(s *ui.Shell, chars string, keyCode uint16, mods uint64) {
 		ev := objc.Msg(objc.Cls("NSEvent"),
 			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
 			typ, objc.Point{}, uint64(nsCommandKey)|mods, float64(0), win, objc.Nil, objc.String(chars), objc.String(chars), false, keyCode)
-		objc.Msg(s.App, "sendEvent:", ev)
+		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }
 
 // viewMenuItem returns the View menu and the index of its item title (-1
 // if missing).
 func viewMenuItem(s *ui.Shell, title string) (objc.ID, int64) {
-	bar := objc.Msg(s.App, "mainMenu")
+	bar := objc.Msg(s.NSApp, "mainMenu")
 
 	for k := range objc.Send[int64](bar, "numberOfItems") {
 		sub := objc.Msg(objc.Msg(bar, "itemAtIndex:", k), "submenu")

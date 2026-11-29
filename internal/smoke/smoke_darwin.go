@@ -306,7 +306,7 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 }
 
 func structuralChecks(s *ui.Shell, rep *Report) {
-	menu := objc.Msg(s.App, "mainMenu")
+	menu := objc.Msg(s.NSApp, "mainMenu")
 	menus := objc.Send[int64](menu, "numberOfItems")
 	rep.check("main-menu", menus == 7, "%d top-level menus", menus)
 
@@ -323,6 +323,10 @@ func structuralChecks(s *ui.Shell, rep *Report) {
 
 	rows := s.Explorer.Outline.Rows()
 	rep.check("sidebar-rows", rows >= 2, "%d visible outline rows", rows)
+
+	wins := s.App.Windows()
+	rep.check("app-windows", len(wins) == 1 && wins[0] == s && s.App.Main() == s,
+		"%d windows; the smoke window is main: %v", len(wins), s.App.Main() == s)
 }
 
 // phase logs a timestamped marker so AppKit log lines can be attributed.

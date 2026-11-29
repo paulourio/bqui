@@ -262,11 +262,11 @@ func (s *Shell) EditorRunError() *app.RunError {
 // (Settings, a prompt) gets undo: down its responder chain, as before. With
 // no key window (the offscreen smoke) the main window's chain is used.
 func (s *Shell) editCommand(cmd string) {
-	key := objc.Msg(s.App, "keyWindow")
+	key := objc.Msg(s.NSApp, "keyWindow")
 
 	switch {
 	case key != objc.Nil && key != s.Window:
-		objc.Msg(s.App, "sendAction:to:from:", objc.Sel(cmd+":"), objc.Nil, objc.Nil)
+		objc.Msg(s.NSApp, "sendAction:to:from:", objc.Sel(cmd+":"), objc.Nil, objc.Nil)
 	case s.EditorFocused():
 		s.Editor.Edit(cmd)
 	default:

@@ -87,9 +87,9 @@ func main() {
 
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 
-	var shell *ui.Shell
+	var bqui *ui.App
 
-	backends, err := newBackends(*fake, func() string { return shell.BillingProject() })
+	backends, err := newBackends(*fake, func() string { return bqui.BillingProject() })
 	if err != nil {
 		fatal(err)
 	}
@@ -104,7 +104,7 @@ func main() {
 		config := configLoader(*smokeDir)
 		migratePreferences(settings, settingsPath, config.UserConfigPath())
 
-		shell, err = ui.NewShell(ui.Options{
+		bqui, err = ui.NewApp(ui.Options{
 			// The restore test keeps AppKit autosave on (it checks it).
 			Deterministic:  *smokeDir != "" && *smokeRestore == "",
 			Inspectable:    *inspect,
@@ -129,7 +129,9 @@ func main() {
 			fatal(err)
 		}
 
-		appkit.SetDelegate(shell.App, &appkit.AppDelegate{
+		shell := bqui.Main()
+
+		appkit.SetDelegate(bqui.NSApp, &appkit.AppDelegate{
 			// Quitting waits (briefly) for the editor's last keystrokes and
 			// view state, which the page sends debounced.
 			ShouldTerminate: shell.PrepareQuit,
@@ -141,10 +143,10 @@ func main() {
 				closeDB()
 				closeLogs()
 			},
-			DidBecomeActive: shell.ApplyUserSettings,
+			DidBecomeActive: bqui.ApplyUserSettings,
 			DidFinishLaunching: func() {
 				shell.ResolveBillingProject()
-				shell.ApplyUserSettings()
+				bqui.ApplyUserSettings()
 				ui.WatchStalls(slog.Default())
 				// A launch that gets this far without crashing or hanging
 				// restores everything next time.
@@ -156,7 +158,7 @@ func main() {
 			},
 		})
 
-		appkit.Run(shell.App)
+		appkit.Run(bqui.NSApp)
 	})
 }
 
@@ -169,7 +171,7 @@ func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold ti
 				fatal(err)
 			}
 
-			appkit.Terminate(shell.App)
+			appkit.Terminate(shell.NSApp)
 		})
 
 		return
@@ -185,7 +187,7 @@ func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold ti
 			fatal(err)
 		}
 
-		time.AfterFunc(hold, func() { objc.Main(func() { appkit.Terminate(shell.App) }) })
+		time.AfterFunc(hold, func() { objc.Main(func() { appkit.Terminate(shell.NSApp) }) })
 	})
 }
 
