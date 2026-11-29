@@ -223,6 +223,49 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 
 	keys := strings.Join(m.ExpandedKeys(), ",")
 	rep.check("restore-save-expansion", keys == "bigquery-public-data,bigquery-public-data.samples", "expanded %s", keys)
+
+	// Text sizes: the results two ⌘-scroll notches in (the seeded job has
+	// no rows, so its grid cannot take focus), the preview one, the editor
+	// one step out.
+	onMain(func() {
+		appkit.SendScroll(s.Results.Table.View, 2, false, appkit.ModCommand)
+		appkit.SendScroll(s.Inspector.PreviewPane().Table.View, 1, false, appkit.ModCommand)
+		s.Editor.Focus()
+	})
+	time.Sleep(settleDelay)
+	onMain(func() { s.ZoomOut() })
+
+	var z app.Zoom
+
+	onMain(func() { z = s.Zoom() })
+	rep.check("restore-save-zoom", z == restoreZoom, "zoom levels %+v, want %+v", z, restoreZoom)
+}
+
+// restoreZoom is the zoom the save phase leaves.
+var restoreZoom = app.Zoom{Editor: -1, Results: 2, Preview: 1}
+
+// restoreZoomCheck verifies the zoom levels came back and were applied.
+func restoreZoomCheck(s *ui.Shell, rep *Report) {
+	var (
+		z                          app.Zoom
+		base                       float64
+		results, jsonFont, preview float64
+		editorBase, editorFont     float64
+	)
+
+	onMain(func() {
+		z, base, editorBase = s.Zoom(), s.Theme.Fonts.GridSize, s.Theme.Fonts.EditorSize
+		results, jsonFont = s.Results.Table.FontSize(), s.JSON.Table.FontSize()
+		preview = s.Inspector.PreviewPane().Table.FontSize()
+	})
+
+	want := editorBase - 1
+	waitEditorFont(s, want)
+	editorFont = editorFontSize(s)
+
+	rep.check("restore-zoom", z == restoreZoom && results == base+2 && jsonFont == base+2 && preview == base+1 && editorFont == want,
+		"levels %+v; results %v, JSON %v (want %v), preview %v (want %v), editor %v (want %v)",
+		z, results, jsonFont, base+2, preview, base+1, editorFont, want)
 }
 
 // firstVisibleLine reads the top visible line from a Monaco view state
@@ -328,6 +371,8 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	onMain(func() { order = s.Inspector.SchemaOutline().ColumnOrder() })
 	rep.check("restore-schema-columns", strings.Join(order, ",") == "type,name,attr,description",
 		"schema columns %v (Type was dragged first)", order)
+
+	restoreZoomCheck(s, rep)
 }
 
 // restoreSafeCheck verifies the launch after a crashed launch: panes come
