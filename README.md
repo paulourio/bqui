@@ -41,6 +41,7 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 | Editor state and run history (SQLite) | `~/Library/Application Support/bqui/bqui.db` |
 | Saved queries | `~/Documents/bqui/queries/*.sql` |
 | Themes | `~/Library/Application Support/bqui/themes/*.toml` |
+| Keyboard shortcuts | `~/Library/Application Support/bqlang/keybindings.json` (see [docs/keybindings.md](docs/keybindings.md)) |
 | Result spill files | `~/Library/Caches/bqui/results` |
 | Logs and crash reports | `~/Library/Logs/bqui` |
 

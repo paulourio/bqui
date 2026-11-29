@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -407,5 +409,48 @@ func TestKeybindingsTemplate(t *testing.T) {
 
 	if KeybindingsPath("") != "" || KeybindingsPath(filepath.Join("a", "config.toml")) != filepath.Join("a", KeybindingsFile) {
 		t.Error("KeybindingsPath")
+	}
+}
+
+// TestKeybindingsDoc keeps docs/keybindings.md in step with the command
+// table: every command and every default shortcut must appear there.
+func TestKeybindingsDoc(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "keybindings.md"))
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("docs/keybindings.md not found: the host run checks it") // a test binary copied to the VM
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := string(doc)
+
+	for _, c := range Commands {
+		if !strings.Contains(text, "`"+c.ID+"`") {
+			t.Errorf("docs/keybindings.md does not list %s", c.ID)
+		}
+	}
+
+	for _, d := range defaultKeys {
+		sym := mustShortcut(t, d.key).Symbols()
+
+		row := ""
+
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, "| `"+d.cmd+"`") {
+				row = line
+			}
+		}
+
+		if !strings.Contains(row, sym) {
+			t.Errorf("docs/keybindings.md: the %s row %q does not show %s", d.cmd, strings.TrimSpace(row), sym)
+		}
+	}
+
+	for _, want := range []string{"1 MiB", "1,000 entries", "20 warnings"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("docs/keybindings.md does not state the bound %q", want)
+		}
 	}
 }

@@ -1,0 +1,114 @@
+# Keyboard shortcuts
+
+bqui routes its shortcuts through one keymap. The main window sees every key pressed with Command or Control, and every function key, before the focused view does. A key bound to a bqui command runs that command whether the SQL editor, the explorer, a text field or the results grid has focus. A key that no bqui command takes goes on as usual: to the focused view, then to the menus.
+
+Each command is a menu item, and the item shows its effective shortcut.
+
+## The file
+
+Shortcuts are personal, so they live only in your user folder, next to the bqlang user config:
+
+```
+~/Library/Application Support/bqlang/keybindings.json
+```
+
+bqui > Open Keyboard Shortcuts File creates the file when it is missing (an empty list under comments that name the commands and rules) and opens it. bqui reads the file at launch and each time the app comes to the front, so a saved edit applies when you switch back. With `BQLANG_USER_CONFIG` set to an empty value there is no user folder, and bqui uses its defaults.
+
+The format is VS Code's: a JSON array of objects with `key`, `command` and an optional `when`. Comments and trailing commas are allowed.
+
+```jsonc
+[
+  // Run with ⌘R as well as ⌘↩.
+  {"key": "cmd+r", "command": "bqui.run"},
+  // Give ⌘. back to Monaco's Quick Fix in the editor.
+  {"key": "cmd+.", "command": "-bqui.stop"},
+  // ⌘T opens a query only outside text fields.
+  {"key": "cmd+t", "command": "-bqui.newQuery"},
+  {"key": "cmd+t", "command": "bqui.newQuery", "when": "!textInputFocus"},
+  // An editor command, active while the editor has focus.
+  {"key": "cmd+u", "command": "editor.action.transformToUppercase"},
+]
+```
+
+A key is a list of modifiers and one key, joined by `+`. The modifiers are `cmd` (or `meta`), `ctrl`, `alt` (or `option`) and `shift`. The key is a letter, a digit, a single punctuation character, or one of `enter`, `escape`, `tab`, `space`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown` and `f1` to `f19`. Names are case-insensitive.
+
+A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those keys reach the window before the focused view. Without such a modifier the entry is skipped with a warning.
+
+## Commands
+
+| Command | Menu item | Default |
+|---|---|---|
+| `bqui.settings` | bqui > Settings… | ⌘, |
+| `bqui.openUserConfig` | bqui > Open bqlang Settings File | none |
+| `bqui.openKeybindings` | bqui > Open Keyboard Shortcuts File | none |
+| `bqui.newQuery` | File > New Query | ⌘T, ⌘N |
+| `bqui.open` | File > Open… | ⌘O |
+| `bqui.save` | File > Save | ⌘S |
+| `bqui.saveAs` | File > Save As… | ⇧⌘S |
+| `bqui.saveJobToWorkbook` | File > Save Job SQL to Workbook | none |
+| `bqui.newWorkbook` | File > New Workbook | ⇧⌘N |
+| `bqui.showWorkbooks` | File > Show Workbooks | ⌥⌘1 |
+| `bqui.insertReference` | Edit > Insert Reference | ⌘I |
+| `bqui.copyReference` | Edit > Copy SQL Reference | none |
+| `bqui.showHistory` | View > History | ⌘Y |
+| `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
+| `bqui.resetLayout` | View > Reset Layout and Saved State… | none |
+| `bqui.run` | Query > Run | ⌘↩ |
+| `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
+| `bqui.stop` | Query > Stop | ⌘. |
+| `bqui.format` | Query > Format | ⇧⌘F |
+| `bqui.fixAll` | Query > Fix All Lint Problems | none |
+| `bqui.goToDefinition` | Query > Go to Definition | none |
+| `bqui.toggleSession` | Query > BigQuery Session Mode | none |
+| `bqui.endSession` | Query > End Session | none |
+
+⌘N creates a query until bqui gains multiple windows; then ⌘N will open a window. File > New Query shows ⌘T.
+
+Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. It is disabled for a job's read-only SQL. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
+
+Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
+
+Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, the sidebar and inspector toggles and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
+
+In a native text field (the explorer filter, a rename in the Workbooks tree), ⌘. keeps its macOS meaning and cancels editing, as Escape does; the editor and other views use it for Stop.
+
+A bound key whose command is disabled still belongs to the command: bqui beeps, as for a disabled menu item, and the key does not reach Monaco. Run and Run Statement say that a query is running instead. Holding a key down runs its command once.
+
+## Conditions
+
+A `when` clause on a `bqui.*` binding joins up to 8 conditions with `&&`, each optionally negated with `!`:
+
+| Condition | True while |
+|---|---|
+| `editorFocus` (or `editorTextFocus`) | the SQL editor has focus |
+| `textInputFocus` | the SQL editor or a text field has focus |
+| `listFocus` | any tree, list or table has focus |
+| `explorerFocus` | the explorer tree has focus |
+| `workbooksFocus` | the Workbooks tree has focus |
+| `resultsFocus` | the results grid has focus |
+
+Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry with a warning. Editor commands pass their `when` to Monaco unchanged, which evaluates its own context keys.
+
+## Rules
+
+1. A `-bqui.x` entry with a key removes bqui's default binding of `bqui.x` on that key, and warns when there is none. A `-editor.x` entry goes to Monaco.
+2. A binding for a key replaces every bqui default on that key, whatever its `when`.
+3. When several bindings match a key in the current focus, the last one in the file wins. An editor command matches only while the editor has focus.
+4. A built-in menu item loses its key when a `bqui.*` binding without `when` takes that key. With `when`, the item keeps the key and receives it whenever the condition is false, so `{"key": "cmd+c", "command": "bqui.copyReference", "when": "explorerFocus"}` leaves ⌘C copying text in fields and cells in the results grid.
+5. A menu item and the matching tooltip show the command's first binding without `when` that is still effective (no later such binding takes its key); otherwise its first default. Bindings with `when` are not shown.
+
+## Editor commands
+
+A command outside `bqui.*`, such as `editor.action.transformToUppercase` or `actions.find`, goes to Monaco through `addKeybindingRules`. It applies only while the editor has focus. Its key must have a Monaco key code: letters, digits, the named keys and the unshifted punctuation keys `; = , - . / `` ` `` [ \ ] '`. A shifted character such as `>` is skipped with a warning; write `shift+.` instead.
+
+In the editor, bqui's defaults take two keys from Monaco: ⌘. (Quick Fix, still on the light bulb and the context menu) and ⌘I (Trigger Suggest, still on ⌃Space). A `-bqui.stop` or `-bqui.insertReference` entry for that key gives it back.
+
+## Limits
+
+- The file is read up to 1 MiB. A larger file, or one that is not a JSON array, leaves the defaults in place, and the warning names the limit or the parse error.
+- Only the first 1,000 entries are used.
+- A key is at most 64 bytes, a command 128 and a `when` clause 256.
+- An invalid entry is skipped with a warning naming its position, key and command. bqui logs at most 20 warnings, then the count of the rest, and shows the first one in the status bar. A missing file produces no warning.
+- Chords (`cmd+k cmd+c`) and `args` are not supported; such entries are skipped with a warning.
+
+Only the main window routes keys through the keymap. In other windows (Settings, alerts, panels) a command answers only to the shortcut its menu item shows, so second defaults such as ⌘N and bindings with `when` do not apply there.
