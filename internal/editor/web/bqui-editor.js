@@ -290,6 +290,8 @@
 
   // showModel puts the document at path in the editor under its file URI.
   // The previous model is disposed, which closes it in the language server.
+  // Text equal to the shown model's is left alone: setValue would wipe its
+  // undo stack (reopening the open query, File > Open of the same file).
   // The URI is lowercased because Monaco's LSP client lowercases it in
   // didOpen/didChange/didClose but not in requests: a mixed-case path would
   // make every request name a document the server never opened. macOS
@@ -298,7 +300,7 @@
   function showModel(ed, path, text) {
     var uri = monaco.Uri.file(path.toLowerCase());
     var cur = ed.getModel();
-    if (cur && cur.uri.toString() === uri.toString()) { cur.setValue(text); return; }
+    if (cur && cur.uri.toString() === uri.toString()) { setValueKeepingUndo(cur, text); return; }
     var next = monaco.editor.getModel(uri) || monaco.editor.createModel(text, 'sql', uri);
     if (next.getValue() !== text) next.setValue(text);
     ed.setModel(next);
@@ -307,6 +309,11 @@
     if (cur && cur !== next) {
       setTimeout(function () { if (ed.getModel() !== cur && !cur.isDisposed()) cur.dispose(); }, MODEL_DISPOSE_DELAY_MS);
     }
+  }
+
+  // setValueKeepingUndo replaces a model's text unless it is unchanged.
+  function setValueKeepingUndo(model, text) {
+    if (model.getValue() !== text) model.setValue(text);
   }
 
   function applyTheme() {
@@ -328,7 +335,7 @@
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
         if (p.path) showModel(ed, p.path, p.text || '');
-        else ed.getModel().setValue(p.text || '');
+        else setValueKeepingUndo(ed.getModel(), p.text || '');
         var restored = false;
         if (p.view) {
           try { ed.restoreViewState(JSON.parse(p.view)); restored = true; } catch (err) {
