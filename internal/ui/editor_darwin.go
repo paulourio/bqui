@@ -364,6 +364,14 @@ func (p *EditorPane) RequestRun(atCursor bool) {
 	p.Web.Eval(fmt.Sprintf("window.bqui&&window.bqui.requestRun(%t)", atCursor))
 }
 
+// RunWhole runs the whole text of document doc (a Document.Key) through
+// the normal Run path, ignoring any selection. Unlike RequestRun it is
+// queued in order with SetDocument, so it can follow a document switch;
+// the page ignores it if another document is shown by then.
+func (p *EditorPane) RunWhole(doc string) {
+	_ = p.Bridge.SendApp("runWhole", map[string]string{"doc": doc})
+}
+
 // Action runs a Monaco editor action by ID (e.g. "actions.find").
 func (p *EditorPane) Action(id string) {
 	p.Focus()

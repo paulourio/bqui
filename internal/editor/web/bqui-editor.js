@@ -484,6 +484,19 @@
       case 'runAction':
         window.bqui.action(p.id);
         break;
+      case 'runWhole': {
+        // p: { doc }. Runs the whole document, as Run does without a
+        // selection (a selection restored with the view state is
+        // ignored). It comes through the app queue, so it runs after a
+        // preceding setText; a request for another document is dropped.
+        if (p.doc !== state.doc) break;
+        var whole = runPayload(false);
+        whole.selection = '';
+        delete whole.selStart;
+        delete whole.selEnd;
+        app('run', whole);
+        break;
+      }
       case 'clipboardText': {
         var got = state.pendingClips[p.id];
         if (got) { delete state.pendingClips[p.id]; got(p.text || ''); }
