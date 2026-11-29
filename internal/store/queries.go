@@ -119,6 +119,22 @@ func ReadQuery(path string) (SavedQuery, string, error) {
 	return q, body, nil
 }
 
+// QueryID returns a query file's header ID ("" without one). It reads only
+// the first 64 KiB, as ListQueries does, so a longer header gives "".
+func QueryID(path string) (string, error) {
+	head, err := fsbound.ReadHead(path, listHeadBytes)
+	if err != nil {
+		return "", fmt.Errorf("store: query id: %w", err)
+	}
+
+	q, _, err := parseQuery(path, head)
+	if err != nil {
+		return "", err
+	}
+
+	return q.ID, nil
+}
+
 // parseQuery splits a query file's header from its SQL body.
 func parseQuery(path string, b []byte) (SavedQuery, string, error) {
 	q := SavedQuery{Path: path}

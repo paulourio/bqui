@@ -62,6 +62,21 @@ var schema = []string{
 		state TEXT NOT NULL,
 		updated INTEGER NOT NULL
 	)`,
+	// Snapshots: earlier versions of a query file's text (file ID from its
+	// header). The id orders rows by age; text is last so metadata reads
+	// skip its overflow pages.
+	`CREATE TABLE snapshots (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		file_id TEXT NOT NULL,
+		taken INTEGER NOT NULL,
+		source TEXT NOT NULL,
+		bytes INTEGER NOT NULL,
+		lines INTEGER NOT NULL,
+		hash BLOB NOT NULL,
+		preview TEXT NOT NULL,
+		text TEXT NOT NULL
+	)`,
+	`CREATE INDEX snapshots_file ON snapshots(file_id, id, bytes)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
