@@ -12,6 +12,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
@@ -33,6 +34,7 @@ type App struct {
 
 	opts      Options
 	settings  *store.Settings
+	stores    *editor.SharedStores // the default catalog store of every window's bqls
 	themeErrs []error
 	prefs     *prefsWindow
 	keys      keyState
@@ -70,7 +72,10 @@ func NewApp(opts Options) (*App, error) {
 		opts.Config = loader
 	}
 
-	a := &App{NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State}
+	a := &App{
+		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
+		stores: editor.NewSharedStores(nil),
+	}
 	a.billing.Store(&opts.Settings.BillingProject)
 
 	if a.State == nil {

@@ -202,6 +202,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		Config:      opts.Config,
 		Inspectable: opts.Inspectable,
 		Post:        s.main,
+		Stores:      a.stores,
 		OnRun:       s.onRun,
 		OnCost:      s.onCost,
 		OnChange:    s.onEdited,

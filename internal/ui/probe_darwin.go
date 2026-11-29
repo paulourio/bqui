@@ -18,7 +18,7 @@ type ProbeWindow struct {
 
 // OpenProbeWindow opens a ProbeWindow behind the main window (main thread).
 func (s *Shell) OpenProbeWindow() (*ProbeWindow, error) {
-	ed, err := NewEditorPane(EditorOptions{LSP: s.lspOptions(), Config: s.opts.Config})
+	ed, err := NewEditorPane(EditorOptions{LSP: s.lspOptions(), Config: s.opts.Config, Stores: s.stores})
 	if err != nil {
 		return nil, err
 	}

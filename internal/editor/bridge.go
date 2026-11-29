@@ -46,7 +46,10 @@ type Options struct {
 	OnCost func(params json.RawMessage)
 	// OnDiagnostics observes textDocument/publishDiagnostics (background goroutine).
 	OnDiagnostics func(uri string, count int)
-	Logger        *slog.Logger
+	// Stores, when set and LSP.Store is nil, gives the server the default
+	// catalog store it shares with the other bridges using Stores.
+	Stores *SharedStores
+	Logger *slog.Logger
 }
 
 // Bridge relays LSP JSON-RPC between Monaco's built-in LSP client and an
@@ -55,6 +58,8 @@ type Bridge struct {
 	opts Options
 	log  *slog.Logger
 	srv  *lsp.Server
+	// releaseStore gives the shared catalog store back (Close; nil: none).
+	releaseStore func()
 
 	toServer   *io.PipeWriter
 	fromServer *io.PipeReader
@@ -126,8 +131,23 @@ func New(opts Options) (*Bridge, error) {
 
 	opts.LSP.StoreOptions = append(slices.Clip(opts.LSP.StoreOptions), stores.option())
 
+	var release func()
+
+	if opts.Stores != nil && opts.LSP.Store == nil {
+		st, rel, err := opts.Stores.acquire(opts.LSP.DefaultLSPOptions)
+		if err != nil {
+			return nil, err
+		}
+
+		opts.LSP.Store, release = st, rel
+	}
+
 	srv, err := lsp.NewServer(opts.LSP)
 	if err != nil {
+		if release != nil {
+			release()
+		}
+
 		return nil, fmt.Errorf("editor: start bqls: %w", err)
 	}
 
@@ -135,7 +155,7 @@ func New(opts Options) (*Bridge, error) {
 	cr, sw := io.Pipe() // we read what the server writes
 
 	b := &Bridge{
-		opts: opts, log: log, srv: srv,
+		opts: opts, log: log, srv: srv, releaseStore: release,
 		toServer: cw, fromServer: cr,
 		serveDone: make(chan error, 1),
 		pending:   make(map[string]chan rpcMessage),
@@ -171,6 +191,10 @@ func (b *Bridge) Close() error {
 
 	if cerr := b.srv.Close(); err == nil {
 		err = cerr
+	}
+
+	if b.releaseStore != nil {
+		b.releaseStore()
 	}
 
 	b.failPending()

@@ -122,7 +122,10 @@ type EditorOptions struct {
 	OnZoomScroll func(dy float64)
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
-	Post   func(func())
+	Post func(func())
+	// Stores shares the default catalog store with the other windows'
+	// editors (nil: bqls makes its own).
+	Stores *editor.SharedStores
 	Logger *slog.Logger
 }
 
@@ -189,6 +192,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
 		Schedule: opts.Post,
+		Stores:   opts.Stores,
 		OnApp:    p.onApp,
 		OnCost: func(params json.RawMessage) {
 			var c app.DocCost
