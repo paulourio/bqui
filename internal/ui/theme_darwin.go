@@ -163,7 +163,7 @@ func (s *Shell) themeMenu() appkit.MenuItem {
 		name := t.Name
 		items = append(items, appkit.MenuItem{
 			Title:   name,
-			Run:     func() { s.ApplyTheme(name); s.rebuildMenus() },
+			Run:     func() { s.ApplyTheme(name); s.RebuildMenus() },
 			Checked: func() bool { return s.Theme != nil && s.Theme.Name == name },
 		})
 	}
@@ -178,9 +178,9 @@ func (s *Shell) themeMenu() appkit.MenuItem {
 	return appkit.MenuItem{Title: "Theme", Submenu: &appkit.Menu{Title: "Theme", Items: items}}
 }
 
-// rebuildMenus reinstalls the main menu (theme list, checks or keymap
+// RebuildMenus reinstalls the main menu (theme list, checks or keymap
 // changed).
-func (s *Shell) rebuildMenus() { appkit.SetMainMenu(s.App, s.boundMenus()) }
+func (s *Shell) RebuildMenus() { appkit.SetMainMenu(s.App, s.boundMenus()) }
 
 // ReloadThemes rereads theme files (after editing them) and reapplies.
 func (s *Shell) ReloadThemes() {
@@ -191,7 +191,7 @@ func (s *Shell) ReloadThemes() {
 
 	s.loadThemes()
 	s.ApplyTheme(name)
-	s.rebuildMenus()
+	s.RebuildMenus()
 
 	if len(s.themeErrs) > 0 {
 		s.status("✕ " + s.themeErrs[0].Error())
@@ -263,7 +263,7 @@ func (s *Shell) saveTheme(t *theme.Theme) error {
 
 	s.loadThemes()
 	s.ApplyTheme(t.Name)
-	s.rebuildMenus()
+	s.RebuildMenus()
 
 	return nil
 }

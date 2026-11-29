@@ -51,8 +51,10 @@ func IconButton(img objc.ID, tip string, fn func()) objc.ID {
 	img = redrawnImage(img, tip, false)
 	objc.Msg(img, "setAlignmentRect:", MakeRect(0, 0, size.Width, size.Height))
 
+	target := objc.NewTarget(func(objc.ID) { fn() })
 	b := objc.Msg(iconButtonClass(), "buttonWithImage:target:action:",
-		img, objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
+		img, target, objc.Sel(objc.ActionSelector))
+	objc.Own(b, target)
 	objc.Msg(b, "setBordered:", false)
 	objc.Msg(b, "setToolTip:", objc.String(tip))
 	objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))

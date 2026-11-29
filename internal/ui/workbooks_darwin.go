@@ -113,8 +113,10 @@ func symbolButton(symbol, tip string, fn func()) objc.ID {
 
 // imageButton is a borderless image-only button whose tooltip names it.
 func imageButton(img objc.ID, tip string, fn func()) objc.ID {
+	target := objc.NewTarget(func(objc.ID) { fn() })
 	b := objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
-		img, objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
+		img, target, objc.Sel(objc.ActionSelector))
+	objc.Own(b, target)
 	objc.Msg(b, "setBordered:", false)
 	objc.Msg(b, "setToolTip:", objc.String(tip))
 

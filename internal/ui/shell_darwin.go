@@ -122,7 +122,6 @@ type Shell struct {
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
-	tabResizeObs objc.ID
 	tabViews     []objc.ID
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
@@ -224,7 +223,7 @@ func NewShell(opts Options) (*Shell, error) {
 
 	s.loadThemes()
 	s.keys.keymap = app.DefaultKeymap()
-	s.rebuildMenus()
+	s.RebuildMenus()
 
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:         s.lspOptions(),
@@ -312,7 +311,7 @@ func NewShell(opts Options) (*Shell, error) {
 	s.restoreWorkspace()
 	s.Runs.Reload()
 	s.ApplyTheme(s.settings.Theme)
-	s.rebuildMenus() // theme check marks
+	s.RebuildMenus() // theme check marks
 	s.watchAppearance()
 
 	if !opts.Deterministic {
@@ -614,7 +613,7 @@ func (s *Shell) newProjectPicker() objc.ID {
 
 	objc.Msg(s.projects, "setToolTip:", objc.String("Billing project for queries (also bqls' default project)"))
 	objc.Msg(s.projects, "setAutoenablesItems:", false)
-	objc.Msg(s.projects, "setTarget:", objc.NewTarget(func(objc.ID) { s.onProjectPicked(s.projects) }))
+	objc.Msg(s.projects, "setTarget:", objc.TargetFor(s.projects, func(objc.ID) { s.onProjectPicked(s.projects) }))
 	objc.Msg(s.projects, "setAction:", objc.Sel(objc.ActionSelector))
 
 	return s.projects
@@ -786,10 +785,10 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabScroll = tabScroll
 
 	objc.Msg(tabScroll, "setPostsFrameChangedNotifications:", true)
-	s.tabResizeObs = objc.NewTarget(func(objc.ID) { s.fitBottomTabs(false) })
+	resized := objc.TargetFor(tabScroll, func(objc.ID) { s.fitBottomTabs(false) })
 	objc.Msg(objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter"),
 		"addObserver:selector:name:object:",
-		s.tabResizeObs, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), tabScroll)
+		resized, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), tabScroll)
 
 	tabHeight := appkit.ViewBounds(s.tabs.View).Size.Height
 	if tabHeight <= 0 {

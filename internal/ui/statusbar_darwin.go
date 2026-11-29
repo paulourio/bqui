@@ -209,7 +209,7 @@ func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
 	appkit.SetAccessibilityLabel(p, "Billing project")
 
 	if onPick != nil {
-		objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { onPick(p) }))
+		objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { onPick(p) }))
 		objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
 	}
 

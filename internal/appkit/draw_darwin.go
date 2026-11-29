@@ -60,7 +60,7 @@ func eventPoint(view, event objc.ID) Point {
 // NewCanvas creates a flipped view drawn by h.
 func NewCanvas(h CanvasHandler) objc.ID {
 	v := objc.Msg(objc.Msg(canvasClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100))
-	canvases.Put(v, h)
+	canvases.Bind(v, h)
 
 	return v
 }
@@ -172,14 +172,14 @@ const (
 )
 
 // OnScrollChange calls fn (main thread) whenever scroll's visible area
-// moves, is magnified or resizes. The observer lives as long as the app,
+// moves, is magnified or resizes. The observer lives as long as scroll,
 // so call it once per scroll view.
 func OnScrollChange(scroll objc.ID, fn func()) {
 	clip := objc.Msg(scroll, "contentView")
 	objc.Msg(clip, "setPostsBoundsChangedNotifications:", true)
 	objc.Msg(scroll, "setPostsFrameChangedNotifications:", true)
 
-	target := objc.NewTarget(func(objc.ID) { fn() })
+	target := objc.TargetFor(scroll, func(objc.ID) { fn() })
 	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
 	sel := objc.Sel(objc.ActionSelector)
 

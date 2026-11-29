@@ -91,7 +91,7 @@ func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
 // it consumed the event; otherwise AppKit handles it as usual (the focused
 // view, then the menus). Other windows keep the menus only.
 func SetKeyEquivalentHandler(window objc.ID, h func(KeyEvent) bool) {
-	keyHandlers.Put(window, h)
+	keyHandlers.Bind(window, h)
 }
 
 // SetToolbarToolTip sets the tooltip of a window's toolbar item.
@@ -205,26 +205,47 @@ var (
 
 // SetToolbar installs a unified, icon-only toolbar on window.
 func SetToolbar(window objc.ID, identifier string, items []*ToolbarItem) {
+	// The window keeps the toolbar, and the toolbar keeps its delegate,
+	// items and identifiers: they all go with the window.
+	tb := objc.Msg(objc.Msg(objc.Cls("NSToolbar"), "alloc"), "initWithIdentifier:", objc.String(identifier))
 	st := &toolbarState{items: make(map[string]*ToolbarItem)}
 
 	for _, it := range items {
 		ident := toolbarIdentifier(it)
 		st.ids = append(st.ids, ident)
 
+		if !systemToolbarItem(it.Kind) {
+			objc.Own(tb, ident) // toolbarIdentifier retained it
+		}
+
 		if it.item = buildToolbarItem(it, ident); it.item != objc.Nil {
 			st.items[it.ID] = it
+			objc.Own(tb, it.item)
 		}
 	}
 
 	del := objc.Msg(objc.Msg(toolbarDelegateCl(), "alloc"), "init")
-	toolbars.Put(del, st)
+	toolbars.Bind(del, st)
 
-	tb := objc.Msg(objc.Msg(objc.Cls("NSToolbar"), "alloc"), "initWithIdentifier:", objc.String(identifier))
-	objc.Msg(tb, "setDelegate:", del)
+	objc.Msg(tb, "setDelegate:", objc.Own(tb, del))
 	objc.Msg(tb, "setDisplayMode:", toolbarDisplayIconOnly)
 	objc.Msg(tb, "setAllowsUserCustomization:", false)
 	objc.Msg(window, "setToolbar:", tb)
+	objc.Release(tb)
 	objc.Msg(window, "setToolbarStyle:", windowToolbarStyleUnified)
+}
+
+// systemToolbarItem reports whether AppKit makes items of kind k, under
+// an identifier constant of its own.
+func systemToolbarItem(k ToolbarItemKind) bool {
+	switch k {
+	case ToolbarFlexibleSpace, ToolbarToggleSidebar, ToolbarSidebarSeparator,
+		ToolbarToggleInspector, ToolbarInspectorSeparator:
+		return true
+	case ToolbarButton, ToolbarCustomView, ToolbarSearch:
+	}
+
+	return false
 }
 
 func toolbarIdentifier(it *ToolbarItem) objc.ID {
@@ -278,11 +299,13 @@ func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {
 
 	if it.Run != nil {
 		run := it.Run
+		target := objc.NewTarget
 		if it.Enabled != nil {
-			objc.Msg(item, "setTarget:", newCommandTarget(func(objc.ID) { run() }, it.Enabled))
-		} else {
-			objc.Msg(item, "setTarget:", objc.NewTarget(func(objc.ID) { run() }))
+			enabled := it.Enabled
+			target = func(fn func(objc.ID)) objc.ID { return newCommandTarget(fn, enabled) }
 		}
+
+		objc.Msg(item, "setTarget:", objc.Own(item, target(func(objc.ID) { run() })))
 		objc.Msg(item, "setAction:", objc.Sel(objc.ActionSelector))
 	}
 

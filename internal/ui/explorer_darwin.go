@@ -51,9 +51,10 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	search := appkit.NewSearchField("Filter", p.SetFilter)
 	p.search = search
 
+	star := objc.NewTarget(func(objc.ID) { p.SetStarredOnly(!p.Model.StarredOnly()) })
 	p.star = objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
-		appkit.SymbolImage("star", "Starred only"), objc.NewTarget(func(objc.ID) { p.SetStarredOnly(!p.Model.StarredOnly()) }),
-		objc.Sel(objc.ActionSelector))
+		appkit.SymbolImage("star", "Starred only"), star, objc.Sel(objc.ActionSelector))
+	objc.Own(p.star, star)
 	objc.Msg(p.star, "setBordered:", false)
 	objc.Msg(p.star, "setToolTip:", objc.String("Show only starred datasets"))
 

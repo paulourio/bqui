@@ -249,8 +249,10 @@ var linkButtonClass = objc.LazyClass("BQUILinkButton", "NSButton", nil, func() [
 // LinkButton creates a borderless button that runs fn and shows the
 // pointing-hand cursor; style its title with setLinkTitle.
 func LinkButton(fn func()) objc.ID {
+	target := objc.NewTarget(func(objc.ID) { fn() })
 	b := objc.Msg(linkButtonClass(), "buttonWithTitle:target:action:",
-		objc.String(""), objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
+		objc.String(""), target, objc.Sel(objc.ActionSelector))
+	objc.Own(b, target)
 	objc.Msg(b, "setBordered:", false)
 
 	return b

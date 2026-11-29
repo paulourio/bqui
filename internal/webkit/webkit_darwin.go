@@ -112,14 +112,16 @@ func New(opts Options) (*WebView, error) {
 
 	if opts.Scheme != "" && opts.Serve != nil {
 		sh := objc.Msg(objc.Msg(schemeHandlerClass(), "alloc"), "init")
-		schemeOwners.Put(sh, w)
+		schemeOwners.Bind(sh, w)
 		objc.Msg(cfg, "setURLSchemeHandler:forURLScheme:", sh, objc.String(opts.Scheme))
+		objc.Release(sh) // the configuration keeps it
 	}
 
 	if opts.MessageName != "" {
 		mh := objc.Msg(objc.Msg(messageHandlerClass(), "alloc"), "init")
-		messageOwners.Put(mh, w)
+		messageOwners.Bind(mh, w)
 		objc.Msg(objc.Msg(cfg, "userContentController"), "addScriptMessageHandler:name:", mh, objc.String(opts.MessageName))
+		objc.Release(mh) // the content controller keeps it
 	}
 
 	w.View = objc.Msg(objc.Msg(objc.Cls("WKWebView"), "alloc"), "initWithFrame:configuration:", appkit.MakeRect(0, 0, 100, 100), cfg)

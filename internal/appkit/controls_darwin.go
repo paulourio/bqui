@@ -29,7 +29,7 @@ func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 		objc.Msg(s.View, "setEnabled:forSegment:", true, int64(i))
 	}
 
-	objc.Msg(s.View, "setTarget:", objc.NewTarget(func(objc.ID) { onChange(s.Selected()) }))
+	objc.Msg(s.View, "setTarget:", objc.TargetFor(s.View, func(objc.ID) { onChange(s.Selected()) }))
 	objc.Msg(s.View, "setAction:", objc.Sel(objc.ActionSelector))
 	objc.Msg(s.View, "sizeToFit")
 	s.Select(0)
@@ -184,7 +184,7 @@ func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
 	f := objc.New("NSSearchField")
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	objc.Msg(f, "setSendsSearchStringImmediately:", true)
-	objc.Msg(f, "setTarget:", objc.NewTarget(func(sender objc.ID) {
+	objc.Msg(f, "setTarget:", objc.TargetFor(f, func(sender objc.ID) {
 		onChange(objc.GoString(objc.Msg(sender, "stringValue")))
 	}))
 	objc.Msg(f, "setAction:", objc.Sel(objc.ActionSelector))
@@ -371,6 +371,7 @@ func PromptSteps(value string, steps ...func(window, field objc.ID)) {
 
 			next := objc.NewTarget(func(objc.ID) { step(i + 1) })
 			objc.Msg(next, "performSelector:withObject:afterDelay:inModes:", objc.Sel(objc.ActionSelector), objc.Nil, promptStepDelay, modes)
+			objc.Release(next) // the run loop retains it until it fires
 		}
 
 		step(0)
@@ -412,7 +413,7 @@ func runPrompt(message, info, value string, inspect func(window, field objc.ID))
 			inspect(window, field)
 		}
 	})
-	defer objc.ReleaseTarget(target)
+	defer objc.Release(target)
 
 	modes := objc.Array(objc.String("NSModalPanelRunLoopMode"), objc.String("kCFRunLoopDefaultMode"))
 	objc.Msg(target, "performSelector:withObject:afterDelay:inModes:", objc.Sel(objc.ActionSelector), objc.Nil, 0.0, modes)

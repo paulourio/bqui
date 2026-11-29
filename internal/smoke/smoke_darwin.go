@@ -190,6 +190,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	zm := zoomFlow(s)
 	phase("graph minimap")
 	mm := minimapFlow(s, dir)
+	phase("release")
+	rl := releaseFlow(s)
 	phase("controls")
 	controlsFlow(s, &ctl)
 	phase("checks")
@@ -256,6 +258,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		attrChecks(rep, at)
 		noSchemaChecks(rep, ns)
 		copyChecks(rep, cp)
+		releaseChecks(rep, rl)
 
 		if err := run(s, dir, rep, done); err != nil {
 			done(err)

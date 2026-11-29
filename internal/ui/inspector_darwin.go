@@ -79,10 +79,9 @@ type InspectorPane struct {
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
 
-	schemaResizeObs objc.ID
-	fittingSchema   bool
-	refitPending    bool // a refit after expand/collapse is queued
-	lastSchemaW     float64
+	fittingSchema bool
+	refitPending  bool // a refit after expand/collapse is queued
+	lastSchemaW   float64
 
 	cacheMu sync.Mutex
 	cache   map[string]cached
@@ -116,10 +115,10 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	})
 	objc.Msg(p.schema.View, "setColumnAutoresizingStyle:", tableAutoresizingUniform)
 	objc.Msg(p.schema.Scroll, "setPostsFrameChangedNotifications:", true)
-	p.schemaResizeObs = objc.NewTarget(func(objc.ID) { p.fitSchemaColumnsIfResized() })
+	resized := objc.TargetFor(p.schema.Scroll, func(objc.ID) { p.fitSchemaColumnsIfResized() })
 	objc.Msg(objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter"),
 		"addObserver:selector:name:object:",
-		p.schemaResizeObs, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), p.schema.Scroll)
+		resized, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), p.schema.Scroll)
 
 	p.details = appkit.NewOutline(p.detailsSrc, appkit.OutlineOptions{
 		Columns: []appkit.Column{

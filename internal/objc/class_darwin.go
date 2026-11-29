@@ -96,11 +96,48 @@ func LazyClass(name, super string, protocols []string, methods func() []Method) 
 
 // Registry maps Objective-C instances of a Go-backed class to their Go state.
 type Registry[T any] struct {
-	mu sync.RWMutex
-	m  map[ID]T
+	mu       sync.RWMutex
+	m        map[ID]T
+	released int
 }
 
-// Put associates v with id.
+// Bind associates v with id until id is destroyed: the entry is deleted
+// then (Tie), so the Go state lives exactly as long as the object.
+func (r *Registry[T]) Bind(id ID, v T) {
+	r.Put(id, v)
+	Tie(id, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		if _, ok := r.m[id]; ok {
+			delete(r.m, id)
+			r.released++
+		}
+	})
+}
+
+// Released is how many entries Bind deleted because their object was
+// destroyed (leak checks).
+func (r *Registry[T]) Released() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.released
+}
+
+// take removes and returns the state associated with id.
+func (r *Registry[T]) take(id ID) (T, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	v, ok := r.m[id]
+	delete(r.m, id)
+
+	return v, ok
+}
+
+// Put associates v with id until Delete. Prefer Bind for objects that are
+// destroyed while the app runs.
 func (r *Registry[T]) Put(id ID, v T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -144,23 +181,29 @@ const ActionSelector = "invoke:"
 var (
 	targets     Registry[func(sender ID)]
 	targetClass = LazyClass("BQUIActionTarget", "NSObject", nil, func() []Method {
-		return []Method{{Sel: ActionSelector, Fn: func(self ID, _ SEL, sender ID) {
-			if fn, ok := targets.Get(self); ok {
-				fn(sender)
-			}
-		}}}
+		return []Method{{Sel: ActionSelector, Fn: invokeTarget}}
 	})
 )
+
+// invokeTarget runs the Go action of target self. The action may free the
+// control that owns self, and with it self and sender (a menu rebuilt from
+// its own item): both stay alive until the current autorelease pool drains.
+func invokeTarget(self ID, _ SEL, sender ID) {
+	fn, ok := targets.Get(self)
+	if !ok {
+		return
+	}
+
+	Autorelease(Retain(self))
+	Autorelease(Retain(sender))
+	fn(sender)
+}
 
 // modalTargetClass is targetClass that also answers worksWhenModal with
 // YES, so AppKit keeps its menu items enabled while a modal window runs.
 var modalTargetClass = LazyClass("BQUIModalActionTarget", "NSObject", nil, func() []Method {
 	return []Method{
-		{Sel: ActionSelector, Fn: func(self ID, _ SEL, sender ID) {
-			if fn, ok := targets.Get(self); ok {
-				fn(sender)
-			}
-		}},
+		{Sel: ActionSelector, Fn: invokeTarget},
 		{Sel: "worksWhenModal", Fn: func(ID, SEL) bool { return true }},
 	}
 })
@@ -169,26 +212,31 @@ var modalTargetClass = LazyClass("BQUIModalActionTarget", "NSObject", nil, func(
 // window (an alert, a prompt) runs.
 func NewModalTarget(fn func(sender ID)) ID {
 	t := Msg(Msg(modalTargetClass(), "alloc"), "init")
-	targets.Put(t, fn)
+	targets.Bind(t, fn)
 
 	return t
 }
 
-// NewTarget returns an object that calls fn when it receives ActionSelector.
-// Use it as the target of controls, menu items and toolbar items. Targets are
-// cheap and share one class; they live until ReleaseTarget.
+// NewTarget returns an object, owned by the caller, that calls fn when it
+// receives ActionSelector. fn is forgotten when the target is destroyed.
+// Controls and menu items do not retain their target: hand it to one with
+// Own (or use TargetFor). A target given to performSelector:afterDelay: is
+// retained until it fires, so the caller may release it right away.
 func NewTarget(fn func(sender ID)) ID {
 	t := Msg(Msg(targetClass(), "alloc"), "init")
-	targets.Put(t, fn)
+	targets.Bind(t, fn)
 
 	return t
+}
+
+// TargetFor returns a target for fn that owner keeps alive (see Own): set
+// it as owner's target, or observe owner's notifications with it.
+func TargetFor(owner ID, fn func(sender ID)) ID {
+	return Own(owner, NewTarget(fn))
 }
 
 // TargetCount is how many targets made by NewTarget are alive (tests).
 func TargetCount() int { return targets.Len() }
 
-// ReleaseTarget forgets fn and releases the target.
-func ReleaseTarget(t ID) {
-	targets.Delete(t)
-	Release(t)
-}
+// TargetsReleased is how many targets have been destroyed (leak checks).
+func TargetsReleased() int { return targets.Released() }

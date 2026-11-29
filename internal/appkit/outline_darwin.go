@@ -157,7 +157,6 @@ type Outline struct {
 
 	src           OutlineSource
 	opts          OutlineOptions
-	targets       []objc.ID // context-menu targets of the last built menu
 	resizePending bool
 	expanding     bool
 	moving        bool // SetColumnOrder is moving columns
@@ -305,7 +304,7 @@ func outlineMethods() []objc.Method {
 func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	o := &Outline{src: src, opts: opts}
 	o.View = objc.Msg(objc.Msg(outlineViewClass(), "alloc"), "init")
-	outlineViews.Put(o.View, o)
+	outlineViews.Bind(o.View, o)
 
 	cols := opts.Columns
 	if len(cols) == 0 {
@@ -347,14 +346,15 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	objc.Msg(o.View, "setAutoresizesOutlineColumn:", false)
 	objc.Msg(o.View, "setUsesAutomaticRowHeights:", opts.AutomaticRowHeights)
 
+	// The view keeps its controller (data source and delegate are weak).
 	ctl := objc.Msg(objc.Msg(outlineClass(), "alloc"), "init")
-	outlines.Put(ctl, o)
+	outlines.Bind(ctl, o)
 	objc.Msg(o.View, "setDataSource:", ctl)
-	objc.Msg(o.View, "setDelegate:", ctl)
+	objc.Msg(o.View, "setDelegate:", objc.Own(o.View, ctl))
 
 	if opts.OnDoubleClick != nil {
 		fn := opts.OnDoubleClick
-		objc.Msg(o.View, "setTarget:", objc.NewTarget(func(objc.ID) {
+		objc.Msg(o.View, "setTarget:", objc.TargetFor(o.View, func(objc.ID) {
 			row := objc.Send[int64](o.View, "clickedRow")
 			if row >= 0 {
 				fn(objc.Uint64(objc.Msg(o.View, "itemAtRow:", row)))
@@ -367,6 +367,7 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 		menu := newMenu("")
 		objc.Msg(menu, "setDelegate:", ctl)
 		objc.Msg(o.View, "setMenu:", menu)
+		objc.Release(menu)
 	}
 
 	o.Scroll = objc.New("NSScrollView")
@@ -660,12 +661,9 @@ func (o *Outline) Selected() uint64 {
 	return objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
 }
 
+// rebuildMenu refills the context menu; removing the old items frees
+// their targets.
 func (o *Outline) rebuildMenu(menu objc.ID) {
-	for _, t := range o.targets {
-		objc.ReleaseTarget(t)
-	}
-
-	o.targets = o.targets[:0]
 	objc.Msg(menu, "removeAllItems")
 
 	item := uint64(0)
@@ -674,41 +672,8 @@ func (o *Outline) rebuildMenu(menu objc.ID) {
 	}
 
 	for _, it := range o.opts.Menu(item) {
-		if it.separator() {
-			objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
-
-			continue
-		}
-
-		mi := buildItem(it)
-		o.targets = appendMenuTargets(o.targets, mi, it)
-
-		objc.Msg(menu, "addItem:", mi)
+		addItem(menu, it)
 	}
-}
-
-// appendMenuTargets appends the Go targets of mi (built from it) and of its
-// submenu items, so the next rebuild releases them all. buildMenu adds one
-// NSMenuItem per item (separators included), so indices match.
-func appendMenuTargets(out []objc.ID, mi objc.ID, it MenuItem) []objc.ID {
-	if it.Run != nil {
-		out = append(out, objc.Msg(mi, "target"))
-	}
-
-	if it.Submenu == nil {
-		return out
-	}
-
-	sub := objc.Msg(mi, "submenu")
-	for i, child := range it.Submenu.Items {
-		if child.separator() {
-			continue
-		}
-
-		out = appendMenuTargets(out, objc.Msg(sub, "itemAtIndex:", int64(i)), child)
-	}
-
-	return out
 }
 
 func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {
