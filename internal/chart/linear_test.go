@@ -253,6 +253,10 @@ func checkTicks(t *testing.T, a Axis) {
 		t.Fatalf("%d ticks", len(a.Ticks))
 	}
 
+	if len(a.Ticks) > 0 && !a.Scale.Domain.valid() {
+		t.Fatalf("ticks on an invalid domain %+v", a.Scale.Domain)
+	}
+
 	for i, tk := range a.Ticks {
 		if math.IsNaN(tk.Value) || math.IsInf(tk.Value, 0) || tk.Value < a.Scale.Domain.Min || tk.Value > a.Scale.Domain.Max {
 			t.Fatalf("tick %v outside %+v", tk.Value, a.Scale.Domain)
