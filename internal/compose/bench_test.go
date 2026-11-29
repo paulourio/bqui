@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -107,7 +108,18 @@ func BenchmarkBuild(b *testing.B) {
 	}
 }
 
+// ballast is live heap for the GC to mark, as an app holding result
+// pages has: BQUI_BENCH_BALLAST_MB of small objects with pointers.
+var ballast []*[56]byte
+
 func BenchmarkCheck(b *testing.B) {
+	if mb, err := strconv.Atoi(os.Getenv("BQUI_BENCH_BALLAST_MB")); err == nil && mb > 0 && ballast == nil {
+		ballast = make([]*[56]byte, mb<<20/64)
+		for i := range ballast {
+			ballast[i] = new([56]byte)
+		}
+	}
+
 	stmt := strings.TrimSuffix(strings.TrimSpace(benchStatement(1)), ";")
 	big := benchDoc(256 << 10)
 
@@ -188,7 +200,12 @@ func TestCheckMemory(t *testing.T) {
 		t.Skip("set BQUI_COMPOSE_MEM=1 to measure")
 	}
 
-	doc := benchDoc(256 << 10)
+	kib := 256
+	if v, err := strconv.Atoi(os.Getenv("BQUI_COMPOSE_MEM_KIB")); err == nil && v > 0 {
+		kib = v
+	}
+
+	doc := benchDoc(kib << 10)
 	stmt := Span{0, strings.Index(doc, ";")}
 
 	heap := func() uint64 {
