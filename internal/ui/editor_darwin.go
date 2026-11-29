@@ -126,6 +126,8 @@ type EditorPane struct {
 	lspProbe  chan json.RawMessage
 	compProbe chan json.RawMessage
 	markProbe chan json.RawMessage
+	undoProbe chan json.RawMessage
+	keyProbe  chan json.RawMessage
 
 	mu            sync.Mutex
 	uri           string
@@ -144,7 +146,7 @@ type EditorPane struct {
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -593,6 +595,10 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "runMarkProbe":
 		deliverProbe(p.markProbe, params)
+	case "undoProbe":
+		deliverProbe(p.undoProbe, params)
+	case "keyProbe":
+		deliverProbe(p.keyProbe, params)
 	case "runMarkCleared":
 		p.onRunMarkCleared(params)
 	case "runMarkPlaced":
@@ -785,6 +791,31 @@ func deliverProbe(ch chan json.RawMessage, params json.RawMessage) {
 	}
 }
 
+// ProbeUndo makes three undoable edits, waits for the app's traffic and
+// undoes twice, reporting the text at each step (smoke checks). Call from
+// a worker goroutine.
+func (p *EditorPane) ProbeUndo(timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("undoProbe", p.undoProbe, timeout)
+}
+
+// ProbeKeys reports how many ⌘Z key presses reached the page (smoke
+// checks). Call from a worker goroutine.
+func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("keyProbe", p.keyProbe, timeout)
+}
+
+// probe sends an app message and waits for the page's report on ch.
+func (p *EditorPane) probe(method string, ch chan json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
+	objc.Main(func() { _ = p.Bridge.SendApp(method, nil) })
+
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(timeout):
+		return nil, errors.New("editor " + method + " timed out")
+	}
+}
+
 // Edit runs an Edit menu command ("undo" or "redo") in the page.
 func (p *EditorPane) Edit(cmd string) { _ = p.Bridge.SendApp("edit", map[string]string{"cmd": cmd}) }
 
@@ -794,14 +825,7 @@ func (p *EditorPane) ClearRunMark() { _ = p.Bridge.SendApp("runMarkClear", nil) 
 // ProbeRunMark reports the run mark's lines, its classes and the run
 // error markers (smoke checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeRunMark(timeout time.Duration) (json.RawMessage, error) {
-	objc.Main(func() { _ = p.Bridge.SendApp("runMarkProbe", nil) })
-
-	select {
-	case r := <-p.markProbe:
-		return r, nil
-	case <-time.After(timeout):
-		return nil, errors.New("editor run mark probe timed out")
-	}
+	return p.probe("runMarkProbe", p.markProbe, timeout)
 }
 
 // SetSnippets replaces the user snippets the editor offers in completion.

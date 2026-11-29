@@ -346,6 +346,35 @@ func PromptFocus(value string) (focused bool, selected uint64) {
 	return focused, selected
 }
 
+// PromptSteps runs a real prompt with value and calls each step in its own
+// pass of the modal run loop, then cancels the prompt (smoke checks). The
+// step targets are not released: smoke checks call this a few times.
+func PromptSteps(value string, steps ...func(window, field objc.ID)) {
+	modes := objc.Array(objc.String("NSModalPanelRunLoopMode"), objc.String("kCFRunLoopDefaultMode"))
+
+	runPrompt("Prompt check", "", value, func(window, field objc.ID) {
+		var step func(i int)
+
+		step = func(i int) {
+			if i == len(steps) {
+				objc.Msg(objc.Msg(objc.Cls("NSApplication"), "sharedApplication"), "abortModal")
+
+				return
+			}
+
+			steps[i](window, field)
+
+			next := objc.NewTarget(func(objc.ID) { step(i + 1) })
+			objc.Msg(next, "performSelector:withObject:afterDelay:inModes:", objc.Sel(objc.ActionSelector), objc.Nil, promptStepDelay, modes)
+		}
+
+		step(0)
+	})
+}
+
+// promptStepDelay separates PromptSteps' steps (seconds).
+const promptStepDelay = 0.3
+
 // runPrompt shows the prompt with its text field focused and its text
 // selected, so typing replaces it. inspect, if set, runs once the prompt
 // is up (smoke checks).

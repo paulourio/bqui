@@ -429,6 +429,12 @@
       case 'runMarkProbe':
         window.bqui.runMarkProbe();
         break;
+      case 'undoProbe':
+        window.bqui.undoProbe();
+        break;
+      case 'keyProbe':
+        app('keyProbe', { cmdZ: state.cmdZ || 0 });
+        break;
       case 'stats':
         // The snapshot is taken before this reply is counted.
         app('stats', { id: p.id, stats: JSON.parse(JSON.stringify(stats)) });
@@ -549,6 +555,28 @@
         return { line: k.startLineNumber, col: k.startColumn, endLine: k.endLineNumber, endCol: k.endColumn, msg: k.message };
       });
       app('runMarkProbe', out);
+    },
+    // undoProbe makes three undoable edits at the end of the text, lets the
+    // app's traffic run (change report, autosave, bqpls, cost, gutter) and
+    // undoes twice, reporting the text at each step (smoke checks).
+    undoProbe: function () {
+      var ed = state.editor, model = ed.getModel();
+      var out = { before: model.getValue() };
+      ed.focus();
+      ['A', 'B', 'C'].forEach(function (t) {
+        var last = model.getLineCount(), col = model.getLineMaxColumn(last);
+        ed.pushUndoStop();
+        ed.executeEdits('undoProbe', [{ range: new monaco.Range(last, col, last, col), text: t }]);
+        ed.pushUndoStop();
+      });
+      out.edited = model.getValue();
+      setTimeout(function () {
+        ed.trigger('undoProbe', 'undo', null);
+        out.undo1 = model.getValue();
+        ed.trigger('undoProbe', 'undo', null);
+        out.undo2 = model.getValue();
+        app('undoProbe', out);
+      }, 800);
     },
     // selfTest is used by the smoke harness: it exercises completion, markers
     // and semantic tokens end to end and reports what Monaco actually shows.
@@ -980,6 +1008,12 @@
         e.trigger('bqui', 'editor.action.codeAction', { kind: 'source.fixAll', apply: 'first' });
       },
     });
+
+    // Count the ⌘Z key presses that reach the page (smoke checks: whether
+    // a synthetic key event gets here or only to the Edit menu).
+    window.addEventListener('keydown', function (e) {
+      if (e.metaKey && (e.key === 'z' || e.key === 'Z')) state.cmdZ = (state.cmdZ || 0) + 1;
+    }, true);
 
     var K = monaco.KeyMod, C = monaco.KeyCode;
     ed.addCommand(K.CtrlCmd | C.Enter, function () { window.bqui.requestRun(false); });

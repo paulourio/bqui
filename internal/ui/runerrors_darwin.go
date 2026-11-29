@@ -265,6 +265,9 @@ func (s *Shell) editCommand(cmd string) {
 	}
 }
 
+// SearchField is the explorer's filter field (smoke checks).
+func (p *ExplorerPane) SearchField() objc.ID { return p.search }
+
 // isOpenQuery reports whether path is the library query in the editor.
 // Opening it again would save and reload it: the reload resets the cursor
 // and, as the saved text differs (a final newline), wipes Monaco's undo.
@@ -272,4 +275,14 @@ func (s *Shell) isOpenQuery(path string) bool {
 	q, ok := s.Workspace.CurrentQuery()
 
 	return ok && q.Path == path
+}
+
+// PreferencesField is the Settings window's text field i (0: location,
+// 1: dataset), once shown (smoke checks).
+func (s *Shell) PreferencesField(i int) objc.ID {
+	if s.prefs == nil || i < 0 || i >= len(s.prefs.fields) {
+		return objc.Nil
+	}
+
+	return s.prefs.fields[i]
 }
