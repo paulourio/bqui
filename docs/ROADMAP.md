@@ -733,7 +733,7 @@ These are pending items, collected from the milestone notes above.
   - No safe cut was found on the bqui side (measured 2026-11-28).
 - A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run fails with that error instead of finishing.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
-- The inspector toggle in the toolbar draws its "Hide Inspector" text over the button (reported 2026-11-29). The button is the system `NSToolbarToggleInspectorItem` (`internal/appkit/window_darwin.go:239`), and the toolbar is already icon-only (`setDisplayMode:` at line 224), so the text likely comes from the system item itself. The text may not need to exist at all: drop it and keep the tooltip, or replace the system item with an icon button of our own.
+- The inspector toggle in the toolbar drew its "Hide Inspector" text over the button (reported 2026-11-29). **Fixed** (see "Cosmetics round (2026-11-29)").
 - **Fixed, with gates (2026-11-28):**
   - The AppKit "reentrant operation in its NSTableView delegate" warnings had already stopped after `df17f0a`. AppKit writes them to the unified log, not to stderr, so the old smoke grep could never see them. The `make vm-smoke` and `make vm-restore` targets now read the unified log and fail on any such warning or any Go-side detector report.
   - The toolbar overflow at 1280 pt went away when the project picker and the cost estimate left the toolbar. A unit test proves the overflow probe can fail, and the smoke checks the toolbar at a forced 1280 pt width.
@@ -932,7 +932,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Open from this round:**
   - The inspector's other lists (Details, the value inspector, Job information, Execution details) still have fixed widths.
   - Detecting a column resized with a real mouse drag is untested; check it on hardware.
-  - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits.
+  - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits. **Done** (cosmetics round).
   - The permission-denied and not-found message formats were written from memory, not checked against live BigQuery; an unknown format is shown without an underline.
   - The generated API client still reads error bodies of `getQueryResults`, `jobs.get` and metadata calls without a limit.
   - Each main-menu rebuild leaks its command targets, as the older menu targets already did.
@@ -962,7 +962,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Run Again and the billing pick have no menu item, so they have no shortcut.
   - The History scope is not saved across relaunches.
   - Writing a new query's 16 MiB of SQL for Run Again still happens on the main thread.
-  - Status bar messages are not announced to VoiceOver, there is no message history, and long messages are cut at the end rather than in the middle.
+  - Status bar messages are not announced to VoiceOver, there is no message history, and long messages were cut at the end rather than in the middle (**done** in the cosmetics round).
   - Not yet checked:
     - key ordering and Shift with punctuation on real hardware, which the VM's Dvorak layout cannot cover;
     - non-Latin keyboard layouts;
@@ -1004,6 +1004,22 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - **Zoom in the keymap:** the zoom items are the commands `bqui.zoomIn`, `bqui.zoomOut` and `bqui.actualSize`, with the defaults ⌘+, ⌘= and ⇧⌘+ (the way ⌘+ arrives on US and Dvorak layouts), ⌘- and ⌘0, so `keybindings.json` can rebind them (`966f5a5`).
 - **Open:**
   - A check on a real trackpad: the editor's ⌘-scroll does not filter inertia, since the page sees no scroll phase.
+
+**Cosmetics round (2026-11-29):** small fixes the user picked from the open items, on `worktree-feat+cosmetics` (one commit each, every commit gated).
+
+- **Done:**
+  - **Inspector toggle text:** the toolbar's inspector toggle drew "Hide Inspector" over its icon. The status bar's `RootViewController` forwarded toolbar validation to the split view controller, which titles validated items as it does menu items, and a toolbar item draws its title inside the button. The forward now keeps a toolbar item's title; a VM test compares the titles with the ones AppKit gives without the root controller.
+  - **Job info:** the bottom tab is now "Job info". The labels live in one list, and the narrow-pane fit counts the tab bar's border and dividers, which it used to leave out.
+  - **Row column:** the results grid and the JSON view fit their Row column to the wider of its title and the widest row number (rows read, or the known total), at the pane's font size.
+  - **Collapse All** ends every explorer context menu and saves the folded tree.
+  - **Reset Interface to Defaults…** moved from View to the bqui menu (command ID `bqui.resetLayout` unchanged). It resets the window size, panes, zoom levels, column widths and tree expansion, and keeps the open query's view state, the results shown and the inspector's object and tab (`State.ResetInterface`). The launch-time recovery still resets everything.
+  - **Run error hint:** the results banner's "Line L, column C in the editor" follows the underline when edits move it.
+  - **Preview timeout:** titled "The view's query took more than 10 seconds", with the number taken from `PreviewQueryTimeout`.
+  - **Status bar:** long messages are cut in the middle.
+  - Smoke checks `reset-keeps-inspector`, `reset-keeps-results` and `explorer-collapse-all`.
+- **Open:**
+  - Whether View should keep a Reset entry next to the bqui menu's.
+  - Reset for each window once multiple windows merge.
 
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
@@ -1061,9 +1077,9 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - A result whose destination table is gone (expired after about 24 hours, or a script with no single result table) only gets the local tier.
   - Values sort by their BigQuery type, not by their shown text; NULLs go last.
 - **Disabled bottom tabs:** when there is no job to show, disable Execution details, Execution graph and Job information (decided 2026-11-28). **Done** (see the status above).
-- **Rename the Job information tab to "Job info"** (requested 2026-11-29): a shorter label for the bottom tab. The label appears in `internal/ui/shell_darwin.go` (the tab list at lines 773 and 835), the section title in `internal/app/jobs.go:175`, and the tests that list the tabs (`internal/ui/layout_darwin_test.go`, `internal/e2e/helpers_test.go`).
-- **Collapse All in the explorer** (requested 2026-11-29): the explorer's context menu gains "Collapse All", which folds every expanded project and dataset back to the top level. The GUI state restore then saves the folded tree.
-- **Reset the GUI from the app menu** (requested 2026-11-29): View ▸ Reset Layout and Saved State… already resets panes, tabs, split sizes, text sizes, tree expansion, editor scroll and the last results (`internal/ui/reset_darwin.go`), but the user looked for it in the app menu (bqui ▸). Add it there too, or move it, with a name that says it returns the GUI to its defaults (for example "Reset Interface to Defaults…"). Still to decide: whether to keep the View entry.
+- **Rename the Job information tab to "Job info"** (requested 2026-11-29): a shorter label for the bottom tab. **Done** (cosmetics round). The label appears in `internal/ui/shell_darwin.go` (the tab list at lines 773 and 835), the section title in `internal/app/jobs.go:175`, and the tests that list the tabs (`internal/ui/layout_darwin_test.go`, `internal/e2e/helpers_test.go`).
+- **Collapse All in the explorer** (requested 2026-11-29): the explorer's context menu gains "Collapse All", which folds every expanded project and dataset back to the top level. The GUI state restore then saves the folded tree. **Done** (cosmetics round).
+- **Reset the GUI from the app menu** (requested 2026-11-29): **Done** (cosmetics round). View ▸ Reset Layout and Saved State… already resets panes, tabs, split sizes, text sizes, tree expansion, editor scroll and the last results (`internal/ui/reset_darwin.go`), but the user looked for it in the app menu (bqui ▸). Add it there too, or move it, with a name that says it returns the GUI to its defaults (for example "Reset Interface to Defaults…"). Still to decide: whether to keep the View entry.
   - What it resets (decided 2026-11-29): the GUI defaults of every window. That covers window sizes, pane proportions, collapsed panes, zoom levels and font sizes, tree expansion, and hand-sized column widths.
   - What it keeps (decided 2026-11-29): the selected query, its results if there are any, and the inspector (the right panel) with the object it shows and its tab. Today's reset drops the inspected object and the results reference from the saved state, sends the inspector to its Schema tab, and forgets the open query's cursor and scroll; all of that has to change.
   - Multiple windows (`worktree-feat+multiple-windows`, not merged) must reset each window when it lands.
@@ -1113,7 +1129,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - The default price is BigQuery Enterprise edition pay-as-you-go, 0.06 USD per slot-hour, and a setting changes it (for another edition, region or a commitment). The setting lives in the user file's `[ui]` section, so folder configs cannot change it (decided 2026-11-29); document the key in `docs/settings.md`.
     - Wherever a cost is shown, the label says which kind it is: estimated bytes before the run, slot time after it.
 - **Fit column widths in every table:** every table in the app fits its columns to their content automatically, always, with no manual action (decided 2026-11-28). That covers History, Runs, the explorer's lists, the results and preview grids, and the schema. **Done** (see the status above).
-  - **Still not satisfying** (user feedback, 2026-11-29): column widths are still wrong across most of the GUI. For example, the results grid's Row column is too wide: its gutter is a fixed 56 pt (`gutterWidth`, `internal/ui/results_darwin.go:20`) scaled by the font size, not fitted to the largest row number. Review every table and list for widths that are too wide or too narrow, decide the rules together (padding, minimum and maximum widths, which column takes the spare space), and apply them in one place.
+  - **Still not satisfying** (user feedback, 2026-11-29): column widths are still wrong across most of the GUI. For example, the results grid's Row column was too wide: its gutter was a fixed 56 pt scaled by the font size (now fitted to the widest row number, cosmetics round). Review every table and list for widths that are too wide or too narrow, decide the rules together (padding, minimum and maximum widths, which column takes the spare space), and apply them in one place.
   - A column the user resizes by hand keeps that width until the next query or a layout reset; auto-fit no longer touches it (decided 2026-11-28).
 - **History tab:** **Done** (see the status above).
   - **Scopes:** Runs, My jobs and Project jobs. "This Mac" is dropped, to keep the header uncluttered (decided 2026-11-28).
@@ -1143,7 +1159,7 @@ The user asked for the GUI state to be saved and restored efficiently, with a wa
   - Quitting waits up to 1.5 s for the page's last reports, through `applicationShouldTerminate:`.
 - **Recovery:**
   - Holding Shift at launch, or `bqui --reset-state`, starts with the default layout. The flag also forgets the window frame and split sizes.
-  - View ▸ Reset Layout and Saved State… does the same while the app runs.
+  - bqui ▸ Reset Interface to Defaults… does the same while the app runs, but keeps the open query's view state, the results and the inspector.
   - A launch that does not survive 10 s or reach a clean quit leaves a `starting` marker. The next launch then skips the last results, explorer expansion, the inspected object and view states, and says so in the status bar.
   - Query files, run history and settings are never touched by any of these.
 - **Not verified:** the Shift key check (`appkit.ShiftHeld`) could not be exercised over SSH in the VM.
@@ -1187,7 +1203,7 @@ Live probes against BigQuery (`internal/app/*_live_test.go`, build tag `live`) m
 - **Open:**
   - The first-page cap A/B: `TestLiveSmallPaths` with `BQUI_BIGROW_LIVE_MODES=optional_2k,optional_3k`. Today's 1,000-row cap costs 0.7–0.9 s for results of 1,500–2,000 rows.
   - An offline A/B of the grid changes (timeline, operations and benchmarks) against `2eee875`.
-  - The inspector still says "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query.
+  - The inspector said "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query. **Done** (cosmetics round).
 
 ### bqlang v1.3.0 integration (2026-11-28)
 
