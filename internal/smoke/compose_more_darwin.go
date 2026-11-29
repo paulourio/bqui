@@ -1,0 +1,275 @@
+package smoke
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+// composeMultiline is a three-line instruction.
+const composeMultiline = "what does this query do?\nanswer in one line\nno SQL"
+
+// composeMore are the results of the steps after the main flow.
+type composeMore struct {
+	InputOne, InputMulti int // the field's height with one and three lines
+
+	// Status bar: answers that arrive while another query is shown.
+	ReadyMessage, FailedMessage string
+	ReadyBack, FailedBack       composeBox
+	ReadyPath, FailedPath       bool // the click opened the Compose query
+
+	// Model picker in the status bar.
+	SegTitle, SegTitleAfter string
+	SegModels               []string
+	ModelFile               string
+	ModelBox                composeBox
+
+	// Retry when bqui comes back to the front.
+	RetryMissing, RetrySoon, RetryReady composeBox
+
+	// Failures: a CLI that exits at once, and no CLI at all.
+	Broken, NoCLI composeBox
+}
+
+// waitStatus waits for a status bar message starting with prefix.
+func waitStatus(s *ui.Shell, prefix string) string {
+	var text string
+
+	waitMain(composeTimeout, func() bool {
+		for _, m := range s.LastMessages() {
+			if strings.HasPrefix(m.Text, prefix) {
+				text = m.Text
+
+				return true
+			}
+		}
+
+		return false
+	})
+
+	return text
+}
+
+// composeStatusFlow sends a request, moves to another query before the
+// answer arrives, and follows the status bar message back: once for an
+// answer, once for a failure.
+func composeStatusFlow(s *ui.Shell, d composeDriver) {
+	r := d.r
+
+	q, ok := s.Workspace.CurrentQuery()
+	if !ok {
+		r.Err = "no query for the status bar step"
+
+		return
+	}
+
+	other, err := s.Workspace.Library().CreateQuery(q.Workbook, "SELECT 'other'")
+	if err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	defer func() {
+		_ = os.Remove(other.Path)
+
+		onMain(s.Workbooks.Reload)
+	}()
+
+	back := func() bool {
+		cur, _ := s.Workspace.CurrentQuery()
+
+		return cur.Path == q.Path
+	}
+
+	// The delayed edit arrives while "other" is shown.
+	d.ask("lower the bound")
+	onMain(func() { s.OpenLibraryQuery(other.Path) })
+	r.More.ReadyMessage = waitStatus(s, "Compose ready in ")
+	onMain(s.ClickStatus)
+	waitMain(loadTimeout, back)
+	r.More.ReadyBack = d.until(func(b composeBox) bool { return b.Phase == "review" || b.Phase == "stopped" })
+	onMain(func() { r.More.ReadyPath = back() })
+	d.probe("discard", "")
+
+	// The delayed error arrives while "other" is shown.
+	d.ask("lower it again")
+	onMain(func() { s.OpenLibraryQuery(other.Path) })
+	r.More.FailedMessage = waitStatus(s, "Compose failed in ")
+	onMain(s.ClickStatus)
+	waitMain(loadTimeout, back)
+	r.More.FailedBack = d.until(func(b composeBox) bool { return b.Phase == "stopped" && b.Open })
+	onMain(func() { r.More.FailedPath = back() })
+	d.probe("close", "")
+}
+
+// composeModelFlow reads the status bar's Compose segment and picks
+// another model there; the next box uses it.
+func composeModelFlow(s *ui.Shell, d composeDriver, user string) {
+	r := d.r
+
+	onMain(func() {
+		var items []compose.MenuItem
+
+		r.More.SegTitle, items = s.ComposeSegmentState()
+
+		for _, it := range items {
+			if it.Action == compose.MenuModel {
+				r.More.SegModels = append(r.More.SegModels, it.Title)
+			}
+		}
+	})
+
+	onMain(func() { s.SetComposeModel("fake", "small-1") })
+
+	if b, err := os.ReadFile(user); err == nil {
+		r.More.ModelFile = string(b)
+	}
+
+	waitMain(loadTimeout, func() bool {
+		r.More.SegTitleAfter, _ = s.ComposeSegmentState()
+
+		return strings.HasSuffix(r.More.SegTitleAfter, "Small 1")
+	})
+
+	d.probe("open", "")
+	r.More.ModelBox = d.until(func(b composeBox) bool { return b.Agent != nil || b.Phase == "stopped" })
+	d.probe("close", "")
+}
+
+// composeRetryFlow points the agent at a CLI that is not there yet: the
+// box shows it missing; coming back to bqui at once does not retry (the
+// backoff); once the CLI exists and the wait has passed, coming back
+// makes the box ready.
+func composeRetryFlow(s *ui.Shell, d composeDriver, user string) {
+	r := d.r
+	dir := filepath.Dir(filepath.Dir(user)) // the smoke folder
+
+	exe, err := os.Executable()
+	if err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	later := filepath.Join(dir, "compose-agent-later")
+	_ = os.Remove(later)
+
+	defer func() { _ = os.Remove(later) }()
+
+	restore := writeComposeAgent(user, "fake", later, dir)
+	defer func() {
+		restore()
+		onMain(s.ApplyUserSettings)
+	}()
+
+	onMain(s.ApplyUserSettings)
+
+	d.probe("open", "")
+	r.More.RetryMissing = d.until(func(b composeBox) bool { return b.Phase == "stopped" })
+	failed := time.Now()
+
+	onMain(s.DidBecomeActive)
+	time.Sleep(500 * time.Millisecond)
+	r.More.RetrySoon = d.probe("", "")
+
+	if err := os.Symlink(exe, later); err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	time.Sleep(time.Until(failed.Add(5500 * time.Millisecond)))
+	onMain(s.DidBecomeActive)
+	r.More.RetryReady = d.until(func(b composeBox) bool { return b.Agent != nil })
+	d.probe("close", "")
+}
+
+// writeComposeAgent rewrites the user file so agent key runs path as the
+// fake agent with the flow's script; restore puts the old file back.
+func writeComposeAgent(user, key, path, dir string) (restore func()) {
+	old, _ := os.ReadFile(user)
+	conf := fmt.Sprintf("[ui.compose]\nagent = %q\n\n[ui.compose.agents.%s]\ncommand = [%q, %q, %q, %q, %q, %q]\n",
+		key, key, path, "--fake-acp", "-script", filepath.Join(dir, "compose-script.json"),
+		"-record", filepath.Join(dir, "compose-record.jsonl"))
+	_ = os.WriteFile(user, []byte(conf), filePerm)
+
+	return func() { _ = os.WriteFile(user, old, filePerm) } //nolint:gosec // the smoke run's own settings file
+}
+
+// composeFailuresFlow checks a CLI that exits at once, then no CLI at
+// all: agent "auto" with nothing on PATH, no login shell, and a home
+// folder without ~/.local/bin.
+func composeFailuresFlow(s *ui.Shell, d composeDriver, user string) {
+	r := d.r
+	dir := filepath.Dir(filepath.Dir(user))
+	old, _ := os.ReadFile(user)
+
+	defer func() {
+		_ = os.WriteFile(user, old, filePerm) //nolint:gosec // the smoke run's own settings file
+		onMain(s.ApplyUserSettings)
+	}()
+
+	broken := "[ui.compose]\nagent = \"broken\"\n\n[ui.compose.agents.broken]\ncommand = [\"/usr/bin/false\"]\n"
+	_ = os.WriteFile(user, []byte(broken), filePerm)
+
+	onMain(s.ApplyUserSettings)
+	d.probe("open", "")
+	r.More.Broken = d.until(func(b composeBox) bool { return b.Phase == "stopped" })
+	d.probe("close", "")
+
+	home := filepath.Join(dir, "compose-empty-home")
+	_ = os.MkdirAll(home, 0o700)
+
+	env := map[string]string{"HOME": home, "PATH": "", "SHELL": ""}
+	saved := map[string]string{}
+
+	for k, v := range env {
+		saved[k] = os.Getenv(k)
+		_ = os.Setenv(k, v)
+	}
+
+	defer func() {
+		for k, v := range saved {
+			_ = os.Setenv(k, v)
+		}
+	}()
+
+	_ = os.WriteFile(user, []byte("[ui.compose]\nagent = \"auto\"\n"), filePerm)
+
+	onMain(s.ApplyUserSettings)
+	d.probe("open", "")
+	r.More.NoCLI = d.until(func(b composeBox) bool { return b.Phase == "stopped" })
+	d.probe("close", "")
+}
+
+func composeMoreChecks(rep *Report, r composeResult) {
+	m := r.More
+	multiPrompt := len(r.Prompts) > 2 && strings.Contains(r.Prompts[2], "<instruction>\n"+composeMultiline+"\n</instruction>")
+
+	rep.check("compose-multiline", m.InputMulti > m.InputOne && m.InputOne > 0 && multiPrompt,
+		"field %d px with one line, %d px with three; prompt carries the three lines: %v", m.InputOne, m.InputMulti, multiPrompt)
+	rep.check("compose-status-ready", strings.HasPrefix(m.ReadyMessage, "Compose ready in ") && !strings.Contains(m.ReadyMessage, "Edited") && m.ReadyPath &&
+		m.ReadyBack.Phase == "review", "message %q, back %v, phase %q", m.ReadyMessage, m.ReadyPath, m.ReadyBack.Phase)
+	rep.check("compose-status-failed", strings.Contains(m.FailedMessage, "Quota exceeded for today") && m.FailedPath &&
+		m.FailedBack.Error != nil && strings.Contains(m.FailedBack.Error.Text, "Quota exceeded"),
+		"message %q, back %v, box %+v", m.FailedMessage, m.FailedPath, m.FailedBack.Error)
+	rep.check("compose-model-picker", m.SegTitle == "✦ fake · Big 1" && len(m.SegModels) == 2 &&
+		strings.Contains(m.ModelFile, "model = \"small-1\"") && m.SegTitleAfter == "✦ fake · Small 1" &&
+		m.ModelBox.Agent != nil && m.ModelBox.Agent.Model == "Small 1",
+		"segment %q %q -> %q, file has model %v, box %+v", m.SegTitle, m.SegModels, m.SegTitleAfter,
+		strings.Contains(m.ModelFile, "small-1"), m.ModelBox.Agent)
+	rep.check("compose-retry-on-return", m.RetryMissing.Error != nil && m.RetryMissing.Error.Kind == "notfound" &&
+		m.RetrySoon.Retries == 0 && m.RetrySoon.Phase == "stopped" && m.RetryReady.Agent != nil && m.RetryReady.Retries == 1,
+		"missing %+v; at once: %d retries, %q; after the wait: %d retries, agent %v",
+		m.RetryMissing.Error, m.RetrySoon.Retries, m.RetrySoon.Phase, m.RetryReady.Retries, m.RetryReady.Agent != nil)
+	rep.check("compose-broken-cli", m.Broken.Error != nil && m.Broken.Error.Kind == "broken" &&
+		strings.Contains(m.Broken.Error.Text, "exited"), "box %+v", m.Broken.Error)
+	rep.check("compose-no-cli", m.NoCLI.Error != nil && m.NoCLI.Error.Kind == "nocli" &&
+		strings.HasPrefix(m.NoCLI.Error.Text, "No AI CLI found"), "box %+v", m.NoCLI.Error)
+}

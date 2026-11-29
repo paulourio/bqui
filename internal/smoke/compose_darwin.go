@@ -53,6 +53,11 @@ type composeBox struct {
 	Height     int    `json:"height"`
 	FocusInBox bool   `json:"focusInBox"`
 	Text       string `json:"text"`
+	// InputHeight is the instruction field's height; Retries counts the
+	// retries when bqui came back to the front.
+	InputHeight int    `json:"inputHeight"`
+	InputText   string `json:"inputText"`
+	Retries     int    `json:"retries"`
 }
 
 type composeResult struct {
@@ -74,10 +79,12 @@ type composeResult struct {
 	AgentsBefore, AgentsAfter              []compose.AgentStatus
 	OffFile, OffAgent                      string
 	OffBox                                 composeBox
-	Deletes                                int // session/delete calls the fake agent received
-	Prompts                                []string
-	Shots                                  []string
-	Err                                    string
+
+	More    composeMore
+	Deletes int // session/delete calls the fake agent received
+	Prompts []string
+	Shots   []string
+	Err     string
 }
 
 // composeScript is the fake agent's turns, in the order the flow sends.
@@ -91,6 +98,10 @@ var composeScript = fakeacp.Script{
 		{Hang: true},
 		{Chunks: []string{"<answer>It lists order IDs.</answer>"}},
 		{Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 20</replace_statement>"}},
+		// For the status bar: answers that arrive after the user moved to
+		// another query.
+		{DelayMS: 2000, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 30</replace_statement>"}},
+		{DelayMS: 2000, Error: &fakeacp.RPCError{Code: -32603, Message: "Quota exceeded for today"}},
 	},
 }
 
@@ -229,8 +240,13 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 	r.Stopped = d.probe("stop", "")
 	d.probe("close", "")
 
-	// A question gets a text answer and changes nothing.
-	d.ask("what does this query do?")
+	// A question gets a text answer and changes nothing. It spans three
+	// lines: the field grows with them, and they all reach the prompt.
+	d.probe("open", "")
+	d.until(func(b composeBox) bool { return b.Agent != nil })
+	r.More.InputOne = d.probe("type", "x").InputHeight
+	r.More.InputMulti = d.probe("type", composeMultiline).InputHeight
+	d.probe("send", composeMultiline)
 	r.Answer = d.until(func(b composeBox) bool { return b.Phase == "answer" || b.Phase == "stopped" })
 	d.probe("close", "")
 
@@ -246,7 +262,11 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 		return r.Deletes >= 4
 	})
 
-	composeSettingsFlow(s, d, user)
+	composeStatusFlow(s, d)
+	composeModelFlow(s, d, user)
+	composeSettingsFlow(s, d, user) // needs the agent the model step left warm
+	composeRetryFlow(s, d, user)
+	composeFailuresFlow(s, d, user)
 
 	return r
 }
@@ -345,6 +365,8 @@ func recordCounts(path string) (int, []string) {
 }
 
 func composeChecks(rep *Report, r composeResult) {
+	defer composeMoreChecks(rep, r)
+
 	rep.check("compose-probe", r.Err == "", "probe: %s", r.Err)
 	rep.check("compose-open", r.Opened.Open && r.Opened.Agent != nil && r.Opened.Phase == "typing" && r.Opened.FocusInBox && r.Opened.Height > 20,
 		"box open %v, phase %q, agent %v, focus in box %v, height %d, error %+v",
