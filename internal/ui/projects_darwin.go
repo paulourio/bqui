@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // maxProjectMenu caps the Add Project submenu (the rest via Other…).
@@ -69,4 +71,42 @@ func (s *Shell) AddProject(project string) {
 	}
 
 	s.status("Added " + project + " to the explorer.")
+}
+
+// projectMenuInput is what the billing project menus show.
+func (s *Shell) projectMenuInput() app.ProjectMenuInput {
+	return app.ProjectMenuInput{
+		Choices:  s.ProjectChoices(),
+		Billing:  s.settings.BillingProject,
+		Location: s.settings.Prefs.Location,
+		Loading:  s.projectsLoading,
+		Err:      s.projectsErr,
+	}
+}
+
+// fillProjectMenu replaces popup's items with a billing project menu;
+// each item's tag is its app.ProjectPick.
+func fillProjectMenu(popup objc.ID, items []app.ProjectMenuItem) {
+	objc.Msg(popup, "removeAllItems")
+	menu := objc.Msg(popup, "menu")
+
+	for _, it := range items {
+		if it.Separator {
+			objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
+
+			continue
+		}
+
+		item := objc.Msg(menu, "addItemWithTitle:action:keyEquivalent:", objc.String(it.Title), objc.SEL(0), objc.String(""))
+		objc.Msg(item, "setEnabled:", it.Enabled)
+		objc.Msg(item, "setTag:", int64(it.Pick))
+
+		if it.Checked {
+			objc.Msg(item, "setState:", int64(1)) // NSControlStateValueOn
+		}
+
+		if it.ToolTip != "" {
+			objc.Msg(item, "setToolTip:", objc.String(it.ToolTip))
+		}
+	}
 }

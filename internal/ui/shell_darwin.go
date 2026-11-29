@@ -403,13 +403,6 @@ func (s *Shell) saveSettings() {
 	}
 }
 
-// Project picker item tags (0 = a project).
-const (
-	pickEnterID = 1
-	pickRefresh = 2
-	pickNone    = 3
-)
-
 // LoadProjects lists the user's projects in the background for the picker.
 // Failures are explained in the results pane and offered for retry; a
 // project ID can always be typed in.
@@ -470,41 +463,7 @@ func (s *Shell) rebuildProjectPicker() {
 		return
 	}
 
-	objc.Msg(s.projects, "removeAllItems")
-	menu := objc.Msg(s.projects, "menu")
-
-	add := func(title string, enabled bool, tag int64, tip string) {
-		item := objc.Msg(menu, "addItemWithTitle:action:keyEquivalent:", objc.String(title), objc.SEL(0), objc.String(""))
-		objc.Msg(item, "setEnabled:", enabled)
-		objc.Msg(item, "setTag:", tag)
-
-		if tip != "" {
-			objc.Msg(item, "setToolTip:", objc.String(tip))
-		}
-	}
-
-	if s.settings.BillingProject == "" {
-		add("Choose billing project…", true, pickNone, "")
-	}
-
-	choices := s.ProjectChoices()
-	for _, p := range choices {
-		add(p, true, 0, "")
-	}
-
-	switch {
-	case s.projectsLoading:
-		add("Loading projects…", false, pickNone, "")
-	case s.projectsErr != nil:
-		pr := app.Explain(s.projectsErr)
-		add("⚠︎ "+pr.Title, false, pickNone, pr.Detail)
-	case len(choices) == 0:
-		add("No projects found", false, pickNone, "")
-	}
-
-	objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
-	add("Enter Project ID…", true, pickEnterID, "Use any project you can run BigQuery jobs in")
-	add("Refresh Project List", true, pickRefresh, "")
+	fillProjectMenu(s.projects, app.ProjectMenu(s.projectMenuInput(), false))
 
 	if s.settings.BillingProject != "" {
 		objc.Msg(s.projects, "selectItemWithTitle:", objc.String(s.settings.BillingProject))
@@ -518,10 +477,10 @@ func (s *Shell) onProjectPicked() {
 	tag := objc.Send[int64](item, "tag")
 	title := objc.GoString(objc.Msg(item, "title"))
 
-	switch tag {
-	case 0:
+	switch app.ProjectPick(tag) {
+	case app.PickProject:
 		s.SetBillingProject(title)
-	case pickEnterID:
+	case app.PickEnterID:
 		s.rebuildProjectPicker() // restore the selection while the prompt is up
 
 		if id, ok := appkit.Prompt("Billing Project", "Enter the ID of a project you can run BigQuery jobs in (for example my-project-123).", s.settings.BillingProject); ok {
@@ -529,9 +488,9 @@ func (s *Shell) onProjectPicked() {
 				s.SetBillingProject(id)
 			}
 		}
-	case pickRefresh:
+	case app.PickRefresh:
 		s.LoadProjects()
-	default:
+	default: // app.PickNone
 		s.rebuildProjectPicker()
 	}
 }
