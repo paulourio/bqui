@@ -1,6 +1,6 @@
 // Package chart computes what a chart view draws, without drawing it:
 // scales from data to pixels, axis ticks with labels that fit the pixel
-// extent, and (in later files) series downsampled to the pixel width.
+// extent, and series downsampled to the pixel width.
 // Labels are formatted by numfmt. It is UI-agnostic and tested on Linux.
 //
 // Axis functions are cheap and bounded (at most MaxFitPasses layouts of
@@ -8,10 +8,14 @@
 // Functions proportional to the data say so and run off the main thread.
 //
 // Every input is bounded: MaxTicks ticks per axis, MaxExtentPx points of
-// axis length, MaxInputPoints values read from a series.
+// axis length, MaxInputPoints values read from a series, MaxLabelRunes
+// runes measured per label.
 package chart
 
-import "math"
+import (
+	"math"
+	"unicode/utf8"
+)
 
 // Limits.
 const (
@@ -25,6 +29,10 @@ const (
 	MaxInputPoints = 1 << 20
 	// MaxFitPasses caps the layouts tried while fitting labels.
 	MaxFitPasses = 4
+	// MaxLabelRunes caps the runes of a label that are measured: a longer
+	// label (category labels come from STRING cells) is measured, and
+	// should be drawn, as ClipLabel returns it.
+	MaxLabelRunes = 256
 )
 
 const (
@@ -111,7 +119,23 @@ func (sp Space) extent() (float64, bool) {
 	return min(e, MaxExtentPx), true
 }
 
+// ClipLabel is s cut to MaxLabelRunes runes with an ellipsis, or s when
+// it is not longer. It reads at most MaxLabelRunes+1 runes of s.
+func ClipLabel(s string) string {
+	n := 0
+	for i := range s {
+		if n == MaxLabelRunes {
+			return s[:i] + "…"
+		}
+
+		n++
+	}
+
+	return s
+}
+
 func (sp Space) labelSize(s string) float64 {
+	s = ClipLabel(s)
 	if sp.LabelPx != nil {
 		return sp.LabelPx(s)
 	}
@@ -120,7 +144,7 @@ func (sp Space) labelSize(s string) float64 {
 		return defaultHeightPx
 	}
 
-	return defaultRunePx * float64(len([]rune(s)))
+	return defaultRunePx * float64(utf8.RuneCountInString(s))
 }
 
 func (sp Space) gap() float64 {

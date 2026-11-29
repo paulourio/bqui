@@ -2,7 +2,9 @@ package chart
 
 import (
 	"strconv"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestLabelStride(t *testing.T) {
@@ -36,5 +38,36 @@ func TestLabelStride(t *testing.T) {
 	huge := Space{ExtentPx: 10, LabelPx: func(string) float64 { return 1e6 }}
 	if k := LabelStride(short, 5, huge); k != 5 {
 		t.Errorf("labels wider than the axis: stride %d, want 5", k)
+	}
+}
+
+func TestLabelLengthBound(t *testing.T) {
+	t.Parallel()
+
+	at := strings.Repeat("é", MaxLabelRunes)
+	if ClipLabel(at) != at {
+		t.Error("a label of MaxLabelRunes runes was cut")
+	}
+
+	over := at + "x"
+	if got := ClipLabel(over); got != at+"…" {
+		t.Errorf("a label over MaxLabelRunes: %d runes", utf8.RuneCountInString(got))
+	}
+
+	var longest int
+
+	sp := Space{ExtentPx: 500, LabelPx: func(s string) float64 { longest = max(longest, len(s)); return 10 }}
+	huge := strings.Repeat("a", 8<<20)
+
+	if k := LabelStride(func(int) string { return huge }, 1000, sp); k < 1 || longest > 4*(MaxLabelRunes+1) {
+		t.Errorf("8 MiB labels: stride %d, measured %d bytes", k, longest)
+	}
+
+	if w := (Space{}).labelSize(huge); w != defaultRunePx*(MaxLabelRunes+1) {
+		t.Errorf("default measure of an 8 MiB label: %v", w)
+	}
+
+	if w := (Space{}).labelSize(at); w != defaultRunePx*MaxLabelRunes {
+		t.Errorf("default measure at the bound: %v", w)
 	}
 }

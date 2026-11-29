@@ -7,8 +7,9 @@ const maxStrideSample = 1000
 
 // LabelStride is k such that showing every k-th of n category labels
 // (labels(0), labels(k), …) keeps them from overlapping along sp, k ≥ 1.
-// It measures at most 1000 labels, evenly spaced when n is larger, so the
-// cost does not grow with n. Without room (an invalid extent) it is n.
+// It measures at most 1000 labels, evenly spaced when n is larger, each
+// cut to MaxLabelRunes runes, so the cost grows with neither n nor the
+// label length. Without room (an invalid extent) it is n.
 func LabelStride(labels func(i int) string, n int, sp Space) int {
 	if n <= 1 {
 		return 1
