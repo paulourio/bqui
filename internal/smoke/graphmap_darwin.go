@@ -1,0 +1,137 @@
+//go:build darwin
+
+package smoke
+
+import (
+	"math"
+	"path/filepath"
+	"strings"
+
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/plan"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+// Mouse event types (NSEventTypeLeftMouseDown, NSEventTypeLeftMouseDragged).
+const (
+	nsLeftMouseDown    = 1
+	nsLeftMouseDragged = 6
+	// minimapTolerance absorbs the clip view's pixel alignment.
+	minimapTolerance = 1.0
+)
+
+type minimapResult struct {
+	Nodes int
+	// FitShown: the overview at the smallest magnification, where the
+	// whole graph fits (the control). ZoomShown at 2×, where it does not.
+	FitShown, ZoomShown, ZoomOverflow bool
+	Geo                               plan.Minimap
+	// Where a click and then a drag in the overview should move the
+	// visible area's origin, and where it went.
+	ClickWant, ClickGot, DragWant, DragGot plan.Point
+	Shot                                   string
+	Err                                    string
+}
+
+// minimapFlow checks the execution graph's overview: hidden while the
+// graph fits, shown when it does not, and a click or a drag in it moves
+// the view there. It leaves the graph at 100%, scrolled to the top.
+func minimapFlow(s *ui.Shell, dir string) minimapResult {
+	var r minimapResult
+
+	magnify := func(m float64) {
+		objc.Msg(s.Graph.Scroll, "setMagnification:", m)
+		layoutWindow(s.Window)
+	}
+
+	onMain(func() {
+		s.SelectTab(ui.TabGraph)
+		layoutWindow(s.Window)
+		r.Nodes = s.Graph.Nodes()
+	})
+
+	if r.Nodes == 0 {
+		r.Err = "no plan in the graph"
+
+		return r
+	}
+
+	defer onMain(func() {
+		magnify(1)
+		objc.Msg(objc.Msg(s.Graph.Scroll, "contentView"), "scrollToPoint:", objc.Point{})
+		s.SelectTab(ui.TabResults)
+	})
+
+	onMain(func() {
+		magnify(objc.Send[float64](s.Graph.Scroll, "minMagnification"))
+		r.FitShown = s.Graph.MinimapShown()
+
+		magnify(2)
+		l := s.Graph.Layout()
+		r.ZoomOverflow = plan.Overflows(l.Width, l.Height, s.Graph.VisibleRect())
+		r.ZoomShown = s.Graph.MinimapShown()
+		r.Geo = s.Graph.Minimap()
+	})
+
+	// Click over the last stage, then drag to the first.
+	pan := func(typ uint64, id int64) (want, got plan.Point) {
+		onMain(func() {
+			n := s.Graph.Layout().Nodes[id]
+			at := r.Geo.ToMap(plan.Point{X: n.X + plan.NodeWidth/2, Y: n.Y + plan.NodeHeight/2})
+			v := s.Graph.VisibleRect()
+			want = r.Geo.PanTo(at, v.W, v.H)
+
+			sendMouse(s.Graph.MinimapView(), typ, objc.Point(at))
+
+			v = s.Graph.VisibleRect()
+			got = plan.Point{X: v.X, Y: v.Y}
+		})
+
+		return want, got
+	}
+
+	r.ClickWant, r.ClickGot = pan(nsLeftMouseDown, int64(r.Nodes-1))
+	r.DragWant, r.DragGot = pan(nsLeftMouseDragged, 0)
+
+	onMain(func() {
+		if err := capturePane(s.Graph.View, filepath.Join(dir, "pane-graph-minimap.png")); err != nil {
+			r.Shot = "✕ " + err.Error()
+		} else {
+			r.Shot = "pane-graph-minimap.png"
+		}
+	})
+
+	return r
+}
+
+// sendMouse delivers a left mouse event at p (view coordinates) to view,
+// as the window would. Call on the main thread.
+func sendMouse(view objc.ID, typ uint64, p objc.Point) {
+	win := objc.Msg(view, "window")
+	at := objc.Send[objc.Point](view, "convertPoint:toView:", p, objc.Nil)
+	ev := objc.Msg(objc.Cls("NSEvent"),
+		"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+		typ, at, uint64(0), float64(0), objc.Send[int64](win, "windowNumber"), objc.Nil, int64(0), int64(1), float32(1))
+
+	sel := "mouseDown:"
+	if typ == nsLeftMouseDragged {
+		sel = "mouseDragged:"
+	}
+
+	objc.Msg(view, sel, ev)
+}
+
+func minimapChecks(rep *Report, r minimapResult) {
+	near := func(a, b plan.Point) bool {
+		return math.Abs(a.X-b.X) <= minimapTolerance && math.Abs(a.Y-b.Y) <= minimapTolerance
+	}
+
+	rep.check("graph-minimap-visibility", r.Err == "" && !r.FitShown && r.ZoomOverflow && r.ZoomShown,
+		"%d nodes; shown when the graph fits: %v; at 2× overflows %v, shown %v %s",
+		r.Nodes, r.FitShown, r.ZoomOverflow, r.ZoomShown, r.Err)
+	rep.check("graph-minimap-click", r.Geo.Scale > 0 && near(r.ClickGot, r.ClickWant) && (r.ClickWant.X > 0 || r.ClickWant.Y > 0),
+		"click over the last stage: origin %+v, want %+v (scale %.3f)", r.ClickGot, r.ClickWant, r.Geo.Scale)
+	rep.check("graph-minimap-drag", near(r.DragGot, r.DragWant) && !near(r.DragGot, r.ClickGot),
+		"drag to the first stage: origin %+v, want %+v", r.DragGot, r.DragWant)
+	rep.check("graph-minimap-screenshot", r.Shot != "" && !strings.HasPrefix(r.Shot, "✕"), "%s", r.Shot)
+}
