@@ -24,6 +24,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
+	"github.com/paulourio/bqui/internal/fakeacp"
 	"github.com/paulourio/bqui/internal/logs"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/smoke"
@@ -40,6 +41,10 @@ func init() {
 	runtime.LockOSThread()
 }
 
+// fakeACPFlag runs the binary as the scripted ACP agent of the Compose
+// smoke checks (internal/fakeacp), so the VM needs no agent CLI.
+const fakeACPFlag = "--fake-acp"
+
 // smokeComposeDir keeps a smoke run's agent folders with its artifacts.
 func smokeComposeDir(smokeDir string) string {
 	if smokeDir == "" {
@@ -47,6 +52,13 @@ func smokeComposeDir(smokeDir string) string {
 	}
 
 	return filepath.Join(smokeDir, "compose")
+}
+
+// init turns the process into the fake agent before anything else runs.
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == fakeACPFlag {
+		os.Exit(fakeacp.Run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 }
 
 func main() {

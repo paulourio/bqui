@@ -1,0 +1,314 @@
+package smoke
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqlang/bqconfig"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/fakeacp"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+const (
+	composeSQL     = "SELECT order_id FROM orders;\n"
+	composeEdited  = "SELECT order_id FROM orders WHERE order_id > 10;\n"
+	composeTimeout = 20 * time.Second
+)
+
+// composeBox is what the page's composeProbe reports.
+type composeBox struct {
+	Open  bool   `json:"open"`
+	Phase string `json:"phase"`
+	Agent *struct {
+		Name  string `json:"name"`
+		Model string `json:"model"`
+	} `json:"agent"`
+	Error *struct {
+		Text string `json:"text"`
+		Kind string `json:"kind"`
+	} `json:"error"`
+	Label      string `json:"label"`
+	Summary    string `json:"summary"`
+	Review     int    `json:"review"`
+	Blocked    string `json:"blocked"`
+	Height     int    `json:"height"`
+	FocusInBox bool   `json:"focusInBox"`
+	Text       string `json:"text"`
+}
+
+type composeResult struct {
+	Opened     composeBox // after open, once the fake agent is ready
+	Review     composeBox // the edit under review
+	RunBlocked composeBox // Run (⌘↩ outside the box) during the review
+	RunStarted bool       // a run started anyway
+	Accepted   composeBox
+	SavedSQL   string // the workspace's text after Accept
+	Stopped    composeBox
+	Answer     composeBox
+	Discarding composeBox // the second edit under review
+	Discarded  composeBox // after Discard
+	Deletes    int        // session/delete calls the fake agent received
+	Prompts    []string
+	Shots      []string
+	Err        string
+}
+
+// composeScript is the fake agent's turns, in the order the flow sends.
+var composeScript = fakeacp.Script{
+	SessionCaps: []string{"delete"},
+	Turns: []fakeacp.Turn{
+		{ChunkDelayMS: 50, Chunks: []string{
+			"<summary>Kept orders above 10.</summary>\n<replace_statement>\n",
+			"SELECT order_id FROM orders WHERE order_id > 10\n", "</replace_statement>",
+		}},
+		{Hang: true},
+		{Chunks: []string{"<answer>It lists order IDs.</answer>"}},
+		{Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 20</replace_statement>"}},
+	},
+}
+
+// composeSetup writes the fake agent's script and a user file whose
+// [ui.compose] runs the bqui binary itself as that agent. It returns the
+// user file and the agent's record.
+func composeSetup(dir string) (user, record string, err error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", "", err
+	}
+
+	script := filepath.Join(dir, "compose-script.json")
+	record = filepath.Join(dir, "compose-record.jsonl")
+
+	b, err := json.Marshal(composeScript)
+	if err != nil {
+		return "", "", err
+	}
+
+	if err = os.WriteFile(script, b, filePerm); err != nil {
+		return "", "", err
+	}
+
+	user = filepath.Join(dir, "state", bqconfig.FileName)
+	conf := fmt.Sprintf("[ui.compose]\nagent = \"fake\"\n\n[ui.compose.agents.fake]\ncommand = [%q, %q, %q, %q, %q, %q]\n",
+		exe, "--fake-acp", "-script", script, "-record", record)
+
+	return user, record, os.WriteFile(user, []byte(conf), filePerm)
+}
+
+// composeDriver drives the box through the page's composeProbe.
+type composeDriver struct {
+	s   *ui.Shell
+	dir string
+	r   *composeResult
+}
+
+// probe runs one action and returns the box.
+func (d composeDriver) probe(do, text string) composeBox {
+	var box composeBox
+
+	raw, err := d.s.Editor.ProbeCompose(do, text, loadTimeout)
+	if err == nil {
+		_ = json.Unmarshal(raw, &box)
+	} else if d.r.Err == "" {
+		d.r.Err = err.Error()
+	}
+
+	return box
+}
+
+// until reads the box until cond holds, or composeTimeout passes.
+func (d composeDriver) until(cond func(composeBox) bool) composeBox {
+	deadline := time.Now().Add(composeTimeout)
+
+	for {
+		box := d.probe("", "")
+		if cond(box) || time.Now().After(deadline) {
+			return box
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// ask opens a box, waits for the agent and sends text.
+func (d composeDriver) ask(text string) {
+	d.probe("open", "")
+	d.until(func(b composeBox) bool { return b.Agent != nil || b.Phase == "stopped" })
+	d.probe("send", text)
+}
+
+// shot captures the window for a look at the box (not checked).
+func (d composeDriver) shot(name string) {
+	time.Sleep(settleDelay)
+	onMain(func() {
+		if err := appkit.WriteWindowPNG(d.s.Window, filepath.Join(d.dir, name)); err == nil {
+			d.r.Shots = append(d.r.Shots, name)
+		}
+	})
+}
+
+func settled(b composeBox) bool { return b.Phase == "review" || b.Phase == "stopped" }
+
+// composeFlow drives the Compose box against the bqui binary itself
+// running as the scripted fake agent (--fake-acp): open, an edit under
+// review, Run held during the review, Accept, Stop of a hanging request,
+// a text answer and Discard.
+func composeFlow(s *ui.Shell, dir string) composeResult {
+	var r composeResult
+
+	user, record, err := composeSetup(dir)
+	if err != nil {
+		r.Err = err.Error()
+
+		return r
+	}
+
+	defer func() {
+		_ = os.Remove(user)
+
+		onMain(s.ApplyUserSettings)
+	}()
+
+	onMain(s.ApplyUserSettings)
+	onMain(func() { s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(composeSQL) })
+
+	if !waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == composeSQL }) {
+		r.Err = "the query never reached the workspace"
+
+		return r
+	}
+
+	d := composeDriver{s: s, dir: dir, r: &r}
+
+	// Open: the fake agent starts while the user types.
+	d.probe("open", "")
+	r.Opened = d.until(func(b composeBox) bool { return b.Agent != nil || b.Phase == "stopped" })
+	d.shot("compose-open.png")
+
+	// Send: the edit arrives, is applied in place and waits for review.
+	d.probe("send", "keep orders above 10")
+	r.Review = d.until(settled)
+	d.shot("compose-review.png")
+
+	composeRunHeld(d)
+
+	r.Accepted = d.probe("accept", "")
+	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == composeEdited })
+	onMain(func() { r.SavedSQL = s.Workspace.Tab().SQL })
+
+	// Stop a request that never answers.
+	d.ask("make it faster")
+	d.until(func(b composeBox) bool { return b.Phase == "waiting" })
+	r.Stopped = d.probe("stop", "")
+	d.probe("close", "")
+
+	// A question gets a text answer and changes nothing.
+	d.ask("what does this query do?")
+	r.Answer = d.until(func(b composeBox) bool { return b.Phase == "answer" || b.Phase == "stopped" })
+	d.probe("close", "")
+
+	// Discard reverts the change through its tracked decorations.
+	d.ask("raise the bound")
+	r.Discarding = d.until(settled)
+	r.Discarded = d.probe("discard", "")
+
+	// Closed boxes delete their sessions in the background.
+	waitMain(5*time.Second, func() bool {
+		r.Deletes, r.Prompts = recordCounts(record)
+
+		return r.Deletes >= 4
+	})
+
+	return r
+}
+
+// composeRunHeld runs from the query text during a review: nothing may
+// run, and the box asks to accept first. (⌘↩ inside the box would
+// accept instead.)
+func composeRunHeld(d composeDriver) {
+	onMain(d.s.Editor.Focus)
+	d.until(func(b composeBox) bool { return !b.FocusInBox })
+
+	var before *app.Run
+
+	onMain(func() { before = d.s.Results.Current(); d.s.Editor.RequestRun(false) })
+
+	d.r.RunBlocked = d.until(func(b composeBox) bool { return b.Blocked != "" })
+
+	time.Sleep(300 * time.Millisecond) // a run the page did start would show by now
+
+	onMain(func() { d.r.RunStarted = d.s.Results.Current() != before })
+}
+
+// recordCounts reads the fake agent's record: session/delete calls and
+// the prompt texts.
+func recordCounts(path string) (int, []string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil
+	}
+
+	deletes := 0
+
+	var prompts []string
+
+	for line := range strings.SplitSeq(string(b), "\n") {
+		var m struct {
+			Method string `json:"method"`
+			Params struct {
+				Prompt []struct {
+					Text string `json:"text"`
+				} `json:"prompt"`
+			} `json:"params"`
+		}
+
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+
+		switch m.Method {
+		case "session/delete":
+			deletes++
+		case "session/prompt":
+			if len(m.Params.Prompt) > 0 {
+				prompts = append(prompts, m.Params.Prompt[0].Text)
+			}
+		}
+	}
+
+	return deletes, prompts
+}
+
+func composeChecks(rep *Report, r composeResult) {
+	rep.check("compose-probe", r.Err == "", "probe: %s", r.Err)
+	rep.check("compose-open", r.Opened.Open && r.Opened.Agent != nil && r.Opened.Phase == "typing" && r.Opened.FocusInBox && r.Opened.Height > 20,
+		"box open %v, phase %q, agent %v, focus in box %v, height %d, error %+v",
+		r.Opened.Open, r.Opened.Phase, r.Opened.Agent != nil, r.Opened.FocusInBox, r.Opened.Height, r.Opened.Error)
+	rep.check("compose-review", r.Review.Phase == "review" && r.Review.Review == 1 && r.Review.Text == composeEdited &&
+		r.Review.Summary == "Kept orders above 10." && r.Review.Label == "Replacing statement",
+		"phase %q, %d changes, summary %q, label %q, text %q, error %+v",
+		r.Review.Phase, r.Review.Review, r.Review.Summary, r.Review.Label, r.Review.Text, r.Review.Error)
+
+	prompted := len(r.Prompts) > 0 && strings.Contains(r.Prompts[0], "⟦STMT⟧SELECT order_id FROM orders⟦/STMT⟧") &&
+		strings.Contains(r.Prompts[0], "keep orders above 10")
+	rep.check("compose-prompt", prompted, "first prompt has the statement markers and the instruction: %v", prompted)
+	rep.check("compose-run-held", !r.RunStarted && r.RunBlocked.Phase == "review" && strings.Contains(r.RunBlocked.Blocked, "Accept"),
+		"run started %v, phase %q, message %q", r.RunStarted, r.RunBlocked.Phase, r.RunBlocked.Blocked)
+	rep.check("compose-accept", !r.Accepted.Open && r.Accepted.Text == composeEdited && r.SavedSQL == composeEdited,
+		"box open %v, text %q, saved %q", r.Accepted.Open, r.Accepted.Text, r.SavedSQL)
+	rep.check("compose-stop", r.Stopped.Phase == "stopped" && r.Stopped.Error != nil && r.Stopped.Error.Text == "Stopped",
+		"phase %q, error %+v", r.Stopped.Phase, r.Stopped.Error)
+	rep.check("compose-answer", r.Answer.Phase == "answer" && r.Answer.Text == composeEdited,
+		"phase %q, text unchanged %v, error %+v", r.Answer.Phase, r.Answer.Text == composeEdited, r.Answer.Error)
+	rep.check("compose-discard", r.Discarding.Phase == "review" && strings.Contains(r.Discarding.Text, "> 20") &&
+		!r.Discarded.Open && r.Discarded.Text == composeEdited,
+		"under review %q (%q), after discard open %v, text %q", r.Discarding.Phase, r.Discarding.Text, r.Discarded.Open, r.Discarded.Text)
+	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
+}
