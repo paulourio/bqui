@@ -84,3 +84,55 @@ func TestDurationAxisLabels(t *testing.T) {
 	huge := DurationAxis(Domain{-math.MaxFloat64, math.MaxFloat64}, numfmt.Nanos, Space{ExtentPx: 300}, LinearOptions{Nice: true})
 	checkTicks(t, huge)
 }
+
+// TestDurationAxisDistinct: sub-second steps past a minute, and
+// sub-minute steps past a day, keep neighbouring labels apart.
+func TestDurationAxisDistinct(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		d     Domain
+		unit  numfmt.TimeUnit
+		first string // expected first label, "" to skip
+	}{
+		{Domain{1000, 1000.003}, numfmt.Seconds, ""},
+		{Domain{3600, 3600.5}, numfmt.Seconds, "1h"},
+		{Domain{59000, 61000}, numfmt.Millis, ""},
+		{Domain{10.001, 10.003}, numfmt.Seconds, ""},
+		{Domain{86400, 86400 + 120}, numfmt.Seconds, ""},
+		{Domain{86400, 86400.5}, numfmt.Seconds, ""},
+		{Domain{0, 90}, numfmt.Seconds, "0s"}, // ordinary axes keep Units labels
+	}
+
+	for _, c := range cases {
+		a := DurationAxis(c.d, c.unit, Space{ExtentPx: 600}, LinearOptions{})
+		checkTicks(t, a)
+		checkLabels(t, a)
+
+		if c.first != "" && a.Ticks[0].Label != c.first {
+			t.Errorf("%+v: labels %s", c.d, labelsOf(a))
+		}
+	}
+}
+
+func FuzzDurationAxis(f *testing.F) {
+	f.Add(1000.0, 0.003, uint8(3), 600.0)
+	f.Add(59000.0, 2000.0, uint8(0), 600.0)
+	f.Add(0.0, 90.0, uint8(3), 300.0)
+	f.Add(86400.0, 0.5, uint8(3), 900.0)
+	f.Add(-1e300, 1e300, uint8(1), 100.0)
+
+	f.Fuzz(func(t *testing.T, lo, span float64, unit uint8, ext float64) {
+		u := numfmt.TimeUnit(unit % 7)
+		a := DurationAxis(Domain{lo, lo + math.Abs(span)}, u, Space{ExtentPx: ext}, LinearOptions{Nice: unit&8 != 0})
+		checkTicks(t, a)
+
+		// Labels stay distinct while the step is a representable count
+		// of fraction digits (MaxDecimals of a second) and the values have
+		// at most 40 digits of nanoseconds (about 10^26 days), beyond
+		// which numfmt writes durations in scientific notation.
+		if a.Step*unitNs[u]/1e9 >= 1e-30 && max(math.Abs(lo), math.Abs(lo+span))*unitNs[u] < 1e40 {
+			checkLabels(t, a)
+		}
+	})
+}

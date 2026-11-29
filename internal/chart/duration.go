@@ -2,6 +2,8 @@ package chart
 
 import (
 	"math"
+	"strconv"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/numfmt"
 )
@@ -87,7 +89,8 @@ func multiplesIn(lo, hi, st float64) ([]float64, bool) {
 		}
 	}
 
-	return vs, true
+	// Rounding of lo/st and hi/st can let a neighbouring index in.
+	return vs, len(vs) <= MaxTicks
 }
 
 // niceMultiples extends [lo, hi] to multiples of st; an end that would
@@ -157,11 +160,70 @@ func DurationAxis(d Domain, unit numfmt.TimeUnit, sp Space, o LinearOptions) Axi
 	return sp.fit(ext, w0, func(n int) layout {
 		nlo, nhi, st, vs := durLayout(lo, hi, n, u, o.Nice)
 
-		labels := make([]string, len(vs))
+		return layout{lo: nlo, hi: nhi, values: vs, labels: durLabels(unit, u, st, vs), step: st}
+	})
+}
+
+// durLabels labels ticks as Units durations, unless neighbours would share
+// a label (Units rounds to whole seconds from a minute, and to minutes
+// from a day). Then it tries, in order: Units with the step's decimals of
+// a second (below a day), one pinned unit with the step's decimals (below
+// a minute: "10.0015s"), and Clock with the step's decimals.
+func durLabels(unit numfmt.TimeUnit, u, st float64, vs []float64) []string {
+	maxAbs := 0.0
+	for _, v := range vs {
+		maxAbs = max(maxAbs, math.Abs(v))
+	}
+
+	dec := stepDecimals(st * u / 1e9)
+	units := numfmt.Duration(unit, numfmt.Units)
+	specs := []numfmt.Spec{units}
+
+	switch maxNs := maxAbs * u; {
+	case maxNs < 60e9:
+		specs = append(specs, numfmt.Duration(unit, numfmt.Compact).ForTicks(st, maxAbs))
+	case maxNs < nsPerDay:
+		specs = append(specs, units.WithDecimals(dec))
+	}
+
+	specs = append(specs, numfmt.Duration(unit, numfmt.Clock).WithDecimals(dec))
+
+	var labels []string
+
+	for _, spec := range specs {
+		labels = make([]string, len(vs))
 		for i, v := range vs {
 			labels[i] = label(spec, v)
 		}
 
-		return layout{lo: nlo, hi: nhi, values: vs, labels: labels, step: st}
-	})
+		if distinct(labels) {
+			break
+		}
+	}
+
+	return labels
+}
+
+func distinct(labels []string) bool {
+	for i := 1; i < len(labels); i++ {
+		if labels[i] == labels[i-1] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// stepDecimals is the fraction digits of x read to twelve significant
+// digits (0.25 → 2, 30 → 0).
+func stepDecimals(x float64) int {
+	if !(x > 0) || math.IsInf(x, 0) {
+		return 0
+	}
+
+	mant, exp, _ := strings.Cut(strconv.FormatFloat(x, 'e', 11, 64), "e")
+	digits := strings.TrimRight(strings.Replace(mant, ".", "", 1), "0")
+	e, _ := strconv.Atoi(exp)
+
+	return max(0, len(digits)-1-e)
 }
