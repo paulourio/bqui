@@ -849,7 +849,7 @@ type workspaceResult struct {
 	FileRuns, OtherFileRuns             int
 	RunsTab                             string
 	HistoryTab                          int
-	HistoryScopes                       []string
+	HistoryScopes, HistoryColumns       []string
 }
 
 func workspaceFlow(s *ui.Shell) workspaceResult {
@@ -942,6 +942,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 		s.ShowHistory()
 		r.HistoryTab = s.Tabs().Selected()
 		r.HistoryScopes = s.History.ScopeLabels()
+		r.HistoryColumns = s.History.Table.ColumnIDs()
 		s.SelectTab(ui.TabResults)
 	})
 
@@ -1300,6 +1301,8 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 		"runs of reports/Untitled-1 %d (tab %q); smoke query %d", r.FileRuns, r.RunsTab, r.OtherFileRuns)
 	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ History selected tab %d", r.HistoryTab)
 	rep.check("history-scopes", slices.Equal(r.HistoryScopes, []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
+	rep.check("history-columns", slices.Equal(r.HistoryColumns, []string{"state", "job", "created", "duration", "processed", "statement", "query", "user"}),
+		"columns %q", r.HistoryColumns)
 }
 
 func exportChecks(rep *Report, r exportResult) {

@@ -624,6 +624,18 @@ func (t *Table) ScrollToTop() {
 	}
 }
 
+// ColumnIDs returns the column identifiers in display order.
+func (t *Table) ColumnIDs() []string {
+	cols := objc.Msg(t.View, "tableColumns")
+	ids := make([]string, objc.Send[uint64](cols, "count"))
+
+	for i := range ids {
+		ids[i] = t.columnID(objc.Msg(cols, "objectAtIndex:", uint64(i)))
+	}
+
+	return ids
+}
+
 // ClickedColumn returns the identifier of the last clicked column ("" if none).
 func (t *Table) ClickedColumn() string {
 	i := objc.Send[int64](t.View, "clickedColumn")

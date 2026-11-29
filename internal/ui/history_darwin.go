@@ -90,13 +90,13 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	})
 	p.Table.SetColumns([]appkit.TableColumn{
 		{ID: "state", Title: "", Width: 24, MinWidth: 20},
+		{ID: "job", Title: "Job ID", Width: 260},
 		{ID: "created", Title: "Created", Width: 150},
 		{ID: "duration", Title: "Duration", Width: 80},
 		{ID: "processed", Title: "Processed", Width: 90},
 		{ID: "statement", Title: "Statement", Width: 90},
-		{ID: "user", Title: "User", Width: 160},
 		{ID: "query", Title: "Query", Width: 420},
-		{ID: "job", Title: "Job ID", Width: 260},
+		{ID: "user", Title: "User", Width: 160},
 	})
 
 	p.scope = appkit.NewSegmented(historyScopes, func(int) { p.Reload() })
