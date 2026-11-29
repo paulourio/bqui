@@ -2,6 +2,8 @@ package chart
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 )
@@ -10,14 +12,21 @@ import (
 // or a 4K one at 2×); its output is at most 4 × (MaxColumns + 2) points.
 const MaxColumns = 8192
 
+// ErrBadDomain reports an x domain that is not finite or has Min > Max.
+var ErrBadDomain = errors.New("chart: invalid x domain")
+
 // Point is a data point in data units.
 type Point struct{ X, Y float64 }
 
 // Line is a downsampled series ready to draw.
 type Line struct {
-	Segments  [][]Point // in x order; a new segment starts after each gap
-	Read      int       // input points used
-	Truncated bool      // the input had more than MaxInputPoints
+	Segments [][]Point // in x order; a new segment starts after each gap
+	Read     int       // input points used
+	// Truncated reports a series of more than MaxInputPoints points,
+	// whether Downsample was handed them or a Builder refused them
+	// (Builder.Downsample). It is the one flag the view checks to say
+	// "Chart shows the first 1,048,576 rows".
+	Truncated bool
 }
 
 // Builder collects a series up to MaxInputPoints, off the main thread.
@@ -42,6 +51,15 @@ func (b *Builder) Add(x, y float64) bool {
 
 // Refused counts the points Add turned away.
 func (b *Builder) Refused() int { return b.refused }
+
+// Downsample is Downsample of the collected series, with Truncated also
+// set when Add refused points. The builder must not be used afterwards.
+func (b *Builder) Downsample(x Domain, columns int) (Line, error) {
+	l, err := Downsample(b.xs, b.ys, x, columns)
+	l.Truncated = l.Truncated || b.refused > 0
+
+	return l, err
+}
 
 // Series returns the collected points, shared rather than copied; the
 // builder must not be used afterwards.
@@ -146,11 +164,17 @@ func walkOrder(xs []float64) []int32 {
 // Unordered x is sorted (stable) first; then only non-finite y are gaps.
 //
 // It reads at most MaxInputPoints (setting Truncated beyond) and clamps
-// columns to [1, MaxColumns]. It is proportional to the input: call it
-// off the main thread.
-func Downsample(xs, ys []float64, x Domain, columns int) Line {
+// columns to [1, MaxColumns]. A non-finite or reversed x domain is
+// ErrBadDomain, with an empty line. It is proportional to the input: call
+// it off the main thread.
+func Downsample(xs, ys []float64, x Domain, columns int) (Line, error) {
 	n := min(len(xs), len(ys))
 	line := Line{Read: min(n, MaxInputPoints), Truncated: n > MaxInputPoints}
+
+	if !x.valid() {
+		return line, fmt.Errorf("%w: [%v, %v]", ErrBadDomain, x.Min, x.Max)
+	}
+
 	xs, ys = xs[:line.Read], ys[:line.Read]
 	columns = min(max(columns, 1), MaxColumns)
 
@@ -205,5 +229,5 @@ func Downsample(xs, ys []float64, x Domain, columns int) Line {
 		line.Segments = append(line.Segments, seg)
 	}
 
-	return line
+	return line, nil
 }
