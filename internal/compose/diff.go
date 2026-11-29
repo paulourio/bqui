@@ -29,8 +29,23 @@ func splitLines(s string) []string {
 	return lines
 }
 
-// diffLines returns the hunks turning a into b, in order.
+// diffLines returns the hunks turning a into b, in order. The common
+// prefix and suffix are trimmed by comparing lines first, so only the
+// differing middle is interned: an edit in a large query hashes a few
+// lines, not all of them.
 func diffLines(a, b []string) []hunk {
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+
+	a, b = a[pre:len(a)-suf], b[pre:len(b)-suf]
+
 	ids := map[string]int{}
 	intern := func(ls []string) []int {
 		out := make([]int, len(ls))
@@ -47,19 +62,7 @@ func diffLines(a, b []string) []hunk {
 		return out
 	}
 
-	x, y := intern(a), intern(b)
-
-	pre := 0
-	for pre < len(x) && pre < len(y) && x[pre] == y[pre] {
-		pre++
-	}
-
-	suf := 0
-	for suf < len(x)-pre && suf < len(y)-pre && x[len(x)-1-suf] == y[len(y)-1-suf] {
-		suf++
-	}
-
-	mid := myers(x[pre:len(x)-suf], y[pre:len(y)-suf])
+	mid := myers(intern(a), intern(b))
 	for i := range mid {
 		mid[i].A0 += pre
 		mid[i].A1 += pre
