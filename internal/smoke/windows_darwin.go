@@ -27,6 +27,11 @@ type windowsResult struct {
 	BothThemed      bool
 	Closed          bool
 	WindowsAfter    int
+	Sync            windowsSyncResult
+	// Whether every closed window was freed at three points: the start
+	// (after the keys phase's ⌘N window), after the window that ran a
+	// query closed, and after the sync flow's windows closed.
+	FreedAtStart, FreedAfterRun, FreedAfterSync bool
 
 	// Before and after the open/close cycles.
 	Cycles                    int
@@ -39,6 +44,12 @@ type windowsResult struct {
 	RegistriesAfter           []appkit.RegistryStat
 	HeapBeforeMB, HeapAfterMB float64
 	FootBeforeKB, FootAfterKB int64
+	StoresBefore, StoresAfter int
+	SettledBefore             bool // every closed window was freed before the counts
+	SettledAfter              bool
+	// AppKit's windows when a settle wait timed out (diagnostics).
+	Lingering []string
+	Shells    int // empty closed windows AppKit still keeps
 }
 
 // openWindow opens a window from s (⌘N) and waits for its editor.
@@ -76,6 +87,8 @@ func liveHeapMB() float64 {
 // times and records what is left.
 func windowsFlow(s *ui.Shell) windowsResult {
 	var r windowsResult
+
+	r.FreedAtStart = waitMain(windowSettleTimeout, func() bool { return windowsFreed(s) })
 
 	w := openWindow(s)
 	if w == nil {
@@ -122,7 +135,10 @@ func windowsFlow(s *ui.Shell) windowsResult {
 	})
 	onMain(func() { s.ApplyTheme(before) })
 
+	r.Sync = windowsSyncFlow(s, w)
+	r.FreedAfterSync = waitMain(windowSettleTimeout, func() bool { return len(s.Windows()) == 2 && windowsFreed(s) })
 	r.Closed = closeWindow(w)
+	r.FreedAfterRun = waitMain(windowSettleTimeout, func() bool { return windowsFreed(s) })
 
 	onMain(func() { r.WindowsAfter = len(s.Windows()) })
 
@@ -139,11 +155,13 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 	}
 
 	time.Sleep(time.Second) // WebKit ends the page's process asynchronously
+	r.SettledBefore = waitMain(windowSettleTimeout, func() bool { return windowsFreed(s) })
 
 	onMain(func() {
 		r.TargetsBefore = objc.TargetCount()
 		r.WebBefore[0], r.WebBefore[1] = webkit.Owners()
 		r.RegistriesBefore = appkit.RegistryStats()
+		r.StoresBefore = s.CatalogStores()
 	})
 
 	r.GoroutinesBefore = runtime.NumGoroutine()
@@ -159,7 +177,13 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 		r.Cycles++
 	}
 
-	time.Sleep(time.Second)
+	r.SettledAfter = waitMain(windowSettleTimeout, func() bool { return windowsFreed(s) })
+
+	onMain(func() { r.Shells = lingeringShells(s) })
+
+	if !r.SettledBefore || !r.SettledAfter {
+		onMain(func() { r.Lingering = appWindows(s) })
+	}
 
 	r.GoroutinesAfter = runtime.NumGoroutine()
 	r.HeapAfterMB = liveHeapMB()
@@ -169,6 +193,7 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 		r.TargetsAfter = objc.TargetCount()
 		r.WebAfter[0], r.WebAfter[1] = webkit.Owners()
 		r.RegistriesAfter = appkit.RegistryStats()
+		r.StoresAfter = s.CatalogStores()
 	})
 }
 
@@ -177,15 +202,20 @@ func windowsChecks(rep *Report, r windowsResult) {
 		"opened %d, %d windows, new query in the same workbook %v, own tab %v", r.Opened, r.Windows, r.SameWorkbook, r.OwnTab)
 	rep.check("windows-run-both", r.BothRan && r.RunsDiffer, "both windows ran %v, separate results %v", r.BothRan, r.RunsDiffer)
 	rep.check("windows-theme-both", r.BothThemed, "Midnight reached both editors: %v", r.BothThemed)
-	rep.check("windows-close", r.Closed && r.WindowsAfter == 1, "closed %v, %d windows left", r.Closed, r.WindowsAfter)
-	rep.check("windows-cycles", r.Cycles == windowCycles && r.WebAfter == r.WebBefore &&
+	rep.check("windows-close", r.Closed && r.WindowsAfter == 1 && r.FreedAtStart && r.FreedAfterSync && r.FreedAfterRun,
+		"closed %v, %d windows left; closed windows freed at the start %v, after the sync windows %v, after the run window %v",
+		r.Closed, r.WindowsAfter, r.FreedAtStart, r.FreedAfterSync, r.FreedAfterRun)
+	windowsSyncChecks(rep, r.Sync)
+	rep.check("windows-cycles", r.Cycles == windowCycles && r.SettledBefore && r.SettledAfter && r.WebAfter == r.WebBefore &&
 		r.GoroutinesAfter <= r.GoroutinesBefore+windowGoroutineSlack &&
-		r.TargetsAfter <= r.TargetsBefore+windowTargetSlack && len(grownRegistries(r)) == 0,
-		"%d cycles; web handlers %v → %v; goroutines %d → %d; targets %d → %d; heap %.1f → %.1f MB; "+
-			"footprint %d → %d KB; grown registries %v; registries %+v",
-		r.Cycles, r.WebBefore, r.WebAfter, r.GoroutinesBefore, r.GoroutinesAfter,
+		len(grownRegistries(r)) == 0 &&
+		r.StoresAfter <= r.StoresBefore && r.Shells <= maxLingeringShells,
+		"%d cycles (closed windows freed before %v, after %v); web handlers %v → %v; goroutines %d → %d; targets %d → %d; heap %.1f → %.1f MB; "+
+			"footprint %d → %d KB; catalog stores %d → %d; empty windows AppKit keeps %d; AppKit windows %q; "+
+			"grown registries %v; registries %+v",
+		r.Cycles, r.SettledBefore, r.SettledAfter, r.WebBefore, r.WebAfter, r.GoroutinesBefore, r.GoroutinesAfter,
 		r.TargetsBefore, r.TargetsAfter, r.HeapBeforeMB, r.HeapAfterMB,
-		r.FootBeforeKB, r.FootAfterKB, grownRegistries(r), r.RegistriesAfter)
+		r.FootBeforeKB, r.FootAfterKB, r.StoresBefore, r.StoresAfter, r.Shells, r.Lingering, grownRegistries(r), r.RegistriesAfter)
 }
 
 // grownRegistries names the registries with more live entries after the
@@ -200,7 +230,7 @@ func grownRegistries(r windowsResult) []string {
 	var grown []string
 
 	for _, st := range r.RegistriesAfter {
-		if st.Live > before[st.Name] {
+		if st.Live > before[st.Name]+registrySlack[st.Name] {
 			grown = append(grown, fmt.Sprintf("%s %d→%d", st.Name, before[st.Name], st.Live))
 		}
 	}
@@ -208,9 +238,79 @@ func grownRegistries(r windowsResult) []string {
 	return grown
 }
 
-// windowTargetSlack allows for targets of app-wide controls rebuilt while
-// windows come and go (the main menu is rebuilt for the main window).
-const windowTargetSlack = 10
+// windowsFreed reports whether every closed window's content is gone: each
+// window's toolbar state lives exactly as long as its toolbar, which Close
+// detaches with the views. Main thread.
+func windowsFreed(s *ui.Shell) bool {
+	return liveEntries("toolbars") == len(s.Windows())
+}
+
+// lingeringShells counts closed windows whose (empty) window object AppKit
+// still keeps: each window's delegate and key handler live as long as the
+// window object. Main thread.
+func lingeringShells(s *ui.Shell) int {
+	return liveEntries("windowDelegates") - len(s.Windows())
+}
+
+func liveEntries(name string) int {
+	for _, st := range appkit.RegistryStats() {
+		if st.Name == name {
+			return st.Live
+		}
+	}
+
+	return -1
+}
+
+// registrySlack is the growth each registry may show over the cycles. The
+// window delegates and key handlers follow the window object, not its
+// content: they vary with the empty windows AppKit keeps
+// (lingeringShells), which is bounded separately. Targets and commands
+// vary by one main menu (menuTargetSlack, menuCommandSlack). Every other registry must come back
+// to its count.
+var registrySlack = map[string]int{
+	"windowDelegates": maxLingeringShells,
+	"keyHandlers":     maxLingeringShells,
+	"targets":         menuTargetSlack,
+	"commands":        menuCommandSlack,
+}
+
+// maxLingeringShells is how many empty closed windows AppKit may keep: in
+// the VM it keeps at most one, after windows close in quick succession,
+// and lets it go later.
+const maxLingeringShells = 2
+
+// appWindows describes the windows AppKit still lists: title, visible,
+// whether bqui still has it open, and its retain count. Main thread.
+func appWindows(s *ui.Shell) []string {
+	open := map[objc.ID]bool{}
+	for _, w := range s.Windows() {
+		open[w.Window] = true
+	}
+
+	var out []string
+
+	for _, w := range objc.ArrayItems(objc.Msg(s.NSApp, "windows")) {
+		out = append(out, fmt.Sprintf("%s visible=%v open=%v rc=%d",
+			objc.GoString(objc.Msg(w, "title")), objc.Send[bool](w, "isVisible"), open[w],
+			objc.Send[uint64](w, "retainCount")))
+	}
+
+	return out
+}
+
+// windowSettleTimeout bounds the wait for closed windows to go.
+const windowSettleTimeout = 10 * time.Second
+
+// The main menu is rebuilt for each window that becomes main, and AppKit
+// keeps the menu it replaced for a while, so either count may include one
+// extra main menu: 39 targets and 9 commands today. A window that leaks
+// three targets or one command shows over the slack after the 20 cycles;
+// the view registries, which have no slack, catch a leaked view tree.
+const (
+	menuTargetSlack  = 50
+	menuCommandSlack = 15
+)
 
 // windowGoroutineSlack allows for goroutines that come and go on their own
 // (timers, the watchdog) between the two counts.

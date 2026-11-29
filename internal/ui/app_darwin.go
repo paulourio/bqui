@@ -124,6 +124,10 @@ func (a *App) Main() *Shell {
 	return a.last
 }
 
+// CatalogStores reports how many shared catalog stores are open (smoke
+// checks).
+func (a *App) CatalogStores() int { return a.stores.Len() }
+
 // Windows lists the open windows in the order they opened.
 func (a *App) Windows() []*Shell { return slices.Clone(a.windows) }
 

@@ -158,6 +158,7 @@ type EditorPane struct {
 	objectLookups int
 	objectOpens   int
 	appliedTheme  string
+	configured    bqconfig.LSPOptions // the options ConfigureLSP sent last (main thread)
 	consoleErrors []string
 	bootError     string
 }
@@ -391,6 +392,8 @@ func (p *EditorPane) ReplaceText(doc, text string) {
 // ConfigureLSP sends bqls the options bqui controls. bqls replaces its
 // client settings on every notification, so all of them are sent each time.
 func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
+	p.configured = *o
+
 	settings := map[string]any{
 		"default_project": o.DefaultProject, "bigquery_api_enabled": o.BigQueryAPIEnabled,
 		"default_dataset": o.DefaultDataset,
@@ -402,6 +405,10 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 
 	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})
 }
+
+// Configured returns the options ConfigureLSP sent bqls last (smoke
+// checks). Main thread.
+func (p *EditorPane) Configured() bqconfig.LSPOptions { return p.configured }
 
 // RequestRun asks the page for the current text/selection and triggers OnRun.
 func (p *EditorPane) RequestRun(atCursor bool) {
