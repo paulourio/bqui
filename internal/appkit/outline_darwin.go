@@ -681,12 +681,34 @@ func (o *Outline) rebuildMenu(menu objc.ID) {
 		}
 
 		mi := buildItem(it)
-		if it.Run != nil {
-			o.targets = append(o.targets, objc.Msg(mi, "target"))
-		}
+		o.targets = appendMenuTargets(o.targets, mi, it)
 
 		objc.Msg(menu, "addItem:", mi)
 	}
+}
+
+// appendMenuTargets appends the Go targets of mi (built from it) and of its
+// submenu items, so the next rebuild releases them all. buildMenu adds one
+// NSMenuItem per item (separators included), so indices match.
+func appendMenuTargets(out []objc.ID, mi objc.ID, it MenuItem) []objc.ID {
+	if it.Run != nil {
+		out = append(out, objc.Msg(mi, "target"))
+	}
+
+	if it.Submenu == nil {
+		return out
+	}
+
+	sub := objc.Msg(mi, "submenu")
+	for i, child := range it.Submenu.Items {
+		if child.separator() {
+			continue
+		}
+
+		out = appendMenuTargets(out, objc.Msg(sub, "itemAtIndex:", int64(i)), child)
+	}
+
+	return out
 }
 
 func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {

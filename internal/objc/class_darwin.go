@@ -130,6 +130,14 @@ func (r *Registry[T]) Delete(id ID) {
 	delete(r.m, id)
 }
 
+// Len is how many instances have state (tests: leak checks).
+func (r *Registry[T]) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return len(r.m)
+}
+
 // ActionSelector is the selector sent to targets created by NewTarget.
 const ActionSelector = "invoke:"
 
@@ -175,6 +183,9 @@ func NewTarget(fn func(sender ID)) ID {
 
 	return t
 }
+
+// TargetCount is how many targets made by NewTarget are alive (tests).
+func TargetCount() int { return targets.Len() }
 
 // ReleaseTarget forgets fn and releases the target.
 func ReleaseTarget(t ID) {
