@@ -1,0 +1,86 @@
+package chart
+
+import (
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/numfmt"
+)
+
+func labelsOf(a Axis) string {
+	out := make([]string, len(a.Ticks))
+	for i, tk := range a.Ticks {
+		out[i] = tk.Label
+	}
+
+	return strings.Join(out, ", ")
+}
+
+func TestDurationAxis(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		d     Domain
+		unit  numfmt.TimeUnit
+		ext   float64
+		steps []float64 // acceptable steps in the unit
+		want  string    // labels, when one layout is expected
+	}{
+		{Domain{0, 90000}, numfmt.Millis, 600, []float64{10000, 15000}, "0s, 10s, 20s, 30s, 40s, 50s, 1m, 1m 10s, 1m 20s, 1m 30s"},
+		{Domain{0, 90}, numfmt.Seconds, 300, []float64{30}, "0s, 30s, 1m, 1m 30s"},
+		{Domain{0, 7200}, numfmt.Seconds, 600, []float64{600, 900}, ""},
+		{Domain{0, 0.8}, numfmt.Millis, 600, []float64{0.1, 0.2}, ""},
+		{Domain{0, 3e6}, numfmt.Nanos, 300, []float64{5e5}, "0s, 500µs, 1ms, 1.5ms, 2ms, 2.5ms, 3ms"},
+		{Domain{0, 3e6}, numfmt.Nanos, 150, []float64{1e6}, "0s, 1ms, 2ms, 3ms"},
+		{Domain{0, 10}, numfmt.Days, 300, []float64{2, 5}, ""},
+		{Domain{0, 2}, numfmt.Hours, 300, []float64{0.5}, "0s, 30m, 1h, 1h 30m, 2h"},
+		{Domain{0, 1e6}, numfmt.Days, 300, []float64{200000, 500000}, ""},
+	}
+
+	for _, c := range cases {
+		a := DurationAxis(c.d, c.unit, Space{ExtentPx: c.ext}, LinearOptions{})
+		checkTicks(t, a)
+
+		ok := false
+		for _, s := range c.steps {
+			ok = ok || math.Abs(a.Step-s) <= 1e-9*s
+		}
+
+		if !ok {
+			t.Errorf("%+v unit %d: step %v, want one of %v (labels %s)", c.d, c.unit, a.Step, c.steps, labelsOf(a))
+		}
+
+		if c.want != "" && labelsOf(a) != c.want {
+			t.Errorf("%+v unit %d: labels %q, want %q", c.d, c.unit, labelsOf(a), c.want)
+		}
+	}
+}
+
+func TestDurationAxisLabels(t *testing.T) {
+	t.Parallel()
+
+	a := DurationAxis(Domain{0, 90000}, numfmt.Millis, Space{ExtentPx: 400}, LinearOptions{})
+	if got := labelsOf(a); got != "0s, 15s, 30s, 45s, 1m, 1m 15s, 1m 30s" {
+		t.Errorf("labels %q", got)
+	}
+
+	n := DurationAxis(Domain{3, 87}, numfmt.Seconds, Space{ExtentPx: 300}, LinearOptions{Nice: true})
+	if n.Scale.Domain != (Domain{0, 90}) {
+		t.Errorf("nice domain %+v", n.Scale.Domain)
+	}
+
+	z := DurationAxis(Domain{60, 60}, numfmt.Seconds, Space{ExtentPx: 300}, LinearOptions{})
+	checkTicks(t, z)
+
+	if len(z.Ticks) == 0 {
+		t.Error("single value: no ticks")
+	}
+
+	if e := DurationAxis(Domain{0, 1}, numfmt.Seconds, Space{}, LinearOptions{}); len(e.Ticks) != 0 {
+		t.Error("zero extent: ticks")
+	}
+
+	huge := DurationAxis(Domain{-math.MaxFloat64, math.MaxFloat64}, numfmt.Nanos, Space{ExtentPx: 300}, LinearOptions{Nice: true})
+	checkTicks(t, huge)
+}

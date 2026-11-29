@@ -1,0 +1,167 @@
+package chart
+
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/numfmt"
+)
+
+const (
+	nsPerDay    = 8.64e13
+	maxDurSteps = 8 // candidates tried, coarser each time, to stay under MaxTicks
+	// subSecondNs is where 500 ms and 1 s are equally near in ratio.
+	subSecondNs = 7.0710678118654755e8
+)
+
+var unitNs = map[numfmt.TimeUnit]float64{
+	numfmt.Nanos: 1, numfmt.Micros: 1e3, numfmt.Millis: 1e6, numfmt.Seconds: 1e9,
+	numfmt.Minutes: 6e10, numfmt.Hours: 3.6e12, numfmt.Days: nsPerDay,
+}
+
+// durLadder lists the clock steps in nanoseconds from 1 s to 1 day; below
+// a second the steps are 1-2-5 decimals, from a day 1-2-5 days.
+var durLadder = []float64{
+	1e9, 2e9, 5e9, 1e10, 1.5e10, 3e10, // seconds
+	6e10, 1.2e11, 3e11, 6e11, 9e11, 1.8e12, // minutes
+	3.6e12, 1.08e13, 2.16e13, 4.32e13, // hours
+	nsPerDay,
+}
+
+// durSteps lists candidate steps in the domain's unit for a raw step of
+// raw units, the one closest in ratio first, then coarser ones.
+func durSteps(raw, u float64) []float64 {
+	var out []float64
+
+	decimals := func(st step, scale float64) {
+		for len(out) < maxDurSteps {
+			out = append(out, st.value()*scale)
+			st = st.next()
+		}
+	}
+
+	switch {
+	case raw < subSecondNs/u:
+		st, _ := tickStep(0, raw*u, 1) // 1-2-5 nanosecond decimals below a second
+		decimals(st, 1/u)
+	case raw >= nsPerDay/u:
+		st, _ := tickStep(0, raw*(u/nsPerDay), 1)
+		decimals(st, nsPerDay/u)
+	default:
+		i := closest(durLadder, raw*u)
+		for _, c := range durLadder[i:] {
+			out = append(out, c/u)
+		}
+
+		decimals(step{2, 0}, nsPerDay/u)
+	}
+
+	return out[:min(len(out), maxDurSteps)]
+}
+
+// closest is the index of the ladder step nearest to x in ratio.
+func closest(ladder []float64, x float64) int {
+	best, bestErr := 0, math.Inf(1)
+
+	for i, c := range ladder {
+		if e := math.Abs(math.Log(c / x)); e < bestErr {
+			best, bestErr = i, e
+		}
+	}
+
+	return best
+}
+
+// multiplesIn lists the multiples of st inside [lo, hi]; ok is false when
+// there are more than MaxTicks or the indices do not fit.
+func multiplesIn(lo, hi, st float64) ([]float64, bool) {
+	i1, i2 := math.Ceil(lo/st), math.Floor(hi/st)
+	if math.IsNaN(i1) || math.IsNaN(i2) || math.Abs(i1) > maxTickIndex || math.Abs(i2) > maxTickIndex || i2-i1+1 > MaxTicks {
+		return nil, false
+	}
+
+	var vs []float64
+
+	for i := i1 - 1; i <= i2+1; i++ {
+		if v := i * st; v >= lo && v <= hi && (len(vs) == 0 || v > vs[len(vs)-1]) {
+			vs = append(vs, v)
+		}
+	}
+
+	return vs, true
+}
+
+// niceMultiples extends [lo, hi] to multiples of st; an end that would
+// leave float64 keeps its value.
+func niceMultiples(lo, hi, st float64) (float64, float64) {
+	if v := math.Floor(lo/st) * st; !math.IsInf(v, 0) && !math.IsNaN(v) {
+		lo = v
+	}
+
+	if v := math.Ceil(hi/st) * st; !math.IsInf(v, 0) && !math.IsNaN(v) {
+		hi = v
+	}
+
+	return lo, hi
+}
+
+func durLayout(lo, hi float64, n int, u float64, nice bool) (float64, float64, float64, []float64) {
+	steps := func(lo, hi float64) []float64 {
+		return durSteps(min((hi/2-lo/2)/float64(n)*2, math.MaxFloat64), u) // the span may overflow
+	}
+
+	cands := steps(lo, hi)
+	for pass := 0; nice && pass < maxNicePasses && len(cands) > 0; pass++ {
+		lo, hi = niceMultiples(lo, hi, cands[0])
+
+		next := steps(lo, hi)
+		if len(next) == 0 || next[0] == cands[0] {
+			break
+		}
+
+		cands = next
+	}
+
+	for _, st := range cands {
+		if !(st > 0) || math.IsInf(st, 0) {
+			continue
+		}
+
+		if vs, ok := multiplesIn(lo, hi, st); ok {
+			return lo, hi, st, vs
+		}
+	}
+
+	return lo, hi, 0, nil
+}
+
+// DurationAxis lays out an elapsed-time axis over d, whose values are in
+// unit. Ticks step on the clock (1, 2, 5, 10, 15, 30 s and min; 1, 3, 6,
+// 12 h; 1-2-5 days; 1-2-5 decimals below a second) instead of decimals of
+// the unit, and are labelled numfmt.Duration(unit, Units): "0s, 30s, 1m,
+// 1m 30s". o.Format is ignored.
+func DurationAxis(d Domain, unit numfmt.TimeUnit, sp Space, o LinearOptions) Axis {
+	ext, ok := sp.extent()
+	if !ok || !d.valid() {
+		return Axis{}
+	}
+
+	u, ok := unitNs[unit]
+	if !ok {
+		u = unitNs[numfmt.Millis]
+	}
+
+	spec := numfmt.Duration(unit, numfmt.Units)
+	lo, hi := prepareLinear(d, o)
+	w0 := max(sp.labelSize(label(spec, lo)), sp.labelSize(label(spec, hi)))
+
+	return sp.fit(ext, w0, func(n int) layout {
+		nlo, nhi, st, vs := durLayout(lo, hi, n, u, o.Nice)
+
+		labels := make([]string, len(vs))
+		for i, v := range vs {
+			labels[i] = label(spec, v)
+		}
+
+		return layout{lo: nlo, hi: nhi, values: vs, labels: labels, step: st}
+	})
+}
