@@ -23,8 +23,36 @@ table below gets the same warning.
 | `sticky_scroll` | `true` or `false` | `false` |
 | `cursor_style` | `"line"`, `"block"`, `"underline"`, `"line-thin"`, `"block-outline"`, `"underline-thin"` | `"line"` |
 | `bracket_pair_colorization` | `true` or `false` | `true` |
+| `suggest_as_you_type` | `true` or `false`: whether the completion list opens while typing; with `false`, Ctrl-Space still opens it | `true` |
+| `suggest_delay` | milliseconds from 0 to 2000 before the completion list opens while typing | `10` |
 
 Removing a key returns the editor to its default.
+
+## `[ui.compose]`
+
+Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md). Settings ▸ Compose and Query ▸ Compose Agent change the first four keys and write them back to this file, changing only those lines.
+
+| Key | Values | Default |
+|---|---|---|
+| `agent` | `"auto"`, `"kiro"`, `"agy"`, a key under `[ui.compose.agents]`, or `"off"` | `"auto"` |
+| `keep_warm` | duration from `"0s"` to `"24h"`: how long an agent CLI keeps running after its last box closes; `"0s"` stops it at once | `"30m"` |
+| `send_schemas` | `true` or `false`: send the metadata of the query's tables | `true` |
+| `format_result` | `true` or `false`: format an answer when the original was formatted | `true` |
+| `first_text_timeout` | duration from `"1s"` to `"30m"` until the first text of an answer | `"60s"` |
+| `silence_timeout` | duration from `"1s"` to `"30m"` between chunks of an answer | `"30s"` |
+| `total_timeout` | duration from `"1s"` to `"30m"` for a whole answer | `"180s"` |
+| `rules` | path of a file of the user's own rules, at most 64 KiB; `~/` is the home folder | none |
+
+A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/local/bin/kiro-cli", "acp"]`, and `model`. For `kiro` and `agy` it overrides the built-in profile; any other key adds an ACP agent.
+
+```toml
+[ui.compose]
+agent = "kiro"
+keep_warm = "10m"
+
+[ui.compose.agents.kiro]
+model = "claude-haiku-4.5"
+```
 
 ## `[ui.results]`
 

@@ -26,12 +26,14 @@ bqui shows no ghost text and sends no request in four cases:
 
 ## Modes
 
-The `[ui.completion]` settings pick when each layer runs.
+The `[ui.completion]` settings pick when each layer runs, and how long a pause in typing must be before it asks.
 
-| Layer | Default | Values |
+| Key | Default | Values |
 | :--- | :--- | :--- |
-| bqpls | `automatic` | `automatic`, `off` |
-| AI | `on_request` | `automatic`, `on_request`, `off` |
+| `bqpls` | `"automatic"` | `"automatic"`, `"off"` |
+| `ai` | `"on_request"` | `"automatic"`, `"on_request"`, `"off"` |
+| `bqpls_delay` | `"150ms"` | duration from `"0ms"` to `"2s"` |
+| `ai_delay` | `"300ms"` | duration from `"100ms"` to `"5s"`; a longer pause sends fewer requests |
 
 - **Automatic:** asks after a pause in typing.
 - **On request:** the AI asks only when the user presses ⌥\.
@@ -46,7 +48,7 @@ The AI layer sends query text to the provider, so the first AI completion in a l
 
 bqpls answers LSP 3.18's `textDocument/inlineCompletion` request with suggestions it derives with certainty from the parsed query and the catalog cache, such as the `GROUP BY` expressions of a `SELECT` or the closing `END` of a `CASE`. bqlang v1.5.1 serves the suggestions.
 
-On the bqui side, the editor asks bqpls after a 150 ms pause through the existing bridge (`Bridge.Call`). When bqpls has a suggestion, bqui shows it at once and asks the AI nothing, even in automatic mode. An empty answer passes the turn to the AI layer, if that layer is in automatic mode.
+On the bqui side, the editor asks bqpls after a `bqpls_delay` pause (150 ms by default) through the existing bridge (`Bridge.Call`). When bqpls has a suggestion, bqui shows it at once and asks the AI nothing, even in automatic mode. An empty answer passes the turn to the AI layer, if that layer is in automatic mode.
 
 ## Layer 2: AI completion
 
@@ -62,7 +64,7 @@ The type `Request` holds the text before and after the cursor, the file's base n
 
 ### Request flow
 
-1. **Trigger:** the user presses ⌥\, or, in automatic mode, typing pauses for 300 ms.
+1. **Trigger:** the user presses ⌥\, or, in automatic mode, typing pauses for `ai_delay` (300 ms by default).
 2. **Context:** up to 10,240 characters before the cursor and 10,240 after, the same limits the Kiro IDE uses. The DDL-like table block from `bqpls/documentTables` (see [compose.md](compose.md#table-metadata)) goes at the top of the text before the cursor, every line made an SQL comment, in at most 4,096 characters. Whole lines are kept, and the query keeps the rest of the 10,240.
 3. **Cancel:** at most one request is in flight. A keystroke, a cursor move or a document switch cancels it through its context, and an answer for an older document version is dropped.
 4. **Timeout:** 2 s. A later answer is useless for ghost text.
