@@ -1,0 +1,269 @@
+package acp
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Supervisor defaults from docs/compose.md (Bounds).
+const (
+	DefaultStartTimeout  = 15 * time.Second
+	DefaultIdleTimeout   = 10 * time.Minute
+	DefaultMaxFailures   = 3
+	DefaultFailureWindow = time.Minute
+)
+
+// SupervisorConfig configures a Supervisor. Zero durations and counts take
+// the defaults above.
+type SupervisorConfig struct {
+	Command Command
+	Options Options
+	// StartTimeout bounds starting the process plus session/new.
+	StartTimeout time.Duration
+	// IdleTimeout stops the process after this long with no open session
+	// and no turn.
+	IdleTimeout time.Duration
+	// MaxFailures failed starts within FailureWindow make Open fail with
+	// KindUnavailable until Reset.
+	MaxFailures   int
+	FailureWindow time.Duration
+}
+
+// Supervisor keeps at most one warm agent process for one profile.
+type Supervisor struct {
+	cfg SupervisorConfig
+
+	startMu sync.Mutex // serializes starts
+
+	mu       sync.Mutex
+	agent    *Agent
+	gen      int // bumped by Stop, so a start racing it is discarded
+	failures []time.Time
+	lastErr  error
+	idle     *time.Timer
+}
+
+// NewSupervisor returns a Supervisor; it starts nothing until Open.
+func NewSupervisor(cfg SupervisorConfig) *Supervisor {
+	if cfg.StartTimeout <= 0 {
+		cfg.StartTimeout = DefaultStartTimeout
+	}
+
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = DefaultIdleTimeout
+	}
+
+	if cfg.MaxFailures <= 0 {
+		cfg.MaxFailures = DefaultMaxFailures
+	}
+
+	if cfg.FailureWindow <= 0 {
+		cfg.FailureWindow = DefaultFailureWindow
+	}
+
+	return &Supervisor{cfg: cfg}
+}
+
+// Open returns a new session, starting the process first when none is
+// running. Start plus session/new share StartTimeout. A failed start
+// counts toward MaxFailures; a cancelled ctx does not.
+func (s *Supervisor) Open(ctx context.Context, p SessionParams) (*Session, error) {
+	if err := s.unavailable(); err != nil {
+		return nil, err
+	}
+
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
+	sctx, cancel := context.WithTimeout(ctx, s.cfg.StartTimeout)
+	defer cancel()
+
+	a, gen, err := s.ensure(sctx)
+	if err == nil {
+		var sess *Session
+
+		sess, err = a.NewSession(sctx, p)
+		if err == nil {
+			return s.adopt(a, gen, sess)
+		}
+	}
+
+	return nil, s.failed(ctx, a, err)
+}
+
+func (s *Supervisor) ensure(ctx context.Context) (*Agent, int, error) {
+	s.mu.Lock()
+	a, gen := s.agent, s.gen
+	s.mu.Unlock()
+
+	if a != nil && a.Alive() {
+		return a, gen, nil
+	}
+
+	a, err := Start(ctx, s.cfg.Command, s.cfg.Options)
+	if err != nil {
+		return nil, gen, err
+	}
+
+	s.mu.Lock()
+	s.agent = a
+	s.mu.Unlock()
+
+	return a, gen, nil
+}
+
+// adopt hands out a session unless Stop ran during the start.
+func (s *Supervisor) adopt(a *Agent, gen int, sess *Session) (*Session, error) {
+	s.mu.Lock()
+	stale := gen != s.gen
+	s.mu.Unlock()
+
+	if stale {
+		a.Close()
+
+		return nil, &Error{Kind: KindCanceled, Agent: a.name, Message: "settings changed"}
+	}
+
+	s.armIdle()
+
+	return sess, nil
+}
+
+// failed classifies a start or session/new failure and records it.
+func (s *Supervisor) failed(ctx context.Context, a *Agent, err error) error {
+	var e *Error
+	if !errors.As(err, &e) {
+		e = &Error{Kind: KindDied, Agent: s.agentName(), Err: err}
+	}
+
+	switch {
+	case ctx.Err() != nil:
+		e = &Error{Kind: KindCanceled, Agent: e.Agent, Err: ctx.Err()}
+	case e.Kind == KindStartTimeout,
+		e.Kind == KindCanceled: // the start deadline, not the caller
+		e = &Error{Kind: KindStartTimeout, Agent: e.Agent, Limit: s.cfg.StartTimeout, Err: e.Err}
+	}
+
+	if a != nil && e.Kind != KindCanceled && e.Kind != KindAgent && e.Kind != KindModel {
+		a.Close() // a timed-out or broken start leaves no process
+	}
+
+	if e.Kind != KindCanceled {
+		s.mu.Lock()
+		s.failures = append(s.failures, time.Now())
+		s.lastErr = e
+		s.mu.Unlock()
+	}
+
+	return e
+}
+
+func (s *Supervisor) agentName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agent != nil {
+		return s.agent.name
+	}
+
+	return ""
+}
+
+func (s *Supervisor) unavailable() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cut := time.Now().Add(-s.cfg.FailureWindow)
+	recent := s.failures[:0]
+
+	for _, t := range s.failures {
+		if t.After(cut) {
+			recent = append(recent, t)
+		}
+	}
+
+	s.failures = recent
+
+	if len(recent) < s.cfg.MaxFailures {
+		return nil
+	}
+
+	msg := ""
+	if s.lastErr != nil {
+		msg = s.lastErr.Error()
+	}
+
+	return &Error{Kind: KindUnavailable, Message: msg, Err: s.lastErr}
+}
+
+// Reset clears the failure count, for Retry or a settings change.
+func (s *Supervisor) Reset() {
+	s.mu.Lock()
+	s.failures, s.lastErr = nil, nil
+	s.mu.Unlock()
+}
+
+// Stop stops the process, if any. A start in progress is discarded. The
+// next Open starts a new process.
+func (s *Supervisor) Stop() {
+	s.mu.Lock()
+	a := s.agent
+	s.agent = nil
+	s.gen++
+
+	if s.idle != nil {
+		s.idle.Stop()
+	}
+	s.mu.Unlock()
+
+	if a != nil {
+		a.Close()
+	}
+}
+
+func (s *Supervisor) armIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.idle == nil {
+		s.idle = time.AfterFunc(s.cfg.IdleTimeout, s.checkIdle)
+
+		return
+	}
+
+	s.idle.Reset(s.cfg.IdleTimeout)
+}
+
+// checkIdle stops an agent unused for IdleTimeout, or re-arms for the
+// time left.
+func (s *Supervisor) checkIdle() {
+	s.mu.Lock()
+	a := s.agent
+	s.mu.Unlock()
+
+	if a == nil || !a.Alive() {
+		return
+	}
+
+	last, idle := a.idleSince()
+
+	left := s.cfg.IdleTimeout - time.Since(last)
+	if !idle || left > 0 {
+		s.mu.Lock()
+		s.idle.Reset(max(left, time.Second))
+		s.mu.Unlock()
+
+		return
+	}
+
+	s.mu.Lock()
+	if s.agent == a {
+		s.agent = nil
+	}
+	s.mu.Unlock()
+
+	a.log.Info("acp agent idle; stopping", "agent", a.name)
+	a.Close()
+}

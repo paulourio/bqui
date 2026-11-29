@@ -1,0 +1,559 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Model is a model the agent offers.
+type Model struct {
+	ID, Name string
+}
+
+// SessionParams configures session/new.
+type SessionParams struct {
+	Cwd string // absolute; the agent's workspace
+	// Meta is sent as _meta: {"kiro":{"modeId":"bqui-compose"}} selects a
+	// Kiro agent, {"antigravity":{"systemPrompt":{"append":brief}}} adds
+	// to Antigravity's system prompt (verified 2026-11-29; a plain string
+	// is ignored).
+	Meta map[string]any
+}
+
+// Session is one ACP session on an Agent. It runs one turn at a time:
+// concurrent Prompt calls wait for each other. SelectModel and
+// SetConfigOption are not safe to call during a Prompt.
+type Session struct {
+	agent *Agent
+	id    string
+
+	// models comes from session/new's "models", configModels from its
+	// "model" config option; Antigravity sends both, Kiro only the second.
+	models       []Model
+	currentModel string
+	configModels []Model
+	modelOption  string
+
+	busy      chan struct{} // holds a token while a turn runs or drains
+	closeOnce sync.Once
+}
+
+// NewSession runs session/new. An auth failure (-32000) stops the process
+// and returns KindAuth with the agent's message.
+func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, error) {
+	var res newSessionResult
+	if err := a.call(ctx, "session/new", newSessionParams{Cwd: p.Cwd, MCPServers: []any{}, Meta: p.Meta}, &res); err != nil {
+		return nil, err
+	}
+
+	if res.SessionID == "" {
+		return nil, &Error{Kind: KindMalformed, Agent: a.name, Message: "session/new returned no sessionId"}
+	}
+
+	s := &Session{agent: a, id: res.SessionID, busy: make(chan struct{}, 1)}
+
+	a.mu.Lock()
+	a.sessions++
+	a.mu.Unlock()
+
+	if res.Models != nil {
+		for _, m := range res.Models.AvailableModels {
+			s.models = append(s.models, Model{ID: m.ModelID, Name: m.Name})
+		}
+
+		s.currentModel = res.Models.CurrentModelID
+	}
+
+	for _, o := range res.ConfigOptions {
+		if o.ID == "model" || o.Category == "model" {
+			s.configModels = o.values()
+			s.modelOption = o.ID
+
+			if s.currentModel == "" {
+				_ = json.Unmarshal(o.CurrentValue, &s.currentModel)
+			}
+
+			break
+		}
+	}
+
+	return s, nil
+}
+
+// ID is the agent's session ID.
+func (s *Session) ID() string { return s.id }
+
+// Agent is the process the session runs on.
+func (s *Session) Agent() *Agent { return s.agent }
+
+// Models lists the models the session can use, for the picker.
+func (s *Session) Models() []Model {
+	if len(s.models) > 0 {
+		return slices.Clone(s.models)
+	}
+
+	return slices.Clone(s.configModels)
+}
+
+// CurrentModel is the model in use, as the agent last reported it.
+func (s *Session) CurrentModel() string { return s.currentModel }
+
+// SelectModel switches the model. It uses session/set_model when
+// session/new listed the model under "models" (Antigravity), else the
+// model config option (Kiro, whose set_model fails with -32603). A model
+// neither lists fails with KindModel and changes nothing.
+func (s *Session) SelectModel(ctx context.Context, id string) error {
+	has := func(ms []Model) bool {
+		return slices.ContainsFunc(ms, func(m Model) bool { return m.ID == id })
+	}
+
+	switch {
+	case has(s.models):
+		if err := s.agent.call(ctx, "session/set_model", map[string]string{"sessionId": s.id, "modelId": id}, nil); err != nil {
+			return err
+		}
+	case has(s.configModels):
+		if err := s.SetConfigOption(ctx, s.modelOption, id); err != nil {
+			return err
+		}
+	default:
+		return &Error{
+			Kind: KindModel, Agent: s.agent.name,
+			Message: fmt.Sprintf("%s unavailable; using %s", id, firstNonEmpty(s.currentModel, "the agent's default")),
+		}
+	}
+
+	s.currentModel = id
+
+	return nil
+}
+
+// SetConfigOption sets a session config option, such as Kiro's autopilot.
+func (s *Session) SetConfigOption(ctx context.Context, id, value string) error {
+	return s.agent.call(ctx, "session/set_config_option",
+		map[string]string{"sessionId": s.id, "configId": id, "value": value}, nil)
+}
+
+// Close ends the session on the agent: session/delete when advertised
+// (Kiro, which otherwise keeps every session on disk), else session/close
+// when advertised, else nothing. Errors are ignored; the session is
+// unusable afterwards either way.
+func (s *Session) Close(ctx context.Context) {
+	s.closeOnce.Do(func() { s.close(ctx) })
+}
+
+func (s *Session) close(ctx context.Context) {
+	s.agent.mu.Lock()
+	s.agent.sessions--
+	s.agent.lastUse = time.Now()
+	s.agent.mu.Unlock()
+
+	if !s.agent.Alive() {
+		return
+	}
+
+	caps := s.agent.Info().SessionCapabilities
+	for _, m := range []string{"delete", "close"} {
+		if slices.Contains(caps, m) {
+			_ = s.agent.call(ctx, "session/"+m, map[string]string{"sessionId": s.id}, nil)
+
+			return
+		}
+	}
+}
+
+// PromptOptions bounds one turn. A zero duration means no limit.
+type PromptOptions struct {
+	FirstText time.Duration // until the first message text
+	Silence   time.Duration // between chunks once text started
+	Total     time.Duration
+	// OnText, when set, receives each cleaned text chunk in order, on the
+	// goroutine that called Prompt.
+	OnText func(chunk string)
+}
+
+// Result is a finished turn.
+type Result struct {
+	Text       string // cleaned; never empty
+	StopReason string
+	Usage      *Usage // nil when the agent reports none (Kiro)
+	FirstText  time.Duration
+	Elapsed    time.Duration
+	Tools      int // tool requests refused during the turn
+	Messages   int // messages received during the turn
+	Unknown    int // unknown or unmatched messages during the turn
+}
+
+// turn is the state the reader goroutine updates for a running prompt.
+type turn struct {
+	mu       sync.Mutex
+	raw      strings.Builder
+	start    time.Time
+	firstAt  time.Time
+	lastAt   time.Time
+	tools    int
+	messages int
+	unknown  int
+	fail     *Error // a limit the reader hit
+	stopped  bool   // the caller gave up; late updates are dropped
+	wake     chan struct{}
+}
+
+func (t *turn) signal() {
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Prompt sends one turn and waits for it to end. On a timeout, a limit or
+// ctx's end it returns at once: it sends session/cancel, drops any later
+// text, and stops the process if the turn has not ended CancelGrace later.
+// A turn with no text fails with KindEmpty.
+func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, opts PromptOptions) (Result, error) {
+	a := s.agent
+
+	select {
+	case s.busy <- struct{}{}:
+	case <-ctx.Done():
+		return Result{}, &Error{Kind: KindCanceled, Agent: a.name, Err: ctx.Err()}
+	case <-a.done:
+		return Result{}, a.diedError(nil)
+	}
+
+	t := &turn{start: time.Now(), wake: make(chan struct{}, 1)}
+
+	a.mu.Lock()
+	a.turns[s.id] = t
+	a.active++
+	a.mu.Unlock()
+
+	a.log.DebugContext(ctx, "acp prompt", "agent", a.name, "session", s.id, "blocks", blocks)
+
+	ch, id, err := a.send(ctx, "session/prompt", promptParams{SessionID: s.id, Prompt: blocks})
+	if err != nil {
+		s.release()
+
+		return Result{}, err
+	}
+
+	res, ended, err := s.await(ctx, t, ch, opts)
+	if ended {
+		s.release()
+	} else {
+		s.abandon(ctx, t, ch, id)
+	}
+
+	a.log.InfoContext(ctx, "acp turn", "agent", a.name, "first_text", res.FirstText,
+		"elapsed", time.Since(t.start), "chars", len(res.Text), "tools", res.Tools,
+		"messages", res.Messages, "error", errString(err))
+
+	return res, err
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	return err.Error()
+}
+
+// await runs the turn's event loop. ended reports whether the agent
+// answered the prompt, successfully or not.
+func (s *Session) await(ctx context.Context, t *turn, ch chan *message, opts PromptOptions) (res Result, ended bool, err error) {
+	a := s.agent
+	sent := 0
+	timer := time.NewTimer(time.Hour)
+
+	defer timer.Stop()
+
+	for {
+		raw, fail, deadline, which, limit := t.snapshot(opts)
+		sent = deliver(raw, sent, opts.OnText)
+
+		if fail != nil {
+			return t.result(raw), false, fail
+		}
+
+		timer.Reset(time.Until(deadline))
+
+		select {
+		case m := <-ch:
+			res, err = s.finish(t, m)
+
+			return res, true, err
+		case <-t.wake:
+		case <-timer.C:
+			if time.Now().Before(deadline) {
+				continue
+			}
+
+			return t.result(raw), false, &Error{Kind: KindTimeout, Agent: a.name, Which: which, Limit: limit}
+		case <-ctx.Done():
+			return t.result(raw), false, &Error{Kind: KindCanceled, Agent: a.name, Err: ctx.Err()}
+		case <-a.done:
+			select {
+			case m := <-ch:
+				res, err = s.finish(t, m)
+
+				return res, true, err
+			default:
+				return t.result(raw), false, a.diedError(nil)
+			}
+		}
+	}
+}
+
+// deliver passes text past offset sent to onText and returns the new
+// offset. Chunks are cleaned on their own; a CRLF split across two chunks
+// only affects the preview, not Result.Text.
+func deliver(raw string, sent int, onText func(string)) int {
+	if onText != nil && len(raw) > sent {
+		if c := cleanText(raw[sent:]); c != "" {
+			onText(c)
+		}
+	}
+
+	return len(raw)
+}
+
+// snapshot returns the text so far, a limit failure, and the next deadline
+// with the name and length of the timeout behind it.
+func (t *turn) snapshot(opts PromptOptions) (raw string, fail *Error, deadline time.Time, which string, limit time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	deadline = t.start.Add(24 * time.Hour)
+	pick := func(d time.Duration, from time.Time, name string) {
+		if d > 0 && from.Add(d).Before(deadline) {
+			deadline, which, limit = from.Add(d), name, d
+		}
+	}
+
+	pick(opts.Total, t.start, "total")
+
+	if t.firstAt.IsZero() {
+		pick(opts.FirstText, t.start, "first text")
+	} else {
+		pick(opts.Silence, t.lastAt, "silence")
+	}
+
+	return t.raw.String(), t.fail, deadline, which, limit
+}
+
+func (t *turn) result(raw string) Result {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	r := Result{Text: cleanText(raw), Elapsed: time.Since(t.start), Tools: t.tools, Messages: t.messages, Unknown: t.unknown}
+	if !t.firstAt.IsZero() {
+		r.FirstText = t.firstAt.Sub(t.start)
+	}
+
+	return r
+}
+
+func (s *Session) finish(t *turn, m *message) (Result, error) {
+	res := t.result(t.text())
+
+	var pr promptResult
+	if err := s.agent.decode("session/prompt", m, &pr); err != nil {
+		return res, err
+	}
+
+	res.StopReason, res.Usage = pr.StopReason, pr.Usage
+
+	if strings.TrimSpace(res.Text) == "" {
+		return res, &Error{Kind: KindEmpty, Agent: s.agent.name, Tools: res.Tools, Message: pr.StopReason}
+	}
+
+	return res, nil
+}
+
+func (t *turn) text() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.raw.String()
+}
+
+// abandon cancels a turn the caller gave up on, without waiting for it.
+func (s *Session) abandon(ctx context.Context, t *turn, ch chan *message, id int64) {
+	a := s.agent
+
+	t.mu.Lock()
+	t.stopped = true
+	t.mu.Unlock()
+
+	if !a.Alive() {
+		a.forget(id)
+		s.release()
+
+		return
+	}
+
+	_ = a.notify(context.WithoutCancel(ctx), "session/cancel", map[string]string{"sessionId": s.id})
+
+	go func() {
+		timer := time.NewTimer(cancelGrace)
+		defer timer.Stop()
+
+		select {
+		case <-ch:
+		case <-a.done:
+		case <-timer.C:
+			a.stop(&Error{Kind: KindDied, Agent: a.name, Message: "the turn did not end after session/cancel"})
+		}
+
+		a.forget(id)
+		s.release()
+	}()
+}
+
+func (s *Session) release() {
+	a := s.agent
+
+	a.mu.Lock()
+	delete(a.turns, s.id)
+	a.active--
+	a.lastUse = time.Now()
+	a.mu.Unlock()
+
+	<-s.busy
+}
+
+// The note* methods run on the reader goroutine.
+
+// turnFor returns the session's running turn, or the only running turn
+// for a message with no session ID.
+func (a *Agent) turnFor(sessionID string) *turn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if t := a.turns[sessionID]; t != nil {
+		return t
+	}
+
+	if sessionID == "" && len(a.turns) == 1 {
+		for _, t := range a.turns {
+			return t
+		}
+	}
+
+	return nil
+}
+
+// count adds one message to the turn and enforces MaxMessages; it reports
+// whether the turn still accepts updates.
+func (a *Agent) count(t *turn) bool {
+	if t.stopped || t.fail != nil {
+		return false
+	}
+
+	t.messages++
+	if t.messages > MaxMessages {
+		t.fail = &Error{Kind: KindFlood, Agent: a.name}
+		t.signal()
+
+		return false
+	}
+
+	return true
+}
+
+func (a *Agent) noteMessage(sessionID string) {
+	if t := a.turnFor(sessionID); t != nil {
+		t.mu.Lock()
+		a.count(t)
+		t.mu.Unlock()
+	}
+}
+
+func (a *Agent) noteActivity(sessionID string) {
+	if t := a.turnFor(sessionID); t != nil {
+		t.mu.Lock()
+		if a.count(t) && !t.firstAt.IsZero() {
+			t.lastAt = time.Now()
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (a *Agent) noteText(sessionID, text string) {
+	t := a.turnFor(sessionID)
+	if t == nil {
+		return
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if !a.count(t) {
+		return
+	}
+
+	if t.raw.Len()+len(text) > MaxReplyBytes {
+		t.fail = &Error{Kind: KindTooLarge, Agent: a.name}
+		t.signal()
+
+		return
+	}
+
+	now := time.Now()
+	if t.firstAt.IsZero() && text != "" {
+		t.firstAt = now
+	}
+
+	t.lastAt = now
+	t.raw.WriteString(text)
+	t.signal()
+}
+
+func (a *Agent) noteTool(sessionID string) {
+	if t := a.turnFor(sessionID); t != nil {
+		t.mu.Lock()
+		if a.count(t) {
+			t.tools++
+		}
+		t.mu.Unlock()
+	}
+
+	a.log.Info("acp tool request refused", "agent", a.name, "session", sessionID)
+}
+
+// noteUnknown counts a message bqui does not understand. Beyond MaxUnknown
+// in one turn the stream counts as malformed and the process is stopped.
+func (a *Agent) noteUnknown(sessionID, what string) {
+	a.log.Debug("acp unknown message", "agent", a.name, "what", what)
+
+	t := a.turnFor(sessionID)
+	if t == nil {
+		return
+	}
+
+	t.mu.Lock()
+	over := false
+
+	if a.count(t) {
+		t.unknown++
+		over = t.unknown > MaxUnknown
+	}
+	t.mu.Unlock()
+
+	if over {
+		e := &Error{Kind: KindMalformed, Agent: a.name, Message: fmt.Sprintf("over %d unknown messages", MaxUnknown)}
+
+		t.mu.Lock()
+		t.fail = e
+		t.signal()
+		t.mu.Unlock()
+
+		a.stop(e)
+	}
+}
