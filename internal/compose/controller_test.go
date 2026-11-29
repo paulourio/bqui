@@ -1,0 +1,331 @@
+package compose
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqlang/formatter"
+	"github.com/paulourio/bqlang/lsp"
+
+	"github.com/paulourio/bqui/internal/fakeacp"
+)
+
+type fakeHost struct {
+	msgs chan Message
+
+	mu         sync.Mutex
+	statements []lsp.StatementInfo
+	stmtCalls  int
+	tables     *lsp.DocumentTablesResult
+	refs       []string
+}
+
+func newHost() *fakeHost { return &fakeHost{msgs: make(chan Message, 256)} }
+
+func (h *fakeHost) Send(m Message) { h.msgs <- m }
+
+func (h *fakeHost) Statements(context.Context, string) ([]lsp.StatementInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.stmtCalls++
+
+	return h.statements, nil
+}
+
+func (h *fakeHost) DocumentTables(_ context.Context, _ string, refs []string) (lsp.DocumentTablesResult, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.refs = refs
+	if h.tables == nil {
+		return lsp.DocumentTablesResult{}, errors.New("method not found")
+	}
+
+	return *h.tables, nil
+}
+
+func (h *fakeHost) PrintOptions(string) *formatter.PrintOptions { return nil }
+
+// next waits for the next message of op (and phase, when given),
+// failing on any stopped state that was not asked for.
+func (h *fakeHost) next(t *testing.T, op, phase string) Message {
+	t.Helper()
+
+	timeout := time.After(10 * time.Second)
+
+	for {
+		select {
+		case m := <-h.msgs:
+			if m.Op == op && (phase == "" || m.Phase == phase) {
+				return m
+			}
+
+			if m.Phase == "stopped" && phase != "stopped" {
+				t.Fatalf("unexpected stop: %+v", m.Error)
+			}
+		case <-timeout:
+			t.Fatalf("no %s/%s message", op, phase)
+		}
+	}
+}
+
+// quiet checks that no message arrives for a while.
+func (h *fakeHost) quiet(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	select {
+	case m := <-h.msgs:
+		t.Errorf("unexpected message %+v", m)
+	case <-time.After(d):
+	}
+}
+
+func handle(c *Controller, v map[string]any) {
+	b, _ := json.Marshal(v)
+	c.Handle(b)
+}
+
+// stmts gives the host bqpls statements for doc: each "SELECT …" up to
+// its semicolon, on one line each.
+func stmts(doc string) []lsp.StatementInfo {
+	var out []lsp.StatementInfo
+
+	for i, line := range strings.Split(doc, "\n") {
+		if text := strings.TrimSuffix(line, ";"); strings.HasPrefix(text, "SELECT") {
+			out = append(out, lsp.StatementInfo{Text: text, Range: lsp.Range{
+				Start: lsp.Position{Line: i}, End: lsp.Position{Line: i, Character: len(text)},
+			}})
+		}
+	}
+
+	return out
+}
+
+func newController(t *testing.T, s fakeacp.Script) (*Controller, *fakeHost, string) {
+	t.Helper()
+
+	svc, record := fakeService(t, "local", s, "")
+	h := newHost()
+	c := NewController(svc, h, slog.New(slog.DiscardHandler))
+	t.Cleanup(c.Close)
+
+	return c, h, record
+}
+
+const ctlDoc = "SELECT 1;\nSELECT a FROM t;\n"
+
+func TestControllerReview(t *testing.T) {
+	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{
+		"<summary>Added b.</summary><replace_statement>", "SELECT a, b FROM t;", "</replace_statement>",
+	}}}})
+	h.statements = stmts(ctlDoc)
+	h.tables = &lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{{Ref: "p.d.t", Role: "read", Statement: 1}}}
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+
+	ready := h.next(t, "state", "ready")
+	if ready.Name != "local" || ready.Model != "Big 1" || !strings.Contains(ready.Notice, "sends this query") {
+		t.Errorf("ready %+v", ready)
+	}
+
+	cursor := strings.Index(ctlDoc, "a FROM") // UTF-16 offset equals bytes here
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "cursor": cursor, "instruction": "add b from p.d.t"})
+
+	h.next(t, "state", "waiting")
+
+	if !c.Busy() {
+		t.Error("not busy during a request")
+	}
+
+	need := h.next(t, "needText", "")
+	if need.Label != "Replacing statement" {
+		t.Errorf("needText %+v", need)
+	}
+
+	// The user typed a comment line above while waiting.
+	current := "-- mine\n" + ctlDoc
+	handle(c, map[string]any{"op": "merge", "id": 1, "text": current})
+
+	rev := h.next(t, "review", "review")
+	if rev.Summary != "Added b." || rev.Conflict != "" || len(rev.Changes) != 1 {
+		t.Fatalf("review %+v", rev)
+	}
+
+	if got := Apply(current, rev.Changes); got != "-- mine\nSELECT 1;\nSELECT a, b FROM t;\n" {
+		t.Errorf("merged %q", got)
+	}
+
+	prompt := params(t, record, "session/prompt")
+	if len(prompt) != 1 || !strings.Contains(prompt[0], `⟦STMT⟧SELECT ⟦CURSOR⟧a FROM t⟦/STMT⟧`) ||
+		!strings.Contains(prompt[0], "-- read: p.d.t") {
+		t.Errorf("prompt %s", prompt)
+	}
+
+	if h.refs == nil || h.refs[0] != "p.d.t" {
+		t.Errorf("instruction refs %q", h.refs)
+	}
+
+	handle(c, map[string]any{"op": "done", "id": 1})
+
+	if c.Busy() {
+		t.Error("busy after done")
+	}
+
+	// The notice shows once per backend and launch.
+	handle(c, map[string]any{"op": "open", "id": 2, "doc": "/q.sql"})
+
+	if m := h.next(t, "state", "ready"); m.Notice != "" {
+		t.Errorf("notice shown again: %q", m.Notice)
+	}
+}
+
+func TestControllerAnswer(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{"<answer>Counts rows.</answer>"}}}})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "cursor": 0, "instruction": "what is this?"})
+
+	if m := h.next(t, "answer", ""); m.Text != "Counts rows." {
+		t.Errorf("answer %+v", m)
+	}
+
+	if c.Busy() {
+		t.Error("an answer keeps the box busy")
+	}
+}
+
+func TestControllerStop(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Hang: true}}})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "instruction": "x"})
+	h.next(t, "state", "waiting")
+
+	handle(c, map[string]any{"op": "stop", "id": 1})
+
+	if m := h.next(t, "state", "stopped"); m.Error == nil || m.Error.Text != "Stopped" {
+		t.Errorf("stopped %+v", m)
+	}
+
+	// The cancelled request says nothing more.
+	h.quiet(t, 300*time.Millisecond)
+
+	if c.Busy() {
+		t.Error("busy after stop")
+	}
+}
+
+// A second Compose discards the first. Each box runs its own fake process
+// (agents "local" and "other"): the fake numbers no sessions, so two on
+// one process would share their cancel.
+func TestControllerOneAtATime(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Hang: true}}})
+	other, _ := fakeService(t, "other", fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{"<answer>x</answer>"}}}}, "")
+
+	set := c.svc.Settings()
+	set.Agents["other"] = other.Settings().Agents["other"]
+	c.svc.Configure(set, "")
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/a.sql"})
+	handle(c, map[string]any{"op": "open", "id": 2, "doc": "/b.sql", "agent": "other"})
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "instruction": "x"})
+	h.next(t, "state", "waiting")
+
+	handle(c, map[string]any{"op": "send", "id": 2, "text": ctlDoc, "instruction": "y"})
+
+	if m := h.next(t, "discarded", ""); m.ID != 1 {
+		t.Errorf("discarded %+v", m)
+	}
+
+	if m := h.next(t, "answer", ""); m.ID != 2 {
+		t.Errorf("answer for box %d", m.ID)
+	}
+}
+
+func TestControllerAuth(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{AuthRequired: true})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+
+	m := h.next(t, "state", "stopped")
+	if m.Error == nil || m.Error.Kind != "auth" || !strings.Contains(m.Error.Text, "isn't logged in") {
+		t.Errorf("error %+v", m.Error)
+	}
+}
+
+// An answer that breaks parsing gets one retry in the same session.
+func TestControllerParseRetry(t *testing.T) {
+	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{
+		{Chunks: []string{"<replace_statement>SELECT a FROM t WHERE</replace_statement>"}},
+		{Chunks: []string{"<replace_statement>SELECT a FROM t WHERE a > 1</replace_statement>"}},
+	}})
+	h.statements = stmts(ctlDoc)
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "cursor": strings.Index(ctlDoc, "a FROM"), "instruction": "filter"})
+	h.next(t, "needText", "")
+	handle(c, map[string]any{"op": "merge", "id": 1, "text": ctlDoc})
+
+	rev := h.next(t, "review", "")
+	if rev.ParseError != "" || Apply(ctlDoc, rev.Changes) != "SELECT 1;\nSELECT a FROM t WHERE a > 1;\n" {
+		t.Errorf("review %+v", rev)
+	}
+
+	if p := params(t, record, "session/prompt"); len(p) != 2 || !strings.Contains(p[1], "does not parse") {
+		t.Errorf("prompts %q", p)
+	}
+}
+
+// A conflict reports the forced changes; a statement list that does not
+// match the text is asked for again, then left out.
+func TestControllerConflictAndStaleStatements(t *testing.T) {
+	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{
+		{Chunks: []string{"<replace_document>SELECT 1;\nSELECT z FROM t;\n</replace_document>"}},
+	}})
+	h.statements = stmts("SELECT 9;\n") // stale: bqpls has an older text
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "instruction": "rename"})
+	h.next(t, "needText", "")
+
+	current := "SELECT 1;\nSELECT y FROM t;\n"
+	handle(c, map[string]any{"op": "merge", "id": 1, "text": current})
+
+	rev := h.next(t, "review", "")
+	if rev.Conflict == "" || Apply(current, rev.Forced) != "SELECT 1;\nSELECT z FROM t;\n" {
+		t.Errorf("review %+v", rev)
+	}
+
+	h.mu.Lock()
+	calls := h.stmtCalls
+	h.mu.Unlock()
+
+	// The brief describes the markers; the query must have none.
+	if p := params(t, record, "session/prompt"); calls != 3 || strings.Contains(p[0], markStmt+"SELECT") {
+		t.Errorf("%d statement calls; prompt %s", calls, p[0])
+	}
+}
+
+func TestByteOffset(t *testing.T) {
+	s := "aé😀b"
+	for units, want := range map[int]int{0: 0, 1: 1, 2: 3, 4: 7, 5: 8, 99: 8} {
+		if got := byteOffset(s, units); got != want {
+			t.Errorf("byteOffset(%d) = %d, want %d", units, got, want)
+		}
+	}
+
+	if got, ok := lspOffset("x\naé😀b", lsp.Position{Line: 1, Character: 4}); !ok || got != 2+7 {
+		t.Errorf("lspOffset = %d, %v", got, ok)
+	}
+
+	if _, ok := lspOffset("x", lsp.Position{Line: 3}); ok {
+		t.Error("a line past the end was accepted")
+	}
+}
