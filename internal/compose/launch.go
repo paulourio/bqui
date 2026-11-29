@@ -1,0 +1,197 @@
+package compose
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/paulourio/bqui/internal/acp"
+)
+
+// Kiro's agent for Compose, written into the workspace and selected with
+// _meta.kiro.modeId.
+const kiroAgent = "bqui-compose"
+
+// Launch is everything needed to start one profile's CLI and open a
+// session on it.
+type Launch struct {
+	Profile Profile
+	Command acp.Command
+	Session acp.SessionParams
+	// Config lists session config options to set, in order, such as
+	// Kiro's autopilot = off.
+	Config [][2]string
+	// BriefInPrompt is set when the CLI has no way to take the brief, so
+	// it goes before the first prompt of each session.
+	BriefInPrompt bool
+}
+
+// Prepare lays out the profile's folder under dir (bqui's
+// os.UserCacheDir()/bqui/compose) and returns its launch. It recreates
+// what bqui writes there, so a cache purge does no harm; it never removes
+// anything outside dir. path is the binary Finder found.
+func Prepare(p Profile, path, dir, brief string) (Launch, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) == string(filepath.Separator) {
+		return Launch{}, fmt.Errorf("compose folder %q is not an absolute folder", dir)
+	}
+
+	l := Launch{Profile: p}
+	args := slices.Clone(p.Command[1:])
+
+	switch p.Kind {
+	case KindAntigravity:
+		home := filepath.Join(dir, "agy-home")
+		ws := filepath.Join(dir, "agy-ws")
+
+		// Antigravity writes its conversations into --gemini-dir.
+		if err := fresh(home); err != nil {
+			return Launch{}, err
+		}
+
+		if err := os.MkdirAll(ws, 0o700); err != nil {
+			return Launch{}, err
+		}
+
+		if !slices.Contains(args, "--gemini-dir") {
+			args = append(args, "--gemini-dir", home)
+		}
+
+		l.Command = acp.Command{Path: path, Args: args, Dir: ws}
+		l.Session = acp.SessionParams{Cwd: ws, Meta: map[string]any{
+			"antigravity": map[string]any{"systemPrompt": map[string]any{"append": brief}},
+		}}
+	case KindKiro:
+		var err error
+		if l.Command, l.Session, err = prepareKiro(path, args, dir, brief); err != nil {
+			return Launch{}, err
+		}
+
+		l.Config = [][2]string{{"autopilot", "off"}}
+	default:
+		ws := filepath.Join(dir, safeName(p.Key)+"-ws")
+		if err := os.MkdirAll(ws, 0o700); err != nil {
+			return Launch{}, err
+		}
+
+		l.Command = acp.Command{Path: path, Args: args, Dir: ws}
+		l.Session = acp.SessionParams{Cwd: ws}
+		l.BriefInPrompt = true
+	}
+
+	return l, nil
+}
+
+// prepareKiro runs Kiro with HOME in bqui's folder, which hides the user's
+// ~/.kiro and ~/.agents/skills, and links Kiro's real data folder there so
+// the login keeps working.
+func prepareKiro(path string, args []string, dir, brief string) (acp.Command, acp.SessionParams, error) {
+	home := filepath.Join(dir, "kiro-home")
+	ws := filepath.Join(dir, "kiro-ws")
+
+	// Kiro writes saved sessions and its own settings under ~/.kiro.
+	if err := fresh(filepath.Join(home, ".kiro")); err != nil {
+		return acp.Command{}, acp.SessionParams{}, err
+	}
+
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		return acp.Command{}, acp.SessionParams{}, err
+	}
+
+	data, link := kiroDataDirs(realHome, home)
+	if err := relink(data, link); err != nil {
+		return acp.Command{}, acp.SessionParams{}, err
+	}
+
+	agents := filepath.Join(ws, ".kiro", "agents")
+	if err := os.MkdirAll(agents, 0o700); err != nil {
+		return acp.Command{}, acp.SessionParams{}, err
+	}
+
+	agent := "---\nname: " + kiroAgent + "\ndescription: bqui Compose\ntools: []\n" +
+		"includeMcpJson: false\nincludePowers: false\n---\n" + brief
+	if err := os.WriteFile(filepath.Join(agents, kiroAgent+".md"), []byte(agent), 0o600); err != nil {
+		return acp.Command{}, acp.SessionParams{}, err
+	}
+
+	env := []string{"HOME=" + home}
+	if runtime.GOOS != "darwin" {
+		env = append(env, "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
+	}
+
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_DATA_HOME=") {
+			env = append(env, kv)
+		}
+	}
+
+	return acp.Command{Path: path, Args: args, Dir: ws, Env: env},
+		acp.SessionParams{Cwd: ws, Meta: map[string]any{"kiro": map[string]any{"modeId": kiroAgent}}},
+		nil
+}
+
+// kiroDataDirs returns Kiro's real data folder and where its link goes in
+// the isolated home. On macOS the folder is assumed to be in Application
+// Support; that layout is not verified yet (docs/compose.md).
+func kiroDataDirs(realHome, home string) (data, link string) {
+	if runtime.GOOS == "darwin" {
+		rel := filepath.Join("Library", "Application Support", "kiro-cli")
+
+		return filepath.Join(realHome, rel), filepath.Join(home, rel)
+	}
+
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" || !filepath.IsAbs(base) {
+		base = filepath.Join(realHome, ".local", "share")
+	}
+
+	return filepath.Join(base, "kiro-cli"), filepath.Join(home, ".local", "share", "kiro-cli")
+}
+
+// relink points link at target, replacing whatever bqui left there. A
+// missing target leaves no link: Kiro then reports that it is not logged
+// in, which the box explains.
+func relink(target, link string) error {
+	if cur, err := os.Readlink(link); err == nil && cur == target {
+		return nil
+	}
+
+	// link lies inside bqui's folder; RemoveAll does not follow links.
+	if err := os.RemoveAll(link); err != nil {
+		return err
+	}
+
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		return err
+	}
+
+	return os.Symlink(target, link)
+}
+
+// fresh empties a folder bqui owns, creating it when missing.
+func fresh(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+
+	return os.MkdirAll(dir, 0o700)
+}
+
+// safeName keeps a profile key usable as a folder name.
+func safeName(key string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+
+		return '_'
+	}, key)
+}

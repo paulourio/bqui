@@ -1,0 +1,375 @@
+package compose
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseSettingsDefaults(t *testing.T) {
+	s, w := ParseSettings(nil)
+	if len(w) > 0 {
+		t.Errorf("warnings %q", w)
+	}
+
+	if s.Agent != AgentAuto || s.FirstText != DefaultFirstText || s.Silence != DefaultSilence ||
+		s.Total != DefaultTotal || !s.SendSchemas || !s.FormatResult || s.Rules != "" {
+		t.Errorf("defaults %+v", s)
+	}
+}
+
+func TestParseSettings(t *testing.T) {
+	ui := map[string]any{"compose": map[string]any{
+		"agent":              "kiro",
+		"first_text_timeout": "90s",
+		"silence_timeout":    "1h", // over the bound: default kept
+		"total_timeout":      int64(5),
+		"send_schemas":       false,
+		"format_result":      "no",
+		"rules":              "~/notes/sql.md",
+		"colour":             "red",
+		"agents": map[string]any{
+			"kiro":   map[string]any{"command": []any{"/opt/kiro/kiro-cli", "acp"}, "model": "claude-sonnet-4.5"},
+			"local":  map[string]any{"command": []any{"my-agent", "--acp"}},
+			"broken": map[string]any{"model": "x"},
+			"bad":    map[string]any{"command": []any{"a", int64(1)}},
+		},
+	}}
+
+	s, w := ParseSettings(ui)
+
+	if s.Agent != "kiro" || s.FirstText != 90*time.Second || s.Silence != DefaultSilence || s.Total != DefaultTotal ||
+		s.SendSchemas || !s.FormatResult || s.Rules != "~/notes/sql.md" {
+		t.Errorf("settings %+v", s)
+	}
+
+	if a := s.Agents["kiro"]; !slices.Equal(a.Command, []string{"/opt/kiro/kiro-cli", "acp"}) || a.Model != "claude-sonnet-4.5" {
+		t.Errorf("kiro override %+v", a)
+	}
+
+	if _, ok := s.Agents["broken"]; ok {
+		t.Error("a new profile without a command was kept")
+	}
+
+	want := []string{
+		"[ui.compose.agents.bad] command: every word of the command must be a non-empty string",
+		"[ui.compose.agents.broken] command: a new profile needs a command",
+		"[ui.compose] colour: unknown option",
+		"[ui.compose] format_result: use true or false",
+		"[ui.compose] silence_timeout: use a duration from 1s to 30m0s",
+		"[ui.compose] total_timeout: use a duration",
+	}
+	if len(w) != len(want) {
+		t.Fatalf("warnings %q", w)
+	}
+
+	for i := range want {
+		if !strings.HasPrefix(w[i], want[i]) {
+			t.Errorf("warning %d = %q, want prefix %q", i, w[i], want[i])
+		}
+	}
+}
+
+func TestParseSettingsUnknownAgent(t *testing.T) {
+	s, w := ParseSettings(map[string]any{"compose": map[string]any{"agent": "gpt"}})
+	if s.Agent != AgentAuto || len(w) != 1 || !strings.Contains(w[0], `no profile "gpt"`) {
+		t.Errorf("agent %q, warnings %q", s.Agent, w)
+	}
+
+	s, _ = ParseSettings(map[string]any{"compose": map[string]any{
+		"agent": "local", "agents": map[string]any{"local": map[string]any{"command": []any{"x"}}},
+	}})
+	if s.Agent != "local" {
+		t.Errorf("configured agent %q", s.Agent)
+	}
+}
+
+func TestCandidates(t *testing.T) {
+	keys := func(ps []Profile) []string {
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Key)
+		}
+
+		return out
+	}
+
+	s := DefaultSettings()
+	if got := keys(Candidates(s)); !slices.Equal(got, []string{"kiro", "agy"}) {
+		t.Errorf("auto: %q", got)
+	}
+
+	s.Agent = AgentOff
+	if got := Candidates(s); got != nil {
+		t.Errorf("off: %v", got)
+	}
+
+	s.Agent = "agy"
+	s.Agents = map[string]AgentSettings{"agy": {Model: "gemini-3.8-pro"}}
+
+	got := Candidates(s)
+	if len(got) != 1 || got[0].Kind != KindAntigravity || got[0].Model != "gemini-3.8-pro" ||
+		!slices.Equal(got[0].Command, []string{"agy", "acp"}) {
+		t.Errorf("agy override: %+v", got)
+	}
+
+	// The override does not leak into the built-in table.
+	if builtin("agy").Model != "gemini-3.8-flash-low" {
+		t.Error("builtin changed")
+	}
+
+	s.Agent = "local"
+	s.Agents = map[string]AgentSettings{"local": {Command: []string{"my-agent"}}}
+
+	if got := Candidates(s); got[0].Kind != KindOther || got[0].Name != "local" {
+		t.Errorf("configured: %+v", got)
+	}
+}
+
+func writeExec(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFinder(t *testing.T) {
+	dir := t.TempDir()
+	viaShell := filepath.Join(dir, "shell", "kiro-cli")
+	inDir := filepath.Join(dir, "bin", "agy")
+	writeExec(t, viaShell)
+	writeExec(t, inDir)
+
+	calls := 0
+	f := &Finder{
+		Shell: func(_ context.Context, name string) (string, error) {
+			calls++
+
+			if name == "kiro-cli" {
+				return viaShell + "\n", nil
+			}
+
+			return "", errors.New("not found")
+		},
+		Dirs: []string{filepath.Join(dir, "bin")},
+	}
+
+	ctx := t.Context()
+
+	if got := f.Find(ctx, Profile{Command: []string{"kiro-cli", "acp"}}); got != viaShell {
+		t.Errorf("shell lookup = %q", got)
+	}
+
+	if got := f.Find(ctx, Profile{Command: []string{"agy"}}); got != inDir {
+		t.Errorf("folder lookup = %q", got)
+	}
+
+	if got := f.Find(ctx, Profile{Command: []string{"kiro-cli"}}); got != viaShell || calls != 2 {
+		t.Errorf("cached lookup = %q after %d shell calls", got, calls)
+	}
+
+	if got := f.Find(ctx, Profile{Command: []string{"no-such-agent-cli"}}); got != "" {
+		t.Errorf("missing = %q", got)
+	}
+
+	// A name that is not a plain word never reaches the shell.
+	before := calls
+	if got := f.Find(ctx, Profile{Command: []string{"kiro-cli; rm -rf ~"}}); got != "" || calls != before {
+		t.Errorf("unsafe name = %q, %d shell calls", got, calls-before)
+	}
+
+	// An absolute command is used as is, when it can run.
+	if got := f.Find(ctx, Profile{Command: []string{inDir}}); got != inDir {
+		t.Errorf("absolute = %q", got)
+	}
+
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.Find(ctx, Profile{Command: []string{plain}}); got != "" {
+		t.Errorf("not executable = %q", got)
+	}
+
+	f.Reset()
+	f.Find(ctx, Profile{Command: []string{"kiro-cli"}})
+
+	if calls != before+1 {
+		t.Errorf("Reset kept the cache: %d calls", calls-before)
+	}
+}
+
+// The login shell is cut off at ShellTimeout, and the folders are tried.
+func TestFinderShellTimeout(t *testing.T) {
+	dir := t.TempDir()
+	writeExec(t, filepath.Join(dir, "kiro-cli"))
+
+	f := &Finder{
+		Shell: func(ctx context.Context, _ string) (string, error) {
+			<-ctx.Done()
+
+			return "", ctx.Err()
+		},
+		Dirs: []string{dir},
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	if got := f.Find(ctx, Profile{Command: []string{"kiro-cli"}}); got != filepath.Join(dir, "kiro-cli") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLoginShell(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+
+	t.Setenv("SHELL", "/bin/sh")
+
+	got, err := loginShell(t.Context(), "sh")
+	if err != nil || !filepath.IsAbs(got) {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+func TestPrepareAntigravity(t *testing.T) {
+	dir := t.TempDir()
+
+	// A conversation left from the last launch is removed.
+	old := filepath.Join(dir, "agy-home", "conversations", "x.json")
+	writeExec(t, old)
+
+	l, err := Prepare(*builtin("agy"), "/usr/bin/agy", dir, "BRIEF")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Error("agy-home not emptied")
+	}
+
+	if !slices.Equal(l.Command.Args, []string{"acp", "--gemini-dir", filepath.Join(dir, "agy-home")}) ||
+		l.Command.Env != nil || l.Session.Cwd != filepath.Join(dir, "agy-ws") {
+		t.Errorf("launch %+v", l)
+	}
+
+	sp := l.Session.Meta["antigravity"].(map[string]any)["systemPrompt"].(map[string]any)["append"]
+	if sp != "BRIEF" || l.BriefInPrompt {
+		t.Errorf("brief delivery %v, in prompt %v", sp, l.BriefInPrompt)
+	}
+
+	// A command that already names --gemini-dir keeps it.
+	p := *builtin("agy")
+	p.Command = []string{"agy", "acp", "--gemini-dir", "/elsewhere"}
+
+	if l, _ = Prepare(p, "/usr/bin/agy", dir, ""); len(l.Command.Args) != 3 {
+		t.Errorf("args %q", l.Command.Args)
+	}
+}
+
+func TestPrepareKiro(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("the test lays out the Linux data folder")
+	}
+
+	dir := t.TempDir()
+	realHome := t.TempDir()
+	data := filepath.Join(realHome, "data")
+
+	t.Setenv("HOME", realHome)
+	t.Setenv("XDG_DATA_HOME", data)
+
+	// Without Kiro's data folder there is no link.
+	if _, err := Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "kiro-home", ".local", "share", "kiro-cli")
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("link without a data folder: %v", err)
+	}
+
+	writeExec(t, filepath.Join(data, "kiro-cli", "data.sqlite3"))
+
+	session := filepath.Join(dir, "kiro-home", ".kiro", "sessions", "s.json")
+	writeExec(t, session)
+
+	l, err := Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, linkErr := os.Readlink(link); linkErr != nil || got != filepath.Join(data, "kiro-cli") {
+		t.Errorf("link %q, %v", got, linkErr)
+	}
+
+	if _, statErr := os.Stat(session); !errors.Is(statErr, os.ErrNotExist) {
+		t.Error("~/.kiro of the last launch kept")
+	}
+
+	agent, err := os.ReadFile(filepath.Join(dir, "kiro-ws", ".kiro", "agents", "bqui-compose.md"))
+	if err != nil || !strings.HasPrefix(string(agent), "---\nname: bqui-compose\n") ||
+		!strings.Contains(string(agent), "tools: []\n") || !strings.HasSuffix(string(agent), "---\nBRIEF") {
+		t.Errorf("agent file %q, %v", agent, err)
+	}
+
+	env := strings.Join(l.Command.Env, "\n")
+	if !strings.Contains(env, "HOME="+filepath.Join(dir, "kiro-home")+"\n") ||
+		strings.Contains(env, "HOME="+realHome+"\n") ||
+		!strings.Contains(env, "XDG_DATA_HOME="+filepath.Join(dir, "kiro-home", ".local", "share")) {
+		t.Errorf("env:\n%s", env)
+	}
+
+	if l.Session.Meta["kiro"].(map[string]any)["modeId"] != "bqui-compose" ||
+		!slices.Equal(l.Config, [][2]string{{"autopilot", "off"}}) {
+		t.Errorf("session %+v, config %v", l.Session, l.Config)
+	}
+
+	// The data folder moved: the link follows; the real folder is intact.
+	data2 := filepath.Join(realHome, "data2")
+	writeExec(t, filepath.Join(data2, "kiro-cli", "data.sqlite3"))
+	t.Setenv("XDG_DATA_HOME", data2)
+
+	if _, err = Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _ := os.Readlink(link); got != filepath.Join(data2, "kiro-cli") {
+		t.Errorf("relinked to %q", got)
+	}
+
+	if _, err := os.Stat(filepath.Join(data, "kiro-cli", "data.sqlite3")); err != nil {
+		t.Errorf("the old data folder was touched: %v", err)
+	}
+}
+
+func TestPrepareOther(t *testing.T) {
+	dir := t.TempDir()
+
+	l, err := Prepare(Profile{Key: "my/agent", Kind: KindOther, Command: []string{"x", "--acp"}}, "/bin/x", dir, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !l.BriefInPrompt || l.Session.Cwd != filepath.Join(dir, "my_agent-ws") || l.Session.Meta != nil {
+		t.Errorf("launch %+v", l)
+	}
+
+	if _, err := Prepare(Profile{Kind: KindOther, Command: []string{"x"}}, "/bin/x", "relative", ""); err == nil {
+		t.Error("a relative folder was accepted")
+	}
+}

@@ -1,0 +1,234 @@
+package compose
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+)
+
+// Default timeouts of a request (docs/compose.md, Timeouts).
+const (
+	DefaultFirstText = 60 * time.Second
+	DefaultSilence   = 30 * time.Second
+	DefaultTotal     = 180 * time.Second
+)
+
+// Timeout settings must lie in this range.
+const (
+	minTimeout = time.Second
+	maxTimeout = 30 * time.Minute
+)
+
+// Agent names with a meaning of their own in the agent setting.
+const (
+	AgentAuto = "auto"
+	AgentOff  = "off"
+)
+
+// Settings is the [ui.compose] table of the user file. A folder's
+// configuration never reaches it: it chooses which program bqui runs.
+type Settings struct {
+	// Agent is "auto", "off", a built-in profile key or a key of Agents.
+	Agent                     string
+	FirstText, Silence, Total time.Duration
+	SendSchemas               bool
+	FormatResult              bool
+	// Rules is the path of the user's rules file, or "".
+	Rules string
+	// Agents overrides or adds profiles, by key.
+	Agents map[string]AgentSettings
+}
+
+// AgentSettings is one [ui.compose.agents.<key>] table.
+type AgentSettings struct {
+	// Command is the program and its arguments; nil keeps the profile's.
+	Command []string
+	// Model is the model to select; "" keeps the profile's default.
+	Model string
+}
+
+// DefaultSettings is Compose with no [ui.compose] table.
+func DefaultSettings() Settings {
+	return Settings{
+		Agent:        AgentAuto,
+		FirstText:    DefaultFirstText,
+		Silence:      DefaultSilence,
+		Total:        DefaultTotal,
+		SendSchemas:  true,
+		FormatResult: true,
+	}
+}
+
+// ParseSettings reads [ui.compose] from the user file's [ui] table. An
+// invalid or unknown key is reported as a warning and keeps its default,
+// as with [ui.editor].
+func ParseSettings(ui map[string]any) (Settings, []string) {
+	s := DefaultSettings()
+	table, _ := ui["compose"].(map[string]any)
+
+	var warnings []string
+
+	warn := func(key string, err error) {
+		warnings = append(warnings, fmt.Sprintf("[ui.compose] %s: %v", key, err))
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(table)) {
+		v := table[k]
+
+		var err error
+
+		switch k {
+		case "agent":
+			s.Agent, err = asString(v)
+		case "first_text_timeout":
+			s.FirstText, err = asTimeout(v, DefaultFirstText)
+		case "silence_timeout":
+			s.Silence, err = asTimeout(v, DefaultSilence)
+		case "total_timeout":
+			s.Total, err = asTimeout(v, DefaultTotal)
+		case "send_schemas":
+			s.SendSchemas, err = asFlag(v, true)
+		case "format_result":
+			s.FormatResult, err = asFlag(v, true)
+		case "rules":
+			s.Rules, err = asString(v)
+		case "agents":
+			var w []string
+
+			s.Agents, w = parseAgents(v)
+			warnings = append(warnings, w...)
+		default:
+			err = errors.New("unknown option")
+		}
+
+		if err != nil {
+			warn(k, err)
+		}
+	}
+
+	if s.Agent == "" {
+		s.Agent = AgentAuto
+	}
+
+	if s.Agent != AgentAuto && s.Agent != AgentOff && builtin(s.Agent) == nil {
+		if _, ok := s.Agents[s.Agent]; !ok {
+			warn("agent", fmt.Errorf("no profile %q: use auto, off, kiro, agy or a key under [ui.compose.agents]", s.Agent))
+			s.Agent = AgentAuto
+		}
+	}
+
+	return s, warnings
+}
+
+func parseAgents(v any) (map[string]AgentSettings, []string) {
+	table, ok := v.(map[string]any)
+	if !ok {
+		return nil, []string{fmt.Sprintf("[ui.compose] agents: use a table such as [ui.compose.agents.kiro], not %v", v)}
+	}
+
+	out := map[string]AgentSettings{}
+
+	var warnings []string
+
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		warn := func(field string, err error) {
+			warnings = append(warnings, fmt.Sprintf("[ui.compose.agents.%s] %s: %v", key, field, err))
+		}
+
+		entry, ok := table[key].(map[string]any)
+		if !ok || key == AgentAuto || key == AgentOff {
+			warn("", errors.New("not a usable profile table"))
+
+			continue
+		}
+
+		var (
+			a          AgentSettings
+			badCommand bool
+		)
+
+		for _, field := range slices.Sorted(maps.Keys(entry)) {
+			var err error
+
+			switch field {
+			case "command":
+				a.Command, err = asCommand(entry[field])
+				badCommand = err != nil
+			case "model":
+				a.Model, err = asString(entry[field])
+			default:
+				err = errors.New("unknown option")
+			}
+
+			if err != nil {
+				warn(field, err)
+			}
+		}
+
+		if builtin(key) == nil && a.Command == nil {
+			if !badCommand {
+				warn("command", errors.New("a new profile needs a command"))
+			}
+
+			continue
+		}
+
+		out[key] = a
+	}
+
+	return out, warnings
+}
+
+func asString(v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("use a string, not %v", v)
+	}
+
+	return s, nil
+}
+
+func asFlag(v any, def bool) (bool, error) {
+	b, ok := v.(bool)
+	if !ok {
+		return def, fmt.Errorf("use true or false, not %v", v)
+	}
+
+	return b, nil
+}
+
+func asTimeout(v any, def time.Duration) (time.Duration, error) {
+	s, ok := v.(string)
+	if !ok {
+		return def, fmt.Errorf(`use a duration such as "60s", not %v`, v)
+	}
+
+	d, err := time.ParseDuration(s)
+	if err != nil || d < minTimeout || d > maxTimeout {
+		return def, fmt.Errorf("use a duration from %s to %s, not %q", minTimeout, maxTimeout, s)
+	}
+
+	return d, nil
+}
+
+func asCommand(v any) ([]string, error) {
+	list, ok := v.([]any)
+	if !ok || len(list) == 0 {
+		return nil, fmt.Errorf(`use a list such as ["/usr/local/bin/kiro-cli", "acp"], not %v`, v)
+	}
+
+	out := make([]string, 0, len(list))
+
+	for _, item := range list {
+		s, ok := item.(string)
+		if !ok || s == "" {
+			return nil, fmt.Errorf("every word of the command must be a non-empty string, not %v", item)
+		}
+
+		out = append(out, s)
+	}
+
+	return out, nil
+}
