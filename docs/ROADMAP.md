@@ -953,6 +953,9 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 **Requests**
 - **Inspector buttons:** in the current theme, the table panel's buttons are blue. Make them look like the other buttons, with a small effect that shows they can be clicked. **Done** (see the status above).
 - **Disabled toolbar actions:** disable Stop when no query is running, and Format when the query has a syntax error, in the same way that Run is disabled while a query runs. **Done** (see the status above).
+- **No Run for templated SQL:** bqui does not render Jinja, so a query with `{{ }}`, `{% %}` or `{# #}` reaches BigQuery unrendered and fails with a syntax error. While the open query contains a template, disable Run and Run Statement at Cursor, and explain why in the button's tooltip and in a note below the editor.
+  - (The formatter, linter and bqpls already handle templates through placeholder projections; only running needs a render step, which is out of scope for now.)
+  - Still to decide: whether template detection comes from bqpls (its scanner already finds the constructs) or from a local check, and whether Run Statement at Cursor stays enabled for a statement with no template in a templated file.
 - **Disabled bottom tabs:** when there is no job to show, disable Execution details, Execution graph and Job information (decided 2026-11-28). **Done** (see the status above).
 - **Workbooks tree selection:** query rows should use the explorer's selection style (a background fill). The query shown in the editor should always be selected in the tree when it is visible. **Done** (see the status above).
 - **Query context menu:** add "Copy Contents", which copies the query's SQL. **Done** (see the status above).
