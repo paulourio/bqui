@@ -110,7 +110,7 @@ func (s *Shell) updateTitle() {
 	appkit.SetWindowDocument(s.Window, group, name, edited)
 
 	if s.Workbooks != nil {
-		s.Workbooks.markActive()
+		s.Workbooks.selectCurrent()
 	}
 
 	s.syncControls()

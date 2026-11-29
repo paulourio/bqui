@@ -8,24 +8,37 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// activeResult captures how the Workbooks tree marks the query open in the
-// editor.
+// activeResult captures how the Workbooks tree shows the query open in the
+// editor: with the tree's native selection, which returns to it.
 type activeResult struct {
-	Open               string // path of the open query
-	MarkedWithFolder   string // marked query while its folder is selected
-	FolderSelected     bool
-	Other, MarkedOther string // another query, and the mark after opening it
-	Shot, Err          string
+	Open           string // path of the open query
+	Selected       string // selected query after a reload
+	FolderSelected bool   // the folder stayed selected while focused, through ⌘S
+	// ScrolledFrom and ScrolledTo are the tree's visible rect before and
+	// after typing, with the tree scrolled away from the open query.
+	ScrolledFrom, ScrolledTo appkit.Rect
+	Scrollable               bool   // the tree is taller than its view
+	Returned                 string // selected query after focus left the tree
+	CellFill                 bool   // the open row's cell draws its own background
+	Other                    string // another query of the workbook
+	SelectedOther            string // selected query after opening it
+	Collapsed                uint64 // selection with the open query's workbook folded
+	Expanded                 string // selected query after unfolding it again
+	Shot, Err                string
+	// Selection and focus right after ⌘S and a moment later (diagnostics).
+	FolderID, SavedSel, LaterSel uint64
+	SavedFocus, LaterFocus       bool
 }
 
 func activeFlow(s *ui.Shell, dir string) activeResult {
 	var r activeResult
 
-	marked := func() string {
-		q, _ := s.Workbooks.ActiveQuery()
+	selected := func() string {
+		q, _ := s.Workbooks.SelectedQuery()
 
 		return q.Path
 	}
@@ -38,29 +51,65 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	}
 
 	r.Open = q.Path
+	folder := filepath.Dir(q.Path)
 
-	// Select the open query's workbook folder: the query stays marked.
 	onMain(func() {
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.Reload()
-
-		if id, ok := s.Workbooks.ID(filepath.Dir(q.Path)); ok {
+		r.Selected = selected()
+		r.CellFill = openCellFilled(s, q.Path)
+	})
+	// Reload refetches Job History, and its arrival rebuilds the tree
+	// (which reselects the open query too): let it land first.
+	waitMain(loadTimeout, func() bool { return !s.Workbooks.JobsLoading() })
+	time.Sleep(settleDelay)
+	onMain(func() {
+		// Select the folder while the tree has focus, as a click would.
+		if id, ok := s.Workbooks.ID(folder); ok {
 			s.Workbooks.Outline.Focus()
-			r.FolderSelected = s.Workbooks.Outline.Select(id)
+			s.Workbooks.Outline.Select(id)
 		}
+
+		// ⌘S updates the title, which must not take the user's selection
+		// back while the tree has focus. (Typing moves focus to the
+		// editor; workbooks-scroll-kept covers its edit reports.)
+		s.SaveQuery()
+		r.SavedSel, r.SavedFocus = s.Workbooks.Outline.Selected(), s.Workbooks.Outline.Focused()
 	})
 	time.Sleep(settleDelay)
 	onMain(func() {
-		r.MarkedWithFolder = marked()
+		// Still the folder: nothing reselects while the tree has focus.
+		id, _ := s.Workbooks.ID(folder)
+		r.FolderID, r.LaterSel, r.LaterFocus = id, s.Workbooks.Outline.Selected(), s.Workbooks.Outline.Focused()
+		r.FolderSelected = id != 0 && r.LaterSel == id
+	})
+	// Focus leaves the tree for the window itself: nothing else (editor
+	// reports, reloads) has a reason to reselect the open query.
+	onMain(func() { objc.Msg(s.Window, "makeFirstResponder:", objc.Nil) })
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.Returned = selected()
+
+		// Scroll the tree to its last row, away from the open query, and
+		// type: the edit reports must not scroll it back.
+		ov := s.Workbooks.Outline.View
+		objc.Msg(ov, "scrollRowToVisible:", objc.Send[int64](ov, "numberOfRows")-1)
+		r.ScrolledFrom = objc.Send[appkit.Rect](ov, "visibleRect")
+		r.Scrollable = r.ScrolledFrom.Origin.Y > 0
+		s.Editor.InsertText("-- typed with the tree scrolled away\n")
+	})
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.ScrolledTo = objc.Send[appkit.Rect](s.Workbooks.Outline.View, "visibleRect")
 
 		r.Shot = "workbooks-active.png"
 		if err := appkit.WriteWindowPNG(s.Window, filepath.Join(dir, r.Shot)); err != nil {
 			r.Shot = "✕ " + err.Error()
 		}
 
-		// Open another query of the workbook: the mark follows.
+		// Open another query of the workbook: the selection follows.
 		for _, name := range s.Workbooks.Queries(q.Workbook) {
-			if p := filepath.Join(filepath.Dir(q.Path), name+".sql"); p != q.Path {
+			if p := filepath.Join(folder, name+".sql"); p != q.Path {
 				r.Other = p
 				s.OpenLibraryQuery(p)
 
@@ -68,19 +117,63 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 			}
 		}
 
-		r.MarkedOther = marked()
+		r.SelectedOther = selected()
 
 		if r.Other != "" {
 			s.OpenLibraryQuery(q.Path)
 		}
+
+		// Folding the workbook hides the open query: nothing selected.
+		if id, ok := s.Workbooks.ID(folder); ok {
+			s.Workbooks.Outline.Collapse(id, false)
+		}
 	})
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.Collapsed = s.Workbooks.Outline.Selected()
+
+		if id, ok := s.Workbooks.ID(folder); ok {
+			s.Workbooks.Outline.Expand(id, false)
+		}
+	})
+	waitMain(loadTimeout, func() bool { return selected() == r.Open })
+	onMain(func() { r.Expanded = selected() })
 
 	return r
 }
 
+// openCellFilled reports whether the open query's cell paints a layer
+// background (the old accent mark) instead of the native selection.
+func openCellFilled(s *ui.Shell, path string) bool {
+	id, ok := s.Workbooks.ID(path)
+	if !ok {
+		return false
+	}
+
+	ov := s.Workbooks.Outline.View
+	row := objc.Send[int64](ov, "rowForItem:", objc.Number(id))
+	cell := objc.Msg(ov, "viewAtColumn:row:makeIfNecessary:", int64(0), row, true)
+
+	if cell == objc.Nil {
+		return false
+	}
+
+	layer := objc.Msg(cell, "layer")
+
+	return layer != objc.Nil && objc.Msg(layer, "backgroundColor") != objc.Nil
+}
+
 func activeChecks(rep *Report, r activeResult) {
-	rep.check("workbooks-active-kept", r.Err == "" && r.FolderSelected && r.MarkedWithFolder == r.Open && !strings.HasPrefix(r.Shot, "✕"),
-		"folder selected %v, marked %q (open %q), %s %s", r.FolderSelected, r.MarkedWithFolder, r.Open, r.Shot, r.Err)
-	rep.check("workbooks-active-follows", r.Other != "" && r.MarkedOther == r.Other,
-		"opened %q, marked %q", r.Other, r.MarkedOther)
+	rep.check("workbooks-open-selected", r.Err == "" && r.Selected == r.Open,
+		"selected %q after reload (open %q) %s", r.Selected, r.Open, r.Err)
+	rep.check("workbooks-scroll-kept", r.Scrollable && r.ScrolledFrom == r.ScrolledTo,
+		"scrollable %v; visible rect %+v before typing, %+v after", r.Scrollable, r.ScrolledFrom, r.ScrolledTo)
+	rep.check("workbooks-selection-returns", r.FolderSelected && r.Returned == r.Open && !strings.HasPrefix(r.Shot, "✕"),
+		"folder %d selected %v (after ⌘S: row %d, focused %v; later: row %d, focused %v), selected after blur %q (open %q), %s",
+		r.FolderID, r.FolderSelected, r.SavedSel, r.SavedFocus, r.LaterSel, r.LaterFocus, r.Returned, r.Open, r.Shot)
+	rep.check("workbooks-native-selection", r.Err == "" && !r.CellFill, "open row draws its own fill: %v", r.CellFill)
+	rep.check("workbooks-selection-follows", r.Other != "" && r.SelectedOther == r.Other,
+		"opened %q, selected %q", r.Other, r.SelectedOther)
+	rep.check("workbooks-collapse-hides", r.Collapsed == 0 && r.Expanded == r.Open,
+		"selection %d with the workbook folded, %q unfolded", r.Collapsed, r.Expanded)
 }

@@ -43,8 +43,6 @@ type WorkbooksPane struct {
 
 	jobs jobTree
 
-	active uint64 // the row marked as open in the editor (0 = none)
-
 	// collapsed lists the workbooks the user folded (the rest start
 	// expanded); jobsCollapsed folds Job History.
 	collapsed     []string
@@ -60,7 +58,16 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		Menu:          p.menu,
 		OnKey:         p.onKey,
 		OnExpand:      func(id uint64) { p.setCollapsed(id, false) },
-		OnCollapse:    func(id uint64) { p.setCollapsed(id, true) },
+		// Expanding or collapsing may move the selection (to a folded
+		// parent, say): put it back on the open document.
+		OnExpanded: func(uint64) { objc.Main(p.selectCurrent) },
+		OnCollapse: func(id uint64) {
+			p.setCollapsed(id, true)
+			objc.Main(p.selectCurrent)
+		},
+		// The user may select a workbook (F2, New Query target) while
+		// the tree has focus; afterwards the open query is selected.
+		OnBlur: p.selectCurrent,
 	})
 	p.initJobs()
 
@@ -130,6 +137,12 @@ func (p *WorkbooksPane) Reload() {
 
 // rebuild rereads the library from disk (it is small: folder listings).
 func (p *WorkbooksPane) rebuild() {
+	// A row the user selected in the focused tree survives the reload.
+	kept := uint64(0)
+	if p.Outline.Focused() {
+		kept = p.Outline.Selected()
+	}
+
 	p.roots, p.kids, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
 
 	if lib := p.s.Workspace.Library(); lib != nil {
@@ -137,9 +150,6 @@ func (p *WorkbooksPane) rebuild() {
 	}
 
 	p.filterJobs()
-
-	// IDs are stable per path, so the full reload draws the mark directly.
-	p.active, _ = p.ID(p.s.Workspace.Tab().File)
 	p.Outline.Reload(0)
 
 	for _, id := range p.roots {
@@ -150,6 +160,12 @@ func (p *WorkbooksPane) rebuild() {
 
 	if !p.jobsCollapsed {
 		p.Outline.Expand(jobsGroupID, false)
+	}
+
+	if kept != 0 && p.Outline.Selected() != kept {
+		p.selecting = true
+		p.Outline.Select(kept)
+		p.selecting = false
 	}
 
 	p.selectCurrent()
@@ -219,47 +235,49 @@ func (p *WorkbooksPane) matches(text string) bool {
 	return p.filter == "" || strings.Contains(strings.ToLower(text), p.filter)
 }
 
-// selectCurrent highlights the open query (no switch: it is already open).
-// markActive marks the query open in the editor (bold, accent icon) so it
-// stays visible whatever is selected; only the changed rows are redrawn.
-func (p *WorkbooksPane) markActive() {
-	id, ok := p.ID(p.s.Workspace.Tab().File)
-	if !ok {
-		id = 0
-	}
+// selectCurrent selects the open document's row, with the tree's native
+// selection: the open query, or the job document's job under Job History.
+// Nothing is selected when that row is hidden (folded, filtered out, or
+// not listed). It does not switch documents (the row is already open).
+//
+// It leaves the tree alone when the open row is already selected (no
+// scroll on every edit report or save), and while the tree has focus with
+// a row selected: the user may have picked a workbook (F2, New Query
+// target). OnBlur reselects afterwards.
+func (p *WorkbooksPane) selectCurrent() {
+	id, ok := p.currentRow()
+	sel := p.Outline.Selected()
 
-	if id == p.active {
+	if ok && sel == id || sel != 0 && p.Outline.Focused() {
 		return
 	}
 
-	old := p.active
-	p.active = id
+	p.selecting = true
+	defer func() { p.selecting = false }()
 
-	for _, r := range []uint64{old, id} {
-		if _, shown := p.nodes[r]; shown {
-			p.Outline.RedrawItem(r)
-		}
+	if !ok || !p.Outline.Select(id) {
+		p.Outline.Deselect()
 	}
 }
 
-// ActiveQuery returns the query marked as open (smoke checks).
-func (p *WorkbooksPane) ActiveQuery() (store.Query, bool) {
-	n, ok := p.nodes[p.active]
-	if !ok || n.query == nil {
-		return store.Query{}, false
+// currentRow is the tree item of the open document.
+func (p *WorkbooksPane) currentRow() (uint64, bool) {
+	if ref, ok := p.s.Workspace.JobDoc(); ok {
+		return p.JobRowID(ref.JobID)
 	}
 
-	return *n.query, true
+	return p.ID(p.s.Workspace.Tab().File)
 }
 
-func (p *WorkbooksPane) selectCurrent() {
-	if id, ok := p.ids[p.s.Workspace.Tab().File]; ok {
-		if _, shown := p.nodes[id]; shown {
-			p.selecting = true
-			p.Outline.Select(id)
-			p.selecting = false
+// JobRowID returns the Job History row of a job (smoke checks).
+func (p *WorkbooksPane) JobRowID(jobID string) (uint64, bool) {
+	for i, r := range p.jobs.shown {
+		if r.Ref.JobID == jobID {
+			return jobBase + 1 + uint64(i), true
 		}
 	}
+
+	return 0, false
 }
 
 // Workbooks returns the listed workbooks; Queries a workbook's queries
@@ -458,10 +476,6 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	case ok && n.workbook != nil:
 		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", ToolTip: n.workbook.Path}
 	case ok && n.query != nil:
-		if id == p.active {
-			return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text.fill", ToolTip: p.s.queryTip(*n.query), Active: true}
-		}
-
 		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", ToolTip: p.s.queryTip(*n.query)}
 	}
 
