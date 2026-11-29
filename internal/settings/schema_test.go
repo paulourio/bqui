@@ -1,0 +1,118 @@
+package settings
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqlang/bqconfig"
+)
+
+func TestAllPathsUniqueAndDefaultsValid(t *testing.T) {
+	seen := map[string]bool{}
+
+	for _, s := range All() {
+		if seen[s.Path] {
+			t.Errorf("duplicate path %s", s.Path)
+		}
+
+		seen[s.Path] = true
+
+		if s.Title == "" || s.Description == "" {
+			t.Errorf("%s: missing title or description", s.Path)
+		}
+
+		if s.UserOnly != strings.HasPrefix(s.Path, "ui.") {
+			t.Errorf("%s: UserOnly = %v", s.Path, s.UserOnly)
+		}
+
+		if s.UserOnly && s.Default != nil {
+			if err := s.Validate(s.Default); err != nil {
+				t.Errorf("%s: default %v invalid: %v", s.Path, s.Default, err)
+			}
+		}
+	}
+
+	if _, ok := Lookup("format.keyword_style"); !ok {
+		t.Error("Lookup misses a bqconfig key")
+	}
+
+	if s, ok := Lookup("ui.snapshots.keep"); !ok || s.Validate(int64(101)) == nil || s.Validate(int64(0)) != nil {
+		t.Errorf("ui.snapshots.keep bounds: %+v %v", s, ok)
+	}
+}
+
+func TestEditableKinds(t *testing.T) {
+	for _, s := range All() {
+		want := s.Kind != bqconfig.KindComplex && s.Path != "extends" && s.Path != "unset"
+		if s.Editable() != want {
+			t.Errorf("%s: Editable() = %v", s.Path, s.Editable())
+		}
+	}
+}
+
+func TestReadUI(t *testing.T) {
+	ui := map[string]any{"editor": map[string]any{
+		"minimap": false, "rulers": []any{int64(80)}, "word_wrap": "sideways", "fonts": "x",
+	}}
+
+	got, warnings := ReadUI(ui, "editor")
+	if got["minimap"] != false || !reflect.DeepEqual(got["rulers"], []int{80}) {
+		t.Fatalf("values = %v", got)
+	}
+
+	if got["word_wrap"] != "off" {
+		t.Errorf("an invalid value keeps the default, got %v", got["word_wrap"])
+	}
+
+	if len(warnings) != 2 || !strings.HasPrefix(warnings[0], "[ui.editor] word_wrap: ") ||
+		warnings[1] != "[ui.editor] fonts: unknown option" {
+		t.Errorf("warnings = %q", warnings)
+	}
+
+	// A key without a default is absent unless set and valid.
+	if v, _ := ReadUI(nil, "results"); len(v) != 0 {
+		t.Errorf("unset spill_limit = %v", v)
+	}
+
+	if v, w := ReadUI(map[string]any{"results": map[string]any{"spill_limit": "2 GB"}}, "results"); v["spill_limit"] != int64(2e9) || len(w) != 0 {
+		t.Errorf("spill_limit = %v, %q", v, w)
+	}
+}
+
+func TestSettingsDocCurrent(t *testing.T) {
+	path := filepath.Join("..", "..", "docs", "settings.md")
+
+	doc, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("no repository checkout (a cross-compiled test binary)")
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := RenderDoc(string(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want != string(doc) {
+		t.Fatal("docs/settings.md is stale: run go run ./tools/settingsdoc")
+	}
+}
+
+func TestRenderDocRequiresEveryTable(t *testing.T) {
+	if _, err := RenderDoc("<!-- generated: ui.editor -->\n<!-- end generated -->\n"); err == nil ||
+		!strings.Contains(err.Error(), "ui.results") {
+		t.Errorf("a missing table: err = %v", err)
+	}
+
+	if _, err := RenderDoc("<!-- generated: ui.nothing -->\n<!-- end generated -->\n"); err == nil {
+		t.Error("a marker naming no keys must fail")
+	}
+}
