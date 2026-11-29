@@ -91,6 +91,45 @@ type OutlineOptions struct {
 	// (deferred to the next main-loop turn, outside AppKit's focus
 	// change).
 	OnBlur func()
+	// Copy returns what Edit ▸ Copy (⌘C) puts on the pasteboard for the
+	// selected item; "" disables Copy for it. Without Copy the outline
+	// copies nothing.
+	Copy func(item uint64) string
+}
+
+// outlineCopyText is what copy: copies from outline view v ("" for none).
+func outlineCopyText(v objc.ID) string {
+	o, ok := outlineViews.Get(v)
+	if !ok || o.opts.Copy == nil {
+		return ""
+	}
+
+	sel := o.Selected()
+	if sel == 0 {
+		return ""
+	}
+
+	return o.opts.Copy(sel)
+}
+
+// validateOutlineMenuItem enables Edit ▸ Copy when the selection has
+// text to copy. Other items get NSOutlineView's own validation, or
+// AppKit's default rule (enabled when the view responds to the action).
+func validateOutlineMenuItem(self objc.ID, cmd objc.SEL, item objc.ID) bool {
+	action := objc.Send[objc.SEL](item, "action")
+	if action == objc.Sel("copy:") {
+		return outlineCopyText(self) != ""
+	}
+
+	if objc.Send[bool](objc.Cls("NSOutlineView"), "instancesRespondToSelector:", cmd) {
+		return objc.SendSuperOf[bool](self, objc.Cls("NSOutlineView"), cmd, item)
+	}
+
+	if objc.RespondsTo(self, "validateUserInterfaceItem:") {
+		return objc.Send[bool](self, "validateUserInterfaceItem:", item)
+	}
+
+	return objc.Send[bool](self, "respondsToSelector:", action)
 }
 
 // Key is a pressed key: its hardware key code and modifier flags.
@@ -154,15 +193,19 @@ var (
 				}
 			}
 
-			self.SendSuper(cmd, event)
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
 		}}, {Sel: "resignFirstResponder", Fn: func(self objc.ID, cmd objc.SEL) bool {
-			ok := objc.SendSuper[bool](self, cmd)
+			ok := objc.SendSuperOf[bool](self, objc.Cls("NSOutlineView"), cmd)
 			if o, found := outlineViews.Get(self); ok && found && o.opts.OnBlur != nil {
 				objc.Main(o.opts.OnBlur)
 			}
 
 			return ok
-		}}}
+		}}, {Sel: "copy:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+			if text := outlineCopyText(self); text != "" {
+				CopyToPasteboard(text)
+			}
+		}}, {Sel: "validateMenuItem:", Fn: validateOutlineMenuItem}}
 	})
 
 	outlines     objc.Registry[*Outline]
