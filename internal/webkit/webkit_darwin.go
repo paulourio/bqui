@@ -61,6 +61,8 @@ type Options struct {
 type WebView struct {
 	View objc.ID
 	opts Options
+
+	schemeHandler, messageHandler objc.ID
 }
 
 var (
@@ -113,12 +115,14 @@ func New(opts Options) (*WebView, error) {
 	if opts.Scheme != "" && opts.Serve != nil {
 		sh := objc.Msg(objc.Msg(schemeHandlerClass(), "alloc"), "init")
 		schemeOwners.Put(sh, w)
+		w.schemeHandler = sh
 		objc.Msg(cfg, "setURLSchemeHandler:forURLScheme:", sh, objc.String(opts.Scheme))
 	}
 
 	if opts.MessageName != "" {
 		mh := objc.Msg(objc.Msg(messageHandlerClass(), "alloc"), "init")
 		messageOwners.Put(mh, w)
+		w.messageHandler = mh
 		objc.Msg(objc.Msg(cfg, "userContentController"), "addScriptMessageHandler:name:", mh, objc.String(opts.MessageName))
 	}
 
@@ -139,6 +143,32 @@ func New(opts Options) (*WebView, error) {
 func (w *WebView) Load(url string) {
 	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", objc.String(url))
 	objc.Msg(w.View, "loadRequest:", objc.Msg(objc.Cls("NSURLRequest"), "requestWithURL:", u))
+}
+
+// Close detaches the web view and releases it with its handlers, so WebKit
+// can end the page's WebContent process. The WebView is unusable after.
+func (w *WebView) Close() {
+	if w.View == objc.Nil {
+		return
+	}
+
+	objc.Msg(w.View, "stopLoading")
+	objc.Msg(w.View, "removeFromSuperview")
+
+	if w.messageHandler != objc.Nil {
+		ucc := objc.Msg(objc.Msg(w.View, "configuration"), "userContentController")
+		objc.Msg(ucc, "removeScriptMessageHandlerForName:", objc.String(w.opts.MessageName))
+		messageOwners.Delete(w.messageHandler)
+		objc.Release(w.messageHandler)
+	}
+
+	if w.schemeHandler != objc.Nil {
+		schemeOwners.Delete(w.schemeHandler)
+		objc.Release(w.schemeHandler)
+	}
+
+	objc.Release(w.View)
+	w.View, w.messageHandler, w.schemeHandler = objc.Nil, objc.Nil, objc.Nil
 }
 
 // Eval runs JavaScript in the page and ignores the result. Main thread only.
