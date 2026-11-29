@@ -230,6 +230,42 @@ func TestTimeAxis(t *testing.T) {
 	}
 }
 
+func TestTimeOfDay(t *testing.T) {
+	t.Parallel()
+
+	o := TimeOptions{TimeOfDay: true}
+	day := Domain{0, 24*usPerHour - 1}
+
+	for _, ext := range []float64{150, 300, 900, 4000} {
+		a := TimeAxis(day, nil, Space{ExtentPx: ext}, o)
+		checkTicks(t, a)
+
+		got := labelsOf(a)
+		if a.Ticks[0].Label != "00:00" || strings.Contains(got, "1970") || strings.Contains(got, "Jan") {
+			t.Errorf("%v pt: %s", ext, got)
+		}
+
+		if a.Step > 12*usPerHour {
+			t.Errorf("%v pt: step %v over 12 h", ext, a.Step)
+		}
+	}
+
+	nice := TimeAxis(Domain{3600e6, 23.5 * usPerHour}, nil, Space{ExtentPx: 600}, TimeOptions{TimeOfDay: true, Nice: true})
+	if last := nice.Ticks[len(nice.Ticks)-1]; last.Label != "24:00" || nice.Scale.Domain.Max != usPerDay {
+		t.Errorf("nice end %+v, domain %+v", last, nice.Scale.Domain)
+	}
+
+	twelve := TimeAxis(Domain{0, usPerDay}, nil, Space{ExtentPx: 600}, TimeOptions{TimeOfDay: true, Clock12: true})
+	if l := labelsOf(twelve); !strings.HasPrefix(l, "12 AM") || !strings.HasSuffix(l, "12 AM") {
+		t.Errorf("12-hour time of day: %s", l)
+	}
+
+	wide := TimeAxis(Domain{-1e18, 1e18}, time.Local, Space{ExtentPx: 300}, o)
+	if wide.Scale.Domain != (Domain{0, usPerDay}) {
+		t.Errorf("domain not clamped to a day: %+v", wide.Scale.Domain)
+	}
+}
+
 func TestTimeWalkGuard(t *testing.T) {
 	t.Parallel()
 
@@ -254,9 +290,19 @@ func FuzzTimeAxis(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, lo, span float64, z uint8) {
 		loc := zone(t, zones[int(z)%len(zones)])
-		o := TimeOptions{Nice: z&8 != 0, WeekStart: time.Weekday(z>>4) % 7}
+		o := TimeOptions{Nice: z&8 != 0, WeekStart: time.Weekday(z>>4) % 7, TimeOfDay: z&64 != 0}
 
 		a := TimeAxis(Domain{lo, lo + math.Abs(span)}, loc, Space{ExtentPx: 50 + float64(z)*4}, o)
 		checkTicks(t, a)
+
+		for _, tk := range a.Ticks {
+			if tk.Label == "" {
+				t.Fatalf("empty label at %v", tk.Value)
+			}
+
+			if o.TimeOfDay && (tk.Value < 0 || tk.Value > usPerDay || !strings.Contains(tk.Label, ":") && !strings.HasPrefix(tk.Label, ".")) {
+				t.Fatalf("time-of-day tick %v labelled %q", tk.Value, tk.Label)
+			}
+		}
 	})
 }

@@ -17,7 +17,7 @@ func TestColumnAxis(t *testing.T) {
 		results.TypeInt64: NumberAxis, results.TypeFloat64: NumberAxis,
 		results.TypeNumeric: NumberAxis, results.TypeBigNumeric: NumberAxis,
 		results.TypeTimestamp: TimeAxisZoned,
-		results.TypeDate:      TimeAxisCivil, results.TypeDatetime: TimeAxisCivil, results.TypeTime: TimeAxisCivil,
+		results.TypeDate:      TimeAxisCivil, results.TypeDatetime: TimeAxisCivil, results.TypeTime: TimeOfDayAxis,
 	}
 
 	for typ, k := range want {

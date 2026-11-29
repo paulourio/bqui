@@ -18,7 +18,8 @@ type AxisKind uint8
 const (
 	NumberAxis    AxisKind = iota // INT64, FLOAT64, NUMERIC, BIGNUMERIC: Linear
 	TimeAxisZoned                 // TIMESTAMP: TimeAxis in the user's zone
-	TimeAxisCivil                 // DATE, DATETIME, TIME (zone-less): TimeAxis in UTC
+	TimeAxisCivil                 // DATE, DATETIME (zone-less): TimeAxis in UTC
+	TimeOfDayAxis                 // TIME: TimeAxis with TimeOptions.TimeOfDay
 )
 
 // ErrNotPlottable reports a column type with no axis.
@@ -36,8 +37,10 @@ func ColumnAxis(typ string) (AxisKind, error) {
 		return NumberAxis, nil
 	case results.TypeTimestamp:
 		return TimeAxisZoned, nil
-	case results.TypeDate, results.TypeDatetime, results.TypeTime:
+	case results.TypeDate, results.TypeDatetime:
 		return TimeAxisCivil, nil
+	case results.TypeTime:
+		return TimeOfDayAxis, nil
 	}
 
 	return 0, fmt.Errorf("%w: %s", ErrNotPlottable, typ)

@@ -10,6 +10,20 @@ type TimeOptions struct {
 	Nice      bool
 	WeekStart time.Weekday // zero value Sunday, BigQuery's WEEK default
 	Clock12   bool         // "3 PM", "3:05 PM" instead of the default "15:00", "15:05"
+	// TimeOfDay is for TIME values, microseconds since midnight: the
+	// domain is clamped to [00:00, 24:00], steps go up to 12 hours,
+	// labels never name a date (midnight reads "00:00", the end "24:00"),
+	// and the zone is UTC.
+	TimeOfDay bool
+}
+
+// bounds is the range a domain is clamped to.
+func (o TimeOptions) bounds() (lo, hi float64) {
+	if o.TimeOfDay {
+		return 0, usPerDay
+	}
+
+	return minTimeMicro, maxTimeMicro
 }
 
 const (
@@ -76,7 +90,7 @@ var timeSteps = func() []timeStep {
 
 // timeCandidates lists steps for a raw step of raw µs: the closest in
 // ratio first, then up to maxDurSteps-1 coarser ones.
-func timeCandidates(raw float64) []timeStep {
+func timeCandidates(raw float64, o TimeOptions) []timeStep {
 	var out []timeStep
 
 	if raw < subMilliMicro {
@@ -99,7 +113,29 @@ func timeCandidates(raw float64) []timeStep {
 		out = timeSteps[closest(approx, raw):]
 	}
 
+	if o.TimeOfDay {
+		out = clockSteps(out)
+	}
+
 	return out[:min(len(out), maxDurSteps)]
+}
+
+// clockSteps keeps the steps of at most 12 hours, or the 12-hour step
+// when none is left.
+func clockSteps(steps []timeStep) []timeStep {
+	var out []timeStep
+
+	for _, s := range steps {
+		if s.kind == fixedStep || s.kind == hourStep {
+			out = append(out, s)
+		}
+	}
+
+	if len(out) == 0 {
+		out = append(out, timeStep{hourStep, 12, 12 * usPerHour})
+	}
+
+	return out
 }
 
 // localDate is local midnight of the date y-m-d (normalized, so d may
@@ -245,12 +281,12 @@ func TimeAxis(d Domain, loc *time.Location, sp Space, o TimeOptions) Axis {
 		return Axis{}
 	}
 
-	if loc == nil {
+	if loc == nil || o.TimeOfDay {
 		loc = time.UTC
 	}
 
-	lo, hi := prepareTime(d)
-	guess := timeCandidates((hi - lo) / float64(targetCount(ext, sp.labelSize("00:00"), sp.gap())))[0]
+	lo, hi := prepareTime(d, o)
+	guess := timeCandidates((hi-lo)/float64(targetCount(ext, sp.labelSize("00:00"), sp.gap())), o)[0]
 	w0 := max(sp.labelSize(timeLabel(timeOf(lo, loc), guess, o)), sp.labelSize(timeLabel(timeOf(hi, loc), guess, o)))
 
 	return sp.fit(ext, w0, func(n int) layout {
@@ -262,21 +298,22 @@ func timeOf(us float64, loc *time.Location) time.Time {
 	return time.UnixMicro(int64(us)).In(loc)
 }
 
-// prepareTime clamps d to the TIMESTAMP range and widens a span under
-// 1 µs to ±1 s.
-func prepareTime(d Domain) (float64, float64) {
-	lo := min(max(math.Floor(d.Min), minTimeMicro), maxTimeMicro)
-	hi := min(max(math.Ceil(d.Max), minTimeMicro), maxTimeMicro)
+// prepareTime clamps d to the TIMESTAMP range (a day for TimeOfDay) and
+// widens a span under 1 µs to ±1 s.
+func prepareTime(d Domain, o TimeOptions) (float64, float64) {
+	bmin, bmax := o.bounds()
+	lo := min(max(math.Floor(d.Min), bmin), bmax)
+	hi := min(max(math.Ceil(d.Max), bmin), bmax)
 
 	if hi-lo < 1 {
-		lo, hi = max(lo-usPerSecond, minTimeMicro), min(hi+usPerSecond, maxTimeMicro)
+		lo, hi = max(lo-usPerSecond, bmin), min(hi+usPerSecond, bmax)
 	}
 
 	return lo, hi
 }
 
 func timeLayout(lo, hi float64, n int, loc *time.Location, o TimeOptions) layout {
-	for _, s := range timeCandidates((hi - lo) / float64(n)) {
+	for _, s := range timeCandidates((hi-lo)/float64(n), o) {
 		nlo, nhi := lo, hi
 		if o.Nice {
 			nlo, nhi = niceTime(lo, hi, s, loc, o)
@@ -302,9 +339,11 @@ func timeLayout(lo, hi float64, n int, loc *time.Location, o TimeOptions) layout
 	return layout{lo: lo, hi: hi}
 }
 
-// niceTime extends [lo, hi] to boundaries of s inside the TIMESTAMP range.
+// niceTime extends [lo, hi] to boundaries of s inside the TIMESTAMP range
+// (a day for TimeOfDay).
 func niceTime(lo, hi float64, s timeStep, loc *time.Location, o TimeOptions) (float64, float64) {
-	if f := float64(s.floor(timeOf(lo, loc), o).UnixMicro()); f >= minTimeMicro {
+	bmin, bmax := o.bounds()
+	if f := float64(s.floor(timeOf(lo, loc), o).UnixMicro()); f >= bmin {
 		lo = f
 	}
 
@@ -317,7 +356,7 @@ func niceTime(lo, hi float64, s timeStep, loc *time.Location, o TimeOptions) (fl
 		end = s.next(end)
 	}
 
-	if e := float64(end.UnixMicro()); e >= hi && e <= maxTimeMicro {
+	if e := float64(end.UnixMicro()); e >= hi && e <= bmax {
 		hi = e
 	}
 
@@ -386,8 +425,17 @@ func aligned(t time.Time, l timeLevel) bool {
 // timeLabel formats t at the step's level, or a coarser one while t is
 // aligned to it.
 func timeLabel(t time.Time, s timeStep, o TimeOptions) string {
+	top := levelYear
+	if o.TimeOfDay {
+		top = levelHour // a TIME has no date
+
+		if t.UnixMicro() == usPerDay {
+			return map[bool]string{false: "24:00", true: "12 AM"}[o.Clock12]
+		}
+	}
+
 	l := s.level()
-	for l < levelYear && aligned(t, l) {
+	for l < top && aligned(t, l) {
 		l++
 	}
 
