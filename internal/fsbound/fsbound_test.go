@@ -200,3 +200,38 @@ func TestReadHead(t *testing.T) {
 		t.Fatalf("short file: got %q, %v", b, err)
 	}
 }
+
+func TestReadDirBound(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"c.sql", "a.sql", "b"} {
+		touch(t, filepath.Join(dir, n), 1)
+	}
+
+	names := func(es []fs.DirEntry) []string {
+		var got []string
+		for _, e := range es {
+			got = append(got, e.Name())
+		}
+
+		return got
+	}
+
+	// Control: exactly at the bound.
+	es, truncated, err := ReadDir(dir, 3)
+	if err != nil || truncated || !slices.Equal(names(es), []string{"a.sql", "b", "c.sql"}) {
+		t.Fatalf("n=3: %v %v %v", names(es), truncated, err)
+	}
+
+	es, truncated, err = ReadDir(dir, 2)
+	if err != nil || !truncated || len(es) != 2 {
+		t.Fatalf("n=2: %v %v %v", names(es), truncated, err)
+	}
+
+	if es, truncated, err = ReadDir(t.TempDir(), 5); err != nil || truncated || len(es) != 0 {
+		t.Fatalf("empty: %v %v %v", names(es), truncated, err)
+	}
+
+	if _, _, err = ReadDir(filepath.Join(dir, "missing"), 5); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing: %v", err)
+	}
+}

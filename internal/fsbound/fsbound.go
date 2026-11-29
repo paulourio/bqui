@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -137,6 +138,35 @@ func depth(root, path string) int {
 	}
 
 	return strings.Count(filepath.ToSlash(rel), "/") + 1
+}
+
+// ReadDir lists at most n entries of one folder, sorted by name, without
+// recursing and without filtering: the caller decides which entries count.
+// truncated reports that the folder holds more than n entries; the n kept
+// are the first the system returned, not the first by name.
+func ReadDir(dir string, n int) (entries []fs.DirEntry, truncated bool, err error) {
+	if n <= 0 {
+		return nil, true, nil
+	}
+
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+
+	entries, err = f.ReadDir(n + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+
+	if len(entries) > n {
+		entries, truncated = entries[:n], true
+	}
+
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+
+	return entries, truncated, nil
 }
 
 // ReadFile reads a regular file of at most limit bytes. A larger file, or a
