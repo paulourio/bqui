@@ -45,6 +45,7 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 		OnCollapse:    func(id uint64) { p.recordExpansion(id, false) },
 		OnDoubleClick: p.onDoubleClick,
 		Menu:          p.menu,
+		Copy:          p.copyText,
 	})
 
 	search := appkit.NewSearchField("Filter", p.SetFilter)

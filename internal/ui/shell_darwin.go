@@ -537,6 +537,9 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Paste", Action: "paste:", Key: "v"},
 			{Title: "Select All", Action: "selectAll:", Key: "a"},
 			{},
+			{Title: "Insert Reference", ID: "bqui.insertReference", Run: s.InsertReference, Enabled: s.insertEnabled},
+			{Title: "Copy SQL Reference", ID: "bqui.copyReference", Run: s.CopyReference, Enabled: s.copyEnabled},
+			{},
 			// Monaco handles these keys itself; the menu items cover mouse use.
 			{Title: "Find…", Key: "f", Run: func() { s.Editor.Action("actions.find") }},
 			{Title: "Find and Replace…", Key: "f", Mods: cmd | opt, Run: func() { s.Editor.Action("editor.action.startFindReplaceAction") }},
