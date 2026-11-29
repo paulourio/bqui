@@ -718,13 +718,13 @@ What had shipped, and where it differed from the plan below:
 **Status: designed 2026-11-28; built 2026-11-29. The ACP client passes live runs against both CLIs, and the box passes the VM smoke against the fake agent; compose.md lists what is not built yet.** The spec is [compose.md](compose.md).
 - **Trigger:** ⇧⌘I (⌘I is Insert Reference) or **Compose…** in the editor's context menu opens an instruction box inside the editor.
 - **Agents:** bqui talks ACP to a warm `kiro-cli acp` or `agy acp` process, refuses every tool request, and runs it in its own folder without the user's skills or steering: `agy` with an empty `--gemini-dir`, Kiro with its own `HOME`, which cut a prompt from 0.115 to 0.008 credits.
-- **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, in bqlang v1.5.1), and the query with cursor, selection and statement markers.
+- **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, in bqlang since v1.5.1), and the query with cursor, selection and statement markers.
 - **Reply:** one scope tag picks the edit — insert at cursor, replace selection, statement or document, or a text answer — with an optional one-line summary; template tags are kept verbatim.
 - **Failures:** a missing, logged-out or broken CLI shows inside the box with the fixing action, never as a dialog; the CLI starts when the box opens, so problems show while the user types. Run is held while a change is under review.
 - **Review:** the change is applied in place with highlights and merged with edits made while waiting, then accepted or discarded. A result that breaks parsing gets one automatic retry with a wider scope; the formatter runs only on targets that were already formatted. The status bar's estimate shows the new cost as after any edit (see "Cost-change warning" below).
 - **Privacy:** a one-time per-backend notice states that the query and its schemas go to the provider; `send_schemas = false` drops the schemas.
 - **Steps:**
-  1. **Done:** bqlang v1.5.1 ships `bqpls/documentTables`. The prompt still adds the table block only when bqpls advertises it, and goes without it otherwise, as with `send_schemas = false`.
+  1. **Done:** bqlang ships `bqpls/documentTables` since v1.5.1. A bqpls without it answers "method not found", and the prompt goes without the table block, as with `send_schemas = false`.
   2. **Done:** `internal/acp` and `cmd/fakeacp`, with host tests that cross every bound and `live` tests against both CLIs.
   3. **Done:** `internal/compose`: profiles and launch folders, brief, prompt and table block, tag parser, parse check and formatting, three-way merge, the service and the controller behind the box.
   4. **Done:** the editor box, review and settings, with 10 VM smoke checks against the fake agent (the bqui binary run with `--fake-acp`).
@@ -739,11 +739,11 @@ What had shipped, and where it differed from the plan below:
 
 **Status: designed 2026-11-28; `internal/kiroapi` built and passing against the live service, editor side not started.** The spec is [ghost-text.md](ghost-text.md).
 - **Keys:** Tab accepts, ⌘→ accepts a word, ⌘↓ a line, Esc rejects, ⌥\ asks now. Monaco's own rules keep Tab's indent, suggestion-list and snippet jobs.
-- **Layer 1, bqpls (automatic):** structural suggestions through LSP `textDocument/inlineCompletion`. bqlang v1.5.1 serves them; bqui shows them and lets them win over the AI.
+- **Layer 1, bqpls (automatic):** structural suggestions through LSP `textDocument/inlineCompletion`. bqlang serves them since v1.5.1; bqui shows them and lets them win over the AI.
 - **Layer 2, AI (on request by default):** Kiro's private `GenerateCompletions` call with the token read from Kiro's own store; never refreshed by bqui. The first AI completion in a launch shows the same one-time privacy notice as Compose.
 - **Steps:**
   1. **Done:** `internal/kiroapi` — token reading from Kiro's store and the HTTP client, with host tests and a `live` test.
-  2. **Done:** bqlang v1.5.1 serves `textDocument/inlineCompletion`.
+  2. **Done:** bqlang serves `textDocument/inlineCompletion` since v1.5.1.
   3. Editor provider, keys and modes, with the VM smoke test against a fake HTTP backend.
 - **Open:** how Kiro refreshes an expired token, and whether completions spend chat credits. Google's own route (Antigravity's hidden `--hub` server, `v1internal` APIs) was investigated and rejected; the public Gemini API is a later option.
 

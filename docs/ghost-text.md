@@ -46,7 +46,7 @@ The AI layer sends query text to the provider, so the first AI completion in a l
 
 ## Layer 1: bqpls
 
-bqpls answers LSP 3.18's `textDocument/inlineCompletion` request with suggestions it derives with certainty from the parsed query and the catalog cache, such as the `GROUP BY` expressions of a `SELECT` or the closing `END` of a `CASE`. bqlang v1.5.1 serves the suggestions.
+bqpls answers LSP 3.18's `textDocument/inlineCompletion` request with suggestions it derives with certainty from the parsed query and the catalog cache, such as the `GROUP BY` expressions of a `SELECT` or the closing `END` of a `CASE`. bqlang has served the suggestions since v1.5.1.
 
 On the bqui side, the editor asks bqpls after a `bqpls_delay` pause (150 ms by default) through the existing bridge (`Bridge.Call`). When bqpls has a suggestion, bqui shows it at once and asks the AI nothing, even in automatic mode. An empty answer passes the turn to the AI layer, if that layer is in automatic mode.
 
@@ -138,7 +138,7 @@ A suggestion with license references shows the license name in Monaco's ghost-te
 
 ## Modules
 
-- bqlang v1.5.1: `textDocument/inlineCompletion` in bqpls.
+- bqlang (since v1.5.1): `textDocument/inlineCompletion` in bqpls.
 - `internal/complete`: pure logic. Context building, the cache, the merge with bqpls, and the `Source` interface.
 - `internal/kiroapi`: token reading and the HTTP client.
 - Editor page: a Monaco inline-completions provider. It asks Go through an app message carrying a request ID and document version, and binds ⌘↓ and ⌥\.
