@@ -1,0 +1,9 @@
+-- read: p.sales.order_fact  TABLE ~1.2 TB
+--   PARTITION BY order_ts (DAY) (filter required)  CLUSTER BY customer_id, store_id
+order_id    INT64 NOT NULL,  -- order business key
+customer_id STRING,
+items       ARRAY<STRUCT<sku STRING, qty INT64, price_amt NUMERIC>>,
+-- write: p.met.customer_order_met  (schema not loaded, or the table does not exist yet)
+-- read: p.other.t  (schema not loaded)
+-- named: p.sales.customer_dim  VIEW
+customer_id STRING,
