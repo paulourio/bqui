@@ -69,6 +69,33 @@ func (o ObjectInfo) FullID() string {
 	}
 }
 
+// CanInsert reports whether the object's reference goes into a query
+// (Insert Reference): tables, table-like objects and routines.
+func (o ObjectInfo) CanInsert() bool {
+	switch o.Kind {
+	case KindTable, KindView, KindMaterializedView, KindExternalTable, KindSnapshot, KindShardGroup, KindRoutine:
+		return true
+	case KindRoot, KindSection, KindProject, KindDataset, KindModel, KindPlaceholder:
+	}
+
+	return false
+}
+
+// CopyText returns what Copy puts on the pasteboard for the object: its
+// SQL reference, or the ID for a project; "" for rows that copy nothing.
+func (o ObjectInfo) CopyText() string {
+	switch o.Kind {
+	case KindProject:
+		return o.FullID()
+	case KindDataset, KindTable, KindView, KindMaterializedView, KindExternalTable, KindSnapshot, KindShardGroup,
+		KindRoutine, KindModel:
+		return o.SQLName()
+	case KindRoot, KindSection, KindPlaceholder:
+	}
+
+	return ""
+}
+
 type loadState int
 
 const (

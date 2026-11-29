@@ -825,16 +825,8 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
 
-	query, insert := false, false
-
-	switch info.Kind {
-	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
-		app.KindSnapshot, app.KindShardGroup:
-		query, insert = true, true
-	case app.KindRoutine:
-		insert = true
-	case app.KindRoot, app.KindProject, app.KindDataset, app.KindSection, app.KindModel, app.KindPlaceholder:
-	}
+	insert := info.CanInsert()
+	query := insert && info.Kind != app.KindRoutine
 
 	p.layoutActions(query, insert)
 }

@@ -455,3 +455,33 @@ func TestExplorerRestoresExpansionAsParentsLoad(t *testing.T) {
 		t.Fatalf("collapsed key kept: %v", keys)
 	}
 }
+
+func TestObjectInfoCanInsertCopyText(t *testing.T) {
+	base := ObjectInfo{Project: "p", Dataset: "d", Name: "t"}
+
+	for kind, want := range map[NodeKind]struct {
+		insert bool
+		copy   string
+	}{
+		KindRoot:             {false, ""},
+		KindSection:          {false, ""},
+		KindProject:          {false, "p"},
+		KindDataset:          {false, "`p.d`"},
+		KindTable:            {true, "`p.d.t`"},
+		KindView:             {true, "`p.d.t`"},
+		KindMaterializedView: {true, "`p.d.t`"},
+		KindExternalTable:    {true, "`p.d.t`"},
+		KindSnapshot:         {true, "`p.d.t`"},
+		KindShardGroup:       {true, "`p.d.t*`"},
+		KindRoutine:          {true, "`p.d.t`"},
+		KindModel:            {false, "`p.d.t`"},
+		KindPlaceholder:      {false, ""},
+	} {
+		o := base
+		o.Kind = kind
+
+		if o.CanInsert() != want.insert || o.CopyText() != want.copy {
+			t.Errorf("%v: CanInsert %v CopyText %q; want %v %q", kind, o.CanInsert(), o.CopyText(), want.insert, want.copy)
+		}
+	}
+}
