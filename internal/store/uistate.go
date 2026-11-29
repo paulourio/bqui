@@ -35,6 +35,11 @@ type UIState struct {
 	JobsCollapsed bool `json:"jobHistoryCollapsed,omitempty"`
 	// Results are the results shown at quit.
 	Results *ResultsRef `json:"results,omitempty"`
+	// Zoom levels in points over the theme's font size (0: Actual Size)
+	// of the editor, the results (grid and JSON) and the table preview.
+	EditorZoom  int `json:"editorZoom,omitempty"`
+	ResultsZoom int `json:"resultsZoom,omitempty"`
+	PreviewZoom int `json:"previewZoom,omitempty"`
 }
 
 // ObjectKey names a BigQuery object by kind and path.
