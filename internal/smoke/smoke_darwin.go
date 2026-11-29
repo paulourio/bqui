@@ -145,6 +145,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	mn := menuFlow(s, dir)
 	phase("paging")
 	pg := pagingFlow(s)
+	phase("autofit")
+	af := autofitFlow(s) // while Results shows the paged grid
 	phase("attr")
 	at := attrFlow(s, dir)
 	phase("no schema")
@@ -210,6 +212,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		configChecks(rep, cf)
 		refreshChecks(rep, rf)
 		snippetsChecks(rep, sn)
+		autofitChecks(rep, af)
 		pagingChecks(rep, pg)
 		attrChecks(rep, at)
 		noSchemaChecks(rep, ns)

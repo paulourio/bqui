@@ -214,6 +214,23 @@ func (t *Table) FitWidth(id string) float64 {
 	return 0
 }
 
+// AutoFitColumns returns the columns auto-fit sizes now: visible, not
+// fixed and not resized by the user (smoke checks).
+func (t *Table) AutoFitColumns() []string {
+	if !t.opts.AutoFit {
+		return nil
+	}
+
+	cols := t.fitColumns("")
+	ids := make([]string, len(cols))
+
+	for i, c := range cols {
+		ids[i] = c.ID
+	}
+
+	return ids
+}
+
 // ColumnWidth returns column id's current width (0 if there is none).
 func (t *Table) ColumnWidth(id string) float64 {
 	col, ok := t.colByID[id]
