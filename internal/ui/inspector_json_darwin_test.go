@@ -1,0 +1,198 @@
+//go:build darwin
+
+package ui
+
+import (
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+var jsonRowFields = []results.Field{
+	{Name: "id", Type: results.TypeInt64},
+	{Name: "user", Type: results.TypeStruct, Fields: []results.Field{
+		{Name: "name", Type: results.TypeString},
+		{Name: "tier", Type: results.TypeString},
+	}},
+	{Name: "items", Type: results.TypeStruct, Repeated: true, Fields: []results.Field{
+		{Name: "sku", Type: results.TypeString},
+	}},
+}
+
+func jsonRow(id int64) []any {
+	return []any{id, []any{"Ana", nil}, []any{[]any{"A-1"}, []any{"B-7"}}}
+}
+
+// waitMain polls cond on the main thread until it holds or 20 s pass.
+func waitMain(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(20 * time.Second)
+
+	for {
+		var ok bool
+
+		onMain(t, func() { ok = cond() })
+
+		if ok {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestInspectorShowsRowJSON(t *testing.T) {
+	var p *InspectorPane
+
+	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+
+	onMain(t, func() { p.ShowRowJSON(jsonRowFields, jsonRow(7), 4) })
+	waitMain(t, "row JSON", p.ShowsRowJSON)
+
+	want := string(results.IndentRowJSON(jsonRowFields, jsonRow(7)))
+
+	onMain(t, func() {
+		if got := p.RowJSONText(); got != want {
+			t.Errorf("text\n%s\nwant\n%s", got, want)
+		}
+
+		if got := p.RowJSONView().String(); got != want {
+			t.Errorf("view shows %q", got)
+		}
+
+		if p.RowJSONNote() != "" || p.Current().Name != "Row 5" {
+			t.Errorf("note %q, title %q", p.RowJSONNote(), p.Current().Name)
+		}
+
+		if !objc.Send[bool](p.values.Scroll, "isHidden") {
+			t.Error("the value tree is visible")
+		}
+	})
+}
+
+// A big row (a 10 MiB string, then 500k array items) is built off the
+// main thread and cut at the cap.
+func TestInspectorRowJSONOffMain(t *testing.T) {
+	fields := []results.Field{{Name: "s", Type: results.TypeString}, {Name: "r", Type: results.TypeString, Repeated: true}}
+
+	items := make([]any, 500_000)
+	for i := range items {
+		items[i] = "item"
+	}
+
+	row := []any{strings.Repeat("a", 10<<20), items}
+
+	var p *InspectorPane
+
+	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+
+	var took time.Duration
+
+	onMain(t, func() {
+		start := time.Now()
+		p.ShowRowJSON(fields, row, 0)
+		took = time.Since(start)
+	})
+
+	if took > 50*time.Millisecond {
+		t.Errorf("ShowRowJSON blocked the main thread for %v", took)
+	}
+
+	waitMain(t, "big row JSON", p.ShowsRowJSON)
+
+	onMain(t, func() {
+		if n := len(p.RowJSONText()); n > app.MaxRowJSONBytes || n < app.MaxRowJSONBytes-8 {
+			t.Errorf("text is %d bytes", n)
+		}
+
+		if !strings.Contains(p.RowJSONNote(), "Cut at 64 KiB") || !strings.Contains(p.RowJSONView().String(), "Cut at 64 KiB") {
+			t.Errorf("note %q", p.RowJSONNote())
+		}
+	})
+}
+
+// slowBuilds swaps buildRowJSON for one that sleeps and counts builds and
+// their peak concurrency.
+func slowBuilds(t *testing.T, delay time.Duration) (calls, peak *atomic.Int32) {
+	t.Helper()
+
+	calls, peak = &atomic.Int32{}, &atomic.Int32{}
+
+	var running atomic.Int32
+
+	orig := buildRowJSON
+	buildRowJSON = func(fields []results.Field, row []any) app.RowJSON {
+		calls.Add(1)
+
+		n := running.Add(1)
+		defer running.Add(-1)
+
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+
+		time.Sleep(delay)
+
+		return orig(fields, row)
+	}
+
+	t.Cleanup(func() { buildRowJSON = orig })
+
+	return calls, peak
+}
+
+// A burst of selections runs one build at a time and shows the last.
+func TestInspectorRowJSONLatestWins(t *testing.T) {
+	calls, peak := slowBuilds(t, 200*time.Millisecond)
+
+	var p *InspectorPane
+
+	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+
+	onMain(t, func() {
+		for i := range int64(10) {
+			p.ShowRowJSON(jsonRowFields, jsonRow(i), i)
+		}
+	})
+
+	want := string(results.IndentRowJSON(jsonRowFields, jsonRow(9)))
+
+	waitMain(t, "row 9", func() bool { return p.RowJSONText() == want })
+
+	time.Sleep(300 * time.Millisecond)
+
+	if peak.Load() != 1 || calls.Load() > 2 {
+		t.Errorf("builds: %d, peak concurrency %d", calls.Load(), peak.Load())
+	}
+
+	// A JSON build still running, then a tree: the tree stays.
+	onMain(t, func() {
+		p.ShowRowJSON(jsonRowFields, jsonRow(1), 1)
+		p.ShowRow(jsonRowFields, jsonRow(2), 2, "id")
+	})
+
+	time.Sleep(400 * time.Millisecond) // the build finishes and posts
+
+	onMain(t, func() {
+		if p.ShowsRowJSON() || !objc.Send[bool](p.rj.text.Scroll, "isHidden") {
+			t.Error("a stale JSON build replaced the tree")
+		}
+
+		if _, path := p.ValueRows(); path != "id" || p.Current().Name != "Row 3" {
+			t.Errorf("tree path %q, title %q", path, p.Current().Name)
+		}
+	})
+}

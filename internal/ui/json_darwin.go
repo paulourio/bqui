@@ -286,7 +286,7 @@ func (p *JSONPane) inspect(i int) {
 	}
 
 	if row, err := p.grid.Row(int64(i)); err == nil {
-		p.s.Inspector.ShowRow(p.grid.Fields(), row, int64(i), "")
+		p.s.Inspector.ShowRowJSON(p.grid.Fields(), row, int64(i))
 	}
 }
 

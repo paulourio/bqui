@@ -123,6 +123,7 @@ func (s *Shell) restyle() {
 	s.Runs.Table.Reload()
 	preview.Table.Reload()
 	s.Inspector.details.Reload(0)
+	s.Inspector.recolorRowJSON()
 	s.Job.Outline.Reload(0)
 	appkit.SetNeedsDisplay(s.Graph.Canvas)
 }

@@ -66,7 +66,8 @@ type InspectorPane struct {
 	s                       *Shell
 
 	gen       uint64
-	valuesGen uint64 // gen whose value tree is shown
+	valuesGen uint64       // gen whose value tree is shown
+	rj        rowJSONState // JSON view rows (inspector_json_darwin.go)
 	current   app.ObjectInfo
 	table     *bigquery.Table // current table/view metadata (nil otherwise)
 
@@ -184,6 +185,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		Menu:                p.valueMenu,
 	})
 	appkit.AddFilling(content, p.values.Scroll, 0)
+	appkit.AddFilling(content, p.newRowJSONView(), 0)
 	appkit.AddFilling(content, p.newPreview(), 0)
 	appkit.AddCenteredWrapping(content, p.status, inspectorCenteredInset)
 
@@ -244,12 +246,14 @@ const (
 	stateError
 	stateReady
 	stateValue
+	stateJSON // a row as JSON (inspector_json_darwin.go)
 )
 
 func (p *InspectorPane) setState(st inspectorState) {
 	appkit.SetHidden(p.seg.View, st != stateReady)
-	appkit.SetHidden(p.status, st == stateReady || st == stateValue)
+	appkit.SetHidden(p.status, st == stateReady || st == stateValue || st == stateJSON)
 	appkit.SetHidden(p.values.Scroll, st != stateValue)
+	appkit.SetHidden(p.rj.text.Scroll, st != stateJSON)
 
 	if st != stateReady {
 		appkit.SetHidden(p.schemaEmpty, true)

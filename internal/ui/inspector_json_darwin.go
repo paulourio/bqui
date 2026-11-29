@@ -1,0 +1,155 @@
+//go:build darwin
+
+package ui
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+// rowJSONState is the inspector's JSON view row: at most one build runs,
+// the newest request waits for it, and the shown text is kept to recolor.
+type rowJSONState struct {
+	text     *appkit.TextView
+	busy     bool        // a build goroutine runs (main thread only)
+	want     *rowJSONReq // newest request waiting (nil: none); replaced, never queued
+	shown    app.RowJSON // what text shows
+	shownGen uint64      // p.gen of shown
+}
+
+type rowJSONReq struct {
+	gen    uint64
+	fields []results.Field
+	row    []any
+}
+
+// buildRowJSON prepares a row's text off the main thread (tests wrap it).
+var buildRowJSON = app.ShownRowJSON
+
+func (p *InspectorPane) newRowJSONView() objc.ID {
+	p.rj.text = appkit.NewTextView()
+	appkit.SetHidden(p.rj.text.Scroll, true)
+
+	return p.rj.text.Scroll
+}
+
+// ShowRowJSON shows one result row as indented JSON (a JSON view
+// selection). The text is built off the main thread; a newer selection
+// replaces a waiting one, and a stale build is dropped.
+func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int64) {
+	p.s.recordInspected(nil)
+	p.gen++
+	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: "Row " + app.Count(uint64(index+1))} //nolint:gosec // non-negative
+
+	p.setTitle(p.current.Name)
+	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields · JSON")
+	p.setActions(app.ObjectInfo{}, "")
+
+	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row}
+	if !p.rj.busy {
+		p.startRowJSON()
+	}
+
+	gen := p.gen
+
+	time.AfterFunc(inspectorLoadingDelay, func() {
+		objc.Main(func() {
+			if gen == p.gen && p.rj.shownGen != gen {
+				appkit.SetString(p.status, "Loading…")
+				p.setState(stateLoading)
+			}
+		})
+	})
+}
+
+// startRowJSON builds the waiting request in a goroutine (main thread).
+func (p *InspectorPane) startRowJSON() {
+	req := p.rj.want
+	p.rj.want, p.rj.busy = nil, true
+
+	go func() {
+		v := buildRowJSON(req.fields, req.row)
+
+		objc.Main(func() {
+			p.rj.busy = false
+
+			if req.gen == p.gen {
+				p.showRowJSON(v)
+			}
+
+			if p.rj.want == nil {
+				return
+			}
+
+			if p.rj.want.gen == p.gen {
+				p.startRowJSON()
+			} else {
+				p.rj.want = nil // stale: release its row
+			}
+		})
+	}()
+}
+
+func (p *InspectorPane) showRowJSON(v app.RowJSON) {
+	p.rj.shown, p.rj.shownGen = v, p.gen
+	p.rj.text.SetSpans(p.rowJSONSpans(v))
+	p.setState(stateJSON)
+}
+
+// recolorRowJSON applies new theme colors to the shown row.
+func (p *InspectorPane) recolorRowJSON() {
+	if p.rj.shownGen == p.gen && p.rj.shown.Text != "" {
+		p.rj.text.SetSpans(p.rowJSONSpans(p.rj.shown))
+	}
+}
+
+// rowJSONSpans colors v by the JSON view's theme colors, with the cut
+// note as a last, secondary paragraph.
+func (p *InspectorPane) rowJSONSpans(v app.RowJSON) []appkit.Span {
+	var colors map[results.JSONKind]objc.ID
+	if p.s != nil && p.s.JSON != nil {
+		colors = p.s.JSON.colors
+	}
+
+	out := make([]appkit.Span, 0, len(v.Spans)+1)
+	for _, sp := range v.Spans {
+		out = append(out, appkit.Span{Text: v.Text[sp.Start:sp.End], Color: colors[sp.Kind]})
+	}
+
+	if v.Note != "" {
+		out = append(out, appkit.Span{Text: "\n\n" + v.Note, Color: appkit.SystemColor("secondaryLabelColor")})
+	}
+
+	return out
+}
+
+// ShowsRowJSON reports whether the inspector shows a row as JSON (smoke).
+func (p *InspectorPane) ShowsRowJSON() bool {
+	return p.rj.shownGen == p.gen && !objc.Send[bool](p.rj.text.Scroll, "isHidden")
+}
+
+// RowJSONText returns the shown row's JSON without the note (smoke).
+func (p *InspectorPane) RowJSONText() string {
+	if !p.ShowsRowJSON() {
+		return ""
+	}
+
+	return p.rj.shown.Text
+}
+
+// RowJSONNote returns the shown row's cut note, "" when whole (smoke).
+func (p *InspectorPane) RowJSONNote() string {
+	if !p.ShowsRowJSON() {
+		return ""
+	}
+
+	return p.rj.shown.Note
+}
+
+// RowJSONView returns the text view showing a row as JSON (smoke).
+func (p *InspectorPane) RowJSONView() *appkit.TextView { return p.rj.text }
