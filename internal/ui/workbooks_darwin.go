@@ -557,6 +557,7 @@ func (s *Shell) NewQueryIn(workbook string) {
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
+	s.libraryEdited(nil)
 	s.Runs.Reload()
 	s.Editor.Focus()
 }
@@ -597,11 +598,15 @@ func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 		return
 	}
 
-	if q, ok := s.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
-		s.Workspace.Relink(q, store.Query{Name: q.Name, Workbook: nw.Name, Path: filepath.Join(nw.Path, filepath.Base(q.Path))})
+	// Every window with a query of the workbook open follows it.
+	follow := func(o *Shell) {
+		if q, ok := o.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
+			o.Workspace.Relink(q, store.Query{Name: q.Name, Workbook: nw.Name, Path: filepath.Join(nw.Path, filepath.Base(q.Path))})
+		}
 	}
 
-	s.afterLibraryChange()
+	follow(s)
+	s.afterLibraryChange(follow)
 }
 
 // RenameQuery asks for a new query name (without .sql).
@@ -625,8 +630,10 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 		return
 	}
 
-	s.Workspace.Relink(q, nq)
-	s.afterLibraryChange()
+	follow := func(o *Shell) { o.Workspace.Relink(q, nq) } // only the window showing q moves
+
+	follow(s)
+	s.afterLibraryChange(follow)
 }
 
 // DuplicateQuery copies a query next to itself.
@@ -637,7 +644,7 @@ func (s *Shell) DuplicateQuery(q store.Query) {
 		return
 	}
 
-	s.afterLibraryChange()
+	s.afterLibraryChange(nil)
 }
 
 // TrashQuery moves a query to the Trash; the open query is replaced by
@@ -654,7 +661,11 @@ func (s *Shell) TrashQuery(q store.Query) {
 	}
 
 	s.status("Moved “" + q.Name + "” to the Trash.")
-	s.afterLibraryChange()
+	s.afterLibraryChange(func(o *Shell) {
+		if o.Workspace.Tab().File == q.Path {
+			o.openAfterRemoval(q.Workbook)
+		}
+	})
 }
 
 // TrashWorkbook moves a workbook folder to the Trash (after confirming).
@@ -675,7 +686,11 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 		s.openAfterRemoval("")
 	}
 
-	s.afterLibraryChange()
+	s.afterLibraryChange(func(o *Shell) {
+		if q, ok := o.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
+			o.openAfterRemoval("")
+		}
+	})
 }
 
 // openAfterRemoval opens the first query of a workbook (or anywhere), or
@@ -724,9 +739,12 @@ func (s *Shell) openWithoutSaving(path string) {
 	s.Runs.Reload()
 }
 
-func (s *Shell) afterLibraryChange() {
+// afterLibraryChange shows a change s made to its library, and passes it
+// to the other windows on that library with follow (see libraryEdited).
+func (s *Shell) afterLibraryChange(follow func(o *Shell)) {
 	s.updateTitle()
 	s.Workbooks.rebuild()
+	s.libraryEdited(follow)
 }
 
 func renameError(err error) string {

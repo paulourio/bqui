@@ -176,6 +176,7 @@ func (s *Shell) runFoundAgain(ref bq.JobRef, sql string, res store.FindResult, e
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
+	s.libraryEdited(nil)
 	s.Runs.Reload()
 	s.status(fmt.Sprintf("Created %s / %s for job %s.%s", q.Workbook, q.Name, ref.JobID, cut))
 	s.runOpenQuery()

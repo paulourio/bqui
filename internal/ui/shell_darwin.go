@@ -105,6 +105,7 @@ type Shell struct {
 	// closing is set once a close is decided (shouldClose); closed once
 	// Close released the window.
 	closing, closed bool
+	workbooksStale  bool // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)

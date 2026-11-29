@@ -220,6 +220,7 @@ func (s *Shell) SaveJobDocToWorkbook() {
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
+	s.libraryEdited(nil)
 	s.Runs.Reload()
 	s.status("Saved as " + q.Workbook + " / " + q.Name + ".")
 }
