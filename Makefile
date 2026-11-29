@@ -27,12 +27,18 @@ $(call check_rel,$(VM_DIR),VM_DIR)
 
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
+# Build the GoogleSQL analyzer (googlesqlwasm2go) from its pure-Go sources
+# instead of its shipped assembly: smaller and faster, see
+# tools/puregomod. Every target that builds or tests what ships passes it.
+PUREGO_DIR := $(DIST)/puregomod
+PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
+
+.PHONY: all test vet lint update-assets build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
-test:
-	go test ./...
+test: puregomod
+	go test $(PUREGO) ./...
 
 vet:
 	go vet ./...
@@ -49,18 +55,18 @@ lint:
 # go:linkname or a missing symbol would only show up in the VM (amd64) or
 # on a Mac (arm64).
 XTEST := $(DIST)/xtest
-test-build:
+test-build: puregomod
 	rm -rf -- '$(XTEST)'
 	for a in arm64 amd64; do \
 		mkdir -p $(XTEST)/$$a; \
 		for p in $$(GOOS=darwin go list ./...); do \
-			GOOS=darwin GOARCH=$$a go test -c -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
+			GOOS=darwin GOARCH=$$a go test -c $(PUREGO) -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
 		done; \
 	done
-	GOOS=darwin GOARCH=arm64 go build -o $(XTEST)/arm64/ ./cmd/...
+	GOOS=darwin GOARCH=arm64 go build $(PUREGO) -o $(XTEST)/arm64/ ./cmd/...
 
-build-linux:
-	go build -o $(DIST)/linux/ ./cmd/...
+build-linux: puregomod
+	go build $(PUREGO) -o $(DIST)/linux/ ./cmd/...
 
 # Maintainer-only: download the pinned Monaco and font releases directly
 # (npm, GitHub), verify their digests and rewrite the vendored files under
@@ -68,8 +74,8 @@ build-linux:
 update-assets:
 	go run ./tools/fetchassets -web internal/editor/web
 
-build-darwin-%: FORCE
-	GOOS=darwin GOARCH=$* go build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/darwin-$*/bqui ./cmd/bqui
+build-darwin-%: puregomod FORCE
+	GOOS=darwin GOARCH=$* go build -trimpath $(PUREGO) -ldflags '$(LDFLAGS)' -o $(DIST)/darwin-$*/bqui ./cmd/bqui
 
 bundle-%: build-darwin-%
 	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%)
@@ -177,11 +183,11 @@ vm-profile-locked:
 # then run the appkit tests again with the objc bridge's safety valve on
 # (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 VMTEST := $(DIST)/vmtest
-vm-test:
+vm-test: puregomod
 	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
 	for p in $$(GOOS=darwin go list ./...); do \
-		GOOS=darwin GOARCH=amd64 go test -c -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+		GOOS=darwin GOARCH=amd64 go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
 	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
@@ -208,5 +214,12 @@ vm-screen-locked:
 
 clean:
 	rm -rf -- '$(DIST)'
+
+# Writes the modfile and the module copy under $(PUREGO_DIR): about 110 MB
+# of rewritten files plus hard links, reused while the module version stays.
+# The project's go.mod is never modified.
+puregomod:
+	go run ./tools/puregomod -o '$(PUREGO_DIR)' \
+		-mod "$$(go list -m -f '{{.Dir}}' github.com/goccy/googlesqlwasm2go)"
 
 FORCE:
