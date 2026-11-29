@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -774,7 +775,48 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 		appkit.MenuItem{},
 		appkit.MenuItem{Title: "Show in Finder", Run: func() { appkit.RevealInFinder(q.Path) }},
 		appkit.MenuItem{Title: "Copy Path", Run: func() { appkit.CopyToPasteboard(q.Path) }},
+		appkit.MenuItem{Title: "Copy Contents", Run: func() { p.s.CopyQueryContents(q.Path) }},
 		appkit.MenuItem{},
 		appkit.MenuItem{Title: "Move to Trash", Run: func() { p.s.TrashQuery(q) }},
 	)
+}
+
+// CopyQueryContents copies a query's SQL (without the file header). For the
+// open query it first collects keystrokes still in the editor's debounce,
+// giving up after quitFlushTimeout.
+func (s *Shell) CopyQueryContents(path string) {
+	copyText := func() {
+		sql, err := s.Workspace.QueryText(path)
+		if err != nil {
+			s.status("✕ " + err.Error())
+
+			return
+		}
+
+		appkit.CopyToPasteboard(sql)
+	}
+
+	if path != s.Workspace.Tab().File {
+		copyText()
+
+		return
+	}
+
+	var once sync.Once
+
+	done := func() { once.Do(copyText) }
+
+	s.Editor.Flush(done)
+	appkit.After(quitFlushTimeout, done)
+}
+
+// QueryMenu returns a library query's context menu (smoke checks).
+func (p *WorkbooksPane) QueryMenu(path string) []appkit.MenuItem {
+	if lib := p.s.Workspace.Library(); lib != nil {
+		if q, ok := lib.Find(path); ok {
+			return p.queryMenu(q)
+		}
+	}
+
+	return nil
 }
