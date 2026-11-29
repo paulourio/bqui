@@ -250,6 +250,24 @@ func TestControllerOneAtATime(t *testing.T) {
 	}
 }
 
+// Turning Compose off ends a running request and tells the box why.
+func TestControllerDisable(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Hang: true}}})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "instruction": "x"})
+	h.next(t, "state", "waiting")
+
+	c.Disable("Compose is off")
+
+	m := h.next(t, "state", "stopped")
+	if m.Error == nil || m.Error.Kind != "off" || m.Error.Text != "Compose is off" || c.Busy() {
+		t.Errorf("stopped %+v, busy %v", m.Error, c.Busy())
+	}
+
+	h.quiet(t, 300*time.Millisecond)
+}
+
 func TestControllerAuth(t *testing.T) {
 	c, h, _ := newController(t, fakeacp.Script{AuthRequired: true})
 

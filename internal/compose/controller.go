@@ -182,6 +182,23 @@ func (c *Controller) Busy() bool {
 	return c.active != 0
 }
 
+// Disable ends every box with text, when Compose is turned off: running
+// requests stop, and each box shows why it can no longer send.
+func (c *Controller) Disable(text string) {
+	c.mu.Lock()
+	boxes := make([]*boxState, 0, len(c.boxes))
+	for _, st := range c.boxes {
+		boxes = append(boxes, st)
+	}
+	c.mu.Unlock()
+
+	for _, st := range boxes {
+		c.cancelRequest(st)
+		c.host.Send(Message{Op: "state", ID: st.id, Phase: "stopped", Error: &BoxError{Text: text, Kind: "off"}})
+		c.closeBox(st.id)
+	}
+}
+
 // Close ends every box, when the editor closes.
 func (c *Controller) Close() {
 	c.mu.Lock()

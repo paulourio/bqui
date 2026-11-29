@@ -13,6 +13,12 @@ const (
 	DefaultFirstText = 60 * time.Second
 	DefaultSilence   = 30 * time.Second
 	DefaultTotal     = 180 * time.Second
+	// DefaultKeepWarm is how long an agent CLI stays running after its
+	// last box closes. A warm Kiro holds about 400 MiB, Antigravity about
+	// 190 MiB; a cold start costs about 1.3 s.
+	DefaultKeepWarm = 30 * time.Minute
+	// MaxKeepWarm bounds keep_warm.
+	MaxKeepWarm = 24 * time.Hour
 )
 
 // Timeout settings must lie in this range.
@@ -35,6 +41,9 @@ type Settings struct {
 	FirstText, Silence, Total time.Duration
 	SendSchemas               bool
 	FormatResult              bool
+	// KeepWarm is how long an agent stays running after its last box
+	// closes; 0 stops it at once.
+	KeepWarm time.Duration
 	// Rules is the path of the user's rules file, or "".
 	Rules string
 	// Agents overrides or adds profiles, by key.
@@ -58,6 +67,7 @@ func DefaultSettings() Settings {
 		Total:        DefaultTotal,
 		SendSchemas:  true,
 		FormatResult: true,
+		KeepWarm:     DefaultKeepWarm,
 	}
 }
 
@@ -92,6 +102,8 @@ func ParseSettings(ui map[string]any) (Settings, []string) {
 			s.SendSchemas, err = asFlag(v, true)
 		case "format_result":
 			s.FormatResult, err = asFlag(v, true)
+		case "keep_warm":
+			s.KeepWarm, err = asKeepWarm(v)
 		case "rules":
 			s.Rules, err = asString(v)
 		case "agents":
@@ -208,6 +220,22 @@ func asTimeout(v any, def time.Duration) (time.Duration, error) {
 	d, err := time.ParseDuration(s)
 	if err != nil || d < minTimeout || d > maxTimeout {
 		return def, fmt.Errorf("use a duration from %s to %s, not %q", minTimeout, maxTimeout, s)
+	}
+
+	return d, nil
+}
+
+// asKeepWarm reads keep_warm: a duration from 0 (stop when the box
+// closes) to MaxKeepWarm.
+func asKeepWarm(v any) (time.Duration, error) {
+	s, ok := v.(string)
+	if !ok {
+		return DefaultKeepWarm, fmt.Errorf(`use a duration such as "30m", or "0s" to stop when the box closes, not %v`, v)
+	}
+
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 || d > MaxKeepWarm {
+		return DefaultKeepWarm, fmt.Errorf("use a duration from 0s to %s, not %q", MaxKeepWarm, s)
 	}
 
 	return d, nil

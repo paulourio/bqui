@@ -19,8 +19,39 @@ func TestParseSettingsDefaults(t *testing.T) {
 	}
 
 	if s.Agent != AgentAuto || s.FirstText != DefaultFirstText || s.Silence != DefaultSilence ||
-		s.Total != DefaultTotal || !s.SendSchemas || !s.FormatResult || s.Rules != "" {
+		s.Total != DefaultTotal || !s.SendSchemas || !s.FormatResult || s.Rules != "" || s.KeepWarm != DefaultKeepWarm {
 		t.Errorf("defaults %+v", s)
+	}
+}
+
+func TestParseKeepWarm(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		want time.Duration
+		warn bool
+	}{
+		{"0s", 0, false},
+		{"2m", 2 * time.Minute, false},
+		{"24h", MaxKeepWarm, false},
+		{"24h1s", DefaultKeepWarm, true},
+		{"-1s", DefaultKeepWarm, true},
+		{int64(5), DefaultKeepWarm, true},
+	} {
+		s, w := ParseSettings(map[string]any{"compose": map[string]any{"keep_warm": c.v}})
+		if s.KeepWarm != c.want || (len(w) > 0) != c.warn {
+			t.Errorf("keep_warm %v: %v, warnings %q", c.v, s.KeepWarm, w)
+		}
+	}
+}
+
+func TestSumTrees(t *testing.T) {
+	// 10 is an agent with a child 11 and grandchild 12; 20 is unrelated;
+	// 30 and 31 point at each other, as a listing taken mid-exit might.
+	listing := "  10     1  1000\n  11    10  2000\n  12    11     4\n  20     1  9999\n  30    31     1\n  31    30     1\nbad line\n"
+
+	got := sumTrees(listing, []int{10, 99})
+	if got[10] != (1000+2000+4)<<10 || got[99] != 0 || len(got) != 1 {
+		t.Errorf("sums %v", got)
 	}
 }
 

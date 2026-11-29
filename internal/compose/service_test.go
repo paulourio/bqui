@@ -358,6 +358,51 @@ func TestServiceResolve(t *testing.T) {
 	}
 }
 
+// keep_warm = "0s" stops the CLI when the last box closes; Agents lists a
+// running CLI with its memory, and StopAgents stops it.
+func TestServiceKeepWarm(t *testing.T) {
+	svc, record := fakeService(t, "local", fakeacp.Script{SessionCaps: []string{"delete"}}, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	agents := svc.Agents(t.Context())
+	if len(agents) != 1 || agents[0].Key != "local" || agents[0].Pid == 0 || agents[0].Bytes <= 0 {
+		t.Fatalf("agents %+v", agents)
+	}
+
+	// The default keeps the CLI after the box closes (control).
+	box.Close()
+	time.Sleep(300 * time.Millisecond)
+
+	if len(svc.Agents(t.Context())) != 1 {
+		t.Fatal("the CLI stopped with the default keep-warm")
+	}
+
+	svc.StopAgents()
+
+	if a := svc.Agents(t.Context()); a != nil {
+		t.Fatalf("agents after StopAgents: %+v", a)
+	}
+
+	set := svc.Settings()
+	set.KeepWarm = 0
+	svc.Configure(set, "")
+
+	if box, err = svc.Open(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	box.Close()
+	waitFor(t, func() bool { return svc.Agents(t.Context()) == nil })
+
+	if n := len(params(t, record, "session/delete")); n != 2 {
+		t.Errorf("%d session/delete calls, want 2", n)
+	}
+}
+
 func TestLoadRules(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

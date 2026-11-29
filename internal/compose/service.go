@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +85,7 @@ func (s *Service) Configure(set Settings, rules string) {
 		return
 	}
 
+	off := set.Agent == AgentOff && s.settings.Agent != AgentOff
 	s.settings, s.rules = set, rules
 	old := s.running
 	s.running = map[string]*running{}
@@ -93,6 +96,68 @@ func (s *Service) Configure(set Settings, rules string) {
 	for _, r := range old {
 		r.sup.Stop()
 	}
+
+	if off {
+		go debug.FreeOSMemory()
+	}
+}
+
+// AgentStatus is one running agent CLI.
+type AgentStatus struct {
+	Key, Name string
+	Pid       int
+	// Bytes is the resident memory of its process tree, 0 when unknown.
+	Bytes int64
+}
+
+// Agents lists the agent CLIs running now, with their memory. It runs
+// ps, so it never runs on the main thread.
+func (s *Service) Agents(ctx context.Context) []AgentStatus {
+	s.mu.Lock()
+
+	var out []AgentStatus
+
+	for key, r := range s.running {
+		if pid := r.sup.Pid(); pid != 0 {
+			out = append(out, AgentStatus{Key: key, Name: r.launch.Profile.Name, Pid: pid})
+		}
+	}
+	s.mu.Unlock()
+
+	if len(out) == 0 {
+		return nil
+	}
+
+	roots := make([]int, len(out))
+	for i, a := range out {
+		roots[i] = a.Pid
+	}
+
+	if rss, err := treeRSS(ctx, roots); err == nil {
+		for i := range out {
+			out[i].Bytes = rss[out[i].Pid]
+		}
+	}
+
+	slices.SortFunc(out, func(a, b AgentStatus) int { return strings.Compare(a.Key, b.Key) })
+
+	return out
+}
+
+// StopAgents stops every agent CLI now and returns the freed memory to
+// the system; the next box starts its CLI again. Boxes in use fail as if
+// their CLI had died.
+func (s *Service) StopAgents() {
+	s.mu.Lock()
+	old := s.running
+	s.running = map[string]*running{}
+	s.mu.Unlock()
+
+	for _, r := range old {
+		r.sup.Stop()
+	}
+
+	go debug.FreeOSMemory()
 }
 
 // Settings returns the settings in use.
@@ -225,9 +290,15 @@ func (s *Service) prepared(p Profile, path string) (*running, error) {
 
 	s.log.Info("compose: agent", "profile", p.Key, "command", append([]string{path}, l.Command.Args...))
 
+	idle := s.settings.KeepWarm
+	if idle == 0 {
+		idle = acp.StopWhenIdle
+	}
+
 	r := &running{launch: l, sup: acp.NewSupervisor(acp.SupervisorConfig{
-		Command: l.Command,
-		Options: acp.Options{Logger: s.log, ClientName: "bqui"},
+		Command:     l.Command,
+		Options:     acp.Options{Logger: s.log, ClientName: "bqui"},
+		IdleTimeout: idle,
 	})}
 	s.running[p.Key] = r
 
