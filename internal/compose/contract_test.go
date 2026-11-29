@@ -2,10 +2,10 @@ package compose
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/editor"
 )
 
 // jsonKeys returns the JSON keys v marshals to, with every field set.
@@ -33,10 +33,13 @@ func jsonKeys(t *testing.T, v any) map[string]bool {
 // The page reads Go's messages by field name: every m.x and ch.x in
 // bqui-compose.js must be a JSON key of Message and Change.
 func TestPageContract(t *testing.T) {
-	js, err := os.ReadFile(filepath.Join("..", "editor", "web", "bqui-compose.js"))
+	// The embedded copy the editor serves, so the test runs anywhere.
+	page, err := editor.Open("/bqui-compose.js")
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	js := page.Body
 
 	full := Message{
 		Op: "x", ID: 1, Phase: "x", Agent: "x", Name: "x", Model: "x", Notice: "x", Warning: "x",

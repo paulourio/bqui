@@ -511,7 +511,7 @@ func TestUnknownBound(t *testing.T) {
 func TestDiesMidRequest(t *testing.T) {
 	t.Parallel()
 
-	_, _, sess := open(t, fakeacp.Script{
+	f, _, sess := open(t, fakeacp.Script{
 		Stderr: []string{"panic: oops"},
 		Turns:  []fakeacp.Turn{{Chunks: []string{"SEL"}, Exit: 3}},
 	})
@@ -519,7 +519,9 @@ func TestDiesMidRequest(t *testing.T) {
 	_, err := prompt(t, sess, PromptOptions{})
 
 	e := wantKind(t, err, KindDied)
-	if e.Error() != "acp.test stopped unexpectedly (status 3)" || !slices.Contains(e.Stderr, "panic: oops") {
+	// The agent is named after the test binary, whose name depends on
+	// how it was built (acp.test, or a path-derived name in the VM).
+	if e.Error() != filepath.Base(f.cmd.Path)+" stopped unexpectedly (status 3)" || !slices.Contains(e.Stderr, "panic: oops") {
 		t.Errorf("error = %q, stderr %q", e.Error(), e.Stderr)
 	}
 }
@@ -784,7 +786,7 @@ func TestSupervisorStartTimeout(t *testing.T) {
 	s := NewSupervisor(SupervisorConfig{Command: f.cmd, StartTimeout: 300 * time.Millisecond})
 
 	_, err := s.Open(t.Context(), SessionParams{})
-	if e := wantKind(t, err, KindStartTimeout); e.Error() != "acp.test did not start within 300ms" {
+	if e := wantKind(t, err, KindStartTimeout); e.Error() != filepath.Base(f.cmd.Path)+" did not start within 300ms" {
 		t.Errorf("message = %q", e.Error())
 	}
 

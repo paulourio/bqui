@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"embed"
 	"errors"
 	"flag"
 	"os"
@@ -11,20 +12,25 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
+// goldenFiles embeds testdata so the test binary also runs outside the
+// package directory, as make vm-test runs it.
+//
+//go:embed testdata
+var goldenFiles embed.FS
+
 // golden compares got with testdata/name, or rewrites it with -update.
 func golden(t *testing.T, name, got string) {
 	t.Helper()
 
-	path := filepath.Join("testdata", name)
 	if *update {
-		if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
 		return
 	}
 
-	want, err := os.ReadFile(path)
+	want, err := goldenFiles.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
