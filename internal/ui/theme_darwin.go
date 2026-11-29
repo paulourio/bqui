@@ -27,42 +27,18 @@ const (
 	themesDirPerm         = 0o750
 )
 
-// loadThemes reads built-in and user themes.
-func (s *Shell) loadThemes() {
-	var errs []error
-
-	s.Themes, errs = theme.List(s.opts.ThemesDir)
-	s.themeErrs = errs
-
-	for _, err := range errs {
-		fmt.Fprintln(os.Stderr, "bqui:", err)
+// themeFor finds the theme named name, or Default.
+func (a *App) themeFor(name string) *theme.Theme {
+	if t := theme.Find(a.Themes, name); t != nil {
+		return t
 	}
+
+	return theme.Find(a.Themes, theme.DefaultName)
 }
 
-// ApplyTheme switches the theme by name (unknown names use Default) and
-// restyles every pane live.
-func (s *Shell) ApplyTheme(name string) {
-	t := theme.Find(s.Themes, name)
-	if t == nil {
-		t = theme.Find(s.Themes, theme.DefaultName)
-	}
-
-	s.Theme = t
-
-	var appearance objc.ID
-
-	switch t.Appearance {
-	case theme.Light:
-		appearance = objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String(appearanceAqua))
-	case theme.Dark:
-		appearance = objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String(appearanceDarkAqua))
-	case theme.System, "":
-	}
-
-	objc.Msg(s.App, "setAppearance:", appearance)
+// applyTheme restyles the window's panes for t, the theme App applied.
+func (s *Shell) applyTheme(t *theme.Theme) {
 	s.Editor.SetTheme(t)
-
-	appkit.SetGridFontSize(t.Fonts.GridSize)
 
 	h := gridRowHeight(t.Fonts.GridSize)
 	s.History.Table.SetRowHeight(h)
@@ -71,19 +47,6 @@ func (s *Shell) ApplyTheme(name string) {
 	s.applyZoom()
 
 	s.restyle()
-
-	if s.settings.Theme != t.Name {
-		s.settings.Theme = t.Name
-		s.saveSettings()
-	}
-}
-
-// Dark reports whether the app currently renders dark.
-func (s *Shell) Dark() bool {
-	names := objc.Array(objc.String(appearanceAqua), objc.String(appearanceDarkAqua))
-	best := objc.Msg(objc.Msg(s.App, "effectiveAppearance"), "bestMatchFromAppearancesWithNames:", names)
-
-	return objc.GoString(best) == appearanceDarkAqua
 }
 
 // restyle resolves the theme colors for the current appearance.
@@ -144,17 +107,6 @@ func (s *Shell) color(hex string) objc.ID {
 	return id
 }
 
-// watchAppearance restyles when the system switches light/dark.
-func (s *Shell) watchAppearance() {
-	center := objc.Msg(objc.Cls("NSDistributedNotificationCenter"), "defaultCenter")
-	target := objc.NewTarget(func(objc.ID) {
-		// The app's effective appearance updates after the notification.
-		objc.Main(s.restyle)
-	})
-
-	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector), objc.String(interfaceThemeChanged), objc.Nil)
-}
-
 // themeMenu lists themes (with a check on the current one) and actions.
 func (s *Shell) themeMenu() appkit.MenuItem {
 	items := make([]appkit.MenuItem, 0, len(s.Themes)+6)
@@ -163,7 +115,7 @@ func (s *Shell) themeMenu() appkit.MenuItem {
 		name := t.Name
 		items = append(items, appkit.MenuItem{
 			Title:   name,
-			Run:     func() { s.ApplyTheme(name); s.rebuildMenus() },
+			Run:     func() { s.ApplyTheme(name); s.RebuildMenus() },
 			Checked: func() bool { return s.Theme != nil && s.Theme.Name == name },
 		})
 	}
@@ -178,10 +130,6 @@ func (s *Shell) themeMenu() appkit.MenuItem {
 	return appkit.MenuItem{Title: "Theme", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Theme", Items: items}}
 }
 
-// rebuildMenus reinstalls the main menu (theme list, checks or keymap
-// changed).
-func (s *Shell) rebuildMenus() { appkit.SetMainMenu(s.App, s.boundMenus()) }
-
 // ReloadThemes rereads theme files (after editing them) and reapplies.
 func (s *Shell) ReloadThemes() {
 	name := theme.DefaultName
@@ -191,7 +139,7 @@ func (s *Shell) ReloadThemes() {
 
 	s.loadThemes()
 	s.ApplyTheme(name)
-	s.rebuildMenus()
+	s.RebuildMenus()
 
 	if len(s.themeErrs) > 0 {
 		s.status("✕ " + s.themeErrs[0].Error())
@@ -263,7 +211,7 @@ func (s *Shell) saveTheme(t *theme.Theme) error {
 
 	s.loadThemes()
 	s.ApplyTheme(t.Name)
-	s.rebuildMenus()
+	s.RebuildMenus()
 
 	return nil
 }

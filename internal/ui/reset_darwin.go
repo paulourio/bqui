@@ -15,9 +15,9 @@ const resetInterfaceTitle = "Reset Interface to Defaults…"
 // (bqui menu).
 func (s *Shell) ConfirmResetLayout() {
 	if appkit.Confirm("Reset the interface to its defaults?",
-		"The window size, pane sizes, text sizes, column widths, tree expansion and the editor scroll of other queries "+
-			"go back to their defaults. The open query, its results and the inspector stay as they are. Your queries, "+
-			"run history and settings are kept.",
+		"Every window's size, pane sizes, text sizes, column widths, tree expansion and the editor scroll of other "+
+			"queries go back to their defaults. Each window's open query, its results and the inspector stay as they are. "+
+			"Your queries, run history and settings are kept.",
 		"Reset", "Cancel") != appkit.AlertFirst {
 		return
 	}
@@ -25,17 +25,37 @@ func (s *Shell) ConfirmResetLayout() {
 	s.ResetLayout()
 }
 
-// ResetLayout returns the interface to its defaults now, keeping the open
-// query, the results shown and the inspector (app.State.ResetInterface).
+// ResetLayout returns every window's interface to its defaults now,
+// keeping each window's open query, the results shown and the inspector
+// (app.State.ResetInterface).
 func (s *Shell) ResetLayout() {
-	if err := s.State.ResetInterface(s.Workspace.FileID()); err != nil {
+	open := make([]app.OpenFile, 0, len(s.windows))
+	for _, w := range s.windows {
+		open = append(open, app.OpenFile{Window: w.id, File: w.Workspace.FileID()})
+	}
+
+	if err := s.State.ResetInterface(open); err != nil {
 		s.status("✕ Reset failed: " + err.Error())
 
 		return
 	}
 
+	for _, w := range s.windows {
+		w.resetInterface(w == s)
+	}
+
+	s.status("Interface reset to its defaults.")
+}
+
+// resetInterface returns the window's panes, zoom, columns and trees to
+// their defaults. Only the window the reset ran from is centered, so the
+// others do not all land on the same spot.
+func (s *Shell) resetInterface(center bool) {
 	objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: defaultWidth, Height: defaultHeight})
-	objc.Msg(s.Window, "center")
+
+	if center {
+		objc.Msg(s.Window, "center")
+	}
 
 	for _, it := range []objc.ID{s.Split, s.contentSplit} {
 		items := objc.Msg(it, "splitViewItems")
@@ -64,5 +84,4 @@ func (s *Shell) ResetLayout() {
 
 	s.SelectSidebar(SidebarExplorer)
 	s.SelectTab(TabResults)
-	s.status("Interface reset to its defaults.")
 }

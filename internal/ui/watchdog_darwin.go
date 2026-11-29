@@ -37,7 +37,7 @@ func WatchStalls(log *slog.Logger) {
 			var answered atomic.Bool
 
 			sent := time.Now()
-			objc.Main(func() { answered.Store(true) })
+			objc.Main(func() { answered.Store(true) }) // app-wide
 
 			dumped := false
 

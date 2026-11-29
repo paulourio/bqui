@@ -242,6 +242,13 @@ func Release(id ID) {
 	}
 }
 
+// Autorelease releases id when the current autorelease pool drains.
+func Autorelease(id ID) {
+	if id != Nil {
+		Msg(id, "autorelease")
+	}
+}
+
 // String converts a Go string to an autoreleased NSString through
 // stringWithUTF8String:. The text ends at the first NUL byte, and invalid
 // UTF-8 yields nil.

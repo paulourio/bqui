@@ -60,7 +60,7 @@ func (t *Table) queueFit() {
 
 	t.fit.pending = true
 
-	objc.Main(func() {
+	t.later(func() {
 		t.fit.pending = false
 		t.fitNow()
 	})

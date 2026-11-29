@@ -129,7 +129,13 @@ type EditorOptions struct {
 	// failed (main thread).
 	OnComposeOpen   func(doc string)
 	OnComposeStatus func(doc, kind, text string)
-	Logger          *slog.Logger
+	// Post runs deferred work on the main thread (Shell.main; nil:
+	// objc.Main).
+	Post func(func())
+	// Stores shares the default catalog store with the other windows'
+	// editors (nil: bqls makes its own).
+	Stores *editor.SharedStores
+	Logger *slog.Logger
 }
 
 // EditorPane is the Monaco editor hosted in a WKWebView.
@@ -166,12 +172,17 @@ type EditorPane struct {
 	objectLookups int
 	objectOpens   int
 	appliedTheme  string
+	configured    bqconfig.LSPOptions // the options ConfigureLSP sent last (main thread)
 	consoleErrors []string
 	bootError     string
 }
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
+	if opts.Post == nil {
+		opts.Post = objc.Main // no window: the probe and tests
+	}
+
 	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
@@ -195,17 +206,18 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 	bridge, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
-		Schedule: objc.Main,
+		Schedule: opts.Post,
+		Stores:   opts.Stores,
 		OnApp:    p.onApp,
 		OnDiagnostics: func(uri string, _ int) {
 			if opts.OnDiagnostics != nil {
-				objc.Main(func() { opts.OnDiagnostics(uri) })
+				opts.Post(func() { opts.OnDiagnostics(uri) })
 			}
 		},
 		OnCost: func(params json.RawMessage) {
 			var c app.DocCost
 			if json.Unmarshal(params, &c) == nil && opts.OnCost != nil {
-				objc.Main(func() { opts.OnCost(c) })
+				opts.Post(func() { opts.OnCost(c) })
 			}
 		},
 		Logger: opts.Logger,
@@ -399,6 +411,8 @@ func (p *EditorPane) ReplaceText(doc, text string) {
 // ConfigureLSP sends bqls the options bqui controls. bqls replaces its
 // client settings on every notification, so all of them are sent each time.
 func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
+	p.configured = *o
+
 	settings := map[string]any{
 		"default_project": o.DefaultProject, "bigquery_api_enabled": o.BigQueryAPIEnabled,
 		"default_dataset": o.DefaultDataset,
@@ -410,6 +424,10 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 
 	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})
 }
+
+// Configured returns the options ConfigureLSP sent bqls last (smoke
+// checks). Main thread.
+func (p *EditorPane) Configured() bqconfig.LSPOptions { return p.configured }
 
 // RequestRun asks the page for the current text/selection and triggers OnRun.
 func (p *EditorPane) RequestRun(atCursor bool) {
@@ -469,7 +487,7 @@ func (p *EditorPane) WaitReady(timeout time.Duration) bool {
 // tokens, and waits for its report (smoke tests). Call from a worker goroutine.
 func (p *EditorPane) RunSelfTest(sql string, line, column int, timeout time.Duration) (json.RawMessage, error) {
 	js := fmt.Sprintf("window.bqui.selfTest(%s,%d,%d)", mustJSON(sql), line, column)
-	objc.Main(func() { p.Web.Eval(js) })
+	p.opts.Post(func() { p.Web.Eval(js) })
 
 	select {
 	case r := <-p.selfTest:
@@ -482,7 +500,7 @@ func (p *EditorPane) RunSelfTest(sql string, line, column int, timeout time.Dura
 // ProbeContextMenu opens the editor's context menu and returns how it is
 // styled (smoke checks). The menu stays open until CloseContextMenu.
 func (p *EditorPane) ProbeContextMenu(timeout time.Duration) (json.RawMessage, error) {
-	objc.Main(func() { p.Web.Eval("window.bqui.menuProbe()") })
+	p.opts.Post(func() { p.Web.Eval("window.bqui.menuProbe()") })
 
 	select {
 	case r := <-p.menuProbe:
@@ -495,7 +513,7 @@ func (p *EditorPane) ProbeContextMenu(timeout time.Duration) (json.RawMessage, e
 // ProbeOptions reports the live Monaco options set from [ui.editor] and the
 // model URI (smoke checks).
 func (p *EditorPane) ProbeOptions(timeout time.Duration) (json.RawMessage, error) {
-	objc.Main(func() { _ = p.Bridge.SendApp("probeOptions", nil) })
+	p.opts.Post(func() { _ = p.Bridge.SendApp("probeOptions", nil) })
 
 	select {
 	case r := <-p.optsProbe:
@@ -510,7 +528,7 @@ func (p *EditorPane) ProbeOptions(timeout time.Duration) (json.RawMessage, error
 // All, then restores the text (smoke checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeLSP(fixSQL, fixCode string, timeout time.Duration) (json.RawMessage, error) {
 	js := fmt.Sprintf("window.bqui.lspProbe(%s,%s)", mustJSON(fixSQL), mustJSON(fixCode))
-	objc.Main(func() { p.Web.Eval(js) })
+	p.opts.Post(func() { p.Web.Eval(js) })
 
 	select {
 	case r := <-p.lspProbe:
@@ -524,7 +542,7 @@ func (p *EditorPane) ProbeLSP(fixSQL, fixCode string, timeout time.Duration) (js
 // completion and returns the labels offered and the resulting text, then
 // restores the document (smoke checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeCompletion(text string, timeout time.Duration) (json.RawMessage, error) {
-	objc.Main(func() { _ = p.Bridge.SendApp("completionProbe", map[string]string{"text": text}) })
+	p.opts.Post(func() { _ = p.Bridge.SendApp("completionProbe", map[string]string{"text": text}) })
 
 	select {
 	case r := <-p.compProbe:
@@ -585,8 +603,20 @@ func (p *EditorPane) GutterErrors() int {
 	return p.gutterErrors
 }
 
-// Close stops bqls.
-func (p *EditorPane) Close() error { return p.Bridge.Close() }
+// Close stops bqls, takes the web view out of its window and detaches the
+// page (webkit.WebView.Close), so the view and its WebKit process go even
+// while views around it live on, and nothing evaluates in it (main thread).
+func (p *EditorPane) Close() error {
+	err := p.Bridge.Close()
+
+	if p.Web.View != objc.Nil {
+		objc.Msg(p.Web.View, "removeFromSuperview")
+	}
+
+	p.Web.Close()
+
+	return err
+}
 
 func (p *EditorPane) onApp(method string, params json.RawMessage) {
 	switch method {
@@ -762,7 +792,7 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 				req.SQL, req.Placed = req.Text, true
 			}
 
-			objc.Main(func() { p.deliverRun(req) })
+			p.opts.Post(func() { p.deliverRun(req) })
 		}()
 
 		return
@@ -893,7 +923,7 @@ func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
 
 // probe sends an app message and waits for the page's report on ch.
 func (p *EditorPane) probe(method string, ch chan json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
-	objc.Main(func() { _ = p.Bridge.SendApp(method, nil) })
+	p.opts.Post(func() { _ = p.Bridge.SendApp(method, nil) })
 
 	select {
 	case r := <-ch:

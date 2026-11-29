@@ -50,7 +50,7 @@ func TestRowGutterFitsTheRowCount(t *testing.T) {
 	)
 
 	onMain(t, func() {
-		p = newResultsPane()
+		p = newResultsPane(objc.Main)
 		win = appkit.NewWindow("ui-gutter-test", appkit.MakeRect(0, 0, 800, 400))
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 

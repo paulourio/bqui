@@ -33,7 +33,7 @@ type ExplorerPane struct {
 
 func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	p := &ExplorerPane{s: s}
-	p.Model = app.NewExplorer(be, objc.Main, p.changed)
+	p.Model = app.NewExplorer(be, p.s.main, p.changed)
 
 	p.Outline = appkit.NewOutline(explorerSource{p}, appkit.OutlineOptions{
 		OnSelect: p.onSelect,
@@ -41,7 +41,7 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 		// delegate callback (AppKit warns about reentrancy), so defer it.
 		OnExpand: func(id uint64) {
 			p.recordExpansion(id, true)
-			objc.Main(func() { p.Model.Expand(id) })
+			p.s.main(func() { p.Model.Expand(id) })
 		},
 		OnCollapse:    func(id uint64) { p.recordExpansion(id, false) },
 		OnDoubleClick: p.onDoubleClick,
@@ -52,9 +52,10 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	search := appkit.NewSearchField("Filter", p.SetFilter)
 	p.search = search
 
+	star := objc.NewTarget(func(objc.ID) { p.SetStarredOnly(!p.Model.StarredOnly()) })
 	p.star = objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
-		appkit.SymbolImage("star", "Starred only"), objc.NewTarget(func(objc.ID) { p.SetStarredOnly(!p.Model.StarredOnly()) }),
-		objc.Sel(objc.ActionSelector))
+		appkit.SymbolImage("star", "Starred only"), star, objc.Sel(objc.ActionSelector))
+	objc.Own(p.star, star)
 	objc.Msg(p.star, "setBordered:", false)
 	objc.Msg(p.star, "setToolTip:", objc.String("Show only starred datasets"))
 

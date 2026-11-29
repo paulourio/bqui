@@ -11,7 +11,6 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // Table group item IDs: fixed, above the per-path workbook and query IDs
@@ -57,8 +56,16 @@ func (p *WorkbooksPane) initTables() {
 		func(ctx context.Context, uri string) (lsp.DocumentTablesResult, error) {
 			return p.s.Editor.Bridge.DocumentTables(ctx, uri, nil)
 		},
-		objc.Main, p.tablesChanged, app.DocTablesLoaderOptions{})
+		p.s.main, p.tablesChanged, app.DocTablesLoaderOptions{})
 	p.tables.groups = app.DocTableGroups(p.tables.view, "")
+}
+
+// closeTables stops the loader when the window closes, so no request or
+// reload follows the closed window's diagnostics.
+func (p *WorkbooksPane) closeTables() {
+	if p != nil && p.tables.loader != nil {
+		p.tables.loader.Close()
+	}
 }
 
 // tablesChanged posts one reload per main-loop turn, outside the call
@@ -70,7 +77,7 @@ func (p *WorkbooksPane) tablesChanged() {
 
 	p.tables.pending = true
 
-	objc.Main(func() {
+	p.s.main(func() {
 		p.tables.pending = false
 		p.reloadTables()
 	})

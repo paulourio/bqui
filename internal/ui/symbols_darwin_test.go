@@ -51,7 +51,7 @@ func TestSymbolsResolve(t *testing.T) {
 type symbolUse struct{ name, pos string }
 
 // symbolLiterals collects string literals the UI passes as symbol names:
-// Symbol fields, SymbolImage and MirroredSymbolImage arguments, values
+// Symbol fields, SymbolImage arguments, values
 // assigned to *symbol variables, and returns of *Symbol functions.
 func symbolLiterals(t *testing.T) []symbolUse {
 	t.Helper()
@@ -98,7 +98,7 @@ func symbolLiterals(t *testing.T) []symbolUse {
 				}
 			case *ast.CallExpr:
 				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && len(n.Args) > 0 &&
-					(sel.Sel.Name == "SymbolImage" || sel.Sel.Name == "MirroredSymbolImage") {
+					sel.Sel.Name == "SymbolImage" {
 					add(n.Args[0])
 				}
 			case *ast.AssignStmt:

@@ -71,7 +71,7 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 	gen := p.gen
 
 	time.AfterFunc(inspectorLoadingDelay, func() {
-		objc.Main(func() {
+		p.s.main(func() {
 			if gen == p.gen && p.rj.shownGen != gen {
 				appkit.SetString(p.status, "Loading…")
 				p.setState(stateLoading)
@@ -109,7 +109,7 @@ func (p *InspectorPane) startRowJSON() {
 	go func() {
 		v := buildRowJSON(req.fields, req.row)
 
-		objc.Main(func() {
+		p.s.main(func() {
 			p.rj.busy = false
 
 			if req.gen == p.gen {

@@ -53,6 +53,12 @@ func TestMain(m *testing.M) {
 	}
 }
 
+// keepView keeps v for the rest of the test binary. View constructors
+// leave a view to the window it is added to; a test that uses a pane
+// without a window across onMain calls (each drains its own autorelease
+// pool) keeps the view itself.
+func keepView(v objc.ID) { objc.Retain(v) }
+
 func onMain(t *testing.T, fn func()) {
 	t.Helper()
 
@@ -144,7 +150,7 @@ func TestResultsAndJSONPaneNestedRendering(t *testing.T) {
 	defer nestedRun.Close()
 
 	onMain(t, func() {
-		resPane := newResultsPane()
+		resPane := newResultsPane(objc.Main)
 		jsonPane := newJSONPane(nil)
 		colors := []objc.ID{
 			objc.Retain(appkit.RGB(0.2, 0.4, 0.8, 1.0)),
@@ -535,7 +541,7 @@ func TestJSONPaneLargeNestedRowAndFontResize(t *testing.T) {
 	onMain(t, func() {
 		appkit.SetGridFontSize(defaultGridFontSize)
 
-		resPane = newResultsPane()
+		resPane = newResultsPane(objc.Main)
 		jsonPane = newJSONPane(nil)
 		win = appkit.NewWindow("ui-large-nested-font-resize", appkit.MakeRect(0, 0, 960, 480))
 

@@ -10,7 +10,6 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -85,7 +84,7 @@ func (s *Shell) RestoreSnapshot(q store.Query, e app.SnapshotEntry) {
 
 		cancel()
 
-		objc.Main(func() { s.restoreSnapshotText(doc, e, text, err) })
+		s.main(func() { s.restoreSnapshotText(doc, e, text, err) })
 	}()
 }
 

@@ -79,7 +79,7 @@ func (p *HistoryPane) SetFilter(q string) {
 
 func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p := &HistoryPane{s: s}
-	p.Model = app.NewHistory(be, objc.Main, p.changed)
+	p.Model = app.NewHistory(be, s.main, p.changed)
 	p.Runs = newRunsPane(s, p.runsChanged)
 
 	p.Table = appkit.NewTable(historySource{p}, appkit.TableOptions{
@@ -119,8 +119,10 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	appkit.SetCompressionResistance(p.count, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	p.search = appkit.NewSearchField("Search SQL or job ID", p.SetFilter)
 
+	refresh := objc.NewTarget(func(objc.ID) { p.Reload() })
 	p.refresh = objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
-		appkit.SymbolImage("arrow.clockwise", "Refresh"), objc.NewTarget(func(objc.ID) { p.Reload() }), objc.Sel(objc.ActionSelector))
+		appkit.SymbolImage("arrow.clockwise", "Refresh"), refresh, objc.Sel(objc.ActionSelector))
+	objc.Own(p.refresh, refresh)
 	objc.Msg(p.refresh, "setBordered:", false)
 	objc.Msg(p.refresh, "setToolTip:", objc.String("Refresh job history"))
 
@@ -409,7 +411,7 @@ func (s historySource) CellText(i int, column string) appkit.CellText {
 	if ok && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
 		s.p.asking = true
 
-		objc.Main(s.p.Model.LoadMore)
+		s.p.s.main(s.p.Model.LoadMore)
 	}
 
 	if ok && column == "query" {

@@ -79,31 +79,48 @@ func SetMainMenu(app objc.ID, menus []Menu) {
 			objc.Msg(app, "setHelpMenu:", sub)
 		case MenuPlain, MenuApp:
 		}
+
+		objc.Release(sub) // the item keeps it
+		objc.Release(item)
 	}
 
+	// The app keeps the bar: replacing it frees the old bar with its
+	// items and, through Own, their targets.
 	objc.Msg(app, "setMainMenu:", bar)
+	objc.Release(bar)
 }
 
+// newMenu returns a menu the caller owns.
 func newMenu(title string) objc.ID {
 	return objc.Msg(objc.Msg(objc.Cls("NSMenu"), "alloc"), "initWithTitle:", objc.String(title))
 }
 
+// buildMenu returns a menu the caller owns.
 func buildMenu(m *Menu) objc.ID {
 	menu := newMenu(m.Title)
 
 	for _, it := range m.Items {
-		if it.separator() {
-			objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
-
-			continue
-		}
-
-		objc.Msg(menu, "addItem:", buildItem(it))
+		addItem(menu, it)
 	}
 
 	return menu
 }
 
+// addItem appends the item built from it to menu, which keeps it.
+func addItem(menu objc.ID, it MenuItem) {
+	if it.separator() {
+		objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
+
+		return
+	}
+
+	mi := buildItem(it)
+	objc.Msg(menu, "addItem:", mi)
+	objc.Release(mi)
+}
+
+// buildItem returns a menu item the caller owns. The item owns its Go
+// target, so the target and its closure go when the item does.
 func buildItem(it MenuItem) objc.ID {
 	action := objc.SEL(0)
 	if it.Action != "" {
@@ -128,14 +145,18 @@ func buildItem(it MenuItem) objc.ID {
 			}
 		}
 
+		var target objc.ID
+
 		switch {
 		case it.Enabled != nil:
-			objc.Msg(mi, "setTarget:", newCommandTarget(fn, it.Enabled))
+			target = newCommandTarget(fn, it.Enabled)
 		case it.WorksWhenModal:
-			objc.Msg(mi, "setTarget:", objc.NewModalTarget(fn))
+			target = objc.NewModalTarget(fn)
 		default:
-			objc.Msg(mi, "setTarget:", objc.NewTarget(fn))
+			target = objc.NewTarget(fn)
 		}
+
+		objc.Msg(mi, "setTarget:", objc.Own(mi, target))
 	}
 
 	if img := it.image(); img != objc.Nil {
@@ -158,7 +179,9 @@ func buildItem(it MenuItem) objc.ID {
 	}
 
 	if it.Submenu != nil {
-		objc.Msg(mi, "setSubmenu:", buildMenu(it.Submenu))
+		sub := buildMenu(it.Submenu)
+		objc.Msg(mi, "setSubmenu:", sub)
+		objc.Release(sub)
 	}
 
 	return mi
@@ -171,7 +194,10 @@ func (it MenuItem) image() objc.ID {
 	case it.Symbol == "":
 		return objc.Nil
 	case it.Mirror:
-		return MirroredSymbolImage(it.Symbol, it.Title)
+		// Cached: a redrawn image's draw target lives as long as the app,
+		// and menus are rebuilt each time they open or the main window
+		// changes.
+		return iconImage(Icon{Symbol: it.Symbol, Mirrored: true}, it.Title)
 	default:
 		return SymbolImage(it.Symbol, it.Title)
 	}

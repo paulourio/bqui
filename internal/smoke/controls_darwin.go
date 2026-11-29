@@ -37,7 +37,7 @@ func enabledText(on, found bool) string {
 func commandStates(s *ui.Shell) map[string]commandState {
 	read := func(toolbarID, menuTitle string) commandState {
 		tOn, tFound := appkit.ToolbarItemEnabled(s.Window, toolbarID)
-		mOn, mFound := appkit.MenuItemEnabled(s.App, "Query", menuTitle)
+		mOn, mFound := appkit.MenuItemEnabled(s.NSApp, "Query", menuTitle)
 
 		return commandState{Toolbar: enabledText(tOn, tFound), Menu: enabledText(mOn, mFound)}
 	}

@@ -115,7 +115,7 @@ func (s *Shell) handleKey(ev appkit.KeyEvent) bool {
 		item.Run()
 
 		if item.Checked != nil {
-			s.rebuildMenus() // the menu shows the new check mark
+			s.RebuildMenus() // the menu shows the new check mark
 		}
 	case cmd == "bqui.run" || cmd == "bqui.runStatement":
 		s.runBlocked()
@@ -177,7 +177,7 @@ func (s *Shell) reloadKeybindings() {
 	go func() {
 		km, warnings := app.LoadKeybindings(path)
 
-		objc.Main(func() {
+		objc.Main(func() { // app-wide: the keymap is the App's
 			s.keys.loading = false
 			s.keys.loads++
 
@@ -212,7 +212,7 @@ func (s *Shell) KeybindingLoads() int { return s.keys.loads }
 // in the menus, tooltips and hints.
 func (s *Shell) applyKeymap(km app.Keymap) {
 	s.keys.keymap = km
-	s.rebuildMenus()
+	s.RebuildMenus()
 
 	for _, t := range []struct{ id, title, cmd string }{
 		{"run", "Run", "bqui.run"}, {"stop", "Stop", "bqui.stop"}, {"format", "Format SQL", "bqui.format"},

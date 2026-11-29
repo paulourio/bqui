@@ -118,7 +118,7 @@ func TestTargetInvokesGoCallback(t *testing.T) {
 		var got ID
 
 		target := NewTarget(func(sender ID) { got = sender })
-		defer ReleaseTarget(target)
+		defer Release(target)
 
 		sender := String("sender")
 		Msg(target, "performSelector:withObject:", Sel(ActionSelector), sender)

@@ -29,7 +29,8 @@ func TestStatusBarExpiry(t *testing.T) {
 
 	onMain(t, func() {
 		now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-		bar = newStatusBar(nil)
+		bar = newStatusBar(nil, objc.Main)
+		objc.Retain(bar.View) // no window keeps it across the onMain calls
 		bar.now = func() time.Time { return now }
 		bar.after = func(d time.Duration, fn func()) func() bool {
 			timers = append(timers, armed{d, fn})

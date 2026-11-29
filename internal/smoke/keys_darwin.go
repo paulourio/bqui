@@ -74,7 +74,7 @@ func sendKey(s *ui.Shell, chars string, flags uint64) {
 		ev := objc.Msg(objc.Cls("NSEvent"),
 			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
 			typ, objc.Point{}, flags, float64(0), win, objc.Nil, objc.String(chars), objc.String(chars), false, code)
-		objc.Msg(s.App, "sendEvent:", ev)
+		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }
 
@@ -85,9 +85,9 @@ func sendKey(s *ui.Shell, chars string, flags uint64) {
 func closeStrayModal(s *ui.Shell) string {
 	var open []string
 
-	if w := objc.Msg(s.App, "modalWindow"); w != objc.Nil {
+	if w := objc.Msg(s.NSApp, "modalWindow"); w != objc.Nil {
 		open = append(open, "modal "+objc.GoString(objc.Msg(w, "className"))+" "+objc.GoString(objc.Msg(w, "title")))
-		objc.Msg(s.App, "abortModal")
+		objc.Msg(s.NSApp, "abortModal")
 		objc.Msg(w, "orderOut:", objc.Nil)
 	}
 
@@ -97,7 +97,7 @@ func closeStrayModal(s *ui.Shell) string {
 		objc.Msg(sheet, "orderOut:", objc.Nil)
 	}
 
-	for _, w := range objc.ArrayItems(objc.Msg(s.App, "windows")) {
+	for _, w := range objc.ArrayItems(objc.Msg(s.NSApp, "windows")) {
 		if w != s.Window && objc.Send[bool](w, "isVisible") && objc.Send[bool](w, "isKindOfClass:", objc.Cls("NSSavePanel")) {
 			open = append(open, "panel "+objc.GoString(objc.Msg(w, "className"))+" "+objc.GoString(objc.Msg(w, "title")))
 			objc.Msg(w, "orderOut:", objc.Nil)
@@ -110,7 +110,7 @@ func closeStrayModal(s *ui.Shell) string {
 // mainMenuItem returns the main menu's item titled item in the menu titled
 // menu (nil when missing). Main thread.
 func mainMenuItem(s *ui.Shell, menu, item string) objc.ID {
-	bar := objc.Msg(s.App, "mainMenu")
+	bar := objc.Msg(s.NSApp, "mainMenu")
 
 	for k := range objc.Send[int64](bar, "numberOfItems") {
 		sub := objc.Msg(objc.Msg(bar, "itemAtIndex:", k), "submenu")
@@ -208,6 +208,29 @@ func keyNewQuery(s *ui.Shell, focus func(), chars string, flags uint64) bool {
 	return waitMain(keyWait, func() bool { return s.Workspace.DocKey() != before })
 }
 
+// keyNewWindow presses ⌘N with focus in the editor and reports whether a
+// window opened; it closes that window again.
+func keyNewWindow(s *ui.Shell) bool {
+	var before int
+
+	onMain(func() { s.Editor.Focus() })
+	time.Sleep(settleDelay)
+	onMain(func() {
+		before = len(s.Windows())
+		sendKey(s, "n", nsCommandKey)
+	})
+
+	if !waitMain(keyWait, func() bool { return len(s.Windows()) == before+1 }) {
+		return false
+	}
+
+	var w *ui.Shell
+
+	onMain(func() { w = s.Windows()[before] })
+
+	return w.Editor.WaitReady(editorReadyTimeout) && closeWindow(w)
+}
+
 func keysFlow(s *ui.Shell) keysResult {
 	r := keysResult{Menus: map[string]string{}}
 
@@ -224,7 +247,7 @@ func keysFlow(s *ui.Shell) keysResult {
 
 	r.EditorNewQuery = keyNewQuery(s, editor, "t", nsCommandKey)
 	r.ExplorerNewQuery = keyNewQuery(s, explorer, "t", nsCommandKey)
-	r.EditorCmdN = keyNewQuery(s, editor, "n", nsCommandKey)
+	r.EditorCmdN = keyNewWindow(s)
 
 	keysRun(s, &r)
 	keysReference(s, &r)
@@ -400,7 +423,7 @@ func keysChecks(rep *Report, r keysResult) {
 	rep.check("keys-menu-defaults", menus, "menus %v", r.Menus)
 	rep.check("keys-editor-new-query", r.EditorNewQuery, "⌘T in the editor opened a query: %v", r.EditorNewQuery)
 	rep.check("keys-explorer-new-query", r.ExplorerNewQuery, "⌘T in the explorer opened a query: %v", r.ExplorerNewQuery)
-	rep.check("keys-editor-cmd-n", r.EditorCmdN, "⌘N in the editor opened a query: %v", r.EditorCmdN)
+	rep.check("keys-editor-cmd-n", r.EditorCmdN, "⌘N in the editor opened a window (closed again): %v", r.EditorCmdN)
 	rep.check("keys-editor-run-blocked", r.Blocked && r.SameRun, "⌘↩ during a run: blocked %v, same run %v", r.Blocked, r.SameRun)
 	rep.check("keys-editor-stop", strings.HasPrefix(r.StopStatus, "Cancelled"), "status after ⌘. %q", r.StopStatus)
 	rep.check("keys-editor-insert-reference", r.EditorInsert, "⌘I in the editor inserted %s: %v (%q)", r.Reference, r.EditorInsert, r.ReferenceSQL)

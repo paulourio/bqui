@@ -59,9 +59,8 @@ type Table struct {
 	Scroll objc.ID
 	View   objc.ID
 
-	src     TableSource
-	opts    TableOptions
-	targets []objc.ID
+	src  TableSource
+	opts TableOptions
 
 	// colIDs and colByID map the table's NSTableColumns to their
 	// identifiers and back (rebuilt by SetColumns; the table retains them).
@@ -491,17 +490,27 @@ func tableMethods() []objc.Method {
 
 			if t, ok := get(self); ok && t.opts.OnSelect != nil {
 				// Run after AppKit finishes delivering the selection change.
-				objc.Main(func() { t.opts.OnSelect(t.SelectedRows()) })
+				t.later(func() { t.opts.OnSelect(t.SelectedRows()) })
 			}
 		}},
 	}
+}
+
+// later runs fn on the next turn of the main loop if t's view still
+// exists then (see Outline.later).
+func (t *Table) later(fn func()) {
+	objc.Main(func() {
+		if got, ok := tableByView.Get(t.View); ok && got == t {
+			fn()
+		}
+	})
 }
 
 // NewTable creates an empty grid table.
 func NewTable(src TableSource, opts TableOptions) *Table {
 	t := &Table{src: src, opts: opts}
 	t.View = objc.Msg(objc.Msg(gridTableClass(), "alloc"), "init")
-	tableByView.Put(t.View, t)
+	tableByView.Bind(t.View, t)
 
 	h := opts.RowHeight
 	if h <= 0 {
@@ -519,20 +528,22 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	objc.Msg(t.View, "setAllowsColumnResizing:", true)
 	objc.Msg(t.View, "setColumnAutoresizingStyle:", columnNoAutoSize)
 
+	// The view keeps its controller (data source and delegate are weak).
 	ctl := objc.Msg(objc.Msg(tableController(), "alloc"), "init")
-	tables.Put(ctl, t)
+	tables.Bind(ctl, t)
 	objc.Msg(t.View, "setDataSource:", ctl)
-	objc.Msg(t.View, "setDelegate:", ctl)
+	objc.Msg(t.View, "setDelegate:", objc.Own(t.View, ctl))
 
 	if opts.Menu != nil {
 		menu := newMenu("")
 		objc.Msg(menu, "setDelegate:", ctl)
 		objc.Msg(t.View, "setMenu:", menu)
+		objc.Release(menu)
 	}
 
 	if opts.OnDoubleClick != nil {
 		fn := opts.OnDoubleClick
-		objc.Msg(t.View, "setTarget:", objc.NewTarget(func(objc.ID) {
+		objc.Msg(t.View, "setTarget:", objc.TargetFor(t.View, func(objc.ID) {
 			if row := objc.Send[int64](t.View, "clickedRow"); row >= 0 {
 				fn(int(row))
 			}
@@ -540,8 +551,11 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 		objc.Msg(t.View, "setDoubleAction:", objc.Sel(objc.ActionSelector))
 	}
 
-	t.Scroll = objc.New("NSScrollView")
+	// The scroll view keeps the table view; the caller's view tree keeps
+	// the scroll view (see NewView).
+	t.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
 	objc.Msg(t.Scroll, "setDocumentView:", t.View)
+	objc.Release(t.View)
 	objc.Msg(t.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
 	objc.Msg(t.Scroll, "setAutohidesScrollers:", true)
@@ -787,7 +801,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 		objc.Msg(sep, "setAutoresizingMask:", mask)
 		objc.Msg(rv, "addSubview:", sep)
 		objc.Release(sep)
-		rowSeparators.Put(rv, sep)
+		rowSeparators.Bind(rv, sep)
 		objc.Msg(rv, "autorelease")
 	}
 
@@ -798,12 +812,9 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 	return rv
 }
 
+// rebuildMenu refills the context menu; removing the old items frees
+// their targets.
 func (t *Table) rebuildMenu(menu objc.ID) {
-	for _, tg := range t.targets {
-		objc.ReleaseTarget(tg)
-	}
-
-	t.targets = t.targets[:0]
 	objc.Msg(menu, "removeAllItems")
 
 	row := int(objc.Send[int64](t.View, "clickedRow"))
@@ -815,18 +826,7 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	}
 
 	for _, it := range t.opts.Menu(row, col) {
-		if it.separator() {
-			objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
-
-			continue
-		}
-
-		mi := buildItem(it)
-		if it.Run != nil {
-			t.targets = append(t.targets, objc.Msg(mi, "target"))
-		}
-
-		objc.Msg(menu, "addItem:", mi)
+		addItem(menu, it)
 	}
 }
 

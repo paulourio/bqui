@@ -37,22 +37,62 @@ var iconButtonClass = objc.LazyClass("BQUIIconButton", "NSButton", nil, func() [
 	}
 })
 
-// IconButton creates a borderless image-only button that runs fn, names
-// itself in its tooltip and highlights on hover. Like a toolbar button its
-// glyph stays neutral: secondary label color at rest, label color on hover,
-// never the accent color (which reads as a selected or default button).
-func IconButton(img objc.ID, tip string, fn func()) objc.ID {
+// Icon names the SF Symbol an IconButton shows, optionally flipped left to
+// right.
+type Icon struct {
+	Symbol   string
+	Mirrored bool
+}
+
+type iconKey struct {
+	icon Icon
+	tip  string
+}
+
+// iconImages holds the image of each icon and tooltip, shared by the
+// buttons of every window: a redrawn image's draw target lives as long as
+// the app (see redrawnImage), so it is made once per icon, not once per
+// button. The keys are the icons named in code, which bounds the map.
+// Main thread only.
+var iconImages = map[iconKey]objc.ID{}
+
+// iconImage returns icon's button image, or nil when the symbol is unknown.
+func iconImage(icon Icon, tip string) objc.ID {
+	key := iconKey{icon, tip}
+	if img, ok := iconImages[key]; ok {
+		return img
+	}
+
+	src := SymbolImage(icon.Symbol, tip)
+	if src == objc.Nil {
+		return objc.Nil
+	}
+
 	// Auto Layout sizes a button's alignment rect, which AppKit derives
 	// from a symbol's own alignment rect; the frame (and the hover fill)
 	// would then outgrow the size set here, by a different amount for each
 	// symbol. A redrawn image aligned on its whole canvas keeps frame ==
 	// size (a symbol image ignores a custom alignment rect).
-	size := objc.Send[Size](img, "size")
-	img = redrawnImage(img, tip, false)
+	size := objc.Send[Size](src, "size")
+	img := objc.Retain(redrawnImage(src, tip, icon.Mirrored))
 	objc.Msg(img, "setAlignmentRect:", MakeRect(0, 0, size.Width, size.Height))
+	iconImages[key] = img
 
+	return img
+}
+
+// IconButton creates a borderless image-only button that shows icon, runs
+// fn, names itself in its tooltip and highlights on hover. Like a toolbar
+// button its glyph stays neutral: secondary label color at rest, label
+// color on hover, never the accent color (which reads as a selected or
+// default button).
+func IconButton(icon Icon, tip string, fn func()) objc.ID {
+	img := iconImage(icon, tip)
+
+	target := objc.NewTarget(func(objc.ID) { fn() })
 	b := objc.Msg(iconButtonClass(), "buttonWithImage:target:action:",
-		img, objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
+		img, target, objc.Sel(objc.ActionSelector))
+	objc.Own(b, target)
 	objc.Msg(b, "setBordered:", false)
 	objc.Msg(b, "setToolTip:", objc.String(tip))
 	objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))

@@ -331,8 +331,17 @@ func docTablesChecks(rep *Report, r docTablesResult) {
 	rep.check("tables-inspector", r.Inspected == "bigquery-public-data.samples.shakespeare",
 		"selecting the shakespeare row inspects %q", r.Inspected)
 
-	want := append(slices.Clone(r.ExplorerMenu), "-", "Show in Explorer")
-	rep.check("tables-menu", len(r.ExplorerMenu) > 0 && slices.Equal(r.Menu, want) && r.RevealSidebar == ui.SidebarExplorer && r.RevealSelected,
+	// Both trees share the object's menu; each ends with its own item: the
+	// explorer's Collapse All, the tables tree's Show in Explorer.
+	shared, explorerTail := r.ExplorerMenu, []string{"-", "Collapse All"}
+	if len(shared) >= len(explorerTail) && slices.Equal(shared[len(shared)-len(explorerTail):], explorerTail) {
+		shared = shared[:len(shared)-len(explorerTail)]
+	} else {
+		shared = nil // the explorer's menu lost its own item
+	}
+
+	want := append(slices.Clone(shared), "-", "Show in Explorer")
+	rep.check("tables-menu", len(shared) > 0 && slices.Equal(r.Menu, want) && r.RevealSidebar == ui.SidebarExplorer && r.RevealSelected,
 		"menu %q, explorer's %q; Show in Explorer: sidebar %d, node selected %v", r.Menu, r.ExplorerMenu, r.RevealSidebar, r.RevealSelected)
 	rep.check("tables-live-edit", slices.Contains(r.LiveRef, tablesNatality) && r.LiveSameID && r.Folded,
 		"after appending a statement: %q, shakespeare keeps its row %v, folded dataset stays folded %v", r.LiveRef, r.LiveSameID, r.Folded)

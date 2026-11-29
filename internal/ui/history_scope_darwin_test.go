@@ -118,12 +118,14 @@ func TestRestoreLegacyRunsTab(t *testing.T) {
 
 	defer db.Close()
 
-	enc, err := store.EncodeUIState(store.UIState{BottomTab: legacyRunsTab})
+	enc, err := store.EncodeLayout(store.Layout{Windows: []store.WindowLayout{
+		{ID: store.FirstWindow, Tab: store.FirstWindow, UI: store.UIState{BottomTab: legacyRunsTab}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err = db.SaveUIState(context.Background(), enc); err != nil {
+	if err = db.SaveLayout(context.Background(), enc); err != nil {
 		t.Fatal(err)
 	}
 

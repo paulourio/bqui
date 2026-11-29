@@ -194,6 +194,10 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	cm := composeFlow(s, dir)
 	phase("graph minimap")
 	mm := minimapFlow(s, dir)
+	phase("release")
+	rl := releaseFlow(s)
+	phase("windows")
+	wn := windowsFlow(s)
 	phase("controls")
 	controlsFlow(s, &ctl)
 	phase("checks")
@@ -262,6 +266,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		attrChecks(rep, at)
 		noSchemaChecks(rep, ns)
 		copyChecks(rep, cp)
+		releaseChecks(rep, rl)
+		windowsChecks(rep, wn)
 
 		if err := run(s, dir, rep, done); err != nil {
 			done(err)
@@ -314,13 +320,13 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 }
 
 func structuralChecks(s *ui.Shell, rep *Report) {
-	menu := objc.Msg(s.App, "mainMenu")
+	menu := objc.Msg(s.NSApp, "mainMenu")
 	menus := objc.Send[int64](menu, "numberOfItems")
 	rep.check("main-menu", menus == 7, "%d top-level menus", menus)
 
 	// Every command shows a symbol: an item without one leaves a gap
 	// beside the items AppKit and bqui give images.
-	bare := appkit.MenuItemsWithoutImage(s.App)
+	bare := appkit.MenuItemsWithoutImage(s.NSApp)
 	rep.check("menu-symbols", len(bare) == 0, "items without an image: %s", strings.Join(bare, "; "))
 
 	tb := objc.Msg(s.Window, "toolbar")
@@ -336,6 +342,10 @@ func structuralChecks(s *ui.Shell, rep *Report) {
 
 	rows := s.Explorer.Outline.Rows()
 	rep.check("sidebar-rows", rows >= 2, "%d visible outline rows", rows)
+
+	wins := s.Windows()
+	rep.check("app-windows", len(wins) == 1 && wins[0] == s && s.Main() == s,
+		"%d windows; the smoke window is main: %v", len(wins), s.Main() == s)
 }
 
 // phase logs a timestamped marker so AppKit log lines can be attributed.

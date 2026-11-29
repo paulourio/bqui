@@ -321,7 +321,7 @@ func TestSnapshotMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev := len(schema) - 2
+	prev := migrationIndex(t, "CREATE TABLE snapshots")
 	for _, stmt := range schema[:prev] {
 		if _, err = old.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)

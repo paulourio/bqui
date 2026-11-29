@@ -44,7 +44,7 @@ func TestPreviewRefitsAsRowsArrive(t *testing.T) {
 	)
 
 	onMain(t, func() {
-		p = newResultsPane()
+		p = newResultsPane(objc.Main)
 		win = appkit.NewWindow("preview-widths", appkit.MakeRect(0, 0, 400, 400))
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 	})

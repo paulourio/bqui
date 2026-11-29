@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -61,7 +62,7 @@ func TestGridSourceLineMemo(t *testing.T) {
 	g1, g2 := memGrid(t, 50, "first"), memGrid(t, 50, "second")
 
 	onMain(t, func() {
-		p := newResultsPane()
+		p := newResultsPane(objc.Main)
 		src := &gridSource{p: p}
 
 		use := func(g *results.Grid) {

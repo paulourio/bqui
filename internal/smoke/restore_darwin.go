@@ -73,6 +73,8 @@ func StartRestore(s *ui.Shell, dir, phaseName string, done func(error)) {
 			restoreCheck(s, dir, rep)
 		case RestoreSafe:
 			restoreSafeCheck(s, dir, rep)
+		case RestoreMigrate:
+			restoreMigrateCheck(s, dir, rep)
 		default:
 			rep.check("restore-phase", false, "unknown phase %q", phaseName)
 		}
@@ -144,7 +146,7 @@ func restoreSave(s *ui.Shell, dir string, rep *Report) {
 	})
 	rep.check("restore-late-edit", lateSaved, "keystrokes made just before a switch saved to their query: %v", lateSaved)
 
-	hasView := waitMain(loadTimeout, func() bool { return firstVisibleLine(s.State.ViewState(exp.QueryID)) > 1 })
+	hasView := waitMain(loadTimeout, func() bool { return firstVisibleLine(s.Layout().ViewState(exp.QueryID)) > 1 })
 	rep.check("restore-save-view-state", hasView, "view state recorded on switch: %v", hasView)
 
 	// Switching back restores the cursor from the view state (the plain
@@ -327,7 +329,7 @@ func restoreCheck(s *ui.Shell, dir string, rep *Report) {
 	rep.check("restore-cursor", cursor, "cursor at %d:%d, want %d:%d (moved right before quitting)",
 		t.CursorLine+1, t.CursorCol+1, restoreCursorLine+1, quitColumn)
 
-	first := firstVisibleLine(s.State.ViewState(exp.QueryID))
+	first := firstVisibleLine(s.Layout().ViewState(exp.QueryID))
 	rep.check("restore-view-state", first > 1, "saved scroll starts at line %d", first)
 
 	results := waitMain(loadTimeout, func() bool {

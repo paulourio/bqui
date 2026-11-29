@@ -1,0 +1,325 @@
+//go:build darwin
+
+package ui
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"sync/atomic"
+
+	"github.com/paulourio/bqlang/bqconfig"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/editor"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
+	"github.com/paulourio/bqui/internal/theme"
+)
+
+// App is what every bqui window shares: the options, the settings, the
+// themes and keymap, the project list, the saved state, the Settings
+// window and the main menu. Each window is a Shell, which embeds its App,
+// so a window reads the shared state as its own fields; the methods that
+// change it live here and update every window.
+type App struct {
+	// NSApp is the shared NSApplication.
+	NSApp objc.ID
+	// State keeps the layout and editor view states across launches.
+	State *app.State
+	// Themes lists the available themes; Theme is the one applied.
+	Themes []*theme.Theme
+	Theme  *theme.Theme
+
+	opts      Options
+	settings  *store.Settings
+	stores    *editor.SharedStores // the default catalog store of every window's bqls
+	compose   *compose.Service     // the Compose agents every window's boxes share
+	themeErrs []error
+	prefs     *prefsWindow
+	keys      keyState
+	warned    map[string]bool        // configuration warnings already logged
+	billing   atomic.Pointer[string] // readable from any goroutine
+	all       []string               // the user's projects (picker)
+
+	projectsLoading bool
+	projectsErr     error
+
+	windows []*Shell
+	// last is the window that was main most recently, so commands still
+	// reach a window while none is main (the app is inactive, or a
+	// window is being built).
+	last *Shell
+}
+
+// NewApp sets up the shared state and opens the first window.
+func NewApp(opts Options) (*App, error) {
+	if opts.Settings == nil {
+		opts.Settings = &store.Settings{PinnedProjects: []string{store.DefaultPinned}}
+	}
+
+	// The public datasets project is browsable but cannot bill jobs.
+	if opts.Settings.BillingProject == store.DefaultPinned {
+		opts.Settings.BillingProject = ""
+	}
+
+	if opts.Config == nil {
+		loader, err := bqconfig.NewLoader("")
+		if err != nil {
+			return nil, err
+		}
+
+		opts.Config = loader
+	}
+
+	a := &App{
+		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
+		stores: editor.NewSharedStores(nil),
+	}
+	a.billing.Store(&opts.Settings.BillingProject)
+
+	if a.State == nil {
+		st, err := app.OpenState(app.StateOptions{})
+		if err != nil {
+			return nil, err
+		}
+
+		a.State = st
+	}
+
+	a.loadThemes()
+	a.keys.keymap = app.DefaultKeymap()
+	a.newAppCompose()
+
+	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
+		return nil, err
+	}
+
+	a.watchAppearance()
+	a.watchMainWindow()
+
+	return a, nil
+}
+
+// NewShell opens bqui's window: an App and its first window.
+func NewShell(opts Options) (*Shell, error) {
+	a, err := NewApp(opts)
+	if err != nil {
+		return nil, err
+	}
+
+	return a.Main(), nil
+}
+
+// Main is the window commands act on: the main window, or the window that
+// was main last.
+func (a *App) Main() *Shell {
+	if w := objc.Msg(a.NSApp, "mainWindow"); w != objc.Nil {
+		for _, s := range a.windows {
+			if s.Window == w {
+				return s
+			}
+		}
+	}
+
+	return a.last
+}
+
+// CatalogStores reports how many shared catalog stores are open (smoke
+// checks).
+func (a *App) CatalogStores() int { return a.stores.Len() }
+
+// Windows lists the open windows in the order they opened.
+func (a *App) Windows() []*Shell { return slices.Clone(a.windows) }
+
+// RebuildMenus reinstalls the main menu for the main window (theme list,
+// checks or keymap changed, or another window became main).
+func (a *App) RebuildMenus() {
+	if s := a.Main(); s != nil {
+		appkit.SetMainMenu(a.NSApp, s.boundMenus())
+	}
+}
+
+// watchMainWindow rebuilds the main menu when another window becomes
+// main, so its items run and validate against that window.
+func (a *App) watchMainWindow() {
+	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
+	target := objc.TargetFor(a.NSApp, func(objc.ID) {
+		if s := a.Main(); s != nil && s != a.last {
+			a.last = s
+			a.RebuildMenus()
+		}
+	})
+
+	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector),
+		objc.String("NSWindowDidBecomeMainNotification"), objc.Nil)
+}
+
+func (a *App) loadThemes() {
+	var errs []error
+
+	a.Themes, errs = theme.List(a.opts.ThemesDir)
+	a.themeErrs = errs
+
+	for _, err := range errs {
+		fmt.Fprintln(os.Stderr, "bqui:", err)
+	}
+}
+
+// lspOptions configures the embedded bqls. Live BigQuery metadata and dry
+// runs use bqlang's ADC/gcloud credentials; with the fake backend bqls stays
+// offline.
+func (a *App) lspOptions() *bqconfig.LSPOptions {
+	o := bqconfig.DefaultLSPOptions()
+	o.DefaultProject = a.settings.BillingProject
+	o.BigQueryAPIEnabled = a.opts.Live && o.DefaultProject != ""
+	o.DefaultDataset = a.settings.Prefs.DefaultDataset
+
+	if a.settings.Prefs.CostWarningUSD > 0 {
+		o.CostWarningThresholdUSD = a.settings.Prefs.CostWarningUSD
+	}
+
+	return o
+}
+
+// BillingProject returns the project jobs run in. Safe from any goroutine.
+func (a *App) BillingProject() string { return *a.billing.Load() }
+
+// SetBillingProject switches the billing project, pins it, retargets every
+// window's bqls and persists the choice.
+func (a *App) SetBillingProject(project string) {
+	if project == "" {
+		return
+	}
+
+	a.settings.BillingProject = project
+	a.billing.Store(&project)
+	pinned := a.settings.Pin(project)
+
+	for _, s := range a.windows {
+		s.billingChanged(pinned)
+	}
+
+	a.saveSettings()
+}
+
+// UnpinProject removes a project from every window's explorer.
+func (a *App) UnpinProject(project string) {
+	if !a.settings.Unpin(project) {
+		return
+	}
+
+	for _, s := range a.windows {
+		s.showPinned()
+		s.rebuildProjectPicker()
+	}
+
+	a.saveSettings()
+}
+
+func (a *App) saveSettings() {
+	if a.opts.SettingsPath == "" {
+		return
+	}
+
+	if err := a.settings.Save(a.opts.SettingsPath); err != nil {
+		fmt.Fprintln(os.Stderr, "bqui:", err)
+	}
+}
+
+// ApplyTheme switches the theme by name (unknown names use Default) and
+// restyles every window live.
+func (a *App) ApplyTheme(name string) {
+	t := a.themeFor(name)
+	a.Theme = t
+
+	var appearance objc.ID
+
+	switch t.Appearance {
+	case theme.Light:
+		appearance = objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String(appearanceAqua))
+	case theme.Dark:
+		appearance = objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String(appearanceDarkAqua))
+	case theme.System, "":
+	}
+
+	objc.Msg(a.NSApp, "setAppearance:", appearance)
+	appkit.SetGridFontSize(t.Fonts.GridSize)
+
+	for _, s := range a.windows {
+		s.applyTheme(t)
+	}
+
+	if a.settings.Theme != t.Name {
+		a.settings.Theme = t.Name
+		a.saveSettings()
+	}
+}
+
+// Dark reports whether the app currently renders dark.
+func (a *App) Dark() bool {
+	names := objc.Array(objc.String(appearanceAqua), objc.String(appearanceDarkAqua))
+	best := objc.Msg(objc.Msg(a.NSApp, "effectiveAppearance"), "bestMatchFromAppearancesWithNames:", names)
+
+	return objc.GoString(best) == appearanceDarkAqua
+}
+
+// watchAppearance restyles every window when the system switches light
+// and dark. The observer lives as long as the app.
+func (a *App) watchAppearance() {
+	center := objc.Msg(objc.Cls("NSDistributedNotificationCenter"), "defaultCenter")
+	target := objc.TargetFor(a.NSApp, func(objc.ID) {
+		// The app's effective appearance updates after the notification.
+		objc.Main(func() { // app-wide
+			for _, s := range a.windows {
+				s.restyle()
+			}
+		})
+	})
+
+	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector), objc.String(interfaceThemeChanged), objc.Nil)
+}
+
+// PrepareQuit collects every window's last editor reports, then calls
+// reply once (each window waits at most quitFlushTimeout, all at once).
+func (a *App) PrepareQuit(reply func()) {
+	wins := a.Windows()
+	left := len(wins)
+
+	if left == 0 {
+		reply()
+
+		return
+	}
+
+	for _, s := range wins {
+		s.afterEditorReports(func() {
+			if left--; left == 0 {
+				reply()
+			}
+		})
+	}
+}
+
+// Flush saves every window's query text and tab now (quit).
+func (a *App) Flush() error {
+	var first error
+
+	for _, s := range a.windows {
+		if err := s.Workspace.Flush(); err != nil && first == nil {
+			first = err
+		}
+	}
+
+	return first
+}
+
+// ApplyUserSettings rereads the user's configuration files into every
+// window (the app became active, or Settings saved).
+func (a *App) ApplyUserSettings() {
+	for _, s := range a.windows {
+		s.applyUserSettings()
+	}
+}

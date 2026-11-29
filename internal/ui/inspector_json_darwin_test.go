@@ -54,7 +54,10 @@ func waitMain(t *testing.T, what string, cond func() bool) {
 func TestInspectorShowsRowJSON(t *testing.T) {
 	var p *InspectorPane
 
-	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
 
 	onMain(t, func() { p.ShowRowJSON(jsonRowFields, jsonRow(7), 4) })
 	waitMain(t, "row JSON", p.ShowsRowJSON)
@@ -94,7 +97,10 @@ func TestInspectorRowJSONOffMain(t *testing.T) {
 
 	var p *InspectorPane
 
-	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
 
 	var took time.Duration
 
@@ -160,7 +166,10 @@ func TestInspectorRowJSONLatestWins(t *testing.T) {
 
 	var p *InspectorPane
 
-	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
 
 	onMain(t, func() {
 		for i := range int64(10) {
@@ -202,7 +211,10 @@ func TestInspectorRowJSONLatestWins(t *testing.T) {
 func TestInspectorRowFollowsView(t *testing.T) {
 	var p *InspectorPane
 
-	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
 
 	onMain(t, func() {
 		p.ShowRow(jsonRowFields, jsonRow(3), 2, "items[1].sku")
@@ -248,6 +260,8 @@ func TestInspectorRowOfReplacedResult(t *testing.T) {
 	onMain(t, func() {
 		s.Inspector = newInspectorPane(nil, &app.FakeBackend{})
 		s.JSON = newJSONPane(s)
+		keepView(s.Inspector.View)
+		keepView(s.JSON.View)
 		s.JSON.Update(app.RunSnapshot{Grid: grid()})
 		s.JSON.inspect(1)
 	})

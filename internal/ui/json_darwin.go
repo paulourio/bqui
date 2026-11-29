@@ -239,7 +239,7 @@ func (p *JSONPane) checkFontSize(sync bool) {
 	}
 
 	grid := p.grid
-	objc.Main(func() {
+	p.s.main(func() {
 		if p.grid == grid && p.fontSize == fs && p.width != p.appliedWidth {
 			p.appliedWidth = p.width
 			p.Table.SetColumnWidth("json", p.width)
@@ -264,7 +264,7 @@ func (p *JSONPane) maybeWiden(text string) {
 	if w := p.Table.MeasureTextWidth(text, true) + colPadding; w > p.width {
 		p.width = w
 		grid := p.grid
-		objc.Main(func() {
+		p.s.main(func() {
 			if p.grid == grid && p.width > p.appliedWidth {
 				p.appliedWidth = p.width
 				p.Table.SetColumnWidth("json", p.width)

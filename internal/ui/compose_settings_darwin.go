@@ -164,7 +164,7 @@ func (s *Shell) refreshAgentsStatus() {
 
 		text := agentsStatusText(s.compose.Agents(ctx))
 
-		objc.Main(func() { appkit.SetString(label, text) })
+		objc.Main(func() { appkit.SetString(label, text) }) // app-wide: the Settings window
 	}()
 }
 

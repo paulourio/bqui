@@ -11,7 +11,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
@@ -19,12 +18,10 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
-	"github.com/paulourio/bqui/internal/theme"
 )
 
 // AppName is the user-visible application name.
@@ -99,15 +96,26 @@ type Options struct {
 	ComposeDir string
 }
 
-// Shell is the main window and its panes.
+// Shell is one bqui window and its panes. It embeds the App its windows
+// share.
 type Shell struct {
-	// compose runs the Compose agents (compose_darwin.go); composeDocs are
-	// the queries its boxes opened on, for status bar messages.
-	compose     *compose.Service
+	// composeDocs are the queries this window's Compose boxes opened on,
+	// for status bar messages; composeBar is its status bar segment. The
+	// agents run in App.compose.
 	composeDocs []composeDoc
 	composeBar  *composeSegment
 
-	App       objc.ID
+	*App
+
+	// id names the window in the saved layout; layout is its part of it.
+	id     string
+	layout app.Window
+	splits store.Splits // divider positions last recorded
+	// closing is set once a close is decided (shouldClose); closed once
+	// Close released the window.
+	closing, closed bool
+	workbooksStale  bool // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
+
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
 	Explorer  *ExplorerPane
@@ -128,11 +136,9 @@ type Shell struct {
 	Runs         *RunsPane
 	Runner       *app.Runner
 	Workspace    *app.Workspace
-	State        *app.State
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
-	tabResizeObs objc.ID
 	tabViews     []objc.ID
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
@@ -143,13 +149,8 @@ type Shell struct {
 	runFiles     map[int]string       // file ID a run started from, by run ID
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 
-	Themes      []*theme.Theme
-	Theme       *theme.Theme
-	themeErrs   []error
 	themeColors []objc.ID
-	prefs       *prefsWindow
 	readOnly    bool // editor read-only (job document)
-	keys        keyState
 	revealGen   int
 
 	exportCancel func()
@@ -161,18 +162,10 @@ type Shell struct {
 	blockedRuns    int  // run requests ignored during a run
 	runAgain       runAgainState
 
-	opts     Options
-	settings *store.Settings
-	warned   map[string]bool // configuration warnings already logged
-	docPath  string          // the path the editor's model is named after
+	docPath  string // the path the editor's model is named after
 	snippets snippetLoads
 	refresh  refreshState
-	billing  atomic.Pointer[string] // readable from any goroutine
-	projects objc.ID                // sidebar project picker (NSPopUpButton)
-	all      []string
-
-	projectsLoading bool
-	projectsErr     error
+	projects objc.ID // sidebar project picker (NSPopUpButton)
 
 	// prompt asks for one line of text (appkit.Prompt; smoke checks
 	// answer it with SetPrompt).
@@ -189,39 +182,13 @@ type Shell struct {
 	zoomWheels [app.ZoomPreview + 1]app.ZoomWheel
 }
 
-// NewShell builds the application menu, main window, toolbar and panes.
-func NewShell(opts Options) (*Shell, error) {
-	if opts.Settings == nil {
-		opts.Settings = &store.Settings{PinnedProjects: []string{store.DefaultPinned}}
-	}
-
-	// The public datasets project is browsable but cannot bill jobs.
-	if opts.Settings.BillingProject == store.DefaultPinned {
-		opts.Settings.BillingProject = ""
-	}
-
-	if opts.Config == nil {
-		loader, err := bqconfig.NewLoader("")
-		if err != nil {
-			return nil, err
-		}
-
-		opts.Config = loader
-	}
-
-	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, State: opts.State, prompt: appkit.Prompt}
-	s.billing.Store(&opts.Settings.BillingProject)
-	s.Bar = newStatusBar(s.onProjectPicked) // before anything posts a message
+// newWindow builds a window, its toolbar and panes, showing ws (nil: an
+// in-memory workspace), and makes it the window commands act on.
+func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
+	opts := a.opts
+	s := &Shell{App: a, Workspace: ws, prompt: appkit.Prompt}
+	s.Bar = newStatusBar(s.onProjectPicked, s.main) // before anything posts a message
 	s.Cost = s.Bar.CostView()
-
-	if s.State == nil {
-		st, err := app.OpenState(app.StateOptions{})
-		if err != nil {
-			return nil, err
-		}
-
-		s.State = st
-	}
 
 	if s.Workspace == nil {
 		w, err := app.OpenWorkspace(app.WorkspaceOptions{InitialSQL: SampleSQL})
@@ -232,14 +199,19 @@ func NewShell(opts Options) (*Shell, error) {
 		s.Workspace = w
 	}
 
-	s.loadThemes()
-	s.keys.keymap = app.DefaultKeymap()
-	s.rebuildMenus()
+	s.id = id
+	s.layout = a.State.Window(s.id)
+	a.windows = append(a.windows, s)
+	a.last = s
+
+	s.RebuildMenus()
 
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:         s.lspOptions(),
 		Config:      opts.Config,
 		Inspectable: opts.Inspectable,
+		Post:        s.main,
+		Stores:      a.stores,
 		OnRun:       s.onRun,
 		OnCost:      s.onCost,
 		OnChange:    s.onEdited,
@@ -263,7 +235,7 @@ func NewShell(opts Options) (*Shell, error) {
 	}
 
 	s.Editor = ed
-	s.newCompose(opts.ComposeDir, opts.Config)
+	s.newCompose(opts.Config)
 	s.Editor.opts.OnRunMarkCleared = s.onRunMarkCleared // before the page loads
 	s.Editor.opts.OnRunMarkPlaced = s.onRunMarkPlaced
 	appkit.SetIdentifier(s.Editor.Web.View, "editor")
@@ -272,14 +244,14 @@ func NewShell(opts Options) (*Shell, error) {
 	s.Inspector.jobs = opts.Jobs
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
-	s.Results = newResultsPane()
+	s.Results = newResultsPane(s.main)
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
 	s.JSON = newJSONPane(s)
 	s.Plan = newPlanPane(s)
 	s.Graph = newGraphPane(s)
-	s.Job = newJobPane(opts.Jobs)
+	s.Job = newJobPane(opts.Jobs, s.main)
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()
@@ -290,27 +262,19 @@ func NewShell(opts Options) (*Shell, error) {
 		Storage:  opts.Storage,
 		// Previews read one window: a single stream (nil: Storage).
 		PreviewStorage: opts.PreviewStorage,
-		Post:           objc.Main,
+		Post:           s.main,
 		OnUpdate:       s.onRunUpdate,
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
 
-	autosave := func(name string) string {
-		if opts.Deterministic {
-			return ""
-		}
-
-		return name + opts.AutosaveSuffix
-	}
-
-	content := appkit.SplitViewController(false, autosave(editorSplitAutosave), []appkit.SplitItem{
+	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},
 		{Controller: appkit.ViewController(s.bottomPane()), MinThickness: resultsMin, HoldingWeight: resultsHolding},
 	})
 
 	s.contentSplit = content
-	s.Split = appkit.SplitViewController(true, autosave(mainSplitAutosave), []appkit.SplitItem{
+	s.Split = appkit.SplitViewController(true, "", []appkit.SplitItem{
 		{Kind: appkit.SplitSidebar, Controller: appkit.ViewController(s.sidebar()), MinThickness: sidebarMin, MaxThickness: sidebarMax},
 		{Kind: appkit.SplitContent, Controller: content, MinThickness: contentMin},
 		{Kind: appkit.SplitInspector, Controller: appkit.ViewController(s.Inspector.View), MinThickness: inspectorMin, MaxThickness: inspectorMax},
@@ -318,6 +282,7 @@ func NewShell(opts Options) (*Shell, error) {
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
+	appkit.SetWindowCloseHandlers(s.Window, appkit.WindowCloseHandlers{ShouldClose: s.shouldClose, WillClose: s.willClose})
 	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))
 	objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: defaultWidth, Height: defaultHeight})
 	appkit.SetContentMinSize(s.Window, windowMinWidth, windowMinHeight)
@@ -325,20 +290,22 @@ func NewShell(opts Options) (*Shell, error) {
 	appkit.SetToolbar(s.Window, "BQUIMainToolbar", s.toolbarItems())
 	s.restoreWorkspace()
 	s.Runs.Reload()
-	s.ApplyTheme(s.settings.Theme)
-	s.rebuildMenus() // theme check marks
-	s.watchAppearance()
-
-	if !opts.Deterministic {
-		objc.Send[bool](s.Window, "setFrameAutosaveName:", objc.String(windowAutosaveID+opts.AutosaveSuffix))
+	if a.Theme == nil {
+		a.ApplyTheme(a.settings.Theme) // the first window: apply the saved theme
+	} else {
+		s.applyTheme(a.Theme)
 	}
 
-	// The saved divider positions, or the defaults on first launch.
-	if !s.restoreSplits() {
+	s.RebuildMenus() // theme check marks
+
+	// The saved frame and divider positions, or the defaults on first
+	// launch; then keep recording them.
+	if !s.restoreFrames() {
 		s.applyDefaultSplits()
 	}
 
 	s.restoreLayout()
+	s.watchFrames()
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
 	s.Explorer.Model.SetStarred(s.settings.Starred)
@@ -346,7 +313,11 @@ func NewShell(opts Options) (*Shell, error) {
 	if s.settings.StarredOnly {
 		s.Explorer.SetStarredOnly(true)
 	}
-	s.LoadProjects()
+	if len(a.windows) == 1 {
+		a.LoadProjects()
+	} else {
+		s.rebuildProjectPicker()
+	}
 
 	s.syncControls()
 	objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
@@ -355,86 +326,43 @@ func NewShell(opts Options) (*Shell, error) {
 	return s, nil
 }
 
-// lspOptions configures the embedded bqls. Live BigQuery metadata and dry
-// runs use bqlang's ADC/gcloud credentials; with the fake backend bqls stays
-// offline.
-func (s *Shell) lspOptions() *bqconfig.LSPOptions {
-	o := bqconfig.DefaultLSPOptions()
-	o.DefaultProject = s.settings.BillingProject
-	o.BigQueryAPIEnabled = s.opts.Live && o.DefaultProject != ""
-	o.DefaultDataset = s.settings.Prefs.DefaultDataset
-
-	if s.settings.Prefs.CostWarningUSD > 0 {
-		o.CostWarningThresholdUSD = s.settings.Prefs.CostWarningUSD
-	}
-
-	return o
-}
-
-// BillingProject returns the project jobs run in. Safe from any goroutine.
-func (s *Shell) BillingProject() string { return *s.billing.Load() }
-
-// SetBillingProject switches the billing project, pins it, retargets bqls
-// and persists the choice.
-func (s *Shell) SetBillingProject(project string) {
-	if project == "" {
-		return
-	}
-
-	s.settings.BillingProject = project
-	s.billing.Store(&project)
-
-	if s.settings.Pin(project) {
-		s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
-		s.Explorer.Model.SetStarred(s.settings.Starred)
-
-		if s.settings.StarredOnly {
-			s.Explorer.SetStarredOnly(true)
-		}
+// billingChanged updates the window for a new billing project: the
+// explorer when it was pinned, bqls, the picker and the job list.
+func (s *Shell) billingChanged(pinned bool) {
+	if pinned {
+		s.showPinned()
 	}
 
 	s.Editor.ConfigureLSP(s.lspOptions())
 	s.refreshTables() // queued behind didChangeConfiguration
 	s.rebuildProjectPicker()
-	s.saveSettings()
 }
 
-// UnpinProject removes a project from the explorer.
-func (s *Shell) UnpinProject(project string) {
-	if s.settings.Unpin(project) {
-		s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
-		s.Explorer.Model.SetStarred(s.settings.Starred)
+// showPinned shows the pinned projects in the explorer.
+func (s *Shell) showPinned() {
+	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
+	s.Explorer.Model.SetStarred(s.settings.Starred)
 
-		if s.settings.StarredOnly {
-			s.Explorer.SetStarredOnly(true)
-		}
-		s.rebuildProjectPicker()
-		s.saveSettings()
-	}
-}
-
-func (s *Shell) saveSettings() {
-	if s.opts.SettingsPath == "" {
-		return
-	}
-
-	if err := s.settings.Save(s.opts.SettingsPath); err != nil {
-		fmt.Fprintln(os.Stderr, "bqui:", err)
+	if s.settings.StarredOnly {
+		s.Explorer.SetStarredOnly(true)
 	}
 }
 
 // LoadProjects lists the user's projects in the background for the picker.
 // Failures are explained in the results pane and offered for retry; a
 // project ID can always be typed in.
-func (s *Shell) LoadProjects() {
-	s.projectsLoading, s.projectsErr = true, nil
-	s.rebuildProjectPicker()
+func (a *App) LoadProjects() {
+	a.projectsLoading, a.projectsErr = true, nil
+
+	for _, s := range a.windows {
+		s.rebuildProjectPicker()
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), projectsTimeout)
 		defer cancel()
 
-		ps, err := s.opts.Backend.ListProjects(ctx)
+		ps, err := a.opts.Backend.ListProjects(ctx)
 
 		ids := make([]string, 0, len(ps))
 		for _, p := range ps {
@@ -443,18 +371,23 @@ func (s *Shell) LoadProjects() {
 
 		slices.Sort(ids)
 
-		objc.Main(func() {
-			s.projectsLoading = false
+		objc.Main(func() { // app-wide
+			a.projectsLoading = false
 
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "bqui: list projects:", err)
-				s.projectsErr = err
-				s.Results.ShowProblem(app.Explain(err))
+				a.projectsErr = err
+
+				if s := a.Main(); s != nil {
+					s.Results.ShowProblem(app.Explain(err))
+				}
 			} else {
-				s.all = ids
+				a.all = ids
 			}
 
-			s.rebuildProjectPicker()
+			for _, s := range a.windows {
+				s.rebuildProjectPicker()
+			}
 		})
 	}()
 }
@@ -540,6 +473,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Quit " + AppName, Symbol: "power", Action: "terminate:", Key: "q"},
 		}},
 		{Title: "File", Items: []appkit.MenuItem{
+			{Title: "New Window", Symbol: "macwindow.badge.plus", ID: "bqui.newWindow", Run: func() { s.NewWindow() }},
 			{Title: "New Query", Symbol: "square.and.pencil", ID: "bqui.newQuery", Run: s.NewQuery},
 			{Title: "Open…", Symbol: "folder", ID: "bqui.open", Run: s.ChooseQuery},
 			{},
@@ -618,7 +552,8 @@ func (s *Shell) menus() []appkit.Menu {
 // newProjectPicker builds the billing project picker shown atop the
 // sidebar; it stretches to the sidebar width and truncates long IDs.
 func (s *Shell) newProjectPicker() objc.ID {
-	s.projects = objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false)
+	s.projects = objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
+		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false), "autorelease") // see appkit.NewView
 	appkit.UseAutoLayout(s.projects)
 	appkit.SetCompressionResistance(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetHuggingPriority(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
@@ -629,7 +564,7 @@ func (s *Shell) newProjectPicker() objc.ID {
 
 	objc.Msg(s.projects, "setToolTip:", objc.String("Billing project for queries (also bqls' default project)"))
 	objc.Msg(s.projects, "setAutoenablesItems:", false)
-	objc.Msg(s.projects, "setTarget:", objc.NewTarget(func(objc.ID) { s.onProjectPicked(s.projects) }))
+	objc.Msg(s.projects, "setTarget:", objc.TargetFor(s.projects, func(objc.ID) { s.onProjectPicked(s.projects) }))
 	objc.Msg(s.projects, "setAction:", objc.Sel(objc.ActionSelector))
 
 	return s.projects
@@ -686,11 +621,11 @@ func (s *Shell) RunSQL(sql string) {
 // Config is the shared configuration loader (smoke checks).
 func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 
-// ApplyUserSettings applies the [ui] table of the user file to the editor and
+// applyUserSettings applies the [ui] table of the user file to the editor and
 // has bqpls re-read the open query's configuration. It runs at launch and
 // whenever the app comes to the front, so edits made in another editor take
 // effect without a restart.
-func (s *Shell) ApplyUserSettings() {
+func (s *Shell) applyUserSettings() {
 	s.Editor.ReloadConfig()
 	s.reloadSnippets(true)
 	s.reloadKeybindings()
@@ -798,7 +733,7 @@ func (s *Shell) bottomPane() objc.ID {
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
 
-	tabScroll := objc.New("NSScrollView")
+	tabScroll := objc.Msg(objc.New("NSScrollView"), "autorelease") // see appkit.NewView
 	objc.Msg(tabScroll, "setBorderType:", uint64(0))
 	objc.Msg(tabScroll, "setDrawsBackground:", false)
 	objc.Msg(tabScroll, "setHasVerticalScroller:", false)
@@ -807,10 +742,10 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabScroll = tabScroll
 
 	objc.Msg(tabScroll, "setPostsFrameChangedNotifications:", true)
-	s.tabResizeObs = objc.NewTarget(func(objc.ID) { s.fitBottomTabs(false) })
+	resized := objc.TargetFor(tabScroll, func(objc.ID) { s.fitBottomTabs(false) })
 	objc.Msg(objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter"),
 		"addObserver:selector:name:object:",
-		s.tabResizeObs, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), tabScroll)
+		resized, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), tabScroll)
 
 	tabHeight := appkit.ViewBounds(s.tabs.View).Size.Height
 	if tabHeight <= 0 {
@@ -998,7 +933,7 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 
 		err := s.opts.Jobs.CancelJob(ctx, ref)
 
-		objc.Main(func() {
+		s.main(func() {
 			if err != nil {
 				s.status("Cancel failed: " + err.Error())
 			}
@@ -1089,7 +1024,7 @@ func (s *Shell) ResolveBillingProject() {
 		defer cancel()
 
 		if p := bq.DefaultProject(ctx); p != "" {
-			objc.Main(func() {
+			objc.Main(func() { // app-wide
 				if s.settings.BillingProject == "" {
 					s.SetBillingProject(p)
 				}

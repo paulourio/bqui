@@ -53,7 +53,7 @@ func TestAutoFitResizesColumnsInPlace(t *testing.T) {
 	defer run.Close()
 
 	onMain(t, func() {
-		p := newResultsPane()
+		p := newResultsPane(objc.Main)
 		win := appkit.NewWindow("ui-autofit", appkit.MakeRect(0, 0, 960, 480))
 		defer objc.Msg(win, "close")
 

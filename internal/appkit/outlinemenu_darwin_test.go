@@ -9,10 +9,10 @@ import (
 )
 
 // TestOutlineMenuReleasesSubmenuTargets rebuilds a context menu whose
-// items include a submenu (with a separator) several times: each rebuild
-// releases the targets of the last one, submenu items included, so the
-// live target count stays flat. Releasing only top-level targets (the old
-// rebuildMenu) leaks three per rebuild and fails.
+// items include a submenu (with a separator) several times: removing the
+// old items frees their targets, submenu items included, so the live
+// target count stays flat. Items that keep their alloc reference (the old
+// buildItem) leak four targets per rebuild and fail.
 func TestOutlineMenuReleasesSubmenuTargets(t *testing.T) {
 	onMain(t, func() {
 		runs := 0
@@ -38,25 +38,25 @@ func TestOutlineMenuReleasesSubmenuTargets(t *testing.T) {
 		menu := newMenu("")
 		defer objc.Release(menu)
 
-		o.rebuildMenu(menu)
+		before := objc.TargetCount()
+		objc.WithPool(func() { o.rebuildMenu(menu) })
 		base := objc.TargetCount()
 
-		if got := len(o.targets); got != 4 {
-			t.Errorf("tracked %d targets, want 4 (Top, One, Two, Three)", got)
+		if got := base - before; got != 4 {
+			t.Errorf("one menu made %d targets, want 4 (Top, One, Two, Three)", got)
 
 			return // Fatal would end the main-thread goroutine
 		}
 
 		for range 5 {
-			o.rebuildMenu(menu)
+			objc.WithPool(func() { o.rebuildMenu(menu) })
 		}
 
 		if got := objc.TargetCount(); got != base {
 			t.Errorf("live targets went from %d to %d over 5 rebuilds", base, got)
 		}
 
-		// The tracked targets are the items' own: running the nested
-		// item's target reaches its func.
+		// Running the nested item's target reaches its func.
 		sub := objc.Msg(objc.Msg(menu, "itemAtIndex:", int64(2)), "submenu")
 		nested := objc.Msg(objc.Msg(sub, "itemAtIndex:", int64(4)), "submenu")
 		three := objc.Msg(nested, "itemAtIndex:", int64(0))

@@ -38,12 +38,13 @@ var (
 	})
 )
 
-// newCommandTarget returns a target that runs run on ActionSelector and
+// newCommandTarget returns a target (owned by the caller, like
+// objc.NewTarget) that runs run on ActionSelector and
 // answers AppKit's item validation with enabled. enabled runs on every
 // validation pass (each event), so it must only read cached state.
 func newCommandTarget(run func(sender objc.ID), enabled func() bool) objc.ID {
 	t := objc.Msg(objc.Msg(commandClass(), "alloc"), "init")
-	commands.Put(t, command{run: run, enabled: enabled})
+	commands.Bind(t, command{run: run, enabled: enabled})
 
 	return t
 }

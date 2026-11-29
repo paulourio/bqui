@@ -42,7 +42,8 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.openUserConfig` | bqui > Open bqlang Settings File | none |
 | `bqui.openKeybindings` | bqui > Open Keyboard Shortcuts File | none |
 | `bqui.resetLayout` | bqui > Reset Interface to Defaults… | none |
-| `bqui.newQuery` | File > New Query | ⌘T, ⌘N |
+| `bqui.newWindow` | File > New Window | ⌘N |
+| `bqui.newQuery` | File > New Query | ⌘T |
 | `bqui.open` | File > Open… | ⌘O |
 | `bqui.save` | File > Save | ⌘S |
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
@@ -66,7 +67,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
 
-⌘N creates a query until bqui gains multiple windows; then ⌘N will open a window. File > New Query shows ⌘T.
+⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
 
 Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. It is disabled for a job's read-only SQL. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
 

@@ -79,16 +79,36 @@ func composeDir(override string) string {
 	return filepath.Join(os.TempDir(), "bqui-compose")
 }
 
-// newCompose starts the Compose service for the shell's editor. Nothing
-// runs until the user opens a box.
-func (s *Shell) newCompose(dir string, cfg *bqconfig.Loader) {
-	s.compose = compose.NewService(compose.ServiceOptions{Dir: composeDir(dir), Logger: slog.Default()})
+// newAppCompose starts the Compose service every window's boxes share,
+// so the agent CLIs, their warm sessions and keep_warm are counted once
+// for the app. Nothing runs until the user opens a box.
+func (a *App) newAppCompose() {
+	a.compose = compose.NewService(compose.ServiceOptions{Dir: composeDir(a.opts.ComposeDir), Logger: slog.Default()})
+	// Each window's status bar segment follows boxes opening and
+	// settings changes.
+	a.compose.SetOnChange(func() {
+		objc.Main(func() { // app-wide: every window's segment
+			for _, s := range a.windows {
+				s.refreshComposeSegment()
+			}
+		})
+	})
+}
+
+// newCompose gives the window's editor its Compose controller.
+func (s *Shell) newCompose(cfg *bqconfig.Loader) {
 	s.Editor.compose = compose.NewController(s.compose, composeHost{p: s.Editor, cfg: cfg}, slog.Default())
-	// The status bar's segment follows boxes opening and settings changes.
-	s.compose.SetOnChange(func() { objc.Main(s.refreshComposeSegment) })
 
 	if s.Bar != nil {
 		s.newComposeSegment()
+	}
+}
+
+// closeCompose ends the window's boxes when the window closes; the
+// agents stay with the app for other windows.
+func (s *Shell) closeCompose() {
+	if s.Editor != nil && s.Editor.compose != nil {
+		s.Editor.compose.Close()
 	}
 }
 
@@ -105,13 +125,15 @@ func (s *Shell) applyComposeSettings(ui map[string]any) []string {
 	old := s.compose.Settings()
 	s.compose.Configure(set, rules)
 
-	if set.Agent == compose.AgentOff && old.Agent != compose.AgentOff {
+	// The service is shared: only the first window to apply sees the
+	// change, so every window closes its own boxes while Compose is off.
+	if set.Agent == compose.AgentOff {
 		s.Editor.compose.Disable(composeOffText)
 	}
 
 	// The Compose Agent menu lists the configured agents.
 	if !slices.Equal(compose.AgentChoices(set), compose.AgentChoices(old)) {
-		s.rebuildMenus()
+		s.RebuildMenus()
 	}
 
 	return warnings
@@ -126,14 +148,15 @@ func (s *Shell) composeEnabled() bool {
 	return s.compose == nil || s.compose.Settings().Agent != compose.AgentOff
 }
 
-// StopCompose stops the agent CLIs, at quit.
-func (s *Shell) StopCompose() {
-	if s.Editor != nil && s.Editor.compose != nil {
-		s.Editor.compose.Close()
+// StopCompose ends every window's boxes and stops the agent CLIs, at
+// quit.
+func (a *App) StopCompose() {
+	for _, s := range a.windows {
+		s.closeCompose()
 	}
 
-	if s.compose != nil {
-		s.compose.Stop()
+	if a.compose != nil {
+		a.compose.Stop()
 	}
 }
 
@@ -235,13 +258,15 @@ func (s *Shell) onComposeStatus(doc, kind, text string) {
 }
 
 // DidBecomeActive runs each time bqui comes to the front: settings edited
-// elsewhere apply, and a Compose box whose CLI was not logged in or not
-// found tries again (with backoff).
-func (s *Shell) DidBecomeActive() {
-	s.ApplyUserSettings()
+// elsewhere apply to every window, and a Compose box whose CLI was not
+// logged in or not found tries again (with backoff).
+func (a *App) DidBecomeActive() {
+	a.ApplyUserSettings()
 
-	if s.Editor != nil && s.Editor.compose != nil {
-		s.Editor.compose.RetryOnReturn()
+	for _, s := range a.windows {
+		if s.Editor != nil && s.Editor.compose != nil {
+			s.Editor.compose.RetryOnReturn()
+		}
 	}
 }
 
@@ -253,7 +278,7 @@ func (s *Shell) ClickStatus() { s.Bar.Click() }
 // and returns what the page reports (smoke checks). Call from a worker
 // goroutine.
 func (p *EditorPane) ProbeCompose(do, text string, timeout time.Duration) (json.RawMessage, error) {
-	objc.Main(func() {
+	p.opts.Post(func() {
 		_ = p.Bridge.SendApp("composeProbe", map[string]string{"do": do, "text": text})
 	})
 

@@ -109,27 +109,6 @@ func SymbolImage(name, description string) objc.ID {
 		objc.String(name), objc.String(description))
 }
 
-// MirroredSymbolImage returns an SF Symbols image flipped left to right,
-// or nil when the symbol is unknown. It stays a vector template image, so
-// buttons tint it and it renders sharply at any backing scale.
-func MirroredSymbolImage(name, description string) objc.ID {
-	src := SymbolImage(name, description)
-	if src == objc.Nil {
-		return objc.Nil
-	}
-
-	img := redrawnImage(src, description, true)
-
-	// Mirror the alignment rect too, so the glyph sits where the symbol
-	// would when a button centers it.
-	size := objc.Send[Size](src, "size")
-	ar := objc.Send[Rect](src, "alignmentRect")
-	ar.Origin.X = size.Width - ar.Origin.X - ar.Size.Width
-	objc.Msg(img, "setAlignmentRect:", ar)
-
-	return img
-}
-
 // redrawnImage returns a template image that draws src on demand,
 // optionally flipped left to right. It stays vector, so buttons tint it
 // and it renders sharply at any backing scale. Unlike a symbol image it
@@ -163,12 +142,15 @@ func redrawnImage(src objc.ID, description string, mirror bool) objc.ID {
 	return img
 }
 
-// NewView returns an empty NSView that uses Auto Layout.
+// NewView returns an empty, autoreleased NSView that uses Auto Layout.
+// Like every view constructor here it leaves the view to the view tree:
+// add it to a parent before the autorelease pool drains, and it lives as
+// long as that parent.
 func NewView() objc.ID {
 	v := objc.New("NSView")
 	UseAutoLayout(v)
 
-	return v
+	return objc.Msg(v, "autorelease")
 }
 
 // UseAutoLayout disables autoresizing-mask constraint translation.

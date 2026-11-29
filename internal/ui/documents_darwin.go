@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // quitFlushTimeout bounds the wait for the editor's last reports when
@@ -22,7 +21,7 @@ func (s *Shell) showDocument() {
 
 	var view string
 	if !strings.HasPrefix(key, "job:") {
-		view = s.State.ViewState(key)
+		view = s.layout.ViewState(key)
 	}
 
 	s.docPath = s.Workspace.DocPath()
@@ -46,7 +45,7 @@ func (s *Shell) onEdited(c Change) {
 
 func (s *Shell) onView(doc, state string) {
 	if !strings.HasPrefix(doc, "job:") {
-		s.State.SetViewState(doc, state)
+		s.layout.SetViewState(doc, state)
 	}
 }
 
@@ -77,7 +76,7 @@ func (s *Shell) SaveNow() {
 	key := s.Workspace.DocKey()
 
 	s.afterEditorReports(func() {
-		objc.Main(func() {
+		s.main(func() {
 			if s.Workspace.DocKey() == key {
 				s.SaveQuery()
 			}

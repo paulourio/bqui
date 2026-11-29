@@ -111,7 +111,7 @@ func (s *Shell) placeRunAgain(gen int, doc string, ref bq.JobRef, sql string) {
 	go func() {
 		res, err := s.Workspace.FindQueryWithSQL(ctx, sql, store.DefaultFindLimits)
 
-		objc.Main(func() {
+		s.main(func() {
 			cancel()
 
 			if gen != s.runAgain.gen {
@@ -176,6 +176,7 @@ func (s *Shell) runFoundAgain(ref bq.JobRef, sql string, res store.FindResult, e
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
+	s.libraryEdited(nil)
 	s.Runs.Reload()
 	s.status(fmt.Sprintf("Created %s / %s for job %s.%s", q.Workbook, q.Name, ref.JobID, cut))
 	s.runOpenQuery()

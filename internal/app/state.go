@@ -31,7 +31,8 @@ const (
 
 const (
 	stateDelay = time.Second
-	// maxViewStates bounds the view_states table (one row per query file).
+	// maxViewStates bounds the view_states table (one row per window and
+	// query file).
 	maxViewStates = 500
 	// maxExpanded bounds restored explorer expansion, so a launch fetches
 	// at most this many projects and datasets.
@@ -48,20 +49,21 @@ type StateOptions struct {
 	Logger *slog.Logger
 }
 
-// State keeps the UI layout and per-query editor view states across
-// launches. Updates are cheap: they change memory and schedule one
+// State keeps each window's layout and per-query editor view states
+// across launches. Updates are cheap: they change memory and schedule one
 // debounced write, which is skipped when nothing changed. Methods are safe
 // for concurrent use.
 type State struct {
 	opts   StateOptions
 	mode   RestoreMode
-	launch store.UIState // what this launch restores
+	launch store.Layout // what this launch restores
+	v1     bool         // the saved layout predates per-window frames
 
 	mu        sync.Mutex
-	ui        store.UIState
-	saved     []byte            // ui as last written
-	views     map[string]string // file ID → view state (this session)
-	dirty     map[string]bool   // view states not written yet
+	layout    store.Layout
+	saved     []byte                   // layout as last written
+	views     map[store.ViewKey]string // view states (this session)
+	dirty     map[store.ViewKey]bool   // view states not written yet
 	timer     *time.Timer
 	writes    int
 	lastError error
@@ -78,7 +80,10 @@ func OpenState(opts StateOptions) (*State, error) {
 		opts.Logger = slog.Default()
 	}
 
-	s := &State{opts: opts, views: map[string]string{}, dirty: map[string]bool{}}
+	s := &State{
+		opts: opts, layout: store.Layout{Version: store.LayoutVersion},
+		views: map[store.ViewKey]string{}, dirty: map[store.ViewKey]bool{},
+	}
 	if opts.Skip {
 		s.mode = RestoreNone
 	}
@@ -99,23 +104,51 @@ func OpenState(opts StateOptions) (*State, error) {
 		s.mode = RestoreSafe
 	}
 
-	saved, err := opts.DB.LoadUIState(ctx)
+	saved, v1, err := opts.DB.LoadLayout(ctx)
 	if err != nil {
 		// A corrupt layout is not worth failing the launch for.
 		opts.Logger.Warn("saved layout unreadable; using the default", "err", err)
 	}
 
 	if s.mode != RestoreNone {
-		s.ui = saved
+		s.layout, s.v1 = saved, v1
 	}
 
-	if s.saved, err = store.EncodeUIState(s.ui); err != nil {
+	if s.saved, err = store.EncodeLayout(s.layout); err != nil {
 		return nil, err
 	}
 
-	s.launch = launchState(s.ui, s.mode)
+	// A version 1 row is written back as version 2 at the first flush.
+	if v1 {
+		s.saved = nil
+	}
+
+	s.launch = launchLayout(s.layout, s.mode)
 
 	return s, nil
+}
+
+// launchLayout is the part of the saved layout a launch in mode restores.
+func launchLayout(saved store.Layout, mode RestoreMode) store.Layout {
+	out := store.Layout{Version: store.LayoutVersion}
+	if mode == RestoreNone {
+		return out
+	}
+
+	out.Key = saved.Key
+
+	for _, w := range saved.Windows {
+		w.UI = launchState(w.UI, mode)
+
+		if w.Splits != nil {
+			sp := *w.Splits
+			w.Splits = &sp
+		}
+
+		out.Windows = append(out.Windows, w)
+	}
+
+	return out
 }
 
 // launchState is the part of the saved layout a launch in mode restores.
@@ -138,9 +171,10 @@ func launchState(saved store.UIState, mode RestoreMode) store.UIState {
 // Mode is how much this launch restores.
 func (s *State) Mode() RestoreMode { return s.mode }
 
-// Launch returns the layout to restore at launch (already reduced to what
-// Mode allows).
-func (s *State) Launch() store.UIState { return cloneUI(s.launch) }
+// FromAutosave reports that the saved layout predates per-window frames
+// (layout version 1): this launch reads the first window's frame and
+// split sizes once from AppKit's autosave, then forgets those keys.
+func (s *State) FromAutosave() bool { return s.v1 }
 
 // Started records that the launch completed, so the next one restores
 // everything again.
@@ -157,33 +191,126 @@ func (s *State) Started() {
 	}
 }
 
-// UI returns a copy of the current layout.
-func (s *State) UI() store.UIState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return cloneUI(s.ui)
+// Window is one window's part of the saved state, by window ID.
+type Window struct {
+	s  *State
+	id string
 }
 
-// UpdateUI changes the layout and schedules a write.
-func (s *State) UpdateUI(fn func(*store.UIState)) {
+// Window returns the saved state of window id; the entry is made on the
+// first update.
+func (s *State) Window(id string) Window { return Window{s: s, id: id} }
+
+// ID is the window's ID.
+func (w Window) ID() string { return w.id }
+
+// Launch returns the window's panes and tabs as this launch restores them.
+func (w Window) Launch() store.UIState {
+	l, _ := w.s.launch.Window(w.id)
+
+	return cloneUI(l.UI)
+}
+
+// LaunchFrame returns the window frame and split sizes this launch
+// restores ("" and nil when none were saved).
+func (w Window) LaunchFrame() (frame string, splits *store.Splits) {
+	l, _ := w.s.launch.Window(w.id)
+	if l.Splits != nil {
+		sp := *l.Splits
+		splits = &sp
+	}
+
+	return l.Frame, splits
+}
+
+// UI returns a copy of the window's current panes and tabs.
+func (w Window) UI() store.UIState {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+
+	l, _ := w.s.layout.Window(w.id)
+
+	return cloneUI(l.UI)
+}
+
+// UpdateUI changes the window's panes and tabs and schedules a write.
+func (w Window) UpdateUI(fn func(*store.UIState)) {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+
+	fn(&w.s.windowLocked(w.id).UI)
+	w.s.scheduleLocked()
+}
+
+// SetFrame records the window frame (NSWindow's saved-frame string) and
+// split sizes and schedules a write.
+func (w Window) SetFrame(frame string, splits store.Splits) {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+
+	e := w.s.windowLocked(w.id)
+	e.Frame, e.Splits = frame, &splits
+	w.s.scheduleLocked()
+}
+
+// windowLocked returns the layout entry of window id, adding it (first,
+// and the key window when there is none) if missing. The layout keeps at
+// most store.MaxLayoutWindows entries: adding one beyond drops the
+// oldest other entry.
+func (s *State) windowLocked(id string) *store.WindowLayout {
+	for i := range s.layout.Windows {
+		if s.layout.Windows[i].ID == id {
+			return &s.layout.Windows[i]
+		}
+	}
+
+	if len(s.layout.Windows) >= store.MaxLayoutWindows {
+		dropped := s.layout.Windows[len(s.layout.Windows)-1].ID
+		s.layout.Windows = s.layout.Windows[:len(s.layout.Windows)-1]
+		s.opts.Logger.Warn("saved layout full; dropped a window", "window", dropped, "max", store.MaxLayoutWindows)
+	}
+
+	if s.layout.Key == "" {
+		s.layout.Key = id
+	}
+
+	s.layout.Windows = append([]store.WindowLayout{{ID: id, Tab: id}}, s.layout.Windows...)
+
+	return &s.layout.Windows[0]
+}
+
+// RemoveWindow forgets a window closed for good: its layout entry, and the
+// key window when it was that one. Its view states age out of the table.
+func (s *State) RemoveWindow(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	fn(&s.ui)
+	s.layout.Windows = slices.DeleteFunc(s.layout.Windows, func(w store.WindowLayout) bool { return w.ID == id })
+
+	if s.layout.Key == id {
+		s.layout.Key = ""
+		if len(s.layout.Windows) > 0 {
+			s.layout.Key = s.layout.Windows[0].ID
+		}
+	}
+
 	s.scheduleLocked()
 }
 
-// ViewState returns a query file's editor view state ("" if none). In
+// ViewState returns the window's editor view state of a query file ("" if
+// none); a window without one gets the newest any window saved. In
 // RestoreSafe and RestoreNone launches only states saved during this
 // session are returned.
-func (s *State) ViewState(fileID string) string {
+func (w Window) ViewState(fileID string) string {
+	s := w.s
 	if fileID == "" {
 		return ""
 	}
 
+	k := store.ViewKey{Window: w.id, File: fileID}
+
 	s.mu.Lock()
-	st, ok := s.views[fileID]
+	st, ok := s.views[k]
 	s.mu.Unlock()
 
 	if ok || s.opts.DB == nil || s.mode != RestoreAll {
@@ -193,7 +320,7 @@ func (s *State) ViewState(fileID string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
-	st, err := s.opts.DB.ViewState(ctx, fileID)
+	st, err := s.opts.DB.ViewState(ctx, k)
 	if err != nil {
 		s.opts.Logger.Warn("reading view state failed", "err", err)
 
@@ -203,28 +330,31 @@ func (s *State) ViewState(fileID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, raced := s.views[fileID]; !raced {
-		s.views[fileID] = st
+	if _, raced := s.views[k]; !raced {
+		s.views[k] = st
 	}
 
-	return s.views[fileID]
+	return s.views[k]
 }
 
-// SetViewState records a query file's editor view state.
-func (s *State) SetViewState(fileID, state string) {
+// SetViewState records the window's editor view state of a query file.
+func (w Window) SetViewState(fileID, state string) {
+	s := w.s
 	if fileID == "" {
 		return
 	}
 
+	k := store.ViewKey{Window: w.id, File: fileID}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.views[fileID] == state {
+	if s.views[k] == state {
 		return
 	}
 
-	s.views[fileID] = state
-	s.dirty[fileID] = true
+	s.views[k] = state
+	s.dirty[k] = true
 	s.scheduleLocked()
 }
 
@@ -249,7 +379,7 @@ func (s *State) Flush() error {
 
 	s.mu.Lock()
 
-	encoded, err := store.EncodeUIState(s.ui)
+	encoded, err := store.EncodeLayout(s.layout)
 	if err != nil {
 		s.mu.Unlock()
 
@@ -258,12 +388,12 @@ func (s *State) Flush() error {
 
 	layoutChanged := !bytes.Equal(encoded, s.saved)
 
-	views := make(map[string]string, len(s.dirty))
-	for id := range s.dirty {
-		views[id] = s.views[id]
+	views := make(map[store.ViewKey]string, len(s.dirty))
+	for k := range s.dirty {
+		views[k] = s.views[k]
 	}
 
-	s.dirty = map[string]bool{}
+	s.dirty = map[store.ViewKey]bool{}
 	s.mu.Unlock()
 
 	if !layoutChanged && len(views) == 0 {
@@ -274,7 +404,7 @@ func (s *State) Flush() error {
 	defer cancel()
 
 	if layoutChanged {
-		err = s.opts.DB.SaveUIState(ctx, encoded)
+		err = s.opts.DB.SaveLayout(ctx, encoded)
 	}
 
 	if err == nil && len(views) > 0 {
@@ -289,8 +419,8 @@ func (s *State) Flush() error {
 
 	if err != nil {
 		// Retry these on the next write.
-		for id := range views {
-			s.dirty[id] = true
+		for k := range views {
+			s.dirty[k] = true
 		}
 
 		s.opts.Logger.Warn("saving the layout failed", "err", err)
@@ -317,9 +447,9 @@ func (s *State) Writes() (int, error) {
 // memory. Query files, their text and settings are kept.
 func (s *State) Reset() error {
 	s.mu.Lock()
-	s.ui = store.UIState{}
-	s.views, s.dirty = map[string]string{}, map[string]bool{}
-	s.saved, _ = store.EncodeUIState(s.ui)
+	s.layout = store.Layout{Version: store.LayoutVersion}
+	s.views, s.dirty = map[store.ViewKey]string{}, map[store.ViewKey]bool{}
+	s.saved, _ = store.EncodeLayout(s.layout)
 	s.mu.Unlock()
 
 	if s.opts.DB == nil {
@@ -332,25 +462,76 @@ func (s *State) Reset() error {
 	return s.opts.DB.ResetUIState(ctx)
 }
 
+// OpenFile names a window and the query file it shows ("" when none).
+type OpenFile struct{ Window, File string }
+
 // ResetInterface returns the GUI to its defaults like Reset, but keeps
-// what the user is looking at: the inspected object and its tab, the
-// results shown, and the editor view state of the open query file (""
-// when none is open).
-func (s *State) ResetInterface(openFile string) error {
-	kept := s.UI()
-	view := s.ViewState(openFile)
+// what the user is looking at in each open window: the inspected object
+// and its tab, the results shown, and the editor view state of the
+// window's open query file. open lists the windows in the order they
+// opened; the saved order and the key window are kept.
+func (s *State) ResetInterface(open []OpenFile) error {
+	type kept struct {
+		ui   store.UIState
+		view string
+	}
+
+	keep := make([]kept, len(open))
+	for i, o := range open {
+		w := s.Window(o.Window)
+		keep[i] = kept{ui: w.UI(), view: w.ViewState(o.File)}
+	}
+
+	s.mu.Lock()
+	order := make([]string, 0, len(s.layout.Windows))
+	for _, w := range s.layout.Windows {
+		order = append(order, w.ID)
+	}
+
+	key := s.layout.Key
+	s.mu.Unlock()
+
+	// A window that saved no layout yet may still have a view state.
+	for _, o := range open {
+		if !slices.Contains(order, o.Window) {
+			order = append(order, o.Window)
+		}
+	}
 
 	if err := s.Reset(); err != nil {
 		return err
 	}
 
-	s.UpdateUI(func(u *store.UIState) {
-		u.Inspected, u.InspectorTab, u.Results = kept.Inspected, kept.InspectorTab, kept.Results
-	})
-
-	if view != "" {
-		s.SetViewState(openFile, view)
+	// Entries are added in the saved order (windowLocked puts each new one
+	// first), so walk it from the end.
+	byID := make(map[string]int, len(open))
+	for i, o := range open {
+		byID[o.Window] = i
 	}
+
+	for _, id := range slices.Backward(order) {
+		i, ok := byID[id]
+		if !ok {
+			continue
+		}
+
+		k, o := keep[i], open[i]
+		w := s.Window(o.Window)
+		w.UpdateUI(func(u *store.UIState) {
+			u.Inspected, u.InspectorTab, u.Results = k.ui.Inspected, k.ui.InspectorTab, k.ui.Results
+		})
+
+		if k.view != "" {
+			w.SetViewState(o.File, k.view)
+		}
+	}
+
+	s.mu.Lock()
+	if slices.ContainsFunc(s.layout.Windows, func(w store.WindowLayout) bool { return w.ID == key }) {
+		s.layout.Key = key
+		s.scheduleLocked()
+	}
+	s.mu.Unlock()
 
 	return nil
 }

@@ -113,21 +113,30 @@ func ShiftHeld() bool {
 // even while a main-queue block is running (it is a run-loop timer, not a
 // dispatch block).
 func After(delay float64, fn func()) {
-	var target objc.ID
-
-	target = objc.NewTarget(func(objc.ID) {
-		fn()
-		objc.ReleaseTarget(target)
-	})
-
+	// The run loop retains the target until it fires.
+	target := objc.NewTarget(func(objc.ID) { fn() })
 	modes := objc.Array(objc.String("kCFRunLoopCommonModes"))
 	objc.Msg(target, "performSelector:withObject:afterDelay:inModes:", objc.Sel(objc.ActionSelector), objc.Nil, delay, modes)
+	objc.Release(target)
 }
 
 // RemoveDefault deletes key from the user defaults.
 func RemoveDefault(key string) {
 	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
 	objc.Msg(defaults, "removeObjectForKey:", objc.String(key))
+}
+
+// SetDefault stores value (an NSString, NSArray…) in the user defaults.
+func SetDefault(key string, value objc.ID) {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+	objc.Msg(defaults, "setObject:forKey:", value, objc.String(key))
+}
+
+// HasDefault reports whether the user defaults hold key.
+func HasDefault(key string) bool {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+
+	return objc.Msg(defaults, "objectForKey:", objc.String(key)) != objc.Nil
 }
 
 // WindowAutosaveKey is the user-defaults key of an NSWindow frame autosave

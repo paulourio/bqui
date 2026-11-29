@@ -132,7 +132,7 @@ func zoomFlow(s *ui.Shell) zoomResult {
 
 	onMain(func() { viewMenu(s, "Zoom In") })
 	r.MenuIn = sizes()
-	onMain(func() { r.SavedResults = s.State.UI().ResultsZoom })
+	onMain(func() { r.SavedResults = s.Layout().UI().ResultsZoom })
 
 	onMain(func() { sendCmdKey(s, "+", virtualKeyEqual, appkit.ModShift) })
 	r.KeyPlus = sizes()
@@ -193,7 +193,7 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		r.ResetZoom = s.Zoom()
 		r.InspectedAfter, r.SegAfter, r.RunAfter = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
 
-		u := s.State.UI()
+		u := s.State.Window(s.WindowID()).UI()
 		if k := u.Inspected; k != nil {
 			r.SavedInspected = k.Name
 		}
@@ -226,7 +226,7 @@ func collapseAll(s *ui.Shell, r *zoomResult) {
 	onMain(func() {
 		r.ExpandedBefore = len(m.ExpandedKeys())
 		s.Explorer.CollapseAll()
-		r.ExpandedAfter, r.SavedExpanded = len(m.ExpandedKeys()), len(s.State.UI().Expanded)
+		r.ExpandedAfter, r.SavedExpanded = len(m.ExpandedKeys()), len(s.State.Window(s.WindowID()).UI().Expanded)
 	})
 }
 
@@ -289,14 +289,14 @@ func sendCmdKey(s *ui.Shell, chars string, keyCode uint16, mods uint64) {
 		ev := objc.Msg(objc.Cls("NSEvent"),
 			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
 			typ, objc.Point{}, uint64(nsCommandKey)|mods, float64(0), win, objc.Nil, objc.String(chars), objc.String(chars), false, keyCode)
-		objc.Msg(s.App, "sendEvent:", ev)
+		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }
 
 // viewMenuItem returns the View menu and the index of its item title (-1
 // if missing).
 func viewMenuItem(s *ui.Shell, title string) (objc.ID, int64) {
-	bar := objc.Msg(s.App, "mainMenu")
+	bar := objc.Msg(s.NSApp, "mainMenu")
 
 	for k := range objc.Send[int64](bar, "numberOfItems") {
 		sub := objc.Msg(objc.Msg(bar, "itemAtIndex:", k), "submenu")

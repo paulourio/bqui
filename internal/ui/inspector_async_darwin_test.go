@@ -37,7 +37,10 @@ func TestInspectorBuildsHeavyTreeOffMain(t *testing.T) {
 
 	var p *InspectorPane
 
-	onMain(t, func() { p = newInspectorPane(nil, &app.FakeBackend{}) })
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
 
 	var took time.Duration
 

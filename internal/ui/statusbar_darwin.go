@@ -45,20 +45,21 @@ type StatusBar struct {
 	actionText string
 	now        func() time.Time
 	after      func(d time.Duration, fn func()) (stop func() bool) // time.AfterFunc
+	post       func(func())                                        // the window's main-thread dispatch
 }
 
 // afterFunc runs fn after d on its own goroutine (StatusBar.after).
 func afterFunc(d time.Duration, fn func()) func() bool { return time.AfterFunc(d, fn).Stop }
 
 // newStatusBar builds the bar; onBilling receives the billing pull-down
-// when an item of it is chosen.
-func newStatusBar(onBilling func(popup objc.ID)) *StatusBar {
-	b := &StatusBar{now: time.Now, after: afterFunc}
+// when an item of it is chosen, and the expiry timer renders through post.
+func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
+	b := &StatusBar{now: time.Now, after: afterFunc, post: post}
 
 	b.View = appkit.NewView()
 	appkit.SetAccessibilityGroup(b.View, "Status bar", "statusbar")
 
-	sep := objc.New("NSBox")
+	sep := objc.Msg(objc.New("NSBox"), "autorelease") // see appkit.NewView
 	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
 	appkit.UseAutoLayout(sep)
 
@@ -146,7 +147,7 @@ func (b *StatusBar) Post(m app.StatusMessage) {
 	}
 
 	if until, ok := b.line.Deadline(); ok {
-		b.stop = b.after(until.Sub(b.now()), func() { objc.Main(b.render) })
+		b.stop = b.after(until.Sub(b.now()), func() { b.post(b.render) })
 	}
 }
 
@@ -219,7 +220,8 @@ func (b *StatusBar) TrailingView() objc.ID { return b.trailing }
 // newBillingPullDown builds the borderless pull-down naming the billing
 // project and location; its menu is the sidebar picker's.
 func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
-	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
+	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
+		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true), "autorelease") // see appkit.NewView
 	objc.Msg(p, "setBordered:", false)
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
 	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", statusFontSize))
@@ -234,7 +236,7 @@ func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
 	appkit.SetAccessibilityLabel(p, "Billing project")
 
 	if onPick != nil {
-		objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { onPick(p) }))
+		objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { onPick(p) }))
 		objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
 	}
 

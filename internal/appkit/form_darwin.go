@@ -31,8 +31,13 @@ func StringValue(control objc.ID) string {
 
 // Button creates a push button that runs fn.
 func Button(title string, fn func()) objc.ID {
-	return objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:",
-		objc.String(title), objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
+	target := objc.NewTarget(func(objc.ID) { fn() })
+	b := objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:",
+		objc.String(title), target, objc.Sel(objc.ActionSelector))
+
+	objc.Own(b, target) // the button keeps its target
+
+	return b
 }
 
 // PopUp creates a pop-up button listing titles, with selected chosen.

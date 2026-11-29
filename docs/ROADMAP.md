@@ -971,7 +971,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits. **Done** (cosmetics round).
   - The permission-denied and not-found message formats were written from memory, not checked against live BigQuery; an unknown format is shown without an underline.
   - The generated API client still reads error bodies of `getQueryResults`, `jobs.get` and metadata calls without a limit.
-  - Each main-menu rebuild leaks its command targets, as the older menu targets already did.
+  - ~~Each main-menu rebuild leaks its command targets, as the older menu targets already did.~~ Fixed by step 1 of [multiple-windows.md](multiple-windows.md): menu items own their targets, and the smoke check `menu-release` rebuilds the main menu 50 times.
   - Edit ▸ Undo and Redo are always enabled, and undo does not survive switching queries.
 
 **Step 4 (2026-11-29):** done and merged in master `e7451a1` by three more chains, each planned, built and reviewed, with every commit gated. At each branch tip, `make vm-test`, `make vm-smoke` (194 checks at the end) and `make vm-restore` passed in the VM.
@@ -1170,7 +1170,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - ⌘N: a new window, with a new query in the same workbook. Today ⌘N creates a query and ⇧⌘N a workbook; ⌘T takes over creating a query (decided 2026-11-28).
   - ⌘I: insert a reference to the selected object, unless the standard macOS menus already use ⌘I for something else.
   - ⌘C on a table in the explorer or the tree: copy its reference.
-- **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector; still to plan is what they share (the explorer, the library, the bqpls server and the cache budget) and how the saved layout restores several windows.
+- **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector. **Planned** (2026-11-29) in [multiple-windows.md](multiple-windows.md): what the windows share, how a closed window is released, the saved layout for several windows, bounds and build steps. The user agreed to its decisions the same day, including one query open in several windows with one window editing it. Releasing resources in the current code comes first (step 1); the other steps start after the rest of this backlog has merged, because they touch the shell, the restore code, the explorer, the editor bridge and the run path.
 - **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**. **Done** (see "Document tables" above).
   - Each is a project › dataset › table tree, with the same actions as the explorer.
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
@@ -1220,13 +1220,13 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 
 ### GUI state restore (2026-11-27)
 
-The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs three app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, and `safe` relaunches after a simulated crash at launch.
+The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs four app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, `safe` relaunches after a simulated crash at launch, and `migrate` starts from a layout saved before version 2 (below).
 
 - **Two defects fixed:**
   - The cursor of a library query was reset to line 1 on every launch, because `Workspace.adopt` reopened the file with `Open`, which zeroes the cursor.
   - The inspector width and the editor/results divider were reset on every launch, because `NewShell` always applied the first-launch positions. AppKit also restores a nested split before the toolbar exists, which left the editor 52 pt too tall. The new `appkit.RestoreSplit` reapplies the saved positions once the window is set up.
-- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and table groups (Job History until 2026-11-29), and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
-- **Per-query view state (`view_states`, keyed by file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries.
+- **Saved layout (`store.Layout`, one JSON row in `meta`):** one entry per window (at most 8), each with the window frame, the divider positions and collapsed panes, and its `store.UIState`: the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and table groups (Job History until 2026-11-29), and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows. Layout version 2 (2026-11-29, step 3 of [multiple-windows.md](multiple-windows.md)) moved the frame and split sizes here from AppKit's autosave; a version 1 row becomes the first window, its frame and splits are read once from the old AppKit keys, and those keys are removed.
+- **Per-query view state (`view_states`, keyed by window and file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries. A window without a state for a query takes the newest state any window saved.
 - **Cheaper writes:**
   - The editor page sends the text only when the model version changed, so cursor moves send the position alone and update one row with `DB.SaveCursor`.
   - `app.State` debounces writes for one second and skips a write when the encoded layout is unchanged.

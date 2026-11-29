@@ -108,9 +108,9 @@ func main() {
 
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 
-	var shell *ui.Shell
+	var bqui *ui.App
 
-	backends, err := newBackends(*fake, func() string { return shell.BillingProject() })
+	backends, err := newBackends(*fake, func() string { return bqui.BillingProject() })
 	if err != nil {
 		fatal(err)
 	}
@@ -125,8 +125,8 @@ func main() {
 		config := configLoader(*smokeDir)
 		migratePreferences(settings, settingsPath, config.UserConfigPath())
 
-		shell, err = ui.NewShell(ui.Options{
-			// The restore test keeps AppKit autosave on (it checks it).
+		bqui, err = ui.NewApp(ui.Options{
+			// The restore test keeps the frame and splits on (it checks them).
 			Deterministic:  *smokeDir != "" && *smokeRestore == "",
 			Inspectable:    *inspect,
 			Backend:        backends.metadata,
@@ -141,8 +141,8 @@ func main() {
 			Workspace:      workspace,
 			State:          state,
 			ThemesDir:      themesDir(*smokeDir),
-			// The restore smoke test checks AppKit autosave too, under
-			// names of its own.
+			// The restore smoke test migrates from AppKit autosave keys
+			// under names of its own.
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
 			Config:         config,
 			ComposeDir:     smokeComposeDir(*smokeDir),
@@ -151,23 +151,25 @@ func main() {
 			fatal(err)
 		}
 
-		appkit.SetDelegate(shell.App, &appkit.AppDelegate{
+		shell := bqui.Main()
+
+		appkit.SetDelegate(bqui.NSApp, &appkit.AppDelegate{
 			// Quitting waits (briefly) for the editor's last keystrokes and
 			// view state, which the page sends debounced.
-			ShouldTerminate: shell.PrepareQuit,
+			ShouldTerminate: bqui.PrepareQuit,
 			WillTerminate: func() {
-				shell.StopCompose()
-				_ = workspace.Flush()
+				bqui.StopCompose()
+				_ = bqui.Flush()
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)
 				state.Started() // a quick quit is not a failed launch
 				closeDB()
 				closeLogs()
 			},
-			DidBecomeActive: shell.DidBecomeActive,
+			DidBecomeActive: bqui.DidBecomeActive,
 			DidFinishLaunching: func() {
 				shell.ResolveBillingProject()
-				shell.ApplyUserSettings()
+				bqui.ApplyUserSettings()
 				ui.WatchStalls(slog.Default())
 				// A launch that gets this far without crashing or hanging
 				// restores everything next time.
@@ -179,7 +181,7 @@ func main() {
 			},
 		})
 
-		appkit.Run(shell.App)
+		appkit.Run(bqui.NSApp)
 	})
 }
 
@@ -192,7 +194,7 @@ func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold ti
 				fatal(err)
 			}
 
-			appkit.Terminate(shell.App)
+			appkit.Terminate(shell.NSApp)
 		})
 
 		return
@@ -208,7 +210,7 @@ func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold ti
 			fatal(err)
 		}
 
-		time.AfterFunc(hold, func() { objc.Main(func() { appkit.Terminate(shell.App) }) })
+		time.AfterFunc(hold, func() { objc.Main(func() { appkit.Terminate(shell.NSApp) }) })
 	})
 }
 
@@ -367,6 +369,13 @@ func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset boo
 		_, _ = db.MarkLaunch(context.Background(), store.LaunchStarting)
 	}
 
+	if restorePhase == smoke.RestoreMigrate && db != nil {
+		// Start from what bqui saved before layout version 2.
+		if err := smoke.SeedVersion1Layout(db, smokeAutosaveSuffix(restorePhase)); err != nil {
+			fmt.Fprintln(os.Stderr, "bqui: seeding the version 1 layout:", err)
+		}
+	}
+
 	skip := reset || !smokeRun && appkit.ShiftHeld()
 
 	st, err := app.OpenState(app.StateOptions{DB: db, Skip: skip})
@@ -481,7 +490,7 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 		}
 	}
 
-	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib}
+	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: store.FirstWindow}
 	if lib != nil {
 		opts.QueriesDir = lib.Root
 	}
