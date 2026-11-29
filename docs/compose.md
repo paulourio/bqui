@@ -1,0 +1,388 @@
+# Compose: inline AI edits in the editor
+
+Compose lets the user type an instruction into a box inside the editor, sends it to an AI coding CLI (Kiro CLI or Antigravity CLI), and applies the answer to the query only after the user reviews it. bqui talks to both CLIs through the Agent Client Protocol (ACP, JSON-RPC over stdio), keeps one warm process per CLI, refuses every tool request, and runs each CLI with bqui's own instructions instead of the user's skills and steering. The answer names its scope (cursor, selection, statement, whole query, or no edit), and bqui merges it with any edits the user made while waiting.
+
+Status: design agreed with the user on 2026-11-28; nothing is implemented. Measurements behind the choices are in [Measurements](#measurements).
+
+## User flow
+
+The user opens Compose with ⌘I, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. A box opens below the cursor line, or below the selection:
+
+```
+ 12 │ SELECT user_id, COUNT(*) AS n
+ 13 │ FROM `proj.ds.events`
+ 14 │ WHERE event_date >= '2026-01-01'
+ 15 │ GROUP BY user_id▏
+    ┌────────────────────────────────────────────────────────────┐
+    │ ✦ keep users with more than 10 events▏                     │
+    │   Kiro · Claude Haiku 4.5 ▾               ⏎ Send  Esc Close │
+    └────────────────────────────────────────────────────────────┘
+```
+
+When the answer arrives, bqui applies it in place and highlights it. Added text is green; removed lines appear above it in red with strikethrough:
+
+```
+ 15 │ GROUP BY user_id
+ 16 │+HAVING COUNT(*) > 10
+    ┌────────────────────────────────────────────────────────────┐
+    │ ✦ keep users with more than 10 events   Inserted at cursor │
+    │   [Accept ⌘⏎]   [Discard Esc]   [Refine…]           2.4 s  │
+    └────────────────────────────────────────────────────────────┘
+```
+
+- **Accept** keeps the change as one undo step.
+- **Discard** reverts only the AI's change, located through tracked decorations, so edits the user made in between survive.
+- **Refine** sends a follow-up ("make it shorter") in the same conversation. One box allows at most 10 turns; after that it offers a fresh start.
+- An `<answer>` reply (for questions such as "what does this join do?") shows as text in the box and changes nothing.
+
+The box is a Monaco view zone, so the editor stays usable while a request runs.
+
+### Keys and focus
+
+| State | Esc | ⌘⏎ |
+| :--- | :--- | :--- |
+| Typing | closes the box and keeps the instruction as a draft | sends (⏎ also sends) |
+| Waiting, Receiving | stops the request; the box stays open with Retry, and a second Esc closes it | nothing |
+| Review | discards the change and closes the box | accepts the change |
+| Stopped, error | closes the box | nothing |
+
+Esc and ⌘⏎ act on Compose only while the focus is inside the box. With the focus in the query text, Esc keeps closing Monaco's suggestions, find and hover widgets, so an Esc meant for them never cancels a request or discards a change, and ⌘⏎ keeps meaning Run.
+
+The draft is per query and held in memory; ⌘I at the same place reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
+
+Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus.
+
+## Agents
+
+bqui knows two agent profiles. A profile holds the launch command, the fast default model, and the quirks needed to isolate the CLI.
+
+| | Kiro CLI | Antigravity CLI |
+| :--- | :--- | :--- |
+| Launch | `kiro-cli acp` | `agy acp --gemini-dir <compose dir>/agy-home` |
+| Default model | `claude-haiku-4.5` | `gemini-3.8-flash-low` |
+| Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
+| Model list for the picker | `configOptions` entry `model` in the `session/new` reply | `models.availableModels` in the `session/new` reply |
+| Extra session setup | set `autopilot` to `off`; select bqui's agent with `_meta.kiro.modeId` | none |
+| Brief delivery | body of the workspace agent file | system-prompt append (`_meta.antigravity.systemPrompt`, field name to verify), else an embedded `resource` block |
+| Usage reporting | none | `usage` in the `session/prompt` result |
+
+Any other ACP agent can be configured by command, but bqui cannot isolate it from the user's setup and says so in the box.
+
+### Isolation from the user's setup
+
+Each CLI runs in a folder bqui owns, `os.UserCacheDir()/bqui/compose` (`~/Library/Caches/bqui/compose` on macOS). bqui recreates the folder's contents when it starts the CLI, so a cache purge does no harm.
+
+- **Antigravity:** `--gemini-dir` points at the empty folder `agy-home`. That flag drops the user's `~/.gemini/GEMINI.md` and skills: input per request fell from 34,067 tokens to 9,838 while login kept working. bqui empties `agy-home` at launch, because Antigravity writes its conversations there.
+- **Kiro:** bqui writes `.kiro/agents/bqui-compose.md` into its folder, with no tools in the front matter and the brief as the body. It also sets `chat.disableInheritingDefaultResources` for that workspace only, which per Kiro's docs drops steering, skills and `AGENTS.md`. Kiro has no `session/delete`, so each Compose box leaves one saved session, indexed under bqui's folder rather than the user's projects.
+
+Both CLIs also get the same guards:
+- **Tools:** bqui refuses every `session/request_permission` and advertises no `fs` or `terminal` capability.
+- **Instructions:** the brief tells the model not to use tools.
+- **Empty answers:** an answer with no text counts as an error. In one probe Antigravity tried to run a shell command, the request was cancelled, and the turn ended with no text.
+
+### Choosing the backend
+
+The `agent` setting picks the backend: `auto` (the default), `kiro`, `agy`, a key under `[ui.compose.agents]`, or `off`. With `auto`, bqui uses the first profile whose binary it finds, trying `kiro` before `agy` because Kiro with Haiku answered fastest. Detection only looks for the binary; bqui never starts a CLI before the user's first Compose, so a launch costs nothing and sends nothing.
+
+An app started from Finder does not inherit the shell's `PATH`, so bqui looks for a binary in this order:
+1. The absolute `command` from the settings, when one is set.
+2. `$SHELL -l -c 'command -v kiro-cli'`, run once off the main thread with a 3 s timeout.
+3. `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+
+bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No AI CLI found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, the menu items and ⌘I are removed.
+
+## Failure handling
+
+Compose is optional, and a broken CLI must never break the rest of bqui. Four rules follow from that:
+
+- **No CLI work on the main thread.** The main thread only sends messages to the box. Process start, I/O and waiting run in the `internal/acp` supervisor's goroutines.
+- **Failures stay in the box.** Every failure becomes a Stopped state in the box, or a line in the status bar when the box is closed. Nothing else in the app waits on Compose.
+- **Agent output is untrusted input.** Every read from the CLI has a size limit, every wait has a timeout, and malformed data stops the process instead of being guessed at.
+- **bqui never runs a login, install or update.** Those need a terminal and the user's consent; bqui names the command to run.
+
+| Failure | Detected by | The box shows | Recovery |
+| :--- | :--- | :--- | :--- |
+| Binary missing or not executable | lookup, `exec` error | "kiro-cli not found…" with the setting to change | Retry after installing |
+| Process exits during start | exit before the `initialize` reply | "kiro-cli exited (status 2)" plus the last 20 stderr lines | Retry; restart limit applies |
+| Not an ACP server, or an unsupported protocol version | non-JSON stdout, or `protocolVersion` other than 1 | "kiro-cli 3.7.1 did not answer as an ACP agent" | update the CLI or change `command` |
+| Start hangs | no `initialize` or `session/new` reply within 15 s | "kiro-cli did not start within 15 s" | process killed; Retry |
+| Not logged in | `session/new` fails with ACP error `-32000` (auth required); the `initialize` reply's `authMethods` describe the login | "Kiro isn't logged in. Run `kiro-cli login` in a terminal, then Retry." | the user logs in; bqui kills the process at once, so Retry starts a fresh one |
+| Credits, quota or rate limit | error text in the `session/prompt` reply | the agent's message, cut to 300 characters | Retry later, or switch backend |
+| Configured model unavailable | model missing from the `session/new` list, or the select call fails | the agent's default model is used, with "claude-haiku-4.5 unavailable; using auto" | change `model` |
+| Reply too large | running byte count over 1 MiB | "Reply over 1 MiB" | request cancelled; nothing applied |
+| Oversized JSON-RPC line | a stdout line over 2 MiB | "kiro-cli sent a malformed message" | process killed |
+| Notification flood | over 10,000 messages in one request | "kiro-cli sent too many updates" | request cancelled |
+| Process dies mid-request | stdout closes, or the process exits | "kiro-cli stopped unexpectedly" plus the stderr tail | next request restarts it |
+| Agent asks for files, a terminal or a tool | `fs/*`, `terminal/*`, `session/request_permission` | nothing; bqui refuses and counts it | an answer with no text becomes "The agent tried to use tools instead of answering" |
+| Repeated start failures | 3 failed starts within a minute | "Compose unavailable: <last reason>" in the box and the status bar | Retry, or a settings change, resets the count |
+
+Defensive details:
+- **Process group:** each CLI runs in its own process group, so killing it also kills its children. At quit bqui sends SIGTERM, then SIGKILL after 2 s.
+- **Replies are cleaned before use:** CRLF becomes LF, and NUL and other control characters except tab and newline are removed. A reply with no valid scope tag is never applied, and the parse check still runs.
+- **Unknown data is ignored:** notification types bqui does not know, and responses to IDs it never sent, are ignored and counted in the log. Over 100 of them in one request is treated as a malformed stream.
+- **Logs:** each start logs the CLI's name, version (`agentInfo` from `initialize`) and command line, so a CLI update that changes behavior can be traced; the Kiro `set_model` failure above is that kind of change. Prompt text is logged only at debug level.
+- **Prompt injection:** a query or a table description can contain text aimed at the model. Tools are refused and every edit goes through the review, so injected text can at worst produce a bad suggestion.
+
+### What the user sees on failure
+
+Failures never open a dialog. Each one appears inside the box, keeps the instruction the user typed, and offers the action that fixes it.
+
+- **Menu and shortcut:** **Compose…** and ⌘I stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` removes them.
+- **Checking when the box opens:** opening the box starts the CLI and creates the session in the background (`initialize`, then `session/new`), so a problem shows while the user is still typing, and the first answer arrives about 1 s sooner. Kiro reports a missing login only at `session/new`, which is why the check goes that far. The accepted cost: a box closed without sending leaves one empty saved session in Kiro's storage. The session is reused when the user sends; Send before the start finishes waits for it inside the box.
+- **Retry on return:** when bqui becomes active again while the box shows a login or missing-CLI error, it retries once by itself. The user typically ran `kiro-cli login` in Terminal and switched back.
+- **Another CLI:** **Use agy** (or **Use Kiro**) appears when the other CLI was detected and applies to this request only. bqui never switches CLIs by itself: Kiro sends the query to AWS and Antigravity to Google, and a workplace may allow one vendor and not the other.
+- **Box closed:** a failure for a request whose box is closed, such as an answer that was waiting for another query, becomes one status bar line, "Compose failed in *orders.sql*: Kiro isn't logged in". Clicking it opens that query with the box.
+- **Repeated failures:** after 3 failed starts within a minute, ⌘I opens the box straight into the last error and starts nothing until the user presses Retry.
+
+| Problem | Box | Actions |
+| :--- | :--- | :--- |
+| No CLI found | ⚠ No AI CLI found. Compose works with kiro-cli or agy. | **How to set up** (expands to the install commands and `[ui.compose]` lines, with copy buttons), **Open settings**, **Retry** |
+| Not logged in | ⚠ Kiro isn't logged in. Run `kiro-cli login` in a terminal. | **Copy command**, **Open Terminal**, **Retry**, **Use agy** |
+| CLI broken (crash, not ACP, start timeout) | ✕ kiro-cli stopped unexpectedly (exit 2). | **Retry**, **Show details** (version, command line, stderr tail, **Copy details**), **Use agy** |
+| Failure after Send (credits, timeout, crash) | ✕ the reason, for example "No reply after 60 s" | **Retry** resends the same instruction; the query is unchanged |
+
+Example, with the login failure found while the user types:
+
+```
+    ┌────────────────────────────────────────────────────────────┐
+    │ ✦ rewrite this as CTEs▏                                    │
+    │ ⚠ Kiro isn't logged in. Run kiro-cli login in a terminal.  │
+    │   [Copy command]  [Open Terminal]  [Retry]  [Use agy]      │
+    └────────────────────────────────────────────────────────────┘
+```
+
+### Login failures
+
+A logged-out Kiro 3.7.1, tested on 2026-11-28, behaves like this:
+- `initialize` succeeds, with a smaller capability set than when logged in (`embeddedContext: false`, `loadSession: false`). Its `authMethods` holds one entry, `kiro-login`, whose description reads "Run 'kiro-cli login' in a terminal, then reconnect to this agent."
+- `session/new` fails with `-32000` and the message "Authentication required. Not logged in. Set the KIRO_API_KEY environment variable or run `kiro-cli login` first. Then reconnect to start the Kiro agent."
+- `kiro-cli chat --no-interactive` prints the same text and exits with status 1.
+- `kiro-cli whoami` prints "Not logged in" but exits with status 0, so its exit status cannot detect a missing login.
+
+The capabilities a process reports belong to its login state, and Kiro asks the client to reconnect after a login. On `-32000` bqui therefore kills the process instead of keeping it warm, and the next request starts and initializes a new one. The box shows the agent's own message, cut to 300 characters, which also names `KIRO_API_KEY`; bqui passes the environment through unchanged, so that variable works.
+
+## Prompt
+
+Each request carries four parts, in this order:
+
+1. **Brief**, once per session: a curated GoogleSQL guide of at most 4,000 tokens, vendored in `internal/compose/brief/` and embedded with `go:embed`. It covers the core rules from the `bigquery-googlesql` skill: column projection, partition filters, CTE flattening, chained calls, `WITH()` expressions, `QUALIFY`, `COUNTIF`, `GROUP BY ALL` and the naming class words. It also holds the reply contract, the rule to keep Jinja2/dbt template tags verbatim, and the request for an optional one-line summary. Formatting rules stay out, because bqlang's formatter formats the result. The maintainer target `make update-compose-brief` copies the source text by hand; builds never fetch it. An optional user rules file (`rules` setting) is appended.
+2. **Tables**: the metadata of tables the query reads and writes, described below.
+3. **Query**: the document text with markers. The marker pair `⟦STMT⟧ … ⟦/STMT⟧` surrounds the statement that holds the cursor or selection, taken from `bqpls/statements`. Inside it, `⟦CURSOR⟧` marks the cursor when nothing is selected, or `⟦SEL⟧ … ⟦/SEL⟧` marks the selection.
+4. **Instruction**: the user's text.
+
+### Reply contract
+
+The reply must contain exactly one of these tags; text outside the tag is ignored.
+
+| Tag | Allowed when | Effect |
+| :--- | :--- | :--- |
+| `<insert_at_cursor>` | no selection | inserts at the cursor |
+| `<replace_selection>` | a selection exists | replaces the selection |
+| `<replace_statement>` | always | replaces the statement between the `STMT` markers |
+| `<replace_document>` | the whole query was sent | replaces the whole query |
+| `<answer>` | always | shows text; no edit |
+
+The brief tells the model to pick the narrowest scope that does the job, and to widen it when the change needs text outside the selection. Reordering joins or moving logic into CTEs touches the `WITH` clause, `ON` conditions or the `SELECT` list, so those requests take `<replace_statement>` even when the user selected only the join. Tags stream well: once the opening tag arrives, the box can say "Replacing selection…". A reply with no valid tag fails with "The agent's reply had no edit" and a **Show reply** button.
+
+The reply may also carry one optional `<summary>` line before the edit tag, one plain sentence naming what changed ("Moved the two subqueries into CTEs `orders` and `stores`; joins unchanged"). The box shows it above the diff. It costs a few tokens and makes a large rewrite easier to judge than the diff alone; the brief asks for it on a `<replace_statement>` or `<replace_document>` edit and allows it otherwise. A missing summary is never an error.
+
+**Templated queries.** bqlang reads Jinja2/dbt templates such as `{{ ref('orders') }}`. The brief tells the model to keep every template tag verbatim and never to expand or rewrite one. The parse check below treats a statement that holds a template tag through bqlang's template support rather than as plain SQL, so a correct answer is never flagged as "doesn't parse".
+
+### Table metadata
+
+bqui asks bqpls for the tables the query reads and writes, with their cached metadata, through the request `bqpls/documentTables`. That request is bqlang work, specified in bqlang's `docs/TODO.md` ("Document tables request"), and needs bqlang v1.4.0. bqui also passes the table names written in the instruction (`join with sales.customer_dim`), so they are looked up the same way. A table whose metadata is not cached appears in the prompt as "schema not loaded"; a write target that does not exist yet appears as "not found: will be created".
+
+The prompt describes tables in DDL-like text, which costs fewer tokens than JSON:
+
+```
+-- read: proj.sales_01_lnd.order_fact  TABLE ~1.2 TB
+--   PARTITION BY DATE(order_ts) (filter required)  CLUSTER BY customer_id, store_id
+order_id     INT64 NOT NULL,  -- order business key
+customer_id  STRING,
+items        ARRAY<STRUCT<sku STRING, qty INT64, price_amt NUMERIC>>,
+-- write: proj.sales_02_met.customer_order_met  (not found: will be created)
+```
+
+Column names and descriptions leave the machine; `send_schemas = false` turns the table block off.
+
+## Request lifecycle
+
+```
+ Typing ──⏎──▶ Waiting ──first text──▶ Receiving ──done──▶ Review ──⌘⏎──▶ Accepted
+                 │                        │                   └──Esc──▶ Discarded
+                 └── Esc / timeout / error ┴──▶ Stopped (Retry · Close)
+```
+
+| State | The box shows |
+| :--- | :--- |
+| Waiting | `◌ Waiting for Kiro · Haiku 4.5   3 s   [Stop  Esc]` |
+| Waiting, past 10 s | `◌ Still waiting…  14 s   Esc stops it; the editor stays usable` |
+| Receiving | `▸ Replacing selection · 412 chars  4 s   [Stop]`, with the incoming SQL as grey text inside the box |
+| Review | the diff in place, the optional summary and cost line above it, with Accept, Discard and Refine |
+| Stopped | the reason and Retry, for example `✕ No reply after 60 s` or `kiro-cli is not logged in: run kiro-cli login` |
+
+The answer stays inside the box until it is complete. Writing it into the document while it streams would fight the user's typing, and the scope tag decides where it goes. The instruction field is locked from Send until the answer arrives or the user stops the request.
+
+### Timeouts
+
+| Timeout | Default | Setting |
+| :--- | :--- | :--- |
+| No first text | 60 s | `first_text_timeout` |
+| Silence once text started | 30 s | `silence_timeout` |
+| Whole request | 180 s | `total_timeout` |
+
+Corporate networks are slower than the measurements below, so the defaults are generous. bqui logs time to first text and total time for every request, and the user tunes the settings from those numbers.
+
+### Cancelling
+
+The request stops when the user presses Esc or Stop, closes the box, closes or deletes the query, quits bqui, or a timeout fires. Typing elsewhere and switching to another query do not stop it.
+
+The UI changes state at once and never waits on the CLI:
+1. bqui sends `session/cancel`.
+2. Every request carries an ID, and text for a stopped request is dropped. An answer that arrives after a timeout is never applied.
+3. If the CLI keeps streaming 5 s after the cancel, bqui kills the process. The next request starts a new one, which takes about 1.3 s.
+
+### One Compose at a time
+
+The whole app has at most one Compose, counting from Send until Accept or Discard. Starting another one discards the first, with a notice. This rule bounds the work in flight and the results waiting in memory.
+
+When the answer arrives while the user is in another query, bqui does not edit or save that query. The answer waits in memory, and the status bar says "Compose ready in *orders.sql*". The review opens when the user returns to that query. Quitting bqui loses a waiting answer.
+
+## Applying the answer
+
+At Send, bqui keeps a snapshot of the query, the target range, and a tracked decoration on that range that moves with edits. When the answer arrives:
+
+1. bqui turns the answer into line changes against the snapshot.
+2. It computes the user's changes since Send, snapshot against current text.
+3. A three-way merge in pure Go applies the AI's changes that do not overlap the user's. Overlaps become a conflict.
+
+| While the request runs, the user… | Result |
+| :--- | :--- |
+| edits other lines or another query | applies normally where the range now is |
+| types inside the target range | conflict: "The selection changed while waiting", with **Apply anyway**, **Retry with current text** and **Discard**, and the diff against the current text |
+| deletes the whole target | "The selected text was deleted", with **Insert here anyway**, **Copy result** and **Discard** |
+| moves the cursor (insert scope) | inserts at the original spot, which moves with edits |
+| edits anywhere, on a whole-query answer | edits that do not overlap survive; overlaps become a conflict |
+| types inside a highlighted change during review | that change counts as accepted, with the typing kept; the rest stays under review |
+
+### Parse check
+
+Before the review, bqui parses the statements the answer touches with bqlang's parser. A statement that parsed before the edit and fails after it triggers one automatic retry in the same session. The retry says what failed to parse and asks for a wider scope. If the retry also fails, the review opens with the warning "Result doesn't parse" and the parser's message, and Accept still works. A statement that already failed to parse before the edit is not checked, so the check never blocks work on a draft. A statement holding a Jinja2/dbt template tag is parsed through bqlang's template support, so a kept template tag is not read as a syntax error.
+
+### Formatting
+
+Before the diff is shown, bqlang's formatter formats the region the AI produced, using the query's `.bqlang/config.toml`. It does so only when the original target was already formatted, that is, when formatting the original text leaves it unchanged. A `<replace_statement>` answer on a statement the user never formatted therefore keeps the model's layout, and the diff shows only the requested change. A fragment that does not parse on its own stays as written.
+
+### Cost check
+
+An AI rewrite can quietly turn a partition-pruned query into a full scan: dropping a `WHERE` on a partition column, or a filter on a table that requires one, can multiply the bytes scanned. When the editor already has a dry-run cost for the query (bqpls's `bqpls/queryCost`, which runs only when `bigquery_api_enabled` is on), the review dry-runs the proposed version through `bqpls/refreshCost` on a throwaway document and shows the change:
+
+```
+Scans 1.2 GB → 340 GB ⚠   a partition filter was dropped
+```
+
+The warning triangle appears when the new estimate is more than ten times the old one, or when a table that requires a partition filter is now read without one. The dry run is bounded by the same request timeout as the cost display and never blocks Accept; a dry-run error shows "cost unknown" and the review proceeds. With the API disabled, the review shows no cost line.
+
+### Privacy and first use
+
+Compose sends the whole target statement and the schemas of the tables it uses to the agent's provider: Kiro to AWS, Antigravity to Google. A query's `WHERE` clauses can hold literal emails, identifiers or customer names, so the first time each backend is used in a launch the box shows a one-line notice above the instruction field — "Compose sends this query and its table schemas to AWS (Kiro)" — with an **OK** that dismisses it for the launch and a link to the `send_schemas` and `agent` settings. The notice states a fact; it is not a consent gate, and Send stays available. The `send_schemas = false` setting drops the table block but still sends the query text.
+
+## Settings
+
+Compose reads `[ui.compose]` from the user file only. A folder's `.bqlang/config.toml` must never choose which program bqui runs.
+
+```toml
+[ui.compose]
+agent = "auto"                 # "auto", "kiro", "agy", a key under [ui.compose.agents], or "off"
+first_text_timeout = "60s"
+silence_timeout = "30s"
+total_timeout = "180s"
+send_schemas = true
+format_result = true
+rules = "~/notes/sql-rules.md" # optional, at most 64 KiB
+
+[ui.compose.agents.kiro]
+command = ["/Users/me/.local/bin/kiro-cli", "acp"]
+model = "claude-haiku-4.5"
+```
+
+The `kiro` and `agy` profiles work without an agents table. A table only overrides the command or the model. A settings change stops the running CLI; the next Compose starts the new one. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
+
+## Bounds
+
+| Input or structure | Bound | At the bound |
+| :--- | :--- | :--- |
+| Query text sent | 256 KiB | sends the target statement plus 100 lines on each side; `replace_document` is refused |
+| Reply | 1 MiB | stops the request: "Reply over 1 MiB" |
+| Table block | 20 tables, 500 columns each (nested fields count), 200-char descriptions, 64 KiB total | notes the cut, such as "(37 more columns omitted)" |
+| Brief | 4,000 tokens | a unit test fails |
+| User rules file | 64 KiB, read with `fsbound.ReadFile` | error naming the limit |
+| Refine turns | 10 per box | offers a fresh start |
+| Automatic retries after a parse failure | 1 per answer | opens the review with "Result doesn't parse" |
+| Compose requests | 1 app-wide | a new one discards the old, with a notice |
+| CLI processes | 1 per profile; stopped after 10 min idle | started again on demand |
+| CLI start (`initialize` plus `session/new`) | 15 s | process killed: "did not start within 15 s" |
+| CLI restarts | 3 failed starts per minute | "Compose unavailable" until Retry or a settings change |
+| One JSON-RPC line from the CLI | 2 MiB | process killed: malformed message |
+| Messages per request | 10,000 | request cancelled |
+| Unknown or unmatched messages per request | 100 | treated as a malformed stream |
+| Binary lookup through the login shell | 3 s, once per launch | falls back to the fixed folders |
+| CLI stderr | 64 KiB ring buffer, copied to the log | oldest bytes dropped |
+
+## Modules
+
+- `internal/acp`: ACP client and process supervisor. It covers `initialize`, `session/new`, model and config selection, `session/prompt`, `session/cancel` and permission refusal. It also owns the warm process, idle stop, crash restart and the stderr ring.
+- `internal/compose`: pure logic, tested on Linux. It builds the prompt, renders the table block, parses the streamed tags, runs the three-way merge, and holds the agent profiles and the embedded brief.
+- `internal/ui` and `internal/editor/web`: the Monaco box, the diff decorations and the keys, plus the `compose/*` app messages over the existing bridge.
+- bqlang (tracked in its `docs/TODO.md`): the `bqpls/documentTables` request.
+
+## Testing
+
+- **Fake agent:** `cmd/fakeacp` is an ACP agent in Go that replays scripted scenarios: delays, chunked text, tool requests, crashes, empty, malformed and oversized replies, and each scope tag. It also covers every row of the failure table: exit during start, non-JSON output, a wrong protocol version, a hang, auth-required and quota errors, an unknown model, a 2 MiB line, a notification flood, and death mid-request. It records every prompt it receives, so tests check the brief, the markers and the table block, crossing each bound with a control just under it.
+- **Host tests:** the ACP client and supervisor run against the fake agent. The merge, the tag parser and the prompt builder are tested as pure functions against golden files.
+- **Live tests** (build tag `live`, run by hand): the ACP client against real `agy` and `kiro-cli` on the Linux host. Each Kiro run costs credits on the 50-credit free tier, so the suite stays small.
+- **No CLI at all:** a host test and a smoke check run with an empty `PATH` and `agent = "auto"`. The app must launch, run queries and open the box with the "No AI CLI found" message. A second check points `command` at a binary that exits at once.
+- **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` drives the box, the review, Stop, a timeout and a conflict against the fake agent.
+
+## To verify during implementation
+
+- The exact Antigravity field for appending to the system prompt.
+- Kiro isolation: the docs disagree on whether custom agents inherit steering, do not cover hooks (`~/.kiro/hooks/workspace-status.json` might run on every prompt), and do not say whether the workspace-trust prompt appears under ACP or what `tools: []` means. One or two live runs settle these points.
+- How Antigravity reports a missing login. Its credentials survived both an empty `--gemini-dir` and a temporary `HOME`, so they live outside those folders, probably in the OS keyring; only a real `agy` logout can test it. Kiro's case is settled; see [Login failures](#login-failures).
+- How each CLI reports exhausted credits or a rate limit.
+- Whether provider prompt caching carries across new sessions, which decides what the brief costs per box.
+- Whether ⌘I is free in Monaco 0.57. Monaco may bind it to suggestions as a secondary key; Ctrl+Space would stay for suggestions.
+
+## Rejected alternatives
+
+- **Print mode** (`agy -p`, `kiro-cli chat --no-interactive`): each request starts a process, and Kiro's headless mode can run tools only with `--trust-all-tools`. ACP gives a warm process, streaming, cancel and permission refusal.
+- **Vendoring the whole skill:** its own files are about 820 KB and the fetched Google docs 5 MB, more than a small model's context.
+- **Streaming the answer into the document:** it fights concurrent typing, and the scope is not known until the opening tag.
+- **One long-lived Kiro session** to avoid saved-session clutter: context would grow with every Compose and earlier queries would leak into later answers.
+
+## Measurements
+
+These are single runs on 2026-11-28 from the Linux host, network-bound, with the prompt "add a HAVING clause" on a four-line query, in an empty folder. They guided the design; they are not benchmarks.
+
+| Call | Time |
+| :--- | :--- |
+| `agy -p`, default model (Gemini 4 Neon High) | 118 s |
+| `agy -p --model gemini-3.8-flash-low` | 5.9 s |
+| `agy acp` start + `initialize` / `session/new` | 0.1 s / 1.1 s |
+| `agy acp`, Flash Low, per prompt | 4.0–4.7 s |
+| `kiro-cli chat --no-interactive --model claude-haiku-4.5` | 4.75 s |
+| `kiro-cli acp` start + `initialize` / `session/new` | 1.3 s / 0.7 s |
+| `kiro-cli acp`, Haiku 4.5, per prompt (first text) | 2.1 s (1.7 s), 3.2 s (2.8 s) |
+
+| Antigravity ACP variant | Input tokens per prompt |
+| :--- | :--- |
+| default | 34,067 |
+| `--include-default-customizations=false` | 34,062 |
+| `--gemini-dir <empty>` | 9,838 |
+
+## Roadmap after the first version
+
+- **An evaluation set.** Choosing the brief, the model and the scope rules is guesswork without measurement. A fixed set of 15–20 SQL tasks, each with automatic checks — the result parses, it uses only real columns, it follows the house style, it picks the expected scope — run by hand against both CLIs before the brief or the default model changes. Each run spends credits, so it stays manual, and it also serves ghost text.
+- **A diagnostic command.** The command `bquictl compose check` finds the CLI, starts it, confirms the login, sends one tiny Compose prompt and one ghost-text request, and prints what failed. At a slow or locked-down workplace it is the quickest way to see why Compose or ghost text shows "unavailable" without reading logs. It shares the detection and failure classification with the app.
+- **Topic chapters:** keyword heuristics that add one reference chapter, capped at about 15 KB, for less common features. Pipe syntax (`|>`), DML (`MERGE`), BigQuery ML (`CREATE MODEL`), graph queries (`GRAPH_TABLE`), AI functions (`AI.GENERATE`) and differential privacy (`WITH DIFFERENTIAL_PRIVACY`) are the first candidates.
+- **Find/replace edits:** a `<edit><find>…</find><replace>…</replace></edit>` tag, repeatable, so the model returns only the changed lines of a long statement. A 300-line statement is about 4,000 output tokens, which may take 15–25 s on a small model (not yet measured); a join swap changes a few lines of it. Small models sometimes copy the find text inexactly, so this tag waits for a measurement of hit rate and latency against `<replace_statement>` on real queries, and a find text that does not match exactly falls back to asking for `<replace_statement>`.
