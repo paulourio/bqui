@@ -6,7 +6,7 @@ Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP 
 
 ## User flow
 
-The user opens Compose with ⇧⌘I, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. ⌘I was the first choice, but bqui already binds it to Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C), and ⌘J is Join Lines in many editors. Monaco binds ⇧⌘I only on Linux. `keybindings.json` can move `bqui.compose`. A box opens below the cursor line, or below the selection:
+The user opens Compose with ⇧⌘I, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. ⌘I was the first choice, but bqui already binds it to Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C), and ⌘J is Join Lines in many editors. Monaco binds ⇧⌘I only on Linux. The `keybindings.json` file can move `bqui.compose`. A box opens below the cursor line, or below the selection:
 
 ```
  12 │ SELECT user_id, COUNT(*) AS n
@@ -267,11 +267,11 @@ At Send, bqui keeps a snapshot of the query, the target range, and a tracked dec
 
 ### Parse check
 
-Before the review, bqui parses the statements the answer touches with bqlang's parser. A statement that parsed before the edit and fails after it triggers one automatic retry in the same session. The retry says what failed to parse and asks for a wider scope. If the retry also fails, the review opens with the warning "Result doesn't parse" and the parser's message, and Accept still works. A statement that already failed to parse before the edit is not checked, so the check never blocks work on a draft. A statement holding a Jinja2/dbt template tag is parsed through bqlang's template support, so a kept template tag is not read as a syntax error.
+Before the review, bqui parses the statements the answer touches with bqlang's parser. A statement that parsed before the edit and fails after it triggers one automatic retry in the same session. The retry says what failed to parse and asks for a wider scope. If the retry also fails, the review opens with the warning "Result doesn't parse" and the parser's message, and Accept still works. A statement that already failed to parse before the edit is not checked, so the check never blocks work on a draft. A statement holding a Jinja2/dbt template tag is parsed through bqlang's template support, so a kept template tag is not read as a syntax error. A `<replace_document>` answer is checked only where it differs from the query: each change in the line diff widens to the statements on its lines, and those regions are parsed one by one. On a 240 KiB query with one changed statement, the check took 4–6 ms in the VM instead of 1.7 s for the whole query. Without the statement list from bqpls, the whole query is parsed.
 
 ### Formatting
 
-Before the diff is shown, bqlang's formatter formats the region the AI produced, using the query's `.bqlang/config.toml`. It does so only when the original target was already formatted, that is, when formatting the original text leaves it unchanged. A `<replace_statement>` answer on a statement the user never formatted therefore keeps the model's layout, and the diff shows only the requested change. A fragment that does not parse on its own stays as written.
+Before the diff is shown, bqlang's formatter formats the region the AI produced, using the query's `.bqlang/config.toml`. It does so only when the original target was already formatted, that is, when formatting the original text leaves it unchanged. A `<replace_statement>` answer on a statement the user never formatted therefore keeps the model's layout, and the diff shows only the requested change. A fragment that does not parse on its own stays as written. A `<replace_document>` answer is formatted region by region, so statements the answer did not change keep their layout, and each region keeps its own final semicolon and newline.
 
 ### Cost check
 

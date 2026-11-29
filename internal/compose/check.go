@@ -2,6 +2,7 @@ package compose
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,10 @@ type Checked struct {
 	ParseError string
 	// Formatted reports that bqlang's formatter rewrote the answer.
 	Formatted bool
+	// Regions counts the parts of the snapshot that were parsed, Bytes
+	// their size and Statements the statements the prompt knew, for the
+	// log.
+	Regions, Bytes, Statements int
 }
 
 // Check parses the statements the edit touches, before and after, and
@@ -27,66 +32,70 @@ type Checked struct {
 //
 // A document answer is checked on the statements it changes, not the
 // whole query, when the prompt knows the statements: on a large query
-// that is one statement instead of all of them, and the statements the
-// answer left alone are never reformatted.
+// that is a few statements instead of all of them, and the statements
+// the answer left alone are never reformatted.
 //
 // The formatter runs bqlang's parser, which can take a while on a first
 // call, so Check never runs on the main thread.
 func Check(p Prompt, e Edit, scope Scope, opts *formatter.PrintOptions, format bool) Checked {
-	out := Checked{Edit: e}
+	out := Checked{Edit: e, Statements: len(p.statements)}
 	doc := p.Apply(e)
 
-	region := p.statement
-	if scope == ScopeDocument || region.Empty() || !region.contains(e.Target) {
-		region = p.changedRegion(doc)
+	var pairs []regionPair
+
+	if st := p.statement; scope != ScopeDocument && !st.Empty() && st.contains(e.Target) {
+		pairs = []regionPair{{st, Span{st.Start, len(doc) - (len(p.doc) - st.End)}}}
+	} else {
+		pairs = p.changedRegions(doc)
 	}
 
-	// The region is in the snapshot; the text around it is the same in
-	// the answer, so its counterpart there keeps the same prefix and
-	// suffix.
-	afterEnd := len(doc) - (len(p.doc) - region.End)
-	before := p.doc[region.Start:region.End]
-	after := doc[region.Start:afterEnd]
+	texts := make([]string, len(pairs))
 
-	// Large inputs parse only after the last parse's memory is free, so
-	// two trees never need the parser's memory at once.
-	large := len(before)+len(after) >= releaseBytes
-	if large {
-		releaseParses()
+	for i, pr := range pairs {
+		before, after := p.doc[pr.before.Start:pr.before.End], doc[pr.after.Start:pr.after.End]
+		texts[i] = after
+		out.Regions++
+		out.Bytes += len(before)
+
+		text, parseErr, ok := checkRegion(before, after, opts, format)
+		if parseErr != "" {
+			out.ParseError = parseErr
+
+			return out
+		}
+
+		if ok {
+			texts[i] = text
+		}
 	}
 
-	fmtBefore, errBefore := formatter.Format(before, opts)
-	if errBefore != nil {
-		return out
+	formatted := false
+
+	for i, pr := range pairs {
+		formatted = formatted || texts[i] != doc[pr.after.Start:pr.after.End]
 	}
 
-	if large {
-		releaseParses()
-	}
-
-	fmtAfter, errAfter := formatter.Format(after, opts)
-	if errAfter != nil {
-		out.ParseError = parseMessage(errAfter)
-
-		return out
-	}
-
-	if !format || trimEnd(fmtBefore) != trimEnd(before) {
-		return out
-	}
-
-	text := fitFormatted(after, fmtAfter)
-	if text == after {
+	if !formatted {
 		return out
 	}
 
 	switch scope {
 	case ScopeStatement:
-		if region == p.statement {
-			out.Edit.Text, out.Formatted = text, true
+		if len(pairs) == 1 && pairs[0].before == p.statement {
+			out.Edit.Text, out.Formatted = texts[0], true
 		}
 	case ScopeDocument:
-		out.Edit.Text, out.Formatted = doc[:region.Start]+text+doc[afterEnd:], true
+		var b strings.Builder
+
+		at := 0
+		for i, pr := range pairs {
+			b.WriteString(doc[at:pr.after.Start])
+			b.WriteString(texts[i])
+			at = pr.after.End
+		}
+
+		b.WriteString(doc[at:])
+		out.Edit.Text, out.Formatted = b.String(), true
 	default:
 		// A fragment rarely parses alone; it stays as written.
 	}
@@ -94,59 +103,160 @@ func Check(p Prompt, e Edit, scope Scope, opts *formatter.PrintOptions, format b
 	return out
 }
 
-// changedRegion is the part of the snapshot that the answer doc changes,
-// widened to whole lines and whole statements, so it parses on its own.
-// Without the statements it is the whole snapshot.
-func (p Prompt) changedRegion(doc string) Span {
-	if len(p.statements) == 0 {
-		return Span{0, len(p.doc)}
+// checkRegion parses one region before and after the edit. parseErr is
+// set when it parsed before and does not after. ok reports that text is
+// the formatted answer: format is on and the original was formatted.
+func checkRegion(before, after string, opts *formatter.PrintOptions, format bool) (text, parseErr string, ok bool) {
+	// Large inputs parse only after the last parse's memory is free, so
+	// two trees never need the parser's memory at once.
+	large := len(before)+len(after) >= releaseBytes
+	if large {
+		releaseParses()
 	}
 
-	pre := commonPrefix(p.doc, doc)
-	suf := commonSuffix(p.doc[pre:], doc[pre:])
-	r := Span{pre, len(p.doc) - suf}
+	fmtBefore, err := formatter.Format(before, opts)
+	if err != nil {
+		return "", "", false
+	}
 
-	// Lines and statements widen each other; a handful of rounds settles
-	// it, and the whole snapshot is always a valid answer.
-	for range 16 {
-		next := lineSpan(p.doc, r)
+	if large {
+		releaseParses()
+	}
 
-		for _, st := range p.statements {
-			if st.Start <= next.End && next.Start <= st.End {
-				next = union(next, st)
+	fmtAfter, err := formatter.Format(after, opts)
+	if err != nil {
+		return "", parseMessage(err), false
+	}
+
+	if !format || trimEnd(fmtBefore) != trimEnd(before) {
+		return "", "", false
+	}
+
+	return fitFormatted(after, fmtAfter), "", true
+}
+
+// regionPair is a part of the snapshot and its counterpart in the answer.
+type regionPair struct{ before, after Span }
+
+// maxRegions caps the regions checked one by one; past it the answer is
+// checked whole.
+const maxRegions = 64
+
+// changedRegions are the parts of the snapshot the answer doc changes,
+// each widened to whole lines and the statements it touches so it
+// parses on its own, with their counterparts in doc. They come from the
+// line diff, so a change at each end of the query is two small regions,
+// not one that spans it. Without the statements the whole snapshot is
+// one region.
+func (p Prompt) changedRegions(doc string) []regionPair {
+	whole := []regionPair{{Span{0, len(p.doc)}, Span{0, len(doc)}}}
+	if len(p.statements) == 0 {
+		return whole
+	}
+
+	a, b := splitLines(p.doc), splitLines(doc)
+
+	hunks := diffLines(a, b)
+	if len(hunks) == 0 {
+		return nil
+	}
+
+	aOff, bOff := lineOffsets(a), lineOffsets(b)
+	stmtLines := p.statementLines(aOff)
+
+	// Widen each hunk to the statements on its lines, then merge the
+	// regions that overlap, keeping the hunks each one holds.
+	type region struct{ r0, r1, h0, h1 int } // lines [r0, r1), hunks [h0, h1)
+
+	var regs []region
+
+	for i, h := range hunks {
+		r0, r1 := widenLines(h.A0, h.A1, stmtLines)
+
+		if n := len(regs); n > 0 && r0 < regs[n-1].r1 || n > 0 && r0 == regs[n-1].r1 && h.A0 == h.A1 && h.A0 == r0 {
+			last := &regs[n-1]
+			last.r1, last.h1 = max(last.r1, r1), i+1
+			last.r0 = min(last.r0, r0)
+
+			continue
+		}
+
+		regs = append(regs, region{r0, r1, i, i + 1})
+	}
+
+	if len(regs) > maxRegions {
+		return whole
+	}
+
+	out := make([]regionPair, 0, len(regs))
+	shift := 0 // answer lines minus snapshot lines, before the region
+
+	for _, rg := range regs {
+		inside := 0
+		for _, h := range hunks[rg.h0:rg.h1] {
+			inside += (h.B1 - h.B0) - (h.A1 - h.A0)
+		}
+
+		out = append(out, regionPair{
+			before: Span{aOff[rg.r0], aOff[rg.r1]},
+			after:  Span{bOff[rg.r0+shift], bOff[rg.r1+shift+inside]},
+		})
+		shift += inside
+	}
+
+	return out
+}
+
+// lineOffsets are the byte offsets where each line starts, plus the end.
+func lineOffsets(lines []string) []int {
+	out := make([]int, len(lines)+1)
+	for i, l := range lines {
+		out[i+1] = out[i] + len(l)
+	}
+
+	return out
+}
+
+// statementLines are the line ranges [first, last+1) of the statements.
+func (p Prompt) statementLines(off []int) [][2]int {
+	line := func(b int) int {
+		i, _ := slices.BinarySearch(off, b+1)
+
+		return max(i-1, 0)
+	}
+
+	out := make([][2]int, 0, len(p.statements))
+	for _, st := range p.statements {
+		out = append(out, [2]int{line(st.Start), line(max(st.End-1, st.Start)) + 1})
+	}
+
+	return out
+}
+
+// widenLines widens lines [r0, r1) to the statements on them; an empty
+// range (lines inserted before line r0) takes the statements on either
+// side, since the insertion may belong to either.
+func widenLines(r0, r1 int, stmts [][2]int) (int, int) {
+	for {
+		w0, w1 := r0, r1
+
+		for _, s := range stmts {
+			touches := s[0] < r1 && r0 < s[1]
+			if r0 == r1 {
+				touches = s[0] <= r0 && r0 <= s[1]
+			}
+
+			if touches {
+				w0, w1 = min(w0, s[0]), max(w1, s[1])
 			}
 		}
 
-		if next == r {
-			return r
+		if w0 == r0 && w1 == r1 {
+			return r0, r1
 		}
 
-		r = next
+		r0, r1 = w0, w1
 	}
-
-	return Span{0, len(p.doc)}
-}
-
-func commonPrefix(a, b string) int {
-	n := min(len(a), len(b))
-	for i := range n {
-		if a[i] != b[i] {
-			return i
-		}
-	}
-
-	return n
-}
-
-func commonSuffix(a, b string) int {
-	n := min(len(a), len(b))
-	for i := range n {
-		if a[len(a)-1-i] != b[len(b)-1-i] {
-			return i
-		}
-	}
-
-	return n
 }
 
 // fitFormatted gives formatted text the ending of the text it formats:

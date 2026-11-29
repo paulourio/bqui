@@ -590,7 +590,12 @@ func (c *Controller) finish(ctx context.Context, st *boxState, gen int, box *Box
 		return
 	}
 
+	t0 := time.Now()
 	checked := Check(a.Prompt, a.Edit, a.Reply.Scope, c.host.PrintOptions(st.uri), c.svc.Settings().FormatResult)
+
+	c.log.InfoContext(ctx, "compose: check", "regions", checked.Regions, "region_bytes", checked.Bytes,
+		"doc_bytes", len(a.Prompt.Snapshot()), "statements", checked.Statements,
+		"took", time.Since(t0).Round(time.Millisecond), "parse_error", checked.ParseError != "")
 
 	c.mu.Lock()
 	retry := checked.ParseError != "" && !st.retried

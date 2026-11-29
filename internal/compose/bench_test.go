@@ -171,6 +171,14 @@ func BenchmarkCheck(b *testing.B) {
 			benchStatements(big),
 			Reply{Scope: ScopeDocument, Body: strings.Replace(big, "LIMIT 100", "LIMIT 10", 1)},
 		},
+		// The answer also drops the final blank line, as models often do
+		// with trailing whitespace: a change at each end of the query.
+		{
+			"document/256KiB/statements-both-ends", big,
+			Span{0, strings.Index(big, ";")},
+			benchStatements(big),
+			Reply{Scope: ScopeDocument, Body: strings.TrimSuffix(strings.Replace(big, "LIMIT 100", "LIMIT 10", 1), "\n")},
+		},
 	} {
 		p, err := Build(Request{Doc: c.doc, Statement: c.stmt, Statements: c.all, Cursor: c.stmt.End, Instruction: "x"})
 		if err != nil {

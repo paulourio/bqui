@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -146,9 +147,19 @@ func TestCheckDocumentNarrowed(t *testing.T) {
 		t.Errorf("got %q (formatted %v, parse %q)", got, c.Formatted, c.ParseError)
 	}
 
-	if r := p.changedRegion(answer); doc[r.Start:r.End] != "SELECT b\n  FROM u;" {
-		t.Errorf("region %q", doc[r.Start:r.End])
+	if got := regionTexts(p, answer); !slices.Equal(got, []string{"SELECT b\n  FROM u;\n"}) {
+		t.Errorf("regions %q", got)
 	}
+}
+
+// regionTexts are the snapshot's text of each changed region.
+func regionTexts(p Prompt, answer string) []string {
+	var out []string
+	for _, r := range p.changedRegions(answer) {
+		out = append(out, p.doc[r.before.Start:r.before.End])
+	}
+
+	return out
 }
 
 // A statement that does not parse elsewhere in a draft does not hide a
@@ -173,52 +184,70 @@ func TestCheckDocumentNarrowedParse(t *testing.T) {
 	}
 }
 
-// A change across two statements, or in a comment between statements,
-// widens the region to the statements and lines it touches.
+// Each change widens to the statements on its lines; separate changes
+// stay separate regions.
 func TestCheckDocumentNarrowedWidening(t *testing.T) {
-	doc := "SELECT 1;\n-- note\nSELECT 2;\nSELECT 3;\n"
+	doc := "SELECT 1;\n-- note\nSELECT 2;\nSELECT 3;\n\n"
 
 	for _, c := range []struct {
-		name, answer, region string
+		name, answer string
+		regions      []string
 	}{
-		{"two statements", "SELECT 1;\n-- note\nSELECT 20;\nSELECT 30;\n", "SELECT 2;\nSELECT 3;"},
-		{"comment", "SELECT 1;\n-- a longer note\nSELECT 2;\nSELECT 3;\n", "-- note"},
-		// The insertion lands at the start of SELECT 3, whose answer
-		// counterpart "SELECT 9;\nSELECT 3;" parses on its own.
-		{"inserted statement", "SELECT 1;\n-- note\nSELECT 2;\nSELECT 9;\nSELECT 3;\n", "SELECT 3;"},
+		{"two statements", "SELECT 1;\n-- note\nSELECT 20;\nSELECT 30;\n\n", []string{"SELECT 2;\nSELECT 3;\n"}},
+		{"comment", "SELECT 1;\n-- a longer note\nSELECT 2;\nSELECT 3;\n\n", []string{"-- note\n"}},
+		// An inserted line may belong to the statement on either side.
+		{"inserted statement", "SELECT 1;\n-- note\nSELECT 2;\nSELECT 9;\nSELECT 3;\n\n", []string{"SELECT 2;\nSELECT 3;\n"}},
+		// A change at each end is two small regions, not one spanning
+		// the query: the first statement, and the dropped blank line.
+		{"both ends", "SELECT 10;\n-- note\nSELECT 2;\nSELECT 3;\n", []string{"SELECT 1;\n", "\n"}},
+		{"no change", doc, nil},
 	} {
 		p, err := Build(Request{Doc: doc, Statements: docStatements(doc), Instruction: "x"})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if r := p.changedRegion(c.answer); doc[r.Start:r.End] != c.region {
-			t.Errorf("%s: region %q, want %q", c.name, doc[r.Start:r.End], c.region)
+		if got := regionTexts(p, c.answer); !slices.Equal(got, c.regions) {
+			t.Errorf("%s: regions %q, want %q", c.name, got, c.regions)
 		}
 	}
 }
 
-// For any change, the region holds it: the snapshot and the answer agree
-// outside it, and it starts and ends on line boundaries.
-func TestChangedRegionProperty(t *testing.T) {
+// For any change, putting each region's answer text in place of its
+// snapshot text rebuilds the answer, and the regions are ordered,
+// disjoint and on line boundaries.
+func TestChangedRegionsProperty(t *testing.T) {
 	doc := "SELECT 1;\n-- a\nSELECT 2 FROM t;\n\nSELECT 3; SELECT 4;\nSELECT 5\n"
 	p, err := Build(Request{Doc: doc, Statements: docStatements(doc), Instruction: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	atLine := func(s string, i int) bool { return i == 0 || i == len(s) || s[i-1] == '\n' }
+
 	for i := 0; i <= len(doc); i++ {
 		for j := i; j <= len(doc) && j <= i+12; j++ {
 			for _, ins := range []string{"", "X", "\n", ";\nSELECT 9;"} {
-				answer := doc[:i] + ins + doc[j:]
-				r := p.changedRegion(answer)
-				afterEnd := len(answer) - (len(doc) - r.End)
+				answer := doc[:i] + ins + doc[j:] + "\n"
 
-				ok := r.Start <= r.End && afterEnd >= r.Start &&
-					doc[:r.Start] == answer[:r.Start] && doc[r.End:] == answer[afterEnd:] &&
-					(r.Start == 0 || doc[r.Start-1] == '\n') && (r.End == len(doc) || doc[r.End] == '\n')
-				if !ok {
-					t.Fatalf("replace [%d,%d) with %q: region %+v", i, j, ins, r)
+				var b strings.Builder
+
+				at := 0
+				for _, r := range p.changedRegions(answer) {
+					if r.before.Start < at || r.before.End < r.before.Start || r.after.End < r.after.Start ||
+						!atLine(doc, r.before.Start) || !atLine(doc, r.before.End) {
+						t.Fatalf("replace [%d,%d) with %q: bad region %+v", i, j, ins, r)
+					}
+
+					b.WriteString(doc[at:r.before.Start])
+					b.WriteString(answer[r.after.Start:r.after.End])
+					at = r.before.End
+				}
+
+				b.WriteString(doc[at:])
+
+				if b.String() != answer {
+					t.Fatalf("replace [%d,%d) with %q: regions rebuild %q", i, j, ins, b.String())
 				}
 			}
 		}
