@@ -1033,7 +1033,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - ⌘N: a new window, with a new query in the same workbook. Today ⌘N creates a query and ⇧⌘N a workbook; ⌘T takes over creating a query (decided 2026-11-28).
   - ⌘I: insert a reference to the selected object, unless the standard macOS menus already use ⌘I for something else.
   - ⌘C on a table in the explorer or the tree: copy its reference.
-- **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector; still to plan is what they share (the explorer, the library, the bqpls server and the cache budget) and how the saved layout restores several windows.
+- **Multiple windows** (decided 2026-11-28): the app has one window today, and ⌘N needs more. Each window has its own editor, results and inspector. **Planned** (2026-11-29) in [multiple-windows.md](multiple-windows.md): what the windows share, how a closed window is released, the saved layout for several windows, bounds and build steps. The user agreed to its decisions the same day, including one query open in several windows with one window editing it. Releasing resources in the current code comes first (step 1); the other steps start after the rest of this backlog has merged, because they touch the shell, the restore code, the explorer, the editor bridge and the run path.
 - **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**.
   - Each is a project › dataset › table tree, with the same actions as the explorer.
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
