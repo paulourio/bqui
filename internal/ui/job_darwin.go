@@ -38,7 +38,7 @@ func newJobPane(be app.JobsBackend) *JobPane {
 				return nil
 			}
 
-			return []appkit.MenuItem{{Title: "Copy Value", Run: func() { appkit.CopyToPasteboard(r.Value) }}}
+			return []appkit.MenuItem{{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }}}
 		},
 	})
 	p.note = appkit.SecondaryLabel("Run a query to see its job information.")

@@ -354,12 +354,12 @@ func (p *JSONPane) menu(row int, _ string) []appkit.MenuItem {
 		return nil
 	}
 
-	items := []appkit.MenuItem{{Title: "Copy All as NDJSON", Run: p.copyAll}}
+	items := []appkit.MenuItem{{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: p.copyAll}}
 
 	if row >= 0 {
 		items = append([]appkit.MenuItem{
-			{Title: "Copy Row as JSON", Run: func() { appkit.CopyToPasteboard(p.rowIndented(int64(row))) }},
-			{Title: "Inspect Row", Run: func() { p.inspect(row) }},
+			{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.rowIndented(int64(row))) }},
+			{Title: "Inspect Row", Symbol: "info.circle", Run: func() { p.inspect(row) }},
 			{},
 		}, items...)
 	}

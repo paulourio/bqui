@@ -766,18 +766,18 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Auto-fit Column Widths", Run: p.AutoFit},
+		{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit},
 		{},
-		{Title: "Copy", Run: func() { appkit.CopyToPasteboard(p.copyLines(lines)) }},
-		{Title: "Copy Row as JSON", Run: func() { appkit.CopyToPasteboard(p.copyRowJSON(row)) }},
-		{Title: "Copy Rows as NDJSON", Run: func() { appkit.CopyToPasteboard(p.copyNDJSON(lines)) }},
+		{Title: "Copy", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(p.copyLines(lines)) }},
+		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyRowJSON(row)) }},
+		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyNDJSON(lines)) }},
 	}
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {
 		if cell, _, err := p.grid.Cell(int64(row), i); err == nil && cell.Kind == results.Value {
 			value := results.FormatValue(p.cols[i].Type, cell.V)
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-				Title: "Copy Cell Value", Run: func() { appkit.CopyToPasteboard(value) },
+				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(value) },
 			})
 		}
 	}

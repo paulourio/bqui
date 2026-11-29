@@ -398,8 +398,8 @@ func (p *WorkbooksPane) open(id uint64) {
 
 func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	lib := p.s.Workspace.Library()
-	newWorkbook := appkit.MenuItem{Title: "New Workbook", Run: p.s.NewWorkbook}
-	refresh := appkit.MenuItem{Title: "Refresh", Run: p.Reload}
+	newWorkbook := appkit.MenuItem{Title: "New Workbook", Symbol: "folder.badge.plus", Run: p.s.NewWorkbook}
+	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: p.Reload}
 
 	if items, ok := p.jobMenu(id); ok {
 		return items
@@ -412,12 +412,12 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 		w := *n.workbook
 
 		return []appkit.MenuItem{
-			{Title: "New Query", Run: func() { p.s.NewQueryIn(w.Name) }},
+			{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn(w.Name) }},
 			{},
-			{Title: "Rename…", Run: func() { p.s.RenameWorkbook(w) }},
-			{Title: "Show in Finder", Run: func() { appkit.RevealInFinder(w.Path) }},
+			{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameWorkbook(w) }},
+			{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(w.Path) }},
 			{},
-			{Title: "Move to Trash…", Run: func() { p.s.TrashWorkbook(w) }},
+			{Title: "Move to Trash…", Symbol: "trash", Run: func() { p.s.TrashWorkbook(w) }},
 			{},
 			newWorkbook, refresh,
 		}
@@ -427,7 +427,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 
 	return []appkit.MenuItem{
 		newWorkbook, refresh,
-		{Title: "Show Library in Finder", Run: func() {
+		{Title: "Show Library in Finder", Symbol: "folder", Run: func() {
 			if lib != nil {
 				appkit.RevealInFinder(lib.Root)
 			}
@@ -754,8 +754,8 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Open", Run: func() { p.s.OpenLibraryQuery(q.Path) }},
-		{Title: "Run", Run: func() {
+		{Title: "Open", Symbol: "doc.text", Run: func() { p.s.OpenLibraryQuery(q.Path) }},
+		{Title: "Run", Symbol: "play.fill", Run: func() {
 			if p.s.runBlocked() {
 				return
 			}
@@ -765,22 +765,22 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 			}
 		}},
 		{},
-		{Title: "Rename…", Run: func() { p.s.RenameQuery(q) }},
-		{Title: "Duplicate", Run: func() { p.s.DuplicateQuery(q) }},
+		{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameQuery(q) }},
+		{Title: "Duplicate", Symbol: "plus.square.on.square", Run: func() { p.s.DuplicateQuery(q) }},
 		p.snapshotsItem(q),
 	}
 
 	if len(moves) > 0 {
-		items = append(items, appkit.MenuItem{Title: "Move to", Submenu: &appkit.Menu{Title: "Move to", Items: moves}})
+		items = append(items, appkit.MenuItem{Title: "Move to", Symbol: "arrow.right.doc.on.clipboard", Submenu: &appkit.Menu{Title: "Move to", Items: moves}})
 	}
 
 	return append(items,
 		appkit.MenuItem{},
-		appkit.MenuItem{Title: "Show in Finder", Run: func() { appkit.RevealInFinder(q.Path) }},
-		appkit.MenuItem{Title: "Copy Path", Run: func() { appkit.CopyToPasteboard(q.Path) }},
-		appkit.MenuItem{Title: "Copy Contents", Run: func() { p.s.CopyQueryContents(q.Path) }},
+		appkit.MenuItem{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(q.Path) }},
+		appkit.MenuItem{Title: "Copy Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(q.Path) }},
+		appkit.MenuItem{Title: "Copy Contents", Symbol: "doc.on.doc", Run: func() { p.s.CopyQueryContents(q.Path) }},
 		appkit.MenuItem{},
-		appkit.MenuItem{Title: "Move to Trash", Run: func() { p.s.TrashQuery(q) }},
+		appkit.MenuItem{Title: "Move to Trash", Symbol: "trash", Run: func() { p.s.TrashQuery(q) }},
 	)
 }
 

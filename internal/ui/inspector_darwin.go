@@ -363,9 +363,9 @@ func (p *InspectorPane) valueMenu(item uint64) []appkit.MenuItem {
 	}
 
 	return []appkit.MenuItem{
-		{Title: "Copy Value", Run: func() { appkit.CopyToPasteboard(n.Display) }},
-		{Title: "Copy Path", Run: func() { appkit.CopyToPasteboard(n.Path) }},
-		{Title: "Insert Path in Editor", Run: func() { p.s.Editor.InsertText(n.Path) }},
+		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(n.Display) }},
+		{Title: "Copy Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(n.Path) }},
+		{Title: "Insert Path in Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(n.Path) }},
 	}
 }
 
@@ -1020,9 +1020,9 @@ func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {
 	path := p.schemaSrc.path(item)
 
 	return []appkit.MenuItem{
-		{Title: "Insert Field Name", Run: func() { p.s.Editor.InsertText(path) }},
-		{Title: "Copy Field Name", Run: func() { appkit.CopyToPasteboard(f.Name) }},
-		{Title: "Copy Field Path", Run: func() { appkit.CopyToPasteboard(path) }},
+		{Title: "Insert Field Name", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(path) }},
+		{Title: "Copy Field Name", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(f.Name) }},
+		{Title: "Copy Field Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(path) }},
 	}
 }
 
@@ -1033,13 +1033,13 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Copy Value", Run: func() { appkit.CopyToPasteboard(r.Value) }},
-		{Title: "Copy Property and Value", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},
+		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }},
+		{Title: "Copy Property and Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},
 	}
 
 	if r.Mono && strings.Contains(r.Value, "\n") {
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-			Title: "Open in Editor", Run: func() { p.s.Editor.AppendText(strings.TrimRight(r.Value, ";") + ";") },
+			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { p.s.Editor.AppendText(strings.TrimRight(r.Value, ";") + ";") },
 		})
 	}
 

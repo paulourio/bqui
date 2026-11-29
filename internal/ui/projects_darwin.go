@@ -37,9 +37,9 @@ func (s *Shell) addProjectMenu() appkit.MenuItem {
 		items = append(items, appkit.MenuItem{})
 	}
 
-	items = append(items, appkit.MenuItem{Title: "Other…", Run: s.promptAddProject})
+	items = append(items, appkit.MenuItem{Title: "Other…", Symbol: "ellipsis.circle", Run: s.promptAddProject})
 
-	return appkit.MenuItem{Title: "Add Project", Submenu: &appkit.Menu{Title: "Add Project", Items: items}}
+	return appkit.MenuItem{Title: "Add Project", Symbol: "plus.circle", Submenu: &appkit.Menu{Title: "Add Project", Items: items}}
 }
 
 func (s *Shell) promptAddProject() {

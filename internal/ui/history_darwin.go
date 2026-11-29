@@ -344,22 +344,22 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Open Query in Editor", Run: func() { p.openInEditor(i) }},
-		{Title: "Run Again", Run: func() { p.s.RunJobAgain(r.Ref, r.SQL) }},
+		{Title: "Open Query in Editor", Symbol: "square.and.pencil", Run: func() { p.openInEditor(i) }},
+		{Title: "Run Again", Symbol: "play", Run: func() { p.s.RunJobAgain(r.Ref, r.SQL) }},
 	}
 
 	items = append(items,
-		appkit.MenuItem{Title: "Show Results", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
-		appkit.MenuItem{Title: "Show Details", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
+		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
+		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
 	)
 
 	if r.State == "running" || r.State == "pending" {
-		items = append(items, appkit.MenuItem{Title: "Cancel Job", Run: func() { p.s.CancelJob(r.Ref) }})
+		items = append(items, appkit.MenuItem{Title: "Cancel Job", Symbol: "xmark.octagon", Run: func() { p.s.CancelJob(r.Ref) }})
 	}
 
 	return append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Copy Job ID", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},
-		appkit.MenuItem{Title: "Open in BigQuery Console", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
+		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},
+		appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
 	)
 }
 

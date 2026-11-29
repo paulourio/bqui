@@ -148,24 +148,24 @@ func (p *WorkbooksPane) jobMenu(id uint64) ([]appkit.MenuItem, bool) {
 	r, ok := p.job(id)
 	if !ok {
 		if id == jobsGroupID || id == jobsEmptyID || id == jobsMoreID {
-			return []appkit.MenuItem{{Title: "Refresh Job History", Run: p.ReloadJobs}}, true
+			return []appkit.MenuItem{{Title: "Refresh Job History", Symbol: "arrow.clockwise", Run: p.ReloadJobs}}, true
 		}
 
 		return nil, false
 	}
 
 	return []appkit.MenuItem{
-		{Title: "Open SQL", Run: func() { p.s.OpenJobDoc(r) }},
-		{Title: "Save to Workbook", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
+		{Title: "Open SQL", Symbol: "doc.text", Run: func() { p.s.OpenJobDoc(r) }},
+		{Title: "Save to Workbook", Symbol: "tray.and.arrow.down", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
 		{},
-		{Title: "Show Results", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
-		{Title: "Show Details", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
+		{Title: "Show Results", Symbol: "tablecells", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
+		{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
 		{},
-		{Title: "Copy Job ID", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},
-		{Title: "Copy SQL", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
-		{Title: "Open in BigQuery Console", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
+		{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }},
+		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
+		{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(jobConsoleURL(r)) }},
 		{},
-		{Title: "Refresh Job History", Run: p.ReloadJobs},
+		{Title: "Refresh Job History", Symbol: "arrow.clockwise", Run: p.ReloadJobs},
 	}, true
 }
 

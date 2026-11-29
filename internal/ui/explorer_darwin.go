@@ -207,30 +207,30 @@ func (p *ExplorerPane) menu(id uint64) []appkit.MenuItem {
 		return []appkit.MenuItem{p.s.addProjectMenu()}
 	}
 
-	copyID := appkit.MenuItem{Title: "Copy ID", Run: func() { appkit.CopyToPasteboard(info.FullID()) }}
-	copySQL := appkit.MenuItem{Title: "Copy SQL Reference", Run: func() { appkit.CopyToPasteboard(info.SQLName()) }}
-	console := appkit.MenuItem{Title: "Open in BigQuery Console", Run: func() { appkit.OpenURL(consoleURL(info)) }}
-	refresh := appkit.MenuItem{Title: "Refresh", Run: func() { p.Model.Refresh(id); p.Outline.Expand(id, false) }}
+	copyID := appkit.MenuItem{Title: "Copy ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(info.FullID()) }}
+	copySQL := appkit.MenuItem{Title: "Copy SQL Reference", Symbol: "chevron.left.forwardslash.chevron.right", Run: func() { appkit.CopyToPasteboard(info.SQLName()) }}
+	console := appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(consoleURL(info)) }}
+	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: func() { p.Model.Refresh(id); p.Outline.Expand(id, false) }}
 
 	switch info.Kind {
 	case app.KindProject:
 		return []appkit.MenuItem{
 			refresh,
 			{},
-			{Title: "Use as Billing Project", Run: func() { p.s.SetBillingProject(info.Project) }},
-			{Title: "Unpin Project", Run: func() { p.s.UnpinProject(info.Project) }},
+			{Title: "Use as Billing Project", Symbol: "creditcard", Run: func() { p.s.SetBillingProject(info.Project) }},
+			{Title: "Unpin Project", Symbol: "pin.slash", Run: func() { p.s.UnpinProject(info.Project) }},
 			p.s.addProjectMenu(),
 			{},
 			copyID, console,
 		}
 	case app.KindDataset:
-		star := "Add to Starred"
+		star, starSymbol := "Add to Starred", "star"
 		if p.Model.IsStarred(id) {
-			star = "Remove from Starred"
+			star, starSymbol = "Remove from Starred", "star.slash"
 		}
 
 		return []appkit.MenuItem{
-			{Title: star, Run: func() { p.ToggleStar(info) }},
+			{Title: star, Symbol: starSymbol, Run: func() { p.ToggleStar(info) }},
 			{},
 			refresh,
 			{},
@@ -239,25 +239,25 @@ func (p *ExplorerPane) menu(id uint64) []appkit.MenuItem {
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
 		app.KindSnapshot, app.KindShardGroup:
 		items := []appkit.MenuItem{
-			{Title: "Query", Run: func() { p.s.Editor.AppendText(selectStar(info)) }},
-			{Title: "Insert Reference", Run: func() { p.s.Editor.InsertText(info.SQLName()) }},
+			{Title: "Query", Symbol: "magnifyingglass", Run: func() { p.s.Editor.AppendText(selectStar(info)) }},
+			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(info.SQLName()) }},
 		}
 
 		// Storage Read API previews cover native tables, snapshots and shards.
 		if info.Kind == app.KindTable || info.Kind == app.KindSnapshot || info.Kind == app.KindShardGroup {
-			items = append(items, appkit.MenuItem{Title: "Preview", Run: func() { p.s.Preview(info) }})
+			items = append(items, appkit.MenuItem{Title: "Preview", Symbol: "eye", Run: func() { p.s.Preview(info) }})
 
 			if p.s.opts.Storage != nil {
 				items = append(items, p.s.exportMenu("Export Table", tableExportSource(info)))
 			}
 		}
 
-		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Run: func() { p.s.RefreshMetadata(info) }})
+		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Symbol: "arrow.clockwise", Run: func() { p.s.RefreshMetadata(info) }})
 
 		return append(items, appkit.MenuItem{}, copyID, copySQL, console)
 	case app.KindRoutine:
 		return []appkit.MenuItem{
-			{Title: "Insert Reference", Run: func() { p.s.Editor.InsertText(info.SQLName()) }},
+			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(info.SQLName()) }},
 			{},
 			copyID, copySQL, console,
 		}

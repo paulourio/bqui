@@ -211,9 +211,9 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Insert This SQL into the Editor", Run: func() { p.s.Editor.AppendText(r.SQL) }},
-		{Title: "Run Again", Run: func() { p.RunAgain(i) }},
-		{Title: "Copy SQL", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
+		{Title: "Insert This SQL into the Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.AppendText(r.SQL) }},
+		{Title: "Run Again", Symbol: "play", Run: func() { p.RunAgain(i) }},
+		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
 	}
 
 	if r.JobID == "" {
@@ -223,10 +223,10 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	row := app.JobRow{Ref: bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location}}
 
 	return append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Show Results", Run: func() { p.openResults(i) }},
-		appkit.MenuItem{Title: "Show Details", Run: func() { p.s.Inspector.ShowJob(row.Ref) }},
-		appkit.MenuItem{Title: "Copy Job ID", Run: func() { appkit.CopyToPasteboard(r.JobID) }},
-		appkit.MenuItem{Title: "Open in BigQuery Console", Run: func() { appkit.OpenURL(jobConsoleURL(row)) }},
+		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.openResults(i) }},
+		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(row.Ref) }},
+		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.JobID) }},
+		appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(jobConsoleURL(row)) }},
 	)
 }
 

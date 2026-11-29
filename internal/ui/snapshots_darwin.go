@@ -62,7 +62,7 @@ func (p *WorkbooksPane) snapshotsItem(q store.Query) appkit.MenuItem {
 		items = append(items, it)
 	}
 
-	return appkit.MenuItem{Title: "Snapshots", Submenu: &appkit.Menu{Title: "Snapshots", Items: items}}
+	return appkit.MenuItem{Title: "Snapshots", Symbol: "camera", Submenu: &appkit.Menu{Title: "Snapshots", Items: items}}
 }
 
 // RestoreSnapshot puts snapshot e of query q in the editor, opening q
