@@ -1004,6 +1004,19 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Open:**
   - A check on a real trackpad: the editor's ⌘-scroll does not filter inertia, since the page sees no scroll phase.
 
+**Icons (2026-11-29):** menus, job states and the app itself had placeholder icons or none. Built on master `72e9aaa` in `worktree-feat+icons`, where `make vm-test`, `make vm-smoke` (221 checks) and `make vm-restore` (36 checks) passed in the VM, then rebased onto `61f494f` with the document tables round, whose gates cover both.
+
+- **Done:**
+  - **Menu symbols:** every command in the main menu and the context menus shows an SF Symbol, the same one wherever an action recurs (`27d5cb1`, `83cc1d5`). Lists of names (themes, projects, export formats, snapshots, move targets) stay plain.
+    - The test `TestSymbolsResolve` checks every symbol name in `internal/ui` against macOS, so a typo fails `make vm-test`. The `menu-symbols` smoke check fails on any main-menu item without an image (`5bdf36f`).
+  - **Job states:** History's scopes show the Job History tree's symbols instead of the glyphs ✓ ✕ … ◷, with the error or the state as a tooltip. A run that is reading its results gets its own symbol (`c26c160`, `e728bf5`).
+  - **App icon:** `bqui.app` ships `AppIcon.icns` (`267f944`). The artwork is the "Run" concept: SQL over a results grid with a teal run button, chosen from three rounds of concepts. A simplified version fills the 16 and 32 pt slots.
+    - Only the three Retina slots ship (32, 64 and 1024 px, 104 KiB). macOS scales the closest image for other sizes, including on a 1x external display.
+    - The SVG sources live in `tools/bundle/appicon`. The target `make app-icon` renders them with `rsvg-convert` and recompresses them losslessly with `zopflipng`, and the bundle tests fail when an SVG changes without a re-render.
+- **Open:**
+  - A look at the menus on screen. The checks prove every item has an image, not how the images read.
+  - The tinted and clear icon styles of macOS 26 need an Icon Composer file compiled by Xcode. macOS derives them from the `.icns`; check how that looks on hardware.
+
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
   - A syntax error from BigQuery should say "Syntax error" and keep the server's message. The other error kinds need better titles too.
