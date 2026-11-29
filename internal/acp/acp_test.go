@@ -783,6 +783,70 @@ func TestSupervisorIdleStop(t *testing.T) {
 	waitDead(t, sess.Agent())
 }
 
+// StopWhenIdle stops the process when its last session closes; a long
+// timeout keeps it (control).
+func TestSupervisorStopWhenIdle(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name    string
+		timeout time.Duration
+		stops   bool
+	}{{"stop when idle", StopWhenIdle, true}, {"keep warm", time.Hour, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t, fakeacp.Script{SessionCaps: []string{"delete"}})
+			s := NewSupervisor(SupervisorConfig{Command: f.cmd, IdleTimeout: c.timeout})
+			t.Cleanup(s.Stop)
+
+			a, err := s.Open(t.Context(), SessionParams{Cwd: f.cmd.Dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			b, err := s.Open(t.Context(), SessionParams{Cwd: f.cmd.Dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if s.Pid() == 0 {
+				t.Fatal("no pid while running")
+			}
+
+			a.Close(t.Context())
+			time.Sleep(300 * time.Millisecond)
+
+			if !b.Agent().Alive() {
+				t.Fatal("stopped with a session still open")
+			}
+
+			b.Close(t.Context())
+
+			if c.stops {
+				waitDead(t, b.Agent())
+
+				if s.Pid() != 0 {
+					t.Error("pid after stop")
+				}
+
+				// The delete went out before the process stopped.
+				if n := strings.Count(strings.Join(f.methods(t), " "), "session/delete"); n != 2 {
+					t.Errorf("%d session/delete calls, want 2", n)
+				}
+
+				return
+			}
+
+			time.Sleep(500 * time.Millisecond)
+
+			if !b.Agent().Alive() {
+				t.Error("a one-hour keep-warm stopped at once")
+			}
+		})
+	}
+}
+
 func TestRing(t *testing.T) {
 	t.Parallel()
 

@@ -151,7 +151,14 @@ func (s *Session) close(ctx context.Context) {
 	s.agent.mu.Lock()
 	s.agent.sessions--
 	s.agent.lastUse = time.Now()
+	idle, onIdle := s.agent.sessions == 0 && s.agent.active == 0, s.agent.onIdle
 	s.agent.mu.Unlock()
+
+	// The supervisor hears of the last close after the session is deleted,
+	// so stopping the process never cuts the delete short.
+	if idle && onIdle != nil {
+		defer onIdle()
+	}
 
 	if !s.agent.Alive() {
 		return

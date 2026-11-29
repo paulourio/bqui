@@ -15,6 +15,10 @@ const (
 	DefaultFailureWindow = time.Minute
 )
 
+// StopWhenIdle is the SupervisorConfig.IdleTimeout that stops the process as
+// soon as its last session closes and no turn runs.
+const StopWhenIdle time.Duration = -1
+
 // SupervisorConfig configures a Supervisor. Zero durations and counts take
 // the defaults above.
 type SupervisorConfig struct {
@@ -23,7 +27,7 @@ type SupervisorConfig struct {
 	// StartTimeout bounds starting the process plus session/new.
 	StartTimeout time.Duration
 	// IdleTimeout stops the process after this long with no open session
-	// and no turn.
+	// and no turn; StopWhenIdle stops it at once.
 	IdleTimeout time.Duration
 	// MaxFailures failed starts within FailureWindow make Open fail with
 	// KindUnavailable until Reset.
@@ -51,7 +55,7 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 		cfg.StartTimeout = DefaultStartTimeout
 	}
 
-	if cfg.IdleTimeout <= 0 {
+	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = DefaultIdleTimeout
 	}
 
@@ -126,9 +130,24 @@ func (s *Supervisor) adopt(a *Agent, gen int, sess *Session) (*Session, error) {
 		return nil, &Error{Kind: KindCanceled, Agent: a.name, Message: "settings changed"}
 	}
 
+	a.setOnIdle(s.checkIdle)
 	s.armIdle()
 
 	return sess, nil
+}
+
+// Pid is the running agent's process ID, which is also its process
+// group, or 0 when none runs.
+func (s *Supervisor) Pid() int {
+	s.mu.Lock()
+	a := s.agent
+	s.mu.Unlock()
+
+	if a == nil || !a.Alive() {
+		return 0
+	}
+
+	return a.cmd.Process.Pid
 }
 
 // failed classifies a start or session/new failure and records it.
@@ -227,6 +246,10 @@ func (s *Supervisor) armIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.cfg.IdleTimeout < 0 {
+		return // the agent calls checkIdle when its last session closes
+	}
+
 	if s.idle == nil {
 		s.idle = time.AfterFunc(s.cfg.IdleTimeout, s.checkIdle)
 
@@ -252,7 +275,9 @@ func (s *Supervisor) checkIdle() {
 	left := s.cfg.IdleTimeout - time.Since(last)
 	if !idle || left > 0 {
 		s.mu.Lock()
-		s.idle.Reset(max(left, time.Second))
+		if s.idle != nil {
+			s.idle.Reset(max(left, time.Second))
+		}
 		s.mu.Unlock()
 
 		return

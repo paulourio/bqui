@@ -105,8 +105,10 @@ type Agent struct {
 	lastUse  time.Time
 	active   int // turns in progress, including cancelled ones still draining
 	sessions int // sessions not yet closed
-	initOK   bool
-	fail     *Error // why the reader stopped early, when it chose to
+	// onIdle, set by the supervisor, hears that the last session closed.
+	onIdle func()
+	initOK bool
+	fail   *Error // why the reader stopped early, when it chose to
 
 	readerDone chan struct{}
 	exitDone   chan struct{}
@@ -291,6 +293,12 @@ func (a *Agent) StderrTail() []string { return a.stderr.tail(stderrTailLines) }
 
 // idleSince reports when the agent was last used, and false while a turn
 // is in progress or a session is open.
+func (a *Agent) setOnIdle(fn func()) {
+	a.mu.Lock()
+	a.onIdle = fn
+	a.mu.Unlock()
+}
+
 func (a *Agent) idleSince() (time.Time, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
