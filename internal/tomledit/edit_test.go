@@ -1,0 +1,214 @@
+package tomledit
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+const userFile = `# Your bqlang settings.
+# A header comment.
+
+[format]
+keyword_style = "lower_case"   # my preference
+soft_max_cols = 100
+
+# Lint section, with a comment above.
+[lint]
+select = [
+  "DEFAULT",  # the defaults
+  "BQP",
+]
+note = """
+[not.a.header]
+x = 1 # not a comment
+"""
+
+[ui.editor]
+minimap = false
+`
+
+func split(p string) []string { return strings.Split(p, ".") }
+
+// changedLines returns the old and new lines between the common prefix and
+// suffix, the only part an edit may touch.
+func changedLines(a, b string) (removed, added []string) {
+	al, bl := strings.SplitAfter(a, "\n"), strings.SplitAfter(b, "\n")
+
+	i := 0
+	for i < len(al) && i < len(bl) && al[i] == bl[i] {
+		i++
+	}
+
+	j := 0
+	for j < len(al)-i && j < len(bl)-i && al[len(al)-1-j] == bl[len(bl)-1-j] {
+		j++
+	}
+
+	return al[i : len(al)-j], bl[i : len(bl)-j]
+}
+
+func TestSet(t *testing.T) {
+	cases := []struct {
+		name, src, path string
+		value           any
+		old, new        []string // the only lines that may differ
+	}{
+		{
+			name: "existing key keeps its comment", src: userFile, path: "format.keyword_style", value: "UPPER_CASE",
+			old: []string{"keyword_style = \"lower_case\"   # my preference\n"},
+			new: []string{"keyword_style = \"UPPER_CASE\"   # my preference\n"},
+		},
+		{
+			name: "multi-line array becomes one line", src: userFile, path: "lint.select", value: []string{"ALL"},
+			old: []string{"select = [\n", "  \"DEFAULT\",  # the defaults\n", "  \"BQP\",\n", "]\n"},
+			new: []string{"select = [\"ALL\"]\n"},
+		},
+		{
+			name: "new key after the last key of its table", src: userFile, path: "format.indentation", value: int64(4),
+			new: []string{"indentation = 4\n"},
+		},
+		{
+			name: "multi-line string is not a header", src: userFile, path: "ui.editor.tab_size", value: int64(4),
+			new: []string{"tab_size = 4\n"},
+		},
+		{
+			name: "new table at the end", src: userFile, path: "cost.max_bytes_billed", value: "50 GB",
+			new: []string{"\n", "[cost]\n", "max_bytes_billed = \"50 GB\"\n"},
+		},
+		{
+			name: "top-level key goes before the first section", src: userFile, path: "extends", value: "..",
+			new: []string{"extends = \"..\"\n", "\n"},
+		},
+		{
+			name: "dotted keys under a table", src: "[ui]\neditor.minimap = true\n", path: "ui.editor.rulers", value: []int64{80, 120},
+			new: []string{"editor.rulers = [80, 120]\n"},
+		},
+		{
+			name: "top-level dotted key", src: "format.indentation = 2\n", path: "format.keyword_style", value: "AS_IS",
+			new: []string{"format.keyword_style = \"AS_IS\"\n"},
+		},
+		{
+			name: "empty file", src: "", path: "labels.team", value: "growth",
+			new: []string{"[labels]\n", "team = \"growth\"\n"},
+		},
+		{
+			name: "last line without newline", src: "[labels]\nteam = \"a\"", path: "labels.owner", value: "pat",
+			old: []string{"team = \"a\""}, new: []string{"team = \"a\"\n", "owner = \"pat\"\n"},
+		},
+		{
+			name: "quoted key", src: "[lint.severity]\n\"BQP001\" = \"error\"\n", path: "lint.severity.BQP001", value: "off",
+			old: []string{"\"BQP001\" = \"error\"\n"}, new: []string{"\"BQP001\" = \"off\"\n"},
+		},
+		{
+			name: "indented key keeps its indentation", src: "[format]\n  indentation = 2\n", path: "format.soft_max_cols", value: int64(90),
+			new: []string{"  soft_max_cols = 90\n"},
+		},
+		{
+			name: "CRLF line endings", src: "[format]\r\nindentation = 2\r\n", path: "format.soft_max_cols", value: int64(90),
+			new: []string{"soft_max_cols = 90\r\n"},
+		},
+		{
+			name: "literal strings and a float", src: "[cost]\nwarn_above = '$5' # dollars\n", path: "cost.price_per_tib", value: 6.25,
+			new: []string{"price_per_tib = 6.25\n"},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := Set([]byte(c.src), split(c.path), c.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			old, nw := changedLines(c.src, string(out))
+			if strings.Join(old, "") != strings.Join(c.old, "") || strings.Join(nw, "") != strings.Join(c.new, "") {
+				t.Fatalf("changed\n%q\nto\n%q\nwant\n%q\nto\n%q\nresult:\n%s", old, nw, c.old, c.new, out)
+			}
+		})
+	}
+}
+
+func TestRemove(t *testing.T) {
+	out, err := Remove([]byte(userFile), split("lint.select"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old, nw := changedLines(userFile, string(out))
+	if len(nw) != 0 || len(old) != 4 || old[0] != "select = [\n" {
+		t.Fatalf("removed %q, added %q", old, nw)
+	}
+
+	same, err := Remove([]byte(userFile), split("format.indentation"))
+	if err != nil || string(same) != userFile {
+		t.Fatalf("removing a missing key changed the file: %v", err)
+	}
+}
+
+func TestRefusesKeysEditedAsText(t *testing.T) {
+	cases := []struct{ src, path string }{
+		{"[labels]\nteam = \"a\"\nx = { y = 1 }\n", "labels.x.y"},
+		{"[labels]\nx = { y = 1 }\n", "labels.x"},
+		{"[[format.styles]]\nname = \"dbt\"\n", "format.styles.name"},
+		{"rulers = [1]\n", "rulers.x"},
+	}
+
+	for _, c := range cases {
+		if _, err := Set([]byte(c.src), split(c.path), int64(2)); !errors.Is(err, ErrNotEditable) {
+			t.Errorf("Set %s in %q: err = %v", c.path, c.src, err)
+		}
+
+		if _, err := Remove([]byte(c.src), split(c.path)); !errors.Is(err, ErrNotEditable) {
+			t.Errorf("Remove %s in %q: err = %v", c.path, c.src, err)
+		}
+	}
+}
+
+func TestRejectsBadInput(t *testing.T) {
+	if _, err := Set([]byte("[format\n"), split("format.x"), true); err == nil {
+		t.Error("an invalid document must be refused")
+	}
+
+	if _, err := Set([]byte(""), split("labels.x"), map[string]any{"a": 1}); err == nil {
+		t.Error("a table value must be refused")
+	}
+
+	if _, err := Set([]byte(""), nil, true); err == nil {
+		t.Error("an empty path must be refused")
+	}
+}
+
+func TestLocate(t *testing.T) {
+	cases := map[string]int{
+		"format.soft_max_cols": 6,
+		"format.indentation":   4, // absent: its table's header
+		"lint.severity.BQP001": 9,
+		"cost.warn_above":      0,
+	}
+
+	for path, want := range cases {
+		if got := Locate([]byte(userFile), split(path)); got != want {
+			t.Errorf("Locate(%s) = %d, want %d", path, got, want)
+		}
+	}
+}
+
+func TestLargeDocumentIsLinear(t *testing.T) {
+	var b strings.Builder
+
+	b.WriteString("[labels]\n")
+
+	for i := 0; b.Len() < 1<<20; i++ {
+		b.WriteString("k")
+		b.WriteString(strings.Repeat("x", i%7))
+		b.WriteString(strings.Repeat("y", i/7%50))
+		b.WriteString("_")
+		b.WriteString(strings.Repeat("z", i/350))
+		b.WriteString(" = \"v\"\n")
+	}
+
+	if _, err := Set([]byte(b.String()), split("labels.new"), "v"); err != nil {
+		t.Fatal(err)
+	}
+}
