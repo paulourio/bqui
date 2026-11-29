@@ -12,6 +12,9 @@
   var MODEL_DISPOSE_DELAY_MS = 3000;
   var FONT_FAMILY = '"bqui mono", ui-monospace, Menlo, monospace';
   var FONT_LOAD_TIMEOUT_MS = 3000;
+  // ⌘-scroll units: WebKit's pixels per wheel line, and a page's worth.
+  var WHEEL_LINE_PIXELS = 40;
+  var WHEEL_PAGE_PIXELS = 800;
   var CHANGE_DEBOUNCE_MS = 300;
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
@@ -463,6 +466,10 @@
       case 'probeOptions':
         window.bqui.optionsProbe();
         break;
+      case 'setFontSize':
+        // p: { fontSize } — the zoomed size (View ▸ Zoom In, ⌘-scroll).
+        if (p.fontSize > 0) ed.updateOptions({ fontSize: p.fontSize });
+        break;
       case 'snippets':
         state.snippets = (p && p.snippets) || [];
         break;
@@ -645,6 +652,7 @@
         rulers: ed.getOption(O.rulers).map(function (r) { return r.column; }),
         wordWrap: ed.getOption(O.wordWrap),
         tabSize: model.getOptions().tabSize,
+        fontSize: ed.getOption(O.fontSize),
         uri: model.uri.toString(true),
       });
     },
@@ -992,6 +1000,19 @@
       glyphMargin: true,
     });
     state.editor = ed;
+
+    // ⌘-scroll zooms the editor's text: Go owns the zoom level, so the
+    // distance goes there instead of to Monaco (its mouseWheelZoom stays
+    // off). WebKit reports trackpad pixels, and a mouse wheel line as
+    // WHEEL_LINE_PIXELS (Go's app.ZoomLinePoints); positive zooms in.
+    document.getElementById('editor').addEventListener('wheel', function (e) {
+      if (!e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var unit = e.deltaMode === 1 ? WHEEL_LINE_PIXELS : e.deltaMode === 2 ? WHEEL_PAGE_PIXELS : 1;
+      var dy = -e.deltaY * unit;
+      if (dy) app('zoomScroll', { dy: dy });
+    }, { capture: true, passive: false });
 
     state.isDark = function () { return state.mode === 'dark' || (state.mode !== 'light' && dark.matches); };
     dark.addEventListener('change', function () { applyTheme(); });

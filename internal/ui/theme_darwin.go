@@ -64,12 +64,11 @@ func (s *Shell) ApplyTheme(name string) {
 
 	appkit.SetGridFontSize(t.Fonts.GridSize)
 
-	h := max(minGridRowHeight, t.Fonts.GridSize+gridRowPadding)
-	s.Results.Table.SetRowHeight(h)
-	s.JSON.Table.SetRowHeight(h)
+	h := gridRowHeight(t.Fonts.GridSize)
 	s.History.Table.SetRowHeight(h)
 	s.Runs.Table.SetRowHeight(h)
-	s.Inspector.PreviewPane().Table.SetRowHeight(h)
+	// The editor, results and preview: the theme's sizes at their zoom.
+	s.applyZoom()
 
 	s.restyle()
 

@@ -168,6 +168,23 @@ func TestStateCapsRestoredExpansion(t *testing.T) {
 	}
 }
 
+// Zoom levels load no data, so a safe launch keeps them; a launch from the
+// default layout returns every pane to Actual Size.
+func TestStateRestoresZoom(t *testing.T) {
+	saved := store.UIState{Results: &store.ResultsRef{Project: "p", JobID: "j"}}
+	Zoom{Editor: 2, Results: -1, Preview: 3}.Save(&saved)
+
+	for mode, want := range map[RestoreMode]Zoom{
+		RestoreAll:  {Editor: 2, Results: -1, Preview: 3},
+		RestoreSafe: {Editor: 2, Results: -1, Preview: 3},
+		RestoreNone: {},
+	} {
+		if got := ZoomOf(launchState(saved, mode)); got != want {
+			t.Errorf("mode %v: zoom %+v, want %+v", mode, got, want)
+		}
+	}
+}
+
 func TestStateWithoutDatabase(t *testing.T) {
 	s, err := OpenState(StateOptions{})
 	if err != nil {

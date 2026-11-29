@@ -50,6 +50,9 @@ type MenuItem struct {
 	// AppKit calls it on every validation pass: read cached state only.
 	// It is not combined with WorksWhenModal.
 	Enabled func() bool
+	// Hidden keeps the item out of the menu while its key equivalent
+	// still works: a second shortcut for the item above it.
+	Hidden bool
 }
 
 func (it MenuItem) separator() bool {
@@ -150,6 +153,14 @@ func buildItem(it MenuItem) objc.ID {
 
 	if it.Submenu != nil {
 		objc.Msg(mi, "setSubmenu:", buildMenu(it.Submenu))
+	}
+
+	if it.Hidden {
+		objc.Msg(mi, "setHidden:", true)
+
+		if objc.Send[bool](mi, "respondsToSelector:", objc.Sel("setAllowsKeyEquivalentWhenHidden:")) {
+			objc.Msg(mi, "setAllowsKeyEquivalentWhenHidden:", true)
+		}
 	}
 
 	return mi

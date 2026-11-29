@@ -172,6 +172,11 @@ type Shell struct {
 	// run the editor asked for (runerrors_darwin.go).
 	lastCost  app.DocCost
 	editorRun *editorRun
+
+	// zoom is each pane's font zoom level; zoomWheels accumulate their
+	// ⌘-scrolls (zoom_darwin.go).
+	zoom       app.Zoom
+	zoomWheels [app.ZoomPreview + 1]app.ZoomWheel
 }
 
 // NewShell builds the application menu, main window, toolbar and panes.
@@ -263,6 +268,7 @@ func NewShell(opts Options) (*Shell, error) {
 	s.Job = newJobPane(opts.Jobs)
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
+	s.wireZoom()
 	s.Runner = app.NewRunner(app.RunnerOptions{
 		Backend:  opts.Queries,
 		Metadata: opts.Backend,
@@ -555,6 +561,12 @@ func (s *Shell) menus() []appkit.Menu {
 		{Title: "View", Items: []appkit.MenuItem{
 			{Title: "Toggle Sidebar", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
 			{Title: "Toggle Inspector", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
+			{},
+			{Title: "Zoom In", Key: "+", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
+			// ⌘= (the + key without Shift) does not match "+".
+			{Title: "Zoom In (=)", Key: "=", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }, Hidden: true},
+			{Title: "Zoom Out", Key: "-", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},
+			{Title: "Actual Size", Key: "0", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
 			{},
 			{Title: "History", ID: "bqui.showHistory", Run: s.ShowHistory},
 			{Title: "Refresh All Table Metadata", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},

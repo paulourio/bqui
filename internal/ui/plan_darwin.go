@@ -217,6 +217,8 @@ func msShort(v int64) string {
 type GraphPane struct {
 	View   objc.ID
 	Canvas objc.ID
+	// Scroll holds the canvas: pinch and ⌘-scroll zoom it.
+	Scroll objc.ID
 	// Hot is the heat color for the busiest stage (theme; nil = default).
 	Hot objc.ID
 
@@ -225,19 +227,36 @@ type GraphPane struct {
 	layout   plan.Layout
 	selected int64
 	note     objc.ID
+	minimap  *graphMinimap
 }
 
 func newGraphPane(s *Shell) *GraphPane {
 	g := &GraphPane{s: s, selected: -1}
 	g.Canvas = appkit.NewCanvas(g)
-	scroll := appkit.MagnifyingScroll(g.Canvas, 0.2, 2.0)
+	g.Scroll = appkit.MagnifyingScroll(g.Canvas, 0.2, 2.0)
 	g.note = appkit.SecondaryLabel(noPlan)
 
 	g.View = appkit.NewView()
-	appkit.AddFilling(g.View, scroll, 0)
+	appkit.AddFilling(g.View, g.Scroll, 0)
 	appkit.AddCenteredWrapping(g.View, g.note, 16)
+	g.minimap = newGraphMinimap(g) // above the canvas
 
 	return g
+}
+
+// heatColors returns the colors of an idle and of the busiest stage.
+func (g *GraphPane) heatColors() (base, hot objc.ID) {
+	hot = appkit.RGB(0.95, 0.45, 0.15, 1)
+	if g.Hot != objc.Nil {
+		hot = g.Hot
+	}
+
+	return appkit.SystemColor("controlBackgroundColor"), hot
+}
+
+// heat is a stage's fill: its share of the busiest stage's slot time.
+func heat(base, hot objc.ID, slotMs int64, maxSlot float64) objc.ID {
+	return appkit.Blend(base, hot, 0.7*float64(slotMs)/maxSlot)
 }
 
 // SetPlan lays out and shows a plan (nil shows the placeholder).
@@ -254,6 +273,7 @@ func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	}
 
 	appkit.SetNeedsDisplay(g.Canvas)
+	g.minimap.update()
 }
 
 // Nodes reports how many nodes are laid out (smoke checks).
@@ -283,11 +303,7 @@ func (g *GraphPane) Draw(appkit.Rect) {
 		appkit.StrokeCurve(appkit.Point(e.A), appkit.Point(e.B), 1.5, edge)
 	}
 
-	base := appkit.SystemColor("controlBackgroundColor")
-	hot := appkit.RGB(0.95, 0.45, 0.15, 1)
-	if g.Hot != objc.Nil {
-		hot = g.Hot
-	}
+	base, hot := g.heatColors()
 	border := appkit.SystemColor("separatorColor")
 	accent := appkit.SystemColor("controlAccentColor")
 	label := appkit.SystemColor("labelColor")
@@ -300,8 +316,7 @@ func (g *GraphPane) Draw(appkit.Rect) {
 		n := g.layout.Nodes[st.ID]
 		r := appkit.MakeRect(n.X, n.Y, plan.NodeWidth, plan.NodeHeight)
 
-		// Heat: share of the busiest stage's slot time.
-		appkit.FillRoundedRect(r, 8, appkit.Blend(base, hot, 0.7*float64(st.SlotMs)/maxSlot))
+		appkit.FillRoundedRect(r, 8, heat(base, hot, st.SlotMs, maxSlot))
 
 		width, color := 1.0, border
 		if st.ID == g.selected {

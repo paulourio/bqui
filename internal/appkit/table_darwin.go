@@ -47,6 +47,11 @@ type TableOptions struct {
 	// until SetColumns or ResetColumnWidths. Fit bounds the measuring.
 	AutoFit bool
 	Fit     FitLimits
+	// OnCommandScroll, if set, receives the scrolls made with Command held
+	// instead of scrolling the table: dy is NSEvent's scrollingDeltaY, in
+	// points when precise (a trackpad) and in lines otherwise (a mouse
+	// wheel). The momentum after a trackpad swipe is dropped.
+	OnCommandScroll func(dy float64, precise bool)
 }
 
 // Table is a view-based NSTableView for large virtual grids.
@@ -73,6 +78,9 @@ type Table struct {
 	// cols are the columns as last set; fit is the auto-fit state.
 	cols []TableColumn
 	fit  tableFit
+
+	// fontSize is the table's own cell font size (0: the grid font size).
+	fontSize float64
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -110,7 +118,6 @@ const (
 
 var (
 	gridFontSize = 12.0
-	gridMonoSize = monoFontSize
 
 	tables          objc.Registry[*Table]
 	tableByView     objc.Registry[*Table]
@@ -133,6 +140,15 @@ var (
 
 				return true
 			}},
+			{Sel: "scrollWheel:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+				if t, ok := tableByView.Get(self); ok && t.commandScroll(objc.Send[uint64](event, "modifierFlags"),
+					objc.Send[float64](event, "scrollingDeltaY"), objc.Send[bool](event, "hasPreciseScrollingDeltas"),
+					objc.Send[uint64](event, "momentumPhase")) {
+					return
+				}
+
+				self.SendSuper(cmd, event)
+			}},
 		}
 	})
 
@@ -147,43 +163,76 @@ var (
 	spanAttrs   = map[objc.ID]objc.ID{}
 	heightLabel objc.ID
 
-	fontsOnce                         bool
-	fontRegular, fontItalic, fontMono objc.ID
-	// measureRegular and measureMono are retained {NSFont: font} attribute
-	// dictionaries for measuring text, rebuilt with the fonts.
-	measureRegular, measureMono objc.ID
+	// fontSets holds the cell fonts per size (bounded by maxFontSets).
+	fontSets = map[float64]*fontSet{}
 )
 
-// SetGridFontSize changes the grid and mono cell font size (tables must be
-// reloaded afterwards).
+// maxFontSets bounds fontSets: the grid size plus each zoomed table's
+// size. When full, every set is released and rebuilt on demand.
+const maxFontSets = 32
+
+// fontSet is the grid cell fonts at one size, with retained {NSFont: font}
+// attribute dictionaries for measuring text.
+type fontSet struct {
+	regular, italic, mono       objc.ID
+	measureRegular, measureMono objc.ID
+}
+
+// SetGridFontSize changes the cell font size of the tables without a size
+// of their own (they must be reloaded afterwards).
 func SetGridFontSize(size float64) {
-	if size <= 0 || size == gridFontSize {
-		return
-	}
-
-	gridFontSize, gridMonoSize = size, size-1
-
-	if fontsOnce {
-		fontsOnce = false
-
-		for _, f := range []objc.ID{fontRegular, fontItalic, fontMono, measureRegular, measureMono} {
-			objc.Release(f)
-		}
-
-		measureRegular, measureMono = objc.Nil, objc.Nil
-
-		clear(textHeights)
-
-		for _, a := range spanAttrs {
-			objc.Release(a)
-		}
-
-		clear(spanAttrs)
+	if size > 0 {
+		gridFontSize = size
 	}
 }
 
 // GridFontSize returns the current grid cell font size.
 func GridFontSize() float64 { return gridFontSize }
+
+// fontsAt returns the cell fonts for a regular font size (mono is one
+// point smaller).
+func fontsAt(size float64) *fontSet {
+	if fs, ok := fontSets[size]; ok {
+		return fs
+	}
+
+	if len(fontSets) >= maxFontSets {
+		releaseFontSets()
+	}
+
+	regular := objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedDigitSystemFontOfSize:weight:", size, 0.0))
+	mono := objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", size-1, 0.0))
+	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+	fs := &fontSet{
+		regular:        regular,
+		italic:         objc.Retain(objc.Msg(fm, "convertFont:toHaveTrait:", regular, italicFontMask)),
+		mono:           mono,
+		measureRegular: fontAttributes(regular),
+		measureMono:    fontAttributes(mono),
+	}
+	fontSets[size] = fs
+
+	return fs
+}
+
+// releaseFontSets drops every cached font set and the caches keyed by
+// their fonts. Text fields retain their own fonts, so cells keep drawing.
+func releaseFontSets() {
+	for _, fs := range fontSets {
+		for _, f := range []objc.ID{fs.regular, fs.italic, fs.mono, fs.measureRegular, fs.measureMono} {
+			objc.Release(f)
+		}
+	}
+
+	clear(fontSets)
+	clear(textHeights)
+
+	for _, a := range spanAttrs {
+		objc.Release(a)
+	}
+
+	clear(spanAttrs)
+}
 
 // attributed builds an attributed string from colored spans in one pass:
 // one string with the font and label color, then one color attribute per
@@ -330,6 +379,11 @@ func attributeKeys() (font, color objc.ID) {
 // MeasureGridTextWidth returns the rendered single-line width of text using
 // the grid's regular or mono font.
 func MeasureGridTextWidth(text string, mono bool) float64 {
+	return measureAt(gridFontSize, text, mono)
+}
+
+// measureAt measures text in the regular or mono cell font of size.
+func measureAt(size float64, text string, mono bool) float64 {
 	if text == "" {
 		return 0
 	}
@@ -337,11 +391,11 @@ func MeasureGridTextWidth(text string, mono bool) float64 {
 	var w float64
 
 	objc.WithPool(func() {
-		gridFonts()
+		fs := fontsAt(size)
 
-		attrs := measureRegular
+		attrs := fs.measureRegular
 		if mono {
-			attrs = measureMono
+			attrs = fs.measureMono
 		}
 
 		if attrs == objc.Nil {
@@ -359,18 +413,11 @@ func MeasureGridTextWidth(text string, mono bool) float64 {
 	return w
 }
 
+// gridFonts returns the cell fonts at the grid font size.
 func gridFonts() (regular, italic, mono objc.ID) {
-	if !fontsOnce {
-		fontsOnce = true
-		fontRegular = objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedDigitSystemFontOfSize:weight:", gridFontSize, 0.0))
-		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
-		fontItalic = objc.Retain(objc.Msg(fm, "convertFont:toHaveTrait:", fontRegular, italicFontMask))
-		fontMono = objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", gridMonoSize, 0.0))
-		measureRegular = fontAttributes(fontRegular)
-		measureMono = fontAttributes(fontMono)
-	}
+	fs := fontsAt(gridFontSize)
 
-	return fontRegular, fontItalic, fontMono
+	return fs.regular, fs.italic, fs.mono
 }
 
 // fontAttributes returns a retained {NSFont: font} dictionary (nil for a nil
@@ -809,15 +856,15 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 
 	tf := st.tf
 
-	regular, italic, mono := gridFonts()
+	fs := fontsAt(t.FontSize())
 
-	font := regular
+	font := fs.regular
 
 	switch {
 	case c.Italic:
-		font = italic
+		font = fs.italic
 	case c.Mono:
-		font = mono
+		font = fs.mono
 	}
 
 	if font != st.font {
@@ -929,6 +976,66 @@ func newGridCell(id objc.ID, rowH float64) objc.ID {
 	objc.Msg(cell, "setTextField:", tf)
 
 	return objc.Msg(cell, "autorelease")
+}
+
+// FontSize returns the table's cell font size.
+func (t *Table) FontSize() float64 {
+	if t.fontSize > 0 {
+		return t.fontSize
+	}
+
+	return gridFontSize
+}
+
+// SetFontSize gives the table its own cell font size (0: follow
+// SetGridFontSize) and redraws it. Columns the user sized by hand scale
+// with the font; auto-fit refits the others. The caller sets the row
+// height.
+func (t *Table) SetFontSize(size float64) {
+	checkReentrancy("table font size")
+
+	old := t.FontSize()
+	t.fontSize = max(size, 0)
+
+	now := t.FontSize()
+	if now == old {
+		return
+	}
+
+	t.fit.applying = true
+
+	for id := range t.fit.manual {
+		if w := t.ColumnWidth(id); w > 0 {
+			t.SetColumnWidth(id, w*now/old)
+		}
+	}
+
+	t.fit.applying = false
+
+	objc.Msg(t.View, "reloadData")
+	t.queueFit()
+}
+
+// commandScroll handles a scroll-wheel event's fields and reports whether
+// the table consumed it (Command held and OnCommandScroll set). Momentum
+// events are consumed without a call, so a swipe's inertia neither zooms
+// nor scrolls.
+func (t *Table) commandScroll(flags uint64, dy float64, precise bool, momentum uint64) bool {
+	if t.opts.OnCommandScroll == nil || flags&ModCommand == 0 {
+		return false
+	}
+
+	if momentum == 0 && dy != 0 {
+		t.opts.OnCommandScroll(dy, precise)
+	}
+
+	return true
+}
+
+// MeasureTextWidth returns the single-line width of text in the table's
+// regular or mono cell font.
+func (t *Table) MeasureTextWidth(text string, mono bool) float64 {
+	return measureAt(t.FontSize(), text, mono)
 }
 
 // SetRowHeight changes the row height (for a new grid font size).

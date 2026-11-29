@@ -26,6 +26,9 @@ const (
 type JSONPane struct {
 	View  objc.ID
 	Table *appkit.Table
+	// OnZoomScroll receives a ⌘-scroll over the rows in points (positive
+	// zooms in).
+	OnZoomScroll func(dy float64)
 
 	s            *Shell
 	grid         *results.Grid
@@ -43,7 +46,6 @@ func newJSONPane(s *Shell) *JSONPane {
 		s:            s,
 		width:        jsonMinWidth,
 		appliedWidth: jsonMinWidth,
-		fontSize:     appkit.GridFontSize(),
 	}
 	p.Table = appkit.NewTable(jsonSource{p}, appkit.TableOptions{
 		Copy: p.copyRows,
@@ -53,7 +55,13 @@ func newJSONPane(s *Shell) *JSONPane {
 				p.inspect(rows[0])
 			}
 		},
+		OnCommandScroll: func(dy float64, precise bool) {
+			if p.OnZoomScroll != nil {
+				p.OnZoomScroll(wheelPoints(dy, precise))
+			}
+		},
 	})
+	p.fontSize = p.Table.FontSize()
 	p.Table.SetColumns(p.columns(jsonMinWidth))
 	p.note = appkit.SecondaryLabel("Run a query to see its rows as JSON.")
 
@@ -82,7 +90,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		}
 
 		p.grid, p.rows, p.width, p.appliedWidth = snap.Grid, 0, jsonMinWidth, jsonMinWidth
-		p.fontSize = appkit.GridFontSize()
+		p.fontSize = p.Table.FontSize()
 		appkit.SetHidden(p.Table.Scroll, p.grid == nil)
 		appkit.SetHidden(p.note, p.grid != nil)
 
@@ -140,7 +148,7 @@ func (p *JSONPane) sampleWidth(from, to int64) float64 {
 	directEnd := min(to, sampleLines)
 
 	for i := from; i < directEnd; i++ {
-		w = max(w, appkit.MeasureGridTextWidth(p.renderedLine(i), true)+colPadding)
+		w = max(w, p.Table.MeasureTextWidth(p.renderedLine(i), true)+colPadding)
 	}
 
 	if to <= directEnd {
@@ -165,18 +173,31 @@ func (p *JSONPane) sampleWidth(from, to int64) float64 {
 	}
 
 	if bestByteText != "" {
-		w = max(w, appkit.MeasureGridTextWidth(bestByteText, true)+colPadding)
+		w = max(w, p.Table.MeasureTextWidth(bestByteText, true)+colPadding)
 	}
 
 	if bestRuneText != "" && bestRuneText != bestByteText {
-		w = max(w, appkit.MeasureGridTextWidth(bestRuneText, true)+colPadding)
+		w = max(w, p.Table.MeasureTextWidth(bestRuneText, true)+colPadding)
 	}
 
 	return w
 }
 
+// SetFontSize zooms the rows: their font, the row height and the JSON
+// column's width.
+func (p *JSONPane) SetFontSize(size float64) {
+	p.Table.SetFontSize(size)
+	p.Table.SetRowHeight(gridRowHeight(p.Table.FontSize()))
+	p.checkFontSize(true)
+}
+
 func (p *JSONPane) checkFontSize(sync bool) {
-	fs := appkit.GridFontSize()
+	// NewTable asks for the row count before p.Table is set.
+	if p.Table == nil {
+		return
+	}
+
+	fs := p.Table.FontSize()
 	if fs <= 0 || fs == p.fontSize {
 		return
 	}
@@ -215,14 +236,14 @@ func (p *JSONPane) maybeWiden(text string) {
 
 	fs := p.fontSize
 	if fs <= 0 {
-		fs = appkit.GridFontSize()
+		fs = p.Table.FontSize()
 	}
 
 	if float64(len(text))*max(fs, 12.0)*monoMaxCharFactor+colPadding <= p.width {
 		return
 	}
 
-	if w := appkit.MeasureGridTextWidth(text, true) + colPadding; w > p.width {
+	if w := p.Table.MeasureTextWidth(text, true) + colPadding; w > p.width {
 		p.width = w
 		grid := p.grid
 		objc.Main(func() {

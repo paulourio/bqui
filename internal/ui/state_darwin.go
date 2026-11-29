@@ -67,6 +67,8 @@ func (s *Shell) restoreLayout() {
 	s.SelectSidebar(nameIndex(sidebarNames, l.Sidebar, SidebarExplorer))
 	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
 	s.Inspector.schema.SetColumnOrder(l.SchemaColumns)
+	s.zoom = app.ZoomOf(l)
+	s.applyZoom()
 
 	if l.Inspected != nil {
 		if info, ok := app.ObjectFromKey(*l.Inspected); ok {
