@@ -175,7 +175,7 @@ func TestParquetRoundTrip(t *testing.T) {
 			n = tbl.NumRows()
 			sku = tbl.Column(1).Data().Chunk(0).(*array.List).ListValues().(*array.Struct).Field(0).(*array.String).Value(0)
 			tbl.Release()
-		case CSV, NDJSON:
+		case CSV, NDJSON, XLSX:
 		}
 
 		if n != 2 || sku != "A-1" {

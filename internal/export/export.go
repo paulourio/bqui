@@ -1,5 +1,6 @@
 // Package export writes BigQuery results to files: CSV (flattened
-// console-style lines or JSON cells), newline-delimited JSON and Parquet.
+// console-style lines or JSON cells), newline-delimited JSON, XLSX (one
+// sheet of console-style lines) and Parquet.
 // Row formats take decoded rows; Parquet takes Arrow records straight from
 // the Storage Read API, preserving nesting.
 package export
@@ -28,6 +29,7 @@ const (
 	CSV Format = iota
 	NDJSON
 	Parquet
+	XLSX
 )
 
 var formatInfo = [...]struct {
@@ -37,6 +39,7 @@ var formatInfo = [...]struct {
 	CSV:     {"CSV", "csv", false},
 	NDJSON:  {"NDJSON", "ndjson", false},
 	Parquet: {"Parquet", "parquet", true},
+	XLSX:    {"XLSX", "xlsx", false},
 }
 
 func (f Format) String() string { return formatInfo[f].name }
@@ -48,7 +51,7 @@ func (f Format) Ext() string { return formatInfo[f].ext }
 func (f Format) Columnar() bool { return formatInfo[f].columnar }
 
 // Formats lists every format.
-func Formats() []Format { return []Format{CSV, NDJSON, Parquet} }
+func Formats() []Format { return []Format{CSV, NDJSON, Parquet, XLSX} }
 
 // CSVNesting chooses how CSV represents nested and repeated data.
 type CSVNesting int
@@ -65,8 +68,13 @@ const (
 
 // Options tunes row formats.
 type Options struct {
+	// CSVNesting applies to CSV only. XLSX always flattens into lines like
+	// the grid, which never shows JSON in a cell.
 	CSVNesting CSVNesting
 	NoHeader   bool
+	// SheetName names the XLSX sheet tab; it is made valid for Excel, and
+	// an empty or reserved name becomes "Results".
+	SheetName string
 }
 
 // ErrColumnar is returned when a columnar format is given rows.
@@ -78,13 +86,22 @@ type RowWriter interface {
 	Close() error
 }
 
-// NewRowWriter creates a CSV or NDJSON writer.
+// NewRowWriter creates a CSV, NDJSON or XLSX writer. For XLSX it fails
+// with ErrTooManyColumns past MaxSheetColumns, and WriteRows returns a
+// *SheetFullError at a sheet limit.
 func NewRowWriter(w io.Writer, f Format, fields []results.Field, opts Options) (RowWriter, error) {
 	switch f {
 	case CSV:
 		return newCSV(w, fields, opts)
 	case NDJSON:
 		return &ndjsonWriter{w: w, fields: fields}, nil
+	case XLSX:
+		x, err := newXLSX(w, fields, opts)
+		if err != nil {
+			return nil, err // no typed nil inside the interface
+		}
+
+		return x, nil
 	case Parquet:
 	}
 
@@ -240,7 +257,7 @@ func NewRecordWriter(w io.Writer, f Format, schema *arrow.Schema) (RecordWriter,
 		}
 
 		return fw, nil
-	case CSV, NDJSON:
+	case CSV, NDJSON, XLSX:
 	}
 
 	return nil, fmt.Errorf("export: %s is a row format", f)
