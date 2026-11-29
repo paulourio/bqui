@@ -767,10 +767,14 @@ const (
 	TabHistory
 )
 
-// bottomPane stacks the Results, Job information and History tabs under a
+// bottomTabLabels names the bottom tabs, in TabResults..TabHistory order.
+// A narrow pane switches to the compact labels in fitBottomTabs.
+var bottomTabLabels = []string{"Results", "JSON", "Execution details", "Execution graph", "Job info", "History"}
+
+// bottomPane stacks the Results, Job info and History tabs under a
 // segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
-	s.tabs = appkit.NewSegmented([]string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}, s.SelectTab)
+	s.tabs = appkit.NewSegmented(bottomTabLabels, s.SelectTab)
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
@@ -832,10 +836,12 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.fittingTabs = true
 	defer func() { s.fittingTabs = false }()
 
-	full := []string{"Results", "JSON", "Execution details", "Execution graph", "Job information", "History"}
+	full := bottomTabLabels
 	compactLabels := []string{"Results", "JSON", "Plan", "Graph", "Job", "History"}
 
-	var fullSum float64
+	// The control's border and dividers count too: without them a row
+	// that misses by a few points is taken as fitting, and scrolls.
+	fullSum := s.tabs.ChromeWidth()
 	for _, w := range s.tabs.MeasureWidths(full, bottomTabPadding, bottomTabMinWidth) {
 		fullSum += w
 	}

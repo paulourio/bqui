@@ -143,6 +143,23 @@ func (s *Segmented) SizeToFit() {
 	objc.Msg(s.View, "invalidateIntrinsicContentSize")
 }
 
+// ChromeWidth is what the control adds around its segments once sized to
+// fit (border and dividers): its frame width minus the segment widths. A
+// row of segments fits a width w when their sum plus ChromeWidth is at
+// most w.
+func (s *Segmented) ChromeWidth() float64 {
+	if s == nil || s.View == objc.Nil {
+		return 0
+	}
+
+	w := ViewBounds(s.View).Size.Width
+	for i := range s.SegmentCount() {
+		w -= s.SegmentWidth(i)
+	}
+
+	return max(w, 0)
+}
+
 // MeasureWidths measures each label with the control's font and returns
 // per-segment widths max(minWidth, ceil(textWidth)+padding).
 func (s *Segmented) MeasureWidths(labels []string, padding, minWidth float64) []float64 {
