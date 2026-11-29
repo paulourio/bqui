@@ -1,0 +1,47 @@
+//go:build darwin
+
+package appkit
+
+import (
+	"testing"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+func TestTextViewSetSpans(t *testing.T) {
+	onMain(t, func() {
+		red := objc.Retain(RGB(0.8, 0.1, 0.1, 1))
+		defer objc.Release(red)
+
+		tv := NewTextView()
+		defer objc.Release(tv.Scroll)
+
+		tv.SetSpans([]Span{{Text: "{\n  "}, {Text: `"key"`, Color: red}, {Text: ": 1\n}"}})
+
+		if got, want := tv.String(), "{\n  \"key\": 1\n}"; got != want {
+			t.Fatalf("String = %q, want %q", got, want)
+		}
+
+		if c := tv.ColorAt(4); c != red {
+			t.Errorf("color at the key = %v, want %v", c, red)
+		}
+
+		if c := tv.ColorAt(0); c == red || c == objc.Nil {
+			t.Errorf("color at the brace = %v, want the label color", c)
+		}
+
+		if c := tv.ColorAt(1000); c != objc.Nil {
+			t.Errorf("color past the end = %v", c)
+		}
+
+		if objc.Send[bool](tv.View, "isEditable") || !objc.Send[bool](tv.View, "isSelectable") {
+			t.Error("want read-only, selectable text")
+		}
+
+		tv.SetSpans([]Span{{Text: "second"}})
+
+		if got := tv.String(); got != "second" {
+			t.Errorf("after a second SetSpans: %q", got)
+		}
+	})
+}
