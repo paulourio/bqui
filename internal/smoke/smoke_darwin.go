@@ -291,6 +291,11 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 		rep.check("table-reentrancy", len(ops) == 0,
 			"%d table mutations inside delegate callbacks %v", len(ops), ops)
 
+		// fetchassets leaves out the Monaco files bqui never loads; a
+		// request for one fails here rather than in a user's editor.
+		missed, paths := editor.Misses()
+		rep.check("editor-assets", missed == 0, "%d editor asset requests found no file %q", missed, paths)
+
 		if err == nil {
 			err = writeJSON(filepath.Join(dir, "report.json"), rep)
 		}
