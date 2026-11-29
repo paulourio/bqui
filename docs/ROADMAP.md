@@ -372,11 +372,10 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
   - Flags: BigQuery's performance insights, compute or read skew (max ≥ 3× avg), spill, and dominant slot share.
   - A layered DAG layout: longest-path layers, then barycenter sweeps that keep the fewest crossings. The real plan has 0 crossings, and 200 synthetic stages lay out in under 50 ms.
 - **Execution details tab:** a stage outline with status, duration, wait/read/compute/write avg/max, records in and out, shuffle, slot time and flags, with expandable steps.
-- **Execution graph tab:** a Go-drawn `NSView` with nodes heat-colored by slot time, curved edges and flags, zoomable by pinch or ⌘-scroll. Clicking a stage shows its full details in the inspector.
+- **Execution graph tab:** a Go-drawn `NSView` with nodes heat-colored by slot time, curved edges and flags, zoomable by pinch or ⌘-scroll. Clicking a stage shows its full details in the inspector. A minimap in the bottom-right corner appears when the graph overflows the pane; clicking or dragging in it moves the view (`50b4236`..`3c33ceb`).
 - **Live updates:** both tabs update from each job snapshot while the query runs. The fake backend replays the recorded plan stage by stage.
 - **Not done:**
   - Brandes–Köpf coordinate assignment; layers are simply centered.
-  - A minimap.
   - Selectable heat metrics; slot time is the only one.
   - Edge weights by shuffle bytes.
   - The timeline chart; its samples are parsed but not drawn yet.
@@ -990,9 +989,20 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Open from this round:**
   - Choices for the user to confirm. XLSX: text for values Excel can't hold exactly, millisecond times, the " UTC" marker, text for dates before 1900-03-01, empty cells for NULL, keeping a cut file, U+FFFD. Snapshots: the triggers above and the lowering rule. JSON row: the 64 KiB cap, following the tab both ways, the text view, the note's place, the fixed 11 pt font. Charts: 1-2-5 ticks, rounding half away from zero, unsigned zero, no LTTB, Sunday weeks, DATE, DATETIME and TIME in UTC.
   - XLSX menu entries (Export Results, Export Table, Open in Excel) and showing `Truncated`. Opening the files in Excel and Numbers on hardware.
-  - Format result columns in the grid, after zoom merges. The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
+  - Format result columns in the grid (zoom is merged now, see below). The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
   - Snapshots: a long write holding the single SQLite connection can push the menu read past 250 ms (writes measured at 2–37 ms). The fix is a read-only pool in `store.DB`. A run keeps up to 16 MiB of its start text until it ends.
-  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` after zoom. The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
+  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
+
+**Zoom merge (2026-11-29):** the zoom branch (`worktree-feat+zoom`, 12 commits on `716580d`) is merged on top of the feature round (`b341905`). On the merged tip, `make vm-test`, `make vm-smoke` (219 checks) and `make vm-restore` (36 checks) passed in the VM.
+
+- **Done:**
+  - **Zoom the focused pane:** View ▸ Zoom In, Zoom Out and Actual Size, and ⌘-scroll, change the font size of the focused pane only. The editor, the results (grid and JSON view together) and the table preview keep separate levels, 8–32 pt. History, the explorer and the other tables stay at the theme size, so each table now has its own font (`4d2d5ab`..`673b45b`).
+    - The levels are part of the saved layout, survive a relaunch, and return to Actual Size on a layout reset.
+    - Trackpad pinch stays with the execution graph.
+  - **Execution graph minimap:** the graph still opens at 100%; see the graph tab above.
+  - **Zoom in the keymap:** the zoom items are the commands `bqui.zoomIn`, `bqui.zoomOut` and `bqui.actualSize`, with the defaults ⌘+, ⌘= and ⇧⌘+ (the way ⌘+ arrives on US and Dvorak layouts), ⌘- and ⌘0, so `keybindings.json` can rebind them (`966f5a5`).
+- **Open:**
+  - A check on a real trackpad: the editor's ⌘-scroll does not filter inertia, since the page sees no scroll phase.
 
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
