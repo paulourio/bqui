@@ -5,8 +5,6 @@ package ui
 import (
 	"context"
 
-	bigquery "google.golang.org/api/bigquery/v2"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
@@ -62,13 +60,22 @@ func (p *JobPane) ShowJob(ref bq.JobRef) {
 	appkit.SetHidden(p.note, false)
 	appkit.SetHidden(p.Outline.Scroll, true)
 
+	f := p.fmt
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
 		defer cancel()
 
 		job, err := p.be.GetJob(ctx, ref)
 
-		objc.Main(func() { p.apply(gen, job, err) })
+		// Formatting and highlighting the SQL can take a while: not on
+		// the main thread.
+		var sections []app.Section
+		if err == nil {
+			sections = f.JobSections(job)
+		}
+
+		objc.Main(func() { p.apply(gen, sections, err) })
 	}()
 }
 
@@ -86,7 +93,7 @@ func (p *JobPane) Rows() int64 { return p.Outline.Rows() }
 // NoteView returns the placeholder note label (smoke checks).
 func (p *JobPane) NoteView() objc.ID { return p.note }
 
-func (p *JobPane) apply(gen int, job *bigquery.Job, err error) {
+func (p *JobPane) apply(gen int, sections []app.Section, err error) {
 	if gen != p.gen {
 		return
 	}
@@ -97,7 +104,7 @@ func (p *JobPane) apply(gen int, job *bigquery.Job, err error) {
 		return
 	}
 
-	p.src.set(p.fmt.JobSections(job))
+	p.src.set(sections)
 	p.Outline.Reload(0)
 	p.Outline.Expand(0, true)
 	appkit.SetHidden(p.note, true)

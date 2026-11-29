@@ -675,8 +675,13 @@ type jobsResult struct {
 	FirstUser               string
 	InspectorTitle          string
 	InspectorRows           int64
-	ReopenedRows            int64
-	ReopenedStatus          string
+	SQLColors               int // text colors of the job's SQL row
+	SQLColorsAfterTheme     int
+	// RowsBeforeTheme and RowsAfterTheme are the inspector details' and
+	// Job information's visible rows around a theme change.
+	RowsBeforeTheme, RowsAfterTheme [2]int64
+	ReopenedRows                    int64
+	ReopenedStatus                  string
 }
 
 // jobsFlow exercises Job information, History and reopening past results.
@@ -706,6 +711,18 @@ func jobsFlow(s *ui.Shell) jobsResult {
 	onMain(func() {
 		r.InspectorTitle = s.Inspector.Current().Name
 		r.InspectorRows = s.Inspector.DetailRows()
+	})
+	// The rows above may still be the previous object's: wait for the job.
+	waitMain(loadTimeout, func() bool { return s.Inspector.SQLColorCount() >= 2 })
+	onMain(func() {
+		r.SQLColors = s.Inspector.SQLColorCount()
+
+		// A theme change recolors the SQL and keeps the rows expanded.
+		r.RowsBeforeTheme = [2]int64{s.Inspector.DetailRows(), s.Job.Rows()}
+		s.ApplyTheme("Midnight")
+		r.RowsAfterTheme = [2]int64{s.Inspector.DetailRows(), s.Job.Rows()}
+		r.SQLColorsAfterTheme = s.Inspector.SQLColorCount()
+		s.ApplyTheme("Default")
 	})
 
 	// Reopen the newest job's results.
@@ -1326,6 +1343,10 @@ func jobsChecks(rep *Report, r jobsResult) {
 	rep.check("jobs-history", r.HistoryMine > 0 && r.FirstJob == r.LastRun && r.FirstUser == "you@example.com",
 		"%d personal jobs; newest %s by %s (last run %s)", r.HistoryMine, r.FirstJob, r.FirstUser, r.LastRun)
 	rep.check("jobs-inspector", r.InspectorTitle == r.FirstJob && r.InspectorRows > 3, "inspector %q with %d rows", r.InspectorTitle, r.InspectorRows)
+	rep.check("history-sql-highlight", r.SQLColors >= 2, "job SQL drawn in %d colors", r.SQLColors)
+	rep.check("details-theme-expanded", r.RowsAfterTheme == r.RowsBeforeTheme && r.RowsBeforeTheme[0] > 3 && r.SQLColorsAfterTheme >= 2,
+		"details and job rows %v before a theme change, %v after; SQL colors after %d",
+		r.RowsBeforeTheme, r.RowsAfterTheme, r.SQLColorsAfterTheme)
 	rep.check("jobs-reopen", r.ReopenedRows == 5000, "reopened %d rows; status %q", r.ReopenedRows, r.ReopenedStatus)
 	rep.check("jobs-project", r.HistoryAll >= app.HistoryPage, "%d project jobs loaded", r.HistoryAll)
 }

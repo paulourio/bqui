@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -644,6 +645,46 @@ func (p *InspectorPane) SchemaOutline() *appkit.Outline { return p.schema }
 // DetailsOutline returns the details outline view (smoke checks).
 func (p *InspectorPane) DetailsOutline() *appkit.Outline { return p.details }
 
+// SQLColorCount counts the distinct text colors of the details row keyed
+// "SQL" as drawn (its first 4096 characters; 0 without that row; smoke
+// checks).
+func (p *InspectorPane) SQLColorCount() int {
+	return sqlColorCount(p.details, p.detailsSrc)
+}
+
+func sqlColorCount(o *appkit.Outline, src *detailsSource) int {
+	for item, r := range src.rows {
+		if r.Key != "SQL" {
+			continue
+		}
+
+		row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+		col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String("value"))
+
+		if row < 0 || col < 0 {
+			return 0
+		}
+
+		cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+		as := objc.Msg(objc.Msg(cell, "textField"), "attributedStringValue")
+		n := min(objc.Send[uint64](as, "length"), 4096)
+		key := objc.String("NSColor")
+
+		var colors []objc.ID
+
+		for i := range n {
+			c := objc.Msg(as, "attribute:atIndex:effectiveRange:", key, i, objc.Nil)
+			if !slices.ContainsFunc(colors, func(x objc.ID) bool { return x == c || objc.Send[bool](x, "isEqual:", c) }) {
+				colors = append(colors, c)
+			}
+		}
+
+		return len(colors)
+	}
+
+	return 0
+}
+
 // ValuesOutline returns the value-tree outline view (smoke checks).
 func (p *InspectorPane) ValuesOutline() *appkit.Outline { return p.values }
 
@@ -687,14 +728,29 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 	appkit.SetString(p.status, "Loading…")
 	p.setState(stateLoading)
 
+	f := p.fmt
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
 		defer cancel()
 
 		job, err := p.jobs.GetJob(ctx, ref)
 
-		objc.Main(func() { p.apply(gen, info, job, err) })
+		// Formatting and highlighting the SQL can take a while: not on
+		// the main thread.
+		var v jobView
+		if err == nil {
+			v = jobView{job: job, sections: f.JobSections(job)}
+		}
+
+		objc.Main(func() { p.apply(gen, info, v, err) })
 	}()
+}
+
+// jobView is a job with its detail sections, built off the main thread.
+type jobView struct {
+	job      *bigquery.Job
+	sections []app.Section
 }
 
 // Show displays an explorer object, fetching its metadata off the main thread.
@@ -896,8 +952,8 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	case *bigquery.Model:
 		fields = app.ModelSchema(x)
 		sections = p.fmt.ModelSections(x)
-	case *bigquery.Job:
-		sections = p.fmt.JobSections(x)
+	case jobView:
+		sections = x.sections
 	default:
 		sections = []app.Section{{Title: "Project", Rows: []app.Detail{{Key: "Project ID", Value: info.Project, Mono: true}}}}
 	}
@@ -1078,6 +1134,9 @@ type detailsSource struct {
 	titles   map[uint64]string
 	rows     map[uint64]app.Detail
 	children map[uint64][]uint64
+	// sqlColors color SQL rows by token kind (nil: plain SQL; a missing
+	// kind uses the label color). Set by Shell.restyle.
+	sqlColors map[app.SQLKind]objc.ID
 }
 
 func (s *detailsSource) set(sections []app.Section) {
@@ -1120,7 +1179,26 @@ func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
+	if len(r.SQL) > 0 {
+		// No tooltip: it would repeat up to app.MaxShownSQLBytes of SQL.
+		return appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), Spans: s.sqlSpans(r.SQL)}
+	}
+
 	return appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), ToolTip: r.Value}
+}
+
+// sqlSpans colors SQL runs (nil without theme colors).
+func (s *detailsSource) sqlSpans(spans []app.SQLSpan) []appkit.Span {
+	if s.sqlColors == nil {
+		return nil
+	}
+
+	out := make([]appkit.Span, len(spans))
+	for i, sp := range spans {
+		out[i] = appkit.Span{Text: sp.Text, Color: s.sqlColors[sp.Kind]}
+	}
+
+	return out
 }
 
 // needsCharWrap reports whether s contains any whitespace-delimited token

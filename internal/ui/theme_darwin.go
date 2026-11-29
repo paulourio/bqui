@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/objc"
@@ -109,11 +110,20 @@ func (s *Shell) restyle() {
 	}
 	s.Graph.Hot = s.color(p.Plan.Hot)
 
+	sqlColors := map[app.SQLKind]objc.ID{
+		app.SQLKeyword: s.color(p.Tokens["keyword"].Color), app.SQLString: s.color(p.Tokens["string"].Color),
+		app.SQLNumber: s.color(p.Tokens["number"].Color), app.SQLComment: s.color(p.Tokens["comment"].Color),
+		app.SQLFunction: s.color(p.Tokens["function"].Color),
+	}
+	s.Inspector.detailsSrc.sqlColors, s.Job.src.sqlColors = sqlColors, sqlColors
+
 	s.Results.Table.Reload()
 	s.JSON.Table.Reload()
 	s.History.Table.Reload()
 	s.Runs.Table.Reload()
 	preview.Table.Reload()
+	s.Inspector.details.Reload(0)
+	s.Job.Outline.Reload(0)
 	appkit.SetNeedsDisplay(s.Graph.Canvas)
 }
 

@@ -509,7 +509,7 @@ func TestJobPaneAndCenteredNotes(t *testing.T) {
 		defer objc.Msg(win, "close")
 
 		appkit.AddFilling(objc.Msg(win, "contentView"), jobPane.View, 0)
-		jobPane.apply(jobPane.gen, &bigquery.Job{
+		jobPane.apply(jobPane.gen, jobPane.fmt.JobSections(&bigquery.Job{
 			JobReference: &bigquery.JobReference{ProjectId: "my-project", JobId: "bquxjob_1234567890abcdef_0123456789abcdef", Location: "US"},
 			Configuration: &bigquery.JobConfiguration{
 				Query: &bigquery.JobConfigurationQuery{
@@ -519,7 +519,7 @@ func TestJobPaneAndCenteredNotes(t *testing.T) {
 					},
 				},
 			},
-		}, nil)
+		}), nil)
 		appkit.WindowResize(win, 440, 480)
 		assertNoOutlineHorizontalOverflow(t, jobPane.Outline, "jobPane@440")
 
