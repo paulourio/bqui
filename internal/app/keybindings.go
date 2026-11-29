@@ -96,8 +96,9 @@ var defaultKeys = []struct {
 	// In a text field ⌘. cancels editing (cancelOperation:), like Escape.
 	{"cmd+.", "bqui.stop", true},
 	{"cmd+shift+f", "bqui.format", false},
-	// ⌘I is Insert Reference, and ⌘K starts Monaco's chords (⌘K ⌘C).
-	{"cmd+j", "bqui.compose", false},
+	// ⌘I is Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C); ⌘J is Join
+	// Lines in many editors. Monaco binds ⇧⌘I only on Linux.
+	{"cmd+shift+i", "bqui.compose", false},
 }
 
 // IsCommand reports whether id is a bqui command.

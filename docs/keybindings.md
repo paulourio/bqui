@@ -59,7 +59,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
 | `bqui.stop` | Query > Stop | ⌘. |
-| `bqui.compose` | Query > Compose… | ⌘J |
+| `bqui.compose` | Query > Compose… | ⇧⌘I |
 | `bqui.format` | Query > Format | ⇧⌘F |
 | `bqui.fixAll` | Query > Fix All Lint Problems | none |
 | `bqui.goToDefinition` | Query > Go to Definition | none |

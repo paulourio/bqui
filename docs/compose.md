@@ -6,7 +6,7 @@ Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP 
 
 ## User flow
 
-The user opens Compose with ⌘J, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. ⌘I was the first choice, but bqui already binds it to Insert Reference, and ⌘K starts Monaco's chords (⌘K ⌘C); `keybindings.json` can move `bqui.compose`. A box opens below the cursor line, or below the selection:
+The user opens Compose with ⇧⌘I, with **Compose…** in the editor's context menu, or with Query ▸ Compose…. ⌘I was the first choice, but bqui already binds it to Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C), and ⌘J is Join Lines in many editors. Monaco binds ⇧⌘I only on Linux. `keybindings.json` can move `bqui.compose`. A box opens below the cursor line, or below the selection:
 
 ```
  12 │ SELECT user_id, COUNT(*) AS n
@@ -48,7 +48,7 @@ The box is a Monaco view zone, so the editor stays usable while a request runs.
 
 Esc and ⌘⏎ act on Compose only while the focus is inside the box. With the focus in the query text, Esc keeps closing Monaco's suggestions, find and hover widgets, so an Esc meant for them never cancels a request or discards a change, and ⌘⏎ keeps meaning Run.
 
-The draft is per query and held in memory; ⌘J in the same query reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
+The draft is per query and held in memory; ⇧⌘I in the same query reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus.
 
@@ -127,12 +127,12 @@ Defensive details:
 
 Failures never open a dialog. Each one appears inside the box, keeps the instruction the user typed, and offers the action that fixes it.
 
-- **Menu and shortcut:** **Compose…** and ⌘J stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` disables them.
+- **Menu and shortcut:** **Compose…** and ⇧⌘I stay enabled when no CLI was found, because the box can explain what is missing and a disabled menu item cannot. Only `agent = "off"` disables them.
 - **Checking when the box opens:** opening the box starts the CLI and creates the session in the background (`initialize`, then `session/new`), so a problem shows while the user is still typing, and the first answer arrives about 1 s sooner. Kiro reports a missing login only at `session/new`, which is why the check goes that far. A box closed without sending deletes its session, as every closed box does. The session is reused when the user sends; Send before the start finishes waits for it inside the box.
 - **Retry on return:** when bqui becomes active again while the box shows a login or missing-CLI error, it retries once by itself. The user typically ran `kiro-cli login` in Terminal and switched back.
 - **Another CLI:** **Use agy** (or **Use Kiro**) appears when the other CLI was detected and applies to this request only. bqui never switches CLIs by itself: Kiro sends the query to AWS and Antigravity to Google, and a workplace may allow one vendor and not the other.
 - **Box closed:** a failure for a request whose box is closed, such as an answer that was waiting for another query, becomes one status bar line, "Compose failed in *orders.sql*: Kiro isn't logged in". Clicking it opens that query with the box.
-- **Repeated failures:** after 3 failed starts within a minute, ⌘J opens the box straight into the last error and starts nothing until the user presses Retry.
+- **Repeated failures:** after 3 failed starts within a minute, ⇧⌘I opens the box straight into the last error and starts nothing until the user presses Retry.
 
 | Problem | Box | Actions |
 | :--- | :--- | :--- |

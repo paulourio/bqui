@@ -716,7 +716,7 @@ What had shipped, and where it differed from the plan below:
 ### M17 — Compose: inline AI edits through Kiro CLI and Antigravity CLI
 
 **Status: designed 2026-11-28; built 2026-11-29. The ACP client passes live runs against both CLIs, and the box passes the VM smoke against the fake agent; compose.md lists what is not built yet.** The spec is [compose.md](compose.md).
-- **Trigger:** ⌘J (⌘I is Insert Reference) or **Compose…** in the editor's context menu opens an instruction box inside the editor.
+- **Trigger:** ⇧⌘I (⌘I is Insert Reference) or **Compose…** in the editor's context menu opens an instruction box inside the editor.
 - **Agents:** bqui talks ACP to a warm `kiro-cli acp` or `agy acp` process, refuses every tool request, and runs it in its own folder without the user's skills or steering: `agy` with an empty `--gemini-dir`, Kiro with its own `HOME`, which cut a prompt from 0.115 to 0.008 credits.
 - **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, in bqlang v1.5.1), and the query with cursor, selection and statement markers.
 - **Reply:** one scope tag picks the edit — insert at cursor, replace selection, statement or document, or a text answer — with an optional one-line summary; template tags are kept verbatim.
