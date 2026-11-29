@@ -16,8 +16,6 @@ import (
 )
 
 const (
-	gutterID            = "__row"
-	gutterWidth         = 56.0
 	colMinWidth         = 48.0
 	colMaxWidth         = 360.0
 	colPadding          = 18.0
@@ -58,6 +56,7 @@ type ResultsPane struct {
 	snap     app.RunSnapshot
 	grid     *results.Grid
 	cols     []results.Column
+	gutterW  float64 // the gutter width last applied
 	lines    int64
 	fontSize float64
 
@@ -243,6 +242,10 @@ func (p *ResultsPane) Update(r *app.Run) {
 				p.Table.ScrollToTop()
 			}
 		}
+
+		if !gridAdded {
+			p.syncGutter()
+		}
 	}
 
 	p.setStatus()
@@ -394,7 +397,8 @@ func seconds(d time.Duration) string {
 // columns builds table columns: a row-number gutter, then one per leaf.
 // The table fits the leaf columns to their header and first lines.
 func (p *ResultsPane) columns() []appkit.TableColumn {
-	out := []appkit.TableColumn{{ID: gutterID, Title: "Row", Width: p.gutterWidth(), MinWidth: 32, Fixed: true}}
+	p.gutterW = p.gutterWidth()
+	out := []appkit.TableColumn{{ID: gutterID, Title: gutterTitle, Width: p.gutterW, MinWidth: gutterMinWidth, Fixed: true}}
 
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
@@ -406,15 +410,28 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 	return out
 }
 
-// gutterWidth is the row-number gutter's width at the pane's font size.
+// gutterWidth is the row-number gutter's width: the widest row number the
+// result will show, at the pane's font size.
 func (p *ResultsPane) gutterWidth() float64 {
-	fs := p.fontSize
-	if fs <= 0 {
-		fs = p.Table.FontSize()
-		p.fontSize = fs
+	if p.fontSize <= 0 {
+		p.fontSize = p.Table.FontSize()
 	}
 
-	return max(gutterWidth, gutterWidth*fs/defaultGridFontSize)
+	var rows int64
+	if p.grid != nil {
+		rows, _, _ = p.grid.Size()
+	}
+
+	return rowGutterWidth(p.Table, max(rows, p.snap.TotalRows))
+}
+
+// syncGutter widens or narrows the gutter when the widest row number
+// changes, as rows stream in or the total becomes known.
+func (p *ResultsPane) syncGutter() {
+	if w := p.gutterWidth(); w != p.gutterW {
+		p.gutterW = w
+		p.Table.SetColumnWidth(gutterID, w)
+	}
 }
 
 // lineCells returns the first n cells of a visual line in dst (cells that
@@ -470,7 +487,7 @@ func (p *ResultsPane) checkFontSize(sync bool) {
 
 // applyColumnWidths resizes the gutter for the font size; the table refits
 // the other columns itself.
-func (p *ResultsPane) applyColumnWidths() { p.Table.SetColumnWidth(gutterID, p.gutterWidth()) }
+func (p *ResultsPane) applyColumnWidths() { p.syncGutter() }
 
 func columnIndex(id string) (int, bool) {
 	if !strings.HasPrefix(id, colPrefix) {

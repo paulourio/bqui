@@ -33,6 +33,8 @@ type JSONPane struct {
 	s            *Shell
 	grid         *results.Grid
 	rows         int64
+	total        int64   // the result's row count when known (0: unknown)
+	gutterW      float64 // the row-number gutter's width last applied
 	width        float64
 	appliedWidth float64
 	fontSize     float64
@@ -62,6 +64,7 @@ func newJSONPane(s *Shell) *JSONPane {
 		},
 	})
 	p.fontSize = p.Table.FontSize()
+	p.gutterW = rowGutterWidth(p.Table, 0)
 	p.Table.SetColumns(p.columns(jsonMinWidth))
 	p.note = appkit.SecondaryLabel("Run a query to see its rows as JSON.")
 
@@ -75,7 +78,7 @@ func newJSONPane(s *Shell) *JSONPane {
 
 func (p *JSONPane) columns(jsonW float64) []appkit.TableColumn {
 	return []appkit.TableColumn{
-		{ID: gutterID, Title: "Row", Width: gutterWidth, MinWidth: 32},
+		{ID: gutterID, Title: gutterTitle, Width: p.gutterW, MinWidth: gutterMinWidth},
 		{ID: "json", Title: "JSON", Width: jsonW, MinWidth: jsonColMinW, MaxWidth: max(jsonW, 100_000.0)},
 	}
 }
@@ -95,6 +98,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		appkit.SetHidden(p.note, p.grid != nil)
 
 		if p.grid == nil {
+			p.rows, p.total, p.gutterW = 0, 0, rowGutterWidth(p.Table, 0)
 			p.Table.SetColumns(p.columns(jsonMinWidth))
 			p.Table.Reload()
 
@@ -102,7 +106,8 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		}
 
 		rows, _, _ := p.grid.Size()
-		p.rows = rows
+		p.rows, p.total = rows, snap.TotalRows
+		p.gutterW = rowGutterWidth(p.Table, max(rows, p.total))
 
 		if rows > 0 {
 			p.width = p.sampleWidth(0, min(rows, jsonScanLimit))
@@ -121,6 +126,10 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 	}
 
 	p.checkFontSize(true)
+
+	defer p.syncGutter()
+
+	p.total = snap.TotalRows
 
 	if rows, _, _ := p.grid.Size(); rows != p.rows {
 		prev := p.rows
@@ -189,6 +198,15 @@ func (p *JSONPane) SetFontSize(size float64) {
 	p.Table.SetFontSize(size)
 	p.Table.SetRowHeight(gridRowHeight(p.Table.FontSize()))
 	p.checkFontSize(true)
+}
+
+// syncGutter resizes the row-number gutter when the widest row number or
+// the font size changes.
+func (p *JSONPane) syncGutter() {
+	if w := rowGutterWidth(p.Table, max(p.rows, p.total)); w != p.gutterW {
+		p.gutterW = w
+		p.Table.SetColumnWidth(gutterID, w)
+	}
 }
 
 func (p *JSONPane) checkFontSize(sync bool) {
