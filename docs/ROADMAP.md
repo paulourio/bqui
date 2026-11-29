@@ -721,14 +721,14 @@ What had shipped, and where it differed from the plan below:
 - **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, in bqlang v1.5.1), and the query with cursor, selection and statement markers.
 - **Reply:** one scope tag picks the edit — insert at cursor, replace selection, statement or document, or a text answer — with an optional one-line summary; template tags are kept verbatim.
 - **Failures:** a missing, logged-out or broken CLI shows inside the box with the fixing action, never as a dialog; the CLI starts when the box opens, so problems show while the user types. Run is held while a change is under review.
-- **Review:** the change is applied in place with highlights and merged with edits made while waiting, then accepted or discarded. A result that breaks parsing gets one automatic retry with a wider scope; the formatter runs only on targets that were already formatted; the review shows the dry-run cost change and flags a dropped partition filter.
+- **Review:** the change is applied in place with highlights and merged with edits made while waiting, then accepted or discarded. A result that breaks parsing gets one automatic retry with a wider scope; the formatter runs only on targets that were already formatted. The status bar's estimate shows the new cost as after any edit (see "Cost-change warning" below).
 - **Privacy:** a one-time per-backend notice states that the query and its schemas go to the provider; `send_schemas = false` drops the schemas.
 - **Steps:**
   1. **Done:** bqlang v1.5.1 ships `bqpls/documentTables`. The prompt still adds the table block only when bqpls advertises it, and goes without it otherwise, as with `send_schemas = false`.
   2. **Done:** `internal/acp` and `cmd/fakeacp`, with host tests that cross every bound and `live` tests against both CLIs.
   3. **Done:** `internal/compose`: profiles and launch folders, brief, prompt and table block, tag parser, parse check and formatting, three-way merge, the service and the controller behind the box.
   4. **Done:** the editor box, review and settings, with 10 VM smoke checks against the fake agent (the bqui binary run with `--fake-acp`).
-  5. **Done:** the status bar lines for a query not shown, retry on return with backoff, the model picker in the status bar, multi-line instructions, and smoke checks for a broken CLI and for no CLI at all. Not built yet: the cost check and Open Terminal (compose.md, "Not built yet").
+  5. **Done:** the status bar lines for a query not shown, retry on return with backoff, the model picker in the status bar, multi-line instructions, and smoke checks for a broken CLI and for no CLI at all. Not built yet: Open Terminal (compose.md, "Not built yet"). The cost check left Compose for the editor-wide "Cost-change warning".
 - **Later:**
   - An evaluation set of 15–20 SQL tasks with automatic checks, run by hand against both CLIs before the brief or default model changes (shared with M18).
   - A `bquictl compose check` diagnostic that exercises detection, login, one prompt and one completion (shared with M18).
@@ -1178,6 +1178,7 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
 - **Measurements:** rerun `make vm-profile` to see the editor and memory gains of v1.3.0 in bqui (outline per changed statement, fewer re-analyses, parser memory). Do it on an idle host, with the A/B against `f991274`.
 
 ### Deferred features
+- **Cost-change warning:** any edit can turn a pruned query into a full scan: a dropped partition filter, a function wrapped around the partition column, a join to a table that requires a filter. The status bar's estimate already updates after each edit; it would also remember the last estimate and turn into a warning, such as "1.2 GB → 340 GB ⚠", when the new one is more than ten times larger or a table that requires a partition filter is read without one. It covers Compose reviews, hand edits and pastes alike, with no BigQuery request beyond the existing dry run. Designed for Compose's review first (2026-11-28), then moved here (2026-11-29).
 - **Editor:**
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
   - A keybinding editor and Vim mode.

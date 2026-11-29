@@ -218,7 +218,7 @@ Column names and descriptions leave the machine; `send_schemas = false` turns th
 | Waiting | `◌ Waiting for Kiro · Haiku 4.5   3 s   [Stop  Esc]` |
 | Waiting, past 10 s | `◌ Still waiting…  14 s   Esc stops it; the editor stays usable` |
 | Receiving | `▸ Replacing selection · 412 chars  4 s   [Stop]`, with the incoming SQL as grey text inside the box |
-| Review | the diff in place, the optional summary and cost line above it, with Accept, Discard and Refine |
+| Review | the diff in place, the optional summary above it, with Accept, Discard and Refine |
 | Stopped | the reason and Retry, for example `✕ No reply after 60 s` or `kiro-cli is not logged in: run kiro-cli login` |
 
 The answer stays inside the box until it is complete. Writing it into the document while it streams would fight the user's typing, and the scope tag decides where it goes. The instruction field is locked from Send until the answer arrives or the user stops the request.
@@ -273,15 +273,9 @@ Before the review, bqui parses the statements the answer touches with bqlang's p
 
 Before the diff is shown, bqlang's formatter formats the region the AI produced, using the query's `.bqlang/config.toml`. It does so only when the original target was already formatted, that is, when formatting the original text leaves it unchanged. A `<replace_statement>` answer on a statement the user never formatted therefore keeps the model's layout, and the diff shows only the requested change. A fragment that does not parse on its own stays as written. A `<replace_document>` answer is formatted region by region, so statements the answer did not change keep their layout, and each region keeps its own final semicolon and newline.
 
-### Cost check
+### Cost
 
-An AI rewrite can quietly turn a partition-pruned query into a full scan: dropping a `WHERE` on a partition column, or a filter on a table that requires one, can multiply the bytes scanned. When the editor already has a dry-run cost for the query (bqpls's `bqpls/queryCost`, which runs only when `bigquery_api_enabled` is on), the review dry-runs the proposed version through `bqpls/refreshCost` on a throwaway document and shows the change:
-
-```
-Scans 1.2 GB → 340 GB ⚠   a partition filter was dropped
-```
-
-The warning triangle appears when the new estimate is more than ten times the old one, or when a table that requires a partition filter is now read without one. The dry run is bounded by the same request timeout as the cost display and never blocks Accept; a dry-run error shows "cost unknown" and the review proceeds. With the API disabled, the review shows no cost line.
+The review puts the change in the document, so bqpls re-estimates the query as it does after any edit, and the status bar's estimate shows the new cost when `bigquery_api_enabled` is on. Compose adds no cost check of its own. An AI rewrite can drop a partition filter, but so can a hand edit or a paste, so a warning when the estimate jumps belongs to the editor's cost display, for every edit: see "Cost-change warning" in the roadmap's deferred features.
 
 ### Privacy and first use
 
@@ -367,7 +361,6 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 ## Not built yet
 
 These parts of the design are not in the first version:
-- **Cost check:** the review shows no dry-run cost change and no dropped-partition warning.
 - The **Open Terminal** action. **Copy command** is there.
 
 ## Rejected alternatives
