@@ -38,6 +38,8 @@ type MenuItem struct {
 	Submenu *Menu
 	// Checked, if set, shows a check mark (refreshed after each Run).
 	Checked func() bool
+	// WorksWhenModal keeps a Run item enabled while a modal window runs.
+	WorksWhenModal bool
 }
 
 func (it MenuItem) separator() bool {
@@ -103,7 +105,12 @@ func buildItem(it MenuItem) objc.ID {
 
 	if it.Run != nil {
 		run, checked := it.Run, it.Checked
-		objc.Msg(mi, "setTarget:", objc.NewTarget(func(sender objc.ID) {
+		newTarget := objc.NewTarget
+		if it.WorksWhenModal {
+			newTarget = objc.NewModalTarget
+		}
+
+		objc.Msg(mi, "setTarget:", newTarget(func(sender objc.ID) {
 			run()
 
 			if checked != nil {

@@ -144,6 +144,28 @@ var (
 	})
 )
 
+// modalTargetClass is targetClass that also answers worksWhenModal with
+// YES, so AppKit keeps its menu items enabled while a modal window runs.
+var modalTargetClass = LazyClass("BQUIModalActionTarget", "NSObject", nil, func() []Method {
+	return []Method{
+		{Sel: ActionSelector, Fn: func(self ID, _ SEL, sender ID) {
+			if fn, ok := targets.Get(self); ok {
+				fn(sender)
+			}
+		}},
+		{Sel: "worksWhenModal", Fn: func(ID, SEL) bool { return true }},
+	}
+})
+
+// NewModalTarget is NewTarget for menu items that must work while a modal
+// window (an alert, a prompt) runs.
+func NewModalTarget(fn func(sender ID)) ID {
+	t := Msg(Msg(modalTargetClass(), "alloc"), "init")
+	targets.Put(t, fn)
+
+	return t
+}
+
 // NewTarget returns an object that calls fn when it receives ActionSelector.
 // Use it as the target of controls, menu items and toolbar items. Targets are
 // cheap and share one class; they live until ReleaseTarget.

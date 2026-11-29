@@ -785,6 +785,9 @@ func deliverProbe(ch chan json.RawMessage, params json.RawMessage) {
 	}
 }
 
+// Edit runs an Edit menu command ("undo" or "redo") in the page.
+func (p *EditorPane) Edit(cmd string) { _ = p.Bridge.SendApp("edit", map[string]string{"cmd": cmd}) }
+
 // ClearRunMark removes the run's mark and error underline.
 func (p *EditorPane) ClearRunMark() { _ = p.Bridge.SendApp("runMarkClear", nil) }
 

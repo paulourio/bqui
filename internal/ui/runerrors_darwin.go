@@ -6,6 +6,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // editorRun is the run the editor asked for (at most one: Results.Show
@@ -242,4 +243,24 @@ func (s *Shell) EditorRunError() *app.RunError {
 	}
 
 	return nil
+}
+
+// editCommand runs Edit ▸ Undo or Redo. In the main window with the
+// editor focused it goes to Monaco (AppKit's undo: would reach WebKit's
+// undo manager, which does not hold Monaco's history). Another key window
+// (Settings, a prompt) gets undo: down its responder chain, as before. With
+// no key window (the offscreen smoke) the main window's chain is used.
+func (s *Shell) editCommand(cmd string) {
+	key := objc.Msg(s.App, "keyWindow")
+
+	switch {
+	case key != objc.Nil && key != s.Window:
+		objc.Msg(s.App, "sendAction:to:from:", objc.Sel(cmd+":"), objc.Nil, objc.Nil)
+	case s.EditorFocused():
+		s.Editor.Edit(cmd)
+	default:
+		if fr := objc.Msg(s.Window, "firstResponder"); fr != objc.Nil {
+			objc.Msg(fr, "tryToPerform:with:", objc.Sel(cmd+":"), objc.Nil)
+		}
+	}
 }

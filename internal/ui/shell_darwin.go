@@ -555,8 +555,8 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Close Window", Action: "performClose:", Key: "w"},
 		}},
 		{Title: "Edit", Items: []appkit.MenuItem{
-			{Title: "Undo", Action: "undo:", Key: "z"},
-			{Title: "Redo", Action: "redo:", Key: "z", Mods: cmd | shift},
+			{Title: "Undo", Run: func() { s.editCommand("undo") }, Key: "z", WorksWhenModal: true},
+			{Title: "Redo", Run: func() { s.editCommand("redo") }, Key: "z", Mods: cmd | shift, WorksWhenModal: true},
 			{},
 			{Title: "Cut", Action: "cut:", Key: "x"},
 			{Title: "Copy", Action: "copy:", Key: "c"},

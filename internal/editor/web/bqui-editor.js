@@ -16,6 +16,8 @@
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
   var RUN_MARKER_OWNER = 'bqui-run';
+  // Inputs of Monaco's widgets, which keep their own undo (Edit menu).
+  var EDITOR_WIDGET_INPUTS = '.find-widget, .rename-box, .quick-input-widget';
 
   // loadFonts resolves once the embedded font is usable (or after a timeout,
   // falling back to system monospace) so Monaco measures the right metrics.
@@ -407,6 +409,20 @@
         //      endLine, endColumn, message } (1-based, Monaco columns) }
         endRunMark(ed, p);
         break;
+      case 'edit':
+        // p: { cmd: undo | redo } from the Edit menu. AppKit's undo: goes
+        // to WebKit's own undo manager, not Monaco's history, so the menu
+        // asks here: an input of an editor widget (find, rename) undoes
+        // through execCommand, anything else is Monaco's text. The model is
+        // asked directly, as Monaco's undo command does: the command falls
+        // back to the browser's undo when the page has no focus.
+        var focused = document.activeElement;
+        if (focused && focused.closest && focused.closest(EDITOR_WIDGET_INPUTS)) {
+          document.execCommand(p.cmd);
+        } else if (!ed.getOption(monaco.editor.EditorOption.readOnly)) {
+          if (p.cmd === 'redo') ed.getModel().redo(); else ed.getModel().undo();
+        }
+        break;
       case 'runMarkClear':
         clearRunMark(false);
         break;
@@ -430,8 +446,11 @@
         window.bqui.completionProbe(p.text);
         break;
       case 'insertText': {
+        // Its own undo step, not merged with the typing around it.
         var sel = ed.getSelection();
+        ed.pushUndoStop();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
+        ed.pushUndoStop();
         ed.focus();
         break;
       }
