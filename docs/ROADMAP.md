@@ -1061,13 +1061,13 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 
 ### GUI state restore (2026-11-27)
 
-The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs three app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, and `safe` relaunches after a simulated crash at launch.
+The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs four app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, `safe` relaunches after a simulated crash at launch, and `migrate` starts from a layout saved before version 2 (below).
 
 - **Two defects fixed:**
   - The cursor of a library query was reset to line 1 on every launch, because `Workspace.adopt` reopened the file with `Open`, which zeroes the cursor.
   - The inspector width and the editor/results divider were reset on every launch, because `NewShell` always applied the first-launch positions. AppKit also restores a nested split before the toolbar exists, which left the editor 52 pt too tall. The new `appkit.RestoreSplit` reapplies the saved positions once the window is set up.
-- **Saved layout (`store.UIState`, one JSON row in `meta`):** the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and Job History, and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows.
-- **Per-query view state (`view_states`, keyed by file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries.
+- **Saved layout (`store.Layout`, one JSON row in `meta`):** one entry per window (at most 8), each with the window frame, the divider positions and collapsed panes, and its `store.UIState`: the sidebar section, the bottom tab, the inspected object, inspector tab and schema column order, expanded explorer containers (at most 64), folded workbooks and Job History, and the results shown at quit. Results come back through `Runner.Reopen`, which reads only the first window of rows. Layout version 2 (2026-11-29, step 3 of [multiple-windows.md](multiple-windows.md)) moved the frame and split sizes here from AppKit's autosave; a version 1 row becomes the first window, its frame and splits are read once from the old AppKit keys, and those keys are removed.
+- **Per-query view state (`view_states`, keyed by window and file ID, newest 500 kept):** Monaco's cursor, selections, scroll and folds. It is restored on relaunch and when switching between queries. A window without a state for a query takes the newest state any window saved.
 - **Cheaper writes:**
   - The editor page sends the text only when the model version changed, so cursor moves send the position alone and update one row with `DB.SaveCursor`.
   - `app.State` debounces writes for one second and skips a write when the encoded layout is unchanged.
