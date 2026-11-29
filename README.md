@@ -59,7 +59,7 @@ how many query snapshots to keep. [docs/settings.md](docs/settings.md) lists the
 Everything cross-compiles from Linux with `CGO_ENABLED=0`:
 
 ```sh
-go test ./...                     # app, results, plan, export, store, theme, … (Linux)
+make test                         # app, results, plan, export, store, theme, … (Linux)
 make lint                         # golangci-lint for linux, darwin/arm64, darwin/amd64
 make release-arm64                # dist/bqui-<version>-darwin-arm64.zip
 make vm-smoke                     # scripted UI smoke test in the macOS VM (fixture backend)
@@ -67,6 +67,13 @@ BQUI_LIVE_PROJECT=my-project go test -tags live ./internal/app/   # against BigQ
 ```
 
 `bqui -fake` runs against recorded fixtures, with no credentials and no network.
+
+The make targets compile the GoogleSQL analyzer (`github.com/goccy/googlesqlwasm2go`) from its
+pure-Go sources. Plain `go build` links the module's prebuilt amd64 and arm64 assembly instead,
+which makes a darwin binary about 35 MB larger and runs the bqlang benchmarks slower.
+The tool `tools/puregomod` writes a copy of the module without that assembly under `dist/puregomod`,
+together with a go.mod that points the module at the copy, and make passes that go.mod with
+`-modfile`. The project's own go.mod never changes, so `go build` and `go test` still work.
 
 Builds and CI download only Go modules, through `GOPROXY`. Monaco and the Fira Code font
 are vendored under `internal/editor/web`. `make update-assets` refreshes them, and you run it

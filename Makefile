@@ -17,14 +17,28 @@ VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
+# Recipes delete paths under DIST (here) and VM_DIR (the VM home), and both
+# can be overridden on the command line. Refuse a value that would point
+# those deletions elsewhere: empty, absolute, ~, ., .. or with spaces.
+check_rel = $(if $(or $(filter-out 1,$(words $(1))),$(filter /% ~% . ./,$(1)),$(findstring ..,$(1))),\
+	$(error $(2) must be a relative path without '..', got '$(1)'))
+$(call check_rel,$(DIST),DIST)
+$(call check_rel,$(VM_DIR),VM_DIR)
+
 export CGO_ENABLED := 0
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build clean
+# Build the GoogleSQL analyzer (googlesqlwasm2go) from its pure-Go sources
+# instead of its shipped assembly: smaller and faster, see
+# tools/puregomod. Every target that builds or tests what ships passes it.
+PUREGO_DIR := $(DIST)/puregomod
+PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
+
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
-test:
-	go test ./...
+test: puregomod
+	go test $(PUREGO) ./...
 
 vet:
 	go vet ./...
@@ -41,18 +55,18 @@ lint:
 # go:linkname or a missing symbol would only show up in the VM (amd64) or
 # on a Mac (arm64).
 XTEST := $(DIST)/xtest
-test-build:
-	rm -rf $(XTEST)
+test-build: puregomod
+	rm -rf -- '$(XTEST)'
 	for a in arm64 amd64; do \
 		mkdir -p $(XTEST)/$$a; \
 		for p in $$(GOOS=darwin go list ./...); do \
-			GOOS=darwin GOARCH=$$a go test -c -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
+			GOOS=darwin GOARCH=$$a go test -c $(PUREGO) -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
 		done; \
 	done
-	GOOS=darwin GOARCH=arm64 go build -o $(XTEST)/arm64/ ./cmd/...
+	GOOS=darwin GOARCH=arm64 go build $(PUREGO) -o $(XTEST)/arm64/ ./cmd/...
 
-build-linux:
-	go build -o $(DIST)/linux/ ./cmd/...
+build-linux: puregomod
+	go build $(PUREGO) -o $(DIST)/linux/ ./cmd/...
 
 # Maintainer-only: download the pinned Monaco and font releases directly
 # (npm, GitHub), verify their digests and rewrite the vendored files under
@@ -76,8 +90,8 @@ app-icon:
 	for f in small-32 small-64 full-1024; do $(ZOPFLIPNG) -y $$tmp/$$f.png $(APPICON)/$$f.png > /dev/null || exit 1; done
 	cd $(APPICON) && sha256sum appicon.svg appicon-small.svg > SOURCES.sha256
 
-build-darwin-%: FORCE
-	GOOS=darwin GOARCH=$* go build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/darwin-$*/bqui ./cmd/bqui
+build-darwin-%: puregomod FORCE
+	GOOS=darwin GOARCH=$* go build -trimpath $(PUREGO) -ldflags '$(LDFLAGS)' -o $(DIST)/darwin-$*/bqui ./cmd/bqui
 
 bundle-%: build-darwin-%
 	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%)
@@ -89,7 +103,7 @@ release-%: build-darwin-%
 
 # Copy the amd64 bundle into the VM.
 vm-deploy: bundle-amd64
-	$(SSH) 'mkdir -p $(VM_DIR) && rm -rf $(VM_DIR)/bqui.app'
+	$(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"'
 	scp -q -P $(VM_PORT) -r $(DIST)/darwin-amd64/bqui.app $(VM_HOST):$(VM_DIR)/
 
 # Launch the app in the VM's GUI session.
@@ -122,8 +136,8 @@ VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate cal
 VM_SMOKE_ENV ?=
 
 vm-smoke-locked:
-	rm -rf $(DIST)/smoke-vm
-	$(SSH) 'rm -rf $(VM_DIR)/smoke && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
+	rm -rf -- '$(DIST)/smoke-vm'
+	$(SSH) 'rm -rf -- "$(VM_DIR)/smoke" && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
 		$(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
@@ -142,8 +156,8 @@ vm-restore: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-restore-locked
 
 vm-restore-locked:
-	rm -rf $(DIST)/restore-vm
-	$(SSH) 'rm -rf $(VM_DIR)/restore && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
+	rm -rf -- '$(DIST)/restore-vm'
+	$(SSH) 'rm -rf -- "$(VM_DIR)/restore" && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe migrate; do echo "== $$p"; \
 			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
@@ -174,11 +188,11 @@ vm-profile: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
-	$(SSH) 'rm -rf $(VM_DIR)/profile && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
 		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
-	rm -rf $(DIST)/profile-vm && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
+	rm -rf -- '$(DIST)/profile-vm' && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
 	test -f $(DIST)/profile-vm/profile.json
 	@# open -W does not pass on the app's exit status, so failed phase
@@ -191,13 +205,13 @@ vm-profile-locked:
 # then run the appkit tests again with the objc bridge's safety valve on
 # (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 VMTEST := $(DIST)/vmtest
-vm-test:
-	rm -rf $(VMTEST)
+vm-test: puregomod
+	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
 	for p in $$(GOOS=darwin go list ./...); do \
-		GOOS=darwin GOARCH=amd64 go test -c -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+		GOOS=darwin GOARCH=amd64 go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
-	$(SSH) 'rm -rf $(VM_DIR)/vmtest && mkdir -p $(VM_DIR)/vmtest'
+	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
 	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; \
 		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 || rc=1; done; \
@@ -211,7 +225,7 @@ vm-screen: vm-deploy
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-screen-locked
 
 vm-screen-locked:
-	$(SSH) 'pkill -x bqui; rm -f $(VM_DIR)/shot/report.json; \
+	$(SSH) 'pkill -x bqui; rm -f -- "$(VM_DIR)/shot/report.json"; \
 		: > $(VM_DIR)/shot.log; \
 		open -n --stdout $$HOME/$(VM_DIR)/shot.log --stderr $$HOME/$(VM_DIR)/shot.log \
 			$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/shot --smoke-hold=20s; \
@@ -221,6 +235,13 @@ vm-screen-locked:
 	@echo "wrote $(DIST)/screen-vm.png"
 
 clean:
-	rm -rf $(DIST)
+	rm -rf -- '$(DIST)'
+
+# Writes the modfile and the module copy under $(PUREGO_DIR): about 110 MB
+# of rewritten files plus hard links, reused while the module version stays.
+# The project's go.mod is never modified.
+puregomod:
+	go run ./tools/puregomod -o '$(PUREGO_DIR)' \
+		-mod "$$(go list -m -f '{{.Dir}}' github.com/goccy/googlesqlwasm2go)"
 
 FORCE:
