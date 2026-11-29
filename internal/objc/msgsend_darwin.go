@@ -18,6 +18,7 @@ const LibObjC = "/usr/lib/libobjc.A.dylib"
 // Entry points of the Objective-C runtime, resolved once at package init.
 var (
 	msgSendFn      uintptr
+	msgSendSuperFn uintptr
 	msgSendStretFn uintptr // amd64 only
 	poolPushFn     uintptr
 	poolPopFn      uintptr
@@ -33,6 +34,7 @@ func init() {
 	}
 
 	msgSendFn = mustDlsym(h, "objc_msgSend")
+	msgSendSuperFn = mustDlsym(h, "objc_msgSendSuper")
 	// What clang emits for @autoreleasepool; not in the public headers but
 	// part of the runtime's stable ABI.
 	poolPushFn = mustDlsym(h, "objc_autoreleasePoolPush")

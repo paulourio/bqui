@@ -8,6 +8,7 @@ package objc
 
 import (
 	"fmt"
+	"reflect"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -329,6 +330,58 @@ func popPool(tok uintptr) {
 
 // SendSuper sends cmd to the superclass implementation of self (from a
 // method of a Go-registered class) and returns its result as T.
+//
+// It finds the superclass from self's dynamic class. When AppKit or KVO
+// isa-swizzles an instance to a runtime subclass of the Go class (as it does
+// for observed windows), that superclass is the Go class itself and the call
+// recurses until the stack overflows. Overrides on classes that may be
+// observed use SendSuperOf.
 func SendSuper[T any](self ID, cmd SEL, args ...any) T {
 	return pobjc.SendSuper[T](self, cmd, args...)
+}
+
+// objcSuper mirrors struct objc_super: the receiver and the class whose
+// implementation of the selector runs.
+type objcSuper struct {
+	receiver ID
+	class    ID
+}
+
+// superFuncs holds one purego-registered objc_msgSendSuper wrapper per
+// result type, as sendFuncs does for objc_msgSend.
+var superFuncs sync.Map
+
+// SendSuperOf sends cmd to self, starting the method lookup at super (the
+// class whose implementation runs, such as Cls("NSWindow") from an override
+// on a Go subclass of NSWindow), and returns its result as T. Unlike
+// SendSuper it does not depend on self's dynamic class, so it stays correct
+// under isa-swizzling. T must be returned in registers (an integer, bool,
+// pointer or ID): objc_msgSendSuper_stret is not wired.
+func SendSuperOf[T any](self, super ID, cmd SEL, args ...any) T {
+	sup := &objcSuper{receiver: self, class: super}
+	r := superFunc[T]()(sup, cmd, args...)
+	runtime.KeepAlive(sup)
+
+	return r
+}
+
+func superFunc[T any]() func(*objcSuper, SEL, ...any) T {
+	t := reflect.TypeFor[T]()
+	if f, ok := superFuncs.Load(t); ok {
+		if fn, ok := f.(func(*objcSuper, SEL, ...any) T); ok {
+			return fn
+		}
+	}
+
+	var fn func(*objcSuper, SEL, ...any) T
+
+	purego.RegisterFunc(&fn, msgSendSuperFn)
+
+	if f, loaded := superFuncs.LoadOrStore(t, fn); loaded {
+		if prev, ok := f.(func(*objcSuper, SEL, ...any) T); ok {
+			return prev
+		}
+	}
+
+	return fn
 }
