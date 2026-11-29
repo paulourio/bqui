@@ -21,6 +21,19 @@
     var drafts = {};        // doc → unsent instruction
     var history = [];       // earlier instructions, newest last
     var applying = false;   // our own edits are under way
+    // Timings for profiling (probe): renders of the box, and the apply of
+    // a review (edits, decorations, removed-line zones).
+    var perf = { renders: 0, renderMs: 0, renderMax: 0, applies: 0, applyMs: 0, applyMax: 0 };
+
+    function timed(kind, fn) {
+      var t0 = performance.now();
+      try { return fn(); } finally {
+        var d = performance.now() - t0;
+        perf[kind === 'apply' ? 'applies' : 'renders'] += 1;
+        perf[kind + 'Ms'] += d;
+        if (d > perf[kind + 'Max']) perf[kind + 'Max'] = d;
+      }
+    }
 
     function el(tag, cls, text) {
       var n = document.createElement(tag);
@@ -112,7 +125,9 @@
 
     function seconds(b) { return Math.max(0, Math.round((Date.now() - b.started) / 1000)); }
 
-    function render(b) {
+    function render(b) { timed('render', function () { renderBox(b); }); }
+
+    function renderBox(b) {
       if (!b.node) return;
       var n = b.node;
       // Rebuilding drops the focused element; the input survives, so it
@@ -402,7 +417,9 @@
 
     // apply makes the changes as one undo step, then marks each one: added
     // text in green, the removed lines above it in red.
-    function apply(b, changes) {
+    function apply(b, changes) { timed('apply', function () { applyChanges(b, changes); }); }
+
+    function applyChanges(b, changes) {
       var model = ed.getModel();
       var edits = changes.map(function (ch) {
         return { range: lineRange(model, ch.line, ch.oldLines), text: ch.text, forceMoveMarkers: true };
@@ -640,9 +657,9 @@
     // probe reports the box for smoke checks.
     function probe() {
       var b = box;
-      if (!b) return { open: false, text: ed.getModel().getValue() };
+      if (!b) return { open: false, text: ed.getModel().getValue(), perf: perf };
       return {
-        open: !!b.node, id: b.id, phase: b.phase, agent: b.agent, error: b.error, label: b.label || '',
+        perf: perf, open: !!b.node, id: b.id, phase: b.phase, agent: b.agent, error: b.error, label: b.label || '',
         summary: b.summary || '', review: b.review ? b.review.entries.length : 0, blocked: b.blocked || '',
         height: b.node ? b.node.offsetHeight : 0, focusInBox: !!(b.node && b.node.contains(document.activeElement)),
         text: ed.getModel().getValue(),

@@ -24,6 +24,15 @@ const (
 
 // composeBox is what the page's composeProbe reports.
 type composeBox struct {
+	// Perf is the page's timing of box renders and review applies (ms).
+	Perf struct {
+		Renders   int     `json:"renders"`
+		RenderMs  float64 `json:"renderMs"`
+		RenderMax float64 `json:"renderMax"`
+		Applies   int     `json:"applies"`
+		ApplyMs   float64 `json:"applyMs"`
+		ApplyMax  float64 `json:"applyMax"`
+	} `json:"perf"`
 	Open  bool   `json:"open"`
 	Phase string `json:"phase"`
 	Agent *struct {
@@ -77,27 +86,27 @@ var composeScript = fakeacp.Script{
 // composeSetup writes the fake agent's script and a user file whose
 // [ui.compose] runs the bqui binary itself as that agent. It returns the
 // user file and the agent's record.
-func composeSetup(dir string) (user, record string, err error) {
+func composeSetup(dir string, script fakeacp.Script) (user, record string, err error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", "", err
 	}
 
-	script := filepath.Join(dir, "compose-script.json")
+	scriptPath := filepath.Join(dir, "compose-script.json")
 	record = filepath.Join(dir, "compose-record.jsonl")
 
-	b, err := json.Marshal(composeScript)
+	b, err := json.Marshal(script)
 	if err != nil {
 		return "", "", err
 	}
 
-	if err = os.WriteFile(script, b, filePerm); err != nil {
+	if err = os.WriteFile(scriptPath, b, filePerm); err != nil {
 		return "", "", err
 	}
 
 	user = filepath.Join(dir, "state", bqconfig.FileName)
 	conf := fmt.Sprintf("[ui.compose]\nagent = \"fake\"\n\n[ui.compose.agents.fake]\ncommand = [%q, %q, %q, %q, %q, %q]\n",
-		exe, "--fake-acp", "-script", script, "-record", record)
+		exe, "--fake-acp", "-script", scriptPath, "-record", record)
 
 	return user, record, os.WriteFile(user, []byte(conf), filePerm)
 }
@@ -163,7 +172,7 @@ func settled(b composeBox) bool { return b.Phase == "review" || b.Phase == "stop
 func composeFlow(s *ui.Shell, dir string) composeResult {
 	var r composeResult
 
-	user, record, err := composeSetup(dir)
+	user, record, err := composeSetup(dir, composeScript)
 	if err != nil {
 		r.Err = err.Error()
 
