@@ -74,7 +74,7 @@ func (p *RunsPane) Reload() {
 		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
 		defer cancel()
 
-		runs, _ := p.s.Workspace.FileRuns(ctx)
+		runs, _, _ := p.s.Workspace.FileRuns(ctx, "")
 
 		objc.Main(func() {
 			if gen != p.gen {

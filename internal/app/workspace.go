@@ -217,14 +217,22 @@ func (w *Workspace) Relink(from, to store.Query) {
 	}
 }
 
-// FileRuns returns the open query's runs, newest first.
-func (w *Workspace) FileRuns(ctx context.Context) ([]store.Run, error) {
+// FileRuns returns the open query's runs, newest first, at most
+// searchRunLimit of them; more reports that the list was cut there. A
+// non-empty query filters them (each word matches as a prefix of a word of
+// the SQL or job ID).
+func (w *Workspace) FileRuns(ctx context.Context, query string) (runs []store.Run, more bool, err error) {
 	id := w.FileID()
 	if w.opts.DB == nil || id == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 
-	return w.opts.DB.FileRuns(ctx, id, searchRunLimit)
+	runs, err = w.opts.DB.FileRuns(ctx, id, query, searchRunLimit+1)
+	if len(runs) > searchRunLimit {
+		runs, more = runs[:searchRunLimit], true
+	}
+
+	return runs, more, err
 }
 
 // Tab returns a copy of the current tab state.

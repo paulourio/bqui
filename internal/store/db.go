@@ -291,12 +291,19 @@ func (d *DB) SearchRuns(ctx context.Context, query string, limit int) ([]Run, er
 	return d.queryRuns(ctx, q, args, limit)
 }
 
-// FileRuns returns a query file's runs, newest first.
-func (d *DB) FileRuns(ctx context.Context, fileID string, limit int) ([]Run, error) {
+// FileRuns returns a query file's runs, newest first. A non-empty query
+// keeps the runs whose SQL or job ID matches it, as in SearchRuns.
+func (d *DB) FileRuns(ctx context.Context, fileID, query string, limit int) ([]Run, error) {
 	q := `SELECT id, started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id
 		FROM runs WHERE file_id = ?`
+	args := []any{fileID}
 
-	return d.queryRuns(ctx, q, []any{fileID}, limit)
+	if terms := ftsQuery(query); terms != "" {
+		q += ` AND id IN (SELECT rowid FROM runs_fts WHERE runs_fts MATCH ?)`
+		args = append(args, terms)
+	}
+
+	return d.queryRuns(ctx, q, args, limit)
 }
 
 func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]Run, error) {

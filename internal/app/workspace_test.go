@@ -307,7 +307,7 @@ func TestWorkspaceLibrary(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 
 	for {
-		runs, _ := w.FileRuns(ctx)
+		runs, _, _ := w.FileRuns(ctx, "")
 		if len(runs) == 1 && runs[0].SQL == "SELECT 42" {
 			break
 		}
@@ -323,7 +323,7 @@ func TestWorkspaceLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if runs, _ := w.FileRuns(ctx); len(runs) != 0 {
+	if runs, _, _ := w.FileRuns(ctx, ""); len(runs) != 0 {
 		t.Errorf("other file has %d runs", len(runs))
 	}
 
@@ -334,5 +334,49 @@ func TestWorkspaceLibrary(t *testing.T) {
 
 	if w2 := open(); w2.Tab().File != q2.Path || w2.Tab().SQL != "SELECT 2\n" {
 		t.Errorf("relaunch = %+v", w2.Tab())
+	}
+}
+
+func TestFileRunsReportsTheCut(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, InitialSQL: "SELECT 1", Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	record := func(i int) {
+		r := store.Run{Started: base.Add(time.Duration(i) * time.Second), Project: "p", SQL: "SELECT 1", State: "done", FileID: w.FileID()}
+		if rerr := db.RecordRun(ctx, r); rerr != nil {
+			t.Fatal(rerr)
+		}
+	}
+
+	for i := range searchRunLimit {
+		record(i)
+	}
+
+	// Control: exactly at the bound.
+	if runs, more, ferr := w.FileRuns(ctx, ""); ferr != nil || len(runs) != searchRunLimit || more {
+		t.Fatalf("at the bound: %d runs, more %v, %v", len(runs), more, ferr)
+	}
+
+	record(searchRunLimit)
+
+	if runs, more, ferr := w.FileRuns(ctx, ""); ferr != nil || len(runs) != searchRunLimit || !more {
+		t.Fatalf("over the bound: %d runs, more %v, %v", len(runs), more, ferr)
 	}
 }

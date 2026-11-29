@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -188,12 +189,51 @@ func TestFileRuns(t *testing.T) {
 		}
 	}
 
-	runs, err := db.FileRuns(ctx, "a", 10)
+	runs, err := db.FileRuns(ctx, "a", "", 10)
 	if err != nil || len(runs) != 2 || !runs[0].Started.After(runs[1].Started) || runs[0].FileID != "a" {
 		t.Fatalf("runs = %+v %v", runs, err)
 	}
 
-	if runs, _ := db.FileRuns(ctx, "zzz", 10); len(runs) != 0 {
+	if runs, _ := db.FileRuns(ctx, "zzz", "", 10); len(runs) != 0 {
 		t.Errorf("unknown file runs = %d", len(runs))
+	}
+}
+
+func TestFileRunsSearch(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+	base := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+
+	for i, r := range []Run{
+		{FileID: "a", JobID: "job_aaa", SQL: "SELECT user_id FROM events"},
+		{FileID: "a", JobID: "job_bbb", SQL: "SELECT word FROM shakespeare"},
+		{FileID: "b", JobID: "job_ccc", SQL: "SELECT * FROM orders"},
+	} {
+		r.Started, r.Project, r.State = base.Add(time.Duration(i)*time.Minute), "p", "done"
+		if err := db.RecordRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, c := range []struct {
+		query string
+		want  []string
+	}{
+		{"", []string{"job_bbb", "job_aaa"}},
+		{"events", []string{"job_aaa"}},
+		{"job_bb", []string{"job_bbb"}},
+		{"orders", nil},          // another file's run
+		{`") OR (" NEAR *`, nil}, // FTS syntax is quoted, not parsed
+	} {
+		runs, err := db.FileRuns(ctx, "a", c.query, 10)
+
+		var got []string
+		for _, r := range runs {
+			got = append(got, r.JobID)
+		}
+
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("FileRuns(a, %q) = %v %v, want %v", c.query, got, err, c.want)
+		}
 	}
 }
