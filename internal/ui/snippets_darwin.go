@@ -52,7 +52,7 @@ func (s *Shell) reloadSnippets(force bool) {
 			}
 
 			if len(warnings) > 0 {
-				s.status(warnings[0])
+				s.warn(warnings[0])
 			}
 		})
 	}()

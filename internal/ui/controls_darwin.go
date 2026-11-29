@@ -36,6 +36,10 @@ func (s *Shell) syncControls() {
 		s.Inspector.syncRunAgain()
 	}
 
+	if c.Run && s.Bar != nil {
+		s.Bar.Retract(runBlockedHint) // the run it was about has ended
+	}
+
 	if s.Window != 0 {
 		appkit.ValidateToolbar(s.Window)
 	}
@@ -72,7 +76,7 @@ func (s *Shell) Controls() app.Controls { return s.controls }
 func (s *Shell) BlockedRuns() int { return s.blockedRuns }
 
 // runBlocked reports whether a run request must be ignored because a query
-// is running, and says so in the status line. Requests that do not go
+// is running, and says so in the status bar. Requests that do not go
 // through a validated menu item (the editor's ⌘↩, context menus) check it.
 func (s *Shell) runBlocked() bool {
 	if s.syncControls(); s.controls.Run {
@@ -80,7 +84,7 @@ func (s *Shell) runBlocked() bool {
 	}
 
 	s.blockedRuns++
-	s.Results.Hint(runBlockedHint)
+	s.status(runBlockedHint)
 
 	return true
 }

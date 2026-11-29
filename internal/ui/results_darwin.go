@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -60,8 +59,8 @@ type ResultsPane struct {
 	fontSize float64
 
 	ticking bool
-	asking  bool   // a FetchMore is queued
-	hint    string // appended to the status while the run is active
+	asking  bool // a FetchMore is queued
+	problem bool // the banner shows an app error (ShowProblem), not the run's
 }
 
 func newResultsPane() *ResultsPane {
@@ -114,7 +113,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 		go old.Close()
 	}
 
-	p.run, p.grid, p.cols, p.lines, p.fontSize, p.hint = r, nil, nil, 0, appkit.GridFontSize(), ""
+	p.run, p.grid, p.cols, p.lines, p.fontSize, p.problem = r, nil, nil, 0, appkit.GridFontSize(), false
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -124,29 +123,39 @@ func (p *ResultsPane) Show(r *app.Run) {
 	p.Update(r)
 }
 
-// Notice shows a message in the status line without a run. Messages
-// starting with "✕ " are errors: they also open the error banner.
-func (p *ResultsPane) Notice(msg string) {
-	if detail, isErr := strings.CutPrefix(msg, "✕ "); isErr {
-		p.ShowProblem(app.Explain(errors.New(detail)))
-
-		return
-	}
-
-	p.Banner.Hide()
-	appkit.SetHidden(p.status, false)
-	appkit.SetString(p.status, msg)
-	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
-}
-
-// ShowProblem shows an explained error: a short red status line and the
-// banner with details and what to do.
+// ShowProblem shows an explained app error (not the run's): the banner
+// with details and what to do, over the status line, until the next run
+// or ClearProblem.
 func (p *ResultsPane) ShowProblem(pr app.Problem) {
+	p.problem = true
+
 	// The banner says it all; the status line keeps the text for checks.
 	appkit.SetString(p.status, "✕ "+pr.Title)
 	appkit.SetHidden(p.status, true)
 	appkit.SetHidden(p.empty, true)
 	p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
+}
+
+// ClearProblem hides an app error ShowProblem left up and shows the run's
+// status again, with the run's own failure banner or note if it had one.
+func (p *ResultsPane) ClearProblem() {
+	if !p.problem {
+		return
+	}
+
+	p.problem = false
+	p.Banner.Hide()
+
+	if p.run != nil {
+		p.bannerID, p.noteID = 0, 0 // let the run show its own banner again
+		p.setStatus()
+		p.showNote()
+
+		return
+	}
+
+	appkit.SetString(p.status, "")
+	appkit.SetHidden(p.empty, false)
 }
 
 // Reset stops and forgets the current run (the pane shows its empty text).
@@ -157,7 +166,7 @@ func (p *ResultsPane) Reset() {
 
 	// The snapshot holds the grid, its caches and the first page: drop it
 	// so the pane does not keep the last run alive.
-	p.run, p.snap, p.grid, p.cols, p.lines = nil, app.RunSnapshot{}, nil, nil, 0
+	p.run, p.snap, p.grid, p.cols, p.lines, p.problem = nil, app.RunSnapshot{}, nil, nil, 0, false
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -267,7 +276,7 @@ func (p *ResultsPane) tick() {
 			p.ticking = false
 
 			// A run that finished meanwhile was already rendered; updating
-			// again would cover a notice shown since (a status message).
+			// again could cover an app error shown since (ShowProblem).
 			if r == p.run && (p.snap.State == app.RunRunning || p.snap.State == app.RunFetching) {
 				p.Update(r)
 			}
@@ -297,9 +306,10 @@ func (p *ResultsPane) setStatus() {
 	case app.RunDone:
 		text = p.doneText()
 	case app.RunFailed:
-		// Once per run: later updates must not cover a newer notice.
+		// Once per run: later updates must not cover an app error
+		// shown since.
 		if p.bannerID != s.ID {
-			p.bannerID = s.ID
+			p.bannerID, p.problem = s.ID, false
 			pr := app.Explain(s.Err)
 			if p.Explain != nil {
 				pr = p.Explain(s)
@@ -313,24 +323,9 @@ func (p *ResultsPane) setStatus() {
 		text = "Cancelled after " + seconds(s.Elapsed)
 	}
 
-	if p.hint != "" && (s.State == app.RunRunning || s.State == app.RunFetching) {
-		text += " — " + p.hint
-	}
-
 	appkit.SetHidden(p.status, false)
 	appkit.SetString(p.status, text)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), color))
-}
-
-// Hint adds msg to the status line until the shown run ends (a plain
-// notice would be redrawn over by the running status).
-func (p *ResultsPane) Hint(msg string) {
-	if p.run == nil {
-		return
-	}
-
-	p.hint = msg
-	p.setStatus()
 }
 
 func (p *ResultsPane) doneText() string {

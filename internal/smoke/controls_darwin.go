@@ -54,7 +54,9 @@ func commandStates(s *ui.Shell) map[string]commandState {
 type controlsResult struct {
 	Idle, Running, Stopped, Syntax, Fixed map[string]commandState
 	Blocked                               bool   // ⌘↩ during the run was ignored
-	BlockedStatus                         string // the status line saying so
+	BlockedStatus                         string // the status bar saying so
+	BlockedRunStatus                      string // the results status meanwhile
+	BlockedAfterStop                      string // the status bar once the run was cancelled
 	// Reopening results is not a query: Run stays enabled while it loads.
 	Reopening    map[string]commandState
 	SameRun      bool // and the run kept going
@@ -115,7 +117,8 @@ func controlsFlow(s *ui.Shell, r *controlsResult) {
 	r.Blocked = waitMain(loadTimeout, func() bool { return s.BlockedRuns() > before })
 	onMain(func() {
 		r.SameRun = s.Results.Current() == run
-		r.BlockedStatus = s.Status()
+		r.BlockedStatus = s.Message().Text
+		r.BlockedRunStatus = s.Status()
 		s.Stop()
 	})
 
@@ -125,6 +128,7 @@ func controlsFlow(s *ui.Shell, r *controlsResult) {
 
 	onMain(func() {
 		r.StopStatus = s.Status()
+		r.BlockedAfterStop = s.Message().Text
 		r.Stopped = commandStates(s)
 		r.CancelledTabs = jobTabsEnabled(s)
 		s.SelectTab(ui.TabPlan)
@@ -179,7 +183,10 @@ func controlsChecks(rep *Report, r controlsResult) {
 		r.Blocked && r.SameRun
 	rep.check("controls-stop-running", running, "while running: %+v; ⌘↩ ignored %v, same run %v",
 		r.Running, r.Blocked, r.SameRun)
-	rep.check("controls-run-blocked-status", strings.Contains(r.BlockedStatus, "Stop it first"), "status %q", r.BlockedStatus)
+	rep.check("controls-run-blocked-status",
+		strings.Contains(r.BlockedStatus, "Stop it first") && !strings.Contains(r.BlockedRunStatus, "Stop it first") &&
+			!strings.Contains(r.BlockedAfterStop, "Stop it first"),
+		"status bar %q, run status %q; status bar once cancelled %q", r.BlockedStatus, r.BlockedRunStatus, r.BlockedAfterStop)
 	rep.check("controls-run-reopening", r.Reopening["run"].is(true) && r.Reopening["stop"].is(true),
 		"while reopened results load: %+v", r.Reopening)
 

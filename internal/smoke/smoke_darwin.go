@@ -158,6 +158,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	cp := copyFlow(s)
 	phase("sql errors")
 	se := sqlErrorsFlow(s, dir)
+	phase("status bar")
+	sb := statusBarFlow(s)
 	phase("run errors")
 	re := runErrorsFlow(s)
 	phase("undo")
@@ -220,6 +222,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		layoutChecks(rep, ly)
 		menuChecks(rep, mn)
 		sqlErrorsChecks(rep, se)
+		statusBarChecks(rep, sb)
 		runErrorsChecks(rep, re)
 		undoChecks(rep, un)
 		activeChecks(rep, ac)
@@ -585,7 +588,7 @@ func resultsFlow(s *ui.Shell, dir string) resultsResult {
 	})
 
 	// A long credentials error is explained and wraps inside the banner.
-	onMain(func() { s.Results.Notice("✕ " + smokeAuthError) })
+	onMain(func() { s.Results.ShowProblem(app.Explain(errors.New(smokeAuthError))) })
 	time.Sleep(settleDelay)
 	onMain(func() {
 		r.AuthTitle, _, r.AuthHint = s.Results.Banner.Text()
@@ -835,7 +838,7 @@ func exportFlow(s *ui.Shell, dir string) exportResult {
 		})
 		waitMain(loadTimeout, func() bool { return s.LastExport().Done && s.LastExport().Path == path })
 		onMain(func() {
-			r.Status = s.Status()
+			r.Status = s.Message().Text
 			if err := s.LastExport().Err; err != nil {
 				r.Err = err.Error()
 			}
@@ -1447,6 +1450,11 @@ func accessibilityChecks(ax *appkit.AXNode, rep *Report) {
 		return n.Role == "AXSplitGroup" && len(n.Children) > 0 && n.Children[0].Role == "AXGroup"
 	})
 	rep.check("ax-editor-host", inner != nil, "editor web view host present: %v", inner != nil)
+
+	// The status bar is a labelled group. Its message is hidden while
+	// empty; statusbar-message checks what VoiceOver reads from it.
+	bar := ax.Find(func(n *appkit.AXNode) bool { return n.Identifier == "statusbar" })
+	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar", "status bar group %+v", bar)
 }
 
 // screenshots captures the window per appearance. The WindowServer capture

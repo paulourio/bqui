@@ -87,21 +87,21 @@ func tableExportSource(info app.ObjectInfo) func() (app.ExportSource, string) {
 	}
 }
 
-// ExportTo runs an export and reports progress in the results status line.
+// ExportTo runs an export and reports progress in the status bar.
 func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opts export.Options) {
 	if s.exportCancel != nil {
 		s.exportCancel()
 	}
 
 	name := filepath.Base(path)
-	s.status("Exporting " + name + "…")
+	s.progress("Exporting " + name + "…")
 
 	s.exportCancel = s.Runner.Export(src, path, f, opts, func(p app.ExportProgress) {
 		s.lastExport = p
 
 		switch {
 		case !p.Done:
-			s.status(exportText("Exporting "+name+"…", p))
+			s.progress(exportText("Exporting "+name+"…", p))
 		case p.Cancelled:
 			s.exportCancel = nil
 			s.syncControls()

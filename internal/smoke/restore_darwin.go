@@ -352,7 +352,14 @@ func restoreSafeCheck(s *ui.Shell, dir string, rep *Report) {
 	)
 
 	onMain(func() {
-		current, status = s.Results.Current(), s.Status()
+		current = s.Results.Current()
+
+		// The newest warning: nothing replaced it with another one.
+		for _, m := range s.LastMessages() {
+			if m.Level == app.StatusWarning {
+				status = m.Text
+			}
+		}
 		if pub, ok := s.Explorer.Model.Find("bigquery-public-data", "", ""); ok {
 			pubOpen = s.Explorer.Outline.IsExpanded(pub)
 		}
@@ -360,7 +367,7 @@ func restoreSafeCheck(s *ui.Shell, dir string, rep *Report) {
 
 	rep.check("restore-safe-no-results", current == nil, "results reopened: %v", current != nil)
 	rep.check("restore-safe-no-expansion", !pubOpen, "explorer expanded: %v", pubOpen)
-	rep.check("restore-safe-notice", strings.Contains(status, "did not finish starting"), "status %q", status)
+	rep.check("restore-safe-notice", strings.Contains(status, "did not finish starting"), "newest status bar warning %q", status)
 	rep.check("restore-safe-text", strings.Contains(s.Workspace.Tab().SQL, lateEditMarker), "query text restored: %v",
 		strings.Contains(s.Workspace.Tab().SQL, lateEditMarker))
 }

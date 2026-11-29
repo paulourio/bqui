@@ -1,0 +1,196 @@
+//go:build darwin
+
+package smoke
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+// statusBarResult captures where app messages go (the status bar, or the
+// results banner for errors) and that the full-width bar leaves the
+// window's split views working.
+type statusBarResult struct {
+	Message           app.StatusMessage
+	IconHidden        bool
+	RunStatus, After  string            // the results status before and after
+	AXValue           string            // what VoiceOver reads for the message
+	ErrBanner         bool              // the app error opened the results banner
+	ErrDetail         string            // the banner's detail
+	ErrBar            app.StatusMessage // the bar's message meanwhile (the error's summary)
+	ErrIcon           bool              // the bar's error icon shows
+	ErrCleared        bool              // the next app message hid that banner
+	LayoutErrs        []string
+	Tracking          []string // tracking separators not following the outer split
+	Toggled, Restored bool     // Toggle Sidebar / Inspector through the responder chain
+	ToggleDetail      string
+}
+
+func statusBarFlow(s *ui.Shell) statusBarResult {
+	var r statusBarResult
+
+	onMain(func() {
+		r.RunStatus = s.Status()
+		s.RunSQL("  \n")
+		r.Message, r.After = s.Message(), s.Status()
+		r.IconHidden = !appkit.IsVisible(s.Bar.IconView())
+		msg := s.Bar.MessageView()
+		r.AXValue = objc.GoString(objc.Msg(objc.Msg(msg, "accessibilityValue"), "description"))
+
+		s.AddProject("not a project")
+		r.ErrBanner = s.Results.Banner.Visible()
+		_, r.ErrDetail, _ = s.Results.Banner.Text()
+		r.ErrBar, r.ErrIcon = s.Message(), appkit.IsVisible(s.Bar.IconView())
+
+		s.RunSQL("  \n")
+		r.ErrCleared = !s.Results.Banner.Visible()
+
+		s.Bar.Post(app.NewStatus(app.StatusInfo, strings.Repeat("A long status bar message. ", 15)))
+		layoutWindow(s.Window)
+		r.LayoutErrs = checkStatusBar(s)
+		r.Tracking = checkTrackingSeparators(s)
+	})
+
+	r.Toggled, r.Restored, r.ToggleDetail = toggleSidePanes(s)
+
+	return r
+}
+
+// checkStatusBar verifies the bar spans the window's bottom edge under
+// the split views, and that a long message stays on one line clear of the
+// trailing segments.
+func checkStatusBar(s *ui.Shell) []string {
+	var errs []string
+
+	cv := objc.Msg(s.Window, "contentView")
+	win := appkit.ViewFrameIn(cv, objc.Nil)
+	bar := appkit.ViewFrameIn(s.Bar.View, objc.Nil)
+	split := appkit.ViewFrameIn(objc.Msg(s.Split, "view"), objc.Nil)
+
+	// Window coordinates grow upward.
+	if math.Abs(bar.Origin.X-win.Origin.X) > 0.5 || math.Abs(bar.Size.Width-win.Size.Width) > 0.5 || math.Abs(bar.Origin.Y-win.Origin.Y) > 0.5 {
+		errs = append(errs, fmt.Sprintf("bar %+v not along the bottom of the window %+v", bar, win))
+	}
+
+	if math.Abs(split.Origin.Y-(bar.Origin.Y+bar.Size.Height)) > 0.5 || math.Abs(split.Size.Width-win.Size.Width) > 0.5 {
+		errs = append(errs, fmt.Sprintf("split views %+v not right above the bar %+v", split, bar))
+	}
+
+	msg := s.Bar.MessageView()
+	m := appkit.ViewFrameIn(msg, objc.Nil)
+	trail := appkit.ViewFrameIn(s.Bar.TrailingView(), objc.Nil)
+
+	if one := appkit.MeasureText(msg, 0).Height; m.Size.Height > one+2.5 {
+		errs = append(errs, fmt.Sprintf("message height %.1f > one line %.1f", m.Size.Height, one))
+	}
+
+	if m.Origin.X+m.Size.Width > trail.Origin.X+0.5 || m.Origin.X < bar.Origin.X || trail.Origin.X+trail.Size.Width > bar.Origin.X+bar.Size.Width+0.5 {
+		errs = append(errs, fmt.Sprintf("message %+v and segments %+v overlap or leave the bar %+v", m, trail, bar))
+	}
+
+	return errs
+}
+
+// checkTrackingSeparators lists the toolbar's tracking separators that
+// do not follow the outer split's sidebar (divider 0) and inspector
+// (divider 1) dividers.
+func checkTrackingSeparators(s *ui.Shell) []string {
+	outer := objc.Msg(s.Split, "splitView")
+	found := 0
+
+	var errs []string
+
+	for _, it := range objc.ArrayItems(objc.Msg(objc.Msg(s.Window, "toolbar"), "items")) {
+		if !objc.RespondsTo(it, "dividerIndex") {
+			continue
+		}
+
+		found++
+		id := objc.GoString(objc.Msg(it, "itemIdentifier"))
+		want := int64(0)
+
+		if strings.Contains(id, "Inspector") {
+			want = 1
+		}
+
+		if sv, i := objc.Msg(it, "splitView"), objc.Send[int64](it, "dividerIndex"); sv != outer || i != want {
+			errs = append(errs, fmt.Sprintf("%s: split %v (outer %v) divider %d want %d", id, sv, outer, i, want))
+		}
+	}
+
+	if found != 2 {
+		errs = append(errs, fmt.Sprintf("%d tracking separators, want 2", found))
+	}
+
+	return errs
+}
+
+// toggleSidePanes collapses and reopens the sidebar and the inspector the
+// way the View menu and the toolbar buttons do: an action sent along the
+// responder chain, from the editor to collapse and from the status bar
+// (outside the split views) to reopen.
+func toggleSidePanes(s *ui.Shell) (toggled, restored bool, detail string) {
+	var (
+		items []objc.ID
+		width [2]float64
+		notes []string
+	)
+
+	onMain(func() {
+		items = objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+		objc.Msg(s.Window, "makeFirstResponder:", s.Editor.Web.View)
+
+		for i, it := range []objc.ID{items[0], items[2]} {
+			width[i] = appkit.ViewBounds(objc.Msg(objc.Msg(it, "viewController"), "view")).Size.Width
+		}
+	})
+
+	collapsed := func(it objc.ID) bool { return objc.Send[bool](it, "isCollapsed") }
+	toggled, restored = true, true
+
+	for i, step := range []struct {
+		action string
+		item   objc.ID
+	}{{"toggleSidebar:", items[0]}, {"toggleInspector:", items[2]}} {
+		var sent [2]bool
+
+		send := func(from objc.ID, n int) func() {
+			return func() { sent[n] = objc.Send[bool](from, "tryToPerform:with:", objc.Sel(step.action), objc.Nil) }
+		}
+
+		onMain(send(s.Editor.Web.View, 0))
+		shut := waitMain(loadTimeout, func() bool { return collapsed(step.item) })
+		onMain(send(s.Bar.MessageView(), 1))
+		open := waitMain(loadTimeout, func() bool {
+			w := appkit.ViewBounds(objc.Msg(objc.Msg(step.item, "viewController"), "view")).Size.Width
+
+			return !collapsed(step.item) && math.Abs(w-width[i]) <= 1
+		})
+
+		toggled = toggled && sent[0] && shut
+		restored = restored && sent[1] && open
+		notes = append(notes, fmt.Sprintf("%s handled %v: collapsed %v, reopened at %.0f pt %v", step.action, sent, shut, width[i], open))
+	}
+
+	onMain(func() { layoutWindow(s.Window) })
+
+	return toggled, restored, strings.Join(notes, "; ")
+}
+
+func statusBarChecks(rep *Report, r statusBarResult) {
+	rep.check("statusbar-message", r.Message.Text == "Nothing to run." && r.Message.Level == app.StatusInfo &&
+		r.IconHidden && r.After == r.RunStatus && r.AXValue == r.Message.Text,
+		"bar %+v icon hidden %v, run status %q → %q, AX value %q", r.Message, r.IconHidden, r.RunStatus, r.After, r.AXValue)
+	rep.check("statusbar-error-banner", r.ErrBanner && strings.HasPrefix(r.ErrDetail, "Not a project ID") &&
+		r.ErrBar.Level == app.StatusError && strings.HasPrefix(r.ErrBar.Text, "Not a project ID") && r.ErrIcon && r.ErrCleared,
+		"banner %v %q, bar %+v icon %v, hidden by the next message %v", r.ErrBanner, r.ErrDetail, r.ErrBar, r.ErrIcon, r.ErrCleared)
+	rep.check("statusbar-layout", len(r.LayoutErrs) == 0, "%s", strings.Join(r.LayoutErrs, "; "))
+	rep.check("toolbar-tracking-separators", len(r.Tracking) == 0, "%s", strings.Join(r.Tracking, "; "))
+	rep.check("toggle-side-panes", r.Toggled && r.Restored, "%s", r.ToggleDetail)
+}

@@ -104,6 +104,7 @@ type Shell struct {
 	Inspector *InspectorPane
 	Editor    *EditorPane
 	Cost      objc.ID // cost estimate label under the editor
+	Bar       *StatusBar
 	// SQLErrors explains bqls' SQL errors under the editor (hidden when
 	// there are none).
 	SQLErrors    *appkit.Banner
@@ -194,6 +195,7 @@ func NewShell(opts Options) (*Shell, error) {
 
 	s := &Shell{App: appkit.SharedApplication(), opts: opts, settings: opts.Settings, Workspace: opts.Workspace, State: opts.State, prompt: appkit.Prompt}
 	s.billing.Store(&opts.Settings.BillingProject)
+	s.Bar = newStatusBar() // before anything posts a message
 
 	if s.State == nil {
 		st, err := app.OpenState(app.StateOptions{})
@@ -292,7 +294,7 @@ func NewShell(opts Options) (*Shell, error) {
 	})
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
-	objc.Msg(s.Window, "setContentViewController:", s.Split)
+	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))
 	objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: defaultWidth, Height: defaultHeight})
 	appkit.SetContentMinSize(s.Window, windowMinWidth, windowMinHeight)
 	objc.Msg(s.Window, "center")
@@ -653,7 +655,7 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 }
 
 // runBlockedHint explains an ignored run request.
-const runBlockedHint = "a query is running: Stop it first (⌘.)"
+const runBlockedHint = "A query is running: Stop it first (⌘.)"
 
 // onRun receives the SQL the editor resolved (selection, statement at the
 // cursor, or whole script) and runs it in the billing project. While a query
@@ -702,7 +704,7 @@ func (s *Shell) ApplyUserSettings() {
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
-		s.status("bqlang config: " + err.Error())
+		s.warn("bqlang config: " + err.Error())
 
 		return
 	}
@@ -733,7 +735,7 @@ func (s *Shell) ApplyUserSettings() {
 	}
 
 	if len(warnings) > 0 {
-		s.status(cfg.UserConfigPath + ": " + warnings[0])
+		s.warn(cfg.UserConfigPath + ": " + warnings[0])
 	}
 }
 
@@ -1007,7 +1009,7 @@ func (s *Shell) Stop() {
 	}
 }
 
-// Status returns the results-pane status text. Main thread only.
+// Status returns the results pane's run status. Main thread only.
 func (s *Shell) Status() string { return s.Results.StatusText() }
 
 // editorArea stacks the editor over the SQL error bar and the cost bar.
@@ -1086,8 +1088,6 @@ func (s *Shell) SetPrompt(fn func(message, info, value string) (string, bool)) {
 
 // CostText returns the estimate shown under the editor (smoke checks).
 func (s *Shell) CostText() string { return appkit.StringValue(s.Cost) }
-
-func (s *Shell) status(msg string) { s.Results.Notice(msg) }
 
 // ResolveBillingProject fills in the billing project from gcloud/env when
 // none is saved yet (runs gcloud off the main thread).

@@ -63,7 +63,7 @@ func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
 	app.ApplyPreferences(s.settings.Prefs, &req)
 
 	if err := s.applyConfig(&req); err != nil {
-		s.status("bqlang config: " + err.Error())
+		s.problem(app.Problem{Title: "Could not apply the bqlang settings", Detail: err.Error(), Warning: true})
 
 		return nil
 	}

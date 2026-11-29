@@ -17,7 +17,8 @@ const refreshTimeout = 10 * time.Second
 
 // RefreshMetadata makes the editor's language server refetch one table's
 // metadata, so hover, completion and diagnostics see a changed schema
-// before its cache expires. It reports the outcome in the status line.
+// before its cache expires. It reports the outcome in the status bar
+// (a failure in the results banner).
 func (s *Shell) RefreshMetadata(info app.ObjectInfo) {
 	ref := info.ObjectRef().String()
 
@@ -40,14 +41,14 @@ type refreshState struct {
 }
 
 // LastRefresh reports how many metadata refreshes finished and the status
-// message of the last one (smoke checks: the status line itself may be
+// message of the last one (smoke checks: the status bar itself may be
 // overwritten by later updates).
 func (s *Shell) LastRefresh() (done uint64, msg string) { return s.refresh.done, s.refresh.last }
 
 // refreshMetadata runs call on a worker goroutine, so the main thread never
 // waits on the language server, and reports back on the main thread.
 func (s *Shell) refreshMetadata(start string, call func(context.Context) (catalog.RefreshStats, error)) {
-	s.status(start)
+	s.progress(start)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
@@ -58,12 +59,18 @@ func (s *Shell) refreshMetadata(start string, call func(context.Context) (catalo
 		objc.Main(func() {
 			s.refresh.done++
 			s.refresh.last = refreshMessage(st, err)
-			s.status(s.refresh.last)
+
+			if err != nil {
+				pr := app.Explain(err)
+				s.problem(app.Problem{Title: "Could not refresh metadata", Detail: pr.Detail, Hint: pr.Hint})
+			} else {
+				s.status(s.refresh.last)
+			}
 		})
 	}()
 }
 
-// refreshMessage describes a refresh outcome for the status line.
+// refreshMessage describes a refresh outcome for the status bar.
 func refreshMessage(st catalog.RefreshStats, err error) string {
 	if err != nil {
 		return "Could not refresh metadata: " + app.Explain(err).Detail

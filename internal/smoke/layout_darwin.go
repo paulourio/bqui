@@ -1124,7 +1124,7 @@ func runNarrowWindowChecks(s *ui.Shell, origFrame appkit.Rect, r *layoutResult) 
 
 	r.NarrowWindowOK = len(errs) == 0
 	if len(errs) == 0 {
-		r.NarrowWindowDetail = "900x600 narrow window containment, non-overlap, split panes, bottom tabs, schema header/rows, results status/gutter, editor bounds, explorer alignment, history header, and toolbar verified"
+		r.NarrowWindowDetail = "900x600 narrow window containment, non-overlap, split panes, bottom tabs, schema header/rows, results status/gutter, editor bounds, explorer alignment, history header, toolbar, and status bar verified"
 	} else {
 		r.NarrowWindowDetail = strings.Join(errs, "; ")
 	}
@@ -1165,6 +1165,7 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 	errs = append(errs, checkNarrowResults(s)...)
 	errs = append(errs, checkNarrowEditor(s, contentView)...)
 	errs = append(errs, checkNarrowExplorer(s)...)
+	errs = append(errs, checkStatusBar(s)...)
 
 	s.SelectTab(ui.TabHistory)
 	layoutWindow(s.Window)

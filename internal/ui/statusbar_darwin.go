@@ -1,0 +1,264 @@
+//go:build darwin
+
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// Status bar geometry.
+const (
+	statusBarHeight  = 24.0
+	statusBarInset   = 12.0 // clears the window's rounded corners
+	statusBarSpacing = 14.0 // between trailing segments
+	boxTypeSeparator = int64(2)
+)
+
+// StatusBar is the strip along the bottom of the window: an app message
+// on the leading side, segments (the cost estimate, the billing project)
+// on the trailing side. Main thread only.
+type StatusBar struct {
+	View     objc.ID
+	icon     objc.ID
+	message  objc.ID
+	trailing objc.ID
+
+	line  app.StatusLine
+	stop  func() bool // stops the expiry timer (nil: none armed)
+	now   func() time.Time
+	after func(d time.Duration, fn func()) (stop func() bool) // time.AfterFunc
+}
+
+// afterFunc runs fn after d on its own goroutine (StatusBar.after).
+func afterFunc(d time.Duration, fn func()) func() bool { return time.AfterFunc(d, fn).Stop }
+
+func newStatusBar() *StatusBar {
+	b := &StatusBar{now: time.Now, after: afterFunc}
+
+	b.View = appkit.NewView()
+	appkit.SetAccessibilityGroup(b.View, "Status bar", "statusbar")
+
+	sep := objc.New("NSBox")
+	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
+	appkit.UseAutoLayout(sep)
+
+	b.icon = objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", appkit.SymbolImage("exclamationmark.triangle.fill", "Warning"))
+	appkit.SetHidden(b.icon, true)
+
+	b.message = appkit.Label("", statusFontSize)
+	objc.Msg(b.message, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(b.message, "setUsesSingleLineMode:", true)
+	objc.Msg(b.message, "setMaximumNumberOfLines:", int64(1))
+	objc.Msg(b.message, "setLineBreakMode:", lineBreakTruncatingTail)
+	appkit.SetCompressionResistance(b.message, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	appkit.SetHuggingPriority(b.message, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+
+	lead := objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(b.icon, b.message))
+	objc.Msg(lead, "setSpacing:", 4.0)
+	objc.Msg(lead, "setDetachesHiddenViews:", true)
+	appkit.UseAutoLayout(lead)
+
+	b.trailing = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array())
+	objc.Msg(b.trailing, "setSpacing:", statusBarSpacing)
+	objc.Msg(b.trailing, "setDetachesHiddenViews:", true)
+	appkit.UseAutoLayout(b.trailing)
+
+	for _, v := range []objc.ID{sep, lead, b.trailing} {
+		objc.Msg(b.View, "addSubview:", v)
+	}
+
+	v := b.View
+	appkit.Activate(
+		appkit.EqualConst(appkit.Anchor(v, "heightAnchor"), statusBarHeight),
+		appkit.Equal(appkit.Anchor(sep, "topAnchor"), appkit.Anchor(v, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(sep, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(sep, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(lead, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), statusBarInset),
+		appkit.Equal(appkit.Anchor(lead, "centerYAnchor"), appkit.Anchor(v, "centerYAnchor"), 0),
+		appkit.LessOrEqual(appkit.Anchor(lead, "trailingAnchor"), appkit.Anchor(b.trailing, "leadingAnchor"), -statusBarSpacing),
+		appkit.Equal(appkit.Anchor(b.trailing, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -statusBarInset),
+		appkit.Equal(appkit.Anchor(b.trailing, "centerYAnchor"), appkit.Anchor(v, "centerYAnchor"), 0),
+	)
+
+	return b
+}
+
+// Post shows m, replacing the message shown, and arms the one timer
+// that clears it when it expires.
+func (b *StatusBar) Post(m app.StatusMessage) {
+	b.line.Post(m, b.now())
+	b.render()
+
+	if b.stop != nil {
+		b.stop()
+		b.stop = nil
+	}
+
+	if until, ok := b.line.Deadline(); ok {
+		b.stop = b.after(until.Sub(b.now()), func() { objc.Main(b.render) })
+	}
+}
+
+// Clear removes the shown message.
+func (b *StatusBar) Clear() {
+	b.line.Clear()
+	b.render()
+}
+
+// Retract removes the shown message if its text is text: a hint that no
+// longer applies.
+func (b *StatusBar) Retract(text string) {
+	if b.line.Retract(text) {
+		b.render()
+	}
+}
+
+// render draws the message shown now, or nothing once it expired. It is
+// idempotent, so a stale timer firing is harmless.
+func (b *StatusBar) render() {
+	m, ok := b.line.Current(b.now())
+
+	appkit.SetString(b.message, m.Text)
+	objc.Msg(b.message, "setToolTip:", objc.String(m.Text))
+
+	// An empty label would be a blank stop for VoiceOver.
+	appkit.SetHidden(b.message, !ok)
+
+	color, icon := "secondaryLabelColor", ""
+
+	switch m.Level {
+	case app.StatusWarning:
+		color, icon = "labelColor", "warning"
+	case app.StatusError:
+		color, icon = "labelColor", "error"
+	case app.StatusInfo, app.StatusProgress:
+	}
+
+	objc.Msg(b.message, "setTextColor:", appkit.SystemColor(color))
+	appkit.SetHidden(b.icon, !ok || icon == "")
+
+	if ok && icon == "error" {
+		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("xmark.octagon.fill", "Error"))
+		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemRedColor"))
+	} else if ok && icon == "warning" {
+		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("exclamationmark.triangle.fill", "Warning"))
+		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemOrangeColor"))
+	}
+}
+
+// Message returns the message shown now (zero when none).
+func (b *StatusBar) Message() app.StatusMessage {
+	m, _ := b.line.Current(b.now())
+
+	return m
+}
+
+// Recent returns the last messages posted, oldest first.
+func (b *StatusBar) Recent() []app.StatusMessage { return b.line.Recent() }
+
+// MessageView returns the message label (checks).
+func (b *StatusBar) MessageView() objc.ID { return b.message }
+
+// IconView returns the warning or error icon (checks).
+func (b *StatusBar) IconView() objc.ID { return b.icon }
+
+// TrailingView returns the stack holding the trailing segments (checks).
+func (b *StatusBar) TrailingView() objc.ID { return b.trailing }
+
+// AddSegment appends a view to the trailing segments.
+func (b *StatusBar) AddSegment(v objc.ID) {
+	appkit.UseAutoLayout(v)
+	objc.Msg(b.trailing, "addArrangedSubview:", v)
+}
+
+// windowRoot puts the window's split views above the status bar, which
+// spans the whole window width. The outer split's controller becomes a
+// child of the window's content view controller, which forwards Toggle
+// Sidebar and Toggle Inspector to it from outside the split (the bar).
+func (s *Shell) windowRoot(split objc.ID) objc.ID {
+	root := appkit.NewView()
+	top := objc.Msg(split, "view")
+	appkit.UseAutoLayout(top)
+	objc.Msg(root, "addSubview:", top)
+	objc.Msg(root, "addSubview:", s.Bar.View)
+
+	bar := s.Bar.View
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(top, "topAnchor"), appkit.Anchor(root, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(top, "leadingAnchor"), appkit.Anchor(root, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(top, "trailingAnchor"), appkit.Anchor(root, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(top, "bottomAnchor"), appkit.Anchor(bar, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(bar, "leadingAnchor"), appkit.Anchor(root, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(bar, "trailingAnchor"), appkit.Anchor(root, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(bar, "bottomAnchor"), appkit.Anchor(root, "bottomAnchor"), 0),
+	)
+
+	return appkit.RootViewController(root, split)
+}
+
+// status shows an app message. Messages starting with "✕ " are errors:
+// they open the results pane's banner (see problem).
+func (s *Shell) status(msg string) {
+	if detail, isErr := strings.CutPrefix(msg, "✕ "); isErr {
+		s.problem(app.Explain(errors.New(detail)))
+
+		return
+	}
+
+	s.post(app.NewStatus(app.StatusInfo, msg))
+}
+
+// problem shows an app error in the results pane's banner. The bar
+// shows its title for 30 s, replacing any stale progress, and points at
+// Results when another tab hides the banner.
+func (s *Shell) problem(pr app.Problem) {
+	if s.Bar != nil {
+		text := pr.Summary()
+		if s.tabs != nil && s.tabs.Selected() != TabResults {
+			text += " (details in Results)"
+		}
+
+		s.Bar.Post(app.NewStatus(app.StatusError, text))
+	}
+
+	s.Results.ShowProblem(pr)
+}
+
+// progress shows work under way until its outcome replaces it; only work
+// that always posts an outcome uses it.
+func (s *Shell) progress(msg string) { s.post(app.NewStatus(app.StatusProgress, msg)) }
+
+// warn shows something the user should fix (30 s).
+func (s *Shell) warn(msg string) { s.post(app.NewStatus(app.StatusWarning, msg)) }
+
+func (s *Shell) post(m app.StatusMessage) {
+	if s.Bar == nil { // panes built without a window (unit tests)
+		fmt.Fprintln(os.Stderr, "bqui:", m.Text)
+
+		return
+	}
+
+	// A new outcome or warning supersedes an earlier app error; progress
+	// ticks (an export) do not hide it.
+	if s.Results != nil && m.Level != app.StatusProgress {
+		s.Results.ClearProblem()
+	}
+
+	s.Bar.Post(m)
+}
+
+// Message returns the app message the status bar shows now (smoke
+// checks).
+func (s *Shell) Message() app.StatusMessage { return s.Bar.Message() }
+
+// LastMessages returns the last app messages posted to the status bar,
+// oldest first (smoke checks: a message may expire before it is read).
+func (s *Shell) LastMessages() []app.StatusMessage { return s.Bar.Recent() }

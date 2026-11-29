@@ -89,7 +89,20 @@ func Explain(err error) Problem {
 		return Problem{Title: "Query failed", Detail: clean(msg)}
 	}
 
-	return Problem{Title: "Something went wrong", Detail: clean(msg)}
+	return Problem{Title: GenericProblemTitle, Detail: clean(msg)}
+}
+
+// GenericProblemTitle titles an error Explain does not recognise.
+const GenericProblemTitle = "Something went wrong"
+
+// Summary is one line for the problem: its title, or its detail when the
+// title is the generic one.
+func (p Problem) Summary() string {
+	if p.Title == GenericProblemTitle && p.Detail != "" {
+		return p.Detail
+	}
+
+	return p.Title
 }
 
 // queryTitles titles BigQuery's error reasons (other than the ones

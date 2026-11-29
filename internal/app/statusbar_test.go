@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +146,15 @@ func TestNewStatusBounds(t *testing.T) {
 
 	if got := NewStatus(StatusInfo, "a\nb\r\nc\td\u2028e\u2029f\u0085g\vh\fi\x00j").Text; got != "a b  c d e f g h i j" {
 		t.Errorf("one line: %q", got)
+	}
+}
+
+func TestProblemSummary(t *testing.T) {
+	if got := Explain(errors.New("no such project: x")).Summary(); got != "no such project: x" {
+		t.Errorf("generic problem summary %q, want its detail", got)
+	}
+
+	if got := (Problem{Title: "Permission denied", Detail: "403"}).Summary(); got != "Permission denied" {
+		t.Errorf("titled problem summary %q", got)
 	}
 }

@@ -29,7 +29,16 @@ type configResult struct {
 	// The user file's max_bytes_billed must fail a run like BigQuery does.
 	Limited    app.RunState
 	LimitedErr string
-	Err        string
+	// A run refused because the folder's config is broken: the results
+	// banner explains it, and no run starts.
+	Refused refusedRun
+	Err     string
+}
+
+type refusedRun struct {
+	Started, Banner bool
+	Title, Detail   string
+	Bar             app.StatusMessage
 }
 
 const configSQL = "SELECT a FROM t WHERE b = 1"
@@ -126,6 +135,21 @@ func configFlow(s *ui.Shell, dir string) configResult {
 		}
 	}
 
+	if err := os.WriteFile(cfg, []byte("[format\n"), filePerm); err != nil {
+		r.Err = err.Error()
+
+		return r
+	}
+
+	onMain(func() {
+		before := s.Results.Current()
+		s.RunSQL("SELECT order_id FROM orders LIMIT 5")
+		r.Refused.Started = s.Results.Current() != before
+		r.Refused.Banner = s.Results.Banner.Visible()
+		r.Refused.Title, r.Refused.Detail, _ = s.Results.Banner.Text()
+		r.Refused.Bar = s.Message()
+	})
+
 	return r
 }
 
@@ -137,4 +161,9 @@ func configChecks(rep *Report, r configResult) {
 		"minimap %v, rulers %v", r.Options.Minimap, r.Options.Rulers)
 	rep.check("config-bytes-limit", r.Limited == app.RunFailed && strings.Contains(r.LimitedErr, "bytes billed"),
 		"run %v: %s", r.Limited, r.LimitedErr)
+
+	f := r.Refused
+	rep.check("config-error-banner", !f.Started && f.Banner && f.Title == "Could not apply the bqlang settings" &&
+		strings.Contains(f.Detail, "toml") && f.Bar.Level == app.StatusError,
+		"run started %v; banner %v %q %q; bar %+v", f.Started, f.Banner, f.Title, f.Detail, f.Bar)
 }

@@ -169,3 +169,51 @@ func DividerPositions(frames []string, vertical bool) ([]float64, bool) {
 
 	return out, true
 }
+
+// rootViewControllerClass forwards Toggle Sidebar and Toggle Inspector,
+// and their validation, to the child that handles them, so they work
+// while the first responder sits outside the children (in a status bar,
+// say).
+var rootViewControllerClass = objc.LazyClass("BQUIRootViewController", "NSViewController", nil, func() []objc.Method {
+	forward := func(name string) objc.Method {
+		return objc.Method{Sel: name, Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) {
+			for _, child := range objc.ArrayItems(objc.Msg(self, "childViewControllers")) {
+				if objc.RespondsTo(child, name) {
+					objc.Msg(child, name, sender)
+
+					return
+				}
+			}
+		}}
+	}
+
+	// Menu items for the two actions validate (enable, Show/Hide title)
+	// through the child that performs them.
+	validate := objc.Method{Sel: "validateUserInterfaceItem:", Fn: func(self objc.ID, _ objc.SEL, item objc.ID) bool {
+		action := objc.Send[objc.SEL](item, "action")
+
+		for _, child := range objc.ArrayItems(objc.Msg(self, "childViewControllers")) {
+			if objc.Send[bool](child, "respondsToSelector:", action) && objc.RespondsTo(child, "validateUserInterfaceItem:") {
+				return objc.Send[bool](child, "validateUserInterfaceItem:", item)
+			}
+		}
+
+		return true
+	}}
+
+	return []objc.Method{forward("toggleSidebar:"), forward("toggleInspector:"), validate}
+})
+
+// RootViewController makes view the content of a window whose panes are
+// held by children (for example a split view controller over a status
+// bar). The children's views must already be subviews of view.
+func RootViewController(view objc.ID, children ...objc.ID) objc.ID {
+	vc := objc.Msg(objc.Msg(rootViewControllerClass(), "alloc"), "init")
+	objc.Msg(vc, "setView:", view)
+
+	for _, c := range children {
+		objc.Msg(vc, "addChildViewController:", c)
+	}
+
+	return vc
+}
