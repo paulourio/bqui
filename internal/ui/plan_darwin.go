@@ -13,7 +13,9 @@ import (
 	"github.com/paulourio/bqui/internal/plan"
 )
 
-const noPlan = "No query plan: the query ran without a job (short query optimization), or this is a preview."
+// noPlan fills the plan tabs while a running query has not reported its
+// plan yet; once a run ends without one, the tabs are disabled.
+const noPlan = "The query plan appears here once BigQuery reports it."
 
 // stepBase offsets step handles from stage handles in the details outline.
 const stepBase = 1 << 32

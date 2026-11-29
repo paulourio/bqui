@@ -11,6 +11,10 @@ func TestControlsFor(t *testing.T) {
 	run := func(kind string, st RunState, j *bq.JobRef) *RunSnapshot {
 		return &RunSnapshot{Kind: kind, State: st, Job: j}
 	}
+	// planned is a run whose job reported a query plan.
+	planned := func(kind string, st RunState) *RunSnapshot {
+		return &RunSnapshot{Kind: kind, State: st, Job: job, Stages: 3}
+	}
 
 	tests := []struct {
 		name string
@@ -21,21 +25,27 @@ func TestControlsFor(t *testing.T) {
 		{"query running, no job yet", ControlInputs{Run: run(RunKindQuery, RunRunning, nil)}, Controls{Stop: true, Format: true, JobPlan: true, JobInfo: true}},
 		{"query running", ControlInputs{Run: run(RunKindQuery, RunRunning, job)}, Controls{Stop: true, Format: true, JobPlan: true, JobInfo: true}},
 		{"query fetching", ControlInputs{Run: run(RunKindQuery, RunFetching, job)}, Controls{Stop: true, Format: true, JobPlan: true, JobInfo: true}},
-		{"query done", ControlInputs{Run: run(RunKindQuery, RunDone, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
-		{"query failed with job", ControlInputs{Run: run(RunKindQuery, RunFailed, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query done", ControlInputs{Run: planned(RunKindQuery, RunDone)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		// A cache hit or a metadata-only statement: a job without a plan.
+		{"query done without a plan", ControlInputs{Run: run(RunKindQuery, RunDone, job)}, Controls{Run: true, Format: true, JobInfo: true}},
+		{"query failed with job", ControlInputs{Run: planned(RunKindQuery, RunFailed)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query failed before a plan", ControlInputs{Run: run(RunKindQuery, RunFailed, job)}, Controls{Run: true, Format: true, JobInfo: true}},
 		{"query failed without job", ControlInputs{Run: run(RunKindQuery, RunFailed, nil)}, Controls{Run: true, Format: true}},
-		{"query cancelled", ControlInputs{Run: run(RunKindQuery, RunCancelled, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query cancelled", ControlInputs{Run: planned(RunKindQuery, RunCancelled)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"query cancelled before a plan", ControlInputs{Run: run(RunKindQuery, RunCancelled, job)}, Controls{Run: true, Format: true, JobInfo: true}},
 		{"preview running", ControlInputs{Run: run(RunKindPreview, RunRunning, nil)}, Controls{Run: true, Stop: true, Format: true}},
 		{"preview fetching", ControlInputs{Run: run(RunKindPreview, RunFetching, nil)}, Controls{Run: true, Stop: true, Format: true}},
 		{"preview done", ControlInputs{Run: run(RunKindPreview, RunDone, nil)}, Controls{Run: true, Format: true}},
-		{"reopened job running", ControlInputs{Run: run(RunKindJob, RunRunning, nil)}, Controls{Run: true, Stop: true, Format: true, JobPlan: true, JobInfo: true}},
-		{"reopened job fetching", ControlInputs{Run: run(RunKindJob, RunFetching, job)}, Controls{Run: true, Stop: true, Format: true, JobPlan: true, JobInfo: true}},
-		{"reopened job done", ControlInputs{Run: run(RunKindJob, RunDone, job)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		// A reopened job is finished: its plan is known once it loads.
+		{"reopened job loading", ControlInputs{Run: run(RunKindJob, RunRunning, nil)}, Controls{Run: true, Stop: true, Format: true, JobInfo: true}},
+		{"reopened job fetching", ControlInputs{Run: planned(RunKindJob, RunFetching)}, Controls{Run: true, Stop: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"reopened job done", ControlInputs{Run: planned(RunKindJob, RunDone)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"reopened job without a plan", ControlInputs{Run: run(RunKindJob, RunDone, job)}, Controls{Run: true, Format: true, JobInfo: true}},
 		{"export, no run", ControlInputs{Exporting: true}, Controls{Run: true, Stop: true, Format: true}},
 		{"syntax error", ControlInputs{SyntaxError: true}, Controls{Run: true}},
 		{"job document", ControlInputs{JobDoc: true}, Controls{Run: true, JobInfo: true}},
 		{"job document over a preview", ControlInputs{JobDoc: true, Run: run(RunKindPreview, RunDone, nil)}, Controls{Run: true, JobInfo: true}},
-		{"job document over a query", ControlInputs{JobDoc: true, Run: run(RunKindQuery, RunDone, job)}, Controls{Run: true, JobPlan: true, JobInfo: true}},
+		{"job document over a query", ControlInputs{JobDoc: true, Run: planned(RunKindQuery, RunDone)}, Controls{Run: true, JobPlan: true, JobInfo: true}},
 	}
 
 	for _, tt := range tests {

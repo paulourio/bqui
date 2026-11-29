@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -66,10 +67,12 @@ type controlsResult struct {
 
 	// Job tabs (Execution details, Execution graph, Job information)
 	// enabled at launch, after the cancelled query, after a run that ended
-	// without a job and after a finished query; the tab selected after the
-	// jobless run.
-	IdleTabs, CancelledTabs, JoblessTabs, JobTabs []bool
-	JoblessSelected                               int
+	// without a job, after reopening a job without a query plan and after
+	// a finished query; the tab selected after the jobless and planless
+	// runs; the stages the cancelled query reported.
+	IdleTabs, CancelledTabs, JoblessTabs, PlanlessTabs, JobTabs []bool
+	JoblessSelected, PlanlessSelected, CancelledStages          int
+	GraphBefore                                                 bool // the graph tab was shown before the planless job
 }
 
 // jobTabsEnabled reads the job tabs' enabled state (main thread).
@@ -131,6 +134,7 @@ func controlsFlow(s *ui.Shell, r *controlsResult) {
 		r.BlockedAfterStop = s.Message().Text
 		r.Stopped = commandStates(s)
 		r.CancelledTabs = jobTabsEnabled(s)
+		r.CancelledStages = run.Snapshot().Stages
 		s.SelectTab(ui.TabPlan)
 	})
 
@@ -145,6 +149,20 @@ func controlsFlow(s *ui.Shell, r *controlsResult) {
 	onMain(func() {
 		r.JoblessTabs = jobTabsEnabled(s)
 		r.JoblessSelected = s.Tabs().Selected()
+	})
+	// A finished job without a query plan (a cache hit; the fake backend's
+	// seeded history jobs have none) keeps Job information only.
+	waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 10") })
+	onMain(func() {
+		s.SelectTab(ui.TabGraph)
+		r.GraphBefore = s.Tabs().Selected() == ui.TabGraph
+	})
+	waitRun(s, func() {
+		s.ShowRun(s.Runner.OpenJob(bq.JobRef{Project: app.FakeProject, JobID: "job_seed_001", Location: "US"}))
+	})
+	onMain(func() {
+		r.PlanlessTabs = jobTabsEnabled(s)
+		r.PlanlessSelected = s.Tabs().Selected()
 	})
 	// Later checks and screenshots expect a job in the job tabs.
 	waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 10") })
@@ -198,8 +216,12 @@ func controlsChecks(rep *Report, r controlsResult) {
 		r.SyntaxErrors, r.Syntax["format"], r.Fixed["format"], r.Err)
 
 	rep.check("bottom-tabs-no-job", all(r.IdleTabs, false), "job tabs enabled at launch: %v", r.IdleTabs)
-	rep.check("bottom-tabs-jobless", all(r.CancelledTabs, true) && all(r.JoblessTabs, false) && r.JoblessSelected == ui.TabResults,
-		"enabled after a cancelled query %v, after a run without a job %v (selected tab %d)",
-		r.CancelledTabs, r.JoblessTabs, r.JoblessSelected)
+	cancelled := []bool{r.CancelledStages > 0, r.CancelledStages > 0, true}
+	rep.check("bottom-tabs-jobless", slices.Equal(r.CancelledTabs, cancelled) && all(r.JoblessTabs, false) && r.JoblessSelected == ui.TabResults,
+		"enabled after a cancelled query with %d stages %v, after a run without a job %v (selected tab %d)",
+		r.CancelledStages, r.CancelledTabs, r.JoblessTabs, r.JoblessSelected)
+	rep.check("bottom-tabs-no-plan", slices.Equal(r.PlanlessTabs, []bool{false, false, true}) && r.GraphBefore && r.PlanlessSelected == ui.TabResults,
+		"after reopening a job without a query plan, from the graph tab (shown: %v): enabled %v, selected tab %d",
+		r.GraphBefore, r.PlanlessTabs, r.PlanlessSelected)
 	rep.check("bottom-tabs-job", all(r.JobTabs, true), "job tabs enabled after a query: %v", r.JobTabs)
 }

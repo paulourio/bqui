@@ -31,10 +31,12 @@ type Controls struct {
 	// (bqpls returns no edits) and on the read-only job document.
 	Format bool
 	// JobPlan enables Execution details and Execution graph, which follow
-	// the run in Results: it has a job, or will have one.
+	// the run in Results: its job reported a query plan, or the query is
+	// still running and its plan may come. A cache hit, a metadata-only
+	// statement or a job cancelled before it started has none.
 	JobPlan bool
 	// JobInfo enables Job information, which also shows the job
-	// document's job.
+	// document's job: the run has a job, or will have one.
 	JobInfo bool
 }
 
@@ -42,13 +44,15 @@ type Controls struct {
 func ControlsFor(in ControlInputs) Controls {
 	r := in.Run
 	active := r != nil && (r.State == RunRunning || r.State == RunFetching)
-	plan := r != nil && (r.Job != nil || active && r.Kind != RunKindPreview)
+	job := r != nil && (r.Job != nil || active && r.Kind != RunKindPreview)
+	// A reopened job has finished: its plan is known once it loads.
+	plan := r != nil && (r.Stages > 0 || active && r.Kind == RunKindQuery)
 
 	return Controls{
 		Run:     !active || r.Kind != RunKindQuery,
 		Stop:    in.Exporting || active,
 		Format:  !in.SyntaxError && !in.JobDoc,
 		JobPlan: plan,
-		JobInfo: plan || in.JobDoc,
+		JobInfo: job || in.JobDoc,
 	}
 }
