@@ -48,6 +48,9 @@ const (
 
 const signInHint = "In Terminal, run:  gcloud auth application-default login\nThen try again. bqui uses Application Default Credentials, or the gcloud CLI if it is installed."
 
+// previewWait is PreviewQueryTimeout in words, such as "10 seconds".
+var previewWait = strconv.Itoa(int(PreviewQueryTimeout.Seconds())) + " seconds"
+
 // Explain describes an error for the UI.
 func Explain(err error) Problem {
 	if err == nil {
@@ -60,8 +63,8 @@ func Explain(err error) Problem {
 	switch {
 	case errors.Is(err, ErrPreviewTimeout):
 		return Problem{
-			Title:   "Could not load the preview in under 10 seconds",
-			Detail:  "Previewing a view runs its query. It was still running after 10 seconds, so the job was cancelled.",
+			Title:   "The view's query took more than " + previewWait,
+			Detail:  "Previewing a view runs its query. It was still running after " + previewWait + ", so the job was cancelled.",
 			Hint:    "Query the view yourself (with filters) to wait longer.",
 			Warning: true,
 		}
