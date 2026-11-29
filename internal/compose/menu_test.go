@@ -1,6 +1,10 @@
 package compose
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,6 +74,72 @@ func TestStatusMenu(t *testing.T) {
 
 	if title, items = svc.StatusMenu(); title != "✦ Compose off" || items[0].Title != "Agent" {
 		t.Errorf("off: %q %q", title, menuTitles(items))
+	}
+}
+
+// The segment shows ✕ while the agent's CLI cannot start, with the
+// reason first in the menu, and ✦ again once it starts.
+func TestStatusMenuFailure(t *testing.T) {
+	svc, record := fakeService(t, "local", fakeacp.Script{AuthRequired: true}, "")
+
+	if _, err := svc.Open(t.Context(), ""); err == nil {
+		t.Fatal("open succeeded")
+	}
+
+	title, items := svc.StatusMenu()
+	if title != "✕ local" || items[0].Title != "local isn't logged in" || items[0].Enabled || !items[1].Separator {
+		t.Errorf("failed: %q %q", title, menuTitles(items))
+	}
+
+	// The user logged in.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(record), "script.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if title, items = svc.StatusMenu(); title != "✦ local · Big 1" || items[0].Title != "local model" {
+		t.Errorf("after login: %q %q", title, menuTitles(items))
+	}
+}
+
+// With "auto" and no CLI anywhere, the segment reads "✕ Compose".
+func TestStatusMenuNoCLI(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	svc := NewService(ServiceOptions{Dir: t.TempDir(), Finder: &Finder{
+		Shell: func(context.Context, string) (string, error) { return "", errors.New("no") },
+		Dirs:  []string{},
+	}})
+
+	if _, err := svc.Open(t.Context(), ""); !errors.Is(err, ErrNoCLI) {
+		t.Fatalf("err = %v", err)
+	}
+
+	if title, items := svc.StatusMenu(); title != "✕ Compose" || items[0].Title != "No AI CLI found" {
+		t.Errorf("%q %q", title, menuTitles(items))
+	}
+
+	// Even after an earlier box used Kiro, no CLI found names no agent.
+	svc.mu.Lock()
+	svc.lastKey = "kiro"
+	svc.mu.Unlock()
+
+	if title, _ := svc.StatusMenu(); title != "✕ Compose" {
+		t.Errorf("after an earlier Kiro box: %q", title)
+	}
+
+	// Turning Compose off is not a failure to show.
+	set := svc.Settings()
+	set.Agent = AgentOff
+	svc.Configure(set, "")
+
+	if title, _ := svc.StatusMenu(); title != "✦ Compose off" {
+		t.Errorf("off: %q", title)
 	}
 }
 

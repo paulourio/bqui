@@ -41,11 +41,29 @@ func (s *Service) StatusMenu() (string, []MenuItem) {
 	}
 
 	models, used := s.models[key], s.current[key]
+
+	fail := s.failures[key]
+	if f := s.failures[AgentAuto]; f != "" && set.Agent == AgentAuto {
+		// auto found no CLI at all: the agent the last box used is gone
+		// too, so the segment names none.
+		key, fail, models, used = "", f, nil, ""
+	}
 	s.mu.Unlock()
 
-	title := "✦ Compose"
+	// ✕ while the agent's CLI could not start (not logged in, not found,
+	// broken); the menu's first line says why.
+	icon := "✦ "
+	if fail != "" && set.Agent != AgentOff {
+		icon = "✕ "
+	}
+
+	title := icon + "Compose"
 
 	var items []MenuItem
+
+	if icon == "✕ " {
+		items = append(items, MenuItem{Title: fail}, MenuItem{Separator: true})
+	}
 
 	switch {
 	case set.Agent == AgentOff:
@@ -60,7 +78,7 @@ func (s *Service) StatusMenu() (string, []MenuItem) {
 
 		name := modelName(models, cur)
 
-		title = "✦ " + p.Name
+		title = icon + p.Name
 		if name != "" {
 			title += " · " + name
 		}

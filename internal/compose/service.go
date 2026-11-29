@@ -43,6 +43,7 @@ type Service struct {
 	running  map[string]*running // by profile key
 	// models are the models each profile's last session offered, and
 	// lastKey the profile of the last box, for the status bar's menu.
+	failures map[string]string // why each profile's CLI did not start
 	models   map[string][]acp.Model
 	current  map[string]string // the model each profile's last session used
 	lastKey  string
@@ -248,19 +249,73 @@ func (s *Service) Available(ctx context.Context) []string {
 // and selects the model. It is called when the box opens, so a missing
 // login shows while the user types.
 func (s *Service) Open(ctx context.Context, key string) (*Box, error) {
+	b, p, err := s.open(ctx, key)
+	s.noteStart(ctx, p, err)
+
+	return b, err
+}
+
+// noteStart records whether the profile's CLI could start, for the
+// status bar's ✕; a success clears it. A cancel by the caller says
+// nothing, and Compose turned off is not a failure.
+func (s *Service) noteStart(ctx context.Context, p Profile, err error) {
+	if ctx.Err() != nil || errors.Is(err, ErrOff) {
+		return
+	}
+
+	key := p.Key
+	if key == "" {
+		key = AgentAuto // no profile resolved: "auto" found no CLI
+	}
+
+	s.mu.Lock()
+	if s.failures == nil {
+		s.failures = map[string]string{}
+	}
+
+	if err != nil {
+		s.failures[key] = failureText(p, err)
+	} else {
+		delete(s.failures, key)
+		delete(s.failures, AgentAuto)
+	}
+
+	notify := s.onChange
+	s.mu.Unlock()
+
+	if notify != nil && err != nil {
+		notify() // a success notifies from open, with its models
+	}
+}
+
+// failureText is the status bar's short reason a CLI could not start.
+func failureText(p Profile, err error) string {
+	var ae *acp.Error
+
+	switch {
+	case errors.Is(err, ErrNoCLI):
+		return "No AI CLI found"
+	case errors.As(err, &ae) && ae.Kind == acp.KindAuth:
+		return p.Name + " isn't logged in"
+	default:
+		return cutRunes(oneLine(err.Error()), 120)
+	}
+}
+
+func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 	p, path, err := s.Resolve(ctx, key)
 	if err != nil {
-		return nil, err
+		return nil, p, err
 	}
 
 	r, err := s.prepared(p, path)
 	if err != nil {
-		return nil, err
+		return nil, p, err
 	}
 
 	sess, err := r.sup.Open(ctx, r.launch.Session)
 	if err != nil {
-		return nil, err
+		return nil, p, err
 	}
 
 	b := &Box{svc: s, launch: r.launch, sess: sess}
@@ -271,7 +326,7 @@ func (s *Service) Open(ctx context.Context, key string) (*Box, error) {
 			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
 				b.Close()
 
-				return nil, err
+				return nil, p, err
 			}
 
 			b.Warning = ae.Error()
@@ -303,7 +358,7 @@ func (s *Service) Open(ctx context.Context, key string) (*Box, error) {
 		notify()
 	}
 
-	return b, nil
+	return b, p, nil
 }
 
 // maxModels bounds the models remembered per profile for the menu.

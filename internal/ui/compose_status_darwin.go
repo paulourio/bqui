@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/compose"
@@ -65,6 +67,15 @@ func (s *Shell) refreshComposeSegment() {
 	}
 
 	s.composeBar.items = items
+
+	// While the agent cannot start, the tooltip says why (the menu's
+	// first line); otherwise it explains the segment.
+	tip := "Compose agent and model. Choose another model or agent here."
+	if strings.HasPrefix(title, "✕") && len(items) > 0 {
+		tip = "Compose cannot start: " + items[0].Title
+	}
+
+	objc.Msg(p, "setToolTip:", objc.String(tip))
 }
 
 // onComposeMenu runs the chosen entry.

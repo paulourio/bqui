@@ -32,8 +32,10 @@ type composeMore struct {
 	// Retry when bqui comes back to the front.
 	RetryMissing, RetrySoon, RetryReady composeBox
 
-	// Failures: a CLI that exits at once, and no CLI at all.
-	Broken, NoCLI composeBox
+	// Failures: a CLI that exits at once, and no CLI at all, with the
+	// status bar segment's title after each (✕) and after a success (✦).
+	Broken, NoCLI                          composeBox
+	BrokenSegment, NoCLISegment, OKSegment string
 }
 
 // waitStatus waits for a status bar message starting with prefix.
@@ -187,6 +189,7 @@ func composeRetryFlow(s *ui.Shell, d composeDriver, user string) {
 	time.Sleep(time.Until(failed.Add(5500 * time.Millisecond)))
 	onMain(s.DidBecomeActive)
 	r.More.RetryReady = d.until(func(b composeBox) bool { return b.Agent != nil })
+	r.More.OKSegment = segmentTitle(s, "✦")
 	d.probe("close", "")
 }
 
@@ -221,6 +224,7 @@ func composeFailuresFlow(s *ui.Shell, d composeDriver, user string) {
 	onMain(s.ApplyUserSettings)
 	d.probe("open", "")
 	r.More.Broken = d.until(func(b composeBox) bool { return b.Phase == "stopped" })
+	r.More.BrokenSegment = segmentTitle(s, "✕")
 	d.probe("close", "")
 
 	home := filepath.Join(dir, "compose-empty-home")
@@ -245,7 +249,22 @@ func composeFailuresFlow(s *ui.Shell, d composeDriver, user string) {
 	onMain(s.ApplyUserSettings)
 	d.probe("open", "")
 	r.More.NoCLI = d.until(func(b composeBox) bool { return b.Phase == "stopped" })
+	r.More.NoCLISegment = segmentTitle(s, "✕")
 	d.probe("close", "")
+}
+
+// segmentTitle waits for the status bar's Compose segment to start with
+// icon, and returns its title.
+func segmentTitle(s *ui.Shell, icon string) string {
+	var title string
+
+	waitMain(loadTimeout, func() bool {
+		title, _ = s.ComposeSegmentState()
+
+		return strings.HasPrefix(title, icon)
+	})
+
+	return title
 }
 
 func composeMoreChecks(rep *Report, r composeResult) {
@@ -272,4 +291,7 @@ func composeMoreChecks(rep *Report, r composeResult) {
 		strings.Contains(m.Broken.Error.Text, "exited"), "box %+v", m.Broken.Error)
 	rep.check("compose-no-cli", m.NoCLI.Error != nil && m.NoCLI.Error.Kind == "nocli" &&
 		strings.HasPrefix(m.NoCLI.Error.Text, "No AI CLI found"), "box %+v", m.NoCLI.Error)
+	rep.check("compose-segment-icon", m.BrokenSegment == "✕ broken" && m.NoCLISegment == "✕ Compose" &&
+		strings.HasPrefix(m.OKSegment, "✦ fake"),
+		"broken %q, no CLI %q, after a start %q", m.BrokenSegment, m.NoCLISegment, m.OKSegment)
 }
