@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,6 +123,8 @@ func New(opts Options) (*Bridge, error) {
 	if opts.LSP.Logger == nil {
 		opts.LSP.Logger = log
 	}
+
+	opts.LSP.StoreOptions = append(slices.Clip(opts.LSP.StoreOptions), stores.option())
 
 	srv, err := lsp.NewServer(opts.LSP)
 	if err != nil {
