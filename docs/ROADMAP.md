@@ -937,7 +937,36 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - The generated API client still reads error bodies of `getQueryResults`, `jobs.get` and metadata calls without a limit.
   - Each main-menu rebuild leaks its command targets, as the older menu targets already did.
   - Edit ▸ Undo and Redo are always enabled, and undo does not survive switching queries.
-  - The Runs scope in History (Runs moving into History) is the next step.
+
+**Step 4 (2026-11-29):** done and merged in master `e7451a1` by three more chains, each planned, built and reviewed, with every commit gated. At each branch tip, `make vm-test`, `make vm-smoke` (194 checks at the end) and `make vm-restore` passed in the VM.
+
+- **Done:**
+  - **Runs in History:** Runs is History's first scope, followed by My jobs and Project jobs. It keeps the old tab's columns and menu, follows the open query, and shows its count as "Runs (N)", or "Runs (200+)" when the list is cut. Its search runs in the database, debounced and cancelled per keystroke. A layout saved on the old Runs tab reopens there (`746cc74`, `0b6c865`).
+  - **Run Again:** a button in the job's inspector header.
+    - It runs the open query when its text matches the job's SQL after trimming whitespace at both ends. Otherwise it opens the first matching library query, or creates a "New run of <job id>" workbook, and attributes the run to that query (`6bc01a5`, `716580d`).
+    - The library search is bounded: 20,000 entries, 128 MiB read in all, 10 s, and 16 MiB per file.
+    - Opening another query while it searches stops it. It respects the running-query guard, which the Runs menu's Run Again had skipped (`e0d7d15`).
+  - **Status bar:** it spans the window's full width, as the user chose (`7dabcc1`, `e1f0b3d`, `3016c2e`).
+    - It holds app messages, which expire after 10 s for information and 30 s for warnings, and the cost estimate, so the editor gets back the strip it used. It also shows the billing project and location; clicking the project opens the project menu, capped at 200 projects (`fe48005`).
+    - App errors keep the results banner, as the user chose, with a short marker in the bar.
+  - **Keyboard shortcuts:** one keymap serves menus, tooltips and the editor. The main window gets each key before WebKit (`87dc48d`, `af97358`).
+    - ⌘T and ⌘N create a query, ⌘S flushes and saves, ⌘I inserts the selected object's reference, and ⌘C on an explorer item copies its SQL reference (`0bb180e`, `933e82a`).
+    - In the editor, ⌘. now stops a run rather than opening Quick Fix; it still cancels editing in a text field.
+    - The defaults and the command list are in `docs/keybindings.md`.
+  - **`keybindings.json`:** read from next to the user's `bqlang/config.toml` on activation, in VS Code's format (`c8aa044`, `d4e01e8`, `9475b66`).
+    - It supports `-command` removals and a small `when` subset (`&&` and `!` over six focus keys).
+    - Bounds: 1 MiB per file and 1,000 entries, with warnings in the status bar.
+- **Open from step 4:**
+  - Decision for the user: a binding to an editor command, such as getting Monaco's ⌘I completion back, removes bqui's default on that key everywhere, as documented. The alternative keeps the default outside the editor.
+  - Run Again in the Runs menu runs the SQL in the open query, while the inspector button looks for the job's query.
+  - Run Again and the billing pick have no menu item, so they have no shortcut.
+  - The History scope is not saved across relaunches.
+  - Writing a new query's 16 MiB of SQL for Run Again still happens on the main thread.
+  - Status bar messages are not announced to VoiceOver, there is no message history, and long messages are cut at the end rather than in the middle.
+  - Not yet checked:
+    - key ordering and Shift with punctuation on real hardware, which the VM's Dvorak layout cannot cover;
+    - non-Latin keyboard layouts;
+    - full-screen layout.
 
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
@@ -962,7 +991,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Snapshots of a query:** right-clicking a query opens a short list of earlier versions to restore.
   - A snapshot is taken after a successful run, and after a save, whenever the text differs from the newest snapshot (decided 2026-11-28).
   - The last 20 per query are kept, a number the user can change in the settings (decided 2026-11-28).
-- **Keyboard shortcuts for the whole app:** a shortcut works the same whether the Monaco editor or a native view has focus. Proposed:
+- **Keyboard shortcuts for the whole app:** a shortcut works the same whether the Monaco editor or a native view has focus. Proposed: **Done** (see the status above).
   - ⌘T: a new query in the current workbook.
   - ⌘S: save.
   - ⌘N: a new window, with a new query in the same workbook. Today ⌘N creates a query and ⇧⌘N a workbook; ⌘T takes over creating a query (decided 2026-11-28).
@@ -978,18 +1007,18 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
   - Not a selection, because a selection is what Run executes, and not a bar that always follows the cursor.
   - The range comes from bqpls (`StatementInfo.Range`). Its start line also lets error positions, which are relative to the statement that ran, be mapped to the file.
-- **A status bar:** a strip along the bottom of the window. It starts small and gains more information over time.
+- **A status bar:** a strip along the bottom of the window. It starts small and gains more information over time. **Done** (see the status above).
   - (Today there is no window-wide bar. App messages such as "Nothing to run." or configuration warnings go to the results pane's notice line through `Shell.status`, and the bqpls cost estimate sits in its own strip under the editor, `Shell.costBar`.)
   - First contents (decided 2026-11-28): app messages, moved out of the results notice line; the cost estimate, moved out of its strip under the editor, which gives that height back to the editor; and the billing project and location the next run will use.
   - Later candidates: the cursor's line and column, the settings file that governs the open query, and a running job's state.
 - **Fit column widths in every table:** every table in the app fits its columns to their content automatically, always, with no manual action (decided 2026-11-28). That covers History, Runs, the explorer's lists, the results and preview grids, and the schema. **Done** (see the status above).
   - A column the user resizes by hand keeps that width until the next query or a layout reset; auto-fit no longer touches it (decided 2026-11-28).
-- **History tab:** **Partly done:** This Mac is gone, the columns are reordered and job SQL is highlighted; the Runs scope is open (see the status above).
+- **History tab:** **Done** (see the status above).
   - **Scopes:** Runs, My jobs and Project jobs. "This Mac" is dropped, to keep the header uncluttered (decided 2026-11-28).
   - **Runs moves into History:** the Runs bottom tab becomes History's first scope, named Runs. It still shows the open query's runs, with the same columns and menu as today, and the separate tab goes away (decided 2026-11-28).
   - **Columns:** Job ID becomes the second column, after the state icon, and User the last.
   - **SQL in the inspector:** a selected job's SQL is shown with syntax highlighting.
-- **Run a job again:** a button next to the copy button in the job's inspector header.
+- **Run a job again:** a button next to the copy button in the job's inspector header. **Done** (see the status above).
   - If the job's SQL matches the editor's text, it runs the open query.
   - Otherwise it looks for a query in the library's workbooks whose text matches. If it finds one, it opens that query and runs it as if the user had pressed Run.
   - If nothing matches, it creates a workbook named "New run of <job id>" holding a query with the job's SQL, runs it there, and attributes the run to that query.
@@ -1032,7 +1061,7 @@ bqui and the bqlang tools share one configuration file, specified in bqlang's `d
   - Smoke checks `config-folder-format`, `config-editor-options` and `config-bytes-limit`. They pass against the `.bqlang/` layout in the VM (2026-11-28).
 - **Release:** done. bqui requires bqlang v1.3.0.
 - **Open:**
-  - Keybindings (`keybindings.json`). Snippets are done (see "bqlang v1.3.0 integration").
+  - Keybindings and snippets are done (see the 2026-11-29 status and "bqlang v1.3.0 integration").
   - "SQL Settings…" on libraries and workbooks, and a status-bar note naming the file that governs the open query.
   - Showing `[ui]` and configuration warnings in the app; they only reach the log and the status bar.
   - The `[ui]` theme and font size: themes still own fonts and the theme menu still owns the choice.
