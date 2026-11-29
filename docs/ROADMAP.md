@@ -934,7 +934,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits.
   - The permission-denied and not-found message formats were written from memory, not checked against live BigQuery; an unknown format is shown without an underline.
   - The generated API client still reads error bodies of `getQueryResults`, `jobs.get` and metadata calls without a limit.
-  - Each main-menu rebuild leaks its command targets, as the older menu targets already did.
+  - ~~Each main-menu rebuild leaks its command targets, as the older menu targets already did.~~ Fixed by step 1 of [multiple-windows.md](multiple-windows.md): menu items own their targets, and the smoke check `menu-release` rebuilds the main menu 50 times.
   - Edit ▸ Undo and Redo are always enabled, and undo does not survive switching queries.
 
 **Step 4 (2026-11-29):** done and merged in master `e7451a1` by three more chains, each planned, built and reviewed, with every commit gated. At each branch tip, `make vm-test`, `make vm-smoke` (194 checks at the end) and `make vm-restore` passed in the VM.

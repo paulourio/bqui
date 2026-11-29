@@ -1,6 +1,6 @@
 # Multiple windows
 
-bqui opens up to eight query windows in one process. Each window has its own editor, bqpls server, results, inspector and sidebar views. The app shares one copy of the settings, the library, the local database, the BigQuery clients, the result cache budget and a total spill quota.
+bqui opens up to eight query windows in one process. Each window has its own editor, bqpls server, results, inspector and sidebar views. Each window also works in a library of its choice, and windows on the same library share it. The app shares one copy of the settings, each open library, the local database, the BigQuery clients, the result cache budget and a total spill quota.
 
 **Status:** planned 2026-11-29 on master `716580d`; the user agreed to every decision on the same day (see [Decisions](#decisions-2026-11-29)). Step 1, releasing resources, is a prerequisite: the current single-window code never frees anything, and windows cannot be added until it does. The other steps start after the rest of the 2026-11-28 backlog has merged, because they move code in `internal/ui/shell_darwin.go`, the restore code, the explorer, the editor bridge and the run path, and every open branch edits those files.
 
@@ -11,6 +11,15 @@ bqui opens up to eight query windows in one process. Each window has its own edi
 - The window title is the query's name, so the standard Window menu lists the windows by query. New windows cascade from the current one.
 - The main menu acts on the main window (`NSApp mainWindow`), so Run, Format and Export keep working while Settings or a sheet is key.
 - At the cap, ⌘N leaves the window set alone and the status line says: "bqui keeps at most 8 windows open. Close one to open another."
+
+### A library per window
+
+A library is a folder of workbooks. Today one library is chosen at launch (`--library <name>`, a folder under `~/Documents/bqui/libraries`). With several windows, each window works in one library, and different windows can work in different libraries.
+
+- **File ▸ Open Library…** picks a folder and opens it in a new window. Any folder can be a library, such as a git checkout; the folders under `~/Documents/bqui/libraries` stay the default place. **File ▸ Open Recent Library** lists the last 10.
+- **⌘N** opens the new window in the current window's library. The window subtitle (`NSWindow.subtitle`) names the library, so the Window menu and Mission Control tell two libraries apart.
+- The Workbooks sidebar shows the window's library only. Moving a query into another library is Finder's job; bqui does not drag between windows.
+- Each window's bqpls takes the library folder as its root, so a `.bqlang/config.toml` in the library sets that library's defaults (default dataset, schema folders, lint rules). The billing project stays one for the app (decision 7): a library's config can still name a default project for unqualified tables, which is what it does today for a folder.
 
 ### One query in two windows
 
@@ -38,7 +47,8 @@ Opening a query in a window always opens it there, even when another window alre
 | Explorer tree and Workbooks tree | window | Per-window expansion, filter and selection over shared data |
 | Billing project, pinned and starred projects, theme | app | `store.Settings`; a change applies to every window |
 | Project list (`ListProjects`) | app | Loaded once; every picker rebuilds from it |
-| Library (`store.Library`) and query owners | app | A change made in one window reloads the trees of all windows |
+| Library (`store.Library`) | window choice, shared per folder | `App` keeps one library per open folder, counted by the windows that use it; a change reloads the trees of those windows only |
+| Query owners | app | Keyed by the query's absolute path, so they work across libraries |
 | Local database, `app.State` | app | `app.State` holds a layout per window |
 | BigQuery REST and Storage Read clients | app | Already safe for concurrent use |
 | Grid chunk and row cache budgets | app | Already process-wide: 128 MiB of chunks and 32 MiB of rendered rows (`internal/results/grid.go`) |
@@ -53,10 +63,11 @@ The billing project is app-wide. A per-window billing project would also need a 
 
 A closed window must free its object graph: grids, spill files, the bqpls goroutines and the closures that capture the `Shell`. Today nothing is ever released, because the app never closes its window. The Go-side registries keyed by Objective-C IDs keep every closure alive: `targets` and `commands` (`internal/objc`, `internal/appkit/command_darwin.go`), `outlines`, `outlineViews`, `tables`, `tableByView`, `rowSeparators`, `canvases`, `toolbars`, and the `webkit` scheme and message owners. A closure kept alive by one of them keeps the `Shell` reachable. A reachable grid never leaves the shared cache budget, whose shard accounts drop only when the grid is collected.
 
-Two mechanisms release a window:
+Three mechanisms release a window:
 
-1. **Registry entries die with their object.** `objc` gains `Tie(owner, fn)`: it attaches a sentinel object to `owner` with `objc_setAssociatedObject` (retain policy), and the sentinel's `dealloc` runs `fn`. The sentinel class is registered once, so no `purego` callback slot is spent per object. Every registry `Put` ties its key, so the entry is deleted when AppKit frees the view or controller. A target is tied to the control or menu item that uses it, and the creator drops its own reference, so the target lives exactly as long as its control. This fix also closes the open item "each main-menu rebuild leaks its command targets".
-2. **`Shell.Close` releases what does not depend on the collector:** it cancels runs and exports, calls `Grid.Release` on every grid it shows, deletes its runs' spill files, closes the `Bridge` (which stops bqpls), calls `Explorer.Close`, removes its `NSNotificationCenter` observers, removes the script message handler from the `WKUserContentController`, flushes its `Workspace` and view states, and removes itself from `App`.
+1. **Registry entries die with their object** (built in step 1). `objc.Tie(owner, fn)` attaches a sentinel object to `owner` with `objc_setAssociatedObject` (retain policy), and the sentinel's `dealloc` runs `fn`. The sentinel class is registered once, so no `purego` callback slot is spent per object. `Registry.Bind` puts an entry and ties it to its key, so the entry is deleted when AppKit frees the view, controller or target; `Registry.Released` counts those deletions. `objc.Own(owner, obj)` hands the creator's reference over to `owner`, for the objects AppKit references weakly: a control's or menu item's target (`objc.TargetFor`), a view's data source and delegate, a toolbar's delegate and items, and a notification observer. A target therefore lives exactly as long as its control, and the menu builder releases its own references to menus and items, so replacing the main menu frees the old one. While a target's action runs, the target and its sender stay alive until the autorelease pool drains, because the action may rebuild the menu that holds them. Two kinds of objects stay for the life of the app: the draw targets of redrawn icon images, which AppKit may copy, and the system appearance observer, which moves to `App` in step 2.
+2. **Views drop the references their wrappers keep.** Views made with `alloc`/`init` (`objc.New`, the outline and table views and their scroll views) keep that first reference for the life of the app. Closing a window releases them once the window's view tree is detached (step 4); until a window can close, they cannot leak more than one copy.
+3. **`Shell.Close` releases what does not depend on the collector** (step 4, where closing a window calls it; at quit it would cancel running BigQuery jobs, which quitting does not do today): it cancels runs and exports, calls `Grid.Release` on every grid it shows, deletes its runs' spill files, closes the `Bridge` (which stops bqpls), calls `Explorer.Close`, removes its `NSNotificationCenter` observers, removes the script message handler from the `WKUserContentController`, flushes its `Workspace` and view states, and removes itself from `App`.
 
 A smoke check opens and closes a window 20 times. It then requires that the registry sizes, `runtime.NumGoroutine`, the budget totals and the spill directory return to their values before the first open, with a small tolerance for the goroutines. A negative control runs the same loop with `Tie` turned off and must fail.
 
@@ -78,9 +89,9 @@ One multiplexed server was considered and rejected. bqui would have to remap req
 The cost of separate servers is memory. Each server builds its own in-memory catalog stores, keyed by `storeCacheKey` (default project, dataset, schema folders, API switch, cache folder and TTLs). Injecting one `ServerOptions.Store` does not help after a billing change, because the new key makes each server build a server-owned store. Two follow-ups:
 
 - **Refresh fans out.** `App.RefreshTable` and `App.RefreshAllMetadata` send `bqpls.refreshTable` and `bqpls.refreshCatalog` to every window's bridge, so no window keeps a stale schema in memory.
-- **A shared store pool in bqlang (later, measured first).** A `ServerOptions.Stores` provider would hand out reference-counted stores by key, so all servers share one in-memory catalog. It goes into bqlang's `docs/TODO.md` only if a measurement with 8 windows shows that the duplicate stores cost enough to matter.
+- **One shared store for the windows (step 4).** bqui creates the default catalog store and passes it to every window's server as `ServerOptions.Store`, so the windows share one in-memory catalog; [Memory](#memory-measured-2026-11-29) shows why. A server still makes its own store for a document whose configuration selects another catalog, and the pruner covers those. A `ServerOptions.Stores` provider in bqlang, handing out reference-counted stores by key, would share those too; it goes into bqlang's `docs/TODO.md`.
 
-`ConfigureLSP` (billing project, default dataset, cost warning) is sent to every bridge.
+`ConfigureLSP` (billing project, default dataset, cost warning) is sent to every bridge. Each server's root folder (`rootUri` in `initialize`) is its window's library, so configuration discovery starts there.
 
 ### Explorer
 
@@ -92,9 +103,11 @@ Each window keeps its own `app.Explorer` and outline. Expansion, filter, starred
 
 ### Library and query owners
 
-`App` keeps, for each open query path, its owner window and its followers. Every library change (create, rename, move, delete, a new workbook) goes through `App`, which:
+`App` keeps one `store.Library` per open folder, keyed by its cleaned absolute path, with the windows that use it; the last window to leave a library closes it. `store.OpenLibraryAt(root)` opens a folder anywhere, beside today's `OpenLibrary(librariesDir, name)`. Each window's `app.Workspace` already takes its library in `WorkspaceOptions.Library`.
 
-- reloads the Workbooks tree of every window, debounced to one reload per main-loop turn;
+`App` also keeps, for each open query path, its owner window and its followers. Every library change (create, rename, move, delete, a new workbook) goes through `App`, which:
+
+- reloads the Workbooks tree of every window on that library, debounced to one reload per main-loop turn;
 - relinks every window that shows a renamed or moved query (`Workspace.Relink`);
 - applies the existing rule for deleting the open query to every window that shows the deleted query.
 
@@ -116,6 +129,7 @@ The `meta` row `ui_state` holds a new JSON layout:
               "ui": {"sidebar": "workbooks", "bottomTab": "results"}}]}
 ```
 
+- Each window entry also records `"library"`: the library's folder, absolute.
 - `windows` is in front-to-back order at quit, at most 8 entries. `ui` is today's `store.UIState`, unchanged. `tab` names the window's row in `tabs`.
 - The window frame and split positions move from AppKit autosave into this row. With autosave, each window would need its own autosave names, and their keys would pile up in the user defaults as windows open and close. Keeping them in `ui_state` puts the whole layout in one place, which Reset Layout already clears.
 - `view_states` gains the window ID in its key, so two windows on one query keep their own cursor and scroll. A query opened in a window that has no view state for it takes the newest one any window saved, which is what switching queries restores today. The table keeps its cap of 500 rows.
@@ -129,6 +143,7 @@ A version 1 row (today's `UIState` object) becomes one window. Its frame and spl
 - **Restore all:** reopen every saved window in order and make the saved key window key. Only the key window reopens its last results at launch. Every other window reopens them the first time it becomes main, so a launch reads at most one window of rows.
 - **Restore safe** (a launch that did not finish): reopen every window with its query text and layout, without the parts `launchState` already drops (results, explorer expansion, inspected object, view states).
 - **Restore none** (Shift at launch, `--reset-state`, Reset Layout): open one window with the default layout, showing the saved key window's query. The other windows' `tabs` rows are deleted. Their queries stay in the library.
+- **A missing library:** a window whose library folder is gone (deleted, an unmounted volume) reopens in the default library, and its status line says which folder it could not open. The saved entry keeps the old folder until that window is closed or saved again.
 - Closing a window (not the last) removes it from the saved layout and deletes its `tabs` row. Quitting, or closing the last window, saves every open window.
 
 ## Bounds
@@ -144,19 +159,56 @@ A version 1 row (today's `UIState` object) becomes one window. Its frame and spl
 | Registries after a close | baseline | Entries are removed on `dealloc` (`objc.Tie`) |
 | Grid caches | 128 MiB chunks, 32 MiB rows, all windows | Unchanged LRU eviction across windows |
 | Library reloads | one per main-loop turn | Further changes in the same turn join that reload |
+| Open libraries | one per window, so at most 8 | The last window to leave a library closes it |
+| Recent libraries | 10 | The oldest drops off the menu |
+| Library folder walks | `fsbound.Walk` limits, per library | The Workbooks tree notes the cut, as today |
+| Catalog metadata in each bqpls | the cache TTL (one day by default) | `internal/editor` prunes every store each 10 min; the entry count within the TTL is unbounded until bqlang caps it |
+
+## Memory (measured 2026-11-29)
+
+The numbers come from `make vm-profile` in the QEMU macOS VM (x86_64, no GPU). Footprint is what Activity Monitor shows, read with `footprint(1)`. The profile's window phases open a probe window (`ui.ProbeWindow`): a second editor with its own bqpls and WebKit process, which types into the same 3,000-line document as the editor phase.
+
+| Measurement | bqui | WebKit, main editor | WebKit, second editor |
+|---|---|---|---|
+| Idle after launch (smoke run) | 139 MB | 128 MB | none |
+| After the smoke checks | 155 MB | 137 MB | none |
+| One window after the profile's editor phases | 525 MB | 201 MB | none |
+| Second window open, after the same typing | 671 MB | 185 MB | 165 MB |
+| Second window closed | 548 MB | 185 MB | process exited |
+
+The WebKit GPU process (13–14 MB) and Networking process (3 MB) serve every web view of the app, so a window does not add them.
+
+The Go heap in use after GC, split by owner with `go tool pprof`:
+
+| Phase | Parser (WASM) | bqlang | Result grids | Total |
+|---|---|---|---|---|
+| Idle | 44.2 MB | 1.1 MB | 0 | 49.4 MB |
+| One window, after editing | 87.7 MB | 3.2 MB | 123.4 MB | 222.9 MB |
+| Two windows | 87.7 MB | 36.9 MB | 123.4 MB | 256.6 MB |
+| Second window closed, then 20 runs | 87.7 MB | 36.9 MB | 1 MB | 133.7 MB |
+
+The parser is one GoogleSQL engine per process: `go-googlesql` keeps a global module, and one mutex serializes every parse and analysis. Its WebAssembly memory is a Go byte slice that starts at 36.5 MB (45.6 MB reserved), doubles its backing array when it fills, keeps the old and new arrays alive during the copy, and never shrinks. `googlesqlwasm2go` v0.2.0 caps it at 4 GiB. The second window typing into the same document added nothing to it, because the high-water mark was already set; each window waits for the other while parsing. A larger document in any window raises the mark for the rest of the process.
+
+Three findings shape steps 4 and 8:
+
+- **A closed bqpls stays in memory.** After the probe window closed, its 32 MB of document analysis (`analysis.(*Engine).ChangeDocument`) was still in the heap after 20 runs and an idle phase. Something keeps the server reachable after `Bridge.Close`; step 4 finds the holder, and its open/close loop checks the bqlang heap.
+- **Catalog metadata had no bound.** `catalog.Store` kept every table schema, dataset list and table list it fetched until `PruneExpired`, which neither bqlang nor bqui called. bqui now prunes every store it creates (through a `StoreOption`, held weakly) every 10 minutes, which bounds the metadata to the cache TTL. A count cap inside the TTL belongs in bqlang. With one bqpls per window, each window keeps its own copy, so step 4 shares one store between the windows.
+- **A window costs about 150 MB of footprint**: one WebKit process (128 MB idle, 165 MB with the 3,000-line document) and its bqpls state (34 MB for that document). The grid caches and the parser are shared and do not grow with windows.
+
+Running each window's bqpls in a child process (the bqui binary started in a bqpls role, as bqlang's own workers are) would return the parser memory when a window closes, parse windows in parallel and isolate a parser crash, for a few tens of MB more per window. It is not planned; the measurement of one child process decides it in step 8.
 
 ## Build steps
 
 Each step lands on its own with the gate (`make lint test`, both darwin targets), and with `make vm-test`, `make vm-smoke` and `make vm-restore` in the VM.
 
-1. **Release resources (prerequisite).** Add `objc.Tie`, tie every registry entry and every target, and add `Shell.Close` for the single window. Add a smoke probe that rebuilds the main menu 50 times, a release counter for each registry, and the negative control. This step changes no behavior, fixes the menu target leak, and lives mostly in `internal/objc`, `internal/appkit` and `internal/webkit`.
-2. **`ui.App` split, one window.** Move the shared state and the settings fan-out to `App`. Menus resolve the main window. The smoke harness goes through `App.Main()`. Behavior does not change. `vm-smoke` must pass unchanged.
+1. **Release resources (prerequisite).** Add `objc.Tie`, `objc.Own` and `Registry.Bind`, bind every registry entry, and give every target to its control. Add a smoke probe that rebuilds the main menu 50 times, a release counter for each registry, and the negative control. This step changes no behavior, fixes the menu target leak, and lives mostly in `internal/objc`, `internal/appkit` and `internal/webkit`. `Shell.Close` moved to step 4, the first step in which a window can close.
+2. **`ui.App` split, one window.** Move the shared state and the settings fan-out to `App`. Menus resolve the main window. The smoke harness goes through `App.Main()`. Behavior does not change. `vm-smoke` must pass unchanged. As built: each `Shell` embeds `*App`, so a window reads the shared fields as its own and the smoke harness is unchanged; the `NSApplication` field is now `NSApp`. `App` owns the options, settings, themes, keymap, project list, `app.State`, the Settings window and the window list, and fans out `SetBillingProject`, `UnpinProject`, `ApplyTheme`, `ApplyUserSettings` and the appearance observer to every window. The main menu is rebuilt for a window when it becomes main (`NSWindowDidBecomeMainNotification`), which step 1 made free of leaks. `LoadProjects` and `RefreshAllMetadata` still run per window; step 4 moves them.
 3. **Layout format v2.** Add per-window frames and splits in `ui_state`, the window ID in `view_states`, the migration from v1, and the removal of the AppKit autosave keys. `vm-restore` gains a phase that starts from a v1 row.
-4. **Several windows.** Add ⌘N, ⌘W with the running-query prompt, the cap, the library fan-out, refresh and `ConfigureLSP` fan-out, and cascading. Smoke checks: two windows run different queries at the same time; a rename in one window updates the other's tree and title; a billing change retargets both bqpls servers; a theme change reaches both editors; the open/close loop from step 1 runs with real windows.
+4. **Several windows.** Add `Shell.Close` and the release of the window's view tree, ⌘N, ⌘W with the running-query prompt, the cap, the library fan-out, refresh and `ConfigureLSP` fan-out, cascading, and the libraries per window (File ▸ Open Library…, the recent list, the subtitle and the bqpls root). Smoke checks: two windows run different queries at the same time; a rename in one window updates the other's tree and title; a billing change retargets both bqpls servers; a theme change reaches both editors; two windows on two libraries show their own Workbooks trees, and a rename in one does not reload the other; the open/close loop from step 1 runs with real windows.
 5. **One query in two windows.** Add query owners, handover, the follower note, edit batches with versions, and the cost switch. Smoke checks: text typed in the owner reaches the follower within 200 ms; the follower's cursor stays on its line after an insert above it; handover makes the follower editable and the old owner read-only; a forced version mismatch ends with identical text; only the owner writes the file.
 6. **Restore of several windows.** Save and reopen several windows, open results lazily in background windows, and handle the safe and none modes. `vm-restore` saves 3 windows (two of them on one query) with different frames, splits and bottom tabs, then checks all of them, then runs the safe phase.
 7. **Shared listing cache and spill quota.** These are independent of each other and could go before step 4. Each gets a host test that crosses its bound, with a control just under it.
-8. **Measure.** Record RSS and goroutine counts for 1, 4 and 8 windows in the VM, idle and after one run each, and decide whether the bqlang store pool is worth adding.
+8. **Measure.** Record footprint, the heap by owner and goroutine counts for 1, 4 and 8 windows in the VM, idle and after one run each, extending the window phases of `make vm-profile`. Measure one bqpls in a child process the same way, and decide whether windows move their bqpls into child processes.
 
 ## Interaction with other roadmap items
 
@@ -190,3 +242,4 @@ The user agreed to the following:
 7. One billing project for all windows.
 8. Each window has its own explorer tree, served from a shared listing cache (256 listings, 5 min).
 9. Safe restore reopens every window without its data.
+10. Each window works in a library of its choice; windows on the same library share one copy of it.
