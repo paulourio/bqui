@@ -47,6 +47,11 @@ type TableOptions struct {
 	// until SetColumns or ResetColumnWidths. Fit bounds the measuring.
 	AutoFit bool
 	Fit     FitLimits
+	// OnCommandScroll, if set, receives the scrolls made with Command held
+	// instead of scrolling the table: dy is NSEvent's scrollingDeltaY, in
+	// points when precise (a trackpad) and in lines otherwise (a mouse
+	// wheel). The momentum after a trackpad swipe is dropped.
+	OnCommandScroll func(dy float64, precise bool)
 }
 
 // Table is a view-based NSTableView for large virtual grids.
@@ -134,6 +139,15 @@ var (
 				}
 
 				return true
+			}},
+			{Sel: "scrollWheel:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+				if t, ok := tableByView.Get(self); ok && t.commandScroll(objc.Send[uint64](event, "modifierFlags"),
+					objc.Send[float64](event, "scrollingDeltaY"), objc.Send[bool](event, "hasPreciseScrollingDeltas"),
+					objc.Send[uint64](event, "momentumPhase")) {
+					return
+				}
+
+				self.SendSuper(cmd, event)
 			}},
 		}
 	})
@@ -1000,6 +1014,22 @@ func (t *Table) SetFontSize(size float64) {
 
 	objc.Msg(t.View, "reloadData")
 	t.queueFit()
+}
+
+// commandScroll handles a scroll-wheel event's fields and reports whether
+// the table consumed it (Command held and OnCommandScroll set). Momentum
+// events are consumed without a call, so a swipe's inertia neither zooms
+// nor scrolls.
+func (t *Table) commandScroll(flags uint64, dy float64, precise bool, momentum uint64) bool {
+	if t.opts.OnCommandScroll == nil || flags&ModCommand == 0 {
+		return false
+	}
+
+	if momentum == 0 && dy != 0 {
+		t.opts.OnCommandScroll(dy, precise)
+	}
+
+	return true
 }
 
 // MeasureTextWidth returns the single-line width of text in the table's
