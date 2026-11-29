@@ -1,0 +1,364 @@
+package numfmt
+
+import (
+	"errors"
+	"math"
+	"math/big"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func mustDecimal(t testing.TB, s string) Value {
+	t.Helper()
+
+	n, err := Decimal(s)
+	if err != nil {
+		t.Fatalf("Decimal(%q): %v", s, err)
+	}
+
+	return n
+}
+
+func mustFormat(t testing.TB, s Spec, n Value) string {
+	t.Helper()
+
+	out, err := s.Format(n)
+	if err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+
+	return out
+}
+
+func TestFormatNumber(t *testing.T) {
+	t.Parallel()
+
+	dec := func(s string) Value { return mustDecimal(t, s) }
+	tenth, fifth := 0.1, 0.2
+	cases := []struct {
+		spec Spec
+		in   Value
+		want string
+	}{
+		{Number(), Int(1234567), "1,234,567"},
+		{Number(), Int(0), "0"},
+		{Number(), Int(math.MinInt64), "-9,223,372,036,854,775,808"},
+		{Number(), Int(math.MaxInt64), "9,223,372,036,854,775,807"},
+		{Number(), Int(1<<53 + 1), "9,007,199,254,740,993"},
+		{Number().WithGrouping(false), Int(1234567), "1234567"},
+		{Number(), Float(tenth + fifth), "0.30000000000000004"},
+		{Number(), Float(1e21), "1e+21"},
+		{Number(), Float(1e20), "100,000,000,000,000,000,000"},
+		{Number(), Float(1.5e-7), "1.5e-07"},
+		{Number(), Float(math.Copysign(0, -1)), "0"},
+		{Number(), Float(5e-324), "5e-324"},
+		{Number(), Float(math.MaxFloat64), "1.7976931348623157e+308"},
+		{Number(), Float(math.NaN()), "NaN"},
+		{Number(), Float(math.Inf(1)), "Infinity"},
+		{Number(), Float(math.Inf(-1)), "-Infinity"},
+		{Number(), dec("-12.500"), "-12.5"},
+		{Number(), dec("-0.000"), "0"},
+		{Number(), dec(".5"), "0.5"},
+		{Number(), dec("+007"), "7"},
+		{Number(), dec("1e-39"), "1e-39"},
+		{Number(), dec("1.5e3"), "1,500"},
+		{Number(), dec("1e41"), "1e+41"},
+		{Number().WithDecimals(2), Float(2.675), "2.68"},
+		{Number().WithDecimals(2), Float(math.Copysign(0, -1)), "0.00"},
+		{Number().WithDecimals(2), Float(-0.001), "0.00"},
+		{Number().WithDecimals(2), dec("9.995"), "10.00"},
+		{Number().WithDecimals(0), dec("0.5"), "1"},
+		{Number().WithDecimals(0), dec("1.5"), "2"},
+		{Number().WithDecimals(0), dec("2.5"), "3"},
+		{Number().WithDecimals(0), dec("-2.5"), "-3"},
+		{Number().WithDecimals(3), Int(-5), "-5.000"},
+		{Number().WithDecimals(2), Float(1e300), "1.00e+300"},
+		{
+			Number().WithDecimals(37),
+			dec("1.23456789012345678901234567890123456785"),
+			"1.2345678901234567890123456789012345679",
+		},
+		{Number().WithDecimals(99), dec("0.1"), "0." + "1" + strings.Repeat("0", MaxDecimals-1)},
+		{Number().WithNegative(Parens), Int(-3), "(3)"},
+	}
+
+	for _, c := range cases {
+		if got := mustFormat(t, c.spec, c.in); got != c.want {
+			t.Errorf("%+v %+v: got %q, want %q", c.spec, c.in, got, c.want)
+		}
+	}
+}
+
+func TestFormatPercentCurrency(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		spec Spec
+		in   Value
+		want string
+	}{
+		{Percent(), Float(0.25), "25%"},
+		{Percent(), Float(0.123456), "12.35%"},
+		{Percent(), Int(1), "100%"},
+		{Percent(), Int(-1234), "-123,400%"},
+		{Percent().WithDecimals(1), Float(0.5), "50.0%"},
+		{Percent(), Float(math.NaN()), "NaN"},
+		{Currency("$"), Float(-1234.5), "-$1,234.50"},
+		{Currency("$").WithNegative(Parens), Float(-1234.5), "($1,234.50)"},
+		{Currency("USD"), Float(1234.5), "USD 1,234.50"},
+		{Currency("R$"), Int(3), "R$3.00"},
+		{Currency("€").WithDecimals(0), Float(2.5), "€3"},
+		{Currency("JPY").WithDecimals(0).WithGrouping(false), Int(1234567), "JPY 1234567"},
+		{Currency("$"), Float(-0.001), "$0.00"},
+		{Currency("$"), Float(math.Inf(-1)), "-Infinity"},
+	}
+
+	for _, c := range cases {
+		if got := mustFormat(t, c.spec, c.in); got != c.want {
+			t.Errorf("%+v %+v: got %q, want %q", c.spec, c.in, got, c.want)
+		}
+	}
+}
+
+func TestSpecValidate(t *testing.T) {
+	t.Parallel()
+
+	bad := []Spec{
+		Currency(""),
+		Currency("U S"),
+		Currency("a=b"),
+		Currency("\x01"),
+		Currency("\xff"),
+		Currency(strings.Repeat("$", MaxSymbolBytes+1)),
+		{kind: KindNumber, symbol: "$"},
+		{kind: 200},
+		{neg: 9},
+	}
+	for _, s := range bad {
+		if err := s.Validate(); !errors.Is(err, ErrSpec) {
+			t.Errorf("%+v: Validate = %v, want ErrSpec", s, err)
+		}
+
+		if _, err := s.Format(Int(1)); !errors.Is(err, ErrSpec) {
+			t.Errorf("%+v: Format error = %v, want ErrSpec", s, err)
+		}
+	}
+
+	if err := Currency(strings.Repeat("$", MaxSymbolBytes)).Validate(); err != nil {
+		t.Errorf("symbol of MaxSymbolBytes: %v", err)
+	}
+
+	if n, ok := Number().WithDecimals(-1).Decimals(); ok {
+		t.Errorf("WithDecimals(-1) = %d, want automatic", n)
+	}
+}
+
+func TestDecimalBounds(t *testing.T) {
+	t.Parallel()
+
+	under := "1" + strings.Repeat("0", MaxDecimalBytes-1)
+	if _, err := Decimal(under); err != nil {
+		t.Errorf("decimal of MaxDecimalBytes: %v", err)
+	}
+
+	if _, err := Decimal(under + "0"); !errors.Is(err, ErrTooLong) {
+		t.Errorf("decimal over MaxDecimalBytes: %v, want ErrTooLong", err)
+	}
+
+	if _, err := Decimal("1e400"); err != nil {
+		t.Errorf("exponent 400: %v", err)
+	}
+
+	if _, err := Decimal("1e-400"); err != nil {
+		t.Errorf("exponent -400: %v", err)
+	}
+
+	for _, s := range []string{"1e401", "1e-401", "1e00001", "", "-", ".", "1.2.3", "1e", "1e+", "e5", "0x10", " 1", "1 ", "NaN", "Inf", "١"} {
+		if _, err := Decimal(s); !errors.Is(err, ErrBadNumber) {
+			t.Errorf("Decimal(%q) = %v, want ErrBadNumber", s, err)
+		}
+	}
+}
+
+// ratString is the reference: big.Rat rounds half away from zero.
+func ratString(t *testing.T, s string, d int) string {
+	t.Helper()
+
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		t.Fatalf("big.Rat(%q)", s)
+	}
+
+	out := r.FloatString(d)
+	if strings.Trim(out, "-0.") == "" {
+		out = strings.TrimPrefix(out, "-")
+	}
+
+	return out
+}
+
+func randDigits(r *rand.Rand, n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte('0' + r.IntN(10))
+	}
+
+	return string(b)
+}
+
+func TestRoundingOracle(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(1, 2))
+
+	for i := range 20000 {
+		var (
+			text string
+			n    Value
+		)
+
+		switch i % 3 {
+		case 0:
+			v := int64(r.Uint64())
+			text, n = strconv.FormatInt(v, 10), Int(v)
+		case 1:
+			text = randDigits(r, 1+r.IntN(39))
+			if scale := r.IntN(39); scale > 0 {
+				text += "." + randDigits(r, scale)
+			}
+
+			if r.IntN(2) == 0 {
+				text = "-" + text
+			}
+
+			n = mustDecimal(t, text)
+		default:
+			f := (r.Float64()*2 - 1) * math.Pow(10, float64(r.IntN(50)-20))
+			text, n = strconv.FormatFloat(f, 'e', -1, 64), Float(f)
+		}
+
+		d := r.IntN(MaxDecimals + 1)
+		got := mustFormat(t, Number().WithDecimals(d).WithGrouping(false), n)
+
+		if want := ratString(t, text, d); got != want {
+			t.Fatalf("%s at %d: got %q, want %q", text, d, got, want)
+		}
+	}
+}
+
+// TestFloatAgainstStrconv: strconv rounds the exact binary value, numfmt
+// the shortest decimal. They differ only when the shortest digits end in
+// a tie at the rounding position, or when they stop before it (numfmt
+// pads the shortest digits with zeros, strconv shows binary digits).
+func TestFloatAgainstStrconv(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(3, 4))
+	spec := Number().WithGrouping(false)
+
+	for range 20000 {
+		f := (r.Float64()*2 - 1) * math.Pow(10, float64(r.IntN(30)-10))
+		d := r.IntN(12)
+
+		got := mustFormat(t, spec.WithDecimals(d), Float(f))
+
+		want := strconv.FormatFloat(f, 'f', d, 64)
+		if strings.Trim(want, "-0.") == "" {
+			want = strings.TrimPrefix(want, "-")
+		}
+
+		if got == want {
+			continue
+		}
+
+		// Shortest digits "d.ddde±x": the last one is at 10^(x - k + 1).
+		short := strconv.FormatFloat(math.Abs(f), 'e', -1, 64)
+		mant, e, _ := strings.Cut(short, "e")
+		x, _ := strconv.Atoi(e)
+		digits := strings.Replace(mant, ".", "", 1)
+
+		last := x - len(digits) + 1
+		if last > -d {
+			continue // the shortest digits stop before the rounding position
+		}
+
+		if last != -d-1 || digits[len(digits)-1] != '5' {
+			t.Fatalf("%v at %d: got %q, strconv %q, not a tie", f, d, got, want)
+		}
+	}
+}
+
+func FuzzFormatDecimal(f *testing.F) {
+	for _, s := range []string{"0", "-0.005", "1e400", "1e-400", "123456789.987654321", "9.995", "-2.5", ".5e3"} {
+		f.Add(s, int8(-1), uint8(0))
+		f.Add(s, int8(2), uint8(1))
+		f.Add(s, int8(38), uint8(2))
+	}
+
+	f.Fuzz(func(t *testing.T, s string, d int8, kind uint8) {
+		n, err := Decimal(s)
+		if err != nil {
+			return
+		}
+
+		spec := []Spec{Number(), Percent(), Currency("USD").WithNegative(Parens)}[int(kind)%3].WithDecimals(int(d))
+
+		out, err := spec.Format(n)
+		if err != nil {
+			t.Fatalf("Format(%q): %v", s, err)
+		}
+
+		if len(out) > MaxOutputBytes {
+			t.Fatalf("Format(%q) = %d bytes", s, len(out))
+		}
+
+		if spec.Kind() == KindNumber {
+			checkClose(t, s, out)
+		}
+	})
+}
+
+// checkClose asserts that out reads back within half a unit in its last
+// place of the decimal in.
+func checkClose(t *testing.T, in, out string) {
+	t.Helper()
+
+	want, _ := new(big.Rat).SetString(in)
+
+	plain := strings.ReplaceAll(out, ",", "")
+
+	got, ok := new(big.Rat).SetString(plain)
+	if !ok {
+		t.Fatalf("output %q of %q does not parse", out, in)
+	}
+
+	mant, e, _ := strings.Cut(plain, "e")
+	exp, _ := strconv.Atoi(e)
+
+	frac := 0
+	if i := strings.IndexByte(mant, '.'); i >= 0 {
+		frac = len(mant) - i - 1
+	}
+
+	half := new(big.Rat).SetFrac(big.NewInt(5), big.NewInt(10))
+	ulp := new(big.Rat).SetInt(pow10(abs(exp - frac)))
+
+	if exp-frac < 0 {
+		ulp.Inv(ulp)
+	}
+
+	diff := new(big.Rat).Sub(got, want)
+	if diff.Abs(diff).Cmp(half.Mul(half, ulp)) > 0 {
+		t.Fatalf("output %q of %q is off by %s", out, in, diff.FloatString(10))
+	}
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+
+	return n
+}

@@ -1,0 +1,145 @@
+package numfmt
+
+import (
+	"fmt"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Kind is what a Spec formats a value as.
+type Kind uint8
+
+// Kinds of format.
+const (
+	KindNumber   Kind = iota // plain number: "1,234.5"
+	KindPercent              // fraction as percent: 0.25 → "25%"
+	KindCurrency             // amount with a symbol: "$1,234.50"
+)
+
+// Negative is how a negative value is marked.
+type Negative uint8
+
+// Negative styles.
+const (
+	Minus  Negative = iota // "-$1.00"
+	Parens                 // "($1.00)"
+)
+
+// Spec is an immutable, comparable format. The zero value is Number with
+// automatic decimals and thousands separators. Build one with a
+// constructor and the With methods; each returns a new Spec.
+type Spec struct {
+	kind    Kind
+	dec     int // fixed decimals + 1; 0 means automatic
+	noGroup bool
+	neg     Negative
+	symbol  string
+}
+
+// Number formats plain numbers. Automatic decimals show the value
+// exactly: INT64 as is, decimal strings without trailing fraction zeros,
+// FLOAT64 with its shortest round-trip digits.
+func Number() Spec { return Spec{kind: KindNumber} }
+
+// Percent formats a fraction as a percentage (×100) with at most two
+// automatic decimals.
+func Percent() Spec { return Spec{kind: KindPercent} }
+
+// Currency formats an amount with a leading symbol ("$", "€") or ISO code
+// ("USD", followed by a space), two automatic decimals and grouping. The
+// symbol is checked by Validate and Format.
+func Currency(symbol string) Spec { return Spec{kind: KindCurrency, symbol: symbol} }
+
+// WithDecimals fixes the fraction digits to n, clamped to MaxDecimals;
+// n < 0 restores automatic decimals.
+func (s Spec) WithDecimals(n int) Spec {
+	if n < 0 {
+		s.dec = 0
+	} else {
+		s.dec = min(n, MaxDecimals) + 1
+	}
+
+	return s
+}
+
+// WithGrouping turns thousands separators on or off.
+func (s Spec) WithGrouping(on bool) Spec {
+	s.noGroup = !on
+
+	return s
+}
+
+// WithNegative sets how negative values are marked.
+func (s Spec) WithNegative(n Negative) Spec {
+	s.neg = n
+
+	return s
+}
+
+// Kind returns the kind of format.
+func (s Spec) Kind() Kind { return s.kind }
+
+// Decimals returns the fixed fraction digits; ok is false when automatic.
+func (s Spec) Decimals() (n int, ok bool) { return s.dec - 1, s.dec > 0 }
+
+// Grouping reports whether thousands separators are on.
+func (s Spec) Grouping() bool { return !s.noGroup }
+
+// Negative returns how negative values are marked.
+func (s Spec) Negative() Negative { return s.neg }
+
+// Symbol returns the currency symbol ("" for other kinds).
+func (s Spec) Symbol() string { return s.symbol }
+
+// Validate reports whether s can format values; the error wraps ErrSpec.
+func (s Spec) Validate() error {
+	if s.kind > KindCurrency {
+		return fmt.Errorf("%w: unknown kind %d", ErrSpec, s.kind)
+	}
+
+	if s.neg > Parens {
+		return fmt.Errorf("%w: unknown negative style %d", ErrSpec, s.neg)
+	}
+
+	if s.kind != KindCurrency {
+		if s.symbol != "" {
+			return fmt.Errorf("%w: symbol on a non-currency format", ErrSpec)
+		}
+
+		return nil
+	}
+
+	return checkSymbol(s.symbol)
+}
+
+func checkSymbol(sym string) error {
+	switch {
+	case sym == "":
+		return fmt.Errorf("%w: empty currency symbol", ErrSpec)
+	case len(sym) > MaxSymbolBytes:
+		return fmt.Errorf("%w: currency symbol of %d bytes exceeds %d", ErrSpec, len(sym), MaxSymbolBytes)
+	case !utf8.ValidString(sym):
+		return fmt.Errorf("%w: currency symbol is not UTF-8", ErrSpec)
+	}
+
+	for _, r := range sym {
+		if r == '=' || unicode.IsSpace(r) || !unicode.IsPrint(r) {
+			return fmt.Errorf("%w: currency symbol %q has %q", ErrSpec, sym, r)
+		}
+	}
+
+	return nil
+}
+
+// isCode reports whether a symbol is an ISO-style code (ASCII letters
+// only), which is followed by a space.
+func isCode(sym string) bool {
+	for i := range len(sym) {
+		c := sym[i] | 0x20
+		if c < 'a' || c > 'z' {
+			return false
+		}
+	}
+
+	return sym != ""
+}
