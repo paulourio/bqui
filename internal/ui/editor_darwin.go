@@ -349,6 +349,13 @@ func (p *EditorPane) AppendText(text string) {
 	_ = p.Bridge.SendApp("appendText", map[string]string{"text": text})
 }
 
+// ReplaceText replaces document doc's whole text as one undoable edit (a
+// snapshot restore). The page ignores it if another document is shown by
+// then, or the editor is read-only.
+func (p *EditorPane) ReplaceText(doc, text string) {
+	_ = p.Bridge.SendApp("replaceText", map[string]string{"doc": doc, "text": text})
+}
+
 // ConfigureLSP sends bqls the options bqui controls. bqls replaces its
 // client settings on every notification, so all of them are sent each time.
 func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {

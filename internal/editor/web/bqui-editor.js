@@ -510,6 +510,19 @@
         ed.focus();
         break;
       }
+      case 'replaceText': {
+        // p: { doc, text }. Replace the whole text (a snapshot restore) as
+        // one undoable edit, reported and autosaved like typing.
+        if (p.doc !== state.doc || ed.getOption(monaco.editor.EditorOption.readOnly)) break;
+        var rmodel = ed.getModel();
+        ed.pushUndoStop();
+        rmodel.pushEditOperations([], [{ range: rmodel.getFullModelRange(), text: p.text || '' }], function () { return null; });
+        ed.pushUndoStop();
+        ed.setPosition({ lineNumber: 1, column: 1 });
+        ed.revealLine(1);
+        ed.focus();
+        break;
+      }
       case 'runAction':
         window.bqui.action(p.id);
         break;

@@ -767,6 +767,7 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 		{},
 		{Title: "Rename…", Run: func() { p.s.RenameQuery(q) }},
 		{Title: "Duplicate", Run: func() { p.s.DuplicateQuery(q) }},
+		p.snapshotsItem(q),
 	}
 
 	if len(moves) > 0 {
