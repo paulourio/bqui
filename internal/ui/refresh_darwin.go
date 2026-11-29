@@ -32,6 +32,18 @@ func (s *Shell) RefreshAllMetadata() {
 	s.refreshMetadata("Refreshing all table metadata…", s.Editor.Bridge.RefreshCatalog)
 }
 
+// refreshState records the outcome of the last metadata refresh. Main
+// thread only.
+type refreshState struct {
+	done uint64 // refreshes finished
+	last string // the last one's status message
+}
+
+// LastRefresh reports how many metadata refreshes finished and the status
+// message of the last one (smoke checks: the status line itself may be
+// overwritten by later updates).
+func (s *Shell) LastRefresh() (done uint64, msg string) { return s.refresh.done, s.refresh.last }
+
 // refreshMetadata runs call on a worker goroutine, so the main thread never
 // waits on the language server, and reports back on the main thread.
 func (s *Shell) refreshMetadata(start string, call func(context.Context) (catalog.RefreshStats, error)) {
@@ -43,7 +55,11 @@ func (s *Shell) refreshMetadata(start string, call func(context.Context) (catalo
 
 		st, err := call(ctx)
 
-		objc.Main(func() { s.status(refreshMessage(st, err)) })
+		objc.Main(func() {
+			s.refresh.done++
+			s.refresh.last = refreshMessage(st, err)
+			s.status(s.refresh.last)
+		})
 	}()
 }
 

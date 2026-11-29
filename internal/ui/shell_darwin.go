@@ -149,6 +149,7 @@ type Shell struct {
 	warned   map[string]bool // configuration warnings already logged
 	docPath  string          // the path the editor's model is named after
 	snippets snippetLoads
+	refresh  refreshState
 	billing  atomic.Pointer[string] // readable from any goroutine
 	projects objc.ID                // sidebar project picker (NSPopUpButton)
 	all      []string

@@ -7,30 +7,38 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// refreshResult is the status line after Refresh Metadata.
+// refreshResult is the outcome of Refresh Metadata.
 type refreshResult struct {
 	table, all string
 }
 
 // refreshFlow refreshes one table's metadata, then all of it, the way the
-// explorer's Refresh Metadata and View > Refresh All Table Metadata do.
+// explorer's Refresh Metadata and View > Refresh All Table Metadata do. It
+// reads each outcome from the shell, not the status line, which a late
+// update from an earlier phase may overwrite.
 func refreshFlow(s *ui.Shell) refreshResult {
 	var r refreshResult
 
 	info := app.ObjectInfo{Kind: app.KindTable, Project: "bigquery-public-data", Dataset: "samples", Name: "shakespeare"}
-	done := func() bool {
-		st := s.Status()
+	refresh := func(start func()) string {
+		var before uint64
 
-		return strings.HasPrefix(st, "Metadata refreshed") || strings.HasPrefix(st, "Could not refresh")
+		onMain(func() { before, _ = s.LastRefresh(); start() })
+
+		var msg string
+
+		waitMain(loadTimeout, func() bool {
+			n, m := s.LastRefresh()
+			msg = m
+
+			return n > before
+		})
+
+		return msg
 	}
 
-	onMain(func() { s.RefreshMetadata(info) })
-	waitMain(loadTimeout, done)
-	onMain(func() { r.table = s.Status() })
-
-	onMain(s.RefreshAllMetadata)
-	waitMain(loadTimeout, done)
-	onMain(func() { r.all = s.Status() })
+	r.table = refresh(func() { s.RefreshMetadata(info) })
+	r.all = refresh(s.RefreshAllMetadata)
 
 	return r
 }
