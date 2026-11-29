@@ -26,6 +26,7 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
 	<key>CFBundleDevelopmentRegion</key><string>en</string>
 	<key>CFBundleDisplayName</key><string>{{.Name}}</string>
 	<key>CFBundleExecutable</key><string>{{.Exe}}</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundleIdentifier</key><string>{{.ID}}</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundleName</key><string>{{.Name}}</string>
@@ -117,6 +118,10 @@ func build(bin, out, notices string, info bundleInfo) error {
 	}
 
 	if err := os.WriteFile(filepath.Join(contents, "PkgInfo"), []byte("APPL????"), filePerm); err != nil {
+		return err
+	}
+
+	if err := writeAppIcon(filepath.Join(contents, "Resources", "AppIcon.icns")); err != nil {
 		return err
 	}
 
