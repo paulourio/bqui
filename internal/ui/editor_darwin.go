@@ -859,6 +859,17 @@ func (p *EditorPane) ProbeRunMark(timeout time.Duration) (json.RawMessage, error
 	return p.probe("runMarkProbe", p.markProbe, timeout)
 }
 
+// SetKeybindings replaces the keybindings.json rules the editor applies
+// itself (editor commands, "-editor.x" removals); an empty list removes
+// the previous ones.
+func (p *EditorPane) SetKeybindings(rules []app.EditorRule) {
+	if rules == nil {
+		rules = []app.EditorRule{}
+	}
+
+	_ = p.Bridge.SendApp("keybindings", map[string]any{"rules": rules})
+}
+
 // SetSnippets replaces the user snippets the editor offers in completion.
 func (p *EditorPane) SetSnippets(snippets []app.Snippet) {
 	if snippets == nil {

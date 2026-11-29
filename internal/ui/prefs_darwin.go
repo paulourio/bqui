@@ -169,6 +169,27 @@ func (s *Shell) OpenUserConfig() {
 	}
 }
 
+// OpenKeybindings opens keybindings.json in the default editor, creating
+// it from the template (commands, defaults, rules) when it is missing.
+func (s *Shell) OpenKeybindings() {
+	path := app.KeybindingsPath(s.opts.Config.UserConfigPath())
+	if path == "" {
+		s.warn("The bqlang user folder is disabled (" + bqconfig.UserConfigEnv + "), so there is no keyboard shortcuts file.")
+
+		return
+	}
+
+	if err := app.EnsureKeybindings(path); err != nil {
+		s.warn(err.Error())
+
+		return
+	}
+
+	if !appkit.OpenURL((&url.URL{Scheme: "file", Path: path}).String()) {
+		appkit.RevealInFinder(path)
+	}
+}
+
 // ApplyPreferences validates, saves and applies preferences (runs, bqls,
 // spill limit).
 func (s *Shell) ApplyPreferences(text store.PreferenceText) error {

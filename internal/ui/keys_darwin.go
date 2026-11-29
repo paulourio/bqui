@@ -4,6 +4,7 @@ package ui
 
 import (
 	"log/slog"
+	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -19,6 +20,12 @@ type keyState struct {
 	// hint is the run-blocked hint runBlocked posted, retracted when Run
 	// is enabled again (the keymap may change its text in between).
 	hint string
+
+	// One load at a time: activations during a load coalesce into one
+	// more load (again). warnings are the last load's, reported once.
+	loading, again bool
+	loads          int
+	warnings       []string
 }
 
 // boundMenus returns the main menu with each command item's key
@@ -150,6 +157,57 @@ func (s *Shell) keyContext() app.Context {
 	return ctx
 }
 
+// reloadKeybindings reads keybindings.json (next to the user's bqlang
+// config) on a worker goroutine and applies it when the keymap changed.
+// It runs at launch and on every activation, like the snippets.
+func (s *Shell) reloadKeybindings() {
+	if s.keys.loading {
+		s.keys.again = true
+
+		return
+	}
+
+	path := ""
+	if s.opts.Config != nil {
+		path = app.KeybindingsPath(s.opts.Config.UserConfigPath())
+	}
+
+	s.keys.loading = true
+
+	go func() {
+		km, warnings := app.LoadKeybindings(path)
+
+		objc.Main(func() {
+			s.keys.loading = false
+			s.keys.loads++
+
+			if !km.Equal(s.keys.keymap) {
+				s.applyKeymap(km)
+			}
+
+			if !slices.Equal(warnings, s.keys.warnings) {
+				s.keys.warnings = warnings
+
+				for _, w := range warnings {
+					slog.Default().Warn("keybindings", "warning", w)
+				}
+
+				if len(warnings) > 0 {
+					s.warn(warnings[0])
+				}
+			}
+
+			if s.keys.again {
+				s.keys.again = false
+				s.reloadKeybindings()
+			}
+		})
+	}()
+}
+
+// KeybindingLoads counts finished keybindings.json loads (smoke checks).
+func (s *Shell) KeybindingLoads() int { return s.keys.loads }
+
 // applyKeymap makes km the main window's keymap and shows its shortcuts
 // in the menus, tooltips and hints.
 func (s *Shell) applyKeymap(km app.Keymap) {
@@ -170,6 +228,7 @@ func (s *Shell) applyKeymap(km app.Keymap) {
 	}
 
 	s.Results.SetRunShortcut(sym)
+	s.Editor.SetKeybindings(km.EditorRules())
 }
 
 // shortcutTip is a tooltip naming a command's shortcut, "Run (⌘↩)", or

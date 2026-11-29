@@ -313,6 +313,23 @@
     }
   }
 
+  // setKeybindings replaces the keybindings.json rules Monaco applies
+  // itself (editor commands, "-editor.x" removals). Monaco's disposer finds
+  // its rules by the first one, so it is never given an empty list.
+  var KB_MODS = { cmd: 'CtrlCmd', ctrl: 'WinCtrl', alt: 'Alt', shift: 'Shift' };
+  function setKeybindings(rules) {
+    if (state.kbRules) { state.kbRules.dispose(); state.kbRules = null; }
+    var list = [];
+    rules.forEach(function (r) {
+      var code = monaco.KeyCode[r.code];
+      if (code === undefined) { console.warn('keybindings: no key code ' + r.code); return; }
+      var kb = code;
+      (r.mods || []).forEach(function (m) { if (KB_MODS[m]) kb |= monaco.KeyMod[KB_MODS[m]]; });
+      list.push({ keybinding: kb, command: r.command, when: r.when || null });
+    });
+    if (list.length) state.kbRules = monaco.editor.addKeybindingRules(list);
+  }
+
   // setValueKeepingUndo replaces a model's text unless it is unchanged.
   function setValueKeepingUndo(model, text) {
     if (model.getValue() !== text) model.setValue(text);
@@ -447,6 +464,17 @@
         break;
       case 'snippets':
         state.snippets = (p && p.snippets) || [];
+        break;
+      case 'keybindings':
+        // p: { rules: [{ code: KeyCode name, mods: [cmd|ctrl|alt|shift],
+        //      command, when? }] } from keybindings.json; each message
+        //      replaces the previous rules. User input: a rule Monaco
+        //      rejects must not drop the rest of this batch.
+        try {
+          setKeybindings((p && p.rules) || []);
+        } catch (err) {
+          console.warn('keybindings: ' + err);
+        }
         break;
       case 'completionProbe':
         window.bqui.completionProbe(p.text);

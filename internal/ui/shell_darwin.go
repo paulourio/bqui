@@ -512,6 +512,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Settings…", ID: "bqui.settings", Run: s.ShowPreferences},
 			{Title: "Open bqlang Settings File", ID: "bqui.openUserConfig", Run: s.OpenUserConfig},
+			{Title: "Open Keyboard Shortcuts File", ID: "bqui.openKeybindings", Run: s.OpenKeybindings},
 			{},
 			{Title: "Hide " + AppName, Action: "hide:", Key: "h"},
 			{Title: "Hide Others", Action: "hideOtherApplications:", Key: "h", Mods: cmd | opt},
@@ -667,6 +668,7 @@ func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 func (s *Shell) ApplyUserSettings() {
 	s.Editor.ReloadConfig()
 	s.reloadSnippets(true)
+	s.reloadKeybindings()
 
 	path := s.Workspace.DocPath()
 

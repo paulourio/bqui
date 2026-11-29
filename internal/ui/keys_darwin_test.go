@@ -3,7 +3,12 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -199,4 +204,78 @@ func sessionOn(s *Shell) bool {
 	on, _ := s.Workspace.SessionMode()
 
 	return on
+}
+
+// TestReloadKeybindingsCoalesces checks that activations during a load
+// coalesce into one more load, and that the last file content wins.
+func TestReloadKeybindingsCoalesces(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(bqconfig.UserConfigEnv, filepath.Join(dir, "config.toml"))
+
+	path := filepath.Join(dir, app.KeybindingsFile)
+	if err := os.WriteFile(path, []byte(`[{"key": "cmd+r", "command": "bqui.run"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var s *Shell
+
+	onMain(t, func() {
+		var err error
+
+		s, err = NewShell(Options{
+			Deterministic: true,
+			Backend:       &app.FakeBackend{},
+			Queries:       &stubQueryBackend{},
+			Jobs:          &app.FakeBackend{},
+			SpillDir:      t.TempDir(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	loads := func() (n int) {
+		onMain(t, func() { n = s.KeybindingLoads() })
+
+		return n
+	}
+
+	time.Sleep(300 * time.Millisecond) // any launch load lands first
+
+	start := loads()
+
+	onMain(t, func() {
+		s.reloadKeybindings() // starts a load
+		s.reloadKeybindings() // coalesces
+		s.reloadKeybindings() // coalesces into the same extra load
+
+		// Atomically, as editors save: the running load may read either.
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, []byte(`[{"key": "cmd+j", "command": "bqui.run"}]`), 0o600); err != nil {
+			t.Error(err)
+		}
+
+		if err := os.Rename(tmp, path); err != nil {
+			t.Error(err)
+		}
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for loads() < start+2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	time.Sleep(300 * time.Millisecond) // a third load would have finished
+
+	if n := loads() - start; n != 2 {
+		t.Errorf("%d loads for three reloads in one turn, want 2", n)
+	}
+
+	onMain(t, func() {
+		if sc, _ := s.Keymap().MenuShortcut("bqui.run"); sc.String() != "cmd+j" {
+			t.Errorf("Run shows %v, want the last file's cmd+j", sc)
+		}
+	})
 }
