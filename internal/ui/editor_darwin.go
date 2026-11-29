@@ -112,7 +112,10 @@ type EditorOptions struct {
 	// OnSyntax reports when the open document gains or loses its last
 	// syntax error (bqpls diagnostic code "syntax"; main thread).
 	OnSyntax func(hasError bool)
-	Logger   *slog.Logger
+	// OnZoomScroll receives a ⌘-scroll over the editor in points
+	// (positive zooms in; main thread).
+	OnZoomScroll func(dy float64)
+	Logger       *slog.Logger
 }
 
 // EditorPane is the Monaco editor hosted in a WKWebView.
@@ -215,6 +218,24 @@ func (p *EditorPane) SetTheme(t *theme.Theme) {
 		"light": theme.Monaco(t.Light, false), "dark": theme.Monaco(t.Dark, true),
 		"mode": string(t.Appearance), "fontSize": t.Fonts.EditorSize, "ligatures": lig,
 	})
+}
+
+// onZoomScroll passes a ⌘-scroll the page reported to OnZoomScroll.
+func (p *EditorPane) onZoomScroll(params json.RawMessage) {
+	var z struct {
+		DY float64 `json:"dy"`
+	}
+
+	if json.Unmarshal(params, &z) == nil && p.opts.OnZoomScroll != nil {
+		p.opts.OnZoomScroll(z.DY)
+	}
+}
+
+// SetFontSize changes the editor's font size (the zoomed theme size).
+func (p *EditorPane) SetFontSize(size float64) {
+	if size > 0 {
+		_ = p.Bridge.SendApp("setFontSize", map[string]any{"fontSize": size})
+	}
 }
 
 // AppliedTheme is the Monaco theme the page last applied (smoke checks).
@@ -589,6 +610,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "gutter":
 		p.onGutter(params)
+	case "zoomScroll":
+		p.onZoomScroll(params)
 	case "readClipboard":
 		// The page asks for the pasteboard instead of reading it itself:
 		// WebKit guards navigator.clipboard reads with its own Paste button.
