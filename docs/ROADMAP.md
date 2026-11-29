@@ -718,13 +718,13 @@ What had shipped, and where it differed from the plan below:
 **Status: designed 2026-11-28, not started.** The spec is [compose.md](compose.md).
 - **Trigger:** ⌘I or **Compose…** in the editor's context menu opens an instruction box inside the editor.
 - **Agents:** bqui talks ACP to a warm `kiro-cli acp` or `agy acp` process, refuses every tool request, and runs it in its own folder without the user's skills or steering.
-- **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (new `bqpls/documentTables`, bqlang v1.4.0), and the query with cursor, selection and statement markers.
+- **Prompt:** a curated GoogleSQL brief (at most 4,000 tokens), the metadata of the tables the query reads and writes (`bqpls/documentTables`, once bqlang has it), and the query with cursor, selection and statement markers.
 - **Reply:** one scope tag picks the edit — insert at cursor, replace selection, statement or document, or a text answer — with an optional one-line summary; template tags are kept verbatim.
 - **Failures:** a missing, logged-out or broken CLI shows inside the box with the fixing action, never as a dialog; the CLI starts when the box opens, so problems show while the user types. Run is held while a change is under review.
 - **Review:** the change is applied in place with highlights and merged with edits made while waiting, then accepted or discarded. A result that breaks parsing gets one automatic retry with a wider scope; the formatter runs only on targets that were already formatted; the review shows the dry-run cost change and flags a dropped partition filter.
 - **Privacy:** a one-time per-backend notice states that the query and its schemas go to the provider; `send_schemas = false` drops the schemas.
 - **Steps:**
-  1. Waits on bqlang v1.4.0 for `bqpls/documentTables` (bqlang `docs/TODO.md`); the steps below can start before it.
+  1. Nothing waits on bqlang. The table block is added when bqpls advertises `bqpls/documentTables` (bqlang `docs/TODO.md`); until then the prompt goes without it, as with `send_schemas = false`.
   2. `internal/acp` and `cmd/fakeacp`, with host tests and `live` tests against both CLIs.
   3. `internal/compose`: brief, prompt, tag parser, three-way merge.
   4. Editor box, review and settings; VM smoke against the fake agent.
