@@ -153,7 +153,11 @@ func (s Spec) oneUnit(ns decimal, i, top int) (string, int) {
 		}
 
 		if !s.pinned && i < top && r.floorAbs().Cmp(big.NewInt(u.next)) >= 0 {
+			// Rounding reached the next unit: carry the rounded value, so
+			// 59.95s reads "1m" and not "0.999m".
+			ns = decimal{neg: ns.neg, mant: new(big.Int).Mul(r.mant, big.NewInt(u.ns)), exp: r.exp}
 			i++
+
 			continue
 		}
 
