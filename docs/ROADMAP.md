@@ -724,6 +724,7 @@ These are pending items, collected from the milestone notes above.
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
+- **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
 ### Known issues
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar`, a segmented control it draws itself: a rounded track, a raised pill for the selected tab, and borderless buttons that each fill a whole segment, so a click anywhere in a segment selects it. Check on real hardware whether other bezeled controls there need the same treatment.
@@ -732,6 +733,7 @@ These are pending items, collected from the milestone notes above.
   - The embedded editor assets took 5.4 MB. They now take 1.6 MB (2026-11-29): Fira Code 6.2 as WOFF2 instead of the Nerd Fonts build (3.3 MB to 0.2 MB), and without the Monaco files a full smoke run never requests (other languages' syntax modes, the JSON service, the ESM worker, translations). The `editor-assets` smoke check fails if the editor requests a file that was left out.
   - No other safe cut was found on the bqui side (measured 2026-11-28).
 - A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run fails with that error instead of finishing.
+- One reply from bqls larger than the bridge's 64 MiB frame limit (`maxFrame`, `internal/editor/bridge.go`) stops the bridge's read loop, so completion, diagnostics and formatting stop for the session. bqlang v1.7.0 bounds `bqpls/documentTables`, but any other request could still cross the limit. The bridge should skip the oversized body, fail only the request it answers with an error naming the limit, log a warning and keep reading, with a test that sends a 65 MiB frame and expects the next one to arrive.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
 - **Fixed, with gates (2026-11-28):**
   - The AppKit "reentrant operation in its NSTableView delegate" warnings had already stopped after `df17f0a`. AppKit writes them to the unified log, not to stderr, so the old smoke grep could never see them. The `make vm-smoke` and `make vm-restore` targets now read the unified log and fail on any such warning or any Go-side detector report.
@@ -1033,6 +1035,16 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Models and routines are not listed: `bqpls/documentTables` returns tables only.
   - The selection returns to the open query when the tree loses focus (the existing rule); the inspector keeps the table.
   - If bqpls stopped pushing diagnostics, the groups would stay at "Analyzing…" until Refresh.
+  - Review notes left as they are (2026-11-29), each small:
+    - Nothing calls `DocTablesLoader.Close` yet. The multiple-windows `Shell.Close` must call it, or a closed window's loader keeps fetching and reloading its outline after diagnostics.
+    - A switch cancels the request on the client only; no `$/cancelRequest` reaches bqpls. Each request reads the cache only, so the cost is small.
+    - A debounce timer that has fired but not yet run on the main thread can clear the stop handle of the timer that replaced it: one extra fetch, no wrong result. A per-trigger sequence number fixes it.
+    - The note on templated names counts distinct names per role, so two different templates that bqpls names alike count once.
+    - Refresh on a group header does nothing while the loader waits for the first diagnostics, without saying so.
+    - A table's kind (table, view) comes from the explorer's listing at each reload, so its icon stays Table until the next diagnostics when the listing arrives later.
+    - The package `internal/app` imports `internal/editor` for `SamePath`, `URIPath`, `ErrNotOpen` and `ErrClosed`, so the core depends on the I/O package. Move those helpers into `app`, or pass in an `isNotOpen(error) bool`.
+    - No test covers temp tables (`CREATE TEMP TABLE tmp AS SELECT 1; SELECT * FROM tmp` must list no `tmp`), and `tables-syntax` checks recovery by reopening another query rather than fixing the same one.
+    - Show in Explorer on a shard row narrower than the explorer's group (`events_2024*` against `events_`) ends in a "not found" status.
 
 **Defects**
 - **Errors from a run:** the local parser shows its diagnostic in a note below the editor, but a failed run shows only a red box saying "Something went wrong". **Done** (see the status above).
