@@ -7,12 +7,13 @@ import "strings"
 // and counted in the text the editor holds now, before any change of the
 // list is made; changes are in order and do not overlap.
 type Change struct {
-	Line, OldLines int
+	Line     int `json:"line"`
+	OldLines int `json:"oldLines"`
 	// Old is the current text the change removes, for the review's red
 	// lines and for Discard.
-	Old string
+	Old string `json:"old"`
 	// Text replaces Old.
-	Text string
+	Text string `json:"text"`
 }
 
 // ConflictKind says why part of the answer could not be merged.

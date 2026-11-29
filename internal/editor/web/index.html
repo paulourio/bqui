@@ -41,6 +41,51 @@
   .bqui-run-bar.bqui-run-ok { border-left-color: var(--vscode-testing-iconPassed, #388a34); animation: bqui-run-fade 1.2s ease-in .6s forwards; }
   .bqui-run-bar.bqui-run-failed { border-left-color: var(--vscode-editorError-foreground, #e51400); animation: bqui-run-fade 1.2s ease-in .6s forwards; }
   @keyframes bqui-run-fade { to { opacity: 0; } }
+  /* Compose (bqui-compose.js): the box, drawn over a view zone, and the
+     review marks. Colors come from the theme's widget variables. */
+  .bqui-compose {
+    position: absolute; box-sizing: border-box; padding: 6px 10px; z-index: 5;
+    font: 12px -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--vscode-editorWidget-foreground, inherit);
+    background: var(--vscode-editorWidget-background, #f3f3f3);
+    border: 1px solid var(--vscode-editorWidget-border, rgba(127, 127, 127, .35));
+    border-radius: 6px; box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, .16));
+  }
+  .bqui-compose-head { display: flex; align-items: center; gap: 6px; }
+  .bqui-compose-mark { color: var(--vscode-focusBorder, #0078d4); }
+  .bqui-compose-input {
+    flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 4px;
+    color: var(--vscode-input-foreground, inherit); background: var(--vscode-input-background, transparent);
+    border: 1px solid var(--vscode-input-border, rgba(127, 127, 127, .4)); outline: none;
+  }
+  .bqui-compose-input:focus { border-color: var(--vscode-focusBorder, #0078d4); }
+  .bqui-compose-instr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .bqui-compose-label { opacity: .7; white-space: nowrap; }
+  .bqui-compose-foot { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+  .bqui-compose-status { flex: 1; min-width: 0; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bqui-compose-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .bqui-compose-btn {
+    font: inherit; padding: 2px 8px; border-radius: 4px; cursor: pointer;
+    color: var(--vscode-button-secondaryForeground, inherit);
+    background: var(--vscode-button-secondaryBackground, rgba(127, 127, 127, .15));
+    border: 1px solid transparent;
+  }
+  .bqui-compose-btn.primary { color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0078d4); }
+  .bqui-compose-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0078d4); outline-offset: 1px; }
+  .bqui-compose-notice, .bqui-compose-summary, .bqui-compose-answer { margin-top: 5px; }
+  .bqui-compose-answer { white-space: pre-wrap; font-size: 13px; max-height: 40vh; overflow: auto; }
+  .bqui-compose-warning { margin-top: 5px; color: var(--vscode-editorWarning-foreground, #bf8803); }
+  .bqui-compose-preview, .bqui-compose-details {
+    margin: 5px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; opacity: .6;
+    font: 12px "bqui mono", monospace;
+  }
+  .bqui-compose-added { background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, .2)); }
+  .bqui-compose-removed { font: inherit; }
+  .bqui-compose-removed-line {
+    padding-left: 4px; white-space: pre; text-decoration: line-through; opacity: .75;
+    background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, .12));
+  }
+  .bqui-compose-removed-more { padding-left: 4px; opacity: .6; }
   #boot-error { display: none; font: 13px -apple-system, sans-serif; padding: 16px; color: #c00; }
 </style>
 </head>
@@ -52,6 +97,7 @@
 <div id="editor"></div>
 <div id="boot-error"></div>
 <script src="monaco/vs/loader.js"></script>
+<script src="bqui-compose.js"></script>
 <script src="bqui-editor.js"></script>
 </body>
 </html>

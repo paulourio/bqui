@@ -28,9 +28,9 @@ type Host interface {
 	// DocumentTables is bqpls/documentTables; an error means the block is
 	// left out.
 	DocumentTables(ctx context.Context, uri string, extraRefs []string) (lsp.DocumentTablesResult, error)
-	// PrintOptions are the formatter options of the query at path, or nil
-	// for the defaults.
-	PrintOptions(path string) *formatter.PrintOptions
+	// PrintOptions are the formatter options of the query whose model has
+	// this URI, or nil for the defaults.
+	PrintOptions(uri string) *formatter.PrintOptions
 }
 
 // Message is one compose message to the page: Op names it and the other
@@ -548,7 +548,7 @@ func (c *Controller) finish(ctx context.Context, st *boxState, gen int, box *Box
 		return
 	}
 
-	checked := Check(a.Prompt, a.Edit, a.Reply.Scope, c.host.PrintOptions(st.doc), c.svc.Settings().FormatResult)
+	checked := Check(a.Prompt, a.Edit, a.Reply.Scope, c.host.PrintOptions(st.uri), c.svc.Settings().FormatResult)
 
 	c.mu.Lock()
 	retry := checked.ParseError != "" && !st.retried

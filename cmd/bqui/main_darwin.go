@@ -40,6 +40,15 @@ func init() {
 	runtime.LockOSThread()
 }
 
+// smokeComposeDir keeps a smoke run's agent folders with its artifacts.
+func smokeComposeDir(smokeDir string) string {
+	if smokeDir == "" {
+		return ""
+	}
+
+	return filepath.Join(smokeDir, "compose")
+}
+
 func main() {
 	smokeDir := flag.String("smoke-test", "", "run the UI smoke test, write PNGs, ax.json and report.json here, then exit (implies -fake)")
 	inspect := flag.Bool("inspect", version == "dev", "enable the Safari Web Inspector for the editor")
@@ -124,6 +133,7 @@ func main() {
 			// names of its own.
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
 			Config:         config,
+			ComposeDir:     smokeComposeDir(*smokeDir),
 		})
 		if err != nil {
 			fatal(err)
@@ -134,6 +144,7 @@ func main() {
 			// view state, which the page sends debounced.
 			ShouldTerminate: shell.PrepareQuit,
 			WillTerminate: func() {
+				shell.StopCompose()
 				_ = workspace.Flush()
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)

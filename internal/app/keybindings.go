@@ -59,6 +59,7 @@ var Commands = []Command{
 	{"bqui.run", "Run"},
 	{"bqui.runStatement", "Run Statement at Cursor"},
 	{"bqui.stop", "Stop"},
+	{"bqui.compose", "Compose…"},
 	{"bqui.format", "Format"},
 	{"bqui.fixAll", "Fix All Lint Problems"},
 	{"bqui.goToDefinition", "Go to Definition"},
@@ -95,6 +96,8 @@ var defaultKeys = []struct {
 	// In a text field ⌘. cancels editing (cancelOperation:), like Escape.
 	{"cmd+.", "bqui.stop", true},
 	{"cmd+shift+f", "bqui.format", false},
+	// ⌘I is Insert Reference, and ⌘K starts Monaco's chords (⌘K ⌘C).
+	{"cmd+j", "bqui.compose", false},
 }
 
 // IsCommand reports whether id is a bqui command.

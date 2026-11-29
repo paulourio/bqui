@@ -19,6 +19,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/theme"
@@ -140,6 +141,11 @@ type EditorPane struct {
 	undoProbe chan json.RawMessage
 	keyProbe  chan json.RawMessage
 
+	// compose runs the Compose boxes; composeProbe receives the page's
+	// reports to smoke checks.
+	compose      *compose.Controller
+	composeProbe chan json.RawMessage
+
 	mu            sync.Mutex
 	uri           string
 	changes       int
@@ -158,7 +164,7 @@ type EditorPane struct {
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
 func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -593,6 +599,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.onView(params)
 	case "flushed":
 		p.onFlushed(params)
+	case "compose", "composeProbe":
+		p.onCompose(method, params)
 	case "objectAt":
 		p.mu.Lock()
 		p.objectLookups++

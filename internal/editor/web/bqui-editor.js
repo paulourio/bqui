@@ -353,6 +353,9 @@
         // for the outgoing document go first, tagged with its key. With a
         // path the document gets its own model under that file URI, so the
         // language server resolves the file's .bqlang/config.toml.
+        // Compose goes first: a review is discarded before the outgoing
+        // text is reported, so an unreviewed change is never saved.
+        if (state.compose && p.doc !== undefined) state.compose.leaving(p.doc);
         state.flushReports();
         clearRunMark(true);
         if (p.doc !== undefined) state.doc = p.doc;
@@ -374,6 +377,7 @@
         state.textSent();
         // Tell Go where the restored cursor is (a cursor-only report).
         if (restored) state.reportChange();
+        if (state.compose) state.compose.shown();
         break;
       }
       case 'flush':
@@ -533,12 +537,33 @@
       case 'runAction':
         window.bqui.action(p.id);
         break;
+      case 'compose':
+        // p: a compose message from Go (internal/compose.Message).
+        if (state.compose) state.compose.recv(p);
+        break;
+      case 'composeProbe': {
+        // p: { do?, text?, agent? }. Smoke checks drive the box, then read
+        // it back.
+        var c = state.compose;
+        if (c) {
+          if (p.do === 'open') c.open(p.agent);
+          else if (p.do === 'send') c.typeAndSend(p.text || '');
+          else if (p.do === 'accept') c.accept();
+          else if (p.do === 'discard') c.discard();
+          else if (p.do === 'stop') c.stop();
+          else if (p.do === 'close') c.close();
+          else if (p.do === 'runKey') window.bqui.requestRun(false);
+        }
+        app('composeProbe', c ? c.probe() : { missing: true });
+        break;
+      }
       case 'runWhole': {
         // p: { doc }. Runs the whole document, as Run does without a
         // selection (a selection restored with the view state is
         // ignored). It comes through the app queue, so it runs after a
         // preceding setText; a request for another document is dropped.
         if (p.doc !== state.doc) break;
+        if (state.compose && state.compose.runGuard(false)) break;
         var whole = runPayload(false);
         whole.selection = '';
         delete whole.selStart;
@@ -586,7 +611,12 @@
       stats.recvMs += d;
       if (d > stats.recvMaxMs) stats.recvMaxMs = d;
     },
-    requestRun: function (atCursor) { if (state.editor) app('run', runPayload(atCursor)); },
+    // Run (⌘↩ from the app's keymap) asks Compose first: ⌘↩ in its box
+    // accepts or sends, and an unreviewed change is never run.
+    requestRun: function (atCursor) {
+      if (!state.editor || (state.compose && state.compose.runGuard(true))) return;
+      app('run', runPayload(atCursor));
+    },
     format: function () { if (state.editor) state.editor.getAction('editor.action.formatDocument').run(); },
     fixAll: function () { if (state.editor) state.editor.getAction('bqui.fixAll').run(); },
     action: function (id) {
@@ -1045,6 +1075,19 @@
 
     nativeClipboardReads();
     markGutter(ed);
+
+    // Compose: the inline AI edit box (bqui-compose.js). Query ▸ Compose…
+    // and its key run this action through the app's keymap.
+    if (window.bquiCompose) {
+      state.compose = window.bquiCompose({ editor: ed, monaco: monaco, app: app, state: state });
+      ed.addAction({
+        id: 'bqui.compose',
+        label: 'Compose…',
+        contextMenuGroupId: '1_modification',
+        contextMenuOrder: 1,
+        run: function () { state.compose.open(); },
+      });
+    }
 
     // The user's snippets (VS Code format, loaded by Go from .bqlang/snippets
     // folders and the user folder) join bqpls' completions.

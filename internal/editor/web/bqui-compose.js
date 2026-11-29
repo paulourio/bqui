@@ -1,0 +1,668 @@
+// Compose: the inline AI edit box (docs/compose.md). bqui-editor.js calls
+// window.bquiCompose(ctx) once Monaco is up, with ctx = { editor, monaco,
+// app, state }, and routes Go's "compose" messages to recv.
+//
+// The box is a view zone, which reserves the space between lines, with an
+// overlay widget drawn over it, as Monaco's own zone widgets do: a view
+// zone's DOM gets no reliable input events. Go owns the agent, the prompt
+// and the merge; the page owns the box, the edits and the review.
+(function () {
+  'use strict';
+
+  var HISTORY_MAX = 50;         // instructions recalled with ↑, per launch
+  var STILL_WAITING_S = 10;     // "Still waiting…" after this long
+  var REMOVED_MAX_LINES = 200;  // removed lines shown above a change
+  var WIDGET_ID = 'bqui.compose';
+
+  window.bquiCompose = function (ctx) {
+    var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
+    var nextId = 1;
+    var box = null;         // the open box, or null
+    var drafts = {};        // doc → unsent instruction
+    var history = [];       // earlier instructions, newest last
+    var applying = false;   // our own edits are under way
+
+    function el(tag, cls, text) {
+      var n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    }
+
+    function button(label, fn, primary) {
+      var b = el('button', 'bqui-compose-btn' + (primary ? ' primary' : ''), label);
+      b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
+      return b;
+    }
+
+    function send(msg) { app('compose', msg); }
+
+    // modelURI names the document as Monaco's LSP client does, unencoded
+    // and lowercased, so bqpls finds it (bqui-editor.js modelURI).
+    function modelURI() { return ed.getModel().uri.toString(true).toLowerCase(); }
+
+    // ---- layout -------------------------------------------------------
+
+    function mount(b) {
+      var node = el('div', 'bqui-compose');
+      node.setAttribute('role', 'dialog');
+      node.setAttribute('aria-label', 'Compose');
+      // Keys and clicks inside the box are the box's: Monaco must not see
+      // them (Esc would close its widgets, a click would move the cursor).
+      ['keydown', 'keypress', 'keyup', 'mousedown', 'pointerdown', 'wheel'].forEach(function (t) {
+        node.addEventListener(t, function (e) { e.stopPropagation(); }, false);
+      });
+      var input = el('input', 'bqui-compose-input');
+      input.type = 'text';
+      input.placeholder = 'Ask for a change, or a question about the query';
+      input.setAttribute('aria-label', 'Compose instruction');
+      input.addEventListener('keydown', function (e) { onKey(b, e); });
+      b.node = node;
+      b.input = input;
+      b.widget = {
+        getId: function () { return WIDGET_ID; },
+        getDomNode: function () { return node; },
+        getPosition: function () { return null; },
+      };
+      ed.addOverlayWidget(b.widget);
+      var zone = el('div');
+      ed.changeViewZones(function (acc) {
+        b.zone = {
+          afterLineNumber: b.line,
+          heightInPx: 64,
+          domNode: zone,
+          onDomNodeTop: function (top) { node.style.top = top + 'px'; },
+        };
+        b.zoneId = acc.addZone(b.zone);
+      });
+      place(b);
+      b.layoutSub = ed.onDidLayoutChange(function () { place(b); });
+    }
+
+    function unmount(b) {
+      if (!b.node) return;
+      if (b.timer) { clearInterval(b.timer); b.timer = null; }
+      if (b.layoutSub) { b.layoutSub.dispose(); b.layoutSub = null; }
+      ed.removeOverlayWidget(b.widget);
+      ed.changeViewZones(function (acc) { acc.removeZone(b.zoneId); });
+      b.node = null;
+    }
+
+    function place(b) {
+      var li = ed.getLayoutInfo();
+      b.node.style.left = li.contentLeft + 'px';
+      b.node.style.width = Math.max(240, li.contentWidth - li.verticalScrollbarWidth - 24) + 'px';
+    }
+
+    // fit makes the zone as tall as the box.
+    function fit(b) {
+      var h = b.node.offsetHeight + 8;
+      if (b.zone && Math.abs(h - b.zone.heightInPx) > 1) {
+        b.zone.heightInPx = h;
+        ed.changeViewZones(function (acc) { acc.layoutZone(b.zoneId); });
+      }
+    }
+
+    // ---- rendering ----------------------------------------------------
+
+    function agentLine(b) {
+      if (!b.agent) return b.error ? '' : 'Starting the AI CLI…';
+      return b.agent.name + (b.agent.model ? ' · ' + b.agent.model : '');
+    }
+
+    function seconds(b) { return Math.max(0, Math.round((Date.now() - b.started) / 1000)); }
+
+    function render(b) {
+      if (!b.node) return;
+      var n = b.node;
+      // Rebuilding drops the focused element; the input survives, so it
+      // gets the focus back, with its caret.
+      var hadInput = document.activeElement === b.input;
+      var caret = hadInput ? b.input.selectionStart : 0;
+      var hadButton = !hadInput && n.contains(document.activeElement);
+      n.textContent = '';
+      n.dataset.phase = b.phase;
+
+      var head = el('div', 'bqui-compose-head');
+      head.appendChild(el('span', 'bqui-compose-mark', '✦'));
+      if (b.phase === 'typing' || b.phase === 'refining') {
+        head.appendChild(b.input);
+      } else {
+        head.appendChild(el('span', 'bqui-compose-instr', b.instruction));
+        if (b.label && (b.phase === 'review' || b.phase === 'conflict')) head.appendChild(el('span', 'bqui-compose-label', b.label));
+      }
+      n.appendChild(head);
+
+      if (b.notice && (b.phase === 'typing' || b.phase === 'refining')) {
+        var nl = el('div', 'bqui-compose-notice', b.notice + '. ');
+        nl.appendChild(button('OK', function () { b.notice = ''; render(b); focus(b); }));
+        n.appendChild(nl);
+      }
+      if (b.warning) n.appendChild(el('div', 'bqui-compose-warning', '⚠ ' + b.warning));
+      if (b.blocked) n.appendChild(el('div', 'bqui-compose-warning', b.blocked));
+
+      var foot = el('div', 'bqui-compose-foot');
+      var status = el('span', 'bqui-compose-status');
+      var actions = el('span', 'bqui-compose-actions');
+      foot.appendChild(status);
+      foot.appendChild(actions);
+
+      switch (b.phase) {
+        case 'typing':
+        case 'refining':
+          status.textContent = agentLine(b);
+          actions.appendChild(button('Send ⏎', function () { submit(b); }, true));
+          actions.appendChild(button('Close Esc', function () { close(b, true); }));
+          break;
+        case 'waiting': {
+          var s = seconds(b);
+          status.textContent = s >= STILL_WAITING_S
+            ? '◌ Still waiting…  ' + s + ' s   Esc stops it; the editor stays usable'
+            : '◌ Waiting for ' + agentLine(b) + '   ' + s + ' s';
+          actions.appendChild(button('Stop Esc', function () { stop(b); }));
+          break;
+        }
+        case 'receiving':
+          status.textContent = '▸ ' + (b.label || 'Receiving') + ' · ' + b.bytes + ' chars   ' + seconds(b) + ' s';
+          actions.appendChild(button('Stop Esc', function () { stop(b); }));
+          if (b.tail) n.appendChild(el('pre', 'bqui-compose-preview', b.tail));
+          break;
+        case 'review':
+          if (b.summary) n.appendChild(el('div', 'bqui-compose-summary', b.summary));
+          if (b.parseError) n.appendChild(el('div', 'bqui-compose-warning', '⚠ Result doesn\'t parse: ' + b.parseError));
+          status.textContent = b.elapsed ? b.elapsed.toFixed(1) + ' s' : '';
+          actions.appendChild(button('Accept ⌘⏎', function () { accept(b); }, true));
+          actions.appendChild(button('Discard Esc', function () { discard(b); close(b, false); }));
+          actions.appendChild(button('Refine…', function () { refineStart(b); }));
+          break;
+        case 'conflict':
+          n.appendChild(el('div', 'bqui-compose-warning', '⚠ ' + b.conflict));
+          actions.appendChild(button(b.deleted ? 'Insert here anyway' : 'Apply anyway', function () { applyAnyway(b); }, true));
+          actions.appendChild(button('Retry with current text', function () { resend(b); }));
+          actions.appendChild(button('Discard', function () { close(b, false); }));
+          break;
+        case 'answer':
+          n.appendChild(el('div', 'bqui-compose-answer', b.answer));
+          actions.appendChild(button('Close Esc', function () { close(b, false); }, true));
+          break;
+        case 'stopped':
+          renderError(b, n, status, actions);
+          break;
+      }
+      n.appendChild(foot);
+      fit(b);
+      if (hadInput && b.input.isConnected) {
+        b.input.focus();
+        b.input.setSelectionRange(caret, caret);
+      } else if (hadButton) {
+        focus(b);
+      }
+    }
+
+    function renderError(b, n, status, actions) {
+      var e = b.error || { text: 'Stopped', kind: 'request' };
+      var warn = e.kind === 'nocli' || e.kind === 'auth' || e.kind === 'off';
+      status.textContent = (warn ? '⚠ ' : '✕ ') + e.text;
+      if (e.login) actions.appendChild(button('Copy command', function () { copy(e.login); }));
+      if (e.kind !== 'off') actions.appendChild(button('Retry', function () { retry(b); }, true));
+      (e.others || []).forEach(function (k) {
+        actions.appendChild(button('Use ' + k, function () { useAgent(b, k); }));
+      });
+      if (e.reply) actions.appendChild(button('Show reply', function () { b.showDetails = !b.showDetails; render(b); }));
+      if (e.details) actions.appendChild(button('Show details', function () { b.showDetails = !b.showDetails; render(b); }));
+      actions.appendChild(button('Close', function () { close(b, true); }));
+      if (b.showDetails && (e.details || e.reply)) {
+        var pre = el('pre', 'bqui-compose-details', e.details || e.reply);
+        n.appendChild(pre);
+        n.appendChild(button('Copy details', function () { copy(e.details || e.reply); }));
+      }
+    }
+
+    function copy(text) {
+      var t = el('textarea');
+      t.value = text;
+      document.body.appendChild(t);
+      t.select();
+      try { document.execCommand('copy'); } catch (err) { console.warn('compose: copy', err); }
+      document.body.removeChild(t);
+      focus(box);
+    }
+
+    function focus(b) {
+      if (!b || !b.node) return;
+      if (b.phase === 'typing' || b.phase === 'refining') b.input.focus();
+      else {
+        var first = b.node.querySelector('button.primary') || b.node.querySelector('button');
+        if (first) first.focus();
+      }
+    }
+
+    function tick(b) {
+      if (b.timer) clearInterval(b.timer);
+      b.timer = setInterval(function () {
+        if (b.phase !== 'waiting' && b.phase !== 'receiving') { clearInterval(b.timer); b.timer = null; return; }
+        render(b);
+      }, 1000);
+    }
+
+    // ---- keys ---------------------------------------------------------
+
+    function onKey(b, e) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        submit(b);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        if (b.phase === 'refining') { b.phase = 'review'; render(b); focus(b); return; }
+        close(b, true);
+      } else if (e.key === 'ArrowUp' && !b.input.value && history.length) {
+        e.preventDefault();
+        b.input.value = history[history.length - 1];
+      }
+    }
+
+    // Esc on the box's buttons, outside the input.
+    function onBoxKey(e) {
+      var b = box;
+      if (!b || e.key !== 'Escape' || e.target === b.input) return;
+      e.preventDefault();
+      if (b.phase === 'waiting' || b.phase === 'receiving') { stop(b); return; }
+      if (b.phase === 'review') { discard(b); close(b, false); return; }
+      close(b, true);
+    }
+
+    // ---- actions ------------------------------------------------------
+
+    // open shows the box below the cursor line, or below the selection,
+    // and starts the CLI and session in Go so problems show while typing.
+    function open(agent) {
+      if (box && box.doc === state.doc && box.node) { focus(box); return; }
+      if (box) close(box, true);
+      var sel = ed.getSelection();
+      var b = {
+        id: nextId++, doc: state.doc, phase: 'typing', line: sel ? sel.endLineNumber : ed.getPosition().lineNumber,
+        instruction: '', started: Date.now(),
+      };
+      box = b;
+      mount(b);
+      b.node.addEventListener('keydown', onBoxKey);
+      b.input.value = drafts[b.doc] || '';
+      render(b);
+      focus(b);
+      send({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: agent || '' });
+    }
+
+    function submit(b) {
+      var text = b.input.value.trim();
+      if (!text) { b.input.focus(); return; }
+      if (history[history.length - 1] !== text) {
+        history.push(text);
+        if (history.length > HISTORY_MAX) history.shift();
+      }
+      drafts[b.doc] = '';
+      b.instruction = text;
+      b.blocked = '';
+      b.started = Date.now();
+      if (b.phase === 'refining') {
+        discard(b);
+        b.phase = 'waiting';
+        send({ op: 'refine', id: b.id, instruction: text });
+      } else {
+        b.phase = 'waiting';
+        send(sendMessage(b, text));
+      }
+      render(b);
+      tick(b);
+      focus(b);
+    }
+
+    function sendMessage(b, text) {
+      var model = ed.getModel();
+      var sel = ed.getSelection();
+      var msg = { op: 'send', id: b.id, text: model.getValue(), instruction: text,
+        cursor: model.getOffsetAt(ed.getPosition()) };
+      if (sel && !sel.isEmpty()) {
+        msg.selStart = model.getOffsetAt(sel.getStartPosition());
+        msg.selEnd = model.getOffsetAt(sel.getEndPosition());
+      }
+      return msg;
+    }
+
+    function resend(b) {
+      b.phase = 'waiting';
+      b.started = Date.now();
+      send(sendMessage(b, b.instruction));
+      render(b);
+      tick(b);
+    }
+
+    function stop(b) {
+      send({ op: 'stop', id: b.id });
+      b.phase = 'stopped';
+      b.error = { text: 'Stopped', kind: 'request' };
+      render(b);
+      focus(b);
+    }
+
+    // retry resends a failed request with the current text; after a failed
+    // start it starts the CLI again, with the instruction kept for Send.
+    function retry(b) {
+      var kind = b.error && b.error.kind;
+      b.error = null;
+      if ((kind === 'request' || kind === 'reply') && b.instruction) { resend(b); return; }
+      send({ op: 'retry', id: b.id, doc: b.doc, uri: modelURI(), agent: b.agentKey || '' });
+      b.agent = null;
+      b.phase = 'typing';
+      if (b.instruction) b.input.value = b.instruction;
+      render(b);
+      focus(b);
+    }
+
+    function useAgent(b, key) {
+      b.agentKey = key;
+      b.agent = null;
+      b.error = null;
+      b.phase = 'typing';
+      if (b.instruction) b.input.value = b.instruction;
+      send({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: key });
+      render(b);
+      focus(b);
+    }
+
+    function close(b, keepDraft) {
+      if (!b) return;
+      if (b.review) discard(b);
+      if (keepDraft && (b.phase === 'typing') && b.input) drafts[b.doc] = b.input.value;
+      send({ op: 'close', id: b.id });
+      unmount(b);
+      if (box === b) box = null;
+      ed.focus();
+    }
+
+    function refineStart(b) {
+      b.phase = 'refining';
+      b.input.value = '';
+      b.input.placeholder = 'Refine: what should change?';
+      render(b);
+      focus(b);
+    }
+
+    // ---- review -------------------------------------------------------
+
+    // lineRange is the range of Go's lines [line, line+count) in the model:
+    // whole lines with their newline, or up to the end of the text.
+    function lineRange(model, line, count) {
+      var last = model.getLineCount();
+      var start = { lineNumber: Math.min(line + 1, last), column: 1 };
+      if (line + 1 > last) start = { lineNumber: last, column: model.getLineMaxColumn(last) };
+      var endLine = line + count + 1;
+      var end = endLine <= last ? { lineNumber: endLine, column: 1 } : { lineNumber: last, column: model.getLineMaxColumn(last) };
+      return monaco.Range.fromPositions(start, end);
+    }
+
+    // apply makes the changes as one undo step, then marks each one: added
+    // text in green, the removed lines above it in red.
+    function apply(b, changes) {
+      var model = ed.getModel();
+      var edits = changes.map(function (ch) {
+        return { range: lineRange(model, ch.line, ch.oldLines), text: ch.text, forceMoveMarkers: true };
+      });
+      applying = true;
+      ed.pushUndoStop();
+      ed.executeEdits('bqui-compose', edits);
+      ed.pushUndoStop();
+      applying = false;
+
+      var entries = [];
+      var delta = 0;
+      changes.forEach(function (ch) {
+        var startLine = ch.line + delta;
+        var startOff = model.getOffsetAt(lineRange(model, startLine, 0).getStartPosition());
+        var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
+        var added = (ch.text.match(/\n/g) || []).length + (ch.text && !ch.text.endsWith('\n') ? 1 : 0);
+        delta += added - ch.oldLines;
+        entries.push({ old: ch.old, range: range, startLine: startLine });
+      });
+
+      // Two decorations per change: one tracks the exact text, newline
+      // included, for Discard; the other paints its lines, without the
+      // line after a final newline.
+      var decos = [];
+      entries.forEach(function (en) {
+        var paint = en.range;
+        if (paint.endColumn === 1 && paint.endLineNumber > paint.startLineNumber) {
+          paint = new monaco.Range(paint.startLineNumber, 1, paint.endLineNumber - 1, model.getLineMaxColumn(paint.endLineNumber - 1));
+        }
+        var sticky = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+        decos.push({ range: en.range, options: { stickiness: sticky } });
+        decos.push({ range: paint, options: { className: 'bqui-compose-added', isWholeLine: !en.range.isEmpty(), stickiness: sticky } });
+      });
+      var ids = ed.deltaDecorations([], decos);
+      entries.forEach(function (en, i) { en.deco = ids[2 * i]; en.paint = ids[2 * i + 1]; });
+
+      ed.changeViewZones(function (acc) {
+        entries.forEach(function (en) {
+          if (!en.old) return;
+          var lines = en.old.replace(/\n$/, '').split('\n');
+          var shown = lines.slice(0, REMOVED_MAX_LINES);
+          var dom = el('div', 'bqui-compose-removed');
+          var fi = ed.getOption(monaco.editor.EditorOption.fontInfo);
+          dom.style.fontFamily = fi.fontFamily;
+          dom.style.fontSize = fi.fontSize + 'px';
+          dom.style.lineHeight = fi.lineHeight + 'px';
+          shown.forEach(function (l) { dom.appendChild(el('div', 'bqui-compose-removed-line', l || ' ')); });
+          if (lines.length > shown.length) dom.appendChild(el('div', 'bqui-compose-removed-more', '… ' + (lines.length - shown.length) + ' more lines'));
+          en.zone = acc.addZone({ afterLineNumber: en.startLine, heightInLines: shown.length + (lines.length > shown.length ? 1 : 0), domNode: dom });
+        });
+      });
+
+      b.review = { entries: entries };
+      if (entries.length) ed.revealRangeInCenterIfOutsideViewport(entries[0].range);
+    }
+
+    function clearMarks(b, entries) {
+      var ids = [];
+      entries.forEach(function (en) { ids.push(en.deco, en.paint); });
+      ed.deltaDecorations(ids, []);
+      ed.changeViewZones(function (acc) {
+        entries.forEach(function (en) { if (en.zone) acc.removeZone(en.zone); });
+      });
+    }
+
+    // discard reverts the changes still under review, located through
+    // their tracked decorations, so edits made around them survive.
+    function discard(b) {
+      if (!b.review) return;
+      var model = ed.getModel();
+      var live = b.review.entries.filter(function (en) { return !en.kept; });
+      var edits = live.map(function (en) { return { range: model.getDecorationRange(en.deco), text: en.old }; })
+        .filter(function (e) { return e.range; });
+      applying = true;
+      if (edits.length) {
+        ed.pushUndoStop();
+        ed.executeEdits('bqui-compose', edits);
+        ed.pushUndoStop();
+      }
+      applying = false;
+      clearMarks(b, b.review.entries);
+      b.review = null;
+      send({ op: 'done', id: b.id });
+    }
+
+    function accept(b) {
+      if (!b.review) return;
+      clearMarks(b, b.review.entries);
+      b.review = null;
+      ed.pushUndoStop();
+      send({ op: 'done', id: b.id });
+      close(b, false);
+    }
+
+    function applyAnyway(b) {
+      apply(b, b.forced || []);
+      b.phase = 'review';
+      render(b);
+      focus(b);
+    }
+
+    // Typing inside a change under review keeps that change: it counts as
+    // accepted, with the typing.
+    ed.onDidChangeModelContent(function (e) {
+      var b = box;
+      if (applying || !b || !b.review) return;
+      var model = ed.getModel();
+      b.review.entries.forEach(function (en) {
+        if (en.kept) return;
+        var r = model.getDecorationRange(en.deco);
+        if (!r) return;
+        for (var i = 0; i < e.changes.length; i++) {
+          if (monaco.Range.areIntersectingOrTouching(r, e.changes[i].range)) {
+            en.kept = true;
+            clearMarks(b, [en]);
+            return;
+          }
+        }
+      });
+      if (b.review.entries.every(function (en) { return en.kept; })) accept(b);
+    });
+
+    // ---- messages from Go ---------------------------------------------
+
+    function recv(m) {
+      var b = box;
+      if (!b || b.id !== m.id) {
+        // A late message for a closed box: nothing to show.
+        return;
+      }
+      switch (m.op) {
+        case 'state':
+          if (m.phase === 'ready') {
+            b.agent = { key: m.agent, name: m.name, model: m.model };
+            b.notice = m.notice || '';
+            b.warning = m.warning || '';
+            if (b.phase === 'stopped' && b.instruction && b.input) b.phase = 'typing';
+          } else if (m.phase === 'waiting') {
+            if (m.name) b.agent = { key: b.agent && b.agent.key, name: m.name, model: m.model };
+            if (b.phase !== 'stopped') b.phase = 'waiting';
+          } else if (m.phase === 'receiving') {
+            if (b.phase === 'stopped') return;
+            b.phase = 'receiving';
+            b.label = m.label;
+            b.bytes = m.bytes || 0;
+            b.tail = m.tail || '';
+          } else if (m.phase === 'stopped') {
+            if (b.review) discard(b);
+            b.phase = 'stopped';
+            b.error = m.error;
+          }
+          break;
+        case 'needText':
+          b.label = m.label;
+          if (b.doc === state.doc) send({ op: 'merge', id: b.id, text: ed.getModel().getValue() });
+          else b.pendingMerge = true;
+          return;
+        case 'review':
+          b.label = m.label;
+          b.summary = m.summary || '';
+          b.parseError = m.parseError || '';
+          b.elapsed = m.elapsed || 0;
+          if (m.conflict) {
+            b.phase = 'conflict';
+            b.conflict = m.conflict;
+            b.deleted = !!m.deleted;
+            b.forced = m.forced || [];
+          } else {
+            apply(b, m.changes || []);
+            b.phase = 'review';
+          }
+          break;
+        case 'answer':
+          b.phase = 'answer';
+          b.answer = m.text || '';
+          break;
+        case 'discarded':
+          if (b.review) discard(b);
+          b.phase = 'stopped';
+          b.error = { text: m.text || 'Discarded', kind: 'request' };
+          break;
+      }
+      render(b);
+      if (m.op !== 'state' || m.phase === 'stopped') focus(b);
+    }
+
+    // ---- hooks for the editor -----------------------------------------
+
+    // leaving is called before the editor shows another document: an
+    // unreviewed change must never be saved with the query, so a review
+    // is discarded; a running request goes on in the background.
+    function leaving(nextDoc) {
+      var b = box;
+      if (!b || b.doc === nextDoc) return;
+      if (b.review) { discard(b); b.phase = 'stopped'; b.error = { text: 'The review was discarded when you switched queries', kind: 'request' }; }
+      if (b.phase === 'typing' && b.input) drafts[b.doc] = b.input.value;
+      unmount(b);
+    }
+
+    // shown is called after a document is shown: the box of that document
+    // comes back, and a waiting answer is merged now.
+    function shown() {
+      var b = box;
+      if (!b || b.doc !== state.doc || b.node) return;
+      b.line = Math.min(b.line, ed.getModel().getLineCount());
+      mount(b);
+      b.node.addEventListener('keydown', onBoxKey);
+      render(b);
+      if (b.phase === 'waiting' || b.phase === 'receiving') tick(b);
+      if (b.pendingMerge) { b.pendingMerge = false; send({ op: 'merge', id: b.id, text: ed.getModel().getValue() }); }
+    }
+
+    // runGuard is asked before Run: ⌘⏎ in the box accepts a review or
+    // sends the instruction; elsewhere, Run never executes an unreviewed
+    // change. It returns true when it handled the run. fromKey is false
+    // for a run from the app's queue, which only a review holds.
+    function runGuard(fromKey) {
+      var b = box;
+      if (!b || !b.node) return false;
+      var inBox = fromKey && b.node.contains(document.activeElement);
+      if (b.phase === 'review') {
+        if (inBox) accept(b);
+        else {
+          b.blocked = 'Accept (⌘⏎) or discard (Esc) the Compose change first';
+          render(b);
+          focus(b);
+        }
+        return true;
+      }
+      if (inBox && (b.phase === 'typing' || b.phase === 'refining')) { submit(b); return true; }
+      return false;
+    }
+
+    // probe reports the box for smoke checks.
+    function probe() {
+      var b = box;
+      if (!b) return { open: false, text: ed.getModel().getValue() };
+      return {
+        open: !!b.node, id: b.id, phase: b.phase, agent: b.agent, error: b.error, label: b.label || '',
+        summary: b.summary || '', review: b.review ? b.review.entries.length : 0, blocked: b.blocked || '',
+        height: b.node ? b.node.offsetHeight : 0, focusInBox: !!(b.node && b.node.contains(document.activeElement)),
+        text: ed.getModel().getValue(),
+      };
+    }
+
+    // type puts text in the instruction field and sends it (smoke checks).
+    function typeAndSend(text) {
+      if (!box) open();
+      box.input.value = text;
+      submit(box);
+    }
+
+    return {
+      open: open, recv: recv, leaving: leaving, shown: shown, runGuard: runGuard,
+      probe: probe, typeAndSend: typeAndSend,
+      accept: function () { if (box) accept(box); },
+      discard: function () { if (box) { discard(box); close(box, false); } },
+      stop: function () { if (box) stop(box); },
+      close: function () { if (box) close(box, true); },
+    };
+  };
+})();

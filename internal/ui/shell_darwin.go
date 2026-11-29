@@ -19,6 +19,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
@@ -93,10 +94,16 @@ type Options struct {
 	// Config resolves .bqlang/config.toml configuration for runs and for the
 	// editor's bqpls, from one shared cache (nil: default locations).
 	Config *bqconfig.Loader
+	// ComposeDir is the folder for Compose's agent CLIs ("" for
+	// os.UserCacheDir()/bqui/compose).
+	ComposeDir string
 }
 
 // Shell is the main window and its panes.
 type Shell struct {
+	// compose runs the Compose agents (compose_darwin.go).
+	compose *compose.Service
+
 	App       objc.ID
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
@@ -250,6 +257,7 @@ func NewShell(opts Options) (*Shell, error) {
 	}
 
 	s.Editor = ed
+	s.newCompose(opts.ComposeDir, opts.Config)
 	s.Editor.opts.OnRunMarkCleared = s.onRunMarkCleared // before the page loads
 	s.Editor.opts.OnRunMarkPlaced = s.onRunMarkPlaced
 	appkit.SetIdentifier(s.Editor.Web.View, "editor")
@@ -579,6 +587,8 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Run Statement at Cursor", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
 			{Title: "Stop", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
+			{Title: "Compose…", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
+			{},
 			{Title: "Format", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
 			{Title: "Fix All Lint Problems", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},
 			{Title: "Go to Definition", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }},
@@ -702,6 +712,7 @@ func (s *Shell) ApplyUserSettings() {
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)
+	warnings = append(warnings, s.applyComposeSettings(cfg.UI)...)
 
 	if warning != "" {
 		warnings = append(warnings, warning)
