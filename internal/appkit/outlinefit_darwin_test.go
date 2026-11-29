@@ -1,0 +1,86 @@
+//go:build darwin
+
+package appkit
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// An outline records the columns the user resizes under the same rule.
+func TestOutlineKeepsUserSizes(t *testing.T) {
+	onMain(t, func() {
+		o := NewOutline(&stubOutlineSrc{}, OutlineOptions{Columns: []Column{{ID: "a", Title: "A"}, {ID: "b", Title: "B"}}})
+		cols := objc.Msg(o.View, "tableColumns")
+		colA, colB := objc.Msg(cols, "objectAtIndex:", uint64(0)), objc.Msg(cols, "objectAtIndex:", uint64(1))
+
+		o.SetColumnWidth("a", 90)
+		o.noteColumnResized(colB, -1)
+		o.noteColumnResized(colB, 0)
+
+		_, a := o.UserWidth("a")
+		_, b := o.UserWidth("b")
+
+		if a || b {
+			t.Errorf("resizes the user did not make: a %v, b %v", a, b)
+		}
+
+		o.noteColumnResized(colA, 0)
+
+		if w, ok := o.UserWidth("a"); !ok || w != 90 {
+			t.Errorf("a drag of a recorded %v (%v), want 90", w, ok)
+		}
+
+		o.ResetUserSizes()
+
+		if _, ok := o.UserWidth("a"); ok {
+			t.Error("ResetUserSizes kept a")
+		}
+	})
+}
+
+// manyRowsSrc is a flat outline of n rows, one of them wide.
+type manyRowsSrc struct{ n, wide int }
+
+func (s *manyRowsSrc) Children(parent uint64) []uint64 {
+	if parent != 0 {
+		return nil
+	}
+
+	items := make([]uint64, s.n)
+	for i := range items {
+		items[i] = uint64(i + 1)
+	}
+
+	return items
+}
+
+func (*manyRowsSrc) Expandable(uint64) bool { return false }
+
+func (s *manyRowsSrc) Cell(item uint64) OutlineCell {
+	if int(item) == s.wide+1 {
+		return OutlineCell{Title: strings.Repeat("W", 40)}
+	}
+
+	return OutlineCell{Title: "x"}
+}
+
+// ContentWidths measures the first 1,000 rows only: a wide row past them
+// does not widen the column; the control just under the bound does.
+func TestOutlineContentWidthsRowBound(t *testing.T) {
+	onMain(t, func() {
+		width := func(wide int) float64 {
+			o := NewOutline(&manyRowsSrc{n: 1500, wide: wide}, OutlineOptions{Columns: []Column{{ID: "main", Title: "Name"}}})
+			o.Reload(0)
+
+			return o.ContentWidths()["main"]
+		}
+
+		under, past := width(maxFitRows-1), width(1200)
+		if past >= under {
+			t.Errorf("wide row 1200 widened the column to %.0f (row %d: %.0f)", past, maxFitRows-1, under)
+		}
+	})
+}

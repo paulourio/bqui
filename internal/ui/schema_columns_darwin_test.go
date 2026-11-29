@@ -189,3 +189,89 @@ func TestSchemaColumnOrder(t *testing.T) {
 		}
 	})
 }
+
+// A Field name column the user sized keeps its width when the schema
+// refits (expanding a record, resizing the pane); Reset Layout's reset
+// fits it again.
+func TestSchemaKeepsHandSizedColumn(t *testing.T) {
+	tbl := &bigquery.Table{
+		TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "hand"},
+		Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+			{Name: "id", Type: "INTEGER", Description: "Row id"},
+			{Name: "payload", Type: "RECORD", Description: "Nested values", Fields: []*bigquery.TableFieldSchema{
+				{Name: longChild, Type: "STRING"},
+			}},
+		}},
+	}
+	p := schemaPane(t, "hand", tbl)
+
+	const hand = 150.0
+
+	var fitted float64
+
+	onMain(t, func() {
+		fitted = columnWidth(p, "name")
+		p.schema.SetColumnWidth("name", hand)
+		p.schema.SetUserWidth("name", hand)
+
+		row := findOutlineRowByKey(p.schema, "name", "payload")
+		p.schema.Expand(objc.Uint64(objc.Msg(p.schema.View, "itemAtRow:", int64(row))), false)
+	})
+	settleSchema(t)
+
+	onMain(t, func() {
+		if w := columnWidth(p, "name"); math.Abs(w-hand) > 0.5 {
+			t.Errorf("hand-sized Field name = %.0f after expanding, want %.0f", w, hand)
+		}
+
+		win := objc.Msg(p.View, "window")
+		appkit.WindowResize(win, 520, 640)
+	})
+	settleSchema(t)
+
+	onMain(t, func() {
+		if w := columnWidth(p, "name"); math.Abs(w-hand) > 0.5 {
+			t.Errorf("hand-sized Field name = %.0f after a pane resize, want %.0f", w, hand)
+		}
+
+		p.schema.ResetUserSizes()
+		p.fitSchemaColumns(true)
+
+		if w := columnWidth(p, "name"); math.Abs(w-hand) <= 0.5 || w <= fitted {
+			t.Errorf("Field name = %.0f after reset, want refitted to the expanded rows (> %.0f collapsed)", w, fitted)
+		}
+	})
+}
+
+// A hand-sized schema column belongs to that table: the next table fits it.
+func TestSchemaHandSizeDoesNotCarryOver(t *testing.T) {
+	short := &bigquery.Table{
+		TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "first"},
+		Schema:         &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{{Name: "id", Type: "INTEGER", Description: "Row id"}}},
+	}
+	p := schemaPane(t, "first", short)
+
+	onMain(t, func() {
+		p.schema.SetColumnWidth("name", 150)
+		p.schema.SetUserWidth("name", 150)
+
+		info := app.ObjectInfo{Kind: app.KindTable, Project: "p", Dataset: "d", Name: "second"}
+		second := &bigquery.Table{
+			TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "second"},
+			Schema:         short.Schema,
+		}
+		p.ShowTable(info, second)
+
+		if _, ok := p.schema.UserWidth("name"); ok {
+			t.Error("the first table's hand-sized Field name carried over to the second")
+		}
+
+		// Control: the same table again keeps it.
+		p.schema.SetUserWidth("name", 150)
+		p.ShowTable(info, second)
+
+		if _, ok := p.schema.UserWidth("name"); !ok {
+			t.Error("re-showing the same table dropped its hand-sized Field name")
+		}
+	})
+}

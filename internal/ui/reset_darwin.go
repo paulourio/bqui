@@ -51,6 +51,9 @@ func (s *Shell) ResetLayout() {
 		t.ResetColumnWidths()
 	}
 
+	s.Inspector.schema.ResetUserSizes()
+	s.Inspector.fitSchemaColumns(true)
+
 	s.SelectSidebar(SidebarExplorer)
 	s.SelectTab(TabResults)
 	s.status("Layout reset.")

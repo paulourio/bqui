@@ -18,6 +18,8 @@ const (
 	headerTextInset = 12.0
 	// cellIconWidth is an outline cell's symbol and the gap after it.
 	cellIconWidth = 22.0
+	// maxFitRows bounds the rows ContentWidths measures.
+	maxFitRows = 1000
 )
 
 // ContentWidths returns, for each visible column ID, the width that
@@ -25,7 +27,8 @@ const (
 // line: expanded items count, collapsed children and group rows (which
 // span the row) do not. The outline column includes each row's
 // indentation and disclosure triangle. Text is measured in the fonts
-// the cells draw with.
+// the cells draw with. Only the first 1,000 rows are measured, and only
+// the first DefaultFitLimits.TextBytes bytes of each text.
 func (o *Outline) ContentWidths() map[string]float64 {
 	type column struct {
 		id      string
@@ -53,9 +56,12 @@ func (o *Outline) ContentWidths() map[string]float64 {
 	}
 
 	cs, _ := o.src.(ColumnSource)
+	n := DefaultFitLimits.TextBytes
 
 	objc.WithPool(func() {
-		for row := range o.Rows() {
+		m := newCellMeasure()
+
+		for row := range min(o.Rows(), maxFitRows) {
 			item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
 
 			cell := o.src.Cell(item)
@@ -71,13 +77,13 @@ func (o *Outline) ContentWidths() map[string]float64 {
 					indent := objc.Send[Rect](o.View, "frameOfCellAtColumn:row:", c.index, row).Origin.X -
 						objc.Send[Rect](o.View, "rectOfColumn:", c.index).Origin.X
 
-					w = indent + cellTextWidth(cell.Title, false)
+					w = indent + m.width(ClipFitText(cell.Title, n), false)
 					if cell.Symbol != "" {
 						w += cellIconWidth
 					}
 				case cs != nil:
 					t := cs.CellText(item, c.id)
-					w = cellTextWidth(t.Text, t.Mono)
+					w = m.width(ClipFitText(t.Text, n), t.Mono)
 				}
 
 				out[c.id] = max(out[c.id], w)
@@ -88,20 +94,33 @@ func (o *Outline) ContentWidths() map[string]float64 {
 	return out
 }
 
-// cellTextWidth is the one-line width of a cell showing text, in the
-// font textCell and outline cells use, insets included ("" needs none).
-func cellTextWidth(text string, mono bool) float64 {
+// cellMeasure measures cell texts with font attributes built once (in the
+// caller's autorelease pool).
+type cellMeasure struct{ regular, mono objc.ID }
+
+func newCellMeasure() cellMeasure {
+	fontKey, _ := attributeKeys()
+	dict := func(font objc.ID) objc.ID {
+		return objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
+	}
+
+	return cellMeasure{
+		regular: dict(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", objc.Send[float64](objc.Cls("NSFont"), "systemFontSize"))),
+		mono:    dict(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0)),
+	}
+}
+
+// width is the one-line width of a cell showing text, in the font
+// textCell and outline cells use, insets included ("" needs none).
+func (m cellMeasure) width(text string, mono bool) float64 {
 	if text == "" {
 		return 0
 	}
 
-	font := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", objc.Send[float64](objc.Cls("NSFont"), "systemFontSize"))
+	attrs := m.regular
 	if mono {
-		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0)
+		attrs = m.mono
 	}
-
-	fontKey, _ := attributeKeys()
-	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
 
 	return math.Ceil(objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs).Width) + cellTextInset
 }

@@ -122,6 +122,10 @@ type Outline struct {
 	resizePending bool
 	expanding     bool
 	moving        bool // SetColumnOrder is moving columns
+	// manual holds the widths the user gave columns by hand (bounded by
+	// the column count); sizing is set while SetColumnWidth resizes one.
+	manual map[string]float64
+	sizing bool
 }
 
 const (
@@ -230,11 +234,11 @@ func outlineMethods() []objc.Method {
 		{Sel: "outlineViewItemDidExpand:", Fn: outlineDidExpand},
 		{Sel: "outlineViewItemDidCollapse:", Fn: outlineDidCollapse},
 		{Sel: "outlineViewColumnDidMove:", Fn: outlineColumnDidMove},
-		{Sel: "outlineViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+		{Sel: "outlineViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, notif objc.ID) {
 			defer enterDelegate()()
 
 			if o, ok := get(self); ok {
-				o.onColumnDidResize()
+				o.onColumnDidResize(notif)
 			}
 		}},
 		{Sel: "menuNeedsUpdate:", Fn: func(self objc.ID, _ objc.SEL, menu objc.ID) {
@@ -344,7 +348,18 @@ func (o *Outline) InvalidateRowHeights() {
 	objc.Msg(o.View, "layoutSubtreeIfNeeded")
 }
 
-func (o *Outline) onColumnDidResize() {
+func (o *Outline) onColumnDidResize(notif objc.ID) {
+	if notif != objc.Nil {
+		col := objc.Msg(objc.Msg(notif, "userInfo"), "objectForKey:", objc.String("NSTableColumn"))
+
+		userIndex := int64(-1)
+		if header := objc.Msg(o.View, "headerView"); header != objc.Nil {
+			userIndex = objc.Send[int64](header, "resizedColumn")
+		}
+
+		o.noteColumnResized(col, userIndex)
+	}
+
 	if !o.opts.AutomaticRowHeights || o.resizePending {
 		return
 	}
@@ -501,9 +516,57 @@ func (o *Outline) SetColumnWidth(id string, w float64) {
 	checkReentrancy("outline set column width")
 
 	if col := objc.Msg(o.View, "tableColumnWithIdentifier:", objc.String(id)); col != objc.Nil {
+		o.sizing = true
+		defer func() { o.sizing = false }()
+
 		objc.Msg(col, "setWidth:", w)
 	}
 }
+
+// noteColumnResized records a column the user resized. userIndex is the
+// header's resizedColumn: AppKit sets it only while the user drags a
+// divider, so resizes made by code, and the compensating resizes of other
+// columns, are not the user's.
+func (o *Outline) noteColumnResized(col objc.ID, userIndex int64) {
+	if o.sizing || userIndex < 0 || col == objc.Nil {
+		return
+	}
+
+	cols := objc.Msg(o.View, "tableColumns")
+	if uint64(userIndex) >= objc.Send[uint64](cols, "count") || objc.Msg(cols, "objectAtIndex:", uint64(userIndex)) != col {
+		return
+	}
+
+	o.SetUserWidth(objc.GoString(objc.Msg(col, "identifier")), objc.Send[float64](col, "width"))
+}
+
+// UserWidth returns the width the user gave column id by hand, if any;
+// fitting code should keep it (AppKit's own autoresizing may have
+// changed the column since).
+func (o *Outline) UserWidth(id string) (float64, bool) {
+	w, ok := o.manual[id]
+
+	return w, ok
+}
+
+// SetUserWidth records w as the width the user gave column id (w <= 0
+// forgets it), for tests and for restoring a column the user sized.
+func (o *Outline) SetUserWidth(id string, w float64) {
+	if w <= 0 {
+		delete(o.manual, id)
+
+		return
+	}
+
+	if o.manual == nil {
+		o.manual = make(map[string]float64)
+	}
+
+	o.manual[id] = w
+}
+
+// ResetUserSizes forgets the columns the user resized.
+func (o *Outline) ResetUserSizes() { clear(o.manual) }
 
 // IsExpanded reports whether item is expanded.
 func (o *Outline) IsExpanded(item uint64) bool {

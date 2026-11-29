@@ -487,10 +487,13 @@ func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
 	p.lastSchemaW = avail
 
 	// Each visible column wants its content on one line (over the rows
-	// on show); Description, or Field name when Description is hidden,
-	// takes what is left. Attr never shrinks: its codes do not wrap.
+	// on show); Description, or Field name when Description is hidden or
+	// sized by hand, takes what is left. Attr never shrinks: its codes do
+	// not wrap. Columns the user sized keep their width.
 	want := p.schema.ContentWidths()
 	_, hasDesc := want["description"]
+	_, descSized := p.schema.UserWidth("description")
+	descFills := hasDesc && !descSized
 
 	var (
 		ids   []string
@@ -503,8 +506,11 @@ func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
 			continue
 		}
 
-		need := app.ColumnNeed{Want: w, Min: schemaColumnMin[id], Fill: id == "description" || (id == "name" && !hasDesc)}
-		if id == "attr" {
+		need := app.ColumnNeed{Want: w, Min: schemaColumnMin[id], Fill: (id == "description" && descFills) || (id == "name" && !descFills)}
+
+		if hand, ok := p.schema.UserWidth(id); ok {
+			need = app.ColumnNeed{Want: hand, Min: hand}
+		} else if id == "attr" {
 			need.Min = w
 		}
 
@@ -653,6 +659,7 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	if info.FullID() != p.current.FullID() {
 		p.table = nil
 		p.resetPreview()
+		p.schema.ResetUserSizes() // hand sizes belong to one object's schema
 	}
 
 	p.current = info
@@ -700,6 +707,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 	if info.FullID() != p.current.FullID() {
 		p.table = nil
 		p.resetPreview()
+		p.schema.ResetUserSizes() // hand sizes belong to one object's schema
 	}
 
 	p.current = info
