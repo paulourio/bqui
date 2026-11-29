@@ -261,7 +261,9 @@ func (p *ResultsPane) tick() {
 		objc.Main(func() {
 			p.ticking = false
 
-			if r == p.run {
+			// A run that finished meanwhile was already rendered; updating
+			// again would cover a notice shown since (a status message).
+			if r == p.run && (p.snap.State == app.RunRunning || p.snap.State == app.RunFetching) {
 				p.Update(r)
 			}
 		})
