@@ -17,6 +17,11 @@
 // directive for that copy, and go.sum is copied next to it. The project's
 // go.mod is never modified.
 //
+// go.sum only covers the module cache, not a local replacement, so each run
+// that reuses the copy first checks it against the module: the same files,
+// each with the content this tool would write. A changed copy stops the
+// build with the name of the file; the tool never deletes it.
+//
 // The tool fails when no file references the tag, or when a constraint
 // depends on more than purego and the architecture, so a layout change
 // upstream stops the build instead of silently shipping the assembly.
@@ -24,6 +29,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -66,11 +73,14 @@ func run(mod, gomod, out string) error {
 		return err
 	}
 	// The module directory name carries its version, so a copy of another
-	// version never collides and an existing copy is reused as is.
+	// version never collides. An existing copy is reused only after it is
+	// checked against the module.
 	copyDir := filepath.Join(out, filepath.Base(mod))
-	_, err = os.Stat(copyDir)
-	if errors.Is(err, os.ErrNotExist) {
+	switch _, err = os.Stat(copyDir); {
+	case errors.Is(err, os.ErrNotExist):
 		err = buildCopy(mod, copyDir)
+	case err == nil:
+		err = verifyCopy(mod, copyDir)
 	}
 	if err != nil {
 		return err
@@ -147,32 +157,147 @@ func buildCopy(mod, dst string) (err error) {
 	return os.Rename(tmp, dst)
 }
 
-// copyFile puts the pure-Go version of src at dst: left out when purego
-// excludes it, with its constraint blanked when purego selects it, and
-// linked as is when its constraint does not involve purego. It reports
-// whether the constraint involved purego.
-func copyFile(src, dst string) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return false, err
-	}
+// action is what the copy holds for one file of the module.
+type action int
+
+const (
+	keepAsIs action = iota // constraint does not involve purego: linked as is
+	strip                  // purego selects it: copied with its constraint blanked
+	omit                   // purego excludes it: left out
+)
+
+// planFile decides the action for src and, for strip, the line of its
+// //go:build constraint.
+func planFile(src string) (action, int, error) {
 	line, expr := 0, constraint.Expr(nil)
 	if ext := filepath.Ext(src); ext == ".go" || ext == ".s" {
 		var err error
 		if line, expr, err = buildLine(src); err != nil {
-			return false, err
+			return 0, 0, err
 		}
 	}
 	if expr == nil || !mentions(expr, tag) {
-		return false, linkOrCopy(src, dst)
+		return keepAsIs, 0, nil
 	}
 	keep, err := selected(expr)
 	if err != nil {
-		return true, fmt.Errorf("%s: %w", src, err)
+		return 0, 0, fmt.Errorf("%s: %w", src, err)
 	}
 	if !keep {
+		return omit, 0, nil
+	}
+	return strip, line, nil
+}
+
+// copyFile puts the pure-Go version of src at dst and reports whether its
+// constraint involved purego.
+func copyFile(src, dst string) (bool, error) {
+	act, line, err := planFile(src)
+	if err != nil {
+		return false, err
+	}
+	if act == omit {
 		return true, nil
 	}
-	return true, writeStripped(src, dst, line)
+	if err = os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return false, err
+	}
+	if act == keepAsIs {
+		return false, linkOrCopy(src, dst)
+	}
+	r, err := stripped(src, line)
+	if err != nil {
+		return true, err
+	}
+	defer r.Close()
+	return true, writeAtomic(dst, r)
+}
+
+// verifyCopy checks that an existing copy dst holds exactly what buildCopy
+// would write for mod: no file missing, none extra, and each one's content
+// equal to its expected content. Hard links to the module file pass without
+// being read. A mismatch is an error; the copy is never deleted here.
+func verifyCopy(mod, dst string) error {
+	files, err := moduleFiles(mod)
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, rel := range files {
+		src := filepath.Join(mod, rel)
+		act, line, perr := planFile(src)
+		if perr != nil {
+			return perr
+		}
+		if act == omit {
+			continue
+		}
+		want[rel] = true
+		if verr := verifyFile(src, filepath.Join(dst, rel), act, line); verr != nil {
+			return fmt.Errorf("%w; delete %s to rebuild it", verr, dst)
+		}
+	}
+	got, err := moduleFiles(dst)
+	if err != nil {
+		return fmt.Errorf("%w; delete %s to rebuild it", err, dst)
+	}
+	for _, rel := range got {
+		if !want[rel] {
+			return fmt.Errorf("%s is not part of %s; delete %s to rebuild it", filepath.Join(dst, rel), mod, dst)
+		}
+	}
+	return nil
+}
+
+func verifyFile(src, cp string, act action, line int) error {
+	ci, err := os.Stat(cp)
+	if err != nil {
+		return err
+	}
+	if act == keepAsIs {
+		si, serr := os.Stat(src)
+		if serr != nil {
+			return serr
+		}
+		if os.SameFile(si, ci) {
+			return nil
+		}
+	}
+	var r io.ReadCloser
+	if act == strip {
+		r, err = stripped(src, line)
+	} else {
+		r, err = os.Open(src)
+	}
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	wantSum, err := digest(r)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(cp)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gotSum, err := digest(f)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(wantSum, gotSum) {
+		return fmt.Errorf("%s differs from what %s should produce", cp, src)
+	}
+	return nil
+}
+
+func digest(r io.Reader) ([]byte, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
 }
 
 // moduleFiles lists the regular files of the module root and of its direct
@@ -289,26 +414,30 @@ func linkOrCopy(src, dst string) error {
 	return writeAtomic(dst, in)
 }
 
-// writeStripped copies src to dst with line number line blanked.
-func writeStripped(src, dst string, line int) error {
+// stripped returns the content of src with line number line blanked. The
+// caller closes it.
+func stripped(src string, line int) (io.ReadCloser, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer in.Close()
 	r := bufio.NewReader(in)
 	var head strings.Builder
 	for n := 1; n <= line; n++ {
 		text, err := r.ReadString('\n')
 		if err != nil {
-			return fmt.Errorf("%s: header ends before line %d: %w", src, line, err)
+			_ = in.Close()
+			return nil, fmt.Errorf("%s: header ends before line %d: %w", src, line, err)
 		}
 		if n == line {
 			text = "\n"
 		}
 		head.WriteString(text)
 	}
-	return writeAtomic(dst, io.MultiReader(strings.NewReader(head.String()), r))
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(strings.NewReader(head.String()), r), in}, nil
 }
 
 // writeAtomic writes path through a temporary file in the same directory,

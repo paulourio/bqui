@@ -95,20 +95,81 @@ func TestRunWritesPureCopyAndModfile(t *testing.T) {
 	}
 }
 
-func TestRunReusesExistingCopy(t *testing.T) {
+// replaceFile swaps path for a new regular file (breaking any hard link),
+// so the module original stays untouched.
+func replaceFile(t *testing.T, path, body string) {
+	t.Helper()
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunReusesVerifiedCopy(t *testing.T) {
 	mod := project(t, nil)
 	if err := run(mod, "go.mod", "out"); err != nil {
 		t.Fatal(err)
 	}
-	pure := filepath.Join("out", filepath.Base(mod), "p0/p0_pure.go")
-	if err := os.WriteFile(pure, []byte("marker"), 0o644); err != nil {
+	cp := filepath.Join("out", filepath.Base(mod))
+	pure := filepath.Join(cp, "p0/p0_pure.go")
+	before, err := os.Stat(pure)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := run(mod, "go.mod", "out"); err != nil {
+	// A kept file that is a copy rather than a link (another file system)
+	// passes on content alone.
+	replaceFile(t, filepath.Join(cp, "p0/p0.go"), read(t, filepath.Join(mod, "p0/p0.go")))
+	if err = run(mod, "go.mod", "out"); err != nil {
+		t.Fatalf("untouched copy refused: %v", err)
+	}
+	after, err := os.Stat(pure)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, pure); got != "marker" {
-		t.Errorf("existing copy rewritten: %q", got)
+	if !os.SameFile(before, after) {
+		t.Error("verified copy was rewritten")
+	}
+}
+
+func TestRunRefusesChangedCopy(t *testing.T) {
+	cases := map[string]struct {
+		change func(t *testing.T, cp string)
+		file   string // named in the error
+	}{
+		"stripped file edited": {func(t *testing.T, cp string) {
+			replaceFile(t, filepath.Join(cp, "p0/p0_pure.go"), "package p0\n\nfunc F() { panic(1) }\n")
+		}, "p0_pure.go"},
+		"linked file replaced": {func(t *testing.T, cp string) {
+			replaceFile(t, filepath.Join(cp, "wasm2go.go"), "package wasm2go\n\nvar X = 1\n")
+		}, "wasm2go.go"},
+		"file missing": {func(t *testing.T, cp string) {
+			if err := os.Remove(filepath.Join(cp, "base/base.go")); err != nil {
+				t.Fatal(err)
+			}
+		}, "base.go"},
+		"extra file": {func(t *testing.T, cp string) {
+			replaceFile(t, filepath.Join(cp, "p0/arm64.s"), "TEXT ·F(SB), $0\n")
+		}, "arm64.s"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			mod := project(t, nil)
+			if err := run(mod, "go.mod", "out"); err != nil {
+				t.Fatal(err)
+			}
+			cp := filepath.Join("out", filepath.Base(mod))
+			c.change(t, cp)
+			err := run(mod, "go.mod", "out")
+			if err == nil || !strings.Contains(err.Error(), c.file) || !strings.Contains(err.Error(), "delete "+cp) {
+				t.Fatalf("want an error naming %s and the copy, got %v", c.file, err)
+			}
+			if _, err := os.Stat(cp); err != nil {
+				t.Errorf("copy was deleted: %v", err)
+			}
+		})
 	}
 }
 
