@@ -1,0 +1,120 @@
+package numfmt
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+func TestFormatBytes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		spec Spec
+		in   Value
+		want string
+	}{
+		{Bytes(IEC), Int(0), "0 B"},
+		{Bytes(IEC), Int(512), "512 B"},
+		{Bytes(IEC), Int(1023), "1,023 B"},
+		{Bytes(IEC), Int(1024), "1.00 KiB"},
+		{Bytes(IEC), Int(1536), "1.50 KiB"},
+		{Bytes(IEC), Int(-1536), "-1.50 KiB"},
+		{Bytes(IEC), Float(1023.999 * 1024), "1.00 MiB"},
+		{Bytes(IEC), Int(1048063), "1,023.50 KiB"},
+		{Bytes(IEC), Int(1048576), "1.00 MiB"},
+		{Bytes(IEC), Int(math.MaxInt64), "8.00 EiB"},
+		{Bytes(IEC), mustDecimal(t, "1e30"), "827,180.61 YiB"},
+		{Bytes(IEC), mustDecimal(t, "1e400"), "8.27e+375 YiB"},
+		{Bytes(IEC).WithDecimals(1), Int(512), "512.0 B"},
+		{Bytes(IEC).WithDecimals(0), Int(1536), "2 KiB"},
+		{Bytes(SIBytes), Int(1500), "1.50 kB"},
+		{Bytes(SIBytes), Int(999), "999 B"},
+		{Bytes(SIBytes), Int(999999), "1.00 MB"},
+		{Bytes(SIBytes), Float(2.5e15), "2.50 PB"},
+		{Bytes(IEC), Float(math.NaN()), "NaN"},
+	}
+
+	for _, c := range cases {
+		if got := mustFormat(t, c.spec, c.in); got != c.want {
+			t.Errorf("%+v %+v: got %q, want %q", c.spec, c.in, got, c.want)
+		}
+	}
+}
+
+func TestFormatSI(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		spec Spec
+		in   Value
+		want string
+	}{
+		{SI(), Int(0), "0"},
+		{SI(), Int(1), "1"},
+		{SI(), Int(999), "999"},
+		{SI(), Int(1500), "1.5k"},
+		{SI(), Int(123456), "123k"},
+		{SI(), Int(-123456), "-123k"},
+		{SI(), Float(999.95), "1k"},
+		{SI(), Int(999950), "1M"},
+		{SI(), Float(0.00025), "250µ"},
+		{SI(), Float(0.001), "1m"},
+		{SI(), Float(1.5e-9), "1.5n"},
+		{SI(), Float(1e30), "1Q"},
+		{SI(), Float(999e30), "999Q"},
+		{SI(), Float(1e33), "1e+33"},
+		{SI(), Float(1.2345e-31), "1.23e-31"},
+		{SI(), Float(1e-30), "1q"},
+		{SI().WithDecimals(2), Int(1500), "1.50k"},
+		{SI().WithDecimals(1), Float(1e33), "1.0e+33"},
+		{SI().WithDecimals(2), Int(0), "0.00"},
+	}
+
+	for _, c := range cases {
+		if got := mustFormat(t, c.spec, c.in); got != c.want {
+			t.Errorf("%+v %+v: got %q, want %q", c.spec, c.in, got, c.want)
+		}
+	}
+}
+
+func TestForTicks(t *testing.T) {
+	t.Parallel()
+
+	labels := func(s Spec, vs ...float64) string {
+		out := make([]string, len(vs))
+		for i, v := range vs {
+			out[i] = mustFormat(t, s, Float(v))
+		}
+
+		return strings.Join(out, ", ")
+	}
+
+	mib := float64(1 << 20)
+	cases := []struct {
+		spec Spec
+		step float64
+		vs   []float64
+		want string
+	}{
+		{Bytes(IEC), 200 * mib, []float64{0, 200 * mib, 400 * mib}, "0 MiB, 200 MiB, 400 MiB"},
+		{Bytes(IEC), 0.5 * mib, []float64{0, 0.5 * mib, mib}, "0.0 MiB, 0.5 MiB, 1.0 MiB"},
+		{SI(), 500, []float64{0, 500, 1000, 1500}, "0.0k, 0.5k, 1.0k, 1.5k"},
+		{SI(), 0.0002, []float64{0.0002, 0.0004}, "200µ, 400µ"},
+		{Number(), 0.25, []float64{0, 0.25, 0.5}, "0.00, 0.25, 0.50"},
+		{Number(), 200000, []float64{0, 200000}, "0, 200,000"},
+		{Percent(), 0.05, []float64{0, 0.05, 0.1}, "0%, 5%, 10%"},
+		{Currency("$"), 0.5, []float64{0, 0.5}, "$0.0, $0.5"},
+	}
+
+	for _, c := range cases {
+		top := c.vs[len(c.vs)-1]
+		if got := labels(c.spec.ForTicks(c.step, top), c.vs...); got != c.want {
+			t.Errorf("%+v step %v: got %q, want %q", c.spec, c.step, got, c.want)
+		}
+	}
+
+	if d, _ := Number().ForTicks(math.NaN(), math.Inf(1)).Decimals(); d != 0 {
+		t.Errorf("non-finite step: %d decimals, want 0", d)
+	}
+}

@@ -25,6 +25,10 @@ func (s Spec) Format(n Value) (string, error) {
 		body, neg = s.percent(d)
 	case KindCurrency:
 		body, neg = s.currency(d)
+	case KindBytes:
+		body, neg = s.byteCount(d)
+	case KindSI:
+		body, neg = s.si(d)
 	default:
 		body, neg = s.number(n, d)
 	}

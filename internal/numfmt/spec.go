@@ -14,6 +14,17 @@ const (
 	KindNumber   Kind = iota // plain number: "1,234.5"
 	KindPercent              // fraction as percent: 0.25 → "25%"
 	KindCurrency             // amount with a symbol: "$1,234.50"
+	KindBytes                // byte count with a binary or decimal prefix: "1.50 KiB"
+	KindSI                   // SI prefix: "1.5k", "250µ"
+)
+
+// ByteUnits picks the prefixes of a byte count.
+type ByteUnits uint8
+
+// Byte prefixes.
+const (
+	IEC     ByteUnits = iota // powers of 1024: KiB, MiB, GiB…
+	SIBytes                  // powers of 1000: kB, MB, GB…
 )
 
 // Negative is how a negative value is marked.
@@ -34,6 +45,9 @@ type Spec struct {
 	noGroup bool
 	neg     Negative
 	symbol  string
+	bytes   ByteUnits
+	pinned  bool // pin holds the prefix power (Bytes, SI); see ForTicks
+	pin     int
 }
 
 // Number formats plain numbers. Automatic decimals show the value
@@ -49,6 +63,14 @@ func Percent() Spec { return Spec{kind: KindPercent} }
 // ("USD", followed by a space), two automatic decimals and grouping. The
 // symbol is checked by Validate and Format.
 func Currency(symbol string) Spec { return Spec{kind: KindCurrency, symbol: symbol} }
+
+// Bytes formats a byte count with the largest prefix not above it, two
+// automatic decimals with a prefix and none without ("512 B").
+func Bytes(u ByteUnits) Spec { return Spec{kind: KindBytes, bytes: u} }
+
+// SI formats a value with an SI prefix from q (10^-30) to Q (10^30), three
+// automatic significant digits: 1500 → "1.5k", 0.00025 → "250µ".
+func SI() Spec { return Spec{kind: KindSI} }
 
 // WithDecimals fixes the fraction digits to n, clamped to MaxDecimals;
 // n < 0 restores automatic decimals.
@@ -91,14 +113,21 @@ func (s Spec) Negative() Negative { return s.neg }
 // Symbol returns the currency symbol ("" for other kinds).
 func (s Spec) Symbol() string { return s.symbol }
 
+// ByteUnits returns the byte prefixes (meaningful for KindBytes).
+func (s Spec) ByteUnits() ByteUnits { return s.bytes }
+
 // Validate reports whether s can format values; the error wraps ErrSpec.
 func (s Spec) Validate() error {
-	if s.kind > KindCurrency {
+	if s.kind > KindSI {
 		return fmt.Errorf("%w: unknown kind %d", ErrSpec, s.kind)
 	}
 
 	if s.neg > Parens {
 		return fmt.Errorf("%w: unknown negative style %d", ErrSpec, s.neg)
+	}
+
+	if s.bytes > SIBytes || (s.bytes != IEC && s.kind != KindBytes) {
+		return fmt.Errorf("%w: byte units %d on kind %d", ErrSpec, s.bytes, s.kind)
 	}
 
 	if s.kind != KindCurrency {

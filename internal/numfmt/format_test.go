@@ -303,7 +303,8 @@ func FuzzFormatDecimal(f *testing.F) {
 			return
 		}
 
-		spec := []Spec{Number(), Percent(), Currency("USD").WithNegative(Parens)}[int(kind)%3].WithDecimals(int(d))
+		specs := fuzzSpecs()
+		spec := specs[int(kind)%len(specs)].WithDecimals(int(d))
 
 		out, err := spec.Format(n)
 		if err != nil {
@@ -318,6 +319,13 @@ func FuzzFormatDecimal(f *testing.F) {
 			checkClose(t, s, out)
 		}
 	})
+}
+
+func fuzzSpecs() []Spec {
+	return []Spec{
+		Number(), Percent(), Currency("USD").WithNegative(Parens),
+		Bytes(IEC), Bytes(SIBytes), SI(),
+	}
 }
 
 // checkClose asserts that out reads back within half a unit in its last
