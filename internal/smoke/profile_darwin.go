@@ -372,6 +372,17 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 	pr.phase("editor-typical", func(ph *phaseRun) ([]time.Duration, string) { return typicalPhase(s, ph) })
 	pr.phase("editor-burst", func(ph *phaseRun) ([]time.Duration, string) { return burstPhase(s, ph) })
 
+	var webBefore int
+
+	pr.phase("settings-open", func(ph *phaseRun) ([]time.Duration, string) {
+		webBefore = countWebContent()
+
+		return settingsOpenPhase(s, ph, webBefore)
+	})
+	pr.phase("settings-closed", func(ph *phaseRun) ([]time.Duration, string) {
+		return settingsClosedPhase(s, ph, webBefore)
+	})
+
 	pr.phase("churn", func(_ *phaseRun) ([]time.Duration, string) {
 		ops := make([]time.Duration, 0, 20)
 

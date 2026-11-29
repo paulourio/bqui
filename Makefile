@@ -144,7 +144,8 @@ vm-restore-locked:
 # LDFLAGS='-X main.version=prof' to keep symbols for macOS sample.
 # Phases: idle, query, scroll-seq, scroll-random, autofit, copy, json,
 # query-storage and the same grid phases with -storage, explorer,
-# explorer-filter, editor, editor-typical, editor-burst, churn,
+# explorer-filter, editor, editor-typical, editor-burst, settings-open,
+# settings-closed, churn,
 # idle-after. Grid phases read the rows their query phase loads.
 PROFILE_ONLY ?=
 vm-profile: vm-deploy
