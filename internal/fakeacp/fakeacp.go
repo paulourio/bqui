@@ -1,0 +1,537 @@
+// Package fakeacp is a scripted ACP agent for tests and the VM smoke
+// (docs/compose.md, Testing). It replays a JSON Script: delays, chunked
+// text, tool requests, errors, floods, oversized lines, hangs and exits,
+// and records every message it receives.
+package fakeacp
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Script drives one fake agent process.
+type Script struct {
+	// ExitBeforeInit, when nonzero, writes Stderr and exits with this
+	// status before answering initialize.
+	ExitBeforeInit int      `json:"exitBeforeInit,omitempty"`
+	Stderr         []string `json:"stderr,omitempty"`
+	// Garbage prints a non-JSON line instead of the initialize reply.
+	Garbage bool `json:"garbage,omitempty"`
+	// ProtocolVersion answers initialize; 0 means 1.
+	ProtocolVersion int  `json:"protocolVersion,omitempty"`
+	HangInit        bool `json:"hangInit,omitempty"`
+	HangNewSession  bool `json:"hangNewSession,omitempty"`
+	// AuthRequired fails session/new with -32000, as a logged-out Kiro.
+	AuthRequired bool `json:"authRequired,omitempty"`
+	// ModelStyle "kiro" offers models only as the "model" config option
+	// and fails session/set_model with -32603; anything else also lists
+	// them under "models", as Antigravity does.
+	ModelStyle string `json:"modelStyle,omitempty"`
+	// SessionCaps are advertised session capabilities, such as "delete".
+	SessionCaps []string `json:"sessionCaps,omitempty"`
+	// SpawnChild starts a sleeping child process in the same group and
+	// writes its PID to the record as {"child":pid}.
+	SpawnChild bool `json:"spawnChild,omitempty"`
+	// Turns answer session/prompt in order; the last one repeats.
+	Turns []Turn `json:"turns,omitempty"`
+}
+
+// Turn is the scripted answer to one session/prompt.
+type Turn struct {
+	DelayMS      int      `json:"delayMs,omitempty"` // before the first update
+	Thought      bool     `json:"thought,omitempty"` // one thought chunk first
+	Permission   bool     `json:"permission,omitempty"`
+	FSRead       bool     `json:"fsRead,omitempty"`
+	ToolCall     bool     `json:"toolCall,omitempty"`
+	Extension    int      `json:"extension,omitempty"` // _fake/* notifications
+	Unknown      int      `json:"unknown,omitempty"`   // unknown notifications
+	Flood        int      `json:"flood,omitempty"`     // known no-op updates
+	BigLine      int      `json:"bigLine,omitempty"`   // one update of about this many bytes
+	Chunks       []string `json:"chunks,omitempty"`
+	ChunkDelayMS int      `json:"chunkDelayMs,omitempty"`
+	TextBytes    int      `json:"textBytes,omitempty"` // extra text of 'x' in 64 KiB chunks
+	CRLF         bool     `json:"crlf,omitempty"`      // send chunks with CRLF and a NUL
+	// Error answers the prompt with this JSON-RPC error after the chunks.
+	Error *RPCError `json:"error,omitempty"`
+	// Exit, when nonzero, exits with this status after the chunks without
+	// answering.
+	Exit int `json:"exit,omitempty"`
+	// Hang never answers; IgnoreCancel also ignores session/cancel.
+	Hang         bool   `json:"hang,omitempty"`
+	IgnoreCancel bool   `json:"ignoreCancel,omitempty"`
+	StopReason   string `json:"stopReason,omitempty"`
+}
+
+// RPCError is a JSON-RPC error object.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type msg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+type agent struct {
+	script Script
+	out    io.Writer
+	wmu    sync.Mutex
+	rec    *os.File
+	turnN  int
+
+	mu       sync.Mutex
+	cancel   chan struct{} // closed by session/cancel for the running turn
+	replies  map[string]chan json.RawMessage
+	nextID   int
+	exitCode chan int
+}
+
+// Run runs the fake agent and returns its exit status. Flags: -script
+// <file> (JSON Script), -record <file> (JSON lines of received
+// messages), -sleep (sleep for a minute; used for SpawnChild).
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("fakeacp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	scriptPath := fs.String("script", "", "JSON script file")
+	recordPath := fs.String("record", "", "file to append received messages to")
+	sleep := fs.Bool("sleep", false, "sleep for a minute and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if *sleep {
+		time.Sleep(time.Minute)
+
+		return 0
+	}
+
+	a := &agent{out: stdout, replies: map[string]chan json.RawMessage{}, exitCode: make(chan int, 1)}
+
+	if *scriptPath != "" {
+		b, err := os.ReadFile(*scriptPath)
+		if err == nil {
+			err = json.Unmarshal(b, &a.script)
+		}
+
+		if err != nil {
+			fmt.Fprintln(stderr, "fakeacp:", err)
+
+			return 2
+		}
+	}
+
+	if *recordPath != "" {
+		f, err := os.OpenFile(*recordPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			fmt.Fprintln(stderr, "fakeacp:", err)
+
+			return 2
+		}
+		defer f.Close()
+
+		a.rec = f
+	}
+
+	if a.script.SpawnChild {
+		a.spawnChild(stderr)
+	}
+
+	if s := a.script; s.ExitBeforeInit != 0 {
+		for _, l := range s.Stderr {
+			fmt.Fprintln(stderr, l)
+		}
+
+		return s.ExitBeforeInit
+	}
+
+	for _, l := range a.script.Stderr {
+		fmt.Fprintln(stderr, l)
+	}
+
+	go a.readLoop(stdin)
+
+	return <-a.exitCode
+}
+
+func (a *agent) spawnChild(stderr io.Writer) {
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+
+	c := exec.Command(self, "-sleep") //nolint:noctx // the child outlives no one: it dies with the process group
+	c.Env = os.Environ()
+
+	if err := c.Start(); err != nil {
+		fmt.Fprintln(stderr, "fakeacp: child:", err)
+
+		return
+	}
+
+	a.record(map[string]int{"child": c.Process.Pid})
+}
+
+func (a *agent) record(v any) {
+	if a.rec == nil {
+		return
+	}
+
+	b, _ := json.Marshal(v)
+	_, _ = a.rec.Write(append(b, '\n'))
+}
+
+func (a *agent) exit(code int) {
+	select {
+	case a.exitCode <- code:
+	default:
+	}
+}
+
+func (a *agent) readLoop(stdin io.Reader) {
+	sc := bufio.NewScanner(stdin)
+	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+
+	for sc.Scan() {
+		var m msg
+		if json.Unmarshal(sc.Bytes(), &m) != nil {
+			continue
+		}
+
+		a.record(m)
+		a.handle(&m)
+	}
+
+	if err := sc.Err(); err != nil {
+		a.exit(4)
+	}
+
+	a.exit(0)
+}
+
+func (a *agent) send(m any) {
+	b, _ := json.Marshal(m)
+
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+
+	_, _ = a.out.Write(append(b, '\n'))
+}
+
+func (a *agent) reply(id json.RawMessage, result any) {
+	b, _ := json.Marshal(result)
+	a.send(msg{JSONRPC: "2.0", ID: id, Result: b})
+}
+
+func (a *agent) fail(id json.RawMessage, code int, message string) {
+	a.send(msg{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: code, Message: message}})
+}
+
+func (a *agent) notify(method string, params any) {
+	b, _ := json.Marshal(params)
+	a.send(msg{JSONRPC: "2.0", Method: method, Params: b})
+}
+
+func (a *agent) update(update map[string]any) {
+	a.notify("session/update", map[string]any{"sessionId": "fake-session", "update": update})
+}
+
+func (a *agent) handle(m *msg) {
+	if m.Method == "" { // a reply to one of our requests
+		a.mu.Lock()
+		ch := a.replies[string(m.ID)]
+		a.mu.Unlock()
+
+		if ch != nil {
+			ch <- m.Result
+		}
+
+		return
+	}
+
+	switch m.Method {
+	case "initialize":
+		a.initialize(m)
+	case "session/new":
+		a.newSession(m)
+	case "session/set_model":
+		if a.script.ModelStyle == "kiro" {
+			a.fail(m.ID, -32603, "Internal error")
+		} else {
+			a.reply(m.ID, map[string]any{})
+		}
+	case "session/set_config_option":
+		a.reply(m.ID, map[string]any{"configOptions": a.configOptions()})
+	case "session/prompt":
+		go a.prompt(m)
+	case "session/cancel":
+		a.mu.Lock()
+		if a.cancel != nil {
+			close(a.cancel)
+			a.cancel = nil
+		}
+		a.mu.Unlock()
+	case "session/delete", "session/close":
+		a.reply(m.ID, map[string]any{})
+	default:
+		if len(m.ID) > 0 {
+			a.fail(m.ID, -32601, "Method not found: "+m.Method)
+		}
+	}
+}
+
+func (a *agent) initialize(m *msg) {
+	s := a.script
+
+	switch {
+	case s.HangInit:
+		return
+	case s.Garbage:
+		a.wmu.Lock()
+		_, _ = io.WriteString(a.out, "Welcome to fake-cli! Type /help\n")
+		a.wmu.Unlock()
+
+		return
+	}
+
+	pv := s.ProtocolVersion
+	if pv == 0 {
+		pv = 1
+	}
+
+	caps := map[string]any{}
+	for _, c := range s.SessionCaps {
+		caps[c] = map[string]any{}
+	}
+
+	a.reply(m.ID, map[string]any{
+		"protocolVersion": pv,
+		"agentCapabilities": map[string]any{
+			"sessionCapabilities": caps,
+			"_meta":               map[string]any{"fake": map[string]any{"systemPrompt": map[string]any{"append": true}}},
+		},
+		"agentInfo":   map[string]any{"name": "Fake ACP", "version": "1.0.0"},
+		"authMethods": []map[string]any{{"id": "fake-login", "name": "Fake login", "description": "Run 'fake login'"}},
+	})
+}
+
+func (a *agent) configOptions() []map[string]any {
+	return []map[string]any{{
+		"id": "model", "category": "model", "type": "select", "currentValue": "auto",
+		"options": []map[string]any{
+			{"value": "auto", "name": "auto"},
+			{"group": "fast", "name": "Fast", "options": []map[string]any{{"value": "fast-1", "name": "Fast 1"}}},
+		},
+	}}
+}
+
+func (a *agent) newSession(m *msg) {
+	s := a.script
+
+	switch {
+	case s.HangNewSession:
+		return
+	case s.AuthRequired:
+		a.fail(m.ID, -32000, "Authentication required. Not logged in. Run `fake login` first.")
+
+		return
+	}
+
+	res := map[string]any{"sessionId": "fake-session", "configOptions": a.configOptions()}
+	if s.ModelStyle != "kiro" {
+		res["models"] = map[string]any{
+			"availableModels": []map[string]any{{"modelId": "big-1", "name": "Big 1"}, {"modelId": "small-1", "name": "Small 1"}},
+			"currentModelId":  "big-1",
+		}
+	}
+
+	a.notify("_fake/sessions/changed", map[string]any{"sessionId": "fake-session"})
+	a.reply(m.ID, res)
+}
+
+func (a *agent) nextTurn() Turn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if len(a.script.Turns) == 0 {
+		return Turn{Chunks: []string{"ok"}}
+	}
+
+	t := a.script.Turns[min(a.turnN, len(a.script.Turns)-1)]
+	a.turnN++
+
+	return t
+}
+
+// request sends a request to the client and waits up to 10 s for its
+// result.
+func (a *agent) request(method string, params any) json.RawMessage {
+	a.mu.Lock()
+	a.nextID++
+	id := fmt.Sprintf("%q", fmt.Sprintf("fake-%d", a.nextID))
+	ch := make(chan json.RawMessage, 1)
+	a.replies[id] = ch
+	a.mu.Unlock()
+
+	b, _ := json.Marshal(params)
+	a.send(msg{JSONRPC: "2.0", ID: json.RawMessage(id), Method: method, Params: b})
+
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(10 * time.Second):
+		return nil
+	}
+}
+
+func (a *agent) prompt(m *msg) {
+	t := a.nextTurn()
+	cancel := make(chan struct{})
+
+	a.mu.Lock()
+	a.cancel = cancel
+	a.mu.Unlock()
+
+	if t.IgnoreCancel {
+		cancel = make(chan struct{})
+	}
+
+	if !sleep(time.Duration(t.DelayMS)*time.Millisecond, cancel) {
+		a.reply(m.ID, map[string]any{"stopReason": "cancelled"})
+
+		return
+	}
+
+	a.preamble(t)
+
+	if !a.stream(t, cancel) {
+		a.reply(m.ID, map[string]any{"stopReason": "cancelled"})
+
+		return
+	}
+
+	switch {
+	case t.Exit != 0:
+		a.exit(t.Exit)
+	case t.Hang:
+		<-cancel
+		a.reply(m.ID, map[string]any{"stopReason": "cancelled"})
+	case t.Error != nil:
+		a.fail(m.ID, t.Error.Code, t.Error.Message)
+	default:
+		reason := t.StopReason
+		if reason == "" {
+			reason = "end_turn"
+		}
+
+		a.reply(m.ID, map[string]any{
+			"stopReason": reason,
+			"usage":      map[string]int{"inputTokens": 10, "outputTokens": 2, "totalTokens": 12},
+		})
+	}
+}
+
+// preamble sends the turn's non-text messages.
+func (a *agent) preamble(t Turn) {
+	for range t.Extension {
+		a.notify("_fake/status", map[string]any{"sessionId": "fake-session"})
+	}
+
+	for range t.Unknown {
+		a.notify("fake/whatever", map[string]any{"sessionId": "fake-session"})
+	}
+
+	for range t.Flood {
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2})
+	}
+
+	if t.BigLine > 0 {
+		a.update(map[string]any{
+			"sessionUpdate":     "available_commands_update",
+			"availableCommands": []map[string]any{{"name": strings.Repeat("c", t.BigLine)}},
+		})
+	}
+
+	if t.Thought {
+		a.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "hmm"}})
+	}
+
+	if t.ToolCall {
+		a.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "run_command"})
+	}
+
+	if t.Permission {
+		r := a.request("session/request_permission", map[string]any{
+			"sessionId": "fake-session",
+			"toolCall":  map[string]any{"toolCallId": "t1", "title": "run_command"},
+			"options": []map[string]any{
+				{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "never", "name": "Reject always", "kind": "reject_always"},
+				{"optionId": "no", "name": "Reject", "kind": "reject_once"},
+			},
+		})
+		a.record(map[string]json.RawMessage{"permissionOutcome": r})
+	}
+
+	if t.FSRead {
+		r := a.request("fs/read_text_file", map[string]any{"sessionId": "fake-session", "path": "/etc/hosts"})
+		a.record(map[string]json.RawMessage{"fsResult": r})
+	}
+}
+
+func (a *agent) stream(t Turn, cancel chan struct{}) bool {
+	chunks := t.Chunks
+	for n := t.TextBytes; n > 0; n -= 64 << 10 {
+		chunks = append(chunks, strings.Repeat("x", min(n, 64<<10)))
+	}
+
+	for i, c := range chunks {
+		if i > 0 && !sleep(time.Duration(t.ChunkDelayMS)*time.Millisecond, cancel) {
+			return false
+		}
+
+		if t.CRLF {
+			c = strings.ReplaceAll(c, "\n", "\r\n") + "\x00"
+		}
+
+		a.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": c}})
+	}
+
+	return true
+}
+
+// sleep waits d unless cancel closes first; it reports whether the full
+// wait elapsed.
+func sleep(d time.Duration, cancel chan struct{}) bool {
+	if d <= 0 {
+		select {
+		case <-cancel:
+			return false
+		default:
+			return true
+		}
+	}
+
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-t.C:
+		return true
+	case <-cancel:
+		return false
+	}
+}
