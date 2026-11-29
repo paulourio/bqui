@@ -412,7 +412,8 @@ func aligned(t time.Time, l timeLevel) bool {
 	case levelMinute:
 		return t.Minute() == 0
 	case levelHour:
-		return t.Hour() == 0
+		// A day start: midnight, or 01:00 when DST skipped midnight.
+		return t.Hour() == 0 || t.Add(-time.Microsecond).Day() != t.Day()
 	case levelDay:
 		return t.Day() == 1
 	case levelMonth:

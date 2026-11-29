@@ -136,6 +136,19 @@ func TestTimeDayInGap(t *testing.T) {
 	}
 }
 
+// TestTimeHourAfterSkippedMidnight: an hour axis across São Paulo's
+// 2018-11-04, which started at 01:00, names the new day there.
+func TestTimeHourAfterSkippedMidnight(t *testing.T) {
+	t.Parallel()
+
+	sp := zone(t, "America/Sao_Paulo")
+	ts := ticksWith(hour1, time.Date(2018, 11, 3, 22, 0, 0, 0, sp), time.Date(2018, 11, 4, 3, 0, 0, 0, sp), TimeOptions{})
+
+	if got := strings.Join(timeLabels(ts, hour1, TimeOptions{}), " "); got != "22:00 23:00 Nov 4 02:00" {
+		t.Errorf("labels %q, want \"22:00 23:00 Nov 4 02:00\"", got)
+	}
+}
+
 func TestTimeCalendarSteps(t *testing.T) {
 	t.Parallel()
 
