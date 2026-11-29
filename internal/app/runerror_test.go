@@ -45,6 +45,36 @@ func TestPlaceRunErrorAtPosition(t *testing.T) {
 	}
 }
 
+func TestRunErrorMoveToRewritesHint(t *testing.T) {
+	p := syntaxProblem("[1:3]")
+	p.Hint = "Check it."
+
+	e := PlaceRunError(p, "  SELEC x", RunOrigin{Line: 39}, "", "")
+
+	// Two lines inserted above the statement.
+	e.MoveTo(RunError{Line: 42, Column: 3})
+
+	if e.Line != 42 || e.Column != 3 || e.Problem.Hint != "Check it.\nLine 42, column 3 in the editor." {
+		t.Errorf("moved: %+v", e)
+	}
+
+	// Moved back onto the server's own position: no position line.
+	e.MoveTo(RunError{Line: 1, Column: 3})
+
+	if e.Problem.Hint != "Check it." {
+		t.Errorf("at the server position: hint %q", e.Problem.Hint)
+	}
+
+	// An object reference has no server position and never gets one.
+	d := PlaceRunError(deniedProblem("Table bqui-demo:secret.forbidden"), "SELECT a FROM `bqui-demo.secret.forbidden`", RunOrigin{}, "", "")
+	before := d.Problem.Hint
+	d.MoveTo(RunError{Line: 5, Column: 15, EndLine: 5, EndColumn: 43})
+
+	if d.Line != 5 || d.EndColumn != 43 || d.Problem.Hint != before {
+		t.Errorf("object moved: %+v (hint %q, was %q)", d, d.Problem.Hint, before)
+	}
+}
+
 func deniedProblem(name string) Problem {
 	return Explain(&bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: " + name + ": User does not have permission."})
 }

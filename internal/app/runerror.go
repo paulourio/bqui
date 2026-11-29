@@ -32,6 +32,8 @@ type RunError struct {
 	EndLine, EndColumn int
 	// Message is Problem.Detail without its trailing "at [L:C]".
 	Message string
+
+	hint string // Problem.Hint before the "in the editor" position
 }
 
 // Placed reports whether the error has a place in the document.
@@ -46,7 +48,7 @@ func (e *RunError) Placed() bool { return e != nil && e.Line > 0 }
 // tab before the error: GoogleSQL counts the tab up to the next 8-wide
 // stop, Monaco as one column ("at [1:9]", "column 2 in the editor").
 func PlaceRunError(p Problem, sql string, o RunOrigin, defProject, defDataset string) RunError {
-	e := RunError{Problem: p, Message: trailingAtPos.ReplaceAllString(p.Detail, "")}
+	e := RunError{Problem: p, Message: trailingAtPos.ReplaceAllString(p.Detail, ""), hint: p.Hint}
 
 	if p.Pos.Line > 0 {
 		line, col, ok := DocPos(sql, o, p.Pos)
@@ -55,15 +57,7 @@ func PlaceRunError(p Problem, sql string, o RunOrigin, defProject, defDataset st
 		}
 
 		e.Line, e.Column = line, col
-
-		if line != p.Pos.Line || col != p.Pos.Column {
-			where := "Line " + strconv.Itoa(line) + ", column " + strconv.Itoa(col) + " in the editor."
-			if e.Problem.Hint != "" {
-				where = e.Problem.Hint + "\n" + where
-			}
-
-			e.Problem.Hint = where
-		}
+		e.setHint()
 
 		return e
 	}
@@ -80,6 +74,32 @@ func PlaceRunError(p Problem, sql string, o RunOrigin, defProject, defDataset st
 	}
 
 	return e
+}
+
+// MoveTo moves the error to where the editor underlines it now (edits
+// above it shifted it). An error placed at the server's position gets its
+// hint rewritten, so the "in the editor" line names the new place.
+func (e *RunError) MoveTo(at RunError) {
+	e.Line, e.Column, e.EndLine, e.EndColumn = at.Line, at.Column, at.EndLine, at.EndColumn
+	if e.Problem.Pos.Line > 0 {
+		e.setHint()
+	}
+}
+
+// setHint adds "Line L, column C in the editor." to the hint when the
+// error is not where the server's position reads in the document.
+func (e *RunError) setHint() {
+	e.Problem.Hint = e.hint
+	if e.Line == e.Problem.Pos.Line && e.Column == e.Problem.Pos.Column {
+		return
+	}
+
+	where := "Line " + strconv.Itoa(e.Line) + ", column " + strconv.Itoa(e.Column) + " in the editor."
+	if e.hint != "" {
+		where = e.hint + "\n" + where
+	}
+
+	e.Problem.Hint = where
 }
 
 // findObjectRef finds the first reference in sql to obj (a table, or with

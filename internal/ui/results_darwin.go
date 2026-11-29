@@ -144,6 +144,22 @@ func (p *ResultsPane) ShowProblem(pr app.Problem) {
 	p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
 }
 
+// RefreshFailure explains run id's failure again in the banner it already
+// shows (the error moved in the editor). An app error shown over it, or
+// another run, is left alone.
+func (p *ResultsPane) RefreshFailure(id int) {
+	if p.problem || p.run == nil || p.snap.ID != id || p.bannerID != id || p.snap.State != app.RunFailed {
+		return
+	}
+
+	pr := app.Explain(p.snap.Err)
+	if p.Explain != nil {
+		pr = p.Explain(p.snap)
+	}
+
+	p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
+}
+
 // ClearProblem hides an app error ShowProblem left up and shows the run's
 // status again, with the run's own failure banner or note if it had one.
 func (p *ResultsPane) ClearProblem() {
