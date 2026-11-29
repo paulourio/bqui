@@ -121,7 +121,12 @@ type EditorOptions struct {
 	// OnZoomScroll receives a ⌘-scroll over the editor in points
 	// (positive zooms in; main thread).
 	OnZoomScroll func(dy float64)
-	Logger       *slog.Logger
+	// OnComposeOpen hears that a Compose box opened on doc; OnComposeStatus
+	// that a box whose query is not shown got its answer ("ready") or
+	// failed (main thread).
+	OnComposeOpen   func(doc string)
+	OnComposeStatus func(doc, kind, text string)
+	Logger          *slog.Logger
 }
 
 // EditorPane is the Monaco editor hosted in a WKWebView.
@@ -599,7 +604,7 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.onView(params)
 	case "flushed":
 		p.onFlushed(params)
-	case "compose", "composeProbe":
+	case "compose", "composeProbe", "composeStatus":
 		p.onCompose(method, params)
 	case "objectAt":
 		p.mu.Lock()

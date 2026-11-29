@@ -36,10 +36,13 @@ type StatusBar struct {
 	cost     objc.ID
 	billing  objc.ID // pull-down: billing project and location
 
-	line  app.StatusLine
-	stop  func() bool // stops the expiry timer (nil: none armed)
-	now   func() time.Time
-	after func(d time.Duration, fn func()) (stop func() bool) // time.AfterFunc
+	line app.StatusLine
+	stop func() bool // stops the expiry timer (nil: none armed)
+	// action runs when the user clicks actionText while it shows.
+	action     func()
+	actionText string
+	now        func() time.Time
+	after      func(d time.Duration, fn func()) (stop func() bool) // time.AfterFunc
 }
 
 // afterFunc runs fn after d on its own goroutine (StatusBar.after).
@@ -61,6 +64,9 @@ func newStatusBar(onBilling func(popup objc.ID)) *StatusBar {
 	appkit.SetHidden(b.icon, true)
 
 	b.message = appkit.Label("", statusFontSize)
+	click := objc.Msg(objc.Msg(objc.Cls("NSClickGestureRecognizer"), "alloc"), "initWithTarget:action:",
+		objc.NewTarget(func(objc.ID) { b.Click() }), objc.Sel(objc.ActionSelector))
+	objc.Msg(b.message, "addGestureRecognizer:", click)
 	objc.Msg(b.message, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	objc.Msg(b.message, "setUsesSingleLineMode:", true)
 	objc.Msg(b.message, "setMaximumNumberOfLines:", int64(1))
@@ -109,9 +115,24 @@ func newStatusBar(onBilling func(popup objc.ID)) *StatusBar {
 	return b
 }
 
+// PostAction shows m like Post; clicking it runs action while it shows.
+func (b *StatusBar) PostAction(m app.StatusMessage, action func()) {
+	b.Post(m)
+	b.action, b.actionText = action, m.Text
+	objc.Msg(b.message, "setToolTip:", objc.String(m.Text+" (click to open)"))
+}
+
+// Click runs the shown message's action, if it has one.
+func (b *StatusBar) Click() {
+	if m, ok := b.line.Current(b.now()); ok && b.action != nil && m.Text == b.actionText {
+		b.action()
+	}
+}
+
 // Post shows m, replacing the message shown, and arms the one timer
 // that clears it when it expires.
 func (b *StatusBar) Post(m app.StatusMessage) {
+	b.action, b.actionText = nil, ""
 	b.line.Post(m, b.now())
 	b.render()
 
@@ -225,6 +246,12 @@ func (b *StatusBar) BillingView() objc.ID { return b.billing }
 
 // CostView returns the cost estimate label.
 func (b *StatusBar) CostView() objc.ID { return b.cost }
+
+// InsertSegment puts a view among the trailing segments at index.
+func (b *StatusBar) InsertSegment(v objc.ID, index int) {
+	appkit.UseAutoLayout(v)
+	objc.Msg(b.trailing, "insertArrangedSubview:atIndex:", v, int64(index))
+}
 
 // AddSegment appends a view to the trailing segments.
 func (b *StatusBar) AddSegment(v objc.ID) {

@@ -41,6 +41,12 @@ type Service struct {
 	settings Settings
 	rules    string
 	running  map[string]*running // by profile key
+	// models are the models each profile's last session offered, and
+	// lastKey the profile of the last box, for the status bar's menu.
+	models   map[string][]acp.Model
+	current  map[string]string // the model each profile's last session used
+	lastKey  string
+	onChange func()
 }
 
 // running is a prepared profile and its supervisor.
@@ -99,6 +105,14 @@ func (s *Service) Configure(set Settings, rules string) {
 
 	if off {
 		go debug.FreeOSMemory()
+	}
+
+	s.mu.Lock()
+	notify := s.onChange
+	s.mu.Unlock()
+
+	if notify != nil {
+		notify()
 	}
 }
 
@@ -270,7 +284,38 @@ func (s *Service) Open(ctx context.Context, key string) (*Box, error) {
 		}
 	}
 
+	s.mu.Lock()
+	if s.models == nil {
+		s.models, s.current = map[string][]acp.Model{}, map[string]string{}
+	}
+
+	s.current[p.Key] = sess.CurrentModel()
+
+	if ms := sess.Models(); len(ms) > 0 {
+		s.models[p.Key] = slices.Clone(ms[:min(len(ms), maxModels)])
+	}
+
+	s.lastKey = p.Key
+	notify := s.onChange
+	s.mu.Unlock()
+
+	if notify != nil {
+		notify()
+	}
+
 	return b, nil
+}
+
+// maxModels bounds the models remembered per profile for the menu.
+const maxModels = 64
+
+// SetOnChange sets fn to run after a box opens or the settings change,
+// when the status bar's Compose menu may read differently. fn runs on
+// the caller's goroutine.
+func (s *Service) SetOnChange(fn func()) {
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
 }
 
 // prepared returns the profile's supervisor, laying out its folder on

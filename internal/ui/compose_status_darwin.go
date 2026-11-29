@@ -1,0 +1,121 @@
+package ui
+
+import (
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// composeSegment is the status bar's Compose pull-down: the agent and
+// model in use, with a menu to change them (compose.Service.StatusMenu).
+type composeSegment struct {
+	popup objc.ID
+	items []compose.MenuItem // the menu's entries, by tag-1
+}
+
+// newComposeSegment builds the pull-down and puts it first among the
+// status bar's trailing segments.
+func (s *Shell) newComposeSegment() {
+	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
+	objc.Msg(p, "setBordered:", false)
+	objc.Msg(p, "setControlSize:", controlSizeSmall)
+	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", statusFontSize))
+	objc.Msg(p, "setAutoenablesItems:", false)
+	objc.Msg(p, "setToolTip:", objc.String("Compose agent and model. Choose another model or agent here."))
+	appkit.SetAccessibilityLabel(p, "Compose agent and model")
+	objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { s.onComposeMenu() }))
+	objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
+
+	s.composeBar = &composeSegment{popup: p}
+	s.Bar.InsertSegment(p, 0)
+	s.refreshComposeSegment()
+}
+
+// refreshComposeSegment rebuilds the pull-down from what Compose knows
+// now; it reads only cached state.
+func (s *Shell) refreshComposeSegment() {
+	if s.composeBar == nil || s.compose == nil {
+		return
+	}
+
+	title, items := s.compose.StatusMenu()
+	p := s.composeBar.popup
+
+	objc.Msg(p, "removeAllItems")
+	menu := objc.Msg(p, "menu")
+
+	// A pull-down shows its first item as its title.
+	objc.Msg(menu, "addItemWithTitle:action:keyEquivalent:", objc.String(title), objc.SEL(0), objc.String(""))
+
+	for i, it := range items {
+		if it.Separator {
+			objc.Msg(menu, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
+
+			continue
+		}
+
+		mi := objc.Msg(menu, "addItemWithTitle:action:keyEquivalent:", objc.String(it.Title), objc.SEL(0), objc.String(""))
+		objc.Msg(mi, "setEnabled:", it.Enabled)
+		objc.Msg(mi, "setTag:", int64(i+1))
+
+		if it.Checked {
+			objc.Msg(mi, "setState:", int64(1)) // NSControlStateValueOn
+		}
+	}
+
+	s.composeBar.items = items
+}
+
+// onComposeMenu runs the chosen entry.
+func (s *Shell) onComposeMenu() {
+	tag := int(objc.Send[int64](objc.Msg(s.composeBar.popup, "selectedItem"), "tag"))
+	if tag < 1 || tag > len(s.composeBar.items) {
+		return
+	}
+
+	it := s.composeBar.items[tag-1]
+
+	switch it.Action {
+	case compose.MenuModel:
+		s.SetComposeModel(it.Agent, it.Value)
+	case compose.MenuAgent:
+		s.SetComposeAgent(it.Value)
+	case compose.MenuStop:
+		s.StopComposeAgents()
+	case compose.MenuSettings:
+		s.ShowPreferences()
+	case compose.MenuNone:
+	}
+}
+
+// SetComposeModel sets the model of one agent profile in the user file
+// ([ui.compose.agents.<agent>] model); the next box uses it.
+func (s *Shell) SetComposeModel(agent, model string) {
+	path := s.opts.Config.UserConfigPath()
+	if path == "" {
+		s.warn("Compose model: " + errUserFileDisabled.Error())
+
+		return
+	}
+
+	if err := app.SetUserKeys(path, "ui.compose.agents."+agent, []app.UserKey{{Name: "model", Value: model}}); err != nil {
+		s.warn("Compose model: " + err.Error())
+
+		return
+	}
+
+	_ = s.opts.Config.Invalidate()
+	s.ApplyUserSettings()
+	s.status("Compose uses " + model + " from the next box.")
+}
+
+// ComposeSegmentState reports the pull-down's title and entries (smoke
+// checks).
+func (s *Shell) ComposeSegmentState() (string, []compose.MenuItem) {
+	if s.composeBar == nil {
+		return "", nil
+	}
+
+	return objc.GoString(objc.Msg(s.composeBar.popup, "itemTitleAtIndex:", int64(0))), s.composeBar.items
+}

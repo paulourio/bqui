@@ -548,6 +548,7 @@
         if (c) {
           if (p.do === 'open') c.open(p.agent);
           else if (p.do === 'send') c.typeAndSend(p.text || '');
+          else if (p.do === 'type') c.typeText(p.text || '');
           else if (p.do === 'accept') c.accept();
           else if (p.do === 'discard') c.discard();
           else if (p.do === 'stop') c.stop();

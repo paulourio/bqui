@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqlang/formatter"
 	"github.com/paulourio/bqlang/lsp"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -83,6 +84,12 @@ func composeDir(override string) string {
 func (s *Shell) newCompose(dir string, cfg *bqconfig.Loader) {
 	s.compose = compose.NewService(compose.ServiceOptions{Dir: composeDir(dir), Logger: slog.Default()})
 	s.Editor.compose = compose.NewController(s.compose, composeHost{p: s.Editor, cfg: cfg}, slog.Default())
+	// The status bar's segment follows boxes opening and settings changes.
+	s.compose.SetOnChange(func() { objc.Main(s.refreshComposeSegment) })
+
+	if s.Bar != nil {
+		s.newComposeSegment()
+	}
 }
 
 // applyComposeSettings applies [ui.compose] and the rules file; it runs
@@ -133,22 +140,113 @@ func (s *Shell) StopCompose() {
 // ComposeService is the shell's Compose service (smoke checks).
 func (s *Shell) ComposeService() *compose.Service { return s.compose }
 
-// onCompose hands a page message to the controller, or a probe report
-// to the smoke check waiting for it.
+// onCompose hands a page message to the controller, a hidden box's news
+// to the shell, or a probe report to the smoke check waiting for it.
 func (p *EditorPane) onCompose(method string, params json.RawMessage) {
-	if method == "composeProbe" {
+	var m struct {
+		Op   string `json:"op"`
+		Doc  string `json:"doc"`
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	}
+
+	_ = json.Unmarshal(params, &m)
+
+	switch method {
+	case "composeProbe":
 		select {
 		case p.composeProbe <- params:
 		default:
 		}
 
 		return
+	case "composeStatus":
+		if p.opts.OnComposeStatus != nil {
+			p.opts.OnComposeStatus(m.Doc, m.Kind, m.Text)
+		}
+
+		return
+	}
+
+	if m.Op == "open" && p.opts.OnComposeOpen != nil {
+		p.opts.OnComposeOpen(m.Doc)
 	}
 
 	if p.compose != nil {
 		p.compose.Handle(params)
 	}
 }
+
+// maxComposeDocs bounds the queries remembered for status bar messages.
+const maxComposeDocs = 16
+
+// composeDoc is a query a Compose box opened on.
+type composeDoc struct{ key, path, name string }
+
+// onComposeOpen remembers the shown query's path and name under its key,
+// for a later "Compose ready in …" message.
+func (s *Shell) onComposeOpen(doc string) {
+	d := composeDoc{key: doc}
+	if s.Workspace.Tab().File != "" {
+		d.path = s.Workspace.DocPath()
+	}
+
+	_, name := s.Workspace.Heading()
+	d.name = strings.TrimSuffix(name, " — Edited") // the window title's marker, not part of the name
+
+	s.composeDocs = slices.DeleteFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc })
+	s.composeDocs = append(s.composeDocs, d)
+
+	if n := len(s.composeDocs); n > maxComposeDocs {
+		s.composeDocs = slices.Delete(s.composeDocs, 0, n-maxComposeDocs)
+	}
+}
+
+// onComposeStatus tells the user about a box whose query is not shown;
+// clicking the message opens that query, where the box shows the answer
+// or the failure.
+func (s *Shell) onComposeStatus(doc, kind, text string) {
+	d := composeDoc{name: "another query"}
+
+	if i := slices.IndexFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc }); i >= 0 {
+		d = s.composeDocs[i]
+	}
+
+	var open func()
+	if d.path != "" {
+		path := d.path
+		open = func() { s.OpenQuery(path) }
+	}
+
+	m := app.NewStatus(app.StatusInfo, "Compose ready in "+d.name)
+	if kind == "failed" {
+		m = app.NewStatus(app.StatusWarning, "Compose failed in "+d.name+": "+text)
+	}
+
+	if s.Bar == nil {
+		return
+	}
+
+	if s.Results != nil {
+		s.Results.ClearProblem()
+	}
+
+	s.Bar.PostAction(m, open)
+}
+
+// DidBecomeActive runs each time bqui comes to the front: settings edited
+// elsewhere apply, and a Compose box whose CLI was not logged in or not
+// found tries again (with backoff).
+func (s *Shell) DidBecomeActive() {
+	s.ApplyUserSettings()
+
+	if s.Editor != nil && s.Editor.compose != nil {
+		s.Editor.compose.RetryOnReturn()
+	}
+}
+
+// ClickStatus clicks the status bar message (smoke checks).
+func (s *Shell) ClickStatus() { s.Bar.Click() }
 
 // ProbeCompose drives the Compose box with one action ("open", "send",
 // "accept", "discard", "stop", "close", "runKey" or "" to only read it)

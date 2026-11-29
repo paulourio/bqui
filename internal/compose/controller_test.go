@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -265,6 +267,87 @@ func TestControllerDisable(t *testing.T) {
 		t.Errorf("stopped %+v, busy %v", m.Error, c.Busy())
 	}
 
+	h.quiet(t, 300*time.Millisecond)
+}
+
+// A box whose CLI was not logged in retries when bqui comes back to the
+// front, backing off 5 s, 10 s, …; once the login works the box is ready.
+func TestControllerRetryOnReturn(t *testing.T) {
+	c, h, record := newController(t, fakeacp.Script{AuthRequired: true})
+
+	var (
+		mu    sync.Mutex
+		clock = time.Unix(1_000_000, 0)
+	)
+
+	c.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return clock
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		clock = clock.Add(d)
+		mu.Unlock()
+	}
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+	h.next(t, "state", "stopped")
+
+	// Before the first wait: nothing.
+	advance(4 * time.Second)
+	c.RetryOnReturn()
+	h.quiet(t, 200*time.Millisecond)
+
+	advance(time.Second)
+	c.RetryOnReturn()
+	h.next(t, "state", "starting")
+
+	if m := h.next(t, "state", "stopped"); m.Error == nil || m.Error.Kind != "auth" {
+		t.Fatalf("retry: %+v", m.Error)
+	}
+
+	// The wait doubled to 10 s.
+	advance(9 * time.Second)
+	c.RetryOnReturn()
+	h.quiet(t, 200*time.Millisecond)
+
+	// The user logged in meanwhile.
+	script := filepath.Join(filepath.Dir(record), "script.json")
+	if err := os.WriteFile(script, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	advance(time.Second)
+	c.RetryOnReturn()
+	h.next(t, "state", "starting")
+	h.next(t, "state", "ready")
+
+	// A ready box is not retried.
+	advance(time.Hour)
+	c.RetryOnReturn()
+	h.quiet(t, 200*time.Millisecond)
+
+	if n := len(params(t, record, "initialize")); n != 3 {
+		t.Errorf("%d starts, want 3", n)
+	}
+}
+
+// Only a login or a missing CLI retries on return; a broken CLI waits
+// for the Retry button.
+func TestControllerRetryOnReturnSkipsBroken(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{ExitBeforeInit: 2})
+	c.now = func() time.Time { return time.Unix(2_000_000, 0) }
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql"})
+
+	if m := h.next(t, "state", "stopped"); m.Error == nil || m.Error.Kind != "broken" {
+		t.Fatalf("error %+v", m.Error)
+	}
+
+	c.now = func() time.Time { return time.Unix(3_000_000, 0) }
+	c.RetryOnReturn()
 	h.quiet(t, 300*time.Millisecond)
 }
 

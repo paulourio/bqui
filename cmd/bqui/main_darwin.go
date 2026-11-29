@@ -164,7 +164,7 @@ func main() {
 				closeDB()
 				closeLogs()
 			},
-			DidBecomeActive: shell.ApplyUserSettings,
+			DidBecomeActive: shell.DidBecomeActive,
 			DidFinishLaunching: func() {
 				shell.ResolveBillingProject()
 				shell.ApplyUserSettings()

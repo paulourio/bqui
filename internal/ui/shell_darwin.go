@@ -101,8 +101,11 @@ type Options struct {
 
 // Shell is the main window and its panes.
 type Shell struct {
-	// compose runs the Compose agents (compose_darwin.go).
-	compose *compose.Service
+	// compose runs the Compose agents (compose_darwin.go); composeDocs are
+	// the queries its boxes opened on, for status bar messages.
+	compose     *compose.Service
+	composeDocs []composeDoc
+	composeBar  *composeSegment
 
 	App       objc.ID
 	Window    objc.ID
@@ -245,7 +248,9 @@ func NewShell(opts Options) (*Shell, error) {
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
 		},
-		OnSyntax: s.onSyntax,
+		OnSyntax:        s.onSyntax,
+		OnComposeOpen:   s.onComposeOpen,
+		OnComposeStatus: s.onComposeStatus,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)

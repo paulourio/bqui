@@ -13,6 +13,7 @@
   var STILL_WAITING_S = 10;     // "Still waiting…" after this long
   var REMOVED_MAX_LINES = 200;  // removed lines shown above a change
   var WIDGET_ID = 'bqui.compose';
+  var INPUT_MAX_LINES = 6;      // the instruction grows to this, then scrolls
 
   window.bquiCompose = function (ctx) {
     var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
@@ -65,11 +66,14 @@
       ['keydown', 'keypress', 'keyup', 'mousedown', 'pointerdown', 'wheel'].forEach(function (t) {
         node.addEventListener(t, function (e) { e.stopPropagation(); }, false);
       });
-      var input = el('input', 'bqui-compose-input');
-      input.type = 'text';
-      input.placeholder = 'Ask for a change, or a question about the query';
+      // A text area: ⏎ sends, ⇧⏎ starts a new line, and it grows with the
+      // text up to INPUT_MAX_LINES, then scrolls.
+      var input = el('textarea', 'bqui-compose-input');
+      input.rows = 1;
+      input.placeholder = 'Ask for a change, or a question about the query (⇧⏎ for a new line)';
       input.setAttribute('aria-label', 'Compose instruction');
       input.addEventListener('keydown', function (e) { onKey(b, e); });
+      input.addEventListener('input', function () { grow(b); });
       b.node = node;
       b.input = input;
       b.widget = {
@@ -260,6 +264,28 @@
       }, 1000);
     }
 
+    // grow fits the instruction field to its text, up to INPUT_MAX_LINES.
+    function grow(b) {
+      var t = b.input;
+      if (!t) return;
+      var cs = getComputedStyle(t);
+      var line = parseFloat(cs.lineHeight) || 18;
+      var padding = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      var border = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+      var max = line * INPUT_MAX_LINES + padding + border;
+      t.style.height = 'auto';
+      var want = t.scrollHeight + border; // scrollHeight holds the padding
+      t.style.height = Math.min(want, max) + 'px';
+      t.style.overflowY = want > max ? 'auto' : 'hidden';
+      if (b.node) fit(b);
+    }
+
+    // setInput puts text in the instruction field and fits it.
+    function setInput(b, text) {
+      b.input.value = text;
+      grow(b);
+    }
+
     // ---- keys ---------------------------------------------------------
 
     function onKey(b, e) {
@@ -272,7 +298,7 @@
         close(b, true);
       } else if (e.key === 'ArrowUp' && !b.input.value && history.length) {
         e.preventDefault();
-        b.input.value = history[history.length - 1];
+        setInput(b, history[history.length - 1]);
       }
     }
 
@@ -301,7 +327,7 @@
       box = b;
       mount(b);
       b.node.addEventListener('keydown', onBoxKey);
-      b.input.value = drafts[b.doc] || '';
+      setInput(b, drafts[b.doc] || '');
       render(b);
       focus(b);
       send({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: agent || '' });
@@ -368,7 +394,7 @@
       send({ op: 'retry', id: b.id, doc: b.doc, uri: modelURI(), agent: b.agentKey || '' });
       b.agent = null;
       b.phase = 'typing';
-      if (b.instruction) b.input.value = b.instruction;
+      if (b.instruction) setInput(b, b.instruction);
       render(b);
       focus(b);
     }
@@ -378,7 +404,7 @@
       b.agent = null;
       b.error = null;
       b.phase = 'typing';
-      if (b.instruction) b.input.value = b.instruction;
+      if (b.instruction) setInput(b, b.instruction);
       send({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: key });
       render(b);
       focus(b);
@@ -396,8 +422,8 @@
 
     function refineStart(b) {
       b.phase = 'refining';
-      b.input.value = '';
-      b.input.placeholder = 'Refine: what should change?';
+      setInput(b, '');
+      b.input.placeholder = 'Refine: what should change? (⇧⏎ for a new line)';
       render(b);
       focus(b);
     }
@@ -557,7 +583,19 @@
             b.agent = { key: m.agent, name: m.name, model: m.model };
             b.notice = m.notice || '';
             b.warning = m.warning || '';
-            if (b.phase === 'stopped' && b.instruction && b.input) b.phase = 'typing';
+            // A box whose CLI could not start is ready to type in now,
+            // with the instruction it had.
+            if (b.phase === 'stopped' && b.input) {
+              b.phase = 'typing';
+              b.error = null;
+              if (b.instruction && !b.input.value) setInput(b, b.instruction);
+            }
+          } else if (m.phase === 'starting') {
+            // A retry when bqui came back to the front.
+            b.retries = (b.retries || 0) + 1;
+            b.agent = null;
+            b.error = null;
+            if (b.phase === 'stopped') b.phase = 'typing';
           } else if (m.phase === 'waiting') {
             if (m.name) b.agent = { key: b.agent && b.agent.key, name: m.name, model: m.model };
             if (b.phase !== 'stopped') b.phase = 'waiting';
@@ -571,12 +609,19 @@
             if (b.review) discard(b);
             b.phase = 'stopped';
             b.error = m.error;
+            // A box whose query is not shown cannot say it failed.
+            if (b.doc !== state.doc && m.error && m.error.text !== 'Stopped') {
+              app('composeStatus', { doc: b.doc, kind: 'failed', text: m.error.text });
+            }
           }
           break;
         case 'needText':
           b.label = m.label;
           if (b.doc === state.doc) send({ op: 'merge', id: b.id, text: ed.getModel().getValue() });
-          else b.pendingMerge = true;
+          else {
+            b.pendingMerge = true;
+            app('composeStatus', { doc: b.doc, kind: 'ready' });
+          }
           return;
         case 'review':
           b.label = m.label;
@@ -662,6 +707,8 @@
         perf: perf, open: !!b.node, id: b.id, phase: b.phase, agent: b.agent, error: b.error, label: b.label || '',
         summary: b.summary || '', review: b.review ? b.review.entries.length : 0, blocked: b.blocked || '',
         height: b.node ? b.node.offsetHeight : 0, focusInBox: !!(b.node && b.node.contains(document.activeElement)),
+        inputHeight: b.input ? b.input.offsetHeight : 0, inputText: b.input ? b.input.value : '', doc: b.doc,
+        retries: b.retries || 0,
         text: ed.getModel().getValue(),
       };
     }
@@ -669,13 +716,14 @@
     // type puts text in the instruction field and sends it (smoke checks).
     function typeAndSend(text) {
       if (!box) open();
-      box.input.value = text;
+      setInput(box, text);
       submit(box);
     }
 
     return {
       open: open, recv: recv, leaving: leaving, shown: shown, runGuard: runGuard,
       probe: probe, typeAndSend: typeAndSend,
+      typeText: function (text) { if (!box) open(); setInput(box, text); },
       accept: function () { if (box) accept(box); },
       discard: function () { if (box) { discard(box); close(box, false); } },
       stop: function () { if (box) stop(box); },

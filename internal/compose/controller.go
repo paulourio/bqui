@@ -94,7 +94,20 @@ type Controller struct {
 	boxes   map[int]*boxState
 	active  int // box with a request or review, 0 for none
 	noticed map[string]bool
+	now     func() time.Time
 }
+
+// Backoff of the retry when bqui comes back to the front, for a box whose
+// CLI could not start: the first retry waits retryFirst after the
+// failure, and each failed retry doubles the wait, up to retryMax.
+const (
+	retryFirst = 5 * time.Second
+	retryMax   = 5 * time.Minute
+)
+
+// retryOnReturn are the failures a user typically fixes in a terminal
+// (a login, an install) before switching back to bqui.
+var retryOnReturn = map[string]bool{"auth": true, "nocli": true, "notfound": true}
 
 type boxState struct {
 	id       int
@@ -112,6 +125,11 @@ type boxState struct {
 	// gen numbers the box's requests; a goroutine whose request was
 	// stopped or replaced sees a newer gen and sends nothing more.
 	gen int
+	// failKind is the kind of the last start failure, "" once started;
+	// retryAt and retryWait pace the retries on return.
+	failKind  string
+	retryAt   time.Time
+	retryWait time.Duration
 }
 
 // NewController returns a controller for one editor.
@@ -120,7 +138,7 @@ func NewController(svc *Service, host Host, log *slog.Logger) *Controller {
 		log = slog.Default()
 	}
 
-	return &Controller{svc: svc, host: host, log: log, boxes: map[int]*boxState{}, noticed: map[string]bool{}}
+	return &Controller{svc: svc, host: host, log: log, boxes: map[int]*boxState{}, noticed: map[string]bool{}, now: time.Now}
 }
 
 // request is a page message to the controller.
@@ -215,8 +233,11 @@ func (c *Controller) Close() {
 
 // open starts the CLI and the session in the background, so a missing
 // login shows while the user types.
-func (c *Controller) open(r request) {
-	st := &boxState{id: r.ID, doc: r.Doc, uri: r.URI, agent: r.Agent, opened: make(chan struct{})}
+func (c *Controller) open(r request) { c.openBox(r, 0) }
+
+// openBox opens the box, keeping wait, the backoff of earlier retries.
+func (c *Controller) openBox(r request, wait time.Duration) {
+	st := &boxState{id: r.ID, doc: r.Doc, uri: r.URI, agent: r.Agent, opened: make(chan struct{}), retryWait: wait}
 
 	c.mu.Lock()
 	if old := c.boxes[r.ID]; old != nil {
@@ -249,13 +270,64 @@ func (c *Controller) open(r request) {
 		}
 
 		if err != nil {
-			c.host.Send(Message{Op: "state", ID: r.ID, Phase: "stopped", Error: c.boxError(ctx, err, "")})
+			be := c.boxError(ctx, err, "")
+
+			c.mu.Lock()
+			st.failKind = be.Kind
+			if st.retryWait == 0 {
+				st.retryWait = retryFirst
+			}
+
+			st.retryAt = c.now().Add(st.retryWait)
+			c.mu.Unlock()
+
+			c.host.Send(Message{Op: "state", ID: r.ID, Phase: "stopped", Error: be})
 
 			return
 		}
 
+		c.mu.Lock()
+		st.retryWait = 0 // started: a later failure backs off from the start
+		c.mu.Unlock()
+
 		c.host.Send(c.readyMessage(r.ID, box))
 	}()
+}
+
+// RetryOnReturn runs when bqui comes back to the front: a box whose CLI
+// was not logged in or not found starts it again, since the user may
+// have fixed that in a terminal. Retries back off from retryFirst to
+// retryMax, so switching apps often never floods the CLI or its service;
+// a retry only starts the CLI and a session, and sends no prompt. It
+// never blocks.
+func (c *Controller) RetryOnReturn() {
+	now := c.now()
+
+	var due []request
+
+	var waits []time.Duration
+
+	c.mu.Lock()
+	for _, st := range c.boxes {
+		if !retryOnReturn[st.failKind] || now.Before(st.retryAt) {
+			continue
+		}
+
+		due = append(due, request{ID: st.id, Doc: st.doc, URI: st.uri, Agent: st.agent})
+		waits = append(waits, min(st.retryWait*2, retryMax))
+		st.failKind = "" // claimed: a second return before the open ends does nothing
+	}
+	c.mu.Unlock()
+
+	if len(due) > 0 {
+		c.svc.finder.Reset() // a CLI installed meanwhile is found
+	}
+
+	for i, r := range due {
+		c.log.Info("compose: retrying on return", "box", r.ID, "next_wait", waits[i])
+		c.host.Send(Message{Op: "state", ID: r.ID, Phase: "starting"})
+		c.openBox(r, waits[i])
+	}
 }
 
 func (c *Controller) readyMessage(id int, box *Box) Message {

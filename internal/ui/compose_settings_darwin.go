@@ -143,7 +143,10 @@ func (s *Shell) StopComposeAgents() {
 	s.compose.StopAgents()
 	s.status("Compose agents stopped.")
 
-	appkit.After(agentsStatusDelay.Seconds(), s.refreshAgentsStatus)
+	appkit.After(agentsStatusDelay.Seconds(), func() {
+		s.refreshAgentsStatus()
+		s.refreshComposeSegment()
+	})
 }
 
 // refreshAgentsStatus shows the running agents and their memory in the
