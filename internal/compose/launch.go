@@ -118,13 +118,23 @@ func prepareKiro(path string, args []string, dir, brief string) (acp.Command, ac
 		return acp.Command{}, acp.SessionParams{}, err
 	}
 
-	env := []string{"HOME=" + home}
+	// The macOS kiro-cli is a launcher that starts kiro-cli-chat from
+	// $HOME/.local/bin or PATH. Neither the isolated HOME nor Finder's
+	// PATH holds it, so link the real bin folder and put the binary's own
+	// folders first on PATH.
+	bin := filepath.Join(realHome, ".local", "bin")
+	if err := relink(bin, filepath.Join(home, ".local", "bin")); err != nil {
+		return acp.Command{}, acp.SessionParams{}, err
+	}
+
+	env := []string{"HOME=" + home, "PATH=" + kiroPath(path, bin, os.Getenv("PATH"))}
 	if runtime.GOOS != "darwin" {
 		env = append(env, "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
 	}
 
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_DATA_HOME=") {
+		if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_DATA_HOME=") &&
+			!strings.HasPrefix(kv, "PATH=") {
 			env = append(env, kv)
 		}
 	}
@@ -132,6 +142,30 @@ func prepareKiro(path string, args []string, dir, brief string) (acp.Command, ac
 	return acp.Command{Path: path, Args: args, Dir: ws, Env: env},
 		acp.SessionParams{Cwd: ws, Meta: map[string]any{"kiro": map[string]any{"modeId": kiroAgent}}},
 		nil
+}
+
+// kiroPath is PATH with the folder of the binary bqui found, the folder
+// of its link target, and the real ~/.local/bin in front, without
+// duplicates.
+func kiroPath(path, bin, cur string) string {
+	dirs := []string{filepath.Dir(path)}
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		dirs = append(dirs, filepath.Dir(target))
+	}
+
+	dirs = append(dirs, bin)
+	if cur != "" {
+		dirs = append(dirs, filepath.SplitList(cur)...)
+	}
+
+	out := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if d != "" && !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+
+	return strings.Join(out, string(filepath.ListSeparator))
 }
 
 // kiroDataDirs returns Kiro's real data folder and where its link goes in

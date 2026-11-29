@@ -365,6 +365,26 @@ func TestPrepareKiro(t *testing.T) {
 		t.Errorf("env:\n%s", env)
 	}
 
+	// The macOS launcher finds kiro-cli-chat in $HOME/.local/bin or PATH.
+	bin := filepath.Join(realHome, ".local", "bin")
+
+	var paths []string
+
+	for _, kv := range l.Command.Env {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths = append(paths, kv)
+		}
+	}
+
+	sep := string(filepath.ListSeparator)
+	if len(paths) != 1 || !strings.HasPrefix(paths[0], "PATH=/usr/bin"+sep+bin+sep) {
+		t.Errorf("want one PATH starting with the binary's folder and ~/.local/bin, got %q", paths)
+	}
+
+	if got, _ := os.Readlink(filepath.Join(dir, "kiro-home", ".local", "bin")); got != "" {
+		t.Errorf("bin linked to %q while ~/.local/bin is missing", got)
+	}
+
 	if l.Session.Meta["kiro"].(map[string]any)["modeId"] != "bqui-compose" ||
 		!slices.Equal(l.Config, [][2]string{{"autopilot", "off"}}) {
 		t.Errorf("session %+v, config %v", l.Session, l.Config)
@@ -381,6 +401,16 @@ func TestPrepareKiro(t *testing.T) {
 
 	if got, _ := os.Readlink(link); got != filepath.Join(data2, "kiro-cli") {
 		t.Errorf("relinked to %q", got)
+	}
+
+	writeExec(t, filepath.Join(bin, "kiro-cli-chat"))
+
+	if _, err = Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _ := os.Readlink(filepath.Join(dir, "kiro-home", ".local", "bin")); got != bin {
+		t.Errorf("bin linked to %q, want %q", got, bin)
 	}
 
 	if _, err := os.Stat(filepath.Join(data, "kiro-cli", "data.sqlite3")); err != nil {
