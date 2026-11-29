@@ -551,7 +551,9 @@ func (b *Bridge) flush() {
 	b.scheduled = false
 	b.outMu.Unlock()
 
-	if len(batch) == 0 {
+	// A flush queued before Close must not reach the page: its web view
+	// may already be gone.
+	if len(batch) == 0 || b.closed.Load() {
 		return
 	}
 

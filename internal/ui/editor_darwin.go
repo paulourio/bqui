@@ -566,8 +566,14 @@ func (p *EditorPane) GutterErrors() int {
 	return p.gutterErrors
 }
 
-// Close stops bqls.
-func (p *EditorPane) Close() error { return p.Bridge.Close() }
+// Close stops bqls and detaches the page (webkit.WebView.Close), so
+// nothing evaluates in a web view that is going away (main thread).
+func (p *EditorPane) Close() error {
+	err := p.Bridge.Close()
+	p.Web.Close()
+
+	return err
+}
 
 func (p *EditorPane) onApp(method string, params json.RawMessage) {
 	switch method {

@@ -101,6 +101,10 @@ var (
 		})
 )
 
+// Owners is how many web views own a live scheme handler and a live
+// message handler (leak checks).
+func Owners() (scheme, message int) { return schemeOwners.Len(), messageOwners.Len() }
+
 // New creates a WKWebView with the custom scheme and message channel wired.
 func New(opts Options) (*WebView, error) {
 	if err := Load(); err != nil {
@@ -143,9 +147,32 @@ func (w *WebView) Load(url string) {
 	objc.Msg(w.View, "loadRequest:", objc.Msg(objc.Cls("NSURLRequest"), "requestWithURL:", u))
 }
 
-// Eval runs JavaScript in the page and ignores the result. Main thread only.
+// Eval runs JavaScript in the page and ignores the result; after Close it
+// does nothing. Main thread only.
 func (w *WebView) Eval(js string) {
+	if w.View == objc.Nil {
+		return
+	}
+
 	objc.Msg(w.View, "evaluateJavaScript:completionHandler:", objc.String(js), objc.Nil)
+}
+
+// Close detaches the page from Go: it removes the message handler, drops
+// the reference New keeps, and makes Eval a no-op. The view lives on while
+// its superview holds it, and goes with its WebKit process once nothing
+// does. Main thread only; safe to call more than once.
+func (w *WebView) Close() {
+	if w.View == objc.Nil {
+		return
+	}
+
+	if w.opts.MessageName != "" {
+		ucc := objc.Msg(objc.Msg(w.View, "configuration"), "userContentController")
+		objc.Msg(ucc, "removeScriptMessageHandlerForName:", objc.String(w.opts.MessageName))
+	}
+
+	objc.Release(w.View)
+	w.View = objc.Nil
 }
 
 func (w *WebView) serveTask(task objc.ID) {

@@ -23,25 +23,26 @@ func (s *Shell) OpenProbeWindow() (*ProbeWindow, error) {
 		return nil, err
 	}
 
-	frame := objc.Send[appkit.Rect](s.Window, "frame")
+	return openProbe(ed, objc.Send[appkit.Rect](s.Window, "frame")), nil
+}
+
+// openProbe shows ed in a new window with frame, behind the others.
+func openProbe(ed *EditorPane, frame appkit.Rect) *ProbeWindow {
 	w := appkit.NewWindow("Probe", frame)
 	objc.Msg(w, "setContentView:", ed.Web.View)
 	objc.Msg(w, "orderBack:", objc.Nil)
 
-	return &ProbeWindow{Window: w, Editor: ed}, nil
+	return &ProbeWindow{Window: w, Editor: ed}
 }
 
-// Close stops the probe's bqls server and closes its window (main thread).
-// It also drops the web view's alloc reference, which webkit.New keeps for
-// the life of the app (step 4 of docs/multiple-windows.md releases views
-// for real windows), so the view and its WebKit process can go.
+// Close stops the probe's bqls server, detaches its page and closes its
+// window (main thread), so the view and its WebKit process can go.
 func (p *ProbeWindow) Close() error {
 	err := p.Editor.Close()
 
 	objc.Msg(p.Window, "setContentView:", objc.Nil)
 	objc.Msg(p.Window, "close")
 	objc.Release(p.Window)
-	objc.Release(p.Editor.Web.View)
 	p.Window = objc.Nil
 
 	return err
