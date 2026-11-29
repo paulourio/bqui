@@ -107,4 +107,31 @@ func TestEditorOptions(t *testing.T) {
 	if len(none) != 0 || defaults["tabSize"] != 2 {
 		t.Fatalf("defaults = %v, warnings %v", defaults, none)
 	}
+
+	// Without the autocomplete keys the page gets Monaco's defaults back.
+	if defaults["quickSuggestionsDelay"] != 10 || !reflect.DeepEqual(defaults["quickSuggestions"], quickSuggestionsDefault) {
+		t.Errorf("autocomplete defaults = %v, %v", defaults["quickSuggestionsDelay"], defaults["quickSuggestions"])
+	}
+}
+
+func TestEditorOptionsAutocomplete(t *testing.T) {
+	opts, warnings := EditorOptions(map[string]any{"editor": map[string]any{
+		"suggest_as_you_type": false, "suggest_delay": int64(300),
+	}})
+	if len(warnings) != 0 || opts["quickSuggestions"] != false || opts["quickSuggestionsDelay"] != 300 {
+		t.Errorf("opts %v / %v, warnings %q", opts["quickSuggestions"], opts["quickSuggestionsDelay"], warnings)
+	}
+
+	// The delay's bounds: 0 and 2000 pass, 2001 keeps the default.
+	for v, want := range map[int64]any{0: 0, 2000: 2000, 2001: 10, -1: 10} {
+		opts, _ = EditorOptions(map[string]any{"editor": map[string]any{"suggest_delay": v}})
+		if opts["quickSuggestionsDelay"] != want {
+			t.Errorf("suggest_delay %d = %v, want %v", v, opts["quickSuggestionsDelay"], want)
+		}
+	}
+
+	if opts, w := EditorOptions(map[string]any{"editor": map[string]any{"suggest_as_you_type": "yes"}}); len(w) != 1 ||
+		!reflect.DeepEqual(opts["quickSuggestions"], quickSuggestionsDefault) {
+		t.Errorf("invalid suggest_as_you_type: %v, %q", opts["quickSuggestions"], w)
+	}
 }

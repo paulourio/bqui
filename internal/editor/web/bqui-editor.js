@@ -683,6 +683,8 @@
         wordWrap: ed.getOption(O.wordWrap),
         tabSize: model.getOptions().tabSize,
         fontSize: ed.getOption(O.fontSize),
+        suggestDelay: ed.getOption(O.quickSuggestionsDelay),
+        suggestInCode: ed.getOption(O.quickSuggestions).other,
         uri: model.uri.toString(true),
       });
     },

@@ -21,10 +21,13 @@ type configResult struct {
 	// What the shared loader resolves for the lowercased path bqpls sees,
 	// and the editor model's URI.
 	Resolved, ResolvedStyle, ModelURI, DocPath string
-	// Live Monaco options after [ui.editor] minimap = false, rulers = [72].
+	// Live Monaco options after [ui.editor] minimap = false, rulers = [72],
+	// suggest_delay = 300, suggest_as_you_type = false.
 	Options struct {
-		Minimap bool  `json:"minimap"`
-		Rulers  []int `json:"rulers"`
+		Minimap       bool   `json:"minimap"`
+		Rulers        []int  `json:"rulers"`
+		SuggestDelay  int    `json:"suggestDelay"`
+		SuggestInCode string `json:"suggestInCode"`
 	}
 	// The user file's max_bytes_billed must fail a run like BigQuery does.
 	Limited    app.RunState
@@ -104,7 +107,8 @@ func configFlow(s *ui.Shell, dir string) configResult {
 	defer func() { _ = os.Remove(user) }()
 
 	// [ui.editor] reaches Monaco through ApplyUserSettings.
-	editorUser := "[cost]\nmax_bytes_billed = \"1 MB\"\n\n[ui.editor]\nminimap = false\nrulers = [72]\n"
+	editorUser := "[cost]\nmax_bytes_billed = \"1 MB\"\n\n[ui.editor]\nminimap = false\nrulers = [72]\n" +
+		"suggest_delay = 300\nsuggest_as_you_type = false\n"
 	if err := os.WriteFile(user, []byte(editorUser), filePerm); err != nil {
 		r.Err = err.Error()
 
@@ -159,6 +163,8 @@ func configChecks(rep *Report, r configResult) {
 		r.Formatted, r.Resolved, r.ResolvedStyle, r.DocPath, r.ModelURI, r.Err)
 	rep.check("config-editor-options", !r.Options.Minimap && len(r.Options.Rulers) == 1 && r.Options.Rulers[0] == 72,
 		"minimap %v, rulers %v", r.Options.Minimap, r.Options.Rulers)
+	rep.check("config-editor-autocomplete", r.Options.SuggestDelay == 300 && r.Options.SuggestInCode == "off",
+		"suggest delay %d ms, suggestions in code %q", r.Options.SuggestDelay, r.Options.SuggestInCode)
 	rep.check("config-bytes-limit", r.Limited == app.RunFailed && strings.Contains(r.LimitedErr, "bytes billed"),
 		"run %v: %s", r.Limited, r.LimitedErr)
 

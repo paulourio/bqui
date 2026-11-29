@@ -71,6 +71,29 @@ var editorOptions = []editorOption{
 	{"sticky_scroll", "stickyScroll.enabled", false, asBool},
 	{"cursor_style", "cursorStyle", "line", oneOf("line", "block", "underline", "line-thin", "block-outline", "underline-thin")},
 	{"bracket_pair_colorization", "bracketPairColorization.enabled", true, asBool},
+	// Autocomplete: the completion list from bqpls while typing. The
+	// defaults are Monaco's own.
+	{"suggest_as_you_type", "quickSuggestions", quickSuggestionsDefault, asQuickSuggestions},
+	{"suggest_delay", "quickSuggestionsDelay", 10, intRange(0, 2000)},
+}
+
+// quickSuggestionsDefault is Monaco's: suggestions in code, not in
+// comments or strings.
+var quickSuggestionsDefault = map[string]any{"other": "on", "comments": "off", "strings": "off"}
+
+// asQuickSuggestions maps suggest_as_you_type: true keeps Monaco's
+// default, false turns the list off until Ctrl-Space asks for it.
+func asQuickSuggestions(v any) (any, error) {
+	b, ok := v.(bool)
+	if !ok {
+		return nil, fmt.Errorf("use true or false, not %v", v)
+	}
+
+	if b {
+		return quickSuggestionsDefault, nil
+	}
+
+	return false, nil
 }
 
 // EditorOptions maps the [ui.editor] table of the user file to Monaco editor
