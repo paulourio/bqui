@@ -16,7 +16,7 @@ import (
 
 const (
 	prefsWidth   = 520.0
-	prefsHeight  = 220.0
+	prefsHeight  = 430.0
 	prefsField   = 260.0
 	prefsPadding = 20.0
 )
@@ -26,6 +26,7 @@ type prefsWindow struct {
 	window  objc.ID
 	fields  []objc.ID // location, dataset
 	message objc.ID
+	compose *composePrefs
 }
 
 // PreferencesWindow is the Settings window, once shown (smoke checks).
@@ -56,6 +57,8 @@ func (s *Shell) ShowPreferences() {
 	for i, v := range []string{t.Location, t.DefaultDataset} {
 		appkit.SetString(s.prefs.fields[i], v)
 	}
+
+	s.showComposePrefs(s.prefs.compose)
 
 	appkit.SetString(s.prefs.message, "")
 	objc.Msg(s.prefs.message, "setLineBreakMode:", lineBreakWordWrap)
@@ -94,6 +97,7 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 
 	configButton := appkit.Button("Open bqlang Settings File", s.OpenUserConfig)
 
+	rows = append(rows, s.composeRows(p)...)
 	rows = append(rows,
 		[]objc.ID{appkit.GridEmptyCell(), p.message},
 		[]objc.ID{configButton, appkit.GridEmptyCell()},
@@ -125,6 +129,13 @@ func (s *Shell) applyPrefsWindow() {
 		return
 	}
 
+	if err := s.setComposeKeys(s.composePrefsKeys(s.prefs.compose)); err != nil {
+		s.prefs.setMessage("✕ Compose: " + err.Error())
+
+		return
+	}
+
+	s.showComposePrefs(s.prefs.compose)
 	s.prefs.setMessage("✓ Saved. Applies to the next run.")
 }
 

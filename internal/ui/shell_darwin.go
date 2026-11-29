@@ -588,6 +588,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Stop", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
 			{Title: "Compose…", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
+			s.composeAgentMenu(),
 			{},
 			{Title: "Format", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
 			{Title: "Fix All Lint Problems", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},

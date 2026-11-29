@@ -1,6 +1,7 @@
 package smoke
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/fakeacp"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -63,10 +66,18 @@ type composeResult struct {
 	Answer     composeBox
 	Discarding composeBox // the second edit under review
 	Discarded  composeBox // after Discard
-	Deletes    int        // session/delete calls the fake agent received
-	Prompts    []string
-	Shots      []string
-	Err        string
+
+	// Settings: the Compose section, the agents before and after Stop
+	// Agents Now, and Compose turned off from the menu.
+	PrefsAgent, PrefsKeepWarm, PrefsStatus string
+	PrefsAgents                            int
+	AgentsBefore, AgentsAfter              []compose.AgentStatus
+	OffFile, OffAgent                      string
+	OffBox                                 composeBox
+	Deletes                                int // session/delete calls the fake agent received
+	Prompts                                []string
+	Shots                                  []string
+	Err                                    string
 }
 
 // composeScript is the fake agent's turns, in the order the flow sends.
@@ -235,7 +246,45 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 		return r.Deletes >= 4
 	})
 
+	composeSettingsFlow(s, d, user)
+
 	return r
+}
+
+// composeSettingsFlow checks the Settings section, Stop Agents Now and
+// turning Compose off from the Query ▸ Compose Agent menu. The fake agent
+// is still warm from the flow above (keep_warm defaults to 30 min).
+func composeSettingsFlow(s *ui.Shell, d composeDriver, user string) {
+	r := d.r
+
+	onMain(s.ShowPreferences)
+	waitMain(loadTimeout, func() bool {
+		_, _, status, _ := s.ComposePrefsState()
+
+		return status != ""
+	})
+	onMain(func() {
+		r.PrefsAgent, r.PrefsKeepWarm, r.PrefsStatus, r.PrefsAgents = s.ComposePrefsState()
+		objc.Msg(s.PreferencesWindow(), "orderOut:", objc.Nil)
+	})
+
+	r.AgentsBefore = s.ComposeService().Agents(context.Background())
+
+	onMain(s.StopComposeAgents)
+	waitMain(loadTimeout, func() bool { return !s.ComposeService().Running() })
+	r.AgentsAfter = s.ComposeService().Agents(context.Background())
+
+	onMain(func() { s.SetComposeAgent("off") })
+
+	if b, err := os.ReadFile(user); err == nil {
+		r.OffFile = string(b)
+	}
+
+	onMain(func() { r.OffAgent = s.ComposeService().Settings().Agent })
+
+	d.probe("open", "")
+	r.OffBox = d.until(func(b composeBox) bool { return b.Phase == "stopped" })
+	d.probe("close", "")
 }
 
 // composeRunHeld runs from the query text during a review: nothing may
@@ -320,4 +369,12 @@ func composeChecks(rep *Report, r composeResult) {
 		!r.Discarded.Open && r.Discarded.Text == composeEdited,
 		"under review %q (%q), after discard open %v, text %q", r.Discarding.Phase, r.Discarding.Text, r.Discarded.Open, r.Discarded.Text)
 	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
+	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30 minutes" && r.PrefsAgents == 5 &&
+		strings.HasPrefix(r.PrefsStatus, "fake running, "),
+		"agent %q of %d, keep warm %q, status %q", r.PrefsAgent, r.PrefsAgents, r.PrefsKeepWarm, r.PrefsStatus)
+	rep.check("compose-stop-agents", len(r.AgentsBefore) == 1 && r.AgentsBefore[0].Bytes > 0 && len(r.AgentsAfter) == 0,
+		"before %+v, after %+v", r.AgentsBefore, r.AgentsAfter)
+	rep.check("compose-turned-off", strings.Contains(r.OffFile, "[ui.compose]\nagent = \"off\"\n") && r.OffAgent == "off" &&
+		r.OffBox.Phase == "stopped" && r.OffBox.Error != nil && r.OffBox.Error.Kind == "off",
+		"file %q, agent %q, box %q %+v", r.OffFile, r.OffAgent, r.OffBox.Phase, r.OffBox.Error)
 }

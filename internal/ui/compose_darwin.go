@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,7 +95,17 @@ func (s *Shell) applyComposeSettings(ui map[string]any) []string {
 		warnings = append(warnings, err.Error())
 	}
 
+	old := s.compose.Settings()
 	s.compose.Configure(set, rules)
+
+	if set.Agent == compose.AgentOff && old.Agent != compose.AgentOff {
+		s.Editor.compose.Disable(composeOffText)
+	}
+
+	// The Compose Agent menu lists the configured agents.
+	if !slices.Equal(compose.AgentChoices(set), compose.AgentChoices(old)) {
+		s.rebuildMenus()
+	}
 
 	return warnings
 }

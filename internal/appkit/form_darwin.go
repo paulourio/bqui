@@ -35,6 +35,72 @@ func Button(title string, fn func()) objc.ID {
 		objc.String(title), objc.NewTarget(func(objc.ID) { fn() }), objc.Sel(objc.ActionSelector))
 }
 
+// PopUp creates a pop-up button listing titles, with selected chosen.
+// onChange, when set, receives the index the user picks.
+func PopUp(titles []string, selected int, onChange func(index int)) objc.ID {
+	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), false)
+	for _, t := range titles {
+		objc.Msg(p, "addItemWithTitle:", objc.String(t))
+	}
+
+	SelectPopUp(p, selected)
+
+	if onChange != nil {
+		objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { onChange(PopUpIndex(p)) }))
+		objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
+	}
+
+	UseAutoLayout(p)
+
+	return p
+}
+
+// SetPopUpItems replaces a pop-up button's titles and selects selected.
+func SetPopUpItems(p objc.ID, titles []string, selected int) {
+	objc.Msg(p, "removeAllItems")
+
+	for _, t := range titles {
+		objc.Msg(p, "addItemWithTitle:", objc.String(t))
+	}
+
+	SelectPopUp(p, selected)
+}
+
+// SelectPopUp selects the item at index.
+func SelectPopUp(p objc.ID, index int) { objc.Msg(p, "selectItemAtIndex:", int64(index)) }
+
+// PopUpIndex is the selected item's index, -1 for none.
+func PopUpIndex(p objc.ID) int { return int(objc.Send[int64](p, "indexOfSelectedItem")) }
+
+// Checkbox creates a check box; onChange, when set, receives its state
+// when the user clicks it.
+func Checkbox(title string, on bool, onChange func(on bool)) objc.ID {
+	var b objc.ID
+
+	b = objc.Msg(objc.Cls("NSButton"), "checkboxWithTitle:target:action:", objc.String(title),
+		objc.NewTarget(func(objc.ID) {
+			if onChange != nil {
+				onChange(Checked(b))
+			}
+		}), objc.Sel(objc.ActionSelector))
+	SetChecked(b, on)
+
+	return b
+}
+
+// SetChecked sets a check box's state.
+func SetChecked(b objc.ID, on bool) {
+	state := int64(0)
+	if on {
+		state = 1 // NSControlStateValueOn
+	}
+
+	objc.Msg(b, "setState:", state)
+}
+
+// Checked reports whether a check box is on.
+func Checked(b objc.ID) bool { return objc.Send[int64](b, "state") == 1 }
+
 // SetDefaultButton makes Return trigger a button.
 func SetDefaultButton(button objc.ID) {
 	objc.Msg(button, "setKeyEquivalent:", objc.String("\r"))
