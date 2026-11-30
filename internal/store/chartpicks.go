@@ -226,9 +226,11 @@ func (d *DB) ClearChartPicks(ctx context.Context) error {
 
 // CleanResult reports a cleanup pass.
 type CleanResult struct {
-	Unused, Gone     int  // records deleted for each reason
-	Marked, Returned int  // gone marks set and cleared
-	Skipped          bool // the library scan was cut: no gone marks set, cleared or acted on
+	Unused, Gone     int // records deleted for each reason
+	Marked, Returned int // gone marks set and cleared
+	// Skipped: the library scan was cut, or found no query while the
+	// library has records; no gone marks were set, cleared or acted on.
+	Skipped bool
 }
 
 // CleanChartPicks deletes records unused for lim.Unused; then, when
@@ -236,6 +238,10 @@ type CleanResult struct {
 // since now, clears the mark of those present again, and deletes those
 // gone for lim.Gone. Each step works in transactions of lim.Batch rows.
 // Records of other libraries are only subject to the unused rule.
+//
+// A complete scan that found no query while library has records is
+// taken as incomplete (Skipped): a library folder that moved away or an
+// iCloud Documents switch leaves an empty folder, not deleted queries.
 func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[string]bool, complete bool,
 	now time.Time, lim ChartPicksLimits,
 ) (CleanResult, error) {
@@ -248,6 +254,15 @@ func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[st
 	res.Unused, err = d.deleteChartPicks(ctx, batch, `last_used <= ?`, now.Add(-lim.Unused).UnixMilli())
 	if err != nil {
 		return res, err
+	}
+
+	if complete && len(present) == 0 {
+		var n int
+		if err = d.db.QueryRowContext(ctx, `SELECT count(*) FROM chart_picks WHERE library = ?`, library).Scan(&n); err != nil {
+			return res, fmt.Errorf("store: clean chart picks: %w", err)
+		}
+
+		complete = n == 0
 	}
 
 	if !complete {

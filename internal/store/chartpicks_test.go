@@ -557,11 +557,13 @@ func TestCleanChartPicksBatches(t *testing.T) {
 	db, _ := openTest(t)
 	seedPicks(t, db, "lib", 7, testAt)
 
-	if res := clean(t, db, nil, true, testAt.Add(day), lim); res.Marked != 7 {
+	other := map[string]bool{"other": true}
+
+	if res := clean(t, db, other, true, testAt.Add(day), lim); res.Marked != 7 {
 		t.Fatalf("marked %+v", res)
 	}
 
-	if res := clean(t, db, nil, true, testAt.Add(31*day), lim); res.Gone != 7 || picksCount(t, db) != 0 {
+	if res := clean(t, db, other, true, testAt.Add(31*day), lim); res.Gone != 7 || picksCount(t, db) != 0 {
 		t.Fatalf("gone %+v", res)
 	}
 
@@ -581,5 +583,32 @@ func TestCleanChartPicksCancelled(t *testing.T) {
 
 	if _, err := db.CleanChartPicks(ctx, "lib", nil, true, testAt, DefaultChartPicksLimits); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestCleanChartPicksEmptyScan takes a complete scan that found no query
+// as incomplete while the library has records: nothing is marked. The
+// control is a scan that found one other query, which marks them all.
+func TestCleanChartPicksEmptyScan(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	// An empty library without records is a complete scan.
+	if res := clean(t, db, map[string]bool{}, true, testAt, lim); res.Skipped {
+		t.Fatalf("no records: %+v", res)
+	}
+
+	seedPicks(t, db, "lib", 3, testAt)
+
+	if res := clean(t, db, map[string]bool{}, true, testAt.Add(day), lim); res != (CleanResult{Skipped: true}) {
+		t.Fatalf("empty scan %+v", res)
+	}
+
+	if !goneSince(t, db, "f0").IsZero() {
+		t.Fatal("an empty scan marked a record")
+	}
+
+	if res := clean(t, db, map[string]bool{"x": true}, true, testAt.Add(day), lim); res.Marked != 3 {
+		t.Fatalf("control: %+v", res)
 	}
 }

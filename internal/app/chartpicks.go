@@ -415,6 +415,11 @@ func (c *ChartPicks) clean(ctx context.Context, j chartPicksJob) error {
 		return err
 	}
 
+	if res.Skipped && !scan.Truncated {
+		c.log.WarnContext(ctx, "chart picks cleanup: the library holds no query; gone queries are kept",
+			"library", j.lib.Name, "root", j.lib.Root)
+	}
+
 	c.log.InfoContext(ctx, "chart picks cleanup", "library", j.lib.Name, "unused", res.Unused, "gone", res.Gone,
 		"marked", res.Marked, "returned", res.Returned, "skipped", res.Skipped, "queries", len(scan.IDs))
 
