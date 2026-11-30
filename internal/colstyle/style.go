@@ -9,6 +9,7 @@ package colstyle
 import (
 	"slices"
 
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -87,25 +88,39 @@ var (
 	fractional = []string{results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric}
 )
 
-// kindInfo is one format's menu title and the column types it suits.
+// kindInfo is one format's menu title, the column types it suits and,
+// for numeric formats, its fixed form. Each fixed form is one entry here,
+// so changing it is a one-line change.
 type kindInfo struct {
 	kind  FormatKind
 	title string
 	types []string
+	spec  numfmt.Spec // numeric formats only
 }
 
-// kinds is the format table, in menu order.
+// kinds is the format table, in menu order. Examples are en-US; the Mac's
+// locale changes the separators and the currency layout.
 var kinds = []kindInfo{
-	{FormatBytes, "Data Size", numeric},
-	{FormatCurrency, "Currency (R$)", numeric},
-	{FormatQuantity, "Quantity", numeric},
-	{FormatPercent, "Percentage", numeric},
-	{FormatSI, "Compact (SI)", numeric},
-	{FormatNumber, "Number", numeric},
-	{FormatRatio, "Round Ratio", fractional},
-	{FormatYesNo, "Yes/No", []string{results.TypeBool, results.TypeInt64}},
-	{FormatLocalTime, "Local Time", []string{results.TypeTimestamp}},
-	{FormatDuration, "Duration (from ms)", numeric},
+	// 1572864 → "1.50 MiB", 512 → "512 B"
+	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC)},
+	// 1234.5 → "R$1,234.50"
+	{FormatCurrency, "Currency (R$)", numeric, numfmt.Currency("R$")},
+	// 1234.56 → "1,235"
+	{FormatQuantity, "Quantity", numeric, numfmt.Number().WithDecimals(0)},
+	// 0.125 → "12.5%", at most two decimals
+	{FormatPercent, "Percentage", numeric, numfmt.Percent()},
+	// 1234567 → "1.23M", three significant digits
+	{FormatSI, "Compact (SI)", numeric, numfmt.SI()},
+	// 1234.5678 → "1,234.57"
+	{FormatNumber, "Number", numeric, numfmt.Number().WithDecimals(2)},
+	// 0.123456 → "0.123", no grouping
+	{FormatRatio, "Round Ratio", fractional, numfmt.Number().WithDecimals(3).WithGrouping(false)},
+	// true or 1 → "Yes", false or 0 → "No"
+	{FormatYesNo, "Yes/No", []string{results.TypeBool, results.TypeInt64}, numfmt.Spec{}},
+	// TIMESTAMP in the Mac's time zone: "2024-01-01 21:04:05 -03"
+	{FormatLocalTime, "Local Time", []string{results.TypeTimestamp}, numfmt.Spec{}},
+	// 3723000 → "1h 02m 03s"
+	{FormatDuration, "Duration (from ms)", numeric, numfmt.Duration(numfmt.Millis, numfmt.Units)},
 }
 
 func lookup(k FormatKind) (kindInfo, bool) {
