@@ -646,8 +646,8 @@ func (b *builder) aggregateBands() {
 // orderGroups sorts group indexes into display order.
 func (b *builder) orderGroups(order []int, groups []Group) {
 	byX := func(x, y int) int {
-		if b.gValue != nil {
-			return cmp.Compare(b.gValue[x], b.gValue[y])
+		if b.gValue != nil { // built in exact ascending order (INT64 too)
+			return cmp.Compare(x, y)
 		}
 
 		return cmp.Compare(groups[x].Label, groups[y].Label)
@@ -1025,6 +1025,14 @@ func formatX(v float64, typ string, loc *time.Location, f numfmt.Spec) string {
 	case chart.TimeOfDayAxis:
 		return time.UnixMicro(us).UTC().Format("15:04:05.999999")
 	case chart.NumberAxis:
+	}
+
+	if typ == results.TypeInt64 && math.Abs(v) >= 1<<53 {
+		// A line places INT64 X on a float axis: from 2^53 on the value
+		// shown is not the exact one.
+		if s, rerr := roundedText(f, v); rerr == nil {
+			return "≈" + s
+		}
 	}
 
 	s, err := f.Format(numfmt.Float(v))

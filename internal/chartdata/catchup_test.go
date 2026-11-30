@@ -2,7 +2,10 @@ package chartdata
 
 import (
 	"context"
+	"math"
+	"math/rand/v2"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -119,5 +122,73 @@ func TestFailedCatchUpKeepsTheShownChart(t *testing.T) {
 	c, err := cu.Build(t.Context(), p.r, Options{Loaded: MaxRows, Complete: true})
 	if err != nil || p.shown.mem.reserved() != 0 || c.Rows.Charted != MaxRows {
 		t.Fatalf("catch-up: %v; shown holds %d", err, p.shown.mem.reserved())
+	}
+}
+
+// TestInt64BandsSortExactly: INT64 X past 2^53 sorts exactly both ways,
+// also on inputs large enough that ties in float64 would reorder.
+func TestInt64BandsSortExactly(t *testing.T) {
+	big := int64(1) << 53
+
+	var rows [][]any
+	for _, k := range rand.Perm(900) {
+		rows = append(rows, []any{big + int64(k), 1.0})
+	}
+
+	rows = append(rows, []any{int64(math.MaxInt64), 1.0}, []any{int64(math.MaxInt64 - 1), 1.0})
+	g := memGrid(fields("x:INT64", "v:FLOAT64"), rows)
+
+	for _, o := range []Order{XAsc, XDesc} {
+		c := build(t, g, Picks{Kind: Bar, X: "x", Y: []string{"v"}, Order: o})
+		if len(c.Groups) != 902 {
+			t.Fatalf("%v: %d groups", o, len(c.Groups))
+		}
+
+		for i, gr := range c.Groups {
+			k := i
+			if o == XDesc {
+				k = 901 - i
+			}
+
+			want := big + int64(k)
+
+			switch k {
+			case 900:
+				want = math.MaxInt64 - 1
+			case 901:
+				want = math.MaxInt64
+			}
+
+			if got := digitsOnly(gr.Label); got != strconv.FormatInt(want, 10) {
+				t.Fatalf("%v: group %d is %s, want %d", o, i, gr.Label, want)
+			}
+		}
+	}
+}
+
+func digitsOnly(s string) string {
+	out := []rune{}
+
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			out = append(out, r)
+		}
+	}
+
+	return string(out)
+}
+
+// TestFormatXOfLargeInt64: a line over INT64 X past 2^53 sits on a float
+// axis, so its hover header says "≈"; smaller values stay exact.
+func TestFormatXOfLargeInt64(t *testing.T) {
+	g := memGrid(fields("x:INT64", "v:FLOAT64"), [][]any{{int64(1)<<53 + 1, 1.0}, {int64(12345), 2.0}})
+	c := build(t, g, Picks{X: "x", Y: []string{"v"}})
+
+	if got := c.FormatX(c.Series[0].Points[1].X); got != "≈9,007,199,254,740,990" {
+		t.Fatalf("FormatX past 2^53 = %q", got)
+	}
+
+	if got := c.FormatX(12345); got != "12,345" {
+		t.Fatalf("FormatX(12345) = %q", got)
 	}
 }
