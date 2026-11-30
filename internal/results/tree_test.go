@@ -37,6 +37,47 @@ func TestTreeTruncatesHugeValues(t *testing.T) {
 	if !strings.Contains(tree[0].Display, "truncated") {
 		t.Error("huge value not truncated")
 	}
+
+	// The whole value stays reachable for copying.
+	if v := tree[0].Value(); len(v) != MaxInspectorRunes+10 {
+		t.Errorf("Value() is %d bytes", len(v))
+	}
+
+	// Control: a value at the cap is shown whole and keeps no copy.
+	tree = Tree(fields, []any{strings.Repeat("x", MaxInspectorRunes)})
+	if n := tree[0]; n.Full != "" || len(n.Value()) != MaxInspectorRunes {
+		t.Errorf("at the cap: Full %d bytes, Value %d bytes", len(n.Full), len(n.Value()))
+	}
+}
+
+func TestValuesText(t *testing.T) {
+	fields := []Field{
+		{Name: "id", Type: TypeInt64},
+		{Name: "user", Type: TypeStruct, Fields: []Field{{Name: "name", Type: TypeString}, {Name: "tier", Type: TypeString}}},
+		{Name: "tags", Type: TypeString, Repeated: true},
+		{Name: "none", Type: TypeString, Repeated: true},
+	}
+	tree := Tree(fields, []any{int64(7), []any{"Ana", nil}, []any{"a", "b"}, []any{}})
+
+	want := "id\t7\nuser.name\tAna\nuser.tier\tnull\ntags[0]\ta\ntags[1]\tb\nnone\t0 items\n"
+	if got, cut := ValuesText(tree, 1<<20); got != want || cut {
+		t.Errorf("got %q (cut %v), want %q", got, cut, want)
+	}
+
+	// At the limit: whole. One byte under: the last line is left out.
+	if got, cut := ValuesText(tree, len(want)); got != want || cut {
+		t.Errorf("at the limit: %q, cut %v", got, cut)
+	}
+
+	if got, cut := ValuesText(tree, len(want)-1); got != strings.TrimSuffix(want, "none\t0 items\n") || !cut {
+		t.Errorf("under the limit: %q, cut %v", got, cut)
+	}
+
+	// A cut value is written whole.
+	big := strings.Repeat("x", MaxInspectorRunes+10)
+	if got, _ := ValuesText(Tree([]Field{{Name: "s", Type: TypeString}}, []any{big}), 1<<20); got != "s\t"+big+"\n" {
+		t.Errorf("cut value: %d bytes", len(got))
+	}
 }
 
 func TestColumnPathFollowsSubLines(t *testing.T) {

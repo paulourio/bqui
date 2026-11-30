@@ -2,6 +2,7 @@ package results
 
 import (
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -13,7 +14,8 @@ type ValueNode struct {
 	Name     string // field name or "[i]"
 	Path     string // dotted path with indexes, e.g. "items[2].sku"
 	Type     string // GoogleSQL type ("ARRAY<STRUCT>", "STRING", ...)
-	Display  string // formatted value or a summary ("3 items", "4 fields")
+	Display  string // formatted value or a summary ("3 items", "4 fields"), cut at MaxInspectorRunes
+	Full     string // the whole formatted value when Display is cut ("" otherwise)
 	Null     bool
 	Children []ValueNode
 }
@@ -75,9 +77,61 @@ func elemNode(f Field, name, path string, v any) ValueNode {
 		return n
 	}
 
-	n.Display = truncateRunes(FormatValue(f.Type, v), MaxInspectorRunes)
+	full := FormatValue(f.Type, v)
+	if n.Display = truncateRunes(full, MaxInspectorRunes); n.Display != full {
+		n.Full = full // shares its bytes with Display's prefix for strings
+	}
 
 	return n
+}
+
+// Value returns the node's whole value as text: what Display shows, or
+// all of it when Display is cut.
+func (n *ValueNode) Value() string {
+	if n.Full != "" {
+		return n.Full
+	}
+
+	return n.Display
+}
+
+// ValuesText writes a value tree as text, one "path<TAB>value" line per
+// node without children (values whole, nulls as "null", empty arrays and
+// structs as their summary), in tree order. It stops before the line
+// that would take it past limit bytes and then reports cut.
+func ValuesText(tree []ValueNode, limit int) (text string, cut bool) {
+	var b strings.Builder
+
+	var walk func(ns []ValueNode) bool
+
+	walk = func(ns []ValueNode) bool {
+		for i := range ns {
+			n := &ns[i]
+			if len(n.Children) > 0 {
+				if !walk(n.Children) {
+					return false
+				}
+
+				continue
+			}
+
+			v := n.Value()
+			if b.Len()+len(n.Path)+len(v)+2 > limit {
+				return false
+			}
+
+			b.WriteString(n.Path)
+			b.WriteByte('\t')
+			b.WriteString(v)
+			b.WriteByte('\n')
+		}
+
+		return true
+	}
+
+	cut = !walk(tree)
+
+	return b.String(), cut
 }
 
 // truncateRunes cuts s after limit runes, scanning only that far (a 10 MiB
