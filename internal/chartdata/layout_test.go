@@ -135,6 +135,36 @@ func TestLinesOverBands(t *testing.T) {
 	}
 }
 
+func TestLinesEdgeCases(t *testing.T) {
+	// One X value (a zero-span domain) and zero pixel columns.
+	g := memGrid(fields("x:INT64", "y:FLOAT64"), [][]any{{int64(5), 1.0}, {int64(5), 2.0}})
+	c := build(t, g, Picks{X: "x", Y: []string{"y"}})
+
+	for _, cols := range []int{800, 0} {
+		lines, _, err := c.Lines(t.Context(), cols)
+		if err != nil || len(lines) != 1 || len(lines[0].Segments) != 1 || lines[0].Segments[0][0] != (chart.Point{X: 5, Y: 3}) {
+			t.Fatalf("%d columns: %+v, %v", cols, lines, err)
+		}
+	}
+
+	// A series longer than one chunk joins into one segment that keeps its
+	// ends.
+	var ps []chart.Point
+	for i := range 3*linesChunk + 5 {
+		ps = append(ps, chart.Point{X: float64(i), Y: float64(i % 3)})
+	}
+
+	lines, down, err := lineChart(ps).Lines(t.Context(), 100)
+	if err != nil || !down || len(lines[0].Segments) != 1 || lines[0].Read != len(ps) {
+		t.Fatalf("long series: %d segments, read %d, %v", len(lines[0].Segments), lines[0].Read, err)
+	}
+
+	seg := lines[0].Segments[0]
+	if seg[0].X != 0 || seg[len(seg)-1].X != float64(len(ps)-1) || len(seg) > 4*(100+2)+4*4 {
+		t.Fatalf("long series: %d points from %v to %v", len(seg), seg[0], seg[len(seg)-1])
+	}
+}
+
 func barChart(kind Kind, groups, series int) *Chart {
 	c := &Chart{Kind: kind, Groups: make([]Group, groups)}
 	for range series {
