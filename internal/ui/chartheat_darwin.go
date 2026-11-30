@@ -25,6 +25,9 @@ type heatCache struct {
 	key    heatKey
 	img    objc.ID
 	colors [heatSteps]objc.ID // retained, for the cells, legend and hover
+	// renders counts the images drawn over the pane's life (kept by
+	// release), for smoke checks.
+	renders int
 }
 
 type heatKey struct {
@@ -43,7 +46,7 @@ func (h *heatCache) release() {
 		objc.Release(c)
 	}
 
-	*h = heatCache{}
+	*h = heatCache{renders: h.renders}
 }
 
 // heatAnchors are the shown heatmap's anchors in its colour mode (ok
@@ -135,6 +138,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 
 	p.heatImg.release()
 	p.heatImg.key = key
+	p.heatImg.renders++
 
 	for k, rgb := range heatColors(key.stops) {
 		p.heatImg.colors[k] = objc.Retain(appkit.RGB(rgb.R, rgb.G, rgb.B, 1))
@@ -162,6 +166,10 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 
 	return p.heatImg.img
 }
+
+// HeatRenders counts the times the pane drew a heatmap's cells into
+// its cached image (smoke checks).
+func (p *ChartPane) HeatRenders() int { return p.heatImg.renders }
 
 // backingScale is the device pixels a point of v's window has (2 when v
 // has no window yet).

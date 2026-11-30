@@ -221,15 +221,20 @@ func renderChart(s *ui.Shell) {
 }
 
 // chartShot captures the pane over the window's background (the pane
-// draws none of its own around the plot), in the window's appearance.
-func chartShot(s *ui.Shell, dir, name string, r *chartResult) {
+// draws none of its own around the plot), in the window's appearance,
+// and tells record how it went.
+func chartShot(s *ui.Shell, dir, name string, record func(name string, err error)) {
 	renderChart(s)
 
 	frame := objc.Msg(objc.Msg(s.Window, "contentView"), "superview")
 	v := s.Chart.View
 	rect := objc.Send[appkit.Rect](v, "convertRect:toView:", objc.Send[appkit.Rect](v, "bounds"), frame)
+	record(name, appkit.WriteRegionPNG(frame, rect, filepath.Join(dir, name)))
+}
 
-	if err := appkit.WriteRegionPNG(frame, rect, filepath.Join(dir, name)); err != nil {
+// shot records a screenshot's outcome (chartShot's record).
+func (r *chartResult) shot(name string, err error) {
+	if err != nil {
 		r.Shots = append(r.Shots, "✕ "+name+": "+err.Error())
 	} else {
 		r.Shots = append(r.Shots, name)
@@ -237,11 +242,11 @@ func chartShot(s *ui.Shell, dir, name string, r *chartResult) {
 }
 
 // chartShots captures the pane in light and dark.
-func chartShots(s *ui.Shell, dir, name string, r *chartResult) {
+func chartShots(s *ui.Shell, dir, name string, record func(name string, err error)) {
 	for _, look := range []struct{ suffix, appearance string }{{"", "NSAppearanceNameAqua"}, {"-dark", "NSAppearanceNameDarkAqua"}} {
 		objc.Msg(s.Window, "setAppearance:", objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String(look.appearance)))
 		layoutWindow(s.Window)
-		chartShot(s, dir, name+look.suffix+".png", r)
+		chartShot(s, dir, name+look.suffix+".png", record)
 	}
 
 	objc.Msg(s.Window, "setAppearance:", objc.Nil)
@@ -254,7 +259,7 @@ func chartAuto(s *ui.Shell, dir string, r *chartResult) error {
 	}
 
 	onMain(func() {
-		chartShots(s, dir, "pane-chart-line", r)
+		chartShots(s, dir, "pane-chart-line", r.shot)
 
 		c, _ := s.Chart.Built()
 		r.Auto = s.Chart.Resolved()
@@ -314,11 +319,11 @@ func chartHoverLine(s *ui.Shell, dir string, r *chartResult) error {
 			r.WantTotal = gridTotalAt(s, c, i, want)
 		}
 
-		chartShot(s, dir, "pane-chart-hover.png", r)
+		chartShot(s, dir, "pane-chart-hover.png", r.shot)
 		objc.Msg(s.Window, "setAppearance:", objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String("NSAppearanceNameAqua")))
 		layoutWindow(s.Window)
 		hoverAt(s, pt)
-		chartShot(s, dir, "pane-chart-hover-light.png", r)
+		chartShot(s, dir, "pane-chart-hover-light.png", r.shot)
 		objc.Msg(s.Window, "setAppearance:", objc.Nil)
 		layoutWindow(s.Window)
 
@@ -391,8 +396,8 @@ func chartBar(s *ui.Shell, dir string, r *chartResult) error {
 		r.BarHoverGroup = h.Group
 		renderChart(s)
 		r.BarRects = s.Chart.Frame().Rects
-		chartShots(s, dir, "pane-chart-bar", r)
-		chartShot(s, dir, "pane-chart-hover-bar.png", r)
+		chartShots(s, dir, "pane-chart-bar", r.shot)
+		chartShot(s, dir, "pane-chart-hover-bar.png", r.shot)
 		s.Chart.MouseExited()
 	})
 
@@ -418,7 +423,7 @@ func chartMissing(s *ui.Shell, dir string, r *chartResult) error {
 		r.MissingNote = s.Chart.Notes()
 		y := s.Chart.YPicker()
 		r.MissingTitles = appkit.PopUpTitles(y)
-		chartShot(s, dir, "pane-chart-missing.png", r)
+		chartShot(s, dir, "pane-chart-missing.png", r.shot)
 
 		if i := slices.Index(r.MissingTitles, "✕ orders (missing)"); i >= 0 {
 			appkit.ChoosePopUpItem(y, i)
@@ -438,7 +443,7 @@ func chartMissing(s *ui.Shell, dir string, r *chartResult) error {
 
 	onMain(func() {
 		r.NoXMessage, r.NoXButton = s.Chart.Message()
-		chartShot(s, dir, "pane-chart-missing-x.png", r)
+		chartShot(s, dir, "pane-chart-missing-x.png", r.shot)
 		_, gen = s.Chart.Built()
 		s.Chart.UseAutomatic()
 	})
@@ -573,7 +578,7 @@ func chartToolbarFit(s *ui.Shell, dir string, r *chartResult) error {
 	onMain(func() {
 		r.ToolbarNarrow = check(1)
 		objc.Msg(s.Window, "setAppearance:", objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String("NSAppearanceNameAqua")))
-		chartShot(s, dir, "pane-chart-narrow.png", r)
+		chartShot(s, dir, "pane-chart-narrow.png", r.shot)
 		objc.Msg(s.Window, "setAppearance:", objc.Nil)
 		objc.Msg(s.Window, "setFrame:display:", frame, true)
 	})
@@ -814,7 +819,7 @@ func chartPalette(s *ui.Shell, dir string, r *chartResult) error {
 		s.SetChartPalette(1) // Okabe–Ito
 		r.PaletteNote = cb()
 		r.PaletteBuilds = s.Chart.Builds() - builds
-		chartShots(s, dir, "pane-chart-okabe-ito", r)
+		chartShots(s, dir, "pane-chart-okabe-ito", r.shot)
 		s.SetChartPalette(0)
 	})
 

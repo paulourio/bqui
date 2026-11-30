@@ -785,6 +785,22 @@ func (p *ChartPane) XValueAt(x float64) float64 {
 	return p.layout.x.Scale.Value(x - p.layout.plot.Origin.X)
 }
 
+// HeatLegend is the drawn heatmap's legend text ("" for none).
+func (p *ChartPane) HeatLegend() string { return p.layout.heatLegend }
+
+// BandPoint is the canvas point at the middle of X group g at value v on
+// the drawn Band chart (smoke checks): on a heatmap, v is a row.
+func (p *ChartPane) BandPoint(g int, v float64) appkit.Point {
+	l := p.layout
+	if l.chart != nil && l.chart.Kind == chartdata.Heatmap {
+		c := l.cellRect(g, int(v))
+
+		return appkit.Point{X: c.Origin.X + c.Size.Width/2, Y: c.Origin.Y + c.Size.Height/2}
+	}
+
+	return appkit.Point{X: l.xPos(l.chart, float64(g)), Y: l.yPos(v)}
+}
+
 // SetPicks applies picks as the toolbar would (smoke checks).
 func (p *ChartPane) SetPicks(pk chartdata.Picks) { p.setPicks(pk) }
 
