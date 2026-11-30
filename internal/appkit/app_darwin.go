@@ -79,8 +79,25 @@ var (
 func SharedApplication() objc.ID {
 	app := objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
 	objc.Send[bool](app, "setActivationPolicy:", activationPolicyRegular)
+	trimSystemMenuItems()
 
 	return app
+}
+
+// trimSystemMenuItems stops AppKit from adding items bqui has no use
+// for: Start Dictation and Emoji & Symbols in the Edit menu, and the
+// window-tab items in View and Window (bqui opens real windows, not tabs).
+// It must run before the main menu is installed.
+func trimSystemMenuItems() {
+	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
+	yes := objc.Msg(objc.Cls("NSNumber"), "numberWithBool:", true)
+
+	for _, key := range []string{"NSDisabledDictationMenuItem", "NSDisabledCharacterPaletteMenuItem"} {
+		objc.Msg(defaults, "registerDefaults:",
+			objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", yes, objc.String(key)))
+	}
+
+	objc.Msg(objc.Cls("NSWindow"), "setAllowsAutomaticWindowTabbing:", false)
 }
 
 // SetDelegate installs d as NSApp's delegate. The delegate lives for the
