@@ -9,7 +9,7 @@ import "testing"
 func TestChunkCacheBytesBindBeforeCount(t *testing.T) {
 	const chunks = 300
 
-	g, _ := wideGridIn(newBudget[int, [][]any](chunkCacheBytes), newBudget[int64, *renderedRow](rowCacheBytes), chunks, 8, 1)
+	g, _ := wideGridIn(newBudget[int, *chunk](chunkCacheBytes), newBudget[int64, *renderedRow](rowCacheBytes), chunks, 8, 1)
 	defer g.Release()
 
 	for ci := range int64(chunks) {

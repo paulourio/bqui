@@ -124,28 +124,14 @@ func (s storageSession) LineCounts(fields []results.Field, raw []byte) ([]int, e
 	return results.RecordLines(fields, rec)
 }
 
-// storageChunkRows bounds the rows of a grid chunk over Storage batches:
-// larger batches are split, so a cache miss decodes at most this many
-// rows. Batches up to it stay one chunk.
-const storageChunkRows = 16384
-
-// newStorageSpill creates the spill store for a session's batches: rows
-// are decoded on demand, and ingest counts lines straight from Arrow when
-// the session supports it, so each batch is decoded only on cache misses.
-// Batches over storageChunkRows rows become several chunks.
+// newStorageSpill creates the spill store for a session's batches. A grid
+// over it caches each batch as its Arrow record and builds rows a block
+// at a time when they are read (results.WithRecordDecoder), so a cache
+// miss decodes the record and one block, however large the batch. Ingest
+// counts lines straight from Arrow when the session supports it, so a
+// batch is decoded only on cache misses.
 func newStorageSpill(dir string, sess StorageSession, fields []results.Field) (*results.SpillStore, error) {
-	opts := []results.SpillOption{results.WithRowSplit(storageChunkRows, func(raw []byte, lo, hi int) ([][]any, error) {
-		rec, err := sess.DecodeRecord(raw)
-		if err != nil {
-			return nil, err
-		}
-		defer rec.Release()
-
-		part := rec.NewSlice(int64(lo), int64(hi))
-		defer part.Release()
-
-		return results.RowsFromRecord(fields, part)
-	})}
+	opts := []results.SpillOption{results.WithRecordDecoder(sess.DecodeRecord)}
 
 	if lc, ok := sess.(lineCounter); ok {
 		opts = append(opts, results.WithLineCounter(func(raw []byte) ([]int, error) {
@@ -519,10 +505,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	}
 
 	// Publish the result without its first page: the rows are decoded
-	// below and kept by the grid, so the generic JSON tree would only
-	// stay alive as long as the run.
+	// below and kept by the grid, so the raw JSON would only stay alive
+	// as long as the run.
 	pub := *res
-	pub.Rows = nil
+	pub.RawRows = nil
 
 	r.update(func(s *RunSnapshot) {
 		s.Result = &pub
@@ -542,7 +528,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 	fields := results.FieldsFromREST(res.Schema.Fields)
 
-	rows, err := bq.DecodeRows(res.Schema.Fields, res.Rows)
+	// Count the first page without decoding it: only an inline result
+	// shows these rows. Storage results read the destination table, and
+	// the REST sink checks the page as it counts its lines.
+	inline, err := bq.CountRows(res.RawRows)
 	if err != nil {
 		return err
 	}
@@ -550,8 +539,8 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	r.update(func(s *RunSnapshot) { s.TotalRows = int64(res.TotalRows) }) //nolint:gosec // row counts fit int64
 
 	switch {
-	case !res.RowsSkipped && uint64(len(rows)) >= res.TotalRows:
-		return rn.memoryResult(r, fields, rows, "inline")
+	case !res.RowsSkipped && uint64(inline) >= res.TotalRows: //nolint:gosec // a count is never negative
+		return rn.inlineResult(r, fields, res)
 	case rn.opts.Storage != nil && res.Destination != nil:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
 	case res.Job != nil && res.RowsSkipped:
@@ -563,15 +552,20 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), page.Rows, page.PageToken)
 	case res.Job != nil:
-		first, err := bq.EncodeRows(res.Rows)
-		if err != nil {
-			return err
-		}
-
-		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), first, res.PageToken)
+		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), res.RawRows, res.PageToken)
 	default:
-		return rn.memoryResult(r, fields, rows, "inline")
+		return rn.inlineResult(r, fields, res)
 	}
+}
+
+// inlineResult shows the first page as the whole result.
+func (rn *Runner) inlineResult(r *Run, fields []results.Field, res *bq.QueryResult) error {
+	rows, err := bq.NewRowDecoder(res.Schema.Fields).Decode(res.RawRows)
+	if err != nil {
+		return err
+	}
+
+	return rn.memoryResult(r, fields, rows, "inline")
 }
 
 func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, source string) error {
@@ -610,7 +604,11 @@ type restSink struct {
 func newRESTSink(dir string, fields []results.Field, schema []*bigquery.TableFieldSchema, log *slog.Logger) restSink {
 	dec := bq.NewRowDecoder(schema)
 
-	spill, err := results.NewSpillStore(dir, dec.Decode)
+	// Ingest counts lines from the JSON without decoding rows; a chunk is
+	// decoded only on a cache miss.
+	spill, err := results.NewSpillStore(dir, dec.Decode, results.WithLineCounter(func(raw []byte) ([]int, error) {
+		return dec.LineCounts(raw, results.MaxLinesPerRow)
+	}))
 	if err != nil {
 		log.Warn("REST results stay in memory", slog.Any("error", err))
 

@@ -172,11 +172,16 @@ func (*smokeNestedBackend) Query(context.Context, bq.QueryRequest) (*bq.QueryRes
 		}},
 	}
 
+	raw, err := bq.EncodeRows(rows)
+	if err != nil {
+		return nil, err
+	}
+
 	return &bq.QueryResult{
 		Statement: "SELECT",
 		Schema:    schema,
 		TotalRows: uint64(len(rows)),
-		Rows:      rows,
+		RawRows:   raw,
 	}, nil
 }
 

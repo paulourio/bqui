@@ -71,14 +71,18 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 	ts := TokenSource(tp)
 	clientOpts := append([]option.ClientOption{option.WithTokenSource(ts)}, opts.ClientOptions...)
 
-	svc, err := bigquery.NewService(ctx, clientOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("bq: new service: %w", err)
-	}
-
+	// One client, its response bodies bounded (boundedTransport), serves
+	// both the generated service and the raw requests.
 	raw, err := newRawHTTPClient(ctx, clientOpts)
 	if err != nil {
 		return nil, err
+	}
+
+	raw.Transport = boundedTransport{base: raw.Transport}
+
+	svc, err := bigquery.NewService(ctx, append(clientOpts, option.WithHTTPClient(raw))...)
+	if err != nil {
+		return nil, fmt.Errorf("bq: new service: %w", err)
 	}
 
 	return &Client{svc: svc, raw: raw, project: opts.Project, location: opts.Location, tokens: ts}, nil

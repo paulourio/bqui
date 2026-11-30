@@ -7,6 +7,7 @@ import (
 	"errors"
 	"iter"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +190,7 @@ func TestRunnerErrorsCancelAndDDL(t *testing.T) {
 	}
 }
 
-// fakeStorage serves the fake orders rows as JSON blobs (instead of Arrow) to
+// fakeStorage serves the fake orders rows as JSON blobs (instead of IPC) to
 // exercise the spill path without a gRPC server.
 type fakeStorage struct {
 	rows    int
@@ -215,8 +216,31 @@ func (f fakeStorage) RawBatches(ctx context.Context) iter.Seq2[bqstorage.RawBatc
 	}
 }
 
-func (f fakeStorage) DecodeRecord([]byte) (arrow.RecordBatch, error) {
-	return nil, errors.New("fake storage has no Arrow records")
+// DecodeRecord returns the blob's orders as the Arrow record the Storage
+// path would read, built from the first order id and the row count.
+func (f fakeStorage) DecodeRecord(raw []byte) (arrow.RecordBatch, error) {
+	var rows []*bigquery.TableRow
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+
+	start := 0
+
+	if len(rows) > 0 {
+		id, ok := rows[0].F[0].V.(string)
+		if !ok {
+			return nil, errors.New("fake storage: order id is not a string")
+		}
+
+		n, err := strconv.Atoi(id)
+		if err != nil {
+			return nil, err
+		}
+
+		start = n - 1
+	}
+
+	return fakeOrdersBatch(FakeOrdersArrowSchema(), start, len(rows))
 }
 
 func (f fakeStorage) Schema() *arrow.Schema { return nil }
@@ -410,7 +434,7 @@ func (b *arrowNestedBackend) Query(ctx context.Context, req bq.QueryRequest) (*b
 	}
 
 	res.Schema = b.schema
-	res.Rows = nil
+	res.RawRows = nil
 	res.TotalRows = 3
 	res.Destination = &bq.TableRef{Project: FakeProject, Dataset: "_anon", Table: "nested_arrow"}
 
@@ -651,16 +675,30 @@ func TestRunCloseReleasesGridCaches(t *testing.T) {
 	}
 }
 
-// TestStorageSpillSplitsHugeBatches checks that a batch over
-// storageChunkRows rows becomes several chunks that read exactly like the
-// whole batch.
-func TestStorageSpillSplitsHugeBatches(t *testing.T) {
-	const rows = 40_000 // 3 chunks: 13334, 13333, 13333 rows
+// recordCountingSession counts the session's record decodes outside
+// ingest (fixtureSession counts lines with its own decoder).
+type recordCountingSession struct {
+	fixtureSession
+
+	records *int
+}
+
+func (s recordCountingSession) DecodeRecord(raw []byte) (arrow.RecordBatch, error) {
+	*s.records++
+
+	return s.fixtureSession.DecodeRecord(raw)
+}
+
+// TestStorageHugeBatchReadsOneRecord checks that a 100k-row batch is one
+// record chunk: reading every row decodes the record once, and rows and
+// lines equal a whole-batch row decode, across the old split edges too.
+func TestStorageHugeBatchReadsOneRecord(t *testing.T) {
+	const rows = 100_000
 
 	sc, sm, raws := storageFixture(t, 1, rows)
 	fields := storageFields()
 
-	build := func(spill *results.SpillStore, err error) (*results.Grid, *countingStore) {
+	build := func(spill *results.SpillStore, err error) *results.Grid {
 		t.Helper()
 
 		if err != nil {
@@ -669,8 +707,7 @@ func TestStorageSpillSplitsHugeBatches(t *testing.T) {
 
 		t.Cleanup(func() { _ = spill.Close() })
 
-		cs := &countingStore{ChunkStore: spill}
-		g := results.NewGrid(fields, cs)
+		g := results.NewGrid(fields, spill)
 
 		if err := results.AppendSpilled(g, spill, raws[0]); err != nil {
 			t.Fatal(err)
@@ -678,55 +715,46 @@ func TestStorageSpillSplitsHugeBatches(t *testing.T) {
 
 		g.Finish(nil)
 
-		return g, cs
+		return g
 	}
 
-	split, splitLoads := build(newStorageSpill(t.TempDir(), fixtureSession{sc: sc, schemaMsg: sm}, fields))
-	whole, wholeLoads := build(results.NewSpillStore(t.TempDir(), decodeRawRows(sc, sm, fields)))
+	var records int
 
-	// The first and last rows are in different chunks only when split.
-	for _, row := range []int64{0, rows - 1} {
-		if _, err := split.Row(row); err != nil {
-			t.Fatal(err)
-		}
+	got := build(newStorageSpill(t.TempDir(), recordCountingSession{fixtureSession{sc: sc, schemaMsg: sm}, &records}, fields))
+	want := build(results.NewSpillStore(t.TempDir(), decodeRawRows(sc, sm, fields)))
 
-		if _, err := whole.Row(row); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if splitLoads.loads != 2 || wholeLoads.loads != 1 {
-		t.Fatalf("loads: split %d, whole %d; want 2 and 1", splitLoads.loads, wholeLoads.loads)
-	}
-
-	nRows, lines, _ := whole.Size()
-	if r, l, _ := split.Size(); r != nRows || l != lines {
-		t.Fatalf("size %d/%d split vs %d/%d whole", r, l, nRows, lines)
+	nRows, lines, _ := want.Size()
+	if r, l, _ := got.Size(); r != nRows || l != lines || r != rows {
+		t.Fatalf("size %d/%d vs %d/%d whole", r, l, nRows, lines)
 	}
 
 	for row := range nRows {
-		rw, _ := whole.Row(row)
-		if rs, err := split.Row(row); err != nil || !reflect.DeepEqual(rs, rw) {
-			t.Fatalf("row %d differs across the split (err %v)", row, err)
+		rw, _ := want.Row(row)
+		if rg, err := got.Row(row); err != nil || !reflect.DeepEqual(rg, rw) {
+			t.Fatalf("row %d differs (err %v)", row, err)
 		}
 	}
 
-	// Every cell of the lines around the chunk boundaries.
-	for _, boundary := range []int64{13_334, 26_667} {
-		first, err := whole.FirstLine(boundary - 2)
+	if records != 1 || got.ChunkLoads() != 1 {
+		t.Fatalf("full scan: %d record decodes, %d chunk loads; want 1 of each", records, got.ChunkLoads())
+	}
+
+	// Every cell of the lines around the old split edges (16,384 rows).
+	for _, edge := range []int64{16_384, 32_768} {
+		first, err := want.FirstLine(edge - 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		last, err := whole.FirstLine(boundary + 2)
+		last, err := want.FirstLine(edge + 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		for line := first; line < last; line++ {
-			cw, _, _ := whole.LineCells(line, nil)
-			if cs, _, err := split.LineCells(line, nil); err != nil || !reflect.DeepEqual(cs, cw) {
-				t.Fatalf("line %d differs across the split (err %v)", line, err)
+			cw, _, _ := want.LineCells(line, nil)
+			if cg, _, err := got.LineCells(line, nil); err != nil || !reflect.DeepEqual(cg, cw) {
+				t.Fatalf("line %d differs (err %v)", line, err)
 			}
 		}
 	}

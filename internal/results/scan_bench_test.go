@@ -20,7 +20,7 @@ func BenchmarkScanRowsSpilled1M(b *testing.B) {
 	defer sp.Close()
 
 	g := newGridIn([]Field{{Name: "id", Type: TypeInt64}, {Name: "v", Type: TypeFloat64}}, sp,
-		newBudget[int, [][]any](1), newBudget[int64, *renderedRow](1))
+		newBudget[int, *chunk](1), newBudget[int64, *renderedRow](1))
 
 	chunk := make([][]any, blob)
 

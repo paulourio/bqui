@@ -181,7 +181,7 @@ func TestQueryPollsUntilCompleteAndAttachesJob(t *testing.T) {
 		t.Errorf("polls = %d, progress = %d", f.polls.Load(), progress)
 	}
 
-	rows, err := DecodeRows(res.Schema.Fields, res.Rows)
+	rows, err := DecodeRowsJSON(res.Schema.Fields, res.RawRows)
 	if err != nil || len(rows) != 1 || rows[0][0] != int64(7) {
 		t.Fatalf("rows = %v, %v", rows, err)
 	}

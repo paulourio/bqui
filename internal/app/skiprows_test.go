@@ -22,7 +22,7 @@ func (b *skipBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.Query
 
 	res, err := b.FakeBackend.Query(ctx, req)
 	if res != nil && res.Schema != nil && req.SkipJobRows {
-		res.Rows, res.PageToken, res.RowsSkipped = nil, "", true
+		res.RawRows, res.PageToken, res.RowsSkipped = nil, "", true
 		if b.dest {
 			res.Destination = &bq.TableRef{Project: FakeProject, Dataset: "_anon", Table: "anon_skip"}
 		}
