@@ -188,6 +188,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	kys := keysFlow(s)
 	phase("keys user")
 	kus := keysUserFlow(s)
+	phase("query slots")
+	qsl := querySlotsFlow(s)
 	phase("zoom")
 	zm := zoomFlow(s)
 	phase("doc tables") // after zoom: both end with Reset Layout
@@ -261,6 +263,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		runAgainChecks(rep, ra)
 		keysChecks(rep, kys)
 		keysUserChecks(rep, kus)
+		querySlotsChecks(rep, qsl)
 		zoomChecks(rep, zm)
 		composeChecks(rep, cm)
 		docTablesChecks(rep, dt)

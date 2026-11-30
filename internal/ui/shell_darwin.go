@@ -529,6 +529,8 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Run Statement at Cursor", Symbol: "text.line.first.and.arrowtriangle.forward", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
 			{Title: "Stop", Symbol: "stop.fill", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
+			s.openQuerySubmenu(),
+			{},
 			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
 			s.composeAgentMenu(),
 			{},
