@@ -34,7 +34,8 @@ func storageCounts(ph *phaseRun, s0 app.FakeStorageStats) {
 	ph.count("storage_batches", s.Batches-s0.Batches)
 	ph.count("storage_bytes", s.Bytes-s0.Bytes)
 	ph.count("line_count_calls", s.LineCounts-s0.LineCounts)
-	ph.count("decode_calls", s.DecodeRows-s0.DecodeRows)
+	// Batch decodes of either kind: split chunks decode Arrow records.
+	ph.count("decode_calls", s.DecodeRows-s0.DecodeRows+s.DecodeRecords-s0.DecodeRecords)
 }
 
 func storageStats() app.FakeStorageStats {
@@ -96,6 +97,7 @@ func (pr *profiler) queryPhase(s *ui.Shell, name, sql, source string, want int64
 		ph.count("rows", rows)
 		ph.count("lines", lines)
 		ph.cacheCounts(runGrid(run))
+		ph.count("chunk_loads", chunkLoads(runGrid(run))) // a new grid starts at 0
 		storageCounts(ph, s0)
 
 		return nil, fmt.Sprintf("rows=%d lines=%d source=%s", rows, lines, run.Snapshot().Source)
@@ -120,10 +122,11 @@ func (pr *profiler) gridPhases(s *ui.Shell, suffix string, run *app.Run, pid str
 
 	phase := func(name string, fn func(ph *phaseRun) ([]time.Duration, string)) {
 		pr.phase(name+suffix, func(ph *phaseRun) ([]time.Duration, string) {
-			s0 := storageStats()
+			s0, l0 := storageStats(), chunkLoads(runGrid(run))
 			ops, note := fn(ph)
 
 			ph.cacheCounts(runGrid(run))
+			ph.count("chunk_loads", chunkLoads(runGrid(run))-l0)
 
 			if suffix != "" {
 				storageCounts(ph, s0)
