@@ -1,0 +1,168 @@
+//go:build darwin
+
+package smoke
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+// querySlotsResult captures ⌘1 … ⌘9 sent as real key events: the window's
+// keymap must take them before Monaco and the Workbooks tree do, and a
+// slot with a query moves the focus to the editor.
+type querySlotsResult struct {
+	Menu  []string // the keys Query ▸ Open Query's items show
+	Names []string // the new workbook's queries, as the tree shows them
+
+	Editor2 slotPress // ⌘2 in the editor
+	Tree1   slotPress // ⌘1 in the Workbooks tree
+	Empty3  slotPress // ⌘3 in the tree with two queries: nothing opens
+	Stray   string    // a modal, sheet or panel left open
+
+	Err string
+}
+
+// slotPress is one slot key press: the query open afterwards and where
+// the focus was just before the key, in the same main-thread turn right
+// after it (what the key handler did), and once the wait ended.
+type slotPress struct {
+	Open                          string
+	TreeBefore                    bool // the Workbooks tree had the focus
+	EditorAfterKey, EditorAtLater bool // the editor had the focus
+}
+
+func (p slotPress) String() string {
+	return fmt.Sprintf("open %q, tree focused before %v, editor focused after the key %v, later %v",
+		p.Open, p.TreeBefore, p.EditorAfterKey, p.EditorAtLater)
+}
+
+// openQueryItemKey returns the key Query ▸ Open Query ▸ item shows, as
+// menuKey does. Main thread.
+func openQueryItemKey(s *ui.Shell, item string) string {
+	open := mainMenuItem(s, "Query", "Open Query")
+	if open == objc.Nil || objc.Msg(open, "submenu") == objc.Nil {
+		return "missing"
+	}
+
+	return itemKey(objc.Msg(objc.Msg(open, "submenu"), "itemWithTitle:", objc.String(item)))
+}
+
+// editorFocused reports whether the editor's web view, or a view inside
+// it, is the main window's first responder. Main thread.
+func editorFocused(s *ui.Shell) bool {
+	fr := objc.Msg(s.Window, "firstResponder")
+
+	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
+		objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
+}
+
+// querySlotsFlow makes a workbook with two queries (⇧⌘N, then New Query),
+// so the slots do not depend on what earlier flows created, and presses
+// the slot keys with the editor and then the tree focused.
+func querySlotsFlow(s *ui.Shell) querySlotsResult {
+	var (
+		r  querySlotsResult
+		wb string
+	)
+
+	onMain(func() {
+		for n := 1; n <= app.QuerySlots; n++ {
+			r.Menu = append(r.Menu, openQueryItemKey(s, "Open Query "+strconv.Itoa(n)))
+		}
+
+		s.NewWorkbook()
+
+		q, ok := s.Workspace.CurrentQuery()
+		if !ok {
+			r.Err = "New Workbook opened no library query"
+
+			return
+		}
+
+		wb = q.Workbook
+		s.NewQueryIn(wb)
+		r.Names = s.Workbooks.Queries(wb)
+	})
+
+	if r.Err == "" && len(r.Names) != 2 {
+		r.Err = fmt.Sprintf("workbook %s shows %q, want two queries", wb, r.Names)
+	}
+
+	if r.Err != "" {
+		return r
+	}
+
+	current := func() string {
+		q, _ := s.Workspace.CurrentQuery()
+
+		return q.Name
+	}
+
+	// press sends ⌘chars with focus set by focus and waits up to wait for
+	// want to open.
+	press := func(focus func(), chars, want string, wait time.Duration) slotPress {
+		var p slotPress
+
+		// The previous press's switch ends with the page focusing Monaco,
+		// which takes the focus back from a view focused before it lands
+		// (seen in the VM within 600 ms). Let it land first.
+		time.Sleep(settleDelay)
+		onMain(focus)
+		time.Sleep(settleDelay)
+		onMain(func() {
+			p.TreeBefore = s.Workbooks.Outline.Focused()
+			sendKey(s, chars, nsCommandKey)
+			p.EditorAfterKey = editorFocused(s)
+		})
+		waitMain(wait, func() bool { return current() == want })
+		onMain(func() { p.Open, p.EditorAtLater = current(), editorFocused(s) })
+
+		return p
+	}
+
+	editor := func() { s.Editor.Focus() }
+	tree := func() {
+		s.SelectSidebar(ui.SidebarWorkbooks)
+		s.Workbooks.Outline.Focus()
+	}
+
+	r.Editor2 = press(editor, "2", r.Names[1], keyWait)
+	r.Tree1 = press(tree, "1", r.Names[0], keyWait)
+	// Slot 3 is empty: nothing may open and the key handler must leave
+	// the focus in the tree. The switch is synchronous, so a short wait
+	// is enough to see a wrong one.
+	r.Empty3 = press(tree, "3", "", settleDelay)
+
+	onMain(func() { r.Stray = closeStrayModal(s) })
+
+	return r
+}
+
+func querySlotsChecks(rep *Report, r querySlotsResult) {
+	name := func(i int) string {
+		if r.Err != "" || len(r.Names) != 2 {
+			return "(no workbook: " + r.Err + ")"
+		}
+
+		return r.Names[i]
+	}
+
+	var keys []string
+	for n := 1; n <= app.QuerySlots; n++ {
+		keys = append(keys, "⌘"+strconv.Itoa(n))
+	}
+
+	rep.check("query-slots-menu", slices.Equal(r.Menu, keys), "Open Query items show %q", r.Menu)
+	rep.check("query-slots-editor", r.Editor2.Open == name(1), "⌘2 in the editor: %v; want %q", r.Editor2, name(1))
+	rep.check("query-slots-tree", r.Tree1.Open == name(0) && r.Tree1.TreeBefore && r.Tree1.EditorAfterKey,
+		"⌘1 in the Workbooks tree: %v; want %q, tree then editor focused", r.Tree1, name(0))
+	rep.check("query-slots-empty", r.Empty3.Open == name(0) && r.Empty3.TreeBefore && !r.Empty3.EditorAfterKey,
+		"⌘3 with two queries: %v; want %q, the focus left in the tree by the key", r.Empty3, name(0))
+	rep.check("query-slots-no-modal", r.Stray == "", "left open after the slot keys: %q", r.Stray)
+}

@@ -125,7 +125,12 @@ func mainMenuItem(s *ui.Shell, menu, item string) objc.ID {
 // menuKey describes a menu item's key equivalent as "⇧⌘t" ("" for none,
 // "missing" without the item). Main thread.
 func menuKey(s *ui.Shell, menu, item string) string {
-	mi := mainMenuItem(s, menu, item)
+	return itemKey(mainMenuItem(s, menu, item))
+}
+
+// itemKey describes a menu item's key equivalent as "⇧⌘t" ("" for none,
+// "missing" for a nil item). Main thread.
+func itemKey(mi objc.ID) string {
 	if mi == objc.Nil {
 		return "missing"
 	}

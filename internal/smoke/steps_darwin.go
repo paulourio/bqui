@@ -77,6 +77,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("run-again", slow, shellOnly(runAgainFlow), runAgainChecks),
 		flowStep("keys", slow, shellOnly(keysFlow), keysChecks),
 		flowStep("keys-user", slow, shellOnly(keysUserFlow), keysUserChecks),
+		flowStep("query-slots", quick, shellOnly(querySlotsFlow), querySlotsChecks),
 		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout
 		flowStep("ui-font-size", quick, uiFontFlow, uiFontChecks),
