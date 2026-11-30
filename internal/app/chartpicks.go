@@ -53,7 +53,7 @@ func (o chartPicksOp) String() string {
 type chartPicksJob struct {
 	op       chartPicksOp
 	fileID   string // save, forget, touch
-	path     string // save, touch: the query file ("" unknown: outside the library)
+	path     string // save, touch: the query file ("" unknown: the record keeps its library)
 	data     []byte // save
 	from, to string // copy: query file paths
 	at       time.Time
@@ -179,7 +179,9 @@ func (c *ChartPicks) ForJob(ctx context.Context, project, jobID string) (fileID 
 // queue → ErrChartPicksBacklog. A queued, unstarted save of the same file
 // is superseded. Without a library nothing is saved (previews and
 // unlinked buffers keep picks in memory only). Whether path is in the
-// library's tree is decided on the drain goroutine.
+// library's tree is decided on the drain goroutine. An empty path (the
+// file's place is unknown, as for a result opened from History) keeps
+// the library of the record it replaces, or "" without one.
 func (c *ChartPicks) Save(fileID, path string, data []byte) error {
 	if c == nil || c.lib == nil || fileID == "" {
 		return nil
@@ -422,7 +424,12 @@ func (c *ChartPicks) run(j chartPicksJob) error {
 
 	switch j.op {
 	case picksSave:
-		return c.db.SaveChartPicks(ctx, j.fileID, c.libraryOf(j.path), j.data, j.at, lim)
+		library, err := c.knownLibrary(ctx, j)
+		if err != nil {
+			return err
+		}
+
+		return c.db.SaveChartPicks(ctx, j.fileID, library, j.data, j.at, lim)
 	case picksForget:
 		return c.db.DeleteChartPicks(ctx, j.fileID)
 	case picksTouch:
@@ -459,18 +466,34 @@ func (c *ChartPicks) copyFiles(ctx context.Context, j chartPicksJob) error {
 // touch applies a touch. Without a path (a result opened from History)
 // the file's place is unknown, not outside: the record keeps its library.
 func (c *ChartPicks) touch(ctx context.Context, j chartPicksJob) error {
-	library := c.libraryOf(j.path)
-
 	if j.path == "" {
-		p, ok, err := c.db.LoadChartPicks(ctx, j.fileID)
-		if err != nil || !ok {
-			return err
+		if _, ok, err := c.db.LoadChartPicks(ctx, j.fileID); err != nil || !ok {
+			return err // a touch never creates a record
 		}
+	}
 
-		library = p.Library
+	library, err := c.knownLibrary(ctx, j)
+	if err != nil {
+		return err
 	}
 
 	return c.db.TouchChartPicks(ctx, j.fileID, library, j.at, chartPicksTouchEvery)
+}
+
+// knownLibrary is the library a save or touch keeps j's record under:
+// the one of its path, or, without a path, the record's own ("" when it
+// has none).
+func (c *ChartPicks) knownLibrary(ctx context.Context, j chartPicksJob) (string, error) {
+	if j.path != "" {
+		return c.libraryOf(j.path), nil
+	}
+
+	p, ok, err := c.db.LoadChartPicks(ctx, j.fileID)
+	if err != nil || !ok {
+		return "", err
+	}
+
+	return p.Library, nil
 }
 
 // libraryOf is the library name a record of the file at path is kept
