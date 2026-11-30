@@ -1311,14 +1311,41 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
 
 A Chart bottom tab after JSON draws a query's results natively with `appkit.NewCanvas` and the helpers in `internal/appkit/draw_darwin.go`, as the execution graph does. It reuses the merged pure packages `internal/chart` (axes, ticks, downsampling) and `internal/numfmt` (labels), and needs no new dependency. The decisions below were made with the user on 2026-11-29.
 
-- **Chart types:** line, vertical bar (grouped when there are several series), stacked bar and heatmap. The Y scale is linear or log10. Log10 skips zero and negative values and counts them in the note; stacked bars do not offer it.
+**Status: done on branch `worktree-feat+charts` (2026-11-30), not yet in master.** Five work chains, each planned, implemented and reviewed, then a polish round. The branch tip passes the per-commit gate, and its tree matches the commit that passed `make vm-test` (28 of 28 packages), `make vm-smoke` (313 checks) and `make vm-restore` (45 checks) in the VM.
+
+- **What shipped:**
+  - `internal/chartdata` reads the cached rows with `results.Grid.ScanRows` and builds what the view draws. One budget of 128 MiB (`chartdata.MaxChartBytes`) bounds the memory of every chart in every window. A chart cut by that budget catches up when memory frees, through a reservation that two windows cannot both claim.
+  - `internal/colorscale` holds the statistics, the gradient and the three series palettes. Only the standard library is imported, so the result-grid Background feature can reuse it.
+  - The log10 axis is in `internal/chart`.
+  - Saved picks and their launch cleanup are in `internal/store` and `internal/app`.
+  - The Chart tab and its drawing are in `internal/ui` and `internal/appkit`.
+- **Measured** (pinned to an idle P-core thread, 5 runs each; records only, with no earlier version to compare against):
+
+  | Case | Time per build |
+  |---|---|
+  | Line, 1,000 rows | 0.27 ms |
+  | Bar, 100,000 rows, 50 categories, 3 Y | 13.6–13.8 ms |
+  | Line, 1M rows, 2 Y, 20-value breakdown | 153–159 ms |
+  | Bar, 1M rows, 10,000 categories and 10,000 breakdown values | 132–137 ms |
+  | Heatmap at its 500 × 100 cap, 1M rows | 117–127 ms |
+  | 32 NUMERIC Y over the 450,560 rows the budget holds | 2.56–2.62 s |
+  | Scanning 1M rows spilled to disk | 380–391 ms |
+  | Hover lookup on a 1M-point series | 0.51 µs |
+
+- **Open:**
+  - Merging into master. The results-view branch adds store migrations and a `Grid.scanChunkRows` helper; whichever branch lands second renumbers its migrations and switches `results/scan.go` to that helper.
+  - NUMERIC parsing makes about 120 allocations per row, the one slow regime above. A faster parse needs its own A/B.
+  - Checks on a Mac: the line casing on a Retina display, and the "⋯" menu, which offscreen smoke runs cannot capture.
+  - The `windows-cycles` smoke check varies by up to 84 targets on the base branch too, and `settings-toml-release` failed once in about ten runs; neither comes from the charts work.
+
+- **Chart types:** line, vertical bar (grouped when there are several series), stacked bar and heatmap. The Y scale is linear or log10. Log10 skips zero and negative values and counts them in the note; stacked bars and heatmaps do not offer it.
 - **Picks:** the user chooses one X column, one or more Y columns (at most 32) and an optional breakdown column.
   - With several Y columns and no breakdown, each Y column is a series. With one Y column and a breakdown, each breakdown value is a series. With both, the series are named like `revenue · BR`.
   - When several rows share an X value and a series, an aggregation picker decides: Sum (the default), Avg, Min, Max or Count. Count works on any column type.
   - Sorting by X, ascending or descending, works on every chart. Sorting by Y uses each X value's total across series and is offered only when X is a category (STRING, BOOL); a time or number axis has fixed positions. Series are ordered by the total of their absolute values, largest first, so the series cap keeps the largest ones whatever their sign; with Count, by the count.
-  - **Series colours:** the chart's context menu has Palette ›, with Tableau 10 (the default), Okabe–Ito and Tol Muted; the last two are safe for colour-blind readers. The choice applies to every chart and is remembered. Each palette has 12 colours per theme: its own colours first, then extra colours up to 12.
-  - Until the user changes a picker, the chart uses an automatic choice: X is the first DATE, DATETIME, TIMESTAMP or STRING column and Y is every numeric column. The automatic choice is recomputed on every run and never stored.
-- **Heatmap:** X values are the columns, series are the rows, and each cell's colour is its aggregated value. The colour modes are the two gradients planned for result-grid backgrounds, Min-Avg-Max and Percentiles (10-50-90), green to yellow to red. One pure Go implementation of the statistics and the gradient serves both features. The legend names the anchors, for example `p10 = 12 · p50 = 48 · p90 = 310`.
+  - **Series colours:** the chart's context menu has Palette ›, with Tableau 10 (the default), Okabe–Ito and Tol Muted; the last two are safe for colour-blind readers. The choice applies to every chart and is remembered. Each palette has 12 colours per theme: its own published colours first, then extra colours up to 12. A colour under 3:1 against the plot gets an edge of the same hue (a 1 px border on bars, a 1.0 pt line inside a 2.0 pt casing). The colour-blind guarantee covers the first 8 series for Okabe–Ito and 9 for Tol Muted, and a chart that draws more says so.
+  - Until the user changes a picker, the chart uses an automatic choice: X is the first DATE, DATETIME, TIMESTAMP or STRING column and Y is every numeric column except INT64 columns named `id` or ending in `_id` (all numeric columns when only those remain). The automatic choice is recomputed on every run and never stored.
+- **Heatmap:** X values are the columns, series are the rows, and each cell's colour is its aggregated value. The colour modes are the two gradients planned for result-grid backgrounds, Min-Avg-Max and Percentiles (10-50-90), green to yellow to red. The three colours come from the theme (`[light.scale]` and `[dark.scale]`), by default Tableau 10's green, yellow and red, darkened on the dark theme so text on them stays readable. One pure Go implementation of the statistics and the gradient serves both features. The legend names the anchors, for example `p10 = 12 · p50 = 48 · p90 = 310`, or `avg ≈ 541.7` for a rounded mean.
 - **Hover:**
   - Line: a dashed grey vertical line snaps to the nearest X value, a dot marks each line at the crossing, and a box lists every series at that X in legend order, with "—" for a series that has no value there. The values come from the aggregated data, not from the downsampled points.
   - Bar: a light grey band marks the hovered X group, and the box lists each series.
@@ -1330,6 +1357,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - With no Y column left, or X missing, there is no chart: a message names the missing columns and offers **Use automatic choice**.
   - A Y column that is no longer numeric counts as missing, unless the aggregation is Count. An X column whose type changed is drawn on its new type's axis. A Y sort on an X that became a time or number falls back to X ascending, with a note.
   - Missing columns stay in the pickers, greyed and marked "(missing)", and return when a later result has them. Removing one, or choosing Use automatic choice, drops it for good.
+- **Toolbar:** one row at every width; pickers that don't fit move into a trailing "⋯" menu, so the plot keeps its height.
 - **During a run:** the current chart stays fully interactive, and only a small "Running…" in the chart's toolbar shows the run. The chart switches when the new result's first rows arrive. A failed run clears the chart, as it clears the grid, and keeps the picks. While rows still download, the chart redraws at most twice a second and only while its tab is visible, with the note "rows still loading". A result opened from History uses the picks of its query when the query is in the library, and the automatic choice otherwise.
 - **Saved picks:** each query's picks are stored in the local SQLite database under the query's file ID, the key snapshots use, so renaming and moving keep them and Duplicate copies them.
   - Each record keeps the time it last drew a chart. A cleanup at launch, off the main thread and in batches, deletes picks unused for 180 days and picks whose query left the library more than 30 days ago; those 30 days let a query come back from the Trash with its picks.
