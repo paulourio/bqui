@@ -102,41 +102,88 @@ func (c *Chart) Stack(g int, dst []Segment) ([]Segment, float64) {
 	return dst, total
 }
 
+// linesChunk is how many points Lines copies for chart.Downsample at a
+// time (1 MiB of buffers), whatever the series' length.
+const linesChunk = 1 << 16
+
 // Lines is each series downsampled to columns pixel columns with
 // chart.Downsample (Band lines use x = group index). downsampled reports
-// whether any series had more points than columns. Proportional to the
-// points: off the main thread.
+// whether any series had more points than columns. A long series is
+// downsampled a chunk of linesChunk points at a time into one line, so
+// Lines holds 1 MiB of buffers besides the lines it returns (at most 4 ×
+// (columns + 2) points per series, plus 4 per chunk). Proportional to
+// the points: off the main thread.
 func (c *Chart) Lines(ctx context.Context, columns int) (lines []chart.Line, downsampled bool, err error) {
-	var xs, ys []float64
+	xs, ys := make([]float64, 0, linesChunk), make([]float64, 0, linesChunk)
 
 	for _, s := range c.Series {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
 
-		xs, ys = xs[:0], ys[:0]
-
+		n := len(s.Points)
 		if c.X.Class == Band {
-			for g, v := range s.Values {
-				xs, ys = append(xs, float64(g)), append(ys, v)
-			}
-		} else {
-			for _, p := range s.Points {
-				xs, ys = append(xs, p.X), append(ys, p.Y)
-			}
+			n = len(s.Values)
 		}
 
-		downsampled = downsampled || len(xs) > columns
+		downsampled = downsampled || n > columns
 
-		l, err := chart.Downsample(xs, ys, c.XDomain, columns)
+		l, err := c.line(&s, xs, ys, columns)
 		if err != nil {
-			return nil, false, fmt.Errorf("chartdata: lines: %w", err)
+			return nil, false, err
 		}
 
 		lines = append(lines, l)
 	}
 
 	return lines, downsampled, nil
+}
+
+// line downsamples one series through the xs, ys buffers.
+func (c *Chart) line(s *Series, xs, ys []float64, columns int) (chart.Line, error) {
+	if c.X.Class == Band {
+		xs, ys = xs[:0], ys[:0]
+		for g, v := range s.Values {
+			xs, ys = append(xs, float64(g)), append(ys, v)
+		}
+
+		l, err := chart.Downsample(xs, ys, c.XDomain, columns)
+		if err != nil {
+			return l, fmt.Errorf("chartdata: lines: %w", err)
+		}
+
+		return l, nil
+	}
+
+	// Aggregated points are finite and sorted: each chunk downsamples to
+	// one segment, and the segments join into one.
+	var (
+		line chart.Line
+		seg  []chart.Point
+	)
+
+	for lo := 0; lo < len(s.Points); lo += linesChunk {
+		xs, ys = xs[:0], ys[:0]
+		for _, p := range s.Points[lo:min(lo+linesChunk, len(s.Points))] {
+			xs, ys = append(xs, p.X), append(ys, p.Y)
+		}
+
+		l, err := chart.Downsample(xs, ys, c.XDomain, columns)
+		if err != nil {
+			return line, fmt.Errorf("chartdata: lines: %w", err)
+		}
+
+		line.Read += l.Read
+		for _, part := range l.Segments {
+			seg = append(seg, part...)
+		}
+	}
+
+	if len(seg) > 0 {
+		line.Segments = [][]chart.Point{seg}
+	}
+
+	return line, nil
 }
 
 // HeatValues are the finite cell values of a Heatmap, for colorscale.

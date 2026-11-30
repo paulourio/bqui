@@ -559,11 +559,59 @@ func TestBuildRowsNote(t *testing.T) {
 
 func TestBuildMemoryNote(t *testing.T) {
 	g := numberGrid(20_000)
-	b := &memBudget{max: 10_000 * rowCost(1)}
+	probe := newTableIn(privateBudget(), g.Grid, resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid))
+	b := &memBudget{max: 3*probe.blockCost + probe.room(3*blockRows)}
 
 	c, _ := buildIn(t, b, g.Grid, Picks{X: "x", Y: []string{"y"}})
-	if want := "Charted 10,000 of 20,000 rows (chart memory limit of 128 MiB)"; !hasNote(c.Notes, NoteRows, want) {
+	if want := "Charted " + count(c.Rows.Charted) + " of 20,000 rows (chart memory limit of 128 MiB)"; c.Rows.Charted >= 20_000 || !hasNote(c.Notes, NoteRows, want) {
 		t.Fatalf("notes %v, want %q", c.Notes, want)
+	}
+}
+
+// TestBuildChartsFewerRowsWhenShort: a table holds every row but another
+// owner took the room to chart them; the chart takes the first rows that
+// fit and says so, and a later build with the room charts them all.
+func TestBuildChartsFewerRowsWhenShort(t *testing.T) {
+	b := privateBudget()
+	g := numberGrid(100_000)
+	r := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
+	tb := newTableIn(b, g.Grid, r)
+	extend(t, tb)
+
+	other := b.newHold()
+	if !other.reserve(b.available()-1_000_000, 0) {
+		t.Fatal("cannot take the room")
+	}
+
+	c, err := Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if c.Rows.Charted >= 100_000 || c.Rows.Charted == 0 || b.inUse() > b.max {
+		t.Fatalf("charted %d rows; budget %d of %d", c.Rows.Charted, b.inUse(), b.max)
+	}
+
+	if !hasNote(c.Notes, NoteRows, "Charted "+count(c.Rows.Charted)+" of 100,000 rows (chart memory limit of 128 MiB)") {
+		t.Fatalf("notes %v", c.Notes)
+	}
+
+	other.drop()
+	c.Release()
+
+	if c, err = Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true}); err != nil || c.Rows.Charted != 100_000 {
+		t.Fatalf("with room: charted %d (%v)", c.Rows.Charted, err)
+	}
+
+	// Control: the budget cannot hold even the slack; nothing is charted
+	// and nothing is reserved beyond the budget.
+	c.Release()
+
+	other = b.newHold()
+	other.reserve(b.available(), 0)
+
+	if c, err = Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true}); err != nil || c.Rows.Charted != 0 || c.HasY {
+		t.Fatalf("no room: charted %d (%v)", c.Rows.Charted, err)
 	}
 }
 
@@ -655,19 +703,24 @@ func TestTableReleaseFromAnotherGoroutine(t *testing.T) {
 	}
 }
 
-func TestChartHoldsItsTableMemory(t *testing.T) {
+func TestChartHoldsOnlyWhatItKeeps(t *testing.T) {
 	b := privateBudget()
-	c, tb := buildIn(t, b, numberGrid(1000).Grid, Picks{X: "x", Y: []string{"y"}})
+	c, tb := buildIn(t, b, numberGrid(100_000).Grid, Picks{X: "x", Y: []string{"y"}})
 
-	held := b.inUse()
-	if held != 1000*rowCost(1) {
-		t.Fatalf("budget holds %d, want %d", held, 1000*rowCost(1))
+	// After the build only the table and what the chart keeps are held.
+	kept := c.mem.reserved()
+	if kept != c.bytes() || b.inUse() != tb.Bytes()+kept {
+		t.Fatalf("budget %d; table %d, chart %d (bytes %d)", b.inUse(), tb.Bytes(), kept, c.bytes())
+	}
+
+	if pts := int64(len(c.Series[0].Points)); kept < 16*pts || kept > 16*pts+buildSlack+4096 {
+		t.Fatalf("chart holds %d bytes for %d points", kept, pts)
 	}
 
 	tb.Release()
 
-	if b.inUse() != held {
-		t.Fatal("the table's memory returned while its chart is shown")
+	if b.inUse() != kept {
+		t.Fatalf("after the table's release the budget holds %d, want the chart's %d", b.inUse(), kept)
 	}
 
 	c.Release()
@@ -678,12 +731,14 @@ func TestChartHoldsItsTableMemory(t *testing.T) {
 	}
 }
 
-// TestChartsShareTheBudgetConcurrently builds two charts at once and
-// releases them from other goroutines (run with -race).
+// TestChartsShareTheBudgetConcurrently builds two charts at once on a
+// budget too small for both and releases them from other goroutines (run
+// with -race): the budget is never exceeded and the cut chart says so.
 func TestChartsShareTheBudgetConcurrently(t *testing.T) {
 	const rows = 30_000
 
-	b := &memBudget{max: rows * rowCost(1) * 3 / 2}
+	probe := newTableIn(privateBudget(), numberGrid(0).Grid, resolved(t, Picks{X: "x", Y: []string{"y"}}, numberGrid(0).Grid))
+	b := &memBudget{max: 12*probe.blockCost + probe.room(12*blockRows)}
 
 	var (
 		wg     sync.WaitGroup
@@ -699,21 +754,18 @@ func TestChartsShareTheBudgetConcurrently(t *testing.T) {
 
 	wg.Wait()
 
-	if got := tables[0].Rows() + tables[1].Rows(); got != rows*3/2 || b.inUse() != b.max {
-		t.Fatalf("charted %d rows together, budget %d of %d", got, b.inUse(), b.max)
+	if b.inUse() > b.max || charts[0].Rows.Charted+charts[1].Rows.Charted >= 2*rows {
+		t.Fatalf("charted %d and %d rows, budget %d of %d", charts[0].Rows.Charted, charts[1].Rows.Charted, b.inUse(), b.max)
 	}
 
-	cut := 0
-	if tables[1].Rows() < rows {
-		cut = 1
-	}
-
-	if !hasNote(charts[cut].Notes, NoteRows, fmt.Sprintf("Charted %s of 30,000 rows (chart memory limit of 128 MiB)", count(tables[cut].Rows()))) {
-		t.Fatalf("notes %v", charts[cut].Notes)
+	for _, c := range charts {
+		if c.Rows.Charted < rows && !hasNote(c.Notes, NoteRows, "Charted "+count(c.Rows.Charted)+" of 30,000 rows (chart memory limit of 128 MiB)") {
+			t.Fatalf("notes %v", c.Notes)
+		}
 	}
 
 	for i := range 2 {
-		tables[i].Release()
+		wg.Go(tables[i].Release)
 		wg.Go(charts[i].Release)
 	}
 

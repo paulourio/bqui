@@ -8,6 +8,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,8 +39,9 @@ func (o Options) format(column string) numfmt.Spec {
 
 // Chart is a built chart. It holds no reference to the grid and is never
 // modified after Build, so the main thread may read it while the next
-// one builds. It shares its table's chart memory (its points are counted
-// there): Release it when it is no longer shown.
+// one builds. It holds chart memory for what it keeps (points, values,
+// labels), apart from its table's: Release it when it is no longer
+// shown.
 type Chart struct {
 	Kind    Kind
 	Scale   Scale
@@ -108,6 +110,22 @@ func (s *Series) putExact(v out) {
 	}
 }
 
+// size allocates a Band series' values for n groups.
+func (s *Series) size(n int) {
+	s.Values = make([]float64, 0, n)
+	if s.exact {
+		s.ex, s.st = make([]int64, 0, n), make([]uint8, 0, n)
+	}
+}
+
+// sizePoints allocates a Continuous series' n points.
+func (s *Series) sizePoints(n int) {
+	s.Points = make([]chart.Point, 0, n)
+	if s.exact {
+		s.ex, s.st = make([]int64, 0, n), make([]uint8, 0, n)
+	}
+}
+
 // valueAt is the i-th value (group or point) with its exact form.
 func (s *Series) valueAt(i int, band bool) out {
 	v := out{f: math.NaN()}
@@ -134,8 +152,7 @@ type RowCount struct {
 	Complete               bool
 }
 
-// Release lets the chart's memory return to the chart budget once its
-// table and the other charts built from it are released too. The chart
+// Release returns the chart's memory to the chart budget. The chart
 // stays readable. It is idempotent and safe from any goroutine.
 func (c *Chart) Release() {
 	if c.mem != nil {
@@ -147,9 +164,12 @@ func (c *Chart) Release() {
 var errOtherColumns = errors.New("chartdata: the table reads other columns than the picks resolve to")
 
 // Build aggregates t into a chart for r. Proportional to t.Rows(): off
-// the main thread; ctx is checked between passes. Besides the chart
-// memory its table holds, it uses transient memory of 4 bytes per row
-// and at most MaxHeatRows × MaxCategories band accumulators.
+// the main thread; ctx is checked between passes. It reserves what it
+// needs from the chart budget before it allocates (sort and group
+// indexes, accumulators, the chart's points and values); when the
+// budget cannot hold that for every row of t it charts the first rows
+// it can, with the memory note. What the chart keeps stays reserved
+// until Chart.Release; the rest returns when Build does.
 func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error) {
 	if r.NoChart != "" {
 		return nil, fmt.Errorf("chartdata: nothing to chart: %s", r.NoChart)
@@ -164,19 +184,27 @@ func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error)
 	}
 
 	b := newBuilder(t, r, o)
+	b.mem = t.mem.b.newHold()
+	b.m = b.reserve()
+	b.c.Rows.Charted = b.m
 
 	for _, pass := range []func(context.Context) error{b.groups, b.rank, b.aggregate} {
 		if err := ctx.Err(); err != nil {
+			b.mem.drop()
+
 			return nil, err
 		}
 
 		if err := pass(ctx); err != nil {
+			b.mem.drop()
+
 			return nil, err
 		}
 	}
 
 	c := b.finish()
-	c.mem = t.mem.share()
+	b.mem.resize(c.bytes())
+	c.mem = b.mem
 	runtime.AddCleanup(c, (*hold).drop, c.mem)
 
 	if t.freeIfReleased() { // released while it built: the chart holds nothing
@@ -201,6 +229,9 @@ type builder struct {
 	// Band groups before ordering: number X values or category codes.
 	gValue []float64
 	gLabel []string
+
+	m   int64 // rows charted: the first m of the table
+	mem *hold // the build's reservation, the chart's once it is built
 
 	kidx  []int16 // series id → kept series, -1
 	kept  []int   // kept series ids, legend order
@@ -261,7 +292,7 @@ func (b *builder) skipValue(v num, tally bool) bool {
 func (b *builder) rowKept(i int, tally bool) bool {
 	t := b.t
 
-	if t.bi >= 0 && t.bk[i] == codeOver {
+	if t.bi >= 0 && t.bkAt(i) == codeOver {
 		if tally {
 			b.overBk++
 		}
@@ -273,9 +304,9 @@ func (b *builder) rowKept(i int, tally bool) bool {
 		return b.grp[i] >= 0
 	}
 
-	if !finite(t.xs[i]) {
+	if x := t.xAt(i); !finite(x) {
 		if tally {
-			b.countBadX(t.xs[i])
+			b.countBadX(x)
 		}
 
 		return false
@@ -294,13 +325,7 @@ func (b *builder) countBadX(x float64) {
 	}
 }
 
-func (b *builder) bkOf(i int) int {
-	if b.t.bi < 0 {
-		return 0
-	}
-
-	return int(b.t.bk[i])
-}
+func (b *builder) bkOf(i int) int { return int(b.t.bkAt(i)) }
 
 // groups assigns each row its Band group (Continuous charts skip it).
 func (b *builder) groups(context.Context) error {
@@ -309,11 +334,13 @@ func (b *builder) groups(context.Context) error {
 	}
 
 	t := b.t
-	b.grp = make([]int32, t.n)
+	b.grp = make([]int32, b.m)
 
 	if !t.xNum {
 		b.gLabel = t.xDict.labels
-		for i, c := range t.xg {
+
+		for i := range b.grp {
+			c := t.xgAt(i)
 			b.grp[i] = c
 			b.countGroupless(i, c)
 		}
@@ -327,7 +354,7 @@ func (b *builder) groups(context.Context) error {
 }
 
 func (b *builder) countGroupless(i int, c int32) {
-	if b.t.bi >= 0 && b.t.bk[i] == codeOver {
+	if b.t.bi >= 0 && b.t.bkAt(i) == codeOver {
 		b.grp[i] = -1 // counted by rowKept
 
 		return
@@ -345,10 +372,10 @@ func (b *builder) countGroupless(i int, c int32) {
 // at most MaxCategories of them in sort order (the largest for XDesc).
 func (b *builder) numberGroups() {
 	t := b.t
-	distinct := make([]float64, 0, t.n)
+	distinct := make([]float64, 0, b.m)
 
-	for i, x := range t.xs {
-		if finite(x) && (t.bi < 0 || t.bk[i] != codeOver) {
+	for i := range int(b.m) {
+		if x := t.xAt(i); finite(x) && t.bkAt(i) != codeOver {
 			distinct = append(distinct, x)
 		}
 	}
@@ -371,11 +398,12 @@ func (b *builder) numberGroups() {
 		b.gLabel[g] = formatX(v, t.xcol.Type, b.o.Loc, b.c.xFormat)
 	}
 
-	for i, x := range t.xs {
+	for i := range b.grp {
+		x := t.xAt(i)
 		b.grp[i] = -1
 
 		switch {
-		case t.bi >= 0 && t.bk[i] == codeOver: // counted by rowKept
+		case t.bkAt(i) == codeOver: // counted by rowKept
 		case !finite(x):
 			b.countBadX(x)
 		default:
@@ -411,7 +439,7 @@ func (b *builder) seriesName(id int) string {
 func (b *builder) tally(totals []float64, has []bool) {
 	t := b.t
 
-	for i := range int(t.n) {
+	for i := range int(b.m) {
 		if !b.rowKept(i, true) {
 			continue
 		}
@@ -533,7 +561,7 @@ func (b *builder) aggregateBands() {
 	accs := make([]acc, len(b.kept)*ng)
 	seen := make([]bool, ng)
 
-	for i := range int(b.t.n) {
+	for i := range int(b.m) {
 		if !b.rowKept(i, false) {
 			continue
 		}
@@ -576,7 +604,7 @@ func (b *builder) aggregateBands() {
 
 	for k := range b.c.Series {
 		s := &b.c.Series[k]
-		s.Values = make([]float64, 0, len(order))
+		s.size(len(order))
 
 		for _, g := range order {
 			s.put(accs[k*ng+g].value(b.p.Agg, s.kind))
@@ -648,44 +676,71 @@ func (b *builder) heatNote(cols int) {
 }
 
 // aggregatePoints walks the rows in X order and emits one point per kept
-// series at each distinct X it has values at.
+// series at each distinct X it has values at. A first walk counts the
+// points, so each series' points are allocated at their exact size.
 func (b *builder) aggregatePoints(ctx context.Context) error {
 	t := b.t
-	idx := make([]int32, 0, t.n)
+	idx := make([]int32, 0, b.m)
 
-	for i := range int(t.n) {
+	for i := range int(b.m) {
 		if b.rowKept(i, false) {
 			idx = append(idx, int32(i))
 		}
 	}
 
-	slices.SortFunc(idx, func(x, y int32) int { return cmp.Compare(t.xs[x], t.xs[y]) })
+	slices.SortFunc(idx, func(x, y int32) int { return cmp.Compare(t.xAt(int(x)), t.xAt(int(y))) })
 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	accs := make([]acc, len(b.kept))
+	counts := make([]int, len(b.kept))
 
-	for lo := 0; lo < len(idx); {
-		x := t.xs[idx[lo]]
-
-		hi := lo
-		for ; hi < len(idx) && t.xs[idx[hi]] == x; hi++ {
-			b.eachValue(int(idx[hi]), func(k int, v num) { accs[k].add(v, b.p.Agg) })
+	b.eachRun(idx, func(k int, _ num) { accs[k].n = 1 }, func(float64) {
+		for k := range accs {
+			if accs[k].n > 0 {
+				counts[k]++
+				accs[k] = acc{}
+			}
 		}
+	})
 
+	for k := range b.c.Series {
+		b.c.Series[k].sizePoints(counts[k])
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	b.eachRun(idx, func(k int, v num) { accs[k].add(v, b.p.Agg) }, func(x float64) {
 		for k := range accs {
 			if accs[k].n > 0 {
 				b.c.Series[k].putPoint(x, accs[k].value(b.p.Agg, b.c.Series[k].kind))
 				accs[k] = acc{}
 			}
 		}
+	})
+
+	return nil
+}
+
+// eachRun walks idx (sorted by X) a run of equal X at a time: value for
+// each drawn value of the run's rows, then end with the run's X.
+func (b *builder) eachRun(idx []int32, value func(k int, v num), end func(x float64)) {
+	for lo := 0; lo < len(idx); {
+		x := b.t.xAt(int(idx[lo]))
+
+		hi := lo
+		for ; hi < len(idx) && b.t.xAt(int(idx[hi])) == x; hi++ {
+			b.eachValue(int(idx[hi]), value)
+		}
+
+		end(x)
 
 		lo = hi
 	}
-
-	return nil
 }
 
 func (b *builder) note(k NoteKind, format string, args ...any) {
@@ -832,7 +887,7 @@ func (b *builder) rowNotes() []Note {
 	t, rc := b.t, b.c.Rows
 	if all := max(rc.Loaded, rc.Total); rc.Charted < all {
 		text := fmt.Sprintf("Charted %s of %s rows", count(rc.Charted), total(rc.Charted, all))
-		if t.memCut || t.limit < MaxRows && t.n >= t.limit {
+		if t.memCut || b.m < t.n || t.limit < MaxRows && t.n >= t.limit {
 			text += fmt.Sprintf(" (chart memory limit of %d MiB)", MaxChartBytes>>20)
 		}
 
@@ -947,4 +1002,133 @@ func formatX(v float64, typ string, loc *time.Location, f numfmt.Spec) string {
 	}
 
 	return s
+}
+
+// Estimates of what a build allocates, in bytes (64-bit).
+const (
+	buildSlack  = 64 << 10 // notes, names, small slices
+	seriesBytes = 256      // a Series and its small fields
+	groupBytes  = 128      // a group while building: Group, label, order, seen
+	accBytes    = 32       // one acc
+	rankBytes   = 11       // per tracked series: total, has, kept index
+)
+
+// reserve takes what charting the first rows of the table needs, for as
+// many rows as the budget allows (all of them when it can), and returns
+// that count. When even no rows cannot be reserved, it returns 0 and the
+// build stays within its slack.
+func (b *builder) reserve() int64 {
+	n := b.t.n
+
+	for range 4 {
+		if b.mem.reserve(b.need(n), 0) {
+			return n
+		}
+
+		free := b.mem.b.available()
+		n = int64(sort.Search(int(n), func(k int) bool { return b.need(int64(k)+1) > free }))
+	}
+
+	return 0
+}
+
+// need bounds what a build of the first m rows allocates: transients and
+// the chart it keeps. It grows with m.
+func (b *builder) need(m int64) int64 {
+	return b.t.need(m, b.t.groupsFor(m), b.p.Kind, b.r.Class, b.p.Agg)
+}
+
+// groupsFor is how many band groups the first m rows can make: the
+// category dictionary, or at most MaxCategories distinct numbers.
+func (t *Table) groupsFor(m int64) int64 {
+	if t.xNum {
+		return min(m, MaxCategories)
+	}
+
+	return int64(len(t.xDict.labels))
+}
+
+// need bounds what charting the first m rows of t as kind (class) with
+// agg allocates, with ng band groups: rank accumulators per tracked
+// series, then a sort index and a point per row and drawn series a row
+// feeds for a line over a number or time X, or a group index (and an
+// 8-byte copy for a number X), accumulators per group and series and the
+// shown values for a band chart.
+func (t *Table) need(m, ng int64, kind Kind, class XClass, agg Agg) int64 {
+	nb := int64(1)
+	if t.bi >= 0 {
+		nb = max(int64(len(t.bDict.labels)), 1)
+	}
+
+	ids := int64(len(t.yv)) * nb
+
+	limit := int64(MaxSeries)
+	if kind == Heatmap {
+		limit = MaxHeatRows
+	}
+
+	kept := min(limit, ids)
+	ex := int64(0)
+
+	for j := range t.yv {
+		if t.yv[j].kind.exactKind() && agg != Count {
+			ex = 9
+		}
+	}
+
+	need := buildSlack + ids*rankBytes + kept*seriesBytes
+
+	if class == Continuous {
+		return need + m*(4+int64(min(len(t.yv), MaxSeries))*(16+ex))
+	}
+
+	perRow := int64(4)
+	if t.xNum {
+		perRow += 8
+	}
+
+	shown := ng
+
+	switch kind {
+	case Bar, Stacked:
+		shown = min(ng, MaxBars)
+	case Heatmap:
+		shown = min(ng, MaxHeatCols)
+	case Line:
+	}
+
+	return need + m*perRow + ng*(kept*accBytes+groupBytes) + shown*kept*(8+ex)
+}
+
+// room is what Extend keeps free beside the table for charting its
+// first m rows, whatever the picks: the larger of a heatmap's need and,
+// for a number or time X, a line's.
+func (t *Table) room(m int64) int64 {
+	return t.roomFor(m, t.groupsFor(m))
+}
+
+func (t *Table) roomFor(m, ng int64) int64 {
+	r := t.need(m, ng, Heatmap, Band, Sum)
+	if t.xNum {
+		r = max(r, t.need(m, ng, Line, Continuous, Sum))
+	}
+
+	return r
+}
+
+// bytes is the heap the chart keeps, from its slices' capacities.
+func (c *Chart) bytes() int64 {
+	n := int64(buildSlack)
+
+	for _, g := range c.Groups {
+		n += 40 + int64(len(g.Label))
+	}
+
+	for i := range c.Series {
+		s := &c.Series[i]
+		n += seriesBytes + int64(len(s.Name)+len(s.Key)) +
+			8*int64(cap(s.Values)) + 16*int64(cap(s.Points)) + 8*int64(cap(s.ex)) + int64(cap(s.st))
+	}
+
+	return n
 }

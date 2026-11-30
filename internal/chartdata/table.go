@@ -8,6 +8,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -29,14 +30,13 @@ const (
 	codeOver int32 = -2 // a new value past the dictionary's cap
 )
 
-// Memory estimates, in bytes.
+// Memory estimates, in bytes (64-bit).
 const (
 	// labelOverhead is a dictionary label beyond its text: its string
 	// header in the label list and its entries in the key and display
 	// maps.
 	labelOverhead = 96
-	// reserveRows is how many rows Extend reserves at a time.
-	reserveRows = 4096
+	sliceHeader   = 24
 )
 
 // dict numbers distinct values in first-seen order, at most max. It is
@@ -76,9 +76,10 @@ func (d *dict) valueKey(full string) string {
 // Table holds the rows of one grid reduced to what a chart reads: X,
 // breakdown and Y values of the resolved columns, at most Cap() rows.
 // Its memory comes from the process-wide chart budget (MaxChartBytes):
-// rows are reserved before they are read, and when the budget is short
-// the table reads fewer rows and the chart's note says so. Only the
-// goroutine that builds may use it.
+// each block of 4,096 rows is reserved before it is read, and only while
+// the room a chart of those rows will need stays free too; when the
+// budget is short the table reads fewer rows and the chart's note says
+// so. Only the goroutine that builds may use it, except Release.
 type Table struct {
 	g      *results.Grid
 	xi, bi int
@@ -88,19 +89,18 @@ type Table struct {
 	ycols  []results.Column
 	xNum   bool // X goes on a number or time axis: xs, else xg
 
-	n  int64     // rows read
-	xs []float64 // number/time X; nullX for NULL
-	xg []int32   // category X: label code, codeNull or codeOver
-	bk []int32   // breakdown label code or codeOver; nil without breakdown
-	yv []yvals   // per Y column
+	n  int64           // rows read
+	xs blocks[float64] // number/time X; nullX for NULL
+	xg blocks[int32]   // category X: label code, codeNull or codeOver
+	bk blocks[int32]   // breakdown label code or codeOver; empty without breakdown
+	yv []yvals         // per Y column
 
 	xDict, bDict dict
 
-	limit   int64 // Cap()
-	rowCost int64 // bytes reserved per row (table and the chart's points)
-	granted int64 // rows reserved
-	memCut  bool  // the shared budget refused rows or labels
-	mem     *hold
+	limit     int64 // Cap()
+	blockCost int64 // heap of one block of rows
+	memCut    bool  // the shared budget refused rows or labels
+	mem       *hold
 
 	released atomic.Bool // set by Release from any goroutine
 }
@@ -108,29 +108,20 @@ type Table struct {
 // ErrReleased is what Extend and Build return for a released table.
 var ErrReleased = errors.New("chartdata: the table was released")
 
-// rowCost is the memory one row may take: 8 bytes of X, 4 of breakdown,
-// 8 per Y value and a byte for its NULL and float flags and, for a line chart, a 16-byte point for each drawn
-// series it feeds (at most one per Y, MaxSeries in all).
-func rowCost(ys int) int64 { return int64(12 + 9*ys + 16*min(ys, MaxSeries)) }
-
 // NewTable starts an empty table for r's columns of g. Its Cap is
-// min(MaxRows, MaxChartBytes / rowCost) with rowCost = 12 + 9·|Y| +
-// 16·min(|Y|, MaxSeries) bytes, Y counting every present Y column. A
-// table for a resolution without a chart reads nothing. Release it when
-// it is no longer used (a table dropped without Release returns its
-// memory when it is collected).
+// MaxRows, or fewer when MaxChartBytes cannot hold that many rows and
+// the room to chart them (see Table.Extend). A table for a resolution
+// without a chart reads nothing. Release it when it is no longer used (a
+// table dropped without Release returns its memory when collected).
 func NewTable(g *results.Grid, r Resolved) *Table {
 	return newTableIn(chartMemory, g, r)
 }
 
 func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
-	t := &Table{g: g, xi: r.X, bi: r.Breakdown, yi: slices.Clone(r.Y), rowCost: rowCost(len(r.Y)), mem: b.newHold()}
-	t.limit = min(MaxRows, MaxChartBytes/t.rowCost)
+	t := &Table{g: g, xi: r.X, bi: r.Breakdown, yi: slices.Clone(r.Y), mem: b.newHold()}
 	runtime.AddCleanup(t, (*hold).drop, t.mem)
 
 	if g == nil || !fits(r, len(g.Columns())) {
-		t.limit = 0
-
 		return t
 	}
 
@@ -152,7 +143,42 @@ func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
 		t.yv = append(t.yv, yvals{kind: kindOf(cols[i].Type)})
 	}
 
+	t.blockCost = t.costs()
+	t.limit = t.capRows()
+
 	return t
+}
+
+// capRows is the most whole blocks of rows MaxChartBytes holds beside
+// the room to chart them (see room), at most MaxRows.
+func (t *Table) capRows() int64 {
+	blocks := int64(sort.Search(MaxRows/blockRows, func(k int) bool {
+		rows := int64(k+1) * blockRows
+
+		return int64(k+1)*t.blockCost+t.room(rows) > MaxChartBytes
+	}))
+
+	return blocks * blockRows
+}
+
+// costs is the heap of one block of rows.
+func (t *Table) costs() int64 {
+	xb := int64(4)
+	if t.xNum {
+		xb = 8
+	}
+
+	block := blockRows*xb + sliceHeader
+
+	if t.bi >= 0 {
+		block += blockRows*4 + sliceHeader
+	}
+
+	for j := range t.yv {
+		block += t.yv[j].blockBytes()
+	}
+
+	return block
 }
 
 // fits reports whether r charts something with columns in [0, n).
@@ -174,11 +200,23 @@ func (t *Table) Matches(g *results.Grid, r Resolved) bool {
 // Rows is the number of rows read.
 func (t *Table) Rows() int64 { return t.n }
 
+// Row accessors (i < t.n).
+func (t *Table) xAt(i int) float64 { return t.xs.at(i) }
+func (t *Table) xgAt(i int) int32  { return t.xg.at(i) }
+
+func (t *Table) bkAt(i int) int32 {
+	if t.bi < 0 {
+		return 0
+	}
+
+	return t.bk.at(i)
+}
+
 // Cap is the most rows the table reads.
 func (t *Table) Cap() int64 { return t.limit }
 
-// Bytes is the chart memory the table holds, estimated: its rows at
-// rowCost each and its labels.
+// Bytes is the chart memory the table holds: its blocks of rows and its
+// labels.
 func (t *Table) Bytes() int64 { return t.mem.reserved() }
 
 // Release returns the table's memory to the chart budget once no chart
@@ -201,14 +239,16 @@ func (t *Table) freeIfReleased() bool {
 
 	t.xs, t.xg, t.bk, t.yv = nil, nil, nil, nil
 	t.xDict, t.bDict = dict{}, dict{}
-	t.n, t.limit, t.granted = 0, 0, 0
+	t.n, t.limit = 0, 0
 
 	return true
 }
 
 // Extend reads rows t.Rows()..min(loaded, Cap) from the grid with
-// ScanRows, reserving their memory first; when the chart budget is
-// short it stops early (a later Extend tries again). Proportional to
+// ScanRows. It reserves each block of rows before it reads it, and only
+// while the room to chart all the rows read so far stays free as well
+// (so Build finds it); when the chart budget is short it stops early and
+// a later Extend tries again. Proportional to
 // the new rows: off the main thread. A grid error (results.ErrClosed
 // after the run closed) is returned; the rows read before it stay.
 func (t *Table) Extend(ctx context.Context) error {
@@ -228,7 +268,6 @@ func (t *Table) Extend(ctx context.Context) error {
 	}
 
 	t.memCut = false
-	defer t.trim()
 
 	_, err := t.g.ScanRows(ctx, t.n, to, t.add)
 	if t.freeIfReleased() {
@@ -238,23 +277,12 @@ func (t *Table) Extend(ctx context.Context) error {
 	return err
 }
 
-// trim returns rows reserved but not read to the budget.
-func (t *Table) trim() {
-	t.mem.shrink((t.granted - t.n) * t.rowCost)
-	t.granted = t.n
-}
-
 // add appends one grid row; false stops the scan (out of chart memory).
 func (t *Table) add(row []any) bool {
-	if t.n == t.granted {
-		got := t.mem.grow(t.rowCost, min(reserveRows, t.limit-t.n))
-		if got == 0 {
-			t.memCut = !t.released.Load()
+	if t.n&blockMask == 0 && !t.mem.reserve(t.blockCost, t.room(t.n+blockRows)) {
+		t.memCut = !t.released.Load()
 
-			return false
-		}
-
-		t.granted += got
+		return false
 	}
 
 	var xv float64
@@ -286,14 +314,15 @@ func (t *Table) add(row []any) bool {
 }
 
 func (t *Table) appendRow(row []any, xv float64, xc, bc int32) {
+	i := int(t.n)
 	if t.xNum {
-		t.xs = append(t.xs, xv)
+		t.xs.push(i, xv)
 	} else {
-		t.xg = append(t.xg, xc)
+		t.xg.push(i, xc)
 	}
 
 	if t.bi >= 0 {
-		t.bk = append(t.bk, bc)
+		t.bk.push(i, bc)
 	}
 
 	for j, c := range t.ycols {
@@ -341,7 +370,7 @@ func (t *Table) code(d *dict, typ string, v any) int32 {
 		cost += int64(len(key))
 	}
 
-	if t.mem.grow(cost, 1) == 0 {
+	if !t.mem.reserve(cost, t.roomFor(t.n, t.groupsFor(t.n)+1)) {
 		t.memCut = !t.released.Load()
 
 		return codeMem

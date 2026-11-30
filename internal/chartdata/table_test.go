@@ -92,31 +92,91 @@ func extend(t *testing.T, tb *Table) {
 }
 
 func TestTableCap(t *testing.T) {
-	capOf := func(ys int) int64 {
+	table := func(ys int) *Table {
 		g, p := wideGrid(0, ys)
 
-		return newTableIn(privateBudget(), g.Grid, resolved(t, p, g.Grid)).Cap()
+		return newTableIn(privateBudget(), g.Grid, resolved(t, p, g.Grid))
 	}
 
+	// A block of 4,096 rows: an INT64 X (8 bytes a row) and, per FLOAT64
+	// Y, 8 bytes and a NULL bit a row, each with a slice header.
 	for ys := 1; ys <= MaxY; ys++ {
-		want := min(MaxRows, MaxChartBytes/(12+9*int64(ys)+16*int64(min(ys, MaxSeries))))
-		if got := capOf(ys); got != want {
-			t.Errorf("|Y| = %d: Cap = %d, want %d", ys, got, want)
+		tb := table(ys)
+		if block := int64(4096*8+24) + int64(ys)*(4096*8+24+512+24); tb.blockCost != block {
+			t.Fatalf("|Y| = %d: block %d, want %d", ys, tb.blockCost, block)
+		}
+
+		// Cap is whole blocks whose memory and the room to chart them fit,
+		// and one more block would not (unless MaxRows binds).
+		k := tb.Cap() / blockRows
+		if k*tb.blockCost+tb.room(k*blockRows) > MaxChartBytes ||
+			tb.Cap() < MaxRows && (k+1)*tb.blockCost+tb.room((k+1)*blockRows) <= MaxChartBytes {
+			t.Errorf("|Y| = %d: Cap = %d", ys, tb.Cap())
 		}
 	}
 
-	if c := capOf(4); c != 1_048_576 {
-		t.Fatalf("|Y| = 4: Cap = %d", c)
+	// Past the 10,000 groups a band chart can make, the room grows by a
+	// line's need: a 4-byte sort index and a 16-byte point per drawn
+	// series a row feeds.
+	tb := table(MaxY)
+	if per := tb.room(21*blockRows) - tb.room(20*blockRows); per != blockRows*(4+16*MaxSeries) {
+		t.Fatalf("room per block %d", per)
 	}
 
-	if c := capOf(5); c != 979_691 {
-		t.Fatalf("|Y| = 5: Cap = %d, want the first below MaxRows", c)
+	if c := table(4).Cap(); c != MaxRows {
+		t.Fatalf("|Y| = 4: Cap = %d, want MaxRows", c)
+	}
+
+	if c := table(MaxY).Cap(); c != 286_720 {
+		t.Fatalf("|Y| = 32: Cap = %d", c)
 	}
 
 	// A resolution that does not fit the grid's columns reads nothing.
 	g := results.NewGrid(nil, &results.MemoryStore{})
 	if c := newTableIn(privateBudget(), g, Resolved{X: 0, Y: []int{1}, Breakdown: -1}).Cap(); c != 0 {
 		t.Fatalf("columns out of range: Cap = %d", c)
+	}
+}
+
+// TestTableBlocksMatchTheirReservation: the heap a table's columns hold
+// is the bytes it reserved (capacities, not lengths).
+func TestTableBlocksMatchTheirReservation(t *testing.T) {
+	g := newGenGrid(fields("x:INT64", "a:FLOAT64", "b:NUMERIC", "c:STRING", "k:STRING"), 1000, func(i int64) []any {
+		return []any{i, 1.5, "2.5", "s", "k"}
+	})
+	g.add(10_000)
+
+	tb := newTableIn(privateBudget(), g.Grid, resolved(t, Picks{X: "x", Y: []string{"a", "b", "c"}, Agg: Count, Breakdown: "k"}, g.Grid))
+	extend(t, tb)
+
+	heap := int64(0)
+	add := func(n, size int) { heap += int64(n*size) + sliceHeader }
+
+	for _, b := range tb.xs {
+		add(cap(b), 8)
+	}
+
+	for _, b := range tb.bk {
+		add(cap(b), 4)
+	}
+
+	for _, c := range tb.yv {
+		for _, b := range c.w {
+			add(cap(b), 8)
+		}
+
+		for _, b := range c.null {
+			add(cap(b), 8)
+		}
+
+		for _, b := range c.flt {
+			add(cap(b), 8)
+		}
+	}
+
+	labels := int64(1 + labelOverhead) // the one breakdown label "k"
+	if blocks := (tb.Rows() + blockMask) / blockRows; heap != blocks*tb.blockCost || tb.Bytes() != heap+labels {
+		t.Fatalf("columns hold %d bytes; reserved %d for %d blocks of %d", heap, tb.Bytes(), blocks, tb.blockCost)
 	}
 }
 
@@ -137,7 +197,7 @@ func TestTableReadsAtMostMaxRows(t *testing.T) {
 			t.Fatalf("%d rows loaded: read %d (memory cut %v), want %d", n, tb.Rows(), tb.memCut, MaxRows)
 		}
 
-		if v, _ := tb.yv[0].at(10); tb.xs[MaxRows-1] != MaxRows-1 || v.f != 3 {
+		if v, _ := tb.yv[0].at(10); tb.xAt(MaxRows-1) != MaxRows-1 || v.f != 3 {
 			t.Fatal("values read wrong")
 		}
 
@@ -172,7 +232,7 @@ func TestTableExtendReadsOnlyNewRows(t *testing.T) {
 	}
 
 	// The store numbers rows by chunk: the last row is chunk 4's last.
-	if tb.xs[10_000] != 2*8192 || tb.xs[len(tb.xs)-1] != 5*8192-1 {
+	if tb.xAt(10_000) != 2*8192 || tb.xAt(int(tb.Rows())-1) != 5*8192-1 {
 		t.Fatal("rows out of order")
 	}
 }
@@ -186,12 +246,14 @@ func categoryGrid(n, distinct int) genGrid {
 	return g
 }
 
-func countCode(codes []int32, c int32) int {
+func countCode(codes blocks[int32], c int32) int {
 	n := 0
 
-	for _, v := range codes {
-		if v == c {
-			n++
+	for _, b := range codes {
+		for _, v := range b {
+			if v == c {
+				n++
+			}
 		}
 	}
 
@@ -233,11 +295,11 @@ func TestTableNullCodes(t *testing.T) {
 	extend(t, tb)
 
 	_, null := tb.yv[0].at(0)
-	if v, ok := tb.yv[0].at(1); tb.xg[0] != codeNull || tb.xg[1] != 0 || null || !ok || v.f != 1 {
-		t.Fatalf("xg %v ys %v %v", tb.xg[:2], v, ok)
+	if v, ok := tb.yv[0].at(1); tb.xgAt(0) != codeNull || tb.xgAt(1) != 0 || null || !ok || v.f != 1 {
+		t.Fatalf("xg %v %v ys %v %v", tb.xgAt(0), tb.xgAt(1), v, ok)
 	}
 
-	if tb.bDict.labels[tb.bk[0]] != "NULL" || tb.bDict.labels[tb.bk[1]] != "k" {
+	if tb.bDict.labels[tb.bkAt(0)] != "NULL" || tb.bDict.labels[tb.bkAt(1)] != "k" {
 		t.Fatalf("breakdown labels %v", tb.bDict.labels)
 	}
 }
@@ -342,25 +404,45 @@ func wideGrid(n, ys int) (genGrid, Picks) {
 	return g, p
 }
 
-func TestTableSharesTheBudget(t *testing.T) {
-	const rows = 20_000
+// twoTables extends two one-Y tables of rows rows on a budget of max.
+func twoTables(t *testing.T, rows int, maxBytes int64) (a, c *Table, b *memBudget, gb genGrid) {
+	t.Helper()
 
-	cost := rowCost(1)
-	b := &memBudget{max: rows*cost + rows*cost/2} // 1.5 tables
-
+	b = &memBudget{max: maxBytes}
 	ga, p := wideGrid(rows, 1)
-	gb, _ := wideGrid(rows, 1)
-	a := newTableIn(b, ga.Grid, resolved(t, p, ga.Grid))
-	c := newTableIn(b, gb.Grid, resolved(t, p, gb.Grid))
+	gb, _ = wideGrid(rows, 1)
+	a = newTableIn(b, ga.Grid, resolved(t, p, ga.Grid))
+	c = newTableIn(b, gb.Grid, resolved(t, p, gb.Grid))
 
 	extend(t, a)
 	extend(t, c)
 
-	if a.Rows() != rows || a.memCut || a.Bytes() != rows*cost {
+	return a, c, b, gb
+}
+
+// fullPair is the budget two tables of rows rows need to read every row:
+// both tables' blocks and, free beside them, the room to chart the
+// second one's rows.
+func fullPair(t *testing.T, rows int) int64 {
+	t.Helper()
+
+	g, p := wideGrid(0, 1)
+	tb := newTableIn(privateBudget(), g.Grid, resolved(t, p, g.Grid))
+
+	return 2*int64(rows/blockRows)*tb.blockCost + tb.room(int64(rows))
+}
+
+func TestTableSharesTheBudget(t *testing.T) {
+	const rows = 5 * blockRows
+
+	// One byte short: the second table stops a block early.
+	a, c, b, gb := twoTables(t, rows, fullPair(t, rows)-1)
+
+	if a.Rows() != rows || a.memCut || a.Bytes() != 5*a.blockCost {
 		t.Fatalf("first table: %d rows, cut %v, %d bytes", a.Rows(), a.memCut, a.Bytes())
 	}
 
-	if c.Rows() != rows/2 || !c.memCut || b.inUse() != b.max {
+	if c.Rows() != rows-blockRows || !c.memCut || b.inUse() != 9*a.blockCost {
 		t.Fatalf("second table: %d rows, cut %v; budget %d of %d", c.Rows(), c.memCut, b.inUse(), b.max)
 	}
 
@@ -368,7 +450,7 @@ func TestTableSharesTheBudget(t *testing.T) {
 	a.Release()
 	extend(t, c)
 
-	if c.Rows() != rows || c.memCut || b.inUse() != rows*cost {
+	if c.Rows() != rows || c.memCut || b.inUse() != 5*c.blockCost {
 		t.Fatalf("after release: %d rows, cut %v, budget %d", c.Rows(), c.memCut, b.inUse())
 	}
 
@@ -388,55 +470,63 @@ func TestTableSharesTheBudget(t *testing.T) {
 }
 
 func TestTableBudgetControlJustUnder(t *testing.T) {
-	const rows = 20_000
+	const rows = 5 * blockRows
 
-	b := &memBudget{max: 2 * rows * rowCost(1)} // exactly two tables
-
-	ga, p := wideGrid(rows, 1)
-	gb, _ := wideGrid(rows, 1)
-	a := newTableIn(b, ga.Grid, resolved(t, p, ga.Grid))
-	c := newTableIn(b, gb.Grid, resolved(t, p, gb.Grid))
-
-	extend(t, a)
-	extend(t, c)
-
+	a, c, _, _ := twoTables(t, rows, fullPair(t, rows))
 	if a.Rows() != rows || c.Rows() != rows || a.memCut || c.memCut {
 		t.Fatalf("tables read %d and %d rows (cut %v %v), want all", a.Rows(), c.Rows(), a.memCut, c.memCut)
 	}
 }
 
 func TestTableLabelsCountInTheBudget(t *testing.T) {
-	g := categoryGrid(100, 100)
+	g := categoryGrid(1000, 1000)
 	r := resolved(t, Picks{Kind: Bar, X: "c", Y: []string{"y"}}, g.Grid)
 
-	// Room for the rows' block but not every label: the table stops at
-	// the first label it cannot reserve.
-	b := &memBudget{max: reserveRows*rowCost(1) + 10*(6+labelOverhead)}
+	// Room for the first block and the room to chart it, then labels of 6
+	// bytes while each leaves the room to chart the rows and labels so far.
+	probe := newTableIn(privateBudget(), g.Grid, r)
+	b := &memBudget{max: probe.blockCost + probe.room(blockRows)}
 	tb := newTableIn(b, g.Grid, r)
 	extend(t, tb)
 
-	if tb.Rows() != 10 || !tb.memCut || len(tb.xDict.labels) != 10 {
-		t.Fatalf("read %d rows, %d labels, cut %v", tb.Rows(), len(tb.xDict.labels), tb.memCut)
+	n := tb.Rows()
+	if n == 0 || n == 1000 || !tb.memCut || int64(len(tb.xDict.labels)) != n {
+		t.Fatalf("read %d rows, %d labels, cut %v", n, len(tb.xDict.labels), tb.memCut)
 	}
 
-	if want := 10*rowCost(1) + 10*(6+labelOverhead); tb.Bytes() != want || b.inUse() != want {
-		t.Fatalf("holds %d bytes (budget %d), want %d after the trim", tb.Bytes(), b.inUse(), want)
+	cost := int64(6 + labelOverhead)
+	if want := tb.blockCost + n*cost; tb.Bytes() != want || b.inUse() != want {
+		t.Fatalf("holds %d bytes (budget %d), want %d", tb.Bytes(), b.inUse(), want)
+	}
+
+	// The last label kept its room; one more would not have.
+	if b.available() < tb.roomFor(n-1, n) || b.available()-cost >= tb.roomFor(n, n+1) {
+		t.Fatalf("free %d after %d labels", b.available(), n)
 	}
 }
 
 // TestTableRealBudget crosses MaxChartBytes itself: two tables of 32 Y
-// columns (460 bytes a row) share the process budget.
+// columns share the process budget.
 func TestTableRealBudget(t *testing.T) {
 	if used := chartMemory.inUse(); used != 0 {
 		t.Fatalf("chart memory in use before the test: %d", used)
 	}
 
-	cost := rowCost(MaxY)
-	under := MaxChartBytes / cost / 2 // two tables of this many rows fit
+	g, p := wideGrid(0, MaxY)
+	probe := newTableIn(privateBudget(), g.Grid, resolved(t, p, g.Grid))
+	bb := probe.blockCost
+	room := func(blocks int64) int64 { return probe.room(blocks * blockRows) }
 
-	run := func(rows int64) (a, b *Table) {
-		ga, p := wideGrid(int(rows), MaxY)
-		gb, _ := wideGrid(int(rows), MaxY)
+	// Two tables of k blocks fit while 2k blocks and the room of the
+	// second one's rows do.
+	k := int64(1)
+	for 2*(k+1)*bb+room(k+1) <= MaxChartBytes {
+		k++
+	}
+
+	run := func(blocks int64) (a, b *Table) {
+		ga, p := wideGrid(int(blocks*blockRows), MaxY)
+		gb, _ := wideGrid(int(blocks*blockRows), MaxY)
 		a = NewTable(ga.Grid, resolved(t, p, ga.Grid))
 		b = NewTable(gb.Grid, resolved(t, p, gb.Grid))
 		extend(t, a)
@@ -445,21 +535,28 @@ func TestTableRealBudget(t *testing.T) {
 		return a, b
 	}
 
-	a, b := run(under)
-	if a.Rows() != under || b.Rows() != under || a.memCut || b.memCut {
-		t.Fatalf("control: %d and %d of %d rows read", a.Rows(), b.Rows(), under)
+	a, b := run(k)
+	if a.Rows() != k*blockRows || b.Rows() != k*blockRows || a.memCut || b.memCut {
+		t.Fatalf("control: %d and %d of %d rows read", a.Rows(), b.Rows(), k*blockRows)
 	}
 
 	a.Release()
 	b.Release()
 
-	a, b = run(under + 1000)
-	if a.Rows() != under+1000 || a.memCut {
+	a, b = run(k + 1)
+	if a.Rows() != (k+1)*blockRows || a.memCut {
 		t.Fatalf("first table: %d rows, cut %v", a.Rows(), a.memCut)
 	}
 
-	if want := (MaxChartBytes - (under+1000)*cost) / cost; b.Rows() != want || !b.memCut {
-		t.Fatalf("second table: %d rows (cut %v), want %d", b.Rows(), b.memCut, want)
+	// The second reads j blocks while they and their room fit beside the
+	// first.
+	j := int64(0)
+	for (k+1)*bb+(j+1)*bb+room(j+1) <= MaxChartBytes {
+		j++
+	}
+
+	if b.Rows() != j*blockRows || !b.memCut {
+		t.Fatalf("second table: %d rows (cut %v), want %d", b.Rows(), b.memCut, j*blockRows)
 	}
 
 	a.Release()

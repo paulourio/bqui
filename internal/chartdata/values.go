@@ -44,23 +44,47 @@ func kindOf(typ string) yKind {
 // a value could not be kept exact).
 func (k yKind) exactKind() bool { return k == yInt || k == yDec }
 
-// bitset is a growing set of row flags, 64 to a word.
-type bitset []uint64
+// Column storage. Every table column grows in blocks of blockRows
+// values allocated whole, so a column's heap is exactly its blocks (no
+// append slack, no copy while it grows) and a table can reserve each
+// block before it allocates it.
+const (
+	blockShift = 12
+	blockRows  = 1 << blockShift // 4,096 rows
+	blockMask  = blockRows - 1
+	blockWords = blockRows / 64 // words of a bitset block
+)
 
-func (s bitset) has(i int) bool { return s[i>>6]&(1<<(i&63)) != 0 }
+// blocks is a column of values in blocks of blockRows.
+type blocks[T any] [][]T
+
+// push appends row i's value; rows are pushed in order.
+func (c *blocks[T]) push(i int, v T) {
+	if i&blockMask == 0 {
+		*c = append(*c, make([]T, 0, blockRows))
+	}
+
+	k := i >> blockShift
+	(*c)[k] = append((*c)[k], v)
+}
+
+func (c *blocks[T]) at(i int) T { return (*c)[i>>blockShift][i&blockMask] }
+
+// bitset is a column of row flags in blocks of blockRows.
+type bitset [][]uint64
 
 // push appends row i's flag; rows are pushed in order.
-func (s bitset) push(i int, on bool) bitset {
-	if i&63 == 0 {
-		s = append(s, 0)
+func (s *bitset) push(i int, on bool) {
+	if i&blockMask == 0 {
+		*s = append(*s, make([]uint64, blockWords))
 	}
 
 	if on {
-		s[i>>6] |= 1 << (i & 63)
+		(*s)[i>>blockShift][(i&blockMask)>>6] |= 1 << (i & 63)
 	}
-
-	return s
 }
+
+func (s *bitset) has(i int) bool { return (*s)[i>>blockShift][(i&blockMask)>>6]&(1<<(i&63)) != 0 }
 
 // num is one Y value: f always, i too when exact (INT64, or a decimal
 // in units of 10^-9).
@@ -76,15 +100,29 @@ type num struct {
 // exact form. A yAny column keeps only its NULL rows.
 type yvals struct {
 	kind yKind
-	w    []uint64
+	w    blocks[uint64]
 	null bitset
 	flt  bitset
 	rows int
 }
 
+// blockBytes is the heap of one block of c.
+func (c *yvals) blockBytes() int64 {
+	n := int64(blockWords*8 + sliceHeader) // NULL flags
+	if c.kind != yAny {
+		n += blockRows*8 + sliceHeader
+	}
+
+	if c.kind == yDec {
+		n += blockWords*8 + sliceHeader
+	}
+
+	return n
+}
+
 func (c *yvals) push(typ string, v any) {
 	i := c.rows
-	c.null = c.null.push(i, v == nil)
+	c.null.push(i, v == nil)
 	c.rows++
 
 	switch c.kind {
@@ -92,19 +130,19 @@ func (c *yvals) push(typ string, v any) {
 		return
 	case yInt:
 		n, _ := v.(int64)
-		c.w = append(c.w, uint64(n)) //nolint:gosec // the int64's bits
+		c.w.push(i, uint64(n)) //nolint:gosec // the int64's bits
 	case yDec:
 		s, _ := v.(string)
 		n, ok := parseScaled(s)
-		c.flt = c.flt.push(i, v != nil && !ok)
+		c.flt.push(i, v != nil && !ok)
 
 		if ok {
-			c.w = append(c.w, uint64(n)) //nolint:gosec // the int64's bits
+			c.w.push(i, uint64(n)) //nolint:gosec // the int64's bits
 		} else {
-			c.w = append(c.w, math.Float64bits(chart.ColumnValue(typ, v)))
+			c.w.push(i, math.Float64bits(chart.ColumnValue(typ, v)))
 		}
 	case yFloat:
-		c.w = append(c.w, math.Float64bits(chart.ColumnValue(typ, v)))
+		c.w.push(i, math.Float64bits(chart.ColumnValue(typ, v)))
 	}
 }
 
@@ -118,21 +156,21 @@ func (c *yvals) at(i int) (num, bool) {
 	case yAny:
 		return num{f: 1, i: 1, exact: true}, true
 	case yInt:
-		n := int64(c.w[i]) //nolint:gosec // the int64's bits
+		n := int64(c.w.at(i)) //nolint:gosec // the int64's bits
 
 		return num{f: float64(n), i: n, exact: true}, true
 	case yDec:
 		if c.flt.has(i) {
-			return num{f: math.Float64frombits(c.w[i])}, true
+			return num{f: math.Float64frombits(c.w.at(i))}, true
 		}
 
-		n := int64(c.w[i]) //nolint:gosec // the int64's bits
+		n := int64(c.w.at(i)) //nolint:gosec // the int64's bits
 
 		return num{f: float64(n) / decUnit, i: n, exact: true}, true
 	case yFloat:
 	}
 
-	return num{f: math.Float64frombits(c.w[i])}, true
+	return num{f: math.Float64frombits(c.w.at(i))}, true
 }
 
 // parseScaled reads a plain decimal ("-12.5", "3", ".25") as units of
