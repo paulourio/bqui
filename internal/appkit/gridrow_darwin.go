@@ -22,6 +22,20 @@ import "github.com/paulourio/bqui/internal/objc"
 var gridRowViewClass = objc.LazyClass("BQUIGridRowView", "NSTableRowView", nil, func() []objc.Method {
 	return []objc.Method{
 		{Sel: "_setDefaultKeyViewLoop", Fn: func(objc.ID, objc.SEL) {}},
+		// A selected row hides its cells' fills so the selection highlight
+		// shows whole (gridfill_darwin.go).
+		{Sel: "setSelected:", Fn: func(self objc.ID, cmd objc.SEL, selected bool) {
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, selected)
+			syncRowFills(self)
+		}},
+		// A cell placed in a row (new or reused) follows its selection.
+		{Sel: "didAddSubview:", Fn: func(self objc.ID, cmd objc.SEL, sub objc.ID) {
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, sub)
+
+			if f, ok := cellFills.Get(sub); ok {
+				showCellFill(f, objc.Send[bool](self, "isSelected"))
+			}
+		}},
 	}
 })
 
