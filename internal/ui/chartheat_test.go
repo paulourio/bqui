@@ -153,7 +153,7 @@ func TestHeatRowsShown(t *testing.T) {
 		}
 	}
 
-	if got := heatRowsNote(40, 100); got != "Showing 40 of 100 rows (2 pt each)" {
+	if got := heatRowsNote(40, 100); got != "Showing 40 of 100 rows (2 px each)" {
 		t.Errorf("note %q", got)
 	}
 }

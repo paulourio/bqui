@@ -413,6 +413,28 @@ func TestChartRunDropsAHiddenChart(t *testing.T) {
 	}
 }
 
+// TestChartRunHiddenAcrossOtherTabs: moving between other tabs tells
+// the run again that its tab is hidden; the chart is still dropped
+// ChartHiddenRelease after the tab was first hidden.
+func TestChartRunHiddenAcrossOtherTabs(t *testing.T) {
+	s := newChartSim(t, 50*time.Millisecond)
+	s.apply(s.r.Visible(true, s.now))
+	s.load(time.Second)
+
+	s.apply(s.r.Visible(false, s.now))
+
+	for range 3 { // three other tabs, 20 s apart
+		s.after(20 * time.Second)
+		s.apply(s.r.Visible(false, s.now))
+	}
+
+	s.after(ChartHiddenRelease - 60*time.Second + time.Second)
+
+	if s.drops != 1 || s.r.Shown() != 0 {
+		t.Fatalf("hidden for %v across other tabs: %d drops", ChartHiddenRelease+time.Second, s.drops)
+	}
+}
+
 // TestChartRunPicksBeforeTheNewRows: while a new run has no rows, the
 // chart still shown is rebuilt for a picks change (it stays fully
 // interactive); with nothing shown, there is nothing to rebuild.

@@ -59,6 +59,9 @@ type MenuItem struct {
 	// (SetPopUpMenu); Secondary draws its title in the secondary label
 	// colour.
 	Disabled, Secondary bool
+	// ToolTip is shown over the item (SetPopUpMenu): why a disabled item
+	// is disabled, say.
+	ToolTip string
 }
 
 func (it MenuItem) separator() bool {

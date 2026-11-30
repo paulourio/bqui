@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -169,6 +170,12 @@ func TestCapRowsKeepsTail(t *testing.T) {
 		t.Fatalf("rows %q, bold %d", got.Names, got.Bold)
 	}
 
+	// A two-row box keeps the bold row, with one "+N more" for the rest.
+	two := capRows(ChartHover{Names: h.Names, Rows: h.Rows, Series: h.Series, Tail: 1, Bold: 6}, 72) // 3 rows fit
+	if two.Bold != 0 || !two.moreRow(1) || two.Names[1] != "+11 more" || two.Names[2] != chartTotal || len(two.Rows) != 3 {
+		t.Fatalf("two-row box: rows %q, bold %d", two.Names, two.Bold)
+	}
+
 	h.Bold = 6 // in the middle: "+N more" above and below it
 	if got := capRows(h, 120); got.Bold < 0 || got.Bold >= len(got.Rows) || !got.moreRow(0) || got.Names[len(got.Names)-1] != chartTotal {
 		t.Fatalf("middle bold: rows %q, bold %d", got.Names, got.Bold)
@@ -192,6 +199,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		legend, want                  string
 		heatShown, lineShown          bool
 		heatTitle, heatTip            string
+		plotX                         float64
 	)
 
 	onMain(t, func() {
@@ -216,8 +224,10 @@ func TestChartPaneHeatmap(t *testing.T) {
 		want = colorscale.Legend(colorscale.MinAvgMax, a, c.AnchorFormat(a))
 
 		pickers, _, _ := p.Pickers()
-		heatShown = slices.Contains(pickers, p.HeatPicker())
+		_, over := p.Overflow()
+		heatShown = slices.Contains(append(pickers, over...), p.HeatPicker()) // in the row or in "⋯"
 		heatTitle, heatTip = pickerText(p.HeatPicker())
+		plotX = l.plot.Origin.X
 	})
 
 	if len(c.Groups) != 5 || len(c.Series) != 3 || !p.heatOK {
@@ -242,8 +252,12 @@ func TestChartPaneHeatmap(t *testing.T) {
 	}
 
 	// The mean is no cell's value: rounded, with "≈", not printed in full.
-	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") || !strings.Contains(legend, "avg = ≈") {
+	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") || !strings.Contains(legend, "avg ≈ ") {
 		t.Fatalf("legend %q, want %q", legend, want)
+	}
+
+	if x := plotX * backingScale(p.Canvas); x != math.Round(x) {
+		t.Fatalf("plot at x %v: not on a device pixel", plotX)
 	}
 
 	if !heatShown || heatTitle != "Min · Avg · Max" || heatTip != "Heatmap colours: Gradient Min-Avg-Max" {
@@ -280,7 +294,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		heatTitle, heatTip = pickerText(p.HeatPicker())
 	})
 
-	if legend != want || !strings.HasPrefix(legend, "p10 = ") {
+	if legend != want || !strings.HasPrefix(legend, "p10 ") {
 		t.Fatalf("percentile legend %q, want %q", legend, want)
 	}
 
@@ -298,7 +312,8 @@ func TestChartPaneHeatmap(t *testing.T) {
 
 	onMain(t, func() {
 		pickers, _, _ := p.Pickers()
-		lineShown = slices.Contains(pickers, p.HeatPicker())
+		_, over := p.Overflow()
+		lineShown = slices.Contains(append(pickers, over...), p.HeatPicker())
 	})
 
 	if lineShown {
@@ -404,6 +419,7 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 		renders    int
 		pixels     int64
 		noted      bool
+		labelSet   bool // the notes line changed within the draw
 	}
 
 	at := func(side float64) (r try) {
@@ -415,10 +431,12 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 			l.rowH = side / float64(len(c.Series))
 
 			r0 := p.HeatRenders()
+			label := appkit.StringValue(p.notes)
 			r.img1 = p.heatImage(c, l)
 			r.img2 = p.heatImage(c, l) // the next redraw
 			r.renders = p.HeatRenders() - r0
 			r.noted = slices.Contains(p.Notes(), heatTooLarge)
+			r.labelSet = appkit.StringValue(p.notes) != label
 
 			if r.img1 != objc.Nil {
 				rep := objc.Msg(objc.Msg(r.img1, "representations"), "firstObject")
@@ -435,9 +453,12 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 	}
 
 	huge := at(20000) // needs 0.2 px a point
-	if huge.img1 != objc.Nil || huge.renders != 1 || !huge.noted {
+	if huge.img1 != objc.Nil || huge.renders != 1 || !huge.noted || huge.labelSet {
 		t.Fatalf("20000² pt: image %v, %d renders for two redraws, noted %v", huge.img1 != objc.Nil, huge.renders, huge.noted)
 	}
+
+	// The notes line is set right after the draw that failed, not in it.
+	waitChart(t, "the note in the notes line", func() bool { return strings.Contains(appkit.StringValue(p.notes), heatTooLarge) })
 }
 
 // A heatmap of 100 rows (total by name, one row per order) in a low
@@ -581,4 +602,126 @@ func TestChartPaneHeatLiveResize(t *testing.T) {
 	if during != 0 || images != 1 || after != 1 {
 		t.Fatalf("live resize: %d renders, %d images drawn; after it: %d renders", during, images, after)
 	}
+}
+
+// In a narrow window the toolbar stays one row: the pickers that fit
+// show in it, the rest are submenus of "⋯" titled with their value, and
+// choosing an item there changes the picks. A wide window needs no "⋯".
+func TestChartToolbarOverflow(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	chartPicked(t, s, chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier"})
+
+	type look struct {
+		height    float64
+		row, over []objc.ID
+		titles    []string
+		moreShown bool
+		off       []string
+	}
+
+	at := func(w float64) (l look) {
+		onMain(t, func() {
+			appkit.WindowResize(s.Window, w, 700)
+			layoutShell(s)
+			p.tb.layout()
+
+			var more objc.ID
+
+			l.row, _, _ = p.Pickers()
+			more, l.over = p.Overflow()
+			l.moreShown = !objc.Send[bool](more, "isHidden")
+			l.height = appkit.ViewBounds(p.tb.View).Size.Height
+			l.titles = appkit.PopUpTitles(more)
+			l.off = offView(append(slices.Clone(l.row), more), p.tb.View, l.moreShown)
+		})
+
+		return l
+	}
+
+	wide := at(1600)
+	if len(wide.row) != 7 || len(wide.over) != 0 || wide.moreShown || wide.height != toolbarRowH {
+		t.Fatalf("wide: %d in the row, %d in ⋯ (shown %v), height %v", len(wide.row), len(wide.over), wide.moreShown, wide.height)
+	}
+
+	narrow := at(700)
+	if len(narrow.over) == 0 || len(narrow.row)+len(narrow.over) != 7 || !narrow.moreShown || narrow.height != toolbarRowH || len(narrow.off) != 0 {
+		t.Fatalf("narrow: %d in the row, %d in ⋯ (shown %v), height %v, off the toolbar %q",
+			len(narrow.row), len(narrow.over), narrow.moreShown, narrow.height, narrow.off)
+	}
+
+	if narrow.titles[0] != "⋯" || len(narrow.titles) != len(narrow.over)+1 || !slices.Contains(narrow.titles, "Sort: X Ascending") {
+		t.Fatalf("⋯ items %q", narrow.titles)
+	}
+
+	// Choose "X Descending" from the Sort submenu.
+	var order chartdata.Order
+
+	onMain(t, func() {
+		more, _ := p.Overflow()
+		i := slices.Index(appkit.PopUpTitles(more), "Sort: X Ascending")
+		sub := objc.Msg(objc.Msg(more, "itemAtIndex:", int64(i)), "submenu")
+		objc.Msg(sub, "performActionForItemAtIndex:", int64(1))
+		order = p.Picks().Order
+	})
+
+	if order != chartdata.XDesc {
+		t.Fatalf("order after the ⋯ submenu: %v", order)
+	}
+
+	// Stacked bars: Scale in "⋯" is disabled and says why, as in the row.
+	var (
+		gen       int
+		scaleOn   bool
+		tip, want string
+		found     bool
+	)
+
+	onMain(t, func() {
+		_, gen = p.Built()
+		q := *p.Picks()
+		q.Kind = chartdata.Stacked
+		p.SetPicks(q)
+	})
+	waitChart(t, "the stacked bars", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	onMain(t, func() {
+		layoutShell(s)
+		p.tb.layout()
+		more, _ := p.Overflow()
+
+		for i, title := range appkit.PopUpTitles(more) {
+			if strings.HasPrefix(title, "Scale: ") {
+				it := objc.Msg(more, "itemAtIndex:", int64(i))
+				found, scaleOn, tip = true, objc.Send[bool](it, "isEnabled"), objc.GoString(objc.Msg(it, "toolTip"))
+			}
+		}
+
+		want = scaleNotOffered(chartdata.Stacked)
+	})
+
+	if !found || scaleOn || tip != want {
+		t.Fatalf("Scale in ⋯: found %v, enabled %v, tooltip %q (want %q)", found, scaleOn, tip, want)
+	}
+}
+
+// offView lists the views (more only when shown) not wholly inside the
+// toolbar's bounds.
+func offView(views []objc.ID, toolbar objc.ID, more bool) []string {
+	tb := appkit.ViewBounds(toolbar)
+
+	var out []string
+
+	for i, v := range views {
+		if i == len(views)-1 && !more {
+			continue
+		}
+
+		f := objc.Send[appkit.Rect](v, "convertRect:toView:", appkit.ViewBounds(v), toolbar)
+		if f.Origin.X < -0.5 || f.Origin.X+f.Size.Width > tb.Size.Width+0.5 || f.Size.Width <= 0 {
+			out = append(out, fmt.Sprintf("view %d at %+v in %+v", i, f, tb.Size))
+		}
+	}
+
+	return out
 }

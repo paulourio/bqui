@@ -64,9 +64,11 @@ type chartResult struct {
 	RunningLabel                []string // "Running…" problems: hidden or off the toolbar
 	RunningPickers              []string // problems with the pickers before the new rows
 	RunningRebuilt              bool     // a picks change redrew the chart before the rows
-	ToolbarWide, ToolbarNarrow  []string // pickers off the toolbar, by width
+	ToolbarWide, ToolbarNarrow  []string // controls off the toolbar or out of reach, by width
 	ToolbarWidths               [2]float64
-	PaletteBuilds               int // builds a palette change started
+	ToolbarOver                 [2]int     // pickers in "⋯"
+	ToolbarPlot                 [2]float64 // the plot's height
+	PaletteBuilds               int        // builds a palette change started
 	ResetPalette                bool
 	FailedMsg                   string
 	FailedChart, FailedPicks    bool
@@ -131,7 +133,7 @@ func chartFlow(s *ui.Shell, dir string) chartResult {
 		func() error { return chartRunning(s, &r) },
 		func() error { return chartFailed(s, &r) },
 		func() error { return chartThrottle(s, &r) },
-		func() error { return chartPersist(s, q, other, &r) },
+		func() error { return chartPersist(s, dir, q, other, &r) },
 		func() error { return chartPalette(s, dir, &r) },
 		func() error { return chartReset(s, q, &r) },
 	}
@@ -552,15 +554,44 @@ func offToolbar(views []objc.ID, toolbar objc.ID) []string {
 	return out
 }
 
-// chartToolbarFit checks every picker lies inside the toolbar at the
-// pane's width and at the narrowest window, where the toolbar wraps.
+// chartToolbarFit checks, at the pane's width and in the narrowest
+// window, that the toolbar is one row whose controls lie inside it, that
+// every picker is reachable there or in "⋯", and that the plot keeps a
+// usable height.
 func chartToolbarFit(s *ui.Shell, dir string, r *chartResult) error {
 	check := func(i int) []string {
 		layoutWindow(s.Window)
-		pickers, _, toolbar := s.Chart.Pickers()
-		r.ToolbarWidths[i] = objc.Send[appkit.Rect](toolbar, "bounds").Size.Width
+		renderChart(s)
 
-		return offToolbar(pickers, toolbar)
+		row, _, toolbar := s.Chart.Pickers()
+		more, over := s.Chart.Overflow()
+		r.ToolbarWidths[i], r.ToolbarOver[i] = objc.Send[appkit.Rect](toolbar, "bounds").Size.Width, len(over)
+		r.ToolbarPlot[i] = s.Chart.Frame().Plot.Size.Height
+
+		if len(over) > 0 {
+			row = append(row, more)
+		}
+
+		out := offToolbar(row, toolbar)
+
+		want := 7 // every picker but the heatmap's colours
+		if c, _ := s.Chart.Built(); c != nil && c.Kind == chartdata.Heatmap {
+			want = 8
+		}
+
+		if n := len(row) - min(len(over), 1) + len(over); n != want {
+			out = append(out, fmt.Sprintf("%d pickers reachable, want %d", n, want))
+		}
+
+		if titles := appkit.PopUpTitles(more); len(over) > 0 && len(titles) != len(over)+1 {
+			out = append(out, fmt.Sprintf("⋯ lists %q for %d pickers", titles, len(over)))
+		}
+
+		if h := objc.Send[appkit.Rect](toolbar, "bounds").Size.Height; h > 22.5 {
+			out = append(out, fmt.Sprintf("toolbar %.0f pt high", h))
+		}
+
+		return out
 	}
 
 	pumpMainLoop() // the toolbar lays its rows out after a resize
@@ -651,7 +682,7 @@ func chartThrottle(s *ui.Shell, r *chartResult) error {
 // chartPersist: picks of the open query are stored and come back after
 // another query's run; Duplicate copies them; a run opened from History
 // uses them; frame bounds hold for a long line.
-func chartPersist(s *ui.Shell, q, other store.Query, r *chartResult) error {
+func chartPersist(s *ui.Shell, dir string, q, other store.Query, r *chartResult) error {
 	want := chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}, Agg: chartdata.Avg}
 
 	onMain(func() { s.OpenLibraryQuery(q.Path) })
@@ -686,7 +717,7 @@ func chartPersist(s *ui.Shell, q, other store.Query, r *chartResult) error {
 	chartDuplicate(s, q, want, r)
 	chartHistory(s, id, want, r)
 
-	return chartFrameBounds(s, r)
+	return chartFrameBounds(s, dir, r)
 }
 
 func waitStored(s *ui.Shell, id string, want chartdata.Picks) bool {
@@ -744,8 +775,9 @@ func chartHistory(s *ui.Shell, id string, want chartdata.Picks, r *chartResult) 
 	})
 }
 
-// chartFrameBounds draws a line of 5,000 points and counts the marks.
-func chartFrameBounds(s *ui.Shell, r *chartResult) error {
+// chartFrameBounds draws a line of 5,000 points and counts the marks,
+// with screenshots of its two series and their hover.
+func chartFrameBounds(s *ui.Shell, dir string, r *chartResult) error {
 	if err := chartRun(s, chartLongSQL); err != nil {
 		return err
 	}
@@ -766,6 +798,13 @@ func chartFrameBounds(s *ui.Shell, r *chartResult) error {
 		renderChart(s)
 		f := s.Chart.Frame()
 		r.FramePoints, r.FrameRects = f.Points, f.Rects
+
+		// Two series in Tableau 10: total is orange, cased on light (a
+		// 1 pt fill in a 2 pt casing); then the hover over both.
+		chartShots(s, dir, "pane-chart-line-2series", r.shot)
+		hoverAt(s, plotPoint(s, 0.4))
+		chartShots(s, dir, "pane-chart-hover-2series", r.shot)
+		s.Chart.MouseExited()
 
 		if c != nil {
 			cols := int(f.Plot.Size.Width) + 2
@@ -890,8 +929,10 @@ func chartChecks(rep *Report, r chartResult) {
 		len(r.RunningPickers) == 0 && r.RunningRebuilt,
 		"running %v, same chart %v, hover %v, switched %v, Running… problems %q, pickers %q, picks change redrawn before the rows %v",
 		r.RunningOn, r.RunningSame, r.RunningHover, r.RunningSwitch, r.RunningLabel, r.RunningPickers, r.RunningRebuilt)
-	rep.check("chart-toolbar-fit", len(r.ToolbarWide) == 0 && len(r.ToolbarNarrow) == 0 && r.ToolbarWidths[1] < r.ToolbarWidths[0],
-		"toolbar %.0f pt: off %q; %.0f pt: off %q", r.ToolbarWidths[0], r.ToolbarWide, r.ToolbarWidths[1], r.ToolbarNarrow)
+	rep.check("chart-toolbar-fit", len(r.ToolbarWide) == 0 && len(r.ToolbarNarrow) == 0 && r.ToolbarWidths[1] < r.ToolbarWidths[0] &&
+		r.ToolbarOver[1] > 0 && r.ToolbarPlot[0] >= 60 && r.ToolbarPlot[1] >= 60, // 60: room for the plot over chartMinPlot (40)
+		"toolbar %.0f pt: %d in ⋯, plot %.0f pt high, problems %q; %.0f pt: %d in ⋯, plot %.0f pt high, problems %q",
+		r.ToolbarWidths[0], r.ToolbarOver[0], r.ToolbarPlot[0], r.ToolbarWide, r.ToolbarWidths[1], r.ToolbarOver[1], r.ToolbarPlot[1], r.ToolbarNarrow)
 	rep.check("chart-failed", r.FailedMsg == "The query failed." && !r.FailedChart && r.FailedPicks,
 		"message %q, chart kept %v, picks kept %v", r.FailedMsg, r.FailedChart, r.FailedPicks)
 	rep.check("chart-throttle", r.ThrottleBuilds >= 1 && float64(r.ThrottleBuilds) <= 2*r.ThrottleSecs+1 &&

@@ -153,7 +153,7 @@ func heatRowsShown(n int, plotH float64) int {
 
 // heatRowsNote is the note of a heatmap that shows shown of its n rows.
 func heatRowsNote(shown, n int) string {
-	return fmt.Sprintf("Showing %d of %d rows (%g pt each)", shown, n, chartdata.MinBarPx)
+	return fmt.Sprintf("Showing %d of %d rows (%g px each)", shown, n, chartdata.MinBarPx) // px, as chartdata's column note
 }
 
 // heatMode is the colorscale mode of a heatmap's colour pick.

@@ -420,8 +420,8 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 	h := r.HeatHover
 	rep.check("chart-heatmap", r.HeatCols == 5 && r.HeatRows == 3 && h.Active && h.Group == 2 && h.Row == 1 &&
 		len(h.Rows) == 1 && h.Names[0] == r.HeatWantName && h.Rows[0] == r.HeatWantValue && h.X == r.HeatWantX &&
-		r.HeatLegend == r.HeatWant && strings.HasPrefix(r.HeatLegend[0], "min = ") && strings.HasPrefix(r.HeatLegend[1], "p10 = ") &&
-		strings.Contains(r.HeatLegend[0], "avg = ≈") && r.ModeBuilds == 0 && r.ModeSame,
+		r.HeatLegend == r.HeatWant && strings.HasPrefix(r.HeatLegend[0], "min = ") && strings.HasPrefix(r.HeatLegend[1], "p10 ") &&
+		strings.Contains(r.HeatLegend[0], "avg ≈ ") && r.ModeBuilds == 0 && r.ModeSame,
 		"%d columns × %d rows %q; hover %q row %d %q = %q (want %q %q = %q); legends %q, want %q; mode change: %d builds, same chart %v",
 		r.HeatCols, r.HeatRows, r.HeatRowNames, h.X, h.Row, h.Names, h.Rows, r.HeatWantX, r.HeatWantName, r.HeatWantValue,
 		r.HeatLegend, r.HeatWant, r.ModeBuilds, r.ModeSame)

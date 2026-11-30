@@ -74,30 +74,50 @@ var chartOrders = []struct {
 // Toolbar geometry, in points.
 const (
 	pickerMaxWidth = 140.0 // a picker's title is cut with "…" past this
-	toolbarGap     = 6.0   // between groups, and between rows
+	toolbarGap     = 6.0   // between groups
 	toolbarRowH    = 22.0
 )
 
+// Picker indexes, in the toolbar's order (pickers, groups, pickerLabels).
+const (
+	pickKind = iota
+	pickX
+	pickY
+	pickBreakdown
+	pickAgg
+	pickSort
+	pickScale
+	pickHeat
+)
+
+// pickerLabels name the pickers in the "⋯" pull-down.
+var pickerLabels = []string{"Type", "X", "Y", "By", "Aggregation", "Sort", "Scale", "Colours"}
+
 // chartToolbar is the pickers over the chart: Type, X, Y, Breakdown,
-// Aggregation, Sort, Scale and, for a heatmap, its colours, laid out in
-// rows that wrap when the pane is narrow, so every picker stays on
-// screen; "Running…" is pinned to the toolbar's trailing edge, outside
-// the rows.
+// Aggregation, Sort, Scale and, for a heatmap, its colours, in one row.
+// The pickers that do not fit move, from the right, into a trailing "⋯"
+// pull-down, as submenus that show their current value; "Running…" is
+// pinned to the toolbar's trailing edge.
 type chartToolbar struct {
 	p    *ChartPane
 	View objc.ID
 
 	Kind, X, Y, Breakdown, Agg, Sort, Scale, Heat objc.ID
+	More                                          objc.ID // "⋯"
 	running                                       objc.ID
 
 	// groups hold one picker each (with its label), in the order of
-	// pickers; a hidden group (Heat, unless the chart is a heatmap) takes
-	// no room.
+	// pickers. off: a group with nothing to pick here (Heat, unless the
+	// chart is a heatmap); over: the pickers in "⋯" after the last layout.
 	groups  []objc.ID
 	pickers []objc.ID
-	height  objc.ID // the View's height constraint
-	laying  bool
-	queued  bool // a relayout is queued (relayoutSoon)
+	off     []bool
+	over    []int
+	// items and sel are each picker's menu as last built, for "⋯".
+	items  [][]appkit.MenuItem
+	sel    []int
+	laying bool
+	queued bool // a relayout is queued (relayoutSoon)
 
 	// key is what the menus were last built from; dirty: they wait for
 	// the tab to show.
@@ -124,6 +144,10 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	t.Agg, t.Sort, t.Heat = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
 	t.Scale = appkit.MenuPopUp(false)
 	t.pickers = []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort, t.Scale, t.Heat}
+	t.off, t.items, t.sel = make([]bool, len(t.pickers)), make([][]appkit.MenuItem, len(t.pickers)), make([]int, len(t.pickers))
+	t.More = appkit.MenuPopUp(true)
+	appkit.SetPopUpMenu(t.More, []appkit.MenuItem{{Title: "⋯"}}, -1)
+	objc.Msg(t.More, "setToolTip:", objc.String("More pickers"))
 
 	label := func(s string) objc.ID {
 		l := appkit.Label(s, 11)
@@ -151,20 +175,21 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	objc.Msg(t.running, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	appkit.SetHidden(t.running, true)
 
-	t.View = appkit.NewCanvas(toolbarBox{}) // flipped: rows go down from the top
+	t.View = appkit.NewCanvas(toolbarBox{}) // flipped: the row hangs from the top
 	appkit.UseAutoLayout(t.View)
 
-	for _, g := range t.groups {
+	for _, g := range append(slices.Clone(t.groups), t.More) {
 		objc.Msg(g, "setTranslatesAutoresizingMaskIntoConstraints:", true) // placed by layout
 		objc.Msg(t.View, "addSubview:", g)
 	}
 
+	appkit.SetHidden(t.More, true)
+
 	appkit.UseAutoLayout(t.running)
 	objc.Msg(t.View, "addSubview:", t.running)
 
-	t.height = appkit.EqualConst(appkit.Anchor(t.View, "heightAnchor"), toolbarRowH)
 	appkit.Activate(
-		t.height,
+		appkit.EqualConst(appkit.Anchor(t.View, "heightAnchor"), toolbarRowH),
 		appkit.Equal(appkit.Anchor(t.running, "trailingAnchor"), appkit.Anchor(t.View, "trailingAnchor"), -4),
 		appkit.Equal(appkit.Anchor(t.running, "centerYAnchor"), appkit.Anchor(t.View, "topAnchor"), toolbarRowH/2),
 	)
@@ -178,9 +203,8 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	return t
 }
 
-// relayoutSoon lays the rows out after the current layout pass: the
-// width changed during one, and a height set inside it would wait for
-// the next resize.
+// relayoutSoon lays the row out after the current layout pass, in which
+// the width changed.
 func (t *chartToolbar) relayoutSoon() {
 	if t.queued {
 		return
@@ -199,8 +223,9 @@ type toolbarBox struct{}
 func (toolbarBox) Draw(appkit.Rect)       {}
 func (toolbarBox) MouseDown(appkit.Point) {}
 
-// layout places the groups in rows that fit beside "Running…" and sets
-// the toolbar's height to the rows used. Main thread; O(pickers).
+// layout places, in one row beside "Running…", the leading groups that
+// fit (fitRow), and moves the rest into "⋯" after them. Main thread;
+// O(pickers), plus the overflowed pickers' menus.
 func (t *chartToolbar) layout() {
 	if t.laying {
 		return
@@ -214,27 +239,33 @@ func (t *chartToolbar) layout() {
 		return
 	}
 
-	shown := make([]objc.ID, 0, len(t.groups))
-	for _, g := range t.groups {
-		if !objc.Send[bool](g, "isHidden") {
-			shown = append(shown, g)
+	active := make([]int, 0, len(t.groups))
+	widths := make([]float64, 0, len(t.groups))
+
+	for i, g := range t.groups {
+		if !t.off[i] {
+			active = append(active, i)
+			widths = append(widths, min(objc.Send[appkit.Size](g, "fittingSize").Width, avail))
 		}
 	}
 
-	widths := make([]float64, len(shown))
-	for i, g := range shown {
-		widths[i] = min(objc.Send[appkit.Size](g, "fittingSize").Width, avail)
+	moreW := objc.Send[appkit.Size](t.More, "fittingSize").Width
+	n := fitRow(widths, avail, toolbarGap, moreW)
+	t.over = active[n:]
+	x := 0.0
+
+	for i, g := range t.groups {
+		appkit.SetHidden(g, t.off[i] || slices.Contains(t.over, i))
 	}
 
-	rows, xs := flowRows(widths, avail, toolbarGap)
-
-	for i, g := range shown {
-		y := float64(rows[i]) * (toolbarRowH + toolbarGap)
-		objc.Msg(g, "setFrame:", appkit.MakeRect(xs[i], y, widths[i], toolbarRowH))
+	for k, i := range active[:n] {
+		objc.Msg(t.groups[i], "setFrame:", appkit.MakeRect(x, 0, widths[k], toolbarRowH))
+		x += widths[k] + toolbarGap
 	}
 
-	n := float64(rows[len(rows)-1] + 1)
-	objc.Msg(t.height, "setConstant:", n*toolbarRowH+(n-1)*toolbarGap)
+	objc.Msg(t.More, "setFrame:", appkit.MakeRect(x, 0, moreW, toolbarRowH))
+	appkit.SetHidden(t.More, len(t.over) == 0)
+	t.fillMore()
 }
 
 // sync shows "Running…" and rebuilds the pickers' menus when what they
@@ -290,17 +321,17 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 		}
 	}
 
-	appkit.SetPopUpMenu(t.Kind, kinds, sel)
+	t.setMenu(pickKind, kinds, sel)
 
 	xs, xsel := t.columnItems(menus.X, false, func(q *chartdata.Picks, name string) { q.X = name }, func(q *chartdata.Picks) { q.X = "" })
-	appkit.SetPopUpMenu(t.X, xs, xsel)
+	t.setMenu(pickX, xs, xsel)
 
 	none := appkit.MenuItem{Title: "None", Run: func() { t.change(func(q *chartdata.Picks) { q.Breakdown = "" }) }}
 	bs, bsel := t.columnItems(menus.Breakdown, false, func(q *chartdata.Picks, name string) { q.Breakdown = name }, func(q *chartdata.Picks) { q.Breakdown = "" })
-	appkit.SetPopUpMenu(t.Breakdown, append([]appkit.MenuItem{none}, bs...), bsel+1)
+	t.setMenu(pickBreakdown, append([]appkit.MenuItem{none}, bs...), bsel+1)
 
 	ys, _ := t.columnItems(menus.Y, true, toggleY, func(*chartdata.Picks) {})
-	appkit.SetPopUpMenu(t.Y, append([]appkit.MenuItem{{Title: yTitle(picks.Y)}}, ys...), -1)
+	t.setMenu(pickY, append([]appkit.MenuItem{{Title: yTitle(picks.Y)}}, ys...), -1)
 
 	tip := "None"
 	if len(picks.Y) > 0 {
@@ -315,7 +346,7 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 		aggs = append(aggs, appkit.MenuItem{Title: a.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Agg = agg }) }})
 	}
 
-	appkit.SetPopUpMenu(t.Agg, aggs, int(picks.Agg))
+	t.setMenu(pickAgg, aggs, int(picks.Agg))
 
 	category := p.shown != nil && p.shown.X.Category
 	orders := make([]appkit.MenuItem, 0, len(chartOrders))
@@ -333,7 +364,7 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 		}
 	}
 
-	appkit.SetPopUpMenu(t.Sort, orders, osel)
+	t.setMenu(pickSort, orders, osel)
 	t.rebuildHeat(picks)
 
 	for _, b := range t.pickers {
@@ -341,6 +372,7 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 	}
 
 	t.rebuildScale(picks, has)
+	objc.Msg(t.More, "setEnabled:", has)
 }
 
 // rebuildScale fills the Scale picker: Linear or Log10, the latter not
@@ -360,7 +392,7 @@ func (t *chartToolbar) rebuildScale(picks chartdata.Picks, has bool) {
 		}
 	}
 
-	appkit.SetPopUpMenu(t.Scale, items, sel)
+	t.setMenu(pickScale, items, sel)
 	objc.Msg(t.Scale, "setEnabled:", has && why == "")
 
 	tip := "Y scale"
@@ -399,9 +431,9 @@ func (t *chartToolbar) rebuildHeat(picks chartdata.Picks) {
 		}
 	}
 
-	appkit.SetPopUpMenu(t.Heat, items, sel)
+	t.setMenu(pickHeat, items, sel)
 	objc.Msg(t.Heat, "setToolTip:", objc.String("Heatmap colours: "+heatMode(chartHeats[sel].heat).Title()))
-	appkit.SetHidden(t.groups[slices.Index(t.pickers, t.Heat)], picks.Kind != chartdata.Heatmap)
+	t.off[pickHeat] = picks.Kind != chartdata.Heatmap
 }
 
 // yTitle is the Y pull-down's title: the picked names, or the first ones
@@ -417,7 +449,7 @@ func yTitle(y []string) string {
 	return fmt.Sprintf("%s +%d", y[0], len(y)-1)
 }
 
-// Pickers are the toolbar's pickers on show and "Running…", for smoke
+// Pickers are the toolbar's pickers in its row and "Running…", for smoke
 // checks of their place on screen.
 func (p *ChartPane) Pickers() (pickers []objc.ID, running, toolbar objc.ID) {
 	t := p.tb
@@ -429,6 +461,16 @@ func (p *ChartPane) Pickers() (pickers []objc.ID, running, toolbar objc.ID) {
 	}
 
 	return pickers, t.running, t.View
+}
+
+// Overflow is the "⋯" pull-down (hidden when every picker fits) and the
+// pickers in it (smoke checks).
+func (p *ChartPane) Overflow() (more objc.ID, pickers []objc.ID) {
+	for _, i := range p.tb.over {
+		pickers = append(pickers, p.tb.pickers[i])
+	}
+
+	return p.tb.More, pickers
 }
 
 // ScalePicker is the Y scale picker (smoke checks).

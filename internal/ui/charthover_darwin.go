@@ -169,7 +169,7 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 		inBody = -1
 	}
 
-	lo, hi := cutRows(len(h.Rows), tail, fit, inBody)
+	lo, hi, one := cutRows(len(h.Rows), tail, fit, inBody)
 	if lo == 0 && hi == body {
 		return h
 	}
@@ -190,7 +190,7 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 
 	more := func(n int) { add(fmt.Sprintf("+%d more", n), "", -1) }
 
-	if lo > 0 {
+	if lo > 0 && !one {
 		more(lo)
 	}
 
@@ -204,7 +204,10 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 		add(h.Names[i], h.Rows[i], seriesOf(i))
 	}
 
-	if hi < body {
+	switch {
+	case one: // one marker for the rows above and below
+		more(lo + body - hi)
+	case hi < body:
 		more(body - hi)
 	}
 

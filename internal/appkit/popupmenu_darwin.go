@@ -2,24 +2,29 @@
 
 package appkit
 
-import "github.com/paulourio/bqui/internal/objc"
+import (
+	"slices"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
 
 // popUp is a MenuPopUp's Go state: the one target its items share and,
-// for its current menu and the one before it, the Run of each item by
-// index (the item's tag). An item chosen from a menu that was replaced
+// for its current menu and the one before it (each with its submenus),
+// the Run of each item by index (the item's tag, numbered across the
+// menu and its submenus). An item chosen from a menu that was replaced
 // while it was open runs its own Run, not the new menu's at that index.
 type popUp struct {
 	target     objc.ID
-	cur, prev  objc.ID // menus (not retained: only compared)
+	cur, prev  []objc.ID // a menu and its submenus (not retained: only compared)
 	runs, prRs []func()
 }
 
 // runsOf is the Runs of menu (nil for a menu older than the previous).
 func (st *popUp) runsOf(menu objc.ID) []func() {
-	switch menu {
-	case st.cur:
+	switch {
+	case slices.Contains(st.cur, menu):
 		return st.runs
-	case st.prev:
+	case slices.Contains(st.prev, menu):
 		return st.prRs
 	}
 
@@ -55,8 +60,10 @@ func MenuPopUp(pullsDown bool) objc.ID {
 // SetPopUpMenu replaces a MenuPopUp's items and selects selected (-1:
 // none; ignored by a pull-down). An item runs its Run when chosen; items
 // with Disabled are greyed out, items with Secondary are drawn in the
-// secondary label colour, Checked shows a check mark. Separators and
-// submenus are not supported.
+// secondary label colour, Checked shows a check mark, ToolTip a tooltip. An item with a
+// Submenu opens it (one level: its own items' submenus are ignored);
+// the submenu's items share the button's target too. Separators are not
+// supported.
 func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 	st, ok := popUps.Get(p)
 	if !ok {
@@ -67,27 +74,29 @@ func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 	objc.Msg(menu, "setAutoenablesItems:", false)
 
 	st.prev, st.prRs = st.cur, st.runs
-	st.cur, st.runs = menu, make([]func(), 0, len(items))
+	st.cur, st.runs = []objc.ID{menu}, make([]func(), 0, len(items))
 
-	for i, it := range items {
-		mi := objc.Msg(objc.Msg(objc.Cls("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
-			objc.String(it.Title), objc.Sel(objc.ActionSelector), objc.String(""))
-		objc.Msg(mi, "setTarget:", st.target)
-		objc.Msg(mi, "setTag:", int64(i))
-		objc.Msg(mi, "setEnabled:", !it.Disabled)
+	for _, it := range items {
+		mi := st.item(it)
 
-		if it.Checked != nil {
-			objc.Msg(mi, "setState:", menuState(it.Checked()))
-		}
+		if it.Submenu != nil {
+			sub := newMenu(it.Submenu.Title)
+			objc.Msg(sub, "setAutoenablesItems:", false)
+			st.cur = append(st.cur, sub)
 
-		if it.Secondary {
-			secondaryTitle(mi, it.Title)
+			for _, si := range it.Submenu.Items {
+				si.Submenu = nil
+				smi := st.item(si)
+				objc.Msg(sub, "addItem:", smi)
+				objc.Release(smi)
+			}
+
+			objc.Msg(mi, "setSubmenu:", sub)
+			objc.Release(sub) // the item keeps it
 		}
 
 		objc.Msg(menu, "addItem:", mi)
 		objc.Release(mi)
-
-		st.runs = append(st.runs, it.Run)
 	}
 
 	objc.Msg(p, "setMenu:", menu)
@@ -96,6 +105,37 @@ func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 	if selected >= 0 && !objc.Send[bool](p, "pullsDown") {
 		SelectPopUp(p, selected)
 	}
+}
+
+// item makes it's NSMenuItem (+1), its Run tagged by its index in
+// st.runs.
+func (st *popUp) item(it MenuItem) objc.ID {
+	mi := objc.Msg(objc.Msg(objc.Cls("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
+		objc.String(it.Title), objc.Sel(objc.ActionSelector), objc.String(""))
+
+	if it.Submenu == nil {
+		objc.Msg(mi, "setTarget:", st.target)
+		objc.Msg(mi, "setTag:", int64(len(st.runs)))
+		st.runs = append(st.runs, it.Run)
+	} else {
+		objc.Msg(mi, "setAction:", objc.SEL(0)) // a submenu's item opens it
+	}
+
+	objc.Msg(mi, "setEnabled:", !it.Disabled)
+
+	if it.Checked != nil {
+		objc.Msg(mi, "setState:", menuState(it.Checked()))
+	}
+
+	if it.Secondary {
+		secondaryTitle(mi, it.Title)
+	}
+
+	if it.ToolTip != "" {
+		objc.Msg(mi, "setToolTip:", objc.String(it.ToolTip))
+	}
+
+	return mi
 }
 
 // PopUpTitles lists a pop-up's item titles (smoke checks).
