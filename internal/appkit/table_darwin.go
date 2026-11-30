@@ -28,7 +28,39 @@ type TableColumn struct {
 	MaxWidth float64
 	// Fixed columns keep their width under auto-fit (a row-number gutter).
 	Fixed bool
+	// Align aligns the title (AlignAuto: AppKit's natural alignment).
+	Align CellAlign
 }
+
+// CellAlign is a grid cell's or column title's horizontal alignment.
+type CellAlign uint8
+
+// Alignments. AlignAuto leaves cells to CellText.Right and titles to
+// AppKit's natural alignment.
+const (
+	AlignAuto CellAlign = iota
+	AlignLeft
+	AlignCenter
+	AlignRight
+)
+
+// textAlignment is the NSTextAlignment of a, or auto's for AlignAuto.
+func (a CellAlign) textAlignment(auto int64) int64 {
+	switch a {
+	case AlignLeft:
+		return TextAlignmentLeft
+	case AlignCenter:
+		return TextAlignmentCenter
+	case AlignRight:
+		return TextAlignmentRight
+	default:
+		return auto
+	}
+}
+
+// textAlignmentNatural is NSTextAlignmentNatural, the same on every
+// architecture.
+const textAlignmentNatural = int64(4)
 
 // TableOptions configures a Table.
 type TableOptions struct {
@@ -79,7 +111,9 @@ type Table struct {
 
 	// cols are the columns as last set; fit is the auto-fit state.
 	cols []TableColumn
-	fit  tableFit
+	// colIndex maps a column ID to its index in cols.
+	colIndex map[string]int
+	fit      tableFit
 
 	// fontSize is the table's own cell font size (0: the grid font size).
 	fontSize float64
@@ -589,6 +623,11 @@ func (t *Table) SetColumns(cols []TableColumn) {
 	t.colIDs = make(map[objc.ID]string, len(cols))
 	t.colByID = make(map[string]objc.ID, len(cols))
 	t.cols = append(t.cols[:0], cols...)
+	t.colIndex = make(map[string]int, len(cols))
+
+	for i, c := range cols {
+		t.colIndex[c.ID] = i
+	}
 	clear(t.fit.manual)
 
 	for _, c := range cols {
@@ -598,6 +637,7 @@ func (t *Table) SetColumns(cols []TableColumn) {
 
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
 		fitHeaderCell(objc.Msg(col, "headerCell"))
+		objc.Msg(objc.Msg(col, "headerCell"), "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
 
 		if c.ToolTip != "" {
 			objc.Msg(col, "setHeaderToolTip:", objc.String(c.ToolTip))
@@ -649,6 +689,39 @@ func (t *Table) SetColumnWidth(id string, width float64) {
 	}
 
 	objc.Msg(col, "setWidth:", width)
+}
+
+// SetColumnAlign aligns an existing column's title, and redraws the
+// header when it changes (cells follow their CellText.Align on reload).
+func (t *Table) SetColumnAlign(id string, a CellAlign) {
+	col, ok := t.colByID[id]
+	if !ok {
+		return
+	}
+
+	if i, ok := t.colIndex[id]; ok {
+		t.cols[i].Align = a
+	}
+
+	cell := objc.Msg(col, "headerCell")
+	if align := a.textAlignment(textAlignmentNatural); objc.Send[int64](cell, "alignment") != align {
+		objc.Msg(cell, "setAlignment:", align)
+
+		if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
+			objc.Msg(header, "setNeedsDisplay:", true)
+		}
+	}
+}
+
+// ColumnAlign returns the NSTextAlignment of a column's title (tests and
+// smoke checks); -1 for an unknown column.
+func (t *Table) ColumnAlign(id string) int64 {
+	col, ok := t.colByID[id]
+	if !ok {
+		return -1
+	}
+
+	return objc.Send[int64](objc.Msg(col, "headerCell"), "alignment")
 }
 
 // columnID returns the identifier of one of the table's columns.
@@ -911,6 +984,8 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 	if c.Right {
 		align = TextAlignmentRight
 	}
+
+	align = c.Align.textAlignment(align)
 
 	if align != st.align {
 		objc.Msg(tf, "setAlignment:", align)
