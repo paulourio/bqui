@@ -2,10 +2,12 @@ package chartdata
 
 import (
 	"context"
+	"errors"
 	"math"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/results"
@@ -65,7 +67,12 @@ type Table struct {
 	granted int64 // rows reserved
 	memCut  bool  // the shared budget refused rows or labels
 	mem     *hold
+
+	released atomic.Bool // set by Release from any goroutine
 }
+
+// ErrReleased is what Extend and Build return for a released table.
+var ErrReleased = errors.New("chartdata: the table was released")
 
 // rowCost is the memory one row may take: 8 bytes of X, 4 of breakdown,
 // 8 per Y value and, for a line chart, a 16-byte point for each drawn
@@ -143,13 +150,28 @@ func (t *Table) Cap() int64 { return t.limit }
 func (t *Table) Bytes() int64 { return t.mem.reserved() }
 
 // Release returns the table's memory to the chart budget once no chart
-// built from it holds it either, and frees its rows. The table is empty
-// and reads nothing afterwards (Build refuses it). It is idempotent.
+// built from it holds it either. It is idempotent and safe from any
+// goroutine, also while the worker extends or builds: it only marks the
+// table, and the worker frees the rows at its next Extend or Build,
+// which then return ErrReleased (an Extend in progress stops at the
+// next row). Drop the table after releasing it.
 func (t *Table) Release() {
+	t.released.Store(true)
 	t.mem.drop()
+}
+
+// freeIfReleased frees a released table's rows on the worker and
+// reports whether it was released.
+func (t *Table) freeIfReleased() bool {
+	if !t.released.Load() {
+		return false
+	}
+
 	t.xs, t.xg, t.bk, t.ys = nil, nil, nil, nil
 	t.xDict, t.bDict = dict{}, dict{}
 	t.n, t.limit, t.granted = 0, 0, 0
+
+	return true
 }
 
 // Extend reads rows t.Rows()..min(loaded, Cap) from the grid with
@@ -158,6 +180,10 @@ func (t *Table) Release() {
 // the new rows: off the main thread. A grid error (results.ErrClosed
 // after the run closed) is returned; the rows read before it stay.
 func (t *Table) Extend(ctx context.Context) error {
+	if t.freeIfReleased() {
+		return ErrReleased
+	}
+
 	if t.limit == 0 {
 		return nil
 	}
@@ -173,6 +199,9 @@ func (t *Table) Extend(ctx context.Context) error {
 	defer t.trim()
 
 	_, err := t.g.ScanRows(ctx, t.n, to, t.add)
+	if t.freeIfReleased() {
+		return ErrReleased
+	}
 
 	return err
 }
@@ -188,7 +217,7 @@ func (t *Table) add(row []any) bool {
 	if t.n == t.granted {
 		got := t.mem.grow(t.rowCost, min(reserveRows, t.limit-t.n))
 		if got == 0 {
-			t.memCut = true
+			t.memCut = !t.released.Load()
 
 			return false
 		}
@@ -268,7 +297,7 @@ func (t *Table) code(d *dict, typ string, v any) int32 {
 	}
 
 	if t.mem.grow(int64(len(s))+labelOverhead, 1) == 0 {
-		t.memCut = true
+		t.memCut = !t.released.Load()
 
 		return codeMem
 	}

@@ -99,11 +99,8 @@ func (c *Chart) Release() {
 	}
 }
 
-// Errors of Build for a table it cannot chart.
-var (
-	errOtherColumns  = errors.New("chartdata: the table reads other columns than the picks resolve to")
-	errTableReleased = errors.New("chartdata: the table was released")
-)
+// errOtherColumns reports a table built for other columns than r.
+var errOtherColumns = errors.New("chartdata: the table reads other columns than the picks resolve to")
 
 // Build aggregates t into a chart for r. Proportional to t.Rows(): off
 // the main thread; ctx is checked between passes. Besides the chart
@@ -118,8 +115,8 @@ func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error)
 		return nil, errOtherColumns
 	}
 
-	if t.limit == 0 { // it fits r, so only Release zeroed it
-		return nil, errTableReleased
+	if t.freeIfReleased() {
+		return nil, ErrReleased
 	}
 
 	b := newBuilder(t, r, o)
@@ -137,6 +134,12 @@ func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error)
 	c := b.finish()
 	c.mem = t.mem.share()
 	runtime.AddCleanup(c, (*hold).drop, c.mem)
+
+	if t.freeIfReleased() { // released while it built: the chart holds nothing
+		c.Release()
+
+		return nil, ErrReleased
+	}
 
 	return c, nil
 }

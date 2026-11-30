@@ -1,6 +1,7 @@
 package chartdata
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -501,8 +502,45 @@ func TestBuildRefusesAReleasedTable(t *testing.T) {
 	extend(t, tb)
 	tb.Release()
 
-	if _, err := Build(t.Context(), tb, r, Options{Loaded: 4}); !errors.Is(err, errTableReleased) {
+	if _, err := Build(t.Context(), tb, r, Options{Loaded: 4}); !errors.Is(err, ErrReleased) {
 		t.Fatalf("Build of a released table: %v", err)
+	}
+}
+
+// TestTableReleaseFromAnotherGoroutine releases a table while its
+// worker extends and builds (run with -race).
+func TestTableReleaseFromAnotherGoroutine(t *testing.T) {
+	for range 20 {
+		b := privateBudget()
+		g := numberGrid(100_000)
+		r := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
+		tb := newTableIn(b, g.Grid, r)
+
+		done := make(chan error, 1)
+
+		go func() {
+			err := tb.Extend(context.Background())
+			if err == nil {
+				_, err = Build(context.Background(), tb, r, Options{Loaded: 100_000})
+			}
+
+			done <- err
+		}()
+
+		tb.Release()
+		tb.Release()
+
+		if err := <-done; err != nil && !errors.Is(err, ErrReleased) {
+			t.Fatal(err)
+		}
+
+		if err := tb.Extend(t.Context()); !errors.Is(err, ErrReleased) {
+			t.Fatalf("Extend after Release: %v", err)
+		}
+
+		if b.inUse() != 0 {
+			t.Fatalf("budget holds %d after Release", b.inUse())
+		}
 	}
 }
 

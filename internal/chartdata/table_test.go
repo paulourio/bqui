@@ -1,6 +1,7 @@
 package chartdata
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -341,13 +342,12 @@ func TestTableSharesTheBudget(t *testing.T) {
 		t.Fatalf("budget holds %d after both released", b.inUse())
 	}
 
-	// A released table is empty and reads nothing more.
+	// A released table reads nothing more.
 	c.Release()
 	gb.add(4096)
-	extend(t, c)
 
-	if c.Rows() != 0 || c.Cap() != 0 || b.inUse() != 0 {
-		t.Fatalf("released table: %d rows, cap %d, budget %d", c.Rows(), c.Cap(), b.inUse())
+	if err := c.Extend(t.Context()); !errors.Is(err, ErrReleased) || c.Rows() != 0 || b.inUse() != 0 {
+		t.Fatalf("released table: %v, %d rows, budget %d", err, c.Rows(), b.inUse())
 	}
 }
 
