@@ -19,7 +19,6 @@ const (
 	colMinWidth         = 48.0
 	colMaxWidth         = 360.0
 	colPadding          = 18.0
-	sampleLines         = 200
 	statusInset         = 10.0
 	tickInterval        = 200 * time.Millisecond
 	maxCopyLines        = 100_000

@@ -41,6 +41,10 @@ type TableOptions struct {
 	OnDoubleClick func(row int)
 	// OnSelect receives the selected rows after the selection changes.
 	OnSelect func(rows []int)
+	// OnReclick receives a plain single click on the row that was already
+	// the only selected row. The selection does not change, so OnSelect
+	// does not run.
+	OnReclick func(row int)
 	// AutoFit fits each column to its header and its first rows: when the
 	// columns are set, on reloads, while the first rows arrive and after
 	// the grid font changes. A column the user resizes keeps its width
@@ -148,6 +152,21 @@ var (
 				}
 
 				self.SendSuper(cmd, event)
+			}},
+			{Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+				t, ok := tableByView.Get(self)
+				if !ok || t.opts.OnReclick == nil {
+					self.SendSuper(cmd, event)
+
+					return
+				}
+
+				before := t.soleSelectedRow()
+				self.SendSuper(cmd, event) // AppKit tracks the click to mouse-up here
+
+				if row := t.reclickedRow(before, event); row >= 0 {
+					t.later(func() { t.opts.OnReclick(row) })
+				}
 			}},
 		}
 	})
@@ -718,6 +737,33 @@ func (t *Table) ScrollToColumn(id string) {
 	if i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(id)); i >= 0 {
 		objc.Msg(t.View, "scrollColumnToVisible:", i)
 	}
+}
+
+// soleSelectedRow returns the selected row when exactly one is, else -1.
+func (t *Table) soleSelectedRow() int {
+	if objc.Send[int64](t.View, "numberOfSelectedRows") != 1 {
+		return -1
+	}
+
+	return int(objc.Send[int64](t.View, "selectedRow"))
+}
+
+// reclickedRow returns the row a mouse-down event clicked when it was a
+// plain single click on before, the row that was the only selected one
+// before the click and still is; else -1.
+func (t *Table) reclickedRow(before int, event objc.ID) int {
+	const mods = ModShift | ModControl | ModOption | ModCommand
+
+	if before < 0 || objc.Send[int64](event, "clickCount") != 1 || objc.Send[uint64](event, "modifierFlags")&mods != 0 {
+		return -1
+	}
+
+	at := objc.Send[Point](t.View, "convertPoint:fromView:", objc.Send[Point](event, "locationInWindow"), objc.Nil)
+	if int(objc.Send[int64](t.View, "rowAtPoint:", at)) != before || t.soleSelectedRow() != before {
+		return -1
+	}
+
+	return before
 }
 
 // SelectedRows returns the selected row indexes, ascending.
