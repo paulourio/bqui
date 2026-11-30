@@ -176,8 +176,8 @@ func TestResolveAutomatic(t *testing.T) {
 		t.Fatalf("auto: %+v", r)
 	}
 
-	want := Picks{X: "created_at", Y: []string{"order_id", "total"}}
-	if !r.Picks.Equal(want) || r.X != 1 || !reflect.DeepEqual(r.Y, []int{0, 4}) || r.Class != Continuous {
+	want := Picks{X: "created_at", Y: []string{"total"}} // order_id is an id
+	if !r.Picks.Equal(want) || r.X != 1 || !reflect.DeepEqual(r.Y, []int{4}) || r.Class != Continuous {
 		t.Fatalf("auto picks %+v (%+v), want %+v", r.Picks, r, want)
 	}
 
@@ -196,6 +196,30 @@ func TestResolveAutomatic(t *testing.T) {
 		if r := Resolve(nil, cols); r.NoChart == "" || !r.Auto || r.X != -1 {
 			t.Errorf("Resolve(nil, %v) = %+v", cols, r)
 		}
+	}
+}
+
+// TestAutomaticSkipsIDs: INT64 columns named id or *_id (any case, the
+// STRUCT leaf name) are not automatic Y; when only ids are left they are.
+func TestAutomaticSkipsIDs(t *testing.T) {
+	cols := columns("day:DATE", "id:INT64", "user_ID:INT64", "customer.Id:INT64", "acid:INT64",
+		"score_id:FLOAT64", "rows:INT64", "id_count:INT64")
+
+	p, ok := Automatic(cols)
+	if want := []string{"acid", "score_id", "rows", "id_count"}; !ok || !reflect.DeepEqual(p.Y, want) {
+		t.Fatalf("Y = %v, want %v", p.Y, want)
+	}
+
+	// Only ids: the old rule, so the result still charts.
+	p, ok = Automatic(columns("day:DATE", "id:INT64", "order_id:INT64"))
+	if !ok || !reflect.DeepEqual(p.Y, []string{"id", "order_id"}) {
+		t.Fatalf("ids only: Y = %v, ok %v", p.Y, ok)
+	}
+
+	// An id can still be picked by hand.
+	hand := Picks{X: "day", Y: []string{"id"}}
+	if r := Resolve(&hand, cols); r.NoChart != "" || !reflect.DeepEqual(r.Y, []int{1}) {
+		t.Fatalf("picked id: %+v", r)
 	}
 }
 

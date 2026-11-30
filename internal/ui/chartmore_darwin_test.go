@@ -252,7 +252,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 	}
 
 	// The mean is no cell's value: rounded, with "≈", not printed in full.
-	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") || !strings.Contains(legend, "avg = ≈") {
+	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") || !strings.Contains(legend, "avg ≈ ") {
 		t.Fatalf("legend %q, want %q", legend, want)
 	}
 

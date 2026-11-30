@@ -79,18 +79,9 @@ func automatic(cols []results.Column) (p Picks, ok bool, cut int) {
 		return Picks{}, false, 0
 	}
 
-	for i, c := range cols {
-		if i == x || c.Repeated || !numberType(c.Type) {
-			continue
-		}
-
-		if len(p.Y) == MaxY {
-			cut++
-
-			continue
-		}
-
-		p.Y = append(p.Y, c.Name)
+	p.Y, cut = autoY(cols, x, true)
+	if len(p.Y) == 0 { // only IDs: chart them rather than nothing
+		p.Y, cut = autoY(cols, x, false)
 	}
 
 	if len(p.Y) == 0 {
@@ -105,9 +96,44 @@ func automatic(cols []results.Column) (p Picks, ok bool, cut int) {
 	return p, true, cut
 }
 
+// autoY is the number leaf columns other than x, the first MaxY of them,
+// and how many more there were; skipIDs leaves out ID columns.
+func autoY(cols []results.Column, x int, skipIDs bool) (ys []string, cut int) {
+	for i, c := range cols {
+		if i == x || c.Repeated || !numberType(c.Type) || skipIDs && idColumn(c) {
+			continue
+		}
+
+		if len(ys) == MaxY {
+			cut++
+
+			continue
+		}
+
+		ys = append(ys, c.Name)
+	}
+
+	return ys, cut
+}
+
+// idColumn reports whether c is an INT64 identifier: its leaf name (the
+// last part of a STRUCT path) is "id" or ends in "_id", in any case.
+// Summing ids draws nothing useful, so the automatic choice skips them.
+func idColumn(c results.Column) bool {
+	if c.Type != results.TypeInt64 {
+		return false
+	}
+
+	name := strings.ToLower(c.Name[strings.LastIndexByte(c.Name, '.')+1:])
+
+	return name == "id" || strings.HasSuffix(name, "_id")
+}
+
 // Automatic is the choice for a user who never picked: X = first DATE,
 // DATETIME, TIMESTAMP or STRING leaf column, else the first number column;
-// Y = the other number leaf columns, first MaxY; Kind Line for a time or
+// Y = the other number leaf columns except INT64 ids (a leaf named "id"
+// or ending in "_id", any case), first MaxY, or all of them when only ids
+// are left; they can still be picked by hand; Kind Line for a time or
 // number X, Bar for a STRING X; Sum, XAsc, Linear, GradientMinAvgMax.
 // Repeated columns are never chosen. ok is false when nothing can be
 // charted. It is never stored.
