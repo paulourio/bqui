@@ -101,8 +101,9 @@ type Table struct {
 	blockCost int64 // heap of one block of rows
 	memCut    bool  // the last Extend stopped: other holders had the budget
 	selfCut   bool  // the last Extend stopped: the table alone fills the budget
-	mem       *hold // the rows, the labels and roomHeld
+	mem       *hold // the rows, the labels, roomHeld and spare
 	roomHeld  int64 // reserved for charting the rows read (see room)
+	spare     int64 // a catch-up's memory, used before the budget's
 
 	// The picks the room is reserved for: NewTable's, then the last
 	// Build's.
@@ -222,61 +223,6 @@ func (t *Table) Rows() int64 { return t.n }
 // MemoryCut reports whether the last Extend stopped because the chart
 // budget was short (other tables and charts held it).
 func (t *Table) MemoryCut() bool { return t.memCut }
-
-// CanChartMore reports whether a catch-up rebuild would chart more of t
-// than c, the chart built from t and shown now (nil for none), does, and
-// returns the channel to wait on when it would not. Counting c's memory
-// as free (a catch-up releases c first), the budget has room for the
-// table to read its next block of rows, or for c's picks to chart
-// another block of the rows t holds.
-//
-// The channel is taken before the budget is read and is closed by the
-// next return of chart memory to the budget, so a release that happens
-// after the answer always wakes the waiter: there is no window to miss.
-//
-// The catch-up loop for a chart cut by memory (RowCount.MemoryCut), on
-// the worker that owns t:
-//
-//	for shown.Rows.MemoryCut {
-//		more, freed := t.CanChartMore(shown)
-//		if !more {
-//			<-freed // or the pane's stop signal
-//			continue
-//		}
-//		shown.Release() // keep drawing its lines; hover pauses
-//		t.Extend(ctx)
-//		shown = swap(Build(ctx, t, r, o))
-//	}
-//
-// Each catch-up charts at least one more block of rows unless another
-// chart takes the room first, so the loop ends. O(1) apart from the
-// budget's lock.
-func (t *Table) CanChartMore(c *Chart) (bool, <-chan struct{}) {
-	b := t.mem.b
-	freed := b.freedChan()
-
-	if t.released.Load() || t.limit == 0 {
-		return false, freed
-	}
-
-	free := b.available()
-	if c != nil && c.mem != nil {
-		free += c.mem.reserved()
-	}
-
-	if loaded, _, _ := t.g.Size(); t.memCut && t.n < min(loaded, t.limit) &&
-		free >= t.blockCost+max(t.room(t.n+blockRows)-t.roomHeld, 0) {
-		return true, freed
-	}
-
-	if c == nil || c.Rows.Charted >= t.n {
-		return false, freed
-	}
-
-	next := min(c.Rows.Charted+blockRows, t.n)
-
-	return free+t.roomHeld >= t.need(next, t.groupsFor(next), c.Kind, c.X.Class, c.agg), freed
-}
 
 // Row accessors (i < t.n).
 func (t *Table) xAt(i int) float64 { return t.xs.at(i) }
@@ -416,7 +362,10 @@ func (t *Table) appendRow(row []any, xv float64, xc, bc int32) {
 // an empty budget either).
 func (t *Table) reserveWithRoom(bytes, room int64) bool {
 	more := max(room-t.roomHeld, 0)
-	if t.mem.reserve(bytes + more) {
+	fromSpare := min(t.spare, bytes+more)
+
+	if t.mem.reserve(bytes + more - fromSpare) {
+		t.spare -= fromSpare
 		t.roomHeld += more
 
 		return true
@@ -424,7 +373,7 @@ func (t *Table) reserveWithRoom(bytes, room int64) bool {
 
 	switch {
 	case t.released.Load():
-	case t.mem.reserved()+bytes+more > t.mem.b.max:
+	case t.mem.reserved()-t.spare+bytes+more > t.mem.b.max:
 		t.selfCut = true
 	default:
 		t.memCut = true

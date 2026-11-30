@@ -14,6 +14,10 @@ type pane struct {
 	t     *Table
 	r     Resolved
 	shown *Chart
+
+	mu       sync.Mutex
+	catchUps int // catch-up builds run
+	shrank   int // swaps that lowered the rows charted
 }
 
 func (p *pane) build(t *testing.T) {
@@ -30,8 +34,8 @@ func (p *pane) build(t *testing.T) {
 // catchUp runs the catch-up loop until the chart is whole or stop.
 func (p *pane) catchUp(t *testing.T, stop <-chan struct{}) (rebuilds int) {
 	for p.shown.Rows.MemoryCut {
-		more, freed := p.t.CanChartMore(p.shown)
-		if !more {
+		cu, freed := p.t.CanChartMore(p.shown)
+		if cu == nil {
 			select {
 			case <-freed:
 				continue
@@ -40,19 +44,33 @@ func (p *pane) catchUp(t *testing.T, stop <-chan struct{}) (rebuilds int) {
 			}
 		}
 
-		p.shown.Release()
-
-		if err := p.t.Extend(context.Background()); err != nil {
+		c, err := cu.Build(context.Background(), p.r, Options{Loaded: MaxRows, Complete: true})
+		if err != nil {
 			t.Error(err)
 
 			return rebuilds
 		}
 
-		p.build(t)
+		p.mu.Lock()
+		if c.Rows.Charted < p.shown.Rows.Charted {
+			p.shrank++
+		}
+
+		p.shown = c
+		p.catchUps++
+		p.mu.Unlock()
+
 		rebuilds++
 	}
 
 	return rebuilds
+}
+
+func (p *pane) state() (rows int64, catchUps, shrank int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.shown.Rows.Charted, p.catchUps, p.shrank
 }
 
 func newPane(t *testing.T, b *memBudget) *pane {
@@ -101,7 +119,7 @@ func TestChartCatchesUpAfterMemoryFreed(t *testing.T) {
 		t.Fatalf("after %d rebuilds: %d rows, memory cut %v, notes %v", rebuilds, p.shown.Rows.Charted, p.shown.Rows.MemoryCut, p.shown.Notes)
 	}
 
-	if more, _ := p.t.CanChartMore(p.shown); more {
+	if cu, _ := p.t.CanChartMore(p.shown); cu != nil {
 		t.Fatal("a whole chart can chart more")
 	}
 
@@ -164,112 +182,6 @@ func TestPanesShareTheBudget(t *testing.T) {
 	}
 }
 
-// TestCanChartMoreHandsTheWakeup: the channel CanChartMore returns is
-// taken before it reads the budget, so a release right after a false
-// answer still wakes the waiter.
-func TestCanChartMoreHandsTheWakeup(t *testing.T) {
-	const rows = 5 * blockRows
-
-	for range 100 {
-		a, c, _, _ := twoTables(t, rows, fullPair(t, rows)-1)
-
-		more, freed := c.CanChartMore(nil)
-		if more || !c.MemoryCut() {
-			t.Fatalf("cut %v, can chart more %v", c.MemoryCut(), more)
-		}
-
-		a.Release() // between the answer and the wait
-
-		select {
-		case <-freed:
-		case <-time.After(5 * time.Second):
-			t.Fatal("a release after the answer did not wake the waiter")
-		}
-
-		if more, _ := c.CanChartMore(nil); !more {
-			t.Fatal("no room after the other table's release")
-		}
-
-		extend(t, c)
-
-		if c.Rows() != rows || c.MemoryCut() {
-			t.Fatalf("after: %d rows, cut %v", c.Rows(), c.MemoryCut())
-		}
-
-		c.Release()
-	}
-}
-
-// TestCanChartMoreCountsTheShownChart: a catch-up releases the shown
-// chart before it builds, so its memory counts as free. The table was
-// read for a bar chart; the user switched to a line, whose points need
-// more than the table's room. The budget is set to exactly the next
-// block's need (control) and one byte under.
-func TestCanChartMoreCountsTheShownChart(t *testing.T) {
-	b := privateBudget()
-	g := numberGrid(1_000_000)
-	tb := newTableIn(b, g.Grid, resolved(t, Picks{Kind: Bar, X: "x", Y: []string{"y"}}, g.Grid))
-	extend(t, tb)
-
-	other := b.newHold()
-	other.reserve(b.available() - 100_000)
-
-	line := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
-
-	c, err := Build(t.Context(), tb, line, Options{Loaded: 1_000_000, Complete: true})
-	if err != nil || c.Rows.Charted >= tb.Rows() || !c.Rows.MemoryCut {
-		t.Fatalf("charted %d of %d, cut %v (%v)", c.Rows.Charted, tb.Rows(), c.Rows.MemoryCut, err)
-	}
-
-	next := min(c.Rows.Charted+blockRows, tb.Rows())
-	need := tb.need(next, tb.groupsFor(next), c.Kind, c.X.Class, c.agg)
-
-	for _, short := range []int64{0, 1} {
-		other.resize(other.reserved() + b.available() - (need - c.mem.reserved() - tb.roomHeld - short))
-
-		if more, _ := tb.CanChartMore(c); more != (short == 0) {
-			t.Fatalf("short by %d: CanChartMore = %v", short, more)
-		}
-	}
-}
-
-// TestCanChartMoreEitherWay: the table is cut by memory with more rows
-// loaded, and its chart charts fewer rows than it holds. With room for
-// the chart's next block but not for the table's, a catch-up still
-// charts more, so CanChartMore says yes.
-func TestCanChartMoreEitherWay(t *testing.T) {
-	b := privateBudget()
-	g := numberGrid(1_000_000)
-	tb := newTableIn(b, g.Grid, resolved(t, Picks{Kind: Bar, X: "x", Y: []string{"y"}}, g.Grid))
-
-	other := b.newHold()
-	other.reserve(b.max - 10<<20)
-	extend(t, tb)
-
-	if !tb.MemoryCut() || tb.Rows() >= 1_000_000 {
-		t.Fatalf("table: %d rows, cut %v", tb.Rows(), tb.MemoryCut())
-	}
-
-	line := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
-
-	c, err := Build(t.Context(), tb, line, Options{Loaded: 1_000_000, Complete: true})
-	if err != nil || c.Rows.Charted >= tb.Rows() {
-		t.Fatalf("charted %d of %d (%v)", c.Rows.Charted, tb.Rows(), err)
-	}
-
-	next := min(c.Rows.Charted+blockRows, tb.Rows())
-	need := tb.need(next, tb.groupsFor(next), c.Kind, c.X.Class, c.agg)
-	other.resize(other.reserved() + b.available() - (need - c.mem.reserved() - tb.roomHeld))
-
-	if table := tb.blockCost + max(tb.room(tb.Rows()+blockRows)-tb.roomHeld, 0); b.available()+c.mem.reserved() >= table {
-		t.Fatalf("set-up: room for the table's next block too (%d ≥ %d)", b.available()+c.mem.reserved(), table)
-	}
-
-	if more, _ := tb.CanChartMore(c); !more {
-		t.Fatal("room to chart the next block, but CanChartMore says no")
-	}
-}
-
 // TestBuildTakesTheTableRoom: room reserved while reading is the build's,
 // so a build charts every row read although others took the rest.
 func TestBuildTakesTheTableRoom(t *testing.T) {
@@ -291,4 +203,213 @@ func TestBuildTakesTheTableRoom(t *testing.T) {
 	if err != nil || c.Rows.Charted != tb.Rows() || c.Rows.MemoryCut || b.inUse() > b.max {
 		t.Fatalf("charted %d of %d, cut %v, budget %d of %d (%v)", c.Rows.Charted, tb.Rows(), c.Rows.MemoryCut, b.inUse(), b.max, err)
 	}
+}
+
+// cutPane is a pane of a 4-Y line over 1M rows, built while other holds
+// all but free bytes of b, so its chart is cut by memory.
+func cutPane(t *testing.T, b *memBudget, free int64) (*pane, *hold) {
+	t.Helper()
+
+	other := b.newHold()
+	if !other.reserve(b.available() - free) {
+		t.Fatal("cannot take the budget")
+	}
+
+	p := newPane(t, b)
+	extend(t, p.t)
+	p.build(t)
+
+	if !p.shown.Rows.MemoryCut || p.shown.Rows.Charted == 0 {
+		t.Fatalf("pane: %d rows, cut %v", p.shown.Rows.Charted, p.shown.Rows.MemoryCut)
+	}
+
+	return p, other
+}
+
+// TestCatchUpOffersOnlyWorthwhileGains: with room for a gain below
+// max(1/16 of the rows, 4 MiB) no catch-up is offered; with room for the
+// whole chart one is, it reserves its room, and it gives every row
+// without lowering the rows on the way.
+func TestCatchUpOffersOnlyWorthwhileGains(t *testing.T) {
+	b := privateBudget()
+	p, other := cutPane(t, b, 40<<20)
+	shown := p.shown.Rows.Charted
+
+	// Free 1 MiB: some rows could be added, but not enough to be worth it.
+	other.resize(other.reserved() + b.available() - 1<<20)
+
+	cu, freed := p.t.CanChartMore(p.shown)
+	if cu != nil {
+		t.Fatalf("offered %d rows for a %d-row chart with 1 MiB free", cu.Rows(), shown)
+	}
+
+	// Control: the same check with room enough to finish.
+	other.drop()
+
+	select {
+	case <-freed:
+	default:
+		t.Fatal("no wakeup after the other holder's release")
+	}
+
+	cu, _ = p.t.CanChartMore(p.shown)
+	if cu == nil || cu.Rows() <= shown {
+		t.Fatal("no catch-up offered with the budget free")
+	}
+
+	used := b.inUse()
+	if cu.room.reserved() == 0 || used <= p.t.Bytes()+p.shown.mem.reserved() {
+		t.Fatalf("the catch-up reserved nothing (budget %d)", used)
+	}
+
+	c, err := cu.Build(t.Context(), p.r, Options{Loaded: MaxRows, Complete: true})
+	if err != nil || c.Rows.Charted < cu.Rows() || c.Rows.Charted != MaxRows || b.inUse() > b.max {
+		t.Fatalf("catch-up charted %d (offered %d): %v; budget %d", c.Rows.Charted, cu.Rows(), err, b.inUse())
+	}
+
+	if p.shown.mem.reserved() != 0 {
+		t.Fatal("the shown chart kept its memory after the catch-up took it over")
+	}
+
+	if _, err := cu.Build(t.Context(), p.r, Options{}); err == nil {
+		t.Fatal("a catch-up built twice")
+	}
+}
+
+// TestCatchUpsDoNotShareRoom: two cut panes look at the same free
+// memory; the first catch-up reserves it, so the second is not offered
+// the same bytes.
+func TestCatchUpsDoNotShareRoom(t *testing.T) {
+	b := privateBudget()
+	other := b.newHold()
+	other.reserve(b.available() - 60<<20)
+
+	a, c := newPane(t, b), newPane(t, b)
+	for _, p := range []*pane{a, c} {
+		extend(t, p.t)
+		p.build(t)
+	}
+
+	if !a.shown.Rows.MemoryCut || !c.shown.Rows.MemoryCut {
+		t.Fatalf("panes not cut: %d and %d rows", a.shown.Rows.Charted, c.shown.Rows.Charted)
+	}
+
+	other.resize(other.reserved() + b.available() - 30<<20) // room for one gain
+
+	first, _ := a.t.CanChartMore(a.shown)
+	if first == nil {
+		t.Fatal("no catch-up offered with 30 MiB free")
+	}
+
+	if second, _ := c.t.CanChartMore(c.shown); second != nil {
+		t.Fatalf("both catch-ups count the same bytes: %d and %d rows offered", first.Rows(), second.Rows())
+	}
+
+	// Control: cancelled, the room is free for the second pane again.
+	first.Cancel()
+
+	if second, _ := c.t.CanChartMore(c.shown); second == nil {
+		t.Fatal("the room of a cancelled catch-up did not return")
+	}
+}
+
+// TestHandOverWakesNoOne: moving a hold's bytes to another and dropping
+// the empty hold returns nothing to the budget and closes no channel.
+func TestHandOverWakesNoOne(t *testing.T) {
+	b := privateBudget()
+	from, to := b.newHold(), b.newHold()
+	from.reserve(1 << 20)
+
+	freed := b.freedChan()
+
+	from.move(to, from.reserved())
+	from.drop()
+
+	select {
+	case <-freed:
+		t.Fatal("a hand-over woke the waiters")
+	default:
+	}
+
+	if b.inUse() != 1<<20 || to.reserved() != 1<<20 {
+		t.Fatalf("budget %d, receiver %d", b.inUse(), to.reserved())
+	}
+
+	to.drop() // control: a real release wakes them
+
+	select {
+	case <-freed:
+	default:
+		t.Fatal("a release did not wake the waiters")
+	}
+}
+
+// TestCatchUpsSettleUnderContention: two panes in two windows, each a
+// 4-Y line over 1M rows on the real budget, run the catch-up loop at the
+// same time. Each catch-up must gain at least 1/16 of the rows (or 4 MiB,
+// or finish), so a pane makes at most catchUpBound of them while both
+// are open; no swap ever lowers the rows; once one window closes, the
+// other is whole after at most 2 more (run with -race).
+func TestCatchUpsSettleUnderContention(t *testing.T) {
+	const catchUpBound = 8
+
+	if used := chartMemory.inUse(); used != 0 {
+		t.Fatalf("chart memory in use before the test: %d", used)
+	}
+
+	ps := []*pane{newPane(t, chartMemory), newPane(t, chartMemory)}
+
+	var wg sync.WaitGroup
+
+	for _, p := range ps {
+		wg.Go(func() {
+			extend(t, p.t)
+			p.build(t)
+		})
+	}
+
+	wg.Wait()
+
+	stops := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	done := []chan int{make(chan int, 1), make(chan int, 1)}
+
+	for i, p := range ps {
+		go func() { done[i] <- p.catchUp(t, stops[i]) }()
+	}
+
+	time.Sleep(2 * time.Second) // both open, contending
+
+	var during [2]int
+
+	for i, p := range ps {
+		rows, n, shrank := p.state()
+		during[i] = n
+		t.Logf("pane %d: %d rows after %d catch-ups while both are open", i, rows, n)
+
+		if n > catchUpBound || shrank > 0 {
+			t.Errorf("pane %d: %d catch-ups (bound %d), %d lowered the rows", i, n, catchUpBound, shrank)
+		}
+	}
+
+	// The first window closes: its loop stops, its memory returns.
+	close(stops[0])
+	<-done[0]
+
+	ps[0].shown.Release()
+	ps[0].t.Release()
+
+	select {
+	case <-done[1]:
+	case <-time.After(30 * time.Second):
+		close(stops[1])
+		t.Fatal("the survivor did not become whole")
+	}
+
+	rows, n, shrank := ps[1].state()
+	if rows != MaxRows || n-during[1] > 2 || shrank > 0 {
+		t.Fatalf("survivor: %d rows after %d more catch-ups, %d lowered the rows", rows, n-during[1], shrank)
+	}
+
+	ps[1].shown.Release()
+	ps[1].t.Release()
 }

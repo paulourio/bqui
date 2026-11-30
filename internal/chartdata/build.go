@@ -1035,16 +1035,18 @@ func (b *builder) reserve() int64 {
 
 	for range 4 {
 		need := b.need(n)
-		own := min(t.roomHeld, need)
+		own := min(t.roomHeld+t.spare, need)
 
 		if b.mem.reserve(need - own) {
 			t.mem.move(b.mem, own)
-			t.roomHeld -= own
+			fromRoom := min(t.roomHeld, own)
+			t.roomHeld -= fromRoom
+			t.spare -= own - fromRoom
 
 			return n
 		}
 
-		free := b.mem.b.available() + t.roomHeld
+		free := b.mem.b.available() + t.roomHeld + t.spare
 		n = int64(sort.Search(int(n), func(k int) bool { return b.need(int64(k)+1) > free }))
 	}
 
@@ -1056,7 +1058,7 @@ func (b *builder) reserve() int64 {
 func (b *builder) selfCut() bool {
 	t := b.t
 
-	return t.mem.reserved()-t.roomHeld+b.need(t.n) > t.mem.b.max
+	return t.mem.reserved()-t.roomHeld-t.spare+b.need(t.n) > t.mem.b.max
 }
 
 // need bounds what a build of the first m rows allocates: transients and
