@@ -71,9 +71,9 @@ func layoutShell(s *Shell) {
 	renderView(s.Chart.Canvas)
 }
 
-// The automatic choice of the fake orders: created_at over order_id and
-// total, a line; hover at a point's pixel lists both series with the
-// chart's own values for that X.
+// The automatic choice of the fake orders: created_at over total (the
+// order_id column is an id, left out), a line; hover at a point's pixel
+// lists the series with the chart's own value for that X.
 func TestChartPaneAutomaticLineAndHover(t *testing.T) {
 	s := newChartShell(t)
 	p := s.Chart
@@ -95,21 +95,21 @@ func TestChartPaneAutomaticLineAndHover(t *testing.T) {
 		res = p.Resolved()
 		layoutShell(s)
 
-		x := c.Series[1].Points[100].X // the 101st hour
+		x := c.Series[0].Points[100].X // the 101st hour
 		l := p.layout
 		p.MouseMoved(appkit.Point{X: l.xPos(c, x), Y: l.plot.Origin.Y + l.plot.Size.Height/2})
 		h = p.Hover()
 	})
 
-	if !res.Auto || res.Picks.X != "created_at" || !slices.Equal(res.Picks.Y, []string{"order_id", "total"}) || c.Kind != chartdata.Line {
+	if !res.Auto || res.Picks.X != "created_at" || !slices.Equal(res.Picks.Y, []string{"total"}) || c.Kind != chartdata.Line {
 		t.Fatalf("automatic picks %+v, kind %v", res.Picks, c.Kind)
 	}
 
-	if len(c.Series) != 2 || c.Rows.Charted != 200 {
+	if len(c.Series) != 1 || c.Rows.Charted != 200 {
 		t.Fatalf("%d series, %d rows charted", len(c.Series), c.Rows.Charted)
 	}
 
-	if !h.Active || len(h.Rows) != 2 || h.Value != c.Series[1].Points[100].X {
+	if !h.Active || len(h.Rows) != 1 || h.Value != c.Series[0].Points[100].X {
 		t.Fatalf("hover %+v", h)
 	}
 
