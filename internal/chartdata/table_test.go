@@ -3,7 +3,6 @@ package chartdata
 import (
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"runtime"
 	"strings"
@@ -100,7 +99,7 @@ func TestTableCap(t *testing.T) {
 	}
 
 	for ys := 1; ys <= MaxY; ys++ {
-		want := min(MaxRows, MaxChartBytes/(12+8*int64(ys)+16*int64(min(ys, MaxSeries))))
+		want := min(MaxRows, MaxChartBytes/(12+9*int64(ys)+16*int64(min(ys, MaxSeries))))
 		if got := capOf(ys); got != want {
 			t.Errorf("|Y| = %d: Cap = %d, want %d", ys, got, want)
 		}
@@ -110,7 +109,7 @@ func TestTableCap(t *testing.T) {
 		t.Fatalf("|Y| = 4: Cap = %d", c)
 	}
 
-	if c := capOf(5); c != 1_016_800 {
+	if c := capOf(5); c != 979_691 {
 		t.Fatalf("|Y| = 5: Cap = %d, want the first below MaxRows", c)
 	}
 
@@ -138,7 +137,7 @@ func TestTableReadsAtMostMaxRows(t *testing.T) {
 			t.Fatalf("%d rows loaded: read %d (memory cut %v), want %d", n, tb.Rows(), tb.memCut, MaxRows)
 		}
 
-		if tb.xs[MaxRows-1] != MaxRows-1 || tb.ys[0][10] != 3 {
+		if v, _ := tb.yv[0].at(10); tb.xs[MaxRows-1] != MaxRows-1 || v.f != 3 {
 			t.Fatal("values read wrong")
 		}
 
@@ -233,8 +232,9 @@ func TestTableNullCodes(t *testing.T) {
 	tb := newTableIn(privateBudget(), g.Grid, resolved(t, Picks{Kind: Bar, X: "c", Y: []string{"y"}, Breakdown: "b", Agg: Count}, g.Grid))
 	extend(t, tb)
 
-	if tb.xg[0] != codeNull || tb.xg[1] != 0 || !math.IsNaN(tb.ys[0][0]) || tb.ys[0][1] != 1 {
-		t.Fatalf("xg %v ys %v", tb.xg[:2], tb.ys[0][:2])
+	_, null := tb.yv[0].at(0)
+	if v, ok := tb.yv[0].at(1); tb.xg[0] != codeNull || tb.xg[1] != 0 || null || !ok || v.f != 1 {
+		t.Fatalf("xg %v ys %v %v", tb.xg[:2], v, ok)
 	}
 
 	if tb.bDict.labels[tb.bk[0]] != "NULL" || tb.bDict.labels[tb.bk[1]] != "k" {

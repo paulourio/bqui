@@ -97,13 +97,115 @@ func TestBuildCountOnText(t *testing.T) {
 	}
 }
 
-func TestBuildLargeInt64(t *testing.T) {
-	big := int64(1)<<53 + 1
-	g := memGrid(fields("k:STRING", "v:INT64"), [][]any{{"a", big}, {"a", big}})
+// hover is FormatAt of every group of series 0.
+func hover(c *Chart) []string {
+	var hs []string
+	for g := range c.Groups {
+		hs = append(hs, c.FormatAt(0, float64(g)))
+	}
 
-	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}})
-	if got, want := values(c, 0)[0], 2*float64(big); got != want {
-		t.Fatalf("sum of two 2^53+1 = %v, want %v", got, want)
+	return hs
+}
+
+func TestBuildExactInt64(t *testing.T) {
+	big := int64(1)<<53 + 1
+	g := memGrid(fields("k:STRING", "v:INT64"), [][]any{
+		{"a", big}, {"a", big}, {"b", int64(math.MaxInt64)}, {"b", int64(math.MaxInt64)}, {"c", big}, {"c", big + 2},
+	})
+
+	want := map[Agg][]string{
+		// The sum of b overflows int64: the float stands in, marked.
+		Sum: {"18,014,398,509,481,986", "≈18,446,744,073,709,600,000", "18,014,398,509,481,988"},
+		Min: {"9,007,199,254,740,993", "9,223,372,036,854,775,807", "9,007,199,254,740,993"},
+		Max: {"9,007,199,254,740,993", "9,223,372,036,854,775,807", "9,007,199,254,740,995"},
+		// AVG of INT64 is a FLOAT64, as in BigQuery.
+		Avg:   {"9,007,199,254,740,992", "9,223,372,036,854,776,000", "9,007,199,254,740,994"},
+		Count: {"2", "2", "2"},
+	}
+
+	for agg, w := range want {
+		if got := hover(build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Agg: agg})); !reflect.DeepEqual(got, w) {
+			t.Errorf("%v: hover %q, want %q", agg, got, w)
+		}
+	}
+}
+
+func TestBuildExactDecimals(t *testing.T) {
+	g := memGrid(fields("k:STRING", "v:NUMERIC", "w:BIGNUMERIC"), [][]any{
+		{"a", "0.1", "1"}, {"a", "0.2", "0.12345678901"}, {"b", "1", "2"}, {"b", "2", "2"}, {"b", "2", nil},
+	})
+
+	cases := []struct {
+		p    Picks
+		want []string
+	}{
+		{Picks{Kind: Bar, X: "k", Y: []string{"v"}}, []string{"0.3", "5"}},
+		{Picks{Kind: Bar, X: "k", Y: []string{"v"}, Agg: Avg}, []string{"0.15", "1.666666667"}},
+		{Picks{Kind: Bar, X: "k", Y: []string{"v"}, Agg: Max}, []string{"0.2", "2"}},
+		// 11 fraction digits do not fit the exact form: "≈".
+		{Picks{Kind: Bar, X: "k", Y: []string{"w"}}, []string{"≈1.12345678901", "4"}},
+	}
+
+	for _, c := range cases {
+		if got := hover(build(t, g, c.p)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%+v: hover %q, want %q", c.p, got, c.want)
+		}
+	}
+
+	// Control: FLOAT64 shows the float64 result as BigQuery does.
+	f := memGrid(fields("k:STRING", "v:FLOAT64"), [][]any{{"a", 0.1}, {"a", 0.2}})
+	if got := hover(build(t, f, Picks{Kind: Bar, X: "k", Y: []string{"v"}})); got[0] != "0.30000000000000004" {
+		t.Fatalf("FLOAT64 sum %q", got)
+	}
+
+	// Lines read the exact value at a point's X.
+	line := memGrid(fields("x:INT64", "v:NUMERIC"), [][]any{{int64(1), "0.1"}, {int64(1), "0.2"}})
+	if c := build(t, line, Picks{X: "x", Y: []string{"v"}}); c.FormatAt(0, 1) != "0.3" || c.FormatAt(0, 2) != "—" {
+		t.Fatalf("line hover %q %q", c.FormatAt(0, 1), c.FormatAt(0, 2))
+	}
+}
+
+func TestBuildCountsNaN(t *testing.T) {
+	g := memGrid(fields("k:STRING", "v:FLOAT64"), [][]any{{"a", 1.0}, {"a", math.NaN()}, {"a", nil}})
+
+	if c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Agg: Count}); values(c, 0)[0] != 2 {
+		t.Fatalf("COUNT over {1, NaN, NULL} = %v, want 2", values(c, 0))
+	}
+
+	if c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}}); values(c, 0)[0] != 1 {
+		t.Fatalf("SUM skips NaN: %v", values(c, 0))
+	}
+}
+
+func TestParseScaled(t *testing.T) {
+	cases := []struct {
+		in string
+		n  int64
+		ok bool
+	}{
+		{"0.1", 100_000_000, true},
+		{"-12.5", -12_500_000_000, true},
+		{".25", 250_000_000, true},
+		{"3", 3_000_000_000, true},
+		{"1.5000000000000", 1_500_000_000, true},
+		{"+2", 2_000_000_000, true},
+		{"9223372036.854775807", math.MaxInt64, true},
+		{"9223372036.854775808", 0, false},
+		{"0.1234567891", 0, false},
+		{"1e5", 0, false},
+		{"", 0, false},
+		{"-", 0, false},
+		{"1.2.3", 0, false},
+	}
+
+	for _, c := range cases {
+		if n, ok := parseScaled(c.in); n != c.n || ok != c.ok {
+			t.Errorf("parseScaled(%q) = %d, %v", c.in, n, ok)
+		}
+	}
+
+	if scaledText(-1) != "-0.000000001" || scaledText(math.MinInt64+1) != "-9223372036.854775807" {
+		t.Fatalf("scaledText %q", scaledText(-1))
 	}
 }
 

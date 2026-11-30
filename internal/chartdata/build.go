@@ -83,6 +83,49 @@ type Series struct {
 	Total  float64       // sum of the series' raw values (Count: count): the rank
 	Values []float64     // Band: one per group, NaN where none
 	Points []chart.Point // Continuous: aggregated, X ascending, distinct X
+
+	kind  yKind
+	exact bool    // ex and st hold each value's exact form (INT64, decimals)
+	ex    []int64 // the exact value (units of 10^-9 for decimals)
+	st    []uint8 // stExact or stApprox
+}
+
+// put appends a Band value.
+func (s *Series) put(v out) {
+	s.Values = append(s.Values, v.f)
+	s.putExact(v)
+}
+
+// putPoint appends a Continuous point.
+func (s *Series) putPoint(x float64, v out) {
+	s.Points = append(s.Points, chart.Point{X: x, Y: v.f})
+	s.putExact(v)
+}
+
+func (s *Series) putExact(v out) {
+	if s.exact {
+		s.ex, s.st = append(s.ex, v.i), append(s.st, v.state)
+	}
+}
+
+// valueAt is the i-th value (group or point) with its exact form.
+func (s *Series) valueAt(i int, band bool) out {
+	v := out{f: math.NaN()}
+
+	switch {
+	case band && i < len(s.Values):
+		v.f = s.Values[i]
+	case !band && i < len(s.Points):
+		v.f = s.Points[i].Y
+	default:
+		return v
+	}
+
+	if s.exact {
+		v.i, v.state = s.ex[i], s.st[i]
+	}
+
+	return v
 }
 
 // RowCount reports the rows behind a chart.
@@ -190,14 +233,19 @@ func newBuilder(t *Table, r Resolved, o Options) *builder {
 	return b
 }
 
-// skipValue reports whether v is left out: NULL, or not drawable on a
-// log scale (then counted).
-func (b *builder) skipValue(v float64, tally bool) bool {
-	if math.IsNaN(v) {
+// skipValue reports whether a non-NULL value is left out: Count counts
+// every one, the other aggregations skip NaN, and a log scale skips
+// zero and negative values (then counted).
+func (b *builder) skipValue(v num, tally bool) bool {
+	if b.p.Agg == Count {
+		return false
+	}
+
+	if math.IsNaN(v.f) {
 		return true
 	}
 
-	if b.p.Scale == Log10 && b.p.Agg != Count && v <= 0 {
+	if b.p.Scale == Log10 && v.f <= 0 {
 		if tally {
 			b.logSkipped++
 		}
@@ -358,13 +406,10 @@ func (b *builder) seriesName(id int) string {
 	return y + " · " + key
 }
 
-// rank sums each tracked series and keeps the largest MaxSeries
-// (Heatmap: MaxHeatRows), ties by name.
-func (b *builder) rank(context.Context) error {
+// tally sums each series' drawn values (Count: counts them) for the
+// ranking and marks the series that have any.
+func (b *builder) tally(totals []float64, has []bool) {
 	t := b.t
-	ids := len(t.ycols) * b.nb
-	totals := make([]float64, ids)
-	has := make([]bool, ids)
 
 	for i := range int(t.n) {
 		if !b.rowKept(i, true) {
@@ -374,8 +419,8 @@ func (b *builder) rank(context.Context) error {
 		bk := b.bkOf(i)
 
 		for j := range t.ycols {
-			v := t.ys[j][i]
-			if b.skipValue(v, false) {
+			v, ok := t.yv[j].at(i)
+			if !ok || b.skipValue(v, false) {
 				continue
 			}
 
@@ -385,10 +430,19 @@ func (b *builder) rank(context.Context) error {
 			if b.p.Agg == Count {
 				totals[id]++
 			} else {
-				totals[id] += v
+				totals[id] += v.f
 			}
 		}
 	}
+}
+
+// rank sums each tracked series and keeps the largest MaxSeries
+// (Heatmap: MaxHeatRows), ties by name.
+func (b *builder) rank(context.Context) error {
+	ids := len(b.t.ycols) * b.nb
+	totals := make([]float64, ids)
+	has := make([]bool, ids)
+	b.tally(totals, has)
 
 	var cands []int
 
@@ -431,7 +485,8 @@ func (b *builder) rank(context.Context) error {
 
 func (b *builder) newSeries(id int, total float64) Series {
 	y := b.t.ycols[id/b.nb].Name
-	s := Series{Name: b.seriesName(id), Y: y, Total: total, Format: numfmt.Number()}
+	s := Series{Name: b.seriesName(id), Y: y, Total: total, Format: numfmt.Number(), kind: b.t.yv[id/b.nb].kind}
+	s.exact = s.kind.exactKind() && b.p.Agg != Count
 
 	if b.t.bi >= 0 {
 		s.Key = b.t.bDict.labels[id%b.nb]
@@ -444,46 +499,9 @@ func (b *builder) newSeries(id int, total float64) Series {
 	return s
 }
 
-// acc aggregates the values of one series at one X.
-type acc struct {
-	sum    float64
-	n      int64
-	lo, hi float64
-}
-
-func (a *acc) add(v float64) {
-	if a.n == 0 {
-		a.lo, a.hi = v, v
-	} else {
-		a.lo, a.hi = min(a.lo, v), max(a.hi, v)
-	}
-
-	a.sum += v
-	a.n++
-}
-
-func (a *acc) value(agg Agg) float64 {
-	if a.n == 0 {
-		return math.NaN()
-	}
-
-	switch agg {
-	case Avg:
-		return a.sum / float64(a.n)
-	case Min:
-		return a.lo
-	case Max:
-		return a.hi
-	case Count:
-		return float64(a.n)
-	default:
-		return a.sum
-	}
-}
-
 // eachValue calls fn with the kept series and value of each Y value of
 // row i that is drawn.
-func (b *builder) eachValue(i int, fn func(k int, v float64)) {
+func (b *builder) eachValue(i int, fn func(k int, v num)) {
 	bk := b.bkOf(i)
 
 	for j := range b.t.ycols {
@@ -492,7 +510,7 @@ func (b *builder) eachValue(i int, fn func(k int, v float64)) {
 			continue
 		}
 
-		if v := b.t.ys[j][i]; !b.skipValue(v, true) {
+		if v, ok := b.t.yv[j].at(i); ok && !b.skipValue(v, true) {
 			fn(int(k), v)
 		}
 	}
@@ -523,7 +541,7 @@ func (b *builder) aggregateBands() {
 		g := int(b.grp[i])
 		seen[g] = true
 
-		b.eachValue(i, func(k int, v float64) { accs[k*ng+g].add(v) })
+		b.eachValue(i, func(k int, v num) { accs[k*ng+g].add(v, b.p.Agg) })
 	}
 
 	var order []int
@@ -542,8 +560,8 @@ func (b *builder) aggregateBands() {
 		}
 
 		for k := range b.kept {
-			if v := accs[k*ng+g].value(b.p.Agg); finite(v) {
-				groups[g].Total += v
+			if v := accs[k*ng+g].value(b.p.Agg, b.c.Series[k].kind); finite(v.f) {
+				groups[g].Total += v.f
 			}
 		}
 	}
@@ -557,12 +575,12 @@ func (b *builder) aggregateBands() {
 	}
 
 	for k := range b.c.Series {
-		vs := make([]float64, len(order))
-		for d, g := range order {
-			vs[d] = accs[k*ng+g].value(b.p.Agg)
-		}
+		s := &b.c.Series[k]
+		s.Values = make([]float64, 0, len(order))
 
-		b.c.Series[k].Values = vs
+		for _, g := range order {
+			s.put(accs[k*ng+g].value(b.p.Agg, s.kind))
+		}
 	}
 }
 
@@ -654,12 +672,12 @@ func (b *builder) aggregatePoints(ctx context.Context) error {
 
 		hi := lo
 		for ; hi < len(idx) && t.xs[idx[hi]] == x; hi++ {
-			b.eachValue(int(idx[hi]), func(k int, v float64) { accs[k].add(v) })
+			b.eachValue(int(idx[hi]), func(k int, v num) { accs[k].add(v, b.p.Agg) })
 		}
 
 		for k := range accs {
 			if accs[k].n > 0 {
-				b.c.Series[k].Points = append(b.c.Series[k].Points, chart.Point{X: x, Y: accs[k].value(b.p.Agg)})
+				b.c.Series[k].putPoint(x, accs[k].value(b.p.Agg, b.c.Series[k].kind))
 				accs[k] = acc{}
 			}
 		}

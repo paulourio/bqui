@@ -86,14 +86,13 @@ type Table struct {
 	xcol   results.Column
 	bcol   results.Column
 	ycols  []results.Column
-	xNum   bool   // X goes on a number or time axis: xs, else xg
-	yNum   []bool // Y is a number: its value, else 1 for non-NULL (Count)
+	xNum   bool // X goes on a number or time axis: xs, else xg
 
-	n  int64       // rows read
-	xs []float64   // number/time X; nullX for NULL
-	xg []int32     // category X: label code, codeNull or codeOver
-	bk []int32     // breakdown label code or codeOver; nil without breakdown
-	ys [][]float64 // per Y column; NaN for NULL
+	n  int64     // rows read
+	xs []float64 // number/time X; nullX for NULL
+	xg []int32   // category X: label code, codeNull or codeOver
+	bk []int32   // breakdown label code or codeOver; nil without breakdown
+	yv []yvals   // per Y column
 
 	xDict, bDict dict
 
@@ -110,12 +109,12 @@ type Table struct {
 var ErrReleased = errors.New("chartdata: the table was released")
 
 // rowCost is the memory one row may take: 8 bytes of X, 4 of breakdown,
-// 8 per Y value and, for a line chart, a 16-byte point for each drawn
+// 8 per Y value and a byte for its NULL and float flags and, for a line chart, a 16-byte point for each drawn
 // series it feeds (at most one per Y, MaxSeries in all).
-func rowCost(ys int) int64 { return int64(12 + 8*ys + 16*min(ys, MaxSeries)) }
+func rowCost(ys int) int64 { return int64(12 + 9*ys + 16*min(ys, MaxSeries)) }
 
 // NewTable starts an empty table for r's columns of g. Its Cap is
-// min(MaxRows, MaxChartBytes / rowCost) with rowCost = 12 + 8·|Y| +
+// min(MaxRows, MaxChartBytes / rowCost) with rowCost = 12 + 9·|Y| +
 // 16·min(|Y|, MaxSeries) bytes, Y counting every present Y column. A
 // table for a resolution without a chart reads nothing. Release it when
 // it is no longer used (a table dropped without Release returns its
@@ -150,10 +149,8 @@ func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
 
 	for _, i := range t.yi {
 		t.ycols = append(t.ycols, cols[i])
-		t.yNum = append(t.yNum, numberType(cols[i].Type))
+		t.yv = append(t.yv, yvals{kind: kindOf(cols[i].Type)})
 	}
-
-	t.ys = make([][]float64, len(t.yi))
 
 	return t
 }
@@ -202,7 +199,7 @@ func (t *Table) freeIfReleased() bool {
 		return false
 	}
 
-	t.xs, t.xg, t.bk, t.ys = nil, nil, nil, nil
+	t.xs, t.xg, t.bk, t.yv = nil, nil, nil, nil
 	t.xDict, t.bDict = dict{}, dict{}
 	t.n, t.limit, t.granted = 0, 0, 0
 
@@ -301,15 +298,7 @@ func (t *Table) appendRow(row []any, xv float64, xc, bc int32) {
 
 	for j, c := range t.ycols {
 		v, _ := results.LeafValue(row, c)
-
-		switch {
-		case t.yNum[j]:
-			t.ys[j] = append(t.ys[j], chart.ColumnValue(c.Type, v))
-		case v == nil:
-			t.ys[j] = append(t.ys[j], math.NaN())
-		default:
-			t.ys[j] = append(t.ys[j], 1)
-		}
+		t.yv[j].push(c.Type, v)
 	}
 
 	t.n++

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/numfmt"
@@ -164,23 +165,64 @@ func (c *Chart) HeatValues() []float64 {
 // numbers in the X column's format. Band charts show Groups[g].Label.
 func (c *Chart) FormatX(v float64) string { return formatX(v, c.xType, c.loc, c.xFormat) }
 
-// FormatY is v in series' format; "—" for NaN.
+// FormatY is v in series' format, for values that are not one of the
+// chart's own (axis ticks, legend anchors); "—" for NaN. A value of an
+// INT64 or decimal series is rounded to the 15 significant digits a
+// float64 carries; FLOAT64 shows as it is. Hover values use FormatAt.
 func (c *Chart) FormatY(series int, v float64) string {
 	if math.IsNaN(v) {
 		return "—"
 	}
 
-	f := numfmt.Number()
+	f, k := numfmt.Number(), yFloat
 	if series >= 0 && series < len(c.Series) {
-		f = c.Series[series].Format
+		f, k = c.Series[series].Format, c.Series[series].kind
 	}
 
 	s, err := f.Format(numfmt.Float(v))
+	if k.exactKind() {
+		s, err = roundedText(f, v)
+	}
+
 	if err != nil {
-		return fmt.Sprint(v)
+		return strconv.FormatFloat(v, 'g', -1, 64)
 	}
 
 	return s
+}
+
+// FormatAt is series' aggregated value at x as hover shows it: x is a
+// group index on a Band chart, a point's X on a Continuous one (see
+// NearestX). INT64 and decimal values show their exact digits; when a
+// sum overflowed or a decimal did not fit the exact form, the float64
+// stands in, rounded to 15 significant digits after "≈". "—" where the
+// series has no value. O(log points).
+func (c *Chart) FormatAt(series int, x float64) string {
+	if series < 0 || series >= len(c.Series) {
+		return "—"
+	}
+
+	s := &c.Series[series]
+	i, ok := -1, false
+
+	if c.X.Class == Band {
+		if g := int(x); float64(g) == x && g >= 0 {
+			i, ok = g, g < len(s.Values)
+		}
+	} else {
+		i, ok = slices.BinarySearchFunc(s.Points, x, func(p chart.Point, x float64) int { return cmp.Compare(p.X, x) })
+	}
+
+	if !ok {
+		return "—"
+	}
+
+	v := s.valueAt(i, c.X.Class == Band)
+	if !s.exact {
+		return c.FormatY(series, v.f)
+	}
+
+	return formatValue(s.Format, v, s.kind)
 }
 
 // AxisFormat is the format every drawn series shares, else Number.
