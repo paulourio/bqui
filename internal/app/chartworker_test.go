@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -644,4 +645,61 @@ func TestChartWorkerStaleWakeKeepsWaiting(t *testing.T) {
 	if r, ok := b.waitWhole(t, 20*time.Second); !ok {
 		t.Fatalf("no catch-up after a stale wake-up: %d rows", r.Chart.Rows.Charted)
 	}
+}
+
+// TestChartWorkerSummarizesHeatmaps: a heatmap's result carries the
+// statistics of its cells, from a build and from a catch-up; a line's
+// does not.
+func TestChartWorkerSummarizesHeatmaps(t *testing.T) {
+	check := func(t *testing.T, r ChartResult) {
+		t.Helper()
+
+		want, ok := colorscale.Summarize(r.Chart.HeatValues())
+		if !ok || !r.HeatOK || r.Heat != want {
+			t.Fatalf("heat %+v (ok %v), want %+v", r.Heat, r.HeatOK, want)
+		}
+
+		if want.Count != len(r.Chart.Series)*len(r.Chart.Groups) {
+			t.Fatalf("%d cells summarized, %d × %d drawn", want.Count, len(r.Chart.Series), len(r.Chart.Groups))
+		}
+	}
+
+	t.Run("build", func(t *testing.T) {
+		p := newChartPane()
+		defer p.close()
+
+		g, picks := lineGrid(400, 3)
+		picks.Kind = chartdata.Heatmap
+		p.w.Submit(job(1, g, &picks))
+		check(t, p.next(t))
+
+		// Control: a line has no cell statistics.
+		picks.Kind = chartdata.Line
+		p.w.Submit(job(2, g, &picks))
+
+		if r := p.next(t); r.HeatOK || r.Heat.Count != 0 {
+			t.Fatalf("line: heat %+v (ok %v)", r.Heat, r.HeatOK)
+		}
+	})
+
+	t.Run("catch-up", func(t *testing.T) {
+		a, b, gb, pb := cutPanes(t)
+
+		pb.Kind = chartdata.Heatmap
+		b.w.Submit(job(2, gb, &pb))
+
+		if r := b.show(t); !r.Chart.Rows.MemoryCut {
+			t.Fatal("heatmap not cut by memory")
+		}
+
+		time.Sleep(200 * time.Millisecond)
+		a.close()
+
+		r, ok := b.waitWhole(t, 20*time.Second)
+		if !ok {
+			t.Fatal("no whole heatmap after the other window closed")
+		}
+
+		check(t, r)
+	})
 }
