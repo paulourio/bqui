@@ -343,8 +343,8 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
 
 **Status: done.** What shipped, and where it differs from the plan below:
 - **JSON tab:** one compact JSON object per row, in the console's encoding, in a virtualized table. Each row is encoded on demand from the grid's chunk cache, so the result is never materialized as one string. Lines are truncated at 4,096 characters for display.
-- **Value inspector:** selecting a JSON row, or double-clicking a grid cell, shows the row in the inspector as a typed tree (name, value, type), expanded to the clicked element path. For example, the second visual line of `items.tags` maps to `items[0].tags[1]`. Values are shown in full up to 64 KiB, and the menu offers Copy Value (the whole value, up to 16 MiB), Copy Path and Insert Path in Editor.
-- **Copy All as NDJSON:** stops at 16 MiB and points to Export (M9), which streams to files.
+- **Value inspector:** selecting a JSON row, or double-clicking a grid cell, shows the row in the inspector as a typed tree (name, value, type), expanded to the clicked element path. For example, the second visual line of `items.tags` maps to `items[0].tags[1]`. Values are shown in full up to 64 KiB, and the menu offers Copy Value (the whole value, up to 32 MiB since the copy and export round), Copy Path and Insert Path in Editor.
+- **Copy All as NDJSON:** stops at the copy cap and points to Export (M9), which streams to files. The cap was 16 MiB; it is 32 MiB or 100,000 rows since the copy and export round (2026-11-30).
 - **Not done:**
   - Folding inside the JSON tab; the inspector tree serves that role.
   - Syntax colors in the JSON tab; they arrive with themes (M12).
@@ -786,7 +786,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
   - The embedded editor assets took 5.4 MB. They now take 1.6 MB (2026-11-29): Fira Code 6.2 as WOFF2 instead of the Nerd Fonts build (3.3 MB to 0.2 MB), and without the Monaco files a full smoke run never requests (other languages' syntax modes, the JSON service, the ESM worker, translations). The `editor-assets` smoke check fails if the editor requests a file that was left out.
   - No other safe cut was found on the bqui side (measured 2026-11-28).
-- A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run fails with that error instead of finishing.
+- A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run failed with that error instead of finishing. **Fixed** (`bf20eab`): the export holds the run until it ends (see "Results copy and export (2026-11-30)").
 - One reply from bqls larger than the bridge's 64 MiB frame limit (`maxFrame`, `internal/editor/bridge.go`) stops the bridge's read loop, so completion, diagnostics and formatting stop for the session. bqlang v1.7.0 bounds `bqpls/documentTables`, but any other request could still cross the limit. The bridge should skip the oversized body, fail only the request it answers with an error naming the limit, log a warning and keep reading, with a test that sends a 65 MiB frame and expects the next one to arrive.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
 - The inspector toggle in the toolbar drew its "Hide Inspector" text over the button (reported 2026-11-29). **Fixed** (see "Cosmetics round (2026-11-29)").
@@ -972,7 +972,7 @@ These come from a user's hands-on testing. Each item must be discussed and agree
 
 **Requests**
 - **Inspector, copy the table name:** done. A copy button, grouped with the actions at the trailing end of the name's row, copies the object's full ID (a job's ID for jobs). The header also gained Query and Insert Reference actions, replacing the editor insert that double-clicking a table used to do. They are icon buttons at the trailing end of the name's row and are named in their tooltips: a magnifying glass for Query, and for Insert Reference a mirrored `text.insert` symbol, whose arrow points left, toward the editor. All three icons highlight on hover (a soft rounded fill and the accent color) to show they are clickable.
-- **Results, copy or export the output:** add a button to copy or export the results.
+- **Results, copy or export the output:** add a button to copy or export the results. **Done** (see "Results copy and export (2026-11-30)").
 - **Editor, expose Monaco configuration:** give access to editor settings, keymaps and snippets, in the style of VS Code. Editor settings are done through `[ui.editor]`; keymaps and snippets are open (see "Settings file" below).
   - User-defined snippets matter most: users write their own in VS Code's snippet format (prefix, body with `$1`/`${2:default}` placeholders, description), and they appear in completion. **Done** (`8378d36`): see "bqlang v1.3.0 integration".
 - **Editor, lint severity:** let the user choose the diagnostic level, for example off, basic or restricted. Done: `[lint.severity]` in `.bqlang/config.toml`.
@@ -1062,7 +1062,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - XLSX menu entries (Export Results, Export Table, Open in Excel) and showing `Truncated`. Opening the files in Excel and Numbers on hardware.
   - Format result columns in the grid (zoom is merged now, see below). The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
   - Snapshots: a long write holding the single SQLite connection can push the menu read past 250 ms (writes measured at 2–37 ms). The fix is a read-only pool in `store.DB`. A run keeps up to 16 MiB of its start text until it ends.
-  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). **Done** (`1ae032e`, `bba3169`, see "JSON view round (2026-11-30)"). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
+  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). **Done** (`1ae032e`, `bba3169`, see "JSON view round (2026-11-30)"). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON now stops at the 32 MiB copy cap (see "Results copy and export (2026-11-30)").
 
 **Zoom merge (2026-11-29):** the zoom branch (`worktree-feat+zoom`, 12 commits on `716580d`) is merged on top of the feature round (`b341905`). On the merged tip, `make vm-test`, `make vm-smoke` (219 checks) and `make vm-restore` (36 checks) passed in the VM.
 
@@ -1228,7 +1228,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Above Y: not shown. A note gives the JSON's size and its number of lines, and the inspector's copy icon still copies the whole value, indented.
   - X and Y are still to be chosen by measuring how long highlighting and plain text views take on real hardware.
 - **Copy Row as Indented JSON** (requested 2026-11-29): the results context menu gains this next to Copy Row as JSON, with the same layout as the inspector. **Done** (see "Inspector round" below).
-  - Both copies are built off the main thread and stop at a cap that the note names (Copy All as NDJSON stops at 16 MiB, `copyAllCap`); past it, point to export.
+  - Both copies are built off the main thread and stop at a cap that the note names; past it, point to export. The cap is 32 MiB or 100,000 lines since the copy and export round, and `copyAllCap` is gone.
 - **Show which statement runs:** Run Statement at Cursor marks the statement it runs with a decoration (decided 2026-11-28). **Done** (see the status above).
   - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
   - Not a selection, because a selection is what Run executes, and not a bar that always follows the cursor.
@@ -1270,17 +1270,17 @@ The open items about the right-hand panel, done together on branch `worktree-fea
   - Tables, views, routines, models and jobs: the ID, as before (tooltip "Copy ID").
   - A result row as a value tree: one `path<TAB>value` line per leaf, values whole (tooltip "Copy Row").
   - A result row as JSON: the row laid out as the inspector shows it, whole (tooltip "Copy Row as Indented JSON", the menu item that copies the same text).
-  - Row copies are built off the main thread. One copy holds at most 16 MiB (`app.MaxCopyBytes`, the cap of Copy All as NDJSON). Past it nothing is copied, and the status bar names the cap and points to Export. When copies overlap, only the newest one reaches the pasteboard.
+  - Row copies are built off the main thread. One copy holds at most 16 MiB (`app.MaxCopyBytes`, the cap of Copy All as NDJSON; 32 MiB since the copy and export round). Past it nothing is copied, and the status bar names the cap and points to Export. When copies overlap, only the newest one reaches the pasteboard.
   - The tree's Copy Value copies the whole value, under the same cap. It used to copy the 64 KiB shown, though the cut marker said to copy the value for all of it.
 - **Tiered JSON:** a JSON-view row in the inspector is shown in one of three tiers, by the size of its laid-out JSON.
   - Up to 64 KiB (`app.RowJSONColorBytes`): with syntax colors, as before.
   - Up to 1 MiB (`app.RowJSONPlainBytes`): as plain text, after a note saying why it has no colors.
-  - Larger: only a note, giving the size and line count. The note says whether the copy button can still copy the row (up to 16 MiB) or that Export is needed.
+  - Larger: only a note, giving the size and line count. The note says whether the copy button can still copy the row (up to 16 MiB, now 32 MiB) or that Export is needed.
   - The whole row is laid out off the main thread, so the size and line count are those of the text the copy button copies. A row over 8 MiB of compact JSON stays compact (`results.MaxLayoutBytes`), so its note gives one line. The prefix indenter that cut rows at 64 KiB (`IndentRowJSONLimit`) is gone.
   - The JSON view scrolls sideways instead of wrapping, so the inspector breaks a note into lines of at most 56 columns (`noteColumns`).
   - Both bounds are provisional: they keep today's 64 KiB for colors and pick 1 MiB for plain text. The probe `TestRowJSONTierProbe` times both tiers at 13 KiB to 3.5 MiB: `BQUI_ROWJSON_PROBE=1 ./ui.test -test.run RowJSONTierProbe -test.v`. Results on Apple silicon are still owed.
   - First reading, in the test VM only, taken on `json.Indent` text before the go-jsonfmt merge (text of the same size costs the same; no GPU, CPUs not pinned, 5 warmed trials, median of setting the text plus one layout and display pass): plain text takes 12.6–13.6 ms up to 866 KiB and 19.9 ms at 3.5 MiB. Colored text takes 13.0–14.1 ms up to 215 KiB, 19.2 ms at 866 KiB and 36.2 ms at 3.5 MiB. About 13 ms is a floor at every size, and colors add under 2 ms up to 215 KiB. The VM numbers suggest both bounds could rise, but they are not a basis for changing them.
-- **Copy Row as JSON and Copy Row as Indented JSON:** the results grid's menu, the inspector's preview grid and the JSON view's menu offer both. Copy Row as JSON now copies one line, as NDJSON does; it used to copy the indented form. Both are built off the main thread under the 16 MiB cap.
+- **Copy Row as JSON and Copy Row as Indented JSON:** the results grid's menu, the inspector's preview grid and the JSON view's menu offer both. Copy Row as JSON now copies one line, as NDJSON does; it used to copy the indented form. Both are built off the main thread under the 16 MiB cap (now 32 MiB).
 - **Fitted lists:** one module (`columnFit`, `internal/ui/colfit_darwin.go`) now fits the schema, Details, the value tree, Job info and Execution details.
   - Each column wants its content on one line; a fill column takes the width left over (Description or Field name, Value, Value, Flags) and gives width up first. Columns sized by hand keep their width until Reset Interface to Defaults.
   - The lists refit when their pane changes width and when rows expand or collapse.
@@ -1325,6 +1325,44 @@ Two items from the JSON view, done on branch `rv/json-view`: long lines and clic
   - History and Runs show a job on selection only, so clicking the selected job again after the inspector showed something else does nothing. Each needs one `OnReclick` line, which would fetch the job from BigQuery again.
   - Folding in the inspector's indented JSON, with big arrays and objects folded at first (F1), and folding in the JSON view (F2). The user also asked whether that view will need line numbers or virtual rows for very large JSON; decide that with F2.
   - On an M4 at 2x: run the app with `--smoke-test` and read `json-long-line-scroll` and `json-long-line-zoom` (or scroll a 4,096-character row to its end at 32 pt and look), and time a cell request on a 4,096-character CJK line at 32 pt with `./ui.test -test.run JSONWidthCJKCellCost -test.v`.
+
+### Results copy and export (2026-11-30)
+
+Chain B of the results-view round, on branch `rv/copy-export` (`adb4813`..`8c9fa9b`). The user's decisions: one Export as button using the last pick (B1), every copy capped with a hint that names the limit and points to Export (B2), a row over the cap copies nothing and gives its size (B3), compact Copy Row as JSON next to Copy Row as Indented JSON (B4, done in the inspector round), an export of a replaced run that finishes (B5), and a visible note when a copy or export holds only the loaded rows.
+
+- **Caps:** every copy stops at 32 MiB of text (`app.MaxCopyBytes`, was 16 MiB) or 100,000 lines (`app.MaxCopyLines`), whichever comes first (`f5c5433`).
+  - The line cap counts the units of a multi-row copy: grid lines for TSV, rows for NDJSON and Copy All. A single row or value has only the byte cap (decision N2a).
+  - A multi-row copy stops before the line or row that would cross a cap and says which cap: "Copied the first 81,234 rows: a copy holds at most 32 MiB. Use Export for all of them."
+  - A single unit over the byte cap copies nothing, leaves the pasteboard alone and gives its size. That covers a row in any form and a cell, whose string or BYTES size is checked before the value is formatted.
+  - An indented row too large to lay out (over `results.MaxLayoutBytes`) is copied compact, and the status says so instead of only the log.
+  - The inspector's copy button, its Copy Value and the tier note follow the same constant.
+- **Off the main thread:**
+  - `results.CopyLines` builds TSV and NDJSON copies (`7873bd9`). Every copy goes through `app.BuildCopy`.
+  - The UI runs each copy as a cancellable job (`startCopy`, `8530f99`): the newest copy wins, a copy still running after 250 ms shows "Copying…", and a copy holds the run it reads.
+  - `Table.Selection` copies the selected index set in one message, so the main-thread cost depends on the selected ranges, not rows. A goroutine then pages through the rows (`9e629b5`). Before, a right-click or ⌘C after Select All on 10M lines took 1.3 to 1.8 s in the test VM.
+  - The pasteboard data is an NSData built off the main thread (`66cb6cd`). The main thread only hands it over: about 4 to 7 ms for 32 MiB in the test VM, against 70 to 130 ms before. NUL bytes now survive a copy, and invalid UTF-8 is repaired instead of copying nothing. Timing on Apple silicon is still owed.
+  - The results grid (`1828205`) and the JSON tab (`8ac1407`) use this path for ⌘C, Copy Rows, Copy Rows as NDJSON, Copy All as NDJSON, the row forms and Copy Cell Value. The context menu no longer lists the selection or formats the clicked cell.
+  - The JSON tab's Copy All used to check its cap after appending a row and could overshoot by one; it now stops before the row.
+- **Copy All in the results menu** (decision N3a, `427aaff`): Copy All (TSV) and Copy All as NDJSON, after Copy Rows as NDJSON.
+- **Run holds** (`adb4813`, `3e23e5e`): `Run.Hold` keeps a run's grid, spill file and cache shards readable until the holder releases them, even across `Close`.
+  - Exports and copies take a hold, so an export of a run that the next query replaces finishes with every row.
+  - At most 8 holds per run (`ErrTooManyHolds`). After `Close` begins, a hold fails with `ErrResultsClosed`, and the status says to run the query again.
+  - Disk: a replaced run's spill file stays until its last holder ends. One window can therefore use up to twice the spill cap (`MaxSpillBytes`, 8 GiB by default) while an export of the old run overlaps the new one.
+- **Sample note** (`9bdd739`): Copy All and an export of the grid hold the rows loaded so far. When rows remain, a note with an info symbol says so: under the results status line, and for the JSON tab in a strip over its rows (decision N4a). An example: "Sample: Copy All copied the first 10,000 of 200,000 rows."
+  - The finished export's status gets the same suffix, naming the file.
+  - A later Copy All or results export that covers every row clears the note, as do a new run and Reset.
+- **Last export format** (decision N1a, `8c9fa9b`): the format picked last from either Export Results menu is saved app-wide in the layout (`store.Layout.ExportFormat`). View ▸ Reset Layout and Saved State… brings it back to CSV; safe mode keeps it. One list, `app.ExportChoices`, feeds both Export Results menus.
+- **Export as button: built, not merged.** The "Export as <format>…" button at the end of the results status line (B1) is on branch `rv/copy-export-b13-wip` (`6436844`). It uses the saved pick, shows CSV for a Parquet pick while the result has no Storage table, and shows only for a finished run with a grid. Two smoke checks fail there:
+  - `narrow-window-900x600`: at 900 pt the status line wraps to two lines, because the button takes its width.
+  - `restore-export-button`: after a relaunch onto the seeded job, which has no rows, the button stays hidden.
+  - Open decision on the narrow layout: (a) the status truncates with "…"; (b) below a width threshold the button becomes an icon with its title in the tooltip, plus (a) if the line is still too narrow (recommended); (c) the button on its own line.
+- **Checks:** Linux tests cross every cap by one with a control at it. Darwin tests time the main-thread parts (⌘C over 200k rows under 50 ms, the menu over 10M selected lines under 20 ms, a 64 MiB cell's menu under 5 ms). Smoke checks: `export-replaced-run`, `results-copy-tsv`, `results-copy-cap`, `results-copy-row-cap`, `results-copy-cell`, `results-copy-all`, `json-copy-all`, `json-copy-all-cap`, `json-copy-row-forms`, `results-sample-note` and `json-sample-note`. The target `make vm-restore` checks the saved pick after a relaunch and in safe mode.
+- **Follow-ups:**
+  - Done at the merge (2026-12-01): the quick smoke mode is on master (`9253bf8`), and this chain's flows are steps, `json-copy` quick and `sample-note` slow (it loads 200,000 rows).
+  - Smoke flakes seen on this branch: `windows-cycles` is fixed on `rv/json-view` (`7bedfe0`); `settings-toml-release` and `compose-segment-icon` fail intermittently.
+  - After chain D merges, whole-result copies and grid exports can stream through its `scanChunkRows`, which decodes without holding the grid lock. Until then a copy that misses the cache decodes a chunk under the lock, as exports already do.
+  - "Copy Formatted" and "Export Formatted", if wanted later; copies and exports keep raw values (chain A decision).
+
 ### GUI state restore (2026-11-27)
 
 The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs four app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, `safe` relaunches after a simulated crash at launch, and `migrate` starts from a layout saved before version 2 (below).
