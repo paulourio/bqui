@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +52,7 @@ func (o chartPicksOp) String() string {
 type chartPicksJob struct {
 	op       chartPicksOp
 	fileID   string // save, forget, touch
+	path     string // save, touch: the query file ("" unknown: outside the library)
 	data     []byte // save
 	from, to string // copy: query file paths
 	lib      *store.Library
@@ -60,9 +64,9 @@ type chartPicksJob struct {
 // goroutine only while jobs are queued, jobs applied in order. A nil
 // *ChartPicks (no database) does nothing and loads nothing.
 type ChartPicks struct {
-	db      *store.DB
-	library string // "": nothing is saved
-	log     *slog.Logger
+	db  *store.DB
+	lib *store.Library // nil: nothing is saved
+	log *slog.Logger
 	// apply runs one job; tests replace it to hold the writer.
 	apply func(chartPicksJob) error
 
@@ -73,9 +77,12 @@ type ChartPicks struct {
 	done    chan struct{}  // closed when the running drain exits; nil when idle
 }
 
-// NewChartPicks returns the writer for library's picks (library is
-// Library.Name; "" saves nothing), or nil without a database.
-func NewChartPicks(db *store.DB, library string, log *slog.Logger) *ChartPicks {
+// NewChartPicks returns the writer of chart picks for the app's library
+// (nil: nothing is saved), or nil without a database. A file the
+// library's tree shows is stored under lib.Name; any other file under ""
+// (outside every library: never marked gone, still subject to the unused
+// rule and the record cap).
+func NewChartPicks(db *store.DB, lib *store.Library, log *slog.Logger) *ChartPicks {
 	if db == nil {
 		return nil
 	}
@@ -84,7 +91,7 @@ func NewChartPicks(db *store.DB, library string, log *slog.Logger) *ChartPicks {
 		log = slog.Default()
 	}
 
-	c := &ChartPicks{db: db, library: library, log: log}
+	c := &ChartPicks{db: db, lib: lib, log: log}
 	c.apply = c.run
 
 	return c
@@ -159,13 +166,14 @@ func (c *ChartPicks) ForJob(ctx context.Context, project, jobID string) (fileID 
 	return fileID, data, ok, err
 }
 
-// Save queues data as fileID's picks; O(1). Over MaxChartPicksBytes →
-// store.ErrChartPicksTooLarge at once; a full queue → ErrChartPicksBacklog.
-// A queued, unstarted save of the same file is superseded. Without a
-// library nothing is saved (previews and unlinked buffers keep picks in
-// memory only).
-func (c *ChartPicks) Save(fileID string, data []byte) error {
-	if c == nil || c.library == "" || fileID == "" {
+// Save queues data as the picks of fileID, the query file at path; O(1).
+// Over MaxChartPicksBytes → store.ErrChartPicksTooLarge at once; a full
+// queue → ErrChartPicksBacklog. A queued, unstarted save of the same file
+// is superseded. Without a library nothing is saved (previews and
+// unlinked buffers keep picks in memory only). Whether path is in the
+// library's tree is decided on the drain goroutine.
+func (c *ChartPicks) Save(fileID, path string, data []byte) error {
+	if c == nil || c.lib == nil || fileID == "" {
 		return nil
 	}
 
@@ -173,7 +181,7 @@ func (c *ChartPicks) Save(fileID string, data []byte) error {
 		return store.ErrChartPicksTooLarge
 	}
 
-	return c.enqueue(chartPicksJob{op: picksSave, fileID: fileID, data: bytes.Clone(data)})
+	return c.enqueue(chartPicksJob{op: picksSave, fileID: fileID, path: path, data: bytes.Clone(data)})
 }
 
 // Forget deletes fileID's record (Use automatic choice). A queued,
@@ -186,20 +194,21 @@ func (c *ChartPicks) Forget(fileID string) {
 	c.warn(c.enqueue(chartPicksJob{op: picksForget, fileID: fileID}), "forget", fileID)
 }
 
-// Touch marks fileID's picks used now, after a final build; the store
-// writes it at most hourly per file.
-func (c *ChartPicks) Touch(fileID string) {
+// Touch marks the picks of fileID, the query file at path, used now,
+// after a final build; the store writes it at most hourly per file, or
+// when the file moved into or out of the library.
+func (c *ChartPicks) Touch(fileID, path string) {
 	if c == nil || fileID == "" {
 		return
 	}
 
-	c.warn(c.enqueue(chartPicksJob{op: picksTouch, fileID: fileID}), "touch", fileID)
+	c.warn(c.enqueue(chartPicksJob{op: picksTouch, fileID: fileID, path: path}), "touch", fileID)
 }
 
 // Copy copies the picks of the query at fromPath to the one at toPath
 // (Duplicate). Both IDs are read from the files on the drain goroutine.
 func (c *ChartPicks) Copy(fromPath, toPath string) {
-	if c == nil || c.library == "" {
+	if c == nil || c.lib == nil {
 		return
 	}
 
@@ -363,11 +372,11 @@ func (c *ChartPicks) run(j chartPicksJob) error {
 
 	switch j.op {
 	case picksSave:
-		return c.db.SaveChartPicks(ctx, j.fileID, c.library, j.data, j.at, lim)
+		return c.db.SaveChartPicks(ctx, j.fileID, c.libraryOf(j.path), j.data, j.at, lim)
 	case picksForget:
 		return c.db.DeleteChartPicks(ctx, j.fileID)
 	case picksTouch:
-		return c.db.TouchChartPicks(ctx, j.fileID, j.at, chartPicksTouchEvery)
+		return c.db.TouchChartPicks(ctx, j.fileID, c.libraryOf(j.path), j.at, chartPicksTouchEvery)
 	case picksCopy:
 		return c.copyFiles(ctx, j)
 	case picksClean:
@@ -394,9 +403,32 @@ func (c *ChartPicks) copyFiles(ctx context.Context, j chartPicksJob) error {
 		return nil
 	}
 
-	_, err = c.db.CopyChartPicks(ctx, from, to, c.library, j.at, store.DefaultChartPicksLimits)
+	_, err = c.db.CopyChartPicks(ctx, from, to, c.libraryOf(j.to), j.at, store.DefaultChartPicksLimits)
 
 	return err
+}
+
+// libraryOf is the library name a record of the file at path is kept
+// under: c.lib's name when its tree shows the file (as QueryIDs reads
+// it: a non-hidden .sql file directly in a non-hidden workbook folder
+// that is not a link), else "". It may stat the workbook folder: call it
+// on the drain goroutine.
+func (c *ChartPicks) libraryOf(path string) string {
+	if path == "" {
+		return ""
+	}
+
+	q, ok := c.lib.Find(path)
+	if !ok || strings.HasPrefix(q.Workbook, ".") || strings.HasPrefix(q.Name, ".") {
+		return ""
+	}
+
+	info, err := os.Lstat(filepath.Join(c.lib.Root, q.Workbook))
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+
+	return c.lib.Name
 }
 
 func (c *ChartPicks) clean(ctx context.Context, j chartPicksJob) error {

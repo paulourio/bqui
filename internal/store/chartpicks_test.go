@@ -230,7 +230,7 @@ func TestChartPicksTouchSavesFromEviction(t *testing.T) {
 
 	seedPicks(t, db, "lib", 3, testAt)
 
-	if err := db.TouchChartPicks(context.Background(), "f0", testAt.Add(2*time.Hour), time.Hour); err != nil {
+	if err := db.TouchChartPicks(context.Background(), "f0", "lib", testAt.Add(2*time.Hour), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -298,7 +298,7 @@ func TestTouchChartPicks(t *testing.T) {
 	savePicks(t, db, "f", "{}", testAt, DefaultChartPicksLimits)
 
 	within := testAt.Add(time.Hour - time.Millisecond)
-	if err := db.TouchChartPicks(ctx, "f", within, time.Hour); err != nil {
+	if err := db.TouchChartPicks(ctx, "f", "lib", within, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -307,7 +307,7 @@ func TestTouchChartPicks(t *testing.T) {
 	}
 
 	after := testAt.Add(time.Hour + time.Millisecond)
-	if err := db.TouchChartPicks(ctx, "f", after, time.Hour); err != nil {
+	if err := db.TouchChartPicks(ctx, "f", "lib", after, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -315,7 +315,7 @@ func TestTouchChartPicks(t *testing.T) {
 		t.Fatalf("after every: last used %v, updated %v", p.LastUsed, p.Updated)
 	}
 
-	if err := db.TouchChartPicks(ctx, "missing", after, time.Hour); err != nil {
+	if err := db.TouchChartPicks(ctx, "missing", "lib", after, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,7 +333,7 @@ func TestTouchChartPicksClearsGone(t *testing.T) {
 	}
 
 	// Within every: last used stays, the gone mark goes.
-	if err := db.TouchChartPicks(context.Background(), "f", testAt, time.Hour); err != nil {
+	if err := db.TouchChartPicks(context.Background(), "f", "lib", testAt, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -680,11 +680,56 @@ func TestTouchChartPicksFuture(t *testing.T) {
 	db, _ := openTest(t)
 	savePicks(t, db, "f", "{}", testAt.Add(10*day), DefaultChartPicksLimits)
 
-	if err := db.TouchChartPicks(context.Background(), "f", testAt, time.Hour); err != nil {
+	if err := db.TouchChartPicks(context.Background(), "f", "lib", testAt, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
 	if p, _ := loadPicks(t, db, "f"); !p.LastUsed.Equal(testAt) {
 		t.Fatalf("last used %v, want %v", p.LastUsed, testAt)
+	}
+}
+
+// TestTouchChartPicksSetsLibrary moves a record to the library the file
+// is in now, within every too, and out of every library ("").
+func TestTouchChartPicksSetsLibrary(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+	savePicks(t, db, "f", "{}", testAt, DefaultChartPicksLimits)
+
+	for _, lib := range []string{"other", ""} {
+		if err := db.TouchChartPicks(ctx, "f", lib, testAt, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+
+		if p, _ := loadPicks(t, db, "f"); p.Library != lib || !p.LastUsed.Equal(testAt) {
+			t.Fatalf("touched into %q: %+v", lib, p)
+		}
+	}
+}
+
+// TestCleanChartPicksOutsideFiles never marks a record of a file outside
+// every library (library ""), though no scan lists it; the unused rule
+// still applies. The control is the same record in the library.
+func TestCleanChartPicksOutsideFiles(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	if err := db.SaveChartPicks(context.Background(), "out", "", []byte("{}"), testAt, lim); err != nil {
+		t.Fatal(err)
+	}
+
+	savePicks(t, db, "in", "{}", testAt, lim)
+
+	present := map[string]bool{"x": true}
+	if res := clean(t, db, present, true, testAt.Add(day), lim); res.Marked != 1 {
+		t.Fatalf("control: %+v", res)
+	}
+
+	if !goneSince(t, db, "out").IsZero() {
+		t.Fatal("an outside file's record marked gone")
+	}
+
+	if res := clean(t, db, present, true, testAt.Add(180*day), lim); res.Unused != 2 {
+		t.Fatalf("unused rule: %+v", res)
 	}
 }

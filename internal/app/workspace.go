@@ -92,12 +92,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	}
 
 	if opts.ChartPicks == nil && opts.DB != nil {
-		library := ""
-		if opts.Library != nil {
-			library = opts.Library.Name
-		}
-
-		opts.ChartPicks = NewChartPicks(opts.DB, library, opts.Logger)
+		opts.ChartPicks = NewChartPicks(opts.DB, opts.Library, opts.Logger)
 	}
 
 	id := opts.TabID

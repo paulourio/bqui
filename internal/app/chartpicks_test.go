@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -81,13 +82,13 @@ func picksWorkspace(t *testing.T) (*Workspace, *ChartPicks, *store.DB) {
 }
 
 func TestChartPicksSaveLoad(t *testing.T) {
-	_, c, db := picksWorkspace(t)
+	_, c, _ := picksWorkspace(t)
 
 	if _, ok := loadData(t, c, "f"); ok {
 		t.Fatal("picks before a save")
 	}
 
-	if err := c.Save("f", []byte(`{"x":"day"}`)); err != nil {
+	if err := c.Save("f", "", []byte(`{"x":"day"}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,10 +96,6 @@ func TestChartPicksSaveLoad(t *testing.T) {
 
 	if got, ok := loadData(t, c, "f"); !ok || got != `{"x":"day"}` {
 		t.Fatalf("loaded %q, %v", got, ok)
-	}
-
-	if p, _, _ := db.LoadChartPicks(context.Background(), "f"); p.Library != store.DefaultLibrary {
-		t.Fatalf("library %q", p.Library)
 	}
 
 	c.Forget("f")
@@ -112,7 +109,7 @@ func TestChartPicksSaveLoad(t *testing.T) {
 func TestChartPicksSizeCap(t *testing.T) {
 	_, c, _ := picksWorkspace(t)
 
-	if err := c.Save("f", bytes.Repeat([]byte("a"), store.MaxChartPicksBytes+1)); !errors.Is(err, store.ErrChartPicksTooLarge) {
+	if err := c.Save("f", "", bytes.Repeat([]byte("a"), store.MaxChartPicksBytes+1)); !errors.Is(err, store.ErrChartPicksTooLarge) {
 		t.Fatalf("over the cap: %v", err)
 	}
 
@@ -120,7 +117,7 @@ func TestChartPicksSizeCap(t *testing.T) {
 		t.Fatal("an oversize save was queued")
 	}
 
-	if err := c.Save("f", bytes.Repeat([]byte("a"), store.MaxChartPicksBytes)); err != nil {
+	if err := c.Save("f", "", bytes.Repeat([]byte("a"), store.MaxChartPicksBytes)); err != nil {
 		t.Fatalf("at the cap: %v", err)
 	}
 
@@ -138,7 +135,7 @@ func TestChartPicksBacklog(t *testing.T) {
 	release, started := holdChartPicks(t, c)
 
 	for i := range maxPendingChartPicks {
-		if err := c.Save("f"+strconv.Itoa(i), []byte("{}")); err != nil {
+		if err := c.Save("f"+strconv.Itoa(i), "", []byte("{}")); err != nil {
 			t.Fatalf("save %d: %v", i, err)
 		}
 
@@ -147,7 +144,7 @@ func TestChartPicksBacklog(t *testing.T) {
 		}
 	}
 
-	if err := c.Save("one-too-many", []byte("{}")); !errors.Is(err, ErrChartPicksBacklog) {
+	if err := c.Save("one-too-many", "", []byte("{}")); !errors.Is(err, ErrChartPicksBacklog) {
 		t.Fatalf("over the backlog: %v", err)
 	}
 
@@ -171,20 +168,20 @@ func TestChartPicksSupersede(t *testing.T) {
 	_, c, _ := picksWorkspace(t)
 	release, started := holdChartPicks(t, c)
 
-	if err := c.Save("other", []byte("{}")); err != nil {
+	if err := c.Save("other", "", []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 
 	<-started
 
 	for i := range 3 * maxPendingChartPicks {
-		if err := c.Save("f", []byte(strconv.Itoa(i))); err != nil {
+		if err := c.Save("f", "", []byte(strconv.Itoa(i))); err != nil {
 			t.Fatalf("save %d: %v", i, err)
 		}
 	}
 
-	c.Touch("f")
-	c.Touch("f")
+	c.Touch("f", "")
+	c.Touch("f", "")
 
 	if queued, pending := c.pendingJobs(); queued != 2 || pending != 3 {
 		t.Fatalf("queued %d, pending %d; want 2 (save, touch) and 3", queued, pending)
@@ -204,12 +201,12 @@ func TestChartPicksSupersedeStopsAtCopy(t *testing.T) {
 	_, c, _ := picksWorkspace(t)
 	_, started := holdChartPicks(t, c)
 
-	c.Touch("held")
+	c.Touch("held", "")
 	<-started
 
-	_ = c.Save("f", []byte("1"))
+	_ = c.Save("f", "", []byte("1"))
 	c.Copy("from.sql", "to.sql")
-	_ = c.Save("f", []byte("2"))
+	_ = c.Save("f", "", []byte("2"))
 
 	if queued, _ := c.pendingJobs(); queued != 3 {
 		t.Fatalf("queued %d, want 3", queued)
@@ -222,7 +219,7 @@ func TestChartPicksReadsSeeWrites(t *testing.T) {
 	_, c, _ := picksWorkspace(t)
 	release, started := holdChartPicks(t, c)
 
-	if err := c.Save("f", []byte("in flight")); err != nil {
+	if err := c.Save("f", "", []byte("in flight")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -232,7 +229,7 @@ func TestChartPicksReadsSeeWrites(t *testing.T) {
 		t.Fatalf("in flight: %q, %v", got, ok)
 	}
 
-	_ = c.Save("f", []byte("queued"))
+	_ = c.Save("f", "", []byte("queued"))
 
 	if got, ok := loadData(t, c, "f"); !ok || got != "queued" {
 		t.Fatalf("queued: %q, %v", got, ok)
@@ -259,12 +256,12 @@ func TestChartPicksResetDropsQueued(t *testing.T) {
 	_, c, db := picksWorkspace(t)
 	release, started := holdChartPicks(t, c)
 
-	_ = c.Save("f0", []byte("{}"))
+	_ = c.Save("f0", "", []byte("{}"))
 
 	<-started
 
-	_ = c.Save("f1", []byte("{}"))
-	_ = c.Save("f2", []byte("{}"))
+	_ = c.Save("f1", "", []byte("{}"))
+	_ = c.Save("f2", "", []byte("{}"))
 
 	c.Reset()
 
@@ -282,7 +279,7 @@ func TestChartPicksResetDropsQueued(t *testing.T) {
 	}
 
 	// Saves after the reset are kept.
-	_ = c.Save("f3", []byte("{}"))
+	_ = c.Save("f3", "", []byte("{}"))
 	waitPicks(t, c)
 
 	if _, ok := loadData(t, c, "f3"); !ok {
@@ -310,7 +307,7 @@ func TestChartPicksCopyReadsIDs(t *testing.T) {
 		t.Fatalf("duplicate ID %q, %v", dupID, err)
 	}
 
-	_ = c.Save(w.FileID(), []byte(`{"y":["n"]}`))
+	_ = c.Save(w.FileID(), "", []byte(`{"y":["n"]}`))
 	c.Copy(q.Path, dup.Path)
 	waitPicks(t, c)
 
@@ -320,7 +317,7 @@ func TestChartPicksCopyReadsIDs(t *testing.T) {
 
 	// A missing file copies nothing and does not stop the writer.
 	c.Copy(filepath.Join(t.TempDir(), "gone.sql"), dup.Path)
-	_ = c.Save("after", []byte("{}"))
+	_ = c.Save("after", "", []byte("{}"))
 	waitPicks(t, c)
 
 	if _, ok := loadData(t, c, "after"); !ok {
@@ -340,7 +337,7 @@ func TestChartPicksForJob(t *testing.T) {
 		t.Fatalf("before a save: %q, %v, %v", id, ok, err)
 	}
 
-	_ = c.Save("f", []byte("picks"))
+	_ = c.Save("f", "", []byte("picks"))
 
 	if id, data, ok, err := c.ForJob(ctx, "p", "j"); err != nil || id != "f" || !ok || string(data) != "picks" {
 		t.Fatalf("after a save: %q, %q, %v, %v", id, data, ok, err)
@@ -365,8 +362,11 @@ func TestChartPicksClean(t *testing.T) {
 	ctx := context.Background()
 	w, c, db := picksWorkspace(t)
 
+	q, _ := w.CurrentQuery()
+	paths := map[string]string{w.FileID(): q.Path, "absent": filepath.Join(filepath.Dir(q.Path), "absent.sql")}
+
 	for _, id := range []string{w.FileID(), "absent"} {
-		_ = c.Save(id, []byte(id))
+		_ = c.Save(id, paths[id], []byte(id))
 
 		if err := db.RecordRun(ctx, store.Run{Started: time.Now(), Project: "p", JobID: id, SQL: "SELECT 1", State: "done", FileID: id}); err != nil {
 			t.Fatal(err)
@@ -394,13 +394,13 @@ func TestChartPicksClean(t *testing.T) {
 }
 
 func TestChartPicksNil(t *testing.T) {
-	if NewChartPicks(nil, "lib", nil) != nil {
+	if NewChartPicks(nil, &store.Library{}, nil) != nil {
 		t.Fatal("a writer without a database")
 	}
 
 	var c *ChartPicks
 
-	if err := c.Save("f", []byte("{}")); err != nil {
+	if err := c.Save("f", "", []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -413,7 +413,7 @@ func TestChartPicksNil(t *testing.T) {
 	}
 
 	c.Forget("f")
-	c.Touch("f")
+	c.Touch("f", "")
 	c.Copy("a", "b")
 	c.Clean(&store.Library{})
 	c.Reset()
@@ -433,8 +433,8 @@ func TestChartPicksWithoutLibrary(t *testing.T) {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	c := NewChartPicks(db, "", nil)
-	if err := c.Save("f", []byte("{}")); err != nil {
+	c := NewChartPicks(db, nil, nil)
+	if err := c.Save("f", "", []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -464,5 +464,54 @@ func TestWorkspaceSharesChartPicks(t *testing.T) {
 
 	if plain.ChartPicks() != nil {
 		t.Fatal("a chart picks writer without a database")
+	}
+}
+
+// TestChartPicksLibraryOfFile keeps a file the library's tree shows under
+// the library's name, and any other file under "" (never marked gone):
+// outside the library, in a workbook subfolder, in a hidden workbook, a
+// hidden file, a linked workbook, no path. Touch moves a record when
+// its file moved.
+func TestChartPicksLibraryOfFile(t *testing.T) {
+	w, c, db := picksWorkspace(t)
+	q, _ := w.CurrentQuery()
+	root := w.Library().Root
+
+	if err := os.Symlink(filepath.Dir(q.Path), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[string]struct{ path, want string }{
+		"in":        {q.Path, store.DefaultLibrary},
+		"outside":   {filepath.Join(t.TempDir(), "x.sql"), ""},
+		"subfolder": {filepath.Join(filepath.Dir(q.Path), "sub", "x.sql"), ""},
+		"hiddenwb":  {filepath.Join(root, ".wb", "x.sql"), ""},
+		"hidden":    {filepath.Join(filepath.Dir(q.Path), ".x.sql"), ""},
+		"linked":    {filepath.Join(root, "linked", filepath.Base(q.Path)), ""},
+		"none":      {"", ""},
+	}
+
+	for id, tc := range cases {
+		if err := c.Save(id, tc.path, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitPicks(t, c)
+
+	for id, tc := range cases {
+		if p, ok, _ := db.LoadChartPicks(context.Background(), id); !ok || p.Library != tc.want {
+			t.Errorf("%s: library %q, %v; want %q", id, p.Library, ok, tc.want)
+		}
+	}
+
+	c.Touch("in", cases["outside"].path)
+	c.Touch("outside", q.Path)
+	waitPicks(t, c)
+
+	for id, want := range map[string]string{"in": "", "outside": store.DefaultLibrary} {
+		if p, _, _ := db.LoadChartPicks(context.Background(), id); p.Library != want {
+			t.Errorf("after Touch %s: library %q, want %q", id, p.Library, want)
+		}
 	}
 }

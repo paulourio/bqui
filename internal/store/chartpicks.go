@@ -32,6 +32,12 @@ var DefaultChartPicksLimits = ChartPicksLimits{
 
 // ChartPicks is one query file's stored picks (opaque bytes: the
 // chartdata JSON; the store never parses them).
+//
+// Library is the name of the library whose tree shows the file, or ""
+// for a file outside every library (opened from anywhere, saved
+// elsewhere, in a workbook subfolder). Only records of a library are
+// marked gone when its scan misses them; every record is subject to the
+// unused rule and the MaxRecords cap.
 type ChartPicks struct {
 	FileID, Library   string
 	Data              []byte
@@ -153,16 +159,18 @@ func (d *DB) LoadChartPicks(ctx context.Context, fileID string) (ChartPicks, boo
 
 // TouchChartPicks sets last used to at when it is older than at-every
 // (so a burst of draws writes once) or after at (the clock went back),
-// and clears gone. A missing record stays missing.
-func (d *DB) TouchChartPicks(ctx context.Context, fileID string, at time.Time, every time.Duration) error {
+// sets the library the file is in now ("" outside every library) and
+// clears gone. A missing record stays missing.
+func (d *DB) TouchChartPicks(ctx context.Context, fileID, library string, at time.Time, every time.Duration) error {
 	ms, stale := at.UnixMilli(), at.Add(-every).UnixMilli()
 
 	_, err := d.db.ExecContext(ctx, `
 		UPDATE chart_picks SET
 			last_used = CASE WHEN last_used < ? OR last_used > ? THEN ? ELSE last_used END,
+			library = ?,
 			gone_since = 0
-		WHERE file_id = ? AND (last_used < ? OR last_used > ? OR gone_since != 0)`,
-		stale, ms, ms, fileID, stale, ms)
+		WHERE file_id = ? AND (last_used < ? OR last_used > ? OR gone_since != 0 OR library != ?)`,
+		stale, ms, ms, library, fileID, stale, ms, library)
 	if err != nil {
 		return fmt.Errorf("store: touch chart picks: %w", err)
 	}
