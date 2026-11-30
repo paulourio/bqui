@@ -3,6 +3,7 @@ package results
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 
 	"github.com/paulourio/go-jsonfmt"
 )
@@ -19,6 +20,16 @@ const (
 	// expand more before the output bound turns it compact.
 	MinColumns = 40
 	MaxColumns = 1000
+	// MaxLayoutBytes caps the compact JSON IndentRowJSON lays out. The
+	// layout takes about 16 bytes per JSON value besides its output, so
+	// a larger row is returned compact, with a warning in the log.
+	MaxLayoutBytes = 8 << 20
+	// maxOutputRatio bounds a layout's output to this many times its
+	// input plus 1 MiB (jsonfmt's default, set here so that it holds
+	// whatever the library's default becomes). The test rows expand 1.1
+	// to 1.8 times, and 24 nested STRUCTs 6.7 times; beyond the bound,
+	// hostile JSON values say, the row stays compact.
+	maxOutputRatio = 16
 )
 
 // layoutOptions is the layout at cols columns (clamped to MinColumns and
@@ -27,6 +38,7 @@ const (
 func layoutOptions(cols int) jsonfmt.Options {
 	o := jsonfmt.DefaultOptions()
 	o.Width, o.Indent = min(max(cols, MinColumns), MaxColumns), 2
+	o.MaxOutputRatio = maxOutputRatio
 
 	return o
 }
@@ -44,13 +56,22 @@ func formatJSON(src []byte, cols int) ([]byte, error) {
 
 // IndentRowJSON returns one row as a JSON object laid out for people at
 // cols columns, in the same encoding as AppendRowJSON. Only whitespace
-// differs from AppendRowJSON's output.
+// differs from AppendRowJSON's output. A row over MaxLayoutBytes, or one
+// whose layout crosses the output bound, is returned compact and the log
+// says why.
 func IndentRowJSON(fields []Field, row []any, cols int) []byte {
 	compact := AppendRowJSON(nil, fields, row)
+	if len(compact) > MaxLayoutBytes {
+		slog.Default().Warn("row JSON left compact", "bytes", len(compact), "limit", MaxLayoutBytes)
+
+		return compact
+	}
 
 	out, err := formatJSON(compact, cols)
 	if err != nil {
-		return compact // the encoder emits valid JSON, so only jsonfmt's output bound gets here
+		slog.Default().Warn("row JSON left compact", "err", err)
+
+		return compact
 	}
 
 	return out
