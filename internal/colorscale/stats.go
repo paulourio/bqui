@@ -16,7 +16,9 @@ type Stats struct {
 	Truncated bool // more than MaxValues given; the first MaxValues were read
 
 	Min, Mean, Max float64
-	P10, P50, P90  float64 // linear interpolation between closest ranks
+	// P10, P50 and P90 are Hyndman–Fan type 7 percentiles: numpy's
+	// default and the spreadsheet PERCENTILE / PERCENTILE.INC.
+	P10, P50, P90 float64
 }
 
 // Summarize computes Stats over vs (not modified; percentiles sort a
@@ -50,7 +52,7 @@ func Summarize(vs []float64) (s Stats, ok bool) {
 
 	s.Min, s.Max = sorted[0], sorted[s.Count-1]
 	s.Mean = min(max(s.Mean, s.Min), s.Max) // rounding may step past an end
-	s.P10, s.P50, s.P90 = quantile(sorted, 0.1), quantile(sorted, 0.5), quantile(sorted, 0.9)
+	s.P10, s.P50, s.P90 = percentile(sorted, 10), percentile(sorted, 50), percentile(sorted, 90)
 
 	return s, true
 }
@@ -61,23 +63,28 @@ func runningMean(m, v float64, n int) float64 {
 	return m + 2*((v/2-m/2)/float64(n))
 }
 
-// quantile is the q-th quantile of sorted (non-empty, ascending) by
-// linear interpolation between closest ranks, numpy's default.
-func quantile(sorted []float64, q float64) float64 {
-	h := q * float64(len(sorted)-1)
-	i := int(h)
+// percentile is the p-th percentile (0 ≤ p ≤ 100) of sorted (non-empty,
+// ascending), Hyndman–Fan type 7. The rank p(n-1)/100 is split into its
+// integer and fractional parts with integers, so p10 of {1, 2, 3, 4} is
+// exactly 1.3 and not 1.2999999999999998.
+func percentile(sorted []float64, p int) float64 {
+	num := p * (len(sorted) - 1)
+	i, f := num/100, float64(num%100)/100
 
-	f := h - float64(i)
-	if f == 0 || i+1 >= len(sorted) {
+	if f == 0 {
 		return sorted[i]
 	}
 
 	return lerp(sorted[i], sorted[i+1], f)
 }
 
-// lerp is a + f(b - a) for f in [0, 1], finite for any finite a and b:
-// the half-differences cannot overflow and each step stays in [a, b].
+// lerp is a + f(b - a) for f in [0, 1]. When b - a overflows it takes
+// half-differences, which cannot, and each step stays in [a, b].
 func lerp(a, b, f float64) float64 {
+	if d := b - a; !math.IsInf(d, 0) {
+		return a + f*d
+	}
+
 	d := f * (b/2 - a/2)
 
 	return a + d + d

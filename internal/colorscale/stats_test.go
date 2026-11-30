@@ -81,6 +81,28 @@ func TestSummarizeEdges(t *testing.T) {
 	}
 }
 
+// TestSummarizeExactPercentiles: the legend shows these anchors, so they
+// match the spreadsheet's PERCENTILE.INC exactly, without rounding noise.
+func TestSummarizeExactPercentiles(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		vs            []float64
+		p10, p50, p90 float64
+	}{
+		{[]float64{1, 2, 3, 4}, 1.3, 2.5, 3.7},
+		{[]float64{0, 0, 0, 0, 0, 0, 0, 0, 100, 1000}, 0, 0, 190},
+		{[]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, 1.9, 5.5, 9.1},
+	}
+
+	for _, c := range cases {
+		s, _ := Summarize(c.vs)
+		if s.P10 != c.p10 || s.P50 != c.p50 || s.P90 != c.p90 {
+			t.Errorf("Summarize(%v) = p10 %v, p50 %v, p90 %v; want exactly %v, %v, %v", c.vs, s.P10, s.P50, s.P90, c.p10, c.p50, c.p90)
+		}
+	}
+}
+
 // TestSummarizeMaxValues crosses MaxValues: the control just under it
 // reads every value.
 func TestSummarizeMaxValues(t *testing.T) {
