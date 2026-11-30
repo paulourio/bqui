@@ -5,17 +5,23 @@ import (
 	"testing"
 )
 
-// lab is c in CIELAB (D65).
-func lab(c RGB) [3]float64 {
-	lin := func(v float64) float64 {
-		if v <= 0.04045 {
-			return v / 12.92
-		}
-
-		return math.Pow((v+0.055)/1.055, 2.4)
+// srgbLinear is an sRGB component in linear light.
+func srgbLinear(v float64) float64 {
+	if v <= 0.04045 {
+		return v / 12.92
 	}
 
-	r, g, b := lin(c.R), lin(c.G), lin(c.B)
+	return math.Pow((v+0.055)/1.055, 2.4)
+}
+
+// lab is c in CIELAB (D65).
+func lab(c RGB) [3]float64 {
+	return labLinear([3]float64{srgbLinear(c.R), srgbLinear(c.G), srgbLinear(c.B)})
+}
+
+// labLinear is a linear-light RGB colour in CIELAB (D65).
+func labLinear(v [3]float64) [3]float64 {
+	r, g, b := v[0], v[1], v[2]
 	x := (0.4124*r + 0.3576*g + 0.1805*b) / 0.95047
 	y := 0.2126*r + 0.7152*g + 0.0722*b
 	z := (0.0193*r + 0.1192*g + 0.9505*b) / 1.08883
@@ -31,29 +37,75 @@ func lab(c RGB) [3]float64 {
 	return [3]float64{116*f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))}
 }
 
-// TestCategorical keeps every series colour at 3:1 against the plot
-// background.
+var themes = map[Theme]RGB{Light: hexRGB(0xFFFFFF), Dark: hexRGB(0x1E1E1E)} // plot backgrounds
+
+// TestCategorical keeps every series colour of every palette at 3:1
+// against the plot background.
 func TestCategorical(t *testing.T) {
 	t.Parallel()
 
-	bg := map[Theme]RGB{Light: hexRGB(0xFFFFFF), Dark: hexRGB(0x1E1E1E)}
-
 	// Control: the check rejects Tableau's yellow on white.
-	if c := contrast(hexRGB(0xEDC948), bg[Light]); c >= 3 {
+	if c := contrast(hexRGB(0xEDC948), themes[Light]); c >= 3 {
 		t.Fatalf("control: Tableau yellow on white = %.2f, want < 3", c)
 	}
 
-	for th, back := range bg {
-		p := Categorical(th)
-		for i, c := range p {
-			if r := contrast(c, back); r < 3 {
-				t.Errorf("theme %d colour %d %v: contrast %.2f < 3", th, i, c, r)
+	for _, p := range Palettes() {
+		for th, back := range themes {
+			for i, c := range Categorical(p, th) {
+				if r := contrast(c, back); r < 3 {
+					t.Errorf("%s theme %d colour %d %v: contrast %.2f < 3", p.Name(), th, i, c, r)
+				}
 			}
 		}
 	}
 
-	if Categorical(Theme(7)) != Categorical(Light) {
+	if Categorical(Tableau10, Theme(7)) != Categorical(Tableau10, Light) {
 		t.Error("an unknown theme does not read as Light")
+	}
+
+	if Categorical(Palette(9), Dark) != Categorical(Tableau10, Dark) {
+		t.Error("an unknown palette does not read as Tableau10")
+	}
+
+	// The sources' colours, where they already reach 3:1, are unchanged.
+	if got := Categorical(Tableau10, Dark)[7]; got != hexRGB(0xFF9DA7) {
+		t.Errorf("Tableau pink on Dark = %v, want #FF9DA7", got)
+	}
+}
+
+func TestPaletteNames(t *testing.T) {
+	t.Parallel()
+
+	titles := map[Palette]string{
+		Tableau10: "Tableau 10",
+		OkabeIto:  "Okabe–Ito (colour-blind safe)",
+		TolMuted:  "Tol Muted (colour-blind safe)",
+	}
+	// Stored names: never change them.
+	names := map[Palette]string{Tableau10: "tableau10", OkabeIto: "okabe-ito", TolMuted: "tol-muted"}
+
+	if len(Palettes()) != len(titles) || Palettes()[0] != Tableau10 {
+		t.Fatalf("Palettes() = %v", Palettes())
+	}
+
+	for _, p := range Palettes() {
+		if p.Title() != titles[p] || p.Name() != names[p] {
+			t.Errorf("palette %d: %q, %q", p, p.Title(), p.Name())
+		}
+
+		if got, ok := ParsePalette(p.Name()); !ok || got != p {
+			t.Errorf("ParsePalette(%q) = %v, %v", p.Name(), got, ok)
+		}
+	}
+
+	for _, s := range []string{"", "Tableau10", "viridis"} {
+		if got, ok := ParsePalette(s); ok || got != Tableau10 {
+			t.Errorf("ParsePalette(%q) = %v, %v; want Tableau10, false", s, got, ok)
+		}
+	}
+
+	if Palette(9).Name() != "tableau10" {
+		t.Errorf("unknown palette name %q", Palette(9).Name())
 	}
 }
 
@@ -167,18 +219,115 @@ func TestCIEDE2000(t *testing.T) {
 	}
 }
 
-// TestCategoricalDistinct keeps every pair of series colours at least
-// minDeltaE (CIEDE2000) apart.
+// Machado, Oliveira and Fernandes (2009) dichromacy matrices, severity
+// 1, applied to linear-light RGB.
+var (
+	deuteranopia = [3][3]float64{
+		{0.367322, 0.860646, -0.227968},
+		{0.280085, 0.672501, 0.047413},
+		{-0.011820, 0.042940, 0.968881},
+	}
+	protanopia = [3][3]float64{
+		{0.152286, 1.052583, -0.204868},
+		{0.114503, 0.786281, 0.099216},
+		{-0.003882, -0.048116, 1.051998},
+	}
+)
+
+// simulate is c in CIELAB as a viewer with the dichromacy m sees it.
+func simulate(c RGB, m [3][3]float64) [3]float64 {
+	v := [3]float64{srgbLinear(c.R), srgbLinear(c.G), srgbLinear(c.B)}
+
+	var w [3]float64
+	for i := range w {
+		w[i] = min(max(m[i][0]*v[0]+m[i][1]*v[1]+m[i][2]*v[2], 0), 1)
+	}
+
+	return labLinear(w)
+}
+
+// minDistance is the smallest ΔE00 between colours of cs as seen
+// through see, with the pair.
+func minDistance(cs []RGB, see func(RGB) [3]float64) (d float64, i, j int) {
+	d = math.Inf(1)
+
+	for a := range cs {
+		for b := range a {
+			if e := ciede2000(see(cs[a]), see(cs[b])); e < d {
+				d, i, j = e, b, a
+			}
+		}
+	}
+
+	return d, i, j
+}
+
+// canonicalFloor is the smallest ΔE00 allowed between a palette's source
+// colours. Tableau 10 is the default by the user's choice although its
+// light red and pink sit at 11.4 once pink is darkened to 3:1 (18.1 on
+// Dark); the colour-blind safe palettes keep minDeltaE.
+var canonicalFloor = map[Palette]float64{Tableau10: 11, OkabeIto: minDeltaE, TolMuted: minDeltaE}
+
+// TestCategoricalDistinct keeps a palette's source colours at least
+// canonicalFloor apart (CIEDE2000), and each extra at least minDeltaE
+// from every other colour of its palette.
 func TestCategoricalDistinct(t *testing.T) {
 	t.Parallel()
-	t.Skip("review finding M2: the current palette has pairs under ΔE00 15 (light red/pink 5.7); the user is choosing a replacement palette")
 
-	for _, th := range []Theme{Light, Dark} {
-		p := Categorical(th)
-		for i, c := range p {
-			for j := range i {
-				if d := ciede2000(lab(c), lab(p[j])); d < minDeltaE {
-					t.Errorf("theme %d colours %d and %d: ΔE00 %.1f < %d", th, j, i, d, minDeltaE)
+	// Control: the floor rejects the former light pink #FF5365 next to
+	// Tableau red.
+	if d := ciede2000(lab(hexRGB(0xE15759)), lab(hexRGB(0xFF5365))); d >= canonicalFloor[Tableau10] {
+		t.Fatalf("control: red/pink ΔE00 %.1f ≥ %v", d, canonicalFloor[Tableau10])
+	}
+
+	for _, p := range Palettes() {
+		n := canonicalCount[p]
+		for _, th := range []Theme{Light, Dark} {
+			cs := Categorical(p, th)
+
+			if d, i, j := minDistance(cs[:n], lab); d < canonicalFloor[p] {
+				t.Errorf("%s theme %d colours %d and %d: ΔE00 %.1f < %v", p.Name(), th, i, j, d, canonicalFloor[p])
+			}
+
+			for x := n; x < len(cs); x++ {
+				for y := range cs {
+					if d := ciede2000(lab(cs[x]), lab(cs[y])); y != x && d < minDeltaE {
+						t.Errorf("%s theme %d extra %d and colour %d: ΔE00 %.1f < %d", p.Name(), th, x, y, d, minDeltaE)
+					}
+				}
+			}
+		}
+	}
+}
+
+// cvdFloor is the smallest ΔE00 allowed between the source colours of a
+// colour-blind safe palette under simulated deuteranopia and protanopia,
+// per theme, measured and rounded down. Light is lower: darkening
+// yellow, orange and sky blue to 3:1 on white brings their lightness
+// together, which is what dichromats rely on.
+var cvdFloor = map[Palette][2]float64{
+	OkabeIto: {Light: 5, Dark: 11},
+	TolMuted: {Light: 4, Dark: 11},
+}
+
+func TestCategoricalColourBlind(t *testing.T) {
+	t.Parallel()
+
+	sims := map[string][3][3]float64{"deuteranopia": deuteranopia, "protanopia": protanopia}
+
+	// Control: Tableau 10 red and green look alike to a deuteranope.
+	tab := Categorical(Tableau10, Dark)
+	if d := ciede2000(simulate(tab[2], deuteranopia), simulate(tab[4], deuteranopia)); d >= 5 {
+		t.Fatalf("control: Tableau red/green under deuteranopia ΔE00 %.1f, want < 5", d)
+	}
+
+	for p, floors := range cvdFloor {
+		for _, th := range []Theme{Light, Dark} {
+			cs := Categorical(p, th)
+			for name, m := range sims {
+				see := func(c RGB) [3]float64 { return simulate(c, m) }
+				if d, i, j := minDistance(cs[:canonicalCount[p]], see); d < floors[th] {
+					t.Errorf("%s theme %d %s: colours %d and %d ΔE00 %.1f < %v", p.Name(), th, name, i, j, d, floors[th])
 				}
 			}
 		}
