@@ -15,7 +15,7 @@ const resetInterfaceTitle = "Reset Interface to Defaults…"
 // (bqui menu).
 func (s *Shell) ConfirmResetLayout() {
 	if appkit.Confirm("Reset the interface to its defaults?",
-		"Every window's size, pane sizes, text sizes, column widths, tree expansion and the editor scroll of other "+
+		"Every window's size, pane sizes, text sizes, column widths, result column formats, tree expansion and the editor scroll of other "+
 			"queries go back to their defaults. Each window's open query, its results and the inspector stay as they are. "+
 			"Your queries, run history and settings are kept.",
 		"Reset", "Cancel") != appkit.AlertFirst {
@@ -39,6 +39,8 @@ func (s *Shell) ResetLayout() {
 
 		return
 	}
+
+	s.resetColumnStyles()
 
 	for _, w := range s.windows {
 		w.resetInterface(w == s)

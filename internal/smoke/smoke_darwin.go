@@ -158,6 +158,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	ns := noSchemaFlow(s, dir)
 	phase("copy")
 	cp := copyFlow(s)
+	phase("column styles")
+	cs := colStylesFlow(s)
 	phase("sql errors")
 	se := sqlErrorsFlow(s, dir)
 	phase("status bar")
@@ -272,6 +274,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		attrChecks(rep, at)
 		noSchemaChecks(rep, ns)
 		copyChecks(rep, cp)
+		colStylesChecks(rep, cs)
 		releaseChecks(rep, rl)
 		windowsChecks(rep, wn)
 

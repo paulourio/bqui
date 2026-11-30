@@ -94,6 +94,9 @@ type Options struct {
 	// ComposeDir is the folder for Compose's agent CLIs ("" for
 	// os.UserCacheDir()/bqui/compose).
 	ComposeDir string
+	// ColumnStyles keeps the result column styles across runs and
+	// launches (nil: in memory only).
+	ColumnStyles *app.ColumnStyles
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
@@ -251,6 +254,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
 	s.Results.Notify = s.notify
+	s.wireColumnStyles()
 	s.JSON = newJSONPane(s)
 	s.Plan = newPlanPane(s)
 	s.Graph = newGraphPane(s)
@@ -707,11 +711,13 @@ func (s *Shell) applyConfig(req *bq.QueryRequest) error {
 // Preview shows the first rows of a table (Storage Read API, no query cost).
 func (s *Shell) Preview(info app.ObjectInfo) {
 	s.showRun(s.Runner.Preview(info.ObjectRef()))
+	s.Results.SetStyleKey(previewStyleKey(info.ObjectRef()))
 }
 
 func (s *Shell) showRun(r *app.Run) {
 	s.dropOtherRun(r)
 	s.Results.Show(r)
+	s.Results.SetStyleKey("") // noteResultsFile names the query file, when there is one
 	s.JSON.Update(r.Snapshot())
 	s.syncControls()
 }

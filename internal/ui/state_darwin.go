@@ -77,9 +77,15 @@ func (s *Shell) restoreLayout() {
 	}
 
 	if l.Results != nil {
-		run := s.Runner.Reopen(*l.Results)
+		ref := *l.Results
+		run := s.Runner.Reopen(ref)
 		s.showRun(run)
-		s.noteResultsFile(run, l.Results.FileID)
+
+		if ref.JobID == "" { // a previewed table: its own styles
+			s.Results.SetStyleKey(store.ColumnStylesTableKey(ref.Project, ref.Dataset, ref.Table))
+		} else {
+			s.noteResultsFile(run, ref.FileID)
+		}
 	}
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
@@ -175,9 +181,11 @@ type shownFile struct {
 }
 
 // noteResultsFile records the query file of run r, which the results
-// pane shows: an editor run's file, or a restored run's saved one.
+// pane shows: an editor run's file, or a restored run's saved one. The
+// results show the column styles saved for that file.
 func (s *Shell) noteResultsFile(r *app.Run, fileID string) {
 	s.resultsFile = shownFile{run: r.Snapshot().ID, file: fileID}
+	s.Results.SetStyleKey(fileID)
 }
 
 // resultsFileOf is the query file of run id when the results pane shows
