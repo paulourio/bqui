@@ -394,9 +394,50 @@ func TestSeriesColourBlind(t *testing.T) {
 			cs := fillsOf(p, th)
 			for name, m := range sims {
 				see := func(c RGB) [3]float64 { return simulate(c, m) }
-				if d, i, j := minDistance(cs[:canonicalCount[p]], see); d < floor {
+				if d, i, j := minDistance(cs[:p.SafeSeries()], see); d < floor {
 					t.Errorf("%s theme %d %s: colours %d and %d ΔE00 %.2f < %v", p.Name(), th, name, i, j, d, floor)
 				}
+			}
+		}
+	}
+}
+
+// extrasCVD is the measured minimum ΔE00 over all 12 fills under
+// deuteranopia or protanopia, where the extras join: Okabe–Ito olive
+// #736C2B against crimson #CD1D41 (series 9 and 11) at 4.1 under
+// deuteranopia, Tol Muted olive #999933 against orange #DF750C (series
+// 5 and 10) at 4.9 under deuteranopia. Both are below cvdFloor, which
+// is why SafeSeries stops before the extras.
+var extrasCVD = map[Palette]float64{OkabeIto: 4.1, TolMuted: 4.9}
+
+func TestSafeSeries(t *testing.T) {
+	t.Parallel()
+
+	want := map[Palette]int{Tableau10: 12, OkabeIto: 8, TolMuted: 9}
+	for _, p := range Palettes() {
+		if got := p.SafeSeries(); got != want[p] {
+			t.Errorf("%s SafeSeries = %d, want %d", p.Name(), got, want[p])
+		}
+	}
+
+	if Palette(9).SafeSeries() != 12 {
+		t.Error("an unknown palette does not read as Tableau10")
+	}
+
+	// Over the whole palette, extras included, the floor no longer holds:
+	// the minimum is the measured one.
+	for p, measured := range extrasCVD {
+		for _, th := range []Theme{Light, Dark} {
+			cs := fillsOf(p, th)
+			worst := math.Inf(1)
+
+			for _, m := range [][3][3]float64{deuteranopia, protanopia} {
+				d, _, _ := minDistance(cs, func(c RGB) [3]float64 { return simulate(c, m) })
+				worst = min(worst, d)
+			}
+
+			if math.Abs(worst-measured) > 0.05 || worst >= cvdFloor[p] {
+				t.Errorf("%s theme %d: all-12 minimum ΔE00 %.2f, want %.1f (below the floor %v)", p.Name(), th, worst, measured, cvdFloor[p])
 			}
 		}
 	}

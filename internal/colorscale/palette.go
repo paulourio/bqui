@@ -106,6 +106,19 @@ var fills = [...][2][12]uint32{
 // its source; the rest are extras.
 var canonicalCount = [...]int{Tableau10: 10, OkabeIto: 8, TolMuted: 9}
 
+// safeSeries is how many leading series keep a palette's colour-blind
+// floor: the source colours. The extras are distinct for normal vision
+// only.
+var safeSeries = [...]int{Tableau10: 12, OkabeIto: 8, TolMuted: 9}
+
+// SafeSeries is how many leading series of p stay apart for viewers with
+// deuteranopia or protanopia: 8 for Okabe–Ito and 9 for Tol Muted (their
+// published colours; the extras that follow can be confused with them),
+// and all 12 for Tableau 10, which makes no colour-blind claim. A view
+// drawing more series than this with a colour-blind safe palette should
+// say so.
+func (p Palette) SafeSeries() int { return safeSeries[p.known()] }
+
 // plotBackground is the background series are drawn on, per theme.
 var plotBackground = [...]RGB{Light: {1, 1, 1}, Dark: hexRGB(0x1E1E1E)}
 
