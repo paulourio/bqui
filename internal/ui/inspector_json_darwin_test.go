@@ -62,9 +62,13 @@ func TestInspectorShowsRowJSON(t *testing.T) {
 	onMain(t, func() { p.ShowRowJSON(jsonRowFields, jsonRow(7), 4) })
 	waitMain(t, "row JSON", p.ShowsRowJSON)
 
-	want := string(results.IndentRowJSON(jsonRowFields, jsonRow(7)))
-
 	onMain(t, func() {
+		// A new pane lays rows out at the default json_width.
+		if p.RowJSONColumns() != results.DefaultColumns {
+			t.Errorf("columns %d, want %d", p.RowJSONColumns(), results.DefaultColumns)
+		}
+
+		want := string(results.IndentRowJSON(jsonRowFields, jsonRow(7), results.DefaultColumns))
 		if got := p.RowJSONText(); got != want {
 			t.Errorf("text\n%s\nwant\n%s", got, want)
 		}
@@ -137,7 +141,7 @@ func slowBuilds(t *testing.T, delay time.Duration) (calls, peak *atomic.Int32) {
 	var running atomic.Int32
 
 	orig := buildRowJSON
-	buildRowJSON = func(fields []results.Field, row []any) app.RowJSON {
+	buildRowJSON = func(fields []results.Field, row []any, cols int) app.RowJSON {
 		calls.Add(1)
 
 		n := running.Add(1)
@@ -152,7 +156,7 @@ func slowBuilds(t *testing.T, delay time.Duration) (calls, peak *atomic.Int32) {
 
 		time.Sleep(delay)
 
-		return orig(fields, row)
+		return orig(fields, row, cols)
 	}
 
 	t.Cleanup(func() { buildRowJSON = orig })
@@ -177,9 +181,9 @@ func TestInspectorRowJSONLatestWins(t *testing.T) {
 		}
 	})
 
-	want := string(results.IndentRowJSON(jsonRowFields, jsonRow(9)))
-
-	waitMain(t, "row 9", func() bool { return p.RowJSONText() == want })
+	waitMain(t, "row 9", func() bool {
+		return p.RowJSONText() == string(results.IndentRowJSON(jsonRowFields, jsonRow(9), p.RowJSONColumns()))
+	})
 
 	time.Sleep(300 * time.Millisecond)
 
@@ -280,7 +284,9 @@ func TestInspectorRowOfReplacedResult(t *testing.T) {
 		s.JSON.inspect(0)
 	})
 
-	waitMain(t, "row 1 JSON", func() bool { return strings.Contains(s.Inspector.RowJSONText(), `"id": "1"`) })
+	waitMain(t, "row 1 JSON", func() bool { // the layout may align values: ignore whitespace
+		return strings.Contains(strings.Join(strings.Fields(s.Inspector.RowJSONText()), ""), `"id":"1"`)
+	})
 
 	onMain(t, func() {
 		s.Inspector.SyncRowForm(false)

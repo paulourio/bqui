@@ -2,7 +2,6 @@ package results
 
 import (
 	"bytes"
-	"encoding/json"
 	"slices"
 	"unicode/utf8"
 )
@@ -19,48 +18,57 @@ const (
 // IndentedRow is one row's JSON as IndentRowJSON writes it, cut to a byte
 // limit.
 type IndentedRow struct {
-	Text         string // a prefix of IndentRowJSON's output, at most the limit; cut on a rune boundary
+	Text         string // the row laid out and cut to at most the limit, on a rune boundary
 	Cut          bool   // Text stops before the end of the row
 	CompactBytes int    // length of the row's AppendRowJSON encoding
 }
 
-// IndentRowJSONLimit returns at most the first limit bytes of
-// IndentRowJSON(fields, row), indenting only about limit plus a few KiB
-// of the compact encoding. A cut ends at a line break when one lies in
-// the last 4 KiB before the limit, otherwise on a rune boundary.
-func IndentRowJSONLimit(fields []Field, row []any, limit int) IndentedRow {
-	return indentRowJSONLimit(fields, row, limit, indentSlack)
+// IndentRowJSONLimit returns the row laid out at cols columns as
+// IndentRowJSON does, cut to at most limit bytes, laying out only about
+// limit plus a few KiB of the compact encoding. A cut ends at a line
+// break when one lies in the last 4 KiB before the limit, otherwise on a
+// rune boundary.
+//
+// When the compact encoding is within limit plus that slack, Text is a
+// prefix of IndentRowJSON's output. A longer row is laid out from a
+// prefix of its compact encoding, closed off, so the containers open at
+// the cut may be laid out differently than in the whole row (a table's
+// columns sized to the rows shown, say). Either way, Text holds the
+// row's values in order and differs from a prefix of AppendRowJSON's
+// output only in whitespace.
+func IndentRowJSONLimit(fields []Field, row []any, limit, cols int) IndentedRow {
+	return indentRowJSONLimit(fields, row, limit, cols, indentSlack)
 }
 
-func indentRowJSONLimit(fields []Field, row []any, limit, slack int) IndentedRow {
+func indentRowJSONLimit(fields []Field, row []any, limit, cols, slack int) IndentedRow {
 	limit = max(limit, 0)
 	compact := AppendRowJSON(nil, fields, row)
 	out := IndentedRow{CompactBytes: len(compact)}
 
 	if len(compact) <= limit+slack {
-		var b bytes.Buffer
-		if json.Indent(&b, compact, "", "  ") != nil {
-			return cutPlain(compact, limit, out) // unreachable: the encoder emits valid JSON
+		b, err := formatJSON(compact, cols)
+		if err != nil {
+			return cutPlain(compact, limit, out) // the encoder emits valid JSON, so only the output bound gets here
 		}
 
-		if b.Len() <= limit {
-			out.Text = b.String()
+		if len(b) <= limit {
+			out.Text = string(b)
 
 			return out
 		}
 
-		out.Text, out.Cut = string(cutText(b.Bytes(), limit)), true
+		out.Text, out.Cut = string(cutText(b, limit)), true
 
 		return out
 	}
 
-	text, ok := indentPrefix(compact[:limit+slack])
+	text, ok := indentPrefix(compact[:limit+slack], cols)
 	if !ok {
 		return cutPlain(compact, limit, out) // unreachable, as above
 	}
 
-	// The compact prefix alone is longer than limit, so the row's indent is
-	// too: this is always a cut.
+	// The compact prefix alone is longer than limit, so the row's layout
+	// is too: this is always a cut.
 	out.Text, out.Cut = string(cutText(text, limit)), true
 
 	return out
@@ -116,10 +124,11 @@ func completeRunes(p []byte) int {
 	return n
 }
 
-// indentPrefix indents a prefix of compact JSON: it closes the prefix,
-// indents that, and strips the synthetic closers again, so the result is
-// a prefix of the whole value's indent.
-func indentPrefix(p []byte) ([]byte, bool) {
+// indentPrefix lays out a prefix of compact JSON: it closes the prefix,
+// lays that out at cols columns, and strips the synthetic closers again.
+// The result holds the prefix's values, but the containers open at the
+// cut are laid out as though they ended there.
+func indentPrefix(p []byte, cols int) ([]byte, bool) {
 	n, closers, ok := closeJSONPrefix(p)
 	if !ok {
 		return nil, false
@@ -128,12 +137,12 @@ func indentPrefix(p []byte) ([]byte, bool) {
 	in := make([]byte, 0, n+len(closers))
 	in = append(append(in, p[:n]...), closers...)
 
-	var b bytes.Buffer
-	if json.Indent(&b, in, "", "  ") != nil {
+	b, err := formatJSON(in, cols)
+	if err != nil {
 		return nil, false
 	}
 
-	return stripClosers(b.Bytes(), closers), true
+	return stripClosers(b, closers), true
 }
 
 // closeJSONPrefix finds the longest usable part p[:n] of a prefix of
@@ -281,7 +290,7 @@ func isValueEnd(c byte) bool {
 }
 
 // stripClosers removes the synthetic closers closeJSONPrefix added (and
-// the whitespace json.Indent put before them) from the end of out. A
+// the whitespace the layout put before them) from the end of out. A
 // synthetic quote goes last, so a cut string shows as `"abc`.
 func stripClosers(out, closers []byte) []byte {
 	k, quote := 0, false

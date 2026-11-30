@@ -322,7 +322,7 @@ func (p *JSONPane) rowIndented(i int64) string {
 		return ""
 	}
 
-	return string(results.IndentRowJSON(p.grid.Fields(), row))
+	return string(results.IndentRowJSON(p.grid.Fields(), row, results.DefaultColumns))
 }
 
 func (p *JSONPane) inspect(i int) {

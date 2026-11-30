@@ -765,7 +765,7 @@ func (p *ResultsPane) copyRowJSON(line int) string {
 		return ""
 	}
 
-	return string(results.IndentRowJSON(p.grid.Fields(), row))
+	return string(results.IndentRowJSON(p.grid.Fields(), row, results.DefaultColumns))
 }
 
 // CopyText returns what a results context-menu item copies for line, with

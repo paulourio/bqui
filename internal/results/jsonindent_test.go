@@ -59,8 +59,35 @@ func indentFixtures() []indentFixture {
 	}
 }
 
-// checkLimit asserts the IndentRowJSONLimit contract for one limit.
-func checkLimit(t *testing.T, name, full string, got IndentedRow, limit int) {
+// squeeze drops the whitespace outside strings from a prefix of JSON.
+func squeeze(s string) string {
+	var b strings.Builder
+
+	inStr, esc := false, false
+
+	for i := range len(s) {
+		c := s[i]
+
+		switch {
+		case esc:
+			esc = false
+		case inStr && c == '\\':
+			esc = true
+		case c == '"':
+			inStr = !inStr
+		case !inStr && isSpace(c):
+			continue
+		}
+
+		b.WriteByte(c)
+	}
+
+	return b.String()
+}
+
+// checkLimit asserts the IndentRowJSONLimit contract for one limit: full
+// is IndentRowJSON's output and compact AppendRowJSON's.
+func checkLimit(t *testing.T, name, full, compact string, got IndentedRow, limit, slack int) {
 	t.Helper()
 
 	if len(got.Text) > limit {
@@ -72,8 +99,15 @@ func checkLimit(t *testing.T, name, full string, got IndentedRow, limit int) {
 		t.Fatalf("%s limit %d: invalid UTF-8 %q", name, limit, got.Text)
 	}
 
-	if !strings.HasPrefix(full, got.Text) {
-		t.Fatalf("%s limit %d: not a prefix of the indent:\n%s", name, limit, got.Text)
+	// The layout changes only whitespace, so the text's values are a
+	// prefix of the compact encoding. A row within the slack is laid out
+	// whole, so its text is also a prefix of the full layout.
+	if !strings.HasPrefix(compact, squeeze(got.Text)) {
+		t.Fatalf("%s limit %d: values differ from the compact encoding:\n%s", name, limit, got.Text)
+	}
+
+	if len(compact) <= limit+slack && !strings.HasPrefix(full, got.Text) {
+		t.Fatalf("%s limit %d: not a prefix of the layout:\n%s", name, limit, got.Text)
 	}
 
 	if got.Cut != (got.Text != full) {
@@ -87,13 +121,13 @@ func checkLimit(t *testing.T, name, full string, got IndentedRow, limit int) {
 
 func TestIndentRowJSONLimitPrefix(t *testing.T) {
 	for _, fx := range indentFixtures() {
-		full := string(IndentRowJSON(fx.fields, fx.row))
+		full := string(IndentRowJSON(fx.fields, fx.row, testCols))
 		compact := AppendRowJSON(nil, fx.fields, fx.row)
 
 		for _, slack := range []int{0, 3, indentSlack} {
 			for limit := 0; limit <= len(full)+8; limit++ {
-				got := indentRowJSONLimit(fx.fields, fx.row, limit, slack)
-				checkLimit(t, fx.name, full, got, limit)
+				got := indentRowJSONLimit(fx.fields, fx.row, limit, testCols, slack)
+				checkLimit(t, fx.name, full, string(compact), got, limit, slack)
 
 				if got.CompactBytes != len(compact) {
 					t.Fatalf("%s: CompactBytes %d, want %d", fx.name, got.CompactBytes, len(compact))
@@ -105,15 +139,15 @@ func TestIndentRowJSONLimitPrefix(t *testing.T) {
 
 func TestIndentRowJSONLimitBound(t *testing.T) {
 	fx := indentFixtures()[0]
-	full := string(IndentRowJSON(fx.fields, fx.row))
+	full := string(IndentRowJSON(fx.fields, fx.row, testCols))
 
 	// At the bound: whole.
-	if got := IndentRowJSONLimit(fx.fields, fx.row, len(full)); got.Cut || got.Text != full {
+	if got := IndentRowJSONLimit(fx.fields, fx.row, len(full), testCols); got.Cut || got.Text != full {
 		t.Errorf("limit = len: cut %v, %d of %d bytes", got.Cut, len(got.Text), len(full))
 	}
 
 	// One byte under: cut.
-	if got := IndentRowJSONLimit(fx.fields, fx.row, len(full)-1); !got.Cut || len(got.Text) >= len(full) {
+	if got := IndentRowJSONLimit(fx.fields, fx.row, len(full)-1, testCols); !got.Cut || len(got.Text) >= len(full) {
 		t.Errorf("limit = len-1: cut %v, %d bytes", got.Cut, len(got.Text))
 	}
 }
@@ -126,7 +160,7 @@ func TestIndentRowJSONLimitBigRows(t *testing.T) {
 	// One 10 MiB ASCII string: a single line, cut mid-line at the limit.
 	big := []any{strings.Repeat("a", 10<<20)}
 
-	got := IndentRowJSONLimit(strField, big, limit)
+	got := IndentRowJSONLimit(strField, big, limit, testCols)
 	if !got.Cut || len(got.Text) != limit || !strings.HasPrefix(got.Text, "{\n  \"s\": \"aaa") {
 		t.Errorf("ascii: cut %v, %d bytes, %.20q", got.Cut, len(got.Text), got.Text)
 	}
@@ -136,7 +170,7 @@ func TestIndentRowJSONLimitBigRows(t *testing.T) {
 	}
 
 	// Three-byte runes: the cut backs off to a rune start.
-	got = IndentRowJSONLimit(strField, []any{strings.Repeat("語", 4<<20)}, limit)
+	got = IndentRowJSONLimit(strField, []any{strings.Repeat("語", 4<<20)}, limit, testCols)
 	if !got.Cut || len(got.Text) > limit || len(got.Text) < limit-2 || !utf8.ValidString(got.Text) {
 		t.Errorf("runes: cut %v, %d bytes, valid %v", got.Cut, len(got.Text), utf8.ValidString(got.Text))
 	}
@@ -156,15 +190,16 @@ func TestIndentRowJSONLimitBigRows(t *testing.T) {
 	}
 
 	row := []any{items}
-	full := IndentRowJSON(fields, row)
 
-	got = IndentRowJSONLimit(fields, row, limit)
+	got = IndentRowJSONLimit(fields, row, limit, testCols)
 	if !got.Cut || len(got.Text) > limit || len(got.Text) <= limit-lineBackoff {
 		t.Fatalf("lines: cut %v, %d bytes", got.Cut, len(got.Text))
 	}
 
-	if !strings.HasPrefix(string(full), got.Text) || full[len(got.Text)] != '\n' {
-		t.Errorf("lines: not cut before a line break of the full indent: %q", got.Text[len(got.Text)-20:])
+	// The rows are laid out from a prefix, so the table's columns fit the
+	// rows shown and the text need not be a prefix of the whole layout.
+	if !strings.HasSuffix(got.Text, "},") || !strings.HasPrefix(string(AppendRowJSON(nil, fields, row)), squeeze(got.Text)) {
+		t.Errorf("lines: not cut after a whole table row: %q", got.Text[len(got.Text)-20:])
 	}
 }
 
@@ -227,10 +262,13 @@ func FuzzIndentRowJSONLimit(f *testing.F) {
 			{Name: "r", Type: TypeStruct, Repeated: true, Fields: []Field{{Name: "s", Type: TypeString}}},
 		}
 		row := []any{int64(1), s, s, []any{[]any{s}, []any{nil}}}
-		full := string(IndentRowJSON(fields, row))
+		// Widths from below MinColumns to past MaxColumns, both clamped.
+		cols := MinColumns - 10 + limit%(MaxColumns-MinColumns+20)
+		full := string(IndentRowJSON(fields, row, cols))
+		compact := string(AppendRowJSON(nil, fields, row))
 
 		for _, slack := range []int{0, 5} {
-			checkLimit(t, "fuzz", full, indentRowJSONLimit(fields, row, limit, slack), limit)
+			checkLimit(t, "fuzz", full, compact, indentRowJSONLimit(fields, row, limit, cols, slack), limit, slack)
 		}
 	})
 }

@@ -5,8 +5,9 @@ package appkit
 import "github.com/paulourio/bqui/internal/objc"
 
 // TextView is read-only, selectable monospaced text that wraps to its
-// width in a vertical scroller (NSTextView on TextKit 2). Copy and Select
-// All work through the Edit menu while it is first responder.
+// width in a vertical scroller (NSTextView on TextKit 2), or scrolls both
+// ways after DisableWrapping. Copy and Select All work through the Edit
+// menu while it is first responder.
 type TextView struct{ Scroll, View objc.ID }
 
 var textViewFont objc.ID
@@ -45,6 +46,28 @@ func (t *TextView) SetSpans(spans []Span) {
 		objc.Msg(t.View, "setSelectedRange:", objc.Range{})
 		objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{})
 	})
+}
+
+// noWrapSize is the text container's size when lines do not wrap: far
+// past any line (a 1,000-column JSON line is under 10,000 points).
+// Apple's no-wrap example uses FLT_MAX.
+const noWrapSize = 1e7
+
+// DisableWrapping keeps each line on one line, scrolling sideways past
+// the view's edge, for text laid out to its own width (JSON). Call it
+// once, before setting text.
+func (t *TextView) DisableWrapping() {
+	container := objc.Msg(t.View, "textContainer")
+	objc.Msg(container, "setWidthTracksTextView:", false)
+	objc.Msg(container, "setContainerSize:", Size{Width: noWrapSize, Height: noWrapSize})
+	objc.Msg(t.View, "setHorizontallyResizable:", true)
+	objc.Msg(t.View, "setMaxSize:", Size{Width: noWrapSize, Height: noWrapSize})
+	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
+}
+
+// Wraps reports whether lines wrap at the view's width (tests).
+func (t *TextView) Wraps() bool {
+	return objc.Send[bool](objc.Msg(t.View, "textContainer"), "widthTracksTextView")
 }
 
 // String returns the shown text.

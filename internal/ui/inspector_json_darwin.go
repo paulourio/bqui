@@ -15,11 +15,12 @@ import (
 // rowJSONState is the inspector's JSON view row: at most one build runs,
 // the newest request waits for it, and the shown text is kept to recolor.
 type rowJSONState struct {
-	text     *appkit.TextView
-	busy     bool        // a build goroutine runs (main thread only)
-	want     *rowJSONReq // newest request waiting (nil: none); replaced, never queued
-	shown    app.RowJSON // what text shows
-	shownGen uint64      // p.gen of shown
+	text      *appkit.TextView
+	busy      bool        // a build goroutine runs (main thread only)
+	want      *rowJSONReq // newest request waiting (nil: none); replaced, never queued
+	shown     app.RowJSON // what text shows
+	shownGen  uint64      // p.gen of shown
+	shownCols int         // the layout width of shown
 
 	row *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
 }
@@ -38,13 +39,18 @@ type rowJSONReq struct {
 	gen    uint64
 	fields []results.Field
 	row    []any
+	cols   int // layout width
 }
 
 // buildRowJSON prepares a row's text off the main thread (tests wrap it).
 var buildRowJSON = app.ShownRowJSON
 
+// newRowJSONView builds the JSON text view. The row is laid out to a
+// fixed width, not to the view, so lines do not wrap: the view scrolls
+// sideways.
 func (p *InspectorPane) newRowJSONView() objc.ID {
 	p.rj.text = appkit.NewTextView()
+	p.rj.text.DisableWrapping()
 	appkit.SetHidden(p.rj.text.Scroll, true)
 
 	return p.rj.text.Scroll
@@ -63,7 +69,7 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 	p.setActions(app.ObjectInfo{}, "")
 	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, asJSON: true}
 
-	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row}
+	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row, cols: results.DefaultColumns}
 	if !p.rj.busy {
 		p.startRowJSON()
 	}
@@ -107,13 +113,13 @@ func (p *InspectorPane) startRowJSON() {
 	p.rj.want, p.rj.busy = nil, true
 
 	go func() {
-		v := buildRowJSON(req.fields, req.row)
+		v := buildRowJSON(req.fields, req.row, req.cols)
 
 		p.s.main(func() {
 			p.rj.busy = false
 
 			if req.gen == p.gen {
-				p.showRowJSON(v)
+				p.showRowJSON(v, req)
 			}
 
 			if p.rj.want == nil {
@@ -129,11 +135,14 @@ func (p *InspectorPane) startRowJSON() {
 	}()
 }
 
-func (p *InspectorPane) showRowJSON(v app.RowJSON) {
-	p.rj.shown, p.rj.shownGen = v, p.gen
+func (p *InspectorPane) showRowJSON(v app.RowJSON, req *rowJSONReq) {
+	p.rj.shown, p.rj.shownGen, p.rj.shownCols = v, p.gen, req.cols
 	p.rj.text.SetSpans(p.rowJSONSpans(v))
 	p.setState(stateJSON)
 }
+
+// RowJSONColumns returns the layout width of the shown row (smoke).
+func (p *InspectorPane) RowJSONColumns() int { return p.rj.shownCols }
 
 // recolorRowJSON applies new theme colors to the shown row.
 func (p *InspectorPane) recolorRowJSON() {

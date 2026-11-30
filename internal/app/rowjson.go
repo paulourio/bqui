@@ -25,11 +25,11 @@ type RowJSON struct {
 }
 
 // ShownRowJSON prepares a row for the inspector: the console's JSON
-// encoding indented by two spaces, cut at MaxRowJSONBytes with a note,
-// and its syntax runs. It does work proportional to the row, so call it
-// off the main thread.
-func ShownRowJSON(fields []results.Field, row []any) RowJSON {
-	ind := results.IndentRowJSONLimit(fields, row, MaxRowJSONBytes)
+// encoding laid out at cols columns (results.IndentRowJSONLimit), cut at
+// MaxRowJSONBytes with a note, and its syntax runs. It does work
+// proportional to the row, so call it off the main thread.
+func ShownRowJSON(fields []results.Field, row []any, cols int) RowJSON {
+	ind := results.IndentRowJSONLimit(fields, row, MaxRowJSONBytes, cols)
 
 	text, cut := ind.Text, ind.Cut
 	if !utf8.ValidString(text) {

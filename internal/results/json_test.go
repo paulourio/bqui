@@ -5,28 +5,26 @@ import (
 	"testing"
 )
 
+// testCols is the layout width the results tests use.
+const testCols = 80
+
 func TestIndentRowJSON(t *testing.T) {
 	row := order(1001, "Ana", nil, item("A-1", 2, "x"))
-	got := string(IndentRowJSON(ordersFields(), row))
+	got := string(IndentRowJSON(ordersFields(), row, testCols))
 	want := `{
   "order_id": "1001",
-  "customer": {
-    "name": "Ana",
-    "tier": null
-  },
-  "items": [
-    {
-      "sku": "A-1",
-      "qty": "2",
-      "tags": [
-        "x"
-      ]
-    }
+  "customer": {"name": "Ana", "tier": null},
+  "items":    [
+    { "sku": "A-1", "qty": "2", "tags": ["x"] }
   ]
 }`
 
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+
+	if compact := string(AppendRowJSON(nil, ordersFields(), row)); squeeze(got) != compact {
+		t.Fatalf("layout changed more than whitespace:\n%s\nwant\n%s", squeeze(got), compact)
 	}
 }
 
