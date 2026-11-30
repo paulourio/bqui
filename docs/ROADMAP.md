@@ -934,7 +934,7 @@ These come from a user's hands-on testing. Each item must be discussed and agree
   - The likely cause is the replace range: either bqls sends a `textEdit` range that doesn't cover the prefix, or Monaco's word range doesn't match it. A stale document version on the bqls side would also explain the intermittency.
   - A smoke check should type a prefix, accept the suggestion and compare the line text.
   - **Fixed** with bqlang v1.3.0, which gives every completion item a `textEdit` covering the typed word (`bc7d02b`); Monaco 0.57's client applies it. The smoke check `editor-completion-replaces-prefix` types `SEL`, accepts `SELECT` and compares the line (`d5c4fdf`).
-- **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping.
+- **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping. **Fixed** (`a6428a6`, `9cb42be`, `9af2824`): the column widens to the lines it shows and scrolls sideways, and a line over 4,096 characters ends in "… N more characters" (see "JSON view round (2026-11-30)").
 - **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog. bqlang v1.3.0 provides the commands, `bqpls.refreshTable` and `bqpls.refreshCatalog`; bqui still needs the UI (see "bqlang v1.3.0 integration"). **Done** (`6a047a4`): the explorer's Refresh Metadata on a table, and View ▸ Refresh All Table Metadata.
 
 **Requests**
@@ -1029,7 +1029,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - XLSX menu entries (Export Results, Export Table, Open in Excel) and showing `Truncated`. Opening the files in Excel and Numbers on hardware.
   - Format result columns in the grid (zoom is merged now, see below). The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
   - Snapshots: a long write holding the single SQLite connection can push the menu read past 250 ms (writes measured at 2–37 ms). The fix is a read-only pool in `store.DB`. A run keeps up to 16 MiB of its start text until it ends.
-  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
+  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). **Done** (`1ae032e`, `bba3169`, see "JSON view round (2026-11-30)"). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
 
 **Zoom merge (2026-11-29):** the zoom branch (`worktree-feat+zoom`, 12 commits on `716580d`) is merged on top of the feature round (`b341905`). On the merged tip, `make vm-test`, `make vm-smoke` (219 checks) and `make vm-restore` (36 checks) passed in the VM.
 
@@ -1245,6 +1245,43 @@ The open items about the right-hand panel, done together on branch `worktree-fea
   - The rules for the rest of the app's tables are still to be decided together (see "Fit column widths in every table").
 - **Tests:** unit tests for the tiers and copy forms, crossing each bound by one byte with a control at it; darwin tests for the copy button, the newest-copy rule, the plain tier and the fitted lists. Smoke checks: `inspector-copy-row-json`, `inspector-copy-row-values` and `results-copy-row-indented-json`, which runs the menu item through its off-main-thread path. The check `results-copy-row-json` now expects one line.
 
+### JSON view round (2026-11-30)
+
+Two items from the JSON view, done on branch `rv/json-view`: long lines and clicking the selected row again.
+
+- **The cut:** a JSON view row shows at most 4,096 characters of its compact JSON (`jsonLineRunes`). A longer row ends in a note in the secondary label color, such as "… 5,944 more characters". Characters are Unicode code points as shown, so `<`, which the encoder writes as the escape `\u003c`, counts as 6. JSON coloring stops at the cut. The inspector still shows the whole row on click.
+  - `results.RowJSONLine` keeps the first 4,096 runes of `AppendRowJSON`'s output, byte for byte, and only counts the rest. A row with a 64 MiB STRING, BYTES or JSON value allocates under 1 MiB per draw; before, each draw encoded the whole row and cut it at 131,072 runes with no count. A JSON value is checked with `json.Valid` on a read-only view of the string and compacted as it streams; `json.Compact` took 307 MB for a 64 MiB array (found in review).
+- **The width:** the JSON column is as wide as the widest line the table has shown since the result arrived, measured at the current font.
+  - Only the rows a display pass draws are measured, so loading a result does no width work. Those rows widen the column on the next turn of the main loop, with one apply at most.
+  - During a run the width only grows; a new result resets it to 600 pt.
+  - A zoom step or a UI font size change measures the stored widest line again at the new size, so zooming out narrows the column.
+  - Each drawn line is first checked against an arithmetic bound (`appkit.MonoWidth`: exact for ASCII, an upper bound otherwise). CoreText measures only a non-ASCII line that may be wider than the column, and never the stored line again.
+- **Main-thread work:**
+
+  | Event | Before | After |
+  |---|---|---|
+  | First page of a run | 2,000 whole-row encodes, up to 202 CoreText measures of up to 131,072 runes | none |
+  | A row comes into view | whole-row encode; CoreText on most lines over 24 bytes; one posted apply per widening | one pass over the row keeping up to 16 KiB; CoreText only for a non-ASCII line that may be wider; at most one apply posted |
+  | Zoom step or UI font change | 2,000 encodes and up to 202 measures | two measures for the font, one for the stored line |
+  | Click on the selected row | nothing | two AppKit calls; the inspector rebuilds only when it shows something else |
+
+  The VM tests count the encodes and measures: a million-row grid makes none at load, where the old code made 2,000 encodes and 201 measures. No wall-clock gain is claimed. In the VM, a cell request on a new 4,096-character CJK line at 32 pt takes about 0.6 ms (one CoreText measure) and about 0.14 ms once it is the stored line.
+- **Re-click:** clicking the row that is already the only selected one shows it in the inspector again when the inspector shows something else, such as a table from the explorer. When the inspector still shows that row, nothing is rebuilt and it keeps its scroll position.
+  - `appkit.TableOptions.OnReclick` reports a plain single click on the sole selected row, from a `mouseDown:` method on the grid table class. Clicks with ⌘, ⇧, ⌥ or ⌃ and the second click of a double-click are not re-clicks; the first click of a double-click on the selected row is.
+  - The results grid needed no change: it inspects on double-click, which AppKit sends whether or not the selection changes.
+- **Tests:** an oracle test checks `RowJSONLine` against `AppendRowJSON` at every cap on escapes, invalid UTF-8, multibyte runes, BYTES, JSON values and nested repeated records, and on random nested rows (the reviewer's generator), with a fuzz target for each. The bound test crosses 1 MiB with 64 MiB STRING, BYTES and JSON values. VM tests cover the cut and its note, the width rules, the counts above and the re-click rule.
+  - The VM test process cannot become the active app, and AppKit then leaves the selection alone on a click. The re-click tests set the selection themselves; the smoke checks click through AppKit's own selection.
+  - Smoke checks: `json-long-line-cut`; `json-long-line-scroll` and `json-long-line-zoom`, which scroll to the end of a 4,119-character line at Actual Size and at 32 pt and sample the composited window there (`appkit.WindowInk`); the null control `json-long-line-null-ink`; `json-reclick-inspects` with its control `json-reclick-control`; and `results-redoubleclick-inspects`.
+  - With the width and re-click wiring removed from the JSON view (a `GOFLAGS=-overlay` smoke run), the scroll, zoom and re-click checks fail, and so does the older `table-rendered-cells-nested`, which needs the width. Both null controls pass.
+- **Drawing check:** at 32 pt the line is about 79,000 pt wide. The VM, at 1x and without a GPU, draws it to its end, so the fallback that draws long lines in pieces (C-3b) was not needed. On an M4 at 2x the view is twice as many pixels wide; that check is owed on hardware.
+- **`windows-cycles`:** the check failed in 3 of the round's 6 smoke runs, and the same way on chain B's branch without these commits.
+  - The cause: each empty closed window AppKit still keeps holds one replaced main menu, about 40 targets and 19 commands, while the slack allowed for one menu (50 targets, 20 commands). Runs that ended with one kept window grew by about 41 targets and passed; runs with two grew by about 80 and failed.
+  - The fix, `test(smoke): scale window slack by kept windows`, allows one menu per kept window, at least one; `maxLingeringShells` still bounds those windows at two. A leak of three targets per window cycle, added through an overlay, still fails the check.
+  - The JSON smoke flows also restore the focus they found. That turned out not to be the cause, but it keeps the flows from changing the state later flows start from.
+- **Follow-ups:**
+  - History and Runs show a job on selection only, so clicking the selected job again after the inspector showed something else does nothing. Each needs one `OnReclick` line, which would fetch the job from BigQuery again.
+  - Folding in the inspector's indented JSON, with big arrays and objects folded at first (F1), and folding in the JSON view (F2). The user also asked whether that view will need line numbers or virtual rows for very large JSON; decide that with F2.
+  - On an M4 at 2x: run the app with `--smoke-test` and read `json-long-line-scroll` and `json-long-line-zoom` (or scroll a 4,096-character row to its end at 32 pt and look), and time a cell request on a 4,096-character CJK line at 32 pt with `./ui.test -test.run JSONWidthCJKCellCost -test.v`.
 ### GUI state restore (2026-11-27)
 
 The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs four app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, `safe` relaunches after a simulated crash at launch, and `migrate` starts from a layout saved before version 2 (below).
