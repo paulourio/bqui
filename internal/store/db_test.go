@@ -237,3 +237,47 @@ func TestFileRunsSearch(t *testing.T) {
 		}
 	}
 }
+
+// TestJobFileID finds the newest run of a job that came from a file,
+// ignoring runs without one and another project's job of the same ID.
+func TestJobFileID(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+
+	if id, err := db.JobFileID(ctx, "p", "j1"); err != nil || id != "" {
+		t.Fatalf("no runs: %q, %v", id, err)
+	}
+
+	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	for i, r := range []Run{
+		{Project: "p", JobID: "j1", FileID: "old"},
+		{Project: "p", JobID: "j1", FileID: "new"},
+		{Project: "p", JobID: "j1"},                  // no file: ignored
+		{Project: "q", JobID: "j1", FileID: "other"}, // another project
+		{Project: "p", JobID: "j2", FileID: "j2file"},
+	} {
+		r.Started, r.SQL, r.State = start.Add(time.Duration(i)*time.Minute), "SELECT 1", "done"
+		if err := db.RecordRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, c := range []struct{ project, job, want string }{
+		{"p", "j1", "new"}, {"q", "j1", "other"}, {"p", "j2", "j2file"}, {"p", "j3", ""}, {"r", "j1", ""},
+	} {
+		if id, err := db.JobFileID(ctx, c.project, c.job); err != nil || id != c.want {
+			t.Errorf("JobFileID(%s, %s) = %q, %v, want %q", c.project, c.job, id, err, c.want)
+		}
+	}
+
+	// The lookup uses the job index, not a scan of all runs.
+	var plan string
+	if err := db.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN SELECT file_id FROM runs
+		WHERE project = 'p' AND job_id = 'j1' AND file_id != '' ORDER BY id DESC LIMIT 1`).Scan(new(int), new(int), new(int), &plan); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(plan, "runs_job") {
+		t.Errorf("query plan %q does not use runs_job", plan)
+	}
+}

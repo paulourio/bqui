@@ -101,6 +101,8 @@ var schema = []string{
 		data BLOB NOT NULL
 	)`,
 	`CREATE INDEX chart_picks_used ON chart_picks(last_used)`,
+	// The query file of a job (results opened from History).
+	`CREATE INDEX runs_job ON runs(job_id)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -343,6 +345,21 @@ func (d *DB) FileRuns(ctx context.Context, fileID, query string, limit int) ([]R
 	}
 
 	return d.queryRuns(ctx, q, args, limit)
+}
+
+// JobFileID is the file ID of the newest local run of the job ("" none).
+// Runs without a query file are ignored.
+func (d *DB) JobFileID(ctx context.Context, project, jobID string) (string, error) {
+	var id string
+
+	err := d.db.QueryRowContext(ctx, `
+		SELECT file_id FROM runs WHERE project = ? AND job_id = ? AND file_id != ''
+		ORDER BY id DESC LIMIT 1`, project, jobID).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: job file: %w", err)
+	}
+
+	return id, nil
 }
 
 func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]Run, error) {
