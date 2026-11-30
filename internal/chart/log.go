@@ -97,12 +97,15 @@ func floorDecade(v float64) int {
 
 // logLayout picks, for a target count n, the densest of: 1-2-5 ticks
 // in every decade, every decade, every 2nd, 5th, 10th, … decade; the
-// first with at most n ticks, or the last that still has a tick.
+// first with at most n ticks. When none has at most n, the middle tick
+// of the sparsest set is kept; when no decade lies in the domain, linear
+// ticks are used, so a valid domain always gets a tick.
 func logLayout(lo, hi float64, n int, f numfmt.Spec) layout {
-	if vs, ok := mantissaTicks(lo, hi); ok && len(vs) < 2 {
-		return linearInLog(lo, hi, n, f)
-	} else if ok && len(vs) <= n {
-		return logLabels(lo, hi, vs, 1, f)
+	mant, ok := mantissaTicks(lo, hi)
+	if ok && len(mant) < 2 {
+		return linearInLog(lo, hi, n, f, mant)
+	} else if ok && len(mant) <= n {
+		return logLabels(lo, hi, mant, 1, f)
 	}
 
 	var (
@@ -122,6 +125,13 @@ func logLayout(lo, hi float64, n int, f numfmt.Spec) layout {
 				break
 			}
 		}
+	}
+
+	switch {
+	case len(best) == 0: // 1-2-5 ticks do not fit and no decade is inside
+		return linearInLog(lo, hi, n, f, mant)
+	case len(best) > n: // even the widest stride is too dense
+		best = best[len(best)/2 : len(best)/2+1]
 	}
 
 	return logLabels(lo, hi, best, float64(stride), f)
@@ -179,9 +189,20 @@ func decadeTicks(lo, hi float64, s int) ([]float64, bool) {
 }
 
 // linearInLog is a linear 1-2-5 layout for a domain inside a decade,
-// labelled as Linear labels it.
-func linearInLog(lo, hi float64, n int, f numfmt.Spec) layout {
+// labelled as Linear labels it. Where linear steps cannot index the
+// domain (subnormals), it keeps the middle of the 1-2-5 ticks mant, or
+// lo when there are none.
+func linearInLog(lo, hi float64, n int, f numfmt.Spec, mant []float64) layout {
 	_, _, st, vs := linearLayout(lo, hi, n, false)
+	if len(vs) == 0 {
+		one := []float64{lo}
+		if len(mant) > 0 {
+			one = mant[len(mant)/2 : len(mant)/2+1]
+		}
+
+		return logLabels(lo, hi, one, 0, f)
+	}
+
 	spec := f.ForTicks(st.value(), hi)
 
 	labels := make([]string, len(vs))

@@ -160,6 +160,56 @@ func TestLog10Extremes(t *testing.T) {
 	}
 }
 
+// TestLog10ShortAxis: a narrow domain without a decade inside keeps a
+// tick on a short axis, and a wide one keeps a single label when no
+// decade stride fits.
+func TestLog10ShortAxis(t *testing.T) {
+	t.Parallel()
+
+	v := func(px float64) Space { return Space{ExtentPx: px, Vertical: true} }
+
+	// Control: with room, 20 and 50 show.
+	if a := Log10(Domain{11, 99}, v(120), LogOptions{}); !slices.Equal(tickValues(a), []float64{20, 50}) {
+		t.Errorf("[11, 99] at 120 px: %v, want [20 50]", tickValues(a))
+	}
+
+	for _, c := range []struct {
+		d  Domain
+		sp Space
+	}{
+		{Domain{11, 99}, v(60)},
+		{Domain{2, 8}, v(40)},
+		{Domain{175176, 712983}, Space{ExtentPx: 183}},
+	} {
+		a := Log10(c.d, c.sp, LogOptions{})
+		checkLog(t, a)
+
+		if len(a.Ticks) == 0 {
+			t.Errorf("Log10(%v) at %v px has no ticks", c.d, c.sp.ExtentPx)
+		}
+	}
+
+	a := Log10(Domain{1.86e14, 3.02e42}, Space{ExtentPx: 60}, LogOptions{Format: numfmt.SI()})
+	checkLog(t, a)
+	checkNoOverlap(t, a, Space{ExtentPx: 60})
+
+	if len(a.Ticks) != 1 {
+		t.Errorf("[1.86e14, 3.02e42] at 60 px: labels %q, want one", tickLabels(a))
+	}
+}
+
+// checkNoOverlap asserts neighbouring labels have their room plus the gap.
+func checkNoOverlap(t *testing.T, a Axis, sp Space) {
+	t.Helper()
+
+	for i := 1; i < len(a.Ticks); i++ {
+		p, q := a.Ticks[i-1], a.Ticks[i]
+		if need := (sp.labelSize(p.Label)+sp.labelSize(q.Label))/2 + sp.gap(); math.Abs(q.Pos-p.Pos) < need {
+			t.Fatalf("labels %q and %q overlap: %v px apart, need %v", p.Label, q.Label, math.Abs(q.Pos-p.Pos), need)
+		}
+	}
+}
+
 // TestLog10MaxTicks crosses MaxTicks: 50 decades fit as decades, 51 are
 // thinned.
 func TestLog10MaxTicks(t *testing.T) {
@@ -201,6 +251,11 @@ func FuzzLog10(f *testing.F) {
 
 		if !(lo > 0) && len(a.Ticks) > 0 {
 			t.Fatalf("ticks on domain from %v", lo)
+		}
+
+		usable := extent > 0 && !math.IsInf(extent, 0) && !math.IsInf(hi, 0)
+		if lo > 0 && usable && len(a.Ticks) == 0 {
+			t.Fatalf("no tick on [%v, %v] at %v px", lo, hi, extent)
 		}
 	})
 }
