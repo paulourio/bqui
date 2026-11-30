@@ -8,10 +8,38 @@ import "sync"
 // nothing waits for memory: a request the budget cannot grant reads or
 // charts fewer rows instead.
 type memBudget struct {
-	mu   sync.Mutex
-	max  int64
-	used int64
+	mu    sync.Mutex
+	max   int64
+	used  int64
+	freed chan struct{} // closed when memory returns; nil until asked for
 }
+
+// freedChan is closed the next time memory returns to b.
+func (b *memBudget) freedChan() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.freed == nil {
+		b.freed = make(chan struct{})
+	}
+
+	return b.freed
+}
+
+// returned wakes the waiters of freedChan (lock held).
+func (b *memBudget) returned() {
+	if b.freed != nil {
+		close(b.freed)
+		b.freed = nil
+	}
+}
+
+// MemoryFreed returns a channel that is closed the next time chart
+// memory returns to the process budget: a table, chart or build released
+// or shrunk. Ask again after it fires; one channel serves every waiter,
+// so waiting costs nothing per waiter and nothing queues. A chart cut by
+// memory (RowCount.MemoryCut) waits on it, then asks Table.CanChartMore.
+func MemoryFreed() <-chan struct{} { return chartMemory.freedChan() }
 
 // chartMemory is the process-wide budget of MaxChartBytes.
 var chartMemory = &memBudget{max: MaxChartBytes}
@@ -75,6 +103,10 @@ func (h *hold) resize(bytes int64) {
 		return
 	}
 
+	if bytes < h.bytes {
+		b.returned()
+	}
+
 	b.used += bytes - h.bytes
 	h.bytes = bytes
 }
@@ -100,5 +132,10 @@ func (h *hold) drop() {
 
 	h.dropped = true
 	b.used -= h.bytes
+
+	if h.bytes > 0 {
+		b.returned()
+	}
+
 	h.bytes = 0
 }

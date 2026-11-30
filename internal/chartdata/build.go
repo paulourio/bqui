@@ -57,6 +57,7 @@ type Chart struct {
 	xType   string
 	loc     *time.Location
 	xFormat numfmt.Spec
+	agg     Agg
 	mem     *hold
 }
 
@@ -150,6 +151,12 @@ func (s *Series) valueAt(i int, band bool) out {
 type RowCount struct {
 	Charted, Loaded, Total int64 // Total 0: unknown
 	Complete               bool
+	// MemoryCut reports a chart that charts fewer rows than it could
+	// because other tables and charts held the chart budget: memory freed
+	// later lets a rebuild chart more (see MemoryFreed). A chart cut only
+	// by a limit of its own (MaxRows, or rows that alone fill the budget)
+	// is not marked.
+	MemoryCut bool
 }
 
 // Release returns the chart's memory to the chart budget. The chart
@@ -187,6 +194,7 @@ func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error)
 	b.mem = t.mem.b.newHold()
 	b.m = b.reserve()
 	b.c.Rows.Charted = b.m
+	b.c.Rows.MemoryCut = t.memCut || b.m < t.n
 
 	for _, pass := range []func(context.Context) error{b.groups, b.rank, b.aggregate} {
 		if err := ctx.Err(); err != nil {
@@ -257,7 +265,7 @@ func newBuilder(t *Table, r Resolved, o Options) *builder {
 			Name: t.xcol.Name, Type: t.xcol.Type, Class: r.Class, Axis: axis, Category: err != nil,
 			Descending: r.Class == Continuous && r.Picks.Order == XDesc,
 		},
-		xType: t.xcol.Type, loc: o.Loc, xFormat: o.format(t.xcol.Name),
+		xType: t.xcol.Type, loc: o.Loc, xFormat: o.format(t.xcol.Name), agg: r.Picks.Agg,
 		Rows: RowCount{Charted: t.n, Loaded: o.Loaded, Total: o.Total, Complete: o.Complete},
 	}
 

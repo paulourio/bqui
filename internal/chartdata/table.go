@@ -200,6 +200,48 @@ func (t *Table) Matches(g *results.Grid, r Resolved) bool {
 // Rows is the number of rows read.
 func (t *Table) Rows() int64 { return t.n }
 
+// MemoryCut reports whether the last Extend stopped because the chart
+// budget was short (other tables and charts held it).
+func (t *Table) MemoryCut() bool { return t.memCut }
+
+// CanChartMore reports whether a catch-up rebuild would chart more of t
+// than c, the chart built from t and shown now, does: whether the budget,
+// counting c's memory as free, has room for the table to read its next
+// block of rows or for c's picks to chart another block of the rows t
+// holds. c's memory counts because a catch-up releases c before it
+// builds (see below); c may be nil.
+//
+// The catch-up rule for a chart cut by memory (RowCount.MemoryCut): when
+// MemoryFreed fires, or after the pane swapped in a chart and released
+// the old one, call CanChartMore. When true: release c (keep drawing its
+// lines; its hover pauses until the new chart is in), Extend, Build and
+// swap. When false: wait for the next MemoryFreed. Each catch-up charts
+// at least one more block of rows unless another chart takes the room
+// first, so it ends. O(1) apart from the budget's lock; call it on the
+// worker that owns t.
+func (t *Table) CanChartMore(c *Chart) bool {
+	if t.released.Load() || t.limit == 0 {
+		return false
+	}
+
+	free := t.mem.b.available()
+	if c != nil && c.mem != nil {
+		free += c.mem.reserved()
+	}
+
+	if loaded, _, _ := t.g.Size(); t.memCut && t.n < min(loaded, t.limit) {
+		return free >= t.blockCost+t.room(t.n+blockRows)
+	}
+
+	if c == nil || c.Rows.Charted >= t.n {
+		return false
+	}
+
+	next := min(c.Rows.Charted+blockRows, t.n)
+
+	return free >= t.need(next, t.groupsFor(next), c.Kind, c.X.Class, c.agg)
+}
+
 // Row accessors (i < t.n).
 func (t *Table) xAt(i int) float64 { return t.xs.at(i) }
 func (t *Table) xgAt(i int) int32  { return t.xg.at(i) }
