@@ -60,7 +60,7 @@ func MenuPopUp(pullsDown bool) objc.ID {
 // SetPopUpMenu replaces a MenuPopUp's items and selects selected (-1:
 // none; ignored by a pull-down). An item runs its Run when chosen; items
 // with Disabled are greyed out, items with Secondary are drawn in the
-// secondary label colour, Checked shows a check mark. An item with a
+// secondary label colour, Checked shows a check mark, ToolTip a tooltip. An item with a
 // Submenu opens it (one level: its own items' submenus are ignored);
 // the submenu's items share the button's target too. Separators are not
 // supported.
@@ -129,6 +129,10 @@ func (st *popUp) item(it MenuItem) objc.ID {
 
 	if it.Secondary {
 		secondaryTitle(mi, it.Title)
+	}
+
+	if it.ToolTip != "" {
+		objc.Msg(mi, "setToolTip:", objc.String(it.ToolTip))
 	}
 
 	return mi

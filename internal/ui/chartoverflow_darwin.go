@@ -20,7 +20,8 @@ func (t *chartToolbar) setMenu(i int, items []appkit.MenuItem, sel int) {
 // its name and current value ("X: created_at"). The submenu holds the
 // picker's own items: the chosen one checked, missing columns greyed
 // "(missing)", unusable ones disabled. A disabled picker's submenu is
-// disabled. O(items of the overflowed pickers).
+// disabled. Each entry carries its picker's tooltip, so a disabled Scale
+// says why there as in the toolbar. O(items of the overflowed pickers).
 func (t *chartToolbar) fillMore() {
 	if len(t.over) == 0 {
 		return
@@ -34,6 +35,7 @@ func (t *chartToolbar) fillMore() {
 		items = append(items, appkit.MenuItem{
 			Title:    pickerLabels[i] + ": " + value,
 			Disabled: !objc.Send[bool](t.pickers[i], "isEnabled"),
+			ToolTip:  objc.GoString(objc.Msg(t.pickers[i], "toolTip")),
 			Submenu:  &appkit.Menu{Title: pickerLabels[i], Items: sub},
 		})
 	}

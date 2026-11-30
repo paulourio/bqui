@@ -117,7 +117,7 @@ func TestPopUpSubmenus(t *testing.T) {
 					{Title: "a", Run: run("a"), Checked: func() bool { return true }},
 					{Title: "✕ b (missing)", Run: run("b"), Secondary: true},
 				}}},
-				{Title: "Scale: Linear", Disabled: true, Submenu: &Menu{Items: []MenuItem{{Title: "Log10", Run: run("log")}}}},
+				{Title: "Scale: Linear", Disabled: true, ToolTip: "not offered", Submenu: &Menu{Items: []MenuItem{{Title: "Log10", Run: run("log")}}}},
 				{Title: "plain", Run: run("plain")},
 			}
 		}
@@ -146,8 +146,9 @@ func TestPopUpSubmenus(t *testing.T) {
 		}
 
 		first, second := objc.Msg(sub, "itemAtIndex:", int64(0)), objc.Msg(sub, "itemAtIndex:", int64(1))
-		if objc.Send[int64](first, "state") != 1 || objc.Msg(second, "attributedTitle") == objc.Nil || PopUpItemEnabled(p, 2) {
-			t.Error("check mark, secondary title or disabled state lost")
+		tip := objc.GoString(objc.Msg(objc.Msg(p, "itemAtIndex:", int64(2)), "toolTip"))
+		if objc.Send[int64](first, "state") != 1 || objc.Msg(second, "attributedTitle") == objc.Nil || PopUpItemEnabled(p, 2) || tip != "not offered" {
+			t.Errorf("check mark, secondary title, disabled state or tooltip (%q) lost", tip)
 
 			return
 		}

@@ -668,6 +668,41 @@ func TestChartToolbarOverflow(t *testing.T) {
 	if order != chartdata.XDesc {
 		t.Fatalf("order after the ⋯ submenu: %v", order)
 	}
+
+	// Stacked bars: Scale in "⋯" is disabled and says why, as in the row.
+	var (
+		gen       int
+		scaleOn   bool
+		tip, want string
+		found     bool
+	)
+
+	onMain(t, func() {
+		_, gen = p.Built()
+		q := *p.Picks()
+		q.Kind = chartdata.Stacked
+		p.SetPicks(q)
+	})
+	waitChart(t, "the stacked bars", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	onMain(t, func() {
+		layoutShell(s)
+		p.tb.layout()
+		more, _ := p.Overflow()
+
+		for i, title := range appkit.PopUpTitles(more) {
+			if strings.HasPrefix(title, "Scale: ") {
+				it := objc.Msg(more, "itemAtIndex:", int64(i))
+				found, scaleOn, tip = true, objc.Send[bool](it, "isEnabled"), objc.GoString(objc.Msg(it, "toolTip"))
+			}
+		}
+
+		want = scaleNotOffered(chartdata.Stacked)
+	})
+
+	if !found || scaleOn || tip != want {
+		t.Fatalf("Scale in ⋯: found %v, enabled %v, tooltip %q (want %q)", found, scaleOn, tip, want)
+	}
 }
 
 // offView lists the views (more only when shown) not wholly inside the
