@@ -555,21 +555,21 @@ func TestCleanChartPicksBatches(t *testing.T) {
 	lim.Batch = 2
 
 	db, _ := openTest(t)
-	seedPicks(t, db, "lib", 7, testAt)
+	seedPicks(t, db, "lib", 8, testAt)
 
-	other := map[string]bool{"other": true}
+	present := map[string]bool{"f7": true}
 
-	if res := clean(t, db, other, true, testAt.Add(day), lim); res.Marked != 7 {
+	if res := clean(t, db, present, true, testAt.Add(day), lim); res.Marked != 7 {
 		t.Fatalf("marked %+v", res)
 	}
 
-	if res := clean(t, db, other, true, testAt.Add(31*day), lim); res.Gone != 7 || picksCount(t, db) != 0 {
+	if res := clean(t, db, present, true, testAt.Add(31*day), lim); res.Gone != 7 || picksCount(t, db) != 1 {
 		t.Fatalf("gone %+v", res)
 	}
 
 	seedPicks(t, db, "lib", 7, testAt)
 
-	if res := clean(t, db, nil, false, testAt.Add(180*day+6*time.Millisecond), lim); res.Unused != 7 || picksCount(t, db) != 0 {
+	if res := clean(t, db, nil, false, testAt.Add(180*day+7*time.Millisecond), lim); res.Unused != 8 || picksCount(t, db) != 0 {
 		t.Fatalf("unused %+v", res)
 	}
 }
@@ -608,7 +608,7 @@ func TestCleanChartPicksEmptyScan(t *testing.T) {
 		t.Fatal("an empty scan marked a record")
 	}
 
-	if res := clean(t, db, map[string]bool{"x": true}, true, testAt.Add(day), lim); res.Marked != 3 {
+	if res := clean(t, db, map[string]bool{"f0": true}, true, testAt.Add(day), lim); res.Marked != 2 {
 		t.Fatalf("control: %+v", res)
 	}
 }
@@ -652,13 +652,13 @@ func TestCleanChartPicksClockBack(t *testing.T) {
 func TestCleanChartPicksGoneClockBack(t *testing.T) {
 	lim := DefaultChartPicksLimits
 	db, _ := openTest(t)
-	seedPicks(t, db, "lib", 1, testAt)
+	seedPicks(t, db, "lib", 2, testAt)
 
-	if _, err := db.db.ExecContext(context.Background(), `UPDATE chart_picks SET gone_since = ?`, testAt.Add(90*day).UnixMilli()); err != nil {
+	if _, err := db.db.ExecContext(context.Background(), `UPDATE chart_picks SET gone_since = ? WHERE file_id = 'f0'`, testAt.Add(90*day).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 
-	other := map[string]bool{"x": true}
+	other := map[string]bool{"f1": true}
 	now := testAt.Add(day)
 
 	if res := clean(t, db, other, true, now, lim); !res.ClockBack || res.Gone != 0 {
@@ -719,8 +719,9 @@ func TestCleanChartPicksOutsideFiles(t *testing.T) {
 	}
 
 	savePicks(t, db, "in", "{}", testAt, lim)
+	savePicks(t, db, "kept", "{}", testAt, lim)
 
-	present := map[string]bool{"x": true}
+	present := map[string]bool{"kept": true}
 	if res := clean(t, db, present, true, testAt.Add(day), lim); res.Marked != 1 {
 		t.Fatalf("control: %+v", res)
 	}
@@ -729,7 +730,7 @@ func TestCleanChartPicksOutsideFiles(t *testing.T) {
 		t.Fatal("an outside file's record marked gone")
 	}
 
-	if res := clean(t, db, present, true, testAt.Add(180*day), lim); res.Unused != 2 {
+	if res := clean(t, db, present, true, testAt.Add(180*day), lim); res.Unused != 3 {
 		t.Fatalf("unused rule: %+v", res)
 	}
 }
@@ -745,7 +746,9 @@ func TestCleanChartPicksInUse(t *testing.T) {
 	savePicks(t, db, "before", "{}", now.Add(-time.Millisecond), lim)
 	savePicks(t, db, "during", "{}", now, lim)
 
-	if res := clean(t, db, map[string]bool{"x": true}, true, now, lim); res.Marked != 1 {
+	savePicks(t, db, "kept", "{}", testAt, lim)
+
+	if res := clean(t, db, map[string]bool{"kept": true}, true, now, lim); res.Marked != 1 {
 		t.Fatalf("result %+v", res)
 	}
 
@@ -755,5 +758,30 @@ func TestCleanChartPicksInUse(t *testing.T) {
 
 	if !goneSince(t, db, "during").IsZero() {
 		t.Error("a record used during the cleanup is marked")
+	}
+}
+
+// TestCleanChartPicksNoneOfTheRecords takes a scan that found queries,
+// but none with a record of the library (an emptied library with a fresh
+// Untitled query), as incomplete: nothing is marked; the unused rule
+// still deletes. The control is a scan that finds one of the records.
+func TestCleanChartPicksNoneOfTheRecords(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+	seedPicks(t, db, "lib", 3, testAt)
+
+	fresh := map[string]bool{"untitled-1": true}
+
+	if res := clean(t, db, fresh, true, testAt.Add(day), lim); res != (CleanResult{Skipped: true}) {
+		t.Fatalf("no recorded ID found: %+v", res)
+	}
+
+	lim.Batch = 2 // the presence check pages too
+	if res := clean(t, db, map[string]bool{"untitled-1": true, "f2": true}, true, testAt.Add(day), lim); res.Marked != 2 {
+		t.Fatalf("control: %+v", res)
+	}
+
+	if res := clean(t, db, fresh, true, testAt.Add(181*day), lim); res.Unused != 3 {
+		t.Fatalf("unused rule: %+v", res)
 	}
 }

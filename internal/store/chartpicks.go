@@ -236,8 +236,8 @@ func (d *DB) ClearChartPicks(ctx context.Context) error {
 type CleanResult struct {
 	Unused, Gone     int // records deleted for each reason
 	Marked, Returned int // gone marks set and cleared
-	// Skipped: the library scan was cut, or found no query while the
-	// library has records; no gone marks were set, cleared or acted on.
+	// Skipped: the library scan was cut, or found none of the library's
+	// records; no gone marks were set, cleared or acted on.
 	Skipped bool
 	// ClockBack: a record was used or marked after now, so the clock went
 	// back; those times were set to now and nothing was deleted.
@@ -251,9 +251,11 @@ type CleanResult struct {
 // Records of other libraries (a file outside any library has library
 // "") are only subject to the unused rule.
 //
-// A complete scan that found no query while library has records is
-// taken as incomplete (Skipped): a library folder that moved away or an
-// iCloud Documents switch leaves an empty folder, not deleted queries.
+// A complete scan that found none of library's recorded file IDs, while
+// it has records, is taken as incomplete (Skipped): a library folder that
+// moved away or an iCloud Documents switch leaves an empty folder (or one
+// with only a fresh Untitled query), not deleted queries. The unused
+// rule still applies.
 //
 // A last-used or gone time after now means the clock went back (or was
 // ahead when it was written): such times are set to now, so the record
@@ -279,13 +281,10 @@ func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[st
 		}
 	}
 
-	if complete && len(present) == 0 {
-		var n int
-		if err = d.db.QueryRowContext(ctx, `SELECT count(*) FROM chart_picks WHERE library = ?`, library).Scan(&n); err != nil {
-			return res, fmt.Errorf("store: clean chart picks: %w", err)
+	if complete {
+		if complete, err = d.anyChartPicksPresent(ctx, library, present, batch); err != nil {
+			return res, err
 		}
-
-		complete = n == 0
 	}
 
 	if !complete {
@@ -345,6 +344,36 @@ func (d *DB) batchChartPicks(ctx context.Context, batch int, head, where string,
 		if n < int64(batch) {
 			return total, nil
 		}
+	}
+}
+
+// anyChartPicksPresent reports whether library has no records or one of
+// them is in present, paging through its file IDs batch rows at a time
+// and stopping at the first one found.
+func (d *DB) anyChartPicksPresent(ctx context.Context, library string, present map[string]bool, batch int) (bool, error) {
+	after := ""
+
+	for {
+		page, err := d.goneMarks(ctx, library, after, batch)
+		if err != nil {
+			return false, err
+		}
+
+		if after == "" && len(page) == 0 {
+			return true, nil // no records: nothing to protect
+		}
+
+		for _, m := range page {
+			if present[m.fileID] {
+				return true, nil
+			}
+		}
+
+		if len(page) < batch {
+			return false, nil
+		}
+
+		after = page[len(page)-1].fileID
 	}
 }
 

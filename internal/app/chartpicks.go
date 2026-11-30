@@ -508,7 +508,7 @@ func (c *ChartPicks) clean(lib *store.Library, at time.Time) {
 	}
 
 	if res.Skipped && !scan.Truncated {
-		c.log.WarnContext(ctx, "chart picks cleanup: the library holds no query; gone queries are kept",
+		c.log.WarnContext(ctx, "chart picks cleanup: the library holds none of its recorded queries; gone queries are kept",
 			"library", lib.Name, "root", lib.Root)
 	}
 
