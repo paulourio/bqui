@@ -1,0 +1,330 @@
+package colstyle
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/results"
+)
+
+func mustWith(t testing.TB, s Styles, col string, st Style) Styles {
+	t.Helper()
+
+	out, _, err := s.With(col, st)
+	if err != nil {
+		t.Fatalf("With(%q): %v", col, err)
+	}
+
+	return out
+}
+
+func TestEncodeGolden(t *testing.T) {
+	t.Parallel()
+
+	var s Styles
+	s = mustWith(t, s, "total", Style{Format: Format{Kind: FormatCurrency}, Align: AlignRight, Background: Background{Kind: BackgroundPercentiles}})
+	s = mustWith(t, s, "created_at", Style{Format: Format{Kind: FormatLocalTime}})
+	s = mustWith(t, s, "customer.name", Style{Align: AlignCenter})
+
+	b, err := Encode(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = `{"v":1,"columns":[` +
+		`{"name":"total","format":{"kind":"currency"},"align":"right","background":{"kind":"percentiles"}},` +
+		`{"name":"created_at","format":{"kind":"localtime"}},` +
+		`{"name":"customer.name","align":"center"}]}`
+	if string(b) != want {
+		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+
+	got, notes, err := Decode(b)
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("Decode: %v %v", err, notes)
+	}
+
+	if !reflect.DeepEqual(got, s) {
+		t.Fatalf("round trip: %+v, want %+v", got, s)
+	}
+}
+
+func TestWith(t *testing.T) {
+	t.Parallel()
+
+	var s Styles
+	s = mustWith(t, s, "a", Style{Align: AlignLeft})
+	s = mustWith(t, s, "b", Style{Align: AlignRight})
+	s2 := mustWith(t, s, "a", Style{Align: AlignCenter})
+
+	if got := s.Get("a").Align; got != AlignLeft {
+		t.Fatalf("With changed its receiver: %q", got)
+	}
+
+	if es := s2.Entries(); len(es) != 2 || es[0].Column != "b" || es[1].Column != "a" || es[1].Style.Align != AlignCenter {
+		t.Fatalf("re-set column is not the newest: %+v", es)
+	}
+
+	s3 := mustWith(t, s2, "b", Style{})
+	if s3.Len() != 1 || !s3.Get("b").IsZero() {
+		t.Fatalf("zero style did not remove: %+v", s3.Entries())
+	}
+
+	long := strings.Repeat("x", MaxNameBytes+1)
+	if out, _, err := s3.With(long, Style{Align: AlignLeft}); !errors.Is(err, ErrTooLarge) || out.Len() != 1 {
+		t.Fatalf("long name: %v, %d entries", err, out.Len())
+	}
+
+	if _, _, err := s3.With(long[1:], Style{Align: AlignLeft}); err != nil {
+		t.Fatalf("name of MaxNameBytes: %v", err)
+	}
+}
+
+func TestWithMaxColumns(t *testing.T) {
+	t.Parallel()
+
+	var s Styles
+
+	st := Style{Align: AlignLeft}
+	for i := range MaxColumns {
+		var dropped []string
+
+		s, dropped, _ = s.With(fmt.Sprint("c", i), st)
+		if len(dropped) != 0 {
+			t.Fatalf("column %d dropped %v", i, dropped)
+		}
+	}
+
+	s, dropped, err := s.With("new", st)
+	if err != nil || !reflect.DeepEqual(dropped, []string{"c0"}) {
+		t.Fatalf("257th column: dropped %v, %v", dropped, err)
+	}
+
+	if s.Len() != MaxColumns || s.Get("c0") != (Style{}) || s.Get("new") != st {
+		t.Fatalf("after drop: %d entries", s.Len())
+	}
+}
+
+func TestDecodeTolerant(t *testing.T) {
+	t.Parallel()
+
+	in := `{"v":2,"future":{"x":1},"columns":[` +
+		`{"name":"a","format":{"kind":"sparkline","decimals":3},"align":"center"},` +
+		`{"name":"b","format":{"kind":"bytes","units":"si"},"align":"diagonal"},` +
+		`{"name":"c","background":{"kind":"rainbow"}},` +
+		`{"name":"d","format":{"kind":"yesno"},"background":{"kind":"minavgmax","reverse":true}},` +
+		`{"name":"d","align":"left"}]}`
+
+	s, notes, err := Decode([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Entry{
+		{"a", Style{Align: AlignCenter}},
+		{"b", Style{Format: Format{Kind: FormatBytes}}},
+		{"d", Style{Align: AlignLeft}}, // the last of the duplicates wins
+	}
+	if !reflect.DeepEqual(s.Entries(), want) {
+		t.Fatalf("got %+v\nwant %+v", s.Entries(), want)
+	}
+
+	for _, frag := range []string{`unknown format "sparkline"`, `unknown alignment "diagonal"`, `unknown background "rainbow"`, `"d" appears twice`} {
+		if !strings.Contains(strings.Join(notes, "\n"), frag) {
+			t.Errorf("notes %q lack %q", notes, frag)
+		}
+	}
+}
+
+func TestDecodeErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, in := range []string{``, `[]`, `{"columns":[]}`, `{"v":0}`, `{"v":1,"columns":{}}`} {
+		if _, _, err := Decode([]byte(in)); err == nil {
+			t.Errorf("%q decoded", in)
+		}
+	}
+}
+
+func TestDecodeMaxBytes(t *testing.T) {
+	t.Parallel()
+
+	head := `{"v":1,"columns":[{"name":"a","align":"left"}]`
+	ok := []byte(head + strings.Repeat(" ", MaxBytes-len(head)-1) + `}`)
+	if len(ok) != MaxBytes {
+		t.Fatalf("control is %d bytes", len(ok))
+	}
+
+	if s, _, err := Decode(ok); err != nil || s.Len() != 1 {
+		t.Fatalf("record of MaxBytes: %v", err)
+	}
+
+	over := []byte(head + strings.Repeat(" ", MaxBytes-len(head)) + `}`)
+	if _, _, err := Decode(over); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("record of MaxBytes+1: %v", err)
+	}
+}
+
+func TestEncodeMaxBytes(t *testing.T) {
+	t.Parallel()
+
+	// Grow names past MaxBytes: With drops the oldest columns so the record
+	// always fits, and keeps the newest.
+	var s Styles
+
+	st := Style{Align: AlignLeft}
+	name := strings.Repeat("n", 100)
+	firstDrop := -1
+
+	for i := range 200 {
+		col := fmt.Sprintf("%s%03d", name, i)
+
+		next, dropped, err := s.With(col, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(dropped) > 0 && firstDrop < 0 {
+			firstDrop = i
+
+			// Control: without the drop the record would have been over.
+			all := Styles{entries: append(slices.Clone(s.entries), Entry{Column: col, Style: st})}
+			if _, encErr := Encode(all); !errors.Is(encErr, ErrTooLarge) {
+				t.Fatalf("drop at column %d though the record fits: %v", i, encErr)
+			}
+		}
+
+		b, err := Encode(next)
+		if err != nil || len(b) > MaxBytes || next.Get(col) != st {
+			t.Fatalf("column %d: %d bytes, %v", i, len(b), err)
+		}
+
+		s = next
+	}
+
+	if firstDrop < 0 || s.Get(fmt.Sprintf("%s%03d", name, 0)) != (Style{}) {
+		t.Fatalf("no column was dropped (first drop %d)", firstDrop)
+	}
+}
+
+func TestDecodeMaxColumns(t *testing.T) {
+	t.Parallel()
+
+	build := func(n int) []byte {
+		var b strings.Builder
+
+		b.WriteString(`{"v":1,"columns":[`)
+
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+
+			fmt.Fprintf(&b, `{"name":"%d","align":"left"}`, i)
+		}
+
+		b.WriteString(`]}`)
+
+		return []byte(b.String())
+	}
+
+	s, notes, err := Decode(build(MaxColumns))
+	if err != nil || s.Len() != MaxColumns || len(notes) != 0 {
+		t.Fatalf("MaxColumns: %d, %v, %v", s.Len(), notes, err)
+	}
+
+	s, notes, err = Decode(build(MaxColumns + 1))
+	if err != nil || s.Len() != MaxColumns || len(notes) != 1 || s.Get("0") != (Style{}) {
+		t.Fatalf("MaxColumns+1: %d, %v, %v", s.Len(), notes, err)
+	}
+}
+
+func TestEnabled(t *testing.T) {
+	t.Parallel()
+
+	types := []string{
+		results.TypeInt64, results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric,
+		results.TypeBool, results.TypeString, results.TypeTimestamp, results.TypeDate,
+	}
+	want := map[FormatKind]string{
+		FormatBytes:     "IFNB....",
+		FormatCurrency:  "IFNB....",
+		FormatQuantity:  "IFNB....",
+		FormatPercent:   "IFNB....",
+		FormatSI:        "IFNB....",
+		FormatNumber:    "IFNB....",
+		FormatRatio:     ".FNB....",
+		FormatYesNo:     "I...b...",
+		FormatLocalTime: "......T.",
+		FormatDuration:  "IFNB....",
+		FormatDefault:   "IFNBbSTD",
+	}
+	marks := "IFNBbSTD"
+
+	for k, w := range want {
+		var got strings.Builder
+
+		for i, typ := range types {
+			if Enabled(k, typ) {
+				got.WriteByte(marks[i])
+			} else {
+				got.WriteByte('.')
+			}
+		}
+
+		if got.String() != w {
+			t.Errorf("%q: got %s, want %s", k, got.String(), w)
+		}
+	}
+
+	if Enabled("sparkline", results.TypeInt64) {
+		t.Error("unknown kind enabled")
+	}
+
+	if len(Kinds()) != len(want)-1 {
+		t.Errorf("Kinds() has %d entries, the table %d", len(Kinds()), len(want)-1)
+	}
+
+	for _, k := range Kinds() {
+		if Title(k) == "" {
+			t.Errorf("%q has no title", k)
+		}
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	f.Add([]byte(`{"v":1,"columns":[{"name":"total","format":{"kind":"currency"},"align":"right"}]}`))
+	f.Add([]byte(`{"v":3,"columns":[{"name":"a","background":{"kind":"minavgmax"}},{"name":"a"}]}`))
+	f.Add([]byte(`{"v":1,"columns":[{"name":"é\"","align":"left"}]}`))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s, _, err := Decode(b)
+		if err != nil {
+			return
+		}
+
+		if s.Len() > MaxColumns {
+			t.Fatalf("%d columns", s.Len())
+		}
+
+		enc, err := Encode(s)
+		if err != nil {
+			// A decoded record can re-encode longer (escapes); only the
+			// size bound may refuse it.
+			if !errors.Is(err, ErrTooLarge) {
+				t.Fatal(err)
+			}
+
+			return
+		}
+
+		again, notes, err := Decode(enc)
+		if err != nil || len(notes) != 0 || !reflect.DeepEqual(again, s) {
+			t.Fatalf("round trip: %v %v\n%+v\n%+v", err, notes, again.Entries(), s.Entries())
+		}
+	})
+}
