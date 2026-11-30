@@ -14,6 +14,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -103,14 +104,21 @@ type ChartPane struct {
 	pointer   appkit.Point
 	pointerIn bool
 
-	hover  ChartHover
-	segs   []chartdata.Segment // a stacked group's segments (reused)
-	order  []int               // their top-to-bottom order (reused)
-	vals   []float64           // the series' values at the hovered X (reused)
+	hover ChartHover
+	segs  []chartdata.Segment // a stacked group's segments (reused)
+	order []int               // their top-to-bottom order (reused)
+	vals  []float64           // the series' values at the hovered X (reused)
+
 	look   chartLook
 	layout chartLayout // of the last Draw
 	frame  ChartFrame
 	lastW  float64
+
+	// heat summarizes a heatmap's cells (heatOK), built with it; heatImg
+	// is its cells drawn.
+	heat    colorscale.Stats
+	heatOK  bool
+	heatImg heatCache
 
 	tickAt  time.Time
 	tickSeq int
@@ -245,6 +253,7 @@ func (p *ChartPane) Close() {
 	p.worker.Close()
 	p.clearChart()
 	p.look.release()
+	p.heatImg.release()
 }
 
 func chartPhase(st app.RunState) app.ChartPhase {
@@ -444,6 +453,7 @@ func (p *ChartPane) swap(r app.ChartResult) {
 
 	p.shown, p.lines, p.downsampled, p.resolved = r.Chart, r.Lines, r.Downsampled, r.Resolved
 	p.shownJob, p.buildErr, p.paused, p.deferred = r.Job, "", false, ""
+	p.heat, p.heatOK = r.Heat, r.HeatOK
 	p.layout = chartLayout{}
 	p.rehover()
 	p.sync()
@@ -456,6 +466,8 @@ func (p *ChartPane) clearChart() {
 
 	p.shown, p.lines, p.downsampled, p.resolved, p.paused = nil, nil, false, chartdata.Resolved{}, false
 	p.shownJob, p.deferred = app.ChartJob{}, ""
+	p.heat, p.heatOK = colorscale.Stats{}, false
+	p.heatImg.release()
 	p.clearHover()
 }
 

@@ -3,10 +3,13 @@
 package ui
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
 )
 
 const chartMoreSQL = "SELECT order_id, created_at, customer, total FROM orders LIMIT 200"
@@ -116,5 +119,110 @@ func TestCapRowsKeepsTail(t *testing.T) {
 	h.Bold = 6 // cut off
 	if got := capRows(h, 120); got.Bold != -1 {
 		t.Fatalf("bold %d for a row cut off", got.Bold)
+	}
+}
+
+// A heatmap of total by customer.name (columns) and tier (rows): the
+// cells are drawn once into the cached image, so a hover redraws one
+// image and one outline; a new appearance draws them again. The legend
+// names the anchors of the colour mode, and the hover box the cell's
+// row and value.
+func TestChartPaneHeatmap(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	picks := chartdata.Picks{Kind: chartdata.Heatmap, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier"}
+	c := chartPicked(t, s, picks)
+
+	var (
+		first, hover, again, restyled ChartFrame
+		h                             ChartHover
+		legend, want                  string
+		heatShown, lineShown          bool
+	)
+
+	onMain(t, func() {
+		renderView(p.Canvas)
+		first = p.Frame()
+
+		l := p.layout
+		cell := l.cellRect(2, 1)
+		p.MouseMoved(appkit.Point{X: cell.Origin.X + cell.Size.Width/2, Y: cell.Origin.Y + cell.Size.Height/2})
+		h = p.Hover()
+		renderView(p.Canvas)
+		hover = p.Frame()
+		renderView(p.Canvas)
+		again = p.Frame()
+
+		p.setLook(!p.look.dark)
+		renderView(p.Canvas)
+		restyled = p.Frame()
+
+		legend = l.heatLegend
+		want = colorscale.Legend(colorscale.MinAvgMax, p.heat.Anchors(colorscale.MinAvgMax), func(v float64) string { return chartValue(c, v) })
+
+		pickers, _, _ := p.Pickers()
+		heatShown = slices.Contains(pickers, p.HeatPicker())
+	})
+
+	if len(c.Groups) != 5 || len(c.Series) != 3 || !p.heatOK {
+		t.Fatalf("%d columns × %d rows, statistics %v", len(c.Groups), len(c.Series), p.heatOK)
+	}
+
+	if first.Images != 1 || first.Cells != 0 {
+		t.Fatalf("redraw of a drawn heatmap: %d images, %d cells", first.Images, first.Cells)
+	}
+
+	if hover.Images != 1 || hover.Cells != 0 || hover.Rects != 1 || again.Cells != 0 {
+		t.Fatalf("hover redraw: %d images, %d cells, %d rects; next %d cells", hover.Images, hover.Cells, hover.Rects, again.Cells)
+	}
+
+	if restyled.Cells != 15 || restyled.Images != 1 {
+		t.Fatalf("new appearance: %d cells, %d images", restyled.Cells, restyled.Images)
+	}
+
+	if !h.Active || h.Group != 2 || h.Row != 1 || h.Step < 0 || len(h.Rows) != 1 ||
+		h.Names[0] != c.Series[1].Name || h.Rows[0] != c.FormatAt(1, 2) || h.X != c.Groups[2].Label {
+		t.Fatalf("hover %+v", h)
+	}
+
+	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") {
+		t.Fatalf("legend %q, want %q", legend, want)
+	}
+
+	if !heatShown {
+		t.Fatal("no colour picker on a heatmap")
+	}
+
+	// Percentiles: rebuilt with p10/p50/p90 in the legend; a line hides
+	// the colour picker.
+	picks.Heat = chartdata.GradientPercentiles
+
+	var gen int
+
+	onMain(t, func() { _, gen = p.Built(); p.SetPicks(picks) })
+	waitChart(t, "the percentile heatmap", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	onMain(t, func() {
+		layoutShell(s)
+		legend = p.layout.heatLegend
+		c, _ := p.Built()
+		want = colorscale.Legend(colorscale.Percentiles, p.heat.Anchors(colorscale.Percentiles), func(v float64) string { return chartValue(c, v) })
+	})
+
+	if legend != want || !strings.HasPrefix(legend, "p10 = ") {
+		t.Fatalf("percentile legend %q, want %q", legend, want)
+	}
+
+	picks.Kind = chartdata.Line
+	onMain(t, func() { _, gen = p.Built(); p.SetPicks(picks) })
+	waitChart(t, "the line", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	onMain(t, func() {
+		pickers, _, _ := p.Pickers()
+		lineShown = slices.Contains(pickers, p.HeatPicker())
+	})
+
+	if lineShown {
+		t.Fatal("colour picker shown on a line")
 	}
 }

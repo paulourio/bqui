@@ -9,6 +9,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // Hover box geometry, in points.
@@ -41,6 +42,9 @@ type ChartHover struct {
 	// the pointer. Tail rows at the end (a stacked bar's Total) stay when
 	// the box is cut to the plot's height.
 	Bold, Tail int
+	// Row is a heatmap's hovered row (-1: none), Step its cell's colour
+	// step (-1: no value).
+	Row, Step int
 	// More counts the series left out of a box too tall for the plot; the
 	// row before the Tail rows then reads "+More more" (no value).
 	More int
@@ -50,7 +54,7 @@ type ChartHover struct {
 // Hover is the current hover state (smoke checks).
 func (p *ChartPane) Hover() ChartHover { return p.hover }
 
-func (p *ChartPane) clearHover() { p.hover = ChartHover{Group: -1, Bold: -1} }
+func (p *ChartPane) clearHover() { p.hover = ChartHover{Group: -1, Bold: -1, Row: -1, Step: -1} }
 
 // MouseMoved implements appkit.CanvasHoverHandler.
 func (p *ChartPane) MouseMoved(pt appkit.Point) {
@@ -79,7 +83,7 @@ func (p *ChartPane) hoverAt(pt appkit.Point) {
 		return
 	}
 
-	h := ChartHover{Active: true, Group: -1, Bold: -1}
+	h := ChartHover{Active: true, Group: -1, Bold: -1, Row: -1, Step: -1}
 
 	var ok bool
 	if c.X.Class == chartdata.Continuous {
@@ -126,7 +130,9 @@ func (p *ChartPane) bandHover(c *chartdata.Chart, l chartLayout, pt appkit.Point
 	switch c.Kind {
 	case chartdata.Stacked:
 		p.stackHover(c, l, g, pt, h)
-	case chartdata.Line, chartdata.Bar, chartdata.Heatmap:
+	case chartdata.Heatmap:
+		p.heatHover(c, l, g, pt, h)
+	case chartdata.Line, chartdata.Bar:
 		p.vals = c.ValuesAt(float64(g), p.vals)
 		seriesHover(c, l, h, p.vals, float64(g))
 	}
@@ -242,6 +248,10 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 		}
 	}
 
+	if c.Kind == chartdata.Heatmap {
+		p.drawHeatHover(l)
+	}
+
 	b := h.Box
 	box := appkit.MakeRect(b.X, b.Y, b.W, b.H)
 	appkit.FillRoundedRect(box, hoverRadius, p.look.boxFill)
@@ -281,6 +291,15 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 // drawSwatch draws row i's series colour in r (none for a row without a
 // series, as Total).
 func (p *ChartPane) drawSwatch(h ChartHover, i int, r appkit.Rect) {
+	if h.Row >= 0 { // a heatmap cell: its colour
+		if h.Step >= 0 && p.heatImg.colors[h.Step] != objc.Nil {
+			appkit.FillRoundedRect(r, 2, p.heatImg.colors[h.Step])
+			appkit.StrokeRoundedRect(edgeRect(r), 2, 1, p.look.boxBorder)
+		}
+
+		return
+	}
+
 	s := i
 	if i < len(h.Series) {
 		s = h.Series[i]

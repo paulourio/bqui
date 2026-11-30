@@ -1,0 +1,224 @@
+//go:build darwin
+
+package ui
+
+import (
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// Heatmap geometry, in points.
+const (
+	heatLabelMax = 160.0 // widest row label
+	heatCellGap  = 6.0   // cells at least this big a side get a 1 pt gap
+	heatOutline  = 2.0   // the hovered cell's outline
+)
+
+// heatCache is a heatmap's cells drawn into an image, so that a redraw
+// (a hover) draws one image instead of up to 50,000 cells. It is drawn
+// again when its key changes: a new chart, a resize, the appearance or
+// the theme's stops.
+type heatCache struct {
+	key    heatKey
+	img    objc.ID
+	colors [heatSteps]objc.ID // retained, for the cells, legend and hover
+}
+
+type heatKey struct {
+	chart   *chartdata.Chart
+	size    appkit.Size
+	scale   float64
+	anchors colorscale.Anchors
+	stops   [3]colorscale.RGB
+}
+
+// release gives back the image and colours.
+func (h *heatCache) release() {
+	objc.Release(h.img)
+
+	for _, c := range h.colors {
+		objc.Release(c)
+	}
+
+	*h = heatCache{}
+}
+
+// heatAnchors are the shown heatmap's anchors in its colour mode (ok
+// false without statistics).
+func (p *ChartPane) heatAnchors() (colorscale.Anchors, bool) {
+	if !p.heatOK {
+		return colorscale.Anchors{}, false
+	}
+
+	return p.heat.Anchors(heatMode(p.resolved.Picks.Heat)), true
+}
+
+// heatLayout lays a heatmap out in bounds: the colour legend on top, row
+// labels left, X labels below, one row of cells per series and one
+// column per X group.
+func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayout {
+	l := chartLayout{chart: c, bounds: bounds}
+	if len(c.Series) == 0 {
+		return l
+	}
+
+	lineH := p.textH("0")
+	top := chartTop + chartLegendRow + 6
+	plotH := bounds.Size.Height - top - (lineH + chartLabelGap + 6)
+
+	left := chartMinLeft
+	for _, s := range c.Series {
+		left = max(left, min(p.textW(s.Name), heatLabelMax)+chartLabelGap+8)
+	}
+
+	plotW := bounds.Size.Width - left - chartRight
+	if plotH < chartMinPlot || plotW < chartMinPlot {
+		return l
+	}
+
+	l.plot = appkit.MakeRect(left, top, plotW, plotH)
+	l.bands = c.Bands(plotW)
+	l.stride = chart.LabelStride(func(i int) string { return c.Groups[i].Label }, l.bands.Shown,
+		chart.Space{ExtentPx: plotW, LabelPx: p.textW})
+	l.rowH = plotH / float64(len(c.Series))
+	l.rowStride = chart.LabelStride(func(i int) string { return c.Series[i].Name }, len(c.Series),
+		chart.Space{ExtentPx: plotH, Vertical: true, LabelPx: p.textH, GapPx: 2})
+
+	if a, ok := p.heatAnchors(); ok {
+		l.heatLegend = colorscale.Legend(heatMode(p.resolved.Picks.Heat), a, func(v float64) string { return chartValue(c, v) })
+	}
+
+	l.ok = true
+
+	return l
+}
+
+// cellRect is the canvas rect of row r's cell in group g.
+func (l chartLayout) cellRect(g, r int) appkit.Rect {
+	return appkit.MakeRect(l.plot.Origin.X+float64(g)*l.bands.Step, l.plot.Origin.Y+float64(r)*l.rowH, l.bands.Step, l.rowH)
+}
+
+// drawHeat draws the cells (from the cached image) and the row labels.
+func (p *ChartPane) drawHeat(c *chartdata.Chart, l chartLayout) {
+	if img := p.heatImage(c, l); img != objc.Nil {
+		appkit.DrawImage(img, appkit.MakeRect(l.plot.Origin.X, l.plot.Origin.Y, l.bands.Step*float64(l.bands.Shown), l.plot.Size.Height))
+		p.frame.Images++
+	}
+
+	h := p.textH("0")
+
+	for r := 0; r < len(c.Series); r += max(l.rowStride, 1) {
+		y := l.plot.Origin.Y + (float64(r)+0.5)*l.rowH
+		appkit.DrawTextAligned(c.Series[r].Name, appkit.MakeRect(0, y-h/2, l.plot.Origin.X-chartLabelGap, h), p.look.font, p.look.secondary, appkit.AlignRight)
+		p.frame.Labels++
+	}
+}
+
+// heatImage is the cells of c drawn for layout l, from the cache when
+// nothing it depends on changed. Drawing it is O(cells), at most
+// MaxHeatCols × MaxHeatRows; a hover redraw costs one image.
+func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
+	a, ok := p.heatAnchors()
+	if !ok {
+		return objc.Nil
+	}
+
+	size := appkit.Size{Width: l.bands.Step * float64(l.bands.Shown), Height: l.plot.Size.Height}
+	key := heatKey{chart: c, size: size, scale: backingScale(p.Canvas), anchors: a, stops: p.look.heatStops}
+
+	if p.heatImg.key == key && p.heatImg.img != objc.Nil {
+		return p.heatImg.img
+	}
+
+	p.heatImg.release()
+	p.heatImg.key = key
+
+	for k, rgb := range heatColors(key.stops) {
+		p.heatImg.colors[k] = objc.Retain(appkit.RGB(rgb.R, rgb.G, rgb.B, 1))
+	}
+
+	gap := 0.0
+	if l.bands.Step >= heatCellGap && l.rowH >= heatCellGap {
+		gap = 0.5
+	}
+
+	p.heatImg.img = appkit.RenderImage(size, key.scale, func() {
+		for r, s := range c.Series {
+			for g := range l.bands.Shown {
+				k, ok := heatStep(a, s.Values[g])
+				if !ok {
+					continue // no value: the plot's background shows
+				}
+
+				cell := appkit.MakeRect(float64(g)*l.bands.Step+gap, float64(r)*l.rowH+gap, l.bands.Step-2*gap, l.rowH-2*gap)
+				appkit.FillRect(cell, p.heatImg.colors[k])
+				p.frame.Cells++
+			}
+		}
+	})
+
+	return p.heatImg.img
+}
+
+// backingScale is the device pixels a point of v's window has (2 when v
+// has no window yet).
+func backingScale(v objc.ID) float64 {
+	if w := objc.Msg(v, "window"); w != objc.Nil {
+		return objc.Send[float64](w, "backingScaleFactor")
+	}
+
+	return 2
+}
+
+// drawHeatLegend draws the three stops' swatches and the anchors they
+// stand for ("p10 = 12 · p50 = 48 · p90 = 310").
+func (p *ChartPane) drawHeatLegend(l chartLayout) {
+	if l.heatLegend == "" || p.heatImg.colors[0] == objc.Nil {
+		return
+	}
+
+	x, y := l.plot.Origin.X, chartTop+(chartLegendRow-chartSwatch)/2
+
+	for _, k := range []int{0, (heatSteps - 1) / 2, heatSteps - 1} {
+		sw := appkit.MakeRect(x, y, chartSwatch, chartSwatch)
+		appkit.FillRect(sw, p.heatImg.colors[k])
+		x += chartSwatch
+	}
+
+	appkit.StrokeRect(edgeRect(appkit.MakeRect(l.plot.Origin.X, y, 3*chartSwatch, chartSwatch)), 1, p.look.boxBorder)
+
+	h := p.textH("0")
+	appkit.DrawText(l.heatLegend, appkit.MakeRect(x+6, chartTop+(chartLegendRow-h)/2, l.plot.Size.Width-3*chartSwatch-6, h), p.look.font, p.look.secondary)
+	p.frame.Labels++
+}
+
+// heatHover fills h for the cell of group g under pt: its X, row and
+// value, with the cell's colour as the swatch.
+func (p *ChartPane) heatHover(c *chartdata.Chart, l chartLayout, g int, pt appkit.Point, h *ChartHover) {
+	r := min(max(int((pt.Y-l.plot.Origin.Y)/l.rowH), 0), len(c.Series)-1)
+	h.Row, h.Step = r, -1
+
+	if a, ok := p.heatAnchors(); ok {
+		if k, ok := heatStep(a, c.Series[r].Values[g]); ok {
+			h.Step = k
+		}
+	}
+
+	h.Names, h.Rows, h.Series = append(h.Names, c.Series[r].Name), append(h.Rows, c.FormatAt(r, float64(g))), append(h.Series, -1)
+}
+
+// drawHeatHover outlines the hovered cell.
+func (p *ChartPane) drawHeatHover(l chartLayout) {
+	h := p.hover
+	if h.Group < 0 || h.Row < 0 {
+		return
+	}
+
+	cell := l.cellRect(h.Group, h.Row)
+	d := heatOutline / 2
+	appkit.StrokeRect(appkit.MakeRect(cell.Origin.X+d, cell.Origin.Y+d, max(cell.Size.Width-2*d, 0), max(cell.Size.Height-2*d, 0)), heatOutline, p.look.label)
+	p.frame.Rects++
+}

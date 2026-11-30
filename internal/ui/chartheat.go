@@ -1,0 +1,104 @@
+package ui
+
+import (
+	"math"
+	"slices"
+
+	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/theme"
+)
+
+// heatSteps is how many colours a heatmap draws its cells in: the
+// gradient cut into 64 equal steps, so a redraw of the cells needs at
+// most 65 colours whatever their number. Step 0 is the low colour, the
+// middle step the middle one and the last the high one.
+const heatSteps = 65
+
+// heatStep is the step of v's colour on the gradient over a, as
+// colorscale.Gradient.At places it (to the nearest step): the low colour
+// at or below the low anchor, the high colour at or above the high one,
+// the middle colour when the anchors are all equal. ok is false for a
+// value or anchor that is not finite. O(1).
+func heatStep(a colorscale.Anchors, v float64) (int, bool) {
+	slices.Sort(a[:])
+
+	if !finite(v) || !finite(a[0]) || !finite(a[1]) || !finite(a[2]) {
+		return 0, false
+	}
+
+	var t float64 // 0 at the low colour, 1/2 at the middle, 1 at the high
+
+	switch {
+	case a[0] == a[2]:
+		t = 0.5
+	case v <= a[0]:
+		t = 0
+	case v >= a[2]:
+		t = 1
+	case v < a[1]:
+		t = 0.5 * (v - a[0]) / (a[1] - a[0])
+	default:
+		t = 0.5 + 0.5*(v-a[1])/(a[2]-a[1])
+	}
+
+	return int(math.Round(t * (heatSteps - 1))), true
+}
+
+// heatColors are the colours of the steps between stops (low, middle,
+// high), interpolated in sRGB as colorscale.Gradient does.
+func heatColors(stops [3]colorscale.RGB) [heatSteps]colorscale.RGB {
+	var out [heatSteps]colorscale.RGB
+
+	lerp := func(a, b colorscale.RGB, f float64) colorscale.RGB {
+		return colorscale.RGB{R: a.R + (b.R-a.R)*f, G: a.G + (b.G-a.G)*f, B: a.B + (b.B-a.B)*f}
+	}
+
+	const mid = (heatSteps - 1) / 2
+
+	for k := range out {
+		if k <= mid {
+			out[k] = lerp(stops[0], stops[1], float64(k)/mid)
+		} else {
+			out[k] = lerp(stops[1], stops[2], float64(k-mid)/mid)
+		}
+	}
+
+	return out
+}
+
+// heatStops are the theme's colour-scale stops for an appearance, as
+// colorscale takes them; a stop that does not parse takes the built-in
+// theme's.
+func heatStops(t *theme.Theme, dark bool) [3]colorscale.RGB {
+	def := theme.Default().Palette(dark).Scale
+	sc := def
+
+	if t != nil {
+		sc = t.Palette(dark).Scale
+	}
+
+	var out [3]colorscale.RGB
+
+	for i, pair := range [3][2]string{{sc.Low, def.Low}, {sc.Mid, def.Mid}, {sc.High, def.High}} {
+		c, err := theme.ParseColor(pair[0])
+		if err != nil {
+			c, _ = theme.ParseColor(pair[1])
+		}
+
+		out[i] = colorscale.RGB{R: c.R, G: c.G, B: c.B}
+	}
+
+	return out
+}
+
+// heatMode is the colorscale mode of a heatmap's colour pick.
+func heatMode(h chartdata.HeatColors) colorscale.Mode {
+	if h == chartdata.GradientPercentiles {
+		return colorscale.Percentiles
+	}
+
+	return colorscale.MinAvgMax
+}
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
