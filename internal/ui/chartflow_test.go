@@ -1,33 +1,41 @@
 package ui
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
-func TestFlowRows(t *testing.T) {
+// The toolbar keeps one row: the leading pickers that fit, with room
+// for "⋯" after them when the rest overflow into it.
+func TestFitRow(t *testing.T) {
 	widths := []float64{60, 150, 150, 120, 80, 100}
 
-	cases := []struct {
+	for _, c := range []struct {
 		avail float64
-		rows  []int
+		want  int
 	}{
-		{1000, []int{0, 0, 0, 0, 0, 0}}, // all fit
-		{660, []int{0, 0, 0, 0, 0, 1}},  // Sort wraps
-		{400, []int{0, 0, 0, 1, 1, 1}},
-		{100, []int{0, 1, 2, 3, 4, 5}}, // too narrow: one a row, none lost
-	}
-
-	for _, c := range cases {
-		rows, xs := flowRows(widths, c.avail, 6)
-		if !slices.Equal(rows, c.rows) {
-			t.Errorf("avail %v: rows %v, want %v", c.avail, rows, c.rows)
+		{1000, 6}, // all fit: no "⋯"
+		{690, 6},  // exactly: 660 + 5 gaps of 6
+		{689, 5},  // Sort no longer fits: it goes into "⋯"
+		{400, 2},  // Type, X; Y would leave no room for "⋯"
+		{80, 0},   // too narrow: everything in "⋯"
+	} {
+		got := fitRow(widths, c.avail, 6, 24)
+		if got != c.want {
+			t.Errorf("avail %v: %d fit, want %d", c.avail, got, c.want)
 		}
 
-		for i := range widths {
-			if xs[i]+widths[i] > c.avail && xs[i] != 0 {
-				t.Errorf("avail %v: item %d at %v overflows", c.avail, i, xs[i])
-			}
+		// What is shown, plus "⋯" when anything overflows, fits.
+		used := 0.0
+		for _, w := range widths[:got] {
+			used += w + 6
+		}
+
+		if got < len(widths) {
+			used += 24
+		} else {
+			used -= 6
+		}
+
+		if got > 0 && used > c.avail {
+			t.Errorf("avail %v: %d fit but take %v", c.avail, got, used)
 		}
 	}
 }
