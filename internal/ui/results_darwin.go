@@ -809,7 +809,7 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 	items := []appkit.MenuItem{
 		{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit},
 		{},
-		{Title: "Copy", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(p.copyLines(lines)) }},
+		{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(p.copyLines(lines)) }},
 		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyRowJSON(row)) }},
 		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyNDJSON(lines)) }},
 	}

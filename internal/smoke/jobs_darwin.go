@@ -93,8 +93,8 @@ func historyJobDocFlow(s *ui.Shell, dir string) jobDocResult {
 
 	// Open read-only: typing is ignored and nothing is autosaved.
 	onMain(func() {
-		if !runMenuItem(s.History.Menu(row), "Open SQL") {
-			r.Err = "History menu has no Open SQL"
+		if !runMenuItem(s.History.Menu(row), "Open Job SQL") {
+			r.Err = "History menu has no Open Job SQL"
 		}
 	})
 	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == job.SQL })
@@ -114,10 +114,10 @@ func historyJobDocFlow(s *ui.Shell, dir string) jobDocResult {
 		}
 	})
 
-	// Save to Workbook: an editable copy in the selected workbook.
+	// Save Job SQL to Workbook: an editable copy in the selected workbook.
 	onMain(func() {
-		if !runMenuItem(s.History.Menu(row), "Save to Workbook") {
-			r.Err = "History menu has no Save to Workbook"
+		if !runMenuItem(s.History.Menu(row), "Save Job SQL to Workbook") {
+			r.Err = "History menu has no Save Job SQL to Workbook"
 		}
 
 		r.SavedTitle = s.Workspace.Title()
@@ -131,7 +131,7 @@ func historyJobDocFlow(s *ui.Shell, dir string) jobDocResult {
 }
 
 func jobDocChecks(rep *Report, r jobDocResult) {
-	jobItems := []string{"Open SQL", "Save to Workbook", "Copy SQL"}
+	jobItems := []string{"Open Job SQL", "Save Job SQL to Workbook", "Copy SQL"}
 	hasAll := func(ts []string) bool {
 		return !slices.ContainsFunc(jobItems, func(t string) bool { return !slices.Contains(ts, t) })
 	}

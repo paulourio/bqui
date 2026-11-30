@@ -212,7 +212,7 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	}
 
 	items := []appkit.MenuItem{
-		{Title: "Insert This SQL into the Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.AppendText(r.SQL) }},
+		{Title: "Insert SQL into Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.AppendText(r.SQL) }},
 		{Title: "Run Again", Symbol: "play", Run: func() { p.RunAgain(i) }},
 		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
 	}

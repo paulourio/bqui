@@ -18,7 +18,7 @@ func TestHistoryJobMenuSQLItems(t *testing.T) {
 		s := newTablesShell(t)
 		defer objc.Msg(s.Window, "close")
 
-		sqlItems := []string{"Open SQL", "Save to Workbook", "Copy SQL"}
+		sqlItems := []string{"Open Job SQL", "Save Job SQL to Workbook", "Copy SQL"}
 		ref := bq.JobRef{Project: "p", Location: "US", JobID: "job_1"}
 
 		withSQL := menuTitles(s.History.jobMenu(app.JobRow{Ref: ref, Type: "QUERY", State: "done", SQL: "SELECT 1"}))

@@ -352,7 +352,7 @@ func (p *HistoryPane) menu(i int, _ string) []appkit.MenuItem {
 // jobMenu is the context menu of a listed job.
 func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 	items := []appkit.MenuItem{
-		{Title: "Open Query in Editor", Symbol: "square.and.pencil", Run: func() {
+		{Title: "Insert SQL into Editor", Symbol: "text.insert", Mirror: true, Run: func() {
 			if r.SQL != "" {
 				p.s.Editor.AppendText(r.SQL)
 			}
@@ -364,8 +364,8 @@ func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 	hasSQL := strings.TrimSpace(r.SQL) != ""
 	if hasSQL {
 		items = append(items,
-			appkit.MenuItem{Title: "Open SQL", Symbol: "doc.text", Run: func() { p.s.OpenJobDoc(r) }},
-			appkit.MenuItem{Title: "Save to Workbook", Symbol: "tray.and.arrow.down", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
+			appkit.MenuItem{Title: "Open Job SQL", Symbol: "doc.text", Run: func() { p.s.OpenJobDoc(r) }},
+			appkit.MenuItem{Title: "Save Job SQL to Workbook", Symbol: "tray.and.arrow.down", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
 		)
 	}
 
