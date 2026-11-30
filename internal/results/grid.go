@@ -82,6 +82,7 @@ type Grid struct {
 	totalLines int64
 	complete   bool
 	err        error
+	chunkLoads int64 // load attempts on a non-resident store (ChunkLoads)
 
 	chunkCache *lru[int, [][]any]
 	rowCache   *lru[int64, *renderedRow]
@@ -336,12 +337,17 @@ func (g *Grid) chunkLocked(ci int) ([][]any, error) {
 		return rows, nil
 	}
 
+	_, resident := g.store.(residentStore)
+	if !resident {
+		g.chunkLoads++
+	}
+
 	rows, err := g.store.Load(ci)
 	if err != nil {
 		return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
 	}
 
-	if _, ok := g.store.(residentStore); !ok {
+	if !resident {
 		g.chunkCache.put(ci, rows, rowsBytes(rows))
 	}
 
@@ -367,6 +373,17 @@ func (g *Grid) CacheStats() CacheStats {
 	st.RowBytes, st.RowEntries = g.rowCache.stats()
 
 	return st
+}
+
+// ChunkLoads returns how many times the grid has loaded a chunk from a
+// store that does not keep chunks in memory: every chunk cache miss and
+// every read after Release. A failed load counts too, so a store's own
+// decode count never exceeds it. Reads of a MemoryStore never count.
+func (g *Grid) ChunkLoads() int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.chunkLoads
 }
 
 // totals returns what the caches of all grids in the budgets hold.
