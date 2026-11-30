@@ -30,37 +30,115 @@ func labLinear(v [3]float64) [3]float64 {
 
 var themes = map[Theme]RGB{Light: hexRGB(0xFFFFFF), Dark: hexRGB(0x1E1E1E)} // plot backgrounds
 
-// TestCategorical keeps every series colour of every palette at 3:1
-// against the plot background.
-func TestCategorical(t *testing.T) {
+// fillsOf is the fills of a palette's series.
+func fillsOf(p Palette, t Theme) []RGB {
+	var out []RGB
+	for _, c := range Series(p, t) {
+		out = append(out, c.Fill)
+	}
+
+	return out
+}
+
+// published are the sources' colours, which the fills keep on both
+// themes (Okabe–Ito black is #E0E0E0 on Dark).
+var published = map[Palette][]uint32{
+	Tableau10: {0x4E79A7, 0xF28E2B, 0xE15759, 0x76B7B2, 0x59A14F, 0xEDC948, 0xB07AA1, 0xFF9DA7, 0x9C755F, 0xBAB0AC},
+	OkabeIto:  {0x000000, 0xE69F00, 0x56B4E9, 0x009E73, 0xF0E442, 0x0072B2, 0xD55E00, 0xCC79A7},
+	TolMuted:  {0x332288, 0x88CCEE, 0x44AA99, 0x117733, 0x999933, 0xDDCC77, 0xCC6677, 0x882255, 0xAA4499},
+}
+
+// hue is the CIELCh hue angle of c in degrees.
+func hue(c RGB) float64 {
+	l := lab(c)
+
+	return hueDeg(l[1], l[2])
+}
+
+// TestSeries: fills are the published colours; a fill below 3:1 against
+// the plot background, and only such a fill, has an edge; the edge
+// reaches 3:1 and is a darker (Light) or lighter (Dark) shade of the
+// same hue.
+func TestSeries(t *testing.T) {
 	t.Parallel()
 
 	// Control: the check rejects Tableau's yellow on white.
-	if c := Contrast(hexRGB(0xEDC948), 1, themes[Light]); c >= 3 {
+	if c := Contrast(hexRGB(0xEDC948), 1, themes[Light]); c >= MinGraphicContrast {
 		t.Fatalf("control: Tableau yellow on white = %.2f, want < 3", c)
 	}
 
 	for _, p := range Palettes() {
 		for th, back := range themes {
-			for i, c := range Categorical(p, th) {
-				if r := Contrast(c, 1, back); r < 3 {
-					t.Errorf("%s theme %d colour %d %v: contrast %.2f < 3", p.Name(), th, i, c, r)
-				}
+			for i, c := range Series(p, th) {
+				checkSeriesColor(t, p, th, i, c, back)
 			}
 		}
 	}
 
-	if Categorical(Tableau10, Theme(7)) != Categorical(Tableau10, Light) {
+	if Series(Tableau10, Theme(7)) != Series(Tableau10, Light) {
 		t.Error("an unknown theme does not read as Light")
 	}
 
-	if Categorical(Palette(9), Dark) != Categorical(Tableau10, Dark) {
+	if Series(Palette(9), Dark) != Series(Tableau10, Dark) {
 		t.Error("an unknown palette does not read as Tableau10")
 	}
 
-	// The sources' colours, where they already reach 3:1, are unchanged.
-	if got := Categorical(Tableau10, Dark)[7]; got != hexRGB(0xFF9DA7) {
-		t.Errorf("Tableau pink on Dark = %v, want #FF9DA7", got)
+	// Edges where the published colours need them, and nowhere else.
+	wantEdges := map[Palette][2]int{Tableau10: {Light: 5, Dark: 0}, OkabeIto: {Light: 3, Dark: 0}, TolMuted: {Light: 3, Dark: 3}}
+	for p, want := range wantEdges {
+		for _, th := range []Theme{Light, Dark} {
+			n := 0
+			for _, c := range Series(p, th) {
+				if c.HasEdge {
+					n++
+				}
+			}
+
+			if n != want[th] {
+				t.Errorf("%s theme %d: %d edges, want %d", p.Name(), th, n, want[th])
+			}
+		}
+	}
+}
+
+func checkSeriesColor(t *testing.T, p Palette, th Theme, i int, c SeriesColor, back RGB) {
+	t.Helper()
+
+	if i < len(published[p]) {
+		want := published[p][i]
+		if th == Dark && want == 0x000000 {
+			want = 0xE0E0E0
+		}
+
+		if c.Fill != hexRGB(want) {
+			t.Errorf("%s theme %d colour %d fill %v, want #%06X", p.Name(), th, i, c.Fill, want)
+		}
+	}
+
+	fill := Contrast(c.Fill, 1, back)
+	if !c.HasEdge {
+		if fill < MinGraphicContrast {
+			t.Errorf("%s theme %d colour %d: fill %.2f < 3 without an edge", p.Name(), th, i, fill)
+		}
+
+		return
+	}
+
+	if fill >= MinGraphicContrast {
+		t.Errorf("%s theme %d colour %d: fill %.2f needs no edge", p.Name(), th, i, fill)
+	}
+
+	if e := Contrast(c.Edge, 1, back); e < MinGraphicContrast {
+		t.Errorf("%s theme %d colour %d: edge %v contrast %.2f < 3", p.Name(), th, i, c.Edge, e)
+	}
+
+	lf, le := lab(c.Fill)[0], lab(c.Edge)[0]
+	if (th == Light) != (le < lf) {
+		t.Errorf("%s theme %d colour %d: edge L* %.1f vs fill %.1f, wrong direction", p.Name(), th, i, le, lf)
+	}
+
+	if d := math.Abs(math.Remainder(hue(c.Edge)-hue(c.Fill), 360)); d > 10 {
+		t.Errorf("%s theme %d colour %d: edge hue off by %.1f°", p.Name(), th, i, d)
 	}
 }
 
@@ -253,31 +331,27 @@ func minDistance(cs []RGB, see func(RGB) [3]float64) (d float64, i, j int) {
 	return d, i, j
 }
 
-// canonicalFloor is the smallest ΔE00 allowed between a palette's source
-// colours. Tableau 10 is the default by the user's choice although its
-// light red and pink sit at 11.4 once pink is darkened to 3:1 (18.1 on
-// Dark); the colour-blind safe palettes keep minDeltaE.
-var canonicalFloor = map[Palette]float64{Tableau10: 11, OkabeIto: minDeltaE, TolMuted: minDeltaE}
-
-// TestCategoricalDistinct keeps a palette's source colours at least
-// canonicalFloor apart (CIEDE2000), and each extra at least minDeltaE
-// from every other colour of its palette.
-func TestCategoricalDistinct(t *testing.T) {
+// TestSeriesDistinct keeps a palette's source colours at least
+// minDeltaE apart (CIEDE2000), and each extra at least minDeltaE from
+// every other colour of its palette, on the fills. The published
+// colours pass unchanged: Tableau 10 at 18.1 (red/pink), Okabe–Ito at
+// 21.7, Tol Muted at 15.0 (wine/purple, as published).
+func TestSeriesDistinct(t *testing.T) {
 	t.Parallel()
 
-	// Control: the floor rejects the former light pink #FF5365 next to
-	// Tableau red.
-	if d := ciede2000(lab(hexRGB(0xE15759)), lab(hexRGB(0xFF5365))); d >= canonicalFloor[Tableau10] {
-		t.Fatalf("control: red/pink ΔE00 %.1f ≥ %v", d, canonicalFloor[Tableau10])
+	// Control: the floor rejects the former darkened light pink #FF5365
+	// next to Tableau red.
+	if d := ciede2000(lab(hexRGB(0xE15759)), lab(hexRGB(0xFF5365))); d >= minDeltaE {
+		t.Fatalf("control: red/pink ΔE00 %.1f ≥ %d", d, minDeltaE)
 	}
 
 	for _, p := range Palettes() {
 		n := canonicalCount[p]
 		for _, th := range []Theme{Light, Dark} {
-			cs := Categorical(p, th)
+			cs := fillsOf(p, th)
 
-			if d, i, j := minDistance(cs[:n], lab); d < canonicalFloor[p] {
-				t.Errorf("%s theme %d colours %d and %d: ΔE00 %.1f < %v", p.Name(), th, i, j, d, canonicalFloor[p])
+			if d, i, j := minDistance(cs[:n], lab); d < minDeltaE {
+				t.Errorf("%s theme %d colours %d and %d: ΔE00 %.1f < %d", p.Name(), th, i, j, d, minDeltaE)
 			}
 
 			for x := n; x < len(cs); x++ {
@@ -291,34 +365,37 @@ func TestCategoricalDistinct(t *testing.T) {
 	}
 }
 
-// cvdFloor is the smallest ΔE00 allowed between the source colours of a
+// cvdFloor is the smallest ΔE00 allowed between the source fills of a
 // colour-blind safe palette under simulated deuteranopia and protanopia,
-// per theme, measured and rounded down. Light is lower: darkening
-// yellow, orange and sky blue to 3:1 on white brings their lightness
-// together, which is what dichromats rely on.
-var cvdFloor = map[Palette][2]float64{
-	OkabeIto: {Light: 5, Dark: 11},
-	TolMuted: {Light: 4, Dark: 11},
-}
+// on both themes: the published palettes' own minima (Okabe–Ito 11.61,
+// orange/yellow under deuteranopia; Tol Muted 11.797, indigo/wine
+// under protanopia), rounded down to 0.1.
+var cvdFloor = map[Palette]float64{OkabeIto: 11.6, TolMuted: 11.7}
 
-func TestCategoricalColourBlind(t *testing.T) {
+func TestSeriesColourBlind(t *testing.T) {
 	t.Parallel()
 
 	sims := map[string][3][3]float64{"deuteranopia": deuteranopia, "protanopia": protanopia}
 
-	// Control: Tableau 10 red and green look alike to a deuteranope.
-	tab := Categorical(Tableau10, Dark)
+	// Controls: Tableau 10 red and green look alike to a deuteranope;
+	// Okabe–Ito yellow darkened to 3:1 on white (#A09829) falls far below
+	// the floor next to vermillion.
+	tab := fillsOf(Tableau10, Dark)
 	if d := ciede2000(simulate(tab[2], deuteranopia), simulate(tab[4], deuteranopia)); d >= 5 {
 		t.Fatalf("control: Tableau red/green under deuteranopia ΔE00 %.1f, want < 5", d)
 	}
 
-	for p, floors := range cvdFloor {
+	if d := ciede2000(simulate(hexRGB(0xA09829), deuteranopia), simulate(hexRGB(0xD55E00), deuteranopia)); d >= cvdFloor[OkabeIto] {
+		t.Fatalf("control: darkened yellow/vermillion ΔE00 %.1f, want < %v", d, cvdFloor[OkabeIto])
+	}
+
+	for p, floor := range cvdFloor {
 		for _, th := range []Theme{Light, Dark} {
-			cs := Categorical(p, th)
+			cs := fillsOf(p, th)
 			for name, m := range sims {
 				see := func(c RGB) [3]float64 { return simulate(c, m) }
-				if d, i, j := minDistance(cs[:canonicalCount[p]], see); d < floors[th] {
-					t.Errorf("%s theme %d %s: colours %d and %d ΔE00 %.1f < %v", p.Name(), th, name, i, j, d, floors[th])
+				if d, i, j := minDistance(cs[:canonicalCount[p]], see); d < floor {
+					t.Errorf("%s theme %d %s: colours %d and %d ΔE00 %.2f < %v", p.Name(), th, name, i, j, d, floor)
 				}
 			}
 		}
