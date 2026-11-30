@@ -1181,12 +1181,15 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - The user accepted these fixed forms, saving preview styles per table and Reset Interface clearing styles (plan D1, D4, D5; 2026-11-30). Each per-format option (decimals, units, currency) becomes an optional field of the saved spec, so adding a submenu needs no migration.
   - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
   - Timing: allocations per formatted cell are 13–39 for the numeric formats (`go test -bench FormatterText ./internal/colstyle`). In the test VM a 48-line, 12-column viewport with every column formatted drew in 1.12× the raw time. Wall-clock numbers on Apple silicon are still owed: `go test -run x -bench Formatter -count 10 ./internal/colstyle` on a pinned idle P-core.
-- **Background colour scales for result columns** (requested 2026-11-29): the same column-title menu gains Background ›, with two choices for numeric columns. Both colour cells on a green–yellow–red gradient:
+- **Background colour scales for result columns** (requested 2026-11-29; done 2026-11-30 on branch `rv/columns`): the column-title menu gains Background ›, with None and two scales for numeric columns, array leaves included. Both colour cells on the theme's green–yellow–red stops:
   - **Gradient Percentiles (10-50-90):** green at the 10th percentile, yellow at the median, red at the 90th; values beyond the ends keep the end colours.
   - **Gradient Min-Avg-Max:** green at the minimum, yellow at the mean, red at the maximum.
-  - Like formats, a background is for the GUI only and never reaches exported data. NULLs and values that are not numbers stay uncoloured.
-  - The percentiles and the mean come from a bounded pass over the rows the grid holds, off the main thread; a result larger than that bound says that the scale covers only the rows read.
-  - Still to decide: whether the scale can be reversed (red for low values), how the colours read in light and dark themes and with selected rows, and whether the choice is remembered with the column's format.
+  - Like formats, a background is for the GUI only and never reaches copies or exported data. NULLs and values that are not finite stay uncoloured.
+  - The stops come from the theme (`[light.scale]` and `[dark.scale]`, Tableau 10 by default, with dark variants that keep label text at 4.5:1). They follow appearance and theme changes. Cells are drawn in 64 steps (32 per half of the gradient), so a grid needs at most 64 colours.
+  - The anchors come from `internal/colorscale`, shared with the charts branch, over one `ScanRows` pass of the rows the grid holds, off the main thread. While rows arrive the scan runs again when they grew by 10%, no sooner than max(1 s, 4 × the last scan), and once when loading ends. The status line says "colours from N of M rows" while rows are missing, and "colours from the first 1,048,576 values" when a column has more than a scale reads.
+  - A selected row hides its fills, so the native selection highlight shows whole, focused or not.
+  - At most 16 columns of a grid are coloured; the menu says so past that. The background is saved with the column's format and alignment.
+  - Later: a checkable "Reverse Colours" item (red for low values), an optional field of the saved background.
 - **Sortable result columns** (requested 2026-11-29): clicking a column title in the results grid sorts by that column, ascending then descending, with the usual arrow in the title; a third click, or a menu item, returns to the server's order.
   - Sorting is local and changes only the view; it never edits the SQL or reruns the query, and export keeps the server's order (to confirm).
   - Three tiers by the result's size (decided 2026-11-29):
