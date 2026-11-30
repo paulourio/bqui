@@ -235,12 +235,17 @@ func TestCatchUpOffersOnlyWorthwhileGains(t *testing.T) {
 	p, other := cutPane(t, b, 40<<20)
 	shown := p.shown.Rows.Charted
 
-	// Free 1 MiB: some rows could be added, but not enough to be worth it.
-	other.resize(other.reserved() + b.available() - 1<<20)
+	// Free 2 MiB: some rows could be added, but fewer than the minimum
+	// gain (the rule, not the room, says no).
+	other.resize(other.reserved() + b.available() - 2<<20)
+
+	if rows, _ := p.t.catchUpTarget(p.shown, b.available()+p.shown.mem.reserved()); rows <= shown || rows-shown >= shown/16 {
+		t.Fatalf("set-up: 2 MiB would chart %d rows beside %d", rows, shown)
+	}
 
 	cu, freed := p.t.CanChartMore(p.shown)
 	if cu != nil {
-		t.Fatalf("offered %d rows for a %d-row chart with 1 MiB free", cu.Rows(), shown)
+		t.Fatalf("offered %d rows for a %d-row chart with 2 MiB free", cu.Rows(), shown)
 	}
 
 	// Control: the same check with room enough to finish.
@@ -255,6 +260,27 @@ func TestCatchUpOffersOnlyWorthwhileGains(t *testing.T) {
 	cu, _ = p.t.CanChartMore(p.shown)
 	if cu == nil || cu.Rows() <= shown {
 		t.Fatal("no catch-up offered with the budget free")
+	}
+
+	// The shown chart's memory counts as the catch-up's own: with free
+	// memory of exactly what it reserved beyond that, the whole chart is
+	// still offered.
+	extra := cu.room.reserved()
+	cu.Cancel()
+
+	exact := b.newHold()
+	exact.reserve(b.available() - extra)
+
+	if cu, _ = p.t.CanChartMore(p.shown); cu == nil || cu.Rows() != MaxRows {
+		t.Fatalf("free = the catch-up's extra %d: offered %v", extra, cu)
+	}
+
+	cu.Cancel()
+	exact.drop()
+
+	cu, _ = p.t.CanChartMore(p.shown)
+	if cu == nil {
+		t.Fatal("no catch-up after the cancel")
 	}
 
 	used := b.inUse()
