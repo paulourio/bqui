@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	jsonLineRunes = 4096             // a line shows this many characters, then a note
-	copyAllCap    = app.MaxCopyBytes // Copy All as NDJSON stops here (use export)
+	jsonLineRunes = 4096 // a line shows this many characters, then a note
 	jsonMinWidth  = 600.0
 	jsonColMinW   = 200.0
 	// jsonOtherEm bounds the width of a non-ASCII rune in the mono cell
@@ -389,7 +388,7 @@ func (p *JSONPane) copyRows(rows []int) string {
 	return string(b)
 }
 
-// copyAll copies every row as NDJSON, up to copyAllCap.
+// copyAll copies every row as NDJSON, up to app.MaxCopyBytes.
 func (p *JSONPane) copyAll() {
 	if p.grid == nil {
 		return
@@ -400,7 +399,7 @@ func (p *JSONPane) copyAll() {
 	for i := range p.rows {
 		b = append(append(b, p.rowJSON(i)...), '\n')
 
-		if len(b) > copyAllCap {
+		if len(b) > app.MaxCopyBytes {
 			p.s.status("Copy All stopped at " + app.Count(uint64(i+1)) + " rows (" + app.MaxCopyLabel + "); use Export for the full result.")
 			appkit.CopyToPasteboard(string(b))
 
