@@ -54,6 +54,28 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 bqui also reads `[ui]` keys from the bqlang user file: editor options, the spill limit and
 how many query snapshots to keep. [docs/settings.md](docs/settings.md) lists them.
 
+## Verbose log
+
+When bqui freezes or loads slowly, launch one instance in verbose mode:
+
+```sh
+open -n --env BQUI_LOG=debug /Applications/bqui.app
+```
+
+The file `bqui.log` then also records:
+
+- Each launch step and its time since start.
+- Each network connection: dial time, the first reply, a warning when a reply is still
+  missing after 5 seconds, and connections closed without one. Through an HTTP proxy, the
+  log names the target host and says whether the proxy or the server is not answering.
+- Slow and failed token requests, and the Storage Read API's connection states.
+- For a main-thread stall, a native stack sample in `stall-<time>.txt` next to the log.
+  bqui takes at most 3 samples per launch and keeps the 10 newest files.
+
+The log never contains request headers or tokens. The `--verbose` flag does the same.
+Without it, bqui installs none of these hooks. It only reports main-thread stalls longer
+than one second, from launch on.
+
 ## Build and test
 
 Everything cross-compiles from Linux with `CGO_ENABLED=0`:

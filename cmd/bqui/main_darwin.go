@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/catalog"
 	"google.golang.org/api/option"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -26,6 +27,7 @@ import (
 	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/fakeacp"
 	"github.com/paulourio/bqui/internal/logs"
+	"github.com/paulourio/bqui/internal/netlog"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/smoke"
 	"github.com/paulourio/bqui/internal/store"
@@ -70,7 +72,11 @@ func main() {
 	resetState := flag.Bool("reset-state", false, "start with the default layout, forgetting the saved one (queries and settings are kept)")
 	smokeRestore := flag.String("smoke-restore", "", "with --smoke-test: run a restore test phase ('save', then 'check' or 'safe' on the state it left)")
 	profile := flag.Bool("profile", false, "with --smoke-test: run the profiling workload instead of the smoke checks")
+	verbose := flag.Bool("verbose", os.Getenv("BQUI_LOG") == "debug",
+		"log launch steps, network connections, token timings and native samples of main-thread stalls (also BQUI_LOG=debug)")
 	flag.Parse()
+
+	launched := time.Now()
 
 	startBootProfile(*profile, *smokeDir)
 
@@ -84,16 +90,10 @@ func main() {
 
 	// AppKit's terminate calls exit(): deferred calls never run, so the
 	// terminate hook closes the logs.
-	closeLogs := func() {}
+	closeLogs := startLogging(*smokeDir != "", *verbose, *fake)
 
-	if *smokeDir == "" {
-		if dir, err := logs.DefaultDir(); err == nil {
-			if c, err := logs.Setup(dir); err == nil {
-				closeLogs = c
-			}
-		}
-
-		slog.Default().Info("bqui", "version", version, "fake", *fake)
+	step := func(name string) {
+		slog.Default().Debug("launch", "step", name, "t", time.Since(launched).Round(time.Millisecond))
 	}
 
 	if !*fake {
@@ -107,10 +107,11 @@ func main() {
 	defer closeDB()
 
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
+	step("local state open")
 
 	var bqui *ui.App
 
-	backends, err := newBackends(*fake, func() string { return bqui.BillingProject() })
+	backends, err := newBackends(*fake, *verbose, func() string { return bqui.BillingProject() })
 	if err != nil {
 		fatal(err)
 	}
@@ -151,6 +152,8 @@ func main() {
 			fatal(err)
 		}
 
+		step("window built")
+
 		shell := bqui.Main()
 
 		appkit.SetDelegate(bqui.NSApp, &appkit.AppDelegate{
@@ -168,9 +171,15 @@ func main() {
 			},
 			DidBecomeActive: bqui.DidBecomeActive,
 			DidFinishLaunching: func() {
+				step("finished launching")
 				shell.ResolveBillingProject()
 				bqui.ApplyUserSettings()
-				ui.WatchStalls(slog.Default())
+
+				if *smokeDir != "" {
+					// Smoke runs keep stall reports for the checks
+					// themselves, not for building the window.
+					ui.WatchStalls(slog.Default(), nil)
+				}
 				// A launch that gets this far without crashing or hanging
 				// restores everything next time.
 				time.AfterFunc(launchGrace, state.Started)
@@ -183,6 +192,66 @@ func main() {
 
 		appkit.Run(bqui.NSApp)
 	})
+}
+
+// startLogging opens the log file and starts the stall watchdog, at
+// once, so a launch that freezes while building the window is caught
+// too; verbose mode adds its network log and stall samples. Smoke runs
+// log nothing here (they start the watchdog once launched). It returns
+// the func that closes the log.
+func startLogging(smokeRun, verbose, fake bool) func() {
+	if smokeRun {
+		return func() {}
+	}
+
+	closeLogs := func() {}
+
+	dir, err := logs.DefaultDir()
+	if err == nil {
+		if c, err := logs.Setup(dir, logLevel(verbose)); err == nil {
+			closeLogs = c
+		}
+	}
+
+	slog.Default().Info("bqui", "version", version, "fake", fake, "verbose", verbose)
+	ui.WatchStalls(slog.Default(), startVerbose(verbose, dir))
+
+	return closeLogs
+}
+
+func logLevel(verbose bool) slog.Level {
+	if verbose {
+		return slog.LevelDebug
+	}
+
+	return slog.LevelInfo
+}
+
+// startVerbose turns on verbose mode's network log (before any client
+// exists) and returns the watchdog's stall hook, which samples the
+// process into logDir. Without verbose it installs nothing and returns
+// nil.
+func startVerbose(verbose bool, logDir string) func() {
+	if !verbose {
+		return nil
+	}
+
+	log := slog.Default()
+	if err := netlog.Enable(log); err != nil {
+		log.Warn("verbose: no network log", "err", err)
+	}
+
+	if logDir == "" {
+		return nil
+	}
+
+	sampler := logs.NewSampler(logDir, log)
+
+	return func() {
+		if path := sampler.Sample(); path != "" {
+			log.Info("sampling the stalled main thread", "file", path)
+		}
+	}
 }
 
 // startSmoke runs the smoke test, a restore test phase, or the profiling
@@ -239,7 +308,8 @@ type backends struct {
 
 // newBackends wires BigQuery (REST + Storage Read API) or the fixture fake.
 // billing is read when a Storage Read session opens (any goroutine).
-func newBackends(fake bool, billing func() string) (backends, error) {
+// verbose logs token timings.
+func newBackends(fake, verbose bool, billing func() string) (backends, error) {
 	if fake {
 		f := &app.FakeBackend{Latency: fakeLatency}
 
@@ -248,7 +318,12 @@ func newBackends(fake bool, billing func() string) (backends, error) {
 
 	ctx := context.Background()
 
-	client, err := bq.New(ctx, bq.Options{})
+	var opts bq.Options
+	if verbose {
+		opts.TokenProvider = bq.LogTokens(catalog.NewDefaultTokenProvider(bq.ScopeCloudPlatform), slog.Default())
+	}
+
+	client, err := bq.New(ctx, opts)
 	if err != nil {
 		return backends{}, err
 	}
