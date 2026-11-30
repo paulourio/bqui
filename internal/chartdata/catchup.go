@@ -3,6 +3,8 @@ package chartdata
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"runtime"
 	"sort"
 )
 
@@ -12,7 +14,11 @@ const minGainBytes = 4 << 20
 
 // CatchUp is a catch-up rebuild the chart budget already holds the room
 // for: CanChartMore reserved it, so no other pane can count the same
-// bytes. Run it with Build, or give its room back with Cancel.
+// bytes. Run it with Build, or give its room back with Cancel. Its table
+// owns it: Table.Release, a newer CanChartMore and an Extend outside the
+// catch-up cancel it, so an abandoned catch-up never keeps its room past
+// its table. A catch-up dropped while its table lives is cancelled when
+// collected, with a warning: that is a missing Cancel.
 type CatchUp struct {
 	t     *Table
 	shown *Chart
@@ -36,18 +42,19 @@ var errCatchUpUsed = errors.New("chartdata: the catch-up was used already")
 // hovered from here on (keep only its lines until the swap); releasing
 // it afterwards is a no-op. Off the main thread, like Extend and Build.
 func (cu *CatchUp) Build(ctx context.Context, r Resolved, o Options) (*Chart, error) {
-	if cu.done {
-		return nil, errCatchUpUsed
+	if cu.done || !cu.t.pending.CompareAndSwap(cu.room, nil) {
+		return nil, errCatchUpUsed // used, cancelled, or superseded
 	}
 
 	cu.done = true
 	t := cu.t
 
+	var lent int64 // the shown chart's memory, lent to the build
+
 	if cu.shown != nil && cu.shown.mem != nil {
-		n := cu.shown.mem.reserved()
-		cu.shown.mem.move(t.mem, n)
-		cu.shown.mem.drop() // holds nothing now: returns nothing, wakes no one
-		t.spare += n
+		lent = cu.shown.mem.reserved()
+		cu.shown.mem.move(t.mem, lent)
+		t.spare += lent
 	}
 
 	n := cu.room.reserved()
@@ -55,21 +62,76 @@ func (cu *CatchUp) Build(ctx context.Context, r Resolved, o Options) (*Chart, er
 	cu.room.drop()
 	t.spare += n
 
-	defer t.returnSpare()
+	c, err := cu.extendAndBuild(ctx, r, o)
+	if err != nil {
+		cu.giveBack(lent)
 
-	if err := t.Extend(ctx); err != nil {
 		return nil, err
 	}
 
-	return Build(ctx, t, r, o)
+	if cu.shown != nil && cu.shown.mem != nil {
+		cu.shown.mem.drop() // holds nothing now: returns nothing, wakes no one
+	}
+
+	t.returnSpare()
+
+	return c, nil
 }
 
-// Cancel gives the catch-up's reserved room back to the budget.
+func (cu *CatchUp) extendAndBuild(ctx context.Context, r Resolved, o Options) (*Chart, error) {
+	if err := cu.t.extend(ctx); err != nil {
+		return nil, err
+	}
+
+	return Build(ctx, cu.t, r, o)
+}
+
+// giveBack returns the lent memory to the shown chart after a failed
+// build: the chart stays on screen, so its memory stays counted. What
+// the table spent of it on rows is counted again over the budget's top
+// until the pane drops one of them.
+func (cu *CatchUp) giveBack(lent int64) {
+	t := cu.t
+
+	if cu.shown != nil && cu.shown.mem != nil && lent > 0 {
+		back := min(t.spare, lent)
+		t.mem.move(cu.shown.mem, back)
+		t.spare -= back
+
+		if back < lent {
+			cu.shown.mem.resize(lent)
+		}
+	}
+
+	t.returnSpare()
+}
+
+// Cancel gives the catch-up's reserved room back to the budget. It is
+// idempotent.
 func (cu *CatchUp) Cancel() {
 	if !cu.done {
 		cu.done = true
+		cu.t.pending.CompareAndSwap(cu.room, nil)
 		cu.room.drop()
 	}
+}
+
+// cancelPending drops the room of t's outstanding catch-up, if any. Safe
+// from any goroutine.
+func (t *Table) cancelPending() {
+	if h := t.pending.Swap(nil); h != nil {
+		h.drop()
+	}
+}
+
+// leakedCatchUp is the GC backstop of a catch-up dropped without Build
+// or Cancel.
+func leakedCatchUp(h *hold) {
+	if h.reserved() > 0 {
+		slog.Default().Warn("chartdata: a catch-up was dropped without Cancel; its room returns now", "bytes", h.reserved())
+	}
+
+	h.drop()
 }
 
 // blocks is the number of row blocks t holds.
@@ -116,6 +178,7 @@ func (t *Table) returnSpare() {
 // O(log rows) need estimates plus the budget's lock.
 func (t *Table) CanChartMore(c *Chart) (*CatchUp, <-chan struct{}) {
 	b := t.mem.b
+	t.cancelPending() // a newer question supersedes the last offer
 	freed := b.freedChan()
 
 	if t.released.Load() || t.limit == 0 || c == nil {
@@ -135,6 +198,15 @@ func (t *Table) CanChartMore(c *Chart) (*CatchUp, <-chan struct{}) {
 	cu := &CatchUp{t: t, shown: c, room: b.newHold(), rows: rows}
 	if !cu.room.reserve(max(extra-own, 0)) {
 		return nil, freed // another pane took the room meanwhile
+	}
+
+	t.pending.Store(cu.room)
+	runtime.AddCleanup(cu, leakedCatchUp, cu.room)
+
+	if t.released.Load() { // released meanwhile: Release may have missed it
+		t.cancelPending()
+
+		return nil, freed
 	}
 
 	return cu, freed

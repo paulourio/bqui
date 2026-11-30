@@ -113,7 +113,8 @@ type Table struct {
 	class XClass
 	agg   Agg
 
-	released atomic.Bool // set by Release from any goroutine
+	released atomic.Bool          // set by Release from any goroutine
+	pending  atomic.Pointer[hold] // the room of the outstanding CatchUp
 }
 
 // ErrReleased is what Extend and Build return for a released table.
@@ -258,6 +259,7 @@ func (t *Table) Bytes() int64 { return t.mem.reserved() }
 // next row). Drop the table after releasing it.
 func (t *Table) Release() {
 	t.released.Store(true)
+	t.cancelPending()
 	t.mem.drop()
 }
 
@@ -284,6 +286,12 @@ func (t *Table) freeIfReleased() bool {
 // the new rows: off the main thread. A grid error (results.ErrClosed
 // after the run closed) is returned; the rows read before it stay.
 func (t *Table) Extend(ctx context.Context) error {
+	t.cancelPending() // reading on outside the catch-up supersedes it
+
+	return t.extend(ctx)
+}
+
+func (t *Table) extend(ctx context.Context) error {
 	if t.freeIfReleased() {
 		return ErrReleased
 	}
