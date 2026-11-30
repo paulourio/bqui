@@ -133,7 +133,7 @@ func chartFlow(s *ui.Shell, dir string) chartResult {
 		func() error { return chartRunning(s, &r) },
 		func() error { return chartFailed(s, &r) },
 		func() error { return chartThrottle(s, &r) },
-		func() error { return chartPersist(s, q, other, &r) },
+		func() error { return chartPersist(s, dir, q, other, &r) },
 		func() error { return chartPalette(s, dir, &r) },
 		func() error { return chartReset(s, q, &r) },
 	}
@@ -682,7 +682,7 @@ func chartThrottle(s *ui.Shell, r *chartResult) error {
 // chartPersist: picks of the open query are stored and come back after
 // another query's run; Duplicate copies them; a run opened from History
 // uses them; frame bounds hold for a long line.
-func chartPersist(s *ui.Shell, q, other store.Query, r *chartResult) error {
+func chartPersist(s *ui.Shell, dir string, q, other store.Query, r *chartResult) error {
 	want := chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}, Agg: chartdata.Avg}
 
 	onMain(func() { s.OpenLibraryQuery(q.Path) })
@@ -717,7 +717,7 @@ func chartPersist(s *ui.Shell, q, other store.Query, r *chartResult) error {
 	chartDuplicate(s, q, want, r)
 	chartHistory(s, id, want, r)
 
-	return chartFrameBounds(s, r)
+	return chartFrameBounds(s, dir, r)
 }
 
 func waitStored(s *ui.Shell, id string, want chartdata.Picks) bool {
@@ -775,8 +775,9 @@ func chartHistory(s *ui.Shell, id string, want chartdata.Picks, r *chartResult) 
 	})
 }
 
-// chartFrameBounds draws a line of 5,000 points and counts the marks.
-func chartFrameBounds(s *ui.Shell, r *chartResult) error {
+// chartFrameBounds draws a line of 5,000 points and counts the marks,
+// with screenshots of its two series and their hover.
+func chartFrameBounds(s *ui.Shell, dir string, r *chartResult) error {
 	if err := chartRun(s, chartLongSQL); err != nil {
 		return err
 	}
@@ -797,6 +798,13 @@ func chartFrameBounds(s *ui.Shell, r *chartResult) error {
 		renderChart(s)
 		f := s.Chart.Frame()
 		r.FramePoints, r.FrameRects = f.Points, f.Rects
+
+		// Two series in Tableau 10: total is orange, cased on light (a
+		// 1 pt fill in a 2 pt casing); then the hover over both.
+		chartShots(s, dir, "pane-chart-line-2series", r.shot)
+		hoverAt(s, plotPoint(s, 0.4))
+		chartShots(s, dir, "pane-chart-hover-2series", r.shot)
+		s.Chart.MouseExited()
 
 		if c != nil {
 			cols := int(f.Plot.Size.Width) + 2
