@@ -528,7 +528,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 	fields := results.FieldsFromREST(res.Schema.Fields)
 
-	rows, err := bq.NewRowDecoder(res.Schema.Fields).Decode(res.RawRows)
+	// Count the first page without decoding it: only an inline result
+	// shows these rows. Storage results read the destination table, and
+	// the REST sink checks the page as it counts its lines.
+	inline, err := bq.CountRows(res.RawRows)
 	if err != nil {
 		return err
 	}
@@ -536,8 +539,8 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	r.update(func(s *RunSnapshot) { s.TotalRows = int64(res.TotalRows) }) //nolint:gosec // row counts fit int64
 
 	switch {
-	case !res.RowsSkipped && uint64(len(rows)) >= res.TotalRows:
-		return rn.memoryResult(r, fields, rows, "inline")
+	case !res.RowsSkipped && uint64(inline) >= res.TotalRows: //nolint:gosec // a count is never negative
+		return rn.inlineResult(r, fields, res)
 	case rn.opts.Storage != nil && res.Destination != nil:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
 	case res.Job != nil && res.RowsSkipped:
@@ -551,8 +554,18 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	case res.Job != nil:
 		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), res.RawRows, res.PageToken)
 	default:
-		return rn.memoryResult(r, fields, rows, "inline")
+		return rn.inlineResult(r, fields, res)
 	}
+}
+
+// inlineResult shows the first page as the whole result.
+func (rn *Runner) inlineResult(r *Run, fields []results.Field, res *bq.QueryResult) error {
+	rows, err := bq.NewRowDecoder(res.Schema.Fields).Decode(res.RawRows)
+	if err != nil {
+		return err
+	}
+
+	return rn.memoryResult(r, fields, rows, "inline")
 }
 
 func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, source string) error {
