@@ -900,23 +900,25 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Pre-existing failure: fixed** in bqlang v1.3.0, which pins the test's clock (`3a89803`).
 
 **Deferred follow-ups**
-- **Results: done in the 2026-11-29 round** (branch `rv/results-perf`). The host figures are allocation counts from `benchstat` over 6 runs, base `7801b06`. The VM figures come from one `make vm-profile` run.
-  - Storage chunks stay Arrow records in the grid cache, and the grid builds rows in blocks of at most 64 when they are read.
-    - A cold 48-line viewport on a 10k-row batch costs 3,024 allocations instead of 256,471.
-    - A random miss in a 100k-row batch costs 1,903 instead of 365,726.
-    - Batches are no longer split, so a full scan of a 100k-row batch decodes the record once instead of 7 times and allocates 73 MB instead of 179 MB.
-    - In the VM, `scroll-random-storage` decodes 49 batches instead of 207 and holds all 50 in 71 MB instead of 23 in 133 MB. The `json-storage` phase decodes none instead of 173.
-  - REST ingest counts lines from the JSON (`RowDecoder.LineCounts`): one 10k-row page costs 274 allocations instead of 246,639.
-  - The fake backend serves raw pages: 22 allocations per 10k-row page instead of 834,133. The VM `query` phase allocates 0.30 million objects and 151 MB instead of 21.9 million and 1,727 MB.
-  - The `jobs.query` first page stays raw, and only an inline result decodes it: 26,363 allocations for 1,000 nested rows instead of 151,378.
+- **Results: done in the 2026-11-29 round** (branch `rv/results-perf`).
+  - Sources. Host figures come from one `benchstat` run over 6 counts (base `7801b06` against `c384934`, which drops fully read records; benchmarks in the chain's `ab/app/zz_ab_test.go`, results in `ab/out4`). VM figures come from one `make vm-profile` run at `c87718a`, before the record drop and the body cap. Bytes are in MiB throughout; no timing is claimed.
+  - Storage chunks stay Arrow records in the grid cache, and the grid builds rows in blocks of at most 64 when they are read. Once every block is built, the chunk drops its record and holds only its rows.
+    - A cold 48-line viewport on a 10k-row batch costs 3,024 allocations and 1.9 MiB instead of 256,471 and 7.3 MiB.
+    - A random miss in a 100k-row batch costs 1,903 allocations instead of 365,727.
+    - Batches are no longer split, so a full scan of a 100k-row batch decodes the record once instead of 7 times and allocates 72.8 MiB instead of 179.4 MiB.
+    - With 20 fully read batches, random viewports cost what they cost on the base: 554 allocations, 110 MiB of cache, no loads. With 48 batches, which pass the cache budget, they cost 1,821 allocations instead of 154,179.
+    - In the VM, `scroll-random-storage` decodes 49 batches instead of 207 and holds all 50 in 67.5 MiB instead of 23 in 126.5 MiB. The `json-storage` phase decodes none instead of 173.
+  - REST ingest counts lines from the JSON (`RowDecoder.LineCounts`): one 10k-row page costs 274 allocations and 4.5 MiB instead of 246,640 and 10.3 MiB.
+  - The fake backend serves raw pages: 22 allocations and 4.6 MiB per 10k-row page instead of 834,136 and 77.5 MiB. The VM `query` phase allocates 0.30 million objects and 151 MiB instead of 21.9 million and 1,727 MiB.
+  - The `jobs.query` first page stays raw, and only an inline result decodes it: 26,360 allocations and 2.0 MiB for 1,000 nested rows instead of 151,370 and 8.1 MiB.
   - The fakes format NUMERIC alike, and the parity test compares every line. The decode counter covers record decodes, and profiles report `chunk_loads`.
-  - Regimes that cost more:
-    - A fully read record chunk keeps its record and its rows. With 20 fully read batches the cache holds 125 MiB instead of 110 and starts to evict. Random viewports then cost 729 allocations instead of 554, and 0.05 loads per viewport instead of none.
-    - For huge rows the overhead is the whole record: the big-row layout probe caches 42 MB instead of 21 MB for a 20 MB value. Dropping the record once all its blocks are built would remove both regimes; it is not done yet.
-    - The first read of a block costs about 25 allocations per row. That cost moved from the first decode of the batch to the first time the block is shown.
+  - Every BigQuery REST response body is capped at 128 MiB (`bq.MaxResponseBytes`), through the transport the generated service and the raw requests share: result and tabledata pages, `jobs.query` answers, polls and the metadata calls. A larger body fails with an error that names the limit and points to Export or the Storage Read API; nothing is cut. A `jobs.query` answer that names a job leaves its rows to the destination table instead when Storage is on. Error bodies are cut at 1 MiB.
+  - Regimes that still cost more:
+    - The first read of a block costs about 25 allocations per row. That cost moved from the first decode of the batch to the first time the block is shown. Random viewports over blocks not yet built cost 2,539 allocations and 63.7 KiB instead of 553 and 20.1 KiB, though the base paid for those rows in its warm-up decode.
+    - The big-row probe (at `c384934`) caches the base's bytes plus 48 bytes of block table for every shape. Its peak heap rises 4% for the Storage `wide_sparse` timeline (254 to 265 MiB) and falls for the other nine. Peak heap depends on GC timing, so one run does not settle it.
     - A Storage run no longer fails on an unused first page that does not fit the schema.
-  - Pending: wall-clock time. CPU pressure (`some avg10`) was between 5 and 15 during the A/B, so no timing is claimed. Measure on an idle host, base `7801b06` against the tip: `make vm-profile PROFILE_ONLY=query,query-storage,scroll-seq-storage,scroll-random-storage,autofit-storage,copy-storage,json-storage`, then the same for `query,scroll-seq,scroll-random,autofit,copy,json`.
-  - Still open: decoding off the UI thread (revisit if `scroll-random-storage` op p95 stays above 16 ms), raw polls in `waitForResults`, and a byte cap on REST bodies.
+  - Pending: wall-clock time. CPU pressure (`some avg10`) was between 5 and 15 during the A/B. Measure on an idle host, base `7801b06` against the tip: `make vm-profile PROFILE_ONLY=query,query-storage,scroll-seq-storage,scroll-random-storage,autofit-storage,copy-storage,json-storage`, then the same for `query,scroll-seq,scroll-random,autofit,copy,json`.
+  - Still open: decoding off the UI thread (revisit if `scroll-random-storage` op p95 stays above 16 ms) and raw polls in `waitForResults`.
 - **objc:**
   - Fast paths for float arguments: no hot call site was measured.
   - Own callback trampolines. Callbacks still cost 1 to 3 allocations each through reflection, and the work needs arm64 assembly that cannot run here.
