@@ -84,6 +84,8 @@ func (g Gradient) Stops() [3]RGB { return g.stops }
 
 // Legend is "p10 = 12 · p50 = 48 · p90 = 310" (or min/avg/max), each
 // anchor formatted by format; a nil format prints the shortest decimal.
+// A formatted anchor that starts with "≈" (an approximation) takes that
+// sign in place of "=": "avg ≈ 541.7", not "avg = ≈541.7".
 func Legend(m Mode, a Anchors, format func(float64) string) string {
 	if format == nil {
 		format = func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
@@ -93,7 +95,12 @@ func Legend(m Mode, a Anchors, format func(float64) string) string {
 	parts := make([]string, len(names))
 
 	for i, n := range names {
-		parts[i] = n + " = " + format(a[i])
+		v, sign := format(a[i]), " = "
+		if rest, ok := strings.CutPrefix(v, "≈"); ok {
+			v, sign = strings.TrimLeft(rest, " "), " ≈ "
+		}
+
+		parts[i] = n + sign + v
 	}
 
 	return strings.Join(parts, " · ")

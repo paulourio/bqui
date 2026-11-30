@@ -143,4 +143,26 @@ func TestLegend(t *testing.T) {
 	if got, want := Legend(MinAvgMax, Anchors{-1, 0.5, 2}, nil), "min = -1 · avg = 0.5 · max = 2"; got != want {
 		t.Errorf("Legend = %q, want %q", got, want)
 	}
+
+	// An approximate anchor ("≈541.7", or "≈ 541.7") takes "≈" as its
+	// sign; exact anchors keep "=".
+	approx := func(v float64) string {
+		if v == 541.66 {
+			return "≈541.7"
+		}
+
+		if v == 9e9 {
+			return "≈ 9B"
+		}
+
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	}
+
+	if got, want := Legend(MinAvgMax, Anchors{3, 541.66, 9e9}, approx), "min = 3 · avg ≈ 541.7 · max ≈ 9B"; got != want {
+		t.Errorf("Legend = %q, want %q", got, want)
+	}
+
+	if got, want := Legend(Percentiles, Anchors{541.66, 600, 700}, approx), "p10 ≈ 541.7 · p50 = 600 · p90 = 700"; got != want {
+		t.Errorf("Legend = %q, want %q", got, want)
+	}
 }
