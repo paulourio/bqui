@@ -92,6 +92,41 @@ func heatStops(t *theme.Theme, dark bool) [3]colorscale.RGB {
 	return out
 }
 
+// heatMinScale is the lowest backing scale a heatmap's image is drawn
+// at to fit appkit.MaxImagePixels: a quarter of a pixel a point. A plot
+// that needs less is not drawn, with a note.
+const heatMinScale = 0.25
+
+// heatMaxPixels is appkit.MaxImagePixels, the most pixels a heatmap's
+// image has (this file builds on Linux, without appkit).
+const heatMaxPixels = 16 << 20
+
+// fitScale is the highest scale, at most scale, at which an image of
+// w × h points has at most heatMaxPixels pixels (each side rounded up);
+// 0 when that is below heatMinScale. O(1).
+func fitScale(w, h, scale float64) float64 {
+	px := func(s float64) float64 { return math.Ceil(w*s) * math.Ceil(h*s) }
+
+	if px(scale) <= heatMaxPixels {
+		return scale
+	}
+
+	s := math.Sqrt(heatMaxPixels / (w * h))
+	for range 8 { // the rounding up costs at most a pixel a side
+		if px(s) <= heatMaxPixels {
+			break
+		}
+
+		s *= 0.999
+	}
+
+	if s < heatMinScale || px(s) > heatMaxPixels {
+		return 0
+	}
+
+	return s
+}
+
 // heatMode is the colorscale mode of a heatmap's colour pick.
 func heatMode(h chartdata.HeatColors) colorscale.Mode {
 	if h == chartdata.GradientPercentiles {

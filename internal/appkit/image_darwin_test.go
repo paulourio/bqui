@@ -62,10 +62,26 @@ func TestRenderImageBounds(t *testing.T) {
 			}
 		}
 
+		if img := RenderImage(Size{Width: 10, Height: 10}, 0, draw); img != objc.Nil {
+			objc.Release(img)
+			t.Error("image at scale 0")
+		}
+
 		// Control: just under the cap.
 		img := RenderImage(Size{Width: 4096, Height: 4096}, 1, draw)
 		if img == objc.Nil || drawn != 1 {
 			t.Errorf("no image at the cap (drawn %d)", drawn)
+		}
+
+		objc.Release(img)
+
+		// Past the cap at 1×, under it at a lower scale: fewer pixels
+		// than points.
+		img = RenderImage(Size{Width: 8192, Height: 4096}, 0.5, draw)
+		rep := objc.Msg(objc.Msg(img, "representations"), "firstObject")
+
+		if img == objc.Nil || objc.Send[int64](rep, "pixelsWide") != 4096 || objc.Send[Size](img, "size").Width != 8192 {
+			t.Errorf("half-scale image: %v", img != objc.Nil)
 		}
 
 		objc.Release(img)

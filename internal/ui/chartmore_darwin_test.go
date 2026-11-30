@@ -360,3 +360,58 @@ func TestChartPaneLog10(t *testing.T) {
 		}
 	}
 }
+
+// A plot past appkit.MaxImagePixels gets its cells drawn once at a lower
+// scale (stretched); one too big even at heatMinScale gets no image, a
+// note naming the limit, and no retry on the next redraw (from the
+// review's probe: the window cannot grow past the VM's screen, so the
+// shown heatmap is laid out in a larger plot directly).
+func TestChartPaneHeatOverCap(t *testing.T) {
+	if heatMaxPixels != appkit.MaxImagePixels {
+		t.Fatalf("heatMaxPixels %d, appkit.MaxImagePixels %d", heatMaxPixels, appkit.MaxImagePixels)
+	}
+
+	s := newChartShell(t)
+	p := s.Chart
+	chartPicked(t, s, chartdata.Picks{Kind: chartdata.Heatmap, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier"})
+
+	type try struct {
+		img1, img2 objc.ID
+		renders    int
+		pixels     int64
+		noted      bool
+	}
+
+	at := func(side float64) (r try) {
+		onMain(t, func() {
+			c, _ := p.Built()
+			l := p.layout
+			l.plot.Size = appkit.Size{Width: side, Height: side}
+			l.bands = c.Bands(side)
+			l.rowH = side / float64(len(c.Series))
+
+			r0 := p.HeatRenders()
+			r.img1 = p.heatImage(c, l)
+			r.img2 = p.heatImage(c, l) // the next redraw
+			r.renders = p.HeatRenders() - r0
+			r.noted = slices.Contains(p.Notes(), heatTooLarge)
+
+			if r.img1 != objc.Nil {
+				rep := objc.Msg(objc.Msg(r.img1, "representations"), "firstObject")
+				r.pixels = objc.Send[int64](rep, "pixelsWide") * objc.Send[int64](rep, "pixelsHigh")
+			}
+		})
+
+		return r
+	}
+
+	big := at(4200) // 17.6 Mpx at 1×
+	if big.img1 == objc.Nil || big.img2 != big.img1 || big.renders != 1 || big.pixels > appkit.MaxImagePixels || big.noted {
+		t.Fatalf("4200² pt: image %v (same next %v), %d renders, %d px, noted %v", big.img1 != objc.Nil, big.img2 == big.img1, big.renders, big.pixels, big.noted)
+	}
+
+	huge := at(20000) // needs 0.2 px a point
+	if huge.img1 != objc.Nil || huge.renders != 1 || !huge.noted {
+		t.Fatalf("20000² pt: image %v, %d renders for two redraws, noted %v", huge.img1 != objc.Nil, huge.renders, huge.noted)
+	}
+}

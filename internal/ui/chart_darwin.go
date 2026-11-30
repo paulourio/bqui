@@ -494,13 +494,17 @@ func (p *ChartPane) sync() {
 	appkit.SetHidden(p.message, text == "")
 	appkit.SetHidden(p.auto, !auto)
 
-	notes := p.Notes()
-	joined := strings.Join(notes, " · ")
-	appkit.SetString(p.notes, joined)
-	objc.Msg(p.notes, "setToolTip:", objc.String(strings.Join(notes, "\n")))
-
+	p.showNotes()
 	p.tb.sync()
 	p.redraw()
+}
+
+// showNotes shows Notes in the notes line (its tooltip lists them one a
+// line).
+func (p *ChartPane) showNotes() {
+	notes := p.Notes()
+	appkit.SetString(p.notes, strings.Join(notes, " · "))
+	objc.Msg(p.notes, "setToolTip:", objc.String(strings.Join(notes, "\n")))
 }
 
 func (p *ChartPane) redraw() { appkit.SetNeedsDisplay(p.Canvas) }
@@ -539,23 +543,7 @@ func (p *ChartPane) Notes() []string {
 	var out []string
 
 	if c := p.shown; c != nil {
-		for _, n := range c.Notes {
-			out = append(out, n.Text)
-		}
-
-		if p.downsampled && c.Kind == chartdata.Line { // only lines draw the downsampled points
-			out = append(out, "downsampled")
-		}
-
-		if p.layout.ok && p.layout.chart == c {
-			if n, ok := p.layout.bands.Note(); ok {
-				out = append(out, n.Text)
-			}
-		}
-
-		if n := paletteNote(p.palette(), len(c.Series)); n != "" {
-			out = append(out, n)
-		}
+		out = p.chartNotes(c)
 	} else if p.resolved.NoChart == "" {
 		for _, n := range p.resolved.Notes {
 			out = append(out, n.Text)
@@ -568,6 +556,36 @@ func (p *ChartPane) Notes() []string {
 
 	if p.deferred != "" {
 		out = append(out, p.deferred)
+	}
+
+	return out
+}
+
+// chartNotes are the notes of the chart shown: its build's, its
+// layout's and the pane's for it.
+func (p *ChartPane) chartNotes(c *chartdata.Chart) []string {
+	out := make([]string, 0, len(c.Notes)+4)
+
+	for _, n := range c.Notes {
+		out = append(out, n.Text)
+	}
+
+	if p.downsampled && c.Kind == chartdata.Line { // only lines draw the downsampled points
+		out = append(out, "downsampled")
+	}
+
+	if p.layout.ok && p.layout.chart == c {
+		if n, ok := p.layout.bands.Note(); ok {
+			out = append(out, n.Text)
+		}
+	}
+
+	if n := paletteNote(p.palette(), len(c.Series)); n != "" {
+		out = append(out, n)
+	}
+
+	if c.Kind == chartdata.Heatmap {
+		out = append(out, p.heatNotes(c)...)
 	}
 
 	return out

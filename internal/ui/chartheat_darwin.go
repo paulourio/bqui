@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"fmt"
+
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
@@ -25,6 +27,10 @@ type heatCache struct {
 	key    heatKey
 	img    objc.ID
 	colors [heatSteps]objc.ID // retained, for the cells, legend and hover
+	// failed: the plot needs more pixels than appkit.MaxImagePixels even
+	// at heatMinScale; no image, a note, and no retry until the key
+	// changes.
+	failed bool
 	// renders counts the images drawn over the pane's life (kept by
 	// release), for smoke checks.
 	renders int
@@ -154,13 +160,24 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	size := appkit.Size{Width: l.bands.Step * float64(l.bands.Shown), Height: l.plot.Size.Height}
 	key := heatKey{chart: c, size: size, scale: backingScale(p.Canvas), anchors: a, stops: p.look.heatStops}
 
-	if p.heatImg.key == key && p.heatImg.img != objc.Nil {
+	if p.heatImg.key == key && (p.heatImg.img != objc.Nil || p.heatImg.failed) {
 		return p.heatImg.img
 	}
 
 	p.heatImg.release()
 	p.heatImg.key = key
 	p.heatImg.renders++
+
+	// Past the pixel cap the image is drawn at a lower scale and
+	// stretched (soft, not missing); a plot too big even for that gets a
+	// note instead.
+	scale := fitScale(size.Width, size.Height, key.scale)
+	if scale == 0 {
+		p.heatImg.failed = true
+		p.showNotes()
+
+		return objc.Nil
+	}
 
 	for k, rgb := range heatColors(key.stops) {
 		p.heatImg.colors[k] = objc.Retain(appkit.RGB(rgb.R, rgb.G, rgb.B, 1))
@@ -171,7 +188,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 		gap = 0.5
 	}
 
-	p.heatImg.img = appkit.RenderImage(size, key.scale, func() {
+	p.heatImg.img = appkit.RenderImage(size, scale, func() {
 		for r, s := range c.Series {
 			for g := range l.bands.Shown {
 				k, ok := heatStep(a, s.Values[g])
@@ -187,6 +204,20 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	})
 
 	return p.heatImg.img
+}
+
+// heatTooLarge is the note of a heatmap whose image cannot fit
+// appkit.MaxImagePixels.
+var heatTooLarge = fmt.Sprintf("Heatmap not drawn: the plot needs more than %d Mi image pixels", appkit.MaxImagePixels>>20)
+
+// heatNotes are the pane's own notes on heatmap c: its image too large
+// to draw.
+func (p *ChartPane) heatNotes(c *chartdata.Chart) []string {
+	if p.heatImg.failed && p.heatImg.key.chart == c {
+		return []string{heatTooLarge}
+	}
+
+	return nil
 }
 
 // HeatRenders counts the times the pane drew a heatmap's cells into

@@ -97,6 +97,27 @@ func TestHeatStops(t *testing.T) {
 	}
 }
 
+// A plot past the pixel cap is drawn at the highest scale that fits it,
+// and not at all below heatMinScale.
+func TestFitScale(t *testing.T) {
+	const most = heatMaxPixels
+
+	if s := fitScale(1500, 800, 2); s != 2 { // control: under the cap
+		t.Fatalf("1500 × 800 at 2×: %v", s)
+	}
+
+	for _, c := range []struct{ w, h, scale float64 }{{4200, 4200, 1}, {2800, 1500, 2}, {4097, 4096, 1}, {3001, 2999, 2}} {
+		s := fitScale(c.w, c.h, c.scale)
+		if !(s > 0 && s < c.scale) || math.Ceil(c.w*s)*math.Ceil(c.h*s) > most || math.Ceil(c.w*s*1.01)*math.Ceil(c.h*s*1.01) <= most {
+			t.Fatalf("%+v: scale %v (%v px)", c, s, math.Ceil(c.w*s)*math.Ceil(c.h*s))
+		}
+	}
+
+	if s := fitScale(20000, 20000, 2); s != 0 { // needs 0.2 px a point
+		t.Fatalf("20000² pt: scale %v", s)
+	}
+}
+
 func TestHeatMode(t *testing.T) {
 	if heatMode(chartdata.GradientMinAvgMax) != colorscale.MinAvgMax || heatMode(chartdata.GradientPercentiles) != colorscale.Percentiles {
 		t.Fatal("heat colours map to the wrong modes")

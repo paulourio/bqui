@@ -12,16 +12,16 @@ import (
 const MaxImagePixels = 16 << 20
 
 // RenderImage draws draw into a new image of size points at scale device
-// pixels a point (a window's backingScaleFactor), with the origin at the
-// top left as on a Canvas, and returns it retained: Release it. draw uses
-// the drawing calls of this package. Nil for an empty size, or one whose
-// pixels pass MaxImagePixels. Main thread; one bitmap of size × scale²
+// pixels a point (a window's backingScaleFactor, or less to fit a cap),
+// with the origin at the top left as on a Canvas, and returns it
+// retained: Release it. draw uses the drawing calls of this package. Nil
+// for an empty size or scale, or one whose pixels pass MaxImagePixels
+// (lower the scale to fit). Main thread; one bitmap of size × scale²
 // pixels.
 func RenderImage(size Size, scale float64, draw func()) objc.ID {
-	scale = math.Max(scale, 1)
 	w, h := math.Ceil(size.Width*scale), math.Ceil(size.Height*scale)
 
-	if !(w >= 1 && h >= 1) || w*h > MaxImagePixels {
+	if !(scale > 0) || !(w >= 1 && h >= 1) || w*h > MaxImagePixels {
 		return objc.Nil
 	}
 
