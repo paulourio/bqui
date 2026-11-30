@@ -779,6 +779,33 @@ func TestChartsShareTheBudgetConcurrently(t *testing.T) {
 	}
 }
 
+// TestBuildRanksByAbsoluteSum: a series of large losses ranks above small
+// gains (decision on L6), so the 12-series cap keeps it; the smallest
+// gain is the one cut.
+func TestBuildRanksByAbsoluteSum(t *testing.T) {
+	rows := [][]any{{"x", "loss", -1000.0}}
+	for k := range MaxSeries {
+		rows = append(rows, []any{"x", fmt.Sprintf("gain%02d", k), float64(k + 1)})
+	}
+
+	g := memGrid(fields("x:STRING", "k:STRING", "v:FLOAT64"), rows)
+
+	c := build(t, g, Picks{Kind: Bar, X: "x", Y: []string{"v"}, Breakdown: "k"})
+	if got := names(c); got[0] != "loss" || slices.Contains(got, "gain00") || len(got) != MaxSeries {
+		t.Fatalf("series %v", got)
+	}
+
+	if c.Series[0].Total != 1000 || !hasNote(c.Notes, NoteSeries, "+1 more series not shown") {
+		t.Fatalf("total %v, notes %v", c.Series[0].Total, c.Notes)
+	}
+
+	// Control: Count ranks by the count, all ties, broken by name.
+	c = build(t, g, Picks{Kind: Bar, X: "x", Y: []string{"v"}, Breakdown: "k", Agg: Count})
+	if got := names(c); got[0] != "gain00" || slices.Contains(got, "loss") {
+		t.Fatalf("count series %v", got)
+	}
+}
+
 // TestBuildAverageOfLargeInt64: AVG of INT64 past 2^53 is a float64 that
 // is not the exact mean, so hover marks it.
 func TestBuildAverageOfLargeInt64(t *testing.T) {

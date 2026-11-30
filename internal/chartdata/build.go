@@ -83,7 +83,7 @@ type Series struct {
 	Y      string // the Y column
 	Key    string // breakdown label, "" without breakdown
 	Format numfmt.Spec
-	Total  float64       // sum of the series' raw values (Count: count): the rank
+	Total  float64       // sum of the absolute raw values (Count: the count): the rank
 	Values []float64     // Band: one per group, NaN where none
 	Points []chart.Point // Continuous: aggregated, X ascending, distinct X
 
@@ -443,8 +443,8 @@ func (b *builder) seriesName(id int) string {
 	return y + " · " + key
 }
 
-// tally sums each series' drawn values (Count: counts them) for the
-// ranking and marks the series that have any.
+// tally sums the absolute drawn values of each series (Count: counts
+// them) for the ranking and marks the series that have any.
 func (b *builder) tally(totals []float64, has []bool) {
 	t := b.t
 
@@ -467,7 +467,7 @@ func (b *builder) tally(totals []float64, has []bool) {
 			if b.p.Agg == Count {
 				totals[id]++
 			} else {
-				totals[id] += v.f
+				totals[id] += math.Abs(v.f) // large negative series rank high too
 			}
 		}
 	}
