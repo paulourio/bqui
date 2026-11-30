@@ -415,6 +415,11 @@ func (c *ChartPicks) clean(ctx context.Context, j chartPicksJob) error {
 		return err
 	}
 
+	if res.ClockBack {
+		c.log.WarnContext(ctx, "chart picks cleanup: times after now (the clock went back) set to now; nothing deleted",
+			"library", j.lib.Name)
+	}
+
 	if res.Skipped && !scan.Truncated {
 		c.log.WarnContext(ctx, "chart picks cleanup: the library holds no query; gone queries are kept",
 			"library", j.lib.Name, "root", j.lib.Root)

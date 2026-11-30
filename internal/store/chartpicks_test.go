@@ -612,3 +612,79 @@ func TestCleanChartPicksEmptyScan(t *testing.T) {
 		t.Fatalf("control: %+v", res)
 	}
 }
+
+// TestCleanChartPicksClockBack cleans with records used after now: their
+// time is set to now and nothing is deleted that pass, though another
+// record is past the unused limit. The next pass (the control) deletes
+// it, and the clamped record ages from now instead of being kept forever.
+func TestCleanChartPicksClockBack(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	savePicks(t, db, "future", "{}", testAt.Add(10*day), lim)
+	savePicks(t, db, "old", "{}", testAt.Add(-200*day), lim)
+
+	res := clean(t, db, nil, false, testAt, lim)
+	if !res.ClockBack || res.Unused != 0 {
+		t.Fatalf("clock back: %+v", res)
+	}
+
+	if p, ok := loadPicks(t, db, "future"); !ok || !p.LastUsed.Equal(testAt) {
+		t.Fatalf("future record %+v, %v; want last used now", p, ok)
+	}
+
+	if _, ok := loadPicks(t, db, "old"); !ok {
+		t.Fatal("deleted while the clock went back")
+	}
+
+	if res = clean(t, db, nil, false, testAt, lim); res.ClockBack || res.Unused != 1 {
+		t.Fatalf("control: next pass %+v", res)
+	}
+
+	if res = clean(t, db, nil, false, testAt.Add(180*day), lim); res.Unused != 1 || picksCount(t, db) != 0 {
+		t.Fatalf("the clamped record is kept past 180 days: %+v", res)
+	}
+}
+
+// TestCleanChartPicksGoneClockBack keeps a record marked gone after now
+// (no early or late delete): its mark is set to now and it goes 30 days
+// later.
+func TestCleanChartPicksGoneClockBack(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+	seedPicks(t, db, "lib", 1, testAt)
+
+	if _, err := db.db.ExecContext(context.Background(), `UPDATE chart_picks SET gone_since = ?`, testAt.Add(90*day).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	other := map[string]bool{"x": true}
+	now := testAt.Add(day)
+
+	if res := clean(t, db, other, true, now, lim); !res.ClockBack || res.Gone != 0 {
+		t.Fatalf("clock back: %+v", res)
+	}
+
+	if !goneSince(t, db, "f0").Equal(now) {
+		t.Fatalf("gone since %v, want %v", goneSince(t, db, "f0"), now)
+	}
+
+	if res := clean(t, db, other, true, now.Add(30*day), lim); res.Gone != 1 {
+		t.Fatalf("30 days after the clamp: %+v", res)
+	}
+}
+
+// TestTouchChartPicksFuture touches a record used after now, within
+// every: its time comes back to now so it ages normally.
+func TestTouchChartPicksFuture(t *testing.T) {
+	db, _ := openTest(t)
+	savePicks(t, db, "f", "{}", testAt.Add(10*day), DefaultChartPicksLimits)
+
+	if err := db.TouchChartPicks(context.Background(), "f", testAt, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, _ := loadPicks(t, db, "f"); !p.LastUsed.Equal(testAt) {
+		t.Fatalf("last used %v, want %v", p.LastUsed, testAt)
+	}
+}

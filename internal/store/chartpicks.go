@@ -152,17 +152,17 @@ func (d *DB) LoadChartPicks(ctx context.Context, fileID string) (ChartPicks, boo
 }
 
 // TouchChartPicks sets last used to at when it is older than at-every
-// (so a burst of draws writes once) and clears gone. A missing record
-// stays missing.
+// (so a burst of draws writes once) or after at (the clock went back),
+// and clears gone. A missing record stays missing.
 func (d *DB) TouchChartPicks(ctx context.Context, fileID string, at time.Time, every time.Duration) error {
 	ms, stale := at.UnixMilli(), at.Add(-every).UnixMilli()
 
 	_, err := d.db.ExecContext(ctx, `
 		UPDATE chart_picks SET
-			last_used = CASE WHEN last_used < ? THEN ? ELSE last_used END,
+			last_used = CASE WHEN last_used < ? OR last_used > ? THEN ? ELSE last_used END,
 			gone_since = 0
-		WHERE file_id = ? AND (last_used < ? OR gone_since != 0)`,
-		stale, ms, fileID, stale)
+		WHERE file_id = ? AND (last_used < ? OR last_used > ? OR gone_since != 0)`,
+		stale, ms, ms, fileID, stale, ms)
 	if err != nil {
 		return fmt.Errorf("store: touch chart picks: %w", err)
 	}
@@ -231,17 +231,25 @@ type CleanResult struct {
 	// Skipped: the library scan was cut, or found no query while the
 	// library has records; no gone marks were set, cleared or acted on.
 	Skipped bool
+	// ClockBack: a record was used or marked after now, so the clock went
+	// back; those times were set to now and nothing was deleted.
+	ClockBack bool
 }
 
 // CleanChartPicks deletes records unused for lim.Unused; then, when
 // complete, marks library's records whose ID is not in present as gone
 // since now, clears the mark of those present again, and deletes those
 // gone for lim.Gone. Each step works in transactions of lim.Batch rows.
-// Records of other libraries are only subject to the unused rule.
+// Records of other libraries (a file outside any library has library
+// "") are only subject to the unused rule.
 //
 // A complete scan that found no query while library has records is
 // taken as incomplete (Skipped): a library folder that moved away or an
 // iCloud Documents switch leaves an empty folder, not deleted queries.
+//
+// A last-used or gone time after now means the clock went back (or was
+// ahead when it was written): such times are set to now, so the record
+// ages from today, and the pass deletes nothing (ClockBack).
 func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[string]bool, complete bool,
 	now time.Time, lim ChartPicksLimits,
 ) (CleanResult, error) {
@@ -251,9 +259,16 @@ func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[st
 		batch = max(lim.Batch, 1)
 	)
 
-	res.Unused, err = d.deleteChartPicks(ctx, batch, `last_used <= ?`, now.Add(-lim.Unused).UnixMilli())
-	if err != nil {
+	if res.ClockBack, err = d.clampChartPicks(ctx, now, batch); err != nil {
 		return res, err
+	}
+
+	if !res.ClockBack {
+		res.Unused, err = d.batchChartPicks(ctx, batch, `DELETE FROM chart_picks`,
+			`last_used <= ?`, now.Add(-lim.Unused).UnixMilli())
+		if err != nil {
+			return res, err
+		}
 	}
 
 	if complete && len(present) == 0 {
@@ -271,20 +286,35 @@ func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[st
 		return res, nil
 	}
 
-	if res.Marked, res.Returned, err = d.markGoneChartPicks(ctx, library, present, now, batch); err != nil {
+	if res.Marked, res.Returned, err = d.markGoneChartPicks(ctx, library, present, now, batch); err != nil || res.ClockBack {
 		return res, err
 	}
 
-	res.Gone, err = d.deleteChartPicks(ctx, batch,
+	res.Gone, err = d.batchChartPicks(ctx, batch, `DELETE FROM chart_picks`,
 		`library = ? AND gone_since != 0 AND gone_since <= ?`, library, now.Add(-lim.Gone).UnixMilli())
 
 	return res, err
 }
 
-// deleteChartPicks deletes the records matching where, batch rows per
-// statement (each its own transaction), and returns how many.
-func (d *DB) deleteChartPicks(ctx context.Context, batch int, where string, args ...any) (int, error) {
-	q := `DELETE FROM chart_picks WHERE rowid IN (SELECT rowid FROM chart_picks WHERE ` + where + ` LIMIT ?)` //nolint:gosec // where is a constant of this file
+// clampChartPicks sets last-used and gone times after now to now and
+// reports whether there were any.
+func (d *DB) clampChartPicks(ctx context.Context, now time.Time, batch int) (bool, error) {
+	ms := now.UnixMilli()
+
+	n, err := d.batchChartPicks(ctx, batch,
+		`UPDATE chart_picks SET last_used = min(last_used, ?), gone_since = min(gone_since, ?)`,
+		`last_used > ? OR gone_since > ?`, ms, ms, ms, ms)
+
+	return n > 0, err
+}
+
+// batchChartPicks runs head (a DELETE or UPDATE of chart_picks) on the
+// records matching where, batch rows per statement (each its own
+// transaction), until fewer than batch match; it returns how many rows
+// it changed. args fill head's placeholders, then where's; where must
+// stop matching a row once head has changed it.
+func (d *DB) batchChartPicks(ctx context.Context, batch int, head, where string, args ...any) (int, error) {
+	q := head + ` WHERE rowid IN (SELECT rowid FROM chart_picks WHERE ` + where + ` LIMIT ?)` //nolint:gosec // head and where are constants of this file
 	args = append(args, batch)
 	total := 0
 
