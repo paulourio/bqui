@@ -596,7 +596,11 @@ type restSink struct {
 func newRESTSink(dir string, fields []results.Field, schema []*bigquery.TableFieldSchema, log *slog.Logger) restSink {
 	dec := bq.NewRowDecoder(schema)
 
-	spill, err := results.NewSpillStore(dir, dec.Decode)
+	// Ingest counts lines from the JSON without decoding rows; a chunk is
+	// decoded only on a cache miss.
+	spill, err := results.NewSpillStore(dir, dec.Decode, results.WithLineCounter(func(raw []byte) ([]int, error) {
+		return dec.LineCounts(raw, results.MaxLinesPerRow)
+	}))
 	if err != nil {
 		log.Warn("REST results stay in memory", slog.Any("error", err))
 
