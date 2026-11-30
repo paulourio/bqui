@@ -66,6 +66,9 @@ func (s *Shell) restyle() {
 	preview := s.Inspector.PreviewPane()
 	s.Results.NullColor, s.Results.NumberColor = s.color(p.Grid.Null), s.color(p.Grid.Number)
 	preview.NullColor, preview.NumberColor = s.Results.NullColor, s.Results.NumberColor
+	stops := scaleStops(p.Scale)
+	s.Results.SetScaleStops(stops)
+	preview.SetScaleStops(stops)
 	s.JSON.colors = map[results.JSONKind]objc.ID{
 		results.JSONKey: s.color(p.JSON.Key), results.JSONString: s.color(p.JSON.String),
 		results.JSONNumber: s.color(p.JSON.Number), results.JSONLiteral: s.color(p.JSON.Literal),

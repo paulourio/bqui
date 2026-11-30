@@ -257,6 +257,9 @@ func (p *ResultsPane) styleOf(i int) colstyle.Style {
 func (p *ResultsPane) forgetStyleCaches() {
 	st := &p.style
 	st.perGrid, st.perCol, st.alignGrid, st.aligns = nil, nil, nil, nil
+
+	p.stopScan()
+	p.scales.grid, p.scales.anchors, p.scales.wantCols = nil, nil, ""
 }
 
 // cellText is what column i shows for value v: its format's text, or the
@@ -308,6 +311,8 @@ func (p *ResultsPane) applyStyles() {
 
 		p.Table.SetColumnAlign(colPrefix+strconv.Itoa(i), a)
 	}
+
+	p.syncScales()
 
 	if st.aligns == nil {
 		st.aligns = make([]appkit.CellAlign, len(p.cols))
@@ -374,8 +379,8 @@ func (p *ResultsPane) notify(msg string) {
 	}
 }
 
-// headerMenu is the menu of column's title: Format, Align and Reset
-// Column. The gutter has none.
+// headerMenu is the menu of column's title: Format, Align, Background
+// and Reset Column. The gutter has none.
 func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	i, ok := columnIndex(column)
 	if !ok || p.grid == nil || i < 0 || i >= len(p.cols) {
@@ -387,6 +392,7 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	return []appkit.MenuItem{
 		{Title: "Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Items: p.formatItems(i, st)}},
 		{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
+		{Title: "Background", Symbol: "paintpalette", Submenu: &appkit.Menu{Items: p.backgroundItems(i, st)}},
 		{},
 		p.resetColumnItem(i, st),
 	}
