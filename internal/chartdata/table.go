@@ -88,9 +88,11 @@ type Table struct {
 	bcol   results.Column
 	ycols  []results.Column
 	xNum   bool // X goes on a number or time axis: xs, else xg
+	xInt   bool // X is INT64: xk too
 
 	n  int64           // rows read
 	xs blocks[float64] // number/time X; nullX for NULL
+	xk blocks[int64]   // INT64 X exactly (band groups); 0 for NULL
 	xg blocks[int32]   // category X: label code, codeNull or codeOver
 	bk blocks[int32]   // breakdown label code or codeOver; empty without breakdown
 	yv []yvals         // per Y column
@@ -138,6 +140,7 @@ func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
 	t.xcol = cols[t.xi]
 	_, err := chart.ColumnAxis(t.xcol.Type)
 	t.xNum = err == nil
+	t.xInt = t.xcol.Type == results.TypeInt64
 
 	if !t.xNum {
 		t.xDict = newDict(MaxCategories)
@@ -189,6 +192,10 @@ func (t *Table) costs() int64 {
 	}
 
 	block := blockRows*xb + sliceHeader
+
+	if t.xInt {
+		block += blockRows*8 + sliceHeader
+	}
 
 	if t.bi >= 0 {
 		block += blockRows*4 + sliceHeader
@@ -261,7 +268,7 @@ func (t *Table) freeIfReleased() bool {
 		return false
 	}
 
-	t.xs, t.xg, t.bk, t.yv = nil, nil, nil, nil
+	t.xs, t.xk, t.xg, t.bk, t.yv = nil, nil, nil, nil, nil
 	t.xDict, t.bDict = dict{}, dict{}
 	t.n, t.limit, t.roomHeld = 0, 0, 0
 
@@ -331,15 +338,20 @@ func (t *Table) add(row []any) bool {
 		}
 	}
 
-	t.appendRow(row, xv, xc, bc)
+	xk, _ := x.(int64)
+	t.appendRow(row, xv, xk, xc, bc)
 
 	return true
 }
 
-func (t *Table) appendRow(row []any, xv float64, xc, bc int32) {
+func (t *Table) appendRow(row []any, xv float64, xk int64, xc, bc int32) {
 	i := int(t.n)
 	if t.xNum {
 		t.xs.push(i, xv)
+
+		if t.xInt {
+			t.xk.push(i, xk)
+		}
 	} else {
 		t.xg.push(i, xc)
 	}

@@ -816,3 +816,23 @@ func TestBuildAverageOfLargeInt64(t *testing.T) {
 		t.Fatalf("hover %q", got)
 	}
 }
+
+// TestBuildInt64BandsStayApart: INT64 X values past 2^53 that share a
+// float64 are distinct groups with exact labels.
+func TestBuildInt64BandsStayApart(t *testing.T) {
+	big := int64(1) << 53
+	g := memGrid(fields("x:INT64", "v:FLOAT64"), [][]any{{big + 1, 1.0}, {big, 2.0}, {big + 1, 4.0}, {int64(7), 8.0}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "x", Y: []string{"v"}})
+
+	want := []string{"7", "9,007,199,254,740,992", "9,007,199,254,740,993"}
+	if !reflect.DeepEqual(labels(c), want) || !sameFloats(values(c, 0), []float64{8, 2, 5}) {
+		t.Fatalf("groups %v values %v", labels(c), values(c, 0))
+	}
+
+	// Control: a FLOAT64 X of the same values has one group for both.
+	f := memGrid(fields("x:FLOAT64", "v:FLOAT64"), [][]any{{float64(big + 1), 1.0}, {float64(big), 2.0}})
+	if c := build(t, f, Picks{Kind: Bar, X: "x", Y: []string{"v"}}); len(c.Groups) != 1 {
+		t.Fatalf("FLOAT64 groups %v", labels(c))
+	}
+}

@@ -379,13 +379,35 @@ func (b *builder) countGroupless(i int, c int32) {
 
 // numberGroups makes one group per distinct number or time X value,
 // at most MaxCategories of them in sort order (the largest for XDesc).
+// An INT64 X is grouped on its exact value, so ids past 2^53 that share
+// a float64 stay apart.
 func (b *builder) numberGroups() {
 	t := b.t
-	distinct := make([]float64, 0, b.m)
+	if t.xInt {
+		groupBy(b, func(i int) int64 { return t.xk.at(i) }, func(v int64) string {
+			s, err := b.c.xFormat.Format(numfmt.Int(v))
+			if err != nil {
+				return strconv.FormatInt(v, 10)
+			}
+
+			return s
+		})
+
+		return
+	}
+
+	groupBy(b, t.xAt, func(v float64) string { return formatX(v, t.xcol.Type, b.o.Loc, b.c.xFormat) })
+}
+
+// groupBy assigns rows to groups of distinct key(i) among rows with a
+// finite X, labelled by label.
+func groupBy[K int64 | float64](b *builder, key func(i int) K, label func(K) string) {
+	t := b.t
+	distinct := make([]K, 0, b.m)
 
 	for i := range int(b.m) {
-		if x := t.xAt(i); finite(x) && t.bkAt(i) != codeOver {
-			distinct = append(distinct, x)
+		if finite(t.xAt(i)) && t.bkAt(i) != codeOver {
+			distinct = append(distinct, key(i))
 		}
 	}
 
@@ -400,11 +422,11 @@ func (b *builder) numberGroups() {
 		}
 	}
 
-	b.gValue = slices.Clip(distinct)
+	b.gValue = make([]float64, len(distinct))
 	b.gLabel = make([]string, len(distinct))
 
 	for g, v := range distinct {
-		b.gLabel[g] = formatX(v, t.xcol.Type, b.o.Loc, b.c.xFormat)
+		b.gValue[g], b.gLabel[g] = float64(v), label(v)
 	}
 
 	for i := range b.grp {
@@ -416,7 +438,7 @@ func (b *builder) numberGroups() {
 		case !finite(x):
 			b.countBadX(x)
 		default:
-			if g, ok := slices.BinarySearch(distinct, x); ok {
+			if g, ok := slices.BinarySearch(distinct, key(i)); ok {
 				b.grp[i] = int32(g) //nolint:gosec // g < MaxCategories
 			} else {
 				b.overCat++
