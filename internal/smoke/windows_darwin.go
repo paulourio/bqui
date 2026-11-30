@@ -304,12 +304,13 @@ const windowSettleTimeout = 10 * time.Second
 
 // The main menu is rebuilt for each window that becomes main, and AppKit
 // keeps the menu it replaced for a while, so either count may include one
-// extra main menu: 39 targets and 9 commands today. A window that leaks
-// three targets or one command shows over the slack after the 20 cycles;
-// the view registries, which have no slack, catch a leaked view tree.
+// extra main menu: about 40 targets, and 19 commands (the items with an
+// Enabled func) today. A window that leaks three targets or one command
+// shows over the slack after the 20 cycles; the view registries, which
+// have no slack, catch a leaked view tree.
 const (
 	menuTargetSlack  = 50
-	menuCommandSlack = 15
+	menuCommandSlack = 20
 )
 
 // windowGoroutineSlack allows for goroutines that come and go on their own

@@ -498,12 +498,14 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Copy SQL Reference", Symbol: "chevron.left.forwardslash.chevron.right", ID: "bqui.copyReference", Run: s.CopyReference, Enabled: s.copyEnabled},
 			{},
 			// Monaco handles these keys itself; the menu items cover mouse use.
-			{Title: "Find…", Symbol: "magnifyingglass", Key: "f", Run: func() { s.Editor.Action("actions.find") }},
-			{Title: "Find and Replace…", Symbol: "text.magnifyingglass", Key: "f", Mods: cmd | opt, Run: func() { s.Editor.Action("editor.action.startFindReplaceAction") }},
-			{Title: "Find Next", Symbol: "chevron.down", Key: "g", Run: func() { s.Editor.Action("editor.action.nextMatchFindAction") }},
-			{Title: "Find Previous", Symbol: "chevron.up", Key: "g", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.previousMatchFindAction") }},
+			// They act on the SQL editor only, so they are off while another
+			// pane has focus (⌘F in Results must not search a hidden editor).
+			{Title: "Find…", Symbol: "magnifyingglass", Key: "f", Run: func() { s.Editor.Action("actions.find") }, Enabled: s.EditorFocused},
+			{Title: "Find and Replace…", Symbol: "text.magnifyingglass", Key: "f", Mods: cmd | opt, Run: func() { s.Editor.Action("editor.action.startFindReplaceAction") }, Enabled: s.EditorFocused},
+			{Title: "Find Next", Symbol: "chevron.down", Key: "g", Run: func() { s.Editor.Action("editor.action.nextMatchFindAction") }, Enabled: s.EditorFocused},
+			{Title: "Find Previous", Symbol: "chevron.up", Key: "g", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.previousMatchFindAction") }, Enabled: s.EditorFocused},
 			{},
-			{Title: "Command Palette…", Symbol: "command", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }},
+			{Title: "Command Palette…", Symbol: "command", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }, Enabled: s.EditorFocused},
 		}},
 		{Title: "View", Items: []appkit.MenuItem{
 			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
