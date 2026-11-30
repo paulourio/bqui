@@ -1,17 +1,19 @@
 // Package colorscale computes colour scales for numeric values: the
 // statistics a scale is anchored on (min, mean, max and the 10th, 50th and
-// 90th percentiles over a bounded set of values) and the green–yellow–red
-// gradient between three anchors, for light and dark themes; also a
-// 12-colour categorical palette for telling series of values apart.
+// 90th percentiles over a bounded set of values) and a gradient between
+// three caller-given colours at three anchors; also 12-colour categorical
+// palettes for telling series of values apart, and the WCAG contrast of
+// text over a colour.
 //
 // It imports only the standard library and is tested on Linux. Summarize
 // is proportional to its input: call it off the main thread. A Gradient
 // colours one value in O(1), so a view may call At while drawing.
 package colorscale
 
-// Theme selects colours that read under the theme's label colour:
-// contrast ≥ 4.5:1 with black on Light and white on Dark, both at 85 %
-// opacity as macOS draws label text, so opaque text reads better still.
+import "math"
+
+// Theme selects a categorical palette's variant for the plot background:
+// #FFFFFF on Light, #1E1E1E on Dark.
 type Theme uint8
 
 // Themes. Any other value reads as Light.
@@ -22,6 +24,35 @@ const (
 
 // RGB is an sRGB colour, components in [0, 1].
 type RGB struct{ R, G, B float64 }
+
+// Contrast is the WCAG 2 contrast ratio, 1 to 21, of text colour fg drawn
+// at opacity alpha (clamped to [0, 1]; 1 is opaque) over background bg.
+// macOS draws label text at about 0.85.
+func Contrast(fg RGB, alpha float64, bg RGB) float64 {
+	alpha = min(max(alpha, 0), 1)
+	if math.IsNaN(alpha) {
+		alpha = 1
+	}
+
+	text := RGB{bg.R + alpha*(fg.R-bg.R), bg.G + alpha*(fg.G-bg.G), bg.B + alpha*(fg.B-bg.B)}
+	lt, lb := luminance(text), luminance(bg)
+
+	return (max(lt, lb) + 0.05) / (min(lt, lb) + 0.05)
+}
+
+// luminance is the WCAG relative luminance of c.
+func luminance(c RGB) float64 {
+	return 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
+}
+
+// linear is an sRGB component in linear light.
+func linear(v float64) float64 {
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+
+	return math.Pow((v+0.055)/1.055, 2.4)
+}
 
 // Mode is how a scale picks its three anchors.
 type Mode uint8

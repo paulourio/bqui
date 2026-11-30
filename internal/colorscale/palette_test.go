@@ -5,18 +5,9 @@ import (
 	"testing"
 )
 
-// srgbLinear is an sRGB component in linear light.
-func srgbLinear(v float64) float64 {
-	if v <= 0.04045 {
-		return v / 12.92
-	}
-
-	return math.Pow((v+0.055)/1.055, 2.4)
-}
-
 // lab is c in CIELAB (D65).
 func lab(c RGB) [3]float64 {
-	return labLinear([3]float64{srgbLinear(c.R), srgbLinear(c.G), srgbLinear(c.B)})
+	return labLinear([3]float64{linear(c.R), linear(c.G), linear(c.B)})
 }
 
 // labLinear is a linear-light RGB colour in CIELAB (D65).
@@ -45,14 +36,14 @@ func TestCategorical(t *testing.T) {
 	t.Parallel()
 
 	// Control: the check rejects Tableau's yellow on white.
-	if c := contrast(hexRGB(0xEDC948), themes[Light]); c >= 3 {
+	if c := Contrast(hexRGB(0xEDC948), 1, themes[Light]); c >= 3 {
 		t.Fatalf("control: Tableau yellow on white = %.2f, want < 3", c)
 	}
 
 	for _, p := range Palettes() {
 		for th, back := range themes {
 			for i, c := range Categorical(p, th) {
-				if r := contrast(c, back); r < 3 {
+				if r := Contrast(c, 1, back); r < 3 {
 					t.Errorf("%s theme %d colour %d %v: contrast %.2f < 3", p.Name(), th, i, c, r)
 				}
 			}
@@ -236,7 +227,7 @@ var (
 
 // simulate is c in CIELAB as a viewer with the dichromacy m sees it.
 func simulate(c RGB, m [3][3]float64) [3]float64 {
-	v := [3]float64{srgbLinear(c.R), srgbLinear(c.G), srgbLinear(c.B)}
+	v := [3]float64{linear(c.R), linear(c.G), linear(c.B)}
 
 	var w [3]float64
 	for i := range w {
