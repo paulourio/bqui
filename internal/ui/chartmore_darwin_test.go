@@ -190,6 +190,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		h                             ChartHover
 		legend, want                  string
 		heatShown, lineShown          bool
+		heatTitle, heatTip            string
 	)
 
 	onMain(t, func() {
@@ -215,6 +216,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 
 		pickers, _, _ := p.Pickers()
 		heatShown = slices.Contains(pickers, p.HeatPicker())
+		heatTitle, heatTip = pickerText(p.HeatPicker())
 	})
 
 	if len(c.Groups) != 5 || len(c.Series) != 3 || !p.heatOK {
@@ -243,8 +245,8 @@ func TestChartPaneHeatmap(t *testing.T) {
 		t.Fatalf("legend %q, want %q", legend, want)
 	}
 
-	if !heatShown {
-		t.Fatal("no colour picker on a heatmap")
+	if !heatShown || heatTitle != "Min · Avg · Max" || heatTip != "Heatmap colours: Gradient Min-Avg-Max" {
+		t.Fatalf("colour picker shown %v, %q, tooltip %q", heatShown, heatTitle, heatTip)
 	}
 
 	// Percentiles: rebuilt with p10/p50/p90 in the legend; a line hides
@@ -262,10 +264,15 @@ func TestChartPaneHeatmap(t *testing.T) {
 		c, _ := p.Built()
 		a := p.heat.Anchors(colorscale.Percentiles)
 		want = colorscale.Legend(colorscale.Percentiles, a, c.AnchorFormat(a))
+		heatTitle, heatTip = pickerText(p.HeatPicker())
 	})
 
 	if legend != want || !strings.HasPrefix(legend, "p10 = ") {
 		t.Fatalf("percentile legend %q, want %q", legend, want)
+	}
+
+	if heatTitle != "p10 · p50 · p90" || heatTip != "Heatmap colours: Gradient Percentiles (10-50-90)" {
+		t.Fatalf("colour picker %q, tooltip %q", heatTitle, heatTip)
 	}
 
 	picks.Kind = chartdata.Line
@@ -515,4 +522,9 @@ func TestChartPaneHeatmapNoPaletteNote(t *testing.T) {
 	if !cb() { // control: 12 series of bars
 		t.Fatal("no colour-blind note on 12 series of bars")
 	}
+}
+
+// pickerText is a pop-up's selected title and its tooltip.
+func pickerText(b objc.ID) (title, tip string) {
+	return objc.GoString(objc.Msg(b, "titleOfSelectedItem")), objc.GoString(objc.Msg(b, "toolTip"))
 }

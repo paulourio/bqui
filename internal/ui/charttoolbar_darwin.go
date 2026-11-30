@@ -38,8 +38,16 @@ var chartScales = []struct {
 	{chartdata.Log10, "Log10"},
 }
 
-// chartHeats are the heatmap colour picker's items, in order.
-var chartHeats = []chartdata.HeatColors{chartdata.GradientMinAvgMax, chartdata.GradientPercentiles}
+// chartHeats are the heatmap colour picker's items, in order, titled by
+// their anchors as the legend names them; the picker's tooltip carries
+// the mode's full title (colorscale.Mode.Title).
+var chartHeats = []struct {
+	heat  chartdata.HeatColors
+	title string
+}{
+	{chartdata.GradientMinAvgMax, "Min · Avg · Max"},
+	{chartdata.GradientPercentiles, "p10 · p50 · p90"},
+}
 
 var chartAggs = []struct {
 	agg   chartdata.Agg
@@ -116,7 +124,6 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	t.Agg, t.Sort, t.Heat = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
 	t.Scale = appkit.MenuPopUp(false)
 	t.pickers = []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort, t.Scale, t.Heat}
-	objc.Msg(t.Heat, "setToolTip:", objc.String("Heatmap colours"))
 
 	label := func(s string) objc.ID {
 		l := appkit.Label(s, 11)
@@ -384,15 +391,16 @@ func (t *chartToolbar) rebuildHeat(picks chartdata.Picks) {
 	sel := 0
 
 	for i, h := range chartHeats {
-		heat := h
-		items = append(items, appkit.MenuItem{Title: heatMode(h).Title(), Run: func() { t.change(func(q *chartdata.Picks) { q.Heat = heat }) }})
+		heat := h.heat
+		items = append(items, appkit.MenuItem{Title: h.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Heat = heat }) }})
 
-		if h == picks.Heat {
+		if h.heat == picks.Heat {
 			sel = i
 		}
 	}
 
 	appkit.SetPopUpMenu(t.Heat, items, sel)
+	objc.Msg(t.Heat, "setToolTip:", objc.String("Heatmap colours: "+heatMode(chartHeats[sel].heat).Title()))
 	appkit.SetHidden(t.groups[slices.Index(t.pickers, t.Heat)], picks.Kind != chartdata.Heatmap)
 }
 
