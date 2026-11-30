@@ -209,18 +209,7 @@ func StrokeCurve(a, b Point, width float64, color objc.ID) {
 }
 
 // DrawText draws single-line text truncated to r (inside Draw).
-func DrawText(s string, r Rect, font, color objc.ID) {
-	style := objc.New("NSMutableParagraphStyle")
-	defer objc.Release(style)
-
-	objc.Msg(style, "setLineBreakMode:", lineBreakByTruncatingTail)
-
-	attrs := objc.Msg(objc.Cls("NSMutableDictionary"), "dictionary")
-	objc.Msg(attrs, "setObject:forKey:", font, constant("NSFontAttributeName", "NSFont"))
-	objc.Msg(attrs, "setObject:forKey:", color, constant("NSForegroundColorAttributeName", "NSColor"))
-	objc.Msg(attrs, "setObject:forKey:", style, constant("NSParagraphStyleAttributeName", "NSParagraphStyle"))
-	objc.Msg(objc.String(s), "drawInRect:withAttributes:", r, attrs)
-}
+func DrawText(s string, r Rect, font, color objc.ID) { DrawTextAligned(s, r, font, color, AlignLeft) }
 
 // MagnifyingScroll wraps a document view in an autoreleased scroll view
 // with pinch and ⌘-scroll zoom (see NewView).

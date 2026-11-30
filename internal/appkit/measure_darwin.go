@@ -38,3 +38,45 @@ func textWidthAt(size float64, text string, font TextFont) float64 {
 
 	return w
 }
+
+// maxMeasureFonts bounds the fonts TextSize keeps attributes for; past it
+// the cache starts over (a chart uses a handful of fonts).
+const maxMeasureFonts = 32
+
+// measureFonts maps a retained font to its retained {NSFont: font}
+// dictionary (main thread only).
+var measureFonts = map[objc.ID]objc.ID{}
+
+// TextSize returns the rendered single-line size of text in font. Main
+// thread only.
+func TextSize(text string, font objc.ID) Size {
+	if text == "" || font == objc.Nil {
+		return Size{}
+	}
+
+	var sz Size
+
+	objc.WithPool(func() {
+		attrs, ok := measureFonts[font]
+		if !ok {
+			if len(measureFonts) >= maxMeasureFonts {
+				for f, a := range measureFonts {
+					objc.Release(a)
+					objc.Release(f)
+				}
+
+				clear(measureFonts)
+			}
+
+			attrs = fontAttributes(font)
+			measureFonts[objc.Retain(font)] = attrs
+		}
+
+		sz = objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs)
+	})
+
+	return sz
+}
+
+// MeasureFonts is how many fonts TextSize caches (tests).
+func MeasureFonts() int { return len(measureFonts) }
