@@ -34,7 +34,8 @@ const maxErrorBodyBytes = 1 << 20
 // result (totalRows beyond maxRows) or take longer than inlineRowsWait;
 // skipped reports that. Jobless responses are always read in full: their
 // rows exist nowhere else. The rows come back raw (rawRows, the "rows"
-// array as sent, nil when absent or skipped), never in resp.Rows.
+// array as sent, nil when absent or skipped), never in resp.Rows. The
+// answer is read within MaxResponseBytes.
 func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.QueryRequest, skipJobRows bool) (
 	resp *bigquery.QueryResponse, rawRows []byte, skipped bool, err error,
 ) {
@@ -66,12 +67,8 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 	}
 	defer func() { _ = res.Body.Close() }()
 
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		// googleapi.CheckResponse reads the whole body; a broken proxy
-		// can send any amount, so read at most maxErrorBodyBytes.
-		slurp, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBodyBytes))
-
-		return nil, nil, false, googleapi.CheckResponseWithBody(res, slurp)
+	if cerr := googleapi.CheckResponse(res); cerr != nil { // the transport cut the body at maxErrorBodyBytes
+		return nil, nil, false, cerr
 	}
 
 	resp, rawRows, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, cancel)
@@ -104,24 +101,17 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 	)
 
 	for !skipped && dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, nil, false, fmt.Errorf("bq: query response: %w", err)
-		}
-
-		if key, _ := tok.(string); key != "rows" {
-			var v json.RawMessage
-			if err = dec.Decode(&v); err != nil {
-				return nil, nil, false, fmt.Errorf("bq: query response %s: %w", key, err)
+		var err error
+		if skipped, err = readQueryField(dec, meta, &rows, maxRows, skipJobRows, cut); err != nil {
+			if _, job := meta["jobReference"]; !skipJobRows || !job || !isTooLarge(err) {
+				return nil, nil, false, err
 			}
 
-			meta[key] = v
+			// Past the body cap, a job's rows are left to its destination
+			// table, as rows past inlineRowsWait are.
+			cut()
 
-			continue
-		}
-
-		if skipped, err = readRows(dec, meta, &rows, maxRows, skipJobRows, cut); err != nil {
-			return nil, nil, false, fmt.Errorf("bq: query response rows: %w", err)
+			skipped = true
 		}
 	}
 
@@ -147,6 +137,44 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 	}
 
 	return &resp, rows, false, nil
+}
+
+// readQueryField reads one field of a jobs.query answer: metadata into
+// meta, or the rows (see readRows). Errors at the body cap stay unwrapped:
+// their message already names the limit.
+func readQueryField(dec *json.Decoder, meta map[string]json.RawMessage, rows *json.RawMessage, maxRows int64,
+	skipJobRows bool, cut context.CancelFunc,
+) (skipped bool, err error) {
+	wrap := func(what string, err error) error {
+		if isTooLarge(err) {
+			return err
+		}
+
+		return fmt.Errorf("bq: query response%s: %w", what, err)
+	}
+
+	tok, err := dec.Token()
+	if err != nil {
+		return false, wrap("", err)
+	}
+
+	key, _ := tok.(string)
+	if key == "rows" {
+		if skipped, err = readRows(dec, meta, rows, maxRows, skipJobRows, cut); err != nil {
+			return false, wrap(" rows", err)
+		}
+
+		return skipped, nil
+	}
+
+	var v json.RawMessage
+	if err = dec.Decode(&v); err != nil {
+		return false, wrap(" "+key, err)
+	}
+
+	meta[key] = v
+
+	return false, nil
 }
 
 // readRows decodes the rows array, or (with skipJobRows, for a response
