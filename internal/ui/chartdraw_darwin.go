@@ -368,7 +368,9 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 	switch c.Kind {
 	case chartdata.Bar:
 		p.drawBars(c, l)
-	case chartdata.Line, chartdata.Stacked, chartdata.Heatmap: // chain E draws stacked bars and heatmaps
+	case chartdata.Stacked:
+		p.drawStacked(c, l)
+	case chartdata.Line, chartdata.Heatmap: // heatmaps come next
 		p.drawLines(c, l)
 	}
 
@@ -480,7 +482,7 @@ func (p *ChartPane) drawBars(c *chartdata.Chart, l chartLayout) {
 			appkit.FillRect(r, p.look.fill[k])
 
 			if p.look.series[k].HasEdge {
-				appkit.StrokeRect(insetRect(r, 0.5), 1, p.look.edge[k])
+				appkit.StrokeRect(edgeRect(r), 1, p.look.edge[k])
 			}
 
 			p.frame.Rects++
@@ -488,7 +490,10 @@ func (p *ChartPane) drawBars(c *chartdata.Chart, l chartLayout) {
 	}
 }
 
-func insetRect(r appkit.Rect, d float64) appkit.Rect {
+// edgeRect is the path of a 1 pt edge drawn just inside r.
+func edgeRect(r appkit.Rect) appkit.Rect {
+	const d = 0.5
+
 	return appkit.MakeRect(r.Origin.X+d, r.Origin.Y+d, math.Max(r.Size.Width-2*d, 0), math.Max(r.Size.Height-2*d, 0))
 }
 
@@ -508,7 +513,7 @@ func (p *ChartPane) drawLegend(l chartLayout) {
 		appkit.FillRoundedRect(sw, 2, p.look.fill[k])
 
 		if p.look.series[k].HasEdge {
-			appkit.StrokeRoundedRect(insetRect(sw, 0.5), 2, 1, p.look.edge[k])
+			appkit.StrokeRoundedRect(edgeRect(sw), 2, 1, p.look.edge[k])
 		}
 
 		name := appkit.MakeRect(sw.Origin.X+chartSwatch+4, e.at.Origin.Y+(chartLegendRow-h)/2, e.at.Size.Width-chartSwatch-4, h)

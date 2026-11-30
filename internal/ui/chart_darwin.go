@@ -104,6 +104,9 @@ type ChartPane struct {
 	pointerIn bool
 
 	hover  ChartHover
+	segs   []chartdata.Segment // a stacked group's segments (reused)
+	order  []int               // their top-to-bottom order (reused)
+	vals   []float64           // the series' values at the hovered X (reused)
 	look   chartLook
 	layout chartLayout // of the last Draw
 	frame  ChartFrame
@@ -527,7 +530,7 @@ func (p *ChartPane) Notes() []string {
 			out = append(out, n.Text)
 		}
 
-		if p.downsampled {
+		if p.downsampled && c.Kind == chartdata.Line { // only lines draw the downsampled points
 			out = append(out, "downsampled")
 		}
 

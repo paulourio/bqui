@@ -18,14 +18,14 @@ import (
 // 10,000 columns); a final disabled item counts the rest.
 const maxPickerItems = 1000
 
-// chartKinds are the Type picker's items, in order. Chain E adds Stacked
-// bar and Heatmap here.
+// chartKinds are the Type picker's items, in order.
 var chartKinds = []struct {
 	kind  chartdata.Kind
 	title string
 }{
 	{chartdata.Line, "Line"},
 	{chartdata.Bar, "Bar"},
+	{chartdata.Stacked, "Stacked Bar"},
 }
 
 var chartAggs = []struct {
