@@ -415,3 +415,39 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 		t.Fatalf("20000² pt: image %v, %d renders for two redraws, noted %v", huge.img1 != objc.Nil, huge.renders, huge.noted)
 	}
 }
+
+// A heatmap of 100 rows (total by name, one row per order) in a low
+// pane shows the rows that are at least MinBarPx high, says so after
+// chartdata's own row note, and hovers only those rows.
+func TestChartPaneHeatRowHeight(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	c := chartPicked(t, s, chartdata.Picks{Kind: chartdata.Heatmap, X: "customer.name", Y: []string{"total"}, Breakdown: "order_id"})
+
+	var (
+		l     chartLayout
+		notes []string
+		h     ChartHover
+	)
+
+	onMain(t, func() {
+		l = p.heatLayout(c, appkit.MakeRect(0, 0, 600, 150))
+		p.layout = l
+		notes = p.Notes()
+		h = ChartHover{Group: -1, Row: -1}
+		p.heatHover(c, l, 0, appkit.Point{X: l.plot.Origin.X + 1, Y: l.plot.Origin.Y + l.plot.Size.Height - 0.5}, &h)
+	})
+
+	want := heatRowsShown(len(c.Series), l.plot.Size.Height)
+	if len(c.Series) != 100 || !l.ok || l.heatRows != want || want >= 100 || l.rowH < chartdata.MinBarPx {
+		t.Fatalf("%d series in %.0f pt: %d rows shown (want %d), %.2f pt each", len(c.Series), l.plot.Size.Height, l.heatRows, want, l.rowH)
+	}
+
+	if i := slices.Index(notes, heatRowsNote(want, 100)); i < 0 || !strings.Contains(strings.Join(notes[:i], "|"), "of 200 rows") {
+		t.Fatalf("notes %q", notes)
+	}
+
+	if h.Row != want-1 {
+		t.Fatalf("hover at the bottom: row %d of %d shown", h.Row, want)
+	}
+}

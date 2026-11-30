@@ -172,8 +172,9 @@ type chartLayout struct {
 	stride int             // Band X: every stride-th label shows
 	legend []legendEntry
 
-	// Heatmap: a row's height, every rowStride-th row label shows, and the
-	// colour legend's anchors.
+	// Heatmap: the rows shown (heatRowsShown), a row's height, every
+	// rowStride-th row label shows, and the colour legend's anchors.
+	heatRows   int
 	rowH       float64
 	rowStride  int
 	heatLegend string

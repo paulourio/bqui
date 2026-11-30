@@ -141,6 +141,23 @@ func TestCellSpan(t *testing.T) {
 
 func frac(v float64) float64 { return math.Abs(v - math.Round(v)) }
 
+// Rows stay at least MinBarPx high: 100 rows in an 80 pt plot show 40.
+func TestHeatRowsShown(t *testing.T) {
+	for _, c := range []struct {
+		n     int
+		plotH float64
+		want  int
+	}{{100, 80, 40}, {100, 200, 100}, {3, 40, 3}, {41, 80, 40}, {40, 80, 40}} {
+		if got := heatRowsShown(c.n, c.plotH); got != c.want {
+			t.Errorf("%d rows in %v pt: %d shown, want %d", c.n, c.plotH, got, c.want)
+		}
+	}
+
+	if got := heatRowsNote(40, 100); got != "Showing 40 of 100 rows (2 pt each)" {
+		t.Errorf("note %q", got)
+	}
+}
+
 func TestHeatMode(t *testing.T) {
 	if heatMode(chartdata.GradientMinAvgMax) != colorscale.MinAvgMax || heatMode(chartdata.GradientPercentiles) != colorscale.Percentiles {
 		t.Fatal("heat colours map to the wrong modes")

@@ -92,8 +92,9 @@ func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayo
 	l.bands = c.Bands(plotW)
 	l.stride = chart.LabelStride(func(i int) string { return c.Groups[i].Label }, l.bands.Shown,
 		chart.Space{ExtentPx: plotW, LabelPx: p.textW})
-	l.rowH = plotH / float64(len(c.Series))
-	l.rowStride = chart.LabelStride(func(i int) string { return c.Series[i].Name }, len(c.Series),
+	l.heatRows = heatRowsShown(len(c.Series), plotH)
+	l.rowH = plotH / float64(l.heatRows)
+	l.rowStride = chart.LabelStride(func(i int) string { return c.Series[i].Name }, l.heatRows,
 		chart.Space{ExtentPx: plotH, Vertical: true, LabelPx: p.textH, GapPx: 2})
 
 	if a, ok := p.heatAnchors(); ok {
@@ -141,7 +142,7 @@ func (p *ChartPane) drawHeat(c *chartdata.Chart, l chartLayout) {
 
 	h := p.textH("0")
 
-	for r := 0; r < len(c.Series); r += max(l.rowStride, 1) {
+	for r := 0; r < l.heatRows; r += max(l.rowStride, 1) {
 		y := l.plot.Origin.Y + (float64(r)+0.5)*l.rowH
 		appkit.DrawTextAligned(c.Series[r].Name, appkit.MakeRect(0, y-h/2, l.plot.Origin.X-chartLabelGap, h), p.look.font, p.look.secondary, appkit.AlignRight)
 		p.frame.Labels++
@@ -186,7 +187,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	gap := l.bands.Step >= heatCellGap && l.rowH >= heatCellGap
 
 	p.heatImg.img = appkit.RenderImage(size, scale, func() {
-		for r, s := range c.Series {
+		for r, s := range c.Series[:l.heatRows] {
 			for g := range l.bands.Shown {
 				k, ok := heatStep(a, s.Values[g])
 				if !ok {
@@ -208,14 +209,21 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 // appkit.MaxImagePixels.
 var heatTooLarge = fmt.Sprintf("Heatmap not drawn: the plot needs more than %d Mi image pixels", appkit.MaxImagePixels>>20)
 
-// heatNotes are the pane's own notes on heatmap c: its image too large
-// to draw.
+// heatNotes are the pane's own notes on heatmap c: rows left out for
+// their height (after chartdata's note on the rows it cut), and an image
+// too large to draw.
 func (p *ChartPane) heatNotes(c *chartdata.Chart) []string {
-	if p.heatImg.failed && p.heatImg.key.chart == c {
-		return []string{heatTooLarge}
+	var out []string
+
+	if l := p.layout; l.ok && l.chart == c && l.heatRows < len(c.Series) {
+		out = append(out, heatRowsNote(l.heatRows, len(c.Series)))
 	}
 
-	return nil
+	if p.heatImg.failed && p.heatImg.key.chart == c {
+		out = append(out, heatTooLarge)
+	}
+
+	return out
 }
 
 // HeatRenders counts the times the pane drew a heatmap's cells into
@@ -257,7 +265,7 @@ func (p *ChartPane) drawHeatLegend(l chartLayout) {
 // heatHover fills h for the cell of group g under pt: its X, row and
 // value, with the cell's colour as the swatch.
 func (p *ChartPane) heatHover(c *chartdata.Chart, l chartLayout, g int, pt appkit.Point, h *ChartHover) {
-	r := min(max(int((pt.Y-l.plot.Origin.Y)/l.rowH), 0), len(c.Series)-1)
+	r := min(max(int((pt.Y-l.plot.Origin.Y)/l.rowH), 0), l.heatRows-1)
 	h.Row, h.Step = r, -1
 
 	if a, ok := p.heatAnchors(); ok {

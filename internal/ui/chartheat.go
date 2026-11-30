@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"slices"
 
@@ -141,6 +142,18 @@ func cellSpan(i int, step, scale float64, gap bool) (lo, hi float64) {
 	}
 
 	return lo, hi
+}
+
+// heatRowsShown is how many of a heatmap's n rows a plot plotH points
+// high shows: rows are at least chartdata.MinBarPx high, as columns are
+// wide, and the first ones (the largest series) show. O(1).
+func heatRowsShown(n int, plotH float64) int {
+	return max(min(n, int(plotH/chartdata.MinBarPx)), 0)
+}
+
+// heatRowsNote is the note of a heatmap that shows shown of its n rows.
+func heatRowsNote(shown, n int) string {
+	return fmt.Sprintf("Showing %d of %d rows (%g pt each)", shown, n, chartdata.MinBarPx)
 }
 
 // heatMode is the colorscale mode of a heatmap's colour pick.
