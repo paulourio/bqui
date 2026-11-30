@@ -456,6 +456,10 @@ func (p *ChartPane) swap(r app.ChartResult) {
 	p.shownJob, p.buildErr, p.paused, p.deferred = r.Job, "", false, ""
 	p.heat, p.heatOK = r.Heat, r.HeatOK
 
+	if p.picks != nil { // a mode picked since the build started (recolourOnly)
+		p.resolved.Picks.Heat = p.picks.Heat
+	}
+
 	if r.Chart == nil || r.Chart.Kind != chartdata.Heatmap { // the image and its chart go
 		p.heatImg.release()
 		p.heatLeg = heatLegend{}
@@ -642,10 +646,34 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 		}
 	}
 
+	recolour := p.recolourOnly(np)
 	p.picks = &np
 	p.loads++ // a load still in flight would overwrite the change
+
+	if recolour { // the cells' statistics hold both modes' anchors
+		p.resolved.Picks.Heat = np.Heat
+		p.layout = chartLayout{}
+		p.sync()
+
+		return
+	}
+
 	p.apply(p.life.PicksChanged(time.Now()))
 	p.sync()
+}
+
+// recolourOnly reports whether np changes only the colour mode of the
+// heatmap shown, which redraws from the statistics it has without a
+// build.
+func (p *ChartPane) recolourOnly(np chartdata.Picks) bool {
+	c, q := p.shown, p.resolved.Picks
+	if c == nil || c.Kind != chartdata.Heatmap || !p.heatOK || p.paused || np.Heat == q.Heat {
+		return false
+	}
+
+	q.Heat = np.Heat
+
+	return q.Equal(np)
 }
 
 // savePath is the query file the picks are saved for: the editor's when

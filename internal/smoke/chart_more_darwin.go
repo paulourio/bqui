@@ -44,6 +44,8 @@ type chartMoreResult struct {
 	HeatWantValue        string
 	HeatWantX            string
 	HeatLegend, HeatWant [2]string // min-avg-max, percentiles
+	ModeBuilds           int       // builds the colour-mode change started
+	ModeSame             bool      // the same chart recoloured
 
 	CacheFirst, CacheHover ui.ChartFrame
 	// Renders of the cells: before the hover, after its redraw, after a
@@ -290,18 +292,34 @@ func chartHeatmap(s *ui.Shell, dir string, r *chartMoreResult) error {
 		layoutWindow(s.Window)
 	})
 
+	// Percentiles: recoloured from the statistics shown, without a build.
 	picks.Heat = chartdata.GradientPercentiles
-
-	if c, err = chartPick(s, picks); err != nil {
-		return err
-	}
+	builds := 0
 
 	onMain(func() {
+		s.Chart.MouseExited()
+		builds = s.Chart.Builds()
+		s.Chart.SetPicks(picks)
+	})
+
+	time.Sleep(500 * time.Millisecond) // a build, were one started, would show
+
+	onMain(func() {
+		layoutWindow(s.Window)
+		renderChart(s)
+		r.ModeBuilds = s.Chart.Builds() - builds
+		r.ModeSame = chartShown(s) == c
 		r.HeatLegend[1], r.HeatWant[1] = s.Chart.HeatLegend(), heatLegendWant(c, colorscale.Percentiles)
 		chartShots(s, dir, "pane-chart-heatmap-percentiles", r.shot)
 	})
 
 	return nil
+}
+
+func chartShown(s *ui.Shell) *chartdata.Chart {
+	c, _ := s.Chart.Built()
+
+	return c
 }
 
 // chartLog: log10 on a line of totals and on bars: each note counts the
@@ -403,10 +421,10 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 	rep.check("chart-heatmap", r.HeatCols == 5 && r.HeatRows == 3 && h.Active && h.Group == 2 && h.Row == 1 &&
 		len(h.Rows) == 1 && h.Names[0] == r.HeatWantName && h.Rows[0] == r.HeatWantValue && h.X == r.HeatWantX &&
 		r.HeatLegend == r.HeatWant && strings.HasPrefix(r.HeatLegend[0], "min = ") && strings.HasPrefix(r.HeatLegend[1], "p10 = ") &&
-		strings.Contains(r.HeatLegend[0], "avg = ≈"),
-		"%d columns × %d rows %q; hover %q row %d %q = %q (want %q %q = %q); legends %q, want %q",
+		strings.Contains(r.HeatLegend[0], "avg = ≈") && r.ModeBuilds == 0 && r.ModeSame,
+		"%d columns × %d rows %q; hover %q row %d %q = %q (want %q %q = %q); legends %q, want %q; mode change: %d builds, same chart %v",
 		r.HeatCols, r.HeatRows, r.HeatRowNames, h.X, h.Row, h.Names, h.Rows, r.HeatWantX, r.HeatWantName, r.HeatWantValue,
-		r.HeatLegend, r.HeatWant)
+		r.HeatLegend, r.HeatWant, r.ModeBuilds, r.ModeSame)
 
 	rep.check("chart-heat-cache", r.CacheFirst.Images == 1 && r.Renders[0] > 0 &&
 		r.CacheHover.Images == 1 && r.CacheHover.Cells == 0 && r.CacheHover.Rects <= 1 &&

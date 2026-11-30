@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
@@ -249,17 +250,29 @@ func TestChartPaneHeatmap(t *testing.T) {
 		t.Fatalf("colour picker shown %v, %q, tooltip %q", heatShown, heatTitle, heatTip)
 	}
 
-	// Percentiles: rebuilt with p10/p50/p90 in the legend; a line hides
-	// the colour picker.
+	// Percentiles: recoloured from the same statistics, without a build,
+	// with p10/p50/p90 in the legend; a line hides the colour picker.
 	picks.Heat = chartdata.GradientPercentiles
 
-	var gen int
-
-	onMain(t, func() { _, gen = p.Built(); p.SetPicks(picks) })
-	waitChart(t, "the percentile heatmap", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+	var (
+		gen, builds, renders int
+		same                 bool
+	)
 
 	onMain(t, func() {
+		before, _ := p.Built()
+		builds, renders = p.Builds(), p.HeatRenders()
+		p.SetPicks(picks)
+		after, _ := p.Built()
+		same = after == before
+	})
+
+	time.Sleep(300 * time.Millisecond) // a build, were one started, would show
+
+	onMain(t, func() {
+		same = same && p.Builds() == builds
 		layoutShell(s)
+		renders = p.HeatRenders() - renders
 		legend = p.layout.heatLegend
 		c, _ := p.Built()
 		a := p.heat.Anchors(colorscale.Percentiles)
@@ -269,6 +282,10 @@ func TestChartPaneHeatmap(t *testing.T) {
 
 	if legend != want || !strings.HasPrefix(legend, "p10 = ") {
 		t.Fatalf("percentile legend %q, want %q", legend, want)
+	}
+
+	if !same || renders != 1 {
+		t.Fatalf("mode change: chart kept %v, cells drawn %d times", same, renders)
 	}
 
 	if heatTitle != "p10 · p50 · p90" || heatTip != "Heatmap colours: Gradient Percentiles (10-50-90)" {
