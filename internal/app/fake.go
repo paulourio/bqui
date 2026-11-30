@@ -42,6 +42,9 @@ type FakeBackend struct {
 	// destination table in FakeStorageDataset, so their results load
 	// through the Storage Read path (FakeStorage serves them).
 	StorageResults bool
+	// QueryHold, when set, keeps every query running until it is closed
+	// (or the query is cancelled), for tests that check a running state.
+	QueryHold chan struct{}
 
 	mu      sync.Mutex
 	nextJob int
