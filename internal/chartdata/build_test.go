@@ -1,0 +1,576 @@
+package chartdata
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+// memGrid is a complete in-memory grid of rows.
+func memGrid(fs []results.Field, rows [][]any) *results.Grid {
+	m := &results.MemoryStore{}
+	g := results.NewGrid(fs, m)
+	results.AppendRows(g, m, rows)
+	g.Finish(nil)
+
+	return g
+}
+
+// build charts every row of g with p on a private budget.
+func build(t *testing.T, g *results.Grid, p Picks) *Chart {
+	t.Helper()
+
+	c, _ := buildIn(t, privateBudget(), g, p)
+
+	return c
+}
+
+func buildIn(t *testing.T, b *memBudget, g *results.Grid, p Picks) (*Chart, *Table) {
+	t.Helper()
+
+	r := resolved(t, p, g)
+	tb := newTableIn(b, g, r)
+	extend(t, tb)
+
+	loaded, _, complete := g.Size()
+
+	c, err := Build(t.Context(), tb, r, Options{Loaded: loaded, Complete: complete, Loc: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return c, tb
+}
+
+func values(c *Chart, s int) []float64 { return c.Series[s].Values }
+
+func labels(c *Chart) []string {
+	var ls []string
+	for _, g := range c.Groups {
+		ls = append(ls, g.Label)
+	}
+
+	return ls
+}
+
+func sameFloats(a, b []float64) bool {
+	return slices.EqualFunc(a, b, func(x, y float64) bool { return x == y || math.IsNaN(x) && math.IsNaN(y) })
+}
+
+func TestBuildAggregations(t *testing.T) {
+	g := memGrid(fields("k:STRING", "v:FLOAT64"), [][]any{
+		{"b", 2.0}, {"a", 1.0}, {"b", nil}, {"a", 3.0}, {"b", 7.0}, {"c", nil},
+	})
+
+	want := map[Agg][]float64{
+		Sum:   {4, 9, math.NaN()},
+		Avg:   {2, 4.5, math.NaN()}, // the NULL is not a 0: (2+7)/2
+		Min:   {1, 2, math.NaN()},
+		Max:   {3, 7, math.NaN()},
+		Count: {2, 2, math.NaN()},
+	}
+
+	for agg, w := range want {
+		c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Agg: agg})
+		if got := values(c, 0); !sameFloats(got, w) || !reflect.DeepEqual(labels(c), []string{"a", "b", "c"}) {
+			t.Errorf("%v: values %v over %v, want %v", agg, got, labels(c), w)
+		}
+	}
+}
+
+func TestBuildCountOnText(t *testing.T) {
+	g := memGrid(fields("k:STRING", "s:STRING"), [][]any{{"a", "x"}, {"a", nil}, {"a", "y"}, {"b", "z"}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"s"}, Agg: Count})
+	if got := values(c, 0); !sameFloats(got, []float64{2, 1}) || c.Series[0].Total != 3 {
+		t.Fatalf("Count of STRING = %v, total %v", got, c.Series[0].Total)
+	}
+}
+
+func TestBuildLargeInt64(t *testing.T) {
+	big := int64(1)<<53 + 1
+	g := memGrid(fields("k:STRING", "v:INT64"), [][]any{{"a", big}, {"a", big}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}})
+	if got, want := values(c, 0)[0], 2*float64(big); got != want {
+		t.Fatalf("sum of two 2^53+1 = %v, want %v", got, want)
+	}
+}
+
+func salesGrid() *results.Grid {
+	return memGrid(fields("day:DATE", "country:STRING", "revenue:FLOAT64", "orders:INT64"), [][]any{
+		{"2024-01-01", "BR", 10.0, int64(1)},
+		{"2024-01-01", "US", 30.0, int64(2)},
+		{"2024-01-02", "BR", 20.0, int64(3)},
+		{"2024-01-02", "AR", 5.0, int64(4)},
+	})
+}
+
+func names(c *Chart) []string {
+	var ns []string
+	for _, s := range c.Series {
+		ns = append(ns, s.Name)
+	}
+
+	return ns
+}
+
+func TestBuildSeriesNames(t *testing.T) {
+	g := salesGrid()
+
+	cases := []struct {
+		p    Picks
+		want []string
+	}{
+		{Picks{X: "day", Y: []string{"revenue", "orders"}}, []string{"revenue", "orders"}},
+		{Picks{X: "day", Y: []string{"revenue"}, Breakdown: "country"}, []string{"BR", "US", "AR"}},
+		{
+			Picks{X: "day", Y: []string{"revenue", "orders"}, Breakdown: "country"},
+			[]string{"revenue · BR", "revenue · US", "revenue · AR", "orders · AR", "orders · BR", "orders · US"},
+		},
+	}
+
+	for _, c := range cases {
+		ch := build(t, g, c.p)
+		if got := names(ch); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%+v: series %v, want %v", c.p, got, c.want)
+		}
+	}
+
+	ch := build(t, g, cases[2].p)
+	if s := ch.Series[0]; s.Y != "revenue" || s.Key != "BR" || s.Total != 30 {
+		t.Fatalf("series 0 = %+v", s)
+	}
+}
+
+// seriesGrid has n breakdown values k00…, value k+1 for value k (so the
+// largest last), one row each at X "x".
+func seriesGrid(n int) *results.Grid {
+	rows := make([][]any, n)
+	for k := range rows {
+		rows[k] = []any{"x", fmt.Sprintf("k%03d", k), float64(k + 1)}
+	}
+
+	return memGrid(fields("x:STRING", "k:STRING", "v:FLOAT64"), rows)
+}
+
+func TestBuildSeriesLimit(t *testing.T) {
+	c := build(t, seriesGrid(MaxSeries), Picks{Kind: Bar, X: "x", Y: []string{"v"}, Breakdown: "k"})
+	if len(c.Series) != MaxSeries || slices.ContainsFunc(c.Notes, func(n Note) bool { return n.Kind == NoteSeries }) {
+		t.Fatalf("12 series: %d drawn, notes %v", len(c.Series), c.Notes)
+	}
+
+	c = build(t, seriesGrid(MaxSeries+1), Picks{Kind: Bar, X: "x", Y: []string{"v"}, Breakdown: "k"})
+	if len(c.Series) != MaxSeries || !hasNote(c.Notes, NoteSeries, "+1 more series not shown") {
+		t.Fatalf("13 series: %d drawn, notes %v", len(c.Series), c.Notes)
+	}
+
+	if c.Series[0].Name != "k012" || c.Series[MaxSeries-1].Name != "k001" {
+		t.Fatalf("kept %v, want the largest first", names(c))
+	}
+}
+
+func TestBuildSeriesTiesByName(t *testing.T) {
+	g := memGrid(fields("x:STRING", "k:STRING", "v:FLOAT64"), [][]any{{"x", "b", 1.0}, {"x", "c", 2.0}, {"x", "a", 1.0}})
+
+	if got := names(build(t, g, Picks{Kind: Bar, X: "x", Y: []string{"v"}, Breakdown: "k"})); !reflect.DeepEqual(got, []string{"c", "a", "b"}) {
+		t.Fatalf("series %v", got)
+	}
+}
+
+// heatGrid has cols X values and rows breakdown values, one cell each.
+func heatGrid(cols, rows int) *results.Grid {
+	var data [][]any
+
+	for x := range cols {
+		for k := range rows {
+			data = append(data, []any{fmt.Sprintf("x%03d", x), fmt.Sprintf("k%03d", k), 1.0})
+		}
+	}
+
+	return memGrid(fields("x:STRING", "k:STRING", "v:FLOAT64"), data)
+}
+
+func TestBuildHeatmapLimits(t *testing.T) {
+	cases := []struct {
+		cols, rows int
+		note       string
+	}{
+		{MaxHeatCols, MaxHeatRows, ""},
+		{MaxHeatCols + 1, 2, "Showing 500 of 501 columns"},
+		{2, MaxHeatRows + 1, "Showing 100 of 101 rows"},
+		{MaxHeatCols + 1, MaxHeatRows + 1, "Showing 500 of 501 columns and 100 of 101 rows"},
+	}
+
+	for _, c := range cases {
+		ch := build(t, heatGrid(c.cols, c.rows), Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Breakdown: "k"})
+
+		if len(ch.Groups) != min(c.cols, MaxHeatCols) || len(ch.Series) != min(c.rows, MaxHeatRows) {
+			t.Errorf("%d×%d: drawn %d×%d", c.cols, c.rows, len(ch.Groups), len(ch.Series))
+		}
+
+		heat := slices.IndexFunc(ch.Notes, func(n Note) bool { return n.Kind == NoteHeat })
+		if c.note == "" && heat >= 0 || c.note != "" && (heat < 0 || ch.Notes[heat].Text != c.note) {
+			t.Errorf("%d×%d: notes %v, want %q", c.cols, c.rows, ch.Notes, c.note)
+		}
+
+		if slices.ContainsFunc(ch.Notes, func(n Note) bool { return n.Kind == NoteSeries }) {
+			t.Errorf("%d×%d: a series note on a heatmap", c.cols, c.rows)
+		}
+	}
+}
+
+func TestBuildBarLimit(t *testing.T) {
+	for _, n := range []int{MaxBars, MaxBars + 1} {
+		ch := build(t, heatGrid(n, 1), Picks{Kind: Stacked, X: "x", Y: []string{"v"}})
+
+		note := hasNote(ch.Notes, NoteBars, "Showing 1,000 of 1,001 bars")
+		if len(ch.Groups) != MaxBars || note != (n > MaxBars) {
+			t.Errorf("%d groups: %d drawn, notes %v", n, len(ch.Groups), ch.Notes)
+		}
+	}
+}
+
+func TestBuildOrderByY(t *testing.T) {
+	g := memGrid(fields("k:STRING", "a:FLOAT64", "b:FLOAT64"), [][]any{
+		{"p", 1.0, 1.0}, {"q", 5.0, nil}, {"r", 2.0, 0.0}, {"s", 1.0, 4.0},
+	})
+
+	// Totals across series: p 2, q 5, r 2, s 5.
+	asc := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"a", "b"}, Order: YAsc})
+	if got := labels(asc); !reflect.DeepEqual(got, []string{"p", "r", "q", "s"}) {
+		t.Fatalf("Y ascending: %v", got)
+	}
+
+	desc := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"a", "b"}, Order: YDesc})
+	if got := labels(desc); !reflect.DeepEqual(got, []string{"q", "s", "p", "r"}) {
+		t.Fatalf("Y descending: %v", got)
+	}
+
+	if desc.Groups[0].Total != 5 || !sameFloats(values(desc, 1), []float64{math.NaN(), 4, 1, 0}) {
+		t.Fatalf("groups %+v, b %v", desc.Groups, values(desc, 1))
+	}
+
+	xdesc := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"a"}, Order: XDesc})
+	if got := labels(xdesc); !reflect.DeepEqual(got, []string{"s", "r", "q", "p"}) {
+		t.Fatalf("X descending: %v", got)
+	}
+}
+
+func TestBuildContinuous(t *testing.T) {
+	g := salesGrid()
+
+	c := build(t, g, Picks{X: "day", Y: []string{"revenue"}, Order: XDesc})
+	if c.X.Class != Continuous || !c.X.Descending || c.Groups != nil || c.X.Axis != chart.TimeAxisCivil {
+		t.Fatalf("X %+v", c.X)
+	}
+
+	d1, d2 := float64(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()), float64(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).UnixMicro())
+
+	want := []chart.Point{{X: d1, Y: 40}, {X: d2, Y: 25}}
+	if !reflect.DeepEqual(c.Series[0].Points, want) || c.XDomain != (chart.Domain{Min: d1, Max: d2}) {
+		t.Fatalf("points %v domain %v", c.Series[0].Points, c.XDomain)
+	}
+
+	if c.YDomain != (chart.Domain{Min: 25, Max: 40}) || !c.HasY {
+		t.Fatalf("Y domain %v", c.YDomain)
+	}
+
+	// A series without a value at an X has no point there.
+	c = build(t, g, Picks{X: "day", Y: []string{"revenue"}, Breakdown: "country"})
+	if us := c.Series[1]; us.Name != "US" || len(us.Points) != 1 || us.Points[0].X != d1 {
+		t.Fatalf("US points %+v", us)
+	}
+}
+
+func TestBuildLogSkips(t *testing.T) {
+	g := memGrid(fields("k:STRING", "v:FLOAT64"), [][]any{{"a", 0.0}, {"a", 10.0}, {"b", -3.0}, {"c", 100.0}, {"c", nil}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Scale: Log10})
+	if !hasNote(c.Notes, NoteLogSkipped, "Log scale skips 2 zero or negative values") {
+		t.Fatalf("notes %v", c.Notes)
+	}
+
+	if !sameFloats(values(c, 0), []float64{10, math.NaN(), 100}) || c.YDomain != (chart.Domain{Min: 10, Max: 100}) {
+		t.Fatalf("values %v domain %v", values(c, 0), c.YDomain)
+	}
+
+	// Count draws counts: nothing to skip.
+	c = build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Scale: Log10, Agg: Count})
+	if slices.ContainsFunc(c.Notes, func(n Note) bool { return n.Kind == NoteLogSkipped }) {
+		t.Fatalf("Count on log: notes %v", c.Notes)
+	}
+}
+
+func TestBuildStackedDomain(t *testing.T) {
+	g := memGrid(fields("k:STRING", "a:FLOAT64", "b:FLOAT64"), [][]any{{"p", 3.0, -2.0}, {"q", 4.0, 5.0}, {"r", -6.0, nil}})
+
+	c := build(t, g, Picks{Kind: Stacked, X: "k", Y: []string{"a", "b"}})
+	if c.YDomain != (chart.Domain{Min: -6, Max: 9}) {
+		t.Fatalf("stacked domain %v", c.YDomain)
+	}
+
+	pos := memGrid(fields("k:STRING", "a:FLOAT64"), [][]any{{"p", 3.0}, {"q", 4.0}})
+	if c := build(t, pos, Picks{Kind: Bar, X: "k", Y: []string{"a"}}); c.YDomain != (chart.Domain{Min: 0, Max: 4}) {
+		t.Fatalf("bar domain %v, want it to include 0", c.YDomain)
+	}
+}
+
+func TestBuildNothingToDraw(t *testing.T) {
+	g := memGrid(fields("k:STRING", "v:FLOAT64"), [][]any{{"a", nil}, {"b", nil}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}})
+	if c.HasY || len(c.Series) != 0 || len(c.Groups) != 2 {
+		t.Fatalf("all-NULL Y: %+v", c)
+	}
+
+	empty := memGrid(fields("k:STRING", "v:FLOAT64"), nil)
+	for _, k := range []Kind{Line, Bar, Stacked, Heatmap} {
+		if c := build(t, empty, Picks{Kind: k, X: "k", Y: []string{"v"}}); c.HasY || len(c.Groups) != 0 {
+			t.Fatalf("%v over an empty table: %+v", k, c)
+		}
+	}
+
+	if c := build(t, memGrid(fields("x:INT64", "v:FLOAT64"), nil), Picks{X: "x", Y: []string{"v"}}); c.HasY || c.X.Class != Continuous {
+		t.Fatalf("empty line: %+v", c)
+	}
+}
+
+func TestBuildNullXAndBreakdown(t *testing.T) {
+	g := memGrid(fields("k:STRING", "b:STRING", "v:FLOAT64"), [][]any{{nil, "u", 1.0}, {"a", nil, 2.0}, {nil, nil, 3.0}, {"a", "u", 4.0}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Breakdown: "b"})
+	if !hasNote(c.Notes, NoteNoX, "2 rows without an X value left out") || !reflect.DeepEqual(names(c), []string{"u", "NULL"}) {
+		t.Fatalf("notes %v series %v", c.Notes, names(c))
+	}
+
+	line := memGrid(fields("x:INT64", "v:FLOAT64"), [][]any{{nil, 1.0}, {int64(1), 2.0}})
+	if c := build(t, line, Picks{X: "x", Y: []string{"v"}}); !hasNote(c.Notes, NoteNoX, "1 rows without an X value left out") {
+		t.Fatalf("line notes %v", c.Notes)
+	}
+}
+
+func TestBuildNumberBandCategories(t *testing.T) {
+	for _, n := range []int{MaxCategories, MaxCategories + 1} {
+		rows := make([][]any, n)
+		for i := range rows {
+			rows[i] = []any{int64(n - i), 1.0}
+		}
+
+		g := memGrid(fields("x:INT64", "v:FLOAT64"), rows)
+
+		c := build(t, g, Picks{Kind: Line, X: "x", Y: []string{"v"}}) // continuous: no cap
+		if len(c.Series[0].Points) != n {
+			t.Fatalf("line over %d X values: %d points", n, len(c.Series[0].Points))
+		}
+
+		for _, o := range []Order{XAsc, XDesc} {
+			c = build(t, g, Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Order: o})
+
+			note := hasNote(c.Notes, NoteCategories, "10,000 X values shown; 1 rows with others left out")
+			if note != (n > MaxCategories) {
+				t.Fatalf("%d X values, %v: notes %v", n, o, c.Notes)
+			}
+
+			// The kept window follows the order: the smallest for XAsc,
+			// the largest for XDesc.
+			if first := c.Groups[0].Value; o == XAsc && first != 1 || o == XDesc && first != float64(n) {
+				t.Fatalf("%d X values, %v: first group %v", n, o, first)
+			}
+		}
+	}
+}
+
+func TestBuildCategoryAndBreakdownCapNotes(t *testing.T) {
+	// Row 10,000 brings the 10,001st X value, row 10,001 the 10,001st
+	// breakdown value: one row past each cap.
+	g := newGenGrid(fields("c:STRING", "y:INT64", "b:STRING"), 4096, func(i int64) []any {
+		c, k := i, i
+		if i > MaxCategories {
+			c = 0
+		}
+
+		if i == MaxCategories {
+			k = 0
+		}
+
+		return []any{fmt.Sprintf("c%05d", c), i, fmt.Sprintf("b%05d", k)}
+	})
+	g.add(MaxCategories + 2)
+
+	c := build(t, g.Grid, Picks{Kind: Line, X: "c", Y: []string{"y"}, Breakdown: "b"})
+	if !hasNote(c.Notes, NoteCategories, "10,000 X values shown; 1 rows with others left out") {
+		t.Fatalf("notes %v", c.Notes)
+	}
+
+	want := "+9,988 more series not shown; 10,000 breakdown values tracked, 1 rows with others left out"
+	if !hasNote(c.Notes, NoteSeries, want) {
+		t.Fatalf("notes %v, want %q", c.Notes, want)
+	}
+}
+
+func TestBuildRowsNote(t *testing.T) {
+	for _, n := range []int{MaxRows, MaxRows + 1} {
+		g := numberGrid(n)
+		c := build(t, g.Grid, Picks{X: "x", Y: []string{"y"}})
+
+		has := hasNote(c.Notes, NoteRows, "Charted 1,048,576 of 1,048,577 rows")
+		if has != (n > MaxRows) || c.Rows.Charted != MaxRows {
+			t.Fatalf("%d rows: notes %v rows %+v", n, c.Notes, c.Rows)
+		}
+
+		if !hasNote(c.Notes, NoteLoading, "rows still loading") {
+			t.Fatal("generated grid is not finished: want the loading note")
+		}
+	}
+
+	// A total beyond the loaded rows reads in SI.
+	g := salesGrid()
+	r := resolved(t, Picks{X: "day", Y: []string{"revenue"}}, g)
+	tb := newTableIn(privateBudget(), g, r)
+	extend(t, tb)
+
+	c, err := Build(t.Context(), tb, r, Options{Loaded: 4, Total: 4_200_000, Complete: true})
+	if err != nil || !hasNote(c.Notes, NoteRows, "Charted 4 of 4.2M rows") || hasNote(c.Notes, NoteLoading, "rows still loading") {
+		t.Fatalf("notes %v (%v)", c.Notes, err)
+	}
+}
+
+func TestBuildMemoryNote(t *testing.T) {
+	g := numberGrid(20_000)
+	b := &memBudget{max: 10_000 * rowCost(1)}
+
+	c, _ := buildIn(t, b, g.Grid, Picks{X: "x", Y: []string{"y"}})
+	if want := "Charted 10,000 of 20,000 rows (chart memory limit of 128 MiB)"; !hasNote(c.Notes, NoteRows, want) {
+		t.Fatalf("notes %v, want %q", c.Notes, want)
+	}
+}
+
+func TestBuildFormats(t *testing.T) {
+	g := salesGrid()
+	c := build(t, g, Picks{Kind: Bar, X: "day", Y: []string{"revenue"}})
+
+	if !reflect.DeepEqual(labels(c), []string{"2024-01-01", "2024-01-02"}) || c.Groups[0].Value != float64(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()) {
+		t.Fatalf("DATE groups %+v", c.Groups)
+	}
+
+	for _, tc := range []struct {
+		typ  string
+		v    any
+		want string
+	}{
+		{results.TypeTimestamp, time.Date(2024, 3, 4, 5, 6, 7, 0, time.UTC), "2024-03-04 05:06:07 UTC"},
+		{results.TypeTimestamp, time.Date(2024, 3, 4, 5, 6, 7, 120000000, time.UTC), "2024-03-04 05:06:07.12 UTC"},
+		{results.TypeDatetime, "2024-03-04T05:06:07", "2024-03-04 05:06:07"},
+		{results.TypeTime, "05:06:07.5", "05:06:07.5"},
+		{results.TypeInt64, int64(1234567), "1,234,567"},
+	} {
+		if got := formatX(chart.ColumnValue(tc.typ, tc.v), tc.typ, time.UTC, c.xFormat); got != tc.want {
+			t.Errorf("formatX(%s %v) = %q, want %q", tc.typ, tc.v, got, tc.want)
+		}
+	}
+}
+
+func TestBuildRefusesOtherColumns(t *testing.T) {
+	g := salesGrid()
+	tb := newTableIn(privateBudget(), g, resolved(t, Picks{X: "day", Y: []string{"revenue"}}, g))
+
+	if _, err := Build(t.Context(), tb, resolved(t, Picks{X: "day", Y: []string{"orders"}}, g), Options{}); err == nil {
+		t.Fatal("built from a table of other columns")
+	}
+
+	bad := Picks{X: "nope", Y: []string{"revenue"}}
+	if _, err := Build(t.Context(), tb, Resolve(&bad, g.Columns()), Options{}); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("NoChart: %v", err)
+	}
+}
+
+func TestBuildRefusesAReleasedTable(t *testing.T) {
+	g := salesGrid()
+	r := resolved(t, Picks{X: "day", Y: []string{"revenue"}}, g)
+	tb := newTableIn(privateBudget(), g, r)
+	extend(t, tb)
+	tb.Release()
+
+	if _, err := Build(t.Context(), tb, r, Options{Loaded: 4}); !errors.Is(err, errTableReleased) {
+		t.Fatalf("Build of a released table: %v", err)
+	}
+}
+
+func TestChartHoldsItsTableMemory(t *testing.T) {
+	b := privateBudget()
+	c, tb := buildIn(t, b, numberGrid(1000).Grid, Picks{X: "x", Y: []string{"y"}})
+
+	held := b.inUse()
+	if held != 1000*rowCost(1) {
+		t.Fatalf("budget holds %d, want %d", held, 1000*rowCost(1))
+	}
+
+	tb.Release()
+
+	if b.inUse() != held {
+		t.Fatal("the table's memory returned while its chart is shown")
+	}
+
+	c.Release()
+	c.Release()
+
+	if b.inUse() != 0 {
+		t.Fatalf("budget holds %d after both released", b.inUse())
+	}
+}
+
+// TestChartsShareTheBudgetConcurrently builds two charts at once and
+// releases them from other goroutines (run with -race).
+func TestChartsShareTheBudgetConcurrently(t *testing.T) {
+	const rows = 30_000
+
+	b := &memBudget{max: rows * rowCost(1) * 3 / 2}
+
+	var (
+		wg     sync.WaitGroup
+		charts [2]*Chart
+		tables [2]*Table
+	)
+
+	for i := range 2 {
+		wg.Go(func() {
+			charts[i], tables[i] = buildIn(t, b, numberGrid(rows).Grid, Picks{X: "x", Y: []string{"y"}})
+		})
+	}
+
+	wg.Wait()
+
+	if got := tables[0].Rows() + tables[1].Rows(); got != rows*3/2 || b.inUse() != b.max {
+		t.Fatalf("charted %d rows together, budget %d of %d", got, b.inUse(), b.max)
+	}
+
+	cut := 0
+	if tables[1].Rows() < rows {
+		cut = 1
+	}
+
+	if !hasNote(charts[cut].Notes, NoteRows, fmt.Sprintf("Charted %s of 30,000 rows (chart memory limit of 128 MiB)", count(tables[cut].Rows()))) {
+		t.Fatalf("notes %v", charts[cut].Notes)
+	}
+
+	for i := range 2 {
+		tables[i].Release()
+		wg.Go(charts[i].Release)
+	}
+
+	wg.Wait()
+
+	if b.inUse() != 0 {
+		t.Fatalf("budget holds %d", b.inUse())
+	}
+}

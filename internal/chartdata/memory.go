@@ -43,6 +43,22 @@ func (b *memBudget) newHold() *hold {
 	return &hold{l: &lease{b: b, holds: 1}}
 }
 
+// share is a new hold on h's lease.
+func (h *hold) share() *hold {
+	b := h.l.b
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if h.dropped {
+		return &hold{l: h.l, dropped: true}
+	}
+
+	h.l.holds++
+
+	return &hold{l: h.l}
+}
+
 // grow reserves up to n units of unit bytes and returns how many it got:
 // fewer, or none, when the budget is short or h was dropped.
 func (h *hold) grow(unit, n int64) int64 {
