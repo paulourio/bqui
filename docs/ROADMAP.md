@@ -1124,20 +1124,30 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Auto-fit columns again after a zoom, but keep the widths of columns the user sized by hand, scaled by the same factor.
   - Still to decide: whether a trackpad pinch zooms too.
   - The rest of the interface (sidebar, trees, History, inspector, labels) uses fixed font sizes in `internal/appkit` and stays out of scope; zooming it needs one scale factor shared by every font constructor and a way to update views that already exist.
-- **Format result columns** (requested 2026-11-29): right-clicking a column title in the results grid opens Format ›, with:
-  - **Data Size (MiB):** a byte count shown in binary units, for example `1.5 MiB`.
-  - **Currency (R$):** two decimals with the currency symbol, for example `R$ 1.234,56`.
-  - **Quantity:** an integer with thousands separators.
-  - **Percentage:** a ratio times 100 with a `%` sign, for example `0.125` → `12.5%`.
-  - **Compact Number (SI):** SI prefixes, for example `1.2k`, `3.4M`.
-  - **Number:** a fixed number of decimals with separators.
-  - **Round Ratio:** a ratio rounded to a few decimals.
-  - **Affirmative:** a boolean or 0/1 shown as Yes/No.
-  - **Local Time:** a timestamp converted to the Mac's time zone.
-  - **Duration (from ms):** milliseconds shown as `1h 2m 3s`.
-  - A format is for the GUI only: it changes how cells are shown, and exported data always keeps the raw values (decided 2026-11-29). Copying and the inspector keep the raw value too (to confirm). Formatted numbers align right.
-  - Only the formats that suit the column's type are enabled, and a cell whose value can't be formatted shows the raw value.
-  - Still to decide: whether the format is remembered per query and column name, the decimals and units for each format (a submenu, or a setting), whether Currency and the separators follow the Mac's locale, and whether the preview grid and JSON view get the same menu.
+- **Format result columns** (requested 2026-11-29; done 2026-11-30 on branch `rv/columns`): right-clicking a column title in the results grid or the table preview opens a menu with Format ›, Align › and Reset Column.
+  - Format › starts with Default (the raw value) and lists one fixed form per format. Examples are en-US; the Mac's region settings change the separators and the currency layout:
+    - **Data Size:** a byte count in binary units with two decimals, `1572864` → `1.50 MiB`, `512` → `512 B`.
+    - **Currency (R$):** two decimals and the symbol, `1234.5` → `R$1,234.50` (`R$ 1.234,50` on a Brazilian Mac).
+    - **Quantity:** rounded to an integer with separators, `1234.56` → `1,235`.
+    - **Percentage:** times 100 with at most two decimals, `0.125` → `12.5%`.
+    - **Compact (SI):** three significant digits and an SI prefix, `1234567` → `1.23M`.
+    - **Number:** two decimals with separators, `1234.5678` → `1,234.57`.
+    - **Round Ratio:** three decimals without separators, `0.123456` → `0.123` (FLOAT64, NUMERIC and BIGNUMERIC).
+    - **Yes/No:** BOOL, and INT64 0 and 1.
+    - **Local Time:** a TIMESTAMP in the Mac's time zone with the zone's abbreviation, `2024-01-02 00:04:05 UTC` → `2024-01-01 21:04:05 -03`; the fraction shows only when it is not zero.
+    - **Duration (from ms):** milliseconds as units, `3723000` → `1h 02m 03s`.
+  - Each fixed form is one entry of the format table in `internal/colstyle/style.go`. Formats that do not suit the column's type are disabled. A value a format cannot show (NULL, NaN, a 2 in a Yes/No column, a number past `numfmt`'s bounds) shows its raw text.
+  - Separators and the currency layout come from `NSLocale` and `NSNumberFormatter` (`appkit.NumberLocale`) and follow changes to the region settings while bqui runs. The package `numfmt` takes them as a `Locale`, and its `Format` keeps en-US for the charts.
+  - Local Time uses the Mac's time zone and follows changes to it while bqui runs.
+  - Known gaps against the Mac's own formatting: Arabic locales get Latin digits with Arabic separators; locales that group only from five digits (es_ES, pl, pt_PT) still write `1.234`; and the percent sign is never spaced (`12,5%`, where fr_FR writes `12,5 %`).
+  - Align › offers Automatic (numbers right, the rest left), Left, Center and Right, for the cells and the title together.
+  - Reset Column clears the column's format and alignment, and later its background.
+  - Formats are for display only. Copies, exports and the inspector keep the raw value (decided 2026-11-29).
+  - Styles are remembered per query file and column name, and per table for previews, across runs and relaunches (`column_styles`, migrations 19–20). Results opened from History keep them only while shown, until History jobs know their query file. Reset Interface to Defaults clears them.
+  - Bounds: 256 styled columns per query (setting another drops the oldest), 16 KiB per saved record, 2,000 records (least recently used evicted), records unused for 180 days deleted at launch, and 16 pending writes (past that the status bar says the style was not saved; it still applies). Locale separators are capped at 8 bytes and patterns at 64.
+  - Still open: the plan's D1 (these fixed forms), D4 (saving preview styles per table) and D5 (Reset Interface clearing styles) were implemented as recommended and wait for the user's answer. Each per-format option (decimals, units, currency) becomes an optional field of the saved spec, so adding a submenu needs no migration.
+  - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
+  - Timing: allocations per formatted cell are 13–39 for the numeric formats (`go test -bench FormatterText ./internal/colstyle`). In the test VM a 48-line, 12-column viewport with every column formatted drew in 1.12× the raw time. Wall-clock numbers on Apple silicon are still owed: `go test -run x -bench Formatter -count 10 ./internal/colstyle` on a pinned idle P-core.
 - **Background colour scales for result columns** (requested 2026-11-29): the same column-title menu gains Background ›, with two choices for numeric columns. Both colour cells on a green–yellow–red gradient:
   - **Gradient Percentiles (10-50-90):** green at the 10th percentile, yellow at the median, red at the 90th; values beyond the ends keep the end colours.
   - **Gradient Min-Avg-Max:** green at the minimum, yellow at the mean, red at the maximum.
