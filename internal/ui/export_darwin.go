@@ -13,20 +13,6 @@ import (
 	"github.com/paulourio/bqui/internal/export"
 )
 
-// exportChoice is one entry of the Export submenu.
-type exportChoice struct {
-	title  string
-	format export.Format
-	opts   export.Options
-}
-
-var exportChoices = []exportChoice{
-	{"CSV…", export.CSV, export.Options{}},
-	{"CSV with JSON Cells…", export.CSV, export.Options{CSVNesting: export.CSVJSONCells}},
-	{"NDJSON…", export.NDJSON, export.Options{}},
-	{"Parquet…", export.Parquet, export.Options{}},
-}
-
 // exportSourceFunc returns what to export, the file name to suggest and,
 // for the results, how much of the result the export covers (nil for a
 // table, which exports whole).
@@ -35,14 +21,14 @@ type exportSourceFunc func() (app.ExportSource, string, *app.Coverage)
 // exportMenu builds an Export submenu for a source; columnar formats are
 // offered only when the Storage Read API can serve the source.
 func (s *Shell) exportMenu(title string, src exportSourceFunc) appkit.MenuItem {
-	items := make([]appkit.MenuItem, 0, len(exportChoices))
+	items := make([]appkit.MenuItem, 0, len(app.ExportChoices))
 
-	for _, c := range exportChoices {
-		if c.format.Columnar() && s.opts.Storage == nil {
+	for _, c := range app.ExportChoices {
+		if c.Format.Columnar() && s.opts.Storage == nil {
 			continue
 		}
 
-		items = append(items, appkit.MenuItem{Title: c.title, Run: func() {
+		items = append(items, appkit.MenuItem{Title: c.Label + "…", Run: func() {
 			source, name, cov := src()
 			if source.Table == nil && source.Grid == nil && source.Run == nil {
 				s.status("Nothing to export yet.")
@@ -50,9 +36,9 @@ func (s *Shell) exportMenu(title string, src exportSourceFunc) appkit.MenuItem {
 				return
 			}
 
-			path, ok := appkit.SaveFile("Export "+c.format.String(), name+"."+c.format.Ext())
+			path, ok := appkit.SaveFile("Export "+c.Format.String(), name+"."+c.Format.Ext())
 			if ok {
-				s.ExportTo(source, path, c.format, c.opts, cov)
+				s.ExportTo(source, path, c.Format, c.Opts, cov)
 			}
 		}})
 	}
