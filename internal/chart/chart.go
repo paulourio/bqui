@@ -219,7 +219,14 @@ type Tick struct {
 type Axis struct {
 	Scale Scale  // the final domain mapped onto [0, ExtentPx], flipped when Vertical
 	Ticks []Tick // strictly increasing, inside Scale.Domain, at most MaxTicks
-	Step  float64
+	// Step is the spacing between ticks, in data units on Linear,
+	// TimeAxis (approximate, for calendar steps) and DurationAxis. On a
+	// Log10 axis it counts decades between ticks instead: 1 when every
+	// decade shows, with or without its 2× and 5× ticks, k when every
+	// k-th decade shows. A Log10 domain inside a decade falls back to
+	// linear ticks, and Step is then their spacing in data units; 0 when
+	// a single tick is kept.
+	Step float64
 }
 
 // layout is one attempt at ticks for a target count.

@@ -19,11 +19,12 @@ var decadeStrides = []int{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}
 
 // Log10 lays out a log10 axis over d (d.Min > 0) with ticks at decades,
 // adding 2× and 5× ticks when few decades show and thinning decades
-// (every 2nd, 5th, 10th, …) when their labels do not fit. A domain within
-// a decade, with fewer than two such ticks, gets linear 1-2-5 ticks
-// instead. Axis.Scale has Log set; Axis.Step is the decade stride (1 with
-// the 2× and 5× ticks), or the linear step. Each label is formatted at
-// its own magnitude, so SI labels read "1k", "10k", "1M". A zero-span
+// (every 2nd, 5th, 10th, …) when their labels do not fit. A domain with
+// fewer than two 1-2-5 ticks, or with no decade inside on an axis too
+// short for its 1-2-5 ticks, gets linear ticks instead, so a valid
+// domain always gets at least one tick. Axis.Scale has Log set; see
+// Axis.Step for what Step counts. Each label is formatted at its own
+// magnitude, so SI labels read "1k", "10k", "1M". A zero-span
 // domain is widened by a decade at each end. A domain with Min ≤ 0, an
 // invalid domain or extent gives no ticks. Cheap and bounded like Linear
 // (MaxFitPasses × MaxTicks labels).
