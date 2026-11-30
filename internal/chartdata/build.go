@@ -190,11 +190,12 @@ func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error)
 		return nil, ErrReleased
 	}
 
+	t.plan(r)
 	b := newBuilder(t, r, o)
 	b.mem = t.mem.b.newHold()
 	b.m = b.reserve()
 	b.c.Rows.Charted = b.m
-	b.c.Rows.MemoryCut = t.memCut || b.m < t.n
+	b.c.Rows.MemoryCut = t.memCut || b.m < t.n && !b.selfCut()
 
 	for _, pass := range []func(context.Context) error{b.groups, b.rank, b.aggregate} {
 		if err := ctx.Err(); err != nil {
@@ -895,7 +896,7 @@ func (b *builder) rowNotes() []Note {
 	t, rc := b.t, b.c.Rows
 	if all := max(rc.Loaded, rc.Total); rc.Charted < all {
 		text := fmt.Sprintf("Charted %s of %s rows", count(rc.Charted), total(rc.Charted, all))
-		if t.memCut || b.m < t.n || t.limit < MaxRows && t.n >= t.limit {
+		if t.memCut || t.selfCut || b.m < t.n || t.limit < MaxRows && t.n >= t.limit {
 			text += fmt.Sprintf(" (chart memory limit of %d MiB)", MaxChartBytes>>20)
 		}
 
@@ -1025,19 +1026,37 @@ const (
 // many rows as the budget allows (all of them when it can), and returns
 // that count. When even no rows cannot be reserved, it returns 0 and the
 // build stays within its slack.
+//
+// The room the table reserved for its rows is taken first, so a table
+// whose room was reserved charts every row it holds even when other
+// charts hold the rest of the budget.
 func (b *builder) reserve() int64 {
-	n := b.t.n
+	t, n := b.t, b.t.n
 
 	for range 4 {
-		if b.mem.reserve(b.need(n), 0) {
+		need := b.need(n)
+		own := min(t.roomHeld, need)
+
+		if b.mem.reserve(need - own) {
+			t.mem.move(b.mem, own)
+			t.roomHeld -= own
+
 			return n
 		}
 
-		free := b.mem.b.available()
+		free := b.mem.b.available() + t.roomHeld
 		n = int64(sort.Search(int(n), func(k int) bool { return b.need(int64(k)+1) > free }))
 	}
 
 	return 0
+}
+
+// selfCut reports whether the table and a build of all its rows would
+// not fit even in an empty budget: a cut by the chart's own size.
+func (b *builder) selfCut() bool {
+	t := b.t
+
+	return t.mem.reserved()-t.roomHeld+b.need(t.n) > t.mem.b.max
 }
 
 // need bounds what a build of the first m rows allocates: transients and
@@ -1108,20 +1127,14 @@ func (t *Table) need(m, ng int64, kind Kind, class XClass, agg Agg) int64 {
 	return need + m*perRow + ng*(kept*accBytes+groupBytes) + shown*kept*(8+ex)
 }
 
-// room is what Extend keeps free beside the table for charting its
-// first m rows, whatever the picks: the larger of a heatmap's need and,
-// for a number or time X, a line's.
+// room is what Extend reserves beside the table's rows for charting its
+// first m rows with the picks it was made for or last built (see plan).
 func (t *Table) room(m int64) int64 {
 	return t.roomFor(m, t.groupsFor(m))
 }
 
 func (t *Table) roomFor(m, ng int64) int64 {
-	r := t.need(m, ng, Heatmap, Band, Sum)
-	if t.xNum {
-		r = max(r, t.need(m, ng, Line, Continuous, Sum))
-	}
-
-	return r
+	return t.need(m, ng, t.kind, t.class, t.agg)
 }
 
 // bytes is the heap the chart keeps, from its slices' capacities.

@@ -99,8 +99,16 @@ type Table struct {
 
 	limit     int64 // Cap()
 	blockCost int64 // heap of one block of rows
-	memCut    bool  // the shared budget refused rows or labels
-	mem       *hold
+	memCut    bool  // the last Extend stopped: other holders had the budget
+	selfCut   bool  // the last Extend stopped: the table alone fills the budget
+	mem       *hold // the rows, the labels and roomHeld
+	roomHeld  int64 // reserved for charting the rows read (see room)
+
+	// The picks the room is reserved for: NewTable's, then the last
+	// Build's.
+	kind  Kind
+	class XClass
+	agg   Agg
 
 	released atomic.Bool // set by Release from any goroutine
 }
@@ -144,13 +152,24 @@ func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
 	}
 
 	t.blockCost = t.costs()
+	t.kind, t.class, t.agg = r.Picks.Kind, r.Class, r.Picks.Agg
 	t.limit = t.capRows()
 
 	return t
 }
 
+// plan makes r's picks the ones the table's room is reserved for (Build
+// calls it): a later Extend reserves room for r's chart, and Cap follows.
+func (t *Table) plan(r Resolved) {
+	if t.kind != r.Picks.Kind || t.class != r.Class || t.agg != r.Picks.Agg {
+		t.kind, t.class, t.agg = r.Picks.Kind, r.Class, r.Picks.Agg
+		t.limit = t.capRows()
+	}
+}
+
 // capRows is the most whole blocks of rows MaxChartBytes holds beside
-// the room to chart them (see room), at most MaxRows.
+// the room to chart them with the table's picks (see room), at most
+// MaxRows.
 func (t *Table) capRows() int64 {
 	blocks := int64(sort.Search(MaxRows/blockRows, func(k int) bool {
 		rows := int64(k+1) * blockRows
@@ -205,41 +224,58 @@ func (t *Table) Rows() int64 { return t.n }
 func (t *Table) MemoryCut() bool { return t.memCut }
 
 // CanChartMore reports whether a catch-up rebuild would chart more of t
-// than c, the chart built from t and shown now, does: whether the budget,
-// counting c's memory as free, has room for the table to read its next
-// block of rows or for c's picks to chart another block of the rows t
-// holds. c's memory counts because a catch-up releases c before it
-// builds (see below); c may be nil.
+// than c, the chart built from t and shown now (nil for none), does, and
+// returns the channel to wait on when it would not. Counting c's memory
+// as free (a catch-up releases c first), the budget has room for the
+// table to read its next block of rows, or for c's picks to chart
+// another block of the rows t holds.
 //
-// The catch-up rule for a chart cut by memory (RowCount.MemoryCut): when
-// MemoryFreed fires, or after the pane swapped in a chart and released
-// the old one, call CanChartMore. When true: release c (keep drawing its
-// lines; its hover pauses until the new chart is in), Extend, Build and
-// swap. When false: wait for the next MemoryFreed. Each catch-up charts
-// at least one more block of rows unless another chart takes the room
-// first, so it ends. O(1) apart from the budget's lock; call it on the
-// worker that owns t.
-func (t *Table) CanChartMore(c *Chart) bool {
+// The channel is taken before the budget is read and is closed by the
+// next return of chart memory to the budget, so a release that happens
+// after the answer always wakes the waiter: there is no window to miss.
+//
+// The catch-up loop for a chart cut by memory (RowCount.MemoryCut), on
+// the worker that owns t:
+//
+//	for shown.Rows.MemoryCut {
+//		more, freed := t.CanChartMore(shown)
+//		if !more {
+//			<-freed // or the pane's stop signal
+//			continue
+//		}
+//		shown.Release() // keep drawing its lines; hover pauses
+//		t.Extend(ctx)
+//		shown = swap(Build(ctx, t, r, o))
+//	}
+//
+// Each catch-up charts at least one more block of rows unless another
+// chart takes the room first, so the loop ends. O(1) apart from the
+// budget's lock.
+func (t *Table) CanChartMore(c *Chart) (bool, <-chan struct{}) {
+	b := t.mem.b
+	freed := b.freedChan()
+
 	if t.released.Load() || t.limit == 0 {
-		return false
+		return false, freed
 	}
 
-	free := t.mem.b.available()
+	free := b.available()
 	if c != nil && c.mem != nil {
 		free += c.mem.reserved()
 	}
 
-	if loaded, _, _ := t.g.Size(); t.memCut && t.n < min(loaded, t.limit) {
-		return free >= t.blockCost+t.room(t.n+blockRows)
+	if loaded, _, _ := t.g.Size(); t.memCut && t.n < min(loaded, t.limit) &&
+		free >= t.blockCost+max(t.room(t.n+blockRows)-t.roomHeld, 0) {
+		return true, freed
 	}
 
 	if c == nil || c.Rows.Charted >= t.n {
-		return false
+		return false, freed
 	}
 
 	next := min(c.Rows.Charted+blockRows, t.n)
 
-	return free >= t.need(next, t.groupsFor(next), c.Kind, c.X.Class, c.agg)
+	return free+t.roomHeld >= t.need(next, t.groupsFor(next), c.Kind, c.X.Class, c.agg), freed
 }
 
 // Row accessors (i < t.n).
@@ -281,16 +317,17 @@ func (t *Table) freeIfReleased() bool {
 
 	t.xs, t.xg, t.bk, t.yv = nil, nil, nil, nil
 	t.xDict, t.bDict = dict{}, dict{}
-	t.n, t.limit = 0, 0
+	t.n, t.limit, t.roomHeld = 0, 0, 0
 
 	return true
 }
 
 // Extend reads rows t.Rows()..min(loaded, Cap) from the grid with
-// ScanRows. It reserves each block of rows before it reads it, and only
-// while the room to chart all the rows read so far stays free as well
-// (so Build finds it); when the chart budget is short it stops early and
-// a later Extend tries again. Proportional to
+// ScanRows. Before it reads a block of rows it reserves the block and
+// the room to chart all the rows read so far with the table's picks
+// (Build takes that room first, so the rows read are rows that chart);
+// when the chart budget is short it stops early and a later Extend
+// tries again. Proportional to
 // the new rows: off the main thread. A grid error (results.ErrClosed
 // after the run closed) is returned; the rows read before it stay.
 func (t *Table) Extend(ctx context.Context) error {
@@ -309,7 +346,7 @@ func (t *Table) Extend(ctx context.Context) error {
 		return nil
 	}
 
-	t.memCut = false
+	t.memCut, t.selfCut = false, false
 
 	_, err := t.g.ScanRows(ctx, t.n, to, t.add)
 	if t.freeIfReleased() {
@@ -321,9 +358,7 @@ func (t *Table) Extend(ctx context.Context) error {
 
 // add appends one grid row; false stops the scan (out of chart memory).
 func (t *Table) add(row []any) bool {
-	if t.n&blockMask == 0 && !t.mem.reserve(t.blockCost, t.room(t.n+blockRows)) {
-		t.memCut = !t.released.Load()
-
+	if t.n&blockMask == 0 && !t.reserveWithRoom(t.blockCost, t.room(t.n+blockRows)) {
 		return false
 	}
 
@@ -375,6 +410,29 @@ func (t *Table) appendRow(row []any, xv float64, xc, bc int32) {
 	t.n++
 }
 
+// reserveWithRoom reserves bytes and grows the held room to room, all or
+// nothing. When refused it records whose the shortfall is: other
+// holders' (memCut), or the table's own size (selfCut: it would not fit
+// an empty budget either).
+func (t *Table) reserveWithRoom(bytes, room int64) bool {
+	more := max(room-t.roomHeld, 0)
+	if t.mem.reserve(bytes + more) {
+		t.roomHeld += more
+
+		return true
+	}
+
+	switch {
+	case t.released.Load():
+	case t.mem.reserved()+bytes+more > t.mem.b.max:
+		t.selfCut = true
+	default:
+		t.memCut = true
+	}
+
+	return false
+}
+
 // codeMem is code's answer when a new label finds no chart memory.
 const codeMem int32 = -3
 
@@ -398,36 +456,45 @@ func (t *Table) code(d *dict, typ string, v any) int32 {
 		return codeOver
 	}
 
-	shown := "NULL"
-	if v != nil {
-		shown = label(typ, v)
-	}
+	// One copy of each distinct text, shared by the key, the label shown
+	// and the display map, and each copy counted.
+	base := label(typ, v)
+	shown := base
 
-	if n := d.shown[shown]; n > 0 {
+	if n := d.shown[base]; n > 0 {
 		shown += " (" + strconv.Itoa(n+1) + ")"
 	}
 
-	cost := int64(len(shown)) + labelOverhead
-	if key != shown {
+	cost := int64(len(base)) + labelOverhead
+	if shown != base {
+		cost += int64(len(shown))
+	}
+
+	if v != nil && key != base {
 		cost += int64(len(key))
 	}
 
-	if !t.mem.reserve(cost, t.roomFor(t.n, t.groupsFor(t.n)+1)) {
-		t.memCut = !t.released.Load()
-
+	if !t.reserveWithRoom(cost, t.roomFor(t.n, t.groupsFor(t.n)+1)) {
 		return codeMem
 	}
 
-	c := int32(len(d.labels))    //nolint:gosec // below d.max, at most MaxBreakdown
-	shown = strings.Clone(shown) // do not keep the row's memory
+	c := int32(len(d.labels))  //nolint:gosec // below d.max, at most MaxBreakdown
+	base = strings.Clone(base) // do not keep the row's memory
 
-	if v == nil {
+	if shown == base {
+		shown = base
+	}
+
+	switch {
+	case v == nil:
 		d.null = c
-	} else {
+	case key == base:
+		d.idx[base] = c
+	default:
 		d.idx[strings.Clone(key)] = c
 	}
 
-	d.shown[label(typ, v)]++
+	d.shown[base]++
 	d.labels = append(d.labels, shown)
 
 	return c

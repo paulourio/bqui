@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -124,6 +125,46 @@ func heatGrid32() (genGrid, Picks) {
 	return g, p
 }
 
+// bar4Int is a bar of 4 INT64 Y over a distinct INT64 X: every row
+// charts (decision #1), as no line room is kept for it.
+func bar4Int() (genGrid, Picks) {
+	fs := []results.Field{{Name: "x", Type: results.TypeInt64}}
+	p := Picks{Kind: Bar, X: "x"}
+
+	for j := range 4 {
+		fs = append(fs, results.Field{Name: fmt.Sprintf("y%d", j), Type: results.TypeInt64})
+		p.Y = append(p.Y, fmt.Sprintf("y%d", j))
+	}
+
+	g := newGenGrid(fs, 1024, func(i int64) []any {
+		row := []any{i}
+		for j := range 4 {
+			row = append(row, (i*7+int64(j))%1000)
+		}
+
+		return row
+	})
+	g.add(MaxRows)
+	g.Finish(nil)
+
+	return g, p
+}
+
+// barLongLabels has 10,000 X values and 10,000 breakdown values of about
+// 1 KiB each: label text dominates what the chart keeps.
+func barLongLabels() (genGrid, Picks) {
+	fs := []results.Field{{Name: "c", Type: results.TypeString}, {Name: "k", Type: results.TypeString}, {Name: "y", Type: results.TypeFloat64}}
+	pad := strings.Repeat("x", 1000)
+
+	g := newGenGrid(fs, 1024, func(i int64) []any {
+		return []any{fmt.Sprintf("%s%05d", pad, i%MaxCategories), fmt.Sprintf("%s%05d", pad, (i/3)%MaxBreakdown), 1.0}
+	})
+	g.add(MaxRows)
+	g.Finish(nil)
+
+	return g, Picks{Kind: Bar, X: "c", Y: []string{"y"}, Breakdown: "k"}
+}
+
 // TestChartPeakHeap measures the live heap of reading, building and
 // downsampling a million-row line chart against MaxChartBytes: the
 // budget bounds real memory, not an estimate of it.
@@ -142,6 +183,8 @@ func TestChartPeakHeap(t *testing.T) {
 		{"line, 4 Y", func() (genGrid, Picks) { return lineGrid(4) }},
 		{"line, 32 Y", func() (genGrid, Picks) { return lineGrid(MaxY) }},
 		{"heatmap, 32 Y", heatGrid32},
+		{"bar, 4 INT64 Y", bar4Int},
+		{"bar, labels of 1 KiB", barLongLabels},
 	}
 
 	for _, tc := range cases {
@@ -177,6 +220,14 @@ func TestChartPeakHeap(t *testing.T) {
 
 		if retained > uint64(reserved)+peakSlack {
 			t.Errorf("%s: retained %d, reserved %d", tc.name, retained, reserved)
+		}
+
+		if p.Kind == Bar && c.Rows.Charted != MaxRows {
+			t.Errorf("%s: charted %d of %d rows", tc.name, c.Rows.Charted, MaxRows)
+		}
+
+		if c.Rows.MemoryCut {
+			t.Errorf("%s: alone on its budget, but marked cut by memory", tc.name)
 		}
 
 		c.Release()

@@ -34,13 +34,6 @@ func (b *memBudget) returned() {
 	}
 }
 
-// MemoryFreed returns a channel that is closed the next time chart
-// memory returns to the process budget: a table, chart or build released
-// or shrunk. Ask again after it fires; one channel serves every waiter,
-// so waiting costs nothing per waiter and nothing queues. A chart cut by
-// memory (RowCount.MemoryCut) waits on it, then asks Table.CanChartMore.
-func MemoryFreed() <-chan struct{} { return chartMemory.freedChan() }
-
 // chartMemory is the process-wide budget of MaxChartBytes.
 var chartMemory = &memBudget{max: MaxChartBytes}
 
@@ -71,16 +64,15 @@ type hold struct {
 
 func (b *memBudget) newHold() *hold { return &hold{b: b} }
 
-// reserve adds bytes to h when at least room more bytes would stay free
-// after it (room for what the owner will need next); false, and nothing
-// reserved, when the budget is short or h was dropped.
-func (h *hold) reserve(bytes, room int64) bool {
+// reserve adds bytes to h; false, and nothing reserved, when the budget
+// is short or h was dropped.
+func (h *hold) reserve(bytes int64) bool {
 	b := h.b
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if h.dropped || bytes < 0 || b.max-b.used < bytes+max(room, 0) {
+	if h.dropped || bytes < 0 || b.max-b.used < bytes {
 		return false
 	}
 
@@ -109,6 +101,23 @@ func (h *hold) resize(bytes int64) {
 
 	b.used += bytes - h.bytes
 	h.bytes = bytes
+}
+
+// move hands bytes of h's reservation to dst (same budget), without
+// returning them: a table's room becomes a build's.
+func (h *hold) move(dst *hold, bytes int64) {
+	b := h.b
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if h.dropped || dst.dropped {
+		return
+	}
+
+	bytes = min(bytes, h.bytes)
+	h.bytes -= bytes
+	dst.bytes += bytes
 }
 
 // reserved is the bytes h holds.

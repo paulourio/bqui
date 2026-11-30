@@ -175,7 +175,7 @@ func TestTableBlocksMatchTheirReservation(t *testing.T) {
 	}
 
 	labels := int64(1 + labelOverhead) // the one breakdown label "k"
-	if blocks := (tb.Rows() + blockMask) / blockRows; heap != blocks*tb.blockCost || tb.Bytes() != heap+labels {
+	if blocks := (tb.Rows() + blockMask) / blockRows; heap != blocks*tb.blockCost || tb.Bytes() != heap+labels+tb.roomHeld {
 		t.Fatalf("columns hold %d bytes; reserved %d for %d blocks of %d", heap, tb.Bytes(), blocks, tb.blockCost)
 	}
 }
@@ -421,15 +421,14 @@ func twoTables(t *testing.T, rows int, maxBytes int64) (a, c *Table, b *memBudge
 }
 
 // fullPair is the budget two tables of rows rows need to read every row:
-// both tables' blocks and, free beside them, the room to chart the
-// second one's rows.
+// both tables' blocks and the room each reserves to chart them.
 func fullPair(t *testing.T, rows int) int64 {
 	t.Helper()
 
 	g, p := wideGrid(0, 1)
 	tb := newTableIn(privateBudget(), g.Grid, resolved(t, p, g.Grid))
 
-	return 2*int64(rows/blockRows)*tb.blockCost + tb.room(int64(rows))
+	return 2 * (int64(rows/blockRows)*tb.blockCost + tb.room(int64(rows)))
 }
 
 func TestTableSharesTheBudget(t *testing.T) {
@@ -438,11 +437,11 @@ func TestTableSharesTheBudget(t *testing.T) {
 	// One byte short: the second table stops a block early.
 	a, c, b, gb := twoTables(t, rows, fullPair(t, rows)-1)
 
-	if a.Rows() != rows || a.memCut || a.Bytes() != 5*a.blockCost {
+	if a.Rows() != rows || a.memCut || a.Bytes() != 5*a.blockCost+a.room(rows) {
 		t.Fatalf("first table: %d rows, cut %v, %d bytes", a.Rows(), a.memCut, a.Bytes())
 	}
 
-	if c.Rows() != rows-blockRows || !c.memCut || b.inUse() != 9*a.blockCost {
+	if c.Rows() != rows-blockRows || !c.memCut || c.selfCut || b.inUse() != a.Bytes()+4*a.blockCost+a.room(rows-blockRows) {
 		t.Fatalf("second table: %d rows, cut %v; budget %d of %d", c.Rows(), c.memCut, b.inUse(), b.max)
 	}
 
@@ -450,7 +449,7 @@ func TestTableSharesTheBudget(t *testing.T) {
 	a.Release()
 	extend(t, c)
 
-	if c.Rows() != rows || c.memCut || b.inUse() != 5*c.blockCost {
+	if c.Rows() != rows || c.memCut || b.inUse() != 5*c.blockCost+c.room(rows) {
 		t.Fatalf("after release: %d rows, cut %v, budget %d", c.Rows(), c.memCut, b.inUse())
 	}
 
@@ -482,26 +481,26 @@ func TestTableLabelsCountInTheBudget(t *testing.T) {
 	g := categoryGrid(1000, 1000)
 	r := resolved(t, Picks{Kind: Bar, X: "c", Y: []string{"y"}}, g.Grid)
 
-	// Room for the first block and the room to chart it, then labels of 6
-	// bytes while each leaves the room to chart the rows and labels so far.
+	// Room for the first block, its room and 50,000 bytes: labels of 6
+	// bytes, each with the room its group adds, until one does not fit.
 	probe := newTableIn(privateBudget(), g.Grid, r)
-	b := &memBudget{max: probe.blockCost + probe.room(blockRows)}
+	b := &memBudget{max: probe.blockCost + probe.room(blockRows) + 50_000}
 	tb := newTableIn(b, g.Grid, r)
 	extend(t, tb)
 
 	n := tb.Rows()
-	if n == 0 || n == 1000 || !tb.memCut || int64(len(tb.xDict.labels)) != n {
-		t.Fatalf("read %d rows, %d labels, cut %v", n, len(tb.xDict.labels), tb.memCut)
+	if n == 0 || n == 1000 || !tb.selfCut || tb.memCut || int64(len(tb.xDict.labels)) != n {
+		t.Fatalf("read %d rows, %d labels, cut by self %v, by others %v", n, len(tb.xDict.labels), tb.selfCut, tb.memCut)
 	}
 
 	cost := int64(6 + labelOverhead)
-	if want := tb.blockCost + n*cost; tb.Bytes() != want || b.inUse() != want {
+	if want := tb.blockCost + n*cost + tb.roomHeld; tb.Bytes() != want || b.inUse() != want {
 		t.Fatalf("holds %d bytes (budget %d), want %d", tb.Bytes(), b.inUse(), want)
 	}
 
-	// The last label kept its room; one more would not have.
-	if b.available() < tb.roomFor(n-1, n) || b.available()-cost >= tb.roomFor(n, n+1) {
-		t.Fatalf("free %d after %d labels", b.available(), n)
+	// One more label, with the room its group adds, would not fit.
+	if more := max(tb.roomFor(n, n+1)-tb.roomHeld, 0); b.available() >= cost+more {
+		t.Fatalf("free %d after %d labels, one more needs %d", b.available(), n, cost+more)
 	}
 }
 
@@ -517,10 +516,9 @@ func TestTableRealBudget(t *testing.T) {
 	bb := probe.blockCost
 	room := func(blocks int64) int64 { return probe.room(blocks * blockRows) }
 
-	// Two tables of k blocks fit while 2k blocks and the room of the
-	// second one's rows do.
+	// Two tables of k blocks fit while their blocks and rooms do.
 	k := int64(1)
-	for 2*(k+1)*bb+room(k+1) <= MaxChartBytes {
+	for 2*((k+1)*bb+room(k+1)) <= MaxChartBytes {
 		k++
 	}
 
@@ -549,9 +547,9 @@ func TestTableRealBudget(t *testing.T) {
 	}
 
 	// The second reads j blocks while they and their room fit beside the
-	// first.
+	// first's.
 	j := int64(0)
-	for (k+1)*bb+(j+1)*bb+room(j+1) <= MaxChartBytes {
+	for (k+1)*bb+room(k+1)+(j+1)*bb+room(j+1) <= MaxChartBytes {
 		j++
 	}
 

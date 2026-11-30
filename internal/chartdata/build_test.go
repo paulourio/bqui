@@ -572,34 +572,36 @@ func TestBuildMemoryNote(t *testing.T) {
 // owner took the room to chart them; the chart takes the first rows that
 // fit and says so, and a later build with the room charts them all.
 func TestBuildChartsFewerRowsWhenShort(t *testing.T) {
+	// The table was read for a bar chart; the user switched to a line,
+	// whose points need more than the table's room.
 	b := privateBudget()
-	g := numberGrid(100_000)
+	g := numberGrid(1_000_000)
 	r := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
-	tb := newTableIn(b, g.Grid, r)
+	tb := newTableIn(b, g.Grid, resolved(t, Picks{Kind: Bar, X: "x", Y: []string{"y"}}, g.Grid))
 	extend(t, tb)
 
 	other := b.newHold()
-	if !other.reserve(b.available()-1_000_000, 0) {
+	if !other.reserve(b.available() - 100_000) {
 		t.Fatal("cannot take the room")
 	}
 
-	c, err := Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true})
+	c, err := Build(t.Context(), tb, r, Options{Loaded: 1_000_000, Complete: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if c.Rows.Charted >= 100_000 || c.Rows.Charted == 0 || b.inUse() > b.max {
+	if c.Rows.Charted >= 1_000_000 || c.Rows.Charted == 0 || b.inUse() > b.max {
 		t.Fatalf("charted %d rows; budget %d of %d", c.Rows.Charted, b.inUse(), b.max)
 	}
 
-	if !hasNote(c.Notes, NoteRows, "Charted "+count(c.Rows.Charted)+" of 100,000 rows (chart memory limit of 128 MiB)") {
+	if !hasNote(c.Notes, NoteRows, "Charted "+count(c.Rows.Charted)+" of 1M rows (chart memory limit of 128 MiB)") {
 		t.Fatalf("notes %v", c.Notes)
 	}
 
 	other.drop()
 	c.Release()
 
-	if c, err = Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true}); err != nil || c.Rows.Charted != 100_000 {
+	if c, err = Build(t.Context(), tb, r, Options{Loaded: 1_000_000, Complete: true}); err != nil || c.Rows.Charted != 1_000_000 {
 		t.Fatalf("with room: charted %d (%v)", c.Rows.Charted, err)
 	}
 
@@ -608,9 +610,9 @@ func TestBuildChartsFewerRowsWhenShort(t *testing.T) {
 	c.Release()
 
 	other = b.newHold()
-	other.reserve(b.available(), 0)
+	other.reserve(b.available())
 
-	if c, err = Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true}); err != nil || c.Rows.Charted != 0 || c.HasY {
+	if c, err = Build(t.Context(), tb, r, Options{Loaded: 1_000_000, Complete: true}); err != nil || c.Rows.Charted != 0 || c.HasY {
 		t.Fatalf("no room: charted %d (%v)", c.Rows.Charted, err)
 	}
 }
