@@ -41,9 +41,72 @@ var (
 					}
 				}
 			}},
+			{Sel: "mouseMoved:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if h, ok := canvases.Get(self); ok {
+					if m, ok := h.(CanvasHoverHandler); ok {
+						m.MouseMoved(eventPoint(self, event))
+					}
+				}
+			}},
+			{Sel: "mouseExited:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+				if h, ok := canvases.Get(self); ok {
+					if m, ok := h.(CanvasHoverHandler); ok {
+						m.MouseExited()
+					}
+				}
+			}},
+			// menuForEvent: builds the context menu on demand; AppKit
+			// shows it for a right click or a control-click.
+			{Sel: "menuForEvent:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) objc.ID {
+				h, ok := canvases.Get(self)
+				if !ok {
+					return objc.Nil
+				}
+
+				m, ok := h.(CanvasMenuHandler)
+				if !ok {
+					return objc.Nil
+				}
+
+				items := m.Menu(eventPoint(self, event))
+				if len(items) == 0 {
+					return objc.Nil
+				}
+
+				return objc.Msg(buildMenu(&Menu{Items: items}), "autorelease")
+			}},
 		}
 	})
 )
+
+// CanvasHoverHandler is a CanvasHandler that follows the pointer while it
+// is over the canvas (without a button held), and hears when it leaves.
+type CanvasHoverHandler interface {
+	MouseMoved(p Point)
+	MouseExited()
+}
+
+// CanvasMenuHandler is a CanvasHandler with a context menu: Menu returns
+// its items for a right click at p (none: no menu).
+type CanvasMenuHandler interface {
+	Menu(p Point) []MenuItem
+}
+
+// trackingMouseMoved is the NSTrackingArea option for mouse-moved events.
+const trackingMouseMoved = 0x02
+
+// CanvasMenu is the context menu c's handler builds for a click at p, as
+// AppKit would show it (smoke checks; nil when there is none). The menu
+// is autoreleased.
+func CanvasMenu(c objc.ID, p Point) objc.ID {
+	at := objc.Send[Point](c, "convertPoint:toView:", p, objc.Nil)
+	win := objc.Msg(c, "window")
+	ev := objc.Msg(objc.Cls("NSEvent"),
+		"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+		uint64(3), at, uint64(0), float64(0), objc.Send[int64](win, "windowNumber"), objc.Nil, int64(0), int64(1), float32(1))
+
+	return objc.Msg(c, "menuForEvent:", ev)
+}
 
 // CanvasDragHandler is a CanvasHandler that also follows mouse drags.
 type CanvasDragHandler interface {
@@ -58,9 +121,18 @@ func eventPoint(view, event objc.ID) Point {
 }
 
 // NewCanvas creates a flipped, autoreleased view drawn by h (see NewView).
+// A handler that implements CanvasHoverHandler gets mouse-moved and
+// exited events over the canvas's visible rect while the app is active.
 func NewCanvas(h CanvasHandler) objc.ID {
 	v := objc.Msg(objc.Msg(canvasClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100))
 	canvases.Bind(v, h)
+
+	if _, ok := h.(CanvasHoverHandler); ok {
+		area := objc.Msg(objc.Msg(objc.Cls("NSTrackingArea"), "alloc"), "initWithRect:options:owner:userInfo:",
+			MakeRect(0, 0, 0, 0), uint64(trackingMouseEnteredAndExited|trackingMouseMoved|trackingActiveInActiveApp|trackingInVisibleRect), v, objc.Nil)
+		objc.Msg(v, "addTrackingArea:", area)
+		objc.Release(area)
+	}
 
 	return objc.Msg(v, "autorelease")
 }
