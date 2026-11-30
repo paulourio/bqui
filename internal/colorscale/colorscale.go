@@ -1,7 +1,8 @@
 // Package colorscale computes colour scales for numeric values: the
 // statistics a scale is anchored on (min, mean, max and the 10th, 50th and
 // 90th percentiles over a bounded set of values) and the green–yellow–red
-// gradient between three anchors, for light and dark themes.
+// gradient between three anchors, for light and dark themes; also a
+// 12-colour categorical palette for telling series of values apart.
 //
 // It imports only the standard library and is tested on Linux. Summarize
 // is proportional to its input: call it off the main thread. A Gradient
