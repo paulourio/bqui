@@ -262,6 +262,17 @@ func OnScrollChange(scroll objc.ID, fn func()) {
 	objc.Msg(center, "addObserver:selector:name:object:", target, sel, objc.String(viewFrameChanged), scroll)
 }
 
+// OnFrameChange calls fn (main thread) whenever view's frame changes. The
+// observer lives as long as view, so call it once per view.
+func OnFrameChange(view objc.ID, fn func()) {
+	objc.Msg(view, "setPostsFrameChangedNotifications:", true)
+
+	target := objc.TargetFor(view, func(objc.ID) { fn() })
+	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
+	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector),
+		objc.String(viewFrameChanged), view)
+}
+
 // ScrollDocumentTo scrolls so the document point origin is the visible
 // area's top-left corner (flipped documents), and updates the scrollers.
 func ScrollDocumentTo(scroll objc.ID, origin Point) {

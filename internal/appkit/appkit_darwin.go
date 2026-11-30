@@ -83,6 +83,22 @@ func Label(text string, pointSize float64) objc.ID {
 	return l
 }
 
+// SetToolTip sets a view's tooltip ("" removes it).
+func SetToolTip(view objc.ID, tip string) { objc.Msg(view, "setToolTip:", stringOrNil(tip)) }
+
+// SetSingleLine makes a label made by WrappingLabel keep to one line,
+// cutting its end with "…", or wrap again.
+func SetSingleLine(label objc.ID, single bool) {
+	mode, lines := lineBreakByWordWrapping, int64(0)
+	if single {
+		mode, lines = lineBreakByTruncatingTail, 1
+	}
+
+	objc.Msg(label, "setLineBreakMode:", mode)
+	objc.Msg(label, "setMaximumNumberOfLines:", lines)
+	objc.Msg(label, "setUsesSingleLineMode:", single)
+}
+
 // WrappingLabel creates a non-editable, multi-line wrapping NSTextField label.
 func WrappingLabel(text string, pointSize float64) objc.ID {
 	l := objc.Msg(objc.Cls("NSTextField"), "wrappingLabelWithString:", objc.String(text))

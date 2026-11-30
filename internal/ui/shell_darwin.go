@@ -253,7 +253,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results = newResultsPane(s.main)
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
-	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
+	s.Results.ExportMenu = s.resultsExportMenu
+	s.Results.ExportAs = s.exportAs
 	s.Results.Notify = s.notify
 	s.wireColumnStyles()
 	s.JSON = newJSONPane(s)
@@ -548,7 +549,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "BigQuery Session Mode", Symbol: "link", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
 			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession},
 			{},
-			s.exportMenu("Export Results", s.resultsExportSource),
+			s.resultsExportMenu(),
 		}},
 		{Role: appkit.MenuWindows, Title: "Window", Items: []appkit.MenuItem{
 			{Title: "Minimize", Symbol: "minus.square", Action: "performMiniaturize:", Key: "m"},

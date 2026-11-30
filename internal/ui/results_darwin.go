@@ -49,6 +49,9 @@ type ResultsPane struct {
 	// Notify shows an app message, such as why a copy was refused (nil:
 	// dropped).
 	Notify func(string)
+	// ExportAs gives the title and action of the Export as button at the
+	// end of the status line (nil: no button, as in the preview pane).
+	ExportAs func() (title string, run func())
 
 	status, empty objc.ID
 
@@ -73,6 +76,15 @@ type ResultsPane struct {
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
+	// exportButton is the Export as <format>… link (see ExportAs), and
+	// exportTitle its title.
+	exportButton objc.ID
+	exportTitle  string
+	// exportTitleW is the title's width; exportCompact and statusCut
+	// are the forms fitStatusLine chose (icon button, one-line status).
+	exportTitleW  float64
+	exportCompact bool
+	statusCut     bool
 }
 
 // newResultsPane builds a results pane whose deferred work goes through
@@ -95,6 +107,14 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.fontSize = p.Table.FontSize()
 	p.status = appkit.WrappingLabel("", statusFontSize)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
+
+	// The Export as button hugs its title at the end of the status line;
+	// the status wraps in what is left, except where fitStatusLine makes
+	// the line narrow.
+	p.exportButton = appkit.LinkButton(p.clickExport)
+	appkit.SetHuggingPriority(p.exportButton, appkit.OrientHorizontal, appkit.PriorityRequired)
+	appkit.SetCompressionResistance(p.exportButton, appkit.OrientHorizontal, appkit.PriorityRequired)
+	appkit.SetHidden(p.exportButton, true)
 	p.empty = appkit.SecondaryLabel(runPlaceholder("⌘↩"))
 
 	p.Banner = appkit.NewBanner()
@@ -102,8 +122,9 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	// Status line, sample note and error banner (hidden unless they
 	// apply), grid. The stack drops hidden views from the layout.
-	top := appkit.VStack(6, statusInset, p.status, p.sample.View, p.Banner.View)
+	top := appkit.VStack(6, statusInset, appkit.HStack(8, p.status, p.exportButton), p.sample.View, p.Banner.View)
 	p.View = appkit.NewView()
+	appkit.OnFrameChange(p.View, p.fitStatusLine)
 
 	for _, v := range []objc.ID{top, p.Table.Scroll} {
 		appkit.UseAutoLayout(v)
@@ -212,6 +233,7 @@ func (p *ResultsPane) Reset() {
 	appkit.SetHidden(p.Table.Scroll, true)
 	p.Banner.Hide()
 	p.sample.Set("")
+	p.SyncExportButton()
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
 }
@@ -281,6 +303,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 	}
 
 	p.setStatus()
+	p.SyncExportButton()
 	p.showNote()
 	p.tick()
 }
@@ -370,6 +393,7 @@ func (p *ResultsPane) setStatus() {
 	appkit.SetHidden(p.status, false)
 	appkit.SetString(p.status, text)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), color))
+	p.fitStatusLine()
 }
 
 func (p *ResultsPane) doneText() string {
@@ -750,6 +774,100 @@ func (p *ResultsPane) RunMenuItem(title string, line int, column string) bool {
 	}
 
 	return false
+}
+
+// SyncExportButton shows the Export as button, with its current title,
+// for a finished run with a grid, and hides it otherwise (DDL or DML
+// without rows, failed and cancelled runs, while running, after Reset,
+// and in a pane without ExportAs).
+func (p *ResultsPane) SyncExportButton() {
+	show := p.ExportAs != nil && p.run != nil && p.grid != nil && p.snap.State == app.RunDone
+	if show {
+		if title, _ := p.ExportAs(); title != p.exportTitle {
+			p.exportTitle = title
+			p.exportTitleW = appkit.LinkTitleWidth(title)
+			appkit.SetLinkCompact(p.exportButton, title, exportSymbol, p.exportCompact)
+		}
+	}
+
+	appkit.SetHidden(p.exportButton, !show)
+	p.fitStatusLine()
+}
+
+// Status line fitting (fitStatusLine).
+const (
+	exportSymbol     = "square.and.arrow.up"
+	statusGap        = 8.0  // between the status and the button (the HStack)
+	statusTextPad    = 6.0  // the label's own insets
+	exportIconWidth  = 20.0 // the button as an icon
+	statusLineInsets = 2 * statusInset
+)
+
+// fitStatusLine fits the status line to the pane's width while the Export
+// as button shows: the button keeps its title when the status and the
+// title fit on one line, else it shows an icon with the title as its
+// tooltip; a status still too wide is cut with "…", its whole text in its
+// tooltip. Without the button the status wraps as before.
+func (p *ResultsPane) fitStatusLine() {
+	width := appkit.ViewBounds(p.View).Size.Width
+	if width <= 0 {
+		return // not laid out yet; the frame change fits it
+	}
+
+	shown := !objc.Send[bool](p.exportButton, "isHidden")
+	avail := width - statusLineInsets - statusGap
+	text := appkit.MeasureText(p.status, 0).Width + statusTextPad
+
+	compact := shown && text+p.exportTitleW > avail
+	cut := compact && text+exportIconWidth > avail
+
+	if shown && compact != p.exportCompact {
+		p.exportCompact = compact
+		appkit.SetLinkCompact(p.exportButton, p.exportTitle, exportSymbol, compact)
+	}
+
+	if cut != p.statusCut {
+		p.statusCut = cut
+		appkit.SetSingleLine(p.status, cut)
+	}
+
+	tip := ""
+	if cut {
+		tip = p.StatusText()
+	}
+
+	appkit.SetToolTip(p.status, tip)
+}
+
+// clickExport is the Export as button's action.
+func (p *ResultsPane) clickExport() {
+	if p.ExportAs != nil {
+		_, run := p.ExportAs()
+		run()
+	}
+}
+
+// ExportButton returns the Export as button's title (its tooltip when it
+// shows as an icon) and whether it shows (smoke checks).
+func (p *ResultsPane) ExportButton() (title string, shown bool) {
+	title = appkit.LinkTitle(p.exportButton)
+	if p.exportCompact {
+		title = objc.GoString(objc.Msg(p.exportButton, "toolTip"))
+	}
+
+	return title, !objc.Send[bool](p.exportButton, "isHidden")
+}
+
+// StatusLineForm reports how fitStatusLine shows the status line: the
+// button as an icon, the status cut to one line (smoke checks).
+func (p *ResultsPane) StatusLineForm() (compact, cut bool) { return p.exportCompact, p.statusCut }
+
+// ClickExport clicks the Export as button (smoke checks).
+func (p *ResultsPane) ClickExport() { objc.Msg(p.exportButton, "performClick:", objc.Nil) }
+
+// MenuItems is the context menu for line and column (smoke checks).
+func (p *ResultsPane) MenuItems(line int, column string) []appkit.MenuItem {
+	return p.menu(line, column)
 }
 
 // SampleNote is the sample note under the status line ("" when hidden;
