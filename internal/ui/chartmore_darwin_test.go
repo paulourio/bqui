@@ -406,6 +406,7 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 		renders    int
 		pixels     int64
 		noted      bool
+		labelSet   bool // the notes line changed within the draw
 	}
 
 	at := func(side float64) (r try) {
@@ -417,10 +418,12 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 			l.rowH = side / float64(len(c.Series))
 
 			r0 := p.HeatRenders()
+			label := appkit.StringValue(p.notes)
 			r.img1 = p.heatImage(c, l)
 			r.img2 = p.heatImage(c, l) // the next redraw
 			r.renders = p.HeatRenders() - r0
 			r.noted = slices.Contains(p.Notes(), heatTooLarge)
+			r.labelSet = appkit.StringValue(p.notes) != label
 
 			if r.img1 != objc.Nil {
 				rep := objc.Msg(objc.Msg(r.img1, "representations"), "firstObject")
@@ -437,9 +440,12 @@ func TestChartPaneHeatOverCap(t *testing.T) {
 	}
 
 	huge := at(20000) // needs 0.2 px a point
-	if huge.img1 != objc.Nil || huge.renders != 1 || !huge.noted {
+	if huge.img1 != objc.Nil || huge.renders != 1 || !huge.noted || huge.labelSet {
 		t.Fatalf("20000² pt: image %v, %d renders for two redraws, noted %v", huge.img1 != objc.Nil, huge.renders, huge.noted)
 	}
+
+	// The notes line is set right after the draw that failed, not in it.
+	waitChart(t, "the note in the notes line", func() bool { return strings.Contains(appkit.StringValue(p.notes), heatTooLarge) })
 }
 
 // A heatmap of 100 rows (total by name, one row per order) in a low

@@ -149,6 +149,35 @@ func (p *ChartPane) drawHeat(c *chartdata.Chart, l chartLayout) {
 	}
 }
 
+// heatReuse reports whether the cached image serves key: it was drawn
+// for key (or failed for it), or a live resize is under way and only
+// the size changed. During a live resize the image drawn for the old
+// size is stretched to the new one; the cells are drawn again once the
+// resize ends (LiveResizeEnded), not on every frame of it.
+func (p *ChartPane) heatReuse(key heatKey) bool {
+	old, has := p.heatImg.key, p.heatImg.img != objc.Nil
+	if old == key && (has || p.heatImg.failed) {
+		return true
+	}
+
+	return has && p.liveResize() &&
+		old.chart == key.chart && old.anchors == key.anchors && old.stops == key.stops && old.scale == key.scale
+}
+
+// heatTooLarge marks the image failed for its key; its note shows after
+// this draw, not during it.
+func (p *ChartPane) heatTooLarge() {
+	p.heatImg.failed = true
+
+	if p.s != nil {
+		p.s.main(func() {
+			if !p.closed {
+				p.showNotes()
+			}
+		})
+	}
+}
+
 // heatImage is the cells of c drawn for layout l, from the cache when
 // nothing it depends on changed. Drawing it is O(cells), at most
 // MaxHeatCols × MaxHeatRows; a hover redraw costs one image.
@@ -161,15 +190,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	size := appkit.Size{Width: l.bands.Step * float64(l.bands.Shown), Height: l.plot.Size.Height}
 	key := heatKey{chart: c, size: size, scale: backingScale(p.Canvas), anchors: a, stops: p.look.heatStops}
 
-	if p.heatImg.key == key && (p.heatImg.img != objc.Nil || p.heatImg.failed) {
-		return p.heatImg.img
-	}
-
-	// During a live resize the image drawn for the old size is stretched
-	// to the new one; the cells are drawn again once the resize ends
-	// (LiveResizeEnded), not on every frame of it.
-	if old := p.heatImg.key; p.heatImg.img != objc.Nil && p.liveResize() &&
-		old.chart == key.chart && old.anchors == key.anchors && old.stops == key.stops && old.scale == key.scale {
+	if p.heatReuse(key) {
 		return p.heatImg.img
 	}
 
@@ -182,8 +203,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	// note instead.
 	scale := fitScale(size.Width, size.Height, key.scale)
 	if scale == 0 {
-		p.heatImg.failed = true
-		p.showNotes()
+		p.heatTooLarge()
 
 		return objc.Nil
 	}
