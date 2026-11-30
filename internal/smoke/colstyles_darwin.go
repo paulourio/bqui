@@ -55,11 +55,14 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 		r.Bytes = cell(p, total).Text
 		r.RanCur = p.RunHeaderMenuItem(total, "Format", "Currency (R$)")
 		r.Currency = cell(p, total).Text
+	})
 
-		appkit.CopyToPasteboard("-smoke-marker-")
-		p.RunMenuItem("Copy Rows", 0)
-		r.CopyRows = appkit.PasteboardString()
-		r.RowJSON, _ = p.CopyText("Copy Row as JSON", 0, []int{0})
+	// Copies run off the main thread: wait for the pasteboard.
+	r.CopyRows, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Rows", 0, "") })
+
+	onMain(func() {
+		p := s.Results
+		r.RowJSON, _, _ = p.CopyText("Copy Row as JSON", 0, []int{0})
 
 		p.RunHeaderMenuItem(total, "Align", "Center")
 		r.AlignCell = cell(p, total).Align
