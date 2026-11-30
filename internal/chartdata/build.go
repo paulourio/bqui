@@ -379,13 +379,35 @@ func (b *builder) countGroupless(i int, c int32) {
 
 // numberGroups makes one group per distinct number or time X value,
 // at most MaxCategories of them in sort order (the largest for XDesc).
+// An INT64 X is grouped on its exact value, so ids past 2^53 that share
+// a float64 stay apart.
 func (b *builder) numberGroups() {
 	t := b.t
-	distinct := make([]float64, 0, b.m)
+	if t.xInt {
+		groupBy(b, func(i int) int64 { return t.xk.at(i) }, func(v int64) string {
+			s, err := b.c.xFormat.Format(numfmt.Int(v))
+			if err != nil {
+				return strconv.FormatInt(v, 10)
+			}
+
+			return s
+		})
+
+		return
+	}
+
+	groupBy(b, t.xAt, func(v float64) string { return formatX(v, t.xcol.Type, b.o.Loc, b.c.xFormat) })
+}
+
+// groupBy assigns rows to groups of distinct key(i) among rows with a
+// finite X, labelled by label.
+func groupBy[K int64 | float64](b *builder, key func(i int) K, label func(K) string) {
+	t := b.t
+	distinct := make([]K, 0, b.m)
 
 	for i := range int(b.m) {
-		if x := t.xAt(i); finite(x) && t.bkAt(i) != codeOver {
-			distinct = append(distinct, x)
+		if finite(t.xAt(i)) && t.bkAt(i) != codeOver {
+			distinct = append(distinct, key(i))
 		}
 	}
 
@@ -400,11 +422,11 @@ func (b *builder) numberGroups() {
 		}
 	}
 
-	b.gValue = slices.Clip(distinct)
+	b.gValue = make([]float64, len(distinct))
 	b.gLabel = make([]string, len(distinct))
 
 	for g, v := range distinct {
-		b.gLabel[g] = formatX(v, t.xcol.Type, b.o.Loc, b.c.xFormat)
+		b.gValue[g], b.gLabel[g] = float64(v), label(v)
 	}
 
 	for i := range b.grp {
@@ -416,7 +438,7 @@ func (b *builder) numberGroups() {
 		case !finite(x):
 			b.countBadX(x)
 		default:
-			if g, ok := slices.BinarySearch(distinct, x); ok {
+			if g, ok := slices.BinarySearch(distinct, key(i)); ok {
 				b.grp[i] = int32(g) //nolint:gosec // g < MaxCategories
 			} else {
 				b.overCat++
@@ -624,8 +646,8 @@ func (b *builder) aggregateBands() {
 // orderGroups sorts group indexes into display order.
 func (b *builder) orderGroups(order []int, groups []Group) {
 	byX := func(x, y int) int {
-		if b.gValue != nil {
-			return cmp.Compare(b.gValue[x], b.gValue[y])
+		if b.gValue != nil { // built in exact ascending order (INT64 too)
+			return cmp.Compare(x, y)
 		}
 
 		return cmp.Compare(groups[x].Label, groups[y].Label)
@@ -1005,6 +1027,14 @@ func formatX(v float64, typ string, loc *time.Location, f numfmt.Spec) string {
 	case chart.NumberAxis:
 	}
 
+	if typ == results.TypeInt64 && math.Abs(v) >= 1<<53 {
+		// A line places INT64 X on a float axis: from 2^53 on the value
+		// shown is not the exact one.
+		if s, rerr := roundedText(f, v); rerr == nil {
+			return "≈" + s
+		}
+	}
+
 	s, err := f.Format(numfmt.Float(v))
 	if err != nil {
 		return fmt.Sprint(v)
@@ -1035,16 +1065,18 @@ func (b *builder) reserve() int64 {
 
 	for range 4 {
 		need := b.need(n)
-		own := min(t.roomHeld, need)
+		own := min(t.roomHeld+t.spare, need)
 
 		if b.mem.reserve(need - own) {
 			t.mem.move(b.mem, own)
-			t.roomHeld -= own
+			fromRoom := min(t.roomHeld, own)
+			t.roomHeld -= fromRoom
+			t.spare -= own - fromRoom
 
 			return n
 		}
 
-		free := b.mem.b.available() + t.roomHeld
+		free := b.mem.b.available() + t.roomHeld + t.spare
 		n = int64(sort.Search(int(n), func(k int) bool { return b.need(int64(k)+1) > free }))
 	}
 
@@ -1056,7 +1088,7 @@ func (b *builder) reserve() int64 {
 func (b *builder) selfCut() bool {
 	t := b.t
 
-	return t.mem.reserved()-t.roomHeld+b.need(t.n) > t.mem.b.max
+	return t.mem.reserved()-t.roomHeld-t.spare+b.need(t.n) > t.mem.b.max
 }
 
 // need bounds what a build of the first m rows allocates: transients and

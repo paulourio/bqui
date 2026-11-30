@@ -102,7 +102,9 @@ func TestTableCap(t *testing.T) {
 	// Y, 8 bytes and a NULL bit a row, each with a slice header.
 	for ys := 1; ys <= MaxY; ys++ {
 		tb := table(ys)
-		if block := int64(4096*8+24) + int64(ys)*(4096*8+24+512+24); tb.blockCost != block {
+		// The INT64 X is kept twice: as a float64 for its axis, exactly
+		// for band groups.
+		if block := int64(2*(4096*8+24)) + int64(ys)*(4096*8+24+512+24); tb.blockCost != block {
 			t.Fatalf("|Y| = %d: block %d, want %d", ys, tb.blockCost, block)
 		}
 
@@ -127,7 +129,7 @@ func TestTableCap(t *testing.T) {
 		t.Fatalf("|Y| = 4: Cap = %d, want MaxRows", c)
 	}
 
-	if c := table(MaxY).Cap(); c != 286_720 {
+	if c := table(MaxY).Cap(); c != 282_624 {
 		t.Fatalf("|Y| = 32: Cap = %d", c)
 	}
 
@@ -153,6 +155,10 @@ func TestTableBlocksMatchTheirReservation(t *testing.T) {
 	add := func(n, size int) { heap += int64(n*size) + sliceHeader }
 
 	for _, b := range tb.xs {
+		add(cap(b), 8)
+	}
+
+	for _, b := range tb.xk {
 		add(cap(b), 8)
 	}
 
