@@ -451,3 +451,35 @@ func TestChartPaneHeatRowHeight(t *testing.T) {
 		t.Fatalf("hover at the bottom: row %d of %d shown", h.Row, want)
 	}
 }
+
+// A chart that replaces a heatmap frees the heatmap's image and colours
+// (from the review's probe).
+func TestChartPaneHeatImageFreed(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	picks := chartdata.Picks{Kind: chartdata.Heatmap, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier"}
+	chartPicked(t, s, picks)
+
+	var held, colours bool
+
+	onMain(t, func() { renderView(p.Canvas); held = p.heatImg.img != objc.Nil })
+
+	if !held { // control: the heatmap has its image
+		t.Fatal("no image for the heatmap")
+	}
+
+	var gen int
+
+	picks.Kind = chartdata.Line
+	onMain(t, func() { _, gen = p.Built(); p.SetPicks(picks) })
+	waitChart(t, "the line", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	onMain(t, func() {
+		renderView(p.Canvas)
+		held, colours = p.heatImg.img != objc.Nil, p.heatImg.colors[0] != objc.Nil
+	})
+
+	if held || colours {
+		t.Fatalf("a line holds the heatmap's image %v, colours %v", held, colours)
+	}
+}

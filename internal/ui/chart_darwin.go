@@ -455,6 +455,11 @@ func (p *ChartPane) swap(r app.ChartResult) {
 	p.shown, p.lines, p.downsampled, p.resolved = r.Chart, r.Lines, r.Downsampled, r.Resolved
 	p.shownJob, p.buildErr, p.paused, p.deferred = r.Job, "", false, ""
 	p.heat, p.heatOK = r.Heat, r.HeatOK
+
+	if r.Chart == nil || r.Chart.Kind != chartdata.Heatmap { // the image and its chart go
+		p.heatImg.release()
+		p.heatLeg = heatLegend{}
+	}
 	p.layout = chartLayout{}
 	p.rehover()
 	p.sync()
