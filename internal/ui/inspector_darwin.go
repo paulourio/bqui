@@ -5,7 +5,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,9 +79,8 @@ type InspectorPane struct {
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
 
-	fittingSchema bool
-	refitPending  bool // a refit after expand/collapse is queued
-	lastSchemaW   float64
+	// Column fits of the schema, details and value tree.
+	schemaFit, detailsFit, valuesFit *columnFit
 
 	cacheMu sync.Mutex
 	cache   map[string]cached
@@ -110,16 +108,16 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		NoHorizontalScroll:  true,
 		Menu:                p.schemaMenu,
 		// Name and Type widths follow the rows on show.
-		OnExpanded:     func(uint64) { p.refitSchemaSoon() },
-		OnCollapse:     func(uint64) { p.refitSchemaSoon() },
+		OnExpanded:     func(uint64) { p.schemaFit.Soon() },
+		OnCollapse:     func(uint64) { p.schemaFit.Soon() },
 		OnColumnsMoved: func() { p.s.recordSchemaColumns(p.schema.ColumnOrder()) },
 	})
 	objc.Msg(p.schema.View, "setColumnAutoresizingStyle:", tableAutoresizingUniform)
-	objc.Msg(p.schema.Scroll, "setPostsFrameChangedNotifications:", true)
-	resized := objc.TargetFor(p.schema.Scroll, func(objc.ID) { p.fitSchemaColumnsIfResized() })
-	objc.Msg(objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter"),
-		"addObserver:selector:name:object:",
-		resized, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), p.schema.Scroll)
+	// Description, or Field name when Description is hidden or sized by
+	// hand, takes what is left. Attr never shrinks: its codes do not wrap.
+	p.schemaFit = newColumnFit(p.schema, p.s.main, columnFitOptions{
+		Fill: []string{"description", "name"}, Min: schemaColumnMin, Keep: []string{"attr"},
+	})
 
 	p.details = appkit.NewOutline(p.detailsSrc, appkit.OutlineOptions{
 		Columns: []appkit.Column{
@@ -129,7 +127,10 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		Menu:                p.detailsMenu,
 		AutomaticRowHeights: true,
 		NoHorizontalScroll:  true,
+		OnExpanded:          func(uint64) { p.detailsFit.Soon() },
+		OnCollapse:          func(uint64) { p.detailsFit.Soon() },
 	})
+	p.detailsFit = newColumnFit(p.details, p.s.main, detailsFitOptions)
 
 	p.title = appkit.WrappingLabel("No selection", 0)
 	objc.Msg(p.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", appkit.UISize(inspectorTitleSize)))
@@ -183,6 +184,11 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		AutomaticRowHeights: true,
 		NoHorizontalScroll:  true,
 		Menu:                p.valueMenu,
+		OnExpanded:          func(uint64) { p.valuesFit.Soon() },
+		OnCollapse:          func(uint64) { p.valuesFit.Soon() },
+	})
+	p.valuesFit = newColumnFit(p.values, p.s.main, columnFitOptions{
+		Fill: []string{"value"}, Min: map[string]float64{"name": 60, "type": 50, "value": 80},
 	})
 	appkit.AddFilling(content, p.values.Scroll, 0)
 	appkit.AddFilling(content, p.newRowJSONView(), 0)
@@ -277,6 +283,7 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 	p.schema.Reload(0)
 	p.details.Reload(0)
 	p.details.Expand(0, true)
+	p.detailsFit.Fit(true)
 	p.seg.SetEnabled(segSchema, false)
 	p.seg.SetEnabled(segPreview, false)
 	p.table = nil
@@ -339,6 +346,7 @@ func (p *InspectorPane) showValues(src *valueSource, focus string) {
 	*p.valueSrc = *src // the outline keeps its data source pointer
 	p.values.Reload(0)
 	p.setState(stateValue)
+	p.valuesFit.Fit(true)
 
 	if id, ok := p.valueSrc.byPath[focus]; ok {
 		p.values.ExpandAll(p.valueSrc.ancestors(id))
@@ -454,96 +462,11 @@ func (p *InspectorPane) showSegment(i int) {
 
 	switch i {
 	case segSchema:
-		p.fitSchemaColumns(true)
+		p.schemaFit.Fit(true)
+	case segDetails:
+		p.detailsFit.Fit(true)
 	case segPreview:
 		p.preparePreview()
-	}
-}
-
-func (p *InspectorPane) fitSchemaColumnsIfResized() {
-	clip := objc.Msg(p.schema.Scroll, "contentView")
-	avail := appkit.ViewBounds(clip).Size.Width
-	if avail <= 0 {
-		avail = appkit.ViewBounds(p.schema.Scroll).Size.Width
-	}
-
-	if avail <= 0 || math.Abs(avail-p.lastSchemaW) <= 0.5 {
-		return
-	}
-
-	p.fitSchemaColumns(false)
-	p.s.main(func() { p.schema.InvalidateRowHeights() })
-}
-
-func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
-	if p.fittingSchema {
-		return
-	}
-
-	clip := objc.Msg(p.schema.Scroll, "contentView")
-	avail := appkit.ViewBounds(clip).Size.Width
-	if avail <= 0 {
-		avail = appkit.ViewBounds(p.schema.Scroll).Size.Width
-	}
-
-	if avail <= 0 {
-		return
-	}
-
-	p.fittingSchema = true
-	defer func() { p.fittingSchema = false }()
-
-	p.lastSchemaW = avail
-
-	// Each visible column wants its content on one line (over the rows
-	// on show); Description, or Field name when Description is hidden or
-	// sized by hand, takes what is left. Attr never shrinks: its codes do
-	// not wrap. Columns the user sized keep their width.
-	want := p.schema.ContentWidths()
-	_, hasDesc := want["description"]
-	_, descSized := p.schema.UserWidth("description")
-	descFills := hasDesc && !descSized
-
-	var (
-		ids   []string
-		needs []app.ColumnNeed
-	)
-
-	for _, id := range p.schema.ColumnOrder() {
-		w, visible := want[id]
-		if !visible {
-			continue
-		}
-
-		need := app.ColumnNeed{Want: w, Min: schemaColumnMin[id], Fill: (id == "description" && descFills) || (id == "name" && !descFills)}
-
-		if hand, ok := p.schema.UserWidth(id); ok {
-			need = app.ColumnNeed{Want: hand, Min: hand}
-		} else if id == "attr" {
-			need.Min = w
-		}
-
-		ids = append(ids, id)
-		needs = append(needs, need)
-	}
-
-	spacing := objc.Send[appkit.Size](p.schema.View, "intercellSpacing").Width
-	widths := app.FitColumns(max(0, avail-float64(len(ids))*spacing), needs)
-
-	changed := false
-
-	for i, id := range ids {
-		changed = changed || math.Abs(p.schema.ColumnWidth(id)-widths[i]) > 0.5
-		p.schema.SetColumnWidth(id, widths[i])
-	}
-
-	// Rows measured at the old widths (a nested field shown while Field
-	// name was narrow) would keep their wrapped heights.
-	switch {
-	case changed:
-		p.schema.RemeasureRowHeights()
-	case invalidate:
-		p.schema.InvalidateRowHeights()
 	}
 }
 
@@ -551,19 +474,19 @@ func (p *InspectorPane) fitSchemaColumns(invalidate bool) {
 // columns overflow the pane (Attr is never narrower than its codes).
 var schemaColumnMin = map[string]float64{"name": 80, "type": 48, "description": 80}
 
-// refitSchemaSoon refits the schema columns once the outline settles
-// after items expand or collapse (an Option-click fires one per item).
-func (p *InspectorPane) refitSchemaSoon() {
-	if p.refitPending {
-		return
+// detailsFitOptions fit a Property/Value list (Details, Job info): Value
+// takes what is left, and long values wrap.
+var detailsFitOptions = columnFitOptions{
+	Fill: []string{"value"}, Min: map[string]float64{"key": 70, "value": 100},
+}
+
+// resetColumnFits drops hand-sized columns and fits the inspector's
+// lists again (Reset Interface).
+func (p *InspectorPane) resetColumnFits() {
+	for _, f := range []*columnFit{p.schemaFit, p.detailsFit, p.valuesFit} {
+		f.o.ResetUserSizes()
+		f.Fit(true)
 	}
-
-	p.refitPending = true
-
-	p.s.main(func() {
-		p.refitPending = false
-		p.fitSchemaColumns(true)
-	})
 }
 
 // showSchemaColumns hides the Type, Attr and Description columns when
@@ -980,9 +903,10 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	p.schema.Reload(0)
 	p.schema.ExpandAll(p.schemaSrc.groups())
 	p.showSchemaColumns(fields)
-	p.fitSchemaColumns(true)
+	p.schemaFit.Fit(true)
 	p.details.Reload(0)
 	p.details.Expand(0, true)
+	p.detailsFit.Fit(true)
 
 	// Both tabs follow the value received: p.table may still hold the
 	// previous table while a job is shown.

@@ -27,7 +27,16 @@ type PlanPane struct {
 
 	s    *Shell
 	plan *plan.Plan
+	fit  *columnFit
 	note objc.ID
+}
+
+// planFitOptions fit the stage table: every column keeps its content on
+// one line and the table scrolls sideways past the pane; Flags takes
+// what is left. Status is capped because an expanded step puts its
+// substeps there (the tooltip lists them all).
+var planFitOptions = columnFitOptions{
+	Fill: []string{"flags"}, Min: map[string]float64{"stage": 80}, Max: map[string]float64{"status": 120}, Overflow: true,
 }
 
 func newPlanPane(s *Shell) *PlanPane {
@@ -48,12 +57,15 @@ func newPlanPane(s *Shell) *PlanPane {
 			{ID: "flags", Title: "Flags", Width: 260},
 		},
 		Alternating: true,
+		OnExpanded:  func(uint64) { p.fit.Soon() },
+		OnCollapse:  func(uint64) { p.fit.Soon() },
 		OnSelect: func(item uint64) {
 			if item != 0 && item < stepBase && p.plan != nil {
 				p.s.ShowStage(p.plan, int64(item-1))
 			}
 		},
 	})
+	p.fit = newColumnFit(p.Outline, s.main, planFitOptions)
 	p.note = appkit.SecondaryLabel(noPlan)
 
 	p.View = appkit.NewView()
@@ -70,6 +82,7 @@ func (p *PlanPane) SetPlan(pl *plan.Plan) {
 	appkit.SetHidden(p.Outline.Scroll, pl == nil)
 	appkit.SetHidden(p.note, pl != nil)
 	p.Outline.Reload(0)
+	p.fit.Fit(true)
 }
 
 // Rows reports visible rows (smoke checks).

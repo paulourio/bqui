@@ -235,7 +235,7 @@ func TestSchemaKeepsHandSizedColumn(t *testing.T) {
 		}
 
 		p.schema.ResetUserSizes()
-		p.fitSchemaColumns(true)
+		p.schemaFit.Fit(true)
 
 		if w := columnWidth(p, "name"); math.Abs(w-hand) <= 0.5 || w <= fitted {
 			t.Errorf("Field name = %.0f after reset, want refitted to the expanded rows (> %.0f collapsed)", w, fitted)

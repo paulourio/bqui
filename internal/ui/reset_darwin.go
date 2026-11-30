@@ -79,8 +79,11 @@ func (s *Shell) resetInterface(center bool) {
 		t.ResetColumnWidths()
 	}
 
-	s.Inspector.schema.ResetUserSizes()
-	s.Inspector.fitSchemaColumns(true)
+	s.Inspector.resetColumnFits()
+	s.Job.fit.o.ResetUserSizes()
+	s.Job.fit.Fit(true)
+	s.Plan.fit.o.ResetUserSizes()
+	s.Plan.fit.Fit(true)
 
 	s.SelectSidebar(SidebarExplorer)
 	s.SelectTab(TabResults)

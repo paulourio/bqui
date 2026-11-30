@@ -19,6 +19,7 @@ type JobPane struct {
 	be   app.JobsBackend
 	fmt  app.Formatter
 	src  *detailsSource
+	fit  *columnFit
 	note objc.ID
 	gen  int
 	post func(func()) // the window's main-thread dispatch (Shell.main)
@@ -33,6 +34,8 @@ func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
 		},
 		AutomaticRowHeights: true,
 		NoHorizontalScroll:  true,
+		OnExpanded:          func(uint64) { p.fit.Soon() },
+		OnCollapse:          func(uint64) { p.fit.Soon() },
 		Menu: func(item uint64) []appkit.MenuItem {
 			r, ok := p.src.rows[item]
 			if !ok {
@@ -42,6 +45,7 @@ func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
 			return []appkit.MenuItem{{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }}}
 		},
 	})
+	p.fit = newColumnFit(p.Outline, post, detailsFitOptions)
 	p.note = appkit.SecondaryLabel("Run a query to see its job information.")
 
 	p.View = appkit.NewView()
@@ -110,4 +114,5 @@ func (p *JobPane) apply(gen int, sections []app.Section, err error) {
 	p.Outline.Expand(0, true)
 	appkit.SetHidden(p.note, true)
 	appkit.SetHidden(p.Outline.Scroll, false)
+	p.fit.Fit(true)
 }
