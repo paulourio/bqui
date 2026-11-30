@@ -784,7 +784,7 @@ func exportFlow(s *ui.Shell, dir string) exportResult {
 		onMain(func() {
 			src, _, _ := app.RunExportSource(s.Results.Current(), false)
 			_, r.GridLines, _ = s.Results.Current().Snapshot().Grid.Size()
-			s.ExportTo(src, path, f, export.Options{})
+			s.ExportTo(src, path, f, export.Options{}, nil)
 		})
 		waitMain(loadTimeout, func() bool { return s.LastExport().Done && s.LastExport().Path == path })
 		onMain(func() {

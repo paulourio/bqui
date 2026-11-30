@@ -27,9 +27,14 @@ var exportChoices = []exportChoice{
 	{"Parquet…", export.Parquet, export.Options{}},
 }
 
+// exportSourceFunc returns what to export, the file name to suggest and,
+// for the results, how much of the result the export covers (nil for a
+// table, which exports whole).
+type exportSourceFunc func() (app.ExportSource, string, *app.Coverage)
+
 // exportMenu builds an Export submenu for a source; columnar formats are
 // offered only when the Storage Read API can serve the source.
-func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) appkit.MenuItem {
+func (s *Shell) exportMenu(title string, src exportSourceFunc) appkit.MenuItem {
 	items := make([]appkit.MenuItem, 0, len(exportChoices))
 
 	for _, c := range exportChoices {
@@ -38,7 +43,7 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 		}
 
 		items = append(items, appkit.MenuItem{Title: c.title, Run: func() {
-			source, name := src()
+			source, name, cov := src()
 			if source.Table == nil && source.Grid == nil && source.Run == nil {
 				s.status("Nothing to export yet.")
 
@@ -47,7 +52,7 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 
 			path, ok := appkit.SaveFile("Export "+c.format.String(), name+"."+c.format.Ext())
 			if ok {
-				s.ExportTo(source, path, c.format, c.opts)
+				s.ExportTo(source, path, c.format, c.opts, cov)
 			}
 		}})
 	}
@@ -57,23 +62,26 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 
 // resultsExportSource exports the current results (full destination table
 // when available, else the loaded grid, held until the export ends).
-func (s *Shell) resultsExportSource() (app.ExportSource, string) {
-	src, name, _ := app.RunExportSource(s.Results.Current(), s.opts.Storage != nil)
+func (s *Shell) resultsExportSource() (app.ExportSource, string, *app.Coverage) {
+	src, name, cov := app.RunExportSource(s.Results.Current(), s.opts.Storage != nil)
 
-	return src, name
+	return src, name, &cov
 }
 
 // tableExportSource exports a whole table from the explorer.
-func tableExportSource(info app.ObjectInfo) func() (app.ExportSource, string) {
-	return func() (app.ExportSource, string) {
+func tableExportSource(info app.ObjectInfo) exportSourceFunc {
+	return func() (app.ExportSource, string, *app.Coverage) {
 		ref := info.ObjectRef()
 
-		return app.ExportSource{Table: &ref}, info.ObjectRef().Table
+		return app.ExportSource{Table: &ref}, info.ObjectRef().Table, nil
 	}
 }
 
-// ExportTo runs an export and reports progress in the status bar.
-func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opts export.Options) {
+// ExportTo runs an export and reports progress in the status bar. cov,
+// for an export of the results, is how much of the result it covers: a
+// finished export of a sample says so in its status and in the results'
+// sample note (nil leaves the note alone).
+func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opts export.Options, cov *app.Coverage) {
 	if s.exportCancel != nil {
 		s.exportCancel()
 	}
@@ -105,10 +113,26 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 		default:
 			s.exportCancel = nil
 			s.syncControls()
-			s.status(exportText("✓ Exported to "+path, p))
+			s.status(exportText("✓ Exported to "+path, p) + exportSampleSuffix(name, cov))
+			s.Results.sample.follow(name+" holds", cov)
 		}
 	})
 	s.syncControls()
+}
+
+// exportSampleSuffix is the status suffix of a finished export of a
+// sample of the result ("" when it holds every row or is not of the
+// results).
+func exportSampleSuffix(name string, cov *app.Coverage) string {
+	if cov == nil {
+		return ""
+	}
+
+	if note := app.SampleNote(name+" holds", *cov); note != "" {
+		return " · " + note
+	}
+
+	return ""
 }
 
 // LastExport returns the most recent export progress (smoke checks).

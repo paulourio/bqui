@@ -44,6 +44,9 @@ type JSONPane struct {
 	// notifyHook, when set, receives copy messages instead of the
 	// status bar (tests).
 	notifyHook func(string)
+	// sample is the strip over the rows that says when Copy All copied
+	// only the loaded rows (sample_darwin.go).
+	sample *sampleNote
 	// colors by JSON token kind (theme); nil disables syntax coloring.
 	colors map[results.JSONKind]objc.ID
 }
@@ -82,8 +85,10 @@ func newJSONPane(s *Shell) *JSONPane {
 	p.Table.SetColumns(p.columns(jsonMinWidth))
 	p.note = appkit.SecondaryLabel("Run a query to see its rows as JSON.")
 
+	// The sample strip over the rows; the stack drops it while hidden.
+	p.sample = newSampleNote(statusInset)
 	p.View = appkit.NewView()
-	appkit.AddFilling(p.View, p.Table.Scroll, 0)
+	appkit.AddFilling(p.View, appkit.VStack(4, 0, p.sample.View, p.Table.Scroll), 0)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
 	appkit.SetHidden(p.Table.Scroll, true)
 
@@ -110,6 +115,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		// the main loop; nothing is sampled here.
 		p.grid, p.rows = snap.Grid, 0
 		p.w.text, p.w.w, p.w.applied = "", jsonMinWidth, jsonMinWidth
+		p.sample.Set("")
 
 		if p.Table.FontSize() != p.w.size {
 			p.measureFont()
@@ -439,7 +445,7 @@ func (p *JSONPane) copyAll() {
 
 	rows := p.rows
 
-	p.startCopy(copyJob{req: app.CopyRequest{
+	p.startCopy(copyJob{done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) }, req: app.CopyRequest{
 		Kind: app.CopyNDJSON, Grid: p.grid, All: true, Coverage: cov,
 		Lines: rowLines(p.grid, func(yield func(int64) bool) {
 			for r := range rows {
@@ -450,6 +456,9 @@ func (p *JSONPane) copyAll() {
 		}),
 	}})
 }
+
+// SampleNote is the sample strip's text ("" when hidden; smoke checks).
+func (p *JSONPane) SampleNote() string { return p.sample.Text() }
 
 // RunMenuItem runs the context-menu item titled title for row, as a
 // click on it would; false when the menu lacks it (smoke checks).

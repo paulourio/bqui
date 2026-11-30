@@ -70,6 +70,9 @@ type ResultsPane struct {
 	// Column presentation (results_columns_darwin.go): the formats and
 	// alignment of the shown results' columns.
 	style columnStyles
+	// sample says when a Copy All or export holds only the loaded rows
+	// (sample_darwin.go).
+	sample *sampleNote
 }
 
 // newResultsPane builds a results pane whose deferred work goes through
@@ -95,10 +98,11 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.empty = appkit.SecondaryLabel(runPlaceholder("⌘↩"))
 
 	p.Banner = appkit.NewBanner()
+	p.sample = newSampleNote(0)
 
-	// Status line, error banner (hidden unless something failed), grid.
-	// The stack drops hidden views from the layout.
-	top := appkit.VStack(6, statusInset, p.status, p.Banner.View)
+	// Status line, sample note and error banner (hidden unless they
+	// apply), grid. The stack drops hidden views from the layout.
+	top := appkit.VStack(6, statusInset, p.status, p.sample.View, p.Banner.View)
 	p.View = appkit.NewView()
 
 	for _, v := range []objc.ID{top, p.Table.Scroll} {
@@ -138,6 +142,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 	appkit.SetHidden(p.Table.Scroll, true)
 	appkit.SetHidden(p.empty, true)
 	p.Banner.Hide()
+	p.sample.Set("")
 	p.Update(r)
 }
 
@@ -206,6 +211,7 @@ func (p *ResultsPane) Reset() {
 	p.Table.Reload()
 	appkit.SetHidden(p.Table.Scroll, true)
 	p.Banner.Hide()
+	p.sample.Set("")
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
 }
@@ -745,6 +751,10 @@ func (p *ResultsPane) RunMenuItem(title string, line int, column string) bool {
 
 	return false
 }
+
+// SampleNote is the sample note under the status line ("" when hidden;
+// smoke checks).
+func (p *ResultsPane) SampleNote() string { return p.sample.Text() }
 
 // CopyBusy reports whether a copy is still being built (smoke checks).
 func (*ResultsPane) CopyBusy() bool { return copyBusy() }

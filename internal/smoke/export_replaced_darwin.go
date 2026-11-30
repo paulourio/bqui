@@ -76,7 +76,7 @@ func exportReplacedFlow(s *ui.Shell, dir string) replacedResult {
 
 	waitRun(s, func() {
 		src, _, _ := app.RunExportSource(s.Results.Current(), false)
-		s.ExportTo(src, path, export.NDJSON, export.Options{})
+		s.ExportTo(src, path, export.NDJSON, export.Options{}, nil)
 		s.RunSQL(replacedSQL) // Show closes the old run off the main thread
 	})
 

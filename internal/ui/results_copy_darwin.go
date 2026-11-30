@@ -45,7 +45,10 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 		return
 	}
 
-	startCopy(p.post, p.Notify, copyJob{run: p.run, req: p.copyAllRequest(kind)})
+	startCopy(p.post, p.Notify, copyJob{
+		run: p.run, req: p.copyAllRequest(kind),
+		done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) },
+	})
 }
 
 // copyAllRequest is the request of a Copy All in kind, with how much of
