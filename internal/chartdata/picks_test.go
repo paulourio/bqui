@@ -1,0 +1,265 @@
+package chartdata
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestPicksRoundTripEveryEnum(t *testing.T) {
+	for k := range Kind(len(kindNames)) {
+		for s := range Scale(len(scaleNames)) {
+			for o := range Order(len(orderNames)) {
+				for a := range Agg(len(aggNames)) {
+					for h := range HeatColors(len(heatNames)) {
+						p := Picks{Kind: k, X: "day", Y: []string{"revenue"}, Scale: s, Order: o, Agg: a, Heat: h}
+						roundTrip(t, p)
+					}
+				}
+			}
+		}
+	}
+}
+
+func roundTrip(t *testing.T, p Picks) {
+	t.Helper()
+
+	b, err := p.Encode()
+	if err != nil {
+		t.Fatalf("Encode(%+v): %v", p, err)
+	}
+
+	q, err := Decode(b)
+	if err != nil {
+		t.Fatalf("Decode(%s): %v", b, err)
+	}
+
+	if !q.Equal(p) {
+		t.Fatalf("round trip of %+v = %+v", p, q)
+	}
+}
+
+func TestPicksJSONGolden(t *testing.T) {
+	p := Picks{X: "created_at", Y: []string{"total", "order_id"}, Breakdown: "customer.tier"}
+
+	b, err := p.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = `{"v":1,"type":"line","x":"created_at","y":["total","order_id"],"breakdown":"customer.tier",` +
+		`"scale":"linear","order":"x-asc","agg":"sum","heat":"min-avg-max"}`
+	if string(b) != want {
+		t.Fatalf("Encode =\n%s\nwant\n%s", b, want)
+	}
+
+	p.Breakdown, p.Y = "", nil
+
+	b, _ = p.Encode()
+	if strings.Contains(string(b), "breakdown") || !strings.Contains(string(b), `"y":[]`) {
+		t.Fatalf("no breakdown, no Y: %s", b)
+	}
+
+	// Names are stored as they are, without HTML escapes.
+	p.X = "a<b>&c"
+	if b, _ = p.Encode(); !strings.Contains(string(b), `"x":"a<b>&c"`) {
+		t.Fatalf("escaped name: %s", b)
+	}
+}
+
+func TestDecodeLenient(t *testing.T) {
+	p, err := Decode([]byte(`{"v":1,"type":"pie","x":"d","y":["r"],"scale":"cubic","order":"?","agg":"median","heat":"x","extra":{"a":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := (Picks{X: "d", Y: []string{"r"}}); !p.Equal(want) {
+		t.Fatalf("unknown values = %+v, want defaults %+v", p, want)
+	}
+
+	p, err = Decode([]byte(`{"v":1,"type":"heatmap","agg":"count","order":"y-desc","heat":"percentiles","scale":"log10"}`))
+	if err != nil || p.Kind != Heatmap || p.Agg != Count || p.Order != YDesc || p.Heat != GradientPercentiles || p.Scale != Log10 {
+		t.Fatalf("Decode = %+v, %v", p, err)
+	}
+}
+
+func TestDecodeRefuses(t *testing.T) {
+	cases := []struct {
+		in   string
+		want error
+	}{
+		{`{"v":2,"type":"line"}`, ErrPicksVersion},
+		{`{"v":2,"y":{"not":"a list"}}`, ErrPicksVersion},
+		{`{"type":"line"}`, ErrPicksVersion},
+		{`{"v":1,"y":"revenue"}`, ErrBadPicks},
+		{`{"v":1,"y":["a","a"]}`, ErrBadPicks},
+		{`not json`, ErrBadPicks},
+		{``, ErrBadPicks},
+	}
+
+	for _, c := range cases {
+		if _, err := Decode([]byte(c.in)); !errors.Is(err, c.want) {
+			t.Errorf("Decode(%s) = %v, want %v", c.in, err, c.want)
+		}
+	}
+}
+
+func yNames(n int) []string {
+	ys := make([]string, n)
+	for i := range ys {
+		ys[i] = fmt.Sprintf("y%02d", i)
+	}
+
+	return ys
+}
+
+func TestPicksYLimit(t *testing.T) {
+	ok := Picks{X: "x", Y: yNames(MaxY)}
+	roundTrip(t, ok)
+
+	over := Picks{X: "x", Y: yNames(MaxY + 1)}
+	if err := over.Validate(); !errors.Is(err, ErrTooManyY) {
+		t.Fatalf("Validate(33 Y) = %v", err)
+	}
+
+	if _, err := over.Encode(); !errors.Is(err, ErrTooManyY) {
+		t.Fatalf("Encode(33 Y) = %v", err)
+	}
+
+	stored := `{"v":1,"y":["` + strings.Join(yNames(MaxY+1), `","`) + `"]}`
+	if _, err := Decode([]byte(stored)); !errors.Is(err, ErrTooManyY) {
+		t.Fatalf("Decode(33 Y) = %v", err)
+	}
+}
+
+func TestPicksNameLimit(t *testing.T) {
+	long := strings.Repeat("n", MaxNameBytes)
+	for _, p := range []Picks{{X: long}, {Breakdown: long}, {Y: []string{long}}} {
+		roundTrip(t, p)
+	}
+
+	longer := long + "n"
+	for _, p := range []Picks{{X: longer}, {Breakdown: longer}, {Y: []string{"a", longer}}} {
+		if _, err := p.Encode(); !errors.Is(err, ErrNameTooLong) {
+			t.Errorf("Encode(%d-byte name) = %v", len(longer), err)
+		}
+	}
+
+	if _, err := Decode([]byte(`{"v":1,"x":"` + longer + `"}`)); !errors.Is(err, ErrNameTooLong) {
+		t.Fatalf("Decode(long name) = %v", err)
+	}
+}
+
+// picksOfSize are picks whose stored form is exactly n bytes.
+func picksOfSize(t *testing.T, n int) Picks {
+	t.Helper()
+
+	p := Picks{X: "x", Breakdown: "b", Y: yNames(MaxY)}
+
+	b, err := p.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	need := n - len(b)
+	grow := func(s string) string {
+		k := min(need, MaxNameBytes-len(s))
+		need -= k
+
+		return s + strings.Repeat("z", k)
+	}
+
+	p.X, p.Breakdown = grow(p.X), grow(p.Breakdown)
+	for i := range p.Y {
+		p.Y[i] = grow(p.Y[i])
+	}
+
+	if need != 0 {
+		t.Fatalf("cannot reach %d bytes", n)
+	}
+
+	return p
+}
+
+func TestPicksSizeLimit(t *testing.T) {
+	ok := picksOfSize(t, MaxPicksBytes)
+
+	b, err := ok.Encode()
+	if err != nil || len(b) != MaxPicksBytes {
+		t.Fatalf("Encode at the cap = %d bytes, %v", len(b), err)
+	}
+
+	roundTrip(t, ok)
+
+	over := picksOfSize(t, MaxPicksBytes+1)
+	if _, err := over.Encode(); !errors.Is(err, ErrPicksTooLarge) {
+		t.Fatalf("Encode over the cap = %v", err)
+	}
+
+	// Decode refuses before parsing: over-long input that is not even
+	// JSON reports the size, not a parse error.
+	junk := []byte(strings.Repeat("{", MaxPicksBytes+1))
+	if _, err := Decode(junk); !errors.Is(err, ErrPicksTooLarge) {
+		t.Fatalf("Decode over the cap = %v", err)
+	}
+
+	if _, err := Decode(junk[:MaxPicksBytes]); !errors.Is(err, ErrBadPicks) {
+		t.Fatalf("control: Decode at the cap = %v, want a parse error", err)
+	}
+}
+
+func TestPicksValidateOptions(t *testing.T) {
+	for _, p := range []Picks{{Kind: 4}, {Scale: 2}, {Order: 4}, {Agg: 5}, {Heat: 2}} {
+		if err := p.Validate(); !errors.Is(err, ErrBadPicks) {
+			t.Errorf("Validate(%+v) = %v", p, err)
+		}
+	}
+
+	if Kind(9).String() != "9" || Stacked.String() != "stacked" {
+		t.Fatal("Kind.String")
+	}
+}
+
+func TestPicksEqual(t *testing.T) {
+	a := Picks{X: "x", Y: []string{"a", "b"}}
+	if !a.Equal(Picks{X: "x", Y: []string{"a", "b"}}) || a.Equal(Picks{X: "x", Y: []string{"b", "a"}}) {
+		t.Fatal("Equal on Y order")
+	}
+
+	if !(Picks{}).Equal(Picks{Y: []string{}}) {
+		t.Fatal("nil and empty Y differ")
+	}
+
+	if a.Equal(Picks{X: "x", Y: []string{"a", "b"}, Agg: Count}) {
+		t.Fatal("Equal ignores Agg")
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	f.Add([]byte(`{"v":1,"type":"line","x":"created_at","y":["total","order_id"],"breakdown":"customer.tier","scale":"linear","order":"x-asc","agg":"sum","heat":"min-avg-max"}`))
+	f.Add([]byte(`{"v":1,"type":"bar","y":[]}`))
+	f.Add([]byte(`{"v":1,"x":" é�"}`))
+	f.Add([]byte(`{"v":2}`))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		p, err := Decode(b)
+		if err != nil {
+			return
+		}
+
+		enc, err := p.Encode()
+		if errors.Is(err, ErrPicksTooLarge) {
+			return // escapes and replaced invalid UTF-8 can grow the text
+		}
+
+		if err != nil {
+			t.Fatalf("re-encode of %+v: %v", p, err)
+		}
+
+		q, err := Decode(enc)
+		if err != nil || !q.Equal(p) {
+			t.Fatalf("re-decode of %s = %+v, %v; want %+v", enc, q, err, p)
+		}
+	})
+}
