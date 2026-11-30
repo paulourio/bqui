@@ -16,6 +16,12 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 )
 
+// nullX is a NULL number or time X: a NaN of its own, apart from the NaN
+// of a value that is not a number (NaN, unparsable text).
+var nullX = math.Float64frombits(0x7ffc_0000_0000_4e55)
+
+func isNullX(x float64) bool { return math.Float64bits(x) == math.Float64bits(nullX) }
+
 // Codes of category X and breakdown values that are not dictionary
 // labels.
 const (
@@ -84,7 +90,7 @@ type Table struct {
 	yNum   []bool // Y is a number: its value, else 1 for non-NULL (Count)
 
 	n  int64       // rows read
-	xs []float64   // number/time X; NaN for NULL
+	xs []float64   // number/time X; nullX for NULL
 	xg []int32     // category X: label code, codeNull or codeOver
 	bk []int32     // breakdown label code or codeOver; nil without breakdown
 	ys [][]float64 // per Y column; NaN for NULL
@@ -260,7 +266,10 @@ func (t *Table) add(row []any) bool {
 
 	x, _ := results.LeafValue(row, t.xcol)
 	if t.xNum {
-		xv = chart.ColumnValue(t.xcol.Type, x)
+		xv = nullX
+		if x != nil {
+			xv = chart.ColumnValue(t.xcol.Type, x)
+		}
 	} else if x != nil {
 		if xc = t.code(&t.xDict, t.xcol.Type, x); xc == codeMem {
 			return false

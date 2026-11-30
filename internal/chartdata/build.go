@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/chart"
@@ -162,7 +163,7 @@ type builder struct {
 	kept  []int   // kept series ids, legend order
 	extra int     // series with values not kept
 
-	noX, overCat, overBk, logSkipped int64
+	noX, badX, overCat, overBk, logSkipped int64
 }
 
 func newBuilder(t *Table, r Resolved, o Options) *builder {
@@ -226,13 +227,23 @@ func (b *builder) rowKept(i int, tally bool) bool {
 
 	if !finite(t.xs[i]) {
 		if tally {
-			b.noX++
+			b.countBadX(t.xs[i])
 		}
 
 		return false
 	}
 
 	return true
+}
+
+// countBadX counts a row left out for its X: NULL, or a value with no
+// place on the axis (±Inf, NaN, unparsable text).
+func (b *builder) countBadX(x float64) {
+	if isNullX(x) {
+		b.noX++
+	} else {
+		b.badX++
+	}
 }
 
 func (b *builder) bkOf(i int) int {
@@ -318,7 +329,7 @@ func (b *builder) numberGroups() {
 		switch {
 		case t.bi >= 0 && t.bk[i] == codeOver: // counted by rowKept
 		case !finite(x):
-			b.noX++
+			b.countBadX(x)
 		default:
 			if g, ok := slices.BinarySearch(distinct, x); ok {
 				b.grp[i] = int32(g) //nolint:gosec // g < MaxCategories
@@ -663,6 +674,15 @@ func (b *builder) note(k NoteKind, format string, args ...any) {
 	b.c.Notes = append(b.c.Notes, Note{k, fmt.Sprintf(format, args...)})
 }
 
+// rowsText is "1 row" or "12,345 rows".
+func rowsText(n int64) string {
+	if n == 1 {
+		return "1 row"
+	}
+
+	return count(n) + " rows"
+}
+
 // count is n with thousands separators.
 func count(n int64) string {
 	s, err := numfmt.Number().Format(numfmt.Int(n))
@@ -805,12 +825,27 @@ func (b *builder) rowNotes() []Note {
 		add(NoteLoading, "rows still loading")
 	}
 
+	var noX []string
+
 	if b.noX > 0 {
-		add(NoteNoX, "%s rows without an X value left out", count(b.noX))
+		noX = append(noX, rowsText(b.noX)+" without an X value left out")
+	}
+
+	if b.badX > 0 {
+		noX = append(noX, rowsText(b.badX)+" with an infinite or not-a-number X left out")
+	}
+
+	if len(noX) > 0 {
+		add(NoteNoX, "%s", strings.Join(noX, "; "))
 	}
 
 	if b.overCat > 0 {
-		add(NoteCategories, "%s X values shown; %s rows with others left out", count(MaxCategories), count(b.overCat))
+		which := "" // a number or time X keeps the window its order shows
+		if !b.t.xNum {
+			which = " (the first seen)"
+		}
+
+		add(NoteCategories, "%s X values shown%s; %s with others left out", count(MaxCategories), which, rowsText(b.overCat))
 	}
 
 	ns = append(ns, b.seriesNotes()...)
@@ -826,7 +861,7 @@ func (b *builder) seriesNotes() []Note {
 	}
 
 	if b.overBk > 0 {
-		parts = append(parts, fmt.Sprintf("%s breakdown values tracked, %s rows with others left out", count(MaxBreakdown), count(b.overBk)))
+		parts = append(parts, fmt.Sprintf("%s breakdown values tracked (the first seen), %s with others left out", count(MaxBreakdown), rowsText(b.overBk)))
 	}
 
 	if len(parts) == 0 {

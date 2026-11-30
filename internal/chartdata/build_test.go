@@ -355,8 +355,17 @@ func TestBuildNullXAndBreakdown(t *testing.T) {
 	}
 
 	line := memGrid(fields("x:INT64", "v:FLOAT64"), [][]any{{nil, 1.0}, {int64(1), 2.0}})
-	if c := build(t, line, Picks{X: "x", Y: []string{"v"}}); !hasNote(c.Notes, NoteNoX, "1 rows without an X value left out") {
+	if c := build(t, line, Picks{X: "x", Y: []string{"v"}}); !hasNote(c.Notes, NoteNoX, "1 row without an X value left out") {
 		t.Fatalf("line notes %v", c.Notes)
+	}
+
+	// An infinite X is not a missing one (control: a NULL X is).
+	inf := memGrid(fields("x:FLOAT64", "v:FLOAT64"), [][]any{{1.0, 1.0}, {math.Inf(1), 2.0}, {math.NaN(), 3.0}, {nil, 4.0}})
+	for _, k := range []Kind{Line, Bar} {
+		want := "1 row without an X value left out; 2 rows with an infinite or not-a-number X left out"
+		if c := build(t, inf, Picks{Kind: k, X: "x", Y: []string{"v"}}); !hasNote(c.Notes, NoteNoX, want) {
+			t.Fatalf("%v: notes %v", k, c.Notes)
+		}
 	}
 }
 
@@ -377,7 +386,7 @@ func TestBuildNumberBandCategories(t *testing.T) {
 		for _, o := range []Order{XAsc, XDesc} {
 			c = build(t, g, Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Order: o})
 
-			note := hasNote(c.Notes, NoteCategories, "10,000 X values shown; 1 rows with others left out")
+			note := hasNote(c.Notes, NoteCategories, "10,000 X values shown; 1 row with others left out")
 			if note != (n > MaxCategories) {
 				t.Fatalf("%d X values, %v: notes %v", n, o, c.Notes)
 			}
@@ -409,11 +418,11 @@ func TestBuildCategoryAndBreakdownCapNotes(t *testing.T) {
 	g.add(MaxCategories + 2)
 
 	c := build(t, g.Grid, Picks{Kind: Line, X: "c", Y: []string{"y"}, Breakdown: "b"})
-	if !hasNote(c.Notes, NoteCategories, "10,000 X values shown; 1 rows with others left out") {
+	if !hasNote(c.Notes, NoteCategories, "10,000 X values shown (the first seen); 1 row with others left out") {
 		t.Fatalf("notes %v", c.Notes)
 	}
 
-	want := "+9,988 more series not shown; 10,000 breakdown values tracked, 1 rows with others left out"
+	want := "+9,988 more series not shown; 10,000 breakdown values tracked (the first seen), 1 row with others left out"
 	if !hasNote(c.Notes, NoteSeries, want) {
 		t.Fatalf("notes %v, want %q", c.Notes, want)
 	}

@@ -174,6 +174,10 @@ func TestBandsMinimumWidth(t *testing.T) {
 		t.Fatalf("heatmap: %+v", b)
 	}
 
+	if n, ok := barChart(Heatmap, 10, 3).Bands(19).Note(); !ok || n.Text != "Showing 9 of 10 columns of cells (2 px each)" {
+		t.Fatalf("heatmap note %+v", n)
+	}
+
 	if b := barChart(Line, 1000, 1).Bands(10); b.Shown != 1000 {
 		t.Fatalf("line: %+v", b)
 	}

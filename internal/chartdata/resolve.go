@@ -216,6 +216,9 @@ func (r *Resolved) resolve(cols []results.Column) {
 		r.NoChart = "No chart: pick an X column."
 	case !xok:
 		r.NoChart = fmt.Sprintf("No chart: X column %s is not in this result.", p.X)
+		if len(r.Missing) > 1 {
+			r.NoChart += " Also not in it: " + strings.Join(r.Missing[1:], ", ") + "."
+		}
 	case len(p.Y) == 0:
 		r.NoChart = "No chart: pick a Y column."
 	case len(r.Y) == 0:

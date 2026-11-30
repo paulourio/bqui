@@ -81,7 +81,7 @@ func TestResolveNoChart(t *testing.T) {
 		msg     string
 		missing []string
 	}{
-		{Picks{X: "week", Y: []string{"revenue", "profit"}, Breakdown: "region"}, "No chart: X column week is not in this result.", []string{"week", "profit", "region"}},
+		{Picks{X: "week", Y: []string{"revenue", "profit"}, Breakdown: "region"}, "No chart: X column week is not in this result. Also not in it: profit, region.", []string{"week", "profit", "region"}},
 		{Picks{X: "tags", Y: []string{"revenue"}}, "No chart: X column tags is not in this result.", []string{"tags"}},
 		{Picks{X: "day", Y: []string{"profit", "margin"}}, "No chart: none of the Y columns (profit, margin) is in this result.", []string{"profit", "margin"}},
 		{Picks{X: "day"}, "No chart: pick a Y column.", nil},

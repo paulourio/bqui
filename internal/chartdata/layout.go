@@ -210,6 +210,8 @@ type Bands struct {
 	Step      float64 // px per group
 	BarW, Gap float64 // one bar; space between groups
 	PerGroup  int     // bars per group (1 for Stacked, Line and Heatmap)
+
+	cells bool // heatmap: the groups are columns of cells
 }
 
 // Bands lays out c's groups across widthPx. Bars and stacked bars leave
@@ -218,7 +220,7 @@ type Bands struct {
 // Shown groups are laid out (see Bands.Note); lines always show every
 // group. O(1).
 func (c *Chart) Bands(widthPx float64) Bands {
-	b := Bands{N: len(c.Groups), PerGroup: 1}
+	b := Bands{N: len(c.Groups), PerGroup: 1, cells: c.Kind == Heatmap}
 	if b.N == 0 || !(widthPx > 0) || math.IsInf(widthPx, 0) {
 		return b
 	}
@@ -285,7 +287,12 @@ func (b Bands) Note() (Note, bool) {
 		return Note{}, false
 	}
 
-	return Note{NoteNarrowBars, fmt.Sprintf("Showing %s of %s bars (%g px each)", count(int64(b.Shown)), count(int64(b.N)), MinBarPx)}, true
+	what := "bars"
+	if b.cells {
+		what = "columns of cells"
+	}
+
+	return Note{NoteNarrowBars, fmt.Sprintf("Showing %s of %s %s (%g px each)", count(int64(b.Shown)), count(int64(b.N)), what, MinBarPx)}, true
 }
 
 // Rect is a rectangle in flipped coordinates (origin top-left).
