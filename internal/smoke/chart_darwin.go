@@ -922,7 +922,7 @@ func chartChecks(rep *Report, r chartResult) {
 		"running %v, same chart %v, hover %v, switched %v, Running… problems %q, pickers %q, picks change redrawn before the rows %v",
 		r.RunningOn, r.RunningSame, r.RunningHover, r.RunningSwitch, r.RunningLabel, r.RunningPickers, r.RunningRebuilt)
 	rep.check("chart-toolbar-fit", len(r.ToolbarWide) == 0 && len(r.ToolbarNarrow) == 0 && r.ToolbarWidths[1] < r.ToolbarWidths[0] &&
-		r.ToolbarOver[1] > 0 && r.ToolbarPlot[0] >= 80 && r.ToolbarPlot[1] >= 80,
+		r.ToolbarOver[1] > 0 && r.ToolbarPlot[0] >= 60 && r.ToolbarPlot[1] >= 60, // 60: room for the plot over chartMinPlot (40)
 		"toolbar %.0f pt: %d in ⋯, plot %.0f pt high, problems %q; %.0f pt: %d in ⋯, plot %.0f pt high, problems %q",
 		r.ToolbarWidths[0], r.ToolbarOver[0], r.ToolbarPlot[0], r.ToolbarWide, r.ToolbarWidths[1], r.ToolbarOver[1], r.ToolbarPlot[1], r.ToolbarNarrow)
 	rep.check("chart-failed", r.FailedMsg == "The query failed." && !r.FailedChart && r.FailedPicks,

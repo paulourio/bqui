@@ -294,7 +294,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		heatTitle, heatTip = pickerText(p.HeatPicker())
 	})
 
-	if legend != want || !strings.HasPrefix(legend, "p10 = ") {
+	if legend != want || !strings.HasPrefix(legend, "p10 ") {
 		t.Fatalf("percentile legend %q, want %q", legend, want)
 	}
 
