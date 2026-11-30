@@ -915,6 +915,8 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Grid:** `NSTextField` layout and drawing still take about 18% of busy main-thread time while scrolling. A cell-based control was tried and rejected: no pixel or accessibility parity.
 - **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it.
 - **Editor:** every change report sends the full document text to Go, about 240 KB per insert at 3,000 statements.
+- **Editor focus after a switch:** `EditorPane.Focus` makes the web view first responder at once and asks the page to focus Monaco through the bridge. After a document switch the page handles that request late and takes the focus back from a view focused in between. In the VM a tree focused right after ⌘1 lost the focus within 600 ms. It affects every path that switches and then focuses the editor (⌘1 to ⌘9, New Query, Open). The `query-slots` smoke flow waits for it before focusing the tree.
+- **Workbook listing bound:** `store.Library.Queries` reads a whole workbook folder with `os.ReadDir`, without a limit, on the main thread. The Workbooks tree reads every workbook this way, and ⌘1 to ⌘9 read the open query's workbook on every press and menu check. It needs an entry cap with a visible note at the cap, as `fsbound` gives folder walks.
 - **bqlang** (v1.3.0 ships three of these; none is re-measured in bqui yet):
   - Cache DocumentSymbols per statement; it is 54% of editor CPU after the fixes. v1.3.0 computes the outline only for changed statements.
   - Compute document cost once per snapshot.
