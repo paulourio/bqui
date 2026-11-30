@@ -61,19 +61,27 @@ func formatJSON(src []byte, cols int) ([]byte, error) {
 // whose layout crosses the output bound, is returned compact and the log
 // says why.
 func IndentRowJSON(fields []Field, row []any, cols int) []byte {
-	compact := AppendRowJSON(nil, fields, row)
-	if len(compact) > MaxLayoutBytes {
-		slog.Default().Warn("row JSON left compact", "bytes", len(compact), "limit", MaxLayoutBytes)
+	out, _ := IndentRowJSONReport(fields, row, cols)
 
-		return compact
+	return out
+}
+
+// IndentRowJSONReport is IndentRowJSON that also reports whether the row
+// was left compact (too large to lay out), so a caller can say so.
+func IndentRowJSONReport(fields []Field, row []any, cols int) (out []byte, compact bool) {
+	flat := AppendRowJSON(nil, fields, row)
+	if len(flat) > MaxLayoutBytes {
+		slog.Default().Warn("row JSON left compact", "bytes", len(flat), "limit", MaxLayoutBytes)
+
+		return flat, true
 	}
 
-	out, err := formatJSON(compact, cols)
+	out, err := formatJSON(flat, cols)
 	if err != nil {
 		slog.Default().Warn("row JSON left compact", "err", err)
 
-		return compact
+		return flat, true
 	}
 
-	return out
+	return out, false
 }

@@ -78,7 +78,17 @@ func TestValuesText(t *testing.T) {
 	if got, _ := ValuesText(Tree([]Field{{Name: "s", Type: TypeString}}, []any{big}), 1<<20); got != "s\t"+big+"\n" {
 		t.Errorf("cut value: %d bytes", len(got))
 	}
+
+	// ValuesSize counts what an uncut ValuesText writes.
+	bigTree := Tree([]Field{{Name: "s", Type: TypeString}}, []any{big})
+	for _, tr := range [][]ValueNode{tree, bigTree, nil} {
+		if got, want := ValuesSize(tr), len(must(ValuesText(tr, 1<<30))); got != want {
+			t.Errorf("ValuesSize = %d, want %d", got, want)
+		}
+	}
 }
+
+func must(s string, _ bool) string { return s }
 
 func TestColumnPathFollowsSubLines(t *testing.T) {
 	fields := ordersFields()

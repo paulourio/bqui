@@ -134,6 +134,24 @@ func ValuesText(tree []ValueNode, limit int) (text string, cut bool) {
 	return b.String(), cut
 }
 
+// ValuesSize is the length of ValuesText(tree, limit) for a limit that
+// cuts nothing, counted without building the text.
+func ValuesSize(tree []ValueNode) int {
+	n := 0
+
+	for i := range tree {
+		if c := tree[i].Children; len(c) > 0 {
+			n += ValuesSize(c)
+
+			continue
+		}
+
+		n += len(tree[i].Path) + len(tree[i].Value()) + 2
+	}
+
+	return n
+}
+
 // truncateRunes cuts s after limit runes, scanning only that far (a 10 MiB
 // value is not converted to runes to show its first 64k).
 func truncateRunes(s string, limit int) string {
