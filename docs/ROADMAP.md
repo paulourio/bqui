@@ -751,6 +751,24 @@ What had shipped, and where it differed from the plan below:
 
 These are pending items, collected from the milestone notes above.
 
+### Open work on branches (2026-11-30)
+
+Work that exists only on local branches, collected when the session scratchpads under /tmp were cleaned up. The plans, reviews and decisions behind it are on the local branch `archive/session-notes-2026-11` (see its README).
+
+- **Copy and export round** (`rv/copy-export`, 13 commits on `329a941`): built but not reviewed. Review it, then merge it onto master.
+  - **Export as a button** (`rv/copy-export-b13-wip`, work in progress): the layout in a narrow window is open (the recommendation: an icon when narrow, the title cut otherwise), and the smoke check `restore-export-button` fails because its seeded job has no rows.
+- **Background colour scales** (`rv/columns` after `5e45d08`, phase 2): built, not reviewed, and with known failures to fix before review.
+  - The smoke checks `results-background` and `results-background-dark` check the wrong thing.
+  - `windows-cycles` regressed after step B4.
+  - `Table.Reload` drops the row selection when a style changes.
+  - The branch also carries 18 charts commits cherry-picked with `-x`; master has them through the charts merge, so rebase phase 2 onto master and drop them.
+- **Sorting** (phase 3 of the columns plan): drafts C1 to C5, never built, are in the archive branch (`results-view-chains/columns-stage-drafts`). Phase 4 (a sort edits the query, initial arrows) is not started.
+- **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
+  - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
+  - A dial stuck on a proxy CONNECT is never closed.
+  - bqlang's token cache gives ADC 5 s, then skips it for 5 minutes in favour of gcloud.
+  - The fault-injection harness (faultproxy and the VM scripts) is in the archive branch (`hang-harness`).
+
 ### Verification still owed
 - **Real Apple silicon** (CI runner or a rental):
   - Scroll FPS, launch time and memory profiles.
@@ -762,6 +780,7 @@ These are pending items, collected from the milestone notes above.
 - **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
 ### Known issues
+- At a large `[ui.appearance] font_size` the sidebar's Explorer and Workbooks switch clips its titles: its segments have fixed widths, so it needs a wider sidebar (documented in settings.md).
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar`, a segmented control it draws itself: a rounded track, a raised pill for the selected tab, and borderless buttons that each fill a whole segment, so a click anywhere in a segment selects it. Check on real hardware whether other bezeled controls there need the same treatment.
 - The darwin/amd64 binary is about 200 MB with `-s -w`: 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself.
   - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
@@ -925,7 +944,7 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
   - Own callback trampolines. Callbacks still cost 1 to 3 allocations each through reflection, and the work needs arm64 assembly that cannot run here.
   - A typed `Send` for ID arguments, boxing-free `Table.SelectedRows`, and cached outline `textCell` fonts.
 - **Grid:** `NSTextField` layout and drawing still take about 18% of busy main-thread time while scrolling. A cell-based control was tried and rejected: no pixel or accessibility parity.
-- **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it.
+- **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it. The target `make vm-test` takes no lock at all, so another worktree's tests can run at the same time: they share the pasteboard and the CPU, and timing tests fail under that load (seen 2026-11-30: `TestChartPaneHeatOverCap`, `TestCopyRowLaterNewestWins`).
 - **Editor:** every change report sends the full document text to Go, about 240 KB per insert at 3,000 statements.
 - **Editor focus after a switch:** `EditorPane.Focus` makes the web view first responder at once and asks the page to focus Monaco through the bridge. After a document switch the page handles that request late and takes the focus back from a view focused in between. In the VM a tree focused right after ⌘1 lost the focus within 600 ms. It affects every path that switches and then focuses the editor (⌘1 to ⌘9, New Query, Open). The `query-slots` smoke flow waits for it before focusing the tree.
 - **Workbook listing bound:** `store.Library.Queries` reads a whole workbook folder with `os.ReadDir`, without a limit, on the main thread. The Workbooks tree reads every workbook this way, and ⌘1 to ⌘9 read the open query's workbook on every press and menu check. It needs an entry cap with a visible note at the cap, as `fsbound` gives folder walks.
@@ -1157,7 +1176,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Align › offers Automatic (numbers right, the rest left), Left, Center and Right, for the cells and the title together.
   - Reset Column clears the column's format and alignment, and later its background.
   - Formats are for display only. Copies, exports and the inspector keep the raw value (decided 2026-11-29).
-  - Styles are remembered per query file and column name, and per table for previews, across runs and relaunches (`column_styles`, migrations 19–20). Results opened from History keep them only while shown, until History jobs know their query file. Reset Interface to Defaults clears them.
+  - Styles are remembered per query file and column name, and per table for previews, across runs and relaunches (`column_styles`, migrations 22–23, after the charts' 19–21). Results opened from History keep them only while shown, until History jobs know their query file. Reset Interface to Defaults clears them.
   - Bounds: 256 styled columns per query (setting another drops the oldest), 16 KiB per saved record, 2,000 records (least recently used evicted), records unused for 180 days deleted at launch, and 16 pending writes (past that the status bar says the style was not saved; it still applies). Locale separators are capped at 8 bytes and patterns at 64.
   - The user accepted these fixed forms, saving preview styles per table and Reset Interface clearing styles (plan D1, D4, D5; 2026-11-30). Each per-format option (decimals, units, currency) becomes an optional field of the saved spec, so adding a submenu needs no migration.
   - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
