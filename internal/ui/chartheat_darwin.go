@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chart"
@@ -82,6 +83,11 @@ func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayo
 	for _, s := range c.Series {
 		left = max(left, min(p.textW(s.Name), heatLabelMax)+chartLabelGap+8)
 	}
+
+	// On a device pixel, so the image's snapped cell edges stay on the
+	// screen's pixels (the label widths are fractional).
+	scale := backingScale(p.Canvas)
+	left = math.Ceil(left*scale) / scale
 
 	plotW := bounds.Size.Width - left - chartRight
 	if plotH < chartMinPlot || plotW < chartMinPlot {

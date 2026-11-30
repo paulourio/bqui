@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -192,6 +193,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		legend, want                  string
 		heatShown, lineShown          bool
 		heatTitle, heatTip            string
+		plotX                         float64
 	)
 
 	onMain(t, func() {
@@ -219,6 +221,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		_, over := p.Overflow()
 		heatShown = slices.Contains(append(pickers, over...), p.HeatPicker()) // in the row or in "⋯"
 		heatTitle, heatTip = pickerText(p.HeatPicker())
+		plotX = l.plot.Origin.X
 	})
 
 	if len(c.Groups) != 5 || len(c.Series) != 3 || !p.heatOK {
@@ -245,6 +248,10 @@ func TestChartPaneHeatmap(t *testing.T) {
 	// The mean is no cell's value: rounded, with "≈", not printed in full.
 	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") || !strings.Contains(legend, "avg = ≈") {
 		t.Fatalf("legend %q, want %q", legend, want)
+	}
+
+	if x := plotX * backingScale(p.Canvas); x != math.Round(x) {
+		t.Fatalf("plot at x %v: not on a device pixel", plotX)
 	}
 
 	if !heatShown || heatTitle != "Min · Avg · Max" || heatTip != "Heatmap colours: Gradient Min-Avg-Max" {
