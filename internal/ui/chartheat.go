@@ -127,6 +127,22 @@ func fitScale(w, h, scale float64) float64 {
 	return s
 }
 
+// cellSpan is the extent of cell i in a line of cells step points
+// apart, with its edges on the device pixels of an image at scale, so
+// that neighbouring cells meet without an antialiased seam. With gap,
+// it ends a point (in whole pixels, at least one) before the next cell
+// starts, so large cells read apart. O(1).
+func cellSpan(i int, step, scale float64, gap bool) (lo, hi float64) {
+	lo = math.Round(float64(i)*step*scale) / scale
+	hi = math.Round(float64(i+1)*step*scale) / scale
+
+	if g := max(math.Round(scale), 1) / scale; gap && hi-lo > g {
+		hi -= g
+	}
+
+	return lo, hi
+}
+
 // heatMode is the colorscale mode of a heatmap's colour pick.
 func heatMode(h chartdata.HeatColors) colorscale.Mode {
 	if h == chartdata.GradientPercentiles {

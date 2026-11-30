@@ -183,10 +183,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 		p.heatImg.colors[k] = objc.Retain(appkit.RGB(rgb.R, rgb.G, rgb.B, 1))
 	}
 
-	gap := 0.0
-	if l.bands.Step >= heatCellGap && l.rowH >= heatCellGap {
-		gap = 0.5
-	}
+	gap := l.bands.Step >= heatCellGap && l.rowH >= heatCellGap
 
 	p.heatImg.img = appkit.RenderImage(size, scale, func() {
 		for r, s := range c.Series {
@@ -196,8 +193,9 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 					continue // no value: the plot's background shows
 				}
 
-				cell := appkit.MakeRect(float64(g)*l.bands.Step+gap, float64(r)*l.rowH+gap, l.bands.Step-2*gap, l.rowH-2*gap)
-				appkit.FillRect(cell, p.heatImg.colors[k])
+				x0, x1 := cellSpan(g, l.bands.Step, scale, gap)
+				y0, y1 := cellSpan(r, l.rowH, scale, gap)
+				appkit.FillRect(appkit.MakeRect(x0, y0, x1-x0, y1-y0), p.heatImg.colors[k])
 				p.frame.Cells++
 			}
 		}

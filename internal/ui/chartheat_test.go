@@ -118,6 +118,29 @@ func TestFitScale(t *testing.T) {
 	}
 }
 
+// Cells meet on device pixels: each edge is a whole pixel, each cell
+// ends where the next starts, and with a gap it ends a point earlier.
+func TestCellSpan(t *testing.T) {
+	for _, scale := range []float64{1, 2, 0.75} {
+		for _, step := range []float64{0.37, 1.3, 2, 7.25} {
+			for i := range 50 {
+				lo, hi := cellSpan(i, step, scale, false)
+				next, _ := cellSpan(i+1, step, scale, false)
+
+				if frac(lo*scale) > 1e-9 || frac(hi*scale) > 1e-9 || hi != next {
+					t.Fatalf("scale %v step %v cell %d: [%v, %v), next at %v", scale, step, i, lo, hi, next)
+				}
+
+				if _, ghi := cellSpan(i, step, scale, true); step >= 2 && scale >= 1 && hi-ghi != 1 {
+					t.Fatalf("scale %v step %v cell %d: gap %v", scale, step, i, hi-ghi)
+				}
+			}
+		}
+	}
+}
+
+func frac(v float64) float64 { return math.Abs(v - math.Round(v)) }
+
 func TestHeatMode(t *testing.T) {
 	if heatMode(chartdata.GradientMinAvgMax) != colorscale.MinAvgMax || heatMode(chartdata.GradientPercentiles) != colorscale.Percentiles {
 		t.Fatal("heat colours map to the wrong modes")
