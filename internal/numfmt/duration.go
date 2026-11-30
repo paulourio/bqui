@@ -162,16 +162,16 @@ func (s Spec) oneUnit(ns decimal, i, top int) (string, int) {
 		}
 
 		if places > MaxDecimals {
-			return r.sci(-1) + u.label, i // far below 1 ns
+			return s.sci(r, -1) + u.label, i // far below 1 ns
 		}
 
-		return r.positional(places, sciFrac, s.Grouping()) + u.label, i
+		return s.pos(r, places, sciFrac) + u.label, i
 	}
 }
 
 func (s Spec) zero(label string) string {
 	if n, ok := s.Decimals(); ok && n > 0 {
-		return "0." + strings.Repeat("0", n) + label
+		return "0" + s.loc.Decimal + strings.Repeat("0", n) + label
 	}
 
 	return "0" + label
@@ -281,14 +281,14 @@ func (s Spec) renderParts(parts []part) string {
 
 		switch {
 		case i == 0 && s.Grouping():
-			t = groupDigits(t)
+			t = s.loc.group(t)
 		case i > 0:
 			t = two(p.v)
 		}
 
 		if p.frac != nil && p.dec > 0 {
 			f := p.frac.String()
-			t += "." + strings.Repeat("0", p.dec-len(f)) + f
+			t += s.loc.Decimal + strings.Repeat("0", p.dec-len(f)) + f
 		}
 
 		out[i] = t + p.label
@@ -310,7 +310,7 @@ func (s Spec) clock(ns decimal) string {
 
 	hours := h.String()
 	if s.Grouping() {
-		hours = groupDigits(hours)
+		hours = s.loc.group(hours)
 	}
 
 	out := hours + ":" + two(m) + ":" + two(sec)
@@ -329,7 +329,7 @@ func (s Spec) clock(ns decimal) string {
 		return out
 	}
 
-	return out + "." + f
+	return out + s.loc.Decimal + f
 }
 
 func two(v *big.Int) string {

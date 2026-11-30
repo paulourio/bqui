@@ -136,7 +136,7 @@ func TestTextSizeAndAlignment(t *testing.T) {
 
 		black := RGB(0, 0, 0, 1)
 		font := SystemFont(14, WeightSemibold, false)
-		ink := func(align int) (first, last int) {
+		ink := func(align CellAlign) (first, last int) {
 			rep := drawBitmap(t, func() { DrawTextAligned("88", MakeRect(0, 30, bitmapSide, 30), font, black, align) })
 			first, last = -1, -1
 

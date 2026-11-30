@@ -102,6 +102,7 @@ func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
 	}
 
 	s.showRun(run)
+	s.noteResultsFile(run, s.Workspace.FileID())
 
 	return run
 }

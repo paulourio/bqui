@@ -115,4 +115,8 @@ func restoreMigrateCheck(s *ui.Shell, dir string, rep *Report) {
 	saved := err == nil && !v1 && ok && w.Frame != "" && w.Splits != nil &&
 		near(w.Splits.Editor, migrateEditor) && w.Splits.InspectorCollapsed && w.UI.Sidebar == "workbooks"
 	rep.check("restore-migrate-saved", saved, "layout v1 %v, window %+v, %v", v1, w, err)
+
+	// The saved database took the column styles migration.
+	_, err = db.ColumnStyles(context.Background(), "restore-migrate")
+	rep.check("restore-migrate-column-styles", err == nil, "%s", errText(err))
 }

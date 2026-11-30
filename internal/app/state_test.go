@@ -3,6 +3,8 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -416,16 +418,16 @@ func TestObjectKeysAndResultsRefs(t *testing.T) {
 	}
 
 	job := &bq.JobRef{Project: "p", Location: "EU", JobID: "j1"}
-	if r, ok := ResultsRefOf(RunSnapshot{Kind: "query", State: RunDone, Job: job}); !ok || r.JobID != "j1" || r.Location != "EU" {
+	if r, ok := ResultsRefOf(RunSnapshot{Kind: "query", State: RunDone, Job: job}, "f1"); !ok || r.JobID != "j1" || r.Location != "EU" || r.FileID != "f1" {
 		t.Errorf("query ref = %+v %v", r, ok)
 	}
 
-	if _, ok := ResultsRefOf(RunSnapshot{Kind: "query", State: RunFailed, Job: job}); ok {
+	if _, ok := ResultsRefOf(RunSnapshot{Kind: "query", State: RunFailed, Job: job}, "f1"); ok {
 		t.Error("failed runs are not reopened")
 	}
 
 	table := &bq.TableRef{Project: "p", Dataset: "d", Table: "t"}
-	if r, ok := ResultsRefOf(RunSnapshot{Kind: "preview", State: RunDone, ResultTable: table}); !ok || r.JobID != "" || r.Table != "t" {
+	if r, ok := ResultsRefOf(RunSnapshot{Kind: "preview", State: RunDone, ResultTable: table}, "f1"); !ok || r.JobID != "" || r.Table != "t" || r.FileID != "" {
 		t.Errorf("preview ref = %+v %v", r, ok)
 	}
 }
@@ -465,5 +467,39 @@ func TestStateChartPalette(t *testing.T) {
 
 	if got := mustOpenState(t, db, false).ChartPalette(); got != colorscale.Tableau10 {
 		t.Fatalf("unknown stored palette read as %v", got)
+	}
+}
+
+// TestResultsRefFileIDRoundTrip saves the shown results with and without
+// their query file, and reads a layout saved before the field existed.
+func TestResultsRefFileIDRoundTrip(t *testing.T) {
+	for _, ref := range []store.ResultsRef{
+		{Project: "p", Location: "EU", JobID: "j", FileID: "f1"},
+		{Project: "p", Location: "EU", JobID: "j"},
+	} {
+		l := store.Layout{Version: store.LayoutVersion, Key: store.FirstWindow, Windows: []store.WindowLayout{
+			{ID: store.FirstWindow, UI: store.UIState{Results: &ref}},
+		}}
+
+		enc, err := store.EncodeLayout(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(string(enc), "fileId") != (ref.FileID != "") {
+			t.Errorf("%+v encodes as %s", ref, enc)
+		}
+
+		got, _, err := store.DecodeLayout(enc)
+		if err != nil || got.Windows[0].UI.Results == nil || *got.Windows[0].UI.Results != ref {
+			t.Errorf("%+v round trip: %+v, %v", ref, got, err)
+		}
+	}
+
+	old := `{"version":` + strconv.Itoa(store.LayoutVersion) + `,"key":"main","windows":[{"id":"main","ui":{"results":{"project":"p","location":"EU","jobId":"j"}}}]}`
+
+	got, _, err := store.DecodeLayout([]byte(old))
+	if err != nil || got.Windows[0].UI.Results == nil || *got.Windows[0].UI.Results != (store.ResultsRef{Project: "p", Location: "EU", JobID: "j"}) {
+		t.Errorf("old record: %+v, %v", got, err)
 	}
 }

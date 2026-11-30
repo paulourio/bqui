@@ -62,6 +62,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("attr", quick, attrFlow, attrChecks),
 		flowStep("no-schema", quick, noSchemaFlow, noSchemaChecks),
 		flowStep("copy", quick, shellOnly(copyFlow), copyChecks),
+		flowStep("column-styles", quick, shellOnly(colStylesFlow), colStylesChecks),
 		flowStep("sql-errors", quick, sqlErrorsFlow, sqlErrorsChecks),
 		flowStep("status-bar", quick, shellOnly(statusBarFlow), statusBarChecks),
 		flowStep("run-errors", slow, shellOnly(runErrorsFlow), runErrorsChecks),

@@ -29,6 +29,11 @@ func mustFormat(t testing.TB, s Spec, n Value) string {
 		t.Fatalf("Format: %v", err)
 	}
 
+	in, err := s.FormatIn(EnUS, n)
+	if err != nil || in != out {
+		t.Fatalf("FormatIn(EnUS) = %q, %v; Format = %q", in, err, out)
+	}
+
 	return out
 }
 
@@ -128,6 +133,7 @@ func TestSpecValidate(t *testing.T) {
 	bad := []Spec{
 		Currency(""),
 		Currency("U S"),
+		Number().WithTrimmedZeros(true),
 		Currency("a=b"),
 		Currency("\x01"),
 		Currency("\xff"),

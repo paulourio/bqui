@@ -1,0 +1,312 @@
+//go:build darwin
+
+package ui
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/numfmt"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+// styledRun is a finished run of n rows: id INT64, size INT64, name
+// STRING, at TIMESTAMP, ok BOOL and ratio FLOAT64, plus extra INT64
+// columns up to cols columns.
+func styledRun(t *testing.T, n, cols int) *app.Run {
+	t.Helper()
+
+	fields := []*bigquery.TableFieldSchema{
+		{Name: "id", Type: "INTEGER"},
+		{Name: "size", Type: "INTEGER"},
+		{Name: "name", Type: "STRING"},
+		{Name: "at", Type: "TIMESTAMP"},
+		{Name: "ok", Type: "BOOLEAN"},
+		{Name: "ratio", Type: "FLOAT"},
+	}
+	for i := len(fields); i < cols; i++ {
+		fields = append(fields, &bigquery.TableFieldSchema{Name: "n" + strconv.Itoa(i), Type: "INTEGER"})
+	}
+
+	var rows []*bigquery.TableRow
+
+	for i := range n {
+		cells := []*bigquery.TableCell{
+			{V: strconv.Itoa(i)},
+			{V: strconv.Itoa(1572864 * (i + 1))},
+			{V: "name-" + strconv.Itoa(i)},
+			{V: "1704153845.5"},
+			{V: strconv.FormatBool(i%2 == 0)},
+			{V: "0.123456"},
+		}
+		for j := len(cells); j < cols; j++ {
+			cells = append(cells, &bigquery.TableCell{V: strconv.Itoa(i * 7919 * j)})
+		}
+
+		rows = append(rows, &bigquery.TableRow{F: cells})
+	}
+
+	runner := app.NewRunner(app.RunnerOptions{
+		Backend:  &stubQueryBackend{schema: &bigquery.TableSchema{Fields: fields}, rows: rows},
+		Post:     func(fn func()) { fn() },
+		SpillDir: t.TempDir(),
+	})
+	run := runner.Start(bq.QueryRequest{SQL: "SELECT * FROM t"})
+	<-run.Done()
+
+	t.Cleanup(run.Close)
+
+	return run
+}
+
+// styledPane shows run in a results pane in a window.
+func styledPane(run *app.Run, keeper *app.ColumnStyles) (*ResultsPane, objc.ID) {
+	p := newResultsPane(objc.Main)
+	p.style.keeper = keeper
+	p.SetFormatting(numfmt.EnUS, time.Local)
+
+	win := appkit.NewWindow("ui-colstyles", appkit.MakeRect(0, 0, 1200, 900))
+	appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
+	p.Show(run)
+	objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
+
+	return p, win
+}
+
+const (
+	colID = iota
+	colSize
+	colName
+	colAt
+	colOK
+	colRatio
+)
+
+func colKey(i int) string { return colPrefix + strconv.Itoa(i) }
+
+// enabledFormats lists the enabled Format items of a column's title menu.
+func enabledFormats(p *ResultsPane, i int) []string {
+	var out []string
+
+	inFormat := false
+
+	for _, line := range p.HeaderMenuTitles(i) {
+		switch {
+		case line == "Format":
+			inFormat = true
+		case !strings.HasPrefix(line, "  "):
+			inFormat = false
+		case inFormat && line != "  —" && !strings.HasPrefix(line, "  ["):
+			out = append(out, strings.TrimPrefix(strings.TrimPrefix(line, "  "), "✓ "))
+		}
+	}
+
+	return out
+}
+
+func TestResultsColumnStyles(t *testing.T) {
+	run := styledRun(t, 20, 6)
+
+	onMain(t, func() {
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		defer objc.Msg(win, "close")
+
+		// The menu offers what suits each column's type.
+		numeric := []string{"Default", "Data Size", "Currency (R$)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
+		for i, want := range map[int][]string{
+			colName:  {"Default"},
+			colAt:    {"Default", "Local Time"},
+			colOK:    {"Default", "Yes/No"},
+			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)"),
+			colRatio: append(slices.Clone(numeric[:7]), "Round Ratio", "Duration (from ms)"),
+		} {
+			if got := enabledFormats(p, i); !slices.Equal(got, want) {
+				t.Errorf("column %d formats %v, want %v", i, got, want)
+			}
+		}
+
+		if p.HeaderMenuTitles(-1) != nil || len(p.headerMenu(gutterID)) != 0 {
+			t.Error("the gutter has a title menu")
+		}
+
+		fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local)
+		before := p.Table.FitWidth(colKey(colSize))
+
+		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {
+			t.Fatal("Currency not offered")
+		}
+
+		want, _ := fm.Text(colstyle.Format{Kind: colstyle.FormatCurrency}, results.TypeInt64, int64(1572864))
+		if got := p.Table.VisibleText(0, colKey(colSize)).Text; got != want || want != "R$1,572,864.00" {
+			t.Errorf("formatted cell %q, want %q", got, want)
+		}
+
+		if after := p.Table.FitWidth(colKey(colSize)); after <= before {
+			t.Errorf("fit width %v did not grow from %v", after, before)
+		}
+
+		if p.HeaderMenuTitles(colSize)[1] != "  Default" || !slices.Contains(p.HeaderMenuTitles(colSize), "  ✓ Currency (R$)") {
+			t.Errorf("menu after the change: %v", p.HeaderMenuTitles(colSize))
+		}
+
+		// Raw everywhere else: copies keep the value.
+		if got := p.copyLines([]int{0}); !strings.Contains(got, "\t1572864\t") {
+			t.Errorf("Copy Rows has %q", got)
+		}
+
+		p.RunHeaderMenuItem(colAt, "Format", "Local Time")
+		wantAt, _ := fm.Text(colstyle.Format{Kind: colstyle.FormatLocalTime}, results.TypeTimestamp,
+			time.Unix(1704153845, 500_000_000))
+
+		if got := p.Table.VisibleText(0, colKey(colAt)).Text; got != wantAt {
+			t.Errorf("local time %q, want %q", got, wantAt)
+		}
+
+		// Align Center: cells and title.
+		p.RunHeaderMenuItem(colSize, "Align", "Center")
+
+		if c := p.Table.VisibleText(0, colKey(colSize)); c.Align != appkit.AlignCenter {
+			t.Errorf("cell align %d", c.Align)
+		}
+
+		if got := p.Table.ColumnAlign(colKey(colSize)); got != appkit.TextAlignmentCenter {
+			t.Errorf("title align %d", got)
+		}
+
+		// Reset Column: raw text, automatic alignment; the other style stays.
+		if !p.RunHeaderMenuItem(colSize, "Reset Column") {
+			t.Fatal("Reset Column disabled on a styled column")
+		}
+
+		if c := p.Table.VisibleText(0, colKey(colSize)); c.Text != "1572864" || c.Align != appkit.AlignAuto || !c.Right {
+			t.Errorf("after reset: %+v", c)
+		}
+
+		if p.RunHeaderMenuItem(colSize, "Reset Column") {
+			t.Error("Reset Column enabled on an unstyled column")
+		}
+
+		if got := p.Table.VisibleText(0, colKey(colAt)).Text; got != wantAt {
+			t.Errorf("reset of one column changed another: %q", got)
+		}
+	})
+}
+
+// TestResultsColumnStylesSaved keeps styles under a key: a second pane
+// (the same query run again) shows them once they load.
+func TestResultsColumnStylesSaved(t *testing.T) {
+	run, again := styledRun(t, 5, 6), styledRun(t, 5, 6)
+	keeper := app.NewColumnStyles(nil, nil)
+
+	var (
+		p, p2   *ResultsPane
+		win, w2 objc.ID
+	)
+
+	defer onMain(t, func() { objc.Msg(win, "close"); objc.Msg(w2, "close") })
+
+	onMain(t, func() {
+		p, win = styledPane(run, keeper)
+		p.SetStyleKey("file-1")
+	})
+
+	// Changes wait for the key's saved styles (none here) to load.
+	if !pumpUntil(t, func() bool { return p.style.loaded }) {
+		t.Fatal("styles never loaded")
+	}
+
+	onMain(t, func() {
+		p.RunHeaderMenuItem(colOK, "Format", "Yes/No")
+
+		if got := p.Table.VisibleText(0, colKey(colOK)).Text; got != "Yes" {
+			t.Errorf("Yes/No cell %q", got)
+		}
+
+		p2, w2 = styledPane(again, keeper)
+		p2.SetStyleKey("file-1") // loads off the main thread
+	})
+
+	// The load posts back to the main thread; wait for it.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var got string
+
+		onMain(t, func() { got = p2.Table.VisibleText(1, colKey(colOK)).Text })
+
+		if got == "No" {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("saved style not shown: %q", got)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	onMain(t, func() {
+		// Another key shows none (control).
+		p2.SetStyleKey("file-2")
+
+		if got := p2.Table.VisibleText(1, colKey(colOK)).Text; got != "false" {
+			t.Errorf("unstyled key shows %q", got)
+		}
+	})
+}
+
+// TestResultsFormattedDrawCost draws a 48-line viewport of 12 columns with
+// every column formatted and without formats; formatting may cost at most
+// half again the raw drawing.
+func TestResultsFormattedDrawCost(t *testing.T) {
+	run := styledRun(t, 48, 12)
+
+	onMain(t, func() {
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		defer objc.Msg(win, "close")
+
+		draw := func() time.Duration {
+			best := time.Duration(1 << 62)
+
+			for range 7 {
+				start := time.Now()
+
+				objc.Msg(p.Table.View, "reloadData")
+				objc.Msg(p.Table.View, "display")
+
+				best = min(best, time.Since(start))
+			}
+
+			return best
+		}
+
+		raw := draw()
+
+		for i := range p.cols {
+			for _, k := range colstyle.Kinds() {
+				if colstyle.Enabled(k, p.cols[i].Type) && k != colstyle.FormatYesNo {
+					p.RunHeaderMenuItem(i, "Format", colstyle.Title(k))
+
+					break
+				}
+			}
+		}
+
+		formatted := draw()
+		ratio := float64(formatted) / float64(raw)
+		t.Logf("viewport draw: raw %v, formatted %v, ratio %.2f (absolute times pending real hardware)", raw, formatted, ratio)
+
+		if ratio > 1.5 {
+			t.Errorf("formatted drawing costs %.2f× the raw drawing", ratio)
+		}
+	})
+}

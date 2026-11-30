@@ -103,6 +103,15 @@ var schema = []string{
 	`CREATE INDEX chart_picks_used ON chart_picks(last_used)`,
 	// The query file of a job (results opened from History).
 	`CREATE INDEX runs_job ON runs(job_id)`,
+	// Result column styles (format, alignment, background) per query file
+	// ID, or per table ("table:p.d.t") for previews; see colstyles.go.
+	`CREATE TABLE column_styles (
+		key TEXT PRIMARY KEY,
+		updated INTEGER NOT NULL,
+		last_used INTEGER NOT NULL,
+		data BLOB NOT NULL
+	)`,
+	`CREATE INDEX column_styles_used ON column_styles(last_used)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.

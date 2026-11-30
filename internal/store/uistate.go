@@ -51,13 +51,15 @@ type ObjectKey struct {
 }
 
 // ResultsRef locates results to reopen: a finished job, or a previewed
-// table (JobID empty).
+// table (JobID empty). FileID is the query file a job ran from, when
+// known, so its column styles come back with it.
 type ResultsRef struct {
 	Project  string `json:"project"`
 	Location string `json:"location,omitempty"`
 	JobID    string `json:"jobId,omitempty"`
 	Dataset  string `json:"dataset,omitempty"`
 	Table    string `json:"table,omitempty"`
+	FileID   string `json:"fileId,omitempty"`
 }
 
 const (
@@ -127,16 +129,21 @@ func (d *DB) ViewState(ctx context.Context, k ViewKey) (string, error) {
 	return st, nil
 }
 
-// ResetUIState forgets the saved layout, every editor view state and
-// every query's chart picks. Both Reset Interface to Defaults and the
-// --reset-state launch reset come here.
+// ResetUIState forgets the saved layout, every editor view state, every
+// query's chart picks and every result column style. Both Reset Interface
+// to Defaults and the --reset-state launch reset come here.
 func (d *DB) ResetUIState(ctx context.Context) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: reset: %w", err)
 	}
 
-	for _, q := range []string{`DELETE FROM meta WHERE key = '` + uiStateKey + `'`, `DELETE FROM view_states`, `DELETE FROM chart_picks`} {
+	for _, q := range []string{
+		`DELETE FROM meta WHERE key = '` + uiStateKey + `'`,
+		`DELETE FROM view_states`,
+		`DELETE FROM chart_picks`,
+		`DELETE FROM column_styles`,
+	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			_ = tx.Rollback()
 

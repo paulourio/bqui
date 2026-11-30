@@ -33,6 +33,13 @@ func TestFormatBytes(t *testing.T) {
 		{Bytes(SIBytes), Int(999999), "1.00 MB"},
 		{Bytes(SIBytes), Float(2.5e15), "2.50 PB"},
 		{Bytes(IEC), Float(math.NaN()), "NaN"},
+		{Bytes(IEC).WithTrimmedZeros(true), Int(1572864), "1.5 MiB"},
+		{Bytes(IEC).WithTrimmedZeros(true), Int(1048576), "1 MiB"},
+		{Bytes(IEC).WithTrimmedZeros(true), Int(1048063), "1,023.5 KiB"},
+		{Bytes(IEC).WithTrimmedZeros(true), Int(1234567), "1.18 MiB"},
+		{Bytes(IEC).WithTrimmedZeros(true), Float(1023.999 * 1024), "1 MiB"},
+		{Bytes(IEC).WithTrimmedZeros(true), Int(512), "512 B"},
+		{Bytes(IEC).WithTrimmedZeros(true).WithDecimals(2), Int(1572864), "1.50 MiB"},
 	}
 
 	for _, c := range cases {

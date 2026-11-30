@@ -80,12 +80,17 @@ func (s Spec) byteCount(d decimal) (string, bool) {
 		}
 
 		r := divBytes(d, iec, p).round(dec)
+		if _, fixed := s.Decimals(); s.trim && !fixed {
+			r = r.trimFrac()
+			dec = r.fracDigits()
+		}
+
 		if !s.pinned && p < maxBytePower && r.floorAbs().Cmp(big.NewInt(base)) >= 0 {
 			p++ // rounding carried to the next prefix: 1023.999 KiB
 			continue
 		}
 
-		return r.positional(dec, dec, s.Grouping()) + " " + units[p], r.negative()
+		return s.pos(r, dec, dec) + " " + units[p], r.negative()
 	}
 }
 
@@ -112,10 +117,10 @@ func (s Spec) si(d decimal) (string, bool) {
 	dec, fixed := s.Decimals()
 	if k < -siMaxPower || k > siMaxPower {
 		if fixed {
-			return d.sci(dec), d.negative()
+			return s.sci(d, dec), d.negative()
 		}
 
-		return d.roundSig(siDigits).sci(-1), d.negative()
+		return s.sci(d.roundSig(siDigits), -1), d.negative()
 	}
 
 	for {
@@ -134,7 +139,7 @@ func (s Spec) si(d decimal) (string, bool) {
 			continue
 		}
 
-		return r.positional(dec, dec, s.Grouping()) + siPrefixes[k+siMaxPower], r.negative()
+		return s.pos(r, dec, dec) + siPrefixes[k+siMaxPower], r.negative()
 	}
 }
 
@@ -254,5 +259,5 @@ func (s Spec) sciTick(d decimal) (string, bool) {
 		return pre + "0" + suf, false
 	}
 
-	return pre + r.sci(-1) + suf, r.negative()
+	return pre + s.sci(r, -1) + suf, r.negative()
 }
