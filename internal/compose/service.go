@@ -294,7 +294,7 @@ func failureText(p Profile, err error) string {
 
 	switch {
 	case errors.Is(err, ErrNoCLI):
-		return "No AI CLI found"
+		return "No agent found"
 	case errors.As(err, &ae) && ae.Kind == acp.KindAuth:
 		return p.Name + " isn't logged in"
 	default:

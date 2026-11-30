@@ -290,7 +290,7 @@ func composeMoreChecks(rep *Report, r composeResult) {
 	rep.check("compose-broken-cli", m.Broken.Error != nil && m.Broken.Error.Kind == "broken" &&
 		strings.Contains(m.Broken.Error.Text, "exited"), "box %+v", m.Broken.Error)
 	rep.check("compose-no-cli", m.NoCLI.Error != nil && m.NoCLI.Error.Kind == "nocli" &&
-		strings.HasPrefix(m.NoCLI.Error.Text, "No AI CLI found"), "box %+v", m.NoCLI.Error)
+		strings.HasPrefix(m.NoCLI.Error.Text, "No agent found"), "box %+v", m.NoCLI.Error)
 	rep.check("compose-segment-icon", m.BrokenSegment == "✕ broken" && m.NoCLISegment == "✕ Compose" &&
 		strings.HasPrefix(m.OKSegment, "✦ fake"),
 		"broken %q, no CLI %q, after a start %q", m.BrokenSegment, m.NoCLISegment, m.OKSegment)

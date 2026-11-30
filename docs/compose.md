@@ -92,7 +92,7 @@ An app started from Finder does not inherit the shell's `PATH`, so bqui looks fo
 
 The CLI runs with the `path` folders, then the found binary's folder and the folder of its link target, in front of bqui's own `PATH`. A CLI that starts helpers by name, or a script started through `env`, finds them although Finder gave bqui a bare `PATH`. On macOS `kiro-cli` is a launcher that starts `kiro-cli-chat` from `$HOME/.local/bin` or `PATH`, so for Kiro bqui also puts the real `~/.local/bin` on `PATH` and links it into `kiro-home`.
 
-bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No AI CLI found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, **Compose…** is disabled.
+bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No agent found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, **Compose…** is disabled.
 
 ## Failure handling
 
@@ -139,7 +139,7 @@ Failures never open a dialog. Each one appears inside the box, keeps the instruc
 
 | Problem | Box | Actions |
 | :--- | :--- | :--- |
-| No CLI found | ⚠ No AI CLI found. Compose works with kiro-cli or agy. | **How to set up** (expands to the install commands and `[ui.compose]` lines, with copy buttons), **Open settings**, **Retry** |
+| No CLI found | ⚠ No agent found. Compose works with kiro-cli or agy. | **How to set up** (expands to the install commands and `[ui.compose]` lines, with copy buttons), **Open settings**, **Retry** |
 | Not logged in | ⚠ Kiro isn't logged in. Run `kiro-cli login` in a terminal. | **Copy command**, **Retry**, **Use agy** |
 | CLI broken (crash, not ACP, start timeout) | ✕ kiro-cli stopped unexpectedly (exit 2). | **Retry**, **Show details** (version, command line, stderr tail, **Copy details**), **Use agy** |
 | Failure after Send (credits, timeout, crash) | ✕ the reason, for example "No reply after 60 s" | **Retry** resends the same instruction; the query is unchanged |
@@ -357,7 +357,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 - **Fake agent:** `cmd/fakeacp` is an ACP agent in Go that replays scripted scenarios: delays, chunked text, tool requests, crashes, empty, malformed and oversized replies, and each scope tag. It also covers every row of the failure table: exit during start, non-JSON output, a wrong protocol version, a hang, auth-required and quota errors, an unknown model, a 2 MiB line, a notification flood, and death mid-request. It records every prompt it receives, so tests check the brief, the markers and the table block, crossing each bound with a control just under it.
 - **Host tests:** the ACP client and supervisor run against the fake agent. The merge, the tag parser and the prompt builder are tested as pure functions against golden files.
 - **Live tests** (build tag `live`, run by hand): the ACP client against real `agy` and `kiro-cli` on the Linux host. Each Kiro run costs credits on the 50-credit free tier, so the suite stays small.
-- **No CLI at all:** a host test and a smoke check run with an empty `PATH` and `agent = "auto"`. The app must launch, run queries and open the box with the "No AI CLI found" message. A second check points `command` at a binary that exits at once.
+- **No CLI at all:** a host test and a smoke check run with an empty `PATH` and `agent = "auto"`. The app must launch, run queries and open the box with the "No agent found" message. A second check points `command` at a binary that exits at once.
 - **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` runs the bqui binary itself as the fake agent (`--fake-acp`) and drives the box: open, an edit under review, Run held during the review, Accept, Stop, a text answer, Discard, and a deleted session per closed box. Timeouts and conflicts are covered by the host tests of `internal/acp` and `internal/compose`.
 
 ## To verify during implementation

@@ -123,7 +123,7 @@
     // ---- rendering ----------------------------------------------------
 
     function agentLine(b) {
-      if (!b.agent) return b.error ? '' : 'Starting the AI CLI…';
+      if (!b.agent) return b.error ? '' : 'Starting the agent…';
       return b.agent.name + (b.agent.model ? ' · ' + b.agent.model : '');
     }
 

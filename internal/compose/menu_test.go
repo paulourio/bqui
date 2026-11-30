@@ -120,7 +120,7 @@ func TestStatusMenuNoCLI(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 
-	if title, items := svc.StatusMenu(); title != "✕ Compose" || items[0].Title != "No AI CLI found" {
+	if title, items := svc.StatusMenu(); title != "✕ Compose" || items[0].Title != "No agent found" {
 		t.Errorf("%q %q", title, menuTitles(items))
 	}
 
