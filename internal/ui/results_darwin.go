@@ -60,16 +60,17 @@ type ResultsPane struct {
 	lines    int64
 	fontSize float64
 
-	post    func(func()) // the window's main-thread dispatch (Shell.main)
-	ticking bool
-	asking  bool // a FetchMore is queued
-	problem bool // the banner shows an app error (ShowProblem), not the run's
+	post     func(func()) // the window's main-thread dispatch (Shell.main)
+	jsonCols int          // Copy Row as JSON's layout width ([ui.results] json_width)
+	ticking  bool
+	asking   bool // a FetchMore is queued
+	problem  bool // the banner shows an app error (ShowProblem), not the run's
 }
 
 // newResultsPane builds a results pane whose deferred work goes through
 // post (Shell.main).
 func newResultsPane(post func(func())) *ResultsPane {
-	p := &ResultsPane{post: post}
+	p := &ResultsPane{post: post, jsonCols: results.DefaultColumns}
 	p.src = &gridSource{p: p}
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
@@ -765,8 +766,12 @@ func (p *ResultsPane) copyRowJSON(line int) string {
 		return ""
 	}
 
-	return string(results.IndentRowJSON(p.grid.Fields(), row, results.DefaultColumns))
+	return string(results.IndentRowJSON(p.grid.Fields(), row, p.jsonCols))
 }
+
+// SetJSONColumns sets Copy Row as JSON's layout width ([ui.results]
+// json_width).
+func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 
 // CopyText returns what a results context-menu item copies for line, with
 // lines selected (smoke checks); ok is false when the menu lacks it.

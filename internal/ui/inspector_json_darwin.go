@@ -21,6 +21,7 @@ type rowJSONState struct {
 	shown     app.RowJSON // what text shows
 	shownGen  uint64      // p.gen of shown
 	shownCols int         // the layout width of shown
+	cols      int         // the layout width ([ui.results] json_width)
 
 	row *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
 }
@@ -45,16 +46,46 @@ type rowJSONReq struct {
 // buildRowJSON prepares a row's text off the main thread (tests wrap it).
 var buildRowJSON = app.ShownRowJSON
 
-// newRowJSONView builds the JSON text view. The row is laid out to a
-// fixed width, not to the view, so lines do not wrap: the view scrolls
-// sideways.
+// newRowJSONView builds the JSON text view. The row is laid out to the
+// json_width setting, not to the view, so lines do not wrap: the view
+// scrolls sideways.
 func (p *InspectorPane) newRowJSONView() objc.ID {
 	p.rj.text = appkit.NewTextView()
 	p.rj.text.DisableWrapping()
 	appkit.SetHidden(p.rj.text.Scroll, true)
 
+	p.rj.cols = results.DefaultColumns
+
 	return p.rj.text.Scroll
 }
+
+// SetJSONColumns applies [ui.results] json_width: the shown row, if any,
+// is laid out again at the new width, and the table preview copies rows
+// at it.
+func (p *InspectorPane) SetJSONColumns(cols int) {
+	if p.preview != nil {
+		p.preview.SetJSONColumns(cols)
+	}
+
+	if cols == p.rj.cols {
+		return
+	}
+
+	p.rj.cols = cols
+
+	r := p.rj.row
+	if r == nil || !r.asJSON || p.rj.shownGen != p.gen {
+		return
+	}
+
+	p.rj.want = &rowJSONReq{gen: p.gen, fields: r.fields, row: r.row, cols: cols}
+	if !p.rj.busy {
+		p.startRowJSON()
+	}
+}
+
+// JSONColumns returns the layout width rows are shown and copied at.
+func (p *InspectorPane) JSONColumns() int { return p.rj.cols }
 
 // ShowRowJSON shows one result row as indented JSON (a JSON view
 // selection). The text is built off the main thread; a newer selection
@@ -69,7 +100,7 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 	p.setActions(app.ObjectInfo{}, "")
 	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, asJSON: true}
 
-	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row, cols: results.DefaultColumns}
+	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row, cols: p.rj.cols}
 	if !p.rj.busy {
 		p.startRowJSON()
 	}

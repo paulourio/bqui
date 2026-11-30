@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqlang/bqconfig"
+
+	"github.com/paulourio/bqui/internal/results"
 )
 
 func TestAllPathsUniqueAndDefaultsValid(t *testing.T) {
@@ -75,8 +77,8 @@ func TestReadUI(t *testing.T) {
 	}
 
 	// A key without a default is absent unless set and valid.
-	if v, _ := ReadUI(nil, "results"); len(v) != 0 {
-		t.Errorf("unset spill_limit = %v", v)
+	if v, _ := ReadUI(nil, "results"); v["spill_limit"] != nil || v["json_width"] != results.DefaultColumns {
+		t.Errorf("unset spill_limit and json_width = %v", v)
 	}
 
 	if v, w := ReadUI(map[string]any{"results": map[string]any{"spill_limit": "2 GB"}}, "results"); v["spill_limit"] != int64(2e9) || len(w) != 0 {

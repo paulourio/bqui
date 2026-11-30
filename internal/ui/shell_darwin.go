@@ -650,6 +650,10 @@ func (s *Shell) applyUserSettings() {
 
 	s.Runner.SetMaxSpillBytes(spill)
 
+	jsonCols := app.JSONWidth(cfg.UI) // [ui.results] warnings come with SpillLimit's
+	s.Results.SetJSONColumns(jsonCols)
+	s.Inspector.SetJSONColumns(jsonCols)
+
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)

@@ -20,6 +20,35 @@ var rowJSONFields = []results.Field{
 // testCols is the layout width these tests use.
 const testCols = 80
 
+func TestJSONWidth(t *testing.T) {
+	width := func(v any) map[string]any { return map[string]any{"results": map[string]any{"json_width": v}} }
+
+	cases := []struct {
+		name string
+		ui   map[string]any
+		want int
+	}{
+		{"unset", nil, results.DefaultColumns},
+		{"set", width(int64(100)), 100},
+		{"at the minimum", width(int64(results.MinColumns)), results.MinColumns},
+		{"at the maximum", width(int64(results.MaxColumns)), results.MaxColumns},
+		{"under the minimum", width(int64(results.MinColumns - 1)), results.DefaultColumns},
+		{"over the maximum", width(int64(results.MaxColumns + 1)), results.DefaultColumns},
+		{"not a number", width("wide"), results.DefaultColumns},
+	}
+
+	for _, c := range cases {
+		if got := JSONWidth(c.ui); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+
+	// An invalid width warns with the rest of [ui.results].
+	if _, _, warning := SpillLimit(width(int64(5))); !strings.Contains(warning, "json_width") {
+		t.Errorf("warning %q", warning)
+	}
+}
+
 func checkSpans(t *testing.T, v RowJSON) {
 	t.Helper()
 

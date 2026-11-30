@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/settings"
 )
 
 // MaxRowJSONBytes caps a row's indented JSON in the inspector: the same
@@ -16,6 +17,19 @@ const MaxRowJSONBytes = 64 << 10
 
 // maxRowJSONLabel is MaxRowJSONBytes as the cut note names it.
 const maxRowJSONLabel = "64 KiB"
+
+// JSONWidth reads [ui.results] json_width from the user file's [ui]
+// table: the line width of a row's JSON in the inspector and in Copy Row
+// as JSON. A missing or invalid value gives results.DefaultColumns; the
+// table's warnings come with SpillLimit, which reads it too.
+func JSONWidth(ui map[string]any) int {
+	values, _ := settings.ReadUI(ui, "results")
+	if cols, ok := values["json_width"].(int); ok {
+		return cols
+	}
+
+	return results.DefaultColumns
+}
 
 // RowJSON is a result row as the inspector shows it for the JSON view.
 type RowJSON struct {

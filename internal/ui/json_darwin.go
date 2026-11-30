@@ -322,7 +322,12 @@ func (p *JSONPane) rowIndented(i int64) string {
 		return ""
 	}
 
-	return string(results.IndentRowJSON(p.grid.Fields(), row, results.DefaultColumns))
+	cols := results.DefaultColumns
+	if p.s != nil && p.s.Inspector != nil {
+		cols = p.s.Inspector.JSONColumns() // the width the inspector shows rows at
+	}
+
+	return string(results.IndentRowJSON(p.grid.Fields(), row, cols))
 }
 
 func (p *JSONPane) inspect(i int) {

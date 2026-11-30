@@ -68,10 +68,19 @@ model = "claude-haiku-4.5"
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `spill_limit` | a size such as `"20 GB"` | none | Largest spill file one big result may write to disk. |
+| `json_width` | whole number from 40 to 1000 | `320` | Line width, in characters, of a row's JSON in the inspector and in Copy Row as JSON; the inspector scrolls sideways past its edge. |
 <!-- end generated -->
 
 Without `spill_limit`, bqui uses the limit an earlier version kept in its own
 settings, or 8 GiB when there is none.
+
+The `json_width` key sets how wide the inspector and Copy Row as JSON lay
+out a row's JSON. Containers that fit the width stay on one line, long
+arrays pack into columns, and arrays of similar objects become tables.
+The inspector does not wrap lines; it scrolls sideways, and shows the
+first 64 KiB of a row. Copy Row as JSON falls back to compact JSON for a
+row over 8 MiB, or for one whose layout would exceed 16 times its compact
+size plus 1 MiB, and the log names the limit.
 
 ## `[ui.snapshots]`
 

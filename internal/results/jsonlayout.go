@@ -9,14 +9,15 @@ import (
 )
 
 // Every JSON the app indents for people goes through formatJSON, so the
-// inspector and the clipboard share one layout at one width.
+// inspector and the clipboard share one layout at one width, the
+// [ui.results] json_width setting.
 const (
-	// DefaultColumns is the layout width: wide enough that a row's short
-	// containers and table rows stay on one line; the inspector scrolls
-	// sideways rather than wrapping.
+	// DefaultColumns is json_width's default: wide enough that a row's
+	// short containers and table rows stay on one line; the inspector
+	// scrolls sideways rather than wrapping.
 	DefaultColumns = 320
-	// MinColumns and MaxColumns bound a layout's width. Indentation stops
-	// at half the width, so a wider layout also lets deeply nested JSON
+	// MinColumns and MaxColumns bound json_width. Indentation stops at
+	// half the width, so a wider layout also lets deeply nested JSON
 	// expand more before the output bound turns it compact.
 	MinColumns = 40
 	MaxColumns = 1000

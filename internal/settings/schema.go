@@ -13,6 +13,7 @@ import (
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -161,6 +162,13 @@ var coreUISettings = []Setting{
 	},
 	uiKey("ui.results.spill_limit", "Spill Limit", "Largest spill file one big result may write to disk.",
 		bqconfig.KindSize, nil, nil, asSize),
+	{
+		Path: "ui.results.json_width", Title: "JSON Width",
+		Description: "Line width, in characters, of a row's JSON in the inspector and in Copy Row as JSON; the inspector scrolls sideways past its edge.",
+		Kind:        bqconfig.KindInt, Default: int64(results.DefaultColumns), Min: new(float64(results.MinColumns)),
+		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxColumns)),
+		convert: intRange(results.MinColumns, results.MaxColumns),
+	},
 	{
 		Path: "ui.snapshots.keep", Title: "Snapshots per Query", Description: "Earlier versions of each query to keep; 0 takes no snapshots.",
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
