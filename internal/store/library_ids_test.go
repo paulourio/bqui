@@ -28,9 +28,10 @@ func queryIDs(t *testing.T, l *Library, lim FindLimits) IDScan {
 
 func sortedIDs(s IDScan) []string { return slices.Sorted(maps.Keys(s.IDs)) }
 
-// TestQueryIDsLooksWhereTheTreeDoes lists only the queries the tree
-// shows: hidden workbooks and files, other extensions, subfolders and
-// symbolic links are skipped.
+// TestQueryIDsLooksWhereTheTreeDoes reads the IDs of exactly the queries
+// Library.Queries lists: hidden workbooks and files, other extensions,
+// subfolders and linked workbooks are skipped; a linked query file is
+// read through its link.
 func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	l := findLib(t, map[string]string{
 		"wb/a.sql":        header("a"),
@@ -44,7 +45,7 @@ func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	})
 
 	// Links to a file and a workbook outside the library.
-	outside := findLib(t, map[string]string{"wb/link.sql": header("linked-file")})
+	outside := findLib(t, map[string]string{"wb/link.sql": header("linked-file"), "wb/d.sql": header("d")})
 	if err := os.Symlink(filepath.Join(outside.Root, "wb", "link.sql"), filepath.Join(l.Root, "wb", "link.sql")); err != nil {
 		t.Fatal(err)
 	}
@@ -54,17 +55,34 @@ func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	}
 
 	scan := queryIDs(t, l, DefaultFindLimits)
-	if got, want := sortedIDs(scan), []string{"a", "b", "c"}; !slices.Equal(got, want) {
+	if got, want := sortedIDs(scan), []string{"a", "b", "c", "linked-file"}; !slices.Equal(got, want) {
 		t.Fatalf("ids = %q, want %q", got, want)
 	}
 
-	if scan.Truncated || scan.Read != 4 || scan.Skipped != 1 {
+	if scan.Truncated || scan.Read != 5 || scan.Skipped != 1 {
 		t.Fatalf("scan = %+v", scan)
 	}
 
-	// Control: the link target itself has a readable ID.
-	if scan := queryIDs(t, outside, DefaultFindLimits); !scan.IDs["linked-file"] {
-		t.Fatalf("control: %+v", scan)
+	// The tree's own listing gives the same IDs.
+	var tree []string
+
+	for _, wb := range l.MustWorkbooks() {
+		qs, err := l.Queries(wb.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, q := range qs {
+			if id, _ := QueryID(q.Path); id != "" {
+				tree = append(tree, id)
+			}
+		}
+	}
+
+	slices.Sort(tree)
+
+	if !slices.Equal(tree, sortedIDs(scan)) {
+		t.Fatalf("tree shows %q, scan read %q", tree, sortedIDs(scan))
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 )
 
 // IDScan is the set of query file IDs in a library.
@@ -15,9 +17,11 @@ type IDScan struct {
 	Read, Skipped int    // headers read; files without a readable ID
 }
 
-// QueryIDs reads the header ID of every query the tree shows (as
-// FindQuery walks: non-hidden workbooks, their non-hidden regular .sql
-// files, no links), 64 KiB per file, within lim (entries, bytes). Each
+// QueryIDs reads the header ID of every query the tree shows, the files
+// Library.Queries lists: in each non-hidden workbook folder (a link to
+// a folder is not one), every non-hidden .sql entry that is not a
+// folder, a symbolic link included (its target is read). It reads
+// 64 KiB per file, within lim (entries, bytes). Each
 // file counts at most 64 KiB against lim.MaxBytes. A file without an ID,
 // with a header past 64 KiB or a bad one, or unreadable, counts in
 // Skipped. When a limit is reached the scan stops with Truncated set and
@@ -55,12 +59,12 @@ func (s *idScanner) run(ctx context.Context, root string) error {
 			continue // a workbook that vanished or is unreadable is not fatal
 		}
 
-		for _, e := range queriesOf(files) {
+		for _, e := range treeQueries(files) {
 			if cerr := ctx.Err(); cerr != nil {
 				return cerr
 			}
 
-			if !s.visit(filepath.Join(root, wb, e.Name()), e) {
+			if !s.visit(filepath.Join(root, wb, e.Name())) {
 				return nil
 			}
 		}
@@ -70,8 +74,8 @@ func (s *idScanner) run(ctx context.Context, root string) error {
 }
 
 // visit reads one file's ID; false means the byte limit cut the scan.
-func (s *idScanner) visit(path string, e fs.DirEntry) bool {
-	info, err := e.Info()
+func (s *idScanner) visit(path string) bool {
+	info, err := os.Stat(path) // a link's target, as the tree opens it
 	if err != nil {
 		s.scan.Skipped++ // vanished since the listing
 
@@ -99,4 +103,19 @@ func (s *idScanner) visit(path string, e fs.DirEntry) bool {
 	}
 
 	return true
+}
+
+// treeQueries keeps the entries Library.Queries lists: a .sql name not
+// starting with a dot, not a folder (links included).
+func treeQueries(es []fs.DirEntry) []fs.DirEntry {
+	var out []fs.DirEntry
+
+	for _, e := range es {
+		name, ok := strings.CutSuffix(e.Name(), sqlExt)
+		if ok && !e.IsDir() && !strings.HasPrefix(name, ".") {
+			out = append(out, e)
+		}
+	}
+
+	return out
 }
