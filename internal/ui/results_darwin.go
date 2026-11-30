@@ -715,6 +715,13 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 		req.Kind = app.CopyRowIndented
 	case "Copy Rows as NDJSON":
 		req.Kind = app.CopyNDJSON
+	case "Copy All", "Copy All as NDJSON":
+		req = p.copyAllRequest(app.CopyTSV)
+		req.Limits = copyLimits
+
+		if title == "Copy All as NDJSON" {
+			req.Kind = app.CopyNDJSON
+		}
 	default:
 		return "", "", false
 	}
@@ -766,6 +773,8 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
 		{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
 		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
+		{Title: "Copy All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
+		{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
 	}
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {

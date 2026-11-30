@@ -182,3 +182,46 @@ func TestMenuSelectionHuge(t *testing.T) {
 		}
 	})
 }
+
+// TestResultsCopyAll checks Copy All and Copy All as NDJSON are in the
+// menu and copy every loaded line, without a selection, and that a
+// lowered limit cuts them with the message.
+func TestResultsCopyAll(t *testing.T) {
+	t.Cleanup(func() { SetCopyLimits(results.CopyLimits{}) })
+
+	g := memGrid(t, 50, "n")
+	_, lines, _ := g.Size()
+
+	for _, c := range []struct {
+		title string
+		kind  app.CopyKind
+		unit  string
+	}{{"Copy All", app.CopyTSV, "lines"}, {"Copy All as NDJSON", app.CopyNDJSON, "rows"}} {
+		full := app.BuildCopy(context.Background(), app.CopyRequest{Kind: c.kind, Grid: g, Lines: gridLines(lines)}).Text
+
+		for _, limit := range []int{0, len(full) / 2} {
+			var (
+				notes []string
+				ran   bool
+			)
+
+			SetCopyLimits(results.CopyLimits{Bytes: limit})
+			clearPasteboard(t)
+			onMain(t, func() { ran = gridPane(g, &notes).RunMenuItem(c.title, 0, "") })
+			waitMain(t, c.title, func() bool { return !copyBusy() })
+			onMain(t, func() {
+				got := appkit.PasteboardString()
+
+				switch {
+				case !ran:
+					t.Errorf("%s: not in the menu", c.title)
+				case limit == 0 && (got != full || len(notes) != 0):
+					t.Errorf("%s: pasted %d bytes of %d, notes %q", c.title, len(got), len(full), notes)
+				case limit > 0 && (len(got) >= len(full) || !strings.HasPrefix(full, got) || len(notes) != 1 ||
+					!strings.Contains(notes[0], "Copied the first") || !strings.Contains(notes[0], c.unit) || !strings.Contains(notes[0], "Export")):
+					t.Errorf("%s under %d bytes: pasted %d bytes, notes %q", c.title, limit, len(got), notes)
+				}
+			})
+		}
+	}
+}

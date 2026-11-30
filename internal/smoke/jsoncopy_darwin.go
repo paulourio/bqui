@@ -20,6 +20,10 @@ type jsonCopyResult struct {
 	CapLines        int
 	CapMsg          string
 	RowJSON, Indent string
+
+	// The results grid's Copy All (TSV) and Copy All as NDJSON.
+	GridLines                   int64
+	AllTSVLines, AllNDJSONLines int
 }
 
 // jsonPaste presets the pasteboard, runs fn on the main thread, waits for
@@ -36,7 +40,8 @@ func jsonPaste(s *ui.Shell, fn func()) (pasted, msg string) {
 }
 
 // jsonCopyFlow runs the JSON tab's Copy All as NDJSON, also under a
-// lowered limit, and its two row copies, on the current 5,000-row result.
+// lowered limit, the results grid's Copy All items and the JSON tab's two
+// row copies, on the current 5,000-row result.
 func jsonCopyFlow(s *ui.Shell) jsonCopyResult {
 	var r jsonCopyResult
 
@@ -53,6 +58,13 @@ func jsonCopyFlow(s *ui.Shell) jsonCopyResult {
 
 	onMain(func() { ui.SetCopyLimits(results.CopyLimits{}) })
 
+	onMain(func() { _, r.GridLines, _ = s.Results.Current().Snapshot().Grid.Size() })
+
+	tsv, _ := jsonPaste(s, func() { s.Results.RunMenuItem("Copy All", 0, "") })
+	r.AllTSVLines = strings.Count(tsv, "\n")
+	ndjson, _ := jsonPaste(s, func() { s.Results.RunMenuItem("Copy All as NDJSON", 0, "") })
+	r.AllNDJSONLines = strings.Count(ndjson, "\n")
+
 	r.RowJSON, _ = jsonPaste(s, func() { s.JSON.RunMenuItem("Copy Row as JSON", 0) })
 	r.Indent, _ = jsonPaste(s, func() { s.JSON.RunMenuItem("Copy Row as Indented JSON", 0) })
 
@@ -64,6 +76,9 @@ func jsonCopyChecks(rep *Report, r jsonCopyResult) {
 	rep.check("json-copy-all-cap",
 		r.CapLines > 0 && r.CapLines < r.AllLines && strings.Contains(r.CapMsg, "Copied the first") && strings.Contains(r.CapMsg, "Export"),
 		"%d of %d rows; status %q", r.CapLines, r.AllLines, r.CapMsg)
+
+	rep.check("results-copy-all", r.AllTSVLines == int(r.GridLines)+1 && r.AllNDJSONLines == 5000,
+		"Copy All: %d TSV lines for %d grid lines (+ header); Copy All as NDJSON: %d lines", r.AllTSVLines, r.GridLines, r.AllNDJSONLines)
 
 	var squeezed bytes.Buffer
 
