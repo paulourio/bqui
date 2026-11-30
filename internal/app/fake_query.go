@@ -159,11 +159,47 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 
 // ResultPage implements QueryBackend.
 func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token string, maxRows int64) (*bigquery.GetQueryResultsResponse, error) {
-	if err := f.wait(ctx); err != nil {
+	pg, err := f.page(ctx, job, token, maxRows)
+	if err != nil {
 		return nil, err
 	}
 
-	// Tokens are "start/total"; "" starts a finished job's results over.
+	return &bigquery.GetQueryResultsResponse{
+		JobComplete: true, Schema: FakeOrdersSchema(), Rows: fakeOrderRows(pg.start, pg.end-pg.start),
+		TotalRows: pg.total, PageToken: pg.next,
+	}, nil
+}
+
+// ResultPageRaw serves ResultPage's page with its rows written straight
+// as REST JSON, byte for byte what encoding the generic page gives, so
+// the runner skips the generic tree as it does with bq.Client.
+func (f *FakeBackend) ResultPageRaw(ctx context.Context, job bq.JobRef, token string, maxRows int64) (*bq.RawPage, error) {
+	pg, err := f.page(ctx, job, token, maxRows)
+	if err != nil {
+		return nil, err
+	}
+
+	return &bq.RawPage{
+		Schema: FakeOrdersSchema(), Rows: appendFakeOrderRowsJSON(make([]byte, 0, fakeRowJSONBytes*(pg.end-pg.start)+2), pg.start, pg.end-pg.start),
+		PageToken: pg.next, TotalRows: pg.total, JobComplete: true,
+	}, nil
+}
+
+// fakePage is one result page: rows [start, end) of total, and the token
+// of the next page ("" at the end).
+type fakePage struct {
+	start, end int
+	total      uint64
+	next       string
+}
+
+// page waits like a request and resolves a page token. Tokens are
+// "start/total"; "" starts a finished job's results over.
+func (f *FakeBackend) page(ctx context.Context, job bq.JobRef, token string, maxRows int64) (fakePage, error) {
+	if err := f.wait(ctx); err != nil {
+		return fakePage{}, err
+	}
+
 	var start, total int
 
 	if token == "" {
@@ -172,25 +208,22 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 		f.mu.Unlock()
 
 		if !ok {
-			return nil, fmt.Errorf("%w: results of %s", ErrFakeNotFound, job.JobID)
+			return fakePage{}, fmt.Errorf("%w: results of %s", ErrFakeNotFound, job.JobID)
 		}
 
 		total = n
 	} else if _, err := fmt.Sscanf(token, "%d/%d", &start, &total); err != nil || start < 0 || total > fakeMaxRows {
-		return nil, fmt.Errorf("fake: bad page token %q for %s", token, job.JobID)
+		return fakePage{}, fmt.Errorf("fake: bad page token %q for %s", token, job.JobID)
 	}
 
 	end := min(start+int(maxRows), total)
-	resp := &bigquery.GetQueryResultsResponse{
-		JobComplete: true, Schema: FakeOrdersSchema(), Rows: fakeOrderRows(start, end-start),
-		TotalRows: uint64(total), //nolint:gosec // bounded above
-	}
+	pg := fakePage{start: start, end: end, total: uint64(total)} //nolint:gosec // bounded above
 
 	if end < total {
-		resp.PageToken = fmt.Sprintf("%d/%d", end, total)
+		pg.next = fmt.Sprintf("%d/%d", end, total)
 	}
 
-	return resp, nil
+	return pg, nil
 }
 
 // CancelJob implements QueryBackend.
@@ -235,11 +268,17 @@ func fakeJob(ref bq.JobRef, done int) *bigquery.Job {
 	}
 }
 
+// The fake orders' repeating values (by id): tiers ("" is NULL), customer
+// names and item SKUs.
+var (
+	fakeTiers = []string{"gold", "silver", ""}
+	fakeNames = []string{"Ana", "Bruno", "Carla", "Diego", "Elisa"}
+	fakeSKUs  = []string{"A-1", "B-7", "C-3", "D-9"}
+)
+
 // fakeOrderRows encodes rows [start, start+n) exactly as the REST API does.
 func fakeOrderRows(start, n int) []*bigquery.TableRow {
-	tiers := []string{"gold", "silver", ""}
-	names := []string{"Ana", "Bruno", "Carla", "Diego", "Elisa"}
-	skus := []string{"A-1", "B-7", "C-3", "D-9"}
+	tiers, names, skus := fakeTiers, fakeNames, fakeSKUs
 
 	rows := make([]*bigquery.TableRow, 0, n)
 
@@ -279,6 +318,107 @@ func fakeOrderRows(start, n int) []*bigquery.TableRow {
 	return rows
 }
 
+// fakeRowJSONBytes is about the longest fake order row in JSON, to size
+// a page's buffer in one allocation.
+const fakeRowJSONBytes = 480
+
+// appendFakeOrderRowsJSON appends rows [start, start+n) as the REST
+// "rows" JSON array, byte for byte bq.EncodeRows(fakeOrderRows(start, n)),
+// without building the generic tree. The fake's strings need no
+// escaping.
+func appendFakeOrderRowsJSON(dst []byte, start, n int) []byte {
+	dst = append(dst, '[')
+
+	for id := start; id < start+n; id++ {
+		if id > start {
+			dst = append(dst, ',')
+		}
+
+		dst = appendFakeOrderJSON(dst, id)
+	}
+
+	return append(dst, ']')
+}
+
+// appendFakeOrderJSON appends order id as one REST row.
+func appendFakeOrderJSON(dst []byte, id int) []byte {
+	dst = append(dst, `{"f":[{"v":"`...)
+	dst = strconv.AppendInt(dst, int64(id+1), 10)
+	dst = append(dst, `"},{"v":"`...)
+	dst = strconv.AppendInt(dst, int64(1_704_067_200_000_000)+int64(id)*3_600_000_000, 10)
+	dst = append(dst, `"},{"v":{"f":[`...)
+	dst = appendFakeCell(dst, fakeNames[id%len(fakeNames)])
+
+	if tier := fakeTiers[id%len(fakeTiers)]; tier == "" {
+		dst = append(dst, `,{"v":null}`...)
+	} else {
+		dst = appendFakeCell(append(dst, ','), tier)
+	}
+
+	dst = append(dst, `]}},{"v":`...)
+	dst = appendFakeItemsJSON(dst, id)
+	dst = append(dst, `},{"v":"`...)
+	dst = strconv.AppendFloat(dst, float64(id%1000)*1.25, 'f', -1, 64)
+
+	return append(dst, `"}]}`...)
+}
+
+// appendFakeItemsJSON appends order id's items array (null when empty:
+// a nil slice).
+func appendFakeItemsJSON(dst []byte, id int) []byte {
+	if id%4 == 0 {
+		return append(dst, "null"...)
+	}
+
+	dst = append(dst, '[')
+
+	for k := range id % 4 {
+		if k > 0 {
+			dst = append(dst, ',')
+		}
+
+		dst = append(dst, `{"v":{"f":[`...)
+		dst = appendFakeCell(dst, fakeSKUs[(id+k)%len(fakeSKUs)])
+		dst = appendFakeCell(append(dst, ','), strconv.Itoa(k+1))
+		dst = append(dst, `,{"v":"`...)
+		dst = appendFakeNumeric(dst, fakePriceCents(id, k))
+		dst = append(dst, `"},{"v":`...)
+		dst = appendFakeTagsJSON(dst, (id+k)%3)
+		dst = append(dst, `}]}}`...)
+	}
+
+	return append(dst, ']')
+}
+
+// appendFakeTagsJSON appends an item's n tags (null when none).
+func appendFakeTagsJSON(dst []byte, n int) []byte {
+	if n == 0 {
+		return append(dst, "null"...)
+	}
+
+	dst = append(dst, '[')
+
+	for t := range n {
+		if t > 0 {
+			dst = append(dst, ',')
+		}
+
+		dst = append(dst, `{"v":"tag`...)
+		dst = strconv.AppendInt(dst, int64(t), 10)
+		dst = append(dst, `"}`...)
+	}
+
+	return append(dst, ']')
+}
+
+// appendFakeCell appends {"v":"v"}.
+func appendFakeCell(dst []byte, v string) []byte {
+	dst = append(dst, `{"v":"`...)
+	dst = append(dst, v...)
+
+	return append(dst, `"}`...)
+}
+
 // fakePriceCents is the price, in cents, of item k of fake order id: the
 // one value both fake result paths (REST and Storage) send.
 func fakePriceCents(id, k int) int64 { return int64((10+k)*100 + id%100) }
@@ -286,21 +426,23 @@ func fakePriceCents(id, k int) int64 { return int64((10+k)*100 + id%100) }
 // fakeNumericText writes a NUMERIC of cents as the REST API sends it: no
 // trailing zeros in the fraction, and no point when the fraction is zero
 // ("10", "10.1", "-0.05").
-func fakeNumericText(cents int64) string {
-	sign := ""
+func fakeNumericText(cents int64) string { return string(appendFakeNumeric(nil, cents)) }
+
+// appendFakeNumeric appends fakeNumericText(cents).
+func appendFakeNumeric(dst []byte, cents int64) []byte {
 	if cents < 0 {
-		sign, cents = "-", -cents
+		dst, cents = append(dst, '-'), -cents
 	}
 
-	s := sign + strconv.FormatInt(cents/100, 10)
+	dst = strconv.AppendInt(dst, cents/100, 10)
 
 	switch frac := cents % 100; {
 	case frac == 0:
-		return s
+		return dst
 	case frac%10 == 0:
-		return s + "." + strconv.FormatInt(frac/10, 10)
+		return append(dst, '.', byte('0'+frac/10))
 	default:
-		return fmt.Sprintf("%s.%02d", s, frac)
+		return append(dst, '.', byte('0'+frac/10), byte('0'+frac%10))
 	}
 }
 
