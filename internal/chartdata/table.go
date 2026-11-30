@@ -2,10 +2,13 @@ package chartdata
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/maphash"
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -23,20 +26,46 @@ const (
 // Memory estimates, in bytes.
 const (
 	// labelOverhead is a dictionary label beyond its text: its string
-	// header in the label list and its map entry.
-	labelOverhead = 64
+	// header in the label list and its entries in the key and display
+	// maps.
+	labelOverhead = 96
 	// reserveRows is how many rows Extend reserves at a time.
 	reserveRows = 4096
 )
 
-// dict numbers distinct labels in first-seen order, at most max.
+// dict numbers distinct values in first-seen order, at most max. It is
+// keyed on the full value, so two values never share a code, and keeps
+// only the label shown for each (see label); two values whose labels
+// read the same get " (2)", " (3)"… appended to the later ones.
 type dict struct {
-	idx    map[string]int32
+	idx    map[string]int32 // valueKey → code
+	shown  map[string]int   // label → values shown with it
+	null   int32            // NULL's code, codeNull before the first NULL
 	labels []string
 	max    int
+	seed   maphash.Seed
 }
 
-func newDict(limit int) dict { return dict{idx: make(map[string]int32), max: limit} }
+func newDict(limit int) dict {
+	return dict{idx: make(map[string]int32), shown: make(map[string]int), null: codeNull, max: limit, seed: maphash.MakeSeed()}
+}
+
+// valueKey identifies a value's full text without keeping all of it: the
+// text itself up to MaxLabelBytes, else its first MaxLabelBytes bytes,
+// its length and a 64-bit hash of all of it (prefix, length and hash
+// must all agree for two long values to share a key).
+func (d *dict) valueKey(full string) string {
+	if len(full) <= MaxLabelBytes {
+		return full
+	}
+
+	var tail [17]byte
+
+	binary.LittleEndian.PutUint64(tail[1:], maphash.String(d.seed, full))
+	binary.LittleEndian.PutUint64(tail[9:], uint64(len(full)))
+
+	return full[:MaxLabelBytes] + string(tail[:])
+}
 
 // Table holds the rows of one grid reduced to what a chart reads: X,
 // breakdown and Y values of the resolved columns, at most Cap() rows.
@@ -280,40 +309,79 @@ func (t *Table) appendRow(row []any, xv float64, xc, bc int32) {
 // codeMem is code's answer when a new label finds no chart memory.
 const codeMem int32 = -3
 
-// code is v's label code in d (NULL is the label "NULL"), adding a new
-// label while d has room and its memory can be reserved.
+// code is v's code in d (NULL has its own, labelled "NULL"), adding a
+// new value while d has room and its memory can be reserved.
 func (t *Table) code(d *dict, typ string, v any) int32 {
-	s := "NULL"
-	if v != nil {
-		s = label(typ, v)
-	}
+	var key string
 
-	if c, ok := d.idx[s]; ok {
-		return c
+	if v == nil {
+		if d.null != codeNull {
+			return d.null
+		}
+	} else {
+		key = d.valueKey(fullText(typ, v))
+		if c, ok := d.idx[key]; ok {
+			return c
+		}
 	}
 
 	if len(d.labels) >= d.max {
 		return codeOver
 	}
 
-	if t.mem.grow(int64(len(s))+labelOverhead, 1) == 0 {
+	shown := "NULL"
+	if v != nil {
+		shown = label(typ, v)
+	}
+
+	if n := d.shown[shown]; n > 0 {
+		shown += " (" + strconv.Itoa(n+1) + ")"
+	}
+
+	cost := int64(len(shown)) + labelOverhead
+	if key != shown {
+		cost += int64(len(key))
+	}
+
+	if t.mem.grow(cost, 1) == 0 {
 		t.memCut = !t.released.Load()
 
 		return codeMem
 	}
 
-	s = strings.Clone(s)      // do not keep the row's memory
-	c := int32(len(d.labels)) //nolint:gosec // below d.max, at most MaxBreakdown
-	d.idx[s] = c
-	d.labels = append(d.labels, s)
+	c := int32(len(d.labels))    //nolint:gosec // below d.max, at most MaxBreakdown
+	shown = strings.Clone(shown) // do not keep the row's memory
+
+	if v == nil {
+		d.null = c
+	} else {
+		d.idx[strings.Clone(key)] = c
+	}
+
+	d.shown[label(typ, v)]++
+	d.labels = append(d.labels, shown)
 
 	return c
 }
 
+// fullText is a value's whole text, the dictionary's key: a STRING as it
+// is, another type as the grid's value inspector shows it.
+func fullText(typ string, v any) string {
+	if s, ok := v.(string); ok && typ == results.TypeString {
+		return s
+	}
+
+	return results.FormatValue(typ, v)
+}
+
 // label is a category or breakdown value as a chart shows it: a STRING
-// as it is, another type as the grid shows it, cut on a rune boundary to
-// at most MaxLabelBytes bytes plus "…".
+// as it is, another type as a grid cell shows it, cut on a rune boundary
+// to at most MaxLabelBytes bytes plus "…". NULL is "NULL".
 func label(typ string, v any) string {
+	if v == nil {
+		return "NULL"
+	}
+
 	s, ok := v.(string)
 	if !ok || typ != results.TypeString {
 		s = results.FormatCell(typ, v)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -261,6 +262,41 @@ func TestLabelClip(t *testing.T) {
 
 	if got := label(results.TypeTimestamp, time.Unix(0, 0)); got != "1970-01-01 00:00:00 UTC" {
 		t.Fatalf("TIMESTAMP label %q", got)
+	}
+}
+
+func TestTableKeysOnTheFullValue(t *testing.T) {
+	prefix := strings.Repeat("a", MaxLabelBytes)
+
+	// Values that differ after their first 1 KiB stay apart; the second
+	// label gets " (2)" since both read the same.
+	g := memGrid(fields("c:STRING", "y:FLOAT64"), [][]any{{prefix + "X", 1.0}, {prefix + "Y", 2.0}, {prefix + "X", 4.0}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "c", Y: []string{"y"}})
+	if want := []string{prefix + "…", prefix + "… (2)"}; !reflect.DeepEqual(labels(c), want) || !sameFloats(values(c, 0), []float64{5, 2}) {
+		t.Fatalf("long labels: %d groups %v", len(c.Groups), values(c, 0))
+	}
+
+	// Control: values that differ inside the first 1 KiB, no suffix.
+	short := prefix[:10]
+	g = memGrid(fields("c:STRING", "y:FLOAT64"), [][]any{{short + "X" + prefix, 1.0}, {short + "Y" + prefix, 2.0}})
+
+	if c := build(t, g, Picks{Kind: Bar, X: "c", Y: []string{"y"}}); len(c.Groups) != 2 || strings.HasSuffix(c.Groups[1].Label, ")") {
+		t.Fatalf("control: %v", labels(c))
+	}
+
+	// A NULL breakdown and the STRING "NULL" are two series.
+	g = memGrid(fields("c:STRING", "b:STRING", "y:FLOAT64"), [][]any{{"a", nil, 1.0}, {"a", "NULL", 2.0}})
+	if got := names(build(t, g, Picks{Kind: Bar, X: "c", Y: []string{"y"}, Breakdown: "b"})); !reflect.DeepEqual(got, []string{"NULL (2)", "NULL"}) {
+		t.Fatalf("NULL and \"NULL\": %v", got)
+	}
+
+	// Non-STRING values key on their full text, not the grid's 500-rune cell.
+	long := strings.Repeat("[1,", 400)
+	g = memGrid(fields("c:JSON", "y:FLOAT64"), [][]any{{long + "1]", 1.0}, {long + "2]", 2.0}})
+
+	if c := build(t, g, Picks{Kind: Bar, X: "c", Y: []string{"y"}}); len(c.Groups) != 2 {
+		t.Fatalf("JSON values merged: %v", labels(c))
 	}
 }
 
