@@ -3,6 +3,7 @@ package chart
 import (
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/numfmt"
@@ -195,6 +196,37 @@ func TestLog10ShortAxis(t *testing.T) {
 
 	if len(a.Ticks) != 1 {
 		t.Errorf("[1.86e14, 3.02e42] at 60 px: labels %q, want one", tickLabels(a))
+	}
+}
+
+// TestLog10Notation: an axis whose ends need scientific notation writes
+// every label in it; one that needs none writes none (the control).
+func TestLog10Notation(t *testing.T) {
+	t.Parallel()
+
+	sp := Space{ExtentPx: 2000, Vertical: true}
+	for _, d := range []Domain{{1e18, 1e24}, {1e-9, 1e-3}, {1e-9, 1e24}} {
+		a := Log10(d, sp, LogOptions{})
+		checkLog(t, a)
+
+		for _, l := range tickLabels(a) {
+			if !strings.Contains(l, "e") {
+				t.Errorf("Log10(%v) labels %q switch notation", d, tickLabels(a))
+
+				break
+			}
+		}
+	}
+
+	for _, c := range []struct {
+		d Domain
+		f numfmt.Spec
+	}{{Domain{1, 1e6}, numfmt.Number()}, {Domain{1e-3, 1e3}, numfmt.SI()}} {
+		for _, l := range tickLabels(Log10(c.d, sp, LogOptions{Format: c.f})) {
+			if strings.Contains(l, "e") {
+				t.Errorf("Log10(%v) label %q is scientific", c.d, l)
+			}
+		}
 	}
 }
 

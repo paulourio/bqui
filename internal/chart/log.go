@@ -2,6 +2,7 @@ package chart
 
 import (
 	"math"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/numfmt"
 )
@@ -213,13 +214,44 @@ func linearInLog(lo, hi float64, n int, f numfmt.Spec, mant []float64) layout {
 	return layout{lo: lo, hi: hi, values: vs, labels: labels, step: st.value()}
 }
 
+// logLabels labels vs at their own magnitudes. When some labels need
+// scientific notation and others do not, all are written in it, so the
+// notation does not switch partway along the axis; SI keeps its prefix
+// per tick.
 func logLabels(lo, hi float64, vs []float64, stride float64, f numfmt.Spec) layout {
 	labels := make([]string, len(vs))
+	sci := 0
+
 	for i, v := range vs {
 		labels[i] = logLabel(f, v)
+		if isSci(labels[i]) {
+			sci++
+		}
+	}
+
+	if sci > 0 && sci < len(vs) && f.Kind() != numfmt.KindSI {
+		// The largest magnitude forces it when it is scientific, else
+		// the smallest does (ForTicks switches beyond both ends).
+		force := vs[0]
+		if isSci(labels[len(labels)-1]) {
+			force = vs[len(vs)-1]
+		}
+
+		for i, v := range vs {
+			if !isSci(labels[i]) {
+				labels[i] = label(f.ForTicks(v, force), v)
+			}
+		}
 	}
 
 	return layout{lo: lo, hi: hi, values: vs, labels: labels, step: stride}
+}
+
+// isSci reports whether a label is in scientific notation ("1e+22",
+// "5e-07"); unit and prefix letters are upper case or not followed by a
+// sign.
+func isSci(s string) bool {
+	return strings.Contains(s, "e+") || strings.Contains(s, "e-")
 }
 
 // logLabel formats v at its own magnitude.
