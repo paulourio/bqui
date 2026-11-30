@@ -1307,6 +1307,49 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
 - **Completion: done.** The `SELSELECT` defect is gone (smoke check `editor-completion-replaces-prefix`).
 - **Measurements:** rerun `make vm-profile` to see the editor and memory gains of v1.3.0 in bqui (outline per changed statement, fewer re-analyses, parser memory). Do it on an idle host, with the A/B against `f991274`.
 
+### Charts tab (planned 2026-11-29)
+
+A Chart bottom tab after JSON draws a query's results natively with `appkit.NewCanvas` and the helpers in `internal/appkit/draw_darwin.go`, as the execution graph does. It reuses the merged pure packages `internal/chart` (axes, ticks, downsampling) and `internal/numfmt` (labels), and needs no new dependency. The decisions below were made with the user on 2026-11-29.
+
+- **Chart types:** line, vertical bar (grouped when there are several series), stacked bar and heatmap. The Y scale is linear or log10. Log10 skips zero and negative values and counts them in the note; stacked bars do not offer it.
+- **Picks:** the user chooses one X column, one or more Y columns (at most 32) and an optional breakdown column.
+  - With several Y columns and no breakdown, each Y column is a series. With one Y column and a breakdown, each breakdown value is a series. With both, the series are named like `revenue · BR`.
+  - When several rows share an X value and a series, an aggregation picker decides: Sum (the default), Avg, Min, Max or Count. Count works on any column type.
+  - Sorting by X, ascending or descending, works on every chart. Sorting by Y uses each X value's total across series and is offered only when X is a category (STRING, BOOL); a time or number axis has fixed positions. Series are ordered by total, largest first, so the series cap keeps the largest ones.
+  - Until the user changes a picker, the chart uses an automatic choice: X is the first DATE, DATETIME, TIMESTAMP or STRING column and Y is every numeric column. The automatic choice is recomputed on every run and never stored.
+- **Heatmap:** X values are the columns, series are the rows, and each cell's colour is its aggregated value. The colour modes are the two gradients planned for result-grid backgrounds, Min-Avg-Max and Percentiles (10-50-90), green to yellow to red. One pure Go implementation of the statistics and the gradient serves both features. The legend names the anchors, for example `p10 = 12 · p50 = 48 · p90 = 310`.
+- **Hover:**
+  - Line: a dashed grey vertical line snaps to the nearest X value, a dot marks each line at the crossing, and a box lists every series at that X in legend order, with "—" for a series that has no value there. The values come from the aggregated data, not from the downsampled points.
+  - Bar: a light grey band marks the hovered X group, and the box lists each series.
+  - Stacked bar: the box lists the segments top to bottom, in stack order, with a Total row; the hovered segment's row is bold.
+  - Heatmap: the hovered cell is outlined, and the box shows its X value, row and value.
+  - Values use the column's number format, and the box moves to the other side of the cursor near the chart's edges.
+- **Picks against a new result:** a run never changes the picks; only the user does. Each result resolves the picks against its columns by name.
+  - A missing Y column is left out, with the note "Not in this result: orders". A missing breakdown draws without one, with a note.
+  - With no Y column left, or X missing, there is no chart: a message names the missing columns and offers **Use automatic choice**.
+  - A Y column that is no longer numeric counts as missing, unless the aggregation is Count. An X column whose type changed is drawn on its new type's axis. A Y sort on an X that became a time or number falls back to X ascending, with a note.
+  - Missing columns stay in the pickers, greyed and marked "(missing)", and return when a later result has them. Removing one, or choosing Use automatic choice, drops it for good.
+- **During a run:** the current chart stays fully interactive, and only a small "Running…" in the chart's toolbar shows the run. The chart switches when the new result's first rows arrive. A failed run clears the chart, as it clears the grid, and keeps the picks. While rows still download, the chart redraws at most twice a second and only while its tab is visible, with the note "rows still loading". A result opened from History uses the picks of its query when the query is in the library, and the automatic choice otherwise.
+- **Saved picks:** each query's picks are stored in the local SQLite database under the query's file ID, the key snapshots use, so renaming and moving keep them and Duplicate copies them.
+  - Each record keeps the time it last drew a chart. A cleanup at launch, off the main thread and in batches, deletes picks unused for 180 days and picks whose query left the library more than 30 days ago; those 30 days let a query come back from the Trash with its picks.
+  - Bounds: 2,000 queries' picks, evicting the least recently used; 16 KiB per record. Picks over the size cap are refused with a note, and the previous ones are kept.
+  - Resetting the interface clears all saved picks.
+- **Bounds:** each one shows a note naming it when it applies.
+
+  | What | Cap | At the cap |
+  |---|---|---|
+  | Rows read | The rows already downloaded, at most 1,048,576 (`chart.MaxInputPoints`); the chart never fetches more | "Charted 1,048,576 of 4.2M rows" |
+  | Line points | One point per pixel column (`chart.Downsample`) | "downsampled" |
+  | Distinct X categories | 10,000 | The rest are dropped and counted |
+  | Distinct breakdown values | 10,000 tracked, the largest 12 drawn | "+N more series not shown" |
+  | Bars | 1,000, each at least 2 px wide | Note |
+  | Heatmap cells | 500 columns by 100 rows | Note |
+  | Category label | 1 KiB stored, 256 runes measured (`chart.MaxLabelRunes`) | Clipped with "…" |
+
+  The chart is built from the results cache off the main thread, within the shared cache budget. One build runs at a time, and the newest request wins.
+- **Not in the first version:** horizontal bars, area and scatter charts, and exporting a chart as an image.
+- **Work plan:** chains A (building the chart from the rows), B (the log10 axis and the shared gradient) and C (saved picks in the store) run in parallel, since they touch separate packages. Chain D (the tab, line and bar charts, hover and the run lifecycle) follows them, and chain E (stacked bars and the heatmap) follows D, because both edit the same view files.
+
 ### Deferred features
 - **Cost-change warning:** any edit can turn a pruned query into a full scan: a dropped partition filter, a function wrapped around the partition column, a join to a table that requires a filter. The status bar's estimate already updates after each edit; it would also remember the last estimate and turn into a warning, such as "1.2 GB → 340 GB ⚠", when the new one is more than ten times larger or a table that requires a partition filter is read without one. It covers Compose reviews, hand edits and pastes alike, with no BigQuery request beyond the existing dry run. Designed for Compose's review first (2026-11-28), then moved here (2026-11-29).
 - **Editor:**
@@ -1334,11 +1377,7 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
   - Update checks against Gitea releases.
 - **Extras:**
   - A lineage view.
-  - A charts tab (initial idea, 2026-11-29; nothing decided): simple line and bar charts of a query's results.
-    - (Checked 2026-11-29: no new dependency is needed. `appkit.NewCanvas` and the drawing helpers in `internal/appkit/draw_darwin.go` already draw the execution graph natively, `MagnifyingScroll` gives zoom, and the rows come from the results cache.)
-    - New work: polyline and bar drawing, axis ticks and labels (possibly reusing the column formats), hover values, a legend, and a palette for light and dark themes.
-    - Bounds: downsample lines to about one point per pixel and cap the number of bars, with a visible note when either applies.
-    - Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
+  - A charts tab: planned, see "Charts tab (planned 2026-11-29)" above. Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
 
 ## Critical files
 
