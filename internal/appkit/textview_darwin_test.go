@@ -3,6 +3,7 @@
 package appkit
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/objc"
@@ -42,6 +43,44 @@ func TestTextViewSetSpans(t *testing.T) {
 
 		if got := tv.String(); got != "second" {
 			t.Errorf("after a second SetSpans: %q", got)
+		}
+	})
+}
+
+// TestReadOnlyTextMenu checks that right-clicking a TextView offers only
+// Copy and Select All, not AppKit's editing items (spelling, speech, fonts,
+// substitutions), and that spell checking is off.
+func TestReadOnlyTextMenu(t *testing.T) {
+	onMain(t, func() {
+		tv := NewTextView()
+		del := objc.Msg(tv.View, "delegate")
+
+		if del == objc.Nil {
+			t.Fatal("text view has no delegate")
+		}
+
+		menu := objc.Msg(del, "textView:menu:forEvent:atIndex:", tv.View, objc.Msg(tv.View, "menu"), objc.Nil, uint64(0))
+
+		var got []string
+		for i := range objc.Send[int64](menu, "numberOfItems") {
+			mi := objc.Msg(menu, "itemAtIndex:", i)
+			action := "?"
+
+			for _, sel := range []string{"copy:", "selectAll:"} {
+				if objc.Send[objc.SEL](mi, "action") == objc.Sel(sel) {
+					action = sel
+				}
+			}
+
+			got = append(got, objc.GoString(objc.Msg(mi, "title"))+"→"+action)
+		}
+
+		if want := []string{"Copy→copy:", "Select All→selectAll:"}; !slices.Equal(got, want) {
+			t.Errorf("menu = %q, want %q", got, want)
+		}
+
+		if objc.Send[bool](tv.View, "isContinuousSpellCheckingEnabled") {
+			t.Error("spell checking is on in a read-only view")
 		}
 	})
 }

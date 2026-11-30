@@ -10,7 +10,40 @@ import "github.com/paulourio/bqui/internal/objc"
 // menu while it is first responder.
 type TextView struct{ Scroll, View objc.ID }
 
-var textViewFont objc.ID
+var (
+	textViewFont objc.ID
+	readOnlyText objc.ID // the shared delegate; text views do not retain it
+
+	readOnlyTextClass = objc.LazyClass("BQUIReadOnlyTextDelegate", "NSObject", []string{"NSTextViewDelegate"}, func() []objc.Method {
+		return []objc.Method{{
+			Sel: "textView:menu:forEvent:atIndex:",
+			Fn: func(objc.ID, objc.SEL, objc.ID, objc.ID, objc.ID, uint64) objc.ID {
+				return readOnlyTextMenu()
+			},
+		}}
+	})
+)
+
+// readOnlyTextDelegate returns the delegate that swaps AppKit's text
+// context menu (spelling, substitutions, speech, fonts, AutoFill, Writing
+// Tools...) for the two items that make sense on read-only text.
+func readOnlyTextDelegate() objc.ID {
+	if readOnlyText == objc.Nil {
+		readOnlyText = objc.Msg(objc.Msg(readOnlyTextClass(), "alloc"), "init")
+	}
+
+	return readOnlyText
+}
+
+// readOnlyTextMenu returns an autoreleased Copy / Select All menu; both
+// items go to the clicked view through the responder chain.
+func readOnlyTextMenu() objc.ID {
+	menu := objc.Msg(newMenu(""), "autorelease")
+	addItem(menu, MenuItem{Title: "Copy", Symbol: "doc.on.doc", Action: "copy:"})
+	addItem(menu, MenuItem{Title: "Select All", Symbol: "selection.pin.in.out", Action: "selectAll:"})
+
+	return menu
+}
 
 // NewTextView returns an empty text view; add t.Scroll to a parent.
 func NewTextView() *TextView {
@@ -20,6 +53,9 @@ func NewTextView() *TextView {
 	objc.Msg(tv, "setEditable:", false)
 	objc.Msg(tv, "setSelectable:", true)
 	objc.Msg(tv, "setRichText:", false)
+	objc.Msg(tv, "setContinuousSpellCheckingEnabled:", false)
+	objc.Msg(tv, "setGrammarCheckingEnabled:", false)
+	objc.Msg(tv, "setDelegate:", readOnlyTextDelegate())
 	objc.Msg(tv, "setDrawsBackground:", false)
 	objc.Msg(tv, "setTextContainerInset:", Size{Width: 6, Height: 6})
 	objc.Msg(sv, "setDrawsBackground:", false)
