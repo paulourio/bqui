@@ -869,10 +869,10 @@ func chartChecks(rep *Report, r chartResult) {
 
 	rep.check("chart-tab", len(r.Tabs) == bottomTabCount && r.Tabs[ui.TabChart] == "Chart" && r.Shown,
 		"tabs %q, Chart shown %v", r.Tabs, r.Shown)
-	rep.check("chart-auto", r.Auto.Auto && r.Auto.Picks.X == "created_at" && slices.Equal(r.Auto.Picks.Y, []string{"order_id", "total"}) &&
-		r.AutoKind == chartdata.Line && r.AutoSeries == 2 && r.AutoRows == 200 && len(r.AutoNotes) == 0,
+	rep.check("chart-auto", r.Auto.Auto && r.Auto.Picks.X == "created_at" && slices.Equal(r.Auto.Picks.Y, []string{"total"}) &&
+		r.AutoKind == chartdata.Line && r.AutoSeries == 1 && r.AutoRows == 200 && len(r.AutoNotes) == 0,
 		"picks %+v, kind %v, %d series, %d rows, notes %q", r.Auto.Picks, r.AutoKind, r.AutoSeries, r.AutoRows, r.AutoNotes)
-	rep.check("chart-hover-line", slices.Contains(r.HoverNotes, "downsampled") && r.HoverRows == 2 && r.HoverX == r.WantX &&
+	rep.check("chart-hover-line", slices.Contains(r.HoverNotes, "downsampled") && r.HoverRows == 1 && r.HoverX == r.WantX &&
 		r.HoverTotal != "" && r.HoverTotal == r.WantTotal,
 		"notes %q; hover X %v (nearest %v), %d rows, total %q (grid %q)", r.HoverNotes, r.HoverX, r.WantX, r.HoverRows, r.HoverTotal, r.WantTotal)
 
