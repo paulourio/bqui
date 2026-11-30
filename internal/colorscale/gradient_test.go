@@ -115,6 +115,12 @@ func TestGradientDegenerate(t *testing.T) {
 		t.Errorf("huge anchors: At = %v, %v", got, ok)
 	}
 
+	// Subnormal anchors whose halves round together give a defined colour.
+	ulp := math.SmallestNonzeroFloat64
+	if got, ok := New(Anchors{3 * ulp, 5 * ulp, 1}, Light).At(4 * ulp); !ok || math.IsNaN(got.R) || math.IsNaN(got.G) || math.IsNaN(got.B) {
+		t.Errorf("subnormal anchors: At = %v, %v", got, ok)
+	}
+
 	if _, ok := New(Anchors{math.NaN(), 1, 2}, Light).At(1); ok {
 		t.Error("a NaN anchor colours values")
 	}

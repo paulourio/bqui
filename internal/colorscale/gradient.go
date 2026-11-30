@@ -53,8 +53,11 @@ func New(a Anchors, t Theme) Gradient {
 
 // At is v's colour: interpolated in sRGB between neighbouring anchors,
 // the end colours beyond the ends, the middle colour when all anchors are
-// equal. ok is false for NaN and ±Inf, and when an anchor is not finite
-// (leave the cell uncoloured). O(1).
+// equal. A value at the low anchor is the low colour even when the
+// middle anchor equals it (say p10 = p50 = 0 in a mostly zero column), so
+// colours jump from green to yellow just above it. ok is false for NaN
+// and ±Inf, and when an anchor is not finite (leave the cell uncoloured).
+// O(1).
 func (g Gradient) At(v float64) (c RGB, ok bool) {
 	if !g.ok || math.IsNaN(v) || math.IsInf(v, 0) {
 		return RGB{}, false
@@ -77,9 +80,16 @@ func (g Gradient) At(v float64) (c RGB, ok bool) {
 }
 
 // frac is where v sits in [a, b] (a < b, v inside), as a fraction;
-// halves keep the differences from overflowing.
+// halves keep the differences from overflowing. When the halves of
+// subnormal a, b and v round together, 0/0 is NaN, which min and max
+// would pass through: it reads as 0.
 func frac(a, b, v float64) float64 {
-	return min(max((v/2-a/2)/(b/2-a/2), 0), 1)
+	f := (v/2 - a/2) / (b/2 - a/2)
+	if !(f >= 0) {
+		return 0
+	}
+
+	return min(f, 1)
 }
 
 func mix(a, b RGB, f float64) RGB {
