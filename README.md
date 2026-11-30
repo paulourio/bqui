@@ -85,6 +85,7 @@ make test                         # app, results, plan, export, store, theme, â€
 make lint                         # golangci-lint for linux, darwin/arm64, darwin/amd64
 make release-arm64                # dist/bqui-<version>-darwin-arm64.zip
 make vm-smoke                     # scripted UI smoke test in the macOS VM (fixture backend)
+make vm-smoke-quick               # the same without its slow flows; FLOWS=compose,undo adds some back
 BQUI_LIVE_PROJECT=my-project go test -tags live ./internal/app/   # against BigQuery
 ```
 

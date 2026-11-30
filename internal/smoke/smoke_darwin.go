@@ -67,6 +67,7 @@ type Report struct {
 	WindowFrame   appkit.Rect   `json:"windowFrame"`
 	DispatchDelay time.Duration `json:"dispatchDelayNs"`
 	Screenshots   []string      `json:"screenshots"`
+	Run           string        `json:"run"` // BQUI_SMOKE: "full", "quick" or "quick,<flow>,…"
 	Checks        []Check       `json:"checks"`
 	Failed        int           `json:"failed"`
 }
@@ -118,96 +119,19 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		cancel()
 	}
 
-	phase("explorer")
-	ex := exploreFlow(s, dir)
-	phase("results")
-	rs := resultsFlow(s, dir)
-	phase("jobs")
-	js := jobsFlow(s)
-	phase("value")
-	vs := valueFlow(s)
-	phase("json row")
-	jr := jsonRowFlow(s)
-	phase("plan")
-	ps := planFlow(s)
-	phase("export")
-	xs := exportFlow(s, dir)
-	phase("workspace")
-	ws := workspaceFlow(s)
-	phase("theme")
-	ts := themeFlow(s, dir)
-	phase("prefs")
-	pr := prefsFlow(s, dir)
-	phase("inspect")
-	is := inspectFlow(s, dir)
-	phase("definition")
-	gd := definitionFlow(s)
-	phase("jobs")
-	jb := historyJobDocFlow(s, dir)
-	phase("layout")
-	ly := layoutFlow(s, dir)
-	phase("menu")
-	mn := menuFlow(s, dir)
-	phase("paging")
-	pg := pagingFlow(s)
-	phase("autofit")
-	af := autofitFlow(s) // while Results shows the paged grid
-	phase("attr")
-	at := attrFlow(s, dir)
-	phase("no schema")
-	ns := noSchemaFlow(s, dir)
-	phase("copy")
-	cp := copyFlow(s)
-	phase("sql errors")
-	se := sqlErrorsFlow(s, dir)
-	phase("status bar")
-	sb := statusBarFlow(s)
-	phase("run errors")
-	re := runErrorsFlow(s)
-	phase("undo")
-	un := undoFlow(s)
-	phase("active query")
-	ac := activeFlow(s, dir)
-	phase("copy contents")
-	cc := copyContentsFlow(s)
-	phase("snapshots")
-	sp := snapshotsFlow(s)
-	phase("rename")
-	rn := renameFlow(s)
-	phase("config")
-	cf := configFlow(s, dir)
-	phase("settings")
-	sf := settingsFlow(s, dir)
-	phase("refresh")
-	rf := refreshFlow(s)
-	phase("snippets")
-	sn := snippetsFlow(s)
-	phase("run again")
-	ra := runAgainFlow(s)
-	phase("keys")
-	kys := keysFlow(s)
-	phase("keys user")
-	kus := keysUserFlow(s)
-	phase("zoom")
-	zm := zoomFlow(s)
-	phase("doc tables") // after zoom: both end with Reset Layout
-	dt := docTablesFlow(s, dir)
-	phase("ui font size")
-	uf := uiFontFlow(s, dir)
-	phase("compose")
-	cm := composeFlow(s, dir)
-	phase("graph minimap")
-	mm := minimapFlow(s, dir)
-	phase("chart")
-	ch := chartFlow(s, dir)
-	phase("chart more")
-	chm := chartMoreFlow(s, dir)
-	phase("release")
-	rl := releaseFlow(s)
-	phase("windows")
-	wn := windowsFlow(s)
-	phase("controls")
-	controlsFlow(s, &ctl)
+	spec := os.Getenv(smokeEnv)
+	steps := smokeSteps(&ctl)
+	runs, selErr := selectFlows(spec, slowFlows(steps))
+
+	checks := make([]func(*Report), len(steps))
+
+	for i, st := range steps {
+		if runs[st.name] {
+			phase(st.name)
+			checks[i] = st.run(s, dir)
+		}
+	}
+
 	phase("checks")
 
 	queued := time.Now()
@@ -219,11 +143,10 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 			Arch:          runtime.GOARCH,
 			OSVersion:     appkit.OSVersion(),
 			DispatchDelay: time.Since(queued),
+			Run:           runName(spec),
 		}
 
 		editorChecks(s, rep, ready, bootTime, selfTest, stErr)
-
-		explorerChecks(rep, ex)
 
 		if ready {
 			// Cursor is on line 3 ("SELECT "): only that statement runs.
@@ -236,50 +159,17 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 				pageStats.RecvEnvelopes, pageStats.RecvCalls, opened, errText(psErr))
 		}
 
-		resultsChecks(rep, rs)
-		jobsChecks(rep, js)
-		valueChecks(rep, vs)
-		jsonRowChecks(rep, jr)
-		planChecks(rep, ps)
-		exportChecks(rep, xs)
-		workspaceChecks(rep, ws)
-		themeChecks(rep, ts)
-		prefsChecks(rep, pr)
-		inspectChecks(rep, is)
-		definitionChecks(rep, gd)
-		jobDocChecks(rep, jb)
-		layoutChecks(rep, ly)
-		menuChecks(rep, mn)
-		sqlErrorsChecks(rep, se)
-		statusBarChecks(rep, sb)
-		runErrorsChecks(rep, re)
-		undoChecks(rep, un)
-		activeChecks(rep, ac)
-		copyContentsChecks(rep, cc)
-		snapshotsChecks(rep, sp)
-		renameChecks(rep, rn)
-		configChecks(rep, cf)
-		settingsChecks(rep, sf)
-		refreshChecks(rep, rf)
-		snippetsChecks(rep, sn)
-		runAgainChecks(rep, ra)
-		keysChecks(rep, kys)
-		keysUserChecks(rep, kus)
-		zoomChecks(rep, zm)
-		composeChecks(rep, cm)
-		docTablesChecks(rep, dt)
-		uiFontChecks(rep, uf)
-		minimapChecks(rep, mm)
-		chartChecks(rep, ch)
-		chartMoreChecks(rep, chm)
-		autofitChecks(rep, af)
-		controlsChecks(rep, ctl)
-		pagingChecks(rep, pg)
-		attrChecks(rep, at)
-		noSchemaChecks(rep, ns)
-		copyChecks(rep, cp)
-		releaseChecks(rep, rl)
-		windowsChecks(rep, wn)
+		if selErr != nil {
+			rep.check("smoke-flows", false, "%v", selErr)
+		}
+
+		for i, st := range steps {
+			if checks[i] != nil {
+				checks[i](rep)
+			} else if selErr == nil {
+				rep.skip("flow-"+st.name, "not in this run (%s=%q)", smokeEnv, rep.Run)
+			}
+		}
 
 		if err := run(s, dir, rep, done); err != nil {
 			done(err)

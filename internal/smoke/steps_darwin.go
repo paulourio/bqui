@@ -1,0 +1,104 @@
+//go:build darwin
+
+package smoke
+
+import "github.com/paulourio/bqui/internal/ui"
+
+// step is one flow of the smoke run: it drives the UI and returns the
+// checks of what it saw, run later on the main thread.
+type step struct {
+	name string // as BQUI_SMOKE names it
+	slow bool   // left out of a quick run (make vm-smoke-quick)
+	run  func(s *ui.Shell, dir string) func(*Report)
+}
+
+func flowStep[R any](name string, slow bool, flow func(*ui.Shell, string) R, checks func(*Report, R)) step {
+	return step{name, slow, func(s *ui.Shell, dir string) func(*Report) {
+		r := flow(s, dir)
+
+		return func(rep *Report) { checks(rep, r) }
+	}}
+}
+
+// shellOnly adapts a flow that does not write files.
+func shellOnly[R any](flow func(*ui.Shell) R) func(*ui.Shell, string) R {
+	return func(s *ui.Shell, _ string) R { return flow(s) }
+}
+
+// Slow and quick flows, for flowStep.
+const (
+	slow  = true
+	quick = false
+)
+
+// smokeSteps are the flows in the order they run. Later flows may rely on
+// the state earlier ones leave (autofit runs while Results shows the
+// paged grid; doc tables after zoom, both ending with Reset Layout), so
+// a quick run keeps the order and leaves out only flows marked slow.
+// Slow means several seconds in the VM (smoke phase timestamps,
+// 2026-11-30: windows 52 s, keys user 21 s, compose 15 s, undo 14 s,
+// settings 10 s, run errors 9 s, keys 7 s, run again 6 s; chart 15 s
+// in the charts branch's last run).
+func smokeSteps(ctl *controlsResult) []step {
+	return []step{
+		flowStep("explorer", quick, exploreFlow, explorerChecks),
+		flowStep("results", quick, resultsFlow, resultsChecks),
+		flowStep("jobs", quick, shellOnly(jobsFlow), jobsChecks),
+		flowStep("value", quick, shellOnly(valueFlow), valueChecks),
+		flowStep("json-row", quick, shellOnly(jsonRowFlow), jsonRowChecks),
+		flowStep("plan", quick, shellOnly(planFlow), planChecks),
+		flowStep("export", quick, exportFlow, exportChecks),
+		flowStep("workspace", quick, shellOnly(workspaceFlow), workspaceChecks),
+		flowStep("theme", quick, themeFlow, themeChecks),
+		flowStep("prefs", quick, prefsFlow, prefsChecks),
+		flowStep("inspect", quick, inspectFlow, inspectChecks),
+		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
+		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
+		flowStep("layout", quick, layoutFlow, layoutChecks),
+		flowStep("menu", quick, menuFlow, menuChecks),
+		flowStep("paging", quick, shellOnly(pagingFlow), pagingChecks),
+		flowStep("autofit", quick, shellOnly(autofitFlow), autofitChecks), // while Results shows the paged grid
+		flowStep("attr", quick, attrFlow, attrChecks),
+		flowStep("no-schema", quick, noSchemaFlow, noSchemaChecks),
+		flowStep("copy", quick, shellOnly(copyFlow), copyChecks),
+		flowStep("sql-errors", quick, sqlErrorsFlow, sqlErrorsChecks),
+		flowStep("status-bar", quick, shellOnly(statusBarFlow), statusBarChecks),
+		flowStep("run-errors", slow, shellOnly(runErrorsFlow), runErrorsChecks),
+		flowStep("undo", slow, shellOnly(undoFlow), undoChecks),
+		flowStep("active-query", quick, activeFlow, activeChecks),
+		flowStep("copy-contents", quick, shellOnly(copyContentsFlow), copyContentsChecks),
+		flowStep("snapshots", quick, shellOnly(snapshotsFlow), snapshotsChecks),
+		flowStep("rename", quick, shellOnly(renameFlow), renameChecks),
+		flowStep("config", quick, configFlow, configChecks),
+		flowStep("settings", slow, settingsFlow, settingsChecks),
+		flowStep("refresh", quick, shellOnly(refreshFlow), refreshChecks),
+		flowStep("snippets", quick, shellOnly(snippetsFlow), snippetsChecks),
+		flowStep("run-again", slow, shellOnly(runAgainFlow), runAgainChecks),
+		flowStep("keys", slow, shellOnly(keysFlow), keysChecks),
+		flowStep("keys-user", slow, shellOnly(keysUserFlow), keysUserChecks),
+		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
+		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout
+		flowStep("ui-font-size", quick, uiFontFlow, uiFontChecks),
+		flowStep("compose", slow, composeFlow, composeChecks),
+		flowStep("graph-minimap", quick, minimapFlow, minimapChecks),
+		flowStep("chart", slow, chartFlow, chartChecks),
+		flowStep("chart-more", quick, chartMoreFlow, chartMoreChecks),
+		flowStep("release", quick, shellOnly(releaseFlow), releaseChecks),
+		flowStep("windows", slow, shellOnly(windowsFlow), windowsChecks),
+		{name: "controls", run: func(s *ui.Shell, _ string) func(*Report) {
+			controlsFlow(s, ctl)
+
+			return func(rep *Report) { controlsChecks(rep, *ctl) }
+		}},
+	}
+}
+
+// slowFlows maps each step's name to whether it is slow.
+func slowFlows(steps []step) map[string]bool {
+	out := make(map[string]bool, len(steps))
+	for _, st := range steps {
+		out[st.name] = st.slow
+	}
+
+	return out
+}

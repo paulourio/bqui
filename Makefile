@@ -33,7 +33,7 @@ export CGO_ENABLED := 0
 PUREGO_DIR := $(DIST)/puregomod
 PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build puregomod clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -111,9 +111,18 @@ vm-run: vm-deploy
 	$(SSH) 'open -n $(VM_DIR)/bqui.app'
 
 # Run the offscreen smoke test in the VM and fetch screenshots + report.
+# vm-smoke runs every flow: for a finished feature and before a merge.
 vm-smoke: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-smoke-locked
+
+# vm-smoke-quick leaves out the flows marked slow in
+# internal/smoke/steps_darwin.go, for runs while a feature is in progress.
+# FLOWS=compose,undo adds those flows back; the report lists the others
+# as skipped.
+comma := ,
+vm-smoke-quick:
+	$(MAKE) --no-print-directory vm-smoke VM_SMOKE_ENV='$(VM_SMOKE_ENV) BQUI_SMOKE=quick$(if $(FLOWS),$(comma)$(FLOWS))'
 
 # AppKit reports table reentrancy through os_log; the log file only holds
 # what reaches stderr. VM_TABLE_LOG (run in the VM after the app exits,
