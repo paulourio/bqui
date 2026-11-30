@@ -223,3 +223,165 @@ func (d *DB) ClearChartPicks(ctx context.Context) error {
 
 	return nil
 }
+
+// CleanResult reports a cleanup pass.
+type CleanResult struct {
+	Unused, Gone     int  // records deleted for each reason
+	Marked, Returned int  // gone marks set and cleared
+	Skipped          bool // the library scan was cut: no gone marks set, cleared or acted on
+}
+
+// CleanChartPicks deletes records unused for lim.Unused; then, when
+// complete, marks library's records whose ID is not in present as gone
+// since now, clears the mark of those present again, and deletes those
+// gone for lim.Gone. Each step works in transactions of lim.Batch rows.
+// Records of other libraries are only subject to the unused rule.
+func (d *DB) CleanChartPicks(ctx context.Context, library string, present map[string]bool, complete bool,
+	now time.Time, lim ChartPicksLimits,
+) (CleanResult, error) {
+	var (
+		res   CleanResult
+		err   error
+		batch = max(lim.Batch, 1)
+	)
+
+	res.Unused, err = d.deleteChartPicks(ctx, batch, `last_used <= ?`, now.Add(-lim.Unused).UnixMilli())
+	if err != nil {
+		return res, err
+	}
+
+	if !complete {
+		res.Skipped = true
+
+		return res, nil
+	}
+
+	if res.Marked, res.Returned, err = d.markGoneChartPicks(ctx, library, present, now, batch); err != nil {
+		return res, err
+	}
+
+	res.Gone, err = d.deleteChartPicks(ctx, batch,
+		`library = ? AND gone_since != 0 AND gone_since <= ?`, library, now.Add(-lim.Gone).UnixMilli())
+
+	return res, err
+}
+
+// deleteChartPicks deletes the records matching where, batch rows per
+// statement (each its own transaction), and returns how many.
+func (d *DB) deleteChartPicks(ctx context.Context, batch int, where string, args ...any) (int, error) {
+	q := `DELETE FROM chart_picks WHERE rowid IN (SELECT rowid FROM chart_picks WHERE ` + where + ` LIMIT ?)` //nolint:gosec // where is a constant of this file
+	args = append(args, batch)
+	total := 0
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+
+		res, err := d.db.ExecContext(ctx, q, args...)
+		if err != nil {
+			return total, fmt.Errorf("store: clean chart picks: %w", err)
+		}
+
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("store: clean chart picks: %w", err)
+		}
+
+		total += int(n)
+		if n < int64(batch) {
+			return total, nil
+		}
+	}
+}
+
+// markGoneChartPicks pages through library's records by file ID, batch
+// rows per transaction: it marks those not in present as gone since now
+// (unless already marked) and clears the mark of those present.
+func (d *DB) markGoneChartPicks(ctx context.Context, library string, present map[string]bool, now time.Time,
+	batch int,
+) (marked, returned int, err error) {
+	after := ""
+
+	for {
+		page, err := d.goneMarks(ctx, library, after, batch)
+		if err != nil || len(page) == 0 {
+			return marked, returned, err
+		}
+
+		m, r, err := d.applyGoneMarks(ctx, page, present, now)
+		marked, returned = marked+m, returned+r
+
+		if err != nil || len(page) < batch {
+			return marked, returned, err
+		}
+
+		after = page[len(page)-1].fileID
+	}
+}
+
+type goneMark struct {
+	fileID string
+	gone   bool
+}
+
+func (d *DB) goneMarks(ctx context.Context, library, after string, batch int) ([]goneMark, error) {
+	rows, err := d.db.QueryContext(ctx, `
+		SELECT file_id, gone_since != 0 FROM chart_picks
+		WHERE library = ? AND file_id > ? ORDER BY file_id LIMIT ?`, library, after, batch)
+	if err != nil {
+		return nil, fmt.Errorf("store: clean chart picks: %w", err)
+	}
+	defer rows.Close()
+
+	var out []goneMark
+
+	for rows.Next() {
+		var m goneMark
+		if err := rows.Scan(&m.fileID, &m.gone); err != nil {
+			return nil, fmt.Errorf("store: clean chart picks: %w", err)
+		}
+
+		out = append(out, m)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: clean chart picks: %w", err)
+	}
+
+	return out, nil
+}
+
+// applyGoneMarks updates one page of gone marks in one transaction.
+func (d *DB) applyGoneMarks(ctx context.Context, page []goneMark, present map[string]bool, now time.Time,
+) (marked, returned int, err error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("store: clean chart picks: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	for _, m := range page {
+		var since int64
+
+		switch in := present[m.fileID]; {
+		case !in && !m.gone:
+			since, marked = now.UnixMilli(), marked+1
+		case in && m.gone:
+			returned++
+		default:
+			continue
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE chart_picks SET gone_since = ? WHERE file_id = ?`, since, m.fileID); err != nil {
+			return 0, 0, fmt.Errorf("store: clean chart picks: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("store: clean chart picks: %w", err)
+	}
+
+	return marked, returned, nil
+}

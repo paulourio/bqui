@@ -410,3 +410,176 @@ func TestClearChartPicks(t *testing.T) {
 		t.Fatalf("%d records after clear", n)
 	}
 }
+
+const day = 24 * time.Hour
+
+func clean(t *testing.T, db *DB, present map[string]bool, complete bool, now time.Time, lim ChartPicksLimits) CleanResult {
+	t.Helper()
+
+	res, err := db.CleanChartPicks(context.Background(), "lib", present, complete, now, lim)
+	if err != nil {
+		t.Fatalf("CleanChartPicks: %v", err)
+	}
+
+	return res
+}
+
+func goneSince(t *testing.T, db *DB, fileID string) time.Time {
+	t.Helper()
+
+	p, ok := loadPicks(t, db, fileID)
+	if !ok {
+		t.Fatalf("%s deleted", fileID)
+	}
+
+	return p.GoneSince
+}
+
+// TestCleanChartPicksUnused deletes a record unused for exactly 180 days
+// and keeps one a millisecond younger, in any library.
+func TestCleanChartPicksUnused(t *testing.T) {
+	db, _ := openTest(t)
+	seedPicks(t, db, "other", 2, testAt) // f0 at testAt, f1 1 ms later
+
+	res := clean(t, db, nil, false, testAt.Add(180*day), DefaultChartPicksLimits)
+	if res.Unused != 1 || !res.Skipped {
+		t.Fatalf("result %+v", res)
+	}
+
+	if _, ok := loadPicks(t, db, "f0"); ok {
+		t.Error("record unused for 180 days kept")
+	}
+
+	if _, ok := loadPicks(t, db, "f1"); !ok {
+		t.Error("record unused for 180 days less 1 ms deleted")
+	}
+}
+
+// TestCleanChartPicksGone marks this library's absent records, clears
+// the mark of a returned one, and deletes those gone for 30 days, not
+// one a millisecond sooner. Another library's records are untouched.
+func TestCleanChartPicksGone(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	seedPicks(t, db, "lib", 3, testAt)
+	savePicks(t, db, "x", "{}", testAt, lim)
+
+	if _, err := db.db.ExecContext(context.Background(), `UPDATE chart_picks SET library = 'other' WHERE file_id = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+
+	mark := testAt.Add(day)
+
+	res := clean(t, db, map[string]bool{"f0": true}, true, mark, lim)
+	if res != (CleanResult{Marked: 2}) {
+		t.Fatalf("first pass %+v", res)
+	}
+
+	if !goneSince(t, db, "f0").IsZero() || !goneSince(t, db, "f1").Equal(mark) || !goneSince(t, db, "f2").Equal(mark) {
+		t.Fatal("marks after the first pass")
+	}
+
+	if !goneSince(t, db, "x").IsZero() {
+		t.Fatal("another library's record marked")
+	}
+
+	// f1 is back; f2 stays marked since the first pass.
+	res = clean(t, db, map[string]bool{"f0": true, "f1": true}, true, mark.Add(time.Hour), lim)
+	if res != (CleanResult{Returned: 1}) {
+		t.Fatalf("second pass %+v", res)
+	}
+
+	if !goneSince(t, db, "f1").IsZero() || !goneSince(t, db, "f2").Equal(mark) {
+		t.Fatal("marks after the second pass")
+	}
+
+	present := map[string]bool{"f0": true, "f1": true}
+
+	if res = clean(t, db, present, true, mark.Add(30*day-time.Millisecond), lim); res.Gone != 0 {
+		t.Fatalf("gone for 30 days less 1 ms: %+v", res)
+	}
+
+	if res = clean(t, db, present, true, mark.Add(30*day), lim); res.Gone != 1 {
+		t.Fatalf("gone for 30 days: %+v", res)
+	}
+
+	if _, ok := loadPicks(t, db, "f2"); ok {
+		t.Fatal("gone record kept")
+	}
+
+	if n := picksCount(t, db); n != 3 {
+		t.Fatalf("%d records left, want f0, f1, x", n)
+	}
+}
+
+// TestCleanChartPicksIncompleteScan is the negative control for the
+// truncated-scan rule: a cut scan sets no marks, clears none and deletes
+// no gone record, though the same pass with complete does all three.
+func TestCleanChartPicksIncompleteScan(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	// f0 marked but present (would return), f1 marked and absent (would
+	// be deleted), f2 present, f3 absent (would be marked).
+	seedPicks(t, db, "lib", 4, testAt)
+
+	mark := testAt.Add(day)
+
+	if _, err := db.db.ExecContext(context.Background(),
+		`UPDATE chart_picks SET gone_since = ? WHERE file_id IN ('f0', 'f1')`, mark.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	present := map[string]bool{"f0": true, "f2": true}
+	later := mark.Add(30 * day)
+
+	res := clean(t, db, present, false, later, lim)
+	if res != (CleanResult{Skipped: true}) {
+		t.Fatalf("incomplete %+v", res)
+	}
+
+	if !goneSince(t, db, "f0").Equal(mark) || !goneSince(t, db, "f1").Equal(mark) || !goneSince(t, db, "f3").IsZero() {
+		t.Fatal("an incomplete scan changed marks")
+	}
+
+	res = clean(t, db, present, true, later, lim)
+	if res != (CleanResult{Gone: 1, Marked: 1, Returned: 1}) {
+		t.Fatalf("control: complete %+v", res)
+	}
+}
+
+// TestCleanChartPicksBatches runs every step over 7 rows in batches of 2.
+func TestCleanChartPicksBatches(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	lim.Batch = 2
+
+	db, _ := openTest(t)
+	seedPicks(t, db, "lib", 7, testAt)
+
+	if res := clean(t, db, nil, true, testAt.Add(day), lim); res.Marked != 7 {
+		t.Fatalf("marked %+v", res)
+	}
+
+	if res := clean(t, db, nil, true, testAt.Add(31*day), lim); res.Gone != 7 || picksCount(t, db) != 0 {
+		t.Fatalf("gone %+v", res)
+	}
+
+	seedPicks(t, db, "lib", 7, testAt)
+
+	if res := clean(t, db, nil, false, testAt.Add(180*day+6*time.Millisecond), lim); res.Unused != 7 || picksCount(t, db) != 0 {
+		t.Fatalf("unused %+v", res)
+	}
+}
+
+func TestCleanChartPicksCancelled(t *testing.T) {
+	db, _ := openTest(t)
+	seedPicks(t, db, "lib", 1, testAt)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := db.CleanChartPicks(ctx, "lib", nil, true, testAt, DefaultChartPicksLimits); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+}
