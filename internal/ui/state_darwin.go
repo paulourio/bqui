@@ -14,7 +14,7 @@ import (
 var (
 	sidebarNames   = []string{SidebarExplorer: "explorer", SidebarWorkbooks: "workbooks"}
 	bottomTabNames = []string{
-		TabResults: "results", TabJSON: "json", TabPlan: "plan",
+		TabResults: "results", TabJSON: "json", TabChart: "chart", TabPlan: "plan",
 		TabGraph: "graph", TabJob: "job", TabHistory: "history",
 	}
 	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview"}

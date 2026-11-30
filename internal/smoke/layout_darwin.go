@@ -810,8 +810,8 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 }
 
 // bottomTabCount is the number of bottom-pane tabs: Results, JSON,
-// Execution details, Execution graph, Job information and History.
-const bottomTabCount = 6
+// Chart, Execution details, Execution graph, Job information and History.
+const bottomTabCount = 7
 
 func checkBottomTabsFit(s *ui.Shell) (bool, string) {
 	tabs := s.Tabs()

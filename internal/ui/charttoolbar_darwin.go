@@ -1,0 +1,428 @@
+//go:build darwin
+
+package ui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+// maxPickerItems bounds a column picker's items (a result may have
+// 10,000 columns); a final disabled item counts the rest.
+const maxPickerItems = 1000
+
+// chartKinds are the Type picker's items, in order. Chain E adds Stacked
+// bar and Heatmap here.
+var chartKinds = []struct {
+	kind  chartdata.Kind
+	title string
+}{
+	{chartdata.Line, "Line"},
+	{chartdata.Bar, "Bar"},
+}
+
+var chartAggs = []struct {
+	agg   chartdata.Agg
+	title string
+}{
+	{chartdata.Sum, "Sum"},
+	{chartdata.Avg, "Average"},
+	{chartdata.Min, "Minimum"},
+	{chartdata.Max, "Maximum"},
+	{chartdata.Count, "Count"},
+}
+
+var chartOrders = []struct {
+	order chartdata.Order
+	title string
+	byY   bool
+}{
+	{chartdata.XAsc, "X Ascending", false},
+	{chartdata.XDesc, "X Descending", false},
+	{chartdata.YAsc, "Y Ascending", true},
+	{chartdata.YDesc, "Y Descending", true},
+}
+
+// Toolbar geometry, in points.
+const (
+	pickerMaxWidth = 140.0 // a picker's title is cut with "…" past this
+	toolbarGap     = 6.0   // between groups, and between rows
+	toolbarRowH    = 22.0
+)
+
+// chartToolbar is the pickers over the chart: Type, X, Y, Breakdown,
+// Aggregation and Sort, laid out in rows that wrap when the pane is
+// narrow, so every picker stays on screen; "Running…" is pinned to the
+// toolbar's trailing edge, outside the rows.
+type chartToolbar struct {
+	p    *ChartPane
+	View objc.ID
+
+	Kind, X, Y, Breakdown, Agg, Sort objc.ID
+	running                          objc.ID
+
+	groups []objc.ID // one per picker (with its label), in order
+	height objc.ID   // the View's height constraint
+	laying bool
+	queued bool // a relayout is queued (relayoutSoon)
+
+	// key is what the menus were last built from; dirty: they wait for
+	// the tab to show.
+	key   toolbarKey
+	built bool
+	dirty bool
+	Syncs int // menu rebuilds (smoke checks)
+}
+
+// toolbarKey is what the pickers' menus depend on.
+type toolbarKey struct {
+	cols     *results.Column // the column slice's identity (the grid's own)
+	ncols    int
+	picks    string // the effective picks, printed
+	order    chartdata.Order
+	category bool
+	noChart  bool
+}
+
+func newChartToolbar(p *ChartPane) *chartToolbar {
+	t := &chartToolbar{p: p}
+	t.Kind, t.X, t.Breakdown = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
+	t.Y = appkit.MenuPopUp(true)
+	t.Agg, t.Sort = appkit.MenuPopUp(false), appkit.MenuPopUp(false)
+
+	label := func(s string) objc.ID {
+		l := appkit.Label(s, 11)
+		objc.Msg(l, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+
+		return l
+	}
+
+	for _, b := range []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort} {
+		appkit.Activate(appkit.LessOrEqualConst(appkit.Anchor(b, "widthAnchor"), pickerMaxWidth))
+		appkit.SetCompressionResistance(b, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+
+		if cell := objc.Msg(b, "cell"); cell != objc.Nil {
+			objc.Msg(cell, "setLineBreakMode:", lineBreakTruncatingTail)
+		}
+	}
+
+	t.groups = []objc.ID{
+		appkit.HStack(4, t.Kind), appkit.HStack(4, label("X"), t.X), appkit.HStack(4, label("Y"), t.Y),
+		appkit.HStack(4, label("By"), t.Breakdown), appkit.HStack(4, t.Agg), appkit.HStack(4, t.Sort),
+	}
+
+	t.running = appkit.Label("Running…", 11)
+	objc.Msg(t.running, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	appkit.SetHidden(t.running, true)
+
+	t.View = appkit.NewCanvas(toolbarBox{}) // flipped: rows go down from the top
+	appkit.UseAutoLayout(t.View)
+
+	for _, g := range t.groups {
+		objc.Msg(g, "setTranslatesAutoresizingMaskIntoConstraints:", true) // placed by layout
+		objc.Msg(t.View, "addSubview:", g)
+	}
+
+	appkit.UseAutoLayout(t.running)
+	objc.Msg(t.View, "addSubview:", t.running)
+
+	t.height = appkit.EqualConst(appkit.Anchor(t.View, "heightAnchor"), toolbarRowH)
+	appkit.Activate(
+		t.height,
+		appkit.Equal(appkit.Anchor(t.running, "trailingAnchor"), appkit.Anchor(t.View, "trailingAnchor"), -4),
+		appkit.Equal(appkit.Anchor(t.running, "centerYAnchor"), appkit.Anchor(t.View, "topAnchor"), toolbarRowH/2),
+	)
+
+	objc.Msg(t.View, "setPostsFrameChangedNotifications:", true)
+	resized := objc.TargetFor(t.View, func(objc.ID) { t.relayoutSoon() })
+	objc.Msg(objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter"),
+		"addObserver:selector:name:object:",
+		resized, objc.Sel(objc.ActionSelector), objc.String("NSViewFrameDidChangeNotification"), t.View)
+
+	return t
+}
+
+// relayoutSoon lays the rows out after the current layout pass: the
+// width changed during one, and a height set inside it would wait for
+// the next resize.
+func (t *chartToolbar) relayoutSoon() {
+	if t.queued {
+		return
+	}
+
+	t.queued = true
+	t.p.s.main(func() {
+		t.queued = false
+		t.layout()
+	})
+}
+
+// toolbarBox is the toolbar's flipped container; it draws nothing.
+type toolbarBox struct{}
+
+func (toolbarBox) Draw(appkit.Rect)       {}
+func (toolbarBox) MouseDown(appkit.Point) {}
+
+// layout places the groups in rows that fit beside "Running…" and sets
+// the toolbar's height to the rows used. Main thread; O(pickers).
+func (t *chartToolbar) layout() {
+	if t.laying {
+		return
+	}
+
+	t.laying = true
+	defer func() { t.laying = false }()
+
+	avail := appkit.ViewBounds(t.View).Size.Width - objc.Send[appkit.Size](t.running, "fittingSize").Width - toolbarGap
+	if avail <= 0 {
+		return
+	}
+
+	widths := make([]float64, len(t.groups))
+	for i, g := range t.groups {
+		widths[i] = min(objc.Send[appkit.Size](g, "fittingSize").Width, avail)
+	}
+
+	rows, xs := flowRows(widths, avail, toolbarGap)
+
+	for i, g := range t.groups {
+		y := float64(rows[i]) * (toolbarRowH + toolbarGap)
+		objc.Msg(g, "setFrame:", appkit.MakeRect(xs[i], y, widths[i], toolbarRowH))
+	}
+
+	n := float64(rows[len(rows)-1] + 1)
+	objc.Msg(t.height, "setConstant:", n*toolbarRowH+(n-1)*toolbarGap)
+}
+
+// sync shows "Running…" and rebuilds the pickers' menus when what they
+// depend on changed (the columns, the picks, the order, the X class) and
+// the tab is visible; a hidden tab rebuilds when it shows. Building is
+// O(columns) (at most maxPickerItems items a picker), so it stays off the
+// path of run updates that change nothing here.
+func (t *chartToolbar) sync() {
+	p := t.p
+	appkit.SetHidden(t.running, !p.life.Running())
+
+	picks, cols := p.effective()
+	key := toolbarKey{
+		ncols: len(cols), picks: fmt.Sprintf("%+v", picks), order: p.resolved.Picks.Order,
+		category: p.shown != nil && p.shown.X.Category, noChart: p.resolved.NoChart != "",
+	}
+
+	if len(cols) > 0 {
+		key.cols = &cols[0]
+	}
+
+	if t.built && key == t.key {
+		return
+	}
+
+	if !p.visible && t.built {
+		t.dirty = true
+
+		return
+	}
+
+	t.key, t.built, t.dirty = key, true, false
+	t.Syncs++
+	t.rebuild(picks, cols)
+	t.layout()
+}
+
+// rebuild fills the pickers from picks and cols.
+func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
+	p := t.p
+	menus := chartdata.MenusFor(picks, cols)
+	has := len(cols) > 0
+
+	kinds := make([]appkit.MenuItem, 0, len(chartKinds))
+	sel := 0
+
+	for i, k := range chartKinds {
+		kind := k.kind
+		kinds = append(kinds, appkit.MenuItem{Title: k.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Kind = kind }) }})
+
+		if k.kind == picks.Kind {
+			sel = i
+		}
+	}
+
+	appkit.SetPopUpMenu(t.Kind, kinds, sel)
+
+	xs, xsel := t.columnItems(menus.X, false, func(q *chartdata.Picks, name string) { q.X = name }, func(q *chartdata.Picks) { q.X = "" })
+	appkit.SetPopUpMenu(t.X, xs, xsel)
+
+	none := appkit.MenuItem{Title: "None", Run: func() { t.change(func(q *chartdata.Picks) { q.Breakdown = "" }) }}
+	bs, bsel := t.columnItems(menus.Breakdown, false, func(q *chartdata.Picks, name string) { q.Breakdown = name }, func(q *chartdata.Picks) { q.Breakdown = "" })
+	appkit.SetPopUpMenu(t.Breakdown, append([]appkit.MenuItem{none}, bs...), bsel+1)
+
+	ys, _ := t.columnItems(menus.Y, true, toggleY, func(*chartdata.Picks) {})
+	appkit.SetPopUpMenu(t.Y, append([]appkit.MenuItem{{Title: yTitle(picks.Y)}}, ys...), -1)
+
+	tip := "None"
+	if len(picks.Y) > 0 {
+		tip = strings.Join(picks.Y, ", ")
+	}
+
+	objc.Msg(t.Y, "setToolTip:", objc.String("Y: "+tip))
+
+	aggs := make([]appkit.MenuItem, 0, len(chartAggs))
+	for _, a := range chartAggs {
+		agg := a.agg
+		aggs = append(aggs, appkit.MenuItem{Title: a.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Agg = agg }) }})
+	}
+
+	appkit.SetPopUpMenu(t.Agg, aggs, int(picks.Agg))
+
+	category := p.shown != nil && p.shown.X.Category
+	orders := make([]appkit.MenuItem, 0, len(chartOrders))
+	osel := 0
+
+	for i, o := range chartOrders {
+		order := o.order
+		orders = append(orders, appkit.MenuItem{
+			Title: o.title, Disabled: o.byY && !category,
+			Run: func() { t.change(func(q *chartdata.Picks) { q.Order = order }) },
+		})
+
+		if o.order == p.resolved.Picks.Order && p.resolved.X >= 0 || p.resolved.NoChart != "" && o.order == picks.Order {
+			osel = i
+		}
+	}
+
+	appkit.SetPopUpMenu(t.Sort, orders, osel)
+
+	for _, b := range []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort} {
+		objc.Msg(b, "setEnabled:", has)
+	}
+}
+
+// yTitle is the Y pull-down's title: the picked names, or the first ones
+// and a count when there are more than two (the tooltip lists them all).
+func yTitle(y []string) string {
+	switch {
+	case len(y) == 0:
+		return "None"
+	case len(y) <= 2:
+		return strings.Join(y, ", ")
+	}
+
+	return fmt.Sprintf("%s +%d", y[0], len(y)-1)
+}
+
+// Pickers are the toolbar's pickers and "Running…", for smoke checks of
+// their place on screen.
+func (p *ChartPane) Pickers() (pickers []objc.ID, running, toolbar objc.ID) {
+	t := p.tb
+
+	return []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort}, t.running, t.View
+}
+
+// PickerSyncs counts the pickers' menu rebuilds (smoke checks).
+func (p *ChartPane) PickerSyncs() int { return p.tb.Syncs }
+
+func toggleY(q *chartdata.Picks, name string) {
+	if i := slices.Index(q.Y, name); i >= 0 {
+		q.Y = slices.Delete(slices.Clone(q.Y), i, i+1)
+	} else {
+		q.Y = append(slices.Clone(q.Y), name)
+	}
+}
+
+// columnItems are a column picker's items (at most maxPickerItems, then a
+// count of the rest) and the index of the picked one (-1 when none).
+// pick applies a chosen column; a missing picked column, titled
+// "✕ name (missing)", is removed for good with drop (Y: toggled off).
+func (t *chartToolbar) columnItems(items []chartdata.Item, checks bool,
+	pick func(*chartdata.Picks, string), drop func(*chartdata.Picks),
+) ([]appkit.MenuItem, int) {
+	out := make([]appkit.MenuItem, 0, min(len(items), maxPickerItems)+1)
+	sel := -1
+
+	for i, it := range items {
+		if i == maxPickerItems {
+			out = append(out, appkit.MenuItem{Title: fmt.Sprintf("%d more columns not listed", len(items)-i), Disabled: true})
+
+			break
+		}
+
+		name := it.Name
+		mi := appkit.MenuItem{Title: name, Disabled: !it.Usable && !it.Missing}
+
+		switch {
+		case it.Missing:
+			mi.Title, mi.Secondary = "✕ "+name+" (missing)", true
+			mi.Run = func() {
+				t.change(func(q *chartdata.Picks) {
+					if checks {
+						toggleY(q, name)
+					} else {
+						drop(q)
+					}
+				})
+			}
+		default:
+			mi.Run = func() { t.change(func(q *chartdata.Picks) { pick(q, name) }) }
+		}
+
+		if checks && it.Picked && !it.Missing {
+			mi.Checked = func() bool { return true }
+		}
+
+		if it.Picked && sel < 0 {
+			sel = len(out)
+		}
+
+		out = append(out, mi)
+	}
+
+	return out, sel
+}
+
+// change edits a copy of the effective picks (the automatic choice
+// becomes the user's picks with this one change) and applies it.
+func (t *chartToolbar) change(edit func(*chartdata.Picks)) {
+	q, _ := t.p.effective()
+	q.Y = slices.Clone(q.Y)
+	edit(&q)
+	t.p.setPicks(q)
+}
+
+// Menu implements appkit.CanvasMenuHandler: the chart's context menu,
+// with the app-wide series palette.
+func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
+	pals := colorscale.Palettes()
+	items := make([]appkit.MenuItem, 0, len(pals))
+	cur := p.palette()
+
+	for _, pal := range pals {
+		items = append(items, appkit.MenuItem{
+			Title:   pal.Title(),
+			Checked: func() bool { return pal == cur },
+			Run: func() {
+				if p.s != nil {
+					p.s.SetChartPalette(pal)
+				}
+			},
+		})
+	}
+
+	return []appkit.MenuItem{{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: items}}}
+}
+
+// SetChartPalette makes pal every chart's series palette, in every
+// window, and remembers it.
+func (a *App) SetChartPalette(pal colorscale.Palette) {
+	a.State.SetChartPalette(pal)
+
+	for _, w := range a.windows {
+		w.Chart.restyle()
+	}
+}
