@@ -10,6 +10,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 const chartMoreSQL = "SELECT order_id, created_at, customer, total FROM orders LIMIT 200"
@@ -224,5 +225,87 @@ func TestChartPaneHeatmap(t *testing.T) {
 
 	if lineShown {
 		t.Fatal("colour picker shown on a line")
+	}
+}
+
+// Log10 on a line of totals, one of them zero: the axis is logarithmic
+// and a note says values were skipped (bars, below, count them exactly);
+// the Scale picker is disabled for stacked bars and heatmaps, which draw
+// on a linear scale.
+func TestChartPaneLog10(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	picks := chartdata.Picks{X: "created_at", Y: []string{"total"}, Scale: chartdata.Log10}
+	c := chartPicked(t, s, picks)
+
+	var (
+		log     bool
+		notes   []string
+		enabled bool
+		dots    int
+	)
+
+	onMain(t, func() {
+		log = p.layout.y.Scale.Log
+		notes = p.Notes()
+		enabled = objc.Send[bool](p.ScalePicker(), "isEnabled")
+
+		x := c.Series[0].Points[0].X // the first total left after the zero
+		p.MouseMoved(appkit.Point{X: p.layout.xPos(c, x), Y: p.layout.plot.Origin.Y + 10})
+		dots = len(p.Hover().Dots)
+	})
+
+	if c.Scale != chartdata.Log10 || !log || !enabled {
+		t.Fatalf("scale %v, log axis %v, picker enabled %v", c.Scale, log, enabled)
+	}
+
+	// chartdata counts a line's skipped values once per pass over them
+	// (2 here): only the note's presence is checked.
+	if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, "Log scale skips ") }) {
+		t.Fatalf("notes %q", notes)
+	}
+
+	if dots != 1 {
+		t.Fatalf("%d hover dots at the first point", dots)
+	}
+
+	for _, kind := range []chartdata.Kind{chartdata.Stacked, chartdata.Heatmap, chartdata.Bar} {
+		picks.Kind, picks.X, picks.Breakdown = kind, "customer.name", "customer.tier"
+
+		var gen int
+
+		onMain(t, func() { _, gen = p.Built(); p.SetPicks(picks) })
+		waitChart(t, kind.String(), func() bool { c, g := p.Built(); return g > gen && c != nil && p.Settled() })
+
+		var (
+			scale  chartdata.Scale
+			title  string
+			tip    string
+			skips  bool
+			pickOn bool
+		)
+
+		onMain(t, func() {
+			c, _ := p.Built()
+			scale = c.Scale
+			b := p.ScalePicker()
+			pickOn = objc.Send[bool](b, "isEnabled")
+			title = objc.GoString(objc.Msg(b, "titleOfSelectedItem"))
+			tip = objc.GoString(objc.Msg(b, "toolTip"))
+			skips = slices.Contains(p.Notes(), "Log scale skips 1 zero or negative values")
+		})
+
+		want := kind == chartdata.Bar // the control: bars keep log10
+		if pickOn != want || (scale == chartdata.Log10) != want || (title == "Log10") != want {
+			t.Fatalf("%v: picker enabled %v, title %q, scale %v", kind, pickOn, title, scale)
+		}
+
+		if skips != want {
+			t.Fatalf("%v: log note %v (%q)", kind, skips, p.Notes())
+		}
+
+		if !want && !strings.Contains(tip, "not offered") {
+			t.Fatalf("%v: tooltip %q", kind, tip)
+		}
 	}
 }

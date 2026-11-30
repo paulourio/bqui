@@ -263,11 +263,17 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	return l
 }
 
-// yAxis lays out the Y axis over the plot height. Bars include zero.
-// Chain E adds the log10 scale here (c.Scale).
+// yAxis lays out the Y axis over the plot height: log10 when the chart
+// is on that scale (its domain is then positive, and bars rise from the
+// axis' bottom), else linear, with zero for bars.
 func (p *ChartPane) yAxis(c *chartdata.Chart, h float64) chart.Axis {
-	return chart.Linear(c.YDomain, chart.Space{ExtentPx: h, Vertical: true, LabelPx: p.textH},
-		chart.LinearOptions{IncludeZero: c.Kind != chartdata.Line, Nice: true, Format: c.AxisFormat()})
+	sp := chart.Space{ExtentPx: h, Vertical: true, LabelPx: p.textH}
+
+	if c.Scale == chartdata.Log10 {
+		return chart.Log10(c.YDomain, sp, chart.LogOptions{Nice: true, Format: c.AxisFormat()})
+	}
+
+	return chart.Linear(c.YDomain, sp, chart.LinearOptions{IncludeZero: c.Kind != chartdata.Line, Nice: true, Format: c.AxisFormat()})
 }
 
 // xAxis lays out a number or time X, flipped for a descending order.
