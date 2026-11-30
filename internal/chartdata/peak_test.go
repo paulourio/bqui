@@ -150,6 +150,31 @@ func bar4Int() (genGrid, Picks) {
 	return g, p
 }
 
+// bar32Dec is a bar of 32 NUMERIC Y over 20,000 DATE values.
+func bar32Dec() (genGrid, Picks) {
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	fs := []results.Field{{Name: "d", Type: results.TypeDate}}
+	p := Picks{Kind: Bar, X: "d"}
+
+	for j := range MaxY {
+		fs = append(fs, results.Field{Name: fmt.Sprintf("y%d", j), Type: results.TypeNumeric})
+		p.Y = append(p.Y, fmt.Sprintf("y%d", j))
+	}
+
+	g := newGenGrid(fs, 1024, func(i int64) []any {
+		row := []any{start.AddDate(0, 0, int(i%20_000)).Format(time.DateOnly)}
+		for j := range MaxY {
+			row = append(row, fmt.Sprintf("%d.%03d", (i+int64(j))%1000, i%1000))
+		}
+
+		return row
+	})
+	g.add(MaxRows)
+	g.Finish(nil)
+
+	return g, p
+}
+
 // barLongLabels has 10,000 X values and 10,000 breakdown values of about
 // 1 KiB each: label text dominates what the chart keeps.
 func barLongLabels() (genGrid, Picks) {
@@ -185,6 +210,7 @@ func TestChartPeakHeap(t *testing.T) {
 		{"heatmap, 32 Y", heatGrid32},
 		{"bar, 4 INT64 Y", bar4Int},
 		{"bar, labels of 1 KiB", barLongLabels},
+		{"bar, 32 NUMERIC Y, DATE X", bar32Dec},
 	}
 
 	for _, tc := range cases {
@@ -222,8 +248,10 @@ func TestChartPeakHeap(t *testing.T) {
 			t.Errorf("%s: retained %d, reserved %d", tc.name, retained, reserved)
 		}
 
-		if p.Kind == Bar && c.Rows.Charted != MaxRows {
-			t.Errorf("%s: charted %d of %d rows", tc.name, c.Rows.Charted, MaxRows)
+		// A bar keeps no line room: it charts every row its table can
+		// hold, all of them for 4 Y (decision #1).
+		if p.Kind == Bar && (c.Rows.Charted != tb.Cap() || len(p.Y) <= 4 && tb.Cap() != MaxRows) {
+			t.Errorf("%s: charted %d rows, Cap %d", tc.name, c.Rows.Charted, tb.Cap())
 		}
 
 		if c.Rows.MemoryCut {
