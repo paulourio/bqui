@@ -16,6 +16,10 @@ import (
 // each chunk. Rows are shared: fn must not keep or modify them. It is
 // proportional to to-from: call it off the main thread.
 //
+// The one uncached chunk is in neither the grid's cache budget nor any
+// caller's: at most one decoded chunk (a store's chunk size, 16,384
+// rows for Storage Read API results) per scan in progress.
+//
 // A store error is returned wrapped with the chunk number; the rows
 // visited before it stay visited and are counted.
 func (g *Grid) ScanRows(ctx context.Context, from, to int64, fn func(row []any) bool) (int64, error) {
