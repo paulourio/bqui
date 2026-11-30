@@ -91,12 +91,34 @@ func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayo
 		chart.Space{ExtentPx: plotH, Vertical: true, LabelPx: p.textH, GapPx: 2})
 
 	if a, ok := p.heatAnchors(); ok {
-		l.heatLegend = colorscale.Legend(heatMode(p.resolved.Picks.Heat), a, func(v float64) string { return chartValue(c, v) })
+		l.heatLegend = p.heatLegendText(c, a)
 	}
 
 	l.ok = true
 
 	return l
+}
+
+// heatLegend is a heatmap's legend text, kept for the chart and anchors
+// it was made for: chartdata's AnchorFormat reads every cell, so it is
+// built once per chart and colour mode, not on every layout.
+type heatLegend struct {
+	chart   *chartdata.Chart
+	mode    colorscale.Mode
+	anchors colorscale.Anchors
+	text    string
+}
+
+// heatLegendText is the legend of c's anchors a in the colour mode:
+// each anchor as AnchorFormat writes it (exact for a cell's value,
+// rounded with "≈" for a computed one).
+func (p *ChartPane) heatLegendText(c *chartdata.Chart, a colorscale.Anchors) string {
+	m := heatMode(p.resolved.Picks.Heat)
+	if p.heatLeg.chart != c || p.heatLeg.mode != m || p.heatLeg.anchors != a {
+		p.heatLeg = heatLegend{chart: c, mode: m, anchors: a, text: colorscale.Legend(m, a, c.AnchorFormat(a))}
+	}
+
+	return p.heatLeg.text
 }
 
 // cellRect is the canvas rect of row r's cell in group g.

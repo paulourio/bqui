@@ -236,7 +236,9 @@ func heatLegendWant(c *chartdata.Chart, m colorscale.Mode) string {
 		return "no cell values"
 	}
 
-	return colorscale.Legend(m, st.Anchors(m), func(v float64) string { return c.FormatY(0, v) })
+	a := st.Anchors(m)
+
+	return colorscale.Legend(m, a, c.AnchorFormat(a))
 }
 
 // chartHeatmap: the same picks as a heatmap, then in percentiles. The
@@ -400,7 +402,8 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 	h := r.HeatHover
 	rep.check("chart-heatmap", r.HeatCols == 5 && r.HeatRows == 3 && h.Active && h.Group == 2 && h.Row == 1 &&
 		len(h.Rows) == 1 && h.Names[0] == r.HeatWantName && h.Rows[0] == r.HeatWantValue && h.X == r.HeatWantX &&
-		r.HeatLegend == r.HeatWant && strings.HasPrefix(r.HeatLegend[0], "min = ") && strings.HasPrefix(r.HeatLegend[1], "p10 = "),
+		r.HeatLegend == r.HeatWant && strings.HasPrefix(r.HeatLegend[0], "min = ") && strings.HasPrefix(r.HeatLegend[1], "p10 = ") &&
+		strings.Contains(r.HeatLegend[0], "avg = ≈"),
 		"%d columns × %d rows %q; hover %q row %d %q = %q (want %q %q = %q); legends %q, want %q",
 		r.HeatCols, r.HeatRows, r.HeatRowNames, h.X, h.Row, h.Names, h.Rows, r.HeatWantX, r.HeatWantName, r.HeatWantValue,
 		r.HeatLegend, r.HeatWant)

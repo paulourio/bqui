@@ -159,7 +159,8 @@ func TestChartPaneHeatmap(t *testing.T) {
 		restyled = p.Frame()
 
 		legend = l.heatLegend
-		want = colorscale.Legend(colorscale.MinAvgMax, p.heat.Anchors(colorscale.MinAvgMax), func(v float64) string { return chartValue(c, v) })
+		a := p.heat.Anchors(colorscale.MinAvgMax)
+		want = colorscale.Legend(colorscale.MinAvgMax, a, c.AnchorFormat(a))
 
 		pickers, _, _ := p.Pickers()
 		heatShown = slices.Contains(pickers, p.HeatPicker())
@@ -186,7 +187,8 @@ func TestChartPaneHeatmap(t *testing.T) {
 		t.Fatalf("hover %+v", h)
 	}
 
-	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") {
+	// The mean is no cell's value: rounded, with "≈", not printed in full.
+	if legend == "" || legend != want || !strings.HasPrefix(legend, "min = ") || !strings.Contains(legend, "avg = ≈") {
 		t.Fatalf("legend %q, want %q", legend, want)
 	}
 
@@ -207,7 +209,8 @@ func TestChartPaneHeatmap(t *testing.T) {
 		layoutShell(s)
 		legend = p.layout.heatLegend
 		c, _ := p.Built()
-		want = colorscale.Legend(colorscale.Percentiles, p.heat.Anchors(colorscale.Percentiles), func(v float64) string { return chartValue(c, v) })
+		a := p.heat.Anchors(colorscale.Percentiles)
+		want = colorscale.Legend(colorscale.Percentiles, a, c.AnchorFormat(a))
 	})
 
 	if legend != want || !strings.HasPrefix(legend, "p10 = ") {

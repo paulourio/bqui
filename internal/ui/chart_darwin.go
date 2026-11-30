@@ -119,6 +119,7 @@ type ChartPane struct {
 	heat    colorscale.Stats
 	heatOK  bool
 	heatImg heatCache
+	heatLeg heatLegend
 
 	tickAt  time.Time
 	tickSeq int
@@ -466,7 +467,7 @@ func (p *ChartPane) clearChart() {
 
 	p.shown, p.lines, p.downsampled, p.resolved, p.paused = nil, nil, false, chartdata.Resolved{}, false
 	p.shownJob, p.deferred = app.ChartJob{}, ""
-	p.heat, p.heatOK = colorscale.Stats{}, false
+	p.heat, p.heatOK, p.heatLeg = colorscale.Stats{}, false, heatLegend{}
 	p.heatImg.release()
 	p.clearHover()
 }
