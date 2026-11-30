@@ -22,17 +22,19 @@ full license texts are vendored alongside the assets.
   embedded only for rendering the editor, under a private CSS family name.
   They are not sold separately.
 
-## Chart series palettes
+## Chart palettes
 
-The file `internal/colorscale/palette.go` holds colour values from three
-published palettes. No code or files from them are included. Colours below
-3:1 contrast against the plot background are darkened on the light theme
-and lightened on the dark theme.
+The files `internal/colorscale/palette.go` and `internal/theme/builtin.go`
+hold colour values from three published palettes. No code or files from
+them are included. The series colours keep the published values on both
+themes, except Okabe–Ito black, which the dark theme draws as light grey.
+A series colour below 3:1 contrast against the plot background is drawn
+with an edge in a darker or lighter shade of its hue. The default
+colour-scale stops are Tableau 10's green, yellow and red; the dark theme
+darkens them for white text.
 
-- Tableau 10, by Tableau Software. The values are as published in
-  d3-scale-chromatic `schemeTableau10`
-  (https://github.com/d3/d3-scale-chromatic), ISC License, Copyright
-  Mike Bostock.
+- Tableau 10, by Tableau Software, with the hex values Tableau publishes
+  for its default categorical palette.
 - Okabe–Ito, from Masataka Okabe and Kei Ito, "Color Universal Design
   (CUD): How to make figures and presentations that are friendly to
   colorblind people" (2008), https://jfly.uni-koeln.de/color/.
