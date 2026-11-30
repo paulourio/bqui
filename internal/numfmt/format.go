@@ -2,9 +2,16 @@ package numfmt
 
 import "fmt"
 
-// Format renders n. It fails only for an invalid spec (ErrSpec) or text
-// over MaxOutputBytes (ErrTooLong), and never panics.
+// Format renders n in EnUS. It fails only for an invalid spec (ErrSpec)
+// or text over MaxOutputBytes (ErrTooLong), and never panics.
 func (s Spec) Format(n Value) (string, error) {
+	s.loc = EnUS
+
+	return s.format(n)
+}
+
+// format renders n in s.loc, which the caller has validated.
+func (s Spec) format(n Value) (string, error) {
 	if err := s.Validate(); err != nil {
 		return "", err
 	}
@@ -62,12 +69,12 @@ func (s Spec) fixedOr(d decimal, auto int) (string, bool) {
 	if dec, ok := s.Decimals(); ok {
 		r := d.round(dec)
 
-		return r.positional(dec, dec, s.Grouping()), r.negative()
+		return s.pos(r, dec, dec), r.negative()
 	}
 
 	r := d.round(auto).trimFrac()
 
-	return r.positional(r.fracDigits(), -1, s.Grouping()), r.negative()
+	return s.pos(r, r.fracDigits(), -1), r.negative()
 }
 
 func (s Spec) number(n Value, d decimal) (string, bool) {
@@ -76,15 +83,15 @@ func (s Spec) number(n Value, d decimal) (string, bool) {
 	}
 
 	if n.sciFloat() {
-		return d.sci(-1), d.negative()
+		return s.sci(d, -1), d.negative()
 	}
 
 	t := d.trimFrac()
 	if t.fracDigits() > MaxDecimals {
-		return t.sci(-1), t.negative()
+		return s.sci(t, -1), t.negative()
 	}
 
-	return t.positional(t.fracDigits(), -1, s.Grouping()), t.negative()
+	return s.pos(t, t.fracDigits(), -1), t.negative()
 }
 
 func (s Spec) percent(d decimal) (string, bool) {
@@ -106,5 +113,14 @@ func (s Spec) currency(d decimal) (string, bool) {
 		sym += " "
 	}
 
-	return sym + r.positional(dec, dec, s.Grouping()), r.negative()
+	return sym + s.pos(r, dec, dec), r.negative()
 }
+
+// pos renders |d| in positional notation with s's locale and grouping;
+// see decimal.positional.
+func (s Spec) pos(d decimal, decimals, sciFrac int) string {
+	return d.positional(decimals, sciFrac, s.loc, s.Grouping())
+}
+
+// sci renders |d| in scientific notation with s's decimal separator.
+func (s Spec) sci(d decimal, frac int) string { return d.sci(frac, s.loc.Decimal) }

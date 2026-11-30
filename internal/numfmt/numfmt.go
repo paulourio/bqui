@@ -3,11 +3,14 @@
 // values BigQuery delivers (INT64, FLOAT64, and NUMERIC or BIGNUMERIC as
 // decimal strings). Arithmetic is exact: INT64 never passes through
 // float64 and decimal strings are rounded on their digits, half away from
-// zero like BigQuery's ROUND. Output is fixed en-US style.
+// zero like BigQuery's ROUND. Format writes en-US separators; FormatIn
+// takes a Locale with the decimal and grouping separators and the grouping
+// sizes of a region.
 //
 // Every input is bounded: decimal strings by MaxDecimalBytes and
 // MaxExponent, fixed decimals by MaxDecimals, currency symbols by
-// MaxSymbolBytes, and the formatted text by MaxOutputBytes. A value over a
+// MaxSymbolBytes, separators by MaxSeparatorBytes, and the formatted text
+// by MaxOutputBytes. A value over a
 // bound is an error that names the limit, never a silent cut.
 package numfmt
 

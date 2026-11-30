@@ -55,6 +55,9 @@ type Spec struct {
 	// display units); see ForTicks.
 	tickSci   bool
 	tickPlace int
+	// loc is set only on the copy a call to format renders with; specs
+	// callers hold keep the zero value, so equal specs compare equal.
+	loc Locale
 }
 
 // Number formats plain numbers. Automatic decimals show the value
