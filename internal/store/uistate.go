@@ -51,13 +51,15 @@ type ObjectKey struct {
 }
 
 // ResultsRef locates results to reopen: a finished job, or a previewed
-// table (JobID empty).
+// table (JobID empty). FileID is the query file a job ran from, when
+// known, so its column styles come back with it.
 type ResultsRef struct {
 	Project  string `json:"project"`
 	Location string `json:"location,omitempty"`
 	JobID    string `json:"jobId,omitempty"`
 	Dataset  string `json:"dataset,omitempty"`
 	Table    string `json:"table,omitempty"`
+	FileID   string `json:"fileId,omitempty"`
 }
 
 const (

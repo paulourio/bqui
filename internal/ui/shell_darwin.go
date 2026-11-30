@@ -148,6 +148,7 @@ type Shell struct {
 	sideViews    []objc.ID
 	recorded     map[int]bool         // run IDs already recorded
 	runFiles     map[int]string       // file ID a run started from, by run ID
+	resultsFile  shownFile            // file ID of the run the results show
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 
 	themeColors []objc.ID

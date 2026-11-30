@@ -588,14 +588,16 @@ func ObjectFromKey(k store.ObjectKey) (ObjectInfo, bool) {
 
 // ResultsRefOf locates a finished run's results for the saved layout: a
 // job's results, or a previewed table. false if there is nothing to reopen.
-func ResultsRefOf(s RunSnapshot) (store.ResultsRef, bool) {
+// fileID is the query file a job's results belong to ("" when none); a
+// preview has none.
+func ResultsRefOf(s RunSnapshot, fileID string) (store.ResultsRef, bool) {
 	if s.State != RunDone {
 		return store.ResultsRef{}, false
 	}
 
 	switch {
 	case s.Job != nil && (s.Kind == RunKindQuery || s.Kind == RunKindJob):
-		return store.ResultsRef{Project: s.Job.Project, Location: s.Job.Location, JobID: s.Job.JobID}, true
+		return store.ResultsRef{Project: s.Job.Project, Location: s.Job.Location, JobID: s.Job.JobID, FileID: fileID}, true
 	case s.Kind == RunKindPreview && s.ResultTable != nil:
 		t := s.ResultTable
 
