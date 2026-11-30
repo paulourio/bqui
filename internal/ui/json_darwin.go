@@ -67,6 +67,7 @@ func newJSONPane(s *Shell) *JSONPane {
 				p.inspect(rows[0])
 			}
 		},
+		OnReclick: p.reinspect,
 		OnCommandScroll: func(dy float64, precise bool) {
 			if p.OnZoomScroll != nil {
 				p.OnZoomScroll(wheelPoints(dy, precise))
@@ -364,6 +365,18 @@ func (p *JSONPane) inspect(i int) {
 	if row, err := p.grid.Row(int64(i)); err == nil {
 		p.s.Inspector.ShowRowJSON(p.grid.Fields(), row, int64(i))
 	}
+}
+
+// reinspect shows row i in the inspector again after a click on the row
+// that was already selected (the selection did not change). When the
+// inspector still shows that row, nothing is rebuilt and it keeps its
+// scroll position.
+func (p *JSONPane) reinspect(i int) {
+	if p.s == nil || p.s.Inspector == nil || p.s.Inspector.ShowsResultRow(int64(i)) {
+		return
+	}
+
+	p.inspect(i)
 }
 
 func (p *JSONPane) copyRows(rows []int) string {
