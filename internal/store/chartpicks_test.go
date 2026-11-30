@@ -1,0 +1,412 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func savePicks(t *testing.T, db *DB, fileID, data string, at time.Time, lim ChartPicksLimits) {
+	t.Helper()
+
+	if err := db.SaveChartPicks(context.Background(), fileID, "lib", []byte(data), at, lim); err != nil {
+		t.Fatalf("SaveChartPicks(%s): %v", fileID, err)
+	}
+}
+
+func loadPicks(t *testing.T, db *DB, fileID string) (ChartPicks, bool) {
+	t.Helper()
+
+	p, ok, err := db.LoadChartPicks(context.Background(), fileID)
+	if err != nil {
+		t.Fatalf("LoadChartPicks(%s): %v", fileID, err)
+	}
+
+	return p, ok
+}
+
+func picksCount(t *testing.T, db *DB) int {
+	t.Helper()
+
+	var n int
+	if err := db.db.QueryRowContext(context.Background(), `SELECT count(*) FROM chart_picks`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+
+	return n
+}
+
+// seedPicks inserts n records f0…f(n-1) of library lib in one
+// transaction, record i last used at base+i ms.
+func seedPicks(t *testing.T, db *DB, lib string, n int, base time.Time) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range n {
+		at := base.Add(time.Duration(i) * time.Millisecond)
+		if err := putChartPicks(ctx, tx, fmt.Sprintf("f%d", i), lib, []byte("{}"), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChartPicksMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prev := migrationIndex(t, "CREATE TABLE chart_picks")
+	for _, stmt := range schema[:prev] {
+		if _, err = old.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err = old.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, prev)); err != nil {
+		t.Fatal(err)
+	}
+
+	oldDB := &DB{db: old}
+	if err = oldDB.SaveTab(ctx, Tab{ID: "t", Title: "T", SQL: "SELECT 2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Negative control: the old schema has no chart_picks table.
+	if err = oldDB.SaveChartPicks(ctx, "f", "lib", []byte("{}"), testAt, DefaultChartPicksLimits); err == nil ||
+		!strings.Contains(err.Error(), "no such table") {
+		t.Fatalf("old schema: %v", err)
+	}
+
+	_ = old.Close()
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var version int
+	if err := db.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != len(schema) {
+		t.Fatalf("version %d, %v", version, err)
+	}
+
+	if tabs, err := db.Tabs(ctx); err != nil || len(tabs) != 1 {
+		t.Fatalf("tabs = %v, %v", tabs, err)
+	}
+
+	savePicks(t, db, "f", `{"x":"a"}`, testAt, DefaultChartPicksLimits)
+
+	if p, ok := loadPicks(t, db, "f"); !ok || string(p.Data) != `{"x":"a"}` {
+		t.Fatalf("after migration: %+v %v", p, ok)
+	}
+}
+
+func TestChartPicksRoundTrip(t *testing.T) {
+	db, _ := openTest(t)
+
+	if _, ok := loadPicks(t, db, "f"); ok {
+		t.Fatal("picks before any save")
+	}
+
+	savePicks(t, db, "f", `{"y":["revenue"]}`, testAt, DefaultChartPicksLimits)
+
+	p, ok := loadPicks(t, db, "f")
+	if !ok || p.FileID != "f" || p.Library != "lib" || string(p.Data) != `{"y":["revenue"]}` ||
+		!p.Updated.Equal(testAt) || !p.LastUsed.Equal(testAt) || !p.GoneSince.IsZero() {
+		t.Fatalf("loaded %+v, %v", p, ok)
+	}
+
+	later := testAt.Add(time.Minute)
+	savePicks(t, db, "f", `{}`, later, DefaultChartPicksLimits)
+
+	if p, _ := loadPicks(t, db, "f"); string(p.Data) != `{}` || !p.Updated.Equal(later) {
+		t.Fatalf("after update %+v", p)
+	}
+
+	if err := db.DeleteChartPicks(context.Background(), "f"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := loadPicks(t, db, "f"); ok {
+		t.Fatal("picks after delete")
+	}
+}
+
+// TestChartPicksSizeCap saves exactly MaxChartPicksBytes (kept) and one
+// byte more (refused, the previous record intact).
+func TestChartPicksSizeCap(t *testing.T) {
+	db, _ := openTest(t)
+	at := bytes.Repeat([]byte("a"), MaxChartPicksBytes)
+
+	if err := db.SaveChartPicks(context.Background(), "f", "lib", at, testAt, DefaultChartPicksLimits); err != nil {
+		t.Fatalf("at the cap: %v", err)
+	}
+
+	over := bytes.Repeat([]byte("b"), MaxChartPicksBytes+1)
+
+	err := db.SaveChartPicks(context.Background(), "f", "lib", over, testAt.Add(time.Second), DefaultChartPicksLimits)
+	if !errors.Is(err, ErrChartPicksTooLarge) {
+		t.Fatalf("over the cap: %v", err)
+	}
+
+	if p, _ := loadPicks(t, db, "f"); !bytes.Equal(p.Data, at) || !p.Updated.Equal(testAt) {
+		t.Fatalf("previous record changed: %d bytes, updated %v", len(p.Data), p.Updated)
+	}
+}
+
+func TestSaveChartPicksClearsGone(t *testing.T) {
+	db, _ := openTest(t)
+	savePicks(t, db, "f", "{}", testAt, DefaultChartPicksLimits)
+
+	if _, err := db.db.ExecContext(context.Background(), `UPDATE chart_picks SET gone_since = 1`); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, _ := loadPicks(t, db, "f"); p.GoneSince.IsZero() {
+		t.Fatal("control: gone mark not set")
+	}
+
+	savePicks(t, db, "f", "{}", testAt, DefaultChartPicksLimits)
+
+	if p, _ := loadPicks(t, db, "f"); !p.GoneSince.IsZero() {
+		t.Fatalf("gone since %v after save", p.GoneSince)
+	}
+}
+
+// TestChartPicksLRU fills the table to MaxRecords (no eviction), then the
+// next save evicts exactly the least recently used record.
+func TestChartPicksLRU(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	seedPicks(t, db, "lib", lim.MaxRecords-1, testAt)
+	savePicks(t, db, "new1", "{}", testAt.Add(time.Hour), lim)
+
+	if n := picksCount(t, db); n != lim.MaxRecords {
+		t.Fatalf("at the cap: %d records", n)
+	}
+
+	savePicks(t, db, "new2", "{}", testAt.Add(2*time.Hour), lim)
+
+	if n := picksCount(t, db); n != lim.MaxRecords {
+		t.Fatalf("over the cap: %d records", n)
+	}
+
+	if _, ok := loadPicks(t, db, "f0"); ok {
+		t.Fatal("least recently used record kept")
+	}
+
+	if _, ok := loadPicks(t, db, "f1"); !ok {
+		t.Fatal("second oldest evicted too")
+	}
+}
+
+// TestChartPicksTouchSavesFromEviction touches the oldest record; the
+// next eviction takes the second oldest instead.
+func TestChartPicksTouchSavesFromEviction(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	lim.MaxRecords = 3
+	db, _ := openTest(t)
+
+	seedPicks(t, db, "lib", 3, testAt)
+
+	if err := db.TouchChartPicks(context.Background(), "f0", testAt.Add(2*time.Hour), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	savePicks(t, db, "new", "{}", testAt.Add(3*time.Hour), lim)
+
+	if _, ok := loadPicks(t, db, "f0"); !ok {
+		t.Fatal("touched record evicted")
+	}
+
+	if _, ok := loadPicks(t, db, "f1"); ok {
+		t.Fatal("oldest untouched record kept")
+	}
+}
+
+// TestChartPicksSavedNeverEvicted saves a record with an old time, so it
+// is the least recently used one, yet it stays.
+func TestChartPicksSavedNeverEvicted(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	lim.MaxRecords = 2
+	db, _ := openTest(t)
+
+	seedPicks(t, db, "lib", 2, testAt)
+	savePicks(t, db, "old", "{}", testAt.Add(-time.Hour), lim)
+
+	if _, ok := loadPicks(t, db, "old"); !ok {
+		t.Fatal("the saved record was evicted")
+	}
+
+	if n := picksCount(t, db); n != 2 {
+		t.Fatalf("%d records", n)
+	}
+
+	// MaxRecords 0 leaves only the saved record.
+	lim.MaxRecords = 0
+	savePicks(t, db, "only", "{}", testAt, lim)
+
+	if n := picksCount(t, db); n != 1 {
+		t.Fatalf("MaxRecords 0: %d records", n)
+	}
+}
+
+// TestChartPicksEvictInBatches evicts more rows than one batch.
+func TestChartPicksEvictInBatches(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	lim.MaxRecords, lim.Batch = 2, 2
+	db, _ := openTest(t)
+
+	seedPicks(t, db, "lib", 7, testAt)
+	savePicks(t, db, "new", "{}", testAt.Add(time.Hour), lim)
+
+	if n := picksCount(t, db); n != 2 {
+		t.Fatalf("%d records", n)
+	}
+
+	for _, id := range []string{"f6", "new"} {
+		if _, ok := loadPicks(t, db, id); !ok {
+			t.Errorf("%s evicted", id)
+		}
+	}
+}
+
+func TestTouchChartPicks(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+	savePicks(t, db, "f", "{}", testAt, DefaultChartPicksLimits)
+
+	within := testAt.Add(time.Hour - time.Millisecond)
+	if err := db.TouchChartPicks(ctx, "f", within, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, _ := loadPicks(t, db, "f"); !p.LastUsed.Equal(testAt) {
+		t.Fatalf("within every: last used %v", p.LastUsed)
+	}
+
+	after := testAt.Add(time.Hour + time.Millisecond)
+	if err := db.TouchChartPicks(ctx, "f", after, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, _ := loadPicks(t, db, "f"); !p.LastUsed.Equal(after) || !p.Updated.Equal(testAt) {
+		t.Fatalf("after every: last used %v, updated %v", p.LastUsed, p.Updated)
+	}
+
+	if err := db.TouchChartPicks(ctx, "missing", after, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := loadPicks(t, db, "missing"); ok {
+		t.Fatal("touch created a record")
+	}
+}
+
+func TestTouchChartPicksClearsGone(t *testing.T) {
+	db, _ := openTest(t)
+	savePicks(t, db, "f", "{}", testAt, DefaultChartPicksLimits)
+
+	if _, err := db.db.ExecContext(context.Background(), `UPDATE chart_picks SET gone_since = 1`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Within every: last used stays, the gone mark goes.
+	if err := db.TouchChartPicks(context.Background(), "f", testAt, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	if p, _ := loadPicks(t, db, "f"); !p.GoneSince.IsZero() || !p.LastUsed.Equal(testAt) {
+		t.Fatalf("after touch %+v", p)
+	}
+}
+
+func TestCopyChartPicks(t *testing.T) {
+	ctx := context.Background()
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+
+	ok, err := db.CopyChartPicks(ctx, "missing", "to", "lib", testAt, lim)
+	if err != nil || ok {
+		t.Fatalf("from a missing record: %v, %v", ok, err)
+	}
+
+	if picksCount(t, db) != 0 {
+		t.Fatal("copy from a missing record wrote")
+	}
+
+	savePicks(t, db, "from", `{"a":1}`, testAt, lim)
+	savePicks(t, db, "to", `{"b":2}`, testAt, lim)
+
+	later := testAt.Add(time.Minute)
+	if ok, err = db.CopyChartPicks(ctx, "from", "to", "lib2", later, lim); err != nil || !ok {
+		t.Fatalf("copy: %v, %v", ok, err)
+	}
+
+	p, _ := loadPicks(t, db, "to")
+	if string(p.Data) != `{"a":1}` || p.Library != "lib2" || !p.LastUsed.Equal(later) {
+		t.Fatalf("copied %+v", p)
+	}
+
+	if p, _ := loadPicks(t, db, "from"); string(p.Data) != `{"a":1}` {
+		t.Fatalf("source changed: %+v", p)
+	}
+
+	// Evicts like Save: the copy is kept, the least recently used goes.
+	lim.MaxRecords = 2
+	if ok, err = db.CopyChartPicks(ctx, "from", "third", "lib", later, lim); err != nil || !ok {
+		t.Fatalf("copy over the cap: %v, %v", ok, err)
+	}
+
+	if n := picksCount(t, db); n != 2 {
+		t.Fatalf("%d records after copy over the cap", n)
+	}
+
+	if _, ok := loadPicks(t, db, "third"); !ok {
+		t.Fatal("copy evicted")
+	}
+
+	if _, ok := loadPicks(t, db, "from"); ok {
+		t.Fatal("least recently used record kept")
+	}
+}
+
+func TestClearChartPicks(t *testing.T) {
+	db, _ := openTest(t)
+	seedPicks(t, db, "lib", 3, testAt)
+	savePicks(t, db, "o", "{}", testAt, DefaultChartPicksLimits)
+	seedPicks(t, db, "other", 1, testAt.Add(time.Hour)) // replaces f0 in another library
+
+	if picksCount(t, db) != 4 {
+		t.Fatal("control: records not saved")
+	}
+
+	if err := db.ClearChartPicks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := picksCount(t, db); n != 0 {
+		t.Fatalf("%d records after clear", n)
+	}
+}

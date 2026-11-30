@@ -91,6 +91,16 @@ var schema = []string{
 	`DROP TABLE view_states`,
 	`ALTER TABLE view_states_by_window RENAME TO view_states`,
 	`CREATE INDEX view_states_file ON view_states(file_id, updated)`,
+	// Charts: the picks (opaque JSON) saved per query file ID.
+	`CREATE TABLE chart_picks (
+		file_id TEXT PRIMARY KEY,
+		library TEXT NOT NULL,
+		updated INTEGER NOT NULL,
+		last_used INTEGER NOT NULL,
+		gone_since INTEGER NOT NULL DEFAULT 0,
+		data BLOB NOT NULL
+	)`,
+	`CREATE INDEX chart_picks_used ON chart_picks(last_used)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
