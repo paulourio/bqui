@@ -35,8 +35,11 @@ type TableOptions struct {
 	// Copy returns the text for ⌘C / Edit ▸ Copy given the selected rows.
 	Copy func(rows []int) string
 	// Menu builds the context menu for the clicked row and column (-1 if none).
-	Menu      func(row int, column string) []MenuItem
-	RowHeight float64
+	Menu func(row int, column string) []MenuItem
+	// HeaderMenu, if set, builds the menu of a right-click on a column's
+	// title; nil or no items shows none.
+	HeaderMenu func(column string) []MenuItem
+	RowHeight  float64
 	// OnDoubleClick receives the double-clicked row.
 	OnDoubleClick func(row int)
 	// OnSelect receives the selected rows after the selection changes.
@@ -80,6 +83,9 @@ type Table struct {
 
 	// fontSize is the table's own cell font size (0: the grid font size).
 	fontSize float64
+
+	// headerMenu is the column-title menu (HeaderMenu; owned by View).
+	headerMenu objc.ID
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -539,6 +545,10 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 		objc.Msg(menu, "setDelegate:", ctl)
 		objc.Msg(t.View, "setMenu:", menu)
 		objc.Release(menu)
+	}
+
+	if opts.HeaderMenu != nil {
+		t.installHeaderMenu()
 	}
 
 	if opts.OnDoubleClick != nil {
