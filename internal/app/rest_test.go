@@ -12,7 +12,7 @@ import (
 )
 
 // TestRESTFirstPageNotRetained checks the published result drops the
-// first page's generic JSON rows, for inline and paged results alike.
+// first page's raw JSON rows, for inline and paged results alike.
 func TestRESTFirstPageNotRetained(t *testing.T) {
 	rn, _ := newTestRunner(t)
 
@@ -24,8 +24,8 @@ func TestRESTFirstPageNotRetained(t *testing.T) {
 			t.Fatalf("%s: snapshot = %+v", sql, s)
 		}
 
-		if s.Result.Rows != nil {
-			t.Errorf("%s: Result.Rows keeps %d first-page rows", sql, len(s.Result.Rows))
+		if s.Result.RawRows != nil {
+			t.Errorf("%s: Result.RawRows keeps %d bytes of the first page", sql, len(s.Result.RawRows))
 		}
 
 		if s.Result.Schema == nil || s.Result.TotalRows == 0 {

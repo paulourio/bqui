@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	bigquery "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/option"
 )
 
@@ -107,6 +108,33 @@ func newStreamClient(t *testing.T, f *streamBQ) *Client {
 	return c
 }
 
+// firstPage decodes the result's raw first page, checking it against the
+// generic decode of the same JSON (encoding/json, then DecodeRows).
+func firstPage(t *testing.T, res *QueryResult) [][]any {
+	t.Helper()
+
+	got, err := DecodeRowsJSON(res.Schema.Fields, res.RawRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.RawRows == nil {
+		return got
+	}
+
+	var generic []*bigquery.TableRow
+	if err = json.Unmarshal(res.RawRows, &generic); err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := DecodeRows(res.Schema.Fields, generic)
+	if err != nil || !sameRows(got, want) {
+		t.Fatalf("raw first page %#v, generic %#v (%v)", got, want, err)
+	}
+
+	return got
+}
+
 func withInlineRowsWait(t *testing.T, d time.Duration) {
 	t.Helper()
 
@@ -135,8 +163,8 @@ func TestQuerySkipsSlowJobRows(t *testing.T) {
 		t.Fatalf("Query waited %v for rows it skips", d)
 	}
 
-	if !res.RowsSkipped || len(res.Rows) != 0 || res.TotalRows != 1 {
-		t.Fatalf("skipped = %v, rows = %d, total = %d", res.RowsSkipped, len(res.Rows), res.TotalRows)
+	if !res.RowsSkipped || res.RawRows != nil || len(firstPage(t, res)) != 0 || res.TotalRows != 1 {
+		t.Fatalf("skipped = %v, rows = %d, total = %d", res.RowsSkipped, len(firstPage(t, res)), res.TotalRows)
 	}
 
 	if res.Destination == nil || res.Destination.Table != "anon_s" || res.Statement != "SELECT" ||
@@ -160,8 +188,8 @@ func TestQuerySkipsPartialJobPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if d := time.Since(start); d > 5*time.Second || !res.RowsSkipped || len(res.Rows) != 0 {
-		t.Fatalf("after %v: skipped = %v, rows = %d", d, res.RowsSkipped, len(res.Rows))
+	if d := time.Since(start); d > 5*time.Second || !res.RowsSkipped || len(firstPage(t, res)) != 0 {
+		t.Fatalf("after %v: skipped = %v, rows = %d", d, res.RowsSkipped, len(firstPage(t, res)))
 	}
 }
 
@@ -178,8 +206,8 @@ func TestQueryKeepsFastJobRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if res.RowsSkipped || len(res.Rows) != 3 || res.QueryID != "q_s" || res.BytesProc != 5 {
-		t.Fatalf("skipped = %v, rows = %d, result = %+v", res.RowsSkipped, len(res.Rows), res)
+	if res.RowsSkipped || len(firstPage(t, res)) != 3 || res.QueryID != "q_s" || res.BytesProc != 5 {
+		t.Fatalf("skipped = %v, rows = %d, result = %+v", res.RowsSkipped, len(firstPage(t, res)), res)
 	}
 }
 
@@ -196,8 +224,8 @@ func TestQueryReadsJoblessRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if res.Job != nil || res.RowsSkipped || len(res.Rows) != 3 {
-		t.Fatalf("job = %v, skipped = %v, rows = %d", res.Job, res.RowsSkipped, len(res.Rows))
+	if res.Job != nil || res.RowsSkipped || len(firstPage(t, res)) != 3 {
+		t.Fatalf("job = %v, skipped = %v, rows = %d", res.Job, res.RowsSkipped, len(firstPage(t, res)))
 	}
 }
 
@@ -213,8 +241,8 @@ func TestQueryReadsJobRowsByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if res.RowsSkipped || len(res.Rows) != 2 {
-		t.Fatalf("skipped = %v, rows = %d", res.RowsSkipped, len(res.Rows))
+	if res.RowsSkipped || len(firstPage(t, res)) != 2 {
+		t.Fatalf("skipped = %v, rows = %d", res.RowsSkipped, len(firstPage(t, res)))
 	}
 }
 

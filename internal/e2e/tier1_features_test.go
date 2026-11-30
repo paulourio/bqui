@@ -180,7 +180,7 @@ func TestTier1F1NestedFieldsOffline(t *testing.T) {
 		}
 
 		fields := results.FieldsFromREST(res.Schema.Fields)
-		decoded, err := bq.DecodeRows(res.Schema.Fields, res.Rows)
+		decoded, err := bq.DecodeRowsJSON(res.Schema.Fields, res.RawRows)
 		if err != nil {
 			t.Fatalf("DecodeRows: %v", err)
 		}
@@ -319,12 +319,22 @@ func TestTier1F2LiveBQContractOffline(t *testing.T) {
 		schema := &bigquery.TableSchema{Fields: ds.restFields}
 		dest := &bq.TableRef{Project: "p", Dataset: "_anon", Table: "t1"}
 
+		allRows, err := bq.EncodeRows(ds.restRows)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		firstRow, err := bq.EncodeRows(ds.restRows[:1])
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		inlineBE := &mockQueryBackend{
 			result: &bq.QueryResult{
 				Statement: "SELECT",
 				Schema:    schema,
 				TotalRows: uint64(len(ds.restRows)),
-				Rows:      ds.restRows,
+				RawRows:   allRows,
 			},
 		}
 		storageBE := &mockQueryBackend{
@@ -332,7 +342,7 @@ func TestTier1F2LiveBQContractOffline(t *testing.T) {
 				Statement:   "SELECT",
 				Schema:      schema,
 				TotalRows:   uint64(len(ds.restRows)),
-				Rows:        ds.restRows[:1], // fewer than TotalRows -> triggers storage path
+				RawRows:     firstRow, // fewer than TotalRows -> triggers storage path
 				Destination: dest,
 			},
 		}
@@ -400,13 +410,19 @@ func TestTier1F2LiveBQContractOffline(t *testing.T) {
 
 		ds := buildGithubNestedSubsetDataset(t)
 		jobRef := &bq.JobRef{Project: "p", JobID: "j1", Location: "US"}
+
+		firstRow, err := bq.EncodeRows(ds.restRows[:1])
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		be := &mockQueryBackend{
 			result: &bq.QueryResult{
 				Job:       jobRef,
 				Statement: "SELECT",
 				Schema:    &bigquery.TableSchema{Fields: ds.restFields},
 				TotalRows: 2,
-				Rows:      ds.restRows[:1],
+				RawRows:   firstRow,
 				PageToken: "page2",
 			},
 			pages: map[string]*bigquery.GetQueryResultsResponse{

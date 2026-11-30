@@ -401,7 +401,7 @@ func TestTier2F2RunnerAndRefBoundaries(t *testing.T) {
 				Statement: "SELECT",
 				Schema:    &bigquery.TableSchema{Fields: ds.restFields},
 				TotalRows: 0,
-				Rows:      nil,
+				RawRows:   nil,
 			},
 		}
 
@@ -436,7 +436,7 @@ func TestTier2F2RunnerAndRefBoundaries(t *testing.T) {
 				Statement: "SELECT",
 				Schema:    &bigquery.TableSchema{Fields: ds.restFields},
 				TotalRows: 10,
-				Rows:      ds.restRows[:1],
+				RawRows:   encodeRows(t, ds.restRows[:1]),
 				PageToken: "next",
 			},
 			pages: map[string]*bigquery.GetQueryResultsResponse{
@@ -466,7 +466,7 @@ func TestTier2F2RunnerAndRefBoundaries(t *testing.T) {
 				Statement:   "SELECT",
 				Schema:      &bigquery.TableSchema{Fields: ds.restFields},
 				TotalRows:   4,
-				Rows:        ds.restRows[:1],
+				RawRows:     encodeRows(t, ds.restRows[:1]),
 				Destination: &bq.TableRef{Project: "p", Dataset: "d", Table: "t"},
 			},
 		}

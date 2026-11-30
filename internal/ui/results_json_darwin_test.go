@@ -78,10 +78,15 @@ type stubQueryBackend struct {
 }
 
 func (b *stubQueryBackend) Query(_ context.Context, _ bq.QueryRequest) (*bq.QueryResult, error) {
+	raw, err := bq.EncodeRows(b.rows)
+	if err != nil {
+		return nil, err
+	}
+
 	return &bq.QueryResult{
 		Statement: "SELECT",
 		Schema:    b.schema,
-		Rows:      b.rows,
+		RawRows:   raw,
 		TotalRows: uint64(len(b.rows)),
 	}, nil
 }

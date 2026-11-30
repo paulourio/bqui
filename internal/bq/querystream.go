@@ -33,11 +33,14 @@ const maxErrorBodyBytes = 1 << 20
 // response that names a job are dropped when they cannot be the whole
 // result (totalRows beyond maxRows) or take longer than inlineRowsWait;
 // skipped reports that. Jobless responses are always read in full: their
-// rows exist nowhere else.
-func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.QueryRequest, skipJobRows bool) (resp *bigquery.QueryResponse, skipped bool, err error) {
+// rows exist nowhere else. The rows come back raw (rawRows, the "rows"
+// array as sent, nil when absent or skipped), never in resp.Rows.
+func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.QueryRequest, skipJobRows bool) (
+	resp *bigquery.QueryResponse, rawRows []byte, skipped bool, err error,
+) {
 	body, err := json.Marshal(qr)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 
 	rctx, cancel := context.WithCancel(ctx)
@@ -46,7 +49,7 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost,
 		googleapi.ResolveRelative(c.svc.BasePath, "projects/{+projectId}/queries")+"?alt=json&prettyPrint=false", bytes.NewReader(body))
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 
 	googleapi.Expand(req.URL, map[string]string{"projectId": project})
@@ -56,10 +59,10 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 	res, err := c.raw.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return nil, nil, false, ctx.Err()
 		}
 
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	defer func() { _ = res.Body.Close() }()
 
@@ -68,30 +71,34 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 		// can send any amount, so read at most maxErrorBodyBytes.
 		slurp, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBodyBytes))
 
-		return nil, false, googleapi.CheckResponseWithBody(res, slurp)
+		return nil, nil, false, googleapi.CheckResponseWithBody(res, slurp)
 	}
 
-	resp, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, cancel)
+	resp, rawRows, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, cancel)
 	if err != nil && ctx.Err() != nil {
-		return nil, false, ctx.Err()
+		return nil, nil, false, ctx.Err()
 	}
 
-	return resp, skipped, err
+	return resp, rawRows, skipped, err
 }
 
 // readQueryResponse decodes a jobs.query body field by field. BigQuery
 // sends schema, jobReference and totalRows before the rows, so whether the
 // rows are needed is known when they start. cut cancels the request when
-// the rows run past inlineRowsWait.
-func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut context.CancelFunc) (*bigquery.QueryResponse, bool, error) {
+// the rows run past inlineRowsWait. The rows stay raw JSON, which the
+// decoder validates (RowDecoder's precondition); a JSON null is no rows.
+func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut context.CancelFunc) (
+	*bigquery.QueryResponse, []byte, bool, error,
+) {
 	dec := json.NewDecoder(body)
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, false, fmt.Errorf("bq: query response is not an object: %v (%w)", tok, err)
+		return nil, nil, false, fmt.Errorf("bq: query response is not an object: %v (%w)", tok, err)
 	}
 
 	var (
 		resp    bigquery.QueryResponse
+		rows    json.RawMessage
 		meta    = map[string]json.RawMessage{}
 		skipped bool
 	)
@@ -99,13 +106,13 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 	for !skipped && dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
-			return nil, false, fmt.Errorf("bq: query response: %w", err)
+			return nil, nil, false, fmt.Errorf("bq: query response: %w", err)
 		}
 
 		if key, _ := tok.(string); key != "rows" {
 			var v json.RawMessage
 			if err = dec.Decode(&v); err != nil {
-				return nil, false, fmt.Errorf("bq: query response %s: %w", key, err)
+				return nil, nil, false, fmt.Errorf("bq: query response %s: %w", key, err)
 			}
 
 			meta[key] = v
@@ -113,33 +120,39 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 			continue
 		}
 
-		if skipped, err = readRows(dec, meta, &resp.Rows, maxRows, skipJobRows, cut); err != nil {
-			return nil, false, fmt.Errorf("bq: query response rows: %w", err)
+		if skipped, err = readRows(dec, meta, &rows, maxRows, skipJobRows, cut); err != nil {
+			return nil, nil, false, fmt.Errorf("bq: query response rows: %w", err)
 		}
 	}
 
 	raw, err := json.Marshal(meta)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 
-	if err := json.Unmarshal(raw, &resp); err != nil { // keeps resp.Rows: meta has none
-		return nil, false, fmt.Errorf("bq: query response: %w", err)
+	if err := json.Unmarshal(raw, &resp); err != nil { // meta has no rows
+		return nil, nil, false, fmt.Errorf("bq: query response: %w", err)
 	}
 
 	if skipped {
 		// Rows are only sent for a finished query; what follows them
 		// (cache hit, bytes, statement, creation reason) comes from jobs.get.
-		resp.Rows, resp.JobComplete = nil, true
+		resp.JobComplete = true
+
+		return &resp, nil, true, nil
 	}
 
-	return &resp, skipped, nil
+	if string(rows) == "null" {
+		rows = nil
+	}
+
+	return &resp, rows, false, nil
 }
 
 // readRows decodes the rows array, or (with skipJobRows, for a response
 // naming a job) leaves it unread when it cannot be the whole result and
 // abandons it when it takes longer than inlineRowsWait.
-func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *[]*bigquery.TableRow, maxRows int64,
+func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *json.RawMessage, maxRows int64,
 	skipJobRows bool, cut context.CancelFunc,
 ) (skipped bool, err error) {
 	if _, job := meta["jobReference"]; !skipJobRows || !job {
@@ -156,7 +169,7 @@ func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *[]*bigqu
 // decodeRowsWithin decodes the rows array unless it takes longer than
 // inlineRowsWait, in which case cut aborts the request and the rows are
 // reported skipped.
-func decodeRowsWithin(dec *json.Decoder, rows *[]*bigquery.TableRow, cut context.CancelFunc) (bool, error) {
+func decodeRowsWithin(dec *json.Decoder, rows *json.RawMessage, cut context.CancelFunc) (bool, error) {
 	var late atomic.Bool
 
 	timer := time.AfterFunc(inlineRowsWait, func() {

@@ -505,10 +505,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	}
 
 	// Publish the result without its first page: the rows are decoded
-	// below and kept by the grid, so the generic JSON tree would only
-	// stay alive as long as the run.
+	// below and kept by the grid, so the raw JSON would only stay alive
+	// as long as the run.
 	pub := *res
-	pub.Rows = nil
+	pub.RawRows = nil
 
 	r.update(func(s *RunSnapshot) {
 		s.Result = &pub
@@ -528,7 +528,7 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 	fields := results.FieldsFromREST(res.Schema.Fields)
 
-	rows, err := bq.DecodeRows(res.Schema.Fields, res.Rows)
+	rows, err := bq.NewRowDecoder(res.Schema.Fields).Decode(res.RawRows)
 	if err != nil {
 		return err
 	}
@@ -549,12 +549,7 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), page.Rows, page.PageToken)
 	case res.Job != nil:
-		first, err := bq.EncodeRows(res.Rows)
-		if err != nil {
-			return err
-		}
-
-		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), first, res.PageToken)
+		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), res.RawRows, res.PageToken)
 	default:
 		return rn.memoryResult(r, fields, rows, "inline")
 	}

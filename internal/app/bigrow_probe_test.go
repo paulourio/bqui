@@ -590,7 +590,12 @@ func (b *bigRowBackend) Query(_ context.Context, req bq.QueryRequest) (*bq.Query
 		return res, nil
 	}
 
-	res.Rows, res.PageToken = []*bigquery.TableRow{b.row(0)}, "1"
+	first, err := bq.EncodeRows([]*bigquery.TableRow{b.row(0)})
+	if err != nil {
+		return nil, err
+	}
+
+	res.RawRows, res.PageToken = first, "1"
 	b.served.Add(int64(b.rowBytes))
 
 	return res, nil

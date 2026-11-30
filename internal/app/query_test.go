@@ -434,7 +434,7 @@ func (b *arrowNestedBackend) Query(ctx context.Context, req bq.QueryRequest) (*b
 	}
 
 	res.Schema = b.schema
-	res.Rows = nil
+	res.RawRows = nil
 	res.TotalRows = 3
 	res.Destination = &bq.TableRef{Project: FakeProject, Dataset: "_anon", Table: "nested_arrow"}
 

@@ -1825,3 +1825,16 @@ func writeSingleDiffPixelPNG(t *testing.T, path string, w, h, px, py int) {
 		t.Fatalf("close png %s: %v", path, err)
 	}
 }
+
+// encodeRows is rows as the "rows" JSON of a jobs.query response
+// (bq.QueryResult.RawRows).
+func encodeRows(tb testing.TB, rows []*bigquery.TableRow) []byte {
+	tb.Helper()
+
+	raw, err := bq.EncodeRows(rows)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return raw
+}

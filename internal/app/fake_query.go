@@ -144,7 +144,7 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 	res.Statement = "SELECT"
 	res.Schema = FakeOrdersSchema()
 	res.TotalRows = uint64(n)
-	res.Rows = fakeOrderRows(0, first)
+	res.RawRows = appendFakeOrderRowsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), 0, first)
 
 	if first < n {
 		res.PageToken = fmt.Sprintf("%d/%d", first, n)
