@@ -256,7 +256,7 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
   - Table Preview reads 1,000 rows through the Storage Read API, at no query cost.
 - **UI:**
   - The grid is a view-based `NSTableView` with one row per visual line, rather than the custom `NSView` planned, which gives native selection, resizing, reordering and accessibility for free.
-  - It has a row-number gutter, 1pt logical-row separators, right-aligned numbers, italic `null`, ⌘C copy as TSV, and Copy Rows (TSV), Copy Row as JSON (indented), Copy Rows as NDJSON or Copy Cell Value.
+  - It has a row-number gutter, 1pt logical-row separators, right-aligned numbers, italic `null`, ⌘C copy as TSV, and Copy Rows (TSV), Copy Row as JSON (one line), Copy Row as Indented JSON, Copy Rows as NDJSON or Copy Cell Value.
   - A status line shows running, loading, done/failed/cancelled, plus bytes, slot time and elapsed time.
 - **Deferred:**
   - Cell-level selection and find-in-results.
@@ -343,7 +343,7 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
 
 **Status: done.** What shipped, and where it differs from the plan below:
 - **JSON tab:** one compact JSON object per row, in the console's encoding, in a virtualized table. Each row is encoded on demand from the grid's chunk cache, so the result is never materialized as one string. Lines are truncated at 4,096 characters for display.
-- **Value inspector:** selecting a JSON row, or double-clicking a grid cell, shows the row in the inspector as a typed tree (name, value, type), expanded to the clicked element path. For example, the second visual line of `items.tags` maps to `items[0].tags[1]`. Values are shown in full up to 64 KiB, and the menu offers Copy Value, Copy Path and Insert Path in Editor.
+- **Value inspector:** selecting a JSON row, or double-clicking a grid cell, shows the row in the inspector as a typed tree (name, value, type), expanded to the clicked element path. For example, the second visual line of `items.tags` maps to `items[0].tags[1]`. Values are shown in full up to 64 KiB, and the menu offers Copy Value (the whole value, up to 16 MiB), Copy Path and Insert Path in Editor.
 - **Copy All as NDJSON:** stops at 16 MiB and points to Export (M9), which streams to files.
 - **Not done:**
   - Folding inside the JSON tab; the inspector tree serves that role.
@@ -757,6 +757,7 @@ These are pending items, collected from the milestone notes above.
   - The M5 50M-row memory test and the M9 10 GiB export (≤ 512 MiB RSS).
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
+  - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`.
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
 - **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
@@ -966,7 +967,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - **Copy Contents** in the query menu (`17ea0df`).
   - **History:** This Mac is gone and ⌘Y is View ▸ History (`90930c1`). Job ID is the second column and User the last (`0d8522b`). Job SQL in the inspector is highlighted, capped at 64 KiB and prepared off the main thread (`acd4dbd`, `f4aaeea`).
 - **Open from this round:**
-  - The inspector's other lists (Details, the value inspector, Job information, Execution details) still have fixed widths.
+  - The inspector's other lists (Details, the value inspector, Job information, Execution details) still have fixed widths. **Done** (inspector round, 2026-11-29): see "Inspector round" below.
   - Detecting a column resized with a real mouse drag is untested; check it on hardware.
   - The results box's "Line L, column C in the editor" hint gives the position at the run's start, not after later edits. **Done** (cosmetics round).
   - The permission-denied and not-found message formats were written from memory, not checked against live BigQuery; an unknown format is shown without an underline.
@@ -1177,13 +1178,13 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
 
 - **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`. **Done** (see the feature round above).
-- **Copy icon in the inspector** (requested 2026-11-29): a small copy icon in the inspector copies what it shows (the row's values, or its JSON) in one click.
-- **Tiered JSON in the inspector** (requested 2026-11-29), replacing today's single 64 KiB cut:
+- **Copy icon in the inspector** (requested 2026-11-29): a small copy icon in the inspector copies what it shows (the row's values, or its JSON) in one click. **Done** (see "Inspector round" below).
+- **Tiered JSON in the inspector** (requested 2026-11-29), replacing today's single 64 KiB cut. **Done** with provisional bounds (see "Inspector round" below):
   - Up to X: shown with syntax highlighting.
   - From X to Y: shown as plain text, without highlighting.
-  - Above Y: not shown. A note gives the JSON's size and its number of rows (or lines; to confirm), and the inspector's copy icon still copies the whole value, indented.
+  - Above Y: not shown. A note gives the JSON's size and its number of lines, and the inspector's copy icon still copies the whole value, indented.
   - X and Y are still to be chosen by measuring how long highlighting and plain text views take on real hardware.
-- **Copy Row as Indented JSON** (requested 2026-11-29): the results context menu gains this next to Copy Row as JSON, with the same 2-space indenting as the inspector.
+- **Copy Row as Indented JSON** (requested 2026-11-29): the results context menu gains this next to Copy Row as JSON, with the same layout as the inspector. **Done** (see "Inspector round" below).
   - Both copies are built off the main thread and stop at a cap that the note names (Copy All as NDJSON stops at 16 MiB, `copyAllCap`); past it, point to export.
 - **Show which statement runs:** Run Statement at Cursor marks the statement it runs with a decoration (decided 2026-11-28). **Done** (see the status above).
   - While the job runs, the statement's lines get a faint tint and a gutter bar. At the end, the bar turns briefly green or red and fades. Editing those lines clears it.
@@ -1217,6 +1218,32 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - If the job's SQL matches the editor's text, it runs the open query.
   - Otherwise it looks for a query in the library's workbooks whose text matches. If it finds one, it opens that query and runs it as if the user had pressed Run.
   - If nothing matches, it creates a workbook named "New run of <job id>" holding a query with the job's SQL, runs it there, and attributes the run to that query.
+
+### Inspector round (2026-11-29)
+
+The open items about the right-hand panel, done together on branch `worktree-feat+inspector` and merged on top of the go-jsonfmt layout (`[ui.results] json_width`, see [`settings.md`](settings.md)). Wherever this round says indented JSON, the row is laid out by go-jsonfmt at that width, two spaces per level.
+
+- **Copy icon:** the copy button in the inspector's header copies what the inspector shows.
+  - Tables, views, routines, models and jobs: the ID, as before (tooltip "Copy ID").
+  - A result row as a value tree: one `path<TAB>value` line per leaf, values whole (tooltip "Copy Row").
+  - A result row as JSON: the row laid out as the inspector shows it, whole (tooltip "Copy Row as Indented JSON", the menu item that copies the same text).
+  - Row copies are built off the main thread. One copy holds at most 16 MiB (`app.MaxCopyBytes`, the cap of Copy All as NDJSON). Past it nothing is copied, and the status bar names the cap and points to Export. When copies overlap, only the newest one reaches the pasteboard.
+  - The tree's Copy Value copies the whole value, under the same cap. It used to copy the 64 KiB shown, though the cut marker said to copy the value for all of it.
+- **Tiered JSON:** a JSON-view row in the inspector is shown in one of three tiers, by the size of its laid-out JSON.
+  - Up to 64 KiB (`app.RowJSONColorBytes`): with syntax colors, as before.
+  - Up to 1 MiB (`app.RowJSONPlainBytes`): as plain text, after a note saying why it has no colors.
+  - Larger: only a note, giving the size and line count. The note says whether the copy button can still copy the row (up to 16 MiB) or that Export is needed.
+  - The whole row is laid out off the main thread, so the size and line count are those of the text the copy button copies. A row over 8 MiB of compact JSON stays compact (`results.MaxLayoutBytes`), so its note gives one line. The prefix indenter that cut rows at 64 KiB (`IndentRowJSONLimit`) is gone.
+  - The JSON view scrolls sideways instead of wrapping, so the inspector breaks a note into lines of at most 56 columns (`noteColumns`).
+  - Both bounds are provisional: they keep today's 64 KiB for colors and pick 1 MiB for plain text. The probe `TestRowJSONTierProbe` times both tiers at 13 KiB to 3.5 MiB: `BQUI_ROWJSON_PROBE=1 ./ui.test -test.run RowJSONTierProbe -test.v`. Results on Apple silicon are still owed.
+  - First reading, in the test VM only, taken on `json.Indent` text before the go-jsonfmt merge (text of the same size costs the same; no GPU, CPUs not pinned, 5 warmed trials, median of setting the text plus one layout and display pass): plain text takes 12.6–13.6 ms up to 866 KiB and 19.9 ms at 3.5 MiB. Colored text takes 13.0–14.1 ms up to 215 KiB, 19.2 ms at 866 KiB and 36.2 ms at 3.5 MiB. About 13 ms is a floor at every size, and colors add under 2 ms up to 215 KiB. The VM numbers suggest both bounds could rise, but they are not a basis for changing them.
+- **Copy Row as JSON and Copy Row as Indented JSON:** the results grid's menu, the inspector's preview grid and the JSON view's menu offer both. Copy Row as JSON now copies one line, as NDJSON does; it used to copy the indented form. Both are built off the main thread under the 16 MiB cap.
+- **Fitted lists:** one module (`columnFit`, `internal/ui/colfit_darwin.go`) now fits the schema, Details, the value tree, Job info and Execution details.
+  - Each column wants its content on one line; a fill column takes the width left over (Description or Field name, Value, Value, Flags) and gives width up first. Columns sized by hand keep their width until Reset Interface to Defaults.
+  - The lists refit when their pane changes width and when rows expand or collapse.
+  - Execution details keeps every column at its content width and scrolls sideways instead of wrapping. Its Status column asks for at most 120 pt, because an expanded step lists its substeps there.
+  - The rules for the rest of the app's tables are still to be decided together (see "Fit column widths in every table").
+- **Tests:** unit tests for the tiers and copy forms, crossing each bound by one byte with a control at it; darwin tests for the copy button, the newest-copy rule, the plain tier and the fitted lists. Smoke checks: `inspector-copy-row-json`, `inspector-copy-row-values` and `results-copy-row-indented-json`, which runs the menu item through its off-main-thread path. The check `results-copy-row-json` now expects one line.
 
 ### GUI state restore (2026-11-27)
 
