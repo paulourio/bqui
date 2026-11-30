@@ -59,7 +59,7 @@ Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md).
 | `agent` | `"auto"`, `"kiro"`, `"agy"`, a key under `[ui.compose.agents]`, or `"off"` | `"auto"` | The CLI that answers Compose boxes; auto tries Kiro, then Antigravity. |
 | `keep_warm` | duration from `"0s"` to `"24h"` | `"30m"` | How long an agent CLI keeps running after its last box closes; 0s stops it at once. |
 | `send_schemas` | `true` or `false` | `true` | Send the metadata of the query's tables with each request. |
-| `format_result` | `true` or `false` | `true` | Format an answer when the original query was formatted. |
+| `format_result` | `true` or `false` | `true` | Format an answer with bqlang's formatter; one that does not parse stays as written. |
 | `first_text_timeout` | duration from `"1s"` to `"30m"` | `"60s"` | How long a request waits for the first text of an answer. |
 | `silence_timeout` | duration from `"1s"` to `"30m"` | `"30s"` | How long a request waits between chunks of an answer. |
 | `total_timeout` | duration from `"1s"` to `"30m"` | `"180s"` | How long a whole answer may take. |

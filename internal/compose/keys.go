@@ -65,7 +65,7 @@ func Keys() []Key {
 		},
 		{
 			Name: "format_result", Title: "Format Results", Kind: "bool", Default: true,
-			Description: "Format an answer when the original query was formatted.",
+			Description: "Format an answer with bqlang's formatter; one that does not parse stays as written.",
 			Values:      "`true` or `false`", Check: flag,
 		},
 		{

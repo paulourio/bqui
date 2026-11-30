@@ -161,7 +161,7 @@ func TestControllerReview(t *testing.T) {
 		t.Fatalf("review %+v", rev)
 	}
 
-	if got := Apply(current, rev.Changes); got != "-- mine\nSELECT 1;\nSELECT a, b FROM t;\n" {
+	if got := Apply(current, rev.Changes); got != "-- mine\nSELECT 1;\nSELECT a, b\n  FROM t;\n" {
 		t.Errorf("merged %q", got)
 	}
 
@@ -376,7 +376,7 @@ func TestControllerParseRetry(t *testing.T) {
 	handle(c, map[string]any{"op": "merge", "id": 1, "text": ctlDoc})
 
 	rev := h.next(t, "review", "")
-	if rev.ParseError != "" || Apply(ctlDoc, rev.Changes) != "SELECT 1;\nSELECT a FROM t WHERE a > 1;\n" {
+	if rev.ParseError != "" || Apply(ctlDoc, rev.Changes) != "SELECT 1;\nSELECT a\n  FROM t\n WHERE a > 1;\n" {
 		t.Errorf("review %+v", rev)
 	}
 
@@ -401,7 +401,7 @@ func TestControllerConflictAndStaleStatements(t *testing.T) {
 	handle(c, map[string]any{"op": "merge", "id": 1, "text": current})
 
 	rev := h.next(t, "review", "")
-	if rev.Conflict == "" || Apply(current, rev.Forced) != "SELECT 1;\nSELECT z FROM t;\n" {
+	if rev.Conflict == "" || Apply(current, rev.Forced) != "SELECT 1;\n\nSELECT z\n  FROM t;\n" {
 		t.Errorf("review %+v", rev)
 	}
 

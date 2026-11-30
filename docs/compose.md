@@ -276,7 +276,12 @@ Before the review, bqui parses the statements the answer touches with bqlang's p
 
 ### Formatting
 
-Before the diff is shown, bqlang's formatter formats the region the AI produced, using the query's `.bqlang/config.toml`. It does so only when the original target was already formatted, that is, when formatting the original text leaves it unchanged. A `<replace_statement>` answer on a statement the user never formatted therefore keeps the model's layout, and the diff shows only the requested change. A fragment that does not parse on its own stays as written. A `<replace_document>` answer is formatted region by region, so statements the answer did not change keep their layout, and each region keeps its own final semicolon and newline.
+Before the diff is shown, bqlang's formatter formats the answer, using the query's `.bqlang/config.toml`, whether or not the original was formatted. Formatting is a best effort: text that does not parse stays as the model wrote it, and no error or warning is shown for it. Only the parse check below reports a statement the answer broke.
+
+- An answer that replaces the whole query is formatted whole: a `<replace_document>` answer, a statement or selection that is all of the query but blank space and semicolons, or an answer inserted into an empty query.
+- An insert, a selection or a `<replace_statement>` answer inside a statement is formatted as that statement; the rest of the query keeps its layout.
+- A query over 128 KiB (`wholeFormatBytes`), or one that does not parse whole, such as a draft with an unfinished statement elsewhere, is formatted only on the statements the answer changed, each keeping its own final semicolon and newline.
+- A fragment outside any statement bqpls reported stays as written.
 
 ### Cost
 
@@ -409,7 +414,7 @@ Real answers through Compose, on 2026-11-29: the `live` test `TestLiveCompose` s
 | what does this query count? | `<answer>`, no edit | 2.21 s |
 | also select session_id, under `{{ ref('events') }}` | `<insert_at_cursor>` `, session_id`; the template tag kept | 2.02 s |
 
-The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` line; the formatter tidies that when the original statement was formatted.
+The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` line; the formatter tidies that.
 
 ## Roadmap after the first version
 

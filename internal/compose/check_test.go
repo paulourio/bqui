@@ -46,14 +46,80 @@ func TestCheckFormatsFormattedStatement(t *testing.T) {
 	}
 }
 
-func TestCheckKeepsUnformattedLayout(t *testing.T) {
-	doc := "select a,count(*) n from t group by a\n"
+// A statement is formatted whether or not it was before.
+func TestCheckFormatsUnformattedStatement(t *testing.T) {
+	doc := "select 0;\nselect a,count(*) n from t group by a;\n"
 
-	_, c := checkOne(t, doc, "select a,count(*) n from t group by a",
+	p, c := checkOne(t, doc, "select a,count(*) n from t group by a",
 		Reply{Scope: ScopeStatement, Body: "select a,count(*) n from t group by a having n>1"}, true)
 
-	if c.Formatted || c.Edit.Text != "select a,count(*) n from t group by a having n>1" {
-		t.Errorf("an unformatted statement was formatted: %+v", c)
+	want := "select 0;\nSELECT a, COUNT(*) AS n\n  FROM t\n GROUP BY a\nHAVING n > 1;\n"
+	if got := p.Apply(c.Edit); got != want || !c.Formatted {
+		t.Errorf("got %q (formatted %v)", got, c.Formatted)
+	}
+}
+
+// An insert or a selection inside a statement is formatted as that
+// statement; the rest of the query keeps its layout.
+func TestCheckFormatsFragmentStatement(t *testing.T) {
+	doc := "select 0;\nselect a from t;\n"
+	stmt := "select a from t"
+
+	p, c := checkOne(t, doc, stmt, Reply{Scope: ScopeInsert, Body: " where a>1"}, true)
+	if got := p.Apply(c.Edit); got != "select 0;\nSELECT a\n  FROM t\n WHERE a > 1;\n" || !c.Formatted {
+		t.Errorf("insert: got %q (formatted %v)", got, c.Formatted)
+	}
+
+	req := Request{Doc: doc, Instruction: "x", Statement: span(t, doc, stmt), Selection: span(t, doc, "a from")}
+	req.Cursor = req.Selection.End
+
+	sel, err := Build(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, _ := sel.Place(Reply{Scope: ScopeSelection, Body: "a,b from"})
+	if c = Check(sel, e, ScopeSelection, nil, true); sel.Apply(c.Edit) != "select 0;\nSELECT a, b\n  FROM t;\n" {
+		t.Errorf("selection: got %q", sel.Apply(c.Edit))
+	}
+}
+
+// An answer that replaces the whole query is formatted whole: a query
+// written into an empty editor, or a statement that is all of it.
+func TestCheckFormatsWholeQuery(t *testing.T) {
+	p, err := Build(Request{Doc: "", Instruction: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, _ := p.Place(Reply{Scope: ScopeInsert, Body: "select a,b from t where a>1"})
+	if c := Check(p, e, ScopeInsert, nil, true); p.Apply(c.Edit) != "SELECT a, b\n  FROM t\n WHERE a > 1" || !c.Formatted {
+		t.Errorf("empty query: got %q (formatted %v)", p.Apply(c.Edit), c.Formatted)
+	}
+
+	doc := "select a from t;\n"
+	if p, c := checkOne(t, doc, "select a from t", Reply{Scope: ScopeStatement, Body: "select a,b from t"}, true); p.Apply(c.Edit) != "SELECT a, b\n  FROM t;\n" {
+		t.Errorf("only statement: got %q", p.Apply(c.Edit))
+	}
+}
+
+// Formatting never reports an error: an answer that does not parse
+// stays as the model wrote it, whether it went into an empty query or a
+// draft that did not parse either.
+func TestCheckUnparsedAnswerStaysSilently(t *testing.T) {
+	p, err := Build(Request{Doc: "", Instruction: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e, _ := p.Place(Reply{Scope: ScopeInsert, Body: "a, b,"})
+	if c := Check(p, e, ScopeInsert, nil, true); c.Formatted || c.ParseError != "" || c.Edit.Text != "a, b," {
+		t.Errorf("fragment: %+v", c)
+	}
+
+	draft := "select a from t where\n"
+	if _, c := checkOne(t, draft, "select a from t where", Reply{Scope: ScopeInsert, Body: " and"}, true); c.Formatted || c.ParseError != "" {
+		t.Errorf("draft: %+v", c)
 	}
 }
 
@@ -134,15 +200,29 @@ func checkDocument(t *testing.T, doc, answer string) (Prompt, Checked) {
 	return p, Check(p, e, ScopeDocument, nil, true)
 }
 
-// A document answer is checked and formatted on the statements it
-// changes: the others keep their layout, formatted or not.
-func TestCheckDocumentNarrowed(t *testing.T) {
+// A document answer is formatted whole, the statements it left alone
+// included.
+func TestCheckDocumentWhole(t *testing.T) {
 	doc := "select   a from t;\n\nSELECT b\n  FROM u;\n\nselect   c from v;\n"
 	answer := "select   a from t;\n\nselect b, x from u;\n\nselect   c from v;\n"
 
 	p, c := checkDocument(t, doc, answer)
 
-	want := "select   a from t;\n\nSELECT b, x\n  FROM u;\n\nselect   c from v;\n"
+	want := "SELECT a\n  FROM t;\n\nSELECT b, x\n  FROM u;\n\nSELECT c\n  FROM v;\n"
+	if got := p.Apply(c.Edit); got != want || !c.Formatted || c.ParseError != "" {
+		t.Errorf("got %q (formatted %v, parse %q)", got, c.Formatted, c.ParseError)
+	}
+}
+
+// When the whole query does not parse, a document answer is checked and
+// formatted on the statements it changes: the others keep their layout.
+func TestCheckDocumentNarrowed(t *testing.T) {
+	doc := "select   a from t where;\n\nSELECT b\n  FROM u;\n\nselect   c from v;\n"
+	answer := "select   a from t where;\n\nselect b, x from u;\n\nselect   c from v;\n"
+
+	p, c := checkDocument(t, doc, answer)
+
+	want := "select   a from t where;\n\nSELECT b, x\n  FROM u;\n\nselect   c from v;\n"
 	if got := p.Apply(c.Edit); got != want || !c.Formatted || c.ParseError != "" {
 		t.Errorf("got %q (formatted %v, parse %q)", got, c.Formatted, c.ParseError)
 	}
@@ -263,6 +343,42 @@ func TestFitFormatted(t *testing.T) {
 	} {
 		if got := fitFormatted(c.orig, c.formatted); got != c.want {
 			t.Errorf("fitFormatted(%q, %q) = %q, want %q", c.orig, c.formatted, got, c.want)
+		}
+	}
+}
+
+// A document answer up to wholeFormatBytes is formatted whole; one byte
+// over, only the statement it changed is.
+func TestCheckWholeFormatBound(t *testing.T) {
+	const stmt = "SELECT   a FROM t;\n" // unformatted
+
+	answerOf := func(n int) (doc, answer string) {
+		head, edited := "SELECT   b FROM u;\n", "SELECT b, c FROM u;\n"
+		body := strings.Repeat(stmt, (n-len(edited)-64)/len(stmt))
+		pad := "-- " + strings.Repeat("x", n-len(edited)-len(body)-4) + "\n" // makes the answer n bytes
+
+		return head + body + pad, edited + body + pad
+	}
+
+	for _, c := range []struct {
+		name  string
+		n     int
+		whole bool
+	}{{"at the bound", wholeFormatBytes, true}, {"over the bound", wholeFormatBytes + 1, false}} {
+		doc, answer := answerOf(c.n)
+		if len(answer) != c.n {
+			t.Fatalf("%s: answer is %d bytes", c.name, len(answer))
+		}
+
+		p, chk := checkDocument(t, doc, answer)
+		got := p.Apply(chk.Edit)
+
+		if !strings.HasPrefix(got, "SELECT b, c\n  FROM u;\n") || !chk.Formatted {
+			t.Errorf("%s: edited statement not formatted: %.40q", c.name, got)
+		}
+
+		if kept := strings.Contains(got, stmt); kept == c.whole {
+			t.Errorf("%s: untouched statements kept their layout %v, want %v", c.name, kept, !c.whole)
 		}
 	}
 }

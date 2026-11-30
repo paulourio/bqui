@@ -21,7 +21,7 @@ import (
 
 const (
 	composeSQL     = "SELECT order_id FROM orders;\n"
-	composeEdited  = "SELECT order_id FROM orders WHERE order_id > 10;\n"
+	composeEdited  = "SELECT order_id\n  FROM orders\n WHERE order_id > 10;\n" // formatted by bqlang
 	composeTimeout = 20 * time.Second
 )
 

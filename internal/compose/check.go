@@ -24,16 +24,26 @@ type Checked struct {
 }
 
 // Check parses the statements the edit touches, before and after, and
-// formats a statement or document answer when the original was already
-// formatted. A statement that did not parse before is not checked, so
-// the check never blocks work on a draft. Template tags go through
-// bqlang's template support. opts are the query's print options (nil for
-// the defaults); format is the format_result setting.
+// formats the answer with bqlang's formatter when format (the
+// format_result setting) is on. A statement that did not parse before is
+// not checked, so the check never blocks work on a draft. Template tags
+// go through bqlang's template support. opts are the query's print
+// options (nil for the defaults).
+//
+// Formatting is a best effort and never reports an error: text that does
+// not parse stays as the model wrote it.
+//   - An answer that replaces the whole query, a document answer or an
+//     edit whose target is all of it but blank space and semicolons, is
+//     formatted whole, up to wholeFormatBytes.
+//   - Otherwise an edit inside the prompt's statement (an insert, a
+//     selection or the statement) is formatted as that statement.
+//   - A document answer over wholeFormatBytes, or one whose query does
+//     not parse whole, is formatted on the statements it changes.
+//   - A fragment outside a known statement stays as written.
 //
 // A document answer is checked on the statements it changes, not the
 // whole query, when the prompt knows the statements: on a large query
-// that is a few statements instead of all of them, and the statements
-// the answer left alone are never reformatted.
+// that is a few statements instead of all of them.
 //
 // The formatter runs bqlang's parser, which can take a while on a first
 // call, so Check never runs on the main thread.
@@ -43,8 +53,9 @@ func Check(p Prompt, e Edit, scope Scope, opts *formatter.PrintOptions, format b
 
 	var pairs []regionPair
 
+	inStatement := false
 	if st := p.statement; scope != ScopeDocument && !st.Empty() && st.contains(e.Target) {
-		pairs = []regionPair{{st, Span{st.Start, len(doc) - (len(p.doc) - st.End)}}}
+		pairs, inStatement = []regionPair{{st, Span{st.Start, len(doc) - (len(p.doc) - st.End)}}}, true
 	} else {
 		pairs = p.changedRegions(doc)
 	}
@@ -69,43 +80,54 @@ func Check(p Prompt, e Edit, scope Scope, opts *formatter.PrintOptions, format b
 		}
 	}
 
-	formatted := false
+	if format && p.replacesAll(e) && len(doc) <= wholeFormatBytes {
+		if text, ok := formatWhole(doc, opts); ok {
+			if text != doc {
+				out.Edit, out.Formatted = Edit{Span{0, len(p.doc)}, text}, true
+			}
 
-	for i, pr := range pairs {
-		formatted = formatted || texts[i] != doc[pr.after.Start:pr.after.End]
+			return out
+		}
 	}
 
-	if !formatted {
-		return out
-	}
+	spliced, changed := splice(doc, pairs, texts)
 
-	switch scope {
-	case ScopeStatement:
-		if len(pairs) == 1 && pairs[0].before == p.statement {
-			out.Edit.Text, out.Formatted = texts[0], true
-		}
-	case ScopeDocument:
-		var b strings.Builder
-
-		at := 0
-		for i, pr := range pairs {
-			b.WriteString(doc[at:pr.after.Start])
-			b.WriteString(texts[i])
-			at = pr.after.End
-		}
-
-		b.WriteString(doc[at:])
-		out.Edit.Text, out.Formatted = b.String(), true
+	switch {
+	case !changed:
+	case inStatement:
+		out.Edit, out.Formatted = Edit{p.statement, texts[0]}, true
+	case scope == ScopeDocument:
+		out.Edit.Text, out.Formatted = spliced, true
 	default:
-		// A fragment rarely parses alone; it stays as written.
+		// A fragment outside a known statement stays as written.
 	}
 
 	return out
 }
 
+// splice puts texts in place of the regions of doc they belong to;
+// changed reports that any differs from its region.
+func splice(doc string, pairs []regionPair, texts []string) (out string, changed bool) {
+	var b strings.Builder
+
+	at := 0
+	for i, pr := range pairs {
+		changed = changed || texts[i] != doc[pr.after.Start:pr.after.End]
+
+		b.WriteString(doc[at:pr.after.Start])
+		b.WriteString(texts[i])
+		at = pr.after.End
+	}
+
+	b.WriteString(doc[at:])
+
+	return b.String(), changed
+}
+
 // checkRegion parses one region before and after the edit. parseErr is
-// set when it parsed before and does not after. ok reports that text is
-// the formatted answer: format is on and the original was formatted.
+// set when it held a statement that parsed before and does not after.
+// ok reports that text is the formatted answer: format is on and the
+// answer parses.
 func checkRegion(before, after string, opts *formatter.PrintOptions, format bool) (text, parseErr string, ok bool) {
 	// Large inputs parse only after the last parse's memory is free, so
 	// two trees never need the parser's memory at once.
@@ -114,10 +136,7 @@ func checkRegion(before, after string, opts *formatter.PrintOptions, format bool
 		releaseParses()
 	}
 
-	fmtBefore, err := formatter.Format(before, opts)
-	if err != nil {
-		return "", "", false
-	}
+	_, errBefore := formatter.Format(before, opts)
 
 	if large {
 		releaseParses()
@@ -125,14 +144,48 @@ func checkRegion(before, after string, opts *formatter.PrintOptions, format bool
 
 	fmtAfter, err := formatter.Format(after, opts)
 	if err != nil {
-		return "", parseMessage(err), false
+		// Blank text parses, but holds no statement the edit could break.
+		if errBefore == nil && strings.TrimSpace(before) != "" {
+			return "", parseMessage(err), false
+		}
+
+		return "", "", false // a draft that still does not parse
 	}
 
-	if !format || trimEnd(fmtBefore) != trimEnd(before) {
+	if !format {
 		return "", "", false
 	}
 
 	return fitFormatted(after, fmtAfter), "", true
+}
+
+// wholeFormatBytes caps the query Check formats whole. Formatting parses
+// the whole query, about 1.7 s for 240 KiB in the test VM; past the cap
+// only the statements the answer changes are formatted.
+const wholeFormatBytes = 128 << 10
+
+// formatWhole formats a whole query; ok is false when it does not parse.
+func formatWhole(doc string, opts *formatter.PrintOptions) (text string, ok bool) {
+	if len(doc) >= releaseBytes {
+		releaseParses()
+	}
+
+	f, err := formatter.Format(doc, opts)
+	if err != nil {
+		return "", false
+	}
+
+	return fitFormatted(doc, f), true
+}
+
+// replacesAll reports whether e replaces the whole snapshot but for the
+// blank space and semicolons around its target: a document answer, a
+// selection or statement that is the whole query, or an insert into an
+// empty one.
+func (p Prompt) replacesAll(e Edit) bool {
+	blank := func(s string) bool { return strings.Trim(s, " \t\r\n;") == "" }
+
+	return blank(p.doc[:e.Target.Start]) && blank(p.doc[e.Target.End:])
 }
 
 // regionPair is a part of the snapshot and its counterpart in the answer.
@@ -279,10 +332,6 @@ func fitFormatted(orig, formatted string) string {
 }
 
 func (s Span) contains(o Span) bool { return s.Start <= o.Start && o.End <= s.End }
-
-// trimEnd drops what the formatter adds or removes at the end of a
-// single statement: trailing space and its semicolon.
-func trimEnd(s string) string { return strings.TrimRight(s, " \t\r\n;") }
 
 // parseMessage keeps the parser's message line, without the formatter's
 // call-chain prefixes.
