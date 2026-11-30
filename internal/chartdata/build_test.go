@@ -408,6 +408,18 @@ func TestBuildLogSkips(t *testing.T) {
 		t.Fatalf("values %v domain %v", values(c, 0), c.YDomain)
 	}
 
+	// A line walks its rows twice (count, then fill) and tallies once.
+	line := memGrid(fields("x:INT64", "v:FLOAT64"), [][]any{{int64(1), 0.0}, {int64(2), 10.0}, {int64(3), -3.0}, {int64(3), 5.0}, {int64(4), -1.0}})
+	if lc := build(t, line, Picks{X: "x", Y: []string{"v"}, Scale: Log10}); !hasNote(lc.Notes, NoteLogSkipped, "Log scale skips 3 zero or negative values") {
+		t.Fatalf("line notes %v", lc.Notes)
+	}
+
+	// One skipped value reads in the singular.
+	one := memGrid(fields("x:INT64", "v:FLOAT64"), [][]any{{int64(1), 0.0}, {int64(2), 10.0}})
+	if oc := build(t, one, Picks{X: "x", Y: []string{"v"}, Scale: Log10}); !hasNote(oc.Notes, NoteLogSkipped, "Log scale skips 1 zero or negative value") {
+		t.Fatalf("one skipped: notes %v", oc.Notes)
+	}
+
 	// Count draws counts: nothing to skip.
 	c = build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Scale: Log10, Agg: Count})
 	if slices.ContainsFunc(c.Notes, func(n Note) bool { return n.Kind == NoteLogSkipped }) {

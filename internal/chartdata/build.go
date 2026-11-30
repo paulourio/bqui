@@ -559,8 +559,9 @@ func (b *builder) newSeries(id int, total float64) Series {
 }
 
 // eachValue calls fn with the kept series and value of each Y value of
-// row i that is drawn.
-func (b *builder) eachValue(i int, fn func(k int, v num)) {
+// row i that is drawn, counting the values a log scale skips when tally
+// is set (one walk of the rows tallies, never two).
+func (b *builder) eachValue(i int, tally bool, fn func(k int, v num)) {
 	bk := b.bkOf(i)
 
 	for j := range b.t.ycols {
@@ -569,7 +570,7 @@ func (b *builder) eachValue(i int, fn func(k int, v num)) {
 			continue
 		}
 
-		if v, ok := b.t.yv[j].at(i); ok && !b.skipValue(v, true) {
+		if v, ok := b.t.yv[j].at(i); ok && !b.skipValue(v, tally) {
 			fn(int(k), v)
 		}
 	}
@@ -600,7 +601,7 @@ func (b *builder) aggregateBands() {
 		g := int(b.grp[i])
 		seen[g] = true
 
-		b.eachValue(i, func(k int, v num) { accs[k*ng+g].add(v, b.p.Agg) })
+		b.eachValue(i, true, func(k int, v num) { accs[k*ng+g].add(v, b.p.Agg) })
 	}
 
 	var order []int
@@ -728,7 +729,7 @@ func (b *builder) aggregatePoints(ctx context.Context) error {
 	accs := make([]acc, len(b.kept))
 	counts := make([]int, len(b.kept))
 
-	b.eachRun(idx, func(k int, _ num) { accs[k].n = 1 }, func(float64) {
+	b.eachRun(idx, false, func(k int, _ num) { accs[k].n = 1 }, func(float64) {
 		for k := range accs {
 			if accs[k].n > 0 {
 				counts[k]++
@@ -745,7 +746,7 @@ func (b *builder) aggregatePoints(ctx context.Context) error {
 		return err
 	}
 
-	b.eachRun(idx, func(k int, v num) { accs[k].add(v, b.p.Agg) }, func(x float64) {
+	b.eachRun(idx, true, func(k int, v num) { accs[k].add(v, b.p.Agg) }, func(x float64) {
 		for k := range accs {
 			if accs[k].n > 0 {
 				b.c.Series[k].putPoint(x, accs[k].value(b.p.Agg, b.c.Series[k].kind))
@@ -759,13 +760,13 @@ func (b *builder) aggregatePoints(ctx context.Context) error {
 
 // eachRun walks idx (sorted by X) a run of equal X at a time: value for
 // each drawn value of the run's rows, then end with the run's X.
-func (b *builder) eachRun(idx []int32, value func(k int, v num), end func(x float64)) {
+func (b *builder) eachRun(idx []int32, tally bool, value func(k int, v num), end func(x float64)) {
 	for lo := 0; lo < len(idx); {
 		x := b.t.xAt(int(idx[lo]))
 
 		hi := lo
 		for ; hi < len(idx) && b.t.xAt(int(idx[hi])) == x; hi++ {
-			b.eachValue(int(idx[hi]), value)
+			b.eachValue(int(idx[hi]), tally, value)
 		}
 
 		end(x)
@@ -779,12 +780,15 @@ func (b *builder) note(k NoteKind, format string, args ...any) {
 }
 
 // rowsText is "1 row" or "12,345 rows".
-func rowsText(n int64) string {
+func rowsText(n int64) string { return plural(n, "row") }
+
+// plural is "1 <what>" or "12,345 <what>s".
+func plural(n int64, what string) string {
 	if n == 1 {
-		return "1 row"
+		return "1 " + what
 	}
 
-	return count(n) + " rows"
+	return count(n) + " " + what + "s"
 }
 
 // count is n with thousands separators.
@@ -814,7 +818,7 @@ func (b *builder) finish() *Chart {
 	c.Notes = append(c.Notes, build...)
 
 	if b.logSkipped > 0 {
-		b.note(NoteLogSkipped, "Log scale skips %s zero or negative values", count(b.logSkipped))
+		b.note(NoteLogSkipped, "Log scale skips %s", plural(b.logSkipped, "zero or negative value"))
 	}
 
 	return c
