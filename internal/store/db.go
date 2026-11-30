@@ -91,6 +91,15 @@ var schema = []string{
 	`DROP TABLE view_states`,
 	`ALTER TABLE view_states_by_window RENAME TO view_states`,
 	`CREATE INDEX view_states_file ON view_states(file_id, updated)`,
+	// Result column styles (format, alignment, background) per query file
+	// ID, or per table ("table:p.d.t") for previews; see colstyles.go.
+	`CREATE TABLE column_styles (
+		key TEXT PRIMARY KEY,
+		updated INTEGER NOT NULL,
+		last_used INTEGER NOT NULL,
+		data BLOB NOT NULL
+	)`,
+	`CREATE INDEX column_styles_used ON column_styles(last_used)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
