@@ -733,3 +733,27 @@ func TestCleanChartPicksOutsideFiles(t *testing.T) {
 		t.Fatalf("unused rule: %+v", res)
 	}
 }
+
+// TestCleanChartPicksInUse marks only records last used before the
+// cleanup started: one saved at its start (or during it) is in use. The
+// control is a record used 1 ms earlier.
+func TestCleanChartPicksInUse(t *testing.T) {
+	lim := DefaultChartPicksLimits
+	db, _ := openTest(t)
+	now := testAt.Add(day)
+
+	savePicks(t, db, "before", "{}", now.Add(-time.Millisecond), lim)
+	savePicks(t, db, "during", "{}", now, lim)
+
+	if res := clean(t, db, map[string]bool{"x": true}, true, now, lim); res.Marked != 1 {
+		t.Fatalf("result %+v", res)
+	}
+
+	if goneSince(t, db, "before").IsZero() {
+		t.Error("control: a record used before the cleanup is not marked")
+	}
+
+	if !goneSince(t, db, "during").IsZero() {
+		t.Error("a record used during the cleanup is marked")
+	}
+}

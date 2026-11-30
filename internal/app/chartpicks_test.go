@@ -376,6 +376,12 @@ func TestChartPicksClean(t *testing.T) {
 	}
 
 	waitPicks(t, c) // the cleanup runs beside the queue: let the saves land first
+
+	// The cleanup marks only records used before it started; start it a
+	// second later than now so the saves just made count as before.
+	run := c.cleanRun
+	c.cleanRun = func(lib *store.Library, at time.Time) { run(lib, at.Add(time.Second)) }
+
 	c.Clean(w.Library())
 	waitPicks(t, c)
 

@@ -405,7 +405,10 @@ func (d *DB) goneMarks(ctx context.Context, library, after string, batch int) ([
 	return out, nil
 }
 
-// applyGoneMarks updates one page of gone marks in one transaction.
+// applyGoneMarks updates one page of gone marks in one transaction. A
+// record is marked only while it is unmarked and was last used before
+// now (the time the cleanup started): one saved or touched during the
+// pass, as the writer runs beside it, is in use and stays unmarked.
 func (d *DB) applyGoneMarks(ctx context.Context, page []goneMark, present map[string]bool, now time.Time,
 ) (marked, returned int, err error) {
 	tx, err := d.db.BeginTx(ctx, nil)
@@ -415,21 +418,36 @@ func (d *DB) applyGoneMarks(ctx context.Context, page []goneMark, present map[st
 
 	defer func() { _ = tx.Rollback() }()
 
+	ms := now.UnixMilli()
+
 	for _, m := range page {
-		var since int64
+		var (
+			q    string
+			args []any
+			n    *int
+		)
 
 		switch in := present[m.fileID]; {
 		case !in && !m.gone:
-			since, marked = now.UnixMilli(), marked+1
+			q, args, n = `UPDATE chart_picks SET gone_since = ? WHERE file_id = ? AND gone_since = 0 AND last_used < ?`,
+				[]any{ms, m.fileID, ms}, &marked
 		case in && m.gone:
-			returned++
+			q, args, n = `UPDATE chart_picks SET gone_since = 0 WHERE file_id = ? AND gone_since != 0`, []any{m.fileID}, &returned
 		default:
 			continue
 		}
 
-		if _, err := tx.ExecContext(ctx, `UPDATE chart_picks SET gone_since = ? WHERE file_id = ?`, since, m.fileID); err != nil {
+		res, err := tx.ExecContext(ctx, q, args...)
+		if err != nil {
 			return 0, 0, fmt.Errorf("store: clean chart picks: %w", err)
 		}
+
+		k, err := res.RowsAffected()
+		if err != nil {
+			return 0, 0, fmt.Errorf("store: clean chart picks: %w", err)
+		}
+
+		*n += int(k)
 	}
 
 	if err := tx.Commit(); err != nil {
