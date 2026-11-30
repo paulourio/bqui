@@ -12,37 +12,20 @@ func hexRGB(h uint32) RGB {
 	return RGB{float64(h>>16&0xFF) / 255, float64(h>>8&0xFF) / 255, float64(h&0xFF) / 255}
 }
 
-// gradientStops are the low (green), middle (yellow) and high (red)
-// colours per theme, as 0xRRGGBB. Light is the spreadsheet standard, read
-// with black text; Dark is read with white text. Tests enforce 4.5:1 for
-// the system label colour (that text at 85 % opacity) on these stops and
-// on the colours between them.
-var gradientStops = [...][3]uint32{
-	Light: {0x63BE7B, 0xFFEB84, 0xF8696B},
-	Dark:  {0x2B764B, 0x76671C, 0x8B3030},
-}
-
-// Gradient maps values to the green–yellow–red colours of a theme.
+// Gradient maps values to the colours of three stops (low, middle, high;
+// green, yellow and red in bqui's themes).
 type Gradient struct {
 	a     Anchors
 	stops [3]RGB
 	ok    bool // all anchors finite
 }
 
-// New is the gradient over a for theme t; anchors out of order are
-// sorted. Light stops: #63BE7B, #FFEB84, #F8696B; Dark stops: #2B764B,
-// #76671C, #8B3030.
-func New(a Anchors, t Theme) Gradient {
-	if t != Dark {
-		t = Light
-	}
-
-	g := Gradient{a: a, ok: true}
+// New is the gradient over a with the low, middle and high colours of
+// stops, used as given (the caller owns their contrast against its text;
+// Contrast measures it). Anchors out of order are sorted.
+func New(a Anchors, stops [3]RGB) Gradient {
+	g := Gradient{a: a, stops: stops, ok: true}
 	slices.Sort(g.a[:])
-
-	for i, h := range gradientStops[t] {
-		g.stops[i] = hexRGB(h)
-	}
 
 	for _, v := range g.a {
 		g.ok = g.ok && !math.IsNaN(v) && !math.IsInf(v, 0)

@@ -22,6 +22,25 @@ full license texts are vendored alongside the assets.
   embedded only for rendering the editor, under a private CSS family name.
   They are not sold separately.
 
+## Chart palettes
+
+The files `internal/colorscale/palette.go` and `internal/theme/builtin.go`
+hold colour values from three published palettes. No code or files from
+them are included. The series colours keep the published values on both
+themes, except Okabe–Ito black, which the dark theme draws as light grey.
+A series colour below 3:1 contrast against the plot background is drawn
+with an edge in a darker or lighter shade of its hue. The default
+colour-scale stops are Tableau 10's green, yellow and red; the dark theme
+darkens them for white text.
+
+- Tableau 10, by Tableau Software, with the hex values Tableau publishes
+  for its default categorical palette.
+- Okabe–Ito, from Masataka Okabe and Kei Ito, "Color Universal Design
+  (CUD): How to make figures and presentations that are friendly to
+  colorblind people" (2008), https://jfly.uni-koeln.de/color/.
+- Tol Muted, from Paul Tol, "Colour Schemes", SRON technical note
+  SRON/EPS/TN/09-002 (https://personal.sron.nl/~pault/).
+
 ## Go modules
 
 Go dependencies are listed in `go.mod`; their licenses are distributed with
