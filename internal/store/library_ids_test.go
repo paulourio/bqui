@@ -107,7 +107,8 @@ func TestQueryIDsHeaderPastHead(t *testing.T) {
 	}
 
 	l = findLib(t, map[string]string{"wb/past.sql": past})
-	if scan := queryIDs(t, l, DefaultFindLimits); len(scan.IDs) != 0 || scan.Skipped != 1 {
+	if scan := queryIDs(t, l, DefaultFindLimits); len(scan.IDs) != 0 || scan.Skipped != 1 ||
+		!scan.Truncated || scan.Limit != "1 unreadable entries" {
 		t.Fatalf("header past the head: %+v", scan)
 	}
 }
@@ -167,4 +168,82 @@ func TestQueryIDsMissingRoot(t *testing.T) {
 	if _, err := l.QueryIDs(context.Background(), DefaultFindLimits); err == nil {
 		t.Fatal("no error for a missing library")
 	}
+}
+
+// TestQueryIDsUnsure makes the scan incomplete for each query it cannot
+// read, since that query may hold an ID: an unreadable workbook or file,
+// a bad header, a broken link. The control is the same library readable,
+// and a file without a header, which has no ID and keeps the scan
+// complete.
+func TestQueryIDsUnsure(t *testing.T) {
+	files := map[string]string{"wb/a.sql": header("a"), "wb/plain.sql": "SELECT 1\n", "wb2/b.sql": header("b")}
+
+	if scan := queryIDs(t, findLib(t, files), DefaultFindLimits); scan.Truncated || len(scan.IDs) != 2 {
+		t.Fatalf("control: %+v", scan)
+	}
+
+	cases := []struct {
+		name  string
+		spoil func(t *testing.T, root string)
+	}{
+		{"bad header", func(t *testing.T, root string) {
+			t.Helper()
+			write(t, filepath.Join(root, "wb", "bad.sql"), headerOpen+"id = \n"+headerClose+"SELECT 1\n")
+		}},
+		{"broken link", func(t *testing.T, root string) {
+			t.Helper()
+
+			if err := os.Symlink(filepath.Join(root, "nowhere.sql"), filepath.Join(root, "wb", "link.sql")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unreadable file", func(t *testing.T, root string) {
+			t.Helper()
+			unreadable(t, filepath.Join(root, "wb", "a.sql"))
+		}},
+		{"unreadable workbook", func(t *testing.T, root string) {
+			t.Helper()
+			unreadable(t, filepath.Join(root, "wb2"))
+		}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := findLib(t, files)
+			c.spoil(t, l.Root)
+
+			scan := queryIDs(t, l, DefaultFindLimits)
+			if !scan.Truncated || scan.Limit != "1 unreadable entries" {
+				t.Fatalf("scan %+v; want incomplete", scan)
+			}
+		})
+	}
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unreadable takes away every permission on path until the test ends.
+func unreadable(t *testing.T, path string) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("permissions do not stop root")
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
 }

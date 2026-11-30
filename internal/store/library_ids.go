@@ -1,36 +1,49 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 // IDScan is the set of query file IDs in a library.
 type IDScan struct {
-	IDs           map[string]bool
-	Truncated     bool   // a limit cut the scan
-	Limit         string // the limit that cut it
-	Read, Skipped int    // headers read; files without a readable ID
+	IDs       map[string]bool
+	Truncated bool   // a limit or an unreadable entry cut the scan: it is not complete
+	Limit     string // what cut it
+	// Read counts the heads read; Skipped the files without a readable
+	// ID (no header, or unreadable).
+	Read, Skipped int
 }
 
 // QueryIDs reads the header ID of every query the tree shows, the files
 // Library.Queries lists: in each non-hidden workbook folder (a link to
 // a folder is not one), every non-hidden .sql entry that is not a
-// folder, a symbolic link included (its target is read). It reads
-// 64 KiB per file, within lim (entries, bytes). Each
-// file counts at most 64 KiB against lim.MaxBytes. A file without an ID,
-// with a header past 64 KiB or a bad one, or unreadable, counts in
-// Skipped. When a limit is reached the scan stops with Truncated set and
-// Limit naming it; that is not an error. A cancelled ctx returns
-// ctx.Err().
+// folder, a symbolic link included (its target is read). It reads 64 KiB
+// per file, within lim (entries, bytes); each file counts at most 64 KiB
+// against lim.MaxBytes.
+//
+// A file without a header has no ID and is skipped. A query the scan
+// cannot be sure about (an unreadable workbook or file, a bad header, a
+// header that does not end within 64 KiB) may still hold an ID, so it
+// makes the scan incomplete: Truncated is set with Limit counting the
+// unreadable entries, and the scan goes on. When a limit is reached the
+// scan stops with Truncated set and Limit naming the limit. Neither is an
+// error. A cancelled ctx returns ctx.Err().
 func (l *Library) QueryIDs(ctx context.Context, lim FindLimits) (IDScan, error) {
 	s := idScanner{f: finder{lim: lim, left: lim.MaxEntries}, scan: IDScan{IDs: map[string]bool{}}}
 
 	err := s.run(ctx, l.Root)
+	if !s.f.res.Truncated && s.unsure > 0 {
+		s.f.cut(fmt.Sprintf("%d unreadable entries", s.unsure))
+	}
+
 	s.scan.Truncated, s.scan.Limit = s.f.res.Truncated, s.f.res.Limit
 
 	return s.scan, err
@@ -39,8 +52,9 @@ func (l *Library) QueryIDs(ctx context.Context, lim FindLimits) (IDScan, error) 
 type idScanner struct {
 	f finder
 
-	read int64 // head bytes counted against lim.MaxBytes
-	scan IDScan
+	read   int64 // head bytes counted against lim.MaxBytes
+	unsure int   // workbooks and files that may hold IDs the scan could not read
+	scan   IDScan
 }
 
 func (s *idScanner) run(ctx context.Context, root string) error {
@@ -56,7 +70,9 @@ func (s *idScanner) run(ctx context.Context, root string) error {
 
 		files, lerr := s.f.list(filepath.Join(root, wb))
 		if lerr != nil {
-			continue // a workbook that vanished or is unreadable is not fatal
+			s.unsure++ // a workbook that vanished or is unreadable
+
+			continue
 		}
 
 		for _, e := range treeQueries(files) {
@@ -77,7 +93,7 @@ func (s *idScanner) run(ctx context.Context, root string) error {
 func (s *idScanner) visit(path string) bool {
 	info, err := os.Stat(path) // a link's target, as the tree opens it
 	if err != nil {
-		s.scan.Skipped++ // vanished since the listing
+		s.unsure++ // vanished since the listing, or a broken link
 
 		return true
 	}
@@ -91,18 +107,40 @@ func (s *idScanner) visit(path string) bool {
 
 	s.read += size
 
-	id, err := QueryID(path)
-	if err == nil {
-		s.scan.Read++
-	}
-
-	if err != nil || id == "" {
+	id, ok := s.headID(path)
+	switch {
+	case !ok:
+		s.unsure++
 		s.scan.Skipped++
-	} else {
+	case id == "":
+		s.scan.Skipped++
+	default:
 		s.scan.IDs[id] = true
 	}
 
 	return true
+}
+
+// headID reads path's header ID from its first 64 KiB; ok is false when
+// the file may have one the scan cannot read.
+func (s *idScanner) headID(path string) (id string, ok bool) {
+	head, err := fsbound.ReadHead(path, listHeadBytes)
+	if err != nil {
+		return "", false
+	}
+
+	s.scan.Read++
+
+	if bytes.HasPrefix(head, []byte(headerOpen)) && !bytes.Contains(head, []byte(headerClose)) {
+		return "", false // the header goes on past the head
+	}
+
+	q, _, err := parseQuery(path, head)
+	if err != nil {
+		return "", false
+	}
+
+	return q.ID, true
 }
 
 // treeQueries keeps the entries Library.Queries lists: a .sql name not
