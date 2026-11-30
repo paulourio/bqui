@@ -263,6 +263,9 @@ func TestResultsAndJSONPaneNestedRendering(t *testing.T) {
 			t.Fatalf("JSONPane rows = %d, want 1", jsonPane.Table.Rows())
 		}
 
+		// The column widens to the rows the table shows.
+		showJSONRow(jsonPane, 0)
+
 		jsonColIdx := objc.Send[int64](jsonPane.Table.View, "columnWithIdentifier:", objc.String("json"))
 		jsonCol := objc.Msg(objc.Msg(jsonPane.Table.View, "tableColumns"), "objectAtIndex:", uint64(jsonColIdx))
 		colW := objc.Send[float64](jsonCol, "width")
@@ -302,6 +305,8 @@ func TestResultsAndJSONPaneNestedRendering(t *testing.T) {
 		if jsonPane.Table.Rows() != 1 {
 			t.Fatalf("streaming after append rows = %d, want 1", jsonPane.Table.Rows())
 		}
+
+		showJSONRow(jsonPane, 0)
 
 		streamW := objc.Send[float64](jsonCol, "width")
 		if streamW <= 2400 || streamW < wantMinW {
@@ -358,15 +363,17 @@ func TestJSONPaneRows200PlusAndLazyExpansion(t *testing.T) {
 
 			jsonColIdx := objc.Send[int64](jsonPane.Table.View, "columnWithIdentifier:", objc.String("json"))
 			jsonCol := objc.Msg(objc.Msg(jsonPane.Table.View, "tableColumns"), "objectAtIndex:", uint64(jsonColIdx))
+
+			// The column widens when row 200 comes into view.
+			objc.Msg(jsonPane.Table.View, "scrollRowToVisible:", int64(200))
+			cv := showJSONRow(jsonPane, 200)
+
 			colW := objc.Send[float64](jsonCol, "width")
 			needW := appkit.MeasureGridTextWidth(wantRow200JSON, true)
 
 			if colW < needW {
 				t.Fatalf("initial 200+ json width = %v, want >= %v", colW, needW)
 			}
-
-			objc.Msg(jsonPane.Table.View, "scrollRowToVisible:", int64(200))
-			cv := objc.Msg(jsonPane.Table.View, "viewAtColumn:row:makeIfNecessary:", jsonColIdx, int64(200), true)
 
 			if cv == objc.Nil {
 				t.Fatal("row 200 cell view is nil")
@@ -408,15 +415,15 @@ func TestJSONPaneRows200PlusAndLazyExpansion(t *testing.T) {
 			jsonPane.Update(app.RunSnapshot{State: app.RunDone, Grid: grid})
 			objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
 
+			objc.Msg(jsonPane.Table.View, "scrollRowToVisible:", int64(200))
+			showJSONRow(jsonPane, 200)
+
 			colW := objc.Send[float64](jsonCol, "width")
 			needW := appkit.MeasureGridTextWidth(wantRow200JSON, true)
 
 			if colW < needW {
 				t.Fatalf("streaming 200+ json width = %v, want >= %v", colW, needW)
 			}
-
-			objc.Msg(jsonPane.Table.View, "scrollRowToVisible:", int64(200))
-			objc.Msg(jsonPane.Table.View, "viewAtColumn:row:makeIfNecessary:", jsonColIdx, int64(200), true)
 
 			if info := appkit.TableRenderedCell(jsonPane.Table, 200, "json"); !info.Found || info.Text != wantRow200JSON {
 				t.Errorf("streaming row 200 TableRenderedCell = found:%v len:%d wantLen:%d", info.Found, len(info.Text), len(wantRow200JSON))
@@ -565,6 +572,8 @@ func TestJSONPaneLargeNestedRowAndFontResize(t *testing.T) {
 		jsonColIdx := objc.Send[int64](jsonPane.Table.View, "columnWithIdentifier:", objc.String("json"))
 		jsonCol = objc.Msg(objc.Msg(jsonPane.Table.View, "tableColumns"), "objectAtIndex:", uint64(jsonColIdx))
 		needW12 = appkit.MeasureGridTextWidth(wantJSON, true)
+
+		showJSONRow(jsonPane, 0)
 
 		if colW := objc.Send[float64](jsonCol, "width"); colW < needW12 {
 			t.Fatalf("font 12 json column width = %v, want >= %v", colW, needW12)

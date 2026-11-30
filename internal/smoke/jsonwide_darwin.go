@@ -4,12 +4,15 @@ package smoke
 
 import (
 	"context"
+	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
@@ -64,6 +67,120 @@ type jsonLinesResult struct {
 	Err          string
 	Line1, Want1 string // the 10,000-character row as shown, and as expected
 	Line3, Want3 string // the row of exactly jsonLineCap runes
+
+	// Scrolled to the right end at Actual Size, and at the largest zoom.
+	Base, Zoomed longLineView
+	ZoomFont     float64
+	// The column width back at Actual Size.
+	BackWidth float64
+}
+
+// longLineView is row 1's long line scrolled to its end.
+type longLineView struct {
+	Need, Width float64 // the column width row 1 needs, and has
+	TextEnd     float64 // where row 1's text ends (table coordinates)
+	VisibleMaxX float64 // the right edge of the visible rect
+	Ink         bool    // the window draws something in the last 120 pt of row 1's text
+	NullInk     bool    // ... and in the same rect on row 0 (short: must be empty)
+	InkErr      string
+}
+
+func (v longLineView) ok() bool {
+	return v.Width >= v.Need-0.5 && v.VisibleMaxX >= v.TextEnd && v.Ink && !v.NullInk && v.InkErr == ""
+}
+
+// endInk is the width of the rect at the end of row 1's text that must
+// have ink.
+const endInk = 120.0
+
+// longLineScroll waits until the JSON column fits row 1's line, scrolls
+// to the right end and samples the composited window there.
+func longLineScroll(s *ui.Shell) longLineView {
+	var (
+		v         longLineView
+		ink, null appkit.Rect
+	)
+
+	waitMain(loadTimeout, func() bool {
+		v.Need, v.Width = s.JSON.LineWidth(1), s.JSON.Table.ColumnWidth("json")
+
+		return v.Width >= v.Need-0.5
+	})
+
+	onMain(func() {
+		tv := s.JSON.Table.View
+		layoutWindow(s.Window)
+		forceTableCell(s.JSON.Table, 1, "json")
+
+		clip := objc.Msg(s.JSON.Table.Scroll, "contentView")
+		docW := objc.Send[appkit.Rect](tv, "frame").Size.Width
+		cb := objc.Send[appkit.Rect](clip, "bounds")
+		objc.Msg(clip, "scrollToPoint:", appkit.Point{X: max(docW-cb.Size.Width, 0), Y: cb.Origin.Y})
+		objc.Msg(s.JSON.Table.Scroll, "reflectScrolledClipView:", clip)
+
+		cb = objc.Send[appkit.Rect](clip, "bounds")
+		v.VisibleMaxX = cb.Origin.X + cb.Size.Width
+
+		col := objc.Send[int64](tv, "columnWithIdentifier:", objc.String("json"))
+		tf := objc.Msg(objc.Msg(tv, "viewAtColumn:row:makeIfNecessary:", col, int64(1), true), "textField")
+		start := objc.Send[appkit.Rect](tf, "convertRect:toView:", objc.Send[appkit.Rect](tf, "bounds"), tv).Origin.X
+		v.TextEnd = start + s.JSON.Table.MeasureTextWidth(s.JSON.Line(1), true)
+
+		band := func(row int) appkit.Rect {
+			rr := objc.Send[appkit.Rect](tv, "rectOfRow:", int64(row))
+			r := appkit.MakeRect(v.TextEnd-endInk, rr.Origin.Y+3, endInk-4, rr.Size.Height-6)
+
+			return objc.Send[appkit.Rect](tv, "convertRect:toView:", r, objc.Nil)
+		}
+
+		ink, null = band(1), band(0)
+		objc.Msg(s.Window, "display")
+	})
+	time.Sleep(settleDelay)
+	onMain(func() {
+		var err error
+
+		v.Ink, err = appkit.WindowInk(s.Window, ink)
+		if err == nil {
+			v.NullInk, err = appkit.WindowInk(s.Window, null)
+		}
+
+		if err != nil {
+			v.InkErr = err.Error()
+		}
+	})
+
+	return v
+}
+
+// longLineZoom zooms the JSON view to the largest size, checks the long
+// line there, and returns to Actual Size.
+func longLineZoom(s *ui.Shell, r *jsonLinesResult) {
+	onMain(func() {
+		objc.Msg(s.Window, "makeFirstResponder:", s.JSON.Table.View)
+
+		for range 64 {
+			if s.JSON.Table.FontSize() >= app.MaxZoomFont {
+				break
+			}
+
+			s.ZoomIn()
+		}
+
+		r.ZoomFont = s.JSON.Table.FontSize()
+	})
+
+	r.Zoomed = longLineScroll(s)
+
+	onMain(func() {
+		objc.Msg(s.Window, "makeFirstResponder:", s.JSON.Table.View)
+		s.ActualSize()
+	})
+	waitMain(loadTimeout, func() bool {
+		r.BackWidth = s.JSON.Table.ColumnWidth("json")
+
+		return math.Abs(r.BackWidth-r.Base.Width) <= 1
+	})
 }
 
 // cutLine is a row's compact JSON as the JSON view shows it.
@@ -116,6 +233,17 @@ func jsonLinesFlow(s *ui.Shell, dir string) jsonLinesResult {
 		r.Line3, r.Want3 = s.JSON.Line(3), cutLine(g, 3)
 	})
 
+	// The zoom steps focus the JSON rows; the later flows expect the
+	// focus they had.
+	var focus objc.ID
+
+	onMain(func() { focus = objc.Msg(s.Window, "firstResponder") })
+
+	r.Base = longLineScroll(s)
+	longLineZoom(s, &r)
+
+	onMain(func() { objc.Msg(s.Window, "makeFirstResponder:", focus) })
+
 	return r
 }
 
@@ -134,4 +262,11 @@ func jsonLinesChecks(rep *Report, r jsonLinesResult) {
 		"%s; row 1: %d runes ending %q, want ending %q; row 3: %d runes ending %q",
 		r.Err, utf8.RuneCountInString(r.Line1), tail(r.Line1), tail(r.Want1),
 		utf8.RuneCountInString(r.Line3), tail(r.Line3))
+	rep.check("json-long-line-scroll", r.Err == "" && r.Base.ok(),
+		"%s; %+v", r.Err, r.Base)
+	rep.check("json-long-line-zoom", r.Err == "" && r.ZoomFont == app.MaxZoomFont && r.Zoomed.ok() &&
+		r.Zoomed.Width > r.Base.Width && math.Abs(r.BackWidth-r.Base.Width) <= 1,
+		"%s; at %v pt: %+v; back at Actual Size: width %v, want %v", r.Err, r.ZoomFont, r.Zoomed, r.BackWidth, r.Base.Width)
+	rep.check("json-long-line-null-ink", r.Err == "" && r.Base.InkErr == "" && !r.Base.NullInk && !r.Zoomed.NullInk,
+		"the rect past row 0's short text: ink %v at Actual Size, %v zoomed (%s)", r.Base.NullInk, r.Zoomed.NullInk, r.Base.InkErr)
 }
