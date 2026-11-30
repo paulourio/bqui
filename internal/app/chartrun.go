@@ -136,11 +136,17 @@ func (r *ChartRun) Running() bool { return r.running }
 //
 // A chart hidden for ChartHiddenRelease is dropped (ChartStep.Drop), so
 // its share of the budget serves the other windows' charts; it is built
-// again when the tab shows.
+// again when the tab shows. The time counts from when the tab was
+// hidden: being told again that it is hidden (the user moving between
+// other tabs) does not restart it.
 func (r *ChartRun) Visible(v bool, now time.Time) ChartStep {
+	was := r.visible
 	r.visible = v
+
 	if !v {
-		r.hiddenAt = now
+		if was || r.hiddenAt.IsZero() {
+			r.hiddenAt = now
+		}
 
 		if r.shownGen == 0 {
 			return ChartStep{}
