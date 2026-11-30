@@ -358,25 +358,38 @@ func TestChartPicksForJob(t *testing.T) {
 }
 
 // TestChartPicksClean runs the launch pass: picks of a query in the
-// library stay, picks of an absent ID are marked gone and no longer load.
+// library stay, picks of an absent ID are marked gone. A gone record
+// still loads for an open file (it is present after all), but History
+// (ForJob) no longer uses it; the control is a job of the present query.
 func TestChartPicksClean(t *testing.T) {
+	ctx := context.Background()
 	w, c, db := picksWorkspace(t)
 
-	_ = c.Save(w.FileID(), []byte("here"))
-	_ = c.Save("absent", []byte("gone"))
+	for _, id := range []string{w.FileID(), "absent"} {
+		_ = c.Save(id, []byte(id))
+
+		if err := db.RecordRun(ctx, store.Run{Started: time.Now(), Project: "p", JobID: id, SQL: "SELECT 1", State: "done", FileID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	c.Clean(w.Library())
 	waitPicks(t, c)
 
-	if _, ok := loadData(t, c, w.FileID()); !ok {
-		t.Fatal("picks of a library query lost")
-	}
-
-	if _, ok := loadData(t, c, "absent"); ok {
-		t.Fatal("picks of an absent query still load")
-	}
-
-	if p, ok, _ := db.LoadChartPicks(context.Background(), "absent"); !ok || p.GoneSince.IsZero() {
+	if p, ok, _ := db.LoadChartPicks(ctx, "absent"); !ok || p.GoneSince.IsZero() {
 		t.Fatalf("absent record %+v, %v; want marked gone", p, ok)
+	}
+
+	if got, ok := loadData(t, c, "absent"); !ok || got != "absent" {
+		t.Fatalf("an open file's gone picks: %q, %v", got, ok)
+	}
+
+	if _, _, ok, err := c.ForJob(ctx, "p", "absent"); ok || err != nil {
+		t.Fatalf("History used gone picks: %v, %v", ok, err)
+	}
+
+	if _, data, ok, err := c.ForJob(ctx, "p", w.FileID()); !ok || err != nil || string(data) != w.FileID() {
+		t.Fatalf("control: History of a present query: %q, %v, %v", data, ok, err)
 	}
 }
 

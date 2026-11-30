@@ -91,9 +91,15 @@ func NewChartPicks(db *store.DB, library string, log *slog.Logger) *ChartPicks {
 }
 
 // Load returns fileID's picks: a queued save of fileID if any (reads
-// see writes), else the store's record unless it is marked gone. It
-// reads the database: call it off the main thread.
+// see writes), else the store's record, even one marked gone (the file
+// is open, so it is present; the next Touch clears the mark). It reads
+// the database: call it off the main thread.
 func (c *ChartPicks) Load(ctx context.Context, fileID string) (data []byte, ok bool, err error) {
+	return c.load(ctx, fileID, false)
+}
+
+// load is Load; withoutGone also hides a record marked gone.
+func (c *ChartPicks) load(ctx context.Context, fileID string, withoutGone bool) ([]byte, bool, error) {
 	if c == nil || fileID == "" {
 		return nil, false, nil
 	}
@@ -103,7 +109,7 @@ func (c *ChartPicks) Load(ctx context.Context, fileID string) (data []byte, ok b
 	}
 
 	p, ok, err := c.db.LoadChartPicks(ctx, fileID)
-	if err != nil || !ok || !p.GoneSince.IsZero() {
+	if err != nil || !ok || withoutGone && !p.GoneSince.IsZero() {
 		return nil, false, err
 	}
 
@@ -136,7 +142,9 @@ func (c *ChartPicks) queued(fileID string) (data []byte, ok, queued bool) {
 	return nil, false, false
 }
 
-// ForJob finds the query file a job ran from (local runs) and its picks.
+// ForJob finds the query file a job ran from (local runs) and its picks
+// (History). Picks marked gone are not returned: the query left the
+// library, so the result uses the automatic choice.
 func (c *ChartPicks) ForJob(ctx context.Context, project, jobID string) (fileID string, data []byte, ok bool, err error) {
 	if c == nil {
 		return "", nil, false, nil
@@ -146,7 +154,7 @@ func (c *ChartPicks) ForJob(ctx context.Context, project, jobID string) (fileID 
 		return "", nil, false, err
 	}
 
-	data, ok, err = c.Load(ctx, fileID)
+	data, ok, err = c.load(ctx, fileID, true)
 
 	return fileID, data, ok, err
 }
