@@ -45,8 +45,8 @@ type FakeBackend struct {
 
 	mu      sync.Mutex
 	nextJob int
-	jobs    []*bigquery.Job // newest last
-	totals  map[string]int  // result rows per job ID
+	jobs    []*bigquery.Job      // newest last
+	totals  map[string]fakeTotal // result rows per job ID
 	seeded  bool
 }
 

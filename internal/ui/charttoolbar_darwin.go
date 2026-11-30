@@ -18,14 +18,35 @@ import (
 // 10,000 columns); a final disabled item counts the rest.
 const maxPickerItems = 1000
 
-// chartKinds are the Type picker's items, in order. Chain E adds Stacked
-// bar and Heatmap here.
+// chartKinds are the Type picker's items, in order.
 var chartKinds = []struct {
 	kind  chartdata.Kind
 	title string
 }{
 	{chartdata.Line, "Line"},
 	{chartdata.Bar, "Bar"},
+	{chartdata.Stacked, "Stacked Bar"},
+	{chartdata.Heatmap, "Heatmap"},
+}
+
+// chartScales are the Scale picker's items, in order.
+var chartScales = []struct {
+	scale chartdata.Scale
+	title string
+}{
+	{chartdata.Linear, "Linear"},
+	{chartdata.Log10, "Log10"},
+}
+
+// chartHeats are the heatmap colour picker's items, in order, titled by
+// their anchors as the legend names them; the picker's tooltip carries
+// the mode's full title (colorscale.Mode.Title).
+var chartHeats = []struct {
+	heat  chartdata.HeatColors
+	title string
+}{
+	{chartdata.GradientMinAvgMax, "Min · Avg · Max"},
+	{chartdata.GradientPercentiles, "p10 · p50 · p90"},
 }
 
 var chartAggs = []struct {
@@ -58,20 +79,25 @@ const (
 )
 
 // chartToolbar is the pickers over the chart: Type, X, Y, Breakdown,
-// Aggregation and Sort, laid out in rows that wrap when the pane is
-// narrow, so every picker stays on screen; "Running…" is pinned to the
-// toolbar's trailing edge, outside the rows.
+// Aggregation, Sort, Scale and, for a heatmap, its colours, laid out in
+// rows that wrap when the pane is narrow, so every picker stays on
+// screen; "Running…" is pinned to the toolbar's trailing edge, outside
+// the rows.
 type chartToolbar struct {
 	p    *ChartPane
 	View objc.ID
 
-	Kind, X, Y, Breakdown, Agg, Sort objc.ID
-	running                          objc.ID
+	Kind, X, Y, Breakdown, Agg, Sort, Scale, Heat objc.ID
+	running                                       objc.ID
 
-	groups []objc.ID // one per picker (with its label), in order
-	height objc.ID   // the View's height constraint
-	laying bool
-	queued bool // a relayout is queued (relayoutSoon)
+	// groups hold one picker each (with its label), in the order of
+	// pickers; a hidden group (Heat, unless the chart is a heatmap) takes
+	// no room.
+	groups  []objc.ID
+	pickers []objc.ID
+	height  objc.ID // the View's height constraint
+	laying  bool
+	queued  bool // a relayout is queued (relayoutSoon)
 
 	// key is what the menus were last built from; dirty: they wait for
 	// the tab to show.
@@ -95,7 +121,9 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	t := &chartToolbar{p: p}
 	t.Kind, t.X, t.Breakdown = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
 	t.Y = appkit.MenuPopUp(true)
-	t.Agg, t.Sort = appkit.MenuPopUp(false), appkit.MenuPopUp(false)
+	t.Agg, t.Sort, t.Heat = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
+	t.Scale = appkit.MenuPopUp(false)
+	t.pickers = []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort, t.Scale, t.Heat}
 
 	label := func(s string) objc.ID {
 		l := appkit.Label(s, 11)
@@ -104,7 +132,7 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 		return l
 	}
 
-	for _, b := range []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort} {
+	for _, b := range t.pickers {
 		appkit.Activate(appkit.LessOrEqualConst(appkit.Anchor(b, "widthAnchor"), pickerMaxWidth))
 		appkit.SetCompressionResistance(b, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
@@ -116,6 +144,7 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	t.groups = []objc.ID{
 		appkit.HStack(4, t.Kind), appkit.HStack(4, label("X"), t.X), appkit.HStack(4, label("Y"), t.Y),
 		appkit.HStack(4, label("By"), t.Breakdown), appkit.HStack(4, t.Agg), appkit.HStack(4, t.Sort),
+		appkit.HStack(4, t.Scale), appkit.HStack(4, t.Heat),
 	}
 
 	t.running = appkit.Label("Running…", 11)
@@ -185,14 +214,21 @@ func (t *chartToolbar) layout() {
 		return
 	}
 
-	widths := make([]float64, len(t.groups))
-	for i, g := range t.groups {
+	shown := make([]objc.ID, 0, len(t.groups))
+	for _, g := range t.groups {
+		if !objc.Send[bool](g, "isHidden") {
+			shown = append(shown, g)
+		}
+	}
+
+	widths := make([]float64, len(shown))
+	for i, g := range shown {
 		widths[i] = min(objc.Send[appkit.Size](g, "fittingSize").Width, avail)
 	}
 
 	rows, xs := flowRows(widths, avail, toolbarGap)
 
-	for i, g := range t.groups {
+	for i, g := range shown {
 		y := float64(rows[i]) * (toolbarRowH + toolbarGap)
 		objc.Msg(g, "setFrame:", appkit.MakeRect(xs[i], y, widths[i], toolbarRowH))
 	}
@@ -298,10 +334,74 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 	}
 
 	appkit.SetPopUpMenu(t.Sort, orders, osel)
+	t.rebuildHeat(picks)
 
-	for _, b := range []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort} {
+	for _, b := range t.pickers {
 		objc.Msg(b, "setEnabled:", has)
 	}
+
+	t.rebuildScale(picks, has)
+}
+
+// rebuildScale fills the Scale picker: Linear or Log10, the latter not
+// offered for stacked bars or heatmaps, where the picker is disabled and
+// its tooltip says why.
+func (t *chartToolbar) rebuildScale(picks chartdata.Picks, has bool) {
+	why := scaleNotOffered(picks.Kind)
+	items := make([]appkit.MenuItem, 0, len(chartScales))
+	sel := 0
+
+	for i, sc := range chartScales {
+		scale := sc.scale
+		items = append(items, appkit.MenuItem{Title: sc.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Scale = scale }) }})
+
+		if sc.scale == picks.Scale && why == "" {
+			sel = i
+		}
+	}
+
+	appkit.SetPopUpMenu(t.Scale, items, sel)
+	objc.Msg(t.Scale, "setEnabled:", has && why == "")
+
+	tip := "Y scale"
+	if why != "" {
+		tip = why
+	}
+
+	objc.Msg(t.Scale, "setToolTip:", objc.String(tip))
+}
+
+// scaleNotOffered is why a chart of kind k has no log scale ("" when it
+// has one).
+func scaleNotOffered(k chartdata.Kind) string {
+	switch k {
+	case chartdata.Stacked:
+		return "A log scale is not offered for stacked bars: their segments add up from zero."
+	case chartdata.Heatmap:
+		return "A log scale is not offered for heatmaps: the colour modes cover the spread."
+	case chartdata.Line, chartdata.Bar:
+	}
+
+	return ""
+}
+
+// rebuildHeat fills the heatmap colour picker, shown for a heatmap only.
+func (t *chartToolbar) rebuildHeat(picks chartdata.Picks) {
+	items := make([]appkit.MenuItem, 0, len(chartHeats))
+	sel := 0
+
+	for i, h := range chartHeats {
+		heat := h.heat
+		items = append(items, appkit.MenuItem{Title: h.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Heat = heat }) }})
+
+		if h.heat == picks.Heat {
+			sel = i
+		}
+	}
+
+	appkit.SetPopUpMenu(t.Heat, items, sel)
+	objc.Msg(t.Heat, "setToolTip:", objc.String("Heatmap colours: "+heatMode(chartHeats[sel].heat).Title()))
+	appkit.SetHidden(t.groups[slices.Index(t.pickers, t.Heat)], picks.Kind != chartdata.Heatmap)
 }
 
 // yTitle is the Y pull-down's title: the picked names, or the first ones
@@ -317,13 +417,25 @@ func yTitle(y []string) string {
 	return fmt.Sprintf("%s +%d", y[0], len(y)-1)
 }
 
-// Pickers are the toolbar's pickers and "Running…", for smoke checks of
-// their place on screen.
+// Pickers are the toolbar's pickers on show and "Running…", for smoke
+// checks of their place on screen.
 func (p *ChartPane) Pickers() (pickers []objc.ID, running, toolbar objc.ID) {
 	t := p.tb
 
-	return []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort}, t.running, t.View
+	for i, b := range t.pickers {
+		if !objc.Send[bool](t.groups[i], "isHidden") {
+			pickers = append(pickers, b)
+		}
+	}
+
+	return pickers, t.running, t.View
 }
+
+// ScalePicker is the Y scale picker (smoke checks).
+func (p *ChartPane) ScalePicker() objc.ID { return p.tb.Scale }
+
+// HeatPicker is the heatmap colour picker (smoke checks).
+func (p *ChartPane) HeatPicker() objc.ID { return p.tb.Heat }
 
 // PickerSyncs counts the pickers' menu rebuilds (smoke checks).
 func (p *ChartPane) PickerSyncs() int { return p.tb.Syncs }

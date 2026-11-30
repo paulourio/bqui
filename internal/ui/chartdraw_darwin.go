@@ -35,6 +35,7 @@ const (
 // theme's appearance and the app's series palette.
 type chartLook struct {
 	series                          [12]colorscale.SeriesColor
+	heatStops                       [3]colorscale.RGB // the theme's colour scale
 	fill, edge                      [12]objc.ID
 	grid, axis, label, secondary    objc.ID
 	guide, band, boxFill, boxBorder objc.ID
@@ -88,6 +89,13 @@ func (p *ChartPane) setLook(dark bool) {
 	}
 
 	l := chartLook{series: colorscale.Series(pal, th), dark: dark, palette: pal}
+	if p.s != nil {
+		l.heatStops = heatStops(p.s.Theme, dark)
+	} else {
+		l.heatStops = heatStops(nil, dark)
+	}
+
+	p.heatImg.release() // drawn again in the new stops
 	rgb := func(c colorscale.RGB) objc.ID { return objc.Retain(appkit.RGB(c.R, c.G, c.B, 1)) }
 
 	for i, c := range l.series {
@@ -163,6 +171,13 @@ type chartLayout struct {
 	bands  chartdata.Bands // Band X
 	stride int             // Band X: every stride-th label shows
 	legend []legendEntry
+
+	// Heatmap: the rows shown (heatRowsShown), a row's height, every
+	// rowStride-th row label shows, and the colour legend's anchors.
+	heatRows   int
+	rowH       float64
+	rowStride  int
+	heatLegend string
 }
 
 type legendEntry struct {
@@ -175,7 +190,10 @@ type legendEntry struct {
 // bounds).
 type ChartFrame struct {
 	Points, Rects, Labels int
-	Plot                  appkit.Rect
+	// Images counts the images drawn (a heatmap's cells), Cells the
+	// heatmap cells drawn into one (none when the cached image served).
+	Images, Cells int
+	Plot          appkit.Rect
 }
 
 // Frame is what the last Draw drew.
@@ -191,6 +209,10 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	l := chartLayout{chart: c, bounds: bounds}
 	if c == nil || !c.HasY {
 		return l
+	}
+
+	if c.Kind == chartdata.Heatmap {
+		return p.heatLayout(c, bounds)
 	}
 
 	lineH := p.textH("0")
@@ -242,11 +264,17 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	return l
 }
 
-// yAxis lays out the Y axis over the plot height. Bars include zero.
-// Chain E adds the log10 scale here (c.Scale).
+// yAxis lays out the Y axis over the plot height: log10 when the chart
+// is on that scale (its domain is then positive, and bars rise from the
+// axis' bottom), else linear, with zero for bars.
 func (p *ChartPane) yAxis(c *chartdata.Chart, h float64) chart.Axis {
-	return chart.Linear(c.YDomain, chart.Space{ExtentPx: h, Vertical: true, LabelPx: p.textH},
-		chart.LinearOptions{IncludeZero: c.Kind != chartdata.Line, Nice: true, Format: c.AxisFormat()})
+	sp := chart.Space{ExtentPx: h, Vertical: true, LabelPx: p.textH}
+
+	if c.Scale == chartdata.Log10 {
+		return chart.Log10(c.YDomain, sp, chart.LogOptions{Nice: true, Format: c.AxisFormat()})
+	}
+
+	return chart.Linear(c.YDomain, sp, chart.LinearOptions{IncludeZero: c.Kind != chartdata.Line, Nice: true, Format: c.AxisFormat()})
 }
 
 // xAxis lays out a number or time X, flipped for a descending order.
@@ -356,7 +384,10 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 	}
 
 	p.frame.Plot = l.plot
-	p.drawYAxis(l)
+	if c.Kind != chartdata.Heatmap { // rows are labelled with their series
+		p.drawYAxis(l)
+	}
+
 	p.drawXAxis(c, l)
 
 	// The band marks a hovered bar group; a line over categories has the
@@ -368,11 +399,19 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 	switch c.Kind {
 	case chartdata.Bar:
 		p.drawBars(c, l)
-	case chartdata.Line, chartdata.Stacked, chartdata.Heatmap: // chain E draws stacked bars and heatmaps
+	case chartdata.Stacked:
+		p.drawStacked(c, l)
+	case chartdata.Heatmap:
+		p.drawHeat(c, l)
+	case chartdata.Line:
 		p.drawLines(c, l)
 	}
 
-	p.drawLegend(l)
+	if c.Kind == chartdata.Heatmap {
+		p.drawHeatLegend(l)
+	} else {
+		p.drawLegend(l)
+	}
 	p.drawHover(c, l)
 }
 
@@ -480,7 +519,7 @@ func (p *ChartPane) drawBars(c *chartdata.Chart, l chartLayout) {
 			appkit.FillRect(r, p.look.fill[k])
 
 			if p.look.series[k].HasEdge {
-				appkit.StrokeRect(insetRect(r, 0.5), 1, p.look.edge[k])
+				appkit.StrokeRect(edgeRect(r), 1, p.look.edge[k])
 			}
 
 			p.frame.Rects++
@@ -488,7 +527,10 @@ func (p *ChartPane) drawBars(c *chartdata.Chart, l chartLayout) {
 	}
 }
 
-func insetRect(r appkit.Rect, d float64) appkit.Rect {
+// edgeRect is the path of a 1 pt edge drawn just inside r.
+func edgeRect(r appkit.Rect) appkit.Rect {
+	const d = 0.5
+
 	return appkit.MakeRect(r.Origin.X+d, r.Origin.Y+d, math.Max(r.Size.Width-2*d, 0), math.Max(r.Size.Height-2*d, 0))
 }
 
@@ -508,7 +550,7 @@ func (p *ChartPane) drawLegend(l chartLayout) {
 		appkit.FillRoundedRect(sw, 2, p.look.fill[k])
 
 		if p.look.series[k].HasEdge {
-			appkit.StrokeRoundedRect(insetRect(sw, 0.5), 2, 1, p.look.edge[k])
+			appkit.StrokeRoundedRect(edgeRect(sw), 2, 1, p.look.edge[k])
 		}
 
 		name := appkit.MakeRect(sw.Origin.X+chartSwatch+4, e.at.Origin.Y+(chartLegendRow-h)/2, e.at.Size.Width-chartSwatch-4, h)

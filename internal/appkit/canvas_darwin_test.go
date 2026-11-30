@@ -134,3 +134,26 @@ func TestCanvasMenu(t *testing.T) {
 		}
 	})
 }
+
+// resizeCanvas counts the ends of live resizes.
+type resizeCanvas struct{ ended int }
+
+func (*resizeCanvas) Draw(Rect)          {}
+func (*resizeCanvas) MouseDown(Point)    {}
+func (r *resizeCanvas) LiveResizeEnded() { r.ended++ }
+
+// The end of a live resize reaches a handler that asks for it; a plain
+// canvas takes the message without one (the control).
+func TestCanvasLiveResizeEnded(t *testing.T) {
+	onMain(t, func() {
+		h := &resizeCanvas{}
+		v := NewCanvas(h)
+		objc.Msg(v, "viewDidEndLiveResize")
+
+		if h.ended != 1 {
+			t.Errorf("handler heard %d ends", h.ended)
+		}
+
+		objc.Msg(NewCanvas(plainCanvas{}), "viewDidEndLiveResize")
+	})
+}

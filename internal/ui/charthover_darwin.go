@@ -8,6 +8,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // Hover box geometry, in points.
@@ -30,13 +31,21 @@ type ChartHover struct {
 	X      string         // the box's header: the X value or group label
 	Names  []string       // one per series, in legend order
 	Rows   []string       // the values, "—" where a series has none
+	Series []int          // each row's series (-1: none, as Total)
 	Group  int            // Band X: the hovered group (-1 on a Continuous X)
 	Value  float64        // Continuous X: the snapped X value
 	PX     float64        // the canvas x of the hovered X
 	Dots   []appkit.Point // Line: a dot on each series at the X
 	DotOf  []int          // the series of each dot
-	// More counts the series left out of a box too tall for the plot;
-	// the last row then reads "+More more" (no value).
+	// Bold is the row drawn bold (-1: none): a stacked bar's segment under
+	// the pointer. Tail rows at the end (a stacked bar's Total) stay when
+	// the box is cut to the plot's height.
+	Bold, Tail int
+	// Row is a heatmap's hovered row (-1: none), Step its cell's colour
+	// step (-1: no value).
+	Row, Step int
+	// More counts the series left out of a box too tall for the plot,
+	// in "+N more" rows (without a value) above or below the rows shown.
 	More int
 	Box  chartdata.Rect
 }
@@ -44,7 +53,7 @@ type ChartHover struct {
 // Hover is the current hover state (smoke checks).
 func (p *ChartPane) Hover() ChartHover { return p.hover }
 
-func (p *ChartPane) clearHover() { p.hover = ChartHover{Group: -1} }
+func (p *ChartPane) clearHover() { p.hover = ChartHover{Group: -1, Bold: -1, Row: -1, Step: -1} }
 
 // MouseMoved implements appkit.CanvasHoverHandler.
 func (p *ChartPane) MouseMoved(pt appkit.Point) {
@@ -73,40 +82,17 @@ func (p *ChartPane) hoverAt(pt appkit.Point) {
 		return
 	}
 
-	h := ChartHover{Active: true, Group: -1}
+	h := ChartHover{Active: true, Group: -1, Bold: -1, Row: -1, Step: -1}
 
+	var ok bool
 	if c.X.Class == chartdata.Continuous {
-		x, ok := c.NearestX(l.x.Scale.Value(pt.X - l.plot.Origin.X))
-		if !ok {
-			return
-		}
-
-		h.Value, h.PX, h.X = x, l.xPos(c, x), c.FormatX(x)
-		vals := c.ValuesAt(x, nil)
-
-		for s, v := range vals {
-			if !math.IsNaN(v) && c.Kind == chartdata.Line {
-				h.Dots, h.DotOf = append(h.Dots, appkit.Point{X: h.PX, Y: l.yPos(v)}), append(h.DotOf, s)
-			}
-
-			h.Names, h.Rows = append(h.Names, c.Series[s].Name), append(h.Rows, c.FormatAt(s, x))
-		}
+		ok = p.continuousHover(c, l, pt, &h)
 	} else {
-		g, ok := l.bands.At(pt.X - l.plot.Origin.X)
-		if !ok {
-			return
-		}
+		ok = p.bandHover(c, l, pt, &h)
+	}
 
-		h.Group, h.PX, h.X = g, l.xPos(c, float64(g)), c.Groups[g].Label
-
-		for s := range c.Series {
-			v := c.Series[s].Values[g]
-			if !math.IsNaN(v) && c.Kind == chartdata.Line {
-				h.Dots, h.DotOf = append(h.Dots, appkit.Point{X: h.PX, Y: l.yPos(v)}), append(h.DotOf, s)
-			}
-
-			h.Names, h.Rows = append(h.Names, c.Series[s].Name), append(h.Rows, c.FormatAt(s, float64(g)))
-		}
+	if !ok {
+		return
 	}
 
 	h = capRows(h, l.plot.Size.Height)
@@ -116,24 +102,129 @@ func (p *ChartPane) hoverAt(pt appkit.Point) {
 	p.hover = h
 }
 
+// continuousHover snaps to the drawn X nearest pt on a number or time
+// axis; false when there is none.
+func (p *ChartPane) continuousHover(c *chartdata.Chart, l chartLayout, pt appkit.Point, h *ChartHover) bool {
+	x, ok := c.NearestX(l.x.Scale.Value(pt.X - l.plot.Origin.X))
+	if !ok {
+		return false
+	}
+
+	h.Value, h.PX, h.X = x, l.xPos(c, x), c.FormatX(x)
+	p.vals = c.ValuesAt(x, p.vals)
+	seriesHover(c, l, h, p.vals, x)
+
+	return true
+}
+
+// bandHover takes the X group under pt; false outside the groups.
+func (p *ChartPane) bandHover(c *chartdata.Chart, l chartLayout, pt appkit.Point, h *ChartHover) bool {
+	g, ok := l.bands.At(pt.X - l.plot.Origin.X)
+	if !ok {
+		return false
+	}
+
+	h.Group, h.PX, h.X = g, l.xPos(c, float64(g)), c.Groups[g].Label
+
+	switch c.Kind {
+	case chartdata.Stacked:
+		p.stackHover(c, l, g, pt, h)
+	case chartdata.Heatmap:
+		p.heatHover(c, l, g, pt, h)
+	case chartdata.Line, chartdata.Bar:
+		p.vals = c.ValuesAt(float64(g), p.vals)
+		seriesHover(c, l, h, p.vals, float64(g))
+	}
+
+	return true
+}
+
+// seriesHover adds a row per series with its value at x (vals, in legend
+// order) and, on a line, a dot where the series crosses x.
+func seriesHover(c *chartdata.Chart, l chartLayout, h *ChartHover, vals []float64, x float64) {
+	for s, v := range vals {
+		if y := l.yPos(v); c.Kind == chartdata.Line && !math.IsNaN(y) { // NaN: no value, or none on a log scale
+			h.Dots, h.DotOf = append(h.Dots, appkit.Point{X: h.PX, Y: y}), append(h.DotOf, s)
+		}
+
+		h.Names, h.Rows, h.Series = append(h.Names, c.Series[s].Name), append(h.Rows, c.FormatAt(s, x)), append(h.Series, s)
+	}
+}
+
 func inside(r appkit.Rect, pt appkit.Point) bool {
 	return pt.X >= r.Origin.X && pt.X <= r.Origin.X+r.Size.Width && pt.Y >= r.Origin.Y && pt.Y <= r.Origin.Y+r.Size.Height
 }
 
-// capRows keeps the box inside a plot of height plotH: past the rows that
-// fit, the last one counts the series left out ("+N more").
+// capRows keeps the box inside a plot of height plotH: the rows that do
+// not fit are counted in "+N more" rows in their place, above or below
+// the rows shown (cutRows), so the bold row (a stacked bar's hovered
+// segment) stays in sight; the h.Tail rows (its Total) always show.
 func capRows(h ChartHover, plotH float64) ChartHover {
 	fit := int((plotH-hoverPad)/hoverRow) - 1 // rows under the header
-	if len(h.Rows) <= fit || fit < 2 {
+	tail := min(max(h.Tail, 0), len(h.Rows))
+	body := len(h.Rows) - tail
+
+	inBody := h.Bold
+	if inBody >= body { // a tail row shows anyway
+		inBody = -1
+	}
+
+	lo, hi := cutRows(len(h.Rows), tail, fit, inBody)
+	if lo == 0 && hi == body {
 		return h
 	}
 
-	h.More = len(h.Rows) - (fit - 1)
-	h.Names = append(h.Names[:fit-1:fit-1], fmt.Sprintf("+%d more", h.More))
-	h.Rows = append(h.Rows[:fit-1:fit-1], "")
+	var out ChartHover
+
+	add := func(name, row string, series int) {
+		out.Names, out.Rows, out.Series = append(out.Names, name), append(out.Rows, row), append(out.Series, series)
+	}
+
+	seriesOf := func(i int) int {
+		if i < len(h.Series) {
+			return h.Series[i]
+		}
+
+		return i
+	}
+
+	more := func(n int) { add(fmt.Sprintf("+%d more", n), "", -1) }
+
+	if lo > 0 {
+		more(lo)
+	}
+
+	bold := -1
+
+	for i := lo; i < hi; i++ {
+		if i == h.Bold {
+			bold = len(out.Rows)
+		}
+
+		add(h.Names[i], h.Rows[i], seriesOf(i))
+	}
+
+	if hi < body {
+		more(body - hi)
+	}
+
+	for i := body; i < len(h.Rows); i++ {
+		if i == h.Bold {
+			bold = len(out.Rows)
+		}
+
+		add(h.Names[i], h.Rows[i], seriesOf(i))
+	}
+
+	h.Names, h.Rows, h.Series = out.Names, out.Rows, out.Series
+	h.Bold, h.More = bold, body-(hi-lo)
 
 	return h
 }
+
+// moreRow reports whether row i of h is a "+N more" row (the only rows
+// without a value).
+func (h ChartHover) moreRow(i int) bool { return i < len(h.Rows) && h.Rows[i] == "" }
 
 // boxSize measures the hover box: the header, then a row per series
 // (swatch, name, value).
@@ -141,7 +232,12 @@ func (p *ChartPane) boxSize(h ChartHover) (w, ht float64) {
 	w = appkit.TextSize(h.X, p.look.bold).Width
 
 	for i, name := range h.Names {
-		w = max(w, chartSwatch+6+p.textW(name)+16+p.textW(h.Rows[i]))
+		font := p.look.font
+		if i == h.Bold {
+			font = p.look.bold
+		}
+
+		w = max(w, chartSwatch+6+appkit.TextSize(name, font).Width+16+appkit.TextSize(h.Rows[i], font).Width)
 	}
 
 	return min(w+2*hoverPad, hoverMaxW), float64(len(h.Rows)+1)*hoverRow + hoverPad
@@ -184,6 +280,10 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 		}
 	}
 
+	if c.Kind == chartdata.Heatmap {
+		p.drawHeatHover(l)
+	}
+
 	b := h.Box
 	box := appkit.MakeRect(b.X, b.Y, b.W, b.H)
 	appkit.FillRoundedRect(box, hoverRadius, p.look.boxFill)
@@ -197,26 +297,54 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 	for i, name := range h.Names {
 		y += hoverRow
 
-		if h.More > 0 && i == len(h.Names)-1 {
+		if h.moreRow(i) {
 			appkit.DrawText(name, appkit.MakeRect(b.X+hoverPad, y, inner, th), p.look.font, p.look.secondary)
 			p.frame.Labels++
 
-			break
+			continue
 		}
 
-		k := i % len(p.look.fill)
-		sw := appkit.MakeRect(b.X+hoverPad, y+(th-chartSwatch)/2, chartSwatch, chartSwatch)
-		appkit.FillRoundedRect(sw, 2, p.look.fill[k])
+		p.drawSwatch(h, i, appkit.MakeRect(b.X+hoverPad, y+(th-chartSwatch)/2, chartSwatch, chartSwatch))
 
-		if p.look.series[k].HasEdge {
-			appkit.StrokeRoundedRect(insetRect(sw, 0.5), 2, 1, p.look.edge[k])
+		font, nameColor := p.look.font, p.look.secondary
+		if i == h.Bold {
+			font, nameColor = p.look.bold, p.look.label
 		}
 
-		valW := min(p.textW(h.Rows[i])+2, inner/2)
-		appkit.DrawText(name, appkit.MakeRect(b.X+hoverPad+chartSwatch+6, y, inner-chartSwatch-6-valW-8, th), p.look.font, p.look.secondary)
-		appkit.DrawTextAligned(h.Rows[i], appkit.MakeRect(b.X+b.W-hoverPad-valW, y, valW, th), p.look.font, p.look.label, appkit.AlignRight)
+		valW := min(appkit.TextSize(h.Rows[i], font).Width+2, inner/2)
+		appkit.DrawText(name, appkit.MakeRect(b.X+hoverPad+chartSwatch+6, y, inner-chartSwatch-6-valW-8, th), font, nameColor)
+		appkit.DrawTextAligned(h.Rows[i], appkit.MakeRect(b.X+b.W-hoverPad-valW, y, valW, th), font, p.look.label, appkit.AlignRight)
 		p.frame.Labels += 2
 	}
 
 	p.frame.Labels++
+}
+
+// drawSwatch draws row i's series colour in r (none for a row without a
+// series, as Total).
+func (p *ChartPane) drawSwatch(h ChartHover, i int, r appkit.Rect) {
+	if h.Row >= 0 { // a heatmap cell: its colour
+		if h.Step >= 0 && p.heatImg.colors[h.Step] != objc.Nil {
+			appkit.FillRoundedRect(r, 2, p.heatImg.colors[h.Step])
+			appkit.StrokeRoundedRect(edgeRect(r), 2, 1, p.look.boxBorder)
+		}
+
+		return
+	}
+
+	s := i
+	if i < len(h.Series) {
+		s = h.Series[i]
+	}
+
+	if s < 0 {
+		return
+	}
+
+	k := s % len(p.look.fill)
+	appkit.FillRoundedRect(r, 2, p.look.fill[k])
+
+	if p.look.series[k].HasEdge {
+		appkit.StrokeRoundedRect(edgeRect(r), 2, 1, p.look.edge[k])
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -103,11 +104,26 @@ type ChartPane struct {
 	pointer   appkit.Point
 	pointerIn bool
 
-	hover  ChartHover
+	hover ChartHover
+	segs  []chartdata.Segment // a stacked group's segments (reused)
+	order []int               // their top-to-bottom order (reused)
+	vals  []float64           // the series' values at the hovered X (reused)
+
 	look   chartLook
 	layout chartLayout // of the last Draw
 	frame  ChartFrame
 	lastW  float64
+
+	// heat summarizes a heatmap's cells (heatOK), built with it; heatImg
+	// is its cells drawn.
+	heat    colorscale.Stats
+	heatOK  bool
+	heatImg heatCache
+	heatLeg heatLegend
+
+	// liveResize reports a live resize under way (the canvas's
+	// inLiveResize; tests replace it).
+	liveResize func() bool
 
 	tickAt  time.Time
 	tickSeq int
@@ -122,6 +138,7 @@ func newChartPane(s *Shell) *ChartPane {
 	})
 
 	p.Canvas = appkit.NewCanvas(p)
+	p.liveResize = func() bool { return objc.Send[bool](p.Canvas, "inLiveResize") }
 	p.tb = newChartToolbar(p)
 	p.notes = appkit.Label("", 11)
 	objc.Msg(p.notes, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
@@ -242,6 +259,7 @@ func (p *ChartPane) Close() {
 	p.worker.Close()
 	p.clearChart()
 	p.look.release()
+	p.heatImg.release()
 }
 
 func chartPhase(st app.RunState) app.ChartPhase {
@@ -441,6 +459,16 @@ func (p *ChartPane) swap(r app.ChartResult) {
 
 	p.shown, p.lines, p.downsampled, p.resolved = r.Chart, r.Lines, r.Downsampled, r.Resolved
 	p.shownJob, p.buildErr, p.paused, p.deferred = r.Job, "", false, ""
+	p.heat, p.heatOK = r.Heat, r.HeatOK
+
+	if p.picks != nil { // a mode picked since the build started (recolourOnly)
+		p.resolved.Picks.Heat = p.picks.Heat
+	}
+
+	if r.Chart == nil || r.Chart.Kind != chartdata.Heatmap { // the image and its chart go
+		p.heatImg.release()
+		p.heatLeg = heatLegend{}
+	}
 	p.layout = chartLayout{}
 	p.rehover()
 	p.sync()
@@ -453,6 +481,8 @@ func (p *ChartPane) clearChart() {
 
 	p.shown, p.lines, p.downsampled, p.resolved, p.paused = nil, nil, false, chartdata.Resolved{}, false
 	p.shownJob, p.deferred = app.ChartJob{}, ""
+	p.heat, p.heatOK, p.heatLeg = colorscale.Stats{}, false, heatLegend{}
+	p.heatImg.release()
 	p.clearHover()
 }
 
@@ -478,13 +508,17 @@ func (p *ChartPane) sync() {
 	appkit.SetHidden(p.message, text == "")
 	appkit.SetHidden(p.auto, !auto)
 
-	notes := p.Notes()
-	joined := strings.Join(notes, " · ")
-	appkit.SetString(p.notes, joined)
-	objc.Msg(p.notes, "setToolTip:", objc.String(strings.Join(notes, "\n")))
-
+	p.showNotes()
 	p.tb.sync()
 	p.redraw()
+}
+
+// showNotes shows Notes in the notes line (its tooltip lists them one a
+// line).
+func (p *ChartPane) showNotes() {
+	notes := p.Notes()
+	appkit.SetString(p.notes, strings.Join(notes, " · "))
+	objc.Msg(p.notes, "setToolTip:", objc.String(strings.Join(notes, "\n")))
 }
 
 func (p *ChartPane) redraw() { appkit.SetNeedsDisplay(p.Canvas) }
@@ -523,23 +557,7 @@ func (p *ChartPane) Notes() []string {
 	var out []string
 
 	if c := p.shown; c != nil {
-		for _, n := range c.Notes {
-			out = append(out, n.Text)
-		}
-
-		if p.downsampled {
-			out = append(out, "downsampled")
-		}
-
-		if p.layout.ok && p.layout.chart == c {
-			if n, ok := p.layout.bands.Note(); ok {
-				out = append(out, n.Text)
-			}
-		}
-
-		if n := paletteNote(p.palette(), len(c.Series)); n != "" {
-			out = append(out, n)
-		}
+		out = p.chartNotes(c)
 	} else if p.resolved.NoChart == "" {
 		for _, n := range p.resolved.Notes {
 			out = append(out, n.Text)
@@ -552,6 +570,36 @@ func (p *ChartPane) Notes() []string {
 
 	if p.deferred != "" {
 		out = append(out, p.deferred)
+	}
+
+	return out
+}
+
+// chartNotes are the notes of the chart shown: its build's, its
+// layout's and the pane's for it.
+func (p *ChartPane) chartNotes(c *chartdata.Chart) []string {
+	out := make([]string, 0, len(c.Notes)+4)
+
+	for _, n := range c.Notes {
+		out = append(out, n.Text)
+	}
+
+	if p.downsampled && c.Kind == chartdata.Line { // only lines draw the downsampled points
+		out = append(out, "downsampled")
+	}
+
+	if p.layout.ok && p.layout.chart == c {
+		if n, ok := p.layout.bands.Note(); ok {
+			out = append(out, n.Text)
+		}
+	}
+
+	if c.Kind == chartdata.Heatmap { // its rows use the gradient, not the series palette
+		return append(out, p.heatNotes(c)...)
+	}
+
+	if n := paletteNote(p.palette(), len(c.Series)); n != "" {
+		out = append(out, n)
 	}
 
 	return out
@@ -603,10 +651,34 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 		}
 	}
 
+	recolour := p.recolourOnly(np)
 	p.picks = &np
 	p.loads++ // a load still in flight would overwrite the change
+
+	if recolour { // the cells' statistics hold both modes' anchors
+		p.resolved.Picks.Heat = np.Heat
+		p.layout = chartLayout{}
+		p.sync()
+
+		return
+	}
+
 	p.apply(p.life.PicksChanged(time.Now()))
 	p.sync()
+}
+
+// recolourOnly reports whether np changes only the colour mode of the
+// heatmap shown, which redraws from the statistics it has without a
+// build.
+func (p *ChartPane) recolourOnly(np chartdata.Picks) bool {
+	c, q := p.shown, p.resolved.Picks
+	if c == nil || c.Kind != chartdata.Heatmap || !p.heatOK || p.paused || np.Heat == q.Heat {
+		return false
+	}
+
+	q.Heat = np.Heat
+
+	return q.Equal(np)
 }
 
 // savePath is the query file the picks are saved for: the editor's when
@@ -768,6 +840,22 @@ func (p *ChartPane) YPicker() objc.ID { return p.tb.Y }
 // axis (smoke checks).
 func (p *ChartPane) XValueAt(x float64) float64 {
 	return p.layout.x.Scale.Value(x - p.layout.plot.Origin.X)
+}
+
+// HeatLegend is the drawn heatmap's legend text ("" for none).
+func (p *ChartPane) HeatLegend() string { return p.layout.heatLegend }
+
+// BandPoint is the canvas point at the middle of X group g at value v on
+// the drawn Band chart (smoke checks): on a heatmap, v is a row.
+func (p *ChartPane) BandPoint(g int, v float64) appkit.Point {
+	l := p.layout
+	if l.chart != nil && l.chart.Kind == chartdata.Heatmap {
+		c := l.cellRect(g, int(v))
+
+		return appkit.Point{X: c.Origin.X + c.Size.Width/2, Y: c.Origin.Y + c.Size.Height/2}
+	}
+
+	return appkit.Point{X: l.xPos(l.chart, float64(g)), Y: l.yPos(v)}
 }
 
 // SetPicks applies picks as the toolbar would (smoke checks).

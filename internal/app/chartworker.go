@@ -7,6 +7,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -45,6 +46,11 @@ type ChartResult struct {
 	Chart       *chartdata.Chart
 	Lines       []chart.Line
 	Downsampled bool
+	// Heat summarizes a heatmap's cell values for its colour scale,
+	// computed with the build (HeatOK false for other kinds, a relayout,
+	// or no finite cell).
+	Heat   colorscale.Stats
+	HeatOK bool
 	// Err is why the build stopped: context.Canceled when it was cancelled
 	// (a newer run), results.ErrClosed when its run closed.
 	Err error
@@ -345,6 +351,7 @@ func (w *ChartWorker) serve(ctx context.Context, job ChartJob) {
 	}
 
 	res.Chart, res.Lines, res.Downsampled, res.Err = w.build(ctx, job, r)
+	res.Heat, res.HeatOK = heatStats(res.Chart)
 	w.post(res)
 
 	if res.Chart != nil {
@@ -374,6 +381,17 @@ func (w *ChartWorker) build(ctx context.Context, job ChartJob, r chartdata.Resol
 	}
 
 	return c, lines, down, nil
+}
+
+// heatStats summarizes the cells of c when it is a heatmap (ok false
+// otherwise): O(cells log cells), at most MaxHeatCols × MaxHeatRows
+// cells, off the main thread.
+func heatStats(c *chartdata.Chart) (colorscale.Stats, bool) {
+	if c == nil || c.Kind != chartdata.Heatmap {
+		return colorscale.Stats{}, false
+	}
+
+	return colorscale.Summarize(c.HeatValues())
 }
 
 // catchUp rebuilds the newest chart while it is cut because other charts
@@ -429,6 +447,8 @@ func (w *ChartWorker) catchUp() {
 				res.Chart = nil
 			}
 		}
+
+		res.Heat, res.HeatOK = heatStats(res.Chart)
 
 		w.finish()
 		w.post(res)

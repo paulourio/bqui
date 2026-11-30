@@ -19,7 +19,9 @@ import (
 // rows (LIMIT n picks the count, default 1000), "SELEC" is a syntax error
 // (at its real position), a reference to secret.forbidden is denied (403
 // accessDenied, naming bqui-demo:secret.forbidden), and CREATE/INSERT/...
-// are statements without results.
+// are statements without results. A query naming "refunds" returns the
+// same orders with every silver order's total negative (REST only), so
+// charts get negative values.
 const (
 	fakeDefaultRows = 1000
 	fakeMaxRows     = 500_000
@@ -33,7 +35,14 @@ var (
 	fakeStorageQuery = regexp.MustCompile(`(?i)\borders_storage\b`)
 	fakeSyntaxError  = regexp.MustCompile(`(?i)\bSELEC\b`)
 	fakeForbidden    = regexp.MustCompile(`(?i)\bsecret\.forbidden\b`)
+	fakeRefunds      = regexp.MustCompile(`(?i)\brefunds\b`)
 )
+
+// fakeTotal is what ResultPage needs of a finished job's results.
+type fakeTotal struct {
+	rows    int
+	refunds bool // silver totals negative (fakeRefunds)
+}
 
 // fakeQueryError is the error BigQuery would report for sql in the fake's
 // world, or nil.
@@ -144,7 +153,7 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 	res.Statement = "SELECT"
 	res.Schema = FakeOrdersSchema()
 	res.TotalRows = uint64(n)
-	res.Rows = fakeOrderRows(0, first)
+	res.Rows = fakeOrders(0, first, fakeRefunds.MatchString(sql))
 
 	if first < n {
 		res.PageToken = fmt.Sprintf("%d/%d", first, n)
@@ -166,23 +175,23 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 	// Tokens are "start/total"; "" starts a finished job's results over.
 	var start, total int
 
-	if token == "" {
-		f.mu.Lock()
-		n, ok := f.totals[job.JobID]
-		f.mu.Unlock()
+	f.mu.Lock()
+	ft, ok := f.totals[job.JobID]
+	f.mu.Unlock()
 
+	if token == "" {
 		if !ok {
 			return nil, fmt.Errorf("%w: results of %s", ErrFakeNotFound, job.JobID)
 		}
 
-		total = n
+		total = ft.rows
 	} else if _, err := fmt.Sscanf(token, "%d/%d", &start, &total); err != nil || start < 0 || total > fakeMaxRows {
 		return nil, fmt.Errorf("fake: bad page token %q for %s", token, job.JobID)
 	}
 
 	end := min(start+int(maxRows), total)
 	resp := &bigquery.GetQueryResultsResponse{
-		JobComplete: true, Schema: FakeOrdersSchema(), Rows: fakeOrderRows(start, end-start),
+		JobComplete: true, Schema: FakeOrdersSchema(), Rows: fakeOrders(start, end-start, ft.refunds),
 		TotalRows: uint64(total), //nolint:gosec // bounded above
 	}
 
@@ -235,8 +244,13 @@ func fakeJob(ref bq.JobRef, done int) *bigquery.Job {
 	}
 }
 
-// fakeOrderRows encodes rows [start, start+n) exactly as the REST API does.
-func fakeOrderRows(start, n int) []*bigquery.TableRow {
+// fakeOrderRows encodes rows [start, start+n) exactly as the REST API
+// does.
+func fakeOrderRows(start, n int) []*bigquery.TableRow { return fakeOrders(start, n, false) }
+
+// fakeOrders is fakeOrderRows, with the silver orders' totals negative
+// when refunds is set.
+func fakeOrders(start, n int, refunds bool) []*bigquery.TableRow {
 	tiers := []string{"gold", "silver", ""}
 	names := []string{"Ana", "Bruno", "Carla", "Diego", "Elisa"}
 	skus := []string{"A-1", "B-7", "C-3", "D-9"}
@@ -267,12 +281,17 @@ func fakeOrderRows(start, n int) []*bigquery.TableRow {
 
 		created := int64(1_704_067_200_000_000) + int64(id)*3_600_000_000
 
+		total := float64(id%1000) * 1.25
+		if refunds && tier == "silver" {
+			total = -total
+		}
+
 		rows = append(rows, &bigquery.TableRow{F: []*bigquery.TableCell{
 			{V: strconv.Itoa(id + 1)},
 			{V: strconv.FormatInt(created, 10)},
 			{V: map[string]any{"f": []any{map[string]any{"v": names[id%len(names)]}, map[string]any{"v": tier}}}},
 			{V: items},
-			{V: strconv.FormatFloat(float64(id%1000)*1.25, 'f', -1, 64)},
+			{V: strconv.FormatFloat(total, 'f', -1, 64)},
 		}})
 	}
 
@@ -310,7 +329,7 @@ func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *
 
 		if res.Schema != nil {
 			j.Configuration.Query.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: "_anon", TableId: "anon_" + ref.JobID}
-			f.setTotal(ref.JobID, int(res.TotalRows)) //nolint:gosec // bounded by fakeMaxRows
+			f.setTotal(ref.JobID, fakeTotal{rows: int(res.TotalRows), refunds: fakeRefunds.MatchString(sql)}) //nolint:gosec // bounded by fakeMaxRows
 		}
 	}
 
@@ -319,15 +338,15 @@ func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *
 	f.mu.Unlock()
 }
 
-func (f *FakeBackend) setTotal(jobID string, n int) {
+func (f *FakeBackend) setTotal(jobID string, t fakeTotal) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if f.totals == nil {
-		f.totals = make(map[string]int)
+		f.totals = make(map[string]fakeTotal)
 	}
 
-	f.totals[jobID] = n
+	f.totals[jobID] = t
 }
 
 // seedJobs adds older jobs by several users so history has content.
