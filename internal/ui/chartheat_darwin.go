@@ -165,6 +165,14 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 		return p.heatImg.img
 	}
 
+	// During a live resize the image drawn for the old size is stretched
+	// to the new one; the cells are drawn again once the resize ends
+	// (LiveResizeEnded), not on every frame of it.
+	if old := p.heatImg.key; p.heatImg.img != objc.Nil && p.liveResize() &&
+		old.chart == key.chart && old.anchors == key.anchors && old.stops == key.stops && old.scale == key.scale {
+		return p.heatImg.img
+	}
+
 	p.heatImg.release()
 	p.heatImg.key = key
 	p.heatImg.renders++
@@ -204,6 +212,10 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 
 	return p.heatImg.img
 }
+
+// LiveResizeEnded implements appkit.CanvasLiveResizeHandler: a heatmap
+// stretched during the resize is drawn again at its new size.
+func (p *ChartPane) LiveResizeEnded() { p.redraw() }
 
 // heatTooLarge is the note of a heatmap whose image cannot fit
 // appkit.MaxImagePixels.

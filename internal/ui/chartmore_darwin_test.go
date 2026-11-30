@@ -545,3 +545,40 @@ func TestChartPaneHeatmapNoPaletteNote(t *testing.T) {
 func pickerText(b objc.ID) (title, tip string) {
 	return objc.GoString(objc.Msg(b, "titleOfSelectedItem")), objc.GoString(objc.Msg(b, "toolTip"))
 }
+
+// During a live resize the heatmap stretches the image it has; its cells
+// are drawn again once, when the resize ends.
+func TestChartPaneHeatLiveResize(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	chartPicked(t, s, chartdata.Picks{Kind: chartdata.Heatmap, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier"})
+
+	var (
+		during, after int
+		images        int
+	)
+
+	onMain(t, func() {
+		renderView(p.Canvas)
+		r0 := p.HeatRenders()
+		p.liveResize = func() bool { return true }
+
+		for _, w := range []float64{1300, 1200, 1100} {
+			appkit.WindowResize(s.Window, w, 1100)
+			layoutShell(s)
+		}
+
+		during, images = p.HeatRenders()-r0, p.Frame().Images
+
+		// The resize ends: the next draw (LiveResizeEnded asks for it)
+		// draws the cells at the new size.
+		p.liveResize = func() bool { return false }
+		p.LiveResizeEnded()
+		layoutShell(s)
+		after = p.HeatRenders() - r0
+	})
+
+	if during != 0 || images != 1 || after != 1 {
+		t.Fatalf("live resize: %d renders, %d images drawn; after it: %d renders", during, images, after)
+	}
+}

@@ -55,6 +55,13 @@ var (
 					}
 				}
 			}},
+			{Sel: "viewDidEndLiveResize", Fn: func(self objc.ID, _ objc.SEL) {
+				if h, ok := canvases.Get(self); ok {
+					if r, ok := h.(CanvasLiveResizeHandler); ok {
+						r.LiveResizeEnded()
+					}
+				}
+			}},
 			// menuForEvent: builds the context menu on demand; AppKit
 			// shows it for a right click or a control-click.
 			{Sel: "menuForEvent:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) objc.ID {
@@ -84,6 +91,13 @@ var (
 type CanvasHoverHandler interface {
 	MouseMoved(p Point)
 	MouseExited()
+}
+
+// CanvasLiveResizeHandler is a CanvasHandler that hears when a live
+// resize of its window ends (during one, the view's inLiveResize is
+// true).
+type CanvasLiveResizeHandler interface {
+	LiveResizeEnded()
 }
 
 // CanvasMenuHandler is a CanvasHandler with a context menu: Menu returns

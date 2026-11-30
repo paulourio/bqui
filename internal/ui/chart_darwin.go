@@ -121,6 +121,10 @@ type ChartPane struct {
 	heatImg heatCache
 	heatLeg heatLegend
 
+	// liveResize reports a live resize under way (the canvas's
+	// inLiveResize; tests replace it).
+	liveResize func() bool
+
 	tickAt  time.Time
 	tickSeq int
 }
@@ -134,6 +138,7 @@ func newChartPane(s *Shell) *ChartPane {
 	})
 
 	p.Canvas = appkit.NewCanvas(p)
+	p.liveResize = func() bool { return objc.Send[bool](p.Canvas, "inLiveResize") }
 	p.tb = newChartToolbar(p)
 	p.notes = appkit.Label("", 11)
 	objc.Msg(p.notes, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
