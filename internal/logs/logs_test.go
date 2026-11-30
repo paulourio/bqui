@@ -23,7 +23,7 @@ func TestSetupRotatesAndLogs(t *testing.T) {
 	stderr, logger := os.Stderr, slog.Default()
 	t.Cleanup(func() { os.Stderr = stderr; slog.SetDefault(logger) })
 
-	closeFn, err := Setup(dir)
+	closeFn, err := Setup(dir, slog.LevelInfo)
 	if err != nil {
 		t.Fatal(err)
 	}

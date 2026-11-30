@@ -26,8 +26,11 @@ func Stalls() int64 { return stalls.Load() }
 
 // WatchStalls pings the main thread and, when a ping waits longer than a
 // second, logs every goroutine's stack (the main thread's shows what
-// blocked it). At most a few dumps per launch.
-func WatchStalls(log *slog.Logger) {
+// blocked it). At most a few dumps per launch. onStall, when not nil,
+// runs first on each dump (from the watchdog's goroutine, so it must
+// not block): verbose mode starts a native sample there, which shows
+// what the main thread waits on inside AppKit.
+func WatchStalls(log *slog.Logger, onStall func()) {
 	go func() {
 		dumps := 0
 
@@ -51,9 +54,7 @@ func WatchStalls(log *slog.Logger) {
 					if dumps < maxStallDumps {
 						dumps++
 
-						buf := make([]byte, stackDumpBytes)
-						n := runtime.Stack(buf, true)
-						log.Warn("main thread stalled", "waited", waited.Round(time.Millisecond), "stacks", string(buf[:n]))
+						reportStall(log, waited, onStall)
 					}
 				}
 			}
@@ -63,4 +64,15 @@ func WatchStalls(log *slog.Logger) {
 			}
 		}
 	}()
+}
+
+// reportStall runs onStall, then logs every goroutine's stack.
+func reportStall(log *slog.Logger, waited time.Duration, onStall func()) {
+	if onStall != nil {
+		onStall()
+	}
+
+	buf := make([]byte, stackDumpBytes)
+	n := runtime.Stack(buf, true)
+	log.Warn("main thread stalled", "waited", waited.Round(time.Millisecond), "stacks", string(buf[:n]))
 }

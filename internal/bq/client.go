@@ -8,10 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/paulourio/bqlang/catalog"
@@ -129,6 +131,33 @@ func (s providerSource) Token() (*oauth2.Token, error) {
 	}
 
 	return &oauth2.Token{AccessToken: tok, TokenType: "Bearer", Expiry: time.Now()}, nil
+}
+
+// slowToken is how long a token may take before LogTokens reports it.
+const slowToken = 100 * time.Millisecond
+
+// LogTokens wraps tp to log, for verbose mode, the first token, every
+// token slower than slowToken (a refresh, or the gcloud fallback) and
+// every failure. Every request asks for a token, so faster cache hits
+// are not logged. The token itself is never logged.
+func LogTokens(tp catalog.TokenProvider, log *slog.Logger) catalog.TokenProvider {
+	var calls atomic.Int64
+
+	return func(ctx context.Context) (string, error) {
+		n := calls.Add(1)
+		start := time.Now()
+		tok, err := tp(ctx)
+		took := time.Since(start).Round(time.Millisecond)
+
+		switch {
+		case err != nil:
+			log.WarnContext(ctx, "token failed", "call", n, "took", took, "err", err)
+		case n == 1 || took >= slowToken:
+			log.DebugContext(ctx, "token", "call", n, "took", took)
+		}
+
+		return tok, err
+	}
 }
 
 // DefaultProject returns $GOOGLE_CLOUD_PROJECT, $CLOUDSDK_CORE_PROJECT, or
