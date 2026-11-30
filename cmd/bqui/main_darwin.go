@@ -162,6 +162,7 @@ func main() {
 				_ = bqui.Flush()
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)
+				workspace.ChartPicks().Wait(time.Second)
 				state.Started() // a quick quit is not a failed launch
 				closeDB()
 				closeLogs()
@@ -169,6 +170,8 @@ func main() {
 			DidBecomeActive: bqui.DidBecomeActive,
 			DidFinishLaunching: func() {
 				shell.ResolveBillingProject()
+				// Old chart picks go in the background (its own goroutine).
+				workspace.ChartPicks().Clean(workspace.Library())
 				bqui.ApplyUserSettings()
 				ui.WatchStalls(slog.Default())
 				// A launch that gets this far without crashing or hanging

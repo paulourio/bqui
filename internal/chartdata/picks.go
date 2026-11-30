@@ -1,0 +1,232 @@
+package chartdata
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+)
+
+// Kind is the chart type.
+type Kind uint8
+
+// Chart types.
+const (
+	Line    Kind = iota
+	Bar          // vertical; grouped when several series
+	Stacked      // stacked vertical bars
+	Heatmap
+)
+
+// Scale is the Y scale.
+type Scale uint8
+
+// Y scales.
+const (
+	Linear Scale = iota
+	Log10        // not offered for Stacked or Heatmap
+)
+
+// Agg combines the values of the rows that share an X value and a series.
+type Agg uint8
+
+// Aggregations.
+const (
+	Sum Agg = iota
+	Avg
+	Min
+	Max
+	Count // non-NULL values; works on any column type
+)
+
+// Order is how X groups are sorted.
+type Order uint8
+
+// Orders.
+const (
+	XAsc Order = iota
+	XDesc
+	YAsc // by each X group's total across drawn series; category X only
+	YDesc
+)
+
+// HeatColors is the colour mode of a heatmap.
+type HeatColors uint8
+
+// Heatmap colour modes.
+const (
+	GradientMinAvgMax HeatColors = iota
+	GradientPercentiles
+)
+
+// Enum strings of the stored form; the index is the value.
+var (
+	kindNames  = []string{"line", "bar", "stacked", "heatmap"}
+	scaleNames = []string{"linear", "log10"}
+	aggNames   = []string{"sum", "avg", "min", "max", "count"}
+	orderNames = []string{"x-asc", "x-desc", "y-asc", "y-desc"}
+	heatNames  = []string{"min-avg-max", "percentiles"}
+)
+
+func enumName[T ~uint8](v T, names []string) string {
+	if int(v) < len(names) {
+		return names[v]
+	}
+
+	return strconv.Itoa(int(v))
+}
+
+// parseEnum is the value named s; an unknown name is the default (0).
+func parseEnum[T ~uint8](s string, names []string) T {
+	return T(max(slices.Index(names, s), 0))
+}
+
+func (k Kind) String() string       { return enumName(k, kindNames) }
+func (s Scale) String() string      { return enumName(s, scaleNames) }
+func (a Agg) String() string        { return enumName(a, aggNames) }
+func (o Order) String() string      { return enumName(o, orderNames) }
+func (h HeatColors) String() string { return enumName(h, heatNames) }
+
+// Picks are what the user chose for a query's chart. Names are result
+// column names (results.Column.Name, dotted for STRUCT leaves). A run
+// never changes picks; only the user does.
+type Picks struct {
+	Kind      Kind
+	X         string
+	Y         []string // at most MaxY, no repeats
+	Breakdown string   // "" for none
+	Scale     Scale
+	Order     Order
+	Agg       Agg
+	Heat      HeatColors
+}
+
+// Errors of picks and their stored form.
+var (
+	ErrTooManyY      = errors.New("chartdata: a chart takes at most 32 Y columns")
+	ErrPicksTooLarge = errors.New("chartdata: chart picks keep at most 16 KiB")
+	ErrNameTooLong   = errors.New("chartdata: a column name in chart picks is over 1 KiB")
+	ErrBadPicks      = errors.New("chartdata: unreadable chart picks")
+	ErrPicksVersion  = errors.New("chartdata: chart picks of an unknown version")
+)
+
+// picksVersion is the version of the stored form.
+const picksVersion = 1
+
+// Validate checks the limits (MaxY, MaxNameBytes), that no Y column is
+// picked twice and that every enum is in range.
+func (p Picks) Validate() error {
+	if len(p.Y) > MaxY {
+		return fmt.Errorf("%w: %d picked", ErrTooManyY, len(p.Y))
+	}
+
+	for _, n := range append([]string{p.X, p.Breakdown}, p.Y...) {
+		if len(n) > MaxNameBytes {
+			return fmt.Errorf("%w: %d bytes", ErrNameTooLong, len(n))
+		}
+	}
+
+	for i, n := range p.Y {
+		if slices.Contains(p.Y[:i], n) {
+			return fmt.Errorf("%w: Y column %q picked twice", ErrBadPicks, n)
+		}
+	}
+
+	if int(p.Kind) >= len(kindNames) || int(p.Scale) >= len(scaleNames) || int(p.Order) >= len(orderNames) ||
+		int(p.Agg) >= len(aggNames) || int(p.Heat) >= len(heatNames) {
+		return fmt.Errorf("%w: an option is out of range", ErrBadPicks)
+	}
+
+	return nil
+}
+
+// picksJSON is the stored form (version 1).
+type picksJSON struct {
+	V         int      `json:"v"`
+	Type      string   `json:"type"`
+	X         string   `json:"x"`
+	Y         []string `json:"y"`
+	Breakdown string   `json:"breakdown,omitempty"`
+	Scale     string   `json:"scale"`
+	Order     string   `json:"order"`
+	Agg       string   `json:"agg"`
+	Heat      string   `json:"heat"`
+}
+
+// Encode validates p and returns its stored form, JSON of at most
+// MaxPicksBytes (ErrPicksTooLarge beyond).
+func (p Picks) Encode() ([]byte, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+
+	w := picksJSON{
+		V: picksVersion, Type: p.Kind.String(), X: p.X, Y: append([]string{}, p.Y...),
+		Breakdown: p.Breakdown, Scale: p.Scale.String(), Order: p.Order.String(),
+		Agg: p.Agg.String(), Heat: p.Heat.String(),
+	}
+
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(w); err != nil {
+		return nil, fmt.Errorf("chartdata: encode chart picks: %w", err)
+	}
+
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if len(b) > MaxPicksBytes {
+		return nil, fmt.Errorf("%w: %d bytes", ErrPicksTooLarge, len(b))
+	}
+
+	return b, nil
+}
+
+// Decode reads picks stored by Encode. Input over MaxPicksBytes is
+// refused before parsing. Unknown keys are ignored and an unknown enum
+// value reads as that field's default; another version is
+// ErrPicksVersion. The result is validated.
+func Decode(b []byte) (Picks, error) {
+	if len(b) > MaxPicksBytes {
+		return Picks{}, fmt.Errorf("%w: %d bytes", ErrPicksTooLarge, len(b))
+	}
+
+	var head struct {
+		V int `json:"v"`
+	}
+
+	if err := json.Unmarshal(b, &head); err != nil {
+		return Picks{}, fmt.Errorf("%w: %w", ErrBadPicks, err)
+	}
+
+	if head.V != picksVersion {
+		return Picks{}, fmt.Errorf("%w: %d", ErrPicksVersion, head.V)
+	}
+
+	var w picksJSON
+	if err := json.Unmarshal(b, &w); err != nil {
+		return Picks{}, fmt.Errorf("%w: %w", ErrBadPicks, err)
+	}
+
+	p := Picks{
+		Kind: parseEnum[Kind](w.Type, kindNames), X: w.X, Y: w.Y, Breakdown: w.Breakdown,
+		Scale: parseEnum[Scale](w.Scale, scaleNames), Order: parseEnum[Order](w.Order, orderNames),
+		Agg: parseEnum[Agg](w.Agg, aggNames), Heat: parseEnum[HeatColors](w.Heat, heatNames),
+	}
+
+	if err := p.Validate(); err != nil {
+		return Picks{}, err
+	}
+
+	return p, nil
+}
+
+// Equal reports whether p and q pick the same (a nil and an empty Y are
+// equal).
+func (p Picks) Equal(q Picks) bool {
+	return p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
+		p.Scale == q.Scale && p.Order == q.Order && p.Agg == q.Agg && p.Heat == q.Heat
+}

@@ -127,14 +127,16 @@ func (d *DB) ViewState(ctx context.Context, k ViewKey) (string, error) {
 	return st, nil
 }
 
-// ResetUIState forgets the saved layout and every editor view state.
+// ResetUIState forgets the saved layout, every editor view state and
+// every query's chart picks. Both Reset Interface to Defaults and the
+// --reset-state launch reset come here.
 func (d *DB) ResetUIState(ctx context.Context) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: reset: %w", err)
 	}
 
-	for _, q := range []string{`DELETE FROM meta WHERE key = '` + uiStateKey + `'`, `DELETE FROM view_states`} {
+	for _, q := range []string{`DELETE FROM meta WHERE key = '` + uiStateKey + `'`, `DELETE FROM view_states`, `DELETE FROM chart_picks`} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			_ = tx.Rollback()
 

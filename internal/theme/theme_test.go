@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/fsbound"
 )
 
@@ -280,5 +281,113 @@ func TestSavedThemeKeepsFollowing(t *testing.T) {
 
 	if bad.Validate() == nil {
 		t.Error("negative grid_size validated")
+	}
+}
+
+// scaleRGB parses a palette's scale stops.
+func scaleRGB(t *testing.T, s ScaleColors) [3]colorscale.RGB {
+	t.Helper()
+
+	var out [3]colorscale.RGB
+
+	for i, h := range []string{s.Low, s.Mid, s.High} {
+		c, err := ParseColor(h)
+		if err != nil {
+			t.Fatalf("scale stop %d: %v", i, err)
+		}
+
+		out[i] = colorscale.RGB{R: c.R, G: c.G, B: c.B}
+	}
+
+	return out
+}
+
+// labelAlpha is the opacity of macOS label text (NSColor.labelColor).
+const labelAlpha = 0.85
+
+// TestBuiltinScaleContrast: on every built-in theme, label text (black
+// on light palettes, white on dark ones, at 85 % opacity) reads at
+// 4.5:1 or more on each scale stop and on the colours a quarter, half
+// and three quarters between them.
+func TestBuiltinScaleContrast(t *testing.T) {
+	white, black := colorscale.RGB{R: 1, G: 1, B: 1}, colorscale.RGB{}
+
+	// Control: Tableau red, the light high stop, fails under white text.
+	red := scaleRGB(t, Default().Light.Scale)[2]
+	if c := colorscale.Contrast(white, labelAlpha, red); c >= 4.5 {
+		t.Fatalf("control: white on %v = %.2f, want < 4.5", red, c)
+	}
+
+	if d := Default().Light.Scale; d.Low != "#59a14f" || d.Mid != "#edc948" || d.High != "#e15759" {
+		t.Errorf("light scale = %+v, want Tableau 10 green, yellow, red", d)
+	}
+
+	for _, th := range Builtins() {
+		for _, dark := range []bool{false, true} {
+			text := black
+			if dark {
+				text = white
+			}
+
+			g := colorscale.New(colorscale.Anchors{0, 4, 8}, scaleRGB(t, th.Palette(dark).Scale))
+			for v := 0.0; v <= 8; v++ {
+				c, _ := g.At(v)
+				if r := colorscale.Contrast(text, labelAlpha, c); r < 4.5 {
+					t.Errorf("%s (dark=%v) at %v/8: contrast %.2f < 4.5 on %v", th.Name, dark, v, r, c)
+				}
+			}
+		}
+	}
+}
+
+// TestScaleColorsLoadAndSave: user stops override per field, the rest
+// come from Default, low-contrast stops still load, a bad one is named,
+// and Save/Load keeps them.
+func TestScaleColorsLoadAndSave(t *testing.T) {
+	dir := t.TempDir()
+
+	user := "name = \"Scales\"\n[light.scale]\nlow = \"#ffffff\"\n[dark.scale]\nhigh = \"#ff0000\"\n"
+	path := filepath.Join(dir, "scales.toml")
+
+	if err := os.WriteFile(path, []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	th, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	def := Default()
+	want := ScaleColors{Low: "#ffffff", Mid: def.Light.Scale.Mid, High: def.Light.Scale.High}
+
+	if th.Light.Scale != want {
+		t.Errorf("light scale = %+v, want %+v", th.Light.Scale, want)
+	}
+
+	if want := (ScaleColors{Low: def.Dark.Scale.Low, Mid: def.Dark.Scale.Mid, High: "#ff0000"}); th.Dark.Scale != want {
+		t.Errorf("dark scale = %+v, want %+v", th.Dark.Scale, want)
+	}
+
+	again := filepath.Join(dir, "again.toml")
+	if err = Save(th, again); err != nil {
+		t.Fatal(err)
+	}
+
+	back, err := Load(again)
+	if err != nil || back.Light.Scale != th.Light.Scale || back.Dark.Scale != th.Dark.Scale {
+		t.Fatalf("round trip = %+v / %+v, %v", back.Light.Scale, back.Dark.Scale, err)
+	}
+
+	b, _ := os.ReadFile(again)
+	if !strings.Contains(string(b), "[light.scale]") || !strings.Contains(string(b), "low = \"#ffffff\"") {
+		t.Errorf("saved file lacks the scale table:\n%s", b)
+	}
+
+	bad := filepath.Join(dir, "bad.toml")
+	_ = os.WriteFile(bad, []byte("name = \"Bad\"\n[dark.scale]\nmid = \"yellow\"\n"), 0o600)
+
+	if _, err := Load(bad); err == nil || !strings.Contains(err.Error(), "dark.scale.mid") {
+		t.Errorf("Load(bad) error = %v, want one naming dark.scale.mid", err)
 	}
 }

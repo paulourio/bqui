@@ -128,6 +128,7 @@ type Shell struct {
 	SQLErrors    *appkit.Banner
 	Results      *ResultsPane
 	JSON         *JSONPane
+	Chart        *ChartPane
 	Plan         *PlanPane
 	Graph        *GraphPane
 	Job          *JobPane
@@ -251,6 +252,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
 	s.Results.Notify = s.notify
 	s.JSON = newJSONPane(s)
+	s.Chart = newChartPane(s)
 	s.Plan = newPlanPane(s)
 	s.Graph = newGraphPane(s)
 	s.Job = newJobPane(opts.Jobs, s.main)
@@ -712,6 +714,7 @@ func (s *Shell) showRun(r *app.Run) {
 	s.dropOtherRun(r)
 	s.Results.Show(r)
 	s.JSON.Update(r.Snapshot())
+	s.Chart.Show(r, s.chartSource(r))
 	s.syncControls()
 }
 
@@ -728,6 +731,7 @@ func (s *Shell) SideTabs() *appkit.Segmented { return s.sideTabs }
 const (
 	TabResults = iota
 	TabJSON
+	TabChart
 	TabPlan
 	TabGraph
 	TabJob
@@ -736,17 +740,16 @@ const (
 
 // bottomTabLabels names the bottom tabs, in TabResults..TabHistory order.
 // A narrow pane switches to the compact labels in fitBottomTabs.
-var bottomTabLabels = []string{"Results", "JSON", "Execution details", "Execution graph", "Job info", "History"}
+var bottomTabLabels = []string{"Results", "JSON", "Chart", "Execution details", "Execution graph", "Job info", "History"}
 
-// bottomPane stacks the Results, Job info and History tabs under a
-// segmented switcher.
+// bottomPane stacks the bottom tabs' panes under a segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
 	s.tabs = appkit.NewSegmented(bottomTabLabels, s.SelectTab)
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
-	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
+	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
 
 	tabScroll := objc.Msg(objc.New("NSScrollView"), "autorelease") // see appkit.NewView
 	objc.Msg(tabScroll, "setBorderType:", uint64(0))
@@ -805,7 +808,7 @@ func (s *Shell) fitBottomTabs(force bool) {
 	defer func() { s.fittingTabs = false }()
 
 	full := bottomTabLabels
-	compactLabels := []string{"Results", "JSON", "Plan", "Graph", "Job", "History"}
+	compactLabels := []string{"Results", "JSON", "Chart", "Plan", "Graph", "Job", "History"}
 
 	// The control's border and dividers count too: without them a row
 	// that misses by a few points is taken as fitting, and scrolls.
@@ -847,6 +850,8 @@ func (s *Shell) SelectTab(i int) {
 	for j, tv := range s.tabViews {
 		appkit.SetHidden(tv, j != i)
 	}
+
+	s.Chart.SetVisible(i == TabChart)
 
 	// A row shown from one view is shown the way the other view does.
 	if i == TabResults || i == TabJSON {
@@ -895,6 +900,7 @@ func (s *Shell) scrollTabToVisible(i int) {
 // onRunUpdate routes runner updates to the panes.
 func (s *Shell) onRunUpdate(r *app.Run) {
 	s.Results.Update(r)
+	s.Chart.Update(r) // ignores runs it does not show
 	s.Inspector.PreviewPane().Update(r)
 
 	snap := r.Snapshot()

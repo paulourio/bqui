@@ -147,6 +147,7 @@ func (s *Shell) Close() {
 	}
 
 	s.Results.Reset()
+	s.Chart.Close()
 	s.Inspector.preview.Reset()
 
 	if err := s.Workspace.Flush(); err != nil {

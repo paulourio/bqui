@@ -55,6 +55,13 @@ type MenuItem struct {
 	// AppKit calls it on every validation pass: read cached state only.
 	// It is not combined with WorksWhenModal.
 	Enabled func() bool
+	// Disabled greys the item out in menus that do not auto-enable items
+	// (SetPopUpMenu); Secondary draws its title in the secondary label
+	// colour.
+	Disabled, Secondary bool
+	// ToolTip is shown over the item (SetPopUpMenu): why a disabled item
+	// is disabled, say.
+	ToolTip string
 }
 
 func (it MenuItem) separator() bool {
@@ -176,6 +183,14 @@ func buildItem(it MenuItem) objc.ID {
 
 	if it.Tag != 0 {
 		objc.Msg(mi, "setTag:", it.Tag)
+	}
+
+	if it.Disabled {
+		objc.Msg(mi, "setEnabled:", false)
+	}
+
+	if it.Secondary {
+		secondaryTitle(mi, it.Title)
 	}
 
 	if it.Submenu != nil {

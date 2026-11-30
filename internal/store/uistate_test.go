@@ -85,8 +85,16 @@ func TestLayoutRoundTripAndReset(t *testing.T) {
 		t.Fatalf("view state = %q", v)
 	}
 
+	if err := db2.SaveChartPicks(ctx, "f1", "lib", []byte("{}"), testAt, DefaultChartPicksLimits); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := db2.ResetUIState(ctx); err != nil {
 		t.Fatal(err)
+	}
+
+	if _, ok, err := db2.LoadChartPicks(ctx, "f1"); ok || err != nil {
+		t.Errorf("chart picks after reset: %v, %v", ok, err)
 	}
 
 	if got, _, _ := db2.LoadLayout(ctx); len(got.Windows) != 0 {

@@ -75,10 +75,17 @@ func DomainOf(vs []float64) (d Domain, ok bool) {
 type Scale struct {
 	Domain   Domain
 	From, To float64
+	// Log maps log10 of the value linearly; Domain.Min must be > 0. Pos
+	// of a value ≤ 0 or NaN is NaN; Value inverts Pos.
+	Log bool
 }
 
 // Pos is the pixel position of v.
 func (s Scale) Pos(v float64) float64 {
+	if s.Log {
+		return s.logPos(v)
+	}
+
 	span := s.Domain.Max/2 - s.Domain.Min/2 // halves: the span may overflow
 	if span == 0 {
 		return (s.From + s.To) / 2
@@ -94,8 +101,37 @@ func (s Scale) Value(px float64) float64 {
 	}
 
 	t := (px - s.From) / (s.To - s.From)
+	if s.Log {
+		return s.logValue(t)
+	}
 
 	return s.Domain.Min + t*(s.Domain.Max/2-s.Domain.Min/2)*2
+}
+
+// logPos is Pos on a log10 scale; NaN for v ≤ 0, NaN or a domain that
+// does not start above zero.
+func (s Scale) logPos(v float64) float64 {
+	if !(v > 0) || !(s.Domain.Min > 0) {
+		return math.NaN()
+	}
+
+	lo, hi := log10(s.Domain.Min), log10(s.Domain.Max)
+	if hi == lo {
+		return (s.From + s.To) / 2
+	}
+
+	return s.From + (log10(v)-lo)/(hi-lo)*(s.To-s.From)
+}
+
+// logValue is the value at fraction t of a log10 scale.
+func (s Scale) logValue(t float64) float64 {
+	if !(s.Domain.Min > 0) {
+		return math.NaN()
+	}
+
+	lo, hi := log10(s.Domain.Min), log10(s.Domain.Max)
+
+	return pow10(lo + t*(hi-lo))
 }
 
 // Space is the room an axis has for its labels.
@@ -183,7 +219,15 @@ type Tick struct {
 type Axis struct {
 	Scale Scale  // the final domain mapped onto [0, ExtentPx], flipped when Vertical
 	Ticks []Tick // strictly increasing, inside Scale.Domain, at most MaxTicks
-	Step  float64
+	// Step is the spacing between ticks, in data units on Linear,
+	// TimeAxis (approximate, for calendar steps) and DurationAxis. On a
+	// Log10 axis it counts decades between ticks instead: 1 when every
+	// decade shows, with or without its 2× and 5× ticks, k when every
+	// k-th decade shows, also when only the middle one of those ticks is
+	// kept. A Log10 axis that falls back to linear ticks reports their
+	// spacing in data units, or 0 when even linear steps cannot index a
+	// subnormal domain and a single tick is kept.
+	Step float64
 }
 
 // layout is one attempt at ticks for a target count.
@@ -192,6 +236,7 @@ type layout struct {
 	values []float64
 	labels []string
 	step   float64
+	log    bool // values sit on a log10 scale
 }
 
 // targetCount is how many labels of size w fit along ext.
@@ -219,6 +264,7 @@ func (sp Space) fit(ext, w0 float64, lay func(n int) layout) Axis {
 	for range MaxFitPasses {
 		l = lay(n)
 		sc = sp.scale(l.lo, l.hi, ext)
+		sc.Log = l.log
 		room := minSpacing(sc, l.values)
 		need := sp.widest(l.labels) + gap
 
@@ -245,4 +291,14 @@ func minSpacing(sc Scale, vs []float64) float64 {
 	}
 
 	return room
+}
+
+// pow10 is 10^x, the inverse of log10, scaled out of the subnormal range
+// where math.Pow loses precision.
+func pow10(x float64) float64 {
+	if x < -290 {
+		return math.Pow(10, x+300) * 1e-300
+	}
+
+	return math.Pow(10, x)
 }

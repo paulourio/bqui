@@ -22,8 +22,9 @@ func TestHistoryRunsScope(t *testing.T) {
 	s := newReleaseShell(t)
 
 	onMain(t, func() {
-		if got := s.Tabs().SegmentCount(); got != 6 {
-			t.Errorf("bottom tabs = %d, want 6", got)
+		// Results, JSON, Chart, the two plan tabs, Job info, History: no Runs.
+		if got := s.Tabs().SegmentCount(); got != 7 {
+			t.Errorf("bottom tabs = %d, want 7", got)
 		}
 
 		labels := s.History.ScopeLabels()

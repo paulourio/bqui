@@ -15,8 +15,8 @@ const resetInterfaceTitle = "Reset Interface to Defaults…"
 // (bqui menu).
 func (s *Shell) ConfirmResetLayout() {
 	if appkit.Confirm("Reset the interface to its defaults?",
-		"Every window's size, pane sizes, text sizes, column widths, tree expansion and the editor scroll of other "+
-			"queries go back to their defaults. Each window's open query, its results and the inspector stay as they are. "+
+		"Every window's size, pane sizes, text sizes, column widths, tree expansion, the editor scroll of other "+
+			"queries, chart choices and the chart palette go back to their defaults. Each window's open query, its results and the inspector stay as they are. "+
 			"Your queries, run history and settings are kept.",
 		"Reset", "Cancel") != appkit.AlertFirst {
 		return
@@ -34,6 +34,10 @@ func (s *Shell) ResetLayout() {
 		open = append(open, app.OpenFile{Window: w.id, File: w.Workspace.FileID()})
 	}
 
+	// Queued picks writes go first, so none lands after the reset clears
+	// the table (the store reset clears it too).
+	s.Workspace.ChartPicks().Reset()
+
 	if err := s.State.ResetInterface(open); err != nil {
 		s.status("✕ Reset failed: " + err.Error())
 
@@ -42,6 +46,8 @@ func (s *Shell) ResetLayout() {
 
 	for _, w := range s.windows {
 		w.resetInterface(w == s)
+		w.Chart.ForgetPicks() // back to the automatic choice
+		w.Chart.restyle()     // the default palette
 	}
 
 	s.status("Interface reset to its defaults.")

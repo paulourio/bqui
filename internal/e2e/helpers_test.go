@@ -1191,6 +1191,7 @@ func validateLayoutCheckCoverage(checks []smokeCheck) error {
 var requiredResultTabs = []string{
 	"Results",
 	"JSON",
+	"Chart",
 	"Execution details",
 	"Execution graph",
 	"Job info",
