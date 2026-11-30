@@ -88,8 +88,10 @@ func (a Affixes) layout(symbol, body string) string {
 // "(¤#,##0.00)", "¤#,##,##0.00". The number part ([#0,.@]) sets the
 // grouping sizes; the text around it becomes the currency affixes, with
 // quoted literals ('...') unquoted and "¤¤" or "¤¤¤" read as one symbol.
-// An empty negative pattern puts "-" before the positive one. Each pattern
-// is capped at MaxPatternBytes; any error wraps ErrSpec.
+// A negative pattern that is empty or holds no sign ("-" or "(") gets "-"
+// in front, as ICU does: NSNumberFormatter reports the positive pattern
+// as the negative one in most locales. Each pattern is capped at
+// MaxPatternBytes; any error wraps ErrSpec.
 func ParseLocale(dec, group, pos, neg string) (Locale, error) {
 	p, err := parsePattern(pos)
 	if err != nil {
@@ -97,7 +99,7 @@ func ParseLocale(dec, group, pos, neg string) (Locale, error) {
 	}
 
 	l := Locale{Decimal: dec, Group: group, Primary: p.primary, Secondary: p.secondary, Currency: p.affixes}
-	l.CurrencyNeg = Affixes{Prefix: "-" + p.affixes.Prefix, Suffix: p.affixes.Suffix}
+	l.CurrencyNeg = p.affixes
 
 	if neg != "" {
 		n, err := parsePattern(neg)
@@ -106,6 +108,10 @@ func ParseLocale(dec, group, pos, neg string) (Locale, error) {
 		}
 
 		l.CurrencyNeg = n.affixes
+	}
+
+	if a := l.CurrencyNeg; !strings.ContainsAny(a.Prefix+a.Suffix, "-(") {
+		l.CurrencyNeg.Prefix = "-" + a.Prefix
 	}
 
 	if err := l.Validate(); err != nil {
