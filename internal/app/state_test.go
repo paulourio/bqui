@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -426,5 +427,43 @@ func TestObjectKeysAndResultsRefs(t *testing.T) {
 	table := &bq.TableRef{Project: "p", Dataset: "d", Table: "t"}
 	if r, ok := ResultsRefOf(RunSnapshot{Kind: "preview", State: RunDone, ResultTable: table}); !ok || r.JobID != "" || r.Table != "t" {
 		t.Errorf("preview ref = %+v %v", r, ok)
+	}
+}
+
+// The chart palette is an app preference: it survives a relaunch, also a
+// Shift (skip) launch, and Reset (both reset paths) returns it to Tableau
+// 10 on disk; an unknown stored name reads as Tableau 10.
+func TestStateChartPalette(t *testing.T) {
+	db := openStateDB(t)
+
+	s := mustOpenState(t, db, false)
+	if s.ChartPalette() != colorscale.Tableau10 {
+		t.Fatalf("default palette %v", s.ChartPalette())
+	}
+
+	s.SetChartPalette(colorscale.OkabeIto)
+
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := mustOpenState(t, db, true).ChartPalette(); got != colorscale.OkabeIto {
+		t.Fatalf("relaunched (Shift) with palette %v", got)
+	}
+
+	if err := mustOpenState(t, db, false).Reset(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := mustOpenState(t, db, false).ChartPalette(); got != colorscale.Tableau10 {
+		t.Fatalf("palette %v after Reset", got)
+	}
+
+	if err := db.SetMeta(t.Context(), chartPaletteKey, "no-such-palette"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := mustOpenState(t, db, false).ChartPalette(); got != colorscale.Tableau10 {
+		t.Fatalf("unknown stored palette read as %v", got)
 	}
 }

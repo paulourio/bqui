@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -67,7 +68,15 @@ type State struct {
 	timer     *time.Timer
 	writes    int
 	lastError error
+
+	// palette is the chart series palette (app-wide, an app preference
+	// kept beside the layout); paletteDirty that it is not written yet.
+	palette      colorscale.Palette
+	paletteDirty bool
 }
+
+// chartPaletteKey is the meta row of the chart palette's stable name.
+const chartPaletteKey = "chart_palette"
 
 // OpenState loads the saved layout and marks the launch as starting; call
 // Started once the launch has completed.
@@ -112,6 +121,11 @@ func OpenState(opts StateOptions) (*State, error) {
 
 	if s.mode != RestoreNone {
 		s.layout, s.v1 = saved, v1
+	}
+
+	// The palette is a preference, not layout: Shift at launch keeps it.
+	if name, metaErr := opts.DB.Meta(ctx, chartPaletteKey); metaErr == nil {
+		s.palette, _ = colorscale.ParsePalette(name)
 	}
 
 	if s.saved, err = store.EncodeLayout(s.layout); err != nil {
@@ -394,9 +408,11 @@ func (s *State) Flush() error {
 	}
 
 	s.dirty = map[store.ViewKey]bool{}
+	palette, paletteDirty := s.palette.Name(), s.paletteDirty
+	s.paletteDirty = false
 	s.mu.Unlock()
 
-	if !layoutChanged && len(views) == 0 {
+	if !layoutChanged && len(views) == 0 && !paletteDirty {
 		return nil
 	}
 
@@ -411,6 +427,10 @@ func (s *State) Flush() error {
 		err = s.opts.DB.SaveViewStates(ctx, views, maxViewStates)
 	}
 
+	if err == nil && paletteDirty {
+		err = s.opts.DB.SetMeta(ctx, chartPaletteKey, palette)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -422,6 +442,8 @@ func (s *State) Flush() error {
 		for k := range views {
 			s.dirty[k] = true
 		}
+
+		s.paletteDirty = s.paletteDirty || paletteDirty
 
 		s.opts.Logger.Warn("saving the layout failed", "err", err)
 
@@ -435,6 +457,28 @@ func (s *State) Flush() error {
 	return nil
 }
 
+// ChartPalette is the series palette of every chart (Tableau 10 until the
+// user picks another).
+func (s *State) ChartPalette() colorscale.Palette {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.palette
+}
+
+// SetChartPalette remembers the series palette and schedules a write.
+func (s *State) SetChartPalette(p colorscale.Palette) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if p == s.palette {
+		return
+	}
+
+	s.palette, s.paletteDirty = p, true
+	s.scheduleLocked()
+}
+
 // Writes reports how many database writes ran and the last error (tests).
 func (s *State) Writes() (int, error) {
 	s.mu.Lock()
@@ -443,13 +487,17 @@ func (s *State) Writes() (int, error) {
 	return s.writes, s.lastError
 }
 
-// Reset forgets the saved layout and editor view states, on disk and in
-// memory. Query files, their text and settings are kept.
+// Reset forgets the saved layout, the editor view states and every
+// query's chart picks (store.ResetUIState), and returns the chart palette
+// to its default, on disk and in memory. Query files, their text and
+// settings are kept. Queued chart picks writes are the caller's to drop
+// first (ChartPicks.Reset).
 func (s *State) Reset() error {
 	s.mu.Lock()
 	s.layout = store.Layout{Version: store.LayoutVersion}
 	s.views, s.dirty = map[store.ViewKey]string{}, map[store.ViewKey]bool{}
 	s.saved, _ = store.EncodeLayout(s.layout)
+	s.palette, s.paletteDirty = colorscale.Tableau10, false
 	s.mu.Unlock()
 
 	if s.opts.DB == nil {
@@ -459,7 +507,11 @@ func (s *State) Reset() error {
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
-	return s.opts.DB.ResetUIState(ctx)
+	if err := s.opts.DB.ResetUIState(ctx); err != nil {
+		return err
+	}
+
+	return s.opts.DB.SetMeta(ctx, chartPaletteKey, colorscale.Tableau10.Name())
 }
 
 // OpenFile names a window and the query file it shows ("" when none).
