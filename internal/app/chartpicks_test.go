@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,6 +375,7 @@ func TestChartPicksClean(t *testing.T) {
 		}
 	}
 
+	waitPicks(t, c) // the cleanup runs beside the queue: let the saves land first
 	c.Clean(w.Library())
 	waitPicks(t, c)
 
@@ -513,5 +516,174 @@ func TestChartPicksLibraryOfFile(t *testing.T) {
 		if p, _, _ := db.LoadChartPicks(context.Background(), id); p.Library != want {
 			t.Errorf("after Touch %s: library %q, want %q", id, p.Library, want)
 		}
+	}
+}
+
+// holdClean makes c's cleanup wait for release; it returns how many
+// cleanups started.
+func holdClean(t *testing.T, c *ChartPicks) (release func(), runs *atomic.Int32) {
+	t.Helper()
+
+	gate, n := make(chan struct{}), &atomic.Int32{}
+	run := c.cleanRun
+	c.cleanRun = func(lib *store.Library, at time.Time) {
+		n.Add(1)
+		<-gate
+		run(lib, at)
+	}
+
+	var once sync.Once
+
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(func() {
+		release()
+		c.Wait(5 * time.Second)
+	})
+
+	return release, n
+}
+
+// drained waits until the queue is empty and nothing is applied.
+func drained(t *testing.T, c *ChartPicks) {
+	t.Helper()
+
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		c.mu.Lock()
+		idle := c.done == nil
+		c.mu.Unlock()
+
+		if idle {
+			return
+		}
+	}
+
+	t.Fatal("the queue did not drain")
+}
+
+// TestChartPicksCleanBesideQueue holds the launch cleanup: it takes no
+// queue slot (16 saves fit beside it, the 17th is the backlog), saves are
+// written while it runs, a second Clean is skipped, and Wait waits for it.
+func TestChartPicksCleanBesideQueue(t *testing.T) {
+	w, c, _ := picksWorkspace(t)
+	releaseClean, runs := holdClean(t, c)
+	releaseApply, started := holdChartPicks(t, c)
+
+	c.Clean(w.Library())
+	c.Clean(w.Library())
+
+	for i := range maxPendingChartPicks {
+		if err := c.Save("f"+strconv.Itoa(i), "", []byte("{}")); err != nil {
+			t.Fatalf("save %d beside the cleanup: %v", i, err)
+		}
+
+		if i == 0 {
+			<-started
+		}
+	}
+
+	if err := c.Save("one-too-many", "", []byte("{}")); !errors.Is(err, ErrChartPicksBacklog) {
+		t.Fatalf("over the backlog: %v", err)
+	}
+
+	releaseApply()
+	drained(t, c)
+
+	if _, ok := loadData(t, c, "f15"); !ok {
+		t.Fatal("saves waited for the cleanup")
+	}
+
+	if c.Wait(10 * time.Millisecond) {
+		t.Fatal("Wait returned true while the cleanup runs")
+	}
+
+	releaseClean()
+	waitPicks(t, c)
+
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("%d cleanups ran, want 1", n)
+	}
+}
+
+// TestChartPicksForgetBesideFullQueue fills the save slots while the
+// writer is held: Forget and Copy still queue (their own bound) and run.
+func TestChartPicksForgetBesideFullQueue(t *testing.T) {
+	w, c, _ := picksWorkspace(t)
+	release, started := holdChartPicks(t, c)
+
+	q, _ := w.CurrentQuery()
+
+	dup, err := w.Library().DuplicateQuery(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dupID, _ := store.QueryID(dup.Path)
+
+	if err := c.Save(w.FileID(), q.Path, []byte("copied")); err != nil {
+		t.Fatal(err)
+	}
+
+	<-started
+
+	for i := 1; i < maxPendingChartPicks; i++ {
+		if err := c.Save("f"+strconv.Itoa(i), "", []byte("{}")); err != nil {
+			t.Fatalf("save %d: %v", i, err)
+		}
+	}
+
+	if err := c.Save("full", "", []byte("{}")); !errors.Is(err, ErrChartPicksBacklog) {
+		t.Fatalf("control: save slots not full: %v", err)
+	}
+
+	c.Forget("f3")
+	c.Copy(q.Path, dup.Path)
+
+	if _, ok := loadData(t, c, "f3"); ok {
+		t.Fatal("picks with a forget queued")
+	}
+
+	release()
+	waitPicks(t, c)
+
+	if _, ok := loadData(t, c, "f3"); ok {
+		t.Fatal("the forget was dropped")
+	}
+
+	if got, ok := loadData(t, c, dupID); !ok || got != "copied" {
+		t.Fatalf("the copy was dropped: %q, %v", got, ok)
+	}
+}
+
+// TestChartPicksSlotMoves supersedes a queued save with a forget of the
+// same file and back: the job changes kind and the counts follow.
+func TestChartPicksSlotMoves(t *testing.T) {
+	_, c, _ := picksWorkspace(t)
+	release, started := holdChartPicks(t, c)
+
+	c.Touch("held", "")
+	<-started
+
+	_ = c.Save("f", "", []byte("1"))
+	c.Forget("f")
+
+	if queued, pending := c.pendingJobs(); queued != 1 || pending != 1 || c.pendingCtl != 1 {
+		t.Fatalf("after the forget: queued %d, pending %d, control %d", queued, pending, c.pendingCtl)
+	}
+
+	_ = c.Save("f", "", []byte("2"))
+
+	if queued, pending := c.pendingJobs(); queued != 1 || pending != 2 || c.pendingCtl != 0 {
+		t.Fatalf("after the save: queued %d, pending %d, control %d", queued, pending, c.pendingCtl)
+	}
+
+	release()
+	waitPicks(t, c)
+
+	if got, _ := loadData(t, c, "f"); got != "2" {
+		t.Fatalf("kept %q", got)
+	}
+
+	if _, pending := c.pendingJobs(); pending != 0 || c.pendingCtl != 0 {
+		t.Fatalf("counts after the drain: %d, %d", pending, c.pendingCtl)
 	}
 }

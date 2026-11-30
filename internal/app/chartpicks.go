@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	// maxPendingChartPicks bounds the chart picks jobs queued or in
-	// flight; past it a save fails with ErrChartPicksBacklog and other
-	// jobs are dropped with a warning.
+	// maxPendingChartPicks bounds the saves and touches queued or in
+	// flight; past it a save fails with ErrChartPicksBacklog and a touch
+	// is dropped with a warning. Forgets, copies and resets (the user's
+	// explicit actions) have their own bound of the same size, so a queue
+	// full of saves never drops them.
 	maxPendingChartPicks = 16
 	// chartPicksTouchEvery is how often a query's last-used time is
 	// written at most.
@@ -40,12 +42,11 @@ const (
 	picksForget
 	picksTouch
 	picksCopy
-	picksClean
 	picksReset
 )
 
 func (o chartPicksOp) String() string {
-	return [...]string{"save", "forget", "touch", "copy", "clean", "reset"}[o]
+	return [...]string{"save", "forget", "touch", "copy", "reset"}[o]
 }
 
 // chartPicksJob is one queued chart picks write.
@@ -55,26 +56,32 @@ type chartPicksJob struct {
 	path     string // save, touch: the query file ("" unknown: outside the library)
 	data     []byte // save
 	from, to string // copy: query file paths
-	lib      *store.Library
 	at       time.Time
 }
 
 // ChartPicks keeps chart picks in the store off the caller's goroutine:
-// one queue for the whole app, at most maxPendingChartPicks jobs, a drain
-// goroutine only while jobs are queued, jobs applied in order. A nil
-// *ChartPicks (no database) does nothing and loads nothing.
+// one queue for the whole app, at most maxPendingChartPicks saves and
+// touches plus as many forgets, copies and resets, a drain goroutine only
+// while jobs are queued, jobs applied in order. The launch cleanup runs
+// beside the queue, one at a time, so its library scan holds no slot and
+// delays no save. A nil *ChartPicks (no database) does nothing and loads
+// nothing.
 type ChartPicks struct {
 	db  *store.DB
 	lib *store.Library // nil: nothing is saved
 	log *slog.Logger
 	// apply runs one job; tests replace it to hold the writer.
 	apply func(chartPicksJob) error
+	// cleanRun runs the launch cleanup; tests replace it to hold it.
+	cleanRun func(lib *store.Library, at time.Time)
 
-	mu      sync.Mutex
-	queue   []chartPicksJob
-	current *chartPicksJob // the job being applied, nil when none
-	pending int            // queued or being applied
-	done    chan struct{}  // closed when the running drain exits; nil when idle
+	mu         sync.Mutex
+	queue      []chartPicksJob
+	current    *chartPicksJob // the job being applied, nil when none
+	pending    int            // saves and touches queued or being applied
+	pendingCtl int            // forgets, copies and resets queued or being applied
+	done       chan struct{}  // closed when the running drain exits; nil when idle
+	cleaning   chan struct{}  // closed when the running cleanup exits; nil when idle
 }
 
 // NewChartPicks returns the writer of chart picks for the app's library
@@ -93,6 +100,7 @@ func NewChartPicks(db *store.DB, lib *store.Library, log *slog.Logger) *ChartPic
 
 	c := &ChartPicks{db: db, lib: lib, log: log}
 	c.apply = c.run
+	c.cleanRun = c.clean
 
 	return c
 }
@@ -215,14 +223,36 @@ func (c *ChartPicks) Copy(fromPath, toPath string) {
 	c.warn(c.enqueue(chartPicksJob{op: picksCopy, from: fromPath, to: toPath}), "copy", fromPath)
 }
 
-// Clean queues the launch cleanup: lib's query IDs are scanned, then the
-// store deletes unused and gone picks.
+// Clean starts the launch cleanup on its own goroutine: lib's query IDs
+// are scanned, then the store deletes unused and gone picks. It takes no
+// queue slot; while one runs, another Clean is skipped with a warning.
 func (c *ChartPicks) Clean(lib *store.Library) {
 	if c == nil || lib == nil {
 		return
 	}
 
-	c.warn(c.enqueue(chartPicksJob{op: picksClean, lib: lib}), "clean", lib.Name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.cleaning != nil {
+		c.log.Warn("chart picks cleanup already running; skipped", "library", lib.Name)
+
+		return
+	}
+
+	done := make(chan struct{})
+	c.cleaning = done
+
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			c.cleaning = nil
+			c.mu.Unlock()
+			close(done)
+		}()
+
+		c.cleanRun(lib, time.Now())
+	}()
 }
 
 // Reset drops every queued job, then clears the table
@@ -234,15 +264,18 @@ func (c *ChartPicks) Reset() {
 	}
 
 	c.mu.Lock()
-	c.pending -= len(c.queue)
+	for _, q := range c.queue {
+		*c.counter(q.op)--
+	}
+
 	c.queue = nil
 	c.mu.Unlock()
 
 	c.warn(c.enqueue(chartPicksJob{op: picksReset}), "reset", "")
 }
 
-// Wait waits up to d for queued jobs (quit, tests). It reports whether
-// they all finished.
+// Wait waits up to d for queued jobs and a running cleanup (quit,
+// tests). It reports whether they all finished.
 func (c *ChartPicks) Wait(d time.Duration) bool {
 	if c == nil {
 		return true
@@ -254,6 +287,9 @@ func (c *ChartPicks) Wait(d time.Duration) bool {
 	for {
 		c.mu.Lock()
 		done := c.done
+		if done == nil {
+			done = c.cleaning
+		}
 		c.mu.Unlock()
 
 		if done == nil {
@@ -274,21 +310,24 @@ func (c *ChartPicks) warn(err error, op, subject string) {
 	}
 }
 
-// enqueue queues j (O(queue), at most maxPendingChartPicks). A save or
-// forget supersedes the newest unstarted save or forget of the same file
-// unless a copy, clean or reset is queued after it; a touch already
+// counter is the pending count j's kind of job counts against.
+func (c *ChartPicks) counter(op chartPicksOp) *int {
+	if op == picksSave || op == picksTouch {
+		return &c.pending
+	}
+
+	return &c.pendingCtl
+}
+
+// enqueue queues j (O(queue), at most maxPendingChartPicks of its kind).
+// A save or forget supersedes the newest unstarted save or forget of the
+// same file unless a copy or reset is queued after it; a touch already
 // queued for the file absorbs a new one.
 func (c *ChartPicks) enqueue(j chartPicksJob) error {
 	j.at = time.Now()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	if i := c.supersedes(j); i >= 0 {
-		c.queue[i] = j
-
-		return nil
-	}
 
 	if j.op == picksTouch {
 		for _, q := range c.queue {
@@ -298,12 +337,26 @@ func (c *ChartPicks) enqueue(j chartPicksJob) error {
 		}
 	}
 
-	if c.pending >= maxPendingChartPicks {
+	n := c.counter(j.op)
+	i := c.supersedes(j)
+
+	switch {
+	case i >= 0 && c.counter(c.queue[i].op) == n:
+		c.queue[i] = j
+
+		return nil
+	case *n >= maxPendingChartPicks:
 		return ErrChartPicksBacklog
+	case i >= 0: // a forget over a save, or a save over a forget: move the slot
+		*c.counter(c.queue[i].op)--
+		c.queue[i] = j
+		*n++
+
+		return nil
 	}
 
 	c.queue = append(c.queue, j)
-	c.pending++
+	*n++
 
 	if c.done == nil {
 		c.done = make(chan struct{})
@@ -321,7 +374,7 @@ func (c *ChartPicks) supersedes(j chartPicksJob) int {
 
 	for i, q := range slices.Backward(c.queue) {
 		switch {
-		case q.op == picksCopy || q.op == picksClean || q.op == picksReset:
+		case q.op == picksCopy || q.op == picksReset:
 			return -1
 		case q.fileID == j.fileID && (q.op == picksSave || q.op == picksForget):
 			return i
@@ -353,19 +406,14 @@ func (c *ChartPicks) drain(done chan struct{}) {
 
 		c.mu.Lock()
 		c.current = nil
-		c.pending--
+		*c.counter(j.op)--
 		c.mu.Unlock()
 	}
 }
 
 // run applies one job to the store.
 func (c *ChartPicks) run(j chartPicksJob) error {
-	timeout := dbTimeout
-	if j.op == picksClean {
-		timeout = chartPicksCleanTimeout
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
 	lim := store.DefaultChartPicksLimits
@@ -379,8 +427,6 @@ func (c *ChartPicks) run(j chartPicksJob) error {
 		return c.db.TouchChartPicks(ctx, j.fileID, c.libraryOf(j.path), j.at, chartPicksTouchEvery)
 	case picksCopy:
 		return c.copyFiles(ctx, j)
-	case picksClean:
-		return c.clean(ctx, j)
 	case picksReset:
 		return c.db.ClearChartPicks(ctx)
 	}
@@ -431,34 +477,41 @@ func (c *ChartPicks) libraryOf(path string) string {
 	return c.lib.Name
 }
 
-func (c *ChartPicks) clean(ctx context.Context, j chartPicksJob) error {
-	scan, err := j.lib.QueryIDs(ctx, store.DefaultFindLimits)
+// clean is the launch cleanup of lib at time at, within
+// chartPicksCleanTimeout; it logs what it did and any error.
+func (c *ChartPicks) clean(lib *store.Library, at time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), chartPicksCleanTimeout)
+	defer cancel()
+
+	scan, err := lib.QueryIDs(ctx, store.DefaultFindLimits)
 	if err != nil {
-		return err
+		c.log.WarnContext(ctx, "chart picks cleanup: library scan failed; nothing cleaned", "library", lib.Name, "err", err)
+
+		return
 	}
 
 	if scan.Truncated {
 		c.log.WarnContext(ctx, "chart picks cleanup: library scan cut; gone queries are kept",
-			"library", j.lib.Name, "limit", scan.Limit, "read", scan.Read)
+			"library", lib.Name, "limit", scan.Limit, "read", scan.Read)
 	}
 
-	res, err := c.db.CleanChartPicks(ctx, j.lib.Name, scan.IDs, !scan.Truncated, j.at, store.DefaultChartPicksLimits)
+	res, err := c.db.CleanChartPicks(ctx, lib.Name, scan.IDs, !scan.Truncated, at, store.DefaultChartPicksLimits)
 	if err != nil {
-		return err
+		c.log.WarnContext(ctx, "chart picks cleanup failed", "library", lib.Name, "err", err)
+
+		return
 	}
 
 	if res.ClockBack {
 		c.log.WarnContext(ctx, "chart picks cleanup: times after now (the clock went back) set to now; nothing deleted",
-			"library", j.lib.Name)
+			"library", lib.Name)
 	}
 
 	if res.Skipped && !scan.Truncated {
 		c.log.WarnContext(ctx, "chart picks cleanup: the library holds no query; gone queries are kept",
-			"library", j.lib.Name, "root", j.lib.Root)
+			"library", lib.Name, "root", lib.Root)
 	}
 
-	c.log.InfoContext(ctx, "chart picks cleanup", "library", j.lib.Name, "unused", res.Unused, "gone", res.Gone,
+	c.log.InfoContext(ctx, "chart picks cleanup", "library", lib.Name, "unused", res.Unused, "gone", res.Gone,
 		"marked", res.Marked, "returned", res.Returned, "skipped", res.Skipped, "queries", len(scan.IDs))
-
-	return nil
 }
