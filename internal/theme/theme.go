@@ -1,7 +1,7 @@
 // Package theme models bqui themes: app appearance, editor colors and
-// per-token styles (bqls semantic token types), grid, JSON and plan colors,
-// and fonts, each color with light and dark variants. Themes are TOML files;
-// VS Code color themes can be imported.
+// per-token styles (bqls semantic token types), grid, JSON, plan and
+// colour-scale colors, and fonts, each color with light and dark
+// variants. Themes are TOML files; VS Code color themes can be imported.
 package theme
 
 import (
@@ -56,6 +56,7 @@ type Palette struct {
 	Grid   GridColors       `toml:"grid"`
 	JSON   JSONColors       `toml:"json"`
 	Plan   PlanColors       `toml:"plan"`
+	Scale  ScaleColors      `toml:"scale"`
 }
 
 // EditorColors are Monaco workbench colors.
@@ -94,6 +95,16 @@ type JSONColors struct {
 // PlanColors style the execution graph heat scale.
 type PlanColors struct {
 	Hot string `toml:"hot,omitempty"`
+}
+
+// ScaleColors are the low, middle and high stops of the green–yellow–red
+// colour scale (chart heatmaps, result cell backgrounds). Cell text is
+// drawn over them in the label colour; the built-in stops keep it at
+// 4.5:1, but user stops are used as given.
+type ScaleColors struct {
+	Low  string `toml:"low,omitempty"`
+	Mid  string `toml:"mid,omitempty"`
+	High string `toml:"high,omitempty"`
 }
 
 // TokenTypes are the bqls semantic token types (and the modifier
@@ -151,7 +162,8 @@ func (p Palette) colors() map[string]string {
 		"editor.cursor": p.Editor.Cursor, "editor.line_number": p.Editor.LineNumber,
 		"grid.null": p.Grid.Null, "grid.number": p.Grid.Number,
 		"json.key": p.JSON.Key, "json.string": p.JSON.String, "json.number": p.JSON.Number, "json.literal": p.JSON.Literal,
-		"plan.hot": p.Plan.Hot,
+		"plan.hot":  p.Plan.Hot,
+		"scale.low": p.Scale.Low, "scale.mid": p.Scale.Mid, "scale.high": p.Scale.High,
 	}
 
 	for k, s := range p.Tokens {
@@ -235,6 +247,9 @@ func mergePalette(p, base Palette) Palette {
 	fill(&p.JSON.Number, base.JSON.Number)
 	fill(&p.JSON.Literal, base.JSON.Literal)
 	fill(&p.Plan.Hot, base.Plan.Hot)
+	fill(&p.Scale.Low, base.Scale.Low)
+	fill(&p.Scale.Mid, base.Scale.Mid)
+	fill(&p.Scale.High, base.Scale.High)
 
 	tokens := maps.Clone(base.Tokens)
 	if tokens == nil {

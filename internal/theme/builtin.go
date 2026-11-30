@@ -26,6 +26,9 @@ func Default() *Theme {
 			Grid: GridColors{Null: "#8e8e93", Number: ""},
 			JSON: JSONColors{Key: "#0451a5", String: "#a31515", Number: "#098658", Literal: "#0000ff"},
 			Plan: PlanColors{Hot: "#f27326"},
+			// Tableau 10 green, yellow and red; 85 % black text reads at
+			// 5:1 or more on them.
+			Scale: ScaleColors{Low: "#59a14f", Mid: "#edc948", High: "#e15759"},
 		},
 		Dark: Palette{
 			Editor: EditorColors{
@@ -44,6 +47,9 @@ func Default() *Theme {
 			Grid: GridColors{Null: "#8e8e93"},
 			JSON: JSONColors{Key: "#9cdcfe", String: "#ce9178", Number: "#b5cea8", Literal: "#569cd6"},
 			Plan: PlanColors{Hot: "#f27326"},
+			// The light stops darkened in linear RGB (same hue) until 85 %
+			// white text reads at 4.5:1.
+			Scale: ScaleColors{Low: "#3f7437", Mid: "#7a6621", High: "#b04244"},
 		},
 	}
 }
