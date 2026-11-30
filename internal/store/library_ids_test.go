@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func header(id string) string {
@@ -246,4 +248,41 @@ func unreadable(t *testing.T, path string) {
 	}
 
 	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
+}
+
+// TestQueryIDsSkipsSpecialFiles names a FIFO and a link to it *.sql:
+// the scan skips both without opening them (opening a FIFO blocks until
+// a writer comes) and stays complete.
+func TestQueryIDsSkipsSpecialFiles(t *testing.T) {
+	l := findLib(t, map[string]string{"wb/a.sql": header("a")})
+	fifo := filepath.Join(l.Root, "wb", "pipe.sql")
+
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+
+	if err := os.Symlink(fifo, filepath.Join(l.Root, "wb", "link.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan IDScan, 1)
+
+	go func() {
+		scan, _ := l.QueryIDs(context.Background(), DefaultFindLimits)
+		done <- scan
+	}()
+
+	select {
+	case scan := <-done:
+		if scan.Truncated || !scan.IDs["a"] || scan.Skipped != 2 {
+			t.Fatalf("scan %+v", scan)
+		}
+	case <-time.After(5 * time.Second):
+		// Unblock the open so the goroutine ends with the test.
+		if f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+
+		t.Fatal("QueryIDs blocked on a FIFO")
+	}
 }

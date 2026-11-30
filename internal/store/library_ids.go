@@ -98,6 +98,12 @@ func (s *idScanner) visit(path string) bool {
 		return true
 	}
 
+	if !info.Mode().IsRegular() {
+		s.scan.Skipped++ // a FIFO, device or socket holds no ID; opening a FIFO would block
+
+		return true
+	}
+
 	size := min(info.Size(), listHeadBytes)
 	if s.read+size > s.f.lim.MaxBytes {
 		s.f.cut(fmt.Sprintf("%d MiB", s.f.lim.MaxBytes>>20))
