@@ -22,6 +22,23 @@ full license texts are vendored alongside the assets.
   embedded only for rendering the editor, under a private CSS family name.
   They are not sold separately.
 
+## Chart series palettes
+
+The file `internal/colorscale/palette.go` holds colour values from three
+published palettes. No code or files from them are included. Colours below
+3:1 contrast against the plot background are darkened on the light theme
+and lightened on the dark theme.
+
+- Tableau 10, by Tableau Software. The values are as published in
+  d3-scale-chromatic `schemeTableau10`
+  (https://github.com/d3/d3-scale-chromatic), ISC License, Copyright
+  Mike Bostock.
+- Okabe–Ito, from Masataka Okabe and Kei Ito, "Color Universal Design
+  (CUD): How to make figures and presentations that are friendly to
+  colorblind people" (2008), https://jfly.uni-koeln.de/color/.
+- Tol Muted, from Paul Tol, "Colour Schemes", SRON technical note
+  SRON/EPS/TN/09-002 (https://personal.sron.nl/~pault/).
+
 ## Go modules
 
 Go dependencies are listed in `go.mod`; their licenses are distributed with
