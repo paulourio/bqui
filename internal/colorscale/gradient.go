@@ -14,11 +14,12 @@ func hexRGB(h uint32) RGB {
 
 // gradientStops are the low (green), middle (yellow) and high (red)
 // colours per theme, as 0xRRGGBB. Light is the spreadsheet standard, read
-// with black text; Dark is read with white text. Tests enforce the text
-// contrast of these stops and of the colours between them.
+// with black text; Dark is read with white text. Tests enforce 4.5:1 for
+// the system label colour (that text at 85 % opacity) on these stops and
+// on the colours between them.
 var gradientStops = [...][3]uint32{
 	Light: {0x63BE7B, 0xFFEB84, 0xF8696B},
-	Dark:  {0x2E7D50, 0x80701E, 0x8B3030},
+	Dark:  {0x2B764B, 0x76671C, 0x8B3030},
 }
 
 // Gradient maps values to the green–yellow–red colours of a theme.
@@ -29,8 +30,8 @@ type Gradient struct {
 }
 
 // New is the gradient over a for theme t; anchors out of order are
-// sorted. Light stops: #63BE7B, #FFEB84, #F8696B; Dark stops: #2E7D50,
-// #80701E, #8B3030.
+// sorted. Light stops: #63BE7B, #FFEB84, #F8696B; Dark stops: #2B764B,
+// #76671C, #8B3030.
 func New(a Anchors, t Theme) Gradient {
 	if t != Dark {
 		t = Light

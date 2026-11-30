@@ -120,15 +120,31 @@ func TestGradientDegenerate(t *testing.T) {
 	}
 }
 
-// TestGradientContrast: the theme's text colour reads at ≥ 4.5:1 (WCAG
-// AA) on every stop and on the colours a quarter, half and three
-// quarters between neighbouring stops.
+// labelAlpha is the opacity of the system label colour cell text is
+// drawn in (NSColor.labelColor: black or white at about 85 %).
+const labelAlpha = 0.85
+
+// over is text colour fg at opacity alpha composited over bg.
+func over(fg RGB, alpha float64, bg RGB) RGB {
+	return mix(bg, fg, alpha)
+}
+
+// TestGradientContrast: the theme's label colour (black on Light, white
+// on Dark, at 85 % opacity over the cell) reads at ≥ 4.5:1 (WCAG AA) on
+// every stop and on the colours a quarter, half and three quarters
+// between neighbouring stops.
 func TestGradientContrast(t *testing.T) {
 	t.Parallel()
 
-	// Control: the check rejects white text on the light yellow.
+	// Controls: the check rejects white text on the light yellow, and
+	// translucent white on the former dark green, which passed only for
+	// opaque white.
 	if c := contrast(white, hexRGB(gradientStops[Light][1])); c >= 4.5 {
 		t.Fatalf("control: white on light yellow = %.2f, want < 4.5", c)
+	}
+
+	if old := hexRGB(0x2E7D50); contrast(over(white, labelAlpha, old), old) >= 4.5 || contrast(white, old) < 4.5 {
+		t.Fatalf("control: #2E7D50 should pass only for opaque white")
 	}
 
 	text := map[Theme]RGB{Light: black, Dark: white}
@@ -136,7 +152,7 @@ func TestGradientContrast(t *testing.T) {
 		g := New(Anchors{0, 4, 8}, th)
 		for v := 0.0; v <= 8; v++ {
 			c, _ := g.At(v)
-			if r := contrast(fg, c); r < 4.5 {
+			if r := contrast(over(fg, labelAlpha, c), c); r < 4.5 {
 				t.Errorf("theme %d at %v/8: contrast %.2f < 4.5 for %v", th, v, r, c)
 			}
 		}

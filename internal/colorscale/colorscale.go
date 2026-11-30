@@ -9,8 +9,9 @@
 // colours one value in O(1), so a view may call At while drawing.
 package colorscale
 
-// Theme selects colours that read under the theme's text colour
-// (contrast ≥ 4.5:1 with black on Light, white on Dark).
+// Theme selects colours that read under the theme's label colour:
+// contrast ≥ 4.5:1 with black on Light and white on Dark, both at 85 %
+// opacity as macOS draws label text, so opaque text reads better still.
 type Theme uint8
 
 // Themes. Any other value reads as Light.
