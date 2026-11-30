@@ -1,6 +1,7 @@
 package results
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -370,7 +371,7 @@ func TestRecordChunksReleased(t *testing.T) {
 	cb, rb := bigBudgets()
 	g := recordGrid(t, cb, rb, st, 4)
 
-	for r := int64(0); r < 2000; r += 7 {
+	for r := int64(0); r < 2000; r += 500 { // one block per chunk: records stay
 		if _, err := g.Row(r); err != nil {
 			t.Fatal(err)
 		}
@@ -460,6 +461,30 @@ func TestRecordChunksConcurrentGrids(t *testing.T) {
 
 	var wg sync.WaitGroup
 
+	// Scans read the same chunks while rows build blocks and drop records.
+	for w := range 2 {
+		g := grids[w]
+
+		wg.Go(func() {
+			for range 20 {
+				for ci := range chunks {
+					var r int64
+
+					if _, err := g.scanChunkRows(t.Context(), ci, func(row []any) bool {
+						exp, _ := want.Row(int64(ci*rows) + r)
+						r++
+
+						return reflect.DeepEqual(row, exp)
+					}); err != nil || r != rows {
+						t.Errorf("scan of chunk %d: %d rows, %v", ci, r, err)
+
+						return
+					}
+				}
+			}
+		})
+	}
+
 	for w := range 4 {
 		g := grids[w%2]
 
@@ -496,5 +521,130 @@ func TestRecordChunksConcurrentGrids(t *testing.T) {
 
 	if tot := totals(cb, rb); tot.ChunkEntries > 2*minChunkCache {
 		t.Errorf("%d chunks cached over a budget of about two", tot.ChunkEntries)
+	}
+}
+
+// TestRecordChunkDropsRecord reads every row of record chunks: each chunk
+// then frees its record and costs only its blocks, as decoded rows do.
+func TestRecordChunkDropsRecord(t *testing.T) {
+	const rows, chunks = 500, 3
+
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	st := fixedStore(t, mem, rows, 50)
+	cb, rb := bigBudgets()
+	g := recordGrid(t, cb, rb, st, chunks)
+
+	defer g.Release()
+
+	var want int64
+
+	for ci := range chunks {
+		ref, err := newRecordChunk(fixedFields, st.gen(ci))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for r := range rows {
+			ref.row(r)
+		}
+
+		want += ref.cost
+		ref.release()
+	}
+
+	for r := range int64(rows * chunks) {
+		if _, err := g.Row(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n := mem.CurrentAlloc(); n != 0 {
+		t.Errorf("fully read chunks still hold %d record bytes", n)
+	}
+
+	if st := g.CacheStats(); st.ChunkEntries != chunks || st.ChunkBytes != want {
+		t.Errorf("cache %+v, want %d entries of %d B in all (blocks only)", st, chunks, want)
+	}
+
+	checkSameGrid(t, g, memoryGrid(t, st, chunks))
+
+	if n := g.ChunkLoads(); n != chunks {
+		t.Errorf("%d chunk loads, want %d: a dropped record must not be reloaded", n, chunks)
+	}
+}
+
+// TestRecordChunkDropWaitsForScans completes a chunk while a scan reads
+// its record: the drop leaves the record to the scan, which frees it when
+// it ends.
+func TestRecordChunkDropWaitsForScans(t *testing.T) {
+	const rows = 500
+
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	st := fixedStore(t, mem, rows, 50)
+	cb, rb := bigBudgets()
+	g := recordGrid(t, cb, rb, st, 1)
+
+	defer g.Release()
+
+	if _, err := g.Row(0); err != nil { // cached, one block built
+		t.Fatal(err)
+	}
+
+	first, resume := make(chan struct{}), make(chan struct{})
+	scanned := make(chan []any, rows)
+
+	go func() {
+		defer close(scanned)
+
+		paused := false
+
+		_, _ = g.scanChunkRows(context.Background(), 0, func(row []any) bool {
+			if !paused {
+				paused = true
+
+				close(first)
+				<-resume
+			}
+
+			scanned <- row
+
+			return true
+		})
+	}()
+
+	<-first
+
+	for r := range int64(rows) { // every block: the chunk drops its record
+		if _, err := g.Row(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if mem.CurrentAlloc() == 0 {
+		t.Fatal("the drop freed the record under a running scan")
+	}
+
+	close(resume)
+
+	var r int64
+
+	for row := range scanned {
+		if want, _ := g.Row(r); !reflect.DeepEqual(row, want) {
+			t.Fatalf("scanned row %d = %#v, want %#v", r, row, want)
+		}
+
+		r++
+	}
+
+	if r != rows {
+		t.Fatalf("scanned %d rows", r)
+	}
+
+	if n := mem.CurrentAlloc(); n != 0 {
+		t.Errorf("%d record bytes left after the scan", n)
 	}
 }

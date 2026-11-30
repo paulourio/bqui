@@ -372,7 +372,7 @@ func (g *Grid) rowLocked(ci, r int) ([]any, error) {
 	defer c.release()
 
 	row, grew := c.row(r)
-	if grew > 0 {
+	if grew != 0 {
 		g.chunkCache.resize(ci, c, c.cost)
 	}
 
@@ -393,7 +393,7 @@ func (g *Grid) chunkLocked(ci int) (*chunk, error) {
 		return nil, err
 	}
 
-	if c.rec == nil {
+	if !c.record {
 		c.cost = rowsBytes(c.rows)
 	}
 
@@ -441,7 +441,8 @@ func (g *Grid) loadChunk(ci int) (*chunk, error) {
 //     uncached one is loaded (counting in ChunkLoads) but never cached.
 //   - An uncached chunk holds its rows, or its Arrow record plus one block
 //     of at most maxBlockRows rows, only until scanChunkRows returns. A
-//     record chunk's blocks are built afresh, never memoized.
+//     record chunk's blocks are built afresh, never memoized; a cached
+//     chunk whose record was dropped yields its built blocks.
 //   - ctx is checked once, before the chunk is read.
 //
 // It returns false when yield returned false, true when every row was
@@ -462,11 +463,14 @@ func (g *Grid) scanChunkRows(ctx context.Context, ci int, yield func(row []any) 
 
 	var (
 		c      *chunk
+		v      chunkView
 		cached bool
 	)
 
 	if !g.resident {
-		if c, cached = g.chunkCache.acquire(ci); !cached {
+		if c, cached = g.chunkCache.acquire(ci); cached {
+			v = c.view() // under the lock: blocks and record are stable
+		} else {
 			g.chunkLoads++
 		}
 	}
@@ -478,15 +482,19 @@ func (g *Grid) scanChunkRows(ctx context.Context, ci int, yield func(row []any) 
 		if c, err = g.loadChunk(ci); err != nil {
 			return false, err
 		}
-	}
-	defer c.release()
 
-	return c.scan(yield), nil
+		v = c.view() // the scan owns the chunk alone
+	}
+
+	defer c.release()
+	defer v.done()
+
+	return v.scan(yield), nil
 }
 
 // CacheStats reports what a grid's caches hold.
 type CacheStats struct {
-	ChunkBytes   int64 // estimated bytes of cached chunks: rows, or records and their built blocks
+	ChunkBytes   int64 // estimated bytes of cached chunks: rows, or records (until fully read) and their built blocks
 	ChunkEntries int
 	RowBytes     int64 // bytes of cached rendered rows
 	RowEntries   int

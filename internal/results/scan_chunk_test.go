@@ -155,9 +155,16 @@ func TestScanChunkRowsMatchRow(t *testing.T) {
 	cb := newBudget[int, *chunk](1 << 40)
 	g := recordSpill(t, cb, 4, 300)
 
-	// Chunk 1 cached with one block built, the others not cached.
+	// Chunk 1 cached with one block built, chunk 2 fully read (its record
+	// dropped), the others not cached.
 	if _, err := g.Row(310); err != nil {
 		t.Fatal(err)
+	}
+
+	for r := int64(600); r < 900; r++ {
+		if _, err := g.Row(r); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	scanAll(t, g)
