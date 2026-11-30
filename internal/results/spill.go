@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"sync"
+
+	"github.com/apache/arrow-go/v18/arrow"
 )
 
 // DecodeFunc turns one stored blob (e.g. a raw Arrow batch) into rows.
@@ -21,6 +23,18 @@ type SpillOption func(*SpillStore)
 // the blob into rows.
 func WithLineCounter(count LineCountFunc) SpillOption {
 	return func(s *SpillStore) { s.count = count }
+}
+
+// RecordDecodeFunc turns one stored blob into an Arrow record; the caller
+// releases it.
+type RecordDecodeFunc func(data []byte) (arrow.RecordBatch, error)
+
+// WithRecordDecoder makes the store serve its chunks as Arrow records too
+// (LoadRecord). A grid over such a store caches records, which hold about
+// a fifth of the heap of their decoded rows, and builds rows a block at a
+// time when they are read. Load keeps decoding rows.
+func WithRecordDecoder(decode RecordDecodeFunc) SpillOption {
+	return func(s *SpillStore) { s.decodeRec = decode }
 }
 
 // RangeDecodeFunc decodes rows [lo, hi) of one stored blob.
@@ -51,6 +65,7 @@ type SpillStore struct {
 	count       LineCountFunc // nil: decode and count with Lines
 	maxRows     int           // 0: never split (see WithRowSplit)
 	decodeRange RangeDecodeFunc
+	decodeRec   RecordDecodeFunc // nil: no LoadRecord (see WithRecordDecoder)
 
 	mu     sync.RWMutex
 	f      *os.File
@@ -158,27 +173,9 @@ func (s *SpillStore) lineCounts(fields []Field, data []byte) ([]int, error) {
 
 // Load implements ChunkStore.
 func (s *SpillStore) Load(i int) ([][]any, error) {
-	s.mu.RLock()
-
-	if s.closed {
-		s.mu.RUnlock()
-
-		return nil, ErrClosed
-	}
-
-	if i < 0 || i >= len(s.chunks) {
-		s.mu.RUnlock()
-
-		return nil, fmt.Errorf("%w: chunk %d", ErrOutOfRange, i)
-	}
-
-	c := s.chunks[i]
-	buf := make([]byte, s.lens[c.blob])
-	_, err := s.f.ReadAt(buf, s.offs[c.blob])
-	s.mu.RUnlock()
-
+	c, buf, err := s.read(i)
 	if err != nil {
-		return nil, fmt.Errorf("results: spill read: %w", err)
+		return nil, err
 	}
 
 	if c.whole {
@@ -186,6 +183,57 @@ func (s *SpillStore) Load(i int) ([][]any, error) {
 	}
 
 	return s.decodeRange(buf, c.lo, c.hi)
+}
+
+// errNoRecords is returned by LoadRecord on a store built without
+// WithRecordDecoder; grids never call it then (hasRecords).
+var errNoRecords = errors.New("results: spill store has no record decoder")
+
+// LoadRecord returns chunk i as an Arrow record (see WithRecordDecoder);
+// the caller releases it. A chunk split from a larger blob is a slice of
+// the blob's record.
+func (s *SpillStore) LoadRecord(i int) (arrow.RecordBatch, error) {
+	if s.decodeRec == nil {
+		return nil, errNoRecords
+	}
+
+	c, buf, err := s.read(i)
+	if err != nil {
+		return nil, err
+	}
+
+	rec, err := s.decodeRec(buf)
+	if err != nil || c.whole {
+		return rec, err
+	}
+	defer rec.Release()
+
+	return rec.NewSlice(int64(c.lo), int64(c.hi)), nil
+}
+
+func (s *SpillStore) hasRecords() bool { return s.decodeRec != nil }
+
+// read returns chunk i's span and a copy of its blob.
+func (s *SpillStore) read(i int) (span, []byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return span{}, nil, ErrClosed
+	}
+
+	if i < 0 || i >= len(s.chunks) {
+		return span{}, nil, fmt.Errorf("%w: chunk %d", ErrOutOfRange, i)
+	}
+
+	c := s.chunks[i]
+	buf := make([]byte, s.lens[c.blob])
+
+	if _, err := s.f.ReadAt(buf, s.offs[c.blob]); err != nil {
+		return span{}, nil, fmt.Errorf("results: spill read: %w", err)
+	}
+
+	return c, buf, nil
 }
 
 // Bytes reports the spill file size.

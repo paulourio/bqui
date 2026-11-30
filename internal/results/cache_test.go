@@ -88,7 +88,7 @@ func TestMemoryStoreBypassesChunkCache(t *testing.T) {
 // TestGridCountsChunkLoads checks that ChunkLoads counts exactly the loads
 // from the store: misses and reads after Release, not cache hits.
 func TestGridCountsChunkLoads(t *testing.T) {
-	g, st := wideGridIn(newBudget[int, [][]any](1<<40), newBudget[int64, *renderedRow](1<<40), 3, 4, 1)
+	g, st := wideGridIn(newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40), 3, 4, 1)
 
 	check := func(step string, want int64) {
 		t.Helper()
@@ -144,7 +144,7 @@ func (f *failingStore) Load(int) ([][]any, error) {
 // store's decode count never exceeds ChunkLoads.
 func TestGridCountsFailedChunkLoads(t *testing.T) {
 	st := &failingStore{}
-	g := newGridIn([]Field{{Name: "a", Type: TypeString}}, st, newBudget[int, [][]any](1<<40), newBudget[int64, *renderedRow](1<<40))
+	g := newGridIn([]Field{{Name: "a", Type: TypeString}}, st, newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40))
 	g.AddChunk([]int{1, 1})
 	g.Finish(nil)
 

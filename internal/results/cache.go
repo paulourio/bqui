@@ -16,6 +16,11 @@ import (
 // shard, so the methods lock it themselves, and a put also evicts the
 // least recently used entry of any shard while the budget's total is
 // exceeded (again never below a shard's minItems).
+//
+// Values that implement refCounted (record chunks) are counted: the cache
+// holds one reference per entry, released when the entry leaves (eviction,
+// replacement, purge, release), and get and acquire hand the caller one
+// more, which the caller releases after use.
 type lru[K comparable, V any] struct {
 	maxItems int
 	maxCost  int64
@@ -77,6 +82,28 @@ func (c *lru[K, V]) stats() (cost int64, entries int) {
 	return c.cost, c.ll.Len()
 }
 
+// refCounted is a cached value holding a resource the cache must not drop
+// while someone reads it (an Arrow record). retain and release are safe
+// for concurrent use.
+type refCounted interface {
+	retain()
+	release()
+}
+
+func retainValue[V any](v V) {
+	if r, ok := any(v).(refCounted); ok {
+		r.retain()
+	}
+}
+
+func releaseValue[V any](v V) {
+	if r, ok := any(v).(refCounted); ok {
+		r.release()
+	}
+}
+
+// get returns k's value and marks it most recently used. A refCounted
+// value comes with a reference for the caller.
 func (c *lru[K, V]) get(k K) (V, bool) {
 	c.lock()
 	defer c.unlock()
@@ -84,6 +111,41 @@ func (c *lru[K, V]) get(k K) (V, bool) {
 	if e, ok := c.items[k]; ok {
 		c.ll.MoveToFront(e)
 		c.stamp(entry[K, V](e))
+		retainValue(entry[K, V](e).v)
+
+		return entry[K, V](e).v, true
+	}
+
+	var zero V
+
+	return zero, false
+}
+
+// peek returns k's value without marking it used. The value carries no
+// reference (see refCounted): it must not be used to read a record chunk,
+// which another grid may evict meanwhile; use acquire.
+func (c *lru[K, V]) peek(k K) (V, bool) {
+	c.lock()
+	defer c.unlock()
+
+	if e, ok := c.items[k]; ok {
+		return entry[K, V](e).v, true
+	}
+
+	var zero V
+
+	return zero, false
+}
+
+// acquire is peek for a refCounted value: it also hands the caller a
+// reference, taken under the lock so an eviction cannot drop the value
+// first.
+func (c *lru[K, V]) acquire(k K) (V, bool) {
+	c.lock()
+	defer c.unlock()
+
+	if e, ok := c.items[k]; ok {
+		retainValue(entry[K, V](e).v)
 
 		return entry[K, V](e).v, true
 	}
@@ -117,8 +179,11 @@ func (c *lru[K, V]) put(k K, v V, cost int64) {
 
 	var en *lruEntry[K, V]
 
+	retainValue(v)
+
 	if e, ok := c.items[k]; ok {
 		en = entry[K, V](e)
+		releaseValue(en.v)
 		c.addCost(cost - en.cost)
 		en.v, en.cost = v, cost
 		c.ll.MoveToFront(e)
@@ -136,7 +201,31 @@ func (c *lru[K, V]) put(k K, v V, cost int64) {
 	}
 
 	c.stamp(en)
+	c.evictLocked()
+}
 
+// resize sets the cost of k's entry after its value v grew in place, and
+// evicts as put does. It does nothing when k no longer holds v (evicted
+// or replaced meanwhile) or after release. V must be comparable at run
+// time (a pointer).
+func (c *lru[K, V]) resize(k K, v V, cost int64) {
+	c.lock()
+	defer c.unlock()
+
+	e, ok := c.items[k]
+	if !ok || any(entry[K, V](e).v) != any(v) {
+		return
+	}
+
+	en := entry[K, V](e)
+	c.addCost(cost - en.cost)
+	en.cost = cost
+	c.evictLocked()
+}
+
+// evictLocked evicts while the shard's caps or the budget are exceeded
+// (lock held).
+func (c *lru[K, V]) evictLocked() {
 	for (c.ll.Len() > c.maxItems || c.cost > c.maxCost) && c.ll.Len() > c.minItems {
 		c.removeBack()
 	}
@@ -165,6 +254,7 @@ func (c *lru[K, V]) removeBack() {
 	c.ll.Remove(old)
 	delete(c.items, en.k)
 	c.addCost(-en.cost)
+	releaseValue(en.v)
 
 	if c.counted() {
 		c.acct.entries--
@@ -199,9 +289,10 @@ func (c *lru[K, V]) release() {
 }
 
 // budget bounds the total cost of the lru shards that share it, so all
-// open grids together hold at most one budget of cached data. Entries are
-// immutable, so evicting another grid's entry never affects rows that
-// grid already handed out.
+// open grids together hold at most one budget of cached data. Evicting
+// another grid's entry never affects rows that grid already handed out:
+// rows are immutable once built, and a record chunk stays valid while its
+// reader holds a reference (refCounted).
 //
 // Lock order: a grid's lock, then the budget's. The budget never calls
 // back into a grid, so the reverse never happens.

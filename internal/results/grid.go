@@ -1,11 +1,14 @@
 package results
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
 	"sort"
 	"sync"
+
+	"github.com/apache/arrow-go/v18/arrow"
 )
 
 // ChunkRows is the chunk size for in-memory sources.
@@ -23,8 +26,8 @@ const ChunkRows = 1024
 // small chunks (1024-row REST pages) uses the whole budget, where a cap of
 // 32 held 32 small chunks and left most of it unused.
 const (
-	defaultChunkCache = 1024      // decoded chunks kept in memory
-	chunkCacheBytes   = 128 << 20 // estimated bytes of decoded chunks
+	defaultChunkCache = 1024      // chunks kept in memory
+	chunkCacheBytes   = 128 << 20 // estimated bytes of cached chunks (rows, records, blocks)
 	minChunkCache     = 2
 	defaultRowCache   = 512      // rendered rows kept in memory
 	rowCacheBytes     = 32 << 20 // bytes of rendered cells
@@ -33,7 +36,7 @@ const (
 
 // The process-wide cache budgets shared by every grid.
 var (
-	chunkBudget = newBudget[int, [][]any](chunkCacheBytes)
+	chunkBudget = newBudget[int, *chunk](chunkCacheBytes)
 	rowBudget   = newBudget[int64, *renderedRow](rowCacheBytes)
 )
 
@@ -49,6 +52,27 @@ type ChunkStore interface {
 // them frees nothing on eviction and Load costs nothing, so the grid
 // bypasses its chunk cache for them.
 type residentStore interface{ resident() }
+
+// recordStore is a ChunkStore that also serves its chunks as Arrow records;
+// the caller owns one reference to the returned record. A grid over it
+// caches records instead of decoded rows (see chunk).
+type recordStore interface {
+	LoadRecord(chunk int) (arrow.RecordBatch, error)
+}
+
+// recordSource returns store as a recordStore when it serves records.
+func recordSource(store ChunkStore) recordStore {
+	rs, ok := store.(recordStore)
+	if !ok {
+		return nil
+	}
+
+	if h, ok := store.(interface{ hasRecords() bool }); ok && !h.hasRecords() {
+		return nil
+	}
+
+	return rs
+}
 
 type chunkMeta struct {
 	rows      int
@@ -72,9 +96,11 @@ type renderedRow struct {
 // It is safe for concurrent use: an ingest goroutine appends chunks while the
 // UI thread reads.
 type Grid struct {
-	fields []Field
-	leaves []Column
-	store  ChunkStore
+	fields   []Field
+	leaves   []Column
+	store    ChunkStore
+	records  recordStore // store, when it serves Arrow records
+	resident bool        // store keeps its chunks in memory (residentStore)
 
 	mu         sync.Mutex
 	chunks     []chunkMeta
@@ -84,7 +110,7 @@ type Grid struct {
 	err        error
 	chunkLoads int64 // load attempts on a non-resident store (ChunkLoads)
 
-	chunkCache *lru[int, [][]any]
+	chunkCache *lru[int, *chunk]
 	rowCache   *lru[int64, *renderedRow]
 }
 
@@ -98,7 +124,7 @@ func NewGrid(fields []Field, store ChunkStore) *Grid {
 // budgets. It holds only the shards' accounts, never the shards, so the
 // cached data is freed with the grid.
 type gridAccts struct {
-	chunkB *budget[int, [][]any]
+	chunkB *budget[int, *chunk]
 	chunks *shardAcct
 	rowB   *budget[int64, *renderedRow]
 	rows   *shardAcct
@@ -110,9 +136,10 @@ func (a gridAccts) drop() {
 }
 
 // newGridIn creates a grid whose caches share the given budgets.
-func newGridIn(fields []Field, store ChunkStore, chunks *budget[int, [][]any], rows *budget[int64, *renderedRow]) *Grid {
+func newGridIn(fields []Field, store ChunkStore, chunks *budget[int, *chunk], rows *budget[int64, *renderedRow]) *Grid {
+	_, resident := store.(residentStore)
 	g := &Grid{
-		fields: fields, leaves: Leaves(fields), store: store,
+		fields: fields, leaves: Leaves(fields), store: store, records: recordSource(store), resident: resident,
 		chunkCache: chunks.shard(defaultChunkCache, chunkCacheBytes, minChunkCache),
 		rowCache:   rows.shard(defaultRowCache, rowCacheBytes, minRowCache),
 	}
@@ -262,12 +289,7 @@ func (g *Grid) Row(row int64) ([]any, error) {
 		return nil, err
 	}
 
-	rows, err := g.chunkLocked(ci)
-	if err != nil {
-		return nil, err
-	}
-
-	return rows[row-g.chunks[ci].startRow], nil
+	return g.rowLocked(ci, int(row-g.chunks[ci].startRow))
 }
 
 // FirstLine returns the first visual line of a logical row. Like Locate it
@@ -321,42 +343,150 @@ func (g *Grid) renderLocked(line int64) (Pos, *renderedRow, error) {
 		return pos, rr, nil
 	}
 
-	rows, err := g.chunkLocked(ci)
+	row, err := g.rowLocked(ci, int(pos.Row-g.chunks[ci].startRow))
 	if err != nil {
 		return Pos{}, nil, err
 	}
 
-	rr := &renderedRow{cols: renderColumns(g.fields, rows[pos.Row-g.chunks[ci].startRow]), lines: pos.Lines}
+	rr := &renderedRow{cols: renderColumns(g.fields, row), lines: pos.Lines}
 	g.rowCache.put(pos.Row, rr, rr.bytes())
 
 	return pos, rr, nil
 }
 
-func (g *Grid) chunkLocked(ci int) ([][]any, error) {
-	if rows, ok := g.chunkCache.get(ci); ok {
-		return rows, nil
+// rowLocked returns row r of chunk ci.
+func (g *Grid) rowLocked(ci, r int) ([]any, error) {
+	if g.resident {
+		rows, err := g.store.Load(ci)
+		if err != nil {
+			return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
+		}
+
+		return rows[r], nil
 	}
 
-	_, resident := g.store.(residentStore)
-	if !resident {
-		g.chunkLoads++
+	c, err := g.chunkLocked(ci)
+	if err != nil {
+		return nil, err
+	}
+	defer c.release()
+
+	row, grew := c.row(r)
+	if grew > 0 {
+		g.chunkCache.resize(ci, c, c.cost)
 	}
 
-	rows, err := g.store.Load(ci)
+	return row, nil
+}
+
+// chunkLocked returns chunk ci of a non-resident store from the cache, or
+// loads and caches it. The caller releases the chunk after use.
+func (g *Grid) chunkLocked(ci int) (*chunk, error) {
+	if c, ok := g.chunkCache.get(ci); ok {
+		return c, nil
+	}
+
+	g.chunkLoads++
+
+	c, err := g.loadChunk(ci)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.rec == nil {
+		c.cost = rowsBytes(c.rows)
+	}
+
+	g.chunkCache.put(ci, c, c.cost)
+
+	return c, nil
+}
+
+// loadChunk loads chunk ci from the store: as a record chunk when the
+// store serves records, else as rows (without their cost, which only the
+// cache needs). The caller owns the chunk's reference. It reads only
+// fields set at creation, so it needs no lock.
+func (g *Grid) loadChunk(ci int) (*chunk, error) {
+	if g.records == nil {
+		rows, err := g.store.Load(ci)
+		if err != nil {
+			return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
+		}
+
+		return &chunk{rows: rows}, nil
+	}
+
+	rec, err := g.records.LoadRecord(ci)
 	if err != nil {
 		return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
 	}
 
-	if !resident {
-		g.chunkCache.put(ci, rows, rowsBytes(rows))
+	c, err := newRecordChunk(g.fields, rec)
+	if err != nil {
+		rec.Release()
+
+		return nil, fmt.Errorf("results: load chunk %d: %w", ci, err)
 	}
 
-	return rows, nil
+	return c, nil
+}
+
+// scanChunkRows yields the rows of chunk ci in order, each equal to what
+// Row returns, for whole-result scans that must not disturb the caches or
+// hold the grid's lock while decoding.
+//
+//   - The lock is held only to check ci and look the chunk up in the
+//     cache; loading, decoding and yield run without it.
+//   - A cached chunk is read without refreshing its recency, and an
+//     uncached one is loaded (counting in ChunkLoads) but never cached.
+//   - An uncached chunk holds its rows, or its Arrow record plus one block
+//     of at most maxBlockRows rows, only until scanChunkRows returns. A
+//     record chunk's blocks are built afresh, never memoized.
+//   - ctx is checked once, before the chunk is read.
+//
+// It returns false when yield returned false, true when every row was
+// yielded, and an error (ctx's, out of range, or the load's) before any
+// row is yielded.
+func (g *Grid) scanChunkRows(ctx context.Context, ci int, yield func(row []any) bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+
+	g.mu.Lock()
+
+	if ci < 0 || ci >= len(g.chunks) {
+		g.mu.Unlock()
+
+		return false, fmt.Errorf("%w: chunk %d", ErrOutOfRange, ci)
+	}
+
+	var (
+		c      *chunk
+		cached bool
+	)
+
+	if !g.resident {
+		if c, cached = g.chunkCache.acquire(ci); !cached {
+			g.chunkLoads++
+		}
+	}
+
+	g.mu.Unlock()
+
+	if !cached {
+		var err error
+		if c, err = g.loadChunk(ci); err != nil {
+			return false, err
+		}
+	}
+	defer c.release()
+
+	return c.scan(yield), nil
 }
 
 // CacheStats reports what a grid's caches hold.
 type CacheStats struct {
-	ChunkBytes   int64 // estimated bytes of cached decoded chunks
+	ChunkBytes   int64 // estimated bytes of cached chunks: rows, or records and their built blocks
 	ChunkEntries int
 	RowBytes     int64 // bytes of cached rendered rows
 	RowEntries   int
@@ -376,8 +506,9 @@ func (g *Grid) CacheStats() CacheStats {
 }
 
 // ChunkLoads returns how many times the grid has loaded a chunk from a
-// store that does not keep chunks in memory: every chunk cache miss and
-// every read after Release. A failed load counts too, so a store's own
+// store that does not keep chunks in memory: every chunk cache miss, every
+// read after Release, and every uncached chunk a scan (scanChunkRows)
+// reads. A failed load counts too, so a store's own
 // decode count never exceeds it. Reads of a MemoryStore never count.
 func (g *Grid) ChunkLoads() int64 {
 	g.mu.Lock()
@@ -387,7 +518,7 @@ func (g *Grid) ChunkLoads() int64 {
 }
 
 // totals returns what the caches of all grids in the budgets hold.
-func totals(chunks *budget[int, [][]any], rows *budget[int64, *renderedRow]) CacheStats {
+func totals(chunks *budget[int, *chunk], rows *budget[int64, *renderedRow]) CacheStats {
 	var st CacheStats
 
 	st.ChunkBytes, st.ChunkEntries = chunks.totals()
