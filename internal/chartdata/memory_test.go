@@ -124,6 +124,36 @@ func TestMemoryFreedFiresOnRelease(t *testing.T) {
 	}
 }
 
+// TestCanChartMoreCountsTheShownChart: a catch-up releases the shown
+// chart before it builds, so its memory counts as free; the budget is
+// set to exactly the next block's need (control) and one byte under.
+func TestCanChartMoreCountsTheShownChart(t *testing.T) {
+	b := privateBudget()
+	g := numberGrid(100_000)
+	r := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
+	tb := newTableIn(b, g.Grid, r)
+	extend(t, tb)
+
+	other := b.newHold()
+	other.reserve(b.available()-1_000_000, 0)
+
+	c, err := Build(t.Context(), tb, r, Options{Loaded: 100_000, Complete: true})
+	if err != nil || c.Rows.Charted >= tb.Rows() {
+		t.Fatalf("charted %d of %d (%v)", c.Rows.Charted, tb.Rows(), err)
+	}
+
+	next := min(c.Rows.Charted+blockRows, tb.Rows())
+	need := tb.need(next, tb.groupsFor(next), c.Kind, c.X.Class, c.agg)
+
+	for _, short := range []int64{0, 1} {
+		other.resize(other.reserved() + b.available() - (need - c.mem.reserved() - short))
+
+		if got := tb.CanChartMore(c); got != (short == 0) {
+			t.Fatalf("short by %d: CanChartMore = %v", short, got)
+		}
+	}
+}
+
 // TestTableCutByMemoryCatchesUp: a table cut while another held the
 // budget reads on once it is free.
 func TestTableCutByMemoryCatchesUp(t *testing.T) {
