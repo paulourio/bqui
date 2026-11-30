@@ -223,9 +223,10 @@ type Axis struct {
 	// TimeAxis (approximate, for calendar steps) and DurationAxis. On a
 	// Log10 axis it counts decades between ticks instead: 1 when every
 	// decade shows, with or without its 2× and 5× ticks, k when every
-	// k-th decade shows. A Log10 domain inside a decade falls back to
-	// linear ticks, and Step is then their spacing in data units; 0 when
-	// a single tick is kept.
+	// k-th decade shows, also when only the middle one of those ticks is
+	// kept. A Log10 axis that falls back to linear ticks reports their
+	// spacing in data units, or 0 when even linear steps cannot index a
+	// subnormal domain and a single tick is kept.
 	Step float64
 }
 
