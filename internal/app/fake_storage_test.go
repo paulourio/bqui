@@ -51,31 +51,65 @@ func TestFakeStorageMatchesREST(t *testing.T) {
 		t.Fatalf("lines: storage %d, rest %d", slines, rlines)
 	}
 
-	for _, row := range []int64{0, 1, 2, rows / 2, rows/2 + 1, rows - 1} {
-		first, _ := rg.FirstLine(row)
-		sfirst, _ := sg.FirstLine(row)
+	// Every line, so a value that only some rows hold cannot differ unseen.
+	var differ int
 
-		if first != sfirst {
-			t.Fatalf("row %d starts at line %d (storage) vs %d (rest)", row, sfirst, first)
+	for line := range rlines {
+		sc, _, serr := sg.LineCells(line, nil)
+		rc, _, rerr := rg.LineCells(line, nil)
+
+		if serr != nil || rerr != nil {
+			t.Fatalf("line %d: %v / %v", line, serr, rerr)
 		}
 
-		for line := first; line < first+4 && line < rlines; line++ {
-			sc, _, serr := sg.LineCells(line, nil)
-			rc, _, rerr := rg.LineCells(line, nil)
-
-			if serr != nil || rerr != nil {
-				t.Fatalf("line %d: %v / %v", line, serr, rerr)
-			}
-
-			if st, rt := texts(sg.Columns(), sc), texts(rg.Columns(), rc); !slices.Equal(st, rt) {
+		if st, rt := texts(sg.Columns(), sc), texts(rg.Columns(), rc); !slices.Equal(st, rt) {
+			if differ++; differ <= 3 {
 				t.Errorf("line %d:\n storage %q\n rest    %q", line, st, rt)
 			}
+		}
+	}
+
+	if differ > 0 {
+		t.Errorf("%d of %d lines differ", differ, rlines)
+	}
+
+	// Control: the fixture keeps a NUMERIC whose fraction ends in zero
+	// (row 10's first item costs 10.10), which BigQuery sends as "10.1".
+	price := slices.IndexFunc(rg.Columns(), func(c results.Column) bool { return c.Name == "items.price" })
+	if price < 0 {
+		t.Fatal("no items.price column")
+	}
+
+	first, _ := rg.FirstLine(10)
+
+	for _, g := range []*results.Grid{sg, rg} {
+		cells, _, err := g.LineCells(first, nil)
+		if err != nil {
+			t.Fatalf("row 10: %v", err)
+		}
+
+		if got := results.FormatCell(g.Columns()[price].Type, cells[price].V); got != "10.1" {
+			t.Errorf("row 10 first price = %q, want \"10.1\"", got)
 		}
 	}
 
 	s := fs.Stats()
 	if s.Sessions != 1 || s.Batches != 7 || s.LineCounts != 7 {
 		t.Errorf("stats = %+v, want 1 session, 7 batches counted at ingest", s)
+	}
+}
+
+// TestFakeNumericText pins the REST text of fake prices, including a zero
+// fraction, which the fixture rows never hold (orders whose id%100 is 0
+// have no items).
+func TestFakeNumericText(t *testing.T) {
+	for cents, want := range map[int64]string{
+		0: "0", 5: "0.05", 1000: "10", 1001: "10.01", 1010: "10.1", 1099: "10.99", 1300: "13",
+		-5: "-0.05", -1000: "-10", -1010: "-10.1", -1999: "-19.99",
+	} {
+		if got := fakeNumericText(cents); got != want {
+			t.Errorf("fakeNumericText(%d) = %q, want %q", cents, got, want)
+		}
 	}
 }
 

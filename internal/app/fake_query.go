@@ -260,7 +260,7 @@ func fakeOrderRows(start, n int) []*bigquery.TableRow {
 			items = append(items, map[string]any{"v": map[string]any{"f": []any{
 				map[string]any{"v": skus[(id+k)%len(skus)]},
 				map[string]any{"v": strconv.Itoa(k + 1)},
-				map[string]any{"v": fmt.Sprintf("%d.%02d", 10+k, id%100)},
+				map[string]any{"v": fakeNumericText(fakePriceCents(id, k))},
 				map[string]any{"v": tags},
 			}}})
 		}
@@ -277,6 +277,31 @@ func fakeOrderRows(start, n int) []*bigquery.TableRow {
 	}
 
 	return rows
+}
+
+// fakePriceCents is the price, in cents, of item k of fake order id: the
+// one value both fake result paths (REST and Storage) send.
+func fakePriceCents(id, k int) int64 { return int64((10+k)*100 + id%100) }
+
+// fakeNumericText writes a NUMERIC of cents as the REST API sends it: no
+// trailing zeros in the fraction, and no point when the fraction is zero
+// ("10", "10.1", "-0.05").
+func fakeNumericText(cents int64) string {
+	sign := ""
+	if cents < 0 {
+		sign, cents = "-", -cents
+	}
+
+	s := sign + strconv.FormatInt(cents/100, 10)
+
+	switch frac := cents % 100; {
+	case frac == 0:
+		return s
+	case frac%10 == 0:
+		return s + "." + strconv.FormatInt(frac/10, 10)
+	default:
+		return fmt.Sprintf("%s.%02d", s, frac)
+	}
 }
 
 // fakeUser is the account the fake backend runs as.

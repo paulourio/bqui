@@ -110,7 +110,7 @@ func fakeOrdersBatch(sc *arrow.Schema, start, n int) (arrow.RecordBatch, error) 
 			it.Append(true)
 			sku.Append(skus[(id+k)%len(skus)])
 			qty.Append(int64(k + 1))
-			price.Append(decimal128.FromI64(int64((10+k)*1_000_000_000 + id%100*10_000_000)))
+			price.Append(decimal128.FromI64(fakePriceCents(id, k) * 10_000_000)) // scale 9
 			tags.Append(true)
 
 			for t := range (id + k) % 3 {
