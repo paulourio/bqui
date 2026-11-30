@@ -170,6 +170,12 @@ func TestCapRowsKeepsTail(t *testing.T) {
 		t.Fatalf("rows %q, bold %d", got.Names, got.Bold)
 	}
 
+	// A two-row box keeps the bold row, with one "+N more" for the rest.
+	two := capRows(ChartHover{Names: h.Names, Rows: h.Rows, Series: h.Series, Tail: 1, Bold: 6}, 72) // 3 rows fit
+	if two.Bold != 0 || !two.moreRow(1) || two.Names[1] != "+11 more" || two.Names[2] != chartTotal || len(two.Rows) != 3 {
+		t.Fatalf("two-row box: rows %q, bold %d", two.Names, two.Bold)
+	}
+
 	h.Bold = 6 // in the middle: "+N more" above and below it
 	if got := capRows(h, 120); got.Bold < 0 || got.Bold >= len(got.Rows) || !got.moreRow(0) || got.Names[len(got.Names)-1] != chartTotal {
 		t.Fatalf("middle bold: rows %q, bold %d", got.Names, got.Bold)
