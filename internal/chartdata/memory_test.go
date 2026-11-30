@@ -233,6 +233,43 @@ func TestCanChartMoreCountsTheShownChart(t *testing.T) {
 	}
 }
 
+// TestCanChartMoreEitherWay: the table is cut by memory with more rows
+// loaded, and its chart charts fewer rows than it holds. With room for
+// the chart's next block but not for the table's, a catch-up still
+// charts more, so CanChartMore says yes.
+func TestCanChartMoreEitherWay(t *testing.T) {
+	b := privateBudget()
+	g := numberGrid(1_000_000)
+	tb := newTableIn(b, g.Grid, resolved(t, Picks{Kind: Bar, X: "x", Y: []string{"y"}}, g.Grid))
+
+	other := b.newHold()
+	other.reserve(b.max - 10<<20)
+	extend(t, tb)
+
+	if !tb.MemoryCut() || tb.Rows() >= 1_000_000 {
+		t.Fatalf("table: %d rows, cut %v", tb.Rows(), tb.MemoryCut())
+	}
+
+	line := resolved(t, Picks{X: "x", Y: []string{"y"}}, g.Grid)
+
+	c, err := Build(t.Context(), tb, line, Options{Loaded: 1_000_000, Complete: true})
+	if err != nil || c.Rows.Charted >= tb.Rows() {
+		t.Fatalf("charted %d of %d (%v)", c.Rows.Charted, tb.Rows(), err)
+	}
+
+	next := min(c.Rows.Charted+blockRows, tb.Rows())
+	need := tb.need(next, tb.groupsFor(next), c.Kind, c.X.Class, c.agg)
+	other.resize(other.reserved() + b.available() - (need - c.mem.reserved() - tb.roomHeld))
+
+	if table := tb.blockCost + max(tb.room(tb.Rows()+blockRows)-tb.roomHeld, 0); b.available()+c.mem.reserved() >= table {
+		t.Fatalf("set-up: room for the table's next block too (%d ≥ %d)", b.available()+c.mem.reserved(), table)
+	}
+
+	if more, _ := tb.CanChartMore(c); !more {
+		t.Fatal("room to chart the next block, but CanChartMore says no")
+	}
+}
+
 // TestBuildTakesTheTableRoom: room reserved while reading is the build's,
 // so a build charts every row read although others took the rest.
 func TestBuildTakesTheTableRoom(t *testing.T) {
