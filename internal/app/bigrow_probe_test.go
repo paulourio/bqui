@@ -366,6 +366,12 @@ func (a arrowChunks) Load(i int) ([][]any, error) {
 	return a.dec.DecodeRows(a.fields, a.raws[i])
 }
 
+// LoadRecord serves the chunks as records, as the app's Storage spill
+// store does, so the grid caches records and builds rows in blocks.
+func (a arrowChunks) LoadRecord(i int) (arrow.RecordBatch, error) {
+	return a.dec.DecodeRecord(a.raws[i])
+}
+
 // arrowGrid is a grid of chunks copies of row, each its own Arrow chunk
 // (and so its own cache entry), line counts taken from Arrow as at ingest.
 func arrowGrid(tb testing.TB, fs []results.Field, row []any, chunks int) *results.Grid {

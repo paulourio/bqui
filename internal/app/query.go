@@ -124,28 +124,14 @@ func (s storageSession) LineCounts(fields []results.Field, raw []byte) ([]int, e
 	return results.RecordLines(fields, rec)
 }
 
-// storageChunkRows bounds the rows of a grid chunk over Storage batches:
-// larger batches are split, so a cache miss decodes at most this many
-// rows. Batches up to it stay one chunk.
-const storageChunkRows = 16384
-
-// newStorageSpill creates the spill store for a session's batches: rows
-// are decoded on demand, and ingest counts lines straight from Arrow when
-// the session supports it, so each batch is decoded only on cache misses.
-// Batches over storageChunkRows rows become several chunks.
+// newStorageSpill creates the spill store for a session's batches. A grid
+// over it caches each batch as its Arrow record and builds rows a block
+// at a time when they are read (results.WithRecordDecoder), so a cache
+// miss decodes the record and one block, however large the batch. Ingest
+// counts lines straight from Arrow when the session supports it, so a
+// batch is decoded only on cache misses.
 func newStorageSpill(dir string, sess StorageSession, fields []results.Field) (*results.SpillStore, error) {
-	opts := []results.SpillOption{results.WithRowSplit(storageChunkRows, func(raw []byte, lo, hi int) ([][]any, error) {
-		rec, err := sess.DecodeRecord(raw)
-		if err != nil {
-			return nil, err
-		}
-		defer rec.Release()
-
-		part := rec.NewSlice(int64(lo), int64(hi))
-		defer part.Release()
-
-		return results.RowsFromRecord(fields, part)
-	})}
+	opts := []results.SpillOption{results.WithRecordDecoder(sess.DecodeRecord)}
 
 	if lc, ok := sess.(lineCounter); ok {
 		opts = append(opts, results.WithLineCounter(func(raw []byte) ([]int, error) {

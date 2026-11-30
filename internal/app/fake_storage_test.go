@@ -113,9 +113,9 @@ func TestFakeNumericText(t *testing.T) {
 	}
 }
 
-// TestFakeStorageCountsRecordDecodes reads every row of batches larger
-// than a grid chunk: each chunk load is one batch decode, of either kind,
-// so the profile's decode count matches the grid's chunk loads.
+// TestFakeStorageCountsRecordDecodes reads every row of two 50k-row
+// batches: each chunk load is one batch decode, of either kind, so the
+// profile's decode count matches the grid's chunk loads.
 func TestFakeStorageCountsRecordDecodes(t *testing.T) {
 	const rows, batch = 100_000, 50_000
 
@@ -155,9 +155,9 @@ func TestFakeStorageCountsRecordDecodes(t *testing.T) {
 	decodes := s.DecodeRows - s0.DecodeRows + s.DecodeRecords - s0.DecodeRecords
 	loads := g.ChunkLoads() - l0
 
-	// Each 50k-row batch is split into 4 chunks of at most 16,384 rows.
-	if decodes != loads || loads != 8 {
-		t.Fatalf("decodes = %d (rows %d, records %d), chunk loads = %d; want 8 of each",
+	// Each 50k-row batch is one record chunk, decoded once.
+	if decodes != loads || loads != 2 {
+		t.Fatalf("decodes = %d (rows %d, records %d), chunk loads = %d; want 2 of each",
 			decodes, s.DecodeRows-s0.DecodeRows, s.DecodeRecords-s0.DecodeRecords, loads)
 	}
 }
