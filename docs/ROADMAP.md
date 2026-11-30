@@ -1287,6 +1287,15 @@ Live probes against BigQuery (`internal/app/*_live_test.go`, build tag `live`) m
   - An offline A/B of the grid changes (timeline, operations and benchmarks) against `2eee875`.
   - The inspector said "Could not load the preview in under 10 seconds", although the timeout now covers only a view's query. **Done** (cosmetics round).
 
+### Menu cleanup (2026-11-29)
+
+Branch `fix/menu-cleanup` removes menu items that make no sense where they appear: no Start Dictation, Emoji & Symbols or window-tab items, Copy and Select All only on read-only text, Find and Command Palette only while the editor has focus, and consistent names for the job SQL items.
+
+- **Open, needs a Mac:**
+  - Selectable labels (the error banner, outline cells) still show AppKit's full text menu while a selection is being edited, because the shared field editor is an `NSTextView`. Give it the read-only menu (`readOnlyTextDelegate`, `internal/appkit/textview_darwin.go`) through the window's field editor.
+  - Check whether AppKit adds a second "Enter Full Screen" to View or Window next to ours.
+  - Check whether `NSSplitViewController` already retitles "Toggle Sidebar" and "Toggle Inspector" to Show/Hide on validation; if not, set the titles from the pane state.
+
 ### bqlang v1.3.0 integration (2026-11-28)
 
 bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses only part of what it offers. Monaco 0.57's built-in LSP client requests code actions, resolves them and sends `workspace/executeCommand`, so some of the features below may already appear in the editor. None has been checked in bqui yet.
