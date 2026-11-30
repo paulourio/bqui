@@ -95,10 +95,12 @@ The `json_width` key sets how wide the inspector, its copy button and
 Copy Row as Indented JSON lay out a row's JSON. Copy Row as JSON copies
 one line and ignores it. Containers that fit the width stay on one line,
 long arrays pack into columns, and arrays of similar objects become
-tables. The inspector does not wrap lines; it scrolls sideways, and
-shows the first 64 KiB of a row. The layout falls back to compact JSON
-for a row over 8 MiB, or for one whose layout would exceed 16 times its
-compact size plus 1 MiB, and the log names the limit.
+tables. The inspector does not wrap lines; it scrolls sideways. It shows
+a laid-out row with colors up to 64 KiB and as plain text up to 1 MiB;
+past that, a note gives the row's size and line count. The layout falls
+back to compact JSON for a row over 8 MiB, or for one whose layout would
+exceed 16 times its compact size plus 1 MiB, and the log names the
+limit.
 
 ## `[ui.snapshots]`
 

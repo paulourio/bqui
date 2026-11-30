@@ -232,26 +232,47 @@ func (p *InspectorPane) RowJSONColumns() int { return p.rj.shownCols }
 
 // recolorRowJSON applies new theme colors to the shown row.
 func (p *InspectorPane) recolorRowJSON() {
-	if p.rj.shownGen == p.gen && p.rj.shown.Text != "" {
+	if p.rj.shownGen == p.gen && p.rj.shown.Spans != nil {
 		p.rj.text.SetSpans(p.rowJSONSpans(p.rj.shown))
 	}
 }
 
-// rowJSONSpans colors v by the JSON view's theme colors, with the cut
-// note as a last, secondary paragraph.
+// noteColumns is where the inspector breaks a note's lines: the JSON
+// view does not wrap, and a 440-point inspector shows about 60 columns.
+const noteColumns = 56
+
+// rowJSONSpans colors v by the JSON view's theme colors. Plain text, too
+// large to color, follows its note; a row too large to show is only the
+// note. The note is secondary text at the top, where it is seen, broken
+// into lines at noteColumns.
 func (p *InspectorPane) rowJSONSpans(v app.RowJSON) []appkit.Span {
+	if v.Spans == nil {
+		var out []appkit.Span
+
+		if v.Note != "" {
+			note := app.WrapWords(v.Note, noteColumns)
+			if v.Text != "" {
+				note += "\n\n"
+			}
+
+			out = append(out, appkit.Span{Text: note, Color: appkit.SystemColor("secondaryLabelColor")})
+		}
+
+		if v.Text != "" {
+			out = append(out, appkit.Span{Text: v.Text})
+		}
+
+		return out
+	}
+
 	var colors map[results.JSONKind]objc.ID
 	if p.s != nil && p.s.JSON != nil {
 		colors = p.s.JSON.colors
 	}
 
-	out := make([]appkit.Span, 0, len(v.Spans)+1)
+	out := make([]appkit.Span, 0, len(v.Spans))
 	for _, sp := range v.Spans {
 		out = append(out, appkit.Span{Text: v.Text[sp.Start:sp.End], Color: colors[sp.Kind]})
-	}
-
-	if v.Note != "" {
-		out = append(out, appkit.Span{Text: "\n\n" + v.Note, Color: appkit.SystemColor("secondaryLabelColor")})
 	}
 
 	return out
@@ -271,7 +292,7 @@ func (p *InspectorPane) RowJSONText() string {
 	return p.rj.shown.Text
 }
 
-// RowJSONNote returns the shown row's cut note, "" when whole (smoke).
+// RowJSONNote returns the shown row's note, "" when it is colored (smoke).
 func (p *InspectorPane) RowJSONNote() string {
 	if !p.ShowsRowJSON() {
 		return ""

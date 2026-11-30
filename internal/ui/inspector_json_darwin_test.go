@@ -121,13 +121,43 @@ func TestInspectorRowJSONOffMain(t *testing.T) {
 
 	waitMain(t, "big row JSON", p.ShowsRowJSON)
 
+	// Past app.RowJSONPlainBytes only the note shows.
 	onMain(t, func() {
-		if n := len(p.RowJSONText()); n > app.MaxRowJSONBytes || n < app.MaxRowJSONBytes-8 {
+		if n := len(p.RowJSONText()); n != 0 {
 			t.Errorf("text is %d bytes", n)
 		}
 
-		if !strings.Contains(p.RowJSONNote(), "Cut at 64 KiB") || !strings.Contains(p.RowJSONView().String(), "Cut at 64 KiB") {
-			t.Errorf("note %q", p.RowJSONNote())
+		if note := p.RowJSONNote(); !strings.Contains(note, "too large to show") || p.RowJSONView().String() != app.WrapWords(note, noteColumns) {
+			t.Errorf("note %q, view %.80q", note, p.RowJSONView().String())
+		}
+	})
+}
+
+// Between the color and plain bounds the row shows as plain text after
+// its note.
+func TestInspectorRowJSONPlainTier(t *testing.T) {
+	fields := []results.Field{{Name: "s", Type: results.TypeString}}
+	row := []any{strings.Repeat("a", app.RowJSONColorBytes)}
+	want := string(results.IndentRowJSON(fields, row, results.DefaultColumns))
+
+	var p *InspectorPane
+
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+		p.ShowRowJSON(fields, row, 0)
+	})
+
+	waitMain(t, "plain row JSON", p.ShowsRowJSON)
+
+	onMain(t, func() {
+		note := p.RowJSONNote()
+		if p.RowJSONText() != want || !strings.Contains(note, "without colors") {
+			t.Fatalf("%d bytes, note %q", len(p.RowJSONText()), note)
+		}
+
+		if got := p.RowJSONView().String(); got != app.WrapWords(note, noteColumns)+"\n\n"+want {
+			t.Errorf("view shows %.80q", got)
 		}
 	})
 }

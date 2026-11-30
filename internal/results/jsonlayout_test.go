@@ -1,6 +1,7 @@
 package results
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -71,4 +72,117 @@ func TestIndentRowJSONColumns(t *testing.T) {
 			t.Errorf("%d columns: differs from %d", c.cols, c.want)
 		}
 	}
+}
+
+type indentFixture struct {
+	name   string
+	fields []Field
+	row    []any
+}
+
+// deepField nests a one-field STRUCT depth times around an INT64 leaf.
+func deepField(depth int) (Field, any) {
+	f, v := Field{Name: "leaf", Type: TypeInt64}, any(int64(7))
+	for i := range depth {
+		f = Field{Name: "d" + string(rune('a'+i%26)), Type: TypeStruct, Fields: []Field{f}}
+		v = []any{v}
+	}
+
+	return f, v
+}
+
+func indentFixtures() []indentFixture {
+	deep, deepV := deepField(24)
+
+	return []indentFixture{
+		{"orders", ordersFields(), order(1001, "Ana", nil, item("A-1", 2, "x", "y"), item("B-7", 1))},
+		{"nulls", ordersFields(), []any{nil, nil, nil}},
+		{"empty repeated", ordersFields(), order(1, "", nil)},
+		{"scalars", []Field{
+			{Name: "n", Type: TypeNumeric},
+			{Name: "b", Type: TypeBytes},
+			{Name: "nan", Type: TypeFloat64},
+			{Name: "inf", Type: TypeFloat64},
+			{Name: "f", Type: TypeFloat64},
+			{Name: "ok", Type: TypeBool},
+			{Name: "neg", Type: TypeInt64},
+		}, []any{"123.4500", []byte("hello bytes"), math.NaN(), math.Inf(-1), -1.5e-7, true, int64(-42)}},
+		{"escapes", []Field{{Name: `k"\` + "\t", Type: TypeString}, {Name: "s", Type: TypeString}}, []any{
+			"q\" b\\ \n\r\t\x01\x1f <&>  ", `A not an escape`,
+		}},
+		{"utf8", []Field{{Name: "名前", Type: TypeString}, {Name: "e", Type: TypeString, Repeated: true}}, []any{
+			"日本語のテキスト ✓ é", []any{"😀🎉", "ça", ""},
+		}},
+		{"json value", []Field{{Name: "j", Type: TypeJSON}, {Name: "bad", Type: TypeJSON}}, []any{
+			`{"a": [1, [2, {"b": null}], []], "c": {}, "d": "x y", "e": -0.5e+3, "f": [true, false]}`, `{not json`,
+		}},
+		{"empty containers", []Field{
+			{Name: "s", Type: TypeStruct},
+			{Name: "r", Type: TypeInt64, Repeated: true},
+			{Name: "rs", Type: TypeStruct, Repeated: true, Fields: []Field{{Name: "x", Type: TypeInt64}}},
+		}, []any{[]any{}, []any{}, []any{[]any{nil}, []any{int64(3)}}}},
+		{"deep", []Field{deep, {Name: "after", Type: TypeString}}, []any{deepV, "tail"}},
+	}
+}
+
+// squeeze drops the whitespace outside strings from JSON.
+func squeeze(s string) string {
+	var b strings.Builder
+
+	inStr, esc := false, false
+
+	for i := range len(s) {
+		c := s[i]
+
+		switch {
+		case esc:
+			esc = false
+		case inStr && c == '\\':
+			esc = true
+		case c == '"':
+			inStr = !inStr
+		case !inStr && (c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			continue
+		}
+
+		b.WriteByte(c)
+	}
+
+	return b.String()
+}
+
+// The layout changes only whitespace, at every width.
+func TestIndentRowJSONOnlyWhitespace(t *testing.T) {
+	for _, fx := range indentFixtures() {
+		compact := string(AppendRowJSON(nil, fx.fields, fx.row))
+
+		for _, cols := range []int{MinColumns, testCols, DefaultColumns, MaxColumns} {
+			if got := string(IndentRowJSON(fx.fields, fx.row, cols)); squeeze(got) != compact {
+				t.Errorf("%s at %d columns: values differ from the compact encoding:\n%s", fx.name, cols, got)
+			}
+		}
+	}
+}
+
+func FuzzIndentRowJSON(f *testing.F) {
+	for _, s := range []string{"", "plain", "q\"\\\n\x01", "日本語 ✓", "😀", `{"a":[1,{"b":null}]}`, "\"\x95\x95\""} {
+		for _, cols := range []int{0, MinColumns, testCols, MaxColumns + 1} {
+			f.Add(s, cols)
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, s string, cols int) {
+		fields := []Field{
+			{Name: "id", Type: TypeInt64},
+			{Name: "s", Type: TypeString},
+			{Name: "j", Type: TypeJSON},
+			{Name: "r", Type: TypeStruct, Repeated: true, Fields: []Field{{Name: "s", Type: TypeString}}},
+		}
+		row := []any{int64(1), s, s, []any{[]any{s}, []any{nil}}}
+
+		compact := string(AppendRowJSON(nil, fields, row))
+		if got := string(IndentRowJSON(fields, row, cols)); squeeze(got) != compact {
+			t.Fatalf("%d columns: values differ from the compact encoding:\n%s\nwant\n%s", cols, got, compact)
+		}
+	})
 }
