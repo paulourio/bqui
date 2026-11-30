@@ -46,6 +46,9 @@ type WorkspaceOptions struct {
 	// Delay is the autosave debounce (0 = 2s).
 	Delay  time.Duration
 	Logger *slog.Logger
+	// ChartPicks keeps chart picks, shared by Sibling workspaces; nil:
+	// OpenWorkspace makes one when DB != nil.
+	ChartPicks *ChartPicks
 }
 
 // Workspace is the persisted editor state: the tab text and cursor, its
@@ -86,6 +89,15 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+
+	if opts.ChartPicks == nil && opts.DB != nil {
+		library := ""
+		if opts.Library != nil {
+			library = opts.Library.Name
+		}
+
+		opts.ChartPicks = NewChartPicks(opts.DB, library, opts.Logger)
 	}
 
 	id := opts.TabID
@@ -182,6 +194,10 @@ func (w *Workspace) adopt() error {
 
 // Library returns the workbook library (nil without one).
 func (w *Workspace) Library() *store.Library { return w.opts.Library }
+
+// ChartPicks returns the chart picks writer, shared by Sibling workspaces
+// (nil without a database).
+func (w *Workspace) ChartPicks() *ChartPicks { return w.opts.ChartPicks }
 
 // CurrentQuery returns the open library query, if any.
 func (w *Workspace) CurrentQuery() (store.Query, bool) {
