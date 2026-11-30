@@ -88,6 +88,7 @@ func (s *Shell) restyle() {
 	s.Inspector.recolorRowJSON()
 	s.Job.Outline.Reload(0)
 	appkit.SetNeedsDisplay(s.Graph.Canvas)
+	s.Chart.restyle()
 }
 
 // color converts a theme color (retained until the next restyle).

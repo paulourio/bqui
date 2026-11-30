@@ -40,6 +40,21 @@ func WritePNG(view objc.ID, path string) error {
 	return writeRepPNG(rep, path)
 }
 
+// WriteRegionPNG renders the part r of view (its own coordinates) with
+// what view draws behind it, offscreen, and writes a PNG to path: a
+// window's frame view and the rect of a pane in it give the pane over
+// the window's background.
+func WriteRegionPNG(view objc.ID, r Rect, path string) error {
+	rep := objc.Msg(view, "bitmapImageRepForCachingDisplayInRect:", r)
+	if rep == objc.Nil {
+		return fmt.Errorf("%w: rect %+v", errNoBitmap, r)
+	}
+
+	objc.Msg(view, "cacheDisplayInRect:toBitmapImageRep:", r, rep)
+
+	return writeRepPNG(rep, path)
+}
+
 const (
 	coreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 

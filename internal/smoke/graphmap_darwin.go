@@ -104,8 +104,8 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 	return r
 }
 
-// sendMouse delivers a left mouse event at p (view coordinates) to view,
-// as the window would. Call on the main thread.
+// sendMouse delivers a left mouse event, or a mouse move, at p (view
+// coordinates) to view, as the window would. Call on the main thread.
 func sendMouse(view objc.ID, typ uint64, p objc.Point) {
 	win := objc.Msg(view, "window")
 	at := objc.Send[objc.Point](view, "convertPoint:toView:", p, objc.Nil)
@@ -114,8 +114,12 @@ func sendMouse(view objc.ID, typ uint64, p objc.Point) {
 		typ, at, uint64(0), float64(0), objc.Send[int64](win, "windowNumber"), objc.Nil, int64(0), int64(1), float32(1))
 
 	sel := "mouseDown:"
-	if typ == nsLeftMouseDragged {
+
+	switch typ {
+	case nsLeftMouseDragged:
 		sel = "mouseDragged:"
+	case nsMouseMoved: // tracking areas do not fire offscreen
+		sel = "mouseMoved:"
 	}
 
 	objc.Msg(view, sel, ev)

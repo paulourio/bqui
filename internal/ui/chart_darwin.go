@@ -1,0 +1,787 @@
+//go:build darwin
+
+package ui
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/chartdata"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+// Chart tab texts shown instead of a chart.
+const (
+	chartBeforeRun   = "Run a query to chart its results."
+	chartNoRows      = "The result has no rows to chart."
+	chartStatement   = "This statement returns no rows to chart."
+	chartFailed      = "The query failed."
+	chartWaiting     = "The chart appears when the first rows arrive."
+	chartNoValues    = "Nothing to draw: the Y columns have no values in these rows."
+	chartUseAuto     = "Use Automatic Choice"
+	chartPicksLoad   = 5 * time.Second // a stored picks load gives up after this
+	chartNotesInset  = 10.0
+	chartNotesHeight = 16.0
+)
+
+// chartSource is the query a shown run came from, whose stored picks the
+// chart uses: a file of the library (FileID, Path), or a job opened from
+// History whose file is looked up (Job). Neither: a query of an unsaved
+// buffer (Query) or a preview, charted with picks kept in memory only.
+type chartSource struct {
+	FileID, Path string
+	Job          *bq.JobRef
+	Query        bool // a query run (not a preview)
+	// AwaitJob: a job's results whose job reference arrives with the
+	// run's first update (Runner.OpenJob); the picks load starts then.
+	AwaitJob bool
+}
+
+// sameQuery reports whether a and b are runs of one query, whose picks
+// carry over: the same file, or both unsaved query runs.
+func sameQuery(a, b chartSource) bool {
+	return a.Job == nil && b.Job == nil && a.Query && b.Query && a.FileID == b.FileID
+}
+
+// ChartPane is the Chart tab: the shown run's result drawn as a line or
+// bar chart, with pickers for its columns and options. Builds run on the
+// pane's app.ChartWorker; app.ChartRun decides when. The main thread only
+// lays out and draws the immutable chart it was handed.
+type ChartPane struct {
+	View   objc.ID
+	Canvas objc.ID
+
+	s       *Shell
+	tb      *chartToolbar
+	notes   objc.ID
+	message objc.ID
+	auto    objc.ID // the "Use Automatic Choice" button
+
+	life   app.ChartRun
+	worker *app.ChartWorker
+	closed bool
+
+	run  *app.Run
+	snap app.RunSnapshot
+	src  chartSource
+
+	// picks are the user's (nil: the automatic choice); loads counts
+	// stored-picks loads so a stale one is dropped; refused is the note of
+	// a picks change that was refused.
+	picks   *chartdata.Picks
+	loads   int
+	refused string
+
+	// The chart on screen and what was built with it. paused: a catch-up
+	// took over its memory; draw its lines but do not hover it.
+	shown       *chartdata.Chart
+	resolved    chartdata.Resolved
+	lines       []chart.Line
+	downsampled bool
+	paused      bool
+	failed      bool
+	buildErr    string
+	// shownJob is the job the shown chart came from: its grid and options
+	// serve picks changes while the next run has no rows yet, and its
+	// columns fill the pickers then. deferred notes a change that has to
+	// wait for the new rows.
+	shownJob app.ChartJob
+	deferred string
+
+	// visible: the Chart tab is selected. pointer is where the mouse last
+	// moved over the canvas (pointerIn while it is there), so the hover
+	// follows a chart that is replaced under it.
+	visible   bool
+	pointer   appkit.Point
+	pointerIn bool
+
+	hover  ChartHover
+	look   chartLook
+	layout chartLayout // of the last Draw
+	frame  ChartFrame
+	lastW  float64
+
+	tickAt  time.Time
+	tickSeq int
+}
+
+func newChartPane(s *Shell) *ChartPane {
+	p := &ChartPane{s: s}
+	p.worker = app.NewChartWorker(func(r app.ChartResult) {
+		// Not through Shell.main, which drops work for a closed window:
+		// onResult releases the chart of a closed pane itself.
+		objc.Main(func() { p.onResult(r) }) // the guard: onResult checks p.closed
+	})
+
+	p.Canvas = appkit.NewCanvas(p)
+	p.tb = newChartToolbar(p)
+	p.notes = appkit.Label("", 11)
+	objc.Msg(p.notes, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	appkit.SetCompressionResistance(p.notes, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	p.message = appkit.WrappingLabel(chartBeforeRun, 13)
+	objc.Msg(p.message, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(p.message, "setAlignment:", appkit.TextAlignmentCenter)
+	p.auto = appkit.Button(chartUseAuto, p.UseAutomatic)
+	appkit.SetHidden(p.auto, true)
+
+	p.View = appkit.NewView()
+
+	for _, v := range []objc.ID{p.tb.View, p.notes, p.Canvas} {
+		appkit.UseAutoLayout(v)
+		objc.Msg(p.View, "addSubview:", v)
+	}
+
+	center := appkit.VStack(10, 0, p.message, p.auto)
+	objc.Msg(center, "setAlignment:", int64(9)) // NSLayoutAttributeCenterX
+	appkit.UseAutoLayout(center)
+	objc.Msg(p.View, "addSubview:", center)
+
+	lead, trail := appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(p.tb.View, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), 4),
+		appkit.Equal(appkit.Anchor(p.tb.View, "leadingAnchor"), lead, chartNotesInset-2),
+		appkit.Equal(appkit.Anchor(p.tb.View, "trailingAnchor"), trail, -chartNotesInset),
+		appkit.Equal(appkit.Anchor(p.notes, "topAnchor"), appkit.Anchor(p.tb.View, "bottomAnchor"), 2),
+		appkit.Equal(appkit.Anchor(p.notes, "leadingAnchor"), lead, chartNotesInset),
+		appkit.LessOrEqual(appkit.Anchor(p.notes, "trailingAnchor"), trail, -chartNotesInset),
+		appkit.EqualConst(appkit.Anchor(p.notes, "heightAnchor"), chartNotesHeight),
+		appkit.Equal(appkit.Anchor(p.Canvas, "topAnchor"), appkit.Anchor(p.notes, "bottomAnchor"), 2),
+		appkit.Equal(appkit.Anchor(p.Canvas, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(p.Canvas, "trailingAnchor"), trail, 0),
+		appkit.Equal(appkit.Anchor(p.Canvas, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(center, "centerXAnchor"), appkit.Anchor(p.Canvas, "centerXAnchor"), 0),
+		appkit.Equal(appkit.Anchor(center, "centerYAnchor"), appkit.Anchor(p.Canvas, "centerYAnchor"), 0),
+		appkit.LessOrEqual(appkit.Anchor(center, "widthAnchor"), appkit.Anchor(p.Canvas, "widthAnchor"), -32),
+	)
+
+	p.restyle()
+	p.sync()
+
+	return p
+}
+
+// store is the app's chart picks writer (nil: nothing is stored).
+func (p *ChartPane) store() *app.ChartPicks {
+	if p.s == nil || p.s.Workspace == nil {
+		return nil
+	}
+
+	return p.s.Workspace.ChartPicks()
+}
+
+// Show switches to run r, which came from src. The drawn chart stays,
+// fully interactive, until r's first rows build a new one. The picks of
+// another query are loaded off the main thread; the first build waits for
+// them (app.ChartPicksWait at most).
+func (p *ChartPane) Show(r *app.Run, src chartSource) {
+	p.worker.Cancel()
+	p.run, p.snap, p.failed, p.buildErr = r, r.Snapshot(), false, ""
+
+	same := sameQuery(src, p.src)
+	p.src = src
+
+	loading := false
+	if !same {
+		p.picks, p.refused = nil, ""
+		// A job's reference comes with its first update: the first build
+		// waits for its picks as for a file's (ChartPicksWait at most).
+		loading = p.loadPicks() || src.AwaitJob
+	}
+
+	p.apply(p.life.Show(p.snap.ID, loading, time.Now()))
+	p.Update(r)
+}
+
+// Update follows the shown run (main thread; other runs are ignored).
+func (p *ChartPane) Update(r *app.Run) {
+	if r == nil || r != p.run {
+		return
+	}
+
+	p.snap = r.Snapshot()
+
+	if p.src.AwaitJob && p.snap.Job != nil {
+		ref := *p.snap.Job
+		p.src = chartSource{Job: &ref}
+		p.loadPicks()
+	}
+
+	rows := gridRows(p.snap.Grid)
+	p.apply(p.life.Update(p.snap.ID, chartPhase(p.snap.State), rows, time.Now()))
+	p.sync()
+}
+
+// SetVisible tells the pane whether the Chart tab is selected: a hidden
+// pane builds nothing and leaves its pickers as they are until it shows.
+func (p *ChartPane) SetVisible(v bool) {
+	p.visible = v
+	p.apply(p.life.Visible(v, time.Now()))
+
+	if v {
+		p.tb.sync()
+	}
+}
+
+// Close stops the worker without waiting for it (it releases its table
+// once its build stops) and releases the chart and colours (the window
+// closed). O(1) on the main thread.
+func (p *ChartPane) Close() {
+	if p.closed {
+		return
+	}
+
+	p.closed = true
+	p.worker.Close()
+	p.clearChart()
+	p.look.release()
+}
+
+func chartPhase(st app.RunState) app.ChartPhase {
+	switch st {
+	case app.RunDone, app.RunCancelled:
+		return app.ChartDone
+	case app.RunFailed:
+		return app.ChartFailed
+	case app.RunRunning, app.RunFetching:
+	}
+
+	return app.ChartLoading
+}
+
+// gridRows is the rows g holds (0 without a grid).
+func gridRows(g *results.Grid) int64 {
+	if g == nil {
+		return 0
+	}
+
+	rows, _, _ := g.Size()
+
+	return rows
+}
+
+// apply executes a lifecycle step.
+func (p *ChartPane) apply(st app.ChartStep) {
+	if p.closed {
+		return
+	}
+
+	if st.Clear {
+		p.clearChart()
+		p.failed = true
+		p.worker.Cancel()
+		p.sync()
+	}
+
+	if st.Drop {
+		p.clearChart()
+		p.worker.Drop()
+		p.sync()
+	}
+
+	if st.Touch && p.picks != nil && p.src.FileID != "" {
+		if cp := p.store(); cp != nil {
+			cp.Touch(p.src.FileID, p.savePath())
+		}
+	}
+
+	switch {
+	case st.Build:
+		p.worker.Submit(p.job(st.Gen))
+	case st.Relayout && p.shown == nil:
+		_, next := p.life.BuildDone(st.Gen, time.Now())
+		p.apply(next)
+	case st.Relayout:
+		p.worker.Submit(app.ChartJob{Gen: st.Gen, Relayout: p.shown, Columns: p.columns()})
+	}
+
+	if st.After > 0 {
+		p.schedule(st.After)
+	}
+}
+
+// job is the build request for the shown run's current state.
+func (p *ChartPane) job(gen int) app.ChartJob {
+	rows := gridRows(p.snap.Grid)
+	done := p.snap.State != app.RunRunning && p.snap.State != app.RunFetching
+	j := app.ChartJob{
+		Gen: gen, Grid: p.snap.Grid, Columns: p.columns(),
+		Options: chartdata.Options{
+			Loaded: rows, Total: p.snap.TotalRows, Complete: done && !p.snap.LoadingMore, Loc: time.Local,
+		},
+	}
+
+	if p.snap.Grid == nil && p.shown != nil && p.shownJob.Grid != nil {
+		// The next run has no rows yet: the chart shown stays interactive,
+		// rebuilt from its own result's rows.
+		j.Grid, j.Options = p.shownJob.Grid, p.shownJob.Options
+	}
+
+	if p.picks != nil {
+		pk := *p.picks
+		j.Picks = &pk
+	}
+
+	return j
+}
+
+// columns is the plot width in pixel columns lines are laid out for.
+func (p *ChartPane) columns() int {
+	w := appkit.ViewBounds(p.Canvas).Size.Width - chartMinLeft - chartRight
+	if p.layout.ok {
+		w = p.layout.plot.Size.Width
+	}
+
+	return max(int(w), 16)
+}
+
+// schedule asks for a lifecycle Tick after d, unless one comes sooner.
+func (p *ChartPane) schedule(d time.Duration) {
+	at := time.Now().Add(d)
+	if !p.tickAt.IsZero() && !p.tickAt.After(at) {
+		return
+	}
+
+	p.tickAt = at
+	p.tickSeq++
+	seq := p.tickSeq
+
+	time.AfterFunc(d, func() {
+		p.s.main(func() {
+			if p.closed || seq != p.tickSeq {
+				return
+			}
+
+			p.tickAt = time.Time{}
+			p.apply(p.life.Tick(time.Now()))
+		})
+	})
+}
+
+// onResult takes a worker result on the main thread.
+func (p *ChartPane) onResult(r app.ChartResult) {
+	if p.closed {
+		if r.Chart != nil && !r.Relayout && !r.Handover {
+			r.Chart.Release()
+		}
+
+		return
+	}
+
+	switch {
+	case r.Handover:
+		if r.Chart == p.shown {
+			p.paused = true
+			p.clearHover()
+		}
+
+		return
+	case r.CatchUp:
+		p.paused = false
+
+		switch {
+		case r.Chart == nil:
+		case p.life.CatchUp(r.Gen):
+			p.swap(r)
+		default:
+			r.Chart.Release()
+		}
+
+		p.redraw()
+
+		return
+	}
+
+	accept, step := p.life.BuildDone(r.Gen, time.Now())
+
+	switch {
+	case r.Relayout:
+		if accept && r.Err == nil && r.Chart == p.shown {
+			p.lines, p.downsampled = r.Lines, r.Downsampled
+			p.layout = chartLayout{} // laid out again for the new width
+			p.rehover()
+			p.sync()
+		}
+	case !accept:
+		if r.Chart != nil {
+			r.Chart.Release()
+		}
+	case r.Cancelled():
+		// The run closed under the build: a newer one follows, or, for a
+		// picks change before the next run's rows, those rows will draw it.
+		if p.snap.Grid == nil && p.shown != nil {
+			p.deferred = "The change shows when the new result's rows arrive"
+			p.sync()
+		}
+	case r.Err != nil:
+		p.clearChart()
+		p.resolved = r.Resolved
+		p.buildErr = r.Err.Error()
+		p.sync()
+	default:
+		p.swap(r)
+	}
+
+	p.apply(step)
+}
+
+// swap shows r's chart (nil: its message) and releases the one it
+// replaces.
+func (p *ChartPane) swap(r app.ChartResult) {
+	if old := p.shown; old != nil && old != r.Chart {
+		old.Release()
+	}
+
+	p.shown, p.lines, p.downsampled, p.resolved = r.Chart, r.Lines, r.Downsampled, r.Resolved
+	p.shownJob, p.buildErr, p.paused, p.deferred = r.Job, "", false, ""
+	p.layout = chartLayout{}
+	p.rehover()
+	p.sync()
+}
+
+func (p *ChartPane) clearChart() {
+	if p.shown != nil {
+		p.shown.Release()
+	}
+
+	p.shown, p.lines, p.downsampled, p.resolved, p.paused = nil, nil, false, chartdata.Resolved{}, false
+	p.shownJob, p.deferred = app.ChartJob{}, ""
+	p.clearHover()
+}
+
+// rehover shows the hover again where the pointer rests, for the chart
+// now shown (a build during loading, a catch-up or a relayout replaced
+// the one it was over).
+func (p *ChartPane) rehover() {
+	p.clearHover()
+
+	if p.pointerIn && p.shown != nil {
+		if p.layout.chart != p.shown {
+			p.layout = p.layoutFor(p.shown, appkit.ViewBounds(p.Canvas))
+		}
+
+		p.hoverAt(p.pointer)
+	}
+}
+
+// sync refreshes the message, notes, toolbar and canvas.
+func (p *ChartPane) sync() {
+	text, auto := p.messageText()
+	appkit.SetString(p.message, text)
+	appkit.SetHidden(p.message, text == "")
+	appkit.SetHidden(p.auto, !auto)
+
+	notes := p.Notes()
+	joined := strings.Join(notes, " · ")
+	appkit.SetString(p.notes, joined)
+	objc.Msg(p.notes, "setToolTip:", objc.String(strings.Join(notes, "\n")))
+
+	p.tb.sync()
+	p.redraw()
+}
+
+func (p *ChartPane) redraw() { appkit.SetNeedsDisplay(p.Canvas) }
+
+// messageText is what the pane says instead of a chart ("" when a chart
+// is drawn), and whether the Use Automatic Choice button goes with it.
+func (p *ChartPane) messageText() (string, bool) {
+	rows := gridRows(p.snap.Grid)
+	done := p.run != nil && !p.life.Running()
+
+	switch {
+	case p.shown != nil && p.shown.HasY:
+		return "", false
+	case p.run == nil:
+		return chartBeforeRun, false
+	case p.failed:
+		return chartFailed, false
+	case p.buildErr != "":
+		return "The chart could not be built: " + p.buildErr, false
+	case p.resolved.NoChart != "":
+		return p.resolved.NoChart, !p.resolved.Auto
+	case p.shown != nil:
+		return chartNoValues, false
+	case done && p.snap.Grid == nil:
+		return chartStatement, false
+	case done && rows == 0:
+		return chartNoRows, false
+	}
+
+	return chartWaiting, false
+}
+
+// Notes are the chart's notes in the order shown: the limits and
+// fallbacks of the build, the layout's, and the pane's own.
+func (p *ChartPane) Notes() []string {
+	var out []string
+
+	if c := p.shown; c != nil {
+		for _, n := range c.Notes {
+			out = append(out, n.Text)
+		}
+
+		if p.downsampled {
+			out = append(out, "downsampled")
+		}
+
+		if p.layout.ok && p.layout.chart == c {
+			if n, ok := p.layout.bands.Note(); ok {
+				out = append(out, n.Text)
+			}
+		}
+
+		if n := paletteNote(p.palette(), len(c.Series)); n != "" {
+			out = append(out, n)
+		}
+	} else if p.resolved.NoChart == "" {
+		for _, n := range p.resolved.Notes {
+			out = append(out, n.Text)
+		}
+	}
+
+	if p.refused != "" {
+		out = append(out, p.refused)
+	}
+
+	if p.deferred != "" {
+		out = append(out, p.deferred)
+	}
+
+	return out
+}
+
+// effective is what the pickers show: the user's picks, else the
+// automatic choice the last build resolved, else the automatic choice
+// for the shown run's columns.
+func (p *ChartPane) effective() (chartdata.Picks, []results.Column) {
+	var cols []results.Column
+
+	switch {
+	case p.snap.Grid != nil:
+		cols = p.snap.Grid.Columns()
+	case p.shownJob.Grid != nil:
+		// The next run has no rows yet: the pickers show the chart shown.
+		cols = p.shownJob.Grid.Columns()
+	}
+
+	switch {
+	case p.picks != nil:
+		return *p.picks, cols
+	case p.resolved.Auto:
+		return p.resolved.Picks, cols
+	}
+
+	auto, _ := chartdata.Automatic(cols)
+
+	return auto, cols
+}
+
+// setPicks applies a picks change from the toolbar: stored for the query
+// (when it has a file), then built at once. Picks over a limit are
+// refused with a note and the previous ones stay.
+func (p *ChartPane) setPicks(np chartdata.Picks) {
+	data, err := np.Encode()
+	if err != nil {
+		p.refused = "Not changed: " + strings.TrimPrefix(err.Error(), "chartdata: ")
+		p.sync()
+
+		return
+	}
+
+	p.refused = ""
+
+	if cp := p.store(); cp != nil && p.src.FileID != "" {
+		if err := cp.Save(p.src.FileID, p.savePath(), data); err != nil {
+			p.refused = "Not saved: " + err.Error()
+		}
+	}
+
+	p.picks = &np
+	p.loads++ // a load still in flight would overwrite the change
+	p.apply(p.life.PicksChanged(time.Now()))
+	p.sync()
+}
+
+// savePath is the query file the picks are saved for: the editor's when
+// it shows that query (it may have been renamed or moved since the run),
+// else the path known at the run ("" for a result opened from History,
+// which keeps the record's library).
+func (p *ChartPane) savePath() string {
+	if p.s != nil && p.s.Workspace != nil && p.s.Workspace.FileID() == p.src.FileID {
+		return p.s.Workspace.Tab().File
+	}
+
+	return p.src.Path
+}
+
+// UseAutomatic drops the user's picks for good (the stored record too)
+// and draws the automatic choice.
+func (p *ChartPane) UseAutomatic() {
+	if cp := p.store(); cp != nil && p.src.FileID != "" {
+		cp.Forget(p.src.FileID)
+	}
+
+	p.ForgetPicks()
+}
+
+// ForgetPicks returns the pane to the automatic choice (Reset Interface,
+// which clears the stored picks itself).
+func (p *ChartPane) ForgetPicks() {
+	p.picks, p.refused = nil, ""
+	p.loads++
+	p.apply(p.life.PicksChanged(time.Now()))
+	p.sync()
+}
+
+// loadPicks starts loading the source's stored picks; false when there
+// is nothing to load.
+func (p *ChartPane) loadPicks() bool {
+	cp, src := p.store(), p.src
+	if cp == nil || (src.FileID == "" && src.Job == nil) {
+		return false
+	}
+
+	p.loads++
+	gen := p.loads
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), chartPicksLoad)
+		defer cancel()
+
+		var (
+			data []byte
+			ok   bool
+			err  error
+		)
+
+		fileID := src.FileID
+		if src.Job != nil {
+			fileID, data, ok, err = cp.ForJob(ctx, src.Job.Project, src.Job.JobID)
+		} else {
+			data, ok, err = cp.Load(ctx, fileID)
+		}
+
+		p.s.main(func() { p.picksLoaded(gen, fileID, data, ok, err) })
+	}()
+
+	return true
+}
+
+// picksLoaded adopts loaded picks if no newer load or change came first.
+// Undecodable picks give the automatic choice; the record is kept.
+func (p *ChartPane) picksLoaded(gen int, fileID string, data []byte, ok bool, err error) {
+	if p.closed || gen != p.loads {
+		return
+	}
+
+	log := slog.Default()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Warn("chart picks unavailable", "file", fileID, "err", err)
+	}
+
+	if p.src.Job != nil && fileID != "" {
+		p.src.FileID = fileID
+		if p.s != nil && p.s.Workspace.FileID() == fileID {
+			p.src.Path = p.s.Workspace.Tab().File
+		}
+	}
+
+	var picks *chartdata.Picks
+
+	if ok {
+		if pk, err := chartdata.Decode(data); err != nil {
+			log.Warn("chart picks unreadable; using the automatic choice", "file", fileID, "err", err)
+		} else {
+			picks = &pk
+		}
+	}
+
+	changed := (picks == nil) != (p.picks == nil) || picks != nil && !picks.Equal(*p.picks)
+	p.picks = picks
+	p.apply(p.life.PicksLoaded(changed, time.Now()))
+	p.sync()
+}
+
+// chartSource is the query run r came from: the file an editor run
+// started from (still open, so its path is the editor's), or the job of a
+// result opened from History, the Runs list or the last session.
+func (s *Shell) chartSource(r *app.Run) chartSource {
+	snap := r.Snapshot()
+
+	if id, ok := s.runFiles[snap.ID]; ok {
+		return chartSource{FileID: id, Path: s.Workspace.Tab().File, Query: true}
+	}
+
+	if snap.Kind == app.RunKindJob {
+		if snap.Job == nil {
+			return chartSource{AwaitJob: true}
+		}
+
+		ref := *snap.Job
+
+		return chartSource{Job: &ref}
+	}
+
+	return chartSource{Query: snap.Kind == app.RunKindQuery}
+}
+
+// Read-only state for smoke checks and tests.
+
+// Built is the chart on screen (nil: none) and its build generation.
+func (p *ChartPane) Built() (*chartdata.Chart, int) { return p.shown, p.life.Shown() }
+
+// Resolved is the picks the shown chart resolved to.
+func (p *ChartPane) Resolved() chartdata.Resolved { return p.resolved }
+
+// Picks are the user's picks (nil: automatic).
+func (p *ChartPane) Picks() *chartdata.Picks { return p.picks }
+
+// SourceFileID is the query file whose picks the pane uses.
+func (p *ChartPane) SourceFileID() string { return p.src.FileID }
+
+// Running reports whether the toolbar shows "Running…".
+func (p *ChartPane) Running() bool { return p.life.Running() }
+
+// Settled reports that the shown run ended and no build runs or waits.
+func (p *ChartPane) Settled() bool { return !p.life.Running() && p.life.Idle() }
+
+// Builds counts the full builds started.
+func (p *ChartPane) Builds() int { return p.life.Builds() }
+
+// Message is the text shown instead of a chart, and whether the Use
+// Automatic Choice button shows.
+func (p *ChartPane) Message() (string, bool) {
+	return appkit.StringValue(p.message), !objc.Send[bool](p.auto, "isHidden")
+}
+
+// YPicker is the Y pull-down (smoke checks).
+func (p *ChartPane) YPicker() objc.ID { return p.tb.Y }
+
+// XValueAt is the X value under canvas x on the drawn chart's continuous
+// axis (smoke checks).
+func (p *ChartPane) XValueAt(x float64) float64 {
+	return p.layout.x.Scale.Value(x - p.layout.plot.Origin.X)
+}
+
+// SetPicks applies picks as the toolbar would (smoke checks).
+func (p *ChartPane) SetPicks(pk chartdata.Picks) { p.setPicks(pk) }
+
+// PicksRecord reads the stored picks of fileID (smoke checks; off the
+// main thread).
+func PicksRecord(cp *app.ChartPicks, fileID string) ([]byte, bool, error) {
+	if cp == nil {
+		return nil, false, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), chartPicksLoad)
+	defer cancel()
+
+	return cp.Load(ctx, fileID)
+}

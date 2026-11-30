@@ -725,3 +725,35 @@ func TestChartPicksTouchWithoutPath(t *testing.T) {
 		t.Fatalf("control: library %q after an outside touch", p.Library)
 	}
 }
+
+// A save without a path (a History result whose query is not open) keeps
+// the record's library, as a touch does; the control, a save from a file
+// outside the library, moves it out.
+func TestChartPicksSaveWithoutPath(t *testing.T) {
+	w, c, db := picksWorkspace(t)
+	q, _ := w.CurrentQuery()
+	ctx := context.Background()
+
+	_ = c.Save("f", q.Path, []byte("{}"))
+	_ = c.Save("new", "", []byte("{}"))
+	waitPicks(t, c)
+
+	_ = c.Save("f", "", []byte(`{"v":1}`))
+	waitPicks(t, c)
+
+	p, ok, _ := db.LoadChartPicks(ctx, "f")
+	if !ok || p.Library != store.DefaultLibrary || string(p.Data) != `{"v":1}` {
+		t.Fatalf("after a save without a path: %+v, %v", p, ok)
+	}
+
+	if p, ok, _ := db.LoadChartPicks(ctx, "new"); !ok || p.Library != "" {
+		t.Fatalf("a first save without a path: %+v, %v", p, ok)
+	}
+
+	_ = c.Save("f", filepath.Join(t.TempDir(), "x.sql"), []byte("{}"))
+	waitPicks(t, c)
+
+	if p, _, _ := db.LoadChartPicks(ctx, "f"); p.Library != "" {
+		t.Fatalf("control: library %q after a save from outside", p.Library)
+	}
+}

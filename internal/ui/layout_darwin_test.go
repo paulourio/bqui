@@ -735,8 +735,8 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 		}
 		defer appkit.SetGridFontSize(defaultGridFontSize)
 
-		// 1. Bottom tabs: 6 exact labels, fitted inside bottomPane at 1280px.
-		wantTabs := []string{"Results", "JSON", "Execution details", "Execution graph", "Job info", "History"}
+		// 1. Bottom tabs: 7 exact labels, fitted inside bottomPane at 1280px.
+		wantTabs := []string{"Results", "JSON", "Chart", "Execution details", "Execution graph", "Job info", "History"}
 		if got := s.Tabs().SegmentCount(); got != len(wantTabs) {
 			t.Fatalf("Tabs().SegmentCount() = %d, want %d", got, len(wantTabs))
 		}

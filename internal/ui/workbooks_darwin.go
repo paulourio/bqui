@@ -610,13 +610,16 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 	s.afterLibraryChange(follow)
 }
 
-// DuplicateQuery copies a query next to itself.
+// DuplicateQuery copies a query next to itself, with its chart picks.
 func (s *Shell) DuplicateQuery(q store.Query) {
-	if _, err := s.Workspace.Library().DuplicateQuery(q); err != nil {
+	nq, err := s.Workspace.Library().DuplicateQuery(q)
+	if err != nil {
 		s.status("✕ " + err.Error())
 
 		return
 	}
+
+	s.Workspace.ChartPicks().Copy(q.Path, nq.Path)
 
 	s.afterLibraryChange(nil)
 }
