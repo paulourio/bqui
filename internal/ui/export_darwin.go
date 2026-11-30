@@ -39,7 +39,7 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 
 		items = append(items, appkit.MenuItem{Title: c.title, Run: func() {
 			source, name := src()
-			if source.Table == nil && source.Grid == nil {
+			if source.Table == nil && source.Grid == nil && source.Run == nil {
 				s.status("Nothing to export yet.")
 
 				return
@@ -56,24 +56,9 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 }
 
 // resultsExportSource exports the current results (full destination table
-// when available, else the loaded grid).
+// when available, else the loaded grid, held until the export ends).
 func (s *Shell) resultsExportSource() (app.ExportSource, string) {
-	r := s.Results.Current()
-	if r == nil {
-		return app.ExportSource{}, "results"
-	}
-
-	snap := r.Snapshot()
-	src := app.ExportSource{Grid: snap.Grid}
-	name := "results"
-
-	if snap.ResultTable != nil && s.opts.Storage != nil {
-		src.Table = snap.ResultTable
-	}
-
-	if snap.Job != nil {
-		name = snap.Job.JobID
-	}
+	src, name, _ := app.RunExportSource(s.Results.Current(), s.opts.Storage != nil)
 
 	return src, name
 }
@@ -106,6 +91,10 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 			s.exportCancel = nil
 			s.syncControls()
 			s.status("Export cancelled.")
+		case errors.Is(p.Err, app.ErrResultsClosed):
+			s.exportCancel = nil
+			s.syncControls()
+			s.status("✕ Export failed: the results were discarded; run the query again.")
 		case errors.Is(p.Err, app.ErrNoColumns):
 			s.exportCancel = nil
 			s.status("Nothing to export: the table has no columns.")
