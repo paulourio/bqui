@@ -121,6 +121,16 @@ func (d *DB) ForgetColumnStyles(ctx context.Context, key string) error {
 	return nil
 }
 
+// ClearColumnStyles deletes every record (at most
+// MaxColumnStyleRecords, so one transaction).
+func (d *DB) ClearColumnStyles(ctx context.Context) error {
+	if _, err := d.db.ExecContext(ctx, `DELETE FROM column_styles`); err != nil {
+		return fmt.Errorf("store: clear column styles: %w", err)
+	}
+
+	return nil
+}
+
 // CleanColumnStyles deletes the records unused for longer than
 // ColumnStylesUnused before now, in batches of 500 per transaction so a
 // large cleanup never holds the database long. It returns how many it
