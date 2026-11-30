@@ -75,10 +75,17 @@ func DomainOf(vs []float64) (d Domain, ok bool) {
 type Scale struct {
 	Domain   Domain
 	From, To float64
+	// Log maps log10 of the value linearly; Domain.Min must be > 0. Pos
+	// of a value ≤ 0 or NaN is NaN; Value inverts Pos.
+	Log bool
 }
 
 // Pos is the pixel position of v.
 func (s Scale) Pos(v float64) float64 {
+	if s.Log {
+		return s.logPos(v)
+	}
+
 	span := s.Domain.Max/2 - s.Domain.Min/2 // halves: the span may overflow
 	if span == 0 {
 		return (s.From + s.To) / 2
@@ -94,8 +101,37 @@ func (s Scale) Value(px float64) float64 {
 	}
 
 	t := (px - s.From) / (s.To - s.From)
+	if s.Log {
+		return s.logValue(t)
+	}
 
 	return s.Domain.Min + t*(s.Domain.Max/2-s.Domain.Min/2)*2
+}
+
+// logPos is Pos on a log10 scale; NaN for v ≤ 0, NaN or a domain that
+// does not start above zero.
+func (s Scale) logPos(v float64) float64 {
+	if !(v > 0) || !(s.Domain.Min > 0) {
+		return math.NaN()
+	}
+
+	lo, hi := log10(s.Domain.Min), log10(s.Domain.Max)
+	if hi == lo {
+		return (s.From + s.To) / 2
+	}
+
+	return s.From + (log10(v)-lo)/(hi-lo)*(s.To-s.From)
+}
+
+// logValue is the value at fraction t of a log10 scale.
+func (s Scale) logValue(t float64) float64 {
+	if !(s.Domain.Min > 0) {
+		return math.NaN()
+	}
+
+	lo, hi := log10(s.Domain.Min), log10(s.Domain.Max)
+
+	return pow10(lo + t*(hi-lo))
 }
 
 // Space is the room an axis has for its labels.
@@ -245,4 +281,14 @@ func minSpacing(sc Scale, vs []float64) float64 {
 	}
 
 	return room
+}
+
+// pow10 is 10^x, the inverse of log10, scaled out of the subnormal range
+// where math.Pow loses precision.
+func pow10(x float64) float64 {
+	if x < -290 {
+		return math.Pow(10, x+300) * 1e-300
+	}
+
+	return math.Pow(10, x)
 }
