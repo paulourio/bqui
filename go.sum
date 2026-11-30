@@ -68,8 +68,8 @@ github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/paulourio/bqlang v1.8.1 h1:uivwxQOak4ng+T26llpN/EjdNEDMdQpI5qj2ZxvM5D8=
 github.com/paulourio/bqlang v1.8.1/go.mod h1:RzTzAa1Ut/DM21UdenhbwwmlpDzziuZC/WTIZklMavo=
-github.com/paulourio/go-jsonfmt v1.0.0 h1:TgASbBaZXeUMMRKFeebssbiqViblH9GWpCyFC4bzooY=
-github.com/paulourio/go-jsonfmt v1.0.0/go.mod h1:k3MGnHQDBd4KqoRUC+fv4ZSqUS5WgVvMO5ZUA1ebxhQ=
+github.com/paulourio/go-jsonfmt v1.0.1 h1:JdW4VpDYRT2j/hyT3/BLPDnGuQNgJ2kvPED5sStz+14=
+github.com/paulourio/go-jsonfmt v1.0.1/go.mod h1:k3MGnHQDBd4KqoRUC+fv4ZSqUS5WgVvMO5ZUA1ebxhQ=
 github.com/pierrec/lz4/v4 v4.1.33 h1:GjG1TJ1V4IzKP8L96muuuDNpTwd7D+l2ccXrjAbe014=
 github.com/pierrec/lz4/v4 v4.1.33/go.mod h1:7SE9MC2STkNtL4PIwGhjmyVwvILaGI9/COYQNBhKM/c=
 github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 h1:GFCKgmp0tecUJ0sJuv4pzYCqS9+RGSn52M3FUwPs+uo=
