@@ -61,7 +61,7 @@ func TestFormatterFixedForms(t *testing.T) {
 		en, br     string
 		unformated bool
 	}{
-		{kind: FormatBytes, typ: results.TypeInt64, v: int64(1572864), en: "1.50 MiB", br: "1,50 MiB"},
+		{kind: FormatBytes, typ: results.TypeInt64, v: int64(1572864), en: "1.5 MiB", br: "1,5 MiB"},
 		{kind: FormatBytes, typ: results.TypeInt64, v: int64(512), en: "512 B", br: "512 B"},
 		{kind: FormatCurrency, typ: results.TypeFloat64, v: 1234.5, en: "R$1,234.50", br: "R$" + nbsp + "1.234,50"},
 		{kind: FormatCurrency, typ: results.TypeNumeric, v: "-1234.5", en: "-R$1,234.50", br: "-R$" + nbsp + "1.234,50"},

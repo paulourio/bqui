@@ -101,8 +101,8 @@ type kindInfo struct {
 // kinds is the format table, in menu order. Examples are en-US; the Mac's
 // locale changes the separators and the currency layout.
 var kinds = []kindInfo{
-	// 1572864 → "1.50 MiB", 512 → "512 B"
-	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC)},
+	// 1572864 → "1.5 MiB", 512 → "512 B": at most two decimals
+	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC).WithTrimmedZeros(true)},
 	// 1234.5 → "R$1,234.50"
 	{FormatCurrency, "Currency (R$)", numeric, numfmt.Currency("R$")},
 	// 1234.56 → "1,235"

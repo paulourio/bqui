@@ -133,6 +133,7 @@ func TestSpecValidate(t *testing.T) {
 	bad := []Spec{
 		Currency(""),
 		Currency("U S"),
+		Number().WithTrimmedZeros(true),
 		Currency("a=b"),
 		Currency("\x01"),
 		Currency("\xff"),

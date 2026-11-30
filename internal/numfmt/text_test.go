@@ -20,6 +20,7 @@ func TestParseSpec(t *testing.T) {
 		{"bytes", Bytes(IEC), "bytes"},
 		{"bytes iec decimals=1", Bytes(IEC).WithDecimals(1), "bytes decimals=1"},
 		{"bytes si", Bytes(SIBytes), "bytes si"},
+		{"bytes trim si", Bytes(SIBytes).WithTrimmedZeros(true), "bytes si trim"},
 		{"si", SI(), "si"},
 		{"duration", Duration(Millis, Units), "duration"},
 		{"duration µs compact", Duration(Micros, Compact), "duration us compact"},

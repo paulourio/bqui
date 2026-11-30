@@ -80,6 +80,11 @@ func (s Spec) byteCount(d decimal) (string, bool) {
 		}
 
 		r := divBytes(d, iec, p).round(dec)
+		if _, fixed := s.Decimals(); s.trim && !fixed {
+			r = r.trimFrac()
+			dec = r.fracDigits()
+		}
+
 		if !s.pinned && p < maxBytePower && r.floorAbs().Cmp(big.NewInt(base)) >= 0 {
 			p++ // rounding carried to the next prefix: 1023.999 KiB
 			continue
