@@ -15,10 +15,10 @@ const (
 	MaxPicksBytes = 16 << 10             // encoded picks
 	MaxNameBytes  = 1 << 10              // one column name in picks
 	MaxRows       = chart.MaxInputPoints // 1,048,576 rows read by one chart
-	// MaxBuildBytes is the chart memory of the whole process: the tables
+	// MaxChartBytes is the chart memory of the whole process: the tables
 	// and line points of every chart in every window share it (see
 	// Table.Release and Chart.Release). One chart alone may use all of it.
-	MaxBuildBytes = 128 << 20
+	MaxChartBytes = 128 << 20
 	MaxCategories = 10_000 // distinct X values on a band axis
 	MaxBreakdown  = 10_000 // distinct breakdown values tracked
 	MaxSeries     = 12     // series drawn (line, bar, stacked)

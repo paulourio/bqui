@@ -792,7 +792,7 @@ func (b *builder) rowNotes() []Note {
 	if all := max(rc.Loaded, rc.Total); rc.Charted < all {
 		text := fmt.Sprintf("Charted %s of %s rows", count(rc.Charted), total(rc.Charted, all))
 		if t.memCut || t.limit < MaxRows && t.n >= t.limit {
-			text += fmt.Sprintf(" (chart memory limit of %d MiB)", MaxBuildBytes>>20)
+			text += fmt.Sprintf(" (chart memory limit of %d MiB)", MaxChartBytes>>20)
 		}
 
 		add(NoteRows, "%s", text)

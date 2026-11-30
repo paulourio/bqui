@@ -11,8 +11,8 @@ type memBudget struct {
 	used int64
 }
 
-// chartMemory is the process-wide budget of MaxBuildBytes.
-var chartMemory = &memBudget{max: MaxBuildBytes}
+// chartMemory is the process-wide budget of MaxChartBytes.
+var chartMemory = &memBudget{max: MaxChartBytes}
 
 // inUse is the memory reserved now.
 func (b *memBudget) inUse() int64 {

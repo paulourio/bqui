@@ -68,8 +68,8 @@ func fields(specs ...string) []results.Field {
 	return fs
 }
 
-// privateBudget is a chart budget of MaxBuildBytes of a test's own.
-func privateBudget() *memBudget { return &memBudget{max: MaxBuildBytes} }
+// privateBudget is a chart budget of MaxChartBytes of a test's own.
+func privateBudget() *memBudget { return &memBudget{max: MaxChartBytes} }
 
 func resolved(t *testing.T, p Picks, g *results.Grid) Resolved {
 	t.Helper()
@@ -98,7 +98,7 @@ func TestTableCap(t *testing.T) {
 	}
 
 	for ys := 1; ys <= MaxY; ys++ {
-		want := min(MaxRows, MaxBuildBytes/(12+8*int64(ys)+16*int64(min(ys, MaxSeries))))
+		want := min(MaxRows, MaxChartBytes/(12+8*int64(ys)+16*int64(min(ys, MaxSeries))))
 		if got := capOf(ys); got != want {
 			t.Errorf("|Y| = %d: Cap = %d, want %d", ys, got, want)
 		}
@@ -388,7 +388,7 @@ func TestTableLabelsCountInTheBudget(t *testing.T) {
 	}
 }
 
-// TestTableRealBudget crosses MaxBuildBytes itself: two tables of 32 Y
+// TestTableRealBudget crosses MaxChartBytes itself: two tables of 32 Y
 // columns (460 bytes a row) share the process budget.
 func TestTableRealBudget(t *testing.T) {
 	if used := chartMemory.inUse(); used != 0 {
@@ -396,7 +396,7 @@ func TestTableRealBudget(t *testing.T) {
 	}
 
 	cost := rowCost(MaxY)
-	under := MaxBuildBytes / cost / 2 // two tables of this many rows fit
+	under := MaxChartBytes / cost / 2 // two tables of this many rows fit
 
 	run := func(rows int64) (a, b *Table) {
 		ga, p := wideGrid(int(rows), MaxY)
@@ -422,7 +422,7 @@ func TestTableRealBudget(t *testing.T) {
 		t.Fatalf("first table: %d rows, cut %v", a.Rows(), a.memCut)
 	}
 
-	if want := (MaxBuildBytes - (under+1000)*cost) / cost; b.Rows() != want || !b.memCut {
+	if want := (MaxChartBytes - (under+1000)*cost) / cost; b.Rows() != want || !b.memCut {
 		t.Fatalf("second table: %d rows (cut %v), want %d", b.Rows(), b.memCut, want)
 	}
 

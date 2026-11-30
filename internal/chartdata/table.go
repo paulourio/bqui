@@ -38,7 +38,7 @@ func newDict(limit int) dict { return dict{idx: make(map[string]int32), max: lim
 
 // Table holds the rows of one grid reduced to what a chart reads: X,
 // breakdown and Y values of the resolved columns, at most Cap() rows.
-// Its memory comes from the process-wide chart budget (MaxBuildBytes):
+// Its memory comes from the process-wide chart budget (MaxChartBytes):
 // rows are reserved before they are read, and when the budget is short
 // the table reads fewer rows and the chart's note says so. Only the
 // goroutine that builds may use it.
@@ -73,7 +73,7 @@ type Table struct {
 func rowCost(ys int) int64 { return int64(12 + 8*ys + 16*min(ys, MaxSeries)) }
 
 // NewTable starts an empty table for r's columns of g. Its Cap is
-// min(MaxRows, MaxBuildBytes / rowCost) with rowCost = 12 + 8·|Y| +
+// min(MaxRows, MaxChartBytes / rowCost) with rowCost = 12 + 8·|Y| +
 // 16·min(|Y|, MaxSeries) bytes, Y counting every present Y column. A
 // table for a resolution without a chart reads nothing. Release it when
 // it is no longer used (a table dropped without Release returns its
@@ -84,7 +84,7 @@ func NewTable(g *results.Grid, r Resolved) *Table {
 
 func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
 	t := &Table{g: g, xi: r.X, bi: r.Breakdown, yi: slices.Clone(r.Y), rowCost: rowCost(len(r.Y)), mem: b.newHold()}
-	t.limit = min(MaxRows, MaxBuildBytes/t.rowCost)
+	t.limit = min(MaxRows, MaxChartBytes/t.rowCost)
 	runtime.AddCleanup(t, (*hold).drop, t.mem)
 
 	if g == nil || !fits(r, len(g.Columns())) {
