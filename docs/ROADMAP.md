@@ -900,13 +900,23 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Pre-existing failure: fixed** in bqlang v1.3.0, which pins the test's clock (`3a89803`).
 
 **Deferred follow-ups**
-- **Results:**
-  - Decode chunks off the UI thread, or prefetch them. Cold random scrolling decodes each chunk on its first visit on the main thread, and results larger than the budget miss again on every jump.
-  - Remember the last decoded Arrow record for split storage batches, which would remove the Select All + Copy regression.
-  - Count REST lines without decoding at ingest, and serve raw JSON from the fake backend. The VM `query` phase allocates 49% more than base, but 90% of the extra objects come from the fake backend's re-encoding, which `bq.Client` never runs.
-  - Decode the `jobs.query` first page from raw JSON too.
-  - The REST and Storage fakes format NUMERIC differently (`10.10` against `10.1`), in 12,000 of 270,000 lines of one result. The parity test passes only because its sampled rows avoid them.
-  - The profile's storage decode counter misses the split decode path, so a full read over 50k-row batches reports 0 decodes.
+- **Results: done in the 2026-11-29 round** (branch `rv/results-perf`). The host figures are allocation counts from `benchstat` over 6 runs, base `7801b06`. The VM figures come from one `make vm-profile` run.
+  - Storage chunks stay Arrow records in the grid cache, and the grid builds rows in blocks of at most 64 when they are read.
+    - A cold 48-line viewport on a 10k-row batch costs 3,024 allocations instead of 256,471.
+    - A random miss in a 100k-row batch costs 1,903 instead of 365,726.
+    - Batches are no longer split, so a full scan of a 100k-row batch decodes the record once instead of 7 times and allocates 73 MB instead of 179 MB.
+    - In the VM, `scroll-random-storage` decodes 49 batches instead of 207 and holds all 50 in 71 MB instead of 23 in 133 MB. The `json-storage` phase decodes none instead of 173.
+  - REST ingest counts lines from the JSON (`RowDecoder.LineCounts`): one 10k-row page costs 274 allocations instead of 246,639.
+  - The fake backend serves raw pages: 22 allocations per 10k-row page instead of 834,133. The VM `query` phase allocates 0.30 million objects and 151 MB instead of 21.9 million and 1,727 MB.
+  - The `jobs.query` first page stays raw, and only an inline result decodes it: 26,363 allocations for 1,000 nested rows instead of 151,378.
+  - The fakes format NUMERIC alike, and the parity test compares every line. The decode counter covers record decodes, and profiles report `chunk_loads`.
+  - Regimes that cost more:
+    - A fully read record chunk keeps its record and its rows. With 20 fully read batches the cache holds 125 MiB instead of 110 and starts to evict. Random viewports then cost 729 allocations instead of 554, and 0.05 loads per viewport instead of none.
+    - For huge rows the overhead is the whole record: the big-row layout probe caches 42 MB instead of 21 MB for a 20 MB value. Dropping the record once all its blocks are built would remove both regimes; it is not done yet.
+    - The first read of a block costs about 25 allocations per row. That cost moved from the first decode of the batch to the first time the block is shown.
+    - A Storage run no longer fails on an unused first page that does not fit the schema.
+  - Pending: wall-clock time. CPU pressure (`some avg10`) was between 5 and 15 during the A/B, so no timing is claimed. Measure on an idle host, base `7801b06` against the tip: `make vm-profile PROFILE_ONLY=query,query-storage,scroll-seq-storage,scroll-random-storage,autofit-storage,copy-storage,json-storage`, then the same for `query,scroll-seq,scroll-random,autofit,copy,json`.
+  - Still open: decoding off the UI thread (revisit if `scroll-random-storage` op p95 stays above 16 ms), raw polls in `waitForResults`, and a byte cap on REST bodies.
 - **objc:**
   - Fast paths for float arguments: no hot call site was measured.
   - Own callback trampolines. Callbacks still cost 1 to 3 allocations each through reflection, and the work needs arm64 assembly that cannot run here.
