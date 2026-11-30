@@ -330,8 +330,16 @@ func (a *acc) average(k yKind) out {
 		return out{f: float64(q) / decUnit, i: q, state: stExact}
 	case k == yDec:
 		return out{f: a.f / n, state: stApprox}
-	case k == yInt && !a.approx:
+	case k == yInt && !a.approx && abs(a.i) <= 1<<53:
 		return out{f: float64(a.i) / n}
+	case k == yInt:
+		// Past 2^53 the float64 mean is not the exact one: say so.
+		f := a.f / n
+		if !a.approx {
+			f = float64(a.i) / n
+		}
+
+		return out{f: f, state: stApprox}
 	default:
 		return out{f: a.f / n}
 	}

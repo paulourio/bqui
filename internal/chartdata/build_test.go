@@ -118,8 +118,9 @@ func TestBuildExactInt64(t *testing.T) {
 		Sum: {"18,014,398,509,481,986", "≈18,446,744,073,709,600,000", "18,014,398,509,481,988"},
 		Min: {"9,007,199,254,740,993", "9,223,372,036,854,775,807", "9,007,199,254,740,993"},
 		Max: {"9,007,199,254,740,993", "9,223,372,036,854,775,807", "9,007,199,254,740,995"},
-		// AVG of INT64 is a FLOAT64, as in BigQuery.
-		Avg:   {"9,007,199,254,740,992", "9,223,372,036,854,776,000", "9,007,199,254,740,994"},
+		// AVG of INT64 is a FLOAT64, as in BigQuery; past 2^53 it is not
+		// the exact mean, so it says "≈".
+		Avg:   {"≈9,007,199,254,740,990", "≈9,223,372,036,854,780,000", "≈9,007,199,254,740,990"},
 		Count: {"2", "2", "2"},
 	}
 
@@ -775,5 +776,16 @@ func TestChartsShareTheBudgetConcurrently(t *testing.T) {
 
 	if b.inUse() != 0 {
 		t.Fatalf("budget holds %d", b.inUse())
+	}
+}
+
+// TestBuildAverageOfLargeInt64: AVG of INT64 past 2^53 is a float64 that
+// is not the exact mean, so hover marks it.
+func TestBuildAverageOfLargeInt64(t *testing.T) {
+	g := memGrid(fields("k:STRING", "v:INT64"), [][]any{{"a", int64(1) << 62}, {"a", int64(1)<<62 + 1}, {"b", int64(3)}, {"b", int64(4)}})
+
+	c := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"v"}, Agg: Avg})
+	if got := hover(c); got[0] != "≈4,611,686,018,427,390,000" || got[1] != "3.5" {
+		t.Fatalf("hover %q", got)
 	}
 }
