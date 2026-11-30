@@ -101,3 +101,62 @@ func TestPopUpMenuReplacedWhileOpen(t *testing.T) {
 		}
 	})
 }
+
+// A pull-down's items can open submenus whose items run their own Run
+// through the button's one target, keep their check marks, secondary
+// titles and disabled states, and make no targets when refilled.
+func TestPopUpSubmenus(t *testing.T) {
+	onMain(t, func() {
+		var ran []string
+
+		run := func(s string) func() { return func() { ran = append(ran, s) } }
+		items := func() []MenuItem {
+			return []MenuItem{
+				{Title: "⋯"},
+				{Title: "X: a", Submenu: &Menu{Items: []MenuItem{
+					{Title: "a", Run: run("a"), Checked: func() bool { return true }},
+					{Title: "✕ b (missing)", Run: run("b"), Secondary: true},
+				}}},
+				{Title: "Scale: Linear", Disabled: true, Submenu: &Menu{Items: []MenuItem{{Title: "Log10", Run: run("log")}}}},
+				{Title: "plain", Run: run("plain")},
+			}
+		}
+
+		p := objc.Retain(MenuPopUp(true))
+		defer objc.Release(p)
+
+		SetPopUpMenu(p, items(), -1)
+		before := objc.TargetCount()
+
+		for range 50 {
+			SetPopUpMenu(p, items(), -1)
+		}
+
+		if after := objc.TargetCount(); after != before {
+			t.Errorf("targets %d → %d over 50 refills", before, after)
+
+			return
+		}
+
+		sub := objc.Msg(objc.Msg(p, "itemAtIndex:", int64(1)), "submenu")
+		if sub == objc.Nil || objc.Send[int64](sub, "numberOfItems") != 2 {
+			t.Error("no submenu of two items")
+
+			return
+		}
+
+		first, second := objc.Msg(sub, "itemAtIndex:", int64(0)), objc.Msg(sub, "itemAtIndex:", int64(1))
+		if objc.Send[int64](first, "state") != 1 || objc.Msg(second, "attributedTitle") == objc.Nil || PopUpItemEnabled(p, 2) {
+			t.Error("check mark, secondary title or disabled state lost")
+
+			return
+		}
+
+		objc.Msg(sub, "performActionForItemAtIndex:", int64(1))
+		ChoosePopUpItem(p, 3)
+
+		if !slices.Equal(ran, []string{"b", "plain"}) {
+			t.Errorf("ran %q, want [b plain]", ran)
+		}
+	})
+}
