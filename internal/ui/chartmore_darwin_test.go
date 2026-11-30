@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -107,6 +108,56 @@ func TestChartPaneStacked(t *testing.T) {
 	}
 }
 
+// A box cut to the plot's height keeps its Total and the bold row: 12
+// stacked segments in a 180 pt plot, hovered on each segment in turn.
+func TestCapRowsKeepsBoldAndTotal(t *testing.T) {
+	const segments = 12
+
+	for bold := range segments {
+		h := ChartHover{Tail: 1, Bold: bold}
+		for i := range segments {
+			h.Names, h.Rows, h.Series = append(h.Names, fmt.Sprintf("s%d", i)), append(h.Rows, "1"), append(h.Series, i)
+		}
+
+		h.Names, h.Rows, h.Series = append(h.Names, chartTotal), append(h.Rows, "12"), append(h.Series, -1)
+
+		got := capRows(h, 180)
+		if got.Bold < 0 || got.Names[got.Bold] != h.Names[bold] || got.Series[got.Bold] != bold {
+			t.Fatalf("bold %d: rows %q, bold row %d", bold, got.Names, got.Bold)
+		}
+
+		last := len(got.Rows) - 1 // 9 rows fit: int((180-8)/16) - 1
+		if got.Names[last] != chartTotal || len(got.Rows) > 9 {
+			t.Fatalf("bold %d: %d rows %q", bold, len(got.Rows), got.Names)
+		}
+
+		hidden := 0
+		for i := range got.Rows {
+			if got.moreRow(i) {
+				var n int
+				_, _ = fmt.Sscanf(got.Names[i], "+%d more", &n)
+				hidden += n
+			}
+		}
+
+		if shown := last - countMore(got); hidden == 0 || hidden != got.More || hidden+shown != segments {
+			t.Fatalf("bold %d: %d hidden (More %d), %d shown, rows %q", bold, hidden, got.More, shown, got.Names)
+		}
+	}
+}
+
+func countMore(h ChartHover) int {
+	n := 0
+
+	for i := range h.Rows {
+		if h.moreRow(i) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // A box cut to the plot's height keeps its Total and moves the bold row.
 func TestCapRowsKeepsTail(t *testing.T) {
 	h := ChartHover{Names: make([]string, 13), Rows: make([]string, 13), Series: make([]int, 13), Tail: 1, Bold: 12}
@@ -117,9 +168,9 @@ func TestCapRowsKeepsTail(t *testing.T) {
 		t.Fatalf("rows %q, bold %d", got.Names, got.Bold)
 	}
 
-	h.Bold = 6 // cut off
-	if got := capRows(h, 120); got.Bold != -1 {
-		t.Fatalf("bold %d for a row cut off", got.Bold)
+	h.Bold = 6 // in the middle: "+N more" above and below it
+	if got := capRows(h, 120); got.Bold < 0 || got.Bold >= len(got.Rows) || !got.moreRow(0) || got.Names[len(got.Names)-1] != chartTotal {
+		t.Fatalf("middle bold: rows %q, bold %d", got.Names, got.Bold)
 	}
 }
 

@@ -5,7 +5,6 @@ package ui
 import (
 	"fmt"
 	"math"
-	"slices"
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
@@ -45,8 +44,8 @@ type ChartHover struct {
 	// Row is a heatmap's hovered row (-1: none), Step its cell's colour
 	// step (-1: no value).
 	Row, Step int
-	// More counts the series left out of a box too tall for the plot; the
-	// row before the Tail rows then reads "+More more" (no value).
+	// More counts the series left out of a box too tall for the plot,
+	// in "+N more" rows (without a value) above or below the rows shown.
 	More int
 	Box  chartdata.Rect
 }
@@ -156,43 +155,76 @@ func inside(r appkit.Rect, pt appkit.Point) bool {
 	return pt.X >= r.Origin.X && pt.X <= r.Origin.X+r.Size.Width && pt.Y >= r.Origin.Y && pt.Y <= r.Origin.Y+r.Size.Height
 }
 
-// capRows keeps the box inside a plot of height plotH: past the rows that
-// fit, one row counts the series left out ("+N more"), followed by the
-// h.Tail rows that always show (a stacked bar's Total). A bold row cut
-// off is no longer bold.
+// capRows keeps the box inside a plot of height plotH: the rows that do
+// not fit are counted in "+N more" rows in their place, above or below
+// the rows shown (cutRows), so the bold row (a stacked bar's hovered
+// segment) stays in sight; the h.Tail rows (its Total) always show.
 func capRows(h ChartHover, plotH float64) ChartHover {
 	fit := int((plotH-hoverPad)/hoverRow) - 1 // rows under the header
 	tail := min(max(h.Tail, 0), len(h.Rows))
+	body := len(h.Rows) - tail
 
-	if len(h.Rows) <= fit || fit < 2+tail {
+	inBody := h.Bold
+	if inBody >= body { // a tail row shows anyway
+		inBody = -1
+	}
+
+	lo, hi := cutRows(len(h.Rows), tail, fit, inBody)
+	if lo == 0 && hi == body {
 		return h
 	}
 
-	keep := fit - 1 - tail // rows before "+N more"
-	cut := len(h.Rows) - tail
-	h.More = cut - keep
+	var out ChartHover
 
-	names := append(slices.Clone(h.Names[:keep]), fmt.Sprintf("+%d more", h.More))
-	rows := append(slices.Clone(h.Rows[:keep]), "")
-	h.Names, h.Rows = append(names, h.Names[cut:]...), append(rows, h.Rows[cut:]...)
-
-	if len(h.Series) == cut+tail {
-		series := append(slices.Clone(h.Series[:keep]), -1)
-		h.Series = append(series, h.Series[cut:]...)
+	add := func(name, row string, series int) {
+		out.Names, out.Rows, out.Series = append(out.Names, name), append(out.Rows, row), append(out.Series, series)
 	}
 
-	switch {
-	case h.Bold >= cut:
-		h.Bold -= cut - keep - 1
-	case h.Bold >= keep:
-		h.Bold = -1
+	seriesOf := func(i int) int {
+		if i < len(h.Series) {
+			return h.Series[i]
+		}
+
+		return i
 	}
+
+	more := func(n int) { add(fmt.Sprintf("+%d more", n), "", -1) }
+
+	if lo > 0 {
+		more(lo)
+	}
+
+	bold := -1
+
+	for i := lo; i < hi; i++ {
+		if i == h.Bold {
+			bold = len(out.Rows)
+		}
+
+		add(h.Names[i], h.Rows[i], seriesOf(i))
+	}
+
+	if hi < body {
+		more(body - hi)
+	}
+
+	for i := body; i < len(h.Rows); i++ {
+		if i == h.Bold {
+			bold = len(out.Rows)
+		}
+
+		add(h.Names[i], h.Rows[i], seriesOf(i))
+	}
+
+	h.Names, h.Rows, h.Series = out.Names, out.Rows, out.Series
+	h.Bold, h.More = bold, body-(hi-lo)
 
 	return h
 }
 
-// moreRow reports whether row i of h is the "+N more" row.
-func (h ChartHover) moreRow(i int) bool { return h.More > 0 && i == len(h.Rows)-1-h.Tail }
+// moreRow reports whether row i of h is a "+N more" row (the only rows
+// without a value).
+func (h ChartHover) moreRow(i int) bool { return i < len(h.Rows) && h.Rows[i] == "" }
 
 // boxSize measures the hover box: the header, then a row per series
 // (swatch, name, value).
