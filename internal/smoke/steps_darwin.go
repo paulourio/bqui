@@ -48,6 +48,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("json-row", quick, shellOnly(jsonRowFlow), jsonRowChecks),
 		flowStep("plan", quick, shellOnly(planFlow), planChecks),
 		flowStep("export", quick, exportFlow, exportChecks),
+		flowStep("json-copy", quick, shellOnly(jsonCopyFlow), jsonCopyChecks), // on the 5,000-row result export leaves
 		flowStep("workspace", quick, shellOnly(workspaceFlow), workspaceChecks),
 		flowStep("theme", quick, themeFlow, themeChecks),
 		flowStep("prefs", quick, prefsFlow, prefsChecks),

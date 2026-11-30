@@ -33,7 +33,6 @@ const (
 const (
 	rowJSONColorLabel = "64 KiB"
 	MaxCopyLabel      = "32 MiB"
-	MaxCopyLinesLabel = "100,000 lines"
 	maxLayoutLabel    = "8 MiB" // results.MaxLayoutBytes
 )
 

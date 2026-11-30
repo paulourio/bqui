@@ -46,9 +46,10 @@ type CopyResult struct {
 }
 
 // limits fills the zero fields of l with the app's caps and returns the
-// labels the messages name them by.
-func limits(l results.CopyLimits) (lim results.CopyLimits, bytesLabel, linesLabel string) {
-	lim, bytesLabel, linesLabel = l, MaxCopyLabel, MaxCopyLinesLabel
+// label the messages name the byte cap by. The line cap is named by its
+// unit: lines of a TSV copy, rows of an NDJSON one.
+func limits(l results.CopyLimits) (lim results.CopyLimits, bytesLabel string) {
+	lim, bytesLabel = l, MaxCopyLabel
 
 	if lim.Bytes <= 0 {
 		lim.Bytes = MaxCopyBytes
@@ -58,24 +59,22 @@ func limits(l results.CopyLimits) (lim results.CopyLimits, bytesLabel, linesLabe
 
 	if lim.Lines <= 0 {
 		lim.Lines = MaxCopyLines
-	} else if lim.Lines != MaxCopyLines {
-		linesLabel = Count(uint64(lim.Lines)) + " lines"
 	}
 
-	return lim, bytesLabel, linesLabel
+	return lim, bytesLabel
 }
 
 // BuildCopy builds what req copies, within its limits. It reads grid
 // rows and does work proportional to the copy, so call it off the main
 // thread; a cancelled ctx gives an empty result.
 func BuildCopy(ctx context.Context, req CopyRequest) CopyResult {
-	lim, bytesLabel, linesLabel := limits(req.Limits)
+	lim, bytesLabel := limits(req.Limits)
 
 	var res CopyResult
 
 	switch req.Kind {
 	case CopyTSV, CopyNDJSON:
-		res = buildLines(ctx, req, lim, bytesLabel, linesLabel)
+		res = buildLines(ctx, req, lim, bytesLabel)
 	case CopyCell:
 		res = buildCell(req, lim.Bytes, bytesLabel)
 	default:
@@ -114,7 +113,7 @@ func lineRow(g *results.Grid, line int64) ([]any, bool) {
 	return row, err == nil
 }
 
-func buildLines(ctx context.Context, req CopyRequest, lim results.CopyLimits, bytesLabel, linesLabel string) CopyResult {
+func buildLines(ctx context.Context, req CopyRequest, lim results.CopyLimits, bytesLabel string) CopyResult {
 	if req.Grid == nil || req.Lines == nil {
 		return CopyResult{}
 	}
@@ -142,7 +141,7 @@ func buildLines(ctx context.Context, req CopyRequest, lim results.CopyLimits, by
 	case out.Cut == results.CutBytes:
 		res.Msg = copyCutNote(out.Lines, units, "at most "+bytesLabel)
 	case out.Cut == results.CutLines:
-		res.Msg = copyCutNote(out.Lines, units, "at most "+linesLabel)
+		res.Msg = copyCutNote(out.Lines, units, "at most "+CountInt(int64(lim.Lines))+" "+units)
 	}
 
 	return res

@@ -7,6 +7,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // copySelected copies the selected grid lines in kind (TSV or NDJSON),
@@ -39,7 +40,11 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 
 // copyLines is the grid lines behind the selected table rows, ascending,
 // read from sel as the copy goes. Every grid copy takes its lines here.
-func (*ResultsPane) copyLines(sel *appkit.Selection) iter.Seq[int64] {
+func (*ResultsPane) copyLines(sel *appkit.Selection) iter.Seq[int64] { return selectedRows(sel) }
+
+// selectedRows yields the selected table rows, ascending, paging sel
+// as the copy goes (any goroutine).
+func selectedRows(sel *appkit.Selection) iter.Seq[int64] {
 	return func(yield func(int64) bool) {
 		buf := make([]int, 0, 4096)
 
@@ -56,6 +61,24 @@ func (*ResultsPane) copyLines(sel *appkit.Selection) iter.Seq[int64] {
 			}
 
 			from = buf[len(buf)-1] + 1
+		}
+	}
+}
+
+// rowLines maps logical rows of g to their first grid lines, which is
+// what an NDJSON copy needs to find each row (chunk metadata only; rows
+// that no longer exist are skipped).
+func rowLines(g *results.Grid, rows iter.Seq[int64]) iter.Seq[int64] {
+	return func(yield func(int64) bool) {
+		for r := range rows {
+			line, err := g.FirstLine(r)
+			if err != nil {
+				continue
+			}
+
+			if !yield(line) {
+				return
+			}
 		}
 	}
 }

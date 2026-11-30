@@ -41,6 +41,9 @@ type JSONPane struct {
 	gutterW float64 // the row-number gutter's width last applied
 	w       jsonWidth
 	note    objc.ID
+	// notifyHook, when set, receives copy messages instead of the
+	// status bar (tests).
+	notifyHook func(string)
 	// colors by JSON token kind (theme); nil disables syntax coloring.
 	colors map[results.JSONKind]objc.ID
 }
@@ -59,8 +62,8 @@ type jsonWidth struct {
 func newJSONPane(s *Shell) *JSONPane {
 	p := &JSONPane{s: s}
 	p.Table = appkit.NewTable(jsonSource{p: p}, appkit.TableOptions{
-		Copy: p.copyRows,
-		Menu: p.menu,
+		CopyAction: p.copyRows,
+		Menu:       p.menu,
 		OnSelect: func(rows []int) {
 			if len(rows) == 1 {
 				p.inspect(rows[0])
@@ -334,26 +337,50 @@ func (p *JSONPane) KeyColor() objc.ID { return p.colors[results.JSONKey] }
 // NoteView returns the placeholder note label (smoke checks).
 func (p *JSONPane) NoteView() objc.ID { return p.note }
 
-func (p *JSONPane) rowJSON(i int64) []byte {
-	row, err := p.grid.Row(i)
-	if err != nil {
-		return nil
+// copyRow copies row i in form, read and built off the main thread,
+// laid out at the width the inspector shows rows at.
+func (p *JSONPane) copyRow(form app.RowCopy, i int64) {
+	if p.grid == nil {
+		return
 	}
 
-	return results.AppendRowJSON(nil, p.grid.Fields(), row)
-}
-
-// copyRow copies row i in form, built off the main thread, laid out at
-// the width the inspector shows rows at.
-func (p *JSONPane) copyRow(form app.RowCopy, i int64) {
 	cols := results.DefaultColumns
 	if p.s != nil && p.s.Inspector != nil {
 		cols = p.s.Inspector.JSONColumns()
 	}
 
-	if row, err := p.grid.Row(i); err == nil {
-		copyRowLater(p.s.main, p.s.notify, form, p.grid.Fields(), row, cols)
+	line, err := p.grid.FirstLine(i) // chunk metadata only
+	if err != nil {
+		return
 	}
+
+	p.startCopy(copyJob{req: app.CopyRequest{Kind: form, Grid: p.grid, Line: line, Cols: cols}})
+}
+
+// run is the run whose grid the pane shows: the results pane's current
+// run, or nil when the pane shows another grid.
+func (p *JSONPane) run() *app.Run {
+	if p.s == nil || p.s.Results == nil {
+		return nil
+	}
+
+	if r := p.s.Results.Current(); r != nil && r.Snapshot().Grid == p.grid {
+		return r
+	}
+
+	return nil
+}
+
+// startCopy runs a copy of the pane's rows under a hold on its run.
+func (p *JSONPane) startCopy(job copyJob) {
+	job.run = p.run()
+
+	notify := p.s.notify
+	if p.notifyHook != nil {
+		notify = p.notifyHook
+	}
+
+	startCopy(p.s.main, notify, job)
 }
 
 func (p *JSONPane) inspect(i int) {
@@ -378,36 +405,64 @@ func (p *JSONPane) reinspect(i int) {
 	p.inspect(i)
 }
 
-func (p *JSONPane) copyRows(rows []int) string {
-	var b []byte
-
-	for _, i := range rows {
-		b = append(append(b, p.rowJSON(int64(i))...), '\n')
+// copyRows copies the selected rows as NDJSON (⌘C), the selection read
+// and the text built off the main thread, within the copy caps.
+func (p *JSONPane) copyRows() {
+	if p.grid == nil {
+		return
 	}
 
-	return string(b)
+	sel := p.Table.Selection()
+	if sel.Count() == 0 {
+		sel.Close()
+
+		return
+	}
+
+	p.startCopy(copyJob{
+		req:     app.CopyRequest{Kind: app.CopyNDJSON, Grid: p.grid, Lines: rowLines(p.grid, selectedRows(sel))},
+		cleanup: sel.Close,
+	})
 }
 
-// copyAll copies every row as NDJSON, up to app.MaxCopyBytes.
+// copyAll copies every loaded row as NDJSON, built off the main thread,
+// within the copy caps; a cut copy says to use Export.
 func (p *JSONPane) copyAll() {
 	if p.grid == nil {
 		return
 	}
 
-	var b []byte
+	var cov app.Coverage
+	if r := p.run(); r != nil {
+		cov = app.SnapshotCoverage(r.Snapshot())
+	}
 
-	for i := range p.rows {
-		b = append(append(b, p.rowJSON(i)...), '\n')
+	rows := p.rows
 
-		if len(b) > app.MaxCopyBytes {
-			p.s.status("Copy All stopped at " + app.Count(uint64(i+1)) + " rows (" + app.MaxCopyLabel + "); use Export for the full result.")
-			appkit.CopyToPasteboard(string(b))
+	p.startCopy(copyJob{req: app.CopyRequest{
+		Kind: app.CopyNDJSON, Grid: p.grid, All: true, Coverage: cov,
+		Lines: rowLines(p.grid, func(yield func(int64) bool) {
+			for r := range rows {
+				if !yield(r) {
+					return
+				}
+			}
+		}),
+	}})
+}
 
-			return
+// RunMenuItem runs the context-menu item titled title for row, as a
+// click on it would; false when the menu lacks it (smoke checks).
+func (p *JSONPane) RunMenuItem(title string, row int) bool {
+	for _, it := range p.menu(row, "") {
+		if it.Title == title && it.Run != nil {
+			it.Run()
+
+			return true
 		}
 	}
 
-	appkit.CopyToPasteboard(string(b))
+	return false
 }
 
 func (p *JSONPane) menu(row int, _ string) []appkit.MenuItem {

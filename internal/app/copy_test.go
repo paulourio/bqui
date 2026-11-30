@@ -67,7 +67,8 @@ func TestBuildCopyLineCap(t *testing.T) {
 			t.Errorf("kind %d over the cap: %d bytes, want the %d at the cap", kind, len(over.Text), len(at.Text))
 		}
 
-		checkMsg(t, "line cap", over.Msg, "Copied the first 100,000 ", "at most 100,000 lines", "Export")
+		unit := map[CopyKind]string{CopyTSV: "lines", CopyNDJSON: "rows"}[kind]
+		checkMsg(t, "line cap", over.Msg, "Copied the first 100,000 "+unit, "at most 100,000 "+unit, "Export")
 	}
 }
 
