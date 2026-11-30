@@ -204,7 +204,9 @@ func (c *ChartPicks) Forget(fileID string) {
 
 // Touch marks the picks of fileID, the query file at path, used now,
 // after a final build; the store writes it at most hourly per file, or
-// when the file moved into or out of the library.
+// when the file moved into or out of the library. An empty path (the
+// file's place is unknown, as for a result opened from History) keeps
+// the record's library.
 func (c *ChartPicks) Touch(fileID, path string) {
 	if c == nil || fileID == "" {
 		return
@@ -424,7 +426,7 @@ func (c *ChartPicks) run(j chartPicksJob) error {
 	case picksForget:
 		return c.db.DeleteChartPicks(ctx, j.fileID)
 	case picksTouch:
-		return c.db.TouchChartPicks(ctx, j.fileID, c.libraryOf(j.path), j.at, chartPicksTouchEvery)
+		return c.touch(ctx, j)
 	case picksCopy:
 		return c.copyFiles(ctx, j)
 	case picksReset:
@@ -452,6 +454,23 @@ func (c *ChartPicks) copyFiles(ctx context.Context, j chartPicksJob) error {
 	_, err = c.db.CopyChartPicks(ctx, from, to, c.libraryOf(j.to), j.at, store.DefaultChartPicksLimits)
 
 	return err
+}
+
+// touch applies a touch. Without a path (a result opened from History)
+// the file's place is unknown, not outside: the record keeps its library.
+func (c *ChartPicks) touch(ctx context.Context, j chartPicksJob) error {
+	library := c.libraryOf(j.path)
+
+	if j.path == "" {
+		p, ok, err := c.db.LoadChartPicks(ctx, j.fileID)
+		if err != nil || !ok {
+			return err
+		}
+
+		library = p.Library
+	}
+
+	return c.db.TouchChartPicks(ctx, j.fileID, library, j.at, chartPicksTouchEvery)
 }
 
 // libraryOf is the library name a record of the file at path is kept

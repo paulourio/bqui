@@ -693,3 +693,35 @@ func TestChartPicksSlotMoves(t *testing.T) {
 		t.Fatalf("counts after the drain: %d, %d", pending, c.pendingCtl)
 	}
 }
+
+// TestChartPicksTouchWithoutPath touches a library record with no path
+// (a result opened from History): it stays in the library. The control
+// touches it with an outside path.
+func TestChartPicksTouchWithoutPath(t *testing.T) {
+	w, c, db := picksWorkspace(t)
+	q, _ := w.CurrentQuery()
+	ctx := context.Background()
+
+	_ = c.Save("f", q.Path, []byte("{}"))
+	waitPicks(t, c)
+
+	c.Touch("f", "")
+	c.Touch("missing", "")
+	waitPicks(t, c)
+
+	p, ok, _ := db.LoadChartPicks(ctx, "f")
+	if !ok || p.Library != store.DefaultLibrary {
+		t.Fatalf("after a touch without a path: %+v, %v", p, ok)
+	}
+
+	if _, ok, _ := db.LoadChartPicks(ctx, "missing"); ok {
+		t.Fatal("a touch created a record")
+	}
+
+	c.Touch("f", filepath.Join(t.TempDir(), "x.sql"))
+	waitPicks(t, c)
+
+	if p, _, _ := db.LoadChartPicks(ctx, "f"); p.Library != "" {
+		t.Fatalf("control: library %q after an outside touch", p.Library)
+	}
+}
