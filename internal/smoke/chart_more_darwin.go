@@ -53,7 +53,7 @@ type chartMoreResult struct {
 	LogScale             chartdata.Scale
 	LogNotes             []string
 	LogBarNotes          []string
-	LogBarWant           string
+	LogWant              string // both notes; the grid has more than one such total
 	ScaleOn              map[chartdata.Kind]bool
 	ScaleTips            map[chartdata.Kind]string
 	Shots                []string
@@ -302,33 +302,38 @@ func chartHeatmap(s *ui.Shell, dir string, r *chartMoreResult) error {
 	return nil
 }
 
-// chartLog: log10 on a line of totals (zero and refunds skipped, with a
-// note), and on bars, whose note counts the values left out exactly.
+// chartLog: log10 on a line of totals and on bars: each note counts the
+// zero and negative totals (refunds) left out, as the grid has them.
 func chartLog(s *ui.Shell, dir string, r *chartMoreResult) error {
 	c, err := chartPick(s, chartdata.Picks{X: "created_at", Y: []string{"total"}, Scale: chartdata.Log10})
 	if err != nil {
 		return err
 	}
 
+	var skipped int
+
 	onMain(func() {
 		scaleState(s, chartdata.Line, r)
 		r.LogScale, r.LogNotes = c.Scale, s.Chart.Notes()
 		chartShots(s, dir, "pane-chart-log", r.shot)
+		skipped, err = gridNonPositive(s, "total")
 	})
+
+	if err != nil {
+		return err
+	}
+
+	r.LogWant = fmt.Sprintf("Log scale skips %d zero or negative values", skipped)
 
 	if _, err = chartPick(s, chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}, Scale: chartdata.Log10}); err != nil {
 		return err
 	}
-
-	var skipped int
 
 	onMain(func() {
 		scaleState(s, chartdata.Bar, r)
 		r.LogBarNotes = s.Chart.Notes()
 		skipped, err = gridNonPositive(s, "total")
 	})
-
-	r.LogBarWant = fmt.Sprintf("Log scale skips %d zero or negative values", skipped)
 
 	return err
 }
@@ -406,13 +411,12 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 		"draw %d images; hover redraw %d images, %d cells, %d rects; cell renders %v (before hover, after, after new appearances)",
 		r.CacheFirst.Images, r.CacheHover.Images, r.CacheHover.Cells, r.CacheHover.Rects, r.Renders)
 
-	logNote := slices.ContainsFunc(r.LogNotes, func(n string) bool { return strings.HasPrefix(n, "Log scale skips ") })
 	on := r.ScaleOn
-	rep.check("chart-log", r.LogScale == chartdata.Log10 && logNote && slices.Contains(r.LogBarNotes, r.LogBarWant) &&
+	rep.check("chart-log", r.LogScale == chartdata.Log10 && slices.Contains(r.LogNotes, r.LogWant) && slices.Contains(r.LogBarNotes, r.LogWant) &&
 		on[chartdata.Line] && on[chartdata.Bar] && !on[chartdata.Stacked] && !on[chartdata.Heatmap] &&
 		strings.Contains(r.ScaleTips[chartdata.Stacked], "not offered") && strings.Contains(r.ScaleTips[chartdata.Heatmap], "not offered"),
-		"line scale %v, notes %q; bar notes %q (want %q); scale picker enabled %v, tips %q",
-		r.LogScale, r.LogNotes, r.LogBarNotes, r.LogBarWant, on, r.ScaleTips)
+		"line scale %v, notes %q; bar notes %q (want %q in both); scale picker enabled %v, tips %q",
+		r.LogScale, r.LogNotes, r.LogBarNotes, r.LogWant, on, r.ScaleTips)
 
 	rep.check("chart-more-screenshots", r.shotsOK >= 12 && r.shotsFailed == 0, "%q", r.Shots)
 }

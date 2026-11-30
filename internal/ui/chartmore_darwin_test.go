@@ -229,8 +229,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 }
 
 // Log10 on a line of totals, one of them zero: the axis is logarithmic
-// and a note says values were skipped (bars, below, count them exactly);
-// the Scale picker is disabled for stacked bars and heatmaps, which draw
+// and the note counts the zero (bars too, below); the Scale picker is disabled for stacked bars and heatmaps, which draw
 // on a linear scale.
 func TestChartPaneLog10(t *testing.T) {
 	s := newChartShell(t)
@@ -259,9 +258,7 @@ func TestChartPaneLog10(t *testing.T) {
 		t.Fatalf("scale %v, log axis %v, picker enabled %v", c.Scale, log, enabled)
 	}
 
-	// chartdata counts a line's skipped values once per pass over them
-	// (2 here): only the note's presence is checked.
-	if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, "Log scale skips ") }) {
+	if !slices.Contains(notes, "Log scale skips 1 zero or negative value") {
 		t.Fatalf("notes %q", notes)
 	}
 
@@ -292,7 +289,7 @@ func TestChartPaneLog10(t *testing.T) {
 			pickOn = objc.Send[bool](b, "isEnabled")
 			title = objc.GoString(objc.Msg(b, "titleOfSelectedItem"))
 			tip = objc.GoString(objc.Msg(b, "toolTip"))
-			skips = slices.Contains(p.Notes(), "Log scale skips 1 zero or negative values")
+			skips = slices.Contains(p.Notes(), "Log scale skips 1 zero or negative value")
 		})
 
 		want := kind == chartdata.Bar // the control: bars keep log10
