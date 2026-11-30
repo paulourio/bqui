@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -127,6 +128,107 @@ func TestInspectorRowJSONOffMain(t *testing.T) {
 
 		if !strings.Contains(p.RowJSONNote(), "Cut at 64 KiB") || !strings.Contains(p.RowJSONView().String(), "Cut at 64 KiB") {
 			t.Errorf("note %q", p.RowJSONNote())
+		}
+	})
+}
+
+// clearPasteboard puts a marker on the pasteboard, so a test can tell
+// that a copy has landed.
+func clearPasteboard(t *testing.T) {
+	t.Helper()
+	onMain(t, func() { appkit.CopyToPasteboard("-marker-") })
+}
+
+// The copy button copies what the inspector shows: the value lines of a
+// tree, the indented JSON of a JSON row, or an object's ID.
+func TestInspectorCopyButton(t *testing.T) {
+	var p *InspectorPane
+
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
+
+	values, _ := app.CopyRow(app.CopyRowValues, jsonRowFields, jsonRow(7), results.DefaultColumns)
+	indented := string(results.IndentRowJSON(jsonRowFields, jsonRow(7), results.DefaultColumns))
+	pasted := func(want string) func() bool { return func() bool { return appkit.PasteboardString() == want } }
+
+	clearPasteboard(t)
+	onMain(t, func() {
+		p.ShowRow(jsonRowFields, jsonRow(7), 0, "")
+
+		if tip := p.CopyTip(); tip != copyRowTip || objc.Send[bool](p.copyButton, "isHidden") {
+			t.Errorf("tree: tip %q, hidden %v", tip, objc.Send[bool](p.copyButton, "isHidden"))
+		}
+
+		p.ClickCopy()
+	})
+	waitMain(t, "the row's values", pasted(values))
+
+	clearPasteboard(t)
+	onMain(t, func() {
+		p.ShowRowJSON(jsonRowFields, jsonRow(7), 0)
+		p.ForgetRow() // its result was replaced: still shown, still copied
+
+		if tip := p.CopyTip(); tip != copyRowJSONTip {
+			t.Errorf("JSON: tip %q", tip)
+		}
+
+		p.ClickCopy()
+	})
+	waitMain(t, "the row's JSON", pasted(indented))
+
+	onMain(t, func() {
+		p.ShowTable(app.ObjectInfo{Kind: app.KindTable, Project: "p", Dataset: "d", Name: "t"}, nil)
+
+		if tip := p.CopyTip(); tip != copyIDTip {
+			t.Errorf("table: tip %q", tip)
+		}
+
+		p.ClickCopy()
+
+		if got := appkit.PasteboardString(); got != "p.d.t" {
+			t.Errorf("table copy %q", got)
+		}
+
+		p.ShowSections("Stage S00", "plan stage", nil)
+
+		if !objc.Send[bool](p.copyButton, "isHidden") {
+			t.Error("the copy button shows for a plan stage")
+		}
+	})
+}
+
+// A slow copy that finishes after a newer one does not replace it.
+func TestCopyRowLaterNewestWins(t *testing.T) {
+	orig := buildRowCopy
+	buildRowCopy = func(form app.RowCopy, fields []results.Field, row []any, cols int) (string, string) {
+		if form == app.CopyRowJSON {
+			time.Sleep(300 * time.Millisecond)
+		}
+
+		return orig(form, fields, row, cols)
+	}
+
+	t.Cleanup(func() { buildRowCopy = orig })
+
+	var notes []string
+
+	notify := func(msg string) { notes = append(notes, msg) }
+	indented := string(results.IndentRowJSON(jsonRowFields, jsonRow(1), results.DefaultColumns))
+
+	clearPasteboard(t)
+	onMain(t, func() {
+		copyRowLater(objc.Main, notify, app.CopyRowJSON, jsonRowFields, jsonRow(1), results.DefaultColumns)     // slow
+		copyRowLater(objc.Main, notify, app.CopyRowIndented, jsonRowFields, jsonRow(1), results.DefaultColumns) // fast, newer
+	})
+	waitMain(t, "the newer copy", func() bool { return appkit.PasteboardString() == indented })
+
+	time.Sleep(500 * time.Millisecond) // the slow build posts
+
+	onMain(t, func() {
+		if got := appkit.PasteboardString(); got != indented || len(notes) != 0 {
+			t.Errorf("pasteboard %.40q, notes %q", got, notes)
 		}
 	})
 }

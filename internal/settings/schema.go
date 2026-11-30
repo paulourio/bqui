@@ -173,7 +173,7 @@ var coreUISettings = []Setting{
 		bqconfig.KindSize, nil, nil, asSize),
 	{
 		Path: "ui.results.json_width", Title: "JSON Width",
-		Description: "Line width, in characters, of a row's JSON in the inspector and in Copy Row as JSON; the inspector scrolls sideways past its edge.",
+		Description: "Line width, in characters, of a row's JSON in the inspector, its copy button and Copy Row as Indented JSON; the inspector scrolls sideways past its edge.",
 		Kind:        bqconfig.KindInt, Default: int64(results.DefaultColumns), Min: new(float64(results.MinColumns)),
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxColumns)),
 		convert: intRange(results.MinColumns, results.MaxColumns),

@@ -18,10 +18,19 @@ const MaxRowJSONBytes = 64 << 10
 // maxRowJSONLabel is MaxRowJSONBytes as the cut note names it.
 const maxRowJSONLabel = "64 KiB"
 
+// MaxCopyBytes caps one copy to the pasteboard: Copy All as NDJSON stops
+// there, and a row copy larger than this is refused with a pointer to
+// Export, which streams to a file.
+const MaxCopyBytes = 16 << 20
+
+// MaxCopyLabel is MaxCopyBytes as the notes name it.
+const MaxCopyLabel = "16 MiB"
+
 // JSONWidth reads [ui.results] json_width from the user file's [ui]
-// table: the line width of a row's JSON in the inspector and in Copy Row
-// as JSON. A missing or invalid value gives results.DefaultColumns; the
-// table's warnings come with SpillLimit, which reads it too.
+// table: the line width of a row's JSON in the inspector, its copy button
+// and Copy Row as Indented JSON. A missing or invalid value gives
+// results.DefaultColumns; the table's warnings come with SpillLimit,
+// which reads it too.
 func JSONWidth(ui map[string]any) int {
 	values, _ := settings.ReadUI(ui, "results")
 	if cols, ok := values["json_width"].(int); ok {
@@ -68,4 +77,53 @@ func ShownRowJSON(fields []results.Field, row []any, cols int) RowJSON {
 	}
 
 	return v
+}
+
+// RowCopy is a form a result row is copied in.
+type RowCopy int
+
+// Row copy forms.
+const (
+	CopyRowJSON     RowCopy = iota // compact JSON on one line
+	CopyRowIndented                // laid-out JSON, as the inspector shows it
+	CopyRowValues                  // the value tree's "path<TAB>value" lines
+)
+
+// CopyRow returns what copying a row in form puts on the pasteboard, the
+// indented form laid out at cols columns. A copy past MaxCopyBytes is
+// refused: text is "" and msg says why and points to Export. It does work
+// proportional to the row, so call it off the main thread.
+func CopyRow(form RowCopy, fields []results.Field, row []any, cols int) (text, msg string) {
+	return copyRow(form, fields, row, cols, MaxCopyBytes, MaxCopyLabel)
+}
+
+func copyRow(form RowCopy, fields []results.Field, row []any, cols, limit int, limitLabel string) (text, msg string) {
+	refuse := func(what string) (string, string) {
+		return "", "Nothing copied: the row's " + what + " more than the " + limitLabel +
+			" a copy holds. Export the result to get all of it."
+	}
+
+	switch form {
+	case CopyRowValues:
+		text, cut := results.ValuesText(results.Tree(fields, row), limit)
+		if cut {
+			return refuse("values take")
+		}
+
+		return text, ""
+	case CopyRowIndented:
+		laid := results.IndentRowJSON(fields, row, cols)
+		if len(laid) > limit {
+			return refuse("indented JSON is " + Bytes(int64(len(laid))) + ",")
+		}
+
+		return string(laid), ""
+	default:
+		compact := results.AppendRowJSON(nil, fields, row)
+		if len(compact) > limit {
+			return refuse("JSON is " + Bytes(int64(len(compact))) + ",")
+		}
+
+		return string(compact), ""
+	}
 }

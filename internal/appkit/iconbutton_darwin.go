@@ -112,6 +112,16 @@ func IconButton(icon Icon, tip string, fn func()) objc.ID {
 	return b
 }
 
+// SetIconTip renames an IconButton showing icon: its tooltip and its
+// image's accessibility description become tip.
+func SetIconTip(b objc.ID, icon Icon, tip string) {
+	if img := iconImage(icon, tip); img != objc.Nil {
+		objc.Msg(b, "setImage:", img)
+	}
+
+	objc.Msg(b, "setToolTip:", objc.String(tip))
+}
+
 // Icon button glyph tints: dynamic system colors, so they follow the
 // appearance.
 const (

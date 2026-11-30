@@ -149,7 +149,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	// toward the editor.
 	// Icon buttons have a fixed frame and highlight on hover, so they read
 	// as clickable.
-	p.copyButton = appkit.IconButton(appkit.Icon{Symbol: "doc.on.doc"}, "Copy ID", func() { appkit.CopyToPasteboard(p.copyText) })
+	p.copyButton = appkit.IconButton(copyIcon, copyIDTip, p.copyShown)
 	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query", p.QueryCurrent)
 	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
 	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
@@ -304,6 +304,7 @@ func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, 
 	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields")
 	p.setActions(app.ObjectInfo{}, "")
 	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, focus: focus}
+	p.showRowCopy()
 
 	build := func() *valueSource {
 		src := &valueSource{}
@@ -371,10 +372,23 @@ func (p *InspectorPane) valueMenu(item uint64) []appkit.MenuItem {
 	}
 
 	return []appkit.MenuItem{
-		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(n.Display) }},
+		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { p.copyValue(n.Value()) }},
 		{Title: "Copy Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(n.Path) }},
 		{Title: "Insert Path in Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(n.Path) }},
 	}
+}
+
+// copyValue copies one value of the tree, whole (Display may be cut),
+// unless it is larger than a copy holds.
+func (p *InspectorPane) copyValue(v string) {
+	if len(v) > app.MaxCopyBytes {
+		p.s.notify("Nothing copied: the value is " + app.Bytes(int64(len(v))) + ", more than the " +
+			app.MaxCopyLabel + " a copy holds. Export the result to get all of it.")
+
+		return
+	}
+
+	appkit.CopyToPasteboard(v)
 }
 
 // valueSource flattens a ValueNode tree into outline handles.
@@ -751,9 +765,13 @@ const (
 // them after.
 func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.job = nil
-	p.rj.row = nil
+	p.rj.row, p.rj.copied = nil, nil
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
+
+	if copyText != "" {
+		appkit.SetIconTip(p.copyButton, copyIcon, copyIDTip)
+	}
 
 	insert := info.CanInsert()
 	query := insert && info.Kind != app.KindRoutine
@@ -1178,6 +1196,7 @@ func (p *InspectorPane) setSubtitle(text string) {
 // Load Preview button for views (whose preview runs a query).
 func (p *InspectorPane) newPreview() objc.ID {
 	p.preview = newResultsPane(p.s.main)
+	p.preview.Notify = p.s.notify
 	p.preview.SetEmptyText("Select a table to preview its rows.")
 
 	p.promptText = appkit.WrappingLabel("", 0)

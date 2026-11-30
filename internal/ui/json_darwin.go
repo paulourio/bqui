@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	jsonLineRunes     = 131072   // safety cap on single-line AppKit cell rendering
-	jsonScanLimit     = 2000     // rows scanned on initial/streaming load for peak width
-	copyAllCap        = 16 << 20 // Copy All as NDJSON stops here (use export)
+	jsonLineRunes     = 131072           // safety cap on single-line AppKit cell rendering
+	jsonScanLimit     = 2000             // rows scanned on initial/streaming load for peak width
+	copyAllCap        = app.MaxCopyBytes // Copy All as NDJSON stops here (use export)
 	jsonMinWidth      = 600.0
 	jsonColMinW       = 200.0
 	monoMaxCharFactor = 2.0 // conservative upper-bound px/byte factor for lazy resize check
@@ -315,19 +315,17 @@ func (p *JSONPane) rowJSON(i int64) []byte {
 	return results.AppendRowJSON(nil, p.grid.Fields(), row)
 }
 
-// rowIndented is one row as an indented JSON object.
-func (p *JSONPane) rowIndented(i int64) string {
-	row, err := p.grid.Row(i)
-	if err != nil {
-		return ""
-	}
-
+// copyRow copies row i in form, built off the main thread, laid out at
+// the width the inspector shows rows at.
+func (p *JSONPane) copyRow(form app.RowCopy, i int64) {
 	cols := results.DefaultColumns
 	if p.s != nil && p.s.Inspector != nil {
-		cols = p.s.Inspector.JSONColumns() // the width the inspector shows rows at
+		cols = p.s.Inspector.JSONColumns()
 	}
 
-	return string(results.IndentRowJSON(p.grid.Fields(), row, cols))
+	if row, err := p.grid.Row(i); err == nil {
+		copyRowLater(p.s.main, p.s.notify, form, p.grid.Fields(), row, cols)
+	}
 }
 
 func (p *JSONPane) inspect(i int) {
@@ -362,7 +360,7 @@ func (p *JSONPane) copyAll() {
 		b = append(append(b, p.rowJSON(i)...), '\n')
 
 		if len(b) > copyAllCap {
-			p.s.status("Copy All stopped at " + app.Count(uint64(i+1)) + " rows (16 MiB); use Export for the full result.")
+			p.s.status("Copy All stopped at " + app.Count(uint64(i+1)) + " rows (" + app.MaxCopyLabel + "); use Export for the full result.")
 			appkit.CopyToPasteboard(string(b))
 
 			return
@@ -381,7 +379,8 @@ func (p *JSONPane) menu(row int, _ string) []appkit.MenuItem {
 
 	if row >= 0 {
 		items = append([]appkit.MenuItem{
-			{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.rowIndented(int64(row))) }},
+			{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, int64(row)) }},
+			{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, int64(row)) }},
 			{Title: "Inspect Row", Symbol: "info.circle", Run: func() { p.inspect(row) }},
 			{},
 		}, items...)

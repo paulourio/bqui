@@ -24,7 +24,19 @@ type rowJSONState struct {
 	cols      int         // the layout width ([ui.results] json_width)
 
 	row *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
+	// copied is what the copy button copies while a row is shown. Unlike
+	// row it outlives ForgetRow: the row is still on show.
+	copied *inspectedRow
 }
+
+// The copy button's icon and tooltips.
+var copyIcon = appkit.Icon{Symbol: "doc.on.doc"}
+
+const (
+	copyIDTip      = "Copy ID"
+	copyRowTip     = "Copy Row"
+	copyRowJSONTip = "Copy Row as Indented JSON"
+)
 
 // inspectedRow is the shown row, kept so a bottom tab switch can show it
 // the other way.
@@ -99,6 +111,7 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields · JSON")
 	p.setActions(app.ObjectInfo{}, "")
 	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, asJSON: true}
+	p.showRowCopy()
 
 	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row, cols: p.rj.cols}
 	if !p.rj.busy {
@@ -137,6 +150,48 @@ func (p *InspectorPane) SyncRowForm(asJSON bool) {
 // ForgetRow stops the shown row from following the bottom tab (its
 // result was replaced); the inspector keeps showing it.
 func (p *InspectorPane) ForgetRow() { p.rj.row = nil }
+
+// showRowCopy shows the copy button for the row just set in p.rj.row
+// (after setActions, which hides it).
+func (p *InspectorPane) showRowCopy() {
+	p.rj.copied = p.rj.row
+
+	tip := copyRowTip
+	if p.rj.row.asJSON {
+		tip = copyRowJSONTip
+	}
+
+	appkit.SetIconTip(p.copyButton, copyIcon, tip)
+	appkit.SetHidden(p.copyButton, false)
+}
+
+// copyShown is the copy button's action: the object's ID, or the shown
+// row as its value lines or as indented JSON, whichever the inspector
+// shows. A row is copied whole, built off the main thread, up to
+// app.MaxCopyBytes.
+func (p *InspectorPane) copyShown() {
+	r := p.rj.copied
+	if r == nil {
+		appkit.CopyToPasteboard(p.copyText)
+
+		return
+	}
+
+	form := app.CopyRowValues
+	if r.asJSON {
+		form = app.CopyRowIndented
+	}
+
+	copyRowLater(p.s.main, p.s.notify, form, r.fields, r.row, p.rj.cols)
+}
+
+// CopyTip returns the copy button's tooltip (smoke checks).
+func (p *InspectorPane) CopyTip() string {
+	return objc.GoString(objc.Msg(p.copyButton, "toolTip"))
+}
+
+// ClickCopy runs the copy button's action (smoke checks).
+func (p *InspectorPane) ClickCopy() { p.copyShown() }
 
 // startRowJSON builds the waiting request in a goroutine (main thread).
 func (p *InspectorPane) startRowJSON() {

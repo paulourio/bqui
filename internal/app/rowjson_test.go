@@ -134,3 +134,55 @@ func TestShownRowJSONInvalidUTF8Cap(t *testing.T) {
 
 	checkSpans(t, v)
 }
+
+func TestCopyRowForms(t *testing.T) {
+	row := []any{int64(7), []any{"Ana", nil}, []any{"a", "b"}}
+
+	for _, c := range []struct {
+		form RowCopy
+		want string
+	}{
+		{CopyRowJSON, string(results.AppendRowJSON(nil, rowJSONFields, row))},
+		{CopyRowIndented, string(results.IndentRowJSON(rowJSONFields, row, testCols))},
+		{CopyRowValues, "id\t7\nuser.name\tAna\nuser.tier\tnull\ntags[0]\ta\ntags[1]\tb\n"},
+	} {
+		if text, msg := CopyRow(c.form, rowJSONFields, row, testCols); text != c.want || msg != "" {
+			t.Errorf("form %d: %q, message %q", c.form, text, msg)
+		}
+	}
+}
+
+// Each form copies at its limit and refuses one byte past it, naming the
+// limit and pointing to Export.
+func TestCopyRowLimit(t *testing.T) {
+	row := []any{int64(7), []any{"Ana", nil}, []any{"a", "b"}}
+
+	for _, form := range []RowCopy{CopyRowJSON, CopyRowIndented, CopyRowValues} {
+		whole, _ := CopyRow(form, rowJSONFields, row, testCols)
+
+		if text, msg := copyRow(form, rowJSONFields, row, testCols, len(whole), "the limit"); text != whole || msg != "" {
+			t.Errorf("form %d at the limit: %q, message %q", form, text, msg)
+		}
+
+		text, msg := copyRow(form, rowJSONFields, row, testCols, len(whole)-1, "LIMIT")
+		if text != "" || !strings.Contains(msg, "LIMIT") || !strings.Contains(msg, "Export") {
+			t.Errorf("form %d past the limit: %q, message %q", form, text, msg)
+		}
+	}
+}
+
+// The real cap, crossed by one byte with a control at it.
+func TestCopyRowMaxCopyBytes(t *testing.T) {
+	fields := []results.Field{{Name: "s", Type: results.TypeString}}
+	frame := len(results.AppendRowJSON(nil, fields, []any{""}))
+
+	at := []any{strings.Repeat("x", MaxCopyBytes-frame)}
+	if text, msg := CopyRow(CopyRowJSON, fields, at, testCols); len(text) != MaxCopyBytes || msg != "" {
+		t.Errorf("at the cap: %d bytes, message %q", len(text), msg)
+	}
+
+	over := []any{strings.Repeat("x", MaxCopyBytes-frame+1)}
+	if text, msg := CopyRow(CopyRowJSON, fields, over, testCols); text != "" || !strings.Contains(msg, MaxCopyLabel) {
+		t.Errorf("over the cap: %d bytes, message %q", len(text), msg)
+	}
+}

@@ -31,6 +31,11 @@ type jsonRowResult struct {
 	KeyColor    objc.ID // inspector color at the first key
 	WantColor   objc.ID // the JSON view's key color
 	HasColors   bool
+
+	// The inspector's copy button: its tooltip and what it copied, for
+	// the row as JSON and as a value tree.
+	JSONTip, JSONCopy string
+	TreeTip, TreeCopy string
 }
 
 // jsonRowFlow selects order 4 (row 3) in the JSON view, moves down with
@@ -64,6 +69,8 @@ func jsonRowFlow(s *ui.Shell) jsonRowResult {
 		r.KeyColor, r.WantColor = s.Inspector.RowJSONView().ColorAt(4), s.JSON.KeyColor()
 	})
 
+	r.JSONTip, r.JSONCopy = inspectorCopy(s, func(text string) bool { return text == r.Want && r.Want != "" })
+
 	onMain(func() {
 		objc.Msg(s.Window, "makeFirstResponder:", s.JSON.Table.View)
 		appkit.SendKey(s.Window, keyDownArrow, downArrowChars)
@@ -79,11 +86,28 @@ func jsonRowFlow(s *ui.Shell) jsonRowResult {
 		r.TreeTitle = s.Inspector.Current().Name
 	})
 
+	r.TreeTip, r.TreeCopy = inspectorCopy(s, func(text string) bool { return strings.HasPrefix(text, "order_id\t5\n") })
+
 	onMain(func() { s.SelectTab(ui.TabJSON) })
 	waitMain(loadTimeout, isOrder("5"))
 	onMain(func() { r.BackJSON = s.Inspector.RowJSONText() })
 
 	return r
+}
+
+// inspectorCopy clicks the inspector's copy button and waits until the
+// pasteboard holds what done accepts (the copy is built off the main
+// thread). It returns the button's tooltip and the pasteboard's text.
+func inspectorCopy(s *ui.Shell, done func(string) bool) (tip, text string) {
+	onMain(func() {
+		appkit.CopyToPasteboard("-smoke-marker-")
+		tip = s.Inspector.CopyTip()
+		s.Inspector.ClickCopy()
+	})
+	waitMain(loadTimeout, func() bool { return done(appkit.PasteboardString()) })
+	onMain(func() { text = appkit.PasteboardString() })
+
+	return tip, text
 }
 
 func jsonRowChecks(rep *Report, r jsonRowResult) {
@@ -96,4 +120,8 @@ func jsonRowChecks(rep *Report, r jsonRowResult) {
 		"Results: tree %v (%d rows, %q); JSON again: %.30q", r.TreeShown, r.TreeRows, r.TreeTitle, r.BackJSON)
 	rep.check("inspector-json-row-colors", !r.HasColors || r.KeyColor == r.WantColor,
 		"first key colored %v, want %v (theme colors %v)", r.KeyColor, r.WantColor, r.HasColors)
+	rep.check("inspector-copy-row-json", r.JSONTip == "Copy Row as Indented JSON" && r.JSONCopy == r.Want,
+		"tooltip %q, copied %.40q, want %.40q", r.JSONTip, r.JSONCopy, r.Want)
+	rep.check("inspector-copy-row-values", r.TreeTip == "Copy Row" && strings.HasPrefix(r.TreeCopy, "order_id\t5\n"),
+		"tooltip %q, copied %.40q", r.TreeTip, r.TreeCopy)
 }

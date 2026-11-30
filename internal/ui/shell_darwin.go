@@ -249,6 +249,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
+	s.Results.Notify = s.notify
 	s.JSON = newJSONPane(s)
 	s.Plan = newPlanPane(s)
 	s.Graph = newGraphPane(s)

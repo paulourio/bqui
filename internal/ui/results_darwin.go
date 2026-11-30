@@ -48,6 +48,9 @@ type ResultsPane struct {
 	// OnZoomScroll receives a ⌘-scroll over the grid in points (positive
 	// zooms in).
 	OnZoomScroll func(dy float64)
+	// Notify shows an app message, such as why a copy was refused (nil:
+	// dropped).
+	Notify func(string)
 
 	status, empty objc.ID
 
@@ -61,7 +64,7 @@ type ResultsPane struct {
 	fontSize float64
 
 	post     func(func()) // the window's main-thread dispatch (Shell.main)
-	jsonCols int          // Copy Row as JSON's layout width ([ui.results] json_width)
+	jsonCols int          // Copy Row as Indented JSON's layout width ([ui.results] json_width)
 	ticking  bool
 	asking   bool // a FetchMore is queued
 	problem  bool // the banner shows an app error (ShowProblem), not the run's
@@ -749,28 +752,44 @@ func (p *ResultsPane) copyNDJSON(lines []int) string {
 	return string(b)
 }
 
-// copyRowJSON renders the logical row behind line as one indented JSON
-// object.
-func (p *ResultsPane) copyRowJSON(line int) string {
+// lineRow returns the logical row behind visual line.
+func (p *ResultsPane) lineRow(line int) ([]any, bool) {
 	if p.grid == nil {
-		return ""
+		return nil, false
 	}
 
 	pos, err := p.grid.Locate(int64(line))
 	if err != nil {
-		return ""
+		return nil, false
 	}
 
 	row, err := p.grid.Row(pos.Row)
-	if err != nil {
+
+	return row, err == nil
+}
+
+// copyRow copies the logical row behind line in form, built off the main
+// thread; a refused copy (past app.MaxCopyBytes) goes to Notify.
+func (p *ResultsPane) copyRow(form app.RowCopy, line int) {
+	if row, ok := p.lineRow(line); ok {
+		copyRowLater(p.post, p.Notify, form, p.grid.Fields(), row, p.jsonCols)
+	}
+}
+
+// rowCopyText is what copyRow copies for line, built at once (smoke).
+func (p *ResultsPane) rowCopyText(form app.RowCopy, line int) string {
+	row, ok := p.lineRow(line)
+	if !ok {
 		return ""
 	}
 
-	return string(results.IndentRowJSON(p.grid.Fields(), row, p.jsonCols))
+	text, _ := app.CopyRow(form, p.grid.Fields(), row, p.jsonCols)
+
+	return text
 }
 
-// SetJSONColumns sets Copy Row as JSON's layout width ([ui.results]
-// json_width).
+// SetJSONColumns sets Copy Row as Indented JSON's layout width
+// ([ui.results] json_width).
 func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 
 // CopyText returns what a results context-menu item copies for line, with
@@ -778,12 +797,28 @@ func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 func (p *ResultsPane) CopyText(title string, line int, lines []int) (string, bool) {
 	switch title {
 	case "Copy Row as JSON":
-		return p.copyRowJSON(line), p.hasMenuItem(line, title)
+		return p.rowCopyText(app.CopyRowJSON, line), p.hasMenuItem(line, title)
+	case "Copy Row as Indented JSON":
+		return p.rowCopyText(app.CopyRowIndented, line), p.hasMenuItem(line, title)
 	case "Copy Rows as NDJSON":
 		return p.copyNDJSON(lines), p.hasMenuItem(line, title)
 	}
 
 	return "", false
+}
+
+// RunMenuItem runs the context-menu item titled title for line, as a
+// click on it would; false when the menu lacks it (smoke checks).
+func (p *ResultsPane) RunMenuItem(title string, line int) bool {
+	for _, it := range p.menu(line, "") {
+		if it.Title == title && it.Run != nil {
+			it.Run()
+
+			return true
+		}
+	}
+
+	return false
 }
 
 func (p *ResultsPane) hasMenuItem(line int, title string) bool {
@@ -810,7 +845,8 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit},
 		{},
 		{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(p.copyLines(lines)) }},
-		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyRowJSON(row)) }},
+		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
+		{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
 		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyNDJSON(lines)) }},
 	}
 
