@@ -16,19 +16,17 @@ import (
 
 // Plot geometry, in points.
 const (
-	chartMinLeft     = 40.0  // left margin before Y labels are measured
-	chartRight       = 18.0  // right margin
-	chartTop         = 8.0   // above the legend
-	chartLabelGap    = 6.0   // between axis labels and the plot
-	chartLegendRow   = 18.0  // one legend row
-	chartLegendRows  = 2     // legend rows at most
-	chartLegendName  = 200.0 // longest legend name
-	chartLegendGap   = 14.0  // between legend entries
-	chartSwatch      = 10.0
-	chartLineWidth   = 1.5
-	chartCasingWidth = chartLineWidth + 1 // a line's edge under it: 0.5 pt a side
-	chartFontSize    = 10.5
-	chartMinPlot     = 40.0 // narrower or lower: no plot
+	chartMinLeft    = 40.0  // left margin before Y labels are measured
+	chartRight      = 18.0  // right margin
+	chartTop        = 8.0   // above the legend
+	chartLabelGap   = 6.0   // between axis labels and the plot
+	chartLegendRow  = 18.0  // one legend row
+	chartLegendRows = 2     // legend rows at most
+	chartLegendName = 200.0 // longest legend name
+	chartLegendGap  = 14.0  // between legend entries
+	chartSwatch     = 10.0
+	chartFontSize   = 10.5
+	chartMinPlot    = 40.0 // narrower or lower: no plot
 )
 
 // chartLook is the pane's resolved colours and fonts (retained), from the
@@ -479,6 +477,7 @@ func (p *ChartPane) drawLines(c *chartdata.Chart, l chartLayout) {
 		}
 
 		k := i % len(p.look.fill)
+		casing, fill := lineWidths(p.look.series[k].HasEdge)
 
 		for _, seg := range line.Segments {
 			pts = pts[:0]
@@ -487,14 +486,14 @@ func (p *ChartPane) drawLines(c *chartdata.Chart, l chartLayout) {
 			}
 
 			if len(pts) == 1 { // a lone point: a dot
-				appkit.FillCircle(pts[0], chartLineWidth*1.5, p.look.fill[k])
+				appkit.FillCircle(pts[0], chartLoneRadius, p.look.fill[k])
 			}
 
-			if p.look.series[k].HasEdge {
-				appkit.StrokePolyline(pts, chartCasingWidth, p.look.edge[k], nil)
+			if casing > 0 {
+				appkit.StrokePolyline(pts, casing, p.look.edge[k], nil)
 			}
 
-			appkit.StrokePolyline(pts, chartLineWidth, p.look.fill[k], nil)
+			appkit.StrokePolyline(pts, fill, p.look.fill[k], nil)
 			p.frame.Points += len(pts)
 		}
 	}
