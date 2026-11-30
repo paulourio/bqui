@@ -16,12 +16,16 @@ const MaxSeparatorBytes = 8
 // the grouping separator and the grouping sizes. Primary is the size of
 // the group next to the decimal point, Secondary the size of every group
 // further left (0 means Primary): en-US groups 3 and 3, hi-IN 3 and 2
-// ("1,23,45,678.9"). The zero value is invalid; EnUS is the default.
+// ("1,23,45,678.9"). Currency and CurrencyNeg lay out currency amounts
+// (see Affixes); their zero values are the en-US layout. The zero Locale
+// is invalid; EnUS is the default.
 type Locale struct {
-	Decimal   string
-	Group     string
-	Primary   int
-	Secondary int
+	Decimal     string
+	Group       string
+	Primary     int
+	Secondary   int
+	Currency    Affixes
+	CurrencyNeg Affixes
 }
 
 // EnUS is the locale Format uses: "1,234.5".
@@ -46,6 +50,17 @@ func (l Locale) Validate() error {
 
 	if l.Primary < 1 || l.Primary > 9 || l.Secondary < 0 || l.Secondary > 9 {
 		return fmt.Errorf("%w: grouping sizes %d and %d are outside 1–9", ErrSpec, l.Primary, l.Secondary)
+	}
+
+	for _, a := range [...]Affixes{l.Currency, l.CurrencyNeg} {
+		if err := a.validate(); err != nil {
+			return err
+		}
+	}
+
+	// A negative layout must mark the sign, or -5 would read as 5.
+	if n := l.CurrencyNeg; n != (Affixes{}) && !strings.ContainsAny(n.Prefix+n.Suffix, "-(") {
+		return fmt.Errorf("%w: negative currency layout %q %q has no sign", ErrSpec, n.Prefix, n.Suffix)
 	}
 
 	return nil

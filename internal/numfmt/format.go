@@ -107,13 +107,13 @@ func (s Spec) currency(d decimal) (string, bool) {
 	}
 
 	r := d.round(dec)
-	sym := s.symbol
+	body := s.pos(r, dec, dec)
 
-	if isCode(sym) {
-		sym += " "
+	if r.negative() && s.neg == Minus {
+		return s.loc.currencyNeg().layout(s.symbol, body), false // the pattern holds the sign
 	}
 
-	return sym + s.pos(r, dec, dec), r.negative()
+	return s.loc.currency().layout(s.symbol, body), r.negative()
 }
 
 // pos renders |d| in positional notation with s's locale and grouping;

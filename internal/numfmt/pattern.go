@@ -1,0 +1,199 @@
+package numfmt
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// MaxPatternBytes caps a number pattern given to ParseLocale and each
+// affix of a Locale.
+const MaxPatternBytes = 64
+
+// currencySign is the placeholder for the currency symbol in patterns
+// and affixes.
+const currencySign = "¤"
+
+// Affixes is the text around a currency amount: Prefix and Suffix, one of
+// which holds the symbol placeholder "¤" exactly once. A negative layout
+// also holds the minus sign ("-¤", or "(¤" and ")"). The zero value is the
+// en-US layout: "¤" before the number, and "-¤" for negatives.
+type Affixes struct {
+	Prefix string
+	Suffix string
+}
+
+var (
+	enUSCurrency    = Affixes{Prefix: currencySign}
+	enUSCurrencyNeg = Affixes{Prefix: "-" + currencySign}
+)
+
+func (a Affixes) validate() error {
+	if a == (Affixes{}) {
+		return nil
+	}
+
+	if len(a.Prefix)+len(a.Suffix) > MaxPatternBytes {
+		return fmt.Errorf("%w: currency affixes of %d bytes exceed %d", ErrSpec, len(a.Prefix)+len(a.Suffix), MaxPatternBytes)
+	}
+
+	if !utf8.ValidString(a.Prefix) || !utf8.ValidString(a.Suffix) {
+		return fmt.Errorf("%w: currency affixes are not UTF-8", ErrSpec)
+	}
+
+	if n := strings.Count(a.Prefix, currencySign) + strings.Count(a.Suffix, currencySign); n != 1 {
+		return fmt.Errorf("%w: currency affixes %q %q hold %d symbols, want 1", ErrSpec, a.Prefix, a.Suffix, n)
+	}
+
+	return nil
+}
+
+func (l Locale) currency() Affixes {
+	if l.Currency == (Affixes{}) {
+		return enUSCurrency
+	}
+
+	return l.Currency
+}
+
+func (l Locale) currencyNeg() Affixes {
+	if l.CurrencyNeg == (Affixes{}) {
+		return enUSCurrencyNeg
+	}
+
+	return l.CurrencyNeg
+}
+
+// layout writes a currency amount: body is the formatted number. An ISO
+// code ("USD") right next to the number gets a space, as en-US writes it.
+func (a Affixes) layout(symbol, body string) string {
+	sym := symbol
+	if isCode(sym) && strings.HasSuffix(a.Prefix, currencySign) {
+		sym += " "
+	}
+
+	pre := strings.Replace(a.Prefix, currencySign, sym, 1)
+
+	sym = symbol
+	if isCode(sym) && strings.HasPrefix(a.Suffix, currencySign) {
+		sym = " " + sym
+	}
+
+	return pre + body + strings.Replace(a.Suffix, currencySign, sym, 1)
+}
+
+// ParseLocale builds a Locale from the decimal and grouping separators
+// and the positive and negative currency patterns of a region, as ICU and
+// NSNumberFormatter write them: "¤#,##0.00", "#,##0.00 ¤", "-¤ #,##0.00",
+// "(¤#,##0.00)", "¤#,##,##0.00". The number part ([#0,.@]) sets the
+// grouping sizes; the text around it becomes the currency affixes, with
+// quoted literals ('...') unquoted and "¤¤" or "¤¤¤" read as one symbol.
+// An empty negative pattern puts "-" before the positive one. Each pattern
+// is capped at MaxPatternBytes; any error wraps ErrSpec.
+func ParseLocale(dec, group, pos, neg string) (Locale, error) {
+	p, err := parsePattern(pos)
+	if err != nil {
+		return Locale{}, err
+	}
+
+	l := Locale{Decimal: dec, Group: group, Primary: p.primary, Secondary: p.secondary, Currency: p.affixes}
+	l.CurrencyNeg = Affixes{Prefix: "-" + p.affixes.Prefix, Suffix: p.affixes.Suffix}
+
+	if neg != "" {
+		n, err := parsePattern(neg)
+		if err != nil {
+			return Locale{}, err
+		}
+
+		l.CurrencyNeg = n.affixes
+	}
+
+	if err := l.Validate(); err != nil {
+		return Locale{}, err
+	}
+
+	return l, nil
+}
+
+type pattern struct {
+	affixes            Affixes
+	primary, secondary int
+}
+
+func isPatternNumber(r rune) bool {
+	return r == '#' || r == '0' || r == ',' || r == '.' || r == '@' || ('1' <= r && r <= '9')
+}
+
+// parsePattern splits one currency pattern into affixes and grouping.
+func parsePattern(s string) (pattern, error) {
+	if len(s) > MaxPatternBytes {
+		return pattern{}, fmt.Errorf("%w: pattern of %d bytes exceeds %d", ErrSpec, len(s), MaxPatternBytes)
+	}
+
+	if !utf8.ValidString(s) {
+		return pattern{}, fmt.Errorf("%w: pattern is not UTF-8", ErrSpec)
+	}
+
+	var pre, num, suf strings.Builder
+
+	part, quoted := &pre, false
+
+	for _, r := range s {
+		switch {
+		case r == '\'':
+			quoted = !quoted
+		case !quoted && isPatternNumber(r) && part != &suf:
+			part = &num
+			num.WriteRune(r)
+		case !quoted && r == ';':
+			return pattern{}, fmt.Errorf("%w: pattern %q has a ';'", ErrSpec, s)
+		default:
+			if part == &num {
+				part = &suf
+			}
+
+			part.WriteRune(r)
+		}
+	}
+
+	if quoted || num.Len() == 0 {
+		return pattern{}, fmt.Errorf("%w: pattern %q has no number part", ErrSpec, s)
+	}
+
+	p := pattern{affixes: Affixes{Prefix: oneSign(pre.String()), Suffix: oneSign(suf.String())}}
+	p.primary, p.secondary = grouping(num.String())
+
+	return p, nil
+}
+
+// oneSign collapses "¤¤" and "¤¤¤" (ISO code, plural name) into "¤".
+func oneSign(s string) string {
+	for strings.Contains(s, currencySign+currencySign) {
+		s = strings.ReplaceAll(s, currencySign+currencySign, currencySign)
+	}
+
+	return s
+}
+
+// grouping reads the grouping sizes of a number pattern's integer part:
+// "#,##0" is 3, "#,##,##0" is 3 then 2. No separator means 3 (grouping
+// itself is the format's choice).
+func grouping(num string) (primary, secondary int) {
+	ip, _, _ := strings.Cut(num, ".")
+	groups := strings.Split(ip, ",")
+
+	if len(groups) < 2 {
+		return 3, 0
+	}
+
+	primary = len(groups[len(groups)-1])
+	if len(groups) > 2 {
+		secondary = len(groups[len(groups)-2])
+	}
+
+	if secondary == primary {
+		secondary = 0
+	}
+
+	return primary, secondary
+}
