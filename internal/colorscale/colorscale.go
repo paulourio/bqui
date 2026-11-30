@@ -1,10 +1,25 @@
-// Package colorscale computes colour scales for numeric values, starting
-// with the statistics a scale is anchored on: min, mean, max and the
-// 10th, 50th and 90th percentiles over a bounded set of values.
+// Package colorscale computes colour scales for numeric values: the
+// statistics a scale is anchored on (min, mean, max and the 10th, 50th and
+// 90th percentiles over a bounded set of values) and the green–yellow–red
+// gradient between three anchors, for light and dark themes.
 //
 // It imports only the standard library and is tested on Linux. Summarize
-// is proportional to its input: call it off the main thread.
+// is proportional to its input: call it off the main thread. A Gradient
+// colours one value in O(1), so a view may call At while drawing.
 package colorscale
+
+// Theme selects colours that read under the theme's text colour
+// (contrast ≥ 4.5:1 with black on Light, white on Dark).
+type Theme uint8
+
+// Themes. Any other value reads as Light.
+const (
+	Light Theme = iota
+	Dark
+)
+
+// RGB is an sRGB colour, components in [0, 1].
+type RGB struct{ R, G, B float64 }
 
 // Mode is how a scale picks its three anchors.
 type Mode uint8
