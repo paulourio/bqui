@@ -93,6 +93,21 @@ func (c *lru[K, V]) get(k K) (V, bool) {
 	return zero, false
 }
 
+// peek is get without refreshing the entry's recency: a reader that only
+// passes through (a chart scan) leaves the eviction order as it was.
+func (c *lru[K, V]) peek(k K) (V, bool) {
+	c.lock()
+	defer c.unlock()
+
+	if e, ok := c.items[k]; ok {
+		return entry[K, V](e).v, true
+	}
+
+	var zero V
+
+	return zero, false
+}
+
 // entry unwraps a list element; only *lruEntry values are ever stored.
 func entry[K comparable, V any](e *list.Element) *lruEntry[K, V] {
 	en, _ := e.Value.(*lruEntry[K, V])
