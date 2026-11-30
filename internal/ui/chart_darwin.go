@@ -585,12 +585,12 @@ func (p *ChartPane) chartNotes(c *chartdata.Chart) []string {
 		}
 	}
 
-	if n := paletteNote(p.palette(), len(c.Series)); n != "" {
-		out = append(out, n)
+	if c.Kind == chartdata.Heatmap { // its rows use the gradient, not the series palette
+		return append(out, p.heatNotes(c)...)
 	}
 
-	if c.Kind == chartdata.Heatmap {
-		out = append(out, p.heatNotes(c)...)
+	if n := paletteNote(p.palette(), len(c.Series)); n != "" {
+		out = append(out, n)
 	}
 
 	return out

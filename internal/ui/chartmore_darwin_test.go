@@ -483,3 +483,36 @@ func TestChartPaneHeatImageFreed(t *testing.T) {
 		t.Fatalf("a line holds the heatmap's image %v, colours %v", held, colours)
 	}
 }
+
+// A heatmap of 100 rows in a colour-blind palette has no colour-blind
+// note: its rows use the gradient. Bars of the same picks do.
+func TestChartPaneHeatmapNoPaletteNote(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	picks := chartdata.Picks{Kind: chartdata.Heatmap, X: "customer.name", Y: []string{"total"}, Breakdown: "order_id"}
+	chartPicked(t, s, picks)
+
+	cb := func() (has bool) {
+		onMain(t, func() {
+			has = slices.ContainsFunc(p.Notes(), func(n string) bool { return strings.Contains(n, "colour-blind") })
+		})
+
+		return has
+	}
+
+	onMain(t, func() { s.SetChartPalette(colorscale.OkabeIto) })
+
+	if cb() {
+		t.Fatal("colour-blind note on a heatmap")
+	}
+
+	var gen int
+
+	picks.Kind = chartdata.Bar
+	onMain(t, func() { _, gen = p.Built(); p.SetPicks(picks) })
+	waitChart(t, "the bars", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	if !cb() { // control: 12 series of bars
+		t.Fatal("no colour-blind note on 12 series of bars")
+	}
+}
