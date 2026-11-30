@@ -522,6 +522,9 @@ func TestJSONPaneLargeNestedRowAndFontResize(t *testing.T) {
 		t.Fatalf("expected >7700-rune nested JSON, got %d runes", gotRunes)
 	}
 
+	// The view shows the first jsonLineRunes runes, then the cut note.
+	wantJSON = cutJSONLine(wantJSON)
+
 	var (
 		resPane  *ResultsPane
 		jsonPane *JSONPane
@@ -555,8 +558,8 @@ func TestJSONPaneLargeNestedRowAndFontResize(t *testing.T) {
 		objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
 
 		if gotLine := jsonPane.Line(0); gotLine != wantJSON {
-			t.Errorf("JSONPane.Line(0) runes = %d, want %d (must not truncate with ellipsis)",
-				utf8.RuneCountInString(gotLine), utf8.RuneCountInString(wantJSON))
+			t.Errorf("JSONPane.Line(0) = %d runes ending %q, want %d runes ending %q",
+				utf8.RuneCountInString(gotLine), tail(gotLine), utf8.RuneCountInString(wantJSON), tail(wantJSON))
 		}
 
 		jsonColIdx := objc.Send[int64](jsonPane.Table.View, "columnWithIdentifier:", objc.String("json"))
@@ -610,6 +613,107 @@ func TestJSONPaneLargeNestedRowAndFontResize(t *testing.T) {
 		wantC1W20 := min(cellW20, colMaxWidth*20.0/defaultGridFontSize)
 		if gotC1W20 := objc.Send[float64](c1Col, "width"); gotC1W20 < wantC1W20 {
 			t.Errorf("font 20 ResultsPane c1 width = %v, want >= %v", gotC1W20, wantC1W20)
+		}
+	})
+}
+
+// cutJSONLine is a whole compact line as the JSON view shows it: the
+// first jsonLineRunes runes, then the cut note.
+func cutJSONLine(full string) string {
+	n := 0
+	for i := range full {
+		if n == jsonLineRunes {
+			return full[:i] + app.LineCutNote(int64(utf8.RuneCountInString(full[i:])))
+		}
+
+		n++
+	}
+
+	return full
+}
+
+// tail is the end of s, for failure messages.
+func tail(s string) string {
+	if r := []rune(s); len(r) > 40 {
+		return string(r[len(r)-40:])
+	}
+
+	return s
+}
+
+// A line of exactly jsonLineRunes runes shows whole; one rune more shows
+// the head and "… 1 more character" in the secondary color, and the JSON
+// colors stop at the cut.
+func TestJSONPaneCutsLongLines(t *testing.T) {
+	fields := []results.Field{{Name: "s", Type: results.TypeString}}
+	frame := len(`{"s":""}`)
+	atCap := strings.Repeat("a", jsonLineRunes-frame)
+	overCap := atCap + "b"
+	far := strings.Repeat("日", 10_000)
+
+	store := &results.MemoryStore{}
+	grid := results.NewGrid(fields, store)
+	results.AppendRows(grid, store, [][]any{{atCap}, {overCap}, {far}})
+
+	onMain(t, func() {
+		jsonPane := newJSONPane(nil)
+		keepView(jsonPane.View)
+
+		key := objc.Retain(appkit.RGB(0.2, 0.4, 0.8, 1.0))
+		str := objc.Retain(appkit.RGB(0.1, 0.6, 0.2, 1.0))
+
+		defer func() {
+			jsonPane.colors = nil
+
+			objc.Release(key)
+			objc.Release(str)
+		}()
+
+		jsonPane.colors = map[results.JSONKind]objc.ID{results.JSONKey: key, results.JSONString: str}
+		jsonPane.Update(app.RunSnapshot{State: app.RunDone, Grid: grid})
+
+		whole := `{"s":"` + atCap + `"}`
+		if got := jsonPane.Line(0); got != whole {
+			t.Errorf("Line(0) = %d runes ending %q, want the whole %d-rune line",
+				utf8.RuneCountInString(got), tail(got), jsonLineRunes)
+		}
+
+		if spans := jsonPane.Cell(0).Spans; len(spans) == 0 || spans[len(spans)-1].Text != "}" {
+			t.Errorf("Line(0) spans = %d, want the line's own closing punctuation last (no note)", len(spans))
+		}
+
+		farMore := int64(utf8.RuneCountInString(far)+frame) - jsonLineRunes
+
+		for i, wantMore := range []int64{1, farMore} {
+			row := i + 1
+			cell := jsonPane.Cell(row)
+			note := app.LineCutNote(wantMore)
+
+			if !strings.HasSuffix(cell.Text, note) || utf8.RuneCountInString(strings.TrimSuffix(cell.Text, note)) != jsonLineRunes {
+				t.Errorf("Line(%d) = %d runes ending %q, want %d runes then %q",
+					row, utf8.RuneCountInString(cell.Text), tail(cell.Text), jsonLineRunes, note)
+
+				continue
+			}
+
+			last := cell.Spans[len(cell.Spans)-1]
+			if last.Text != note || !objc.Send[bool](last.Color, "isEqual:", appkit.SystemColor("secondaryLabelColor")) {
+				t.Errorf("Line(%d) last span = %q in %v, want the note in the secondary color", row, last.Text, last.Color)
+			}
+
+			var head strings.Builder
+
+			for _, sp := range cell.Spans[:len(cell.Spans)-1] {
+				head.WriteString(sp.Text)
+
+				if sp.Color != objc.Nil && sp.Color != key && sp.Color != str {
+					t.Errorf("Line(%d) head span %q has color %v, not a JSON color", row, sp.Text, sp.Color)
+				}
+			}
+
+			if got := head.String(); got+note != cell.Text {
+				t.Errorf("Line(%d) head spans cover %d runes, want %d", row, utf8.RuneCountInString(got), jsonLineRunes)
+			}
 		}
 	})
 }

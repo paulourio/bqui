@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	jsonLineRunes     = 131072           // safety cap on single-line AppKit cell rendering
+	jsonLineRunes     = 4096             // a line shows this many characters, then a note
 	jsonScanLimit     = 2000             // rows scanned on initial/streaming load for peak width
 	copyAllCap        = app.MaxCopyBytes // Copy All as NDJSON stops here (use export)
 	jsonMinWidth      = 600.0
@@ -157,7 +157,7 @@ func (p *JSONPane) sampleWidth(from, to int64) float64 {
 	directEnd := min(to, sampleLines)
 
 	for i := from; i < directEnd; i++ {
-		w = max(w, p.Table.MeasureTextWidth(p.renderedLine(i), true)+colPadding)
+		w = max(w, p.Table.MeasureTextWidth(p.renderedLine(i).text(), true)+colPadding)
 	}
 
 	if to <= directEnd {
@@ -169,7 +169,7 @@ func (p *JSONPane) sampleWidth(from, to int64) float64 {
 	var bestBytes, bestRunes int
 
 	for i := max(from, directEnd); i < to; i++ {
-		text := p.renderedLine(i)
+		text := p.renderedLine(i).text()
 		if len(text) > bestBytes {
 			bestBytes = len(text)
 			bestByteText = text
@@ -273,22 +273,31 @@ func (p *JSONPane) maybeWiden(text string) {
 	}
 }
 
-func (p *JSONPane) renderedLine(i int64) string {
-	text := string(p.rowJSON(i))
-	if len(text) <= jsonLineRunes || utf8.RuneCountInString(text) <= jsonLineRunes {
-		return text
+// jsonLine is a row's JSON as the view shows it: the first jsonLineRunes
+// runes, and how many runes were left out.
+type jsonLine struct {
+	head string
+	more int64
+}
+
+// text is the line as drawn: the head, then the cut note if any.
+func (l jsonLine) text() string {
+	if l.more > 0 {
+		return l.head + app.LineCutNote(l.more)
 	}
 
-	n := 0
-	for idx := range text {
-		if n == jsonLineRunes {
-			return text[:idx] + " …"
-		}
+	return l.head
+}
 
-		n++
+func (p *JSONPane) renderedLine(i int64) jsonLine {
+	row, err := p.grid.Row(i)
+	if err != nil {
+		return jsonLine{}
 	}
 
-	return text
+	head, more := results.RowJSONLine(p.grid.Fields(), row, jsonLineRunes)
+
+	return jsonLine{head: string(head), more: more}
 }
 
 // Rows reports how many rows the JSON view lists (smoke checks).
@@ -414,21 +423,38 @@ func (s jsonSource) CellText(i int, column string) appkit.CellText {
 		sh.Results.requestMore()
 	}
 
-	text := s.p.renderedLine(int64(i))
+	line := s.p.renderedLine(int64(i))
+	text := line.text()
 	s.p.maybeWiden(text)
 
 	c := appkit.CellText{Text: text, Mono: true}
 
-	if colors := s.p.colors; colors != nil {
-		spans := results.JSONSpans(text)
-		c.Spans = make([]appkit.Span, 0, len(spans))
-
-		for _, sp := range spans {
-			c.Spans = append(c.Spans, appkit.Span{Text: text[sp.Start:sp.End], Color: colors[sp.Kind]})
-		}
+	if colors := s.p.colors; colors != nil || line.more > 0 {
+		c.Spans = jsonSpans(line, colors)
 	}
 
 	return c
+}
+
+// jsonSpans colors a line's head by JSON token (with nil colors, in the
+// label color) and shows the cut note, if any, in the secondary color.
+// The coloring stops at the cut.
+func jsonSpans(line jsonLine, colors map[results.JSONKind]objc.ID) []appkit.Span {
+	spans := results.JSONSpans(line.head)
+	out := make([]appkit.Span, 0, len(spans)+1)
+
+	for _, sp := range spans {
+		out = append(out, appkit.Span{Text: line.head[sp.Start:sp.End], Color: colors[sp.Kind]})
+	}
+
+	if line.more > 0 {
+		out = append(out, appkit.Span{
+			Text:  app.LineCutNote(line.more),
+			Color: appkit.SystemColor("secondaryLabelColor"),
+		})
+	}
+
+	return out
 }
 
 const jsonFetchAhead = 100

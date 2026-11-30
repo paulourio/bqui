@@ -144,6 +144,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	gd := definitionFlow(s)
 	phase("jobs")
 	jb := historyJobDocFlow(s, dir)
+	phase("json lines") // before layout: it restores the orders run
+	jl := jsonLinesFlow(s, dir)
 	phase("layout")
 	ly := layoutFlow(s, dir)
 	phase("menu")
@@ -236,6 +238,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		jobsChecks(rep, js)
 		valueChecks(rep, vs)
 		jsonRowChecks(rep, jr)
+		jsonLinesChecks(rep, jl)
 		planChecks(rep, ps)
 		exportChecks(rep, xs)
 		workspaceChecks(rep, ws)
