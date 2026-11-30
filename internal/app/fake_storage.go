@@ -128,8 +128,9 @@ func fakeOrdersBatch(sc *arrow.Schema, start, n int) (arrow.RecordBatch, error) 
 type FakeStorageStats struct {
 	bqstorage.FakeStats
 	// DecodeRows counts batch decodes into rows (grid chunk cache misses);
-	// LineCounts counts line counts read at ingest.
-	DecodeRows, LineCounts int64
+	// DecodeRecords counts batch decodes into Arrow records (split chunk
+	// misses and exports); LineCounts counts line counts read at ingest.
+	DecodeRows, DecodeRecords, LineCounts int64
 }
 
 // FakeStorage serves fake query results through an in-process Storage
@@ -145,6 +146,7 @@ type FakeStorage struct {
 	maxRows    int
 	offsets    []int64 // batch i is file[offsets[i]:offsets[i+1]]
 	decodeRows atomic.Int64
+	decodeRecs atomic.Int64
 	lineCounts atomic.Int64
 }
 
@@ -250,7 +252,12 @@ func (s *FakeStorage) Opener() StorageOpener {
 
 // Stats returns what the fake storage path did so far.
 func (s *FakeStorage) Stats() FakeStorageStats {
-	return FakeStorageStats{FakeStats: s.fake.Stats(), DecodeRows: s.decodeRows.Load(), LineCounts: s.lineCounts.Load()}
+	return FakeStorageStats{
+		FakeStats:     s.fake.Stats(),
+		DecodeRows:    s.decodeRows.Load(),
+		DecodeRecords: s.decodeRecs.Load(),
+		LineCounts:    s.lineCounts.Load(),
+	}
 }
 
 // Close stops the server and removes the batch file.
@@ -271,7 +278,8 @@ func (s *FakeStorage) Close() error {
 	return err
 }
 
-// countingSession counts row decodes and line counts of a session.
+// countingSession counts row and record decodes and line counts of a
+// session.
 type countingSession struct {
 	StorageSession
 
@@ -282,6 +290,12 @@ func (c countingSession) DecodeRows(fields []results.Field, raw []byte) ([][]any
 	c.s.decodeRows.Add(1)
 
 	return c.StorageSession.DecodeRows(fields, raw)
+}
+
+func (c countingSession) DecodeRecord(raw []byte) (arrow.RecordBatch, error) {
+	c.s.decodeRecs.Add(1)
+
+	return c.StorageSession.DecodeRecord(raw)
 }
 
 // LineCounts forwards to the session's line counter: without it the spill
