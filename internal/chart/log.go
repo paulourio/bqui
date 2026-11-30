@@ -1,0 +1,205 @@
+package chart
+
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/numfmt"
+)
+
+// LogOptions shape a log10 axis.
+type LogOptions struct {
+	Nice   bool        // extend the domain to the enclosing decades
+	Format numfmt.Spec // labels; the zero value is Number
+}
+
+// decadeStrides are the decade strides tried after every decade, up to
+// one wider than float64's 633 decades.
+var decadeStrides = []int{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}
+
+// Log10 lays out a log10 axis over d (d.Min > 0) with ticks at decades,
+// adding 2× and 5× ticks when few decades show and thinning decades
+// (every 2nd, 5th, 10th, …) when their labels do not fit. A domain within
+// a decade, with fewer than two such ticks, gets linear 1-2-5 ticks
+// instead. Axis.Scale has Log set; Axis.Step is the decade stride (1 with
+// the 2× and 5× ticks), or the linear step. Each label is formatted at
+// its own magnitude, so SI labels read "1k", "10k", "1M". A zero-span
+// domain is widened by a decade at each end. A domain with Min ≤ 0, an
+// invalid domain or extent gives no ticks. Cheap and bounded like Linear
+// (MaxFitPasses × MaxTicks labels).
+func Log10(d Domain, sp Space, o LogOptions) Axis {
+	ext, ok := sp.extent()
+	if !ok || !d.valid() || !(d.Min > 0) {
+		return Axis{}
+	}
+
+	lo, hi := prepareLog(d, o.Nice)
+	w0 := max(sp.labelSize(logLabel(o.Format, lo)), sp.labelSize(logLabel(o.Format, hi)))
+
+	return sp.fit(ext, w0, func(n int) layout {
+		l := logLayout(lo, hi, n, o.Format)
+		l.log = true
+
+		return l
+	})
+}
+
+// prepareLog widens a zero-span domain by a decade at each end (as far
+// as float64 allows) and, with nice, extends it to the enclosing decades.
+func prepareLog(d Domain, nice bool) (float64, float64) {
+	lo, hi := d.Min, d.Max
+	if hi-lo <= collapseRel*hi {
+		if l := lo / 10; l > 0 {
+			lo = l
+		}
+
+		hi = min(hi*10, math.MaxFloat64)
+	}
+
+	if !nice {
+		return lo, hi
+	}
+
+	if v := decade(floorDecade(lo)); v > 0 {
+		lo = v
+	}
+
+	k := floorDecade(hi)
+	if decade(k) < hi {
+		k++
+	}
+
+	if v := decade(k); !math.IsInf(v, 0) {
+		hi = v
+	}
+
+	return lo, hi
+}
+
+// decade is 10^k, correctly rounded (0 or +Inf beyond float64).
+func decade(k int) float64 { return step{1, k}.value() }
+
+// floorDecade is the largest k with 10^k ≤ v, for v > 0.
+func floorDecade(v float64) int {
+	k := int(math.Floor(log10(v)))
+	for range 4 { // log10 is off by at most one decade at exact powers
+		switch {
+		case decade(k) > v:
+			k--
+		case decade(k+1) <= v:
+			k++
+		default:
+			return k
+		}
+	}
+
+	return k
+}
+
+// logLayout picks, for a target count n, the densest of: 1-2-5 ticks
+// in every decade, every decade, every 2nd, 5th, 10th, … decade; the
+// first with at most n ticks, or the last that still has a tick.
+func logLayout(lo, hi float64, n int, f numfmt.Spec) layout {
+	if vs, ok := mantissaTicks(lo, hi); ok && len(vs) < 2 {
+		return linearInLog(lo, hi, n, f)
+	} else if ok && len(vs) <= n {
+		return logLabels(lo, hi, vs, 1, f)
+	}
+
+	var (
+		best   []float64
+		stride int
+	)
+
+	for _, s := range decadeStrides {
+		vs, ok := decadeTicks(lo, hi, s)
+		if ok && len(vs) == 0 {
+			break
+		}
+
+		if ok {
+			best, stride = vs, s
+			if len(vs) <= n {
+				break
+			}
+		}
+	}
+
+	return logLabels(lo, hi, best, float64(stride), f)
+}
+
+// mantissaTicks are the values 1, 2 and 5 × 10^k inside [lo, hi]; ok is
+// false when there are more than MaxTicks.
+func mantissaTicks(lo, hi float64) ([]float64, bool) {
+	var vs []float64
+
+	for k := floorDecade(lo); k <= floorDecade(hi); k++ {
+		for _, m := range [...]int64{1, 2, 5} {
+			v := step{m, k}.value()
+			if v < lo || v > hi || (len(vs) > 0 && v <= vs[len(vs)-1]) {
+				continue
+			}
+
+			if len(vs) == MaxTicks {
+				return nil, false
+			}
+
+			vs = append(vs, v)
+		}
+	}
+
+	return vs, true
+}
+
+// decadeTicks are the decades 10^k inside [lo, hi] with k a multiple of
+// s; ok is false when there are more than MaxTicks.
+func decadeTicks(lo, hi float64, s int) ([]float64, bool) {
+	a := floorDecade(lo)
+	if decade(a) < lo {
+		a++
+	}
+
+	a = int(math.Ceil(float64(a)/float64(s))) * s
+
+	var vs []float64
+
+	for k := a; k <= floorDecade(hi); k += s {
+		v := decade(k)
+		if v < lo || v > hi || (len(vs) > 0 && v <= vs[len(vs)-1]) {
+			continue
+		}
+
+		if len(vs) == MaxTicks {
+			return nil, false
+		}
+
+		vs = append(vs, v)
+	}
+
+	return vs, true
+}
+
+// linearInLog is a linear 1-2-5 layout for a domain inside a decade,
+// labelled as Linear labels it.
+func linearInLog(lo, hi float64, n int, f numfmt.Spec) layout {
+	_, _, st, vs := linearLayout(lo, hi, n, false)
+	spec := f.ForTicks(st.value(), hi)
+
+	labels := make([]string, len(vs))
+	for i, v := range vs {
+		labels[i] = label(spec, v)
+	}
+
+	return layout{lo: lo, hi: hi, values: vs, labels: labels, step: st.value()}
+}
+
+func logLabels(lo, hi float64, vs []float64, stride float64, f numfmt.Spec) layout {
+	labels := make([]string, len(vs))
+	for i, v := range vs {
+		labels[i] = logLabel(f, v)
+	}
+
+	return layout{lo: lo, hi: hi, values: vs, labels: labels, step: stride}
+}
+
+// logLabel formats v at its own magnitude.
+func logLabel(f numfmt.Spec, v float64) string { return label(f.ForTicks(v, v), v) }

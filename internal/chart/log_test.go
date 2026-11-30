@@ -2,7 +2,10 @@ package chart
 
 import (
 	"math"
+	"slices"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/numfmt"
 )
 
 func TestScaleLog(t *testing.T) {
@@ -50,4 +53,154 @@ func TestScaleLog(t *testing.T) {
 	if got := (Scale{Domain: Domain{0, 10}, From: 0, To: 100}).Pos(5); got != 50 {
 		t.Errorf("linear Pos(5) = %v, want 50", got)
 	}
+}
+
+func tickValues(a Axis) []float64 {
+	vs := make([]float64, len(a.Ticks))
+	for i, tk := range a.Ticks {
+		vs[i] = tk.Value
+	}
+
+	return vs
+}
+
+func tickLabels(a Axis) []string {
+	ls := make([]string, len(a.Ticks))
+	for i, tk := range a.Ticks {
+		ls[i] = tk.Label
+	}
+
+	return ls
+}
+
+// checkLog asserts the invariants of every log10 axis.
+func checkLog(t *testing.T, a Axis) {
+	t.Helper()
+	checkTicks(t, a)
+	checkLabels(t, a)
+
+	if len(a.Ticks) > 0 && (!a.Scale.Log || !(a.Scale.Domain.Min > 0)) {
+		t.Fatalf("log axis with scale %+v", a.Scale)
+	}
+
+	for _, tk := range a.Ticks {
+		if math.IsNaN(tk.Pos) || math.IsInf(tk.Pos, 0) {
+			t.Fatalf("tick %v at position %v", tk.Value, tk.Pos)
+		}
+	}
+}
+
+func TestLog10Ticks(t *testing.T) {
+	t.Parallel()
+
+	wide := Space{ExtentPx: 2000}
+	cases := []struct {
+		d     Domain
+		sp    Space
+		o     LogOptions
+		want  []float64
+		label []string
+	}{
+		{Domain{1, 1e6}, Space{ExtentPx: 600}, LogOptions{}, []float64{1, 10, 100, 1e3, 1e4, 1e5, 1e6}, []string{"1", "10", "100", "1,000", "10,000", "100,000", "1,000,000"}},
+		{Domain{1, 1e6}, Space{ExtentPx: 600}, LogOptions{Format: numfmt.SI()}, nil, []string{"1", "10", "100", "1k", "10k", "100k", "1M"}},
+		{Domain{2, 40}, wide, LogOptions{}, []float64{2, 5, 10, 20}, nil},
+		{Domain{2, 40}, wide, LogOptions{Nice: true}, []float64{1, 2, 5, 10, 20, 50, 100}, nil},
+		{Domain{0.003, 0.4}, wide, LogOptions{}, []float64{0.005, 0.01, 0.02, 0.05, 0.1, 0.2}, []string{"0.005", "0.01", "0.02", "0.05", "0.1", "0.2"}},
+		// Inside one decade: linear ticks.
+		{Domain{3, 4}, Space{ExtentPx: 600}, LogOptions{}, []float64{3, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4}, nil},
+		// Thinned: every 2nd decade fits on a short axis.
+		{Domain{1, 1e8}, Space{ExtentPx: 200, LabelPx: func(string) float64 { return 20 }}, LogOptions{}, []float64{1, 100, 1e4, 1e6, 1e8}, nil},
+	}
+
+	for _, c := range cases {
+		a := Log10(c.d, c.sp, c.o)
+		checkLog(t, a)
+
+		if c.want != nil && !near(tickValues(a), c.want) {
+			t.Errorf("Log10(%v, %+v) ticks = %v, want %v", c.d, c.o, tickValues(a), c.want)
+		}
+
+		if c.label != nil && !slices.Equal(tickLabels(a), c.label) {
+			t.Errorf("Log10(%v, %+v) labels = %q, want %q", c.d, c.o, tickLabels(a), c.label)
+		}
+	}
+}
+
+func TestLog10Extremes(t *testing.T) {
+	t.Parallel()
+
+	a := Log10(Domain{1e-300, 1e300}, Space{ExtentPx: 800}, LogOptions{})
+	checkLog(t, a)
+
+	if len(a.Ticks) < 2 || a.Step < 2 {
+		t.Errorf("1e-300…1e300: %d ticks, stride %v; want thinned decades", len(a.Ticks), a.Step)
+	}
+
+	for _, d := range []Domain{{5e-324, 1}, {5e-324, math.MaxFloat64}, {5e-324, 5e-324}, {math.MaxFloat64, math.MaxFloat64}, {7, 7}} {
+		for _, nice := range []bool{false, true} {
+			a := Log10(d, Space{ExtentPx: 600}, LogOptions{Nice: nice})
+			checkLog(t, a)
+
+			if len(a.Ticks) == 0 {
+				t.Errorf("Log10(%v, nice %v) has no ticks", d, nice)
+			}
+		}
+	}
+
+	for _, d := range []Domain{{0, 10}, {-1, 10}, {math.NaN(), 10}, {1, math.Inf(1)}, {10, 1}} {
+		if a := Log10(d, Space{ExtentPx: 600}, LogOptions{}); len(a.Ticks) != 0 {
+			t.Errorf("Log10(%v) = %v, want no ticks", d, a.Ticks)
+		}
+	}
+
+	for _, e := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		if a := Log10(Domain{1, 100}, Space{ExtentPx: e}, LogOptions{}); len(a.Ticks) != 0 {
+			t.Errorf("Log10 at extent %v = %v, want no ticks", e, a.Ticks)
+		}
+	}
+}
+
+// TestLog10MaxTicks crosses MaxTicks: 50 decades fit as decades, 51 are
+// thinned.
+func TestLog10MaxTicks(t *testing.T) {
+	t.Parallel()
+
+	sp := Space{ExtentPx: MaxExtentPx, LabelPx: func(string) float64 { return 10 }}
+
+	a := Log10(Domain{1, 1e49}, sp, LogOptions{})
+	checkLog(t, a)
+
+	if len(a.Ticks) != MaxTicks || a.Step != 1 {
+		t.Errorf("50 decades: %d ticks, stride %v; want %d, 1", len(a.Ticks), a.Step, MaxTicks)
+	}
+
+	a = Log10(Domain{1, 1e50}, sp, LogOptions{})
+	checkLog(t, a)
+
+	if len(a.Ticks) > MaxTicks || a.Step != 2 {
+		t.Errorf("51 decades: %d ticks, stride %v; want ≤ %d, 2", len(a.Ticks), a.Step, MaxTicks)
+	}
+}
+
+func FuzzLog10(f *testing.F) {
+	f.Add(1.0, 1e6, 600.0, uint8(0))
+	f.Add(2.0, 40.0, 900.0, uint8(1))
+	f.Add(3.0, 4.0, 300.0, uint8(4))
+	f.Add(1e-300, 1e300, 800.0, uint8(1))
+	f.Add(5e-324, math.MaxFloat64, 100.0, uint8(13))
+	f.Add(7.0, 7.0, 10.0, uint8(9))
+
+	f.Fuzz(func(t *testing.T, lo, hi, extent float64, opts uint8) {
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+
+		formats := []numfmt.Spec{numfmt.Number(), numfmt.Percent(), numfmt.Bytes(numfmt.IEC), numfmt.SI()}
+		a := Log10(Domain{lo, hi}, Space{ExtentPx: extent}, LogOptions{Nice: opts&1 != 0, Format: formats[opts>>2&3]})
+		checkLog(t, a)
+
+		if !(lo > 0) && len(a.Ticks) > 0 {
+			t.Fatalf("ticks on domain from %v", lo)
+		}
+	})
 }

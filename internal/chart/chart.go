@@ -228,6 +228,7 @@ type layout struct {
 	values []float64
 	labels []string
 	step   float64
+	log    bool // values sit on a log10 scale
 }
 
 // targetCount is how many labels of size w fit along ext.
@@ -255,6 +256,7 @@ func (sp Space) fit(ext, w0 float64, lay func(n int) layout) Axis {
 	for range MaxFitPasses {
 		l = lay(n)
 		sc = sp.scale(l.lo, l.hi, ext)
+		sc.Log = l.log
 		room := minSpacing(sc, l.values)
 		need := sp.widest(l.labels) + gap
 
