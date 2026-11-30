@@ -22,7 +22,7 @@ func (s *Shell) newComposeSegment() {
 	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
 	objc.Msg(p, "setBordered:", false)
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
-	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", statusFontSize))
+	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
 	objc.Msg(p, "setToolTip:", objc.String("Compose agent and model. Choose another model or agent here."))
 	appkit.SetAccessibilityLabel(p, "Compose agent and model")

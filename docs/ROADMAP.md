@@ -533,10 +533,10 @@ What had shipped, and where it differed from the plan below:
   - Changes apply live to app appearance, the editor (colors and font size), the grid (font size, null and number colors), JSON syntax colors, and the execution graph heat color.
   - Colors re-resolve when macOS switches between light and dark.
   - The chosen theme persists in settings.
+- **Interface font size** (2026-11-29): `[ui.appearance] font_size` in the user file (Settings ▸ Appearance, 9–24 pt, default 13) scales every text size by `font_size / 13`: sidebar, trees, tabs, tables, labels, the status bar, the editor and the grids. A theme's `editor_size` or `grid_size` keeps its own size (both are now optional, and a duplicated theme no longer pins them), and each pane's zoom stays an offset on top. A change applies live (`appkit.RescaleWindows`). Menus, the window title, the toolbar and the execution graph keep their sizes. See [`settings.md`](settings.md).
 - **Not done:**
   - A preferences window with live preview and in-app color editing; you edit the TOML and use Reload Themes instead.
   - Vibrancy and accent options.
-  - The UI font size.
 
 **Theme model**
 - App appearance: system, light or dark; accent; vibrancy on or off.
@@ -1334,7 +1334,6 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
 - **Themes:**
   - A preferences pane with live preview and in-app color editing.
   - Vibrancy and accent options.
-  - The UI font size.
 - **Saved queries:**
   - Watching the folder with FSEvents.
   - Query parameters in the header.

@@ -105,8 +105,8 @@ func newCellMeasure() cellMeasure {
 	}
 
 	return cellMeasure{
-		regular: dict(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", objc.Send[float64](objc.Cls("NSFont"), "systemFontSize"))),
-		mono:    dict(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0)),
+		regular: dict(uiSystemFont()),
+		mono:    dict(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0)),
 	}
 }
 

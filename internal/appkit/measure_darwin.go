@@ -7,7 +7,7 @@ import "github.com/paulourio/bqui/internal/objc"
 const headerFontSize = 11.0
 
 // headerAttrs is the retained {NSFont: header font} dictionary TextWidth
-// measures headers with (the header font never changes).
+// measures headers with (dropped when the interface size changes).
 var headerAttrs objc.ID
 
 // TextWidth returns the rendered single-line width of text in the grid's
@@ -30,7 +30,7 @@ func textWidthAt(size float64, text string, font TextFont) float64 {
 
 	objc.WithPool(func() {
 		if headerAttrs == objc.Nil {
-			headerAttrs = fontAttributes(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", headerFontSize))
+			headerAttrs = fontAttributes(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(headerFontSize)))
 		}
 
 		w = objc.Send[Size](objc.String(text), "sizeWithAttributes:", headerAttrs).Width

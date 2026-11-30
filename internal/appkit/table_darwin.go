@@ -587,6 +587,7 @@ func (t *Table) SetColumns(cols []TableColumn) {
 		t.colByID[c.ID] = col
 
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
+		fitHeaderCell(objc.Msg(col, "headerCell"))
 
 		if c.ToolTip != "" {
 			objc.Msg(col, "setHeaderToolTip:", objc.String(c.ToolTip))

@@ -8,7 +8,7 @@ func Default() *Theme {
 	return &Theme{
 		Name:       DefaultName,
 		Appearance: System,
-		Fonts:      Fonts{EditorSize: 13, GridSize: 12, Ligatures: new(true)},
+		Fonts:      Fonts{Ligatures: new(true)},
 		Light: Palette{
 			Editor: EditorColors{
 				Background: "#ffffff", Foreground: "#1f1f1f", Selection: "#add6ff",

@@ -68,7 +68,7 @@ func NewBanner() *Banner {
 	b.icon = icon
 
 	b.title = WrappingLabel("", 0)
-	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", 13.0))
+	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", UISize(bannerTitleSize)))
 	objc.Msg(b.title, "setTextColor:", red)
 	UseAutoLayout(b.title)
 
@@ -117,7 +117,7 @@ func wrappingLabel(color string) objc.ID {
 	l := objc.Msg(objc.Cls("NSTextField"), "wrappingLabelWithString:", objc.String(""))
 	objc.Msg(l, "setSelectable:", true)
 	objc.Msg(l, "setTextColor:", SystemColor(color))
-	objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", 12.0))
+	objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(bannerTextSize)))
 	UseAutoLayout(l)
 
 	return l
@@ -138,7 +138,7 @@ func (b *Banner) ShowStyled(title, detail, hint string, warning bool) {
 	objc.Msg(b.View, "setBorderWidth:", 1.0)
 	objc.Msg(b.View, "setFillColor:", objc.Msg(color, "colorWithAlphaComponent:", bannerFill))
 	objc.Msg(b.title, "setTextColor:", color)
-	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", bannerTitleSize))
+	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", UISize(bannerTitleSize)))
 	objc.Msg(b.icon, "setImage:", SymbolImage("exclamationmark.triangle.fill", "Error"))
 	objc.Msg(b.icon, "setContentTintColor:", color)
 
@@ -152,7 +152,7 @@ func (b *Banner) ShowNote(title, detail, hint string) {
 	objc.Msg(b.View, "setBorderWidth:", 0.0)
 	objc.Msg(b.View, "setFillColor:", objc.Msg(SystemColor("labelColor"), "colorWithAlphaComponent:", noteFill))
 	objc.Msg(b.title, "setTextColor:", SystemColor("labelColor"))
-	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:weight:", bannerTitleSize, fontWeightMedium))
+	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:weight:", UISize(bannerTitleSize), fontWeightMedium))
 	objc.Msg(b.icon, "setImage:", SymbolImage("exclamationmark.circle", "Note"))
 	objc.Msg(b.icon, "setContentTintColor:", SystemColor("secondaryLabelColor"))
 
@@ -278,7 +278,7 @@ func setLinkTitle(button objc.ID, title string) {
 	fontKey, colorKey := attributeKeys()
 	underline := constant("NSUnderlineStyleAttributeName", "NSUnderline")
 	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
-		objc.Array(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", bannerTextSize), SystemColor("linkColor"), objc.Number(1)),
+		objc.Array(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(bannerTextSize)), SystemColor("linkColor"), objc.Number(1)),
 		objc.Array(fontKey, colorKey, underline))
 	str := objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(title), attrs)
 	objc.Msg(button, "setAttributedTitle:", str)

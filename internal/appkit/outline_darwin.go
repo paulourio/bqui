@@ -167,6 +167,10 @@ type Outline struct {
 	// the column count); sizing is set while SetColumnWidth resizes one.
 	manual map[string]float64
 	sizing bool
+	// rowStyle0 and rowHeight0 are AppKit's row size style and height,
+	// restored at the default interface size.
+	rowStyle0  int64
+	rowHeight0 float64
 }
 
 const (
@@ -329,6 +333,7 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	for i, c := range cols {
 		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
+		fitHeaderCell(objc.Msg(col, "headerCell"))
 		objc.Msg(col, "setResizingMask:", columnResizeUserAndAuto)
 
 		if c.Width > 0 {
@@ -388,6 +393,14 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	// the scroll view (see NewView).
 	o.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
 	objc.Msg(o.Scroll, "setDocumentView:", o.View)
+
+	o.rowStyle0 = objc.Send[int64](o.View, "rowSizeStyle")
+	o.rowHeight0 = objc.Send[float64](o.View, "rowHeight")
+
+	if uiScaled() {
+		o.applyRowHeight()
+	}
+
 	objc.Release(o.View)
 	objc.Msg(o.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(o.Scroll, "setHasHorizontalScroller:", len(cols) > 1 && !opts.NoHorizontalScroll)
@@ -732,6 +745,8 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 		id += "Auto"
 	}
 
+	id += uiCellTag() // cells built at another interface size keep its font
+
 	cell := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
 	if cell == objc.Nil {
 		cell = newOutlineCellWithBreak(id, hasIcon, c.Wrap, c.CharWrap, auto)
@@ -849,9 +864,9 @@ func textCell(ov objc.ID, c CellText, auto bool) objc.ID {
 		objc.Msg(tf, "setTextColor:", c.Color)
 	}
 
-	font := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", objc.Send[float64](objc.Cls("NSFont"), "systemFontSize"))
+	font := uiSystemFont()
 	if c.Mono {
-		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0)
+		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0)
 	}
 
 	objc.MsgIDs(tf, "setFont:", font)

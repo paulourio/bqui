@@ -89,6 +89,7 @@ func NewApp(opts Options) (*App, error) {
 		a.State = st
 	}
 
+	a.applyUIFontSize() // before the first window: its views take the size
 	a.loadThemes()
 	a.keys.keymap = app.DefaultKeymap()
 	a.newAppCompose()
@@ -246,7 +247,7 @@ func (a *App) ApplyTheme(name string) {
 	}
 
 	objc.Msg(a.NSApp, "setAppearance:", appearance)
-	appkit.SetGridFontSize(t.Fonts.GridSize)
+	appkit.SetGridFontSize(t.Fonts.Grid(appkit.UIFontSize()))
 
 	if a.prefs != nil {
 		a.prefs.setTheme(themePayload(t)) // the Settings window's TOML page
@@ -323,6 +324,8 @@ func (a *App) Flush() error {
 // ApplyUserSettings rereads the user's configuration files into every
 // window (the app became active, or Settings saved).
 func (a *App) ApplyUserSettings() {
+	a.applyUIFontSize()
+
 	for _, s := range a.windows {
 		s.applyUserSettings()
 	}

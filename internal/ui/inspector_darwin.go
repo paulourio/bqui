@@ -27,6 +27,7 @@ const (
 	inspectorCenteredInset          = 16.0
 	charWrapTokenRunes              = 18
 	lineBreakWordWrap        uint64 = 0
+	inspectorTitleSize              = 14.0
 	lineBreakCharWrap        uint64 = 1
 	tableAutoresizingUniform uint64 = 1
 	metadataTimeout                 = 30 * time.Second
@@ -131,7 +132,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	})
 
 	p.title = appkit.WrappingLabel("No selection", 0)
-	objc.Msg(p.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", 14.0))
+	objc.Msg(p.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", appkit.UISize(inspectorTitleSize)))
 	p.subtitle = appkit.WrappingLabel("Select a table, view, routine or model in the explorer.", 0)
 	objc.Msg(p.subtitle, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
 	p.status = appkit.SecondaryLabel("")

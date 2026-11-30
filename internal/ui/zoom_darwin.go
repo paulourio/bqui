@@ -4,6 +4,7 @@ package ui
 
 import (
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -74,17 +75,18 @@ func (s *Shell) zoomEnabled(dir int) bool {
 	return app.ZoomedSize(base, app.StepZoom(base, level, dir)) != app.ZoomedSize(base, level)
 }
 
-// zoomBase is pane p's theme font size (0 before a theme applies).
+// zoomBase is pane p's unzoomed font size: the theme's, else the
+// interface size's (0 before a theme applies).
 func (s *Shell) zoomBase(p app.ZoomPane) float64 {
 	if s.Theme == nil {
 		return 0
 	}
 
 	if p == app.ZoomEditor {
-		return s.Theme.Fonts.EditorSize
+		return s.Theme.Fonts.Editor(appkit.UIFontSize())
 	}
 
-	return s.Theme.Fonts.GridSize
+	return s.Theme.Fonts.Grid(appkit.UIFontSize())
 }
 
 func (s *Shell) stepZoom(p app.ZoomPane, dir int) {

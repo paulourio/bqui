@@ -106,7 +106,7 @@ func measureStringWithFont(text string, font objc.ID) Size {
 	}
 
 	if font == objc.Nil {
-		font = objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", objc.Send[float64](objc.Cls("NSFont"), "systemFontSize"))
+		font = uiSystemFont()
 	}
 
 	fontKey, _ := attributeKeys()

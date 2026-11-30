@@ -18,6 +18,7 @@ func NewPanelWindow(title string, frame Rect) objc.ID {
 func TextField(placeholder string, width float64) objc.ID {
 	f := objc.Msg(objc.Cls("NSTextField"), "textFieldWithString:", objc.String(""))
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
+	FitUIFont(f)
 	UseAutoLayout(f)
 	Activate(EqualConst(Anchor(f, "widthAnchor"), width))
 
@@ -36,6 +37,7 @@ func Button(title string, fn func()) objc.ID {
 		objc.String(title), target, objc.Sel(objc.ActionSelector))
 
 	objc.Own(b, target) // the button keeps its target
+	FitUIFont(b)
 
 	return b
 }
@@ -49,6 +51,7 @@ func PopUp(titles []string, selected int, onChange func(index int)) objc.ID {
 	}
 
 	SelectPopUp(p, selected)
+	FitUIFont(p)
 
 	if onChange != nil {
 		objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { onChange(PopUpIndex(p)) }))
@@ -91,6 +94,7 @@ func Checkbox(title string, on bool, onChange func(on bool)) objc.ID {
 	b = objc.Msg(objc.Cls("NSButton"), "checkboxWithTitle:target:action:", objc.String(title),
 		t, objc.Sel(objc.ActionSelector))
 	objc.Own(b, t)
+	FitUIFont(b)
 	SetChecked(b, on)
 
 	return b

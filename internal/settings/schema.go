@@ -15,6 +15,7 @@ import (
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
+	"github.com/paulourio/bqui/internal/theme"
 )
 
 // KindIntList is a [ui] kind bqconfig does not have: a list of whole numbers,
@@ -126,6 +127,14 @@ const (
 var uiSettings = append(slices.Clone(coreUISettings), composeSettings()...)
 
 var coreUISettings = []Setting{
+	{
+		Path: "ui.appearance.font_size", Title: "Font Size",
+		Description: "Points of the interface text: sidebar, tabs, tables and labels. The editor and the grids follow it unless the theme sets their sizes; zoom (⌘+, ⌘−) adds to it.",
+		Kind:        bqconfig.KindInt, Default: int64(theme.DefaultUIFontSize),
+		Min: new(float64(theme.MinUIFontSize)), Max: new(float64(theme.MaxUIFontSize)),
+		Combine: bqconfig.CombineNearest, UserOnly: true,
+		convert: intRange(int64(theme.MinUIFontSize), int64(theme.MaxUIFontSize)),
+	},
 	uiKey("ui.editor.minimap", "Minimap", "Show a narrow overview of the query beside the editor.",
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.editor.word_wrap", "Word Wrap", "How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded).",

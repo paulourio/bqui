@@ -2,7 +2,11 @@
 
 package appkit
 
-import "github.com/paulourio/bqui/internal/objc"
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
 
 // TabBar is a select-one segmented control: a rounded track split into
 // equal segments, the selected one drawn as a raised pill. Inspector panes
@@ -18,6 +22,7 @@ type TabBar struct {
 	enabled []bool
 	sel     int
 	change  func(int)
+	height  objc.ID // the bar's height constraint
 }
 
 const (
@@ -46,7 +51,8 @@ func NewTabBar(labels []string, onChange func(index int)) *TabBar {
 	objc.Msg(row, "setSpacing:", 0.0)
 	objc.Msg(row, "setDistribution:", int64(stackFillEqually))
 	AddFilling(t.View, row, tabInset)
-	Activate(EqualConst(Anchor(t.View, "heightAnchor"), tabBarHeight))
+	t.height = EqualConst(Anchor(t.View, "heightAnchor"), math.Ceil(UISize(tabBarHeight)))
+	Activate(t.height)
 
 	for _, b := range t.buttons {
 		Activate(Equal(Anchor(b, "heightAnchor"), Anchor(row, "heightAnchor"), 0))
@@ -122,12 +128,19 @@ func (t *TabBar) restyle() {
 		}
 
 		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
-			objc.Array(SystemFont(tabFontSize, weight, false), color, style), objc.Array(fontKey, colorKey, paraKey))
+			objc.Array(UIFont(tabFontSize, weight, false), color, style), objc.Array(fontKey, colorKey, paraKey))
 		title := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(t.labels[i]), attrs), "autorelease")
 		objc.Msg(b, "setAttributedTitle:", title)
 	}
 
 	SetNeedsDisplay(t.View)
+}
+
+// RescaleUI follows a new interface font size: the titles and the bar's
+// height (RescaleView).
+func (t *TabBar) RescaleUI(float64) {
+	objc.Msg(t.height, "setConstant:", math.Ceil(UISize(tabBarHeight)))
+	t.restyle()
 }
 
 // Selected returns the selected tab.

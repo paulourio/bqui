@@ -192,6 +192,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 	zm := zoomFlow(s)
 	phase("doc tables") // after zoom: both end with Reset Layout
 	dt := docTablesFlow(s, dir)
+	phase("ui font size")
+	uf := uiFontFlow(s, dir)
 	phase("compose")
 	cm := composeFlow(s, dir)
 	phase("graph minimap")
@@ -262,6 +264,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		zoomChecks(rep, zm)
 		composeChecks(rep, cm)
 		docTablesChecks(rep, dt)
+		uiFontChecks(rep, uf)
 		minimapChecks(rep, mm)
 		autofitChecks(rep, af)
 		controlsChecks(rep, ctl)

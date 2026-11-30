@@ -139,6 +139,7 @@ type Shell struct {
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
+	tabHeight    objc.ID // the bottom tabs' height constraint
 	tabViews     []objc.ID
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
@@ -557,6 +558,7 @@ func (s *Shell) newProjectPicker() objc.ID {
 	s.projects = objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
 		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false), "autorelease") // see appkit.NewView
 	appkit.UseAutoLayout(s.projects)
+	appkit.FitUIFont(s.projects)
 	appkit.SetCompressionResistance(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetHuggingPriority(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
@@ -642,6 +644,8 @@ func (s *Shell) applyUserSettings() {
 	}
 
 	opts, warnings := app.EditorOptions(cfg.UI)
+	_, sizeWarnings := app.UIFontSize(cfg.UI) // App applies the size
+	warnings = append(warnings, sizeWarnings...)
 	s.Editor.SetOptions(opts)
 	s.refreshTables() // the open query's configuration may set other defaults
 
@@ -774,11 +778,12 @@ func (s *Shell) bottomPane() objc.ID {
 		appkit.AddFilling(content, tv, 0)
 	}
 
+	s.tabHeight = appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight)
 	appkit.Activate(
+		s.tabHeight,
 		appkit.Equal(appkit.Anchor(tabScroll, "topAnchor"), appkit.Anchor(v, "topAnchor"), 6),
 		appkit.Equal(appkit.Anchor(tabScroll, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 10),
 		appkit.Equal(appkit.Anchor(tabScroll, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -10),
-		appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(tabScroll, "bottomAnchor"), 2),
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),

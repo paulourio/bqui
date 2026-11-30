@@ -258,7 +258,7 @@ func themePayload(t *theme.Theme) map[string]any {
 
 	return map[string]any{
 		"light": theme.Monaco(t.Light, false), "dark": theme.Monaco(t.Dark, true),
-		"mode": string(t.Appearance), "fontSize": t.Fonts.EditorSize, "ligatures": lig,
+		"mode": string(t.Appearance), "fontSize": t.Fonts.Editor(appkit.UIFontSize()), "ligatures": lig,
 	}
 }
 

@@ -12,6 +12,23 @@ table below gets the same warning. The Settings window (⌘,) lists every key
 below with its description. The tables are generated from bqui's settings
 schema by `go run ./tools/settingsdoc`.
 
+## `[ui.appearance]`
+
+<!-- generated: ui.appearance -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `font_size` | whole number from 9 to 24 | `13` | Points of the interface text: sidebar, tabs, tables and labels. The editor and the grids follow it unless the theme sets their sizes; zoom (⌘+, ⌘−) adds to it. |
+<!-- end generated -->
+
+The key `font_size` sets every interface text size at once. Each size bqui draws text
+at is designed for 13 points and scales by `font_size / 13`; at 15, for
+example, the 12-point grid text becomes about 13.8 points. A theme's
+`editor_size` or `grid_size` keeps its own size. A pane's zoom level is kept
+as an offset: an editor zoomed by +2 stays 2 points above the new size. Menus,
+the window title and toolbar buttons follow macOS and keep the system size, and
+the execution graph keeps its own. At large sizes the sidebar's Explorer and
+Workbooks switch needs a wider sidebar to show both titles.
+
 ## `[ui.editor]`
 
 <!-- generated: ui.editor -->

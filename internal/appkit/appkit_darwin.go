@@ -73,7 +73,9 @@ const (
 func Label(text string, pointSize float64) objc.ID {
 	l := objc.Msg(objc.Cls("NSTextField"), "labelWithString:", objc.String(text))
 	if pointSize > 0 {
-		objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", pointSize))
+		objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(pointSize)))
+	} else {
+		FitUIFont(l)
 	}
 
 	objc.Msg(l, "setLineBreakMode:", lineBreakByTruncatingTail)
@@ -85,7 +87,9 @@ func Label(text string, pointSize float64) objc.ID {
 func WrappingLabel(text string, pointSize float64) objc.ID {
 	l := objc.Msg(objc.Cls("NSTextField"), "wrappingLabelWithString:", objc.String(text))
 	if pointSize > 0 {
-		objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", pointSize))
+		objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(pointSize)))
+	} else {
+		FitUIFont(l)
 	}
 
 	objc.Msg(l, "setSelectable:", false)

@@ -1,0 +1,90 @@
+//go:build darwin
+
+package ui
+
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// The interface font size, [ui.appearance] font_size in the user file. It
+// is read before the first window opens, so launch builds every view at
+// that size, and again whenever the user settings are reread; a change
+// then moves every open window live. The editor and the grids follow it
+// through the theme (theme.Fonts.Editor and Grid), keeping each pane's zoom
+// offset. Warnings are logged by each window's applyUserSettings.
+
+// applyUIFontSize reads the interface font size and, when it changed,
+// applies it to the open windows.
+func (a *App) applyUIFontSize() {
+	cfg, err := a.opts.Config.ConfigFor("", true)
+	if err != nil {
+		return // the window reports the broken file
+	}
+
+	size, _ := app.UIFontSize(cfg.UI)
+	old := appkit.UIFontSize()
+
+	if !appkit.SetUIFontSize(size) || len(a.windows) == 0 {
+		return
+	}
+
+	appkit.RescaleWindows(old)
+
+	for _, s := range a.windows {
+		s.rescaleUI()
+	}
+
+	if a.prefs != nil {
+		a.prefs.rescaleUI(appkit.UIFontSize() / old)
+	}
+
+	if a.Theme != nil {
+		a.ApplyTheme(a.Theme.Name) // the editor and the grids, at their zoom
+	}
+}
+
+// rescaleUI resizes the window's fixed-height bars to the interface size;
+// appkit.RescaleWindows has resized their text.
+func (s *Shell) rescaleUI() {
+	objc.Msg(s.Bar.height, "setConstant:", math.Ceil(appkit.UISize(statusBarHeight)))
+
+	s.fitBottomTabs(true)
+	objc.Msg(s.tabs.View, "sizeToFit")
+	objc.Msg(s.tabHeight, "setConstant:", objc.Send[appkit.Size](s.tabs.View, "fittingSize").Height)
+}
+
+// rescaleUI resizes the Settings rows built so far: the lists keep them
+// outside the window's view tree while they are scrolled out of sight.
+func (p *prefsWindow) rescaleUI(ratio float64) {
+	for _, v := range []objc.ID{p.macCell, p.agentsCell} {
+		appkit.RescaleView(v, ratio)
+	}
+
+	if p.macCell == objc.Nil {
+		appkit.RescaleView(p.mac, ratio)
+	}
+
+	if p.agentsCell == objc.Nil {
+		appkit.RescaleView(p.agents, ratio)
+	}
+
+	for _, pn := range p.panes {
+		if pn == nil {
+			continue
+		}
+
+		for _, row := range pn.rows {
+			appkit.RescaleView(row.cell, ratio)
+		}
+
+		for _, h := range pn.headers {
+			appkit.RescaleView(h, ratio)
+		}
+
+		pn.list.RefreshHeights()
+	}
+}

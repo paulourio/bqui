@@ -109,7 +109,8 @@ func TestSettingsDocCurrent(t *testing.T) {
 }
 
 func TestRenderDocRequiresEveryTable(t *testing.T) {
-	if _, err := RenderDoc("<!-- generated: ui.editor -->\n<!-- end generated -->\n"); err == nil ||
+	if _, err := RenderDoc("<!-- generated: ui.appearance -->\n<!-- end generated -->\n" +
+		"<!-- generated: ui.editor -->\n<!-- end generated -->\n"); err == nil ||
 		!strings.Contains(err.Error(), "ui.results") {
 		t.Errorf("a missing table: err = %v", err)
 	}

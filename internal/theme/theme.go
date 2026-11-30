@@ -42,11 +42,56 @@ type Theme struct {
 	Path string `toml:"-"`
 }
 
-// Fonts sets font sizes (the editor font family is embedded).
+// Fonts sets font sizes (the editor font family is embedded). A size left
+// at 0 follows the interface font size ([ui.appearance] font_size): see
+// Fonts.Editor and Fonts.Grid.
 type Fonts struct {
-	EditorSize float64 `toml:"editor_size,omitempty"`
+	EditorSize float64 `toml:"editor_size,omitzero"`
 	Ligatures  *bool   `toml:"ligatures,omitempty"`
-	GridSize   float64 `toml:"grid_size,omitempty"`
+	GridSize   float64 `toml:"grid_size,omitzero"`
+}
+
+// Interface font sizes. Every size bqui draws text at is designed for
+// DefaultUIFontSize; Scaled moves it to another interface size.
+const (
+	DefaultUIFontSize = 13.0
+	MinUIFontSize     = 9.0
+	MaxUIFontSize     = 24.0
+
+	defaultEditorSize = 13.0
+	defaultGridSize   = 12.0
+)
+
+// Scaled returns size, designed for DefaultUIFontSize, at the interface
+// font size ui (ui <= 0: DefaultUIFontSize). It does not round: macOS
+// draws fractional sizes, and exact ratios let live views move from one
+// interface size to another without drift.
+func Scaled(size, ui float64) float64 {
+	if ui <= 0 || ui == DefaultUIFontSize {
+		return size
+	}
+
+	return size * ui / DefaultUIFontSize
+}
+
+// Editor is the editor's font size: the theme's own, else the default
+// scaled to the interface font size ui.
+func (f Fonts) Editor(ui float64) float64 {
+	if f.EditorSize > 0 {
+		return f.EditorSize
+	}
+
+	return Scaled(defaultEditorSize, ui)
+}
+
+// Grid is the results grids' font size: the theme's own, else the default
+// scaled to the interface font size ui.
+func (f Fonts) Grid(ui float64) float64 {
+	if f.GridSize > 0 {
+		return f.GridSize
+	}
+
+	return Scaled(defaultGridSize, ui)
 }
 
 // Palette is one appearance's colors. Colors are "#rrggbb" or "#rrggbbaa".
@@ -125,6 +170,10 @@ func (t *Theme) Validate() error {
 		return fmt.Errorf("theme %s: appearance must be system, light or dark, not %q", t.Name, t.Appearance)
 	}
 
+	if t.Fonts.EditorSize < 0 || t.Fonts.GridSize < 0 {
+		return fmt.Errorf("theme %s: font sizes must be positive (or left out to follow the interface size)", t.Name)
+	}
+
 	for _, v := range []struct {
 		name string
 		p    Palette
@@ -199,14 +248,7 @@ func (t *Theme) merge(base *Theme) {
 		t.Appearance = base.Appearance
 	}
 
-	if t.Fonts.EditorSize == 0 {
-		t.Fonts.EditorSize = base.Fonts.EditorSize
-	}
-
-	if t.Fonts.GridSize == 0 {
-		t.Fonts.GridSize = base.Fonts.GridSize
-	}
-
+	// Sizes stay 0 unless set: they follow the interface font size.
 	if t.Fonts.Ligatures == nil {
 		t.Fonts.Ligatures = base.Fonts.Ligatures
 	}

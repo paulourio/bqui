@@ -261,7 +261,7 @@ func restoreZoomCheck(s *ui.Shell, rep *Report) {
 	)
 
 	onMain(func() {
-		z, base, editorBase = s.Zoom(), s.Theme.Fonts.GridSize, s.Theme.Fonts.EditorSize
+		z, base, editorBase = s.Zoom(), s.Theme.Fonts.Grid(appkit.UIFontSize()), s.Theme.Fonts.Editor(appkit.UIFontSize())
 		results, jsonFont = s.Results.Table.FontSize(), s.JSON.Table.FontSize()
 		preview = s.Inspector.PreviewPane().Table.FontSize()
 	})

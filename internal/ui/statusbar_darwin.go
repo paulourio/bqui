@@ -5,6 +5,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ type StatusBar struct {
 	trailing objc.ID
 	cost     objc.ID
 	billing  objc.ID // pull-down: billing project and location
+	height   objc.ID // the bar's height constraint
 
 	line app.StatusLine
 	stop func() bool // stops the expiry timer (nil: none armed)
@@ -105,8 +107,9 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	}
 
 	v := b.View
+	b.height = appkit.EqualConst(appkit.Anchor(v, "heightAnchor"), math.Ceil(appkit.UISize(statusBarHeight)))
 	appkit.Activate(
-		appkit.EqualConst(appkit.Anchor(v, "heightAnchor"), statusBarHeight),
+		b.height,
 		appkit.Equal(appkit.Anchor(sep, "topAnchor"), appkit.Anchor(v, "topAnchor"), 0),
 		appkit.Equal(appkit.Anchor(sep, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(sep, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
@@ -224,7 +227,7 @@ func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
 		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true), "autorelease") // see appkit.NewView
 	objc.Msg(p, "setBordered:", false)
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
-	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", statusFontSize))
+	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
 	objc.Msg(p, "setToolTip:", objc.String("Billing project and location of the next run. Choose another project here; set the location in Settings."))
 

@@ -50,6 +50,7 @@ func matches(r Row, words []string) bool {
 // sections lists the window's sidebar in order; the [ui] ones show only
 // on the User tab.
 var sections = []struct{ key, title string }{
+	{"ui.appearance", "Appearance"},
 	{"ui.editor", "Editor"},
 	{"ui.compose", "Compose"},
 	{"ui.results", "Results"},

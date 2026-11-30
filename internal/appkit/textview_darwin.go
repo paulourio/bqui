@@ -67,7 +67,7 @@ func NewTextView() *TextView {
 
 func monoTextFont() objc.ID {
 	if textViewFont == objc.Nil {
-		textViewFont = objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", monoFontSize, 0.0))
+		textViewFont = objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0))
 	}
 
 	return textViewFont

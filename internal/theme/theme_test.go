@@ -84,7 +84,7 @@ func TestSaveLoadAndList(t *testing.T) {
 		t.Errorf("merged tokens = %+v", mine.Dark.Tokens)
 	}
 
-	if mine.Fonts.EditorSize != 13 || mine.Light.Editor.Background != "#ffffff" {
+	if mine.Fonts.Editor(0) != 13 || mine.Fonts.EditorSize != 0 || mine.Light.Editor.Background != "#ffffff" {
 		t.Errorf("inherited = %+v", mine)
 	}
 
@@ -225,5 +225,60 @@ func TestLoadRefusesOversizedFile(t *testing.T) {
 	themes, errs := List(filepath.Dir(path))
 	if len(errs) != 1 || !errors.Is(errs[0], fsbound.ErrTooLarge) || len(themes) != len(Builtins()) {
 		t.Fatalf("list: %d themes, errs %v", len(themes), errs)
+	}
+}
+
+func TestFontSizesFollowInterface(t *testing.T) {
+	var follow Fonts
+
+	own := Fonts{EditorSize: 16, GridSize: 10}
+
+	for _, c := range []struct {
+		ui, editor, grid float64
+	}{
+		{0, 13, 12},              // unset: the sizes bqui always had
+		{13, 13, 12},             // the default interface size
+		{15, 15, 12.0 * 15 / 13}, // scaled, not rounded
+		{9, 9, 12.0 * 9 / 13},
+		{26, 26, 24},
+	} {
+		if got := follow.Editor(c.ui); got != c.editor {
+			t.Errorf("Editor(%v) = %v, want %v", c.ui, got, c.editor)
+		}
+
+		if got := follow.Grid(c.ui); got != c.grid {
+			t.Errorf("Grid(%v) = %v, want %v", c.ui, got, c.grid)
+		}
+
+		// A theme's own sizes win over the interface size.
+		if own.Editor(c.ui) != 16 || own.Grid(c.ui) != 10 {
+			t.Errorf("own sizes at %v = %v, %v", c.ui, own.Editor(c.ui), own.Grid(c.ui))
+		}
+	}
+}
+
+func TestSavedThemeKeepsFollowing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "copy.toml")
+	copied := Default()
+	copied.Name = "Copy"
+
+	if err := Save(copied, path); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(b), "editor_size") || strings.Contains(string(b), "grid_size") {
+		t.Errorf("a copy of Default pins its font sizes:\n%s", b)
+	}
+
+	bad := Default()
+	bad.Fonts.GridSize = -1
+
+	if bad.Validate() == nil {
+		t.Error("negative grid_size validated")
 	}
 }

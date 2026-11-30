@@ -22,6 +22,7 @@ func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 	s.View = objc.Msg(objc.New("NSSegmentedControl"), "autorelease") // see NewView
 	objc.Msg(s.View, "setSegmentCount:", int64(len(labels)))
 	objc.Msg(s.View, "setTrackingMode:", segmentSwitchTrackingSelectOne)
+	FitUIFont(s.View)
 
 	for i, l := range labels {
 		objc.Msg(s.View, "setLabel:forSegment:", objc.String(l), int64(i))
@@ -42,7 +43,7 @@ func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 func segmentWidth(label string) float64 {
 	const perChar, padding, minWidth = 7.5, 24.0, 64.0
 
-	return max(minWidth, float64(len([]rune(label)))*perChar+padding)
+	return max(minWidth, float64(len([]rune(label)))*UISize(perChar)+padding)
 }
 
 // SetRounded uses the classic rounded style. The automatic style draws no
@@ -129,7 +130,7 @@ func (s *Segmented) SetFont(pointSize float64) {
 		return
 	}
 
-	objc.Msg(s.View, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", pointSize))
+	objc.Msg(s.View, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(pointSize)))
 }
 
 // SizeToFit resizes the segmented control to fit its segments and invalidates
@@ -201,6 +202,7 @@ func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
 	f := objc.Msg(objc.New("NSSearchField"), "autorelease") // see NewView
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	objc.Msg(f, "setSendsSearchStringImmediately:", true)
+	FitUIFont(f)
 	objc.Msg(f, "setTarget:", objc.TargetFor(f, func(sender objc.ID) {
 		onChange(objc.GoString(objc.Msg(sender, "stringValue")))
 	}))
@@ -212,7 +214,7 @@ func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
 // BoldLabel creates a label with the bold system font.
 func BoldLabel(text string, pointSize float64) objc.ID {
 	l := Label(text, 0)
-	objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", pointSize))
+	objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", UISize(pointSize)))
 
 	return l
 }

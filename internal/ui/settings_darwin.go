@@ -27,6 +27,8 @@ const (
 	settingsHeight  = 640.0
 	settingsInset   = 16.0
 	settingsSidebar = 150.0
+	// settingsKeySize is the label keys' monospaced text size.
+	settingsKeySize = 12.0
 	settingsField   = 260.0
 	// maxSettingsWorkbooks bounds the workbooks the Workbook menu lists.
 	maxSettingsWorkbooks = 500
@@ -818,7 +820,7 @@ func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
 
 	for _, l := range labels {
 		key := appkit.Label(l.Key, 0)
-		objc.Msg(key, "setFont:", objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", 12.0, 0.0))
+		objc.Msg(key, "setFont:", objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", appkit.UISize(settingsKeySize), 0.0))
 		appkit.UseAutoLayout(key)
 		appkit.Activate(appkit.EqualConst(appkit.Anchor(key, "widthAnchor"), 150))
 
@@ -840,6 +842,7 @@ func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
 		if l.SetHere && editable {
 			remove := objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:", objc.String("Remove"),
 				target(func(objc.ID) { p.reset(path) }), objc.Sel(objc.ActionSelector))
+			appkit.FitUIFont(remove)
 			appkit.SetIdentifier(remove, "settings-label-remove-"+l.Key)
 			views = append(views, remove)
 		}
@@ -858,6 +861,7 @@ func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
 				p.commit("labels."+k, strings.TrimSpace(appkit.StringValue(newValue)))
 			}
 		}), objc.Sel(objc.ActionSelector))
+	appkit.FitUIFont(add)
 	appkit.SetIdentifier(add, "settings-label-add")
 
 	full := len(labels) >= settings.MaxLabels

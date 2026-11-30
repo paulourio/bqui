@@ -40,7 +40,7 @@ func (a *App) themeFor(name string) *theme.Theme {
 func (s *Shell) applyTheme(t *theme.Theme) {
 	s.Editor.SetTheme(t)
 
-	h := gridRowHeight(t.Fonts.GridSize)
+	h := gridRowHeight(t.Fonts.Grid(appkit.UIFontSize()))
 	s.History.Table.SetRowHeight(h)
 	s.Runs.Table.SetRowHeight(h)
 	// The editor, results and preview: the theme's sizes at their zoom.
