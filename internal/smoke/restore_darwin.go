@@ -167,6 +167,7 @@ func restoreSave(s *ui.Shell, dir string, rep *Report) {
 	_, textAfter, _ := s.Editor.Reports()
 	rep.check("restore-cursor-only-reports", textAfter == textBefore, "cursor moves sent the text %d times", textAfter-textBefore)
 
+	restoreSaveStyles(s, rep)
 	restoreSaveLayout(s, rep, &exp)
 
 	time.Sleep(restoreSettle) // let the view state debounce fire
@@ -358,6 +359,9 @@ func restoreCheck(s *ui.Shell, dir string, rep *Report) {
 	onMain(func() { h, w = s.SplitPositions() })
 	rep.check("restore-splits", math.Abs(h-exp.EditorHeight) <= splitTolerance && math.Abs(w-exp.Inspector) <= splitTolerance,
 		"editor %.0f (want %.0f), inspector %.0f (want %.0f)", h, exp.EditorHeight, w, exp.Inspector)
+
+	// Last: it runs a query and previews a table, which change the panes.
+	restoreStylesCheck(s, rep)
 }
 
 // restorePanes checks the parts every mode but RestoreNone restores.

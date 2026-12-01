@@ -751,6 +751,24 @@ What had shipped, and where it differed from the plan below:
 
 These are pending items, collected from the milestone notes above.
 
+### Open work on branches (2026-11-30)
+
+Work that exists only on local branches, collected when the session scratchpads under /tmp were cleaned up. The plans, reviews and decisions behind it are on the local branch `archive/session-notes-2026-11` (see its README).
+
+- **Copy and export round** (`rv/copy-export`, 13 commits on `329a941`): built but not reviewed. Review it, then merge it onto master.
+  - **Export as a button** (`rv/copy-export-b13-wip`, work in progress): the layout in a narrow window is open (the recommendation: an icon when narrow, the title cut otherwise), and the smoke check `restore-export-button` fails because its seeded job has no rows.
+- **Background colour scales** (`rv/columns` after `5e45d08`, phase 2): built, not reviewed, and with known failures to fix before review.
+  - The smoke checks `results-background` and `results-background-dark` check the wrong thing.
+  - `windows-cycles` regressed after step B4.
+  - `Table.Reload` drops the row selection when a style changes.
+  - The branch also carries 18 charts commits cherry-picked with `-x`; master has them through the charts merge, so rebase phase 2 onto master and drop them.
+- **Sorting** (phase 3 of the columns plan): drafts C1 to C5, never built, are in the archive branch (`results-view-chains/columns-stage-drafts`). Phase 4 (a sort edits the query, initial arrows) is not started.
+- **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
+  - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
+  - A dial stuck on a proxy CONNECT is never closed.
+  - bqlang's token cache gives ADC 5 s, then skips it for 5 minutes in favour of gcloud.
+  - The fault-injection harness (faultproxy and the VM scripts) is in the archive branch (`hang-harness`).
+
 ### Verification still owed
 - **Real Apple silicon** (CI runner or a rental):
   - Scroll FPS, launch time and memory profiles.
@@ -762,6 +780,7 @@ These are pending items, collected from the milestone notes above.
 - **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
 ### Known issues
+- At a large `[ui.appearance] font_size` the sidebar's Explorer and Workbooks switch clips its titles: its segments have fixed widths, so it needs a wider sidebar (documented in settings.md).
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar`, a segmented control it draws itself: a rounded track, a raised pill for the selected tab, and borderless buttons that each fill a whole segment, so a click anywhere in a segment selects it. Check on real hardware whether other bezeled controls there need the same treatment.
 - The darwin/amd64 binary is about 200 MB with `-s -w`: 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself.
   - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
@@ -901,20 +920,34 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
 - **Pre-existing failure: fixed** in bqlang v1.3.0, which pins the test's clock (`3a89803`).
 
 **Deferred follow-ups**
-- **Results:**
-  - Decode chunks off the UI thread, or prefetch them. Cold random scrolling decodes each chunk on its first visit on the main thread, and results larger than the budget miss again on every jump.
-  - Remember the last decoded Arrow record for split storage batches, which would remove the Select All + Copy regression.
-  - Count REST lines without decoding at ingest, and serve raw JSON from the fake backend. The VM `query` phase allocates 49% more than base, but 90% of the extra objects come from the fake backend's re-encoding, which `bq.Client` never runs.
-  - Decode the `jobs.query` first page from raw JSON too.
-  - The REST and Storage fakes format NUMERIC differently (`10.10` against `10.1`), in 12,000 of 270,000 lines of one result. The parity test passes only because its sampled rows avoid them.
-  - The profile's storage decode counter misses the split decode path, so a full read over 50k-row batches reports 0 decodes.
+- **Results: done in the 2026-11-29 round** (branch `rv/results-perf`).
+  - Sources. Host figures come from one `benchstat` run over 6 counts (base `7801b06` against `c384934`, which drops fully read records; benchmarks in the chain's `ab/app/zz_ab_test.go`, results in `ab/out4`). VM figures come from one `make vm-profile` run at `c87718a`, before the record drop and the body cap. Bytes are in MiB throughout; no timing is claimed.
+  - Storage chunks stay Arrow records in the grid cache, and the grid builds rows in blocks of at most 64 when they are read. Once every block is built, the chunk drops its record and holds only its rows.
+    - A cold 48-line viewport on a 10k-row batch costs 3,024 allocations and 1.9 MiB instead of 256,471 and 7.3 MiB.
+    - A random miss in a 100k-row batch costs 1,903 allocations instead of 365,727.
+    - Batches are no longer split, so a full scan of a 100k-row batch decodes the record once instead of 7 times and allocates 72.8 MiB instead of 179.4 MiB.
+    - With 20 fully read batches, random viewports cost what they cost on the base: 554 allocations, 110 MiB of cache, no loads. With 48 batches, which pass the cache budget, they cost 1,821 allocations instead of 154,179.
+    - In the VM, `scroll-random-storage` decodes 49 batches instead of 207 and holds all 50 in 67.5 MiB instead of 23 in 126.5 MiB. The `json-storage` phase decodes none instead of 173.
+  - REST ingest counts lines from the JSON (`RowDecoder.LineCounts`): one 10k-row page costs 274 allocations and 4.5 MiB instead of 246,640 and 10.3 MiB.
+  - The fake backend serves raw pages: 22 allocations and 4.6 MiB per 10k-row page instead of 834,136 and 77.5 MiB. The VM `query` phase allocates 0.30 million objects and 151 MiB instead of 21.9 million and 1,727 MiB.
+  - The `jobs.query` first page stays raw, and only an inline result decodes it: 26,360 allocations and 2.0 MiB for 1,000 nested rows instead of 151,370 and 8.1 MiB.
+  - The fakes format NUMERIC alike, and the parity test compares every line. The decode counter covers record decodes, and profiles report `chunk_loads`.
+  - Every BigQuery REST response body is capped at 128 MiB (`bq.MaxResponseBytes`), through the transport the generated service and the raw requests share: result and tabledata pages, `jobs.query` answers, polls and the metadata calls. A larger body fails with an error that names the limit and points to Export or the Storage Read API; nothing is cut. A `jobs.query` answer that names a job leaves its rows to the destination table instead when Storage is on. Error bodies are cut at 1 MiB.
+  - Regimes that still cost more:
+    - The first read of a block costs about 25 allocations per row. That cost moved from the first decode of the batch to the first time the block is shown. Random viewports over blocks not yet built cost 2,539 allocations and 63.7 KiB instead of 553 and 20.1 KiB, though the base paid for those rows in its warm-up decode.
+    - The big-row probe (at `c384934`) caches the base's bytes plus 48 bytes of block table for every shape. Its peak heap rises 4% for the Storage `wide_sparse` timeline (254 to 265 MiB) and falls for the other nine. Peak heap depends on GC timing, so one run does not settle it.
+    - A Storage run no longer fails on an unused first page that does not fit the schema.
+  - Pending: wall-clock time. CPU pressure (`some avg10`) was between 5 and 15 during the A/B. Measure on an idle host, base `7801b06` against the tip: `make vm-profile PROFILE_ONLY=query,query-storage,scroll-seq-storage,scroll-random-storage,autofit-storage,copy-storage,json-storage`, then the same for `query,scroll-seq,scroll-random,autofit,copy,json`.
+  - Still open: decoding off the UI thread (revisit if `scroll-random-storage` op p95 stays above 16 ms) and raw polls in `waitForResults`.
 - **objc:**
   - Fast paths for float arguments: no hot call site was measured.
   - Own callback trampolines. Callbacks still cost 1 to 3 allocations each through reflection, and the work needs arm64 assembly that cannot run here.
   - A typed `Send` for ID arguments, boxing-free `Table.SelectedRows`, and cached outline `textCell` fonts.
 - **Grid:** `NSTextField` layout and drawing still take about 18% of busy main-thread time while scrolling. A cell-based control was tried and rejected: no pixel or accessibility parity.
-- **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it.
+- **VM targets:** none has a timeout, so a hung app holds the shared VM lock until someone kills it. The target `make vm-test` takes no lock at all, so another worktree's tests can run at the same time: they share the pasteboard and the CPU, and timing tests fail under that load (seen 2026-11-30: `TestChartPaneHeatOverCap`, `TestCopyRowLaterNewestWins`).
 - **Editor:** every change report sends the full document text to Go, about 240 KB per insert at 3,000 statements.
+- **Editor focus after a switch:** `EditorPane.Focus` makes the web view first responder at once and asks the page to focus Monaco through the bridge. After a document switch the page handles that request late and takes the focus back from a view focused in between. In the VM a tree focused right after ⌘1 lost the focus within 600 ms. It affects every path that switches and then focuses the editor (⌘1 to ⌘9, New Query, Open). The `query-slots` smoke flow waits for it before focusing the tree.
+- **Workbook listing bound:** `store.Library.Queries` reads a whole workbook folder with `os.ReadDir`, without a limit, on the main thread. The Workbooks tree reads every workbook this way, and ⌘1 to ⌘9 read the open query's workbook on every press and menu check. It needs an entry cap with a visible note at the cap, as `fsbound` gives folder walks.
 - **bqlang** (v1.3.0 ships three of these; none is re-measured in bqui yet):
   - Cache DocumentSymbols per statement; it is 54% of editor CPU after the fixes. v1.3.0 computes the outline only for changed statements.
   - Compute document cost once per snapshot.
@@ -934,7 +967,7 @@ These come from a user's hands-on testing. Each item must be discussed and agree
   - The likely cause is the replace range: either bqls sends a `textEdit` range that doesn't cover the prefix, or Monaco's word range doesn't match it. A stale document version on the bqls side would also explain the intermittency.
   - A smoke check should type a prefix, accept the suggestion and compare the line text.
   - **Fixed** with bqlang v1.3.0, which gives every completion item a `textEdit` covering the typed word (`bc7d02b`); Monaco 0.57's client applies it. The smoke check `editor-completion-replaces-prefix` types `SEL`, accepts `SELECT` and compares the line (`d5c4fdf`).
-- **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping.
+- **JSON view, long lines don't expand:** a very long line is cut off instead of widening the view or wrapping. **Fixed** (`a6428a6`, `9cb42be`, `9af2824`): the column widens to the lines it shows and scrolls sideways, and a line over 4,096 characters ends in "… N more characters" (see "JSON view round (2026-11-30)").
 - **Editor, stale schema in hover:** after a table's schema changes, the bqls hover still shows the old schema. The app needs a way to refresh the cached metadata, per table and for the whole catalog. bqlang v1.3.0 provides the commands, `bqpls.refreshTable` and `bqpls.refreshCatalog`; bqui still needs the UI (see "bqlang v1.3.0 integration"). **Done** (`6a047a4`): the explorer's Refresh Metadata on a table, and View ▸ Refresh All Table Metadata.
 
 **Requests**
@@ -1029,7 +1062,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - XLSX menu entries (Export Results, Export Table, Open in Excel) and showing `Truncated`. Opening the files in Excel and Numbers on hardware.
   - Format result columns in the grid (zoom is merged now, see below). The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
   - Snapshots: a long write holding the single SQLite connection can push the menu read past 250 ms (writes measured at 2–37 ms). The fix is a read-only pool in `store.DB`. A run keeps up to 16 MiB of its start text until it ends.
-  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
+  - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). **Done** (`1ae032e`, `bba3169`, see "JSON view round (2026-11-30)"). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON copies the whole row with no cap.
 
 **Zoom merge (2026-11-29):** the zoom branch (`worktree-feat+zoom`, 12 commits on `716580d`) is merged on top of the feature round (`b341905`). On the merged tip, `make vm-test`, `make vm-smoke` (219 checks) and `make vm-restore` (36 checks) passed in the VM.
 
@@ -1124,20 +1157,30 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Auto-fit columns again after a zoom, but keep the widths of columns the user sized by hand, scaled by the same factor.
   - Still to decide: whether a trackpad pinch zooms too.
   - The rest of the interface (sidebar, trees, History, inspector, labels) uses fixed font sizes in `internal/appkit` and stays out of scope; zooming it needs one scale factor shared by every font constructor and a way to update views that already exist.
-- **Format result columns** (requested 2026-11-29): right-clicking a column title in the results grid opens Format ›, with:
-  - **Data Size (MiB):** a byte count shown in binary units, for example `1.5 MiB`.
-  - **Currency (R$):** two decimals with the currency symbol, for example `R$ 1.234,56`.
-  - **Quantity:** an integer with thousands separators.
-  - **Percentage:** a ratio times 100 with a `%` sign, for example `0.125` → `12.5%`.
-  - **Compact Number (SI):** SI prefixes, for example `1.2k`, `3.4M`.
-  - **Number:** a fixed number of decimals with separators.
-  - **Round Ratio:** a ratio rounded to a few decimals.
-  - **Affirmative:** a boolean or 0/1 shown as Yes/No.
-  - **Local Time:** a timestamp converted to the Mac's time zone.
-  - **Duration (from ms):** milliseconds shown as `1h 2m 3s`.
-  - A format is for the GUI only: it changes how cells are shown, and exported data always keeps the raw values (decided 2026-11-29). Copying and the inspector keep the raw value too (to confirm). Formatted numbers align right.
-  - Only the formats that suit the column's type are enabled, and a cell whose value can't be formatted shows the raw value.
-  - Still to decide: whether the format is remembered per query and column name, the decimals and units for each format (a submenu, or a setting), whether Currency and the separators follow the Mac's locale, and whether the preview grid and JSON view get the same menu.
+- **Format result columns** (requested 2026-11-29; done 2026-11-30 on branch `rv/columns`): right-clicking a column title in the results grid or the table preview opens a menu with Format ›, Align › and Reset Column.
+  - Format › starts with Default (the raw value) and lists one fixed form per format. Examples are en-US; the Mac's region settings change the separators and the currency layout:
+    - **Data Size:** a byte count in binary units with at most two decimals, trailing zeros dropped, `1572864` → `1.5 MiB`, `512` → `512 B`.
+    - **Currency (R$):** two decimals and the symbol, `1234.5` → `R$1,234.50` (`R$ 1.234,50` on a Brazilian Mac).
+    - **Quantity:** rounded to an integer with separators, `1234.56` → `1,235`.
+    - **Percentage:** times 100 with at most two decimals, `0.125` → `12.5%`.
+    - **Compact (SI):** three significant digits and an SI prefix, `1234567` → `1.23M`.
+    - **Number:** two decimals with separators, `1234.5678` → `1,234.57`.
+    - **Round Ratio:** three decimals without separators, `0.123456` → `0.123` (FLOAT64, NUMERIC and BIGNUMERIC).
+    - **Yes/No:** BOOL, and INT64 0 and 1.
+    - **Local Time:** a TIMESTAMP in the Mac's time zone with the zone's abbreviation, `2024-01-02 00:04:05 UTC` → `2024-01-01 21:04:05 -03`; the fraction shows only when it is not zero.
+    - **Duration (from ms):** milliseconds as units, `3723000` → `1h 02m 03s`.
+  - Each fixed form is one entry of the format table in `internal/colstyle/style.go`. Formats that do not suit the column's type are disabled. A value a format cannot show (NULL, NaN, a 2 in a Yes/No column, a number past `numfmt`'s bounds) shows its raw text.
+  - Separators and the currency layout come from `NSLocale` and `NSNumberFormatter` (`appkit.NumberLocale`) and follow changes to the region settings while bqui runs. The package `numfmt` takes them as a `Locale`, and its `Format` keeps en-US for the charts.
+  - Local Time uses the Mac's time zone and follows changes to it while bqui runs.
+  - Known gaps against the Mac's own formatting: Arabic locales get Latin digits with Arabic separators; locales that group only from five digits (es_ES, pl, pt_PT) still write `1.234`; and the percent sign is never spaced (`12,5%`, where fr_FR writes `12,5 %`).
+  - Align › offers Automatic (numbers right, the rest left), Left, Center and Right, for the cells and the title together.
+  - Reset Column clears the column's format and alignment, and later its background.
+  - Formats are for display only. Copies, exports and the inspector keep the raw value (decided 2026-11-29).
+  - Styles are remembered per query file and column name, and per table for previews, across runs and relaunches (`column_styles`, migrations 22–23, after the charts' 19–21). Results opened from History keep them only while shown, until History jobs know their query file. Reset Interface to Defaults clears them.
+  - Bounds: 256 styled columns per query (setting another drops the oldest), 16 KiB per saved record, 2,000 records (least recently used evicted), records unused for 180 days deleted at launch, and 16 pending writes (past that the status bar says the style was not saved; it still applies). Locale separators are capped at 8 bytes and patterns at 64.
+  - The user accepted these fixed forms, saving preview styles per table and Reset Interface clearing styles (plan D1, D4, D5; 2026-11-30). Each per-format option (decimals, units, currency) becomes an optional field of the saved spec, so adding a submenu needs no migration.
+  - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
+  - Timing: allocations per formatted cell are 13–39 for the numeric formats (`go test -bench FormatterText ./internal/colstyle`). In the test VM a 48-line, 12-column viewport with every column formatted drew in 1.12× the raw time. Wall-clock numbers on Apple silicon are still owed: `go test -run x -bench Formatter -count 10 ./internal/colstyle` on a pinned idle P-core.
 - **Background colour scales for result columns** (requested 2026-11-29): the same column-title menu gains Background ›, with two choices for numeric columns. Both colour cells on a green–yellow–red gradient:
   - **Gradient Percentiles (10-50-90):** green at the 10th percentile, yellow at the median, red at the 90th; values beyond the ends keep the end colours.
   - **Gradient Min-Avg-Max:** green at the minimum, yellow at the mean, red at the maximum.
@@ -1245,6 +1288,43 @@ The open items about the right-hand panel, done together on branch `worktree-fea
   - The rules for the rest of the app's tables are still to be decided together (see "Fit column widths in every table").
 - **Tests:** unit tests for the tiers and copy forms, crossing each bound by one byte with a control at it; darwin tests for the copy button, the newest-copy rule, the plain tier and the fitted lists. Smoke checks: `inspector-copy-row-json`, `inspector-copy-row-values` and `results-copy-row-indented-json`, which runs the menu item through its off-main-thread path. The check `results-copy-row-json` now expects one line.
 
+### JSON view round (2026-11-30)
+
+Two items from the JSON view, done on branch `rv/json-view`: long lines and clicking the selected row again.
+
+- **The cut:** a JSON view row shows at most 4,096 characters of its compact JSON (`jsonLineRunes`). A longer row ends in a note in the secondary label color, such as "… 5,944 more characters". Characters are Unicode code points as shown, so `<`, which the encoder writes as the escape `\u003c`, counts as 6. JSON coloring stops at the cut. The inspector still shows the whole row on click.
+  - `results.RowJSONLine` keeps the first 4,096 runes of `AppendRowJSON`'s output, byte for byte, and only counts the rest. A row with a 64 MiB STRING, BYTES or JSON value allocates under 1 MiB per draw; before, each draw encoded the whole row and cut it at 131,072 runes with no count. A JSON value is checked with `json.Valid` on a read-only view of the string and compacted as it streams; `json.Compact` took 307 MB for a 64 MiB array (found in review).
+- **The width:** the JSON column is as wide as the widest line the table has shown since the result arrived, measured at the current font.
+  - Only the rows a display pass draws are measured, so loading a result does no width work. Those rows widen the column on the next turn of the main loop, with one apply at most.
+  - During a run the width only grows; a new result resets it to 600 pt.
+  - A zoom step or a UI font size change measures the stored widest line again at the new size, so zooming out narrows the column.
+  - Each drawn line is first checked against an arithmetic bound (`appkit.MonoWidth`: exact for ASCII, an upper bound otherwise). CoreText measures only a non-ASCII line that may be wider than the column, and never the stored line again.
+- **Main-thread work:**
+
+  | Event | Before | After |
+  |---|---|---|
+  | First page of a run | 2,000 whole-row encodes, up to 202 CoreText measures of up to 131,072 runes | none |
+  | A row comes into view | whole-row encode; CoreText on most lines over 24 bytes; one posted apply per widening | one pass over the row keeping up to 16 KiB; CoreText only for a non-ASCII line that may be wider; at most one apply posted |
+  | Zoom step or UI font change | 2,000 encodes and up to 202 measures | two measures for the font, one for the stored line |
+  | Click on the selected row | nothing | two AppKit calls; the inspector rebuilds only when it shows something else |
+
+  The VM tests count the encodes and measures: a million-row grid makes none at load, where the old code made 2,000 encodes and 201 measures. No wall-clock gain is claimed. In the VM, a cell request on a new 4,096-character CJK line at 32 pt takes about 0.6 ms (one CoreText measure) and about 0.14 ms once it is the stored line.
+- **Re-click:** clicking the row that is already the only selected one shows it in the inspector again when the inspector shows something else, such as a table from the explorer. When the inspector still shows that row, nothing is rebuilt and it keeps its scroll position.
+  - `appkit.TableOptions.OnReclick` reports a plain single click on the sole selected row, from a `mouseDown:` method on the grid table class. Clicks with ⌘, ⇧, ⌥ or ⌃ and the second click of a double-click are not re-clicks; the first click of a double-click on the selected row is.
+  - The results grid needed no change: it inspects on double-click, which AppKit sends whether or not the selection changes.
+- **Tests:** an oracle test checks `RowJSONLine` against `AppendRowJSON` at every cap on escapes, invalid UTF-8, multibyte runes, BYTES, JSON values and nested repeated records, and on random nested rows (the reviewer's generator), with a fuzz target for each. The bound test crosses 1 MiB with 64 MiB STRING, BYTES and JSON values. VM tests cover the cut and its note, the width rules, the counts above and the re-click rule.
+  - The VM test process cannot become the active app, and AppKit then leaves the selection alone on a click. The re-click tests set the selection themselves; the smoke checks click through AppKit's own selection.
+  - Smoke checks: `json-long-line-cut`; `json-long-line-scroll` and `json-long-line-zoom`, which scroll to the end of a 4,119-character line at Actual Size and at 32 pt and sample the composited window there (`appkit.WindowInk`); the null control `json-long-line-null-ink`; `json-reclick-inspects` with its control `json-reclick-control`; and `results-redoubleclick-inspects`.
+  - With the width and re-click wiring removed from the JSON view (a `GOFLAGS=-overlay` smoke run), the scroll, zoom and re-click checks fail, and so does the older `table-rendered-cells-nested`, which needs the width. Both null controls pass.
+- **Drawing check:** at 32 pt the line is about 79,000 pt wide. The VM, at 1x and without a GPU, draws it to its end, so the fallback that draws long lines in pieces (C-3b) was not needed. On an M4 at 2x the view is twice as many pixels wide; that check is owed on hardware.
+- **`windows-cycles`:** the check failed in 3 of the round's 6 smoke runs, and the same way on chain B's branch without these commits.
+  - The cause: each empty closed window AppKit still keeps holds one replaced main menu, about 40 targets and 19 commands, while the slack allowed for one menu (50 targets, 20 commands). Runs that ended with one kept window grew by about 41 targets and passed; runs with two grew by about 80 and failed.
+  - The fix, `test(smoke): scale window slack by kept windows`, allows one menu per kept window, at least one; `maxLingeringShells` still bounds those windows at two. A leak of three targets per window cycle, added through an overlay, still fails the check.
+  - The JSON smoke flows also restore the focus they found. That turned out not to be the cause, but it keeps the flows from changing the state later flows start from.
+- **Follow-ups:**
+  - History and Runs show a job on selection only, so clicking the selected job again after the inspector showed something else does nothing. Each needs one `OnReclick` line, which would fetch the job from BigQuery again.
+  - Folding in the inspector's indented JSON, with big arrays and objects folded at first (F1), and folding in the JSON view (F2). The user also asked whether that view will need line numbers or virtual rows for very large JSON; decide that with F2.
+  - On an M4 at 2x: run the app with `--smoke-test` and read `json-long-line-scroll` and `json-long-line-zoom` (or scroll a 4,096-character row to its end at 32 pt and look), and time a cell request on a 4,096-character CJK line at 32 pt with `./ui.test -test.run JSONWidthCJKCellCost -test.v`.
 ### GUI state restore (2026-11-27)
 
 The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs four app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, `safe` relaunches after a simulated crash at launch, and `migrate` starts from a layout saved before version 2 (below).

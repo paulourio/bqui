@@ -429,36 +429,22 @@ func decodeRawRows(sc *arrow.Schema, schemaMsg []byte, fields []results.Field) r
 	}
 }
 
-// countingStore counts chunk loads (the Grid calls it under its lock).
-type countingStore struct {
-	results.ChunkStore
-
-	loads int
-}
-
-func (c *countingStore) Load(i int) ([][]any, error) {
-	c.loads++
-
-	return c.ChunkStore.Load(i)
-}
-
-// spillGrid builds a spill-backed grid of the given batches; grid chunks
-// are storage batches.
-func spillGrid(tb testing.TB, batches int) (*results.Grid, *countingStore) {
+// spillGrid builds a grid of the given batches over the app's Storage
+// spill store (newStorageSpill); grid chunks are storage batches.
+func spillGrid(tb testing.TB, batches int) (*results.Grid, *results.SpillStore) {
 	tb.Helper()
 
 	sc, sm, raws := storageFixture(tb, batches, benchBatchRows)
 	fields := storageFields()
 
-	spill, err := results.NewSpillStore(tb.TempDir(), decodeRawRows(sc, sm, fields))
+	spill, err := newStorageSpill(tb.TempDir(), fixtureSession{sc: sc, schemaMsg: sm}, fields)
 	if err != nil {
 		tb.Fatal(err)
 	}
 
 	tb.Cleanup(func() { _ = spill.Close() })
 
-	cs := &countingStore{ChunkStore: spill}
-	g := results.NewGrid(fields, cs)
+	g := results.NewGrid(fields, spill)
 
 	for _, r := range raws {
 		if err := results.AppendSpilled(g, spill, r); err != nil {
@@ -468,7 +454,7 @@ func spillGrid(tb testing.TB, batches int) (*results.Grid, *countingStore) {
 
 	g.Finish(nil)
 
-	return g, cs
+	return g, spill
 }
 
 func TestStorageFixtureDecodes(t *testing.T) {
@@ -601,12 +587,11 @@ func BenchmarkStorageAppendLines(b *testing.B) {
 func benchStorageViewport(b *testing.B, batches int) {
 	b.Helper()
 
-	g, cs := spillGrid(b, batches)
+	g, _ := spillGrid(b, batches)
 	_, lines, _ := g.Size()
 	cols := g.Columns()
 	rng := rand.New(rand.NewPCG(1, 2))
-
-	cs.loads = 0
+	loads := g.ChunkLoads()
 
 	b.ReportAllocs()
 
@@ -614,7 +599,7 @@ func benchStorageViewport(b *testing.B, batches int) {
 		benchSink += viewport(g, cols, rng.Int64N(lines-40), 40)
 	}
 
-	b.ReportMetric(float64(cs.loads)/float64(b.N), "loads/op")
+	b.ReportMetric(float64(g.ChunkLoads()-loads)/float64(b.N), "loads/op")
 
 	st := g.CacheStats()
 	b.ReportMetric(float64(st.ChunkBytes+st.RowBytes)/(1<<20), "cache-MiB")
@@ -627,6 +612,94 @@ func BenchmarkStorageViewport(b *testing.B) { benchStorageViewport(b, 20) }
 // BenchmarkStorageViewportMiss scrolls randomly over 48 x 10k-row batches,
 // more than the chunk cache holds.
 func BenchmarkStorageViewportMiss(b *testing.B) { benchStorageViewport(b, 48) }
+
+// BenchmarkStorageColdViewport draws one 48-line viewport on an uncached
+// 10k-row batch per op: a random jump into a batch the chunk cache does
+// not hold. Each op reads through a fresh grid over the same spill store
+// (building it is not timed).
+func BenchmarkStorageColdViewport(b *testing.B) {
+	g0, spill := spillGrid(b, 1)
+	fields, cols := g0.Fields(), g0.Columns()
+	_, lines, _ := g0.Size()
+
+	counts := make([]int, benchBatchRows)
+	for row := range int64(benchBatchRows) {
+		first, err := g0.FirstLine(row)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		next := lines
+		if row+1 < benchBatchRows {
+			next, _ = g0.FirstLine(row + 1)
+		}
+
+		counts[row] = int(next - first)
+	}
+
+	g0.Release()
+
+	rng := rand.New(rand.NewPCG(5, 6))
+
+	var loads int64
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		b.StopTimer()
+		g := results.NewGrid(fields, spill)
+		g.AddChunk(counts)
+		g.Finish(nil)
+		first := rng.Int64N(lines - 48)
+		b.StartTimer()
+
+		benchSink += viewport(g, cols, first, 48)
+
+		b.StopTimer()
+		loads += g.ChunkLoads()
+		g.Release()
+		b.StartTimer()
+	}
+
+	b.ReportMetric(float64(loads)/float64(b.N), "loads/op")
+}
+
+// BenchmarkStorageCopyLines copies the first 20,001 lines of 3 batches
+// through LineCells per op, as ResultsPane.copyLines does; the chunks stay
+// cached, so after the first op it reads warm chunks.
+func BenchmarkStorageCopyLines(b *testing.B) {
+	g, _ := spillGrid(b, 3)
+	cols := g.Columns()
+
+	var cells []results.Cell
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		var sb strings.Builder
+
+		for line := range int64(20_001) {
+			cells, _, _ = g.LineCells(line, cells)
+
+			for i, cell := range cells {
+				if i > 0 {
+					sb.WriteByte('\t')
+				}
+
+				if cell.Kind == results.Value {
+					sb.WriteString(results.FormatCell(cols[i].Type, cell.V))
+				}
+			}
+
+			sb.WriteByte('\n')
+		}
+
+		benchSink += sb.Len()
+	}
+
+	st := g.CacheStats()
+	b.ReportMetric(float64(st.ChunkBytes)/(1<<20), "chunk-MiB")
+}
 
 // BenchmarkRetainedDecodedChunk reports the heap one decoded 10k-row chunk
 // retains.
@@ -674,7 +747,7 @@ func newHugeBatch(b *testing.B) hugeBatch {
 
 // grid spills and counts the batch as the app does; close removes the
 // spill file.
-func (h hugeBatch) grid(b *testing.B) (g *results.Grid, cs *countingStore, closeFn func()) {
+func (h hugeBatch) grid(b *testing.B) (g *results.Grid, closeFn func()) {
 	b.Helper()
 
 	spill, err := newStorageSpill(b.TempDir(), h.sess, h.fields)
@@ -682,8 +755,7 @@ func (h hugeBatch) grid(b *testing.B) (g *results.Grid, cs *countingStore, close
 		b.Fatal(err)
 	}
 
-	cs = &countingStore{ChunkStore: spill}
-	g = results.NewGrid(h.fields, cs)
+	g = results.NewGrid(h.fields, spill)
 
 	if err := results.AppendSpilled(g, spill, h.raw); err != nil {
 		b.Fatal(err)
@@ -691,21 +763,21 @@ func (h hugeBatch) grid(b *testing.B) (g *results.Grid, cs *countingStore, close
 
 	g.Finish(nil)
 
-	return g, cs, func() { _ = spill.Close() }
+	return g, func() { _ = spill.Close() }
 }
 
 // BenchmarkStorageHugeBatchMiss reads one random cell of a 100k-row batch
 // per op with caching off, so every op is a chunk miss: the worst case of
 // a viewport that crosses into an uncached part of a huge batch.
 func BenchmarkStorageHugeBatchMiss(b *testing.B) {
-	g, cs, closeFn := newHugeBatch(b).grid(b)
+	g, closeFn := newHugeBatch(b).grid(b)
 	defer closeFn()
 
 	g.Release() // no caching: every read loads its chunk
 
 	_, lines, _ := g.Size()
 	rng := rand.New(rand.NewPCG(3, 4))
-	cs.loads = 0
+	loads := g.ChunkLoads()
 
 	b.ReportAllocs()
 
@@ -715,23 +787,22 @@ func BenchmarkStorageHugeBatchMiss(b *testing.B) {
 		}
 	}
 
-	b.ReportMetric(float64(cs.loads)/float64(b.N), "loads/op")
+	b.ReportMetric(float64(g.ChunkLoads()-loads)/float64(b.N), "loads/op")
 }
 
 // BenchmarkStorageHugeBatchScan reads every row of a fresh 100k-row grid
 // in order, as Select All then Copy does (exports of Storage results read
-// Storage, not the grid): the regime that splitting a batch into several
-// chunks makes costlier. Building the grid is not timed.
+// Storage, not the grid). Building the grid is not timed.
 func BenchmarkStorageHugeBatchScan(b *testing.B) {
 	h := newHugeBatch(b)
 
-	var loads int
+	var loads int64
 
 	b.ReportAllocs()
 
 	for b.Loop() {
 		b.StopTimer()
-		g, cs, closeFn := h.grid(b)
+		g, closeFn := h.grid(b)
 		b.StartTimer()
 
 		for row := range int64(hugeBatchRows) {
@@ -741,7 +812,7 @@ func BenchmarkStorageHugeBatchScan(b *testing.B) {
 		}
 
 		b.StopTimer()
-		loads += cs.loads
+		loads += g.ChunkLoads()
 		g.Release()
 		closeFn()
 		b.StartTimer()

@@ -77,7 +77,15 @@ func (s *Shell) restoreLayout() {
 	}
 
 	if l.Results != nil {
-		s.showRun(s.Runner.Reopen(*l.Results))
+		ref := *l.Results
+		run := s.Runner.Reopen(ref)
+		s.showRun(run)
+
+		if ref.JobID == "" { // a previewed table: its own styles
+			s.Results.SetStyleKey(store.ColumnStylesTableKey(ref.Project, ref.Dataset, ref.Table))
+		} else {
+			s.noteResultsFile(run, ref.FileID)
+		}
 	}
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
@@ -161,7 +169,31 @@ func (s *Shell) recordWorkbooksExpansion() {
 
 // recordResults saves the results shown when a run finishes.
 func (s *Shell) recordResults(snap app.RunSnapshot) {
-	if ref, ok := app.ResultsRefOf(snap); ok {
+	if ref, ok := app.ResultsRefOf(snap, s.resultsFileOf(snap.ID)); ok {
 		s.updateUI(func(u *store.UIState) { u.Results = &ref })
 	}
+}
+
+// shownFile is the query file of the run the results pane shows.
+type shownFile struct {
+	run  int
+	file string
+}
+
+// noteResultsFile records the query file of run r, which the results
+// pane shows: an editor run's file, or a restored run's saved one. The
+// results show the column styles saved for that file.
+func (s *Shell) noteResultsFile(r *app.Run, fileID string) {
+	s.resultsFile = shownFile{run: r.Snapshot().ID, file: fileID}
+	s.Results.SetStyleKey(fileID)
+}
+
+// resultsFileOf is the query file of run id when the results pane shows
+// it, "" otherwise (a preview, a History job, Run Again).
+func (s *Shell) resultsFileOf(id int) string {
+	if s.resultsFile.run != id {
+		return ""
+	}
+
+	return s.resultsFile.file
 }

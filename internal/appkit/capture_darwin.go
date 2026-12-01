@@ -96,27 +96,10 @@ func loadCG() {
 // Capturing the app's own windows does not need Screen Recording permission
 // on the macOS versions tested; it fails cleanly where it does.
 func WriteWindowPNG(window objc.ID, path string) error {
-	cgOnce.Do(loadCG)
-
-	if cgWindowListCreateImage == nil {
-		return errWindowCaptureMissing
+	rep, err := captureWindow(window)
+	if err != nil {
+		return err
 	}
-
-	wid := objc.Send[int64](window, "windowNumber")
-	if wid <= 0 || wid > math.MaxUint32 {
-		return fmt.Errorf("%w: window number %d", errWindowCaptureRejected, wid)
-	}
-
-	null := Rect{Origin: Point{X: math.Inf(1), Y: math.Inf(1)}}
-
-	img := cgWindowListCreateImage(null, cgWindowListOptionIncludingWindow, uint32(wid),
-		cgWindowImageBoundsIgnoreFraming|cgWindowImageBestResolution)
-	if img == 0 {
-		return errWindowCaptureRejected
-	}
-	defer cgImageRelease(img)
-
-	rep := objc.Msg(objc.Msg(objc.Cls("NSBitmapImageRep"), "alloc"), "initWithCGImage:", img)
 	defer objc.Release(rep)
 
 	if isUniform(rep) {
@@ -124,6 +107,117 @@ func WriteWindowPNG(window objc.ID, path string) error {
 	}
 
 	return writeRepPNG(rep, path)
+}
+
+// captureWindow returns a retained NSBitmapImageRep of window as the
+// WindowServer composited it, its frame without the shadow.
+func captureWindow(window objc.ID) (objc.ID, error) {
+	cgOnce.Do(loadCG)
+
+	if cgWindowListCreateImage == nil {
+		return objc.Nil, errWindowCaptureMissing
+	}
+
+	wid := objc.Send[int64](window, "windowNumber")
+	if wid <= 0 || wid > math.MaxUint32 {
+		return objc.Nil, fmt.Errorf("%w: window number %d", errWindowCaptureRejected, wid)
+	}
+
+	null := Rect{Origin: Point{X: math.Inf(1), Y: math.Inf(1)}}
+
+	img := cgWindowListCreateImage(null, cgWindowListOptionIncludingWindow, uint32(wid),
+		cgWindowImageBoundsIgnoreFraming|cgWindowImageBestResolution)
+	if img == 0 {
+		return objc.Nil, errWindowCaptureRejected
+	}
+	defer cgImageRelease(img)
+
+	return objc.Msg(objc.Msg(objc.Cls("NSBitmapImageRep"), "alloc"), "initWithCGImage:", img), nil
+}
+
+// Ink detection: a pixel is ink when its luminance is more than inkDelta
+// from the background's, the most common luminance in the rect (in bins
+// of 1/inkBins); a rect with at least inkPixels such pixels has ink.
+const (
+	inkDelta  = 0.25
+	inkBins   = 32
+	inkPixels = 3
+	// maxInkSide bounds each side of WindowInk's rect, in points: it reads
+	// every pixel with a few Objective-C calls on the main thread.
+	maxInkSide = 512.0
+)
+
+var errInkRect = errors.New("appkit: WindowInk rect too large")
+
+// WindowInk reports whether the composited window draws anything in rect
+// (window base coordinates, in points): text, not just a background. It
+// tells whether what a view says it draws reaches the screen. A rect
+// side over maxInkSide is an error.
+func WindowInk(window objc.ID, rect Rect) (bool, error) {
+	if rect.Size.Width > maxInkSide || rect.Size.Height > maxInkSide {
+		return false, fmt.Errorf("%w: %.0f×%.0f pt, limit %.0f×%.0f pt",
+			errInkRect, rect.Size.Width, rect.Size.Height, maxInkSide, maxInkSide)
+	}
+
+	rep, err := captureWindow(window)
+	if err != nil {
+		return false, err
+	}
+	defer objc.Release(rep)
+
+	frame := objc.Send[Rect](window, "frame")
+	pw, ph := objc.Send[int64](rep, "pixelsWide"), objc.Send[int64](rep, "pixelsHigh")
+
+	if frame.Size.Width <= 0 || pw == 0 || ph == 0 {
+		return false, errWindowCaptureRejected
+	}
+
+	scale := float64(pw) / frame.Size.Width
+	top := frame.Size.Height - rect.Origin.Y - rect.Size.Height // from the top edge
+	clamp := func(v float64, hi int64) int64 { return min(max(int64(v), 0), hi) }
+	x0, x1 := clamp(math.Floor(rect.Origin.X*scale), pw), clamp(math.Ceil((rect.Origin.X+rect.Size.Width)*scale), pw)
+	y0, y1 := clamp(math.Floor(top*scale), ph), clamp(math.Ceil((top+rect.Size.Height)*scale), ph)
+
+	var (
+		lums []float64
+		hist [inkBins + 1]int
+	)
+
+	objc.WithPool(func() {
+		srgb := objc.Msg(objc.Cls("NSColorSpace"), "sRGBColorSpace")
+
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				c := objc.Msg(objc.Msg(rep, "colorAtX:y:", x, y), "colorUsingColorSpace:", srgb)
+				if c == objc.Nil {
+					continue
+				}
+
+				l := 0.2126*objc.Send[float64](c, "redComponent") + 0.7152*objc.Send[float64](c, "greenComponent") +
+					0.0722*objc.Send[float64](c, "blueComponent")
+				lums = append(lums, l)
+				hist[int(min(max(l, 0), 1)*inkBins)]++
+			}
+		}
+	})
+
+	bg := 0
+	for i, n := range hist {
+		if n > hist[bg] {
+			bg = i
+		}
+	}
+
+	bgLum := (float64(bg) + 0.5) / inkBins
+	ink := 0
+
+	for _, l := range lums {
+		if math.Abs(l-bgLum) > inkDelta {
+			ink++
+		}
+	}
+
+	return ink >= inkPixels, nil
 }
 
 // isUniform samples a grid of pixels and reports whether they are all equal.

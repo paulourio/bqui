@@ -47,6 +47,7 @@ type Spec struct {
 	neg     Negative
 	symbol  string
 	bytes   ByteUnits
+	trim    bool // Bytes: drop trailing zeros of automatic decimals
 	unit    TimeUnit
 	style   DurStyle
 	pinned  bool // pin holds the prefix power (Bytes, SI) or ladder step (Compact); see ForTicks
@@ -55,6 +56,9 @@ type Spec struct {
 	// display units); see ForTicks.
 	tickSci   bool
 	tickPlace int
+	// loc is set only on the copy a call to format renders with; specs
+	// callers hold keep the zero value, so equal specs compare equal.
+	loc Locale
 }
 
 // Number formats plain numbers. Automatic decimals show the value
@@ -120,6 +124,18 @@ func (s Spec) Negative() Negative { return s.neg }
 // Symbol returns the currency symbol ("" for other kinds).
 func (s Spec) Symbol() string { return s.symbol }
 
+// WithTrimmedZeros drops the trailing fraction zeros of a byte count's
+// automatic decimals: "1.5 MiB" and "2 MiB" instead of "1.50 MiB" and
+// "2.00 MiB". Only Bytes takes it; fixed decimals ignore it.
+func (s Spec) WithTrimmedZeros(on bool) Spec {
+	s.trim = on
+
+	return s
+}
+
+// TrimmedZeros reports whether WithTrimmedZeros is on.
+func (s Spec) TrimmedZeros() bool { return s.trim }
+
 // ByteUnits returns the byte prefixes (meaningful for KindBytes).
 func (s Spec) ByteUnits() ByteUnits { return s.bytes }
 
@@ -135,6 +151,10 @@ func (s Spec) Validate() error {
 
 	if s.bytes > SIBytes || (s.bytes != IEC && s.kind != KindBytes) {
 		return fmt.Errorf("%w: byte units %d on kind %d", ErrSpec, s.bytes, s.kind)
+	}
+
+	if s.trim && s.kind != KindBytes {
+		return fmt.Errorf("%w: trimmed zeros on kind %d", ErrSpec, s.kind)
 	}
 
 	if s.unit > Days || s.style > Compact || (s.kind != KindDuration && (s.unit != Millis || s.style != Units)) {

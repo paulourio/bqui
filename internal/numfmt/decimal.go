@@ -212,9 +212,9 @@ func (d decimal) trimFrac() decimal {
 // fracDigits is the count of fraction digits d carries.
 func (d decimal) fracDigits() int { return max(0, -d.exp) }
 
-// fixed renders |d| with exactly decimals fraction digits; d must already
-// be rounded to at most that many.
-func (d decimal) fixed(decimals int, group bool) string {
+// fixed renders |d| with exactly decimals fraction digits in loc; d must
+// already be rounded to at most that many.
+func (d decimal) fixed(decimals int, loc Locale, group bool) string {
 	m := d.mant
 	if e := d.exp + decimals; e > 0 {
 		m = new(big.Int).Mul(m, pow10(e))
@@ -227,45 +227,21 @@ func (d decimal) fixed(decimals int, group bool) string {
 
 	ip, fp := s[:len(s)-decimals], s[len(s)-decimals:]
 	if group {
-		ip = groupDigits(ip)
+		ip = loc.group(ip)
 	}
 
 	if decimals == 0 {
 		return ip
 	}
 
-	return ip + "." + fp
-}
-
-// groupDigits puts a comma every three digits from the right.
-func groupDigits(s string) string {
-	if len(s) <= 3 {
-		return s
-	}
-
-	var b strings.Builder
-
-	b.Grow(len(s) + len(s)/3)
-
-	head := len(s) % 3
-	if head == 0 {
-		head = 3
-	}
-
-	b.WriteString(s[:head])
-
-	for i := head; i < len(s); i += 3 {
-		b.WriteByte(',')
-		b.WriteString(s[i : i+3])
-	}
-
-	return b.String()
+	return ip + loc.Decimal + fp
 }
 
 // sci renders |d| in scientific notation with frac mantissa fraction
-// digits, or the significant digits (at most MaxDecimals+1) when frac < 0.
-// The exponent has at least two digits, as strconv writes it.
-func (d decimal) sci(frac int) string {
+// digits, or the significant digits (at most MaxDecimals+1) when frac < 0,
+// with point as the decimal separator. The exponent has at least two
+// digits, as strconv writes it.
+func (d decimal) sci(frac int, point string) string {
 	sig := frac + 1
 	if frac < 0 {
 		sig = MaxDecimals + 1
@@ -288,7 +264,7 @@ func (d decimal) sci(frac int) string {
 
 	mantissa := digits[:1]
 	if len(digits) > 1 {
-		mantissa += "." + digits[1:]
+		mantissa += point + digits[1:]
 	}
 
 	sign := "+"
@@ -305,12 +281,12 @@ func (d decimal) sci(frac int) string {
 }
 
 // positional renders |d| (already rounded to decimals) in positional
-// notation, or in scientific notation with sciFrac mantissa digits when the
-// integer part is longer than MaxIntegerDigits.
-func (d decimal) positional(decimals, sciFrac int, group bool) string {
+// notation in loc, or in scientific notation with sciFrac mantissa digits
+// when the integer part is longer than MaxIntegerDigits.
+func (d decimal) positional(decimals, sciFrac int, loc Locale, group bool) string {
 	if d.intDigits() > MaxIntegerDigits {
-		return d.sci(sciFrac)
+		return d.sci(sciFrac, loc.Decimal)
 	}
 
-	return d.fixed(decimals, group)
+	return d.fixed(decimals, loc, group)
 }

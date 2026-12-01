@@ -295,7 +295,7 @@ func runQuery(ctx context.Context, g *globals, c *bq.Client, args []string) erro
 		return nil
 	}
 
-	decoded, err := bq.DecodeRows(res.Schema.Fields, res.Rows)
+	decoded, err := bq.DecodeRowsJSON(res.Schema.Fields, res.RawRows)
 	if err != nil {
 		return err
 	}

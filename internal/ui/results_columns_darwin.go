@@ -1,0 +1,525 @@
+//go:build darwin
+
+package ui
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/numfmt"
+	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// setUpColumnStyles reads the Mac's number locale and time zone and keeps
+// them current; every window's results share one style keeper.
+func (a *App) setUpColumnStyles() {
+	a.columnStyles = a.opts.ColumnStyles
+	if a.columnStyles == nil {
+		a.columnStyles = app.NewColumnStyles(nil, nil)
+	}
+
+	a.numberLocale, a.timeZone = readNumberLocale(), appkit.SystemTimeZone()
+
+	refresh := func() {
+		for _, w := range a.windows {
+			w.Results.SetFormatting(a.numberLocale, a.timeZone)
+			w.Inspector.PreviewPane().SetFormatting(a.numberLocale, a.timeZone)
+		}
+	}
+
+	if err := appkit.OnLocaleChange(a.NSApp, func() { a.numberLocale = readNumberLocale(); refresh() }); err != nil {
+		slog.Default().Warn("column formats will not follow region changes", "err", err)
+	}
+
+	if err := appkit.OnTimeZoneChange(a.NSApp, func() { a.timeZone = appkit.SystemTimeZone(); refresh() }); err != nil {
+		slog.Default().Warn("Local Time will not follow time zone changes", "err", err)
+	}
+}
+
+func readNumberLocale() numfmt.Locale {
+	loc, err := appkit.NumberLocale("")
+	if err != nil {
+		slog.Default().Warn("number formats use en-US", "err", err)
+	}
+
+	return loc
+}
+
+// wireColumnStyles gives the window's results and preview grids the
+// shared style keeper, number locale and time zone.
+func (s *Shell) wireColumnStyles() {
+	for _, p := range []*ResultsPane{s.Results, s.Inspector.PreviewPane()} {
+		p.style.keeper = s.columnStyles
+		p.SetFormatting(s.numberLocale, s.timeZone)
+	}
+}
+
+// resetColumnStyles forgets every saved column style (Reset Interface to
+// Defaults) and shows every window's results unstyled.
+func (a *App) resetColumnStyles() {
+	a.columnStyles.Reset()
+
+	for _, w := range a.windows {
+		w.Results.ClearStyles()
+		w.Inspector.PreviewPane().ClearStyles()
+	}
+}
+
+// previewStyleKey is the key of a previewed table's column styles.
+func previewStyleKey(ref bq.ObjectRef) string {
+	return store.ColumnStylesTableKey(ref.Project, ref.Dataset, ref.Table)
+}
+
+// Column styles of a results grid (the Results tab and the inspector's
+// Preview): the column-title menu, the styles saved per query file or
+// previewed table, and the cell text and alignment they give. Copies,
+// exports and the inspector read raw values and never come here.
+
+// styleLoadTimeout bounds reading a key's styles from the database.
+const styleLoadTimeout = 5 * time.Second
+
+// columnStyles is a pane's column styles.
+type columnStyles struct {
+	keeper    *app.ColumnStyles // saved styles (nil: kept for the shown results only)
+	key       string            // the key styles are saved under ("": not saved)
+	styles    colstyle.Styles
+	formatter colstyle.Formatter
+	loc       numfmt.Locale
+	zone      *time.Location
+
+	// gen is bumped by every key change and clear: a load started under
+	// an older one is dropped. cancel stops that load.
+	gen    int
+	cancel context.CancelFunc
+	// loaded is false while the key's saved styles are loading, and stays
+	// false when loading failed: changes then apply but are not saved, so
+	// a partial set never overwrites the saved record. local holds the
+	// changes made while loading, merged when the load arrives.
+	loaded bool
+	local  []colstyle.Entry
+
+	// perCol is each column's style for the grid perGrid at version ver
+	// of styles, so drawing a cell does not search styles.
+	ver, perVer int
+	perGrid     *results.Grid
+	perCol      []colstyle.Style
+	// aligns are the title alignments last applied to alignGrid.
+	alignGrid *results.Grid
+	aligns    []appkit.CellAlign
+}
+
+// SetFormatting changes the separators, currency layout and time zone of
+// formatted cells (the Mac's settings changed).
+func (p *ResultsPane) SetFormatting(loc numfmt.Locale, zone *time.Location) {
+	f, err := colstyle.NewFormatter(loc, zone)
+	if err != nil {
+		slog.Default().Warn("number locale", "err", err)
+	}
+
+	p.style.formatter, p.style.loc, p.style.zone = f, loc, zone
+	if p.style.styles.Len() > 0 {
+		p.applyStyles()
+	}
+}
+
+// setStyles replaces the styles shown.
+func (p *ResultsPane) setStyles(s colstyle.Styles) {
+	p.style.styles = s
+	p.style.ver++
+}
+
+// SetStyleKey shows the styles saved under key for the results now
+// shown: a query file ID, store.ColumnStylesTableKey for a preview, or
+// "" for results whose styles are kept only while they are shown. The
+// saved styles are read off the main thread.
+func (p *ResultsPane) SetStyleKey(key string) {
+	p.dropLoad()
+	p.style.key = key
+	p.setStyles(colstyle.Styles{})
+	p.applyStyles()
+
+	keeper, gen := p.style.keeper, p.style.gen
+	p.style.loaded = key == "" || keeper == nil
+
+	if p.style.loaded {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), styleLoadTimeout)
+	p.style.cancel = cancel
+
+	go func() {
+		defer cancel()
+
+		s, err := keeper.Load(ctx, key)
+
+		p.post(func() {
+			if p.style.gen != gen {
+				return
+			}
+
+			if err != nil {
+				slog.Default().Warn("column styles not loaded", "key", key, "err", err)
+				p.notify("Column styles not loaded; changes apply but are not saved: " + err.Error())
+
+				return
+			}
+
+			p.style.loaded = true
+			p.mergeLoaded(s)
+		})
+	}()
+}
+
+// mergeLoaded shows the loaded styles with the changes made while they
+// loaded on top, and saves the merge if there were any.
+func (p *ResultsPane) mergeLoaded(s colstyle.Styles) {
+	local := p.style.local
+	p.style.local = nil
+
+	for _, e := range local {
+		s, _, _ = s.With(e.Column, e.Style) // names were checked when set
+	}
+
+	p.setStyles(s)
+	p.applyStyles()
+
+	if len(local) > 0 {
+		p.save()
+	}
+}
+
+// dropLoad abandons the load in flight, if any.
+func (p *ResultsPane) dropLoad() {
+	p.style.gen++
+	p.style.local = nil
+
+	if p.style.cancel != nil {
+		p.style.cancel()
+		p.style.cancel = nil
+	}
+}
+
+// StyleKey is the key the pane's column styles are saved under (smoke).
+func (p *ResultsPane) StyleKey() string { return p.style.key }
+
+// ColumnIndex is the index of the leaf column named name, -1 if none
+// (smoke). Its table column is "c" + the index.
+func (p *ResultsPane) ColumnIndex(name string) int {
+	for i, c := range p.cols {
+		if c.Name == name {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// ClearStyles forgets the shown results' column styles (the interface
+// reset to its defaults); a load in flight is dropped.
+func (p *ResultsPane) ClearStyles() {
+	p.dropLoad()
+	p.style.loaded = true
+	p.setStyles(colstyle.Styles{})
+	p.applyStyles()
+}
+
+// styleOf is column i's style.
+func (p *ResultsPane) styleOf(i int) colstyle.Style {
+	if i < 0 || i >= len(p.cols) {
+		return colstyle.Style{}
+	}
+
+	st := &p.style
+	if st.perGrid != p.grid || st.perVer != st.ver || len(st.perCol) != len(p.cols) {
+		st.perCol = st.perCol[:0]
+		for _, c := range p.cols {
+			st.perCol = append(st.perCol, st.styles.Get(c.Name))
+		}
+
+		st.perGrid, st.perVer = p.grid, st.ver
+	}
+
+	return st.perCol[i]
+}
+
+// forgetStyleCaches drops the per-grid caches: they would keep the last
+// grid reachable after the pane moved to another run (or to none).
+func (p *ResultsPane) forgetStyleCaches() {
+	st := &p.style
+	st.perGrid, st.perCol, st.alignGrid, st.aligns = nil, nil, nil, nil
+}
+
+// cellText is what column i shows for value v: its format's text, or the
+// raw text when it has none or the value does not suit it.
+func (p *ResultsPane) cellText(i int, v any) string {
+	typ := p.cols[i].Type
+	if f := p.styleOf(i).Format; f.Kind != colstyle.FormatDefault {
+		if text, ok := p.style.formatter.Text(f, typ, v); ok {
+			return text
+		}
+	}
+
+	return results.FormatCell(typ, v)
+}
+
+// cellAlign is column i's alignment for the grid cells and its title.
+func (p *ResultsPane) cellAlign(i int) appkit.CellAlign {
+	switch p.styleOf(i).Align {
+	case colstyle.AlignLeft:
+		return appkit.AlignLeft
+	case colstyle.AlignCenter:
+		return appkit.AlignCenter
+	case colstyle.AlignRight:
+		return appkit.AlignRight
+	default:
+		return appkit.AlignAuto
+	}
+}
+
+// applyStyles shows the current styles: the titles whose alignment
+// changed, then the cells (columns fit to the new text unless sized by
+// hand). The first call for a grid sets every title once; later calls
+// touch only the changed ones.
+func (p *ResultsPane) applyStyles() {
+	if p.grid == nil {
+		return
+	}
+
+	st := &p.style
+	if st.alignGrid != p.grid || len(st.aligns) != len(p.cols) {
+		st.alignGrid, st.aligns = p.grid, nil
+	}
+
+	for i := range p.cols {
+		a := p.cellAlign(i)
+		if st.aligns != nil && st.aligns[i] == a {
+			continue
+		}
+
+		p.Table.SetColumnAlign(colPrefix+strconv.Itoa(i), a)
+	}
+
+	if st.aligns == nil {
+		st.aligns = make([]appkit.CellAlign, len(p.cols))
+	}
+
+	for i := range p.cols {
+		st.aligns[i] = p.cellAlign(i)
+	}
+
+	p.Table.Reload()
+}
+
+// setStyle changes column i's style, shows it and saves it.
+func (p *ResultsPane) setStyle(i int, st colstyle.Style) {
+	if i < 0 || i >= len(p.cols) {
+		return
+	}
+
+	name := p.cols[i].Name
+
+	s, dropped, err := p.style.styles.With(name, st)
+	if err != nil {
+		p.notify("Column style not set: " + err.Error())
+
+		return
+	}
+
+	for _, d := range dropped {
+		slog.Default().Warn("column style dropped to stay within the saved limits", "column", d)
+	}
+
+	p.setStyles(s)
+	p.applyStyles()
+
+	if !p.style.loaded {
+		// Saving now would replace the saved record with this change alone.
+		p.style.local = append(p.style.local, colstyle.Entry{Column: name, Style: st})
+
+		return
+	}
+
+	p.save()
+}
+
+// save writes the styles under the pane's key, when it has one.
+func (p *ResultsPane) save() {
+	if p.style.key == "" || p.style.keeper == nil {
+		return
+	}
+
+	if err := p.style.keeper.Save(p.style.key, p.style.styles); err != nil {
+		// The style still applies while these results are shown.
+		if errors.Is(err, app.ErrColumnStylesBacklog) {
+			p.notify("Column style not saved: " + strings.TrimPrefix(err.Error(), "column style not saved: "))
+		} else {
+			p.notify("Column style not saved: " + err.Error())
+		}
+	}
+}
+
+func (p *ResultsPane) notify(msg string) {
+	if p.Notify != nil {
+		p.Notify(msg)
+	}
+}
+
+// headerMenu is the menu of column's title: Format, Align and Reset
+// Column. The gutter has none.
+func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
+	i, ok := columnIndex(column)
+	if !ok || p.grid == nil || i < 0 || i >= len(p.cols) {
+		return nil
+	}
+
+	st := p.styleOf(i)
+
+	return []appkit.MenuItem{
+		{Title: "Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Items: p.formatItems(i, st)}},
+		{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
+		{},
+		p.resetColumnItem(i, st),
+	}
+}
+
+func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {
+	typ := p.cols[i].Type
+	item := func(k colstyle.FormatKind) appkit.MenuItem {
+		it := appkit.MenuItem{Title: colstyle.Title(k)}
+		if !colstyle.Enabled(k, typ) {
+			return it // no Run: shown disabled
+		}
+
+		it.Run = func() {
+			next := p.styleOf(i)
+			next.Format = colstyle.Format{Kind: k}
+			p.setStyle(i, next)
+		}
+		it.Checked = func() bool { return st.Format.Kind == k }
+
+		return it
+	}
+
+	items := []appkit.MenuItem{item(colstyle.FormatDefault), {}}
+	for _, k := range colstyle.Kinds() {
+		items = append(items, item(k))
+	}
+
+	return items
+}
+
+func (p *ResultsPane) alignItems(i int, st colstyle.Style) []appkit.MenuItem {
+	items := make([]appkit.MenuItem, 0, len(colstyle.Aligns)+1)
+
+	for j, a := range colstyle.Aligns {
+		items = append(items, appkit.MenuItem{
+			Title: colstyle.AlignTitle(a),
+			Run: func() {
+				next := p.styleOf(i)
+				next.Align = a
+				p.setStyle(i, next)
+			},
+			Checked: func() bool { return st.Align == a },
+		})
+
+		if j == 0 {
+			items = append(items, appkit.MenuItem{}) // Automatic apart from the fixed sides
+		}
+	}
+
+	return items
+}
+
+func (p *ResultsPane) resetColumnItem(i int, st colstyle.Style) appkit.MenuItem {
+	it := appkit.MenuItem{Title: "Reset Column", Symbol: "arrow.counterclockwise"}
+	if !st.IsZero() {
+		it.Run = func() { p.setStyle(i, colstyle.Style{}) }
+	}
+
+	return it
+}
+
+// HeaderMenuTitles lists the column-title menu of column i as text, one
+// line per item: submenus indented, disabled items in brackets and
+// checked ones with a ✓ (smoke and tests).
+func (p *ResultsPane) HeaderMenuTitles(i int) []string {
+	var out []string
+
+	var walk func(items []appkit.MenuItem, indent string)
+
+	walk = func(items []appkit.MenuItem, indent string) {
+		for _, it := range items {
+			title := it.Title
+
+			switch {
+			case title == "":
+				title = "—"
+			case it.Submenu == nil && it.Run == nil:
+				title = "[" + title + "]"
+			case it.Checked != nil && it.Checked():
+				title = "✓ " + title
+			}
+
+			out = append(out, indent+title)
+
+			if it.Submenu != nil {
+				walk(it.Submenu.Items, indent+"  ")
+			}
+		}
+	}
+
+	walk(p.headerMenu(colPrefix+strconv.Itoa(i)), "")
+
+	return out
+}
+
+// RunHeaderMenuItem runs the item at path (titles from the top) of column
+// i's title menu, as a click would; false when it is missing or disabled
+// (smoke and tests).
+func (p *ResultsPane) RunHeaderMenuItem(i int, path ...string) bool {
+	items := p.headerMenu(colPrefix + strconv.Itoa(i))
+
+	for d, title := range path {
+		found := false
+
+		for _, it := range items {
+			if it.Title != title {
+				continue
+			}
+
+			if d == len(path)-1 {
+				if it.Run == nil {
+					return false
+				}
+
+				it.Run()
+
+				return true
+			}
+
+			if it.Submenu == nil {
+				return false
+			}
+
+			items, found = it.Submenu.Items, true
+
+			break
+		}
+
+		if !found {
+			return false
+		}
+	}
+
+	return false
+}

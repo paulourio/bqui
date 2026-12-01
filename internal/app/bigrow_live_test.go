@@ -40,7 +40,6 @@ import (
 	"testing"
 	"time"
 
-	bigquery "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/option"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -155,13 +154,23 @@ type pageTimer struct {
 	query *queryStats
 }
 
+// rawRowCount counts the rows of a raw "rows" array (0 when absent).
+func rawRowCount(raw []byte) int {
+	var rows []json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil {
+		return 0
+	}
+
+	return len(rows)
+}
+
 // queryStats is what the Runner's jobs.query returned. Its latency
 // includes the jobs.get bq.Client adds when a job exists; the inline rows
 // are kept to be measured after the run, off the timed path.
 type queryStats struct {
 	d       time.Duration
 	res     *bq.QueryResult
-	inline  []*bigquery.TableRow
+	inline  []byte // the raw first page
 	reqRows int64
 	reqJob  bool
 }
@@ -173,7 +182,7 @@ func (p *pageTimer) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryRe
 
 	if res != nil {
 		p.mu.Lock()
-		p.query = &queryStats{d: d, res: res, inline: res.Rows, reqRows: req.MaxInlineRows, reqJob: req.RequireJob}
+		p.query = &queryStats{d: d, res: res, inline: res.RawRows, reqRows: req.MaxInlineRows, reqJob: req.RequireJob}
 		p.mu.Unlock()
 	}
 
@@ -551,7 +560,7 @@ poll:
 
 	if s.Result != nil {
 		out["cache_hit"], out["total_rows"] = s.Result.CacheHit, s.Result.TotalRows
-		out["inline_rows"] = len(s.Result.Rows)
+		out["inline_rows"] = rawRowCount(s.Result.RawRows)
 	}
 
 	if s.Grid != nil {
@@ -575,12 +584,9 @@ poll:
 
 	if q := pt.query; q != nil {
 		out["query_ms"], out["job_created"], out["creation_reason"] = millis(q.d), q.res.Job != nil, q.res.CreationReason
-		out["query_inline_rows"], out["query_page_token"] = len(q.inline), q.res.PageToken != ""
+		out["query_inline_rows"], out["query_page_token"] = rawRowCount(q.inline), q.res.PageToken != ""
 		out["req_max_rows"], out["req_job"] = q.reqRows, q.reqJob
-
-		if raw, err := json.Marshal(q.inline); err == nil {
-			out["query_inline_bytes"] = len(raw)
-		}
+		out["query_inline_bytes"] = len(q.inline)
 
 		if q.res.Job != nil {
 			// What the jobs.get bq.Client adds to a job's query costs.

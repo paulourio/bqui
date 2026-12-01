@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
@@ -43,6 +45,10 @@ type App struct {
 	warned    map[string]bool        // configuration warnings already logged
 	billing   atomic.Pointer[string] // readable from any goroutine
 	all       []string               // the user's projects (picker)
+
+	columnStyles *app.ColumnStyles // every window's saved result column styles
+	numberLocale numfmt.Locale     // the Mac's number locale, for column formats
+	timeZone     *time.Location    // the Mac's time zone, for Local Time
 
 	projectsLoading bool
 	projectsErr     error
@@ -89,6 +95,7 @@ func NewApp(opts Options) (*App, error) {
 		a.State = st
 	}
 
+	a.setUpColumnStyles()
 	a.applyUIFontSize() // before the first window: its views take the size
 	a.loadThemes()
 	a.keys.keymap = app.DefaultKeymap()

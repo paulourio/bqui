@@ -22,17 +22,25 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 )
 
-// liveAllTypes covers every type, NULLs, empty arrays and nesting.
+// liveAllTypes covers every type, NULLs, empty arrays and nesting. n0 and
+// bn0 hold a fraction with a trailing zero: the fakes assume BigQuery
+// sends it over REST without that zero, as Storage's decimal prints it.
+// The other n_ and bn_ columns hold an integer, a negative and the
+// smallest NUMERIC fraction. Rows are told apart by i (NULL in the second
+// row), since UNNEST does not fix their order.
 const liveAllTypes = `
 SELECT * FROM UNNEST([
   STRUCT(1 AS i, 1.5 AS f, TRUE AS b, "s\nx" AS s, b"\x01\x02" AS bts, NUMERIC "12.5" AS n,
-         BIGNUMERIC "1.25" AS bn, TIMESTAMP "2024-01-02 03:04:05.123456 UTC" AS ts, DATE "2024-01-02" AS d,
+         BIGNUMERIC "1.25" AS bn, NUMERIC "10.10" AS n0, BIGNUMERIC "10.10" AS bn0,
+         NUMERIC "10" AS n_int, NUMERIC "-10.10" AS n_neg, NUMERIC "0.000000001" AS n_tiny,
+         BIGNUMERIC "10" AS bn_int, BIGNUMERIC "-10.10" AS bn_neg, BIGNUMERIC "0.000000001" AS bn_tiny,
+         TIMESTAMP "2024-01-02 03:04:05.123456 UTC" AS ts, DATE "2024-01-02" AS d,
          TIME "03:04:05.5" AS t, DATETIME "2024-01-02 03:04:05" AS dt, ST_GEOGPOINT(1, 2) AS g,
          JSON '{"a":[1,2]}' AS j, INTERVAL -14 MONTH AS iv, RANGE(DATE "2024-01-01", NULL) AS r,
          RANGE(TIMESTAMP "2024-01-01 00:00:00 UTC", TIMESTAMP "2024-01-02 00:00:00.5 UTC") AS rts,
          [1, 2] AS arr, STRUCT(1 AS x, [STRUCT("a" AS y), STRUCT(NULL)] AS zs) AS st),
   STRUCT(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-         [], NULL)
+         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, [], NULL)
 ])`
 
 func TestLiveRESTAndStorageAgree(t *testing.T) {
@@ -82,16 +90,10 @@ func TestLiveRESTAndStorageAgree(t *testing.T) {
 		t.Fatalf("sources = %s / %s", restRun.Source, storageRun.Source)
 	}
 
-	for i := range int64(2) {
-		a, err := restRun.Grid.Row(i)
-		if err != nil {
-			t.Fatal(err)
-		}
+	restRows, storageRows := liveRowsByKey(t, restRun.Grid), liveRowsByKey(t, storageRun.Grid)
 
-		b, err := storageRun.Grid.Row(i)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for i := range restRows {
+		a, b := restRows[i], storageRows[i]
 
 		for c := range a {
 			if !reflect.DeepEqual(a[c], b[c]) {
@@ -99,6 +101,57 @@ func TestLiveRESTAndStorageAgree(t *testing.T) {
 			}
 		}
 	}
+
+	// Both paths show the trailing-zero values as the fakes do.
+	for _, g := range []*results.Grid{restRun.Grid, storageRun.Grid} {
+		row := liveRowsByKey(t, g)[0]
+
+		var seen int
+
+		for c, f := range g.Fields() {
+			if f.Name != "n0" && f.Name != "bn0" {
+				continue
+			}
+
+			seen++
+
+			if got := results.FormatCell(f.Type, row[c]); got != "10.1" {
+				t.Errorf("%s = %q (%#v), want \"10.1\"", f.Name, got, row[c])
+			}
+		}
+
+		if seen != 2 {
+			t.Fatalf("found %d of the n0, bn0 fields", seen)
+		}
+	}
+}
+
+// liveRowsByKey returns liveAllTypes' two rows in a fixed order: the row
+// whose i is set, then the NULL row.
+func liveRowsByKey(t *testing.T, g *results.Grid) [2][]any {
+	t.Helper()
+
+	var out [2][]any
+
+	for r := range int64(2) {
+		row, err := g.Row(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		k := 0
+		if row[0] == nil {
+			k = 1
+		}
+
+		if out[k] != nil {
+			t.Fatalf("two rows with i %v", row[0])
+		}
+
+		out[k] = row
+	}
+
+	return out
 }
 
 func TestLiveExportParquetAndArrow(t *testing.T) {

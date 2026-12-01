@@ -60,7 +60,7 @@ func wideGrid(chunks, rows, lines int) (*Grid, *wideStore) {
 }
 
 // wideGridIn is wideGrid with caches in the given budgets.
-func wideGridIn(cb *budget[int, [][]any], rb *budget[int64, *renderedRow], chunks, rows, lines int) (*Grid, *wideStore) {
+func wideGridIn(cb *budget[int, *chunk], rb *budget[int64, *renderedRow], chunks, rows, lines int) (*Grid, *wideStore) {
 	return wideGridOf(cb, rb, &wideStore{rows: rows, lines: lines}, chunks)
 }
 
@@ -70,7 +70,7 @@ func denseGrid(chunks, rows, lines int) (*Grid, *wideStore) {
 	return wideGridOf(chunkBudget, rowBudget, &wideStore{rows: rows, lines: lines, dense: true}, chunks)
 }
 
-func wideGridOf(cb *budget[int, [][]any], rb *budget[int64, *renderedRow], st *wideStore, chunks int) (*Grid, *wideStore) {
+func wideGridOf(cb *budget[int, *chunk], rb *budget[int64, *renderedRow], st *wideStore, chunks int) (*Grid, *wideStore) {
 	rows, lines := st.rows, st.lines
 	g := newGridIn(wideFieldsOf(st.dense), st, cb, rb)
 

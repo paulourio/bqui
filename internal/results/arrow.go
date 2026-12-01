@@ -28,19 +28,7 @@ func RowsFromRecord(fields []Field, rec arrow.RecordBatch) ([][]any, error) {
 		return nil, err
 	}
 
-	n := int(rec.NumRows())
-	rows := make([][]any, n)
-
-	for r := range n {
-		row := make([]any, len(fields))
-		for c, g := range getters {
-			row[c] = g(r)
-		}
-
-		rows[r] = row
-	}
-
-	return rows, nil
+	return buildRows(getters, 0, int(rec.NumRows())), nil
 }
 
 // recordGetters checks rec against fields and returns a getter per column.

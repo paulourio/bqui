@@ -68,16 +68,9 @@ func FillCircle(c Point, radius float64, color objc.ID) {
 	objc.Msg(path, "fill")
 }
 
-// Text alignments for DrawTextAligned.
-const (
-	AlignLeft = iota
-	AlignRight
-	AlignCenter
-)
-
 // DrawTextAligned draws single-line text in r, truncated with "…", aligned
-// left, right or centred.
-func DrawTextAligned(s string, r Rect, font, color objc.ID, align int) {
+// left (AlignLeft or AlignAuto), right or centred.
+func DrawTextAligned(s string, r Rect, font, color objc.ID, align CellAlign) {
 	style := objc.New("NSMutableParagraphStyle")
 	defer objc.Release(style)
 
@@ -88,6 +81,7 @@ func DrawTextAligned(s string, r Rect, font, color objc.ID, align int) {
 		objc.Msg(style, "setAlignment:", TextAlignmentRight)
 	case AlignCenter:
 		objc.Msg(style, "setAlignment:", TextAlignmentCenter)
+	case AlignAuto, AlignLeft: // the paragraph style's default
 	}
 
 	attrs := objc.Msg(objc.Cls("NSMutableDictionary"), "dictionary")

@@ -1,6 +1,7 @@
 package results
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
@@ -79,8 +80,90 @@ func TestMemoryStoreBypassesChunkCache(t *testing.T) {
 		}
 	}
 
-	if st := g.CacheStats(); st.ChunkEntries != 0 || st.ChunkBytes != 0 {
-		t.Fatalf("resident chunks cached: %+v", st)
+	if st, n := g.CacheStats(), g.ChunkLoads(); st.ChunkEntries != 0 || st.ChunkBytes != 0 || n != 0 {
+		t.Fatalf("resident chunks cached (%+v) or counted (%d loads)", st, n)
+	}
+}
+
+// TestGridCountsChunkLoads checks that ChunkLoads counts exactly the loads
+// from the store: misses and reads after Release, not cache hits.
+func TestGridCountsChunkLoads(t *testing.T) {
+	g, st := wideGridIn(newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40), 3, 4, 1)
+
+	check := func(step string, want int64) {
+		t.Helper()
+
+		if got := g.ChunkLoads(); got != want || int64(st.loads) != want {
+			t.Fatalf("%s: ChunkLoads %d, store loads %d, want %d", step, got, st.loads, want)
+		}
+	}
+
+	check("new grid", 0)
+
+	for _, row := range []int64{0, 4, 1, 5, 3} { // chunks 0, 1, 0, 1, 0
+		if _, err := g.Row(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check("two misses and three hits", 2)
+
+	if _, _, err := g.Cell(8, 0); err != nil { // chunk 2 through the row cache
+		t.Fatal(err)
+	}
+
+	check("a third chunk", 3)
+
+	g.Release()
+
+	for range 2 {
+		if _, err := g.Row(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check("two reads after Release", 5)
+
+	if s := g.CacheStats(); s.ChunkEntries != 0 || s.ChunkBytes != 0 {
+		t.Fatalf("released grid caches %+v", s)
+	}
+}
+
+// failingStore fails every load.
+type failingStore struct{ loads int }
+
+var errFailingStore = errors.New("failing store")
+
+func (f *failingStore) Load(int) ([][]any, error) {
+	f.loads++
+
+	return nil, errFailingStore
+}
+
+// TestGridCountsFailedChunkLoads checks that a failed load counts, so a
+// store's decode count never exceeds ChunkLoads.
+func TestGridCountsFailedChunkLoads(t *testing.T) {
+	st := &failingStore{}
+	g := newGridIn([]Field{{Name: "a", Type: TypeString}}, st, newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40))
+	g.AddChunk([]int{1, 1})
+	g.Finish(nil)
+
+	for range 2 {
+		if _, err := g.Row(0); !errors.Is(err, errFailingStore) {
+			t.Fatalf("Row(0) = %v, want %v", err, errFailingStore)
+		}
+	}
+
+	if _, _, err := g.Cell(1, 0); !errors.Is(err, errFailingStore) {
+		t.Fatalf("Cell(1, 0) = %v, want %v", err, errFailingStore)
+	}
+
+	if got := g.ChunkLoads(); got != 3 || st.loads != 3 {
+		t.Fatalf("ChunkLoads %d, store loads %d, want 3", got, st.loads)
+	}
+
+	if s := g.CacheStats(); s.ChunkEntries != 0 {
+		t.Fatalf("failed loads cached: %+v", s)
 	}
 }
 

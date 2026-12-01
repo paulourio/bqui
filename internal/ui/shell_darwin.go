@@ -94,6 +94,9 @@ type Options struct {
 	// ComposeDir is the folder for Compose's agent CLIs ("" for
 	// os.UserCacheDir()/bqui/compose).
 	ComposeDir string
+	// ColumnStyles keeps the result column styles across runs and
+	// launches (nil: in memory only).
+	ColumnStyles *app.ColumnStyles
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
@@ -149,6 +152,7 @@ type Shell struct {
 	sideViews    []objc.ID
 	recorded     map[int]bool         // run IDs already recorded
 	runFiles     map[int]string       // file ID a run started from, by run ID
+	resultsFile  shownFile            // file ID of the run the results show
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 
 	themeColors []objc.ID
@@ -251,6 +255,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = func() appkit.MenuItem { return s.exportMenu("Export Results", s.resultsExportSource) }
 	s.Results.Notify = s.notify
+	s.wireColumnStyles()
 	s.JSON = newJSONPane(s)
 	s.Chart = newChartPane(s)
 	s.Plan = newPlanPane(s)
@@ -531,6 +536,8 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Run Statement at Cursor", Symbol: "text.line.first.and.arrowtriangle.forward", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
 			{Title: "Stop", Symbol: "stop.fill", ID: "bqui.stop", Run: s.Stop, Enabled: s.stopEnabled},
 			{},
+			s.openQuerySubmenu(),
+			{},
 			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
 			s.composeAgentMenu(),
 			{},
@@ -708,11 +715,13 @@ func (s *Shell) applyConfig(req *bq.QueryRequest) error {
 // Preview shows the first rows of a table (Storage Read API, no query cost).
 func (s *Shell) Preview(info app.ObjectInfo) {
 	s.showRun(s.Runner.Preview(info.ObjectRef()))
+	s.Results.SetStyleKey(previewStyleKey(info.ObjectRef()))
 }
 
 func (s *Shell) showRun(r *app.Run) {
 	s.dropOtherRun(r)
 	s.Results.Show(r)
+	s.Results.SetStyleKey("") // noteResultsFile names the query file, when there is one
 	s.JSON.Update(r.Snapshot())
 	s.Chart.Show(r, s.chartSource(r))
 	s.syncControls()

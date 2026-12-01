@@ -23,7 +23,8 @@ type rowJSONState struct {
 	shownCols int         // the layout width of shown
 	cols      int         // the layout width ([ui.results] json_width)
 
-	row *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
+	row    *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
+	rowGen uint64        // p.gen when ShowRowJSON set row
 	// copied is what the copy button copies while a row is shown. Unlike
 	// row it outlives ForgetRow: the row is still on show.
 	copied *inspectedRow
@@ -111,6 +112,7 @@ func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int
 	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields · JSON")
 	p.setActions(app.ObjectInfo{}, "")
 	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, asJSON: true}
+	p.rj.rowGen = p.gen
 	p.showRowCopy()
 
 	p.rj.want = &rowJSONReq{gen: p.gen, fields: fields, row: row, cols: p.rj.cols}
@@ -150,6 +152,15 @@ func (p *InspectorPane) SyncRowForm(asJSON bool) {
 // ForgetRow stops the shown row from following the bottom tab (its
 // result was replaced); the inspector keeps showing it.
 func (p *InspectorPane) ForgetRow() { p.rj.row = nil }
+
+// ShowsResultRow reports whether the inspector still shows row index of the
+// JSON view's current result as JSON: no other object was shown since
+// (each Show* bumps p.gen) and the result was not replaced (ForgetRow).
+func (p *InspectorPane) ShowsResultRow(index int64) bool {
+	r := p.rj.row
+
+	return r != nil && r.asJSON && r.index == index && p.rj.rowGen == p.gen
+}
 
 // showRowCopy shows the copy button for the row just set in p.rj.row
 // (after setActions, which hides it).

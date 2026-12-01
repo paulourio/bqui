@@ -230,7 +230,7 @@ func grownRegistries(r windowsResult) []string {
 	var grown []string
 
 	for _, st := range r.RegistriesAfter {
-		if st.Live > before[st.Name]+registrySlack[st.Name] {
+		if st.Live > before[st.Name]+registrySlack(st.Name, r.Shells) {
 			grown = append(grown, fmt.Sprintf("%s %d→%d", st.Name, before[st.Name], st.Live))
 		}
 	}
@@ -262,17 +262,26 @@ func liveEntries(name string) int {
 	return -1
 }
 
-// registrySlack is the growth each registry may show over the cycles. The
-// window delegates and key handlers follow the window object, not its
-// content: they vary with the empty windows AppKit keeps
-// (lingeringShells), which is bounded separately. Targets and commands
-// vary by one main menu (menuTargetSlack, menuCommandSlack). Every other registry must come back
-// to its count.
-var registrySlack = map[string]int{
-	"windowDelegates": maxLingeringShells,
-	"keyHandlers":     maxLingeringShells,
-	"targets":         menuTargetSlack,
-	"commands":        menuCommandSlack,
+// registrySlack is the growth registry name may show over the cycles,
+// given the empty closed windows AppKit still keeps (shells). The window
+// delegates and key handlers follow the window object, not its content:
+// they vary with those windows, whose number is bounded separately
+// (maxLingeringShells). Targets and commands vary by one main menu per
+// kept window, and by one even when none is kept (menuTargetSlack,
+// menuCommandSlack). Every other registry must come back to its count.
+func registrySlack(name string, shells int) int {
+	menus := max(shells, 1)
+
+	switch name {
+	case "windowDelegates", "keyHandlers":
+		return maxLingeringShells
+	case "targets":
+		return menus * menuTargetSlack
+	case "commands":
+		return menus * menuCommandSlack
+	}
+
+	return 0
 }
 
 // maxLingeringShells is how many empty closed windows AppKit may keep: in
@@ -305,9 +314,12 @@ const windowSettleTimeout = 10 * time.Second
 // The main menu is rebuilt for each window that becomes main, and AppKit
 // keeps the menu it replaced for a while, so either count may include one
 // extra main menu: about 40 targets, and 19 commands (the items with an
-// Enabled func) today. A window that leaks three targets or one command
-// shows over the slack after the 20 cycles; the view registries, which
-// have no slack, catch a leaked view tree.
+// Enabled func) today. Each empty closed window AppKit still keeps holds
+// one more such menu: runs that end with two kept windows show about 80
+// targets. A window that leaks three targets or one command shows over
+// the slack after the 20 cycles (60 targets or 20 commands on top of the
+// kept menus); the view registries, which have no slack, catch a leaked
+// view tree.
 const (
 	menuTargetSlack  = 50
 	menuCommandSlack = 20

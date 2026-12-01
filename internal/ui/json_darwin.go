@@ -4,7 +4,7 @@ package ui
 
 import (
 	"strconv"
-	"unicode/utf8"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -13,13 +13,18 @@ import (
 )
 
 const (
-	jsonLineRunes     = 131072           // safety cap on single-line AppKit cell rendering
-	jsonScanLimit     = 2000             // rows scanned on initial/streaming load for peak width
-	copyAllCap        = app.MaxCopyBytes // Copy All as NDJSON stops here (use export)
-	jsonMinWidth      = 600.0
-	jsonColMinW       = 200.0
-	monoMaxCharFactor = 2.0 // conservative upper-bound px/byte factor for lazy resize check
+	jsonLineRunes = 4096             // a line shows this many characters, then a note
+	copyAllCap    = app.MaxCopyBytes // Copy All as NDJSON stops here (use export)
+	jsonMinWidth  = 600.0
+	jsonColMinW   = 200.0
+	// jsonOtherEm bounds the width of a non-ASCII rune in the mono cell
+	// font, in em (CJK is about 1, emoji and fallback fonts stay under 2).
+	jsonOtherEm = 2.0
 )
+
+// Test hooks: rows encoded, CoreText measures and column width changes
+// made by the JSON view's width logic (main thread).
+var jsonEncodes, jsonMeasures, jsonApplies int
 
 // JSONPane shows one compact JSON object per result row, encoded on demand
 // from the grid's chunk cache; the whole result is never materialized.
@@ -30,26 +35,31 @@ type JSONPane struct {
 	// zooms in).
 	OnZoomScroll func(dy float64)
 
-	s            *Shell
-	grid         *results.Grid
-	rows         int64
-	total        int64   // the result's row count when known (0: unknown)
-	gutterW      float64 // the row-number gutter's width last applied
-	width        float64
-	appliedWidth float64
-	fontSize     float64
-	note         objc.ID
+	s       *Shell
+	grid    *results.Grid
+	rows    int64
+	total   int64   // the result's row count when known (0: unknown)
+	gutterW float64 // the row-number gutter's width last applied
+	w       jsonWidth
+	note    objc.ID
 	// colors by JSON token kind (theme); nil disables syntax coloring.
 	colors map[results.JSONKind]objc.ID
 }
 
+// jsonWidth is the JSON column's width: the widest line the table has
+// shown since the grid was set, measured at the current font.
+type jsonWidth struct {
+	text    string             // that line as shown (≤ 4,096 runes + note)
+	w       float64            // its width + colPadding, ≥ jsonMinWidth
+	size    float64            // the font size w and m are for
+	m       appkit.MonoMetrics // advances at size
+	queued  bool               // an apply is posted
+	applied float64            // the width last given to the column
+}
+
 func newJSONPane(s *Shell) *JSONPane {
-	p := &JSONPane{
-		s:            s,
-		width:        jsonMinWidth,
-		appliedWidth: jsonMinWidth,
-	}
-	p.Table = appkit.NewTable(jsonSource{p}, appkit.TableOptions{
+	p := &JSONPane{s: s}
+	p.Table = appkit.NewTable(jsonSource{p: p}, appkit.TableOptions{
 		Copy: p.copyRows,
 		Menu: p.menu,
 		OnSelect: func(rows []int) {
@@ -57,13 +67,15 @@ func newJSONPane(s *Shell) *JSONPane {
 				p.inspect(rows[0])
 			}
 		},
+		OnReclick: p.reinspect,
 		OnCommandScroll: func(dy float64, precise bool) {
 			if p.OnZoomScroll != nil {
 				p.OnZoomScroll(wheelPoints(dy, precise))
 			}
 		},
 	})
-	p.fontSize = p.Table.FontSize()
+	p.w = jsonWidth{w: jsonMinWidth, applied: jsonMinWidth}
+	p.measureFont()
 	p.gutterW = rowGutterWidth(p.Table, 0)
 	p.Table.SetColumns(p.columns(jsonMinWidth))
 	p.note = appkit.SecondaryLabel("Run a query to see its rows as JSON.")
@@ -92,8 +104,15 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 			p.s.Inspector.ForgetRow()
 		}
 
-		p.grid, p.rows, p.width, p.appliedWidth = snap.Grid, 0, jsonMinWidth, jsonMinWidth
-		p.fontSize = p.Table.FontSize()
+		// The rows reloadData shows widen the column on the next turn of
+		// the main loop; nothing is sampled here.
+		p.grid, p.rows = snap.Grid, 0
+		p.w.text, p.w.w, p.w.applied = "", jsonMinWidth, jsonMinWidth
+
+		if p.Table.FontSize() != p.w.size {
+			p.measureFont()
+		}
+
 		appkit.SetHidden(p.Table.Scroll, p.grid == nil)
 		appkit.SetHidden(p.note, p.grid != nil)
 
@@ -109,12 +128,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		p.rows, p.total = rows, snap.TotalRows
 		p.gutterW = rowGutterWidth(p.Table, max(rows, p.total))
 
-		if rows > 0 {
-			p.width = p.sampleWidth(0, min(rows, jsonScanLimit))
-			p.appliedWidth = p.width
-		}
-
-		p.Table.SetColumns(p.columns(p.width))
+		p.Table.SetColumns(p.columns(jsonMinWidth))
 		p.Table.Reload()
 		p.Table.ScrollToTop()
 
@@ -132,17 +146,8 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 	p.total = snap.TotalRows
 
 	if rows, _, _ := p.grid.Size(); rows != p.rows {
-		prev := p.rows
-		first := prev == 0
+		first := p.rows == 0
 		p.rows = rows
-
-		if prev < jsonScanLimit {
-			if w := p.sampleWidth(prev, min(rows, jsonScanLimit)); w > p.width {
-				p.width = w
-				p.appliedWidth = w
-				p.Table.SetColumnWidth("json", p.width)
-			}
-		}
 
 		p.Table.NoteRowsChanged()
 
@@ -152,52 +157,18 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 	}
 }
 
-func (p *JSONPane) sampleWidth(from, to int64) float64 {
-	w := jsonMinWidth
-	directEnd := min(to, sampleLines)
-
-	for i := from; i < directEnd; i++ {
-		w = max(w, p.Table.MeasureTextWidth(p.renderedLine(i), true)+colPadding)
-	}
-
-	if to <= directEnd {
-		return w
-	}
-
-	var bestByteText, bestRuneText string
-
-	var bestBytes, bestRunes int
-
-	for i := max(from, directEnd); i < to; i++ {
-		text := p.renderedLine(i)
-		if len(text) > bestBytes {
-			bestBytes = len(text)
-			bestByteText = text
-		}
-
-		if runes := utf8.RuneCountInString(text); runes > bestRunes {
-			bestRunes = runes
-			bestRuneText = text
-		}
-	}
-
-	if bestByteText != "" {
-		w = max(w, p.Table.MeasureTextWidth(bestByteText, true)+colPadding)
-	}
-
-	if bestRuneText != "" && bestRuneText != bestByteText {
-		w = max(w, p.Table.MeasureTextWidth(bestRuneText, true)+colPadding)
-	}
-
-	return w
-}
-
 // SetFontSize zooms the rows: their font, the row height and the JSON
 // column's width.
 func (p *JSONPane) SetFontSize(size float64) {
 	p.Table.SetFontSize(size)
 	p.Table.SetRowHeight(gridRowHeight(p.Table.FontSize()))
 	p.checkFontSize(true)
+
+	// The table's reload may have asked for the row count already, which
+	// rescaled the width and posted the apply: apply it now.
+	if p.grid != nil {
+		p.applyWidth()
+	}
 }
 
 // syncGutter resizes the row-number gutter when the widest row number or
@@ -209,96 +180,154 @@ func (p *JSONPane) syncGutter() {
 	}
 }
 
+// checkFontSize rescales the width when the table's font size changed:
+// the stored line is measured again at the new size, so zooming out
+// narrows the column. sync applies the width at once; from inside a
+// delegate callback (NumberOfRows) it is posted instead.
 func (p *JSONPane) checkFontSize(sync bool) {
 	// NewTable asks for the row count before p.Table is set.
 	if p.Table == nil {
 		return
 	}
 
-	fs := p.Table.FontSize()
-	if fs <= 0 || fs == p.fontSize {
+	if fs := p.Table.FontSize(); fs <= 0 || fs == p.w.size {
 		return
 	}
 
-	p.fontSize = fs
+	p.measureFont()
+
+	p.w.w = jsonMinWidth
+	if p.w.text != "" {
+		p.w.w = max(jsonMinWidth, p.lineWidth(p.w.text)+colPadding)
+	}
+
 	if p.grid == nil {
 		return
 	}
 
-	w := jsonMinWidth
-	if p.rows > 0 {
-		w = p.sampleWidth(0, min(p.rows, jsonScanLimit))
-	}
-
-	p.width = w
 	if sync {
-		p.appliedWidth = w
-		p.Table.SetColumnWidth("json", w)
-
-		return
+		p.applyWidth()
+	} else {
+		p.queueApply()
 	}
-
-	grid := p.grid
-	p.s.main(func() {
-		if p.grid == grid && p.fontSize == fs && p.width != p.appliedWidth {
-			p.appliedWidth = p.width
-			p.Table.SetColumnWidth("json", p.width)
-		}
-	})
 }
 
-func (p *JSONPane) maybeWiden(text string) {
+// measureFont measures the mono cell font's advances at the table's size
+// (two CoreText calls).
+func (p *JSONPane) measureFont() {
+	const probe = 64
+
+	size := p.Table.FontSize()
+	jsonMeasures += 2
+	p.w.size = size
+	p.w.m = appkit.MonoMetrics{
+		Advance:  p.Table.MeasureTextWidth(strings.Repeat("0", probe), true) / probe,
+		Ellipsis: p.Table.MeasureTextWidth("…", true),
+		Other:    jsonOtherEm * size,
+	}
+}
+
+// lineWidth is text's width at the current font: arithmetic for ASCII,
+// one CoreText measure otherwise.
+func (p *JSONPane) lineWidth(text string) float64 {
+	w, exact := appkit.MonoWidth(text, p.w.m)
+	if !exact {
+		jsonMeasures++
+		w = p.Table.MeasureTextWidth(text, true)
+	}
+
+	return w
+}
+
+// noteLine widens the column when a line the table shows is wider than
+// any shown before. Most lines stop at the arithmetic upper bound.
+func (p *JSONPane) noteLine(text string) {
 	if text == "" || p.grid == nil {
 		return
 	}
 
-	fs := p.fontSize
-	if fs <= 0 {
-		fs = p.Table.FontSize()
-	}
-
-	if float64(len(text))*max(fs, 12.0)*monoMaxCharFactor+colPadding <= p.width {
+	// The widest line, drawn again, needs no new measure.
+	if ub, _ := appkit.MonoWidth(text, p.w.m); ub+colPadding <= p.w.w || text == p.w.text {
 		return
 	}
 
-	if w := p.Table.MeasureTextWidth(text, true) + colPadding; w > p.width {
-		p.width = w
-		grid := p.grid
-		p.s.main(func() {
-			if p.grid == grid && p.width > p.appliedWidth {
-				p.appliedWidth = p.width
-				p.Table.SetColumnWidth("json", p.width)
-			}
-		})
+	if w := p.lineWidth(text) + colPadding; w > p.w.w {
+		p.w.text, p.w.w = text, w
+		p.queueApply()
 	}
 }
 
-func (p *JSONPane) renderedLine(i int64) string {
-	text := string(p.rowJSON(i))
-	if len(text) <= jsonLineRunes || utf8.RuneCountInString(text) <= jsonLineRunes {
-		return text
+// queueApply posts one apply of the width for the next turn of the main
+// loop: cell requests come inside a delegate callback, where the table
+// must not change.
+func (p *JSONPane) queueApply() {
+	if p.w.queued {
+		return
 	}
 
-	n := 0
-	for idx := range text {
-		if n == jsonLineRunes {
-			return text[:idx] + " …"
+	p.w.queued = true
+	p.s.main(func() {
+		p.w.queued = false
+		if p.grid != nil {
+			p.applyWidth()
 		}
+	})
+}
 
-		n++
+func (p *JSONPane) applyWidth() {
+	if p.w.w != p.w.applied {
+		p.w.applied = p.w.w
+		jsonApplies++
+		p.Table.SetColumnWidth("json", p.w.w)
+	}
+}
+
+// jsonLine is a row's JSON as the view shows it: the first jsonLineRunes
+// runes, and how many runes were left out.
+type jsonLine struct {
+	head string
+	more int64
+}
+
+// text is the line as drawn: the head, then the cut note if any.
+func (l jsonLine) text() string {
+	if l.more > 0 {
+		return l.head + app.LineCutNote(l.more)
 	}
 
-	return text
+	return l.head
+}
+
+func (p *JSONPane) renderedLine(i int64) jsonLine {
+	row, err := p.grid.Row(i)
+	if err != nil {
+		return jsonLine{}
+	}
+
+	jsonEncodes++
+	head, more := results.RowJSONLine(p.grid.Fields(), row, jsonLineRunes)
+
+	return jsonLine{head: string(head), more: more}
 }
 
 // Rows reports how many rows the JSON view lists (smoke checks).
 func (p *JSONPane) Rows() int64 { return p.rows }
 
-// Line returns the JSON text of a row as displayed (smoke checks).
-func (p *JSONPane) Line(i int) string { return jsonSource{p}.CellText(i, "json").Text }
+// Line returns the JSON text of a row as displayed (smoke checks). Unlike
+// the table's own cell requests, it does not widen the column.
+func (p *JSONPane) Line(i int) string { return jsonSource{p: p, probe: true}.CellText(i, "json").Text }
+
+// LineWidth is the column width row i needs to show its line whole, as
+// CoreText measures it (smoke checks).
+func (p *JSONPane) LineWidth(i int) float64 {
+	return p.Table.MeasureTextWidth(p.Line(i), true) + colPadding
+}
 
 // Cell returns a rendered JSON line with its colored spans (smoke checks).
-func (p *JSONPane) Cell(i int) appkit.CellText { return jsonSource{p}.CellText(i, "json") }
+// It does not widen the column.
+func (p *JSONPane) Cell(i int) appkit.CellText {
+	return jsonSource{p: p, probe: true}.CellText(i, "json")
+}
 
 // KeyColor is the theme color for object keys (smoke checks).
 func (p *JSONPane) KeyColor() objc.ID { return p.colors[results.JSONKey] }
@@ -336,6 +365,18 @@ func (p *JSONPane) inspect(i int) {
 	if row, err := p.grid.Row(int64(i)); err == nil {
 		p.s.Inspector.ShowRowJSON(p.grid.Fields(), row, int64(i))
 	}
+}
+
+// reinspect shows row i in the inspector again after a click on the row
+// that was already selected (the selection did not change). When the
+// inspector still shows that row, nothing is rebuilt and it keeps its
+// scroll position.
+func (p *JSONPane) reinspect(i int) {
+	if p.s == nil || p.s.Inspector == nil || p.s.Inspector.ShowsResultRow(int64(i)) {
+		return
+	}
+
+	p.inspect(i)
 }
 
 func (p *JSONPane) copyRows(rows []int) string {
@@ -389,7 +430,13 @@ func (p *JSONPane) menu(row int, _ string) []appkit.MenuItem {
 	return items
 }
 
-type jsonSource struct{ p *JSONPane }
+// jsonSource feeds the JSON view's table. A probe (Line, Cell) renders a
+// row without noting its width: only rows the table shows widen the
+// column.
+type jsonSource struct {
+	p     *JSONPane
+	probe bool
+}
 
 func (s jsonSource) NumberOfRows() int {
 	s.p.checkFontSize(false)
@@ -414,21 +461,40 @@ func (s jsonSource) CellText(i int, column string) appkit.CellText {
 		sh.Results.requestMore()
 	}
 
-	text := s.p.renderedLine(int64(i))
-	s.p.maybeWiden(text)
+	line := s.p.renderedLine(int64(i))
+	text := line.text()
+	if !s.probe {
+		s.p.noteLine(text)
+	}
 
 	c := appkit.CellText{Text: text, Mono: true}
 
-	if colors := s.p.colors; colors != nil {
-		spans := results.JSONSpans(text)
-		c.Spans = make([]appkit.Span, 0, len(spans))
-
-		for _, sp := range spans {
-			c.Spans = append(c.Spans, appkit.Span{Text: text[sp.Start:sp.End], Color: colors[sp.Kind]})
-		}
+	if colors := s.p.colors; colors != nil || line.more > 0 {
+		c.Spans = jsonSpans(line, colors)
 	}
 
 	return c
+}
+
+// jsonSpans colors a line's head by JSON token (with nil colors, in the
+// label color) and shows the cut note, if any, in the secondary color.
+// The coloring stops at the cut.
+func jsonSpans(line jsonLine, colors map[results.JSONKind]objc.ID) []appkit.Span {
+	spans := results.JSONSpans(line.head)
+	out := make([]appkit.Span, 0, len(spans)+1)
+
+	for _, sp := range spans {
+		out = append(out, appkit.Span{Text: line.head[sp.Start:sp.End], Color: colors[sp.Kind]})
+	}
+
+	if line.more > 0 {
+		out = append(out, appkit.Span{
+			Text:  app.LineCutNote(line.more),
+			Color: appkit.SystemColor("secondaryLabelColor"),
+		})
+	}
+
+	return out
 }
 
 const jsonFetchAhead = 100

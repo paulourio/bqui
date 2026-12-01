@@ -109,6 +109,10 @@ func main() {
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 	step("local state open")
 
+	// Result column styles; records unused for months go in the background.
+	columnStyles := app.NewColumnStyles(db, slog.Default())
+	columnStyles.CleanUnused()
+
 	var bqui *ui.App
 
 	backends, err := newBackends(*fake, *verbose, func() string { return bqui.BillingProject() })
@@ -147,6 +151,7 @@ func main() {
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
 			Config:         config,
 			ComposeDir:     smokeComposeDir(*smokeDir),
+			ColumnStyles:   columnStyles,
 		})
 		if err != nil {
 			fatal(err)
@@ -166,6 +171,7 @@ func main() {
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)
 				workspace.ChartPicks().Wait(time.Second)
+				columnStyles.Wait(time.Second)
 				state.Started() // a quick quit is not a failed launch
 				closeDB()
 				closeLogs()

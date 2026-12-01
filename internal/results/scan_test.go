@@ -53,7 +53,7 @@ func scanGrid() (*Grid, *scanStore) {
 
 	st := &scanStore{rows: rows, fail: -1}
 	g := newGridIn([]Field{{Name: "n", Type: TypeInt64}}, st,
-		newBudget[int, [][]any](1<<40), newBudget[int64, *renderedRow](1<<40))
+		newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40))
 
 	counts := make([]int, rows)
 	for i := range counts {
@@ -168,7 +168,7 @@ func frontChunk(g *Grid) int {
 	g.chunkCache.lock()
 	defer g.chunkCache.unlock()
 
-	return entry[int, [][]any](g.chunkCache.ll.Front()).k
+	return entry[int, *chunk](g.chunkCache.ll.Front()).k
 }
 
 func TestScanRowsReadsRegisteredRows(t *testing.T) {

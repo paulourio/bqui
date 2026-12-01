@@ -50,6 +50,15 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.saveJobToWorkbook` | File > Save Job SQL to Workbook | none |
 | `bqui.newWorkbook` | File > New Workbook | ⇧⌘N |
 | `bqui.showWorkbooks` | File > Show Workbooks | ⌥⌘1 |
+| `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
+| `bqui.openQuery2` | Query > Open Query > Open Query 2 | ⌘2 |
+| `bqui.openQuery3` | Query > Open Query > Open Query 3 | ⌘3 |
+| `bqui.openQuery4` | Query > Open Query > Open Query 4 | ⌘4 |
+| `bqui.openQuery5` | Query > Open Query > Open Query 5 | ⌘5 |
+| `bqui.openQuery6` | Query > Open Query > Open Query 6 | ⌘6 |
+| `bqui.openQuery7` | Query > Open Query > Open Query 7 | ⌘7 |
+| `bqui.openQuery8` | Query > Open Query > Open Query 8 | ⌘8 |
+| `bqui.openQuery9` | Query > Open Query > Open Query 9 | ⌘9 |
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
@@ -66,6 +75,8 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.goToDefinition` | Query > Go to Definition | none |
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
+
+⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
 
 ⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
 

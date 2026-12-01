@@ -54,6 +54,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
+		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks), // before layout: it restores the orders run
 		flowStep("layout", quick, layoutFlow, layoutChecks),
 		flowStep("menu", quick, menuFlow, menuChecks),
 		flowStep("paging", quick, shellOnly(pagingFlow), pagingChecks),
@@ -61,6 +62,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("attr", quick, attrFlow, attrChecks),
 		flowStep("no-schema", quick, noSchemaFlow, noSchemaChecks),
 		flowStep("copy", quick, shellOnly(copyFlow), copyChecks),
+		flowStep("column-styles", quick, shellOnly(colStylesFlow), colStylesChecks),
 		flowStep("sql-errors", quick, sqlErrorsFlow, sqlErrorsChecks),
 		flowStep("status-bar", quick, shellOnly(statusBarFlow), statusBarChecks),
 		flowStep("run-errors", slow, shellOnly(runErrorsFlow), runErrorsChecks),
@@ -76,6 +78,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("run-again", slow, shellOnly(runAgainFlow), runAgainChecks),
 		flowStep("keys", slow, shellOnly(keysFlow), keysChecks),
 		flowStep("keys-user", slow, shellOnly(keysUserFlow), keysUserChecks),
+		flowStep("query-slots", quick, shellOnly(querySlotsFlow), querySlotsChecks),
 		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout
 		flowStep("ui-font-size", quick, uiFontFlow, uiFontChecks),

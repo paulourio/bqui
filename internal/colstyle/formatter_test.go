@@ -1,0 +1,236 @@
+package colstyle
+
+import (
+	"math"
+	"testing"
+	"time"
+	_ "time/tzdata" // the zones below, whatever the host has
+
+	"github.com/paulourio/bqui/internal/numfmt"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+const nbsp = " "
+
+func mustLocation(t testing.TB, name string) *time.Location {
+	t.Helper()
+
+	z, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return z
+}
+
+func formatters(t testing.TB) (enUS, ptBR Formatter) {
+	t.Helper()
+
+	br, err := numfmt.ParseLocale(",", ".", "¤"+nbsp+"#,##0.00", "-¤"+nbsp+"#,##0.00")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sp := mustLocation(t, "America/Sao_Paulo")
+
+	enUS, err = NewFormatter(numfmt.EnUS, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ptBR, err = NewFormatter(br, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return enUS, ptBR
+}
+
+// TestFormatterFixedForms checks every fixed form's example in en-US and
+// pt-BR.
+func TestFormatterFixedForms(t *testing.T) {
+	t.Parallel()
+
+	enUS, ptBR := formatters(t)
+	ts := time.Date(2024, 1, 2, 0, 4, 5, 0, time.UTC)
+
+	cases := []struct {
+		kind       FormatKind
+		typ        string
+		v          any
+		en, br     string
+		unformated bool
+	}{
+		{kind: FormatBytes, typ: results.TypeInt64, v: int64(1572864), en: "1.5 MiB", br: "1,5 MiB"},
+		{kind: FormatBytes, typ: results.TypeInt64, v: int64(512), en: "512 B", br: "512 B"},
+		{kind: FormatCurrency, typ: results.TypeFloat64, v: 1234.5, en: "R$1,234.50", br: "R$" + nbsp + "1.234,50"},
+		{kind: FormatCurrency, typ: results.TypeNumeric, v: "-1234.5", en: "-R$1,234.50", br: "-R$" + nbsp + "1.234,50"},
+		{kind: FormatQuantity, typ: results.TypeFloat64, v: 1234.56, en: "1,235", br: "1.235"},
+		{kind: FormatPercent, typ: results.TypeFloat64, v: 0.125, en: "12.5%", br: "12,5%"},
+		{kind: FormatSI, typ: results.TypeInt64, v: int64(1234567), en: "1.23M", br: "1,23M"},
+		{kind: FormatNumber, typ: results.TypeFloat64, v: 1234.5678, en: "1,234.57", br: "1.234,57"},
+		{kind: FormatRatio, typ: results.TypeFloat64, v: 0.123456, en: "0.123", br: "0,123"},
+		{kind: FormatRatio, typ: results.TypeNumeric, v: "12345.6789", en: "12345.679", br: "12345,679"},
+		{kind: FormatYesNo, typ: results.TypeBool, v: true, en: "Yes", br: "Yes"},
+		{kind: FormatYesNo, typ: results.TypeBool, v: false, en: "No", br: "No"},
+		{kind: FormatYesNo, typ: results.TypeInt64, v: int64(1), en: "Yes", br: "Yes"},
+		{kind: FormatYesNo, typ: results.TypeInt64, v: int64(0), en: "No", br: "No"},
+		{kind: FormatLocalTime, typ: results.TypeTimestamp, v: ts, en: "2024-01-01 21:04:05 -03", br: "2024-01-01 21:04:05 -03"},
+		{kind: FormatLocalTime, typ: results.TypeTimestamp, v: ts.Add(1500 * time.Microsecond), en: "2024-01-01 21:04:05.001500 -03", br: "2024-01-01 21:04:05.001500 -03"},
+		{kind: FormatDuration, typ: results.TypeInt64, v: int64(3723000), en: "1h 02m 03s", br: "1h 02m 03s"},
+		{kind: FormatDuration, typ: results.TypeFloat64, v: 4250.0, en: "4.25s", br: "4,25s"},
+		// BIGNUMERIC with 38 decimals.
+		{kind: FormatNumber, typ: results.TypeBigNumeric, v: "0.12345678901234567890123456789012345678", en: "0.12", br: "0,12"},
+		{kind: FormatRatio, typ: results.TypeBigNumeric, v: "-0.12345678901234567890123456789012345678", en: "-0.123", br: "-0,123"},
+	}
+
+	for _, c := range cases {
+		for _, side := range []struct {
+			fm   Formatter
+			want string
+		}{{enUS, c.en}, {ptBR, c.br}} {
+			got, ok := side.fm.Text(Format{Kind: c.kind}, c.typ, c.v)
+			if !ok || got != side.want {
+				t.Errorf("%s %s %v: got %q, %v; want %q", c.kind, c.typ, c.v, got, ok, side.want)
+			}
+		}
+	}
+}
+
+// TestFormatterRaw lists the values a format leaves raw.
+func TestFormatterRaw(t *testing.T) {
+	t.Parallel()
+
+	enUS, _ := formatters(t)
+	cases := []struct {
+		kind FormatKind
+		typ  string
+		v    any
+	}{
+		{FormatDefault, results.TypeInt64, int64(1)},
+		{FormatNumber, results.TypeInt64, nil},
+		{FormatNumber, results.TypeFloat64, math.NaN()},
+		{FormatNumber, results.TypeFloat64, math.Inf(1)},
+		{FormatCurrency, results.TypeFloat64, math.Inf(-1)},
+		{FormatYesNo, results.TypeInt64, int64(2)},
+		{FormatYesNo, results.TypeInt64, int64(-1)},
+		// Type mismatches: the value's Go type disagrees with the column.
+		{FormatNumber, results.TypeFloat64, int64(3)},
+		{FormatNumber, results.TypeInt64, 3.5},
+		{FormatNumber, results.TypeNumeric, int64(3)},
+		{FormatNumber, results.TypeNumeric, "not a number"},
+		{FormatYesNo, results.TypeBool, int64(1)},
+		{FormatYesNo, results.TypeInt64, true},
+		{FormatLocalTime, results.TypeTimestamp, "2024-01-02"},
+		// Formats that do not suit the column's type.
+		{FormatNumber, results.TypeString, "12"},
+		{FormatRatio, results.TypeInt64, int64(12)},
+		{FormatLocalTime, results.TypeDatetime, time.Now()},
+		{FormatYesNo, results.TypeString, "true"},
+		{"sparkline", results.TypeInt64, int64(1)},
+		// numfmt's own bounds: a NUMERIC string over MaxDecimalBytes.
+		{FormatNumber, results.TypeNumeric, "1" + string(make([]byte, numfmt.MaxDecimalBytes))},
+	}
+
+	for _, c := range cases {
+		if got, ok := enUS.Text(Format{Kind: c.kind}, c.typ, c.v); ok {
+			t.Errorf("%s %s %v: formatted as %q", c.kind, c.typ, c.v, got)
+		}
+	}
+}
+
+func TestFormatterLocalTimeDST(t *testing.T) {
+	t.Parallel()
+
+	fm, err := NewFormatter(numfmt.EnUS, mustLocation(t, "America/New_York"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[time.Time]string{
+		time.Date(2024, 3, 10, 6, 59, 59, 0, time.UTC): "2024-03-10 01:59:59 EST",
+		time.Date(2024, 3, 10, 7, 0, 0, 0, time.UTC):   "2024-03-10 03:00:00 EDT",
+		time.Date(2024, 11, 3, 5, 30, 0, 0, time.UTC):  "2024-11-03 01:30:00 EDT",
+		time.Date(2024, 11, 3, 6, 30, 0, 0, time.UTC):  "2024-11-03 01:30:00 EST",
+	}
+
+	for in, want := range cases {
+		if got, ok := fm.Text(Format{Kind: FormatLocalTime}, results.TypeTimestamp, in); !ok || got != want {
+			t.Errorf("%v: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNewFormatterFallback(t *testing.T) {
+	t.Parallel()
+
+	fm, err := NewFormatter(numfmt.Locale{}, nil)
+	if err == nil {
+		t.Fatal("invalid locale accepted")
+	}
+
+	if got, ok := fm.Text(Format{Kind: FormatNumber}, results.TypeInt64, int64(1234)); !ok || got != "1,234.00" {
+		t.Fatalf("fallback formatter: %q, %v", got, ok)
+	}
+}
+
+func BenchmarkFormatterText(b *testing.B) {
+	enUS, ptBR := formatters(b)
+	ts := time.Date(2024, 1, 2, 0, 4, 5, 123000, time.UTC)
+	cases := []struct {
+		kind FormatKind
+		typ  string
+		v    any
+	}{
+		{FormatBytes, results.TypeInt64, int64(1572864)},
+		{FormatCurrency, results.TypeNumeric, "-1234567.891"},
+		{FormatQuantity, results.TypeFloat64, 1234.56},
+		{FormatPercent, results.TypeFloat64, 0.125},
+		{FormatSI, results.TypeInt64, int64(1234567)},
+		{FormatNumber, results.TypeFloat64, 1234.5678},
+		{FormatRatio, results.TypeFloat64, 0.123456},
+		{FormatYesNo, results.TypeBool, true},
+		{FormatLocalTime, results.TypeTimestamp, ts},
+		{FormatDuration, results.TypeInt64, int64(3723000)},
+	}
+
+	for _, c := range cases {
+		for _, side := range []struct {
+			name string
+			fm   Formatter
+		}{{"en_US", enUS}, {"pt_BR", ptBR}} {
+			b.Run(string(c.kind)+"/"+side.name, func(b *testing.B) {
+				b.ReportAllocs()
+
+				for b.Loop() {
+					if _, ok := side.fm.Text(Format{Kind: c.kind}, c.typ, c.v); !ok {
+						b.Fatal("not formatted")
+					}
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkFormatCell is the control: the raw text the grid shows today.
+func BenchmarkFormatCell(b *testing.B) {
+	cases := []struct {
+		name, typ string
+		v         any
+	}{
+		{"int64", results.TypeInt64, int64(1572864)},
+		{"numeric", results.TypeNumeric, "-1234567.891"},
+		{"float64", results.TypeFloat64, 1234.5678},
+		{"timestamp", results.TypeTimestamp, time.Date(2024, 1, 2, 0, 4, 5, 123000, time.UTC)},
+	}
+
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				_ = results.FormatCell(c.typ, c.v)
+			}
+		})
+	}
+}

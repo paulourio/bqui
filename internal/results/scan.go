@@ -8,11 +8,11 @@ import (
 
 // ScanRows calls fn with each of rows [from, to) that the grid holds, in
 // order, and returns how many it visited; fn returning false stops the
-// scan. The grid's lock is held only to find each chunk: a chunk already
-// in the grid's cache is used without refreshing its recency, any other
-// is loaded from the store outside the lock and not cached, so a scan
-// neither blocks readers during a decode nor evicts the rows on screen.
-// At most one uncached chunk is held at a time. ctx is checked before
+// scan. Each chunk is read through scanChunkRows: the grid's lock is held
+// only to find it, a chunk already in the grid's cache is used without
+// refreshing its recency, and any other is loaded outside the lock and
+// not cached, so a scan neither blocks readers during a decode nor evicts
+// the rows on screen. At most one uncached chunk is held at a time. ctx is checked before
 // each chunk. Rows are shared: fn must not keep or modify them. It is
 // proportional to to-from: call it off the main thread.
 //
@@ -32,18 +32,43 @@ func (g *Grid) ScanRows(ctx context.Context, from, to int64, fn func(row []any) 
 			return visited, err
 		}
 
-		rows, start, ok, err := g.scanChunk(from)
-		if err != nil || !ok {
-			return visited, err
+		ci, start, n, ok := g.chunkOf(from)
+		if !ok {
+			return visited, nil // the end of the loaded rows ends the scan
 		}
 
-		end := min(to, start+int64(len(rows)))
-		for i := from; i < end; i++ {
+		end := min(to, start+int64(n))
+		at, stopped := start, false
+
+		_, err := g.scanChunkRows(ctx, ci, func(row []any) bool {
+			i := at
+			at++
+
+			switch {
+			case i < from:
+				return true
+			case i >= end:
+				return false
+			}
+
 			visited++
 
-			if !fn(rows[i-start]) {
-				return visited, nil
+			if !fn(row) {
+				stopped = true
+
+				return false
 			}
+
+			return true
+		})
+
+		switch {
+		case err != nil:
+			return visited, fmt.Errorf("results: scan chunk %d: %w", ci, err)
+		case stopped:
+			return visited, nil
+		case at < end:
+			return visited, fmt.Errorf("%w: chunk %d has %d of its %d rows", ErrOutOfRange, ci, at-start, n)
 		}
 
 		from = end
@@ -52,36 +77,19 @@ func (g *Grid) ScanRows(ctx context.Context, from, to int64, fn func(row []any) 
 	return visited, nil
 }
 
-// scanChunk returns the rows of the chunk holding row, as many as the
-// grid registered for it, and the chunk's first row; ok is false when the
-// grid does not hold row. The lock covers only the lookup; an uncached
-// chunk is loaded after it is released.
-func (g *Grid) scanChunk(row int64) (rows [][]any, start int64, ok bool, err error) {
+// chunkOf finds the chunk holding row: its index, first row and row
+// count; ok is false when the grid does not hold row.
+func (g *Grid) chunkOf(row int64) (ci int, start int64, n int, ok bool) {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 
 	if row >= g.totalRows {
-		g.mu.Unlock()
-
-		return nil, 0, false, nil // the end of the loaded rows ends the scan
+		return 0, 0, 0, false
 	}
 
-	ci := sort.Search(len(g.chunks), func(i int) bool { return g.chunks[i].startRow+int64(g.chunks[i].rows) > row })
+	ci = sort.Search(len(g.chunks), func(i int) bool { return g.chunks[i].startRow+int64(g.chunks[i].rows) > row })
 
-	start, n := g.chunks[ci].startRow, g.chunks[ci].rows
-	rows, cached := g.chunkCache.peek(ci)
-	g.mu.Unlock()
-
-	if !cached {
-		if rows, err = g.store.Load(ci); err != nil {
-			return nil, 0, false, fmt.Errorf("results: scan chunk %d: %w", ci, err)
-		}
-	}
-
-	if len(rows) < n {
-		return nil, 0, false, fmt.Errorf("%w: chunk %d has %d of its %d rows", ErrOutOfRange, ci, len(rows), n)
-	}
-
-	return rows[:n], start, true, nil
+	return ci, g.chunks[ci].startRow, g.chunks[ci].rows, true
 }
 
 // LeafValue is the value of leaf column c in a top-level row (from Row or

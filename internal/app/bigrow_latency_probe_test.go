@@ -85,13 +85,13 @@ func (b *shapeBackend) Query(_ context.Context, req bq.QueryRequest) (*bq.QueryR
 		req.OnJob(job)
 	}
 
-	var first []*bigquery.TableRow
+	var first []json.RawMessage // count the rows only
 	if err := json.Unmarshal(b.firstJSON, &first); err != nil {
 		return nil, err
 	}
 
 	res := &bq.QueryResult{
-		Job: &job, Statement: "SELECT", Schema: b.schema, Rows: first,
+		Job: &job, Statement: "SELECT", Schema: b.schema, RawRows: b.firstJSON,
 		TotalRows: uint64(b.total), PageToken: strconv.Itoa(len(first)),
 	}
 	if b.storage {

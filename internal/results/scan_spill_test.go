@@ -8,27 +8,20 @@ import (
 	"testing"
 )
 
-// splitSpillGrid is a grid over a spill store that splits blobs of 1 to
-// 50 rows into chunks of at most 7, with a chunk cache of budgetBytes.
-func splitSpillGrid(t *testing.T, budgetBytes int64) (*Grid, *SpillStore, int64) {
+// spillGrid is a grid over a spill store of blobs of 1 to 50 rows, one
+// chunk each, with a chunk cache of budgetBytes. (Record chunks, which
+// scanChunkRows reads in blocks, are covered by scan_chunk_test.go.)
+func spillGrid(t *testing.T, budgetBytes int64) (*Grid, *SpillStore, int64) {
 	t.Helper()
 
 	fields := []Field{{Name: "id", Type: TypeInt64}, {Name: "tags", Type: TypeString, Repeated: true}}
-	decodeRange := func(data []byte, lo, hi int) ([][]any, error) {
-		rows, err := jsonDecode(data)
-		if err != nil {
-			return nil, err
-		}
 
-		return rows[lo:hi:hi], nil
-	}
-
-	sp, err := NewSpillStore(t.TempDir(), jsonDecode, WithRowSplit(7, decodeRange))
+	sp, err := NewSpillStore(t.TempDir(), jsonDecode)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	g := newGridIn(fields, sp, newBudget[int, [][]any](budgetBytes), newBudget[int64, *renderedRow](1<<40))
+	g := newGridIn(fields, sp, newBudget[int, *chunk](budgetBytes), newBudget[int64, *renderedRow](1<<40))
 	first := 0
 
 	for _, n := range []int{1, 7, 8, 20, 50, 3, 0, 33} {
@@ -48,12 +41,12 @@ func splitSpillGrid(t *testing.T, budgetBytes int64) (*Grid, *SpillStore, int64)
 	return g, sp, int64(first)
 }
 
-// TestScanRowsMatchesRowOverSplitSpill: every row a scan visits, from
+// TestScanRowsMatchesRowOverSpill: every row a scan visits, from
 // every fifth start, equals Row's, with a cache that holds everything and
 // one that thrashes.
-func TestScanRowsMatchesRowOverSplitSpill(t *testing.T) {
+func TestScanRowsMatchesRowOverSpill(t *testing.T) {
 	for _, budget := range []int64{1 << 40, 600} { // all cached / thrashing cache
-		g, sp, n := splitSpillGrid(t, budget)
+		g, sp, n := spillGrid(t, budget)
 
 		// Warm some chunks so the scan mixes cached and uncached ones.
 		for _, r := range []int64{0, 9, 40} {
@@ -91,7 +84,7 @@ func TestScanRowsMatchesRowOverSplitSpill(t *testing.T) {
 // reads it: the scan reads every row or ends with ErrClosed.
 func TestScanRowsWhileClosing(t *testing.T) {
 	for range 50 {
-		g, sp, n := splitSpillGrid(t, 1<<40)
+		g, sp, n := spillGrid(t, 1<<40)
 
 		if _, err := g.Row(0); err != nil { // chunk 0 cached
 			t.Fatal(err)

@@ -173,9 +173,9 @@ func scalarSchema() []*bigquery.TableFieldSchema {
 	)
 }
 
-// TestDecodeRowsJSONCorpus covers quirks and errors of the reference on
-// nestedSchema rows; every case must match it exactly.
-func TestDecodeRowsJSONCorpus(t *testing.T) {
+// decodeCorpus returns a valid nestedSchema row and named rows covering
+// the quirks and errors of the reference.
+func decodeCorpus() (baseRow string, cases map[string]string) {
 	cell := func(v string) string { return `{"v":` + v + `}` }
 	row := func(cells ...string) string { return `{"f":[` + strings.Join(cells, ",") + `]}` }
 	base := []string{
@@ -189,7 +189,7 @@ func TestDecodeRowsJSONCorpus(t *testing.T) {
 		return row(cells...)
 	}
 
-	cases := map[string]string{
+	cases = map[string]string{
 		"base":                      row(base...),
 		"upper F and V":             strings.Replace(strings.Replace(row(base...), `"f"`, `"F"`, 1), `{"v":"1"}`, `{"V":"1"}`, 1),
 		"duplicate f":               `{"f":[` + strings.Join(base, ",") + `],"f":[` + strings.Join(base, ",") + `]}`,
@@ -262,10 +262,18 @@ func TestDecodeRowsJSONCorpus(t *testing.T) {
 		"repeated item array for v": with(8, `{"v":[{"v":{"f":[{"v":"a"},{"v":[[]]}]}}]}`),
 	}
 
+	return row(base...), cases
+}
+
+// TestDecodeRowsJSONCorpus covers quirks and errors of the reference on
+// nestedSchema rows; every case must match it exactly.
+func TestDecodeRowsJSONCorpus(t *testing.T) {
+	base, cases := decodeCorpus()
+
 	for name, r := range cases {
 		t.Run(name, func(t *testing.T) {
 			checkSame(t, nestedSchema(), []byte("["+r+"]"))
-			checkSame(t, nestedSchema(), []byte("["+row(base...)+","+r+"]"))
+			checkSame(t, nestedSchema(), []byte("["+base+","+r+"]"))
 		})
 	}
 }

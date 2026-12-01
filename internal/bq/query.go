@@ -58,10 +58,10 @@ type QueryResult struct {
 	QueryID     string
 	Schema      *bigquery.TableSchema
 	TotalRows   uint64
-	Rows        []*bigquery.TableRow // first page, inline
-	RowsSkipped bool                 // the first page was not read (QueryRequest.SkipJobRows)
-	PageToken   string               // more rows via getQueryResults
-	Destination *TableRef            // anonymous or explicit result table
+	RawRows     []byte    // first page's "rows" JSON as sent (RowDecoder); nil when absent or skipped
+	RowsSkipped bool      // the first page was not read (QueryRequest.SkipJobRows)
+	PageToken   string    // more rows via getQueryResults
+	Destination *TableRef // anonymous or explicit result table
 	CacheHit    bool
 	DryRun      bool
 	Statement   string // SELECT, INSERT, CREATE_TABLE, SCRIPT, ...
@@ -85,7 +85,7 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 
 	started := time.Now()
 
-	resp, skipped, err := c.postQuery(ctx, project, c.queryRequest(req), req.SkipJobRows)
+	resp, rawRows, skipped, err := c.postQuery(ctx, project, c.queryRequest(req), req.SkipJobRows)
 	if err != nil {
 		if qe, ok := queryErrorOf(err); ok {
 			return nil, qe // already reads "bq: query failed: …"
@@ -95,7 +95,7 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 	}
 
 	res := fromQueryResponse(resp)
-	res.DryRun, res.RowsSkipped = req.DryRun, skipped
+	res.RawRows, res.DryRun, res.RowsSkipped = rawRows, req.DryRun, skipped
 
 	if res.Job != nil && req.OnJob != nil {
 		req.OnJob(*res.Job)
@@ -167,7 +167,6 @@ func fromQueryResponse(resp *bigquery.QueryResponse) *QueryResult {
 		QueryID:     resp.QueryId,
 		Schema:      resp.Schema,
 		TotalRows:   resp.TotalRows,
-		Rows:        resp.Rows,
 		PageToken:   resp.PageToken,
 		CacheHit:    resp.CacheHit,
 		Statement:   resp.StatementType,
@@ -188,6 +187,33 @@ func fromQueryResponse(resp *bigquery.QueryResponse) *QueryResult {
 	return res
 }
 
+// completeResult fills res from the final poll of a job, read with rows
+// inline rows at most. Polls stay generic (a raw poll would have to keep
+// errors, cacheHit and the DML counts), so their rows are encoded once.
+func completeResult(res *QueryResult, qr *bigquery.GetQueryResultsResponse, rows int64) error {
+	if err := queryErrorFromProtos(qr.Errors); err != nil {
+		return err
+	}
+
+	res.RawRows = nil
+
+	if qr.Rows != nil {
+		raw, err := EncodeRows(qr.Rows)
+		if err != nil {
+			return err
+		}
+
+		res.RawRows = raw
+	}
+
+	res.Schema, res.PageToken = qr.Schema, qr.PageToken
+	res.TotalRows, res.CacheHit = qr.TotalRows, qr.CacheHit
+	res.BytesProc, res.DMLAffected = qr.TotalBytesProcessed, qr.NumDmlAffectedRows
+	res.RowsSkipped = rows == 0 && qr.TotalRows > 0
+
+	return nil
+}
+
 // waitForResults long-polls getQueryResults until the job completes.
 func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *QueryResult) error {
 	if res.Job == nil {
@@ -206,16 +232,7 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 		}
 
 		if qr.JobComplete {
-			if err := queryErrorFromProtos(qr.Errors); err != nil {
-				return err
-			}
-
-			res.Schema, res.Rows, res.PageToken = qr.Schema, qr.Rows, qr.PageToken
-			res.TotalRows, res.CacheHit = qr.TotalRows, qr.CacheHit
-			res.BytesProc, res.DMLAffected = qr.TotalBytesProcessed, qr.NumDmlAffectedRows
-			res.RowsSkipped = rows == 0 && qr.TotalRows > 0
-
-			return nil
+			return completeResult(res, qr, rows)
 		}
 
 		if req.OnProgress != nil {

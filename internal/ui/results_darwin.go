@@ -19,7 +19,6 @@ const (
 	colMinWidth         = 48.0
 	colMaxWidth         = 360.0
 	colPadding          = 18.0
-	sampleLines         = 200
 	statusInset         = 10.0
 	tickInterval        = 200 * time.Millisecond
 	maxCopyLines        = 100_000
@@ -68,6 +67,10 @@ type ResultsPane struct {
 	ticking  bool
 	asking   bool // a FetchMore is queued
 	problem  bool // the banner shows an app error (ShowProblem), not the run's
+
+	// Column presentation (results_columns_darwin.go): the formats and
+	// alignment of the shown results' columns.
+	style columnStyles
 }
 
 // newResultsPane builds a results pane whose deferred work goes through
@@ -78,6 +81,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
 		Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine,
+		HeaderMenu: p.headerMenu,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
 		OnCommandScroll: func(dy float64, precise bool) {
@@ -426,7 +430,7 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
 			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
-			Width: colMinWidth, MinWidth: colMinWidth,
+			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i),
 		})
 	}
 
@@ -539,6 +543,9 @@ type gridSource struct {
 func (s *gridSource) forget() {
 	clear(s.memoCells[:cap(s.memoCells)]) // values point into the rows, even past len
 	s.memoGrid, s.memoCells = nil, s.memoCells[:0]
+	if s.p != nil { // tests use a bare source
+		s.p.forgetStyleCaches()
+	}
 }
 
 // lineCells returns the cells of a visual line, reusing the last lookup.
@@ -612,9 +619,9 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 
 	switch cell := cells[i]; cell.Kind {
 	case results.Null:
-		return appkit.CellText{Text: "null", Secondary: true, Italic: true, Color: s.p.NullColor}
+		return appkit.CellText{Text: "null", Secondary: true, Italic: true, Color: s.p.NullColor, Align: s.p.cellAlign(i)}
 	case results.Value:
-		c := appkit.CellText{Text: results.FormatCell(s.p.cols[i].Type, cell.V), Right: s.p.cols[i].Numeric()}
+		c := appkit.CellText{Text: s.p.cellText(i, cell.V), Right: s.p.cols[i].Numeric(), Align: s.p.cellAlign(i)}
 		if c.Right {
 			c.Color = s.p.NumberColor
 		}

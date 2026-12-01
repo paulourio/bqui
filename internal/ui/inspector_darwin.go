@@ -1265,6 +1265,7 @@ func (p *InspectorPane) preparePreview() {
 
 	appkit.SetHidden(p.viewPrompt, true)
 	p.preview.Show(p.s.Runner.PreviewTable(p.current.ObjectRef(), p.table)) // metadata already loaded
+	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
 // LoadViewPreview runs the view preview query (capped at 1,024 rows and 10
@@ -1276,6 +1277,7 @@ func (p *InspectorPane) LoadViewPreview() {
 
 	appkit.SetHidden(p.viewPrompt, true)
 	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), p.s.BillingProject(), app.PreviewQueryTimeout))
+	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
 // TableLoaded reports whether the current table's metadata has arrived.

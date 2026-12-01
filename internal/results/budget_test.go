@@ -16,7 +16,7 @@ import (
 func chunkCost(t *testing.T, rows, lines int) int64 {
 	t.Helper()
 
-	g, _ := wideGridIn(newBudget[int, [][]any](1<<40), newBudget[int64, *renderedRow](1<<40), 1, rows, lines)
+	g, _ := wideGridIn(newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40), 1, rows, lines)
 	if _, err := g.Row(0); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func readChunks(t *testing.T, g *Grid, cis ...int) {
 
 func TestSharedBudgetAcrossGrids(t *testing.T) {
 	cost := chunkCost(t, budgetRows, budgetLines)
-	cb := newBudget[int, [][]any](cost * 11 / 2) // 5.5 chunks
+	cb := newBudget[int, *chunk](cost * 11 / 2) // 5.5 chunks
 	rb := newBudget[int64, *renderedRow](rowCacheBytes)
 
 	a, sa := wideGridIn(cb, rb, 8, budgetRows, budgetLines)
@@ -104,7 +104,7 @@ func TestSharedBudgetAcrossGrids(t *testing.T) {
 }
 
 func TestBudgetKeepsEachGridFloor(t *testing.T) {
-	cb := newBudget[int, [][]any](1) // smaller than any entry
+	cb := newBudget[int, *chunk](1) // smaller than any entry
 	rb := newBudget[int64, *renderedRow](1)
 
 	a, _ := wideGridIn(cb, rb, 8, budgetRows, budgetLines)
@@ -135,7 +135,7 @@ func TestBudgetKeepsEachGridFloor(t *testing.T) {
 }
 
 func TestReleaseDropsGridCaches(t *testing.T) {
-	cb := newBudget[int, [][]any](chunkCacheBytes)
+	cb := newBudget[int, *chunk](chunkCacheBytes)
 	rb := newBudget[int64, *renderedRow](rowCacheBytes)
 
 	a, sa := wideGridIn(cb, rb, 4, budgetRows, budgetLines)
@@ -223,7 +223,7 @@ func checkBudget[K comparable, V any](t *testing.T, name string, b *budget[K, V]
 // accounts first, then Release (or a put) runs on the same shards. The
 // budget must still return to exactly zero.
 func TestCleanupBeforeReleaseKeepsBudget(t *testing.T) {
-	cb := newBudget[int, [][]any](chunkCacheBytes)
+	cb := newBudget[int, *chunk](chunkCacheBytes)
 	rb := newBudget[int64, *renderedRow](rowCacheBytes)
 
 	g, _ := wideGridIn(cb, rb, 4, budgetRows, budgetLines)
@@ -249,7 +249,7 @@ func TestCleanupBeforeReleaseKeepsBudget(t *testing.T) {
 }
 
 func TestUnreachableGridLeavesBudget(t *testing.T) {
-	cb := newBudget[int, [][]any](chunkCacheBytes)
+	cb := newBudget[int, *chunk](chunkCacheBytes)
 	rb := newBudget[int64, *renderedRow](rowCacheBytes)
 
 	func() {
@@ -286,7 +286,7 @@ func TestSharedBudgetConcurrentGrids(t *testing.T) {
 	const lines = 3
 
 	cost := chunkCost(t, 32, lines)
-	cb := newBudget[int, [][]any](cost * 5)
+	cb := newBudget[int, *chunk](cost * 5)
 	rb := newBudget[int64, *renderedRow](64 << 10)
 
 	type shape struct {

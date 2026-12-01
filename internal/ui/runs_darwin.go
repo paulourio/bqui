@@ -190,7 +190,9 @@ func (p *RunsPane) openResults(i int) {
 	}
 
 	p.s.SelectTab(TabResults)
-	p.s.showRun(p.s.Runner.OpenJob(bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location}))
+	run := p.s.Runner.OpenJob(bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location})
+	p.s.showRun(run)
+	p.s.noteResultsFile(run, r.FileID) // the query file's column styles
 }
 
 // RunAgain runs run i's SQL in the open query, unless a query is running:

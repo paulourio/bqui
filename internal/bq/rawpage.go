@@ -155,7 +155,8 @@ func (c *Client) getQueryResultsBody(ctx context.Context, job JobRef, pageToken 
 }
 
 // getRawBody GETs a REST path (a URI template relative to the service base
-// path) the way the generated calls do and returns the response body.
+// path) the way the generated calls do and returns the response body, of
+// at most MaxResponseBytes (boundedTransport).
 func (c *Client) getRawBody(ctx context.Context, tmpl string, vars map[string]string, params url.Values) ([]byte, error) {
 	params.Set("alt", "json")
 	params.Set("prettyPrint", "false")

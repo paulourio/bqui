@@ -108,6 +108,16 @@ func (ph *phaseRun) cacheCounts(g *results.Grid) {
 	ph.count("row_cache_bytes", cs.RowBytes)
 }
 
+// chunkLoads returns the chunks a grid loaded from its store so far (0
+// without a grid).
+func chunkLoads(g *results.Grid) int64 {
+	if g == nil {
+		return 0
+	}
+
+	return g.ChunkLoads()
+}
+
 // lagProbe measures how long a closure posted to the main thread waits.
 type lagProbe struct {
 	mu   sync.Mutex
