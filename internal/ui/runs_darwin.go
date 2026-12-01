@@ -59,6 +59,7 @@ func newRunsPane(s *Shell, onChange func()) *RunsPane {
 		Menu:          p.menu,
 		OnDoubleClick: p.openResults,
 		OnSelect:      p.selected,
+		OnReclick:     p.reshow,
 		Copy: func(rows []int) string {
 			var b strings.Builder
 			for _, r := range rows {

@@ -90,6 +90,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 				p.s.Inspector.ShowJob(p.rows()[rows[0]].Ref)
 			}
 		},
+		OnReclick: p.reshowJob,
 		Copy: func(rows []int) string {
 			var b strings.Builder
 			for _, r := range rows {

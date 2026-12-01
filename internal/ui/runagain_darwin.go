@@ -204,12 +204,13 @@ func (s *Shell) runOpenQuery() {
 type jobAgain struct {
 	ref bq.JobRef
 	sql string
-	err error // why it cannot run again (nil: it can)
+	err error  // why it cannot run again (nil: it can)
+	gen uint64 // the inspector's gen when it showed the job (ShowsJob)
 }
 
 // showJobActions shows Run Again for a job still loading.
 func (p *InspectorPane) showJobActions(ref bq.JobRef) {
-	p.job = &jobAgain{ref: ref, err: errJobLoading}
+	p.job = &jobAgain{ref: ref, err: errJobLoading, gen: p.gen}
 	p.layoutActions(false, false)
 	p.syncRunAgain()
 }
