@@ -414,5 +414,6 @@ func (p *ExplorerPane) Activate(id uint64) { p.onDoubleClick(id) }
 func (s *Shell) EditorFocused() bool {
 	fr := objc.Msg(s.Window, "firstResponder")
 
-	return fr != objc.Nil && objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
+	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
+		objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
 }

@@ -50,6 +50,18 @@ type toolbarTogglesResult struct {
 	WindowClass string // the main window's class, the first responder in the window state
 	Seen        []toggleFocus
 	Shot        string
+	// Edit is what the Edit menu did with the window as first responder.
+	Edit editMenuSeen
+}
+
+// editMenuSeen is what the Edit menu did with the window as first
+// responder: whether its Find and Command Palette items were enabled
+// after an update, and whether Redo ran (it is run only with nothing to
+// redo, so it changes nothing).
+type editMenuSeen struct {
+	Responder string // the first responder's class during the update
+	Enabled   map[string]bool
+	Redo      string // "ran", or why it did not
 }
 
 // toolbarTogglesFlow shows a table in the inspector, then validates the
@@ -105,6 +117,9 @@ func toolbarTogglesFlow(s *ui.Shell, dir string) toolbarTogglesResult {
 				if err := appkit.WriteWindowPNG(s.Window, filepath.Join(dir, r.Shot)); err != nil {
 					r.Shot = "✕ " + err.Error()
 				}
+
+				objc.Msg(s.Window, "makeFirstResponder:", objc.Nil)
+				r.Edit = editMenuWindowFocus(s)
 			}
 		})
 	}
@@ -247,6 +262,44 @@ func viewMenuToggleTitles(s *ui.Shell) map[string]string {
 	return nil
 }
 
+// editorItems are the Edit menu's items that validate through
+// Shell.EditorFocused.
+var editorItems = []string{"Find…", "Find and Replace…", "Find Next", "Find Previous", "Command Palette…"}
+
+// editMenuWindowFocus updates the Edit menu (validating its items, as
+// opening it or pressing one of their keys does) and runs Redo, which goes
+// through Shell.EditorFocused too. With the window as first responder both
+// once aborted the app: EditorFocused sent isDescendantOf: to the window.
+// Main thread.
+func editMenuWindowFocus(s *ui.Shell) editMenuSeen {
+	seen := editMenuSeen{Responder: firstResponderClass(s), Enabled: map[string]bool{}}
+
+	if mi := mainMenuItem(s, "Edit", editorItems[0]); mi != objc.Nil {
+		objc.Msg(objc.Msg(mi, "menu"), "update")
+	}
+
+	for _, title := range editorItems {
+		if mi := mainMenuItem(s, "Edit", title); mi != objc.Nil {
+			seen.Enabled[title] = objc.Send[bool](mi, "isEnabled")
+		}
+	}
+
+	redo := mainMenuItem(s, "Edit", "Redo")
+
+	switch um := objc.Msg(s.Window, "undoManager"); {
+	case redo == objc.Nil:
+		seen.Redo = "no Redo item"
+	case um != objc.Nil && objc.Send[bool](um, "canRedo"):
+		seen.Redo = "not run: the window has something to redo"
+	default:
+		menu := objc.Msg(redo, "menu")
+		objc.Msg(menu, "performActionForItemAtIndex:", objc.Send[int64](menu, "indexOfItem:", redo))
+		seen.Redo = "ran"
+	}
+
+	return seen
+}
+
 // paneWord is the Show/Hide word a toggle's tooltip and menu item use for
 // a pane, from whether the pane is collapsed.
 func paneWord(collapsed bool, id string) string {
@@ -322,6 +375,15 @@ func toolbarTogglesChecks(rep *Report, r toolbarTogglesResult) {
 		strings.Join(size.detail, ", "), strings.Join(responders, ", "), r.Shot, r.Err)
 	rep.check("toolbar-toggles-tooltip", tip.ok, "Show/Hide tooltips following the panes: %s %s", strings.Join(tip.detail, ", "), r.Err)
 	rep.check("view-menu-toggle-titles", menu.ok, "View menu Show/Hide titles: %s %s", strings.Join(menu.detail, ", "), r.Err)
+
+	edit := r.Err == "" && r.Edit.Responder == r.WindowClass && r.Edit.Redo == "ran" && len(r.Edit.Enabled) == len(editorItems)
+	for _, on := range r.Edit.Enabled {
+		edit = edit && !on
+	}
+
+	rep.check("edit-menu-window-focus", edit,
+		"first responder %s (want %s), the app still runs; Redo %s; enabled %v (want all %d off) %s",
+		r.Edit.Responder, r.WindowClass, r.Edit.Redo, r.Edit.Enabled, len(editorItems), r.Err)
 
 	if r.Err == "" && shot {
 		rep.Screenshots = append(rep.Screenshots, r.Shot)
