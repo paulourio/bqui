@@ -210,7 +210,7 @@ func DividerPositions(frames []string, vertical bool) ([]float64, bool) {
 // rootViewControllerClass forwards Toggle Sidebar and Toggle Inspector,
 // and their validation, to the child that handles them, so they work
 // while the first responder sits outside the children (in a status bar,
-// say).
+// say) or is the window itself.
 var rootViewControllerClass = objc.LazyClass("BQUIRootViewController", "NSViewController", nil, func() []objc.Method {
 	forward := func(name string) objc.Method {
 		return objc.Method{Sel: name, Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) {
@@ -224,41 +224,38 @@ var rootViewControllerClass = objc.LazyClass("BQUIRootViewController", "NSViewCo
 		}}
 	}
 
-	// Menu items for the two actions validate (enable, Show/Hide title)
-	// through the child that performs them. The system toolbar toggles
-	// validate here too, and the child would title them "Hide Inspector"
-	// as it does menu items; a toolbar item draws its title inside the
-	// button, over the icon, so a toolbar item keeps the title it had.
-	validate := objc.Method{Sel: "validateUserInterfaceItem:", Fn: func(self objc.ID, _ objc.SEL, item objc.ID) bool {
-		action := objc.Send[objc.SEL](item, "action")
+	// The child that performs an item's action validates it: a menu item
+	// through validateUserInterfaceItem: (the split view controller titles
+	// it Show/Hide), a toolbar item through validateToolbarItem: (it sets
+	// the Show/Hide tooltip and no title). A toolbar draws an item's title
+	// inside its button, so the system toggles must never reach the
+	// menu-style validation: they would show "Hide Inspector", or the
+	// "Button" their title getter returns, over the icon. AppKit prefers
+	// validateToolbarItem: for toolbar items; one that still arrives
+	// through validateUserInterfaceItem: is routed there too.
+	validateWith := func(sel string) objc.Method {
+		return objc.Method{Sel: sel, Fn: func(self objc.ID, _ objc.SEL, item objc.ID) bool {
+			action := objc.Send[objc.SEL](item, "action")
 
-		for _, child := range objc.ArrayItems(objc.Msg(self, "childViewControllers")) {
-			if !objc.Send[bool](child, "respondsToSelector:", action) || !objc.RespondsTo(child, "validateUserInterfaceItem:") {
-				continue
+			childSel := sel
+			if objc.Send[bool](item, "isKindOfClass:", objc.Cls("NSToolbarItem")) {
+				childSel = "validateToolbarItem:"
 			}
 
-			if !objc.Send[bool](item, "isKindOfClass:", objc.Cls("NSToolbarItem")) {
-				return objc.Send[bool](child, "validateUserInterfaceItem:", item)
+			for _, child := range objc.ArrayItems(objc.Msg(self, "childViewControllers")) {
+				if objc.Send[bool](child, "respondsToSelector:", action) && objc.RespondsTo(child, childSel) {
+					return objc.Send[bool](child, childSel, item)
+				}
 			}
 
-			title := objc.Msg(item, "title")
-			if title == objc.Nil {
-				return objc.Send[bool](child, "validateUserInterfaceItem:", item)
-			}
+			return true
+		}}
+	}
 
-			objc.Retain(title)
-			defer objc.Release(title)
-
-			ok := objc.Send[bool](child, "validateUserInterfaceItem:", item)
-			objc.Msg(item, "setTitle:", title)
-
-			return ok
-		}
-
-		return true
-	}}
-
-	return []objc.Method{forward("toggleSidebar:"), forward("toggleInspector:"), validate}
+	return []objc.Method{
+		forward("toggleSidebar:"), forward("toggleInspector:"),
+		validateWith("validateUserInterfaceItem:"), validateWith("validateToolbarItem:"),
+	}
 })
 
 // RootViewController makes view the content of a window whose panes are
