@@ -10,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -55,6 +56,14 @@ type docTablesResult struct {
 	CutRows, CutNotes          [2]int // 257 statements: reference rows, groups with the note
 	ControlRows, ControlNotes  [2]int // 256 statements
 	ResetExpanded, ResetFolded bool
+
+	// ⌘-click on the shakespeare reference row: the new query's text,
+	// whether it is another query of the same workbook, the sidebar shown
+	// after it; and what the row drags into the editor.
+	CmdClickSQL     string
+	CmdClickNew     bool
+	CmdClickSidebar int
+	CmdClickDrag    string
 
 	Shot, Err string
 }
@@ -191,9 +200,45 @@ func docTablesFlow(s *ui.Shell, dir string) docTablesResult {
 
 	docTablesSyntaxAndFilter(s, &r, q.Path, queries["syntax"])
 	docTablesCut(s, &r, queries["cut256"], queries["cut257"])
+	docTablesCommandClick(s, &r, q.Path)
 	docTablesReset(s, &r)
 
 	return r
+}
+
+// docTablesCommandClick reopens the tables query, drags and ⌘-clicks its
+// shakespeare reference row, and leaves the new query open.
+func docTablesCommandClick(s *ui.Shell, r *docTablesResult, path string) {
+	w := s.Workbooks
+
+	onMain(func() {
+		s.SelectSidebar(ui.SidebarWorkbooks)
+		s.OpenLibraryQuery(path)
+	})
+
+	var shakes uint64
+
+	waitMain(loadTimeout, func() bool {
+		id, ok := w.TableRowID("reference", "bigquery-public-data", "samples", "shakespeare")
+		shakes = id
+
+		return ok && objc.Send[int64](w.Outline.View, "rowForItem:", objc.Number(id)) >= 0
+	})
+	onMain(func() {
+		r.CmdClickDrag = appkit.DragString(w.Outline, shakes)
+		appkit.ClickItem(w.Outline, shakes, 1, appkit.ModCommand)
+	})
+	waitMain(loadTimeout, func() bool {
+		q, _ := s.Workspace.CurrentQuery()
+
+		return q.Path != path && strings.Contains(s.Workspace.Tab().SQL, "shakespeare")
+	})
+	onMain(func() {
+		q, _ := s.Workspace.CurrentQuery()
+		r.CmdClickSQL = strings.TrimSpace(s.Workspace.Tab().SQL)
+		r.CmdClickNew = q.Path != path && filepath.Dir(q.Path) == filepath.Dir(path)
+		r.CmdClickSidebar = s.SideTabs().Selected()
+	})
 }
 
 // docTablesInspect selects a table row and runs Show in Explorer from its
@@ -363,6 +408,12 @@ func docTablesChecks(rep *Report, r docTablesResult) {
 		"257 statements: %d reference rows, note in %v groups; 256 (control): %d rows, note in %v", r.CutRows[1], r.CutNotes, r.ControlRows[1], r.ControlNotes)
 	rep.check("tables-reset-layout", r.ResetFolded && r.ResetExpanded,
 		"folded %v, open after Reset Layout %v", r.ResetFolded, r.ResetExpanded)
+	const shakesQuery = "SELECT *\nFROM `bigquery-public-data.samples.shakespeare`\nLIMIT 1000;" //nolint:unqueryvet // the Query template
+
+	rep.check("tables-cmd-click", r.CmdClickNew && r.CmdClickSQL == shakesQuery && r.CmdClickSidebar == ui.SidebarWorkbooks,
+		"⌘-click on shakespeare: new query in the workbook %v holding %q (sidebar %d)", r.CmdClickNew, r.CmdClickSQL, r.CmdClickSidebar)
+	rep.check("tables-drag", r.CmdClickDrag == "`bigquery-public-data.samples.shakespeare`",
+		"the shakespeare row drags %q", r.CmdClickDrag)
 	rep.check("tables-screenshot", r.Shot != "" && !strings.HasPrefix(r.Shot, "✕"), "%s", r.Shot)
 }
 
