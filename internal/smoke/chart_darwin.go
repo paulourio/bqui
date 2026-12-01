@@ -700,7 +700,11 @@ func chartPersist(s *ui.Shell, dir string, q, other store.Query, r *chartResult)
 
 	r.Persisted = true
 
-	onMain(func() { s.OpenLibraryQuery(other.Path) })
+	// A query not opened before starts on Results; q keeps Chart.
+	onMain(func() {
+		s.OpenLibraryQuery(other.Path)
+		s.SelectTab(ui.TabChart)
+	})
 
 	if err := chartRun(s, "SELECT order_id, total FROM orders LIMIT 30"); err != nil {
 		return err

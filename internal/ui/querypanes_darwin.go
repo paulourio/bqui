@@ -1,0 +1,240 @@
+//go:build darwin
+
+package ui
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/plan"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// The bottom panes follow the open query. Opening another query parks the
+// shown run (it keeps going) with the selected tab, under the query's
+// document key; opening the query again shows them, with no request. A
+// query with nothing parked starts with empty panes, which offer its last
+// recorded run (SetPastRun) when it has one.
+
+// parked is a run shown for a query that is no longer open, with what
+// showing it again needs: its chart's source (the picks it uses), its
+// column-styles key and its query file.
+type parked struct {
+	run      *app.Run
+	chart    chartSource
+	styleKey string
+	fileID   string
+}
+
+// runGoing reports whether r has not finished: parking never closes it.
+func runGoing(r *app.Run) bool { return runGoingState(r.Snapshot().State) }
+
+func parkedGoing(p *parked) bool { return runGoing(p.run) }
+
+// followPanes switches the bottom panes to the document now open, if it
+// changed. The first call (the window's launch) only notes the document:
+// restoreLayout then shows the saved results and tab.
+func (s *Shell) followPanes() {
+	key := s.Workspace.DocKey()
+	if s.panesFollowed && key == s.panesDoc {
+		return
+	}
+
+	first, prev := !s.panesFollowed, s.panesDoc
+	s.panesFollowed, s.panesDoc = true, key
+	s.pastRunGen++ // a lookup for the previous document is stale
+
+	if first {
+		s.offerPastRun()
+
+		return
+	}
+
+	s.parkPanes(prev)
+	s.restorePanes(key)
+}
+
+// parkPanes stores the panes' run and tab under key, leaving the run
+// going, and closes the runs the store lets go.
+func (s *Shell) parkPanes(key string) {
+	e := app.PanesEntry[*parked]{Tab: s.tabs.Selected()}
+	styleKey := s.Results.StyleKey()
+
+	if r := s.Results.Detach(); r != nil {
+		e.Run = &parked{run: r, chart: s.Chart.source(r), styleKey: styleKey, fileID: s.resultsFileOf(r.Snapshot().ID)}
+	}
+
+	for _, p := range s.panes.Park(key, e, parkedGoing) {
+		go p.run.Close()
+	}
+}
+
+// restorePanes shows what key's panes showed when it was left, or empty
+// panes (with its last recorded run offered).
+func (s *Shell) restorePanes(key string) {
+	e, ok := s.panes.Take(key)
+
+	if p := e.Run; p != nil {
+		s.showRunFrom(p.run, p.chart)
+
+		if p.fileID != "" {
+			s.resultsFile = shownFile{run: p.run.Snapshot().ID, file: p.fileID}
+		}
+
+		s.Results.SetStyleKey(p.styleKey)
+		s.showRunDetails(p.run.Snapshot())
+	} else {
+		s.clearPanes()
+		s.offerPastRun()
+	}
+
+	tab := TabResults
+	if ok {
+		tab = e.Tab
+	}
+
+	s.SelectTab(tab) // falls back to Results when the tab needs a job
+}
+
+// clearPanes empties the result panes (the run is already detached) and
+// forgets the saved results, so a relaunch does not show another query's.
+func (s *Shell) clearPanes() {
+	s.Results.SetStyleKey("")
+	s.resultsFile = shownFile{}
+	s.JSON.Update(app.RunSnapshot{})
+	s.Chart.Clear()
+	s.Plan.SetPlan(nil)
+	s.Graph.SetPlan(nil)
+	s.Job.Clear(jobPaneEmpty)
+	s.syncControls()
+	s.updateUI(func(u *store.UIState) { u.Results = nil })
+}
+
+// showRunDetails fills the Plan, Graph and Job tabs for a run shown again
+// (the runner sends no further update for a finished run). The job comes
+// from the run's last snapshot when it has one, without a request.
+func (s *Shell) showRunDetails(snap app.RunSnapshot) {
+	pl := plan.FromJob(snap.JobDetails)
+	s.Plan.SetPlan(pl)
+	s.Graph.SetPlan(pl)
+
+	if runGoingState(snap.State) {
+		s.Job.Clear(jobPaneEmpty)
+
+		return
+	}
+
+	s.recordResults(snap)
+
+	switch {
+	case snap.Job == nil:
+		s.Job.Clear(jobPaneNoJob)
+	case snap.JobDetails != nil:
+		s.Job.ShowJobDetails(snap.JobDetails)
+	default:
+		s.Job.ShowJob(*snap.Job)
+	}
+}
+
+func runGoingState(st app.RunState) bool {
+	return st == app.RunRunning || st == app.RunFetching
+}
+
+// offerPastRun looks up the open document's last recorded run off the main
+// thread and offers it in the empty results pane. A job document offers its
+// own job. Nothing is asked of BigQuery until the user clicks.
+func (s *Shell) offerPastRun() {
+	s.Results.SetPastRun("", nil)
+
+	if ref, ok := s.Workspace.JobDoc(); ok {
+		s.Results.SetPastRun("Job "+ref.JobID, func() { s.openPastJob(ref, "") })
+
+		return
+	}
+
+	if s.Workspace.FileID() == "" {
+		return
+	}
+
+	gen := s.pastRunGen
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
+		defer cancel()
+
+		runs, _, err := s.Workspace.FileRuns(ctx, "")
+
+		s.main(func() {
+			if gen != s.pastRunGen || err != nil || len(runs) == 0 || s.Results.Current() != nil {
+				return
+			}
+
+			last := runs[0]
+
+			note, ok := app.PastRunNote(last)
+			if !ok {
+				return
+			}
+
+			ref := bq.JobRef{Project: last.Project, JobID: last.JobID, Location: last.Location}
+			s.Results.SetPastRun(note, func() { s.openPastJob(ref, last.FileID) })
+		})
+	}()
+}
+
+// openPastJob shows a recorded job's results in the panes (Show Results).
+func (s *Shell) openPastJob(ref bq.JobRef, fileID string) {
+	run := s.Runner.OpenJob(ref)
+	s.showRun(run)
+
+	if fileID != "" {
+		s.noteResultsFile(run, fileID) // the query file's column styles
+	}
+
+	s.SelectTab(TabResults)
+}
+
+// runningQueries counts the window's runs still going: the shown one and
+// the parked ones.
+func (s *Shell) runningQueries() int {
+	n := app.RunningCount(s.panes.Runs(), parkedGoing)
+	if r := s.Results.Current(); r != nil && runGoing(r) {
+		n++
+	}
+
+	return n
+}
+
+// tooManyRunning refuses a run at app.MaxRunningQueries, saying why.
+func (s *Shell) tooManyRunning() bool {
+	if s.runningQueries() < app.MaxRunningQueries {
+		return false
+	}
+
+	s.status(strconv.Itoa(app.MaxRunningQueries) + " queries are running in this window, the most it runs at once: stop one first.")
+
+	return true
+}
+
+// closeParked closes every parked run (the window closes).
+func (s *Shell) closeParked() {
+	for _, p := range s.panes.Clear() {
+		go p.run.Close()
+	}
+}
+
+// ParkedRuns returns the runs parked for other queries (smoke checks).
+func (s *Shell) ParkedRuns() []*app.Run {
+	var out []*app.Run
+	for _, p := range s.panes.Runs() {
+		out = append(out, p.run)
+	}
+
+	return out
+}
+
+// DropParkedRuns closes the parked runs and forgets the tabs, as a
+// relaunch would (smoke checks).
+func (s *Shell) DropParkedRuns() { s.closeParked() }

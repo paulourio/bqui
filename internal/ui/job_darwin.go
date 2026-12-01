@@ -5,10 +5,18 @@ package ui
 import (
 	"context"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
+)
+
+// The Job tab's texts before anything ran, and for a run without a job.
+const (
+	jobPaneEmpty = "Run a query to see its job information."
+	jobPaneNoJob = "This run has no BigQuery job (previews read tables directly)."
 )
 
 // JobPane shows "Job information" for the current run.
@@ -46,7 +54,7 @@ func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
 		},
 	})
 	p.fit = newColumnFit(p.Outline, post, detailsFitOptions)
-	p.note = appkit.SecondaryLabel("Run a query to see its job information.")
+	p.note = appkit.SecondaryLabel(jobPaneEmpty)
 
 	p.View = appkit.NewView()
 	appkit.AddFilling(p.View, p.Outline.Scroll, 0)
@@ -58,30 +66,44 @@ func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
 
 // ShowJob loads and displays a job (main thread).
 func (p *JobPane) ShowJob(ref bq.JobRef) {
-	p.gen++
-	gen := p.gen
-
-	appkit.SetString(p.note, "Loading job information…")
-	appkit.SetHidden(p.note, false)
-	appkit.SetHidden(p.Outline.Scroll, true)
-
-	f := p.fmt
+	gen, f := p.loading(), p.fmt
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
 		defer cancel()
 
 		job, err := p.be.GetJob(ctx, ref)
-
-		// Formatting and highlighting the SQL can take a while: not on
-		// the main thread.
-		var sections []app.Section
-		if err == nil {
-			sections = f.JobSections(job)
-		}
-
-		p.post(func() { p.apply(gen, sections, err) })
+		p.format(f, gen, job, err)
 	}()
+}
+
+// ShowJobDetails displays a job already fetched (a run's last job
+// snapshot), without asking BigQuery again (main thread).
+func (p *JobPane) ShowJobDetails(job *bigquery.Job) {
+	gen, f := p.loading(), p.fmt
+
+	go p.format(f, gen, job, nil)
+}
+
+func (p *JobPane) loading() int {
+	p.gen++
+
+	appkit.SetString(p.note, "Loading job information…")
+	appkit.SetHidden(p.note, false)
+	appkit.SetHidden(p.Outline.Scroll, true)
+
+	return p.gen
+}
+
+// format builds job's sections off the main thread (formatting and
+// highlighting the SQL can take a while), then shows them.
+func (p *JobPane) format(f app.Formatter, gen int, job *bigquery.Job, err error) {
+	var sections []app.Section
+	if err == nil {
+		sections = f.JobSections(job)
+	}
+
+	p.post(func() { p.apply(gen, sections, err) })
 }
 
 // Clear shows the placeholder (runs without a job, e.g. previews).

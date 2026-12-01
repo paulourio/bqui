@@ -55,6 +55,11 @@ type ResultsPane struct {
 
 	status, empty objc.ID
 
+	// pastRun offers the open query's last recorded run under the empty
+	// text (SetPastRun); pastOpen shows its results.
+	pastRun  objc.ID
+	pastOpen func()
+
 	src      *gridSource
 	run      *app.Run
 	snap     app.RunSnapshot
@@ -135,6 +140,19 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	appkit.AddCenteredWrapping(p.View, p.empty, 16)
 
+	p.pastRun = appkit.LinkButton(func() {
+		if open := p.pastOpen; open != nil {
+			open()
+		}
+	})
+	appkit.UseAutoLayout(p.pastRun)
+	objc.Msg(p.View, "addSubview:", p.pastRun)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(p.pastRun, "centerXAnchor"), appkit.Anchor(p.View, "centerXAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.pastRun, "topAnchor"), appkit.Anchor(p.empty, "bottomAnchor"), 6),
+	)
+	appkit.SetHidden(p.pastRun, true)
+
 	lead, trail := appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
 	appkit.Activate(
 		appkit.Equal(appkit.Anchor(top, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), 6),
@@ -159,6 +177,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 	}
 
 	p.run, p.grid, p.cols, p.lines, p.fontSize, p.problem = r, nil, nil, 0, p.Table.FontSize(), false
+	p.SetPastRun("", nil)
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -179,6 +198,7 @@ func (p *ResultsPane) ShowProblem(pr app.Problem) {
 	appkit.SetString(p.status, "✕ "+pr.Title)
 	appkit.SetHidden(p.status, true)
 	appkit.SetHidden(p.empty, true)
+	appkit.SetHidden(p.pastRun, true)
 	p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
 }
 
@@ -218,13 +238,20 @@ func (p *ResultsPane) ClearProblem() {
 
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
+	appkit.SetHidden(p.pastRun, p.pastOpen == nil)
 }
 
 // Reset stops and forgets the current run (the pane shows its empty text).
 func (p *ResultsPane) Reset() {
-	if old := p.run; old != nil {
+	if old := p.Detach(); old != nil {
 		go old.Close()
 	}
+}
+
+// Detach empties the pane like Reset but leaves its run going: it returns
+// the run (nil if none), which the caller now owns and must Close.
+func (p *ResultsPane) Detach() *app.Run {
+	old := p.run
 
 	// The snapshot holds the grid, its caches and the first page: drop it
 	// so the pane does not keep the last run alive.
@@ -238,7 +265,28 @@ func (p *ResultsPane) Reset() {
 	p.SyncExportButton()
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
+
+	return old
 }
+
+// SetPastRun offers a recorded run under the empty text: note describes
+// it and open shows its results. An empty note or nil open, or a run shown
+// meanwhile, hides the offer.
+func (p *ResultsPane) SetPastRun(note string, open func()) {
+	if note == "" || open == nil || p.run != nil {
+		p.pastOpen = nil
+		appkit.SetHidden(p.pastRun, true)
+
+		return
+	}
+
+	p.pastOpen = open
+	appkit.SetLinkTitle(p.pastRun, note+" — Show Results")
+	appkit.SetHidden(p.pastRun, false)
+}
+
+// PastRunView returns the past-run link (smoke checks).
+func (p *ResultsPane) PastRunView() objc.ID { return p.pastRun }
 
 // SetEmptyText changes the text shown before anything runs.
 func (p *ResultsPane) SetEmptyText(text string) { appkit.SetString(p.empty, text) }

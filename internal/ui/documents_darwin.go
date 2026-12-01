@@ -32,6 +32,7 @@ func (s *Shell) showDocument() {
 	})
 	s.followDocument()
 	s.reloadSnippets(false)
+	s.followPanes()
 }
 
 func (s *Shell) onEdited(c Change) {

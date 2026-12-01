@@ -147,6 +147,7 @@ func (s *Shell) Close() {
 	}
 
 	s.Results.Reset()
+	s.closeParked()
 	s.Chart.Close()
 	s.Inspector.preview.Reset()
 

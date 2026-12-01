@@ -182,6 +182,14 @@ type Shell struct {
 	lastCost  app.DocCost
 	editorRun *editorRun
 
+	// panes keeps each query's run and bottom tab while another query is
+	// open; panesDoc is the document the panes show (querypanes_darwin.go).
+	// pastRunGen drops a stale last-run lookup.
+	panes         app.QueryPanes[*parked]
+	panesDoc      string
+	panesFollowed bool
+	pastRunGen    int
+
 	// zoom is each pane's font zoom level; zoomWheels accumulate their
 	// ⌘-scrolls (zoom_darwin.go).
 	zoom       app.Zoom
@@ -719,12 +727,15 @@ func (s *Shell) Preview(info app.ObjectInfo) {
 	s.Results.SetStyleKey(previewStyleKey(info.ObjectRef()))
 }
 
-func (s *Shell) showRun(r *app.Run) {
+func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }
+
+// showRunFrom shows r, whose chart uses src's picks.
+func (s *Shell) showRunFrom(r *app.Run, src chartSource) {
 	s.dropOtherRun(r)
 	s.Results.Show(r)
 	s.Results.SetStyleKey("") // noteResultsFile names the query file, when there is one
 	s.JSON.Update(r.Snapshot())
-	s.Chart.Show(r, s.chartSource(r))
+	s.Chart.Show(r, src)
 	s.syncControls()
 }
 
@@ -939,7 +950,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 		if snap.Job != nil {
 			s.Job.ShowJob(*snap.Job)
 		} else {
-			s.Job.Clear("This run has no BigQuery job (previews read tables directly).")
+			s.Job.Clear(jobPaneNoJob)
 		}
 
 		s.History.RefreshIfShown()

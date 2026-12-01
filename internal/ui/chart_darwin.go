@@ -217,6 +217,30 @@ func (p *ChartPane) Show(r *app.Run, src chartSource) {
 	p.Update(r)
 }
 
+// source is the query whose picks r's chart uses, when the pane shows r;
+// otherwise the source showRun would give it.
+func (p *ChartPane) source(r *app.Run) chartSource {
+	if r == p.run {
+		return p.src
+	}
+
+	return p.s.chartSource(r)
+}
+
+// Clear forgets the shown run and its chart: the pane shows what it shows
+// before any run (another query with nothing to show was opened).
+func (p *ChartPane) Clear() {
+	if p.closed {
+		return
+	}
+
+	p.worker.Cancel()
+	p.clearChart()
+	p.run, p.snap, p.src, p.picks, p.refused = nil, app.RunSnapshot{}, chartSource{}, nil, ""
+	p.failed, p.buildErr = false, ""
+	p.sync()
+}
+
 // Update follows the shown run (main thread; other runs are ignored).
 func (p *ChartPane) Update(r *app.Run) {
 	if r == nil || r != p.run {
