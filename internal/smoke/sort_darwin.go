@@ -13,7 +13,7 @@ import (
 )
 
 // sortSQL returns 30,000 fake orders: more than the first window
-// (10,000) but within the local sort's 50,000 rows, so the first sort
+// (10,000) but within the local sort's 500,000 rows, so the first sort
 // loads the rest before it sorts on this Mac.
 const sortSQL = "SELECT order_id, created_at, customer, items, total FROM orders LIMIT 30000"
 

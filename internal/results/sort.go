@@ -31,8 +31,11 @@ type SortLimits struct {
 	KeyBytes int64 // bytes of string, BYTES and decimal keys copied out
 }
 
-// DefaultSortLimits sort up to 50,000 rows and 64 MiB of keys.
-var DefaultSortLimits = SortLimits{Rows: 50_000, KeyBytes: 64 << 20}
+// DefaultSortLimits sort up to 500,000 rows and 64 MiB of keys. On a Mac
+// Mini M4 (2026-12-01) 500,000 rows sort in at most 0.44 s (100-byte
+// strings, the slowest kind measured) with 48 MiB of keys; at 1,000,000
+// rows such strings pass the key cap.
+var DefaultSortLimits = SortLimits{Rows: 500_000, KeyBytes: 64 << 20}
 
 // Orderable reports whether a column of type typ can be sorted here.
 func Orderable(c Column) bool {

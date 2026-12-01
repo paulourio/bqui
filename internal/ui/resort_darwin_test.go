@@ -73,6 +73,7 @@ func newSortShell(t *testing.T) (*Shell, store.Query) {
 			t.Fatal(serr)
 		}
 
+		s.Results.sortLimits = testLocal
 		s.OpenLibraryQuery(q.Path)
 		s.RunSQL(sortShellSQL)
 	})

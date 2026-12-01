@@ -17,8 +17,11 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 )
 
-// serverRows is more than the local sort's 50,000 rows.
+// serverRows is more than testLocal, the local sort's limit in these
+// tests: the default (500,000) would make the fake encode that many rows.
 const serverRows = 60_000
+
+var testLocal = results.SortLimits{Rows: 50_000, KeyBytes: 64 << 20}
 
 // testSorter is the server tier over a fake runner; it counts the sort
 // jobs it starts.
@@ -92,7 +95,7 @@ func serverPane(t *testing.T) (*ResultsPane, *testSorter, *app.FakeBackend, *app
 
 	onMain(t, func() {
 		p = newResultsPane(objc.Main)
-		p.Server = ts
+		p.Server, p.sortLimits = ts, testLocal
 		p.Notify = func(msg string) { t.Logf("notify: %s", msg) }
 		win = appkit.NewWindow("ui-sortserver", appkit.MakeRect(0, 0, 1200, 900))
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)

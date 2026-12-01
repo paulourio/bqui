@@ -93,6 +93,9 @@ type ResultsPane struct {
 	// alert (smoke checks; nil: the alert).
 	sort        resultSort
 	confirmSort func(billed int64) bool
+	// sortLimits bound the sort on this Mac (zero: results.DefaultSortLimits;
+	// tests lower them to reach the server tier with fewer rows).
+	sortLimits results.SortLimits
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote

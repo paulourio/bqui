@@ -68,6 +68,15 @@ func (p *ResultsPane) gridLines(lines iter.Seq[int64]) iter.Seq[int64] {
 	}
 }
 
+// localLimits bound the sort on this Mac.
+func (p *ResultsPane) localLimits() results.SortLimits {
+	if p.sortLimits.Rows > 0 {
+		return p.sortLimits
+	}
+
+	return results.DefaultSortLimits
+}
+
 // baseGrid is the query's grid, whichever grid shows.
 func (p *ResultsPane) baseGrid() *results.Grid {
 	if p.sort.base != nil {
@@ -131,7 +140,8 @@ func (p *ResultsPane) tierFor(col results.Column) app.Tier {
 	pr := p.sort.probe
 	tier := app.SortTier(app.TierInput{
 		Rows: rows, Total: p.snap.TotalRows, Complete: p.allLoaded(), Kind: p.snap.Kind, Col: col,
-		Dest: p.snap.ResultTable, DestKnown: pr.known, DestGone: pr.res.Gone, DestBytes: pr.res.Bytes, DestRows: pr.res.Rows,
+		LocalRows: p.localLimits().Rows,
+		Dest:      p.snap.ResultTable, DestKnown: pr.known, DestGone: pr.res.Gone, DestBytes: pr.res.Bytes, DestRows: pr.res.Rows,
 	})
 
 	// A pane without the server tier (the table preview's, a copy
@@ -228,11 +238,11 @@ func (p *ResultsPane) sortLocally(key results.SortKey) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.sort.cancel = cancel
 
-	g, gen := p.grid, p.sort.gen
+	g, gen, lim := p.grid, p.sort.gen, p.localLimits()
 	col := p.cols[key.Col]
 
 	go func() {
-		v, err := results.SortView(ctx, g, col, key.Desc, results.DefaultSortLimits)
+		v, err := results.SortView(ctx, g, col, key.Desc, lim)
 
 		p.post(func() { p.sortDone(gen, g, key, v, err) })
 	}()

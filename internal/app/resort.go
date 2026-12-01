@@ -24,7 +24,7 @@ var (
 	// question.
 	ErrResortDeclined = errors.New("sort not run")
 	// ErrResultExpired reports a job whose result table is gone.
-	ErrResultExpired = errors.New("the result table expired; sorting needs the rows on this Mac (at most 50,000)")
+	ErrResultExpired = errors.New(strings.ToLower(ReasonExpired[:1]) + ReasonExpired[1:])
 	// ErrResortResources reports a sort job out of resources.
 	ErrResortResources = errors.New("sorting on the server ran out of resources; sort a smaller result or filter the query")
 )
