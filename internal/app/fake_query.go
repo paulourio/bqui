@@ -85,8 +85,21 @@ func FakeOrdersSchema() *bigquery.TableSchema {
 	}}
 }
 
-// Query implements QueryBackend.
-func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.QueryResult, err error) {
+// FakeDryRunBytes is what every fake dry run reports (1.21 TiB).
+const FakeDryRunBytes = 121 << 40 / 100
+
+// Query implements QueryBackend. A dry run answers at once with
+// FakeDryRunBytes: no job, no rows, no history entry.
+func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	if req.DryRun {
+		return &bq.QueryResult{DryRun: true, Statement: "SELECT", BytesProc: FakeDryRunBytes}, nil
+	}
+
+	return f.runQuery(ctx, req)
+}
+
+// runQuery runs a fake query job: progress, errors, rows and history.
+func (f *FakeBackend) runQuery(ctx context.Context, req bq.QueryRequest) (res *bq.QueryResult, err error) {
 	f.mu.Lock()
 	f.nextJob++
 	job := bq.JobRef{Project: FakeProject, JobID: fmt.Sprintf("job_fake_%d", f.nextJob), Location: "US"}

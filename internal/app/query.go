@@ -329,7 +329,8 @@ type Runner struct {
 	opts RunnerOptions
 	log  *slog.Logger
 
-	maxSpill atomic.Int64
+	maxSpill  atomic.Int64
+	estimates *PreviewEstimates
 
 	mu      sync.Mutex
 	nextID  int
@@ -377,7 +378,10 @@ func NewRunner(opts RunnerOptions) *Runner {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	rn := &Runner{opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool)}
+	rn := &Runner{
+		opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool),
+		estimates: NewPreviewEstimates(opts.Backend, nil),
+	}
 	rn.maxSpill.Store(opts.MaxSpillBytes)
 
 	return rn
@@ -1105,6 +1109,19 @@ const (
 	PreviewQueryTimeout = 10 * time.Second
 )
 
+// previewSQL is the query a view preview runs; its dry run estimates
+// the same SQL.
+func previewSQL(ref bq.TableRef) string {
+	//nolint:unqueryvet // previews show every column, like the console
+	return fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), PreviewQueryRows)
+}
+
+// EstimatePreview returns the bytes the preview of view ref, billed to
+// project, would scan (a cached or new dry run; see PreviewEstimates).
+func (rn *Runner) EstimatePreview(ctx context.Context, ref bq.TableRef, project string) (int64, error) {
+	return rn.estimates.Estimate(ctx, ref, project)
+}
+
 // ErrPreviewTimeout means a view preview query did not finish in time; its
 // job was cancelled.
 var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
@@ -1129,10 +1146,8 @@ func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Dur
 		// preview's (a slow window used to cancel rows already shown).
 		r.queried = func() { timer.Stop() }
 
-		//nolint:unqueryvet // previews show every column, like the console
 		err := rn.execute(ctx, r, bq.QueryRequest{
-			SQL:     fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), PreviewQueryRows),
-			Project: project, MaxInlineRows: PreviewQueryRows,
+			SQL: previewSQL(ref), Project: project, MaxInlineRows: PreviewQueryRows,
 		})
 
 		timer.Stop()
