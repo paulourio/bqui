@@ -482,6 +482,12 @@ func (p *ResultsPane) doneText() string {
 		parts = append(parts, s.Title)
 	}
 
+	// A server sort's job opened as a result (from Runs, History or a
+	// restore) says what it is: its rows are another run's, sorted.
+	if label, ok := app.ResortLabel(runSQL(s)); ok {
+		parts = append(parts, label)
+	}
+
 	if p.grid != nil {
 		parts = append(parts, p.rowsText()...)
 

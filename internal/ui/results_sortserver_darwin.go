@@ -287,3 +287,17 @@ func (p *ResultsPane) askResort(billed int64) bool {
 // SetSortConfirm answers the server sort's cost question instead of the
 // alert (smoke checks; nil: the alert).
 func (p *ResultsPane) SetSortConfirm(answer func(billed int64) bool) { p.confirmSort = answer }
+
+// runSQL is the query text of a run: its request's, or for a job opened
+// from History or a restore, the job's.
+func runSQL(s app.RunSnapshot) string {
+	if s.SQL != "" {
+		return s.SQL
+	}
+
+	if j := s.JobDetails; j != nil && j.Configuration != nil && j.Configuration.Query != nil {
+		return j.Configuration.Query.Query
+	}
+
+	return ""
+}
