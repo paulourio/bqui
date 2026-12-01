@@ -139,13 +139,10 @@ type Shell struct {
 	Bar       *StatusBar
 	// SQLErrors explains bqls' SQL errors under the editor (hidden when
 	// there are none).
-	SQLErrors    *appkit.Banner
-	Results      *ResultsPane
-	JSON         *JSONPane
-	Chart        *ChartPane
-	Plan         *PlanPane
-	Graph        *GraphPane
-	Job          *JobPane
+	SQLErrors *appkit.Banner
+	// runPanes are the bottom tabs that show the current run (Results …
+	// Job info).
+	runPanes
 	History      *HistoryPane
 	Workbooks    *WorkbooksPane
 	Runs         *RunsPane
@@ -274,25 +271,22 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Inspector.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
-	s.Results = newResultsPane(s.main)
+	s.runPanes = newRunPanes(runPanesOptions{
+		Post: s.main, Notify: s.notify, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
+		Chart: chartHost{
+			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
+			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
+			source: s.chartSource, notify: s.notify,
+		},
+	})
 	s.Results.SetSlotHourUSD(a.usage.PricePerSlotHour())
+	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = s.resultsExportMenu
 	s.Results.OpenInExcel = s.OpenInExcel
 	s.Results.ExportAs = s.exportAs
-	s.Results.Notify = s.notify
 	s.wireColumnStyles()
-	s.JSON = newJSONPane(s.main, s.notify, s.Inspector, s.Results)
-	s.Chart = newChartPane(chartHost{
-		post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
-		open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
-		source: s.chartSource, notify: s.notify,
-	})
-	s.Plan = newPlanPane(s.main, s.ShowStage)
-	s.Graph = newGraphPane(s.main, s.notify, s.ShowStage)
-	s.Job = newJobPane(opts.Jobs, s.main)
-	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()
@@ -954,8 +948,7 @@ func (s *Shell) scrollTabToVisible(i int) {
 
 // onRunUpdate routes runner updates to the panes.
 func (s *Shell) onRunUpdate(r *app.Run) {
-	s.Results.Update(r)
-	s.Chart.Update(r) // ignores runs it does not show
+	shown, _ := s.follow(r)
 	s.Inspector.PreviewPane().Update(r)
 
 	snap := r.Snapshot()
@@ -966,16 +959,11 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 
 	s.finishEditorRun(snap)
 
-	if r != s.Results.Current() {
+	if !shown {
 		return
 	}
 
 	s.syncControls()
-	s.JSON.Update(snap)
-
-	pl := plan.FromJob(snap.JobDetails)
-	s.Plan.SetPlan(pl)
-	s.Graph.SetPlan(pl)
 
 	switch snap.State {
 	case app.RunDone, app.RunFailed, app.RunCancelled:

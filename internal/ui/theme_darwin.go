@@ -8,11 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/theme"
 )
 
@@ -67,35 +65,19 @@ func (s *Shell) restyle() {
 
 	s.themeColors = s.themeColors[:0]
 
+	sql := sqlColors(p, s.color)
+	s.applyPalette(p, s.color, sql)
+
 	preview := s.Inspector.PreviewPane()
-	s.Results.NullColor, s.Results.NumberColor = s.color(p.Grid.Null), s.color(p.Grid.Number)
 	preview.NullColor, preview.NumberColor = s.Results.NullColor, s.Results.NumberColor
-	stops := scaleStops(p.Scale)
-	s.Results.SetScaleStops(stops)
-	preview.SetScaleStops(stops)
-	s.JSON.colors = map[results.JSONKind]objc.ID{
-		results.JSONKey: s.color(p.JSON.Key), results.JSONString: s.color(p.JSON.String),
-		results.JSONNumber: s.color(p.JSON.Number), results.JSONLiteral: s.color(p.JSON.Literal),
-	}
-	s.Graph.Hot = s.color(p.Plan.Hot)
+	preview.SetScaleStops(scaleStops(p.Scale))
+	s.Inspector.detailsSrc.sqlColors = sql
 
-	sqlColors := map[app.SQLKind]objc.ID{
-		app.SQLKeyword: s.color(p.Tokens["keyword"].Color), app.SQLString: s.color(p.Tokens["string"].Color),
-		app.SQLNumber: s.color(p.Tokens["number"].Color), app.SQLComment: s.color(p.Tokens["comment"].Color),
-		app.SQLFunction: s.color(p.Tokens["function"].Color),
-	}
-	s.Inspector.detailsSrc.sqlColors, s.Job.src.sqlColors = sqlColors, sqlColors
-
-	s.Results.Table.Reload()
-	s.JSON.Table.Reload()
 	s.History.Table.Reload()
 	s.Runs.Table.Reload()
 	preview.Table.Reload()
 	s.Inspector.details.Reload(0)
 	s.Inspector.rows.Recolor()
-	s.Job.Outline.Reload(0)
-	appkit.SetNeedsDisplay(s.Graph.Canvas)
-	s.Chart.restyle()
 }
 
 // color converts a theme color (retained until the next restyle).

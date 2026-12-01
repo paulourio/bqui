@@ -146,9 +146,8 @@ func (s *Shell) Close() {
 		s.exportCancel = nil
 	}
 
-	s.Results.Reset()
+	s.closePanes()
 	s.closeParked()
-	s.Chart.Close()
 	s.Inspector.preview.Reset()
 
 	if err := s.Workspace.Flush(); err != nil {
