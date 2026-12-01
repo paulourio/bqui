@@ -100,7 +100,51 @@ type OutlineOptions struct {
 	// selected item; "" disables Copy for it. Without Copy the outline
 	// copies nothing.
 	Copy func(item uint64) string
+	// PersistentSelection draws the selection as a rounded accent-tinted
+	// fill that looks the same whether or not the outline has focus, so
+	// the sidebar trees keep showing the item in use (the open query, the
+	// inspected table) after focus moves to the editor. Without it the
+	// native selection fades to a faint grey when the outline loses focus.
+	PersistentSelection bool
 }
+
+// selectionRowViewClass is the row view of outlines with
+// PersistentSelection. drawSelectionInRect: paints the fill from the row's
+// bounds (the dirty rect argument is ignored, as in drawRect:), and
+// isEmphasized stays false so selected titles keep their label colour on
+// the light tint instead of turning white.
+var selectionRowViewClass = objc.LazyClass("BQUISelectionRowView", "NSTableRowView", nil, func() []objc.Method {
+	return []objc.Method{
+		{Sel: "drawSelectionInRect:", Fn: func(self objc.ID, _ objc.SEL) {
+			b := objc.Send[Rect](self, "bounds")
+			r := MakeRect(b.Origin.X+selectionInsetX, b.Origin.Y+selectionInsetY,
+				b.Size.Width-2*selectionInsetX, b.Size.Height-2*selectionInsetY)
+			fill := objc.Msg(SystemColor("controlAccentColor"), "colorWithAlphaComponent:", selectionFill)
+			FillRoundedRect(r, selectionRadius, fill)
+		}},
+		{Sel: "isEmphasized", Fn: func(objc.ID, objc.SEL) bool { return false }},
+	}
+})
+
+// outlineRowView is outlineView:rowViewForItem:: the persistent-selection
+// row view for outlines that ask for it, else AppKit's default (nil).
+func outlineRowView(self objc.ID, _ objc.SEL, _, _ objc.ID) objc.ID {
+	o, ok := outlines.Get(self)
+	if !ok || !o.opts.PersistentSelection {
+		return objc.Nil
+	}
+
+	return objc.Msg(objc.Msg(objc.Msg(selectionRowViewClass(), "alloc"), "init"), "autorelease")
+}
+
+// The persistent selection's look: the accent-tinted rounded fill the
+// Workbooks tree used for the open query before 048fa76.
+const (
+	selectionFill   = 0.22
+	selectionRadius = 5.0
+	selectionInsetX = 4.0
+	selectionInsetY = 1.0
+)
 
 // outlineCopyText is what copy: copies from outline view v ("" for none).
 func outlineCopyText(v objc.ID) string {
@@ -274,6 +318,7 @@ func outlineMethods() []objc.Method {
 
 			return o.viewFor(ov, col, objc.Uint64(item))
 		}},
+		{Sel: "outlineView:rowViewForItem:", Fn: outlineRowView},
 		{Sel: "outlineViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 

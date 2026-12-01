@@ -25,11 +25,15 @@ type activeResult struct {
 	Scrollable               bool   // the tree is taller than its view
 	Returned                 string // selected query after focus left the tree
 	CellFill                 bool   // the open row's cell draws its own background
-	Other                    string // another query of the workbook
-	SelectedOther            string // selected query after opening it
-	Collapsed                uint64 // selection with the open query's workbook folded
-	Expanded                 string // selected query after unfolding it again
-	Shot, Err                string
+	// PersistentRow: after focus left the tree, the open row is selected
+	// and drawn by the persistent-selection row view, not the native one
+	// that fades without focus. ExplorerPersistent: the explorer uses it.
+	PersistentRow, ExplorerPersistent bool
+	Other                             string // another query of the workbook
+	SelectedOther                     string // selected query after opening it
+	Collapsed                         uint64 // selection with the open query's workbook folded
+	Expanded                          string // selected query after unfolding it again
+	Shot, Err                         string
 	// Selection and focus right after ⌘S and a moment later (diagnostics).
 	FolderID, SavedSel, LaterSel uint64
 	SavedFocus, LaterFocus       bool
@@ -109,6 +113,15 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	time.Sleep(settleDelay)
 	onMain(func() {
 		r.Returned = selected()
+		if id, ok := s.Workbooks.ID(q.Path); ok {
+			r.PersistentRow = persistentRow(s.Workbooks.Outline.View, id)
+			row := objc.Send[int64](s.Workbooks.Outline.View, "rowForItem:", objc.Number(id))
+			objc.Msg(s.Workbooks.Outline.View, "scrollRowToVisible:", row)
+			objc.Msg(s.Workbooks.Outline.View, "displayIfNeeded")
+			// The open row with focus elsewhere, for a look at the fill.
+			_ = appkit.WriteWindowPNG(s.Window, filepath.Join(dir, "workbooks-blur.png"))
+		}
+		r.ExplorerPersistent = usesPersistentRows(s.Explorer.Outline.View)
 
 		// Scroll the tree to its last row, away from the open query, and
 		// type: the edit reports must not scroll it back.
@@ -183,7 +196,38 @@ func openCellFilled(s *ui.Shell, path string) bool {
 	return layer != objc.Nil && objc.Msg(layer, "backgroundColor") != objc.Nil
 }
 
+// persistentRow reports whether item's row in outline view ov is selected
+// and drawn by appkit's persistent-selection row view.
+func persistentRow(ov objc.ID, item uint64) bool {
+	row := objc.Send[int64](ov, "rowForItem:", objc.Number(item))
+	if row < 0 {
+		return false
+	}
+
+	rv := objc.Msg(ov, "rowViewAtRow:makeIfNecessary:", row, true)
+
+	return rv != objc.Nil && objc.Send[bool](rv, "isSelected") && isPersistentRowView(rv)
+}
+
+// usesPersistentRows reports whether outline view ov's first row is drawn
+// by the persistent-selection row view (false for an empty outline).
+func usesPersistentRows(ov objc.ID) bool {
+	if objc.Send[int64](ov, "numberOfRows") == 0 {
+		return false
+	}
+
+	return isPersistentRowView(objc.Msg(ov, "rowViewAtRow:makeIfNecessary:", int64(0), true))
+}
+
+func isPersistentRowView(rv objc.ID) bool {
+	return rv != objc.Nil && objc.Send[bool](rv, "isKindOfClass:", objc.Cls("BQUISelectionRowView"))
+}
+
 func activeChecks(rep *Report, r activeResult) {
+	rep.check("workbooks-selection-persists", r.PersistentRow,
+		"open row selected with the persistent fill after blur: %v", r.PersistentRow)
+	rep.check("explorer-selection-persists", r.ExplorerPersistent,
+		"explorer rows use the persistent fill: %v", r.ExplorerPersistent)
 	rep.check("workbooks-open-selected", r.Err == "" && r.Selected == r.Open,
 		"selected %q after reload (open %q) %s", r.Selected, r.Open, r.Err)
 	rep.check("workbooks-scroll-kept", r.Scrollable && r.ScrolledFrom == r.ScrolledTo,

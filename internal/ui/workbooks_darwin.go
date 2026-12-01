@@ -56,11 +56,12 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 	p := &WorkbooksPane{s: s, ids: map[string]uint64{}, nodes: map[uint64]wbNode{}, kids: map[uint64][]uint64{}}
 
 	p.Outline = appkit.NewOutline(workbooksSource{p}, appkit.OutlineOptions{
-		OnSelect:      p.onSelect,
-		OnDoubleClick: func(id uint64) { p.s.main(func() { p.open(id) }) },
-		Menu:          p.menu,
-		OnKey:         p.onKey,
-		OnExpand:      func(id uint64) { p.setCollapsed(id, false) },
+		OnSelect:            p.onSelect,
+		PersistentSelection: true,
+		OnDoubleClick:       func(id uint64) { p.s.main(func() { p.open(id) }) },
+		Menu:                p.menu,
+		OnKey:               p.onKey,
+		OnExpand:            func(id uint64) { p.setCollapsed(id, false) },
 		// Expanding or collapsing may move the selection (to a folded
 		// parent, say): put it back on the open document. An opened
 		// table group also reopens its rows (tableGroupOpened).

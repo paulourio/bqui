@@ -36,7 +36,8 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	p.Model = app.NewExplorer(be, p.s.main, p.changed)
 
 	p.Outline = appkit.NewOutline(explorerSource{p}, appkit.OutlineOptions{
-		OnSelect: p.onSelect,
+		OnSelect:            p.onSelect,
+		PersistentSelection: true,
 		// Expanding reloads the outline; never do that inside its own
 		// delegate callback (AppKit warns about reentrancy), so defer it.
 		OnExpand: func(id uint64) {
