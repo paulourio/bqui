@@ -37,8 +37,13 @@ type JobRow struct {
 	Error     string
 }
 
-// Summary returns the query collapsed to one line.
+// Summary returns the query collapsed to one line; a server sort's job
+// reads "Re-sort of <job> by <column> ▼" (ResortLabel).
 func (r JobRow) Summary() string {
+	if label, ok := ResortLabel(r.SQL); ok {
+		return label
+	}
+
 	return strings.Join(strings.Fields(r.SQL), " ")
 }
 
@@ -49,6 +54,10 @@ func (r JobRow) Summary() string {
 func SummaryPrefix(sql string, n int) string {
 	if n <= 0 {
 		return ""
+	}
+
+	if label, ok := ResortLabel(sql); ok {
+		return label[:runeCut(label, n)]
 	}
 
 	if scan := 16 * n; len(sql) > scan {

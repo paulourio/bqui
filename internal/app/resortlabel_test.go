@@ -13,11 +13,36 @@ func TestResortLabel(t *testing.T) {
 		"-- bqui: something else\nSELECT 1":                        "", // a user's comment
 		"SELECT 1":                                                 "",
 		"-- bqui: re-sort of job p:US.j by a.b SIDEWAYS\nSELECT 1": "",
+		"-- bqui: re-sort of job p:US.j by my col DESC\nSELECT 1":  "Re-sort of j by my col ▼", // flexible column names
+		"-- bqui: re-sort of job p:US.j by DESC\nSELECT 1":         "",
 	}
 
 	for sql, want := range cases {
 		if got, ok := ResortLabel(sql); got != want || ok != (want != "") {
 			t.Errorf("%q: %q %v, want %q", sql, got, ok, want)
 		}
+	}
+}
+
+// TestResortSummaries: History and Runs show a server sort's job by its
+// label, not its SQL; other queries keep their one-line summary.
+func TestResortSummaries(t *testing.T) {
+	sql := ResortSQL(bq.JobRef{Project: "p", Location: "US", JobID: "job_1"}, resortTable("1"), resortTotal, true)
+
+	if got := (JobRow{SQL: sql}).Summary(); got != "Re-sort of job_1 by total ▼" {
+		t.Errorf("Summary %q", got)
+	}
+
+	if got := SummaryPrefix(sql, 200); got != "Re-sort of job_1 by total ▼" {
+		t.Errorf("SummaryPrefix %q", got)
+	}
+
+	if got := SummaryPrefix(sql, 12); got != "Re-sort of j" {
+		t.Errorf("cut SummaryPrefix %q", got)
+	}
+
+	// Control: a user query keeps its SQL.
+	if got := (JobRow{SQL: "SELECT\n  1"}).Summary(); got != "SELECT 1" {
+		t.Errorf("plain Summary %q", got)
 	}
 }

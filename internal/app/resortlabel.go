@@ -14,7 +14,9 @@ func ResortLabel(sql string) (label string, ok bool) {
 	}
 
 	ref, rest, ok1 := strings.Cut(strings.TrimPrefix(line, resortPrefix), " by ")
-	col, dir, ok2 := strings.Cut(rest, " ")
+	// Column names may hold spaces; the direction is the last word.
+	sp := strings.LastIndexByte(rest, ' ')
+	col, dir, ok2 := rest[:max(sp, 0)], rest[sp+1:], sp > 0
 	jobID := ref[strings.LastIndex(ref, ".")+1:] // project IDs may hold dots; job IDs do not
 	ok3 := strings.Contains(ref, ".")
 
