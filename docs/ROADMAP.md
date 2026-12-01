@@ -1626,6 +1626,21 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Cmd+click opens a query for a table:** ⌘-click on a table, or on the query button in the table panel, creates a new query for that table. **Built** (2026-12-01): ⌘-click on a table, view or snapshot in the explorer or the Workbooks table groups, or on the inspector's Query button, creates Untitled-N in the open query's workbook holding the Query template; the sidebar stays as it is. The object menus gain **Query in New Query**.
 - **Drag and drop inserts a reference:** dragging a table or object into the editor inserts its reference at the drop position. **Built** (2026-12-01): explorer and table-group rows drag what ⌘C copies (the SQL reference). The editor handles drops itself, because Monaco's drop handling left a literal `$0` after the text. Drops longer than the 16 MiB query limit are refused, and the page takes drops without text (a file) without changing anything.
 
+### User feedback (2026-12-01)
+- **Highlight query elements in the execution graph tab:** the user's wording, not yet specified.
+- **Syntax highlight the query plan with that IR:** "that IR" is not yet identified; confirm which one before building.
+
+### User feedback (2026-12-01, round 2)
+- **Compose from a table's context menu:** a right-click on a table in the Explorer or in the referenced tables offers **Compose in Current Query…** and **Compose in New Query…**. Either one moves focus to the editor and enters Compose mode. If the table is not yet referenced in the editor, Compose includes its metadata and schema, as it does for tables already referenced.
+- **Model picker in the Compose box:** choose the model inside the Compose box, not only in the status bar.
+
+### User feedback (2026-12-01, round 3)
+- **Switching queries updates the panes:** when the user changes to a different query, the results and everything else tied to it update too, unless the query is a new one. The rule for a new query is not yet specified (clear the panes or keep them).
+  - **Done (2026-12-01),** merged in master `0a19b6c`. Leaving a query parks its run (a running one keeps going) and its bottom tab; opening it again shows them with no request. A new query clears the panes and opens on Results. A query with a recorded run but nothing parked offers "Last run … · N rows — Show Results", loaded on click. Bounds: 8 parked finished runs, 8 running queries per window, 256 remembered tabs. Not covered: previews and History's Show Results still replace the current run; the editor's error note and the results scroll position are not restored.
+
+### User feedback (2026-12-01, round 4)
+- **Automatic job labels:** a new setting sets BigQuery labels on each job bqui runs, on by default. `run-by` = `bqui`; `bqui-workbook` = the workbook's name, sanitized to BigQuery's label rules (lowercase letters, digits, underscores and dashes, at most 63 characters).
+
 ### Deferred features
 - **Cost-change warning:** any edit can turn a pruned query into a full scan: a dropped partition filter, a function wrapped around the partition column, a join to a table that requires a filter. The status bar's estimate already updates after each edit; it would also remember the last estimate and turn into a warning, such as "1.2 GB → 340 GB ⚠", when the new one is more than ten times larger or a table that requires a partition filter is read without one. It covers Compose reviews, hand edits and pastes alike, with no BigQuery request beyond the existing dry run. Designed for Compose's review first (2026-11-28), then moved here (2026-11-29).
 - **Editor:**
