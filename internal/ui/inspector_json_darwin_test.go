@@ -83,7 +83,7 @@ func TestInspectorShowsRowJSON(t *testing.T) {
 			t.Errorf("note %q, title %q", p.RowJSONNote(), p.Current().Name)
 		}
 
-		if !objc.Send[bool](p.values.Scroll, "isHidden") {
+		if !objc.Send[bool](p.rows.values.Scroll, "isHidden") {
 			t.Error("the value tree is visible")
 		}
 	})
@@ -333,7 +333,7 @@ func TestInspectorRowJSONLatestWins(t *testing.T) {
 	time.Sleep(400 * time.Millisecond) // the build finishes and posts
 
 	onMain(t, func() {
-		if p.ShowsRowJSON() || !objc.Send[bool](p.rj.text.Scroll, "isHidden") {
+		if p.ShowsRowJSON() || !objc.Send[bool](p.rows.rj.text.Scroll, "isHidden") {
 			t.Error("a stale JSON build replaced the tree")
 		}
 
