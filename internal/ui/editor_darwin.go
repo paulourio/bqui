@@ -165,6 +165,11 @@ type EditorPane struct {
 	compose      *compose.Controller
 	composeProbe chan json.RawMessage
 
+	// editsPending maps ApplyEdits calls awaiting the page's answer by
+	// id (main thread; editor_edits_darwin.go).
+	editsSeq     int
+	editsPending map[int]func(editor.EditsApplied)
+
 	mu            sync.Mutex
 	uri           string
 	changes       int
@@ -731,6 +736,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		case p.selfTest <- params:
 		default:
 		}
+	case "editsApplied":
+		p.onEditsApplied(params)
 	case "runMarkProbe":
 		deliverProbe(p.markProbe, params)
 	case "undoProbe":

@@ -521,6 +521,35 @@
         ed.focus();
         break;
       }
+      case 'applyEdits': {
+        // p: { id, doc, version, edits: [{ range: LSP range, text }] }
+        // (editor.ApplyEdits). Applied as one undo step, and only to the
+        // text they were planned on; answered with editsApplied.
+        var amodel = ed.getModel();
+        var reply = { id: p.id, ok: false, version: amodel.getVersionId() };
+        if (p.doc !== state.doc) {
+          reply.reason = 'another query is open';
+        } else if (ed.getOption(monaco.editor.EditorOption.readOnly)) {
+          reply.reason = 'the editor is read-only';
+        } else if (amodel.getVersionId() !== p.version) {
+          reply.reason = 'it was edited after the run';
+        } else {
+          var ops = (p.edits || []).map(function (e) {
+            return {
+              range: new monaco.Range(e.range.start.line + 1, e.range.start.character + 1,
+                e.range.end.line + 1, e.range.end.character + 1),
+              text: e.text, forceMoveMarkers: true
+            };
+          });
+          ed.pushUndoStop();
+          ed.executeEdits('bquiSort', ops);
+          ed.pushUndoStop();
+          reply.ok = true;
+          reply.version = amodel.getVersionId();
+        }
+        app('editsApplied', reply);
+        break;
+      }
       case 'replaceText': {
         // p: { doc, text }. Replace the whole text (a snapshot restore) as
         // one undoable edit, reported and autosaved like typing.
