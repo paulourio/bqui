@@ -906,6 +906,12 @@ func (t *Table) SelectedRows() []int {
 	return out
 }
 
+// DeselectAll clears the selection.
+func (t *Table) DeselectAll() {
+	checkReentrancy("table deselect")
+	objc.Msg(t.View, "deselectAll:", objc.Nil)
+}
+
 // SelectRows selects rows [from, to].
 func (t *Table) SelectRows(from, to int) {
 	checkReentrancy("table select")

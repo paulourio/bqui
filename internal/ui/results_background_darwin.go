@@ -330,7 +330,7 @@ func scaleStops(s theme.ScaleColors) [3]colorscale.RGB {
 // CellShade is the background step of the cell at (line, column i) and
 // whether it has one (smoke and tests).
 func (p *ResultsPane) CellShade(line, i int) (int, bool) {
-	cells, ok := p.src.lineCells(p.grid, int64(line))
+	cells, ok := p.src.lineCells(p.grid, p.gridLine(int64(line)))
 	if !ok || i >= len(cells) || cells[i].Kind != results.Value {
 		return 0, false
 	}

@@ -379,8 +379,8 @@ func (p *ResultsPane) notify(msg string) {
 	}
 }
 
-// headerMenu is the menu of column's title: Format, Align, Background
-// and Reset Column. The gutter has none.
+// headerMenu is the menu of column's title: the sort items, then Format,
+// Align, Background and Reset Column. The gutter has none.
 func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	i, ok := columnIndex(column)
 	if !ok || p.grid == nil || i < 0 || i >= len(p.cols) {
@@ -388,14 +388,15 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	}
 
 	st := p.styleOf(i)
+	items := append(p.sortItems(i), appkit.MenuItem{})
 
-	return []appkit.MenuItem{
-		{Title: "Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Items: p.formatItems(i, st)}},
-		{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
-		{Title: "Background", Symbol: "paintpalette", Submenu: &appkit.Menu{Items: p.backgroundItems(i, st)}},
-		{},
+	return append(items,
+		appkit.MenuItem{Title: "Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Items: p.formatItems(i, st)}},
+		appkit.MenuItem{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
+		appkit.MenuItem{Title: "Background", Symbol: "paintpalette", Submenu: &appkit.Menu{Items: p.backgroundItems(i, st)}},
+		appkit.MenuItem{},
 		p.resetColumnItem(i, st),
-	}
+	)
 }
 
 func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {

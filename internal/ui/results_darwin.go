@@ -83,6 +83,8 @@ type ResultsPane struct {
 	// colour scales (results_background_darwin.go).
 	style  columnStyles
 	scales columnScales
+	// sort is the shown order of the rows (results_sort_darwin.go).
+	sort resultSort
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
@@ -105,7 +107,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
 		CopyAction: func() { p.copySelected(app.CopyTSV, -1) }, Menu: p.menu, OnDoubleClick: p.inspectLine,
-		HeaderMenu: p.headerMenu,
+		HeaderMenu: p.headerMenu, OnHeaderClick: p.sortClicked,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
 		OnCommandScroll: func(dy float64, precise bool) {
@@ -181,6 +183,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 
 	p.run, p.grid, p.cols, p.lines, p.fontSize, p.problem = r, nil, nil, 0, p.Table.FontSize(), false
 	p.SetPastRun("", nil)
+	p.dropSort()
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -259,6 +262,7 @@ func (p *ResultsPane) Detach() *app.Run {
 	// The snapshot holds the grid, its caches and the first page: drop it
 	// so the pane does not keep the last run alive.
 	p.run, p.snap, p.grid, p.cols, p.lines, p.problem = nil, app.RunSnapshot{}, nil, nil, 0, false
+	p.dropSort()
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -360,6 +364,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 	p.showNote()
 	p.tick()
 	p.syncScales()
+	p.continueSort()
 }
 
 // showNote shows a finished run's neutral note (a table without columns)
@@ -424,6 +429,9 @@ func (p *ResultsPane) setStatus() {
 	case app.RunFetching:
 		rows, _, _ := p.grid.Size()
 		text = fmt.Sprintf("Loading results… %s rows · %s", app.Count(uint64(rows)), seconds(s.Elapsed)) //nolint:gosec // non-negative
+		if sorting := p.sortStatus(); sorting != "" {
+			text += " · " + sorting
+		}
 	case app.RunDone:
 		text = p.doneText()
 	case app.RunFailed:
@@ -460,6 +468,10 @@ func (p *ResultsPane) doneText() string {
 
 	if p.grid != nil {
 		parts = append(parts, p.rowsText()...)
+
+		if sorting := p.sortStatus(); sorting != "" {
+			parts = append(parts, sorting)
+		}
 	} else if res := s.Result; res != nil {
 		switch {
 		case res.DMLAffected > 0:
@@ -513,7 +525,7 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
 			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
-			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i),
+			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i), Sortable: results.Orderable(c),
 		})
 	}
 
@@ -656,7 +668,7 @@ func (s *gridSource) CellText(row int, column string) appkit.CellText {
 	}
 
 	if column == gutterID {
-		pos, err := g.Locate(int64(row))
+		pos, err := g.Locate(s.p.gridLine(int64(row)))
 		if err != nil || !pos.First() {
 			return appkit.CellText{}
 		}
@@ -689,7 +701,7 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
-	cells, ok := s.lineCells(g, int64(row))
+	cells, ok := s.lineCells(g, s.p.gridLine(int64(row)))
 	if !ok || i >= len(cells) {
 		return appkit.CellText{}
 	}
@@ -719,7 +731,7 @@ func (s *gridSource) RowSeparator(row int) bool {
 		return false
 	}
 
-	pos, err := s.p.grid.Locate(int64(row))
+	pos, err := s.p.grid.Locate(s.p.gridLine(int64(row)))
 
 	return err == nil && pos.Last()
 }
@@ -730,7 +742,7 @@ func (p *ResultsPane) inspectLine(line int) {
 		return
 	}
 
-	pos, err := p.grid.Locate(int64(line))
+	pos, err := p.grid.Locate(p.gridLine(int64(line)))
 	if err != nil {
 		return
 	}
@@ -754,7 +766,7 @@ func (p *ResultsPane) InspectCell(line, col int) {
 		return
 	}
 
-	pos, err := p.grid.Locate(int64(line))
+	pos, err := p.grid.Locate(p.gridLine(int64(line)))
 	if err != nil {
 		return
 	}
@@ -773,7 +785,7 @@ func (p *ResultsPane) copyRow(form app.RowCopy, line int) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: app.CopyRequest{Kind: form, Grid: p.grid, Line: int64(line), Cols: p.jsonCols},
+		run: p.run, req: app.CopyRequest{Kind: form, Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols},
 	})
 }
 
@@ -784,7 +796,7 @@ func (p *ResultsPane) copyCell(line, col int) {
 		return
 	}
 
-	startCopy(p.post, p.Notify, copyJob{run: p.run, req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: int64(line), Col: col}})
+	startCopy(p.post, p.Notify, copyJob{run: p.run, req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col}})
 }
 
 // SetJSONColumns sets Copy Row as Indented JSON's layout width
@@ -800,7 +812,9 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 		return "", "", false
 	}
 
-	req := app.CopyRequest{Grid: p.grid, Line: int64(line), Cols: p.jsonCols, Limits: copyLimits, Lines: intLines(lines)}
+	req := app.CopyRequest{
+		Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols, Limits: copyLimits, Lines: p.gridLines(intLines(lines)),
+	}
 
 	switch title {
 	case "Copy Rows":
@@ -972,7 +986,7 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 	}
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {
-		if cell, _, err := p.grid.Cell(int64(row), i); err == nil && cell.Kind == results.Value {
+		if cell, _, err := p.grid.Cell(p.gridLine(int64(row)), i); err == nil && cell.Kind == results.Value {
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
 				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { p.copyCell(row, i) },
 			})
