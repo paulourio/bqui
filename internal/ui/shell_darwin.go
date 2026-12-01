@@ -285,6 +285,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
+	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
 	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},

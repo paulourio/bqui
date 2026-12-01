@@ -355,3 +355,53 @@ func TestViewPreviewObeysTheByteLimit(t *testing.T) {
 		}
 	})
 }
+
+// recordingQueries records the requests a Shell's Runner sends.
+type recordingQueries struct {
+	app.FakeBackend
+
+	mu   sync.Mutex
+	reqs []bq.QueryRequest
+}
+
+func (q *recordingQueries) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	q.mu.Lock()
+	q.reqs = append(q.reqs, req)
+	q.mu.Unlock()
+
+	return q.FakeBackend.Query(ctx, req)
+}
+
+// The view preview the inspector runs carries bqui's preview labels.
+func TestViewPreviewJobLabels(t *testing.T) {
+	fake := &app.FakeBackend{}
+	rec := &recordingQueries{}
+	s := newPreviewShellQueries(t, fake, rec)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_active_users"}
+	showObject(t, s, fake, app.KindView, view)
+
+	onMain(t, func() { s.Inspector.LoadViewPreview() })
+	waitPreview(t, "the preview", func() bool {
+		snap, ok := s.Inspector.PreviewPane().Snapshot()
+
+		return ok && snap.State == app.RunDone
+	})
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+
+	for _, req := range rec.reqs {
+		if !req.DryRun {
+			if req.Labels[app.LabelOp] != "preview" || req.Labels[app.LabelObject] != "bqui-demo-analytics-v_active_users" {
+				t.Errorf("preview job labels %v", req.Labels)
+			}
+
+			return
+		}
+	}
+
+	t.Errorf("no preview job among %d requests", len(rec.reqs))
+}

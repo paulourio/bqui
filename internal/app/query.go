@@ -333,6 +333,7 @@ type Runner struct {
 
 	maxSpill    atomic.Int64
 	previewRows atomic.Int64 // [ui.preview] rows (SetPreviewRows)
+	previewBase atomic.Pointer[PreviewBase]
 	estimates   *PreviewEstimates
 
 	mu      sync.Mutex
@@ -397,6 +398,16 @@ func NewRunner(opts RunnerOptions) *Runner {
 func (rn *Runner) SetPreviewRows(n int) {
 	rn.previewRows.Store(int64(min(max(n, results.MinPreviewRows), results.MaxPreviewRows)))
 }
+
+// PreviewBase returns the request a table preview's LIMIT query starts
+// from (billing project, byte limit, the user's labels), for the table
+// ref; an error fails the preview.
+type PreviewBase func(ref bq.TableRef) (bq.QueryRequest, error)
+
+// SetPreviewBase sets the request table previews without the Storage Read
+// API start from (nil: an empty one). View previews get theirs from
+// PreviewQuery's caller.
+func (rn *Runner) SetPreviewBase(f PreviewBase) { rn.previewBase.Store(&f) }
 
 // PreviewRows returns how many rows a preview shows.
 func (rn *Runner) PreviewRows() int64 { return rn.previewRows.Load() }
@@ -1006,7 +1017,8 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 }
 
 // previewQuery previews without Storage (fake backend) through a LIMIT
-// query, unless the table has no columns to select.
+// query, unless the table has no columns to select. The query starts
+// from SetPreviewBase's request and carries bqui's preview labels.
 func (rn *Runner) previewQuery(ctx context.Context, r *Run, ref bq.TableRef, t *bigquery.Table) error {
 	if t == nil && rn.opts.Metadata != nil {
 		if got, err := rn.opts.Metadata.GetTable(ctx, ref); err == nil {
@@ -1018,7 +1030,18 @@ func (rn *Runner) previewQuery(ctx context.Context, r *Run, ref bq.TableRef, t *
 		return noColumns(r, t)
 	}
 
-	return rn.execute(ctx, r, bq.QueryRequest{SQL: previewSQL(ref, r.maxRows), MaxInlineRows: r.maxRows})
+	var req bq.QueryRequest
+
+	if f := rn.previewBase.Load(); f != nil && *f != nil {
+		var err error
+		if req, err = (*f)(ref); err != nil {
+			return err
+		}
+	}
+
+	req.SQL, req.MaxInlineRows, req.Labels = previewSQL(ref, r.maxRows), r.maxRows, PreviewLabels(req.Labels, ref)
+
+	return rn.execute(ctx, r, req)
 }
 
 // Notes a preview of a table without columns shows instead of rows.
@@ -1150,8 +1173,8 @@ func (rn *Runner) EstimatePreview(ctx context.Context, ref bq.TableRef, project 
 var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
 
 // PreviewQuery previews a view (or any table) with a LIMIT query sent as
-// req (its billing project, location, byte limit and labels; the SQL and
-// first page are set here). If it takes longer than timeout the job is
+// req (its billing project, location, byte limit and labels; the SQL,
+// first page and bqui's preview labels are set here). If it takes longer than timeout the job is
 // cancelled and the run fails with ErrPreviewTimeout.
 func (rn *Runner) PreviewQuery(ref bq.TableRef, req bq.QueryRequest, timeout time.Duration) *Run {
 	r, ctx := rn.newRun(RunKindPreview, "Preview of "+ref.String())
@@ -1170,7 +1193,7 @@ func (rn *Runner) PreviewQuery(ref bq.TableRef, req bq.QueryRequest, timeout tim
 		// preview's (a slow window used to cancel rows already shown).
 		r.queried = func() { timer.Stop() }
 
-		req.SQL, req.MaxInlineRows = previewSQL(ref, r.maxRows), r.maxRows
+		req.SQL, req.MaxInlineRows, req.Labels = previewSQL(ref, r.maxRows), r.maxRows, PreviewLabels(req.Labels, ref)
 		err := rn.execute(ctx, r, req)
 
 		timer.Stop()
