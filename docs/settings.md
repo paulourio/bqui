@@ -103,6 +103,16 @@ back to compact JSON for a row over 8 MiB, or for one whose layout would
 exceed 16 times its compact size plus 1 MiB, and the log names the
 limit.
 
+The `sort_edits_query` key decides what a sort does to the query. With
+`always`, a ▲ or ▼ on a result's column title also writes that order
+into the query in the editor: it rewrites or adds an `ORDER BY`, or
+appends `|> ORDER BY` after a `LIMIT` or a pipe step. The edit is one
+undo step, and it is skipped, with a message in the status bar, when the
+query changed since the run or bqui cannot be sure which statement
+produced the result. The value `sort-jobs` edits only when the sort runs a job on
+the server, and `never` leaves the query alone. The result on screen is
+sorted either way.
+
 ## `[ui.snapshots]`
 
 <!-- generated: ui.snapshots -->
