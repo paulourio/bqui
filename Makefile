@@ -77,13 +77,13 @@ update-assets:
 	go run ./tools/fetchassets -web internal/editor/web
 
 # Maintainer-only: render the app icon's SVG sources into the PNGs that
-# tools/bundle packs into AppIcon.icns, and record the sources' digests
-# (tools/bundle's tests fail when an SVG changes without a re-render).
+# internal/appicon packs into AppIcon.icns, and record the sources' digests
+# (internal/appicon's tests fail when an SVG changes without a re-render).
 # Needs rsvg-convert (librsvg) and zopflipng, which recompresses the PNGs
 # losslessly (28% smaller; about a minute for the 1024 px one). Point
 # ZOPFLIPNG at it when it is not on PATH. Builds and CI only read the
 # committed PNGs.
-APPICON   := tools/bundle/appicon
+APPICON   := internal/appicon
 ZOPFLIPNG ?= zopflipng
 app-icon:
 	tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
