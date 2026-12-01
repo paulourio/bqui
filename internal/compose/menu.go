@@ -25,6 +25,54 @@ type MenuItem struct {
 	Separator bool
 }
 
+// HealthInfo summarizes Compose's cached state for the status bar health
+// popover without starting or probing any CLI process.
+type HealthInfo struct {
+	Disabled     bool
+	Fail         string
+	ActiveName   string
+	RunningCount int
+}
+
+// Health returns Compose's current cached health status (non-blocking).
+func (s *Service) Health() HealthInfo {
+	s.mu.Lock()
+	set := s.settings
+	key := set.Agent
+
+	if key == AgentAuto {
+		key = s.lastKey
+	}
+
+	fail := s.failures[key]
+	if f := s.failures[AgentAuto]; f != "" && set.Agent == AgentAuto {
+		key, fail = "", f
+	}
+
+	runningCount := 0
+	for _, r := range s.running {
+		if r.sup.Pid() != 0 {
+			runningCount++
+		}
+	}
+	s.mu.Unlock()
+
+	if set.Agent == AgentOff {
+		return HealthInfo{Disabled: true}
+	}
+
+	name := ""
+	if key != "" {
+		name = profile(set, key).Name
+	}
+
+	return HealthInfo{
+		Fail:         fail,
+		ActiveName:   name,
+		RunningCount: runningCount,
+	}
+}
+
 // StatusMenu is the status bar's Compose segment: its title, such as
 // "✦ Kiro · Claude Haiku 4.5", and its menu: the models of the agent in
 // use, the agent choices, Stop Agents Now and Compose Settings. It reads

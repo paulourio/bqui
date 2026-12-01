@@ -1,0 +1,238 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+)
+
+// CostJumpFactor is the multiplier above which an edit's scan increase triggers
+// a status-bar warning (strictly greater than 10×).
+const CostJumpFactor int64 = 10
+
+// CostDisplay is what the status bar's cost estimate segment shows after a
+// bqpls/queryCost update or partition-filter diagnostic update.
+type CostDisplay struct {
+	Text    string
+	ToolTip string
+	Warning bool
+	// Jump reports that an edit increased estimated scan bytes by >10×.
+	Jump bool
+	// MissingPartitionFilter reports that a table requiring a partition
+	// filter is read without one.
+	MissingPartitionFilter bool
+}
+
+// CostWatcher tracks a window's open document estimates to warn when an edit
+// increases estimated scan bytes by more than 10× or drops a required
+// partition filter. Switching documents resets the baseline so opening a
+// larger query never triggers a false jump warning.
+type CostWatcher struct {
+	doc          string
+	lastCost     DocCost
+	hasCost      bool
+	baseBytes    int64 // last non-warning baseline estimate (> 0)
+	jumpActive   bool
+	jumpFrom     int64
+	jumpTo       int64
+	partMessages []string // BQP001 diagnostic messages on the current document
+}
+
+// Reset clears all tracked document state, baseline bytes and warnings
+// unconditionally (e.g. when opening another document).
+func (w *CostWatcher) Reset() {
+	*w = CostWatcher{}
+}
+
+// SetDocument switches the tracked document and resets the jump baseline and
+// partition-filter state.
+func (w *CostWatcher) SetDocument(doc string) {
+	if doc == w.doc {
+		return
+	}
+
+	*w = CostWatcher{doc: doc}
+}
+
+// AcknowledgeRun advances the baseline to the latest estimate when the user
+// runs the query, clearing an active >10× jump warning. A missing required
+// partition filter warning stays until the SQL is fixed.
+func (w *CostWatcher) AcknowledgeRun() CostDisplay {
+	if w.jumpActive && w.jumpTo > 0 {
+		w.baseBytes = w.jumpTo
+	}
+
+	w.jumpActive = false
+	w.jumpFrom = 0
+	w.jumpTo = 0
+
+	return w.Display()
+}
+
+// OnCost processes a bqpls/queryCost update for the open document and returns
+// the updated status-bar display.
+func (w *CostWatcher) OnCost(c DocCost) CostDisplay {
+	if c.URI != "" {
+		norm := strings.ToLower(c.URI)
+		if w.doc == "" {
+			w.doc = norm
+		} else if norm != w.doc {
+			w.SetDocument(norm)
+		}
+	}
+
+	w.lastCost = c
+	w.hasCost = true
+
+	bytes := effectiveCostBytes(c)
+	if bytes > 0 {
+		switch {
+		case w.jumpActive:
+			if exceedsJump(bytes, w.jumpFrom) {
+				w.jumpTo = bytes
+			} else {
+				// The edit brought the scan back within 10× of the baseline.
+				w.jumpActive = false
+				w.jumpFrom = 0
+				w.jumpTo = 0
+				w.baseBytes = bytes
+			}
+		case w.baseBytes > 0 && exceedsJump(bytes, w.baseBytes):
+			w.jumpActive = true
+			w.jumpFrom = w.baseBytes
+			w.jumpTo = bytes
+		default:
+			w.baseBytes = bytes
+		}
+	}
+
+	return w.Display()
+}
+
+// OnPartitionFilter updates the BQP001 required-partition-filter diagnostic
+// messages for uri and returns the updated display. Updates for another
+// document are ignored.
+func (w *CostWatcher) OnPartitionFilter(uri string, messages []string) (CostDisplay, bool) {
+	norm := strings.ToLower(uri)
+	if w.doc != "" && norm != "" && norm != w.doc {
+		return CostDisplay{}, false
+	}
+
+	if w.doc == "" && norm != "" {
+		w.doc = norm
+	}
+
+	if len(messages) == 0 {
+		w.partMessages = nil
+	} else {
+		w.partMessages = append(w.partMessages[:0], messages...)
+	}
+
+	return w.Display(), true
+}
+
+// Display renders the current status-bar text, tooltip and warning flags.
+func (w *CostWatcher) Display() CostDisplay {
+	est := ""
+	if w.hasCost {
+		est = w.lastCost.Estimate()
+	}
+
+	partErrs := w.partitionFilterReasons()
+	missingPart := len(partErrs) > 0
+
+	if !w.jumpActive && !missingPart {
+		if est == "" {
+			est = "—"
+		}
+
+		return CostDisplay{
+			Text:    est,
+			ToolTip: "Estimated bytes processed (bqpls dry run)",
+		}
+	}
+
+	d := CostDisplay{
+		Warning:                true,
+		Jump:                   w.jumpActive,
+		MissingPartitionFilter: missingPart,
+	}
+
+	var (
+		parts []string
+		tips  []string
+	)
+
+	if w.jumpActive {
+		fromStr := Bytes(w.jumpFrom)
+		toStr := Bytes(w.jumpTo)
+		parts = append(parts, fromStr+" → "+toStr)
+
+		ratio := float64(w.jumpTo) / float64(w.jumpFrom)
+		tips = append(tips, fmt.Sprintf("Cost jump: edit increased estimated scan %.1f× (%s → %s)", ratio, fromStr, toStr))
+	} else if est != "" {
+		parts = append(parts, est)
+	}
+
+	if missingPart {
+		parts = append(parts, "Partition filter required")
+		tips = append(tips, "Required partition filter missing: "+strings.Join(partErrs, "; "))
+	}
+
+	d.Text = strings.Join(parts, " · ") + " ⚠"
+	d.ToolTip = strings.Join(tips, "\n")
+
+	return d
+}
+
+// exceedsJump checks newBytes > prevBytes * CostJumpFactor without int64 overflow.
+func exceedsJump(newBytes, prevBytes int64) bool {
+	if prevBytes <= 0 || newBytes <= 0 {
+		return false
+	}
+
+	q := newBytes / CostJumpFactor
+	r := newBytes % CostJumpFactor
+
+	return q > prevBytes || (q == prevBytes && r > 0)
+}
+
+func effectiveCostBytes(c DocCost) int64 {
+	if c.TotalBytesProcessed > 0 {
+		return c.TotalBytesProcessed
+	}
+
+	var sum int64
+	for _, st := range c.Statements {
+		if st.BytesProcessed > 0 {
+			sum += st.BytesProcessed
+		}
+	}
+
+	return sum
+}
+
+func (w *CostWatcher) partitionFilterReasons() []string {
+	if len(w.partMessages) > 0 {
+		return w.partMessages
+	}
+
+	if !w.hasCost {
+		return nil
+	}
+
+	var out []string
+
+	for _, e := range w.lastCost.Errors {
+		if isRequiredPartitionFilterError(e.Message) {
+			out = append(out, e.Message)
+		}
+	}
+
+	return out
+}
+
+func isRequiredPartitionFilterError(msg string) bool {
+	low := strings.ToLower(msg)
+
+	return strings.Contains(low, "without a filter over column") && strings.Contains(low, "partition elimination")
+}

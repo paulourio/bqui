@@ -33,6 +33,32 @@ type statusBarResult struct {
 	Toggled, Restored bool     // Toggle Sidebar / Inspector through the responder chain
 	ToggleDetail      string
 	Billing           billingResult
+	Usage             usageSmokeResult
+	Health            healthSmokeResult
+	CostWarn          costWarnSmokeResult
+}
+
+type usageSmokeResult struct {
+	Label  string
+	Days   int
+	Jobs   int64
+	SlotMs int64
+	Opened bool
+	Closed bool
+}
+
+type healthSmokeResult struct {
+	Services []string
+	Opened   bool
+	Closed   bool
+}
+
+type costWarnSmokeResult struct {
+	JumpText    string
+	JumpWarn    bool
+	PartText    string
+	PartWarn    bool
+	ClearedWarn bool
 }
 
 // billingResult captures the status bar's billing pull-down.
@@ -70,7 +96,76 @@ func statusBarFlow(s *ui.Shell) statusBarResult {
 	})
 
 	r.Toggled, r.Restored, r.ToggleDetail = toggleSidePanes(s)
-	onMain(func() { r.Billing = billingFlow(s) })
+	onMain(func() {
+		r.Billing = billingFlow(s)
+		r.Usage = usageFlow(s)
+		r.Health = healthFlow(s)
+		r.CostWarn = costWarnFlow(s)
+	})
+
+	return r
+}
+
+func usageFlow(s *ui.Shell) usageSmokeResult {
+	sum := s.UsageSummary()
+	r := usageSmokeResult{
+		Label:  s.UsageLabel(),
+		Days:   len(sum.Days),
+		Jobs:   sum.TodayJobs,
+		SlotMs: sum.TodaySlotMs,
+	}
+
+	s.ToggleUsagePopover()
+	r.Opened = s.UsagePopoverShown()
+	s.ToggleUsagePopover()
+	r.Closed = !s.UsagePopoverShown()
+
+	return r
+}
+
+func healthFlow(s *ui.Shell) healthSmokeResult {
+	snap := s.HealthSnapshot()
+	names := make([]string, len(snap.Services))
+
+	for i, svc := range snap.Services {
+		names[i] = svc.Name
+	}
+
+	r := healthSmokeResult{Services: names}
+	s.ToggleHealthPopover()
+	r.Opened = s.HealthPopoverShown()
+	s.ToggleHealthPopover()
+	r.Closed = !s.HealthPopoverShown()
+
+	return r
+}
+
+func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
+	uri := "file:///smoke-cost-warn.sql"
+	var r costWarnSmokeResult
+
+	s.ApplyCost(app.DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1 << 30,
+		Statements:          []app.CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
+	})
+	s.ApplyCost(app.DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 200 << 30,
+		Statements:          []app.CostStatement{{Label: "Est. 200 GiB ($1.22)", Source: "dry_run", BytesProcessed: 200 << 30}},
+	})
+	r.JumpText, r.JumpWarn = s.CostText(), s.CostDisplay().Jump
+
+	s.ApplyCost(app.DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1 << 30,
+		Statements:          []app.CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
+	})
+	s.ApplyPartitionFilter(uri, []string{"Table events requires a filter on dt"})
+	r.PartText, r.PartWarn = s.CostText(), s.CostDisplay().MissingPartitionFilter
+
+	s.ApplyPartitionFilter(uri, nil)
+	r.ClearedWarn = !s.CostDisplay().Warning
 
 	return r
 }
@@ -265,4 +360,18 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 	rep.check("statusbar-billing-pick", b.Picked == smokeBarProject && b.Sidebar == smokeBarProject &&
 		strings.HasPrefix(b.Shown, smokeBarProject+" · ") && b.Back == app.FakeProject,
 		"picked %q, sidebar %q, title %q; back to %q", b.Picked, b.Sidebar, b.Shown, b.Back)
+
+	u := r.Usage
+	rep.check("statusbar-usage", strings.HasPrefix(u.Label, "Today ") && u.Days == app.UsageChartDays && u.Jobs > 0 && u.SlotMs > 0 && u.Opened && u.Closed,
+		"label %q, days %d, jobs %d, slotMs %d, popover open %v close %v", u.Label, u.Days, u.Jobs, u.SlotMs, u.Opened, u.Closed)
+
+	h := r.Health
+	wantSvcs := []string{"BigQuery", "bqpls", "Compose", "Autocomplete"}
+	rep.check("statusbar-health", slices.Equal(h.Services, wantSvcs) && h.Opened && h.Closed,
+		"services %q, popover open %v close %v", h.Services, h.Opened, h.Closed)
+
+	cw := r.CostWarn
+	rep.check("statusbar-cost-warn", cw.JumpWarn && strings.Contains(cw.JumpText, "→") && strings.Contains(cw.JumpText, "⚠") &&
+		cw.PartWarn && strings.Contains(cw.PartText, "Partition filter required ⚠") && cw.ClearedWarn,
+		"jump %v %q, partition %v %q, cleared %v", cw.JumpWarn, cw.JumpText, cw.PartWarn, cw.PartText, cw.ClearedWarn)
 }

@@ -26,6 +26,10 @@ const (
 	// billingResistance sits between the message (truncates first) and
 	// the cost estimate (last).
 	billingResistance float32 = 500
+	// statusButtonImageLeading is NSImageLeading (2).
+	statusButtonImageLeading int64 = 2
+	// statusButtonImageOnly is NSImageOnly (1).
+	statusButtonImageOnly int64 = 1
 )
 
 // StatusBar is the strip along the bottom of the window: an app message
@@ -255,6 +259,60 @@ func (b *StatusBar) BillingView() objc.ID { return b.billing }
 
 // CostView returns the cost estimate label.
 func (b *StatusBar) CostView() objc.ID { return b.cost }
+
+// SetCost updates the cost estimate label, applying warning color and
+// accessibility text when d.Warning is set (cost jump >10× or missing
+// required partition filter).
+func (b *StatusBar) SetCost(d app.CostDisplay) {
+	text := d.Text
+	if text == "" {
+		text = "—"
+	}
+
+	appkit.SetString(b.cost, text)
+
+	tip := d.ToolTip
+	if tip == "" {
+		tip = "Estimated bytes processed (bqpls dry run)"
+	}
+
+	objc.Msg(b.cost, "setToolTip:", objc.String(tip))
+
+	if d.Warning {
+		objc.Msg(b.cost, "setTextColor:", appkit.SystemColor("systemOrangeColor"))
+		appkit.SetAccessibilityLabel(b.cost, "Cost warning")
+	} else {
+		objc.Msg(b.cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+		appkit.SetAccessibilityLabel(b.cost, "Cost estimate")
+	}
+}
+
+// newStatusButton creates a borderless small NSButton for a clickable status
+// bar segment (usage summary, service health).
+func newStatusButton(title, tip, axLabel string, onClick func()) objc.ID {
+	btn := objc.Msg(objc.Msg(objc.Cls("NSButton"), "alloc"), "initWithFrame:", appkit.MakeRect(0, 0, 0, 0))
+	objc.Msg(btn, "autorelease")
+	objc.Msg(btn, "setBordered:", false)
+	objc.Msg(btn, "setControlSize:", controlSizeSmall)
+	objc.Msg(btn, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
+	objc.Msg(btn, "setTitle:", objc.String(title))
+	objc.Msg(btn, "setContentTintColor:", appkit.SystemColor("secondaryLabelColor"))
+
+	if tip != "" {
+		objc.Msg(btn, "setToolTip:", objc.String(tip))
+	}
+
+	if axLabel != "" {
+		appkit.SetAccessibilityLabel(btn, axLabel)
+	}
+
+	if onClick != nil {
+		objc.Msg(btn, "setTarget:", objc.TargetFor(btn, func(objc.ID) { onClick() }))
+		objc.Msg(btn, "setAction:", objc.Sel(objc.ActionSelector))
+	}
+
+	return btn
+}
 
 // InsertSegment puts a view among the trailing segments at index.
 func (b *StatusBar) InsertSegment(v objc.ID, index int) {

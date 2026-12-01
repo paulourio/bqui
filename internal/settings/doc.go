@@ -108,6 +108,8 @@ func docValues(s Setting) string {
 		return strings.Join(quoted, ", ")
 	case bqconfig.KindInt:
 		return fmt.Sprintf("whole number from %v to %v", *s.Min, *s.Max)
+	case bqconfig.KindFloat:
+		return fmt.Sprintf("number from %v to %v", *s.Min, *s.Max)
 	case KindIntList:
 		return fmt.Sprintf("list of whole numbers from %v to %v, such as `[80, 120]`", *s.Min, *s.Max)
 	case bqconfig.KindSize:

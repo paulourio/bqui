@@ -1,0 +1,169 @@
+package app
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+func TestCostWatcherJumpThreshold(t *testing.T) {
+	var w CostWatcher
+
+	// Initial estimate establishes baseline; no warning.
+	d := w.OnCost(DocCost{
+		URI:                 "file:///q1.sql",
+		TotalBytesProcessed: 1 << 30, // 1 GiB
+		FormattedBytes:      "1.00 GiB",
+		FormattedCost:       "$0.01",
+		Statements:          []CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
+	})
+	if d.Warning || d.Jump || d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("initial = %+v", d)
+	}
+
+	// Control: exactly 10× increase does NOT trigger (>10× required).
+	d = w.OnCost(DocCost{
+		URI:                 "file:///q1.sql",
+		TotalBytesProcessed: 10 << 30, // 10 GiB
+		Statements:          []CostStatement{{Label: "Est. 10.00 GiB ($0.06)", Source: "dry_run", BytesProcessed: 10 << 30}},
+	})
+	if d.Warning || d.Jump {
+		t.Fatalf("exactly 10x should not warn: %+v", d)
+	}
+
+	// Back down to 1 GiB.
+	_ = w.OnCost(DocCost{
+		URI:                 "file:///q1.sql",
+		TotalBytesProcessed: 1 << 30,
+		Statements:          []CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
+	})
+
+	// Transient syntax error mid-edit must NOT erase the 1 GiB baseline.
+	_ = w.OnCost(DocCost{
+		URI:        "file:///q1.sql",
+		ErrorCount: 1,
+		Errors:     []CostError{{Line: 1, Message: "Syntax error"}},
+	})
+
+	// Finishing the edit increases scan to 340 GiB (>10×) -> warning!
+	d = w.OnCost(DocCost{
+		URI:                 "file:///q1.sql",
+		TotalBytesProcessed: 340 << 30,
+		Statements:          []CostStatement{{Label: "Est. 340 GiB ($2.07)", Source: "dry_run", BytesProcessed: 340 << 30}},
+	})
+	if !d.Warning || !d.Jump || !strings.Contains(d.Text, "→") || !strings.Contains(d.Text, "⚠") {
+		t.Fatalf("jump warning = %+v", d)
+	}
+
+	// Another minor edit while still >10× keeps warning against original 1 GiB baseline.
+	d = w.OnCost(DocCost{
+		URI:                 "file:///q1.sql",
+		TotalBytesProcessed: 400 << 30,
+		Statements:          []CostStatement{{Label: "Est. 400 GiB ($2.44)", Source: "dry_run", BytesProcessed: 400 << 30}},
+	})
+	if !d.Warning || !d.Jump || !strings.Contains(d.Text, "1.00 GiB → 400.00 GiB") {
+		t.Fatalf("sustained jump = %+v", d)
+	}
+
+	// Restoring the filter drops bytes back within 10× -> warning clears.
+	d = w.OnCost(DocCost{
+		URI:                 "file:///q1.sql",
+		TotalBytesProcessed: 2 << 30,
+		Statements:          []CostStatement{{Label: "Est. 2.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 2 << 30}},
+	})
+	if d.Warning || d.Jump || d.Text != "Est. 2.00 GiB ($0.01)" {
+		t.Fatalf("after fix = %+v", d)
+	}
+}
+
+func TestCostWatcherDocumentSwitchAndAcknowledgeRun(t *testing.T) {
+	var w CostWatcher
+
+	_ = w.OnCost(DocCost{URI: "file:///small.sql", TotalBytesProcessed: 1 << 20})
+
+	// Switching to a much bigger file must NOT trigger a jump warning.
+	d := w.OnCost(DocCost{
+		URI:                 "file:///big.sql",
+		TotalBytesProcessed: 500 << 30,
+		Statements:          []CostStatement{{Label: "Est. 500 GiB ($3.05)", Source: "dry_run", BytesProcessed: 500 << 30}},
+	})
+	if d.Warning || d.Jump {
+		t.Fatalf("file switch should reset baseline: %+v", d)
+	}
+
+	// Trigger a jump on big.sql, then AcknowledgeRun clears the jump.
+	w.SetDocument("file:///edit.sql")
+	_ = w.OnCost(DocCost{URI: "file:///edit.sql", TotalBytesProcessed: 1 << 20})
+	d = w.OnCost(DocCost{URI: "file:///edit.sql", TotalBytesProcessed: 20 << 20, Statements: []CostStatement{{Label: "Est. 20 MiB", Source: "dry_run"}}})
+
+	if !d.Jump {
+		t.Fatalf("expected jump: %+v", d)
+	}
+
+	d = w.AcknowledgeRun()
+	if d.Warning || d.Jump {
+		t.Fatalf("AcknowledgeRun should clear jump: %+v", d)
+	}
+}
+
+func TestCostWatcherRequiredPartitionFilter(t *testing.T) {
+	var w CostWatcher
+
+	w.SetDocument("file:///events.sql")
+	_ = w.OnCost(DocCost{
+		URI:                 "file:///events.sql",
+		TotalBytesProcessed: 1 << 30,
+		Statements:          []CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
+	})
+
+	// Diagnostics for another URI are ignored.
+	if _, ok := w.OnPartitionFilter("file:///other.sql", []string{"missing"}); ok {
+		t.Fatal("other URI diagnostic should be ignored")
+	}
+
+	// BQP001 diagnostic triggers warning.
+	d, ok := w.OnPartitionFilter("file:///events.sql", []string{"Table events requires a filter on event_date"})
+	if !ok || !d.Warning || !d.MissingPartitionFilter || !strings.Contains(d.Text, "Partition filter required ⚠") {
+		t.Fatalf("partition filter warning = %+v (ok=%v)", d, ok)
+	}
+
+	// AcknowledgeRun does NOT clear a missing required partition filter.
+	d = w.AcknowledgeRun()
+	if !d.Warning || !d.MissingPartitionFilter {
+		t.Fatalf("AcknowledgeRun should preserve partition filter warning: %+v", d)
+	}
+
+	// Restoring the filter clears the warning.
+	d, ok = w.OnPartitionFilter("file:///events.sql", nil)
+	if !ok || d.Warning || d.MissingPartitionFilter {
+		t.Fatalf("clearing BQP001 should clear warning: %+v", d)
+	}
+
+	// Dry-run error fallback when BQP001 hasn't fired.
+	d = w.OnCost(DocCost{
+		URI:        "file:///events.sql",
+		ErrorCount: 1,
+		Errors:     []CostError{{Message: "Cannot query over table 'p.d.events' without a filter over column(s) 'event_date' that can be used for partition elimination"}},
+	})
+	if !d.Warning || !d.MissingPartitionFilter {
+		t.Fatalf("dry-run partition error should warn: %+v", d)
+	}
+}
+
+func TestExceedsJumpOverflowSafe(t *testing.T) {
+	if exceedsJump(math.MaxInt64, math.MaxInt64/2) {
+		t.Error("2x near MaxInt64 must not overflow into a false jump")
+	}
+
+	if exceedsJump(100, 10) {
+		t.Error("exact 10x must be false")
+	}
+
+	if !exceedsJump(101, 10) {
+		t.Error("10.1x must be true")
+	}
+
+	if exceedsJump(1000, 0) {
+		t.Error("baseline 0 must be false")
+	}
+}

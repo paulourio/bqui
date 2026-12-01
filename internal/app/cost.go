@@ -10,15 +10,19 @@ import (
 // per-statement estimates (the same ones its code lenses show) and the
 // local SQL errors it found.
 type DocCost struct {
-	Summary          string          `json:"summary"`
-	Status           string          `json:"status"`
-	FormattedBytes   string          `json:"formattedBytes"`
-	FormattedCost    string          `json:"formattedCost"`
-	Source           string          `json:"source"`
-	ExceedsThreshold bool            `json:"exceedsThreshold"`
-	ErrorCount       int             `json:"errorCount"`
-	Errors           []CostError     `json:"errors"`
-	Statements       []CostStatement `json:"statements"`
+	URI                 string          `json:"uri"`
+	Version             int             `json:"version"`
+	Summary             string          `json:"summary"`
+	Status              string          `json:"status"`
+	TotalBytesProcessed int64           `json:"totalBytesProcessed"`
+	TotalBytesBilled    int64           `json:"totalBytesBilled"`
+	FormattedBytes      string          `json:"formattedBytes"`
+	FormattedCost       string          `json:"formattedCost"`
+	Source              string          `json:"source"`
+	ExceedsThreshold    bool            `json:"exceedsThreshold"`
+	ErrorCount          int             `json:"errorCount"`
+	Errors              []CostError     `json:"errors"`
+	Statements          []CostStatement `json:"statements"`
 }
 
 // CostError is one local SQL error (1-based line and column; 0 = unknown).
@@ -31,8 +35,11 @@ type CostError struct {
 
 // CostStatement is one statement's estimate.
 type CostStatement struct {
-	Label  string `json:"label"`
-	Source string `json:"source"`
+	Label             string `json:"label"`
+	Source            string `json:"source"`
+	BytesProcessed    int64  `json:"bytesProcessed"`
+	FormattedBytes    string `json:"formattedBytes"`
+	PartitionFiltered bool   `json:"partitionFiltered"`
 }
 
 // costSourceDryRun marks estimates BigQuery computed (not offline bounds).

@@ -6,11 +6,58 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/paulourio/bqlang/bqconfig"
 )
 
-// maxDiagDocs bounds how many documents' diagnostics the bridge keeps. The
-// editor shows one document at a time, so the oldest is dropped past it.
-const maxDiagDocs = 32
+const (
+	// maxDiagDocs bounds how many documents' diagnostics the bridge keeps. The
+	// editor shows one document at a time, so the oldest is dropped past it.
+	maxDiagDocs = 32
+	// maxPartitionFilterMsgs bounds BQP001 messages forwarded per document.
+	maxPartitionFilterMsgs = 8
+	// maxPartitionFilterRunes bounds each BQP001 message forwarded to the UI.
+	maxPartitionFilterRunes = 256
+)
+
+// extractPartitionFilterDiagnostics returns the messages of diagnostics whose
+// code is bqconfig.RuleCodeBQP001 (missing required partition filter), bounded
+// in count and length.
+func extractPartitionFilterDiagnostics(diags []json.RawMessage) []string {
+	var out []string
+
+	for _, raw := range diags {
+		var d struct {
+			Code    json.RawMessage `json:"code"`
+			Message string          `json:"message"`
+		}
+
+		if json.Unmarshal(raw, &d) != nil || len(d.Code) == 0 {
+			continue
+		}
+
+		var code string
+		if json.Unmarshal(d.Code, &code) != nil || code != bqconfig.RuleCodeBQP001 {
+			continue
+		}
+
+		msg := strings.Join(strings.Fields(d.Message), " ")
+		if msg == "" {
+			msg = "Table requires a partition filter"
+		}
+
+		if runes := []rune(msg); len(runes) > maxPartitionFilterRunes {
+			msg = string(runes[:maxPartitionFilterRunes-1]) + "…"
+		}
+
+		out = append(out, msg)
+		if len(out) >= maxPartitionFilterMsgs {
+			break
+		}
+	}
+
+	return out
+}
 
 // diagStore keeps the diagnostics bqpls last published for each document,
 // so that a code action request from the page can carry them in full.

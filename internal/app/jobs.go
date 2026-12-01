@@ -168,7 +168,7 @@ func (f Formatter) JobSections(j *bigquery.Job) []Section {
 		query.Rows = append(query.Rows, Detail{Key: "SQL", Value: shown, Mono: true, SQL: HighlightSQL(shown)})
 	}
 
-	return nonEmpty(f.jobInfo(j, row), jobErrors(j), jobStats(j), jobTables(j), query)
+	return nonEmpty(f.jobInfo(j, row), jobErrors(j), f.jobStats(j), jobTables(j), query)
 }
 
 func (f Formatter) jobInfo(j *bigquery.Job, row JobRow) Section {
@@ -214,7 +214,7 @@ func (f Formatter) jobInfo(j *bigquery.Job, row JobRow) Section {
 	return info
 }
 
-func jobStats(j *bigquery.Job) Section {
+func (f Formatter) jobStats(j *bigquery.Job) Section {
 	stats := Section{Title: "Statistics"}
 
 	st := j.Statistics
@@ -243,6 +243,9 @@ func jobStats(j *bigquery.Job) Section {
 
 	if st.TotalSlotMs > 0 {
 		stats.add("Slot time", (time.Duration(st.TotalSlotMs) * time.Millisecond).String())
+		if f.SlotHourUSD > 0 {
+			stats.add("Slot-time cost", FormatUSD(SlotCostUSD(st.TotalSlotMs, f.SlotHourUSD)))
+		}
 	}
 
 	return stats

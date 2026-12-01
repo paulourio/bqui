@@ -1,0 +1,66 @@
+package app
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestHealthSnapshotRollup(t *testing.T) {
+	ok := HealthSnapshot{Services: []ServiceHealth{
+		BigQueryHealth(true, false, "proj-a", nil),
+		BQPLSHealth("running", ""),
+		ComposeHealth(true, "", "", 0), // disabled does not degrade overall
+		AutocompleteHealth(true, "no_login", ""),
+	}}
+
+	if ok.Overall() != HealthOK || ok.IssueCount() != 0 {
+		t.Fatalf("all OK + disabled: overall=%v issues=%d", ok.Overall(), ok.IssueCount())
+	}
+
+	if got := ok.AccessibilityLabel(); got != "Service health: all services OK" {
+		t.Errorf("AX label = %q", got)
+	}
+
+	degraded := HealthSnapshot{Services: []ServiceHealth{
+		BigQueryHealth(true, false, "", nil), // no billing project -> degraded
+		BQPLSHealth("running", ""),
+		ComposeHealth(false, "", "Kiro", 1),
+		AutocompleteHealth(true, "expired", ""),
+	}}
+
+	if degraded.Overall() != HealthDegraded || degraded.IssueCount() != 2 {
+		t.Fatalf("degraded: overall=%v issues=%d", degraded.Overall(), degraded.IssueCount())
+	}
+
+	if got := degraded.AccessibilityLabel(); got != "Service health: 2 issues" {
+		t.Errorf("AX label = %q", got)
+	}
+
+	errored := HealthSnapshot{Services: []ServiceHealth{
+		BigQueryHealth(true, false, "proj-a", errors.New("oauth2: token expired")),
+		BQPLSHealth("crashed", "unexpected EOF"),
+		ComposeHealth(false, "kiro-cli not found", "", 0),
+		AutocompleteHealth(false, "ready", ""),
+	}}
+
+	if errored.Overall() != HealthError || errored.IssueCount() != 4 {
+		t.Fatalf("errored: overall=%v issues=%d", errored.Overall(), errored.IssueCount())
+	}
+
+	tip := errored.ToolTip()
+	for _, want := range []string{"BigQuery: Error", "bqpls: Error", "Compose: Error", "Autocomplete: Error", "4 issues"} {
+		if !strings.Contains(tip, want) {
+			t.Errorf("tooltip missing %q:\n%s", want, tip)
+		}
+	}
+}
+
+func TestHealthDetailBounded(t *testing.T) {
+	longErr := errors.New(strings.Repeat("x", 300))
+	svc := BigQueryHealth(true, false, "p", longErr)
+
+	if len([]rune(svc.Detail)) > maxHealthDetailRunes || !strings.HasSuffix(svc.Detail, "…") {
+		t.Errorf("long detail not bounded: len=%d detail=%q", len([]rune(svc.Detail)), svc.Detail)
+	}
+}

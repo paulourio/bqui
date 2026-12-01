@@ -18,6 +18,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
@@ -100,6 +101,8 @@ type Options struct {
 	// ColumnStyles keeps the result column styles across runs and
 	// launches (nil: in memory only).
 	ColumnStyles *app.ColumnStyles
+	// Usage tracks per-day and session slot-time totals (nil: in memory only).
+	Usage *app.UsageTracker
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
@@ -110,8 +113,13 @@ type Shell struct {
 	// agents run in App.compose.
 	composeDocs []composeDoc
 	composeBar  *composeSegment
+	usageBar    *usageSegment
+	healthBar   *healthSegment
 
 	*App
+
+	costWatch       app.CostWatcher
+	lastCostDisplay app.CostDisplay
 
 	// id names the window in the saved layout; layout is its part of it.
 	id     string
@@ -237,10 +245,12 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
 		},
-		OnSyntax:        s.onSyntax,
-		OnDiagnostics:   s.onDiagnostics,
-		OnComposeOpen:   s.onComposeOpen,
-		OnComposeStatus: s.onComposeStatus,
+		OnSyntax:          s.onSyntax,
+		OnDiagnostics:     s.onDiagnostics,
+		OnPartitionFilter: s.onPartitionFilter,
+		OnState:           func(editor.ServerState, string) { s.refreshAllHealth() },
+		OnComposeOpen:     s.onComposeOpen,
+		OnComposeStatus:   s.onComposeStatus,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
@@ -253,15 +263,19 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.Editor = ed
 	s.newCompose(opts.Config)
+	s.newUsageSegment()
+	s.newHealthSegment()
 	s.Editor.opts.OnRunMarkCleared = s.onRunMarkCleared // before the page loads
 	s.Editor.opts.OnRunMarkPlaced = s.onRunMarkPlaced
 	appkit.SetIdentifier(s.Editor.Web.View, "editor")
 
 	s.Inspector = newInspectorPane(s, opts.Backend)
 	s.Inspector.jobs = opts.Jobs
+	s.Inspector.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.Results = newResultsPane(s.main)
+	s.Results.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = s.resultsExportMenu
@@ -274,6 +288,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Plan = newPlanPane(s)
 	s.Graph = newGraphPane(s)
 	s.Job = newJobPane(opts.Jobs, s.main)
+	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()
@@ -410,6 +425,8 @@ func (a *App) LoadProjects() {
 			for _, s := range a.windows {
 				s.rebuildProjectPicker()
 			}
+
+			a.refreshAllHealth()
 		})
 	}()
 }
@@ -686,7 +703,16 @@ func (s *Shell) applyUserSettings() {
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)
+
+	slotPrice, usageWarnings := app.SlotHourPrice(cfg.UI)
+	if s.usage != nil {
+		s.usage.SetPricePerSlotHour(slotPrice)
+		s.refreshAllUsage()
+	}
+
+	warnings = append(warnings, usageWarnings...)
 	warnings = append(warnings, s.applyComposeSettings(cfg.UI)...)
+	s.probeAutocomplete()
 
 	if warning != "" {
 		warnings = append(warnings, warning)
@@ -1031,20 +1057,50 @@ func (s *Shell) editorArea() objc.ID {
 
 const sqlErrorInset = 8.0
 
-// onCost shows bqls' estimate in the status bar and its SQL errors in the
-// error bar. The estimate matches the editor's code lenses even when some
+// onCost shows bqls' estimate in the status bar (turning into a warning on a
+// >10× scan jump or missing required partition filter) and its SQL errors in
+// the error bar. The estimate matches the editor's code lenses even when some
 // statement has an error.
 func (s *Shell) onCost(c app.DocCost) {
-	est := c.Estimate()
-	if est == "" {
-		est = "—"
-	}
-
-	appkit.SetString(s.Cost, est)
-
 	s.lastCost = c
+	s.applyCostDisplay(s.costWatch.OnCost(c))
 	s.renderEditorNote()
 }
+
+// onPartitionFilter updates the status bar cost warning when bqpls reports or
+// clears BQP001 (missing required partition filter) diagnostics.
+func (s *Shell) onPartitionFilter(uri string, messages []string) {
+	if d, ok := s.costWatch.OnPartitionFilter(uri, messages); ok {
+		s.applyCostDisplay(d)
+	}
+}
+
+func (s *Shell) resetCostWatch() {
+	s.costWatch.Reset()
+	s.applyCostDisplay(s.costWatch.Display())
+}
+
+func (s *Shell) acknowledgeCostRun() {
+	s.applyCostDisplay(s.costWatch.AcknowledgeRun())
+}
+
+func (s *Shell) applyCostDisplay(d app.CostDisplay) {
+	s.lastCostDisplay = d
+	if s.Bar != nil {
+		s.Bar.SetCost(d)
+	}
+}
+
+// ApplyCost feeds a DocCost through the window's cost watcher (tests/smoke).
+func (s *Shell) ApplyCost(c app.DocCost) { s.onCost(c) }
+
+// ApplyPartitionFilter feeds BQP001 diagnostics through the cost watcher (tests/smoke).
+func (s *Shell) ApplyPartitionFilter(uri string, messages []string) {
+	s.onPartitionFilter(uri, messages)
+}
+
+// CostDisplay returns the status bar's current cost display state (tests/smoke).
+func (s *Shell) CostDisplay() app.CostDisplay { return s.lastCostDisplay }
 
 // SetPrompt replaces the text prompt for rename dialogs (smoke checks; nil
 // restores the modal dialog).

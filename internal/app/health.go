@@ -1,0 +1,246 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+)
+
+// HealthState is the operational status of a service bqui depends on.
+type HealthState int
+
+// Service health states, ordered from least to most severe for rollup.
+const (
+	HealthDisabled HealthState = iota
+	HealthOK
+	HealthDegraded
+	HealthError
+)
+
+// Label returns a short human-readable status word.
+func (s HealthState) Label() string {
+	switch s {
+	case HealthOK:
+		return "OK"
+	case HealthDegraded:
+		return "Degraded"
+	case HealthError:
+		return "Error"
+	case HealthDisabled:
+		return "Off"
+	default:
+		return "Unknown"
+	}
+}
+
+// ServiceHealth describes one dependency in the status bar health popover.
+type ServiceHealth struct {
+	Name   string
+	State  HealthState
+	Detail string
+}
+
+// HealthSnapshot aggregates all monitored services into one status bar summary.
+type HealthSnapshot struct {
+	Services []ServiceHealth
+}
+
+// Overall returns the worst active state across all services: Error if any
+// service is in Error, Degraded if any is Degraded, otherwise OK. Disabled
+// optional services do not turn the overall indicator red or yellow.
+func (h HealthSnapshot) Overall() HealthState {
+	overall := HealthOK
+
+	for _, svc := range h.Services {
+		switch svc.State {
+		case HealthError:
+			return HealthError
+		case HealthDegraded:
+			overall = HealthDegraded
+		case HealthOK, HealthDisabled:
+		}
+	}
+
+	return overall
+}
+
+// IssueCount returns how many services are Degraded or in Error.
+func (h HealthSnapshot) IssueCount() int {
+	n := 0
+	for _, svc := range h.Services {
+		if svc.State == HealthDegraded || svc.State == HealthError {
+			n++
+		}
+	}
+
+	return n
+}
+
+// AccessibilityLabel describes the health indicator for VoiceOver.
+func (h HealthSnapshot) AccessibilityLabel() string {
+	n := h.IssueCount()
+	if n == 0 {
+		return "Service health: all services OK"
+	}
+
+	if n == 1 {
+		return "Service health: 1 issue"
+	}
+
+	return fmt.Sprintf("Service health: %d issues", n)
+}
+
+// ToolTip formats a multi-line tooltip summarizing every service.
+func (h HealthSnapshot) ToolTip() string {
+	var b strings.Builder
+
+	b.WriteString("Service health")
+
+	if n := h.IssueCount(); n == 0 {
+		b.WriteString(" — all OK")
+	} else if n == 1 {
+		b.WriteString(" — 1 issue")
+	} else {
+		fmt.Fprintf(&b, " — %d issues", n)
+	}
+
+	for _, svc := range h.Services {
+		b.WriteByte('\n')
+		b.WriteString(svc.Name)
+		b.WriteString(": ")
+		b.WriteString(svc.State.Label())
+
+		if svc.Detail != "" {
+			b.WriteString(" — ")
+			b.WriteString(svc.Detail)
+		}
+	}
+
+	b.WriteString("\nClick for details.")
+
+	return b.String()
+}
+
+const maxHealthDetailRunes = 120
+
+// trimHealthDetail normalizes whitespace and caps a reason string so a long
+// backend error never explodes the popover or tooltip.
+func trimHealthDetail(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+
+	if len(runes) <= maxHealthDetailRunes {
+		return s
+	}
+
+	return string(runes[:maxHealthDetailRunes-1]) + "…"
+}
+
+// BigQueryHealth summarizes BigQuery credential and reachability status.
+func BigQueryHealth(live, loading bool, billingProject string, err error) ServiceHealth {
+	if !live {
+		return ServiceHealth{Name: "BigQuery", State: HealthOK, Detail: "Offline fixture mode"}
+	}
+
+	if err != nil {
+		return ServiceHealth{Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(err.Error())}
+	}
+
+	if loading {
+		return ServiceHealth{Name: "BigQuery", State: HealthDegraded, Detail: "Connecting…"}
+	}
+
+	if billingProject == "" {
+		return ServiceHealth{Name: "BigQuery", State: HealthDegraded, Detail: "No billing project selected"}
+	}
+
+	return ServiceHealth{Name: "BigQuery", State: HealthOK, Detail: "Connected · " + billingProject}
+}
+
+// BQPLSHealth summarizes the in-process language server state across open windows.
+// state is "running", "starting", "restarting", "crashed" or "stopped".
+func BQPLSHealth(state, detail string) ServiceHealth {
+	switch state {
+	case "running":
+		if detail == "" {
+			detail = "Running (in-process)"
+		}
+
+		return ServiceHealth{Name: "bqpls", State: HealthOK, Detail: trimHealthDetail(detail)}
+	case "starting", "restarting":
+		if detail == "" {
+			detail = strings.ToUpper(state[:1]) + state[1:] + "…"
+		}
+
+		return ServiceHealth{Name: "bqpls", State: HealthDegraded, Detail: trimHealthDetail(detail)}
+	case "crashed", "stopped":
+		if detail == "" {
+			detail = "Language server stopped"
+		}
+
+		return ServiceHealth{Name: "bqpls", State: HealthError, Detail: trimHealthDetail(detail)}
+	default:
+		return ServiceHealth{Name: "bqpls", State: HealthDegraded, Detail: "Initializing…"}
+	}
+}
+
+// ComposeHealth summarizes Compose CLI readiness from its cached status.
+func ComposeHealth(disabled bool, fail, activeName string, runningCount int) ServiceHealth {
+	if disabled {
+		return ServiceHealth{Name: "Compose", State: HealthDisabled, Detail: "Disabled in settings"}
+	}
+
+	if fail != "" {
+		return ServiceHealth{Name: "Compose", State: HealthError, Detail: trimHealthDetail(fail)}
+	}
+
+	if runningCount > 0 {
+		if activeName != "" {
+			return ServiceHealth{Name: "Compose", State: HealthOK, Detail: activeName + " running"}
+		}
+
+		return ServiceHealth{Name: "Compose", State: HealthOK, Detail: fmt.Sprintf("%d agent running", runningCount)}
+	}
+
+	if activeName != "" {
+		return ServiceHealth{Name: "Compose", State: HealthOK, Detail: activeName + " ready"}
+	}
+
+	return ServiceHealth{Name: "Compose", State: HealthDegraded, Detail: "No agent CLI detected"}
+}
+
+// AutocompleteHealth summarizes inline completion (bqpls + optional Kiro backend).
+// kiroState is "ready", "no_login", "expired", "error", "checking" or "offline".
+func AutocompleteHealth(bqplsOK bool, kiroState, kiroDetail string) ServiceHealth {
+	if !bqplsOK {
+		return ServiceHealth{Name: "Autocomplete", State: HealthError, Detail: "Unavailable (bqpls not running)"}
+	}
+
+	switch kiroState {
+	case "offline":
+		return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls ready (offline mode)"}
+	case "ready":
+		if kiroDetail != "" {
+			return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls + " + trimHealthDetail(kiroDetail)}
+		}
+
+		return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls + Kiro ready"}
+	case "no_login":
+		return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls ready · Kiro not signed in"}
+	case "checking":
+		return ServiceHealth{Name: "Autocomplete", State: HealthDegraded, Detail: "bqpls ready · Checking Kiro…"}
+	case "expired":
+		if kiroDetail == "" {
+			kiroDetail = "Kiro login expired (run kiro-cli login)"
+		}
+
+		return ServiceHealth{Name: "Autocomplete", State: HealthDegraded, Detail: "bqpls ready · " + trimHealthDetail(kiroDetail)}
+	case "error":
+		if kiroDetail == "" {
+			kiroDetail = "Kiro unavailable"
+		}
+
+		return ServiceHealth{Name: "Autocomplete", State: HealthDegraded, Detail: "bqpls ready · " + trimHealthDetail(kiroDetail)}
+	default:
+		return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls ready"}
+	}
+}
