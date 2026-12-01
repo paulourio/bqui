@@ -4,16 +4,18 @@ VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo de
 LDFLAGS   := -s -w -X main.version=$(VERSION)
 DIST      := dist
 
-# QEMU macOS VM (x86_64). Override on the command line as needed.
-VM_HOST   ?= mac@localhost
-VM_PORT   ?= 2222
+# Test Mac (Apple M4, arm64, the shipping architecture), reached over SSH.
+# The vm-* targets run here; the names are kept from the old QEMU VM.
+# Override on the command line as needed.
+VM_HOST   ?= owl@mac.home.arpa
+VM_PORT   ?= 22
 # Each linked git worktree deploys to its own VM folder (bqui-dev-<dir>);
 # the main checkout keeps bqui-dev.
 GIT_DIR_ABS := $(shell git rev-parse --absolute-git-dir 2>/dev/null)
 GIT_COMMON  := $(abspath $(shell git rev-parse --git-common-dir 2>/dev/null))
 VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $(CURDIR)))
 # Host-side lock shared by all worktrees: smoke and screen runs take the
-# whole VM (timing limits, pkill, full-screen capture), so they run one at a time.
+# whole test Mac (timing limits, pkill, full-screen capture), so they run one at a time.
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
@@ -101,10 +103,10 @@ release-%: build-darwin-%
 	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%) \
 		-zip $(DIST)/bqui-$(VERSION)-darwin-$*.zip
 
-# Copy the amd64 bundle into the VM.
-vm-deploy: bundle-amd64
+# Copy the arm64 bundle to the test Mac.
+vm-deploy: bundle-arm64
 	$(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"'
-	scp -q -P $(VM_PORT) -r $(DIST)/darwin-amd64/bqui.app $(VM_HOST):$(VM_DIR)/
+	scp -q -P $(VM_PORT) -r $(DIST)/darwin-arm64/bqui.app $(VM_HOST):$(VM_DIR)/
 
 # Launch the app in the VM's GUI session.
 vm-run: vm-deploy
@@ -202,7 +204,7 @@ vm-profile-locked:
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
 	rm -rf -- '$(DIST)/profile-vm' && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
-	cp $(DIST)/darwin-amd64/bqui $(DIST)/profile-vm/bqui.bin
+	cp $(DIST)/darwin-arm64/bqui $(DIST)/profile-vm/bqui.bin
 	test -f $(DIST)/profile-vm/profile.json
 	@# open -W does not pass on the app's exit status, so failed phase
 	@# assertions show only as main's fatal line in the log. Other
@@ -210,15 +212,15 @@ vm-profile-locked:
 	@# absent and 2 when the log is missing: only 1 passes.
 	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
-# Cross-compile every package's tests for darwin/amd64 and run them in the VM,
-# then run the appkit tests again with the objc bridge's safety valve on
-# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
+# Cross-compile every package's tests for darwin/arm64 and run them on the
+# test Mac, then run the appkit tests again with the objc bridge's safety
+# valve on (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 VMTEST := $(DIST)/vmtest
 vm-test: puregomod
 	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
 	for p in $$(GOOS=darwin go list ./...); do \
-		GOOS=darwin GOARCH=amd64 go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+		GOOS=darwin GOARCH=arm64 go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
 	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
@@ -227,7 +229,7 @@ vm-test: puregomod
 		exit $$rc'
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording
-# permission for /usr/libexec/sshd-keygen-wrapper in the VM (one-time, GUI).
+# permission for /usr/libexec/sshd-keygen-wrapper on the test Mac (one-time, GUI).
 # Runs the smoke flow (fixture data) and captures the state it leaves behind.
 vm-screen: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
