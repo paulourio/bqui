@@ -49,6 +49,10 @@ func (s *Shell) applyTheme(t *theme.Theme) {
 	s.restyle()
 }
 
+// Restyle resolves the theme colors for the app's current appearance, as
+// a system light/dark switch does (smoke checks).
+func (s *Shell) Restyle() { s.restyle() }
+
 // restyle resolves the theme colors for the current appearance.
 func (s *Shell) restyle() {
 	if s.Theme == nil {
