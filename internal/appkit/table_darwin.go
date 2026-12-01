@@ -136,6 +136,7 @@ type Table struct {
 // addresses cannot be reused while recorded here.
 type gridCellState struct {
 	tf, font, color objc.ID
+	fill            objc.ID // the fill last set (nil: none; fillUnknown: unknown)
 	align           int64
 	// rowH and textH are the row and text heights the text field's frame
 	// was computed for (zero: not laid out yet).
@@ -524,7 +525,7 @@ func tableMethods() []objc.Method {
 				return symbolCell(tv, c)
 			}
 
-			return t.gridCell(tv, c)
+			return t.gridCell(tv, c, int(row))
 		}},
 		{Sel: "tableView:rowViewForRow:", Fn: func(self objc.ID, _ objc.SEL, tv objc.ID, row int64) objc.ID {
 			defer enterDelegate()()
@@ -542,6 +543,11 @@ func tableMethods() []objc.Method {
 			if t, ok := get(self); ok {
 				t.rebuildMenu(menu)
 			}
+		}},
+		{Sel: "tableView:didAddRowView:forRow:", Fn: func(_ objc.ID, _ objc.SEL, _, rowView objc.ID, _ int64) {
+			defer enterDelegate()()
+
+			syncRowFills(rowView) // reused cells follow the row's selection
 		}},
 		{Sel: "tableViewColumnDidResize:", Fn: func(self objc.ID, _ objc.SEL, notif objc.ID) {
 			defer enterDelegate()()
@@ -774,6 +780,24 @@ func (t *Table) Reload() {
 	t.queueFit()
 }
 
+// Redraw reloads every cell after a change in how cells look, not in
+// which rows there are (a column's format or colour scale), and keeps the
+// selected rows that still exist: reloadData alone drops the selection.
+func (t *Table) Redraw() {
+	sel := objc.Msg(objc.Msg(t.View, "selectedRowIndexes"), "mutableCopy") // +1
+	defer objc.Release(sel)
+
+	t.Reload()
+
+	if objc.Send[uint64](sel, "count") == 0 {
+		return
+	}
+
+	n := uint64(t.Rows()) //nolint:gosec // a row count is not negative
+	objc.Msg(sel, "removeIndexesInRange:", nsRange{Location: n, Length: nsNotFound - n})
+	objc.Msg(t.View, "selectRowIndexes:byExtendingSelection:", sel, false)
+}
+
 // NoteRowsChanged tells the table the row count changed (keeps scrolling).
 func (t *Table) NoteRowsChanged() {
 	checkReentrancy("table rows changed")
@@ -966,7 +990,7 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	}
 }
 
-func (t *Table) gridCell(tv objc.ID, c CellText) objc.ID {
+func (t *Table) gridCell(tv objc.ID, c CellText, row int) objc.ID {
 	cellID := identifierString(&gridCellNS, gridCellID)
 
 	cell := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
@@ -977,6 +1001,13 @@ func (t *Table) gridCell(tv objc.ID, c CellText) objc.ID {
 	}
 
 	t.fillGridCell(cell, isNew, c)
+
+	if c.Fill != objc.Nil {
+		// The row view may not show the selection yet: ask the table.
+		if f, ok := cellFills.Get(cell); ok {
+			showCellFill(f, objc.Send[bool](tv, "isRowSelected:", int64(row)))
+		}
+	}
 
 	return cell
 }
@@ -991,7 +1022,7 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 			t.cells = make(map[objc.ID]*gridCellState, 256)
 		}
 
-		st = &gridCellState{tf: objc.Msg(cell, "textField"), align: alignUnknown}
+		st = &gridCellState{tf: objc.Msg(cell, "textField"), align: alignUnknown, fill: fillUnknown}
 		t.cells[cell] = st
 	}
 
@@ -1042,6 +1073,11 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 	if align != st.align {
 		objc.Msg(tf, "setAlignment:", align)
 		st.align = align
+	}
+
+	if c.Fill != st.fill || c.Fill != objc.Nil {
+		setCellFill(cell, c.Fill)
+		st.fill = c.Fill
 	}
 
 	if h := textHeight(font); st.rowH != t.rowH || st.textH != h {

@@ -103,6 +103,14 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 	sql := strings.TrimSpace(req.SQL)
 	upper := strings.ToUpper(sql)
 
+	if f.QueryHold != nil {
+		select {
+		case <-f.QueryHold:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
 	// Simulate execution with per-stage progress; honor cancellation.
 	for stage := 1; stage <= fakeStages; stage++ {
 		select {

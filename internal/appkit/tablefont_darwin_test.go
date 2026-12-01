@@ -52,12 +52,12 @@ func TestTableOwnFontSize(t *testing.T) {
 			t.Errorf("zoomed width = %v, want %v (more than the grid's %v)", got, want, MeasureGridTextWidth(wide, false))
 		}
 
-		cell := zoomed.gridCell(zoomed.View, CellText{Text: "x"})
+		cell := zoomed.gridCell(zoomed.View, CellText{Text: "x"}, 0)
 		if f := objc.Msg(objc.Msg(cell, "textField"), "font"); f != fontsAt(2*orig).regular {
 			t.Error("zoomed table's cell does not use its own font")
 		}
 
-		cell = plain.gridCell(plain.View, CellText{Text: "x"})
+		cell = plain.gridCell(plain.View, CellText{Text: "x"}, 0)
 		if f := objc.Msg(objc.Msg(cell, "textField"), "font"); f != fontsAt(orig).regular {
 			t.Error("plain table's cell does not use the grid font")
 		}

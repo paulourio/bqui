@@ -41,6 +41,9 @@ type CellText struct {
 	CharWrap  bool // character-wrap unbroken tokens when Wrap is true
 	Italic    bool // grid cells (NULL)
 	Right     bool // right-aligned (numbers)
+	// Fill, if set, colours the cell's background (grid cells); a selected
+	// row hides it under the selection highlight.
+	Fill objc.ID
 	// Align, unless AlignAuto, overrides Right (grid cells).
 	Align   CellAlign
 	ToolTip string

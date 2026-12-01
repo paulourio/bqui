@@ -29,6 +29,7 @@ func restoreSaveStyles(s *ui.Shell, rep *Report) {
 		ok = p.StyleKey() != "" &&
 			p.RunHeaderMenuItem(total, "Format", "Currency (R$)") &&
 			p.RunHeaderMenuItem(total, "Align", "Center") &&
+			p.RunHeaderMenuItem(total, "Background", "Gradient Min-Avg-Max") &&
 			p.RunHeaderMenuItem(at, "Format", "Local Time")
 	})
 
@@ -89,6 +90,7 @@ func restoreStylesCheck(s *ui.Shell, rep *Report) {
 		totalText, atText, raw    string
 		align                     appkit.CellAlign
 		nameMenuDefault, atLocal  bool
+		totalBg                   bool
 		previewText, previewTitle string
 	)
 
@@ -112,12 +114,13 @@ func restoreStylesCheck(s *ui.Shell, rep *Report) {
 		// The menu, not the text: Local Time reads like UTC on a Mac set
 		// to UTC.
 		atLocal = slices.Contains(p.HeaderMenuTitles(at), "  ✓ Local Time")
+		totalBg = slices.Contains(p.HeaderMenuTitles(total), "  ✓ Gradient Min-Avg-Max")
 	})
 
 	rep.check("restore-column-styles", loaded && key != "" && align == appkit.AlignCenter &&
-		atLocal && nameMenuDefault && !strings.Contains(raw, "R$"),
-		"key %q: total %q (align %d), created_at %q, customer.name %q (unstyled %v)",
-		key, totalText, align, atText, raw, nameMenuDefault)
+		atLocal && totalBg && nameMenuDefault && !strings.Contains(raw, "R$"),
+		"key %q: total %q (align %d, background %v), created_at %q (Local Time %v), customer.name %q (unstyled %v)",
+		key, totalText, align, totalBg, atText, atLocal, raw, nameMenuDefault)
 
 	preview, col := restorePreview(s)
 

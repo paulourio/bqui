@@ -89,9 +89,15 @@ func TestInspectorRunAgainButton(t *testing.T) {
 	}
 }
 
-// While a query runs, Run Again is disabled and ignored, as Run is.
+// While a query runs, Run Again is disabled and ignored, as Run is. The
+// fake holds the query until the test ends, so "running" never depends on
+// how fast the machine is.
 func TestRunJobAgainIsBlockedWhileRunning(t *testing.T) {
+	hold := make(chan struct{})
+	defer close(hold)
+
 	s := newSlowShell(t)
+	s.opts.Queries.(*app.FakeBackend).QueryHold = hold
 	p := s.Inspector
 	ref := bq.JobRef{Project: app.FakeProject, Location: "US", JobID: "job_x"}
 

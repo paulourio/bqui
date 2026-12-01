@@ -755,13 +755,10 @@ These are pending items, collected from the milestone notes above.
 
 Work that exists only on local branches, collected when the session scratchpads under /tmp were cleaned up. The plans, reviews and decisions behind it are on the local branch `archive/session-notes-2026-11` (see its README).
 
-- **Copy and export round** (`rv/copy-export`, 13 commits on `329a941`): built but not reviewed. Review it, then merge it onto master.
-  - **Export as a button** (`rv/copy-export-b13-wip`, work in progress): the layout in a narrow window is open (the recommendation: an icon when narrow, the title cut otherwise), and the smoke check `restore-export-button` fails because its seeded job has no rows.
-- **Background colour scales** (`rv/columns` after `5e45d08`, phase 2): built, not reviewed, and with known failures to fix before review.
-  - The smoke checks `results-background` and `results-background-dark` check the wrong thing.
-  - `windows-cycles` regressed after step B4.
-  - `Table.Reload` drops the row selection when a style changes.
-  - The branch also carries 18 charts commits cherry-picked with `-x`; master has them through the charts merge, so rebase phase 2 onto master and drop them.
+- **Merged 2026-12-01** (integration branch `integrate/2026-12-01`, gated on the Mac Mini):
+  - The copy and export round, reviewed at the merge: a copy whose window closed before it landed now releases its data (`TestCopyWindowClosed`), and the JSON view's unused `rowJSON` went with its last caller.
+  - The Export as button, with the recommended narrow layout (icon, then a cut status).
+  - Background colour scales (phase 2), with its known failures fixed: the two smoke checks read the right cells and stops, `Table.Redraw` keeps the selection across style reloads, and `windows-cycles` passes. The 18 charts commits were dropped.
 - **Sorting** (phase 3 of the columns plan): drafts C1 to C5, never built, are in the archive branch (`results-view-chains/columns-stage-drafts`). Phase 4 (a sort edits the query, initial arrows) is not started.
 - **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
   - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
@@ -770,7 +767,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The fault-injection harness (faultproxy and the VM scripts) is in the archive branch (`hang-harness`).
 
 ### Verification still owed
-- **Real Apple silicon** (CI runner or a rental):
+- **Real Apple silicon** (a Mac Mini M4 is the `make vm-*` target since 2026-12-01; these measurements are still owed):
   - Scroll FPS, launch time and memory profiles.
   - The M5 50M-row memory test and the M9 10 GiB export (≤ 512 MiB RSS).
   - The M7 1M-row JSON view.
@@ -1181,12 +1178,15 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - The user accepted these fixed forms, saving preview styles per table and Reset Interface clearing styles (plan D1, D4, D5; 2026-11-30). Each per-format option (decimals, units, currency) becomes an optional field of the saved spec, so adding a submenu needs no migration.
   - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
   - Timing: allocations per formatted cell are 13–39 for the numeric formats (`go test -bench FormatterText ./internal/colstyle`). In the test VM a 48-line, 12-column viewport with every column formatted drew in 1.12× the raw time. Wall-clock numbers on Apple silicon are still owed: `go test -run x -bench Formatter -count 10 ./internal/colstyle` on a pinned idle P-core.
-- **Background colour scales for result columns** (requested 2026-11-29): the same column-title menu gains Background ›, with two choices for numeric columns. Both colour cells on a green–yellow–red gradient:
+- **Background colour scales for result columns** (requested 2026-11-29; done 2026-11-30 on branch `rv/columns`): the column-title menu gains Background ›, with None and two scales for numeric columns, array leaves included. Both colour cells on the theme's green–yellow–red stops:
   - **Gradient Percentiles (10-50-90):** green at the 10th percentile, yellow at the median, red at the 90th; values beyond the ends keep the end colours.
   - **Gradient Min-Avg-Max:** green at the minimum, yellow at the mean, red at the maximum.
-  - Like formats, a background is for the GUI only and never reaches exported data. NULLs and values that are not numbers stay uncoloured.
-  - The percentiles and the mean come from a bounded pass over the rows the grid holds, off the main thread; a result larger than that bound says that the scale covers only the rows read.
-  - Still to decide: whether the scale can be reversed (red for low values), how the colours read in light and dark themes and with selected rows, and whether the choice is remembered with the column's format.
+  - Like formats, a background is for the GUI only and never reaches copies or exported data. NULLs and values that are not finite stay uncoloured.
+  - The stops come from the theme (`[light.scale]` and `[dark.scale]`, Tableau 10 by default, with dark variants that keep label text at 4.5:1). They follow appearance and theme changes. Cells are drawn in 64 steps (32 per half of the gradient), so a grid needs at most 64 colours.
+  - The anchors come from `internal/colorscale`, shared with the charts branch, over one `ScanRows` pass of the rows the grid holds, off the main thread. While rows arrive the scan runs again when they grew by 10%, no sooner than max(1 s, 4 × the last scan), and once when loading ends. The status line says "colours from N of M rows" while rows are missing, and "colours from the first 1,048,576 values" when a column has more than a scale reads.
+  - A selected row hides its fills, so the native selection highlight shows whole, focused or not.
+  - At most 16 columns of a grid are coloured; the menu says so past that. The background is saved with the column's format and alignment.
+  - Later: a checkable "Reverse Colours" item (red for low values), an optional field of the saved background.
 - **Sortable result columns** (requested 2026-11-29): clicking a column title in the results grid sorts by that column, ascending then descending, with the usual arrow in the title; a third click, or a menu item, returns to the server's order.
   - Sorting is local and changes only the view; it never edits the SQL or reruns the query, and export keeps the server's order (to confirm).
   - Three tiers by the result's size (decided 2026-11-29):

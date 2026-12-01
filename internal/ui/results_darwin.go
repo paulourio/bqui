@@ -71,8 +71,10 @@ type ResultsPane struct {
 	problem  bool // the banner shows an app error (ShowProblem), not the run's
 
 	// Column presentation (results_columns_darwin.go): the formats and
-	// alignment of the shown results' columns.
-	style columnStyles
+	// alignment of the shown results' columns, and their background
+	// colour scales (results_background_darwin.go).
+	style  columnStyles
+	scales columnScales
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
@@ -306,6 +308,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 	p.SyncExportButton()
 	p.showNote()
 	p.tick()
+	p.syncScales()
 }
 
 // showNote shows a finished run's neutral note (a table without columns)
@@ -639,6 +642,10 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 		c := appkit.CellText{Text: s.p.cellText(i, cell.V), Right: s.p.cols[i].Numeric(), Align: s.p.cellAlign(i)}
 		if c.Right {
 			c.Color = s.p.NumberColor
+		}
+
+		if c.Fill = s.p.cellFill(i, cell.V); c.Fill != objc.Nil {
+			c.Color = objc.Nil // label colour: the scale stops keep it legible
 		}
 
 		return c
@@ -1007,6 +1014,8 @@ func (p *ResultsPane) rowsText() []string {
 	if s.Truncated {
 		parts = append(parts, "results truncated")
 	}
+
+	parts = append(parts, p.scaleNote()...)
 
 	if s.FetchErr != nil {
 		parts = append(parts, "✕ loading more failed: "+app.Explain(s.FetchErr).Title)
