@@ -19,6 +19,11 @@ type SchemaCopy struct {
 	Path []string
 }
 
+// TableLoaded is a SchemaCopy loader of a table already in hand.
+func TableLoaded(t *bigquery.Table) func(context.Context) (*bigquery.Table, error) {
+	return func(context.Context) (*bigquery.Table, error) { return t, nil }
+}
+
 // SchemaJSON returns v, a []*bigquery.TableFieldSchema or a
 // *bigquery.TableFieldSchema, as `bq show --schema --format=prettyjson`
 // prints it: every field the API returned, keys sorted, two-space

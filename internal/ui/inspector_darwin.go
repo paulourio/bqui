@@ -939,11 +939,11 @@ func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {
 
 	path := p.schemaSrc.path(item)
 
-	return []appkit.MenuItem{
+	return append([]appkit.MenuItem{
 		{Title: "Insert Field Name", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(path) }},
 		{Title: "Copy Field Name", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(f.Name) }},
 		{Title: "Copy Field Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(path) }},
-	}
+	}, p.schemaJSONItems(item)...)
 }
 
 func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {

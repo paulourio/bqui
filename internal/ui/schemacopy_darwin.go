@@ -1,0 +1,104 @@
+//go:build darwin
+
+package ui
+
+import (
+	"context"
+
+	"google.golang.org/api/bigquery/v2"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+)
+
+// Titles of the schema copy items (one place each, for a rename).
+const (
+	copySchemaTitle = "Copy Schema as JSON"
+	copyFieldTitle  = "Copy Field as JSON"
+	schemaJSONIcon  = "curlybraces"
+)
+
+// copySchemaItem is the object menu's Copy Schema as JSON: the object's
+// schema as BigQuery API JSON, loaded from the inspector's metadata
+// cache or with one tables.get, both in the copy's goroutine. The
+// inspector does not change.
+func (s *Shell) copySchemaItem(info app.ObjectInfo) appkit.MenuItem {
+	return appkit.MenuItem{Title: copySchemaTitle, Symbol: schemaJSONIcon, Run: func() {
+		s.copySchema(&app.SchemaCopy{Name: info.FullID(), Load: s.Inspector.tableLoader(info)})
+	}}
+}
+
+// copySchema runs a schema copy through the copy pipeline (main thread).
+func (s *Shell) copySchema(sc *app.SchemaCopy) {
+	startCopy(s.main, s.notify, copyJob{req: app.CopyRequest{Kind: app.CopySchema, Schema: sc}})
+}
+
+// tableLoader returns a loader of info's table metadata: the cached
+// entry when there is one, otherwise one tables.get (stored in the
+// cache, so showing the object next is instant). It runs on the copy's
+// goroutine and touches no AppKit state.
+func (p *InspectorPane) tableLoader(info app.ObjectInfo) func(context.Context) (*bigquery.Table, error) {
+	key := info.FullID()
+
+	return func(ctx context.Context) (*bigquery.Table, error) {
+		if v, ok := p.cached(key); ok {
+			if t, isTable := v.(*bigquery.Table); isTable {
+				return t, nil
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
+		defer cancel()
+
+		t, err := p.be.GetTable(ctx, info.ObjectRef())
+		if err != nil {
+			return nil, err
+		}
+
+		p.store(key, t)
+
+		return t, nil
+	}
+}
+
+// schemaJSONItems are the Schema tab's JSON copies of field item: the
+// field with its subfields, and the whole schema. A model's columns and
+// group headings have none, nor does a table the inspector shows no
+// longer (p.table outlives it while a job or a model is shown).
+func (p *InspectorPane) schemaJSONItems(item uint64) []appkit.MenuItem {
+	f, ok := p.schemaSrc.fields[item]
+	if !ok || f.Group || p.table == nil || !p.current.HasTableSchema() {
+		return nil
+	}
+
+	name, path := p.current.FullID(), p.schemaSrc.pathParts(item)
+	load := app.TableLoaded(p.table) // never mutated: safe off the main thread
+
+	return []appkit.MenuItem{
+		{},
+		{Title: copyFieldTitle, Symbol: schemaJSONIcon, Run: func() {
+			p.s.copySchema(&app.SchemaCopy{Name: name, Load: load, Path: path})
+		}},
+		{Title: copySchemaTitle, Symbol: schemaJSONIcon, Run: func() {
+			p.s.copySchema(&app.SchemaCopy{Name: name, Load: load})
+		}},
+	}
+}
+
+// pathParts is the field's names from the top, group headings left out,
+// so a name holding a dot stays whole.
+func (s *schemaSource) pathParts(id uint64) []string {
+	var parts []string
+
+	for ; id != 0; id = s.parent[id] {
+		if f := s.fields[id]; !f.Group {
+			parts = append(parts, f.Name)
+		}
+	}
+
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+
+	return parts
+}
