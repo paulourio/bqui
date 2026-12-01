@@ -204,7 +204,7 @@ func TestCandidates(t *testing.T) {
 	}
 
 	// The override does not leak into the built-in table.
-	if builtin("agy").Model != "gemini-3.8-flash-low" {
+	if builtin("agy").Model != "gemini-4-hydrogen-low" {
 		t.Error("builtin changed")
 	}
 

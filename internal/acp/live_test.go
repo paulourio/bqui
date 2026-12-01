@@ -89,7 +89,7 @@ func TestLiveAntigravity(t *testing.T) {
 		SessionParams{Cwd: dir, Meta: map[string]any{
 			"antigravity": map[string]any{"systemPrompt": map[string]any{"append": liveRule}},
 		}},
-		"gemini-3.8-flash-low", nil)
+		"gemini-4-hydrogen-low", nil)
 }
 
 // TestLiveKiro isolates kiro-cli with its own HOME, keeping the login

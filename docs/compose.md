@@ -59,7 +59,7 @@ bqui knows two agent profiles. A profile holds the launch command, the fast defa
 | | Kiro CLI | Antigravity CLI |
 | :--- | :--- | :--- |
 | Launch | `kiro-cli acp` | `agy acp --gemini-dir <compose dir>/agy-home` |
-| Default model | `claude-haiku-4.5` | `gemini-3.8-flash-low` |
+| Default model | `claude-haiku-4.5` | `gemini-4-hydrogen-low` |
 | Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
 | Model list for the picker | `configOptions` entry `model` in the `session/new` reply | `models.availableModels` in the `session/new` reply |
 | Extra session setup | set `autopilot` to `off`; select bqui's agent with `_meta.kiro.modeId` | none |
@@ -420,6 +420,8 @@ Real answers through Compose, on 2026-11-29: the `live` test `TestLiveCompose` s
 | also select session_id, under `{{ ref('events') }}` | `<insert_at_cursor>` `, session_id`; the template tag kept | 2.02 s |
 
 The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` line; the formatter tidies that.
+
+On 2026-12-01, Antigravity 1.5.21 no longer offered Gemini 3.8 Flash (Low), so a box fell back to the CLI's default, Gemini 4 Neon (High), with a warning. The smallest model it offered was Gemini 4 Hydrogen (Low), which became the default. From the Linux host, `TestLiveCompose` ran its 12 tasks once on the new default and all passed; each reply took 2.4–4.1 s.
 
 ## Roadmap after the first version
 

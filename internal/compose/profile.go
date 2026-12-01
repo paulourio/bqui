@@ -43,7 +43,7 @@ var builtins = []Profile{
 	},
 	{
 		Key: "agy", Name: "Antigravity", Kind: KindAntigravity, Command: []string{"agy", "acp"},
-		Model: "gemini-3.8-flash-low", Provider: "Google", Login: "agy",
+		Model: "gemini-4-hydrogen-low", Provider: "Google", Login: "agy",
 	},
 }
 
