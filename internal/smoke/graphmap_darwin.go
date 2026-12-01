@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/ui"
@@ -31,6 +32,8 @@ type minimapResult struct {
 	ClickWant, ClickGot, DragWant, DragGot plan.Point
 	Shot                                   string
 	Err                                    string
+	// Copy: the whole graph copied as an image, at 2× magnification.
+	Copy imageCopy
 }
 
 // minimapFlow checks the execution graph's overview: hidden while the
@@ -93,6 +96,15 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 	r.ClickWant, r.ClickGot = pan(nsLeftMouseDown, int64(r.Nodes-1))
 	r.DragWant, r.DragGot = pan(nsLeftMouseDragged, 0)
 
+	var size appkit.Size
+
+	onMain(func() {
+		l := s.Graph.Layout()
+		size = appkit.Size{Width: l.Width, Height: l.Height}
+	})
+
+	r.Copy = copyImageVia(s, dir, "copied-graph.png", s.Graph.Copy, s.Graph.Canvas, s.Graph.Canvas, size)
+
 	onMain(func() {
 		if err := capturePane(s.Graph.View, filepath.Join(dir, "pane-graph-minimap.png")); err != nil {
 			r.Shot = "✕ " + err.Error()
@@ -137,5 +149,6 @@ func minimapChecks(rep *Report, r minimapResult) {
 		"click over the last stage: origin %+v, want %+v (scale %.3f)", r.ClickGot, r.ClickWant, r.Geo.Scale)
 	rep.check("graph-minimap-drag", near(r.DragGot, r.DragWant) && !near(r.DragGot, r.ClickGot),
 		"drag to the first stage: origin %+v, want %+v", r.DragGot, r.DragWant)
+	rep.check("graph-copy-image", r.Copy.ok(), "%s", r.Copy)
 	rep.check("graph-minimap-screenshot", r.Shot != "" && !strings.HasPrefix(r.Shot, "✕"), "%s", r.Shot)
 }

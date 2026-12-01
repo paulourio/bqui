@@ -96,8 +96,8 @@ var pickerLabels = []string{"Type", "X", "Y", "By", "Aggregation", "Sort", "Scal
 // chartToolbar is the pickers over the chart: Type, X, Y, Breakdown,
 // Aggregation, Sort, Scale and, for a heatmap, its colours, in one row.
 // The pickers that do not fit move, from the right, into a trailing "⋯"
-// pull-down, as submenus that show their current value; "Running…" is
-// pinned to the toolbar's trailing edge.
+// pull-down, as submenus that show their current value; the Copy
+// button is pinned to the toolbar's trailing edge, "Running…" beside it.
 type chartToolbar struct {
 	p    *ChartPane
 	View objc.ID
@@ -105,6 +105,8 @@ type chartToolbar struct {
 	Kind, X, Y, Breakdown, Agg, Sort, Scale, Heat objc.ID
 	More                                          objc.ID // "⋯"
 	running                                       objc.ID
+	// Copy copies the chart as an image; enabled while one is drawn.
+	Copy objc.ID
 
 	// groups hold one picker each (with its label), in the order of
 	// pickers. off: a group with nothing to pick here (Heat, unless the
@@ -175,6 +177,9 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	objc.Msg(t.running, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	appkit.SetHidden(t.running, true)
 
+	t.Copy = appkit.IconButton(copyIcon, chartCopyTip, p.CopyImage)
+	appkit.SetIconEnabled(t.Copy, false)
+
 	t.View = appkit.NewCanvas(toolbarBox{}) // flipped: the row hangs from the top
 	appkit.UseAutoLayout(t.View)
 
@@ -187,10 +192,13 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 
 	appkit.UseAutoLayout(t.running)
 	objc.Msg(t.View, "addSubview:", t.running)
+	objc.Msg(t.View, "addSubview:", t.Copy)
 
 	appkit.Activate(
 		appkit.EqualConst(appkit.Anchor(t.View, "heightAnchor"), toolbarRowH),
-		appkit.Equal(appkit.Anchor(t.running, "trailingAnchor"), appkit.Anchor(t.View, "trailingAnchor"), -4),
+		appkit.Equal(appkit.Anchor(t.Copy, "trailingAnchor"), appkit.Anchor(t.View, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(t.Copy, "centerYAnchor"), appkit.Anchor(t.View, "topAnchor"), toolbarRowH/2),
+		appkit.Equal(appkit.Anchor(t.running, "trailingAnchor"), appkit.Anchor(t.Copy, "leadingAnchor"), -toolbarGap),
 		appkit.Equal(appkit.Anchor(t.running, "centerYAnchor"), appkit.Anchor(t.View, "topAnchor"), toolbarRowH/2),
 	)
 
@@ -223,7 +231,7 @@ type toolbarBox struct{}
 func (toolbarBox) Draw(appkit.Rect)       {}
 func (toolbarBox) MouseDown(appkit.Point) {}
 
-// layout places, in one row beside "Running…", the leading groups that
+// layout places, in one row beside "Running…" and Copy, the leading groups that
 // fit (fitRow), and moves the rest into "⋯" after them. Main thread;
 // O(pickers), plus the overflowed pickers' menus.
 func (t *chartToolbar) layout() {
@@ -234,7 +242,8 @@ func (t *chartToolbar) layout() {
 	t.laying = true
 	defer func() { t.laying = false }()
 
-	avail := appkit.ViewBounds(t.View).Size.Width - objc.Send[appkit.Size](t.running, "fittingSize").Width - toolbarGap
+	avail := appkit.ViewBounds(t.View).Size.Width - objc.Send[appkit.Size](t.running, "fittingSize").Width -
+		objc.Send[appkit.Size](t.Copy, "fittingSize").Width - 2*toolbarGap
 	if avail <= 0 {
 		return
 	}
@@ -276,6 +285,7 @@ func (t *chartToolbar) layout() {
 func (t *chartToolbar) sync() {
 	p := t.p
 	appkit.SetHidden(t.running, !p.life.Running())
+	appkit.SetIconEnabled(t.Copy, p.CanCopyImage())
 
 	picks, cols := p.effective()
 	key := toolbarKey{
@@ -568,7 +578,40 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 		})
 	}
 
-	return []appkit.MenuItem{{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: items}}}
+	return []appkit.MenuItem{
+		{Title: chartCopyTitle, Symbol: copyIcon.Symbol, Run: p.CopyImage, Enabled: p.CanCopyImage},
+		{},
+		{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: items}},
+	}
+}
+
+// Copy Image's titles: the toolbar button's tooltip and the context
+// menu's item.
+const (
+	chartCopyTip   = "Copy Chart as Image"
+	chartCopyTitle = "Copy Image"
+)
+
+// CopyButton is the toolbar's Copy Image button (smoke checks).
+func (p *ChartPane) CopyButton() objc.ID { return p.tb.Copy }
+
+// CanCopyImage reports whether a chart is drawn to copy (main thread).
+func (p *ChartPane) CanCopyImage() bool { return p.shown != nil && p.shown.HasY }
+
+// CopyImage copies the chart as drawn, without the hover, to the
+// pasteboard as an image (copyImage). Main thread.
+func (p *ChartPane) CopyImage() {
+	if !p.CanCopyImage() {
+		return
+	}
+
+	b := appkit.ViewBounds(p.Canvas)
+	hover := p.hover
+
+	p.clearHover()
+	defer func() { p.hover = hover }()
+
+	p.s.copyImage("chart", p.Canvas, b.Size, func() { p.Draw(b) })
 }
 
 // SetChartPalette makes pal every chart's series palette, in every

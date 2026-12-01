@@ -1,0 +1,144 @@
+//go:build darwin
+
+package appkit
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image/png"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// pngDPI reads the pixels per inch of a PNG's pHYs chunk (0: none).
+func pngDPI(data []byte) float64 {
+	const sig = 8
+
+	for i := sig; i+8 <= len(data); {
+		n := int(binary.BigEndian.Uint32(data[i:]))
+		typ := string(data[i+4 : i+8])
+
+		if typ == "pHYs" && i+8+9 <= len(data) && data[i+8+8] == 1 { // unit: metre
+			return float64(binary.BigEndian.Uint32(data[i+8:])) * 0.0254
+		}
+
+		i += 12 + n
+	}
+
+	return 0
+}
+
+// TestPasteImage encodes a 2× image off the main thread and reads both
+// types back from the pasteboard: the PNG keeps its pixels, its colours
+// and the 144 dpi that make it paste at its point size.
+func TestPasteImage(t *testing.T) {
+	var img objc.ID
+
+	onMain(t, func() {
+		img = RenderImage(Size{Width: 20, Height: 10}, 2, func() {
+			FillRect(MakeRect(0, 0, 20, 10), RGB(1, 1, 1, 1))
+			FillRect(MakeRect(0, 0, 10, 10), RGB(1, 0, 0, 1))
+		})
+	})
+
+	if img == objc.Nil {
+		t.Fatal("RenderImage returned nil")
+	}
+
+	type built struct {
+		p   PasteImage
+		err error
+	}
+
+	ch := make(chan built)
+
+	go func() {
+		p, err := NewPasteImage(img)
+		ch <- built{p, err}
+	}()
+
+	b := <-ch
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+
+	if b.p.Bytes() == 0 {
+		t.Error("Bytes = 0 before Copy")
+	}
+
+	var pngData, tiffData []byte
+
+	onMain(t, func() {
+		defer objc.Release(img)
+
+		CopyToPasteboard("-marker-")
+		b.p.Copy()
+		b.p.Copy() // a second Copy does nothing
+		pngData, tiffData = PasteboardData(PasteboardPNG), PasteboardData(PasteboardTIFF)
+	})
+
+	if len(tiffData) == 0 {
+		t.Error("no TIFF on the pasteboard")
+	}
+
+	m, err := png.Decode(bytes.NewReader(pngData))
+	if err != nil {
+		t.Fatalf("decode the pasteboard's PNG (%d bytes): %v", len(pngData), err)
+	}
+
+	if got := m.Bounds().Size(); got.X != 40 || got.Y != 20 {
+		t.Errorf("PNG is %v pixels, want 40×20", got)
+	}
+
+	if dpi := pngDPI(pngData); dpi < 143 || dpi > 145 {
+		t.Errorf("PNG resolution = %.1f dpi, want 144", dpi)
+	}
+
+	left, _, _, _ := m.At(5, 10).RGBA()
+	_, rightG, _, _ := m.At(35, 10).RGBA()
+
+	if left < 0xf000 || rightG < 0xf000 {
+		t.Errorf("pixels: left red %#x, right green %#x; want a red half and a white half", left, rightG)
+	}
+
+	if b.p.Bytes() != 0 {
+		t.Errorf("Bytes = %d after Copy, want 0", b.p.Bytes())
+	}
+}
+
+// TestPasteImageNoBitmap: an image without a bitmap is an error, and the
+// pasteboard keeps what it had; a dropped image copies nothing.
+func TestPasteImageNoBitmap(t *testing.T) {
+	var got string
+
+	onMain(t, func() {
+		empty := objc.Msg(objc.Msg(objc.Cls("NSImage"), "alloc"), "initWithSize:", Size{Width: 4, Height: 4})
+		defer objc.Release(empty)
+
+		if _, err := NewPasteImage(empty); err == nil {
+			t.Error("NewPasteImage of an image without a bitmap: no error")
+		}
+
+		img := RenderImage(Size{Width: 4, Height: 4}, 1, func() {})
+		defer objc.Release(img)
+
+		p, err := NewPasteImage(img)
+		if err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		CopyToPasteboard("-kept-")
+		p.Drop()
+		p.Copy()
+		p.Drop()
+
+		got = PasteboardString()
+	})
+
+	if got != "-kept-" {
+		t.Errorf("pasteboard = %q after Drop and Copy, want -kept-", got)
+	}
+}

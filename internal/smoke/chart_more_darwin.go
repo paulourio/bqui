@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
@@ -58,6 +59,7 @@ type chartMoreResult struct {
 	LogWant              string // both notes; the grid has more than one such total
 	ScaleOn              map[chartdata.Kind]bool
 	ScaleTips            map[chartdata.Kind]string
+	Copy                 imageCopy // the log10 chart, copied as an image
 	Shots                []string
 	shotsOK, shotsFailed int
 }
@@ -117,6 +119,7 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 		func() error { return chartStacked(s, dir, &r) },
 		func() error { return chartHeatmap(s, dir, &r) },
 		func() error { return chartLog(s, dir, &r) },
+		func() error { r.Copy = copyChartImage(s, dir); return nil },
 	} {
 		if err := step(); err != nil {
 			r.Err = fmt.Sprintf("step %d: %v", i+1, err)
@@ -126,6 +129,18 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 	}
 
 	return r
+}
+
+// copyChartImage presses the chart's Copy Image button.
+func copyChartImage(s *ui.Shell, dir string) imageCopy {
+	var size appkit.Size
+
+	onMain(func() {
+		s.Chart.MouseExited()
+		size = appkit.ViewBounds(s.Chart.Canvas).Size
+	})
+
+	return copyImageVia(s, dir, "copied-chart.png", s.Chart.CopyButton(), s.Chart.Canvas, s.Chart.Canvas, size)
 }
 
 // chartPick applies picks and waits for their chart.
@@ -409,6 +424,8 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 	if r.Err != "" {
 		rep.check("chart-more-flow", false, "%s", r.Err)
 	}
+
+	rep.check("chart-copy-image", r.Copy.ok(), "%s", r.Copy)
 
 	rep.check("chart-stacked", r.StackGroups == 5 && r.StackSeries == 3 && slices.Equal(r.StackSegs, r.StackTiers) &&
 		r.StackNeg && r.StackRects == r.StackWant && r.StackRows == r.StackHovered+1 &&
