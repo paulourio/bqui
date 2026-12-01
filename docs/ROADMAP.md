@@ -765,6 +765,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - A dial stuck on a proxy CONNECT is never closed.
   - bqlang's token cache gives ADC 5 s, then skips it for 5 minutes in favour of gcloud.
   - The fault-injection harness (faultproxy and the VM scripts) is in the archive branch (`hang-harness`).
+- **Also requested (2026-11-29), not yet recorded elsewhere:** a right-click "Format SQL" in the view and job inspectors; a status-bar item for usage per day with slot-time cost and the `[ui]` price setting, and a service health item.
 
 ### Verification still owed
 - **Real Apple silicon** (a Mac Mini M4 is the `make vm-*` target since 2026-12-01; these measurements are still owed):
@@ -778,6 +779,8 @@ Work that exists only on local branches, collected when the session scratchpads 
 
 ### Known issues
 - At a large `[ui.appearance] font_size` the sidebar's Explorer and Workbooks switch clips its titles: its segments have fixed widths, so it needs a wider sidebar (documented in settings.md).
+- Views look like empty tables in Preview (reported 2026-11-29). `bigquery-public-data.crypto_bitcoin.transactions` is a `VIEW` (checked with `bq show`: `numRows` 0 and no readable view SQL), so Preview shows the prompt "Previewing a view runs its query (up to 1,024 rows, billed to …)" with a Load Preview button (`preparePreview`, `internal/ui/inspector_darwin.go`), but the user saw no clear button to start it. The button may be drawn badly like the other bezeled controls in the inspector (see the next issue), or lost below the text. Fixes to consider: a prominent, clearly labelled button ("Run Preview Query"); saying in the inspector's header and Details that the object is a view and why its row count is 0; and an estimate of the bytes the preview would bill, since `LIMIT` does not reduce a view's scan.
+- Text in the inspector's Preview grid still overlaps (reported 2026-11-29), for example in `bigquery-public-data.crypto_bitcoin.transactions`. That table has repeated records (`inputs`, `outputs`) with long hash strings, so the overlap may come from nested or multi-line cells drawn at a fixed row height, or from column widths fitted before those values arrived; reproduce it in the VM and screenshot it before choosing a fix.
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar`, a segmented control it draws itself: a rounded track, a raised pill for the selected tab, and borderless buttons that each fill a whole segment, so a click anywhere in a segment selects it. Check on real hardware whether other bezeled controls there need the same treatment.
 - The darwin/amd64 binary is about 200 MB with `-s -w`: 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself.
   - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
@@ -787,6 +790,7 @@ Work that exists only on local branches, collected when the session scratchpads 
 - One reply from bqls larger than the bridge's 64 MiB frame limit (`maxFrame`, `internal/editor/bridge.go`) stops the bridge's read loop, so completion, diagnostics and formatting stop for the session. bqlang v1.7.0 bounds `bqpls/documentTables`, but any other request could still cross the limit. The bridge should skip the oversized body, fail only the request it answers with an error naming the limit, log a warning and keep reading, with a test that sends a 65 MiB frame and expects the next one to arrive.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
 - The inspector toggle in the toolbar drew its "Hide Inspector" text over the button (reported 2026-11-29). **Fixed** (see "Cosmetics round (2026-11-29)").
+- **Reopened (2026-11-29):** while the inspector shows a table's info, the same toggle now draws the text "Button" over its icon. "Button" is NSButton's default title, so the fix that keeps a toolbar item's title during validation (see the Cosmetics round) probably restores a title that was never set, or another path still sets one when the inspector's content changes. The toggle should draw no text in any state and show "Hide Inspector" / "Show Inspector" only as its tooltip. Extend the VM test to check the button's drawn title after showing a table, not only after launch.
 - **Fixed, with gates (2026-11-28):**
   - The AppKit "reentrant operation in its NSTableView delegate" warnings had already stopped after `df17f0a`. AppKit writes them to the unified log, not to stderr, so the old smoke grep could never see them. The `make vm-smoke` and `make vm-restore` targets now read the unified log and fail on any such warning or any Go-side detector report.
   - The toolbar overflow at 1280 pt went away when the project picker and the cost estimate left the toolbar. A unit test proves the overflow probe can fail, and the smoke checks the toolbar at a forced 1280 pt width.
@@ -1179,6 +1183,26 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
   - Timing: allocations per formatted cell are 13–39 for the numeric formats (`go test -bench FormatterText ./internal/colstyle`). In the test VM a 48-line, 12-column viewport with every column formatted drew in 1.12× the raw time. Wall-clock numbers on Apple silicon are still owed: `go test -run x -bench Formatter -count 10 ./internal/colstyle` on a pinned idle P-core.
 - **Background colour scales for result columns** (requested 2026-11-29; done 2026-11-30 on branch `rv/columns`): the column-title menu gains Background ›, with None and two scales for numeric columns, array leaves included. Both colour cells on the theme's green–yellow–red stops:
+- **Rename "Reference Tables" to "Referenced Tables"** (requested 2026-11-29): the Workbooks panel's group of tables the open query reads. The label is in `internal/app/doctables.go:275`; the tests and smoke checks that match it (`internal/app/doctables_test.go`, `internal/ui/doctables_darwin_test.go`, `internal/smoke/doctables_darwin.go`) and the roadmap's own mentions change with it.
+- **More space between settings** (requested 2026-11-29): the Settings window's rows sit too close together. The gap between rows is the list's 8 pt `setIntercellSpacing:` (`internal/appkit/settings_darwin.go:116`); a row's own parts (title, description, control) are 4 pt apart (`LeadingStack(4, …)` in `newRow`, `internal/ui/settings_darwin.go`). Try about 16 pt between rows, keeping the inner spacing, and check it in a VM screenshot.
+- **Zoom the inspector** (requested 2026-11-29): the inspector's row view zooms like the grids, both as a table (the row's values) and as JSON, with ⌘+, ⌘−, ⌘0 and ⌘-scroll while it has focus. It is the first part of the inspector to leave the fixed font sizes noted above.
+  - It follows the focused-pane rule: the inspector keeps its own zoom level, saved and restored with the GUI state and reset by Reset Layout.
+  - Still to decide: whether the inspector's schema and details lists zoom with it, and whether the JSON text's 64 KiB cap (or the tiered caps planned below) is measured in bytes, so zooming never changes what is shown.
+- **Format result columns** (requested 2026-11-29): right-clicking a column title in the results grid opens Format ›, with:
+  - **Data Size (MiB):** a byte count shown in binary units, for example `1.5 MiB`.
+  - **Currency (R$):** two decimals with the currency symbol, for example `R$ 1.234,56`.
+  - **Quantity:** an integer with thousands separators.
+  - **Percentage:** a ratio times 100 with a `%` sign, for example `0.125` → `12.5%`.
+  - **Compact Number (SI):** SI prefixes, for example `1.2k`, `3.4M`.
+  - **Number:** a fixed number of decimals with separators.
+  - **Round Ratio:** a ratio rounded to a few decimals.
+  - **Affirmative:** a boolean or 0/1 shown as Yes/No.
+  - **Local Time:** a timestamp converted to the Mac's time zone.
+  - **Duration (from ms):** milliseconds shown as `1h 2m 3s`.
+  - A format is for the GUI only: it changes how cells are shown, and exported data always keeps the raw values (decided 2026-11-29). Copying and the inspector keep the raw value too (to confirm). Formatted numbers align right.
+  - Only the formats that suit the column's type are enabled, and a cell whose value can't be formatted shows the raw value.
+  - Still to decide: whether the format is remembered per query and column name, the decimals and units for each format (a submenu, or a setting), whether Currency and the separators follow the Mac's locale, and whether the preview grid and JSON view get the same menu.
+- **Background colour scales for result columns** (requested 2026-11-29): the same column-title menu gains Background ›, with two choices for numeric columns. Both colour cells on a green–yellow–red gradient:
   - **Gradient Percentiles (10-50-90):** green at the 10th percentile, yellow at the median, red at the 90th; values beyond the ends keep the end colours.
   - **Gradient Min-Avg-Max:** green at the minimum, yellow at the mean, red at the maximum.
   - Like formats, a background is for the GUI only and never reaches copies or exported data. NULLs and values that are not finite stay uncoloured.
@@ -1221,6 +1245,8 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
 
 - **JSON view, the row in the inspector:** clicking a row in the results grid shows its values as a table in the inspector. In the JSON view, clicking a row should instead show that row as JSON indented by 2 spaces. For now the indenting is done with Go's `json.Indent`. **Done** (see the feature round above).
+- **License texts out of the binary** (decided 2026-11-29): `//go:embed all:web` (`internal/editor/assets.go`) also embeds the license files that `tools/fetchassets` writes next to the assets (`web/monaco/LICENSE.gz`, `web/monaco/ThirdPartyNotices.txt.gz`, `web/fonts/LICENSE.gz`, about 20 KB) though nothing reads them. Move them to a folder outside `web/` (for example `internal/editor/licenses/`), have `tools/fetchassets` write them there, update the paths in `THIRD_PARTY_NOTICES.md`, and check that the served-assets test still passes. They stay vendored in the repository; a personal `go install` build owes no notice, and the installer below ships them.
+- **Highlight SQL in the inspector's Details** (requested 2026-11-29): every SQL body shown in the right panel gets syntax highlighting, as a job's SQL already does (`Detail.SQL` set from `HighlightSQL`, `internal/app/jobs.go:168`). Today a view's query, a materialized view's query (`internal/app/details.go:338`, `:348`) and a routine's body (`:448`) are plain monospaced text. Set `Detail.SQL` for those rows too, within the same 64 KiB highlighting cap (`MaxHighlightBytes`). Routines in JavaScript or Python bodies stay plain; anything else that shows SQL later (scheduled queries, Dataform) uses the same field.
 - **Copy icon in the inspector** (requested 2026-11-29): a small copy icon in the inspector copies what it shows (the row's values, or its JSON) in one click. **Done** (see "Inspector round" below).
 - **Tiered JSON in the inspector** (requested 2026-11-29), replacing today's single 64 KiB cut. **Done** with provisional bounds (see "Inspector round" below):
   - Up to X: shown with syntax highlighting.
@@ -1251,6 +1277,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - Wherever a cost is shown, the label says which kind it is: estimated bytes before the run, slot time after it.
 - **Fit column widths in every table:** every table in the app fits its columns to their content automatically, always, with no manual action (decided 2026-11-28). That covers History, Runs, the explorer's lists, the results and preview grids, and the schema. **Done** (see the status above).
   - **Still not satisfying** (user feedback, 2026-11-29): column widths are still wrong across most of the GUI. For example, the results grid's Row column was too wide: its gutter was a fixed 56 pt scaled by the font size (now fitted to the widest row number, cosmetics round). Review every table and list for widths that are too wide or too narrow, decide the rules together (padding, minimum and maximum widths, which column takes the spare space), and apply them in one place.
+  - **Fit to the unfolded rows** (requested 2026-11-29): in nested tables (outlines such as the schema, History's job tree and the explorer's lists), auto-fit measures every row that is unfolded, scrolled into view or not, and never rows hidden inside a collapsed parent. Expanding or collapsing a row fits the columns again, with the same rules as today: bounded measuring, and columns the user sized by hand keep their width.
   - A column the user resizes by hand keeps that width until the next query or a layout reset; auto-fit no longer touches it (decided 2026-11-28).
 - **History tab:** **Done** (see the status above).
   - **Scopes:** Runs, My jobs and Project jobs. "This Mac" is dropped, to keep the header uncluttered (decided 2026-11-28).
@@ -1532,6 +1559,35 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Not in the first version:** horizontal bars, area and scatter charts, and exporting a chart as an image.
 - **Work plan:** chains A (building the chart from the rows), B (the log10 axis and the shared gradient) and C (saved picks in the store) run in parallel, since they touch separate packages. Chain D (the tab, line and bar charts, hover and the run lifecycle) follows them, and chain E (stacked bars and the heatmap) follows D, because both edit the same view files.
 
+### User feedback (2026-11-30)
+- **Heatmap axis sorting:** the sort pick orders the columns (X groups) only. Rows (series) keep their legend order, so X can be sorted while Y is not. Give the row and column orders separate control.
+- **Heatmap cell numbers:** draw each cell's value inside the cell.
+- **Heatmap formatting:** the chart's context menu should offer number formatting for the cell values.
+
+### User feedback (2026-11-30, round 2)
+- **Copy schema as API JSON:** a right-click item in the explorer and in the schema table that copies the schema in the BigQuery API JSON format.
+- **Preview column auto width still broken:** widths seem to be computed from the total row count rather than the sample. Example: the `row` column. Compute them from the sampled rows.
+- **Copy rows `*` copies only one row:** some or all rows copy as a single row. Fix so the copy includes every selected row.
+- **Copy cell:** a new item that copies only the cell's contents, as formatted in the grid. **Partly built** (merged 2026-12-01): Copy Cell Value copies the raw value, following the decision that copies keep raw values; copying the formatted text is still open.
+- **Results cost display:** remove "billed" (it applies only to on-demand pricing). Show the actual cost in $ only when it is greater than 0.
+- **Money sign setting:** parameterize the currency symbol in Settings. Default `$`; a user can set `R$`, for example.
+- **Focus after Run:** keep focus where the user is if it is in results, JSON or chart. Otherwise move focus to results.
+- **JSON view while running:** show the same running-query info that the results view shows.
+- **⌘1, ⌘2, ⌘3 … not working.** **Built** (merged 2026-12-01): ⌘1–⌘9 open the workbook's queries; the `query-slots-*` smoke checks pass on the Mac Mini.
+
+### User feedback (2026-11-30, round 3)
+- **JSON syntax highlight limit:** tune the maximum size for JSON syntax highlighting on an actual arm64 Mac.
+- **JSON formatted width:** the default width is too long. Reformat the JSON as the panel width changes, to roughly 20–50% or more of the width.
+- **Larger panels:** allow panels to be wider, even if the middle panel must be hidden to make room.
+
+### User feedback (2026-11-30, round 4)
+- **Copy row from preview truncates values:** a row copied from the preview is a JSON or string value that comes out with "..." in place of the value. The copy must return the full value.
+- **Word wrap:** consider enabling word wrap in the results grid.
+
+### User feedback (2026-11-30, round 5)
+- **Cmd+click opens a query for a table:** ⌘-click on a table, or on the query button in the table panel, creates a new query for that table.
+- **Drag and drop inserts a reference:** dragging a table or object into the editor inserts its reference at the drop position.
+
 ### Deferred features
 - **Cost-change warning:** any edit can turn a pruned query into a full scan: a dropped partition filter, a function wrapped around the partition column, a join to a table that requires a filter. The status bar's estimate already updates after each edit; it would also remember the last estimate and turn into a warning, such as "1.2 GB → 340 GB ⚠", when the new one is more than ten times larger or a table that requires a partition filter is read without one. It covers Compose reviews, hand edits and pastes alike, with no BigQuery request beyond the existing dry run. Designed for Compose's review first (2026-11-28), then moved here (2026-11-29).
 - **Editor:**
@@ -1555,6 +1611,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - Query parameters in the header.
 - **Release:**
   - Notarization (needs an Apple Developer account).
+  - An installer (a `.dmg` or `.pkg`) for giving bqui to other people. It ships `THIRD_PARTY_NOTICES.md` and the full license texts (Monaco's LICENSE and ThirdPartyNotices, the Fira Code OFL, and the Go modules' licenses, collected at release time) next to the app, since the binary no longer carries them (decided 2026-11-29).
   - Update checks against Gitea releases.
 - **Extras:**
   - A lineage view.
