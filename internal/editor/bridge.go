@@ -30,6 +30,17 @@ type Envelope struct {
 	P json.RawMessage `json:"p,omitempty"`
 }
 
+// ServerState reports the lifecycle state of the in-process bqpls server.
+type ServerState string
+
+// Server lifecycle states.
+const (
+	ServerStarting ServerState = "starting"
+	ServerRunning  ServerState = "running"
+	ServerCrashed  ServerState = "crashed"
+	ServerStopped  ServerState = "stopped"
+)
+
 // Options configures a Bridge.
 type Options struct {
 	// LSP configures the in-process bqls server.
@@ -46,6 +57,12 @@ type Options struct {
 	OnCost func(params json.RawMessage)
 	// OnDiagnostics observes textDocument/publishDiagnostics (background goroutine).
 	OnDiagnostics func(uri string, count int)
+	// OnPartitionFilter observes BQP001 (missing required partition filter)
+	// diagnostics per document (background goroutine). messages is empty when
+	// none remain on uri.
+	OnPartitionFilter func(uri string, messages []string)
+	// OnState observes bqpls server lifecycle transitions (any goroutine).
+	OnState func(state ServerState, detail string)
 	// Stores, when set and LSP.Store is nil, gives the server the default
 	// catalog store it shares with the other bridges using Stores.
 	Stores *SharedStores
@@ -83,6 +100,10 @@ type Bridge struct {
 	scheduled bool
 	ready     bool
 	closed    atomic.Bool
+
+	stateMu     sync.Mutex
+	state       ServerState
+	stateDetail string
 
 	stats relayCounter
 	diags *diagStore
@@ -175,15 +196,36 @@ func New(opts Options) (*Bridge, error) {
 		pending:   make(map[string]chan rpcMessage),
 		sendWake:  make(chan struct{}, 1),
 		sendDone:  make(chan struct{}),
+		state:     ServerStarting,
 		diags:     newDiagStore(),
 	}
 
 	go b.writeLoop()
 
 	go func() {
-		err := srv.Serve(context.Background(), sr, sw)
-		_ = sw.Close()
-		b.serveDone <- err
+		var err error
+
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("bqpls panic: %v", r)
+			}
+
+			_ = sw.Close()
+
+			if !b.closed.Load() {
+				detail := "Language server exited unexpectedly"
+				if err != nil {
+					detail = err.Error()
+				}
+
+				b.setState(ServerCrashed, detail)
+			}
+
+			b.serveDone <- err
+		}()
+
+		b.setState(ServerRunning, "Running (in-process)")
+		err = srv.Serve(context.Background(), sr, sw)
 	}()
 
 	go b.readServer()
@@ -191,11 +233,38 @@ func New(opts Options) (*Bridge, error) {
 	return b, nil
 }
 
+// Health returns the current bqpls server lifecycle state and detail.
+func (b *Bridge) Health() (ServerState, string) {
+	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
+
+	return b.state, b.stateDetail
+}
+
+func (b *Bridge) setState(state ServerState, detail string) {
+	b.stateMu.Lock()
+	if b.state == ServerStopped && state != ServerStopped {
+		b.stateMu.Unlock()
+
+		return
+	}
+
+	changed := b.state != state || b.stateDetail != detail
+	b.state, b.stateDetail = state, detail
+	b.stateMu.Unlock()
+
+	if changed && b.opts.OnState != nil {
+		b.opts.OnState(state, detail)
+	}
+}
+
 // Close stops the server. It is safe to call more than once.
 func (b *Bridge) Close() error {
 	if b.closed.Swap(true) {
 		return nil
 	}
+
+	b.setState(ServerStopped, "Closed")
 
 	b.wake()
 	<-b.sendDone
@@ -535,6 +604,10 @@ func (b *Bridge) route(body []byte) {
 			}
 
 			b.diags.publish(p.URI, p.Diagnostics)
+
+			if b.opts.OnPartitionFilter != nil {
+				b.opts.OnPartitionFilter(p.URI, extractPartitionFilterDiagnostics(p.Diagnostics))
+			}
 
 			if b.opts.OnDiagnostics != nil {
 				b.opts.OnDiagnostics(p.URI, len(p.Diagnostics))
