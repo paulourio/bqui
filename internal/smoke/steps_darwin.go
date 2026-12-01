@@ -54,6 +54,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("theme", quick, themeFlow, themeChecks),
 		flowStep("prefs", quick, prefsFlow, prefsChecks),
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
+		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks), // after a table shows in the inspector
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
 		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks), // before layout: it restores the orders run
