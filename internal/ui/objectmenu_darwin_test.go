@@ -72,7 +72,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 			{
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				explorer,
-				[]string{"Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+				[]string{"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
 			},
 			{
 				// The tables tree: no listing Refresh, no pinning, Show in Explorer.
@@ -84,7 +84,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				objectMenuOptions{Reveal: true},
 				[]string{
-					"Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console",
+					"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console",
 					"-", "Show in Explorer",
 				},
 			},

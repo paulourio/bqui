@@ -151,6 +151,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	// as clickable.
 	p.copyButton = appkit.IconButton(copyIcon, copyIDTip, p.copyShown)
 	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query", p.QueryCurrent)
+	appkit.SetToolTip(p.queryButton, "Query (⌘-click: in a new query)")
 	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
 	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
 	// The title takes the row's spare width.
@@ -775,10 +776,7 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 		appkit.SetIconTip(p.copyButton, copyIcon, copyIDTip)
 	}
 
-	insert := info.CanInsert()
-	query := insert && info.Kind != app.KindRoutine
-
-	p.layoutActions(query, insert)
+	p.layoutActions(queryable(info), info.CanInsert())
 }
 
 // layoutActions shows the editor actions given and, for a job, Run Again.
@@ -799,9 +797,15 @@ func (p *InspectorPane) layoutActions(query, insert bool) {
 }
 
 // QueryCurrent appends a SELECT of the shown object to the editor and
-// focuses it.
+// focuses it; a ⌘-click puts it in a new query instead.
 func (p *InspectorPane) QueryCurrent() {
 	if p.s == nil {
+		return
+	}
+
+	if appkit.CommandClick() {
+		p.s.QueryInNewQuery(p.current)
+
 		return
 	}
 

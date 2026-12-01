@@ -79,6 +79,8 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		// the tree has focus; afterwards the open query is selected.
 		OnBlur: p.selectCurrent,
 		Copy:   p.copyText,
+		// ⌘-click on a table row opens a query for it.
+		OnCommandClick: p.tableCommandClick,
 	})
 	p.initTables()
 
@@ -514,27 +516,54 @@ func (s *Shell) OpenLibraryQuery(path string) {
 // NewQuery creates Untitled-N in the selected workbook (⌘N).
 func (s *Shell) NewQuery() { s.NewQueryIn(s.Workbooks.SelectedWorkbook()) }
 
-// NewQueryIn creates Untitled-N in a workbook and opens it.
+// NewQueryIn creates Untitled-N in a workbook, opens it and shows it in
+// the Workbooks tree.
 func (s *Shell) NewQueryIn(workbook string) {
-	if s.Workspace.Library() == nil || workbook == "" {
-		s.NewWorkbook()
+	if s.createQuery(workbook, "") {
+		s.SelectSidebar(SidebarWorkbooks)
+	}
+}
 
-		return
+// QueryInNewQuery creates Untitled-N holding the Query template of a
+// table (⌘-click on it) in the selected workbook and opens it. The
+// sidebar stays as it is, so the user can ⌘-click one table after another.
+func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
+	s.createQuery(s.Workbooks.SelectedWorkbook(), selectStar(info))
+}
+
+// createQuery creates Untitled-N holding text in a workbook, or in a new
+// workbook when none is given, and opens it; it reports whether it did.
+func (s *Shell) createQuery(workbook, text string) bool {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return false
 	}
 
-	if _, err := s.Workspace.NewQuery(workbook); err != nil {
+	if workbook == "" {
+		w, err := lib.CreateWorkbook("", time.Now())
+		if err != nil {
+			s.status("✕ " + err.Error())
+
+			return false
+		}
+
+		workbook = w.Name
+	}
+
+	if _, err := s.Workspace.NewQuery(workbook, text); err != nil {
 		s.status("✕ " + err.Error())
 
-		return
+		return false
 	}
 
 	s.showDocument()
 	s.updateTitle()
-	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
 	s.libraryEdited(nil)
 	s.Runs.Reload()
 	s.Editor.Focus()
+
+	return true
 }
 
 // NewWorkbook creates workbook-YYYY-MM-DD with its first query (⇧⌘N).

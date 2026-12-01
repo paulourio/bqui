@@ -48,6 +48,11 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 		OnDoubleClick: p.onDoubleClick,
 		Menu:          p.menu,
 		Copy:          p.copyText,
+		OnCommandClick: func(id uint64) bool {
+			info, ok := p.Model.Info(id)
+
+			return ok && p.s.commandClickQuery(info)
+		},
 	})
 
 	search := appkit.NewSearchField("Filter", p.SetFilter)
@@ -283,6 +288,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 		app.KindSnapshot, app.KindShardGroup:
 		items := []appkit.MenuItem{
 			{Title: "Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }},
+			{Title: "Query in New Query", Symbol: "square.and.pencil", Run: func() { s.QueryInNewQuery(info) }},
 			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
 		}
 
@@ -315,6 +321,24 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 	}
 
 	return nil
+}
+
+// queryable reports an object the Query actions take: one that reads
+// as a table.
+func queryable(info app.ObjectInfo) bool { return info.CanInsert() && info.Kind != app.KindRoutine }
+
+// commandClickQuery takes a ⌘-click on an object in a tree: a queryable
+// one gets a new query (QueryInNewQuery), created after the click
+// returns because it rebuilds the trees. It reports whether it took the
+// click; other objects leave it to the tree.
+func (s *Shell) commandClickQuery(info app.ObjectInfo) bool {
+	if !queryable(info) {
+		return false
+	}
+
+	s.main(func() { s.QueryInNewQuery(info) })
+
+	return true
 }
 
 // selectStar is the console's "Query" template; SELECT * is what the

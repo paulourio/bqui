@@ -222,9 +222,10 @@ func (w *Workspace) Switch(path string) (string, error) {
 	return w.Open(path)
 }
 
-// NewQuery creates Untitled-N in a workbook and switches to it.
-func (w *Workspace) NewQuery(workbook string) (store.Query, error) {
-	q, err := w.opts.Library.CreateQuery(workbook, "")
+// NewQuery creates Untitled-N holding text in a workbook and switches
+// to it.
+func (w *Workspace) NewQuery(workbook, text string) (store.Query, error) {
+	q, err := w.opts.Library.CreateQuery(workbook, text)
 	if err != nil {
 		return q, err
 	}

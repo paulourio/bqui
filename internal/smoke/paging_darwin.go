@@ -217,7 +217,7 @@ func pagingChecks(rep *Report, r pagingResult) {
 	rep.check("inspector-actions", r.ActionsShown && r.CopyText == r.WantCopy && r.Inserted && r.Queried && r.Focused,
 		"shown %v, copies %q (want %q), inserted %v, queried %v, editor focused %v",
 		r.ActionsShown, r.CopyText, r.WantCopy, r.Inserted, r.Queried, r.Focused)
-	rep.check("inspector-actions-row", r.ActionsRow == "" && strings.Join(r.Tips, "|") == "Query|Insert Reference",
+	rep.check("inspector-actions-row", r.ActionsRow == "" && strings.Join(r.Tips, "|") == "Query (⌘-click: in a new query)|Insert Reference",
 		"tooltips %q %s", r.Tips, r.ActionsRow)
 	rep.check("inspector-icons-hover", r.Hover == "", "%s", r.Hover)
 }

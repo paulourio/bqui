@@ -16,19 +16,48 @@ const (
 // and flags as the modifier flags. The mouse-up is queued first, so the
 // table's tracking loop takes it and returns. The mouse-down goes to the
 // table itself, not through the window, which would spend a click on a
-// window that is not key on making it key. Tests and smoke checks call
-// it on the main thread.
-func ClickRow(t *Table, row int, col string, clicks int, flags uint64) {
-	win := objc.Msg(t.View, "window")
+// window that is not key on making it key. A mouse-up the table leaves
+// (it swallowed the mouse-down) is taken off the queue, so it never ends
+// a later click's tracking with this click's modifiers; tracked reports
+// whether the table took it. Tests and smoke checks call it on the main
+// thread.
+func ClickRow(t *Table, row int, col string, clicks int, flags uint64) (tracked bool) {
 	ci := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(col))
-
-	if win == objc.Nil || ci < 0 || row < 0 || row >= t.Rows() {
-		return
+	if ci < 0 || row < 0 || row >= t.Rows() {
+		return false
 	}
 
-	cell := objc.Send[Rect](t.View, "frameOfCellAtColumn:row:", ci, int64(row))
-	mid := Point{X: cell.Origin.X + cell.Size.Width/2, Y: cell.Origin.Y + cell.Size.Height/2}
-	at := objc.Send[Point](t.View, "convertPoint:toView:", mid, objc.Nil)
+	return clickMiddle(t.View, objc.Send[Rect](t.View, "frameOfCellAtColumn:row:", ci, int64(row)), clicks, flags)
+}
+
+// ClickItem clicks the middle of item's row in outline o, as ClickRow
+// does on a table; nothing happens if the item has no row (folded away).
+func ClickItem(o *Outline, item uint64, clicks int, flags uint64) (tracked bool) {
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	if row < 0 {
+		return false
+	}
+
+	return clickMiddle(o.View, objc.Send[Rect](o.View, "rectOfRow:", row), clicks, flags)
+}
+
+// ClickView clicks the middle of view, such as a button, as ClickRow
+// clicks a cell.
+func ClickView(view objc.ID, flags uint64) (tracked bool) {
+	return clickMiddle(view, objc.Send[Rect](view, "bounds"), 1, flags)
+}
+
+// clickMiddle sends view a mouse-down at the middle of r (view
+// coordinates) after queuing the matching mouse-up, and removes that
+// mouse-up if the view left it.
+func clickMiddle(view objc.ID, r Rect, clicks int, flags uint64) (tracked bool) {
+	win := objc.Msg(view, "window")
+	if win == objc.Nil {
+		return false
+	}
+
+	mid := Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
+	at := objc.Send[Point](view, "convertPoint:toView:", mid, objc.Nil)
 	wn := objc.Send[int64](win, "windowNumber")
 	now := objc.Send[float64](objc.Msg(objc.Cls("NSProcessInfo"), "processInfo"), "systemUptime")
 
@@ -39,5 +68,12 @@ func ClickRow(t *Table, row int, col string, clicks int, flags uint64) {
 	}
 
 	objc.Msg(SharedApplication(), "postEvent:atStart:", event(eventLeftMouseUp), false)
-	objc.Msg(t.View, "mouseDown:", event(eventLeftMouseDown))
+	objc.Msg(view, "mouseDown:", event(eventLeftMouseDown))
+
+	const mouseUpMask = uint64(1) << eventLeftMouseUp
+
+	left := objc.Msg(SharedApplication(), "nextEventMatchingMask:untilDate:inMode:dequeue:",
+		mouseUpMask, objc.Msg(objc.Cls("NSDate"), "distantPast"), objc.String("kCFRunLoopDefaultMode"), true)
+
+	return left == objc.Nil
 }

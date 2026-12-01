@@ -103,6 +103,12 @@ type OutlineOptions struct {
 	// selected item; "" disables Copy for it. Without Copy the outline
 	// copies nothing.
 	Copy func(item uint64) string
+	// OnCommandClick sees a click with Command (and no other modifier)
+	// on item; returning true consumes it, leaving the selection as it
+	// was, false lets NSOutlineView handle it (Command toggles the
+	// selection). It runs inside mouseDown:, so a handler that rebuilds
+	// views defers that work.
+	OnCommandClick func(item uint64) bool
 	// PersistentSelection draws the selection as a rounded accent-tinted
 	// fill that looks the same whether or not the outline has focus, so
 	// the sidebar trees keep showing the item in use (the open query, the
@@ -220,6 +226,9 @@ type Outline struct {
 	// restored at the default interface size.
 	rowStyle0  int64
 	rowHeight0 float64
+	// commandClicked is the item OnCommandClick last took, so the rest
+	// of a ⌘-double-click on it is consumed too.
+	commandClicked uint64
 }
 
 const (
@@ -246,6 +255,12 @@ var (
 				if o.opts.OnKey(o.Selected(), key) {
 					return
 				}
+			}
+
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
+		}}, {Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+			if o, ok := outlineViews.Get(self); ok && o.commandClick(event) {
+				return
 			}
 
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
@@ -355,6 +370,41 @@ func outlineMethods() []objc.Method {
 			}
 		}},
 	}
+}
+
+// commandClick passes a ⌘-click on a row to OnCommandClick and reports
+// whether it took the click. Only the first click of a run reaches the
+// handler; the later clicks of a ⌘-double-click on the item it took are
+// swallowed, so one gesture acts once.
+func (o *Outline) commandClick(event objc.ID) bool {
+	if o.opts.OnCommandClick == nil || objc.Send[uint64](event, "modifierFlags")&modifierMask != ModCommand {
+		return false
+	}
+
+	at := objc.Send[Point](o.View, "convertPoint:fromView:", objc.Send[Point](event, "locationInWindow"), objc.Nil)
+
+	row := objc.Send[int64](o.View, "rowAtPoint:", at)
+	if row < 0 {
+		return false
+	}
+
+	item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
+	if item == 0 {
+		return false
+	}
+
+	if objc.Send[int64](event, "clickCount") > 1 {
+		return item == o.commandClicked
+	}
+
+	o.commandClicked = 0
+	if !o.opts.OnCommandClick(item) {
+		return false
+	}
+
+	o.commandClicked = item
+
+	return true
 }
 
 // later runs fn on the next turn of the main loop if o's view still

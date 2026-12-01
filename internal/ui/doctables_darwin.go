@@ -445,6 +445,14 @@ func (p *WorkbooksPane) tableActivate(id uint64) bool {
 	return true
 }
 
+// tableCommandClick opens a new query for a ⌘-clicked table row; other
+// rows leave the click to the tree.
+func (p *WorkbooksPane) tableCommandClick(id uint64) bool {
+	n, ok := p.tables.byID[id]
+
+	return ok && p.s.commandClickQuery(n.Object)
+}
+
 // copyText is what ⌘C copies: an object row's SQL reference (a
 // project's ID), an unresolved name as written; nothing for queries and
 // other rows.

@@ -125,6 +125,21 @@ func ShiftHeld() bool {
 	return objc.Send[uint64](objc.Cls("NSEvent"), "modifierFlags")&ModShift != 0
 }
 
+// CommandClick reports whether the event being handled is a click with
+// Command and no other modifier, such as the click that fired a button's
+// action (not a key equivalent, which holds Command too).
+func CommandClick() bool {
+	event := objc.Msg(SharedApplication(), "currentEvent")
+	if event == objc.Nil {
+		return false
+	}
+
+	kind := objc.Send[uint64](event, "type")
+
+	return (kind == eventLeftMouseDown || kind == eventLeftMouseUp) &&
+		objc.Send[uint64](event, "modifierFlags")&modifierMask == ModCommand
+}
+
 // After runs fn on the main thread after delay seconds. Unlike objc.Main
 // it fires inside modal loops and while the app waits to terminate, and
 // even while a main-queue block is running (it is a run-loop timer, not a

@@ -274,7 +274,7 @@ func TestWorkspaceLibrary(t *testing.T) {
 	}
 
 	// New query; switching back keeps edits made in the second one.
-	q2, err := w.NewQuery(q.Workbook)
+	q2, err := w.NewQuery(q.Workbook, "")
 	if err != nil || q2.Name != "Untitled-2" || w.Tab().SQL != "" {
 		t.Fatalf("new query = %+v %v", q2, err)
 	}
