@@ -187,6 +187,13 @@ func (p *ResultsPane) requestSort(key results.SortKey) {
 	}
 
 	p.sort.want, p.sort.waiting = key, true
+
+	// A sort on this Mac goes ahead now; a server sort once its job
+	// starts (resortReady).
+	if t := p.sortTier(key.Col).Kind; (t == app.TierLocal || t == app.TierFetchThenLocal) && p.OnSortEdit != nil {
+		p.OnSortEdit(p.cols[key.Col], key.Desc, false)
+	}
+
 	p.continueSort()
 	p.setStatus()
 }
