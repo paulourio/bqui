@@ -1623,8 +1623,8 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Word wrap:** consider enabling word wrap in the results grid.
 
 ### User feedback (2026-11-30, round 5)
-- **Cmd+click opens a query for a table:** ⌘-click on a table, or on the query button in the table panel, creates a new query for that table.
-- **Drag and drop inserts a reference:** dragging a table or object into the editor inserts its reference at the drop position.
+- **Cmd+click opens a query for a table:** ⌘-click on a table, or on the query button in the table panel, creates a new query for that table. **Built** (2026-12-01): ⌘-click on a table, view or snapshot in the explorer or the Workbooks table groups, or on the inspector's Query button, creates Untitled-N in the open query's workbook holding the Query template; the sidebar stays as it is. The object menus gain **Query in New Query**.
+- **Drag and drop inserts a reference:** dragging a table or object into the editor inserts its reference at the drop position. **Built** (2026-12-01): explorer and table-group rows drag what ⌘C copies (the SQL reference). The editor handles drops itself, because Monaco's drop handling left a literal `$0` after the text. Drops longer than the 16 MiB query limit are refused, and the page takes drops without text (a file) without changing anything.
 
 ### Deferred features
 - **Cost-change warning:** any edit can turn a pruned query into a full scan: a dropped partition filter, a function wrapped around the partition column, a join to a table that requires a filter. The status bar's estimate already updates after each edit; it would also remember the last estimate and turn into a warning, such as "1.2 GB → 340 GB ⚠", when the new one is more than ten times larger or a table that requires a partition filter is read without one. It covers Compose reviews, hand edits and pastes alike, with no BigQuery request beyond the existing dry run. Designed for Compose's review first (2026-11-28), then moved here (2026-11-29).
