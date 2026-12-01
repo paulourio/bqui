@@ -253,6 +253,33 @@ func OpenURL(url string) bool {
 	return objc.Send[bool](objc.Msg(objc.Cls("NSWorkspace"), "sharedWorkspace"), "openURL:", u)
 }
 
+// OpenFileWith opens the file at path in the app with bundle ID bundleID
+// or, when no such app is installed, in the file's default app. It
+// returns the app's name, whether it is the bundleID app, and false when
+// no app opens the file. The app launches in the background: a failure
+// to launch is the system's to report.
+func OpenFileWith(path, bundleID string) (name string, preferred, ok bool) {
+	ws := objc.Msg(objc.Cls("NSWorkspace"), "sharedWorkspace")
+	url := fileURL(path)
+
+	app := objc.Msg(ws, "URLForApplicationWithBundleIdentifier:", objc.String(bundleID))
+	preferred = app != objc.Nil
+
+	if !preferred {
+		if app = objc.Msg(ws, "URLForApplicationToOpenURL:", url); app == objc.Nil {
+			return "", false, false
+		}
+	}
+
+	config := objc.Msg(objc.Cls("NSWorkspaceOpenConfiguration"), "configuration")
+	objc.Msg(ws, "openURLs:withApplicationAtURL:configuration:completionHandler:", objc.Array(url), app, config, objc.Nil)
+
+	fm := objc.Msg(objc.Cls("NSFileManager"), "defaultManager")
+	name = objc.GoString(objc.Msg(fm, "displayNameAtPath:", objc.Msg(app, "path")))
+
+	return strings.TrimSuffix(name, ".app"), preferred, true
+}
+
 // SetHidden hides or shows a view.
 func SetHidden(v objc.ID, hidden bool) {
 	objc.Msg(v, "setHidden:", hidden)
