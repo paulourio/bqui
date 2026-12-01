@@ -729,6 +729,7 @@ What had shipped, and where it differed from the plan below:
   3. **Done:** `internal/compose`: profiles and launch folders, brief, prompt and table block, tag parser, parse check and formatting, three-way merge, the service and the controller behind the box.
   4. **Done:** the editor box, review and settings, with 10 VM smoke checks against the fake agent (the bqui binary run with `--fake-acp`).
   5. **Done:** the status bar lines for a query not shown, retry on return with backoff, the model picker in the status bar, multi-line instructions, and smoke checks for a broken CLI and for no CLI at all. Open Terminal was dropped: Copy command covers it. The cost check left Compose for the editor-wide "Cost-change warning".
+  6. **Planned:** agent tools and the dry-run check ([compose.md](compose.md), "Agent tools"). bqui serves `describe_table` and `search_tables` over MCP through `session/new`, allows only its own tools, and dry-runs the edited statement itself, before and after, with a **Fix** button for a new rejection. A probe on 2026-12-01 confirmed that agy and Kiro both call a client-supplied MCP tool and use its result.
 - **Later:**
   - An evaluation set of 15–20 SQL tasks with automatic checks, run by hand against both CLIs before the brief or default model changes (shared with M18).
   - A `bquictl compose check` diagnostic that exercises detection, login, one prompt and one completion (shared with M18).

@@ -295,6 +295,62 @@ The review puts the change in the document, so bqpls re-estimates the query as i
 
 Compose sends the whole target statement and the schemas of the tables it uses to the agent's provider: Kiro to AWS, Antigravity to Google. A query's `WHERE` clauses can hold literal emails, identifiers or customer names, so the first time each backend is used in a launch the box shows a one-line notice above the instruction field — "Compose sends this query and its table schemas to AWS (Kiro)" — with an **OK** that dismisses it for the launch and a link to the `send_schemas` and `agent` settings. The notice states a fact; it is not a consent gate, and Send stays available. The `send_schemas = false` setting drops the table block but still sends the query text.
 
+## Agent tools (planned)
+
+Compose will give the agent two read-only tools, `describe_table` and `search_tables`, so the model can fetch a schema the table block lacks instead of guessing a name. Neither tool runs a query or costs money. bqui, not the model, checks the answer against BigQuery with a dry run.
+
+### Transport
+
+ACP lets the client name MCP servers in `session/new`, and both CLIs start them and pass their tools to the model. A probe on 2026-12-01 ran agy 1.5.21 with Gemini 4 Hydrogen (Low) and Kiro 3.7 with Claude Haiku 4.5, each against a stub server whose table had an invented column `zq_status_cd`. Both models called the tool before answering and wrote the invented column into their SQL.
+
+- **Server:** `{"name": "bqui", "command": <bqui executable>, "args": ["--compose-mcp"], "env": [...]}`, a stdio server. agy advertises no HTTP transport, so stdio serves both CLIs. The child process is bqui itself in a helper mode, as with `--fake-acp`. It connects back to the app over a Unix socket in the Compose folder, which is mode 0700, and presents a random token from its environment; the app refuses any other client.
+- **Kiro:** the agent file lists `tools: ["@bqui"]` instead of `tools: []`. Before the first call Kiro runs its own "Tool Load" step, which asks no permission.
+- **Antigravity:** no change; the empty `--gemini-dir` already hides the user's own servers.
+
+### Permission rule
+
+bqui allows a `session/request_permission` (with `allow_once`) only for its own server's tools and refuses every other request, as today. agy names the tool in `toolCall.name` (`mcp_bqui_describe_table`). Kiro titles the request `@bqui/describe_table` and adds `_meta.kiro.serverName = "bqui"`. bqui matches on the name and the server, never on the title alone.
+
+### Tools
+
+| Tool | Input | Source | Result |
+| :--- | :--- | :--- | :--- |
+| `describe_table` | `table`, a dotted path | `bqpls/documentTables` with the path as an extra ref, resolved with the query's default project and dataset | the table block entry for that table, in the same DDL-like text |
+| `search_tables` | `words` | the catalog cache in bqpls and the datasets already loaded in the Explorer; no listing calls | up to 30 table paths with their type, and the matching column names where the schema is cached |
+
+On a cache miss `describe_table` waits for the fetch that bqpls starts in the background. It asks again every 250 ms for up to 5 s, then answers "schema not loaded". The `search_tables` tool stays inside what bqui already holds, because listing every dataset of a project has no useful bound.
+
+### Bounds and progress
+
+- **Calls:** at most 6 tool calls per turn. Past the limit the server answers "Tool limit reached; answer with what you have".
+- **Result size:** 16 KiB per call, cut at a table boundary with a note.
+- **Timeouts:** each `tool_call` and `tool_call_update` event counts as activity for the 30 s silence timeout. The 180 s total and the 60 s first-text timeouts stay as they are.
+- **Box:** while a call runs, the box shows the event's subject, such as "Looking up shop.sales.orders…".
+
+### Setting and cost
+
+The setting `tools = true` in `[ui.compose]` turns the tools on, and it is the default. With `tools = false` bqui sends `"mcpServers": []`, and Kiro's agent file keeps `tools: []`, as today. The tool descriptions make every prompt longer, whether a call happens or not. In the probe a Kiro prompt with one call cost 0.028 credits, against 0.008 without tools, and Kiro counted about 4,500 tokens of tool descriptions. The agy prompt read 12,828 input tokens; a short prompt without tools (`TestLiveAntigravity`, the same day) read 10,161.
+
+### Dry-run check
+
+When `bigquery_api_enabled` is on, bqui dry-runs the edited statement after the parse check passes. It also dry-runs the statement as it stood before, unless bqpls holds a recent estimate for that text. A rejection counts only when the result fails and the original did not, or when the original was empty, as for a new query. Errors already present, temp tables made by an earlier statement, query parameters and template tags therefore never block a result. A statement that holds a template tag is skipped. The review opens at once and shows "Checking with BigQuery…" until the dry run returns. A new rejection appears in the review as BigQuery's message with a **Fix** button, which sends that message as a follow-up turn. bqui sends no automatic retry, because an answer would replace a review the user is reading. Byte estimates stay with the editor-wide "Cost-change warning".
+
+The model gets no dry-run tool, for four reasons:
+- To check an `<insert_at_cursor>` fragment, the model would retype the whole statement, and the dry run would check that copy rather than the applied text.
+- A model that has written the whole statement tends to answer with `<replace_statement>`, which widens the diff.
+- An unfinished draft elsewhere in the statement fails the dry run for reasons the request did not touch, and small models then rewrite unrelated code or answer instead of editing.
+- Each call costs a round trip to BigQuery plus another model turn.
+
+### Deferred
+
+A tool `sample_values(table, column)` would show a column's distinct values, such as the status codes in use. It runs a billed query and sends row data to the agent's provider, so it waits for an explicit opt-in setting and a byte cap.
+
+### To verify before building
+
+- Whether the macOS agents can start bqui's executable from inside the app bundle. The probe ran on Linux only.
+- Whether Kiro's "Tool Load" step can load tools other than `@bqui` when the agent file names only bqui's server.
+- How long the dry run takes from the VM and the Mac Mini, and whether the review should wait for it on small statements.
+
 ## Settings
 
 Compose reads `[ui.compose]` from the user file only. A folder's `.bqlang/config.toml` must never choose which program bqui runs.
@@ -334,6 +390,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 | Query text sent | 256 KiB | sends the target statement plus 100 lines on each side; `replace_document` is refused |
 | Reply | 1 MiB | stops the request: "Reply over 1 MiB" |
 | Table block | 20 tables, 500 columns each (nested fields count), 200-char descriptions, 64 KiB total | notes the cut, such as "(37 more columns omitted)" |
+| Agent tool calls (planned) | 6 per turn; 16 KiB per result; `describe_table` waits at most 5 s for a fetch; `search_tables` returns 30 tables | the server answers "Tool limit reached", or cuts the result with a note |
 | Table names looked up | 16 from the instruction, 16 from the query text (the first 64 KiB of the statement, or 32 KiB on each side of the cursor) | later names are not looked up |
 | Brief | 4,000 tokens | a unit test fails |
 | User rules file | 64 KiB, read with `fsbound.ReadFile` | error naming the limit |
