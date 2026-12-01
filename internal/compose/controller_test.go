@@ -27,7 +27,8 @@ type fakeHost struct {
 	statements []lsp.StatementInfo
 	stmtCalls  int
 	tables     *lsp.DocumentTablesResult
-	refs       []string
+	refs       []string   // the last call's extra refs
+	calls      [][]string // every call's extra refs
 }
 
 func newHost() *fakeHost { return &fakeHost{msgs: make(chan Message, 256)} }
@@ -48,6 +49,8 @@ func (h *fakeHost) DocumentTables(_ context.Context, _ string, refs []string) (l
 	defer h.mu.Unlock()
 
 	h.refs = refs
+	h.calls = append(h.calls, refs)
+
 	if h.tables == nil {
 		return lsp.DocumentTablesResult{}, errors.New("method not found")
 	}
@@ -126,8 +129,9 @@ func newController(t *testing.T, s fakeacp.Script) (*Controller, *fakeHost, stri
 const ctlDoc = "SELECT 1;\nSELECT a FROM t;\n"
 
 // TestControllerTablesUnparsed covers a statement bqpls cannot parse,
-// which lists no tables: the request names the statement's tables as
-// extra refs, so the block still holds their columns.
+// which lists no tables: opening the box asks bqpls for the tables near
+// the cursor so it fetches them, and the request names the statement's
+// tables as extra refs, so the block still holds their columns.
 func TestControllerTablesUnparsed(t *testing.T) {
 	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{
 		"<insert_at_cursor> THEN 1 ELSE 0 END AS shipped_ind</insert_at_cursor>",
@@ -148,8 +152,29 @@ func TestControllerTablesUnparsed(t *testing.T) {
 	}
 	cursor := strings.Index(doc, "'x'") + 3
 
-	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql", "text": doc, "cursor": cursor})
 	h.next(t, "state", "ready")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.mu.Lock()
+		calls := slices.Clone(h.calls)
+		h.mu.Unlock()
+
+		if len(calls) == 1 {
+			if want := []string{"p.d.other", "p.d.orders"}; !slices.Equal(calls[0], want) {
+				t.Errorf("prefetch refs %q, want %q", calls[0], want)
+			}
+
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("no prefetch: %q", calls)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	handle(c, map[string]any{"op": "send", "id": 1, "text": doc, "cursor": cursor, "instruction": "complete the case"})
 	h.next(t, "needText", "")
@@ -163,6 +188,31 @@ func TestControllerTablesUnparsed(t *testing.T) {
 	prompt := params(t, record, "session/prompt")
 	if len(prompt) != 1 || !strings.Contains(prompt[0], `-- named: p.d.orders  TABLE\nstatus STRING`) {
 		t.Errorf("prompt %s", prompt)
+	}
+}
+
+// TestControllerNoPrefetch: without query text, or with schemas off,
+// opening a box asks bqpls nothing.
+func TestControllerNoPrefetch(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{})
+	h.tables = &lsp.DocumentTablesResult{}
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+	h.next(t, "state", "ready")
+
+	set := c.svc.Settings()
+	set.SendSchemas = false
+	c.svc.Configure(set, "")
+
+	handle(c, map[string]any{"op": "open", "id": 2, "doc": "/r.sql", "uri": "file:///r.sql", "text": "SELECT 1 FROM a.b", "cursor": 3})
+	h.next(t, "state", "ready")
+	time.Sleep(100 * time.Millisecond)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if len(h.calls) != 0 {
+		t.Errorf("prefetch calls %q", h.calls)
 	}
 }
 

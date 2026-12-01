@@ -233,7 +233,31 @@ func (c *Controller) Close() {
 
 // open starts the CLI and the session in the background, so a missing
 // login shows while the user types.
-func (c *Controller) open(r request) { c.openBox(r, 0) }
+func (c *Controller) open(r request) {
+	c.openBox(r, 0)
+	c.prefetchTables(r)
+}
+
+// prefetchTables asks bqpls for the query's tables when a box opens.
+// The answer is dropped: the call only makes bqpls fetch the tables its
+// cache lacks while the user types, so the table block at send time
+// holds them. It never blocks.
+func (c *Controller) prefetchTables(r request) {
+	if r.Text == "" || !c.svc.Settings().SendSchemas {
+		return
+	}
+
+	refs := QueryRefs(refWindow(r.Text, byteOffset(r.Text, r.Cursor)))
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		if _, err := c.host.DocumentTables(ctx, r.URI, refs); err != nil {
+			c.log.Debug("compose: table prefetch", "error", err)
+		}
+	}()
+}
 
 // openBox opens the box, keeping wait, the backoff of earlier retries.
 func (c *Controller) openBox(r request, wait time.Duration) {

@@ -330,7 +330,7 @@
       setInput(b, drafts[b.doc] || '');
       render(b);
       focus(b);
-      send({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: agent || '' });
+      send(openMessage(b, agent));
     }
 
     function submit(b) {
@@ -355,6 +355,14 @@
       render(b);
       tick(b);
       focus(b);
+    }
+
+    // The text and cursor let bqui start fetching the schemas of the
+    // tables near the cursor while the user types the instruction.
+    function openMessage(b, agent) {
+      var model = ed.getModel();
+      return { op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: agent || '',
+        text: model.getValue(), cursor: model.getOffsetAt(ed.getPosition()) };
     }
 
     function sendMessage(b, text) {
@@ -405,7 +413,7 @@
       b.error = null;
       b.phase = 'typing';
       if (b.instruction) setInput(b, b.instruction);
-      send({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: key });
+      send(openMessage(b, key));
       render(b);
       focus(b);
     }
