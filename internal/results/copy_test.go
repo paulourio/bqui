@@ -29,8 +29,10 @@ func lineSeq(lines ...int64) iter.Seq[int64] {
 	}
 }
 
-// refTSV is the results pane's copyLines before CopyLines (ui, 329a941):
-// the header, then each line's cells as displayed.
+// refTSV is the results pane's copyLines before CopyLines (ui, 329a941),
+// with whole values in place of the cut display form: the header, then
+// each line's cells, quoted when they hold a tab or a line break or
+// start with a double quote.
 func refTSV(g *Grid, lines []int64) string {
 	if len(lines) == 0 {
 		return ""
@@ -62,7 +64,12 @@ func refTSV(g *Grid, lines []int64) string {
 
 			switch cell := cells[i]; cell.Kind {
 			case Value:
-				b.WriteString(FormatCell(c.Type, cell.V))
+				v := FormatValue(c.Type, cell.V)
+				if strings.ContainsAny(v, "\t\n\r") || strings.HasPrefix(v, `"`) {
+					v = `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
+				}
+
+				b.WriteString(v)
 			case Null:
 				b.WriteString("null")
 			case Blank:
@@ -288,6 +295,90 @@ func BenchmarkCopyLines(b *testing.B) {
 	for b.Loop() {
 		if _, err := CopyLines(context.Background(), g, CopyTSV, seq(20_001), CopyLimits{}); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// flatGrid is a one-row grid of the given STRING and JSON values.
+func flatGrid(t *testing.T, fields []Field, row []any) *Grid {
+	t.Helper()
+
+	m := &MemoryStore{}
+	g := NewGrid(fields, m)
+	AppendRows(g, m, [][]any{row})
+	g.Finish(nil)
+
+	return g
+}
+
+// TestCopyLinesTSVWholeValues checks Copy Rows copies each value whole,
+// not the grid's display form (cut at MaxCellRunes, ⏎ and ⇥): long text
+// and JSON verbatim, a tab or line break quoted the way spreadsheets read
+// pasted TSV, quotes alone left as they are.
+func TestCopyLinesTSVWholeValues(t *testing.T) {
+	long := strings.Repeat("0123456789abcdef", 40)[:600] // over MaxCellRunes
+	js := `{"script_hex":"` + strings.Repeat("ab", 1000) + `"}`
+
+	fields := []Field{
+		{Name: "long", Type: TypeString},
+		{Name: "json", Type: TypeJSON},
+		{Name: "tabbed", Type: TypeString},
+		{Name: "quoted", Type: TypeJSON},
+		{Name: "crlf", Type: TypeString},
+		{Name: "none", Type: TypeString},
+	}
+
+	g := flatGrid(t, fields, []any{long, js, "a\tb\nc \"q\"", `{"k":"v"}`, "x\r\ny", nil})
+
+	out := mustCopy(t, g, CopyTSV, seq(1), CopyLimits{})
+
+	want := "long\tjson\ttabbed\tquoted\tcrlf\tnone\n" +
+		long + "\t" + js + "\t" + `"a` + "\tb\nc " + `""q"""` + "\t" + `{"k":"v"}` + "\t" + "\"x\r\ny\"" + "\tnull\n"
+	if out.Text != want || out.Lines != 1 {
+		t.Errorf("copy = %q\nwant   %q", out.Text, want)
+	}
+
+	if strings.ContainsAny(out.Text, "…⏎⇥") {
+		t.Errorf("copy holds display symbols: %q", out.Text)
+	}
+}
+
+// TestCopyLinesTSVWholeValueCap crosses the byte cap with one long cell:
+// a value one byte over makes the copy refuse (Over), one at the cap
+// copies whole.
+func TestCopyLinesTSVWholeValueCap(t *testing.T) {
+	const header = "v\n"
+
+	cell := strings.Repeat("x", 4096)
+	g := flatGrid(t, []Field{{Name: "v", Type: TypeString}}, []any{cell})
+	size := len(header) + len(cell) + 1
+
+	if out := mustCopy(t, g, CopyTSV, seq(1), CopyLimits{Bytes: size - 1}); out.Over != size || out.Text != "" || out.Lines != 0 {
+		t.Errorf("one byte over the cap: Over %d (want %d), %d lines, %d bytes", out.Over, size, out.Lines, len(out.Text))
+	}
+
+	if out := mustCopy(t, g, CopyTSV, seq(1), CopyLimits{Bytes: size}); out.Over != 0 || out.Text != header+cell+"\n" {
+		t.Errorf("at the cap: Over %d, %d bytes, want the whole value", out.Over, len(out.Text))
+	}
+}
+
+// TestCopyLinesTSVLeadingQuote checks values that start with a double
+// quote are quoted: a TSV reader takes a leading quote for an opening
+// one (Python's csv excel-tab dialect read the unquoted forms as abc,
+// Hello, she said and an empty string). Each field below reads back as
+// its value in that dialect; a quote inside a value stays as it is.
+func TestCopyLinesTSVLeadingQuote(t *testing.T) {
+	for _, tc := range []struct{ value, field string }{
+		{`"abc"`, `"""abc"""`},
+		{`"Hello," she said`, `"""Hello,"" she said"`},
+		{`""`, `""""""`},
+		{`a"b`, `a"b`},             // control: a quote inside
+		{`{"k":"v"}`, `{"k":"v"}`}, // control: a JSON object
+	} {
+		g := flatGrid(t, []Field{{Name: "v", Type: TypeJSON}}, []any{tc.value})
+
+		if out := mustCopy(t, g, CopyTSV, seq(1), CopyLimits{}); out.Text != "v\n"+tc.field+"\n" {
+			t.Errorf("%s copies as %q, want %q", tc.value, out.Text, "v\n"+tc.field+"\n")
 		}
 	}
 }

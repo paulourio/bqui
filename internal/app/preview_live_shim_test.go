@@ -26,6 +26,6 @@ func previewStart(rn *Runner, mode string, ref bq.TableRef, known *bigquery.Tabl
 	case "table_known":
 		return rn.PreviewTable(ref, known)
 	default:
-		return rn.PreviewQuery(ref, project, PreviewQueryTimeout)
+		return rn.PreviewQuery(ref, bq.QueryRequest{Project: project}, PreviewQueryTimeout)
 	}
 }

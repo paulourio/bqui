@@ -31,7 +31,7 @@ func TestPreviewQueryTimeoutCoversQueryOnly(t *testing.T) {
 		Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
 	})
 
-	s := wait(t, rn.PreviewQuery(previewRef, "p", 100*time.Millisecond))
+	s := wait(t, rn.PreviewQuery(previewRef, bq.QueryRequest{Project: "p"}, 100*time.Millisecond))
 	if s.Err != nil || s.State != RunDone {
 		t.Fatalf("state %v, err %v; want the preview loaded after its query finished in time", s.State, s.Err)
 	}

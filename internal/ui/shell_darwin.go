@@ -305,6 +305,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
+	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
 	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},
@@ -700,6 +701,10 @@ func (s *Shell) applyUserSettings() {
 	jsonCols := app.JSONWidth(cfg.UI) // [ui.results] warnings come with SpillLimit's
 	s.Results.SetJSONColumns(jsonCols)
 	s.Inspector.SetJSONColumns(jsonCols)
+
+	previewRows, previewWarnings := app.PreviewRows(cfg.UI)
+	s.Runner.SetPreviewRows(previewRows)
+	warnings = append(warnings, previewWarnings...)
 
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)

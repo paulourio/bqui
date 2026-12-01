@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// fakeClock is a settable clock for MetadataCache tests.
+// fakeClock is a settable clock for this package's tests.
 type fakeClock struct{ t time.Time }
 
 func (c *fakeClock) now() time.Time { return c.t }

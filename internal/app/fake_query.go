@@ -36,6 +36,9 @@ var (
 	fakeSyntaxError  = regexp.MustCompile(`(?i)\bSELEC\b`)
 	fakeForbidden    = regexp.MustCompile(`(?i)\bsecret\.forbidden\b`)
 	fakeRefunds      = regexp.MustCompile(`(?i)\brefunds\b`)
+	// fakePreview matches a preview query (previewSQL), which only views
+	// and materialized views dry-run.
+	fakePreview = regexp.MustCompile("^SELECT \\* FROM `[^`]+` LIMIT \\d+$")
 	// fakeResort matches ResortSQL over a fake storage table.
 	fakeResort = regexp.MustCompile("(?s)^-- bqui: re-sort of job [^\n]*\nSELECT \\* FROM `" + FakeProject +
 		"\\." + FakeStorageDataset + "\\." + fakeStorageTable + "(\\d+)` ORDER BY `(\\w+)` (ASC|DESC)$")
@@ -43,6 +46,10 @@ var (
 
 // fakeBytesPerRow is the size of a fake order in table sizes and dry runs.
 const fakeBytesPerRow = 100
+
+// FakeDryRunBytes is what the dry run of a preview query reports
+// (1.21 TiB): LIMIT does not reduce what a view's query reads.
+const FakeDryRunBytes = 121 << 40 / 100
 
 // fakeTotal is what ResultPage needs of a finished job's results.
 type fakeTotal struct {
@@ -567,8 +574,8 @@ func (f *FakeBackend) setTotal(jobID string, t fakeTotal) {
 	f.totals[jobID] = t
 }
 
-// dryRun estimates a query: DryRunBytes, or 100 bytes per row of the
-// LIMIT or the re-sorted table.
+// dryRun estimates a query: DryRunBytes, FakeDryRunBytes for a preview
+// query, or 100 bytes per row of the LIMIT or the re-sorted table.
 func (f *FakeBackend) dryRun(sql string) (*bq.QueryResult, error) {
 	if err := fakeQueryError(sql); err != nil {
 		return nil, err
@@ -582,6 +589,10 @@ func (f *FakeBackend) dryRun(sql string) (*bq.QueryResult, error) {
 	}
 
 	est := int64(n) * fakeBytesPerRow
+	if fakePreview.MatchString(sql) {
+		est = FakeDryRunBytes
+	}
+
 	if f.DryRunBytes > 0 {
 		est = f.DryRunBytes
 	}

@@ -180,6 +180,13 @@ var coreUISettings = []Setting{
 		convert: intRange(results.MinColumns, results.MaxColumns),
 	},
 	{
+		Path: "ui.preview.rows", Title: "Preview Rows",
+		Description: "Rows a table or view preview shows; a view's preview query asks for as many.",
+		Kind:        bqconfig.KindInt, Default: int64(results.DefaultPreviewRows), Min: new(float64(results.MinPreviewRows)),
+		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxPreviewRows)),
+		convert: intRange(results.MinPreviewRows, results.MaxPreviewRows),
+	},
+	{
 		Path: "ui.snapshots.keep", Title: "Snapshots per Query", Description: "Earlier versions of each query to keep; 0 takes no snapshots.",
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(store.MaxSnapshotKeep)), convert: intRange(0, store.MaxSnapshotKeep),

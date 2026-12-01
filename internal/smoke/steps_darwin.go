@@ -58,7 +58,8 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks), // after a table shows in the inspector
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
-		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks), // before layout: it restores the orders run
+		flowStep("preview-rows", quick, previewRowsFlow, previewRowsChecks), // before json-lines, which replaces its results grid run
+		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks),       // before layout: it restores the orders run
 		flowStep("layout", quick, layoutFlow, layoutChecks),
 		flowStep("menu", quick, menuFlow, menuChecks),
 		flowStep("paging", quick, shellOnly(pagingFlow), pagingChecks),

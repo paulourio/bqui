@@ -4,6 +4,7 @@ package appkit
 
 import (
 	"math"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -386,4 +387,44 @@ func WindowResize(window objc.ID, w, h float64) {
 
 	objc.Msg(target, "layoutSubtreeIfNeeded")
 	objc.Msg(target, "displayIfNeeded")
+}
+
+// TextsOver returns the strings of the visible text fields inside root,
+// outside target, whose frames intersect target's frame and whose text is
+// not blank: text printed over target.
+func TextsOver(root, target objc.ID) []string {
+	if !IsVisible(target) {
+		return nil
+	}
+
+	over := ViewFrameIn(target, root)
+
+	var texts []string
+
+	var walk func(v objc.ID)
+	walk = func(v objc.ID) {
+		if v == target || !IsVisible(v) {
+			return
+		}
+
+		if isKind(v, "NSTextField") {
+			text := objc.GoString(objc.Msg(v, "stringValue"))
+			if strings.TrimSpace(text) != "" && rectsIntersect(ViewFrameIn(v, root), over) {
+				texts = append(texts, text)
+			}
+		}
+
+		for _, sub := range objc.ArrayItems(objc.Msg(v, "subviews")) {
+			walk(sub)
+		}
+	}
+
+	walk(root)
+
+	return texts
+}
+
+func rectsIntersect(a, b Rect) bool {
+	return a.Origin.X < b.Origin.X+b.Size.Width && b.Origin.X < a.Origin.X+a.Size.Width &&
+		a.Origin.Y < b.Origin.Y+b.Size.Height && b.Origin.Y < a.Origin.Y+a.Size.Height
 }

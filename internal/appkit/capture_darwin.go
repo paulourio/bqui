@@ -147,7 +147,10 @@ const (
 	maxInkSide = 512.0
 )
 
-var errInkRect = errors.New("appkit: WindowInk rect too large")
+var (
+	errInkRect  = errors.New("appkit: WindowInk rect too large")
+	errNoPixels = errors.New("appkit: no window pixels in rect")
+)
 
 // WindowInk reports whether the composited window draws anything in rect
 // (window base coordinates, in points): text, not just a background. It
@@ -159,47 +162,19 @@ func WindowInk(window objc.ID, rect Rect) (bool, error) {
 			errInkRect, rect.Size.Width, rect.Size.Height, maxInkSide, maxInkSide)
 	}
 
-	rep, err := captureWindow(window)
-	if err != nil {
-		return false, err
-	}
-	defer objc.Release(rep)
-
-	frame := objc.Send[Rect](window, "frame")
-	pw, ph := objc.Send[int64](rep, "pixelsWide"), objc.Send[int64](rep, "pixelsHigh")
-
-	if frame.Size.Width <= 0 || pw == 0 || ph == 0 {
-		return false, errWindowCaptureRejected
-	}
-
-	scale := float64(pw) / frame.Size.Width
-	top := frame.Size.Height - rect.Origin.Y - rect.Size.Height // from the top edge
-	clamp := func(v float64, hi int64) int64 { return min(max(int64(v), 0), hi) }
-	x0, x1 := clamp(math.Floor(rect.Origin.X*scale), pw), clamp(math.Ceil((rect.Origin.X+rect.Size.Width)*scale), pw)
-	y0, y1 := clamp(math.Floor(top*scale), ph), clamp(math.Ceil((top+rect.Size.Height)*scale), ph)
-
 	var (
 		lums []float64
 		hist [inkBins + 1]int
 	)
 
-	objc.WithPool(func() {
-		srgb := objc.Msg(objc.Cls("NSColorSpace"), "sRGBColorSpace")
-
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				c := objc.Msg(objc.Msg(rep, "colorAtX:y:", x, y), "colorUsingColorSpace:", srgb)
-				if c == objc.Nil {
-					continue
-				}
-
-				l := 0.2126*objc.Send[float64](c, "redComponent") + 0.7152*objc.Send[float64](c, "greenComponent") +
-					0.0722*objc.Send[float64](c, "blueComponent")
-				lums = append(lums, l)
-				hist[int(min(max(l, 0), 1)*inkBins)]++
-			}
-		}
+	err := windowPixels(window, rect, func(r, g, b float64) {
+		l := 0.2126*r + 0.7152*g + 0.0722*b
+		lums = append(lums, l)
+		hist[int(min(max(l, 0), 1)*inkBins)]++
 	})
+	if err != nil {
+		return false, err
+	}
 
 	bg := 0
 	for i, n := range hist {
@@ -218,6 +193,72 @@ func WindowInk(window objc.ID, rect Rect) (bool, error) {
 	}
 
 	return ink >= inkPixels, nil
+}
+
+// windowPixels captures window as composited and calls fn with the sRGB
+// components of each pixel in rect (window base coordinates, in points).
+func windowPixels(window objc.ID, rect Rect, fn func(r, g, b float64)) error {
+	rep, err := captureWindow(window)
+	if err != nil {
+		return err
+	}
+	defer objc.Release(rep)
+
+	frame := objc.Send[Rect](window, "frame")
+	pw, ph := objc.Send[int64](rep, "pixelsWide"), objc.Send[int64](rep, "pixelsHigh")
+
+	if frame.Size.Width <= 0 || pw == 0 || ph == 0 {
+		return errWindowCaptureRejected
+	}
+
+	scale := float64(pw) / frame.Size.Width
+	top := frame.Size.Height - rect.Origin.Y - rect.Size.Height // from the top edge
+	clamp := func(v float64, hi int64) int64 { return min(max(int64(v), 0), hi) }
+	x0, x1 := clamp(math.Floor(rect.Origin.X*scale), pw), clamp(math.Ceil((rect.Origin.X+rect.Size.Width)*scale), pw)
+	y0, y1 := clamp(math.Floor(top*scale), ph), clamp(math.Ceil((top+rect.Size.Height)*scale), ph)
+
+	objc.WithPool(func() {
+		srgb := objc.Msg(objc.Cls("NSColorSpace"), "sRGBColorSpace")
+
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				c := objc.Msg(objc.Msg(rep, "colorAtX:y:", x, y), "colorUsingColorSpace:", srgb)
+				if c == objc.Nil {
+					continue
+				}
+
+				fn(objc.Send[float64](c, "redComponent"), objc.Send[float64](c, "greenComponent"), objc.Send[float64](c, "blueComponent"))
+			}
+		}
+	})
+
+	return nil
+}
+
+// WindowMeanColor returns the mean sRGB color the composited window draws
+// in rect (window base coordinates, in points), as WindowInk reads it. A
+// rect side over maxInkSide, or a rect with no pixels, is an error.
+func WindowMeanColor(window objc.ID, rect Rect) (r, g, b float64, err error) {
+	if rect.Size.Width > maxInkSide || rect.Size.Height > maxInkSide {
+		return 0, 0, 0, fmt.Errorf("%w: %.0f×%.0f pt, limit %.0f×%.0f pt",
+			errInkRect, rect.Size.Width, rect.Size.Height, maxInkSide, maxInkSide)
+	}
+
+	n := 0
+
+	err = windowPixels(window, rect, func(pr, pg, pb float64) {
+		r, g, b = r+pr, g+pg, b+pb
+		n++
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+
+	if n == 0 {
+		return 0, 0, 0, fmt.Errorf("%w: %+v", errNoPixels, rect)
+	}
+
+	return r / float64(n), g / float64(n), b / float64(n), nil
 }
 
 // isUniform samples a grid of pixels and reports whether they are all equal.
