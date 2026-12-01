@@ -106,6 +106,8 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 		ctl       controlsResult
 	)
 
+	activation := activateApp(s)
+
 	launchControls(s, &ctl)
 
 	if ready {
@@ -146,6 +148,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 			Run:           runName(spec),
 		}
 
+		appActivationChecks(rep, activation)
 		editorChecks(s, rep, ready, bootTime, selfTest, stErr)
 
 		if ready {
