@@ -108,7 +108,7 @@ const (
 	CopyRowJSON     CopyKind = iota // a row as compact JSON on one line
 	CopyRowIndented                 // a row as laid-out JSON, as the inspector shows it
 	CopyRowValues                   // a row's value tree as "path<TAB>value" lines
-	CopyTSV                         // lines as displayed, with the header
+	CopyTSV                         // lines' whole values, with the header
 	CopyNDJSON                      // the rows behind lines, one compact JSON object each
 	CopyCell                        // one cell's whole value
 )
