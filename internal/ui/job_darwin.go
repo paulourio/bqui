@@ -64,6 +64,9 @@ func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
 	return p
 }
 
+// SetSlotHourUSD configures the USD per slot-hour shown in Statistics.
+func (p *JobPane) SetSlotHourUSD(usd float64) { p.fmt.SlotHourUSD = usd }
+
 // ShowJob loads and displays a job (main thread).
 func (p *JobPane) ShowJob(ref bq.JobRef) {
 	gen, f := p.loading(), p.fmt

@@ -654,6 +654,9 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.apply(p.gen, info, tbl, nil)
 }
 
+// SetSlotHourUSD configures the USD per slot-hour shown for inspected jobs.
+func (p *InspectorPane) SetSlotHourUSD(usd float64) { p.fmt.SlotHourUSD = usd }
+
 // ShowJob displays a job's details (from the job history).
 func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 	if p.jobs == nil {

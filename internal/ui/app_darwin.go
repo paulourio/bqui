@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"sync/atomic"
@@ -47,11 +48,16 @@ type App struct {
 	all       []string               // the user's projects (picker)
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
+	usage        *app.UsageTracker // daily & session slot-time usage across windows
 	numberLocale numfmt.Locale     // the Mac's number locale, for column formats
 	timeZone     *time.Location    // the Mac's time zone, for Local Time
 
 	projectsLoading bool
 	projectsErr     error
+	bqHealthErr     error
+	kiroState       string
+	kiroDetail      string
+	kiroProbing     bool
 
 	windows []*Shell
 	// last is the window that was main most recently, so commands still
@@ -82,8 +88,12 @@ func NewApp(opts Options) (*App, error) {
 
 	a := &App{
 		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
-		stores: editor.NewSharedStores(nil),
+		stores: editor.NewSharedStores(nil), usage: opts.Usage,
 	}
+	if a.usage == nil {
+		a.usage = app.NewUsageTracker(nil, slog.Default())
+	}
+
 	a.billing.Store(&opts.Settings.BillingProject)
 
 	if a.State == nil {
@@ -107,6 +117,7 @@ func NewApp(opts Options) (*App, error) {
 
 	a.watchAppearance()
 	a.watchMainWindow()
+	a.probeAutocomplete()
 
 	return a, nil
 }
@@ -210,6 +221,7 @@ func (a *App) SetBillingProject(project string) {
 		s.billingChanged(pinned)
 	}
 
+	a.refreshAllHealth()
 	a.saveSettings()
 }
 

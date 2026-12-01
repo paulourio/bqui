@@ -91,6 +91,7 @@ func (s *Shell) restoreWorkspace() {
 func (s *Shell) syncDocPath() {
 	if path := s.Workspace.DocPath(); path != s.docPath {
 		s.docPath = path
+		s.resetCostWatch()
 		s.clearEditorRun()
 		s.Editor.SetPath(path)
 		s.followDocument()
@@ -296,6 +297,10 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 
 	if snap.SQL == app.EndSessionSQL {
 		return
+	}
+
+	if s.usage != nil && s.usage.Record(snap) {
+		s.refreshAllUsage()
 	}
 
 	s.Workspace.Finished(snap, s.BillingProject(), fileID)

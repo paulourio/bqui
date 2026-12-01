@@ -123,6 +123,8 @@ func main() {
 	columnStyles := app.NewColumnStyles(db, slog.Default())
 	columnStyles.CleanUnused()
 
+	usage := app.NewUsageTracker(db, slog.Default())
+
 	var bqui *ui.App
 
 	backends, err := newBackends(*fake, *verbose, func() string { return bqui.BillingProject() })
@@ -163,6 +165,7 @@ func main() {
 			ComposeDir:     smokeComposeDir(*smokeDir),
 			ExcelDir:       smokeExcelDir(*smokeDir),
 			ColumnStyles:   columnStyles,
+			Usage:          usage,
 		})
 		if err != nil {
 			fatal(err)
@@ -183,6 +186,7 @@ func main() {
 				workspace.FinishSnapshots(time.Second)
 				workspace.ChartPicks().Wait(time.Second)
 				columnStyles.Wait(time.Second)
+				usage.Wait(time.Second)
 				state.Started() // a quick quit is not a failed launch
 				closeDB()
 				closeLogs()

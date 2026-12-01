@@ -121,6 +121,11 @@ type EditorOptions struct {
 	// OnDiagnostics hears that bqpls published diagnostics for a
 	// document, so its analysis is current (main thread).
 	OnDiagnostics func(uri string)
+	// OnPartitionFilter hears BQP001 (missing required partition filter)
+	// diagnostics for a document (main thread).
+	OnPartitionFilter func(uri string, messages []string)
+	// OnState hears bqpls server lifecycle transitions (main thread).
+	OnState func(state editor.ServerState, detail string)
 	// OnZoomScroll receives a ⌘-scroll over the editor in points
 	// (positive zooms in; main thread).
 	OnZoomScroll func(dy float64)
@@ -212,6 +217,16 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		OnDiagnostics: func(uri string, _ int) {
 			if opts.OnDiagnostics != nil {
 				opts.Post(func() { opts.OnDiagnostics(uri) })
+			}
+		},
+		OnPartitionFilter: func(uri string, messages []string) {
+			if opts.OnPartitionFilter != nil {
+				opts.Post(func() { opts.OnPartitionFilter(uri, messages) })
+			}
+		},
+		OnState: func(state editor.ServerState, detail string) {
+			if opts.OnState != nil {
+				opts.Post(func() { opts.OnState(state, detail) })
 			}
 		},
 		OnCost: func(params json.RawMessage) {

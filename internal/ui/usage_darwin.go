@@ -1,0 +1,488 @@
+//go:build darwin
+
+package ui
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// Usage popover geometry (points).
+const (
+	usagePopWidth   = 400.0
+	usagePopHeight  = 256.0
+	usagePopInset   = 12.0
+	usageChartH     = 156.0
+	usageMinLeft    = 44.0
+	usageRight      = 12.0
+	usageTop        = 8.0
+	usageBottom     = 22.0
+	usageLabelGap   = 6.0
+	usageFontSize   = 10.0
+	usageHoverPad   = 6.0
+	usageHoverGap   = 8.0
+	usageZeroBarH   = 1.5
+	usageBarGapFrac = 0.25
+)
+
+// usageSegment is the status bar's daily slot-time usage button and its
+// 30-day bar chart popover. Main thread only.
+type usageSegment struct {
+	s      *Shell
+	button objc.ID
+	pop    *appkit.Popover
+
+	title    objc.ID
+	todayLbl objc.ID
+	totalLbl objc.ID
+	canvas   objc.ID
+	chart    *usageCanvas
+}
+
+// newUsageSegment builds the status bar usage button and inserts it right
+// after the cost estimate segment.
+func (s *Shell) newUsageSegment() {
+	u := &usageSegment{s: s}
+	u.button = newStatusButton("Today $0.00", "", "Daily usage", u.toggle)
+	appkit.SetCompressionResistance(u.button, appkit.OrientHorizontal, appkit.PriorityDefaultHigh)
+
+	// Insert after Compose (if present) and Cost, right before Billing.
+	idx := max(len(objc.ArrayItems(objc.Msg(s.Bar.TrailingView(), "arrangedSubviews")))-1, 0)
+
+	s.Bar.InsertSegment(u.button, idx)
+	s.usageBar = u
+	u.refresh()
+}
+
+func (u *usageSegment) ensurePopover() {
+	if u.pop != nil {
+		return
+	}
+
+	u.title = appkit.BoldLabel("Usage — Last 30 Days (UTC)", 12)
+	u.todayLbl = appkit.Label("", statusFontSize)
+	objc.Msg(u.todayLbl, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	u.totalLbl = appkit.Label("", statusFontSize)
+	objc.Msg(u.totalLbl, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+
+	u.chart = &usageCanvas{hover: -1}
+	u.canvas = appkit.NewCanvas(u.chart)
+	u.chart.canvas = u.canvas
+	appkit.UseAutoLayout(u.canvas)
+	appkit.Activate(appkit.EqualConst(appkit.Anchor(u.canvas, "heightAnchor"), usageChartH))
+
+	sep := objc.Msg(objc.New("NSBox"), "autorelease")
+	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
+	appkit.UseAutoLayout(sep)
+
+	header := appkit.VStack(2, 0, u.title, u.todayLbl, u.totalLbl)
+	body := appkit.VStack(8, usagePopInset, header, sep, u.canvas)
+
+	root := appkit.NewView()
+	appkit.AddFilling(root, body, 0)
+
+	u.pop = appkit.NewPopover(root, usagePopWidth, usagePopHeight, nil)
+	if u.s.opts.Deterministic {
+		u.pop.SetAnimates(false)
+	}
+
+	u.syncPopover(u.s.usage.Summary())
+}
+
+func (u *usageSegment) toggle() {
+	if u.pop != nil && u.pop.Shown() {
+		u.pop.Close()
+
+		return
+	}
+
+	if u.s.healthBar != nil && u.s.healthBar.pop != nil {
+		u.s.healthBar.pop.Close()
+	}
+
+	u.ensurePopover()
+	u.syncPopover(u.s.usage.Summary())
+	u.pop.Show(u.button, appkit.EdgeMaxY)
+}
+
+func (u *usageSegment) refresh() {
+	if u == nil || u.s == nil || u.s.usage == nil {
+		return
+	}
+
+	sum := u.s.usage.Summary()
+	objc.Msg(u.button, "setTitle:", objc.String(sum.StatusLabel()))
+	objc.Msg(u.button, "setToolTip:", objc.String(sum.ToolTip()))
+
+	if u.pop != nil && u.pop.Shown() {
+		u.syncPopover(sum)
+	}
+}
+
+func (u *usageSegment) syncPopover(sum app.UsageSummary) {
+	if u.pop == nil {
+		return
+	}
+
+	if sum.PricePerSlotHour > 0 {
+		appkit.SetString(u.todayLbl, fmt.Sprintf(
+			"Today: %s (%s · %d jobs) · Session: %s (%d jobs)",
+			app.FormatUSD(sum.TodayCostUSD), app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
+			app.FormatUSD(sum.SessionCostUSD), sum.SessionJobs,
+		))
+		appkit.SetString(u.totalLbl, fmt.Sprintf(
+			"30-day total: %s (%s · %d jobs) · $%.4g/slot-h",
+			app.FormatUSD(sum.Total30CostUSD), app.FormatSlotTime(sum.Total30SlotMs), sum.Total30Jobs,
+			sum.PricePerSlotHour,
+		))
+	} else {
+		appkit.SetString(u.todayLbl, fmt.Sprintf(
+			"Today: %s (%d jobs) · Session: %s (%d jobs)",
+			app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
+			app.FormatSlotTime(sum.SessionSlotMs), sum.SessionJobs,
+		))
+		appkit.SetString(u.totalLbl, fmt.Sprintf(
+			"30-day total: %s (%d jobs)",
+			app.FormatSlotTime(sum.Total30SlotMs), sum.Total30Jobs,
+		))
+	}
+
+	u.chart.summary = sum
+	appkit.SetNeedsDisplay(u.canvas)
+}
+
+func (u *usageSegment) close() {
+	if u == nil {
+		return
+	}
+
+	if u.pop != nil {
+		u.pop.Release()
+		u.pop = nil
+	}
+}
+
+// usageCanvas draws the 30-day daily usage bar chart using internal/chart for
+// Y-axis tick layout and scaling.
+type usageCanvas struct {
+	canvas  objc.ID
+	summary app.UsageSummary
+	hover   int // hovered day index, -1 for none
+	plot    appkit.Rect
+	step    float64
+}
+
+func (c *usageCanvas) values() (ys []float64, maxY float64, formatTick func(float64) string) {
+	ys = make([]float64, len(c.summary.Days))
+	useUSD := c.summary.PricePerSlotHour > 0
+
+	for i, d := range c.summary.Days {
+		v := app.SlotHours(d.SlotMs)
+		if useUSD {
+			v = d.CostUSD
+		}
+
+		ys[i] = v
+		maxY = max(maxY, v)
+	}
+
+	if maxY <= 0 {
+		maxY = 1.0
+		if useUSD {
+			maxY = 0.10
+		}
+	}
+
+	return ys, maxY, usageTickFormatter(useUSD)
+}
+
+func usageTickFormatter(useUSD bool) func(float64) string {
+	if !useUSD {
+		return func(v float64) string {
+			if v == 0 {
+				return "0h"
+			}
+
+			return fmt.Sprintf("%.2gh", v)
+		}
+	}
+
+	return func(v float64) string {
+		switch {
+		case v == 0:
+			return "$0"
+		case v < 0.01:
+			return fmt.Sprintf("$%.3f", v)
+		case v >= 100:
+			return fmt.Sprintf("$%.0f", v)
+		default:
+			return fmt.Sprintf("$%.2f", v)
+		}
+	}
+}
+
+func (c *usageCanvas) Draw(bounds appkit.Rect) {
+	if bounds.Size.Width < 80 || bounds.Size.Height < 50 {
+		return
+	}
+
+	font := appkit.SystemFont(usageFontSize, appkit.WeightRegular, false)
+	bold := appkit.SystemFont(usageFontSize, appkit.WeightSemibold, false)
+	labelCol := appkit.SystemColor("labelColor")
+	secCol := appkit.SystemColor("secondaryLabelColor")
+	gridCol := appkit.WithAlpha(appkit.SystemColor("separatorColor"), 0.7)
+	axisCol := appkit.SystemColor("tertiaryLabelColor")
+	bandCol := appkit.WithAlpha(appkit.SystemColor("labelColor"), 0.07)
+
+	ys, maxY, fmtTick := c.values()
+	plotH := bounds.Size.Height - usageTop - usageBottom
+
+	yAxis := chart.Linear(chart.Domain{Min: 0, Max: maxY}, chart.Space{
+		ExtentPx: plotH,
+		Vertical: true,
+		LabelPx:  func(string) float64 { return usageFontSize + 4 },
+		GapPx:    10,
+	}, chart.LinearOptions{IncludeZero: true, Nice: true})
+
+	left, yLabels := measureUsageYLabels(yAxis.Ticks, fmtTick, font)
+	plotW := bounds.Size.Width - left - usageRight
+
+	if plotW < 40 || len(ys) == 0 {
+		return
+	}
+
+	c.plot = appkit.MakeRect(left, usageTop, plotW, plotH)
+	c.step = plotW / float64(len(ys))
+	baseY := usageTop + yAxis.Scale.Pos(0)
+
+	// Gridlines and Y-axis labels.
+	for i, tk := range yAxis.Ticks {
+		y := usageTop + tk.Pos
+		appkit.FillRoundedRect(appkit.MakeRect(left, y, plotW, 0.5), 0, gridCol)
+
+		r := appkit.MakeRect(0, y-usageFontSize*0.65, left-usageLabelGap, usageFontSize+4)
+		appkit.DrawTextAligned(yLabels[i], r, font, secCol, appkit.AlignRight)
+	}
+
+	if c.hover >= 0 && c.hover < len(ys) {
+		hx := left + float64(c.hover)*c.step
+		appkit.FillRoundedRect(appkit.MakeRect(hx, usageTop, c.step, plotH), 2, bandCol)
+	}
+
+	c.drawBars(ys, left, baseY, yAxis.Scale)
+	appkit.FillRoundedRect(appkit.MakeRect(left, baseY, plotW, 1), 0, axisCol)
+	c.drawXLabels(left, plotW, baseY, font, secCol)
+
+	if c.hover >= 0 && c.hover < len(ys) {
+		c.drawHover(bounds, c.summary.Days[c.hover], font, bold, labelCol, secCol)
+	}
+}
+
+func measureUsageYLabels(ticks []chart.Tick, fmtTick func(float64) string, font objc.ID) (float64, []string) {
+	left := usageMinLeft
+	labels := make([]string, len(ticks))
+
+	for i, tk := range ticks {
+		lbl := fmtTick(tk.Value)
+		labels[i] = lbl
+		left = max(left, appkit.TextSize(lbl, font).Width+usageLabelGap+4)
+	}
+
+	return left, labels
+}
+
+func (c *usageCanvas) drawBars(ys []float64, left, baseY float64, scale chart.Scale) {
+	barCol := appkit.WithAlpha(appkit.SystemColor("controlAccentColor"), 0.75)
+	todayCol := appkit.SystemColor("controlAccentColor")
+	zeroCol := appkit.WithAlpha(appkit.SystemColor("tertiaryLabelColor"), 0.5)
+	barW := math.Max(2, c.step*(1-usageBarGapFrac))
+	last := len(ys) - 1
+
+	for i, v := range ys {
+		x := left + float64(i)*c.step + (c.step-barW)/2
+
+		if v <= 0 {
+			appkit.FillRoundedRect(appkit.MakeRect(x, baseY-usageZeroBarH, barW, usageZeroBarH), 0.5, zeroCol)
+
+			continue
+		}
+
+		topY := usageTop + scale.Pos(v)
+		h := math.Max(2, baseY-topY)
+		col := barCol
+		if i == last || i == c.hover {
+			col = todayCol
+		}
+
+		appkit.FillRoundedRect(appkit.MakeRect(x, baseY-h, barW, h), 1.5, col)
+	}
+}
+
+func (c *usageCanvas) drawXLabels(left, plotW, baseY float64, font, secCol objc.ID) {
+	n := len(c.summary.Days)
+	anchors := []int{0, 7, 14, 21, n - 1}
+
+	for _, idx := range anchors {
+		if idx < 0 || idx >= n {
+			continue
+		}
+
+		cx := left + (float64(idx)+0.5)*c.step
+		lbl := c.summary.Days[idx].Date.Format("Jan 2")
+		w := appkit.TextSize(lbl, font).Width + 4
+		lx := math.Max(left, math.Min(cx-w/2, left+plotW-w))
+		appkit.DrawTextAligned(lbl, appkit.MakeRect(lx, baseY+4, w, usageBottom-4), font, secCol, appkit.AlignCenter)
+	}
+}
+
+func (c *usageCanvas) drawHover(bounds appkit.Rect, day app.UsageDayPoint, font, bold, labelCol, secCol objc.ID) {
+	lines := []string{day.Day + " (UTC)"}
+	if c.summary.PricePerSlotHour > 0 {
+		lines = append(lines, app.FormatUSD(day.CostUSD)+" (slot time)")
+	}
+
+	lines = append(lines, fmt.Sprintf("%s · %d jobs", app.FormatSlotTime(day.SlotMs), day.Jobs))
+	if day.BytesBilled > 0 {
+		lines = append(lines, app.Bytes(day.BytesBilled)+" billed")
+	}
+
+	boxW := 0.0
+	lineH := usageFontSize + 4
+
+	for i, l := range lines {
+		f := font
+		if i == 0 {
+			f = bold
+		}
+
+		if w := appkit.TextSize(l, f).Width; w > boxW {
+			boxW = w
+		}
+	}
+
+	boxW += usageHoverPad * 2
+	boxH := float64(len(lines))*lineH + usageHoverPad*2
+
+	barX := c.plot.Origin.X + (float64(c.hover)+0.5)*c.step
+	bx := barX + usageHoverGap
+	if bx+boxW > bounds.Size.Width-4 {
+		bx = barX - usageHoverGap - boxW
+	}
+
+	if bx < 4 {
+		bx = 4
+	}
+
+	by := usageTop + 4
+	box := appkit.MakeRect(bx, by, boxW, boxH)
+	bg := appkit.WithAlpha(appkit.SystemColor("windowBackgroundColor"), 0.96)
+	border := appkit.SystemColor("separatorColor")
+	appkit.FillRoundedRect(box, 5, bg)
+	appkit.StrokeRoundedRect(box, 5, 1, border)
+
+	for i, l := range lines {
+		f, col := font, secCol
+		if i == 0 {
+			f, col = bold, labelCol
+		}
+
+		appkit.DrawText(l, appkit.MakeRect(bx+usageHoverPad, by+usageHoverPad+float64(i)*lineH, boxW-usageHoverPad*2, lineH), f, col)
+	}
+}
+
+func (c *usageCanvas) MouseDown(appkit.Point) {}
+
+func (c *usageCanvas) MouseMoved(p appkit.Point) {
+	next := -1
+	if p.X >= c.plot.Origin.X && p.X <= c.plot.Origin.X+c.plot.Size.Width &&
+		p.Y >= c.plot.Origin.Y && p.Y <= c.plot.Origin.Y+c.plot.Size.Height && c.step > 0 {
+		idx := int((p.X - c.plot.Origin.X) / c.step)
+		if idx >= 0 && idx < len(c.summary.Days) {
+			next = idx
+		}
+	}
+
+	if next != c.hover {
+		c.hover = next
+		appkit.SetNeedsDisplay(c.canvas)
+	}
+}
+
+func (c *usageCanvas) MouseExited() {
+	if c.hover != -1 {
+		c.hover = -1
+		appkit.SetNeedsDisplay(c.canvas)
+	}
+}
+
+// refreshAllUsage updates the usage button, open popover and finished-job
+// slot-time pricing across every open window.
+func (a *App) refreshAllUsage() {
+	if a.usage == nil {
+		return
+	}
+
+	price := a.usage.PricePerSlotHour()
+
+	for _, s := range a.windows {
+		if s.usageBar != nil {
+			s.usageBar.refresh()
+		}
+
+		if s.Results != nil {
+			s.Results.SetSlotHourUSD(price)
+		}
+
+		if s.Job != nil {
+			s.Job.SetSlotHourUSD(price)
+		}
+
+		if s.Inspector != nil {
+			s.Inspector.SetSlotHourUSD(price)
+		}
+	}
+}
+
+// UsageLabel returns the text of the status bar's usage button (tests/smoke).
+func (s *Shell) UsageLabel() string {
+	if s.usageBar == nil {
+		return ""
+	}
+
+	return objc.GoString(objc.Msg(s.usageBar.button, "title"))
+}
+
+// UsageButton returns the status bar's usage button view (tests/smoke).
+func (s *Shell) UsageButton() objc.ID {
+	if s.usageBar == nil {
+		return objc.Nil
+	}
+
+	return s.usageBar.button
+}
+
+// UsageSummary returns the current session, today and 30-day usage summary.
+func (s *Shell) UsageSummary() app.UsageSummary {
+	if s.usage == nil {
+		return app.UsageSummary{}
+	}
+
+	return s.usage.Summary()
+}
+
+// ToggleUsagePopover opens or closes the 30-day usage bar chart popover.
+func (s *Shell) ToggleUsagePopover() {
+	if s.usageBar != nil {
+		s.usageBar.toggle()
+	}
+}
+
+// UsagePopoverShown reports whether the usage chart popover is open.
+func (s *Shell) UsagePopoverShown() bool {
+	return s.usageBar != nil && s.usageBar.pop != nil && s.usageBar.pop.Shown()
+}

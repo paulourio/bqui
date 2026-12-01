@@ -158,10 +158,13 @@ func (s *Shell) Close() {
 	_ = s.Workspace.Forget()
 	s.State.RemoveWindow(s.id)
 	s.closeCompose()
+	s.usageBar.close()
+	s.healthBar.close()
 	s.Workbooks.closeTables()
 	_ = s.Editor.Close()
 	s.Explorer.Model.Close()
 	s.removeWindow(s)
+	s.refreshAllHealth()
 
 	// Once AppKit is done closing the window, its views and toolbar go,
 	// then the window object as soon as AppKit lets it go.

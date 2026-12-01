@@ -76,6 +76,7 @@ func (s *Shell) refreshComposeSegment() {
 	}
 
 	objc.Msg(p, "setToolTip:", objc.String(tip))
+	s.refreshAllHealth()
 }
 
 // onComposeMenu runs the chosen entry.

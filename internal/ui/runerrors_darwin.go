@@ -86,6 +86,7 @@ func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
 	s.Workspace.Prepare(&req)
 
 	run := s.Runner.Start(req)
+	s.acknowledgeCostRun()
 	if id := s.Workspace.FileID(); id != "" {
 		if s.runFiles == nil {
 			s.runFiles = map[int]string{}
