@@ -30,6 +30,8 @@ type TableColumn struct {
 	Fixed bool
 	// Align aligns the title (AlignAuto: AppKit's natural alignment).
 	Align CellAlign
+	// Sortable titles send their clicks to TableOptions.OnHeaderClick.
+	Sortable bool
 }
 
 // CellAlign is a grid cell's or column title's horizontal alignment.
@@ -75,7 +77,11 @@ type TableOptions struct {
 	// HeaderMenu, if set, builds the menu of a right-click on a column's
 	// title; nil or no items shows none.
 	HeaderMenu func(column string) []MenuItem
-	RowHeight  float64
+	// OnHeaderClick receives a click on a sortable column's title
+	// (TableColumn.Sortable); clicks on other titles are ignored, and
+	// AppKit sends none after a column drag or resize.
+	OnHeaderClick func(column string)
+	RowHeight     float64
 	// OnDoubleClick receives the double-clicked row.
 	OnDoubleClick func(row int)
 	// OnSelect receives the selected rows after the selection changes.
@@ -512,6 +518,13 @@ func tableMethods() []objc.Method {
 
 			return 0
 		}},
+		{Sel: "tableView:didClickTableColumn:", Fn: func(self objc.ID, _ objc.SEL, _, col objc.ID) {
+			defer enterDelegate()()
+
+			if t, ok := get(self); ok {
+				t.headerClicked(col)
+			}
+		}},
 		{Sel: "tableView:viewForTableColumn:row:", Fn: func(self objc.ID, _ objc.SEL, tv, col objc.ID, row int64) objc.ID {
 			defer enterDelegate()()
 
@@ -596,6 +609,7 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	objc.Msg(t.View, "setUsesAlternatingRowBackgroundColors:", false)
 	objc.Msg(t.View, "setAllowsMultipleSelection:", true)
 	objc.Msg(t.View, "setAllowsColumnReordering:", true)
+	objc.Msg(t.View, "setAllowsColumnSelection:", false) // a title click sorts, never selects
 	objc.Msg(t.View, "setAllowsColumnResizing:", true)
 	objc.Msg(t.View, "setColumnAutoresizingStyle:", columnNoAutoSize)
 
