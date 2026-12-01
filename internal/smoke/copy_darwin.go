@@ -7,37 +7,127 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// copyResult captures the results grid's JSON copy items.
+const copyMarker = "-smoke-marker-"
+
+// copyResult captures the results grid's copy items.
 type copyResult struct {
 	RowJSON, Indented, NDJSON    string
 	HasRow, HasIndent, HasNDJSON bool
 	Pasted                       string // after running Copy Row as Indented JSON from the menu
 	Ran                          bool
+
+	NDJSONPasted string // Copy Rows as NDJSON from the menu, lines 0-1 selected
+	TSV          string // what Copy Rows copies for lines 0-3
+	TSVPasted    string // ⌘C (copy:) with lines 0-3 selected
+
+	// Copy Rows as NDJSON of lines 0-9 under a byte limit one byte under
+	// the whole copy (Cut*) and at it (Whole*).
+	CapFull, CapLimit, CutPasted, CutMsg, WholePasted, WholeMsg string
+
+	// Copy Row as JSON of line 0 under a limit one byte under the row
+	// (Over*) and at it (At*).
+	RowOverPasted, RowOverMsg, RowAtPasted string
+
+	CellWant, CellPasted string // Copy Cell Value of line 0, column 1
+}
+
+// pasteAfter presets the pasteboard to the marker, runs fn on the main
+// thread, waits for the copy job to end and returns the pasteboard and
+// the last message the results pane posted meanwhile ("" for none).
+func pasteAfter(s *ui.Shell, fn func()) (pasted, msg string) {
+	var orig func(string)
+
+	onMain(func() {
+		orig = s.Results.Notify
+		s.Results.Notify = func(m string) {
+			if m != "Copying…" && m != "Copied." {
+				msg = m
+			}
+
+			orig(m)
+		}
+
+		appkit.CopyToPasteboard(copyMarker)
+		fn()
+	})
+	waitMain(loadTimeout, func() bool { return !s.Results.CopyBusy() })
+	onMain(func() {
+		pasted = appkit.PasteboardString()
+		s.Results.Notify = orig
+	})
+
+	return pasted, msg
 }
 
 // copyFlow reads what the results menu copies for the first rows of the
-// current result, then runs Copy Row as Indented JSON, which builds the
-// text off the main thread.
+// current result, then runs the copy items and ⌘C, which build the text
+// off the main thread, also under lowered copy limits.
 func copyFlow(s *ui.Shell) copyResult {
 	var r copyResult
 
 	onMain(func() {
-		r.RowJSON, r.HasRow = s.Results.CopyText("Copy Row as JSON", 0, []int{0})
-		r.Indented, r.HasIndent = s.Results.CopyText("Copy Row as Indented JSON", 0, []int{0})
-		r.NDJSON, r.HasNDJSON = s.Results.CopyText("Copy Rows as NDJSON", 0, []int{0, 1})
-		appkit.CopyToPasteboard("-smoke-marker-")
-		r.Ran = s.Results.RunMenuItem("Copy Row as Indented JSON", 0)
+		r.RowJSON, _, r.HasRow = s.Results.CopyText("Copy Row as JSON", 0, []int{0})
+		r.Indented, _, r.HasIndent = s.Results.CopyText("Copy Row as Indented JSON", 0, []int{0})
+		r.NDJSON, _, r.HasNDJSON = s.Results.CopyText("Copy Rows as NDJSON", 0, []int{0, 1})
+		r.TSV, _, _ = s.Results.CopyText("Copy Rows", 0, []int{0, 1, 2, 3})
+		r.CapFull, _, _ = s.Results.CopyText("Copy Rows as NDJSON", 0, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
 	})
 
-	if r.Ran && r.Indented != "" {
-		waitMain(loadTimeout, func() bool { return appkit.PasteboardString() == r.Indented })
-	}
+	r.Pasted, _ = pasteAfter(s, func() { r.Ran = s.Results.RunMenuItem("Copy Row as Indented JSON", 0, "") })
 
-	onMain(func() { r.Pasted = appkit.PasteboardString() })
+	r.NDJSONPasted, _ = pasteAfter(s, func() {
+		s.Results.Table.SelectRows(0, 1)
+		s.Results.RunMenuItem("Copy Rows as NDJSON", 0, "")
+	})
+
+	r.TSVPasted, _ = pasteAfter(s, func() {
+		s.Results.Table.SelectRows(0, 3)
+		objc.Msg(s.Results.Table.View, "copy:", objc.Nil)
+	})
+
+	// Lowered limits: the NDJSON copy stops before the row that crosses
+	// it, and the control at the limit copies everything.
+	under := len(r.CapFull) - 1
+	r.CapLimit = app.Bytes(int64(under))
+
+	r.CutPasted, r.CutMsg = pasteAfter(s, func() {
+		ui.SetCopyLimits(results.CopyLimits{Bytes: under})
+		s.Results.Table.SelectRows(0, 9)
+		s.Results.RunMenuItem("Copy Rows as NDJSON", 0, "")
+	})
+	r.WholePasted, r.WholeMsg = pasteAfter(s, func() {
+		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.CapFull)})
+		s.Results.RunMenuItem("Copy Rows as NDJSON", 0, "")
+	})
+
+	r.RowOverPasted, r.RowOverMsg = pasteAfter(s, func() {
+		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON) - 1})
+		s.Results.RunMenuItem("Copy Row as JSON", 0, "")
+	})
+	r.RowAtPasted, _ = pasteAfter(s, func() {
+		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON)})
+		s.Results.RunMenuItem("Copy Row as JSON", 0, "")
+	})
+
+	onMain(func() {
+		ui.SetCopyLimits(results.CopyLimits{})
+
+		g := s.Results.Current().Snapshot().Grid
+		if cell, _, err := g.Cell(0, 1); err == nil {
+			r.CellWant = results.FormatValue(g.Columns()[1].Type, cell.V)
+		}
+	})
+
+	r.CellPasted, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Cell Value", 0, "c1") })
+
+	onMain(func() { objc.Msg(s.Results.Table.View, "deselectAll:", objc.Nil) })
 
 	return r
 }
@@ -57,11 +147,32 @@ func copyChecks(rep *Report, r copyResult) {
 		"menu item %v, laid-out row %v, ran %v, pasted %.40q", r.HasIndent, laidOut, r.Ran, r.Pasted)
 
 	lines := strings.Split(strings.TrimSuffix(r.NDJSON, "\n"), "\n")
-	compact := len(lines) == 2
+	compact := r.NDJSON != ""
 
 	for _, l := range lines {
 		compact = compact && json.Valid([]byte(l)) && !strings.Contains(l, "\n")
 	}
 
-	rep.check("results-copy-ndjson", r.HasNDJSON && compact, "menu item %v, %d compact lines: %.60q", r.HasNDJSON, len(lines), r.NDJSON)
+	rep.check("results-copy-ndjson", r.HasNDJSON && compact && r.NDJSONPasted == r.NDJSON,
+		"menu item %v, %d compact lines, pasted from the menu %v: %.60q", r.HasNDJSON, len(lines), r.NDJSONPasted == r.NDJSON, r.NDJSON)
+
+	rep.check("results-copy-tsv", r.TSV != "" && r.TSVPasted == r.TSV && strings.Count(r.TSV, "\n") == 5,
+		"⌘C pasted %.60q, want %.60q (header + 4 lines)", r.TSVPasted, r.TSV)
+
+	fullRows := strings.Count(r.CapFull, "\n")
+	cutRows := strings.Count(r.CutPasted, "\n")
+	rep.check("results-copy-cap",
+		fullRows >= 2 && cutRows == fullRows-1 && strings.HasPrefix(r.CapFull, r.CutPasted) &&
+			strings.Contains(r.CutMsg, "at most "+r.CapLimit) && strings.Contains(r.CutMsg, "Export") &&
+			r.WholePasted == r.CapFull && !strings.Contains(r.WholeMsg, "Copied the first"),
+		"%d of %d rows under %s: %q; at the limit whole %v (%q)", cutRows, fullRows, r.CapLimit, r.CutMsg,
+		r.WholePasted == r.CapFull, r.WholeMsg)
+
+	size := app.Bytes(int64(len(r.RowJSON)))
+	rep.check("results-copy-row-cap",
+		r.RowOverPasted == copyMarker && strings.Contains(r.RowOverMsg, "Nothing copied") && strings.Contains(r.RowOverMsg, size) &&
+			r.RowAtPasted == r.RowJSON,
+		"over: pasted %.20q, %q (want size %s); at the cap pasted the row %v", r.RowOverPasted, r.RowOverMsg, size, r.RowAtPasted == r.RowJSON)
+
+	rep.check("results-copy-cell", r.CellWant != "" && r.CellPasted == r.CellWant, "pasted %.40q, want %.40q", r.CellPasted, r.CellWant)
 }

@@ -247,7 +247,13 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 
 	onMain(func() { z = s.Zoom() })
 	rep.check("restore-save-zoom", z == restoreZoom, "zoom levels %+v, want %+v", z, restoreZoom)
+
+	// The export format picked last (an Export Results menu pick).
+	onMain(func() { s.State.SetExportFormat(restoreExportFormat) })
 }
+
+// restoreExportFormat is the export format the save phase picks.
+const restoreExportFormat = "ndjson"
 
 // restoreZoom is the zoom the save phase leaves.
 var restoreZoom = app.Zoom{Editor: -1, Results: 2, Preview: 1}
@@ -399,6 +405,9 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 		"schema columns %v (Type was dragged first)", order)
 
 	restoreZoomCheck(s, rep)
+
+	format := s.State.ExportFormat()
+	rep.check("restore-export-format", format == restoreExportFormat, "export format %q, want %q", format, restoreExportFormat)
 }
 
 // restoreSafeCheck verifies the launch after a crashed launch: panes come

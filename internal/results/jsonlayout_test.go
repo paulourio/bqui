@@ -14,6 +14,25 @@ func oneString(n int) ([]Field, []any) {
 	return fields, []any{strings.Repeat("x", n-frame)}
 }
 
+// TestIndentRowJSONReport checks the compact flag follows the input
+// bound: laid out at MaxLayoutBytes, compact one byte over.
+func TestIndentRowJSONReport(t *testing.T) {
+	fields, row := oneString(MaxLayoutBytes)
+	if got, compact := IndentRowJSONReport(fields, row, testCols); compact || !strings.Contains(string(got), "\n") {
+		t.Errorf("at the bound: compact %v, %.20q", compact, got)
+	}
+
+	fields, row = oneString(MaxLayoutBytes + 1)
+	if got, compact := IndentRowJSONReport(fields, row, testCols); !compact || string(got) != string(AppendRowJSON(nil, fields, row)) {
+		t.Errorf("over the bound: compact %v, %.20q", compact, got)
+	}
+
+	fields, row = deepJSON(10_000) // past the output bound
+	if _, compact := IndentRowJSONReport(fields, row, testCols); !compact {
+		t.Error("past the output bound: not reported compact")
+	}
+}
+
 func TestIndentRowJSONInputBound(t *testing.T) {
 	// Control at the bound: laid out (a long string goes on its own line).
 	fields, row := oneString(MaxLayoutBytes)

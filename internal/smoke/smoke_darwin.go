@@ -766,6 +766,7 @@ type exportResult struct {
 	CSVLines, NDJSONLines, GridLines int64
 	Status                           string
 	Err                              string
+	Replaced                         replacedResult
 }
 
 func exportFlow(s *ui.Shell, dir string) exportResult {
@@ -781,9 +782,9 @@ func exportFlow(s *ui.Shell, dir string) exportResult {
 		path := filepath.Join(dir, name)
 
 		onMain(func() {
-			src := app.ExportSource{Grid: s.Results.Current().Snapshot().Grid}
-			_, r.GridLines, _ = src.Grid.Size()
-			s.ExportTo(src, path, f, export.Options{})
+			src, _, _ := app.RunExportSource(s.Results.Current(), false)
+			_, r.GridLines, _ = s.Results.Current().Snapshot().Grid.Size()
+			s.ExportTo(src, path, f, export.Options{}, nil)
 		})
 		waitMain(loadTimeout, func() bool { return s.LastExport().Done && s.LastExport().Path == path })
 		onMain(func() {
@@ -807,6 +808,7 @@ func exportFlow(s *ui.Shell, dir string) exportResult {
 
 	r.CSVLines = countLines(exportOne("export.csv", export.CSV))
 	r.NDJSONLines = countLines(exportOne("export.ndjson", export.NDJSON))
+	r.Replaced = exportReplacedFlow(s, dir)
 
 	return r
 }
@@ -1303,6 +1305,7 @@ func exportChecks(rep *Report, r exportResult) {
 	rep.check("export-csv", r.CSVLines == r.GridLines+1, "%d CSV lines for %d grid lines (+ header)", r.CSVLines, r.GridLines)
 	rep.check("export-json", r.NDJSONLines == 5000 && strings.HasPrefix(r.Status, "✓ Exported") && r.Err == "",
 		"%d NDJSON lines; status %q %s", r.NDJSONLines, r.Status, r.Err)
+	exportReplacedChecks(rep, r.Replaced)
 }
 
 func planChecks(rep *Report, r planResult) {

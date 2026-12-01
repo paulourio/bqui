@@ -13,41 +13,32 @@ import (
 	"github.com/paulourio/bqui/internal/export"
 )
 
-// exportChoice is one entry of the Export submenu.
-type exportChoice struct {
-	title  string
-	format export.Format
-	opts   export.Options
-}
-
-var exportChoices = []exportChoice{
-	{"CSV…", export.CSV, export.Options{}},
-	{"CSV with JSON Cells…", export.CSV, export.Options{CSVNesting: export.CSVJSONCells}},
-	{"NDJSON…", export.NDJSON, export.Options{}},
-	{"Parquet…", export.Parquet, export.Options{}},
-}
+// exportSourceFunc returns what to export, the file name to suggest and,
+// for the results, how much of the result the export covers (nil for a
+// table, which exports whole).
+type exportSourceFunc func() (app.ExportSource, string, *app.Coverage)
 
 // exportMenu builds an Export submenu for a source; columnar formats are
 // offered only when the Storage Read API can serve the source.
-func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) appkit.MenuItem {
-	items := make([]appkit.MenuItem, 0, len(exportChoices))
+func (s *Shell) exportMenu(title string, src exportSourceFunc) appkit.MenuItem {
+	items := make([]appkit.MenuItem, 0, len(app.ExportChoices))
 
-	for _, c := range exportChoices {
-		if c.format.Columnar() && s.opts.Storage == nil {
+	for _, c := range app.ExportChoices {
+		if c.Format.Columnar() && s.opts.Storage == nil {
 			continue
 		}
 
-		items = append(items, appkit.MenuItem{Title: c.title, Run: func() {
-			source, name := src()
-			if source.Table == nil && source.Grid == nil {
+		items = append(items, appkit.MenuItem{Title: c.Label + "…", Run: func() {
+			source, name, cov := src()
+			if source.Table == nil && source.Grid == nil && source.Run == nil {
 				s.status("Nothing to export yet.")
 
 				return
 			}
 
-			path, ok := appkit.SaveFile("Export "+c.format.String(), name+"."+c.format.Ext())
+			path, ok := appkit.SaveFile("Export "+c.Format.String(), name+"."+c.Format.Ext())
 			if ok {
-				s.ExportTo(source, path, c.format, c.opts)
+				s.ExportTo(source, path, c.Format, c.Opts, cov)
 			}
 		}})
 	}
@@ -56,39 +47,27 @@ func (s *Shell) exportMenu(title string, src func() (app.ExportSource, string)) 
 }
 
 // resultsExportSource exports the current results (full destination table
-// when available, else the loaded grid).
-func (s *Shell) resultsExportSource() (app.ExportSource, string) {
-	r := s.Results.Current()
-	if r == nil {
-		return app.ExportSource{}, "results"
-	}
+// when available, else the loaded grid, held until the export ends).
+func (s *Shell) resultsExportSource() (app.ExportSource, string, *app.Coverage) {
+	src, name, cov := app.RunExportSource(s.Results.Current(), s.opts.Storage != nil)
 
-	snap := r.Snapshot()
-	src := app.ExportSource{Grid: snap.Grid}
-	name := "results"
-
-	if snap.ResultTable != nil && s.opts.Storage != nil {
-		src.Table = snap.ResultTable
-	}
-
-	if snap.Job != nil {
-		name = snap.Job.JobID
-	}
-
-	return src, name
+	return src, name, &cov
 }
 
 // tableExportSource exports a whole table from the explorer.
-func tableExportSource(info app.ObjectInfo) func() (app.ExportSource, string) {
-	return func() (app.ExportSource, string) {
+func tableExportSource(info app.ObjectInfo) exportSourceFunc {
+	return func() (app.ExportSource, string, *app.Coverage) {
 		ref := info.ObjectRef()
 
-		return app.ExportSource{Table: &ref}, info.ObjectRef().Table
+		return app.ExportSource{Table: &ref}, info.ObjectRef().Table, nil
 	}
 }
 
-// ExportTo runs an export and reports progress in the status bar.
-func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opts export.Options) {
+// ExportTo runs an export and reports progress in the status bar. cov,
+// for an export of the results, is how much of the result it covers: a
+// finished export of a sample says so in its status and in the results'
+// sample note (nil leaves the note alone).
+func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opts export.Options, cov *app.Coverage) {
 	if s.exportCancel != nil {
 		s.exportCancel()
 	}
@@ -106,6 +85,10 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 			s.exportCancel = nil
 			s.syncControls()
 			s.status("Export cancelled.")
+		case errors.Is(p.Err, app.ErrResultsClosed):
+			s.exportCancel = nil
+			s.syncControls()
+			s.status("✕ Export failed: the results were discarded; run the query again.")
 		case errors.Is(p.Err, app.ErrNoColumns):
 			s.exportCancel = nil
 			s.status("Nothing to export: the table has no columns.")
@@ -116,10 +99,26 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 		default:
 			s.exportCancel = nil
 			s.syncControls()
-			s.status(exportText("✓ Exported to "+path, p))
+			s.status(exportText("✓ Exported to "+path, p) + exportSampleSuffix(name, cov))
+			s.Results.sample.follow(name+" holds", cov)
 		}
 	})
 	s.syncControls()
+}
+
+// exportSampleSuffix is the status suffix of a finished export of a
+// sample of the result ("" when it holds every row or is not of the
+// results).
+func exportSampleSuffix(name string, cov *app.Coverage) string {
+	if cov == nil {
+		return ""
+	}
+
+	if note := app.SampleNote(name+" holds", *cov); note != "" {
+		return " · " + note
+	}
+
+	return ""
 }
 
 // LastExport returns the most recent export progress (smoke checks).

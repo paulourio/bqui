@@ -381,9 +381,8 @@ func (p *InspectorPane) valueMenu(item uint64) []appkit.MenuItem {
 // copyValue copies one value of the tree, whole (Display may be cut),
 // unless it is larger than a copy holds.
 func (p *InspectorPane) copyValue(v string) {
-	if len(v) > app.MaxCopyBytes {
-		p.s.notify("Nothing copied: the value is " + app.Bytes(int64(len(v))) + ", more than the " +
-			app.MaxCopyLabel + " a copy holds. Export the result to get all of it.")
+	if msg := app.ValueTooLarge(len(v)); msg != "" {
+		p.s.notify(msg)
 
 		return
 	}

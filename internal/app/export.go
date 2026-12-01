@@ -17,10 +17,65 @@ import (
 )
 
 // ExportSource is what to export: a table through the Storage Read API
-// (any format), or an in-memory grid (row formats only).
+// (any format), or a grid (row formats only). Run, when set, names the
+// grid by its run: Export holds the run (Run.Hold) for as long as it
+// reads, so the export finishes even when the run is replaced and
+// closed meanwhile. Grid alone suits grids nothing closes.
 type ExportSource struct {
 	Table *bq.TableRef
 	Grid  *results.Grid
+	Run   *Run
+}
+
+// Coverage tells how much of a result an export or copy of its loaded
+// rows covers: Loaded rows of Total (0: unknown). Sample is true when
+// rows remain that the copy or export does not hold.
+type Coverage struct {
+	Loaded, Total int64
+	Sample        bool
+}
+
+// RunExportSource returns how to export r's results, the file name to
+// suggest and how much of the result the export covers: the result
+// table through the Storage Read API when storage is available and the
+// run has one (all rows), else the grid's loaded rows, read under a hold
+// on r. A nil r gives an empty source.
+func RunExportSource(r *Run, storage bool) (ExportSource, string, Coverage) {
+	if r == nil {
+		return ExportSource{}, "results", Coverage{}
+	}
+
+	snap := r.Snapshot()
+	name := "results"
+
+	if snap.Job != nil {
+		name = snap.Job.JobID
+	}
+
+	if snap.ResultTable != nil && storage {
+		return ExportSource{Table: snap.ResultTable}, name, Coverage{Loaded: snap.TotalRows, Total: snap.TotalRows}
+	}
+
+	if snap.Grid == nil {
+		return ExportSource{}, name, Coverage{}
+	}
+
+	return ExportSource{Run: r}, name, SnapshotCoverage(snap)
+}
+
+// SnapshotCoverage is the coverage of a snapshot's loaded rows: a sample
+// while rows remain on the server or still load.
+func SnapshotCoverage(snap RunSnapshot) Coverage {
+	if snap.Grid == nil {
+		return Coverage{}
+	}
+
+	loaded, _, complete := snap.Grid.Size()
+
+	return Coverage{
+		Loaded: loaded, Total: snap.TotalRows,
+		Sample: snap.More || snap.LoadingMore || !complete || snap.TotalRows > loaded,
+	}
 }
 
 // ExportProgress reports an export (delivered on the UI thread).
@@ -55,12 +110,30 @@ const (
 
 // Export writes src to path in format f. It returns a cancel function;
 // progress is posted to the UI thread until a final update with Done set.
+// A src.Run is held before Export returns, so call it before anything
+// may close that run; when the run is already closed (or held too often)
+// the final update carries the Hold error and no file is written.
 func (rn *Runner) Export(src ExportSource, path string, f export.Format, opts export.Options, progress func(ExportProgress)) func() {
+	release := func() {}
+
+	if src.Run != nil {
+		rel, err := src.Run.Hold()
+		if err != nil {
+			p := ExportProgress{Path: path, Done: true, Err: err}
+			rn.opts.Post(func() { progress(p) })
+
+			return func() {}
+		}
+
+		release, src.Grid = rel, src.Run.Snapshot().Grid
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	ex := &exporter{rn: rn, src: src, path: path, format: f, opts: opts, progress: progress, started: time.Now()}
 
 	go func() {
 		err := ex.run(ctx)
+		release()
 		ex.mu.Lock()
 		p := ex.p
 		ex.mu.Unlock()

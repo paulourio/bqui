@@ -1,0 +1,227 @@
+package results
+
+import (
+	"context"
+	"iter"
+	"strings"
+)
+
+// CopyKind is a text form of a multi-line copy.
+type CopyKind int
+
+// Copy forms.
+const (
+	CopyTSV    CopyKind = iota // the header, then each line as displayed, tab-separated
+	CopyNDJSON                 // the rows behind the lines, one compact JSON object each
+)
+
+// CopyLimits bound a copy's text: Bytes of text and Lines output units
+// (TSV data lines, NDJSON rows). Zero or less means no limit.
+type CopyLimits struct{ Bytes, Lines int }
+
+// CutBy names the limit that ended a copy early.
+type CutBy int
+
+// Why a copy ended early.
+const (
+	CutNone  CutBy = iota // every line fit
+	CutBytes              // the next unit would cross CopyLimits.Bytes
+	CutLines              // CopyLimits.Lines units were copied and more remained
+)
+
+// CopyOut is a built copy.
+type CopyOut struct {
+	Text  string
+	Lines int   // output units in Text (TSV data lines; NDJSON rows)
+	Cut   CutBy // CutNone when every line fit
+	// Over > 0 when the first unit alone (a TSV line with the header, an
+	// NDJSON row with its newline) is larger than CopyLimits.Bytes: it
+	// holds that unit's size, and Text is "".
+	Over int
+}
+
+// copyCheckEvery is how many lines a copy builds between context checks.
+const copyCheckEvery = 256
+
+// CopyLines renders the grid lines from lines (ascending, as a table
+// selection gives them) as TSV or NDJSON. TSV is the column header and
+// then each line as the grid displays it (FormatCell, "null", blank
+// continuation cells); NDJSON is the logical rows behind the lines, each
+// once, in the order they first appear. The copy stops before a line or
+// row that would cross a limit, so it always ends on a whole unit, and
+// it checks ctx every 256 lines. Lines that cannot be read copy as
+// blank cells (TSV) or are skipped (NDJSON). Only the grid's own reads
+// cost memory beyond the text, which lim bounds.
+func CopyLines(ctx context.Context, g *Grid, kind CopyKind, lines iter.Seq[int64], lim CopyLimits) (CopyOut, error) {
+	c := copier{lim: lim}
+
+	if kind == CopyNDJSON {
+		c.ndjson(ctx, g, lines)
+	} else {
+		c.tsv(ctx, g, lines)
+	}
+
+	if c.err != nil {
+		return CopyOut{}, c.err
+	}
+
+	out := CopyOut{Lines: c.units, Cut: c.cut, Over: c.over}
+	if c.over == 0 {
+		out.Text = c.b.String()
+	}
+
+	return out, nil
+}
+
+type copier struct {
+	lim   CopyLimits
+	b     strings.Builder
+	units int
+	cut   CutBy
+	over  int
+	err   error
+	seen  int
+}
+
+// tick checks ctx every copyCheckEvery lines.
+func (c *copier) tick(ctx context.Context) bool {
+	c.seen++
+	if c.seen%copyCheckEvery == 0 {
+		c.err = ctx.Err()
+	}
+
+	return c.err == nil
+}
+
+// add appends one unit (with its prefix, written only before the first
+// unit) unless it would cross a limit; false stops the copy.
+func (c *copier) add(prefix, unit []byte) bool {
+	if c.lim.Lines > 0 && c.units >= c.lim.Lines {
+		c.cut = CutLines
+
+		return false
+	}
+
+	size := len(unit)
+	if c.units == 0 {
+		size += len(prefix)
+	}
+
+	if c.lim.Bytes > 0 && c.b.Len()+size > c.lim.Bytes {
+		if c.units == 0 {
+			c.over = size
+		} else {
+			c.cut = CutBytes
+		}
+
+		return false
+	}
+
+	if c.units == 0 {
+		c.b.Write(prefix)
+	}
+
+	c.b.Write(unit)
+	c.units++
+
+	return true
+}
+
+func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
+	cols := g.Columns()
+
+	var header []byte
+
+	for i, col := range cols {
+		if i > 0 {
+			header = append(header, '\t')
+		}
+
+		header = append(header, col.Name...)
+	}
+
+	header = append(header, '\n')
+
+	var (
+		cells []Cell
+		line  []byte
+	)
+
+	for l := range lines {
+		if !c.tick(ctx) {
+			return
+		}
+
+		cells = lineCells(g, l, len(cols), cells)
+		line = line[:0]
+
+		for i, col := range cols {
+			if i > 0 {
+				line = append(line, '\t')
+			}
+
+			switch cell := cells[i]; cell.Kind {
+			case Value:
+				line = append(line, FormatCell(col.Type, cell.V)...)
+			case Null:
+				line = append(line, "null"...)
+			case Blank:
+			}
+		}
+
+		line = append(line, '\n')
+
+		if !c.add(header, line) {
+			return
+		}
+	}
+}
+
+func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
+	var (
+		row  []byte
+		seen = make(map[int64]struct{})
+	)
+
+	for l := range lines {
+		if !c.tick(ctx) {
+			return
+		}
+
+		pos, err := g.Locate(l)
+		if err != nil {
+			continue
+		}
+
+		if _, dup := seen[pos.Row]; dup {
+			continue
+		}
+
+		values, err := g.Row(pos.Row)
+		if err != nil {
+			continue
+		}
+
+		row = append(AppendRowJSON(row[:0], g.Fields(), values), '\n')
+
+		if !c.add(nil, row) {
+			return
+		}
+
+		seen[pos.Row] = struct{}{}
+	}
+}
+
+// lineCells returns the first n cells of a visual line in dst (cells that
+// cannot be read are blank).
+func lineCells(g *Grid, line int64, n int, dst []Cell) []Cell {
+	dst, _, err := g.LineCells(line, dst)
+	if err != nil || len(dst) != n {
+		dst = dst[:0]
+		for range n {
+			dst = append(dst, Cell{Kind: Blank})
+		}
+	}
+
+	return dst
+}

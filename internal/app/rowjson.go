@@ -19,15 +19,21 @@ const (
 	RowJSONPlainBytes = 1 << 20
 )
 
-// MaxCopyBytes caps one copy to the pasteboard: Copy All as NDJSON stops
-// there, and a row copy larger than this is refused with a pointer to
-// Export, which streams to a file.
-const MaxCopyBytes = 16 << 20
+// Every copy to the pasteboard stops at MaxCopyBytes of text or
+// MaxCopyLines lines, whichever comes first, and says to use Export,
+// which streams to a file. The line cap counts the output units of a
+// multi-row copy (TSV grid lines, NDJSON rows); a single row or value
+// has only the byte cap, and one larger than it copies nothing.
+const (
+	MaxCopyBytes = 32 << 20
+	MaxCopyLines = 100_000
+)
 
 // Labels of the bounds above, as the notes name them.
 const (
 	rowJSONColorLabel = "64 KiB"
-	MaxCopyLabel      = "16 MiB"
+	MaxCopyLabel      = "32 MiB"
+	maxLayoutLabel    = "8 MiB" // results.MaxLayoutBytes
 )
 
 // JSONWidth reads [ui.results] json_width from the user file's [ui]
@@ -91,14 +97,20 @@ func tooLargeNote(size, lines int) string {
 	return about + ", too large to show here. The copy button copies all of it."
 }
 
-// RowCopy is a form a result row is copied in.
-type RowCopy int
+// CopyKind is what a copy takes and the form it puts it in.
+type CopyKind int
 
-// Row copy forms.
+// RowCopy names the row forms of CopyKind.
+type RowCopy = CopyKind
+
+// Copy kinds: three forms of one row, two of a line selection, one cell.
 const (
-	CopyRowJSON     RowCopy = iota // compact JSON on one line
-	CopyRowIndented                // laid-out JSON, as the inspector shows it
-	CopyRowValues                  // the value tree's "path<TAB>value" lines
+	CopyRowJSON     CopyKind = iota // a row as compact JSON on one line
+	CopyRowIndented                 // a row as laid-out JSON, as the inspector shows it
+	CopyRowValues                   // a row's value tree as "path<TAB>value" lines
+	CopyTSV                         // lines as displayed, with the header
+	CopyNDJSON                      // the rows behind lines, one compact JSON object each
+	CopyCell                        // one cell's whole value
 )
 
 // CopyRow returns what copying a row in form puts on the pasteboard, the
@@ -111,22 +123,27 @@ func CopyRow(form RowCopy, fields []results.Field, row []any, cols int) (text, m
 
 func copyRow(form RowCopy, fields []results.Field, row []any, cols, limit int, limitLabel string) (text, msg string) {
 	refuse := func(what string) (string, string) {
-		return "", "Nothing copied: the row's " + what + " more than the " + limitLabel +
-			" a copy holds. Export the result to get all of it."
+		return "", refusal("the row's "+what, limitLabel)
 	}
 
 	switch form {
 	case CopyRowValues:
-		text, cut := results.ValuesText(results.Tree(fields, row), limit)
-		if cut {
-			return refuse("values take")
+		tree := results.Tree(fields, row)
+		if size := results.ValuesSize(tree); size > limit {
+			return refuse("values take " + Bytes(int64(size)) + ",")
 		}
+
+		text, _ := results.ValuesText(tree, limit)
 
 		return text, ""
 	case CopyRowIndented:
-		laid := results.IndentRowJSON(fields, row, cols)
+		laid, compact := results.IndentRowJSONReport(fields, row, cols)
 		if len(laid) > limit {
 			return refuse("indented JSON is " + Bytes(int64(len(laid))) + ",")
+		}
+
+		if compact {
+			return string(laid), compactNote(len(laid))
 		}
 
 		return string(laid), ""
@@ -138,6 +155,17 @@ func copyRow(form RowCopy, fields []results.Field, row []any, cols, limit int, l
 
 		return string(compact), ""
 	}
+}
+
+// compactNote says an indented row copy is compact JSON instead, because
+// laying out size bytes of JSON is past what the layout handles.
+func compactNote(size int) string {
+	if size > results.MaxLayoutBytes {
+		return "Copied as compact JSON: the row is " + Bytes(int64(size)) + ", more than the " + maxLayoutLabel +
+			" the layout handles."
+	}
+
+	return "Copied as compact JSON: laid out, the row would be too large."
 }
 
 // WrapWords breaks s into lines of at most width bytes at spaces, for a

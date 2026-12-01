@@ -206,6 +206,11 @@ type Run struct {
 	// queried, if set, runs when the query has returned (before its rows
 	// load); set before the run starts.
 	queried func()
+
+	// Holds (hold.go), under mu: open readers, Close begun, the fetcher
+	// drained, and the results freed.
+	holds                   int
+	closing, drained, freed bool
 }
 
 // Snapshot returns the run's current state.
@@ -245,25 +250,32 @@ func (r *Run) Cancel() {
 	}
 }
 
-// Close releases the run's spill file. Call when the results are discarded.
+// Close discards the run's results: it cancels the run and, once no
+// reader holds them (Hold), deletes the spill file and releases the
+// grid's caches. Holds are refused from the start of Close. Safe to call
+// more than once.
 func (r *Run) Close() {
+	r.mu.Lock()
+	r.closing = true
+	r.mu.Unlock()
+
 	r.Cancel()
 	<-r.done
 	r.pager.wg.Wait() // the fetcher may still be appending to the spill file
 
+	// A release that came while the fetcher drained left the freeing to
+	// this point (drained was false), so the file was never deleted under
+	// a writer.
 	r.mu.Lock()
-	sp, g := r.spill, r.snap.Grid
-	r.spill = nil
+	r.drained = true
+	free := r.holds == 0 && !r.freed
+	if free {
+		r.freed = true
+	}
 	r.mu.Unlock()
 
-	if sp != nil {
-		_ = sp.Close()
-	}
-
-	// Return the grid's share of the shared cache budgets now rather than
-	// when the grid is collected.
-	if g != nil {
-		g.Release()
+	if free {
+		r.free()
 	}
 }
 

@@ -66,6 +66,10 @@ const textAlignmentNatural = int64(4)
 type TableOptions struct {
 	// Copy returns the text for ⌘C / Edit ▸ Copy given the selected rows.
 	Copy func(rows []int) string
+	// CopyAction, when set, handles ⌘C / Edit ▸ Copy instead of Copy:
+	// it reads the selection itself (Table.Selection), so a copy of many
+	// rows need not list them on the main thread.
+	CopyAction func()
 	// Menu builds the context menu for the clicked row and column (-1 if none).
 	Menu func(row int, column string) []MenuItem
 	// HeaderMenu, if set, builds the menu of a right-click on a column's
@@ -171,7 +175,9 @@ var (
 	gridTableClass = objc.LazyClass("BQUIGridTableView", "NSTableView", nil, func() []objc.Method {
 		return []objc.Method{
 			{Sel: "copy:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
-				if t, ok := tableByView.Get(self); ok && t.opts.Copy != nil {
+				if t, ok := tableByView.Get(self); ok && t.opts.CopyAction != nil {
+					t.opts.CopyAction()
+				} else if ok && t.opts.Copy != nil {
 					if s := t.opts.Copy(t.SelectedRows()); s != "" {
 						CopyToPasteboard(s)
 					}

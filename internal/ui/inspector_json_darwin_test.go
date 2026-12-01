@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -231,16 +232,16 @@ func TestInspectorCopyButton(t *testing.T) {
 
 // A slow copy that finishes after a newer one does not replace it.
 func TestCopyRowLaterNewestWins(t *testing.T) {
-	orig := buildRowCopy
-	buildRowCopy = func(form app.RowCopy, fields []results.Field, row []any, cols int) (string, string) {
-		if form == app.CopyRowJSON {
+	orig := buildCopy
+	buildCopy = func(ctx context.Context, req app.CopyRequest) app.CopyResult {
+		if req.Kind == app.CopyRowJSON {
 			time.Sleep(300 * time.Millisecond)
 		}
 
-		return orig(form, fields, row, cols)
+		return orig(ctx, req)
 	}
 
-	t.Cleanup(func() { buildRowCopy = orig })
+	t.Cleanup(func() { buildCopy = orig })
 
 	var notes []string
 

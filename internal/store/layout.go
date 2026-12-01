@@ -27,6 +27,10 @@ type Layout struct {
 	Key string `json:"key,omitempty"`
 	// Windows are in front-to-back order at quit.
 	Windows []WindowLayout `json:"windows,omitempty"`
+	// ExportFormat is the ID of the export format picked last from an
+	// Export Results menu (app.ExportChoices), shared by every window;
+	// "" before any pick.
+	ExportFormat string `json:"exportFormat,omitempty"`
 }
 
 // WindowLayout is one window's saved state.

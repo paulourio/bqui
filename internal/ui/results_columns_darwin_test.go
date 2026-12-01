@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,7 +161,8 @@ func TestResultsColumnStyles(t *testing.T) {
 		}
 
 		// Raw everywhere else: copies keep the value.
-		if got := p.copyLines([]int{0}); !strings.Contains(got, "\t1572864\t") {
+		copied := app.BuildCopy(context.Background(), app.CopyRequest{Kind: app.CopyTSV, Grid: p.grid, Lines: intLines([]int{0})})
+		if got := copied.Text; !strings.Contains(got, "\t1572864\t") {
 			t.Errorf("Copy Rows has %q", got)
 		}
 

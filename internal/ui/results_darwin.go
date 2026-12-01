@@ -3,8 +3,8 @@
 package ui
 
 import (
+	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +21,6 @@ const (
 	colPadding          = 18.0
 	statusInset         = 10.0
 	tickInterval        = 200 * time.Millisecond
-	maxCopyLines        = 100_000
 	colPrefix           = "c"
 	statusFontSize      = 11.0
 	defaultGridFontSize = 12.0
@@ -71,6 +70,9 @@ type ResultsPane struct {
 	// Column presentation (results_columns_darwin.go): the formats and
 	// alignment of the shown results' columns.
 	style columnStyles
+	// sample says when a Copy All or export holds only the loaded rows
+	// (sample_darwin.go).
+	sample *sampleNote
 }
 
 // newResultsPane builds a results pane whose deferred work goes through
@@ -80,7 +82,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.src = &gridSource{p: p}
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
-		Copy: p.copyLines, Menu: p.menu, OnDoubleClick: p.inspectLine,
+		CopyAction: func() { p.copySelected(app.CopyTSV, -1) }, Menu: p.menu, OnDoubleClick: p.inspectLine,
 		HeaderMenu: p.headerMenu,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
@@ -96,10 +98,11 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.empty = appkit.SecondaryLabel(runPlaceholder("⌘↩"))
 
 	p.Banner = appkit.NewBanner()
+	p.sample = newSampleNote(0)
 
-	// Status line, error banner (hidden unless something failed), grid.
-	// The stack drops hidden views from the layout.
-	top := appkit.VStack(6, statusInset, p.status, p.Banner.View)
+	// Status line, sample note and error banner (hidden unless they
+	// apply), grid. The stack drops hidden views from the layout.
+	top := appkit.VStack(6, statusInset, p.status, p.sample.View, p.Banner.View)
 	p.View = appkit.NewView()
 
 	for _, v := range []objc.ID{top, p.Table.Scroll} {
@@ -139,6 +142,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 	appkit.SetHidden(p.Table.Scroll, true)
 	appkit.SetHidden(p.empty, true)
 	p.Banner.Hide()
+	p.sample.Set("")
 	p.Update(r)
 }
 
@@ -207,6 +211,7 @@ func (p *ResultsPane) Reset() {
 	p.Table.Reload()
 	appkit.SetHidden(p.Table.Scroll, true)
 	p.Banner.Hide()
+	p.sample.Set("")
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
 }
@@ -461,20 +466,6 @@ func (p *ResultsPane) syncGutter() {
 	}
 }
 
-// lineCells returns the first n cells of a visual line in dst (cells that
-// cannot be read are blank).
-func lineCells(g *results.Grid, line int64, n int, dst []results.Cell) []results.Cell {
-	dst, _, err := g.LineCells(line, dst)
-	if err != nil || len(dst) != n {
-		dst = dst[:0]
-		for range n {
-			dst = append(dst, results.Cell{Kind: results.Blank})
-		}
-	}
-
-	return dst
-}
-
 // SetFontSize zooms the grid: its font, the row height and the gutter.
 func (p *ResultsPane) SetFontSize(size float64) {
 	p.Table.SetFontSize(size)
@@ -683,116 +674,27 @@ func (p *ResultsPane) InspectCell(line, col int) {
 	}
 }
 
-// copyLines renders selected visual lines as TSV, exactly as displayed.
-func (p *ResultsPane) copyLines(lines []int) string {
-	if p.grid == nil || len(lines) == 0 {
-		return ""
-	}
-
-	if len(lines) > maxCopyLines {
-		lines = lines[:maxCopyLines]
-	}
-
-	var b strings.Builder
-
-	for i, c := range p.cols {
-		if i > 0 {
-			b.WriteByte('\t')
-		}
-
-		b.WriteString(c.Name)
-	}
-
-	b.WriteByte('\n')
-
-	var cells []results.Cell
-
-	for _, line := range lines {
-		cells = lineCells(p.grid, int64(line), len(p.cols), cells)
-
-		for i, c := range p.cols {
-			if i > 0 {
-				b.WriteByte('\t')
-			}
-
-			switch cell := cells[i]; cell.Kind {
-			case results.Value:
-				b.WriteString(results.FormatCell(c.Type, cell.V))
-			case results.Null:
-				b.WriteString("null")
-			case results.Blank:
-			}
-		}
-
-		b.WriteByte('\n')
-	}
-
-	return b.String()
-}
-
-// copyNDJSON renders the logical rows behind the selected lines as NDJSON
-// (one compact JSON object per line).
-func (p *ResultsPane) copyNDJSON(lines []int) string {
-	if p.grid == nil {
-		return ""
-	}
-
-	var (
-		b    []byte
-		seen = make(map[int64]bool)
-	)
-
-	for _, line := range lines {
-		pos, err := p.grid.Locate(int64(line))
-		if err != nil || seen[pos.Row] {
-			continue
-		}
-
-		seen[pos.Row] = true
-
-		if row, err := p.grid.Row(pos.Row); err == nil {
-			b = results.AppendRowJSON(b, p.grid.Fields(), row)
-			b = append(b, '\n')
-		}
-	}
-
-	return string(b)
-}
-
-// lineRow returns the logical row behind visual line.
-func (p *ResultsPane) lineRow(line int) ([]any, bool) {
-	if p.grid == nil {
-		return nil, false
-	}
-
-	pos, err := p.grid.Locate(int64(line))
-	if err != nil {
-		return nil, false
-	}
-
-	row, err := p.grid.Row(pos.Row)
-
-	return row, err == nil
-}
-
-// copyRow copies the logical row behind line in form, built off the main
-// thread; a refused copy (past app.MaxCopyBytes) goes to Notify.
+// copyRow copies the logical row behind line in form; the row is read
+// and the text built off the main thread, and a refused copy (past
+// app.MaxCopyBytes) goes to Notify.
 func (p *ResultsPane) copyRow(form app.RowCopy, line int) {
-	if row, ok := p.lineRow(line); ok {
-		copyRowLater(p.post, p.Notify, form, p.grid.Fields(), row, p.jsonCols)
+	if p.grid == nil {
+		return
 	}
+
+	startCopy(p.post, p.Notify, copyJob{
+		run: p.run, req: app.CopyRequest{Kind: form, Grid: p.grid, Line: int64(line), Cols: p.jsonCols},
+	})
 }
 
-// rowCopyText is what copyRow copies for line, built at once (smoke).
-func (p *ResultsPane) rowCopyText(form app.RowCopy, line int) string {
-	row, ok := p.lineRow(line)
-	if !ok {
-		return ""
+// copyCell copies the whole value of the cell at (line, column index),
+// built off the main thread within the copy cap.
+func (p *ResultsPane) copyCell(line, col int) {
+	if p.grid == nil {
+		return
 	}
 
-	text, _ := app.CopyRow(form, p.grid.Fields(), row, p.jsonCols)
-
-	return text
+	startCopy(p.post, p.Notify, copyJob{run: p.run, req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: int64(line), Col: col}})
 }
 
 // SetJSONColumns sets Copy Row as Indented JSON's layout width
@@ -800,24 +702,46 @@ func (p *ResultsPane) rowCopyText(form app.RowCopy, line int) string {
 func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 
 // CopyText returns what a results context-menu item copies for line, with
-// lines selected (smoke checks); ok is false when the menu lacks it.
-func (p *ResultsPane) CopyText(title string, line int, lines []int) (string, bool) {
-	switch title {
-	case "Copy Row as JSON":
-		return p.rowCopyText(app.CopyRowJSON, line), p.hasMenuItem(line, title)
-	case "Copy Row as Indented JSON":
-		return p.rowCopyText(app.CopyRowIndented, line), p.hasMenuItem(line, title)
-	case "Copy Rows as NDJSON":
-		return p.copyNDJSON(lines), p.hasMenuItem(line, title)
+// lines selected, built at once with the current copy limits (smoke
+// checks); ok is false when the menu lacks it. The message is the one the
+// copy would show.
+func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg string, ok bool) {
+	if p.grid == nil {
+		return "", "", false
 	}
 
-	return "", false
+	req := app.CopyRequest{Grid: p.grid, Line: int64(line), Cols: p.jsonCols, Limits: copyLimits, Lines: intLines(lines)}
+
+	switch title {
+	case "Copy Rows":
+		req.Kind = app.CopyTSV
+	case "Copy Row as JSON":
+		req.Kind = app.CopyRowJSON
+	case "Copy Row as Indented JSON":
+		req.Kind = app.CopyRowIndented
+	case "Copy Rows as NDJSON":
+		req.Kind = app.CopyNDJSON
+	case "Copy All", "Copy All as NDJSON":
+		req = p.copyAllRequest(app.CopyTSV)
+		req.Limits = copyLimits
+
+		if title == "Copy All as NDJSON" {
+			req.Kind = app.CopyNDJSON
+		}
+	default:
+		return "", "", false
+	}
+
+	res := app.BuildCopy(context.Background(), req)
+
+	return res.Text, res.Msg, p.hasMenuItem(line, "", title)
 }
 
-// RunMenuItem runs the context-menu item titled title for line, as a
-// click on it would; false when the menu lacks it (smoke checks).
-func (p *ResultsPane) RunMenuItem(title string, line int) bool {
-	for _, it := range p.menu(line, "") {
+// RunMenuItem runs the context-menu item titled title for line and column
+// (a column ID, "" for none), as a click on it would; false when the menu
+// lacks it (smoke checks).
+func (p *ResultsPane) RunMenuItem(title string, line int, column string) bool {
+	for _, it := range p.menu(line, column) {
 		if it.Title == title && it.Run != nil {
 			it.Run()
 
@@ -828,8 +752,15 @@ func (p *ResultsPane) RunMenuItem(title string, line int) bool {
 	return false
 }
 
-func (p *ResultsPane) hasMenuItem(line int, title string) bool {
-	for _, it := range p.menu(line, "") {
+// SampleNote is the sample note under the status line ("" when hidden;
+// smoke checks).
+func (p *ResultsPane) SampleNote() string { return p.sample.Text() }
+
+// CopyBusy reports whether a copy is still being built (smoke checks).
+func (*ResultsPane) CopyBusy() bool { return copyBusy() }
+
+func (p *ResultsPane) hasMenuItem(line int, column, title string) bool {
+	for _, it := range p.menu(line, column) {
 		if it.Title == title {
 			return true
 		}
@@ -838,30 +769,28 @@ func (p *ResultsPane) hasMenuItem(line int, title string) bool {
 	return false
 }
 
+// menu is the grid's context menu. It reads no selection and formats no
+// value: the copy items read them when they run, off the main thread.
 func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 	if p.grid == nil || row < 0 {
 		return nil
 	}
 
-	lines := p.Table.SelectedRows()
-	if len(lines) == 0 || !slices.Contains(lines, row) {
-		lines = []int{row}
-	}
-
 	items := []appkit.MenuItem{
 		{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit},
 		{},
-		{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(p.copyLines(lines)) }},
+		{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { p.copySelected(app.CopyTSV, row) }},
 		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
 		{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
-		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { appkit.CopyToPasteboard(p.copyNDJSON(lines)) }},
+		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
+		{Title: "Copy All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
+		{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
 	}
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {
 		if cell, _, err := p.grid.Cell(int64(row), i); err == nil && cell.Kind == results.Value {
-			value := results.FormatValue(p.cols[i].Type, cell.V)
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(value) },
+				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { p.copyCell(row, i) },
 			})
 		}
 	}
