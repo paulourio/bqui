@@ -123,8 +123,8 @@ func (p *RunsPane) Reload() {
 
 			appkit.SetString(p.note, note)
 
-			if filter == "" && len(runs) > 0 {
-				p.s.rememberLastRun(file, runs[0])
+			if last, ok := app.LatestQueryRun(runs); filter == "" && ok {
+				p.s.rememberLastRun(file, last)
 			}
 
 			if p.onChange != nil {

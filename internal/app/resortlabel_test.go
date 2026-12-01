@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 func TestResortLabel(t *testing.T) {
@@ -44,5 +45,24 @@ func TestResortSummaries(t *testing.T) {
 	// Control: a user query keeps its SQL.
 	if got := (JobRow{SQL: "SELECT\n  1"}).Summary(); got != "SELECT 1" {
 		t.Errorf("plain Summary %q", got)
+	}
+}
+
+// TestLatestQueryRun skips server sorts' jobs: they are listed with the
+// query they re-sort but are not its runs.
+func TestLatestQueryRun(t *testing.T) {
+	resort := store.Run{JobID: "sort", SQL: ResortSQL(resortJob, resortTable("1"), resortTotal, true)}
+	query := store.Run{JobID: "query", SQL: "SELECT 1"}
+
+	if got, ok := LatestQueryRun([]store.Run{resort, query}); !ok || got.JobID != "query" {
+		t.Errorf("got %+v %v, want the query's run", got, ok)
+	}
+
+	if _, ok := LatestQueryRun([]store.Run{resort}); ok {
+		t.Error("only a sort job: offered it")
+	}
+
+	if got, _ := LatestQueryRun([]store.Run{query, resort}); got.JobID != "query" {
+		t.Errorf("control: newest is the query's run, got %+v", got)
 	}
 }

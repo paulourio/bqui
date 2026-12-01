@@ -1,6 +1,30 @@
 package app
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// IsResort reports whether sql is a server sort's query (ResortSQL).
+func IsResort(sql string) bool {
+	_, ok := ResortLabel(sql)
+
+	return ok
+}
+
+// LatestQueryRun is the newest of runs (newest first) that is the query's
+// own: a server sort's job is listed with the query it re-sorts, but its
+// rows are that query's in another order, not a run of it.
+func LatestQueryRun(runs []store.Run) (store.Run, bool) {
+	for _, r := range runs {
+		if !IsResort(r.SQL) {
+			return r, true
+		}
+	}
+
+	return store.Run{}, false
+}
 
 // ResortLabel reads the comment line of a re-sort job's SQL: "Re-sort of
 // <job id> by <column> ▲" (▼ descending). It reads at most 256 bytes;
