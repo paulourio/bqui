@@ -30,6 +30,8 @@ type CopyRequest struct {
 	Row    []any
 	// Cols is the indented form's layout width ([ui.results] json_width).
 	Cols int
+	// Schema is what a CopySchema copies.
+	Schema *SchemaCopy
 	// Limits bounds the copy; a zero field takes MaxCopyBytes or
 	// MaxCopyLines.
 	Limits results.CopyLimits
@@ -77,6 +79,8 @@ func BuildCopy(ctx context.Context, req CopyRequest) CopyResult {
 		res = buildLines(ctx, req, lim, bytesLabel)
 	case CopyCell:
 		res = buildCell(req, lim.Bytes, bytesLabel)
+	case CopySchema:
+		res = buildSchema(ctx, req, lim.Bytes, bytesLabel)
 	default:
 		fields, row, ok := req.Fields, req.Row, req.Row != nil
 		if !ok && req.Grid != nil {
@@ -157,6 +161,12 @@ func copyCutNote(n int, units, limit string) string {
 // followed by a comma ("the value is 40.2 MiB,").
 func refusal(what, limitLabel string) string {
 	return "Nothing copied: " + what + " more than the " + limitLabel + " a copy holds. Export the result to get all of it."
+}
+
+// wholeRefusal says why nothing was copied of a text that is one unit
+// and has no Export: what is the thing ("the schema of p.d.t is").
+func wholeRefusal(what, limitLabel string) string {
+	return "Nothing copied: " + what + " more than the " + limitLabel + " a copy holds."
 }
 
 // ValueTooLarge is the refusal for a single value of size bytes past

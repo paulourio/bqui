@@ -103,7 +103,8 @@ type CopyKind int
 // RowCopy names the row forms of CopyKind.
 type RowCopy = CopyKind
 
-// Copy kinds: three forms of one row, two of a line selection, one cell.
+// Copy kinds: three forms of one row, two of a line selection, one
+// cell, and a schema.
 const (
 	CopyRowJSON     CopyKind = iota // a row as compact JSON on one line
 	CopyRowIndented                 // a row as laid-out JSON, as the inspector shows it
@@ -111,6 +112,7 @@ const (
 	CopyTSV                         // lines as displayed, with the header
 	CopyNDJSON                      // the rows behind lines, one compact JSON object each
 	CopyCell                        // one cell's whole value
+	CopySchema                      // a table's schema, or one field, as BigQuery API JSON
 )
 
 // CopyRow returns what copying a row in form puts on the pasteboard, the

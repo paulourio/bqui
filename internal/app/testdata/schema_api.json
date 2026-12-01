@@ -1,0 +1,82 @@
+[
+  {
+    "defaultValueExpression": "GENERATE_UUID()",
+    "description": "Row key <b> & \"q\" \\ \n\t end",
+    "mode": "REQUIRED",
+    "name": "id",
+    "type": "INTEGER"
+  },
+  {
+    "collation": "und:ci",
+    "description": "Descrição com acentuação: ção, é, ü; ctl \u001f",
+    "maxLength": "10",
+    "mode": "NULLABLE",
+    "name": "nome",
+    "policyTags": {
+      "names": [
+        "projects/p/locations/us/taxonomies/1/policyTags/2"
+      ]
+    },
+    "type": "STRING"
+  },
+  {
+    "name": "amount",
+    "precision": "10",
+    "roundingMode": "ROUND_HALF_EVEN",
+    "scale": "2",
+    "type": "NUMERIC"
+  },
+  {
+    "name": "span",
+    "rangeElementType": {
+      "type": "DATE"
+    },
+    "type": "RANGE"
+  },
+  {
+    "name": "ts",
+    "timestampPrecision": "12",
+    "type": "TIMESTAMP"
+  },
+  {
+    "fields": [
+      {
+        "fields": [
+          {
+            "fields": [
+              {
+                "name": "leaf",
+                "precision": "40",
+                "scale": "5",
+                "type": "BIGNUMERIC"
+              },
+              {
+                "mode": "REQUIRED",
+                "name": "flag",
+                "type": "BOOLEAN"
+              }
+            ],
+            "mode": "REPEATED",
+            "name": "inner",
+            "type": "RECORD"
+          },
+          {
+            "name": "note",
+            "type": "STRING"
+          }
+        ],
+        "mode": "REQUIRED",
+        "name": "middle",
+        "type": "RECORD"
+      },
+      {
+        "mode": "REPEATED",
+        "name": "tags",
+        "type": "STRING"
+      }
+    ],
+    "mode": "REPEATED",
+    "name": "outer",
+    "type": "RECORD"
+  }
+]
