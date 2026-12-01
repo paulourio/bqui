@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"google.golang.org/api/bigquery/v2"
@@ -26,23 +25,17 @@ func TableLoaded(t *bigquery.Table) func(context.Context) (*bigquery.Table, erro
 
 // SchemaJSON returns v, a []*bigquery.TableFieldSchema or a
 // *bigquery.TableFieldSchema, as `bq show --schema --format=prettyjson`
-// prints it: every field the API returned, keys sorted, two-space
+// prints it: every field the client library knows, keys sorted, two-space
 // indents, and <, > and & not escaped (bq_utils.py prints with
 // json.dumps(obj, sort_keys=True, indent=2)). Non-ASCII text stays
 // UTF-8 where bq writes \u escapes. There is no trailing newline.
+//
+// The generated marshalers keep every field the vendored
+// google.golang.org/api type knows and holds a non-zero value (a field
+// newer than the library, or a zero int such as "scale": "0", is
+// dropped); the value is decoded and encoded again, because they escape
+// HTML characters and do not indent.
 func SchemaJSON(v any) (string, error) {
-	return schemaJSON(v, -1)
-}
-
-// errSchemaTooLarge stops an encoding that passed its limit.
-var errSchemaTooLarge = errors.New("schema JSON over the limit")
-
-// schemaJSON encodes v as SchemaJSON does, failing with
-// errSchemaTooLarge once the text passes limit bytes (limit < 0: no
-// limit). The generated marshalers keep every API field set and drop
-// the zero ones; the value is decoded and encoded again, because they
-// escape HTML characters and do not indent.
-func schemaJSON(v any, limit int) (string, error) {
 	if fs, ok := v.([]*bigquery.TableFieldSchema); ok && fs == nil {
 		v = []*bigquery.TableFieldSchema{} // [] as bq prints it, not null
 	}
@@ -60,12 +53,9 @@ func schemaJSON(v any, limit int) (string, error) {
 		return "", err
 	}
 
-	w := &capWriter{limit: limit}
-	if limit >= 0 {
-		w.limit = limit + 1 // the encoder's trailing newline
-	}
+	var buf bytes.Buffer
 
-	enc := json.NewEncoder(w)
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 
@@ -73,22 +63,7 @@ func schemaJSON(v any, limit int) (string, error) {
 		return "", err
 	}
 
-	return strings.TrimSuffix(w.buf.String(), "\n"), nil
-}
-
-// capWriter is a buffer that refuses to grow past limit bytes (limit <
-// 0: no limit), so an encoding over the copy cap stops there.
-type capWriter struct {
-	buf   bytes.Buffer
-	limit int
-}
-
-func (w *capWriter) Write(p []byte) (int, error) {
-	if w.limit >= 0 && w.buf.Len()+len(p) > w.limit {
-		return 0, errSchemaTooLarge
-	}
-
-	return w.buf.Write(p)
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 // SchemaFieldAt returns the field at path in fields, matching each
@@ -121,9 +96,10 @@ func SchemaFieldAt(fields []*bigquery.TableFieldSchema, path []string) *bigquery
 // Path, as SchemaJSON prints it. The text is one unit: past limit bytes
 // nothing is copied and the message names limitLabel. The table is the
 // tables.get reply, already in memory and bounded by BigQuery (10,000
-// columns, 15 nesting levels); the encoding stops at the limit, so its
-// peak memory is about three times the schema's JSON up to the limit.
-// It loads and encodes, so call it off the main thread.
+// columns, 15 nesting levels), and that reply bounds the work: the text
+// is encoded whole, then checked against the limit, and encoding
+// allocates about 27 times the text (73 MB for a 10,000-column schema
+// of 2.7 MB). It loads and encodes, so call it off the main thread.
 func buildSchema(ctx context.Context, req CopyRequest, limit int, limitLabel string) CopyResult {
 	sc := req.Schema
 	if sc == nil || sc.Load == nil {
@@ -161,13 +137,13 @@ func buildSchema(ctx context.Context, req CopyRequest, limit int, limitLabel str
 		return CopyResult{}
 	}
 
-	text, err := schemaJSON(v, limit)
+	text, err := SchemaJSON(v)
 
 	switch {
-	case errors.Is(err, errSchemaTooLarge):
-		return CopyResult{Msg: wholeRefusal(what+" is", limitLabel)}
 	case err != nil:
 		return CopyResult{Msg: "Nothing copied: " + err.Error()}
+	case len(text) > limit:
+		return CopyResult{Msg: wholeRefusal(what+" is", limitLabel)}
 	}
 
 	return CopyResult{Text: text}
