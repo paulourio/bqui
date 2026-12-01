@@ -21,6 +21,13 @@ import (
 func valueRun(t *testing.T, n int, nulls ...int) *app.Run {
 	t.Helper()
 
+	return valueRunSQL(t, "SELECT v, s FROM t", n, nulls...)
+}
+
+// valueRunSQL is valueRun's result for a run that sent sql.
+func valueRunSQL(t *testing.T, sql string, n int, nulls ...int) *app.Run {
+	t.Helper()
+
 	fields := []*bigquery.TableFieldSchema{{Name: "v", Type: "FLOAT"}, {Name: "s", Type: "STRING"}}
 
 	isNull := map[int]bool{}
@@ -44,7 +51,7 @@ func valueRun(t *testing.T, n int, nulls ...int) *app.Run {
 		Post:     func(fn func()) { fn() },
 		SpillDir: t.TempDir(),
 	})
-	run := runner.Start(bq.QueryRequest{SQL: "SELECT * FROM t"})
+	run := runner.Start(bq.QueryRequest{SQL: sql})
 	<-run.Done()
 
 	t.Cleanup(run.Close)

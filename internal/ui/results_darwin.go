@@ -349,6 +349,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 		p.cols = p.grid.Columns()
 		p.fontSize = p.Table.FontSize()
 		appkit.SetHidden(p.Table.Scroll, false)
+		p.startQueryOrder()
 	}
 
 	if p.grid != nil {

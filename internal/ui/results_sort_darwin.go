@@ -41,6 +41,8 @@ type resultSort struct {
 	jobKey  results.SortKey // job's order
 	jobSnap app.RunSnapshot // job's last snapshot
 	base    *results.Grid   // the query's grid while job's shows (nil: not shown)
+
+	query []queryKey // the query's own order (results_queryorder_darwin.go)
 }
 
 // gridLine maps a table line to the grid line it shows.
@@ -158,9 +160,20 @@ func sortable(t app.Tier) bool { return t.Kind != app.TierNone }
 
 // sortClicked handles a click on a sortable column title.
 func (p *ResultsPane) sortClicked(column string) {
-	if i, ok := columnIndex(column); ok {
-		p.requestSort(results.NextSort(p.sortTarget(), i))
+	i, ok := columnIndex(column)
+	if !ok {
+		return
 	}
+
+	cur := p.sortTarget()
+	next := results.NextSort(cur, i)
+
+	// Showing the query's own order: its primary column turns around.
+	if q := p.sort.query; !cur.On && len(q) > 0 && q[0].col == i {
+		next = results.SortBy(i, !q[0].desc)
+	}
+
+	p.requestSort(next)
 }
 
 // sortTarget is the order the next click starts from: the one asked for
@@ -320,7 +333,7 @@ func (p *ResultsPane) dropSort() {
 // syncSortIndicators shows the sort's ▲/▼ in its column's title.
 func (p *ResultsPane) syncSortIndicators() {
 	if !p.sort.key.On {
-		p.Table.SetSortIndicators(nil, "")
+		p.Table.SetSortIndicators(p.queryIndicators()) // the query's own order, if any
 
 		return
 	}
