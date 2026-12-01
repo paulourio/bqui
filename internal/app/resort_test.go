@@ -186,3 +186,29 @@ func TestResortFailures(t *testing.T) {
 		t.Errorf("cancelled: %v", err)
 	}
 }
+
+// TestPrepareResort returns the sort query without starting it: the job's
+// location, the billing project, the byte limit and the query's labels.
+func TestPrepareResort(t *testing.T) {
+	rn, _ := resortRunner(t, 100)
+	labels := map[string]string{"team": "data"}
+
+	q, err := rn.PrepareResort(context.Background(), ResortRequest{
+		Job: resortJob, Table: resortTable("100"), Col: resortTotal, Desc: true,
+		Project: "billing", MaxBytesBilled: 1 << 40, Labels: labels,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if q.Project != "billing" || q.Location != "US" || q.MaxBytesBilled != 1<<40 || q.Labels["team"] != "data" ||
+		!q.RequireJob || q.DryRun || !strings.HasSuffix(q.SQL, "ORDER BY `total` DESC") {
+		t.Errorf("prepared %+v", q)
+	}
+
+	if _, err := rn.PrepareResort(context.Background(), ResortRequest{
+		Job: resortJob, Table: resortTable("100"), Col: resortTotal, MaxBytesBilled: 1,
+	}); err == nil {
+		t.Error("over the byte limit: no error")
+	}
+}

@@ -87,39 +87,57 @@ type ResortRequest struct {
 	Table          bq.TableRef // the job's result table
 	Col            results.Column
 	Desc           bool
-	Project        string // billing project
-	MaxBytesBilled int64  // 0: none
+	Project        string            // billing project
+	MaxBytesBilled int64             // 0: none
+	Labels         map[string]string // the query's job labels (bqlang config)
 	// Confirm is asked, off the main thread, when the estimate reaches
 	// ResortConfirmBytes; false declines.
 	Confirm func(billed int64) bool
 }
 
-// Resort dry-runs the sort query, refuses it over the byte limit, asks
-// Confirm from ResortConfirmBytes on, then starts it as a normal run.
-// Call it off the main thread: the dry run waits on BigQuery.
-func (rn *Runner) Resort(ctx context.Context, req ResortRequest) (*Run, error) {
+// PrepareResort dry-runs the sort query, refuses it over the byte limit
+// and asks Confirm from ResortConfirmBytes on; it returns the query to
+// Start. Call it off the main thread: the dry run waits on BigQuery.
+func (rn *Runner) PrepareResort(ctx context.Context, req ResortRequest) (bq.QueryRequest, error) {
 	sql := ResortSQL(req.Job, req.Table, req.Col, req.Desc)
-	q := bq.QueryRequest{SQL: sql, Project: req.Project, Location: req.Job.Location, MaxBytesBilled: req.MaxBytesBilled}
+	q := bq.QueryRequest{
+		SQL: sql, Project: req.Project, Location: req.Job.Location, MaxBytesBilled: req.MaxBytesBilled, Labels: req.Labels,
+	}
 
 	dry := q
 	dry.DryRun = true
 
 	est, err := rn.opts.Backend.Query(ctx, dry)
 	if err != nil {
-		return nil, resortError(err)
+		return bq.QueryRequest{}, resortError(err)
 	}
 
 	billed := max(est.BytesBilled, est.BytesProc)
 
 	if req.MaxBytesBilled > 0 && billed > req.MaxBytesBilled {
-		return nil, fmt.Errorf("sorting on the server would bill about %s, over the limit of %s", Bytes(billed), Bytes(req.MaxBytesBilled))
+		return bq.QueryRequest{}, fmt.Errorf("sorting on the server would bill about %s, over the limit of %s",
+			Bytes(billed), Bytes(req.MaxBytesBilled))
 	}
 
 	if billed >= ResortConfirmBytes && (req.Confirm == nil || !req.Confirm(billed)) {
-		return nil, ErrResortDeclined
+		return bq.QueryRequest{}, ErrResortDeclined
+	}
+
+	if err := ctx.Err(); err != nil {
+		return bq.QueryRequest{}, err // cancelled while asking
 	}
 
 	q.RequireJob = true
+
+	return q, nil
+}
+
+// Resort is PrepareResort, then Start: the sort job as a normal run.
+func (rn *Runner) Resort(ctx context.Context, req ResortRequest) (*Run, error) {
+	q, err := rn.PrepareResort(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 
 	return rn.Start(q), nil
 }
