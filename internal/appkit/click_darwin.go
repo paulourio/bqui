@@ -32,6 +32,9 @@ func ClickRow(t *Table, row int, col string, clicks int, flags uint64) (tracked 
 
 // ClickItem clicks the middle of item's row in outline o, as ClickRow
 // does on a table; nothing happens if the item has no row (folded away).
+// A plain click on an outline whose rows drag (DragText) reports false:
+// its drag check reads the real mouse button, which is up, and leaves
+// the queued mouse-up.
 func ClickItem(o *Outline, item uint64, clicks int, flags uint64) (tracked bool) {
 	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
 	if row < 0 {
@@ -76,4 +79,16 @@ func clickMiddle(view objc.ID, r Rect, clicks int, flags uint64) (tracked bool) 
 		mouseUpMask, objc.Msg(objc.Cls("NSDate"), "distantPast"), objc.String("kCFRunLoopDefaultMode"), true)
 
 	return left == objc.Nil
+}
+
+// DragString is the text a drag of item out of outline o carries ("" when
+// the item is not draggable), asked of the data source as AppKit asks it
+// when a drag starts.
+func DragString(o *Outline, item uint64) string {
+	w := objc.Msg(objc.Msg(o.View, "dataSource"), "outlineView:pasteboardWriterForItem:", o.View, objc.Number(item))
+	if w == objc.Nil {
+		return ""
+	}
+
+	return objc.GoString(w)
 }

@@ -109,6 +109,10 @@ type OutlineOptions struct {
 	// selection). It runs inside mouseDown:, so a handler that rebuilds
 	// views defers that work.
 	OnCommandClick func(item uint64) bool
+	// DragText makes rows drag sources: an item drags its text as a
+	// plain string, which the editor drops at the pointer; "" leaves the
+	// item undraggable.
+	DragText func(item uint64) string
 	// PersistentSelection draws the selection as a rounded accent-tinted
 	// fill that looks the same whether or not the outline has focus, so
 	// the sidebar trees keep showing the item in use (the open query, the
@@ -242,6 +246,7 @@ const (
 	monoFontSize                       = 11.0
 	notificationObjectKeyString        = "NSObject"
 	cellPad                            = 3.0
+	dragOperationCopy           uint64 = 1 // NSDragOperationCopy
 )
 
 var (
@@ -337,6 +342,7 @@ func outlineMethods() []objc.Method {
 			return o.viewFor(ov, col, objc.Uint64(item))
 		}},
 		{Sel: "outlineView:rowViewForItem:", Fn: outlineRowView},
+		{Sel: "outlineView:pasteboardWriterForItem:", Fn: outlinePasteboardWriter},
 		{Sel: "outlineViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
@@ -405,6 +411,24 @@ func (o *Outline) commandClick(event objc.ID) bool {
 	o.commandClicked = item
 
 	return true
+}
+
+// outlinePasteboardWriter is outlineView:pasteboardWriterForItem:: the
+// item's DragText as an NSString, or nil (not draggable).
+func outlinePasteboardWriter(self objc.ID, _ objc.SEL, _, item objc.ID) objc.ID {
+	defer enterDelegate()()
+
+	o, ok := outlines.Get(self)
+	if !ok || o.opts.DragText == nil {
+		return objc.Nil
+	}
+
+	text := o.opts.DragText(objc.Uint64(item))
+	if text == "" {
+		return objc.Nil
+	}
+
+	return objc.String(text) // autoreleased; NSString is an NSPasteboardWriting
 }
 
 // later runs fn on the next turn of the main loop if o's view still
@@ -480,6 +504,13 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 			}
 		}))
 		objc.Msg(o.View, "setDoubleAction:", objc.Sel(objc.ActionSelector))
+	}
+
+	if opts.DragText != nil {
+		// Copy, never move: the tree keeps its rows. Drops in the editor
+		// are local, drops in other apps are not.
+		objc.Msg(o.View, "setDraggingSourceOperationMask:forLocal:", dragOperationCopy, true)
+		objc.Msg(o.View, "setDraggingSourceOperationMask:forLocal:", dragOperationCopy, false)
 	}
 
 	if opts.Menu != nil {

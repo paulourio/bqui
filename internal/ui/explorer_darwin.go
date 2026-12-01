@@ -48,6 +48,8 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 		OnDoubleClick: p.onDoubleClick,
 		Menu:          p.menu,
 		Copy:          p.copyText,
+		// A row drags what it copies: its SQL reference.
+		DragText: p.copyText,
 		OnCommandClick: func(id uint64) bool {
 			info, ok := p.Model.Info(id)
 

@@ -159,6 +159,7 @@ type EditorPane struct {
 	markProbe chan json.RawMessage
 	undoProbe chan json.RawMessage
 	keyProbe  chan json.RawMessage
+	dropProbe chan json.RawMessage
 
 	// compose runs the Compose boxes; composeProbe receives the page's
 	// reports to smoke checks.
@@ -188,7 +189,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -737,6 +738,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.undoProbe, params)
 	case "keyProbe":
 		deliverProbe(p.keyProbe, params)
+	case "dropProbe":
+		deliverProbe(p.dropProbe, params)
 	case "runMarkCleared":
 		p.onRunMarkCleared(params)
 	case "runMarkPlaced":
@@ -933,18 +936,27 @@ func deliverProbe(ch chan json.RawMessage, params json.RawMessage) {
 // undoes twice, reporting the text at each step (smoke checks). Call from
 // a worker goroutine.
 func (p *EditorPane) ProbeUndo(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("undoProbe", p.undoProbe, timeout)
+	return p.probe("undoProbe", nil, p.undoProbe, timeout)
 }
 
 // ProbeKeys reports how many ⌘Z key presses reached the page (smoke
 // checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("keyProbe", p.keyProbe, timeout)
+	return p.probe("keyProbe", nil, p.keyProbe, timeout)
 }
 
-// probe sends an app message and waits for the page's report on ch.
-func (p *EditorPane) probe(method string, ch chan json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
-	p.opts.Post(func() { _ = p.Bridge.SendApp(method, nil) })
+// ProbeDrop drops each text on the page after "FROM " in a fixed query,
+// as plain text the way a drag from the explorer arrives ("" drops no
+// text, like a file), with the drop limit lowered to maxChars, and
+// reports what each drop made (tests). Call from a worker goroutine.
+func (p *EditorPane) ProbeDrop(maxChars int, texts []string, timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("dropProbe", map[string]any{"max": maxChars, "drops": texts}, p.dropProbe, timeout)
+}
+
+// probe sends an app message with params and waits for the page's
+// report on ch.
+func (p *EditorPane) probe(method string, params any, ch chan json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
+	p.opts.Post(func() { _ = p.Bridge.SendApp(method, params) })
 
 	select {
 	case r := <-ch:
@@ -963,7 +975,7 @@ func (p *EditorPane) ClearRunMark() { _ = p.Bridge.SendApp("runMarkClear", nil) 
 // ProbeRunMark reports the run mark's lines, its classes and the run
 // error markers (smoke checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeRunMark(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("runMarkProbe", p.markProbe, timeout)
+	return p.probe("runMarkProbe", nil, p.markProbe, timeout)
 }
 
 // SetKeybindings replaces the keybindings.json rules the editor applies

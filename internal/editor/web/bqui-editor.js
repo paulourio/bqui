@@ -19,6 +19,9 @@
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
   var RUN_MARKER_OWNER = 'bqui-run';
+  // The longest text a drop inserts: a query file's limit
+  // (store.MaxQueryBytes), counted in characters.
+  var MAX_DROP_CHARS = 16 << 20;
   // Inputs of Monaco's widgets, which keep their own undo (Edit menu).
   var EDITOR_WIDGET_INPUTS = '.find-widget, .rename-box, .quick-input-widget';
 
@@ -334,6 +337,58 @@
     if (list.length) state.kbRules = monaco.editor.addKeybindingRules(list);
   }
 
+  // installDrop makes drops of plain text on the editor insert it at the
+  // drop point as one undoable edit: the sidebar trees drag an object's
+  // SQL reference this way, and other apps' text drags arrive the same
+  // way. A dotted caret marks the drop point while dragging. Every drop
+  // is taken, text or not, so a dropped file never navigates the page
+  // away from the editor. Text longer than MAX_DROP_CHARS (the query file
+  // limit) is refused with a warning.
+  function installDrop(ed, node) {
+    var caret = ed.createDecorationsCollection();
+    function hasText(e) {
+      var types = (e.dataTransfer && e.dataTransfer.types) || [];
+      return Array.prototype.indexOf.call(types, 'text/plain') >= 0;
+    }
+    function writable() { return !ed.getOption(monaco.editor.EditorOption.readOnly); }
+    function dropPosition(e) {
+      var t = ed.getTargetAtClientPoint(e.clientX, e.clientY);
+      return (t && t.position) || null;
+    }
+    node.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var pos = hasText(e) && writable() ? dropPosition(e) : null;
+      e.dataTransfer.dropEffect = pos ? 'copy' : 'none';
+      caret.set(pos ? [{ range: monaco.Range.fromPositions(pos), options: { description: 'bqui-drop', className: 'dnd-target', showIfCollapsed: true } }] : []);
+    }, true);
+    node.addEventListener('dragleave', function (e) {
+      if (!node.contains(e.relatedTarget)) caret.clear();
+    }, true);
+    node.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      caret.clear();
+      var pos = hasText(e) && writable() ? dropPosition(e) : null;
+      if (!pos) return;
+      var text = e.dataTransfer.getData('text/plain');
+      if (!text) return;
+      var max = state.maxDropChars || MAX_DROP_CHARS;
+      if (text.length > max) {
+        console.warn('drop refused: ' + text.length + ' characters, more than the ' + max + ' a query holds');
+        return;
+      }
+      ed.pushUndoStop();
+      ed.executeEdits('bqui-drop', [{ range: monaco.Range.fromPositions(pos), text: text, forceMoveMarkers: true }]);
+      ed.pushUndoStop();
+      ed.focus();
+    }, true);
+    // Drops beside the editor (padding, margins) must not navigate either.
+    ['dragover', 'drop'].forEach(function (type) {
+      window.addEventListener(type, function (e) { e.preventDefault(); });
+    });
+  }
+
   // setValueKeepingUndo replaces a model's text unless it is unchanged.
   function setValueKeepingUndo(model, text) {
     if (model.getValue() !== text) model.setValue(text);
@@ -459,6 +514,9 @@
         break;
       case 'keyProbe':
         app('keyProbe', { cmdZ: state.cmdZ || 0 });
+        break;
+      case 'dropProbe':
+        window.bqui.dropProbe(p);
         break;
       case 'stats':
         // The snapshot is taken before this reply is counted.
@@ -670,6 +728,38 @@
         out.undo2 = model.getValue();
         app('undoProbe', out);
       }, 800);
+    },
+    // dropProbe drops each of p.drops on a fixed query, after "FROM ", as
+    // a native drag arrives in the page (drag events whose DataTransfer
+    // holds the drop's text as text/plain, or no data when it has none),
+    // with the drop limit lowered to p.max, and reports per drop the text
+    // that results and whether the page took the drop (tests).
+    dropProbe: function (p) {
+      var ed = state.editor, model = ed.getModel();
+      state.maxDropChars = p.max || 0;
+      var out = [];
+      (p.drops || []).forEach(function (text) {
+        model.setValue('SELECT *\nFROM \nLIMIT 1');
+        ed.revealLine(2);
+        var vis = ed.getScrolledVisiblePosition({ lineNumber: 2, column: 6 });
+        var box = ed.getDomNode().getBoundingClientRect();
+        var x = box.left + vis.left + 1, y = box.top + vis.top + vis.height / 2;
+        var target = document.elementFromPoint(x, y);
+        var r = { target: target ? String(target.className) : '' };
+        try {
+          var dt = new DataTransfer();
+          if (text) dt.setData('text/plain', text);
+          ['dragenter', 'dragover', 'drop'].forEach(function (type) {
+            r.taken = !target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+          });
+        } catch (err) {
+          r.error = String(err);
+        }
+        r.text = model.getValue();
+        out.push(r);
+      });
+      state.maxDropChars = 0;
+      app('dropProbe', { drops: out });
     },
     // selfTest is used by the smoke harness: it exercises completion, markers
     // and semantic tokens end to end and reports what Monaco actually shows.
@@ -1033,8 +1123,12 @@
       padding: { top: 8 },
       renderLineHighlight: 'all',
       glyphMargin: true,
+      // Drops are handled below (installDrop): Monaco's inserts its text
+      // as a snippet, which the standalone editor leaves as a literal "$0".
+      dropIntoEditor: { enabled: false },
     });
     state.editor = ed;
+    installDrop(ed, document.getElementById('editor'));
 
     // ⌘-scroll zooms the editor's text: Go owns the zoom level, so the
     // distance goes there instead of to Monaco (its mouseWheelZoom stays

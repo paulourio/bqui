@@ -79,7 +79,9 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		// the tree has focus; afterwards the open query is selected.
 		OnBlur: p.selectCurrent,
 		Copy:   p.copyText,
-		// ⌘-click on a table row opens a query for it.
+		// Table rows drag what they copy, ⌘-click opens a query for
+		// them (queries copy nothing, so they do not drag).
+		DragText:       p.copyText,
 		OnCommandClick: p.tableCommandClick,
 	})
 	p.initTables()

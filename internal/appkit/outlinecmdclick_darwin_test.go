@@ -10,13 +10,21 @@ import (
 )
 
 // cmdClickOutline is a three-item outline in a window: OnCommandClick
-// takes items 1 and 2 and records every item it sees.
+// takes items 1 and 2 and records every item it sees; DragText gives item
+// 1 a text and the others none.
 func cmdClickOutline(seen *[]uint64) (*Outline, objc.ID) {
 	o := NewOutline(&stubOutlineSrc{items: []uint64{1, 2, 3}}, OutlineOptions{
 		OnCommandClick: func(item uint64) bool {
 			*seen = append(*seen, item)
 
 			return item != 3
+		},
+		DragText: func(item uint64) string {
+			if item == 1 {
+				return "`p.d.t`"
+			}
+
+			return ""
 		},
 	})
 	win := NewWindow("outline-cmdclick", MakeRect(0, 0, 300, 300))
@@ -32,7 +40,8 @@ func cmdClickOutline(seen *[]uint64) (*Outline, objc.ID) {
 // reaches NSOutlineView (which would toggle the selection), and a
 // ⌘-double-click acts once. NSOutlineView's tracking takes the click's
 // mouse-up (ClickItem reports it) unless the outline swallowed the
-// mouse-down.
+// mouse-down. Plain clicks only check the handler: on an outline whose
+// rows drag, the drag check leaves the mouse-up (see ClickItem).
 func TestOutlineCommandClick(t *testing.T) {
 	onMain(t, func() {
 		SharedApplication()
@@ -90,6 +99,41 @@ func TestOutlineCommandClick(t *testing.T) {
 
 		if held := !ClickItem(o, 3, 2, ModCommand); len(seen) != 0 || held {
 			t.Errorf("⌘-double-click on item 3 after item 2: handler saw %v, swallowed %v", seen, held)
+		}
+	})
+}
+
+// TestOutlineDragText checks the pasteboard writer AppKit asks for when a
+// drag starts, and the copy-only drag operation.
+func TestOutlineDragText(t *testing.T) {
+	onMain(t, func() {
+		SharedApplication()
+
+		var seen []uint64
+
+		o, win := cmdClickOutline(&seen)
+		defer objc.Msg(win, "close")
+
+		if got := DragString(o, 1); got != "`p.d.t`" {
+			t.Errorf("item 1 drags %q", got)
+		}
+
+		if got := DragString(o, 2); got != "" {
+			t.Errorf("item 2 (no text) drags %q", got)
+		}
+
+		for _, local := range []bool{true, false} {
+			if got := objc.Send[uint64](o.View, "draggingSourceOperationMaskForLocal:", local); got != dragOperationCopy {
+				t.Errorf("drag operations (local %v) = %#x, want copy", local, got)
+			}
+		}
+
+		// Control: an outline without DragText drags nothing.
+		plain := NewOutline(&stubOutlineSrc{items: []uint64{1}}, OutlineOptions{})
+		plain.Reload(0)
+
+		if got := DragString(plain, 1); got != "" {
+			t.Errorf("outline without DragText drags %q", got)
 		}
 	})
 }

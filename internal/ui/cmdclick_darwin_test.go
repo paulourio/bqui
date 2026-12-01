@@ -3,9 +3,11 @@
 package ui
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -129,5 +131,90 @@ func TestCommandClickInspectorQuery(t *testing.T) {
 	after := readLibraryState(t, s)
 	if after.queries != before.queries+1 || after.path == before.path || after.sql != usersQuery {
 		t.Errorf("⌘-click on Query: %+v, was %+v; want a new query holding %q", after, before, usersQuery)
+	}
+}
+
+// TestTreeDragText checks what tree rows drag into the editor: an
+// object's SQL reference, as ⌘C copies it; a query row drags nothing.
+func TestTreeDragText(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, func() {
+		s.revealGen++
+		objc.Msg(s.Window, "close")
+	})
+
+	table, dataset := revealUsers(t, s)
+
+	onMain(t, func() {
+		for _, c := range []struct {
+			item uint64
+			want string
+		}{
+			{table, "`" + app.FakeProject + ".analytics.users`"},
+			{dataset, "`" + app.FakeProject + ".analytics`"},
+		} {
+			if got := appkit.DragString(s.Explorer.Outline, c.item); got != c.want {
+				t.Errorf("explorer item %d drags %q, want %q", c.item, got, c.want)
+			}
+		}
+
+		s.SelectSidebar(SidebarWorkbooks)
+
+		id, ok := s.Workbooks.ID(qs[0].Path)
+		if !ok {
+			t.Fatalf("no Workbooks row for %s", qs[0].Path)
+		}
+
+		if got := appkit.DragString(s.Workbooks.Outline, id); got != "" {
+			t.Errorf("query row drags %q", got)
+		}
+	})
+}
+
+// TestEditorDrop drops text on the editor page as the trees' drags
+// deliver it (plain text): a table reference lands at the drop point and
+// nothing else, text up to the drop limit lands and text past it does
+// not, and a drop without text (a file) changes nothing but is still
+// taken, so the page never navigates to it.
+func TestEditorDrop(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor page not ready")
+	}
+
+	const limit = 16
+
+	ref := "`p.d.t`"
+	atLimit := strings.Repeat("x", limit)
+	drops := []string{ref, atLimit, atLimit + "x", ""}
+
+	raw, err := s.Editor.ProbeDrop(limit, drops, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Drops []struct {
+			Text, Target, Error string
+			Taken               bool
+		}
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got.Drops) != len(drops) {
+		t.Fatalf("probe made %d drops, want %d: %s", len(got.Drops), len(drops), raw)
+	}
+
+	query := func(from string) string { return "SELECT *\nFROM " + from + "\nLIMIT 1" } //nolint:unqueryvet // the probe's fixed query
+
+	for i, want := range []string{query(ref), query(atLimit), query(""), query("")} {
+		if d := got.Drops[i]; d.Text != want || !d.Taken || d.Error != "" {
+			t.Errorf("drop %d (%d chars) on %q: text %q, taken %v, error %q; want %q, taken",
+				i, len(drops[i]), d.Target, d.Text, d.Taken, d.Error, want)
+		}
 	}
 }
