@@ -65,10 +65,23 @@ func loadScrollEvents() {
 // flags are NSEvent modifier flags. It reports false when CoreGraphics
 // cannot build the event (tests and smoke checks).
 func SendScroll(view objc.ID, dy int32, precise bool, flags uint64) bool {
+	ev := scrollEvent(view, dy, precise, flags)
+	if ev == objc.Nil {
+		return false
+	}
+
+	objc.Msg(view, "scrollWheel:", ev)
+
+	return true
+}
+
+// scrollEvent builds SendScroll's event (autoreleased; Nil when
+// CoreGraphics cannot build it). Main thread.
+func scrollEvent(view objc.ID, dy int32, precise bool, flags uint64) objc.ID {
 	scrollOnce.Do(loadScrollEvents)
 
 	if !scrollEventsReady || view == objc.Nil {
-		return false
+		return objc.Nil
 	}
 
 	units := scrollUnitLine
@@ -78,39 +91,46 @@ func SendScroll(view objc.ID, dy int32, precise bool, flags uint64) bool {
 
 	cg := cgScrollEvent(0, units, 1, dy, 0, 0)
 	if cg == 0 {
-		return false
+		return objc.Nil
 	}
 	defer cfRelease(cg)
 
 	cgEventSetFlags(cg, flags)
 
+	win := objc.Msg(view, "window")
+	if win == objc.Nil {
+		return objc.Msg(objc.Cls("NSEvent"), "eventWithCGEvent:", objc.ID(cg))
+	}
+
 	// Web content hit-tests the pointer: put it over the view, in the
 	// view's window.
-	if win := objc.Msg(view, "window"); win != objc.Nil {
-		b := objc.Send[Rect](view, "bounds")
-		center := objc.Send[Point](view, "convertPoint:toView:",
-			Point{X: b.Origin.X + b.Size.Width/2, Y: b.Origin.Y + b.Size.Height/2}, objc.Nil)
-		screen := objc.Send[Point](win, "convertPointToScreen:", center)
+	b := objc.Send[Rect](view, "bounds")
+	center := objc.Send[Point](view, "convertPoint:toView:",
+		Point{X: b.Origin.X + b.Size.Width/2, Y: b.Origin.Y + b.Size.Height/2}, objc.Nil)
+	screen := objc.Send[Point](win, "convertPointToScreen:", center)
 
-		// CoreGraphics' global space starts at the primary display's top.
-		primary := objc.Msg(objc.Msg(objc.Cls("NSScreen"), "screens"), "firstObject")
-		if primary != objc.Nil {
-			screen.Y = objc.Send[Rect](primary, "frame").Size.Height - screen.Y
-		}
-
-		cgEventSetLoc(cg, screen)
-
-		n := objc.Send[int64](win, "windowNumber")
-		cgEventSetField(cg, fieldWindowUnderPointer, n)
-		cgEventSetField(cg, fieldWindowThatCanHandle, n)
+	// CoreGraphics' global space starts at the primary display's top.
+	top := 0.0
+	if primary := objc.Msg(objc.Msg(objc.Cls("NSScreen"), "screens"), "firstObject"); primary != objc.Nil {
+		top = objc.Send[Rect](primary, "frame").Size.Height
 	}
+
+	cgEventSetLoc(cg, Point{X: screen.X, Y: top - screen.Y})
+
+	n := objc.Send[int64](win, "windowNumber")
+	cgEventSetField(cg, fieldWindowUnderPointer, n)
+	cgEventSetField(cg, fieldWindowThatCanHandle, n)
 
 	ev := objc.Msg(objc.Cls("NSEvent"), "eventWithCGEvent:", objc.ID(cg))
-	if ev == objc.Nil {
-		return false
+	if ev == objc.Nil || objc.Msg(ev, "window") == win {
+		return ev
 	}
 
-	objc.Msg(view, "scrollWheel:", ev)
+	// macOS 27 no longer attaches the event to the window its fields name:
+	// it has no window, and its locationInWindow is the screen point, so a
+	// view that hit-tests it (WebKit) misses. Place the pointer where the
+	// window-less location reads as the point in the window instead.
+	cgEventSetLoc(cg, Point{X: center.X, Y: top - center.Y})
 
-	return true
+	return objc.Msg(objc.Cls("NSEvent"), "eventWithCGEvent:", objc.ID(cg))
 }
