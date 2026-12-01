@@ -21,6 +21,7 @@ const refreshTimeout = 10 * time.Second
 // (a failure in the results banner).
 func (s *Shell) RefreshMetadata(info app.ObjectInfo) {
 	ref := info.ObjectRef().String()
+	s.forgetMetadata(info.FullID())
 
 	call := func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
 		return func(ctx context.Context) (catalog.RefreshStats, error) { return w.Editor.Bridge.RefreshTable(ctx, ref) }
@@ -33,6 +34,7 @@ func (s *Shell) RefreshMetadata(info app.ObjectInfo) {
 // RefreshAllMetadata marks every table the language server has cached for a
 // refetch on its next lookup.
 func (s *Shell) RefreshAllMetadata() {
+	s.forgetMetadata("")
 	s.refreshMetadata("Refreshing all table metadata…", s.Editor.Bridge.RefreshCatalog)
 	s.refreshOthers(func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
 		return w.Editor.Bridge.RefreshCatalog

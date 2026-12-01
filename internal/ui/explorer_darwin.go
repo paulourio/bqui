@@ -304,7 +304,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 		}
 
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Symbol: "arrow.clockwise", Run: func() { s.RefreshMetadata(info) }})
-		items = append(items, appkit.MenuItem{}, copyID, copySQL, console)
+		items = append(items, appkit.MenuItem{}, copyID, copySQL, s.copySchemaItem(info), console)
 
 		if o.Reveal {
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Show in Explorer", Symbol: "sidebar.left", Run: func() { s.RevealObject(info.FullID()) }})

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +30,7 @@ const (
 	tableAutoresizingUniform uint64 = 1
 	metadataTimeout                 = 30 * time.Second
 	metadataCacheTTL                = 5 * time.Minute
+	metadataCacheMax                = 64 // objects the inspector keeps metadata of
 	segSchema                       = 0
 	segDetails                      = 1
 	segPreview                      = 2
@@ -82,17 +82,13 @@ type InspectorPane struct {
 	// Column fits of the schema, details and value tree.
 	schemaFit, detailsFit, valuesFit *columnFit
 
-	cacheMu sync.Mutex
-	cache   map[string]cached
-}
+	cache *app.MetadataCache
 
-type cached struct {
-	v  any
-	at time.Time
+	jobCancel context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
-	p := &InspectorPane{s: s, be: be, cache: make(map[string]cached)}
+	p := &InspectorPane{s: s, be: be, cache: app.NewMetadataCache(metadataCacheTTL, metadataCacheMax)}
 	p.schemaSrc = &schemaSource{}
 	p.detailsSrc = &detailsSource{}
 
@@ -679,8 +675,10 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 
 	f := p.fmt
 
+	jobCtx := p.jobContext()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		ctx, cancel := context.WithTimeout(jobCtx, metadataTimeout)
 		defer cancel()
 
 		job, err := p.jobs.GetJob(ctx, ref)
@@ -854,24 +852,9 @@ func (p *InspectorPane) fetch(ctx context.Context, info app.ObjectInfo) (any, er
 	}
 }
 
-func (p *InspectorPane) cached(key string) (any, bool) {
-	p.cacheMu.Lock()
-	defer p.cacheMu.Unlock()
+func (p *InspectorPane) cached(key string) (any, bool) { return p.cache.Get(key) }
 
-	c, ok := p.cache[key]
-	if !ok || time.Since(c.at) > metadataCacheTTL {
-		return nil, false
-	}
-
-	return c.v, true
-}
-
-func (p *InspectorPane) store(key string, v any) {
-	p.cacheMu.Lock()
-	defer p.cacheMu.Unlock()
-
-	p.cache[key] = cached{v: v, at: time.Now()}
-}
+func (p *InspectorPane) store(key string, v any) { p.cache.Put(key, v) }
 
 // apply runs on the main thread; stale responses (older gen) are dropped.
 func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error) {
@@ -967,11 +950,11 @@ func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {
 
 	path := p.schemaSrc.path(item)
 
-	return []appkit.MenuItem{
+	return append([]appkit.MenuItem{
 		{Title: "Insert Field Name", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(path) }},
 		{Title: "Copy Field Name", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(f.Name) }},
 		{Title: "Copy Field Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(path) }},
-	}
+	}, p.schemaJSONItems(item)...)
 }
 
 func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {

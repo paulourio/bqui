@@ -72,7 +72,18 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 			{
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				explorer,
-				[]string{"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+				[]string{"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console"},
+			},
+			{
+				// A model's columns are not a table schema: no Copy Schema as JSON.
+				app.ObjectInfo{Kind: app.KindModel, Project: "p", Dataset: "d", Name: "m"},
+				explorer,
+				[]string{"Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+			},
+			{
+				app.ObjectInfo{Kind: app.KindRoutine, Project: "p", Dataset: "d", Name: "r"},
+				explorer,
+				[]string{"Insert Reference", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
 			},
 			{
 				// The tables tree: no listing Refresh, no pinning, Show in Explorer.
@@ -84,8 +95,8 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				objectMenuOptions{Reveal: true},
 				[]string{
-					"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console",
-					"-", "Show in Explorer",
+					"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference",
+					"Copy Schema as JSON", "Open in BigQuery Console", "-", "Show in Explorer",
 				},
 			},
 		} {
