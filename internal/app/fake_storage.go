@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -53,6 +55,17 @@ var errBuilder = errors.New("fake storage: unexpected Arrow builder")
 // fakeOrdersBatch encodes fake orders [start, start+n) as an Arrow record,
 // the same values fakeOrderRows returns over REST.
 func fakeOrdersBatch(sc *arrow.Schema, start, n int) (arrow.RecordBatch, error) {
+	ids := make([]int, n)
+	for i := range ids {
+		ids[i] = start + i
+	}
+
+	return fakeOrdersBatchIDs(sc, ids)
+}
+
+// fakeOrdersBatchIDs builds the fake orders with the given 0-based ids,
+// in that order.
+func fakeOrdersBatchIDs(sc *arrow.Schema, order []int) (arrow.RecordBatch, error) {
 	bld := array.NewRecordBuilder(memory.DefaultAllocator, sc)
 	defer bld.Release()
 
@@ -92,7 +105,7 @@ func fakeOrdersBatch(sc *arrow.Schema, start, n int) (arrow.RecordBatch, error) 
 	tiers := []string{"gold", "silver", ""}
 	skus := []string{"A-1", "B-7", "C-3", "D-9"}
 
-	for id := start; id < start+n; id++ {
+	for _, id := range order {
 		ids.Append(int64(id + 1))
 		ts.Append(arrow.Timestamp(int64(1_704_067_200_000_000) + int64(id)*3_600_000_000))
 		cust.Append(true)
@@ -203,10 +216,17 @@ func encodeOrders(sc *arrow.Schema, schemaMsg []byte, start, n int) ([]byte, err
 }
 
 // table serves orders_<n>: the first n orders, the last batch encoded on
-// demand when n is not a multiple of the batch size.
+// demand when n is not a multiple of the batch size; and
+// orders_<n>_by_<column>_<asc|desc>, the same orders sorted (a server
+// sort's result table), encoded on demand.
 func (s *FakeStorage) table(t bqstorage.Table) (bqstorage.FakeTable, bool) {
 	ns, ok := strings.CutPrefix(t.Table, fakeStorageTable)
+	ns, sortSpec, sorted := strings.Cut(ns, "_by_")
 	n, err := strconv.Atoi(ns)
+
+	if sorted && ok && err == nil && t.Project == FakeProject && t.Dataset == FakeStorageDataset && n >= 0 && n <= s.maxRows {
+		return s.sortedTable(n, sortSpec)
+	}
 
 	if t.Project != FakeProject || t.Dataset != FakeStorageDataset || !ok || err != nil || n < 0 || n > s.maxRows {
 		return bqstorage.FakeTable{}, false
@@ -233,6 +253,65 @@ func (s *FakeStorage) table(t bqstorage.Table) (bqstorage.FakeTable, bool) {
 
 		return buf, err
 	}}, true
+}
+
+// sortedTable serves the first n orders sorted by spec ("total_desc",
+// "order_id_asc": the direction follows the last underscore).
+func (s *FakeStorage) sortedTable(n int, spec string) (bqstorage.FakeTable, bool) {
+	col, dir, ok := strings.CutLast(spec, "_")
+	if !ok {
+		return bqstorage.FakeTable{}, false
+	}
+
+	order, ok := FakeSortedOrders(n, col, dir == "desc")
+	if !ok {
+		return bqstorage.FakeTable{}, false
+	}
+
+	var rows []int64
+	for start := 0; start < n; start += s.batchRows {
+		rows = append(rows, int64(min(s.batchRows, n-start)))
+	}
+
+	return bqstorage.FakeTable{Schema: s.schema, BatchRows: rows, Batch: func(i int) ([]byte, error) {
+		start := i * s.batchRows
+
+		rec, err := fakeOrdersBatchIDs(FakeOrdersArrowSchema(), order[start:min(n, start+s.batchRows)])
+		if err != nil {
+			return nil, err
+		}
+		defer rec.Release()
+
+		return bqstorage.EncodeBatch(s.schema, rec)
+	}}, true
+}
+
+// FakeSortedOrders orders the 0-based ids of the first n fake orders by
+// order_id or total, stable, ascending or descending; ok is false for
+// another column.
+func FakeSortedOrders(n int, col string, desc bool) ([]int, bool) {
+	key := map[string]func(id int) float64{
+		"order_id": func(id int) float64 { return float64(id + 1) },
+		"total":    func(id int) float64 { return float64(id%1000) * 1.25 },
+	}[col]
+	if key == nil {
+		return nil, false
+	}
+
+	ids := make([]int, n)
+	for i := range ids {
+		ids[i] = i
+	}
+
+	slices.SortStableFunc(ids, func(a, b int) int {
+		if desc {
+			return cmp.Compare(key(b), key(a))
+		}
+
+		return cmp.Compare(key(a), key(b))
+	})
+
+	return ids, true
 }
 
 // Opener returns the StorageOpener for fake results; its sessions count

@@ -720,7 +720,8 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		w.tab.SessionID = snap.Result.SessionID
 	}
 
-	if snap.Job != nil {
+	// A server sort's job is not the query's last job (LatestQueryRun).
+	if snap.Job != nil && !IsResort(snap.SQL) {
 		w.tab.LastJob = snap.Job.Project + ":" + snap.Job.Location + "." + snap.Job.JobID
 	}
 

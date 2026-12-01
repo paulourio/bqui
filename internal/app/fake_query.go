@@ -36,7 +36,13 @@ var (
 	fakeSyntaxError  = regexp.MustCompile(`(?i)\bSELEC\b`)
 	fakeForbidden    = regexp.MustCompile(`(?i)\bsecret\.forbidden\b`)
 	fakeRefunds      = regexp.MustCompile(`(?i)\brefunds\b`)
+	// fakeResort matches ResortSQL over a fake storage table.
+	fakeResort = regexp.MustCompile("(?s)^-- bqui: re-sort of job [^\n]*\nSELECT \\* FROM `" + FakeProject +
+		"\\." + FakeStorageDataset + "\\." + fakeStorageTable + "(\\d+)` ORDER BY `(\\w+)` (ASC|DESC)$")
 )
+
+// fakeBytesPerRow is the size of a fake order in table sizes and dry runs.
+const fakeBytesPerRow = 100
 
 // fakeTotal is what ResultPage needs of a finished job's results.
 type fakeTotal struct {
@@ -86,7 +92,21 @@ func FakeOrdersSchema() *bigquery.TableSchema {
 }
 
 // Query implements QueryBackend.
-func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.QueryResult, err error) {
+func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	if !req.DryRun {
+		return f.runJob(ctx, req)
+	}
+
+	// A dry run creates no job and no history entry.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return f.dryRun(strings.TrimSpace(req.SQL))
+}
+
+// runJob runs a query as a fake job, recorded in history.
+func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.QueryResult, err error) {
 	f.mu.Lock()
 	f.nextJob++
 	job := bq.JobRef{Project: FakeProject, JobID: fmt.Sprintf("job_fake_%d", f.nextJob), Location: "US"}
@@ -150,6 +170,16 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 		}
 	}
 
+	if m := fakeResort.FindStringSubmatch(sql); m != nil {
+		return f.resortResult(res, m)
+	}
+
+	return f.selectResult(res, sql), nil
+}
+
+// selectResult fills res with the fake orders a SELECT returns: the
+// LIMIT's rows or the default, the first page inline.
+func (f *FakeBackend) selectResult(res *bq.QueryResult, sql string) *bq.QueryResult {
 	n := fakeDefaultRows
 	if m := fakeLimit.FindStringSubmatch(sql); m != nil {
 		n, _ = strconv.Atoi(m[1])
@@ -171,7 +201,7 @@ func (f *FakeBackend) Query(ctx context.Context, req bq.QueryRequest) (res *bq.Q
 		res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: fakeStorageTable + strconv.Itoa(n)}
 	}
 
-	return res, nil
+	return res
 }
 
 // ResultPage implements QueryBackend.
@@ -509,7 +539,14 @@ func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *
 		}
 
 		if res.Schema != nil {
-			j.Configuration.Query.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: "_anon", TableId: "anon_" + ref.JobID}
+			// A result kept in a storage table (StorageResults, a server
+			// sort) reopens from that table, as BigQuery's would.
+			dest := &bigquery.TableReference{ProjectId: FakeProject, DatasetId: "_anon", TableId: "anon_" + ref.JobID}
+			if d := res.Destination; d != nil {
+				dest = &bigquery.TableReference{ProjectId: d.Project, DatasetId: d.Dataset, TableId: d.Table}
+			}
+
+			j.Configuration.Query.DestinationTable = dest
 			f.setTotal(ref.JobID, fakeTotal{rows: int(res.TotalRows), refunds: fakeRefunds.MatchString(sql)}) //nolint:gosec // bounded by fakeMaxRows
 		}
 	}
@@ -528,6 +565,74 @@ func (f *FakeBackend) setTotal(jobID string, t fakeTotal) {
 	}
 
 	f.totals[jobID] = t
+}
+
+// dryRun estimates a query: DryRunBytes, or 100 bytes per row of the
+// LIMIT or the re-sorted table.
+func (f *FakeBackend) dryRun(sql string) (*bq.QueryResult, error) {
+	if err := fakeQueryError(sql); err != nil {
+		return nil, err
+	}
+
+	n := fakeDefaultRows
+	if m := fakeResort.FindStringSubmatch(sql); m != nil {
+		n, _ = strconv.Atoi(m[1])
+	} else if m := fakeLimit.FindStringSubmatch(sql); m != nil {
+		n, _ = strconv.Atoi(m[1])
+	}
+
+	est := int64(n) * fakeBytesPerRow
+	if f.DryRunBytes > 0 {
+		est = f.DryRunBytes
+	}
+
+	return &bq.QueryResult{DryRun: true, BytesProc: est, BytesBilled: est}, nil
+}
+
+// resortResult answers a re-sort of a fake storage table with the sorted
+// table orders_<n>_by_<column>_<asc|desc> as its destination.
+func (f *FakeBackend) resortResult(res *bq.QueryResult, m []string) (*bq.QueryResult, error) {
+	n, _ := strconv.Atoi(m[1])
+	if n > fakeMaxRows {
+		return nil, &bq.QueryError{Status: 400, Reason: "resourcesExceeded", Message: "Resources exceeded during query execution"}
+	}
+
+	if f.isExpired(fakeStorageTable + m[1]) {
+		return nil, &bq.QueryError{Status: 404, Reason: "notFound", Message: "Not found: Table " + m[1]}
+	}
+
+	if _, ok := FakeSortedOrders(0, m[2], false); !ok {
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "fake: cannot sort by " + m[2]}
+	}
+
+	order := fakeStorageTable + m[1] + "_by_" + m[2] + "_" + strings.ToLower(m[3])
+	res.Statement = "SELECT"
+	res.Schema = FakeOrdersSchema()
+	res.TotalRows = uint64(n) //nolint:gosec // bounded above
+	res.RowsSkipped = true
+	res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: order}
+
+	return res, nil
+}
+
+// ExpireTable makes a fake storage table read as gone, as a query
+// result does after about 24 hours.
+func (f *FakeBackend) ExpireTable(table string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.expired == nil {
+		f.expired = map[string]bool{}
+	}
+
+	f.expired[table] = true
+}
+
+func (f *FakeBackend) isExpired(table string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.expired[table]
 }
 
 // seedJobs adds older jobs by several users so history has content.

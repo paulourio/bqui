@@ -171,7 +171,10 @@ func (s *Shell) offerPastRun() {
 				return
 			}
 
-			last := runs[0]
+			last, ok := app.LatestQueryRun(runs)
+			if !ok {
+				return
+			}
 
 			note, ok := app.PastRunNote(last)
 			if !ok {

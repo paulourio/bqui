@@ -282,6 +282,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OpenInExcel = s.OpenInExcel
 	s.Results.ExportAs = s.exportAs
 	s.Results.Notify = s.notify
+	s.Results.Server = resultsSorter{s} // reads s.Runner, set below
 	s.wireColumnStyles()
 	s.JSON = newJSONPane(s)
 	s.Chart = newChartPane(s)

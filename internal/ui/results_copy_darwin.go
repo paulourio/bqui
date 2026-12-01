@@ -27,6 +27,8 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 		lines = intLines([]int{line})
 	}
 
+	lines = p.gridLines(lines)
+
 	if line < 0 && sel.Count() == 0 {
 		sel.Close()
 
@@ -34,7 +36,7 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
+		run: p.shownRun(), req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
 	})
 }
 
@@ -46,7 +48,7 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: p.copyAllRequest(kind),
+		run: p.shownRun(), req: p.copyAllRequest(kind),
 		done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) },
 	})
 }
@@ -55,13 +57,13 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 // the result the loaded rows cover.
 func (p *ResultsPane) copyAllRequest(kind app.CopyKind) app.CopyRequest {
 	return app.CopyRequest{
-		Kind: kind, Grid: p.grid, Lines: p.allLines(p.lines),
-		All: true, Coverage: app.SnapshotCoverage(p.snap),
+		Kind: kind, Grid: p.grid, Lines: p.gridLines(p.allLines(p.lines)),
+		All: true, Coverage: app.SnapshotCoverage(p.shownSnap()),
 	}
 }
 
-// allLines is every loaded grid line, in the order a Copy All takes
-// them (the grid's order; a sorted view would map lines here).
+// allLines is every loaded table line, in the order a Copy All takes
+// them; gridLines maps them through a sort.
 func (*ResultsPane) allLines(n int64) iter.Seq[int64] {
 	return func(yield func(int64) bool) {
 		for l := range n {

@@ -267,11 +267,13 @@ func (p *ResultsPane) scaleNote() []string {
 		return nil
 	}
 
+	s := p.shownSnap()
+
 	switch {
 	case sc.cov.Truncated:
 		return []string{"colours from the first " + app.CountInt(colorscale.MaxValues) + " values"}
-	case p.snap.More || p.snap.LoadingMore || p.snap.TotalRows > sc.cov.Rows:
-		total := max(p.snap.TotalRows, sc.cov.Rows)
+	case s.More || s.LoadingMore || s.TotalRows > sc.cov.Rows:
+		total := max(s.TotalRows, sc.cov.Rows)
 
 		return []string{"colours from " + app.CountInt(sc.cov.Rows) + " of " + app.CountInt(total) + " rows"}
 	}
@@ -330,7 +332,7 @@ func scaleStops(s theme.ScaleColors) [3]colorscale.RGB {
 // CellShade is the background step of the cell at (line, column i) and
 // whether it has one (smoke and tests).
 func (p *ResultsPane) CellShade(line, i int) (int, bool) {
-	cells, ok := p.src.lineCells(p.grid, int64(line))
+	cells, ok := p.src.lineCells(p.grid, p.gridLine(int64(line)))
 	if !ok || i >= len(cells) || cells[i].Kind != results.Value {
 		return 0, false
 	}

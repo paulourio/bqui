@@ -55,6 +55,9 @@ type ResultsPane struct {
 	// ExportAs gives the title and action of the Export as button at the
 	// end of the status line (nil: no button, as in the preview pane).
 	ExportAs func() (title string, run func())
+	// Server sorts results too large to sort on this Mac (nil: no server
+	// tier, as in the preview pane).
+	Server ServerSorter
 
 	status, empty objc.ID
 
@@ -63,9 +66,11 @@ type ResultsPane struct {
 	pastRun  objc.ID
 	pastOpen func()
 
-	src      *gridSource
-	run      *app.Run
-	snap     app.RunSnapshot
+	src  *gridSource
+	run  *app.Run
+	snap app.RunSnapshot
+	// grid is the grid on screen: run's, or a server sort's while it
+	// shows (sort.base then holds run's).
 	grid     *results.Grid
 	cols     []results.Column
 	gutterW  float64 // the gutter width last applied
@@ -84,6 +89,14 @@ type ResultsPane struct {
 	// colour scales (results_background_darwin.go).
 	style  columnStyles
 	scales columnScales
+	// sort is the shown order of the rows (results_sort_darwin.go), and
+	// confirmSort answers a server sort's cost question instead of the
+	// alert (smoke checks; nil: the alert).
+	sort        resultSort
+	confirmSort func(billed int64) bool
+	// sortLimits bound the sort on this Mac (zero: results.DefaultSortLimits;
+	// tests lower them to reach the server tier with fewer rows).
+	sortLimits results.SortLimits
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
@@ -106,7 +119,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
 		CopyAction: func() { p.copySelected(app.CopyTSV, -1) }, Menu: p.menu, OnDoubleClick: p.inspectLine,
-		HeaderMenu: p.headerMenu,
+		HeaderMenu: p.headerMenu, OnHeaderClick: p.sortClicked,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
 		OnCommandScroll: func(dy float64, precise bool) {
@@ -182,6 +195,7 @@ func (p *ResultsPane) Show(r *app.Run) {
 
 	p.run, p.grid, p.cols, p.lines, p.fontSize, p.problem = r, nil, nil, 0, p.Table.FontSize(), false
 	p.SetPastRun("", nil)
+	p.dropSort()
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -260,6 +274,7 @@ func (p *ResultsPane) Detach() *app.Run {
 	// The snapshot holds the grid, its caches and the first page: drop it
 	// so the pane does not keep the last run alive.
 	p.run, p.snap, p.grid, p.cols, p.lines, p.problem = nil, app.RunSnapshot{}, nil, nil, 0, false
+	p.dropSort()
 	p.src.forget()
 	p.Table.SetColumns(nil)
 	p.Table.Reload()
@@ -311,9 +326,14 @@ func (p *ResultsPane) StatusView() objc.ID { return p.status }
 // EmptyView returns the empty placeholder label (smoke checks).
 func (p *ResultsPane) EmptyView() objc.ID { return p.empty }
 
-// Update refreshes the pane for r (main thread; stale runs are ignored).
+// Update refreshes the pane for r, the shown run or its server sort's
+// (main thread; stale runs are ignored).
 func (p *ResultsPane) Update(r *app.Run) {
 	if r != p.run {
+		if r != nil && r == p.sort.job {
+			p.jobUpdate(r)
+		}
+
 		return
 	}
 
@@ -361,6 +381,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 	p.showNote()
 	p.tick()
 	p.syncScales()
+	p.continueSort()
 }
 
 // showNote shows a finished run's neutral note (a table without columns)
@@ -425,6 +446,9 @@ func (p *ResultsPane) setStatus() {
 	case app.RunFetching:
 		rows, _, _ := p.grid.Size()
 		text = fmt.Sprintf("Loading results… %s rows · %s", app.Count(uint64(rows)), seconds(s.Elapsed)) //nolint:gosec // non-negative
+		if sorting := p.sortStatus(); sorting != "" {
+			text += " · " + sorting
+		}
 	case app.RunDone:
 		text = p.doneText()
 	case app.RunFailed:
@@ -459,8 +483,18 @@ func (p *ResultsPane) doneText() string {
 		parts = append(parts, s.Title)
 	}
 
+	// A server sort's job opened as a result (from Runs, History or a
+	// restore) says what it is: its rows are another run's, sorted.
+	if label, ok := app.ResortLabel(runSQL(s)); ok {
+		parts = append(parts, label)
+	}
+
 	if p.grid != nil {
 		parts = append(parts, p.rowsText()...)
+
+		if sorting := p.sortStatus(); sorting != "" {
+			parts = append(parts, sorting)
+		}
 	} else if res := s.Result; res != nil {
 		switch {
 		case res.DMLAffected > 0:
@@ -519,7 +553,7 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
 			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
-			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i),
+			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i), Sortable: results.Orderable(c),
 		})
 	}
 
@@ -662,7 +696,7 @@ func (s *gridSource) CellText(row int, column string) appkit.CellText {
 	}
 
 	if column == gutterID {
-		pos, err := g.Locate(int64(row))
+		pos, err := g.Locate(s.p.gridLine(int64(row)))
 		if err != nil || !pos.First() {
 			return appkit.CellText{}
 		}
@@ -695,7 +729,7 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
-	cells, ok := s.lineCells(g, int64(row))
+	cells, ok := s.lineCells(g, s.p.gridLine(int64(row)))
 	if !ok || i >= len(cells) {
 		return appkit.CellText{}
 	}
@@ -725,7 +759,7 @@ func (s *gridSource) RowSeparator(row int) bool {
 		return false
 	}
 
-	pos, err := s.p.grid.Locate(int64(row))
+	pos, err := s.p.grid.Locate(s.p.gridLine(int64(row)))
 
 	return err == nil && pos.Last()
 }
@@ -736,7 +770,7 @@ func (p *ResultsPane) inspectLine(line int) {
 		return
 	}
 
-	pos, err := p.grid.Locate(int64(line))
+	pos, err := p.grid.Locate(p.gridLine(int64(line)))
 	if err != nil {
 		return
 	}
@@ -760,7 +794,7 @@ func (p *ResultsPane) InspectCell(line, col int) {
 		return
 	}
 
-	pos, err := p.grid.Locate(int64(line))
+	pos, err := p.grid.Locate(p.gridLine(int64(line)))
 	if err != nil {
 		return
 	}
@@ -779,7 +813,7 @@ func (p *ResultsPane) copyRow(form app.RowCopy, line int) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: app.CopyRequest{Kind: form, Grid: p.grid, Line: int64(line), Cols: p.jsonCols},
+		run: p.shownRun(), req: app.CopyRequest{Kind: form, Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols},
 	})
 }
 
@@ -790,7 +824,7 @@ func (p *ResultsPane) copyCell(line, col int) {
 		return
 	}
 
-	startCopy(p.post, p.Notify, copyJob{run: p.run, req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: int64(line), Col: col}})
+	startCopy(p.post, p.Notify, copyJob{run: p.shownRun(), req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col}})
 }
 
 // SetSlotHourUSD configures the USD per slot-hour shown beside finished job slot time.
@@ -814,7 +848,9 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 		return "", "", false
 	}
 
-	req := app.CopyRequest{Grid: p.grid, Line: int64(line), Cols: p.jsonCols, Limits: copyLimits, Lines: intLines(lines)}
+	req := app.CopyRequest{
+		Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols, Limits: copyLimits, Lines: p.gridLines(intLines(lines)),
+	}
 
 	switch title {
 	case "Copy Rows":
@@ -986,7 +1022,7 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 	}
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {
-		if cell, _, err := p.grid.Cell(int64(row), i); err == nil && cell.Kind == results.Value {
+		if cell, _, err := p.grid.Cell(p.gridLine(int64(row)), i); err == nil && cell.Kind == results.Value {
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
 				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { p.copyCell(row, i) },
 			})
@@ -1019,14 +1055,14 @@ func (p *ResultsPane) nearEnd(line int) {
 	}
 }
 
-// requestMore asks the run for the next window (once at a time).
+// requestMore asks the shown run for the next window (once at a time).
 func (p *ResultsPane) requestMore() {
-	if p.asking || p.run == nil || !p.snap.More || p.snap.LoadingMore {
+	run, snap := p.shownRun(), p.shownSnap()
+	if p.asking || run == nil || !snap.More || snap.LoadingMore {
 		return
 	}
 
 	p.asking = true
-	run := p.run
 
 	p.post(func() {
 		p.asking = false
@@ -1051,7 +1087,7 @@ func (p *ResultsPane) LoadedRows() (rows int64, more bool) {
 
 	rows, _, _ = p.grid.Size()
 
-	return rows, p.snap.More
+	return rows, p.shownSnap().More
 }
 
 // ColumnWidth returns a result column's width (smoke checks).
@@ -1064,9 +1100,10 @@ func (p *ResultsPane) ColumnWidth(i int) float64 {
 	return objc.Send[float64](col, "width")
 }
 
-// rowsText describes the loaded rows (and whether more can be fetched).
+// rowsText describes the shown grid's loaded rows (and whether more can
+// be fetched).
 func (p *ResultsPane) rowsText() []string {
-	s := p.snap
+	s := p.shownSnap()
 
 	var parts []string
 

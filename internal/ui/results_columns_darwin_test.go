@@ -156,7 +156,8 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Errorf("fit width %v did not grow from %v", after, before)
 		}
 
-		if p.HeaderMenuTitles(colSize)[1] != "  Default" || !slices.Contains(p.HeaderMenuTitles(colSize), "  ✓ Currency (R$)") {
+		menu := p.HeaderMenuTitles(colSize)
+		if f := slices.Index(menu, "Format"); f < 0 || f+1 >= len(menu) || menu[f+1] != "  Default" || !slices.Contains(menu, "  ✓ Currency (R$)") {
 			t.Errorf("menu after the change: %v", p.HeaderMenuTitles(colSize))
 		}
 
