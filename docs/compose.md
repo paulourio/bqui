@@ -177,7 +177,7 @@ Each request carries four parts, in this order:
 
 ### Reply contract
 
-The reply must contain exactly one of these tags; text outside the tag is ignored.
+The brief asks for exactly one of these tags; text outside the tag is ignored.
 
 | Tag | Allowed when | Effect |
 | :--- | :--- | :--- |
@@ -188,6 +188,8 @@ The reply must contain exactly one of these tags; text outside the tag is ignore
 | `<answer>` | always | shows text; no edit |
 
 The brief tells the model to pick the narrowest scope that does the job, and to widen it when the change needs text outside the selection. Reordering joins or moving logic into CTEs touches the `WITH` clause, `ON` conditions or the `SELECT` list, so those requests take `<replace_statement>` even when the user selected only the join. Tags stream well: once the opening tag arrives, the box can say "Replacing selection…". A reply with no valid tag fails with "The agent's reply had no edit" and a **Show reply** button.
+
+Small models do not always follow the contract, so the parser makes the best of a reply rather than rejecting it. It reads only top-level tags: a tag name inside a body or a `<summary>`, such as a SQL comment that mentions `<answer>`, is text. When a reply holds several tags, an edit wins over an `<answer>`, whose text becomes the summary when the reply has none; the last edit wins over earlier ones; and a tag whose scope was not offered is skipped when an offered one exists.
 
 The reply may also carry one optional `<summary>` line before the edit tag, one plain sentence naming what changed ("Moved the two subqueries into CTEs `orders` and `stores`; joins unchanged"). The box shows it above the diff. It costs a few tokens and makes a large rewrite easier to judge than the diff alone; the brief asks for it on a `<replace_statement>` or `<replace_document>` edit and allows it otherwise. A missing summary is never an error.
 

@@ -47,9 +47,50 @@ func TestParseReply(t *testing.T) {
 			want: Reply{Scope: ScopeAnswer, Body: "x"},
 		},
 		{name: "no tag", text: "SELECT 1", err: ErrNoEdit},
-		{name: "two kinds", text: "<answer>a</answer><replace_statement>b</replace_statement>", err: ErrManyEdits},
-		{name: "same tag twice", text: "<answer>a</answer><answer>b</answer>", err: ErrManyEdits},
+		{
+			// Gemini 4 Hydrogen (Low), asked to comment on the tags.
+			name: "tag names inside the body are text",
+			text: "<insert_at_cursor> -- <insert_at_cursor>: insert; <replace_statement>, <answer>: other</insert_at_cursor>",
+			want: Reply{Scope: ScopeInsert, Body: " -- <insert_at_cursor>: insert; <replace_statement>, <answer>: other"},
+		},
+		{
+			name: "tag names inside the summary are text",
+			text: "<summary>Used <insert_at_cursor> for the HAVING.</summary><insert_at_cursor>HAVING n > 1</insert_at_cursor>",
+			want: Reply{Scope: ScopeInsert, Body: "HAVING n > 1", Summary: "Used <insert_at_cursor> for the HAVING."},
+		},
+		{
+			name: "an edit wins over an answer, which becomes the summary",
+			text: "<answer>It scans the\n whole table.</answer>\n<replace_statement>SELECT 1</replace_statement>",
+			want: Reply{Scope: ScopeStatement, Body: "SELECT 1", Summary: "It scans the whole table."},
+		},
+		{
+			name: "a summary wins over an answer",
+			text: "<summary>Filtered.</summary><replace_statement>SELECT 1</replace_statement><answer>a</answer>",
+			want: Reply{Scope: ScopeStatement, Body: "SELECT 1", Summary: "Filtered."},
+		},
+		{
+			name: "the last edit wins",
+			text: "<insert_at_cursor>x</insert_at_cursor>\nBetter:\n<replace_statement>SELECT 2</replace_statement>",
+			want: Reply{Scope: ScopeStatement, Body: "SELECT 2"},
+		},
+		{
+			name: "the first answer wins among answers",
+			text: "<answer>a</answer><answer>b</answer>",
+			want: Reply{Scope: ScopeAnswer, Body: "a"},
+		},
+		{
+			name:    "an edit not offered is skipped for one offered",
+			text:    "<replace_document>SELECT 1</replace_document><replace_statement>SELECT 2</replace_statement>",
+			allowed: allScopes &^ (1 << ScopeDocument),
+			want:    Reply{Scope: ScopeStatement, Body: "SELECT 2"},
+		},
+		{
+			name: "a complete edit before an unterminated one",
+			text: "<insert_at_cursor>x</insert_at_cursor><replace_statement>SELECT",
+			want: Reply{Scope: ScopeInsert, Body: "x"},
+		},
 		{name: "unterminated", text: "<replace_statement>SELECT 1", err: ErrUnterminated},
+		{name: "closing tag of another scope", text: "<replace_statement>SELECT 1</answer>", err: ErrUnterminated},
 		{
 			name:    "scope not offered",
 			text:    "<replace_document>SELECT 1</replace_document>",

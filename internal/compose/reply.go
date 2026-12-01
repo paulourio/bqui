@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -98,62 +99,104 @@ func (e ReplyError) Error() string { return string(e) }
 // Reply failures.
 const (
 	ErrNoEdit       ReplyError = "The agent's reply had no edit"
-	ErrManyEdits    ReplyError = "The agent's reply had more than one edit"
 	ErrUnterminated ReplyError = "The agent's reply ended inside its edit"
 	ErrScope        ReplyError = "The agent's reply used a scope it was not offered"
 )
 
-// ParseReply extracts the one scope tag of a complete reply. Text outside
-// the tags is ignored. The scope must be in allowed.
+// ParseReply extracts the edit of a complete reply. Text outside the tags
+// is ignored, and so is a tag name inside another tag's body, such as a
+// SQL comment that mentions <answer>. A reply should hold one tag, but
+// small models sometimes send more, so ParseReply makes the best of it:
+// an edit wins over an <answer>, whose text then serves as the summary,
+// and the last edit wins over earlier ones, since a model that restates
+// its edit corrects it. The scope must be in allowed.
 func ParseReply(text string, allowed Scopes) (Reply, error) {
-	scope, open, err := findEdit(text)
-	if err != nil {
-		return Reply{}, err
+	blocks, unterminated := tagBlocks(text)
+
+	var edit, answer, refused *tagBlock
+
+	for i := range blocks {
+		b := &blocks[i]
+
+		switch {
+		case !allowed.Has(b.scope):
+			refused = cmp.Or(refused, b)
+		case b.scope == ScopeAnswer:
+			answer = cmp.Or(answer, b)
+		default:
+			edit = b
+		}
 	}
 
-	closeTag := "</" + scope.Tag() + ">"
-	start := open + len(scope.Tag()) + 2
+	pick := cmp.Or(edit, answer)
 
-	end := strings.Index(text[start:], closeTag)
-	if end < 0 {
+	switch {
+	case pick != nil:
+	case refused != nil:
+		return Reply{}, fmt.Errorf("%w: <%s>", ErrScope, refused.scope.Tag())
+	case unterminated:
 		return Reply{}, ErrUnterminated
+	default:
+		return Reply{}, ErrNoEdit
 	}
 
-	if !allowed.Has(scope) {
-		return Reply{}, fmt.Errorf("%w: <%s>", ErrScope, scope.Tag())
+	r := Reply{Scope: pick.scope, Body: cleanBody(text[pick.body:pick.end]), Summary: summary(text[:pick.open])}
+	if r.Summary == "" && pick != answer && answer != nil {
+		r.Summary = cutRunes(strings.Join(strings.Fields(text[answer.body:answer.end]), " "), MaxSummaryRunes)
 	}
 
-	return Reply{
-		Scope:   scope,
-		Body:    cleanBody(text[start : start+end]),
-		Summary: summary(text[:open]),
-	}, nil
+	return r, nil
 }
 
-// findEdit returns the scope and byte offset of the only opening edit tag.
-func findEdit(text string) (Scope, int, error) {
-	scope, at := ScopeNone, -1
+// tagBlock is one scope tag of a reply: text[open:] starts with the
+// opening tag, and text[body:end] is its content.
+type tagBlock struct {
+	scope           Scope
+	open, body, end int
+}
+
+// tagBlocks lists the reply's top-level scope tags in order. Scanning
+// resumes after each closing tag, and skips a <summary>, so tags inside a
+// body or a summary are text. unterminated reports an opening tag that is
+// never closed.
+func tagBlocks(text string) (blocks []tagBlock, unterminated bool) {
+	for pos := 0; ; {
+		scope, at := firstTag(text, pos)
+		if scope == ScopeNone {
+			return blocks, false
+		}
+
+		if s := strings.Index(text[pos:at], "<summary>"); s >= 0 {
+			if n := strings.Index(text[pos+s:], "</summary>"); n >= 0 && pos+s+n > at {
+				pos += s + n + len("</summary>")
+
+				continue
+			}
+		}
+
+		body := at + len(scope.Tag()) + 2
+
+		n := strings.Index(text[body:], "</"+scope.Tag()+">")
+		if n < 0 {
+			return blocks, true
+		}
+
+		blocks = append(blocks, tagBlock{scope: scope, open: at, body: body, end: body + n})
+		pos = body + n + len(scope.Tag()) + 3
+	}
+}
+
+// firstTag finds the earliest opening scope tag at or after from.
+func firstTag(text string, from int) (Scope, int) {
+	best, at := ScopeNone, -1
 
 	for s := ScopeInsert; s <= ScopeAnswer; s++ {
-		tag := "<" + s.Tag() + ">"
-
-		i := strings.Index(text, tag)
-		if i < 0 {
-			continue
+		if i := strings.Index(text[from:], "<"+s.Tag()+">"); i >= 0 && (at < 0 || from+i < at) {
+			best, at = s, from+i
 		}
-
-		if at >= 0 || strings.Contains(text[i+len(tag):], tag) {
-			return ScopeNone, 0, ErrManyEdits
-		}
-
-		scope, at = s, i
 	}
 
-	if at < 0 {
-		return ScopeNone, 0, ErrNoEdit
-	}
-
-	return scope, at, nil
+	return best, at
 }
 
 // markers are the prompt's position markers; a model sometimes copies
@@ -213,16 +256,7 @@ func (st *Stream) Write(chunk string) {
 	}
 
 	text := st.buf.String()
-	from := max(0, st.seen-maxTagLen)
-	best, at := ScopeNone, -1
-
-	for s := ScopeInsert; s <= ScopeAnswer; s++ {
-		tag := "<" + s.Tag() + ">"
-		if i := strings.Index(text[from:], tag); i >= 0 && (at < 0 || from+i < at) {
-			best, at = s, from+i
-		}
-	}
-
+	best, at := firstTag(text, max(0, st.seen-maxTagLen))
 	st.seen = len(text)
 
 	if at >= 0 {
