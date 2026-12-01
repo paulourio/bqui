@@ -16,20 +16,31 @@ import (
 // Sortable result columns. A click on a column title cycles ▲, ▼ and the
 // server's order (results.NextSort). Small results sort on this Mac, off
 // the main thread, into a results.View that maps the table's lines to the
-// grid's; every reader of a grid line goes through gridLine. The view is
-// for the grid only: export reads the run and keeps the server's order.
-// A sort is never saved; Show and Reset drop it.
+// grid's; every reader of a grid line goes through gridLine. Larger ones
+// sort on the server (results_sortserver_darwin.go): a sort job's grid
+// replaces the query's on screen. Either way the sort is for the grid
+// only: export, the JSON and Job tabs and restore keep the query's run in
+// the server's order. A sort is never saved; Show and Reset drop it.
 
 // resultSort is the pane's sort state.
 type resultSort struct {
 	key  results.SortKey // the shown order (zero: the server's)
-	view *results.View   // key's view; nil in the server's order
+	view *results.View   // key's local view; nil in the server's order or a server sort
 	// want is the order asked for and not shown yet: it waits for the
-	// remaining rows (TierFetchThenLocal) or for its worker.
+	// remaining rows (TierFetchThenLocal), the table's size (TierProbe),
+	// or a worker or sort job.
 	want    results.SortKey
 	waiting bool
-	cancel  context.CancelFunc // the running worker's (nil: none)
-	gen     int                // bumped per request; stale workers are dropped
+	server  bool               // want sorts on the server
+	cancel  context.CancelFunc // the running worker's or dry run's (nil: none)
+	gen     int                // bumped per request; stale results are dropped
+
+	// The server tier (results_sortserver_darwin.go).
+	probe   tableProbe
+	job     *app.Run        // the sort job (nil: none); at most one per pane
+	jobKey  results.SortKey // job's order
+	jobSnap app.RunSnapshot // job's last snapshot
+	base    *results.Grid   // the query's grid while job's shows (nil: not shown)
 }
 
 // gridLine maps a table line to the grid line it shows.
@@ -57,35 +68,83 @@ func (p *ResultsPane) gridLines(lines iter.Seq[int64]) iter.Seq[int64] {
 	}
 }
 
-// allLoaded reports whether the grid holds every row of the result: it
-// stopped appending, and the run has no more rows to fetch on demand. A
-// paged result's grid is complete after each window, so the grid alone
-// cannot tell.
+// baseGrid is the query's grid, whichever grid shows.
+func (p *ResultsPane) baseGrid() *results.Grid {
+	if p.sort.base != nil {
+		return p.sort.base
+	}
+
+	return p.grid
+}
+
+// shownRun is the run whose grid is on screen: the sort job while its
+// grid shows, else the query's. Paging, copies and the rows line read it.
+func (p *ResultsPane) shownRun() *app.Run {
+	if p.sort.base != nil {
+		return p.sort.job
+	}
+
+	return p.run
+}
+
+// shownSnap is shownRun's last snapshot.
+func (p *ResultsPane) shownSnap() app.RunSnapshot {
+	if p.sort.base != nil {
+		return p.sort.jobSnap
+	}
+
+	return p.snap
+}
+
+// allLoaded reports whether the query's grid holds every row of the
+// result: it stopped appending, and the run has no more rows to fetch on
+// demand. A paged result's grid is complete after each window, so the
+// grid alone cannot tell.
 func (p *ResultsPane) allLoaded() bool {
-	_, _, complete := p.grid.Size()
+	g := p.baseGrid()
+	if g == nil {
+		return false
+	}
+
+	_, _, complete := g.Size()
 
 	return complete && !p.snap.More
 }
 
-// sortTier is how the shown result can be sorted by leaf column i.
+// sortTier is how the query's result can be sorted by leaf column i.
 func (p *ResultsPane) sortTier(i int) app.Tier {
-	if p.grid == nil || i < 0 || i >= len(p.cols) {
+	if i < 0 || i >= len(p.cols) {
 		return app.Tier{}
 	}
 
-	rows, _, _ := p.grid.Size()
+	return p.tierFor(p.cols[i])
+}
+
+// tierFor is how the query's result can be sorted by col.
+func (p *ResultsPane) tierFor(col results.Column) app.Tier {
+	g := p.baseGrid()
+	if g == nil {
+		return app.Tier{}
+	}
+
+	rows, _, _ := g.Size()
+	pr := p.sort.probe
 	tier := app.SortTier(app.TierInput{
-		Rows: rows, Total: p.snap.TotalRows, Complete: p.allLoaded(), Kind: p.snap.Kind, Col: p.cols[i],
-		Dest: p.snap.ResultTable,
+		Rows: rows, Total: p.snap.TotalRows, Complete: p.allLoaded(), Kind: p.snap.Kind, Col: col,
+		Dest: p.snap.ResultTable, DestKnown: pr.known, DestGone: pr.res.Gone, DestBytes: pr.res.Bytes, DestRows: pr.res.Rows,
 	})
 
-	// The server tier is not wired to the pane yet: name the local limit.
-	if tier.Kind == app.TierServer || tier.Kind == app.TierProbe {
+	// A pane without the server tier (the table preview's, a copy
+	// window's) names the local limit.
+	if p.Server == nil && (tier.Kind == app.TierServer || tier.Kind == app.TierProbe) {
 		return app.Tier{Reason: app.ReasonNoTable}
 	}
 
 	return tier
 }
+
+// sortable reports whether a tier offers the sort items.
+func sortable(t app.Tier) bool { return t.Kind != app.TierNone }
 
 // sortClicked handles a click on a sortable column title.
 func (p *ResultsPane) sortClicked(column string) {
@@ -105,50 +164,71 @@ func (p *ResultsPane) sortTarget() results.SortKey {
 }
 
 // requestSort shows the result in key's order: at once for the server's
-// order, after a worker for a local sort, and after the remaining rows
-// load when the result is small but not all here. A refused sort says why
+// order, else once continueSort gets it there. A refused sort says why
 // through Notify and leaves the order as it is.
 func (p *ResultsPane) requestSort(key results.SortKey) {
 	p.stopSort()
 
 	if !key.On {
+		p.closeJob()
 		p.showSort(key, nil)
 
 		return
 	}
 
-	switch tier := p.sortTier(key.Col); tier.Kind {
-	case app.TierLocal, app.TierFetchThenLocal:
-		p.sort.want, p.sort.waiting = key, true
-		p.continueSort()
-	case app.TierNone, app.TierServer, app.TierProbe:
-		if tier.Reason != "" && p.Notify != nil {
-			p.Notify(tier.Reason)
-		}
-	}
-
+	p.sort.want, p.sort.waiting = key, true
+	p.continueSort()
 	p.setStatus()
 }
 
-// continueSort moves a pending sort on: it asks for more rows until the
-// grid is complete, then sorts it off the main thread (main thread; on
-// every Update).
+// continueSort moves a pending sort on (main thread; on every Update): a
+// small result loads its remaining rows and sorts off the main thread; a
+// large one reads its result table's size, then starts a sort job.
 func (p *ResultsPane) continueSort() {
-	if !p.sort.waiting || p.sort.cancel != nil || p.grid == nil {
+	p.maybeProbe()
+
+	if !p.sort.waiting || p.sort.cancel != nil || p.grid == nil || p.jobPending() {
 		return
 	}
 
-	if !p.allLoaded() {
-		p.requestMore()
+	key := p.sort.want
 
-		return
+	switch tier := p.sortTier(key.Col); tier.Kind {
+	case app.TierLocal, app.TierFetchThenLocal:
+		p.sort.server = false
+		p.closeJob()
+
+		if !p.allLoaded() {
+			p.requestMore()
+
+			return
+		}
+
+		p.sortLocally(key)
+	case app.TierProbe:
+		p.sort.server = true
+		p.startProbe() // continueSort runs again when it ends
+	case app.TierServer:
+		p.sort.server = true
+		p.startServerSort(key)
+	case app.TierNone:
+		p.sort.waiting = false
+
+		if tier.Reason != "" && p.Notify != nil {
+			p.Notify(tier.Reason)
+		}
+
+		p.setStatus()
 	}
+}
 
+// sortLocally sorts the query's complete grid by key off the main thread.
+func (p *ResultsPane) sortLocally(key results.SortKey) {
 	p.sort.gen++
 	ctx, cancel := context.WithCancel(context.Background())
 	p.sort.cancel = cancel
 
-	g, key, gen := p.grid, p.sort.want, p.sort.gen
+	g, gen := p.grid, p.sort.gen
 	col := p.cols[key.Col]
 
 	go func() {
@@ -179,9 +259,9 @@ func (p *ResultsPane) sortDone(gen int, g *results.Grid, key results.SortKey, v 
 	}
 }
 
-// showSort shows key's order through v (nil: the server's order): the
-// lines move, so the selection is cleared and the table scrolls to the
-// top.
+// showSort shows key's order through v (nil: the server's order or a
+// server sort's grid): the lines move, so the selection is cleared and
+// the table scrolls to the top.
 func (p *ResultsPane) showSort(key results.SortKey, v *results.View) {
 	p.sort.key, p.sort.view = key, v
 
@@ -192,20 +272,31 @@ func (p *ResultsPane) showSort(key results.SortKey, v *results.View) {
 	p.setStatus()
 }
 
-// stopSort cancels a pending sort and its worker; the shown order stays.
+// stopSort cancels a pending sort: its worker or dry run, and a sort job
+// whose grid does not show yet. The shown order stays.
 func (p *ResultsPane) stopSort() {
 	if p.sort.cancel != nil {
 		p.sort.cancel()
 	}
 
+	if p.jobPending() {
+		p.closeJob()
+	}
+
 	p.sort.gen++
-	p.sort.cancel, p.sort.waiting = nil, false
+	p.sort.cancel, p.sort.waiting, p.sort.server = nil, false, false
 }
 
-// dropSort forgets the sort for a new run or none (Show, Reset).
+// dropSort forgets the sort for a new run or none (Show, Reset); the
+// generation keeps counting so late results are still dropped.
 func (p *ResultsPane) dropSort() {
 	p.stopSort()
-	p.sort.key, p.sort.view = results.ServerOrder, nil
+
+	if j := p.sort.job; j != nil {
+		go j.Close()
+	}
+
+	p.sort = resultSort{gen: p.sort.gen}
 	p.Table.SetSortIndicators(nil, "")
 }
 
@@ -228,7 +319,8 @@ func (p *ResultsPane) syncSortIndicators() {
 }
 
 // sortStatus is the status line's part for the sort: "sorted by total ▼",
-// or "sorting by total ▼…" while it waits ("" in the server's order).
+// or while it waits "sorting by total ▼…", with "on the server" and the
+// job's time for a server sort ("" in the server's order).
 func (p *ResultsPane) sortStatus() string {
 	key, verb := p.sort.key, "sorted by "
 	if p.sort.waiting {
@@ -240,8 +332,17 @@ func (p *ResultsPane) sortStatus() string {
 	}
 
 	text := verb + p.cols[key.Col].Name + " " + sortArrow(key.Desc)
-	if p.sort.waiting {
+
+	switch {
+	case p.sort.waiting && p.sort.server:
+		text += " on the server…"
+		if p.jobPending() {
+			text += " " + seconds(p.sort.jobSnap.Elapsed)
+		}
+	case p.sort.waiting:
 		text += "…"
+	case p.sort.base != nil:
+		text += " on the server"
 	}
 
 	return text
@@ -260,7 +361,7 @@ func sortArrow(desc bool) string {
 // cannot be sorted they are disabled, with the reason as a last line.
 func (p *ResultsPane) sortItems(i int) []appkit.MenuItem {
 	tier := p.sortTier(i)
-	ok := tier.Kind == app.TierLocal || tier.Kind == app.TierFetchThenLocal
+	ok := sortable(tier)
 	cur := p.sortTarget()
 
 	item := func(title, symbol string, key results.SortKey, on bool) appkit.MenuItem {

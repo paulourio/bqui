@@ -267,11 +267,13 @@ func (p *ResultsPane) scaleNote() []string {
 		return nil
 	}
 
+	s := p.shownSnap()
+
 	switch {
 	case sc.cov.Truncated:
 		return []string{"colours from the first " + app.CountInt(colorscale.MaxValues) + " values"}
-	case p.snap.More || p.snap.LoadingMore || p.snap.TotalRows > sc.cov.Rows:
-		total := max(p.snap.TotalRows, sc.cov.Rows)
+	case s.More || s.LoadingMore || s.TotalRows > sc.cov.Rows:
+		total := max(s.TotalRows, sc.cov.Rows)
 
 		return []string{"colours from " + app.CountInt(sc.cov.Rows) + " of " + app.CountInt(total) + " rows"}
 	}

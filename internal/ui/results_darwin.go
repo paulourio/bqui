@@ -55,6 +55,9 @@ type ResultsPane struct {
 	// ExportAs gives the title and action of the Export as button at the
 	// end of the status line (nil: no button, as in the preview pane).
 	ExportAs func() (title string, run func())
+	// Server sorts results too large to sort on this Mac (nil: no server
+	// tier, as in the preview pane).
+	Server ServerSorter
 
 	status, empty objc.ID
 
@@ -63,9 +66,11 @@ type ResultsPane struct {
 	pastRun  objc.ID
 	pastOpen func()
 
-	src      *gridSource
-	run      *app.Run
-	snap     app.RunSnapshot
+	src  *gridSource
+	run  *app.Run
+	snap app.RunSnapshot
+	// grid is the grid on screen: run's, or a server sort's while it
+	// shows (sort.base then holds run's).
 	grid     *results.Grid
 	cols     []results.Column
 	gutterW  float64 // the gutter width last applied
@@ -83,8 +88,11 @@ type ResultsPane struct {
 	// colour scales (results_background_darwin.go).
 	style  columnStyles
 	scales columnScales
-	// sort is the shown order of the rows (results_sort_darwin.go).
-	sort resultSort
+	// sort is the shown order of the rows (results_sort_darwin.go), and
+	// confirmSort answers a server sort's cost question instead of the
+	// alert (smoke checks; nil: the alert).
+	sort        resultSort
+	confirmSort func(billed int64) bool
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
@@ -314,9 +322,14 @@ func (p *ResultsPane) StatusView() objc.ID { return p.status }
 // EmptyView returns the empty placeholder label (smoke checks).
 func (p *ResultsPane) EmptyView() objc.ID { return p.empty }
 
-// Update refreshes the pane for r (main thread; stale runs are ignored).
+// Update refreshes the pane for r, the shown run or its server sort's
+// (main thread; stale runs are ignored).
 func (p *ResultsPane) Update(r *app.Run) {
 	if r != p.run {
+		if r != nil && r == p.sort.job {
+			p.jobUpdate(r)
+		}
+
 		return
 	}
 
@@ -785,7 +798,7 @@ func (p *ResultsPane) copyRow(form app.RowCopy, line int) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: app.CopyRequest{Kind: form, Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols},
+		run: p.shownRun(), req: app.CopyRequest{Kind: form, Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols},
 	})
 }
 
@@ -796,7 +809,7 @@ func (p *ResultsPane) copyCell(line, col int) {
 		return
 	}
 
-	startCopy(p.post, p.Notify, copyJob{run: p.run, req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col}})
+	startCopy(p.post, p.Notify, copyJob{run: p.shownRun(), req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col}})
 }
 
 // SetJSONColumns sets Copy Row as Indented JSON's layout width
@@ -1019,14 +1032,14 @@ func (p *ResultsPane) nearEnd(line int) {
 	}
 }
 
-// requestMore asks the run for the next window (once at a time).
+// requestMore asks the shown run for the next window (once at a time).
 func (p *ResultsPane) requestMore() {
-	if p.asking || p.run == nil || !p.snap.More || p.snap.LoadingMore {
+	run, snap := p.shownRun(), p.shownSnap()
+	if p.asking || run == nil || !snap.More || snap.LoadingMore {
 		return
 	}
 
 	p.asking = true
-	run := p.run
 
 	p.post(func() {
 		p.asking = false
@@ -1051,7 +1064,7 @@ func (p *ResultsPane) LoadedRows() (rows int64, more bool) {
 
 	rows, _, _ = p.grid.Size()
 
-	return rows, p.snap.More
+	return rows, p.shownSnap().More
 }
 
 // ColumnWidth returns a result column's width (smoke checks).
@@ -1064,9 +1077,10 @@ func (p *ResultsPane) ColumnWidth(i int) float64 {
 	return objc.Send[float64](col, "width")
 }
 
-// rowsText describes the loaded rows (and whether more can be fetched).
+// rowsText describes the shown grid's loaded rows (and whether more can
+// be fetched).
 func (p *ResultsPane) rowsText() []string {
-	s := p.snap
+	s := p.shownSnap()
 
 	var parts []string
 

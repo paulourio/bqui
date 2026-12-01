@@ -36,7 +36,7 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
+		run: p.shownRun(), req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
 	})
 }
 
@@ -48,7 +48,7 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.run, req: p.copyAllRequest(kind),
+		run: p.shownRun(), req: p.copyAllRequest(kind),
 		done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) },
 	})
 }
@@ -58,7 +58,7 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 func (p *ResultsPane) copyAllRequest(kind app.CopyKind) app.CopyRequest {
 	return app.CopyRequest{
 		Kind: kind, Grid: p.grid, Lines: p.gridLines(p.allLines(p.lines)),
-		All: true, Coverage: app.SnapshotCoverage(p.snap),
+		All: true, Coverage: app.SnapshotCoverage(p.shownSnap()),
 	}
 }
 
