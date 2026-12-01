@@ -7,6 +7,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/apache/arrow-go/v18 v18.9.0
 	github.com/ebitengine/purego v0.11.3
+	github.com/goccy/go-googlesql v0.4.0
 	github.com/paulourio/bqlang v1.10.0
 	github.com/paulourio/go-jsonfmt v1.1.0
 	golang.org/x/oauth2 v0.38.0
@@ -27,7 +28,6 @@ require (
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/goccy/go-googlesql v0.4.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/googlesqlwasm2go v0.2.0 // indirect
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect

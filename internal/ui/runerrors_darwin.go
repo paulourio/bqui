@@ -17,6 +17,7 @@ type editorRun struct {
 	doc        string        // Workspace.DocKey() at start
 	sql        string        // what was sent (dropped once the error is placed)
 	origin     app.RunOrigin // where sql starts in the document
+	version    int           // the document's Monaco version the run read
 	placed     bool          // origin is known to be right
 	defProject string
 	defDataset string
@@ -28,7 +29,7 @@ type editorRun struct {
 // runFromEditor runs what the editor resolved (selection, statement at the
 // cursor, or whole script) and marks it in the page.
 func (s *Shell) runFromEditor(req RunRequest) {
-	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed}
+	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed, version: req.Version}
 
 	run := s.startRun(req.SQL, mark)
 	if run == nil {

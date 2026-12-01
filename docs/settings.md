@@ -86,6 +86,7 @@ model = "claude-haiku-4.5"
 |---|---|---|---|
 | `spill_limit` | a size such as `"20 GB"` | none | Largest spill file one big result may write to disk. |
 | `json_width` | whole number from 40 to 1000 | `320` | Line width, in characters, of a row's JSON in the inspector, its copy button and Copy Row as Indented JSON; the inspector scrolls sideways past its edge. |
+| `sort_edits_query` | `"always"`, `"sort-jobs"`, `"never"` | `"always"` | Whether sorting a result column also writes that order into the query's ORDER BY, so the next run comes back sorted: always, only for sorts that run a job on the server (sort-jobs), or never. |
 <!-- end generated -->
 
 Without `spill_limit`, bqui uses the limit an earlier version kept in its own
@@ -101,6 +102,16 @@ past that, a note gives the row's size and line count. The layout falls
 back to compact JSON for a row over 8 MiB, or for one whose layout would
 exceed 16 times its compact size plus 1 MiB, and the log names the
 limit.
+
+The `sort_edits_query` key decides what a sort does to the query. With
+`always`, a ▲ or ▼ on a result's column title also writes that order
+into the query in the editor: it rewrites or adds an `ORDER BY`, or
+appends `|> ORDER BY` after a `LIMIT` or a pipe step. The edit is one
+undo step, and it is skipped, with a message in the status bar, when the
+query changed since the run or bqui cannot be sure which statement
+produced the result. The value `sort-jobs` edits only when the sort runs a job on
+the server, and `never` leaves the query alone. The result on screen is
+sorted either way.
 
 ## `[ui.snapshots]`
 

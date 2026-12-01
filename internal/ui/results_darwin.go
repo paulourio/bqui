@@ -58,6 +58,10 @@ type ResultsPane struct {
 	// Server sorts results too large to sort on this Mac (nil: no server
 	// tier, as in the preview pane).
 	Server ServerSorter
+	// OnSortEdit is told of each ▲ or ▼ sort that goes ahead, with
+	// whether a sort job runs it, so the Shell can write the order into
+	// the query (nil: none).
+	OnSortEdit func(col results.Column, desc, onServer bool)
 
 	status, empty objc.ID
 
@@ -345,6 +349,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 		p.cols = p.grid.Columns()
 		p.fontSize = p.Table.FontSize()
 		appkit.SetHidden(p.Table.Scroll, false)
+		p.startQueryOrder()
 	}
 
 	if p.grid != nil {

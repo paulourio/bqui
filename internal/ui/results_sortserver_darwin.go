@@ -160,6 +160,11 @@ func (p *ResultsPane) resortReady(gen int, key results.SortKey, q bq.QueryReques
 
 	run := p.Server.StartResort(p.run, q)
 	p.sort.job, p.sort.jobKey = run, key
+
+	if p.OnSortEdit != nil {
+		p.OnSortEdit(p.cols[key.Col], key.Desc, true)
+	}
+
 	p.jobUpdate(run)
 }
 

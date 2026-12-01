@@ -166,3 +166,23 @@ func utf16Units(s string) int {
 
 	return n
 }
+
+// ByteDocPos maps byte offset off in sql to a document position (0-based
+// line, UTF-16 character: LSP and Monaco offsets), given where sql starts
+// in the document. off is clamped to sql.
+func ByteDocPos(sql string, o RunOrigin, off int) (line, character int) {
+	line, character = o.Line, o.Character
+
+	for _, r := range sql[:max(0, min(off, len(sql)))] {
+		if r == '\n' {
+			line++
+			character = 0
+
+			continue
+		}
+
+		character += utf16.RuneLen(r)
+	}
+
+	return line, character
+}

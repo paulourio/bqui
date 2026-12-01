@@ -164,6 +164,7 @@ type Shell struct {
 	recorded     map[int]bool         // run IDs already recorded
 	runFiles     map[int]string       // file ID a run started from, by run ID
 	resultsFile  shownFile            // file ID of the run the results show
+	sortEdits    sortEdits            // sorts writing their order into the query (sortedit_darwin.go)
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 
 	themeColors []objc.ID
@@ -283,6 +284,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.ExportAs = s.exportAs
 	s.Results.Notify = s.notify
 	s.Results.Server = resultsSorter{s} // reads s.Runner, set below
+	s.Results.OnSortEdit = s.editQueryForSort
 	s.wireColumnStyles()
 	s.JSON = newJSONPane(s)
 	s.Chart = newChartPane(s)
@@ -698,6 +700,7 @@ func (s *Shell) applyUserSettings() {
 	s.Runner.SetMaxSpillBytes(spill)
 
 	jsonCols := app.JSONWidth(cfg.UI) // [ui.results] warnings come with SpillLimit's
+	s.sortEdits.mode = app.SortEditsQuery(cfg.UI)
 	s.Results.SetJSONColumns(jsonCols)
 	s.Inspector.SetJSONColumns(jsonCols)
 
