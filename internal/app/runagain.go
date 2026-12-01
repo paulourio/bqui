@@ -23,8 +23,8 @@ import (
 // jobs, or a job not loaded).
 var ErrNoJobSQL = errors.New("the job has no SQL to run")
 
-// maxRunAgainIDBytes caps the job ID in a new workbook's name, so the name
-// and a "-N" suffix stay within the 255-byte file name limit.
+// maxRunAgainIDBytes caps the ID in a new workbook's or query's name, so
+// the name and a "-N" suffix stay within the 255-byte file name limit.
 const maxRunAgainIDBytes = 200
 
 // SameRunSQL reports whether running text would send the same SQL as a job
@@ -66,16 +66,23 @@ func CheckRunSQL(sql string) (string, error) {
 }
 
 // RunAgainWorkbookName names the workbook Run Again creates for a job whose
-// SQL is in no query: "New run of <job id>", with characters a file name
-// cannot hold replaced by "-" and the ID cut to maxRunAgainIDBytes.
+// SQL is in no query: "New run of <job id>", with the ID made fit for a
+// file name by fileNameID.
 func RunAgainWorkbookName(jobID string) string {
-	id := strings.Map(func(r rune) rune {
+	return strings.TrimSpace("New run of " + fileNameID(jobID))
+}
+
+// fileNameID is id with the characters a file name cannot hold replaced
+// by "-" and cut to maxRunAgainIDBytes on a rune boundary, so a name built
+// on it and a "-N" suffix stay within the 255-byte file name limit.
+func fileNameID(id string) string {
+	id = strings.Map(func(r rune) rune {
 		if r == '/' || r == ':' || r == 0 {
 			return '-'
 		}
 
 		return r
-	}, strings.TrimSpace(jobID))
+	}, strings.TrimSpace(id))
 
 	if len(id) > maxRunAgainIDBytes {
 		cut := maxRunAgainIDBytes
@@ -86,7 +93,7 @@ func RunAgainWorkbookName(jobID string) string {
 		id = id[:cut]
 	}
 
-	return strings.TrimSpace("New run of " + id)
+	return id
 }
 
 // OpenMatches reports whether the open query's text would run sql. A job
