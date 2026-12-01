@@ -243,6 +243,8 @@ type GraphPane struct {
 	selected int64
 	note     objc.ID
 	minimap  *graphMinimap
+	// Copy copies the whole graph as an image; shown with a plan.
+	Copy objc.ID
 }
 
 func newGraphPane(s *Shell) *GraphPane {
@@ -256,7 +258,59 @@ func newGraphPane(s *Shell) *GraphPane {
 	appkit.AddCenteredWrapping(g.View, g.note, 16)
 	g.minimap = newGraphMinimap(g) // above the canvas
 
+	g.Copy = appkit.IconButton(copyIcon, graphCopyTip, g.CopyImage)
+	objc.Msg(g.View, "addSubview:", g.Copy)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(g.Copy, "topAnchor"), appkit.Anchor(g.View, "topAnchor"), graphCopyInset),
+		appkit.Equal(appkit.Anchor(g.Copy, "trailingAnchor"), appkit.Anchor(g.View, "trailingAnchor"), -minimapInset),
+	)
+	appkit.SetHidden(g.Copy, true)
+
 	return g
+}
+
+// Copy Image's titles (toolbar button's tooltip, context menu item) and
+// the button's inset from the pane's top.
+const (
+	graphCopyTip   = "Copy Graph as Image"
+	graphCopyTitle = "Copy Image"
+	graphCopyInset = 8.0
+)
+
+// Menu implements appkit.CanvasMenuHandler: Copy Image.
+func (g *GraphPane) Menu(appkit.Point) []appkit.MenuItem {
+	if g.plan == nil {
+		return nil
+	}
+
+	return []appkit.MenuItem{{Title: graphCopyTitle, Symbol: copyIcon.Symbol, Run: g.CopyImage}}
+}
+
+// CopyImage copies the whole graph, not just the part in view, to the
+// pasteboard as an image over the pane's background, with no stage
+// selected (copyImage). Main thread.
+func (g *GraphPane) CopyImage() {
+	if g.plan == nil {
+		return
+	}
+
+	size := appkit.Size{Width: g.layout.Width, Height: g.layout.Height}
+	bg := objc.Msg(g.Scroll, "backgroundColor")
+
+	if bg == objc.Nil || !objc.Send[bool](g.Scroll, "drawsBackground") {
+		bg = appkit.SystemColor("windowBackgroundColor")
+	}
+
+	sel := g.selected
+	g.selected = -1
+
+	defer func() { g.selected = sel }()
+
+	g.s.copyImage("execution graph", g.Canvas, size, func() {
+		r := appkit.Rect{Size: size}
+		appkit.FillRect(r, bg)
+		g.Draw(r)
+	})
 }
 
 // heatColors returns the colors of an idle and of the busiest stage.
@@ -278,6 +332,7 @@ func heat(base, hot objc.ID, slotMs int64, maxSlot float64) objc.ID {
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.plan = pl
 	appkit.SetHidden(g.note, pl != nil)
+	appkit.SetHidden(g.Copy, pl == nil)
 
 	if pl == nil {
 		g.layout = plan.Layout{}
