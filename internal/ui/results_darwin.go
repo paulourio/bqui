@@ -470,7 +470,11 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 }
 
 // gutterWidth is the row-number gutter's width: the widest row number the
-// result will show, at the pane's font size.
+// result will show, at the pane's font size. A query result counts its
+// total, known before its rows load, so the gutter does not widen while
+// they stream in. A preview shows a sample of its table, whose total is
+// the whole table's: it counts the rows it holds, and widens as it loads
+// more.
 func (p *ResultsPane) gutterWidth() float64 {
 	if p.fontSize <= 0 {
 		p.fontSize = p.Table.FontSize()
@@ -479,6 +483,10 @@ func (p *ResultsPane) gutterWidth() float64 {
 	var rows int64
 	if p.grid != nil {
 		rows, _, _ = p.grid.Size()
+	}
+
+	if p.snap.Kind == app.RunKindPreview {
+		return rowGutterWidth(p.Table, rows)
 	}
 
 	return rowGutterWidth(p.Table, max(rows, p.snap.TotalRows))

@@ -85,3 +85,53 @@ func TestRowGutterFitsTheRowCount(t *testing.T) {
 		}
 	})
 }
+
+// A preview's Row column fits the rows it shows, not its table's total
+// (a sample of a 900,000,000-row table had a gutter for "888,888,888");
+// a query result keeps fitting its total.
+func TestPreviewGutterFitsTheSample(t *testing.T) {
+	schema := &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{{Name: "n", Type: "INTEGER"}}}
+
+	rows := make([]*bigquery.TableRow, 120)
+	for i := range rows {
+		rows[i] = &bigquery.TableRow{F: []*bigquery.TableCell{{V: strconv.Itoa(i)}}}
+	}
+
+	runner := app.NewRunner(app.RunnerOptions{
+		Backend:  &stubQueryBackend{schema: schema, rows: rows},
+		Post:     func(fn func()) { fn() },
+		SpillDir: t.TempDir(),
+	})
+	run := runner.Start(bq.QueryRequest{SQL: "SELECT n FROM t"})
+	<-run.Done()
+
+	defer run.Close()
+
+	onMain(t, func() {
+		p := newResultsPane(objc.Main)
+		win := appkit.NewWindow("ui-gutter-preview", appkit.MakeRect(0, 0, 800, 400))
+		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
+
+		defer objc.Msg(win, "close")
+
+		p.Show(run)
+
+		sample, table := rowGutterWidth(p.Table, 120), rowGutterWidth(p.Table, 900_000_000)
+
+		for _, c := range []struct {
+			kind string
+			want float64
+		}{{app.RunKindPreview, sample}, {app.RunKindQuery, table}} {
+			p.snap.Kind, p.snap.TotalRows = c.kind, 900_000_000
+			p.syncGutter()
+
+			if got := p.Table.ColumnWidth(gutterID); got != c.want {
+				t.Errorf("%s of 120 rows, 900,000,000 in total: gutter %.1f, want %.1f", c.kind, got, c.want)
+			}
+		}
+
+		if sample >= table {
+			t.Errorf("the sample's gutter %.1f is not narrower than the table's %.1f", sample, table)
+		}
+	})
+}
