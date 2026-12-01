@@ -7,6 +7,7 @@ package settings
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -183,6 +184,13 @@ var coreUISettings = []Setting{
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(store.MaxSnapshotKeep)), convert: intRange(0, store.MaxSnapshotKeep),
 	},
+	{
+		Path: "ui.usage.price_per_slot_hour", Title: "Price per Slot-Hour (USD)",
+		Description: "USD per slot-hour used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06; 0 hides slot-time USD).",
+		Kind:        bqconfig.KindFloat, Default: store.DefaultSlotHourUSD, Min: new(float64(0)),
+		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(store.MaxSlotHourUSD)),
+		convert: floatRange(0, store.MaxSlotHourUSD),
+	},
 }
 
 // composeSettings describes [ui.compose] from Compose's own key list, so
@@ -311,6 +319,27 @@ func intRange(lo, hi int64) func(any) (any, error) {
 		}
 
 		return int(n), nil
+	}
+}
+
+func floatRange(lo, hi float64) func(any) (any, error) {
+	return func(v any) (any, error) {
+		var f float64
+
+		switch n := v.(type) {
+		case float64:
+			f = n
+		case int64:
+			f = float64(n)
+		default:
+			return nil, fmt.Errorf("use a number from %g to %g, not %v", lo, hi, v)
+		}
+
+		if math.IsNaN(f) || math.IsInf(f, 0) || f < lo || f > hi {
+			return nil, fmt.Errorf("use a number from %g to %g, not %v", lo, hi, v)
+		}
+
+		return f, nil
 	}
 }
 
