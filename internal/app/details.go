@@ -41,6 +41,13 @@ func (s *Section) mono(key, value string) {
 	}
 }
 
+// sql adds a monospaced row whose value is SQL, highlighted.
+func (s *Section) sql(key, value string) {
+	if value != "" {
+		s.Rows = append(s.Rows, Detail{Key: key, Value: value, Mono: true, SQL: HighlightSQL(value)})
+	}
+}
+
 func nonEmpty(ss ...Section) []Section {
 	out := make([]Section, 0, len(ss))
 
@@ -335,7 +342,7 @@ func (f Formatter) viewSection(t *bigquery.Table) Section {
 		if strings.TrimSpace(v.Query) == "" {
 			s.add("View query", "Not visible: the definition is hidden from this account (e.g. an authorized or shared view).")
 		} else {
-			s.mono("View query", FormatSQL(v.Query))
+			s.sql("View query", FormatSQL(v.Query))
 		}
 
 		if v.UseLegacySql {
@@ -345,7 +352,7 @@ func (f Formatter) viewSection(t *bigquery.Table) Section {
 
 	if mv := t.MaterializedView; mv != nil {
 		s.Title = "Materialized view"
-		s.mono("Query", FormatSQL(mv.Query))
+		s.sql("Query", FormatSQL(mv.Query))
 		s.add("Refresh enabled", yesNo(mv.EnableRefresh))
 		s.add("Refresh interval", Duration(mv.RefreshIntervalMs))
 		s.add("Last refresh", f.Millis(mv.LastRefreshTime))
@@ -445,9 +452,20 @@ func (f Formatter) RoutineSections(r *bigquery.Routine) []Section {
 	sig.mono("Returns", StandardSQLType(r.ReturnType))
 
 	body := Section{Title: "Definition"}
-	body.mono("Body", strings.TrimSpace(r.DefinitionBody))
+	if isSQLRoutine(r) {
+		body.sql("Body", strings.TrimSpace(r.DefinitionBody))
+	} else {
+		body.mono("Body", strings.TrimSpace(r.DefinitionBody))
+	}
 
 	return nonEmpty(info, sig, body)
+}
+
+// isSQLRoutine reports whether a routine's body is GoogleSQL: its language
+// is "SQL" or unset (BigQuery leaves it unset for SQL procedures and table
+// functions). JavaScript, Python, Java and Scala bodies are not.
+func isSQLRoutine(r *bigquery.Routine) bool {
+	return r.Language == "" || strings.EqualFold(r.Language, "SQL")
 }
 
 func argMode(m string) string {
