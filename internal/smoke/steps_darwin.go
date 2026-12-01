@@ -90,6 +90,8 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("graph-minimap", quick, minimapFlow, minimapChecks),
 		flowStep("chart", slow, chartFlow, chartChecks),
 		flowStep("chart-more", quick, chartMoreFlow, chartMoreChecks),
+		flowStep("results-window", quick, resultsWindowFlow, resultsWindowChecks),
+		flowStep("results-window-cycles", slow, shellOnly(resultsWindowCyclesFlow), resultsWindowCyclesChecks),
 		flowStep("release", quick, shellOnly(releaseFlow), releaseChecks),
 		flowStep("windows", slow, shellOnly(windowsFlow), windowsChecks),
 		{name: "controls", run: func(s *ui.Shell, _ string) func(*Report) {
