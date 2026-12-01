@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"slices"
 
 	"google.golang.org/api/bigquery/v2"
 
@@ -101,4 +102,46 @@ func (s *schemaSource) pathParts(id uint64) []string {
 	}
 
 	return parts
+}
+
+// ObjectMenuTitles lists the titles of info's object menu as the
+// explorer shows it, "" for separators (smoke checks).
+func (s *Shell) ObjectMenuTitles(info app.ObjectInfo) []string {
+	items := s.objectMenu(info, objectMenuOptions{})
+	out := make([]string, len(items))
+
+	for i, it := range items {
+		out[i] = it.Title
+	}
+
+	return out
+}
+
+// RunObjectMenuItem runs the item titled title of info's object menu;
+// false when there is none (smoke checks).
+func (s *Shell) RunObjectMenuItem(info app.ObjectInfo, title string) bool {
+	return runTitledItem(s.objectMenu(info, objectMenuOptions{}), title)
+}
+
+// RunSchemaMenuItem runs the item titled title of the Schema tab's menu
+// on the field at path; false when there is none (smoke checks).
+func (p *InspectorPane) RunSchemaMenuItem(path []string, title string) bool {
+	for id, f := range p.schemaSrc.fields {
+		if !f.Group && slices.Equal(p.schemaSrc.pathParts(id), path) {
+			return runTitledItem(p.schemaMenu(id), title)
+		}
+	}
+
+	return false
+}
+
+func runTitledItem(items []appkit.MenuItem, title string) bool {
+	i := slices.IndexFunc(items, func(it appkit.MenuItem) bool { return it.Title == title })
+	if i < 0 || items[i].Run == nil {
+		return false
+	}
+
+	items[i].Run()
+
+	return true
 }
