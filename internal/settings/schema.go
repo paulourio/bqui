@@ -179,6 +179,10 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxColumns)),
 		convert: intRange(results.MinColumns, results.MaxColumns),
 	},
+	uiKey("ui.results.sort_edits_query", "Sort Edits the Query",
+		"Whether sorting a result column also writes that order into the query's ORDER BY, so the next run comes back sorted: "+
+			"always, only for sorts that run a job on the server (sort-jobs), or never.",
+		bqconfig.KindEnum, "always", []string{"always", "sort-jobs", "never"}, oneOf("always", "sort-jobs", "never")),
 	{
 		Path: "ui.snapshots.keep", Title: "Snapshots per Query", Description: "Earlier versions of each query to keep; 0 takes no snapshots.",
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,

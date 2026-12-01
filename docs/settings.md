@@ -86,6 +86,7 @@ model = "claude-haiku-4.5"
 |---|---|---|---|
 | `spill_limit` | a size such as `"20 GB"` | none | Largest spill file one big result may write to disk. |
 | `json_width` | whole number from 40 to 1000 | `320` | Line width, in characters, of a row's JSON in the inspector, its copy button and Copy Row as Indented JSON; the inspector scrolls sideways past its edge. |
+| `sort_edits_query` | `"always"`, `"sort-jobs"`, `"never"` | `"always"` | Whether sorting a result column also writes that order into the query's ORDER BY, so the next run comes back sorted: always, only for sorts that run a job on the server (sort-jobs), or never. |
 <!-- end generated -->
 
 Without `spill_limit`, bqui uses the limit an earlier version kept in its own
