@@ -211,6 +211,15 @@ type Run struct {
 	// drained, and the results freed.
 	holds                   int
 	closing, drained, freed bool
+
+	// Owners (owners.go), under mu: the count, whether the creator has
+	// released, and the one share's watcher. closed is closed when Close
+	// returns.
+	owners      int
+	creatorGone bool
+	share       *watcher
+	closed      chan struct{}
+	closeOnce   sync.Once
 }
 
 // Snapshot returns the run's current state.
@@ -253,7 +262,8 @@ func (r *Run) Cancel() {
 // Close discards the run's results: it cancels the run and, once no
 // reader holds them (Hold), deletes the spill file and releases the
 // grid's caches. Holds are refused from the start of Close. Safe to call
-// more than once.
+// more than once. It discards the results whoever owns them: UI code
+// releases its ownership instead (Release, Share's release).
 func (r *Run) Close() {
 	r.mu.Lock()
 	r.closing = true
@@ -277,6 +287,8 @@ func (r *Run) Close() {
 	if free {
 		r.free()
 	}
+
+	r.closeOnce.Do(func() { close(r.closed) })
 }
 
 func (r *Run) update(fn func(s *RunSnapshot)) {
@@ -395,7 +407,10 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	rn.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &Run{runner: rn, cancel: cancel, done: make(chan struct{}), pager: newPager(rn.opts.FetchWindow, windowBytes)}
+	r := &Run{
+		runner: rn, cancel: cancel, done: make(chan struct{}), closed: make(chan struct{}),
+		pager: newPager(rn.opts.FetchWindow, windowBytes), owners: 1,
+	}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
 
 	return r, ctx
@@ -432,8 +447,20 @@ func (rn *Runner) notify(r *Run) {
 	}
 	rn.mu.Unlock()
 
-	if !throttled && rn.opts.OnUpdate != nil {
+	if throttled {
+		return
+	}
+
+	if rn.opts.OnUpdate != nil {
 		rn.opts.Post(func() { rn.opts.OnUpdate(r) })
+	}
+
+	if w := r.shareWatcher(); w != nil {
+		w.post(func() {
+			if r.shareWatcher() == w { // not released since
+				w.fn(r)
+			}
+		})
 	}
 }
 
