@@ -1088,6 +1088,7 @@ type inspectResult struct {
 	PromptShown                    bool
 	PromptOver                     []string // text printed over the view prompt
 	PromptShot                     string
+	Prompt                         viewPromptResult
 	WarningTitle, Shot, Err        string
 	StarredRoots, StarredDatasets  int
 	StarredIcon, UnstarredRestored bool
@@ -1166,6 +1167,8 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 		return r
 	}
 
+	r.Prompt = readViewPrompt(s)
+
 	// Nothing else prints over the prompt (the empty text is centered on
 	// the same holder).
 	onMain(func() {
@@ -1186,7 +1189,7 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 	onMain(func() {
 		r.StayedOnPreview = s.Inspector.Segment() == 2
 		r.ViewPrompt = s.Inspector.ViewPromptVisible()
-		s.Inspector.LoadViewPreview()
+		objc.Msg(s.Inspector.ViewPromptButton(), "performClick:", objc.Nil)
 	})
 	r.ViewPreview, r.ViewRows = runDone()
 
@@ -1283,6 +1286,7 @@ func inspectChecks(rep *Report, r inspectResult) {
 		rep.Screenshots = append(rep.Screenshots, r.PromptShot)
 	}
 
+	viewPromptChecks(rep, r.Prompt)
 	rep.check("inspect-view-prompt-clear", r.PromptShown && len(r.PromptOver) == 0 && !strings.HasPrefix(r.PromptShot, "✕"),
 		"prompt shown %v, text over it %q, %s", r.PromptShown, r.PromptOver, r.PromptShot)
 	rep.check("inspect-preview-warning", strings.Contains(r.WarningTitle, "10 seconds") && !strings.HasPrefix(r.Shot, "✕"),

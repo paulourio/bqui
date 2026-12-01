@@ -74,8 +74,8 @@ type InspectorPane struct {
 	schemaEmpty   objc.ID // "This table has no columns." (Schema tab, no fields)
 	preview       *ResultsPane
 	previewHolder objc.ID
-	viewPrompt    objc.ID
-	promptText    objc.ID
+	viewPrompt    objc.ID // prompt.stack
+	prompt        *previewPrompt
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
 
@@ -634,7 +634,7 @@ func (p *InspectorPane) ValuesOutline() *appkit.Outline { return p.values }
 
 // ViewPromptViews returns the preview container, prompt stack, and prompt label (smoke checks).
 func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
-	return p.previewHolder, p.viewPrompt, p.promptText
+	return p.previewHolder, p.viewPrompt, p.prompt.body
 }
 
 // ShowTable loads table metadata directly on the main thread (smoke checks).
@@ -1192,23 +1192,14 @@ func (p *InspectorPane) setSubtitle(text string) {
 }
 
 // newPreview builds the Preview tab: a results grid, and a prompt with a
-// Load Preview button for views (whose preview runs a query).
+// Run Preview Query button for views (whose preview runs a query).
 func (p *InspectorPane) newPreview() objc.ID {
 	p.preview = newResultsPane(p.s.main)
 	p.preview.Notify = p.s.notify
 	p.preview.SetEmptyText(previewEmptyText)
 
-	p.promptText = appkit.WrappingLabel("", 0)
-	objc.Msg(p.promptText, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
-	objc.Msg(p.promptText, "setAlignment:", appkit.TextAlignmentCenter)
-
-	button := appkit.Button("Load Preview", func() { p.LoadViewPreview() })
-	p.viewPrompt = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.promptText, button))
-	objc.Msg(p.viewPrompt, "setOrientation:", int64(1)) // vertical
-	objc.Msg(p.viewPrompt, "setAlignment:", int64(9))   // NSLayoutAttributeCenterX
-	objc.Msg(p.viewPrompt, "setSpacing:", 10.0)
-	appkit.UseAutoLayout(p.promptText)
-	appkit.Activate(appkit.Equal(appkit.Anchor(p.promptText, "widthAnchor"), appkit.Anchor(p.viewPrompt, "widthAnchor"), 0))
+	p.prompt = newPreviewPrompt(func() { p.LoadViewPreview() })
+	p.viewPrompt = p.prompt.stack
 
 	p.previewHolder = appkit.NewView()
 	appkit.AddFilling(p.previewHolder, p.preview.View, 0)
@@ -1253,6 +1244,7 @@ func (p *InspectorPane) isView() bool {
 // resetPreview stops any preview of the previous object.
 func (p *InspectorPane) resetPreview() {
 	p.previewFor = ""
+	p.prompt.stopEstimate()
 	p.preview.Reset()
 	p.showViewPrompt(false)
 }
@@ -1269,10 +1261,8 @@ func (p *InspectorPane) preparePreview() {
 
 	if p.isView() {
 		p.preview.Reset()
-		appkit.SetString(p.promptText, fmt.Sprintf(
-			"Previewing a %s runs its query (up to %s rows, billed to %s). It is cancelled if it takes more than %s.",
-			strings.ToLower(strings.ReplaceAll(p.table.Type, "_", " ")), app.Count(app.PreviewQueryRows),
-			p.s.BillingProject(), seconds(app.PreviewQueryTimeout)))
+		p.prompt.set(app.ViewPromptFor(p.table.Type, p.s.BillingProject()))
+		p.startEstimate()
 		p.showViewPrompt(true)
 
 		return
@@ -1303,7 +1293,7 @@ func (p *InspectorPane) TableLoaded() bool {
 // PreviewPane is the Preview tab's results pane (smoke checks).
 func (p *InspectorPane) PreviewPane() *ResultsPane { return p.preview }
 
-// ViewPromptVisible reports whether the Load Preview prompt is shown.
+// ViewPromptVisible reports whether the view prompt is shown.
 func (p *InspectorPane) ViewPromptVisible() bool { return !objc.Send[bool](p.viewPrompt, "isHidden") }
 
 // SelectSegment switches tabs as if clicked (smoke checks).

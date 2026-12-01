@@ -456,13 +456,13 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 		p.apply(p.gen, viewInfo, viewTbl, nil)
 		p.previewFor = viewInfo.FullID()
 		p.preview.Reset()
-		appkit.SetString(p.promptText, "Previewing a view runs its query (up to 1,024 rows, billed to bqui-demo). It is cancelled if it takes more than 10 s.")
-		appkit.SetHidden(p.viewPrompt, false)
+		p.prompt.set(app.ViewPromptFor("VIEW", "bqui-demo"))
+		p.showViewPrompt(true)
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)
 		appkit.SetHidden(p.previewHolder, false)
 
-		if got := objc.Send[int64](p.promptText, "alignment"); got != appkit.TextAlignmentCenter {
+		if got := objc.Send[int64](p.prompt.body, "alignment"); got != appkit.TextAlignmentCenter {
 			t.Errorf("promptText alignment = %d, want %d", got, appkit.TextAlignmentCenter)
 		}
 
@@ -475,8 +475,8 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 				t.Errorf("viewPrompt at %.0fpt: frame %+v exceeds [16, %.0f]", w, vp, holderB.Size.Width-16)
 			}
 
-			pt := appkit.ViewFrameIn(p.promptText, p.previewHolder)
-			if pt.Size.Height <= appkit.MeasureText(p.promptText, 0).Height {
+			pt := appkit.ViewFrameIn(p.prompt.body, p.previewHolder)
+			if pt.Size.Height <= appkit.MeasureText(p.prompt.body, 0).Height {
 				t.Errorf("promptText at %.0fpt did not wrap (height %v)", w, pt.Size.Height)
 			}
 		}

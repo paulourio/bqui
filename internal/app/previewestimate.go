@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,6 +24,9 @@ const (
 	// view is asked again (its definition or tables may change).
 	previewEstimateTTL = 10 * time.Minute
 )
+
+// estimateWait is PreviewEstimateTimeout in words, such as "10 seconds".
+var estimateWait = strconv.Itoa(int(PreviewEstimateTimeout.Seconds())) + " seconds"
 
 // PreviewEstimates dry-runs view previews and keeps their scan sizes for
 // a while. Failures are not kept. Safe for concurrent use.
