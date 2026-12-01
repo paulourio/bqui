@@ -542,8 +542,12 @@ func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Pro
 		return Answer{}, err
 	}
 
+	b.svc.log.DebugContext(ctx, "compose: reply", "agent", b.launch.Profile.Key, "text", res.Text)
+
 	reply, err := ParseReply(res.Text, p.Scopes)
 	if err != nil {
+		b.svc.log.InfoContext(ctx, "compose: reply not usable", "agent", b.launch.Profile.Key, "error", err)
+
 		return Answer{Result: res, Prompt: p}, err
 	}
 
