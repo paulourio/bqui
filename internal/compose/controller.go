@@ -545,7 +545,7 @@ func (c *Controller) buildRequest(ctx context.Context, st *boxState, r request, 
 	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	res, err := c.host.DocumentTables(tctx, st.uri, InstructionRefs(r.Instruction))
+	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(doc, req.Statement, req.Cursor, r.Instruction))
 	if err != nil {
 		c.log.InfoContext(ctx, "compose: no table block", "agent", box.Profile().Key, "error", err)
 

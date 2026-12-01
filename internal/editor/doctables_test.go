@@ -137,6 +137,33 @@ func TestDocumentTablesTemplated(t *testing.T) {
 	}
 }
 
+// TestDocumentTablesUnparsed records that a statement bqpls cannot parse
+// lists no tables, while the same path passed as an extra ref resolves.
+// Compose relies on both: it scans an unparsed statement for FROM/JOIN
+// paths (compose.QueryRefs) and sends them as extra refs.
+func TestDocumentTablesUnparsed(t *testing.T) {
+	h := newHarness(t)
+	h.initialize(t)
+	h.openAndWait(t, "SELECT x FROM d.ok;\nSELECT CASE WHEN x = 1\n  FROM d.orders")
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+
+	res, err := h.b.DocumentTables(ctx, testURI, []string{"d.orders"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Control: the statement that parses lists its table.
+	if got, want := entryKeys(res), []string{"p.d.ok read@0"}; !slices.Equal(got, want) {
+		t.Errorf("entries = %q, want %q", got, want)
+	}
+
+	if len(res.Extra) != 1 || res.Extra[0].Ref != "p.d.orders" {
+		t.Errorf("extra = %+v, want p.d.orders", res.Extra)
+	}
+}
+
 func TestSamePath(t *testing.T) {
 	for _, tc := range []struct {
 		uri, path string

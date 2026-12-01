@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -123,6 +124,47 @@ func newController(t *testing.T, s fakeacp.Script) (*Controller, *fakeHost, stri
 }
 
 const ctlDoc = "SELECT 1;\nSELECT a FROM t;\n"
+
+// TestControllerTablesUnparsed covers a statement bqpls cannot parse,
+// which lists no tables: the request names the statement's tables as
+// extra refs, so the block still holds their columns.
+func TestControllerTablesUnparsed(t *testing.T) {
+	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{
+		"<insert_at_cursor> THEN 1 ELSE 0 END AS shipped_ind</insert_at_cursor>",
+	}}}})
+
+	doc := "SELECT 1 FROM `p.d.other`;\nSELECT CASE WHEN status = 'x'\n  FROM `p.d.orders`;\n"
+	h.statements = []lsp.StatementInfo{
+		{Text: "SELECT 1 FROM `p.d.other`", Range: lsp.Range{End: lsp.Position{Character: 25}}},
+		{Text: "SELECT CASE WHEN status = 'x'\n  FROM `p.d.orders`", Range: lsp.Range{
+			Start: lsp.Position{Line: 1}, End: lsp.Position{Line: 2, Character: 19},
+		}},
+	}
+	h.tables = &lsp.DocumentTablesResult{
+		Tables: []lsp.DocumentTableEntry{{Ref: "p.d.other", Role: "read", Statement: 0}},
+		Extra: []lsp.ExtraTableEntry{{Ref: "p.d.orders", Meta: &lsp.TableMetaInfo{
+			Type: "TABLE", Columns: []lsp.TableColumnInfo{{Name: "status", Type: "STRING"}},
+		}}},
+	}
+	cursor := strings.Index(doc, "'x'") + 3
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+	h.next(t, "state", "ready")
+
+	handle(c, map[string]any{"op": "send", "id": 1, "text": doc, "cursor": cursor, "instruction": "complete the case"})
+	h.next(t, "needText", "")
+	handle(c, map[string]any{"op": "merge", "id": 1, "text": doc})
+	h.next(t, "review", "review")
+
+	if want := []string{"p.d.orders"}; !slices.Equal(h.refs, want) {
+		t.Errorf("send refs %q, want %q (the target statement's only)", h.refs, want)
+	}
+
+	prompt := params(t, record, "session/prompt")
+	if len(prompt) != 1 || !strings.Contains(prompt[0], `-- named: p.d.orders  TABLE\nstatus STRING`) {
+		t.Errorf("prompt %s", prompt)
+	}
+}
 
 func TestControllerReview(t *testing.T) {
 	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{
