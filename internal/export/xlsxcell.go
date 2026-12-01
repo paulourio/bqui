@@ -2,6 +2,7 @@ package export
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,21 +24,41 @@ const (
 	styleTimestampFrac                  // yyyy-mm-dd hh:mm:ss.000" UTC"
 	styleTime                           // hh:mm:ss
 	styleTimeFrac                       // hh:mm:ss.000
-	styleCount
+	styleGrouped                        // #,##0, then #,##0.0 and on to maxGroupedDecimals
+	styleCount         = styleGrouped + maxGroupedDecimals + 1
 )
 
-// Number format codes of the date and time styles (numFmtId 164 onwards,
-// in xlsxStyle order from styleDate). TIMESTAMP cells are UTC wall time,
-// and their format says so with a literal " UTC", as the console does.
-var xlsxNumFmts = [...]string{ // styleDate onwards
-	"yyyy-mm-dd",
-	"yyyy-mm-dd hh:mm:ss",
-	"yyyy-mm-dd hh:mm:ss.000",
-	`yyyy-mm-dd hh:mm:ss" UTC"`,
-	`yyyy-mm-dd hh:mm:ss.000" UTC"`,
-	"hh:mm:ss",
-	"hh:mm:ss.000",
-}
+// maxGroupedDecimals is the most decimals a grouped number style shows
+// (Excel Table exports). A number with more decimals stays General, so
+// no digit is hidden.
+const maxGroupedDecimals = excelDigits
+
+// Number format codes of the date, time and grouped styles (numFmtId 164
+// onwards, in xlsxStyle order from styleDate). TIMESTAMP cells are UTC
+// wall time, and their format says so with a literal " UTC", as the
+// console does.
+var xlsxNumFmts = func() []string {
+	codes := []string{ // styleDate onwards
+		"yyyy-mm-dd",
+		"yyyy-mm-dd hh:mm:ss",
+		"yyyy-mm-dd hh:mm:ss.000",
+		`yyyy-mm-dd hh:mm:ss" UTC"`,
+		`yyyy-mm-dd hh:mm:ss.000" UTC"`,
+		"hh:mm:ss",
+		"hh:mm:ss.000",
+	}
+
+	for d := range maxGroupedDecimals + 1 {
+		code := "#,##0"
+		if d > 0 {
+			code += "." + strings.Repeat("0", d)
+		}
+
+		codes = append(codes, code)
+	}
+
+	return codes
+}()
 
 const firstCustomNumFmt = 164
 
@@ -78,16 +99,22 @@ const cutMark = '…'
 
 // appendCell appends one <c> for a non-NULL value of a column of type typ.
 // A value no rule places as a number is written as the console's text, so
-// an export never fails on a value.
-func appendCell(dst []byte, ref string, row int, typ string, v any, maxChars int) []byte {
+// an export never fails on a value. grouped gives numbers thousands
+// separators and as many decimals as the value has.
+func appendCell(dst []byte, ref string, row int, typ string, v any, maxChars int, grouped bool) []byte {
 	switch x := v.(type) {
 	case int64:
 		if intFits(x) {
-			return closeNumber(strconv.AppendInt(openNumber(dst, ref, row, styleDefault), x, 10))
+			return closeNumber(strconv.AppendInt(openNumber(dst, ref, row, groupedStyle(grouped, 0)), x, 10))
 		}
 	case float64:
 		if floatFits(x) {
-			return closeNumber(strconv.AppendFloat(openNumber(dst, ref, row, styleDefault), x, 'g', -1, 64))
+			s := styleDefault
+			if grouped {
+				s = groupedStyle(true, floatDecimals(x))
+			}
+
+			return closeNumber(strconv.AppendFloat(openNumber(dst, ref, row, s), x, 'g', -1, 64))
 		}
 	case bool:
 		dst = appendCellStart(dst, ref, row, styleDefault)
@@ -100,7 +127,7 @@ func appendCell(dst []byte, ref string, row int, typ string, v any, maxChars int
 			return appendSerial(dst, ref, row, pick(frac, styleTimestampFrac, styleTimestamp), s)
 		}
 	case string:
-		if out, ok := appendStringValue(dst, ref, row, typ, x); ok {
+		if out, ok := appendStringValue(dst, ref, row, typ, x, grouped); ok {
 			return out
 		}
 
@@ -112,11 +139,13 @@ func appendCell(dst []byte, ref string, row int, typ string, v any, maxChars int
 
 // appendStringValue writes the string-decoded types that have a number
 // form (NUMERIC, BIGNUMERIC, DATE, DATETIME, TIME). ok is false for text.
-func appendStringValue(dst []byte, ref string, row int, typ, s string) ([]byte, bool) {
+func appendStringValue(dst []byte, ref string, row int, typ, s string, grouped bool) ([]byte, bool) {
 	switch typ {
 	case results.TypeNumeric, results.TypeBigNumeric:
 		if decimalFits(s) {
-			return closeNumber(append(openNumber(dst, ref, row, styleDefault), s...)), true
+			_, frac, _ := strings.Cut(s, ".")
+
+			return closeNumber(append(openNumber(dst, ref, row, groupedStyle(grouped, len(frac))), s...)), true
 		}
 	case results.TypeDate:
 		if d, ok := dateSerial(s); ok {
@@ -133,6 +162,41 @@ func appendStringValue(dst []byte, ref string, row int, typ, s string) ([]byte, 
 	}
 
 	return dst, false
+}
+
+// groupedStyle is the style of a number with decimals digits after the
+// point: General unless grouped, and General past maxGroupedDecimals.
+func groupedStyle(grouped bool, decimals int) xlsxStyle {
+	if !grouped || decimals < 0 || decimals > maxGroupedDecimals {
+		return styleDefault
+	}
+
+	return styleGrouped + xlsxStyle(decimals)
+}
+
+// floatDecimals counts the digits after the point of f's shortest
+// decimal form: 1234.5 has 1, 1.5e-07 has 8, 1e+20 has 0.
+func floatDecimals(f float64) int {
+	var b [32]byte
+
+	e := strconv.AppendFloat(b[:0], f, 'e', -1, 64) // -d.ddde±xx
+
+	i := slices.Index(e, 'e')
+	if i < 0 {
+		return -1
+	}
+
+	exp, err := strconv.Atoi(string(e[i+1:]))
+	if err != nil {
+		return -1
+	}
+
+	frac := 0
+	if dot := slices.Index(e[:i], '.'); dot >= 0 {
+		frac = i - dot - 1
+	}
+
+	return max(frac-exp, 0)
 }
 
 func pick(frac bool, yes, no xlsxStyle) xlsxStyle {
@@ -459,18 +523,21 @@ const (
 )
 
 func columnWidth(c results.Column) int {
-	typeWidth := 0
+	return min(max(utf8.RuneCountInString(c.Name)+2, typeWidth(c.Type), minColumnWidth), maxColumnWidth)
+}
 
-	switch c.Type {
+// typeWidth is the width of the date and time formats; 0 for other types.
+func typeWidth(typ string) int {
+	switch typ {
 	case results.TypeDate:
-		typeWidth = 12
+		return 12
 	case results.TypeTime:
-		typeWidth = 14
+		return 14
 	case results.TypeDatetime:
-		typeWidth = 25
+		return 25
 	case results.TypeTimestamp:
-		typeWidth = 29
+		return 29
 	}
 
-	return min(max(utf8.RuneCountInString(c.Name)+2, typeWidth, minColumnWidth), maxColumnWidth)
+	return 0
 }

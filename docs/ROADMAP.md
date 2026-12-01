@@ -415,7 +415,7 @@ The editor is **Monaco** (MIT, the VS Code editor component) hosted in a `WKWebV
 - **Live test** (`-tags live`): `bigquery-public-data.samples.shakespeare` (164,656 rows) exports to Parquet (1.0 MB) and CSV (4.6 MB).
 - **UI:** Export Results submenus in the Query menu and the results context menu, and Export Table in the explorer, each with a save panel.
 - **Not done:**
-  - XLSX menu entries; the writer is done (see "Feature round (2026-11-29)").
+  - XLSX entries in the Export menus; the writer is done (see "Feature round (2026-11-29)"), and Open in Excel uses it (see "Open in Excel (2026-12-01)").
   - Resume.
   - A large-export confirmation dialog; the cost appears in the status line instead.
   - EXPORT DATA / extract jobs to GCS.
@@ -1060,7 +1060,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - `internal/chart` has linear, elapsed-time, calendar and time-of-day axes, with nice 1-2-5 ticks, daylight-saving-safe steps and 24-hour labels. It also downsamples lines by keeping each pixel column's first, last, lowest and highest point, capped at 1,048,576 points, and thins category labels.
 - **Open from this round:**
   - Choices for the user to confirm. XLSX: text for values Excel can't hold exactly, millisecond times, the " UTC" marker, text for dates before 1900-03-01, empty cells for NULL, keeping a cut file, U+FFFD. Snapshots: the triggers above and the lowering rule. JSON row: the 64 KiB cap, following the tab both ways, the text view, the note's place, the fixed 11 pt font. Charts: 1-2-5 ticks, rounding half away from zero, unsigned zero, no LTTB, Sunday weeks, DATE, DATETIME and TIME in UTC.
-  - XLSX menu entries (Export Results, Export Table, Open in Excel) and showing `Truncated`. Opening the files in Excel and Numbers on hardware.
+  - XLSX menu entries (Export Results, Export Table). Opening the files in Excel and Numbers on hardware. Open in Excel and showing `Truncated` are done: see "Open in Excel (2026-12-01)".
   - Format result columns in the grid (zoom is merged now, see below). The charts tab and the plan timeline. Moving the existing byte and count formatters onto `numfmt`.
   - Snapshots: a long write holding the single SQLite connection can push the menu read past 250 ms (writes measured at 2–37 ms). The fix is a read-only pool in `store.DB`. A run keeps up to 16 MiB of its start text until it ends.
   - JSON row: clicking the already-selected row again does nothing, which needs `table_darwin.go` (unblocked: zoom is merged). **Done** (`1ae032e`, `bba3169`, see "JSON view round (2026-11-30)"). The main-thread cost of colouring 64 KiB is unmeasured. Copy Row as JSON now stops at the 32 MiB copy cap (see "Results copy and export (2026-11-30)").
@@ -1389,6 +1389,28 @@ Chain B of the results-view round, on branch `rv/copy-export` (`adb4813`..`8c9fa
   - After chain D merges, whole-result copies and grid exports can stream through its `scanChunkRows`, which decodes without holding the grid lock. Until then a copy that misses the cache decodes a chunk under the lock, as exports already do.
   - "Copy Formatted" and "Export Formatted", if wanted later; copies and exports keep raw values (chain A decision).
 
+### Open in Excel (2026-12-01)
+- **Request:** right-click on the results table offers Open in Excel and Open in Excel (Formatted).
+- **Decision (user):** the plain entry writes the XLSX export as it is: typed cells, a bold frozen header and widths from the schema. The formatted entry makes the sheet an Excel Table (`export.Options.Table`): a styled header with filter buttons, banded rows (`TableStyleMedium2`), numbers with thousands separators, and columns sized to the header and the first rows.
+- **Taken without asking:**
+  - Both entries read the same source as Export Results: the whole result through the Storage Read API when it has a table to read, else the loaded rows.
+  - Workbooks go to `os.UserCacheDir()/bqui/excel`, named after the job (`<job>.xlsx`, `<job> formatted.xlsx`). A taken name gets a number, because Excel cannot open two workbooks with the same file name.
+  - The folder keeps the newest 20 workbooks (`app.ExcelKeep`): opening another deletes the oldest. Unfinished workbooks older than a day are deleted too.
+  - The workbook opens in Microsoft Excel (`com.microsoft.Excel`). Without Excel it opens in the default app for XLSX files, and the status says so. When no app opens XLSX files, the status gives the path and Finder shows the file.
+- **Table details:**
+  - Header names are made unique, ignoring case (`id`, `ID2`), as Excel requires. A table always has its header, and a sheet with no columns gets no table.
+  - The table covers every written line, and at least one data row: Excel rejects a table that holds only a header.
+  - A number gets as many decimals as its shortest form has, up to 15. A number that needs more stays General, so no digit is hidden.
+  - Nested sub-rows are sheet lines like any other, so sorting the table splits a row's lines apart.
+- **Status:** a finished export that a format limit cut now says so in the status line for every export, for example "stopped at Excel's limit of 1,048,576 rows".
+- **Save panels show the extension** (user report, same day): the save panel hid a known extension in the suggested name whenever Finder hides extensions, so "job.csv" read "job". The panel now takes its file type from the name's extension and shows it; `TestSavePanelShowsExtension` checks it on the Mini, whose Finder hides extensions.
+- **Checks:**
+  - Linux tests cover the table part, unique names, ranges (empty, cut at the row cap, no columns), grouped number formats with General controls, and the width sample (bound and control).
+  - The folder bound has a control just under it.
+  - `BQUI_LIBREOFFICE=1` opens a table export in LibreOffice: the cells show "1,234,567", and the filter survives a save as XLSX. A plain export, saved the same way, has no filter.
+  - Smoke checks `open-in-excel` and `open-in-excel-formatted` (in the `export` flow) stub the opener and read both workbooks.
+- **Open:** opening the files in real Excel and Numbers. Neither is installed on the test Mini, so the launch through `NSWorkspace` and Excel's reading of the table part are unverified.
+
 ### GUI state restore (2026-11-27)
 
 The user asked for the GUI state to be saved and restored efficiently, with a way out of a bad state. Everything below is checked by `make vm-restore`, which runs four app processes on one state folder: `save` builds a layout and quits, `check` relaunches and verifies it, `safe` relaunches after a simulated crash at launch, and `migrate` starts from a layout saved before version 2 (below).
@@ -1594,7 +1616,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
   - A keybinding editor and Vim mode.
 - **Export:**
-  - XLSX menu entries (Export Results, Export Table, Open in Excel); the writer is done.
+  - XLSX entries in Export Results and Export Table; the writer is done, and Open in Excel uses it.
   - Resume.
   - A large-export confirmation.
   - EXPORT DATA / extract jobs to GCS.

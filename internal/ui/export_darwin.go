@@ -144,6 +144,17 @@ func tableExportSource(info app.ObjectInfo) exportSourceFunc {
 // finished export of a sample says so in its status and in the results'
 // sample note (nil leaves the note alone).
 func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opts export.Options, cov *app.Coverage) {
+	s.runExport(src, path, f, opts, cov, func(p app.ExportProgress) string {
+		return exportText("✓ Exported to "+path, p)
+	})
+}
+
+// runExport is ExportTo with the status of a finished export: done runs
+// once the file is complete and returns the status text, which gets the
+// truncation and sample suffixes.
+func (s *Shell) runExport(src app.ExportSource, path string, f export.Format, opts export.Options, cov *app.Coverage,
+	done func(app.ExportProgress) string,
+) {
 	if s.exportCancel != nil {
 		s.exportCancel()
 	}
@@ -175,11 +186,25 @@ func (s *Shell) ExportTo(src app.ExportSource, path string, f export.Format, opt
 		default:
 			s.exportCancel = nil
 			s.syncControls()
-			s.status(exportText("✓ Exported to "+path, p) + exportSampleSuffix(name, cov))
+			s.status(done(p) + exportCutSuffix(p) + exportSampleSuffix(name, cov))
 			s.Results.sample.follow(name+" holds", cov)
 		}
 	})
 	s.syncControls()
+}
+
+// exportCutSuffix is the status suffix of an export a format limit ended
+// early ("" otherwise).
+func exportCutSuffix(p app.ExportProgress) string {
+	if sf, ok := errors.AsType[*export.SheetFullError](p.Truncated); ok {
+		return " · stopped at " + sf.Limit
+	}
+
+	if p.Truncated != nil {
+		return " · stopped early: " + p.Truncated.Error()
+	}
+
+	return ""
 }
 
 // exportSampleSuffix is the status suffix of a finished export of a

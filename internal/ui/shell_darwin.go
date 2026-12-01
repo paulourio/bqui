@@ -94,6 +94,9 @@ type Options struct {
 	// ComposeDir is the folder for Compose's agent CLIs ("" for
 	// os.UserCacheDir()/bqui/compose).
 	ComposeDir string
+	// ExcelDir is the folder of Open in Excel workbooks ("" for
+	// os.UserCacheDir()/bqui/excel); it keeps the newest app.ExcelKeep.
+	ExcelDir string
 	// ColumnStyles keeps the result column styles across runs and
 	// launches (nil: in memory only).
 	ColumnStyles *app.ColumnStyles
@@ -262,6 +265,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = s.resultsExportMenu
+	s.Results.OpenInExcel = s.OpenInExcel
 	s.Results.ExportAs = s.exportAs
 	s.Results.Notify = s.notify
 	s.wireColumnStyles()
