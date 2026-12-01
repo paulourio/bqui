@@ -68,6 +68,10 @@ func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
 		return nil
 	}
 
+	if s.tooManyRunning() {
+		return nil
+	}
+
 	// Always create a job (like the console): without one BigQuery returns
 	// no query plan, and the run has no job ID for history.
 	req := bq.QueryRequest{SQL: sql, Project: s.settings.BillingProject, MaxInlineRows: firstPageRows, RequireJob: true}
