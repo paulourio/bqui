@@ -19,10 +19,7 @@ var kvoObserverClass = objc.LazyClass("BQUITestKVOObserver", "NSObject", nil, fu
 })
 
 func keyEvent(window objc.ID, chars string, flags uint64) objc.ID {
-	return objc.Msg(objc.Cls("NSEvent"),
-		"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-		eventTypeKeyDown, objc.Point{}, flags, float64(0), objc.Send[int64](window, "windowNumber"), objc.Nil,
-		objc.String(chars), objc.String(chars), false, uint16(38))
+	return NewKeyEvent(EventKeyDown, flags, objc.Send[int64](window, "windowNumber"), chars, 38)
 }
 
 // TestWindowKeyHandler checks that a window made by NewWindow offers key

@@ -32,9 +32,7 @@ func keyCodeFor(ch string) (uint16, bool) {
 		layoutKeyCodes = map[string]uint16{}
 
 		for code := range uint16(maxKeyCode) {
-			ev := objc.Msg(objc.Cls("NSEvent"),
-				"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-				uint64(nsKeyDown), objc.Point{}, uint64(0), float64(0), int64(0), objc.Nil, objc.String(""), objc.String(""), false, code)
+			ev := appkit.NewKeyEvent(appkit.EventKeyDown, 0, 0, "", code)
 
 			c := objc.GoString(objc.Msg(ev, "charactersByApplyingModifiers:", uint64(0)))
 			if _, seen := layoutKeyCodes[c]; c != "" && !seen {
@@ -71,9 +69,7 @@ func sendKey(s *ui.Shell, chars string, flags uint64) {
 
 	win := objc.Send[int64](s.Window, "windowNumber")
 	for _, typ := range []uint64{nsKeyDown, nsKeyUp} {
-		ev := objc.Msg(objc.Cls("NSEvent"),
-			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-			typ, objc.Point{}, flags, float64(0), win, objc.Nil, objc.String(chars), objc.String(chars), false, code)
+		ev := appkit.NewKeyEvent(typ, flags, win, chars, code)
 		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }

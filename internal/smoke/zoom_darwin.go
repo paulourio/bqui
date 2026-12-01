@@ -286,9 +286,7 @@ func editorFontSize(s *ui.Shell) float64 {
 func sendCmdKey(s *ui.Shell, chars string, keyCode uint16, mods uint64) {
 	win := objc.Send[int64](s.Window, "windowNumber")
 	for _, typ := range []uint64{nsKeyDown, nsKeyUp} {
-		ev := objc.Msg(objc.Cls("NSEvent"),
-			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-			typ, objc.Point{}, uint64(nsCommandKey)|mods, float64(0), win, objc.Nil, objc.String(chars), objc.String(chars), false, keyCode)
+		ev := appkit.NewKeyEvent(typ, uint64(nsCommandKey)|mods, win, chars, keyCode)
 		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }

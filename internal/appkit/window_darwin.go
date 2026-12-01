@@ -82,10 +82,7 @@ type KeyEvent struct {
 	Repeat    bool   // an auto-repeat of a held key
 }
 
-const (
-	eventTypeKeyDown uint64 = 10
-	modifierMaskAll  uint64 = 0xffff0000
-)
+const modifierMaskAll uint64 = 0xffff0000
 
 // keyHandlers maps windows to their key-equivalent handlers.
 var keyHandlers objc.Registry[func(KeyEvent) bool]
@@ -106,7 +103,7 @@ var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Me
 })
 
 func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
-	if objc.Send[uint64](event, "type") != eventTypeKeyDown || !objc.Send[bool](window, "isKeyWindow") {
+	if objc.Send[uint64](event, "type") != EventKeyDown || !objc.Send[bool](window, "isKeyWindow") {
 		return false
 	}
 

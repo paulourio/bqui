@@ -189,9 +189,7 @@ const (
 func sendCmdZ(s *ui.Shell, window objc.ID) {
 	win := objc.Send[int64](window, "windowNumber")
 	for _, typ := range []uint64{nsKeyDown, nsKeyUp} {
-		ev := objc.Msg(objc.Cls("NSEvent"),
-			"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-			typ, objc.Point{}, uint64(nsCommandKey), float64(0), win, objc.Nil, objc.String("z"), objc.String("z"), false, uint16(virtualKeyZ))
+		ev := appkit.NewKeyEvent(typ, uint64(nsCommandKey), win, "z", uint16(virtualKeyZ))
 		objc.Msg(s.NSApp, "sendEvent:", ev)
 	}
 }
