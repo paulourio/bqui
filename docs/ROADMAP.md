@@ -755,13 +755,10 @@ These are pending items, collected from the milestone notes above.
 
 Work that exists only on local branches, collected when the session scratchpads under /tmp were cleaned up. The plans, reviews and decisions behind it are on the local branch `archive/session-notes-2026-11` (see its README).
 
-- **Copy and export round** (`rv/copy-export`, 13 commits on `329a941`): built but not reviewed. Review it, then merge it onto master.
-  - **Export as a button** (`rv/copy-export-b13-wip`, work in progress): the layout in a narrow window is open (the recommendation: an icon when narrow, the title cut otherwise), and the smoke check `restore-export-button` fails because its seeded job has no rows.
-- **Background colour scales** (`rv/columns` after `5e45d08`, phase 2): built, not reviewed, and with known failures to fix before review.
-  - The smoke checks `results-background` and `results-background-dark` check the wrong thing.
-  - `windows-cycles` regressed after step B4.
-  - `Table.Reload` drops the row selection when a style changes.
-  - The branch also carries 18 charts commits cherry-picked with `-x`; master has them through the charts merge, so rebase phase 2 onto master and drop them.
+- **Merged 2026-12-01** (integration branch `integrate/2026-12-01`, gated on the Mac Mini):
+  - The copy and export round, reviewed at the merge: a copy whose window closed before it landed now releases its data (`TestCopyWindowClosed`), and the JSON view's unused `rowJSON` went with its last caller.
+  - The Export as button, with the recommended narrow layout (icon, then a cut status).
+  - Background colour scales (phase 2), with its known failures fixed: the two smoke checks read the right cells and stops, `Table.Redraw` keeps the selection across style reloads, and `windows-cycles` passes. The 18 charts commits were dropped.
 - **Sorting** (phase 3 of the columns plan): drafts C1 to C5, never built, are in the archive branch (`results-view-chains/columns-stage-drafts`). Phase 4 (a sort edits the query, initial arrows) is not started.
 - **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
   - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
@@ -770,7 +767,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The fault-injection harness (faultproxy and the VM scripts) is in the archive branch (`hang-harness`).
 
 ### Verification still owed
-- **Real Apple silicon** (CI runner or a rental):
+- **Real Apple silicon** (a Mac Mini M4 is the `make vm-*` target since 2026-12-01; these measurements are still owed):
   - Scroll FPS, launch time and memory profiles.
   - The M5 50M-row memory test and the M9 10 GiB export (≤ 512 MiB RSS).
   - The M7 1M-row JSON view.
