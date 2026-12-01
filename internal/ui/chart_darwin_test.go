@@ -208,19 +208,21 @@ func TestChartTabName(t *testing.T) {
 	}
 }
 
-// The context menu lists the three palettes with the current one checked.
+// The context menu offers Copy Image, disabled without a chart, and
+// lists the three palettes with the current one checked.
 func TestChartPaletteMenu(t *testing.T) {
 	s := newChartShell(t)
 
 	onMain(t, func() {
 		items := s.Chart.Menu(appkit.Point{})
-		if len(items) != 1 || items[0].Submenu == nil || len(items[0].Submenu.Items) != 3 {
+		if len(items) != 3 || items[0].Title != chartCopyTitle || items[0].Enabled() ||
+			items[2].Title != "Palette" || items[2].Submenu == nil || len(items[2].Submenu.Items) != 3 {
 			t.Errorf("menu %+v", items)
 
 			return
 		}
 
-		pals := items[0].Submenu.Items
+		pals := items[2].Submenu.Items
 		if !pals[0].Checked() || pals[1].Checked() {
 			t.Error("Tableau 10 is not the checked default")
 

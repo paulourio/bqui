@@ -841,7 +841,7 @@ func chartPalette(s *ui.Shell, dir string, r *chartResult) error {
 			return
 		}
 
-		sub := objc.Msg(objc.Msg(m, "itemAtIndex:", int64(0)), "submenu")
+		sub := objc.Msg(objc.Msg(m, "itemWithTitle:", objc.String("Palette")), "submenu")
 		for i := range objc.Send[int64](sub, "numberOfItems") {
 			it := objc.Msg(sub, "itemAtIndex:", i)
 			r.PaletteTitles = append(r.PaletteTitles, objc.GoString(objc.Msg(it, "title")))
