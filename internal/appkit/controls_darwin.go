@@ -5,6 +5,8 @@ package appkit
 import (
 	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -267,20 +269,44 @@ func fileURL(path string) objc.ID {
 
 // SaveFileIn runs a save panel starting in dir ("" = last used).
 func SaveFileIn(title, dir, defaultName string) (string, bool) {
-	panel := objc.Msg(objc.Cls("NSSavePanel"), "savePanel")
-	objc.Msg(panel, "setTitle:", objc.String(title))
-	objc.Msg(panel, "setNameFieldStringValue:", objc.String(defaultName))
-	objc.Msg(panel, "setCanCreateDirectories:", true)
-
-	if dir != "" {
-		objc.Msg(panel, "setDirectoryURL:", fileURL(dir))
-	}
+	panel := newSavePanel(title, dir, defaultName)
 
 	if objc.Send[int64](panel, "runModal") != modalResponseOK {
 		return "", false
 	}
 
 	return objc.GoString(objc.Msg(objc.Msg(panel, "URL"), "path")), true
+}
+
+// newSavePanel builds a save panel suggesting defaultName. When the name
+// has an extension, the panel shows it and keeps it: the save panel
+// otherwise hides a known extension whenever Finder hides extensions, so
+// "results.csv" reads "results". The file type comes from the extension,
+// so a name typed without one gets it back; the user may still hide it
+// with the panel's Hide extension box.
+func newSavePanel(title, dir, defaultName string) objc.ID {
+	panel := objc.Msg(objc.Cls("NSSavePanel"), "savePanel")
+	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setCanCreateDirectories:", true)
+
+	if dir != "" {
+		objc.Msg(panel, "setDirectoryURL:", fileURL(dir))
+	}
+
+	if ext := strings.TrimPrefix(filepath.Ext(defaultName), "."); ext != "" {
+		if t := objc.Msg(objc.Cls("UTType"), "typeWithFilenameExtension:", objc.String(ext)); t != objc.Nil {
+			objc.Msg(panel, "setAllowedContentTypes:", objc.Array(t))
+		}
+
+		objc.Msg(panel, "setCanSelectHiddenExtension:", true)
+		objc.Msg(panel, "setExtensionHidden:", false)
+	}
+
+	// The name goes last: setting the file type or the extension's
+	// visibility rewrites the name field.
+	objc.Msg(panel, "setNameFieldStringValue:", objc.String(defaultName))
+
+	return panel
 }
 
 // OpenFile runs an open panel for one file with one of the extensions.
