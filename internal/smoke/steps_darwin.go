@@ -44,6 +44,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("explorer", quick, exploreFlow, explorerChecks),
 		flowStep("results", quick, resultsFlow, resultsChecks),
 		flowStep("jobs", quick, shellOnly(jobsFlow), jobsChecks),
+		flowStep("job-reclick", quick, shellOnly(jobReclickFlow), jobReclickChecks),
 		flowStep("value", quick, shellOnly(valueFlow), valueChecks),
 		flowStep("json-row", quick, shellOnly(jsonRowFlow), jsonRowChecks),
 		flowStep("plan", quick, shellOnly(planFlow), planChecks),

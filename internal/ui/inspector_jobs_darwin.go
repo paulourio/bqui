@@ -60,3 +60,9 @@ func (p *RunsPane) reshow(i int) {
 		p.s.Inspector.ShowJob(ref)
 	}
 }
+
+// JobLoaded reports whether the inspector shows a job whose load ended,
+// loaded or failed (smoke checks).
+func (p *InspectorPane) JobLoaded() bool {
+	return p.job != nil && p.job.gen == p.gen && !errors.Is(p.job.err, errJobLoading)
+}
