@@ -25,6 +25,19 @@ const (
 // made by the JSON view's width logic (main thread).
 var jsonEncodes, jsonMeasures, jsonApplies int
 
+// rowSink is where a run's rows open for inspection: the window's
+// inspector, or a results window's drawer.
+type rowSink interface {
+	ShowRow(fields []results.Field, row []any, index int64, focus string)
+	ShowRowJSON(fields []results.Field, row []any, index int64)
+	SyncRowForm(asJSON bool)
+	ForgetRow()
+	ShowsResultRow(index int64) bool
+	JSONColumns() int
+}
+
+var _ rowSink = (*InspectorPane)(nil)
+
 // JSONPane shows one compact JSON object per result row, encoded on demand
 // from the grid's chunk cache; the whole result is never materialized.
 type JSONPane struct {
@@ -34,7 +47,11 @@ type JSONPane struct {
 	// zooms in).
 	OnZoomScroll func(dy float64)
 
-	s       *Shell
+	post   func(func()) // the window's main-thread dispatch
+	notify func(string) // app messages (nil: dropped)
+	sink   rowSink      // where rows open (nil: nowhere)
+	res    *ResultsPane // the results pane whose run the rows are (nil: none)
+
 	grid    *results.Grid
 	rows    int64
 	total   int64   // the result's row count when known (0: unknown)
@@ -62,8 +79,12 @@ type jsonWidth struct {
 	applied float64            // the width last given to the column
 }
 
-func newJSONPane(s *Shell) *JSONPane {
-	p := &JSONPane{s: s}
+// newJSONPane builds a JSON view. post is the window's main-thread
+// dispatch, notify shows app messages, rows receives inspected rows and
+// res is the results pane whose run the view follows; each may be nil
+// for a pane built on its own (tests).
+func newJSONPane(post func(func()), notify func(string), rows rowSink, res *ResultsPane) *JSONPane {
+	p := &JSONPane{post: orMain(post), notify: notify, sink: rows, res: res}
 	p.Table = appkit.NewTable(jsonSource{p: p}, appkit.TableOptions{
 		CopyAction: p.copyRows,
 		Menu:       p.menu,
@@ -107,8 +128,8 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 	if snap.Grid != p.grid {
 		// A row from the replaced result stays in the inspector, as it
 		// did before, but no longer follows the bottom tab.
-		if p.s != nil && p.s.Inspector != nil {
-			p.s.Inspector.ForgetRow()
+		if p.sink != nil {
+			p.sink.ForgetRow()
 		}
 
 		// The rows reloadData shows widen the column on the next turn of
@@ -274,7 +295,7 @@ func (p *JSONPane) queueApply() {
 	}
 
 	p.w.queued = true
-	p.s.main(func() {
+	p.post(func() {
 		p.w.queued = false
 		if p.grid != nil {
 			p.applyWidth()
@@ -351,8 +372,8 @@ func (p *JSONPane) copyRow(form app.RowCopy, i int64) {
 	}
 
 	cols := results.DefaultColumns
-	if p.s != nil && p.s.Inspector != nil {
-		cols = p.s.Inspector.JSONColumns()
+	if p.sink != nil {
+		cols = p.sink.JSONColumns()
 	}
 
 	line, err := p.grid.FirstLine(i) // chunk metadata only
@@ -366,11 +387,11 @@ func (p *JSONPane) copyRow(form app.RowCopy, i int64) {
 // run is the run whose grid the pane shows: the results pane's current
 // run, or nil when the pane shows another grid.
 func (p *JSONPane) run() *app.Run {
-	if p.s == nil || p.s.Results == nil {
+	if p.res == nil {
 		return nil
 	}
 
-	if r := p.s.Results.Current(); r != nil && r.Snapshot().Grid == p.grid {
+	if r := p.res.Current(); r != nil && r.Snapshot().Grid == p.grid {
 		return r
 	}
 
@@ -381,12 +402,16 @@ func (p *JSONPane) run() *app.Run {
 func (p *JSONPane) startCopy(job copyJob) {
 	job.run = p.run()
 
-	notify := p.s.notify
+	notify := p.notify
 	if p.notifyHook != nil {
 		notify = p.notifyHook
 	}
 
-	startCopy(p.s.main, notify, job)
+	if notify == nil {
+		notify = func(string) {}
+	}
+
+	startCopy(p.post, notify, job)
 }
 
 func (p *JSONPane) inspect(i int) {
@@ -394,8 +419,12 @@ func (p *JSONPane) inspect(i int) {
 		return
 	}
 
+	if p.sink == nil {
+		return
+	}
+
 	if row, err := p.grid.Row(int64(i)); err == nil {
-		p.s.Inspector.ShowRowJSON(p.grid.Fields(), row, int64(i))
+		p.sink.ShowRowJSON(p.grid.Fields(), row, int64(i))
 	}
 }
 
@@ -404,7 +433,7 @@ func (p *JSONPane) inspect(i int) {
 // inspector still shows that row, nothing is rebuilt and it keeps its
 // scroll position.
 func (p *JSONPane) reinspect(i int) {
-	if p.s == nil || p.s.Inspector == nil || p.s.Inspector.ShowsResultRow(int64(i)) {
+	if p.sink == nil || p.sink.ShowsResultRow(int64(i)) {
 		return
 	}
 
@@ -520,8 +549,8 @@ func (s jsonSource) CellText(i int, column string) appkit.CellText {
 
 	// Near the end of the loaded rows, fetch the next window (panes built
 	// without a shell, as in tests, have nothing to ask).
-	if sh := s.p.s; sh != nil && sh.Results != nil && int64(i) >= s.p.rows-jsonFetchAhead {
-		sh.Results.requestMore()
+	if res := s.p.res; res != nil && int64(i) >= s.p.rows-jsonFetchAhead {
+		res.requestMore()
 	}
 
 	line := s.p.renderedLine(int64(i))

@@ -283,10 +283,14 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.ExportAs = s.exportAs
 	s.Results.Notify = s.notify
 	s.wireColumnStyles()
-	s.JSON = newJSONPane(s)
-	s.Chart = newChartPane(s)
-	s.Plan = newPlanPane(s)
-	s.Graph = newGraphPane(s)
+	s.JSON = newJSONPane(s.main, s.notify, s.Inspector, s.Results)
+	s.Chart = newChartPane(chartHost{
+		post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
+		open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
+		source: s.chartSource, notify: s.notify,
+	})
+	s.Plan = newPlanPane(s.main, s.ShowStage)
+	s.Graph = newGraphPane(s.main, s.notify, s.ShowStage)
 	s.Job = newJobPane(opts.Jobs, s.main)
 	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
 	s.History = newHistoryPane(s, opts.Jobs)

@@ -23,7 +23,7 @@ type widthFixture struct {
 }
 
 func newWidthFixture(name string, height float64) widthFixture {
-	f := widthFixture{p: newJSONPane(nil), win: appkit.NewWindow(name, appkit.MakeRect(0, 0, 960, height))}
+	f := widthFixture{p: newJSONPane(nil, nil, nil, nil), win: appkit.NewWindow(name, appkit.MakeRect(0, 0, 960, height))}
 	appkit.AddFilling(objc.Msg(f.win, "contentView"), f.p.View, 0)
 
 	return f
@@ -83,7 +83,7 @@ func near(a, b float64) bool { return math.Abs(a-b) < 0.5 }
 // ending in the cut note, at every zoom size.
 func TestJSONMonoWidthMatchesCoreText(t *testing.T) {
 	onMain(t, func() {
-		p := newJSONPane(nil)
+		p := newJSONPane(nil, nil, nil, nil)
 		keepView(p.View)
 
 		texts := []string{
@@ -348,7 +348,7 @@ func TestJSONWidthCJKCellCost(t *testing.T) {
 	}
 
 	onMain(t, func() {
-		p := newJSONPane(nil)
+		p := newJSONPane(nil, nil, nil, nil)
 		keepView(p.View)
 		p.Update(app.RunSnapshot{State: app.RunDone, Grid: g})
 		p.SetFontSize(32)

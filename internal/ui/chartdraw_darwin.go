@@ -45,11 +45,11 @@ type chartLook struct {
 
 // palette is the app's chart palette.
 func (p *ChartPane) palette() colorscale.Palette {
-	if p.s == nil || p.s.State == nil {
+	if p.host.app == nil || p.host.app.State == nil {
 		return colorscale.Tableau10
 	}
 
-	return p.s.State.ChartPalette()
+	return p.host.app.State.ChartPalette()
 }
 
 // restyle resolves the colours for the canvas's appearance and the
@@ -87,8 +87,8 @@ func (p *ChartPane) setLook(dark bool) {
 	}
 
 	l := chartLook{series: colorscale.Series(pal, th), dark: dark, palette: pal}
-	if p.s != nil {
-		l.heatStops = heatStops(p.s.Theme, dark)
+	if p.host.app != nil {
+		l.heatStops = heatStops(p.host.app.Theme, dark)
 	} else {
 		l.heatStops = heatStops(nil, dark)
 	}

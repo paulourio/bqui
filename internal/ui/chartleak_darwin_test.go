@@ -20,7 +20,7 @@ func TestChartPaneFreesItsTargets(t *testing.T) {
 		onMain(t, func() {
 			objc.WithPool(func() {
 				win := appkit.NewWindow("chart-leak", appkit.MakeRect(0, 0, 800, 500))
-				p := newChartPane(nil)
+				p := newChartPane(chartHost{})
 				appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 				p.sync()
 				p.Close()

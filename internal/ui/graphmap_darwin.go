@@ -79,7 +79,7 @@ func (m *graphMinimap) update() {
 	// This runs while the pane lays out (frame notifications): resize the
 	// overview on the next turn of the loop.
 	if w, h := m.geo.Width, m.geo.Height; objc.Send[float64](m.w, "constant") != w || objc.Send[float64](m.h, "constant") != h {
-		m.g.s.main(func() {
+		m.g.post(func() {
 			objc.Msg(m.w, "setConstant:", w)
 			objc.Msg(m.h, "setConstant:", h)
 		})

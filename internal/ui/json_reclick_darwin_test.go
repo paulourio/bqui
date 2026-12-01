@@ -24,7 +24,7 @@ func reclickShell(t *testing.T, first int64) (*Shell, objc.ID) {
 
 	onMain(t, func() {
 		s.Inspector = newInspectorPane(nil, &app.FakeBackend{})
-		s.JSON = newJSONPane(s)
+		s.JSON = newJSONPane(nil, nil, s.Inspector, nil)
 		keepView(s.Inspector.View)
 
 		win = appkit.NewWindow("ui-json-reclick", appkit.MakeRect(0, 0, 960, 480))

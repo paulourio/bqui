@@ -192,5 +192,26 @@ func (s *Shell) main(fn func()) {
 	})
 }
 
+// orMain is post, or objc.Main for a pane built without a window (tests).
+func orMain(post func(func())) func(func()) {
+	if post != nil {
+		return post
+	}
+
+	return func(fn func()) {
+		objc.Main(fn) // no window: panes built on their own in tests
+	}
+}
+
+// orDrop is notify, or a func that drops messages (panes built without a
+// window, in tests).
+func orDrop(notify func(string)) func(string) {
+	if notify != nil {
+		return notify
+	}
+
+	return func(string) {}
+}
+
 // Closed reports whether the window was closed for good (smoke checks).
 func (s *Shell) Closed() bool { return s.closed }

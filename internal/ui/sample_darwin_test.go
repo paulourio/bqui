@@ -68,7 +68,7 @@ func TestJSONSampleNote(t *testing.T) {
 	onMain(t, func() {
 		s.Results = newResultsPane(objc.Main)
 		s.Results.Notify = func(string) {}
-		s.JSON = newJSONPane(s)
+		s.JSON = newJSONPane(nil, nil, nil, s.Results)
 		s.JSON.notifyHook = func(string) {}
 		keepView(s.Results.View)
 		keepView(s.JSON.View)

@@ -17,7 +17,7 @@ import (
 // jsonPaneOf shows g in a JSON pane without a window (main thread); its
 // copy messages go to notes.
 func jsonPaneOf(g *results.Grid, notes *[]string) *JSONPane {
-	p := newJSONPane(nil)
+	p := newJSONPane(nil, nil, nil, nil)
 	keepView(p.View)
 	p.notifyHook = func(m string) { *notes = append(*notes, m) }
 	p.Update(app.RunSnapshot{Grid: g})

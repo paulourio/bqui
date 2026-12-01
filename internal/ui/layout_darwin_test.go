@@ -528,11 +528,11 @@ func TestJobPaneAndCenteredNotes(t *testing.T) {
 		// Check all 7 AddCenteredWrapping notes at 440pt and 200pt.
 		ins := newInspectorPane(nil, be)
 		ins.apply(ins.gen, app.ObjectInfo{Kind: app.KindTable, Name: "bad"}, nil, context.DeadlineExceeded)
-		planPane := newPlanPane(nil)
-		graphPane := newGraphPane(nil)
+		planPane := newPlanPane(nil, nil)
+		graphPane := newGraphPane(nil, nil, nil)
 		runsPane := newRunsPane(nil, nil)
 		resPane := newResultsPane(objc.Main)
-		jsonPane := newJSONPane(nil)
+		jsonPane := newJSONPane(nil, nil, nil, nil)
 
 		notes := []struct {
 			name   string

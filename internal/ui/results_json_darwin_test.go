@@ -156,7 +156,7 @@ func TestResultsAndJSONPaneNestedRendering(t *testing.T) {
 
 	onMain(t, func() {
 		resPane := newResultsPane(objc.Main)
-		jsonPane := newJSONPane(nil)
+		jsonPane := newJSONPane(nil, nil, nil, nil)
 		colors := []objc.ID{
 			objc.Retain(appkit.RGB(0.2, 0.4, 0.8, 1.0)),
 			objc.Retain(appkit.RGB(0.1, 0.6, 0.2, 1.0)),
@@ -358,7 +358,7 @@ func TestJSONPaneRows200PlusAndLazyExpansion(t *testing.T) {
 		results.AppendRows(grid, store, longRows)
 
 		onMain(t, func() {
-			jsonPane := newJSONPane(nil)
+			jsonPane := newJSONPane(nil, nil, nil, nil)
 			win := appkit.NewWindow("ui-json-200plus-initial", appkit.MakeRect(0, 0, 960, 480))
 			defer objc.Msg(win, "close")
 
@@ -401,7 +401,7 @@ func TestJSONPaneRows200PlusAndLazyExpansion(t *testing.T) {
 		results.AppendRows(grid, store, shortRows)
 
 		onMain(t, func() {
-			jsonPane := newJSONPane(nil)
+			jsonPane := newJSONPane(nil, nil, nil, nil)
 			win := appkit.NewWindow("ui-json-200plus-stream", appkit.MakeRect(0, 0, 960, 480))
 			defer objc.Msg(win, "close")
 
@@ -458,7 +458,7 @@ func TestJSONPaneRows200PlusAndLazyExpansion(t *testing.T) {
 		)
 
 		onMain(t, func() {
-			jsonPane = newJSONPane(nil)
+			jsonPane = newJSONPane(nil, nil, nil, nil)
 			win = appkit.NewWindow("ui-json-2500plus-lazy", appkit.MakeRect(0, 0, 960, 480))
 			appkit.AddFilling(objc.Msg(win, "contentView"), jsonPane.View, 0)
 			jsonPane.Update(app.RunSnapshot{State: app.RunDone, Grid: grid})
@@ -557,7 +557,7 @@ func TestJSONPaneLargeNestedRowAndFontResize(t *testing.T) {
 		appkit.SetGridFontSize(defaultGridFontSize)
 
 		resPane = newResultsPane(objc.Main)
-		jsonPane = newJSONPane(nil)
+		jsonPane = newJSONPane(nil, nil, nil, nil)
 		win = appkit.NewWindow("ui-large-nested-font-resize", appkit.MakeRect(0, 0, 960, 480))
 
 		container := appkit.NewView()
@@ -670,7 +670,7 @@ func TestJSONPaneCutsLongLines(t *testing.T) {
 	results.AppendRows(grid, store, [][]any{{atCap}, {overCap}, {far}})
 
 	onMain(t, func() {
-		jsonPane := newJSONPane(nil)
+		jsonPane := newJSONPane(nil, nil, nil, nil)
 		keepView(jsonPane.View)
 
 		key := objc.Retain(appkit.RGB(0.2, 0.4, 0.8, 1.0))

@@ -396,7 +396,7 @@ func TestInspectorRowOfReplacedResult(t *testing.T) {
 
 	onMain(t, func() {
 		s.Inspector = newInspectorPane(nil, &app.FakeBackend{})
-		s.JSON = newJSONPane(s)
+		s.JSON = newJSONPane(nil, nil, s.Inspector, nil)
 		keepView(s.Inspector.View)
 		keepView(s.JSON.View)
 		s.JSON.Update(app.RunSnapshot{Grid: grid()})
