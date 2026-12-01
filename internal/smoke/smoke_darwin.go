@@ -1085,6 +1085,9 @@ type inspectResult struct {
 	TablePreview, ViewPreview      app.RunState
 	TableRows, ViewRows            int64
 	ViewPrompt, StayedOnPreview    bool
+	PromptShown                    bool
+	PromptOver                     []string // text printed over the view prompt
+	PromptShot                     string
 	WarningTitle, Shot, Err        string
 	StarredRoots, StarredDatasets  int
 	StarredIcon, UnstarredRestored bool
@@ -1162,6 +1165,23 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 
 		return r
 	}
+
+	// Nothing else prints over the prompt (the empty text is centered on
+	// the same holder).
+	onMain(func() {
+		layoutWindow(s.Window)
+
+		holder, prompt, _ := s.Inspector.ViewPromptViews()
+		r.PromptShown = appkit.IsVisible(prompt)
+		r.PromptOver = appkit.TextsOver(holder, prompt)
+	})
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.PromptShot = "inspector-view-prompt.png"
+		if err := appkit.WriteWindowPNG(s.Window, filepath.Join(dir, r.PromptShot)); err != nil {
+			r.PromptShot = "✕ " + err.Error()
+		}
+	})
 
 	onMain(func() {
 		r.StayedOnPreview = s.Inspector.Segment() == 2
@@ -1259,6 +1279,12 @@ func inspectChecks(rep *Report, r inspectResult) {
 		"table preview %v, %d rows %s", r.TablePreview, r.TableRows, r.Err)
 	rep.check("inspect-view-preview", r.StayedOnPreview && r.ViewPrompt && r.ViewPreview == app.RunDone && r.ViewRows > 0 && r.ViewRows <= app.PreviewQueryRows,
 		"stayed on Preview %v, prompt %v, view preview %v with %d rows", r.StayedOnPreview, r.ViewPrompt, r.ViewPreview, r.ViewRows)
+	if !strings.HasPrefix(r.PromptShot, "✕") && r.PromptShot != "" {
+		rep.Screenshots = append(rep.Screenshots, r.PromptShot)
+	}
+
+	rep.check("inspect-view-prompt-clear", r.PromptShown && len(r.PromptOver) == 0 && !strings.HasPrefix(r.PromptShot, "✕"),
+		"prompt shown %v, text over it %q, %s", r.PromptShown, r.PromptOver, r.PromptShot)
 	rep.check("inspect-preview-warning", strings.Contains(r.WarningTitle, "10 seconds") && !strings.HasPrefix(r.Shot, "✕"),
 		"warning %q, %s", r.WarningTitle, r.Shot)
 	rep.check("explorer-starred", r.StarredIcon && r.StarredRoots == 1 && r.StarredDatasets == 1 && r.UnstarredRestored,

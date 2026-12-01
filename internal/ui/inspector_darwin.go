@@ -1196,7 +1196,7 @@ func (p *InspectorPane) setSubtitle(text string) {
 func (p *InspectorPane) newPreview() objc.ID {
 	p.preview = newResultsPane(p.s.main)
 	p.preview.Notify = p.s.notify
-	p.preview.SetEmptyText("Select a table to preview its rows.")
+	p.preview.SetEmptyText(previewEmptyText)
 
 	p.promptText = appkit.WrappingLabel("", 0)
 	objc.Msg(p.promptText, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
@@ -1229,6 +1229,22 @@ func (p *InspectorPane) newPreview() objc.ID {
 
 const previewPromptWidth = 300.0
 
+// previewEmptyText is the Preview tab's text when nothing is previewed.
+const previewEmptyText = "Select a table to preview its rows."
+
+// showViewPrompt shows or hides the view prompt. While it shows, the
+// preview pane's empty text is blank: both are centered on the holder,
+// and the two texts would print over each other.
+func (p *InspectorPane) showViewPrompt(show bool) {
+	empty := previewEmptyText
+	if show {
+		empty = ""
+	}
+
+	p.preview.SetEmptyText(empty)
+	appkit.SetHidden(p.viewPrompt, !show)
+}
+
 // isView reports whether the current object previews through a query.
 func (p *InspectorPane) isView() bool {
 	return p.table != nil && (p.table.Type == "VIEW" || p.table.Type == "MATERIALIZED_VIEW")
@@ -1238,7 +1254,7 @@ func (p *InspectorPane) isView() bool {
 func (p *InspectorPane) resetPreview() {
 	p.previewFor = ""
 	p.preview.Reset()
-	appkit.SetHidden(p.viewPrompt, true)
+	p.showViewPrompt(false)
 }
 
 // preparePreview starts a table preview (Storage Read API, free) or offers
@@ -1257,12 +1273,12 @@ func (p *InspectorPane) preparePreview() {
 			"Previewing a %s runs its query (up to %s rows, billed to %s). It is cancelled if it takes more than %s.",
 			strings.ToLower(strings.ReplaceAll(p.table.Type, "_", " ")), app.Count(app.PreviewQueryRows),
 			p.s.BillingProject(), seconds(app.PreviewQueryTimeout)))
-		appkit.SetHidden(p.viewPrompt, false)
+		p.showViewPrompt(true)
 
 		return
 	}
 
-	appkit.SetHidden(p.viewPrompt, true)
+	p.showViewPrompt(false)
 	p.preview.Show(p.s.Runner.PreviewTable(p.current.ObjectRef(), p.table)) // metadata already loaded
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
@@ -1274,7 +1290,7 @@ func (p *InspectorPane) LoadViewPreview() {
 		return
 	}
 
-	appkit.SetHidden(p.viewPrompt, true)
+	p.showViewPrompt(false)
 	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), p.s.BillingProject(), app.PreviewQueryTimeout))
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
