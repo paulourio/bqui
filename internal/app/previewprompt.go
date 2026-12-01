@@ -32,10 +32,17 @@ func ViewPromptFor(tableType, project string) ViewPrompt {
 const EstimatingText = "Estimating the scan…"
 
 // EstimateText is the line under a view prompt once the dry run of its
-// preview answered: the bytes it would scan, or why there is no estimate.
-func EstimateText(bytes int64, err error) string {
+// preview answered: the bytes it would scan, and whether limit (the
+// preview's maximum bytes billed; 0 for none) would stop it, or why there
+// is no estimate.
+func EstimateText(bytes, limit int64, err error) string {
 	if err == nil {
-		return "Scans about " + Bytes(bytes) + " (dry run). LIMIT does not reduce what a view's query reads."
+		text := "Scans about " + Bytes(bytes) + " (dry run). LIMIT does not reduce what a view's query reads."
+		if limit > 0 && bytes > limit {
+			text += " Your limit of " + Bytes(limit) + " would stop this query."
+		}
+
+		return text
 	}
 
 	why := strings.TrimSuffix(Explain(err).Summary(), ".")

@@ -1126,10 +1126,11 @@ func (rn *Runner) EstimatePreview(ctx context.Context, ref bq.TableRef, project 
 // job was cancelled.
 var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
 
-// PreviewQuery previews a view (or any table) with a LIMIT query billed to
-// project. If it takes longer than timeout the job is cancelled and the run
-// fails with ErrPreviewTimeout.
-func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Duration) *Run {
+// PreviewQuery previews a view (or any table) with a LIMIT query sent as
+// req (its billing project, location, byte limit and labels; the SQL and
+// first page are set here). If it takes longer than timeout the job is
+// cancelled and the run fails with ErrPreviewTimeout.
+func (rn *Runner) PreviewQuery(ref bq.TableRef, req bq.QueryRequest, timeout time.Duration) *Run {
 	r, ctx := rn.newRun(RunKindPreview, "Preview of "+ref.String())
 
 	go func() {
@@ -1146,9 +1147,8 @@ func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Dur
 		// preview's (a slow window used to cancel rows already shown).
 		r.queried = func() { timer.Stop() }
 
-		err := rn.execute(ctx, r, bq.QueryRequest{
-			SQL: previewSQL(ref), Project: project, MaxInlineRows: PreviewQueryRows,
-		})
+		req.SQL, req.MaxInlineRows = previewSQL(ref), PreviewQueryRows
+		err := rn.execute(ctx, r, req)
 
 		timer.Stop()
 

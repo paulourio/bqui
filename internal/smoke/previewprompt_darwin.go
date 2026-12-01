@@ -10,6 +10,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -63,7 +64,7 @@ func accentTint(c, accent [3]float64) (tinted, ok bool) {
 func readViewPrompt(s *ui.Shell) viewPromptResult {
 	var r viewPromptResult
 
-	want := app.EstimateText(app.FakeDryRunBytes, nil)
+	want := app.EstimateText(app.FakeDryRunBytes, 0, nil)
 	r.Estimated = waitMain(loadTimeout, func() bool {
 		_, _, e, _ := s.Inspector.ViewPromptTexts()
 
@@ -116,3 +117,65 @@ func viewPromptChecks(rep *Report, r viewPromptResult) {
 }
 
 func rgb(c [3]float64) string { return fmt.Sprintf("(%.2f %.2f %.2f)", c[0], c[1], c[2]) }
+
+// viewLimitResult captures a view preview under Settings' byte limit.
+type viewLimitResult struct {
+	Estimate, Want string
+	Shown          bool // the warning arrived within loadTimeout
+	State          app.RunState
+	Title, Err     string
+}
+
+// viewLimitFlow sets Settings' maximum bytes billed to 1 MB (the fake
+// bills 10 MiB), opens the view's prompt again (reselect is the
+// inspect flow's selection helper) and runs its preview, then clears the
+// limit.
+func viewLimitFlow(s *ui.Shell, reselect func() bool, done func() (app.RunState, int64)) viewLimitResult {
+	const limit = 1_000_000
+
+	r := viewLimitResult{Want: app.EstimateText(app.FakeDryRunBytes, limit, nil)}
+
+	onMain(func() {
+		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB"}); err != nil {
+			r.Err = err.Error()
+		}
+	})
+
+	defer onMain(func() { _ = s.ApplyPreferences(store.PreferenceText{}) })
+
+	if r.Err != "" {
+		return r
+	}
+
+	if !reselect() {
+		r.Err = "the view did not come back"
+
+		return r
+	}
+
+	r.Shown = waitMain(loadTimeout, func() bool {
+		_, _, e, _ := s.Inspector.ViewPromptTexts()
+
+		return e == r.Want
+	})
+
+	onMain(func() {
+		_, _, r.Estimate, _ = s.Inspector.ViewPromptTexts()
+		objc.Msg(s.Inspector.ViewPromptButton(), "performClick:", objc.Nil)
+	})
+
+	r.State, _ = done()
+
+	onMain(func() {
+		if snap, ok := s.Inspector.PreviewPane().Snapshot(); ok {
+			r.Title = app.Explain(snap.Err).Title
+		}
+	})
+
+	return r
+}
+
+func viewLimitChecks(rep *Report, r viewLimitResult) {
+	rep.check("inspect-view-limit", r.Err == "" && r.Shown && r.State == app.RunFailed && r.Title == "Over the bytes-billed limit",
+		"estimate %q (want %q), preview %v: %q %s", r.Estimate, r.Want, r.State, r.Title, r.Err)
+}

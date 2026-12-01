@@ -1274,14 +1274,21 @@ func (p *InspectorPane) preparePreview() {
 }
 
 // LoadViewPreview runs the view preview query (capped at 1,024 rows and 10
-// seconds).
+// seconds, under the user's byte limit and with their labels).
 func (p *InspectorPane) LoadViewPreview() {
 	if p.table == nil {
 		return
 	}
 
+	req, err := p.s.previewRequest(p.table.Location)
+	if err != nil {
+		p.s.problem(app.Problem{Title: "Could not apply the bqlang settings", Detail: err.Error(), Warning: true})
+
+		return
+	}
+
 	p.showViewPrompt(false)
-	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), p.s.BillingProject(), app.PreviewQueryTimeout))
+	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), req, app.PreviewQueryTimeout))
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 

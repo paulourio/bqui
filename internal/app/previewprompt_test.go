@@ -25,23 +25,28 @@ func TestViewPromptFor(t *testing.T) {
 
 func TestEstimateText(t *testing.T) {
 	for _, tc := range []struct {
-		bytes int64
-		err   error
-		want  string
+		bytes, limit int64
+		err          error
+		want         string
 	}{
-		{FakeDryRunBytes, nil, "Scans about 1.21 TiB (dry run). LIMIT does not reduce what a view's query reads."},
+		{FakeDryRunBytes, 0, nil, "Scans about 1.21 TiB (dry run). LIMIT does not reduce what a view's query reads."},
+		{FakeDryRunBytes, FakeDryRunBytes, nil, "Scans about 1.21 TiB (dry run). LIMIT does not reduce what a view's query reads."},
 		{
-			0, fmt.Errorf("app: the dry run took longer than 10s: %w", context.DeadlineExceeded),
+			FakeDryRunBytes, 100 << 30, nil,
+			"Scans about 1.21 TiB (dry run). LIMIT does not reduce what a view's query reads. Your limit of 100.00 GiB would stop this query.",
+		},
+		{
+			0, 0, fmt.Errorf("app: the dry run took longer than 10s: %w", context.DeadlineExceeded),
 			"Could not estimate the scan: the dry run took more than 10 seconds.",
 		},
 		{
-			0, &bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: Table p:d.t"},
+			0, 1 << 20, &bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: Table p:d.t"},
 			"Could not estimate the scan: " + Explain(&bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied: Table p:d.t"}).Title + ".",
 		},
-		{0, errors.New("boom"), "Could not estimate the scan: boom."},
+		{0, 0, errors.New("boom"), "Could not estimate the scan: boom."},
 	} {
-		if got := EstimateText(tc.bytes, tc.err); got != tc.want {
-			t.Errorf("EstimateText(%d, %v) = %q, want %q", tc.bytes, tc.err, got, tc.want)
+		if got := EstimateText(tc.bytes, tc.limit, tc.err); got != tc.want {
+			t.Errorf("EstimateText(%d, %d, %v) = %q, want %q", tc.bytes, tc.limit, tc.err, got, tc.want)
 		}
 	}
 }

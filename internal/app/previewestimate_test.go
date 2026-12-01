@@ -65,7 +65,7 @@ func TestPreviewEstimateSameSQLAndCache(t *testing.T) {
 
 	rn := NewRunner(RunnerOptions{Backend: be, SpillDir: t.TempDir(), Post: func(fn func()) { fn() }})
 
-	run := rn.PreviewQuery(ref, "bill", time.Minute)
+	run := rn.PreviewQuery(ref, bq.QueryRequest{Project: "bill"}, time.Minute)
 	<-run.Done()
 	run.Close()
 

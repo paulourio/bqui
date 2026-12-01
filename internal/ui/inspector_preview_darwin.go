@@ -7,6 +7,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -109,6 +110,11 @@ func (p *InspectorPane) startEstimate() {
 
 	rn, asked, id, ref, project := p.s.Runner, pp.asked, p.previewFor, p.current.ObjectRef(), p.s.BillingProject()
 
+	var limit int64 // the preview's byte limit, for the warning
+	if req, err := p.s.previewRequest(p.table.Location); err == nil {
+		limit = req.MaxBytesBilled
+	}
+
 	go func() {
 		n, err := rn.EstimatePreview(ctx, ref, project)
 
@@ -117,9 +123,33 @@ func (p *InspectorPane) startEstimate() {
 				return // a newer request, a stop or another object: a late answer
 			}
 
-			appkit.SetString(pp.estimate, app.EstimateText(n, err))
+			appkit.SetString(pp.estimate, app.EstimateText(n, limit, err))
 		})
 	}()
+}
+
+// previewRequest is the request a view preview sends: billed to the
+// billing project, in the view's location, under the user's byte limits
+// (Settings' maximum bytes billed and the configuration's
+// max_bytes_billed, the strictest) and with the configuration's job
+// labels. The configuration is the one bqui reads with no query open
+// (ConfigFor("", true), as applyUserSettings does): the user file, plus
+// a .bqlang/config.toml found from the folder bqui started in. A
+// preview opened from the explorer is not the open query's, so the open
+// query's folder configuration does not apply. Settings' default
+// dataset is left out: the preview names the view in full, and a
+// dataset elsewhere could clash with the view's location.
+func (s *Shell) previewRequest(location string) (bq.QueryRequest, error) {
+	req := bq.QueryRequest{Project: s.BillingProject(), Location: location}
+	app.ApplyPreferences(s.settings.Prefs, &req)
+	req.DefaultDataset = nil
+
+	cfg, err := s.opts.Config.ConfigFor("", true)
+	if err != nil {
+		return req, err
+	}
+
+	return req, app.ApplyConfig(cfg, &req)
 }
 
 // ViewPromptTexts returns the prompt's title, body, estimate and button

@@ -137,7 +137,7 @@ func TestViewPromptTextsAndEstimate(t *testing.T) {
 	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_active_users"}
 	showObject(t, s, fake, app.KindView, view)
 
-	want := app.EstimateText(app.FakeDryRunBytes, nil)
+	want := app.EstimateText(app.FakeDryRunBytes, 0, nil)
 	waitPreview(t, "the estimate", func() bool { _, _, e, _ := s.Inspector.ViewPromptTexts(); return e == want })
 
 	onMain(t, func() {
@@ -228,7 +228,7 @@ func TestViewPromptDropsLateEstimate(t *testing.T) {
 
 	close(gated.gate("v_second"))
 
-	want := app.EstimateText(2<<30, nil)
+	want := app.EstimateText(2<<30, 0, nil)
 	waitPreview(t, "the second view's estimate", func() bool { _, _, e, _ := s.Inspector.ViewPromptTexts(); return e == want })
 }
 
@@ -246,7 +246,7 @@ func TestViewPromptButtonInside(t *testing.T) {
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 
 		p.prompt.set(app.ViewPromptFor("MATERIALIZED_VIEW", "a-rather-long-billing-project-name"))
-		appkit.SetString(p.prompt.estimate, app.EstimateText(app.FakeDryRunBytes, nil))
+		appkit.SetString(p.prompt.estimate, app.EstimateText(app.FakeDryRunBytes, 0, nil))
 		p.showViewPrompt(true)
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)
@@ -302,7 +302,7 @@ func TestViewPromptKeepsEstimateWhenReshown(t *testing.T) {
 
 		close(gated.gate("v_first"))
 
-		want := app.EstimateText(1<<40, nil)
+		want := app.EstimateText(1<<40, 0, nil)
 		waitPreview(t, "the estimate (shown again: "+strconv.FormatBool(again)+")", func() bool {
 			_, _, e, _ := s.Inspector.ViewPromptTexts()
 
@@ -311,4 +311,47 @@ func TestViewPromptKeepsEstimateWhenReshown(t *testing.T) {
 
 		onMain(t, func() { objc.Msg(s.Window, "close") })
 	}
+}
+
+// Settings' byte limit applies to view previews: the prompt warns when
+// the estimate is over it, and the preview fails like BigQuery would.
+func TestViewPreviewObeysTheByteLimit(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	onMain(t, func() {
+		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB", DefaultDataset: "other.ds"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_active_users"}
+	showObject(t, s, fake, app.KindView, view)
+
+	onMain(t, func() {
+		req, err := s.previewRequest("EU")
+		if err != nil || req.MaxBytesBilled != 1_000_000 || req.Location != "EU" || req.Project != s.BillingProject() ||
+			req.DefaultDataset != nil {
+			t.Errorf("preview request %+v, %v", req, err)
+		}
+	})
+
+	want := app.EstimateText(app.FakeDryRunBytes, 1_000_000, nil)
+	waitPreview(t, "the estimate with the limit", func() bool { _, _, e, _ := s.Inspector.ViewPromptTexts(); return e == want })
+
+	onMain(t, func() { s.Inspector.LoadViewPreview() })
+	waitPreview(t, "the preview to fail", func() bool {
+		snap, ok := s.Inspector.PreviewPane().Snapshot()
+
+		return ok && snap.State == app.RunFailed
+	})
+
+	onMain(t, func() {
+		snap, _ := s.Inspector.PreviewPane().Snapshot()
+		if got := app.Explain(snap.Err).Title; got != "Over the bytes-billed limit" {
+			t.Errorf("preview failed with %q (%v)", got, snap.Err)
+		}
+	})
 }

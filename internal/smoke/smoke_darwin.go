@@ -1089,6 +1089,7 @@ type inspectResult struct {
 	PromptOver                     []string // text printed over the view prompt
 	PromptShot                     string
 	Prompt                         viewPromptResult
+	Limit                          viewLimitResult
 	WarningTitle, Shot, Err        string
 	StarredRoots, StarredDatasets  int
 	StarredIcon, UnstarredRestored bool
@@ -1193,6 +1194,11 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 	})
 	r.ViewPreview, r.ViewRows = runDone()
 
+	// Under Settings' byte limit, the prompt warns and the preview fails.
+	r.Limit = viewLimitFlow(s, func() bool {
+		return sel("bigquery-public-data", "samples", "shakespeare") && sel(app.FakeProject, "analytics", "v_active_users")
+	}, runDone)
+
 	// The timeout warning (the 10 s path itself is covered by unit tests).
 	onMain(func() {
 		s.Inspector.PreviewPane().ShowProblem(app.Explain(app.ErrPreviewTimeout))
@@ -1287,6 +1293,7 @@ func inspectChecks(rep *Report, r inspectResult) {
 	}
 
 	viewPromptChecks(rep, r.Prompt)
+	viewLimitChecks(rep, r.Limit)
 	rep.check("inspect-view-prompt-clear", r.PromptShown && len(r.PromptOver) == 0 && !strings.HasPrefix(r.PromptShot, "✕"),
 		"prompt shown %v, text over it %q, %s", r.PromptShown, r.PromptOver, r.PromptShot)
 	rep.check("inspect-preview-warning", strings.Contains(r.WarningTitle, "10 seconds") && !strings.HasPrefix(r.Shot, "✕"),
