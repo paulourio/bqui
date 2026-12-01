@@ -212,3 +212,29 @@ func TestPrepareResort(t *testing.T) {
 		t.Error("over the byte limit: no error")
 	}
 }
+
+// TestResortByOrderID sorts by a column whose name holds an underscore:
+// the fake's sorted table name must still parse, highest ids first.
+func TestResortByOrderID(t *testing.T) {
+	rn, _ := resortRunner(t, 3_000)
+	id := results.Column{Name: "order_id", Type: results.TypeInt64, Path: []int{0}}
+
+	run, err := rn.Resort(context.Background(), ResortRequest{Job: resortJob, Table: resortTable("3000"), Col: id, Desc: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap := wait(t, run)
+	if snap.State != RunDone {
+		t.Fatalf("state %v, err %v", snap.State, snap.Err)
+	}
+
+	row, err := snap.Grid.Row(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v, _ := results.LeafValue(row, id); v != int64(3000) {
+		t.Errorf("first order_id %v (%T), want 3000", v, v)
+	}
+}

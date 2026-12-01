@@ -255,9 +255,10 @@ func (s *FakeStorage) table(t bqstorage.Table) (bqstorage.FakeTable, bool) {
 	}}, true
 }
 
-// sortedTable serves the first n orders sorted by spec ("total_desc").
+// sortedTable serves the first n orders sorted by spec ("total_desc",
+// "order_id_asc": the direction follows the last underscore).
 func (s *FakeStorage) sortedTable(n int, spec string) (bqstorage.FakeTable, bool) {
-	col, dir, ok := strings.Cut(spec, "_")
+	col, dir, ok := strings.CutLast(spec, "_")
 	if !ok {
 		return bqstorage.FakeTable{}, false
 	}
