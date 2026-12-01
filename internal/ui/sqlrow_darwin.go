@@ -85,19 +85,33 @@ func (s *detailsSource) wholeSQL(item uint64) string {
 
 // sqlMenu is the context menu of an SQL row. redraw refreshes the row
 // once Format SQL's result is in. Without a window (sh nil: panes built
-// alone in tests) Open in Editor is left out.
+// alone in tests) Open in Editor is left out. The items act on the rows
+// the menu was built for: once the details reload (a run finishing
+// refreshes the Job tab, say), they do nothing, so a new query is never
+// named after one job and filled with another's SQL.
 func (s *detailsSource) sqlMenu(item uint64, sh *Shell, redraw func(uint64)) []appkit.MenuItem {
 	r := s.rows[item]
 	st := s.sqlRows[item]
+	gen := s.gen
+	same := func(run func()) func() {
+		return func() {
+			if s.gen == gen {
+				run()
+			}
+		}
+	}
+
+	format := s.formatItem(item, r, st, sh, redraw)
+	format.Run = same(format.Run)
 
 	items := []appkit.MenuItem{
-		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { s.copySQL(item, sh) }},
-		s.formatItem(item, r, st, sh, redraw),
+		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: same(func() { s.copySQL(item, sh) })},
+		format,
 	}
 
 	if sh != nil {
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { sh.OpenSQLInNewQuery(r.Body.Owner, s.wholeSQL(item)) },
+			Title: "Open in Editor", Symbol: "square.and.pencil", Run: same(func() { sh.OpenSQLInNewQuery(r.Body.Owner, s.wholeSQL(item)) }),
 		})
 	}
 

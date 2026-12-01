@@ -318,3 +318,47 @@ func TestSQLRowFormatQueue(t *testing.T) {
 		}
 	})
 }
+
+// A menu built before the details reload does nothing: Open in Editor
+// would otherwise name the query after the old job and fill it with the
+// new job's SQL. The same menu run before the reload acts (control).
+func TestSQLRowMenuStaleAfterReload(t *testing.T) {
+	s, lib, qs := newLibraryShell(t, "SELECT 'mine'")
+	base := len(mustQueries(t, lib, qs[0].Workbook))
+
+	onMain(t, func() {
+		src := s.Job.src
+		src.set([]app.Section{{Title: "Query", Rows: []app.Detail{sqlTestDetail("SQL", "select 'old job'", "job_old")}}})
+		menu := s.Job.Menu("SQL")
+
+		src.set([]app.Section{{Title: "Query", Rows: []app.Detail{sqlTestDetail("SQL", "select 'new job'", "job_new")}}})
+
+		appkit.CopyToPasteboard("marker")
+		menuItem(t, menu, "Copy SQL").Run()
+		menuItem(t, menu, "Format SQL").Run()
+		menuItem(t, menu, "Open in Editor").Run()
+
+		if got := appkit.PasteboardString(); got != "marker" {
+			t.Errorf("stale Copy SQL copied %q", got)
+		}
+
+		if st := src.sqlRows[2]; st != nil && st.busy {
+			t.Error("stale Format SQL started a format")
+		}
+
+		if q, _ := s.Workspace.CurrentQuery(); q.Path != qs[0].Path {
+			t.Errorf("stale Open in Editor opened %q", q.Name)
+		}
+
+		// Control: a menu built after the reload acts on the new job.
+		menuItem(t, s.Job.Menu("SQL"), "Open in Editor").Run()
+
+		if q, _ := s.Workspace.CurrentQuery(); q.Name != "Query of job_new" || strings.TrimSpace(s.Workspace.Tab().SQL) != "select 'new job'" {
+			t.Errorf("fresh Open in Editor opened %q holding %q", q.Name, s.Workspace.Tab().SQL)
+		}
+	})
+
+	if n := len(mustQueries(t, lib, qs[0].Workbook)); n != base+1 {
+		t.Errorf("%d queries, want %d", n, base+1)
+	}
+}
