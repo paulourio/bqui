@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -165,6 +166,56 @@ func TestResultsBackgroundLimit(t *testing.T) {
 		// A coloured column can still change its scale (control).
 		if !p.RunHeaderMenuItem(6, "Background", "Gradient Percentiles (10-50-90)") {
 			t.Error("a coloured column cannot switch scales at the limit")
+		}
+	})
+}
+
+// TestStyleChangeKeepsSelection checks the selected rows stay selected
+// when a column's format changes, when its background scale arrives, and
+// when the scale's stops change (a theme change).
+func TestStyleChangeKeepsSelection(t *testing.T) {
+	run := valueRun(t, 50)
+
+	var p *ResultsPane
+
+	want := []int{3, 4, 5}
+
+	onMain(t, func() {
+		var win objc.ID
+
+		p, win = styledPane(run, app.NewColumnStyles(nil, nil))
+		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
+
+		p.Table.SelectRows(3, 5)
+
+		if got := p.Table.SelectedRows(); !slices.Equal(got, want) {
+			t.Fatalf("SelectRows: selected %v, want %v", got, want)
+		}
+
+		if !p.RunHeaderMenuItem(0, "Format", "Data Size") {
+			t.Fatal("no Data Size item")
+		}
+
+		if got := p.Table.SelectedRows(); !slices.Equal(got, want) {
+			t.Errorf("after a format change: selected %v, want %v", got, want)
+		}
+
+		p.RunHeaderMenuItem(0, "Background", "Gradient Min-Avg-Max")
+	})
+
+	if !pumpUntil(t, func() bool { return p.ScalesReady() }) {
+		t.Fatal("scale never ready")
+	}
+
+	onMain(t, func() {
+		if got := p.Table.SelectedRows(); !slices.Equal(got, want) {
+			t.Errorf("after the scale arrived: selected %v, want %v", got, want)
+		}
+
+		p.SetScaleStops([3]colorscale.RGB{{R: 0.2, G: 0.4, B: 0.2}, {R: 0.4, G: 0.4, B: 0.1}, {R: 0.6, G: 0.2, B: 0.2}})
+
+		if got := p.Table.SelectedRows(); !slices.Equal(got, want) {
+			t.Errorf("after new stops: selected %v, want %v", got, want)
 		}
 	})
 }

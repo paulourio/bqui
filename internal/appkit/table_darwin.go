@@ -780,6 +780,24 @@ func (t *Table) Reload() {
 	t.queueFit()
 }
 
+// Redraw reloads every cell after a change in how cells look, not in
+// which rows there are (a column's format or colour scale), and keeps the
+// selected rows that still exist: reloadData alone drops the selection.
+func (t *Table) Redraw() {
+	sel := objc.Msg(objc.Msg(t.View, "selectedRowIndexes"), "mutableCopy") // +1
+	defer objc.Release(sel)
+
+	t.Reload()
+
+	if objc.Send[uint64](sel, "count") == 0 {
+		return
+	}
+
+	n := uint64(t.Rows()) //nolint:gosec // a row count is not negative
+	objc.Msg(sel, "removeIndexesInRange:", nsRange{Location: n, Length: nsNotFound - n})
+	objc.Msg(t.View, "selectRowIndexes:byExtendingSelection:", sel, false)
+}
+
 // NoteRowsChanged tells the table the row count changed (keeps scrolling).
 func (t *Table) NoteRowsChanged() {
 	checkReentrancy("table rows changed")

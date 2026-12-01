@@ -322,7 +322,7 @@ func (p *ResultsPane) applyStyles() {
 		st.aligns[i] = p.cellAlign(i)
 	}
 
-	p.Table.Reload()
+	p.Table.Redraw()
 }
 
 // setStyle changes column i's style, shows it and saves it.

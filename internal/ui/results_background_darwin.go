@@ -57,7 +57,7 @@ func (p *ResultsPane) SetScaleStops(stops [3]colorscale.RGB) {
 	p.releaseShades()
 
 	if p.grid != nil {
-		p.Table.Reload()
+		p.Table.Redraw()
 	}
 }
 
@@ -231,7 +231,7 @@ func (p *ResultsPane) startScan(cols []results.Column, rows int64) {
 			}
 
 			sc.anchors, sc.cov = anchors, cov
-			p.Table.Reload()
+			p.Table.Redraw()
 
 			if p.run != nil {
 				p.setStatus() // the partial-rows note
