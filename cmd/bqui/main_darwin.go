@@ -56,6 +56,16 @@ func smokeComposeDir(smokeDir string) string {
 	return filepath.Join(smokeDir, "compose")
 }
 
+// smokeExcelDir keeps a smoke run's Open in Excel workbooks with its
+// other files ("" outside smoke runs: the default folder).
+func smokeExcelDir(smokeDir string) string {
+	if smokeDir == "" {
+		return ""
+	}
+
+	return filepath.Join(smokeDir, "excel")
+}
+
 // init turns the process into the fake agent before anything else runs.
 func init() {
 	if len(os.Args) > 1 && os.Args[1] == fakeACPFlag {
@@ -151,6 +161,7 @@ func main() {
 			AutosaveSuffix: smokeAutosaveSuffix(*smokeRestore),
 			Config:         config,
 			ComposeDir:     smokeComposeDir(*smokeDir),
+			ExcelDir:       smokeExcelDir(*smokeDir),
 			ColumnStyles:   columnStyles,
 		})
 		if err != nil {

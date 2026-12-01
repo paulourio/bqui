@@ -35,6 +35,9 @@ type ResultsPane struct {
 	Inspect func(fields []results.Field, row []any, index int64, path string)
 	// ExportMenu builds the Export submenu for the context menu.
 	ExportMenu func() appkit.MenuItem
+	// OpenInExcel opens the results in Excel, as an Excel Table when
+	// formatted (nil: no Open in Excel entries).
+	OpenInExcel func(formatted bool)
 	// Explain explains a failed run for the banner (nil: app.Explain).
 	Explain func(app.RunSnapshot) app.Problem
 	// Banner explains failures (red box under the status line).
@@ -930,6 +933,13 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 
 	if p.ExportMenu != nil {
 		items = append(items, appkit.MenuItem{}, p.ExportMenu())
+	}
+
+	if open := p.OpenInExcel; open != nil {
+		items = append(items,
+			appkit.MenuItem{Title: openInExcelTitle, Symbol: "tablecells", Run: func() { open(false) }},
+			appkit.MenuItem{Title: openInExcelFormattedTitle, Symbol: "tablecells", Run: func() { open(true) }},
+		)
 	}
 
 	return items

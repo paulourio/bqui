@@ -768,6 +768,7 @@ type exportResult struct {
 	Err                              string
 	Replaced                         replacedResult
 	Button                           exportButtonResult
+	Excel                            excelResult
 }
 
 func exportFlow(s *ui.Shell, dir string) exportResult {
@@ -811,6 +812,7 @@ func exportFlow(s *ui.Shell, dir string) exportResult {
 	r.NDJSONLines = countLines(exportOne("export.ndjson", export.NDJSON))
 	r.Replaced = exportReplacedFlow(s, dir)
 	r.Button = exportButtonFlow(s, dir) // ends on the 5,000-row result
+	r.Excel = excelFlow(s)
 
 	return r
 }
@@ -1309,6 +1311,7 @@ func exportChecks(rep *Report, r exportResult) {
 		"%d NDJSON lines; status %q %s", r.NDJSONLines, r.Status, r.Err)
 	exportReplacedChecks(rep, r.Replaced)
 	exportButtonChecks(rep, r.Button)
+	excelChecks(rep, r.Excel)
 }
 
 func planChecks(rep *Report, r planResult) {
