@@ -213,3 +213,93 @@ func rezip(t *testing.T, b []byte, edit func([]byte) []byte) []byte {
 
 	return buf.Bytes()
 }
+
+// TestXLSXTableOpensInLibreOffice opens an Excel Table export: the cells
+// show thousands separators, and LibreOffice reads the table (its filter
+// survives a save as XLSX).
+func TestXLSXTableOpensInLibreOffice(t *testing.T) {
+	bin := requireLibreOffice(t)
+	fs := []results.Field{
+		{Name: "n", Type: results.TypeInt64},
+		{Name: "n", Type: results.TypeFloat64}, // a duplicate name, renamed n2
+		{Name: "num", Type: results.TypeNumeric},
+		{Name: "big", Type: results.TypeInt64},
+		{Name: "day", Type: results.TypeDate},
+		{Name: "s", Type: results.TypeString},
+	}
+	rs := [][]any{
+		{int64(1234567), 1234567.5, "12345.678", int64(math.MaxInt64), "2024-01-01", "x"},
+		{int64(-5), 0.25, "10.10", int64(1), nil, nil},
+	}
+	b := writeXLSX(t, fs, rs, Options{Table: true}, excelLimits)
+
+	got := toCSVInLibreOffice(t, bin, b, "table")
+	want := [][]string{
+		{"n", "n2", "num", "big", "day", "s"},
+		{"1,234,567", "1,234,567.5", "12,345.678", "9223372036854775807", "2024-01-01", "x"},
+		{"-5", "0.25", "10.10", "1", "", ""}, // the table keeps a line's trailing empty cells
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("LibreOffice read %q, want %q", got, want)
+	}
+
+	for i := range want {
+		if !slices.Equal(got[i], want[i]) {
+			t.Errorf("line %d\n got %q\nwant %q", i+1, got[i], want[i])
+		}
+	}
+
+	// Saved again by LibreOffice, the sheet keeps the table's filter.
+	saved := unzipParts(t, convertInLibreOffice(t, bin, b, "table", "xlsx"))
+	tables := 0
+
+	for name := range saved {
+		if strings.HasPrefix(name, "xl/tables/") {
+			tables++
+		}
+	}
+
+	if !strings.Contains(string(saved[sheetPart]), "<autoFilter") && tables == 0 {
+		t.Error("LibreOffice dropped the table: no autoFilter and no table part in its save")
+	}
+
+	// Control: a plain export has no filter after the same round trip.
+	plain := unzipParts(t, convertInLibreOffice(t, bin, writeXLSX(t, fs, rs, Options{}, excelLimits), "plain", "xlsx"))
+	if strings.Contains(string(plain[sheetPart]), "<autoFilter") {
+		t.Error("a plain export came back with a filter")
+	}
+}
+
+// convertInLibreOffice converts an XLSX file with filter and returns the
+// output file.
+func convertInLibreOffice(t *testing.T, bin string, xlsx []byte, name, filter string) []byte {
+	t.Helper()
+
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in", name+".xlsx")
+
+	if err := os.MkdirAll(filepath.Dir(in), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(in, xlsx, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, bin, "-env:UserInstallation=file://"+filepath.ToSlash(filepath.Join(dir, "profile")),
+		"--headless", "--convert-to", filter, "--outdir", dir, in)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("soffice: %v\n%s", err, out)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, name+"."+filter))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return data
+}

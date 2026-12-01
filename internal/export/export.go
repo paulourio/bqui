@@ -75,6 +75,12 @@ type Options struct {
 	// SheetName names the XLSX sheet tab; it is made valid for Excel, and
 	// an empty or reserved name becomes "Results".
 	SheetName string
+	// Table makes the XLSX sheet an Excel Table named "Results": a styled
+	// header with filter buttons, banded rows, numbers with thousands
+	// separators, and columns sized to the header and the first rows.
+	// The header is always written; duplicate names get a number, as
+	// Excel requires. A sheet with no columns stays plain.
+	Table bool
 }
 
 // ErrColumnar is returned when a columnar format is given rows.

@@ -438,7 +438,13 @@ func TestXLSXMatchesCSVLines(t *testing.T) {
 func cellOf(t *testing.T, typ string, v any) xcell {
 	t.Helper()
 
-	data := appendCell(nil, "A", 2, typ, v, MaxCellChars)
+	return cellWith(t, typ, v, false)
+}
+
+func cellWith(t *testing.T, typ string, v any, grouped bool) xcell {
+	t.Helper()
+
+	data := appendCell(nil, "A", 2, typ, v, MaxCellChars, grouped)
 	if err := wellFormed(data); err != nil {
 		t.Fatalf("%s %v: %v in %s", typ, v, err, data)
 	}

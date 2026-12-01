@@ -65,6 +65,10 @@ type xlsxWriter struct {
 	fields   []results.Field
 	cols     []results.Column
 	refs     []string // column letters
+	names    []string // header texts, unique in a table
+	header   bool     // row 1 holds the header
+	table    bool     // an Excel Table covers the sheet (Options.Table)
+	started  bool     // the sheet prologue is in buf or written
 	lim      xlsxLimits
 	rows     int   // sheet rows written so far (the last <row r>)
 	bytes    int64 // sheet XML bytes flushed
@@ -89,6 +93,11 @@ func newXLSXWith(w io.Writer, fields []results.Field, opts Options, lim xlsxLimi
 		x.refs[i] = columnName(i)
 	}
 
+	// A table needs a header; a sheet with no columns gets neither.
+	x.table = opts.Table && len(cols) > 0
+	x.header = (x.table || !opts.NoHeader) && len(cols) > 0
+	x.names = headerNames(cols, x.table)
+
 	workbook := append([]byte(xlsxWorkbookHead), appendXMLAttr(nil, sheetName(opts.SheetName))...)
 	workbook = append(workbook, xlsxWorkbookTail...)
 
@@ -96,7 +105,7 @@ func newXLSXWith(w io.Writer, fields []results.Field, opts Options, lim xlsxLimi
 		name string
 		data []byte
 	}{
-		{"[Content_Types].xml", []byte(xlsxContentTypes)},
+		{"[Content_Types].xml", contentTypes(x.table)},
 		{"_rels/.rels", []byte(xlsxRootRels)},
 		{"xl/workbook.xml", workbook},
 		{"xl/_rels/workbook.xml.rels", []byte(xlsxWorkbookRels)},
@@ -118,9 +127,33 @@ func newXLSXWith(w io.Writer, fields []results.Field, opts Options, lim xlsxLimi
 	}
 
 	x.sheet = sheet
-	x.buf = x.appendPrologue(make([]byte, 0, xlsxFlush+4096), !opts.NoHeader && len(cols) > 0)
+	x.buf = make([]byte, 0, xlsxFlush+4096)
+
+	if x.table {
+		return x, nil // the prologue waits for the first rows, which size the columns
+	}
+
+	x.start(nil)
 
 	return x, x.flush()
+}
+
+// start appends the sheet prologue. A table sizes its columns from the
+// first rows; a plain sheet from the schema alone.
+func (x *xlsxWriter) start(rows [][]any) {
+	var widths []int
+
+	if x.table {
+		widths = x.tableWidths(rows)
+	} else {
+		widths = make([]int, len(x.cols))
+		for i, c := range x.cols {
+			widths[i] = columnWidth(c)
+		}
+	}
+
+	x.buf = x.appendPrologue(x.buf, widths)
+	x.started = true
 }
 
 // zipTime is the fixed modification time of every part, so the same rows
@@ -138,23 +171,23 @@ func (x *xlsxWriter) part(name string) (io.Writer, error) {
 
 // appendPrologue writes the worksheet start: a frozen header row, column
 // widths and the header cells.
-func (x *xlsxWriter) appendPrologue(dst []byte, header bool) []byte {
+func (x *xlsxWriter) appendPrologue(dst []byte, widths []int) []byte {
 	dst = append(dst, xlsxSheetHead...)
 
-	if header {
+	if x.header {
 		dst = append(dst, xlsxFrozenHeader...)
 	}
 
 	if len(x.cols) > 0 {
 		dst = append(dst, "<cols>"...)
 
-		for i, c := range x.cols {
+		for i, w := range widths {
 			dst = append(dst, `<col min="`...)
 			dst = strconv.AppendInt(dst, int64(i+1), 10)
 			dst = append(dst, `" max="`...)
 			dst = strconv.AppendInt(dst, int64(i+1), 10)
 			dst = append(dst, `" width="`...)
-			dst = strconv.AppendInt(dst, int64(columnWidth(c)), 10)
+			dst = strconv.AppendInt(dst, int64(w), 10)
 			dst = append(dst, `" customWidth="1"/>`...)
 		}
 
@@ -163,12 +196,12 @@ func (x *xlsxWriter) appendPrologue(dst []byte, header bool) []byte {
 
 	dst = append(dst, "<sheetData>"...)
 
-	if header {
+	if x.header {
 		x.rows = 1
 		dst = append(dst, `<row r="1">`...)
 
-		for i, c := range x.cols {
-			dst = appendText(dst, x.refs[i], 1, styleHeader, c.Name, x.lim.cellChars)
+		for i, name := range x.names {
+			dst = appendText(dst, x.refs[i], 1, styleHeader, name, x.lim.cellChars)
 		}
 
 		dst = append(dst, "</row>"...)
@@ -209,6 +242,12 @@ func (x *xlsxWriter) WriteRows(rows [][]any) error {
 		return &SheetFullError{Limit: x.full.Limit}
 	}
 
+	if !x.started {
+		x.start(rows)
+	}
+
+	tail := len(x.tail())
+
 	for i, r := range rows {
 		cells := results.Render(x.fields, r)
 		if len(cells) == 0 {
@@ -223,7 +262,7 @@ func (x *xlsxWriter) WriteRows(rows [][]any) error {
 		start := len(x.buf)
 		x.buf = x.appendRow(x.buf, cells, lines)
 
-		if x.bytes+int64(len(x.buf)+len(xlsxSheetTail)) > x.lim.bytes {
+		if x.bytes+int64(len(x.buf)+tail) > x.lim.bytes {
 			x.buf = x.buf[:start]
 
 			return x.fill(i, sheetBytesLimit)
@@ -264,7 +303,7 @@ func (x *xlsxWriter) appendRow(dst []byte, cells [][]results.Cell, lines int) []
 
 		for c := range cells {
 			if cell := cells[c][l]; cell.Kind == results.Value {
-				dst = appendCell(dst, x.refs[c], r, x.cols[c].Type, cell.V, x.lim.cellChars)
+				dst = appendCell(dst, x.refs[c], r, x.cols[c].Type, cell.V, x.lim.cellChars, x.table)
 			}
 		}
 
@@ -286,10 +325,20 @@ func (x *xlsxWriter) Close() error {
 }
 
 func (x *xlsxWriter) finish() error {
-	x.buf = append(x.buf, xlsxSheetTail...)
+	if !x.started {
+		x.start(nil)
+	}
+
+	x.buf = append(x.buf, x.tail()...)
 
 	if err := x.flush(); err != nil {
 		return err
+	}
+
+	if x.table {
+		if err := x.writeTable(); err != nil {
+			return err
+		}
 	}
 
 	if err := x.zw.Close(); err != nil {
@@ -320,8 +369,8 @@ const (
 		`<Default Extension="xml" ContentType="application/xml"/>` +
 		`<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
 		`<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
-		`<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
-		`</Types>`
+		`<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
+	xlsxContentTypesTail = `</Types>`
 
 	xlsxRootRels = xmlDecl + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
 		`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
@@ -337,7 +386,8 @@ const (
 		`<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
 		`</Relationships>`
 
-	xlsxSheetHead    = xmlDecl + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+	xlsxSheetHead = xmlDecl + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+		`xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
 	xlsxFrozenHeader = `<sheetViews><sheetView workbookViewId="0">` +
 		`<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
 	xlsxSheetTail = `</sheetData></worksheet>`
