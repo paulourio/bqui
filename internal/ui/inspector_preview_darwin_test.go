@@ -142,7 +142,7 @@ func TestViewPromptTextsAndEstimate(t *testing.T) {
 
 	onMain(t, func() {
 		title, body, _, button := s.Inspector.ViewPromptTexts()
-		wantP := app.ViewPromptFor("VIEW", s.BillingProject())
+		wantP := app.ViewPromptFor("VIEW", s.BillingProject(), s.Runner.PreviewRows())
 
 		if title != "This is a view" || body != wantP.Body || button != "Run Preview Query" {
 			t.Errorf("prompt %q / %q / button %q", title, body, button)
@@ -245,7 +245,7 @@ func TestViewPromptButtonInside(t *testing.T) {
 		win = appkit.NewWindow("view-prompt-button", appkit.MakeRect(0, 0, 440, 640))
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 
-		p.prompt.set(app.ViewPromptFor("MATERIALIZED_VIEW", "a-rather-long-billing-project-name"))
+		p.prompt.set(app.ViewPromptFor("MATERIALIZED_VIEW", "a-rather-long-billing-project-name", 10_000))
 		appkit.SetString(p.prompt.estimate, app.EstimateText(app.FakeDryRunBytes, 0, nil))
 		p.showViewPrompt(true)
 		appkit.SetHidden(p.schema.Scroll, true)

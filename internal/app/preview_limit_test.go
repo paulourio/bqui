@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // A view preview sends the request it is given: the byte limit stops a
@@ -25,7 +26,7 @@ func TestPreviewQueryObeysTheByteLimit(t *testing.T) {
 	sent := be.reqs[0]
 	be.mu.Unlock()
 
-	if sent.MaxBytesBilled != 1<<20 || !maps.Equal(sent.Labels, labels) || sent.Project != "bill" || sent.SQL != previewSQL(ref) {
+	if sent.MaxBytesBilled != 1<<20 || !maps.Equal(sent.Labels, labels) || sent.Project != "bill" || sent.SQL != previewSQL(ref, results.DefaultPreviewRows) {
 		t.Errorf("sent %+v", sent)
 	}
 

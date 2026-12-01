@@ -679,6 +679,10 @@ func (s *Shell) applyUserSettings() {
 	s.Results.SetJSONColumns(jsonCols)
 	s.Inspector.SetJSONColumns(jsonCols)
 
+	previewRows, previewWarnings := app.PreviewRows(cfg.UI)
+	s.Runner.SetPreviewRows(previewRows)
+	warnings = append(warnings, previewWarnings...)
+
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)

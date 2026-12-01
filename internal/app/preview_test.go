@@ -12,6 +12,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // previewMeta serves a table's metadata (after delay) and its rows through
@@ -114,6 +115,7 @@ func TestPreviewSmallRowsReadTableData(t *testing.T) {
 	meta := &previewMeta{rows: 5000, rowBytes: 200}
 	storage := &countingOpener{rows: 5000, perBlob: 100}
 	rn := previewRunner(t, meta, storage, nil)
+	rn.SetPreviewRows(results.MaxPreviewRows) // the window, not the preview size, ends the first load
 
 	r := rn.PreviewTable(previewRef, meta.table())
 	s := wait(t, r)
@@ -153,7 +155,10 @@ func TestPreviewWideRowsReadStorageWindow(t *testing.T) {
 		Backend: &FakeBackend{}, Metadata: meta, Storage: storage.open, PreviewStorage: preview.open,
 		Post: func(fn func()) { fn() }, SpillDir: t.TempDir(), PreviewWindowBytes: windowBytes,
 	}
-	r := NewRunner(opts).PreviewTable(previewRef, meta.table())
+	rn := NewRunner(opts)
+	rn.SetPreviewRows(results.MaxPreviewRows) // the byte window, not the preview size, ends the first load
+
+	r := rn.PreviewTable(previewRef, meta.table())
 	s := wait(t, r)
 
 	if s.Err != nil || s.Source != "storage" || preview.opens.Load() != 1 || storage.opens.Load() != 0 {

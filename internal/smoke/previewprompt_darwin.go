@@ -5,11 +5,16 @@ package smoke
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"time"
+
+	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
@@ -178,4 +183,89 @@ func viewLimitFlow(s *ui.Shell, reselect func() bool, done func() (app.RunState,
 func viewLimitChecks(rep *Report, r viewLimitResult) {
 	rep.check("inspect-view-limit", r.Err == "" && r.Shown && r.State == app.RunFailed && r.Title == "Over the bytes-billed limit",
 		"estimate %q (want %q), preview %v: %q %s", r.Estimate, r.Want, r.State, r.Title, r.Err)
+}
+
+// previewSizeResult captures previews under [ui.preview] rows = 50.
+type previewSizeResult struct {
+	Applied               int64 // Runner.PreviewRows after the user file changed
+	TableRows, ViewRows   int64
+	TableState, ViewState app.RunState
+	TableMore, ViewMore   bool
+	Restored              int64 // Runner.PreviewRows after the file was restored
+	Err                   string
+}
+
+const smokePreviewRows = 50
+
+// previewSizeFlow sets [ui.preview] rows = 50 in the user file, previews
+// a table (automatic on the Preview tab) and the view (its button), and
+// restores the file. sel picks an object in the explorer and waits for
+// the inspector (the view is shown when it starts, so each selection
+// previews again); done waits for the preview run.
+func previewSizeFlow(s *ui.Shell, dir string, sel func(project, dataset, name string) bool,
+	done func() (app.RunState, int64),
+) (r previewSizeResult) { // named: the deferred restore records Restored
+	user := filepath.Join(dir, "state", bqconfig.FileName)
+	old, readErr := os.ReadFile(user)
+
+	text := string(old) + fmt.Sprintf("\n[ui.preview]\nrows = %d\n", smokePreviewRows)
+	if err := os.WriteFile(user, []byte(text), filePerm); err != nil { //nolint:gosec // the smoke run's own settings file
+		r.Err = err.Error()
+
+		return r
+	}
+
+	defer func() {
+		if readErr == nil {
+			_ = os.WriteFile(user, old, filePerm) //nolint:gosec // the smoke run's own settings file
+		} else {
+			_ = os.Remove(user)
+		}
+
+		onMain(func() {
+			s.ApplyUserSettings()
+			r.Restored = s.Runner.PreviewRows()
+		})
+	}()
+
+	onMain(func() {
+		s.ApplyUserSettings()
+		r.Applied = s.Runner.PreviewRows()
+	})
+
+	more := func() bool {
+		snap, ok := s.Inspector.PreviewPane().Snapshot()
+
+		return ok && snap.More
+	}
+
+	if !sel("bigquery-public-data", "samples", "shakespeare") {
+		r.Err = "shakespeare not selectable"
+
+		return r
+	}
+
+	r.TableState, r.TableRows = done()
+	onMain(func() { r.TableMore = more() })
+
+	if !sel(app.FakeProject, "analytics", "v_active_users") {
+		r.Err = "view not selectable"
+
+		return r
+	}
+
+	onMain(func() { objc.Msg(s.Inspector.ViewPromptButton(), "performClick:", objc.Nil) })
+	r.ViewState, r.ViewRows = done()
+	onMain(func() { r.ViewMore = more() })
+
+	return r
+}
+
+func previewSizeChecks(rep *Report, r previewSizeResult) {
+	const n = smokePreviewRows
+
+	rep.check("preview-size", r.Err == "" && r.Applied == n && r.Restored == results.DefaultPreviewRows &&
+		r.TableState == app.RunDone && r.TableRows == n && !r.TableMore && r.ViewState == app.RunDone && r.ViewRows == n && !r.ViewMore,
+		"setting %d (restored %d); table %v %d rows (more %v); view %v %d rows (more %v) %s",
+		r.Applied, r.Restored, r.TableState, r.TableRows, r.TableMore, r.ViewState, r.ViewRows, r.ViewMore, r.Err)
 }

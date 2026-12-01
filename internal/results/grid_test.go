@@ -265,3 +265,60 @@ func TestLRUEvictsByCost(t *testing.T) {
 		t.Fatalf("after replace: cost %d, want 50", c.cost)
 	}
 }
+
+// A capped grid keeps the rows that fit from the chunk that reaches the
+// cap, ignores later chunks and reports full; scans stop at the cap. The
+// control one row over everything appended keeps every row and is not
+// full.
+func TestGridMaxRows(t *testing.T) {
+	const capRows = 10
+
+	for _, tc := range []struct {
+		max      int64
+		wantRows int64
+		full     bool
+	}{
+		{capRows, capRows, true},
+		{capRows + 9, capRows + 8, false}, // 18 rows appended in all
+		{0, capRows + 8, false},
+	} {
+		m := &MemoryStore{}
+		g := NewGrid(ordersFields(), m)
+		g.SetMaxRows(tc.max)
+
+		var rows [][]any
+		for i := range capRows + 5 {
+			rows = append(rows, order(int64(i), "b", nil))
+		}
+
+		AppendRows(g, m, rows[:7])
+		AppendRows(g, m, rows[7:]) // crosses capRows
+		AppendRows(g, m, rows[:3]) // after the cap: ignored when full
+
+		got, lines, _ := g.Size()
+		if got != tc.wantRows || lines != tc.wantRows {
+			t.Errorf("max %d: %d rows, %d lines; want %d", tc.max, got, lines, tc.wantRows)
+		}
+
+		if g.Full() != tc.full {
+			t.Errorf("max %d: full = %v", tc.max, g.Full())
+		}
+
+		var visited int64
+
+		n, err := g.ScanRows(t.Context(), 0, 1<<20, func([]any) bool { visited++; return true })
+		if err != nil || n != got || visited != got {
+			t.Errorf("max %d: scan visited %d (%d), %v; want %d", tc.max, n, visited, err, got)
+		}
+
+		if tc.full {
+			if last, err := g.Row(capRows - 1); err != nil || last[0] != int64(capRows-1) {
+				t.Errorf("max %d: last row %v, %v", tc.max, last, err)
+			}
+
+			if _, err := g.Row(capRows); err == nil {
+				t.Errorf("max %d: row %d past the cap is readable", tc.max, capRows)
+			}
+		}
+	}
+}

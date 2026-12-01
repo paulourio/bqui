@@ -101,7 +101,7 @@ func TestPreviewEstimateEviction(t *testing.T) {
 		e := NewPreviewEstimates(be, nil)
 
 		for i := range n {
-			if _, err := e.Estimate(ctx, viewRef(i), "p"); err != nil {
+			if _, err := e.Estimate(ctx, viewRef(i), "p", 128); err != nil {
 				t.Fatal(err)
 			}
 
@@ -110,7 +110,7 @@ func TestPreviewEstimateEviction(t *testing.T) {
 			}
 
 			// Entry 0 is used again after each new one: it stays.
-			if _, err := e.Estimate(ctx, viewRef(0), "p"); err != nil {
+			if _, err := e.Estimate(ctx, viewRef(0), "p", 128); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -118,7 +118,7 @@ func TestPreviewEstimateEviction(t *testing.T) {
 		before := be.calls()
 
 		for i := range n {
-			if _, err := e.Estimate(ctx, viewRef(i), "p"); err != nil {
+			if _, err := e.Estimate(ctx, viewRef(i), "p", 128); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -145,19 +145,19 @@ func TestPreviewEstimateExpiry(t *testing.T) {
 	be := &dryRunBackend{}
 	e := NewPreviewEstimates(be, clock.now)
 
-	if _, err := e.Estimate(ctx, viewRef(1), "p"); err != nil {
+	if _, err := e.Estimate(ctx, viewRef(1), "p", 128); err != nil {
 		t.Fatal(err)
 	}
 
 	clock.t = clock.t.Add(previewEstimateTTL - time.Second)
 
-	if _, err := e.Estimate(ctx, viewRef(1), "p"); err != nil || be.calls() != 1 {
+	if _, err := e.Estimate(ctx, viewRef(1), "p", 128); err != nil || be.calls() != 1 {
 		t.Fatalf("just under the TTL: %d calls, %v; want the cached one", be.calls(), err)
 	}
 
 	clock.t = clock.t.Add(time.Second)
 
-	if _, err := e.Estimate(ctx, viewRef(1), "p"); err != nil || be.calls() != 2 {
+	if _, err := e.Estimate(ctx, viewRef(1), "p", 128); err != nil || be.calls() != 2 {
 		t.Fatalf("at the TTL: %d calls, %v; want a new dry run", be.calls(), err)
 	}
 }
@@ -171,7 +171,7 @@ func TestPreviewEstimateTimeoutAndCancel(t *testing.T) {
 
 	start := time.Now()
 
-	_, err := e.Estimate(context.Background(), viewRef(1), "p")
+	_, err := e.Estimate(context.Background(), viewRef(1), "p", 128)
 	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 5*time.Second {
 		t.Fatalf("err %v after %s", err, took)
 	}
@@ -182,7 +182,7 @@ func TestPreviewEstimateTimeoutAndCancel(t *testing.T) {
 
 	be.block = false
 
-	if _, err := e.Estimate(context.Background(), viewRef(1), "p"); err != nil || be.calls() != 2 {
+	if _, err := e.Estimate(context.Background(), viewRef(1), "p", 128); err != nil || be.calls() != 2 {
 		t.Errorf("after a failure: %d calls, %v; want a new dry run", be.calls(), err)
 	}
 
@@ -192,7 +192,7 @@ func TestPreviewEstimateTimeoutAndCancel(t *testing.T) {
 
 	start = time.Now()
 
-	if _, err := e.Estimate(ctx, viewRef(2), "p"); !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
+	if _, err := e.Estimate(ctx, viewRef(2), "p", 128); !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
 		t.Errorf("cancelled: %v after %s", err, time.Since(start))
 	}
 }

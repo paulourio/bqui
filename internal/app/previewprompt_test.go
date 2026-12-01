@@ -10,15 +10,15 @@ import (
 )
 
 func TestViewPromptFor(t *testing.T) {
-	v := ViewPromptFor("VIEW", "my-project")
+	v := ViewPromptFor("VIEW", "my-project", 128)
 	if v.Title != "This is a view" ||
-		v.Body != "A view stores no rows, so its preview runs the view's query: up to 1,024 rows, billed to my-project, cancelled after 10 seconds." {
+		v.Body != "A view stores no rows, so its preview runs the view's query: up to 128 rows, billed to my-project, cancelled after 10 seconds." {
 		t.Errorf("view prompt %+v", v)
 	}
 
-	mv := ViewPromptFor("MATERIALIZED_VIEW", "p")
+	mv := ViewPromptFor("MATERIALIZED_VIEW", "p", 1)
 	if mv.Title != "This is a materialized view" ||
-		mv.Body != "Its preview runs the materialized view's query: up to 1,024 rows, billed to p, cancelled after 10 seconds." {
+		mv.Body != "Its preview runs the materialized view's query: up to 1 row, billed to p, cancelled after 10 seconds." {
 		t.Errorf("materialized view prompt %+v", mv)
 	}
 }

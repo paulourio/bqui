@@ -58,12 +58,13 @@ func NewPreviewEstimates(be QueryBackend, now func() time.Time) *PreviewEstimate
 	return &PreviewEstimates{be: be, now: now, timeout: PreviewEstimateTimeout, entries: make(map[estimateKey]estimate)}
 }
 
-// Estimate returns the bytes the preview of ref, billed to project,
+// Estimate returns the bytes the preview of ref (rows rows; LIMIT does
+// not change a view's scan, so the cache ignores it), billed to project,
 // would scan: from the cache when a fresh estimate is there, else from a
-// dry run of previewSQL(ref) bounded by PreviewEstimateTimeout. A dry run
+// dry run of previewSQL(ref, rows) bounded by PreviewEstimateTimeout. A dry run
 // past it fails with an error naming the bound that wraps
 // context.DeadlineExceeded.
-func (e *PreviewEstimates) Estimate(ctx context.Context, ref bq.TableRef, project string) (int64, error) {
+func (e *PreviewEstimates) Estimate(ctx context.Context, ref bq.TableRef, project string, rows int64) (int64, error) {
 	key := estimateKey{project, ref.String()}
 
 	if n, ok := e.cached(key); ok {
@@ -73,7 +74,7 @@ func (e *PreviewEstimates) Estimate(ctx context.Context, ref bq.TableRef, projec
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
-	res, err := e.be.Query(ctx, bq.QueryRequest{SQL: previewSQL(ref), Project: project, DryRun: true})
+	res, err := e.be.Query(ctx, bq.QueryRequest{SQL: previewSQL(ref, rows), Project: project, DryRun: true})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return 0, fmt.Errorf("app: the dry run took longer than %s: %w", e.timeout, context.DeadlineExceeded)

@@ -1090,6 +1090,7 @@ type inspectResult struct {
 	PromptShot                     string
 	Prompt                         viewPromptResult
 	Limit                          viewLimitResult
+	Size                           previewSizeResult
 	WarningTitle, Shot, Err        string
 	StarredRoots, StarredDatasets  int
 	StarredIcon, UnstarredRestored bool
@@ -1199,6 +1200,11 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 		return sel("bigquery-public-data", "samples", "shakespeare") && sel(app.FakeProject, "analytics", "v_active_users")
 	}, runDone)
 
+	// [ui.preview] rows bounds table and view previews alike.
+	// The view is shown: selecting the table, then the view, previews
+	// each again.
+	r.Size = previewSizeFlow(s, dir, sel, runDone)
+
 	// The timeout warning (the 10 s path itself is covered by unit tests).
 	onMain(func() {
 		s.Inspector.PreviewPane().ShowProblem(app.Explain(app.ErrPreviewTimeout))
@@ -1286,7 +1292,7 @@ func definitionChecks(rep *Report, r definitionResult) {
 func inspectChecks(rep *Report, r inspectResult) {
 	rep.check("inspect-table-preview", r.Err == "" && r.TablePreview == app.RunDone && r.TableRows > 0,
 		"table preview %v, %d rows %s", r.TablePreview, r.TableRows, r.Err)
-	rep.check("inspect-view-preview", r.StayedOnPreview && r.ViewPrompt && r.ViewPreview == app.RunDone && r.ViewRows > 0 && r.ViewRows <= app.PreviewQueryRows,
+	rep.check("inspect-view-preview", r.StayedOnPreview && r.ViewPrompt && r.ViewPreview == app.RunDone && r.ViewRows > 0 && r.ViewRows <= results.DefaultPreviewRows,
 		"stayed on Preview %v, prompt %v, view preview %v with %d rows", r.StayedOnPreview, r.ViewPrompt, r.ViewPreview, r.ViewRows)
 	if !strings.HasPrefix(r.PromptShot, "✕") && r.PromptShot != "" {
 		rep.Screenshots = append(rep.Screenshots, r.PromptShot)
@@ -1294,6 +1300,7 @@ func inspectChecks(rep *Report, r inspectResult) {
 
 	viewPromptChecks(rep, r.Prompt)
 	viewLimitChecks(rep, r.Limit)
+	previewSizeChecks(rep, r.Size)
 	rep.check("inspect-view-prompt-clear", r.PromptShown && len(r.PromptOver) == 0 && !strings.HasPrefix(r.PromptShot, "✕"),
 		"prompt shown %v, text over it %q, %s", r.PromptShown, r.PromptOver, r.PromptShot)
 	rep.check("inspect-preview-warning", strings.Contains(r.WarningTitle, "10 seconds") && !strings.HasPrefix(r.Shot, "✕"),
@@ -1380,7 +1387,7 @@ func resultsChecks(rep *Report, r resultsResult) {
 		!strings.HasPrefix(r.BannerShot, "✕") && r.BannerHiddenAfter,
 		"auth banner %q, hint %q, %s, hidden after next run %v", r.AuthTitle, r.AuthHint, r.BannerShot, r.BannerHiddenAfter)
 	rep.check("results-cancel", strings.HasPrefix(r.CancelStatus, "Cancelled"), "status %q", r.CancelStatus)
-	rep.check("results-preview", r.PreviewRows == 1000 && strings.Contains(r.PreviewStatus, "Preview of"), "%d rows; status %q", r.PreviewRows, r.PreviewStatus)
+	rep.check("results-preview", r.PreviewRows == results.DefaultPreviewRows && strings.Contains(r.PreviewStatus, "Preview of"), "%d rows; status %q", r.PreviewRows, r.PreviewStatus)
 	rep.check("results-done", strings.Contains(r.DoneStatus, "✓ 5,000 rows"), "status %q", r.DoneStatus)
 	rep.check("results-grid", r.Rows == 5000 && r.Lines > r.Rows && int64(r.TableRows) == r.Lines,
 		"%d rows → %d visual lines; table shows %d", r.Rows, r.Lines, r.TableRows)

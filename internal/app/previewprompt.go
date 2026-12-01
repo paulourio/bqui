@@ -11,9 +11,14 @@ import (
 type ViewPrompt struct{ Title, Body string }
 
 // ViewPromptFor describes the preview of a view of tableType ("VIEW" or
-// "MATERIALIZED_VIEW") billed to project.
-func ViewPromptFor(tableType, project string) ViewPrompt {
-	limits := "up to " + Count(PreviewQueryRows) + " rows, billed to " + project + ", cancelled after " + previewWait + "."
+// "MATERIALIZED_VIEW") billed to project, of at most rows rows.
+func ViewPromptFor(tableType, project string, rows int64) ViewPrompt {
+	unit := " rows"
+	if rows == 1 {
+		unit = " row"
+	}
+
+	limits := "up to " + Count(uint64(max(rows, 0))) + unit + ", billed to " + project + ", cancelled after " + previewWait + "."
 
 	if tableType == "MATERIALIZED_VIEW" {
 		return ViewPrompt{

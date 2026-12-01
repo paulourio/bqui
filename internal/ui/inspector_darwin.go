@@ -1261,7 +1261,7 @@ func (p *InspectorPane) preparePreview() {
 
 	if p.isView() {
 		p.preview.Reset()
-		p.prompt.set(app.ViewPromptFor(p.table.Type, p.s.BillingProject()))
+		p.prompt.set(app.ViewPromptFor(p.table.Type, p.s.BillingProject(), p.s.Runner.PreviewRows()))
 		p.startEstimate()
 		p.showViewPrompt(true)
 
@@ -1273,8 +1273,8 @@ func (p *InspectorPane) preparePreview() {
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
-// LoadViewPreview runs the view preview query (capped at 1,024 rows and 10
-// seconds, under the user's byte limit and with their labels).
+// LoadViewPreview runs the view preview query (capped at [ui.preview] rows
+// and 10 seconds, under the user's byte limit and with their labels).
 func (p *InspectorPane) LoadViewPreview() {
 	if p.table == nil {
 		return

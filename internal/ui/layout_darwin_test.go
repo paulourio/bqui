@@ -456,7 +456,7 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 		p.apply(p.gen, viewInfo, viewTbl, nil)
 		p.previewFor = viewInfo.FullID()
 		p.preview.Reset()
-		p.prompt.set(app.ViewPromptFor("VIEW", "bqui-demo"))
+		p.prompt.set(app.ViewPromptFor("VIEW", "bqui-demo", 128))
 		p.showViewPrompt(true)
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)

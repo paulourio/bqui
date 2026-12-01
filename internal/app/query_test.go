@@ -321,7 +321,7 @@ func TestRunnerPreviewFallsBackToQueryWithoutStorage(t *testing.T) {
 		t.Fatalf("preview = %+v", s)
 	}
 
-	if rows, _, _ := s.Grid.Size(); rows != previewRows {
+	if rows, _, _ := s.Grid.Size(); rows != results.DefaultPreviewRows {
 		t.Errorf("preview rows = %d", rows)
 	}
 }
@@ -346,7 +346,7 @@ func TestPreviewQueryTimesOutAndCancels(t *testing.T) {
 		t.Fatalf("preview = %v %v", s.State, s.Err)
 	}
 
-	if rows, _, _ := s.Grid.Size(); rows == 0 || rows > PreviewQueryRows {
+	if rows, _, _ := s.Grid.Size(); rows == 0 || rows > results.DefaultPreviewRows {
 		t.Errorf("preview rows = %d", rows)
 	}
 }
