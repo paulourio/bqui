@@ -239,3 +239,30 @@ func TestSchemaTabItems(t *testing.T) {
 		}
 	})
 }
+
+// Refresh Metadata and Refresh All Metadata drop the cached table, so
+// the next copy fetches the schema again instead of copying a stale one.
+func TestCopySchemaAfterRefresh(t *testing.T) {
+	s, be := schemaShell(t)
+	want, _ := fixtureSchemaJSON(t, githubNested)
+	menu := func() []appkit.MenuItem { return s.objectMenu(githubNested, objectMenuOptions{}) }
+
+	for i, step := range []struct {
+		name    string
+		refresh func()
+	}{
+		{"first copy", func() {}},
+		{"after Refresh Metadata", func() { s.RefreshMetadata(githubNested) }},
+		{"after Refresh All Metadata", s.RefreshAllMetadata},
+	} {
+		onMain(t, step.refresh)
+
+		if got := copyAndWait(t, titled(t, menu, copySchemaTitle)); got != want {
+			t.Fatalf("%s: pasteboard %.80q", step.name, got)
+		}
+
+		if n := be.gets.Load(); n != int32(i+1) {
+			t.Errorf("%s: %d tables.get calls, want %d", step.name, n, i+1)
+		}
+	}
+}

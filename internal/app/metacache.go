@@ -78,6 +78,22 @@ func (c *MetadataCache) Put(key string, v any) {
 	c.entries[key] = metaEntry{v: v, at: now}
 }
 
+// Delete drops the entry stored under key, if any (a refresh).
+func (c *MetadataCache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.entries, key)
+}
+
+// Clear drops every entry (a refresh of all metadata).
+func (c *MetadataCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	clear(c.entries)
+}
+
 // Len returns how many entries the cache holds, expired ones included.
 func (c *MetadataCache) Len() int {
 	c.mu.Lock()

@@ -34,6 +34,22 @@ func (s *Shell) copySchema(sc *app.SchemaCopy) {
 	startCopy(s.main, s.notify, copyJob{req: app.CopyRequest{Kind: app.CopySchema, Schema: sc}})
 }
 
+// forgetMetadata drops key ("": every object) from every window's
+// inspector metadata cache, so a refresh reaches the next Copy Schema as
+// JSON and the next look at the object, not only the editor's language
+// server. Main thread only.
+func (s *Shell) forgetMetadata(key string) {
+	for _, w := range s.windows {
+		switch {
+		case w.Inspector == nil:
+		case key == "":
+			w.Inspector.cache.Clear()
+		default:
+			w.Inspector.cache.Delete(key)
+		}
+	}
+}
+
 // tableLoader returns a loader of info's table metadata: the cached
 // entry when there is one, otherwise one tables.get (stored in the
 // cache, so showing the object next is instant). It runs on the copy's

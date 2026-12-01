@@ -112,3 +112,26 @@ func TestMetadataCacheConcurrent(t *testing.T) {
 		t.Errorf("Len = %d, want at most 16", n)
 	}
 }
+
+func TestMetadataCacheDeleteClear(t *testing.T) {
+	c, _ := newTestCache(time.Hour, 8)
+	c.Put("a", 1)
+	c.Put("b", 2)
+
+	c.Delete("a")
+	c.Delete("missing")
+
+	if _, ok := c.Get("a"); ok {
+		t.Error("Delete kept a")
+	}
+
+	if _, ok := c.Get("b"); !ok {
+		t.Error("Delete(a) dropped b")
+	}
+
+	c.Clear()
+
+	if n := c.Len(); n != 0 {
+		t.Errorf("Len after Clear = %d", n)
+	}
+}
