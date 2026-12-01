@@ -4,7 +4,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/paulourio/bqlang/formatter"
@@ -98,7 +97,7 @@ func (s *detailsSource) sqlMenu(item uint64, sh *Shell, redraw func(uint64)) []a
 
 	if sh != nil {
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { sh.openSQL(r.Body.Owner, s.wholeSQL(item)) },
+			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { sh.OpenSQLInNewQuery(r.Body.Owner, s.wholeSQL(item)) },
 		})
 	}
 
@@ -244,11 +243,6 @@ func (s *Shell) printOptions() *formatter.PrintOptions {
 	}
 
 	return cfg.PrintOptions
-}
-
-// openSQL puts an SQL row's whole SQL in the editor.
-func (s *Shell) openSQL(_, sql string) {
-	s.Editor.AppendText(strings.TrimRight(sql, ";") + ";")
 }
 
 // itemOf returns the handle of the first row keyed key (0 if none).

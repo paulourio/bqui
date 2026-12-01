@@ -528,9 +528,19 @@ func (s *Shell) NewQueryIn(workbook string) {
 		return
 	}
 
+	s.showNewQuery(true)
+}
+
+// showNewQuery shows the query just created and opened, with the editor
+// focused; showWorkbooks also switches the sidebar to Workbooks.
+func (s *Shell) showNewQuery(showWorkbooks bool) {
 	s.showDocument()
 	s.updateTitle()
-	s.SelectSidebar(SidebarWorkbooks)
+
+	if showWorkbooks {
+		s.SelectSidebar(SidebarWorkbooks)
+	}
+
 	s.Workbooks.rebuild()
 	s.libraryEdited(nil)
 	s.Runs.Reload()

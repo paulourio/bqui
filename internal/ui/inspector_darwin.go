@@ -977,18 +977,10 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 		return p.detailsSrc.sqlMenu(item, p.s, redrawDetails(p.details, p.detailsFit))
 	}
 
-	items := []appkit.MenuItem{
+	return []appkit.MenuItem{
 		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }},
 		{Title: "Copy Property and Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},
 	}
-
-	if r.Mono && strings.Contains(r.Value, "\n") {
-		items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { p.s.Editor.AppendText(strings.TrimRight(r.Value, ";") + ";") },
-		})
-	}
-
-	return items
 }
 
 // schemaSource flattens a SchemaField tree into outline handles.
