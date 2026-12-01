@@ -83,6 +83,8 @@ type InspectorPane struct {
 	schemaFit, detailsFit, valuesFit *columnFit
 
 	cache *app.MetadataCache
+
+	jobCancel context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
@@ -669,8 +671,10 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 
 	f := p.fmt
 
+	jobCtx := p.jobContext()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		ctx, cancel := context.WithTimeout(jobCtx, metadataTimeout)
 		defer cancel()
 
 		job, err := p.jobs.GetJob(ctx, ref)
