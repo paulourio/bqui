@@ -1,0 +1,266 @@
+package sqlorder
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/goccy/go-googlesql"
+)
+
+// Key is one key of a query's ORDER BY: a column or struct path by name,
+// or an ordinal.
+type Key struct {
+	Path    []string // the column (a struct path: ["s", "f"]); nil for an ordinal or an expression
+	Ordinal int      // 1-based position (ORDER BY 2); 0 otherwise
+	Desc    bool
+}
+
+// Order is the order a query's result comes back in.
+type Order struct {
+	// Sure: the script's last statement surely produced the result (a
+	// query after no control flow), so its order is the result's.
+	Sure bool
+	// Keys are the query's ordering keys, first key primary, up to the
+	// first one that is neither a column nor an ordinal.
+	Keys []Key
+}
+
+// Analyze reads the order sql's result comes back in. It parses sql: call
+// it off the main thread. SQL over MaxSQLBytes, templated SQL or SQL
+// that does not parse is not Sure.
+func Analyze(sql string) Order {
+	lq, err := parseLast(sql)
+	if err != nil {
+		return Order{}
+	}
+
+	var keys []Key
+
+	for _, k := range lq.orderKeys() {
+		if k.Path == nil && k.Ordinal == 0 {
+			break
+		}
+
+		keys = append(keys, k.Key)
+	}
+
+	return Order{Sure: true, Keys: keys}
+}
+
+// keyNode is a key with its source bytes.
+type keyNode struct {
+	Key
+
+	start, end int
+	plain      bool // a bare path: no COLLATE, no NULLS FIRST/LAST
+}
+
+// orderKeys are the keys of the order the query returns: those of its
+// last |> ORDER BY when only |> LIMIT follows it, the order a last |>
+// AGGREGATE implies, or the classic ORDER BY when no other |> operator
+// follows it.
+func (lq *lastQuery) orderKeys() []keyNode {
+	for _, n := range slices.Backward(lq.pipes) {
+		switch p := n.(type) {
+		case *googlesql.ASTPipeLimitOffset:
+			continue
+		case *googlesql.ASTPipeOrderBy:
+			for _, c := range children(p) {
+				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
+					return lq.keysOf(ob)
+				}
+			}
+
+			return nil
+		case *googlesql.ASTPipeAggregate:
+			keys, _ := lq.aggregateOrder(p)
+
+			return keys
+		default:
+			return nil
+		}
+	}
+
+	if lq.orderBy != nil {
+		return lq.keysOf(lq.orderBy)
+	}
+
+	return nil
+}
+
+// keysOf reads an ORDER BY's keys.
+func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
+	var keys []keyNode
+
+	for _, c := range children(ob) {
+		oe, ok := c.(*googlesql.ASTOrderingExpression)
+		if !ok {
+			continue
+		}
+
+		k := keyNode{plain: true}
+		k.start, k.end = span(oe)
+		k.Desc, _ = oe.Descending()
+
+		for i, part := range children(oe) {
+			if i > 0 {
+				k.plain = false // COLLATE, NULLS FIRST/LAST, options
+
+				continue
+			}
+
+			switch e := part.(type) {
+			case *googlesql.ASTPathExpression:
+				k.Path = lq.pathNames(e)
+			case *googlesql.ASTIntLiteral:
+				k.Ordinal, _ = strconv.Atoi(lq.text(e))
+			}
+		}
+
+		keys = append(keys, k)
+	}
+
+	return keys
+}
+
+// aggregateOrder reads the order a pipe AGGREGATE implies: its group keys
+// with GROUP AND ORDER BY or an ASC/DESC suffix, in GROUP BY order, then
+// its aggregate columns with a suffix. It also returns the bytes that
+// state that order (the suffixes, and "AND ORDER" in GROUP AND ORDER BY),
+// which a sort's edit removes.
+func (lq *lastQuery) aggregateOrder(p *googlesql.ASTPipeAggregate) (keys []keyNode, ordering [][2]int) {
+	var sel googlesql.ASTNode
+
+	for _, c := range children(p) {
+		if s, ok := c.(*googlesql.ASTSelect); ok {
+			sel = s
+		}
+	}
+
+	if sel == nil {
+		return nil, nil
+	}
+
+	var aggs []keyNode
+
+	for _, c := range children(sel) {
+		switch n := c.(type) {
+		case *googlesql.ASTSelectList:
+			aggs, ordering = lq.orderedItems(n, false, aggs, ordering)
+		case *googlesql.ASTGroupBy:
+			all, _ := n.AndOrderBy()
+			if all {
+				ordering = append(ordering, lq.andOrder(n))
+			}
+
+			keys, ordering = lq.orderedItems(n, all, keys, ordering)
+		}
+	}
+
+	return append(keys, aggs...), ordering
+}
+
+// orderedItems appends the keys of list's items that order the output,
+// and the bytes of their suffixes.
+func (lq *lastQuery) orderedItems(list googlesql.ASTNode, all bool, keys []keyNode, ordering [][2]int) ([]keyNode, [][2]int) {
+	for _, item := range children(list) {
+		if k, cut, ok := lq.suffixed(item, all); ok {
+			keys = append(keys, k)
+
+			if cut[1] > cut[0] {
+				ordering = append(ordering, cut)
+			}
+		}
+	}
+
+	return keys, ordering
+}
+
+// suffixed reads a select column or grouping item that orders the
+// AGGREGATE's output: one with an ASC/DESC suffix, or any group key under
+// GROUP AND ORDER BY (all). cut is the suffix's bytes, with the blanks
+// before it.
+func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]int, ok bool) {
+	var expr, alias googlesql.ASTNode
+
+	for _, c := range children(n) {
+		switch c := c.(type) {
+		case *googlesql.ASTAlias:
+			alias = c
+		case *googlesql.ASTGroupingItemOrder:
+			ok = true
+			k.Desc, _ = c.Descending()
+			cut[0], cut[1] = span(c)
+
+			for cut[0] > 0 && (lq.sql[cut[0]-1] == ' ' || lq.sql[cut[0]-1] == '\t') {
+				cut[0]--
+			}
+		default:
+			if expr == nil {
+				expr = c
+			}
+		}
+	}
+
+	if !ok && !all {
+		return keyNode{}, cut, false
+	}
+
+	switch {
+	case alias != nil:
+		for _, c := range children(alias) {
+			k.Path = []string{identName(lq.text(c))}
+		}
+	case expr != nil:
+		if pe, isPath := expr.(*googlesql.ASTPathExpression); isPath {
+			k.Path = lq.pathNames(pe)
+		}
+	}
+
+	k.plain = true
+
+	return k, cut, true
+}
+
+// andOrder is the bytes of "AND ORDER" (and the blanks after it) in a
+// GROUP AND ORDER BY.
+func (lq *lastQuery) andOrder(gb *googlesql.ASTGroupBy) [2]int {
+	s, e := span(gb)
+	head := lq.sql[s:e]
+	upper := strings.ToUpper(head)
+
+	and := strings.Index(upper, "AND")
+	by := strings.Index(upper, "BY")
+
+	if and < 0 || by < and {
+		return [2]int{}
+	}
+
+	return [2]int{s + and, s + by}
+}
+
+// pathNames are a path expression's identifiers, unquoted.
+func (lq *lastQuery) pathNames(pe *googlesql.ASTPathExpression) []string {
+	var names []string
+
+	for _, c := range children(pe) {
+		names = append(names, identName(lq.text(c)))
+	}
+
+	return names
+}
+
+// identName unquotes a `quoted` identifier.
+func identName(s string) string {
+	if len(s) < 2 || s[0] != '`' || s[len(s)-1] != '`' {
+		return s
+	}
+
+	return strings.NewReplacer("\\`", "`", "\\\\", "\\").Replace(s[1 : len(s)-1])
+}
+
+// samePath compares column paths as BigQuery does: case-insensitively.
+func samePath(a, b []string) bool {
+	return slices.EqualFunc(a, b, strings.EqualFold)
+}

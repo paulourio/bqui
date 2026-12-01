@@ -1,0 +1,42 @@
+package sqlorder
+
+import "testing"
+
+func TestAnalyze(t *testing.T) {
+	k := func(desc bool, path ...string) Key { return Key{Path: path, Desc: desc} }
+
+	cases := []struct {
+		sql  string
+		want Order
+	}{
+		{"SELECT id, total FROM t ORDER BY total DESC, id", Order{Sure: true, Keys: []Key{k(true, "total"), k(false, "id")}}},
+		{"SELECT a, b FROM t ORDER BY 2", Order{Sure: true, Keys: []Key{{Ordinal: 2}}}},
+		{"SELECT a FROM t ORDER BY a + 1, a", Order{Sure: true}}, // keys stop at an expression
+		{"SELECT a FROM t ORDER BY a, b + 1, c", Order{Sure: true, Keys: []Key{k(false, "a")}}},
+		{"SELECT s FROM t ORDER BY s.f DESC", Order{Sure: true, Keys: []Key{k(true, "s", "f")}}},
+		{"FROM t |> ORDER BY id DESC |> LIMIT 5", Order{Sure: true, Keys: []Key{k(true, "id")}}},
+		{"FROM t |> ORDER BY id |> WHERE x", Order{Sure: true}}, // a later step drops the order
+		{"SELECT a FROM t ORDER BY a |> LIMIT 3", Order{Sure: true, Keys: []Key{k(false, "a")}}},
+		{"FROM t |> AGGREGATE SUM(v) AS s DESC GROUP AND ORDER BY k", Order{Sure: true, Keys: []Key{k(false, "k"), k(true, "s")}}},
+		{"SELECT `my col` FROM t ORDER BY `my col`", Order{Sure: true, Keys: []Key{k(false, "my col")}}},
+		{"SELECT 1", Order{Sure: true}},               // control: no ORDER BY
+		{"IF TRUE THEN SELECT 1; END IF", Order{}},    // control flow: not sure
+		{"SELECT {{ x }} FROM t ORDER BY a", Order{}}, // templated
+	}
+
+	for _, c := range cases {
+		got := Analyze(c.sql)
+		if got.Sure != c.want.Sure || len(got.Keys) != len(c.want.Keys) {
+			t.Errorf("%q: %+v, want %+v", c.sql, got, c.want)
+
+			continue
+		}
+
+		for i := range got.Keys {
+			if !samePath(got.Keys[i].Path, c.want.Keys[i].Path) || got.Keys[i].Ordinal != c.want.Keys[i].Ordinal ||
+				got.Keys[i].Desc != c.want.Keys[i].Desc {
+				t.Errorf("%q key %d: %+v, want %+v", c.sql, i, got.Keys[i], c.want.Keys[i])
+			}
+		}
+	}
+}
