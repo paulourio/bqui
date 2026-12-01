@@ -3,10 +3,12 @@
 package smoke
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -28,6 +30,8 @@ type sortEditResult struct {
 	StaleText, StaleMsg  string
 	Never                bool
 	NeverText            string
+	NoArrows, Arrows     bool // the query's own order on the titles: none, then the edited query's
+	ArrowState           string
 }
 
 // sortEditFlow runs queries from the editor and sorts their results by
@@ -56,6 +60,15 @@ func sortEditFlow(s *ui.Shell) sortEditResult {
 		return r
 	}
 
+	arrows := func() (id, total appkit.SortDir) {
+		p := s.Results
+
+		return p.SortIndicator(p.ColumnIndex("order_id")), p.SortIndicator(p.ColumnIndex("total"))
+	}
+
+	time.Sleep(settleDelay) // the query's order is read off the main thread
+	onMain(func() { a, b := arrows(); r.NoArrows = a == appkit.SortNone && b == appkit.SortNone })
+
 	sortBy("total", "Sort Descending")
 	r.Edited = waitMain(loadTimeout, sqlIs(sortEditSQL+" ORDER BY total DESC"))
 
@@ -77,6 +90,14 @@ func sortEditFlow(s *ui.Shell) sortEditResult {
 	sortBy("order_id", "Sort Ascending")
 	r.PipeTwice = waitMain(loadTimeout, sqlIs(sortEditPipeSQL+" |> ORDER BY order_id, total DESC"))
 	onMain(func() { r.PipeText = s.Workspace.Tab().SQL })
+
+	// The edited query, run again, shows its own order on the titles.
+	if !run(r.PipeText) {
+		return r
+	}
+
+	r.Arrows = waitMain(loadTimeout, func() bool { a, b := arrows(); return a == appkit.SortAscending && b == appkit.SortDescending })
+	onMain(func() { a, b := arrows(); r.ArrowState = fmt.Sprintf("order_id %d, total %d", a, b) })
 
 	// Typing after the run: the edit would land on other text.
 	if !run(sortEditSQL) {
@@ -119,4 +140,6 @@ func sortEditChecks(rep *Report, r sortEditResult) {
 	rep.check("results-sort-edit-stale", r.Stale && r.StaleText == " "+sortEditSQL,
 		"message %q, text %q", r.StaleMsg, r.StaleText)
 	rep.check("results-sort-edit-never", r.Never, "text %q", r.NeverText)
+	rep.check("results-initial-arrows", r.NoArrows && r.Arrows, "none before an ORDER BY %v; after the edit's run %v (%s)",
+		r.NoArrows, r.Arrows, r.ArrowState)
 }
