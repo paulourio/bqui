@@ -163,10 +163,7 @@ func (f Formatter) JobSections(j *bigquery.Job) []Section {
 	row := JobRowFromJob(j)
 
 	query := Section{Title: "Query"}
-	if row.SQL != "" {
-		shown := ShownSQL(row.SQL)
-		query.Rows = append(query.Rows, Detail{Key: "SQL", Value: shown, Mono: true, SQL: HighlightSQL(shown)})
-	}
+	query.sql("SQL", row.SQL, row.Ref.JobID, false)
 
 	return nonEmpty(f.jobInfo(j, row), jobErrors(j), jobStats(j), jobTables(j), query)
 }

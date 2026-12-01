@@ -63,12 +63,17 @@ func TestTableSectionsPartitionedClustered(t *testing.T) {
 	}
 }
 
-func TestTableSectionsViewFormatsSQL(t *testing.T) {
-	ss := testFmt.TableSections(fakeTable(t, FakeProject+".analytics.v_active_users"))
+func TestTableSectionsViewSQLAsWritten(t *testing.T) {
+	tbl := fakeTable(t, FakeProject+".analytics.v_active_users")
+	ss := testFmt.TableSections(tbl)
 
-	q := section(ss, "Query")
-	if q == nil || !strings.Contains(q["View query"], "MAX(event_ts)") || !strings.Contains(q["View query"], "\n  FROM `") {
-		t.Fatalf("view query not formatted by bqfmt: %q", q["View query"])
+	r := detailRow(t, ss, "Query", "View query")
+	if r.Value != tbl.View.Query || !strings.Contains(r.Value, "max(event_ts)") {
+		t.Fatalf("view query not as written: %q", r.Value)
+	}
+
+	if r.Body == nil || r.Body.Text != tbl.View.Query || r.Body.Owner != FakeProject+".analytics.v_active_users" || r.Body.Expr {
+		t.Errorf("view body = %+v", r.Body)
 	}
 
 	if section(ss, "Storage info") != nil {
@@ -76,9 +81,9 @@ func TestTableSectionsViewFormatsSQL(t *testing.T) {
 	}
 
 	// Public views hide their SQL from other accounts.
-	hidden := section(testFmt.TableSections(fakeTable(t, "bigquery-public-data.crypto_bitcoin.transactions")), "Query")
-	if !strings.HasPrefix(hidden["View query"], "Not visible") {
-		t.Errorf("hidden view query = %q", hidden["View query"])
+	hidden := detailRow(t, testFmt.TableSections(fakeTable(t, "bigquery-public-data.crypto_bitcoin.transactions")), "Query", "View query")
+	if !strings.HasPrefix(hidden.Value, "Not visible") || hidden.Body != nil {
+		t.Errorf("hidden view query = %+v", hidden)
 	}
 }
 
@@ -478,13 +483,13 @@ func TestSQLDetailsHighlightBound(t *testing.T) {
 		return d
 	}
 
-	// A body ending in "select": over the cap the keyword straddles the
-	// cut, so its tail is the plain rest; at exactly the cap it is a
-	// keyword span (control).
+	// A body ending in "select": over the cap the shown text is cut
+	// there and the note past the highlighting cap is one plain span; at
+	// exactly the cap the keyword is highlighted (control).
 	body := func(n int) string { return "1" + strings.Repeat(" ", n-1) + "select" }
 
 	r := routine(body(MaxHighlightBytes - 5))
-	if last := r.SQL[len(r.SQL)-1]; joinSpans(r.SQL) != r.Value || last.Kind != SQLPlain || last.Text != "t" {
+	if last := r.SQL[len(r.SQL)-1]; joinSpans(r.SQL) != r.Value || last.Kind != SQLPlain || !strings.HasPrefix(last.Text, "\n-- … 1 B more") {
 		t.Errorf("over the cap: last span %+v", last)
 	}
 
