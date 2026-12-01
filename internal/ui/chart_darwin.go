@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -283,6 +284,25 @@ func (p *ChartPane) Clear() {
 	p.run, p.snap, p.src, p.picks, p.refused = nil, app.RunSnapshot{}, chartSource{}, nil, ""
 	p.failed, p.buildErr = false, ""
 	p.sync()
+}
+
+// ShowPicked switches to run r with a copy of picks (nil: the automatic
+// choice), stored nowhere: a results window's chart.
+func (p *ChartPane) ShowPicked(r *app.Run, picks *chartdata.Picks) {
+	p.worker.Cancel()
+	p.run, p.snap, p.failed, p.buildErr = r, r.Snapshot(), false, ""
+	p.src = chartSource{}
+	p.picks, p.refused = nil, ""
+	p.loads++ // a load in flight is stale
+
+	if picks != nil {
+		c := *picks
+		c.Y = slices.Clone(c.Y)
+		p.picks = &c
+	}
+
+	p.apply(p.life.Show(p.snap.ID, false, time.Now()))
+	p.Update(r)
 }
 
 // Update follows the shown run (main thread; other runs are ignored).

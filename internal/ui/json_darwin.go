@@ -46,6 +46,8 @@ type JSONPane struct {
 	// OnZoomScroll receives a ⌘-scroll over the rows in points (positive
 	// zooms in).
 	OnZoomScroll func(dy float64)
+	// OpenWindow opens the results in a new window (nil: no menu item).
+	OpenWindow func()
 
 	post   func(func()) // the window's main-thread dispatch
 	notify func(string) // app messages (nil: dropped)
@@ -511,16 +513,42 @@ func (p *JSONPane) menu(row int, _ string) []appkit.MenuItem {
 	items := []appkit.MenuItem{{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: p.copyAll}}
 
 	if row >= 0 {
-		items = append([]appkit.MenuItem{
+		head := []appkit.MenuItem{
 			{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, int64(row)) }},
 			{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, int64(row)) }},
 			{Title: "Inspect Row", Symbol: "info.circle", Run: func() { p.inspect(row) }},
 			{},
-		}, items...)
+		}
+
+		if p.canOpenWindow() {
+			head = append(head, openWindowItem(p.OpenWindow), appkit.MenuItem{})
+		}
+
+		return append(head, items...)
+	}
+
+	if p.canOpenWindow() {
+		items = append(items, appkit.MenuItem{}, openWindowItem(p.OpenWindow))
 	}
 
 	return items
 }
+
+// canOpenWindow reports whether the menu offers Open in New Window: the
+// pane shows the results pane's run, which finished successfully
+// (app.CanOpenResultsWindow).
+func (p *JSONPane) canOpenWindow() bool {
+	if p.OpenWindow == nil {
+		return false
+	}
+
+	r := p.run()
+
+	return r != nil && app.CanOpenResultsWindow(r.Snapshot())
+}
+
+// MenuItems is the context menu for row (-1: none clicked; smoke checks).
+func (p *JSONPane) MenuItems(row int) []appkit.MenuItem { return p.menu(row, "") }
 
 // jsonSource feeds the JSON view's table. A probe (Line, Cell) renders a
 // row without noting its width: only rows the table shows widen the

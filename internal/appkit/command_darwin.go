@@ -20,6 +20,13 @@ var (
 
 			return !ok || c.enabled == nil || c.enabled()
 		}
+		validateMenu := func(self objc.ID, sel objc.SEL, item objc.ID) bool {
+			if objc.MenuItemGate != nil && !objc.MenuItemGate(item) {
+				return false
+			}
+
+			return validate(self, sel, item)
+		}
 
 		return []objc.Method{
 			{Sel: objc.ActionSelector, Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) {
@@ -31,7 +38,7 @@ var (
 			// overflow menu too), toolbar items through
 			// validateToolbarItem:, and both fall back to
 			// validateUserInterfaceItem:.
-			{Sel: "validateMenuItem:", Fn: validate},
+			{Sel: "validateMenuItem:", Fn: validateMenu},
 			{Sel: "validateToolbarItem:", Fn: validate},
 			{Sel: "validateUserInterfaceItem:", Fn: validate},
 		}

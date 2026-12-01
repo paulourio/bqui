@@ -34,6 +34,10 @@ func (a *App) setUpColumnStyles() {
 			w.Results.SetFormatting(a.numberLocale, a.timeZone)
 			w.Inspector.PreviewPane().SetFormatting(a.numberLocale, a.timeZone)
 		}
+
+		for _, w := range a.results {
+			w.panes.Results.SetFormatting(a.numberLocale, a.timeZone)
+		}
 	}
 
 	if err := appkit.OnLocaleChange(a.NSApp, func() { a.numberLocale = readNumberLocale(); refresh() }); err != nil {
@@ -71,6 +75,10 @@ func (a *App) resetColumnStyles() {
 	for _, w := range a.windows {
 		w.Results.ClearStyles()
 		w.Inspector.PreviewPane().ClearStyles()
+	}
+
+	for _, w := range a.results {
+		w.panes.Results.ClearStyles()
 	}
 }
 
@@ -222,6 +230,16 @@ func (p *ResultsPane) ColumnIndex(name string) int {
 	}
 
 	return -1
+}
+
+// CopyStyles shows from's current column styles, as a copy kept only
+// while shown (a results window): edits apply here and are not saved,
+// so an older set never overwrites what the main window saved since.
+func (p *ResultsPane) CopyStyles(from *ResultsPane) {
+	p.dropLoad()
+	p.style.keeper, p.style.key, p.style.loaded = nil, "", true
+	p.setStyles(from.style.styles)
+	p.applyStyles()
 }
 
 // ClearStyles forgets the shown results' column styles (the interface

@@ -286,6 +286,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.ExportMenu = s.resultsExportMenu
 	s.Results.OpenInExcel = s.OpenInExcel
 	s.Results.ExportAs = s.exportAs
+	s.Results.OpenWindow = func() { s.OpenResultsWindow(TabResults) }
+	s.JSON.OpenWindow = func() { s.OpenResultsWindow(TabJSON) }
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs

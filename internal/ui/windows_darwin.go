@@ -83,6 +83,13 @@ func (a *App) removeWindow(s *Shell) {
 			a.last = a.windows[len(a.windows)-1]
 		}
 	}
+
+	// The main menu must not stay bound to the closed window, even when a
+	// results window becomes main and no editor window does.
+	if a.menuShell == s {
+		a.menuShell = nil
+		a.RebuildMenus()
+	}
 }
 
 // busy reports work that closing the window would stop: a run in progress
@@ -124,6 +131,10 @@ func (s *Shell) shouldClose() bool {
 // closed for good (Close); the last one stays as it is for the quit.
 func (s *Shell) willClose() {
 	if !s.closing {
+		// The last editor window: its results windows go first, so no
+		// window is left and the app quits as before.
+		s.closeResultsWindows()
+
 		return
 	}
 

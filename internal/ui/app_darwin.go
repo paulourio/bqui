@@ -60,10 +60,15 @@ type App struct {
 	kiroProbing     bool
 
 	windows []*Shell
+	// results are the open results windows (at most MaxResultsWindows).
+	results []*ResultsWindow
 	// last is the window that was main most recently, so commands still
 	// reach a window while none is main (the app is inactive, or a
-	// window is being built).
-	last *Shell
+	// window is being built). menuShell is the window the main menu's
+	// items are bound to: whenever it differs from Main, the menu is
+	// rebuilt, so it never stays bound to a closed window.
+	last      *Shell
+	menuShell *Shell
 }
 
 // NewApp sets up the shared state and opens the first window.
@@ -109,6 +114,7 @@ func NewApp(opts Options) (*App, error) {
 	a.applyUIFontSize() // before the first window: its views take the size
 	a.loadThemes()
 	a.keys.keymap = app.DefaultKeymap()
+	a.gateMenuItems()
 	a.newAppCompose()
 
 	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
@@ -157,7 +163,23 @@ func (a *App) Windows() []*Shell { return slices.Clone(a.windows) }
 // checks or keymap changed, or another window became main).
 func (a *App) RebuildMenus() {
 	if s := a.Main(); s != nil {
+		a.menuShell = s
 		appkit.SetMainMenu(a.NSApp, s.boundMenus())
+	}
+}
+
+// followMainWindow rebuilds the main menu when it is bound to another
+// window than Main (a window became main, or the bound one closed).
+func (a *App) followMainWindow() {
+	s := a.Main()
+	if s == nil {
+		return
+	}
+
+	a.last = s
+
+	if s != a.menuShell {
+		a.RebuildMenus()
 	}
 }
 
@@ -165,12 +187,7 @@ func (a *App) RebuildMenus() {
 // main, so its items run and validate against that window.
 func (a *App) watchMainWindow() {
 	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
-	target := objc.TargetFor(a.NSApp, func(objc.ID) {
-		if s := a.Main(); s != nil && s != a.last {
-			a.last = s
-			a.RebuildMenus()
-		}
-	})
+	target := objc.TargetFor(a.NSApp, func(objc.ID) { a.followMainWindow() })
 
 	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector),
 		objc.String("NSWindowDidBecomeMainNotification"), objc.Nil)
@@ -276,6 +293,10 @@ func (a *App) ApplyTheme(name string) {
 		s.applyTheme(t)
 	}
 
+	for _, w := range a.results {
+		w.applyTheme()
+	}
+
 	if a.settings.Theme != t.Name {
 		a.settings.Theme = t.Name
 		a.saveSettings()
@@ -299,6 +320,10 @@ func (a *App) watchAppearance() {
 		objc.Main(func() { // app-wide
 			for _, s := range a.windows {
 				s.restyle()
+			}
+
+			for _, w := range a.results {
+				w.restyle()
 			}
 		})
 	})
@@ -347,5 +372,27 @@ func (a *App) ApplyUserSettings() {
 
 	for _, s := range a.windows {
 		s.applyUserSettings()
+	}
+
+	a.applyResultsSettings()
+}
+
+// applyResultsSettings gives results windows the user file's JSON width
+// (they show no query, so no workbook or library file applies).
+func (a *App) applyResultsSettings() {
+	if len(a.results) == 0 {
+		return
+	}
+
+	cfg, err := a.opts.Config.ConfigFor("", true)
+	if err != nil {
+		return // each editor window reports it
+	}
+
+	cols := app.JSONWidth(cfg.UI)
+
+	for _, w := range a.results {
+		w.panes.Results.SetJSONColumns(cols)
+		w.drawer.rows.SetJSONColumns(cols)
 	}
 }

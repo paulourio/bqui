@@ -55,6 +55,9 @@ type ResultsPane struct {
 	// ExportAs gives the title and action of the Export as button at the
 	// end of the status line (nil: no button, as in the preview pane).
 	ExportAs func() (title string, run func())
+	// OpenWindow opens the results in a new window (nil: no menu item, as
+	// in the preview pane and a results window).
+	OpenWindow func()
 
 	status, empty objc.ID
 
@@ -1024,6 +1027,10 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		}
 	}
 
+	if p.OpenWindow != nil && p.run != nil && app.CanOpenResultsWindow(p.snap) {
+		items = append(items, appkit.MenuItem{}, openWindowItem(p.OpenWindow))
+	}
+
 	if p.ExportMenu != nil {
 		items = append(items, appkit.MenuItem{}, p.ExportMenu())
 	}
@@ -1037,6 +1044,15 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 
 	return items
 }
+
+// openWindowItem is the context menus' Open in New Window item.
+func openWindowItem(run func()) appkit.MenuItem {
+	return appkit.MenuItem{Title: openWindowTitle, Symbol: "macwindow.badge.plus", Run: run}
+}
+
+// openWindowTitle names the context menus' item that opens a results
+// window.
+const openWindowTitle = "Open in New Window"
 
 // fetchAhead is how close (in lines) to the end of the loaded rows the grid
 // asks for the next window.

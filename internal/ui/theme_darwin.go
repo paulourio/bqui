@@ -82,6 +82,16 @@ func (s *Shell) restyle() {
 
 // color converts a theme color (retained until the next restyle).
 func (s *Shell) color(hex string) objc.ID {
+	id := colorOf(hex)
+	if id != objc.Nil {
+		s.themeColors = append(s.themeColors, id)
+	}
+
+	return id
+}
+
+// colorOf converts a theme color, retained (Nil for "" or a bad color).
+func colorOf(hex string) objc.ID {
 	if hex == "" {
 		return objc.Nil
 	}
@@ -91,10 +101,7 @@ func (s *Shell) color(hex string) objc.ID {
 		return objc.Nil
 	}
 
-	id := objc.Retain(appkit.RGB(c.R, c.G, c.B, c.A))
-	s.themeColors = append(s.themeColors, id)
-
-	return id
+	return objc.Retain(appkit.RGB(c.R, c.G, c.B, c.A))
 }
 
 // themeMenu lists themes (with a check on the current one) and actions.

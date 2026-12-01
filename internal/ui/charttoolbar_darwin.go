@@ -622,4 +622,8 @@ func (a *App) SetChartPalette(pal colorscale.Palette) {
 	for _, w := range a.windows {
 		w.Chart.restyle()
 	}
+
+	for _, w := range a.results {
+		w.panes.Chart.restyle()
+	}
 }
