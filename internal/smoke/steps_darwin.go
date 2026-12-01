@@ -56,6 +56,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
+		flowStep("sql-details", quick, shellOnly(sqlDetailsFlow), sqlDetailsChecks),
 		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks), // before layout: it restores the orders run
 		flowStep("layout", quick, layoutFlow, layoutChecks),
 		flowStep("menu", quick, menuFlow, menuChecks),
