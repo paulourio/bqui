@@ -87,3 +87,47 @@ func TestRenderImageBounds(t *testing.T) {
 		objc.Release(img)
 	})
 }
+
+// Text drawn into an image stands upright: the context is flipped like
+// a Canvas, so an underscore's ink sits low in its box, as on screen.
+func TestRenderImageTextUpright(t *testing.T) {
+	onMain(t, func() {
+		var flipped bool
+
+		img := RenderImage(Size{Width: 40, Height: 40}, 1, func() {
+			flipped = objc.Send[bool](objc.Msg(objc.Cls("NSGraphicsContext"), "currentContext"), "isFlipped")
+			DrawText("_", MakeRect(0, 0, 40, 40), SystemFont(30, WeightRegular, false), RGB(0, 0, 0, 1))
+		})
+
+		if img == objc.Nil {
+			t.Error("no image")
+
+			return
+		}
+
+		defer objc.Release(img)
+
+		if !flipped {
+			t.Error("the drawing context is not flipped")
+		}
+
+		rep := objc.Msg(objc.Msg(img, "representations"), "firstObject")
+
+		var top, bottom float64
+
+		for y := range int64(40) {
+			for x := range int64(40) {
+				a := objc.Send[float64](objc.Msg(rep, "colorAtX:y:", x, y), "alphaComponent")
+				if y < 20 {
+					top += a
+				} else {
+					bottom += a
+				}
+			}
+		}
+
+		if bottom <= 0 || top >= bottom {
+			t.Errorf("underscore ink: top half %.1f, bottom half %.1f; want it in the bottom half", top, bottom)
+		}
+	})
+}

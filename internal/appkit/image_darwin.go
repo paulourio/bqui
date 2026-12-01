@@ -44,9 +44,12 @@ func RenderImage(size Size, scale float64, draw func()) objc.ID {
 
 	objc.Msg(rep, "setSize:", size)
 
+	// The context says it is flipped, as a Canvas is: text reads that to
+	// draw upright under the flip below (it would draw upside down).
 	ctxClass := objc.Cls("NSGraphicsContext")
+	cg := objc.Msg(objc.Msg(ctxClass, "graphicsContextWithBitmapImageRep:", rep), "CGContext")
 	objc.Msg(ctxClass, "saveGraphicsState")
-	objc.Msg(ctxClass, "setCurrentContext:", objc.Msg(ctxClass, "graphicsContextWithBitmapImageRep:", rep))
+	objc.Msg(ctxClass, "setCurrentContext:", objc.Msg(ctxClass, "graphicsContextWithCGContext:flipped:", cg, true))
 
 	flip := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
 	objc.Msg(flip, "translateXBy:yBy:", 0.0, size.Height)
