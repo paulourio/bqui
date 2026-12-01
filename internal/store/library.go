@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 // A Library is a folder of workbooks (folders) holding queries (.sql
@@ -218,6 +220,48 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 
 	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
 	if err := WriteQuery(SavedQuery{Path: q.Path, ID: NewID()}, text); err != nil {
+		return Query{}, err
+	}
+
+	return q, nil
+}
+
+// MaxNewQueryTextBytes is the most SQL CreateNamedQuery takes: a new
+// query's file (its ID header, the SQL and a closing newline) then stays
+// within MaxQueryBytes, so the query can be opened.
+var MaxNewQueryTextBytes = func() int {
+	b, err := encodeQuery(SavedQuery{ID: NewID()}, "")
+	if err != nil {
+		panic(err) // a fixed header always encodes
+	}
+
+	return MaxQueryBytes - len(b)
+}()
+
+// CreateNamedQuery adds <name>.sql with text, or <name>-2.sql, -3, …
+// when that name is taken. The name must pass ValidName. Text whose file
+// would be over MaxQueryBytes (see MaxNewQueryTextBytes) fails with an
+// error wrapping fsbound.ErrTooLarge, and nothing is written.
+func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
+	if err := ValidName(name); err != nil {
+		return Query{}, err
+	}
+
+	dir := filepath.Join(l.Root, workbook)
+	name = uniqueName(func(n string) bool { return pathExists(filepath.Join(dir, n+sqlExt)) }, name)
+
+	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
+
+	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: NewID()}, text)
+	if err != nil {
+		return Query{}, err
+	}
+
+	if len(b) > MaxQueryBytes {
+		return Query{}, fmt.Errorf("store: the query file would be over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
+
+	if err := writeQueryFile(q.Path, b); err != nil {
 		return Query{}, err
 	}
 
