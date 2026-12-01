@@ -539,7 +539,14 @@ func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *
 		}
 
 		if res.Schema != nil {
-			j.Configuration.Query.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: "_anon", TableId: "anon_" + ref.JobID}
+			// A result kept in a storage table (StorageResults, a server
+			// sort) reopens from that table, as BigQuery's would.
+			dest := &bigquery.TableReference{ProjectId: FakeProject, DatasetId: "_anon", TableId: "anon_" + ref.JobID}
+			if d := res.Destination; d != nil {
+				dest = &bigquery.TableReference{ProjectId: d.Project, DatasetId: d.Dataset, TableId: d.Table}
+			}
+
+			j.Configuration.Query.DestinationTable = dest
 			f.setTotal(ref.JobID, fakeTotal{rows: int(res.TotalRows), refunds: fakeRefunds.MatchString(sql)}) //nolint:gosec // bounded by fakeMaxRows
 		}
 	}
