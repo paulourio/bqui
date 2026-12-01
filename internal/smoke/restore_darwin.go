@@ -346,6 +346,23 @@ func restoreCheck(s *ui.Shell, dir string, rep *Report) {
 	})
 	rep.check("restore-results", results, "results of %s reopened: %v", exp.JobID, results)
 
+	// The format picked before the relaunch still names the Export as
+	// button. The seeded job has no result rows, so the button stays hidden.
+	var (
+		title string
+		shown bool
+	)
+
+	onMain(func() {
+		if s.Results.ExportAs != nil {
+			title, _ = s.Results.ExportAs()
+		}
+
+		_, shown = s.Results.ExportButton()
+	})
+	rep.check("restore-export-button", !shown && title == "Export as NDJSON…",
+		"title %q, shown %v (want hidden: the seeded job has no rows)", title, shown)
+
 	m, out := s.Explorer.Model, s.Explorer.Outline
 	expanded := waitMain(loadTimeout, func() bool {
 		pub, ok1 := m.Find("bigquery-public-data", "", "")

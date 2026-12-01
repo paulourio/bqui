@@ -291,7 +291,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 			items = append(items, appkit.MenuItem{Title: "Preview", Symbol: "eye", Run: func() { s.Preview(info) }})
 
 			if s.opts.Storage != nil {
-				items = append(items, s.exportMenu("Export Table", tableExportSource(info)))
+				items = append(items, s.exportMenu("Export Table", tableExportSource(info), nil))
 			}
 		}
 

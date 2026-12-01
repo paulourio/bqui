@@ -18,9 +18,91 @@ import (
 // table, which exports whole).
 type exportSourceFunc func() (app.ExportSource, string, *app.Coverage)
 
+// saveFile asks where to save an export (smoke checks replace it).
+var saveFile = appkit.SaveFile
+
+// SetSaveFile replaces the save panel of exports (smoke checks); nil
+// restores it.
+func SetSaveFile(fn func(title, name string) (string, bool)) {
+	if fn == nil {
+		fn = appkit.SaveFile
+	}
+
+	saveFile = fn
+}
+
+// resultsExportMenu is an Export Results submenu: a pick also becomes the
+// Export as button's format.
+func (s *Shell) resultsExportMenu() appkit.MenuItem {
+	return s.exportMenu("Export Results", s.resultsExportSource, s.pickExportFormat)
+}
+
+// pickExportFormat records an Export Results pick for the Export as
+// button.
+func (s *Shell) pickExportFormat(c app.ExportChoice) {
+	if st := s.savedState(); st != nil {
+		st.SetExportFormat(c.ID)
+	}
+
+	s.Results.SyncExportButton()
+}
+
+// exportAsChoice is the Export as button's format: the last pick, or CSV;
+// CSV also stands in for a columnar pick the result cannot take (no
+// Storage table), and the pick stays.
+func (s *Shell) exportAsChoice() app.ExportChoice {
+	c := app.ExportChoices[0]
+
+	if st := s.savedState(); st != nil {
+		if picked, ok := app.ExportChoiceByID(st.ExportFormat()); ok {
+			c = picked
+		}
+	}
+
+	if c.Format.Columnar() {
+		if src, _, _ := s.resultsExportSource(); src.Table == nil {
+			c = app.ExportChoices[0]
+		}
+	}
+
+	return c
+}
+
+// savedState is the app's saved state (nil for a shell built on its own
+// in tests).
+func (s *Shell) savedState() *app.State {
+	if s.App == nil {
+		return nil
+	}
+
+	return s.State
+}
+
+// exportAs is the Export as button: its title and action.
+func (s *Shell) exportAs() (string, func()) {
+	c := s.exportAsChoice()
+
+	return "Export as " + c.Label + "…", func() { s.exportWith(c, s.resultsExportSource) }
+}
+
+// exportWith asks where to save, then exports src in c.
+func (s *Shell) exportWith(c app.ExportChoice, src exportSourceFunc) {
+	source, name, cov := src()
+	if source.Table == nil && source.Grid == nil && source.Run == nil {
+		s.status("Nothing to export yet.")
+
+		return
+	}
+
+	if path, ok := saveFile("Export "+c.Format.String(), name+"."+c.Format.Ext()); ok {
+		s.ExportTo(source, path, c.Format, c.Opts, cov)
+	}
+}
+
 // exportMenu builds an Export submenu for a source; columnar formats are
-// offered only when the Storage Read API can serve the source.
-func (s *Shell) exportMenu(title string, src exportSourceFunc) appkit.MenuItem {
+// offered only when the Storage Read API can serve the source. pick, when
+// set, hears which entry was chosen.
+func (s *Shell) exportMenu(title string, src exportSourceFunc, pick func(app.ExportChoice)) appkit.MenuItem {
 	items := make([]appkit.MenuItem, 0, len(app.ExportChoices))
 
 	for _, c := range app.ExportChoices {
@@ -29,17 +111,11 @@ func (s *Shell) exportMenu(title string, src exportSourceFunc) appkit.MenuItem {
 		}
 
 		items = append(items, appkit.MenuItem{Title: c.Label + "…", Run: func() {
-			source, name, cov := src()
-			if source.Table == nil && source.Grid == nil && source.Run == nil {
-				s.status("Nothing to export yet.")
-
-				return
+			if pick != nil {
+				pick(c)
 			}
 
-			path, ok := appkit.SaveFile("Export "+c.Format.String(), name+"."+c.Format.Ext())
-			if ok {
-				s.ExportTo(source, path, c.Format, c.Opts, cov)
-			}
+			s.exportWith(c, src)
 		}})
 	}
 

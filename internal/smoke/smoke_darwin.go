@@ -767,6 +767,7 @@ type exportResult struct {
 	Status                           string
 	Err                              string
 	Replaced                         replacedResult
+	Button                           exportButtonResult
 }
 
 func exportFlow(s *ui.Shell, dir string) exportResult {
@@ -809,6 +810,7 @@ func exportFlow(s *ui.Shell, dir string) exportResult {
 	r.CSVLines = countLines(exportOne("export.csv", export.CSV))
 	r.NDJSONLines = countLines(exportOne("export.ndjson", export.NDJSON))
 	r.Replaced = exportReplacedFlow(s, dir)
+	r.Button = exportButtonFlow(s, dir) // ends on the 5,000-row result
 
 	return r
 }
@@ -1306,6 +1308,7 @@ func exportChecks(rep *Report, r exportResult) {
 	rep.check("export-json", r.NDJSONLines == 5000 && strings.HasPrefix(r.Status, "✓ Exported") && r.Err == "",
 		"%d NDJSON lines; status %q %s", r.NDJSONLines, r.Status, r.Err)
 	exportReplacedChecks(rep, r.Replaced)
+	exportButtonChecks(rep, r.Button)
 }
 
 func planChecks(rep *Report, r planResult) {
