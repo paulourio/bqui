@@ -53,3 +53,7 @@ func (s *Shell) OpenSQLInNewQuery(owner, sql string) {
 
 	s.showNewQuery(openSQLShowsWorkbooks)
 }
+
+// OpenRowInEditor opens History row i's SQL as a double-click does (smoke
+// checks).
+func (p *HistoryPane) OpenRowInEditor(i int) { p.openInEditor(i) }
