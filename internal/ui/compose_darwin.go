@@ -30,6 +30,12 @@ type composeHost struct {
 
 func (h composeHost) Send(m compose.Message) { _ = h.p.Bridge.SendApp("compose", m) }
 
+func (h composeHost) ModelChosen(agent, model string) {
+	if h.p.opts.OnComposeModel != nil {
+		h.p.opts.OnComposeModel(agent, model)
+	}
+}
+
 func (h composeHost) Statements(ctx context.Context, uri string) ([]lsp.StatementInfo, error) {
 	return h.p.Bridge.Statements(ctx, uri)
 }

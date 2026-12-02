@@ -1,6 +1,7 @@
 package smoke
 
 import (
+	"context"
 	"os"
 	"slices"
 	"strings"
@@ -9,8 +10,16 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// composeTable are the results of Compose from a table's menu.
+// composeTable are the results of the box's model picker and of Compose
+// from a table's menu.
 type composeTable struct {
+	// The model picker inside the box: the box before and after picking
+	// big-1, the user file after, the status bar segment after, and the
+	// agent's process before and after (a switch keeps it).
+	PickerBefore, PickerAfter composeBox
+	PickerFile, PickerSegment string
+	PidBefore, PidAfter       int
+
 	// Compose in New Query…: whether a new query opened, the box, and
 	// the prompt the fake agent received.
 	NewQueryOpened bool
@@ -27,11 +36,35 @@ type composeTable struct {
 // composeTableTurn is the fake agent's answer to the table request.
 const composeTableTurn = "<answer>It counts the picked table's rows.</answer>"
 
-// composeTableFlow composes from a table's context menu: in a new
-// query, then twice in the current one. The agent is warm from the steps
-// before.
-func composeTableFlow(s *ui.Shell, d composeDriver) {
+// agentPid is the pid of the one running agent CLI, 0 for none.
+func agentPid(s *ui.Shell) int {
+	if a := s.ComposeService().Agents(context.Background()); len(a) == 1 {
+		return a[0].Pid
+	}
+
+	return 0
+}
+
+// composeTableFlow picks another model inside the box, then composes
+// from a table's context menu: in a new query, then twice in the current
+// one. The agent is warm from the steps before.
+func composeTableFlow(s *ui.Shell, d composeDriver, user string) {
 	r := &d.r.More.Table
+
+	// The model picker: the status bar step left small-1 selected.
+	d.probe("open", "")
+	r.PickerBefore = d.until(func(b composeBox) bool { return b.Agent != nil || b.Phase == "stopped" })
+	r.PidBefore = agentPid(s)
+	d.probe("model", "big-1")
+	r.PickerAfter = d.until(func(b composeBox) bool { return b.ModelID == "big-1" && b.Switching == "" })
+	r.PickerSegment = segmentTitle(s, "✦ fake · Big 1")
+	r.PidAfter = agentPid(s)
+
+	if b, err := os.ReadFile(user); err == nil {
+		r.PickerFile = string(b)
+	}
+
+	d.probe("close", "")
 
 	q, ok := s.Workspace.CurrentQuery()
 	if !ok {
@@ -95,6 +128,13 @@ func composeTableFlow(s *ui.Shell, d composeDriver) {
 func composeTableChecks(rep *Report, m composeMore) {
 	r := m.Table
 
+	rep.check("compose-box-model", r.PickerBefore.Models == 2 && r.PickerBefore.ModelID == "small-1" &&
+		r.PickerAfter.ModelID == "big-1" && r.PickerAfter.Agent != nil && r.PickerAfter.Agent.Model == "Big 1" &&
+		r.PickerAfter.Warning == "" && strings.Contains(r.PickerFile, `model = "big-1"`) &&
+		r.PickerSegment == "✦ fake · Big 1" && r.PidBefore != 0 && r.PidAfter == r.PidBefore,
+		"before %d models, %q; after %q %+v, warning %q; file has big-1: %v; segment %q; pid %d -> %d",
+		r.PickerBefore.Models, r.PickerBefore.ModelID, r.PickerAfter.ModelID, r.PickerAfter.Agent, r.PickerAfter.Warning,
+		strings.Contains(r.PickerFile, "big-1"), r.PickerSegment, r.PidBefore, r.PidAfter)
 	rep.check("compose-table-new-query", r.MenuRan[0] && r.NewQueryOpened && r.NewBox.Open && r.NewBox.FocusInBox &&
 		slices.Equal(r.NewBox.Tables, []string{"p.d.picked"}) && strings.HasPrefix(r.NewBox.Placeholder, "Ask for a query on p.d.picked") &&
 		strings.Contains(r.NewPrompt, "-- picked: p.d.picked"),

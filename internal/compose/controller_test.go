@@ -29,6 +29,14 @@ type fakeHost struct {
 	tables     *lsp.DocumentTablesResult
 	refs       []string   // the last call's extra refs
 	calls      [][]string // every call's extra refs
+	chosen     []string   // ModelChosen calls, as "agent/model"
+}
+
+func (h *fakeHost) ModelChosen(agent, model string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.chosen = append(h.chosen, agent+"/"+model)
 }
 
 func newHost() *fakeHost { return &fakeHost{msgs: make(chan Message, 256)} }
@@ -258,6 +266,39 @@ func TestControllerPickedTables(t *testing.T) {
 		!strings.Contains(prompt[0], `-- picked: p.sales.orders  TABLE\norder_id INT64`) ||
 		!strings.Contains(prompt[0], `-- picked: p.sales.stores  (schema not loaded)`) {
 		t.Errorf("prompt %s", prompt)
+	}
+}
+
+// TestControllerModel switches a box's model from its picker: ready
+// lists the models, a switch answers with ready on the new model and
+// tells the host, and a failed switch keeps the model with a warning.
+func TestControllerModel(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+
+	ready := h.next(t, "state", "ready")
+	if ready.ModelID != "big-1" || len(ready.Models) != 2 || ready.Models[1] != (ModelChoice{"small-1", "Small 1"}) {
+		t.Errorf("ready %+v", ready)
+	}
+
+	handle(c, map[string]any{"op": "model", "id": 1, "model": "small-1"})
+
+	if m := h.next(t, "state", "ready"); m.ModelID != "small-1" || m.Model != "Small 1" || m.Warning != "" {
+		t.Errorf("after switch %+v", m)
+	}
+
+	handle(c, map[string]any{"op": "model", "id": 1, "model": "gone-9"})
+
+	if m := h.next(t, "state", "ready"); m.ModelID != "small-1" || !strings.Contains(m.Warning, "Could not switch to gone-9") {
+		t.Errorf("after a failed switch %+v", m)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !slices.Equal(h.chosen, []string{"local/small-1"}) {
+		t.Errorf("chosen %q", h.chosen)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -322,6 +323,61 @@ func TestServiceConfigureRestarts(t *testing.T) {
 
 	if n := len(params(t, record, "initialize")); n != 2 {
 		t.Errorf("%d processes started after an unchanged Configure", n)
+	}
+
+	// A new model keeps the CLI: the next session selects it.
+	set.Agents = map[string]AgentSettings{"local": {Command: set.Agents["local"].Command, Model: "small-1"}}
+	svc.Configure(set, "")
+
+	if box, err = svc.Open(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := box.ModelID(); got != "small-1" {
+		t.Errorf("model %q after a model change, want small-1", got)
+	}
+
+	box.Close()
+
+	if n := len(params(t, record, "initialize")); n != 2 {
+		t.Errorf("%d processes started after a model change, want 2", n)
+	}
+}
+
+// TestBoxSelectModel switches an open box's model: the session gets
+// session/set_model, the box and the status menu report the new model,
+// and an unknown model fails without changing it.
+func TestBoxSelectModel(t *testing.T) {
+	svc, record := fakeService(t, "local", fakeacp.Script{}, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if got := box.Models(); !slices.Equal(got, []ModelChoice{{"big-1", "Big 1"}, {"small-1", "Small 1"}}) {
+		t.Errorf("models %+v", got)
+	}
+
+	if err := box.SelectModel(t.Context(), "small-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if box.ModelID() != "small-1" || box.Model() != "Small 1" {
+		t.Errorf("model %q (%q)", box.ModelID(), box.Model())
+	}
+
+	if title, _ := svc.StatusMenu(); !strings.HasSuffix(title, "· Small 1") {
+		t.Errorf("status title %q", title)
+	}
+
+	if got := params(t, record, "session/set_model"); len(got) != 1 || !strings.Contains(got[0], `"small-1"`) {
+		t.Errorf("set_model %q", got)
+	}
+
+	if err := box.SelectModel(t.Context(), "nope"); err == nil || box.ModelID() != "small-1" {
+		t.Errorf("unknown model: err %v, model %q", err, box.ModelID())
 	}
 }
 

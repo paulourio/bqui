@@ -129,6 +129,48 @@
       return b.agent.name + (b.agent.model ? ' · ' + b.agent.model : '');
     }
 
+    // agentStatus fills the status line while the user types: the agent,
+    // and its model as a picker when the session offers more than one.
+    // A switch takes effect for this box's next request and becomes the
+    // default model (Go saves it).
+    function agentStatus(b, status) {
+      var models = (b.agent && b.agent.models) || [];
+      if (b.switching) {
+        status.textContent = 'Switching to ' + modelTitle(b, b.switching) + '…';
+        return;
+      }
+      if (models.length < 2) {
+        status.textContent = agentLine(b);
+        return;
+      }
+      status.appendChild(document.createTextNode(b.agent.name + ' · '));
+      var sel = el('select', 'bqui-compose-model');
+      sel.setAttribute('aria-label', 'Compose model');
+      sel.title = 'Model for this box and the next ones';
+      models.forEach(function (m) {
+        var o = el('option', '', m.name || m.id);
+        o.value = m.id;
+        if (m.id === b.agent.modelId) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', function () { switchModel(b, sel.value); });
+      status.appendChild(sel);
+    }
+
+    function modelTitle(b, id) {
+      var models = (b.agent && b.agent.models) || [];
+      for (var i = 0; i < models.length; i++) if (models[i].id === id) return models[i].name || id;
+      return id;
+    }
+
+    function switchModel(b, id) {
+      if (!id || !b.agent || id === b.agent.modelId) return;
+      b.switching = id;
+      send({ op: 'model', id: b.id, model: id });
+      render(b);
+      focus(b);
+    }
+
     // tableRow lists the tables picked from table menus; while the box
     // waits for an instruction each one can be removed.
     function tableRow(b) {
@@ -226,7 +268,7 @@
       switch (b.phase) {
         case 'typing':
         case 'refining':
-          status.textContent = agentLine(b);
+          agentStatus(b, status);
           actions.appendChild(button('Send ⏎', function () { submit(b); }, true));
           actions.appendChild(button('Close Esc', function () { close(b, true); }));
           break;
@@ -667,7 +709,8 @@
       switch (m.op) {
         case 'state':
           if (m.phase === 'ready') {
-            b.agent = { key: m.agent, name: m.name, model: m.model };
+            b.agent = { key: m.agent, name: m.name, model: m.model, modelId: m.modelId || '', models: m.models || [] };
+            b.switching = null;
             b.notice = m.notice || '';
             b.warning = m.warning || '';
             // A box whose CLI could not start is ready to type in now,
@@ -684,7 +727,7 @@
             b.error = null;
             if (b.phase === 'stopped') b.phase = 'typing';
           } else if (m.phase === 'waiting') {
-            if (m.name) b.agent = { key: b.agent && b.agent.key, name: m.name, model: m.model };
+            if (m.name) b.agent = Object.assign({}, b.agent, { name: m.name, model: m.model });
             if (b.phase !== 'stopped') b.phase = 'waiting';
           } else if (m.phase === 'receiving') {
             if (b.phase === 'stopped') return;
@@ -796,6 +839,8 @@
         height: b.node ? b.node.offsetHeight : 0, focusInBox: !!(b.node && b.node.contains(document.activeElement)),
         inputHeight: b.input ? b.input.offsetHeight : 0, inputText: b.input ? b.input.value : '', doc: b.doc,
         retries: b.retries || 0, tables: tableRefs(b), placeholder: b.input ? b.input.placeholder : '',
+        models: b.agent && b.agent.models ? b.agent.models.length : 0, modelId: b.agent ? b.agent.modelId || '' : '',
+        switching: b.switching || '', warning: b.warning || '',
         text: ed.getModel().getValue(),
       };
     }
@@ -812,6 +857,8 @@
       probe: probe, typeAndSend: typeAndSend,
       // openTables opens the box with tables picked from a table's menu.
       openTables: function (tables) { open('', tables); },
+      // selectModel switches the box's model, as its picker does (smoke).
+      selectModel: function (id) { if (box) switchModel(box, id); },
       typeText: function (text) { if (!box) open(); setInput(box, text); },
       accept: function () { if (box) accept(box); },
       discard: function () { if (box) { discard(box); close(box, false); } },

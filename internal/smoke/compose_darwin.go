@@ -58,9 +58,15 @@ type composeBox struct {
 	InputHeight int    `json:"inputHeight"`
 	InputText   string `json:"inputText"`
 	Retries     int    `json:"retries"`
-	// Tables are the tables picked from table menus.
+	// Tables are the tables picked from table menus; Models counts the
+	// model picker's entries, ModelID is the model selected, Switching the
+	// model being switched to.
 	Tables      []string `json:"tables"`
 	Placeholder string   `json:"placeholder"`
+	Models      int      `json:"models"`
+	ModelID     string   `json:"modelId"`
+	Switching   string   `json:"switching"`
+	Warning     string   `json:"warning"`
 }
 
 type composeResult struct {
@@ -271,7 +277,7 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 
 	composeStatusFlow(s, d)
 	composeModelFlow(s, d, user)
-	composeTableFlow(s, d)
+	composeTableFlow(s, d, user)
 	composeSettingsFlow(s, d, user) // needs the agent the steps above left warm
 	composeRetryFlow(s, d, user)
 	composeFailuresFlow(s, d, user)

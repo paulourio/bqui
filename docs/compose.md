@@ -37,6 +37,8 @@ When the answer arrives, bqui applies it in place and highlights it. Added text 
 
 The box is a Monaco view zone, so the editor stays usable while a request runs.
 
+**Model picker.** While the user types an instruction or a refinement, the box's status line names the agent and shows its model as a pop-up menu of the models the session offers. A switch applies to the box's next request, in the same conversation, and also writes `model` into that agent's `[ui.compose.agents.<key>]` table, as the status bar's menu does, so the next box and the segment show the same model. While the switch runs, the line reads "Switching to …"; if the agent refuses it, the box keeps the old model and shows "Could not switch to …" as a warning. An agent that offers one model or none shows plain text. A model change never stops a running CLI: each session selects its model when it opens.
+
 **From a table's menu.** The context menu of a table, view or snapshot, in the explorer and in the referenced tables, offers **Compose in Current Query…** and **Compose in New Query…**. The first focuses the editor and opens the box at the cursor of the open query; the second creates Untitled-N in the selected workbook first. The box lists the table as a chip under the instruction, and an empty query's placeholder reads "Ask for a query on `proj.ds.table`". The prompt's table block names it `-- picked:`, with its metadata and schema, whether or not the query already uses it (see "Table metadata"). Picking another table while the box waits for an instruction adds it to the same box, up to 8; a chip's × removes it. A box that is waiting for an answer or holds a review keeps its tables and says to finish first. A shard group goes in as its newest shard.
 
 ### Keys and focus
@@ -373,7 +375,7 @@ command = ["/Users/me/.local/bin/kiro-cli", "acp"]
 model = "claude-haiku-4.5"
 ```
 
-The `kiro` and `agy` profiles work without an agents table. A table only overrides the command or the model. A settings change stops the running CLI; the next Compose starts the new one. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
+The `kiro` and `agy` profiles work without an agents table. A table only overrides the command or the model. A settings change stops the running CLI; the next Compose starts the new one. A change of `model` alone keeps it running, since each session selects its model when it opens. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
 
 The app changes the common keys too, and writes them back into the same file:
 - **Settings window (⌘,):** a Compose section on the User tab with a row for each `[ui.compose]` key; `agents` opens in the TOML view. The agent menu lists the profiles the user file defines. The section ends with the CLIs that run and how much memory each holds, with **Stop Agents Now**. Each change is written at once, as everywhere in the window (see [settings-window.md](settings-window.md)).
@@ -381,7 +383,7 @@ The app changes the common keys too, and writes them back into the same file:
 
 bqui changes only the lines of the keys it sets, so comments, other keys and other tables stay as they were. It parses the result before writing it and replaces the file atomically. It refuses a file that already has a TOML error, or that defines these keys as dotted keys or an inline table, and leaves that file as it was.
 
-**Status bar.** A Compose segment at the right of the status bar names the agent and model in use, such as "✦ Kiro · Claude Haiku 4.5". Its menu lists the models the agent's last session offered, with the one in use checked. Choosing one writes `model` into that agent's `[ui.compose.agents.<key>]` table, and the next box uses it. The menu also holds the agent choices, Stop Agents Now and Compose Settings. Before the first box of a launch the agent has not listed its models, so the menu shows only the configured or default one. While the agent's CLI cannot start (not logged in, not found, crashing), the segment shows ✕ instead of ✦, such as "✕ Antigravity", and the menu and tooltip begin with the reason; a failed request does not count, since the CLI works. The next successful start, including a retry on return, brings back ✦.
+**Status bar.** A Compose segment at the right of the status bar names the agent and model in use, such as "✦ Kiro · Claude Haiku 4.5". Its menu lists the models the agent's last session offered, with the one in use checked. Choosing one writes `model` into that agent's `[ui.compose.agents.<key>]` table, and the next box uses it; the box's own picker writes the same key. The menu also holds the agent choices, Stop Agents Now and Compose Settings. Before the first box of a launch the agent has not listed its models, so the menu shows only the configured or default one. While the agent's CLI cannot start (not logged in, not found, crashing), the segment shows ✕ instead of ✦, such as "✕ Antigravity", and the menu and tooltip begin with the reason; a failed request does not count, since the CLI works. The next successful start, including a retry on return, brings back ✦.
 
 **Memory.** A warm CLI is a separate process with its own memory. On the Linux host, with one open session, Kiro held about 404 MiB (`kiro-cli` plus a `node` child) and Antigravity about 188 MiB. The `keep_warm` setting trades that memory against the start time of the next Compose, about 1.3 s; the default of 30 minutes keeps a working session fast. Stopping a CLI returns all of its memory: **Stop Agents Now** stops every CLI, and `agent = "off"` stops them, ends any open box with a message, and returns bqui's freed heap to the system. What Compose keeps inside bqui is small: the open box's snapshot of the query, and the parser memory it shares with bqpls, which the check no longer grows on large queries.
 
@@ -395,6 +397,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 | Agent tool calls (planned) | 6 per turn; 16 KiB per result; `describe_table` waits at most 5 s for a fetch; `search_tables` returns 30 tables | the server answers "Tool limit reached", or cuts the result with a note |
 | Table names looked up | 16 from the instruction, 16 from the query text (the first 64 KiB of the statement, or 32 KiB on each side of the cursor) | later names are not looked up |
 | Tables picked from table menus | 8 per box; a name over 1 KiB is dropped | the box says it takes at most 8 tables |
+| Model switch from the box | 15 s | keeps the old model with a warning |
 | Brief | 4,000 tokens | a unit test fails |
 | User rules file | 64 KiB, read with `fsbound.ReadFile` | error naming the limit |
 | Refine turns | 10 per box | offers a fresh start |

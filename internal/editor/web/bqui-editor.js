@@ -668,6 +668,7 @@
           else if (p.do === 'stop') c.stop();
           else if (p.do === 'close') c.close();
           else if (p.do === 'runKey') window.bqui.requestRun(false);
+          else if (p.do === 'model') c.selectModel(p.text || '');
         }
         app('composeProbe', c ? c.probe() : { missing: true });
         break;

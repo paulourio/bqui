@@ -37,7 +37,7 @@ type composeMore struct {
 	Broken, NoCLI                          composeBox
 	BrokenSegment, NoCLISegment, OKSegment string
 
-	// Compose from a table's menu.
+	// The box's model picker and Compose from a table's menu.
 	Table composeTable
 }
 
