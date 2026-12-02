@@ -27,7 +27,6 @@ type colStylesResult struct {
 	PreviewKey, PreviewRaw       string
 	PreviewText                  string
 	PreviewRan, RanBytes, RanCur bool
-	ExplorerKey                  string // Results key after the explorer's Preview
 }
 
 // cell is the first line's cell of column col.
@@ -81,12 +80,6 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 	})
 
 	r.previewFlow(s)
-
-	// The explorer's Preview shows a table in Results: its styles are the
-	// table's, as in the inspector's Preview.
-	info := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"}
-	waitRun(s, func() { s.Preview(info) })
-	onMain(func() { r.ExplorerKey = s.Results.StyleKey() })
 
 	return r
 }
@@ -142,8 +135,6 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		"customer.name menu %q", r.NameMenu)
 	rep.check("results-style-saved", r.Saved == r.Currency && r.AfterReset == r.Raw,
 		"run again shows %q (want %q); after Reset Column %q", r.Saved, r.Currency, r.AfterReset)
-	rep.check("explorer-preview-style-key", r.ExplorerKey == "table:"+app.FakeProject+".analytics.users",
-		"Results key after the explorer's Preview %q", r.ExplorerKey)
 	rep.check("preview-format", strings.HasPrefix(r.PreviewKey, "table:") && r.PreviewRan && r.PreviewText != "" && r.PreviewText != r.PreviewRaw,
 		"key %q, raw %q, Number %q", r.PreviewKey, r.PreviewRaw, r.PreviewText)
 }

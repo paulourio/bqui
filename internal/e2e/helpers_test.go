@@ -909,7 +909,7 @@ var baselineDiagnosticChecks = []string{
 	"project-choices",
 	"results-error-banner",
 	"results-cancel",
-	"results-preview",
+	"explorer-preview",
 	"results-null",
 	"results-separator",
 	"jobs-information",

@@ -294,7 +294,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OpenWindow = func() { s.OpenResultsWindow(TabResults) }
 	s.JSON.OpenWindow = func() { s.OpenResultsWindow(TabJSON) }
 	s.Results.OnServerOrder = s.cancelSortEdit
-	s.Results.PreviewObject = s.previewInInspector
+	s.Results.PreviewObject = s.Preview
 	s.Results.ShowInExplorer = s.showInExplorer
 	s.Job.shell = s
 	s.wireColumnStyles()
@@ -766,12 +766,6 @@ func (s *Shell) applyConfig(req *bq.QueryRequest) error {
 	}
 
 	return app.ApplyConfig(cfg, req)
-}
-
-// Preview shows the first rows of a table (Storage Read API, no query cost).
-func (s *Shell) Preview(info app.ObjectInfo) {
-	s.showRun(s.Runner.Preview(info.ObjectRef()))
-	s.Results.SetStyleKey(previewStyleKey(info.ObjectRef()))
 }
 
 func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }

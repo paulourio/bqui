@@ -863,7 +863,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	// previous table while a job is shown.
 	_, isTable := v.(*bigquery.Table)
 	hasSchema := len(fields) > 0
-	canPreview := isTable && info.Kind != app.KindShardGroup
+	canPreview := isTable // a shard group previews its newest shard
 	// A table-like object without fields still opens its Schema tab, which
 	// says so, rather than looking broken.
 	p.seg.SetEnabled(segSchema, hasSchema || isTable)
