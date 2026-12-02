@@ -120,9 +120,16 @@ type columnStyles struct {
 	ver, perVer int
 	perGrid     *results.Grid
 	perCol      []colstyle.Style
-	// aligns are the title alignments last applied to alignGrid.
-	alignGrid *results.Grid
-	aligns    []appkit.CellAlign
+	// titles are the title looks last applied to titleGrid.
+	titleGrid *results.Grid
+	titles    []titleLook
+}
+
+// titleLook is how a column's title shows its style: the column's
+// alignment, and italics when its cells are in a display format.
+type titleLook struct {
+	align  appkit.CellAlign
+	italic bool
 }
 
 // SetFormatting changes the separators, currency layout and time zone of
@@ -274,7 +281,7 @@ func (p *ResultsPane) styleOf(i int) colstyle.Style {
 // grid reachable after the pane moved to another run (or to none).
 func (p *ResultsPane) forgetStyleCaches() {
 	st := &p.style
-	st.perGrid, st.perCol, st.alignGrid, st.aligns = nil, nil, nil, nil
+	st.perGrid, st.perCol, st.titleGrid, st.titles = nil, nil, nil, nil
 
 	p.stopScan()
 	p.scales.grid, p.scales.anchors, p.scales.wantCols = nil, nil, ""
@@ -307,37 +314,52 @@ func (p *ResultsPane) cellAlign(i int) appkit.CellAlign {
 	}
 }
 
-// applyStyles shows the current styles: the titles whose alignment
-// changed, then the cells (columns fit to the new text unless sized by
-// hand). The first call for a grid sets every title once; later calls
-// touch only the changed ones.
+// formatted reports whether column i's cells are in a display format:
+// it has one, and the format suits the column's type (a saved format
+// that no longer suits it leaves the raw values).
+func (p *ResultsPane) formatted(i int) bool {
+	k := p.styleOf(i).Format.Kind
+
+	return k != colstyle.FormatDefault && colstyle.Enabled(k, p.cols[i].Type)
+}
+
+func (p *ResultsPane) titleLook(i int) titleLook {
+	return titleLook{align: p.cellAlign(i), italic: p.formatted(i)}
+}
+
+// applyStyles shows the current styles: the titles whose alignment or
+// italics changed, then the cells (columns fit to the new text unless
+// sized by hand). The first call for a grid sets every title once; later
+// calls touch only the changed ones.
 func (p *ResultsPane) applyStyles() {
 	if p.grid == nil {
 		return
 	}
 
 	st := &p.style
-	if st.alignGrid != p.grid || len(st.aligns) != len(p.cols) {
-		st.alignGrid, st.aligns = p.grid, nil
+	if st.titleGrid != p.grid || len(st.titles) != len(p.cols) {
+		st.titleGrid, st.titles = p.grid, nil
 	}
 
 	for i := range p.cols {
-		a := p.cellAlign(i)
-		if st.aligns != nil && st.aligns[i] == a {
+		look := p.titleLook(i)
+		if st.titles != nil && st.titles[i] == look {
 			continue
 		}
 
-		p.Table.SetColumnAlign(colPrefix+strconv.Itoa(i), a)
+		id := colPrefix + strconv.Itoa(i)
+		p.Table.SetColumnAlign(id, look.align)
+		p.Table.SetColumnItalic(id, look.italic)
 	}
 
 	p.syncScales()
 
-	if st.aligns == nil {
-		st.aligns = make([]appkit.CellAlign, len(p.cols))
+	if st.titles == nil {
+		st.titles = make([]titleLook, len(p.cols))
 	}
 
 	for i := range p.cols {
-		st.aligns[i] = p.cellAlign(i)
+		st.titles[i] = p.titleLook(i)
 	}
 
 	p.Table.Redraw()

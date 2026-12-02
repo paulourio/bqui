@@ -47,6 +47,53 @@ func TestClearStylesDropsLoad(t *testing.T) {
 	})
 }
 
+// TestSavedFormatItalicTitle: a query run again shows its saved formats
+// with italic titles; a saved format that no longer suits the column's
+// type (the query changed) leaves the raw values and an upright title.
+func TestSavedFormatItalicTitle(t *testing.T) {
+	run := styledRun(t, 3, 6)
+	keeper := app.NewColumnStyles(nil, nil)
+
+	saved, _, _ := colstyle.Styles{}.With("ok", colstyle.Style{Format: colstyle.Format{Kind: colstyle.FormatYesNo}})
+	saved, _, _ = saved.With("name", colstyle.Style{Format: colstyle.Format{Kind: colstyle.FormatCurrency}})
+	saved, _, _ = saved.With("id", colstyle.Style{Align: colstyle.AlignCenter})
+
+	if err := keeper.Save("k", saved); err != nil {
+		t.Fatal(err)
+	}
+
+	var p *ResultsPane
+
+	onMain(t, func() {
+		var win objc.ID
+
+		p, win = styledPane(run, keeper)
+		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
+
+		p.SetStyleKey("k")
+	})
+
+	if !pumpUntil(t, func() bool { return p.style.loaded }) {
+		t.Fatal("styles never loaded")
+	}
+
+	onMain(t, func() {
+		for _, c := range []struct {
+			col    int
+			italic bool
+		}{
+			{colOK, true},    // Yes/No suits BOOL
+			{colName, false}, // Currency does not suit STRING
+			{0, false},       // aligned only: the values are raw
+			{colSize, false}, // unstyled (control)
+		} {
+			if got := p.Table.ColumnItalic(colKey(c.col)); got != c.italic {
+				t.Errorf("column %d title italic %v, want %v", c.col, got, c.italic)
+			}
+		}
+	})
+}
+
 // TestFailedLoadDoesNotSave: when a key's styles cannot be loaded, a
 // change applies but is not saved, so it cannot replace the saved record
 // with a partial one.
@@ -122,7 +169,7 @@ func TestApplyStylesTouchesChangedTitles(t *testing.T) {
 		}
 
 		// A new grid sets every title again (control).
-		p.style.alignGrid = nil
+		p.style.titleGrid = nil
 		p.applyStyles()
 
 		if got := p.Table.ColumnAlign(colKey(5)); got == appkit.TextAlignmentRight {

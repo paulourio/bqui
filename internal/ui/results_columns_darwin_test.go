@@ -143,6 +143,10 @@ func TestResultsColumnStyles(t *testing.T) {
 		fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local)
 		before := p.Table.FitWidth(colKey(colSize))
 
+		if p.Table.ColumnItalic(colKey(colSize)) {
+			t.Error("an unformatted title is italic")
+		}
+
 		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {
 			t.Fatal("Currency not offered")
 		}
@@ -154,6 +158,12 @@ func TestResultsColumnStyles(t *testing.T) {
 
 		if after := p.Table.FitWidth(colKey(colSize)); after <= before {
 			t.Errorf("fit width %v did not grow from %v", after, before)
+		}
+
+		// A formatted column's title is italic; the others stay upright.
+		if !p.Table.ColumnItalic(colKey(colSize)) || p.Table.ColumnItalic(colKey(colName)) {
+			t.Errorf("italic titles: formatted %v, unformatted %v",
+				p.Table.ColumnItalic(colKey(colSize)), p.Table.ColumnItalic(colKey(colName)))
 		}
 
 		menu := p.HeaderMenuTitles(colSize)
@@ -186,6 +196,17 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Errorf("title align %d", got)
 		}
 
+		// Formatting another column re-sets its title font; its alignment
+		// stays (the attributed title must not reset it).
+		p.RunHeaderMenuItem(colRatio, "Align", "Right")
+		p.RunHeaderMenuItem(colRatio, "Format", "Round Ratio")
+
+		if got := p.Table.ColumnAlign(colKey(colRatio)); got != appkit.TextAlignmentRight || !p.Table.ColumnItalic(colKey(colRatio)) {
+			t.Errorf("ratio title: align %d, italic %v", got, p.Table.ColumnItalic(colKey(colRatio)))
+		}
+
+		p.RunHeaderMenuItem(colRatio, "Reset Column")
+
 		// Reset Column: raw text, automatic alignment; the other style stays.
 		if !p.RunHeaderMenuItem(colSize, "Reset Column") {
 			t.Fatal("Reset Column disabled on a styled column")
@@ -193,6 +214,10 @@ func TestResultsColumnStyles(t *testing.T) {
 
 		if c := p.Table.VisibleText(0, colKey(colSize)); c.Text != "1572864" || c.Align != appkit.AlignAuto || !c.Right {
 			t.Errorf("after reset: %+v", c)
+		}
+
+		if p.Table.ColumnItalic(colKey(colSize)) {
+			t.Error("title still italic after Reset Column")
 		}
 
 		if p.RunHeaderMenuItem(colSize, "Reset Column") {
@@ -258,11 +283,20 @@ func TestResultsColumnStylesSaved(t *testing.T) {
 	}
 
 	onMain(t, func() {
+		// The saved format marks the title as on the first run.
+		if !p2.Table.ColumnItalic(colKey(colOK)) {
+			t.Error("title of a column with a saved format is upright")
+		}
+
 		// Another key shows none (control).
 		p2.SetStyleKey("file-2")
 
 		if got := p2.Table.VisibleText(1, colKey(colOK)).Text; got != "false" {
 			t.Errorf("unstyled key shows %q", got)
+		}
+
+		if p2.Table.ColumnItalic(colKey(colOK)) {
+			t.Error("title stays italic under an unstyled key")
 		}
 	})
 }
