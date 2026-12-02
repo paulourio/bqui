@@ -255,7 +255,7 @@ func (a *App) UnpinProject(project string) {
 
 	for _, s := range a.windows {
 		s.showPinned()
-		s.rebuildProjectPicker()
+		s.rebuildBillingMenu()
 	}
 
 	a.saveSettings()

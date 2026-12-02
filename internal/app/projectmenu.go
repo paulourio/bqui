@@ -27,6 +27,7 @@ type ProjectMenuItem struct {
 	Enabled        bool
 	Checked        bool
 	Separator      bool
+	Warning        bool // shown with a warning sign: no billing project
 }
 
 // ProjectMenuInput is what a billing project menu shows.
@@ -38,24 +39,25 @@ type ProjectMenuInput struct {
 	Err      error    // listing the projects failed
 }
 
-// ProjectMenu lists a billing project menu: the projects (at most
-// MaxProjectItems), a note while loading, on error or when there are
-// none, then Enter Project ID and Refresh Project List. A pop-up menu
-// asks to choose a project when none is set; a pull-down menu starts
-// with its title item (BillingLabel) and checks the billing project.
-func ProjectMenu(in ProjectMenuInput, pullDown bool) []ProjectMenuItem {
-	var out []ProjectMenuItem
+// noBillingTip explains the warning a menu without a billing project shows.
+const noBillingTip = "No billing project: queries cannot run until you choose one here."
 
-	switch {
-	case pullDown:
-		out = append(out, ProjectMenuItem{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true})
-	case in.Billing == "":
-		out = append(out, ProjectMenuItem{Title: "Choose billing project…", Pick: PickNone, Enabled: true})
+// ProjectMenu lists the billing project pull-down: its title item
+// (BillingLabel, a warning when no project is set), the projects (at
+// most MaxProjectItems) with the billing project checked, a note while
+// loading, on error or when there are none, then Enter Project ID and
+// Refresh Project List.
+func ProjectMenu(in ProjectMenuInput) []ProjectMenuItem {
+	head := ProjectMenuItem{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true}
+	if in.Billing == "" {
+		head.Warning, head.ToolTip = true, noBillingTip
 	}
+
+	out := []ProjectMenuItem{head}
 
 	shown, cut := capProjects(in.Choices, in.Billing)
 	for _, p := range shown {
-		out = append(out, ProjectMenuItem{Title: p, Pick: PickProject, Enabled: true, Checked: pullDown && p == in.Billing})
+		out = append(out, ProjectMenuItem{Title: p, Pick: PickProject, Enabled: true, Checked: p == in.Billing})
 	}
 
 	if cut > 0 {

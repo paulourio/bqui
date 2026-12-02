@@ -24,7 +24,7 @@ func (rs resultsSorter) ProbeTable(ctx context.Context, ref bq.TableRef) (app.Ta
 func (rs resultsSorter) ResortBase() (app.ResortRequest, error) {
 	s := rs.s
 	if s.settings.BillingProject == "" {
-		return app.ResortRequest{}, errors.New("choose a billing project atop the sidebar first")
+		return app.ResortRequest{}, errors.New("choose a billing project in the status bar first")
 	}
 
 	req := bq.QueryRequest{Project: s.settings.BillingProject}

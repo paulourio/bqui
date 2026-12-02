@@ -63,11 +63,33 @@ type costWarnSmokeResult struct {
 
 // billingResult captures the status bar's billing pull-down.
 type billingResult struct {
-	Title, TitleEU, TitleBack string   // the shown title: location "", "EU", then "" again
-	Projects, Choices         []string // the pull-down's projects and the shell's choices
-	Checked                   []string // checked items
-	Picked, Sidebar, Shown    string   // billing project, sidebar picker and title after a pick
-	Back                      string   // billing project after picking the old one again
+	Title, TitleEU, TitleBack string      // the shown title: location "", "EU", then "" again
+	Projects, Choices         []string    // the pull-down's projects and the shell's choices
+	Checked                   []string    // checked items
+	Picked, Shown             string      // billing project and title after a pick
+	Back                      string      // billing project after picking the old one again
+	Warn                      billingLook // the pull-down without a billing project
+	Set                       billingLook // and with one again
+}
+
+// billingLook is how the billing pull-down shows the billing project.
+type billingLook struct {
+	Title, ToolTip string
+	Image          bool // the title item has an image (the warning sign)
+	Template       bool // that image is a template (tinted like text)
+}
+
+// lookOf reads the billing pull-down's title item and tooltip.
+func lookOf(p objc.ID) billingLook {
+	item := objc.Msg(p, "itemAtIndex:", int64(0))
+	img := objc.Msg(item, "image")
+
+	return billingLook{
+		Title:    objc.GoString(objc.Msg(item, "title")),
+		ToolTip:  objc.GoString(objc.Msg(p, "toolTip")),
+		Image:    img != objc.Nil,
+		Template: img != objc.Nil && objc.Send[bool](img, "isTemplate"),
+	}
 }
 
 func statusBarFlow(s *ui.Shell) statusBarResult {
@@ -209,13 +231,19 @@ func billingFlow(s *ui.Shell) billingResult {
 	s.AddProject(smokeBarProject) // pins it: now a choice
 	pick(smokeBarProject)
 	r.Picked = s.BillingProject()
-	r.Sidebar = objc.GoString(objc.Msg(s.ProjectPicker(), "titleOfSelectedItem"))
 	r.Shown = title()
 
 	pick(old)
 	s.UnpinProject(smokeBarProject)
 	s.SelectSidebar(prev)
 	r.Back = s.BillingProject()
+
+	// The menu a shell without a billing project shows (the app never
+	// clears the setting), then the shell's own again.
+	s.Bar.SetBillingMenu(app.ProjectMenu(app.ProjectMenuInput{Choices: s.ProjectChoices()}))
+	r.Warn = lookOf(p)
+	_ = s.ApplyPreferences(store.PreferenceText{}) // rebuilds the menu
+	r.Set = lookOf(p)
 
 	return r
 }
@@ -357,9 +385,13 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 		b.TitleBack == b.Title && slices.Equal(b.Projects, b.Choices) && slices.Equal(b.Checked, []string{app.FakeProject}),
 		"title %q, with EU %q, back %q; projects %q (choices %q), checked %q",
 		b.Title, b.TitleEU, b.TitleBack, b.Projects, b.Choices, b.Checked)
-	rep.check("statusbar-billing-pick", b.Picked == smokeBarProject && b.Sidebar == smokeBarProject &&
+	rep.check("statusbar-billing-pick", b.Picked == smokeBarProject &&
 		strings.HasPrefix(b.Shown, smokeBarProject+" · ") && b.Back == app.FakeProject,
-		"picked %q, sidebar %q, title %q; back to %q", b.Picked, b.Sidebar, b.Shown, b.Back)
+		"picked %q, title %q; back to %q", b.Picked, b.Shown, b.Back)
+	rep.check("statusbar-billing-warning", b.Warn.Title == "No billing project" && b.Warn.Image && !b.Warn.Template &&
+		strings.HasPrefix(b.Warn.ToolTip, "No billing project:") &&
+		b.Set.Title == b.Title && !b.Set.Image && strings.HasPrefix(b.Set.ToolTip, "Billing project and location"),
+		"without a project %+v; with %+v", b.Warn, b.Set)
 
 	u := r.Usage
 	rep.check("statusbar-usage", strings.HasPrefix(u.Label, "Today ") && u.Days == app.UsageChartDays && u.Jobs > 0 && u.SlotMs > 0 && u.Opened && u.Closed,

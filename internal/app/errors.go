@@ -42,8 +42,8 @@ var (
 )
 
 const (
-	permissionHint = "Ask for access, or pick another billing project atop the sidebar."
-	jobsHint       = "Choose a billing project you can run queries in from the project menu atop the sidebar."
+	permissionHint = "Ask for access, or pick another billing project in the status bar."
+	jobsHint       = "Choose a billing project you can run queries in from the billing project menu in the status bar."
 )
 
 const signInHint = "In Terminal, run:  gcloud auth application-default login\nThen try again. bqui uses Application Default Credentials, or the gcloud CLI if it is installed."
