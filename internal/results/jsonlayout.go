@@ -31,15 +31,22 @@ const (
 	// to 1.8 times, and 24 nested STRUCTs 6.7 times; beyond the bound,
 	// hostile JSON values say, the row stays compact.
 	maxOutputRatio = 16
+	// splitArrayItems puts each element of an array on its own line when
+	// one element is a STRUCT or array with at least this many members:
+	// at the default width a REPEATED RECORD would otherwise fit on one
+	// line, which hides its records. Arrays of scalars stay inline.
+	splitArrayItems = 2
 )
 
 // layoutOptions is the layout at cols columns (clamped to MinColumns and
 // MaxColumns): jsonfmt's defaults (short containers inline, long arrays
-// in columns, similar objects as tables) indented by two spaces.
+// in columns, similar objects as tables) indented by two spaces, with one
+// line per element in arrays of records (splitArrayItems).
 func layoutOptions(cols int) jsonfmt.Options {
 	o := jsonfmt.DefaultOptions()
 	o.Width, o.Indent = min(max(cols, MinColumns), MaxColumns), 2
 	o.MaxOutputRatio = maxOutputRatio
+	o.SplitArrayElementItems = splitArrayItems
 
 	return o
 }
