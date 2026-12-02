@@ -123,8 +123,30 @@ func SetString(control objc.ID, s string) {
 	objc.MsgIDs(control, "setStringValue:", objc.String(s))
 }
 
+// maxCachedSymbols bounds cached SF Symbols images (bqui uses ~30 distinct
+// symbols, so the cap prevents unbounded growth from dynamic callers).
+const maxCachedSymbols = 256
+
+var symbolImageCache = make(map[string]objc.ID)
+
 // SymbolImage returns an SF Symbols image, or nil when the symbol is unknown.
+// Images with an empty description (such as outline/table cell icons whose
+// sibling text field already carries the title) are cached by symbol name.
 func SymbolImage(name, description string) objc.ID {
+	if description == "" {
+		if img, ok := symbolImageCache[name]; ok {
+			return img
+		}
+
+		img := objc.Msg(objc.Cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:",
+			objc.String(name), objc.Nil)
+		if img != objc.Nil && len(symbolImageCache) < maxCachedSymbols {
+			symbolImageCache[name] = objc.Retain(img)
+		}
+
+		return img
+	}
+
 	return objc.Msg(objc.Cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:",
 		objc.String(name), objc.String(description))
 }

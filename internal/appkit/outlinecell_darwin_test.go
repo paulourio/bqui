@@ -85,3 +85,29 @@ func TestTextCellSpans(t *testing.T) {
 		})
 	})
 }
+
+func TestOutlineSelectionRowViewIdentifierAndSymbolCache(t *testing.T) {
+	onMain(t, func() {
+		o := NewOutline(&stubOutlineSrc{items: []uint64{1, 2}}, OutlineOptions{
+			PersistentSelection: true,
+		})
+		ctl := objc.Msg(o.View, "delegate")
+
+		objc.WithPool(func() {
+			rv := outlineRowView(ctl, 0, o.View, objc.Number(1))
+			if rv == objc.Nil {
+				t.Fatal("outlineRowView returned nil for PersistentSelection outline")
+			}
+
+			if got := objc.GoString(objc.Msg(rv, "identifier")); got != selectionRowViewID {
+				t.Errorf("row view identifier = %q, want %q", got, selectionRowViewID)
+			}
+
+			a := SymbolImage("folder", "")
+			b := SymbolImage("folder", "")
+			if a == objc.Nil || a != b {
+				t.Errorf("SymbolImage empty-description cache returned %v and %v, want identical non-nil ID", a, b)
+			}
+		})
+	})
+}

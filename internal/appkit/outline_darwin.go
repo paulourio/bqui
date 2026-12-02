@@ -131,6 +131,7 @@ type OutlineOptions struct {
 // the light tint instead of turning white.
 var selectionRowViewClass = objc.LazyClass("BQUISelectionRowView", "NSTableRowView", nil, func() []objc.Method {
 	return []objc.Method{
+		{Sel: "_setDefaultKeyViewLoop", Fn: func(objc.ID, objc.SEL) {}},
 		{Sel: "drawSelectionInRect:", Fn: func(self objc.ID, _ objc.SEL) {
 			b := objc.Send[Rect](self, "bounds")
 			r := MakeRect(b.Origin.X+selectionInsetX, b.Origin.Y+selectionInsetY,
@@ -142,15 +143,25 @@ var selectionRowViewClass = objc.LazyClass("BQUISelectionRowView", "NSTableRowVi
 	}
 })
 
-// outlineRowView is outlineView:rowViewForItem:: the persistent-selection
+const selectionRowViewID = "BQUISelectionRowView"
+
+// outlineRowView is outlineView:rowViewForItem:: a reused persistent-selection
 // row view for outlines that ask for it, else AppKit's default (nil).
-func outlineRowView(self objc.ID, _ objc.SEL, _, _ objc.ID) objc.ID {
+func outlineRowView(self objc.ID, _ objc.SEL, ov, _ objc.ID) objc.ID {
 	o, ok := outlines.Get(self)
 	if !ok || !o.opts.PersistentSelection {
 		return objc.Nil
 	}
 
-	return objc.Msg(objc.Msg(objc.Msg(selectionRowViewClass(), "alloc"), "init"), "autorelease")
+	rowID := objc.StaticString(selectionRowViewID)
+	if rv := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", rowID, objc.Nil); rv != objc.Nil {
+		return rv
+	}
+
+	rv := objc.Msg(objc.Msg(selectionRowViewClass(), "alloc"), "init")
+	objc.Msg(rv, "setIdentifier:", rowID)
+
+	return objc.Msg(rv, "autorelease")
 }
 
 // The persistent selection's look: the accent-tinted rounded fill the
@@ -909,7 +920,7 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 
 	if hasIcon {
 		if img := objc.Msg(cell, "imageView"); img != objc.Nil {
-			objc.Msg(img, "setImage:", SymbolImage(c.Symbol, c.Title))
+			objc.Msg(img, "setImage:", SymbolImage(c.Symbol, ""))
 			objc.Msg(img, "setHidden:", false)
 		}
 	}
