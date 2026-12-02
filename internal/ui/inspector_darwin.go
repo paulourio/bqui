@@ -590,12 +590,12 @@ func (p *InspectorPane) DetailsOutline() *appkit.Outline { return p.details }
 // "SQL" as drawn (its first 4096 characters; 0 without that row; smoke
 // checks).
 func (p *InspectorPane) SQLColorCount() int {
-	return sqlColorCount(p.details, p.detailsSrc)
+	return sqlColorCount(p.details, p.detailsSrc, "SQL")
 }
 
-func sqlColorCount(o *appkit.Outline, src *detailsSource) int {
+func sqlColorCount(o *appkit.Outline, src *detailsSource, key string) int {
 	for item, r := range src.rows {
-		if r.Key != "SQL" {
+		if r.Key != key {
 			continue
 		}
 
@@ -963,18 +963,14 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 		return nil
 	}
 
-	items := []appkit.MenuItem{
+	if r.Body != nil {
+		return p.detailsSrc.sqlMenu(item, p.s, redrawDetails(p.details, p.detailsFit))
+	}
+
+	return []appkit.MenuItem{
 		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }},
 		{Title: "Copy Property and Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},
 	}
-
-	if r.Mono && strings.Contains(r.Value, "\n") {
-		items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { p.s.Editor.AppendText(strings.TrimRight(r.Value, ";") + ";") },
-		})
-	}
-
-	return items
 }
 
 // schemaSource flattens a SchemaField tree into outline handles.
@@ -1082,12 +1078,20 @@ type detailsSource struct {
 	// sqlColors color SQL rows by token kind (nil: plain SQL; a missing
 	// kind uses the label color). Set by Shell.restyle.
 	sqlColors map[app.SQLKind]objc.ID
+	// sqlRows is Format SQL's state per row and format its queue
+	// (sqlrow_darwin.go); set forgets the rows' state and bumps gen, so
+	// results for the rows shown before are dropped.
+	sqlRows map[uint64]*sqlRowState
+	gen     uint64
+	format  sqlFormatQueue
 }
 
 func (s *detailsSource) set(sections []app.Section) {
 	s.titles = make(map[uint64]string)
 	s.rows = make(map[uint64]app.Detail)
 	s.children = make(map[uint64][]uint64)
+	s.sqlRows = nil
+	s.gen++
 
 	next := uint64(1)
 
@@ -1119,7 +1123,7 @@ func (s *detailsSource) Cell(item uint64) appkit.OutlineCell {
 }
 
 func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
-	r, ok := s.rows[item]
+	r, ok := s.shownRow(item)
 	if !ok || column != "value" {
 		return appkit.CellText{}
 	}

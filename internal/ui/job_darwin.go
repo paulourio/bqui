@@ -31,6 +31,8 @@ type JobPane struct {
 	note objc.ID
 	gen  int
 	post func(func()) // the window's main-thread dispatch (Shell.main)
+	// shell is the window, for the SQL row's menu (nil: built alone).
+	shell *Shell
 }
 
 func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
@@ -44,14 +46,7 @@ func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
 		NoHorizontalScroll:  true,
 		OnExpanded:          func(uint64) { p.fit.Soon() },
 		OnCollapse:          func(uint64) { p.fit.Soon() },
-		Menu: func(item uint64) []appkit.MenuItem {
-			r, ok := p.src.rows[item]
-			if !ok {
-				return nil
-			}
-
-			return []appkit.MenuItem{{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }}}
-		},
+		Menu:                p.menu,
 	})
 	p.fit = newColumnFit(p.Outline, post, detailsFitOptions)
 	p.note = appkit.SecondaryLabel(jobPaneEmpty)
@@ -107,6 +102,19 @@ func (p *JobPane) format(f app.Formatter, gen int, job *bigquery.Job, err error)
 	}
 
 	p.post(func() { p.apply(gen, sections, err) })
+}
+
+func (p *JobPane) menu(item uint64) []appkit.MenuItem {
+	r, ok := p.src.rows[item]
+	if !ok {
+		return nil
+	}
+
+	if r.Body != nil {
+		return p.src.sqlMenu(item, p.shell, redrawDetails(p.Outline, p.fit))
+	}
+
+	return []appkit.MenuItem{{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }}}
 }
 
 // Clear shows the placeholder (runs without a job, e.g. previews).

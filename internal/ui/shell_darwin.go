@@ -290,6 +290,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Graph = newGraphPane(s)
 	s.Job = newJobPane(opts.Jobs, s.main)
 	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
+	s.Job.shell = s
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 func TestLibraryWorkbooksAndQueries(t *testing.T) {
@@ -176,4 +178,90 @@ func names(qs []Query) []string {
 	}
 
 	return out
+}
+
+func TestCreateNamedQuery(t *testing.T) {
+	l, err := OpenLibrary(t.TempDir(), DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := l.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Control: a free name gets no suffix.
+	q, err := l.CreateNamedQuery(wb.Name, "Query of p.d.v", "SELECT 1")
+	if err != nil || q.Name != "Query of p.d.v" || filepath.Base(q.Path) != "Query of p.d.v.sql" {
+		t.Fatalf("first = %+v %v", q, err)
+	}
+
+	meta, body, err := ReadQuery(q.Path)
+	if err != nil || meta.ID == "" || strings.TrimSpace(body) != "SELECT 1" {
+		t.Errorf("first file: id %q body %q %v", meta.ID, body, err)
+	}
+
+	q2, err := l.CreateNamedQuery(wb.Name, "Query of p.d.v", "SELECT 2")
+	if err != nil || q2.Name != "Query of p.d.v-2" {
+		t.Fatalf("second = %+v %v", q2, err)
+	}
+
+	if m2, _, _ := ReadQuery(q2.Path); m2.ID == meta.ID {
+		t.Error("second query reuses the first one's ID")
+	}
+
+	if _, body, _ := ReadQuery(q.Path); strings.TrimSpace(body) != "SELECT 1" {
+		t.Errorf("first file changed: %q", body)
+	}
+
+	for _, bad := range []string{"a/b", " x", ".x", "a:b", ""} {
+		if _, err := l.CreateNamedQuery(wb.Name, bad, "SELECT 3"); !errors.Is(err, ErrBadName) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+
+	if qs, _ := l.Queries(wb.Name); len(qs) != 2 {
+		t.Errorf("queries after bad names = %v", names(qs))
+	}
+}
+
+// A new query's file holds an ID header, so the SQL it takes is a little
+// under MaxQueryBytes: at MaxNewQueryTextBytes the file is exactly
+// MaxQueryBytes and opens; one byte more is refused and writes nothing.
+func TestCreateNamedQueryBound(t *testing.T) {
+	l, err := OpenLibrary(t.TempDir(), DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := l.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at := strings.Repeat("x", MaxNewQueryTextBytes)
+
+	q, err := l.CreateNamedQuery(wb.Name, "at", at)
+	if err != nil {
+		t.Fatalf("at the bound: %v", err)
+	}
+
+	info, statErr := os.Stat(q.Path)
+	if statErr != nil || info.Size() != MaxQueryBytes {
+		t.Fatalf("at the bound: file %v; want %d bytes", statErr, MaxQueryBytes)
+	}
+
+	if _, body, readErr := ReadQuery(q.Path); readErr != nil || strings.TrimSpace(body) != at {
+		t.Errorf("at the bound: reopen %d bytes, %v", len(body), readErr)
+	}
+
+	_, err = l.CreateNamedQuery(wb.Name, "over", at+"x")
+	if !errors.Is(err, fsbound.ErrTooLarge) || !strings.Contains(err.Error(), "16 MiB") {
+		t.Errorf("over the bound: %v", err)
+	}
+
+	if qs, _ := l.Queries(wb.Name); len(qs) != 1 {
+		t.Errorf("queries after the refused create: %v", names(qs))
+	}
 }

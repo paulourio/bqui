@@ -337,7 +337,7 @@ func (p *HistoryPane) row(i int) (app.JobRow, bool) {
 
 func (p *HistoryPane) openInEditor(i int) {
 	if r, ok := p.row(i); ok && r.SQL != "" {
-		p.s.Editor.AppendText(r.SQL)
+		p.s.OpenSQLInNewQuery(r.Ref.JobID, r.SQL)
 	}
 }
 
