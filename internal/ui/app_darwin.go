@@ -100,6 +100,7 @@ func NewApp(opts Options) (*App, error) {
 	}
 
 	a.billing.Store(&opts.Settings.BillingProject)
+	setIconOutsideBundle(a.NSApp)
 
 	if a.State == nil {
 		st, err := app.OpenState(app.StateOptions{})
