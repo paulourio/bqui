@@ -39,8 +39,8 @@ func TestInspectorRowJSONWidthSetting(t *testing.T) {
 	waitMain(t, "row JSON", p.ShowsRowJSON)
 
 	onMain(t, func() {
-		if p.rj.text.Wraps() || !objc.Send[bool](p.rj.text.Scroll, "hasHorizontalScroller") {
-			t.Errorf("wraps %v, horizontal scroller %v", p.rj.text.Wraps(), objc.Send[bool](p.rj.text.Scroll, "hasHorizontalScroller"))
+		if p.rows.rj.text.Wraps() || !objc.Send[bool](p.rows.rj.text.Scroll, "hasHorizontalScroller") {
+			t.Errorf("wraps %v, horizontal scroller %v", p.rows.rj.text.Wraps(), objc.Send[bool](p.rows.rj.text.Scroll, "hasHorizontalScroller"))
 		}
 
 		if got := p.RowJSONText(); strings.Contains(got, "\n") { // the 76-character row fits on one line

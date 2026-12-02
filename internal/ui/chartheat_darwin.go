@@ -175,8 +175,8 @@ func (p *ChartPane) heatReuse(key heatKey) bool {
 func (p *ChartPane) heatTooLarge() {
 	p.heatImg.failed = true
 
-	if p.s != nil {
-		p.s.main(func() {
+	if p.host.post != nil {
+		p.main(func() {
 			if !p.closed {
 				p.showNotes()
 			}

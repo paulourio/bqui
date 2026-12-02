@@ -181,9 +181,20 @@ const ActionSelector = "invoke:"
 var (
 	targets     Registry[func(sender ID)]
 	targetClass = LazyClass("BQUIActionTarget", "NSObject", nil, func() []Method {
-		return []Method{{Sel: ActionSelector, Fn: invokeTarget}}
+		return []Method{{Sel: ActionSelector, Fn: invokeTarget}, {Sel: "validateMenuItem:", Fn: validateItem}}
 	})
 )
+
+// MenuItemGate decides, when set, whether a menu item whose target was
+// made here is enabled (AppKit's validateMenuItem:): one check for every
+// item, without a validating object per item. The process has one
+// NSApp, so one gate: whoever set it last (ui.NewApp; tests build several
+// Apps, and the gate holds its App weakly). Main thread.
+var MenuItemGate func(item ID) bool
+
+func validateItem(_ ID, _ SEL, item ID) bool {
+	return MenuItemGate == nil || MenuItemGate(item)
+}
 
 // invokeTarget runs the Go action of target self. The action may free the
 // control that owns self, and with it self and sender (a menu rebuilt from
@@ -205,6 +216,7 @@ var modalTargetClass = LazyClass("BQUIModalActionTarget", "NSObject", nil, func(
 	return []Method{
 		{Sel: ActionSelector, Fn: invokeTarget},
 		{Sel: "worksWhenModal", Fn: func(ID, SEL) bool { return true }},
+		{Sel: "validateMenuItem:", Fn: validateItem},
 	}
 })
 

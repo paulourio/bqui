@@ -115,6 +115,8 @@ Each window keeps its own `app.Explorer` and outline. Expansion, filter, starred
 
 Each window has its own `app.Runner`, so run IDs, editor run marks and the `recorded` and `runFiles` maps stay per window. The runners share the BigQuery clients, the spill directory and a new `results.SpillQuota`, which counts the bytes of all live spill files. The per-run cap (`defaultMaxSpillBytes`, 8 GiB, or `spill_limit` in `[ui.results]`) still applies to each run. A run whose next batch would cross the total quota stops fetching and says so, as the per-run cap does today, naming the total limit. Closing a window or replacing its results returns their bytes to the quota.
 
+A run has owners (`internal/app/owners.go`). It starts with one, the pane that started it. A results window takes a second one with `Run.Share`, and a run has at most one share: a second "Open in New Window" brings the existing window to the front. The results pane (`ResultsPane`) gives up its ownership when it shows another run, is reset or closes, instead of calling `Run.Close`. When the editor opens another query, the query panes park the shown run with the pane's ownership; evicting it, replacing it or closing the window releases that ownership, and showing it again hands it back to the pane. The last owner to give up closes the run on a goroutine of its own, which deletes the spill file and returns the grid's cache share. Each share has its own update watcher, posted through its window's dispatch, so a results window keeps following the run after the editor window that started it has moved on or closed. Only a run that finished successfully can be shared (`app.CanOpenResultsWindow`), so no shared run is still running: Stop in the editor window has nothing to cancel for a copy, and a copy only loads more rows of a finished job's results. Until `results.SpillQuota` exists, the per-run cap and the results-window cap bound the spill files that results windows keep.
+
 ## Saved state and restore
 
 ### Format
@@ -151,6 +153,8 @@ A version 1 row (today's `UIState` object) becomes one window. Its frame and spl
 | Resource | Bound | At the bound |
 |---|---|---|
 | Open windows | 8 (`ui.MaxWindows`) | ⌘N does nothing, and the status line says why |
+| Results windows | 8 (`ui.MaxResultsWindows`), apart from the editor windows | "Open in New Window" opens nothing, and the status line says why |
+| Owners per run | 2: the pane that started it and one results window | `Run.Share` returns `ErrAlreadyShared`; the menu brings the existing results window to the front instead |
 | Windows restored at launch | 8 | Extra saved entries are dropped, with a warning in the log |
 | Results reopened at launch | 1 (the key window) | The other windows reopen theirs when first made main |
 | Spill bytes of all runs | `total_spill_limit` in `[ui.results]`, default 16 GiB | The run stops fetching and names the limit |

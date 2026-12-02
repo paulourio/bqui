@@ -219,7 +219,7 @@ func (t *chartToolbar) relayoutSoon() {
 	}
 
 	t.queued = true
-	t.p.s.main(func() {
+	t.p.main(func() {
 		t.queued = false
 		t.layout()
 	})
@@ -571,8 +571,8 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 			Title:   pal.Title(),
 			Checked: func() bool { return pal == cur },
 			Run: func() {
-				if p.s != nil {
-					p.s.SetChartPalette(pal)
+				if p.host.app != nil {
+					p.host.app.SetChartPalette(pal)
 				}
 			},
 		})
@@ -611,7 +611,7 @@ func (p *ChartPane) CopyImage() {
 	p.clearHover()
 	defer func() { p.hover = hover }()
 
-	p.s.copyImage("chart", p.Canvas, b.Size, func() { p.Draw(b) })
+	copyImage(p.main, p.notify, "chart", p.Canvas, b.Size, func() { p.Draw(b) })
 }
 
 // SetChartPalette makes pal every chart's series palette, in every
@@ -621,5 +621,9 @@ func (a *App) SetChartPalette(pal colorscale.Palette) {
 
 	for _, w := range a.windows {
 		w.Chart.restyle()
+	}
+
+	for _, w := range a.results {
+		w.panes.Chart.restyle()
 	}
 }

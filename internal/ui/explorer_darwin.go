@@ -438,6 +438,10 @@ func (p *ExplorerPane) Activate(id uint64) { p.onDoubleClick(id) }
 
 // EditorFocused reports whether keyboard focus is in the editor.
 func (s *Shell) EditorFocused() bool {
+	if s.keyResultsWindow() != nil {
+		return false // Find and the command palette would act on a background editor
+	}
+
 	fr := objc.Msg(s.Window, "firstResponder")
 
 	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&

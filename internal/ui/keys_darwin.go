@@ -5,6 +5,7 @@ package ui
 import (
 	"log/slog"
 	"slices"
+	"weak"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -80,8 +81,98 @@ func (s *Shell) bindItems(items []appkit.MenuItem) {
 			it.NoModifiers = it.Mods == 0
 		}
 
+		s.routeResultsWindow(it)
 		s.keys.commands[it.ID] = *it
 	}
+}
+
+// routeResultsWindow makes a RoleResults item (zoom) act on and validate
+// against a key results window. It wraps only the item's closures: the
+// zoom items already validate, so no item gains a target. Editor-window
+// commands are disabled there by one central check, commandAllowed.
+func (s *Shell) routeResultsWindow(it *appkit.MenuItem) {
+	if app.ResultsWindowRole(it.ID) != app.RoleResults || it.Run == nil || it.Enabled == nil {
+		return
+	}
+
+	id, run, enabled := it.ID, it.Run, it.Enabled
+
+	it.Run = func() {
+		if w := s.keyResultsWindow(); w != nil {
+			w.runCommand(id)
+
+			return
+		}
+
+		run()
+	}
+	it.Enabled = func() bool {
+		if w := s.keyResultsWindow(); w != nil {
+			return w.commandEnabled(id)
+		}
+
+		return enabled()
+	}
+}
+
+// commandAllowed is the central check of every bqui command's menu item
+// (objc.MenuItemGate, by the item's identifier): while a results window
+// is key, the commands that act on an editor window (app.RoleNone) are
+// disabled. Other items, and every item while no results window is key,
+// are left to their own validation.
+func (a *App) commandAllowed(id string) bool {
+	if id == "" || !app.GatedMenuID(id) || a.keyResultsWindow() == nil {
+		return true
+	}
+
+	return app.ResultsWindowRole(id) != app.RoleNone
+}
+
+// menuGateDepth bounds the walk from a menu item up to the submenu item
+// that names its command (Query ▸ Export Results ▸ CSV…).
+const menuGateDepth = 3
+
+// gatedID is the command ID that decides item: its own identifier, else
+// its parent submenu item's (Export Results' formats have none). AppKit
+// gives an item without one a default identifier (its action, such as
+// "invoke:"), so only IDs the gate knows count.
+func gatedID(item objc.ID) string {
+	for range menuGateDepth {
+		if item == objc.Nil {
+			break
+		}
+
+		if id := objc.GoString(objc.Msg(item, "identifier")); app.GatedMenuID(id) {
+			return id
+		}
+
+		item = objc.Msg(item, "parentItem")
+	}
+
+	return ""
+}
+
+// gateMenuItems routes every menu item's validation through
+// commandAllowed (NewApp). The process has one NSApp, hence one gate:
+// the App that set it last (tests build several). It holds the App
+// weakly, so the gate keeps no App alive; once that App is gone every
+// item is allowed.
+func (a *App) gateMenuItems() {
+	wa := weak.Make(a)
+
+	objc.MenuItemGate = func(item objc.ID) bool {
+		owner := wa.Value()
+
+		return owner == nil || owner.commandAllowed(gatedID(item))
+	}
+}
+
+// CommandEnabled reports whether command id's menu item is enabled now,
+// as the menu validates it (smoke checks).
+func (s *Shell) CommandEnabled(id string) bool {
+	it, ok := s.keys.commands[id]
+
+	return ok && s.commandAllowed(id) && (it.Enabled == nil || it.Enabled())
 }
 
 // handleKey runs the command a key equivalent is bound to in the main
@@ -129,20 +220,13 @@ func (s *Shell) handleKey(ev appkit.KeyEvent) bool {
 // keyContext reports what has focus in the main window, for "when"
 // clauses.
 func (s *Shell) keyContext() app.Context {
-	fr := objc.Msg(s.Window, "firstResponder")
-	if fr == objc.Nil || !objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) {
+	fr, ctx := focusContext(s.Window)
+	if fr == objc.Nil {
 		return 0
 	}
 
-	var ctx app.Context
-
-	switch {
-	case objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View):
-		ctx |= app.CtxEditor | app.CtxTextInput
-	case objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSText")):
-		ctx |= app.CtxTextInput
-	case objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSTableView")):
-		ctx |= app.CtxList
+	if objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View) {
+		ctx = app.CtxEditor | app.CtxTextInput
 	}
 
 	switch fr {
@@ -155,6 +239,24 @@ func (s *Shell) keyContext() app.Context {
 	}
 
 	return ctx
+}
+
+// focusContext is window's first responder (Nil unless a view) and the
+// "when" context any window shares: a text field or a list.
+func focusContext(window objc.ID) (objc.ID, app.Context) {
+	fr := objc.Msg(window, "firstResponder")
+	if fr == objc.Nil || !objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) {
+		return objc.Nil, 0
+	}
+
+	switch {
+	case objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSText")):
+		return fr, app.CtxTextInput
+	case objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSTableView")):
+		return fr, app.CtxList
+	}
+
+	return fr, 0
 }
 
 // reloadKeybindings reads keybindings.json (next to the user's bqlang

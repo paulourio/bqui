@@ -34,7 +34,10 @@ func SetSaveFile(fn func(title, name string) (string, bool)) {
 // resultsExportMenu is an Export Results submenu: a pick also becomes the
 // Export as button's format.
 func (s *Shell) resultsExportMenu() appkit.MenuItem {
-	return s.exportMenu("Export Results", s.resultsExportSource, s.pickExportFormat)
+	it := s.exportMenu("Export Results", s.resultsExportSource, s.pickExportFormat)
+	it.ID = app.MenuExportResults // its items follow the results-window gate
+
+	return it
 }
 
 // pickExportFormat records an Export Results pick for the Export as

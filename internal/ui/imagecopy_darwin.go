@@ -13,15 +13,16 @@ import (
 // paints size points of v, in v's appearance, at its window's backing
 // scale (lowered to fit appkit.MaxImagePixels). The drawing runs on the
 // main thread; the encoding, proportional to the pixels, runs in a
-// goroutine, and the result lands through s.main unless a newer copy
-// (of text or an image) started meanwhile: there is one pasteboard. what
-// names the image in the status messages. Main thread only.
-func (s *Shell) copyImage(what string, v objc.ID, size appkit.Size, draw func()) {
+// goroutine, and the result lands through post (the window's dispatch)
+// unless a newer copy (of text or an image) started meanwhile: there is
+// one pasteboard. what names the image in the messages notify shows.
+// Main thread only.
+func copyImage(post func(func()), notify func(string), what string, v objc.ID, size appkit.Size, draw func()) {
 	backing := backingScale(v)
 
 	scale, refusal := imageCopyPlan(what, size.Width, size.Height, backing)
 	if refusal != "" {
-		s.notify(refusal)
+		notify(refusal)
 
 		return
 	}
@@ -31,7 +32,7 @@ func (s *Shell) copyImage(what string, v objc.ID, size appkit.Size, draw func())
 	appkit.DrawAs(v, func() { img = appkit.RenderImage(size, scale, draw) })
 
 	if img == objc.Nil {
-		s.notify("Nothing copied: the " + what + " could not be drawn.")
+		notify("Nothing copied: the " + what + " could not be drawn.")
 
 		return
 	}
@@ -53,17 +54,17 @@ func (s *Shell) copyImage(what string, v objc.ID, size appkit.Size, draw func())
 
 		var landed atomic.Bool
 
-		s.main(func() {
+		post(func() {
 			landed.Store(true)
 
 			switch {
 			case err != nil:
-				s.notify("Nothing copied: " + err.Error())
+				notify("Nothing copied: " + err.Error())
 			case seq != copySeq:
 				paste.Drop()
 			default:
 				paste.Copy()
-				s.notify(msg)
+				notify(msg)
 			}
 		})
 		objc.Main(func() { // app-wide: frees the image of a window that closed before the landing

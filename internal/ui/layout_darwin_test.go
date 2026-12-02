@@ -376,16 +376,16 @@ func TestInspectorOutlineColumnCharWrap(t *testing.T) {
 	onMain(t, func() {
 		defer objc.Msg(win, "close")
 
-		assertNoOutlineHorizontalOverflow(t, p.values, "values-long-name@300")
+		assertNoOutlineHorizontalOverflow(t, p.rows.values, "values-long-name@300")
 
-		valRow := findOutlineRowByKey(p.values, "name", longFieldName)
+		valRow := findOutlineRowByKey(p.rows.values, "name", longFieldName)
 		if valRow < 0 {
 			t.Fatalf("values row %q not found", longFieldName)
 		}
 
-		assertWrappedOutlineCell(t, p.values, valRow, "name", int(lineBreakCharWrap), "values.name@300")
+		assertWrappedOutlineCell(t, p.rows.values, valRow, "name", int(lineBreakCharWrap), "values.name@300")
 
-		if g := inspectOutlineCell(p.values, valRow, "name"); g.RowBounds.Size.Height <= 22 {
+		if g := inspectOutlineCell(p.rows.values, valRow, "name"); g.RowBounds.Size.Height <= 22 {
 			t.Errorf("values.name@300 RowBounds.Height = %v, want > 22", g.RowBounds.Size.Height)
 		}
 	})
@@ -419,7 +419,7 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 		p.ShowRow(fields, row, 0, "meta.artifact_uri")
 		appkit.WindowResize(win, 440, 640)
 
-		cols := objc.ArrayItems(objc.Msg(p.values.View, "tableColumns"))
+		cols := objc.ArrayItems(objc.Msg(p.rows.values.View, "tableColumns"))
 		if len(cols) != 3 {
 			t.Fatalf("values columns = %d, want 3", len(cols))
 		}
@@ -429,14 +429,14 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 			t.Errorf("last values column = %q, want %q", lastID, "value")
 		}
 
-		assertNoOutlineHorizontalOverflow(t, p.values, "values@440")
+		assertNoOutlineHorizontalOverflow(t, p.rows.values, "values@440")
 
-		uriRow := findOutlineRowByKey(p.values, "name", "artifact_uri")
+		uriRow := findOutlineRowByKey(p.rows.values, "name", "artifact_uri")
 		if uriRow < 0 {
 			t.Fatal("artifact_uri value row not found")
 		}
 
-		assertWrappedOutlineCell(t, p.values, uriRow, "value", int(lineBreakCharWrap), "values@440 artifact_uri")
+		assertWrappedOutlineCell(t, p.rows.values, uriRow, "value", int(lineBreakCharWrap), "values@440 artifact_uri")
 
 		appkit.WindowResize(win, 300, 640)
 	})
@@ -446,9 +446,9 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 	onMain(t, func() {
 		defer objc.Msg(win, "close")
 
-		assertNoOutlineHorizontalOverflow(t, p.values, "values@300")
-		uriRow := findOutlineRowByKey(p.values, "name", "artifact_uri")
-		assertWrappedOutlineCell(t, p.values, uriRow, "value", int(lineBreakCharWrap), "values@300 artifact_uri")
+		assertNoOutlineHorizontalOverflow(t, p.rows.values, "values@300")
+		uriRow := findOutlineRowByKey(p.rows.values, "name", "artifact_uri")
+		assertWrappedOutlineCell(t, p.rows.values, uriRow, "value", int(lineBreakCharWrap), "values@300 artifact_uri")
 
 		// Test viewPrompt wrapping and alignment with nil Shell avoided by applying table directly.
 		viewInfo := app.ObjectInfo{Kind: app.KindView, Project: app.FakeProject, Dataset: "analytics", Name: "v_active_users"}
@@ -528,11 +528,11 @@ func TestJobPaneAndCenteredNotes(t *testing.T) {
 		// Check all 7 AddCenteredWrapping notes at 440pt and 200pt.
 		ins := newInspectorPane(nil, be)
 		ins.apply(ins.gen, app.ObjectInfo{Kind: app.KindTable, Name: "bad"}, nil, context.DeadlineExceeded)
-		planPane := newPlanPane(nil)
-		graphPane := newGraphPane(nil)
+		planPane := newPlanPane(nil, nil)
+		graphPane := newGraphPane(nil, nil, nil)
 		runsPane := newRunsPane(nil, nil)
 		resPane := newResultsPane(objc.Main)
-		jsonPane := newJSONPane(nil)
+		jsonPane := newJSONPane(nil, nil, nil, nil)
 
 		notes := []struct {
 			name   string

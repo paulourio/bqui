@@ -25,10 +25,11 @@ type PlanPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
 
-	s    *Shell
-	plan *plan.Plan
-	fit  *columnFit
-	note objc.ID
+	// onStage shows a clicked stage's details (nil: nothing more).
+	onStage func(*plan.Plan, int64)
+	plan    *plan.Plan
+	fit     *columnFit
+	note    objc.ID
 }
 
 // planFitOptions fit the stage table: every column keeps its content on
@@ -39,8 +40,10 @@ var planFitOptions = columnFitOptions{
 	Fill: []string{"flags"}, Min: map[string]float64{"stage": 80}, Max: map[string]float64{"status": 120}, Overflow: true,
 }
 
-func newPlanPane(s *Shell) *PlanPane {
-	p := &PlanPane{s: s}
+// newPlanPane builds the Execution details pane; post is the window's
+// main-thread dispatch and onStage (nil: none) shows a selected stage.
+func newPlanPane(post func(func()), onStage func(*plan.Plan, int64)) *PlanPane {
+	p := &PlanPane{onStage: onStage}
 	p.Outline = appkit.NewOutline(planSource{p}, appkit.OutlineOptions{
 		Columns: []appkit.Column{
 			{ID: "stage", Title: "Stage", Width: 200, MinWidth: 80},
@@ -60,12 +63,12 @@ func newPlanPane(s *Shell) *PlanPane {
 		OnExpanded:  func(uint64) { p.fit.Soon() },
 		OnCollapse:  func(uint64) { p.fit.Soon() },
 		OnSelect: func(item uint64) {
-			if item != 0 && item < stepBase && p.plan != nil {
-				p.s.ShowStage(p.plan, int64(item-1))
+			if item != 0 && item < stepBase && p.plan != nil && p.onStage != nil {
+				p.onStage(p.plan, int64(item-1))
 			}
 		},
 	})
-	p.fit = newColumnFit(p.Outline, s.main, planFitOptions)
+	p.fit = newColumnFit(p.Outline, orMain(post), planFitOptions)
 	p.note = appkit.SecondaryLabel(noPlan)
 
 	p.View = appkit.NewView()
@@ -237,7 +240,9 @@ type GraphPane struct {
 	// Hot is the heat color for the busiest stage (theme; nil = default).
 	Hot objc.ID
 
-	s        *Shell
+	post     func(func())
+	notify   func(string)            // app messages (image copies)
+	onStage  func(*plan.Plan, int64) // nil: a click only selects
 	plan     *plan.Plan
 	layout   plan.Layout
 	selected int64
@@ -247,8 +252,11 @@ type GraphPane struct {
 	Copy objc.ID
 }
 
-func newGraphPane(s *Shell) *GraphPane {
-	g := &GraphPane{s: s, selected: -1}
+// newGraphPane builds the Execution graph pane; post is the window's
+// main-thread dispatch, notify shows its messages (nil: dropped) and
+// onStage (nil: none) shows a clicked stage.
+func newGraphPane(post func(func()), notify func(string), onStage func(*plan.Plan, int64)) *GraphPane {
+	g := &GraphPane{post: orMain(post), notify: orDrop(notify), onStage: onStage, selected: -1}
 	g.Canvas = appkit.NewCanvas(g)
 	g.Scroll = appkit.MagnifyingScroll(g.Canvas, 0.2, 2.0)
 	g.note = appkit.SecondaryLabel(noPlan)
@@ -306,7 +314,7 @@ func (g *GraphPane) CopyImage() {
 
 	defer func() { g.selected = sel }()
 
-	g.s.copyImage("execution graph", g.Canvas, size, func() {
+	copyImage(g.post, g.notify, "execution graph", g.Canvas, size, func() {
 		r := appkit.Rect{Size: size}
 		appkit.FillRect(r, bg)
 		g.Draw(r)
@@ -417,7 +425,7 @@ func (g *GraphPane) MouseDown(p appkit.Point) {
 
 	appkit.SetNeedsDisplay(g.Canvas)
 
-	if g.selected >= 0 {
-		g.s.ShowStage(g.plan, g.selected)
+	if g.selected >= 0 && g.onStage != nil {
+		g.onStage(g.plan, g.selected)
 	}
 }

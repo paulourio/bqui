@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,7 +61,7 @@ type ChartPane struct {
 	View   objc.ID
 	Canvas objc.ID
 
-	s       *Shell
+	host    chartHost
 	tb      *chartToolbar
 	notes   objc.ID
 	message objc.ID
@@ -129,8 +130,52 @@ type ChartPane struct {
 	tickSeq int
 }
 
-func newChartPane(s *Shell) *ChartPane {
-	p := &ChartPane{s: s}
+// chartHost is what a chart pane needs from its window: its main-thread
+// dispatch, the app (palette, theme), where picks are stored and the
+// query its editor has open.
+type chartHost struct {
+	post  func(func())                 // nil: objc.Main (panes built on their own in tests)
+	app   *App                         // palette, theme, SetChartPalette (nil: defaults)
+	picks *app.ChartPicks              // nil: picks live in the pane only
+	open  func() (fileID, path string) // the editor's query (nil: none)
+	// source is the query a run's picks belong to (nil: none, picks
+	// in memory only); notify shows app messages (nil: dropped).
+	source func(*app.Run) chartSource
+	notify func(string)
+}
+
+// main runs fn on the main thread through the host's dispatch.
+func (p *ChartPane) main(fn func()) {
+	if p.host.post == nil {
+		objc.Main(fn) // no window: panes built on their own in tests
+
+		return
+	}
+
+	p.host.post(fn)
+}
+
+// notify shows an app message through the host (dropped without one).
+func (p *ChartPane) notify(msg string) {
+	if p.host.notify != nil {
+		p.host.notify(msg)
+	}
+}
+
+// openQuery is the query the host's editor has open; false when the host
+// has no editor.
+func (p *ChartPane) openQuery() (fileID, path string, ok bool) {
+	if p.host.open == nil {
+		return "", "", false
+	}
+
+	fileID, path = p.host.open()
+
+	return fileID, path, true
+}
+
+func newChartPane(h chartHost) *ChartPane {
+	p := &ChartPane{host: h}
 	p.worker = app.NewChartWorker(func(r app.ChartResult) {
 		// Not through Shell.main, which drops work for a closed window:
 		// onResult releases the chart of a closed pane itself.
@@ -187,11 +232,7 @@ func newChartPane(s *Shell) *ChartPane {
 
 // store is the app's chart picks writer (nil: nothing is stored).
 func (p *ChartPane) store() *app.ChartPicks {
-	if p.s == nil || p.s.Workspace == nil {
-		return nil
-	}
-
-	return p.s.Workspace.ChartPicks()
+	return p.host.picks
 }
 
 // Show switches to run r, which came from src. The drawn chart stays,
@@ -224,7 +265,11 @@ func (p *ChartPane) source(r *app.Run) chartSource {
 		return p.src
 	}
 
-	return p.s.chartSource(r)
+	if p.host.source == nil {
+		return chartSource{}
+	}
+
+	return p.host.source(r)
 }
 
 // Clear forgets the shown run and its chart: the pane shows what it shows
@@ -239,6 +284,25 @@ func (p *ChartPane) Clear() {
 	p.run, p.snap, p.src, p.picks, p.refused = nil, app.RunSnapshot{}, chartSource{}, nil, ""
 	p.failed, p.buildErr = false, ""
 	p.sync()
+}
+
+// ShowPicked switches to run r with a copy of picks (nil: the automatic
+// choice), stored nowhere: a results window's chart.
+func (p *ChartPane) ShowPicked(r *app.Run, picks *chartdata.Picks) {
+	p.worker.Cancel()
+	p.run, p.snap, p.failed, p.buildErr = r, r.Snapshot(), false, ""
+	p.src = chartSource{}
+	p.picks, p.refused = nil, ""
+	p.loads++ // a load in flight is stale
+
+	if picks != nil {
+		c := *picks
+		c.Y = slices.Clone(c.Y)
+		p.picks = &c
+	}
+
+	p.apply(p.life.Show(p.snap.ID, false, time.Now()))
+	p.Update(r)
 }
 
 // Update follows the shown run (main thread; other runs are ignored).
@@ -396,7 +460,7 @@ func (p *ChartPane) schedule(d time.Duration) {
 	seq := p.tickSeq
 
 	time.AfterFunc(d, func() {
-		p.s.main(func() {
+		p.main(func() {
 			if p.closed || seq != p.tickSeq {
 				return
 			}
@@ -710,8 +774,8 @@ func (p *ChartPane) recolourOnly(np chartdata.Picks) bool {
 // else the path known at the run ("" for a result opened from History,
 // which keeps the record's library).
 func (p *ChartPane) savePath() string {
-	if p.s != nil && p.s.Workspace != nil && p.s.Workspace.FileID() == p.src.FileID {
-		return p.s.Workspace.Tab().File
+	if id, path, ok := p.openQuery(); ok && id == p.src.FileID {
+		return path
 	}
 
 	return p.src.Path
@@ -764,7 +828,7 @@ func (p *ChartPane) loadPicks() bool {
 			data, ok, err = cp.Load(ctx, fileID)
 		}
 
-		p.s.main(func() { p.picksLoaded(gen, fileID, data, ok, err) })
+		p.main(func() { p.picksLoaded(gen, fileID, data, ok, err) })
 	}()
 
 	return true
@@ -784,8 +848,8 @@ func (p *ChartPane) picksLoaded(gen int, fileID string, data []byte, ok bool, er
 
 	if p.src.Job != nil && fileID != "" {
 		p.src.FileID = fileID
-		if p.s != nil && p.s.Workspace.FileID() == fileID {
-			p.src.Path = p.s.Workspace.Tab().File
+		if id, path, open := p.openQuery(); open && id == fileID {
+			p.src.Path = path
 		}
 	}
 
