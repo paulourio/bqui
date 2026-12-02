@@ -228,7 +228,7 @@ func (w *ResultsWindow) content() objc.ID {
 	objc.Msg(w.headValue, "setSelectable:", true)
 	objc.Msg(w.headValue, "setLineBreakMode:", lineBreakTruncatingTail)
 	appkit.SetCompressionResistance(w.headValue, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-	w.copyBtn = appkit.Button("Copy", w.ClickCopy)
+	w.copyBtn = appkit.IconButton(copyIcon, copyIDTip, w.ClickCopy)
 	w.notice = appkit.SecondaryLabel("")
 	objc.Msg(w.notice, "setLineBreakMode:", lineBreakTruncatingTail)
 	appkit.SetCompressionResistance(w.notice, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
@@ -333,7 +333,7 @@ func (w *ResultsWindow) syncHeader(snap app.RunSnapshot) {
 	h := app.ResultsHeaderOf(snap)
 	appkit.SetString(w.headLabel, h.Label)
 	appkit.SetString(w.headValue, h.Value)
-	objc.Msg(w.copyBtn, "setEnabled:", h.CanCopy)
+	appkit.SetIconEnabled(w.copyBtn, h.CanCopy)
 }
 
 // controls are the window's command states for its run.
@@ -634,6 +634,9 @@ func (w *ResultsWindow) Graph() *GraphPane { return w.panes.Graph }
 
 // Run is the run the window shows (smoke checks).
 func (w *ResultsWindow) Run() *app.Run { return w.run }
+
+// CopyButton is the header's copy button (smoke checks).
+func (w *ResultsWindow) CopyButton() objc.ID { return w.copyBtn }
 
 // Title is the window title (smoke checks).
 func (w *ResultsWindow) Title() string { return objc.GoString(objc.Msg(w.Window, "title")) }
