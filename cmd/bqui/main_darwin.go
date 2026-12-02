@@ -213,7 +213,10 @@ func main() {
 				}
 			},
 		})
+	})
 
+	// Launch autoreleases drained above; keep a clean outer pool around Run.
+	objc.WithPool(func() {
 		appkit.Run(bqui.NSApp)
 	})
 }

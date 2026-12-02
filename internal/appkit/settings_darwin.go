@@ -120,13 +120,17 @@ func NewViewList(count func() int, view func(row int) objc.ID) *ViewList {
 	objc.Msg(l.View, "setIntercellSpacing:", objc.Size{Width: 0, Height: viewListRowGap})
 	objc.Msg(l.View, "setBackgroundColor:", SystemColor("clearColor"))
 
+	// The view keeps its controller (data source and delegate are weak).
 	ctl := objc.Msg(objc.Msg(viewListController(), "alloc"), "init")
-	viewLists.Put(ctl, l)
+	viewLists.Bind(ctl, l)
 	objc.Msg(l.View, "setDataSource:", ctl)
-	objc.Msg(l.View, "setDelegate:", ctl)
+	objc.Msg(l.View, "setDelegate:", objc.Own(l.View, ctl))
 
-	l.Scroll = objc.New("NSScrollView")
+	// The scroll view keeps the table view; the caller's view tree keeps
+	// the scroll view (see NewOutline).
+	l.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
 	objc.Msg(l.Scroll, "setDocumentView:", l.View)
+	objc.Release(l.View)
 	objc.Msg(l.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(l.Scroll, "setAutohidesScrollers:", true)
 	objc.Msg(l.Scroll, "setDrawsBackground:", false)
@@ -175,5 +179,5 @@ func ListCell(content objc.ID, inset float64) objc.ID {
 		Equal(Anchor(content, "bottomAnchor"), Anchor(cell, "bottomAnchor"), 0),
 	)
 
-	return cell
+	return objc.Msg(cell, "autorelease")
 }

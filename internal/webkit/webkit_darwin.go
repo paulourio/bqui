@@ -90,12 +90,14 @@ var (
 						return
 					}
 
-					body := objc.Msg(msg, "body")
-					if body == objc.Nil || !objc.Send[bool](body, "isKindOfClass:", objc.Cls("NSString")) {
-						return
-					}
+					objc.WithPool(func() {
+						body := objc.Msg(msg, "body")
+						if body == objc.Nil || !objc.Send[bool](body, "isKindOfClass:", objc.Cls("NSString")) {
+							return
+						}
 
-					w.opts.OnMessage(objc.GoString(body))
+						w.opts.OnMessage(objc.GoString(body))
+					})
 				}},
 			}
 		})

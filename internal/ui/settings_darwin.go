@@ -621,8 +621,6 @@ func (p *prefsWindow) refill() {
 			appkit.SetHidden(row.error, true)
 		}
 	}
-
-	p.pane.list.RefreshHeights()
 }
 
 // newRow builds the views of one setting: a title with its marker and a
@@ -1416,15 +1414,91 @@ func (p *prefsWindow) shouldClose() bool {
 	return p.resolveDirty(func() { objc.Msg(p.window, "performClose:", objc.Nil) })
 }
 
-// closed releases the TOML view and its WebContent process.
+// closed releases the TOML view, every retained pane cell and target, and the
+// Settings window itself so closing Settings reclaims its AppKit view tree.
 func (p *prefsWindow) closed() {
 	if p.web != nil {
 		p.web.Close()
 		p.web, p.page, p.dirty, p.afterSave = nil, nil, false, nil
 	}
 
-	p.modes.Select(settingsModeList)
-	p.showLists(true)
+	if p.s.prefs == p {
+		p.s.prefs = nil
+	}
+
+	win := p.window
+	p.window = objc.Nil
+	p.view = nil
+	p.pane = nil
+
+	retained := p.takeRetained()
+
+	objc.Main(func() { // app-wide: after the window
+		if win != objc.Nil {
+			appkit.DetachContent(win)
+		}
+
+		for _, id := range retained {
+			objc.Release(id)
+		}
+
+		if win != objc.Nil {
+			objc.Release(win)
+		}
+	})
+}
+
+// takeRetained gathers every ObjC object retained by p and clears the fields
+// holding them so teardown is idempotent.
+func (p *prefsWindow) takeRetained() []objc.ID {
+	var out []objc.ID
+
+	for _, id := range []*objc.ID{&p.mac, &p.macCell, &p.agents, &p.agentsCell} {
+		if *id != objc.Nil {
+			out = append(out, *id)
+			*id = objc.Nil
+		}
+	}
+
+	for i, pn := range p.panes {
+		if pn != nil {
+			out = append(out, takePaneRetained(pn)...)
+			p.panes[i] = nil
+		}
+	}
+
+	return out
+}
+
+func takePaneRetained(pn *settingsPane) []objc.ID {
+	var out []objc.ID
+
+	for _, h := range pn.headers {
+		if h != objc.Nil {
+			out = append(out, h)
+		}
+	}
+
+	for _, row := range pn.rows {
+		if row.cell != objc.Nil {
+			out = append(out, row.cell)
+		}
+
+		for _, t := range row.labelTargets {
+			if t != objc.Nil {
+				out = append(out, t)
+			}
+		}
+
+		row.cell = objc.Nil
+		row.labelTargets = nil
+	}
+
+	clear(pn.headers)
+	clear(pn.rows)
+	pn.items = nil
+
+	return out
 }
 
 // setTheme follows the editor's theme in the TOML view.
