@@ -1688,7 +1688,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Results cost display:** remove "billed" (it applies only to on-demand pricing). Show the actual cost in $ only when it is greater than 0. **Done** (2026-12-02): the results status line no longer shows bytes billed; the slot cost already appeared only when slot time and the price are above 0. Job info keeps its "Bytes billed" statistic, and the usage box its daily total.
 - **Money sign setting:** parameterize the currency symbol in Settings. Default `$`; a user can set `R$`, for example.
 - **Focus after Run:** keep focus where the user is if it is in results, JSON or chart. Otherwise move focus to results.
-- **JSON view while running:** show the same running-query info that the results view shows.
+- **JSON view while running:** show the same running-query info that the results view shows. **Done** (2026-12-02, branch `worktree-feat+panel-width`): the user asked for the same in Results. While a run has no rows, both tabs show its status centered in place of the rows ("Running… 12 s · 3/5 stages · job"); with rows, Results shows it on its status line and JSON on a line over the rows until the run is done. The Results pane builds the text and hands it to the JSON view, so the two cannot differ. A run without rows (DDL, failed, cancelled) leaves its status in the JSON view's centre.
 - **⌘1, ⌘2, ⌘3 … not working.** **Built** (merged 2026-12-01): ⌘1–⌘9 open the workbook's queries; the `query-slots-*` smoke checks pass on the Mac Mini.
 
 ### User feedback (2026-11-30, round 3)
