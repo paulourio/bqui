@@ -9,6 +9,7 @@ DIST      := dist
 # Override on the command line as needed.
 VM_HOST   ?= owl@mac.home.arpa
 VM_PORT   ?= 22
+VM_ARCH   ?= arm64
 # Each linked git worktree deploys to its own VM folder (bqui-dev-<dir>);
 # the main checkout keeps bqui-dev.
 GIT_DIR_ABS := $(shell git rev-parse --absolute-git-dir 2>/dev/null)
@@ -109,10 +110,10 @@ release-%: build-darwin-%
 	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%) \
 		-zip $(DIST)/bqui-$(VERSION)-darwin-$*.zip
 
-# Copy the arm64 bundle to the test Mac.
+# Copy the VM_ARCH bundle to the test Mac.
 VM_COPY = $(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"' && \
-	scp -q -P $(VM_PORT) -r $(DIST)/darwin-arm64/bqui.app $(VM_HOST):$(VM_DIR)/
-vm-deploy: bundle-arm64
+	scp -q -P $(VM_PORT) -r $(DIST)/darwin-$(VM_ARCH)/bqui.app $(VM_HOST):$(VM_DIR)/
+vm-deploy: bundle-$(VM_ARCH)
 	$(VM_COPY)
 
 # Run make targets $(1) on the first free test Mac in VM_SLOTS, which the
@@ -125,7 +126,7 @@ vm-run: vm-deploy
 
 # Run the offscreen smoke test in the VM and fetch screenshots + report.
 # vm-smoke runs every flow: for a finished feature and before a merge.
-vm-smoke: bundle-arm64
+vm-smoke: bundle-$(VM_ARCH)
 	$(call VM_SLOT_RUN,vm-smoke-locked)
 
 # vm-smoke-quick leaves out the flows marked slow in
@@ -173,7 +174,7 @@ vm-smoke-locked:
 # Relaunch test: set up a layout and quit (save), relaunch on that state
 # and check it came back (check), then relaunch after a simulated crash at
 # launch (safe). Each phase is a separate app process.
-vm-restore: bundle-arm64
+vm-restore: bundle-$(VM_ARCH)
 	$(call VM_SLOT_RUN,vm-restore-locked)
 
 vm-restore-locked:
@@ -215,7 +216,7 @@ vm-profile-locked:
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
 	rm -rf -- '$(DIST)/profile-vm' && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
-	cp $(DIST)/darwin-arm64/bqui $(DIST)/profile-vm/bqui.bin
+	cp $(DIST)/darwin-$(VM_ARCH)/bqui $(DIST)/profile-vm/bqui.bin
 	test -f $(DIST)/profile-vm/profile.json
 	@# open -W does not pass on the app's exit status, so failed phase
 	@# assertions show only as main's fatal line in the log. Other
@@ -223,7 +224,7 @@ vm-profile-locked:
 	@# absent and 2 when the log is missing: only 1 passes.
 	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
-# Cross-compile every package's tests for darwin/arm64 and run them on the
+# Cross-compile every package's tests for darwin/$(VM_ARCH) and run them on the
 # test Mac, then run the appkit tests again with the objc bridge's safety
 # valve on (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 # Each binary times out after VMTEST_TIMEOUT: a hung test panics with
@@ -235,7 +236,7 @@ vm-test: puregomod
 	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
 	for p in $$(GOOS=darwin go list ./...); do \
-		GOOS=darwin GOARCH=arm64 go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
 	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
