@@ -666,9 +666,17 @@ func (s *Shell) ShowHistory() {
 // larger results stream through the Storage Read API.
 const firstPageRows = 5000
 
-// RunSQL runs a query and shows its results.
+// RunSQL runs a query under the open query's configuration and shows
+// its results.
 func (s *Shell) RunSQL(sql string) {
-	s.startRun(sql, nil)
+	s.startRun(sql, nil, s.Workspace.DocPath())
+}
+
+// RunFileSQL runs sql, the text of the query file at path, under that
+// file's configuration (the Workbooks tree's Run, which may run a query
+// that is not open).
+func (s *Shell) RunFileSQL(sql, path string) {
+	s.startRun(sql, nil, path)
 }
 
 // Config is the shared configuration loader (smoke checks).
@@ -756,8 +764,12 @@ func (s *Shell) applyUserSettings() {
 // applyConfig adds the labels and byte limit of the open document's
 // .bqlang/config.toml configuration to a run.
 func (s *Shell) applyConfig(req *bq.QueryRequest) error {
-	path := s.Workspace.DocPath()
+	return s.applyConfigOf(req, s.Workspace.DocPath())
+}
 
+// applyConfigOf is applyConfig for the query file at path, which need not
+// be open.
+func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string) error {
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
 		return err

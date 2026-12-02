@@ -801,7 +801,7 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 			}
 
 			if _, body, err := store.ReadQuery(q.Path); err == nil {
-				p.s.RunSQL(body)
+				p.s.RunFileSQL(body, q.Path)
 			}
 		}},
 		{},

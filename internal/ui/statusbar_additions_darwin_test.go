@@ -47,7 +47,7 @@ func TestUsageStatusBarAndPopover(t *testing.T) {
 	t.Cleanup(func() { onMain(t, func() { s.Close() }) })
 
 	var r *app.Run
-	onMain(t, func() { r = s.startRun("SELECT 1", nil) })
+	onMain(t, func() { r = s.startRun("SELECT 1", nil, "") })
 
 	if r == nil {
 		t.Fatal("run did not start")
