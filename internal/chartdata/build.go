@@ -249,6 +249,7 @@ type builder struct {
 	extra int     // series with values not kept
 
 	noX, badX, overCat, overBk, logSkipped int64
+	negGroups                              int64 // Band groups with a negative drawn value
 }
 
 func newBuilder(t *Table, r Resolved, o Options) *builder {
@@ -891,15 +892,7 @@ func (b *builder) finish() *Chart {
 	if c.X.Class == Band {
 		c.XDomain = chart.Domain{Min: -0.5, Max: float64(len(c.Groups)) - 0.5}
 
-		for g := range c.Groups {
-			c.Groups[g].Abs = 0
-
-			for _, s := range c.Series {
-				if g < len(s.Values) && finite(s.Values[g]) {
-					c.Groups[g].Abs += math.Abs(s.Values[g])
-				}
-			}
-		}
+		b.groupSizes()
 	} else {
 		c.XDomain = pointsXDomain(c.Series)
 	}
@@ -914,7 +907,31 @@ func (b *builder) finish() *Chart {
 		b.note(NoteLogSkipped, "Log scale skips %s", plural(b.logSkipped, "zero or negative value"))
 	}
 
+	if b.negGroups > 0 && c.Scale == Percent {
+		b.note(NotePercentNegative, "Shares use the size of negative values in %s", plural(b.negGroups, "group"))
+	}
+
 	return c
+}
+
+// groupSizes sets each Band group's Abs and counts the groups with a
+// negative drawn value. O(groups · series).
+func (b *builder) groupSizes() {
+	for g := range b.c.Groups {
+		abs, neg := 0.0, false
+
+		for _, s := range b.c.Series {
+			if g < len(s.Values) && finite(s.Values[g]) {
+				abs += math.Abs(s.Values[g])
+				neg = neg || s.Values[g] < 0
+			}
+		}
+
+		b.c.Groups[g].Abs = abs
+		if neg {
+			b.negGroups++
+		}
+	}
 }
 
 func pointsXDomain(ss []Series) chart.Domain {

@@ -162,7 +162,7 @@ func TestChartPanePercent(t *testing.T) {
 	}
 
 	last := len(h.Rows) - 1
-	if h.Names[last] != chartTotal || h.Rows[last] != c.FormatTotal(total) || h.Shares[last] != c.FormatShare(c.GroupShare(total, 0)) {
+	if h.Names[last] != chartTotal || h.Rows[last] != c.FormatTotal(total) || h.Shares[last] != "100%" {
 		t.Fatalf("last row %q = %q %q, want Total = %q", h.Names[last], h.Rows[last], h.Shares[last], c.FormatTotal(total))
 	}
 

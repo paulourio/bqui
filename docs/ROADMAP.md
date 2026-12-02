@@ -1652,7 +1652,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - The `windows-cycles` smoke check varies by up to 84 targets on the base branch too, and `settings-toml-release` failed once in about ten runs; neither comes from the charts work.
 
 - **Chart types:** line, vertical bar (grouped when there are several series), stacked bar and heatmap. The Y scale is linear, log10 or 100%. Log10 skips zero and negative values and counts them in the note; stacked bars and heatmaps do not offer it.
-  - **100%** (requested 2026-12-02) is offered for bars and stacked bars. Each value is drawn as its share of its X value's total, where the total is the sum of the absolute values of the drawn series. Stacked bars then reach 100%, and a negative value stacks down from zero with its share. The Y axis is in percent, and the setting is stored with the picks as `"scale": "percent"`. Builds without this option read that value as linear. Lines and heatmaps do not offer it.
+  - **100%** (requested 2026-12-02) is offered for bars and stacked bars. Each bar shows how its X value's total is split: every value is drawn as its share of the sum of the absolute values of the drawn series, so a stacked bar always spans 100% and the shares of a bar add up to 100%. A negative value still goes below zero, but its share is its size. The note "Shares use the size of negative values in 3 groups" says when this happens. The Y axis is in percent, and the setting is stored with the picks as `"scale": "percent"`. Builds without this option read that value as linear. Lines and heatmaps do not offer it.
 - **Picks:** the user chooses one X column, one or more Y columns (at most 32) and an optional breakdown column.
   - With several Y columns and no breakdown, each Y column is a series. With one Y column and a breakdown, each breakdown value is a series. With both, the series are named like `revenue · BR`.
   - When several rows share an X value and a series, an aggregation picker decides: Sum (the default), Avg, Min, Max or Count. Count works on any column type.
@@ -1664,7 +1664,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - Line: a dashed grey vertical line snaps to the nearest X value, a dot marks each line at the crossing, and a box lists every series at that X in legend order, with "—" for a series that has no value there. The values come from the aggregated data, not from the downsampled points.
   - Bar: a light grey band marks the hovered X group, and the box lists each series.
   - Stacked bar: the box lists the segments top to bottom, in stack order, with a Total row; the hovered segment's row is bold.
-  - At 100%, each row shows its value and then its share, for example `1,234   42.1%`. The Total row shows the sum and its share. That share is 100% unless some values are negative, since negative values count against the total. Grouped bars at 100% get a Total row too.
+  - At 100%, each row shows its value and then its share, for example `1,234   42.1%`. Shares carry no sign; the value keeps its own. The Total row shows the sum and 100%. Grouped bars at 100% get a Total row too.
   - Heatmap: the hovered cell is outlined, and the box shows its X value, row and value.
   - Values use the column's number format, and the box moves to the other side of the cursor near the chart's edges.
 - **Picks against a new result:** a run never changes the picks; only the user does. Each result resolves the picks against its columns by name.
