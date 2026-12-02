@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/settings"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -18,6 +20,9 @@ import (
 const (
 	// DefaultSlotHourUSD is BigQuery Enterprise pay-as-you-go slot pricing.
 	DefaultSlotHourUSD = store.DefaultSlotHourUSD
+	// DefaultCurrencySymbol is written with costs and by the Currency
+	// column format while [ui.usage] currency_symbol is unset.
+	DefaultCurrencySymbol = colstyle.DefaultCurrencySymbol
 	// UsageChartDays is the number of UTC days shown in the usage bar chart.
 	UsageChartDays = 30
 	// msPerSlotHour converts slot milliseconds to slot-hours.
@@ -30,17 +35,53 @@ const (
 	usageDBTimeout = 5 * time.Second
 )
 
-// SlotHourPrice reads [ui.usage] price_per_slot_hour from the user file's [ui]
-// table. A missing or invalid value returns DefaultSlotHourUSD.
-func SlotHourPrice(ui map[string]any) (usd float64, warnings []string) {
+// Pricing is how slot time is priced and shown: the price of one
+// slot-hour and the currency symbol written with every amount. Both are in
+// the currency the user chose; nothing is converted.
+type Pricing struct {
+	PerSlotHour float64 // 0 hides slot-time costs
+	Symbol      string  // "$", "R$", "EUR"
+}
+
+// DefaultPricing is BigQuery Enterprise pay-as-you-go, in dollars.
+func DefaultPricing() Pricing {
+	return Pricing{PerSlotHour: DefaultSlotHourUSD, Symbol: DefaultCurrencySymbol}
+}
+
+// ReadPricing reads [ui.usage] price_per_slot_hour and currency_symbol
+// from the user file's [ui] table. A missing or invalid value keeps its
+// default; an invalid one adds a warning.
+func ReadPricing(ui map[string]any) (Pricing, []string) {
 	values, warnings := settings.ReadUI(ui, "usage")
+	p := DefaultPricing()
 
 	if f, ok := values["price_per_slot_hour"].(float64); ok {
-		return f, warnings
+		p.PerSlotHour = f
 	}
 
-	return DefaultSlotHourUSD, warnings
+	if sym, ok := values["currency_symbol"].(string); ok {
+		p.Symbol = sym
+	}
+
+	return p, warnings
 }
+
+// valid returns p with a negative, NaN or infinite price, and a symbol
+// the Currency format refuses, replaced by their defaults.
+func (p Pricing) valid() Pricing {
+	if p.PerSlotHour < 0 || math.IsNaN(p.PerSlotHour) || math.IsInf(p.PerSlotHour, 0) {
+		p.PerSlotHour = DefaultSlotHourUSD
+	}
+
+	if numfmt.Currency(p.Symbol).Validate() != nil {
+		p.Symbol = DefaultCurrencySymbol
+	}
+
+	return p
+}
+
+// Shown reports whether slot time is priced: a finite price above 0.
+func (p Pricing) Shown() bool { return p.PerSlotHour > 0 && !math.IsInf(p.PerSlotHour, 0) }
 
 // SlotHours converts slot milliseconds to slot-hours.
 func SlotHours(slotMs int64) float64 {
@@ -51,30 +92,67 @@ func SlotHours(slotMs int64) float64 {
 	return float64(slotMs) / msPerSlotHour
 }
 
-// SlotCostUSD prices slotMs at pricePerSlotHour USD per slot-hour.
-func SlotCostUSD(slotMs int64, pricePerSlotHour float64) float64 {
-	if slotMs <= 0 || pricePerSlotHour <= 0 || math.IsNaN(pricePerSlotHour) || math.IsInf(pricePerSlotHour, 0) {
+// Cost prices slotMs of slot time (0 when either is not above 0).
+func (p Pricing) Cost(slotMs int64) float64 {
+	if slotMs <= 0 || !p.Shown() {
 		return 0
 	}
 
-	return SlotHours(slotMs) * pricePerSlotHour
+	return SlotHours(slotMs) * p.PerSlotHour
 }
 
-// FormatUSD formats a non-negative USD amount cleanly for status bars and labels.
-func FormatUSD(usd float64) string {
-	if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
-		return "$0.00"
+// Format writes a non-negative amount for status bars and labels: "$0.42",
+// "<$0.01", "$1235", or "EUR 0.42" for a letter code.
+func (p Pricing) Format(amount float64) string {
+	sym := p.prefix()
+
+	switch {
+	case amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0):
+		return sym + "0.00"
+	case amount < 0.005:
+		return "<" + sym + "0.01"
+	case amount >= 1000:
+		return sym + strconv.FormatFloat(amount, 'f', 0, 64)
+	default:
+		return sym + strconv.FormatFloat(amount, 'f', 2, 64)
+	}
+}
+
+// Rate writes the price of one slot-hour: "$0.06/slot-h".
+func (p Pricing) Rate() string {
+	return p.prefix() + strconv.FormatFloat(p.PerSlotHour, 'g', 4, 64) + "/slot-h"
+}
+
+// Tick writes a cost axis label of the usage chart: "$0", "$0.005",
+// "$0.25", "$120".
+func (p Pricing) Tick(v float64) string {
+	sym := p.prefix()
+
+	switch {
+	case v == 0:
+		return sym + "0"
+	case v < 0.01:
+		return sym + strconv.FormatFloat(v, 'f', 3, 64)
+	case v >= 100:
+		return sym + strconv.FormatFloat(v, 'f', 0, 64)
+	default:
+		return sym + strconv.FormatFloat(v, 'f', 2, 64)
+	}
+}
+
+// prefix is the symbol written before an amount; a letter code gets a
+// space, as numfmt writes it.
+func (p Pricing) prefix() string {
+	sym := p.Symbol
+	if sym == "" {
+		sym = DefaultCurrencySymbol
 	}
 
-	if usd < 0.005 {
-		return "<$0.01"
+	if numfmt.IsCode(sym) {
+		return sym + " "
 	}
 
-	if usd >= 1000 {
-		return fmt.Sprintf("$%.0f", usd)
-	}
-
-	return fmt.Sprintf("$%.2f", usd)
+	return sym
 }
 
 // FormatSlotTime formats total slot milliseconds concisely.
@@ -102,14 +180,14 @@ func FormatSlotTime(slotMs int64) string {
 	return fmt.Sprintf("%.2f slot-h", SlotHours(slotMs))
 }
 
-// FormatJobSlotCost returns the finished job's slot-time cost label ("" when
-// slotMs <= 0 or price <= 0).
-func FormatJobSlotCost(slotMs int64, pricePerSlotHour float64) string {
-	if slotMs <= 0 || pricePerSlotHour <= 0 || math.IsNaN(pricePerSlotHour) || math.IsInf(pricePerSlotHour, 0) {
+// JobCost returns a finished job's slot-time cost label, "$0.42 slot"
+// ("" when slotMs or the price is not above 0).
+func (p Pricing) JobCost(slotMs int64) string {
+	if slotMs <= 0 || !p.Shown() {
 		return ""
 	}
 
-	return FormatUSD(SlotCostUSD(slotMs, pricePerSlotHour)) + " slot"
+	return p.Format(p.Cost(slotMs)) + " slot"
 }
 
 // UsageDayPoint is one UTC day in the 30-day usage summary.
@@ -119,43 +197,44 @@ type UsageDayPoint struct {
 	SlotMs      int64
 	Jobs        int64
 	BytesBilled int64
-	CostUSD     float64
+	Cost        float64 // in the summary's Pricing currency
 }
 
-// UsageSummary is a consistent snapshot of session, today (UTC) and 30-day usage.
+// UsageSummary is a consistent snapshot of session, today (UTC) and 30-day
+// usage. Costs are in Pricing's currency.
 type UsageSummary struct {
-	PricePerSlotHour float64
+	Pricing          Pricing
 	TodayDay         string
 	TodaySlotMs      int64
 	TodayJobs        int64
 	TodayBytesBilled int64
-	TodayCostUSD     float64
+	TodayCost        float64
 
 	SessionSlotMs      int64
 	SessionJobs        int64
 	SessionBytesBilled int64
-	SessionCostUSD     float64
+	SessionCost        float64
 
 	Total30SlotMs      int64
 	Total30Jobs        int64
 	Total30BytesBilled int64
-	Total30CostUSD     float64
+	Total30Cost        float64
 
 	Days []UsageDayPoint // always UsageChartDays entries, oldest to newest
 }
 
 // StatusLabel is the concise text shown in the status bar usage segment.
 func (s UsageSummary) StatusLabel() string {
-	if s.PricePerSlotHour <= 0 {
+	if !s.Pricing.Shown() {
 		return "Today " + FormatSlotTime(s.TodaySlotMs)
 	}
 
-	return "Today " + FormatUSD(s.TodayCostUSD)
+	return "Today " + s.Pricing.Format(s.TodayCost)
 }
 
 // ToolTip explains the status bar usage segment across today, session and 30 days.
 func (s UsageSummary) ToolTip() string {
-	if s.PricePerSlotHour <= 0 {
+	if !s.Pricing.Shown() {
 		return fmt.Sprintf(
 			"Today (UTC, slot time): %s · %d jobs\nSession: %s · %d jobs\nLast %d days: %s · %d jobs\nClick for 30-day usage chart.",
 			FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
@@ -165,11 +244,11 @@ func (s UsageSummary) ToolTip() string {
 	}
 
 	return fmt.Sprintf(
-		"Today (UTC, slot time): %s (%s · %d jobs)\nSession: %s (%s · %d jobs)\nLast %d days: %s (%s · %d jobs)\nRate: $%.4g/slot-h · Click for 30-day chart.",
-		FormatUSD(s.TodayCostUSD), FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
-		FormatUSD(s.SessionCostUSD), FormatSlotTime(s.SessionSlotMs), s.SessionJobs,
-		len(s.Days), FormatUSD(s.Total30CostUSD), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
-		s.PricePerSlotHour,
+		"Today (UTC, slot time): %s (%s · %d jobs)\nSession: %s (%s · %d jobs)\nLast %d days: %s (%s · %d jobs)\nRate: %s · Click for 30-day chart.",
+		s.Pricing.Format(s.TodayCost), FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
+		s.Pricing.Format(s.SessionCost), FormatSlotTime(s.SessionSlotMs), s.SessionJobs,
+		len(s.Days), s.Pricing.Format(s.Total30Cost), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
+		s.Pricing.Rate(),
 	)
 }
 
@@ -189,7 +268,7 @@ type UsageTracker struct {
 	now func() time.Time
 
 	mu      sync.Mutex
-	price   float64
+	pricing Pricing
 	byDay   map[string]store.DailyUsage
 	seen    map[string]struct{}
 	seenOrd []string
@@ -211,12 +290,12 @@ func NewUsageTracker(db *store.DB, log *slog.Logger) *UsageTracker {
 	}
 
 	t := &UsageTracker{
-		db:    db,
-		log:   log,
-		now:   time.Now,
-		price: DefaultSlotHourUSD,
-		byDay: make(map[string]store.DailyUsage, UsageChartDays),
-		seen:  make(map[string]struct{}),
+		db:      db,
+		log:     log,
+		now:     time.Now,
+		pricing: DefaultPricing(),
+		byDay:   make(map[string]store.DailyUsage, UsageChartDays),
+		seen:    make(map[string]struct{}),
 	}
 
 	if db != nil {
@@ -226,23 +305,20 @@ func NewUsageTracker(db *store.DB, log *slog.Logger) *UsageTracker {
 	return t
 }
 
-// SetPricePerSlotHour updates the configured USD per slot-hour.
-func (t *UsageTracker) SetPricePerSlotHour(usd float64) {
-	if usd < 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
-		usd = DefaultSlotHourUSD
-	}
-
+// SetPricing updates the price per slot-hour and currency symbol; an
+// invalid price or symbol falls back to its default.
+func (t *UsageTracker) SetPricing(p Pricing) {
 	t.mu.Lock()
-	t.price = usd
+	t.pricing = p.valid()
 	t.mu.Unlock()
 }
 
-// PricePerSlotHour returns the active USD per slot-hour.
-func (t *UsageTracker) PricePerSlotHour() float64 {
+// Pricing returns the active price per slot-hour and currency symbol.
+func (t *UsageTracker) Pricing() Pricing {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	return t.price
+	return t.pricing
 }
 
 // reload reads the last UsageChartDays UTC days from SQLite into memory.
@@ -470,7 +546,7 @@ func (t *UsageTracker) Summary() UsageSummary {
 	now := t.now().UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	todayKey := store.UsageDay(today)
-	price := t.price
+	price := t.pricing
 
 	days := make([]UsageDayPoint, UsageChartDays)
 
@@ -486,7 +562,7 @@ func (t *UsageTracker) Summary() UsageSummary {
 			SlotMs:      u.SlotMs,
 			Jobs:        u.Jobs,
 			BytesBilled: u.BytesBilled,
-			CostUSD:     SlotCostUSD(u.SlotMs, price),
+			Cost:        price.Cost(u.SlotMs),
 		}
 		totalSlotMs += u.SlotMs
 		totalJobs += u.Jobs
@@ -496,20 +572,20 @@ func (t *UsageTracker) Summary() UsageSummary {
 	tod := t.byDay[todayKey]
 
 	return UsageSummary{
-		PricePerSlotHour:   price,
+		Pricing:            price,
 		TodayDay:           todayKey,
 		TodaySlotMs:        tod.SlotMs,
 		TodayJobs:          tod.Jobs,
 		TodayBytesBilled:   tod.BytesBilled,
-		TodayCostUSD:       SlotCostUSD(tod.SlotMs, price),
+		TodayCost:          price.Cost(tod.SlotMs),
 		SessionSlotMs:      t.sessionSlotMs,
 		SessionJobs:        t.sessionJobs,
 		SessionBytesBilled: t.sessionBytesBilled,
-		SessionCostUSD:     SlotCostUSD(t.sessionSlotMs, price),
+		SessionCost:        price.Cost(t.sessionSlotMs),
 		Total30SlotMs:      totalSlotMs,
 		Total30Jobs:        totalJobs,
 		Total30BytesBilled: totalBytes,
-		Total30CostUSD:     SlotCostUSD(totalSlotMs, price),
+		Total30Cost:        price.Cost(totalSlotMs),
 		Days:               days,
 	}
 }

@@ -140,9 +140,9 @@ func (s *Shell) OpenResultsWindow(tab int) *ResultsWindow {
 	snap := r.Snapshot()
 	w.build(app.ResultsWindowTitle(s.resultsName(snap), snap.Started, time.Now()))
 
-	w.panes.Results.SetFormatting(s.numberLocale, s.timeZone)
-	w.panes.Results.SetSlotHourUSD(s.usage.PricePerSlotHour())
-	w.panes.Job.SetSlotHourUSD(s.usage.PricePerSlotHour())
+	w.panes.Results.SetFormatting(s.columnFormatter)
+	w.panes.Results.SetPricing(s.usage.Pricing())
+	w.panes.Job.SetPricing(s.usage.Pricing())
 	w.panes.Results.ShowShared(r, release)
 	w.panes.Results.CopyStyles(s.Results)
 	w.panes.Results.SetJSONColumns(s.Results.jsonCols)

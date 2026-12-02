@@ -108,12 +108,12 @@ type ResultsPane struct {
 	fontSize   float64
 	fontFamily string
 
-	post        func(func()) // the window's main-thread dispatch (Shell.main)
-	jsonCols    int          // Copy Row as Indented JSON's layout width ([ui.results] json_width)
-	slotHourUSD float64      // USD per slot-hour for finished job status ([ui.usage] price_per_slot_hour)
-	ticking     bool
-	asking      bool // a FetchMore is queued
-	problem     bool // the banner shows an app error (ShowProblem), not the run's
+	post     func(func()) // the window's main-thread dispatch (Shell.main)
+	jsonCols int          // Copy Row as Indented JSON's layout width ([ui.results] json_width)
+	pricing  app.Pricing  // slot-time price and currency for finished job status ([ui.usage])
+	ticking  bool
+	asking   bool // a FetchMore is queued
+	problem  bool // the banner shows an app error (ShowProblem), not the run's
 
 	// Column presentation (results_columns_darwin.go): the formats and
 	// alignment of the shown results' columns, and their background
@@ -624,7 +624,7 @@ func (p *ResultsPane) doneText() string {
 
 	if s.SlotMs > 0 {
 		slot := "slot\u00a0" + seconds(time.Duration(s.SlotMs)*time.Millisecond)
-		if cost := app.FormatJobSlotCost(s.SlotMs, p.slotHourUSD); cost != "" {
+		if cost := p.pricing.JobCost(s.SlotMs); cost != "" {
 			slot += " (" + cost + ")"
 		}
 
@@ -938,9 +938,9 @@ func (p *ResultsPane) copyCell(line, col int) {
 	startCopy(p.post, p.Notify, copyJob{run: p.shownRun(), req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col}})
 }
 
-// SetSlotHourUSD configures the USD per slot-hour shown beside finished job slot time.
-func (p *ResultsPane) SetSlotHourUSD(usd float64) {
-	p.slotHourUSD = usd
+// SetPricing sets the slot-time price and currency shown beside a finished job's slot time.
+func (p *ResultsPane) SetPricing(pr app.Pricing) {
+	p.pricing = pr
 	if p.snap.State == app.RunDone {
 		p.setStatus()
 	}

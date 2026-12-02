@@ -109,8 +109,8 @@ type kindInfo struct {
 var kinds = []kindInfo{
 	// 1572864 → "1.5 MiB", 512 → "512 B": at most two decimals
 	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC).WithTrimmedZeros(true)},
-	// 1234.5 → "R$1,234.50"
-	{FormatCurrency, "Currency (R$)", numeric, numfmt.Currency("R$")},
+	// 1234.5 → "$1,234.50"; Formatter sets the symbol ([ui.usage] currency_symbol)
+	{FormatCurrency, "Currency", numeric, numfmt.Currency(DefaultCurrencySymbol)},
 	// 1234.56 → "1,235"
 	{FormatQuantity, "Quantity", numeric, numfmt.Number().WithDecimals(0)},
 	// 0.125 → "12.5%", at most two decimals
@@ -165,8 +165,8 @@ func NumberSpec(k FormatKind) (spec numfmt.Spec, ok bool) {
 	return ki.spec, true
 }
 
-// Title is the menu title of a format ("Default" for FormatDefault, ""
-// for an unknown kind).
+// Title is the base menu title of a format ("Default" for FormatDefault, ""
+// for an unknown kind); Formatter.Title adds Currency's symbol.
 func Title(k FormatKind) string {
 	if k == FormatDefault {
 		return "Default"

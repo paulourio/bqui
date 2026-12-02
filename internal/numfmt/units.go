@@ -239,7 +239,7 @@ func (s Spec) sciTick(d decimal) (string, bool) {
 		d, suf = d.shift(2), "%"
 	case KindCurrency:
 		pre = s.symbol
-		if isCode(pre) {
+		if IsCode(pre) {
 			pre += " "
 		}
 	case KindBytes:

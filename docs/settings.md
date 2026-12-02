@@ -224,12 +224,14 @@ snapshots and runs.
 <!-- generated: ui.usage -->
 | Key | Values | Default | Description |
 |---|---|---|---|
-| `price_per_slot_hour` | number from 0 to 1000 | `0.06` | USD per slot-hour used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06; 0 hides slot-time USD). |
+| `currency_symbol` | string | `"$"` | Symbol written with slot-time costs and by the Currency column format, such as $, R$, € or EUR. Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted. |
+| `price_per_slot_hour` | number from 0 to 1000 | `0.06` | Price of one slot-hour, in the currency of Currency Symbol, used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06 USD; 0 hides slot-time costs). |
 <!-- end generated -->
 
 ```toml
 [ui.usage]
-price_per_slot_hour = 0.06
+currency_symbol = "R$"
+price_per_slot_hour = 0.33   # in reais: the symbol does not convert prices
 ```
 
 bqui tracks total slot milliseconds (`statistics.totalSlotMs`) for every query
@@ -238,4 +240,12 @@ local database, pruning days older than 400 days. Dry-run estimates before a
 run still use `[cost] price_per_tib` (estimated bytes), while finished jobs and
 the status bar's 30-day usage chart price slot time as
 `totalSlotMs / 3,600,000 × price_per_slot_hour`. Setting `price_per_slot_hour = 0`
-shows slot time without a USD total.
+shows slot time without a cost.
+
+`currency_symbol` is written before every cost (`R$0.42 slot`, `Today R$3.10`;
+a letter code such as `EUR` gets a space) and by the results grid's
+Format › Currency column format, whose menu item names it (`Currency (R$)`).
+That format takes the separators and the symbol's place from the Mac's region
+settings (`R$ 1.234,50` on a Brazilian Mac). Changing the symbol changes the
+text of every column already formatted as Currency; it does not convert any
+amount.

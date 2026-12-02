@@ -33,12 +33,12 @@ func formatters(t testing.TB) (enUS, ptBR Formatter) {
 
 	sp := mustLocation(t, "America/Sao_Paulo")
 
-	enUS, err = NewFormatter(numfmt.EnUS, sp)
+	enUS, err = NewFormatter(numfmt.EnUS, sp, "R$")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	ptBR, err = NewFormatter(br, sp)
+	ptBR, err = NewFormatter(br, sp, "R$")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestFormatterRaw(t *testing.T) {
 func TestFormatterLocalTimeDST(t *testing.T) {
 	t.Parallel()
 
-	fm, err := NewFormatter(numfmt.EnUS, mustLocation(t, "America/New_York"))
+	fm, err := NewFormatter(numfmt.EnUS, mustLocation(t, "America/New_York"), DefaultCurrencySymbol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,13 +178,62 @@ func TestFormatterLocalTimeDST(t *testing.T) {
 func TestNewFormatterFallback(t *testing.T) {
 	t.Parallel()
 
-	fm, err := NewFormatter(numfmt.Locale{}, nil)
+	fm, err := NewFormatter(numfmt.Locale{}, nil, DefaultCurrencySymbol)
 	if err == nil {
 		t.Fatal("invalid locale accepted")
 	}
 
 	if got, ok := fm.Text(Format{Kind: FormatNumber}, results.TypeInt64, int64(1234)); !ok || got != "1,234.00" {
 		t.Fatalf("fallback formatter: %q, %v", got, ok)
+	}
+}
+
+// TestFormatterCurrencySymbol checks that the symbol reaches the cells and
+// the menu title, and that a refused symbol falls back to the default.
+func TestFormatterCurrencySymbol(t *testing.T) {
+	t.Parallel()
+
+	cur := Format{Kind: FormatCurrency}
+
+	for _, c := range []struct {
+		symbol, text, title string
+		refused             bool
+	}{
+		{DefaultCurrencySymbol, "$1,234.50", "Currency ($)", false},
+		{"R$", "R$1,234.50", "Currency (R$)", false},
+		{"€", "€1,234.50", "Currency (€)", false},
+		{"EUR", "EUR 1,234.50", "Currency (EUR)", false},
+		{"", "$1,234.50", "Currency ($)", true},
+		{"R $", "$1,234.50", "Currency ($)", true},
+		{"$$$$$$$$$$$$$$$$$", "$1,234.50", "Currency ($)", true}, // 17 bytes, over numfmt.MaxSymbolBytes
+	} {
+		fm, err := NewFormatter(numfmt.EnUS, time.UTC, c.symbol)
+		if (err != nil) != c.refused {
+			t.Errorf("%q: error %v, refused %v", c.symbol, err, c.refused)
+		}
+
+		if got, ok := fm.Text(cur, results.TypeFloat64, 1234.5); !ok || got != c.text {
+			t.Errorf("%q: Text = %q, %v; want %q", c.symbol, got, ok, c.text)
+		}
+
+		if got := fm.Title(FormatCurrency); got != c.title {
+			t.Errorf("%q: Title = %q, want %q", c.symbol, got, c.title)
+		}
+
+		if got := fm.Title(FormatNumber); got != Title(FormatNumber) {
+			t.Errorf("%q: Number title = %q", c.symbol, got)
+		}
+	}
+
+	// The zero Formatter, which panes hold before their first
+	// SetFormatting, writes the default symbol.
+	var zero Formatter
+	if got, ok := zero.Text(cur, results.TypeInt64, int64(5)); !ok || got != "$5.00" {
+		t.Errorf("zero Formatter: %q, %v", got, ok)
+	}
+
+	if _, ok := zero.Text(Format{Kind: FormatLocalTime}, results.TypeTimestamp, time.Unix(0, 0)); !ok {
+		t.Error("zero Formatter: no Local Time")
 	}
 }
 

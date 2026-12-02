@@ -1,6 +1,7 @@
 package colstyle
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -9,27 +10,64 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 )
 
-// Formatter writes cell text for a column's format in one locale and time
-// zone. It is immutable and safe for concurrent use.
+// DefaultCurrencySymbol is the Currency format's symbol when the user
+// sets none ([ui.usage] currency_symbol).
+const DefaultCurrencySymbol = "$"
+
+// Formatter writes cell text for a column's format in one locale, time
+// zone and currency symbol. It is immutable and safe for concurrent use.
+// The zero Formatter writes en-US in time.Local with DefaultCurrencySymbol.
 type Formatter struct {
-	loc  numfmt.CheckedLocale // checked once, not per cell
-	zone *time.Location
+	loc    numfmt.CheckedLocale // checked once, not per cell
+	zone   *time.Location
+	symbol string // "" is DefaultCurrencySymbol
 }
 
-// NewFormatter returns a Formatter for loc and zone (nil: time.Local). An
-// invalid loc falls back to numfmt.EnUS; the error says why, for the
+// NewFormatter returns a Formatter for loc, zone (nil: time.Local) and the
+// Currency format's symbol. An invalid loc falls back to numfmt.EnUS and
+// an invalid symbol to DefaultCurrencySymbol; the error says why, for the
 // caller to log.
-func NewFormatter(loc numfmt.Locale, zone *time.Location) (Formatter, error) {
+func NewFormatter(loc numfmt.Locale, zone *time.Location, symbol string) (Formatter, error) {
 	if zone == nil {
 		zone = time.Local
 	}
 
-	checked, err := loc.Check()
-	if err != nil {
-		return Formatter{zone: zone}, fmt.Errorf("number locale: %w", err) // the zero CheckedLocale is EnUS
+	fm := Formatter{zone: zone, symbol: symbol}
+
+	var errs []error
+
+	if err := numfmt.Currency(symbol).Validate(); err != nil {
+		fm.symbol = DefaultCurrencySymbol
+		errs = append(errs, fmt.Errorf("currency symbol: %w", err))
 	}
 
-	return Formatter{loc: checked, zone: zone}, nil
+	checked, err := loc.Check()
+	if err != nil {
+		errs = append(errs, fmt.Errorf("number locale: %w", err)) // the zero CheckedLocale is EnUS
+	} else {
+		fm.loc = checked
+	}
+
+	return fm, errors.Join(errs...)
+}
+
+// Symbol is the Currency format's symbol.
+func (fm Formatter) Symbol() string {
+	if fm.symbol == "" {
+		return DefaultCurrencySymbol
+	}
+
+	return fm.symbol
+}
+
+// Title is the menu title of format k, which for Currency names the
+// symbol: "Currency (R$)".
+func (fm Formatter) Title(k FormatKind) string {
+	if k == FormatCurrency {
+		return Title(k) + " (" + fm.Symbol() + ")"
+	}
+
+	return Title(k)
 }
 
 // Text returns the text of v (a cell value of a column of type typ) in
@@ -66,7 +104,12 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return "", false
 	}
 
-	out, err := ki.spec.FormatChecked(fm.loc, n)
+	spec := ki.spec
+	if f.Kind == FormatCurrency {
+		spec = numfmt.Currency(fm.Symbol())
+	}
+
+	out, err := spec.FormatChecked(fm.loc, n)
 
 	return out, err == nil
 }
@@ -103,7 +146,12 @@ func yesNo(typ string, v any) (string, bool) {
 // UTC: the fraction only when it is not zero, then the zone's
 // abbreviation.
 func (fm Formatter) localTime(t time.Time) string {
-	t = t.In(fm.zone)
+	zone := fm.zone
+	if zone == nil {
+		zone = time.Local // the zero Formatter
+	}
+
+	t = t.In(zone)
 	if t.Nanosecond() == 0 {
 		return t.Format("2006-01-02 15:04:05 MST")
 	}

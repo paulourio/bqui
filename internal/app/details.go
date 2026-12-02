@@ -64,8 +64,8 @@ func nonEmpty(ss ...Section) []Section {
 // Formatter controls how times and slot-time costs are rendered (tests pin
 // the location).
 type Formatter struct {
-	Loc         *time.Location
-	SlotHourUSD float64 // USD per slot-hour (0 omits slot-time cost)
+	Loc     *time.Location
+	Pricing Pricing // slot-time price and currency (a 0 price omits slot-time cost)
 }
 
 func (f Formatter) loc() *time.Location {

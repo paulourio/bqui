@@ -27,7 +27,7 @@ func restoreSaveStyles(s *ui.Shell, rep *Report) {
 		p := s.Results
 		total, at := p.ColumnIndex("total"), p.ColumnIndex("created_at")
 		ok = p.StyleKey() != "" &&
-			p.RunHeaderMenuItem(total, "Format", "Currency (R$)") &&
+			p.RunHeaderMenuItem(total, "Format", "Currency ($)") &&
 			p.RunHeaderMenuItem(total, "Align", "Center") &&
 			p.RunHeaderMenuItem(total, "Background", "Gradient Min-Avg-Max") &&
 			p.RunHeaderMenuItem(at, "Format", "Local Time")
@@ -100,7 +100,7 @@ func restoreStylesCheck(s *ui.Shell, rep *Report) {
 		total, at, name = p.ColumnIndex("total"), p.ColumnIndex("created_at"), p.ColumnIndex("customer.name")
 	})
 
-	loaded := waitMain(loadTimeout, func() bool { return strings.Contains(cell(s.Results, total).Text, "R$") })
+	loaded := waitMain(loadTimeout, func() bool { return strings.Contains(cell(s.Results, total).Text, "$") })
 
 	onMain(func() {
 		p := s.Results
@@ -118,7 +118,7 @@ func restoreStylesCheck(s *ui.Shell, rep *Report) {
 	})
 
 	rep.check("restore-column-styles", loaded && key != "" && align == appkit.AlignCenter &&
-		atLocal && totalBg && nameMenuDefault && !strings.Contains(raw, "R$"),
+		atLocal && totalBg && nameMenuDefault && !strings.Contains(raw, "$"),
 		"key %q: total %q (align %d, background %v), created_at %q (Local Time %v), customer.name %q (unstyled %v)",
 		key, totalText, align, totalBg, atText, atLocal, raw, nameMenuDefault)
 
