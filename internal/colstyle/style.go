@@ -154,6 +154,17 @@ func Kinds() []FormatKind {
 	return out
 }
 
+// NumberSpec is the number format of a numeric format kind; ok is false
+// for FormatDefault, Yes/No, Local Time and unknown kinds.
+func NumberSpec(k FormatKind) (spec numfmt.Spec, ok bool) {
+	ki, found := lookup(k)
+	if !found || k == FormatYesNo || k == FormatLocalTime {
+		return numfmt.Spec{}, false
+	}
+
+	return ki.spec, true
+}
+
 // Title is the menu title of a format ("Default" for FormatDefault, ""
 // for an unknown kind).
 func Title(k FormatKind) string {
