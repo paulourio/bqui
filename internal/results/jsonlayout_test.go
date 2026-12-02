@@ -93,6 +93,36 @@ func TestIndentRowJSONColumns(t *testing.T) {
 	}
 }
 
+// TestIndentRowJSONSplitsRecordArrays checks that at the default width a
+// REPEATED RECORD whose records have two fields puts one record per line,
+// while one-field records and scalar arrays stay on one line.
+func TestIndentRowJSONSplitsRecordArrays(t *testing.T) {
+	point := []Field{{Name: "x", Type: TypeInt64}, {Name: "y", Type: TypeInt64}}
+	fields := []Field{
+		{Name: "points", Type: TypeStruct, Repeated: true, Fields: point},
+		{Name: "ids", Type: TypeStruct, Repeated: true, Fields: point[:1]},
+		{Name: "tags", Type: TypeString, Repeated: true},
+	}
+	row := []any{
+		[]any{[]any{int64(1), int64(2)}, []any{int64(3), int64(4)}},
+		[]any{[]any{int64(5)}, []any{int64(6)}},
+		[]any{"new", "promo"},
+	}
+
+	got := string(IndentRowJSON(fields, row, DefaultColumns))
+
+	// INT64 values are JSON strings, as BigQuery writes them.
+	for _, want := range []string{
+		"\n    {\"x\": \"1\", \"y\": \"2\"},\n    {\"x\": \"3\", \"y\": \"4\"}\n", // split: two fields
+		`[ {"x": "5"}, {"x": "6"} ]`, // one field: inline
+		`["new", "promo"]`,           // scalars: inline
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("layout lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 type indentFixture struct {
 	name   string
 	fields []Field
