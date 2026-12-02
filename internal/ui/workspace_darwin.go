@@ -4,6 +4,7 @@ package ui
 
 import (
 	"errors"
+	"math"
 	"path/filepath"
 	"time"
 
@@ -58,6 +59,36 @@ func (s *Shell) sidebar() objc.ID {
 	s.SelectSidebar(SidebarExplorer)
 
 	return v
+}
+
+// fitSidebarMin keeps the sidebar at least as wide as its Explorer and
+// Workbooks switch. The switch's segments grow with the interface font
+// size; at large sizes a sidebar held at sidebarMin cut both titles, since
+// the switch is centred. No inset is added: at the default size the switch
+// is about 176 pt, and the window's 900 pt minimum leaves the sidebar
+// little more than that beside the content's and the inspector's minimums.
+func (s *Shell) fitSidebarMin() {
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+	if len(items) <= sidebarItem || s.sideTabs == nil {
+		return
+	}
+
+	s.sideTabs.ResetWidths()
+	need := math.Ceil(objc.Send[appkit.Size](s.sideTabs.View, "fittingSize").Width)
+	minW := max(sidebarMin, need)
+	objc.Msg(items[sidebarItem], "setMinimumThickness:", minW)
+	objc.Msg(items[sidebarItem], "setMaximumThickness:", max(sidebarMax, minW))
+}
+
+// SidebarFit returns the sidebar's minimum width and the width of its
+// Explorer and Workbooks switch (smoke checks).
+func (s *Shell) SidebarFit() (minWidth, switchWidth float64) {
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+	if len(items) > sidebarItem {
+		minWidth = objc.Send[float64](items[sidebarItem], "minimumThickness")
+	}
+
+	return minWidth, appkit.ViewBounds(s.sideTabs.View).Size.Width
 }
 
 // SelectSidebar switches between Explorer and Workbooks.

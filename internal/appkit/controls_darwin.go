@@ -40,6 +40,18 @@ func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 	return s
 }
 
+// ResetWidths sizes every segment for its label at the current interface
+// font size, as NewSegmented does, and resizes the control to fit. Unlike
+// RescaleView's scaling, which rounds up at each step, the widths come
+// back the same after a round trip through other sizes.
+func (s *Segmented) ResetWidths() {
+	for i := range s.SegmentCount() {
+		objc.Msg(s.View, "setWidth:forSegment:", segmentWidth(s.SegmentLabel(i)), int64(i))
+	}
+
+	s.SizeToFit()
+}
+
 // segmentWidth sizes a segment for its label (explicit widths render every
 // segment reliably; auto widths left later segments blank on macOS 26).
 func segmentWidth(label string) float64 {
