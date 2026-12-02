@@ -294,7 +294,10 @@ func (s *Shell) EndSession() {
 		return
 	}
 
-	s.showRun(s.Runner.Start(bq.QueryRequest{SQL: app.EndSessionSQL, Project: s.BillingProject(), SessionID: id}))
+	req := bq.QueryRequest{SQL: app.EndSessionSQL, Project: s.BillingProject(), SessionID: id}
+	_ = s.applyConfig(&req) // labels; a configuration error must not keep the session open
+
+	s.showRun(s.Runner.Start(req))
 	s.status("Ending BigQuery session " + id + "…")
 }
 

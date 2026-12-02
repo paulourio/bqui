@@ -205,6 +205,10 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxPreviewRows)),
 		convert: intRange(results.MinPreviewRows, results.MaxPreviewRows),
 	},
+	uiKey("ui.labels.automatic", "Automatic Job Labels",
+		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
+			"A label you set with either key keeps your value.",
+		bqconfig.KindBool, true, nil, asBool),
 	{
 		Path: "ui.snapshots.keep", Title: "Snapshots per Query", Description: "Earlier versions of each query to keep; 0 takes no snapshots.",
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,

@@ -52,8 +52,9 @@ func (s *Shell) runFromEditor(req RunRequest) {
 }
 
 // startRun runs sql in the billing project and shows its results; mark,
-// if set, becomes the editor run. The configuration is that of the
-// query file at path (applyConfigOf). It returns nil when nothing ran.
+// if set, becomes the editor run. The configuration and workbook label
+// are those of the query file at path (applyConfigOf). It returns nil
+// when nothing ran.
 func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 	var origin app.RunOrigin
 	if mark != nil {

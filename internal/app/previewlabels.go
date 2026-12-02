@@ -38,11 +38,22 @@ func PreviewLabels(user map[string]string, ref bq.TableRef) map[string]string {
 	return out
 }
 
-// labelValue writes s as a BigQuery label value: lowercase (letters
-// without case, such as CJK, stay), digits, "_" and "-"; a dot becomes
-// "-" and any other character "_". A value over maxLabelValue characters
-// keeps its last ones, where a table ID keeps the table's name.
+// labelValue writes s as a BigQuery label value (labelChars). A value
+// over maxLabelValue characters keeps its last ones, where a table ID
+// keeps the table's name.
 func labelValue(s string) string {
+	v := labelChars(s)
+	if len(v) > maxLabelValue {
+		v = v[len(v)-maxLabelValue:]
+	}
+
+	return string(v)
+}
+
+// labelChars writes s in the characters a BigQuery label value accepts:
+// lowercase (letters without case, such as CJK, stay), digits, "_" and
+// "-"; a dot becomes "-" and any other character "_".
+func labelChars(s string) []rune {
 	var b strings.Builder
 
 	for _, r := range strings.ToLower(s) {
@@ -56,10 +67,5 @@ func labelValue(s string) string {
 		}
 	}
 
-	v := []rune(b.String())
-	if len(v) > maxLabelValue {
-		v = v[len(v)-maxLabelValue:]
-	}
-
-	return string(v)
+	return []rune(b.String())
 }

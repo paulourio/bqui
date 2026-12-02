@@ -9,32 +9,40 @@ import (
 
 // ApplyConfig sets a query request's job labels and byte limit from the
 // .bqlang/config.toml configuration of the query's file (docs/config.md in
-// bqlang).
+// bqlang), then bqui's automatic labels (addAutoLabels) unless
+// [ui.labels] automatic is off. workbook is the query's workbook, "" for
+// a job that runs no library query.
 // Labels come from the user file, the billing project and the folder chain;
 // the byte limit is the strictest of the request's and the configuration's.
-func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest) error {
-	if cfg == nil {
-		return nil
-	}
+// A label the request already holds keeps its value.
+func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest, workbook string) error {
+	var ui map[string]any
 
-	labels, _, err := cfg.Labels.For(req.Project)
-	if err != nil {
-		return err
-	}
-
-	if len(labels) > 0 {
-		if req.Labels == nil {
-			req.Labels = make(map[string]string, len(labels))
+	if cfg != nil {
+		labels, _, err := cfg.Labels.For(req.Project)
+		if err != nil {
+			return err
 		}
 
-		for k, v := range labels {
-			if _, set := req.Labels[k]; !set {
-				req.Labels[k] = v
+		if len(labels) > 0 {
+			if req.Labels == nil {
+				req.Labels = make(map[string]string, len(labels))
+			}
+
+			for k, v := range labels {
+				if _, set := req.Labels[k]; !set {
+					req.Labels[k] = v
+				}
 			}
 		}
+
+		req.MaxBytesBilled = strictestLimit(req.MaxBytesBilled, cfg.MaxBytesBilled)
+		ui = cfg.UI
 	}
 
-	req.MaxBytesBilled = strictestLimit(req.MaxBytesBilled, cfg.MaxBytesBilled)
+	if on, _ := AutoLabels(ui); on {
+		req.Labels = addAutoLabels(req.Labels, workbook)
+	}
 
 	return nil
 }
