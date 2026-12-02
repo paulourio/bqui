@@ -752,7 +752,7 @@ What had shipped, and where it differed from the plan below:
 
 These are pending items, collected from the milestone notes above.
 
-### Open work on branches (2026-11-30)
+### Open work on branches (updated 2026-12-01)
 
 Work that exists only on local branches, collected when the session scratchpads under /tmp were cleaned up. The plans, reviews and decisions behind it are on the local branch `archive/session-notes-2026-11` (see its README).
 
@@ -760,14 +760,18 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The copy and export round, reviewed at the merge: a copy whose window closed before it landed now releases its data (`TestCopyWindowClosed`), and the JSON view's unused `rowJSON` went with its last caller.
   - The Export as button, with the recommended narrow layout (icon, then a cut status).
   - Background colour scales (phase 2), with its known failures fixed: the two smoke checks read the right cells and stops, `Table.Redraw` keeps the selection across style reloads, and `windows-cycles` passes. The 18 charts commits were dropped.
-- **Inspector round 2 leftovers** (merged in `e8914e8`): the branches `integrate/inspector-2026-12-01`, `-01b` and `-01c`, `feat/inspector-sql`, `fix/inspector-preview`, `feat/inspector-schema-jobs`, `fix/inspector-toggle` and `backup/integrate-inspector-b-e989920`, with their worktrees, can be removed. Keep `chore/inspector-probe` until the clean probe rerun: its worktree holds the two uncommitted probes that rerun needs, `rowjson_cost_probe_darwin_test.go` and `spans_cost_probe_darwin_test.go`.
-- **Sorting** (phase 3 of the columns plan): built on `feat/column-sorting` (worktree `bqui-wt/columns-sort`) from the archive branch's drafts, not merged. Phase 4 (a sort edits the query, initial arrows) is designed, not started; see "Sortable result columns" below.
+- **Inspector round 2 leftovers** (merged in `e8914e8`): the branches `integrate/inspector-2026-12-01`, `-01b` and `-01c`, `feat/inspector-sql`, `fix/inspector-preview`, `feat/inspector-schema-jobs`, `fix/inspector-toggle` and `backup/integrate-inspector-b-e989920`, with their worktrees, can be removed; `integrate/inspector-2026-12-01` and `-01b` each still hold one patch that is not in master, so look at it before deleting them. Keep `chore/inspector-probe` until the clean probe rerun: its worktree holds the two uncommitted probes that rerun needs, `rowjson_cost_probe_darwin_test.go` and `spans_cost_probe_darwin_test.go`.
+- **Merged later on 2026-12-01** (master, not pushed): panes that follow the open query (`0a19b6c`), copying charts and graphs as images (`d4fb908`), Open in Excel (`e5cbc3f`), the Compose fixes (`94b484a`), column sorting phase 3 (`c3fab8e`) and phase 4, sort edits (`5b7fb72`), ⌘-click and drag (`72b0573`), inspector round 2 (`e8914e8`), results in a new window (`4d43ba7`), status bar usage, health and cost warnings (`4df0dea`), test Mac slots (`3755dc5`), and the Dock icon outside a bundle, the smoke failure fixes, bqlang v1.13.0 and go-jsonfmt v1.2.0 (`56966af`). The sort click cycle fix and Copy as Image follow on `integrate/2026-12-01c`.
+- **Not merged:**
+  - `worktree-feat+custom-fonts`: the grid in IBM Plex Mono; the OFL text and a full `make vm-smoke` are owed.
+  - `fix/editor-console` (`c68c1c9`): parked on purpose. It holds a document's edits in the editor bridge while a semantic tokens request is unanswered, which makes `editor-console` pass (full smoke 446/446); the fix belongs in bqls (see Known issues).
+  - `chore/inspector-probe`: see the leftovers above.
 - **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
   - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
   - A dial stuck on a proxy CONNECT is never closed.
   - bqlang's token cache gives ADC 5 s, then skips it for 5 minutes in favour of gcloud.
   - The fault-injection harness (faultproxy and the VM scripts) is in the archive branch (`hang-harness`).
-- **Also requested (2026-11-29), not yet recorded elsewhere:** a right-click "Format SQL" in the view and job inspectors (**done**, see "Inspector round 2 (2026-12-01)"); a status-bar item for usage per day with slot-time cost and the `[ui]` price setting, and a service health item.
+- **Also requested (2026-11-29), not yet recorded elsewhere:** a right-click "Format SQL" in the view and job inspectors (**done**, see "Inspector round 2 (2026-12-01)"); a status-bar item for usage per day with slot-time cost and the `[ui]` price setting, and a service health item (**done**, `4df0dea`: `[ui.usage] price_per_slot_hour`).
 
 ### Verification still owed
 - **Real Apple silicon** (a Mac Mini M4 is the `make vm-*` target since 2026-12-01; these measurements are still owed):
@@ -776,20 +780,22 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
   - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`. A first reading on the M4, provisional until a clean rerun, is in "Inspector round 2 (2026-12-01)": the colored tier grows with the square of the size.
-- **Mac Mini gates on master `e8914e8`** (inspector round 2, merged on 2026-12-01 without them at the user's request): `make vm-test`, the full `make vm-smoke` and `make vm-restore`. The integration build `integrate/inspector-2026-12-01b` passed all three on `c3fab8e`. Since then the round met two merges: the ⌘-click work, where the shared `Shell.createQuery` was checked only by its darwin tests on the Mini, and the sort edits, with a `docs/settings.md` conflict that kept both sides.
+- **Mac Mini gates on master** (inspector round 2 was merged without them): **done** on `56966af`, which contains it: `make vm-test` 33/33, `make vm-restore`, and the full `make vm-smoke` 445/446, the one failure being `editor-console` (see Known issues).
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
 - **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
 ### Known issues
 - At a large `[ui.appearance] font_size` the sidebar's Explorer and Workbooks switch clips its titles: its segments have fixed widths, so it needs a wider sidebar (documented in settings.md).
-- Views look like empty tables in Preview (reported 2026-11-29). `bigquery-public-data.crypto_bitcoin.transactions` is a `VIEW` (checked with `bq show`: `numRows` 0 and no readable view SQL), so Preview shows the prompt "Previewing a view runs its query (up to 1,024 rows, billed to …)" with a Load Preview button (`preparePreview`, `internal/ui/inspector_darwin.go`), but the user saw no clear button to start it. The button may be drawn badly like the other bezeled controls in the inspector (see the next issue), or lost below the text. Fixes to consider: a prominent, clearly labelled button ("Run Preview Query"); saying in the inspector's header and Details that the object is a view and why its row count is 0; and an estimate of the bytes the preview would bill, since `LIMIT` does not reduce a view's scan. **Done** (see "Inspector round 2 (2026-12-01)"). The prompt had been drawn over the results pane's empty text.
+- Views look like empty tables in Preview (reported 2026-11-29). `bigquery-public-data.crypto_bitcoin.transactions` is a `VIEW` (checked with `bq show`: `numRows` 0 and no readable view SQL), so Preview shows the prompt "Previewing a view runs its query (up to 1,024 rows, billed to …)" with a Load Preview button (`preparePreview`, `internal/ui/inspector_darwin.go`), but the user saw no clear button to start it. The button may be drawn badly like the other bezeled controls in the inspector (see the next issue), or lost below the text. Fixes to consider: a prominent, clearly labelled button ("Run Preview Query"); saying in the inspector's header and Details that the object is a view and why its row count is 0; and an estimate of the bytes the preview would bill, since `LIMIT` does not reduce a view's scan. **Done** (see "Inspector round 2 (2026-12-01)"). The prompt had been drawn over the results pane's empty text. **Done** (see "Inspector round 2 (2026-12-01)", "Views in Preview").
 - Text in the inspector's Preview grid still overlaps (reported 2026-11-29), for example in `bigquery-public-data.crypto_bitcoin.transactions`. That table has repeated records (`inputs`, `outputs`) with long hash strings, so the overlap may come from nested or multi-line cells drawn at a fixed row height, or from column widths fitted before those values arrived; reproduce it in the VM and screenshot it before choosing a fix. **Done** (see "Inspector round 2 (2026-12-01)"). The grid does not overlap; the view's prompt and the empty text did.
 - In the macOS 26 inspector pane, bezeled controls (segmented controls, push buttons) draw only their selected or accent parts, at least in the VM. The inspector now uses `appkit.TabBar`, a segmented control it draws itself: a rounded track, a raised pill for the selected tab, and borderless buttons that each fill a whole segment, so a click anywhere in a segment selects it. Check on real hardware whether other bezeled controls there need the same treatment. **Done** (see "Inspector round 2 (2026-12-01)"). On the Mac Mini they draw fully; offscreen captures caused the look.
-- The darwin/amd64 binary is about 200 MB with `-s -w`: 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself.
+- The darwin/amd64 binary was about 200 MB with `-s -w` (2026-11-28): 90.9 MB of text and 86.2 MB of pclntab. By package, 58% of the text is bqlang's parser (`googlesqlwasm2go`), 15% `go-googlesql`, 8.6 MB arrow-go and 1.1 MB bqui itself. Since the pure-Go build of the parser (`4804bf9`, `make puregomod`), the arm64 build is 162 MB (2026-12-01); `go install` still builds the assembly version, about 195 MB.
   - About 6.5 MB of the arrow-go text (compute kernels, parquet, flight) comes in only through Parquet export (`internal/export/export.go`).
   - The embedded editor assets took 5.4 MB. They now take 1.6 MB (2026-11-29): Fira Code 6.2 as WOFF2 instead of the Nerd Fonts build (3.3 MB to 0.2 MB), and without the Monaco files a full smoke run never requests (other languages' syntax modes, the JSON service, the ESM worker, translations). The `editor-assets` smoke check fails if the editor requests a file that was left out.
   - No other safe cut was found on the bqui side (measured 2026-11-28).
 - A REST grid now reads from its run's spill file, so it returns `ErrClosed` after `Run.Close`, as Storage grids already did. An export from a REST grid that is still running when the next query replaces the run failed with that error instead of finishing. **Fixed** (`bf20eab`): the export holds the run until it ends (see "Results copy and export (2026-11-30)").
+- **`editor-console` fails in most full smoke runs** (2026-12-01): bqpls can apply a `didChange` that arrives after a request before it answers it, so a semantic tokens reply for an empty new query already holds the text inserted next; Monaco shifts it a second time and logs "Invalid Semantic Tokens Data … end character > model.getLineLength". Reproduced with bqlang v1.10.0 and v1.13.0 (`TestSemanticTokensBeforeEdit` on `fix/editor-console`). Recorded in bqlang's `docs/TODO.md`, to be fixed there; bqui carries no workaround, so treat this check's failure as known until a bqlang release fixes it.
+- **"Unexpected error during occurrence request"** (2026-12-01): Monaco's word highlighter logs it after the open query is renamed while the editor has no focus. It keeps the last selection and document address, and after bqui shows different text under that address it computes on a position that no longer exists. Reproduced in 7 of 25 rename cycles in a darwin test; not in the smoke yet. Not fixed.
 - One reply from bqls larger than the bridge's 64 MiB frame limit (`maxFrame`, `internal/editor/bridge.go`) stops the bridge's read loop, so completion, diagnostics and formatting stop for the session. bqlang v1.7.0 bounds `bqpls/documentTables`, but any other request could still cross the limit. The bridge should skip the oversized body, fail only the request it answers with an error naming the limit, log a warning and keep reading, with a test that sends a 65 MiB frame and expects the next one to arrive.
 - Clearing an explorer filter collapses the nodes that the filter had hidden, because `NSOutlineView` forgets the expansion of rows it removed. Found by the profile harness on 2026-11-28; restoring them is a product decision.
 - The inspector toggle in the toolbar drew its "Hide Inspector" text over the button (reported 2026-11-29). **Fixed** (see "Cosmetics round (2026-11-29)").
@@ -818,7 +824,7 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
   - **Item 9.**
     - `Cls` went from 5 allocations to 0, `String` from 14 to 2, `WithPool` from 20 to 1.
     - Mallocs per scroll step fell from 9,772 to 1,332, and per JSON-pane op from 31,632 to 4,086.
-- **Done in bqlang (branch `perf/bqls`, reviewed, not merged yet):**
+- **Done in bqlang (branch `perf/bqls`, shipped in v1.3.0):**
   - **Item 3.** Disk-cache misses are memoized for 5 s, reads run without a cancellable context, and each pass probes every unresolved table once.
   - **Item 2.** The statement cache covers every live statement, and queued `didChange` bursts are coalesced into one analysis.
   - One edit in a 3,000-statement buffer used to parse and analyze all 3,000 statements, run 5,800 SQLite queries and start 11,600 goroutines. It now parses and analyzes one statement, with no queries and no goroutines.
@@ -826,7 +832,7 @@ A profiling pass on HEAD `5c97752` found the items below; the user agreed all of
   - A fix for cached `DECLARE` and temp-table definition spans comes with this work; the larger cache made those spans go stale.
 - **Deferred:**
   - Item 2's trimmed-line cache key. It would change about 70 offset computations and conflicts with the linter's use of indentation. The benchmark's whitespace case measures what it would still save, one parse per edit.
-  - Item 2's WASM memory bound. Settled in bqlang v1.3.0: the growth came from bqlang's own shared parser options, not from go-googlesql (`6fa11bf`). A `make vm-profile` run would confirm it in bqui.
+  - Item 2's WASM memory bound. Settled in bqlang v1.3.0: the growth came from bqlang's own shared parser options, not from go-googlesql (`6fa11bf`). Confirmed in bqui on the Mac Mini M4 (2026-12-01, `make vm-profile`, one run): RSS levels off at about 504 MB and the heap returns to 92 MB after the editor phases (300 inserts into a 3,000-line document).
 
 **Round 2 (2026-11-28).** The follow-ups below were done on the integration branch `worktree-feat+perf-fixes`. As in round 1, each change went through a plan, an implementation and an independent review, tests that fail without the fix, and deterministic before/after counts from one harness. A final peer review covered the interactions between the changes. The host was busy, so every wall-clock gain is still pending.
 - **Results lifetime:**
@@ -1214,7 +1220,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - A selected row hides its fills, so the native selection highlight shows whole, focused or not.
   - At most 16 columns of a grid are coloured; the menu says so past that. The background is saved with the column's format and alignment.
   - Later: a checkable "Reverse Colours" item (red for low values), an optional field of the saved background.
-- **Sortable result columns** (requested 2026-11-29; phase 3 built 2026-12-01 on `feat/column-sorting`, not merged): clicking a column title in the results grid sorts by that column, ▲ then ▼, with the arrow in the title; a third click returns to the server's order. The title menu has Sort Ascending, Sort Descending and Server Order.
+- **Sortable result columns** (requested 2026-11-29; phase 3 merged in `c3fab8e`, phase 4, where a sort edits the query, in `5b7fb72`): clicking a column title in the results grid sorts by that column, ▲ then ▼, with the arrow in the title; a third click returns to the server's order. The title menu has Sort Ascending, Sort Descending and Server Order.
   - The sort changes the grid only. Copies follow the sorted lines; export, the JSON and Job info tabs and the restored state keep the server's order. A sort is not saved, and a new run drops it.
   - Values sort by their BigQuery type, not by their shown text, with BigQuery's default NULL order: NULLs first ascending, last descending (decided 2026-11-30, replacing "NULLs go last"), so the local and server sorts agree.
   - Three tiers by the result's size (`app.SortTier`):
@@ -1247,7 +1253,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
 - **Reset the GUI from the app menu** (requested 2026-11-29): **Done** (cosmetics round). View ▸ Reset Layout and Saved State… already resets panes, tabs, split sizes, text sizes, tree expansion, editor scroll and the last results (`internal/ui/reset_darwin.go`), but the user looked for it in the app menu (bqui ▸). Add it there too, or move it, with a name that says it returns the GUI to its defaults (for example "Reset Interface to Defaults…"). Still to decide: whether to keep the View entry.
   - What it resets (decided 2026-11-29): the GUI defaults of every window. That covers window sizes, pane proportions, collapsed panes, zoom levels and font sizes, tree expansion, and hand-sized column widths.
   - What it keeps (decided 2026-11-29): the selected query, its results if there are any, and the inspector (the right panel) with the object it shows and its tab. Today's reset drops the inspected object and the results reference from the saved state, sends the inspector to its Schema tab, and forgets the open query's cursor and scroll; all of that has to change.
-  - Multiple windows (`worktree-feat+multiple-windows`, not merged) must reset each window when it lands.
+  - Multiple windows (`worktree-feat+multiple-windows`, merged in `7b575ba`) must reset each window.
 - **Workbooks tree selection:** query rows should use the explorer's selection style (a background fill). The query shown in the editor should always be selected in the tree when it is visible. **Done** (see the status above).
 - **Query context menu:** add "Copy Contents", which copies the query's SQL. **Done** (see the status above).
 - **Snapshots of a query:** right-clicking a query opens a short list of earlier versions to restore. **Done** (see the feature round above).
@@ -1382,7 +1388,7 @@ Two items from the JSON view, done on branch `rv/json-view`: long lines and clic
 
 ### Results copy and export (2026-11-30)
 
-Chain B of the results-view round, on branch `rv/copy-export` (`adb4813`..`8c9fa9b`). The user's decisions: one Export as button using the last pick (B1), every copy capped with a hint that names the limit and points to Export (B2), a row over the cap copies nothing and gives its size (B3), compact Copy Row as JSON next to Copy Row as Indented JSON (B4, done in the inspector round), an export of a replaced run that finishes (B5), and a visible note when a copy or export holds only the loaded rows.
+Chain B of the results-view round, on branch `rv/copy-export` (`adb4813`..`8c9fa9b`), merged on 2026-12-01 after a rebase (`5dc7324`). The user's decisions: one Export as button using the last pick (B1), every copy capped with a hint that names the limit and points to Export (B2), a row over the cap copies nothing and gives its size (B3), compact Copy Row as JSON next to Copy Row as Indented JSON (B4, done in the inspector round), an export of a replaced run that finishes (B5), and a visible note when a copy or export holds only the loaded rows.
 
 - **Caps:** every copy stops at 32 MiB of text (`app.MaxCopyBytes`, was 16 MiB) or 100,000 lines (`app.MaxCopyLines`), whichever comes first (`f5c5433`).
   - The line cap counts the units of a multi-row copy: grid lines for TSV, rows for NDJSON and Copy All. A single row or value has only the byte cap (decision N2a).
@@ -1597,11 +1603,11 @@ bqui requires bqlang v1.3.0. The in-process bqpls already runs it, but bqui uses
 - **Completion: done.** The `SELSELECT` defect is gone (smoke check `editor-completion-replaces-prefix`).
 - **Measurements:** rerun `make vm-profile` to see the editor and memory gains of v1.3.0 in bqui (outline per changed statement, fewer re-analyses, parser memory). Do it on an idle host, with the A/B against `f991274`.
 
-### Charts tab (planned 2026-11-29)
+### Charts tab (planned 2026-11-29, merged in `3e25a0c`)
 
 A Chart bottom tab after JSON draws a query's results natively with `appkit.NewCanvas` and the helpers in `internal/appkit/draw_darwin.go`, as the execution graph does. It reuses the merged pure packages `internal/chart` (axes, ticks, downsampling) and `internal/numfmt` (labels), and needs no new dependency. The decisions below were made with the user on 2026-11-29.
 
-**Status: done on branch `worktree-feat+charts` (2026-11-30), not yet in master.** Five work chains, each planned, implemented and reviewed, then a polish round. The branch tip passes the per-commit gate, and its tree matches the commit that passed `make vm-test` (28 of 28 packages), `make vm-smoke` (313 checks) and `make vm-restore` (45 checks) in the VM.
+**Status: done on branch `worktree-feat+charts` (2026-11-30), merged in master `3e25a0c`.** Five work chains, each planned, implemented and reviewed, then a polish round. The branch tip passes the per-commit gate, and its tree matches the commit that passed `make vm-test` (28 of 28 packages), `make vm-smoke` (313 checks) and `make vm-restore` (45 checks) in the VM.
 
 - **What shipped:**
   - `internal/chartdata` reads the cached rows with `results.Grid.ScanRows` and builds what the view draws. One budget of 128 MiB (`chartdata.MaxChartBytes`) bounds the memory of every chart in every window. A chart cut by that budget catches up when memory frees, through a reservation that two windows cannot both claim.
@@ -1717,8 +1723,8 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Results windows, left open at the merge** (the user asked to merge and list the rest):
   - **Sorting in a copy.** Column sorting landed on master while the feature was in review, and the merge kept both. Sorts belong to the editor window's pane: a copy of a run the main window shows server-sorted opens on the query's own order, a copy has no server sort tier, and a sort in a copy never edits the query. Local sorts in a copy are expected to work on the copy alone. None of this has a smoke check yet: add checks for a local sort in a copy (the main window's order unchanged), a server re-sort in the main window while a copy of the old run is open (the copy keeps its rows), and the sort header in a copy. A draft rebase that started this work is on `backup/results-window-sort-rebase-wip` (its last commits are not gated).
   - **Verification review.** The review findings (F1–F12) were fixed and gated, but no second review checked the fixes or the merge.
-  - **`settings-toml-release`** failed once in the last full smoke run of the branch (one WebContent process fewer while the Settings page was open, 4 → 3) and passed in the other runs. Confirm on master whether it flakes there too.
-- **Statements without rows show an empty grid** (reported 2026-12-01): `CREATE TABLE … AS SELECT` shows the new table's columns and no rows, because the runner builds a grid whenever BigQuery returns a schema (`internal/app/query.go`), and a CTAS returns the created table's schema with 0 rows. Reopening such a job from History can show the created table's contents as its results. **Planned, not started.** Agreed design:
+  - **`settings-toml-release`** failed once in the last full smoke run of the branch (one WebContent process fewer while the Settings page was open, 4 → 3) and passed in the other runs. Confirm on master whether it flakes there too. **Fixed** (`03ec6a6`): the check counted every WebContent process on the Mac, other test runs included; it now waits for the Settings page's own process to end.
+- **Statements without rows show an empty grid** (reported 2026-12-01): `CREATE TABLE … AS SELECT` shows the new table's columns and no rows, because the runner builds a grid whenever BigQuery returns a schema (`internal/app/query.go`), and a CTAS returns the created table's schema with 0 rows. Reopening such a job from History can show the created table's contents as its results. **Planned, not started**; build it on master, since results windows have merged (notes in `~/.cache/bqui-wt/ddl-summary`). Agreed design:
   - Decide from the statement type: types that never return rows (`CREATE_*`, `DROP_*`, `ALTER_*`, DML, `TRUNCATE_TABLE`, `EXPORT_DATA`, `LOAD_DATA` and the like) never build a grid; `SELECT`, `SCRIPT`, `CALL` and unknown types keep today's behaviour.
   - Show a summary instead, from the job statistics the client already fetches (`ddlOperationPerformed`, `ddlTarget*`, `dmlStats`): "Created table p.d.t" with Preview and Show in Explorer buttons; "Replaced table …", "Table already existed: nothing changed", "Dropped table …"; for DML, "N rows inserted · N updated · N deleted". Job info lists the same fields.
   - Open question for the user: Preview in the inspector's Preview tab, which keeps the summary visible (recommended, since the panes follow the open query), or in the Results pane.
@@ -1752,7 +1758,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - Update checks against Gitea releases.
 - **Extras:**
   - A lineage view.
-  - A charts tab: planned, see "Charts tab (planned 2026-11-29)" above. Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
+  - A charts tab: **done**, merged in `3e25a0c` (see "Charts tab (planned 2026-11-29, merged in `3e25a0c`)" above). Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
 
 ## Critical files
 
