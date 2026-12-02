@@ -170,6 +170,20 @@ func TestResolveLogFallback(t *testing.T) {
 	}
 }
 
+func TestResolvePercentFallback(t *testing.T) {
+	for _, k := range []Kind{Line, Bar, Stacked, Heatmap} {
+		p := Picks{Kind: k, X: "country", Y: []string{"revenue"}, Scale: Percent}
+		want := Linear
+		if k == Bar || k == Stacked {
+			want = Percent
+		}
+
+		if r := Resolve(&p, salesCols); r.Picks.Scale != want || len(r.Notes) != 0 {
+			t.Errorf("%v: scale %v, notes %v; want %v", k, r.Picks.Scale, r.Notes, want)
+		}
+	}
+}
+
 func TestResolveAutomatic(t *testing.T) {
 	r := Resolve(nil, columns("order_id:INT64", "created_at:TIMESTAMP", "items:INT64*", "name:STRING", "total:FLOAT64"))
 	if !r.Auto || r.NoChart != "" {

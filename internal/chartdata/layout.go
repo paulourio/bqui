@@ -65,15 +65,66 @@ func (c *Chart) ValuesAt(x float64, dst []float64) []float64 {
 	return dst
 }
 
+// Share is series' value in Band group g as a fraction of the group's
+// Abs (0.25 is 25%), negative for a negative value; 0 when every value
+// there is 0, NaN where the series has none. O(1).
+func (c *Chart) Share(series, g int) float64 {
+	if series < 0 || series >= len(c.Series) || g < 0 || g >= len(c.Series[series].Values) {
+		return math.NaN()
+	}
+
+	return c.GroupShare(c.Series[series].Values[g], g)
+}
+
+// GroupShare is v as a fraction of Band group g's Abs. Of the group's
+// total that is 1 (100%) unless some drawn values are negative, which
+// count against it. 0 when every value there is 0, NaN outside the
+// groups. O(1).
+func (c *Chart) GroupShare(v float64, g int) float64 {
+	if g < 0 || g >= len(c.Groups) {
+		return math.NaN()
+	}
+
+	return share(v, c.Groups[g].Abs)
+}
+
+func share(v, abs float64) float64 {
+	switch {
+	case !finite(v):
+		return math.NaN()
+	case abs == 0:
+		return 0
+	}
+
+	return v / abs
+}
+
+// BarValue is what series draws in Band group g: its Share on the
+// Percent scale, else its value (NaN where it has none). O(1).
+func (c *Chart) BarValue(series, g int) float64 {
+	if c.Scale == Percent {
+		return c.Share(series, g)
+	}
+
+	if series < 0 || series >= len(c.Series) || g < 0 || g >= len(c.Series[series].Values) {
+		return math.NaN()
+	}
+
+	return c.Series[series].Values[g]
+}
+
 // Segment is one series' part of a stacked bar.
 type Segment struct {
 	Series int
-	Lo, Hi float64 // data units; positives stack up from 0, negatives down
+	// Lo and Hi are in drawn units (BarValue): shares on the Percent
+	// scale, else data units. Positives stack up from 0, negatives down.
+	Lo, Hi float64
 }
 
 // Stack is group g's segments bottom to top in stack order (legend
-// order), plus the group total; series without a value there have no
-// segment. Stacked only. O(series).
+// order), plus the group total in data units (not a share, also on the
+// Percent scale); series without a value there have no segment. Stacked
+// only. O(series).
 func (c *Chart) Stack(g int, dst []Segment) ([]Segment, float64) {
 	dst = dst[:0]
 	if c.Kind != Stacked || g < 0 || g >= len(c.Groups) {
@@ -83,12 +134,12 @@ func (c *Chart) Stack(g int, dst []Segment) ([]Segment, float64) {
 	up, down, total := 0.0, 0.0, 0.0
 
 	for k, s := range c.Series {
-		v := s.Values[g]
-		if !finite(v) {
+		if !finite(s.Values[g]) {
 			continue
 		}
 
-		total += v
+		total += s.Values[g]
+		v := c.BarValue(k, g)
 
 		if v >= 0 {
 			dst = append(dst, Segment{Series: k, Lo: up, Hi: up + v})
@@ -272,8 +323,44 @@ func (c *Chart) FormatAt(series int, x float64) string {
 	return formatValue(s.Format, v, s.kind)
 }
 
-// AxisFormat is the format every drawn series shares, else Number.
+// AxisFormat is the Y axis' format: Percent on the Percent scale, else
+// the format every drawn series shares (SeriesFormat).
 func (c *Chart) AxisFormat() numfmt.Spec {
+	if c.Scale == Percent {
+		return numfmt.Percent()
+	}
+
+	return c.SeriesFormat()
+}
+
+// FormatShare is a Share as hover shows it, as a percentage with at most
+// two decimals; "—" for NaN.
+func (c *Chart) FormatShare(v float64) string {
+	if math.IsNaN(v) {
+		return "—"
+	}
+
+	s, err := numfmt.Percent().Format(numfmt.Float(v))
+	if err != nil {
+		return strconv.FormatFloat(v*100, 'g', -1, 64) + "%"
+	}
+
+	return s
+}
+
+// FormatTotal formats a value that is not one of the chart's own, as a
+// stacked bar's total, in the format the drawn series share, else as a
+// plain number.
+func (c *Chart) FormatTotal(v float64) string {
+	if len(c.Series) > 0 && c.SeriesFormat() == c.Series[0].Format {
+		return c.FormatY(0, v)
+	}
+
+	return c.FormatY(-1, v)
+}
+
+// SeriesFormat is the format every drawn series shares, else Number.
+func (c *Chart) SeriesFormat() numfmt.Spec {
 	if len(c.Series) == 0 {
 		return numfmt.Number()
 	}
