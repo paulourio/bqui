@@ -779,7 +779,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The M5 50M-row memory test and the M9 10 GiB export (≤ 512 MiB RSS).
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
-  - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`. A first reading on the M4, provisional until a clean rerun, is in "Inspector round 2 (2026-12-01)": the colored tier grows with the square of the size.
+  - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`. A first reading on the M4, provisional until a clean rerun, is in "Inspector round 2 (2026-12-01)": the colored tier grows with the square of the size. **Replaced** (2026-12-02): the inspector is on TextKit 1 and the tiers are 100,000 colored values and 8 MiB shown, measured on the Mini; see "Inspector JSON on TextKit 1 (2026-12-02)". The app-path timing at the new bounds is still owed there.
 - **Mac Mini gates on master** (inspector round 2 was merged without them): **done** on `56966af`, which contains it: `make vm-test` 33/33, `make vm-restore`, and the full `make vm-smoke` 445/446, the one failure being `editor-console` (see Known issues).
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
 - **Statement summaries on a real project:** a CTAS, `CREATE OR REPLACE`, `IF NOT EXISTS`, a `MERGE` and a jobless `INSERT`, to confirm the `ddlOperationPerformed` values (see "Statement summaries (2026-12-02)").
@@ -1339,7 +1339,7 @@ The open items about the right-hand panel, done together on branch `worktree-fea
   - Larger: only a note, giving the size and line count. The note says whether the copy button can still copy the row (up to 16 MiB, now 32 MiB) or that Export is needed.
   - The whole row is laid out off the main thread, so the size and line count are those of the text the copy button copies. A row over 8 MiB of compact JSON stays compact (`results.MaxLayoutBytes`), so its note gives one line. The prefix indenter that cut rows at 64 KiB (`IndentRowJSONLimit`) is gone.
   - The JSON view scrolls sideways instead of wrapping, so the inspector breaks a note into lines of at most 56 columns (`noteColumns`).
-  - Both bounds are provisional: they keep today's 64 KiB for colors and pick 1 MiB for plain text. The probe `TestRowJSONTierProbe` times both tiers at 13 KiB to 3.5 MiB: `BQUI_ROWJSON_PROBE=1 ./ui.test -test.run RowJSONTierProbe -test.v`. Results on Apple silicon are still owed.
+  - Both bounds are provisional: they keep today's 64 KiB for colors and pick 1 MiB for plain text. The probe `TestRowJSONTierProbe` times both tiers at 13 KiB to 3.5 MiB: `BQUI_ROWJSON_PROBE=1 ./ui.test -test.run RowJSONTierProbe -test.v`. Results on Apple silicon are still owed. Replaced on 2026-12-02 (see "Inspector JSON on TextKit 1 (2026-12-02)").
   - First reading, in the test VM only, taken on `json.Indent` text before the go-jsonfmt merge (text of the same size costs the same; no GPU, CPUs not pinned, 5 warmed trials, median of setting the text plus one layout and display pass): plain text takes 12.6–13.6 ms up to 866 KiB and 19.9 ms at 3.5 MiB. Colored text takes 13.0–14.1 ms up to 215 KiB, 19.2 ms at 866 KiB and 36.2 ms at 3.5 MiB. About 13 ms is a floor at every size, and colors add under 2 ms up to 215 KiB. The VM numbers suggest both bounds could rise, but they are not a basis for changing them.
 - **Copy Row as JSON and Copy Row as Indented JSON:** the results grid's menu, the inspector's preview grid and the JSON view's menu offer both. Copy Row as JSON now copies one line, as NDJSON does; it used to copy the indented form. Both are built off the main thread under the 16 MiB cap (now 32 MiB).
 - **Fitted lists:** one module (`columnFit`, `internal/ui/colfit_darwin.go`) now fits the schema, Details, the value tree, Job info and Execution details.
@@ -1511,7 +1511,7 @@ Every open item about the right-hand panel that no other session was editing, do
   - Each new regression test was shown to fail without its fix, by swapping files in with `-overlay`.
 - **Harness:** `make vm-test` now passes `-test.timeout` to every test binary (`VMTEST_TIMEOUT`, 10 minutes). A ui.test that stalled in its first main-queue dispatch had run for 62 minutes and skewed every timing on the Mini.
 - **Open:**
-  - Make the colored JSON path linear (`beginEditing`/`endEditing` around the attribute loop, or rendering attributes), then measure again on a quiet Mini; the colored bound could then rise toward the plain one.
+  - Make the colored JSON path linear (`beginEditing`/`endEditing` around the attribute loop, or rendering attributes), then measure again on a quiet Mini; the colored bound could then rise toward the plain one. **Done** (see "Inspector JSON on TextKit 1 (2026-12-02)"): TextKit 2 was the cost, not the attribute loop.
   - The Mini's general pasteboard is shared: `make vm-test` takes no lock, and its copy tests clobber smoke runs' copy checks and each other (`results-copy-whole`, `json-copy-row-forms`, `TestResultsCopyAll`, the Copy SQL tests). Either tests and smoke copy checks use a private pasteboard (`NSPasteboard pasteboardWithUniqueName`), or `vm-test` takes the VM lock.
   - Run Again (`CheckRunSQL`, `NewRunQuery`) still checks SQL against the whole 16 MiB, so its new query can be up to 56 bytes too large to open. Open in Editor uses `store.MaxNewQueryTextBytes`; Run Again should too. Both write and read back up to 16 MiB on the main thread.
   - Format SQL over 64 KiB, and `FormatBody`'s time on the Mini: `go test -modfile=dist/puregomod/go.mod -run '^$' -bench FormatBody -count 5 ./internal/app` on idle P-cores, or the darwin test binary on the Mini with `-test.run '^$' -test.bench FormatBody -test.count 5`. Time `BenchmarkSchemaJSON10k` the same way. No timing is claimed.
@@ -1520,6 +1520,31 @@ Every open item about the right-hand panel that no other session was editing, do
   - Whether the corporate Mac shows the same; only the Mini was checked.
 - **Merge with column sorting:** column sorting, merged first, also gave the fake backend dry runs, at 100 bytes per row of the LIMIT or the re-sorted table. The fake keeps that estimate and answers `FakeDryRunBytes` (1.21 TiB) only for a preview query (`SELECT * FROM <table> LIMIT n`), which only views and materialized views dry-run and which `inspect-view-prompt`, `inspect-view-limit` and the view prompt's VM tests expect; `DryRunBytes` still overrides both (`TestFakeDryRunPreview`, with LIMIT-query and re-sort controls).
 - **Merge with ⌘-click:** the ⌘-click work, merged first, also creates queries with text (Query in New Query). One helper, `Shell.createQuery`, now makes every new query: Untitled-N or a given name (`-2`, `-3`, … when taken, through `Workspace.NewNamedQuery`, which removes a file it cannot open), holding text, in the selected workbook or a new one. Query in New Query and Open in Editor (History's double-click included) leave the sidebar as it is; ⌘N still switches to Workbooks. The VM test `TestNewQuerySidebar` pins the three; with the three swapped (an `-overlay` build), it fails, and so do `TestCommandClickExplorerTable`, `TestDetailsOpenInEditorNewQuery` and `TestHistoryDoubleClickOpensNewQuery`. The explorer menu tests list both Query in New Query and Copy Schema as JSON.
+
+### Inspector JSON on TextKit 1 (2026-12-02)
+
+The open item from inspector round 2, "make the colored JSON path linear", with higher tier bounds (requested 2026-12-02: "we should fix this if possible and increase limits"). Branch `worktree-fix+inspector-linearity`.
+
+- **Cause:** NSTextView's TextKit 2, not the attribute loop. The probe `TestSpansCostProbe` (`internal/appkit`, `BQUI_ROWJSON_PROBE=1`) split the work on the M4 Mac mini. On indented JSON, TextKit 2 took about 1.3 ms per KiB with colors (1.28 s at 1 MiB) and 0.9 ms per KiB without (0.94 s at 1 MiB). Building the attributed string took 55 ms at 1 MiB, and `beginEditing`/`endEditing` changed nothing, on the attributed string or on the text storage. The earlier reading of a quadratic curve came from wide rows; on indented rows the cost was linear but heavy.
+- **Fix:** `appkit.NewTextView` builds its NSTextView with `initUsingTextLayoutManager:NO` (TextKit 1) and non-contiguous layout. The view is used only by the inspector's row JSON. Indented JSON, set and drawn, median of 3 warm runs:
+
+  | Size | TextKit 2, colored | TextKit 1, colored | TextKit 1, colored, to the end | TextKit 2, plain | TextKit 1, plain | TextKit 1, plain, to the end |
+  |---|---|---|---|---|---|---|
+  | 64 KiB | 77 ms | 7.2 ms | 14 ms | 45 ms | 2.0 ms | 6.7 ms |
+  | 1 MiB | 1.28 s | 63 ms | 75 ms | 942 ms | 4.8 ms | 13 ms |
+  | 8 MiB | — | 487 ms | 525 ms | — | 24 ms | 49 ms |
+
+  Contiguous layout, TextKit 1's default, took 645 ms to scroll to the end of 1 MiB colored, so the view allows non-contiguous layout.
+- **What still costs:**
+  - **Colored values:** each costs about 0.7–0.8 µs, however long. A row of one-digit numbers has 340,787 at 1 MiB and takes 276 ms colored, against 63 ms for 1 MiB of objects (81,516). The call `setAttributes:range:` with a dictionary per color cost the same as `addAttribute:value:range:`.
+  - **Long lines:** a drawn line is laid out whole, about 0.35 ms per KiB with or without colors and in either layout mode: 23 ms at 64 KiB, 90 ms at 256 KiB, 370 ms at 1 MiB and 850 ms at 8 MiB. A pane shows dozens of lines at once.
+- **New tiers** (`app.ShownRowJSON`):
+  - **Shown** up to 8 MiB of indented JSON (`RowJSONPlainBytes`, was 1 MiB), the most `results.IndentRowJSON` lays out. Past it, the note gives the size and line count as before.
+  - **Colored** while the shown text holds at most 100,000 keys and values (`RowJSONColorRuns`, about 80 ms), instead of up to 64 KiB. About 1.2 MiB of objects, or 300 KiB of small numbers, stays colored. Past it the text is plain, after the note "Shown without colors: the row has N keys and values, more than 100,000." The function `results.CountJSONValues` counts them without keeping spans.
+  - **Long lines are cut** at 4,096 characters, followed by "… N more characters" in the secondary color, as in the JSON view (`app.JSONLineRunes`, which the JSON view now reads too). Each part between cuts is tokenized alone, so a string cut short ends at its note and the next line's colors are unchanged. The copy button and Copy Row as Indented JSON still copy the whole row: they lay it out again from the row.
+- **Measurements:** taken while the macOS guest `bqui-vm1` on the same Mini used 30–170% of one core (another session's smoke). Each run was a single process on the main thread, one invocation per hold of the VM lock. The raw logs were not kept; rerun the probe with `BQUI_SPANS_SHAPE` set to `indented`, `numbers` or `longline` to reproduce them.
+- **Checks:** Linux tests at each bound with a control: 100,000 values colored and 100,001 plain; 8 MiB shown and one byte over only a note; a line of exactly 4,096 characters whole and one over cut, in two-byte runes, with the spans checked. Further Linux tests cover `cutLongLines` (newlines, a last line without one, several cuts, runes) and `CountJSONValues` against `JSONSpans`. The darwin test `TestInspectorRowJSONLineCut` checks the note's color, colored and plain, with a row without long lines as the control; `TestInspectorRowJSONPlainTier` crosses the run bound. The darwin test `TestTextViewTextKit1` pins TextKit 1 and non-contiguous layout, with NSTextView's default as the control. With master's files swapped in through `-overlay`, `TestTextViewTextKit1` and `TestInspectorRowJSONLineCut` fail. The full `make vm-smoke` passed every check except `config-folder-format`, which fails on this branch's base `d7cc0a5` too; master fixed that check since (`4f190df`).
+- **Open:** time the app's whole path at the new bounds with the uncommitted `TestRowJSONCostProbe` (worktree `~/.cache/bqui-wt/inspector-probe`) on a quiet Mini. Look at TextKit 1 on screen: selection, Copy, the font zoom and dark mode.
 
 ### GUI state restore (2026-11-27)
 
@@ -1708,7 +1733,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **⌘1, ⌘2, ⌘3 … not working.** **Built** (merged 2026-12-01): ⌘1–⌘9 open the workbook's queries; the `query-slots-*` smoke checks pass on the Mac Mini.
 
 ### User feedback (2026-11-30, round 3)
-- **JSON syntax highlight limit:** tune the maximum size for JSON syntax highlighting on an actual arm64 Mac. A provisional first reading on the M4 keeps 64 KiB and finds the colored path quadratic (see "Inspector round 2 (2026-12-01)").
+- **JSON syntax highlight limit:** tune the maximum size for JSON syntax highlighting on an actual arm64 Mac. A provisional first reading on the M4 keeps 64 KiB and finds the colored path quadratic (see "Inspector round 2 (2026-12-01)"). **Done** (2026-12-02): see "Inspector JSON on TextKit 1 (2026-12-02)".
 - **JSON formatted width:** the default width is too long. Reformat the JSON as the panel width changes, to roughly 20–50% or more of the width.
 - **Larger panels:** allow panels to be wider, even if the middle panel must be hidden to make room.
 
