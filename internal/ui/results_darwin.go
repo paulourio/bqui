@@ -1061,6 +1061,7 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
 		{Title: "Copy All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
 		{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
+		{Title: copyTableImageTitle, Symbol: "photo", Run: p.copyTableImage},
 	}
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {

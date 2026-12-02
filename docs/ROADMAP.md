@@ -1438,6 +1438,15 @@ Chain B of the results-view round, on branch `rv/copy-export` (`adb4813`..`8c9fa
   - Smoke checks `open-in-excel` and `open-in-excel-formatted` (in the `export` flow) stub the opener and read both workbooks.
 - **Open:** opening the files in real Excel and Numbers. Neither is installed on the test Mini, so the launch through `NSWorkspace` and Excel's reading of the table part are unverified.
 
+### Copy as Image on the results grid (2026-12-01)
+- **Request:** a right-click item that copies the grid as an image, with the column titles and the rows in view, cut to the grid's content instead of the whole results area.
+- **Built:** Copy as Image, after Copy All as NDJSON in the grid's context menu (and so in a results window too). `appkit.Table.VisibleImage` draws the header view and the visible rows with `cacheDisplayInRect:`, so cell styles, fills, nulls and zoom look as on screen. The image goes through the chart's path (`copyImage`): PNG and TIFF on the pasteboard, at the window's backing scale, within the 16-megapixel cap.
+- **Taken without asking:**
+  - The image ends at the last column's right edge and the last row's bottom. A row cut off at the top or bottom of the view is left out; a column cut off at a side keeps its part in view.
+  - The selection highlight is left out: the row views show unselected while the image is drawn, and the selection itself does not change.
+  - The copy runs on the next turn of the main loop, after the menu and its highlight of the clicked row are gone.
+- **Checks:** `TestTableVisibleImageArea`, `TestTableVisibleImageSelection` (with a control that draws the selected rows as shown) and `TestTableVisibleImageEmpty` on the Mini; smoke flow `results-image` (checks `results-copy-image`, `-trim`, `-selection`) saves the copy as `copied-table.png`.
+
 ### Inspector round 2 (2026-12-01)
 
 Every open item about the right-hand panel that no other session was editing, done in four chains and merged on integration branch `integrate/inspector-2026-12-01c`: `feat/inspector-schema-jobs`, `fix/inspector-toggle`, `fix/inspector-preview` and `feat/inspector-sql`. A fifth chain measured the JSON tier bounds on the Mac Mini. Folding the inspector's JSON, JSON width following the panel, zooming the inspector, wider panels and ⌘-click on the Query button were left out: other sessions were editing that code.
