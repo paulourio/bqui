@@ -29,7 +29,26 @@ type Scale uint8
 const (
 	Linear Scale = iota
 	Log10        // not offered for Stacked or Heatmap
+	// Percent draws each value as its share of its X group, where the
+	// absolute values of the group's drawn series add up to 100%. Bar and
+	// Stacked only.
+	Percent
 )
+
+// Offers reports whether a chart of kind k offers scale s: Linear always,
+// Log10 for lines and bars, Percent for bars and stacked bars.
+func (k Kind) Offers(s Scale) bool {
+	switch s {
+	case Linear:
+		return true
+	case Log10:
+		return k == Line || k == Bar
+	case Percent:
+		return k == Bar || k == Stacked
+	}
+
+	return false
+}
 
 // Agg combines the values of the rows that share an X value and a series.
 type Agg uint8
@@ -79,7 +98,7 @@ const (
 // Enum strings of the stored form; the index is the value.
 var (
 	kindNames  = []string{"line", "bar", "stacked", "heatmap"}
-	scaleNames = []string{"linear", "log10"}
+	scaleNames = []string{"linear", "log10", "percent"}
 	aggNames   = []string{"sum", "avg", "min", "max", "count"}
 	orderNames = []string{"x-asc", "x-desc", "y-asc", "y-desc"}
 	heatNames  = []string{"min-avg-max", "percentiles"}

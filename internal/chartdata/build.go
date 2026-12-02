@@ -49,7 +49,7 @@ type Chart struct {
 	X       XInfo
 	Groups  []Group      // Band: in display order; Continuous: nil
 	XDomain chart.Domain // Continuous: data range; Band: [-0.5, len(Groups)-0.5]
-	YDomain chart.Domain // drawn values; Bar/Stacked include 0; Log10 positive only
+	YDomain chart.Domain // drawn values; Bar/Stacked include 0; Log10 positive only; Percent in [-1, 1]
 	HasY    bool         // false: no finite value to draw (message, no axes)
 	Series  []Series     // legend order (total, largest first); a heatmap's rows by Picks.Rows
 	Notes   []Note
@@ -76,6 +76,7 @@ type Group struct {
 	Label string  // ≤ MaxLabelBytes, clipped with "…"
 	Value float64 // X value for number/time groups; NaN for categories
 	Total float64 // across drawn series (Y order)
+	Abs   float64 // sum of the drawn series' absolute values: Percent's 100%
 }
 
 // Series is one drawn series.
@@ -889,6 +890,16 @@ func (b *builder) finish() *Chart {
 
 	if c.X.Class == Band {
 		c.XDomain = chart.Domain{Min: -0.5, Max: float64(len(c.Groups)) - 0.5}
+
+		for g := range c.Groups {
+			c.Groups[g].Abs = 0
+
+			for _, s := range c.Series {
+				if g < len(s.Values) && finite(s.Values[g]) {
+					c.Groups[g].Abs += math.Abs(s.Values[g])
+				}
+			}
+		}
 	} else {
 		c.XDomain = pointsXDomain(c.Series)
 	}
@@ -938,59 +949,59 @@ func (e *extent) add(v float64) {
 	}
 }
 
-// addStack adds the top and bottom of group g's stack, when it has a
-// value: positives stack up from 0, negatives down.
-func (e *extent) addStack(ss []Series, g int) {
-	up, down, has := 0.0, 0.0, false
-
-	for _, s := range ss {
-		switch v := s.Values[g]; {
-		case !finite(v):
-		case v > 0:
-			up, has = up+v, true
-		default:
-			down, has = down+v, true
-		}
-	}
-
-	if has {
-		e.add(up)
-		e.add(down)
-	}
-}
-
-// yDomain is the range of the drawn values: bars include 0, stacked bars
-// span their stacks.
+// yDomain is the range of the drawn values (BarValue): bars include 0,
+// stacked bars span their stacks, and shares stay within [-1, 1] when
+// rounding would take a full stack past 100%.
 func (b *builder) yDomain() (chart.Domain, bool) {
 	c := b.c
+	e := drawnExtent(c)
 
+	if !e.ok {
+		return chart.Domain{}, false
+	}
+
+	if (c.Kind == Bar || c.Kind == Stacked) && c.Scale != Log10 {
+		e.add(0)
+	}
+
+	if c.Scale == Percent {
+		e.lo, e.hi = max(e.lo, -1), min(e.hi, 1)
+	}
+
+	return chart.Domain{Min: e.lo, Max: e.hi}, true
+}
+
+// drawnExtent is the range of c's drawn values: stacked bars' segment
+// ends, Band values as BarValue draws them, Continuous points.
+func drawnExtent(c *Chart) extent {
 	var e extent
 
-	if c.Kind == Stacked {
-		for g := range c.Groups {
-			e.addStack(c.Series, g)
-		}
-	} else {
-		for _, s := range c.Series {
-			for _, v := range s.Values {
-				e.add(v)
-			}
+	switch {
+	case c.Kind == Stacked:
+		var segs []Segment
 
+		for g := range c.Groups {
+			segs, _ = c.Stack(g, segs)
+			for _, sg := range segs {
+				e.add(sg.Lo)
+				e.add(sg.Hi)
+			}
+		}
+	case c.X.Class == Band:
+		for k, s := range c.Series {
+			for g := range s.Values {
+				e.add(c.BarValue(k, g))
+			}
+		}
+	default:
+		for _, s := range c.Series {
 			for _, p := range s.Points {
 				e.add(p.Y)
 			}
 		}
 	}
 
-	if !e.ok {
-		return chart.Domain{}, false
-	}
-
-	if (c.Kind == Bar || c.Kind == Stacked) && c.Scale == Linear {
-		e.add(0)
-	}
-
-	return chart.Domain{Min: e.lo, Max: e.hi}, true
+	return e
 }
 
 // rowNotes are the notes on rows left out or not read.

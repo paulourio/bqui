@@ -37,6 +37,7 @@ var chartScales = []struct {
 }{
 	{chartdata.Linear, "Linear"},
 	{chartdata.Log10, "Log10"},
+	{chartdata.Percent, "100%"},
 }
 
 // chartHeats are the heatmap colour picker's items, in order, titled by
@@ -411,9 +412,10 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 	objc.Msg(t.More, "setEnabled:", has)
 }
 
-// rebuildScale fills the Scale picker: Linear or Log10, the latter not
-// offered for stacked bars or heatmaps, where the picker is disabled and
-// its tooltip says why.
+// rebuildScale fills the Scale picker: Linear, Log10 (lines and bars)
+// and 100% (bars and stacked bars); the scales a chart type does not
+// offer are disabled with a tooltip that says why. A heatmap offers only
+// Linear: there the picker is disabled and its tooltip says why.
 func (t *chartToolbar) rebuildScale(picks chartdata.Picks, has bool) {
 	why := scaleNotOffered(picks.Kind)
 	items := make([]appkit.MenuItem, 0, len(chartScales))
@@ -421,9 +423,16 @@ func (t *chartToolbar) rebuildScale(picks chartdata.Picks, has bool) {
 
 	for i, sc := range chartScales {
 		scale := sc.scale
-		items = append(items, appkit.MenuItem{Title: sc.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Scale = scale }) }})
+		off := !picks.Kind.Offers(scale)
+		it := appkit.MenuItem{Title: sc.title, Disabled: off, Run: func() { t.change(func(q *chartdata.Picks) { q.Scale = scale }) }}
 
-		if sc.scale == picks.Scale && why == "" {
+		if off {
+			it.ToolTip = scaleItemNotOffered(picks.Kind, scale)
+		}
+
+		items = append(items, it)
+
+		if sc.scale == picks.Scale && !off {
 			sel = i
 		}
 	}
@@ -439,15 +448,26 @@ func (t *chartToolbar) rebuildScale(picks chartdata.Picks, has bool) {
 	objc.Msg(t.Scale, "setToolTip:", objc.String(tip))
 }
 
-// scaleNotOffered is why a chart of kind k has no log scale ("" when it
-// has one).
+// scaleNotOffered is why a chart of kind k offers no scale but Linear
+// ("" when it offers another).
 func scaleNotOffered(k chartdata.Kind) string {
-	switch k {
-	case chartdata.Stacked:
+	if k == chartdata.Heatmap {
+		return "Other scales are not offered for heatmaps: the colour modes cover the spread."
+	}
+
+	return ""
+}
+
+// scaleItemNotOffered is the tooltip of scale s in the picker of a chart
+// of kind k that does not offer it.
+func scaleItemNotOffered(k chartdata.Kind, s chartdata.Scale) string {
+	switch {
+	case s == chartdata.Log10 && k == chartdata.Stacked:
 		return "A log scale is not offered for stacked bars: their segments add up from zero."
-	case chartdata.Heatmap:
-		return "A log scale is not offered for heatmaps: the colour modes cover the spread."
-	case chartdata.Line, chartdata.Bar:
+	case s == chartdata.Log10:
+		return "A log scale is not offered for heatmaps."
+	case s == chartdata.Percent:
+		return "100% is offered for bars and stacked bars."
 	}
 
 	return ""

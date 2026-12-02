@@ -210,7 +210,7 @@ func TestPicksSizeLimit(t *testing.T) {
 }
 
 func TestPicksValidateOptions(t *testing.T) {
-	for _, p := range []Picks{{Kind: 4}, {Scale: 2}, {Order: 4}, {Agg: 5}, {Heat: 2}} {
+	for _, p := range []Picks{{Kind: 4}, {Scale: 3}, {Order: 4}, {Agg: 5}, {Heat: 2}} {
 		if err := p.Validate(); !errors.Is(err, ErrBadPicks) {
 			t.Errorf("Validate(%+v) = %v", p, err)
 		}

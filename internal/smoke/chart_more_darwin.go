@@ -13,6 +13,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/ui"
@@ -37,6 +38,15 @@ type chartMoreResult struct {
 	StackRows, StackHovered  int // box rows; segments of the hovered group
 	StackBold, StackUnder    string
 	StackTotal, StackSum     string
+
+	// The same stacked bars at 100%: the Scale picker's title, the Y
+	// domain and axis format, and the hover of the first bar's top
+	// segment (its rows and shares, and the shares the chart computes).
+	PctTitle           string
+	PctDomain          [2]float64
+	PctPercentAxis     bool
+	PctRows, PctSegs   int
+	PctShares, PctWant []string
 
 	HeatCols, HeatRows   int
 	HeatRowNames         []string
@@ -120,6 +130,7 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 
 	for i, step := range []func() error{
 		func() error { return chartStacked(s, dir, &r) },
+		func() error { return chartPercent(s, dir, &r) },
 		func() error { return chartHeatmap(s, dir, &r) },
 		func() error { return chartLog(s, dir, &r) },
 		func() error { r.Copy = copyChartImage(s, dir); return nil },
@@ -246,6 +257,51 @@ func stackHover(s *ui.Shell, dir string, c *chartdata.Chart, r *chartMoreResult)
 
 	r.StackSum = c.FormatY(0, sum)
 	chartShots(s, dir, "pane-chart-hover-stacked", r.shot)
+}
+
+// chartPercent: the stacked bars of chartStacked at 100%. Hover the
+// middle of the first bar's top segment.
+func chartPercent(s *ui.Shell, dir string, r *chartMoreResult) error {
+	c, err := chartPick(s, chartdata.Picks{
+		Kind: chartdata.Stacked, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier", Scale: chartdata.Percent,
+	})
+	if err != nil {
+		return err
+	}
+
+	onMain(func() {
+		r.PctTitle = objc.GoString(objc.Msg(s.Chart.ScalePicker(), "titleOfSelectedItem"))
+		r.PctDomain = [2]float64{c.YDomain.Min, c.YDomain.Max}
+		r.PctPercentAxis = c.Scale == chartdata.Percent && c.AxisFormat() == numfmt.Percent()
+		renderChart(s)
+		chartShots(s, dir, "pane-chart-stacked-100", r.shot)
+
+		segs, total := c.Stack(0, nil)
+		if len(segs) == 0 {
+			return
+		}
+
+		top := segs[len(segs)-1] // the last positive segment is the top
+		for _, sg := range segs {
+			if sg.Lo >= 0 {
+				top = sg
+			}
+		}
+
+		h := hoverAt(s, s.Chart.BandPoint(0, (top.Lo+top.Hi)/2))
+		r.PctRows, r.PctSegs, r.PctShares = len(h.Rows), len(segs), h.Shares
+
+		for _, se := range h.Series {
+			if se >= 0 {
+				r.PctWant = append(r.PctWant, c.FormatShare(c.Share(se, 0)))
+			}
+		}
+
+		r.PctWant = append(r.PctWant, c.FormatShare(c.GroupShare(total, 0)))
+		chartShots(s, dir, "pane-chart-hover-stacked-100", r.shot)
+	})
+
+	return nil
 }
 
 // heatLegendWant is the legend a heatmap of c should show in mode m,
@@ -438,6 +494,12 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 		r.StackGroups, r.StackSeries, r.StackSegs, r.StackTiers, r.StackNeg, r.StackRects, r.StackWant,
 		r.StackRows, r.StackHovered, r.StackBold, r.StackUnder, r.StackTotal, r.StackSum)
 
+	rep.check("chart-stacked-100", r.PctTitle == "100%" && r.PctPercentAxis && r.PctDomain[0] >= -1 && r.PctDomain[1] <= 1 &&
+		r.PctDomain[0] < 0 && r.PctSegs > 0 && r.PctRows == r.PctSegs+1 && slices.Equal(r.PctShares, r.PctWant) &&
+		!slices.ContainsFunc(r.PctShares, func(s string) bool { return !strings.HasSuffix(s, "%") }),
+		"picker %q; percent axis %v, domain %v; box %d rows for %d segments; shares %q, want %q",
+		r.PctTitle, r.PctPercentAxis, r.PctDomain, r.PctRows, r.PctSegs, r.PctShares, r.PctWant)
+
 	h := r.HeatHover
 	rep.check("chart-heatmap", r.HeatCols == 5 && r.HeatRows == 3 && h.Active && h.Group == 2 && h.Row == 1 &&
 		len(h.Rows) == 1 && h.Names[0] == r.HeatWantName && h.Rows[0] == r.HeatWantValue && h.X == r.HeatWantX &&
@@ -459,8 +521,8 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 
 	on := r.ScaleOn
 	rep.check("chart-log", r.LogScale == chartdata.Log10 && slices.Contains(r.LogNotes, r.LogWant) && slices.Contains(r.LogBarNotes, r.LogWant) &&
-		on[chartdata.Line] && on[chartdata.Bar] && !on[chartdata.Stacked] && !on[chartdata.Heatmap] &&
-		strings.Contains(r.ScaleTips[chartdata.Stacked], "not offered") && strings.Contains(r.ScaleTips[chartdata.Heatmap], "not offered"),
+		on[chartdata.Line] && on[chartdata.Bar] && on[chartdata.Stacked] && !on[chartdata.Heatmap] &&
+		!strings.Contains(r.ScaleTips[chartdata.Stacked], "not offered") && strings.Contains(r.ScaleTips[chartdata.Heatmap], "not offered"),
 		"line scale %v, notes %q; bar notes %q (want %q in both); scale picker enabled %v, tips %q",
 		r.LogScale, r.LogNotes, r.LogBarNotes, r.LogWant, on, r.ScaleTips)
 

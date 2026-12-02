@@ -292,7 +292,7 @@ func (r *Resolved) resolveAxis(xType string) {
 		r.Notes = append(r.Notes, Note{NoteOrderFallback, "Sorted by X: Y order needs a category X"})
 	}
 
-	if p.Scale == Log10 && (p.Kind == Stacked || p.Kind == Heatmap) {
+	if !p.Kind.Offers(p.Scale) {
 		p.Scale = Linear // the toolbar does not offer it: no note
 	}
 }

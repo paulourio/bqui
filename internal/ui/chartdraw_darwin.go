@@ -499,14 +499,14 @@ func (p *ChartPane) drawLines(c *chartdata.Chart, l chartLayout) {
 	}
 }
 
-// drawBars fills each group's bars from zero, with a 1 px edge on fills
-// low in contrast.
+// drawBars fills each group's bars (shares on the Percent scale) from
+// zero, with a 1 px edge on fills low in contrast.
 func (p *ChartPane) drawBars(c *chartdata.Chart, l chartLayout) {
 	zero := l.yPos(math.Max(l.y.Scale.Domain.Min, math.Min(0, l.y.Scale.Domain.Max)))
 
 	for g := range l.bands.Shown {
 		for s := range c.Series {
-			v := c.Series[s].Values[g]
+			v := c.BarValue(s, g)
 			if math.IsNaN(v) {
 				continue
 			}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
@@ -99,8 +100,8 @@ func TestChartPaneStacked(t *testing.T) {
 		t.Fatalf("bold row %d (%q), want 0 (%q)", h.Bold, h.Names, c.Series[segs[top].Series].Name)
 	}
 
-	if last := len(h.Rows) - 1; h.Names[last] != chartTotal || h.Rows[last] != chartValue(c, total) || h.Series[last] != -1 {
-		t.Fatalf("last row %q = %q, want Total = %q", h.Names[last], h.Rows[last], chartValue(c, total))
+	if last := len(h.Rows) - 1; h.Names[last] != chartTotal || h.Rows[last] != c.FormatTotal(total) || h.Series[last] != -1 {
+		t.Fatalf("last row %q = %q, want Total = %q", h.Names[last], h.Rows[last], c.FormatTotal(total))
 	}
 
 	for i, k := range stackTopDown(segs, nil) {
@@ -110,10 +111,137 @@ func TestChartPaneStacked(t *testing.T) {
 	}
 }
 
+// 100% stacked bars of total by customer.name and tier: the axis runs
+// in percent, each hover row carries its share after its value, and the
+// Total row its own; grouped bars at 100% get a Total row too. Linear
+// stacked bars are the control: no shares.
+func TestChartPanePercent(t *testing.T) {
+	s := newChartShell(t)
+	p := s.Chart
+	picks := chartdata.Picks{
+		Kind: chartdata.Stacked, X: "customer.name", Y: []string{"total"}, Breakdown: "customer.tier", Scale: chartdata.Percent,
+	}
+	c := chartPicked(t, s, picks)
+
+	var (
+		h      ChartHover
+		segs   []chartdata.Segment
+		total  float64
+		title  string
+		domain chart.Domain
+	)
+
+	hoverTop := func() {
+		segs, total = c.Stack(0, nil)
+		top := stackTopDown(segs, nil)[0]
+		l := p.layout
+		x0, x1 := l.bands.Bar(0, 0)
+		p.MouseMoved(appkit.Point{X: l.plot.Origin.X + (x0+x1)/2, Y: l.yPos((segs[top].Lo + segs[top].Hi) / 2)})
+		h = p.Hover()
+	}
+
+	onMain(t, func() {
+		hoverTop()
+		title = objc.GoString(objc.Msg(p.ScalePicker(), "titleOfSelectedItem"))
+		domain = p.layout.y.Scale.Domain
+	})
+
+	if c.Scale != chartdata.Percent || title != "100%" || domain.Max > 1 || domain.Max < 0.99 {
+		t.Fatalf("scale %v, picker %q, axis %v", c.Scale, title, domain)
+	}
+
+	if !h.Active || len(h.Rows) != len(segs)+1 || len(h.Shares) != len(h.Rows) {
+		t.Fatalf("hover %+v over %d segments", h, len(segs))
+	}
+
+	for i, k := range stackTopDown(segs, nil) {
+		se := segs[k].Series
+		if h.Rows[i] != c.FormatAt(se, 0) || h.Shares[i] != c.FormatShare(c.Share(se, 0)) || !strings.HasSuffix(h.Shares[i], "%") {
+			t.Fatalf("row %d: %q %q, want %q %q", i, h.Rows[i], h.Shares[i], c.FormatAt(se, 0), c.FormatShare(c.Share(se, 0)))
+		}
+	}
+
+	last := len(h.Rows) - 1
+	if h.Names[last] != chartTotal || h.Rows[last] != c.FormatTotal(total) || h.Shares[last] != c.FormatShare(c.GroupShare(total, 0)) {
+		t.Fatalf("last row %q = %q %q, want Total = %q", h.Names[last], h.Rows[last], h.Shares[last], c.FormatTotal(total))
+	}
+
+	if w, _ := p.boxSize(h); h.Box.W != w || w <= p.shareWidth(h) {
+		t.Fatalf("box width %v, measured %v, shares %v", h.Box.W, w, p.shareWidth(h))
+	}
+
+	// Grouped bars at 100%: a row per series with its share, then Total.
+	var gen int
+
+	onMain(t, func() {
+		_, gen = p.Built()
+		q := picks
+		q.Kind = chartdata.Bar
+		p.SetPicks(q)
+	})
+	waitChart(t, "the 100% bars", func() bool { b, g := p.Built(); return g > gen && b != nil && p.Settled() })
+
+	onMain(t, func() {
+		c, _ = p.Built()
+		l := p.layout
+		x0, x1 := l.bands.Bar(0, 0)
+		p.MouseMoved(appkit.Point{X: l.plot.Origin.X + (x0+x1)/2, Y: l.plot.Origin.Y + l.plot.Size.Height - 2})
+		h = p.Hover()
+	})
+
+	if c.Kind != chartdata.Bar || len(h.Rows) != len(c.Series)+1 || len(h.Shares) != len(h.Rows) || h.Names[len(h.Names)-1] != chartTotal {
+		t.Fatalf("bars: %d series, hover %+v", len(c.Series), h)
+	}
+
+	for s := range c.Series {
+		if h.Shares[s] != c.FormatShare(c.Share(s, 0)) {
+			t.Fatalf("bar row %d: share %q, want %q", s, h.Shares[s], c.FormatShare(c.Share(s, 0)))
+		}
+	}
+
+	// The control: linear stacked bars show no shares.
+	onMain(t, func() {
+		_, gen = p.Built()
+		q := picks
+		q.Scale = chartdata.Linear
+		p.SetPicks(q)
+	})
+	waitChart(t, "the linear stacked bars", func() bool { b, g := p.Built(); return g > gen && b != nil && p.Settled() })
+
+	onMain(t, func() {
+		c, _ = p.Built()
+		hoverTop()
+	})
+
+	if c.Scale != chartdata.Linear || h.Shares != nil || h.Names[len(h.Names)-1] != chartTotal {
+		t.Fatalf("linear: scale %v, shares %q, names %q", c.Scale, h.Shares, h.Names)
+	}
+}
+
 // A box cut to the plot's height keeps its Total and the bold row: 12
 // stacked segments in a 180 pt plot, hovered on each segment in turn.
 func TestCapRowsKeepsBoldAndTotal(t *testing.T) {
 	const segments = 12
+
+	// Shares stay with their rows ("+N more" rows have none).
+	sh := ChartHover{Tail: 1, Bold: 5}
+	for i := range segments {
+		sh.Names, sh.Rows, sh.Series = append(sh.Names, fmt.Sprintf("s%d", i)), append(sh.Rows, "1"), append(sh.Series, i)
+		sh.Shares = append(sh.Shares, fmt.Sprintf("%d%%", i))
+	}
+
+	sh.Names, sh.Rows, sh.Series, sh.Shares = append(sh.Names, chartTotal), append(sh.Rows, "12"), append(sh.Series, -1), append(sh.Shares, "100%")
+
+	cut := capRows(sh, 180)
+	if len(cut.Shares) != len(cut.Rows) || cut.Shares[cut.Bold] != "5%" || cut.Shares[len(cut.Shares)-1] != "100%" {
+		t.Fatalf("shares %q of rows %q", cut.Shares, cut.Names)
+	}
+
+	for i := range cut.Rows {
+		if cut.moreRow(i) != (cut.Shares[i] == "") {
+			t.Fatalf("row %d %q: share %q", i, cut.Names[i], cut.Shares[i])
+		}
+	}
 
 	for bold := range segments {
 		h := ChartHover{Tail: 1, Bold: bold}
@@ -322,8 +450,9 @@ func TestChartPaneHeatmap(t *testing.T) {
 }
 
 // Log10 on a line of totals, one of them zero: the axis is logarithmic
-// and the note counts the zero (bars too, below); the Scale picker is disabled for stacked bars and heatmaps, which draw
-// on a linear scale.
+// and the note counts the zero (bars too, below). Stacked bars and
+// heatmaps draw on a linear scale; the Scale picker stays enabled for
+// stacked bars (100%) and is disabled for heatmaps.
 func TestChartPaneLog10(t *testing.T) {
 	s := newChartShell(t)
 	p := s.Chart
@@ -385,8 +514,9 @@ func TestChartPaneLog10(t *testing.T) {
 			skips = slices.Contains(p.Notes(), "Log scale skips 1 zero or negative value")
 		})
 
-		want := kind == chartdata.Bar // the control: bars keep log10
-		if pickOn != want || (scale == chartdata.Log10) != want || (title == "Log10") != want {
+		want := kind == chartdata.Bar       // the control: bars keep log10
+		offers := kind != chartdata.Heatmap // stacked bars still offer 100%
+		if pickOn != offers || (scale == chartdata.Log10) != want || (title == "Log10") != want {
 			t.Fatalf("%v: picker enabled %v, title %q, scale %v", kind, pickOn, title, scale)
 		}
 
@@ -394,7 +524,7 @@ func TestChartPaneLog10(t *testing.T) {
 			t.Fatalf("%v: log note %v (%q)", kind, skips, p.Notes())
 		}
 
-		if !want && !strings.Contains(tip, "not offered") {
+		if !offers && !strings.Contains(tip, "not offered") {
 			t.Fatalf("%v: tooltip %q", kind, tip)
 		}
 	}
@@ -669,7 +799,7 @@ func TestChartToolbarOverflow(t *testing.T) {
 		t.Fatalf("order after the ⋯ submenu: %v", order)
 	}
 
-	// Stacked bars: Scale in "⋯" is disabled and says why, as in the row.
+	// A heatmap: Scale in "⋯" is disabled and says why, as in the row.
 	var (
 		gen       int
 		scaleOn   bool
@@ -680,10 +810,10 @@ func TestChartToolbarOverflow(t *testing.T) {
 	onMain(t, func() {
 		_, gen = p.Built()
 		q := *p.Picks()
-		q.Kind = chartdata.Stacked
+		q.Kind = chartdata.Heatmap
 		p.SetPicks(q)
 	})
-	waitChart(t, "the stacked bars", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+	waitChart(t, "the heatmap", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
 
 	onMain(t, func() {
 		layoutShell(s)
@@ -697,7 +827,7 @@ func TestChartToolbarOverflow(t *testing.T) {
 			}
 		}
 
-		want = scaleNotOffered(chartdata.Stacked)
+		want = scaleNotOffered(chartdata.Heatmap)
 	})
 
 	if !found || scaleOn || tip != want {

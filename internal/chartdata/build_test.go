@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -438,6 +439,86 @@ func TestBuildStackedDomain(t *testing.T) {
 	pos := memGrid(fields("k:STRING", "a:FLOAT64"), [][]any{{"p", 3.0}, {"q", 4.0}})
 	if c := build(t, pos, Picks{Kind: Bar, X: "k", Y: []string{"a"}}); c.YDomain != (chart.Domain{Min: 0, Max: 4}) {
 		t.Fatalf("bar domain %v, want it to include 0", c.YDomain)
+	}
+}
+
+// On the Percent scale each value is its share of its group's absolute
+// total: shares stack to 100% (a negative one down from zero), the
+// total keeps data units, and a group of zeros draws nothing above 0.
+func TestBuildPercent(t *testing.T) {
+	g := memGrid(fields("k:STRING", "a:FLOAT64", "b:FLOAT64"), [][]any{
+		{"p", 3.0, 1.0}, {"q", 1.0, nil}, {"r", -1.0, 3.0}, {"s", 0.0, 0.0},
+	})
+
+	c := build(t, g, Picks{Kind: Stacked, X: "k", Y: []string{"a", "b"}, Scale: Percent})
+	if c.Scale != Percent || !slices.Equal(names(c), []string{"a", "b"}) || !slices.Equal(labels(c), []string{"p", "q", "r", "s"}) {
+		t.Fatalf("scale %v, series %q, groups %q", c.Scale, names(c), labels(c))
+	}
+
+	abs := []float64{4, 1, 4, 0}
+	for g, want := range abs {
+		if c.Groups[g].Abs != want {
+			t.Fatalf("group %d: Abs %v, want %v", g, c.Groups[g].Abs, want)
+		}
+	}
+
+	shares := [][]float64{{0.75, 1, -0.25, 0}, {0.25, math.NaN(), 0.75, 0}}
+	for s, want := range shares {
+		var got []float64
+		for g := range c.Groups {
+			got = append(got, c.Share(s, g))
+
+			if !sameFloats([]float64{c.BarValue(s, g)}, []float64{c.Share(s, g)}) {
+				t.Fatalf("series %d group %d: BarValue %v, Share %v", s, g, c.BarValue(s, g), c.Share(s, g))
+			}
+		}
+
+		if !sameFloats(got, want) {
+			t.Fatalf("series %d: shares %v, want %v", s, got, want)
+		}
+	}
+
+	segs, total := c.Stack(0, nil)
+	if !reflect.DeepEqual(segs, []Segment{{0, 0, 0.75}, {1, 0.75, 1}}) || total != 4 || c.GroupShare(total, 0) != 1 {
+		t.Fatalf("Stack(p) = %v, total %v", segs, total)
+	}
+
+	segs, total = c.Stack(2, nil)
+	if !reflect.DeepEqual(segs, []Segment{{0, -0.25, 0}, {1, 0, 0.75}}) || total != 2 || c.GroupShare(total, 2) != 0.5 {
+		t.Fatalf("Stack(r) = %v, total %v", segs, total)
+	}
+
+	if c.YDomain != (chart.Domain{Min: -0.25, Max: 1}) || c.AxisFormat() != numfmt.Percent() {
+		t.Fatalf("domain %v, axis format %v", c.YDomain, c.AxisFormat())
+	}
+
+	if got := c.FormatShare(c.Share(0, 0)); got != "75%" || c.FormatShare(math.NaN()) != "—" || c.FormatTotal(total) != "2" {
+		t.Fatalf("FormatShare = %q, FormatTotal = %q", got, c.FormatTotal(total))
+	}
+
+	// Grouped bars: the tallest share sets the top, zero stays in.
+	bars := build(t, g, Picks{Kind: Bar, X: "k", Y: []string{"a", "b"}, Scale: Percent})
+	if bars.YDomain != (chart.Domain{Min: -0.25, Max: 1}) || bars.BarValue(1, 2) != 0.75 {
+		t.Fatalf("bars: domain %v, BarValue %v", bars.YDomain, bars.BarValue(1, 2))
+	}
+
+	// The control: on a linear scale bars draw their values.
+	lin := build(t, g, Picks{Kind: Stacked, X: "k", Y: []string{"a", "b"}})
+	if lin.BarValue(0, 0) != 3 || lin.YDomain != (chart.Domain{Min: -1, Max: 4}) || lin.AxisFormat() == numfmt.Percent() {
+		t.Fatalf("linear: BarValue %v, domain %v", lin.BarValue(0, 0), lin.YDomain)
+	}
+}
+
+// Shares that add up past 1 in float64 keep the axis at 100%.
+func TestBuildPercentStaysWithin100(t *testing.T) {
+	rows := [][]any{
+		{"a", 0.1, 0.2, 0.7}, {"b", 1.0 / 3, 1.0 / 3, 1.0 / 3}, {"c", 0.3, 0.6, 0.1}, {"d", 1e-9, 7.0, 1e300},
+	}
+	g := memGrid(fields("k:STRING", "x:FLOAT64", "y:FLOAT64", "z:FLOAT64"), rows)
+
+	c := build(t, g, Picks{Kind: Stacked, X: "k", Y: []string{"x", "y", "z"}, Scale: Percent})
+	if c.YDomain.Min != 0 || c.YDomain.Max > 1 || c.YDomain.Max < 1-1e-12 {
+		t.Fatalf("domain %v", c.YDomain)
 	}
 }
 
