@@ -2,8 +2,11 @@ package sqlorder
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/goccy/go-googlesql"
 	"github.com/paulourio/bqlang"
@@ -13,6 +16,57 @@ import (
 // MaxSQLBytes bounds the SQL that Analyze and Plan parse; longer SQL is
 // "not sure" and gets no edit.
 const MaxSQLBytes = 1 << 20
+
+const (
+	// gcNudgeCalls and gcNudgeBytes trigger a non-blocking runtime.GC() so
+	// go-googlesql finalizers reclaim C++ ParserOutput arenas inside WASM
+	// linear memory before base.MemoryGrow doubles the heap.
+	gcNudgeCalls = 64
+	gcNudgeBytes = 4 << 20
+)
+
+var (
+	parserOptsOnce sync.Once
+	parserOpts     *googlesql.ParserOptions
+
+	parseCalls atomic.Uint64
+	parseBytes atomic.Int64
+	gcPending  atomic.Bool
+)
+
+// defaultParserOptions returns a process-wide read-only ParserOptions built
+// once via bqlang.DefaultParserOptions (which uses arena-free options safe to
+// reuse across parses), avoiding 168 WASM RPCs per parse.
+func defaultParserOptions() *googlesql.ParserOptions {
+	parserOptsOnce.Do(func() {
+		parserOpts = bqlang.DefaultParserOptions()
+	})
+
+	return parserOpts
+}
+
+func maybeNudgeGC(sqlLen int) {
+	calls := parseCalls.Add(1)
+	bytes := parseBytes.Add(int64(sqlLen))
+
+	if calls%gcNudgeCalls != 0 && bytes < gcNudgeBytes {
+		return
+	}
+
+	if bytes >= gcNudgeBytes {
+		parseBytes.Store(0)
+	}
+
+	if !gcPending.CompareAndSwap(false, true) {
+		return
+	}
+
+	go func() {
+		defer gcPending.Store(false)
+
+		runtime.GC()
+	}()
+}
 
 // RefusalError says why a query gets no ORDER BY edit; Reason completes
 // "Query not changed: …".
@@ -52,7 +106,8 @@ func parseLast(sql string) (*lastQuery, error) {
 		return nil, errTemplate
 	}
 
-	out, err := googlesql.ParseScript(sql, bqlang.DefaultParserOptions(), nil)
+	out, err := googlesql.ParseScript(sql, defaultParserOptions(), nil)
+	maybeNudgeGC(len(sql))
 	if err != nil {
 		return nil, errParse
 	}
