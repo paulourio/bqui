@@ -13,10 +13,11 @@ import (
 // Font families, [ui.editor] and [ui.results] font_family in the user file.
 // The editor gets the family's name with its other options (the page falls
 // back to Fira Code); the App resolves the results' family once per reread
-// and gives it to every window's results grid, JSON view and table preview,
-// and to the results windows. The Settings window's lists come from a scan
-// of the installed families (appkit.ScanFontFamilies), started after the
-// first window opens and again whenever Settings opens.
+// and gives it to every window's results grid, JSON view, table preview and
+// row inspector values, and to the results windows. The Settings window's
+// lists come from a scan of the installed families
+// (appkit.ScanFontFamilies), started after the first window opens and again
+// whenever Settings opens.
 
 // appFonts is the resolved font_family of the user file.
 type appFonts struct {
@@ -44,10 +45,12 @@ func (a *App) applyFontFamilies() {
 	for _, s := range a.windows {
 		s.applyZoomPane(app.ZoomResults)
 		s.applyZoomPane(app.ZoomPreview)
+		s.Inspector.rows.setFontFamily(a.fonts.results)
 	}
 
 	for _, w := range a.results {
 		w.applyZoom()
+		w.drawer.rows.setFontFamily(a.fonts.results)
 	}
 }
 

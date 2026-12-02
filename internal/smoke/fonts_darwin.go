@@ -15,6 +15,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/settings"
 	"github.com/paulourio/bqui/internal/ui"
 )
@@ -32,6 +33,7 @@ const (
 // a results cell, the results row, and the editor.
 type fontsShown struct {
 	Results, JSON, Preview string // the tables' families
+	Inspector              string // the inspector's row value cell
 	Cell                   string // a results cell's font family
 	RowHeight, LineHeight  float64
 	Editor                 string // Monaco's fontFamily option
@@ -195,6 +197,10 @@ func fontsMeasure(s *ui.Shell, editor string) fontsShown {
 			Bar:        s.Message().Text,
 		}
 
+		// A one-field row in the inspector: its value cell.
+		s.Inspector.ShowRow([]results.Field{{Name: "n", Type: "INT64"}}, []any{int64(42)}, 0, "")
+		z.Inspector = s.Inspector.ValueFontFamily(0)
+
 		if objc.Send[int64](t.View, "numberOfRows") > 0 && objc.Send[int64](t.View, "numberOfColumns") > 1 {
 			cell := objc.Msg(t.View, "viewAtColumn:row:makeIfNecessary:", int64(1), int64(0), true)
 			font := objc.Msg(objc.Msg(cell, "textField"), "font")
@@ -247,9 +253,9 @@ func fontsChecks(rep *Report, r fontsResult) {
 
 	set := r.Set
 	rep.check("fonts-results", set.Results == fontsMono && set.JSON == fontsMono && set.Preview == fontsMono &&
-		set.Cell == fontsMono && set.RowHeight >= math.Ceil(set.LineHeight),
-		"results %q, JSON %q, preview %q, cell %q, row %v for a %v line", set.Results, set.JSON, set.Preview,
-		set.Cell, set.RowHeight, set.LineHeight)
+		set.Cell == fontsMono && set.Inspector == fontsMono && set.RowHeight >= math.Ceil(set.LineHeight),
+		"results %q, JSON %q, preview %q, cell %q, inspector value %q, row %v for a %v line", set.Results, set.JSON,
+		set.Preview, set.Cell, set.Inspector, set.RowHeight, set.LineHeight)
 
 	rep.check("fonts-editor", strings.HasPrefix(set.Editor, `"`+fontsMono+`"`) && strings.Contains(set.Editor, "bqui mono") &&
 		strings.Contains(set.EditorText, fontsMono),
@@ -265,8 +271,9 @@ func fontsChecks(rep *Report, r fontsResult) {
 		"results %q (cell %q), status %q, editor %q", m.Results, m.Cell, m.Bar, m.Editor)
 
 	b := r.Back
-	rep.check("fonts-default", b.Results == "" && b.JSON == "" && b.Preview == "" && strings.HasPrefix(b.Editor, `"bqui mono"`),
-		"results %q, JSON %q, editor %q", b.Results, b.JSON, b.Editor)
+	rep.check("fonts-default", b.Results == "" && b.JSON == "" && b.Preview == "" && b.Inspector != fontsMono &&
+		b.Inspector != "" && strings.HasPrefix(b.Editor, `"bqui mono"`),
+		"results %q, JSON %q, inspector value %q, editor %q", b.Results, b.JSON, b.Inspector, b.Editor)
 
 	res, ed := r.PickerResults, r.PickerEditor
 	rep.check("fonts-pickers", len(res) > 1 && res[0] == "Default (System)" && slices.Contains(res, fontsMono) &&

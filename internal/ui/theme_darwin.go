@@ -45,6 +45,7 @@ func (s *Shell) applyTheme(t *theme.Theme) {
 	s.Runs.Table.SetRowHeight(h)
 	// The editor, results and preview: the theme's sizes at their zoom.
 	s.applyZoom()
+	s.Inspector.rows.setFontFamily(s.fonts.results)
 
 	s.restyle()
 }

@@ -494,6 +494,7 @@ func (w *ResultsWindow) restyle() {
 // colors.
 func (w *ResultsWindow) applyTheme() {
 	w.applyZoom()
+	w.drawer.rows.setFontFamily(w.app.fonts.results)
 	w.restyle()
 }
 

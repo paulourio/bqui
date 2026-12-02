@@ -238,6 +238,101 @@ func TestFamilyNamesBound(t *testing.T) {
 	})
 }
 
+// dataSrc is a flat outline whose "value" column holds a value (Data and
+// Mono, as the inspector's values), a NULL (Data and Italic) and a
+// summary (neither).
+type dataSrc struct{}
+
+func (dataSrc) Children(parent uint64) []uint64 {
+	if parent != 0 {
+		return nil
+	}
+
+	return []uint64{1, 2, 3}
+}
+
+func (dataSrc) Expandable(uint64) bool  { return false }
+func (dataSrc) Cell(uint64) OutlineCell { return OutlineCell{Title: "name"} }
+func (dataSrc) CellText(item uint64, _ string) CellText {
+	switch item {
+	case 1:
+		return CellText{Text: strings.Repeat("W", 30), Mono: true, Data: true}
+	case 2:
+		return CellText{Text: "null", Italic: true, Data: true}
+	default:
+		return CellText{Text: "{2 fields}"}
+	}
+}
+
+// An outline draws and measures its Data cells in its data family, keeps
+// other cells in the interface font, and goes back to the Mono font with
+// "".
+func TestOutlineDataFamily(t *testing.T) {
+	onMain(t, func() {
+		o := NewOutline(dataSrc{}, OutlineOptions{Columns: []Column{
+			{ID: "name", Title: "Name", Width: 60},
+			{ID: "value", Title: "Value", Width: 100},
+		}})
+		o.Reload(0)
+
+		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+		cellFont := func(row int64) objc.ID {
+			cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", int64(1), row, true)
+
+			return objc.Msg(objc.Msg(cell, "textField"), "font")
+		}
+
+		monoWidth, monoFamily := o.ContentWidths()["value"], fontFamilyName(cellFont(0))
+
+		o.SetDataFamily("Menlo")
+
+		if fam := fontFamilyName(cellFont(0)); fam != "Menlo" {
+			t.Errorf("value cell in %s, want Menlo", fam)
+		}
+
+		if f := cellFont(1); fontFamilyName(f) != "Menlo" || objc.Send[uint64](fm, "traitsOfFont:", f)&italicFontMask == 0 {
+			t.Errorf("NULL cell in %s (italic %v), want Menlo italic", fontFamilyName(f), objc.Send[uint64](fm, "traitsOfFont:", f)&italicFontMask != 0)
+		}
+
+		if fam := fontFamilyName(cellFont(2)); fam == "Menlo" {
+			t.Error("the summary cell (no Data) is in Menlo, want the interface font")
+		}
+
+		if w := o.ContentWidths()["value"]; w == monoWidth {
+			t.Errorf("the value column measures %v in Menlo, as in %s", w, monoFamily)
+		}
+
+		o.SetDataFamily("")
+
+		if fam := fontFamilyName(cellFont(0)); fam != monoFamily {
+			t.Errorf("after SetDataFamily(\"\") the value cell is in %s, want %s", fam, monoFamily)
+		}
+	})
+}
+
+// A text view draws in its family when the family is monospaced, and in
+// the system's monospaced font otherwise, so JSON lines stay aligned.
+func TestTextViewFontFamily(t *testing.T) {
+	onMain(t, func() {
+		tv := NewTextView()
+		sysMono := fontFamilyName(monoTextFont())
+
+		for _, c := range []struct{ family, want string }{
+			{"", sysMono},
+			{monoFamily, monoFamily},
+			{tnumFamily, sysMono}, // proportional: keeps the monospaced font
+		} {
+			tv.SetFontFamily(c.family)
+			tv.SetSpans([]Span{{Text: `{"a": 1}`}})
+
+			font := objc.Msg(objc.Msg(tv.View, "textStorage"), "attribute:atIndex:effectiveRange:", objc.String("NSFont"), uint64(0), objc.Nil)
+			if got := fontFamilyName(font); got != c.want {
+				t.Errorf("family %q: text in %s, want %s", c.family, got, c.want)
+			}
+		}
+	})
+}
+
 // glyphSrc fills every cell with text that reaches the cap height and the
 // descender, and that would wrap in a 300pt column at 32 points.
 type glyphSrc struct{}

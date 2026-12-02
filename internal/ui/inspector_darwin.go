@@ -298,6 +298,10 @@ func (p *InspectorPane) showRowHeading() {
 // ValueRows reports visible value-tree rows and the selected path (smoke).
 func (p *InspectorPane) ValueRows() (int64, string) { return p.rows.ValueRows() }
 
+// ValueFontFamily is the font family of the value tree's value cell in
+// row ("" without one; smoke).
+func (p *InspectorPane) ValueFontFamily(row int64) string { return p.rows.valueFontFamily(row) }
+
 // insertPath is the value tree's Insert Path in Editor action (nil
 // without a window, as for panes built on their own in tests).
 func (s *Shell) insertPath() func(string) {
@@ -384,6 +388,9 @@ func (s *valueSource) CellText(item uint64, column string) appkit.CellText {
 			Wrap:      true,
 			CharWrap:  needsCharWrap(n.Display),
 			Mono:      !n.Null && len(n.Children) == 0,
+			// A value or NULL, drawn in the results font when one is set;
+			// a record's or array's summary keeps the interface font.
+			Data: len(n.Children) == 0,
 		}
 	case "type":
 		return appkit.CellText{Text: n.Type, Secondary: true, Wrap: true, CharWrap: needsCharWrap(n.Type)}

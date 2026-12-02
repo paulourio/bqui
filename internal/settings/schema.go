@@ -180,7 +180,7 @@ var coreUISettings = []Setting{
 		UserOnly: true, Max: new(float64(maxSuggestDelay)), convert: intRange(0, maxSuggestDelay),
 	},
 	fontFamilySetting(ResultsFontFamily, "Font Family",
-		"Font family of query data: the results grid, the JSON view and table previews. "+
+		"Font family of query data: the results grid, the JSON view, table previews and the inspector's row values. "+
 			"The Settings list offers the families whose digits have one width, so numbers line up. "+
 			"A family that is not installed falls back to the system font, with a warning. "+
 			"A family whose digits vary is used, with a warning that numbers may not line up.",

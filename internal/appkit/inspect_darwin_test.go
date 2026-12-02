@@ -370,7 +370,7 @@ func TestOutlineCellsAndOptions(t *testing.T) {
 		o.Reload(0)
 		o.InvalidateRowHeights()
 
-		rightCell := textCell(o.View, CellText{Text: "42", Right: true}, true)
+		rightCell := textCell(o.View, CellText{Text: "42", Right: true}, true, "")
 		if got := objc.Send[int64](objc.Msg(rightCell, "textField"), "alignment"); got != TextAlignmentRight {
 			t.Errorf("Outline right-aligned cell alignment = %d, want %d", got, TextAlignmentRight)
 		}
