@@ -35,7 +35,8 @@ type imageCopy struct {
 	Status    string
 	Err       string
 	pngBytes  int
-	clobbered string // text found instead, from another app or smoke
+	clobbered string      // text found instead, from another app or smoke
+	img       image.Image // the decoded PNG (nil: none)
 }
 
 // copyImageVia presses button (main thread), which copies view's want
@@ -43,26 +44,42 @@ type imageCopy struct {
 // artifact (a file name) in dir. canvas is the view whose context menu
 // offers Copy Image.
 func copyImageVia(s *ui.Shell, dir, artifact string, button, view, canvas objc.ID, want appkit.Size) imageCopy {
-	var (
-		r      imageCopy
-		before int64
-	)
+	var r imageCopy
 
 	onMain(func() {
 		r.Enabled = objc.Send[bool](button, "isEnabled")
 		r.Dark = appearanceDark(view)
 		r.Menu = enabledTitles(appkit.CanvasMenu(canvas, appkit.Point{X: 20, Y: 20}))
-		scale := 2.0
+		r.Want = wantPixels(view, want)
+	})
 
-		if w := objc.Msg(view, "window"); w != objc.Nil {
-			scale = objc.Send[float64](w, "backingScaleFactor")
-		}
+	pasteImage(s, dir, artifact, &r, func() { objc.Msg(button, "performClick:", objc.Nil) })
 
-		r.Want = image.Pt(int(math.Ceil(want.Width*scale)), int(math.Ceil(want.Height*scale)))
+	return r
+}
 
+// wantPixels is size points of view in pixels at its window's scale.
+// Main thread.
+func wantPixels(view objc.ID, size appkit.Size) image.Point {
+	scale := 2.0
+
+	if w := objc.Msg(view, "window"); w != objc.Nil {
+		scale = objc.Send[float64](w, "backingScaleFactor")
+	}
+
+	return image.Pt(int(math.Ceil(size.Width*scale)), int(math.Ceil(size.Height*scale)))
+}
+
+// pasteImage runs copyFn on the main thread over a marker on the
+// pasteboard, waits for the PNG it puts there, saves it as artifact in
+// dir and fills r with what it holds.
+func pasteImage(s *ui.Shell, dir, artifact string, r *imageCopy, copyFn func()) {
+	var before int64
+
+	onMain(func() {
 		appkit.CopyToPasteboard("-before-image-copy-")
 		before = appkit.PasteboardChanges()
-		objc.Msg(button, "performClick:", objc.Nil)
+		copyFn()
 	})
 
 	var pngData []byte
@@ -91,7 +108,7 @@ func copyImageVia(s *ui.Shell, dir, artifact string, button, view, canvas objc.I
 			r.Err += fmt.Sprintf(" (text %.40q: another copy replaced it)", r.clobbered)
 		}
 
-		return r
+		return
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, artifact), pngData, 0o600); err != nil {
@@ -102,14 +119,13 @@ func copyImageVia(s *ui.Shell, dir, artifact string, button, view, canvas objc.I
 	if err != nil {
 		r.Err = "decode PNG: " + err.Error()
 
-		return r
+		return
 	}
 
+	r.img = m
 	r.Got = m.Bounds().Size()
 	r.Colors = gridColors(m, 16)
 	r.CornerLum = luminance(m, m.Bounds().Min.X+1, m.Bounds().Min.Y+1)
-
-	return r
 }
 
 // ok reports whether the copy is the view drawn whole, at its scale,
