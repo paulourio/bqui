@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -71,4 +73,60 @@ func TestLineIndent(t *testing.T) {
 			t.Errorf("%+v: %q, want %q", c.o, got, c.want)
 		}
 	}
+}
+
+// TestRunTexts: the texts a sort edit may meet are newest first, keep the
+// run's SQL last, hold each text once and stay within maxRunTexts.
+func TestRunTexts(t *testing.T) {
+	er := &editorRun{sql: "q"}
+
+	if got := runTexts(er); !slices.Equal(got, []string{"q"}) {
+		t.Errorf("fresh run %q", got)
+	}
+
+	noteRunText(er, "a")
+	noteRunText(er, "b")
+	noteRunText(er, "a") // an undo back to a, then the same edit again
+
+	if got := runTexts(er); !slices.Equal(got, []string{"a", "b", "q"}) {
+		t.Errorf("after a, b, a: %q", got)
+	}
+
+	for i := range 20 {
+		noteRunText(er, strconv.Itoa(i))
+	}
+
+	if got := runTexts(er); len(got) != maxRunTexts || got[0] != "19" || got[len(got)-1] != "q" {
+		t.Errorf("bounded: %q", got)
+	}
+}
+
+// TestSortEditJobsMode: under sort-jobs a sort on this Mac leaves the
+// query alone and a sort job edits it.
+func TestSortEditJobsMode(t *testing.T) {
+	s, _, _ := newSortShell(t)
+
+	onMain(t, func() {
+		p := s.Results
+		col := p.cols[p.ColumnIndex("order_id")]
+
+		s.sortEdits.mode = app.SortEditsJobs
+		s.editorRun = &editorRun{id: p.Current().Snapshot().ID, doc: s.Workspace.DocKey(), placed: true, sql: "SELECT order_id FROM t"}
+
+		s.editQueryForSort(col, true, false)
+
+		if s.sortEdits.busy {
+			t.Error("a sort on this Mac started an edit under sort-jobs")
+		}
+
+		s.editQueryForSort(col, true, true)
+
+		if !s.sortEdits.busy {
+			t.Error("a sort job did not start an edit under sort-jobs")
+		}
+	})
+
+	// Let the edit end (the planner posts back) before the Shell goes.
+	pumpUntil(t, func() bool { return !s.sortEdits.busy })
+	onMain(t, func() { s.editorRun, s.sortEdits.mode = nil, app.SortEditsAlways })
 }

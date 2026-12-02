@@ -15,11 +15,11 @@ const editsTimeout = 5 * time.Second
 // errNoAnswer is the reason given when the page does not answer.
 const errNoAnswer = "the editor did not answer"
 
-// ApplyEdits applies edits to document doc as one undo step, only while
-// its text is still at version (Monaco's version id, as RunRequest
-// carries it). done runs once on the main thread with the page's answer,
-// or with OK false after editsTimeout. Main thread.
-func (p *EditorPane) ApplyEdits(doc string, version int, edits []editor.TextEdit, done func(editor.EditsApplied)) {
+// ApplyEdits applies to document doc, as one undo step, the edits of the
+// first candidate whose text the document still holds (editor.ApplyEdits).
+// done runs once on the main thread with the page's answer, or with OK
+// false after editsTimeout. Main thread.
+func (p *EditorPane) ApplyEdits(doc string, cands []editor.Candidate, done func(editor.EditsApplied)) {
 	p.editsSeq++
 	id := p.editsSeq
 
@@ -34,7 +34,7 @@ func (p *EditorPane) ApplyEdits(doc string, version int, edits []editor.TextEdit
 		p.opts.Post(func() { p.editsAnswered(editor.EditsApplied{ID: id, Reason: errNoAnswer}) })
 	})
 
-	if err := p.Bridge.SendApp("applyEdits", editor.ApplyEdits{ID: id, Doc: doc, Version: version, Edits: edits}); err != nil {
+	if err := p.Bridge.SendApp("applyEdits", editor.ApplyEdits{ID: id, Doc: doc, Candidates: cands}); err != nil {
 		p.editsAnswered(editor.EditsApplied{ID: id, Reason: err.Error()})
 	}
 }

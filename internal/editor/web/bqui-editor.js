@@ -580,30 +580,36 @@
         break;
       }
       case 'applyEdits': {
-        // p: { id, doc, version, edits: [{ range: LSP range, text }] }
-        // (editor.ApplyEdits). Applied as one undo step, and only to the
-        // text they were planned on; answered with editsApplied.
+        // p: { id, doc, candidates: [{ range, text, edits: [{ range, text }] }] }
+        // (editor.ApplyEdits; LSP ranges). Applies, as one undo step, the
+        // edits of the first candidate whose text the document holds at
+        // its range; answered with editsApplied.
         var amodel = ed.getModel();
-        var reply = { id: p.id, ok: false, version: amodel.getVersionId() };
+        var reply = { id: p.id, ok: false, candidate: -1 };
+        var lspRange = function (r) {
+          return new monaco.Range(r.start.line + 1, r.start.character + 1, r.end.line + 1, r.end.character + 1);
+        };
         if (p.doc !== state.doc) {
           reply.reason = 'another query is open';
         } else if (ed.getOption(monaco.editor.EditorOption.readOnly)) {
           reply.reason = 'the editor is read-only';
-        } else if (amodel.getVersionId() !== p.version) {
-          reply.reason = 'it was edited after the run';
         } else {
-          var ops = (p.edits || []).map(function (e) {
-            return {
-              range: new monaco.Range(e.range.start.line + 1, e.range.start.character + 1,
-                e.range.end.line + 1, e.range.end.character + 1),
-              text: e.text, forceMoveMarkers: true
-            };
-          });
-          ed.pushUndoStop();
-          ed.executeEdits('bquiSort', ops);
-          ed.pushUndoStop();
-          reply.ok = true;
-          reply.version = amodel.getVersionId();
+          var cands = p.candidates || [];
+          for (var ci = 0; ci < cands.length; ci++) {
+            if (amodel.getValueInRange(lspRange(cands[ci].range)) === cands[ci].text) break;
+          }
+          if (ci === cands.length) {
+            reply.reason = 'it was edited after the run';
+          } else {
+            var ops = (cands[ci].edits || []).map(function (e) {
+              return { range: lspRange(e.range), text: e.text, forceMoveMarkers: true };
+            });
+            ed.pushUndoStop();
+            ed.executeEdits('bquiSort', ops);
+            ed.pushUndoStop();
+            reply.ok = true;
+            reply.candidate = ci;
+          }
         }
         app('editsApplied', reply);
         break;
