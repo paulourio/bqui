@@ -75,6 +75,9 @@ type InspectorPane struct {
 	prompt        *previewPrompt
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
+	// previewGen is the Show (gen) that opens on the Preview tab without
+	// changing wantSeg (ShowPreview); 0 none.
+	previewGen uint64
 
 	// Column fits of the schema and details.
 	schemaFit, detailsFit *columnFit
@@ -872,7 +875,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	seg := segDetails
 
 	switch {
-	case p.wantSeg == segPreview && canPreview:
+	case (p.wantSeg == segPreview || (p.previewGen != 0 && p.previewGen == gen)) && canPreview:
 		seg = segPreview
 	case p.wantSeg == segDetails:
 	case hasSchema:
@@ -1237,6 +1240,20 @@ func (p *InspectorPane) PreviewPane() *ResultsPane { return p.preview }
 
 // ViewPromptVisible reports whether the view prompt is shown.
 func (p *InspectorPane) ViewPromptVisible() bool { return !objc.Send[bool](p.viewPrompt, "isHidden") }
+
+// ShowPreview shows info on the Preview tab, its preview started again
+// from fresh metadata: a statement may have just replaced the object (a
+// statement summary's Preview). The tab the user picks for other objects
+// stays as it was. The caller drops info's cached metadata first.
+func (p *InspectorPane) ShowPreview(info app.ObjectInfo) {
+	if info.FullID() == p.current.FullID() {
+		p.table = nil // the old metadata must not start the new preview
+		p.resetPreview()
+	}
+
+	p.previewGen = p.gen + 1 // the Show below: it bumps gen first
+	p.Show(info)
+}
 
 // SelectSegment switches tabs as if clicked (smoke checks).
 func (p *InspectorPane) SelectSegment(i int) {

@@ -191,6 +191,9 @@ type RunSnapshot struct {
 	// Note is a neutral message shown instead of rows (a preview of a table
 	// without columns). It is plain text, never an error.
 	Note string
+	// Summary describes a finished statement that returns no rows (DDL,
+	// DML, …), shown instead of a grid (Grid stays nil); nil otherwise.
+	Summary *StatementSummary
 }
 
 // Run is one query execution or table preview.
@@ -583,9 +586,18 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	pub := *res
 	pub.RawRows = nil
 
+	// A statement without rows has no result table: a CTAS's schema and
+	// destination describe the table it created, not a result set.
+	sum := statementSummary(res, res.JobDetails)
+
 	r.update(func(s *RunSnapshot) {
 		s.Result = &pub
-		s.ResultTable = res.Destination
+		s.Summary = sum
+
+		if sum == nil {
+			s.ResultTable = res.Destination
+		}
+
 		if res.Job != nil {
 			s.Job = res.Job
 		}
@@ -594,6 +606,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 			s.progress(res.JobDetails)
 		}
 	})
+
+	if sum != nil {
+		return nil
+	}
 
 	if res.Schema == nil || len(res.Schema.Fields) == 0 {
 		return nil // DDL/DML/script without a final result set
@@ -953,14 +969,22 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return err
 	}
 
+	res := jobResult(job)
+
 	r.update(func(s *RunSnapshot) {
 		s.Job = &ref
 		s.progress(job)
-		s.Result = jobResult(job)
+		s.Result = res
 	})
 
 	if job.Status != nil && job.Status.ErrorResult != nil {
 		return bq.JobError(job.Status.ErrorResult)
+	}
+
+	if sum := statementSummary(res, job); sum != nil {
+		r.update(func(s *RunSnapshot) { s.Summary = sum })
+
+		return nil // never read a DDL job's destination as its results
 	}
 
 	dest := Destination(job)

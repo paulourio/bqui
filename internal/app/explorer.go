@@ -191,6 +191,9 @@ func (e *Explorer) Info(id uint64) (ObjectInfo, bool) {
 	return o, ok
 }
 
+// Loading reports whether a container's listing is being read now.
+func (e *Explorer) Loading(id uint64) bool { return e.state[id] == loading }
+
 // Loaded reports whether a container finished loading (successfully or not).
 func (e *Explorer) Loaded(id uint64) bool {
 	s := e.state[id]

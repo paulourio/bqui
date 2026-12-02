@@ -185,7 +185,7 @@ func TestRunnerErrorsCancelAndDDL(t *testing.T) {
 	}
 
 	s = wait(t, rn.Start(bq.QueryRequest{SQL: "CREATE TABLE d.t (x INT64)"}))
-	if s.State != RunDone || s.Grid != nil || s.Result.Statement != "CREATE" {
+	if s.State != RunDone || s.Grid != nil || s.Result.Statement != "CREATE_TABLE" || s.Summary == nil {
 		t.Errorf("DDL run = %+v", s)
 	}
 }

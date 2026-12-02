@@ -21,6 +21,55 @@ func (s *Shell) objectAt(text string, line, character int) (app.ObjectAt, bool) 
 	return app.ObjectRefAt(text, line, character, s.BillingProject(), s.settings.Prefs.DefaultDataset)
 }
 
+// previewInInspector shows a statement's table on the inspector's Preview
+// tab (a free Storage read), opening the inspector if it is collapsed, so
+// the statement's summary stays in Results. Cached metadata is dropped
+// first: the statement may have just replaced the table.
+func (s *Shell) previewInInspector(info app.ObjectInfo) {
+	s.forgetMetadata(info.FullID())
+	s.setPaneCollapsed(inspectorItem, false)
+	s.Inspector.ShowPreview(info)
+}
+
+// showInExplorer reveals a statement's object, which the statement may
+// have just created or replaced: its cached metadata is dropped, and the
+// listing that should hold it reloads first (refreshForReveal).
+func (s *Shell) showInExplorer(info app.ObjectInfo) {
+	s.forgetMetadata(info.FullID())
+	s.refreshForReveal(info, s.revealGen, time.Now().Add(revealTimeout))
+}
+
+// refreshForReveal reloads the listing that should hold info, then
+// reveals it: its dataset's when the explorer has it loaded, or its
+// project's when the dataset is not listed (created since). A listing
+// still loading may predate the statement, so it reloads once it lands;
+// the wait polls like RevealObject, up to deadline, and stops when another
+// reveal (gen) takes over. One reload per click.
+func (s *Shell) refreshForReveal(info app.ObjectInfo, gen int, deadline time.Time) {
+	if gen != s.revealGen {
+		return
+	}
+
+	m := s.Explorer.Model
+
+	id, ok := m.Find(info.Project, info.Dataset, "")
+	if !ok {
+		id, ok = m.Find(info.Project, "", "")
+	}
+
+	switch {
+	case !ok: // RevealObject lists the project fresh
+	case m.Loading(id) && time.Now().Before(deadline):
+		time.AfterFunc(revealStep, func() { s.main(func() { s.refreshForReveal(info, gen, deadline) }) })
+
+		return
+	case m.Loaded(id):
+		s.Explorer.Refresh(id)
+	}
+
+	s.RevealObject(info.FullID())
+}
+
 // RevealObject selects "project.dataset.name" in the explorer, loading the
 // project and dataset as needed, and shows its schema in the inspector.
 // Unpinned projects are added to the explorer for this launch.
@@ -108,6 +157,13 @@ func (s *Shell) revealStep(project, dataset, name string) (done bool, errText st
 		}
 
 		return false, ""
+	}
+
+	// A date shard sits under its group, which lists collapsed.
+	if n, ok := m.Tree().Node(id); ok {
+		if group, _ := m.Info(n.Parent); group.Kind == app.KindShardGroup {
+			out.Expand(n.Parent, false)
+		}
 	}
 
 	if !out.Select(id) {

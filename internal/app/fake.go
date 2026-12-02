@@ -55,6 +55,7 @@ type FakeBackend struct {
 	nextJob int
 	jobs    []*bigquery.Job      // newest last
 	totals  map[string]fakeTotal // result rows per job ID
+	created []fakeCreated        // tables fake statements created, newest last (fakeMaxCreated)
 	seeded  bool
 }
 
@@ -127,7 +128,7 @@ func (f *FakeBackend) ListTables(ctx context.Context, ds bq.DatasetRef) ([]bq.Ta
 	}
 
 	if ds.Project == FakeProject {
-		return fakeTables(ds), nil
+		return f.withCreated(ds, fakeTables(ds)), nil
 	}
 
 	var list bigquery.TableList

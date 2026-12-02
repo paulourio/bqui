@@ -18,8 +18,8 @@ import (
 // Fake query behavior: every SELECT returns deterministic nested "orders"
 // rows (LIMIT n picks the count, default 1000), "SELEC" is a syntax error
 // (at its real position), a reference to secret.forbidden is denied (403
-// accessDenied, naming bqui-demo:secret.forbidden), and CREATE/INSERT/...
-// are statements without results. A query naming "refunds" returns the
+// accessDenied, naming bqui-demo:secret.forbidden), and DDL and DML are
+// statements without results (fake_statement.go). A query naming "refunds" returns the
 // same orders with every silver order's total negative (REST only), so
 // charts get negative values.
 const (
@@ -128,7 +128,6 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	}
 
 	sql := strings.TrimSpace(req.SQL)
-	upper := strings.ToUpper(sql)
 
 	if f.QueryHold != nil {
 		select {
@@ -169,19 +168,22 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		res.SessionID = "fake_session_" + job.JobID
 	}
 
-	for _, kw := range []string{"CREATE", "INSERT", "UPDATE", "DELETE", "MERGE", "DROP", "ALTER"} {
-		if strings.HasPrefix(upper, kw) {
-			res.Statement = kw
+	if st, ok := f.statement(sql); ok {
+		st.apply(res)
 
-			return res, nil
-		}
+		return res, nil
 	}
 
 	if m := fakeResort.FindStringSubmatch(sql); m != nil {
 		return f.resortResult(res, m)
 	}
 
-	return f.selectResult(res, sql), nil
+	res = f.selectResult(res, sql)
+	if m := fakeStatementOverride.FindStringSubmatch(sql); m != nil {
+		res.Statement = m[1]
+	}
+
+	return res, nil
 }
 
 // selectResult fills res with the fake orders a SELECT returns: the
@@ -543,6 +545,12 @@ func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *
 			StatementType: res.Statement, TotalBytesProcessed: res.BytesProc, TotalBytesBilled: res.BytesBilled,
 			QueryPlan:        fakeJob(ref, fakeStages).Statistics.Query.QueryPlan,
 			ReferencedTables: []*bigquery.TableReference{{ProjectId: FakeProject, DatasetId: "analytics", TableId: "events"}},
+		}
+
+		if d := res.JobDetails; d != nil && d.Statistics != nil && d.Statistics.Query != nil {
+			q, src := j.Statistics.Query, d.Statistics.Query
+			q.DdlOperationPerformed, q.DdlTargetTable, q.DdlTargetDataset = src.DdlOperationPerformed, src.DdlTargetTable, src.DdlTargetDataset
+			q.DmlStats, q.NumDmlAffectedRows = src.DmlStats, src.NumDmlAffectedRows
 		}
 
 		if res.Schema != nil {
