@@ -17,4 +17,6 @@ The smoke run has two modes. Pick one by the stage of the work:
 - **While a feature is in progress:** `make vm-smoke-quick FLOWS=<flows>`. It leaves out the flows marked `slow` in `internal/smoke/steps_darwin.go`. `FLOWS` (comma-separated step names from that file, such as `FLOWS=compose,undo`) adds back the slow flows the change touches.
 - **When the feature is finished, on an integration branch's tip, before merging into master, and before pushing:** the full `make vm-smoke`, which runs every flow.
 
+The targets `vm-smoke` and `vm-restore` run on the first free test Mac in `VM_SLOTS`: the Mini, then macOS guests on it (`tools/vmguest.sh`). The log's `== test Mac:` line names the one used. When a check fails on one slot only, rerun with `VM_SLOTS=<that host>` before blaming the code.
+
 Report which mode ran. The report's `run` field says `full` or `quick,…`, and the flows left out appear as skipped checks named `flow-<name>`. A quick run never counts as a passing `vm-smoke`. A brief for a subagent states the same rule: quick runs while iterating, one full run at the end. Mark a new flow `slow` when it takes several seconds in the VM.
