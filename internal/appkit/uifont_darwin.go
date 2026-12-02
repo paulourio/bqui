@@ -225,38 +225,48 @@ func rescaleHeader(table objc.ID) {
 		return
 	}
 
+	t, _ := tableByView.Get(table)
 	for _, col := range objc.ArrayItems(objc.Msg(table, "tableColumns")) {
-		setHeaderFont(objc.Msg(col, "headerCell"))
+		setHeaderFont(objc.Msg(col, "headerCell"), t != nil && t.titleItalic(t.columnID(col)))
 	}
 
 	objc.Msg(header, "setNeedsDisplay:", true)
 }
 
-// fitHeaderCell gives a new column title the interface size (no change at
-// the default size).
-func fitHeaderCell(cell objc.ID) {
-	if uiScaled() {
-		setHeaderFont(cell)
+// fitHeaderCell gives a new column title the interface size and, when
+// italic, the italic header font (no change for an upright title at the
+// default size).
+func fitHeaderCell(cell objc.ID, italic bool) {
+	if uiScaled() || italic {
+		setHeaderFont(cell, italic)
 	}
 }
 
 // setHeaderFont sets a column title in the header font at the interface
-// size. The header view resets its cells' fonts when it draws (macOS 26),
-// so the size travels in an attributed title; at the default size the
-// title is plain text again.
-func setHeaderFont(cell objc.ID) {
+// size, italic or upright. The header view resets its cells' fonts when
+// it draws (macOS 26), so the font travels in an attributed title; an
+// upright title at the default size is plain text again.
+func setHeaderFont(cell objc.ID, italic bool) {
 	title := objc.Msg(cell, "stringValue")
-	if !uiScaled() {
+	if !uiScaled() && !italic {
 		objc.Msg(cell, "setStringValue:", title)
 
 		return
 	}
 
 	fontKey, _ := attributeKeys()
+
 	font := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(headerFontSize))
+	if italic {
+		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+		font = objc.Msg(fm, "convertFont:toHaveTrait:", font, italicFontMask)
+	}
+
 	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
 	str := objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", title, attrs)
+	align := objc.Send[int64](cell, "alignment") // the title keeps its column's alignment
 	objc.Msg(cell, "setAttributedStringValue:", str)
+	objc.Msg(cell, "setAlignment:", align)
 	objc.Release(str)
 }
 
