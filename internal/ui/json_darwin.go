@@ -125,6 +125,9 @@ func (p *JSONPane) columns(jsonW float64) []appkit.TableColumn {
 	}
 }
 
+// Note returns the text shown instead of rows (smoke checks).
+func (p *JSONPane) Note() string { return appkit.StringValue(p.note) }
+
 // JSON tab texts shown instead of rows.
 const (
 	jsonBeforeRun = "Run a query to see its rows as JSON."
