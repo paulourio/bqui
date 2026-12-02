@@ -17,9 +17,13 @@ const colStylesSQL = "SELECT order_id, created_at, customer, items, total FROM o
 // colStylesResult captures the column-title menu's formats and
 // alignment on the results and preview grids.
 type colStylesResult struct {
-	Key                          string
-	Raw, Bytes, Currency         string
-	CopyRows, RowJSON            string
+	Key                  string
+	Raw, Bytes, Currency string
+	CopyRows, RowJSON    string
+	// Copy Cell Value and Copy Formatted Value of the Currency total, and
+	// whether the unformatted customer.name cell offers the formatted one.
+	CellRaw, CellFormatted       string
+	NameFormatted                bool
 	AlignCell                    appkit.CellAlign
 	AlignTitle, WantTitle        int64
 	NameMenu                     []string
@@ -59,6 +63,10 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 
 	// Copies run off the main thread: wait for the pasteboard.
 	r.CopyRows, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Rows", 0, "") })
+	r.CellRaw, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Cell Value", 0, "c"+strconv.Itoa(total)) })
+	r.CellFormatted, _ = pasteAfter(s, func() {
+		s.Results.RunMenuItem("Copy Formatted Value", 0, "c"+strconv.Itoa(total))
+	})
 
 	onMain(func() {
 		p := s.Results
@@ -69,6 +77,7 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 		r.AlignTitle, r.WantTitle = p.Table.ColumnAlign("c"+strconv.Itoa(total)), appkit.TextAlignmentCenter
 
 		r.NameMenu = p.HeaderMenuTitles(name)
+		r.NameFormatted = p.HasMenuItem(0, "c"+strconv.Itoa(name), "Copy Formatted Value")
 	})
 
 	// The same query again: its styles come back from the saved record.
@@ -135,6 +144,9 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 	rep.check("results-format-raw-copy", strings.Contains(r.CopyRows, "\t"+r.Raw) && strings.Contains(r.RowJSON, r.Raw) &&
 		!strings.Contains(r.CopyRows, "R$"),
 		"Copy Rows %.80q, Copy Row as JSON %.80q keep the raw %q", r.CopyRows, r.RowJSON, r.Raw)
+	rep.check("results-copy-formatted", r.CellRaw == r.Raw && r.CellFormatted == r.Currency && !r.NameFormatted,
+		"Copy Cell Value %q (want %q), Copy Formatted Value %q (want %q); offered on customer.name %v",
+		r.CellRaw, r.Raw, r.CellFormatted, r.Currency, r.NameFormatted)
 	rep.check("results-align", r.AlignCell == appkit.AlignCenter && r.AlignTitle == r.WantTitle,
 		"cell align %d, title alignment %d (want %d)", r.AlignCell, r.AlignTitle, r.WantTitle)
 	rep.check("results-format-disabled", len(r.NameMenu) > 3 && slices.Contains(r.NameMenu, "  [Data Size]") &&
