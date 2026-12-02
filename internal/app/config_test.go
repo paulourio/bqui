@@ -136,6 +136,33 @@ func TestEditorOptions(t *testing.T) {
 	}
 }
 
+// The editor gets the family's bare name ("" when unset, so removing the
+// line goes back to Fira Code); FontFamilies reads both keys, and an
+// invalid value reads as the default.
+func TestFontFamilies(t *testing.T) {
+	ui := map[string]any{
+		"editor":  map[string]any{"font_family": "JetBrains Mono"},
+		"results": map[string]any{"font_family": "Menlo"},
+	}
+
+	if opts, warnings := EditorOptions(ui); opts["fontFamily"] != "JetBrains Mono" || len(warnings) != 0 {
+		t.Errorf("fontFamily = %v, warnings %q", opts["fontFamily"], warnings)
+	}
+
+	if defaults, _ := EditorOptions(nil); defaults["fontFamily"] != "" {
+		t.Errorf("unset fontFamily = %v, want \"\"", defaults["fontFamily"])
+	}
+
+	if editor, results := FontFamilies(ui); editor != "JetBrains Mono" || results != "Menlo" {
+		t.Errorf("FontFamilies = %q, %q", editor, results)
+	}
+
+	bad := map[string]any{"results": map[string]any{"font_family": int64(3)}}
+	if editor, results := FontFamilies(bad); editor != "" || results != "" {
+		t.Errorf("invalid: FontFamilies = %q, %q; want the defaults", editor, results)
+	}
+}
+
 func TestEditorOptionsAutocomplete(t *testing.T) {
 	opts, warnings := EditorOptions(map[string]any{"editor": map[string]any{
 		"suggest_as_you_type": false, "suggest_delay": int64(300),

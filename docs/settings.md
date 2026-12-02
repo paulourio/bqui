@@ -34,6 +34,7 @@ Workbooks switch needs a wider sidebar to show both titles.
 <!-- generated: ui.editor -->
 | Key | Values | Default | Description |
 |---|---|---|---|
+| `font_family` | the name of an installed font family, such as `"Menlo"` | Default (Fira Code) | Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. A family that is not installed falls back to Fira Code, with a warning. |
 | `minimap` | `true` or `false` | `true` | Show a narrow overview of the query beside the editor. |
 | `word_wrap` | `"off"`, `"on"`, `"bounded"` | `"off"` | How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded). |
 | `rulers` | list of whole numbers from 1 to 1000, such as `[80, 120]` | `[]` | Columns at which the editor draws vertical guide lines. |
@@ -84,6 +85,7 @@ model = "claude-haiku-4.5"
 <!-- generated: ui.results -->
 | Key | Values | Default | Description |
 |---|---|---|---|
+| `font_family` | the name of an installed font family, such as `"Menlo"` | Default (System) | Font family of query data: the results grid, the JSON view and table previews. The Settings list offers the families whose digits have one width, so numbers line up. A family that is not installed falls back to the system font, with a warning. A family whose digits vary is used, with a warning that numbers may not line up. |
 | `spill_limit` | a size such as `"20 GB"` | none | Largest spill file one big result may write to disk. |
 | `json_width` | whole number from 40 to 1000 | `320` | Line width, in characters, of a row's JSON in the inspector, its copy button and Copy Row as Indented JSON; the inspector scrolls sideways past its edge. |
 | `sort_edits_query` | `"always"`, `"sort-jobs"`, `"never"` | `"always"` | Whether sorting a result column also writes that order into the query's ORDER BY, so the next run comes back sorted: always, only for sorts that run a job on the server (sort-jobs), or never. |

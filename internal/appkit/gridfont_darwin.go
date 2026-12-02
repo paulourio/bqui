@@ -278,6 +278,23 @@ func fontAttributesAutoreleased(font objc.ID) objc.ID {
 // they next fill their cells. Main thread only.
 func RefreshGridFonts() { releaseFontSets() }
 
+// FontInstalled reports whether a font family is installed ("" is not).
+// Main thread only.
+func FontInstalled(family string) bool {
+	if family == "" {
+		return false
+	}
+
+	var ok bool
+
+	objc.WithPool(func() {
+		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+		ok = familyFont(fm, family, 0, familyProbeSize) != objc.Nil
+	})
+
+	return ok
+}
+
 // GridFontStatus reports whether family is installed and whether its grid
 // font has digits of one width ("" is the system's grid font). Main thread
 // only.

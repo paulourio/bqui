@@ -53,6 +53,9 @@ func strictestLimit(a, b int64) int64 {
 // monacoOptions maps each [ui.editor] key to its Monaco option path,
 // dotted for nested options. settings.UI describes the keys.
 var monacoOptions = map[string]string{
+	// The family's name; the page puts it before its own font list, so ""
+	// and a family that is not installed show Fira Code.
+	"font_family":               "fontFamily",
 	"minimap":                   "minimap.enabled",
 	"word_wrap":                 "wordWrap",
 	"rulers":                    "rulers",

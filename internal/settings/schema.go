@@ -41,6 +41,11 @@ type Setting struct {
 	enumFrom func(own map[string]any) []string
 	// docValues, when set, is the doc's Values column.
 	docValues string
+	// defaultTitle, when set, names the default: the Settings window's
+	// entry for an enum's "" and the doc's Default column.
+	defaultTitle string
+	// fontList, for a font_family key, selects its app list (fontLists).
+	fontList func() func() []string
 }
 
 // Validate checks a value as a TOML file would hold it (bool, int64,
@@ -136,6 +141,10 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true,
 		convert: intRange(int64(theme.MinUIFontSize), int64(theme.MaxUIFontSize)),
 	},
+	fontFamilySetting(EditorFontFamily, "Font Family",
+		"Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. "+
+			"A family that is not installed falls back to Fira Code, with a warning.",
+		"Default (Fira Code)", func() func() []string { return fontLists.editor }),
 	uiKey("ui.editor.minimap", "Minimap", "Show a narrow overview of the query beside the editor.",
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.editor.word_wrap", "Word Wrap", "How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded).",
@@ -170,6 +179,12 @@ var coreUISettings = []Setting{
 		Kind: bqconfig.KindInt, Default: int64(defaultSuggestDelay), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(maxSuggestDelay)), convert: intRange(0, maxSuggestDelay),
 	},
+	fontFamilySetting(ResultsFontFamily, "Font Family",
+		"Font family of query data: the results grid, the JSON view and table previews. "+
+			"The Settings list offers the families whose digits have one width, so numbers line up. "+
+			"A family that is not installed falls back to the system font, with a warning. "+
+			"A family whose digits vary is used, with a warning that numbers may not line up.",
+		"Default (System)", func() func() []string { return fontLists.results }),
 	uiKey("ui.results.spill_limit", "Spill Limit", "Largest spill file one big result may write to disk.",
 		bqconfig.KindSize, nil, nil, asSize),
 	{

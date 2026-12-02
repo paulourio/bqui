@@ -44,6 +44,7 @@ type App struct {
 	prefs     *prefsWindow
 	keys      keyState
 	warned    map[string]bool        // configuration warnings already logged
+	fonts     appFonts               // the user file's font families, resolved
 	billing   atomic.Pointer[string] // readable from any goroutine
 	all       []string               // the user's projects (picker)
 
@@ -112,7 +113,8 @@ func NewApp(opts Options) (*App, error) {
 	}
 
 	a.setUpColumnStyles()
-	a.applyUIFontSize() // before the first window: its views take the size
+	a.applyUIFontSize()   // before the first window: its views take the size
+	a.applyFontFamilies() // and its results take the family
 	a.loadThemes()
 	a.keys.keymap = app.DefaultKeymap()
 	a.gateMenuItems()
@@ -121,6 +123,8 @@ func NewApp(opts Options) (*App, error) {
 	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
 		return nil, err
 	}
+
+	a.setUpFontLists() // after the first window: the scan runs while it shows
 
 	a.watchAppearance()
 	a.watchMainWindow()
@@ -370,6 +374,7 @@ func (a *App) Flush() error {
 // window (the app became active, or Settings saved).
 func (a *App) ApplyUserSettings() {
 	a.applyUIFontSize()
+	a.applyFontFamilies()
 
 	for _, s := range a.windows {
 		s.applyUserSettings()

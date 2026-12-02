@@ -97,8 +97,11 @@ func (v *runPanes) applyPalette(p theme.Palette, color func(string) objc.ID, sql
 	v.Chart.restyle()
 }
 
-// setGridFontSize sizes the Results and JSON rows (ZoomResults).
-func (v *runPanes) setGridFontSize(size float64) {
+// setGridFont draws the Results and JSON rows in a font family ("": the
+// system's) at a size (ZoomResults).
+func (v *runPanes) setGridFont(family string, size float64) {
+	v.Results.SetFontFamily(family)
+	v.JSON.SetFontFamily(family)
 	v.Results.SetFontSize(size)
 	v.JSON.SetFontSize(size)
 }

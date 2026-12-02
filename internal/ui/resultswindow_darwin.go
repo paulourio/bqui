@@ -507,7 +507,7 @@ func (w *ResultsWindow) zoomBase() float64 {
 
 func (w *ResultsWindow) applyZoom() {
 	if size := app.ZoomedSize(w.zoomBase(), w.zoom); size > 0 {
-		w.panes.setGridFontSize(size)
+		w.panes.setGridFont(w.app.fonts.results, size)
 	}
 }
 
