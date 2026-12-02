@@ -305,14 +305,14 @@ func TestDocTableGroupsStatus(t *testing.T) {
 		{
 			"syntax empty",
 			DocTablesView{Status: DocTablesReady, SyntaxError: true},
-			[]string{"No tables found", syntaxNote},
-			[]string{"No tables found", syntaxNote},
+			[]string{"No tables found", SyntaxWriteNote},
+			[]string{"No tables found", SyntaxReadNote},
 		},
 		{
 			"syntax with tables",
 			DocTablesView{Status: DocTablesReady, SyntaxError: true, Tables: one},
-			[]string{"No tables found", syntaxNote},
-			[]string{"p", syntaxNote},
+			[]string{"No tables found", SyntaxWriteNote},
+			[]string{"p", SyntaxReadNote},
 		},
 		{
 			// An empty group never claims "no tables" above the cut note.
@@ -349,8 +349,7 @@ func TestDocTableGroupsStatus(t *testing.T) {
 }
 
 const (
-	syntaxNote = "Statements with syntax errors are not listed"
-	cutNote    = "Only the first 256 table references are listed"
+	cutNote = "Only the first 256 table references are listed"
 )
 
 func TestSameTableTree(t *testing.T) {

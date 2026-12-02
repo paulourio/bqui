@@ -263,6 +263,12 @@ func TableKey(role int, parts ...string) string {
 	return strings.Join(append([]string{roleKeys[role]}, parts...), keySep)
 }
 
+// The notes a group shows when a statement of the query does not parse.
+const (
+	SyntaxReadNote  = "Tables of statements with syntax errors are found by name"
+	SyntaxWriteNote = "Statements with syntax errors are not listed"
+)
+
 // DocTableGroups builds the Destination Tables and Reference Tables
 // groups. filter (lower case, "" for none) keeps rows whose title contains
 // it, their ancestors, and every row under a matching project or dataset.
@@ -325,9 +331,16 @@ func docTableGroup(v DocTablesView, role int, filter string) TableTreeNode {
 		return g
 	}
 
-	if v.SyntaxError {
-		g.Children = append(g.Children, note("syntax", "Statements with syntax errors are not listed",
-			"bqpls lists no tables for a statement it cannot parse."))
+	// For a statement it cannot parse, bqpls lists the tables named after
+	// FROM, JOIN and TABLE as read (since bqlang v1.13.0), and none as
+	// written.
+	switch {
+	case v.SyntaxError && role == RoleDestination:
+		g.Children = append(g.Children, note("syntax", SyntaxWriteNote,
+			"bqpls lists no written tables for a statement it cannot parse."))
+	case v.SyntaxError:
+		g.Children = append(g.Children, note("syntax", SyntaxReadNote,
+			"For a statement it cannot parse, bqpls lists the tables named after FROM, JOIN and TABLE; other tables it reads may be missing."))
 	}
 
 	if n := v.Tables.Templated[role]; n > 0 {

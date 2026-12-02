@@ -48,6 +48,7 @@ type docTablesResult struct {
 	SwitchNotes              [2][]string
 	BackRef                  []string
 	SyntaxNotes, FixedRef    []string
+	SyntaxRef, SyntaxDst     []string // the broken query's reference rows, destination notes
 	FilterShakes, FilterNone []string
 	FilterNoneNotes          []string
 	UnfilteredRef            []string
@@ -299,12 +300,11 @@ func docTablesInspect(s *ui.Shell, r *docTablesResult, shakes uint64) {
 // script again, whose dataset fold must survive filtering.
 func docTablesSyntaxAndFilter(s *ui.Shell, r *docTablesResult, script, broken string) {
 	w := s.Workbooks
-	syntax := "Statements with syntax errors are not listed"
 
 	onMain(func() { s.OpenLibraryQuery(broken) })
-	waitMain(loadTimeout, func() bool { return slices.Contains(w.TableNotes("reference"), syntax) })
+	waitMain(loadTimeout, func() bool { return slices.Contains(w.TableNotes("reference"), app.SyntaxReadNote) })
 	onMain(func() {
-		r.SyntaxNotes = w.TableNotes("reference")
+		r.SyntaxNotes, r.SyntaxRef, r.SyntaxDst = w.TableNotes("reference"), w.TableGroup("reference"), w.TableNotes("destination")
 		s.OpenLibraryQuery(script)
 	})
 	waitMain(loadTimeout, func() bool { return len(w.TableGroup("reference")) == 3 })
@@ -398,8 +398,9 @@ func docTablesChecks(rep *Report, r docTablesResult) {
 	rep.check("tables-unfold", r.UnfoldOpen && r.UnfoldKept,
 		"rows that changed under the folded group open with it: %v; the folded dataset stays folded: %v", r.UnfoldOpen, r.UnfoldKept)
 	rep.check("tables-syntax",
-		slices.Equal(r.SyntaxNotes, []string{"No tables found", "Statements with syntax errors are not listed"}) && len(r.FixedRef) == 3,
-		"broken: %q; fixed: %q", r.SyntaxNotes, r.FixedRef)
+		slices.Equal(r.SyntaxNotes, []string{app.SyntaxReadNote}) && slices.Equal(r.SyntaxRef, []string{tablesSummary}) &&
+			slices.Equal(r.SyntaxDst, []string{"No tables found", app.SyntaxWriteNote}) && len(r.FixedRef) == 3,
+		"broken: reference %q, notes %q, destination notes %q; fixed: %q", r.SyntaxRef, r.SyntaxNotes, r.SyntaxDst, r.FixedRef)
 	rep.check("tables-filter",
 		slices.Equal(r.FilterShakes, []string{tablesShakespeare}) && len(r.FilterNone) == 0 && slices.Contains(r.FilterNoneNotes, "No matches") &&
 			len(r.UnfilteredRef) == 3 && r.FoldAfterFilter,
