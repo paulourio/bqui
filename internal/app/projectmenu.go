@@ -38,24 +38,16 @@ type ProjectMenuInput struct {
 	Err      error    // listing the projects failed
 }
 
-// ProjectMenu lists a billing project menu: the projects (at most
-// MaxProjectItems), a note while loading, on error or when there are
-// none, then Enter Project ID and Refresh Project List. A pop-up menu
-// asks to choose a project when none is set; a pull-down menu starts
-// with its title item (BillingLabel) and checks the billing project.
-func ProjectMenu(in ProjectMenuInput, pullDown bool) []ProjectMenuItem {
-	var out []ProjectMenuItem
-
-	switch {
-	case pullDown:
-		out = append(out, ProjectMenuItem{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true})
-	case in.Billing == "":
-		out = append(out, ProjectMenuItem{Title: "Choose billing project…", Pick: PickNone, Enabled: true})
-	}
+// ProjectMenu lists the billing project pull-down: its title item
+// (BillingLabel), the projects (at most MaxProjectItems) with the
+// billing project checked, a note while loading, on error or when there
+// are none, then Enter Project ID and Refresh Project List.
+func ProjectMenu(in ProjectMenuInput) []ProjectMenuItem {
+	out := []ProjectMenuItem{{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true}}
 
 	shown, cut := capProjects(in.Choices, in.Billing)
 	for _, p := range shown {
-		out = append(out, ProjectMenuItem{Title: p, Pick: PickProject, Enabled: true, Checked: pullDown && p == in.Billing})
+		out = append(out, ProjectMenuItem{Title: p, Pick: PickProject, Enabled: true, Checked: p == in.Billing})
 	}
 
 	if cut > 0 {

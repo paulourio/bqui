@@ -60,7 +60,7 @@ func (s *Shell) AddProject(project string) {
 
 	if s.settings.Pin(project) {
 		s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
-		s.rebuildProjectPicker()
+		s.rebuildBillingMenu()
 		s.saveSettings()
 	}
 
@@ -73,7 +73,7 @@ func (s *Shell) AddProject(project string) {
 	s.status("Added " + project + " to the explorer.")
 }
 
-// projectMenuInput is what the billing project menus show.
+// projectMenuInput is what the billing project menu shows.
 func (s *Shell) projectMenuInput() app.ProjectMenuInput {
 	return app.ProjectMenuInput{
 		Choices:  s.ProjectChoices(),

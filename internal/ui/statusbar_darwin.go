@@ -225,7 +225,7 @@ func (b *StatusBar) IconView() objc.ID { return b.icon }
 func (b *StatusBar) TrailingView() objc.ID { return b.trailing }
 
 // newBillingPullDown builds the borderless pull-down naming the billing
-// project and location; its menu is the sidebar picker's.
+// project and location.
 func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
 	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
 		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true), "autorelease") // see appkit.NewView

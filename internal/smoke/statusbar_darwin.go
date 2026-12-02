@@ -66,7 +66,7 @@ type billingResult struct {
 	Title, TitleEU, TitleBack string   // the shown title: location "", "EU", then "" again
 	Projects, Choices         []string // the pull-down's projects and the shell's choices
 	Checked                   []string // checked items
-	Picked, Sidebar, Shown    string   // billing project, sidebar picker and title after a pick
+	Picked, Shown             string   // billing project and title after a pick
 	Back                      string   // billing project after picking the old one again
 }
 
@@ -209,7 +209,6 @@ func billingFlow(s *ui.Shell) billingResult {
 	s.AddProject(smokeBarProject) // pins it: now a choice
 	pick(smokeBarProject)
 	r.Picked = s.BillingProject()
-	r.Sidebar = objc.GoString(objc.Msg(s.ProjectPicker(), "titleOfSelectedItem"))
 	r.Shown = title()
 
 	pick(old)
@@ -357,9 +356,9 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 		b.TitleBack == b.Title && slices.Equal(b.Projects, b.Choices) && slices.Equal(b.Checked, []string{app.FakeProject}),
 		"title %q, with EU %q, back %q; projects %q (choices %q), checked %q",
 		b.Title, b.TitleEU, b.TitleBack, b.Projects, b.Choices, b.Checked)
-	rep.check("statusbar-billing-pick", b.Picked == smokeBarProject && b.Sidebar == smokeBarProject &&
+	rep.check("statusbar-billing-pick", b.Picked == smokeBarProject &&
 		strings.HasPrefix(b.Shown, smokeBarProject+" · ") && b.Back == app.FakeProject,
-		"picked %q, sidebar %q, title %q; back to %q", b.Picked, b.Sidebar, b.Shown, b.Back)
+		"picked %q, title %q; back to %q", b.Picked, b.Shown, b.Back)
 
 	u := r.Usage
 	rep.check("statusbar-usage", strings.HasPrefix(u.Label, "Today ") && u.Days == app.UsageChartDays && u.Jobs > 0 && u.SlotMs > 0 && u.Opened && u.Closed,

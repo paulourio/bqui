@@ -71,7 +71,7 @@ func (a *App) ApplyPreferences(text store.PreferenceText) error {
 
 	for _, s := range a.windows {
 		s.Editor.ConfigureLSP(a.lspOptions())
-		s.rebuildProjectPicker() // the status bar shows the location
+		s.rebuildBillingMenu() // the status bar shows the location
 	}
 
 	return nil
