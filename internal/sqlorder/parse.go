@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/goccy/go-googlesql"
 	"github.com/paulourio/bqlang"
@@ -23,11 +24,17 @@ const (
 	// linear memory before base.MemoryGrow doubles the heap.
 	gcNudgeCalls = 64
 	gcNudgeBytes = 4 << 20
+	// largeSQLBytes is the threshold above which parses are serialized and
+	// followed by synchronous finalizer draining so multiple large C++ parse
+	// arenas never coexist in WASM linear memory.
+	largeSQLBytes     = 64 << 10
+	finalizerDrainMax = 250 * time.Millisecond
 )
 
 var (
 	parserOptsOnce sync.Once
 	parserOpts     *googlesql.ParserOptions
+	largeParseMu   sync.Mutex
 
 	parseCalls atomic.Uint64
 	parseBytes atomic.Int64
@@ -66,6 +73,47 @@ func maybeNudgeGC(sqlLen int) {
 
 		runtime.GC()
 	}()
+}
+
+func reclaimLargeParse(sqlLen int) {
+	if sqlLen < largeSQLBytes {
+		return
+	}
+
+	// go-googlesql frees C++ ParserOutput arenas inside WASM linear memory
+	// exclusively via runtime.SetFinalizer. Run GC and wait for the finalizer
+	// queue to drain so consecutive large parses reuse linear memory instead
+	// of doubling base.MemoryGrow permanently.
+	done := make(chan struct{})
+	func() {
+		sentinel := new(byte)
+		runtime.SetFinalizer(sentinel, func(*byte) { close(done) })
+		runtime.KeepAlive(sentinel)
+	}()
+
+	runtime.GC()
+
+	select {
+	case <-done:
+	case <-time.After(finalizerDrainMax):
+	}
+
+	// Let any finalizer queued alongside sentinel finish returning its C++ arena.
+	runtime.GC()
+}
+
+// release drops references to the WASM ParserOutput and its AST nodes so
+// go-googlesql's finalizer can reclaim the C++ parse arena immediately.
+func (lq *lastQuery) release() {
+	if lq == nil {
+		return
+	}
+
+	lq.out = nil
+	lq.expr = nil
+	lq.orderBy = nil
+	lq.limit = nil
+	lq.pipes = nil
 }
 
 // RefusalError says why a query gets no ORDER BY edit; Reason completes
@@ -107,7 +155,9 @@ func parseLast(sql string) (*lastQuery, error) {
 	}
 
 	out, err := googlesql.ParseScript(sql, defaultParserOptions(), nil)
-	maybeNudgeGC(len(sql))
+	if len(sql) < largeSQLBytes {
+		maybeNudgeGC(len(sql))
+	}
 	if err != nil {
 		return nil, errParse
 	}

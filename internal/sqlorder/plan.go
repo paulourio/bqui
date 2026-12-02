@@ -55,16 +55,29 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 		return nil, errUnplaced
 	}
 
+	if len(sql) >= largeSQLBytes {
+		largeParseMu.Lock()
+		defer largeParseMu.Unlock()
+	}
+
 	lq, err := parseLast(sql)
 	if err != nil {
+		reclaimLargeParse(len(sql))
+
 		return nil, err
 	}
 
 	if nerr := lq.checkNamed(path[0]); nerr != nil {
+		lq.release()
+		reclaimLargeParse(len(sql))
+
 		return nil, nerr
 	}
 
 	edits, err := lq.plan(path, desc)
+	lq.release()
+	reclaimLargeParse(len(sql))
+
 	if err != nil {
 		return nil, err
 	}
@@ -83,10 +96,14 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 func leadsWith(sql string, path []string, desc bool) bool {
 	lq, err := parseLast(sql)
 	if err != nil {
+		reclaimLargeParse(len(sql))
+
 		return false
 	}
 
 	keys := lq.orderKeys()
+	lq.release()
+	reclaimLargeParse(len(sql))
 
 	return len(keys) > 0 && samePath(keys[0].Path, path) && keys[0].Desc == desc
 }

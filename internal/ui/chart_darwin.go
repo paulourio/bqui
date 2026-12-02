@@ -354,6 +354,8 @@ func (p *ChartPane) Close() {
 	p.closed = true
 	p.worker.Close()
 	p.clearChart()
+	p.run, p.snap, p.src, p.picks = nil, app.RunSnapshot{}, chartSource{}, nil
+	p.segs, p.order, p.vals = nil, nil, nil
 	p.look.release()
 	p.heatImg.release()
 }
@@ -608,6 +610,7 @@ func (p *ChartPane) clearChart() {
 
 	p.shown, p.lines, p.downsampled, p.resolved, p.paused = nil, nil, false, chartdata.Resolved{}, false
 	p.shownJob, p.deferred = app.ChartJob{}, ""
+	p.layout, p.frame = chartLayout{}, ChartFrame{}
 	p.heat, p.heatOK, p.heatLeg = colorscale.Stats{}, false, heatLegend{}
 	p.heatImg.release()
 	p.clearHover()

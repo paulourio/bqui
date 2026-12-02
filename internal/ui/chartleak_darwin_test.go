@@ -148,3 +148,32 @@ func TestWindowCyclesWithPicksFreeTargets(t *testing.T) {
 		t.Fatalf("targets %d → %d over 6 windows", before, after)
 	}
 }
+
+// Clear and Close must drop the cached chartLayout (which points to
+// *chartdata.Chart) as well as the run snapshot so cleared or closed panes
+// cannot pin chart series memory.
+func TestChartPaneClearAndCloseDropLayoutAndRun(t *testing.T) {
+	onMain(t, func() {
+		p := newChartPane(chartHost{})
+		c := &chartdata.Chart{}
+		p.shown = c
+		p.layout = chartLayout{ok: true, chart: c}
+		p.run = &app.Run{}
+
+		p.Clear()
+
+		if p.shown != nil || p.layout.chart != nil || p.run != nil {
+			t.Fatalf("after Clear: shown=%v layout.chart=%v run=%v, want all nil", p.shown, p.layout.chart, p.run)
+		}
+
+		p.shown = c
+		p.layout = chartLayout{ok: true, chart: c}
+		p.run = &app.Run{}
+
+		p.Close()
+
+		if p.shown != nil || p.layout.chart != nil || p.run != nil {
+			t.Fatalf("after Close: shown=%v layout.chart=%v run=%v, want all nil", p.shown, p.layout.chart, p.run)
+		}
+	})
+}
