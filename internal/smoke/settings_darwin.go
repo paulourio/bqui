@@ -5,11 +5,13 @@ package smoke
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
@@ -52,7 +54,9 @@ type settingsResult struct {
 	Changed         string   // the banner when the file changed under unsaved edits
 	Reloaded        string   // the page text after Reload
 	CloseKept       bool     // Cancel kept the window open
-	WebContent      [3]int   // WebContent processes: before, with the TOML view, after closing
+	TOMLProcess     int      // pid of the TOML view's WebKit process
+	EditorProcess   int      // pid of the main editor's WebKit process
+	TOMLProcessGone bool     // the TOML view's process ended after closing
 	Released        bool     // the window's TOML view is gone after closing
 	Shots           []string // screenshots written, or "✕ ..." per failure
 	Err             string
@@ -107,8 +111,6 @@ func settingsFlow(s *ui.Shell, dir string) settingsResult {
 		onMain(s.ApplyUserSettings)
 	}()
 
-	r.WebContent[0] = countWebContent()
-
 	onMain(s.ShowPreferences)
 	settingsTab(s, 0)
 	r.shot(s, dir, "settings-user.png")
@@ -146,7 +148,7 @@ func settingsFlow(s *ui.Shell, dir string) settingsResult {
 	settingsEdits(s, &r, user)
 	settingsWorkbook(s, &r, dir, wbFile)
 	settingsFiles(s, &r, dir, user, libFile, other)
-	r.WebContent[1] = settingsTOML(s, &r, dir, wbFile)
+	settingsTOML(s, &r, dir, wbFile)
 
 	// Closing with unsaved edits asks first; Cancel keeps the window.
 	page := newEditorPage(s)
@@ -166,10 +168,17 @@ func settingsFlow(s *ui.Shell, dir string) settingsResult {
 		r.Released = p == nil && !objc.Send[bool](s.PreferencesWindow(), "isVisible")
 	})
 
-	waitFor(5*time.Second, func() bool { return countWebContent() <= r.WebContent[0] })
-	r.WebContent[2] = countWebContent()
+	// Other apps on the Mac (other test runs among them) start and end
+	// WebContent processes too, so only the TOML view's own one counts.
+	waitFor(5*time.Second, func() bool { return processGone(r.TOMLProcess) })
+	r.TOMLProcessGone = r.TOMLProcess > 0 && processGone(r.TOMLProcess)
 
 	return r
+}
+
+// processGone reports whether no process has pid any more.
+func processGone(pid int) bool {
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 // settingsTab selects a tab and waits until its rows are built.
@@ -303,8 +312,9 @@ func settingsFiles(s *ui.Shell, r *settingsResult, dir, user, libFile, other str
 
 // settingsTOML drives the TOML view: the page's state, a refused save, a
 // good one, the unsaved-edits prompt on tab switches, and a file changed
-// under unsaved edits. It returns the WebContent count while it is open.
-func settingsTOML(s *ui.Shell, r *settingsResult, dir, wbFile string) int {
+// under unsaved edits. It records the WebKit processes of the TOML view
+// and of the main editor.
+func settingsTOML(s *ui.Shell, r *settingsResult, dir, wbFile string) {
 	onMain(func() { s.SettingsSelectWorkbook(filepath.Base(filepath.Dir(filepath.Dir(wbFile)))) })
 	settingsTab(s, 2)
 	onMain(func() { s.SettingsShowTOML(true) })
@@ -314,10 +324,10 @@ func settingsTOML(s *ui.Shell, r *settingsResult, dir, wbFile string) int {
 	if !waitMain(loadTimeout, func() bool { page = newEditorPage(s); return page != nil && page.ready() }) {
 		r.Err = "the TOML page never became ready"
 
-		return countWebContent()
+		return
 	}
 
-	n := countWebContent()
+	onMain(func() { r.TOMLProcess, r.EditorProcess = s.SettingsWebProcessID(), s.Editor.WebProcessID() })
 	r.Page = page.probe()
 	r.shot(s, dir, "settings-toml.png")
 
@@ -351,8 +361,6 @@ func settingsTOML(s *ui.Shell, r *settingsResult, dir, wbFile string) int {
 	})
 	waitFor(2*time.Second, func() bool { return !page.probe().Dirty })
 	r.Reloaded = page.probe().Text
-
-	return n
 }
 
 // settingsPrompts switches tabs with unsaved TOML edits and answers the
@@ -640,8 +648,9 @@ func settingsChecks(rep *Report, r settingsResult) {
 	}), "%q", r.Prompts)
 	rep.check("settings-changed-on-disk", strings.HasPrefix(r.Changed, "The file changed on disk") && r.Reloaded == "[format]\nindentation = 3\n",
 		"banner %q; page after Reload %q", r.Changed, r.Reloaded)
-	rep.check("settings-toml-release", r.CloseKept && r.Released && r.WebContent[1] > r.WebContent[0] && r.WebContent[2] <= r.WebContent[0],
-		"Cancel kept the window %v; WebContent processes before/open/closed %v; page released %v", r.CloseKept, r.WebContent, r.Released)
+	rep.check("settings-toml-release", r.CloseKept && r.Released && r.TOMLProcess > 0 && r.TOMLProcess != r.EditorProcess && r.TOMLProcessGone,
+		"Cancel kept the window %v; TOML view's WebContent pid %d (editor's %d), ended after closing %v; page released %v",
+		r.CloseKept, r.TOMLProcess, r.EditorProcess, r.TOMLProcessGone, r.Released)
 	rep.check("settings-screenshots", len(r.Shots) == 6 && !slices.ContainsFunc(r.Shots, func(s string) bool { return strings.HasPrefix(s, "✕") }),
 		"%q", r.Shots)
 }
