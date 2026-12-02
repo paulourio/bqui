@@ -41,8 +41,9 @@ func (p *ChartPane) drawStacked(c *chartdata.Chart, l chartLayout) {
 }
 
 // stackHover fills h for group g of a stacked chart: a row per segment
-// from the top of the bar to its bottom, then the group's Total; the
-// segment under pt (on the bar) is bold. O(series).
+// from the top of the bar to its bottom, then the group's Total, each
+// with its share on the Percent scale; the segment under pt (on the bar)
+// is bold. O(series).
 func (p *ChartPane) stackHover(c *chartdata.Chart, l chartLayout, g int, pt appkit.Point, h *ChartHover) {
 	segs, total := c.Stack(g, p.segs)
 	p.segs = segs
@@ -61,19 +62,10 @@ func (p *ChartPane) stackHover(c *chartdata.Chart, l chartLayout, g int, pt appk
 		}
 
 		h.Names, h.Rows, h.Series = append(h.Names, c.Series[s].Name), append(h.Rows, c.FormatAt(s, float64(g))), append(h.Series, s)
+		if c.Scale == chartdata.Percent {
+			h.Shares = append(h.Shares, c.FormatShare(c.Share(s, g)))
+		}
 	}
 
-	h.Names, h.Rows, h.Series = append(h.Names, chartTotal), append(h.Rows, chartValue(c, total)), append(h.Series, -1)
-	h.Tail = 1
-}
-
-// chartValue formats a value that is not one of the chart's own (a total,
-// a legend anchor) in the format the drawn series share, else as a plain
-// number.
-func chartValue(c *chartdata.Chart, v float64) string {
-	if len(c.Series) > 0 && c.AxisFormat() == c.Series[0].Format {
-		return c.FormatY(0, v)
-	}
-
-	return c.FormatY(-1, v)
+	addTotal(c, h, g, total)
 }

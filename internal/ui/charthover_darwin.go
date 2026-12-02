@@ -28,9 +28,12 @@ var hoverDash = []float64{4, 3}
 // values, never the downsampled line).
 type ChartHover struct {
 	Active bool
-	X      string         // the box's header: the X value or group label
-	Names  []string       // one per series, in legend order
-	Rows   []string       // the values, "—" where a series has none
+	X      string   // the box's header: the X value or group label
+	Names  []string // one per series, in legend order
+	Rows   []string // the values, "—" where a series has none
+	// Shares are each row's share of its X group on the Percent scale
+	// ("12.5%", nil on other scales), shown after the value.
+	Shares []string
 	Series []int          // each row's series (-1: none, as Total)
 	Group  int            // Band X: the hovered group (-1 on a Continuous X)
 	Value  float64        // Continuous X: the snapped X value
@@ -134,9 +137,34 @@ func (p *ChartPane) bandHover(c *chartdata.Chart, l chartLayout, pt appkit.Point
 	case chartdata.Line, chartdata.Bar:
 		p.vals = c.ValuesAt(float64(g), p.vals)
 		seriesHover(c, l, h, p.vals, float64(g))
+
+		if c.Scale == chartdata.Percent {
+			total := 0.0
+
+			for _, s := range h.Series {
+				h.Shares = append(h.Shares, c.FormatShare(c.Share(s, g)))
+				if v := p.vals[s]; !math.IsNaN(v) && !math.IsInf(v, 0) {
+					total += v
+				}
+			}
+
+			addTotal(c, h, g, total)
+		}
 	}
 
 	return true
+}
+
+// addTotal ends h with group g's Total row (the sum of its drawn values,
+// total), with its share on the Percent scale; it stays when the box is
+// cut (Tail).
+func addTotal(c *chartdata.Chart, h *ChartHover, g int, total float64) {
+	h.Names, h.Rows, h.Series = append(h.Names, chartTotal), append(h.Rows, c.FormatTotal(total)), append(h.Series, -1)
+	if c.Scale == chartdata.Percent {
+		h.Shares = append(h.Shares, c.FormatShare(c.GroupShare(total, g)))
+	}
+
+	h.Tail = 1
 }
 
 // seriesHover adds a row per series with its value at x (vals, in legend
@@ -176,8 +204,11 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 
 	var out ChartHover
 
-	add := func(name, row string, series int) {
+	add := func(name, row, share string, series int) {
 		out.Names, out.Rows, out.Series = append(out.Names, name), append(out.Rows, row), append(out.Series, series)
+		if h.Shares != nil {
+			out.Shares = append(out.Shares, share)
+		}
 	}
 
 	seriesOf := func(i int) int {
@@ -188,7 +219,8 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 		return i
 	}
 
-	more := func(n int) { add(fmt.Sprintf("+%d more", n), "", -1) }
+	row := func(i int) { add(h.Names[i], h.Rows[i], h.share(i), seriesOf(i)) }
+	more := func(n int) { add(fmt.Sprintf("+%d more", n), "", "", -1) }
 
 	if lo > 0 && !one {
 		more(lo)
@@ -201,7 +233,7 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 			bold = len(out.Rows)
 		}
 
-		add(h.Names[i], h.Rows[i], seriesOf(i))
+		row(i)
 	}
 
 	switch {
@@ -216,10 +248,10 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 			bold = len(out.Rows)
 		}
 
-		add(h.Names[i], h.Rows[i], seriesOf(i))
+		row(i)
 	}
 
-	h.Names, h.Rows, h.Series = out.Names, out.Rows, out.Series
+	h.Names, h.Rows, h.Shares, h.Series = out.Names, out.Rows, out.Shares, out.Series
 	h.Bold, h.More = bold, body-(hi-lo)
 
 	return h
@@ -229,10 +261,38 @@ func capRows(h ChartHover, plotH float64) ChartHover {
 // without a value).
 func (h ChartHover) moreRow(i int) bool { return i < len(h.Rows) && h.Rows[i] == "" }
 
+// share is row i's share ("" when the box has none).
+func (h ChartHover) share(i int) string {
+	if i < len(h.Shares) {
+		return h.Shares[i]
+	}
+
+	return ""
+}
+
+// hoverShareGap is the room between a row's value and its share.
+const hoverShareGap = 10.0
+
+// shareWidth is the width of the hover box's share column: its widest
+// share, in bold as the widest a row may be; 0 without shares.
+func (p *ChartPane) shareWidth(h ChartHover) float64 {
+	w := 0.0
+	for _, s := range h.Shares {
+		w = max(w, appkit.TextSize(s, p.look.bold).Width)
+	}
+
+	return w
+}
+
 // boxSize measures the hover box: the header, then a row per series
-// (swatch, name, value).
+// (swatch, name, value and, on the Percent scale, share).
 func (p *ChartPane) boxSize(h ChartHover) (w, ht float64) {
 	w = appkit.TextSize(h.X, p.look.bold).Width
+	extra := 0.0
+
+	if sw := p.shareWidth(h); sw > 0 {
+		extra = hoverShareGap + sw
+	}
 
 	for i, name := range h.Names {
 		font := p.look.font
@@ -240,10 +300,10 @@ func (p *ChartPane) boxSize(h ChartHover) (w, ht float64) {
 			font = p.look.bold
 		}
 
-		w = max(w, chartSwatch+6+appkit.TextSize(name, font).Width+16+appkit.TextSize(h.Rows[i], font).Width)
+		w = max(w, chartSwatch+6+appkit.TextSize(name, font).Width+16+appkit.TextSize(h.Rows[i], font).Width+extra)
 	}
 
-	return min(w+2*hoverPad, hoverMaxW), float64(len(h.Rows)+1)*hoverRow + hoverPad
+	return min(w+2*hoverPad, hoverMaxW+extra), float64(len(h.Rows)+1)*hoverRow + hoverPad
 }
 
 // drawBand shades the hovered group behind its bars.
@@ -297,6 +357,12 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 	y := b.Y + hoverPad/2 + (hoverRow-th)/2
 	appkit.DrawText(h.X, appkit.MakeRect(b.X+hoverPad, y, inner, th), p.look.bold, p.look.label)
 
+	shareW, right := p.shareWidth(h), b.X+b.W-hoverPad // right: where the value ends
+	if shareW > 0 {
+		right -= hoverShareGap + shareW
+		inner -= hoverShareGap + shareW
+	}
+
 	for i, name := range h.Names {
 		y += hoverRow
 
@@ -316,8 +382,13 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 
 		valW := min(appkit.TextSize(h.Rows[i], font).Width+2, inner/2)
 		appkit.DrawText(name, appkit.MakeRect(b.X+hoverPad+chartSwatch+6, y, inner-chartSwatch-6-valW-8, th), font, nameColor)
-		appkit.DrawTextAligned(h.Rows[i], appkit.MakeRect(b.X+b.W-hoverPad-valW, y, valW, th), font, p.look.label, appkit.AlignRight)
+		appkit.DrawTextAligned(h.Rows[i], appkit.MakeRect(right-valW, y, valW, th), font, p.look.label, appkit.AlignRight)
 		p.frame.Labels += 2
+
+		if s := h.share(i); s != "" {
+			appkit.DrawTextAligned(s, appkit.MakeRect(b.X+b.W-hoverPad-shareW, y, shareW, th), font, nameColor, appkit.AlignRight)
+			p.frame.Labels++
+		}
 	}
 
 	p.frame.Labels++
