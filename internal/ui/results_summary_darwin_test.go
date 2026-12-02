@@ -155,3 +155,50 @@ func TestResultsSummaryButtons(t *testing.T) {
 		}
 	})
 }
+
+// Preview opens the Preview tab once: the tab remembered for other
+// objects stays. Show in Explorer drops the object's cached metadata (a
+// replaced table must not show its old schema) and reveals a new date
+// shard under its collapsed group.
+func TestResultsSummaryRevealShardAndTabs(t *testing.T) {
+	s := newReleaseShell(t)
+	runToEnd(t, s, "CREATE TABLE `bqui-demo.analytics.daily_20261201` AS SELECT 1 AS x")
+	runToEnd(t, s, "CREATE TABLE `bqui-demo.analytics.daily_20261202` AS SELECT 1 AS x")
+
+	const shard = "bqui-demo.analytics.daily_20261202"
+
+	onMain(t, func() {
+		s.Inspector.cache.Put(shard, "stale")
+
+		if !s.Results.ClickSummary(summaryRevealTitle) {
+			t.Fatal("Show in Explorer not clickable")
+		}
+
+		if _, ok := s.Inspector.cached(shard); ok {
+			t.Error("Show in Explorer kept the cached metadata")
+		}
+	})
+
+	waitMain(t, "the shard's selection", func() bool {
+		info, ok := s.Explorer.Model.Info(s.Explorer.Outline.Selected())
+		return ok && info.Name == "daily_20261202"
+	})
+
+	var want int
+
+	onMain(t, func() {
+		want = s.Inspector.wantSeg // the reveal opens the Schema tab, as Go to Definition does
+
+		if !s.Results.ClickSummary(summaryPreviewTitle) {
+			t.Fatal("Preview not clickable")
+		}
+	})
+
+	waitMain(t, "the shard's preview", func() bool { return s.Inspector.Segment() == segPreview })
+
+	onMain(t, func() {
+		if s.Inspector.wantSeg != want {
+			t.Errorf("remembered tab %d after Preview, want %d", s.Inspector.wantSeg, want)
+		}
+	})
+}
