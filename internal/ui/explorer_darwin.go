@@ -309,6 +309,10 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 			}
 		}
 
+		items = append(items, appkit.MenuItem{},
+			appkit.MenuItem{Title: "Compose in Current Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, false) }, Enabled: s.composeInCurrentEnabled},
+			appkit.MenuItem{Title: "Compose in New Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, true) }, Enabled: s.composeEnabled})
+
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Symbol: "arrow.clockwise", Run: func() { s.RefreshMetadata(info) }})
 		items = append(items, appkit.MenuItem{}, copyID, copySQL, s.copySchemaItem(info), console)
 

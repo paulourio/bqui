@@ -31,6 +31,10 @@ type Host interface {
 	// PrintOptions are the formatter options of the query whose model has
 	// this URI, or nil for the defaults.
 	PrintOptions(uri string) *formatter.PrintOptions
+	// ModelChosen hears that the user switched a box of the agent profile
+	// to model, so the setting can follow ([ui.compose.agents.<agent>]
+	// model). It must not block.
+	ModelChosen(agent, model string)
 }
 
 // Message is one compose message to the page: Op names it and the other
@@ -52,6 +56,11 @@ type Message struct {
 	Tail     string    `json:"tail,omitempty"`
 	ElapsedS float64   `json:"elapsed,omitempty"`
 
+	// ready: the box's model picker, filled when the session offers
+	// models.
+	ModelID string        `json:"modelId,omitempty"`
+	Models  []ModelChoice `json:"models,omitempty"`
+
 	// answer and review
 	Text       string   `json:"text,omitempty"`
 	Summary    string   `json:"summary,omitempty"`
@@ -61,6 +70,12 @@ type Message struct {
 	Deleted    bool     `json:"deleted,omitempty"`
 	ParseError string   `json:"parseError,omitempty"`
 	Formatted  bool     `json:"formatted,omitempty"`
+}
+
+// ModelChoice is one entry of the box's model picker.
+type ModelChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // BoxError is a failure as the box shows it, with what the user can do.
@@ -153,6 +168,11 @@ type request struct {
 	SelStart    int    `json:"selStart"`
 	SelEnd      int    `json:"selEnd"`
 	Instruction string `json:"instruction"`
+	// Tables are the tables the user picked from a table's context menu
+	// (Compose in Current Query…); PickedRefs bounds them.
+	Tables []string `json:"tables"`
+	// Model is the model ID to switch the box to (op "model").
+	Model string `json:"model"`
 }
 
 // Handle takes one message from the page. It never blocks.
@@ -175,6 +195,10 @@ func (c *Controller) Handle(raw json.RawMessage) {
 		c.merge(r)
 	case "stop":
 		c.stop(r.ID)
+	case "tables": // tables picked while the box was open
+		c.prefetchTables(r)
+	case "model":
+		c.selectModel(r)
 	case "retry":
 		c.svc.Reset()
 		c.closeBox(r.ID)
@@ -243,11 +267,12 @@ func (c *Controller) open(r request) {
 // cache lacks while the user types, so the table block at send time
 // holds them. It never blocks.
 func (c *Controller) prefetchTables(r request) {
-	if r.Text == "" || !c.svc.Settings().SendSchemas {
+	picked := PickedRefs(r.Tables)
+	if (r.Text == "" && len(picked) == 0) || !c.svc.Settings().SendSchemas {
 		return
 	}
 
-	refs := QueryRefs(refWindow(r.Text, byteOffset(r.Text, r.Cursor)))
+	refs := extraRefs(r.Text, Span{}, byteOffset(r.Text, r.Cursor), "", picked)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -356,7 +381,10 @@ func (c *Controller) RetryOnReturn() {
 
 func (c *Controller) readyMessage(id int, box *Box) Message {
 	p := box.Profile()
-	m := Message{Op: "state", ID: id, Phase: "ready", Agent: p.Key, Name: p.Name, Model: box.Model(), Warning: box.Warning}
+	m := Message{
+		Op: "state", ID: id, Phase: "ready", Agent: p.Key, Name: p.Name, Model: box.Model(), Warning: box.Warning,
+		ModelID: box.ModelID(), Models: box.Models(),
+	}
 
 	c.mu.Lock()
 	if !c.noticed[p.Key] {
@@ -373,6 +401,56 @@ func noticeText(p Profile) string {
 	}
 
 	return "Compose sends this query and its table schemas to " + p.Provider + " (" + p.Name + ")"
+}
+
+// modelSwitchTimeout bounds one model switch from the box's picker.
+const modelSwitchTimeout = 15 * time.Second
+
+// selectModel switches an open box to another model between requests:
+// the session keeps its conversation, and the setting follows, so the
+// next box and the status bar use the same model. A failure keeps the old
+// model and shows as the box's warning. It never blocks.
+func (c *Controller) selectModel(r request) {
+	c.mu.Lock()
+	st := c.boxes[r.ID]
+
+	var box *Box
+	if st != nil {
+		box = st.box
+	}
+	c.mu.Unlock()
+
+	// The page offers the picker only while the user types an instruction
+	// or a refinement, after the box started; Box.SelectModel waits for a
+	// turn that is starting.
+	if box == nil || r.Model == "" {
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), modelSwitchTimeout)
+		defer cancel()
+
+		err := box.SelectModel(ctx, r.Model)
+
+		c.mu.Lock()
+		live := c.boxes[r.ID] == st
+		c.mu.Unlock()
+
+		if !live {
+			return
+		}
+
+		m := c.readyMessage(r.ID, box)
+		if err != nil {
+			c.log.Warn("compose: model switch", "agent", box.Profile().Key, "model", r.Model, "error", err)
+			m.Warning = "Could not switch to " + r.Model + ": " + cutRunes(oneLine(err.Error()), 200)
+		} else {
+			c.host.ModelChosen(box.Profile().Key, r.Model)
+		}
+
+		c.host.Send(m)
+	}()
 }
 
 // send runs the first request of a box, or a fresh one in it.
@@ -569,14 +647,16 @@ func (c *Controller) buildRequest(ctx context.Context, st *boxState, r request, 
 	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(doc, req.Statement, req.Cursor, r.Instruction))
+	picked := PickedRefs(r.Tables)
+
+	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(doc, req.Statement, req.Cursor, r.Instruction, picked))
 	if err != nil {
 		c.log.InfoContext(ctx, "compose: no table block", "agent", box.Profile().Key, "error", err)
 
 		return req
 	}
 
-	req.Tables = RenderTables(res, stmtIndex)
+	req.Tables = RenderTables(res, stmtIndex, picked)
 
 	return req
 }

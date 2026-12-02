@@ -72,7 +72,10 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 			{
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				explorer,
-				[]string{"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console"},
+				[]string{
+					"Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
+					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
+				},
 			},
 			{
 				// A model's columns are not a table schema: no Copy Schema as JSON.
@@ -95,8 +98,9 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				objectMenuOptions{Reveal: true},
 				[]string{
-					"Query", "Query in New Query", "Insert Reference", "-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference",
-					"Copy Schema as JSON", "Open in BigQuery Console", "-", "Show in Explorer",
+					"Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
+					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
+					"-", "Show in Explorer",
 				},
 			},
 		} {

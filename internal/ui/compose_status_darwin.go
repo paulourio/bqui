@@ -104,22 +104,40 @@ func (s *Shell) onComposeMenu() {
 // SetComposeModel sets the model of one agent profile in the user file
 // ([ui.compose.agents.<agent>] model); the next box uses it.
 func (s *Shell) SetComposeModel(agent, model string) {
+	if s.saveComposeModel(agent, model) {
+		s.status("Compose uses " + model + " from the next box.")
+	}
+}
+
+// onComposeModel saves the model the user picked inside a Compose box, so
+// the status bar and the next box agree with it; the box already shows
+// the switch. It runs off the main thread.
+func (s *Shell) onComposeModel(agent, model string) {
+	s.main(func() { s.saveComposeModel(agent, model) })
+}
+
+// saveComposeModel writes [ui.compose.agents.<agent>] model and applies
+// the user file; a model change keeps the running agents
+// (compose.Service.Configure). It reports success; a failure is a
+// warning.
+func (s *Shell) saveComposeModel(agent, model string) bool {
 	path := s.opts.Config.UserConfigPath()
 	if path == "" {
 		s.warn("Compose model: " + errUserFileDisabled.Error())
 
-		return
+		return false
 	}
 
 	if err := app.SetUserKeys(path, "ui.compose.agents."+agent, []app.UserKey{{Name: "model", Value: model}}); err != nil {
 		s.warn("Compose model: " + err.Error())
 
-		return
+		return false
 	}
 
 	_ = s.opts.Config.Invalidate()
 	s.ApplyUserSettings()
-	s.status("Compose uses " + model + " from the next box.")
+
+	return true
 }
 
 // ComposeSegmentState reports the pull-down's title and entries (smoke

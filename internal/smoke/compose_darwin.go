@@ -58,6 +58,15 @@ type composeBox struct {
 	InputHeight int    `json:"inputHeight"`
 	InputText   string `json:"inputText"`
 	Retries     int    `json:"retries"`
+	// Tables are the tables picked from table menus; Models counts the
+	// model picker's entries, ModelID is the model selected, Switching the
+	// model being switched to.
+	Tables      []string `json:"tables"`
+	Placeholder string   `json:"placeholder"`
+	Models      int      `json:"models"`
+	ModelID     string   `json:"modelId"`
+	Switching   string   `json:"switching"`
+	Warning     string   `json:"warning"`
 }
 
 type composeResult struct {
@@ -81,7 +90,8 @@ type composeResult struct {
 	OffBox                                 composeBox
 
 	More    composeMore
-	Deletes int // session/delete calls the fake agent received
+	Deletes int    // session/delete calls the fake agent received
+	record  string // the fake agent's record file
 	Prompts []string
 	Shots   []string
 	Err     string
@@ -102,6 +112,8 @@ var composeScript = fakeacp.Script{
 		// another query.
 		{DelayMS: 2000, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 30</replace_statement>"}},
 		{DelayMS: 2000, Error: &fakeacp.RPCError{Code: -32603, Message: "Quota exceeded for today"}},
+		// For Compose in New Query… on a table.
+		{Chunks: []string{composeTableTurn}},
 	},
 }
 
@@ -216,6 +228,7 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 		return r
 	}
 
+	r.record = record
 	d := composeDriver{s: s, dir: dir, r: &r}
 
 	// Open: the fake agent starts while the user types.
@@ -264,7 +277,8 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 
 	composeStatusFlow(s, d)
 	composeModelFlow(s, d, user)
-	composeSettingsFlow(s, d, user) // needs the agent the model step left warm
+	composeTableFlow(s, d, user)
+	composeSettingsFlow(s, d, user) // needs the agent the steps above left warm
 	composeRetryFlow(s, d, user)
 	composeFailuresFlow(s, d, user)
 

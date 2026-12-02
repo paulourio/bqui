@@ -253,6 +253,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnState:           func(editor.ServerState, string) { s.refreshAllHealth() },
 		OnComposeOpen:     s.onComposeOpen,
 		OnComposeStatus:   s.onComposeStatus,
+		OnComposeModel:    s.onComposeModel,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)

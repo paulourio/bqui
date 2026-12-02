@@ -14,6 +14,8 @@
   var REMOVED_MAX_LINES = 200;  // removed lines shown above a change
   var WIDGET_ID = 'bqui.compose';
   var INPUT_MAX_LINES = 6;      // the instruction grows to this, then scrolls
+  var TABLES_MAX = 8;           // tables picked from table menus (compose.MaxPickedTables)
+  var PLACEHOLDER = 'Ask for a change, or a question about the query (⇧⏎ for a new line)';
 
   window.bquiCompose = function (ctx) {
     var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
@@ -70,7 +72,7 @@
       // text up to INPUT_MAX_LINES, then scrolls.
       var input = el('textarea', 'bqui-compose-input');
       input.rows = 1;
-      input.placeholder = 'Ask for a change, or a question about the query (⇧⏎ for a new line)';
+      input.placeholder = PLACEHOLDER;
       input.setAttribute('aria-label', 'Compose instruction');
       input.addEventListener('keydown', function (e) { onKey(b, e); });
       input.addEventListener('input', function () { grow(b); });
@@ -127,6 +129,101 @@
       return b.agent.name + (b.agent.model ? ' · ' + b.agent.model : '');
     }
 
+    // agentStatus fills the status line while the user types: the agent,
+    // and its model as a picker when the session offers more than one.
+    // A switch takes effect for this box's next request and becomes the
+    // default model (Go saves it).
+    function agentStatus(b, status) {
+      var models = (b.agent && b.agent.models) || [];
+      if (b.switching) {
+        status.textContent = 'Switching to ' + modelTitle(b, b.switching) + '…';
+        return;
+      }
+      if (models.length < 2) {
+        status.textContent = agentLine(b);
+        return;
+      }
+      status.appendChild(document.createTextNode(b.agent.name + ' · '));
+      var sel = el('select', 'bqui-compose-model');
+      sel.setAttribute('aria-label', 'Compose model');
+      sel.title = 'Model for this box and the next ones';
+      models.forEach(function (m) {
+        var o = el('option', '', m.name || m.id);
+        o.value = m.id;
+        if (m.id === b.agent.modelId) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', function () { switchModel(b, sel.value); });
+      status.appendChild(sel);
+    }
+
+    function modelTitle(b, id) {
+      var models = (b.agent && b.agent.models) || [];
+      for (var i = 0; i < models.length; i++) if (models[i].id === id) return models[i].name || id;
+      return id;
+    }
+
+    function switchModel(b, id) {
+      if (!id || !b.agent || id === b.agent.modelId) return;
+      b.switching = id;
+      send({ op: 'model', id: b.id, model: id });
+      render(b);
+      focus(b);
+    }
+
+    // tableRow lists the tables picked from table menus; while the box
+    // waits for an instruction each one can be removed.
+    function tableRow(b) {
+      var row = el('div', 'bqui-compose-tables', 'Tables: ');
+      var editable = b.phase === 'typing' || b.phase === 'stopped';
+      b.tables.forEach(function (t, i) {
+        var chip = el('span', 'bqui-compose-table', t.label || t.ref);
+        chip.title = t.ref;
+        if (editable) {
+          var x = el('button', 'bqui-compose-table-x', '×');
+          x.setAttribute('aria-label', 'Remove ' + (t.label || t.ref));
+          x.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            b.tables.splice(i, 1);
+            render(b);
+            focus(b);
+          });
+          chip.appendChild(x);
+        }
+        row.appendChild(chip);
+      });
+      return row;
+    }
+
+    function tableRefs(b) { return b.tables.map(function (t) { return t.ref; }); }
+
+    // addTables adds tables picked from a table's menu to the box. They go
+    // into the next request, so only a box waiting for an instruction (or
+    // one whose agent could not start) takes them.
+    function addTables(b, tables) {
+      if (b.phase !== 'typing' && b.phase !== 'stopped') {
+        b.blocked = 'Finish or close this Compose first, then compose with ' + (tables[0].label || tables[0].ref);
+        render(b);
+        return;
+      }
+      var added = false;
+      tables.forEach(function (t) {
+        if (!t || !t.ref) return;
+        var dup = b.tables.some(function (x) { return x.ref.toLowerCase() === t.ref.toLowerCase(); });
+        if (dup) return;
+        if (b.tables.length >= TABLES_MAX) {
+          b.blocked = 'A Compose box takes at most ' + TABLES_MAX + ' tables';
+          return;
+        }
+        b.tables.push({ ref: t.ref, label: t.label || t.ref });
+        added = true;
+      });
+      // bqui starts loading the new tables' schemas while the user types.
+      if (added) send(withText({ op: 'tables', id: b.id, uri: modelURI(), tables: tableRefs(b) }));
+      render(b);
+    }
+
     function seconds(b) { return Math.max(0, Math.round((Date.now() - b.started) / 1000)); }
 
     function render(b) { timed('render', function () { renderBox(b); }); }
@@ -145,12 +242,14 @@
       var head = el('div', 'bqui-compose-head');
       head.appendChild(el('span', 'bqui-compose-mark', '✦'));
       if (b.phase === 'typing' || b.phase === 'refining') {
+        if (b.phase === 'typing') b.input.placeholder = placeholder(b);
         head.appendChild(b.input);
       } else {
         head.appendChild(el('span', 'bqui-compose-instr', b.instruction));
         if (b.label && (b.phase === 'review' || b.phase === 'conflict')) head.appendChild(el('span', 'bqui-compose-label', b.label));
       }
       n.appendChild(head);
+      if (b.tables.length) n.appendChild(tableRow(b));
 
       if (b.notice && (b.phase === 'typing' || b.phase === 'refining')) {
         var nl = el('div', 'bqui-compose-notice', b.notice + '. ');
@@ -169,7 +268,7 @@
       switch (b.phase) {
         case 'typing':
         case 'refining':
-          status.textContent = agentLine(b);
+          agentStatus(b, status);
           actions.appendChild(button('Send ⏎', function () { submit(b); }, true));
           actions.appendChild(button('Close Esc', function () { close(b, true); }));
           break;
@@ -216,6 +315,13 @@
       } else if (hadButton) {
         focus(b);
       }
+    }
+
+    // placeholder invites a new query on the picked table when the query
+    // is still empty.
+    function placeholder(b) {
+      if (!b.tables.length || ed.getModel().getValue().trim()) return PLACEHOLDER;
+      return 'Ask for a query on ' + b.tables[0].label + (b.tables.length > 1 ? ' and the other tables' : '') + ' (⇧⏎ for a new line)';
     }
 
     function renderError(b, n, status, actions) {
@@ -316,14 +422,24 @@
 
     // open shows the box below the cursor line, or below the selection,
     // and starts the CLI and session in Go so problems show while typing.
-    function open(agent) {
-      if (box && box.doc === state.doc && box.node) { focus(box); return; }
+    // tables, from a table's menu ({ref, label}), go into the prompt with
+    // their schemas; a box already open on the query takes them.
+    function open(agent, tables) {
+      tables = tables || [];
+      if (box && box.doc === state.doc && box.node) {
+        if (tables.length) addTables(box, tables);
+        focus(box);
+        return;
+      }
       if (box) close(box, true);
       var sel = ed.getSelection();
       var b = {
         id: nextId++, doc: state.doc, phase: 'typing', line: sel ? sel.endLineNumber : ed.getPosition().lineNumber,
-        instruction: '', started: Date.now(),
+        instruction: '', started: Date.now(), tables: [],
       };
+      tables.slice(0, TABLES_MAX).forEach(function (t) {
+        if (t && t.ref) b.tables.push({ ref: t.ref, label: t.label || t.ref });
+      });
       box = b;
       mount(b);
       b.node.addEventListener('keydown', onBoxKey);
@@ -360,16 +476,21 @@
     // The text and cursor let bqui start fetching the schemas of the
     // tables near the cursor while the user types the instruction.
     function openMessage(b, agent) {
+      return withText({ op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: agent || '', tables: tableRefs(b) });
+    }
+
+    // withText adds the query text and the cursor offset to msg.
+    function withText(msg) {
       var model = ed.getModel();
-      return { op: 'open', id: b.id, doc: b.doc, uri: modelURI(), agent: agent || '',
-        text: model.getValue(), cursor: model.getOffsetAt(ed.getPosition()) };
+      msg.text = model.getValue();
+      msg.cursor = model.getOffsetAt(ed.getPosition());
+      return msg;
     }
 
     function sendMessage(b, text) {
       var model = ed.getModel();
       var sel = ed.getSelection();
-      var msg = { op: 'send', id: b.id, text: model.getValue(), instruction: text,
-        cursor: model.getOffsetAt(ed.getPosition()) };
+      var msg = withText({ op: 'send', id: b.id, instruction: text, tables: tableRefs(b) });
       if (sel && !sel.isEmpty()) {
         msg.selStart = model.getOffsetAt(sel.getStartPosition());
         msg.selEnd = model.getOffsetAt(sel.getEndPosition());
@@ -399,7 +520,7 @@
       var kind = b.error && b.error.kind;
       b.error = null;
       if ((kind === 'request' || kind === 'reply') && b.instruction) { resend(b); return; }
-      send({ op: 'retry', id: b.id, doc: b.doc, uri: modelURI(), agent: b.agentKey || '' });
+      send(withText({ op: 'retry', id: b.id, doc: b.doc, uri: modelURI(), agent: b.agentKey || '', tables: tableRefs(b) }));
       b.agent = null;
       b.phase = 'typing';
       if (b.instruction) setInput(b, b.instruction);
@@ -588,7 +709,8 @@
       switch (m.op) {
         case 'state':
           if (m.phase === 'ready') {
-            b.agent = { key: m.agent, name: m.name, model: m.model };
+            b.agent = { key: m.agent, name: m.name, model: m.model, modelId: m.modelId || '', models: m.models || [] };
+            b.switching = null;
             b.notice = m.notice || '';
             b.warning = m.warning || '';
             // A box whose CLI could not start is ready to type in now,
@@ -605,7 +727,7 @@
             b.error = null;
             if (b.phase === 'stopped') b.phase = 'typing';
           } else if (m.phase === 'waiting') {
-            if (m.name) b.agent = { key: b.agent && b.agent.key, name: m.name, model: m.model };
+            if (m.name) b.agent = Object.assign({}, b.agent, { name: m.name, model: m.model });
             if (b.phase !== 'stopped') b.phase = 'waiting';
           } else if (m.phase === 'receiving') {
             if (b.phase === 'stopped') return;
@@ -716,7 +838,9 @@
         summary: b.summary || '', review: b.review ? b.review.entries.length : 0, blocked: b.blocked || '',
         height: b.node ? b.node.offsetHeight : 0, focusInBox: !!(b.node && b.node.contains(document.activeElement)),
         inputHeight: b.input ? b.input.offsetHeight : 0, inputText: b.input ? b.input.value : '', doc: b.doc,
-        retries: b.retries || 0,
+        retries: b.retries || 0, tables: tableRefs(b), placeholder: b.input ? b.input.placeholder : '',
+        models: b.agent && b.agent.models ? b.agent.models.length : 0, modelId: b.agent ? b.agent.modelId || '' : '',
+        switching: b.switching || '', warning: b.warning || '',
         text: ed.getModel().getValue(),
       };
     }
@@ -731,6 +855,10 @@
     return {
       open: open, recv: recv, leaving: leaving, shown: shown, runGuard: runGuard,
       probe: probe, typeAndSend: typeAndSend,
+      // openTables opens the box with tables picked from a table's menu.
+      openTables: function (tables) { open('', tables); },
+      // selectModel switches the box's model, as its picker does (smoke).
+      selectModel: function (id) { if (box) switchModel(box, id); },
       typeText: function (text) { if (!box) open(); setInput(box, text); },
       accept: function () { if (box) accept(box); },
       discard: function () { if (box) { discard(box); close(box, false); } },

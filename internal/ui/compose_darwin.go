@@ -30,6 +30,12 @@ type composeHost struct {
 
 func (h composeHost) Send(m compose.Message) { _ = h.p.Bridge.SendApp("compose", m) }
 
+func (h composeHost) ModelChosen(agent, model string) {
+	if h.p.opts.OnComposeModel != nil {
+		h.p.opts.OnComposeModel(agent, model)
+	}
+}
+
 func (h composeHost) Statements(ctx context.Context, uri string) ([]lsp.StatementInfo, error) {
 	return h.p.Bridge.Statements(ctx, uri)
 }
@@ -143,6 +149,47 @@ func (s *Shell) applyComposeSettings(ui map[string]any) []string {
 
 // Compose opens the Compose box at the cursor (Query ▸ Compose…).
 func (s *Shell) Compose() { s.Editor.Action("bqui.compose") }
+
+// composeTable is a table handed to the Compose box from a table's menu:
+// Ref is the name bqpls looks up, Label the name the box shows.
+type composeTable struct {
+	Ref   string `json:"ref"`
+	Label string `json:"label"`
+}
+
+// pickedTable is info as a Compose box carries it. A shard group is
+// looked up by its newest shard, as Preview reads it, and shown with its
+// wildcard.
+func pickedTable(info app.ObjectInfo) composeTable {
+	r := info.ObjectRef()
+
+	return composeTable{Ref: r.Project + "." + r.Dataset + "." + r.Table, Label: strings.Trim(info.SQLName(), "`")}
+}
+
+// ComposeWithTable opens the Compose box with info's metadata and schema
+// in the prompt (Compose in Current Query… and Compose in New Query… on a
+// table's menu). In the current query the box opens at the cursor, or
+// takes the table when a box there waits for an instruction; otherwise a
+// new query opens first, in the selected workbook.
+func (s *Shell) ComposeWithTable(info app.ObjectInfo, newQuery bool) {
+	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query: ") {
+		return
+	}
+
+	s.Editor.ComposeTables([]composeTable{pickedTable(info)})
+}
+
+// composeInCurrentEnabled offers Compose in Current Query… while Compose
+// is on and the editor holds an editable query.
+func (s *Shell) composeInCurrentEnabled() bool { return s.composeEnabled() && !s.readOnly }
+
+// ComposeTables focuses the editor and opens the Compose box with tables
+// picked for the prompt. It goes through the app queue, so it follows the
+// text of a query opened just before.
+func (p *EditorPane) ComposeTables(tables []composeTable) {
+	p.Focus()
+	_ = p.Bridge.SendApp("composeTables", map[string]any{"tables": tables})
+}
 
 // composeEnabled keeps Compose… available unless agent = "off": a missing
 // CLI is explained inside the box, which a disabled item cannot do.

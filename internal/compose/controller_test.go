@@ -29,6 +29,14 @@ type fakeHost struct {
 	tables     *lsp.DocumentTablesResult
 	refs       []string   // the last call's extra refs
 	calls      [][]string // every call's extra refs
+	chosen     []string   // ModelChosen calls, as "agent/model"
+}
+
+func (h *fakeHost) ModelChosen(agent, model string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.chosen = append(h.chosen, agent+"/"+model)
 }
 
 func newHost() *fakeHost { return &fakeHost{msgs: make(chan Message, 256)} }
@@ -188,6 +196,109 @@ func TestControllerTablesUnparsed(t *testing.T) {
 	prompt := params(t, record, "session/prompt")
 	if len(prompt) != 1 || !strings.Contains(prompt[0], `-- named: p.d.orders  TABLE\nstatus STRING`) {
 		t.Errorf("prompt %s", prompt)
+	}
+}
+
+// waitCalls waits until the host has seen n documentTables calls and
+// returns them.
+func waitCalls(t *testing.T, h *fakeHost, n int) [][]string {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		h.mu.Lock()
+		calls := slices.Clone(h.calls)
+		h.mu.Unlock()
+
+		if len(calls) >= n {
+			return calls
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d documentTables calls, want %d: %q", len(calls), n, calls)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestControllerPickedTables covers Compose in New Query… from a table's
+// menu: an empty query still prefetches the picked table, a table picked
+// while the box is open is prefetched too, and the request lists the
+// picked tables first, marked as picked, even one the query also reads.
+func TestControllerPickedTables(t *testing.T) {
+	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{
+		"<replace_document>SELECT order_id FROM `p.sales.orders`;</replace_document>",
+	}}}})
+
+	orders := &lsp.TableMetaInfo{Type: "TABLE", Columns: []lsp.TableColumnInfo{{Name: "order_id", Type: "INT64"}}}
+	h.tables = &lsp.DocumentTablesResult{Extra: []lsp.ExtraTableEntry{
+		{Ref: "p.sales.orders", Meta: orders},
+		{Ref: "p.sales.stores"},
+	}}
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql", "tables": []string{"`p.sales.orders`"}})
+	h.next(t, "state", "ready")
+
+	if calls := waitCalls(t, h, 1); !slices.Equal(calls[0], []string{"p.sales.orders"}) {
+		t.Errorf("prefetch refs %q", calls[0])
+	}
+
+	handle(c, map[string]any{"op": "tables", "id": 1, "uri": "file:///q.sql", "tables": []string{"p.sales.orders", "p.sales.stores"}})
+
+	if calls := waitCalls(t, h, 2); !slices.Equal(calls[1], []string{"p.sales.orders", "p.sales.stores"}) {
+		t.Errorf("second prefetch refs %q", calls[1])
+	}
+
+	handle(c, map[string]any{
+		"op": "send", "id": 1, "text": "", "instruction": "list the order ids from P.SALES.ORDERS",
+		"tables": []string{"p.sales.orders", "p.sales.stores"},
+	})
+	h.next(t, "needText", "")
+
+	if want := []string{"p.sales.orders", "p.sales.stores"}; !slices.Equal(h.refs, want) {
+		t.Errorf("send refs %q, want %q (picked first, no repeat)", h.refs, want)
+	}
+
+	prompt := params(t, record, "session/prompt")
+	if len(prompt) != 1 ||
+		!strings.Contains(prompt[0], `-- picked: p.sales.orders  TABLE\norder_id INT64`) ||
+		!strings.Contains(prompt[0], `-- picked: p.sales.stores  (schema not loaded)`) {
+		t.Errorf("prompt %s", prompt)
+	}
+}
+
+// TestControllerModel switches a box's model from its picker: ready
+// lists the models, a switch answers with ready on the new model and
+// tells the host, and a failed switch keeps the model with a warning.
+func TestControllerModel(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+
+	ready := h.next(t, "state", "ready")
+	if ready.ModelID != "big-1" || len(ready.Models) != 2 || ready.Models[1] != (ModelChoice{"small-1", "Small 1"}) {
+		t.Errorf("ready %+v", ready)
+	}
+
+	handle(c, map[string]any{"op": "model", "id": 1, "model": "small-1"})
+
+	if m := h.next(t, "state", "ready"); m.ModelID != "small-1" || m.Model != "Small 1" || m.Warning != "" {
+		t.Errorf("after switch %+v", m)
+	}
+
+	handle(c, map[string]any{"op": "model", "id": 1, "model": "gone-9"})
+
+	if m := h.next(t, "state", "ready"); m.ModelID != "small-1" || !strings.Contains(m.Warning, "Could not switch to gone-9") {
+		t.Errorf("after a failed switch %+v", m)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !slices.Equal(h.chosen, []string{"local/small-1"}) {
+		t.Errorf("chosen %q", h.chosen)
 	}
 }
 

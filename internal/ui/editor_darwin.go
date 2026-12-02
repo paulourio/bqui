@@ -134,6 +134,9 @@ type EditorOptions struct {
 	// failed (main thread).
 	OnComposeOpen   func(doc string)
 	OnComposeStatus func(doc, kind, text string)
+	// OnComposeModel hears that the user switched a box to model; it runs
+	// on a worker goroutine and must not block.
+	OnComposeModel func(agent, model string)
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
 	Post func(func())

@@ -646,6 +646,15 @@
         // p: a compose message from Go (internal/compose.Message).
         if (state.compose) state.compose.recv(p);
         break;
+      case 'composeTables':
+        // p: { tables: [{ref, label}] }, from a table's menu (Compose in
+        // Current Query… / Compose in New Query…). It follows the setText
+        // of a query opened for it in the app queue.
+        if (state.compose && !ed.getOption(monaco.editor.EditorOption.readOnly)) {
+          ed.focus();
+          state.compose.openTables(p.tables || []);
+        }
+        break;
       case 'composeProbe': {
         // p: { do?, text?, agent? }. Smoke checks drive the box, then read
         // it back.
@@ -659,6 +668,7 @@
           else if (p.do === 'stop') c.stop();
           else if (p.do === 'close') c.close();
           else if (p.do === 'runKey') window.bqui.requestRun(false);
+          else if (p.do === 'model') c.selectModel(p.text || '');
         }
         app('composeProbe', c ? c.probe() : { missing: true });
         break;

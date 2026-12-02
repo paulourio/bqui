@@ -82,7 +82,10 @@ func NewService(o ServiceOptions) *Service {
 }
 
 // Configure applies [ui.compose] and the rules file's text. A change stops
-// the running CLIs; the next Compose starts the new ones.
+// the running CLIs; the next Compose starts the new ones. A change of
+// models only keeps them: each session selects its model when it opens,
+// so a model picked in a box or the status bar never stops the CLI that
+// box runs on.
 func (s *Service) Configure(set Settings, rules string) {
 	s.mu.Lock()
 
@@ -93,12 +96,19 @@ func (s *Service) Configure(set Settings, rules string) {
 	}
 
 	off := set.Agent == AgentOff && s.settings.Agent != AgentOff
+	restart := rules != s.rules || !reflect.DeepEqual(withoutModels(set), withoutModels(s.settings))
 	s.settings, s.rules = set, rules
-	old := s.running
-	s.running = map[string]*running{}
+
+	var old map[string]*running
+	if restart {
+		old = s.running
+		s.running = map[string]*running{}
+	}
 	s.mu.Unlock()
 
-	s.finder.Reset()
+	if restart {
+		s.finder.Reset()
+	}
 
 	for _, r := range old {
 		r.sup.Stop()
@@ -115,6 +125,20 @@ func (s *Service) Configure(set Settings, rules string) {
 	if notify != nil {
 		notify()
 	}
+}
+
+// withoutModels is set with every agent's model cleared: what the running
+// CLIs depend on.
+func withoutModels(set Settings) Settings {
+	agents := make(map[string]AgentSettings, len(set.Agents))
+	for k, a := range set.Agents {
+		a.Model = ""
+		agents[k] = a
+	}
+
+	set.Agents = agents
+
+	return set
 }
 
 // AgentStatus is one running agent CLI.
@@ -419,6 +443,10 @@ type Box struct {
 	prompt    Prompt
 	briefSent bool
 	closed    bool
+
+	// modelMu is held while the model switches, and guards the session's
+	// current model: a turn starting meanwhile waits for the switch.
+	modelMu sync.Mutex
 }
 
 // Profile is the box's agent profile.
@@ -426,14 +454,58 @@ func (b *Box) Profile() Profile { return b.launch.Profile }
 
 // Model is the model in use, as the agent names it.
 func (b *Box) Model() string {
-	cur := b.sess.CurrentModel()
-	for _, m := range b.sess.Models() {
-		if m.ID == cur && m.Name != "" {
-			return m.Name
-		}
+	b.modelMu.Lock()
+	defer b.modelMu.Unlock()
+
+	return modelName(b.sess.Models(), b.sess.CurrentModel())
+}
+
+// ModelID is the ID of the model in use, "" when the agent reports none.
+func (b *Box) ModelID() string {
+	b.modelMu.Lock()
+	defer b.modelMu.Unlock()
+
+	return b.sess.CurrentModel()
+}
+
+// Models lists the models the box's session offers, at most maxModels.
+func (b *Box) Models() []ModelChoice {
+	ms := b.sess.Models()
+	out := make([]ModelChoice, 0, min(len(ms), maxModels))
+
+	for _, m := range ms[:min(len(ms), maxModels)] {
+		out = append(out, ModelChoice{ID: m.ID, Name: modelName(ms, m.ID)})
 	}
 
-	return cur
+	return out
+}
+
+// SelectModel switches the box's session to model id; the conversation
+// goes on with it. The status bar's segment learns the change.
+func (b *Box) SelectModel(ctx context.Context, id string) error {
+	b.modelMu.Lock()
+	err := b.sess.SelectModel(ctx, id)
+	b.modelMu.Unlock()
+
+	if err != nil {
+		return err
+	}
+
+	s, key := b.svc, b.launch.Profile.Key
+
+	s.mu.Lock()
+	if s.current != nil {
+		s.current[key] = id
+	}
+
+	notify := s.onChange
+	s.mu.Unlock()
+
+	if notify != nil {
+		notify()
+	}
+
+	return nil
 }
 
 // Progress reports a streaming answer, from the agent's reader goroutine.
@@ -497,6 +569,9 @@ func (b *Box) RetryParse(ctx context.Context, parseErr string, progress func(Pro
 }
 
 func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Progress)) (Answer, error) {
+	b.modelMu.Lock()   // a model switch under way ends first
+	b.modelMu.Unlock() //nolint:staticcheck // waits only; nothing to guard
+
 	b.mu.Lock()
 
 	if b.turns >= MaxTurns {
