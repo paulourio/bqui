@@ -56,6 +56,7 @@ type statementResult struct {
 	Reopened     stmtView
 	Revealed     bool // Show in Explorer selected orders_2026
 	Previewed    bool // the inspector shows orders_2026's rows on its Preview tab
+	Repreviewed  bool // after a CREATE OR REPLACE, Preview starts a new preview run
 	PreviewRows  int64
 	AfterPreview stmtView
 	Insert       stmtView
@@ -249,25 +250,40 @@ func (r *statementResult) observeCTAS(s *ui.Shell, dir string) {
 }
 
 // statementPreview runs the CTAS again and clicks Preview: the inspector
-// shows the table's rows on its Preview tab, and the summary stays.
+// shows the table's rows on its Preview tab, and the summary stays. Then
+// it replaces the table and clicks Preview again: a new preview run
+// starts, rather than the old one staying up.
 func (r *statementResult) statementPreview(s *ui.Shell) {
-	if _, ok := stmtRun(s, stmtCTAS); !ok {
-		return
-	}
+	var first *app.Run
 
-	onMain(func() { s.Results.ClickSummary("Preview") })
-
-	r.Previewed = waitMain(loadTimeout, func() bool {
-		cur, pane := s.Inspector.Current(), s.Inspector.PreviewPane()
-		if cur.Name != "orders_2026" || s.Inspector.Segment() != 2 /* Preview */ || pane.Current() == nil {
-			return false
+	for i := range 2 {
+		if _, ok := stmtRun(s, stmtCTAS); !ok {
+			return
 		}
 
-		snap, _ := pane.Snapshot()
-		r.PreviewRows, _ = pane.LoadedRows()
+		onMain(func() { s.Results.ClickSummary("Preview") })
 
-		return snap.State == app.RunDone && r.PreviewRows > 0
-	})
+		shown := waitMain(loadTimeout, func() bool {
+			cur, pane := s.Inspector.Current(), s.Inspector.PreviewPane()
+			run := pane.Current()
+
+			if cur.Name != "orders_2026" || s.Inspector.Segment() != 2 /* Preview */ || run == nil || run == first {
+				return false
+			}
+
+			snap, _ := pane.Snapshot()
+			r.PreviewRows, _ = pane.LoadedRows()
+
+			return snap.State == app.RunDone && r.PreviewRows > 0
+		})
+
+		if i == 0 {
+			r.Previewed = shown
+			onMain(func() { first = s.Inspector.PreviewPane().Current() })
+		} else {
+			r.Repreviewed = shown
+		}
+	}
 
 	onMain(func() { r.AfterPreview = stmtShow(s) })
 }
@@ -309,8 +325,9 @@ func statementChecks(rep *Report, r statementResult) {
 		"%s", r.Reopened)
 	rep.check("statement-summary-reveal", r.AbsentBefore && r.Revealed,
 		"absent before %v; selected after the click %v", r.AbsentBefore, r.Revealed)
-	rep.check("statement-summary-preview", r.Previewed && r.AfterPreview.Summary.Visible,
-		"inspector preview %v (%d rows); summary after it %+v", r.Previewed, r.PreviewRows, r.AfterPreview.Summary)
+	rep.check("statement-summary-preview", r.Previewed && r.Repreviewed && r.AfterPreview.Summary.Visible,
+		"inspector preview %v, new preview after a replace %v (%d rows); summary after it %+v",
+		r.Previewed, r.Repreviewed, r.PreviewRows, r.AfterPreview.Summary)
 	rep.check("statement-summary-dml",
 		stmtSummaryOK(r.Insert, "1,204 rows inserted", "", false) && strings.HasPrefix(r.Insert.Status, "✓ 1,204 rows inserted ·") &&
 			stmtSummaryOK(r.Merge, "1,204 rows inserted · 3 updated · 0 deleted", "", false) &&
