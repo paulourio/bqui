@@ -46,8 +46,8 @@ func TestPlan(t *testing.T) {
 			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC, k",
 		},
 		{
-			"5 suffixes", "FROM t |> AGGREGATE SUM(v) AS s DESC GROUP BY k ASC, j", total, true,
-			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k, j |> ORDER BY total DESC, k, s DESC",
+			"5 suffixes", "FROM t |> AGGREGATE SUM(v) AS s DESC GROUP BY k ASC, j", p("j"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k, j |> ORDER BY j DESC, k, s DESC",
 		},
 		{
 			"5 clicked key moves first", "FROM t |> AGGREGATE COUNT(*) AS n GROUP AND ORDER BY k DESC", p("k"), false,
@@ -97,15 +97,18 @@ func TestPlan(t *testing.T) {
 
 func TestPlanRefusals(t *testing.T) {
 	cases := map[string]string{
-		"SELECT id FROM {{ ref('t') }}":               "template tags",
-		"IF TRUE THEN SELECT 1 AS total; END IF":      "control flow",
-		"BEGIN SELECT 1 AS total; END":                "control flow",
-		"CALL p(); SELECT 1 AS total":                 "control flow",
-		"EXECUTE IMMEDIATE 'SELECT 1'":                "control flow",
-		"UPDATE t SET x = 1 WHERE TRUE":               "not a query",
-		"CREATE TABLE t2 AS SELECT 1 AS total":        "not a query",
-		"SELECT id, total FROM t ORDER BY 2":          "by position",
-		"SELECT FROM":                                 "does not parse",
+		"SELECT id FROM {{ ref('t') }}":                      "template tags",
+		"IF TRUE THEN SELECT 1 AS total; END IF":             "control flow",
+		"BEGIN SELECT 1 AS total; END":                       "control flow",
+		"CALL p(); SELECT 1 AS total":                        "control flow",
+		"EXECUTE IMMEDIATE 'SELECT 1'":                       "control flow",
+		"UPDATE t SET x = 1 WHERE TRUE":                      "not a query",
+		"CREATE TABLE t2 AS SELECT 1 AS total":               "not a query",
+		"SELECT id, total FROM t ORDER BY 2":                 "by position",
+		"SELECT * FROM o JOIN c ON o.cid = c.id":             "* from a join",
+		"SELECT COUNT(*), k FROM t GROUP BY k":               "no name",
+		"FROM t |> AGGREGATE COUNT(*) GROUP BY k |> LIMIT 3": "no name",
+		"SELECT FROM": "does not parse",
 		strings.Repeat(" ", MaxSQLBytes) + "SELECT 1": "over 1 MiB",
 	}
 
@@ -118,9 +121,18 @@ func TestPlanRefusals(t *testing.T) {
 		}
 	}
 
-	// Control: a plain query plans.
-	if _, err := Plan("SELECT 1 AS total", p("total"), true); err != nil {
-		t.Errorf("control: %v", err)
+	// Controls: named columns plan, also over a join or after a pipe
+	// step whose columns bqui cannot list.
+	for _, sql := range []string{
+		"SELECT 1 AS total",
+		"SELECT o.id, c.total FROM o JOIN c ON o.cid = c.id",
+		"SELECT COUNT(*) AS total, k FROM t GROUP BY k",
+		"SELECT * FROM t",
+		"FROM t |> EXTEND v * 2 AS total",
+	} {
+		if _, err := Plan(sql, p("total"), true); err != nil {
+			t.Errorf("control %q: %v", sql, err)
+		}
 	}
 }
 

@@ -60,6 +60,10 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 		return nil, err
 	}
 
+	if nerr := lq.checkNamed(path[0]); nerr != nil {
+		return nil, nerr
+	}
+
 	edits, err := lq.plan(path, desc)
 	if err != nil {
 		return nil, err
