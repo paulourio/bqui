@@ -760,6 +760,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The copy and export round, reviewed at the merge: a copy whose window closed before it landed now releases its data (`TestCopyWindowClosed`), and the JSON view's unused `rowJSON` went with its last caller.
   - The Export as button, with the recommended narrow layout (icon, then a cut status).
   - Background colour scales (phase 2), with its known failures fixed: the two smoke checks read the right cells and stops, `Table.Redraw` keeps the selection across style reloads, and `windows-cycles` passes. The 18 charts commits were dropped.
+- **Inspector round 2 leftovers** (merged in `e8914e8`): the branches `integrate/inspector-2026-12-01`, `-01b` and `-01c`, `feat/inspector-sql`, `fix/inspector-preview`, `feat/inspector-schema-jobs`, `fix/inspector-toggle` and `backup/integrate-inspector-b-e989920`, with their worktrees, can be removed. Keep `chore/inspector-probe` until the clean probe rerun: its worktree holds the two uncommitted probes that rerun needs, `rowjson_cost_probe_darwin_test.go` and `spans_cost_probe_darwin_test.go`.
 - **Sorting** (phase 3 of the columns plan): built on `feat/column-sorting` (worktree `bqui-wt/columns-sort`) from the archive branch's drafts, not merged. Phase 4 (a sort edits the query, initial arrows) is designed, not started; see "Sortable result columns" below.
 - **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
   - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
@@ -775,6 +776,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
   - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`. A first reading on the M4, provisional until a clean rerun, is in "Inspector round 2 (2026-12-01)": the colored tier grows with the square of the size.
+- **Mac Mini gates on master `e8914e8`** (inspector round 2, merged on 2026-12-01 without them at the user's request): `make vm-test`, the full `make vm-smoke` and `make vm-restore`. The integration build `integrate/inspector-2026-12-01b` passed all three on `c3fab8e`. Since then the round met two merges: the ⌘-click work, where the shared `Shell.createQuery` was checked only by its darwin tests on the Mini, and the sort edits, with a `docs/settings.md` conflict that kept both sides.
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
 - **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
