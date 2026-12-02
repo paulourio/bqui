@@ -182,7 +182,6 @@ type Shell struct {
 	docPath  string // the path the editor's model is named after
 	snippets snippetLoads
 	refresh  refreshState
-	projects objc.ID // sidebar project picker (NSPopUpButton)
 
 	// prompt asks for one line of text (appkit.Prompt; smoke checks
 	// answer it with SetPrompt).
@@ -361,7 +360,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	if len(a.windows) == 1 {
 		a.LoadProjects()
 	} else {
-		s.rebuildProjectPicker()
+		s.rebuildBillingMenu()
 	}
 
 	s.syncControls()
@@ -380,7 +379,7 @@ func (s *Shell) billingChanged(pinned bool) {
 
 	s.Editor.ConfigureLSP(s.lspOptions())
 	s.refreshTables() // queued behind didChangeConfiguration
-	s.rebuildProjectPicker()
+	s.rebuildBillingMenu()
 }
 
 // showPinned shows the pinned projects in the explorer.
@@ -400,7 +399,7 @@ func (a *App) LoadProjects() {
 	a.projectsLoading, a.projectsErr = true, nil
 
 	for _, s := range a.windows {
-		s.rebuildProjectPicker()
+		s.rebuildBillingMenu()
 	}
 
 	go func() {
@@ -431,7 +430,7 @@ func (a *App) LoadProjects() {
 			}
 
 			for _, s := range a.windows {
-				s.rebuildProjectPicker()
+				s.rebuildBillingMenu()
 			}
 
 			a.refreshAllHealth()
@@ -456,27 +455,14 @@ func (s *Shell) ProjectChoices() []string {
 	return out
 }
 
-// rebuildProjectPicker lists the user's projects in the sidebar picker,
-// whose selection is the billing project, and in the status bar.
-func (s *Shell) rebuildProjectPicker() {
-	in := s.projectMenuInput()
-	s.Bar.SetBillingMenu(app.ProjectMenu(in, true))
-
-	if s.projects == objc.Nil {
-		return
-	}
-
-	fillProjectMenu(s.projects, app.ProjectMenu(in, false))
-
-	if s.settings.BillingProject != "" {
-		objc.Msg(s.projects, "selectItemWithTitle:", objc.String(s.settings.BillingProject))
-	} else {
-		objc.Msg(s.projects, "selectItemAtIndex:", int64(0))
-	}
+// rebuildBillingMenu lists the user's projects in the status bar's
+// billing pull-down.
+func (s *Shell) rebuildBillingMenu() {
+	s.Bar.SetBillingMenu(app.ProjectMenu(s.projectMenuInput()))
 }
 
-// onProjectPicked acts on the item chosen in popup (the sidebar picker or
-// the status bar's pull-down).
+// onProjectPicked acts on the item chosen in the status bar's billing
+// pull-down.
 func (s *Shell) onProjectPicked(popup objc.ID) {
 	item := objc.Msg(popup, "selectedItem")
 	tag := objc.Send[int64](item, "tag")
@@ -486,8 +472,6 @@ func (s *Shell) onProjectPicked(popup objc.ID) {
 	case app.PickProject:
 		s.SetBillingProject(title)
 	case app.PickEnterID:
-		s.rebuildProjectPicker() // restore the selection while the prompt is up
-
 		if id, ok := appkit.Prompt("Billing Project", "Enter the ID of a project you can run BigQuery jobs in (for example my-project-123).", s.settings.BillingProject); ok {
 			if id = strings.TrimSpace(id); id != "" {
 				s.SetBillingProject(id)
@@ -495,8 +479,7 @@ func (s *Shell) onProjectPicked(popup objc.ID) {
 		}
 	case app.PickRefresh:
 		s.LoadProjects()
-	default: // app.PickNone
-		s.rebuildProjectPicker()
+	case app.PickNone:
 	}
 }
 
@@ -599,31 +582,6 @@ func (s *Shell) menus() []appkit.Menu {
 		}},
 	}
 }
-
-// newProjectPicker builds the billing project picker shown atop the
-// sidebar; it stretches to the sidebar width and truncates long IDs.
-func (s *Shell) newProjectPicker() objc.ID {
-	s.projects = objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
-		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), false), "autorelease") // see appkit.NewView
-	appkit.UseAutoLayout(s.projects)
-	appkit.FitUIFont(s.projects)
-	appkit.SetCompressionResistance(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-	appkit.SetHuggingPriority(s.projects, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-
-	if cell := objc.Msg(s.projects, "cell"); cell != objc.Nil {
-		objc.Msg(cell, "setLineBreakMode:", lineBreakTruncatingTail)
-	}
-
-	objc.Msg(s.projects, "setToolTip:", objc.String("Billing project for queries (also bqls' default project)"))
-	objc.Msg(s.projects, "setAutoenablesItems:", false)
-	objc.Msg(s.projects, "setTarget:", objc.TargetFor(s.projects, func(objc.ID) { s.onProjectPicked(s.projects) }))
-	objc.Msg(s.projects, "setAction:", objc.Sel(objc.ActionSelector))
-
-	return s.projects
-}
-
-// ProjectPicker returns the billing project picker (smoke checks).
-func (s *Shell) ProjectPicker() objc.ID { return s.projects }
 
 func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 	return []*appkit.ToolbarItem{

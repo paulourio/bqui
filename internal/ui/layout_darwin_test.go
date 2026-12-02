@@ -814,7 +814,7 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 
 		assertTabsLayout(true, "tabs@1280")
 
-		// 2. No toolbar overflow at 1280px. The project picker and the cost
+		// 2. No toolbar overflow at 1280px. The billing project and the cost
 		// estimate live outside the toolbar, so their widths do not matter.
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 

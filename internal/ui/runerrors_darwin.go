@@ -67,7 +67,7 @@ func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
 	}
 
 	if s.settings.BillingProject == "" {
-		s.status("Choose a billing project atop the sidebar first.")
+		s.status("Choose a billing project in the status bar first.")
 
 		return nil
 	}

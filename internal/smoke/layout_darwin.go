@@ -55,8 +55,8 @@ type layoutResult struct {
 	ToolbarOK     bool
 	ToolbarDetail string
 
-	ProjectPickerOK     bool
-	ProjectPickerDetail string
+	SidebarHeadOK     bool
+	SidebarHeadDetail string
 
 	HistoryNotesThemeOK     bool
 	HistoryNotesThemeDetail string
@@ -789,7 +789,7 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 		layoutWindow(s.Window)
 
 		r.BottomTabsOK, r.BottomTabsDetail = checkBottomTabsFit(s)
-		r.ProjectPickerOK, r.ProjectPickerDetail = checkProjectPicker(s)
+		r.SidebarHeadOK, r.SidebarHeadDetail = checkSidebarHead(s)
 	})
 
 	// The toolbar must fit at 1280 pt whatever the smoke window's size.
@@ -1184,24 +1184,31 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 	return errs
 }
 
-// checkProjectPicker verifies the billing project picker heads the
-// sidebar: visible, showing the billing project, inside the sidebar and
-// above the Explorer's search field.
-func checkProjectPicker(s *ui.Shell) (ok bool, detail string) {
-	picker := s.ProjectPicker()
+// checkSidebarHead verifies the Explorer/Workbooks switcher heads the
+// sidebar, above the Explorer's search field, with no billing project
+// picker (the status bar has it): the sidebar holds only the switcher
+// and the panes' container.
+func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
+	tabs := s.SideTabs().View
 	search, _ := s.Explorer.HeaderViews()
-	title := objc.GoString(objc.Msg(picker, "titleOfSelectedItem"))
-	p := appkit.ViewFrameIn(picker, objc.Nil)
+	t := appkit.ViewFrameIn(tabs, objc.Nil)
 	f := appkit.ViewFrameIn(search, objc.Nil)
-	side := appkit.ViewFrameIn(s.Explorer.View, objc.Nil)
+	subviews := objc.ArrayItems(objc.Msg(objc.Msg(tabs, "superview"), "subviews"))
+
+	popups := 0
+
+	for _, v := range subviews {
+		if objc.Send[bool](v, "isKindOfClass:", objc.Cls("NSPopUpButton")) {
+			popups++
+		}
+	}
 
 	// Window coordinates grow upward.
-	above := p.Origin.Y >= f.Origin.Y+f.Size.Height
-	inside := p.Origin.X >= side.Origin.X && p.Origin.X+p.Size.Width <= side.Origin.X+side.Size.Width+0.5
-	ok = appkit.IsVisible(picker) && title == app.FakeProject && above && inside && p.Size.Width >= 100
+	above := t.Origin.Y >= f.Origin.Y+f.Size.Height
+	ok = appkit.IsVisible(tabs) && above && len(subviews) == 2 && popups == 0
 
-	return ok, fmt.Sprintf("picker %q visible %v frame %+v, above search %v, inside sidebar %+v %v",
-		title, appkit.IsVisible(picker), p, above, side, inside)
+	return ok, fmt.Sprintf("switcher visible %v frame %+v, above search %v; sidebar subviews %d, pop-ups %d",
+		appkit.IsVisible(tabs), t, above, len(subviews), popups)
 }
 
 func checkNarrowToolbar(s *ui.Shell) []string {
@@ -1334,7 +1341,7 @@ func layoutChecks(rep *Report, r layoutResult) {
 	rep.check("inspector-segments", r.InspectorSegOK, "%s", r.InspectorSegDetail)
 	rep.check("bottom-tabs-fit", r.BottomTabsOK, "%s", r.BottomTabsDetail)
 	rep.check("toolbar-layout", r.ToolbarOK, "%s", r.ToolbarDetail)
-	rep.check("project-picker-sidebar", r.ProjectPickerOK, "%s", r.ProjectPickerDetail)
+	rep.check("sidebar-no-project-picker", r.SidebarHeadOK, "%s", r.SidebarHeadDetail)
 	rep.check("history-notes-theme-layout", r.HistoryNotesThemeOK, "%s", r.HistoryNotesThemeDetail)
 	rep.check("narrow-window-900x600", r.NarrowWindowOK, "%s", r.NarrowWindowDetail)
 	rep.Screenshots = append(rep.Screenshots, r.Screenshots...)
