@@ -21,11 +21,11 @@ func (s *Shell) objectAt(text string, line, character int) (app.ObjectAt, bool) 
 	return app.ObjectRefAt(text, line, character, s.BillingProject(), s.settings.Prefs.DefaultDataset)
 }
 
-// previewInInspector shows a statement's table on the inspector's Preview
-// tab (a free Storage read), opening the inspector if it is collapsed, so
-// the statement's summary stays in Results. Cached metadata is dropped
-// first: the statement may have just replaced the table.
-func (s *Shell) previewInInspector(info app.ObjectInfo) {
+// Preview shows a table on the inspector's Preview tab (a free Storage
+// read), opening the inspector if it is collapsed, so Results keep what
+// they show: the explorer's Preview and a statement summary's. Cached
+// metadata is dropped first: a statement may have just replaced the table.
+func (s *Shell) Preview(info app.ObjectInfo) {
 	s.forgetMetadata(info.FullID())
 	s.setPaneCollapsed(inspectorItem, false)
 	s.Inspector.ShowPreview(info)

@@ -487,6 +487,7 @@ type resultsResult struct {
 	BannerHiddenAfter                                          bool
 	ProjectChoices                                             []string
 	PreviewRows                                                int64
+	PreviewTab                                                 bool // the inspector shows its Preview tab
 	Rows, Lines                                                int64
 	TableRows                                                  int
 	Gutter                                                     []string
@@ -554,15 +555,26 @@ func resultsFlow(s *ui.Shell, dir string) resultsResult {
 	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Status(), "Cancelled") })
 	onMain(func() { r.CancelStatus = s.Status() })
 
-	if pr := waitRun(s, func() {
-		s.Preview(app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "events"})
-	}); pr != nil {
-		if g := pr.Snapshot().Grid; g != nil {
-			r.PreviewRows, _, _ = g.Size()
-		}
-	}
+	// The explorer's Preview fills the inspector's Preview tab; Results
+	// keep the cancelled query.
+	events := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "events"}
 
-	onMain(func() { r.PreviewStatus = s.Status() })
+	onMain(func() { s.Preview(events) })
+	waitMain(loadTimeout, func() bool {
+		run := s.Inspector.PreviewPane().Current()
+
+		return s.Inspector.Current().FullID() == events.FullID() && run != nil && run.Snapshot().State == app.RunDone
+	})
+	onMain(func() {
+		if run := s.Inspector.PreviewPane().Current(); run != nil {
+			if g := run.Snapshot().Grid; g != nil {
+				r.PreviewRows, _, _ = g.Size()
+			}
+		}
+
+		r.PreviewTab = s.Inspector.Segment() == 2
+		r.PreviewStatus = s.Status()
+	})
 
 	run := waitRun(s, func() { s.RunSQL("SELECT order_id, created_at, customer, items, total FROM orders LIMIT 5000") })
 	if run == nil {
@@ -1390,7 +1402,8 @@ func resultsChecks(rep *Report, r resultsResult) {
 		!strings.HasPrefix(r.BannerShot, "✕") && r.BannerHiddenAfter,
 		"auth banner %q, hint %q, %s, hidden after next run %v", r.AuthTitle, r.AuthHint, r.BannerShot, r.BannerHiddenAfter)
 	rep.check("results-cancel", strings.HasPrefix(r.CancelStatus, "Cancelled"), "status %q", r.CancelStatus)
-	rep.check("results-preview", r.PreviewRows == results.DefaultPreviewRows && strings.Contains(r.PreviewStatus, "Preview of"), "%d rows; status %q", r.PreviewRows, r.PreviewStatus)
+	rep.check("explorer-preview", r.PreviewTab && r.PreviewRows == results.DefaultPreviewRows && strings.HasPrefix(r.PreviewStatus, "Cancelled"),
+		"inspector Preview tab %v, %d rows; Results status %q", r.PreviewTab, r.PreviewRows, r.PreviewStatus)
 	rep.check("results-done", strings.Contains(r.DoneStatus, "✓ 5,000 rows"), "status %q", r.DoneStatus)
 	rep.check("results-grid", r.Rows == 5000 && r.Lines > r.Rows && int64(r.TableRows) == r.Lines,
 		"%d rows → %d visual lines; table shows %d", r.Rows, r.Lines, r.TableRows)

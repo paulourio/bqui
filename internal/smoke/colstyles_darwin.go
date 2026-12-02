@@ -41,7 +41,6 @@ type colStylesResult struct {
 	ItalicTotal, ItalicName     bool
 	ItalicSaved, ItalicReset    bool
 	PreviewItalic, PreviewReset bool
-	ExplorerKey                 string // Results key after the explorer's Preview
 	// Symbol* are the total column and its Currency menu item with
 	// [ui.usage] currency_symbol = "R$", and the text after it is unset.
 	SymbolText, SymbolBack string
@@ -113,12 +112,6 @@ func colStylesFlow(s *ui.Shell, dir string) colStylesResult {
 	})
 
 	r.previewFlow(s)
-
-	// The explorer's Preview shows a table in Results: its styles are the
-	// table's, as in the inspector's Preview.
-	info := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"}
-	waitRun(s, func() { s.Preview(info) })
-	onMain(func() { r.ExplorerKey = s.Results.StyleKey() })
 
 	return r
 }
@@ -212,8 +205,6 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		strings.Contains(r.SymbolText, "R$") && r.SymbolText != r.Saved && r.SymbolBack == r.Saved,
 		"currency_symbol R$: total %q (menu item checked %v), unset: %q (want %q) %s",
 		r.SymbolText, r.SymbolMenu, r.SymbolBack, r.Saved, r.SymbolErr)
-	rep.check("explorer-preview-style-key", r.ExplorerKey == "table:"+app.FakeProject+".analytics.users",
-		"Results key after the explorer's Preview %q", r.ExplorerKey)
 	rep.check("preview-format", strings.HasPrefix(r.PreviewKey, "table:") && r.PreviewRan && r.PreviewText != "" && r.PreviewText != r.PreviewRaw,
 		"key %q, raw %q, Number %q", r.PreviewKey, r.PreviewRaw, r.PreviewText)
 	rep.check("results-format-italic-title", r.ItalicTotal && !r.ItalicName && r.ItalicSaved && !r.ItalicReset,

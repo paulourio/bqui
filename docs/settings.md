@@ -127,8 +127,9 @@ sorted either way.
 | `rows` | whole number from 1 to 10000 | `128` | Rows a table or view preview shows; a view's preview query asks for as many. |
 <!-- end generated -->
 
-The `rows` key sets the most rows a preview shows, in the inspector's
-Preview tab and in the explorer's Preview, for tables and views alike.
+The `rows` key sets the most rows a preview shows on the inspector's
+Preview tab, which the explorer's Preview also opens, for tables and
+views alike.
 A table preview reads the table's rows without a query, through the
 Storage Read API or `tabledata.list`. It loads up to 1,000 rows, or
 32 MiB of rows, at first, then more as you scroll, and never more than
