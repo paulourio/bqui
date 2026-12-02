@@ -1693,7 +1693,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 
 ### User feedback (2026-11-30, round 3)
 - **JSON syntax highlight limit:** tune the maximum size for JSON syntax highlighting on an actual arm64 Mac. A provisional first reading on the M4 keeps 64 KiB and finds the colored path quadratic (see "Inspector round 2 (2026-12-01)").
-- **JSON formatted width:** the default width is too long. Reformat the JSON as the panel width changes, to roughly 20–50% or more of the width.
+- **JSON formatted width:** the default width is too long. Reformat the JSON as the panel width changes, to roughly 20–50% or more of the width. **Done** (2026-12-02, branch `worktree-feat+panel-width`): the user meant about 105% of the characters that fit. The inspector (and a results window's drawer) lays a row out at 105% of the characters it shows across, at least 40 and at most `json_width`, and lays it out again off the main thread when its width or font changes, keeping its scroll position; changes during a drag refit once per turn of the main loop. Its copy button copies the row as laid out; Copy Row as Indented JSON keeps `json_width`.
 - **Larger panels:** allow panels to be wider, even if the middle panel must be hidden to make room.
 
 ### User feedback (2026-11-30, round 4)

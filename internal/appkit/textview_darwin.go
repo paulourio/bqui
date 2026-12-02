@@ -2,7 +2,11 @@
 
 package appkit
 
-import "github.com/paulourio/bqui/internal/objc"
+import (
+	"strings"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
 
 // TextView is read-only, selectable monospaced text that wraps to its
 // width in a vertical scroller (NSTextView on TextKit 2), or scrolls both
@@ -104,6 +108,41 @@ func (t *TextView) SetSpans(spans []Span) {
 		objc.Msg(t.View, "setSelectedRange:", objc.Range{})
 		objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{})
 	})
+}
+
+// ReplaceSpans replaces the text like SetSpans but keeps the vertical
+// scroll position, as far as the new text reaches (the same text laid
+// out again at another width).
+func (t *TextView) ReplaceSpans(spans []Span) {
+	clip := objc.Msg(t.Scroll, "contentView")
+	y := objc.Send[Rect](clip, "bounds").Origin.Y
+
+	objc.WithPool(func() {
+		storage := objc.Msg(t.View, "textStorage")
+		objc.Msg(storage, "setAttributedString:", attributed(spans, t.font()))
+		objc.Msg(t.View, "setSelectedRange:", objc.Range{})
+	})
+
+	objc.Msg(t.View, "layoutSubtreeIfNeeded")
+	maxY := max(0, ViewBounds(t.View).Size.Height-objc.Send[Rect](clip, "bounds").Size.Height)
+	ScrollDocumentTo(t.Scroll, Point{Y: min(y, maxY)})
+}
+
+// VisibleColumns is how many characters of the text's font fit across
+// the visible width, the insets and line padding taken out (≤ 0 while
+// the view has no width).
+func (t *TextView) VisibleColumns() float64 {
+	w := objc.Send[Size](t.Scroll, "contentSize").Width
+	w -= 2 * objc.Send[Size](t.View, "textContainerInset").Width
+	w -= 2 * objc.Send[float64](objc.Msg(t.View, "textContainer"), "lineFragmentPadding")
+
+	if w <= 0 {
+		return 0
+	}
+
+	const probe = 64
+
+	return w * probe / measureStringWithFont(strings.Repeat("0", probe), t.font()).Width
 }
 
 // noWrapSize is the text container's size when lines do not wrap: far
