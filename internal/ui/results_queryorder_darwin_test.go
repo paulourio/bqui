@@ -119,3 +119,54 @@ func TestResultsQueryOrderTurns(t *testing.T) {
 		t.Fatalf("a click on the query's ▲ column gave %+v (pending %v), want ▼", k, w)
 	}
 }
+
+// TestResultsQueryOrderClicks: under a query ordered ▼ by s, every click
+// on s turns its arrow around, and its ▼ is the server's order; the third
+// click used to show ▼ again. The ▼ that returns edits the query back.
+func TestResultsQueryOrderClicks(t *testing.T) {
+	p := queryPane(t, "SELECT v, s FROM t ORDER BY s DESC, v")
+
+	var edits []bool
+
+	onMain(t, func() {
+		p.OnSortEdit = func(_ results.Column, desc, _ bool) { edits = append(edits, desc) }
+	})
+
+	steps := []struct {
+		want  results.SortKey
+		arrow appkit.SortDir
+	}{
+		{results.SortBy(1, false), appkit.SortAscending},
+		{results.ServerOrder, appkit.SortDescending},
+		{results.SortBy(1, false), appkit.SortAscending},
+		{results.ServerOrder, appkit.SortDescending},
+	}
+
+	for n, s := range steps {
+		onMain(t, func() { p.ClickColumnTitle(1) })
+
+		if !pumpUntil(t, func() bool { k, w := p.SortState(); return k == s.want && !w }) {
+			k, w := p.SortState()
+			t.Fatalf("click %d gave %+v (pending %v), want %+v", n+1, k, w, s.want)
+		}
+
+		onMain(t, func() {
+			if got := p.SortIndicator(1); got != s.arrow {
+				t.Errorf("click %d: s shows %d, want %d", n+1, got, s.arrow)
+			}
+		})
+	}
+
+	want := []bool{false, true, false, true}
+	if len(edits) != len(want) {
+		t.Fatalf("sort edits %v, want %v", edits, want)
+	}
+
+	for i := range want {
+		if edits[i] != want[i] {
+			t.Errorf("sort edits %v, want %v", edits, want)
+
+			break
+		}
+	}
+}

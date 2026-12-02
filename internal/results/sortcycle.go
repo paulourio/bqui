@@ -18,7 +18,29 @@ func SortBy(col int, desc bool) SortKey { return SortKey{Col: col, Desc: desc, O
 // NextSort is the order after a click on column col's title: a new
 // column sorts ascending, then descending, then returns to the server's
 // order.
-func NextSort(cur SortKey, col int) SortKey {
+//
+// own is the primary key of the query's own ORDER BY (ServerOrder when it
+// has none). The server's order already shows own's column sorted, so on
+// that column a click only turns the shown direction around, and own's
+// direction is the server's order rather than a sort that would repeat it.
+func NextSort(cur, own SortKey, col int) SortKey {
+	if own.On && own.Col == col {
+		desc := false // from another column: ascending, as a new column
+
+		switch {
+		case !cur.On:
+			desc = !own.Desc
+		case cur.Col == col:
+			desc = !cur.Desc
+		}
+
+		if desc == own.Desc {
+			return ServerOrder
+		}
+
+		return SortBy(col, desc)
+	}
+
 	switch {
 	case !cur.On || cur.Col != col:
 		return SortBy(col, false)
