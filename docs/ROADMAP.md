@@ -115,7 +115,7 @@ Each milestone lists deliverables, then tests, then the exit criteria (**Exit**)
 
 **App shell**
 - `NSApplication` with a main menu: App, File, Edit, View, Query, Window, Help, with standard key equivalents.
-- `NSWindow` with full-size content and a unified `NSToolbar`. It contains run, stop, format and a search field. The billing project pull-down and the cost estimate sit in the status bar.
+- `NSWindow` with full-size content and a unified `NSToolbar`. It contains run, stop, format and a search field. The billing project pull-down and the cost estimate sit in the status bar; the pull-down shows a warning sign while no billing project is set.
 - `NSSplitViewController` holding:
   - a **sidebar item** (Explorer / Saved / History source list), which picks up Liquid Glass automatically on Tahoe;
   - a **content** area with tabs (`NSTabView` or a custom tab bar) holding editor/results split views;

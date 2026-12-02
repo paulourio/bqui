@@ -108,5 +108,10 @@ func fillProjectMenu(popup objc.ID, items []app.ProjectMenuItem) {
 		if it.ToolTip != "" {
 			objc.Msg(item, "setToolTip:", objc.String(it.ToolTip))
 		}
+
+		if it.Warning {
+			objc.Msg(item, "setImage:", appkit.ColorSymbolImage("exclamationmark.triangle.fill", "Warning",
+				appkit.SystemColor("systemOrangeColor"), appkit.UISize(statusFontSize)))
+		}
 	}
 }

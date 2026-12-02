@@ -30,6 +30,7 @@ const (
 	statusButtonImageLeading int64 = 2
 	// statusButtonImageOnly is NSImageOnly (1).
 	statusButtonImageOnly int64 = 1
+	billingTip                  = "Billing project and location of the next run. Choose another project here; set the location in Settings."
 )
 
 // StatusBar is the strip along the bottom of the window: an app message
@@ -233,7 +234,7 @@ func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
 	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
-	objc.Msg(p, "setToolTip:", objc.String("Billing project and location of the next run. Choose another project here; set the location in Settings."))
+	objc.Msg(p, "setToolTip:", objc.String(billingTip))
 
 	if cell := objc.Msg(p, "cell"); cell != objc.Nil {
 		objc.Msg(cell, "setLineBreakMode:", lineBreakTruncatingTail)
@@ -250,9 +251,19 @@ func newBillingPullDown(onPick func(popup objc.ID)) objc.ID {
 	return p
 }
 
-// SetBillingMenu fills the billing pull-down (its first item is the
-// title it shows).
-func (b *StatusBar) SetBillingMenu(items []app.ProjectMenuItem) { fillProjectMenu(b.billing, items) }
+// SetBillingMenu fills the billing pull-down. Its first item is the
+// title it shows; when that item warns (no billing project), the
+// pull-down shows the warning sign and its tooltip explains it.
+func (b *StatusBar) SetBillingMenu(items []app.ProjectMenuItem) {
+	fillProjectMenu(b.billing, items)
+
+	tip := billingTip
+	if len(items) > 0 && items[0].Warning {
+		tip = items[0].ToolTip
+	}
+
+	objc.Msg(b.billing, "setToolTip:", objc.String(tip))
+}
 
 // BillingView returns the billing pull-down.
 func (b *StatusBar) BillingView() objc.ID { return b.billing }

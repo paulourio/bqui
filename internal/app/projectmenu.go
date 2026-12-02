@@ -27,6 +27,7 @@ type ProjectMenuItem struct {
 	Enabled        bool
 	Checked        bool
 	Separator      bool
+	Warning        bool // shown with a warning sign: no billing project
 }
 
 // ProjectMenuInput is what a billing project menu shows.
@@ -38,12 +39,21 @@ type ProjectMenuInput struct {
 	Err      error    // listing the projects failed
 }
 
+// noBillingTip explains the warning a menu without a billing project shows.
+const noBillingTip = "No billing project: queries cannot run until you choose one here."
+
 // ProjectMenu lists the billing project pull-down: its title item
-// (BillingLabel), the projects (at most MaxProjectItems) with the
-// billing project checked, a note while loading, on error or when there
-// are none, then Enter Project ID and Refresh Project List.
+// (BillingLabel, a warning when no project is set), the projects (at
+// most MaxProjectItems) with the billing project checked, a note while
+// loading, on error or when there are none, then Enter Project ID and
+// Refresh Project List.
 func ProjectMenu(in ProjectMenuInput) []ProjectMenuItem {
-	out := []ProjectMenuItem{{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true}}
+	head := ProjectMenuItem{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true}
+	if in.Billing == "" {
+		head.Warning, head.ToolTip = true, noBillingTip
+	}
+
+	out := []ProjectMenuItem{head}
 
 	shown, cut := capProjects(in.Choices, in.Billing)
 	for _, p := range shown {

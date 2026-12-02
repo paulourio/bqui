@@ -32,6 +32,10 @@ func menuRows(items []ProjectMenuItem) []string {
 			row += " tip"
 		}
 
+		if it.Warning {
+			row += " ⚠"
+		}
+
 		out = append(out, row+"]")
 	}
 
@@ -55,7 +59,7 @@ func TestProjectMenu(t *testing.T) {
 		{
 			"no billing",
 			ProjectMenuInput{Choices: two},
-			[]string{"No billing project [3]", "a-proj [0]", "b-proj [0]"},
+			[]string{"No billing project [3 tip ⚠]", "a-proj [0]", "b-proj [0]"},
 		},
 		{
 			"loading",
@@ -70,7 +74,7 @@ func TestProjectMenu(t *testing.T) {
 		{
 			"none found",
 			ProjectMenuInput{},
-			[]string{"No billing project [3]", "No projects found [3 off]"},
+			[]string{"No billing project [3 tip ⚠]", "No projects found [3 off]"},
 		},
 	}
 
