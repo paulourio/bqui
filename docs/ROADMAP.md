@@ -1685,7 +1685,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Preview column auto width still broken:** widths seem to be computed from the total row count rather than the sample. Example: the `row` column. Compute them from the sampled rows. **Done** (`e5db2fb`: a preview's Row column fits its rows).
 - **Copy rows `*` copies only one row:** some or all rows copy as a single row. Fix so the copy includes every selected row.
 - **Copy cell:** a new item that copies only the cell's contents, as formatted in the grid. **Partly built** (merged 2026-12-01): Copy Cell Value copies the raw value, following the decision that copies keep raw values; copying the formatted text is still open.
-- **Results cost display:** remove "billed" (it applies only to on-demand pricing). Show the actual cost in $ only when it is greater than 0.
+- **Results cost display:** remove "billed" (it applies only to on-demand pricing). Show the actual cost in $ only when it is greater than 0. **Done** (2026-12-02): the results status line no longer shows bytes billed; the slot cost already appeared only when slot time and the price are above 0. Job info keeps its "Bytes billed" statistic, and the usage box its daily total.
 - **Money sign setting:** parameterize the currency symbol in Settings. Default `$`; a user can set `R$`, for example.
 - **Focus after Run:** keep focus where the user is if it is in results, JSON or chart. Otherwise move focus to results.
 - **JSON view while running:** show the same running-query info that the results view shows.

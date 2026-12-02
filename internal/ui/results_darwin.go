@@ -548,13 +548,11 @@ func (p *ResultsPane) doneText() string {
 		}
 	}
 
+	// Bytes billed are left out: they price on-demand runs only, while the
+	// slot time's cost below prices every run.
 	if res := s.Result; res != nil {
 		if res.BytesProc > 0 {
 			parts = append(parts, noBreak(app.Bytes(res.BytesProc))+"\u00a0read")
-		}
-
-		if res.BytesBilled > 0 {
-			parts = append(parts, noBreak(app.Bytes(res.BytesBilled))+"\u00a0billed")
 		}
 
 		if res.CacheHit {
