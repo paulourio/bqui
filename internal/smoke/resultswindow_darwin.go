@@ -43,6 +43,8 @@ type resultsWindowResult struct {
 	Labels             []string
 	Title, StartedAt   string
 	Header             app.ResultsHeader
+	CopyIconOnly       bool   // the header copy button shows its icon, no title
+	CopyTip            string // and its tooltip
 	JobID              string
 	OnResults          bool
 
@@ -655,6 +657,9 @@ func resultsWindowOpen(s *ui.Shell, a *app.Run, r *resultsWindowResult) *ui.Resu
 		r.Title = w.Title()
 		r.StartedAt = snapA.Started.Format("15:04:05")
 		r.Header = w.Header()
+		r.CopyIconOnly = objc.Send[int64](w.CopyButton(), "imagePosition") == nsImageOnly &&
+			objc.Msg(w.CopyButton(), "image") != objc.Nil
+		r.CopyTip = objc.GoString(objc.Msg(w.CopyButton(), "toolTip"))
 		r.OnResults = w.Selected() == ui.TabResults
 		r.CopyMenu = hasOpenWindow(w.Results().MenuItems(0, "")) || hasOpenWindow(w.JSON().MenuItems(0))
 
@@ -808,6 +813,10 @@ func resultsWindowTheme(s *ui.Shell, r *resultsWindowResult) {
 	})
 }
 
+// nsImageOnly is NSCellImagePosition's image-only value: the button
+// shows its icon and no title.
+const nsImageOnly int64 = 1
+
 func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 	rep.check("results-window-menu", r.Ran && r.ResultsMenu && r.JSONMenu && r.JSONMenuNoRow && !r.PreviewMenu && !r.CopyMenu,
 		"ran A %v; Results menu %v, JSON menu %v (no row %v); controls: preview %v, the copy's own %v",
@@ -819,7 +828,8 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 		r.Header == app.ResultsHeader{Label: "Job ID", Value: r.JobID, CanCopy: true} && r.OnResults,
 		"%d windows, owners %d, shows A %v, tabs %q, title %q (started %s), header %+v (job %q), on Results %v",
 		r.Opened, r.OwnersOpen, r.SameRun, r.Labels, r.Title, r.StartedAt, r.Header, r.JobID, r.OnResults)
-	rep.check("results-window-copy-id", r.CopiedID && r.CopyMarkerGone, "copied the job ID %v (marker replaced %v)", r.CopiedID, r.CopyMarkerGone)
+	rep.check("results-window-copy-id", r.CopiedID && r.CopyMarkerGone && r.CopyIconOnly && r.CopyTip == "Copy ID",
+		"copied the job ID %v (marker replaced %v); icon only %v, tooltip %q", r.CopiedID, r.CopyMarkerGone, r.CopyIconOnly, r.CopyTip)
 	rep.check("results-window-focus", r.FocusCount == 1 && r.FocusKey && r.FocusJSON && r.FocusOwners == 2,
 		"second open of A: %d windows, copy key %v, JSON tab %v, owners %d", r.FocusCount, r.FocusKey, r.FocusJSON, r.FocusOwners)
 	rep.check("results-window-keeps-run", r.MainB && r.CopyA && r.CopyMore && r.SpillKept && r.HeldA,
