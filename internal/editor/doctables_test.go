@@ -137,10 +137,12 @@ func TestDocumentTablesTemplated(t *testing.T) {
 	}
 }
 
-// TestDocumentTablesUnparsed records that a statement bqpls cannot parse
-// lists no tables, while the same path passed as an extra ref resolves.
-// Compose relies on both: it scans an unparsed statement for FROM/JOIN
-// paths (compose.QueryRefs) and sends them as extra refs.
+// TestDocumentTablesUnparsed records that bqpls (since bqlang v1.13.0)
+// lists the tables after FROM in a statement it cannot parse, and that
+// the same path passed as an extra ref resolves too. Compose also scans an
+// unparsed statement for FROM/JOIN paths (compose.QueryRefs) and sends
+// them as extra refs; it shows such a table as "-- named:" only when bqpls
+// did not list it, so the two never duplicate.
 func TestDocumentTablesUnparsed(t *testing.T) {
 	h := newHarness(t)
 	h.initialize(t)
@@ -154,8 +156,9 @@ func TestDocumentTablesUnparsed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Control: the statement that parses lists its table.
-	if got, want := entryKeys(res), []string{"p.d.ok read@0"}; !slices.Equal(got, want) {
+	// The statement that parses lists its table, and so does the one that
+	// does not (statement 1).
+	if got, want := entryKeys(res), []string{"p.d.ok read@0", "p.d.orders read@1"}; !slices.Equal(got, want) {
 		t.Errorf("entries = %q, want %q", got, want)
 	}
 
