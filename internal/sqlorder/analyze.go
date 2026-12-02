@@ -112,7 +112,7 @@ func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 
 			switch e := part.(type) {
 			case *googlesql.ASTPathExpression:
-				k.Path = lq.pathNames(e)
+				k.Path = lq.unqualify(lq.pathNames(e))
 			case *googlesql.ASTIntLiteral:
 				k.Ordinal, _ = strconv.Atoi(lq.text(e))
 			}

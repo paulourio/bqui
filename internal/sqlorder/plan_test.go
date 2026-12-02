@@ -58,6 +58,14 @@ func TestPlan(t *testing.T) {
 			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC",
 		},
 		{"struct leaf", "SELECT s, total FROM t", p("s", "f"), true, "SELECT s, total FROM t ORDER BY s.f DESC"},
+		{
+			"table-qualified key", "SELECT o.id, o.total FROM orders AS o ORDER BY o.total DESC, o.id", total, false,
+			"SELECT o.id, o.total FROM orders AS o ORDER BY total, o.id",
+		},
+		{
+			"table name as qualifier", "SELECT orders.total FROM orders ORDER BY orders.total", total, true,
+			"SELECT orders.total FROM orders ORDER BY total DESC",
+		},
 		{"quoting", "SELECT `my col`, total FROM t", p("my col"), true, "SELECT `my col`, total FROM t ORDER BY `my col` DESC"},
 		{"reserved word", "SELECT `order`, total FROM t", p("order"), true, "SELECT `order`, total FROM t ORDER BY `order` DESC"},
 		{"keyword case", "select id, total from t", total, true, "select id, total from t order by total desc"},

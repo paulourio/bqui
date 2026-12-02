@@ -134,3 +134,82 @@ func (lq *lastQuery) itemName(item googlesql.ASTNode) (name string, star bool) {
 
 	return name, star
 }
+
+// unqualify drops a range name from a key: in SELECT o.total … FROM
+// orders AS o ORDER BY o.total, the result's column is total, since a
+// range variable is not part of output names. A first part that is also
+// an output column (a struct) is kept.
+func (lq *lastQuery) unqualify(path []string) []string {
+	if len(path) < 2 || !lq.isRange(path[0]) {
+		return path
+	}
+
+	if list, _ := lq.namingList(); list != nil {
+		names, _ := lq.outputNames(list)
+		for _, n := range names {
+			if strings.EqualFold(n, path[0]) {
+				return path
+			}
+		}
+	}
+
+	return path[1:]
+}
+
+// isRange reports whether name is a range variable of the query's FROM:
+// a table's alias or last name part, or an aliased subquery's alias.
+func (lq *lastQuery) isRange(name string) bool {
+	var from googlesql.ASTNode
+
+	if lq.expr != nil {
+		for _, c := range children(lq.expr) {
+			if f, ok := c.(*googlesql.ASTFromClause); ok {
+				from = f
+			}
+		}
+
+		if f, ok := lq.expr.(*googlesql.ASTFromQuery); ok {
+			from = f
+		}
+	}
+
+	return from != nil && slices.ContainsFunc(lq.rangeNames(from), func(r string) bool { return strings.EqualFold(r, name) })
+}
+
+// rangeNames lists the range variables a FROM clause declares, through
+// joins.
+func (lq *lastQuery) rangeNames(n googlesql.ASTNode) []string {
+	var out []string
+
+	for _, c := range children(n) {
+		switch t := c.(type) {
+		case *googlesql.ASTFromClause, *googlesql.ASTJoin:
+			out = append(out, lq.rangeNames(t)...)
+		case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery:
+			out = append(out, lq.rangeName(t))
+		}
+	}
+
+	return out
+}
+
+// rangeName is one table expression's range variable: its alias, else a
+// table path's last part.
+func (lq *lastQuery) rangeName(t googlesql.ASTNode) string {
+	name := ""
+
+	for _, c := range children(t) {
+		switch e := c.(type) {
+		case *googlesql.ASTAlias:
+			for _, id := range children(e) {
+				return identName(lq.text(id))
+			}
+		case *googlesql.ASTPathExpression:
+			if names := lq.pathNames(e); len(names) > 0 {
+				name = names[len(names)-1]
+			}
+		}
+	}
+
+	return name
+}
