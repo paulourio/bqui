@@ -225,3 +225,24 @@ func (k keywords) dir(desc bool) string {
 
 	return ""
 }
+
+// PlanAt is Plan for sql that follows indent on its line in the document
+// (the blanks a run trims): a line the edit adds keeps the query's
+// indentation. The edits are offsets in sql.
+func PlanAt(sql, indent string, path []string, desc bool) ([]Edit, error) {
+	edits, err := Plan(indent+sql, path, desc)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range edits {
+		edits[i].Start -= len(indent)
+		edits[i].End -= len(indent)
+
+		if edits[i].Start < 0 {
+			return nil, errUnplaced
+		}
+	}
+
+	return edits, nil
+}

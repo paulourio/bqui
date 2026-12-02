@@ -18,6 +18,7 @@ type editorRun struct {
 	sql        string        // what was sent (dropped once the error is placed)
 	origin     app.RunOrigin // where sql starts in the document
 	version    int           // the document's Monaco version the run read
+	indent     string        // the blanks before sql on its first line
 	placed     bool          // origin is known to be right
 	defProject string
 	defDataset string
@@ -35,6 +36,8 @@ func (s *Shell) runFromEditor(req RunRequest) {
 	if run == nil {
 		return
 	}
+
+	mark.indent = lineIndent(req.Text, mark.origin)
 
 	// The document text the run was requested from becomes a snapshot if
 	// the run succeeds. It is keyed by the requesting document: if another

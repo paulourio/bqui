@@ -210,3 +210,24 @@ func FuzzPlan(f *testing.F) {
 		}
 	})
 }
+
+// TestPlanAt: a run trims the query's first-line indentation; the added
+// line still gets it.
+func TestPlanAt(t *testing.T) {
+	sql := "SELECT id,\n         total\n    FROM t" // as sent; the document had "  " before it
+
+	edits, err := PlanAt(sql, "  ", p("total"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := Apply(sql, edits); got != sql+"\n  ORDER BY total DESC" {
+		t.Errorf("got %q", got)
+	}
+
+	// Control: without the indent the line starts at column 0.
+	edits, _ = Plan(sql, p("total"), true)
+	if got := Apply(sql, edits); got != sql+"\nORDER BY total DESC" {
+		t.Errorf("control: %q", got)
+	}
+}

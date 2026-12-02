@@ -5,6 +5,7 @@ package ui
 import (
 	"testing"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -50,4 +51,24 @@ func TestSortEditQueueBound(t *testing.T) {
 
 		s.sortEdits.busy, s.editorRun = false, nil
 	})
+}
+
+func TestLineIndent(t *testing.T) {
+	doc := "SELECT 1;\n  SELECT id\n  FROM t;\nx; SELECT 2"
+
+	cases := []struct {
+		o    app.RunOrigin
+		want string
+	}{
+		{app.RunOrigin{Line: 1, Character: 2}, "  "},
+		{app.RunOrigin{Line: 0, Character: 0}, ""},
+		{app.RunOrigin{Line: 3, Character: 3}, ""}, // after other text
+		{app.RunOrigin{Line: 9, Character: 0}, ""},
+	}
+
+	for _, c := range cases {
+		if got := lineIndent(doc, c.o); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.o, got, c.want)
+		}
+	}
 }

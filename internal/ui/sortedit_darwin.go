@@ -65,10 +65,10 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 	}
 
 	s.sortEdits.busy = true
-	sql, path := er.sql, strings.Split(col.Name, ".")
+	sql, indent, path := er.sql, er.indent, strings.Split(col.Name, ".")
 
 	go func() {
-		edits, err := sqlorder.Plan(sql, path, desc)
+		edits, err := sqlorder.PlanAt(sql, indent, path, desc)
 
 		s.main(func() { s.applySortEdit(er, sql, edits, err, path, desc) })
 	}()
@@ -137,3 +137,20 @@ func (s *Shell) sortEditDone() {
 // SetSortEditsMode overrides [ui.results] sort_edits_query until the next
 // settings reload (smoke checks).
 func (s *Shell) SetSortEditsMode(mode string) { s.sortEdits.mode = mode }
+
+// lineIndent is the text before o on its line of doc when it is only
+// blanks ("" otherwise): a run's first-line indentation.
+func lineIndent(doc string, o app.RunOrigin) string {
+	lines := strings.SplitN(doc, "\n", o.Line+2)
+	if o.Line >= len(lines) || o.Character > len(lines[o.Line]) {
+		return ""
+	}
+
+	// Blanks are one byte and one UTF-16 unit each.
+	prefix := lines[o.Line][:o.Character]
+	if strings.Trim(prefix, " \t") != "" {
+		return ""
+	}
+
+	return prefix
+}
