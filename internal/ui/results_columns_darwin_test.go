@@ -199,7 +199,7 @@ func TestResultsColumnStyles(t *testing.T) {
 		// Formatting another column re-sets its title font; its alignment
 		// stays (the attributed title must not reset it).
 		p.RunHeaderMenuItem(colRatio, "Align", "Right")
-		p.RunHeaderMenuItem(colRatio, "Format", "Round Ratio")
+		p.RunHeaderMenuItem(colRatio, "Format", "Ratio (3)")
 
 		if got := p.Table.ColumnAlign(colKey(colRatio)); got != appkit.TextAlignmentRight || !p.Table.ColumnItalic(colKey(colRatio)) {
 			t.Errorf("ratio title: align %d, italic %v", got, p.Table.ColumnItalic(colKey(colRatio)))
