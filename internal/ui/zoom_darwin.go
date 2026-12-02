@@ -139,8 +139,7 @@ func (s *Shell) applyZoomPane(p app.ZoomPane) {
 	case app.ZoomEditor:
 		s.Editor.SetFontSize(size)
 	case app.ZoomResults:
-		s.Results.SetFontSize(size)
-		s.JSON.SetFontSize(size)
+		s.setGridFontSize(size)
 	case app.ZoomPreview:
 		s.Inspector.preview.SetFontSize(size)
 	case app.ZoomNone:

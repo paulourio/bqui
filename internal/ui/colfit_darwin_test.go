@@ -93,12 +93,12 @@ func TestValueColumnsFitContent(t *testing.T) {
 	settleSchema(t)
 
 	onMain(t, func() {
-		want := p.values.ContentWidths()["name"]
-		if w := p.values.ColumnWidth("name"); w < want-0.5 || w <= 100 {
+		want := p.rows.values.ContentWidths()["name"]
+		if w := p.rows.values.ColumnWidth("name"); w < want-0.5 || w <= 100 {
 			t.Errorf("Name = %.0f, want its content %.0f", w, want)
 		}
 
-		if sum, avail := filled(p.values, "name", "type", "value"); math.Abs(sum-avail) > 1 {
+		if sum, avail := filled(p.rows.values, "name", "type", "value"); math.Abs(sum-avail) > 1 {
 			t.Errorf("columns span %.0f of %.0f", sum, avail)
 		}
 	})

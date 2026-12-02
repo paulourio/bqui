@@ -20,9 +20,12 @@ import (
 
 // parked is a run shown for a query that is no longer open, with what
 // showing it again needs: its chart's source (the picks it uses), its
-// column-styles key and its query file.
+// column-styles key and its query file. The slot holds the pane's
+// ownership of the run (release, the creator's: app.Run.Release); a
+// results window sharing the run keeps it alive past the slot.
 type parked struct {
 	run      *app.Run
+	release  func()
 	chart    chartSource
 	styleKey string
 	fileID   string
@@ -57,22 +60,36 @@ func (s *Shell) followPanes() {
 }
 
 // parkPanes stores the panes' run and tab under key, leaving the run
-// going, and closes the runs the store lets go.
+// going, and gives up the runs the store lets go: each closes unless a
+// results window still shares it.
 func (s *Shell) parkPanes(key string) {
 	e := app.PanesEntry[*parked]{Tab: s.tabs.Selected()}
 	styleKey := s.Results.StyleKey()
 
-	if r := s.Results.Detach(); r != nil {
-		e.Run = &parked{run: r, chart: s.Chart.source(r), styleKey: styleKey, fileID: s.resultsFileOf(r.Snapshot().ID)}
+	if r, release := s.Results.Detach(); r != nil {
+		e.Run = &parked{
+			run: r, release: release, chart: s.Chart.source(r), styleKey: styleKey,
+			fileID: s.resultsFileOf(r.Snapshot().ID),
+		}
 	}
 
 	for _, p := range s.panes.Park(key, e, parkedGoing) {
-		go p.run.Close()
+		p.drop()
+	}
+}
+
+// drop gives up the slot's ownership of its run (never blocks).
+func (p *parked) drop() {
+	if p.release != nil {
+		p.release()
+		p.release = nil
 	}
 }
 
 // restorePanes shows what key's panes showed when it was left, or empty
-// panes (with its last recorded run offered).
+// panes (with its last recorded run offered). A parked run's ownership is
+// the creator's, so showing it (ResultsPane.Show) hands it back to the
+// pane.
 func (s *Shell) restorePanes(key string) {
 	e, ok := s.panes.Take(key)
 
@@ -221,10 +238,11 @@ func (s *Shell) tooManyRunning() bool {
 	return true
 }
 
-// closeParked closes every parked run (the window closes).
+// closeParked gives up every parked run (the window closes): each closes
+// unless a results window still shares it.
 func (s *Shell) closeParked() {
 	for _, p := range s.panes.Clear() {
-		go p.run.Close()
+		p.drop()
 	}
 }
 
@@ -238,6 +256,6 @@ func (s *Shell) ParkedRuns() []*app.Run {
 	return out
 }
 
-// DropParkedRuns closes the parked runs and forgets the tabs, as a
+// DropParkedRuns gives up the parked runs and forgets the tabs, as a
 // relaunch would (smoke checks).
 func (s *Shell) DropParkedRuns() { s.closeParked() }

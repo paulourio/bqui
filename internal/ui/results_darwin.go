@@ -62,6 +62,9 @@ type ResultsPane struct {
 	// whether a sort job runs it, so the Shell can write the order into
 	// the query (nil: none).
 	OnSortEdit func(col results.Column, desc, onServer bool)
+	// OpenWindow opens the results in a new window (nil: no menu item, as
+	// in the preview pane and a results window).
+	OpenWindow func()
 
 	status, empty objc.ID
 
@@ -70,9 +73,10 @@ type ResultsPane struct {
 	pastRun  objc.ID
 	pastOpen func()
 
-	src  *gridSource
-	run  *app.Run
-	snap app.RunSnapshot
+	src     *gridSource
+	run     *app.Run
+	release func() // gives up the pane's ownership of run (nil: none)
+	snap    app.RunSnapshot
 	// grid is the grid on screen: run's, or a server sort's while it
 	// shows (sort.base then holds run's).
 	grid     *results.Grid
@@ -190,11 +194,36 @@ func newResultsPane(post func(func())) *ResultsPane {
 	return p
 }
 
-// Show switches to a new run. The previous run is cancelled and its spill
-// file released off the main thread.
-func (p *ResultsPane) Show(r *app.Run) {
-	if old := p.run; old != nil && old != r {
-		go old.Close()
+// Show switches to a new run the pane's window started: the pane takes
+// over the run's creator ownership (app.Run.Release gives it up). The
+// previous run is released; its last owner closes it off the main thread.
+func (p *ResultsPane) Show(r *app.Run) { p.show(r, r.Release) }
+
+// ShowShared switches to a run another window started, through a share
+// of it (app.Run.Share); release gives the share up.
+// When the pane already shows r, it already owns it: the extra share is
+// given up at once, so the run's owners can still reach zero.
+func (p *ResultsPane) ShowShared(r *app.Run, release func()) {
+	if p.run == r && release != nil {
+		release()
+		release = nil
+	}
+
+	p.show(r, release)
+}
+
+// dropRun gives up the shown run's ownership. It never blocks.
+func (p *ResultsPane) dropRun() {
+	if rel := p.release; rel != nil {
+		p.release = nil
+		rel()
+	}
+}
+
+func (p *ResultsPane) show(r *app.Run, release func()) {
+	if p.run != r {
+		p.dropRun()
+		p.release = release
 	}
 
 	p.run, p.grid, p.cols, p.lines, p.fontSize, p.problem = r, nil, nil, 0, p.Table.FontSize(), false
@@ -263,17 +292,22 @@ func (p *ResultsPane) ClearProblem() {
 	appkit.SetHidden(p.pastRun, p.pastOpen == nil)
 }
 
-// Reset stops and forgets the current run (the pane shows its empty text).
+// Reset releases and forgets the current run (the pane shows its empty
+// text). The run stops once no other owner keeps it.
 func (p *ResultsPane) Reset() {
-	if old := p.Detach(); old != nil {
-		go old.Close()
+	if _, release := p.Detach(); release != nil {
+		release()
 	}
 }
 
-// Detach empties the pane like Reset but leaves its run going: it returns
-// the run (nil if none), which the caller now owns and must Close.
-func (p *ResultsPane) Detach() *app.Run {
-	old := p.run
+// Detach empties the pane like Reset but hands over its run instead of
+// releasing it: it returns the run (nil if none) and the pane's ownership
+// of it (release; nil if none), which the caller now holds and must give
+// up, or hand back by showing the run again (Show takes the creator's
+// ownership: query panes hand a parked run back that way).
+func (p *ResultsPane) Detach() (*app.Run, func()) {
+	old, release := p.run, p.release
+	p.release = nil
 
 	// The snapshot holds the grid, its caches and the first page: drop it
 	// so the pane does not keep the last run alive.
@@ -289,7 +323,7 @@ func (p *ResultsPane) Detach() *app.Run {
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
 
-	return old
+	return old, release
 }
 
 // SetPastRun offers a recorded run under the empty text: note describes
@@ -1034,6 +1068,10 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		}
 	}
 
+	if p.OpenWindow != nil && p.run != nil && app.CanOpenResultsWindow(p.snap) {
+		items = append(items, appkit.MenuItem{}, openWindowItem(p.OpenWindow))
+	}
+
 	if p.ExportMenu != nil {
 		items = append(items, appkit.MenuItem{}, p.ExportMenu())
 	}
@@ -1047,6 +1085,15 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 
 	return items
 }
+
+// openWindowItem is the context menus' Open in New Window item.
+func openWindowItem(run func()) appkit.MenuItem {
+	return appkit.MenuItem{Title: openWindowTitle, Symbol: "macwindow.badge.plus", Run: run}
+}
+
+// openWindowTitle names the context menus' item that opens a results
+// window.
+const openWindowTitle = "Open in New Window"
 
 // fetchAhead is how close (in lines) to the end of the loaded rows the grid
 // asks for the next window.

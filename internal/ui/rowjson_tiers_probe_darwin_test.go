@@ -38,7 +38,8 @@ func TestRowJSONTierProbe(t *testing.T) {
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 		appkit.WindowResize(win, 440, 800)
 		objc.Msg(win, "orderFront:", objc.Nil)
-		p.setState(stateJSON)
+		p.setState(stateRow)
+		p.rows.setForm(formJSON)
 	})
 
 	for _, size := range []int{16 << 10, 64 << 10, 128 << 10, 256 << 10, 1 << 20, 4 << 20} {
@@ -56,9 +57,9 @@ func TestRowJSONTierProbe(t *testing.T) {
 			for range trials + 1 { // the first run warms up
 				onMain(t, func() {
 					start := time.Now()
-					p.rj.text.SetSpans(p.rowJSONSpans(c.v))
-					objc.Msg(p.rj.text.View, "layoutSubtreeIfNeeded")
-					objc.Msg(p.rj.text.View, "displayIfNeeded")
+					p.rows.rj.text.SetSpans(p.rows.rowJSONSpans(c.v))
+					objc.Msg(p.rows.rj.text.View, "layoutSubtreeIfNeeded")
+					objc.Msg(p.rows.rj.text.View, "displayIfNeeded")
 					times = append(times, time.Since(start))
 				})
 			}

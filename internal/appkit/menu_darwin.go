@@ -185,6 +185,10 @@ func buildItem(it MenuItem) objc.ID {
 		objc.Msg(mi, "setTag:", it.Tag)
 	}
 
+	if it.ID != "" {
+		objc.Msg(mi, "setIdentifier:", objc.String(it.ID)) // for objc.MenuItemGate
+	}
+
 	if it.Disabled {
 		objc.Msg(mi, "setEnabled:", false)
 	}

@@ -1,0 +1,111 @@
+//go:build darwin
+
+package ui
+
+import (
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/plan"
+	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/theme"
+)
+
+// runPanes are the panes that show one run: the bottom tabs from Results
+// to Job info. A Shell embeds them (s.Results … s.Job); a results window
+// has its own.
+type runPanes struct {
+	Results *ResultsPane
+	JSON    *JSONPane
+	Chart   *ChartPane
+	Plan    *PlanPane
+	Graph   *GraphPane
+	Job     *JobPane
+}
+
+// runPanesOptions connect the panes to their window.
+type runPanesOptions struct {
+	Post    func(func())            // the window's main-thread dispatch
+	Notify  func(string)            // app messages
+	Rows    rowSink                 // where inspected rows open
+	Chart   chartHost               // the chart's palette, picks and editor
+	Jobs    app.JobsBackend         // Job info
+	OnStage func(*plan.Plan, int64) // a selected plan stage (nil: none)
+}
+
+func newRunPanes(o runPanesOptions) runPanes {
+	res := newResultsPane(o.Post)
+	res.Notify = o.Notify
+
+	return runPanes{
+		Results: res,
+		JSON:    newJSONPane(o.Post, o.Notify, o.Rows, res),
+		Chart:   newChartPane(o.Chart),
+		Plan:    newPlanPane(o.Post, o.OnStage),
+		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),
+		Job:     newJobPane(o.Jobs, o.Post),
+	}
+}
+
+// follow routes an update of r: Results and Chart take any run they show
+// (they ignore others); JSON, Plan and Graph follow the shown run. It
+// reports whether r is the shown run, with its snapshot.
+func (v *runPanes) follow(r *app.Run) (shown bool, snap app.RunSnapshot) {
+	v.Results.Update(r)
+	v.Chart.Update(r)
+
+	if r != v.Results.Current() {
+		return false, app.RunSnapshot{}
+	}
+
+	snap = r.Snapshot()
+	v.JSON.Update(snap)
+
+	pl := plan.FromJob(snap.JobDetails)
+	v.Plan.SetPlan(pl)
+	v.Graph.SetPlan(pl)
+
+	return true, snap
+}
+
+// sqlColors are the theme's SQL token colors, through color (which
+// retains them for the window).
+func sqlColors(p theme.Palette, color func(string) objc.ID) map[app.SQLKind]objc.ID {
+	return map[app.SQLKind]objc.ID{
+		app.SQLKeyword: color(p.Tokens["keyword"].Color), app.SQLString: color(p.Tokens["string"].Color),
+		app.SQLNumber: color(p.Tokens["number"].Color), app.SQLComment: color(p.Tokens["comment"].Color),
+		app.SQLFunction: color(p.Tokens["function"].Color),
+	}
+}
+
+// applyPalette gives the panes the theme's colors (color converts and
+// retains one for the window) and redraws them.
+func (v *runPanes) applyPalette(p theme.Palette, color func(string) objc.ID, sql map[app.SQLKind]objc.ID) {
+	v.Results.NullColor, v.Results.NumberColor = color(p.Grid.Null), color(p.Grid.Number)
+	v.Results.SetScaleStops(scaleStops(p.Scale))
+	v.JSON.colors = map[results.JSONKind]objc.ID{
+		results.JSONKey: color(p.JSON.Key), results.JSONString: color(p.JSON.String),
+		results.JSONNumber: color(p.JSON.Number), results.JSONLiteral: color(p.JSON.Literal),
+	}
+	v.Graph.Hot = color(p.Plan.Hot)
+	v.Job.src.sqlColors = sql
+
+	v.Results.Table.Reload()
+	v.JSON.Table.Reload()
+	v.Job.Outline.Reload(0)
+	appkit.SetNeedsDisplay(v.Graph.Canvas)
+	v.Chart.restyle()
+}
+
+// setGridFontSize sizes the Results and JSON rows (ZoomResults).
+func (v *runPanes) setGridFontSize(size float64) {
+	v.Results.SetFontSize(size)
+	v.JSON.SetFontSize(size)
+}
+
+// closePanes releases the shown run and stops the chart (the window
+// closed).
+func (v *runPanes) closePanes() {
+	v.Results.Reset()
+	v.Chart.Close()
+}

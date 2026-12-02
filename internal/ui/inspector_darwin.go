@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -59,17 +58,15 @@ type InspectorPane struct {
 	copyToActions           objc.ID   // copy button trailing → actions leading
 	copyText                string    // what the copy button copies ("" hides it)
 	seg                     *appkit.TabBar
-	schema, details, values *appkit.Outline
-	valueSrc                *valueSource
+	schema, details         *appkit.Outline
 	schemaSrc               *schemaSource
 	detailsSrc              *detailsSource
 	s                       *Shell
 
-	gen       uint64
-	valuesGen uint64       // gen whose value tree is shown
-	rj        rowJSONState // JSON view rows (inspector_json_darwin.go)
-	current   app.ObjectInfo
-	table     *bigquery.Table // current table/view metadata (nil otherwise)
+	gen     uint64
+	rows    *rowInspector // a result row, as a tree or JSON (inspector_rows_darwin.go)
+	current app.ObjectInfo
+	table   *bigquery.Table // current table/view metadata (nil otherwise)
 
 	schemaEmpty   objc.ID // "This table has no columns." (Schema tab, no fields)
 	preview       *ResultsPane
@@ -79,8 +76,8 @@ type InspectorPane struct {
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
 
-	// Column fits of the schema, details and value tree.
-	schemaFit, detailsFit, valuesFit *columnFit
+	// Column fits of the schema and details.
+	schemaFit, detailsFit *columnFit
 
 	cache *app.MetadataCache
 
@@ -171,24 +168,10 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	appkit.AddFilling(content, p.schema.Scroll, 0)
 	appkit.AddFilling(content, p.details.Scroll, 0)
 
-	p.valueSrc = &valueSource{}
-	p.values = appkit.NewOutline(p.valueSrc, appkit.OutlineOptions{
-		Columns: []appkit.Column{
-			{ID: "name", Title: "Name", Width: 100, MinWidth: 60},
-			{ID: "type", Title: "Type", Width: 86, MinWidth: 50},
-			{ID: "value", Title: "Value", Width: 104, MinWidth: 80},
-		},
-		AutomaticRowHeights: true,
-		NoHorizontalScroll:  true,
-		Menu:                p.valueMenu,
-		OnExpanded:          func(uint64) { p.valuesFit.Soon() },
-		OnCollapse:          func(uint64) { p.valuesFit.Soon() },
+	p.rows = newRowInspector(rowInspectorOptions{
+		Post: s.main, Notify: s.notify, InsertPath: s.insertPath(), Colors: s.jsonColors,
 	})
-	p.valuesFit = newColumnFit(p.values, p.s.main, columnFitOptions{
-		Fill: []string{"value"}, Min: map[string]float64{"name": 60, "type": 50, "value": 80},
-	})
-	appkit.AddFilling(content, p.values.Scroll, 0)
-	appkit.AddFilling(content, p.newRowJSONView(), 0)
+	appkit.AddFilling(content, p.rows.View(), 0)
 	appkit.AddFilling(content, p.newPreview(), 0)
 	appkit.AddCenteredWrapping(content, p.status, inspectorCenteredInset)
 
@@ -248,15 +231,13 @@ const (
 	stateLoading
 	stateError
 	stateReady
-	stateValue
-	stateJSON // a row as JSON (inspector_json_darwin.go)
+	stateRow // a result row, as a tree or JSON (p.rows)
 )
 
 func (p *InspectorPane) setState(st inspectorState) {
 	appkit.SetHidden(p.seg.View, st != stateReady)
-	appkit.SetHidden(p.status, st == stateReady || st == stateValue || st == stateJSON)
-	appkit.SetHidden(p.values.Scroll, st != stateValue)
-	appkit.SetHidden(p.rj.text.Scroll, st != stateJSON)
+	appkit.SetHidden(p.status, st == stateReady || st == stateRow)
+	appkit.SetHidden(p.rows.View(), st != stateRow)
 
 	if st != stateReady {
 		appkit.SetHidden(p.schemaEmpty, true)
@@ -270,6 +251,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Section) {
 	p.s.recordInspected(nil)
 	p.gen++
+	p.rows.Leave()
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
 
 	p.setTitle(title)
@@ -295,96 +277,44 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, focus string) {
 	p.s.recordInspected(nil)
 	p.gen++
-	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: "Row " + app.Count(uint64(index+1))} //nolint:gosec // non-negative
-
-	p.setTitle(p.current.Name)
-	p.setSubtitle("result row · " + strconv.Itoa(len(fields)) + " fields")
-	p.setActions(app.ObjectInfo{}, "")
-	p.rj.row = &inspectedRow{fields: fields, row: row, index: index, focus: focus}
-	p.showRowCopy()
-
-	build := func() *valueSource {
-		src := &valueSource{}
-		src.set(results.Tree(fields, row))
-
-		return src
-	}
-
-	if !results.HeavyTree(fields, row, inspectorHeavyNodes) {
-		p.showValues(build(), focus)
-
-		return
-	}
-
-	gen := p.gen
-
-	go func() {
-		src := build()
-
-		p.s.main(func() {
-			if gen == p.gen {
-				p.showValues(src, focus)
-			}
-		})
-	}()
-
-	time.AfterFunc(inspectorLoadingDelay, func() {
-		p.s.main(func() {
-			if gen == p.gen && p.valuesGen != gen {
-				appkit.SetString(p.status, "Loading…")
-				p.setState(stateLoading)
-			}
-		})
-	})
+	p.rows.ShowTree(fields, row, index, focus)
+	p.showRowHeading()
 }
 
-// showValues shows a built value tree, revealing and selecting focus.
-func (p *InspectorPane) showValues(src *valueSource, focus string) {
-	p.valuesGen = p.gen
-	*p.valueSrc = *src // the outline keeps its data source pointer
-	p.values.Reload(0)
-	p.setState(stateValue)
-	p.valuesFit.Fit(true)
+// showRowHeading heads the row p.rows just started showing: title,
+// subtitle and the copy button, and shows the row view.
+func (p *InspectorPane) showRowHeading() {
+	title, subtitle := p.rows.Heading()
+	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
 
-	if id, ok := p.valueSrc.byPath[focus]; ok {
-		p.values.ExpandAll(p.valueSrc.ancestors(id))
-		p.values.Select(id)
-	}
+	p.setTitle(title)
+	p.setSubtitle(subtitle)
+	p.setActions(app.ObjectInfo{}, "")
+	appkit.SetIconTip(p.copyButton, copyIcon, p.rows.CopyTip())
+	appkit.SetHidden(p.copyButton, false)
+	p.setState(stateRow)
 }
 
 // ValueRows reports visible value-tree rows and the selected path (smoke).
-func (p *InspectorPane) ValueRows() (int64, string) {
-	sel := p.values.Selected()
-	if n, ok := p.valueSrc.nodes[sel]; ok {
-		return p.values.Rows(), n.Path
-	}
+func (p *InspectorPane) ValueRows() (int64, string) { return p.rows.ValueRows() }
 
-	return p.values.Rows(), ""
-}
-
-func (p *InspectorPane) valueMenu(item uint64) []appkit.MenuItem {
-	n, ok := p.valueSrc.nodes[item]
-	if !ok {
+// insertPath is the value tree's Insert Path in Editor action (nil
+// without a window, as for panes built on their own in tests).
+func (s *Shell) insertPath() func(string) {
+	if s == nil {
 		return nil
 	}
 
-	return []appkit.MenuItem{
-		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { p.copyValue(n.Value()) }},
-		{Title: "Copy Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(n.Path) }},
-		{Title: "Insert Path in Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(n.Path) }},
-	}
+	return func(path string) { s.Editor.InsertText(path) }
 }
 
-// copyValue copies one value of the tree, whole (Display may be cut),
-// unless it is larger than a copy holds.
-func (p *InspectorPane) copyValue(v string) {
-	if msg := app.ValueTooLarge(len(v)); msg != "" {
-		p.s.notify(msg)
-
-		return
+// jsonColors are the JSON view's token colors (nil without one).
+func (s *Shell) jsonColors() map[results.JSONKind]objc.ID {
+	if s == nil || s.JSON == nil {
+		return nil
 	}
 
-	appkit.CopyToPasteboard(v)
+	return s.JSON.colors
 }
 
 // valueSource flattens a ValueNode tree into outline handles.
@@ -493,10 +423,12 @@ var detailsFitOptions = columnFitOptions{
 // resetColumnFits drops hand-sized columns and fits the inspector's
 // lists again (Reset Interface).
 func (p *InspectorPane) resetColumnFits() {
-	for _, f := range []*columnFit{p.schemaFit, p.detailsFit, p.valuesFit} {
+	for _, f := range []*columnFit{p.schemaFit, p.detailsFit} {
 		f.o.ResetUserSizes()
 		f.Fit(true)
 	}
+
+	p.rows.ResetFits()
 }
 
 // showSchemaColumns hides the Type, Attr and Description columns when
@@ -627,7 +559,7 @@ func sqlColorCount(o *appkit.Outline, src *detailsSource, key string) int {
 }
 
 // ValuesOutline returns the value-tree outline view (smoke checks).
-func (p *InspectorPane) ValuesOutline() *appkit.Outline { return p.values }
+func (p *InspectorPane) ValuesOutline() *appkit.Outline { return p.rows.values }
 
 // ViewPromptViews returns the preview container, prompt stack, and prompt label (smoke checks).
 func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
@@ -638,6 +570,7 @@ func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
 func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.s.recordInspected(&info)
 	p.gen++
+	p.rows.Leave()
 	if info.FullID() != p.current.FullID() {
 		p.table = nil
 		p.resetPreview()
@@ -662,6 +595,7 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 
 	p.s.recordInspected(nil)
 	p.gen++
+	p.rows.Leave()
 	gen := p.gen
 	info := app.ObjectInfo{Kind: app.KindPlaceholder, Project: ref.Project, Name: ref.JobID}
 	p.current = info
@@ -704,6 +638,7 @@ type jobView struct {
 func (p *InspectorPane) Show(info app.ObjectInfo) {
 	p.s.recordInspected(&info)
 	p.gen++
+	p.rows.Leave()
 	gen := p.gen
 
 	// Re-selecting the same object keeps its preview (and running query).
@@ -762,11 +697,10 @@ const (
 // setActions shows the copy button (copying copyText) and the editor
 // actions that fit the object: Query for tables and table-like objects,
 // Insert Reference for those and routines. It forgets the job Run Again
-// would run and the inspected row; ShowJob, ShowRow and ShowRowJSON set
-// them after.
+// would run; ShowJob sets it after. ShowRow and ShowRowJSON show the
+// copy button after it, for the row.
 func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.job = nil
-	p.rj.row, p.rj.copied = nil, nil
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
 

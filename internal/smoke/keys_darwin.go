@@ -59,7 +59,11 @@ const (
 // handle is resent by WebKit with the layout's character for the key code,
 // so a US key code would reach the menus as another shortcut (⌘S as ⌘O,
 // File ▸ Open…, which runs a modal panel). Real keystrokes always agree.
-func sendKey(s *ui.Shell, chars string, flags uint64) {
+func sendKey(s *ui.Shell, chars string, flags uint64) { sendKeyTo(s, s.Window, chars, flags) }
+
+// sendKeyTo is sendKey for another of the app's windows (a results
+// window).
+func sendKeyTo(s *ui.Shell, window objc.ID, chars string, flags uint64) {
 	code, ok := keyCodeFor(chars)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "smoke: no key types %q on this layout\n", chars)
@@ -67,7 +71,7 @@ func sendKey(s *ui.Shell, chars string, flags uint64) {
 		return
 	}
 
-	win := objc.Send[int64](s.Window, "windowNumber")
+	win := objc.Send[int64](window, "windowNumber")
 	for _, typ := range []uint64{nsKeyDown, nsKeyUp} {
 		ev := appkit.NewKeyEvent(typ, flags, win, chars, code)
 		objc.Msg(s.NSApp, "sendEvent:", ev)
