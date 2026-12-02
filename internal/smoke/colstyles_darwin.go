@@ -31,7 +31,13 @@ type colStylesResult struct {
 	PreviewKey, PreviewRaw       string
 	PreviewText                  string
 	PreviewRan, RanBytes, RanCur bool
-	ExplorerKey                  string // Results key after the explorer's Preview
+	// Italic titles: the formatted total, the raw customer.name, total on
+	// the second run and after Reset Column, the preview's formatted
+	// column and after its reset.
+	ItalicTotal, ItalicName     bool
+	ItalicSaved, ItalicReset    bool
+	PreviewItalic, PreviewReset bool
+	ExplorerKey                 string // Results key after the explorer's Preview
 }
 
 // cell is the first line's cell of column col.
@@ -59,6 +65,8 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 		r.Bytes = cell(p, total).Text
 		r.RanCur = p.RunHeaderMenuItem(total, "Format", "Currency (R$)")
 		r.Currency = cell(p, total).Text
+		r.ItalicTotal = p.Table.ColumnItalic("c" + strconv.Itoa(total))
+		r.ItalicName = p.Table.ColumnItalic("c" + strconv.Itoa(name))
 	})
 
 	// Copies run off the main thread: wait for the pasteboard.
@@ -85,8 +93,10 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 	waitMain(loadTimeout, func() bool { return cell(s.Results, total).Text == r.Currency })
 	onMain(func() {
 		r.Saved = cell(s.Results, total).Text
+		r.ItalicSaved = s.Results.Table.ColumnItalic("c" + strconv.Itoa(total))
 		s.Results.RunHeaderMenuItem(total, "Reset Column")
 		r.AfterReset = cell(s.Results, total).Text
+		r.ItalicReset = s.Results.Table.ColumnItalic("c" + strconv.Itoa(total))
 	})
 
 	r.previewFlow(s)
@@ -130,7 +140,9 @@ func (r *colStylesResult) previewFlow(s *ui.Shell) {
 			r.PreviewRaw = cell(preview, i).Text
 			r.PreviewRan = preview.RunHeaderMenuItem(i, "Format", "Number")
 			r.PreviewText = cell(preview, i).Text
+			r.PreviewItalic = preview.Table.ColumnItalic("c" + strconv.Itoa(i))
 			preview.RunHeaderMenuItem(i, "Reset Column")
+			r.PreviewReset = preview.Table.ColumnItalic("c" + strconv.Itoa(i))
 
 			return
 		}
@@ -158,4 +170,9 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		"Results key after the explorer's Preview %q", r.ExplorerKey)
 	rep.check("preview-format", strings.HasPrefix(r.PreviewKey, "table:") && r.PreviewRan && r.PreviewText != "" && r.PreviewText != r.PreviewRaw,
 		"key %q, raw %q, Number %q", r.PreviewKey, r.PreviewRaw, r.PreviewText)
+	rep.check("results-format-italic-title", r.ItalicTotal && !r.ItalicName && r.ItalicSaved && !r.ItalicReset,
+		"total italic %v (customer.name %v), on the second run %v, after Reset Column %v",
+		r.ItalicTotal, r.ItalicName, r.ItalicSaved, r.ItalicReset)
+	rep.check("preview-format-italic-title", r.PreviewItalic && !r.PreviewReset,
+		"preview title italic %v, after Reset Column %v", r.PreviewItalic, r.PreviewReset)
 }

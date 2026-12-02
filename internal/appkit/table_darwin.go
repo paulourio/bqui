@@ -30,6 +30,9 @@ type TableColumn struct {
 	Fixed bool
 	// Align aligns the title (AlignAuto: AppKit's natural alignment).
 	Align CellAlign
+	// Italic sets the title in italics (a results column shown in a
+	// display format rather than as raw values).
+	Italic bool
 	// Sortable titles send their clicks to TableOptions.OnHeaderClick.
 	Sortable bool
 }
@@ -691,7 +694,7 @@ func (t *Table) SetColumns(cols []TableColumn) {
 		t.colByID[c.ID] = col
 
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
-		fitHeaderCell(objc.Msg(col, "headerCell"))
+		fitHeaderCell(objc.Msg(col, "headerCell"), c.Italic)
 		objc.Msg(objc.Msg(col, "headerCell"), "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
 
 		if c.ToolTip != "" {
@@ -766,6 +769,65 @@ func (t *Table) SetColumnAlign(id string, a CellAlign) {
 			objc.Msg(header, "setNeedsDisplay:", true)
 		}
 	}
+}
+
+// SetColumnItalic sets an existing column's title in italics or upright,
+// and redraws the header when that changes.
+func (t *Table) SetColumnItalic(id string, italic bool) {
+	col, ok := t.colByID[id]
+	if !ok {
+		return
+	}
+
+	i, ok := t.colIndex[id]
+	if !ok || t.cols[i].Italic == italic {
+		return
+	}
+
+	t.cols[i].Italic = italic
+	setHeaderFont(objc.Msg(col, "headerCell"), italic)
+
+	if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
+		objc.Msg(header, "setNeedsDisplay:", true)
+	}
+}
+
+// titleItalic reports whether column id's title is set in italics.
+func (t *Table) titleItalic(id string) bool {
+	i, ok := t.colIndex[id]
+
+	return ok && t.cols[i].Italic
+}
+
+// ColumnItalic reports whether a column's title, as its header cell holds
+// it, is in an italic font (tests and smoke checks); false for an unknown
+// column or an empty title.
+func (t *Table) ColumnItalic(id string) bool {
+	col, ok := t.colByID[id]
+	if !ok {
+		return false
+	}
+
+	var italic bool
+
+	objc.WithPool(func() {
+		s := objc.Msg(objc.Msg(col, "headerCell"), "attributedStringValue")
+		if objc.Send[uint64](s, "length") == 0 {
+			return
+		}
+
+		fontKey, _ := attributeKeys()
+
+		font := objc.Msg(s, "attribute:atIndex:effectiveRange:", fontKey, uint64(0), objc.Nil)
+		if font == objc.Nil {
+			return
+		}
+
+		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+		italic = objc.Send[uint64](fm, "traitsOfFont:", font)&italicFontMask != 0
+	})
+
+	return italic
 }
 
 // ColumnAlign returns the NSTextAlignment of a column's title (tests and

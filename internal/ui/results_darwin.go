@@ -622,7 +622,8 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
 			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
-			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i), Sortable: results.Orderable(c),
+			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i), Italic: p.formatted(i),
+			Sortable: results.Orderable(c),
 		})
 	}
 
