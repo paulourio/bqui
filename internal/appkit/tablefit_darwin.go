@@ -30,14 +30,14 @@ type tableFit struct {
 	// until SetColumns or ResetColumnWidths. Bounded by the column count.
 	manual map[string]bool
 	// rows and cols are the rows and columns the last fit sampled, font the
-	// cell font size it measured with.
+	// cell font it measured with.
 	rows, cols int
-	font       float64
+	font       fontKey
 	// pending: a fit is queued; applying: widths are being set by a fit.
 	pending, applying bool
-	// cache holds measured widths for the cell font size cacheFont.
+	// cache holds measured widths for the cell font cacheFont.
 	cache     map[FitCell]float64
-	cacheFont float64
+	cacheFont fontKey
 }
 
 // fitLimits returns the table's limits, Max scaled with its cell font.
@@ -47,6 +47,9 @@ func (t *Table) fitLimits() FitLimits {
 
 	return lim
 }
+
+// fontKey names the table's cell font, which fitted widths depend on.
+func (t *Table) fontKey() fontKey { return fontKey{family: t.family, size: t.FontSize()} }
 
 // defaultGridFont is the grid font size the fit limits are given for.
 const defaultGridFont = 12.0
@@ -74,7 +77,7 @@ func (t *Table) noteRowsForFit() {
 	}
 
 	want := FitSampleRows(t.src.NumberOfRows(), max(1, t.fit.cols), fitSampleRows, t.fitLimits().Cells)
-	if want > t.fit.rows || t.FontSize() != t.fit.font {
+	if want > t.fit.rows || t.fontKey() != t.fit.font {
 		t.queueFit()
 	}
 }
@@ -103,7 +106,7 @@ func (t *Table) fitColumns(withManual string) []TableColumn {
 func (t *Table) measureFit(cols []TableColumn) (widths []float64, rows int) {
 	lim := t.fitLimits()
 
-	if font := t.FontSize(); font != t.fit.cacheFont || len(t.fit.cache) >= maxFitCache {
+	if font := t.fontKey(); font != t.fit.cacheFont || len(t.fit.cache) >= maxFitCache {
 		t.fit.cache, t.fit.cacheFont = make(map[FitCell]float64), font
 	}
 
@@ -130,9 +133,9 @@ func (t *Table) measureFit(cols []TableColumn) (widths []float64, rows int) {
 		}
 	}
 
-	size := t.FontSize()
+	family, size := t.family, t.FontSize()
 	measure := func(c FitCell) float64 {
-		w := textWidthAt(size, c.Text, c.Font)
+		w := textWidthAt(family, size, c.Text, c.Font)
 		if len(t.fit.cache) < maxFitCache {
 			t.fit.cache[c] = w
 		}
@@ -183,7 +186,7 @@ func (t *Table) fitNow() {
 
 	cols := t.fitColumns("")
 	widths, rows := t.measureFit(cols)
-	t.fit.rows, t.fit.cols, t.fit.font = rows, len(cols), t.FontSize()
+	t.fit.rows, t.fit.cols, t.fit.font = rows, len(cols), t.fontKey()
 
 	t.fit.applying = true
 	defer func() { t.fit.applying = false }()

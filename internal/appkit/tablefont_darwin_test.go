@@ -48,17 +48,17 @@ func TestTableOwnFontSize(t *testing.T) {
 		}
 
 		wide := strings.Repeat("W", 20)
-		if got, want := zoomed.MeasureTextWidth(wide, false), measureAt(2*orig, wide, false); got != want || got <= MeasureGridTextWidth(wide, false) {
+		if got, want := zoomed.MeasureTextWidth(wide, false), measureAt("", 2*orig, wide, false); got != want || got <= MeasureGridTextWidth(wide, false) {
 			t.Errorf("zoomed width = %v, want %v (more than the grid's %v)", got, want, MeasureGridTextWidth(wide, false))
 		}
 
 		cell := zoomed.gridCell(zoomed.View, CellText{Text: "x"}, 0)
-		if f := objc.Msg(objc.Msg(cell, "textField"), "font"); f != fontsAt(2*orig).regular {
+		if f := objc.Msg(objc.Msg(cell, "textField"), "font"); f != fontsAt("", 2*orig).regular {
 			t.Error("zoomed table's cell does not use its own font")
 		}
 
 		cell = plain.gridCell(plain.View, CellText{Text: "x"}, 0)
-		if f := objc.Msg(objc.Msg(cell, "textField"), "font"); f != fontsAt(orig).regular {
+		if f := objc.Msg(objc.Msg(cell, "textField"), "font"); f != fontsAt("", orig).regular {
 			t.Error("plain table's cell does not use the grid font")
 		}
 
@@ -86,14 +86,14 @@ func TestTableOwnFontSize(t *testing.T) {
 func TestFontSetsBounded(t *testing.T) {
 	onMain(t, func() {
 		for i := range 3 * maxFontSets {
-			fontsAt(8 + float64(i)/4)
+			fontsAt("", 8+float64(i)/4)
 
 			if len(fontSets) > maxFontSets {
 				t.Fatalf("%d font sets cached, bound %d", len(fontSets), maxFontSets)
 			}
 		}
 
-		if fs := fontsAt(GridFontSize()); fs.regular == objc.Nil || fs.measureMono == objc.Nil {
+		if fs := fontsAt("", GridFontSize()); fs.regular == objc.Nil || fs.measureMono == objc.Nil {
 			t.Error("font set rebuilt after eviction is empty")
 		}
 	})

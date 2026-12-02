@@ -13,13 +13,13 @@ var headerAttrs objc.ID
 // TextWidth returns the rendered single-line width of text in the grid's
 // regular or mono cell font, or in the table header font.
 func TextWidth(text string, font TextFont) float64 {
-	return textWidthAt(gridFontSize, text, font)
+	return textWidthAt("", gridFontSize, text, font)
 }
 
-// textWidthAt is TextWidth with cell fonts of the given size.
-func textWidthAt(size float64, text string, font TextFont) float64 {
+// textWidthAt is TextWidth with cell fonts of family at size.
+func textWidthAt(family string, size float64, text string, font TextFont) float64 {
 	if font != FontHeader {
-		return measureAt(size, text, font == FontMono)
+		return measureAt(family, size, text, font == FontMono)
 	}
 
 	if text == "" {

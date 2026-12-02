@@ -131,6 +131,8 @@ type Table struct {
 
 	// fontSize is the table's own cell font size (0: the grid font size).
 	fontSize float64
+	// family is the table's cell font family ("": the system's).
+	family string
 
 	// headerMenu is the column-title menu (HeaderMenu; owned by View).
 	headerMenu objc.ID
@@ -236,19 +238,25 @@ var (
 	spanAttrs   = map[objc.ID]objc.ID{}
 	heightLabel objc.ID
 
-	// fontSets holds the cell fonts per size (bounded by maxFontSets).
-	fontSets = map[float64]*fontSet{}
+	// fontSets holds the cell fonts per family and size (bounded by
+	// maxFontSets).
+	fontSets = map[fontKey]*fontSet{}
 )
 
 // maxFontSets bounds fontSets: the grid size plus each zoomed table's
-// size. When full, every set is released and rebuilt on demand.
+// size, in each table's family. When full, every set is released and
+// rebuilt on demand.
 const maxFontSets = 32
 
-// fontSet is the grid cell fonts at one size, with retained {NSFont: font}
-// attribute dictionaries for measuring text.
+// fontSet is the grid cell fonts of one family at one size, with retained
+// {NSFont: font} attribute dictionaries for measuring text.
 type fontSet struct {
 	regular, italic, mono       objc.ID
 	measureRegular, measureMono objc.ID
+	// installed: the family was found (else these are the system fonts).
+	installed bool
+	// fixedDigits: the regular font's digits have one width.
+	fixedDigits bool
 }
 
 // SetGridFontSize changes the cell font size of the tables without a size
@@ -262,10 +270,11 @@ func SetGridFontSize(size float64) {
 // GridFontSize returns the current grid cell font size.
 func GridFontSize() float64 { return gridFontSize }
 
-// fontsAt returns the cell fonts for a regular font size (mono is one
-// point smaller).
-func fontsAt(size float64) *fontSet {
-	if fs, ok := fontSets[size]; ok {
+// fontsAt returns the cell fonts of family ("" for the system's) for a
+// regular font size (mono is one point smaller); see newGridFonts.
+func fontsAt(family string, size float64) *fontSet {
+	key := fontKey{family: family, size: size}
+	if fs, ok := fontSets[key]; ok {
 		return fs
 	}
 
@@ -273,17 +282,17 @@ func fontsAt(size float64) *fontSet {
 		releaseFontSets()
 	}
 
-	regular := objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedDigitSystemFontOfSize:weight:", size, 0.0))
-	mono := objc.Retain(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", size-1, 0.0))
-	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
-	fs := &fontSet{
-		regular:        regular,
-		italic:         objc.Retain(objc.Msg(fm, "convertFont:toHaveTrait:", regular, italicFontMask)),
-		mono:           mono,
-		measureRegular: fontAttributes(regular),
-		measureMono:    fontAttributes(mono),
-	}
-	fontSets[size] = fs
+	fs := &fontSet{}
+
+	objc.WithPool(func() {
+		regular, italic, mono, installed := newGridFonts(family, size)
+		fs.regular, fs.italic, fs.mono = objc.Retain(regular), objc.Retain(italic), objc.Retain(mono)
+		fs.measureRegular, fs.measureMono = fontAttributes(fs.regular), fontAttributes(fs.mono)
+		fs.installed = installed
+		fs.fixedDigits = hasFixedDigits(fs.measureRegular)
+	})
+
+	fontSets[key] = fs
 
 	return fs
 }
@@ -452,11 +461,12 @@ func attributeKeys() (font, color objc.ID) {
 // MeasureGridTextWidth returns the rendered single-line width of text using
 // the grid's regular or mono font.
 func MeasureGridTextWidth(text string, mono bool) float64 {
-	return measureAt(gridFontSize, text, mono)
+	return measureAt("", gridFontSize, text, mono)
 }
 
-// measureAt measures text in the regular or mono cell font of size.
-func measureAt(size float64, text string, mono bool) float64 {
+// measureAt measures text in the regular or mono cell font of family at
+// size.
+func measureAt(family string, size float64, text string, mono bool) float64 {
 	if text == "" {
 		return 0
 	}
@@ -464,7 +474,7 @@ func measureAt(size float64, text string, mono bool) float64 {
 	var w float64
 
 	objc.WithPool(func() {
-		fs := fontsAt(size)
+		fs := fontsAt(family, size)
 
 		attrs := fs.measureRegular
 		if mono {
@@ -488,7 +498,7 @@ func measureAt(size float64, text string, mono bool) float64 {
 
 // gridFonts returns the cell fonts at the grid font size.
 func gridFonts() (regular, italic, mono objc.ID) {
-	fs := fontsAt(gridFontSize)
+	fs := fontsAt("", gridFontSize)
 
 	return fs.regular, fs.italic, fs.mono
 }
@@ -1048,7 +1058,7 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 
 	tf := st.tf
 
-	fs := fontsAt(t.FontSize())
+	fs := t.fonts()
 
 	font := fs.regular
 
@@ -1226,6 +1236,33 @@ func (t *Table) FontSize() float64 {
 	return gridFontSize
 }
 
+// fonts returns the table's cell fonts.
+func (t *Table) fonts() *fontSet { return fontsAt(t.family, t.FontSize()) }
+
+// FontFamily returns the table's cell font family ("": the system's).
+func (t *Table) FontFamily() string { return t.family }
+
+// SetFontFamily draws the table's cells in an installed font family ("":
+// the system's grid fonts; a family that is not installed draws in them
+// too) and redraws it. Auto-fit refits the columns; the caller sets the
+// row height (LineHeight).
+func (t *Table) SetFontFamily(family string) {
+	checkReentrancy("table font family")
+
+	if family == t.family {
+		return
+	}
+
+	t.family = family
+
+	objc.Msg(t.View, "reloadData")
+	t.queueFit()
+}
+
+// LineHeight returns the height of one line of the table's regular cell
+// font, the least row height that shows it whole.
+func (t *Table) LineHeight() float64 { return textHeight(t.fonts().regular) }
+
 // SetFontSize gives the table its own cell font size (0: follow
 // SetGridFontSize) and redraws it. Columns the user sized by hand scale
 // with the font; auto-fit refits the others. The caller sets the row
@@ -1274,7 +1311,7 @@ func (t *Table) commandScroll(flags uint64, dy float64, precise bool, momentum u
 // MeasureTextWidth returns the single-line width of text in the table's
 // regular or mono cell font.
 func (t *Table) MeasureTextWidth(text string, mono bool) float64 {
-	return measureAt(t.FontSize(), text, mono)
+	return measureAt(t.family, t.FontSize(), text, mono)
 }
 
 // SetRowHeight changes the row height (for a new grid font size).
