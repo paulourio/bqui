@@ -164,7 +164,7 @@ func TestDocTablesOfUnresolvedAndTemplated(t *testing.T) {
 
 	g := DocTableGroups(DocTablesView{Status: DocTablesReady, Tables: got}, "")
 	want := []string{
-		"Reference Tables", "  p", "    d", "      real", "  Unresolved", "    d.t",
+		"Referenced Tables", "  p", "    d", "      real", "  Unresolved", "    d.t",
 		"  2 templated table names are not listed",
 	}
 
@@ -236,7 +236,7 @@ func TestDocTableGroupsOrderAndKeys(t *testing.T) {
 	}
 
 	if f := flat(want[RoleReference]); !slices.Equal(f, []string{
-		"Reference Tables", "  a", "    X", "      t3", "    y", "      t1", "  B", "    x", "      t", "  b", "    x", "      t2",
+		"Referenced Tables", "  a", "    X", "      t3", "    y", "      t1", "  B", "    x", "      t", "  b", "    x", "      t2",
 		"  Unresolved", "    d.t",
 	}) {
 		t.Fatalf("order =\n%s", strings.Join(f, "\n"))
@@ -274,9 +274,9 @@ func TestDocTableGroupsFilter(t *testing.T) {
 		filter string
 		want   []string
 	}{
-		{"shakes", []string{"Reference Tables", "  bigquery-public-data", "    samples", "      shakespeare"}},
-		{"samples", []string{"Reference Tables", "  bigquery-public-data", "    samples", "      natality", "      shakespeare"}},
-		{"zzz", []string{"Reference Tables", "  No matches"}},
+		{"shakes", []string{"Referenced Tables", "  bigquery-public-data", "    samples", "      shakespeare"}},
+		{"samples", []string{"Referenced Tables", "  bigquery-public-data", "    samples", "      natality", "      shakespeare"}},
+		{"zzz", []string{"Referenced Tables", "  No matches"}},
 	} {
 		if f := flat(DocTableGroups(v, tc.filter)[RoleReference]); !slices.Equal(f, tc.want) {
 			t.Errorf("filter %q =\n%s", tc.filter, strings.Join(f, "\n"))

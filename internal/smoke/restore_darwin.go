@@ -95,7 +95,7 @@ func restoreText() string {
 		fmt.Fprintf(&b, "SELECT %d AS line_%d;\n", i, i)
 	}
 
-	// A table for the Reference Tables group after relaunch.
+	// A table for the Referenced Tables group after relaunch.
 	b.WriteString("SELECT word FROM `" + restoreTable + "`;\n")
 
 	return b.String()
@@ -402,7 +402,7 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 		dstOpen, refOpen = s.Workbooks.TableGroupExpanded("destination"), s.Workbooks.TableGroupExpanded("reference")
 	})
 	rep.check("restore-tables-collapsed", !refOpen && dstOpen,
-		"Reference Tables expanded: %v (folded before quitting), Destination Tables expanded: %v", refOpen, dstOpen)
+		"Referenced Tables expanded: %v (folded before quitting), Destination Tables expanded: %v", refOpen, dstOpen)
 
 	want := strings.ReplaceAll(restoreTable, ".", "/")
 
@@ -413,7 +413,7 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 
 		return slices.Contains(refs, want)
 	})
-	rep.check("restore-tables-groups", listed, "Reference Tables of the restored query: %q", refs)
+	rep.check("restore-tables-groups", listed, "Referenced Tables of the restored query: %q", refs)
 
 	var order []string
 

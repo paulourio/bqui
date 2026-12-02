@@ -231,7 +231,7 @@ const (
 	DocTablesFailed
 )
 
-// TableTreeNode is one row of the Destination or Reference Tables group.
+// TableTreeNode is one row of the Destination or Referenced Tables group.
 type TableTreeNode struct {
 	// Key is stable whatever the input order: the role and path
 	// components joined by \x1f ("dst\x1fp\x1fd\x1ft"); notes and status
@@ -269,7 +269,7 @@ const (
 	SyntaxWriteNote = "Statements with syntax errors are not listed"
 )
 
-// DocTableGroups builds the Destination Tables and Reference Tables
+// DocTableGroups builds the Destination Tables and Referenced Tables
 // groups. filter (lower case, "" for none) keeps rows whose title contains
 // it, their ancestors, and every row under a matching project or dataset.
 func DocTableGroups(v DocTablesView, filter string) [2]TableTreeNode {
@@ -278,7 +278,7 @@ func DocTableGroups(v DocTablesView, filter string) [2]TableTreeNode {
 
 var groupTitles = [2][2]string{
 	{"Destination Tables", "Tables the open query writes"},
-	{"Reference Tables", "Tables the open query reads"},
+	{"Referenced Tables", "Tables the open query reads"},
 }
 
 func docTableGroup(v DocTablesView, role int, filter string) TableTreeNode {

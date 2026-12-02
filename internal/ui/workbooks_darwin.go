@@ -25,7 +25,7 @@ type wbNode struct {
 }
 
 // WorkbooksPane is the Library › Workbook › Query tree, plus the
-// Destination Tables and Reference Tables groups of the open query.
+// Destination Tables and Referenced Tables groups of the open query.
 type WorkbooksPane struct {
 	View    objc.ID
 	Outline *appkit.Outline

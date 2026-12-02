@@ -43,6 +43,9 @@ type uiFontSizes struct {
 	ResultsLevel       int     // the results pane's zoom level
 	ExplorerCell       float64 // a tree row's text, from a reused cell
 	ExplorerRowsLoaded bool
+	// The sidebar's minimum and current widths, and its Explorer and
+	// Workbooks switch's width.
+	SideMin, SideWidth, SideSwitch float64
 }
 
 type uiFontResult struct {
@@ -172,6 +175,8 @@ func uiFontMeasure(s *ui.Shell, editor float64) uiFontSizes {
 			History:      s.History.Table.FontSize(),
 			ResultsLevel: s.Zoom().Level(app.ZoomResults),
 		}
+		z.SideMin, z.SideSwitch = s.SidebarFit()
+		z.SideWidth, _, _ = s.SidebarWidth()
 
 		if len(cols) > 0 {
 			z.Header = titleSize(objc.Msg(cols[0], "headerCell"))
@@ -252,6 +257,15 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 	rep.check("ui-font-size-rows", rows,
 		"explorer row %v → %v, plan row %v → %v, header %v → %v, status bar %v → %v",
 		b.ExplorerRow, g.ExplorerRow, b.PlanRow, g.PlanRow, b.HeaderHeight, g.HeaderHeight, b.Bar, g.Bar)
+
+	// The sidebar may not get narrower than its switch: at 18 points the
+	// switch outgrows the default 172 pt minimum, which cut both titles.
+	fits := func(z uiFontSizes) bool {
+		return z.SideSwitch > 0 && z.SideMin >= z.SideSwitch && z.SideWidth >= z.SideSwitch
+	}
+	rep.check("ui-font-size-sidebar-switch", fits(b) && fits(g) && g.SideSwitch > b.SideSwitch && r.Back.SideMin == b.SideMin,
+		"switch %.0f → %.0f pt, sidebar minimum %.0f → %.0f → %.0f, width %.0f → %.0f",
+		b.SideSwitch, g.SideSwitch, b.SideMin, g.SideMin, r.Back.SideMin, b.SideWidth, g.SideWidth)
 
 	t := r.Themed
 	rep.check("ui-font-size-theme-wins", t.Editor == uiFontThemeEditor && t.History == uiFontThemeGrid &&

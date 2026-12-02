@@ -66,7 +66,7 @@ func TestDocTablesGroups(t *testing.T) {
 		}
 
 		for role, id := range tableGroupIDs {
-			if c := src.Cell(id); !c.Group || c.Title != [2]string{"Destination Tables", "Reference Tables"}[role] {
+			if c := src.Cell(id); !c.Group || c.Title != [2]string{"Destination Tables", "Referenced Tables"}[role] {
 				t.Errorf("group cell %+v", c)
 			}
 		}

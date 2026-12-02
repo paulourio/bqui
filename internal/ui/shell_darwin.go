@@ -324,6 +324,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		{Kind: appkit.SplitContent, Controller: content, MinThickness: contentMin},
 		{Kind: appkit.SplitInspector, Controller: appkit.ViewController(s.Inspector.View), MinThickness: inspectorMin, MaxThickness: inspectorMax},
 	})
+	s.fitSidebarMin()
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)

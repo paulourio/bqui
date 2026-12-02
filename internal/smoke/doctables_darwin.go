@@ -40,7 +40,7 @@ type docTablesResult struct {
 	LiveRef            []string
 	LiveSameID, Folded bool
 
-	// After unfolding Reference Tables, whose rows changed while folded:
+	// After unfolding Referenced Tables, whose rows changed while folded:
 	// its project and dataset open, the dataset folded before stays so.
 	UnfoldOpen, UnfoldKept bool
 
@@ -169,7 +169,7 @@ func docTablesFlow(s *ui.Shell, dir string) docTablesResult {
 	})
 
 	// Another query: none of these tables remain; back again lists them.
-	// Reference Tables is folded meanwhile, so its rows come back under a
+	// Referenced Tables is folded meanwhile, so its rows come back under a
 	// folded group (tables-unfold).
 	onMain(func() {
 		w.CollapseTableGroup("reference")
@@ -365,7 +365,7 @@ func docTablesReset(s *ui.Shell, r *docTablesResult) {
 }
 
 func docTablesChecks(rep *Report, r docTablesResult) {
-	hasGroups := slices.Contains(r.Roots, "Destination Tables") && slices.Contains(r.Roots, "Reference Tables")
+	hasGroups := slices.Contains(r.Roots, "Destination Tables") && slices.Contains(r.Roots, "Referenced Tables")
 	rep.check("tables-groups", r.Err == "" && hasGroups && !slices.Contains(r.Roots, app.JobHistoryTitle),
 		"top-level rows %q (no Job History) %s", r.Roots, r.Err)
 

@@ -55,6 +55,7 @@ func (s *Shell) rescaleUI() {
 	s.fitBottomTabs(true)
 	objc.Msg(s.tabs.View, "sizeToFit")
 	objc.Msg(s.tabHeight, "setConstant:", objc.Send[appkit.Size](s.tabs.View, "fittingSize").Height)
+	s.fitSidebarMin()
 }
 
 // rescaleUI resizes the Settings rows built so far: the lists keep them

@@ -62,7 +62,7 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	r.Open = q.Path
 	folder := filepath.Dir(q.Path)
 
-	// Enough Reference Tables rows to make the tree taller than its view,
+	// Enough Referenced Tables rows to make the tree taller than its view,
 	// for workbooks-scroll-kept.
 	var tables strings.Builder
 	for i := range activeScrollTables {
