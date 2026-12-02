@@ -292,6 +292,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Graph = newGraphPane(s)
 	s.Job = newJobPane(opts.Jobs, s.main)
 	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
+	s.Job.shell = s
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()
@@ -307,6 +308,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
+	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
 	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},
@@ -703,6 +705,10 @@ func (s *Shell) applyUserSettings() {
 	s.sortEdits.mode = app.SortEditsQuery(cfg.UI)
 	s.Results.SetJSONColumns(jsonCols)
 	s.Inspector.SetJSONColumns(jsonCols)
+
+	previewRows, previewWarnings := app.PreviewRows(cfg.UI)
+	s.Runner.SetPreviewRows(previewRows)
+	warnings = append(warnings, previewWarnings...)
 
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)

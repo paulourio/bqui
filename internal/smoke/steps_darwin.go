@@ -44,6 +44,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("explorer", quick, exploreFlow, explorerChecks),
 		flowStep("results", quick, resultsFlow, resultsChecks),
 		flowStep("jobs", quick, shellOnly(jobsFlow), jobsChecks),
+		flowStep("job-reclick", quick, shellOnly(jobReclickFlow), jobReclickChecks),
 		flowStep("value", quick, shellOnly(valueFlow), valueChecks),
 		flowStep("json-row", quick, shellOnly(jsonRowFlow), jsonRowChecks),
 		flowStep("plan", quick, shellOnly(planFlow), planChecks),
@@ -54,9 +55,12 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("theme", quick, themeFlow, themeChecks),
 		flowStep("prefs", quick, prefsFlow, prefsChecks),
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
+		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks), // after a table shows in the inspector
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
-		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks), // before layout: it restores the orders run
+		flowStep("sql-details", quick, shellOnly(sqlDetailsFlow), sqlDetailsChecks),
+		flowStep("preview-rows", quick, previewRowsFlow, previewRowsChecks), // before json-lines, which replaces its results grid run
+		flowStep("json-lines", quick, jsonLinesFlow, jsonLinesChecks),       // before layout: it restores the orders run
 		flowStep("layout", quick, layoutFlow, layoutChecks),
 		flowStep("menu", quick, menuFlow, menuChecks),
 		flowStep("paging", quick, shellOnly(pagingFlow), pagingChecks),
@@ -64,6 +68,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("attr", quick, attrFlow, attrChecks),
 		flowStep("no-schema", quick, noSchemaFlow, noSchemaChecks),
 		flowStep("copy", quick, shellOnly(copyFlow), copyChecks),
+		flowStep("schema-json", quick, shellOnly(schemaJSONFlow), schemaJSONChecks),
 		flowStep("column-styles", quick, shellOnly(colStylesFlow), colStylesChecks),
 		flowStep("background", quick, shellOnly(backgroundFlow), backgroundChecks),
 		flowStep("results-sort", quick, shellOnly(sortFlow), sortChecks),

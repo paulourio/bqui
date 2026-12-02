@@ -81,6 +81,19 @@ func (o ObjectInfo) CanInsert() bool {
 	return false
 }
 
+// HasTableSchema reports whether the object's columns are a table schema
+// (bigquery.TableFieldSchema), as Copy Schema as JSON copies: tables and
+// table-like objects. A model's or routine's columns are not.
+func (o ObjectInfo) HasTableSchema() bool {
+	switch o.Kind {
+	case KindTable, KindView, KindMaterializedView, KindExternalTable, KindSnapshot, KindShardGroup:
+		return true
+	case KindRoot, KindSection, KindProject, KindDataset, KindRoutine, KindModel, KindPlaceholder:
+	}
+
+	return false
+}
+
 // CopyText returns what Copy puts on the pasteboard for the object: its
 // SQL reference, or the ID for a project; "" for rows that copy nothing.
 func (o ObjectInfo) CopyText() string {

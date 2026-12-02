@@ -203,6 +203,9 @@ type Run struct {
 	spill *results.SpillStore
 	done  chan struct{}
 	pager *pager
+	// maxRows caps a preview's rows ([ui.preview] rows when it started;
+	// 0 for other runs): its grid stops there (Grid.SetMaxRows).
+	maxRows int64
 	// queried, if set, runs when the query has returned (before its rows
 	// load); set before the run starts.
 	queried func()
@@ -321,7 +324,6 @@ const (
 	defaultMaxRESTRows   = 1_000_000
 	defaultMaxSpillBytes = 8 << 30
 	restPageRows         = 10_000
-	previewRows          = 1000
 )
 
 // Runner executes queries and previews and streams their results into grids.
@@ -329,7 +331,10 @@ type Runner struct {
 	opts RunnerOptions
 	log  *slog.Logger
 
-	maxSpill atomic.Int64
+	maxSpill    atomic.Int64
+	previewRows atomic.Int64 // [ui.preview] rows (SetPreviewRows)
+	previewBase atomic.Pointer[PreviewBase]
+	estimates   *PreviewEstimates
 
 	mu      sync.Mutex
 	nextID  int
@@ -377,11 +382,35 @@ func NewRunner(opts RunnerOptions) *Runner {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	rn := &Runner{opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool)}
+	rn := &Runner{
+		opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool),
+		estimates: NewPreviewEstimates(opts.Backend, nil),
+	}
 	rn.maxSpill.Store(opts.MaxSpillBytes)
+	rn.previewRows.Store(results.DefaultPreviewRows)
 
 	return rn
 }
+
+// SetPreviewRows sets how many rows table and view previews show ([ui.preview]
+// rows), clamped to results.MinPreviewRows..MaxPreviewRows. Previews
+// started afterwards stop there.
+func (rn *Runner) SetPreviewRows(n int) {
+	rn.previewRows.Store(int64(min(max(n, results.MinPreviewRows), results.MaxPreviewRows)))
+}
+
+// PreviewBase returns the request a table preview's LIMIT query starts
+// from (billing project, byte limit, the user's labels), for the table
+// ref; an error fails the preview.
+type PreviewBase func(ref bq.TableRef) (bq.QueryRequest, error)
+
+// SetPreviewBase sets the request table previews without the Storage Read
+// API start from (nil: an empty one). View previews get theirs from
+// PreviewQuery's caller.
+func (rn *Runner) SetPreviewBase(f PreviewBase) { rn.previewBase.Store(&f) }
+
+// PreviewRows returns how many rows a preview shows.
+func (rn *Runner) PreviewRows() int64 { return rn.previewRows.Load() }
 
 func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	windowBytes := rn.opts.FetchWindowBytes
@@ -397,6 +426,11 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Run{runner: rn, cancel: cancel, done: make(chan struct{}), pager: newPager(rn.opts.FetchWindow, windowBytes)}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
+
+	if kind == RunKindPreview {
+		r.maxRows = rn.previewRows.Load()
+		r.pager.want.Store(min(r.pager.want.Load(), r.maxRows))
+	}
 
 	return r, ctx
 }
@@ -583,6 +617,7 @@ func (rn *Runner) inlineResult(r *Run, fields []results.Field, res *bq.QueryResu
 func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, source string) error {
 	m := &results.MemoryStore{}
 	g := results.NewGrid(fields, m)
+	g.SetMaxRows(r.maxRows)
 	results.AppendRows(g, m, rows)
 
 	r.update(func(s *RunSnapshot) {
@@ -671,6 +706,7 @@ func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field
 	next pageFunc, first []byte, token string,
 ) error {
 	sink := newRESTSink(rn.opts.SpillDir, fields, schema, rn.log)
+	sink.g.SetMaxRows(r.maxRows)
 
 	if sink.spill != nil {
 		r.mu.Lock()
@@ -708,7 +744,7 @@ func (rn *Runner) jobPages(job bq.JobRef) pageFunc {
 func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, next pageFunc, token string, loaded int64, ready func()) error {
 	var fetched int64 // raw JSON bytes of the pages after the first
 
-	for token != "" {
+	for token != "" && !sink.g.Full() { // a full preview ends complete
 		if loaded >= rn.opts.MaxRESTRows || sink.full(rn.maxSpill.Load()) {
 			r.update(func(s *RunSnapshot) { s.Truncated = true })
 
@@ -774,6 +810,7 @@ func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Fi
 	}
 
 	g := results.NewGrid(fields, spill)
+	g.SetMaxRows(r.maxRows)
 
 	r.update(func(s *RunSnapshot) {
 		s.Grid, s.Source, s.State = g, "storage", RunFetching
@@ -804,6 +841,10 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 		}
 
 		r.update(func(*RunSnapshot) {})
+
+		if g.Full() {
+			return nil // a preview's rows: the run ends complete
+		}
 
 		if spill.Bytes() >= rn.maxSpill.Load() {
 			r.update(func(s *RunSnapshot) { s.Truncated = true })
@@ -972,11 +1013,12 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 		return o.err
 	}
 
-	return rn.sessionResult(ctx, r, fields, o.sess, PreviewWindow)
+	return rn.sessionResult(ctx, r, fields, o.sess, min(PreviewWindow, r.maxRows))
 }
 
 // previewQuery previews without Storage (fake backend) through a LIMIT
-// query, unless the table has no columns to select.
+// query, unless the table has no columns to select. The query starts
+// from SetPreviewBase's request and carries bqui's preview labels.
 func (rn *Runner) previewQuery(ctx context.Context, r *Run, ref bq.TableRef, t *bigquery.Table) error {
 	if t == nil && rn.opts.Metadata != nil {
 		if got, err := rn.opts.Metadata.GetTable(ctx, ref); err == nil {
@@ -988,8 +1030,18 @@ func (rn *Runner) previewQuery(ctx context.Context, r *Run, ref bq.TableRef, t *
 		return noColumns(r, t)
 	}
 
-	//nolint:unqueryvet // previews show every column, like the console
-	return rn.execute(ctx, r, bq.QueryRequest{SQL: fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), previewRows)})
+	var req bq.QueryRequest
+
+	if f := rn.previewBase.Load(); f != nil && *f != nil {
+		var err error
+		if req, err = (*f)(ref); err != nil {
+			return err
+		}
+	}
+
+	req.SQL, req.MaxInlineRows, req.Labels = previewSQL(ref, r.maxRows), r.maxRows, PreviewLabels(req.Labels, ref)
+
+	return rn.execute(ctx, r, req)
 }
 
 // Notes a preview of a table without columns shows instead of rows.
@@ -1039,9 +1091,9 @@ func previewOverREST(t *bigquery.Table) bool {
 func (rn *Runner) tableDataResult(ctx context.Context, r *Run, fields []results.Field, schema []*bigquery.TableFieldSchema,
 	lister tableLister, ref bq.TableRef,
 ) error {
-	r.pager.want.Store(PreviewWindow)
+	r.pager.want.Store(min(PreviewWindow, r.maxRows))
 
-	page, err := lister.ListRowsRaw(ctx, ref, "", previewFirstPage)
+	page, err := lister.ListRowsRaw(ctx, ref, "", min(previewFirstPage, r.maxRows))
 	if err != nil {
 		return err
 	}
@@ -1099,20 +1151,32 @@ func lowerType(t string) string {
 	return string(b)
 }
 
-// View previews run a query, so they are capped in rows and time.
-const (
-	PreviewQueryRows    = 1024
-	PreviewQueryTimeout = 10 * time.Second
-)
+// PreviewQueryTimeout bounds a view preview's query (its rows are
+// bounded by [ui.preview] rows, as every preview's).
+const PreviewQueryTimeout = 10 * time.Second
+
+// previewSQL is the query a preview of rows rows runs: a view's, its dry
+// run's (the same SQL), and a table's without the Storage Read API.
+func previewSQL(ref bq.TableRef, rows int64) string {
+	//nolint:unqueryvet // previews show every column, like the console
+	return fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), rows)
+}
+
+// EstimatePreview returns the bytes the preview of view ref, billed to
+// project, would scan (a cached or new dry run; see PreviewEstimates).
+func (rn *Runner) EstimatePreview(ctx context.Context, ref bq.TableRef, project string) (int64, error) {
+	return rn.estimates.Estimate(ctx, ref, project, rn.previewRows.Load())
+}
 
 // ErrPreviewTimeout means a view preview query did not finish in time; its
 // job was cancelled.
 var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
 
-// PreviewQuery previews a view (or any table) with a LIMIT query billed to
-// project. If it takes longer than timeout the job is cancelled and the run
-// fails with ErrPreviewTimeout.
-func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Duration) *Run {
+// PreviewQuery previews a view (or any table) with a LIMIT query sent as
+// req (its billing project, location, byte limit and labels; the SQL,
+// first page and bqui's preview labels are set here). If it takes longer than timeout the job is
+// cancelled and the run fails with ErrPreviewTimeout.
+func (rn *Runner) PreviewQuery(ref bq.TableRef, req bq.QueryRequest, timeout time.Duration) *Run {
 	r, ctx := rn.newRun(RunKindPreview, "Preview of "+ref.String())
 
 	go func() {
@@ -1129,11 +1193,8 @@ func (rn *Runner) PreviewQuery(ref bq.TableRef, project string, timeout time.Dur
 		// preview's (a slow window used to cancel rows already shown).
 		r.queried = func() { timer.Stop() }
 
-		//nolint:unqueryvet // previews show every column, like the console
-		err := rn.execute(ctx, r, bq.QueryRequest{
-			SQL:     fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), PreviewQueryRows),
-			Project: project, MaxInlineRows: PreviewQueryRows,
-		})
+		req.SQL, req.MaxInlineRows, req.Labels = previewSQL(ref, r.maxRows), r.maxRows, PreviewLabels(req.Labels, ref)
+		err := rn.execute(ctx, r, req)
 
 		timer.Stop()
 

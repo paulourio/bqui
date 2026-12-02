@@ -8,9 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/paulourio/bqlang/formatter"
 	bigquery "google.golang.org/api/bigquery/v2"
 )
 
@@ -21,6 +19,8 @@ type Detail struct {
 	Mono  bool // render in a monospace font (IDs, SQL)
 	// SQL, if set, colors Value as SQL (HighlightSQL of Value).
 	SQL []SQLSpan
+	// Body is set on rows that show an SQL body (Value may be its cut).
+	Body *SQLBody
 }
 
 // Section groups detail rows under a heading.
@@ -38,6 +38,14 @@ func (s *Section) add(key, value string) {
 func (s *Section) mono(key, value string) {
 	if value != "" {
 		s.Rows = append(s.Rows, Detail{Key: key, Value: value, Mono: true})
+	}
+}
+
+// sql adds a row showing the SQL body of owner as written, highlighted
+// (see sqlDetail); expr marks a function body that is an expression.
+func (s *Section) sql(key, sql, owner string, expr bool) {
+	if strings.TrimSpace(sql) != "" {
+		s.Rows = append(s.Rows, sqlDetail(key, sql, owner, expr))
 	}
 }
 
@@ -194,37 +202,6 @@ func yesNo(b bool) string {
 	return "No"
 }
 
-// MaxShownSQLBytes caps the job SQL shown in details: longer SQL is cut,
-// and neither formatted nor highlighted past the cut.
-const MaxShownSQLBytes = 64 << 10
-
-// ShownSQL is a job's SQL as details show it: formatted, or, over
-// MaxShownSQLBytes, its first MaxShownSQLBytes (cut on a rune boundary)
-// unformatted, with a closing comment saying how much is left out.
-func ShownSQL(sql string) string {
-	if len(sql) <= MaxShownSQLBytes {
-		return FormatSQL(sql)
-	}
-
-	cut := MaxShownSQLBytes
-	for cut > 0 && !utf8.RuneStart(sql[cut]) {
-		cut--
-	}
-
-	return strings.TrimRight(sql[:cut], " \t\n") + "\n-- … " + Bytes(int64(len(sql)-cut)) +
-		" more not shown (open the job's SQL in the editor for all of it)"
-}
-
-// FormatSQL formats GoogleSQL with bqfmt, returning the input on failure.
-func FormatSQL(sql string) string {
-	out, err := formatter.Format(sql, formatter.DefaultPrintOptions())
-	if err != nil {
-		return strings.TrimSpace(sql)
-	}
-
-	return strings.TrimSpace(out)
-}
-
 // TableSections renders the console's "Details" tab for a table-like object.
 func (f Formatter) TableSections(t *bigquery.Table) []Section {
 	if t == nil {
@@ -333,11 +310,13 @@ func (f Formatter) storageSection(t *bigquery.Table) Section {
 func (f Formatter) viewSection(t *bigquery.Table) Section {
 	s := Section{Title: "Query"}
 
+	id := tableID(t)
+
 	if v := t.View; v != nil {
 		if strings.TrimSpace(v.Query) == "" {
 			s.add("View query", "Not visible: the definition is hidden from this account (e.g. an authorized or shared view).")
 		} else {
-			s.mono("View query", FormatSQL(v.Query))
+			s.sql("View query", v.Query, id, false)
 		}
 
 		if v.UseLegacySql {
@@ -347,7 +326,7 @@ func (f Formatter) viewSection(t *bigquery.Table) Section {
 
 	if mv := t.MaterializedView; mv != nil {
 		s.Title = "Materialized view"
-		s.mono("Query", FormatSQL(mv.Query))
+		s.sql("Query", mv.Query, id, false)
 		s.add("Refresh enabled", yesNo(mv.EnableRefresh))
 		s.add("Refresh interval", Duration(mv.RefreshIntervalMs))
 		s.add("Last refresh", f.Millis(mv.LastRefreshTime))
@@ -355,6 +334,16 @@ func (f Formatter) viewSection(t *bigquery.Table) Section {
 	}
 
 	return s
+}
+
+// tableID is t's full ID (project.dataset.table), or "" without a
+// reference.
+func tableID(t *bigquery.Table) string {
+	if r := t.TableReference; r != nil {
+		return r.ProjectId + "." + r.DatasetId + "." + r.TableId
+	}
+
+	return ""
 }
 
 func externalSection(t *bigquery.Table) Section {
@@ -447,9 +436,26 @@ func (f Formatter) RoutineSections(r *bigquery.Routine) []Section {
 	sig.mono("Returns", StandardSQLType(r.ReturnType))
 
 	body := Section{Title: "Definition"}
-	body.mono("Body", strings.TrimSpace(r.DefinitionBody))
+	if isSQLRoutine(r) {
+		var id string
+		if ref := r.RoutineReference; ref != nil {
+			id = ref.ProjectId + "." + ref.DatasetId + "." + ref.RoutineId
+		}
+
+		expr := r.RoutineType == "SCALAR_FUNCTION" || r.RoutineType == "AGGREGATE_FUNCTION"
+		body.sql("Body", r.DefinitionBody, id, expr)
+	} else {
+		body.mono("Body", strings.TrimSpace(r.DefinitionBody))
+	}
 
 	return nonEmpty(info, sig, body)
+}
+
+// isSQLRoutine reports whether a routine's body is GoogleSQL: its language
+// is "SQL" or unset (BigQuery leaves it unset for SQL procedures and table
+// functions). JavaScript, Python, Java and Scala bodies are not.
+func isSQLRoutine(r *bigquery.Routine) bool {
+	return r.Language == "" || strings.EqualFold(r.Language, "SQL")
 }
 
 func argMode(m string) string {

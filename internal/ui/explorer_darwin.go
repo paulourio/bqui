@@ -304,7 +304,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 		}
 
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Symbol: "arrow.clockwise", Run: func() { s.RefreshMetadata(info) }})
-		items = append(items, appkit.MenuItem{}, copyID, copySQL, console)
+		items = append(items, appkit.MenuItem{}, copyID, copySQL, s.copySchemaItem(info), console)
 
 		if o.Reveal {
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Show in Explorer", Symbol: "sidebar.left", Run: func() { s.RevealObject(info.FullID()) }})
@@ -440,5 +440,6 @@ func (p *ExplorerPane) Activate(id uint64) { p.onDoubleClick(id) }
 func (s *Shell) EditorFocused() bool {
 	fr := objc.Msg(s.Window, "firstResponder")
 
-	return fr != objc.Nil && objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
+	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
+		objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
 }

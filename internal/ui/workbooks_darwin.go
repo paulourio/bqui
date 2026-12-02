@@ -521,7 +521,7 @@ func (s *Shell) NewQuery() { s.NewQueryIn(s.Workbooks.SelectedWorkbook()) }
 // NewQueryIn creates Untitled-N in a workbook, opens it and shows it in
 // the Workbooks tree.
 func (s *Shell) NewQueryIn(workbook string) {
-	if s.createQuery(workbook, "") {
+	if s.createQuery(workbook, "", "", "") {
 		s.SelectSidebar(SidebarWorkbooks)
 	}
 }
@@ -530,12 +530,16 @@ func (s *Shell) NewQueryIn(workbook string) {
 // table (⌘-click on it) in the selected workbook and opens it. The
 // sidebar stays as it is, so the user can ⌘-click one table after another.
 func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
-	s.createQuery(s.Workbooks.SelectedWorkbook(), selectStar(info))
+	s.createQuery(s.Workbooks.SelectedWorkbook(), "", selectStar(info), "")
 }
 
-// createQuery creates Untitled-N holding text in a workbook, or in a new
-// workbook when none is given, and opens it; it reports whether it did.
-func (s *Shell) createQuery(workbook, text string) bool {
+// createQuery creates a query holding text in a workbook, or in a new
+// workbook when none is given, and opens it with the editor focused; it
+// reports whether it did. The query is Untitled-N when name is "", else
+// name, with -2, -3, … when taken (Workspace.NewNamedQuery, which removes
+// a file it cannot open). It leaves the sidebar to the caller. A failure
+// shows in the status bar as "✕ " + what + the error.
+func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	lib := s.Workspace.Library()
 	if lib == nil {
 		return false
@@ -544,7 +548,7 @@ func (s *Shell) createQuery(workbook, text string) bool {
 	if workbook == "" {
 		w, err := lib.CreateWorkbook("", time.Now())
 		if err != nil {
-			s.status("✕ " + err.Error())
+			s.status("✕ " + what + err.Error())
 
 			return false
 		}
@@ -552,8 +556,15 @@ func (s *Shell) createQuery(workbook, text string) bool {
 		workbook = w.Name
 	}
 
-	if _, err := s.Workspace.NewQuery(workbook, text); err != nil {
-		s.status("✕ " + err.Error())
+	var err error
+	if name == "" {
+		_, err = s.Workspace.NewQuery(workbook, text)
+	} else {
+		_, err = s.Workspace.NewNamedQuery(workbook, name, text)
+	}
+
+	if err != nil {
+		s.status("✕ " + what + err.Error())
 
 		return false
 	}

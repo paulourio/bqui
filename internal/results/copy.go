@@ -11,7 +11,7 @@ type CopyKind int
 
 // Copy forms.
 const (
-	CopyTSV    CopyKind = iota // the header, then each line as displayed, tab-separated
+	CopyTSV    CopyKind = iota // the header, then each line's whole values, tab-separated
 	CopyNDJSON                 // the rows behind the lines, one compact JSON object each
 )
 
@@ -45,9 +45,10 @@ const copyCheckEvery = 256
 
 // CopyLines renders the grid lines from lines (ascending, as a table
 // selection gives them) as TSV or NDJSON. TSV is the column header and
-// then each line as the grid displays it (FormatCell, "null", blank
-// continuation cells); NDJSON is the logical rows behind the lines, each
-// once, in the order they first appear. The copy stops before a line or
+// then each line's whole values (appendTSVField, "null", blank
+// continuation cells), never the grid's cut display form; NDJSON is the
+// logical rows behind the lines, each once, in the order they first
+// appear. The copy stops before a line or
 // row that would cross a limit, so it always ends on a whole unit, and
 // it checks ctx every 256 lines. Lines that cannot be read copy as
 // blank cells (TSV) or are skipped (NDJSON). Only the grid's own reads
@@ -162,7 +163,7 @@ func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 
 			switch cell := cells[i]; cell.Kind {
 			case Value:
-				line = append(line, FormatCell(col.Type, cell.V)...)
+				line = appendTSVField(line, FormatValue(col.Type, cell.V))
 			case Null:
 				line = append(line, "null"...)
 			case Blank:
@@ -224,4 +225,20 @@ func lineCells(g *Grid, line int64, n int, dst []Cell) []Cell {
 	}
 
 	return dst
+}
+
+// appendTSVField appends a whole value as one TSV field. A value holding
+// a tab or a line break, or starting with a double quote (which a reader
+// would take for an opening quote), is wrapped in double quotes with its
+// own quotes doubled, the form spreadsheets read on paste; any other
+// value, a JSON object with its quotes included, is written as is.
+func appendTSVField(line []byte, v string) []byte {
+	if !strings.ContainsAny(v, "\t\n\r") && !strings.HasPrefix(v, `"`) {
+		return append(line, v...)
+	}
+
+	line = append(line, '"')
+	line = append(line, strings.ReplaceAll(v, `"`, `""`)...)
+
+	return append(line, '"')
 }

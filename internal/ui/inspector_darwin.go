@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +30,7 @@ const (
 	tableAutoresizingUniform uint64 = 1
 	metadataTimeout                 = 30 * time.Second
 	metadataCacheTTL                = 5 * time.Minute
+	metadataCacheMax                = 64 // objects the inspector keeps metadata of
 	segSchema                       = 0
 	segDetails                      = 1
 	segPreview                      = 2
@@ -74,25 +74,21 @@ type InspectorPane struct {
 	schemaEmpty   objc.ID // "This table has no columns." (Schema tab, no fields)
 	preview       *ResultsPane
 	previewHolder objc.ID
-	viewPrompt    objc.ID
-	promptText    objc.ID
+	viewPrompt    objc.ID // prompt.stack
+	prompt        *previewPrompt
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
 
 	// Column fits of the schema, details and value tree.
 	schemaFit, detailsFit, valuesFit *columnFit
 
-	cacheMu sync.Mutex
-	cache   map[string]cached
-}
+	cache *app.MetadataCache
 
-type cached struct {
-	v  any
-	at time.Time
+	jobCancel context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
-	p := &InspectorPane{s: s, be: be, cache: make(map[string]cached)}
+	p := &InspectorPane{s: s, be: be, cache: app.NewMetadataCache(metadataCacheTTL, metadataCacheMax)}
 	p.schemaSrc = &schemaSource{}
 	p.detailsSrc = &detailsSource{}
 
@@ -594,12 +590,12 @@ func (p *InspectorPane) DetailsOutline() *appkit.Outline { return p.details }
 // "SQL" as drawn (its first 4096 characters; 0 without that row; smoke
 // checks).
 func (p *InspectorPane) SQLColorCount() int {
-	return sqlColorCount(p.details, p.detailsSrc)
+	return sqlColorCount(p.details, p.detailsSrc, "SQL")
 }
 
-func sqlColorCount(o *appkit.Outline, src *detailsSource) int {
+func sqlColorCount(o *appkit.Outline, src *detailsSource, key string) int {
 	for item, r := range src.rows {
-		if r.Key != "SQL" {
+		if r.Key != key {
 			continue
 		}
 
@@ -635,7 +631,7 @@ func (p *InspectorPane) ValuesOutline() *appkit.Outline { return p.values }
 
 // ViewPromptViews returns the preview container, prompt stack, and prompt label (smoke checks).
 func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
-	return p.previewHolder, p.viewPrompt, p.promptText
+	return p.previewHolder, p.viewPrompt, p.prompt.body
 }
 
 // ShowTable loads table metadata directly on the main thread (smoke checks).
@@ -679,8 +675,10 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 
 	f := p.fmt
 
+	jobCtx := p.jobContext()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		ctx, cancel := context.WithTimeout(jobCtx, metadataTimeout)
 		defer cancel()
 
 		job, err := p.jobs.GetJob(ctx, ref)
@@ -854,24 +852,9 @@ func (p *InspectorPane) fetch(ctx context.Context, info app.ObjectInfo) (any, er
 	}
 }
 
-func (p *InspectorPane) cached(key string) (any, bool) {
-	p.cacheMu.Lock()
-	defer p.cacheMu.Unlock()
+func (p *InspectorPane) cached(key string) (any, bool) { return p.cache.Get(key) }
 
-	c, ok := p.cache[key]
-	if !ok || time.Since(c.at) > metadataCacheTTL {
-		return nil, false
-	}
-
-	return c.v, true
-}
-
-func (p *InspectorPane) store(key string, v any) {
-	p.cacheMu.Lock()
-	defer p.cacheMu.Unlock()
-
-	p.cache[key] = cached{v: v, at: time.Now()}
-}
+func (p *InspectorPane) store(key string, v any) { p.cache.Put(key, v) }
 
 // apply runs on the main thread; stale responses (older gen) are dropped.
 func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error) {
@@ -967,11 +950,11 @@ func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {
 
 	path := p.schemaSrc.path(item)
 
-	return []appkit.MenuItem{
+	return append([]appkit.MenuItem{
 		{Title: "Insert Field Name", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(path) }},
 		{Title: "Copy Field Name", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(f.Name) }},
 		{Title: "Copy Field Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(path) }},
-	}
+	}, p.schemaJSONItems(item)...)
 }
 
 func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
@@ -980,18 +963,14 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 		return nil
 	}
 
-	items := []appkit.MenuItem{
+	if r.Body != nil {
+		return p.detailsSrc.sqlMenu(item, p.s, redrawDetails(p.details, p.detailsFit))
+	}
+
+	return []appkit.MenuItem{
 		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }},
 		{Title: "Copy Property and Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},
 	}
-
-	if r.Mono && strings.Contains(r.Value, "\n") {
-		items = append(items, appkit.MenuItem{}, appkit.MenuItem{
-			Title: "Open in Editor", Symbol: "square.and.pencil", Run: func() { p.s.Editor.AppendText(strings.TrimRight(r.Value, ";") + ";") },
-		})
-	}
-
-	return items
 }
 
 // schemaSource flattens a SchemaField tree into outline handles.
@@ -1099,12 +1078,20 @@ type detailsSource struct {
 	// sqlColors color SQL rows by token kind (nil: plain SQL; a missing
 	// kind uses the label color). Set by Shell.restyle.
 	sqlColors map[app.SQLKind]objc.ID
+	// sqlRows is Format SQL's state per row and format its queue
+	// (sqlrow_darwin.go); set forgets the rows' state and bumps gen, so
+	// results for the rows shown before are dropped.
+	sqlRows map[uint64]*sqlRowState
+	gen     uint64
+	format  sqlFormatQueue
 }
 
 func (s *detailsSource) set(sections []app.Section) {
 	s.titles = make(map[uint64]string)
 	s.rows = make(map[uint64]app.Detail)
 	s.children = make(map[uint64][]uint64)
+	s.sqlRows = nil
+	s.gen++
 
 	next := uint64(1)
 
@@ -1136,7 +1123,7 @@ func (s *detailsSource) Cell(item uint64) appkit.OutlineCell {
 }
 
 func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
-	r, ok := s.rows[item]
+	r, ok := s.shownRow(item)
 	if !ok || column != "value" {
 		return appkit.CellText{}
 	}
@@ -1199,23 +1186,14 @@ func (p *InspectorPane) setSubtitle(text string) {
 }
 
 // newPreview builds the Preview tab: a results grid, and a prompt with a
-// Load Preview button for views (whose preview runs a query).
+// Run Preview Query button for views (whose preview runs a query).
 func (p *InspectorPane) newPreview() objc.ID {
 	p.preview = newResultsPane(p.s.main)
 	p.preview.Notify = p.s.notify
-	p.preview.SetEmptyText("Select a table to preview its rows.")
+	p.preview.SetEmptyText(previewEmptyText)
 
-	p.promptText = appkit.WrappingLabel("", 0)
-	objc.Msg(p.promptText, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
-	objc.Msg(p.promptText, "setAlignment:", appkit.TextAlignmentCenter)
-
-	button := appkit.Button("Load Preview", func() { p.LoadViewPreview() })
-	p.viewPrompt = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.promptText, button))
-	objc.Msg(p.viewPrompt, "setOrientation:", int64(1)) // vertical
-	objc.Msg(p.viewPrompt, "setAlignment:", int64(9))   // NSLayoutAttributeCenterX
-	objc.Msg(p.viewPrompt, "setSpacing:", 10.0)
-	appkit.UseAutoLayout(p.promptText)
-	appkit.Activate(appkit.Equal(appkit.Anchor(p.promptText, "widthAnchor"), appkit.Anchor(p.viewPrompt, "widthAnchor"), 0))
+	p.prompt = newPreviewPrompt(func() { p.LoadViewPreview() })
+	p.viewPrompt = p.prompt.stack
 
 	p.previewHolder = appkit.NewView()
 	appkit.AddFilling(p.previewHolder, p.preview.View, 0)
@@ -1236,6 +1214,22 @@ func (p *InspectorPane) newPreview() objc.ID {
 
 const previewPromptWidth = 300.0
 
+// previewEmptyText is the Preview tab's text when nothing is previewed.
+const previewEmptyText = "Select a table to preview its rows."
+
+// showViewPrompt shows or hides the view prompt. While it shows, the
+// preview pane's empty text is blank: both are centered on the holder,
+// and the two texts would print over each other.
+func (p *InspectorPane) showViewPrompt(show bool) {
+	empty := previewEmptyText
+	if show {
+		empty = ""
+	}
+
+	p.preview.SetEmptyText(empty)
+	appkit.SetHidden(p.viewPrompt, !show)
+}
+
 // isView reports whether the current object previews through a query.
 func (p *InspectorPane) isView() bool {
 	return p.table != nil && (p.table.Type == "VIEW" || p.table.Type == "MATERIALIZED_VIEW")
@@ -1244,8 +1238,9 @@ func (p *InspectorPane) isView() bool {
 // resetPreview stops any preview of the previous object.
 func (p *InspectorPane) resetPreview() {
 	p.previewFor = ""
+	p.prompt.stopEstimate()
 	p.preview.Reset()
-	appkit.SetHidden(p.viewPrompt, true)
+	p.showViewPrompt(false)
 }
 
 // preparePreview starts a table preview (Storage Read API, free) or offers
@@ -1260,29 +1255,34 @@ func (p *InspectorPane) preparePreview() {
 
 	if p.isView() {
 		p.preview.Reset()
-		appkit.SetString(p.promptText, fmt.Sprintf(
-			"Previewing a %s runs its query (up to %s rows, billed to %s). It is cancelled if it takes more than %s.",
-			strings.ToLower(strings.ReplaceAll(p.table.Type, "_", " ")), app.Count(app.PreviewQueryRows),
-			p.s.BillingProject(), seconds(app.PreviewQueryTimeout)))
-		appkit.SetHidden(p.viewPrompt, false)
+		p.prompt.set(app.ViewPromptFor(p.table.Type, p.s.BillingProject(), p.s.Runner.PreviewRows()))
+		p.startEstimate()
+		p.showViewPrompt(true)
 
 		return
 	}
 
-	appkit.SetHidden(p.viewPrompt, true)
+	p.showViewPrompt(false)
 	p.preview.Show(p.s.Runner.PreviewTable(p.current.ObjectRef(), p.table)) // metadata already loaded
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
-// LoadViewPreview runs the view preview query (capped at 1,024 rows and 10
-// seconds).
+// LoadViewPreview runs the view preview query (capped at [ui.preview] rows
+// and 10 seconds, under the user's byte limit and with their labels).
 func (p *InspectorPane) LoadViewPreview() {
 	if p.table == nil {
 		return
 	}
 
-	appkit.SetHidden(p.viewPrompt, true)
-	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), p.s.BillingProject(), app.PreviewQueryTimeout))
+	req, err := p.s.previewRequest(p.table.Location)
+	if err != nil {
+		p.s.problem(app.Problem{Title: "Could not apply the bqlang settings", Detail: err.Error(), Warning: true})
+
+		return
+	}
+
+	p.showViewPrompt(false)
+	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), req, app.PreviewQueryTimeout))
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
@@ -1294,7 +1294,7 @@ func (p *InspectorPane) TableLoaded() bool {
 // PreviewPane is the Preview tab's results pane (smoke checks).
 func (p *InspectorPane) PreviewPane() *ResultsPane { return p.preview }
 
-// ViewPromptVisible reports whether the Load Preview prompt is shown.
+// ViewPromptVisible reports whether the view prompt is shown.
 func (p *InspectorPane) ViewPromptVisible() bool { return !objc.Send[bool](p.viewPrompt, "isHidden") }
 
 // SelectSegment switches tabs as if clicked (smoke checks).

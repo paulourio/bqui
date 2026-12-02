@@ -113,6 +113,29 @@ produced the result. The value `sort-jobs` edits only when the sort runs a job o
 the server, and `never` leaves the query alone. The result on screen is
 sorted either way.
 
+## `[ui.preview]`
+
+<!-- generated: ui.preview -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `rows` | whole number from 1 to 10000 | `128` | Rows a table or view preview shows; a view's preview query asks for as many. |
+<!-- end generated -->
+
+The `rows` key sets the most rows a preview shows, in the inspector's
+Preview tab and in the explorer's Preview, for tables and views alike.
+A table preview reads the table's rows without a query, through the
+Storage Read API or `tabledata.list`. It loads up to 1,000 rows, or
+32 MiB of rows, at first, then more as you scroll, and never more than
+`rows`. A view stores no rows, so its preview runs
+`SELECT * … LIMIT rows`. The query is billed to the billing project. It
+obeys the lower of two byte limits: the maximum bytes billed in Settings
+and the `max_bytes_billed` that bqui reads with no query open, from this
+file or from a `.bqlang/config.toml` found from the folder bqui started
+in. It carries the job labels from that same configuration, and it is
+cancelled after 10 seconds. LIMIT does not reduce what a view's query
+reads, so the Preview tab first shows a dry-run estimate of the scan,
+which costs nothing.
+
 ## `[ui.snapshots]`
 
 <!-- generated: ui.snapshots -->

@@ -106,6 +106,7 @@ type Grid struct {
 	chunks     []chunkMeta
 	totalRows  int64
 	totalLines int64
+	maxRows    int64 // 0: no cap (SetMaxRows)
 	complete   bool
 	err        error
 	chunkLoads int64 // load attempts on a non-resident store (ChunkLoads)
@@ -168,9 +169,47 @@ func (g *Grid) Fields() []Field { return g.fields }
 // Columns returns the flattened leaf columns.
 func (g *Grid) Columns() []Column { return g.leaves }
 
+// SetMaxRows caps the rows the grid holds at n (n <= 0: no cap), before
+// any chunk is added. Rows past the cap are dropped as chunks arrive: the
+// store may keep the rest of the chunk that reached it, which the grid
+// never shows, scans or copies. Full reports when the cap is reached, so
+// the fetcher can stop.
+func (g *Grid) SetMaxRows(n int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.maxRows = max(n, 0)
+}
+
+// Full reports whether the grid holds SetMaxRows' cap of rows.
+func (g *Grid) Full() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.maxRows > 0 && g.totalRows >= g.maxRows
+}
+
 // AddChunk registers a chunk the store can now load (ingest side), given the
-// visual line count of each of its rows (see Lines).
+// visual line count of each of its rows (see Lines). Under a row cap
+// (SetMaxRows) it keeps only the rows that fit, and ignores chunks that
+// arrive once the grid is full.
 func (g *Grid) AddChunk(lineCounts []int) {
+	// One ingest goroutine adds chunks, so the room left cannot shrink
+	// before the chunk is appended below. Once full, chunks are dropped:
+	// chunk i of the grid stays chunk i of the store, as every chunk
+	// before them was registered.
+	g.mu.Lock()
+	full := g.maxRows > 0 && g.totalRows >= g.maxRows
+
+	if g.maxRows > 0 {
+		lineCounts = lineCounts[:min(int64(len(lineCounts)), max(g.maxRows-g.totalRows, 0))]
+	}
+	g.mu.Unlock()
+
+	if full {
+		return
+	}
+
 	meta := chunkMeta{rows: len(lineCounts), lines: sumLines(lineCounts), idx: newLineIndex(lineCounts)}
 
 	g.mu.Lock()

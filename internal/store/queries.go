@@ -161,6 +161,16 @@ func parseQuery(path string, b []byte) (SavedQuery, string, error) {
 // WriteQuery writes a saved query atomically with a stable header (keys in
 // a fixed order) so files diff cleanly in git.
 func WriteQuery(q SavedQuery, sqlText string) error {
+	b, err := encodeQuery(q, sqlText)
+	if err != nil {
+		return err
+	}
+
+	return writeQueryFile(q.Path, b)
+}
+
+// encodeQuery is the file WriteQuery writes for q and sqlText.
+func encodeQuery(q SavedQuery, sqlText string) ([]byte, error) {
 	var buf bytes.Buffer
 
 	header := SavedQuery{Title: q.Title, Project: q.Project, DefaultDataset: q.DefaultDataset, Labels: q.Labels, ID: q.ID}
@@ -173,7 +183,7 @@ func WriteQuery(q SavedQuery, sqlText string) error {
 
 	var meta bytes.Buffer
 	if err := toml.NewEncoder(&meta).Encode(header); err != nil {
-		return fmt.Errorf("store: encode header: %w", err)
+		return nil, fmt.Errorf("store: encode header: %w", err)
 	}
 
 	if meta.Len() > 0 {
@@ -185,18 +195,23 @@ func WriteQuery(q SavedQuery, sqlText string) error {
 	buf.WriteString(strings.TrimRight(sqlText, "\n"))
 	buf.WriteString("\n")
 
-	if err := os.MkdirAll(filepath.Dir(q.Path), dirPerm); err != nil {
+	return buf.Bytes(), nil
+}
+
+// writeQueryFile writes b to path atomically.
+func writeQueryFile(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(q.Path), ".query-*.sql")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".query-*.sql")
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 
 	defer func() { _ = os.Remove(tmp.Name()) }()
 
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		_ = tmp.Close()
 
 		return fmt.Errorf("store: %w", err)
@@ -206,7 +221,7 @@ func WriteQuery(q SavedQuery, sqlText string) error {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	if err := os.Rename(tmp.Name(), q.Path); err != nil {
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 

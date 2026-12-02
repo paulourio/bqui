@@ -90,6 +90,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 				p.s.Inspector.ShowJob(p.rows()[rows[0]].Ref)
 			}
 		},
+		OnReclick: p.reshowJob,
 		Copy: func(rows []int) string {
 			var b strings.Builder
 			for _, r := range rows {
@@ -336,7 +337,7 @@ func (p *HistoryPane) row(i int) (app.JobRow, bool) {
 
 func (p *HistoryPane) openInEditor(i int) {
 	if r, ok := p.row(i); ok && r.SQL != "" {
-		p.s.Editor.AppendText(r.SQL)
+		p.s.OpenSQLInNewQuery(r.Ref.JobID, r.SQL)
 	}
 }
 

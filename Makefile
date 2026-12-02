@@ -215,7 +215,11 @@ vm-profile-locked:
 # Cross-compile every package's tests for darwin/arm64 and run them on the
 # test Mac, then run the appkit tests again with the objc bridge's safety
 # valve on (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
+# Each binary times out after VMTEST_TIMEOUT: a hung test panics with
+# every goroutine's stack instead of running on and skewing the Mac's
+# timings for every other run.
 VMTEST := $(DIST)/vmtest
+VMTEST_TIMEOUT ?= 10m
 vm-test: puregomod
 	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
@@ -224,8 +228,8 @@ vm-test: puregomod
 	done
 	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
-	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 || rc=1; done; \
-		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 || rc=1; done; \
+	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 -test.timeout $(VMTEST_TIMEOUT) || rc=1; done; \
+		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 -test.timeout $(VMTEST_TIMEOUT) || rc=1; done; \
 		exit $$rc'
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording

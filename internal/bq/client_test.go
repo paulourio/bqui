@@ -21,6 +21,8 @@ type fakeBQ struct {
 	polls    atomic.Int32
 	lastReq  atomic.Pointer[bigquery.QueryRequest]
 	jobError string
+	// dryBytes answers dry runs (jobComplete false, so a poll would show).
+	dryBytes int64
 	// pageQuery is the query string of the last job_page request.
 	pageQuery atomic.Pointer[url.Values]
 }
@@ -36,6 +38,13 @@ func (f *fakeBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		f.lastReq.Store(&req)
+
+		if req.DryRun {
+			writeJSON(w, bigquery.QueryResponse{TotalBytesProcessed: f.dryBytes, StatementType: "SELECT"})
+
+			return
+		}
+
 		writeJSON(w, bigquery.QueryResponse{
 			JobComplete:  false,
 			JobReference: &bigquery.JobReference{ProjectId: "p", JobId: "job_1", Location: "US"},
@@ -197,6 +206,26 @@ func TestQueryReportsJobError(t *testing.T) {
 	_, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT"})
 	if !errors.Is(err, ErrQueryFailed) || !strings.Contains(err.Error(), "Syntax error") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A dry run sends dryRun, returns the bytes it would process and never
+// polls for results or reads a job.
+func TestQueryDryRun(t *testing.T) {
+	f := &fakeBQ{dryBytes: 1330409064765}
+	c := newTestClient(t, f)
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "SELECT * FROM `p.d.v` LIMIT 1024", DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if req := f.lastReq.Load(); !req.DryRun {
+		t.Error("dryRun not sent")
+	}
+
+	if !res.DryRun || res.BytesProc != f.dryBytes || f.polls.Load() != 0 || res.Job != nil {
+		t.Errorf("result %+v after %d polls", res, f.polls.Load())
 	}
 }
 

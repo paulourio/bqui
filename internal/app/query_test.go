@@ -321,7 +321,7 @@ func TestRunnerPreviewFallsBackToQueryWithoutStorage(t *testing.T) {
 		t.Fatalf("preview = %+v", s)
 	}
 
-	if rows, _, _ := s.Grid.Size(); rows != previewRows {
+	if rows, _, _ := s.Grid.Size(); rows != results.DefaultPreviewRows {
 		t.Errorf("preview rows = %d", rows)
 	}
 }
@@ -332,7 +332,7 @@ func TestPreviewQueryTimesOutAndCancels(t *testing.T) {
 	ref := bq.TableRef{Project: FakeProject, Dataset: "analytics", Table: "orders_view"}
 
 	// The fake takes fakeRunTime to run; a shorter cap must time out.
-	s := wait(t, rn.PreviewQuery(ref, FakeProject, 20*time.Millisecond))
+	s := wait(t, rn.PreviewQuery(ref, bq.QueryRequest{Project: FakeProject}, 20*time.Millisecond))
 	if s.State != RunFailed || !errors.Is(s.Err, ErrPreviewTimeout) {
 		t.Fatalf("timed-out preview = %v %v", s.State, s.Err)
 	}
@@ -341,12 +341,12 @@ func TestPreviewQueryTimesOutAndCancels(t *testing.T) {
 		t.Errorf("explained = %+v", p)
 	}
 
-	s = wait(t, rn.PreviewQuery(ref, FakeProject, PreviewQueryTimeout))
+	s = wait(t, rn.PreviewQuery(ref, bq.QueryRequest{Project: FakeProject}, PreviewQueryTimeout))
 	if s.State != RunDone || s.Grid == nil {
 		t.Fatalf("preview = %v %v", s.State, s.Err)
 	}
 
-	if rows, _, _ := s.Grid.Size(); rows == 0 || rows > PreviewQueryRows {
+	if rows, _, _ := s.Grid.Size(); rows == 0 || rows > results.DefaultPreviewRows {
 		t.Errorf("preview rows = %d", rows)
 	}
 }

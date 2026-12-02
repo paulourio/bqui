@@ -485,3 +485,31 @@ func TestObjectInfoCanInsertCopyText(t *testing.T) {
 		}
 	}
 }
+
+func TestObjectInfoHasTableSchema(t *testing.T) {
+	want := map[NodeKind]bool{
+		KindRoot:             false,
+		KindSection:          false,
+		KindProject:          false,
+		KindDataset:          false,
+		KindTable:            true,
+		KindView:             true,
+		KindMaterializedView: true,
+		KindExternalTable:    true,
+		KindSnapshot:         true,
+		KindShardGroup:       true,
+		KindRoutine:          false,
+		KindModel:            false,
+		KindPlaceholder:      false,
+	}
+
+	if len(want) != len(kindNames) {
+		t.Fatalf("the test covers %d kinds of %d", len(want), len(kindNames))
+	}
+
+	for kind, w := range want {
+		if got := (ObjectInfo{Kind: kind, Project: "p", Dataset: "d", Name: "t"}).HasTableSchema(); got != w {
+			t.Errorf("%v: HasTableSchema %v, want %v", kind, got, w)
+		}
+	}
+}

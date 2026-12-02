@@ -63,12 +63,17 @@ func TestTableSectionsPartitionedClustered(t *testing.T) {
 	}
 }
 
-func TestTableSectionsViewFormatsSQL(t *testing.T) {
-	ss := testFmt.TableSections(fakeTable(t, FakeProject+".analytics.v_active_users"))
+func TestTableSectionsViewSQLAsWritten(t *testing.T) {
+	tbl := fakeTable(t, FakeProject+".analytics.v_active_users")
+	ss := testFmt.TableSections(tbl)
 
-	q := section(ss, "Query")
-	if q == nil || !strings.Contains(q["View query"], "MAX(event_ts)") || !strings.Contains(q["View query"], "\n  FROM `") {
-		t.Fatalf("view query not formatted by bqfmt: %q", q["View query"])
+	r := detailRow(t, ss, "Query", "View query")
+	if r.Value != tbl.View.Query || !strings.Contains(r.Value, "max(event_ts)") {
+		t.Fatalf("view query not as written: %q", r.Value)
+	}
+
+	if r.Body == nil || r.Body.Text != tbl.View.Query || r.Body.Owner != FakeProject+".analytics.v_active_users" || r.Body.Expr {
+		t.Errorf("view body = %+v", r.Body)
 	}
 
 	if section(ss, "Storage info") != nil {
@@ -76,9 +81,9 @@ func TestTableSectionsViewFormatsSQL(t *testing.T) {
 	}
 
 	// Public views hide their SQL from other accounts.
-	hidden := section(testFmt.TableSections(fakeTable(t, "bigquery-public-data.crypto_bitcoin.transactions")), "Query")
-	if !strings.HasPrefix(hidden["View query"], "Not visible") {
-		t.Errorf("hidden view query = %q", hidden["View query"])
+	hidden := detailRow(t, testFmt.TableSections(fakeTable(t, "bigquery-public-data.crypto_bitcoin.transactions")), "Query", "View query")
+	if !strings.HasPrefix(hidden.Value, "Not visible") || hidden.Body != nil {
+		t.Errorf("hidden view query = %+v", hidden)
 	}
 }
 
@@ -379,4 +384,119 @@ func TestFormatterAndSchemaTreeNilInputs(t *testing.T) {
 	if len(tree) != 1 || tree[0].Name != "parent" || len(tree[0].Children) != 1 || tree[0].Children[0].Name != "child" {
 		t.Errorf("SchemaTree with nil elements = %+v", tree)
 	}
+}
+
+// detailRow returns the row key of section title, or fails.
+func detailRow(t *testing.T, ss []Section, title, key string) Detail {
+	t.Helper()
+
+	for _, s := range ss {
+		if s.Title != title {
+			continue
+		}
+
+		for _, r := range s.Rows {
+			if r.Key == key {
+				return r
+			}
+		}
+	}
+
+	t.Fatalf("no %s/%s row in %+v", title, key, ss)
+
+	return Detail{}
+}
+
+func fakeRoutine(t *testing.T, ref string) *bigquery.Routine {
+	t.Helper()
+
+	r, err := bq.ParseTableRef(ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := (&FakeBackend{}).GetRoutine(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return rt
+}
+
+// checkHighlighted fails unless r's spans cover its value with a keyword.
+func checkHighlighted(t *testing.T, r Detail) {
+	t.Helper()
+
+	if joinSpans(r.SQL) != r.Value {
+		t.Fatalf("%s: spans do not cover the value", r.Key)
+	}
+
+	for _, s := range r.SQL {
+		if s.Kind == SQLKeyword {
+			return
+		}
+	}
+
+	t.Errorf("%s: no keyword span in %+v", r.Key, r.SQL)
+}
+
+func TestSQLDetailsHighlighted(t *testing.T) {
+	view := testFmt.TableSections(fakeTable(t, FakeProject+".analytics.v_active_users"))
+	checkHighlighted(t, detailRow(t, view, "Query", "View query"))
+
+	mv := &bigquery.Table{
+		TableReference:   &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "mv"},
+		Type:             "MATERIALIZED_VIEW",
+		MaterializedView: &bigquery.MaterializedViewDefinition{Query: "select day, count(*) as n from `p.d.events` group by day"},
+	}
+	checkHighlighted(t, detailRow(t, testFmt.TableSections(mv), "Materialized view", "Query"))
+
+	sqlFn := testFmt.RoutineSections(fakeRoutine(t, "bigquery-public-data.persistent_udfs.azimuth_to_geog_point"))
+	checkHighlighted(t, detailRow(t, sqlFn, "Definition", "Body"))
+
+	// Control: a JavaScript body is not SQL.
+	js := testFmt.RoutineSections(fakeRoutine(t, "bigquery-public-data.persistent_udfs.bignumber_add"))
+	if r := detailRow(t, js, "Definition", "Body"); len(r.SQL) != 0 || !r.Mono {
+		t.Errorf("JavaScript body: %d spans, mono %v", len(r.SQL), r.Mono)
+	}
+
+	// Control: a hidden view's text is prose.
+	hidden := testFmt.TableSections(fakeTable(t, "bigquery-public-data.crypto_bitcoin.transactions"))
+	if r := detailRow(t, hidden, "Query", "View query"); len(r.SQL) != 0 {
+		t.Errorf("hidden view: %d spans", len(r.SQL))
+	}
+}
+
+func TestSQLDetailsHighlightBound(t *testing.T) {
+	routine := func(body string) Detail {
+		r := &bigquery.Routine{
+			RoutineReference: &bigquery.RoutineReference{ProjectId: "p", DatasetId: "d", RoutineId: "f"},
+			RoutineType:      "PROCEDURE",
+			DefinitionBody:   body,
+		}
+
+		d := detailRow(t, testFmt.RoutineSections(r), "Definition", "Body")
+		if len(d.SQL) == 0 {
+			t.Fatal("body not highlighted")
+		}
+
+		return d
+	}
+
+	// A body ending in "select": over the cap the shown text is cut
+	// there and the note past the highlighting cap is one plain span; at
+	// exactly the cap the keyword is highlighted (control).
+	body := func(n int) string { return "1" + strings.Repeat(" ", n-1) + "select" }
+
+	r := routine(body(MaxHighlightBytes - 5))
+	if last := r.SQL[len(r.SQL)-1]; joinSpans(r.SQL) != r.Value || last.Kind != SQLPlain || !strings.HasPrefix(last.Text, "\n-- … 1 B more") {
+		t.Errorf("over the cap: last span %+v", last)
+	}
+
+	r = routine(body(MaxHighlightBytes - 6))
+	if last := r.SQL[len(r.SQL)-1]; len(r.Value) != MaxHighlightBytes || last.Kind != SQLKeyword || last.Text != "select" {
+		t.Errorf("at the cap: last span %+v", last)
+	}
+
+	checkHighlighted(t, r)
 }
