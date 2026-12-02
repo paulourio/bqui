@@ -65,45 +65,51 @@ func (c *Chart) ValuesAt(x float64, dst []float64) []float64 {
 	return dst
 }
 
-// Share is series' value in Band group g as a fraction of the group's
-// Abs (0.25 is 25%), negative for a negative value; 0 when every value
-// there is 0, NaN where the series has none. O(1).
+// Share is series' part of Band group g's distribution: the size of its
+// value as a fraction of the group's Abs (0.25 is 25%). The shares of a
+// group add up to 1 whatever their signs; a negative value's share is
+// its size, and its sign shows in the value and the bar. 0 when every
+// value there is 0, NaN where the series has none. O(1).
 func (c *Chart) Share(series, g int) float64 {
-	if series < 0 || series >= len(c.Series) || g < 0 || g >= len(c.Series[series].Values) {
-		return math.NaN()
-	}
-
-	return c.GroupShare(c.Series[series].Values[g], g)
+	return math.Abs(c.signedShare(series, g))
 }
 
-// GroupShare is v as a fraction of Band group g's Abs. Of the group's
-// total that is 1 (100%) unless some drawn values are negative, which
-// count against it. 0 when every value there is 0, NaN outside the
-// groups. O(1).
-func (c *Chart) GroupShare(v float64, g int) float64 {
-	if g < 0 || g >= len(c.Groups) {
-		return math.NaN()
-	}
-
-	return share(v, c.Groups[g].Abs)
-}
-
-func share(v, abs float64) float64 {
+// TotalShare is Band group g's whole: 1 (100%), 0 when every value there
+// is 0 or it has none, NaN outside the groups. O(1).
+func (c *Chart) TotalShare(g int) float64 {
 	switch {
+	case g < 0 || g >= len(c.Groups):
+		return math.NaN()
+	case c.Groups[g].Abs > 0:
+		return 1
+	}
+
+	return 0
+}
+
+// signedShare is series' value in Band group g over the group's Abs,
+// negative for a negative value: the height a 100% bar draws.
+func (c *Chart) signedShare(series, g int) float64 {
+	if series < 0 || series >= len(c.Series) || g < 0 || g >= len(c.Groups) || g >= len(c.Series[series].Values) {
+		return math.NaN()
+	}
+
+	switch v, abs := c.Series[series].Values[g], c.Groups[g].Abs; {
 	case !finite(v):
 		return math.NaN()
 	case abs == 0:
 		return 0
+	default:
+		return v / abs
 	}
-
-	return v / abs
 }
 
-// BarValue is what series draws in Band group g: its Share on the
-// Percent scale, else its value (NaN where it has none). O(1).
+// BarValue is what series draws in Band group g: on the Percent scale
+// its Share, below zero for a negative value; else its value (NaN where
+// it has none). O(1).
 func (c *Chart) BarValue(series, g int) float64 {
 	if c.Scale == Percent {
-		return c.Share(series, g)
+		return c.signedShare(series, g)
 	}
 
 	if series < 0 || series >= len(c.Series) || g < 0 || g >= len(c.Series[series].Values) {

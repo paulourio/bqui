@@ -462,30 +462,37 @@ func TestBuildPercent(t *testing.T) {
 		}
 	}
 
-	shares := [][]float64{{0.75, 1, -0.25, 0}, {0.25, math.NaN(), 0.75, 0}}
-	for s, want := range shares {
-		var got []float64
-		for g := range c.Groups {
-			got = append(got, c.Share(s, g))
+	// Shares are sizes: a group's add up to 1, the negative one's too.
+	shares := [][]float64{{0.75, 1, 0.25, 0}, {0.25, math.NaN(), 0.75, 0}}
+	drawn := [][]float64{{0.75, 1, -0.25, 0}, {0.25, math.NaN(), 0.75, 0}}
 
-			if !sameFloats([]float64{c.BarValue(s, g)}, []float64{c.Share(s, g)}) {
-				t.Fatalf("series %d group %d: BarValue %v, Share %v", s, g, c.BarValue(s, g), c.Share(s, g))
-			}
+	for s, want := range shares {
+		var got, bars []float64
+		for g := range c.Groups {
+			got, bars = append(got, c.Share(s, g)), append(bars, c.BarValue(s, g))
 		}
 
-		if !sameFloats(got, want) {
-			t.Fatalf("series %d: shares %v, want %v", s, got, want)
+		if !sameFloats(got, want) || !sameFloats(bars, drawn[s]) {
+			t.Fatalf("series %d: shares %v, want %v; drawn %v, want %v", s, got, want, bars, drawn[s])
 		}
 	}
 
+	if got := []float64{c.TotalShare(0), c.TotalShare(2), c.TotalShare(3), c.TotalShare(4)}; !sameFloats(got, []float64{1, 1, 0, math.NaN()}) {
+		t.Fatalf("TotalShare = %v", got)
+	}
+
 	segs, total := c.Stack(0, nil)
-	if !reflect.DeepEqual(segs, []Segment{{0, 0, 0.75}, {1, 0.75, 1}}) || total != 4 || c.GroupShare(total, 0) != 1 {
+	if !reflect.DeepEqual(segs, []Segment{{0, 0, 0.75}, {1, 0.75, 1}}) || total != 4 {
 		t.Fatalf("Stack(p) = %v, total %v", segs, total)
 	}
 
 	segs, total = c.Stack(2, nil)
-	if !reflect.DeepEqual(segs, []Segment{{0, -0.25, 0}, {1, 0, 0.75}}) || total != 2 || c.GroupShare(total, 2) != 0.5 {
+	if !reflect.DeepEqual(segs, []Segment{{0, -0.25, 0}, {1, 0, 0.75}}) || total != 2 {
 		t.Fatalf("Stack(r) = %v, total %v", segs, total)
+	}
+
+	if !hasNote(c.Notes, NotePercentNegative, "Shares use the size of negative values in 1 group") {
+		t.Fatalf("notes %v", c.Notes)
 	}
 
 	if c.YDomain != (chart.Domain{Min: -0.25, Max: 1}) || c.AxisFormat() != numfmt.Percent() {
@@ -504,8 +511,9 @@ func TestBuildPercent(t *testing.T) {
 
 	// The control: on a linear scale bars draw their values.
 	lin := build(t, g, Picks{Kind: Stacked, X: "k", Y: []string{"a", "b"}})
-	if lin.BarValue(0, 0) != 3 || lin.YDomain != (chart.Domain{Min: -1, Max: 4}) || lin.AxisFormat() == numfmt.Percent() {
-		t.Fatalf("linear: BarValue %v, domain %v", lin.BarValue(0, 0), lin.YDomain)
+	if lin.BarValue(0, 0) != 3 || lin.YDomain != (chart.Domain{Min: -1, Max: 4}) || lin.AxisFormat() == numfmt.Percent() ||
+		slices.ContainsFunc(lin.Notes, func(n Note) bool { return n.Kind == NotePercentNegative }) {
+		t.Fatalf("linear: BarValue %v, domain %v, notes %v", lin.BarValue(0, 0), lin.YDomain, lin.Notes)
 	}
 }
 
@@ -519,6 +527,10 @@ func TestBuildPercentStaysWithin100(t *testing.T) {
 	c := build(t, g, Picks{Kind: Stacked, X: "k", Y: []string{"x", "y", "z"}, Scale: Percent})
 	if c.YDomain.Min != 0 || c.YDomain.Max > 1 || c.YDomain.Max < 1-1e-12 {
 		t.Fatalf("domain %v", c.YDomain)
+	}
+
+	if slices.ContainsFunc(c.Notes, func(n Note) bool { return n.Kind == NotePercentNegative }) {
+		t.Fatalf("negative-values note without negatives: %v", c.Notes)
 	}
 }
 

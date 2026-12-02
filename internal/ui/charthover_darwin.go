@@ -156,12 +156,12 @@ func (p *ChartPane) bandHover(c *chartdata.Chart, l chartLayout, pt appkit.Point
 }
 
 // addTotal ends h with group g's Total row (the sum of its drawn values,
-// total), with its share on the Percent scale; it stays when the box is
-// cut (Tail).
+// total), with 100% on the Percent scale; it stays when the box is cut
+// (Tail).
 func addTotal(c *chartdata.Chart, h *ChartHover, g int, total float64) {
 	h.Names, h.Rows, h.Series = append(h.Names, chartTotal), append(h.Rows, c.FormatTotal(total)), append(h.Series, -1)
 	if c.Scale == chartdata.Percent {
-		h.Shares = append(h.Shares, c.FormatShare(c.GroupShare(total, g)))
+		h.Shares = append(h.Shares, c.FormatShare(c.TotalShare(g)))
 	}
 
 	h.Tail = 1

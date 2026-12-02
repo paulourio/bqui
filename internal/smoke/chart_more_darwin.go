@@ -42,11 +42,13 @@ type chartMoreResult struct {
 	// The same stacked bars at 100%: the Scale picker's title, the Y
 	// domain and axis format, and the hover of the first bar's top
 	// segment (its rows and shares, and the shares the chart computes).
-	PctTitle           string
-	PctDomain          [2]float64
-	PctPercentAxis     bool
-	PctRows, PctSegs   int
-	PctShares, PctWant []string
+	PctTitle              string
+	PctDomain             [2]float64
+	PctPercentAxis        bool
+	PctRows, PctSegs      int
+	PctShares, PctWant    []string
+	PctTotal, PctTotalRow string // the group's sum; the Total row's value
+	PctNotes              []string
 
 	HeatCols, HeatRows   int
 	HeatRowNames         []string
@@ -294,7 +296,14 @@ func chartPercent(s *ui.Shell, dir string, r *chartMoreResult) error {
 			}
 		}
 
-		r.PctWant = append(r.PctWant, c.FormatShare(c.GroupShare(total, 0)))
+		r.PctWant = append(r.PctWant, c.FormatShare(c.TotalShare(0)))
+		r.PctTotal = c.FormatTotal(total)
+
+		if n := len(h.Rows); n > 0 {
+			r.PctTotalRow = h.Rows[n-1]
+		}
+
+		r.PctNotes = s.Chart.Notes()
 		chartShots(s, dir, "pane-chart-hover-stacked-100", r.shot)
 	})
 
@@ -492,9 +501,11 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 
 	rep.check("chart-stacked-100", r.PctTitle == "100%" && r.PctPercentAxis && r.PctDomain[0] >= -1 && r.PctDomain[1] <= 1 &&
 		r.PctDomain[0] < 0 && r.PctSegs > 0 && r.PctRows == r.PctSegs+1 && slices.Equal(r.PctShares, r.PctWant) &&
-		!slices.ContainsFunc(r.PctShares, func(s string) bool { return !strings.HasSuffix(s, "%") }),
-		"picker %q; percent axis %v, domain %v; box %d rows for %d segments; shares %q, want %q",
-		r.PctTitle, r.PctPercentAxis, r.PctDomain, r.PctRows, r.PctSegs, r.PctShares, r.PctWant)
+		!slices.ContainsFunc(r.PctShares, func(s string) bool { return !strings.HasSuffix(s, "%") || strings.HasPrefix(s, "-") }) &&
+		len(r.PctShares) > 0 && r.PctShares[len(r.PctShares)-1] == "100%" && r.PctTotalRow == r.PctTotal &&
+		slices.ContainsFunc(r.PctNotes, func(n string) bool { return strings.HasPrefix(n, "Shares use the size of negative values in ") }),
+		"picker %q; percent axis %v, domain %v; box %d rows for %d segments; shares %q, want %q (Total 100%%); Total %q, sum %q; notes %q",
+		r.PctTitle, r.PctPercentAxis, r.PctDomain, r.PctRows, r.PctSegs, r.PctShares, r.PctWant, r.PctTotalRow, r.PctTotal, r.PctNotes)
 
 	h := r.HeatHover
 	rep.check("chart-heatmap", r.HeatCols == 5 && r.HeatRows == 3 && h.Active && h.Group == 2 && h.Row == 1 &&
