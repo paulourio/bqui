@@ -679,6 +679,9 @@ func (s *Shell) RunFileSQL(sql, path string) {
 	s.startRun(sql, nil, path)
 }
 
+// JobsBackend is the backend that lists and inspects jobs (smoke checks).
+func (s *Shell) JobsBackend() app.JobsBackend { return s.opts.Jobs }
+
 // Config is the shared configuration loader (smoke checks).
 func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 

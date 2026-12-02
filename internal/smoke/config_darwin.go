@@ -3,14 +3,17 @@
 package smoke
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -35,7 +38,81 @@ type configResult struct {
 	// A run refused because the folder's config is broken: the results
 	// banner explains it, and no run starts.
 	Refused refusedRun
-	Err     string
+	// Automatic labels of the jobs the fake recorded: the open query's
+	// run, the Workbooks tree's Run of a query in another workbook, and a
+	// run with [ui.labels] automatic = false.
+	Open, Tree, Off jobLabels
+	OpenWorkbook    string
+	Err             string
+}
+
+// jobLabels are the labels a run's job was recorded with; Ran is false
+// when no job was found.
+type jobLabels struct {
+	Ran    bool
+	Labels map[string]string
+}
+
+// labelsSmokeWorkbook is the workbook the Workbooks tree's Run check
+// creates; its label value is "labels_smoke-2".
+const labelsSmokeWorkbook = "Labels Smoke.2"
+
+// runLabels runs start and returns the labels its job was recorded with.
+func runLabels(s *ui.Shell, start func()) jobLabels {
+	run := waitRun(s, start)
+	if run == nil || run.Snapshot().Job == nil {
+		return jobLabels{}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+	defer cancel()
+
+	job, err := s.JobsBackend().GetJob(ctx, *run.Snapshot().Job)
+	if err != nil || job.Configuration == nil {
+		return jobLabels{}
+	}
+
+	return jobLabels{Ran: true, Labels: job.Configuration.Labels}
+}
+
+// labelsFlow checks the automatic job labels while configFlow's user
+// file (userText at user) is in place: the open query's workbook, the
+// tree's Run of a query in another workbook, and none with the setting
+// off. The fake records failed jobs too, so the file's byte limit does
+// not matter.
+func labelsFlow(s *ui.Shell, user, userText string, q store.Query, r *configResult) {
+	r.OpenWorkbook = q.Workbook
+	r.Open = runLabels(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 5") })
+
+	lib := s.Workspace.Library()
+
+	wb, err := lib.CreateWorkbook(labelsSmokeWorkbook, time.Now())
+	if err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	defer func() { _ = os.RemoveAll(wb.Path) }()
+
+	other, err := lib.CreateQuery(wb.Name, "SELECT order_id FROM orders LIMIT 6")
+	if err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	r.Tree = runLabels(s, func() { s.RunFileSQL("SELECT order_id FROM orders LIMIT 6", other.Path) })
+
+	if err := os.WriteFile(user, []byte(userText+"\n[ui.labels]\nautomatic = false\n"), filePerm); err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	defer func() { _ = os.WriteFile(user, []byte(userText), filePerm) }()
+
+	r.Off = runLabels(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 7") })
 }
 
 type refusedRun struct {
@@ -139,6 +216,8 @@ func configFlow(s *ui.Shell, dir string) configResult {
 		}
 	}
 
+	labelsFlow(s, user, editorUser, q, &r)
+
 	if err := os.WriteFile(cfg, []byte("[format\n"), filePerm); err != nil {
 		r.Err = err.Error()
 
@@ -167,6 +246,14 @@ func configChecks(rep *Report, r configResult) {
 		"suggest delay %d ms, suggestions in code %q", r.Options.SuggestDelay, r.Options.SuggestInCode)
 	rep.check("config-bytes-limit", r.Limited == app.RunFailed && strings.Contains(r.LimitedErr, "bytes billed"),
 		"run %v: %s", r.Limited, r.LimitedErr)
+
+	open, tree, off := r.Open.Labels, r.Tree.Labels, r.Off.Labels
+	rep.check("config-job-labels",
+		r.Open.Ran && open[app.LabelRunBy] == app.RunByBqui && open[app.LabelWorkbook] == app.WorkbookLabel(r.OpenWorkbook) &&
+			r.Tree.Ran && tree[app.LabelRunBy] == app.RunByBqui && tree[app.LabelWorkbook] == "labels_smoke-2" &&
+			r.Off.Ran && off[app.LabelRunBy] == "" && off[app.LabelWorkbook] == "",
+		"open query (workbook %q): ran %v %v; tree Run: ran %v %v; automatic = false: ran %v %v",
+		r.OpenWorkbook, r.Open.Ran, open, r.Tree.Ran, tree, r.Off.Ran, off)
 
 	f := r.Refused
 	rep.check("config-error-banner", !f.Started && f.Banner && f.Title == "Could not apply the bqlang settings" &&
