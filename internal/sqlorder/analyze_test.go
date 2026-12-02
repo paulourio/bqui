@@ -14,11 +14,20 @@ func TestAnalyze(t *testing.T) {
 		{"SELECT a FROM t ORDER BY a + 1, a", Order{Sure: true}}, // keys stop at an expression
 		{"SELECT a FROM t ORDER BY a, b + 1, c", Order{Sure: true, Keys: []Key{k(false, "a")}}},
 		{"SELECT s FROM t ORDER BY s.f DESC", Order{Sure: true, Keys: []Key{k(true, "s", "f")}}},
+		{"SELECT o.id, o.total FROM orders AS o ORDER BY o.total DESC, o.id", Order{Sure: true, Keys: []Key{k(true, "total"), k(false, "id")}}},
+		{"SELECT o.id FROM orders AS o JOIN c ON TRUE ORDER BY c.id", Order{Sure: true, Keys: []Key{k(false, "id")}}},
+		{"SELECT s FROM t AS s ORDER BY s.f", Order{Sure: true, Keys: []Key{k(false, "s", "f")}}}, // s is also an output column: a struct
 		{"FROM t |> ORDER BY id DESC |> LIMIT 5", Order{Sure: true, Keys: []Key{k(true, "id")}}},
 		{"FROM t |> ORDER BY id |> WHERE x", Order{Sure: true}}, // a later step drops the order
 		{"SELECT a FROM t ORDER BY a |> LIMIT 3", Order{Sure: true, Keys: []Key{k(false, "a")}}},
 		{"FROM t |> AGGREGATE SUM(v) AS s DESC GROUP AND ORDER BY k", Order{Sure: true, Keys: []Key{k(false, "k"), k(true, "s")}}},
 		{"SELECT `my col` FROM t ORDER BY `my col`", Order{Sure: true, Keys: []Key{k(false, "my col")}}},
+		{"SELECT k FROM t ORDER BY k NULLS LAST", Order{Sure: true}},                                 // not the grid's ▲
+		{"SELECT k FROM t ORDER BY k DESC NULLS LAST", Order{Sure: true, Keys: []Key{k(true, "k")}}}, // the default, written out
+		{"SELECT k FROM t ORDER BY k ASC NULLS FIRST", Order{Sure: true, Keys: []Key{k(false, "k")}}},
+		{"SELECT k FROM t ORDER BY k COLLATE 'und:ci'", Order{Sure: true}},
+		{"SELECT a, k FROM t ORDER BY a, k NULLS LAST, b", Order{Sure: true, Keys: []Key{k(false, "a")}}},
+		{"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k ASC NULLS LAST", Order{Sure: true}},
 		{"SELECT 1", Order{Sure: true}},               // control: no ORDER BY
 		{"IF TRUE THEN SELECT 1; END IF", Order{}},    // control flow: not sure
 		{"SELECT {{ x }} FROM t ORDER BY a", Order{}}, // templated

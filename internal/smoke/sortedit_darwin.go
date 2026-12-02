@@ -23,6 +23,7 @@ const (
 type sortEditResult struct {
 	Err                  string
 	Edited, Undone       bool
+	AfterUndo            bool // a sort right after the undo edits again
 	Text, Status         string
 	PipeFirst, PipeTwice bool
 	PipeText             string
@@ -78,6 +79,10 @@ func sortEditFlow(s *ui.Shell) sortEditResult {
 	})
 
 	r.Undone = waitMain(loadTimeout, sqlIs(sortEditSQL))
+
+	// The undo went back to the run's own text: a sort edits it again.
+	sortBy("total", "Sort Ascending")
+	r.AfterUndo = waitMain(loadTimeout, sqlIs(sortEditSQL+" ORDER BY total"))
 
 	// A LIMIT query: a pipe step, which the next sort of the same result
 	// rewrites (the run's baseline moved with the first edit).
@@ -135,7 +140,8 @@ func sortEditFlow(s *ui.Shell) sortEditResult {
 func sortEditChecks(rep *Report, r sortEditResult) {
 	rep.check("results-sort-edit", r.Err == "" && r.Edited && strings.HasPrefix(r.Status, "Added ORDER BY total DESC"),
 		"err %q, text %q, status %q", r.Err, r.Text, r.Status)
-	rep.check("results-sort-edit-undo", r.Undone, "one undo after the edit gave back the query (%v)", r.Undone)
+	rep.check("results-sort-edit-undo", r.Undone && r.AfterUndo,
+		"one undo gave back the query %v; a sort after it edited again %v", r.Undone, r.AfterUndo)
 	rep.check("results-sort-edit-pipe", r.PipeFirst && r.PipeTwice, "first %v, second %v, text %q", r.PipeFirst, r.PipeTwice, r.PipeText)
 	rep.check("results-sort-edit-stale", r.Stale && r.StaleText == " "+sortEditSQL,
 		"message %q, text %q", r.StaleMsg, r.StaleText)

@@ -1,0 +1,215 @@
+package sqlorder
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/goccy/go-googlesql"
+)
+
+var (
+	errUnnamed  = &RefusalError{"the column has no name in the query"}
+	errStarJoin = &RefusalError{"the query selects * from a join, where names can clash"}
+)
+
+// checkNamed refuses an edit whose column the query does not name: the
+// edit writes the column's name, so it must be an output name of the
+// step that produced the result's columns. An unaliased expression (that
+// BigQuery calls f0_) has none, and * over a join can clash. When bqui
+// cannot list the names (a set operation, a pipe step that adds or
+// renames columns), the edit goes ahead.
+func (lq *lastQuery) checkNamed(name string) error {
+	list, hasJoin := lq.namingList()
+	if list == nil {
+		return nil
+	}
+
+	names, star := lq.outputNames(list)
+
+	for _, n := range names {
+		if strings.EqualFold(n, name) {
+			return nil
+		}
+	}
+
+	switch {
+	case star && hasJoin:
+		return errStarJoin
+	case star:
+		return nil // a table's columns: unknown here, and unique
+	default:
+		return errUnnamed
+	}
+}
+
+// namingList finds the select list that names the result's columns: the
+// last |> SELECT or |> AGGREGATE, looking through steps that keep the
+// columns, or the classic SELECT. hasJoin reports a join in that SELECT's
+// FROM. nil: bqui cannot tell.
+func (lq *lastQuery) namingList() (list googlesql.ASTNode, hasJoin bool) {
+	for _, n := range slices.Backward(lq.pipes) {
+		switch p := n.(type) {
+		case *googlesql.ASTPipeWhere, *googlesql.ASTPipeOrderBy, *googlesql.ASTPipeLimitOffset:
+			continue
+		case *googlesql.ASTPipeSelect, *googlesql.ASTPipeAggregate:
+			for _, c := range children(p) {
+				if sel, ok := c.(*googlesql.ASTSelect); ok {
+					return sel, false
+				}
+			}
+
+			return nil, false
+		default:
+			return nil, false
+		}
+	}
+
+	sel, ok := lq.expr.(*googlesql.ASTSelect)
+	if !ok {
+		return nil, false
+	}
+
+	return sel, fromJoins(sel)
+}
+
+// fromJoins reports a join in a SELECT's FROM clause.
+func fromJoins(sel *googlesql.ASTSelect) bool {
+	for _, c := range children(sel) {
+		if from, ok := c.(*googlesql.ASTFromClause); ok {
+			for _, t := range children(from) {
+				if _, ok := t.(*googlesql.ASTJoin); ok {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+// outputNames lists a SELECT's (or AGGREGATE's) output column names: each
+// item's alias, else its path's last name; group keys too. star reports
+// a * item, whose names are not listed.
+func (lq *lastQuery) outputNames(sel googlesql.ASTNode) (names []string, star bool) {
+	for _, c := range children(sel) {
+		switch n := c.(type) {
+		case *googlesql.ASTSelectList:
+			for _, item := range children(n) {
+				name, isStar := lq.itemName(item)
+				star = star || isStar
+
+				if name != "" {
+					names = append(names, name)
+				}
+			}
+		case *googlesql.ASTGroupBy:
+			for _, item := range children(n) {
+				if name, _ := lq.itemName(item); name != "" {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+
+	return names, star
+}
+
+// itemName is a select column's or grouping item's output name ("": an
+// unnamed expression), and whether it is a * item.
+func (lq *lastQuery) itemName(item googlesql.ASTNode) (name string, star bool) {
+	for _, c := range children(item) {
+		switch e := c.(type) {
+		case *googlesql.ASTAlias:
+			for _, id := range children(e) {
+				return lq.ident(id), false
+			}
+		case *googlesql.ASTPathExpression:
+			if names := lq.pathNames(e); len(names) > 0 {
+				name = names[len(names)-1]
+			}
+		case *googlesql.ASTStar, *googlesql.ASTDotStar, *googlesql.ASTStarWithModifiers, *googlesql.ASTDotStarWithModifiers:
+			star = true
+		}
+	}
+
+	return name, star
+}
+
+// unqualify drops a range name from a key: in SELECT o.total … FROM
+// orders AS o ORDER BY o.total, the result's column is total, since a
+// range variable is not part of output names. A first part that is also
+// an output column (a struct) is kept.
+func (lq *lastQuery) unqualify(path []string) []string {
+	if len(path) < 2 || !lq.isRange(path[0]) {
+		return path
+	}
+
+	if list, _ := lq.namingList(); list != nil {
+		names, _ := lq.outputNames(list)
+		for _, n := range names {
+			if strings.EqualFold(n, path[0]) {
+				return path
+			}
+		}
+	}
+
+	return path[1:]
+}
+
+// isRange reports whether name is a range variable of the query's FROM:
+// a table's alias or last name part, or an aliased subquery's alias.
+func (lq *lastQuery) isRange(name string) bool {
+	var from googlesql.ASTNode
+
+	if lq.expr != nil {
+		for _, c := range children(lq.expr) {
+			if f, ok := c.(*googlesql.ASTFromClause); ok {
+				from = f
+			}
+		}
+
+		if f, ok := lq.expr.(*googlesql.ASTFromQuery); ok {
+			from = f
+		}
+	}
+
+	return from != nil && slices.ContainsFunc(lq.rangeNames(from), func(r string) bool { return strings.EqualFold(r, name) })
+}
+
+// rangeNames lists the range variables a FROM clause declares, through
+// joins.
+func (lq *lastQuery) rangeNames(n googlesql.ASTNode) []string {
+	var out []string
+
+	for _, c := range children(n) {
+		switch t := c.(type) {
+		case *googlesql.ASTFromClause, *googlesql.ASTJoin:
+			out = append(out, lq.rangeNames(t)...)
+		case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery:
+			out = append(out, lq.rangeName(t))
+		}
+	}
+
+	return out
+}
+
+// rangeName is one table expression's range variable: its alias, else a
+// table path's last part.
+func (lq *lastQuery) rangeName(t googlesql.ASTNode) string {
+	name := ""
+
+	for _, c := range children(t) {
+		switch e := c.(type) {
+		case *googlesql.ASTAlias:
+			for _, id := range children(e) {
+				return lq.ident(id)
+			}
+		case *googlesql.ASTPathExpression:
+			if names := lq.pathNames(e); len(names) > 0 {
+				name = names[len(names)-1]
+			}
+		}
+	}
+
+	return name
+}

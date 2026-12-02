@@ -60,6 +60,10 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 		return nil, err
 	}
 
+	if nerr := lq.checkNamed(path[0]); nerr != nil {
+		return nil, nerr
+	}
+
 	edits, err := lq.plan(path, desc)
 	if err != nil {
 		return nil, err
@@ -67,12 +71,24 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 
 	slices.SortFunc(edits, func(a, b Edit) int { return a.Start - b.Start })
 
-	after := Apply(sql, edits)
-	if o := Analyze(after); !o.Sure || len(o.Keys) == 0 || !samePath(o.Keys[0].Path, path) || o.Keys[0].Desc != desc {
+	if !leadsWith(Apply(sql, edits), path, desc) {
 		return nil, errUnplaced
 	}
 
 	return edits, nil
+}
+
+// leadsWith reports whether sql surely returns its rows ordered first by
+// path, descending or not (whatever its COLLATE or NULLS).
+func leadsWith(sql string, path []string, desc bool) bool {
+	lq, err := parseLast(sql)
+	if err != nil {
+		return false
+	}
+
+	keys := lq.orderKeys()
+
+	return len(keys) > 0 && samePath(keys[0].Path, path) && keys[0].Desc == desc
 }
 
 func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {
@@ -85,12 +101,12 @@ func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {
 		case *googlesql.ASTPipeOrderBy:
 			for _, c := range children(p) {
 				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
-					return lq.rewrite(lq.keysOf(ob), key, path)
+					return lq.rewrite(lq.keysOf(ob), path, desc, kw)
 				}
 			}
 		case *googlesql.ASTPipeAggregate:
 			if keys, cuts := lq.aggregateOrder(p); len(keys) > 0 {
-				return lq.reorderAggregate(keys, cuts, key, path, kw), nil
+				return lq.reorderAggregate(keys, cuts, key, path, kw)
 			}
 		}
 
@@ -101,26 +117,30 @@ func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {
 	case fromQuery || lq.limit != nil:
 		return []Edit{lq.appendStep(kw.word("|> ORDER BY ") + key)}, nil
 	case lq.orderBy != nil:
-		return lq.rewrite(lq.keysOf(lq.orderBy), key, path)
+		return lq.rewrite(lq.keysOf(lq.orderBy), path, desc, kw)
 	default:
 		return []Edit{lq.appendStep(kw.word("ORDER BY ") + key)}, nil
 	}
 }
 
-// rewrite puts key first in an ORDER BY's keys, dropping the clicked
-// column's old key and keeping the others byte for byte.
-func (lq *lastQuery) rewrite(keys []keyNode, key string, path []string) ([]Edit, error) {
+// rewrite puts the clicked column first in an ORDER BY's keys, dropping
+// its old key (but keeping that key's COLLATE) and keeping the others
+// byte for byte.
+func (lq *lastQuery) rewrite(keys []keyNode, path []string, desc bool, kw keywords) ([]Edit, error) {
 	if len(keys) == 0 {
 		return nil, errUnplaced
 	}
 
-	parts := []string{key}
+	parts := []string{quotePath(path) + kw.dir(desc)}
 
 	for _, k := range keys {
 		switch {
 		case k.Ordinal > 0:
 			return nil, &RefusalError{"its ORDER BY names a column by position"}
 		case samePath(k.Path, path):
+			if k.collate != "" {
+				parts[0] = quotePath(path) + " " + k.collate + kw.dir(desc)
+			}
 		default:
 			parts = append(parts, lq.sql[k.start:k.end])
 		}
@@ -130,13 +150,21 @@ func (lq *lastQuery) rewrite(keys []keyNode, key string, path []string) ([]Edit,
 }
 
 // reorderAggregate drops a pipe AGGREGATE's ordering and appends a |>
-// ORDER BY with key first and the AGGREGATE's former keys after it.
-func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string, path []string, kw keywords) []Edit {
+// ORDER BY with key first and the AGGREGATE's former keys after it, each
+// with its direction and NULLS as written. An unnamed ordered item (an
+// expression without alias) cannot move, so it refuses the edit.
+func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string, path []string, kw keywords) ([]Edit, error) {
 	parts := []string{key}
 
 	for _, k := range keys {
-		if k.Path != nil && !samePath(k.Path, path) {
-			parts = append(parts, quotePath(k.Path)+kw.dir(k.Desc))
+		switch {
+		case k.Path == nil:
+			return nil, &RefusalError{"the AGGREGATE orders by an expression without a name"}
+		case samePath(k.Path, path):
+		case k.suffix != "":
+			parts = append(parts, quotePath(k.Path)+" "+k.suffix)
+		default:
+			parts = append(parts, quotePath(k.Path))
 		}
 	}
 
@@ -147,7 +175,7 @@ func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string,
 		}
 	}
 
-	return append(edits, lq.appendStep(kw.word("|> ORDER BY ")+strings.Join(parts, ", ")))
+	return append(edits, lq.appendStep(kw.word("|> ORDER BY ")+strings.Join(parts, ", "))), nil
 }
 
 // appendStep adds text after the query: on its own line, at the query's
@@ -196,4 +224,25 @@ func (k keywords) dir(desc bool) string {
 	}
 
 	return ""
+}
+
+// PlanAt is Plan for sql that follows indent on its line in the document
+// (the blanks a run trims): a line the edit adds keeps the query's
+// indentation. The edits are offsets in sql.
+func PlanAt(sql, indent string, path []string, desc bool) ([]Edit, error) {
+	edits, err := Plan(indent+sql, path, desc)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range edits {
+		edits[i].Start -= len(indent)
+		edits[i].End -= len(indent)
+
+		if edits[i].Start < 0 {
+			return nil, errUnplaced
+		}
+	}
+
+	return edits, nil
 }

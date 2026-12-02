@@ -65,6 +65,9 @@ type ResultsPane struct {
 	// OpenWindow opens the results in a new window (nil: no menu item, as
 	// in the preview pane and a results window).
 	OpenWindow func()
+	// OnServerOrder is told when the results go back to the server's
+	// order (nil: none).
+	OnServerOrder func()
 
 	status, empty objc.ID
 

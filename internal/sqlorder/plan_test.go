@@ -46,20 +46,65 @@ func TestPlan(t *testing.T) {
 			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC, k",
 		},
 		{
-			"5 suffixes", "FROM t |> AGGREGATE SUM(v) AS s DESC GROUP BY k ASC, j", total, true,
-			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k, j |> ORDER BY total DESC, k, s DESC",
+			"5 suffixes", "FROM t |> AGGREGATE SUM(v) AS s DESC GROUP BY k ASC, j", p("j"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k, j |> ORDER BY j DESC, k ASC, s DESC",
 		},
 		{
 			"5 clicked key moves first", "FROM t |> AGGREGATE COUNT(*) AS n GROUP AND ORDER BY k DESC", p("k"), false,
 			"FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k |> ORDER BY k",
 		},
 		{
+			"5 comment with by", "FROM t |> AGGREGATE SUM(v) AS s GROUP /* by key */ AND ORDER BY k", p("s"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP /* by key */ BY k |> ORDER BY s DESC, k",
+		},
+		{
+			"5 line comment with and", "FROM t\n|> AGGREGATE SUM(v) AS s\n   GROUP -- and\n AND ORDER BY k", p("s"), true,
+			"FROM t\n|> AGGREGATE SUM(v) AS s\n   GROUP -- and\n BY k\n|> ORDER BY s DESC, k",
+		},
+		{
+			"5 comment with dotless i", "FROM t |> AGGREGATE SUM(v) AS s GROUP /* ııı */ AND ORDER BY k", p("s"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP /* ııı */ BY k |> ORDER BY s DESC, k",
+		},
+		{
+			"5 lower case", "from t |> aggregate sum(v) as s group and order by k", p("s"), true,
+			"from t |> aggregate sum(v) as s group by k |> order by s desc, k",
+		},
+		{
+			"5 keeps NULLS", "FROM t |> AGGREGATE SUM(v) AS s GROUP BY k ASC NULLS LAST", p("s"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC, k ASC NULLS LAST",
+		},
+		{
+			"3 keeps COLLATE when turned around", "SELECT id, k FROM t ORDER BY k COLLATE 'und:ci' ASC", p("k"), true,
+			"SELECT id, k FROM t ORDER BY k COLLATE 'und:ci' DESC",
+		},
+		{
+			"3 drops the clicked key's NULLS", "SELECT id, k FROM t ORDER BY k NULLS LAST, id", p("k"), true,
+			"SELECT id, k FROM t ORDER BY k DESC, id",
+		},
+		{
 			"5 control: no ordering", "FROM t |> AGGREGATE SUM(v) AS s GROUP BY k", p("s"), true,
 			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC",
 		},
 		{"struct leaf", "SELECT s, total FROM t", p("s", "f"), true, "SELECT s, total FROM t ORDER BY s.f DESC"},
+		{
+			"table-qualified key", "SELECT o.id, o.total FROM orders AS o ORDER BY o.total DESC, o.id", total, false,
+			"SELECT o.id, o.total FROM orders AS o ORDER BY total, o.id",
+		},
+		{
+			"table name as qualifier", "SELECT orders.total FROM orders ORDER BY orders.total", total, true,
+			"SELECT orders.total FROM orders ORDER BY total DESC",
+		},
 		{"quoting", "SELECT `my col`, total FROM t", p("my col"), true, "SELECT `my col`, total FROM t ORDER BY `my col` DESC"},
 		{"reserved word", "SELECT `order`, total FROM t", p("order"), true, "SELECT `order`, total FROM t ORDER BY `order` DESC"},
+		{
+			"escaped name", "SELECT `\\u0074otal` FROM t ORDER BY `\\u0074otal`, id", total, true,
+			"SELECT `\\u0074otal` FROM t ORDER BY total DESC, id",
+		},
+		{"line break in a name", "SELECT `a\\nb` FROM t", p("a\nb"), true, "SELECT `a\\nb` FROM t ORDER BY `a\\nb` DESC"},
+		{
+			"SET (a, b) is not control flow", "DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total", total, true,
+			"DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total ORDER BY total DESC",
+		},
 		{"keyword case", "select id, total from t", total, true, "select id, total from t order by total desc"},
 		{"before ; and comment", "SELECT id, total FROM t; -- done", total, true, "SELECT id, total FROM t ORDER BY total DESC; -- done"},
 		{
@@ -97,15 +142,19 @@ func TestPlan(t *testing.T) {
 
 func TestPlanRefusals(t *testing.T) {
 	cases := map[string]string{
-		"SELECT id FROM {{ ref('t') }}":               "template tags",
-		"IF TRUE THEN SELECT 1 AS total; END IF":      "control flow",
-		"BEGIN SELECT 1 AS total; END":                "control flow",
-		"CALL p(); SELECT 1 AS total":                 "control flow",
-		"EXECUTE IMMEDIATE 'SELECT 1'":                "control flow",
-		"UPDATE t SET x = 1 WHERE TRUE":               "not a query",
-		"CREATE TABLE t2 AS SELECT 1 AS total":        "not a query",
-		"SELECT id, total FROM t ORDER BY 2":          "by position",
-		"SELECT FROM":                                 "does not parse",
+		"SELECT id FROM {{ ref('t') }}":                      "template tags",
+		"IF TRUE THEN SELECT 1 AS total; END IF":             "control flow",
+		"BEGIN SELECT 1 AS total; END":                       "control flow",
+		"CALL p(); SELECT 1 AS total":                        "control flow",
+		"EXECUTE IMMEDIATE 'SELECT 1'":                       "control flow",
+		"UPDATE t SET x = 1 WHERE TRUE":                      "not a query",
+		"CREATE TABLE t2 AS SELECT 1 AS total":               "not a query",
+		"SELECT id, total FROM t ORDER BY 2":                 "by position",
+		"SELECT * FROM o JOIN c ON o.cid = c.id":             "* from a join",
+		"SELECT COUNT(*), k FROM t GROUP BY k":               "no name",
+		"FROM t |> AGGREGATE COUNT(*) DESC GROUP BY total":   "expression without a name",
+		"FROM t |> AGGREGATE COUNT(*) GROUP BY k |> LIMIT 3": "no name",
+		"SELECT FROM": "does not parse",
 		strings.Repeat(" ", MaxSQLBytes) + "SELECT 1": "over 1 MiB",
 	}
 
@@ -118,9 +167,18 @@ func TestPlanRefusals(t *testing.T) {
 		}
 	}
 
-	// Control: a plain query plans.
-	if _, err := Plan("SELECT 1 AS total", p("total"), true); err != nil {
-		t.Errorf("control: %v", err)
+	// Controls: named columns plan, also over a join or after a pipe
+	// step whose columns bqui cannot list.
+	for _, sql := range []string{
+		"SELECT 1 AS total",
+		"SELECT o.id, c.total FROM o JOIN c ON o.cid = c.id",
+		"SELECT COUNT(*) AS total, k FROM t GROUP BY k",
+		"SELECT * FROM t",
+		"FROM t |> EXTEND v * 2 AS total",
+	} {
+		if _, err := Plan(sql, p("total"), true); err != nil {
+			t.Errorf("control %q: %v", sql, err)
+		}
 	}
 }
 
@@ -151,4 +209,25 @@ func FuzzPlan(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestPlanAt: a run trims the query's first-line indentation; the added
+// line still gets it.
+func TestPlanAt(t *testing.T) {
+	sql := "SELECT id,\n         total\n    FROM t" // as sent; the document had "  " before it
+
+	edits, err := PlanAt(sql, "  ", p("total"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := Apply(sql, edits); got != sql+"\n  ORDER BY total DESC" {
+		t.Errorf("got %q", got)
+	}
+
+	// Control: without the indent the line starts at column 0.
+	edits, _ = Plan(sql, p("total"), true)
+	if got := Apply(sql, edits); got != sql+"\nORDER BY total DESC" {
+		t.Errorf("control: %q", got)
+	}
 }

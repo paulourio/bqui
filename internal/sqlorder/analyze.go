@@ -38,7 +38,7 @@ func Analyze(sql string) Order {
 	var keys []Key
 
 	for _, k := range lq.orderKeys() {
-		if k.Path == nil && k.Ordinal == 0 {
+		if (k.Path == nil && k.Ordinal == 0) || !k.gridOrder() {
 			break
 		}
 
@@ -53,7 +53,10 @@ type keyNode struct {
 	Key
 
 	start, end int
-	plain      bool // a bare path: no COLLATE, no NULLS FIRST/LAST
+	collate    string // its COLLATE clause as written ("": none)
+	nulls      int    // nullsAsDefault, nullsFirst or nullsLast, as written
+	odd        bool   // another modifier (options)
+	suffix     string // an AGGREGATE item's ASC/DESC [NULLS …] as written
 }
 
 // orderKeys are the keys of the order the query returns: those of its
@@ -99,20 +102,20 @@ func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 			continue
 		}
 
-		k := keyNode{plain: true}
+		k := keyNode{}
 		k.start, k.end = span(oe)
 		k.Desc, _ = oe.Descending()
 
 		for i, part := range children(oe) {
 			if i > 0 {
-				k.plain = false // COLLATE, NULLS FIRST/LAST, options
+				lq.modifier(&k, part)
 
 				continue
 			}
 
 			switch e := part.(type) {
 			case *googlesql.ASTPathExpression:
-				k.Path = lq.pathNames(e)
+				k.Path = lq.unqualify(lq.pathNames(e))
 			case *googlesql.ASTIntLiteral:
 				k.Ordinal, _ = strconv.Atoi(lq.text(e))
 			}
@@ -190,12 +193,7 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 			alias = c
 		case *googlesql.ASTGroupingItemOrder:
 			ok = true
-			k.Desc, _ = c.Descending()
-			cut[0], cut[1] = span(c)
-
-			for cut[0] > 0 && (lq.sql[cut[0]-1] == ' ' || lq.sql[cut[0]-1] == '\t') {
-				cut[0]--
-			}
+			cut = lq.readSuffix(&k, c)
 		default:
 			if expr == nil {
 				expr = c
@@ -210,7 +208,7 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 	switch {
 	case alias != nil:
 		for _, c := range children(alias) {
-			k.Path = []string{identName(lq.text(c))}
+			k.Path = []string{lq.ident(c)}
 		}
 	case expr != nil:
 		if pe, isPath := expr.(*googlesql.ASTPathExpression); isPath {
@@ -218,46 +216,161 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 		}
 	}
 
-	k.plain = true
-
 	return k, cut, true
 }
 
+// readSuffix reads an AGGREGATE item's ASC/DESC [NULLS …] suffix into k
+// and returns its bytes, with the blanks before it.
+func (lq *lastQuery) readSuffix(k *keyNode, o *googlesql.ASTGroupingItemOrder) [2]int {
+	k.Desc, _ = o.Descending()
+	k.suffix = lq.text(o)
+
+	for _, m := range children(o) {
+		lq.modifier(k, m)
+	}
+
+	start, end := span(o)
+	for start > 0 && (lq.sql[start-1] == ' ' || lq.sql[start-1] == '\t') {
+		start--
+	}
+
+	return [2]int{start, end}
+}
+
+// NULL orders as a key writes them.
+const (
+	nullsAsDefault = iota
+	nullsFirst
+	nullsLast
+)
+
+// modifier reads a key's COLLATE or NULLS FIRST/LAST.
+func (lq *lastQuery) modifier(k *keyNode, m googlesql.ASTNode) {
+	switch m := m.(type) {
+	case *googlesql.ASTCollate:
+		k.collate = lq.text(m)
+	case *googlesql.ASTNullOrder:
+		k.nulls = nullsLast
+		if first, _ := m.NullsFirst(); first {
+			k.nulls = nullsFirst
+		}
+	default:
+		k.odd = true
+	}
+}
+
+// gridOrder reports whether a key orders as the grid's arrow does: by
+// value, with BigQuery's default NULL order (first ascending, last
+// descending). COLLATE or the opposite NULLS order does not.
+func (k keyNode) gridOrder() bool {
+	if k.collate != "" || k.odd {
+		return false
+	}
+
+	return k.nulls == nullsAsDefault || (k.nulls == nullsFirst) == !k.Desc
+}
+
 // andOrder is the bytes of "AND ORDER" (and the blanks after it) in a
-// GROUP AND ORDER BY.
+// GROUP AND ORDER BY: the words GROUP, AND, ORDER, BY at the head of the
+// clause, read past comments. The zero range when they are not there.
 func (lq *lastQuery) andOrder(gb *googlesql.ASTGroupBy) [2]int {
 	s, e := span(gb)
-	head := lq.sql[s:e]
-	upper := strings.ToUpper(head)
 
-	and := strings.Index(upper, "AND")
-	by := strings.Index(upper, "BY")
+	// The head ends where the first grouping item starts.
+	for _, c := range children(gb) {
+		if cs, _ := span(c); cs > s && cs < e {
+			e = cs
 
-	if and < 0 || by < and {
+			break
+		}
+	}
+
+	words := scanWords(lq.sql, s, e, 4)
+	if len(words) < 4 || !words[0].is("GROUP") || !words[1].is("AND") || !words[2].is("ORDER") || !words[3].is("BY") {
 		return [2]int{}
 	}
 
-	return [2]int{s + and, s + by}
+	end := words[2].end
+	for end < len(lq.sql) && (lq.sql[end] == ' ' || lq.sql[end] == '\t') {
+		end++
+	}
+
+	return [2]int{words[1].start, end}
 }
+
+// word is a run of ASCII letters in the SQL.
+type word struct {
+	sql        string
+	start, end int
+}
+
+// is compares the word with an upper-case ASCII keyword.
+func (w word) is(kw string) bool {
+	return strings.EqualFold(w.sql[w.start:w.end], kw)
+}
+
+// scanWords reads up to n words of ASCII letters in sql[start:end],
+// skipping blanks and comments (--, #, /* */). It stops at anything else.
+func scanWords(sql string, start, end, n int) []word {
+	var out []word
+
+	for i := start; i < end && len(out) < n; {
+		switch c := sql[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		case c == '#' || (c == '-' && strings.HasPrefix(sql[i:end], "--")):
+			nl := strings.IndexByte(sql[i:end], '\n')
+			if nl < 0 {
+				return out
+			}
+
+			i += nl + 1
+		case strings.HasPrefix(sql[i:end], "/*"):
+			closer := strings.Index(sql[i+2:end], "*/")
+			if closer < 0 {
+				return out
+			}
+
+			i += closer + 4
+		case isLetter(c):
+			j := i
+			for j < end && isLetter(sql[j]) {
+				j++
+			}
+
+			out = append(out, word{sql: sql, start: i, end: j})
+			i = j
+		default:
+			return out
+		}
+	}
+
+	return out
+}
+
+func isLetter(c byte) bool { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
 
 // pathNames are a path expression's identifiers, unquoted.
 func (lq *lastQuery) pathNames(pe *googlesql.ASTPathExpression) []string {
 	var names []string
 
 	for _, c := range children(pe) {
-		names = append(names, identName(lq.text(c)))
+		names = append(names, lq.ident(c))
 	}
 
 	return names
 }
 
-// identName unquotes a `quoted` identifier.
-func identName(s string) string {
-	if len(s) < 2 || s[0] != '`' || s[len(s)-1] != '`' {
-		return s
+// ident is an identifier's name as GoogleSQL reads it: unquoted, with
+// its escapes applied.
+func (lq *lastQuery) ident(n googlesql.ASTNode) string {
+	if id, ok := n.(*googlesql.ASTIdentifier); ok {
+		if s, err := id.GetAsString(); err == nil {
+			return s
+		}
 	}
 
-	return strings.NewReplacer("\\`", "`", "\\\\", "\\").Replace(s[1 : len(s)-1])
+	return lq.text(n)
 }
 
 // samePath compares column paths as BigQuery does: case-insensitively.

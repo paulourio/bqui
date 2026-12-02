@@ -23,6 +23,10 @@ func init() {
 	}
 }
 
+// quoteEscapes escapes a name inside backticks: the backslash, the
+// backtick and line breaks, which a quoted identifier cannot hold as is.
+var quoteEscapes = strings.NewReplacer("\\", "\\\\", "`", "\\`", "\n", "\\n", "\r", "\\r")
+
 // quotePath writes a column path for SQL: each part as is when it is a
 // plain identifier and not a reserved word, else `quoted`.
 func quotePath(path []string) string {
@@ -32,7 +36,7 @@ func quotePath(path []string) string {
 		if plainIdent.MatchString(p) && !reserved[strings.ToUpper(p)] {
 			parts[i] = p
 		} else {
-			parts[i] = "`" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(p) + "`"
+			parts[i] = "`" + quoteEscapes.Replace(p) + "`"
 		}
 	}
 
