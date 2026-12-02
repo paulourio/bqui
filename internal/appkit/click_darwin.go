@@ -30,6 +30,48 @@ func ClickRow(t *Table, row int, col string, clicks int, flags uint64) (tracked 
 	return clickMiddle(t.View, objc.Send[Rect](t.View, "frameOfCellAtColumn:row:", ci, int64(row)), clicks, flags)
 }
 
+// eventRightMouseDown is the NSEvent type of a right click.
+const eventRightMouseDown = uint64(3)
+
+// RunRowMenuItem right-clicks the middle of the cell at row and column
+// col as a user would, without changing the selection, and runs the item
+// titled title of the menu the table offers; false when the menu lacks
+// it. The menu is asked of the table with menuForEvent:, which sets the
+// clicked row and column, and filled by its delegate as AppKit fills it
+// before showing it. Smoke checks call it on the main thread.
+func RunRowMenuItem(t *Table, row int, col, title string) bool {
+	ci := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(col))
+	if ci < 0 || row < 0 || row >= t.Rows() {
+		return false
+	}
+
+	r := objc.Send[Rect](t.View, "frameOfCellAtColumn:row:", ci, int64(row))
+	at := objc.Send[Point](t.View, "convertPoint:toView:",
+		Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}, objc.Nil)
+	ev := objc.Msg(objc.Cls("NSEvent"),
+		"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+		eventRightMouseDown, at, uint64(0), float64(0), objc.Send[int64](objc.Msg(t.View, "window"), "windowNumber"),
+		objc.Nil, int64(0), int64(1), float32(1))
+
+	menu := objc.Msg(t.View, "menuForEvent:", ev)
+	if menu == objc.Nil {
+		return false
+	}
+
+	if d := objc.Msg(menu, "delegate"); d != objc.Nil {
+		objc.Msg(d, "menuNeedsUpdate:", menu)
+	}
+
+	i := objc.Send[int64](menu, "indexOfItemWithTitle:", objc.String(title))
+	if i < 0 {
+		return false
+	}
+
+	objc.Msg(menu, "performActionForItemAtIndex:", i)
+
+	return true
+}
+
 // ClickItem clicks the middle of item's row in outline o, as ClickRow
 // does on a table; nothing happens if the item has no row (folded away).
 // A plain click on an outline whose rows drag (DragText) reports false:

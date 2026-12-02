@@ -5,6 +5,7 @@ package smoke
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -36,6 +37,15 @@ type copyResult struct {
 	RowOverPasted, RowOverMsg, RowAtPasted string
 
 	CellWant, CellPasted string // Copy Cell Value of line 0, column 1
+
+	// Lines 0-3 and 5 selected by real clicks (a click, a shift-click and
+	// a ⌘-click), then Copy Rows from a right-click inside the selection
+	// (ClickedIn), outside it on line 7 (ClickedOut) and ⌘C (ClickedKey);
+	// ClickedWant and OutWant are what those lines copy.
+	ClickedSel                        []int
+	ClickedRan, OutRan                bool
+	ClickedWant, OutWant              string
+	ClickedIn, ClickedOut, ClickedKey string
 }
 
 // pasteAfter presets the pasteboard to the marker, runs fn on the main
@@ -127,9 +137,29 @@ func copyFlow(s *ui.Shell) copyResult {
 
 	r.CellPasted, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Cell Value", 0, "c1") })
 
+	clickedCopies(s, &r)
+
 	onMain(func() { objc.Msg(s.Results.Table.View, "deselectAll:", objc.Nil) })
 
 	return r
+}
+
+// clickedCopies selects lines with real clicks and runs Copy Rows from a
+// right-click, through AppKit's own selection and context menu.
+func clickedCopies(s *ui.Shell, r *copyResult) {
+	onMain(func() {
+		t := s.Results.Table
+		appkit.ClickRow(t, 0, "c0", 1, 0)
+		appkit.ClickRow(t, 3, "c0", 1, appkit.ModShift)
+		appkit.ClickRow(t, 5, "c0", 1, appkit.ModCommand)
+		r.ClickedSel = t.SelectedRows()
+		r.ClickedWant, _, _ = s.Results.CopyText("Copy Rows", 2, []int{0, 1, 2, 3, 5})
+		r.OutWant, _, _ = s.Results.CopyText("Copy Rows", 7, []int{7})
+	})
+
+	r.ClickedIn, _ = pasteAfter(s, func() { r.ClickedRan = appkit.RunRowMenuItem(s.Results.Table, 2, "c0", "Copy Rows") })
+	r.ClickedOut, _ = pasteAfter(s, func() { r.OutRan = appkit.RunRowMenuItem(s.Results.Table, 7, "c0", "Copy Rows") })
+	r.ClickedKey, _ = pasteAfter(s, func() { objc.Msg(s.Results.Table.View, "copy:", objc.Nil) })
 }
 
 func copyChecks(rep *Report, r copyResult) {
@@ -175,4 +205,12 @@ func copyChecks(rep *Report, r copyResult) {
 		"over: pasted %.20q, %q (want size %s); at the cap pasted the row %v", r.RowOverPasted, r.RowOverMsg, size, r.RowAtPasted == r.RowJSON)
 
 	rep.check("results-copy-cell", r.CellWant != "" && r.CellPasted == r.CellWant, "pasted %.40q, want %.40q", r.CellPasted, r.CellWant)
+
+	rep.check("results-copy-clicked-rows",
+		slices.Equal(r.ClickedSel, []int{0, 1, 2, 3, 5}) && r.ClickedRan && r.OutRan &&
+			strings.Count(r.ClickedWant, "\n") == 6 && r.ClickedIn == r.ClickedWant && r.ClickedKey == r.ClickedWant &&
+			strings.Count(r.OutWant, "\n") == 2 && r.ClickedOut == r.OutWant,
+		"clicks selected %v; right-click inside ran %v, %d lines (want 6); outside ran %v, %d lines (want 2); ⌘C %d lines",
+		r.ClickedSel, r.ClickedRan, strings.Count(r.ClickedIn, "\n"), r.OutRan, strings.Count(r.ClickedOut, "\n"),
+		strings.Count(r.ClickedKey, "\n"))
 }
