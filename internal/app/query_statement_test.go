@@ -154,3 +154,24 @@ func TestRunExportSourceStatement(t *testing.T) {
 		t.Error("a statement summary offers Open in New Window")
 	}
 }
+
+// joblessDML answers every query as BigQuery answers a jobless INSERT:
+// no job, the statement type and dmlStats only.
+type joblessDML struct{ FakeBackend }
+
+func (*joblessDML) Query(context.Context, bq.QueryRequest) (*bq.QueryResult, error) {
+	return &bq.QueryResult{
+		Statement: "INSERT", DMLAffected: 1, DML: &bigquery.DmlStatistics{InsertedRowCount: 1},
+	}, nil
+}
+
+// A jobless DML answer shows its counts from jobs.query's dmlStats.
+func TestRunnerJoblessDMLSummary(t *testing.T) {
+	be := &joblessDML{}
+	rn := NewRunner(RunnerOptions{Backend: be, Metadata: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir()})
+
+	s := wait(t, rn.Start(bq.QueryRequest{SQL: "INSERT t VALUES (1)"}))
+	if s.State != RunDone || s.Grid != nil || s.Job != nil || s.Summary == nil || s.Summary.Head != "1 row inserted" {
+		t.Fatalf("state %v, grid %v, job %v, summary %+v (%v)", s.State, s.Grid != nil, s.Job, s.Summary, s.Err)
+	}
+}
