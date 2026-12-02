@@ -187,7 +187,8 @@ func TestChartPaneNumberFormat(t *testing.T) {
 
 	onMain(t, func() { c, _ := p.Built(); value = c.FormatAt(0, 0) })
 
-	if !strings.HasPrefix(value, "R$") {
+	// The symbol is [ui.usage] currency_symbol, "$" by default.
+	if !strings.HasPrefix(value, "$") {
 		t.Fatalf("Automatic with the grid's Currency: %q", value)
 	}
 

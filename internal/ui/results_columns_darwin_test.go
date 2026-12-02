@@ -124,7 +124,7 @@ func TestResultsColumnStyles(t *testing.T) {
 		defer objc.Msg(win, "close")
 
 		// The menu offers what suits each column's type.
-		numeric := []string{"Default", "Data Size", "Currency (R$)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
+		numeric := []string{"Default", "Data Size", "Currency ($)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
 		for i, want := range map[int][]string{
 			colName:  {"Default"},
 			colAt:    {"Default", "Local Time"},
