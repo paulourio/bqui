@@ -121,7 +121,7 @@ func (lq *lastQuery) itemName(item googlesql.ASTNode) (name string, star bool) {
 		switch e := c.(type) {
 		case *googlesql.ASTAlias:
 			for _, id := range children(e) {
-				return identName(lq.text(id)), false
+				return lq.ident(id), false
 			}
 		case *googlesql.ASTPathExpression:
 			if names := lq.pathNames(e); len(names) > 0 {
@@ -202,7 +202,7 @@ func (lq *lastQuery) rangeName(t googlesql.ASTNode) string {
 		switch e := c.(type) {
 		case *googlesql.ASTAlias:
 			for _, id := range children(e) {
-				return identName(lq.text(id))
+				return lq.ident(id)
 			}
 		case *googlesql.ASTPathExpression:
 			if names := lq.pathNames(e); len(names) > 0 {

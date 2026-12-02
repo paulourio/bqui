@@ -208,7 +208,7 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 	switch {
 	case alias != nil:
 		for _, c := range children(alias) {
-			k.Path = []string{identName(lq.text(c))}
+			k.Path = []string{lq.ident(c)}
 		}
 	case expr != nil:
 		if pe, isPath := expr.(*googlesql.ASTPathExpression); isPath {
@@ -355,19 +355,22 @@ func (lq *lastQuery) pathNames(pe *googlesql.ASTPathExpression) []string {
 	var names []string
 
 	for _, c := range children(pe) {
-		names = append(names, identName(lq.text(c)))
+		names = append(names, lq.ident(c))
 	}
 
 	return names
 }
 
-// identName unquotes a `quoted` identifier.
-func identName(s string) string {
-	if len(s) < 2 || s[0] != '`' || s[len(s)-1] != '`' {
-		return s
+// ident is an identifier's name as GoogleSQL reads it: unquoted, with
+// its escapes applied.
+func (lq *lastQuery) ident(n googlesql.ASTNode) string {
+	if id, ok := n.(*googlesql.ASTIdentifier); ok {
+		if s, err := id.GetAsString(); err == nil {
+			return s
+		}
 	}
 
-	return strings.NewReplacer("\\`", "`", "\\\\", "\\").Replace(s[1 : len(s)-1])
+	return lq.text(n)
 }
 
 // samePath compares column paths as BigQuery does: case-insensitively.

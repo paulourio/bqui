@@ -128,7 +128,7 @@ func pipe(n googlesql.ASTNode) bool {
 // statements but not control flow.
 func controlFlow(st googlesql.ASTNode) bool {
 	switch st.(type) {
-	case *googlesql.ASTVariableDeclaration, *googlesql.ASTSingleAssignment:
+	case *googlesql.ASTVariableDeclaration, *googlesql.ASTSingleAssignment, *googlesql.ASTAssignmentFromStruct:
 		return false
 	case *googlesql.ASTCallStatement, *googlesql.ASTExecuteImmediateStatement:
 		return true

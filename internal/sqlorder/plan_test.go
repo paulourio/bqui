@@ -96,6 +96,15 @@ func TestPlan(t *testing.T) {
 		},
 		{"quoting", "SELECT `my col`, total FROM t", p("my col"), true, "SELECT `my col`, total FROM t ORDER BY `my col` DESC"},
 		{"reserved word", "SELECT `order`, total FROM t", p("order"), true, "SELECT `order`, total FROM t ORDER BY `order` DESC"},
+		{
+			"escaped name", "SELECT `\\u0074otal` FROM t ORDER BY `\\u0074otal`, id", total, true,
+			"SELECT `\\u0074otal` FROM t ORDER BY total DESC, id",
+		},
+		{"line break in a name", "SELECT `a\\nb` FROM t", p("a\nb"), true, "SELECT `a\\nb` FROM t ORDER BY `a\\nb` DESC"},
+		{
+			"SET (a, b) is not control flow", "DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total", total, true,
+			"DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total ORDER BY total DESC",
+		},
 		{"keyword case", "select id, total from t", total, true, "select id, total from t order by total desc"},
 		{"before ; and comment", "SELECT id, total FROM t; -- done", total, true, "SELECT id, total FROM t ORDER BY total DESC; -- done"},
 		{
