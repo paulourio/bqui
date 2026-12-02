@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -25,7 +26,7 @@ type Options struct {
 	Complete bool           // no more rows will arrive
 	Loc      *time.Location // TIMESTAMP axis and labels (nil: time.Local)
 	// Format is a numeric column's number format (nil, or the zero Spec:
-	// numfmt.Number()). The column-format feature plugs in here.
+	// numfmt.Number()): the grid column's format. Picks.Format overrides it.
 	Format func(column string) numfmt.Spec
 }
 
@@ -50,7 +51,7 @@ type Chart struct {
 	XDomain chart.Domain // Continuous: data range; Band: [-0.5, len(Groups)-0.5]
 	YDomain chart.Domain // drawn values; Bar/Stacked include 0; Log10 positive only
 	HasY    bool         // false: no finite value to draw (message, no axes)
-	Series  []Series     // legend order (total, largest first)
+	Series  []Series     // legend order (total, largest first); a heatmap's rows by Picks.Rows
 	Notes   []Note
 	Rows    RowCount
 
@@ -197,7 +198,7 @@ func Build(ctx context.Context, t *Table, r Resolved, o Options) (*Chart, error)
 	b.c.Rows.Charted = b.m
 	b.c.Rows.MemoryCut = t.memCut || b.m < t.n && !b.selfCut()
 
-	for _, pass := range []func(context.Context) error{b.groups, b.rank, b.aggregate} {
+	for _, pass := range []func(context.Context) error{b.groups, b.rank, b.aggregate, b.orderRows} {
 		if err := ctx.Err(); err != nil {
 			b.mem.drop()
 
@@ -551,11 +552,92 @@ func (b *builder) newSeries(id int, total float64) Series {
 		s.Key = b.t.bDict.labels[id%b.nb]
 	}
 
-	if b.p.Agg != Count {
+	if spec, ok := colstyle.NumberSpec(b.p.Format); ok {
+		s.Format = spec // the user's pick covers counts too
+	} else if b.p.Agg != Count {
 		s.Format = b.o.format(y)
 	}
 
 	return s
+}
+
+// orderRows sorts a heatmap's rows by Picks.Rows; the other kinds keep
+// the legend order. O(rows log rows), at most MaxHeatRows.
+func (b *builder) orderRows(context.Context) error {
+	if b.p.Kind != Heatmap || b.p.Rows == RowsTotalDesc {
+		return nil
+	}
+
+	// Stable: the legend order (total, then name) breaks ties.
+	slices.SortStableFunc(b.c.Series, func(x, y Series) int {
+		switch b.p.Rows {
+		case RowsTotalAsc:
+			return cmp.Compare(x.Total, y.Total)
+		case RowsNameAsc:
+			return naturalCompare(x.Name, y.Name)
+		case RowsNameDesc:
+			return naturalCompare(y.Name, x.Name)
+		case RowsTotalDesc:
+		}
+
+		return 0
+	})
+
+	return nil
+}
+
+// naturalCompare orders a and b as text, with each run of ASCII digits
+// compared as a whole number: "r9" before "r10", "2024-01-02" before
+// "2024-01-10". Runs of equal value compare by their length, so "07"
+// sorts after "7". O(len(a) + len(b)).
+func naturalCompare(a, b string) int {
+	for a != "" && b != "" {
+		if !isDigit(a[0]) || !isDigit(b[0]) {
+			if a[0] != b[0] {
+				return cmp.Compare(a[0], b[0])
+			}
+
+			a, b = a[1:], b[1:]
+
+			continue
+		}
+
+		i, j := digitRun(a), digitRun(b)
+		if c := compareDigits(a[:i], b[:j]); c != 0 {
+			return c
+		}
+
+		a, b = a[i:], b[j:]
+	}
+
+	return cmp.Compare(len(a), len(b))
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// digitRun is the length of s's leading run of ASCII digits.
+func digitRun(s string) int {
+	i := 0
+	for i < len(s) && isDigit(s[i]) {
+		i++
+	}
+
+	return i
+}
+
+// compareDigits compares two runs of digits as whole numbers, then by
+// length ("7" before "07").
+func compareDigits(a, b string) int {
+	x, y := strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	if c := cmp.Compare(len(x), len(y)); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(x, y); c != 0 {
+		return c
+	}
+
+	return cmp.Compare(len(a), len(b))
 }
 
 // eachValue calls fn with the kept series and value of each Y value of

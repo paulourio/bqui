@@ -150,6 +150,30 @@ func (p *ResultsPane) SetFormatting(loc numfmt.Locale, zone *time.Location) {
 func (p *ResultsPane) setStyles(s colstyle.Styles) {
 	p.style.styles = s
 	p.style.ver++
+
+	if p.onStyles != nil {
+		p.onStyles()
+	}
+}
+
+// numberFormats are the number formats of the columns styled with a
+// numeric format, by column name (nil when none). It is a new map each
+// call, safe to read off the main thread. O(styled columns), at most
+// colstyle.MaxColumns.
+func (p *ResultsPane) numberFormats() map[string]numfmt.Spec {
+	var out map[string]numfmt.Spec
+
+	for _, e := range p.style.styles.Entries() {
+		if spec, ok := colstyle.NumberSpec(e.Style.Format.Kind); ok {
+			if out == nil {
+				out = make(map[string]numfmt.Spec)
+			}
+
+			out[e.Column] = spec
+		}
+	}
+
+	return out
 }
 
 // SetStyleKey shows the styles saved under key for the results now

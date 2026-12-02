@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+
+	"github.com/paulourio/bqui/internal/colstyle"
 )
 
 // Kind is the chart type.
@@ -52,6 +54,19 @@ const (
 	YDesc
 )
 
+// RowOrder is how a heatmap's rows (its series) are sorted; Order sorts
+// its columns. The series cap keeps the largest series whatever the
+// order.
+type RowOrder uint8
+
+// Row orders.
+const (
+	RowsTotalDesc RowOrder = iota // Series.Total, largest first: the legend order
+	RowsTotalAsc
+	RowsNameAsc // by name, digit runs compared as numbers ("9" before "10")
+	RowsNameDesc
+)
+
 // HeatColors is the colour mode of a heatmap.
 type HeatColors uint8
 
@@ -68,6 +83,7 @@ var (
 	aggNames   = []string{"sum", "avg", "min", "max", "count"}
 	orderNames = []string{"x-asc", "x-desc", "y-asc", "y-desc"}
 	heatNames  = []string{"min-avg-max", "percentiles"}
+	rowNames   = []string{"total-desc", "total-asc", "name-asc", "name-desc"}
 )
 
 func enumName[T ~uint8](v T, names []string) string {
@@ -88,6 +104,7 @@ func (s Scale) String() string      { return enumName(s, scaleNames) }
 func (a Agg) String() string        { return enumName(a, aggNames) }
 func (o Order) String() string      { return enumName(o, orderNames) }
 func (h HeatColors) String() string { return enumName(h, heatNames) }
+func (r RowOrder) String() string   { return enumName(r, rowNames) }
 
 // Picks are what the user chose for a query's chart. Names are result
 // column names (results.Column.Name, dotted for STRUCT leaves). A run
@@ -101,6 +118,13 @@ type Picks struct {
 	Order     Order
 	Agg       Agg
 	Heat      HeatColors
+	Rows      RowOrder // Heatmap only
+	// Format is the number format of every drawn value (axis, hover,
+	// cells, legend): a numeric colstyle format (colstyle.NumberSpec), or
+	// "" for each Y column's own (Options.Format).
+	Format colstyle.FormatKind
+	// HideValues leaves the values out of a heatmap's cells.
+	HideValues bool
 }
 
 // Errors of picks and their stored form.
@@ -135,14 +159,19 @@ func (p Picks) Validate() error {
 	}
 
 	if int(p.Kind) >= len(kindNames) || int(p.Scale) >= len(scaleNames) || int(p.Order) >= len(orderNames) ||
-		int(p.Agg) >= len(aggNames) || int(p.Heat) >= len(heatNames) {
+		int(p.Agg) >= len(aggNames) || int(p.Heat) >= len(heatNames) || int(p.Rows) >= len(rowNames) {
 		return fmt.Errorf("%w: an option is out of range", ErrBadPicks)
+	}
+
+	if _, ok := colstyle.NumberSpec(p.Format); p.Format != "" && !ok {
+		return fmt.Errorf("%w: %q is not a number format", ErrBadPicks, p.Format)
 	}
 
 	return nil
 }
 
-// picksJSON is the stored form (version 1).
+// picksJSON is the stored form (version 1). Keys added after the first
+// release are left out at their default, so older picks read the same.
 type picksJSON struct {
 	V         int      `json:"v"`
 	Type      string   `json:"type"`
@@ -153,6 +182,9 @@ type picksJSON struct {
 	Order     string   `json:"order"`
 	Agg       string   `json:"agg"`
 	Heat      string   `json:"heat"`
+	Rows      string   `json:"rows,omitempty"`
+	Format    string   `json:"format,omitempty"`
+	Hide      bool     `json:"hide_values,omitempty"`
 }
 
 // Encode validates p and returns its stored form, JSON of at most
@@ -165,7 +197,11 @@ func (p Picks) Encode() ([]byte, error) {
 	w := picksJSON{
 		V: picksVersion, Type: p.Kind.String(), X: p.X, Y: append([]string{}, p.Y...),
 		Breakdown: p.Breakdown, Scale: p.Scale.String(), Order: p.Order.String(),
-		Agg: p.Agg.String(), Heat: p.Heat.String(),
+		Agg: p.Agg.String(), Heat: p.Heat.String(), Format: string(p.Format), Hide: p.HideValues,
+	}
+
+	if p.Rows != RowsTotalDesc {
+		w.Rows = p.Rows.String()
 	}
 
 	var buf bytes.Buffer
@@ -215,6 +251,11 @@ func Decode(b []byte) (Picks, error) {
 		Kind: parseEnum[Kind](w.Type, kindNames), X: w.X, Y: w.Y, Breakdown: w.Breakdown,
 		Scale: parseEnum[Scale](w.Scale, scaleNames), Order: parseEnum[Order](w.Order, orderNames),
 		Agg: parseEnum[Agg](w.Agg, aggNames), Heat: parseEnum[HeatColors](w.Heat, heatNames),
+		Rows: parseEnum[RowOrder](w.Rows, rowNames), HideValues: w.Hide,
+	}
+
+	if _, ok := colstyle.NumberSpec(colstyle.FormatKind(w.Format)); ok {
+		p.Format = colstyle.FormatKind(w.Format) // an unknown one reads as the default
 	}
 
 	if err := p.Validate(); err != nil {
@@ -228,5 +269,6 @@ func Decode(b []byte) (Picks, error) {
 // equal).
 func (p Picks) Equal(q Picks) bool {
 	return p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
-		p.Scale == q.Scale && p.Order == q.Order && p.Agg == q.Agg && p.Heat == q.Heat
+		p.Scale == q.Scale && p.Order == q.Order && p.Agg == q.Agg && p.Heat == q.Heat &&
+		p.Rows == q.Rows && p.Format == q.Format && p.HideValues == q.HideValues
 }

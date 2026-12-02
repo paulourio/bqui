@@ -72,6 +72,9 @@ type ResultsPane struct {
 	// summary names (nil: that button stays hidden, as in the preview
 	// pane and a results window).
 	PreviewObject, ShowInExplorer func(app.ObjectInfo)
+	// onStyles is told when the column styles shown change (nil: none);
+	// the chart beside the grid follows their number formats.
+	onStyles func()
 
 	status, empty objc.ID
 	// waiting is the run's status, centered, while it has no rows yet;

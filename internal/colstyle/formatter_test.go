@@ -71,6 +71,13 @@ func TestFormatterFixedForms(t *testing.T) {
 		{kind: FormatNumber, typ: results.TypeFloat64, v: 1234.5678, en: "1,234.57", br: "1.234,57"},
 		{kind: FormatRatio, typ: results.TypeFloat64, v: 0.123456, en: "0.123", br: "0,123"},
 		{kind: FormatRatio, typ: results.TypeNumeric, v: "12345.6789", en: "12345.679", br: "12345,679"},
+		{kind: FormatRatio2, typ: results.TypeFloat64, v: 0.123456, en: "0.12", br: "0,12"},
+		{kind: FormatRatio2, typ: results.TypeNumeric, v: "12345.6789", en: "12345.68", br: "12345,68"},
+		{kind: FormatRatio4, typ: results.TypeFloat64, v: 0.123456, en: "0.1235", br: "0,1235"},
+		{kind: FormatRatio4, typ: results.TypeFloat64, v: 0.5, en: "0.5000", br: "0,5000"},
+		{kind: FormatRatioFull, typ: results.TypeFloat64, v: 0.1234567, en: "0.1234567", br: "0,1234567"},
+		{kind: FormatRatioFull, typ: results.TypeFloat64, v: 12345.5, en: "12345.5", br: "12345,5"},
+		{kind: FormatRatioFull, typ: results.TypeNumeric, v: "-12345.678900000", en: "-12345.6789", br: "-12345,6789"},
 		{kind: FormatYesNo, typ: results.TypeBool, v: true, en: "Yes", br: "Yes"},
 		{kind: FormatYesNo, typ: results.TypeBool, v: false, en: "No", br: "No"},
 		{kind: FormatYesNo, typ: results.TypeInt64, v: int64(1), en: "Yes", br: "Yes"},
@@ -82,6 +89,10 @@ func TestFormatterFixedForms(t *testing.T) {
 		// BIGNUMERIC with 38 decimals.
 		{kind: FormatNumber, typ: results.TypeBigNumeric, v: "0.12345678901234567890123456789012345678", en: "0.12", br: "0,12"},
 		{kind: FormatRatio, typ: results.TypeBigNumeric, v: "-0.12345678901234567890123456789012345678", en: "-0.123", br: "-0,123"},
+		{
+			kind: FormatRatioFull, typ: results.TypeBigNumeric, v: "-0.12345678901234567890123456789012345678",
+			en: "-0.12345678901234567890123456789012345678", br: "-0,12345678901234567890123456789012345678",
+		},
 	}
 
 	for _, c := range cases {
@@ -125,6 +136,9 @@ func TestFormatterRaw(t *testing.T) {
 		// Formats that do not suit the column's type.
 		{FormatNumber, results.TypeString, "12"},
 		{FormatRatio, results.TypeInt64, int64(12)},
+		{FormatRatio2, results.TypeInt64, int64(12)},
+		{FormatRatio4, results.TypeInt64, int64(12)},
+		{FormatRatioFull, results.TypeInt64, int64(12)},
 		{FormatLocalTime, results.TypeDatetime, time.Now()},
 		{FormatYesNo, results.TypeString, "true"},
 		{"sparkline", results.TypeInt64, int64(1)},

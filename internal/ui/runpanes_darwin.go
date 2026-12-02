@@ -39,10 +39,15 @@ func newRunPanes(o runPanesOptions) runPanes {
 	json := newJSONPane(o.Post, o.Notify, o.Rows, res)
 	res.onStatus = json.SetRunStatus // one status text for both tabs
 
+	// The chart's Automatic number format is each column's in the grid.
+	chart := newChartPane(o.Chart)
+	chart.formats = res.numberFormats
+	res.onStyles = chart.stylesChanged
+
 	return runPanes{
 		Results: res,
 		JSON:    json,
-		Chart:   newChartPane(o.Chart),
+		Chart:   chart,
 		Plan:    newPlanPane(o.Post, o.OnStage),
 		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),
 		Job:     newJobPane(o.Jobs, o.Post),

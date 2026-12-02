@@ -129,7 +129,7 @@ func TestResultsColumnStyles(t *testing.T) {
 			colAt:    {"Default", "Local Time"},
 			colOK:    {"Default", "Yes/No"},
 			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)"),
-			colRatio: append(slices.Clone(numeric[:7]), "Round Ratio", "Duration (from ms)"),
+			colRatio: append(slices.Clone(numeric[:7]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)"),
 		} {
 			if got := enabledFormats(p, i); !slices.Equal(got, want) {
 				t.Errorf("column %d formats %v, want %v", i, got, want)

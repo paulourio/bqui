@@ -33,10 +33,10 @@ func (t *chartToolbar) fillMore() {
 	for _, i := range t.over {
 		value, sub := t.overflowItems(i)
 		items = append(items, appkit.MenuItem{
-			Title:    pickerLabels[i] + ": " + value,
+			Title:    t.pickerLabel(i) + ": " + value,
 			Disabled: !objc.Send[bool](t.pickers[i], "isEnabled"),
 			ToolTip:  objc.GoString(objc.Msg(t.pickers[i], "toolTip")),
-			Submenu:  &appkit.Menu{Title: pickerLabels[i], Items: sub},
+			Submenu:  &appkit.Menu{Title: t.pickerLabel(i), Items: sub},
 		})
 	}
 

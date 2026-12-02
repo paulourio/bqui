@@ -1176,7 +1176,8 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - **Percentage:** times 100 with at most two decimals, `0.125` → `12.5%`.
     - **Compact (SI):** three significant digits and an SI prefix, `1234567` → `1.23M`.
     - **Number:** two decimals with separators, `1234.5678` → `1,234.57`.
-    - **Round Ratio:** three decimals without separators, `0.123456` → `0.123` (FLOAT64, NUMERIC and BIGNUMERIC).
+    - **Ratio (2), Ratio (3), Ratio (4):** that many decimals without separators, `0.123456` → `0.12`, `0.123`, `0.1235` (FLOAT64, NUMERIC and BIGNUMERIC). Ratio (3) was "Round Ratio" until 2026-12-02 and keeps its saved name, `ratio`.
+    - **Ratio (Full):** every digit without separators: a FLOAT64's shortest round-trip form and a decimal's exact digits, without trailing zeros, `0.1234567` → `0.1234567`.
     - **Yes/No:** BOOL, and INT64 0 and 1.
     - **Local Time:** a TIMESTAMP in the Mac's time zone with the zone's abbreviation, `2024-01-02 00:04:05 UTC` → `2024-01-01 21:04:05 -03`; the fraction shows only when it is not zero.
     - **Duration (from ms):** milliseconds as units, `3723000` → `1h 02m 03s`.
@@ -1692,9 +1693,9 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 - **Work plan:** chains A (building the chart from the rows), B (the log10 axis and the shared gradient) and C (saved picks in the store) run in parallel, since they touch separate packages. Chain D (the tab, line and bar charts, hover and the run lifecycle) follows them, and chain E (stacked bars and the heatmap) follows D, because both edit the same view files.
 
 ### User feedback (2026-11-30)
-- **Heatmap axis sorting:** the sort pick orders the columns (X groups) only. Rows (series) keep their legend order, so X can be sorted while Y is not. Give the row and column orders separate control.
-- **Heatmap cell numbers:** draw each cell's value inside the cell.
-- **Heatmap formatting:** the chart's context menu should offer number formatting for the cell values.
+- **Heatmap axis sorting:** the sort pick orders the columns (X groups) only. Rows (series) keep their legend order, so X can be sorted while Y is not. Give the row and column orders separate control. **Built** (2026-12-02, branch `worktree-feat+heatmap`): on a heatmap the Sort picker is labelled "Columns", and a Rows picker beside it offers Total Descending (the default and the old order), Total Ascending, Name Ascending and Name Descending. Name order compares runs of digits as numbers, so `r9` comes before `r10`. The 100-row cap still keeps the largest series whatever the order. The order is saved with the picks under a new `rows` key, left out at its default, so picks saved earlier read the same.
+- **Heatmap cell numbers:** draw each cell's value inside the cell. **Built** (2026-12-02): each value is centred in its cell, as the hover box formats it, in black or white, whichever has more contrast on the cell's colour. Values show only when the widest of them fits every cell (with 3 pt on each side and a full text line of height); otherwise none show, so no cell looks empty because it is narrow. They are drawn into the heatmap's cached image, so a hover still redraws one image. The chart's right-click menu has Show Values, on by default and saved with the picks (`hide_values`); turning it off redraws the cells without a build.
+- **Heatmap formatting:** the chart's context menu should offer number formatting for the cell values. **Built** (2026-12-02): the right-click menu has Number Format › on every chart type. It lists Automatic and the grid's numeric formats (Data Size, Currency, Quantity, Percentage, Compact, Number, the four Ratios and Duration). A picked format applies to every drawn value, counts included: axis ticks, hover, cell values and the heatmap legend. It is saved with the picks under `format`. Automatic uses each Y column's format in the results grid, and the chart rebuilds when that format changes there. Before this change the chart always used plain numbers.
 
 ### User feedback (2026-11-30, round 2)
 - **Copy schema as API JSON:** a right-click item in the explorer and in the schema table that copies the schema in the BigQuery API JSON format. **Done** (see "Inspector round 2 (2026-12-01)").
