@@ -54,6 +54,22 @@ func TestPlan(t *testing.T) {
 			"FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k |> ORDER BY k",
 		},
 		{
+			"5 comment with by", "FROM t |> AGGREGATE SUM(v) AS s GROUP /* by key */ AND ORDER BY k", p("s"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP /* by key */ BY k |> ORDER BY s DESC, k",
+		},
+		{
+			"5 line comment with and", "FROM t\n|> AGGREGATE SUM(v) AS s\n   GROUP -- and\n AND ORDER BY k", p("s"), true,
+			"FROM t\n|> AGGREGATE SUM(v) AS s\n   GROUP -- and\n BY k\n|> ORDER BY s DESC, k",
+		},
+		{
+			"5 comment with dotless i", "FROM t |> AGGREGATE SUM(v) AS s GROUP /* ııı */ AND ORDER BY k", p("s"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP /* ııı */ BY k |> ORDER BY s DESC, k",
+		},
+		{
+			"5 lower case", "from t |> aggregate sum(v) as s group and order by k", p("s"), true,
+			"from t |> aggregate sum(v) as s group by k |> order by s desc, k",
+		},
+		{
 			"5 control: no ordering", "FROM t |> AGGREGATE SUM(v) AS s GROUP BY k", p("s"), true,
 			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC",
 		},

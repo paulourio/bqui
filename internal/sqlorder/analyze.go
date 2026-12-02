@@ -224,21 +224,84 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 }
 
 // andOrder is the bytes of "AND ORDER" (and the blanks after it) in a
-// GROUP AND ORDER BY.
+// GROUP AND ORDER BY: the words GROUP, AND, ORDER, BY at the head of the
+// clause, read past comments. The zero range when they are not there.
 func (lq *lastQuery) andOrder(gb *googlesql.ASTGroupBy) [2]int {
 	s, e := span(gb)
-	head := lq.sql[s:e]
-	upper := strings.ToUpper(head)
 
-	and := strings.Index(upper, "AND")
-	by := strings.Index(upper, "BY")
+	// The head ends where the first grouping item starts.
+	for _, c := range children(gb) {
+		if cs, _ := span(c); cs > s && cs < e {
+			e = cs
 
-	if and < 0 || by < and {
+			break
+		}
+	}
+
+	words := scanWords(lq.sql, s, e, 4)
+	if len(words) < 4 || !words[0].is("GROUP") || !words[1].is("AND") || !words[2].is("ORDER") || !words[3].is("BY") {
 		return [2]int{}
 	}
 
-	return [2]int{s + and, s + by}
+	end := words[2].end
+	for end < len(lq.sql) && (lq.sql[end] == ' ' || lq.sql[end] == '\t') {
+		end++
+	}
+
+	return [2]int{words[1].start, end}
 }
+
+// word is a run of ASCII letters in the SQL.
+type word struct {
+	sql        string
+	start, end int
+}
+
+// is compares the word with an upper-case ASCII keyword.
+func (w word) is(kw string) bool {
+	return strings.EqualFold(w.sql[w.start:w.end], kw)
+}
+
+// scanWords reads up to n words of ASCII letters in sql[start:end],
+// skipping blanks and comments (--, #, /* */). It stops at anything else.
+func scanWords(sql string, start, end, n int) []word {
+	var out []word
+
+	for i := start; i < end && len(out) < n; {
+		switch c := sql[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		case c == '#' || (c == '-' && strings.HasPrefix(sql[i:end], "--")):
+			nl := strings.IndexByte(sql[i:end], '\n')
+			if nl < 0 {
+				return out
+			}
+
+			i += nl + 1
+		case strings.HasPrefix(sql[i:end], "/*"):
+			closer := strings.Index(sql[i+2:end], "*/")
+			if closer < 0 {
+				return out
+			}
+
+			i += closer + 4
+		case isLetter(c):
+			j := i
+			for j < end && isLetter(sql[j]) {
+				j++
+			}
+
+			out = append(out, word{sql: sql, start: i, end: j})
+			i = j
+		default:
+			return out
+		}
+	}
+
+	return out
+}
+
+func isLetter(c byte) bool { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
 
 // pathNames are a path expression's identifiers, unquoted.
 func (lq *lastQuery) pathNames(pe *googlesql.ASTPathExpression) []string {
