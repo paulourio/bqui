@@ -39,8 +39,11 @@ type CellText struct {
 	Mono      bool
 	Wrap      bool // multi-line (needs OutlineOptions.AutomaticRowHeights)
 	CharWrap  bool // character-wrap unbroken tokens when Wrap is true
-	Italic    bool // grid cells (NULL)
+	Italic    bool // grid cells (NULL); outline cells with Data
 	Right     bool // right-aligned (numbers)
+	// Data marks query data in an outline cell: drawn in the outline's data
+	// family (Outline.SetDataFamily) when it has one, else as Mono says.
+	Data bool
 	// Fill, if set, colours the cell's background (grid cells); a selected
 	// row hides it under the selection highlight.
 	Fill objc.ID
@@ -226,6 +229,8 @@ type Outline struct {
 	// the column count); sizing is set while SetColumnWidth resizes one.
 	manual map[string]float64
 	sizing bool
+	// dataFamily draws the cells marked Data ("": as Mono says).
+	dataFamily string
 	// rowStyle0 and rowHeight0 are AppKit's row size style and height,
 	// restored at the default interface size.
 	rowStyle0  int64
@@ -853,8 +858,23 @@ func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {
 		return objc.Nil
 	}
 
-	return textCell(ov, cs.CellText(item, colID), o.opts.AutomaticRowHeights)
+	return textCell(ov, cs.CellText(item, colID), o.opts.AutomaticRowHeights, o.dataFamily)
 }
+
+// SetDataFamily draws the cells marked Data in a font family at the mono
+// cell size ("": as their Mono flag says) and redraws the outline.
+func (o *Outline) SetDataFamily(family string) {
+	if family == o.dataFamily {
+		return
+	}
+
+	o.dataFamily = family
+
+	objc.Msg(o.View, "reloadData")
+}
+
+// dataFonts is the data family's cell fonts at the mono cell size.
+func dataFonts(family string) *fontSet { return fontsAt(family, UISize(monoFontSize)) }
 
 func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 	auto := o.opts.AutomaticRowHeights
@@ -969,7 +989,7 @@ func newOutlineCellWithBreak(id string, hasIcon, wrap, charWrap, auto bool) objc
 	return objc.Msg(cell, "autorelease")
 }
 
-func textCell(ov objc.ID, c CellText, auto bool) objc.ID {
+func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 	id := textCellID
 	if c.Wrap {
 		id += "Wrap"
@@ -996,7 +1016,16 @@ func textCell(ov objc.ID, c CellText, auto bool) objc.ID {
 	}
 
 	font := uiSystemFont()
-	if c.Mono {
+
+	switch {
+	case c.Data && dataFamily != "":
+		fs := dataFonts(dataFamily)
+
+		font = fs.regular
+		if c.Italic {
+			font = fs.italic
+		}
+	case c.Mono:
 		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0)
 	}
 

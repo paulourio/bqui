@@ -725,6 +725,7 @@ func (s *Shell) applyUserSettings() {
 
 	warnings = append(warnings, usageWarnings...)
 	warnings = append(warnings, s.applyComposeSettings(cfg.UI)...)
+	warnings = append(warnings, s.fonts.warnings...)
 	s.probeAutocomplete()
 
 	if warning != "" {

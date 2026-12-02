@@ -21,8 +21,10 @@ const (
 	// the system switches between light and dark.
 	interfaceThemeChanged = "AppleInterfaceThemeChangedNotification"
 	gridRowPadding        = 10.0
-	minGridRowHeight      = 22.0
-	themesDirPerm         = 0o750
+	// gridLinePadding is the least space around a cell's line of text.
+	gridLinePadding  = 4.0
+	minGridRowHeight = 22.0
+	themesDirPerm    = 0o750
 )
 
 // themeFor finds the theme named name, or Default.
@@ -43,6 +45,7 @@ func (s *Shell) applyTheme(t *theme.Theme) {
 	s.Runs.Table.SetRowHeight(h)
 	// The editor, results and preview: the theme's sizes at their zoom.
 	s.applyZoom()
+	s.Inspector.rows.setFontFamily(s.fonts.results)
 
 	s.restyle()
 }

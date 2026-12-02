@@ -8,7 +8,29 @@ import "github.com/paulourio/bqui/internal/objc"
 // width in a vertical scroller (NSTextView on TextKit 2), or scrolls both
 // ways after DisableWrapping. Copy and Select All work through the Edit
 // menu while it is first responder.
-type TextView struct{ Scroll, View objc.ID }
+type TextView struct {
+	Scroll, View objc.ID
+
+	// family is the text's font family ("": the system's monospaced font).
+	family string
+}
+
+// SetFontFamily draws the next SetSpans text in a font family at the mono
+// cell size ("": the system's monospaced font). A family that is not
+// monospaced keeps the system's, so lines laid out by columns stay
+// aligned.
+func (t *TextView) SetFontFamily(family string) { t.family = family }
+
+// font is the text's font: the family's mono cell font, which is the
+// family itself when it is monospaced (see newGridFonts).
+func (t *TextView) font() objc.ID {
+	if t.family == "" {
+		return monoTextFont()
+	}
+
+	// A font set's mono font is one point under its size.
+	return fontsAt(t.family, UISize(monoFontSize)+1).mono
+}
 
 var (
 	textViewFont objc.ID
@@ -78,7 +100,7 @@ func monoTextFont() objc.ID {
 func (t *TextView) SetSpans(spans []Span) {
 	objc.WithPool(func() {
 		storage := objc.Msg(t.View, "textStorage")
-		objc.Msg(storage, "setAttributedString:", attributed(spans, monoTextFont()))
+		objc.Msg(storage, "setAttributedString:", attributed(spans, t.font()))
 		objc.Msg(t.View, "setSelectedRange:", objc.Range{})
 		objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{})
 	})

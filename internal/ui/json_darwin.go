@@ -76,6 +76,7 @@ type jsonWidth struct {
 	text    string             // that line as shown (≤ 4,096 runes + note)
 	w       float64            // its width + colPadding, ≥ jsonMinWidth
 	size    float64            // the font size w and m are for
+	family  string             // the font family w and m are for
 	m       appkit.MonoMetrics // advances at size
 	queued  bool               // an apply is posted
 	applied float64            // the width last given to the column
@@ -140,7 +141,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		p.w.text, p.w.w, p.w.applied = "", jsonMinWidth, jsonMinWidth
 		p.sample.Set("")
 
-		if p.Table.FontSize() != p.w.size {
+		if p.Table.FontSize() != p.w.size || p.Table.FontFamily() != p.w.family {
 			p.measureFont()
 		}
 
@@ -192,7 +193,20 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 // column's width.
 func (p *JSONPane) SetFontSize(size float64) {
 	p.Table.SetFontSize(size)
-	p.Table.SetRowHeight(gridRowHeight(p.Table.FontSize()))
+	p.refont()
+}
+
+// SetFontFamily draws the rows in a font family ("": the system's): their
+// font, the row height and the JSON column's width. JSON lines keep a
+// monospaced font (see appkit.Table.SetFontFamily).
+func (p *JSONPane) SetFontFamily(family string) {
+	p.Table.SetFontFamily(family)
+	p.refont()
+}
+
+// refont follows a new cell font: the row height and the column's width.
+func (p *JSONPane) refont() {
+	p.Table.SetRowHeight(tableRowHeight(p.Table))
 	p.checkFontSize(true)
 
 	// The table's reload may have asked for the row count already, which
@@ -221,7 +235,7 @@ func (p *JSONPane) checkFontSize(sync bool) {
 		return
 	}
 
-	if fs := p.Table.FontSize(); fs <= 0 || fs == p.w.size {
+	if fs := p.Table.FontSize(); fs <= 0 || (fs == p.w.size && p.Table.FontFamily() == p.w.family) {
 		return
 	}
 
@@ -250,7 +264,7 @@ func (p *JSONPane) measureFont() {
 
 	size := p.Table.FontSize()
 	jsonMeasures += 2
-	p.w.size = size
+	p.w.size, p.w.family = size, p.Table.FontFamily()
 	p.w.m = appkit.MonoMetrics{
 		Advance:  p.Table.MeasureTextWidth(strings.Repeat("0", probe), true) / probe,
 		Ellipsis: p.Table.MeasureTextWidth("…", true),

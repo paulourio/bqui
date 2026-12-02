@@ -27,7 +27,7 @@ func TestOutlineCellAllocs(t *testing.T) {
 		o.Reload(0)
 
 		text := func() {
-			objc.WithPool(func() { textCell(o.View, CellText{Text: "42", Right: true}, false) })
+			objc.WithPool(func() { textCell(o.View, CellText{Text: "42", Right: true}, false, "") })
 		}
 		outline := func() {
 			objc.WithPool(func() { o.outlineCell(o.View, OutlineCell{Title: "dataset_name"}) })
@@ -60,7 +60,7 @@ func TestTextCellSpans(t *testing.T) {
 			cell := textCell(o.View, CellText{
 				Spans: []Span{{Text: "SELECT", Color: red}, {Text: " 1"}},
 				Text:  "SELECT 1", Mono: true, Wrap: true, CharWrap: true,
-			}, false)
+			}, false, "")
 			tf := objc.Msg(cell, "textField")
 			as := objc.Msg(tf, "attributedStringValue")
 
@@ -78,7 +78,7 @@ func TestTextCellSpans(t *testing.T) {
 				t.Error("spans lost the cell's character wrapping")
 			}
 
-			plain := textCell(o.View, CellText{Text: "plain"}, false)
+			plain := textCell(o.View, CellText{Text: "plain"}, false, "")
 			if got := objc.GoString(objc.Msg(objc.Msg(plain, "textField"), "stringValue")); got != "plain" {
 				t.Errorf("plain cell text %q", got)
 			}

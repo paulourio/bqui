@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"math"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
@@ -139,8 +141,9 @@ func (s *Shell) applyZoomPane(p app.ZoomPane) {
 	case app.ZoomEditor:
 		s.Editor.SetFontSize(size)
 	case app.ZoomResults:
-		s.setGridFontSize(size)
+		s.setGridFont(s.fonts.results, size)
 	case app.ZoomPreview:
+		s.Inspector.preview.SetFontFamily(s.fonts.results)
 		s.Inspector.preview.SetFontSize(size)
 	case app.ZoomNone:
 	}
@@ -156,5 +159,13 @@ func wheelPoints(dy float64, precise bool) float64 {
 	return dy * app.ZoomLinePoints
 }
 
-// gridRowHeight is a grid's row height for a cell font size.
+// gridRowHeight is a grid's row height for a cell font size in the
+// system's grid font.
 func gridRowHeight(size float64) float64 { return max(minGridRowHeight, size+gridRowPadding) }
+
+// tableRowHeight is t's row height: gridRowHeight of its size, taller when
+// its font family's line needs it (a family with tall ascenders, such as
+// IBM Plex Mono, outgrows size + padding at large sizes).
+func tableRowHeight(t *appkit.Table) float64 {
+	return max(gridRowHeight(t.FontSize()), math.Ceil(t.LineHeight())+gridLinePadding)
+}

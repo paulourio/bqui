@@ -169,6 +169,7 @@ func (s *Shell) ShowPreferences() {
 
 	p := s.prefs
 	p.followOpenQuery()
+	s.scanFontFamilies() // fonts installed since the last scan join the lists
 
 	t := s.settings.Prefs.Text()
 	for i, v := range []string{t.Location, t.DefaultDataset} {
@@ -701,10 +702,21 @@ func (p *prefsWindow) newControl(row *settingRow) objc.ID {
 		c = appkit.Checkbox("", false, func(on bool) { p.commit(path, on) })
 	case s.Kind == bqconfig.KindEnum || s.Kind == bqconfig.KindBoolOrEnum:
 		row.enum = s.Enum
-		c = appkit.PopUp(enumTitles(s.Enum), -1, func(i int) {
-			if e := row.enum; i >= 0 && i < len(e) {
-				p.commit(path, enumValue(row.setting, e[i]))
+		c = appkit.PopUp(enumTitles(s, s.Enum), -1, func(i int) {
+			e := row.enum
+			if i < 0 || i >= len(e) {
+				return
 			}
+
+			// An empty default (a font family's) is chosen by removing
+			// the key, not by writing "".
+			if e[i] == "" && row.setting.Default == "" {
+				p.reset(path)
+
+				return
+			}
+
+			p.commit(path, enumValue(row.setting, e[i]))
 		})
 	default:
 		c = appkit.TextField("", settingsField)
@@ -717,13 +729,11 @@ func (p *prefsWindow) newControl(row *settingRow) objc.ID {
 	return c
 }
 
-func enumTitles(values []string) []string {
+// enumTitles are the popup titles of s's values.
+func enumTitles(s settings.Setting, values []string) []string {
 	out := make([]string, len(values))
 	for i, v := range values {
-		out[i] = v
-		if v == "" {
-			out[i] = "(empty)"
-		}
+		out[i] = s.EnumTitle(v)
 	}
 
 	return out
@@ -769,7 +779,7 @@ func (p *prefsWindow) fill(row *settingRow, r settings.Row) {
 	case r.Kind == bqconfig.KindEnum || r.Kind == bqconfig.KindBoolOrEnum:
 		if !slices.Equal(row.enum, r.Enum) {
 			row.enum = slices.Clone(r.Enum)
-			appkit.SetPopUpItems(c, enumTitles(row.enum), -1)
+			appkit.SetPopUpItems(c, enumTitles(r.Setting, row.enum), -1)
 		}
 
 		appkit.SelectPopUp(c, slices.Index(row.enum, fmt.Sprint(shown)))
@@ -1032,6 +1042,29 @@ func (p *prefsWindow) showRowError(path string, err error) {
 	}
 
 	p.showBanner("Could not save the setting", err.Error(), "")
+}
+
+// refreshFontPickers gives the font pickers the latest family lists,
+// leaving every other row alone: a scan can end while the user types in a
+// field, and refilling that field would replace the text and its undo.
+func (p *prefsWindow) refreshFontPickers() {
+	if p.view == nil || p.pane == nil {
+		return
+	}
+
+	for i := range p.view.Rows {
+		r := &p.view.Rows[i]
+
+		choices, ok := r.FontChoices(r.Value)
+		if !ok {
+			continue
+		}
+
+		r.Enum = choices
+		if row := p.pane.rows[r.Path]; row != nil {
+			p.fill(row, *r)
+		}
+	}
 }
 
 // reload rereads the tab's file and refreshes the rows in place.

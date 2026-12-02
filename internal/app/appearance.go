@@ -19,3 +19,17 @@ func UIFontSize(ui map[string]any) (size float64, warnings []string) {
 
 	return float64(n), warnings
 }
+
+// FontFamilies reads [ui.editor] and [ui.results] font_family from the user
+// file's [ui] table: the families the editor and the results draw in, ""
+// for the defaults (Fira Code; the system's grid fonts). An invalid value
+// reads as "". The tables' warnings come with EditorOptions and
+// SpillLimit, which read the same tables.
+func FontFamilies(ui map[string]any) (editor, results string) {
+	ed, _ := settings.ReadUI(ui, "editor")
+	res, _ := settings.ReadUI(ui, "results")
+	editor, _ = ed["font_family"].(string)
+	results, _ = res["font_family"].(string)
+
+	return editor, results
+}

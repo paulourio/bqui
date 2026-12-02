@@ -82,11 +82,13 @@ type ResultsPane struct {
 	snap    app.RunSnapshot
 	// grid is the grid on screen: run's, or a server sort's while it
 	// shows (sort.base then holds run's).
-	grid     *results.Grid
-	cols     []results.Column
-	gutterW  float64 // the gutter width last applied
-	lines    int64
-	fontSize float64
+	grid    *results.Grid
+	cols    []results.Column
+	gutterW float64 // the gutter width last applied
+	lines   int64
+	// fontSize and fontFamily are the cell font the gutter was sized for.
+	fontSize   float64
+	fontFamily string
 
 	post        func(func()) // the window's main-thread dispatch (Shell.main)
 	jsonCols    int          // Copy Row as Indented JSON's layout width ([ui.results] json_width)
@@ -637,7 +639,15 @@ func (p *ResultsPane) syncGutter() {
 // SetFontSize zooms the grid: its font, the row height and the gutter.
 func (p *ResultsPane) SetFontSize(size float64) {
 	p.Table.SetFontSize(size)
-	p.Table.SetRowHeight(gridRowHeight(p.Table.FontSize()))
+	p.Table.SetRowHeight(tableRowHeight(p.Table))
+	p.checkFontSize(true)
+}
+
+// SetFontFamily draws the grid in a font family ("": the system's): its
+// cells, the row height and the gutter.
+func (p *ResultsPane) SetFontFamily(family string) {
+	p.Table.SetFontFamily(family)
+	p.Table.SetRowHeight(tableRowHeight(p.Table))
 	p.checkFontSize(true)
 }
 
@@ -647,12 +657,12 @@ func (p *ResultsPane) checkFontSize(sync bool) {
 		return
 	}
 
-	fs := p.Table.FontSize()
-	if fs <= 0 || fs == p.fontSize {
+	fs, fam := p.Table.FontSize(), p.Table.FontFamily()
+	if fs <= 0 || (fs == p.fontSize && fam == p.fontFamily) {
 		return
 	}
 
-	p.fontSize = fs
+	p.fontSize, p.fontFamily = fs, fam
 	if p.grid == nil {
 		return
 	}
@@ -665,7 +675,7 @@ func (p *ResultsPane) checkFontSize(sync bool) {
 
 	grid := p.grid
 	p.post(func() {
-		if p.grid == grid && p.fontSize == fs {
+		if p.grid == grid && p.fontSize == fs && p.fontFamily == fam {
 			p.applyColumnWidths()
 		}
 	})

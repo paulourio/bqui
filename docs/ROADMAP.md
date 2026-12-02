@@ -1733,6 +1733,10 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 
 ### Deferred features
 - **Cost-change warning:** any edit can turn a pruned query into a full scan: a dropped partition filter, a function wrapped around the partition column, a join to a table that requires a filter. The status bar's estimate already updates after each edit; it would also remember the last estimate and turn into a warning, such as "1.2 GB → 340 GB ⚠", when the new one is more than ten times larger or a table that requires a partition filter is read without one. It covers Compose reviews, hand edits and pastes alike, with no BigQuery request beyond the existing dry run. Designed for Compose's review first (2026-11-28), then moved here (2026-11-29).
+- **Decimal alignment in number columns** (proposed 2026-12-01, deferred 2026-12-02): line up the decimal points of a FLOAT64 or NUMERIC column, since the grid prints the shortest digits like the console and right-aligns them, so `12345.6` and `123.45` end at the same edge. Deferred because it is harder than it looks. The scale of a column is unknown until its rows arrive, and alignment would have to grow as pages load. It would also be a formatting rule outside the Format menu's column formats, so it needs a design that fits them. Floats print as before. Notes from the first design:
+  - Pad only the drawing (copy, export and the inspector keep the exact text), and never with zeros, which suggest precision FLOAT64 does not have.
+  - Pad with a measured digit width, not U+2007: SF Mono's figure space is narrower than its digits (7.225 against 7.418 points at 12 pt, measured on macOS 26 and 27).
+  - It needs a cell font whose digits have one width. The system grid fonts have them at 8–32 pt, and the results font picker lists only such families.
 - **Editor:**
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
   - A keybinding editor and Vim mode.

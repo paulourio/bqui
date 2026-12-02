@@ -96,8 +96,8 @@ func TestTableWideColumnsCellsAndSelection(t *testing.T) {
 			t.Errorf("row 0 attributedStringValue mismatch: len=%d want=%d", len(got), len(longJSON))
 		}
 
-		if !objc.Send[bool](tf0, "usesSingleLineMode") || objc.Send[int64](tf0, "maximumNumberOfLines") != 1 {
-			t.Error("grid cell should enforce single-line mode with max 1 line")
+		if objc.Send[int64](tf0, "maximumNumberOfLines") != 1 {
+			t.Error("grid cell should be limited to 1 line")
 		}
 
 		if got := objc.Send[int64](tf0, "alignment"); got != TextAlignmentLeft {

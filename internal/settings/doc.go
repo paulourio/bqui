@@ -85,7 +85,7 @@ func docTable(table string) string {
 		}
 
 		key := s.Path[len(table)+1:]
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", key, docValues(s), docDefault(s.Default), s.Description)
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", key, docValues(s), docDefaultOf(s), s.Description)
 	}
 
 	return b.String()
@@ -117,6 +117,15 @@ func docValues(s Setting) string {
 	default:
 		return string(s.Kind)
 	}
+}
+
+// docDefaultOf is the doc's Default column for s.
+func docDefaultOf(s Setting) string {
+	if s.defaultTitle != "" {
+		return s.defaultTitle
+	}
+
+	return docDefault(s.Default)
 }
 
 func docDefault(v any) string {

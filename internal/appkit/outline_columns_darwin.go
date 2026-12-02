@@ -59,7 +59,7 @@ func (o *Outline) ContentWidths() map[string]float64 {
 	n := DefaultFitLimits.TextBytes
 
 	objc.WithPool(func() {
-		m := newCellMeasure()
+		m := newCellMeasure(o.dataFamily)
 
 		for row := range min(o.Rows(), maxFitRows) {
 			item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
@@ -77,13 +77,13 @@ func (o *Outline) ContentWidths() map[string]float64 {
 					indent := objc.Send[Rect](o.View, "frameOfCellAtColumn:row:", c.index, row).Origin.X -
 						objc.Send[Rect](o.View, "rectOfColumn:", c.index).Origin.X
 
-					w = indent + m.width(ClipFitText(cell.Title, n), false)
+					w = indent + m.width(ClipFitText(cell.Title, n), CellText{})
 					if cell.Symbol != "" {
 						w += cellIconWidth
 					}
 				case cs != nil:
 					t := cs.CellText(item, c.id)
-					w = m.width(ClipFitText(t.Text, n), t.Mono)
+					w = m.width(ClipFitText(t.Text, n), t)
 				}
 
 				out[c.id] = max(out[c.id], w)
@@ -95,30 +95,46 @@ func (o *Outline) ContentWidths() map[string]float64 {
 }
 
 // cellMeasure measures cell texts with font attributes built once (in the
-// caller's autorelease pool).
-type cellMeasure struct{ regular, mono objc.ID }
+// caller's autorelease pool). data and dataItalic are nil without a data
+// family.
+type cellMeasure struct{ regular, mono, data, dataItalic objc.ID }
 
-func newCellMeasure() cellMeasure {
+func newCellMeasure(dataFamily string) cellMeasure {
 	fontKey, _ := attributeKeys()
 	dict := func(font objc.ID) objc.ID {
 		return objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
 	}
 
-	return cellMeasure{
+	m := cellMeasure{
 		regular: dict(uiSystemFont()),
 		mono:    dict(objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0)),
 	}
+
+	if dataFamily != "" {
+		fs := dataFonts(dataFamily)
+		m.data, m.dataItalic = dict(fs.regular), dict(fs.italic)
+	}
+
+	return m
 }
 
-// width is the one-line width of a cell showing text, in the font
-// textCell and outline cells use, insets included ("" needs none).
-func (m cellMeasure) width(text string, mono bool) float64 {
+// width is the one-line width of a cell showing text as c asks (its Text
+// is not read), in the font textCell gives it, insets included ("" needs
+// none).
+func (m cellMeasure) width(text string, c CellText) float64 {
 	if text == "" {
 		return 0
 	}
 
 	attrs := m.regular
-	if mono {
+
+	switch {
+	case c.Data && m.data != objc.Nil:
+		attrs = m.data
+		if c.Italic {
+			attrs = m.dataItalic
+		}
+	case c.Mono:
 		attrs = m.mono
 	}
 

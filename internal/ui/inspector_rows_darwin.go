@@ -316,6 +316,15 @@ func (r *rowInspector) ResetFits() {
 	r.valuesFit.Fit(true)
 }
 
+// setFontFamily draws the row's values and its JSON in the results font
+// family ("": the defaults) and refits the tree's columns.
+func (r *rowInspector) setFontFamily(family string) {
+	r.values.SetDataFamily(family)
+	r.rj.text.SetFontFamily(family)
+	r.Recolor() // sets the shown JSON again, in the new font
+	r.valuesFit.Soon()
+}
+
 // Recolor applies new theme colors to the shown JSON row.
 func (r *rowInspector) Recolor() {
 	if r.rj.shownGen == r.gen && r.rj.shown.Spans != nil {
@@ -400,6 +409,22 @@ func (r *rowInspector) ShowsJSON() bool {
 }
 
 // ValueRows reports visible value-tree rows and the selected path.
+// valueFontFamily is the font family of the value cell in row ("" without
+// one).
+func (r *rowInspector) valueFontFamily(row int64) string {
+	col := objc.Send[int64](r.values.View, "columnWithIdentifier:", objc.String("value"))
+	if col < 0 || row >= r.values.Rows() {
+		return ""
+	}
+
+	cell := objc.Msg(r.values.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+	if cell == objc.Nil {
+		return ""
+	}
+
+	return objc.GoString(objc.Msg(objc.Msg(objc.Msg(cell, "textField"), "font"), "familyName"))
+}
+
 func (r *rowInspector) ValueRows() (int64, string) {
 	sel := r.values.Selected()
 	if n, ok := r.valueSrc.nodes[sel]; ok {

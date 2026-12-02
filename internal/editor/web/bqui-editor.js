@@ -11,6 +11,15 @@
   var DEFAULT_URI = 'file:///bqui/tab-1.sql';
   var MODEL_DISPOSE_DELAY_MS = 3000;
   var FONT_FAMILY = '"bqui mono", ui-monospace, Menlo, monospace';
+
+  // fontFamilyCSS puts the user's family ([ui.editor] font_family) before
+  // the page's own list, so an empty name, or a family that is not
+  // installed, shows Fira Code ("bqui mono"). The name is a CSS string:
+  // quotes and backslashes are escaped (Go refuses control characters).
+  function fontFamilyCSS(name) {
+    if (typeof name !== 'string' || name === '') return FONT_FAMILY;
+    return '"' + name.replace(/["\\]/g, '\\$&') + '", ' + FONT_FAMILY;
+  }
   var FONT_LOAD_TIMEOUT_MS = 3000;
   // ⌘-scroll units: WebKit's pixels per wheel line, and a page's worth.
   var WHEEL_LINE_PIXELS = 40;
@@ -477,9 +486,12 @@
         state.textSent();
         break;
       }
-      case 'setOptions':
-        ed.updateOptions(p || {});
+      case 'setOptions': {
+        var opts = Object.assign({}, p || {});
+        if ('fontFamily' in opts) opts.fontFamily = fontFamilyCSS(opts.fontFamily);
+        ed.updateOptions(opts);
         break;
+      }
       case 'runMark':
         // p: { id, version, range: LSP range | null (whole text), highlight }
         startRunMark(ed, p);
@@ -809,6 +821,9 @@
         wordWrap: ed.getOption(O.wordWrap),
         tabSize: model.getOptions().tabSize,
         fontSize: ed.getOption(O.fontSize),
+        fontFamily: ed.getOption(O.fontFamily),
+        // The family list the text is drawn with, as the page styled it.
+        textFontFamily: getComputedStyle(ed.getDomNode().querySelector('.view-lines')).fontFamily,
         suggestDelay: ed.getOption(O.quickSuggestionsDelay),
         suggestInCode: ed.getOption(O.quickSuggestions).other,
         uri: model.uri.toString(true),
