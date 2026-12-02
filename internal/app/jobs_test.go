@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/bq"
 )
 
@@ -145,5 +147,73 @@ func TestJobSectionsNil(t *testing.T) {
 
 	if got := JobRowFromJob(nil); got != (JobRow{}) {
 		t.Errorf("JobRowFromJob(nil) = %+v, want zero", got)
+	}
+}
+
+// sectionValue finds key's value in secs.
+func sectionValue(secs []Section, key string) (string, bool) {
+	for _, s := range secs {
+		for _, r := range s.Rows {
+			if r.Key == key {
+				return r.Value, true
+			}
+		}
+	}
+
+	return "", false
+}
+
+func TestJobSectionsStatementDetails(t *testing.T) {
+	orders := &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "t"}
+	cases := []struct {
+		name string
+		q    *bigquery.JobStatistics2
+		want map[string]string // "" marks a key that must be absent
+	}{
+		{
+			"ctas",
+			&bigquery.JobStatistics2{StatementType: "CREATE_TABLE_AS_SELECT", DdlOperationPerformed: "CREATE", DdlTargetTable: orders},
+			map[string]string{"DDL operation": "Created", "DDL target": "p.d.t", "Renamed to": "", "Rows inserted": ""},
+		},
+		{
+			"merge",
+			&bigquery.JobStatistics2{
+				StatementType: "MERGE", NumDmlAffectedRows: 1207,
+				DmlStats: &bigquery.DmlStatistics{InsertedRowCount: 1204, UpdatedRowCount: 3},
+			},
+			map[string]string{"Rows inserted": "1,204", "Rows updated": "3", "Rows deleted": "0", "Rows affected": "1,207", "DDL operation": ""},
+		},
+		{
+			"rename",
+			&bigquery.JobStatistics2{
+				StatementType: "ALTER_TABLE", DdlTargetTable: orders,
+				DdlDestinationTable: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "u"},
+			},
+			map[string]string{"DDL target": "p.d.t", "Renamed to": "p.d.u"},
+		},
+		{
+			"select",
+			&bigquery.JobStatistics2{StatementType: "SELECT", TotalBytesProcessed: 5},
+			map[string]string{"DDL operation": "", "DDL target": "", "Renamed to": "", "Rows inserted": "", "Rows updated": ""},
+		},
+	}
+
+	for _, c := range cases {
+		job := &bigquery.Job{
+			JobReference: &bigquery.JobReference{ProjectId: "p", JobId: "j", Location: "US"},
+			Statistics:   &bigquery.JobStatistics{Query: c.q},
+		}
+		secs := testFmt.JobSections(job)
+
+		for key, want := range c.want {
+			got, ok := sectionValue(secs, key)
+			if want == "" && ok {
+				t.Errorf("%s: %q = %q, want absent", c.name, key, got)
+			}
+
+			if want != "" && got != want {
+				t.Errorf("%s: %q = %q (%v), want %q", c.name, key, got, ok, want)
+			}
+		}
 	}
 }

@@ -186,6 +186,10 @@ func (f Formatter) jobInfo(j *bigquery.Job, row JobRow) Section {
 	info.add("Job type", row.Type)
 	info.add("Statement", row.Statement)
 
+	if st := j.Statistics; st != nil && st.Query != nil {
+		info.add("DDL operation", DDLOperationText(st.Query.DdlOperationPerformed))
+	}
+
 	if st := j.Statistics; st != nil {
 		info.add("Created", f.Millis(st.CreationTime))
 		info.add("Started", f.Millis(st.StartTime))
@@ -245,6 +249,12 @@ func (f Formatter) jobStats(j *bigquery.Job) Section {
 				stats.add(c.k, Count(uint64(c.v)))
 			}
 		}
+
+		if q.DmlStats != nil {
+			for _, c := range DMLCounts(q.StatementType, q.DmlStats, 0) {
+				stats.add("Rows "+c.Verb, CountInt(c.Rows))
+			}
+		}
 	}
 
 	if st.TotalSlotMs > 0 {
@@ -265,6 +275,14 @@ func jobTables(j *bigquery.Job) Section {
 	}
 
 	if st := j.Statistics; st != nil && st.Query != nil {
+		q := *st.Query
+		q.DdlDestinationTable = nil // the target before a rename
+		tables.mono("DDL target", DDLTargetText(&q))
+
+		if d := st.Query.DdlDestinationTable; d != nil {
+			tables.mono("Renamed to", d.ProjectId+"."+d.DatasetId+"."+d.TableId)
+		}
+
 		for _, t := range st.Query.ReferencedTables {
 			tables.mono("Referenced", t.ProjectId+"."+t.DatasetId+"."+t.TableId)
 		}
