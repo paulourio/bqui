@@ -219,7 +219,7 @@ Each step lands on its own with the gate (`make lint test`, both darwin targets)
 - **Status bar:** one per window. Its billing project field reads from `App`.
 - **Keyboard shortcuts:** ⌘N and ⌘T are bound in that item. This plan only makes ⌘N open a window.
 - **Run Again:** a library match opens in the current window, which takes ownership if another window shows it.
-- **Destination and Reference Tables:** per window, because they follow the window's query.
+- **Destination and Referenced Tables:** per window, because they follow the window's query.
 - **Compose (M17) and ghost text (M18):** the Compose box belongs to one window's editor and works only in the query's owner. The `acp.Supervisor` that runs the CLI and the Kiro client are app-wide, and one window closing cancels only its own requests.
 - **Snapshots:** keyed by query file, so they do not depend on the window.
 

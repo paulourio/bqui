@@ -690,7 +690,7 @@ What had shipped, and where it differed from the plan below:
 
 ### M16 — Job browser
 
-**Status: done, and the tree node is replaced (2026-11-29).** The Job History node left the Workbooks tree for the Destination Tables and Reference Tables groups (see the polish backlog). Past jobs are in History's My jobs scope, whose menu now has Open SQL (the read-only job document), Save to Workbook and Copy SQL. `app.JobTooltip` went with the node. What shipped:
+**Status: done, and the tree node is replaced (2026-11-29).** The Job History node left the Workbooks tree for the Destination Tables and Referenced Tables groups (see the polish backlog). Past jobs are in History's My jobs scope, whose menu now has Open SQL (the read-only job document), Save to Workbook and Copy SQL. `app.JobTooltip` went with the node. What shipped:
 - **Job History in the Workbooks tree:** your own jobs in the billing project, newest first, one page at a time, with a "Load older jobs…" row. Rows show a state icon, and the tree filter applies.
   - The list refreshes when the billing project changes and after each run while the Workbooks tab is showing.
 - **Hover:** `app.JobTooltip` shows the first 10 lines of SQL, then state, created time, duration, bytes processed or "cached", statement type, project, location and job ID, plus the error if there is one.
@@ -782,7 +782,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`. A first reading on the M4, provisional until a clean rerun, is in "Inspector round 2 (2026-12-01)": the colored tier grows with the square of the size.
 - **Mac Mini gates on master** (inspector round 2 was merged without them): **done** on `56966af`, which contains it: `make vm-test` 33/33, `make vm-restore`, and the full `make vm-smoke` 445/446, the one failure being `editor-console` (see Known issues).
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
-- **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Reference Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
+- **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Referenced Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
 
 ### Known issues
 - At a large `[ui.appearance] font_size` the sidebar's Explorer and Workbooks switch clips its titles: its segments have fixed widths, so it needs a wider sidebar (documented in settings.md).
@@ -1192,7 +1192,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - Maybe later: Copy Formatted and Export Formatted, which would copy or export the text the grid shows.
   - Timing: allocations per formatted cell are 13–39 for the numeric formats (`go test -bench FormatterText ./internal/colstyle`). In the test VM a 48-line, 12-column viewport with every column formatted drew in 1.12× the raw time. Wall-clock numbers on Apple silicon are still owed: `go test -run x -bench Formatter -count 10 ./internal/colstyle` on a pinned idle P-core.
 - **Background colour scales for result columns** (requested 2026-11-29; done 2026-11-30 on branch `rv/columns`): the column-title menu gains Background ›, with None and two scales for numeric columns, array leaves included. Both colour cells on the theme's green–yellow–red stops:
-- **Rename "Reference Tables" to "Referenced Tables"** (requested 2026-11-29): the Workbooks panel's group of tables the open query reads. The label is in `internal/app/doctables.go:275`; the tests and smoke checks that match it (`internal/app/doctables_test.go`, `internal/ui/doctables_darwin_test.go`, `internal/smoke/doctables_darwin.go`) and the roadmap's own mentions change with it.
+- **Rename "Reference Tables" to "Referenced Tables"** (requested 2026-11-29): **Done** (2026-12-02). The Workbooks panel's group of tables the open query reads. The label is in `internal/app/doctables.go:275`; the tests and smoke checks that match it (`internal/app/doctables_test.go`, `internal/ui/doctables_darwin_test.go`, `internal/smoke/doctables_darwin.go`) and the roadmap's own mentions change with it.
 - **More space between settings** (requested 2026-11-29): the Settings window's rows sit too close together. The gap between rows is the list's 8 pt `setIntercellSpacing:` (`internal/appkit/settings_darwin.go:116`); a row's own parts (title, description, control) are 4 pt apart (`LeadingStack(4, …)` in `newRow`, `internal/ui/settings_darwin.go`). Try about 16 pt between rows, keeping the inner spacing, and check it in a VM screenshot.
 - **Zoom the inspector** (requested 2026-11-29): the inspector's row view zooms like the grids, both as a table (the row's values) and as JSON, with ⌘+, ⌘−, ⌘0 and ⌘-scroll while it has focus. It is the first part of the inspector to leave the fixed font sizes noted above.
   - It follows the focused-pane rule: the inspector keeps its own zoom level, saved and restored with the GUI state and reset by Reset Layout.
@@ -1272,7 +1272,7 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
   - The copy shares the run (`app.Run.Share`, see [multiple-windows.md](multiple-windows.md#runs-and-spill-files)): it opens with no network call and keeps loading rows on demand. Later runs, tabs, scrolling, chart picks, column widths and zoom in either window leave the other alone. Column style and chart edits in a copy are not saved.
   - One copy per run: opening the same run again brings its window to the front. At most 8 results windows are open; they are not restored at launch, and closing the last editor window closes them.
   - While a results window is key, editor commands (Run, Save, Format and the rest) are disabled, zoom acts on the copy, and app commands (Settings, New Window) work as usual.
-- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Reference Tables**. **Done** (see "Document tables" above).
+- **Replace Job History in the Workbooks tree:** swap the M16 node for two groups, **Destination Tables** and **Referenced Tables**. **Done** (see "Document tables" above).
   - Each is a project › dataset › table tree, with the same actions as the explorer.
   - Both groups list only the tables of the query shown in the editor, and change when another query is opened (decided 2026-11-28).
   - Past jobs stay reachable only through the History tab in the bottom pane (decided 2026-11-28).
