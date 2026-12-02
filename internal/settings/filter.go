@@ -60,6 +60,7 @@ var sections = []struct{ key, title string }{
 	{"format", "Format"},
 	{"lint", "Lint"},
 	{"cost", "Cost"},
+	{"ui.labels", "Labels"}, // shown with the label tables below
 	{"labels", "Labels"},
 	{"billing_labels", "Labels"},
 	{"", "File"},

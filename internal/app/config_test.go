@@ -60,11 +60,14 @@ func TestApplyConfigLabelsAndLimit(t *testing.T) {
 		"[labels]\nanalysis = \"{folder}\"\n[cost]\nmax_bytes_billed = \"50 GB\"\n")
 
 	req := bq.QueryRequest{Project: "acme-prod", MaxBytesBilled: 20e9}
-	if err := ApplyConfig(cfg, &req); err != nil {
+	if err := ApplyConfig(cfg, &req, "Q4 Revenue"); err != nil {
 		t.Fatal(err)
 	}
 
-	want := map[string]string{"owner": "pat", "cost_center": "cc-1", "analysis": "q4"}
+	want := map[string]string{
+		"owner": "pat", "cost_center": "cc-1", "analysis": "q4",
+		LabelRunBy: RunByBqui, LabelWorkbook: "q4_revenue",
+	}
 	if !reflect.DeepEqual(req.Labels, want) {
 		t.Fatalf("labels = %v, want %v", req.Labels, want)
 	}
@@ -74,7 +77,7 @@ func TestApplyConfigLabelsAndLimit(t *testing.T) {
 	}
 
 	dev := bq.QueryRequest{Project: "acme-dev"}
-	if err := ApplyConfig(cfg, &dev); err != nil {
+	if err := ApplyConfig(cfg, &dev, ""); err != nil {
 		t.Fatal(err)
 	}
 

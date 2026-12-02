@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -121,7 +122,7 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 
 	started := time.Now()
 
-	defer func() { f.record(job, req.SQL, started, res, err) }()
+	defer func() { f.record(job, req, started, res, err) }()
 
 	if req.OnJob != nil {
 		req.OnJob(job)
@@ -521,13 +522,18 @@ func appendFakeNumeric(dst []byte, cents int64) []byte {
 // fakeUser is the account the fake backend runs as.
 const fakeUser = "you@example.com"
 
-// record stores a finished fake job for ListJobs/GetJob.
-func (f *FakeBackend) record(ref bq.JobRef, sql string, started time.Time, res *bq.QueryResult, err error) {
+// record stores a finished fake job for ListJobs/GetJob, with the
+// request's SQL and labels.
+func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Time, res *bq.QueryResult, err error) {
+	sql := req.SQL
 	j := &bigquery.Job{
-		JobReference:  &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
-		UserEmail:     fakeUser,
-		Configuration: &bigquery.JobConfiguration{JobType: "QUERY", Query: &bigquery.JobConfigurationQuery{Query: sql, Priority: "INTERACTIVE"}},
-		Status:        &bigquery.JobStatus{State: "DONE"},
+		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
+		UserEmail:    fakeUser,
+		Configuration: &bigquery.JobConfiguration{
+			JobType: "QUERY", Labels: maps.Clone(req.Labels),
+			Query: &bigquery.JobConfigurationQuery{Query: sql, Priority: "INTERACTIVE"},
+		},
+		Status: &bigquery.JobStatus{State: "DONE"},
 		Statistics: &bigquery.JobStatistics{
 			CreationTime: started.UnixMilli(), StartTime: started.UnixMilli(), EndTime: time.Now().UnixMilli(),
 			Query: &bigquery.JobStatistics2{},

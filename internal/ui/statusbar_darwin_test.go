@@ -136,7 +136,7 @@ func TestShellProblemKeepsRunBanner(t *testing.T) {
 
 	var r *app.Run
 
-	onMain(t, func() { r = s.startRun("SELEC broken", nil) })
+	onMain(t, func() { r = s.startRun("SELEC broken", nil, "") })
 
 	if r == nil {
 		t.Fatal("the run did not start")

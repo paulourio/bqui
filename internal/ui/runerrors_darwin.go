@@ -32,7 +32,7 @@ type editorRun struct {
 func (s *Shell) runFromEditor(req RunRequest) {
 	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed}
 
-	run := s.startRun(req.SQL, mark)
+	run := s.startRun(req.SQL, mark, s.Workspace.DocPath())
 	if run == nil {
 		return
 	}
@@ -52,8 +52,10 @@ func (s *Shell) runFromEditor(req RunRequest) {
 }
 
 // startRun runs sql in the billing project and shows its results; mark,
-// if set, becomes the editor run. It returns nil when nothing ran.
-func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
+// if set, becomes the editor run. The configuration and workbook label
+// are those of the query file at path (applyConfigOf). It returns nil
+// when nothing ran.
+func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 	var origin app.RunOrigin
 	if mark != nil {
 		origin = mark.origin
@@ -81,7 +83,7 @@ func (s *Shell) startRun(sql string, mark *editorRun) *app.Run {
 	req := bq.QueryRequest{SQL: sql, Project: s.settings.BillingProject, MaxInlineRows: firstPageRows, RequireJob: true}
 	app.ApplyPreferences(s.settings.Prefs, &req)
 
-	if err := s.applyConfig(&req); err != nil {
+	if err := s.applyConfigOf(&req, path); err != nil {
 		s.problem(app.Problem{Title: "Could not apply the bqlang settings", Detail: err.Error(), Warning: true})
 
 		return nil

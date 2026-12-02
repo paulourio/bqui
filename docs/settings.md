@@ -142,6 +142,43 @@ cancelled after 10 seconds. LIMIT does not reduce what a view's query
 reads, so the Preview tab first shows a dry-run estimate of the scan,
 which costs nothing.
 
+## `[ui.labels]`
+
+<!-- generated: ui.labels -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `automatic` | `true` or `false` | `true` | Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. A label you set with either key keeps your value. |
+<!-- end generated -->
+
+```toml
+[ui.labels]
+automatic = true
+```
+
+With `automatic` on, bqui adds two labels to each job it runs, on top of
+the `[labels]` and `[billing_labels]` of the configuration:
+
+| Label | Value |
+|---|---|
+| `run-by` | `bqui` |
+| `bqui-workbook` | The workbook of the query that ran |
+
+A query that is not in a workbook, such as a job opened from Job History
+or a table or view preview, gets `run-by` alone. The Workbooks tree's
+Run labels the job with the workbook of the query it runs, which need not
+be the open one. BigQuery accepts only lowercase letters, digits,
+underscores and dashes in a label value, at most 63 characters, so
+`bqui-workbook` holds the name in lowercase, with a dot as `-`, any other
+character as `_`, and only the first 63 characters: the workbook
+`Q4 Revenue` gives `q4_revenue`. Previews also carry `bqui-op` and
+`bqui-object`.
+
+A label you set with either key keeps your value, so `run-by = "airflow"`
+under `[labels]` wins over `bqui`. BigQuery takes at most 64 labels on one
+job: when yours fill them, bqui leaves its own out, `bqui-workbook` first.
+In the Settings window, the switch sits in the Labels section of the User
+tab.
+
 ## `[ui.snapshots]`
 
 <!-- generated: ui.snapshots -->
