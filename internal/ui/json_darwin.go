@@ -148,7 +148,9 @@ func (p *JSONPane) syncStatus() {
 		note = jsonBeforeRun
 	}
 
-	if p.runText != "" {
+	// A finished run with no rows keeps the note (a statement's "returns
+	// no rows"); a running, failed or cancelled one shows its status.
+	if p.runText != "" && p.runState != app.RunDone {
 		note = p.runText
 	}
 
@@ -161,7 +163,7 @@ func (p *JSONPane) syncStatus() {
 // the rows, "" for none (smoke checks).
 func (p *JSONPane) StatusText() string {
 	switch {
-	case p.grid == nil && p.runText != "":
+	case p.grid == nil && p.runText != "" && p.runState != app.RunDone:
 		return objc.GoString(objc.Msg(p.note, "stringValue"))
 	case !objc.Send[bool](p.statusBox, "isHidden"):
 		return objc.GoString(objc.Msg(p.status, "stringValue"))
@@ -194,7 +196,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 	}
 
 	p.idleNote = note
-	if p.runText == "" && appkit.StringValue(p.note) != note {
+	if (p.runText == "" || p.runState == app.RunDone) && appkit.StringValue(p.note) != note {
 		appkit.SetString(p.note, note)
 	}
 
