@@ -433,6 +433,7 @@ func (w *ResultsWindow) Close() {
 	}
 
 	w.closed = true
+	w.run = nil
 	w.panes.closePanes()
 
 	for _, c := range w.themeColors {

@@ -110,5 +110,8 @@ func (v *runPanes) setGridFont(family string, size float64) {
 // closed).
 func (v *runPanes) closePanes() {
 	v.Results.Reset()
+	v.JSON.Update(app.RunSnapshot{})
+	v.Plan.SetPlan(nil)
+	v.Graph.SetPlan(nil)
 	v.Chart.Close()
 }
