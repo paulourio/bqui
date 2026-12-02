@@ -151,6 +151,10 @@ func configFlow(s *ui.Shell, dir string) configResult {
 		return r
 	}
 
+	// bqpls keeps a document's configuration until told it changed; the
+	// app tells it when it comes to the front (bqpls/reloadConfig).
+	onMain(s.ApplyUserSettings)
+
 	sqlIs := func(want string) func() bool {
 		return func() bool { return s.Workspace.Tab().SQL == want }
 	}
