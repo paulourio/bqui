@@ -17,6 +17,12 @@ VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $
 # Host-side lock shared by all worktrees: smoke and screen runs take the
 # whole test Mac (timing limits, pkill, full-screen capture), so they run one at a time.
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
+# Test Macs that vm-smoke and vm-restore may use, as ssh destinations. Each
+# run takes the first free one (tools/vmslot.sh), so runs on different
+# slots go in parallel. Extra slots are macOS guests on the Mini, set from
+# the environment, for example VM_SLOTS='owl@mac.home.arpa bqui-vm1'.
+# vm-profile, vm-screen, vm-run and vm-test use VM_HOST only.
+VM_SLOTS  ?= $(VM_HOST)
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 # Recipes delete paths under DIST (here) and VM_DIR (the VM home), and both
@@ -104,9 +110,14 @@ release-%: build-darwin-%
 		-zip $(DIST)/bqui-$(VERSION)-darwin-$*.zip
 
 # Copy the arm64 bundle to the test Mac.
-vm-deploy: bundle-arm64
-	$(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"'
+VM_COPY = $(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"' && \
 	scp -q -P $(VM_PORT) -r $(DIST)/darwin-arm64/bqui.app $(VM_HOST):$(VM_DIR)/
+vm-deploy: bundle-arm64
+	$(VM_COPY)
+
+# Run make targets $(1) on the first free test Mac in VM_SLOTS, which the
+# bundle is copied to first.
+VM_SLOT_RUN = tools/vmslot.sh '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory $(1)
 
 # Launch the app in the VM's GUI session.
 vm-run: vm-deploy
@@ -114,9 +125,8 @@ vm-run: vm-deploy
 
 # Run the offscreen smoke test in the VM and fetch screenshots + report.
 # vm-smoke runs every flow: for a finished feature and before a merge.
-vm-smoke: vm-deploy
-	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
-	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-smoke-locked
+vm-smoke: bundle-arm64
+	$(call VM_SLOT_RUN,vm-smoke-locked)
 
 # vm-smoke-quick leaves out the flows marked slow in
 # internal/smoke/steps_darwin.go, for runs while a feature is in progress.
@@ -147,6 +157,7 @@ VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate cal
 VM_SMOKE_ENV ?=
 
 vm-smoke-locked:
+	$(VM_COPY)
 	rm -rf -- '$(DIST)/smoke-vm'
 	$(SSH) 'rm -rf -- "$(VM_DIR)/smoke" && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
@@ -162,11 +173,11 @@ vm-smoke-locked:
 # Relaunch test: set up a layout and quit (save), relaunch on that state
 # and check it came back (check), then relaunch after a simulated crash at
 # launch (safe). Each phase is a separate app process.
-vm-restore: vm-deploy
-	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
-	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-restore-locked
+vm-restore: bundle-arm64
+	$(call VM_SLOT_RUN,vm-restore-locked)
 
 vm-restore-locked:
+	$(VM_COPY)
 	rm -rf -- '$(DIST)/restore-vm'
 	$(SSH) 'rm -rf -- "$(VM_DIR)/restore" && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
