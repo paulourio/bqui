@@ -9,7 +9,7 @@ import (
 )
 
 // TextView is read-only, selectable monospaced text that wraps to its
-// width in a vertical scroller (NSTextView on TextKit 2), or scrolls both
+// width in a vertical scroller (NSTextView on TextKit 1), or scrolls both
 // ways after DisableWrapping. Copy and Select All work through the Edit
 // menu while it is first responder.
 type TextView struct {
@@ -72,9 +72,37 @@ func readOnlyTextMenu() objc.ID {
 }
 
 // NewTextView returns an empty text view; add t.Scroll to a parent.
+//
+// The view is on TextKit 1. On TextKit 2 (NSTextView's default since
+// macOS 13) setting indented JSON cost about 1.3 ms per KiB with colors
+// and 0.8 ms per KiB without on an M4, so a 1 MiB row blocked the main
+// thread for over a second. TextKit 1 takes about 0.06 ms per KiB with
+// colors and 0.003 ms per KiB without (TestSpansCostProbe).
 func NewTextView() *TextView {
-	sv := objc.Msg(objc.Cls("NSTextView"), "scrollableTextView")
-	tv := objc.Msg(sv, "documentView")
+	sv := objc.Msg(objc.Msg(objc.Cls("NSScrollView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100))
+	objc.Msg(sv, "setHasVerticalScroller:", true)
+
+	// Apple's recipe for a text view in a scroll view ("Putting an
+	// NSTextView Object in an NSScrollView"), with TextKit 1 chosen at
+	// init, before anything can ask for a TextKit 2 layout manager.
+	size := objc.Send[Size](sv, "contentSize")
+	tv := objc.Msg(objc.Msg(objc.Cls("NSTextView"), "alloc"), "initUsingTextLayoutManager:", false)
+	objc.Msg(tv, "setFrame:", MakeRect(0, 0, size.Width, size.Height))
+	objc.Msg(tv, "setMinSize:", Size{Width: 0, Height: size.Height})
+	objc.Msg(tv, "setMaxSize:", Size{Width: noWrapSize, Height: noWrapSize})
+	objc.Msg(tv, "setVerticallyResizable:", true)
+	objc.Msg(tv, "setHorizontallyResizable:", false)
+	objc.Msg(tv, "setAutoresizingMask:", autoresizeWidth)
+
+	container := objc.Msg(tv, "textContainer")
+	objc.Msg(container, "setContainerSize:", Size{Width: size.Width, Height: noWrapSize})
+	objc.Msg(container, "setWidthTracksTextView:", true)
+	objc.Msg(sv, "setDocumentView:", tv)
+	objc.Release(tv) // the scroll view holds it
+
+	// Lay out only what is drawn: with contiguous layout, scrolling to
+	// the end of 1 MiB of JSON laid out all of it (645 ms on an M4).
+	objc.Msg(objc.Msg(tv, "layoutManager"), "setAllowsNonContiguousLayout:", true)
 
 	objc.Msg(tv, "setEditable:", false)
 	objc.Msg(tv, "setSelectable:", true)
@@ -87,8 +115,9 @@ func NewTextView() *TextView {
 	objc.Msg(sv, "setDrawsBackground:", false)
 	objc.Msg(sv, "setAutohidesScrollers:", true)
 
-	// Retained for the life of the app, like the panes that hold it.
-	return &TextView{Scroll: objc.Retain(sv), View: tv}
+	// Kept for the life of the app, like the panes that hold it (sv is
+	// already owned: it came from alloc).
+	return &TextView{Scroll: sv, View: tv}
 }
 
 func monoTextFont() objc.ID {

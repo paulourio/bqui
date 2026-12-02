@@ -424,8 +424,11 @@ func (r *rowInspector) showRowJSON(v app.RowJSON, req *rowJSONReq) {
 // rowJSONSpans colors v by the JSON view's theme colors. Plain text, too
 // large to color, follows its note; a row too large to show is only the
 // note. The note is secondary text at the top, where it is seen, broken
-// into lines at noteColumns.
+// into lines at noteColumns. The note after a cut line is secondary text
+// too, as in the JSON view.
 func (r *rowInspector) rowJSONSpans(v app.RowJSON) []appkit.Span {
+	secondary := appkit.SystemColor("secondaryLabelColor")
+
 	if v.Spans == nil {
 		var out []appkit.Span
 
@@ -435,11 +438,17 @@ func (r *rowInspector) rowJSONSpans(v app.RowJSON) []appkit.Span {
 				note += "\n\n"
 			}
 
-			out = append(out, appkit.Span{Text: note, Color: appkit.SystemColor("secondaryLabelColor")})
+			out = append(out, appkit.Span{Text: note, Color: secondary})
 		}
 
-		if v.Text != "" {
-			out = append(out, appkit.Span{Text: v.Text})
+		at := 0
+		for _, c := range v.Cuts {
+			out = append(out, appkit.Span{Text: v.Text[at:c.Start]}, appkit.Span{Text: v.Text[c.Start:c.End], Color: secondary})
+			at = c.End
+		}
+
+		if at < len(v.Text) {
+			out = append(out, appkit.Span{Text: v.Text[at:]})
 		}
 
 		return out
@@ -451,8 +460,15 @@ func (r *rowInspector) rowJSONSpans(v app.RowJSON) []appkit.Span {
 	}
 
 	out := make([]appkit.Span, 0, len(v.Spans))
+	cuts := v.Cuts
+
 	for _, sp := range v.Spans {
-		out = append(out, appkit.Span{Text: v.Text[sp.Start:sp.End], Color: colors[sp.Kind]})
+		color := colors[sp.Kind]
+		if len(cuts) > 0 && sp.Start == cuts[0].Start {
+			color, cuts = secondary, cuts[1:]
+		}
+
+		out = append(out, appkit.Span{Text: v.Text[sp.Start:sp.End], Color: color})
 	}
 
 	return out

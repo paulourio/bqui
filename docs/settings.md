@@ -102,9 +102,11 @@ when its width or font changes; its copy button copies the row as it is
 laid out there. Copy Row as JSON copies one line and ignores the key.
 Containers that fit the width stay on one line, long arrays pack into
 columns, and arrays of similar objects become tables. The inspector does
-not wrap lines; it scrolls sideways. It shows
-a laid-out row with colors up to 64 KiB and as plain text up to 1 MiB;
-past that, a note gives the row's size and line count. The layout falls
+not wrap lines; it scrolls sideways, and a line over 4,096 characters
+shows that many, then how many more there are. It shows a laid-out row
+up to 8 MiB, with colors while the row has at most 100,000 keys and
+values and as plain text past that; over 8 MiB, a note gives the row's
+size and line count. The layout falls
 back to compact JSON for a row over 8 MiB, or for one whose layout would
 exceed 16 times its compact size plus 1 MiB, and the log names the
 limit.

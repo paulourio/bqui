@@ -42,3 +42,27 @@ func TestJSONSpans(t *testing.T) {
 		t.Errorf("truncated = %+v", sp)
 	}
 }
+
+// CountJSONValues counts the spans JSONSpans colors, on valid, cut and
+// invalid input.
+func TestCountJSONValues(t *testing.T) {
+	for _, s := range []string{
+		"",
+		`{"id":"7","n":-1.5e3,"ok":true,"x":null,"s":"a\"b:","arr":[1, false]} …`,
+		`{"cut": "abc`,
+		"[1, 2, 3,\n  4]",
+		`}}{{ nope :: "x`,
+	} {
+		want := 0
+
+		for _, sp := range JSONSpans(s) {
+			if sp.Kind != JSONPunct {
+				want++
+			}
+		}
+
+		if got := CountJSONValues(s); got != want || s != "" && want == 0 && s[0] == '{' {
+			t.Errorf("CountJSONValues(%q) = %d, want %d", s, got, want)
+		}
+	}
+}

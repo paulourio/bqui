@@ -134,11 +134,21 @@ func TestInspectorRowJSONOffMain(t *testing.T) {
 	})
 }
 
-// Between the color and plain bounds the row shows as plain text after
-// its note.
+// rowOfNumbers returns a row of one repeated INT64 field of n numbers,
+// n+1 keys and values to color.
+func rowOfNumbers(n int) ([]results.Field, []any) {
+	items := make([]any, n)
+	for i := range items {
+		items[i] = int64(i % 10)
+	}
+
+	return []results.Field{{Name: "n", Type: results.TypeInt64, Repeated: true}}, []any{items}
+}
+
+// Past app.RowJSONColorRuns keys and values the row shows as plain text
+// after its note.
 func TestInspectorRowJSONPlainTier(t *testing.T) {
-	fields := []results.Field{{Name: "s", Type: results.TypeString}}
-	row := []any{strings.Repeat("a", app.RowJSONColorBytes)}
+	fields, row := rowOfNumbers(app.RowJSONColorRuns)
 	want := string(results.IndentRowJSON(fields, row, results.DefaultColumns))
 
 	var p *InspectorPane
@@ -161,6 +171,73 @@ func TestInspectorRowJSONPlainTier(t *testing.T) {
 			t.Errorf("view shows %.80q", got)
 		}
 	})
+}
+
+// A line over app.JSONLineRunes is cut and followed by its note in the
+// secondary color, colored or plain; the text before the note keeps its
+// own color. The control is a row with no long line.
+func TestInspectorRowJSONLineCut(t *testing.T) {
+	long := strings.Repeat("a", 2*app.JSONLineRunes)
+	note := app.LineCutNote(int64(len(`  "s": "`) + len(long) + len(`",`) - app.JSONLineRunes))
+
+	colored := []results.Field{{Name: "s", Type: results.TypeString}, {Name: "k", Type: results.TypeBool}}
+	numbers, items := rowOfNumbers(app.RowJSONColorRuns)
+	plain := append([]results.Field{{Name: "s", Type: results.TypeString}}, numbers...)
+
+	cases := []struct {
+		name   string
+		fields []results.Field
+		row    []any
+		cut    bool
+		color  bool
+	}{
+		{"colored", colored, []any{long, true}, true, true},
+		{"plain", plain, []any{long, items[0]}, true, false},
+		{"control", colored, []any{"short", true}, false, true},
+	}
+
+	var p *InspectorPane
+
+	onMain(t, func() {
+		p = newInspectorPane(nil, &app.FakeBackend{})
+		keepView(p.View)
+	})
+
+	for _, c := range cases {
+		onMain(t, func() { p.ShowRowJSON(c.fields, c.row, 0) })
+		waitMain(t, c.name+" row JSON", func() bool {
+			return p.ShowsRowJSON() && strings.Contains(p.RowJSONView().String(), `"s"`) &&
+				strings.Contains(p.RowJSONView().String(), "short") == !c.cut
+		})
+
+		onMain(t, func() {
+			shown := p.RowJSONView().String()
+
+			i := strings.Index(shown, note)
+			if c.cut != (i >= 0) || (p.RowJSONNote() == "") != c.color {
+				t.Fatalf("%s: note at %d, tier note %q, view %.120q", c.name, i, p.RowJSONNote(), shown)
+			}
+
+			if !c.cut {
+				return
+			}
+
+			// The text is ASCII up to the note, so its byte index is its
+			// UTF-16 index.
+			secondary := appkit.SystemColor("secondaryLabelColor")
+			if got := p.RowJSONView().ColorAt(i); !objc.Send[bool](got, "isEqual:", secondary) {
+				t.Errorf("%s: note color %v, want secondaryLabelColor", c.name, got)
+			}
+
+			if got := p.RowJSONView().ColorAt(i - 1); objc.Send[bool](got, "isEqual:", secondary) {
+				t.Errorf("%s: the cut string is in the note's color", c.name)
+			}
+
+			if line := shown[strings.LastIndexByte(shown[:i], '\n')+1 : i]; len(line) != app.JSONLineRunes {
+				t.Errorf("%s: the cut line keeps %d characters", c.name, len(line))
+			}
+		})
+	}
 }
 
 // clearPasteboard puts a marker on the pasteboard, so a test can tell

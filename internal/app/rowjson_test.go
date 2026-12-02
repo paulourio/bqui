@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -91,30 +92,44 @@ func rowOfIndent(n int) ([]results.Field, []any) {
 	return fields, []any{strings.Repeat("x", n-frame)}
 }
 
+// rowOfNumbers returns a row with one repeated INT64 field of n one-digit
+// numbers: n+1 colored keys and values, on lines of about testCols.
+func rowOfNumbers(n int) ([]results.Field, []any) {
+	fields := []results.Field{{Name: "n", Type: results.TypeInt64, Repeated: true}}
+
+	values := make([]any, n)
+	for i := range values {
+		values[i] = int64(i % 10)
+	}
+
+	return fields, []any{values}
+}
+
 func TestShownRowJSONTiers(t *testing.T) {
 	// Control at the color bound: colored, no note.
-	fields, row := rowOfIndent(RowJSONColorBytes)
+	fields, row := rowOfNumbers(RowJSONColorRuns - 1)
 
 	v := ShownRowJSON(fields, row, testCols)
-	if len(v.Text) != RowJSONColorBytes || v.Note != "" || v.Spans == nil {
+	if v.Note != "" || v.Spans == nil || v.Cuts != nil || results.CountJSONValues(v.Text) != RowJSONColorRuns {
 		t.Errorf("at the color bound: %d bytes, %d spans, note %q", len(v.Text), len(v.Spans), v.Note)
 	}
 
 	checkSpans(t, v)
 
-	// One byte over: whole, plain, with a note naming the bound.
-	fields, row = rowOfIndent(RowJSONColorBytes + 1)
+	// One value over: whole, plain, with a note naming the count and
+	// the bound.
+	fields, row = rowOfNumbers(RowJSONColorRuns)
 
 	v = ShownRowJSON(fields, row, testCols)
-	if len(v.Text) != RowJSONColorBytes+1 || v.Spans != nil || !strings.Contains(v.Note, "without colors") ||
-		!strings.Contains(v.Note, "64 KiB") {
+	if v.Text != string(results.IndentRowJSON(fields, row, testCols)) || v.Spans != nil ||
+		!strings.Contains(v.Note, "without colors") || !strings.Contains(v.Note, "100,001 keys and values, more than 100,000") {
 		t.Errorf("over the color bound: %d bytes, %d spans, note %q", len(v.Text), len(v.Spans), v.Note)
 	}
 
-	// Control at the plain bound: still shown.
+	// Control at the plain bound: still shown, its one long line cut.
 	fields, row = rowOfIndent(RowJSONPlainBytes)
-	if v = ShownRowJSON(fields, row, testCols); len(v.Text) != RowJSONPlainBytes {
-		t.Errorf("at the plain bound: %d bytes, note %q", len(v.Text), v.Note)
+	if v = ShownRowJSON(fields, row, testCols); v.Text == "" || v.Note != "" || len(v.Cuts) != 1 {
+		t.Errorf("at the plain bound: %d bytes, %d cuts, note %q", len(v.Text), len(v.Cuts), v.Note)
 	}
 
 	// One byte over: not shown; the note gives the size and line count
@@ -125,6 +140,101 @@ func TestShownRowJSONTiers(t *testing.T) {
 	if v.Text != "" || v.Spans != nil || !strings.Contains(v.Note, Bytes(RowJSONPlainBytes+1)) ||
 		!strings.Contains(v.Note, "(3 lines)") || !strings.Contains(v.Note, "copy button") {
 		t.Errorf("over the plain bound: %d bytes, note %q", len(v.Text), v.Note)
+	}
+}
+
+// rowWithLineOf returns a row whose second line, `  "s": "éé…é",`, is n runes,
+// most of them two-byte runes, and that line's prefix.
+func rowWithLineOf(n int) ([]results.Field, []any, string) {
+	fields := []results.Field{
+		{Name: "s", Type: results.TypeString},
+		{Name: "k", Type: results.TypeBool},
+	}
+	prefix := `  "s": "`
+
+	return fields, []any{strings.Repeat("é", n-len(prefix)-2), true}, prefix
+}
+
+func TestShownRowJSONLineCut(t *testing.T) {
+	// Control: a line of exactly JSONLineRunes runes is whole.
+	fields, row, _ := rowWithLineOf(JSONLineRunes)
+
+	v := ShownRowJSON(fields, row, testCols)
+	if lines := strings.Split(v.Text, "\n"); v.Cuts != nil || len(lines) != 4 || utf8.RuneCountInString(lines[1]) != JSONLineRunes {
+		t.Fatalf("at the line bound: %d cuts, lines %.60q", len(v.Cuts), lines)
+	}
+
+	// Three runes over: the line keeps JSONLineRunes runes, cutting the
+	// string before its last rune, quote and comma, then the note.
+	fields, row, prefix := rowWithLineOf(JSONLineRunes + 3)
+
+	v = ShownRowJSON(fields, row, testCols)
+	if len(v.Cuts) != 1 || v.Note != "" {
+		t.Fatalf("over the line bound: %d cuts, note %q", len(v.Cuts), v.Note)
+	}
+
+	lines := strings.Split(v.Text, "\n")
+	want := prefix + strings.Repeat("é", JSONLineRunes-len(prefix)) + LineCutNote(3)
+
+	if len(lines) != 4 || lines[1] != want || lines[2] != `  "k": true` {
+		t.Fatalf("lines %.60q", lines)
+	}
+
+	if c := v.Cuts[0]; v.Text[c.Start:c.End] != LineCutNote(3) {
+		t.Errorf("cut %+v is %q", c, v.Text[c.Start:c.End])
+	}
+
+	checkSpans(t, v)
+
+	// The cut string ends at its note, the note is one span, and the key
+	// on the next line is still a key.
+	kinds := make([]results.JSONKind, 0, len(v.Spans))
+	for _, sp := range v.Spans {
+		kinds = append(kinds, sp.Kind)
+	}
+
+	wantKinds := []results.JSONKind{
+		results.JSONPunct, results.JSONKey, results.JSONPunct, results.JSONString, results.JSONPunct,
+		results.JSONPunct, results.JSONKey, results.JSONPunct, results.JSONLiteral, results.JSONPunct,
+	}
+	if !slices.Equal(kinds, wantKinds) {
+		t.Errorf("kinds %v", kinds)
+	}
+
+	if sp := v.Spans[3]; sp.End != v.Cuts[0].Start {
+		t.Errorf("string span %+v, cut %+v", sp, v.Cuts[0])
+	}
+
+	if sp := v.Spans[4]; sp.Start != v.Cuts[0].Start || sp.End != v.Cuts[0].End {
+		t.Errorf("note span %+v, cut %+v", sp, v.Cuts[0])
+	}
+}
+
+func TestCutLongLines(t *testing.T) {
+	cases := []struct {
+		in, want string
+		cuts     int
+	}{
+		{"", "", 0},
+		{"abc", "abc", 0},
+		{"abcd", "abc" + LineCutNote(1), 1},
+		{"abcd\n", "abc" + LineCutNote(1) + "\n", 1},
+		{"abcdef\nab\nabcd", "abc" + LineCutNote(3) + "\nab\nabc" + LineCutNote(1), 2},
+		{"\n\nabc\n", "\n\nabc\n", 0},
+		{"ééééé", "ééé" + LineCutNote(2), 1},
+	}
+
+	for _, c := range cases {
+		got, cuts := cutLongLines([]byte(c.in), 3)
+		if got != c.want || len(cuts) != c.cuts {
+			t.Errorf("cutLongLines(%q) = %q, %d cuts; want %q, %d", c.in, got, len(cuts), c.want, c.cuts)
+		}
+
+		for _, r := range cuts {
+			if note := got[r.Start:r.End]; !strings.HasPrefix(note, "… ") || !strings.Contains(note, " more character") {
+				t.Errorf("cutLongLines(%q): cut %+v is %q", c.in, r, note)
+			}
+		}
 	}
 }
 
@@ -166,11 +276,11 @@ func TestShownRowJSONInvalidUTF8Tier(t *testing.T) {
 	value := `"` + strings.Repeat("\x95a", 30_000) + `"` // 60 KB, 120 KB once replaced
 
 	v := ShownRowJSON(fields, []any{value}, testCols)
-	if !utf8.ValidString(v.Text) || len(v.Text) <= RowJSONColorBytes || v.Spans != nil {
-		t.Errorf("%d bytes, valid %v, %d spans, note %q", len(v.Text), utf8.ValidString(v.Text), len(v.Spans), v.Note)
+	if !utf8.ValidString(v.Text) || v.Text == "" || len(v.Cuts) != 1 {
+		t.Errorf("%d bytes, valid %v, %d cuts, note %q", len(v.Text), utf8.ValidString(v.Text), len(v.Cuts), v.Note)
 	}
 
-	value = `"` + strings.Repeat("\x95a", 400_000) + `"` // 800 KB, 1.6 MB once replaced
+	value = `"` + strings.Repeat("\x95a", 2_500_000) + `"` // 5 MB, 10 MB once replaced
 	if v = ShownRowJSON(fields, []any{value}, testCols); v.Text != "" || !strings.Contains(v.Note, "too large") {
 		t.Errorf("%d bytes, note %q", len(v.Text), v.Note)
 	}

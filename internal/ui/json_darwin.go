@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	jsonLineRunes = 4096 // a line shows this many characters, then a note
+	jsonLineRunes = app.JSONLineRunes // a line shows this many characters, then a note
 	jsonMinWidth  = 600.0
 	jsonColMinW   = 200.0
 	// jsonOtherEm bounds the width of a non-ASCII rune in the mono cell

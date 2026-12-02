@@ -9,6 +9,29 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// NewTextView is on TextKit 1 with non-contiguous layout: TextKit 2 took
+// over a second for 1 MiB of JSON, and contiguous layout 645 ms to scroll
+// to its end (TestSpansCostProbe). The control is NSTextView's default.
+func TestTextViewTextKit1(t *testing.T) {
+	onMain(t, func() {
+		tv := NewTextView()
+		defer objc.Release(tv.Scroll)
+
+		if objc.Msg(tv.View, "textLayoutManager") != objc.Nil {
+			t.Error("NewTextView is on TextKit 2")
+		}
+
+		if !objc.Send[bool](objc.Msg(tv.View, "layoutManager"), "allowsNonContiguousLayout") {
+			t.Error("NewTextView lays out contiguously")
+		}
+
+		control := objc.Msg(objc.Msg(objc.Cls("NSTextView"), "scrollableTextView"), "documentView")
+		if objc.Msg(control, "textLayoutManager") == objc.Nil {
+			t.Error("control: NSTextView's default is not TextKit 2, so this test checks nothing")
+		}
+	})
+}
+
 func TestTextViewSetSpans(t *testing.T) {
 	onMain(t, func() {
 		red := objc.Retain(RGB(0.8, 0.1, 0.1, 1))
