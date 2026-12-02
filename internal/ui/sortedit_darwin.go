@@ -41,14 +41,20 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 		}
 	}
 
-	if s.sortEdits.busy { // edit on the text the pending one leaves
-		s.sortEdits.next = func() { s.editQueryForSort(col, desc, onServer) }
-
+	er, cur := s.editorRun, s.Results.Current()
+	if er == nil || cur == nil || er.id != cur.Snapshot().ID || !er.placed || er.sql == "" {
 		return
 	}
 
-	er, cur := s.editorRun, s.Results.Current()
-	if er == nil || cur == nil || er.id != cur.Snapshot().ID || !er.placed || er.sql == "" {
+	// Edit on the text the pending edit leaves, and only for this run: a
+	// new run, or Server Order (cancelSortEdit), drops the waiting sort.
+	if s.sortEdits.busy {
+		s.sortEdits.next = func() {
+			if s.editorRun == er {
+				s.editQueryForSort(col, desc, onServer)
+			}
+		}
+
 		return
 	}
 
@@ -113,6 +119,10 @@ func (s *Shell) applySortEdit(er *editorRun, sql string, edits []sqlorder.Edit, 
 		s.status("Added ORDER BY " + strings.Join(path, ".") + dir + " to the query")
 	})
 }
+
+// cancelSortEdit drops a sort waiting to edit the query: the results went
+// back to the server's order, which never edits it.
+func (s *Shell) cancelSortEdit() { s.sortEdits.next = nil }
 
 // sortEditDone ends an edit and starts the sort that waited for it.
 func (s *Shell) sortEditDone() {

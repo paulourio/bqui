@@ -285,6 +285,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.Notify = s.notify
 	s.Results.Server = resultsSorter{s} // reads s.Runner, set below
 	s.Results.OnSortEdit = s.editQueryForSort
+	s.Results.OnServerOrder = s.cancelSortEdit
 	s.wireColumnStyles()
 	s.JSON = newJSONPane(s)
 	s.Chart = newChartPane(s)

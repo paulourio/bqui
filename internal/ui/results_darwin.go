@@ -62,6 +62,9 @@ type ResultsPane struct {
 	// whether a sort job runs it, so the Shell can write the order into
 	// the query (nil: none).
 	OnSortEdit func(col results.Column, desc, onServer bool)
+	// OnServerOrder is told when the results go back to the server's
+	// order (nil: none).
+	OnServerOrder func()
 
 	status, empty objc.ID
 

@@ -196,6 +196,10 @@ func (p *ResultsPane) requestSort(key results.SortKey) {
 		p.closeJob()
 		p.showSort(key, nil)
 
+		if p.OnServerOrder != nil {
+			p.OnServerOrder()
+		}
+
 		return
 	}
 
