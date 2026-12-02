@@ -28,7 +28,7 @@ import (
 func liveTables() string {
 	return RenderTables(lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{{
 		Ref: "proj.analytics.events", Role: "read", Statement: 0, Meta: liveEventsMeta(),
-	}}}, 0)
+	}}}, 0, nil)
 }
 
 // liveNamedTables is the block for a statement that does not parse: bqpls
@@ -37,7 +37,7 @@ func liveTables() string {
 func liveNamedTables() string {
 	return RenderTables(lsp.DocumentTablesResult{Extra: []lsp.ExtraTableEntry{{
 		Ref: "proj.analytics.events", Meta: liveEventsMeta(),
-	}}}, 0)
+	}}}, 0, nil)
 }
 
 func liveEventsMeta() *lsp.TableMetaInfo {

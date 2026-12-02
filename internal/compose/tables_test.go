@@ -40,7 +40,7 @@ func TestRenderTables(t *testing.T) {
 		},
 	}
 
-	golden(t, "tables.txt", RenderTables(res, 1))
+	golden(t, "tables.txt", RenderTables(res, 1, nil))
 }
 
 func TestRenderTablesPartitioning(t *testing.T) {
@@ -54,7 +54,7 @@ func TestRenderTablesPartitioning(t *testing.T) {
 	} {
 		got := RenderTables(lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{
 			{Ref: "p.d.t", Role: "read", Meta: &lsp.TableMetaInfo{Partitioning: &tt.p, RequirePartitionFilter: tt.req}},
-		}}, 0)
+		}}, 0, nil)
 		if !strings.Contains(got, "--   "+tt.want+"\n") {
 			t.Errorf("got %q, want %q", got, tt.want)
 		}
@@ -73,11 +73,11 @@ func tablesN(n int, meta *lsp.TableMetaInfo) lsp.DocumentTablesResult {
 func TestRenderTablesCount(t *testing.T) {
 	meta := &lsp.TableMetaInfo{Type: "TABLE"}
 
-	if got := RenderTables(tablesN(MaxTables, meta), 0); strings.Contains(got, "omitted") {
+	if got := RenderTables(tablesN(MaxTables, meta), 0, nil); strings.Contains(got, "omitted") {
 		t.Errorf("at the bound: %s", got)
 	}
 
-	got := RenderTables(tablesN(MaxTables+1, meta), 0)
+	got := RenderTables(tablesN(MaxTables+1, meta), 0, nil)
 	if !strings.Contains(got, "-- (1 more tables omitted)\n") || strings.Contains(got, "p.d.t20") {
 		t.Errorf("over the bound: %s", got)
 	}
@@ -85,7 +85,7 @@ func TestRenderTablesCount(t *testing.T) {
 	res := tablesN(1, meta)
 	res.Truncated = true
 
-	if got := RenderTables(res, 0); !strings.HasSuffix(got, "-- (more tables omitted)\n") {
+	if got := RenderTables(res, 0, nil); !strings.HasSuffix(got, "-- (more tables omitted)\n") {
 		t.Errorf("bqpls cut: %s", got)
 	}
 }
@@ -103,7 +103,7 @@ func TestRenderTablesColumns(t *testing.T) {
 	one := func(c []lsp.TableColumnInfo) string {
 		return RenderTables(lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{
 			{Ref: "p.d.t", Role: "read", Meta: &lsp.TableMetaInfo{Columns: c}},
-		}}, 0)
+		}}, 0, nil)
 	}
 
 	if got := one(cols(MaxColumnsPerTable)); strings.Contains(got, "omitted") {
@@ -134,7 +134,7 @@ func TestRenderTablesDescription(t *testing.T) {
 
 	got := RenderTables(lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{{Ref: "p.d.t", Role: "read", Meta: &lsp.TableMetaInfo{
 		Columns: []lsp.TableColumnInfo{{Name: "a", Type: "STRING", Description: at}, {Name: "b", Type: "STRING", Description: at + "d"}},
-	}}}}, 0)
+	}}}}, 0, nil)
 
 	if !strings.Contains(got, "-- "+at+"\n") {
 		t.Error("a description at the bound was cut")
@@ -152,7 +152,7 @@ func TestRenderTablesBytes(t *testing.T) {
 		meta.Columns[i].Description = "x"
 	}
 
-	got := RenderTables(tablesN(15, meta), 0)
+	got := RenderTables(tablesN(15, meta), 0, nil)
 	if len(got) > MaxTableBlockBytes+64 {
 		t.Errorf("block %d bytes", len(got))
 	}
@@ -213,7 +213,7 @@ func TestExtraRefs(t *testing.T) {
 	second := strings.Index(doc, "SELECT CASE")
 
 	t.Run("target statement only", func(t *testing.T) {
-		got := extraRefs(doc, Span{second, len(doc) - 2}, second+5, "join it with c.third and b.second")
+		got := extraRefs(doc, Span{second, len(doc) - 2}, second+5, "join it with c.third and b.second", nil)
 		if want := []string{"c.third", "b.second"}; !slices.Equal(got, want) {
 			t.Errorf("got %q, want %q", got, want)
 		}
@@ -221,8 +221,63 @@ func TestExtraRefs(t *testing.T) {
 
 	t.Run("no statement: text near the cursor", func(t *testing.T) {
 		far := doc + strings.Repeat("-\n", RefWindowBytes) + "SELECT 1 FROM z.far"
-		if got, want := extraRefs(far, Span{}, second, ""), []string{"a.first", "b.second"}; !slices.Equal(got, want) {
+		if got, want := extraRefs(far, Span{}, second, "", nil), []string{"a.first", "b.second"}; !slices.Equal(got, want) {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	})
+
+	t.Run("picked tables first", func(t *testing.T) {
+		got := extraRefs(doc, Span{second, len(doc) - 2}, second+5, "join C.Third", []string{"c.third", "p.d.picked"})
+		if want := []string{"c.third", "p.d.picked", "b.second"}; !slices.Equal(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestPickedRefs(t *testing.T) {
+	long := strings.Repeat("x", maxRefBytes)
+
+	got := PickedRefs([]string{" `p.d.a` ", "", "P.D.A", "p.d." + long, "p.d.b"})
+	if want := []string{"p.d.a", "p.d.b"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q (trimmed, no repeats, no over-long name)", got, want)
+	}
+
+	// A name of exactly maxRefBytes is kept.
+	if got := PickedRefs([]string{long}); len(got) != 1 {
+		t.Errorf("a %d-byte name was dropped", maxRefBytes)
+	}
+
+	var many []string
+	for i := range MaxPickedTables + 3 {
+		many = append(many, fmt.Sprintf("p.d.t%d", i))
+	}
+
+	if n := len(PickedRefs(many[:MaxPickedTables])); n != MaxPickedTables {
+		t.Errorf("%d picked, want all %d under the cap", n, MaxPickedTables)
+	}
+
+	if n := len(PickedRefs(many)); n != MaxPickedTables {
+		t.Errorf("%d picked, want the cap %d", n, MaxPickedTables)
+	}
+}
+
+func TestRenderTablesPicked(t *testing.T) {
+	meta := &lsp.TableMetaInfo{Type: "VIEW", Columns: []lsp.TableColumnInfo{{Name: "id", Type: "INT64"}}}
+	res := lsp.DocumentTablesResult{
+		Tables: []lsp.DocumentTableEntry{
+			{Ref: "p.d.read", Role: "read", Meta: meta},
+			{Ref: "p.d.both", Role: "read", Meta: meta},
+		},
+		Extra: []lsp.ExtraTableEntry{{Ref: "p.d.both", Meta: meta}, {Ref: "p.d.named", Meta: meta}},
+	}
+
+	got := RenderTables(res, 0, []string{"P.D.BOTH", "p.d.cold"})
+	want := "-- picked: P.D.BOTH  VIEW\nid INT64,\n" +
+		"-- picked: p.d.cold  (schema not loaded)\n" +
+		"-- read: p.d.read  VIEW\nid INT64,\n" +
+		"-- named: p.d.named  VIEW\nid INT64,\n"
+
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
 }

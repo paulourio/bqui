@@ -74,6 +74,14 @@
   }
   .bqui-compose-btn.primary { color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0078d4); }
   .bqui-compose-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0078d4); outline-offset: 1px; }
+  .bqui-compose-tables { margin-top: 5px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; opacity: .9; }
+  .bqui-compose-table {
+    display: inline-flex; align-items: center; gap: 2px; padding: 0 6px; border-radius: 9px; max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px "bqui mono", monospace;
+    background: var(--vscode-badge-background, rgba(127, 127, 127, .18)); color: var(--vscode-badge-foreground, inherit);
+  }
+  .bqui-compose-table-x { font: inherit; border: 0; padding: 0 0 0 2px; cursor: pointer; background: transparent; color: inherit; opacity: .7; }
+  .bqui-compose-table-x:hover { opacity: 1; }
   .bqui-compose-notice, .bqui-compose-summary, .bqui-compose-answer { margin-top: 5px; }
   .bqui-compose-answer { white-space: pre-wrap; font-size: 13px; max-height: 40vh; overflow: auto; }
   .bqui-compose-warning { margin-top: 5px; color: var(--vscode-editorWarning-foreground, #bf8803); }

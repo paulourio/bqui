@@ -153,6 +153,9 @@ type request struct {
 	SelStart    int    `json:"selStart"`
 	SelEnd      int    `json:"selEnd"`
 	Instruction string `json:"instruction"`
+	// Tables are the tables the user picked from a table's context menu
+	// (Compose in Current Query…); PickedRefs bounds them.
+	Tables []string `json:"tables"`
 }
 
 // Handle takes one message from the page. It never blocks.
@@ -175,6 +178,8 @@ func (c *Controller) Handle(raw json.RawMessage) {
 		c.merge(r)
 	case "stop":
 		c.stop(r.ID)
+	case "tables": // tables picked while the box was open
+		c.prefetchTables(r)
 	case "retry":
 		c.svc.Reset()
 		c.closeBox(r.ID)
@@ -243,11 +248,12 @@ func (c *Controller) open(r request) {
 // cache lacks while the user types, so the table block at send time
 // holds them. It never blocks.
 func (c *Controller) prefetchTables(r request) {
-	if r.Text == "" || !c.svc.Settings().SendSchemas {
+	picked := PickedRefs(r.Tables)
+	if (r.Text == "" && len(picked) == 0) || !c.svc.Settings().SendSchemas {
 		return
 	}
 
-	refs := QueryRefs(refWindow(r.Text, byteOffset(r.Text, r.Cursor)))
+	refs := extraRefs(r.Text, Span{}, byteOffset(r.Text, r.Cursor), "", picked)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -569,14 +575,16 @@ func (c *Controller) buildRequest(ctx context.Context, st *boxState, r request, 
 	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(doc, req.Statement, req.Cursor, r.Instruction))
+	picked := PickedRefs(r.Tables)
+
+	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(doc, req.Statement, req.Cursor, r.Instruction, picked))
 	if err != nil {
 		c.log.InfoContext(ctx, "compose: no table block", "agent", box.Profile().Key, "error", err)
 
 		return req
 	}
 
-	req.Tables = RenderTables(res, stmtIndex)
+	req.Tables = RenderTables(res, stmtIndex, picked)
 
 	return req
 }

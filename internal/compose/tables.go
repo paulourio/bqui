@@ -18,14 +18,23 @@ const (
 	// MaxInstructionRefs caps the table names taken from the instruction;
 	// bqpls accepts 64.
 	MaxInstructionRefs = 16
+	// MaxPickedTables caps the tables a box carries from a table's context
+	// menu (Compose in Current Query…); with the other refs it stays under
+	// the 64 extra refs bqpls accepts.
+	MaxPickedTables = 8
+	// maxRefBytes bounds one picked table name; longer ones are dropped.
+	maxRefBytes = 1024
 )
 
-// RenderTables writes the table block: the tables of the target statement
-// first, then the rest of the document's in order, then tables named in
-// the instruction or in the query text (extraRefs) that the catalog cache
-// holds. A table appears once per role. Cuts are noted in the block.
-func RenderTables(res lsp.DocumentTablesResult, statement int) string {
+// RenderTables writes the table block: the tables the user picked from a
+// table menu first, then the tables of the target statement, then the
+// rest of the document's in order, then tables named in the instruction
+// or in the query text (extraRefs) that the catalog cache holds. A picked
+// table appears once, as picked, even when the query also uses it; any
+// other table appears once per role. Cuts are noted in the block.
+func RenderTables(res lsp.DocumentTablesResult, statement int, picked []string) string {
 	entries := orderTables(res.Tables, statement)
+	isPicked := func(ref string) bool { return containsRef(picked, ref) }
 
 	var (
 		b       strings.Builder
@@ -44,7 +53,23 @@ func RenderTables(res lsp.DocumentTablesResult, statement int) string {
 
 	shown := 0
 
+	// A picked table is listed even before its schema loads: the name
+	// alone tells the model which table the user means.
+	for _, ref := range picked {
+		if shown == MaxTables || !add(renderTable("picked", ref, pickedMeta(res, ref))) {
+			omitted++
+
+			continue
+		}
+
+		shown++
+	}
+
 	for _, e := range entries {
+		if isPicked(e.Ref) {
+			continue
+		}
+
 		if shown == MaxTables || !add(renderTable(e.Role, e.Ref, e.Meta)) {
 			omitted++
 
@@ -55,7 +80,7 @@ func RenderTables(res lsp.DocumentTablesResult, statement int) string {
 	}
 
 	for _, x := range res.Extra {
-		if x.Meta == nil || slices.ContainsFunc(entries, func(e lsp.DocumentTableEntry) bool { return e.Ref == x.Ref }) {
+		if x.Meta == nil || isPicked(x.Ref) || slices.ContainsFunc(entries, func(e lsp.DocumentTableEntry) bool { return e.Ref == x.Ref }) {
 			continue
 		}
 
@@ -76,6 +101,52 @@ func RenderTables(res lsp.DocumentTablesResult, statement int) string {
 	}
 
 	return b.String()
+}
+
+// pickedMeta is the metadata bqpls returned for a picked table, looked up
+// in the extra refs first, then in the query's tables; nil while bqpls has
+// not loaded it.
+func pickedMeta(res lsp.DocumentTablesResult, ref string) *lsp.TableMetaInfo {
+	for _, x := range res.Extra {
+		if x.Meta != nil && strings.EqualFold(x.Ref, ref) {
+			return x.Meta
+		}
+	}
+
+	for _, t := range res.Tables {
+		if t.Meta != nil && strings.EqualFold(t.Ref, ref) {
+			return t.Meta
+		}
+	}
+
+	return nil
+}
+
+// containsRef reports whether refs holds ref; table names compare without
+// case, as bqpls normalizes them.
+func containsRef(refs []string, ref string) bool {
+	return slices.ContainsFunc(refs, func(r string) bool { return strings.EqualFold(r, ref) })
+}
+
+// PickedRefs cleans the table names a box carries from table menus: no
+// backticks or blanks, no repeats, no name over maxRefBytes, and at most
+// MaxPickedTables of them. The page sends them, so they are bounded here.
+func PickedRefs(in []string) []string {
+	var out []string
+
+	for _, r := range in {
+		r = strings.Trim(strings.TrimSpace(r), "`")
+		if r == "" || len(r) > maxRefBytes || containsRef(out, r) {
+			continue
+		}
+
+		out = append(out, r)
+		if len(out) == MaxPickedTables {
+			break
+		}
+	}
+
+	return out
 }
 
 // orderTables puts the target statement's tables first and drops repeats
@@ -337,18 +408,19 @@ func refWindow(doc string, at int) string {
 }
 
 // extraRefs are the table names bqpls looks up besides the tables of the
-// statements that parse: those named in the instruction, then those after
-// FROM or JOIN in the target statement, or near the cursor when it is in
-// no statement. Tables already listed are not shown twice.
-func extraRefs(doc string, stmt Span, cursor int, instruction string) []string {
+// statements that parse: the tables the user picked (PickedRefs), those
+// named in the instruction, then those after FROM or JOIN in the target
+// statement, or near the cursor when it is in no statement. Tables
+// already listed are not shown twice.
+func extraRefs(doc string, stmt Span, cursor int, instruction string, picked []string) []string {
 	text := refWindow(doc, cursor)
 	if s := clampSpan(stmt, len(doc)); !s.Empty() {
 		text = doc[s.Start:min(s.End, s.Start+2*RefWindowBytes)]
 	}
 
-	refs := InstructionRefs(instruction)
-	for _, ref := range QueryRefs(text) {
-		if !slices.Contains(refs, ref) {
+	refs := slices.Clone(picked)
+	for _, ref := range slices.Concat(InstructionRefs(instruction), QueryRefs(text)) {
+		if !containsRef(refs, ref) {
 			refs = append(refs, ref)
 		}
 	}

@@ -206,7 +206,7 @@ func BenchmarkRenderTables(b *testing.B) {
 	res := tablesN(MaxTables, meta)
 
 	for b.Loop() {
-		RenderTables(res, 0)
+		RenderTables(res, 0, nil)
 	}
 }
 

@@ -36,6 +36,9 @@ type composeMore struct {
 	// status bar segment's title after each (✕) and after a success (✦).
 	Broken, NoCLI                          composeBox
 	BrokenSegment, NoCLISegment, OKSegment string
+
+	// Compose from a table's menu.
+	Table composeTable
 }
 
 // waitStatus waits for a status bar message starting with prefix.
@@ -269,6 +272,8 @@ func segmentTitle(s *ui.Shell, icon string) string {
 
 func composeMoreChecks(rep *Report, r composeResult) {
 	m := r.More
+	composeTableChecks(rep, m)
+
 	multiPrompt := len(r.Prompts) > 2 && strings.Contains(r.Prompts[2], "<instruction>\n"+composeMultiline+"\n</instruction>")
 
 	rep.check("compose-multiline", m.InputMulti > m.InputOne && m.InputOne > 0 && multiPrompt,

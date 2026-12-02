@@ -1710,6 +1710,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 
 ### User feedback (2026-12-01, round 2)
 - **Compose from a table's context menu:** a right-click on a table in the Explorer or in the referenced tables offers **Compose in Current Query…** and **Compose in New Query…**. Either one moves focus to the editor and enters Compose mode. If the table is not yet referenced in the editor, Compose includes its metadata and schema, as it does for tables already referenced.
+  - **Built (2026-12-02):** both items sit in the object menu that the explorer and the referenced tables share. The box carries the picked tables as chips (at most 8; picking again while it waits for an instruction adds to it), and the prompt lists them first as `-- picked:` with their schemas, even when the query already reads them. Spec: [compose.md](compose.md), "From a table's menu".
 - **Model picker in the Compose box:** choose the model inside the Compose box, not only in the status bar.
 
 ### User feedback (2026-12-01, round 3)
