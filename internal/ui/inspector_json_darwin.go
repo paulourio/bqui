@@ -18,7 +18,8 @@ type rowJSONState struct {
 	shown     app.RowJSON // what text shows
 	shownGen  uint64      // rowInspector.gen of shown
 	shownCols int         // the layout width of shown
-	cols      int         // the layout width ([ui.results] json_width)
+	cols      int         // the widest layout ([ui.results] json_width)
+	fit       int         // the layout width for the view's width (jsonFitColumns)
 
 	row    *inspectedRow // the row the inspector shows (tree or JSON); nil otherwise
 	rowGen uint64        // rowInspector.gen when ShowJSON set row
@@ -56,9 +57,9 @@ type rowJSONReq struct {
 // buildRowJSON prepares a row's text off the main thread (tests wrap it).
 var buildRowJSON = app.ShownRowJSON
 
-// SetJSONColumns applies [ui.results] json_width: the shown row, if any,
-// is laid out again at the new width, and the table preview copies rows
-// at it.
+// SetJSONColumns applies [ui.results] json_width: rows are shown at most
+// that wide (the shown row is laid out again if its width changes), and
+// the table preview copies rows at it.
 func (p *InspectorPane) SetJSONColumns(cols int) {
 	if p.preview != nil {
 		p.preview.SetJSONColumns(cols)
@@ -67,8 +68,13 @@ func (p *InspectorPane) SetJSONColumns(cols int) {
 	p.rows.SetJSONColumns(cols)
 }
 
-// JSONColumns returns the layout width rows are shown and copied at.
+// JSONColumns returns json_width, the layout width of Copy Row as
+// Indented JSON; the inspector shows rows at RowFitColumns.
 func (p *InspectorPane) JSONColumns() int { return p.rows.JSONColumns() }
+
+// RowFitColumns returns the width the inspector lays rows out at now: its
+// own width plus 5%, at most json_width (smoke checks).
+func (p *InspectorPane) RowFitColumns() int { return p.rows.FitColumns() }
 
 // ShowRowJSON shows one result row as indented JSON (a JSON view
 // selection). The text is built off the main thread; a newer selection

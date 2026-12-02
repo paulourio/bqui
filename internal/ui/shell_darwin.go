@@ -34,13 +34,16 @@ const (
 	windowMinWidth  = 900
 	windowMinHeight = 520
 	sidebarMin      = 172
-	sidebarMax      = 480
 	contentMin      = 420
 	inspectorMin    = 300
-	inspectorMax    = 720
 	inspectorWidth  = 440
-	editorMin       = 120
-	resultsMin      = 120
+	// The sidebar and the inspector have no maximum width: dragged past
+	// contentMin, the editor and results collapse and the inspector takes
+	// the window's width. inspectorHolding lets the inspector, not the
+	// sidebar, follow a window resize while they are collapsed.
+	inspectorHolding = 255
+	editorMin        = 120
+	resultsMin       = 120
 	// editorResultsHolding is the editor's and the results pane's holding
 	// priority. Equal, so a window resize keeps their ratio: a smaller
 	// window leaves the results room to show a chart or rows.
@@ -321,9 +324,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.contentSplit = content
 	s.Split = appkit.SplitViewController(true, "", []appkit.SplitItem{
-		{Kind: appkit.SplitSidebar, Controller: appkit.ViewController(s.sidebar()), MinThickness: sidebarMin, MaxThickness: sidebarMax},
-		{Kind: appkit.SplitContent, Controller: content, MinThickness: contentMin},
-		{Kind: appkit.SplitInspector, Controller: appkit.ViewController(s.Inspector.View), MinThickness: inspectorMin, MaxThickness: inspectorMax},
+		{Kind: appkit.SplitSidebar, Controller: appkit.ViewController(s.sidebar()), MinThickness: sidebarMin, MaxThickness: appkit.NoMaxThickness},
+		{Kind: appkit.SplitContent, Controller: content, MinThickness: contentMin, DragCollapse: true},
+		{Kind: appkit.SplitInspector, Controller: appkit.ViewController(s.Inspector.View), MinThickness: inspectorMin, MaxThickness: appkit.NoMaxThickness, HoldingWeight: inspectorHolding},
 	})
 	s.fitSidebarMin()
 
@@ -353,6 +356,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.restoreLayout()
 	s.watchFrames()
+	s.watchContent()
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
 	s.Explorer.Model.SetStarred(s.settings.Starred)
@@ -543,6 +547,7 @@ func (s *Shell) menus() []appkit.Menu {
 		{Title: "View", Items: []appkit.MenuItem{
 			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
 			{Title: "Toggle Inspector", Symbol: "sidebar.right", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
+			{Title: "Toggle Editor and Results", Symbol: "rectangle.center.inset.filled", ID: "bqui.toggleContent", Key: "e", Mods: cmd | ctrl, Run: s.ToggleContent},
 			{},
 			{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
 			{Title: "Zoom Out", Symbol: "minus.magnifyingglass", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},

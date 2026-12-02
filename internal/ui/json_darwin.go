@@ -60,6 +60,15 @@ type JSONPane struct {
 	gutterW float64 // the row-number gutter's width last applied
 	w       jsonWidth
 	note    objc.ID
+	// status is the results pane's status line, shown over the rows while
+	// the run is not done (statusBox holds it, inset); runText and
+	// runState are the last status the results pane showed.
+	status, statusBox objc.ID
+	runText           string
+	runState          app.RunState
+	// idleNote is the note Update chose for when no run status shows:
+	// before a run, or for a statement that returns no rows.
+	idleNote string
 	// notifyHook, when set, receives copy messages instead of the
 	// status bar (tests).
 	notifyHook func(string)
@@ -109,14 +118,56 @@ func newJSONPane(post func(func()), notify func(string), rows rowSink, res *Resu
 	p.Table.SetColumns(p.columns(jsonMinWidth))
 	p.note = appkit.SecondaryLabel(jsonBeforeRun)
 
-	// The sample strip over the rows; the stack drops it while hidden.
+	// The run's status and the sample strip over the rows; the stack
+	// drops them while hidden.
+	p.status = appkit.WrappingLabel("", statusFontSize)
+	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
+	p.statusBox = appkit.VStack(0, statusInset, p.status)
+	appkit.SetHidden(p.statusBox, true)
 	p.sample = newSampleNote(statusInset)
 	p.View = appkit.NewView()
-	appkit.AddFilling(p.View, appkit.VStack(4, 0, p.sample.View, p.Table.Scroll), 0)
+	appkit.AddFilling(p.View, appkit.VStack(4, 0, p.statusBox, p.sample.View, p.Table.Scroll), 0)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
 	appkit.SetHidden(p.Table.Scroll, true)
 
 	return p
+}
+
+// SetRunStatus shows the results pane's status for the run the view
+// follows (ResultsPane.onStatus): in place of the rows while it has
+// none, over them while the run is not done. "" shows the note Update
+// chose (before a run, or a statement without rows).
+func (p *JSONPane) SetRunStatus(text string, st app.RunState) {
+	p.runText, p.runState = text, st
+	p.syncStatus()
+}
+
+func (p *JSONPane) syncStatus() {
+	note := p.idleNote
+	if note == "" {
+		note = jsonBeforeRun
+	}
+
+	if p.runText != "" {
+		note = p.runText
+	}
+
+	appkit.SetString(p.note, note)
+	appkit.SetString(p.status, p.runText)
+	appkit.SetHidden(p.statusBox, p.grid == nil || p.runText == "" || p.runState == app.RunDone)
+}
+
+// StatusText returns the run status the view shows, centered or over
+// the rows, "" for none (smoke checks).
+func (p *JSONPane) StatusText() string {
+	switch {
+	case p.grid == nil && p.runText != "":
+		return objc.GoString(objc.Msg(p.note, "stringValue"))
+	case !objc.Send[bool](p.statusBox, "isHidden"):
+		return objc.GoString(objc.Msg(p.status, "stringValue"))
+	}
+
+	return ""
 }
 
 func (p *JSONPane) columns(jsonW float64) []appkit.TableColumn {
@@ -142,7 +193,8 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 		note = jsonStatement
 	}
 
-	if appkit.StringValue(p.note) != note {
+	p.idleNote = note
+	if p.runText == "" && appkit.StringValue(p.note) != note {
 		appkit.SetString(p.note, note)
 	}
 
@@ -165,6 +217,7 @@ func (p *JSONPane) Update(snap app.RunSnapshot) {
 
 		appkit.SetHidden(p.Table.Scroll, p.grid == nil)
 		appkit.SetHidden(p.note, p.grid != nil)
+		p.syncStatus()
 
 		if p.grid == nil {
 			p.rows, p.total, p.gutterW = 0, 0, rowGutterWidth(p.Table, 0)

@@ -74,6 +74,13 @@ type ResultsPane struct {
 	PreviewObject, ShowInExplorer func(app.ObjectInfo)
 
 	status, empty objc.ID
+	// waiting is the run's status, centered, while it has no rows yet;
+	// the status line over the grid is hidden meanwhile.
+	waiting objc.ID
+	// onStatus receives each status the pane shows, with the run's
+	// state, so the JSON view shows the same text (nil: none). Text is
+	// "" when the pane shows no run.
+	onStatus func(text string, st app.RunState)
 
 	// summary replaces the grid for a statement without rows
 	// (results_summary_darwin.go).
@@ -190,6 +197,9 @@ func newResultsPane(post func(func())) *ResultsPane {
 			}
 		})
 	p.summary.place(p.View, top)
+	p.waiting = appkit.SecondaryLabel("")
+	appkit.AddCenteredWrapping(p.View, p.waiting, 16)
+	appkit.SetHidden(p.waiting, true)
 
 	p.pastRun = appkit.LinkButton(func() {
 		if open := p.pastOpen; open != nil {
@@ -274,6 +284,7 @@ func (p *ResultsPane) ShowProblem(pr app.Problem) {
 	// The banner says it all; the status line keeps the text for checks.
 	appkit.SetString(p.status, "✕ "+pr.Title)
 	appkit.SetHidden(p.status, true)
+	appkit.SetHidden(p.waiting, true)
 	appkit.SetHidden(p.empty, true)
 	appkit.SetHidden(p.pastRun, true)
 	p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
@@ -315,7 +326,7 @@ func (p *ResultsPane) ClearProblem() {
 		return
 	}
 
-	appkit.SetString(p.status, "")
+	p.showStatus("", 0)
 	appkit.SetHidden(p.empty, false)
 	appkit.SetHidden(p.pastRun, p.pastOpen == nil)
 }
@@ -349,7 +360,7 @@ func (p *ResultsPane) Detach() (*app.Run, func()) {
 	p.sample.Set("")
 	p.SyncExportButton()
 	p.syncSummary()
-	appkit.SetString(p.status, "")
+	p.showStatus("", 0)
 	appkit.SetHidden(p.empty, false)
 
 	return old, release
@@ -389,6 +400,10 @@ func (p *ResultsPane) StatusText() string { return objc.GoString(objc.Msg(p.stat
 
 // StatusView returns the status label (smoke checks).
 func (p *ResultsPane) StatusView() objc.ID { return p.status }
+
+// WaitingView returns the label that centers an active run's status
+// while it has no rows (smoke checks).
+func (p *ResultsPane) WaitingView() objc.ID { return p.waiting }
 
 // EmptyView returns the empty placeholder label (smoke checks).
 func (p *ResultsPane) EmptyView() objc.ID { return p.empty }
@@ -538,10 +553,25 @@ func (p *ResultsPane) setStatus() {
 		text = "Cancelled after " + seconds(s.Elapsed)
 	}
 
-	appkit.SetHidden(p.status, false)
-	appkit.SetString(p.status, text)
 	objc.Msg(p.status, "setTextColor:", objc.Msg(objc.Cls("NSColor"), color))
+	p.showStatus(text, s.State)
+}
+
+// showStatus shows a run's status text: centered while the run is
+// active and has no rows yet, else on the line over the grid. The JSON
+// view is given the same text (onStatus).
+func (p *ResultsPane) showStatus(text string, st app.RunState) {
+	waiting := text != "" && p.grid == nil && (st == app.RunRunning || st == app.RunFetching)
+
+	appkit.SetString(p.status, text)
+	appkit.SetHidden(p.status, waiting)
+	appkit.SetString(p.waiting, text)
+	appkit.SetHidden(p.waiting, !waiting)
 	p.fitStatusLine()
+
+	if p.onStatus != nil {
+		p.onStatus(text, st)
+	}
 }
 
 func (p *ResultsPane) doneText() string {

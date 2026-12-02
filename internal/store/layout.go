@@ -56,6 +56,9 @@ type Splits struct {
 	Editor             float64 `json:"editor,omitempty"`
 	SidebarCollapsed   bool    `json:"sidebarCollapsed,omitempty"`
 	InspectorCollapsed bool    `json:"inspectorCollapsed,omitempty"`
+	// ContentCollapsed: the editor and results were collapsed to give the
+	// inspector the window's width.
+	ContentCollapsed bool `json:"contentCollapsed,omitempty"`
 }
 
 // Window returns the entry for id, if the layout has one.

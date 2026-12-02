@@ -51,6 +51,8 @@ type rowInspector struct {
 	// the next row starts from an empty view rather than that row.
 	gen  uint64
 	left bool
+	// refitQueued: a refit is posted (refitSoon).
+	refitQueued bool
 }
 
 func newRowInspector(o rowInspectorOptions) *rowInspector {
@@ -73,11 +75,13 @@ func newRowInspector(o rowInspectorOptions) *rowInspector {
 		Fill: []string{"value"}, Min: map[string]float64{"name": 60, "type": 50, "value": 80},
 	})
 
-	// The row is laid out to the json_width setting, not to the view, so
-	// lines do not wrap: the view scrolls sideways.
+	// The row is laid out to the view's width, past it by 5% and up to
+	// the json_width setting, so lines do not wrap: the view scrolls
+	// sideways. A width change lays the shown row out again.
 	r.rj.text = appkit.NewTextView()
 	r.rj.text.DisableWrapping()
 	r.rj.cols = results.DefaultColumns
+	r.rj.fit = r.rj.cols
 
 	r.loading = appkit.SecondaryLabel("Loading…")
 
@@ -86,6 +90,10 @@ func newRowInspector(o rowInspectorOptions) *rowInspector {
 	appkit.AddFilling(r.view, r.rj.text.Scroll, 0)
 	appkit.AddCenteredWrapping(r.view, r.loading, inspectorCenteredInset)
 	r.setForm(formNone)
+
+	// The text fills r.view. The observer belongs to r.view, which goes
+	// with its window; text.Scroll is kept for the life of the app.
+	appkit.OnFrameChange(r.view, r.refitSoon)
 
 	return r
 }
@@ -183,7 +191,7 @@ func (r *rowInspector) ShowJSON(fields []results.Field, row []any, index int64) 
 	r.rj.rowGen = r.gen
 	r.rj.copied = r.rj.row
 
-	r.rj.want = &rowJSONReq{gen: r.gen, fields: fields, row: row, cols: r.rj.cols}
+	r.rj.want = &rowJSONReq{gen: r.gen, fields: fields, row: row, cols: r.rj.fit}
 	if !r.rj.busy {
 		r.startRowJSON()
 	}
@@ -269,7 +277,7 @@ func (r *rowInspector) Copy() {
 		form = app.CopyRowIndented
 	}
 
-	copyRowLater(r.o.Post, r.notify, form, row.fields, row.row, r.rj.cols)
+	copyRowLater(r.o.Post, r.notify, form, row.fields, row.row, r.rj.fit)
 }
 
 // CopyTip is the copy button's tooltip for the shown row.
@@ -287,28 +295,66 @@ func (r *rowInspector) notify(msg string) {
 	}
 }
 
-// SetJSONColumns applies [ui.results] json_width: the shown row, if any,
-// is laid out again at the new width.
+// SetJSONColumns applies [ui.results] json_width, the widest layout: the
+// shown row, if any, is laid out again when its width changes.
 func (r *rowInspector) SetJSONColumns(cols int) {
 	if cols == r.rj.cols {
 		return
 	}
 
 	r.rj.cols = cols
+	r.refit()
+}
 
-	row := r.rj.row
-	if row == nil || !row.asJSON || r.rj.shownGen != r.gen {
+// refitSoon refits on the next turn of the main loop, once AppKit has
+// laid out the text inside r.view; changes until then refit once.
+func (r *rowInspector) refitSoon() {
+	if r.refitQueued {
 		return
 	}
 
-	r.rj.want = &rowJSONReq{gen: r.gen, fields: row.fields, row: row.row, cols: cols}
+	r.refitQueued = true
+
+	r.o.Post(func() {
+		r.refitQueued = false
+		r.refit()
+	})
+}
+
+// refit lays the shown row out again when the view's width, its font or
+// json_width gives it another layout width (jsonFitColumns). While the
+// view has no width (a collapsed inspector), the last width stays.
+func (r *rowInspector) refit() {
+	fit := min(r.rj.fit, r.rj.cols)
+	if cols := r.rj.text.VisibleColumns(); cols > 0 {
+		fit = jsonFitColumns(cols, r.rj.cols)
+	}
+
+	if fit == r.rj.fit {
+		return
+	}
+
+	r.rj.fit = fit
+
+	// The current row, shown or still being built, is built again; a
+	// build under way finishes first, and this one replaces any waiting.
+	row := r.rj.row
+	if row == nil || !row.asJSON || r.rj.rowGen != r.gen {
+		return
+	}
+
+	r.rj.want = &rowJSONReq{gen: r.gen, fields: row.fields, row: row.row, cols: fit}
 	if !r.rj.busy {
 		r.startRowJSON()
 	}
 }
 
-// JSONColumns returns the layout width rows are shown and copied at.
+// JSONColumns returns json_width, the width the JSON view's Copy Row as
+// Indented JSON lays rows out at.
 func (r *rowInspector) JSONColumns() int { return r.rj.cols }
+
+// FitColumns returns the width the view lays rows out at now.
+func (r *rowInspector) FitColumns() int { return r.rj.fit }
 
 // ResetFits drops hand-sized tree columns and fits them again.
 func (r *rowInspector) ResetFits() {
@@ -322,6 +368,7 @@ func (r *rowInspector) setFontFamily(family string) {
 	r.values.SetDataFamily(family)
 	r.rj.text.SetFontFamily(family)
 	r.Recolor() // sets the shown JSON again, in the new font
+	r.refit()   // another font fits another number of characters
 	r.valuesFit.Soon()
 }
 
@@ -361,8 +408,16 @@ func (r *rowInspector) startRowJSON() {
 }
 
 func (r *rowInspector) showRowJSON(v app.RowJSON, req *rowJSONReq) {
+	// The row shown, laid out again at another width, keeps its place.
+	relayout := r.rj.shownGen == r.gen && !objc.Send[bool](r.rj.text.Scroll, "isHidden")
 	r.rj.shown, r.rj.shownGen, r.rj.shownCols = v, r.gen, req.cols
-	r.rj.text.SetSpans(r.rowJSONSpans(v))
+
+	if relayout {
+		r.rj.text.ReplaceSpans(r.rowJSONSpans(v))
+	} else {
+		r.rj.text.SetSpans(r.rowJSONSpans(v))
+	}
+
 	r.setForm(formJSON)
 }
 

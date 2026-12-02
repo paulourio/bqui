@@ -36,10 +36,12 @@ type runPanesOptions struct {
 func newRunPanes(o runPanesOptions) runPanes {
 	res := newResultsPane(o.Post)
 	res.Notify = o.Notify
+	json := newJSONPane(o.Post, o.Notify, o.Rows, res)
+	res.onStatus = json.SetRunStatus // one status text for both tabs
 
 	return runPanes{
 		Results: res,
-		JSON:    newJSONPane(o.Post, o.Notify, o.Rows, res),
+		JSON:    json,
 		Chart:   newChartPane(o.Chart),
 		Plan:    newPlanPane(o.Post, o.OnStage),
 		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),

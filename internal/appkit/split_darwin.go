@@ -28,6 +28,11 @@ const (
 	SplitInspector                      // trailing inspector (macOS 14+)
 )
 
+// NoMaxThickness is a SplitItem.MaxThickness with no limit
+// (NSSplitViewItemUnspecifiedDimension). A zero MaxThickness keeps
+// AppKit's default instead, which for an inspector is 270 pt.
+const NoMaxThickness = -1.0
+
 // SplitItem describes one pane of a split view controller.
 type SplitItem struct {
 	Kind          SplitItemKind
@@ -36,6 +41,10 @@ type SplitItem struct {
 	MaxThickness  float64
 	Collapsed     bool
 	HoldingWeight float32 // NSLayoutPriority; lower panes give space first
+	// DragCollapse lets a divider dragged past MinThickness collapse a
+	// plain pane, which sidebars and inspectors already allow; a window
+	// resize never collapses it.
+	DragCollapse bool
 }
 
 // SplitViewController builds an autoreleased NSSplitViewController (its
@@ -67,12 +76,20 @@ func SplitViewController(vertical bool, autosave string, items []SplitItem) objc
 			objc.Msg(item, "setMinimumThickness:", it.MinThickness)
 		}
 
-		if it.MaxThickness > 0 {
+		if it.MaxThickness != 0 {
 			objc.Msg(item, "setMaximumThickness:", it.MaxThickness)
 		}
 
 		if it.HoldingWeight > 0 {
 			objc.Msg(item, "setHoldingPriority:", it.HoldingWeight)
+		}
+
+		if it.DragCollapse {
+			objc.Msg(item, "setCanCollapse:", true)
+
+			if objc.RespondsTo(item, "setCanCollapseFromWindowResize:") { // macOS 14+
+				objc.Msg(item, "setCanCollapseFromWindowResize:", false)
+			}
 		}
 
 		objc.Msg(item, "setCollapsed:", it.Collapsed)

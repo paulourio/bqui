@@ -71,7 +71,6 @@ func (s *Shell) fitSidebarMin() {
 	need := math.Ceil(objc.Send[appkit.Size](s.sideTabs.View, "fittingSize").Width)
 	minW := max(sidebarMin, need)
 	objc.Msg(items[sidebarItem], "setMinimumThickness:", minW)
-	objc.Msg(items[sidebarItem], "setMaximumThickness:", max(sidebarMax, minW))
 }
 
 // SidebarFit returns the sidebar's minimum width and the width of its
