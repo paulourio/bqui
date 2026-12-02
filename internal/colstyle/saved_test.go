@@ -109,6 +109,27 @@ func TestWithMaxColumns(t *testing.T) {
 	}
 }
 
+// TestDecodeRatio reads the Ratio formats' saved names: "ratio", saved
+// before the others existed, stays the three-decimal one.
+func TestDecodeRatio(t *testing.T) {
+	t.Parallel()
+
+	in := `{"v":1,"columns":[{"name":"a","format":{"kind":"ratio"}},{"name":"b","format":{"kind":"ratio2"}},` +
+		`{"name":"c","format":{"kind":"ratio4"}},{"name":"d","format":{"kind":"ratiofull"}}]}`
+
+	s, notes, err := Decode([]byte(in))
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("Decode: %v %v", err, notes)
+	}
+
+	want := map[string]string{"a": "Ratio (3)", "b": "Ratio (2)", "c": "Ratio (4)", "d": "Ratio (Full)"}
+	for col, title := range want {
+		if got := Title(s.Get(col).Format.Kind); got != title {
+			t.Errorf("%s: %q, want %q", col, got, title)
+		}
+	}
+}
+
 func TestDecodeTolerant(t *testing.T) {
 	t.Parallel()
 
@@ -257,7 +278,10 @@ func TestEnabled(t *testing.T) {
 		FormatPercent:   "IFNB....",
 		FormatSI:        "IFNB....",
 		FormatNumber:    "IFNB....",
+		FormatRatio2:    ".FNB....",
 		FormatRatio:     ".FNB....",
+		FormatRatio4:    ".FNB....",
+		FormatRatioFull: ".FNB....",
 		FormatYesNo:     "I...b...",
 		FormatLocalTime: "......T.",
 		FormatDuration:  "IFNB....",

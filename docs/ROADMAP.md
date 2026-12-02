@@ -1175,7 +1175,8 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - **Percentage:** times 100 with at most two decimals, `0.125` → `12.5%`.
     - **Compact (SI):** three significant digits and an SI prefix, `1234567` → `1.23M`.
     - **Number:** two decimals with separators, `1234.5678` → `1,234.57`.
-    - **Round Ratio:** three decimals without separators, `0.123456` → `0.123` (FLOAT64, NUMERIC and BIGNUMERIC).
+    - **Ratio (2), Ratio (3), Ratio (4):** that many decimals without separators, `0.123456` → `0.12`, `0.123`, `0.1235` (FLOAT64, NUMERIC and BIGNUMERIC). Ratio (3) was "Round Ratio" until 2026-12-02 and keeps its saved name, `ratio`.
+    - **Ratio (Full):** every digit without separators: a FLOAT64's shortest round-trip form and a decimal's exact digits, without trailing zeros, `0.1234567` → `0.1234567`.
     - **Yes/No:** BOOL, and INT64 0 and 1.
     - **Local Time:** a TIMESTAMP in the Mac's time zone with the zone's abbreviation, `2024-01-02 00:04:05 UTC` → `2024-01-01 21:04:05 -03`; the fraction shows only when it is not zero.
     - **Duration (from ms):** milliseconds as units, `3723000` → `1h 02m 03s`.

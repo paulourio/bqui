@@ -26,7 +26,10 @@ const (
 	FormatPercent   FormatKind = "percent"
 	FormatSI        FormatKind = "si"
 	FormatNumber    FormatKind = "number"
-	FormatRatio     FormatKind = "ratio"
+	FormatRatio2    FormatKind = "ratio2"
+	FormatRatio     FormatKind = "ratio" // three decimals; the name predates the others
+	FormatRatio4    FormatKind = "ratio4"
+	FormatRatioFull FormatKind = "ratiofull"
 	FormatYesNo     FormatKind = "yesno"
 	FormatLocalTime FormatKind = "localtime"
 	FormatDuration  FormatKind = "duration"
@@ -88,6 +91,9 @@ var (
 	fractional = []string{results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric}
 )
 
+// ratio is the Ratio formats' base: no grouping, automatic decimals.
+var ratio = numfmt.Number().WithGrouping(false)
+
 // kindInfo is one format's menu title, the column types it suits and,
 // for numeric formats, its fixed form. Each fixed form is one entry here,
 // so changing it is a one-line change.
@@ -113,8 +119,14 @@ var kinds = []kindInfo{
 	{FormatSI, "Compact (SI)", numeric, numfmt.SI()},
 	// 1234.5678 → "1,234.57"
 	{FormatNumber, "Number", numeric, numfmt.Number().WithDecimals(2)},
-	// 0.123456 → "0.123", no grouping
-	{FormatRatio, "Round Ratio", fractional, numfmt.Number().WithDecimals(3).WithGrouping(false)},
+	// 0.123456 → "0.12", no grouping
+	{FormatRatio2, "Ratio (2)", fractional, ratio.WithDecimals(2)},
+	// 0.123456 → "0.123"
+	{FormatRatio, "Ratio (3)", fractional, ratio.WithDecimals(3)},
+	// 0.123456 → "0.1235"
+	{FormatRatio4, "Ratio (4)", fractional, ratio.WithDecimals(4)},
+	// every digit: FLOAT64 shortest round-trip, NUMERIC exact, 0.1234567 → "0.1234567"
+	{FormatRatioFull, "Ratio (Full)", fractional, ratio},
 	// true or 1 → "Yes", false or 0 → "No"
 	{FormatYesNo, "Yes/No", []string{results.TypeBool, results.TypeInt64}, numfmt.Spec{}},
 	// TIMESTAMP in the Mac's time zone: "2024-01-01 21:04:05 -03"
