@@ -293,6 +293,42 @@ func (p *ResultsPane) cellText(i int, v any) string {
 	return results.FormatCell(typ, v)
 }
 
+// copyFormattedTitle is the grid menu item that copies a cell's text in
+// its column's format.
+const copyFormattedTitle = "Copy Formatted Value"
+
+// hasFormat reports whether column i shows its values in a format of
+// its own (Copy Formatted Value would copy the raw value otherwise).
+func (p *ResultsPane) hasFormat(i int) bool {
+	f := p.styleOf(i).Format
+
+	return f.Kind != colstyle.FormatDefault && colstyle.Enabled(f.Kind, p.cols[i].Type)
+}
+
+// formattedValue is the text column i shows for value v, whole: cellText
+// without the grid's cut and line-break marks. Formats apply to numbers,
+// booleans and times only, so the text is short.
+func (p *ResultsPane) formattedValue(i int, v any) string {
+	typ := p.cols[i].Type
+	if text, ok := p.style.formatter.Text(p.styleOf(i).Format, typ, v); ok {
+		return text
+	}
+
+	return results.FormatValue(typ, v)
+}
+
+// copyFormatted copies the cell at (line, column index) as the grid
+// shows it in the column's format (Copy Formatted Value).
+func (p *ResultsPane) copyFormatted(line, col int) {
+	if p.grid == nil || col >= len(p.cols) {
+		return
+	}
+
+	if cell, _, err := p.grid.Cell(p.gridLine(int64(line)), col); err == nil && cell.Kind == results.Value {
+		appkit.CopyToPasteboard(p.formattedValue(col, cell.V))
+	}
+}
+
 // cellAlign is column i's alignment for the grid cells and its title.
 func (p *ResultsPane) cellAlign(i int) appkit.CellAlign {
 	switch p.styleOf(i).Align {

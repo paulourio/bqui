@@ -1070,6 +1070,12 @@ func (p *ResultsPane) SampleNote() string { return p.sample.Text() }
 // CopyBusy reports whether a copy is still being built (smoke checks).
 func (*ResultsPane) CopyBusy() bool { return copyBusy() }
 
+// HasMenuItem reports whether the context menu of line and column (a
+// column ID) lists title (smoke checks).
+func (p *ResultsPane) HasMenuItem(line int, column, title string) bool {
+	return p.hasMenuItem(line, column, title)
+}
+
 func (p *ResultsPane) hasMenuItem(line int, column, title string) bool {
 	for _, it := range p.menu(line, column) {
 		if it.Title == title {
@@ -1104,6 +1110,12 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
 				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { p.copyCell(row, i) },
 			})
+
+			if p.hasFormat(i) {
+				items = append(items, appkit.MenuItem{
+					Title: copyFormattedTitle, Symbol: "doc.on.doc", Run: func() { p.copyFormatted(row, i) },
+				})
+			}
 		}
 	}
 
