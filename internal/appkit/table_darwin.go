@@ -1217,7 +1217,9 @@ func newGridCell(id objc.ID, rowH float64) objc.ID {
 
 	tf := Label("", 0)
 	objc.Msg(tf, "setSelectable:", false)
-	objc.Msg(tf, "setUsesSingleLineMode:", true)
+	// One line by the line limit, not single-line mode: that mode lays out
+	// with the system font's line height and clips other families (Menlo)
+	// at large sizes. FormatCell already shows newlines as symbols.
 	objc.Msg(tf, "setMaximumNumberOfLines:", int64(1))
 	objc.Msg(tf, "setTranslatesAutoresizingMaskIntoConstraints:", true)
 	objc.Msg(tf, "setAutoresizingMask:", autoresizeWidth|autoresizeMinY|autoresizeMaxY)

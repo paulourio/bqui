@@ -237,3 +237,97 @@ func TestFamilyNamesBound(t *testing.T) {
 		})
 	})
 }
+
+// glyphSrc fills every cell with text that reaches the cap height and the
+// descender, and that would wrap in a 300pt column at 32 points.
+type glyphSrc struct{}
+
+func (glyphSrc) NumberOfRows() int { return 2 }
+func (glyphSrc) CellText(int, string) CellText {
+	return CellText{Text: strings.Repeat("Hgjpqy ", 20)}
+}
+func (glyphSrc) RowSeparator(int) bool { return true }
+
+// inkHeight renders view offscreen and returns the height, in points, of
+// the rows holding pixels that differ from its top-left corner.
+func inkHeight(view objc.ID) float64 {
+	bounds := objc.Send[Rect](view, "bounds")
+	rep := objc.Msg(view, "bitmapImageRepForCachingDisplayInRect:", bounds)
+	objc.Msg(view, "cacheDisplayInRect:toBitmapImageRep:", bounds, rep)
+
+	w, h := objc.Send[int64](rep, "pixelsWide"), objc.Send[int64](rep, "pixelsHigh")
+	bg := objc.Msg(rep, "colorAtX:y:", int64(0), int64(0))
+	top, bottom := int64(-1), int64(-1)
+
+	for y := range h {
+		for x := range w {
+			if !objc.Send[bool](objc.Msg(rep, "colorAtX:y:", x, y), "isEqual:", bg) {
+				if top < 0 {
+					top = y
+				}
+
+				bottom = y
+
+				break
+			}
+		}
+	}
+
+	if top < 0 {
+		return 0
+	}
+
+	return float64(bottom-top+1) * bounds.Size.Height / float64(h)
+}
+
+// Grid text in another family draws whole at 32 points, on one line: from
+// the cap height to the descender, and no taller than a line although it
+// is wider than the column. The negative control turns single-line mode
+// back on, which lays the line out at the system font's height and clips
+// the family's glyphs to about half that.
+func TestGridLargeFontNotClipped(t *testing.T) {
+	const size = 32.0
+
+	var (
+		tbl  *Table
+		done func()
+	)
+
+	onMain(t, func() {
+		objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+		tbl = NewTable(glyphSrc{}, TableOptions{})
+		tbl.SetFontSize(size)
+		tbl.SetFontFamily(monoFamily)
+		win := NewWindow("grid-large-font", MakeRect(0, 0, 400, 200))
+		AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+		tbl.SetColumns([]TableColumn{{ID: "a", Title: "A", Width: 300}})
+		tbl.SetRowHeight(max(size+10, tbl.LineHeight()))
+		objc.Msg(win, "orderFront:", objc.Nil)
+		done = func() { objc.Msg(win, "close") }
+	})
+	t.Cleanup(func() { onMain(t, done) })
+
+	onMain(t, func() {
+		cell := objc.Msg(tbl.View, "viewAtColumn:row:makeIfNecessary:", int64(0), int64(0), true)
+		tf := objc.Msg(cell, "textField")
+		font := tbl.fonts().regular
+		want := objc.Send[float64](font, "capHeight") - objc.Send[float64](font, "descender")/2
+
+		got := inkHeight(tf)
+		if got < want {
+			t.Errorf("ink height %v at %v points, want at least %v (clipped)", got, size, want)
+		}
+
+		if line := textHeight(font); got > line {
+			t.Errorf("ink height %v, want at most one line (%v): the text wrapped", got, line)
+		}
+
+		objc.Msg(tf, "setUsesSingleLineMode:", true)
+
+		if got := inkHeight(tf); got >= want {
+			t.Errorf("control: single-line mode ink height %v, want under %v", got, want)
+		}
+
+		objc.Msg(tf, "setUsesSingleLineMode:", false)
+	})
+}

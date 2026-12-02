@@ -26,7 +26,6 @@ func autoLayoutCellFrame(parent objc.ID, frame Rect, c CellText) Rect {
 
 	tf := Label("", 0)
 	objc.Msg(tf, "setSelectable:", false)
-	objc.Msg(tf, "setUsesSingleLineMode:", true)
 	objc.Msg(tf, "setMaximumNumberOfLines:", int64(1))
 	UseAutoLayout(tf)
 	objc.Msg(cell, "addSubview:", tf)
