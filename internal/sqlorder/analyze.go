@@ -30,8 +30,15 @@ type Order struct {
 // it off the main thread. SQL over MaxSQLBytes, templated SQL or SQL
 // that does not parse is not Sure.
 func Analyze(sql string) Order {
+	if len(sql) >= largeSQLBytes {
+		largeParseMu.Lock()
+		defer largeParseMu.Unlock()
+	}
+
 	lq, err := parseLast(sql)
 	if err != nil {
+		reclaimLargeParse(len(sql))
+
 		return Order{}
 	}
 
@@ -44,6 +51,9 @@ func Analyze(sql string) Order {
 
 		keys = append(keys, k.Key)
 	}
+
+	lq.release()
+	reclaimLargeParse(len(sql))
 
 	return Order{Sure: true, Keys: keys}
 }
