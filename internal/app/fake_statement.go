@@ -41,13 +41,16 @@ var (
 	fakeDDLWords    = regexp.MustCompile(`(?is)^(CREATE|DROP|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+|TEMPORARY\s+)?(\w+)`)
 )
 
-// fakeDML are the counts each fake DML statement reports.
-var fakeDML = map[string]bigquery.DmlStatistics{
-	"INSERT":   {InsertedRowCount: 1204},
-	"UPDATE":   {UpdatedRowCount: 3},
-	"DELETE":   {DeletedRowCount: 2},
-	"MERGE":    {InsertedRowCount: 1204, UpdatedRowCount: 3},
-	"TRUNCATE": {DeletedRowCount: 1234},
+// fakeDML are the counts each fake DML statement reports, by keyword.
+var fakeDML = []struct {
+	keyword, typ string
+	stats        bigquery.DmlStatistics
+}{
+	{"INSERT", "INSERT", bigquery.DmlStatistics{InsertedRowCount: 1204}},
+	{"UPDATE", "UPDATE", bigquery.DmlStatistics{UpdatedRowCount: 3}},
+	{"DELETE", "DELETE", bigquery.DmlStatistics{DeletedRowCount: 2}},
+	{"MERGE", "MERGE", bigquery.DmlStatistics{InsertedRowCount: 1204, UpdatedRowCount: 3}},
+	{"TRUNCATE", "TRUNCATE_TABLE", bigquery.DmlStatistics{DeletedRowCount: 1234}},
 }
 
 // fakeStatement is what the fake reports for a statement without rows.
@@ -129,14 +132,11 @@ func (f *FakeBackend) statement(sql string) (fakeStatement, bool) {
 func fakeOtherStatement(sql string) (fakeStatement, bool) {
 	upper := strings.ToUpper(sql)
 
-	for kw, stats := range fakeDML {
-		if strings.HasPrefix(upper, kw) {
-			typ := kw
-			if kw == "TRUNCATE" {
-				typ = "TRUNCATE_TABLE"
-			}
+	for _, d := range fakeDML {
+		if strings.HasPrefix(upper, d.keyword) {
+			stats := d.stats
 
-			return fakeStatement{typ: typ, dml: &stats}, true
+			return fakeStatement{typ: d.typ, dml: &stats}, true
 		}
 	}
 

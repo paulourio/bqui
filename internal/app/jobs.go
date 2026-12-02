@@ -275,9 +275,7 @@ func jobTables(j *bigquery.Job) Section {
 	}
 
 	if st := j.Statistics; st != nil && st.Query != nil {
-		q := *st.Query
-		q.DdlDestinationTable = nil // the target before a rename
-		tables.mono("DDL target", DDLTargetText(&q))
+		tables.mono("DDL target", DDLTargetText(st.Query))
 
 		if d := st.Query.DdlDestinationTable; d != nil {
 			tables.mono("Renamed to", d.ProjectId+"."+d.DatasetId+"."+d.TableId)

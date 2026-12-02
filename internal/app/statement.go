@@ -94,7 +94,7 @@ func SummarizeStatement(res *bq.QueryResult, job *bigquery.Job) (StatementSummar
 	var sum StatementSummary
 
 	switch {
-	case ddlVerbs[ddlPrefix(stmt)] != "":
+	case ddlPrefix(stmt) != "":
 		sum = summarizeDDL(stmt, q)
 	case dmlVerbs[stmt] != nil:
 		sum = summarizeDML(stmt, res, q)
@@ -115,21 +115,28 @@ func queryStats(job *bigquery.Job) *bigquery.JobStatistics2 {
 	return job.Statistics.Query
 }
 
-// ddlVerbs is the past-tense verb of each DDL family, used when the job
-// reports no (or an unknown) ddlOperationPerformed.
-var ddlVerbs = map[string]string{
-	"CREATE_": "Created", "DROP_": "Dropped", "ALTER_": "Altered", "UNDROP_": "Restored",
+// ddlFamilies are the DDL statement families with the past-tense verb
+// used when the job reports no (or an unknown) ddlOperationPerformed.
+var ddlFamilies = []struct{ prefix, verb string }{
+	{"CREATE_", "Created"}, {"DROP_", "Dropped"}, {"ALTER_", "Altered"}, {"UNDROP_", "Restored"},
 }
 
 // ddlPrefix returns stmt's DDL family ("CREATE_", …), or "".
 func ddlPrefix(stmt string) string {
-	for p := range ddlVerbs {
-		if strings.HasPrefix(stmt, p) {
-			return p
+	prefix, _ := ddlFamily(stmt)
+
+	return prefix
+}
+
+// ddlFamily returns stmt's DDL family and its verb ("", "" when none).
+func ddlFamily(stmt string) (prefix, verb string) {
+	for _, f := range ddlFamilies {
+		if strings.HasPrefix(stmt, f.prefix) {
+			return f.prefix, f.verb
 		}
 	}
 
-	return ""
+	return "", ""
 }
 
 // ddlOps are the ddlOperationPerformed values that change the object.
@@ -187,7 +194,7 @@ func summarizeDDL(stmt string, q *bigquery.JobStatistics2) StatementSummary {
 	}
 
 	noun := ddlNoun(stmt)
-	obj, ok := ddlObjectOf(q)
+	obj, ok := ddlObjectOf(q, true)
 
 	if ok && obj.hidden {
 		noun = "temporary " + noun
@@ -227,7 +234,7 @@ func ddlLine(stmt, noun string, q *bigquery.JobStatistics2) string {
 
 	verb, ok := ddlOps[op]
 	if !ok {
-		verb = ddlVerbs[ddlPrefix(stmt)]
+		_, verb = ddlFamily(stmt)
 	}
 
 	return verb + " " + noun
@@ -248,13 +255,14 @@ type ddlObject struct {
 	hidden                 bool   // in a dataset the explorer does not list (session, script)
 }
 
-// ddlObjectOf reads the statement's object: the renamed table, else the
-// target table, routine or dataset, else the row access policy.
-func ddlObjectOf(q *bigquery.JobStatistics2) (ddlObject, bool) {
+// ddlObjectOf reads the statement's object: the renamed table (when
+// renamed is set), else the target table, routine or dataset, else the
+// row access policy.
+func ddlObjectOf(q *bigquery.JobStatistics2, renamed bool) (ddlObject, bool) {
 	var o ddlObject
 
 	switch {
-	case q.DdlDestinationTable != nil:
+	case renamed && q.DdlDestinationTable != nil:
 		t := q.DdlDestinationTable
 		o = ddlObject{project: t.ProjectId, dataset: t.DatasetId, name: t.TableId}
 	case q.DdlTargetTable != nil:
@@ -286,13 +294,14 @@ func ddlObjectOf(q *bigquery.JobStatistics2) (ddlObject, bool) {
 	return o, true
 }
 
-// DDLTargetText names a DDL job's object as the summary does ("" none).
+// DDLTargetText names a DDL job's target as the summary does ("" none);
+// for a rename, the table before it.
 func DDLTargetText(q *bigquery.JobStatistics2) string {
 	if q == nil {
 		return ""
 	}
 
-	o, _ := ddlObjectOf(q)
+	o, _ := ddlObjectOf(q, false)
 
 	return o.text
 }
