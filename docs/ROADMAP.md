@@ -766,6 +766,7 @@ Work that exists only on local branches, collected when the session scratchpads 
   - `worktree-feat+custom-fonts`: the grid in IBM Plex Mono; the OFL text and a full `make vm-smoke` are owed.
   - `fix/editor-console` (`c68c1c9`): parked on purpose. It holds a document's edits in the editor bridge while a semantic tokens request is unanswered, which makes `editor-console` pass (full smoke 446/446). Superseded by the bqpls fix in bqlang v1.13.1 (see Known issues); the branch can be deleted.
   - `chore/inspector-probe`: see the leftovers above.
+  - `worktree-fix+inspector-linearity` (`e95c9cf`..`061f416`, base `d7cc0a5`): the inspector's row JSON on TextKit 1 with higher limits (see "Inspector JSON on TextKit 1 (2026-12-02)"). It and `worktree-feat+panel-width` both edit `internal/ui/inspector_rows_darwin.go` and `internal/ui/json_darwin.go`, so merge them on one integration branch, rebased onto master, with one full `make vm-smoke` at its tip.
 - **Corporate-Mac launch hang:** waiting for a debug log from that Mac (`open -n --env BQUI_LOG=debug`, then `~/Library/Logs/bqui`). Data-path defects found while looking, still open:
   - No retry after the launch project list fails (10 s at the TLS stage, 30 s at the proxy CONNECT stage).
   - A dial stuck on a proxy CONNECT is never closed.
@@ -780,10 +781,12 @@ Work that exists only on local branches, collected when the session scratchpads 
   - The M7 1M-row JSON view.
   - VoiceOver and keyboard audit.
   - The inspector's JSON tier bounds (64 KiB colored, 1 MiB plain): `TestRowJSONTierProbe` with `BQUI_ROWJSON_PROBE=1`. A first reading on the M4, provisional until a clean rerun, is in "Inspector round 2 (2026-12-01)": the colored tier grows with the square of the size. **Replaced** (2026-12-02): the inspector is on TextKit 1 and the tiers are 100,000 colored values and 8 MiB shown, measured on the Mini; see "Inspector JSON on TextKit 1 (2026-12-02)". The app-path timing at the new bounds is still owed there.
+  - The inspector's row JSON at the 2026-12-02 limits (100,000 colored keys and values, 8 MiB shown, lines cut at 4,096 characters), on a quiet Mini: time click to shown with `TestRowJSONCostProbe` (uncommitted in `~/.cache/bqui-wt/inspector-probe`) at and just under each limit, and rerun `TestSpansCostProbe` for the `indented`, `numbers` and `longline` shapes. The first runs shared the Mini with a macOS guest using up to 170% of a core.
 - **Mac Mini gates on master** (inspector round 2 was merged without them): **done** on `56966af`, which contains it: `make vm-test` 33/33, `make vm-restore`, and the full `make vm-smoke` 445/446, the one failure being `editor-console` (see Known issues).
 - **First CI run** with the new `jq` smoke gate and release-zip upload.
 - **Statement summaries on a real project:** a CTAS, `CREATE OR REPLACE`, `IF NOT EXISTS`, a `MERGE` and a jobless `INSERT`, to confirm the `ddlOperationPerformed` values (see "Statement summaries (2026-12-02)").
 - **On screen in the VM** (2026-11-29 rounds, checked so far only by smoke checks): the menu symbols, the History state symbols, the Destination and Referenced Tables groups, the app icon in the Dock and Finder, and the editor in Fira Code 6.2, italic tokens included. The target `make vm-screen` stops any running bqui, so it waits for a free VM.
+- **The inspector's row JSON on TextKit 1** (2026-12-02, checked so far by tests and smoke checks only): selection, Copy and Select All, the font zoom, dark mode, the secondary color of a cut line's note, and scrolling a 1 MiB row to its end and back, on the Mini.
 
 ### Known issues
 - At a large `[ui.appearance] font_size` the sidebar's Explorer and Workbooks switch clips its titles: its segments have fixed widths, so it needs a wider sidebar (documented in settings.md). **Fixed** (2026-12-02): the sidebar's minimum width follows the switch's width at launch and on every size change; the smoke check `ui-font-size-sidebar-switch` covers it.
