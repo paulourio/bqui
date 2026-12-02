@@ -305,20 +305,55 @@ func (s *Shell) sessionOn() bool {
 	return on
 }
 
-// recordFinished stores a finished run once (session ID, history, and the
-// query file it ran from).
-func (s *Shell) recordFinished(snap app.RunSnapshot) {
-	// Keyed by ID: a *Run key would keep every finished run, with its
-	// grid and rows, alive for the whole session.
-	if s.recorded[snap.ID] {
-		return
+// maxRecordedRuns bounds Shell.recorded: run IDs increase monotonically and
+// at most MaxParkedRuns finished runs stay live, so older IDs are never seen
+// again.
+const maxRecordedRuns = 512
+
+// markRecorded records id once and returns true the first time id is seen,
+// pruning entries older than maxRecordedRuns behind id.
+func (s *Shell) markRecorded(id int) bool {
+	if s.recorded[id] {
+		return false
 	}
 
 	if s.recorded == nil {
 		s.recorded = map[int]bool{}
 	}
 
-	s.recorded[snap.ID] = true
+	s.recorded[id] = true
+
+	if len(s.recorded) > maxRecordedRuns {
+		cutoff := id - maxRecordedRuns
+		for k := range s.recorded {
+			if k <= cutoff {
+				delete(s.recorded, k)
+			}
+		}
+
+		for len(s.recorded) > maxRecordedRuns {
+			oldest := id
+			for k := range s.recorded {
+				if k < oldest {
+					oldest = k
+				}
+			}
+
+			delete(s.recorded, oldest)
+		}
+	}
+
+	return true
+}
+
+// recordFinished stores a finished run once (session ID, history, and the
+// query file it ran from).
+func (s *Shell) recordFinished(snap app.RunSnapshot) {
+	// Keyed by ID: a *Run key would keep every finished run, with its
+	// grid and rows, alive for the whole session.
+	if !s.markRecorded(snap.ID) {
+		return
+	}
 
 	// Forget the file before the end-session early return: every run
 	// started from a file has an entry.

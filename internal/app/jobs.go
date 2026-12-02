@@ -331,8 +331,12 @@ type History struct {
 	gen      int
 }
 
-// HistoryPage is how many jobs one fetch returns.
-const HistoryPage = 50
+// HistoryPage is how many jobs one fetch returns; MaxHistoryRows caps how
+// many jobs stay in memory across an 8-hour session.
+const (
+	HistoryPage    = 50
+	MaxHistoryRows = 1000
+)
 
 // NewHistory creates an empty history.
 func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
@@ -392,16 +396,30 @@ func (h *History) fetch() {
 			h.loading, h.err = false, err
 
 			if err == nil {
-				for _, j := range page.Jobs {
-					h.rows = append(h.rows, JobRowFromList(j))
-				}
-
-				h.next = page.NextPageToken
+				h.appendPage(page)
 			}
 
 			h.changed()
 		})
 	}()
+}
+
+func (h *History) appendPage(page *bq.JobPage) {
+	for _, j := range page.Jobs {
+		if len(h.rows) >= MaxHistoryRows {
+			break
+		}
+
+		h.rows = append(h.rows, JobRowFromList(j))
+	}
+
+	if len(h.rows) >= MaxHistoryRows {
+		h.next = ""
+
+		return
+	}
+
+	h.next = page.NextPageToken
 }
 
 // LocalUser labels runs from the local history (they may predate jobs.list

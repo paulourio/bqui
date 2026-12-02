@@ -290,11 +290,39 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 	return appkit.CellText{}
 }
 
-// rememberLastRun keeps a file's latest run for its tree tooltip.
+// maxLastRuns bounds Shell.lastRuns (one lightweight entry per query file for
+// workbook tree tooltips).
+const maxLastRuns = 1000
+
+// rememberLastRun keeps a file's latest run for its tree tooltip, stripping
+// SQL/Error text that the tooltip never displays.
 func (s *Shell) rememberLastRun(path string, r store.Run) {
 	if s.lastRuns == nil {
 		s.lastRuns = map[string]store.Run{}
 	}
 
+	r.SQL, r.Error = "", ""
 	s.lastRuns[path] = r
+
+	if len(s.lastRuns) > maxLastRuns {
+		evictOldestLastRun(s.lastRuns)
+	}
+}
+
+func evictOldestLastRun(m map[string]store.Run) {
+	var (
+		oldestKey string
+		oldest    store.Run
+		first     = true
+	)
+
+	for k, v := range m {
+		if first || v.Started.Before(oldest.Started) {
+			oldestKey, oldest, first = k, v, false
+		}
+	}
+
+	if !first {
+		delete(m, oldestKey)
+	}
 }

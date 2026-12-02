@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
 )
@@ -145,5 +148,107 @@ func TestJobSectionsNil(t *testing.T) {
 
 	if got := JobRowFromJob(nil); got != (JobRow{}) {
 		t.Errorf("JobRowFromJob(nil) = %+v, want zero", got)
+	}
+}
+
+type pagedJobsBackend struct {
+	FakeBackend
+	total int
+}
+
+func (p *pagedJobsBackend) ListJobs(_ context.Context, f bq.JobFilter) (*bq.JobPage, error) {
+	start := 0
+	if f.PageToken != "" {
+		start, _ = strconv.Atoi(f.PageToken)
+	}
+
+	limit := f.Limit
+	if limit <= 0 {
+		limit = HistoryPage
+	}
+
+	end := min(start+limit, p.total)
+	jobs := make([]*bigquery.JobListJobs, 0, end-start)
+
+	for i := start; i < end; i++ {
+		jobs = append(jobs, &bigquery.JobListJobs{
+			JobReference: &bigquery.JobReference{ProjectId: f.Project, JobId: "job_" + strconv.Itoa(i)},
+			State:        "DONE",
+		})
+	}
+
+	next := ""
+	if end < p.total {
+		next = strconv.Itoa(end)
+	}
+
+	return &bq.JobPage{Jobs: jobs, NextPageToken: next}, nil
+}
+
+// TestHistoryRowBound checks History's MaxHistoryRows cap: under the bound
+// every page loads, and across the bound loading stops at MaxHistoryRows.
+func TestHistoryRowBound(t *testing.T) {
+	loadAll := func(t *testing.T, total int) (int, bool) {
+		t.Helper()
+
+		be := &pagedJobsBackend{total: total}
+		l := newUILoop(t)
+		changed := make(chan struct{}, 64)
+		h := NewHistory(be, l.post, func() { changed <- struct{}{} })
+
+		waitIdle := func() {
+			deadline := time.After(5 * time.Second)
+
+			for {
+				var busy bool
+
+				l.do(func() { busy = h.Loading() })
+
+				if !busy {
+					return
+				}
+
+				select {
+				case <-changed:
+				case <-deadline:
+					t.Fatal("history did not settle")
+				}
+			}
+		}
+
+		l.do(func() { h.Reload("p", true) })
+		waitIdle()
+
+		for {
+			var more bool
+
+			l.do(func() { more = h.HasMore() })
+
+			if !more {
+				break
+			}
+
+			l.do(h.LoadMore)
+			waitIdle()
+		}
+
+		var (
+			n    int
+			more bool
+		)
+
+		l.do(func() { n, more = len(h.Rows()), h.HasMore() })
+
+		return n, more
+	}
+
+	// Control just under the bound.
+	if n, more := loadAll(t, MaxHistoryRows-10); n != MaxHistoryRows-10 || more {
+		t.Fatalf("under bound: got %d rows (more=%v), want %d (false)", n, more, MaxHistoryRows-10)
+	}
+
+	// Across the bound: stops cleanly at MaxHistoryRows.
+	if n, more := loadAll(t, MaxHistoryRows+HistoryPage*3); n != MaxHistoryRows || more {
+		t.Fatalf("over bound: got %d rows (more=%v), want %d (false)", n, more, MaxHistoryRows)
 	}
 }
