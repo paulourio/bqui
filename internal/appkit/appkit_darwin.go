@@ -129,6 +129,24 @@ func SymbolImage(name, description string) objc.ID {
 		objc.String(name), objc.String(description))
 }
 
+// ColorSymbolImage returns an SF Symbols image drawn in color at pointSize,
+// or nil when the symbol is unknown. It is not a template, so menus and
+// buttons keep its color instead of tinting it like text.
+func ColorSymbolImage(name, description string, color objc.ID, pointSize float64) objc.ID {
+	img := SymbolImage(name, description)
+	if img == objc.Nil {
+		return objc.Nil
+	}
+
+	cfg := objc.Msg(objc.Cls("NSImageSymbolConfiguration"), "configurationWithPointSize:weight:", pointSize, 0.0) // NSFontWeightRegular
+	cfg = objc.Msg(cfg, "configurationByApplyingConfiguration:",
+		objc.Msg(objc.Cls("NSImageSymbolConfiguration"), "configurationWithPaletteColors:", objc.Array(color)))
+	img = objc.Msg(img, "imageWithSymbolConfiguration:", cfg)
+	objc.Msg(img, "setTemplate:", false)
+
+	return img
+}
+
 // redrawnImage returns a template image that draws src on demand,
 // optionally flipped left to right. It stays vector, so buttons tint it
 // and it renders sharply at any backing scale. Unlike a symbol image it
