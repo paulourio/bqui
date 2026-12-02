@@ -68,8 +68,16 @@ type ResultsPane struct {
 	// OnServerOrder is told when the results go back to the server's
 	// order (nil: none).
 	OnServerOrder func()
+	// PreviewObject and ShowInExplorer act on the object a statement
+	// summary names (nil: that button stays hidden, as in the preview
+	// pane and a results window).
+	PreviewObject, ShowInExplorer func(app.ObjectInfo)
 
 	status, empty objc.ID
+
+	// summary replaces the grid for a statement without rows
+	// (results_summary_darwin.go).
+	summary *summaryView
 
 	// pastRun offers the open query's last recorded run under the empty
 	// text (SetPastRun); pastOpen shows its results.
@@ -168,6 +176,19 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	appkit.AddCenteredWrapping(p.View, p.empty, 16)
 
+	p.summary = newSummaryView(
+		func(t app.StatementTarget) {
+			if f := p.PreviewObject; f != nil {
+				f(t.Info)
+			}
+		},
+		func(t app.StatementTarget) {
+			if f := p.ShowInExplorer; f != nil {
+				f(t.Info)
+			}
+		})
+	p.summary.place(p.View, top)
+
 	p.pastRun = appkit.LinkButton(func() {
 		if open := p.pastOpen; open != nil {
 			open()
@@ -254,6 +275,7 @@ func (p *ResultsPane) ShowProblem(pr app.Problem) {
 	appkit.SetHidden(p.empty, true)
 	appkit.SetHidden(p.pastRun, true)
 	p.Banner.ShowStyled(pr.Title, pr.Detail, pr.Hint, pr.Warning)
+	p.syncSummary()
 }
 
 // RefreshFailure explains run id's failure again in the banner it already
@@ -281,6 +303,7 @@ func (p *ResultsPane) ClearProblem() {
 
 	p.problem = false
 	p.Banner.Hide()
+	p.syncSummary()
 
 	if p.run != nil {
 		p.bannerID, p.noteID = 0, 0 // let the run show its own banner again
@@ -323,6 +346,7 @@ func (p *ResultsPane) Detach() (*app.Run, func()) {
 	p.Banner.Hide()
 	p.sample.Set("")
 	p.SyncExportButton()
+	p.syncSummary()
 	appkit.SetString(p.status, "")
 	appkit.SetHidden(p.empty, false)
 
@@ -421,6 +445,7 @@ func (p *ResultsPane) Update(r *app.Run) {
 	p.setStatus()
 	p.SyncExportButton()
 	p.showNote()
+	p.syncSummary()
 	p.tick()
 	p.syncScales()
 	p.continueSort()
@@ -539,10 +564,12 @@ func (p *ResultsPane) doneText() string {
 		}
 	} else if res := s.Result; res != nil {
 		switch {
+		case s.Summary != nil:
+			parts = append(parts, "✓ "+s.Summary.Head)
 		case res.DMLAffected > 0:
 			parts = append(parts, fmt.Sprintf("✓ %s rows affected", app.Count(uint64(res.DMLAffected))))
 		case res.Statement != "":
-			parts = append(parts, "✓ "+res.Statement+" completed")
+			parts = append(parts, "✓ "+app.StatementTitle(res.Statement)+" completed")
 		default:
 			parts = append(parts, "✓ completed")
 		}

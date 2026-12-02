@@ -106,7 +106,7 @@ func newJSONPane(post func(func()), notify func(string), rows rowSink, res *Resu
 	p.measureFont()
 	p.gutterW = rowGutterWidth(p.Table, 0)
 	p.Table.SetColumns(p.columns(jsonMinWidth))
-	p.note = appkit.SecondaryLabel("Run a query to see its rows as JSON.")
+	p.note = appkit.SecondaryLabel(jsonBeforeRun)
 
 	// The sample strip over the rows; the stack drops it while hidden.
 	p.sample = newSampleNote(statusInset)
@@ -125,8 +125,23 @@ func (p *JSONPane) columns(jsonW float64) []appkit.TableColumn {
 	}
 }
 
+// JSON tab texts shown instead of rows.
+const (
+	jsonBeforeRun = "Run a query to see its rows as JSON."
+	jsonStatement = "This statement returns no rows."
+)
+
 // Update follows the current run's grid (main thread).
 func (p *JSONPane) Update(snap app.RunSnapshot) {
+	note := jsonBeforeRun
+	if snap.State == app.RunDone && snap.Grid == nil && snap.Kind != app.RunKindPreview {
+		note = jsonStatement
+	}
+
+	if appkit.StringValue(p.note) != note {
+		appkit.SetString(p.note, note)
+	}
+
 	if snap.Grid != p.grid {
 		// A row from the replaced result stays in the inspector, as it
 		// did before, but no longer follows the bottom tab.
