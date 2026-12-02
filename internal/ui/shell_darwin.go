@@ -29,20 +29,22 @@ import (
 const AppName = "bqui"
 
 const (
-	defaultWidth                   = 1280
-	defaultHeight                  = 800
-	windowMinWidth                 = 900
-	windowMinHeight                = 520
-	sidebarMin                     = 172
-	sidebarMax                     = 480
-	contentMin                     = 420
-	inspectorMin                   = 300
-	inspectorMax                   = 720
-	inspectorWidth                 = 440
-	editorMin                      = 120
-	resultsMin                     = 120
-	resultsHolding                 = 240 // results pane gives space before the editor
-	editorHolding                  = 260
+	defaultWidth    = 1280
+	defaultHeight   = 800
+	windowMinWidth  = 900
+	windowMinHeight = 520
+	sidebarMin      = 172
+	sidebarMax      = 480
+	contentMin      = 420
+	inspectorMin    = 300
+	inspectorMax    = 720
+	inspectorWidth  = 440
+	editorMin       = 120
+	resultsMin      = 120
+	// editorResultsHolding is the editor's and the results pane's holding
+	// priority. Equal, so a window resize keeps their ratio: a smaller
+	// window leaves the results room to show a chart or rows.
+	editorResultsHolding           = 250
 	windowAutosaveID               = "BQUIMainWindow"
 	editorShare                    = 0.55
 	projectsTimeout                = 30 * time.Second
@@ -312,8 +314,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
 	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
-		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorHolding},
-		{Controller: appkit.ViewController(s.bottomPane()), MinThickness: resultsMin, HoldingWeight: resultsHolding},
+		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorResultsHolding},
+		{Controller: appkit.ViewController(s.bottomPane()), MinThickness: resultsMin, HoldingWeight: editorResultsHolding},
 	})
 
 	s.contentSplit = content

@@ -50,10 +50,4 @@ func (p *ProbeWindow) Close() error {
 
 // WebProcessID is the pid of the WebKit process that renders ed's page,
 // or 0 before WebKit has started one.
-func (p *EditorPane) WebProcessID() int {
-	if !objc.RespondsTo(p.Web.View, "_webProcessIdentifier") {
-		return 0
-	}
-
-	return int(objc.Send[int32](p.Web.View, "_webProcessIdentifier"))
-}
+func (p *EditorPane) WebProcessID() int { return p.Web.ProcessID() }

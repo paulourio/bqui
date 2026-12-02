@@ -147,6 +147,17 @@ func (w *WebView) Load(url string) {
 	objc.Msg(w.View, "loadRequest:", objc.Msg(objc.Cls("NSURLRequest"), "requestWithURL:", u))
 }
 
+// ProcessID is the pid of the WebKit process that renders the page, or 0
+// before WebKit has started one, after Close, or on a WebKit without the
+// call. Main thread only.
+func (w *WebView) ProcessID() int {
+	if w == nil || w.View == objc.Nil || !objc.RespondsTo(w.View, "_webProcessIdentifier") {
+		return 0
+	}
+
+	return int(objc.Send[int32](w.View, "_webProcessIdentifier"))
+}
+
 // Eval runs JavaScript in the page and ignores the result; after Close it
 // does nothing. Main thread only.
 func (w *WebView) Eval(js string) {

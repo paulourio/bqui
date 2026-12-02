@@ -133,6 +133,16 @@ func (s *Shell) SettingsShowTOML(on bool) {
 	s.prefs.selectMode(mode)
 }
 
+// SettingsWebProcessID is the pid of the WebKit process that renders the
+// TOML view, or 0 while the view has no page.
+func (s *Shell) SettingsWebProcessID() int {
+	if s.prefs == nil {
+		return 0
+	}
+
+	return s.prefs.web.ProcessID()
+}
+
 // SettingsPage is the TOML view's page while it exists, and runs js in it.
 func (s *Shell) SettingsPage() (*editor.SettingsPage, func(js string)) {
 	if s.prefs == nil || s.prefs.web == nil {
