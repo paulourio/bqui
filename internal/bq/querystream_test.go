@@ -265,3 +265,31 @@ func TestQueryPollsWithoutRows(t *testing.T) {
 		t.Fatalf("skipped = %v, total = %d", res.RowsSkipped, res.TotalRows)
 	}
 }
+
+// A jobless DML answer keeps its dmlStats: no job statistics follow.
+func TestQueryKeepsDMLStats(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"bigquery#queryResponse","jobComplete":true,"statementType":"INSERT",` +
+			`"numDmlAffectedRows":"1204","dmlStats":{"insertedRowCount":"1204"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint(srv.URL + "/bigquery/v2/")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := c.Query(context.Background(), QueryRequest{SQL: "INSERT t VALUES (1)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Job != nil || res.DML == nil || res.DML.InsertedRowCount != 1204 || res.DMLAffected != 1204 {
+		t.Fatalf("job = %v, dml = %+v, affected = %d", res.Job, res.DML, res.DMLAffected)
+	}
+}

@@ -69,6 +69,7 @@ type QueryResult struct {
 	BytesBilled int64
 	SlotMs      int64
 	DMLAffected int64
+	DML         *bigquery.DmlStatistics // jobs.query's dmlStats (nil when absent)
 	SessionID   string
 	JobDetails  *bigquery.Job // full job (statistics, plan) when a job exists
 	Elapsed     time.Duration
@@ -174,6 +175,7 @@ func fromQueryResponse(resp *bigquery.QueryResponse) *QueryResult {
 		BytesBilled: resp.TotalBytesBilled,
 		SlotMs:      resp.TotalSlotMs,
 		DMLAffected: resp.NumDmlAffectedRows,
+		DML:         resp.DmlStats,
 	}
 
 	if resp.SessionInfo != nil {
