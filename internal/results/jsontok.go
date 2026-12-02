@@ -39,6 +39,23 @@ func JSONSpans(s string) []JSONSpan {
 	return out
 }
 
+// CountJSONValues returns how many spans of JSONSpans(s) are not
+// JSONPunct (keys, strings, numbers, literals), without keeping them.
+func CountJSONValues(s string) int {
+	n := 0
+
+	for i := 0; i < len(s); {
+		kind, end := jsonToken(s, i)
+		if kind != JSONPunct {
+			n++
+		}
+
+		i = end
+	}
+
+	return n
+}
+
 // jsonToken classifies the token starting at s[i] and returns its end.
 func jsonToken(s string, i int) (JSONKind, int) {
 	switch c := s[i]; {
