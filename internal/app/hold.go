@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"strconv"
+
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // maxHolds bounds the open holds on one run: each holder is a copy or an
@@ -60,6 +62,24 @@ func (r *Run) Hold() (release func(), err error) {
 			r.free()
 		}
 	}, nil
+}
+
+// ParkCache drops the run's cached chunks and rows when no reader holds the
+// run and no results window shares it, freeing shared budget space while the
+// run stays parked in the background.
+func (r *Run) ParkCache() {
+	r.mu.Lock()
+
+	var g *results.Grid
+	if !r.closing && r.holds == 0 && r.share == nil {
+		g = r.snap.Grid
+	}
+
+	r.mu.Unlock()
+
+	if g != nil {
+		g.PurgeCache()
+	}
 }
 
 // free closes the spill file and returns the grid's share of the shared

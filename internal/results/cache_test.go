@@ -129,6 +129,37 @@ func TestGridCountsChunkLoads(t *testing.T) {
 	}
 }
 
+// TestGridPurgeCacheKeepsCachingActive checks that PurgeCache drops cached
+// chunks and rows immediately without disabling subsequent caching.
+func TestGridPurgeCacheKeepsCachingActive(t *testing.T) {
+	st := &wideStore{rows: 2, lines: 1}
+	g := newGridIn([]Field{{Name: "a", Type: TypeString}}, st, newBudget[int, *chunk](1<<40), newBudget[int64, *renderedRow](1<<40))
+	g.AddChunk([]int{1, 1})
+	g.Finish(nil)
+
+	if _, _, err := g.Cell(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if s := g.CacheStats(); s.ChunkEntries == 0 || s.RowEntries == 0 {
+		t.Fatalf("before PurgeCache: %+v, want non-empty", s)
+	}
+
+	g.PurgeCache()
+
+	if s := g.CacheStats(); s != (CacheStats{}) {
+		t.Fatalf("after PurgeCache: %+v, want empty", s)
+	}
+
+	if _, _, err := g.Cell(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if s := g.CacheStats(); s.ChunkEntries == 0 || s.RowEntries == 0 {
+		t.Fatalf("after re-read following PurgeCache: %+v, want caching active", s)
+	}
+}
+
 // failingStore fails every load.
 type failingStore struct{ loads int }
 

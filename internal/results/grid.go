@@ -163,6 +163,15 @@ func (g *Grid) Release() {
 	runtime.KeepAlive(g)
 }
 
+// PurgeCache drops the grid's cached chunks and rendered rows, returning
+// their share of the process budgets while leaving caching enabled for
+// later reads (e.g. when a parked run is shown again).
+func (g *Grid) PurgeCache() {
+	g.chunkCache.purge()
+	g.rowCache.purge()
+	runtime.KeepAlive(g)
+}
+
 // Fields returns the result schema.
 func (g *Grid) Fields() []Field { return g.fields }
 

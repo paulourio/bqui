@@ -67,6 +67,7 @@ func (s *Shell) parkPanes(key string) {
 	styleKey := s.Results.StyleKey()
 
 	if r, release := s.Results.Detach(); r != nil {
+		r.ParkCache()
 		e.Run = &parked{
 			run: r, release: release, chart: s.Chart.source(r), styleKey: styleKey,
 			fileID: s.resultsFileOf(r.Snapshot().ID),

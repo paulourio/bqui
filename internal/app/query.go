@@ -631,14 +631,50 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	}
 }
 
+// inlineSpillBytes is the largest raw JSON payload an inline result keeps in
+// an unbudgeted MemoryStore. Larger inline answers (such as LIMIT 5000 on wide
+// or nested tables, or jobless responses up to bq.MaxResponseBytes) spill to
+// disk so parked runs share the process chunkBudget instead of retaining
+// decoded rows outside any byte bound.
+const inlineSpillBytes = 64 << 10
+
 // inlineResult shows the first page as the whole result.
 func (rn *Runner) inlineResult(r *Run, fields []results.Field, res *bq.QueryResult) error {
+	if len(res.RawRows) > inlineSpillBytes {
+		return rn.spilledInlineResult(r, fields, res)
+	}
+
 	rows, err := bq.NewRowDecoder(res.Schema.Fields).Decode(res.RawRows)
 	if err != nil {
 		return err
 	}
 
 	return rn.memoryResult(r, fields, rows, "inline")
+}
+
+func (rn *Runner) spilledInlineResult(r *Run, fields []results.Field, res *bq.QueryResult) error {
+	sink := newRESTSink(rn.opts.SpillDir, fields, res.Schema.Fields, rn.log)
+	sink.g.SetMaxRows(r.maxRows)
+
+	if _, err := sink.appendPage(res.RawRows); err != nil {
+		if sink.spill != nil {
+			_ = sink.spill.Close()
+		}
+
+		return err
+	}
+
+	if sink.spill != nil {
+		r.mu.Lock()
+		r.spill = sink.spill
+		r.mu.Unlock()
+	}
+
+	r.update(func(s *RunSnapshot) {
+		s.Grid, s.Source = sink.g, "inline"
+	})
+
+	return nil
 }
 
 func (rn *Runner) memoryResult(r *Run, fields []results.Field, rows [][]any, source string) error {
