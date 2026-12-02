@@ -19,6 +19,7 @@ const (
 // Panes of the outer split view that can be collapsed.
 const (
 	sidebarItem   = 0
+	contentItem   = 1 // the editor and results
 	inspectorItem = 2
 )
 
@@ -99,7 +100,59 @@ func (s *Shell) applySplits(sp store.Splits) {
 
 	s.setPaneCollapsed(sidebarItem, sp.SidebarCollapsed)
 	s.setPaneCollapsed(inspectorItem, sp.InspectorCollapsed)
+	s.setPaneCollapsed(contentItem, sp.ContentCollapsed && !sp.InspectorCollapsed)
 	s.splits = sp
+}
+
+func (s *Shell) paneCollapsed(i int) bool {
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+
+	return i < len(items) && objc.Send[bool](items[i], "isCollapsed")
+}
+
+// ToggleContent collapses the editor and results, giving the inspector
+// the window's width, or shows them again (View menu). The inspector
+// shows while they are collapsed.
+func (s *Shell) ToggleContent() {
+	collapse := !s.paneCollapsed(contentItem)
+	if collapse {
+		s.setPaneCollapsed(inspectorItem, false)
+	}
+
+	s.setPaneCollapsed(contentItem, collapse)
+}
+
+// keepContentShown shows the editor and results again when they are
+// collapsed while the inspector is too, so the window is never left
+// with the sidebar alone or nothing (the inspector was toggled off).
+func (s *Shell) keepContentShown() {
+	if s.paneCollapsed(contentItem) && s.paneCollapsed(inspectorItem) {
+		s.setPaneCollapsed(contentItem, false)
+	}
+}
+
+// watchContent runs keepContentShown after each change of the outer
+// split, on the next turn of the main loop (not inside AppKit's layout).
+// The observer lives as long as the window's split view.
+func (s *Shell) watchContent() {
+	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
+	sv := objc.Msg(s.Split, "splitView")
+	queued := false
+	check := func(objc.ID) {
+		if queued {
+			return
+		}
+
+		queued = true
+
+		s.main(func() {
+			queued = false
+			s.keepContentShown()
+		})
+	}
+
+	objc.Msg(center, "addObserver:selector:name:object:", objc.TargetFor(sv, check), objc.Sel(objc.ActionSelector),
+		objc.String("NSSplitViewDidResizeSubviewsNotification"), sv)
 }
 
 func (s *Shell) setPaneCollapsed(i int, collapsed bool) {
@@ -114,9 +167,8 @@ func (s *Shell) setPaneCollapsed(i int, collapsed bool) {
 // restores that size.
 func (s *Shell) currentSplits() store.Splits {
 	sp := s.splits
-	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
-	collapsed := func(i int) bool { return i < len(items) && objc.Send[bool](items[i], "isCollapsed") }
-	sp.SidebarCollapsed, sp.InspectorCollapsed = collapsed(sidebarItem), collapsed(inspectorItem)
+	sp.SidebarCollapsed, sp.InspectorCollapsed = s.paneCollapsed(sidebarItem), s.paneCollapsed(inspectorItem)
+	sp.ContentCollapsed = s.paneCollapsed(contentItem)
 
 	outer := objc.ArrayItems(objc.Msg(objc.Msg(s.Split, "splitView"), "arrangedSubviews"))
 	inner := objc.ArrayItems(objc.Msg(objc.Msg(s.contentSplit, "splitView"), "arrangedSubviews"))
@@ -201,6 +253,10 @@ func AutosaveKeys(suffix string) (window, mainSplit, editorSplit string) {
 		appkit.SplitAutosaveKey(mainSplitAutosave + suffix),
 		appkit.SplitAutosaveKey(editorSplitAutosave + suffix)
 }
+
+// ContentCollapsed reports whether the editor and results are collapsed
+// (smoke checks).
+func (s *Shell) ContentCollapsed() bool { return s.paneCollapsed(contentItem) }
 
 // SidebarWidth is the sidebar's width, and collapsed reports whether the
 // sidebar and the inspector are collapsed (smoke checks).
