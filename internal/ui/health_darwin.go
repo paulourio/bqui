@@ -14,11 +14,13 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// Service health popover geometry and probe limits.
+// Service health popover geometry and probe limits. The popover's height
+// follows its rows (syncPopover).
 const (
 	healthPopWidth     = 332.0
-	healthPopHeight    = 228.0
-	healthPopInset     = 12.0
+	healthPopInset     = 12.0 // around the content, on every side
+	healthRowSpacing   = 12.0 // between the header, separator and rows
+	healthLineSpacing  = 3.0  // between a row's name line and its detail
 	healthDotSize      = 9.0
 	healthRowIconSize  = 13.0
 	healthProbeTimeout = 2 * time.Second
@@ -38,6 +40,7 @@ type healthSegment struct {
 	s      *Shell
 	button objc.ID
 	pop    *appkit.Popover
+	root   objc.ID // the popover's content view
 	rows   []healthRow
 }
 
@@ -104,18 +107,20 @@ func (h *healthSegment) ensurePopover() {
 		appkit.SetCompressionResistance(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
 		topLine := appkit.HStack(6, r.icon, r.name, rowSpacer, r.state)
-		rowBox := appkit.VStack(2, 0, topLine, r.detail)
+		rowBox := appkit.VStack(healthLineSpacing, 0, topLine, r.detail)
 		h.rows[i] = r
 		rowViews[i] = rowBox
 	}
 
 	stackItems := append([]objc.ID{header, sep}, rowViews...)
-	body := appkit.VStack(8, healthPopInset, stackItems...)
+	body := appkit.VStack(healthRowSpacing, 0, stackItems...)
 
 	root := appkit.NewView()
-	appkit.AddFilling(root, body, 0)
+	appkit.AddFilling(root, body, healthPopInset)
+	appkit.Activate(appkit.EqualConst(appkit.Anchor(root, "widthAnchor"), healthPopWidth))
+	h.root = root
 
-	h.pop = appkit.NewPopover(root, healthPopWidth, healthPopHeight, nil)
+	h.pop = appkit.NewPopover(root, healthPopWidth, objc.Send[appkit.Size](root, "fittingSize").Height, nil)
 	if h.s.opts.Deterministic {
 		h.pop.SetAnimates(false)
 	}
@@ -173,7 +178,11 @@ func (h *healthSegment) syncPopover(snap app.HealthSnapshot) {
 		appkit.SetString(r.state, svc.State.Label())
 		objc.Msg(r.state, "setTextColor:", appkit.SystemColor(st.Color))
 		appkit.SetString(r.detail, svc.Detail)
+		// An empty detail would leave a blank line under the row.
+		appkit.SetHidden(r.detail, svc.Detail == "")
 	}
+
+	h.pop.SetSize(healthPopWidth, objc.Send[appkit.Size](h.root, "fittingSize").Height)
 }
 
 func (h *healthSegment) close() {
