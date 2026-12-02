@@ -4,6 +4,7 @@ package appkit
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -115,6 +116,15 @@ type Table struct {
 	// identifiers and back (rebuilt by SetColumns; the table retains them).
 	colIDs  map[objc.ID]string
 	colByID map[string]objc.ID
+	// colDisplayIdx maps each NSTableColumn to its current display index
+	// (rebuilt by SetColumns and tableViewColumnDidMove:) for O(1) horizontal
+	// viewport checks on wide tables.
+	colDisplayIdx map[objc.ID]int
+	// visColStart..visColEnd is the materialized display-column window for
+	// wide tables (len(cols) > wideColThreshold).
+	visColStart, visColEnd int
+	clearingCols           bool // SetColumns temporarily reports 0 rows
+	syncingCols            bool // reentrancy guard for syncVisibleColumns
 
 	// cells holds what each grid cell's text field last received, so reused
 	// cells skip unchanged setters. A missing entry means unknown, so the
@@ -171,6 +181,14 @@ const (
 	cellInset = 2.0
 	// maxCellStates bounds Table.cells (entries of freed cells linger).
 	maxCellStates = 8192
+	// wideColThreshold activates horizontal column virtualization: tables
+	// wider than this materialize only columns in the visible horizontal
+	// window plus colOverscan on each side, avoiding thousands of offscreen
+	// NSTableCellView / NSISEngine instances.
+	wideColThreshold   = 48
+	colOverscan        = 8
+	colHysteresis      = 2
+	initialVisibleCols = 32
 )
 
 var (
@@ -522,7 +540,7 @@ func tableMethods() []objc.Method {
 		{Sel: "numberOfRowsInTableView:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) int64 {
 			defer enterDelegate()()
 
-			if t, ok := get(self); ok {
+			if t, ok := get(self); ok && !t.clearingCols {
 				return int64(t.src.NumberOfRows())
 			}
 
@@ -538,17 +556,11 @@ func tableMethods() []objc.Method {
 		{Sel: "tableView:viewForTableColumn:row:", Fn: func(self objc.ID, _ objc.SEL, tv, col objc.ID, row int64) objc.ID {
 			defer enterDelegate()()
 
-			t, ok := get(self)
-			if !ok || col == objc.Nil {
-				return objc.Nil
+			if t, ok := get(self); ok {
+				return t.cellView(tv, col, int(row))
 			}
 
-			c := t.src.CellText(int(row), t.columnID(col))
-			if c.Symbol != "" {
-				return symbolCell(tv, c)
-			}
-
-			return t.gridCell(tv, c, int(row))
+			return objc.Nil
 		}},
 		{Sel: "tableView:rowViewForRow:", Fn: func(self objc.ID, _ objc.SEL, tv objc.ID, row int64) objc.ID {
 			defer enterDelegate()()
@@ -576,7 +588,15 @@ func tableMethods() []objc.Method {
 			defer enterDelegate()()
 
 			if t, ok := get(self); ok {
-				t.onColumnDidResize(notif)
+				t.handleColumnResize(notif)
+			}
+		}},
+		{Sel: "tableViewColumnDidMove:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+			defer enterDelegate()()
+
+			if t, ok := get(self); ok {
+				t.rebuildDisplayIndex()
+				t.syncVisibleColumns(true)
 			}
 		}},
 		{Sel: "tableViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
@@ -658,6 +678,7 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	objc.Msg(t.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
 	objc.Msg(t.Scroll, "setAutohidesScrollers:", true)
+	OnScrollChange(t.Scroll, func() { t.syncVisibleColumns(false) })
 
 	return t
 }
@@ -666,58 +687,98 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 func (t *Table) SetColumns(cols []TableColumn) {
 	checkReentrancy("table set columns")
 
-	colsCopy := objc.Msg(objc.Msg(t.View, "tableColumns"), "copy")
-	defer objc.Release(colsCopy)
+	oldCols := objc.Msg(objc.Msg(t.View, "tableColumns"), "copy")
+	defer objc.Release(oldCols)
 
-	for _, c := range objc.ArrayItems(colsCopy) {
-		objc.Msg(t.View, "removeTableColumn:", c)
+	oldItems := objc.ArrayItems(oldCols)
+	hadRows := t.Rows() > 0
+
+	// Drop all live row and cell views in one O(1) reload before removing
+	// columns; removing columns while rows exist is O(rows * cols^2) in
+	// AppKit because each removeTableColumn: shifts every row view's cells.
+	if len(oldItems) > 0 && hadRows {
+		t.clearingCols = true
+		objc.Msg(t.View, "reloadData")
+		t.clearingCols = false
 	}
+
+	objc.WithPool(func() {
+		for _, oldCol := range slices.Backward(oldItems) {
+			objc.Msg(t.View, "removeTableColumn:", oldCol)
+		}
+	})
 
 	clear(t.cells)
 
 	t.colIDs = make(map[objc.ID]string, len(cols))
 	t.colByID = make(map[string]objc.ID, len(cols))
+	t.colDisplayIdx = make(map[objc.ID]int, len(cols))
 	t.cols = append(t.cols[:0], cols...)
 	t.colIndex = make(map[string]int, len(cols))
+	t.visColStart, t.visColEnd = 0, 0
 
 	for i, c := range cols {
 		t.colIndex[c.ID] = i
 	}
 	clear(t.fit.manual)
 
-	for _, c := range cols {
-		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
-		t.colIDs[col] = c.ID
-		t.colByID[c.ID] = col
-
-		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
-		fitHeaderCell(objc.Msg(col, "headerCell"))
-		objc.Msg(objc.Msg(col, "headerCell"), "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
-
-		if c.ToolTip != "" {
-			objc.Msg(col, "setHeaderToolTip:", objc.String(c.ToolTip))
+	var fitted map[string]float64
+	if t.opts.AutoFit {
+		if len(cols) > 0 {
+			fitted = t.preFitWidths(cols)
+		} else {
+			t.fit.rows, t.fit.cols, t.fit.font = 0, 0, t.fontKey()
 		}
-
-		if c.MinWidth > 0 {
-			objc.Msg(col, "setMinWidth:", c.MinWidth)
-		}
-
-		switch {
-		case c.MaxWidth > 0:
-			objc.Msg(col, "setMaxWidth:", c.MaxWidth)
-		case c.Width > 0:
-			objc.Msg(col, "setMaxWidth:", max(c.Width, defaultMaxColWidth))
-		}
-
-		if c.Width > 0 {
-			objc.Msg(col, "setWidth:", c.Width)
-		}
-
-		objc.Msg(t.View, "addTableColumn:", col)
-		objc.Release(col)
 	}
 
-	t.fitNow()
+	objc.WithPool(func() {
+		for i, c := range cols {
+			t.addColumn(i, c, fitted[c.ID])
+		}
+	})
+
+	if hadRows && len(cols) > 0 && t.src.NumberOfRows() > 0 {
+		objc.Msg(t.View, "noteNumberOfRowsChanged")
+	}
+}
+
+func (t *Table) addColumn(idx int, c TableColumn, fittedW float64) {
+	col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
+	t.colIDs[col] = c.ID
+	t.colByID[c.ID] = col
+	t.colDisplayIdx[col] = idx
+
+	header := objc.Msg(col, "headerCell")
+	objc.Msg(header, "setStringValue:", objc.String(c.Title))
+	fitHeaderCell(header)
+	objc.Msg(header, "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
+
+	if c.ToolTip != "" {
+		objc.Msg(col, "setHeaderToolTip:", objc.String(c.ToolTip))
+	}
+
+	if c.MinWidth > 0 {
+		objc.Msg(col, "setMinWidth:", c.MinWidth)
+	}
+
+	w := c.Width
+	if fittedW > 0 {
+		w = fittedW
+	}
+
+	switch {
+	case c.MaxWidth > 0:
+		objc.Msg(col, "setMaxWidth:", max(c.MaxWidth, w))
+	case w > 0:
+		objc.Msg(col, "setMaxWidth:", max(w, defaultMaxColWidth))
+	}
+
+	if w > 0 {
+		objc.Msg(col, "setWidth:", w)
+	}
+
+	objc.Msg(t.View, "addTableColumn:", col)
+	objc.Release(col)
 }
 
 // SetColumnWidth resizes an existing column by identifier, expanding its
@@ -800,8 +861,16 @@ func identifierString(p *objc.ID, s string) objc.ID {
 // Reload reloads everything.
 func (t *Table) Reload() {
 	checkReentrancy("table reload")
-	objc.Msg(t.View, "reloadData")
+	t.reloadView()
 	t.queueFit()
+}
+
+func (t *Table) reloadView() {
+	if t.virtualCols() {
+		_, _, t.visColStart, t.visColEnd = t.targetVisibleCols()
+	}
+
+	objc.Msg(t.View, "reloadData")
 }
 
 // Redraw reloads every cell after a change in how cells look, not in
@@ -873,6 +942,7 @@ func (t *Table) ClickedColumn() string {
 func (t *Table) ScrollToColumn(id string) {
 	if i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(id)); i >= 0 {
 		objc.Msg(t.View, "scrollColumnToVisible:", i)
+		t.syncVisibleColumns(false)
 	}
 }
 
@@ -1017,6 +1087,27 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 
 	for _, it := range t.opts.Menu(row, col) {
 		addItem(menu, it)
+	}
+}
+
+func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
+	if col == objc.Nil || t.skipOffscreenColumn(col) {
+		return objc.Nil
+	}
+
+	c := t.src.CellText(row, t.columnID(col))
+	if c.Symbol != "" {
+		return symbolCell(tv, c)
+	}
+
+	return t.gridCell(tv, c, row)
+}
+
+func (t *Table) handleColumnResize(notif objc.ID) {
+	t.onColumnDidResize(notif)
+
+	if !t.fit.applying {
+		t.syncVisibleColumns(false)
 	}
 }
 
@@ -1257,7 +1348,7 @@ func (t *Table) SetFontFamily(family string) {
 
 	t.family = family
 
-	objc.Msg(t.View, "reloadData")
+	t.reloadView()
 	t.queueFit()
 }
 
@@ -1290,7 +1381,7 @@ func (t *Table) SetFontSize(size float64) {
 
 	t.fit.applying = false
 
-	objc.Msg(t.View, "reloadData")
+	t.reloadView()
 	t.queueFit()
 }
 

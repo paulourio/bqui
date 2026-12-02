@@ -178,6 +178,28 @@ func fitCellText(c CellText, n int) FitCell {
 	return FitCell{Text: ClipFitText(text, n), Font: font}
 }
 
+// preFitWidths computes initial auto-fit widths for cols before they are
+// attached to the NSTableView, avoiding per-column resize notifications and
+// table re-layouts during SetColumns.
+func (t *Table) preFitWidths(cols []TableColumn) map[string]float64 {
+	fitCols := make([]TableColumn, 0, len(cols))
+	for _, c := range cols {
+		if !c.Fixed {
+			fitCols = append(fitCols, c)
+		}
+	}
+
+	widths, rows := t.measureFit(fitCols)
+	t.fit.rows, t.fit.cols, t.fit.font = rows, len(fitCols), t.fontKey()
+
+	out := make(map[string]float64, len(fitCols))
+	for i, c := range fitCols {
+		out[c.ID] = widths[i]
+	}
+
+	return out
+}
+
 // fitNow fits every auto-fitted column to its header and sampled rows.
 func (t *Table) fitNow() {
 	if !t.opts.AutoFit || t.View == objc.Nil {
@@ -191,8 +213,17 @@ func (t *Table) fitNow() {
 	t.fit.applying = true
 	defer func() { t.fit.applying = false }()
 
+	changed := false
+
 	for i, c := range cols {
-		t.SetColumnWidth(c.ID, widths[i])
+		if t.ColumnWidth(c.ID) != widths[i] {
+			t.SetColumnWidth(c.ID, widths[i])
+			changed = true
+		}
+	}
+
+	if changed {
+		t.syncVisibleColumns(false)
 	}
 }
 
