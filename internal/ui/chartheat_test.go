@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/chartdata"
@@ -161,5 +162,83 @@ func TestHeatRowsShown(t *testing.T) {
 func TestHeatMode(t *testing.T) {
 	if heatMode(chartdata.GradientMinAvgMax) != colorscale.MinAvgMax || heatMode(chartdata.GradientPercentiles) != colorscale.Percentiles {
 		t.Fatal("heat colours map to the wrong modes")
+	}
+}
+
+// TestHeatInkWhite picks the text colour of higher contrast: white on
+// dark cells, black on light ones, at least 4.5:1 on every step of the
+// built-in gradients.
+func TestHeatInkWhite(t *testing.T) {
+	for _, c := range []struct {
+		bg    colorscale.RGB
+		white bool
+	}{
+		{colorscale.RGB{}, true},
+		{colorscale.RGB{R: 1, G: 1, B: 1}, false},
+		{colorscale.RGB{R: 0.1, G: 0.2, B: 0.5}, true},
+		{colorscale.RGB{R: 1, G: 0.9, B: 0.3}, false},
+	} {
+		if got := heatInkWhite(c.bg); got != c.white {
+			t.Errorf("%+v: white %v", c.bg, got)
+		}
+	}
+
+	for _, dark := range []bool{false, true} {
+		for k, bg := range heatColors(heatStops(nil, dark)) {
+			ink := colorscale.RGB{}
+			if heatInkWhite(bg) {
+				ink = colorscale.RGB{R: 1, G: 1, B: 1}
+			}
+
+			if c := colorscale.Contrast(ink, 1, bg); c < 4.5 {
+				t.Errorf("dark %v step %d: contrast %.2f", dark, k, c)
+			}
+		}
+	}
+}
+
+// TestHeatValueTexts shows values only when the widest fits every cell;
+// one value too wide hides them all, and an empty cell stays empty.
+func TestHeatValueTexts(t *testing.T) {
+	width := func(s string) float64 { return 7 * float64(len(s)) }
+	cells := [][]string{{"1", "22", ""}, {"333", "4", "5"}}
+	text := func(r, g int) string { return cells[r][g] }
+
+	got := heatValueTexts(2, 3, 3*7+2*heatValuePad, 20, 14, text, width)
+	if want := []string{"1", "22", "", "333", "4", "5"}; !slices.Equal(got, want) {
+		t.Fatalf("fit: %q, want %q", got, want)
+	}
+
+	if got := heatValueTexts(2, 3, 3*7+2*heatValuePad-0.5, 20, 14, text, width); got != nil {
+		t.Errorf("a cell half a point narrow: %q", got)
+	}
+
+	// The rows shown only: the wide "333" is in a row left out.
+	if got := heatValueTexts(1, 3, 2*7+2*heatValuePad, 20, 14, text, width); !slices.Equal(got, []string{"1", "22", ""}) {
+		t.Errorf("first row: %q", got)
+	}
+
+	// The columns shown only.
+	if got := heatValueTexts(2, 1, 3*7+2*heatValuePad, 20, 14, text, width); !slices.Equal(got, []string{"1", "333"}) {
+		t.Errorf("first column: %q", got)
+	}
+
+	if got := heatValueTexts(2, 3, 100, 20, 21, text, width); got != nil {
+		t.Errorf("a row lower than a line: %q", got)
+	}
+
+	if got := heatValueTexts(2, 3, heatValueMinW-1, 100, 14, func(int, int) string { return "1" }, width); got != nil {
+		t.Errorf("narrower than heatValueMinW: %q", got)
+	}
+
+	if got := heatValueTexts(2, 3, 100, 100, 14, func(int, int) string { return "" }, width); got != nil {
+		t.Errorf("no values: %q", got)
+	}
+
+	measured := map[string]int{}
+	heatValueTexts(2, 3, 100, 20, 14, func(int, int) string { return "7" }, func(s string) float64 { measured[s]++; return 7 })
+
+	if measured["7"] != 1 {
+		t.Errorf("a repeated value measured %d times", measured["7"])
 	}
 }

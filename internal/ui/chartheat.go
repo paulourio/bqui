@@ -146,7 +146,8 @@ func cellSpan(i int, step, scale float64, gap bool) (lo, hi float64) {
 
 // heatRowsShown is how many of a heatmap's n rows a plot plotH points
 // high shows: rows are at least chartdata.MinBarPx high, as columns are
-// wide, and the first ones (the largest series) show. O(1).
+// wide, and the first ones in row order show (by default the largest
+// series). O(1).
 func heatRowsShown(n int, plotH float64) int {
 	return max(min(n, int(plotH/chartdata.MinBarPx)), 0)
 }
@@ -166,3 +167,61 @@ func heatMode(h chartdata.HeatColors) colorscale.Mode {
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// heatInkWhite reports whether a cell value reads better in white than
+// in black on bg: the one of higher contrast.
+func heatInkWhite(bg colorscale.RGB) bool {
+	white, black := colorscale.RGB{R: 1, G: 1, B: 1}, colorscale.RGB{}
+
+	return colorscale.Contrast(white, 1, bg) > colorscale.Contrast(black, 1, bg)
+}
+
+// heatValuePad is the room, in points, a cell keeps on each side of its
+// value.
+const heatValuePad = 3.0
+
+// heatValueTexts are the values of a heatmap's shown cells as text,
+// row-major (rows × cols, "" for a cell without a value), or nil when
+// they do not all fit: the cells are drawn with values only when the
+// widest value fits every cell, so no cell is left blank for its width.
+// text(r, g) is cell (r, g)'s value ("" for none); width measures a
+// text. cellW and cellH are a cell's size, lineH a text line's height.
+// Each distinct text is measured once, and the first that does not fit
+// stops the walk. O(cells); cells are at least heatValueMinW wide here,
+// so a plot shows a few thousand of them at most.
+func heatValueTexts(rows, cols int, cellW, cellH, lineH float64,
+	text func(r, g int) string, width func(string) float64,
+) []string {
+	if rows <= 0 || cols <= 0 || cellH < lineH || cellW < heatValueMinW {
+		return nil
+	}
+
+	out := make([]string, rows*cols)
+	fits := map[string]bool{"": true}
+	some := false
+
+	for r := range rows {
+		for g := range cols {
+			s := text(r, g)
+			if _, seen := fits[s]; !seen {
+				if width(s)+2*heatValuePad > cellW {
+					return nil
+				}
+
+				fits[s] = true
+			}
+
+			out[r*cols+g], some = s, some || s != ""
+		}
+	}
+
+	if !some {
+		return nil
+	}
+
+	return out
+}
+
+// heatValueMinW is the narrowest cell, in points, that can show a value:
+// one digit and the padding.
+const heatValueMinW = 2*heatValuePad + 6

@@ -26,7 +26,7 @@ type Options struct {
 	Complete bool           // no more rows will arrive
 	Loc      *time.Location // TIMESTAMP axis and labels (nil: time.Local)
 	// Format is a numeric column's number format (nil, or the zero Spec:
-	// numfmt.Number()). The column-format feature plugs in here.
+	// numfmt.Number()): the grid column's format. Picks.Format overrides it.
 	Format func(column string) numfmt.Spec
 }
 

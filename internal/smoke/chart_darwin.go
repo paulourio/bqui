@@ -574,9 +574,9 @@ func chartToolbarFit(s *ui.Shell, dir string, r *chartResult) error {
 
 		out := offToolbar(row, toolbar)
 
-		want := 7 // every picker but the heatmap's colours
+		want := 7 // every picker but the heatmap's rows and colours
 		if c, _ := s.Chart.Built(); c != nil && c.Kind == chartdata.Heatmap {
-			want = 8
+			want = 9
 		}
 
 		if n := len(row) - min(len(over), 1) + len(over); n != want {

@@ -37,10 +37,15 @@ func newRunPanes(o runPanesOptions) runPanes {
 	res := newResultsPane(o.Post)
 	res.Notify = o.Notify
 
+	// The chart's Automatic number format is each column's in the grid.
+	chart := newChartPane(o.Chart)
+	chart.formats = res.numberFormats
+	res.onStyles = chart.stylesChanged
+
 	return runPanes{
 		Results: res,
 		JSON:    newJSONPane(o.Post, o.Notify, o.Rows, res),
-		Chart:   newChartPane(o.Chart),
+		Chart:   chart,
 		Plan:    newPlanPane(o.Post, o.OnStage),
 		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),
 		Job:     newJobPane(o.Jobs, o.Post),

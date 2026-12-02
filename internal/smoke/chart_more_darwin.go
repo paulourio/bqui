@@ -47,6 +47,9 @@ type chartMoreResult struct {
 	HeatLegend, HeatWant [2]string // min-avg-max, percentiles
 	ModeBuilds           int       // builds the colour-mode change started
 	ModeSame             bool      // the same chart recoloured
+	// HeatValues: the cells show their values (HeatValueCells of them).
+	HeatValues     bool
+	HeatValueCells int
 
 	CacheFirst, CacheHover ui.ChartFrame
 	// Renders of the cells: before the hover, after its redraw, after a
@@ -287,6 +290,7 @@ func chartHeatmap(s *ui.Shell, dir string, r *chartMoreResult) error {
 
 		renderChart(s) // in the window's own appearance again
 		r.Renders[0] = s.Chart.HeatRenders()
+		r.HeatValues, r.HeatValueCells = s.Chart.HeatValues()
 		r.HeatHover = hoverAt(s, s.Chart.BandPoint(2, 1))
 		r.HeatWantName, r.HeatWantValue, r.HeatWantX = c.Series[1].Name, c.FormatAt(1, 2), c.Groups[2].Label
 		renderChart(s)
@@ -443,7 +447,11 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 		r.HeatCols, r.HeatRows, r.HeatRowNames, h.X, h.Row, h.Names, h.Rows, r.HeatWantX, r.HeatWantName, r.HeatWantValue,
 		r.HeatLegend, r.HeatWant, r.ModeBuilds, r.ModeSame)
 
+	rep.check("chart-heat-values", r.HeatValues && r.HeatValueCells == r.HeatCols*r.HeatRows,
+		"values shown %v in %d cells of %d×%d", r.HeatValues, r.HeatValueCells, r.HeatCols, r.HeatRows)
+
 	rep.check("chart-heat-cache", r.CacheFirst.Images == 1 && r.Renders[0] > 0 &&
+
 		r.CacheHover.Images == 1 && r.CacheHover.Cells == 0 && r.CacheHover.Rects <= 1 &&
 		r.Renders[1] == r.Renders[0] && r.Renders[2] > r.Renders[1],
 		"draw %d images; hover redraw %d images, %d cells, %d rects; cell renders %v (before hover, after, after new appearances)",

@@ -23,7 +23,7 @@ const (
 // heatCache is a heatmap's cells drawn into an image, so that a redraw
 // (a hover) draws one image instead of up to 50,000 cells. It is drawn
 // again when its key changes: a new chart, a resize, the appearance or
-// the theme's stops.
+// the theme's stops, Show Values or the font.
 type heatCache struct {
 	key    heatKey
 	img    objc.ID
@@ -35,6 +35,10 @@ type heatCache struct {
 	// renders counts the images drawn over the pane's life (kept by
 	// release), for smoke checks.
 	renders int
+	// values: the image holds the cells' values (they fit); valueCells
+	// counts the values drawn into it.
+	values     bool
+	valueCells int
 }
 
 type heatKey struct {
@@ -43,6 +47,8 @@ type heatKey struct {
 	scale   float64
 	anchors colorscale.Anchors
 	stops   [3]colorscale.RGB
+	values  bool // Show Values is on
+	font    objc.ID
 }
 
 // release gives back the image and colours.
@@ -53,7 +59,7 @@ func (h *heatCache) release() {
 		objc.Release(c)
 	}
 
-	*h = heatCache{renders: h.renders}
+	*h = heatCache{renders: h.renders, values: h.values, valueCells: h.valueCells}
 }
 
 // heatAnchors are the shown heatmap's anchors in its colour mode (ok
@@ -167,7 +173,8 @@ func (p *ChartPane) heatReuse(key heatKey) bool {
 	}
 
 	return has && p.liveResize() &&
-		old.chart == key.chart && old.anchors == key.anchors && old.stops == key.stops && old.scale == key.scale
+		old.chart == key.chart && old.anchors == key.anchors && old.stops == key.stops && old.scale == key.scale &&
+		old.values == key.values && old.font == key.font
 }
 
 // heatTooLarge marks the image failed for its key; its note shows after
@@ -194,7 +201,10 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	}
 
 	size := appkit.Size{Width: l.bands.Step * float64(l.bands.Shown), Height: l.plot.Size.Height}
-	key := heatKey{chart: c, size: size, scale: backingScale(p.Canvas), anchors: a, stops: p.look.heatStops}
+	key := heatKey{
+		chart: c, size: size, scale: backingScale(p.Canvas), anchors: a, stops: p.look.heatStops,
+		values: !p.resolved.Picks.HideValues, font: p.look.font,
+	}
 
 	if p.heatReuse(key) {
 		return p.heatImg.img
@@ -203,6 +213,7 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 	p.heatImg.release()
 	p.heatImg.key = key
 	p.heatImg.renders++
+	p.heatImg.values, p.heatImg.valueCells = false, 0
 
 	// Past the pixel cap the image is drawn at a lower scale and
 	// stretched (soft, not missing); a plot too big even for that gets a
@@ -214,29 +225,80 @@ func (p *ChartPane) heatImage(c *chartdata.Chart, l chartLayout) objc.ID {
 		return objc.Nil
 	}
 
+	white, black := appkit.RGB(1, 1, 1, 1), appkit.RGB(0, 0, 0, 1)
+
+	var ink [heatSteps]objc.ID // a value's colour on each step
+
 	for k, rgb := range heatColors(key.stops) {
 		p.heatImg.colors[k] = objc.Retain(appkit.RGB(rgb.R, rgb.G, rgb.B, 1))
+
+		ink[k] = black
+		if heatInkWhite(rgb) {
+			ink[k] = white
+		}
 	}
 
 	gap := l.bands.Step >= heatCellGap && l.rowH >= heatCellGap
 
-	p.heatImg.img = appkit.RenderImage(size, scale, func() {
-		for r, s := range c.Series[:l.heatRows] {
-			for g := range l.bands.Shown {
-				k, ok := heatStep(a, s.Values[g])
-				if !ok {
-					continue // no value: the plot's background shows
-				}
+	var texts []string
+	if key.values {
+		texts = p.heatTexts(c, l, gap)
+	}
 
-				x0, x1 := cellSpan(g, l.bands.Step, scale, gap)
-				y0, y1 := cellSpan(r, l.rowH, scale, gap)
-				appkit.FillRect(appkit.MakeRect(x0, y0, x1-x0, y1-y0), p.heatImg.colors[k])
-				p.frame.Cells++
-			}
-		}
-	})
+	p.heatImg.img = appkit.RenderImage(size, scale, func() { p.drawHeatCells(c, l, a, scale, gap, texts, &ink) })
+	p.heatImg.values = texts != nil
 
 	return p.heatImg.img
+}
+
+// drawHeatCells draws the cells of c, each in its step's colour, into
+// the image being rendered at scale, with each one's value from texts
+// (nil: none) in its step's ink.
+func (p *ChartPane) drawHeatCells(c *chartdata.Chart, l chartLayout, a colorscale.Anchors, scale float64, gap bool,
+	texts []string, ink *[heatSteps]objc.ID,
+) {
+	lineH := p.textH("0")
+
+	for r, s := range c.Series[:l.heatRows] {
+		for g := range l.bands.Shown {
+			k, ok := heatStep(a, s.Values[g])
+			if !ok {
+				continue // no value: the plot's background shows
+			}
+
+			x0, x1 := cellSpan(g, l.bands.Step, scale, gap)
+			y0, y1 := cellSpan(r, l.rowH, scale, gap)
+			appkit.FillRect(appkit.MakeRect(x0, y0, x1-x0, y1-y0), p.heatImg.colors[k])
+			p.frame.Cells++
+
+			if texts == nil || texts[r*l.bands.Shown+g] == "" {
+				continue
+			}
+
+			cy := (y0 + y1) / 2
+			appkit.DrawTextAligned(texts[r*l.bands.Shown+g], appkit.MakeRect(x0, cy-lineH/2, x1-x0, lineH), p.look.font, ink[k], appkit.AlignCenter)
+			p.heatImg.valueCells++
+		}
+	}
+}
+
+// heatTexts are the shown cells' values as hover formats them, row-major,
+// or nil when they do not all fit their cells (heatValueTexts). gap: the
+// cells are drawn a point apart.
+func (p *ChartPane) heatTexts(c *chartdata.Chart, l chartLayout, gap bool) []string {
+	cellW, cellH := l.bands.Step, l.rowH
+	if gap {
+		cellW, cellH = cellW-1, cellH-1
+	}
+
+	return heatValueTexts(l.heatRows, l.bands.Shown, cellW, cellH, p.textH("0"),
+		func(r, g int) string {
+			if !finite(c.Series[r].Values[g]) {
+				return ""
+			}
+
+			return c.FormatAt(r, float64(g))
+		}, p.textW)
 }
 
 // LiveResizeEnded implements appkit.CanvasLiveResizeHandler: a heatmap
@@ -267,6 +329,12 @@ func (p *ChartPane) heatNotes(c *chartdata.Chart) []string {
 // HeatRenders counts the times the pane drew a heatmap's cells into
 // its cached image (smoke checks).
 func (p *ChartPane) HeatRenders() int { return p.heatImg.renders }
+
+// HeatValues reports whether the heatmap's cached image shows the cells'
+// values, and how many it drew (smoke checks and tests).
+func (p *ChartPane) HeatValues() (shown bool, cells int) {
+	return p.heatImg.values, p.heatImg.valueCells
+}
 
 // backingScale is the device pixels a point of v's window has (2 when v
 // has no window yet).

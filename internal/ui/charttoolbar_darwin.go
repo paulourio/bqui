@@ -10,6 +10,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -71,6 +72,17 @@ var chartOrders = []struct {
 	{chartdata.YDesc, "Y Descending", true},
 }
 
+// chartRows are a heatmap's row order picker's items, in order.
+var chartRows = []struct {
+	rows  chartdata.RowOrder
+	title string
+}{
+	{chartdata.RowsTotalDesc, "Total Descending"},
+	{chartdata.RowsTotalAsc, "Total Ascending"},
+	{chartdata.RowsNameAsc, "Name Ascending"},
+	{chartdata.RowsNameDesc, "Name Descending"},
+}
+
 // Toolbar geometry, in points.
 const (
 	pickerMaxWidth = 140.0 // a picker's title is cut with "…" past this
@@ -86,15 +98,21 @@ const (
 	pickBreakdown
 	pickAgg
 	pickSort
+	pickRows
 	pickScale
 	pickHeat
 )
 
-// pickerLabels name the pickers in the "⋯" pull-down.
-var pickerLabels = []string{"Type", "X", "Y", "By", "Aggregation", "Sort", "Scale", "Colours"}
+// pickerLabels name the pickers in the "⋯" pull-down (pickerLabel).
+var pickerLabels = []string{"Type", "X", "Y", "By", "Aggregation", "Sort", "Rows", "Scale", "Colours"}
+
+// sortLabelHeat names the Sort picker of a heatmap, whose rows have
+// their own picker.
+const sortLabelHeat = "Columns"
 
 // chartToolbar is the pickers over the chart: Type, X, Y, Breakdown,
-// Aggregation, Sort, Scale and, for a heatmap, its colours, in one row.
+// Aggregation, Sort (a heatmap's columns), a heatmap's row order, Scale
+// and a heatmap's colours, in one row.
 // The pickers that do not fit move, from the right, into a trailing "⋯"
 // pull-down, as submenus that show their current value; the Copy
 // button is pinned to the toolbar's trailing edge, "Running…" beside it.
@@ -102,15 +120,19 @@ type chartToolbar struct {
 	p    *ChartPane
 	View objc.ID
 
-	Kind, X, Y, Breakdown, Agg, Sort, Scale, Heat objc.ID
-	More                                          objc.ID // "⋯"
-	running                                       objc.ID
+	Kind, X, Y, Breakdown, Agg, Sort, Rows, Scale, Heat objc.ID
+	More                                                objc.ID // "⋯"
+	running                                             objc.ID
+	// sortLabel is "Columns" before Sort, shown for a heatmap.
+	sortLabel objc.ID
+	heatmap   bool // the menus were last built for a heatmap
 	// Copy copies the chart as an image; enabled while one is drawn.
 	Copy objc.ID
 
 	// groups hold one picker each (with its label), in the order of
-	// pickers. off: a group with nothing to pick here (Heat, unless the
-	// chart is a heatmap); over: the pickers in "⋯" after the last layout.
+	// pickers. off: a group with nothing to pick here (Rows and Heat,
+	// unless the chart is a heatmap); over: the pickers in "⋯" after the
+	// last layout.
 	groups  []objc.ID
 	pickers []objc.ID
 	off     []bool
@@ -144,8 +166,8 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 	t.Kind, t.X, t.Breakdown = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
 	t.Y = appkit.MenuPopUp(true)
 	t.Agg, t.Sort, t.Heat = appkit.MenuPopUp(false), appkit.MenuPopUp(false), appkit.MenuPopUp(false)
-	t.Scale = appkit.MenuPopUp(false)
-	t.pickers = []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort, t.Scale, t.Heat}
+	t.Scale, t.Rows = appkit.MenuPopUp(false), appkit.MenuPopUp(false)
+	t.pickers = []objc.ID{t.Kind, t.X, t.Y, t.Breakdown, t.Agg, t.Sort, t.Rows, t.Scale, t.Heat}
 	t.off, t.items, t.sel = make([]bool, len(t.pickers)), make([][]appkit.MenuItem, len(t.pickers)), make([]int, len(t.pickers))
 	t.More = appkit.MenuPopUp(true)
 	appkit.SetPopUpMenu(t.More, []appkit.MenuItem{{Title: "⋯"}}, -1)
@@ -167,10 +189,13 @@ func newChartToolbar(p *ChartPane) *chartToolbar {
 		}
 	}
 
+	t.sortLabel = label(sortLabelHeat)
+	appkit.SetHidden(t.sortLabel, true) // a hidden view leaves its stack
+
 	t.groups = []objc.ID{
 		appkit.HStack(4, t.Kind), appkit.HStack(4, label("X"), t.X), appkit.HStack(4, label("Y"), t.Y),
-		appkit.HStack(4, label("By"), t.Breakdown), appkit.HStack(4, t.Agg), appkit.HStack(4, t.Sort),
-		appkit.HStack(4, t.Scale), appkit.HStack(4, t.Heat),
+		appkit.HStack(4, label("By"), t.Breakdown), appkit.HStack(4, t.Agg), appkit.HStack(4, t.sortLabel, t.Sort),
+		appkit.HStack(4, label("Rows"), t.Rows), appkit.HStack(4, t.Scale), appkit.HStack(4, t.Heat),
 	}
 
 	t.running = appkit.Label("Running…", 11)
@@ -375,6 +400,7 @@ func (t *chartToolbar) rebuild(picks chartdata.Picks, cols []results.Column) {
 	}
 
 	t.setMenu(pickSort, orders, osel)
+	t.rebuildRows(picks)
 	t.rebuildHeat(picks)
 
 	for _, b := range t.pickers {
@@ -444,6 +470,45 @@ func (t *chartToolbar) rebuildHeat(picks chartdata.Picks) {
 	t.setMenu(pickHeat, items, sel)
 	objc.Msg(t.Heat, "setToolTip:", objc.String("Heatmap colours: "+heatMode(chartHeats[sel].heat).Title()))
 	t.off[pickHeat] = picks.Kind != chartdata.Heatmap
+}
+
+// rebuildRows fills a heatmap's row order picker, and labels Sort
+// "Columns" beside it; both show for a heatmap only.
+func (t *chartToolbar) rebuildRows(picks chartdata.Picks) {
+	items := make([]appkit.MenuItem, 0, len(chartRows))
+	sel := 0
+
+	for i, r := range chartRows {
+		rows := r.rows
+		items = append(items, appkit.MenuItem{Title: r.title, Run: func() { t.change(func(q *chartdata.Picks) { q.Rows = rows }) }})
+
+		if r.rows == picks.Rows {
+			sel = i
+		}
+	}
+
+	t.setMenu(pickRows, items, sel)
+	objc.Msg(t.Rows, "setToolTip:", objc.String("Order of the heatmap's rows"))
+
+	t.heatmap = picks.Kind == chartdata.Heatmap
+	t.off[pickRows] = !t.heatmap
+	appkit.SetHidden(t.sortLabel, !t.heatmap)
+
+	tip := "Order of the X groups"
+	if t.heatmap {
+		tip = "Order of the heatmap's columns"
+	}
+
+	objc.Msg(t.Sort, "setToolTip:", objc.String(tip))
+}
+
+// pickerLabel names picker i in "⋯": Sort is "Columns" on a heatmap.
+func (t *chartToolbar) pickerLabel(i int) string {
+	if i == pickSort && t.heatmap {
+		return sortLabelHeat
+	}
+
+	return pickerLabels[i]
 }
 
 // yTitle is the Y pull-down's title: the picked names, or the first ones
@@ -560,8 +625,55 @@ func (t *chartToolbar) change(edit func(*chartdata.Picks)) {
 }
 
 // Menu implements appkit.CanvasMenuHandler: the chart's context menu,
-// with the app-wide series palette.
+// with the query's number format, a heatmap's Show Values and the
+// app-wide series palette.
 func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
+	items := []appkit.MenuItem{
+		{Title: chartCopyTitle, Symbol: copyIcon.Symbol, Run: p.CopyImage, Enabled: p.CanCopyImage},
+		{},
+		{Title: "Number Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Title: "Number Format", Items: p.formatItems()}},
+	}
+
+	if picks, _ := p.effective(); picks.Kind == chartdata.Heatmap {
+		show := !picks.HideValues
+		items = append(items, appkit.MenuItem{
+			Title: chartShowValues, Checked: func() bool { return show },
+			Run: func() { p.tb.change(func(q *chartdata.Picks) { q.HideValues = show }) },
+		})
+	}
+
+	return append(items, appkit.MenuItem{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: p.paletteItems()}})
+}
+
+// chartShowValues is the heatmap's Show Values item.
+const chartShowValues = "Show Values"
+
+// formatItems are Number Format's items: Automatic (each Y column's
+// format in the grid), then the grid's numeric formats.
+func (p *ChartPane) formatItems() []appkit.MenuItem {
+	picks, cols := p.effective()
+	item := func(title string, k colstyle.FormatKind) appkit.MenuItem {
+		it := appkit.MenuItem{Title: title, Checked: func() bool { return picks.Format == k }}
+		if len(cols) > 0 {
+			it.Run = func() { p.tb.change(func(q *chartdata.Picks) { q.Format = k }) }
+		}
+
+		return it
+	}
+
+	items := []appkit.MenuItem{item("Automatic", ""), {}}
+
+	for _, k := range colstyle.Kinds() {
+		if _, ok := colstyle.NumberSpec(k); ok {
+			items = append(items, item(colstyle.Title(k), k))
+		}
+	}
+
+	return items
+}
+
+// paletteItems are Palette's items: the series palettes, app-wide.
+func (p *ChartPane) paletteItems() []appkit.MenuItem {
 	pals := colorscale.Palettes()
 	items := make([]appkit.MenuItem, 0, len(pals))
 	cur := p.palette()
@@ -578,11 +690,7 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 		})
 	}
 
-	return []appkit.MenuItem{
-		{Title: chartCopyTitle, Symbol: copyIcon.Symbol, Run: p.CopyImage, Enabled: p.CanCopyImage},
-		{},
-		{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: items}},
-	}
+	return items
 }
 
 // Copy Image's titles: the toolbar button's tooltip and the context

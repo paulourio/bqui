@@ -68,6 +68,9 @@ type ResultsPane struct {
 	// OnServerOrder is told when the results go back to the server's
 	// order (nil: none).
 	OnServerOrder func()
+	// onStyles is told when the column styles shown change (nil: none);
+	// the chart beside the grid follows their number formats.
+	onStyles func()
 
 	status, empty objc.ID
 

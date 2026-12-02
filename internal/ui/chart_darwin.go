@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -97,6 +99,12 @@ type ChartPane struct {
 	// wait for the new rows.
 	shownJob app.ChartJob
 	deferred string
+
+	// formats are the grid's number formats by column (nil: none), the
+	// Automatic number format; jobFormats are those of the last build
+	// job, so a style change that changes none rebuilds nothing.
+	formats    func() map[string]numfmt.Spec
+	jobFormats map[string]numfmt.Spec
 
 	// visible: the Chart tab is selected. pointer is where the mouse last
 	// moved over the canvas (pointerIn while it is there), so the hover
@@ -435,7 +443,38 @@ func (p *ChartPane) job(gen int) app.ChartJob {
 		j.Picks = &pk
 	}
 
+	if p.formats != nil {
+		f := p.formats()
+		p.jobFormats = f
+		j.Options.Format = func(column string) numfmt.Spec {
+			if s, ok := f[column]; ok {
+				return s
+			}
+
+			return numfmt.Number()
+		}
+	}
+
 	return j
+}
+
+// stylesChanged rebuilds the chart shown when the grid's number formats
+// changed and the chart follows them (Number Format is Automatic).
+func (p *ChartPane) stylesChanged() {
+	if p.formats == nil || p.closed || p.run == nil {
+		return
+	}
+
+	if picks, _ := p.effective(); picks.Format != "" {
+		return
+	}
+
+	if maps.Equal(p.formats(), p.jobFormats) {
+		return
+	}
+
+	p.apply(p.life.PicksChanged(time.Now()))
+	p.sync()
 }
 
 // columns is the plot width in pixel columns lines are laid out for.
@@ -744,7 +783,7 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 	p.loads++ // a load still in flight would overwrite the change
 
 	if recolour { // the cells' statistics hold both modes' anchors
-		p.resolved.Picks.Heat = np.Heat
+		p.resolved.Picks.Heat, p.resolved.Picks.HideValues = np.Heat, np.HideValues
 		p.layout = chartLayout{}
 		p.sync()
 
@@ -755,16 +794,16 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 	p.sync()
 }
 
-// recolourOnly reports whether np changes only the colour mode of the
-// heatmap shown, which redraws from the statistics it has without a
-// build.
+// recolourOnly reports whether np changes only the colour mode or Show
+// Values of the heatmap shown, which redraws from the statistics it has
+// without a build.
 func (p *ChartPane) recolourOnly(np chartdata.Picks) bool {
 	c, q := p.shown, p.resolved.Picks
-	if c == nil || c.Kind != chartdata.Heatmap || !p.heatOK || p.paused || np.Heat == q.Heat {
+	if c == nil || c.Kind != chartdata.Heatmap || !p.heatOK || p.paused || np.Heat == q.Heat && np.HideValues == q.HideValues {
 		return false
 	}
 
-	q.Heat = np.Heat
+	q.Heat, q.HideValues = np.Heat, np.HideValues
 
 	return q.Equal(np)
 }
