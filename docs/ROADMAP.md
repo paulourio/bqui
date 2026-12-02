@@ -1718,6 +1718,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
 
 ### User feedback (2026-12-01, round 4)
 - **Automatic job labels:** a new setting sets BigQuery labels on each job bqui runs, on by default. `run-by` = `bqui`; `bqui-workbook` = the workbook's name, sanitized to BigQuery's label rules (lowercase letters, digits, underscores and dashes, at most 63 characters).
+  - **Done (2026-12-02),** on `worktree-feat+labels`, not merged. `[ui.labels] automatic` (Settings ▸ User ▸ Labels). Every job bqui runs gets the labels: editor runs, the Workbooks tree's Run (which uses the workbook of the query it runs, not the open one), reruns, server sorts, view previews (`run-by` only) and ending a session. A label the user sets with either key keeps its value. At 64 labels, bqui leaves out `bqui-workbook` first, then `run-by`. Smoke check `config-job-labels`.
 
 ### User feedback (2026-12-01, round 5)
 - **Results windows, left open at the merge** (the user asked to merge and list the rest):
