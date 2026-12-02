@@ -21,6 +21,30 @@ func (s *Shell) objectAt(text string, line, character int) (app.ObjectAt, bool) 
 	return app.ObjectRefAt(text, line, character, s.BillingProject(), s.settings.Prefs.DefaultDataset)
 }
 
+// previewInInspector shows a statement's table on the inspector's Preview
+// tab (a free Storage read), opening the inspector if it is collapsed, so
+// the statement's summary stays in Results. Cached metadata is dropped
+// first: the statement may have just replaced the table.
+func (s *Shell) previewInInspector(info app.ObjectInfo) {
+	s.forgetMetadata(info.FullID())
+	s.setPaneCollapsed(inspectorItem, false)
+	s.Inspector.ShowPreview(info)
+}
+
+// showInExplorer reveals a statement's object. When the explorer has its
+// dataset loaded, that listing reloads first so an object the statement
+// just created appears; RevealObject then waits for it (revealTimeout, a
+// newer reveal takes over). One listing per click: a dataset already
+// loading is not reloaded again.
+func (s *Shell) showInExplorer(info app.ObjectInfo) {
+	m := s.Explorer.Model
+	if id, ok := m.Find(info.Project, info.Dataset, ""); ok && m.Loaded(id) {
+		s.Explorer.Refresh(id)
+	}
+
+	s.RevealObject(info.FullID())
+}
+
 // RevealObject selects "project.dataset.name" in the explorer, loading the
 // project and dataset as needed, and shows its schema in the inspector.
 // Unpinned projects are added to the explorer for this launch.

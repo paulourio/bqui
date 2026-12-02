@@ -229,6 +229,12 @@ func (p *ExplorerPane) CollapseAll() {
 	p.s.recordExplorerExpansion()
 }
 
+// Refresh reloads a project's or dataset's listing and keeps it expanded.
+func (p *ExplorerPane) Refresh(id uint64) {
+	p.Model.Refresh(id)
+	p.Outline.Expand(id, false)
+}
+
 func (p *ExplorerPane) itemMenu(id uint64) []appkit.MenuItem {
 	info, ok := p.Model.Info(id)
 	if !ok {
@@ -236,7 +242,7 @@ func (p *ExplorerPane) itemMenu(id uint64) []appkit.MenuItem {
 		return []appkit.MenuItem{p.s.addProjectMenu()}
 	}
 
-	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: func() { p.Model.Refresh(id); p.Outline.Expand(id, false) }}
+	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: func() { p.Refresh(id) }}
 
 	return p.s.objectMenu(info, objectMenuOptions{Refresh: &refresh, Starred: p.Model.IsStarred(id), Pinned: true})
 }

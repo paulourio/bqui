@@ -94,3 +94,64 @@ func TestResultsSummaryReleasesRun(t *testing.T) {
 		t.Error("the CTAS run is still reachable after the next run")
 	}
 }
+
+// A CTAS offers both buttons; Preview opens the table on the inspector's
+// Preview tab and keeps the summary; Show in Explorer selects the table,
+// which the explorer's dataset listing did not have before. DROP offers
+// none, nor does a pane whose host wires no actions.
+func TestResultsSummaryButtons(t *testing.T) {
+	s := newReleaseShell(t)
+	ctas := runToEnd(t, s, summaryCTAS)
+
+	onMain(t, func() {
+		if sum := s.Results.Summary(); !sum.Preview || !sum.Reveal {
+			t.Fatalf("CTAS summary = %+v, want both buttons", sum)
+		}
+
+		bare := newResultsPane(s.main)
+		keepView(bare.View)
+		bare.ShowShared(ctas.run.Value(), nil)
+
+		if sum := bare.Summary(); !sum.Visible || sum.Preview || sum.Reveal {
+			t.Errorf("unwired pane summary = %+v, want no buttons", sum)
+		}
+
+		bare.Detach()
+
+		if !s.Results.ClickSummary(summaryPreviewTitle) {
+			t.Fatal("Preview not clickable")
+		}
+	})
+
+	waitMain(t, "the inspector's preview", func() bool {
+		cur := s.Inspector.Current()
+		return cur.Name == "orders_2026" && s.Inspector.Segment() == segPreview && s.Inspector.PreviewPane().Current() != nil
+	})
+
+	onMain(t, func() {
+		if sum := s.Results.Summary(); !sum.Visible {
+			t.Errorf("summary hidden after Preview: %+v", sum)
+		}
+
+		if !s.Results.ClickSummary(summaryRevealTitle) {
+			t.Fatal("Show in Explorer not clickable")
+		}
+	})
+
+	waitMain(t, "the explorer's selection", func() bool {
+		info, ok := s.Explorer.Model.Info(s.Explorer.Outline.Selected())
+		return ok && info.Dataset == "analytics" && info.Name == "orders_2026"
+	})
+
+	runToEnd(t, s, "DROP TABLE `bqui-demo.analytics.orders_2026`")
+
+	onMain(t, func() {
+		if sum := s.Results.Summary(); !sum.Visible || sum.Line != "Dropped table" || sum.Preview || sum.Reveal {
+			t.Errorf("DROP summary = %+v", sum)
+		}
+
+		if s.Results.ClickSummary(summaryPreviewTitle) {
+			t.Error("Preview clickable after DROP")
+		}
+	})
+}

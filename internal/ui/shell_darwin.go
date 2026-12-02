@@ -294,6 +294,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OpenWindow = func() { s.OpenResultsWindow(TabResults) }
 	s.JSON.OpenWindow = func() { s.OpenResultsWindow(TabJSON) }
 	s.Results.OnServerOrder = s.cancelSortEdit
+	s.Results.PreviewObject = s.previewInInspector
+	s.Results.ShowInExplorer = s.showInExplorer
 	s.Job.shell = s
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)

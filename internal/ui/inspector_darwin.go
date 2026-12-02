@@ -1231,6 +1231,20 @@ func (p *InspectorPane) PreviewPane() *ResultsPane { return p.preview }
 // ViewPromptVisible reports whether the view prompt is shown.
 func (p *InspectorPane) ViewPromptVisible() bool { return !objc.Send[bool](p.viewPrompt, "isHidden") }
 
+// ShowPreview shows info on the Preview tab, as if the user picked that
+// tab, with its preview started again: the object may have just been
+// replaced (a statement summary's Preview).
+func (p *InspectorPane) ShowPreview(info app.ObjectInfo) {
+	p.wantSeg = segPreview
+	p.s.recordInspectorTab(segPreview)
+
+	if info.FullID() == p.current.FullID() {
+		p.resetPreview()
+	}
+
+	p.Show(info)
+}
+
 // SelectSegment switches tabs as if clicked (smoke checks).
 func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
