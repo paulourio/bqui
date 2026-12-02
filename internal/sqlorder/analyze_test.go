@@ -22,6 +22,12 @@ func TestAnalyze(t *testing.T) {
 		{"SELECT a FROM t ORDER BY a |> LIMIT 3", Order{Sure: true, Keys: []Key{k(false, "a")}}},
 		{"FROM t |> AGGREGATE SUM(v) AS s DESC GROUP AND ORDER BY k", Order{Sure: true, Keys: []Key{k(false, "k"), k(true, "s")}}},
 		{"SELECT `my col` FROM t ORDER BY `my col`", Order{Sure: true, Keys: []Key{k(false, "my col")}}},
+		{"SELECT k FROM t ORDER BY k NULLS LAST", Order{Sure: true}},                                 // not the grid's ▲
+		{"SELECT k FROM t ORDER BY k DESC NULLS LAST", Order{Sure: true, Keys: []Key{k(true, "k")}}}, // the default, written out
+		{"SELECT k FROM t ORDER BY k ASC NULLS FIRST", Order{Sure: true, Keys: []Key{k(false, "k")}}},
+		{"SELECT k FROM t ORDER BY k COLLATE 'und:ci'", Order{Sure: true}},
+		{"SELECT a, k FROM t ORDER BY a, k NULLS LAST, b", Order{Sure: true, Keys: []Key{k(false, "a")}}},
+		{"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k ASC NULLS LAST", Order{Sure: true}},
 		{"SELECT 1", Order{Sure: true}},               // control: no ORDER BY
 		{"IF TRUE THEN SELECT 1; END IF", Order{}},    // control flow: not sure
 		{"SELECT {{ x }} FROM t ORDER BY a", Order{}}, // templated

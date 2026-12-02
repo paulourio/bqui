@@ -38,7 +38,7 @@ func Analyze(sql string) Order {
 	var keys []Key
 
 	for _, k := range lq.orderKeys() {
-		if k.Path == nil && k.Ordinal == 0 {
+		if (k.Path == nil && k.Ordinal == 0) || !k.gridOrder() {
 			break
 		}
 
@@ -53,7 +53,10 @@ type keyNode struct {
 	Key
 
 	start, end int
-	plain      bool // a bare path: no COLLATE, no NULLS FIRST/LAST
+	collate    string // its COLLATE clause as written ("": none)
+	nulls      int    // nullsAsDefault, nullsFirst or nullsLast, as written
+	odd        bool   // another modifier (options)
+	suffix     string // an AGGREGATE item's ASC/DESC [NULLS …] as written
 }
 
 // orderKeys are the keys of the order the query returns: those of its
@@ -99,13 +102,13 @@ func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 			continue
 		}
 
-		k := keyNode{plain: true}
+		k := keyNode{}
 		k.start, k.end = span(oe)
 		k.Desc, _ = oe.Descending()
 
 		for i, part := range children(oe) {
 			if i > 0 {
-				k.plain = false // COLLATE, NULLS FIRST/LAST, options
+				lq.modifier(&k, part)
 
 				continue
 			}
@@ -190,12 +193,7 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 			alias = c
 		case *googlesql.ASTGroupingItemOrder:
 			ok = true
-			k.Desc, _ = c.Descending()
-			cut[0], cut[1] = span(c)
-
-			for cut[0] > 0 && (lq.sql[cut[0]-1] == ' ' || lq.sql[cut[0]-1] == '\t') {
-				cut[0]--
-			}
+			cut = lq.readSuffix(&k, c)
 		default:
 			if expr == nil {
 				expr = c
@@ -218,9 +216,58 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 		}
 	}
 
-	k.plain = true
-
 	return k, cut, true
+}
+
+// readSuffix reads an AGGREGATE item's ASC/DESC [NULLS …] suffix into k
+// and returns its bytes, with the blanks before it.
+func (lq *lastQuery) readSuffix(k *keyNode, o *googlesql.ASTGroupingItemOrder) [2]int {
+	k.Desc, _ = o.Descending()
+	k.suffix = lq.text(o)
+
+	for _, m := range children(o) {
+		lq.modifier(k, m)
+	}
+
+	start, end := span(o)
+	for start > 0 && (lq.sql[start-1] == ' ' || lq.sql[start-1] == '\t') {
+		start--
+	}
+
+	return [2]int{start, end}
+}
+
+// NULL orders as a key writes them.
+const (
+	nullsAsDefault = iota
+	nullsFirst
+	nullsLast
+)
+
+// modifier reads a key's COLLATE or NULLS FIRST/LAST.
+func (lq *lastQuery) modifier(k *keyNode, m googlesql.ASTNode) {
+	switch m := m.(type) {
+	case *googlesql.ASTCollate:
+		k.collate = lq.text(m)
+	case *googlesql.ASTNullOrder:
+		k.nulls = nullsLast
+		if first, _ := m.NullsFirst(); first {
+			k.nulls = nullsFirst
+		}
+	default:
+		k.odd = true
+	}
+}
+
+// gridOrder reports whether a key orders as the grid's arrow does: by
+// value, with BigQuery's default NULL order (first ascending, last
+// descending). COLLATE or the opposite NULLS order does not.
+func (k keyNode) gridOrder() bool {
+	if k.collate != "" || k.odd {
+		return false
+	}
+
+	return k.nulls == nullsAsDefault || (k.nulls == nullsFirst) == !k.Desc
 }
 
 // andOrder is the bytes of "AND ORDER" (and the blanks after it) in a

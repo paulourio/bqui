@@ -47,7 +47,7 @@ func TestPlan(t *testing.T) {
 		},
 		{
 			"5 suffixes", "FROM t |> AGGREGATE SUM(v) AS s DESC GROUP BY k ASC, j", p("j"), true,
-			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k, j |> ORDER BY j DESC, k, s DESC",
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k, j |> ORDER BY j DESC, k ASC, s DESC",
 		},
 		{
 			"5 clicked key moves first", "FROM t |> AGGREGATE COUNT(*) AS n GROUP AND ORDER BY k DESC", p("k"), false,
@@ -68,6 +68,18 @@ func TestPlan(t *testing.T) {
 		{
 			"5 lower case", "from t |> aggregate sum(v) as s group and order by k", p("s"), true,
 			"from t |> aggregate sum(v) as s group by k |> order by s desc, k",
+		},
+		{
+			"5 keeps NULLS", "FROM t |> AGGREGATE SUM(v) AS s GROUP BY k ASC NULLS LAST", p("s"), true,
+			"FROM t |> AGGREGATE SUM(v) AS s GROUP BY k |> ORDER BY s DESC, k ASC NULLS LAST",
+		},
+		{
+			"3 keeps COLLATE when turned around", "SELECT id, k FROM t ORDER BY k COLLATE 'und:ci' ASC", p("k"), true,
+			"SELECT id, k FROM t ORDER BY k COLLATE 'und:ci' DESC",
+		},
+		{
+			"3 drops the clicked key's NULLS", "SELECT id, k FROM t ORDER BY k NULLS LAST, id", p("k"), true,
+			"SELECT id, k FROM t ORDER BY k DESC, id",
 		},
 		{
 			"5 control: no ordering", "FROM t |> AGGREGATE SUM(v) AS s GROUP BY k", p("s"), true,
@@ -131,6 +143,7 @@ func TestPlanRefusals(t *testing.T) {
 		"SELECT id, total FROM t ORDER BY 2":                 "by position",
 		"SELECT * FROM o JOIN c ON o.cid = c.id":             "* from a join",
 		"SELECT COUNT(*), k FROM t GROUP BY k":               "no name",
+		"FROM t |> AGGREGATE COUNT(*) DESC GROUP BY total":   "expression without a name",
 		"FROM t |> AGGREGATE COUNT(*) GROUP BY k |> LIMIT 3": "no name",
 		"SELECT FROM": "does not parse",
 		strings.Repeat(" ", MaxSQLBytes) + "SELECT 1": "over 1 MiB",
