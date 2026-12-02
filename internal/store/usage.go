@@ -18,7 +18,7 @@ const (
 	// DefaultSlotHourUSD is BigQuery Enterprise edition pay-as-you-go slot
 	// pricing (USD per slot-hour).
 	DefaultSlotHourUSD = 0.06
-	// MaxSlotHourUSD caps the configured USD per slot-hour setting.
+	// MaxSlotHourUSD caps [ui.usage] price_per_slot_hour, in any currency.
 	MaxSlotHourUSD = 1000.0
 )
 

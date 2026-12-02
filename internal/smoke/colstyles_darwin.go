@@ -3,9 +3,13 @@
 package smoke
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -28,6 +32,11 @@ type colStylesResult struct {
 	PreviewText                  string
 	PreviewRan, RanBytes, RanCur bool
 	ExplorerKey                  string // Results key after the explorer's Preview
+	// Symbol* are the total column and its Currency menu item with
+	// [ui.usage] currency_symbol = "R$", and the text after it is unset.
+	SymbolText, SymbolBack string
+	SymbolMenu             bool
+	SymbolErr              string
 }
 
 // cell is the first line's cell of column col.
@@ -36,9 +45,10 @@ func cell(p *ui.ResultsPane, col int) appkit.CellText {
 }
 
 // colStylesFlow formats and aligns the fake orders' total column, checks
-// copies stay raw, runs the query again to see the saved style, then
-// formats a previewed table's column. It resets what it styled.
-func colStylesFlow(s *ui.Shell) colStylesResult {
+// copies stay raw, runs the query again to see the saved style, changes
+// the currency symbol in the user file, then formats a previewed table's
+// column. It resets what it styled.
+func colStylesFlow(s *ui.Shell, dir string) colStylesResult {
 	var r colStylesResult
 
 	waitRun(s, func() { s.SelectTab(ui.TabResults); s.RunSQL(colStylesSQL) })
@@ -53,7 +63,7 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 
 		r.RanBytes = p.RunHeaderMenuItem(total, "Format", "Data Size")
 		r.Bytes = cell(p, total).Text
-		r.RanCur = p.RunHeaderMenuItem(total, "Format", "Currency (R$)")
+		r.RanCur = p.RunHeaderMenuItem(total, "Format", "Currency ($)")
 		r.Currency = cell(p, total).Text
 	})
 
@@ -74,8 +84,9 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 	// The same query again: its styles come back from the saved record.
 	waitRun(s, func() { s.RunSQL(colStylesSQL) })
 	waitMain(loadTimeout, func() bool { return cell(s.Results, total).Text == r.Currency })
+	onMain(func() { r.Saved = cell(s.Results, total).Text })
+	r.symbolFlow(s, dir, total)
 	onMain(func() {
-		r.Saved = cell(s.Results, total).Text
 		s.Results.RunHeaderMenuItem(total, "Reset Column")
 		r.AfterReset = cell(s.Results, total).Text
 	})
@@ -89,6 +100,35 @@ func colStylesFlow(s *ui.Shell) colStylesResult {
 	onMain(func() { r.ExplorerKey = s.Results.StyleKey() })
 
 	return r
+}
+
+// symbolFlow sets [ui.usage] currency_symbol = "R$" in the user file and
+// has the app reread it, as coming to the front does: the Currency column
+// and its menu item follow. It then puts the user file back.
+func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
+	user := filepath.Join(dir, "state", bqconfig.FileName)
+	saved, readErr := os.ReadFile(user)
+
+	if err := os.WriteFile(user, []byte("[ui.usage]\ncurrency_symbol = \"R$\"\n"), filePerm); err != nil {
+		r.SymbolErr = err.Error()
+
+		return
+	}
+
+	onMain(s.ApplyUserSettings)
+	onMain(func() {
+		r.SymbolText = cell(s.Results, total).Text
+		r.SymbolMenu = slices.Contains(s.Results.HeaderMenuTitles(total), "  ✓ Currency (R$)")
+	})
+
+	if readErr == nil {
+		_ = os.WriteFile(user, saved, filePerm) //nolint:gosec // the smoke run's own settings file
+	} else {
+		_ = os.Remove(user)
+	}
+
+	onMain(s.ApplyUserSettings)
+	onMain(func() { r.SymbolBack = cell(s.Results, total).Text })
 }
 
 // previewFlow formats the first numeric column of a previewed table.
@@ -130,10 +170,10 @@ func (r *colStylesResult) previewFlow(s *ui.Shell) {
 
 func colStylesChecks(rep *Report, r colStylesResult) {
 	rep.check("results-format", r.Key != "" && r.RanBytes && r.RanCur && r.Bytes != r.Raw &&
-		strings.HasSuffix(r.Bytes, "B") && strings.Contains(r.Currency, "R$"),
+		strings.HasSuffix(r.Bytes, "B") && strings.HasPrefix(strings.TrimPrefix(r.Currency, "-"), "$"),
 		"key %q, raw %q, Data Size %q, Currency %q", r.Key, r.Raw, r.Bytes, r.Currency)
 	rep.check("results-format-raw-copy", strings.Contains(r.CopyRows, "\t"+r.Raw) && strings.Contains(r.RowJSON, r.Raw) &&
-		!strings.Contains(r.CopyRows, "R$"),
+		!strings.Contains(r.CopyRows, "$"),
 		"Copy Rows %.80q, Copy Row as JSON %.80q keep the raw %q", r.CopyRows, r.RowJSON, r.Raw)
 	rep.check("results-align", r.AlignCell == appkit.AlignCenter && r.AlignTitle == r.WantTitle,
 		"cell align %d, title alignment %d (want %d)", r.AlignCell, r.AlignTitle, r.WantTitle)
@@ -142,6 +182,10 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		"customer.name menu %q", r.NameMenu)
 	rep.check("results-style-saved", r.Saved == r.Currency && r.AfterReset == r.Raw,
 		"run again shows %q (want %q); after Reset Column %q", r.Saved, r.Currency, r.AfterReset)
+	rep.check("results-format-currency-symbol", r.SymbolErr == "" && r.SymbolMenu &&
+		strings.Contains(r.SymbolText, "R$") && r.SymbolText != r.Saved && r.SymbolBack == r.Saved,
+		"currency_symbol R$: total %q (menu item checked %v), unset: %q (want %q) %s",
+		r.SymbolText, r.SymbolMenu, r.SymbolBack, r.Saved, r.SymbolErr)
 	rep.check("explorer-preview-style-key", r.ExplorerKey == "table:"+app.FakeProject+".analytics.users",
 		"Results key after the explorer's Preview %q", r.ExplorerKey)
 	rep.check("preview-format", strings.HasPrefix(r.PreviewKey, "table:") && r.PreviewRan && r.PreviewText != "" && r.PreviewText != r.PreviewRaw,

@@ -259,8 +259,8 @@ func (f Formatter) jobStats(j *bigquery.Job) Section {
 
 	if st.TotalSlotMs > 0 {
 		stats.add("Slot time", (time.Duration(st.TotalSlotMs) * time.Millisecond).String())
-		if f.SlotHourUSD > 0 {
-			stats.add("Slot-time cost", FormatUSD(SlotCostUSD(st.TotalSlotMs, f.SlotHourUSD)))
+		if f.Pricing.Shown() {
+			stats.add("Slot-time cost", f.Pricing.Format(f.Pricing.Cost(st.TotalSlotMs)))
 		}
 	}
 

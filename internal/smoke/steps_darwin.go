@@ -69,7 +69,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("no-schema", quick, noSchemaFlow, noSchemaChecks),
 		flowStep("copy", quick, shellOnly(copyFlow), copyChecks),
 		flowStep("schema-json", quick, shellOnly(schemaJSONFlow), schemaJSONChecks),
-		flowStep("column-styles", quick, shellOnly(colStylesFlow), colStylesChecks),
+		flowStep("column-styles", quick, colStylesFlow, colStylesChecks),
 		flowStep("results-image", quick, resultsImageFlow, resultsImageChecks),
 		flowStep("background", quick, shellOnly(backgroundFlow), backgroundChecks),
 		flowStep("results-sort", quick, shellOnly(sortFlow), sortChecks),

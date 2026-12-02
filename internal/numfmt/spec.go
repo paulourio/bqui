@@ -191,9 +191,9 @@ func checkSymbol(sym string) error {
 	return nil
 }
 
-// isCode reports whether a symbol is an ISO-style code (ASCII letters
+// IsCode reports whether a currency symbol is an ISO-style code (ASCII letters
 // only), which is followed by a space.
-func isCode(sym string) bool {
+func IsCode(sym string) bool {
 	for i := range len(sym) {
 		c := sym[i] | 0x20
 		if c < 'a' || c > 'z' {

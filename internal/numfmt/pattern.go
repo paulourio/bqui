@@ -68,14 +68,14 @@ func (l Locale) currencyNeg() Affixes {
 // code ("USD") right next to the number gets a space, as en-US writes it.
 func (a Affixes) layout(symbol, body string) string {
 	sym := symbol
-	if isCode(sym) && strings.HasSuffix(a.Prefix, currencySign) {
+	if IsCode(sym) && strings.HasSuffix(a.Prefix, currencySign) {
 		sym += " "
 	}
 
 	pre := strings.Replace(a.Prefix, currencySign, sym, 1)
 
 	sym = symbol
-	if isCode(sym) && strings.HasPrefix(a.Suffix, currencySign) {
+	if IsCode(sym) && strings.HasPrefix(a.Suffix, currencySign) {
 		sym = " " + sym
 	}
 

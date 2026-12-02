@@ -15,58 +15,124 @@ import (
 )
 
 func TestSlotHourPricingAndFormatting(t *testing.T) {
+	def := DefaultPricing()
+
 	// 1 slot-hour = 3,600,000 ms * $0.06 = $0.06.
-	if got := SlotCostUSD(3_600_000, DefaultSlotHourUSD); math.Abs(got-0.06) > 1e-9 {
-		t.Fatalf("SlotCostUSD(1h, 0.06) = %v, want 0.06", got)
+	if got := def.Cost(3_600_000); math.Abs(got-0.06) > 1e-9 {
+		t.Fatalf("Cost(1h) at 0.06 = %v, want 0.06", got)
 	}
 
-	if got := SlotCostUSD(0, 0.06); got != 0 {
-		t.Errorf("SlotCostUSD(0) = %v", got)
+	for _, p := range []Pricing{
+		{PerSlotHour: 0.06}, {PerSlotHour: 0}, {PerSlotHour: math.NaN()}, {PerSlotHour: math.Inf(1)},
+	} {
+		for _, ms := range []int64{0, -100, 3_600_000} {
+			if got := p.Cost(ms); (got != 0) != (ms > 0 && p.PerSlotHour == 0.06) {
+				t.Errorf("Pricing%+v.Cost(%d) = %v", p, ms, got)
+			}
+		}
 	}
 
-	if got := SlotCostUSD(-100, 0.06); got != 0 {
-		t.Errorf("SlotCostUSD(-100) = %v", got)
+	for _, c := range []struct {
+		p      Pricing
+		amount float64
+		want   string
+	}{
+		{def, 0, "$0.00"},
+		{def, math.NaN(), "$0.00"},
+		{def, 0.001, "<$0.01"},
+		{def, 0.005, "$0.01"},
+		{def, 1.234, "$1.23"},
+		{def, 999.994, "$999.99"},
+		{def, 1234.5, "$1234"},
+		{Pricing{Symbol: "R$"}, 1.234, "R$1.23"},
+		{Pricing{Symbol: "R$"}, 0.001, "<R$0.01"},
+		{Pricing{Symbol: "€"}, 0, "€0.00"},
+		{Pricing{Symbol: "EUR"}, 1.234, "EUR 1.23"},
+		{Pricing{}, 1.234, "$1.23"}, // the zero value writes dollars
+	} {
+		if got := c.p.Format(c.amount); got != c.want {
+			t.Errorf("Pricing{Symbol: %q}.Format(%v) = %q, want %q", c.p.Symbol, c.amount, got, c.want)
+		}
 	}
 
-	if got := SlotCostUSD(3_600_000, math.NaN()); got != 0 {
-		t.Errorf("SlotCostUSD(NaN) = %v", got)
+	if got := def.JobCost(3_600_000); got != "$0.06 slot" {
+		t.Errorf("JobCost = %q", got)
 	}
 
-	if got := FormatUSD(0); got != "$0.00" {
-		t.Errorf("FormatUSD(0) = %q", got)
+	if got := (Pricing{PerSlotHour: 0.33, Symbol: "R$"}).JobCost(3_600_000); got != "R$0.33 slot" {
+		t.Errorf("JobCost in R$ = %q", got)
 	}
 
-	if got := FormatUSD(0.001); got != "<$0.01" {
-		t.Errorf("FormatUSD(0.001) = %q", got)
+	if got := (Pricing{Symbol: "R$"}).JobCost(3_600_000); got != "" {
+		t.Errorf("JobCost(price=0) = %q, want empty", got)
 	}
 
-	if got := FormatUSD(1.234); got != "$1.23" {
-		t.Errorf("FormatUSD(1.234) = %q", got)
+	if got := (Pricing{PerSlotHour: 0.33, Symbol: "R$"}).Rate(); got != "R$0.33/slot-h" {
+		t.Errorf("Rate = %q", got)
 	}
 
-	if got := FormatJobSlotCost(3_600_000, 0.06); got != "$0.06 slot" {
-		t.Errorf("FormatJobSlotCost = %q", got)
+	for v, want := range map[float64]string{0: "R$0", 0.005: "R$0.005", 0.25: "R$0.25", 120: "R$120"} {
+		if got := (Pricing{Symbol: "R$"}).Tick(v); got != want {
+			t.Errorf("Tick(%v) = %q, want %q", v, got, want)
+		}
 	}
 
-	if got := FormatJobSlotCost(3_600_000, 0); got != "" {
-		t.Errorf("FormatJobSlotCost(price=0) = %q, want empty", got)
+	if got := def.Tick(0.25); got != "$0.25" {
+		t.Errorf("default Tick = %q", got)
+	}
+}
+
+func TestReadPricing(t *testing.T) {
+	usage := func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+
+		return map[string]any{"usage": m}
 	}
 
-	// [ui.usage] price_per_slot_hour setting parsing & warnings.
-	if p, w := SlotHourPrice(nil); p != DefaultSlotHourUSD || len(w) != 0 {
-		t.Errorf("default SlotHourPrice = %v, %q", p, w)
+	for _, c := range []struct {
+		name     string
+		ui       map[string]any
+		want     Pricing
+		warnings int
+	}{
+		{"unset", nil, DefaultPricing(), 0},
+		{"price", usage("price_per_slot_hour", 0.12), Pricing{0.12, "$"}, 0},
+		{"zero int price", usage("price_per_slot_hour", int64(0)), Pricing{0, "$"}, 0},
+		{"negative price", usage("price_per_slot_hour", -1.0), DefaultPricing(), 1},
+		{"symbol", usage("currency_symbol", "R$", "price_per_slot_hour", 0.33), Pricing{0.33, "R$"}, 0},
+		{"code", usage("currency_symbol", "BRL"), Pricing{DefaultSlotHourUSD, "BRL"}, 0},
+		{"empty symbol", usage("currency_symbol", ""), DefaultPricing(), 1},
+		{"spaced symbol", usage("currency_symbol", "R $"), DefaultPricing(), 1},
+		{"long symbol", usage("currency_symbol", strings.Repeat("$", 17)), DefaultPricing(), 1},
+		{"not a string", usage("currency_symbol", int64(1)), DefaultPricing(), 1},
+	} {
+		got, w := ReadPricing(c.ui)
+		if got != c.want || len(w) != c.warnings {
+			t.Errorf("%s: ReadPricing = %+v, warnings %q; want %+v and %d", c.name, got, w, c.want, c.warnings)
+		}
+	}
+}
+
+func TestUsageTrackerPricing(t *testing.T) {
+	tr := NewUsageTracker(nil, nil)
+	if got := tr.Pricing(); got != DefaultPricing() {
+		t.Fatalf("new tracker pricing = %+v", got)
 	}
 
-	if p, w := SlotHourPrice(map[string]any{"usage": map[string]any{"price_per_slot_hour": 0.12}}); p != 0.12 || len(w) != 0 {
-		t.Errorf("custom SlotHourPrice = %v, %q", p, w)
+	tr.SetPricing(Pricing{PerSlotHour: 0.33, Symbol: "R$"})
+
+	if sum := tr.Summary(); sum.Pricing.Symbol != "R$" || !strings.HasPrefix(sum.StatusLabel(), "Today R$") ||
+		!strings.Contains(sum.ToolTip(), "Rate: R$0.33/slot-h") {
+		t.Errorf("summary in R$: label %q, tooltip %q", sum.StatusLabel(), sum.ToolTip())
 	}
 
-	if p, w := SlotHourPrice(map[string]any{"usage": map[string]any{"price_per_slot_hour": int64(0)}}); p != 0 || len(w) != 0 {
-		t.Errorf("zero int SlotHourPrice = %v, %q", p, w)
-	}
+	tr.SetPricing(Pricing{PerSlotHour: math.NaN(), Symbol: "a b"})
 
-	if p, w := SlotHourPrice(map[string]any{"usage": map[string]any{"price_per_slot_hour": -1.0}}); p != DefaultSlotHourUSD || len(w) != 1 {
-		t.Errorf("negative SlotHourPrice = %v, %q", p, w)
+	if got := tr.Pricing(); got != DefaultPricing() {
+		t.Errorf("invalid pricing kept as %+v, want the default", got)
 	}
 }
 
@@ -165,7 +231,7 @@ func TestUsageTrackerPersistenceDedupeAndChartSeries(t *testing.T) {
 	}
 
 	// Today: j1 (3.6M) + j2 (1.8M) + j3 (1.8M) = 7.2M ms = 2 slot-hours = $0.12.
-	if sum.TodaySlotMs != 7_200_000 || sum.TodayJobs != 3 || math.Abs(sum.TodayCostUSD-0.12) > 1e-9 {
+	if sum.TodaySlotMs != 7_200_000 || sum.TodayJobs != 3 || math.Abs(sum.TodayCost-0.12) > 1e-9 {
 		t.Fatalf("today = %+v, want 7.2M ms, 3 jobs, $0.12", sum)
 	}
 
@@ -174,8 +240,8 @@ func TestUsageTrackerPersistenceDedupeAndChartSeries(t *testing.T) {
 	}
 
 	// 30-day total includes prior day (7.2M) + today (7.2M) = 14.4M ms = $0.24.
-	if sum.Total30SlotMs != 14_400_000 || sum.Total30Jobs != 4 || math.Abs(sum.Total30CostUSD-0.24) > 1e-9 {
-		t.Fatalf("total30 = %d ms, %d jobs, $%v", sum.Total30SlotMs, sum.Total30Jobs, sum.Total30CostUSD)
+	if sum.Total30SlotMs != 14_400_000 || sum.Total30Jobs != 4 || math.Abs(sum.Total30Cost-0.24) > 1e-9 {
+		t.Fatalf("total30 = %d ms, %d jobs, $%v", sum.Total30SlotMs, sum.Total30Jobs, sum.Total30Cost)
 	}
 
 	// Prior day sits at index 24 (29 - 5); zero days have 0 slot_ms.
@@ -215,7 +281,7 @@ func TestUsageTrackerPersistenceDedupeAndChartSeries(t *testing.T) {
 	}
 
 	// Price = 0 switches label to slot time.
-	tr2.SetPricePerSlotHour(0)
+	tr2.SetPricing(Pricing{Symbol: "$"})
 	if lbl := tr2.Summary().StatusLabel(); !strings.Contains(lbl, "slot-h") {
 		t.Errorf("price=0 StatusLabel = %q, want slot-h", lbl)
 	}
@@ -227,7 +293,7 @@ func TestJobSectionsSlotTimeCost(t *testing.T) {
 		Statistics:   &bigquery.JobStatistics{TotalSlotMs: 3_600_000},
 	}
 
-	// Without SlotHourUSD, Slot-time cost is omitted.
+	// Without a price, Slot-time cost is omitted.
 	secs := (Formatter{Loc: time.UTC}).JobSections(j)
 	for _, s := range secs {
 		for _, r := range s.Rows {
@@ -237,13 +303,13 @@ func TestJobSectionsSlotTimeCost(t *testing.T) {
 		}
 	}
 
-	// With SlotHourUSD = 0.06, Slot-time cost shows $0.06.
-	secs = (Formatter{Loc: time.UTC, SlotHourUSD: 0.06}).JobSections(j)
+	// At R$0.33 per slot-hour, Slot-time cost shows R$0.33.
+	secs = (Formatter{Loc: time.UTC, Pricing: Pricing{PerSlotHour: 0.33, Symbol: "R$"}}).JobSections(j)
 	found := false
 
 	for _, s := range secs {
 		for _, r := range s.Rows {
-			if r.Key == "Slot-time cost" && r.Value == "$0.06" {
+			if r.Key == "Slot-time cost" && r.Value == "R$0.33" {
 				found = true
 			}
 		}

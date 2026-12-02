@@ -74,7 +74,8 @@ func styledRun(t *testing.T, n, cols int) *app.Run {
 func styledPane(run *app.Run, keeper *app.ColumnStyles) (*ResultsPane, objc.ID) {
 	p := newResultsPane(objc.Main)
 	p.style.keeper = keeper
-	p.SetFormatting(numfmt.EnUS, time.Local)
+	fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local, colstyle.DefaultCurrencySymbol)
+	p.SetFormatting(fm)
 
 	win := appkit.NewWindow("ui-colstyles", appkit.MakeRect(0, 0, 1200, 900))
 	appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
@@ -140,7 +141,8 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Error("the gutter has a title menu")
 		}
 
-		fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local)
+		fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local, "R$")
+		p.SetFormatting(fm)
 		before := p.Table.FitWidth(colKey(colSize))
 
 		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {
@@ -297,7 +299,7 @@ func TestResultsFormattedDrawCost(t *testing.T) {
 		for i := range p.cols {
 			for _, k := range colstyle.Kinds() {
 				if colstyle.Enabled(k, p.cols[i].Type) && k != colstyle.FormatYesNo {
-					p.RunHeaderMenuItem(i, "Format", colstyle.Title(k))
+					p.RunHeaderMenuItem(i, "Format", p.style.formatter.Title(k))
 
 					break
 				}

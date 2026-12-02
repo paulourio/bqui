@@ -14,8 +14,8 @@ const (
 	numberStyleDecimal  = uint64(1) // NSNumberFormatterDecimalStyle
 	numberStyleCurrency = uint64(2) // NSNumberFormatterCurrencyStyle
 	formatterBehavior   = uint64(1040)
-	// currencyCode is the currency whose layout NumberLocale reads: the
-	// Currency format's fixed symbol is R$ (colstyle).
+	// currencyCode is the currency whose layout NumberLocale reads; the
+	// symbol written in it comes from [ui.usage] currency_symbol (colstyle).
 	currencyCode = "BRL"
 )
 

@@ -28,24 +28,46 @@ func (a *App) setUpColumnStyles() {
 	}
 
 	a.numberLocale, a.timeZone = readNumberLocale(), appkit.SystemTimeZone()
+	a.columnFormatter = a.newColumnFormatter()
 
-	refresh := func() {
-		for _, w := range a.windows {
-			w.Results.SetFormatting(a.numberLocale, a.timeZone)
-			w.Inspector.PreviewPane().SetFormatting(a.numberLocale, a.timeZone)
-		}
-
-		for _, w := range a.results {
-			w.panes.Results.SetFormatting(a.numberLocale, a.timeZone)
-		}
-	}
-
-	if err := appkit.OnLocaleChange(a.NSApp, func() { a.numberLocale = readNumberLocale(); refresh() }); err != nil {
+	if err := appkit.OnLocaleChange(a.NSApp, func() { a.numberLocale = readNumberLocale(); a.refreshColumnFormats() }); err != nil {
 		slog.Default().Warn("column formats will not follow region changes", "err", err)
 	}
 
-	if err := appkit.OnTimeZoneChange(a.NSApp, func() { a.timeZone = appkit.SystemTimeZone(); refresh() }); err != nil {
+	if err := appkit.OnTimeZoneChange(a.NSApp, func() { a.timeZone = appkit.SystemTimeZone(); a.refreshColumnFormats() }); err != nil {
 		slog.Default().Warn("Local Time will not follow time zone changes", "err", err)
+	}
+}
+
+// newColumnFormatter builds the column formatter from the Mac's number
+// locale and time zone and the [ui.usage] currency symbol.
+func (a *App) newColumnFormatter() colstyle.Formatter {
+	symbol := colstyle.DefaultCurrencySymbol
+	if a.usage != nil {
+		symbol = a.usage.Pricing().Symbol
+	}
+
+	f, err := colstyle.NewFormatter(a.numberLocale, a.timeZone, symbol)
+	if err != nil {
+		slog.Default().Warn("column formats", "err", err)
+	}
+
+	return f
+}
+
+// refreshColumnFormats rebuilds the column formatter and redraws every
+// window's formatted cells with it (the region, time zone or currency
+// symbol changed).
+func (a *App) refreshColumnFormats() {
+	a.columnFormatter = a.newColumnFormatter()
+
+	for _, w := range a.windows {
+		w.Results.SetFormatting(a.columnFormatter)
+		w.Inspector.PreviewPane().SetFormatting(a.columnFormatter)
+	}
+
+	for _, w := range a.results {
+		w.panes.Results.SetFormatting(a.columnFormatter)
 	}
 }
 
@@ -59,11 +81,11 @@ func readNumberLocale() numfmt.Locale {
 }
 
 // wireColumnStyles gives the window's results and preview grids the
-// shared style keeper, number locale and time zone.
+// shared style keeper and column formatter.
 func (s *Shell) wireColumnStyles() {
 	for _, p := range []*ResultsPane{s.Results, s.Inspector.PreviewPane()} {
 		p.style.keeper = s.columnStyles
-		p.SetFormatting(s.numberLocale, s.timeZone)
+		p.SetFormatting(s.columnFormatter)
 	}
 }
 
@@ -101,8 +123,6 @@ type columnStyles struct {
 	key       string            // the key styles are saved under ("": not saved)
 	styles    colstyle.Styles
 	formatter colstyle.Formatter
-	loc       numfmt.Locale
-	zone      *time.Location
 
 	// gen is bumped by every key change and clear: a load started under
 	// an older one is dropped. cancel stops that load.
@@ -125,15 +145,11 @@ type columnStyles struct {
 	aligns    []appkit.CellAlign
 }
 
-// SetFormatting changes the separators, currency layout and time zone of
-// formatted cells (the Mac's settings changed).
-func (p *ResultsPane) SetFormatting(loc numfmt.Locale, zone *time.Location) {
-	f, err := colstyle.NewFormatter(loc, zone)
-	if err != nil {
-		slog.Default().Warn("number locale", "err", err)
-	}
-
-	p.style.formatter, p.style.loc, p.style.zone = f, loc, zone
+// SetFormatting changes the separators, currency layout and symbol, and
+// time zone of formatted cells (the Mac's settings or the currency symbol
+// changed).
+func (p *ResultsPane) SetFormatting(f colstyle.Formatter) {
+	p.style.formatter = f
 	if p.style.styles.Len() > 0 {
 		p.applyStyles()
 	}
@@ -420,7 +436,7 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {
 	typ := p.cols[i].Type
 	item := func(k colstyle.FormatKind) appkit.MenuItem {
-		it := appkit.MenuItem{Title: colstyle.Title(k)}
+		it := appkit.MenuItem{Title: p.style.formatter.Title(k)}
 		if !colstyle.Enabled(k, typ) {
 			return it // no Run: shown disabled
 		}

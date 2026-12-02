@@ -13,7 +13,9 @@ import (
 
 	"github.com/paulourio/bqlang/bqconfig"
 
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
@@ -210,10 +212,15 @@ var coreUISettings = []Setting{
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(store.MaxSnapshotKeep)), convert: intRange(0, store.MaxSnapshotKeep),
 	},
+	uiKey("ui.usage.currency_symbol", "Currency Symbol",
+		"Symbol written with slot-time costs and by the Currency column format, such as $, R$, € or EUR. "+
+			"Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted.",
+		bqconfig.KindString, colstyle.DefaultCurrencySymbol, nil, asCurrencySymbol),
 	{
-		Path: "ui.usage.price_per_slot_hour", Title: "Price per Slot-Hour (USD)",
-		Description: "USD per slot-hour used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06; 0 hides slot-time USD).",
-		Kind:        bqconfig.KindFloat, Default: store.DefaultSlotHourUSD, Min: new(float64(0)),
+		Path: "ui.usage.price_per_slot_hour", Title: "Price per Slot-Hour",
+		Description: "Price of one slot-hour, in the currency of Currency Symbol, used to price finished queries and daily usage totals " +
+			"(BigQuery Enterprise pay-as-you-go is 0.06 USD; 0 hides slot-time costs).",
+		Kind: bqconfig.KindFloat, Default: store.DefaultSlotHourUSD, Min: new(float64(0)),
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(store.MaxSlotHourUSD)),
 		convert: floatRange(0, store.MaxSlotHourUSD),
 	},
@@ -335,6 +342,21 @@ func oneOf(values ...string) func(any) (any, error) {
 
 		return s, nil
 	}
+}
+
+// asCurrencySymbol accepts the symbols the Currency format writes: 1 to
+// numfmt.MaxSymbolBytes bytes of printable text without spaces or "=".
+func asCurrencySymbol(v any) (any, error) {
+	s, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("use a currency symbol such as \"$\" or \"R$\", not %v", v)
+	}
+
+	if err := numfmt.Currency(s).Validate(); err != nil {
+		return nil, fmt.Errorf("use a currency symbol of 1 to %d bytes without spaces, not %q", numfmt.MaxSymbolBytes, s)
+	}
+
+	return s, nil
 }
 
 func intRange(lo, hi int64) func(any) (any, error) {

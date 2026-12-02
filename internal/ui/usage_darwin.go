@@ -129,16 +129,16 @@ func (u *usageSegment) syncPopover(sum app.UsageSummary) {
 		return
 	}
 
-	if sum.PricePerSlotHour > 0 {
+	if sum.Pricing.Shown() {
 		appkit.SetString(u.todayLbl, fmt.Sprintf(
 			"Today: %s (%s · %d jobs) · Session: %s (%d jobs)",
-			app.FormatUSD(sum.TodayCostUSD), app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
-			app.FormatUSD(sum.SessionCostUSD), sum.SessionJobs,
+			sum.Pricing.Format(sum.TodayCost), app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
+			sum.Pricing.Format(sum.SessionCost), sum.SessionJobs,
 		))
 		appkit.SetString(u.totalLbl, fmt.Sprintf(
-			"30-day total: %s (%s · %d jobs) · $%.4g/slot-h",
-			app.FormatUSD(sum.Total30CostUSD), app.FormatSlotTime(sum.Total30SlotMs), sum.Total30Jobs,
-			sum.PricePerSlotHour,
+			"30-day total: %s (%s · %d jobs) · %s",
+			sum.Pricing.Format(sum.Total30Cost), app.FormatSlotTime(sum.Total30SlotMs), sum.Total30Jobs,
+			sum.Pricing.Rate(),
 		))
 	} else {
 		appkit.SetString(u.todayLbl, fmt.Sprintf(
@@ -179,12 +179,12 @@ type usageCanvas struct {
 
 func (c *usageCanvas) values() (ys []float64, maxY float64, formatTick func(float64) string) {
 	ys = make([]float64, len(c.summary.Days))
-	useUSD := c.summary.PricePerSlotHour > 0
+	priced := c.summary.Pricing.Shown()
 
 	for i, d := range c.summary.Days {
 		v := app.SlotHours(d.SlotMs)
-		if useUSD {
-			v = d.CostUSD
+		if priced {
+			v = d.Cost
 		}
 
 		ys[i] = v
@@ -193,36 +193,21 @@ func (c *usageCanvas) values() (ys []float64, maxY float64, formatTick func(floa
 
 	if maxY <= 0 {
 		maxY = 1.0
-		if useUSD {
+		if priced {
 			maxY = 0.10
 		}
 	}
 
-	return ys, maxY, usageTickFormatter(useUSD)
-}
-
-func usageTickFormatter(useUSD bool) func(float64) string {
-	if !useUSD {
-		return func(v float64) string {
-			if v == 0 {
-				return "0h"
-			}
-
-			return fmt.Sprintf("%.2gh", v)
-		}
+	if priced {
+		return ys, maxY, c.summary.Pricing.Tick
 	}
 
-	return func(v float64) string {
-		switch {
-		case v == 0:
-			return "$0"
-		case v < 0.01:
-			return fmt.Sprintf("$%.3f", v)
-		case v >= 100:
-			return fmt.Sprintf("$%.0f", v)
-		default:
-			return fmt.Sprintf("$%.2f", v)
+	return ys, maxY, func(v float64) string {
+		if v == 0 {
+			return "0h"
 		}
+
+		return fmt.Sprintf("%.2gh", v)
 	}
 }
 
@@ -342,8 +327,8 @@ func (c *usageCanvas) drawXLabels(left, plotW, baseY float64, font, secCol objc.
 
 func (c *usageCanvas) drawHover(bounds appkit.Rect, day app.UsageDayPoint, font, bold, labelCol, secCol objc.ID) {
 	lines := []string{day.Day + " (UTC)"}
-	if c.summary.PricePerSlotHour > 0 {
-		lines = append(lines, app.FormatUSD(day.CostUSD)+" (slot time)")
+	if c.summary.Pricing.Shown() {
+		lines = append(lines, c.summary.Pricing.Format(day.Cost)+" (slot time)")
 	}
 
 	lines = append(lines, fmt.Sprintf("%s · %d jobs", app.FormatSlotTime(day.SlotMs), day.Jobs))
@@ -421,13 +406,14 @@ func (c *usageCanvas) MouseExited() {
 }
 
 // refreshAllUsage updates the usage button, open popover and finished-job
-// slot-time pricing across every open window.
+// slot-time pricing across every open window, and the Currency column
+// format when the currency symbol changed.
 func (a *App) refreshAllUsage() {
 	if a.usage == nil {
 		return
 	}
 
-	price := a.usage.PricePerSlotHour()
+	pricing := a.usage.Pricing()
 
 	for _, s := range a.windows {
 		if s.usageBar != nil {
@@ -435,16 +421,25 @@ func (a *App) refreshAllUsage() {
 		}
 
 		if s.Results != nil {
-			s.Results.SetSlotHourUSD(price)
+			s.Results.SetPricing(pricing)
 		}
 
 		if s.Job != nil {
-			s.Job.SetSlotHourUSD(price)
+			s.Job.SetPricing(pricing)
 		}
 
 		if s.Inspector != nil {
-			s.Inspector.SetSlotHourUSD(price)
+			s.Inspector.SetPricing(pricing)
 		}
+	}
+
+	for _, w := range a.results {
+		w.panes.Results.SetPricing(pricing)
+		w.panes.Job.SetPricing(pricing)
+	}
+
+	if a.columnFormatter.Symbol() != pricing.Symbol {
+		a.refreshColumnFormats()
 	}
 }
 

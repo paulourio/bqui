@@ -271,7 +271,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.Inspector = newInspectorPane(s, opts.Backend)
 	s.Inspector.jobs = opts.Jobs
-	s.Inspector.SetSlotHourUSD(a.usage.PricePerSlotHour())
+	s.Inspector.SetPricing(a.usage.Pricing())
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.runPanes = newRunPanes(runPanesOptions{
@@ -282,8 +282,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 			source: s.chartSource, notify: s.notify,
 		},
 	})
-	s.Results.SetSlotHourUSD(a.usage.PricePerSlotHour())
-	s.Job.SetSlotHourUSD(a.usage.PricePerSlotHour())
+	s.Results.SetPricing(a.usage.Pricing())
+	s.Job.SetPricing(a.usage.Pricing())
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
 	s.Results.ExportMenu = s.resultsExportMenu
@@ -720,9 +720,9 @@ func (s *Shell) applyUserSettings() {
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)
 
-	slotPrice, usageWarnings := app.SlotHourPrice(cfg.UI)
+	pricing, usageWarnings := app.ReadPricing(cfg.UI)
 	if s.usage != nil {
-		s.usage.SetPricePerSlotHour(slotPrice)
+		s.usage.SetPricing(pricing)
 		s.refreshAllUsage()
 	}
 
