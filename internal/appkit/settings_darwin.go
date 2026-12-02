@@ -97,6 +97,10 @@ var (
 		})
 )
 
+// viewListRowGap is the space between rows, in points: enough that one
+// setting's description reads apart from the next setting's title.
+const viewListRowGap = 16.0
+
 // NewViewList creates the list; count and view answer AppKit's questions
 // (main thread, inside its callbacks: they must not change the list).
 func NewViewList(count func() int, view func(row int) objc.ID) *ViewList {
@@ -113,7 +117,7 @@ func NewViewList(count func() int, view func(row int) objc.ID) *ViewList {
 	objc.Msg(l.View, "setColumnAutoresizingStyle:", tableUniformColumnAutoresize)
 	objc.Msg(l.View, "setUsesAutomaticRowHeights:", true)
 	objc.Msg(l.View, "setSelectionHighlightStyle:", tableSelectionNone)
-	objc.Msg(l.View, "setIntercellSpacing:", objc.Size{Width: 0, Height: 8})
+	objc.Msg(l.View, "setIntercellSpacing:", objc.Size{Width: 0, Height: viewListRowGap})
 	objc.Msg(l.View, "setBackgroundColor:", SystemColor("clearColor"))
 
 	ctl := objc.Msg(objc.Msg(viewListController(), "alloc"), "init")
