@@ -33,7 +33,11 @@ func openBigDocument(t *testing.T) *Bridge {
 		b.Receive(string(env))
 	}
 
-	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"capabilities": map[string]any{}}})
+	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"capabilities": map[string]any{
+		// Versioned diagnostics, as Monaco's client declares (bqls since
+		// bqlang v1.14.0 sends a version only to clients that declare it).
+		"textDocument": map[string]any{"publishDiagnostics": map[string]any{"versionSupport": true}},
+	}}})
 	send(map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}})
 	b.markReady()
 	send(map[string]any{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": map[string]any{

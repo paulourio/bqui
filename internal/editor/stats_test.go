@@ -30,7 +30,11 @@ func waitStats(t *testing.T, b *Bridge, cond func(RelayStats) bool) RelayStats {
 
 func TestBridgeStatsCountsByMethod(t *testing.T) {
 	h := newHarness(t)
-	h.initialize(t)
+	// Versioned diagnostics, as Monaco's client declares (bqls since
+	// bqlang v1.14.0 sends a version only to clients that declare it).
+	h.initializeWith(t, map[string]any{"textDocument": map[string]any{
+		"publishDiagnostics": map[string]any{"versionSupport": true},
+	}})
 	h.open(t, "SELECT 1 AS a;\nSELEC broken;")
 	h.page.waitLSP(t, func(m rpcMessage) bool { return m.Method == "textDocument/publishDiagnostics" })
 
