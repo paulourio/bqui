@@ -165,15 +165,21 @@ func (p *ResultsPane) sortClicked(column string) {
 		return
 	}
 
-	cur := p.sortTarget()
-	next := results.NextSort(cur, i)
-
-	// Showing the query's own order: its primary column turns around.
-	if q := p.sort.query; !cur.On && len(q) > 0 && q[0].col == i {
-		next = results.SortBy(i, !q[0].desc)
+	own := results.ServerOrder
+	if q := p.sort.query; len(q) > 0 {
+		own = results.SortBy(q[0].col, q[0].desc)
 	}
 
+	cur := p.sortTarget()
+	next := results.NextSort(cur, own, i)
 	p.requestSort(next)
+
+	// Back to the query's own arrow on its primary column after a sort
+	// that edited the query: the query gets that arrow back too.
+	if !next.On && own.On && own.Col == i && cur.On && p.OnSortEdit != nil {
+		tier := p.sortTier(i).Kind
+		p.OnSortEdit(p.cols[i], own.Desc, tier == app.TierServer || tier == app.TierProbe)
+	}
 }
 
 // sortTarget is the order the next click starts from: the one asked for
