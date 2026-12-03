@@ -853,6 +853,45 @@ func (t *Table) SetColumnItalic(id string, italic bool) {
 	}
 }
 
+// SetColumnTitle changes an existing column's title, keeping its italics
+// and alignment, and redraws the header when it changes. Auto-fit
+// measures the new title on its next fit (Redraw or Reload queue one).
+func (t *Table) SetColumnTitle(id, title string) {
+	col, ok := t.colByID[id]
+	if !ok {
+		return
+	}
+
+	i, ok := t.colIndex[id]
+	if !ok || t.cols[i].Title == title {
+		return
+	}
+
+	t.cols[i].Title = title
+	cell := objc.Msg(col, "headerCell")
+	objc.Msg(cell, "setStringValue:", objc.String(title))
+	fitHeaderCell(cell, t.cols[i].Italic)
+
+	if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
+		objc.Msg(header, "setNeedsDisplay:", true)
+	}
+}
+
+// ColumnTitle is the title column id's header cell shows (tests and
+// smoke checks; "" for an unknown column).
+func (t *Table) ColumnTitle(id string) string {
+	col, ok := t.colByID[id]
+	if !ok {
+		return ""
+	}
+
+	var title string
+
+	objc.WithPool(func() { title = objc.GoString(objc.Msg(objc.Msg(col, "headerCell"), "stringValue")) })
+
+	return title
+}
+
 // titleItalic reports whether column id's title is set in italics.
 func (t *Table) titleItalic(id string) bool {
 	i, ok := t.colIndex[id]

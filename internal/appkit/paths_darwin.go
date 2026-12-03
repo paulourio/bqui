@@ -68,6 +68,33 @@ func FillCircle(c Point, radius float64, color objc.ID) {
 	objc.Msg(path, "fill")
 }
 
+// DrawTextUp draws single-line text turned a quarter left, reading from
+// bottom to top (a vertical axis title), in the upright rect r of a
+// flipped view: its line runs along r's height and is centred on it,
+// truncated with "…" when longer, and its line height is r's width.
+func DrawTextUp(s string, r Rect, font, color objc.ID) {
+	WithTransform(func(t objc.ID) {
+		objc.Msg(t, "translateXBy:yBy:", r.Origin.X, r.Origin.Y+r.Size.Height)
+		objc.Msg(t, "rotateByDegrees:", -90.0)
+	}, func() {
+		DrawTextAligned(s, MakeRect(0, 0, r.Size.Height, r.Size.Width), font, color, AlignCenter)
+	})
+}
+
+// WithTransform runs draw with the current context's transform changed
+// by set (which sends NSAffineTransform messages to t), then restores
+// the context. Main thread, inside a drawing pass.
+func WithTransform(set func(t objc.ID), draw func()) {
+	ctx := objc.Cls("NSGraphicsContext")
+	objc.Msg(ctx, "saveGraphicsState")
+	defer objc.Msg(ctx, "restoreGraphicsState")
+
+	t := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
+	set(t)
+	objc.Msg(t, "concat")
+	draw()
+}
+
 // DrawTextAligned draws single-line text in r, truncated with "…", aligned
 // left (AlignLeft or AlignAuto), right or centred.
 func DrawTextAligned(s string, r Rect, font, color objc.ID, align CellAlign) {
