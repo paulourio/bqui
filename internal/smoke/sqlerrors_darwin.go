@@ -78,7 +78,7 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 
 		r.Cost, cost = showEstimate(s)
 		bar := appkit.ViewFrameIn(s.Bar.View, objc.Nil)
-		r.CostInBar = r.CostBefore == sqlErrorsEstimate && r.Cost == sqlErrorsEstimate &&
+		r.CostInBar = plainEstimate(r.CostBefore) && plainEstimate(r.Cost) &&
 			cost.Size.Width > 0 && cost.Origin.X >= bar.Origin.X && cost.Origin.X+cost.Size.Width <= bar.Origin.X+bar.Size.Width &&
 			cost.Origin.Y >= bar.Origin.Y && cost.Origin.Y+cost.Size.Height <= bar.Origin.Y+bar.Size.Height
 		r.CostMoved = cost.Origin.Y != costBefore.Origin.Y || cost.Size.Height != costBefore.Size.Height
@@ -147,20 +147,31 @@ func sqlErrorsChecks(rep *Report, r sqlErrorsResult) {
 		"bar hidden %v, gutter cleared %v, estimate %q", r.ClearedBar, r.ClearedGutter, r.ClearedCost)
 }
 
-// sqlErrorsEstimate is the estimate the flow gives the open query.
+// sqlErrorsEstimate is the estimate the flow gives the open query when
+// bqpls has given it none.
 const sqlErrorsEstimate = "Est. 1.00 GiB ($0.01)"
 
-// showEstimate gives the open document an estimate, as bqpls reports one
-// (offline there is none, and the label hides), lays the window out and
-// returns the label's text ("" while hidden) and frame. The editor's own
-// cost reports replace it later, so callers measure in the same turn.
-// Main thread.
+// plainEstimate reports whether text is an estimate with no warning.
+func plainEstimate(text string) bool { return text != "" && !strings.Contains(text, "⚠") }
+
+// showEstimate makes sure the open document shows an estimate: without
+// one from bqpls (the label hides), it gives one, with the document's
+// URI as bqpls reports it and the last report's SQL errors, which drive
+// the error bar. A hidden label can still have a jump baseline from an
+// earlier report, so the estimate carries no byte count: it starts no
+// cost jump warning, whose editor note would replace the error bar. It
+// lays the window out and returns the label's text ("" while hidden) and
+// frame. A later cost report may replace the estimate, so callers measure
+// in the same turn. Main thread.
 func showEstimate(s *ui.Shell) (string, appkit.Rect) {
-	s.ApplyCost(app.DocCost{
-		URI:                 (&url.URL{Scheme: "file", Path: s.Workspace.DocPath()}).String(),
-		TotalBytesProcessed: 1 << 30,
-		Statements:          []app.CostStatement{{Label: sqlErrorsEstimate, Source: "dry_run", BytesProcessed: 1 << 30}},
-	})
+	if !appkit.IsVisible(s.Cost) {
+		c := s.LastCost()
+		c.URI = (&url.URL{Scheme: "file", Path: s.Workspace.DocPath()}).String()
+		c.TotalBytesProcessed = 0
+		c.Statements = []app.CostStatement{{Label: sqlErrorsEstimate, Source: "dry_run"}}
+		s.ApplyCost(c)
+	}
+
 	layoutWindow(s.Window)
 
 	if !appkit.IsVisible(s.Cost) {

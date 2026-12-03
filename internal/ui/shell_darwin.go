@@ -1091,6 +1091,10 @@ func (s *Shell) applyCostDisplay(d app.CostDisplay) {
 // ApplyCost feeds a DocCost through the window's cost watcher (tests/smoke).
 func (s *Shell) ApplyCost(c app.DocCost) { s.onCost(c) }
 
+// LastCost is the last cost report the window took, with its SQL errors
+// (smoke checks).
+func (s *Shell) LastCost() app.DocCost { return s.lastCost }
+
 // ApplyPartitionFilter feeds BQP001 diagnostics through the cost watcher (tests/smoke).
 func (s *Shell) ApplyPartitionFilter(uri string, messages []string) {
 	s.onPartitionFilter(uri, messages)
