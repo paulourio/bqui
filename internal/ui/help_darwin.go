@@ -178,8 +178,8 @@ func (s *Shell) HelpWindow() (objc.ID, []string) {
 
 // closeAppWindows closes the Help and Settings windows when the last
 // editor window closes: the app quits once no window is left, and their
-// menus would otherwise act on a closed editor window. Settings closes
-// without asking about unsaved TOML edits, as quitting does.
+// menus would otherwise act on a closed editor window. Unsaved Settings
+// TOML edits were resolved first (shouldClose).
 func (a *App) closeAppWindows() {
 	if a.help != nil && a.help.window != objc.Nil {
 		objc.Msg(a.help.window, "close")
@@ -188,6 +188,19 @@ func (a *App) closeAppWindows() {
 	if a.prefs != nil && a.prefs.window != objc.Nil {
 		objc.Msg(a.prefs.window, "close")
 	}
+}
+
+// settingsResolved asks about unsaved Settings TOML edits before the
+// app quits or its last window closes, and reports whether that may go
+// on now. After a Save, then runs once the file is written.
+func (a *App) settingsResolved(then func()) bool {
+	return a.prefs == nil || a.prefs.resolveDirty(then)
+}
+
+// CanQuit answers a quit request (⌘Q): unsaved Settings TOML edits ask
+// first, Cancel keeps the app running, and Save quits after writing.
+func (a *App) CanQuit() bool {
+	return a.settingsResolved(func() { objc.Msg(a.NSApp, "terminate:", objc.Nil) })
 }
 
 // CloseHelp closes the Help window, if open (smoke checks).

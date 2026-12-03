@@ -109,8 +109,14 @@ func (s *Shell) busy() bool {
 // runs again, decided. The last window closes at once: closing it quits,
 // and the quit path saves the window as it is.
 func (s *Shell) shouldClose() bool {
-	if s.closing || len(s.windows) <= 1 {
+	if s.closing {
 		return true
+	}
+
+	if len(s.windows) <= 1 {
+		// The last window quits the app and closes Settings: unsaved
+		// TOML edits ask first, and Cancel keeps the window.
+		return s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
 	}
 
 	if s.busy() && appkit.Confirm("Stop the running query and close the window?",

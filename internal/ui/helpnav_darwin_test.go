@@ -71,6 +71,54 @@ func TestHelpNavigationPolicy(t *testing.T) {
 	}
 }
 
+// TestLastWindowAsksAboutSettings: unsaved Settings TOML edits ask before
+// the last editor window closes and before a quit, and Cancel keeps both.
+func TestLastWindowAsksAboutSettings(t *testing.T) {
+	s, _, _ := newPanesShell(t, &app.FakeBackend{})
+
+	onMain(t, func() {
+		s.ShowPreferences()
+
+		p := s.prefs
+		if err := p.ensureWeb(); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			asked  int
+			answer int
+		)
+
+		p.confirm = func(string, string, ...string) int { asked++; return answer }
+		p.dirty = true
+		answer = alertSecond + 1 // Cancel
+
+		if s.shouldClose() {
+			t.Error("the last window closed over unsaved Settings edits after Cancel")
+		}
+
+		if s.CanQuit() {
+			t.Error("the app quit over unsaved Settings edits after Cancel")
+		}
+
+		if asked != 2 || !p.dirty {
+			t.Errorf("asked %d times, dirty %v; want 2 and the edits kept", asked, p.dirty)
+		}
+
+		answer = alertSecond // Discard
+
+		if quit := s.CanQuit(); !quit || p.dirty {
+			t.Errorf("Discard: quit allowed %v, dirty %v", quit, p.dirty)
+		}
+
+		if !s.shouldClose() || asked != 3 {
+			t.Errorf("clean Settings: close refused or asked again (%d)", asked)
+		}
+
+		objc.Msg(p.window, "close")
+	})
+}
+
 // TestHelpWindowStaysHome checks that the Help view never leaves the
 // bundled pages: loads of a web page, a file (what a drop does) and
 // another bqui:// host are refused, a click on a web link goes to the
