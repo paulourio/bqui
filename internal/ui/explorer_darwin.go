@@ -178,7 +178,7 @@ func (p *ExplorerPane) onSelect(id uint64) {
 		return
 	}
 
-	p.s.Inspector.Show(info)
+	p.s.Inspect(info)
 
 	// Clicking a project or dataset name expands it (not only the arrow).
 	// Selection callbacks are already deferred, so expanding is safe here.
