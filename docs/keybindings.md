@@ -61,6 +61,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.openQuery9` | Query > Open Query > Open Query 9 | ⌘9 |
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
+| `bqui.toggleContent` | View > Toggle Editor and Results | ⌃⌘E |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
@@ -84,7 +85,7 @@ Insert Reference acts on the explorer's selection while the explorer has focus. 
 
 Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
 
-Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, the sidebar and inspector toggles and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
+Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, Toggle Sidebar, Toggle Inspector and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
 
 In a native text field (the explorer filter, a rename in the Workbooks tree), ⌘. keeps its macOS meaning and cancels editing, as Escape does; the editor and other views use it for Stop.
 

@@ -548,7 +548,7 @@ func (s *Shell) menus() []appkit.Menu {
 		{Title: "View", Items: []appkit.MenuItem{
 			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
 			{Title: "Toggle Inspector", Symbol: "sidebar.right", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
-			{Title: "Toggle Editor and Results", Symbol: "rectangle.center.inset.filled", ID: "bqui.toggleContent", Key: "e", Mods: cmd | ctrl, Run: s.ToggleContent},
+			{Title: "Toggle Editor and Results", Symbol: "rectangle.center.inset.filled", ID: "bqui.toggleContent", Run: s.ToggleContent},
 			{},
 			{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
 			{Title: "Zoom Out", Symbol: "minus.magnifyingglass", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},

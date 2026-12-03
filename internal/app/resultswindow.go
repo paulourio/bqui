@@ -107,6 +107,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.insertReference":    RoleNone,
 	"bqui.copyReference":      RoleNone,
 	"bqui.showHistory":        RoleNone,
+	"bqui.toggleContent":      RoleNone,
 	"bqui.run":                RoleNone,
 	"bqui.runStatement":       RoleNone,
 	"bqui.stop":               RoleNone,
