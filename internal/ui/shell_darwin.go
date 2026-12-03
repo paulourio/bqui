@@ -226,9 +226,6 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		s.Workspace = w
 	}
 
-	// An autosave (on the timer goroutine) clears the edited dot.
-	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
-
 	s.id = id
 	s.layout = a.State.Window(s.id)
 	a.windows = append(a.windows, s)
@@ -335,6 +332,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.fitSidebarMin()
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
+	// An autosave (on the timer goroutine) clears the edited dot.
+	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
 	appkit.SetWindowCloseHandlers(s.Window, appkit.WindowCloseHandlers{ShouldClose: s.shouldClose, WillClose: s.willClose})
 	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))

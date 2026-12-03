@@ -197,23 +197,18 @@ func (b *StatusBar) render() {
 	objc.Msg(b.message, "setTextColor:", appkit.SystemColor(color))
 	appkit.SetHidden(b.icon, !ok || icon == "")
 
+	// Hovering the icon explains it; VoiceOver hears its kind only, since
+	// the message next to it reads the text.
 	if ok && icon == "error" {
 		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("xmark.octagon.fill", "Error"))
 		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemRedColor"))
+		objc.Msg(b.icon, "setToolTip:", objc.String("Error: "+m.Text))
+		appkit.SetAccessibilityLabel(b.icon, "Error")
 	} else if ok && icon == "warning" {
 		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("exclamationmark.triangle.fill", "Warning"))
 		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemOrangeColor"))
-	}
-
-	// Hovering the icon explains it too.
-	if ok && icon != "" {
-		what := "Error: " + m.Text
-		if icon == "warning" {
-			what = "Warning: " + m.Text
-		}
-
-		objc.Msg(b.icon, "setToolTip:", objc.String(what))
-		appkit.SetAccessibilityLabel(b.icon, what)
+		objc.Msg(b.icon, "setToolTip:", objc.String("Warning: "+m.Text))
+		appkit.SetAccessibilityLabel(b.icon, "Warning")
 	}
 }
 
@@ -398,7 +393,8 @@ func (s *Shell) failText(text string) {
 
 // problem shows an app error in the results pane's banner. The bar
 // shows its title for 30 s, replacing any stale progress, and points at
-// Results when another tab hides the banner.
+// Results when another tab hides the banner. A warning-class problem
+// (pr.Warning) is a warning in the bar too.
 func (s *Shell) problem(pr app.Problem) {
 	if s.Bar != nil {
 		text := pr.Summary()
@@ -406,7 +402,12 @@ func (s *Shell) problem(pr app.Problem) {
 			text += " (details in Results)"
 		}
 
-		s.Bar.Post(app.NewStatus(app.StatusError, text))
+		level := app.StatusError
+		if pr.Warning {
+			level = app.StatusWarning
+		}
+
+		s.Bar.Post(app.NewStatus(level, text))
 	}
 
 	s.Results.ShowProblem(pr)

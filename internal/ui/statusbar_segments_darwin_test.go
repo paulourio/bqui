@@ -11,28 +11,6 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// shownTexts lists the text of the visible labels and buttons under root.
-func shownTexts(root objc.ID) []string {
-	if root == objc.Nil || objc.Send[bool](root, "isHidden") {
-		return nil
-	}
-
-	var out []string
-
-	switch {
-	case objc.Send[bool](root, "isKindOfClass:", objc.Cls("NSTextField")):
-		out = append(out, appkit.StringValue(root))
-	case objc.Send[bool](root, "isKindOfClass:", objc.Cls("NSButton")):
-		out = append(out, objc.GoString(objc.Msg(root, "title")))
-	}
-
-	for _, v := range objc.ArrayItems(objc.Msg(root, "subviews")) {
-		out = append(out, shownTexts(v)...)
-	}
-
-	return out
-}
-
 // The cost segment shows only while there is an estimate: no lone "—".
 func TestStatusBarCostHiddenWhenEmpty(t *testing.T) {
 	s := newReleaseShell(t)
@@ -55,7 +33,7 @@ func TestStatusBarCostHiddenWhenEmpty(t *testing.T) {
 			t.Error("the cost segment stayed after the estimate went")
 		}
 
-		if texts := shownTexts(s.Bar.TrailingView()); slices.Contains(texts, "—") {
+		if texts := appkit.VisibleTexts(s.Bar.TrailingView()); slices.Contains(texts, "—") {
 			t.Errorf("trailing segments %q still show a placeholder", texts)
 		}
 	})
@@ -106,6 +84,18 @@ func TestHealthButtonLabel(t *testing.T) {
 		icon := s.Bar.IconView()
 		if got := objc.GoString(objc.Msg(icon, "toolTip")); got != "Warning: Compose model: not found" {
 			t.Errorf("message icon tooltip %q", got)
+		}
+
+		// The message next to it reads the text: VoiceOver hears the kind.
+		if got := objc.GoString(objc.Msg(icon, "accessibilityLabel")); got != "Warning" {
+			t.Errorf("message icon AX label %q, want \"Warning\"", got)
+		}
+
+		// A warning-class problem is a warning in the bar too.
+		s.problem(app.Problem{Title: "Slow view", Warning: true})
+
+		if m := s.Message(); m.Level != app.StatusWarning {
+			t.Errorf("a warning problem posts %+v", m)
 		}
 	})
 }

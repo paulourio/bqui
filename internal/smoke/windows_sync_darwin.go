@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
@@ -54,7 +55,7 @@ func windowsSyncFlow(s, w *ui.Shell) windowsSyncResult {
 
 		for _, sh := range []*ui.Shell{s, w} {
 			q, _ := sh.Workspace.CurrentQuery()
-			item := windowsMenuTitle(sh.Window)
+			item := appkit.WindowsMenuTitle(sh.Window)
 			r.MenuItems = append(r.MenuItems, item)
 			r.MenuNamed = r.MenuNamed && q.Name != "" && strings.HasPrefix(item, q.Name) && strings.Contains(item, q.Workbook)
 		}
@@ -191,18 +192,4 @@ func windowsSyncChecks(rep *Report, r windowsSyncResult) {
 	rep.check("windows-refresh-both", r.RefreshBoth, "Refresh All Metadata reached the other window's bqls: %v", r.RefreshBoth)
 	rep.check("windows-shared-store", r.SharedStore && r.StoresOpen <= 2,
 		"two new windows share one catalog store %v; %d shared stores open", r.SharedStore, r.StoresOpen)
-}
-
-// windowsMenuTitle is window's entry in the app's Window menu ("" when it
-// has none).
-func windowsMenuTitle(window objc.ID) string {
-	menu := objc.Msg(objc.Msg(objc.Cls("NSApplication"), "sharedApplication"), "windowsMenu")
-
-	for _, it := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
-		if objc.Msg(it, "target") == window {
-			return objc.GoString(objc.Msg(it, "title"))
-		}
-	}
-
-	return ""
 }

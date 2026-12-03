@@ -428,3 +428,40 @@ func rectsIntersect(a, b Rect) bool {
 	return a.Origin.X < b.Origin.X+b.Size.Width && b.Origin.X < a.Origin.X+a.Size.Width &&
 		a.Origin.Y < b.Origin.Y+b.Size.Height && b.Origin.Y < a.Origin.Y+a.Size.Height
 }
+
+// VisibleTexts lists the text of the visible labels and buttons in root's
+// subtree, in view order (checks).
+func VisibleTexts(root objc.ID) []string {
+	if root == objc.Nil || objc.Send[bool](root, "isHidden") {
+		return nil
+	}
+
+	var out []string
+
+	switch {
+	case objc.Send[bool](root, "isKindOfClass:", objc.Cls("NSTextField")):
+		out = append(out, StringValue(root))
+	case objc.Send[bool](root, "isKindOfClass:", objc.Cls("NSButton")):
+		out = append(out, objc.GoString(objc.Msg(root, "title")))
+	}
+
+	for _, v := range objc.ArrayItems(objc.Msg(root, "subviews")) {
+		out = append(out, VisibleTexts(v)...)
+	}
+
+	return out
+}
+
+// WindowsMenuTitle is window's entry in the app's Window menu ("" when it
+// has none).
+func WindowsMenuTitle(window objc.ID) string {
+	menu := objc.Msg(objc.Msg(objc.Cls("NSApplication"), "sharedApplication"), "windowsMenu")
+
+	for _, it := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
+		if objc.Msg(it, "target") == window {
+			return objc.GoString(objc.Msg(it, "title"))
+		}
+	}
+
+	return ""
+}
