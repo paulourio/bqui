@@ -33,6 +33,16 @@ func TestHealthShortLabel(t *testing.T) {
 		t.Errorf("Compose alone: overall %v, %d issues", composeOnly.Overall(), composeOnly.IssueCount())
 	}
 
+	// The tooltip lists Compose's problem, so it does not say "all OK".
+	if tip := composeOnly.ToolTip(); strings.Contains(tip, "all OK") || !strings.Contains(tip, "Compose: Degraded") {
+		t.Errorf("Compose alone: tooltip %q", tip)
+	}
+
+	allOK := HealthSnapshot{Services: []ServiceHealth{svc("BigQuery", HealthOK), ComposeHealth(true, "", "", 0)}}
+	if tip := allOK.ToolTip(); !strings.Contains(tip, "all OK") {
+		t.Errorf("all fine: tooltip %q", tip)
+	}
+
 	one := HealthSnapshot{Services: []ServiceHealth{svc("BigQuery", HealthOK), svc("Autocomplete", HealthDegraded)}}
 	if got := one.AccessibilityLabel(); got != "Service health: Autocomplete, degraded" {
 		t.Errorf("AX label = %q, want the service it names", got)

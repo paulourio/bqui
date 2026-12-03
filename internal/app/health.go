@@ -114,11 +114,20 @@ func (h HealthSnapshot) ToolTip() string {
 
 	b.WriteString("Service health")
 
-	if n := h.IssueCount(); n == 0 {
+	// "all OK" only when every listed service is: a service with its own
+	// segment is listed, but not counted.
+	segmented := false
+
+	for _, svc := range h.Services {
+		segmented = segmented || svc.OwnSegment && (svc.State == HealthDegraded || svc.State == HealthError)
+	}
+
+	switch n := h.IssueCount(); {
+	case n == 0 && !segmented:
 		b.WriteString(" — all OK")
-	} else if n == 1 {
+	case n == 1:
 		b.WriteString(" — 1 issue")
-	} else {
+	case n > 1:
 		fmt.Fprintf(&b, " — %d issues", n)
 	}
 
@@ -131,6 +140,10 @@ func (h HealthSnapshot) ToolTip() string {
 		if svc.Detail != "" {
 			b.WriteString(" — ")
 			b.WriteString(svc.Detail)
+		}
+
+		if svc.OwnSegment && svc.State != HealthOK && svc.State != HealthDisabled {
+			b.WriteString(" (see its status bar segment)")
 		}
 	}
 
