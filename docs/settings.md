@@ -246,7 +246,8 @@ the status bar's 30-day usage chart price slot time as
 `totalSlotMs / 3,600,000 × price_per_slot_hour`. Setting `price_per_slot_hour = 0`
 shows slot time without a cost.
 
-`currency_symbol` is written before every cost (`R$0.42 slot`, `Today R$3.10`;
+The `currency_symbol` key is written before every cost (`3.2 slot-s · R$0.42`
+on a finished job, `Today R$3.10`;
 a letter code such as `EUR` gets a space) and by the results grid's
 Format › Currency column format, whose menu item names it (`Currency (R$)`).
 That format takes the separators and the symbol's place from the Mac's region
