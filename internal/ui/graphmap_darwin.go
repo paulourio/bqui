@@ -116,7 +116,7 @@ func (m *graphMinimap) Draw(bounds appkit.Rect) {
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
 		r := m.geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: g.layout.NodeW, H: g.layout.NodeH})
-		appkit.FillRoundedRect(mapRect(r), 1.5, ink(pal.node(slotShare(st.SlotMs, maxSlot)).Fill))
+		appkit.FillRoundedRect(mapRect(r), 1.5, ink(pal.fill(slotShare(st.SlotMs, maxSlot))))
 	}
 
 	accent := appkit.SystemColor("controlAccentColor")

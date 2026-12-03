@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/colorscale"
@@ -137,4 +138,100 @@ func TestGraphInksIdle(t *testing.T) {
 	if slotShare(5, 0) != 0 || slotShare(5, 10) != 0.5 {
 		t.Error("slotShare")
 	}
+}
+
+// TestGraphInkCache checks that the cache gives what node computes,
+// computes each stage once per palette, starts over when the palette
+// changes or on reset, and that fill is node's fill.
+func TestGraphInkCache(t *testing.T) {
+	t.Parallel()
+
+	light, dark := fallbackGraphPalette(false), fallbackGraphPalette(true)
+
+	var c graphInks
+
+	for round := range 3 {
+		for id, share := range graphShares() {
+			if got, want := c.node(light, int64(id), share), light.node(share); got != want {
+				t.Fatalf("round %d stage %d: %+v, want %+v", round, id, got, want)
+			}
+		}
+	}
+
+	n := len(graphShares())
+	if c.misses != n {
+		t.Errorf("%d stages over 3 draws computed %d times, want %d", n, c.misses, n)
+	}
+
+	if got, want := c.node(dark, 0, 1), dark.node(1); got != want || c.misses != n+1 {
+		t.Errorf("after an appearance change: %+v (misses %d), want %+v computed again", got, c.misses, want)
+	}
+
+	c.reset()
+
+	if c.node(dark, 0, 0); c.misses != n+2 {
+		t.Errorf("after reset: misses %d, want %d", c.misses, n+2)
+	}
+
+	for _, share := range append(graphShares(), -1, 2, math.NaN()) {
+		if light.fill(share) != light.node(share).Fill {
+			t.Errorf("fill(%v) differs from node's", share)
+		}
+	}
+}
+
+// graphBenchStages is a large plan's stage count for the benchmarks.
+const graphBenchStages = 1000
+
+// BenchmarkNodeInks is one uncached draw's ink work over a large plan
+// (Paper dark, the most search steps). A record for pinned runs, not a
+// speed claim.
+func BenchmarkNodeInks(b *testing.B) {
+	p := benchPalette(b)
+
+	for b.Loop() {
+		for i := range graphBenchStages {
+			_ = p.node(float64(i) / graphBenchStages)
+		}
+	}
+}
+
+// BenchmarkNodeInksCached is a redraw's ink work once the cache holds
+// every stage.
+func BenchmarkNodeInksCached(b *testing.B) {
+	p := benchPalette(b)
+
+	var c graphInks
+
+	for b.Loop() {
+		for i := range graphBenchStages {
+			_ = c.node(p, int64(i), float64(i)/graphBenchStages)
+		}
+	}
+}
+
+// BenchmarkNodeFill is the minimap's per-draw work.
+func BenchmarkNodeFill(b *testing.B) {
+	p := benchPalette(b)
+
+	for b.Loop() {
+		for i := range graphBenchStages {
+			_ = p.fill(float64(i) / graphBenchStages)
+		}
+	}
+}
+
+func benchPalette(b *testing.B) graphPalette {
+	b.Helper()
+
+	p := fallbackGraphPalette(true)
+
+	c, err := theme.ParseColor("#e0864f") // Paper dark
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	p.Hot = colorscale.RGB{R: c.R, G: c.G, B: c.B}
+
+	return p
 }

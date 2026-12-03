@@ -34,11 +34,7 @@ type nodeInks struct{ Fill, Title, Detail, Flag colorscale.RGB }
 // far as it takes to reach graphTextContrast on the fill (the detail:
 // no further than its contrast on an idle node, which macOS sets).
 func (p graphPalette) node(share float64) nodeInks {
-	if !(share > 0) {
-		share = 0
-	}
-
-	fill := colorscale.Mix(p.Base, colorscale.Over(p.Hot, p.HotA, p.Base), graphHeatMax*min(share, 1))
+	fill := p.fill(share)
 	idle := colorscale.Contrast(p.Secondary, p.SecondaryA, p.Base)
 
 	return nodeInks{
@@ -48,6 +44,46 @@ func (p graphPalette) node(share float64) nodeInks {
 		Flag:   colorscale.Readable(p.Hot, 1, fill, graphTextContrast),
 	}
 }
+
+// fill is the node fill alone for share (as node clamps it), without the
+// text colours' contrast search: what the minimap draws.
+func (p graphPalette) fill(share float64) colorscale.RGB {
+	if !(share > 0) {
+		share = 0
+	}
+
+	return colorscale.Mix(p.Base, colorscale.Over(p.Hot, p.HotA, p.Base), graphHeatMax*min(share, 1))
+}
+
+// graphInks keeps each stage's inks for one palette, so redrawing and
+// scrolling do not run the contrast search again. A different palette
+// (appearance or theme change) empties it; the owner resets it when the
+// plan changes, so it holds at most one entry per stage of the plan.
+type graphInks struct {
+	pal    graphPalette
+	byID   map[int64]nodeInks
+	misses int // inks computed (tests)
+}
+
+// node is stage id's inks under p, computed with share on a miss.
+func (c *graphInks) node(p graphPalette, id int64, share float64) nodeInks {
+	if c.byID == nil || c.pal != p {
+		c.pal, c.byID = p, make(map[int64]nodeInks)
+	}
+
+	if in, ok := c.byID[id]; ok {
+		return in
+	}
+
+	in := p.node(share)
+	c.byID[id] = in
+	c.misses++
+
+	return in
+}
+
+// reset forgets every stage's inks (a new plan).
+func (c *graphInks) reset() { c.byID = nil }
 
 // defaultGraphHot is the hot colour when the theme gives none (#f27326).
 var defaultGraphHot = colorscale.RGB{R: 0.95, G: 0.45, B: 0.15}

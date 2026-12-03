@@ -249,6 +249,7 @@ type GraphPane struct {
 	// scale is the layout's: the interface size over the default one
 	// when the plan was laid out.
 	scale    float64
+	inks     graphInks // per stage, for the last palette drawn
 	selected int64
 	note     objc.ID
 	minimap  *graphMinimap
@@ -359,7 +360,7 @@ func (g *GraphPane) NodeInks(id int64) (fill, title, flag colorscale.RGB, ok boo
 		return fill, title, flag, false
 	}
 
-	in := g.palette().node(slotShare(st.SlotMs, float64(max(g.plan.MaxSlotMs(), 1))))
+	in := g.inks.node(g.palette(), id, slotShare(st.SlotMs, float64(max(g.plan.MaxSlotMs(), 1))))
 
 	return in.Fill, in.Title, in.Flag, true
 }
@@ -378,6 +379,7 @@ const (
 // current interface size.
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.plan = pl
+	g.inks.reset()
 	appkit.SetHidden(g.note, pl != nil)
 	appkit.SetHidden(g.Copy, pl == nil)
 	g.relayout()
@@ -458,7 +460,7 @@ func (g *GraphPane) Draw(appkit.Rect) {
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
 		r := appkit.MakeRect(n.X, n.Y, w, h)
-		inks := pal.node(slotShare(st.SlotMs, maxSlot))
+		inks := g.inks.node(pal, st.ID, slotShare(st.SlotMs, maxSlot))
 
 		appkit.FillRoundedRect(r, 8*k, ink(inks.Fill))
 
