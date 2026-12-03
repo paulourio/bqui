@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -167,6 +172,26 @@ func TestExplainLocalErrors(t *testing.T) {
 	late := fmt.Errorf("cancel job_1: %w", context.DeadlineExceeded)
 	if p := ExplainFailure("Cancel failed", late); p.Title != "Cancel failed: Timed out" || !strings.Contains(p.Detail, "cancel job_1") {
 		t.Errorf("timeout: %+v", p)
+	}
+
+	// A rename is a file operation too.
+	moved := &os.LinkError{Op: "rename", Old: "/a/q.sql", New: "/b/q.sql", Err: fs.ErrPermission}
+	if p := Explain(moved); p.Title != "Permission denied" || p.Hint != filePermissionHint {
+		t.Errorf("rename: %+v", p)
+	}
+
+	// EPERM from a connect (a firewall or content filter) and a missing
+	// executable are not file problems.
+	dial := &url.Error{Op: "Post", URL: "https://bigquery.googleapis.com/", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EPERM),
+	}}
+	if p := ExplainFailure("Run", dial); p.Hint == filePermissionHint || p.Title == "Run: Permission denied" {
+		t.Errorf("connect EPERM: %+v", p)
+	}
+
+	noCLI := &exec.Error{Name: "/opt/kiro/bin/kiro-cli", Err: fs.ErrNotExist}
+	if p := Explain(noCLI); p.Title == "File not found" {
+		t.Errorf("missing executable: %+v", p)
 	}
 
 	// BigQuery's own "permission" messages keep their hint.

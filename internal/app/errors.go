@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -91,11 +92,15 @@ func Explain(err error) Problem {
 
 	// Local file errors and timeouts come before the text matches below,
 	// which are for BigQuery's messages: "permission denied" from the
-	// file system is not a billing project problem.
+	// file system is not a billing project problem. Only a path error is
+	// a file's: EPERM from a connect (a firewall or content filter) or a
+	// missing executable is not.
+	fileErr := fileCause(err)
+
 	switch {
-	case errors.Is(err, fs.ErrPermission):
+	case errors.Is(fileErr, fs.ErrPermission):
 		return Problem{Title: "Permission denied", Detail: clean(msg), Hint: filePermissionHint}
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(fileErr, fs.ErrNotExist):
 		return Problem{Title: "File not found", Detail: clean(msg)}
 	case errors.Is(err, context.DeadlineExceeded):
 		return Problem{Title: "Timed out", Detail: clean(msg)}
@@ -111,6 +116,20 @@ func Explain(err error) Problem {
 	}
 
 	return Problem{Title: GenericProblemTitle, Detail: clean(msg)}
+}
+
+// fileCause is the cause of a file operation's error (a path or a rename
+// error) in err's chain, nil when there is none.
+func fileCause(err error) error {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Err
+	}
+
+	if le, ok := errors.AsType[*os.LinkError](err); ok {
+		return le.Err
+	}
+
+	return nil
 }
 
 // GenericProblemTitle titles an error Explain does not recognise.
