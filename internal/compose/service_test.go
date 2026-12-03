@@ -368,7 +368,7 @@ func TestBoxSelectModel(t *testing.T) {
 		t.Errorf("model %q (%q)", box.ModelID(), box.Model())
 	}
 
-	if title, _ := svc.StatusMenu(); !strings.HasSuffix(title, "· Small 1") {
+	if title, _ := titleItems(svc.StatusMenu()); !strings.HasSuffix(title, "· Small 1") {
 		t.Errorf("status title %q", title)
 	}
 
