@@ -42,11 +42,32 @@ func (e *FormatError) Error() string { return e.Reason }
 // Is makes errors.Is(err, ErrCannotFormat) hold.
 func (e *FormatError) Is(target error) bool { return target == ErrCannotFormat }
 
+// MaxShownSQLLines caps the lines of SQL a details row shows. The row's
+// height, and the time AppKit takes to measure it, grow with its lines
+// more than with its bytes: 64 KiB of short lines (a long IN list) is a
+// row over 150,000 points tall.
+const MaxShownSQLLines = 2000
+
+// sqlNote closes cut SQL; it names what is left out.
+const sqlNote = " more not shown (Copy SQL or Open in Editor gives all of it)"
+
 // ShownSQL is SQL as details show it: as written (without surrounding
-// blanks), or, over MaxShownSQLBytes, its first MaxShownSQLBytes (cut on a
-// rune boundary) with a closing comment saying how much is left out.
+// blanks), or, past MaxShownSQLLines lines or MaxShownSQLBytes bytes,
+// the part before whichever cap comes first (cut on a rune boundary), with
+// a closing comment saying how much is left out.
 func ShownSQL(sql string) string {
 	sql = strings.TrimSpace(sql)
+
+	if cut := lineCut(sql, MaxShownSQLLines); cut >= 0 && cut <= MaxShownSQLBytes {
+		lines, unit := strings.Count(sql[cut:], "\n")+1, " lines ("
+		if lines == 1 {
+			unit = " line ("
+		}
+
+		return strings.TrimRight(sql[:cut], " \t\r\n") + "\n-- … " + CountInt(int64(lines)) + unit +
+			Bytes(int64(len(sql)-cut)) + ")" + sqlNote
+	}
+
 	if len(sql) <= MaxShownSQLBytes {
 		return sql
 	}
@@ -56,8 +77,28 @@ func ShownSQL(sql string) string {
 		cut--
 	}
 
-	return strings.TrimRight(sql[:cut], " \t\n") + "\n-- … " + Bytes(int64(len(sql)-cut)) +
-		" more not shown (Copy SQL or Open in Editor gives all of it)"
+	return strings.TrimRight(sql[:cut], " \t\r\n") + "\n-- … " + Bytes(int64(len(sql)-cut)) + sqlNote
+}
+
+// lineCut is the offset where line n+1 of s starts (-1 when s has at most
+// n lines). It reads only as far as that line.
+func lineCut(s string, n int) int {
+	at := 0
+
+	for range n {
+		i := strings.IndexByte(s[at:], '\n')
+		if i < 0 {
+			return -1
+		}
+
+		at += i + 1
+	}
+
+	if at >= len(s) {
+		return -1
+	}
+
+	return at
 }
 
 // sqlDetail is a row showing sql as written, highlighted, with its body.
