@@ -1017,6 +1017,15 @@ func (p *ResultsPane) SyncExportButton() {
 	p.fitStatusLine()
 }
 
+// rescaleUI re-measures the Export as button for the interface size after
+// a live font_size change: appkit.RescaleWindows scaled its font, but its
+// width and the width fitStatusLine reads were measured at the old size.
+func (p *ResultsPane) rescaleUI() {
+	p.exportTitleW = appkit.TitledIconWidth(exportIcon, p.exportTitle)
+	appkit.SetTitledIconCompact(p.exportButton, exportIcon, p.exportTitle, p.exportCompact)
+	p.fitStatusLine()
+}
+
 // Status line fitting (fitStatusLine).
 const (
 	statusGap        = 8.0 // between the status and the button (the HStack)

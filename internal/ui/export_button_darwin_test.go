@@ -8,7 +8,42 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/theme"
 )
+
+// TestExportButtonRescale checks a live font_size change (13 → 18 → 13)
+// re-measures the Export as button: the title stays whole and the width
+// fitStatusLine reads matches the new size.
+func TestExportButtonRescale(t *testing.T) {
+	r := ordersRun(t, t.TempDir())
+	defer r.Close()
+
+	t.Cleanup(func() { onMain(t, func() { appkit.SetUIFontSize(theme.DefaultUIFontSize) }) })
+
+	onMain(t, func() {
+		s := buttonShell(t)
+		p := s.Results
+		p.Show(r)
+		appkit.SetFrameSize(p.View, 2000, 300)
+
+		b := p.ExportButtonView()
+		title, _ := p.ExportButton()
+
+		for _, size := range []float64{18, theme.DefaultUIFontSize} {
+			old := appkit.UIFontSize()
+			appkit.SetUIFontSize(size)
+			appkit.RescaleView(p.View, size/old) // as appkit.RescaleWindows does
+			p.rescaleUI()
+
+			l := appkit.MeasureTitledIcon(b)
+			want := appkit.TitledIconWidth(exportIcon, title)
+
+			if compact, _ := p.StatusLineForm(); !l.Fits || compact || p.exportTitleW != want {
+				t.Errorf("font_size %v: drawn %+v, compact %v, measured width %v, want %v", size, l, compact, p.exportTitleW, want)
+			}
+		}
+	})
+}
 
 // buttonShell is a shell with a results pane, its Export as hook and a
 // saved state without a database (main thread).
