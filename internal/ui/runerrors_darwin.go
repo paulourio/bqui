@@ -112,10 +112,53 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 		s.editorRun = mark
 	}
 
+	kept := s.runFocus() // before showRun hides the grids that may hold it
 	s.showRun(run)
+	s.focusAfterRun(kept)
 	s.noteResultsFile(run, s.Workspace.FileID())
 
 	return run
+}
+
+// runFocus returns the window's first responder when a run keeps the
+// focus there: in the editor, or inside the shown Results, JSON or Chart
+// tab. It returns Nil otherwise.
+func (s *Shell) runFocus() objc.ID {
+	fr := objc.Msg(s.Window, "firstResponder")
+	if fr == objc.Nil || !objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) ||
+		objc.Send[bool](fr, "isHiddenOrHasHiddenAncestor") {
+		return objc.Nil
+	}
+
+	for _, v := range []objc.ID{s.Editor.Web.View, s.tabViews[TabResults], s.tabViews[TabJSON], s.tabViews[TabChart]} {
+		if objc.Send[bool](fr, "isDescendantOf:", v) {
+			return fr
+		}
+	}
+
+	return objc.Nil
+}
+
+// focusAfterRun shows the run in the bottom tab it belongs in and gives
+// the keyboard focus back to kept (runFocus before the run was shown).
+// The Results, JSON and Chart tabs stay; any other tab gives way to
+// Results. When kept is Nil the focus goes to the Results grid, on its
+// tab. A new run hides the Results and JSON grids until rows arrive, and
+// AppKit then moves the focus they held to the next key view, so kept is
+// given it again even when it was there before. A hidden grid keeps the
+// focus and shows the rows when they come.
+func (s *Shell) focusAfterRun(kept objc.ID) {
+	if tab := s.tabs.Selected(); kept == objc.Nil || (tab != TabResults && tab != TabJSON && tab != TabChart) {
+		s.SelectTab(TabResults)
+	}
+
+	if kept == objc.Nil {
+		kept = s.Results.Table.View
+	}
+
+	if objc.Msg(s.Window, "firstResponder") != kept {
+		objc.Msg(s.Window, "makeFirstResponder:", kept)
+	}
 }
 
 // dropOtherRun forgets the editor run when the results show another run
