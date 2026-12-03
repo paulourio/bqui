@@ -205,13 +205,17 @@ vm-restore-locked:
 # explorer-filter, editor, editor-typical, editor-burst, compose, settings-open,
 # settings-closed, churn,
 # idle-after. Grid phases read the rows their query phase loads.
+# VM_PROFILE_ENV sets environment variables for the app, for example
+# VM_PROFILE_ENV=BQUI_OBJC_SAFE=1 to profile the objc bridge's safe paths.
 PROFILE_ONLY ?=
+VM_PROFILE_ENV ?=
 vm-profile: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
 	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+		$(foreach e,$(VM_PROFILE_ENV),--env $(e)) \
 		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
