@@ -308,11 +308,14 @@ func (s *Shell) onComposeStatus(doc, kind, text string) {
 
 // DidBecomeActive runs each time bqui comes to the front: settings edited
 // elsewhere apply to every window, and a Compose box whose CLI was not
-// logged in or not found tries again (with backoff).
+// logged in or not found tries again (with backoff), and the library
+// listings cached for ⌘1–⌘9 are dropped (libraryActivated).
 func (a *App) DidBecomeActive() {
 	a.ApplyUserSettings()
 
 	for _, s := range a.windows {
+		s.libraryActivated()
+
 		if s.Editor != nil && s.Editor.compose != nil {
 			s.Editor.compose.RetryOnReturn()
 		}

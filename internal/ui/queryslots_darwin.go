@@ -37,6 +37,11 @@ func (s *Shell) openQuerySubmenu() appkit.MenuItem {
 // rather than the tree, which is built only while its sidebar tab shows
 // and ignores the tree's filter. Without an open library query, or when
 // the folder cannot be read, there is none.
+//
+// Menu validation calls it for every slot, so it reads the library's
+// cached listing: the folder is read again only after the app writes to
+// the library, a Refresh, or the app comes back to the front
+// (libraryActivated).
 func (s *Shell) querySlot(n int) (store.Query, bool) {
 	cur, ok := s.Workspace.CurrentQuery()
 	lib := s.Workspace.Library()
@@ -45,7 +50,7 @@ func (s *Shell) querySlot(n int) (store.Query, bool) {
 		return store.Query{}, false
 	}
 
-	queries, _, err := lib.Queries(cur.Workbook)
+	queries, _, err := lib.CachedQueries(cur.Workbook)
 	if err != nil {
 		return store.Query{}, false
 	}

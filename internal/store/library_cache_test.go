@@ -1,0 +1,234 @@
+package store
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// countReads counts the folder reads of Workbooks and Queries, by folder
+// base name, until the test ends.
+func countReads(t *testing.T) func(dir string) int {
+	t.Helper()
+
+	var (
+		mu    sync.Mutex
+		reads = map[string]int{}
+	)
+
+	orig := listDir
+	listDir = func(dir string, n int) ([]fs.DirEntry, bool, error) {
+		mu.Lock()
+		reads[filepath.Base(dir)]++
+		mu.Unlock()
+
+		return orig(dir, n)
+	}
+
+	t.Cleanup(func() { listDir = orig })
+
+	return func(dir string) int {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return reads[dir]
+	}
+}
+
+func cacheLibrary(t *testing.T, workbooks ...string) *Library {
+	t.Helper()
+
+	l, err := OpenLibrary(t.TempDir(), DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, w := range workbooks {
+		if _, err := l.CreateWorkbook(w, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := l.CreateQuery(w, "SELECT 1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return l
+}
+
+func TestCachedQueriesReadsOnce(t *testing.T) {
+	l := cacheLibrary(t, "wb")
+	reads := countReads(t)
+
+	for range 2 {
+		if qs, _, err := l.CachedQueries("wb"); err != nil || len(qs) != 1 {
+			t.Fatalf("listing = %v %v", names(qs), err)
+		}
+	}
+
+	if n := reads("wb"); n != 1 {
+		t.Errorf("two calls read the folder %d times, want 1", n)
+	}
+
+	// A file written behind the Library's back stays unseen until
+	// Invalidate.
+	if err := os.WriteFile(filepath.Join(l.Root, "wb", "outside.sql"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 1 || reads("wb") != 1 {
+		t.Errorf("before Invalidate: %v, %d reads; want the cached listing", names(qs), reads("wb"))
+	}
+
+	l.Invalidate()
+
+	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 2 || reads("wb") != 2 {
+		t.Errorf("after Invalidate: %v, %d reads; want 2 queries, 2 reads", names(qs), reads("wb"))
+	}
+}
+
+func TestCachedQueriesLibraryWritesInvalidate(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		write func(t *testing.T, l *Library, q Query)
+	}{
+		{"CreateWorkbook", func(t *testing.T, l *Library, _ Query) {
+			_, err := l.CreateWorkbook("other", time.Now())
+			check(t, err)
+		}},
+		{"CreateQuery", func(t *testing.T, l *Library, _ Query) {
+			_, err := l.CreateQuery("wb", "")
+			check(t, err)
+		}},
+		{"CreateNamedQuery", func(t *testing.T, l *Library, _ Query) {
+			_, err := l.CreateNamedQuery("wb", "named", "")
+			check(t, err)
+		}},
+		{"RenameWorkbook", func(t *testing.T, l *Library, _ Query) {
+			_, err := l.RenameWorkbook("other", "renamed")
+			check(t, err)
+		}},
+		{"MoveQuery", func(t *testing.T, l *Library, q Query) {
+			_, err := l.MoveQuery(q, "wb", "moved")
+			check(t, err)
+		}},
+		{"DuplicateQuery", func(t *testing.T, l *Library, q Query) {
+			_, err := l.DuplicateQuery(q)
+			check(t, err)
+		}},
+		{"ImportQueries", func(t *testing.T, l *Library, _ Query) {
+			old := filepath.Join(t.TempDir(), "queries")
+			check(t, os.Mkdir(old, dirPerm))
+			check(t, WriteQuery(SavedQuery{Path: filepath.Join(old, "a.sql")}, "SELECT 1"))
+
+			moved, err := l.ImportQueries(old)
+			if err != nil || !moved {
+				t.Fatalf("import = %v %v", moved, err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := cacheLibrary(t, "wb", "other")
+
+			qs, _, err := l.CachedQueries("wb")
+			if err != nil || len(qs) != 1 {
+				t.Fatalf("listing = %v %v", names(qs), err)
+			}
+
+			reads := countReads(t)
+
+			c.write(t, l, qs[0])
+
+			if _, _, err := l.CachedQueries("wb"); err != nil || reads("wb") != 1 {
+				t.Errorf("after %s: %d reads of wb (%v), want 1", c.name, reads("wb"), err)
+			}
+		})
+	}
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCachedQueriesCachesErrors(t *testing.T) {
+	l := cacheLibrary(t)
+	reads := countReads(t)
+
+	for range 2 {
+		if _, _, err := l.CachedQueries("missing"); err == nil {
+			t.Error("listing a missing workbook did not fail")
+		}
+	}
+
+	if n := reads("missing"); n != 1 {
+		t.Errorf("a missing workbook was read %d times, want 1", n)
+	}
+}
+
+func TestCachedQueriesEvictsLeastRecentlyUsed(t *testing.T) {
+	wbs := make([]string, maxCachedListings+1)
+	for i := range wbs {
+		wbs[i] = fmt.Sprintf("w%02d", i)
+	}
+
+	l := cacheLibrary(t, wbs...)
+	reads := countReads(t)
+
+	// Fill the cache, touching w00 last so that w01 is the oldest.
+	for _, w := range wbs[1:maxCachedListings] {
+		_, _, _ = l.CachedQueries(w)
+	}
+
+	_, _, _ = l.CachedQueries(wbs[0])
+	_, _, _ = l.CachedQueries(wbs[maxCachedListings]) // evicts w01
+
+	if n := len(l.cache.listings); n > maxCachedListings {
+		t.Errorf("%d listings cached, cap %d", n, maxCachedListings)
+	}
+
+	_, _, _ = l.CachedQueries(wbs[0])
+	if n := reads(wbs[0]); n != 1 {
+		t.Errorf("the most recently used listing was read %d times, want 1", n)
+	}
+
+	_, _, _ = l.CachedQueries(wbs[1])
+	if n := reads(wbs[1]); n != 2 {
+		t.Errorf("the least recently used listing was read %d times, want 2 (evicted)", n)
+	}
+}
+
+// TestCachedQueriesRace runs listings and invalidations at once; run it
+// with -race.
+func TestCachedQueriesRace(t *testing.T) {
+	l := cacheLibrary(t, "a", "b")
+
+	var wg sync.WaitGroup
+
+	for i := range 8 {
+		wg.Go(func() {
+			for range 200 {
+				if i%4 == 0 {
+					l.Invalidate()
+
+					continue
+				}
+
+				if qs, _, err := l.CachedQueries([]string{"a", "b"}[i%2]); err != nil || len(qs) != 1 {
+					t.Errorf("listing = %v %v", names(qs), err)
+
+					return
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+}

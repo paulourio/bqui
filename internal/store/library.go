@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -16,9 +17,14 @@ import (
 // A Library is a folder of workbooks (folders) holding queries (.sql
 // files): ~/Documents/bqui/libraries/<name>/<workbook>/<query>.sql. Disk is
 // the source of truth, so the tree can be edited in Finder or kept in git.
+//
+// Every window on a library shares one *Library; it must not be copied.
 type Library struct {
 	Name string
 	Root string
+
+	mu    sync.Mutex
+	cache listingCache // CachedQueries
 }
 
 // Workbook is a folder of queries.
@@ -201,6 +207,8 @@ func pathExists(p string) bool {
 // CreateWorkbook makes a workbook; an empty name uses workbook-YYYY-MM-DD
 // (with -2, -3… on collisions).
 func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
+	defer l.Invalidate()
+
 	if name == "" {
 		name = workbookPrefix + now.Format(time.DateOnly)
 	} else if err := ValidName(name); err != nil {
@@ -219,6 +227,8 @@ func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
 
 // CreateQuery adds Untitled-N.sql (the lowest free N) with text.
 func (l *Library) CreateQuery(workbook, text string) (Query, error) {
+	defer l.Invalidate()
+
 	dir := filepath.Join(l.Root, workbook)
 
 	var name string
@@ -254,6 +264,8 @@ var MaxNewQueryTextBytes = func() int {
 // would be over MaxQueryBytes (see MaxNewQueryTextBytes) fails with an
 // error wrapping fsbound.ErrTooLarge, and nothing is written.
 func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
+	defer l.Invalidate()
+
 	if err := ValidName(name); err != nil {
 		return Query{}, err
 	}
@@ -281,6 +293,8 @@ func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
 
 // RenameWorkbook renames a workbook folder.
 func (l *Library) RenameWorkbook(old, name string) (Workbook, error) {
+	defer l.Invalidate()
+
 	if err := ValidName(name); err != nil {
 		return Workbook{}, err
 	}
@@ -304,6 +318,8 @@ func (l *Library) RenameWorkbook(old, name string) (Workbook, error) {
 // MoveQuery renames a query and/or moves it to another workbook. name is
 // without .sql (a typed ".sql" suffix is dropped).
 func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
+	defer l.Invalidate()
+
 	name = strings.TrimSuffix(strings.TrimSpace(name), sqlExt)
 	if err := ValidName(name); err != nil {
 		return Query{}, err
@@ -327,6 +343,8 @@ func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
 
 // DuplicateQuery copies a query as "<name> copy" (new file ID).
 func (l *Library) DuplicateQuery(q Query) (Query, error) {
+	defer l.Invalidate()
+
 	meta, body, err := ReadQuery(q.Path)
 	if err != nil {
 		return Query{}, err
@@ -365,6 +383,8 @@ func (l *Library) EnsureStarted(text string, now time.Time) (Query, error) {
 // ImportQueries moves an old saved-queries folder (M10) into the
 // "imported" workbook, once. Missing or empty folders are ignored.
 func (l *Library) ImportQueries(oldDir string) (bool, error) {
+	defer l.Invalidate()
+
 	list, err := ListQueries(oldDir)
 	if err != nil || len(list) == 0 {
 		return false, err

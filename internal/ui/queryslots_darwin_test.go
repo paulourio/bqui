@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // openQueryMenuKey returns the key equivalent and modifier mask of Query ▸
@@ -195,4 +197,19 @@ func TestQuerySlotKeys(t *testing.T) {
 
 	enabled(2)
 	expect("⌘2 after a query was added on disk", tree, "2", second.Path, true)
+
+	// A file another program writes is not read by menu validation (the
+	// listing is cached) until bqui comes back to the front.
+	third := filepath.Join(other.Path, "third.sql")
+	if err := os.WriteFile(third, []byte("SELECT 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled(2)
+	onMain(t, s.DidBecomeActive)
+	enabled(3)
+
+	// Move to Trash does not go through the Library; the slot goes anyway.
+	onMain(t, func() { s.TrashQuery(store.Query{Name: "third", Path: third, Workbook: other.Name}) })
+	enabled(2)
 }

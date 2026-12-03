@@ -154,8 +154,13 @@ func (p *WorkbooksPane) id(path string) uint64 {
 	return p.next
 }
 
-// Reload rereads the library and asks for the open query's tables again.
+// Reload rereads the library (dropping its cached listings) and asks for
+// the open query's tables again.
 func (p *WorkbooksPane) Reload() {
+	if lib := p.s.Workspace.Library(); lib != nil {
+		lib.Invalidate()
+	}
+
 	p.rebuild()
 	p.tables.loader.Refresh()
 }

@@ -642,6 +642,11 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 
 	t := w.Tab()
 
+	// The path may be in the library: its cached listings are stale.
+	if lib := w.Library(); lib != nil {
+		defer lib.Invalidate()
+	}
+
 	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, t.SQL)
 }
 
