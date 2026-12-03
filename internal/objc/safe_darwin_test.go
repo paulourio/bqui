@@ -57,12 +57,11 @@ func TestSafeModeDefaults(t *testing.T) {
 }
 
 // TestSafeModeRunsTheSuite runs this package's tests again in a child
-// process with the safety valve flipped, so every parity and round-trip
-// test covers both the fast paths and the purego paths the valve falls back
-// to.
+// process with the safety valve on, so every parity and round-trip test
+// covers both the fast paths and the purego paths the valve falls back to.
 func TestSafeModeRunsTheSuite(t *testing.T) {
 	if _, set := os.LookupEnv("BQUI_OBJC_SAFE"); set {
-		t.Skip("BQUI_OBJC_SAFE is set: this is the flipped run, or the caller chose a mode")
+		t.Skip("BQUI_OBJC_SAFE is set: this is the child run, or the caller chose a mode")
 	}
 
 	exe, err := os.Executable()
@@ -72,10 +71,8 @@ func TestSafeModeRunsTheSuite(t *testing.T) {
 
 	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.count=1",
 		"-test.skip=^TestSafeModeRunsTheSuite$")
-	flipped := "BQUI_OBJC_SAFE=1"
-	if safeSend {
-		flipped = "BQUI_OBJC_SAFE=0"
-	}
+	const flipped = "BQUI_OBJC_SAFE=1"
+
 	cmd.Env = append(os.Environ(), flipped)
 
 	out, err := cmd.CombinedOutput()
