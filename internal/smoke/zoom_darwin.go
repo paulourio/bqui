@@ -69,9 +69,8 @@ type zoomResult struct {
 	RunBefore, RunAfter             int
 	SavedInspected                  string
 	SavedRun                        bool
-	// The sidebar's width dragged to 200 pt before the reset, after it, and
-	// the default the reset should give.
-	SidebarDragged, SidebarReset, SidebarDefault float64
+	// The sidebar's width dragged to 200 pt before the reset, and after it.
+	SidebarDragged, SidebarReset float64
 	// SwitchX and FilterX are the leading edges of the Explorer/Workbooks
 	// switch and the Filter field in the sidebar after the reset.
 	SwitchX, FilterX float64
@@ -200,7 +199,6 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		r.SidebarDragged, _, _ = s.SidebarWidth()
 		s.ResetLayout()
 		r.SidebarReset, _, _ = s.SidebarWidth()
-		r.SidebarDefault = s.DefaultSidebarWidth()
 
 		layoutWindow(s.Window)
 		search, _ := s.Explorer.HeaderViews()
@@ -424,8 +422,10 @@ func resetChecks(rep *Report, r zoomResult) {
 		"inspector %q tab %d → %q tab %d, saved %q", r.InspectedBefore, r.SegBefore, r.InspectedAfter, r.SegAfter, r.SavedInspected)
 	rep.check("reset-keeps-results", r.RunBefore != 0 && r.RunAfter == r.RunBefore && r.SavedRun,
 		"results run %d → %d, saved reference kept %v", r.RunBefore, r.RunAfter, r.SavedRun)
-	rep.check("reset-sidebar-width", math.Abs(r.SidebarDragged-200) <= 1 && math.Abs(r.SidebarReset-r.SidebarDefault) <= 1 && r.SidebarDefault > 200,
-		"sidebar dragged to %.1f pt, %.1f pt after the reset, default %.1f pt", r.SidebarDragged, r.SidebarReset, r.SidebarDefault)
+	// 240 pt: the default at the default interface size, which the
+	// smoke's 1280 pt window leaves uncut.
+	rep.check("reset-sidebar-width", math.Abs(r.SidebarDragged-200) <= 1 && math.Abs(r.SidebarReset-240) <= 1,
+		"sidebar dragged to %.1f pt, %.1f pt after the reset (want 240)", r.SidebarDragged, r.SidebarReset)
 	rep.check("sidebar-switch-inset", r.FilterX > 0 && math.Abs(r.SwitchX-r.FilterX) <= 1,
 		"switch starts at x=%.1f, the Filter field at x=%.1f", r.SwitchX, r.FilterX)
 	rep.check("explorer-collapse-all", r.ExpandedBefore >= 2 && r.ExpandedAfter == 0 && r.SavedExpanded == 0,

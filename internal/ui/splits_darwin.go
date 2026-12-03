@@ -253,12 +253,6 @@ func (s *Shell) defaultSidebarWidth(w float64) float64 {
 	return side
 }
 
-// DefaultSidebarWidth is the sidebar width that Reset Interface gives the
-// window at its current width (smoke checks).
-func (s *Shell) DefaultSidebarWidth() float64 {
-	return s.defaultSidebarWidth(objc.Send[appkit.Rect](objc.Msg(s.Split, "splitView"), "bounds").Size.Width)
-}
-
 // ResetSavedFrames forgets the window frame and split sizes AppKit saved
 // under the autosave suffix before bqui kept them in its layout
 // (--reset-state, and every launch once they are migrated).
