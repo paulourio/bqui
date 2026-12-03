@@ -87,7 +87,7 @@ model = "claude-haiku-4.5"
 |---|---|---|---|
 | `font_family` | the name of an installed font family, such as `"Menlo"` | Default (System) | Font family of query data: the results grid, the JSON view, table previews and the inspector's row values. The Settings list offers the families whose digits have one width, so numbers line up. A family that is not installed falls back to the system font, with a warning. A family whose digits vary is used, with a warning that numbers may not line up. |
 | `spill_limit` | a size such as `"20 GB"` | none | Largest spill file one big result may write to disk. |
-| `json_width` | whole number from 40 to 1000 | `320` | Widest line, in characters, of a row's JSON in the inspector, which lays rows out 5% wider than it shows and scrolls sideways past its edge; the line width of Copy Row as Indented JSON. |
+| `json_width` | whole number from 40 to 1000 | `320` | Widest line, in characters, of a row's JSON in the inspector, which lays rows out 5% wider than it shows and scrolls sideways past its edge; the line width of Copy ▸ Row as Indented JSON in Results and Copy Row as Indented JSON in JSON. |
 | `sort_edits_query` | `"always"`, `"sort-jobs"`, `"never"` | `"always"` | Whether sorting a result column also writes that order into the query's ORDER BY, so the next run comes back sorted: always, only for sorts that run a job on the server (sort-jobs), or never. |
 <!-- end generated -->
 
@@ -96,8 +96,8 @@ settings, or 8 GiB when there is none.
 
 The `json_width` key sets how wide Copy ▸ Row as Indented JSON (in
 Results; Copy Row as Indented JSON in JSON) lays out a row's JSON, and
-the widest the inspector does. The inspector lays a row
-out at 5% more characters than it shows across, so a line that almost
+the widest the inspector does. The inspector lays a row out at 5% more
+characters than it shows across, so a line that almost
 fits scrolls a little instead of breaking, and lays the row out again
 when its width or font changes; its copy button copies the row as it is
 laid out there. Copy ▸ Row as JSON copies one line and ignores the key.
