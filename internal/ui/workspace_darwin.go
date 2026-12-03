@@ -137,20 +137,12 @@ func (s *Shell) updateTitle() {
 	s.syncControls()
 }
 
-// showTitle sets the window's title, subtitle and edited dot from the
-// open document; cheap enough to call after every autosave.
+// showTitle sets the window's title (the query), subtitle (its workbook)
+// and edited dot from the open document; cheap enough to call after every
+// autosave.
 func (s *Shell) showTitle() {
-	edited := s.Workspace.Unsaved()
-	group, name := s.Workspace.Heading()
-	if group == "" {
-		group = AppName
-	}
-
-	if edited {
-		name += " — Edited"
-	}
-
-	appkit.SetWindowDocument(s.Window, group, name, edited)
+	d := s.Workspace.DocTitle()
+	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited)
 }
 
 // keepChanges asks before replacing edited text; false cancels.

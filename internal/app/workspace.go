@@ -581,11 +581,9 @@ type DocTitle struct {
 	// the edited marker while it has unsaved edits.
 	Title string
 	// Subtitle is the query's workbook, Job History for a job document,
-	// and "" otherwise.
+	// and "" otherwise. The Window menu shows it after the title, which
+	// tells apart the Untitled-1 of two workbooks.
 	Subtitle string
-	// MenuTitle names the window in the Window menu: "query — workbook",
-	// since every workbook has an Untitled-1.
-	MenuTitle string
 	// Edited is Unsaved (the close button's dot).
 	Edited bool
 }
@@ -595,15 +593,10 @@ type DocTitle struct {
 // text marker would flicker.
 func (w *Workspace) DocTitle() DocTitle {
 	group, name := w.Heading()
-	d := DocTitle{Title: name, Subtitle: group, MenuTitle: name, Edited: w.Unsaved()}
+	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved()}
 
 	if group == "" && d.Edited {
 		d.Title += editedMarker
-		d.MenuTitle = d.Title
-	}
-
-	if group != "" {
-		d.MenuTitle = name + " — " + group
 	}
 
 	return d

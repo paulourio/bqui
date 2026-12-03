@@ -4,6 +4,7 @@ package ui
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,8 +64,24 @@ func TestWindowDocumentTitle(t *testing.T) {
 	edited := func() bool { return objc.Send[bool](s.Window, "isDocumentEdited") }
 
 	onMain(t, func() {
-		if _, ok := s.Workspace.CurrentQuery(); !ok {
+		q, ok := s.Workspace.CurrentQuery()
+		if !ok {
 			t.Fatal("no library query open")
+		}
+
+		title := objc.GoString(objc.Msg(s.Window, "title"))
+		subtitle := objc.GoString(objc.Msg(s.Window, "subtitle"))
+
+		if title != q.Name || subtitle != q.Workbook {
+			t.Errorf("window title %q / %q, want the query %q over its workbook %q", title, subtitle, q.Name, q.Workbook)
+		}
+
+		// AppKit lists the window as "title (subtitle)": two Untitled-1
+		// windows in two workbooks differ.
+		if item, found := windowsMenuItem(s.Window); !found {
+			t.Log("no Window menu in this process: its entry is not checked")
+		} else if !strings.HasPrefix(item, q.Name) || !strings.Contains(item, q.Workbook) {
+			t.Errorf("Window menu entry %q, want the query %q and its workbook %q", item, q.Name, q.Workbook)
 		}
 
 		if edited() {
@@ -84,4 +101,21 @@ func TestWindowDocumentTitle(t *testing.T) {
 	}
 
 	waitMain(t, "the edited dot to clear after the autosave", func() bool { return !edited() })
+}
+
+// windowsMenuItem returns the title of window's entry in the app's Window
+// menu, and whether there is one.
+func windowsMenuItem(window objc.ID) (string, bool) {
+	menu := objc.Msg(objc.Msg(objc.Cls("NSApplication"), "sharedApplication"), "windowsMenu")
+	if menu == objc.Nil {
+		return "", false
+	}
+
+	for _, it := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
+		if objc.Msg(it, "target") == window {
+			return objc.GoString(objc.Msg(it, "title")), true
+		}
+	}
+
+	return "", false
 }

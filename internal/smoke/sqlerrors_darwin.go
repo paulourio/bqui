@@ -34,6 +34,9 @@ type sqlErrorsResult struct {
 	ClearedGutter    bool
 	ClearedCost      string
 	EditorGap        float64 // editor bottom over its area's bottom, error bar hidden
+	DotShown         bool    // typing showed the edited dot
+	DotCleared       bool    // the autosave cleared it
+	DotErr           string  // the autosave's error
 	Shot, Err        string
 }
 
@@ -61,11 +64,14 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 		r.Subtitle = objc.GoString(objc.Msg(s.Window, "subtitle"))
 
 		if q, ok := s.Workspace.CurrentQuery(); ok {
-			r.WantTitle, r.WantSubtitle = q.Workbook, q.Name
+			r.WantTitle, r.WantSubtitle = q.Name, q.Workbook
 		}
 
 		s.Editor.SetText(sqlErrorsBad)
 	})
+
+	edited := func() bool { return objc.Send[bool](s.Window, "isDocumentEdited") }
+	r.DotShown = waitMain(loadTimeout, edited)
 
 	shown := waitMain(loadTimeout, func() bool { return s.SQLErrors.Visible() && s.Editor.GutterErrors() > 0 })
 	if !shown {
@@ -115,12 +121,23 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 		r.EditorGap = appkit.ViewFrameIn(ed, objc.Nil).Origin.Y - appkit.ViewFrameIn(area, objc.Nil).Origin.Y
 	})
 
+	// The autosave (off the main thread) clears the edited dot.
+	waitMain(loadTimeout, func() bool { return strings.TrimSpace(s.Workspace.Tab().SQL) == strings.TrimSpace(sqlErrorsGood) })
+
+	if err := s.Workspace.Flush(); err != nil {
+		r.DotErr = err.Error()
+	}
+
+	r.DotCleared = waitMain(loadTimeout, func() bool { return !edited() })
+
 	return r
 }
 
 func sqlErrorsChecks(rep *Report, r sqlErrorsResult) {
-	rep.check("window-title-workbook", r.WantTitle != "" && r.Title == r.WantTitle && strings.HasPrefix(r.Subtitle, r.WantSubtitle),
-		"title %q subtitle %q (want %q / %q)", r.Title, r.Subtitle, r.WantTitle, r.WantSubtitle)
+	rep.check("window-title-query", r.WantTitle != "" && r.Title == r.WantTitle && r.Subtitle == r.WantSubtitle,
+		"title %q subtitle %q (want the query %q over its workbook %q)", r.Title, r.Subtitle, r.WantTitle, r.WantSubtitle)
+	rep.check("window-edited-dot", r.DotShown && r.DotCleared && r.DotErr == "",
+		"dot shown on typing %v, cleared after the autosave %v %s", r.DotShown, r.DotCleared, r.DotErr)
 	rep.check("sql-errors-shown", r.Err == "" && r.BarShown && r.BarTitle == "1 error in this query" &&
 		strings.HasPrefix(r.Detail, "Line 2, column 1 Syntax error") && r.GutterErrors == 1 && !strings.HasPrefix(r.Shot, "✕"),
 		"bar %v %q %q, gutter error lines %d, %s %s", r.BarShown, r.BarTitle, r.Detail, r.GutterErrors, r.Shot, r.Err)

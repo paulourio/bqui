@@ -7,9 +7,9 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 )
 
-// A window is titled by its query, with the workbook below; the Window
-// menu names both. Only a file outside the library, which autosave does
-// not cover, carries the edited marker in its title.
+// A window is titled by its query, with the workbook below. Only a file
+// outside the library, which autosave does not cover, carries the edited
+// marker in its title.
 func TestWorkspaceDocTitle(t *testing.T) {
 	w, _ := openLibraryWorkspace(t, t.TempDir())
 
@@ -18,7 +18,7 @@ func TestWorkspaceDocTitle(t *testing.T) {
 		t.Fatal("no library query open")
 	}
 
-	want := DocTitle{Title: q.Name, Subtitle: q.Workbook, MenuTitle: q.Name + " — " + q.Workbook}
+	want := DocTitle{Title: q.Name, Subtitle: q.Workbook}
 	if got := w.DocTitle(); got != want {
 		t.Errorf("library query: %+v, want %+v", got, want)
 	}
@@ -38,7 +38,7 @@ func TestWorkspaceDocTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	job := DocTitle{Title: "job_42", Subtitle: JobHistoryTitle, MenuTitle: "job_42 — " + JobHistoryTitle}
+	job := DocTitle{Title: "job_42", Subtitle: JobHistoryTitle}
 	if got := w.DocTitle(); got != job {
 		t.Errorf("job document: %+v, want %+v", got, job)
 	}
@@ -47,7 +47,7 @@ func TestWorkspaceDocTitle(t *testing.T) {
 	f := openWorkspace(t, filepath.Join(tmp, "bqui.db"), filepath.Join(tmp, "queries"))
 	f.Edited("SELECT word FROM shakespeare", 0, 0)
 
-	if got := f.DocTitle(); got != (DocTitle{Title: "Untitled", MenuTitle: "Untitled"}) {
+	if got := f.DocTitle(); got != (DocTitle{Title: "Untitled"}) {
 		t.Errorf("unlinked text: %+v", got)
 	}
 
@@ -57,7 +57,7 @@ func TestWorkspaceDocTitle(t *testing.T) {
 
 	f.Edited("SELECT word, word_count FROM shakespeare", 0, 0)
 
-	linked := DocTitle{Title: "words — Edited", MenuTitle: "words — Edited", Edited: true}
+	linked := DocTitle{Title: "words — Edited", Edited: true}
 	if got := f.DocTitle(); got != linked {
 		t.Errorf("edited linked file: %+v, want %+v", got, linked)
 	}

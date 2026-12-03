@@ -409,7 +409,8 @@ func RevealInFinder(path string) {
 }
 
 // SetWindowDocument sets the window title and subtitle and the edited dot
-// in the close button.
+// in the close button. AppKit lists the window in the Window menu as
+// "title (subtitle)".
 func SetWindowDocument(window objc.ID, title, subtitle string, edited bool) {
 	objc.Msg(window, "setTitle:", objc.String(title))
 	objc.Msg(window, "setSubtitle:", objc.String(subtitle))
