@@ -90,7 +90,7 @@ func TestMenusFollowKeymap(t *testing.T) {
 			{"Query", "Stop", ".", cmd},
 			{"Query", "Run", "\r", cmd},
 			{"Edit", "Find…", "f", cmd},
-			{"View", "Toggle Editor and Results", "e", cmd | appkit.ModControl},
+			{"View", "Hide Editor and Results", "e", cmd | appkit.ModControl},
 		} {
 			key, mods := mainMenuKey(t, s, c.menu, c.item)
 			if key != c.key || (c.key != "" && mods != c.mods) {

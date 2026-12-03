@@ -61,7 +61,7 @@ var Commands = []Command{
 	{"bqui.openQuery9", "Open Query 9"},
 	{"bqui.insertReference", "Insert Reference"},
 	{"bqui.copyReference", "Copy SQL Reference"},
-	{"bqui.toggleContent", "Toggle Editor and Results"},
+	{"bqui.toggleContent", "Show/Hide Editor and Results"},
 	{"bqui.zoomIn", "Zoom In"},
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},

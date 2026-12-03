@@ -64,3 +64,42 @@ func TestPanelsWiderAndContentCollapse(t *testing.T) {
 
 	waitMain(t, "content shown again", func() bool { return !s.ContentCollapsed() })
 }
+
+// The View menu's Editor and Results item reads Hide while they show and
+// Show while they are collapsed, through the menu's own validation.
+func TestToggleContentTitle(t *testing.T) {
+	s, _, _ := newPanesShell(t, &app.FakeBackend{})
+
+	onMain(t, func() {
+		title := func() string {
+			t.Helper()
+
+			st, ok := appkit.MenuItemByID(s.NSApp, "bqui.toggleContent")
+			if !ok {
+				t.Fatal("no bqui.toggleContent menu item")
+			}
+
+			return st.Title
+		}
+
+		if got := title(); got != "Hide Editor and Results" {
+			t.Errorf("shown: %q", got)
+		}
+
+		s.ToggleContent()
+
+		if got := title(); got != "Show Editor and Results" {
+			t.Errorf("collapsed: %q", got)
+		}
+
+		s.ToggleContent()
+
+		if got := title(); got != "Hide Editor and Results" {
+			t.Errorf("shown again: %q", got)
+		}
+
+		if got := paneTitle("Sidebar", true); got != "Show Sidebar" {
+			t.Errorf("paneTitle = %q", got)
+		}
+	})
+}

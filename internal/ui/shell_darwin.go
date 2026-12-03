@@ -492,7 +492,7 @@ func (s *Shell) onProjectPicked(popup objc.ID) {
 }
 
 func (s *Shell) menus() []appkit.Menu {
-	cmd, shift, ctrl, opt := appkit.ModCommand, appkit.ModShift, appkit.ModControl, appkit.ModOption
+	cmd, shift, opt := appkit.ModCommand, appkit.ModShift, appkit.ModOption
 
 	return []appkit.Menu{
 		{Role: appkit.MenuApp, Title: AppName, Items: []appkit.MenuItem{
@@ -545,22 +545,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Command Palette…", Symbol: "command", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }, Enabled: s.EditorFocused},
 		}},
-		{Title: "View", Items: []appkit.MenuItem{
-			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
-			{Title: "Toggle Inspector", Symbol: "sidebar.right", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
-			{Title: "Toggle Editor and Results", Symbol: "rectangle.center.inset.filled", ID: "bqui.toggleContent", Run: s.ToggleContent},
-			{},
-			{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
-			{Title: "Zoom Out", Symbol: "minus.magnifyingglass", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},
-			{Title: "Actual Size", Symbol: "1.magnifyingglass", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
-			{},
-			{Title: "History", Symbol: "clock.arrow.circlepath", ID: "bqui.showHistory", Run: s.ShowHistory},
-			{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
-			{},
-			s.themeMenu(),
-			{},
-			{Title: "Enter Full Screen", Symbol: "arrow.up.left.and.arrow.down.right", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
-		}},
+		s.viewMenu(),
 		{Title: "Query", Items: []appkit.MenuItem{
 			{Title: "Run", Symbol: "play.fill", ID: "bqui.run", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
 			{Title: "Run Statement at Cursor", Symbol: "text.line.first.and.arrowtriangle.forward", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
