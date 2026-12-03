@@ -125,6 +125,9 @@ type Shell struct {
 
 	costWatch       app.CostWatcher
 	lastCostDisplay app.CostDisplay
+	// configErr is the bqlang config error the window last showed ("":
+	// none), so coming to the front does not show it again.
+	configErr string
 
 	// id names the window in the saved layout; layout is its part of it.
 	id     string
@@ -666,10 +669,17 @@ func (s *Shell) applyUserSettings() {
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
-		s.problem(configProblem(err)) // as a run shows it
+		// As a run shows it, once per error: this runs every time the app
+		// comes to the front, and the banner may have been dismissed.
+		if err.Error() != s.configErr {
+			s.configErr = err.Error()
+			s.problem(configProblem(err))
+		}
 
 		return
 	}
+
+	s.configErr = ""
 
 	opts, warnings := app.EditorOptions(cfg.UI)
 	_, sizeWarnings := app.UIFontSize(cfg.UI) // App applies the size

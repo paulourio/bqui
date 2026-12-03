@@ -118,22 +118,49 @@ func TestOpenUserConfigFailureIsError(t *testing.T) {
 	})
 }
 
-// A broken user file shows as a run shows it: the bqlang settings banner.
+// A broken user file shows as a run shows it, the bqlang settings banner,
+// once per error: coming to the front again with the same error, after
+// the user dismissed it, shows nothing; a new error shows again, and so
+// does the old one once the file was fixed in between.
 func TestUserSettingsConfigErrorShows(t *testing.T) {
 	user := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(user, []byte("this is [[[ not toml\n"), 0o600); err != nil {
-		t.Fatal(err)
+	write := func(text string) {
+		if err := os.WriteFile(user, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
+	write("")
+
 	s := failureShell(t, nil, user)
-
-	onMain(t, func() {
-		s.status("Layout reset.")
-		s.applyUserSettings()
-
+	shown := func() bool {
 		title, _, _ := s.Results.Banner.Text()
-		if !s.Results.Banner.Visible() || title != configProblemTitle {
-			t.Errorf("banner %v %q, want %q", s.Results.Banner.Visible(), title, configProblemTitle)
-		}
-	})
+
+		return s.Results.Banner.Visible() && title == configProblemTitle
+	}
+
+	steps := []struct {
+		text string
+		want bool
+	}{
+		{"this is [[[ not toml\n", true},
+		{"this is [[[ not toml\n", false}, // the same error, dismissed
+		{"x = = 1\n", true},               // another error
+		{"", false},                       // fixed
+		{"x = = 1\n", true},               // broken again
+	}
+
+	for i, st := range steps {
+		write(st.text)
+
+		onMain(t, func() {
+			s.Results.ClearProblem() // dismissed
+			_ = s.opts.Config.Invalidate()
+			s.applyUserSettings()
+
+			if shown() != st.want {
+				t.Errorf("step %d (%q): banner shown %v, want %v", i, st.text, shown(), st.want)
+			}
+		})
+	}
 }
