@@ -131,12 +131,13 @@ type ResultsPane struct {
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
-	// exportButton is the Export as <format>… link (see ExportAs), and
-	// exportTitle its title.
+	// exportButton is the Export as <format>… titled icon button (see
+	// ExportAs), and exportTitle its title.
 	exportButton objc.ID
 	exportTitle  string
-	// exportTitleW is the title's width; exportCompact and statusCut
-	// are the forms fitStatusLine chose (icon button, one-line status).
+	// exportTitleW is the button's width with its title; exportCompact
+	// and statusCut are the forms fitStatusLine chose (glyph alone,
+	// one-line status).
 	exportTitleW  float64
 	exportCompact bool
 	statusCut     bool
@@ -166,7 +167,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 	// The Export as button hugs its title at the end of the status line;
 	// the status wraps in what is left, except where fitStatusLine makes
 	// the line narrow.
-	p.exportButton = appkit.LinkButton(p.clickExport)
+	p.exportButton = appkit.TitledIconButton(exportIcon, "", p.clickExport)
 	appkit.SetHuggingPriority(p.exportButton, appkit.OrientHorizontal, appkit.PriorityRequired)
 	appkit.SetCompressionResistance(p.exportButton, appkit.OrientHorizontal, appkit.PriorityRequired)
 	appkit.SetHidden(p.exportButton, true)
@@ -1008,8 +1009,8 @@ func (p *ResultsPane) SyncExportButton() {
 	if show {
 		if title, _ := p.ExportAs(); title != p.exportTitle {
 			p.exportTitle = title
-			p.exportTitleW = appkit.LinkTitleWidth(title)
-			appkit.SetLinkCompact(p.exportButton, title, exportSymbol, p.exportCompact)
+			p.exportTitleW = appkit.TitledIconWidth(exportIcon, title)
+			appkit.SetTitledIconCompact(p.exportButton, exportIcon, title, p.exportCompact)
 		}
 	}
 
@@ -1019,12 +1020,14 @@ func (p *ResultsPane) SyncExportButton() {
 
 // Status line fitting (fitStatusLine).
 const (
-	exportSymbol     = "square.and.arrow.up"
-	statusGap        = 8.0  // between the status and the button (the HStack)
-	statusTextPad    = 6.0  // the label's own insets
-	exportIconWidth  = 20.0 // the button as an icon
+	statusGap        = 8.0 // between the status and the button (the HStack)
+	statusTextPad    = 6.0 // the label's own insets
 	statusLineInsets = 2 * statusInset
 )
+
+// exportIcon is the Export as button's glyph, shown before its title and
+// alone when the line is narrow.
+var exportIcon = appkit.Icon{Symbol: "square.and.arrow.up"}
 
 // fitStatusLine fits the status line to the pane's width while the Export
 // as button shows: the button keeps its title when the status and the
@@ -1042,11 +1045,11 @@ func (p *ResultsPane) fitStatusLine() {
 	text := appkit.MeasureText(p.status, 0).Width + statusTextPad
 
 	compact := shown && text+p.exportTitleW > avail
-	cut := compact && text+exportIconWidth > avail
+	cut := compact && text+appkit.TitledIconWidth(exportIcon, "") > avail
 
 	if shown && compact != p.exportCompact {
 		p.exportCompact = compact
-		appkit.SetLinkCompact(p.exportButton, p.exportTitle, exportSymbol, compact)
+		appkit.SetTitledIconCompact(p.exportButton, exportIcon, p.exportTitle, compact)
 	}
 
 	if cut != p.statusCut {
@@ -1073,7 +1076,7 @@ func (p *ResultsPane) clickExport() {
 // ExportButton returns the Export as button's title (its tooltip when it
 // shows as an icon) and whether it shows (smoke checks).
 func (p *ResultsPane) ExportButton() (title string, shown bool) {
-	title = appkit.LinkTitle(p.exportButton)
+	title = objc.GoString(objc.Msg(p.exportButton, "title"))
 	if p.exportCompact {
 		title = objc.GoString(objc.Msg(p.exportButton, "toolTip"))
 	}
@@ -1084,6 +1087,9 @@ func (p *ResultsPane) ExportButton() (title string, shown bool) {
 // StatusLineForm reports how fitStatusLine shows the status line: the
 // button as an icon, the status cut to one line (smoke checks).
 func (p *ResultsPane) StatusLineForm() (compact, cut bool) { return p.exportCompact, p.statusCut }
+
+// ExportButtonView is the Export as button (smoke checks).
+func (p *ResultsPane) ExportButtonView() objc.ID { return p.exportButton }
 
 // ClickExport clicks the Export as button (smoke checks).
 func (p *ResultsPane) ClickExport() { objc.Msg(p.exportButton, "performClick:", objc.Nil) }

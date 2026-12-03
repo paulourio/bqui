@@ -132,6 +132,44 @@ func TestExportButtonFollowsPick(t *testing.T) {
 	}
 }
 
+// TestExportButtonNative checks the Export as button is a native toolbar-
+// style control, not a web link: a titled icon button in the neutral
+// tint without underline, glyph and title when wide, the glyph alone
+// when narrow.
+func TestExportButtonNative(t *testing.T) {
+	r := ordersRun(t, t.TempDir())
+	defer r.Close()
+
+	onMain(t, func() {
+		s := buttonShell(t)
+		p := s.Results
+		p.Show(r)
+
+		b := p.ExportButtonView()
+		hasImage := func() bool { return objc.Msg(b, "image") != objc.Nil }
+		label := func() string { return objc.GoString(objc.Msg(b, "title")) }
+
+		if appkit.IsLinkButton(b) || !appkit.IsIconButton(b) || appkit.IconTint(b) != "rest" || appkit.TitleUnderlined(b) {
+			t.Errorf("link %v, icon button %v, tint %s, underlined %v",
+				appkit.IsLinkButton(b), appkit.IsIconButton(b), appkit.IconTint(b), appkit.TitleUnderlined(b))
+		}
+
+		need := appkit.MeasureText(p.status, 0).Width
+
+		appkit.SetFrameSize(p.View, need+400, 300)
+
+		if !hasImage() || label() != "Export as CSV…" {
+			t.Errorf("wide: image %v, title %q", hasImage(), label())
+		}
+
+		appkit.SetFrameSize(p.View, need/2, 300)
+
+		if title, _ := p.ExportButton(); !hasImage() || label() != "" || title != "Export as CSV…" {
+			t.Errorf("narrow: image %v, title %q, tooltip %q", hasImage(), label(), title)
+		}
+	})
+}
+
 // TestStatusLineFits checks how the status line fits the pane's width while
 // the Export as button shows: its title when everything fits, an icon
 // (title in the tooltip) when narrow, and the status cut to one line (whole
@@ -154,7 +192,7 @@ func TestStatusLineFits(t *testing.T) {
 			compact, cut bool
 		}{
 			{"wide", need + 400, false, false},
-			{"narrow", need + 2*statusInset + statusGap + statusTextPad + exportIconWidth + 10, true, false},
+			{"narrow", need + 2*statusInset + statusGap + statusTextPad + appkit.TitledIconWidth(exportIcon, "") + 10, true, false},
 			{"narrower", need / 2, true, true},
 			{"wide again", need + 400, false, false},
 		} {

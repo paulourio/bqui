@@ -275,48 +275,12 @@ func IsLinkButton(button objc.ID) bool {
 // SetLinkTitle sets a LinkButton's title, styled as a link.
 func SetLinkTitle(button objc.ID, title string) { setLinkTitle(button, title) }
 
-// SetLinkCompact shows a LinkButton as its title, styled as a link, or,
-// when compact, as the SF Symbol symbol alone with the title as its
-// tooltip (a narrow line).
-func SetLinkCompact(button objc.ID, title, symbol string, compact bool) {
-	if compact {
-		objc.Msg(button, "setTitle:", objc.String(""))
-		objc.Msg(button, "setImage:", SymbolImage(symbol, title))
-		objc.Msg(button, "setImagePosition:", buttonImageOnly)
-		SetToolTip(button, title)
-
-		return
-	}
-
-	objc.Msg(button, "setImage:", objc.Nil)
-	objc.Msg(button, "setImagePosition:", buttonNoImage)
-	setLinkTitle(button, title)
-	SetToolTip(button, "")
-}
-
-// NSCellImagePosition values for SetLinkCompact.
-const (
-	buttonNoImage   int64 = 0
-	buttonImageOnly int64 = 1
-)
-
-// LinkTitle returns a button's title (smoke checks).
-func LinkTitle(button objc.ID) string { return objc.GoString(objc.Msg(button, "title")) }
-
 // setLinkTitle styles a borderless button's title as a link: accent color,
 // underlined, in the banner's text size.
 func setLinkTitle(button objc.ID, title string) {
 	str := linkTitle(title)
 	objc.Msg(button, "setAttributedTitle:", str)
 	objc.Msg(str, "release")
-}
-
-// LinkTitleWidth is the width of title styled as a link.
-func LinkTitleWidth(title string) float64 {
-	str := linkTitle(title)
-	defer objc.Msg(str, "release")
-
-	return measureAttrString(str, 0).Width
 }
 
 // linkTitle is title styled as a link (+1 retained).

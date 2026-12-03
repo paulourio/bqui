@@ -16,6 +16,7 @@ import (
 type exportButtonResult struct {
 	Title        string
 	Shown        bool
+	Native       bool   // a titled icon button: no link class, neutral tint, no underline
 	Picked       bool   // NDJSON… ran from the results menu's Export Results
 	PickedTitle  string // the button's title after that pick
 	ClickedLines int64  // lines of the file the button exported
@@ -63,7 +64,11 @@ func exportButtonFlow(s *ui.Shell, dir string) exportButtonResult {
 
 	defer ui.SetSaveFile(nil)
 
-	onMain(func() { r.Title, r.Shown = s.Results.ExportButton() })
+	onMain(func() {
+		r.Title, r.Shown = s.Results.ExportButton()
+		b := s.Results.ExportButtonView()
+		r.Native = !appkit.IsLinkButton(b) && appkit.IsIconButton(b) && appkit.IconTint(b) == "rest" && !appkit.TitleUnderlined(b)
+	})
 
 	waitExport := func(path string) {
 		waitMain(loadTimeout, func() bool { return s.LastExport().Done && s.LastExport().Path == path })
@@ -106,8 +111,8 @@ func exportButtonFlow(s *ui.Shell, dir string) exportButtonResult {
 
 func exportButtonChecks(rep *Report, r exportButtonResult) {
 	rep.check("results-export-button",
-		r.Shown && r.Title == "Export as CSV…" && r.Picked && r.PickedTitle == "Export as NDJSON…" &&
+		r.Shown && r.Title == "Export as CSV…" && r.Native && r.Picked && r.PickedTitle == "Export as NDJSON…" &&
 			r.ClickedLines == 5000 && r.ClickedErr == "" && r.DDLRan && !r.DDLShown && r.Restored,
-		"shown %v %q; picked NDJSON %v → %q; click exported %d lines %s (shot %s); after DDL shown %v (ran %v)",
-		r.Shown, r.Title, r.Picked, r.PickedTitle, r.ClickedLines, r.ClickedErr, r.Shot, r.DDLShown, r.DDLRan)
+		"shown %v %q native %v; picked NDJSON %v → %q; click exported %d lines %s (shot %s); after DDL shown %v (ran %v)",
+		r.Shown, r.Title, r.Native, r.Picked, r.PickedTitle, r.ClickedLines, r.ClickedErr, r.Shot, r.DDLShown, r.DDLRan)
 }
