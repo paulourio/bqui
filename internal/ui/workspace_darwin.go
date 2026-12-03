@@ -241,9 +241,20 @@ func (s *Shell) SaveQueryAs() bool {
 }
 
 // SaveQueryTo saves and links the editor text to path (smoke checks call
-// this directly; menus go through the save panel).
+// this directly; menus go through the save panel). A path in the library
+// adds a query there, which the other windows on it then list too.
 func (s *Shell) SaveQueryTo(path string) bool {
-	return s.saved(s.Workspace.SaveAs(path, "", s.BillingProject()))
+	if !s.saved(s.Workspace.SaveAs(path, "", s.BillingProject())) {
+		return false
+	}
+
+	if lib := s.Workspace.Library(); lib != nil {
+		if _, ok := lib.Find(path); ok {
+			s.libraryEdited(nil)
+		}
+	}
+
+	return true
 }
 
 func (s *Shell) saved(err error) bool {
