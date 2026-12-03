@@ -71,7 +71,45 @@
       posts: 0, postChars: 0, postsByKind: {},
       gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0, changeFull: 0, changeDelta: 0, sums: 0, sumMs: 0,
       lag: { samples: 0, maxMs: 0, over50: 0, over100: 0 },
+      diag: newDiagStats(),
     };
+  }
+
+  // While profiling, each publishDiagnostics frame is timed twice: a
+  // JSON.parse of its text (WebKit parses the frame as a JS literal
+  // before recv runs, which the page cannot time, so this stands in for
+  // it) and its arrival to Monaco's marker change for that document
+  // (the language client's conversion and the marker store, which run
+  // after recv returns).
+  function newDiagStats() {
+    return { n: 0, chars: 0, parseMs: 0, parseMaxMs: 0, markersN: 0, markersMs: 0, markersMaxMs: 0 };
+  }
+  var diagArrived = {}; // Monaco URI string → arrival time; one per document
+  // diagReceived records frame m and returns how long that took, which
+  // recv leaves out of its own times.
+  function diagReceived(m) {
+    var start = performance.now(), d = stats.diag;
+    var s = JSON.stringify(m);
+    var t0 = performance.now();
+    JSON.parse(s);
+    var end = performance.now(), p = end - t0;
+    d.n++;
+    d.chars += s.length;
+    d.parseMs += p;
+    if (p > d.parseMaxMs) d.parseMaxMs = p;
+    if (m.params && m.params.uri) diagArrived[monaco.Uri.parse(m.params.uri).toString()] = end;
+    return end - start;
+  }
+  function diagMarkersChanged(uris) {
+    var now = performance.now(), d = stats.diag;
+    for (var i = 0; i < uris.length; i++) {
+      var k = uris[i].toString(), at = diagArrived[k];
+      if (at === undefined) continue;
+      delete diagArrived[k];
+      d.markersN++;
+      d.markersMs += now - at;
+      if (now - at > d.markersMaxMs) d.markersMaxMs = now - at;
+    }
   }
   function envKey(t, m) {
     if (t === 'app') return 'app:' + m;
@@ -89,6 +127,7 @@
   var lagTimer = null;
   function setProfiling(on) {
     if (lagTimer) { clearInterval(lagTimer); lagTimer = null; }
+    diagArrived = {};
     if (!on) return;
     stats.lag = { samples: 0, maxMs: 0, over50: 0, over100: 0 };
     var last = performance.now();
@@ -851,6 +890,11 @@
         var e = batch[i];
         var te = performance.now();
         if (e.t === 'lsp') {
+          if (lagTimer && e.m && e.m.method === 'textDocument/publishDiagnostics') {
+            var spent = diagReceived(e.m);
+            te += spent;
+            t0 += spent;
+          }
           for (var j = 0; j < lspListeners.length; j++) lspListeners[j]({ data: e.m });
         } else if (e.t === 'app') {
           handleApp(e.m, e.p);
@@ -1365,6 +1409,7 @@
 
   function start() {
     defineThemes();
+    monaco.editor.onDidChangeMarkers(diagMarkersChanged);
 
     var dark = window.matchMedia('(prefers-color-scheme: dark)');
     var model = monaco.editor.createModel('', 'sql', monaco.Uri.parse(DEFAULT_URI));

@@ -55,29 +55,19 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 		return nil, errUnplaced
 	}
 
-	if len(sql) >= largeSQLBytes {
-		largeParseMu.Lock()
-		defer largeParseMu.Unlock()
-	}
+	var edits []Edit
 
-	lq, err := parseLast(sql)
-	if err != nil {
-		reclaimLargeParse(len(sql))
+	err := withLast(sql, func(lq *lastQuery) error {
+		if err := lq.checkNamed(path[0]); err != nil {
+			return err
+		}
 
-		return nil, err
-	}
+		var err error
 
-	if nerr := lq.checkNamed(path[0]); nerr != nil {
-		lq.release()
-		reclaimLargeParse(len(sql))
+		edits, err = lq.plan(path, desc)
 
-		return nil, nerr
-	}
-
-	edits, err := lq.plan(path, desc)
-	lq.release()
-	reclaimLargeParse(len(sql))
-
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -94,18 +84,19 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 // leadsWith reports whether sql surely returns its rows ordered first by
 // path, descending or not (whatever its COLLATE or NULLS).
 func leadsWith(sql string, path []string, desc bool) bool {
-	lq, err := parseLast(sql)
-	if err != nil {
-		reclaimLargeParse(len(sql))
+	var lead *Key
 
+	if err := withLast(sql, func(lq *lastQuery) error {
+		if keys := lq.orderKeys(); len(keys) > 0 {
+			lead = &keys[0].Key
+		}
+
+		return nil
+	}); err != nil {
 		return false
 	}
 
-	keys := lq.orderKeys()
-	lq.release()
-	reclaimLargeParse(len(sql))
-
-	return len(keys) > 0 && samePath(keys[0].Path, path) && keys[0].Desc == desc
+	return lead != nil && samePath(lead.Path, path) && lead.Desc == desc
 }
 
 func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {

@@ -272,7 +272,7 @@ func (c *Controller) prefetchTables(r request) {
 		return
 	}
 
-	refs := extraRefs(r.Text, Span{}, byteOffset(r.Text, r.Cursor), "", picked)
+	refs := extraRefs("", picked)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -649,7 +649,7 @@ func (c *Controller) buildRequest(ctx context.Context, st *boxState, r request, 
 
 	picked := PickedRefs(r.Tables)
 
-	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(doc, req.Statement, req.Cursor, r.Instruction, picked))
+	res, err := c.host.DocumentTables(tctx, st.uri, extraRefs(r.Instruction, picked))
 	if err != nil {
 		c.log.InfoContext(ctx, "compose: no table block", "agent", box.Profile().Key, "error", err)
 

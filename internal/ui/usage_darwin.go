@@ -447,7 +447,7 @@ func (c *usageCanvas) MouseExited() {
 
 // refreshAllUsage updates the usage button, open popover and finished-job
 // slot-time pricing across every open window, and the Currency column
-// format when the currency symbol changed.
+// format and bqls' estimates when the currency symbol changed.
 func (a *App) refreshAllUsage() {
 	if a.usage == nil {
 		return
@@ -458,6 +458,10 @@ func (a *App) refreshAllUsage() {
 	for _, s := range a.windows {
 		if s.usageBar != nil {
 			s.usageBar.refresh()
+		}
+
+		if s.Editor != nil && s.Editor.Configured().CostCurrencySymbol != pricing.Symbol {
+			s.Editor.ConfigureLSP(a.lspOptions())
 		}
 
 		if s.Results != nil {

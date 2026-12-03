@@ -29,7 +29,7 @@ const (
 // RenderTables writes the table block: the tables the user picked from a
 // table menu first, then the tables of the target statement, then the
 // rest of the document's in order, then tables named in the instruction
-// or in the query text (extraRefs) that the catalog cache holds. A picked
+// (extraRefs) that the catalog cache holds. A picked
 // table appears once, as picked, even when the query also uses it; any
 // other table appears once per role. Cuts are noted in the block.
 func RenderTables(res lsp.DocumentTablesResult, statement int, picked []string) string {
@@ -358,68 +358,15 @@ func humanBytes(n int64) string {
 var tableName = regexp.MustCompile("`([A-Za-z][\\w-]*(?:\\.[A-Za-z_][\\w-]*){1,2})`" +
 	`|\b([A-Za-z][\w-]*(?:\.[A-Za-z_]\w*){1,2})\b`)
 
-// readPath matches a dotted table path after FROM or JOIN.
-var readPath = regexp.MustCompile("(?i)\\b(?:FROM|JOIN)\\s+(?:" + tableName.String() + ")")
-
-// Bounds of the query text scanned for table names.
-const (
-	// MaxQueryRefs caps the table names taken from the query text; with
-	// MaxInstructionRefs it stays under the 64 extra refs bqpls accepts.
-	MaxQueryRefs = 16
-	// RefWindowBytes is the text scanned on each side of the cursor when
-	// the cursor is in no known statement.
-	RefWindowBytes = 32 << 10
-)
-
-// QueryRefs finds the table paths written after FROM or JOIN in query
-// text. bqpls lists the tables of a statement only when it parses, so
-// while the user is typing (an open CASE, a missing END) the statement's
-// tables come from here instead, looked up as extra refs.
-func QueryRefs(text string) []string {
-	var out []string
-
-	for len(out) < MaxQueryRefs {
-		m := readPath.FindStringSubmatchIndex(text)
-		if m == nil {
-			break
-		}
-
-		g := 2 // the backticked path, else the bare one
-		if m[g] < 0 {
-			g = 4
-		}
-
-		if ref := text[m[g]:m[g+1]]; !slices.Contains(out, ref) {
-			out = append(out, ref)
-		}
-
-		text = text[m[1]:]
-	}
-
-	return out
-}
-
-// refWindow is the text around offset at that QueryRefs scans when the
-// cursor is in no known statement.
-func refWindow(doc string, at int) string {
-	at = clamp(at, len(doc))
-
-	return doc[max(0, at-RefWindowBytes):min(len(doc), at+RefWindowBytes)]
-}
-
 // extraRefs are the table names bqpls looks up besides the tables of the
-// statements that parse: the tables the user picked (PickedRefs), those
-// named in the instruction, then those after FROM or JOIN in the target
-// statement, or near the cursor when it is in no statement. Tables
-// already listed are not shown twice.
-func extraRefs(doc string, stmt Span, cursor int, instruction string, picked []string) []string {
-	text := refWindow(doc, cursor)
-	if s := clampSpan(stmt, len(doc)); !s.Empty() {
-		text = doc[s.Start:min(s.End, s.Start+2*RefWindowBytes)]
-	}
-
+// document's statements: the tables the user picked (PickedRefs), then
+// those named in the instruction. Tables already listed are not shown
+// twice. The query text is not scanned: since bqlang v1.13.0 bqpls lists
+// the tables after FROM, JOIN and TABLE in a statement that does not
+// parse, and its lookup starts a fetch for each uncached one.
+func extraRefs(instruction string, picked []string) []string {
 	refs := slices.Clone(picked)
-	for _, ref := range slices.Concat(InstructionRefs(instruction), QueryRefs(text)) {
+	for _, ref := range InstructionRefs(instruction) {
 		if !containsRef(refs, ref) {
 			refs = append(refs, ref)
 		}

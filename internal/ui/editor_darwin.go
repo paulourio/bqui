@@ -228,6 +228,8 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		lspOpts = bqconfig.DefaultLSPOptions()
 	}
 
+	p.configured = *lspOpts
+
 	bridge, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
@@ -555,6 +557,10 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 
 	if o.CostWarningThresholdUSD > 0 {
 		settings["cost_warning_threshold_usd"] = o.CostWarningThresholdUSD
+	}
+
+	if o.CostCurrencySymbol != "" {
+		settings["cost_currency_symbol"] = o.CostCurrencySymbol
 	}
 
 	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})

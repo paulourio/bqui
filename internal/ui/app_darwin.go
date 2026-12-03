@@ -226,6 +226,9 @@ func (a *App) lspOptions() *bqconfig.LSPOptions {
 		o.CostWarningThresholdUSD = a.settings.Prefs.CostWarningUSD
 	}
 
+	// [ui.usage] currency_symbol labels bqls' estimates too.
+	o.CostCurrencySymbol = a.usage.Pricing().Symbol
+
 	return o
 }
 

@@ -136,10 +136,12 @@ func newController(t *testing.T, s fakeacp.Script) (*Controller, *fakeHost, stri
 
 const ctlDoc = "SELECT 1;\nSELECT a FROM t;\n"
 
-// TestControllerTablesUnparsed covers a statement bqpls cannot parse,
-// which lists no tables: opening the box asks bqpls for the tables near
-// the cursor so it fetches them, and the request names the statement's
-// tables as extra refs, so the block still holds their columns.
+// TestControllerTablesUnparsed covers a target statement that does not
+// parse. bqpls lists its tables anyway (since bqlang v1.13.0, as the
+// fake does here), so compose names no extra refs from the query text:
+// opening the box still asks for the document's tables, which makes
+// bqpls fetch the uncached ones, and the block shows the statement's
+// table as read with its columns.
 func TestControllerTablesUnparsed(t *testing.T) {
 	c, h, record := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Chunks: []string{
 		"<insert_at_cursor> THEN 1 ELSE 0 END AS shipped_ind</insert_at_cursor>",
@@ -152,12 +154,12 @@ func TestControllerTablesUnparsed(t *testing.T) {
 			Start: lsp.Position{Line: 1}, End: lsp.Position{Line: 2, Character: 19},
 		}},
 	}
-	h.tables = &lsp.DocumentTablesResult{
-		Tables: []lsp.DocumentTableEntry{{Ref: "p.d.other", Role: "read", Statement: 0}},
-		Extra: []lsp.ExtraTableEntry{{Ref: "p.d.orders", Meta: &lsp.TableMetaInfo{
+	h.tables = &lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{
+		{Ref: "p.d.other", Role: "read", Statement: 0},
+		{Ref: "p.d.orders", Role: "read", Statement: 1, Meta: &lsp.TableMetaInfo{
 			Type: "TABLE", Columns: []lsp.TableColumnInfo{{Name: "status", Type: "STRING"}},
-		}}},
-	}
+		}},
+	}}
 	cursor := strings.Index(doc, "'x'") + 3
 
 	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql", "text": doc, "cursor": cursor})
@@ -170,8 +172,8 @@ func TestControllerTablesUnparsed(t *testing.T) {
 		h.mu.Unlock()
 
 		if len(calls) == 1 {
-			if want := []string{"p.d.other", "p.d.orders"}; !slices.Equal(calls[0], want) {
-				t.Errorf("prefetch refs %q, want %q", calls[0], want)
+			if len(calls[0]) != 0 {
+				t.Errorf("prefetch refs %q, want none (bqpls lists the document's tables)", calls[0])
 			}
 
 			break
@@ -189,12 +191,13 @@ func TestControllerTablesUnparsed(t *testing.T) {
 	handle(c, map[string]any{"op": "merge", "id": 1, "text": doc})
 	h.next(t, "review", "review")
 
-	if want := []string{"p.d.orders"}; !slices.Equal(h.refs, want) {
-		t.Errorf("send refs %q, want %q (the target statement's only)", h.refs, want)
+	if len(h.refs) != 0 {
+		t.Errorf("send refs %q, want none (the instruction names no table)", h.refs)
 	}
 
 	prompt := params(t, record, "session/prompt")
-	if len(prompt) != 1 || !strings.Contains(prompt[0], `-- named: p.d.orders  TABLE\nstatus STRING`) {
+	if len(prompt) != 1 || !strings.Contains(prompt[0], `-- read: p.d.orders  TABLE\nstatus STRING`) ||
+		strings.Contains(prompt[0], "-- named: p.d.") {
 		t.Errorf("prompt %s", prompt)
 	}
 }
