@@ -40,10 +40,19 @@ func (s *Shell) sidebar() objc.ID {
 		appkit.AddFilling(content, sv, 0)
 	}
 
+	// The switch starts at the Filter field's inset; a sidebar at its
+	// minimum, barely wider than the switch, slides it flush instead of
+	// cutting it. The inset gives way to a window resize (its priority is
+	// below the window's own size), so the window still reaches its
+	// minimum width.
 	safeTop := objc.Msg(objc.Msg(v, "safeAreaLayoutGuide"), "topAnchor")
+	inset := appkit.Equal(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), sidebarInset)
+	objc.Msg(inset, "setPriority:", sidebarSwitchInsetPrio)
 	appkit.Activate(
 		appkit.Equal(appkit.Anchor(s.sideTabs.View, "topAnchor"), safeTop, sidebarInset),
-		appkit.Equal(appkit.Anchor(s.sideTabs.View, "centerXAnchor"), appkit.Anchor(v, "centerXAnchor"), 0),
+		inset,
+		appkit.GreaterOrEqual(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
+		appkit.LessOrEqual(appkit.Anchor(s.sideTabs.View, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(s.sideTabs.View, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
@@ -55,12 +64,18 @@ func (s *Shell) sidebar() objc.ID {
 	return v
 }
 
+// sidebarSwitchInsetPrio is NSLayoutPriorityDragThatCannotResizeWindow:
+// below NSLayoutPriorityWindowSizeStayPut (500), so the switch's inset
+// never holds the window wider than its minimum.
+const sidebarSwitchInsetPrio = float32(490)
+
 // fitSidebarMin keeps the sidebar at least as wide as its Explorer and
 // Workbooks switch. The switch's segments grow with the interface font
-// size; at large sizes a sidebar held at sidebarMin cut both titles, since
-// the switch is centred. No inset is added: at the default size the switch
-// is about 176 pt, and the window's 900 pt minimum leaves the sidebar
-// little more than that beside the content's and the inspector's minimums.
+// size; at large sizes a sidebar held at sidebarMin cut both titles. No
+// inset is added: at the default size the switch is about 176 pt, and the
+// window's 900 pt minimum leaves the sidebar little more than that beside
+// the content's and the inspector's minimums, so at the minimum the switch
+// gives up its leading inset instead.
 func (s *Shell) fitSidebarMin() {
 	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 	if len(items) <= sidebarItem || s.sideTabs == nil {

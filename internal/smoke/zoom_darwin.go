@@ -72,6 +72,9 @@ type zoomResult struct {
 	// The sidebar's width dragged to 200 pt before the reset, after it, and
 	// the default the reset should give.
 	SidebarDragged, SidebarReset, SidebarDefault float64
+	// SwitchX and FilterX are the leading edges of the Explorer/Workbooks
+	// switch and the Filter field in the sidebar after the reset.
+	SwitchX, FilterX float64
 	// Collapse All: expanded containers before, and recorded and saved
 	// after.
 	ExpandedBefore, ExpandedAfter, SavedExpanded int
@@ -198,6 +201,12 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		s.ResetLayout()
 		r.SidebarReset, _, _ = s.SidebarWidth()
 		r.SidebarDefault = s.DefaultSidebarWidth()
+
+		layoutWindow(s.Window)
+		search, _ := s.Explorer.HeaderViews()
+		side := objc.Msg(s.SideTabs().View, "superview")
+		r.SwitchX = appkit.ViewFrameIn(s.SideTabs().View, side).Origin.X
+		r.FilterX = appkit.ViewFrameIn(search, side).Origin.X
 		r.ResetZoom = s.Zoom()
 		r.InspectedAfter, r.SegAfter, r.RunAfter = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
 
@@ -417,6 +426,8 @@ func resetChecks(rep *Report, r zoomResult) {
 		"results run %d → %d, saved reference kept %v", r.RunBefore, r.RunAfter, r.SavedRun)
 	rep.check("reset-sidebar-width", math.Abs(r.SidebarDragged-200) <= 1 && math.Abs(r.SidebarReset-r.SidebarDefault) <= 1 && r.SidebarDefault > 200,
 		"sidebar dragged to %.1f pt, %.1f pt after the reset, default %.1f pt", r.SidebarDragged, r.SidebarReset, r.SidebarDefault)
+	rep.check("sidebar-switch-inset", r.FilterX > 0 && math.Abs(r.SwitchX-r.FilterX) <= 1,
+		"switch starts at x=%.1f, the Filter field at x=%.1f", r.SwitchX, r.FilterX)
 	rep.check("explorer-collapse-all", r.ExpandedBefore >= 2 && r.ExpandedAfter == 0 && r.SavedExpanded == 0,
 		"expanded %d before Collapse All, %d after, %d saved", r.ExpandedBefore, r.ExpandedAfter, r.SavedExpanded)
 }

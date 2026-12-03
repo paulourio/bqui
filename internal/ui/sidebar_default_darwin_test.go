@@ -26,11 +26,31 @@ func TestDefaultSidebar(t *testing.T) {
 			t.Errorf("new layout: sidebar %.1f pt, want %.1f", w, want)
 		}
 
+		// The switch lines up with the Filter field below it.
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+		side := objc.Msg(s.sideTabs.View, "superview")
+		sw := appkit.ViewFrameIn(s.sideTabs.View, side)
+
+		if field := appkit.ViewFrameIn(s.Explorer.search, side); math.Abs(sw.Origin.X-field.Origin.X) > 1 {
+			t.Errorf("switch starts at x=%.1f, the Filter field at x=%.1f", sw.Origin.X, field.Origin.X)
+		}
+
 		appkit.WindowResize(s.Window, windowMinWidth, 600)
+
+		// Nothing in the sidebar holds the window wider than its minimum.
+		if cw := appkit.ViewBounds(objc.Msg(s.Window, "contentView")).Size.Width; math.Abs(cw-windowMinWidth) > 1.5 {
+			t.Errorf("window content %.1f pt wide after resizing to %d pt", cw, windowMinWidth)
+		}
 
 		if w, collapsed, _ := s.SidebarWidth(); collapsed || w < minW-0.5 {
 			t.Errorf("%d pt window: sidebar %.1f pt (collapsed %v), want at least its minimum %.1f",
 				windowMinWidth, w, collapsed, minW)
+		}
+
+		// At the minimum the switch slides toward the edge, uncut.
+		w := appkit.ViewBounds(side).Size.Width
+		if sw = appkit.ViewFrameIn(s.sideTabs.View, side); sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 {
+			t.Errorf("%d pt window: switch %+v outside the %.1f pt sidebar", windowMinWidth, sw, w)
 		}
 
 		s.resetInterface(false)
