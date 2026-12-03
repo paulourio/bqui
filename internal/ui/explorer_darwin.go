@@ -446,10 +446,13 @@ func kindSymbol(k app.NodeKind) string {
 // Activate acts like a double-click on a node (smoke checks).
 func (p *ExplorerPane) Activate(id uint64) { p.onDoubleClick(id) }
 
-// EditorFocused reports whether keyboard focus is in the editor.
+// EditorFocused reports whether keyboard focus is in the editor: its
+// window is key, or no window is (the app is in the background).
 func (s *Shell) EditorFocused() bool {
-	if s.keyResultsWindow() != nil {
-		return false // Find and the command palette would act on a background editor
+	// Find, Go to Definition and the command palette would act on a
+	// background editor (a results, Help or Settings window is key).
+	if kw := objc.Msg(s.NSApp, "keyWindow"); s.keyResultsWindow() != nil || (kw != objc.Nil && kw != s.Window) {
+		return false
 	}
 
 	fr := objc.Msg(s.Window, "firstResponder")
