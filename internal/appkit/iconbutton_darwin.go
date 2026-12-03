@@ -2,7 +2,11 @@
 
 package appkit
 
-import "github.com/paulourio/bqui/internal/objc"
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
 
 // Icon button geometry: the frame is larger than the glyph, so the hover
 // highlight has a margin and the click target is not only the glyph.
@@ -87,22 +91,25 @@ func iconImage(icon Icon, tip string) objc.ID {
 // color on hover, never the accent color (which reads as a selected or
 // default button).
 func IconButton(icon Icon, tip string, fn func()) objc.ID {
-	img := iconImage(icon, tip)
+	b := newIconButton(iconImage(icon, tip), tip, fn)
+	Activate(EqualConst(Anchor(b, "widthAnchor"), iconButtonWidth))
 
+	return b
+}
+
+// newIconButton is an IconButton without its width constraint.
+func newIconButton(img objc.ID, tip string, fn func()) objc.ID {
 	target := objc.NewTarget(func(objc.ID) { fn() })
 	b := objc.Msg(iconButtonClass(), "buttonWithImage:target:action:",
 		img, target, objc.Sel(objc.ActionSelector))
 	objc.Own(b, target)
 	objc.Msg(b, "setBordered:", false)
-	objc.Msg(b, "setToolTip:", objc.String(tip))
+	SetToolTip(b, tip)
 	objc.Msg(b, "setContentTintColor:", SystemColor(iconRestTint))
 	objc.Msg(b, "setWantsLayer:", true)
 	objc.Msg(objc.Msg(b, "layer"), "setCornerRadius:", iconButtonRadius)
 	UseAutoLayout(b)
-	Activate(
-		EqualConst(Anchor(b, "widthAnchor"), iconButtonWidth),
-		EqualConst(Anchor(b, "heightAnchor"), iconButtonHeight),
-	)
+	Activate(EqualConst(Anchor(b, "heightAnchor"), iconButtonHeight))
 
 	area := objc.Msg(objc.Msg(objc.Cls("NSTrackingArea"), "alloc"), "initWithRect:options:owner:userInfo:",
 		MakeRect(0, 0, 0, 0), uint64(trackingMouseEnteredAndExited|trackingActiveInActiveApp|trackingInVisibleRect), b, objc.Nil)
@@ -110,6 +117,100 @@ func IconButton(icon Icon, tip string, fn func()) objc.ID {
 	objc.Release(area)
 
 	return b
+}
+
+// Titled icon button geometry: the glyph and title sit between equal
+// side paddings, with a small gap between them.
+const (
+	titledIconPad      = 6.0
+	titledIconGap      = 4.0
+	titledIconFontSize = 11.0 // scaled by UISize
+	nsImageOnly        = int64(1)
+	nsImageLeading     = int64(7)
+	// titledIconWidthID names the width constraint TitledIconButton owns.
+	titledIconWidthID = "bqui.titledIconWidth"
+)
+
+// TitledIconButton creates an IconButton that also shows title after its
+// glyph, the way a toolbar item with a label does: neutral tint, hover
+// fill, no underline or accent colour. SetTitledIconCompact switches it
+// to the glyph alone.
+func TitledIconButton(icon Icon, title string, fn func()) objc.ID {
+	b := newIconButton(iconImage(icon, title), "", fn)
+	objc.Msg(b, "setFont:", titledIconFont())
+	width := EqualConst(Anchor(b, "widthAnchor"), TitledIconWidth(icon, title))
+	objc.Msg(width, "setIdentifier:", objc.String(titledIconWidthID))
+	Activate(width)
+	SetTitledIconCompact(b, icon, title, false)
+
+	return b
+}
+
+// SetTitledIconCompact shows a TitledIconButton as glyph and title, or,
+// when compact (a narrow line), as the glyph alone with title as its
+// tooltip. The button's width follows TitledIconWidth.
+func SetTitledIconCompact(b objc.ID, icon Icon, title string, compact bool) {
+	if img := iconImage(icon, title); img != objc.Nil {
+		objc.Msg(b, "setImage:", img)
+	}
+
+	shown, tip, pos := title, "", nsImageLeading
+	if compact {
+		shown, tip, pos = "", title, nsImageOnly
+	}
+
+	objc.Msg(b, "setTitle:", objc.String(shown))
+	objc.Msg(b, "setImagePosition:", pos)
+	SetToolTip(b, tip)
+
+	for _, c := range objc.ArrayItems(objc.Msg(b, "constraints")) {
+		if objc.GoString(objc.Msg(c, "identifier")) == titledIconWidthID {
+			objc.Msg(c, "setConstant:", TitledIconWidth(icon, shown))
+
+			return
+		}
+	}
+}
+
+// TitledIconWidth is the width of a TitledIconButton showing icon and
+// title; with an empty title, that of the glyph alone (an IconButton's).
+func TitledIconWidth(icon Icon, title string) float64 {
+	if title == "" {
+		return iconButtonWidth
+	}
+
+	glyph := 0.0
+	if img := iconImage(icon, title); img != objc.Nil {
+		glyph = objc.Send[Size](img, "size").Width + titledIconGap
+	}
+
+	text := measureStringWithFont(title, titledIconFont()).Width
+
+	return math.Ceil(text + glyph + 2*titledIconPad)
+}
+
+func titledIconFont() objc.ID {
+	return objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(titledIconFontSize))
+}
+
+// TitleUnderlined reports whether a button's title starts underlined, as
+// a LinkButton's does (smoke checks).
+func TitleUnderlined(b objc.ID) bool {
+	attr := objc.Msg(b, "attributedTitle")
+	if attr == objc.Nil || objc.Send[uint64](attr, "length") == 0 {
+		return false
+	}
+
+	underline := constant("NSUnderlineStyleAttributeName", "NSUnderline")
+	v := objc.Msg(attr, "attribute:atIndex:effectiveRange:", underline, uint64(0), objc.Nil)
+
+	return v != objc.Nil && objc.Send[int64](v, "integerValue") != 0
+}
+
+// IsIconButton reports whether b was made by IconButton or
+// TitledIconButton (smoke checks).
+func IsIconButton(b objc.ID) bool {
+	return b != objc.Nil && objc.Send[bool](b, "isKindOfClass:", iconButtonClass())
 }
 
 // SetIconTip renames an IconButton showing icon: its tooltip and its
