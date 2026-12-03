@@ -483,7 +483,7 @@ func TestInspectorValueAndViewPrompt(t *testing.T) {
 
 		// Verify preview.status wraps at 300pt instead of truncating.
 		appkit.WindowResize(win, 300, 640)
-		appkit.SetString(p.preview.status, "✓ 1,024 rows · 42.3 MiB processed · 42.3 MiB billed · slot 1.8 s · 950 ms")
+		appkit.SetString(p.preview.status, "✓ 1,024 rows · 42.3 MiB processed · 42.3 MiB billed · 1.8 slot\u2011s · <$0.01 · 950 ms")
 		appkit.SetHidden(p.preview.status, false)
 		objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
 

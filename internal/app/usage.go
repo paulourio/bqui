@@ -180,14 +180,42 @@ func FormatSlotTime(slotMs int64) string {
 	return fmt.Sprintf("%.2f slot-h", SlotHours(slotMs))
 }
 
-// JobCost returns a finished job's slot-time cost label, "$0.42 slot"
-// ("" when slotMs or the price is not above 0).
-func (p Pricing) JobCost(slotMs int64) string {
-	if slotMs <= 0 || !p.Shown() {
-		return ""
+// SlotSecondUnit is the unit FormatSlotSeconds writes. Its hyphen is
+// U+2011 (non-breaking), so a wrapping label never splits the unit.
+const SlotSecondUnit = "slot\u2011s"
+
+// FormatSlotSeconds formats a finished job's slot time in slot-seconds:
+// "<0.1 slot-s", "3.2 slot-s", "1,250 slot-s", or "2.50 slot-h" from an
+// hour on. A no-break space joins the number and the unit.
+func FormatSlotSeconds(slotMs int64) string {
+	const sp = "\u00a0"
+
+	switch {
+	case slotMs < 50:
+		return "<0.1" + sp + SlotSecondUnit
+	case slotMs < 10_000:
+		return strconv.FormatFloat(float64(slotMs)/1000, 'f', 1, 64) + sp + SlotSecondUnit
+	case slotMs < msPerSlotHour:
+		return Count(uint64(slotMs/1000)) + sp + SlotSecondUnit
+	default:
+		return fmt.Sprintf("%.2f%sslot-h", SlotHours(slotMs), sp)
+	}
+}
+
+// JobUsage returns a finished job's slot time and its cost as separate
+// status parts, ["3.2 slot-s", "<$0.01"]. The cost is left out when no
+// price is set, and both are when slotMs is not above 0.
+func (p Pricing) JobUsage(slotMs int64) []string {
+	if slotMs <= 0 {
+		return nil
 	}
 
-	return p.Format(p.Cost(slotMs)) + " slot"
+	parts := []string{FormatSlotSeconds(slotMs)}
+	if p.Shown() {
+		parts = append(parts, p.Format(p.Cost(slotMs)))
+	}
+
+	return parts
 }
 
 // UsageDayPoint is one UTC day in the 30-day usage summary.

@@ -622,13 +622,9 @@ func (p *ResultsPane) doneText() string {
 		}
 	}
 
-	if s.SlotMs > 0 {
-		slot := "slot\u00a0" + seconds(time.Duration(s.SlotMs)*time.Millisecond)
-		if cost := p.pricing.JobCost(s.SlotMs); cost != "" {
-			slot += " (" + cost + ")"
-		}
-
-		parts = append(parts, slot)
+	// Slot time and its cost are two parts: "3.2 slot-s", "<$0.01".
+	for _, u := range p.pricing.JobUsage(s.SlotMs) {
+		parts = append(parts, noBreak(u))
 	}
 
 	parts = append(parts, seconds(s.Elapsed))
