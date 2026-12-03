@@ -19,7 +19,7 @@ bqui is a BigQuery client for the Mac. Browse projects, datasets and tables in t
 
 | What | Path |
 |---|---|
-| Saved queries | `~/Documents/bqui/queries` |
+| Saved queries, one folder per library and workbook | `~/Documents/bqui/libraries` |
 | bqui settings (billing project, pinned projects, theme) | `~/Library/Application Support/bqui/settings.json` |
 | bqlang settings and keyboard shortcuts | `~/Library/Application Support/bqlang` |
 | Logs | `~/Library/Logs/bqui` |

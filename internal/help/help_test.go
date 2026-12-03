@@ -71,7 +71,7 @@ func TestRenderPages(t *testing.T) {
 func TestPageLinks(t *testing.T) {
 	out, _ := render(t, Overview)
 
-	for _, want := range []string{`href="keybindings.html"`, `href="settings.html"`, `<a href="index.html" class="current">`} {
+	for _, want := range []string{`href="keybindings.html"`, `href="settings.html"`, `<a href="index.html" class="current">`, "~/Documents/bqui/libraries"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("index page has no %s", want)
 		}
