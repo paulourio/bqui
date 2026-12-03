@@ -33,14 +33,14 @@ func TestHistoryRunsScope(t *testing.T) {
 			t.Errorf("scopes = %q", labels)
 		}
 
-		if s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) || !hidden(s.History.Table.Scroll) {
+		if s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) || !hidden(s.History.jobs) {
 			t.Errorf("default scope %d: runs visible %v, jobs visible %v",
-				s.History.Scope(), !hidden(s.Runs.View), !hidden(s.History.Table.Scroll))
+				s.History.Scope(), !hidden(s.Runs.View), !hidden(s.History.jobs))
 		}
 
 		s.History.SetScope(HistoryScopeMine)
 
-		if !hidden(s.Runs.View) || hidden(s.History.Table.Scroll) {
+		if !hidden(s.Runs.View) || hidden(s.History.jobs) {
 			t.Error("My jobs did not switch to the jobs table")
 		}
 

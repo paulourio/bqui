@@ -984,7 +984,11 @@ func checkCenteredNotes(s *ui.Shell) []string {
 	var errs []string
 
 	// The runs note sits in History's Runs scope: show it so it has a frame.
+	// The jobs note keeps the text and frame it got in My jobs ("Loading
+	// jobs…").
 	s.SelectTab(ui.TabHistory)
+	s.History.SetScope(ui.HistoryScopeMine)
+	layoutWindow(s.Window)
 	s.History.SetScope(ui.HistoryScopeRuns)
 	layoutWindow(s.Window)
 
@@ -1001,6 +1005,7 @@ func checkCenteredNotes(s *ui.Shell) []string {
 		{"graph.note", s.Graph.View, s.Graph.NoteView()},
 		{"job.note", s.Job.View, s.Job.NoteView()},
 		{"runs.note", s.Runs.View, s.Runs.NoteView()},
+		{"history.note", s.History.View, s.History.NoteView()},
 		{"inspector.status", s.Inspector.View, s.Inspector.StatusView()},
 	}
 

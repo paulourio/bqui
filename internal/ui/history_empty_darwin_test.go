@@ -1,0 +1,80 @@
+//go:build darwin
+
+package ui
+
+import (
+	"math"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// The jobs list says why it is empty: loading while the first page is on
+// its way, no match for a search, and nothing once rows show. The note is
+// centred over the jobs table.
+func TestHistoryEmptyStates(t *testing.T) {
+	s := newReleaseShell(t)
+	p := s.History
+
+	note := func() (string, bool) {
+		var (
+			text  string
+			shown bool
+		)
+
+		onMain(t, func() { text, shown = p.NoteText() })
+
+		return text, shown
+	}
+
+	var (
+		loading      string
+		loadingShown bool
+	)
+
+	// The first page's reply is posted to a later main-thread turn: read
+	// the note in this one.
+	onMain(t, func() {
+		s.SelectTab(TabHistory)
+		p.SetScope(HistoryScopeMine)
+		loading, loadingShown = p.NoteText()
+	})
+
+	if loading != "Loading jobs…" || !loadingShown {
+		t.Errorf("while loading: note %q shown %v, want \"Loading jobs…\" shown", loading, loadingShown)
+	}
+
+	waitMain(t, "the first jobs page", func() bool { return len(p.Rows()) > 0 })
+
+	if text, shown := note(); shown {
+		t.Errorf("with rows: note %q shown, want hidden", text)
+	}
+
+	onMain(t, func() { p.SetFilter("zzz-no-such-job") })
+
+	if text, shown := note(); text != "No jobs match." || !shown {
+		t.Errorf("no match: note %q shown %v, want \"No jobs match.\" shown", text, shown)
+	}
+
+	onMain(t, func() {
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+		jobs := objc.Msg(p.NoteView(), "superview")
+		b := appkit.ViewBounds(jobs)
+		f := appkit.ViewFrameIn(p.NoteView(), jobs)
+
+		dx := f.Origin.X + f.Size.Width/2 - b.Size.Width/2
+		dy := f.Origin.Y + f.Size.Height/2 - b.Size.Height/2
+
+		if b.Size.Width == 0 || math.Abs(dx) > 1 || math.Abs(dy) > 1 {
+			t.Errorf("note %+v is not centred in the jobs view %+v (dx %.1f, dy %.1f)", f, b, dx, dy)
+		}
+
+		p.SetFilter("")
+	})
+
+	if text, shown := note(); shown {
+		t.Errorf("filter cleared: note %q shown, want hidden", text)
+	}
+}

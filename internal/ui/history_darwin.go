@@ -46,6 +46,8 @@ type HistoryPane struct {
 	refresh objc.ID
 	count   objc.ID
 	search  objc.ID
+	jobs    objc.ID // the jobs table under its empty-state note
+	note    objc.ID
 	shown   bool
 	asking  bool
 	// shownN and shownFirst are the rows the table last showed, to tell an
@@ -127,9 +129,14 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	objc.Msg(p.refresh, "setBordered:", false)
 	objc.Msg(p.refresh, "setToolTip:", objc.String("Refresh job history"))
 
+	p.jobs = appkit.NewView()
+	appkit.AddFilling(p.jobs, p.Table.Scroll, 0)
+	p.note = appkit.SecondaryLabel("")
+	appkit.AddCenteredWrapping(p.jobs, p.note, 16)
+
 	p.View = appkit.NewView()
 
-	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.Table.Scroll, p.Runs.View} {
+	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.jobs, p.Runs.View} {
 		appkit.UseAutoLayout(v)
 		objc.Msg(p.View, "addSubview:", v)
 	}
@@ -152,10 +159,10 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchMinW),
 		appkit.LessOrEqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchW),
 		searchPrefW,
-		appkit.Equal(appkit.Anchor(p.Table.Scroll, "topAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
-		appkit.Equal(appkit.Anchor(p.Table.Scroll, "leadingAnchor"), lead, 0),
-		appkit.Equal(appkit.Anchor(p.Table.Scroll, "trailingAnchor"), trail, 0),
-		appkit.Equal(appkit.Anchor(p.Table.Scroll, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.jobs, "topAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
+		appkit.Equal(appkit.Anchor(p.jobs, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(p.jobs, "trailingAnchor"), trail, 0),
+		appkit.Equal(appkit.Anchor(p.jobs, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "topAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "leadingAnchor"), lead, 0),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "trailingAnchor"), trail, 0),
@@ -200,12 +207,13 @@ func (p *HistoryPane) scopeChanged() {
 	p.showScope()
 	p.Reload()
 	p.updateCount()
+	p.updateNote()
 }
 
 // showScope shows the runs list or the jobs table, whichever the scope
 // lists.
 func (p *HistoryPane) showScope() {
-	appkit.SetHidden(p.Table.Scroll, !p.jobsScope())
+	appkit.SetHidden(p.jobs, !p.jobsScope())
 	appkit.SetHidden(p.Runs.View, p.jobsScope())
 }
 
@@ -300,6 +308,16 @@ func (p *HistoryPane) changed() {
 	if p.jobsScope() {
 		p.writeJobsCount(len(rows))
 	}
+
+	p.updateNote()
+}
+
+// updateNote shows, over an empty jobs table, why it is empty: loading,
+// an error, no match or no jobs (History.EmptyNote).
+func (p *HistoryPane) updateNote() {
+	t := p.Model.EmptyNote(len(p.rows()), p.filter != "")
+	appkit.SetString(p.note, t)
+	appkit.SetHidden(p.note, t == "")
 }
 
 // writeJobsCount writes the jobs count, the loading state or the error.

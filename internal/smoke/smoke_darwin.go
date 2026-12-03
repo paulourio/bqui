@@ -649,6 +649,15 @@ type jobsResult struct {
 	RowsBeforeTheme, RowsAfterTheme [2]int64
 	ReopenedRows                    int64
 	ReopenedStatus                  string
+	// NoteLoading, NoteRows and NoteNoMatch are the jobs list's empty-state
+	// note while loading, with rows, and for a search with no match.
+	NoteLoading, NoteRows, NoteNoMatch shownText
+}
+
+// shownText is a note's text and whether it shows.
+type shownText struct {
+	Text  string
+	Shown bool
 }
 
 // jobsFlow exercises Job information, History and reopening past results.
@@ -668,12 +677,18 @@ func jobsFlow(s *ui.Shell) jobsResult {
 	onMain(func() {
 		s.SelectTab(ui.TabHistory)
 		s.History.SetScope(ui.HistoryScopeMine)
+		// The first page's reply is posted later: the list is loading.
+		r.NoteLoading.Text, r.NoteLoading.Shown = s.History.NoteText()
 	})
 	waitMain(loadTimeout, func() bool { return len(s.History.Model.Rows()) > 0 && !s.History.Model.Loading() })
 	onMain(func() {
 		rows := s.History.Model.Rows()
 		r.HistoryMine = len(rows)
 		r.FirstJob, r.FirstUser = rows[0].Ref.JobID, rows[0].User
+		r.NoteRows.Text, r.NoteRows.Shown = s.History.NoteText()
+		s.History.SetFilter("zzz-no-such-job")
+		r.NoteNoMatch.Text, r.NoteNoMatch.Shown = s.History.NoteText()
+		s.History.SetFilter("")
 		s.History.Table.SelectRows(0, 0)
 	})
 
@@ -1391,6 +1406,9 @@ func jobsChecks(rep *Report, r jobsResult) {
 		r.RowsBeforeTheme, r.RowsAfterTheme, r.SQLColorsAfterTheme)
 	rep.check("jobs-reopen", r.ReopenedRows == 5000, "reopened %d rows; status %q", r.ReopenedRows, r.ReopenedStatus)
 	rep.check("jobs-project", r.HistoryAll >= app.HistoryPage, "%d project jobs loaded", r.HistoryAll)
+	rep.check("history-empty-states",
+		r.NoteLoading == shownText{"Loading jobs…", true} && !r.NoteRows.Shown && r.NoteNoMatch == shownText{"No jobs match.", true},
+		"note loading %+v, with rows %+v, no match %+v", r.NoteLoading, r.NoteRows, r.NoteNoMatch)
 }
 
 func resultsChecks(rep *Report, r resultsResult) {
