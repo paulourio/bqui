@@ -377,6 +377,9 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 	pr.phase("explorer", func(ph *phaseRun) ([]time.Duration, string) { return explorerPhase(s, ph) })
 	pr.phase("explorer-filter", func(ph *phaseRun) ([]time.Duration, string) { return explorerFilterPhase(s, ph) })
+	pr.phase("job-details", func(ph *phaseRun) ([]time.Duration, string) { return jobDetailsPhase(s, ph) })
+	pr.phase("history-sql", func(ph *phaseRun) ([]time.Duration, string) { return historySQLPhase(s, ph) })
+	pr.phase("history-select", func(ph *phaseRun) ([]time.Duration, string) { return historySelectPhase(s, ph) })
 
 	pr.phase("editor", func(ph *phaseRun) ([]time.Duration, string) { return pr.editorPhase(s, ph, pid) })
 	pr.phase("editor-typical", func(ph *phaseRun) ([]time.Duration, string) { return typicalPhase(s, ph) })
