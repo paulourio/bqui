@@ -12,22 +12,24 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// Usage popover geometry (points).
+// Usage popover geometry (points). The popover's height follows its content
+// (syncPopover).
 const (
-	usagePopWidth   = 400.0
-	usagePopHeight  = 256.0
-	usagePopInset   = 12.0
-	usageChartH     = 156.0
-	usageMinLeft    = 44.0
-	usageRight      = 12.0
-	usageTop        = 8.0
-	usageBottom     = 22.0
-	usageLabelGap   = 6.0
-	usageFontSize   = 10.0
-	usageHoverPad   = 6.0
-	usageHoverGap   = 8.0
-	usageZeroBarH   = 1.5
-	usageBarGapFrac = 0.25
+	usagePopWidth    = 400.0
+	usagePopInset    = 16.0 // around the content, on every side
+	usageSectionGap  = 12.0 // between the header, separator and chart
+	usageHeaderLines = 4.0  // between the header's title and summary lines
+	usageChartH      = 156.0
+	usageMinLeft     = 44.0
+	usageRight       = 12.0
+	usageTop         = 8.0
+	usageBottom      = 22.0
+	usageLabelGap    = 6.0
+	usageFontSize    = 10.0
+	usageHoverPad    = 6.0
+	usageHoverGap    = 8.0
+	usageZeroBarH    = 1.5
+	usageBarGapFrac  = 0.25
 )
 
 // usageSegment is the status bar's daily slot-time usage button and its
@@ -37,6 +39,7 @@ type usageSegment struct {
 	button objc.ID
 	pop    *appkit.Popover
 
+	root     objc.ID // the popover's content view
 	title    objc.ID
 	todayLbl objc.ID
 	totalLbl objc.ID
@@ -80,13 +83,15 @@ func (u *usageSegment) ensurePopover() {
 	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
 	appkit.UseAutoLayout(sep)
 
-	header := appkit.VStack(2, 0, u.title, u.todayLbl, u.totalLbl)
-	body := appkit.VStack(8, usagePopInset, header, sep, u.canvas)
+	header := appkit.VStack(usageHeaderLines, 0, u.title, u.todayLbl, u.totalLbl)
+	body := appkit.VStack(usageSectionGap, 0, header, sep, u.canvas)
 
 	root := appkit.NewView()
-	appkit.AddFilling(root, body, 0)
+	appkit.AddFilling(root, body, usagePopInset)
+	appkit.Activate(appkit.EqualConst(appkit.Anchor(root, "widthAnchor"), usagePopWidth))
+	u.root = root
 
-	u.pop = appkit.NewPopover(root, usagePopWidth, usagePopHeight, nil)
+	u.pop = appkit.NewPopover(root, usagePopWidth, objc.Send[appkit.Size](root, "fittingSize").Height, nil)
 	if u.s.opts.Deterministic {
 		u.pop.SetAnimates(false)
 	}
@@ -154,6 +159,7 @@ func (u *usageSegment) syncPopover(sum app.UsageSummary) {
 
 	u.chart.summary = sum
 	appkit.SetNeedsDisplay(u.canvas)
+	u.pop.SetSize(usagePopWidth, objc.Send[appkit.Size](u.root, "fittingSize").Height)
 }
 
 func (u *usageSegment) close() {
