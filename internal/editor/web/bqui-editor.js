@@ -842,6 +842,8 @@
         suggestDelay: ed.getOption(O.quickSuggestionsDelay),
         suggestInCode: ed.getOption(O.quickSuggestions).other,
         uri: model.uri.toString(true),
+        // Monaco's own focus state, which its word highlighter acts on.
+        textFocus: ed.hasTextFocus(),
       });
     },
     // menuProbe opens the editor context menu and reports how its menu
