@@ -411,11 +411,15 @@ func (g *GraphPane) RescaleUI(float64) {
 	}
 
 	ratio := appkit.UISize(1) / g.scale
-	origin := objc.Send[appkit.Rect](objc.Msg(g.Scroll, "contentView"), "bounds").Origin
+	clip := objc.Msg(g.Scroll, "contentView")
+	origin := objc.Send[appkit.Rect](clip, "bounds").Origin
 
 	g.relayout()
 
-	visible := objc.Send[appkit.Rect](g.Scroll, "documentVisibleRect").Size
+	// The clip view's size in document coordinates is the viewport, never
+	// cut to the (now smaller) document; read after the relayout, which
+	// may show or hide a scroller.
+	visible := objc.Send[appkit.Rect](clip, "bounds").Size
 	at := plan.ScaledOrigin(plan.Point(origin), ratio, g.layout.Width, g.layout.Height, visible.Width, visible.Height)
 	appkit.ScrollDocumentTo(g.Scroll, appkit.Point(at))
 }

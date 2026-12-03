@@ -156,7 +156,7 @@ func TestGraphShrinkAtFarEdge(t *testing.T) {
 		g.SetPlan(pl)
 		objc.Msg(win, "layoutIfNeeded")
 
-		visible := func() appkit.Rect { return objc.Send[appkit.Rect](g.Scroll, "documentVisibleRect") }
+		visible := func() appkit.Rect { return objc.Send[appkit.Rect](objc.Msg(g.Scroll, "contentView"), "bounds") }
 		l, v := g.Layout(), visible()
 
 		if l.Width <= v.Size.Width || l.Height <= v.Size.Height {
