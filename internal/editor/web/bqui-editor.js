@@ -164,10 +164,15 @@
   // stale request never takes the focus later. A request also lapses
   // when an input other than Monaco's text takes the DOM focus meanwhile
   // (the Compose box, the find widget an action opened): the page's
-  // focus goes back to it. Clicks and drops focus directly: the page is
-  // focused by then.
+  // focus goes back to it. When the page gains the focus with nothing in
+  // it focused, Monaco takes it whatever the request's age: AppKit made
+  // the web view first responder, so nothing is taken from another view,
+  // and typing would otherwise go nowhere. Clicks and drops focus
+  // directly: the page is focused by then.
   var FOCUS_INTENT_MS = 1500;
-  var MONACO_INPUT_CLASS = 'inputarea';
+  // Monaco's own text input: a textarea, or the EditContext element where
+  // the browser has that API.
+  var MONACO_TEXT_INPUTS = ['inputarea', 'native-edit-context'];
   var focusWantedAt = 0;
   function takeFocus() {
     if (document.hasFocus()) {
@@ -177,14 +182,22 @@
     }
     focusWantedAt = performance.now();
   }
+  function isMonacoText(t) {
+    if (state.editor && state.editor.hasTextFocus()) return true;
+    return !!(t && t.classList && MONACO_TEXT_INPUTS.some(function (c) { return t.classList.contains(c); }));
+  }
   window.addEventListener('focus', function () {
     var wanted = focusWantedAt && performance.now() - focusWantedAt < FOCUS_INTENT_MS;
+    var a = document.activeElement;
     focusWantedAt = 0;
-    if (wanted && state.editor) state.editor.focus();
+    if ((wanted || !a || a === document.body) && state.editor) state.editor.focus();
   });
   document.addEventListener('focusin', function (e) {
+    if (!focusWantedAt) return;
     var t = e.target;
-    if (focusWantedAt && !(t && t.classList && t.classList.contains(MONACO_INPUT_CLASS))) focusWantedAt = 0;
+    // Monaco updates its own focus state from the same event: look once
+    // it has.
+    Promise.resolve().then(function () { if (!isMonacoText(t)) focusWantedAt = 0; });
   }, true);
 
   // textSum is a change report's checksum: FNV-1a (32 bits) over the
@@ -599,8 +612,13 @@
         window.bqui.undoProbe();
         break;
       case 'keyProbe':
-        // Also where the focus is: Monaco's text input, and the page.
-        app('keyProbe', { cmdZ: state.cmdZ || 0, textFocus: ed.hasTextFocus(), pageFocus: document.hasFocus() });
+        // Also where the focus is: Monaco's text input, the page and the
+        // find widget.
+        var act = document.activeElement;
+        app('keyProbe', {
+          cmdZ: state.cmdZ || 0, textFocus: ed.hasTextFocus(), pageFocus: document.hasFocus(),
+          findFocus: !!(act && act.closest && act.closest('.find-widget')),
+        });
         break;
       case 'dropProbe':
         window.bqui.dropProbe(p);

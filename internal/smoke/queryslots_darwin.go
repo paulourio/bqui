@@ -32,6 +32,9 @@ type querySlotsResult struct {
 	// positive control: the slot key alone gives the editor the focus.
 	Kept  []focusRound
 	Takes focusTake
+	// NewQueryFocus and FindFocus: New Query and Edit ▸ Find, started
+	// with the tree focused, focused Monaco and the find input.
+	NewQueryFocus, FindFocus bool
 
 	Err string
 }
@@ -168,6 +171,7 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 	// is enough to see a wrong one.
 	r.Empty3 = press(tree, "3", "", settleDelay)
 	r.Kept, r.Takes = focusSwitchRounds(s, tree)
+	r.NewQueryFocus, r.FindFocus = focusEntryPoints(s, tree)
 
 	onMain(func() { r.Stray = closeStrayModal(s) })
 
@@ -211,24 +215,61 @@ func focusSwitchRounds(s *ui.Shell, tree func()) ([]focusRound, focusTake) {
 		take.Open, take.EditorFocused = current(), editorFocused(s)
 	})
 
-	deadline := time.Now().Add(keyWait)
-	for !take.TextFocus && time.Now().Before(deadline) {
-		raw, err := s.Editor.ProbeKeys(keyProbeTimeout)
-		if err != nil {
-			break
-		}
-
-		var k struct {
-			TextFocus bool `json:"textFocus"`
-		}
-
-		take.TextFocus = json.Unmarshal(raw, &k) == nil && k.TextFocus
-		if !take.TextFocus {
-			time.Sleep(pollInterval)
-		}
-	}
+	take.TextFocus = waitPageFocus(s, keyWait, func(f pageFocus) bool { return f.TextFocus })
 
 	return kept, take
+}
+
+// pageFocus is where the key probe saw the page's focus.
+type pageFocus struct {
+	TextFocus bool `json:"textFocus"` // Monaco's text input
+	FindFocus bool `json:"findFocus"` // the find widget
+}
+
+// waitPageFocus polls the key probe until want holds or wait elapses.
+// Call from a worker goroutine.
+func waitPageFocus(s *ui.Shell, wait time.Duration, want func(pageFocus) bool) bool {
+	deadline := time.Now().Add(wait)
+
+	for time.Now().Before(deadline) {
+		raw, err := s.Editor.ProbeKeys(keyProbeTimeout)
+		if err != nil {
+			return false
+		}
+
+		var f pageFocus
+		if json.Unmarshal(raw, &f) == nil && want(f) {
+			return true
+		}
+
+		time.Sleep(pollInterval)
+	}
+
+	return false
+}
+
+// focusEntryWait is how soon an entry point that moves the focus into
+// the editor must show it.
+const focusEntryWait = time.Second
+
+// focusEntryPoints starts New Query and Edit ▸ Find with the Workbooks
+// tree focused: Monaco, then the find input, must have the focus within
+// focusEntryWait, also when the page's focus event lands after the
+// request.
+func focusEntryPoints(s *ui.Shell, tree func()) (newQuery, find bool) {
+	onMain(tree)
+	onMain(s.NewQuery)
+
+	newQuery = waitPageFocus(s, focusEntryWait, func(f pageFocus) bool { return f.TextFocus })
+
+	onMain(tree)
+	onMain(func() { s.Editor.Action("actions.find") })
+
+	find = waitPageFocus(s, focusEntryWait, func(f pageFocus) bool { return f.FindFocus })
+
+	onMain(func() { s.Editor.Action("closeFindWidget") })
+
+	return newQuery, find
 }
 
 func querySlotsChecks(rep *Report, r querySlotsResult) {
@@ -269,4 +310,8 @@ func querySlotsChecks(rep *Report, r querySlotsResult) {
 	rep.check("editor-focus-switch-takes", r.Takes.Open == want && r.Takes.EditorFocused && r.Takes.TextFocus,
 		"a slot key from the tree: %+v; want %q open, the editor first responder and Monaco focused within %v",
 		r.Takes, want, keyWait)
+	rep.check("editor-focus-new-query", r.NewQueryFocus,
+		"New Query from the Workbooks tree: Monaco focused within %v: %v", focusEntryWait, r.NewQueryFocus)
+	rep.check("editor-focus-find", r.FindFocus,
+		"Edit ▸ Find from the Workbooks tree: the find input focused within %v: %v", focusEntryWait, r.FindFocus)
 }
