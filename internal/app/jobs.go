@@ -419,6 +419,8 @@ func (h *History) EmptyNote(shown int, filtered bool) string {
 		return "Choose a billing project in the status bar to list jobs."
 	case h.err != nil:
 		return "Could not list jobs: " + cutLineText(h.err.Error(), NoteErrorBytes)
+	case h.loading && filtered && len(h.rows) > 0:
+		return "Searching older jobs…"
 	case h.loading:
 		return "Loading jobs…"
 	case filtered && len(h.rows) >= MaxHistoryRows:

@@ -723,6 +723,10 @@ func jobsFlow(s *ui.Shell) jobsResult {
 		r.FirstJob, r.FirstUser = rows[0].Ref.JobID, rows[0].User
 		r.NoteRows.Text, r.NoteRows.Shown = s.History.NoteText()
 		s.History.SetFilter("zzz-no-such-job")
+	})
+	// With more than a page of jobs the search pages on first.
+	waitMain(loadTimeout, func() bool { return !s.History.Model.Loading() })
+	onMain(func() {
 		r.NoteNoMatch.Text, r.NoteNoMatch.Shown = s.History.NoteText()
 		s.History.SetFilter("")
 		s.History.Table.SelectRows(0, 0)

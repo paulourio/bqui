@@ -136,8 +136,11 @@ func TestHistoryEmptyNote(t *testing.T) {
 	check("no match, more pages", 0, true, "No loaded jobs match.")
 
 	// A failed next page leaves the rows and the error, which wins over
-	// the search; paging stops until a Reload.
+	// the search; paging stops until a Reload. While the next page loads
+	// for a search, the note says the search goes on.
 	h.LoadMore()
+	check("searching older jobs", 0, true, "Searching older jobs…")
+	check("loading more, no search", 0, false, "Loading jobs…")
 	reply(jobsReply{err: errors.New("quota")})
 	h.LoadMore()
 

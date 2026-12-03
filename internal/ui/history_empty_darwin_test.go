@@ -112,4 +112,37 @@ func TestHistoryEmptyStates(t *testing.T) {
 	if text, shown := note(); shown {
 		t.Errorf("filter cleared: note %q shown, want hidden", text)
 	}
+
+	// Project jobs come in pages: a search with no match among the loaded
+	// ones pages on until every job is loaded, then says no job matches.
+	onMain(t, func() { p.SetScope(HistoryScopeProject) })
+	waitMain(t, "the first project page", func() bool { return len(p.Model.Rows()) > 0 && !p.Model.Loading() })
+
+	var (
+		first     int
+		searching string
+	)
+
+	onMain(t, func() {
+		first = len(p.Model.Rows())
+		p.SetFilter("zzz-no-such-job")
+		searching, _ = p.NoteText() // the next page's reply comes later
+	})
+
+	if searching != "Searching older jobs…" {
+		t.Errorf("while the search pages on: note %q, want \"Searching older jobs…\"", searching)
+	}
+
+	waitMain(t, "the search to page through", func() bool { return !p.Model.HasMore() && !p.Model.Loading() })
+
+	var all int
+
+	onMain(t, func() { all = len(p.Model.Rows()) })
+
+	if text, shown := note(); first >= 120 || all != 120 || text != "No jobs match." || !shown {
+		t.Errorf("project search: %d then %d jobs loaded (want fewer, then 120), note %q shown %v",
+			first, all, text, shown)
+	}
+
+	onMain(t, func() { p.SetFilter("") })
 }

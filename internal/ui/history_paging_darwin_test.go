@@ -91,3 +91,57 @@ func TestHistoryScrollStopsAtFailedPage(t *testing.T) {
 		t.Errorf("drawing the last rows 5 times around a failed page made %d calls, want 2", n)
 	}
 }
+
+// A search with no match pages on only while the History tab shows, and
+// stops at a failed page: one failing call, not a loop.
+func TestHistorySearchPagingBounds(t *testing.T) {
+	s, jobs := newFlakyJobsShell(t)
+	p := s.History
+
+	onMain(t, func() {
+		s.SelectTab(TabHistory)
+		p.SetScope(HistoryScopeProject) // 120 jobs in pages of 50
+	})
+	settleHistory(t, p)
+
+	// Hidden tab: the search waits.
+	before := jobs.calls.Load()
+
+	onMain(t, func() {
+		s.SelectTab(TabResults)
+		p.SetFilter("zzz-no-such-job")
+	})
+	settleHistory(t, p)
+
+	if n := jobs.calls.Load() - before; n != 0 {
+		t.Errorf("a search on the hidden History tab made %d calls, want 0", n)
+	}
+
+	// Shown again, with page 2 failing: one call, then it stops.
+	jobs.fail.Store(true)
+
+	onMain(t, func() { s.SelectTab(TabHistory) })
+	settleHistory(t, p)
+	settleHistory(t, p)
+
+	var text string
+
+	onMain(t, func() { text, _ = p.NoteText() })
+
+	if n := jobs.calls.Load() - before; n != 1 || text != "Could not list jobs: no such host" {
+		t.Errorf("search over a failing page: %d calls (want 1), note %q", n, text)
+	}
+
+	// Control: once pages load again, Refresh pages the search through.
+	jobs.fail.Store(false)
+	onMain(t, p.Reload)
+	waitMain(t, "the search to page through", func() bool { return !p.Model.HasMore() && !p.Model.Loading() })
+
+	var all int
+
+	onMain(t, func() { all = len(p.Model.Rows()) })
+
+	if all != 120 {
+		t.Errorf("after Refresh the search loaded %d jobs, want 120", all)
+	}
+}

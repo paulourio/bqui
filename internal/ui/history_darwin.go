@@ -223,6 +223,8 @@ func (p *HistoryPane) Shown() {
 		p.shown = true
 		p.Reload()
 	}
+
+	p.pageSearch() // paused while the tab was hidden
 }
 
 // Reload refetches the selected scope: the open query's runs, or the
@@ -309,7 +311,19 @@ func (p *HistoryPane) changed() {
 		p.writeJobsCount(len(rows))
 	}
 
+	p.pageSearch()
 	p.updateNote()
+}
+
+// pageSearch asks for the next page while a search matches none of the
+// loaded jobs and the jobs list is on screen, as scrolling to the end of
+// the matches does. CanLoadMore stops it at a failed page and
+// MaxHistoryRows bounds it; Shown resumes it when the tab shows again.
+func (p *HistoryPane) pageSearch() {
+	if p.filter != "" && len(p.rows()) == 0 && p.jobsScope() && appkit.IsVisible(p.jobs) && p.Model.CanLoadMore() {
+		p.Model.LoadMore()
+		p.updateNote()
+	}
 }
 
 // updateNote shows, over an empty jobs table, why it is empty: loading,
