@@ -121,6 +121,22 @@ func TestRenderConsoleLayout(t *testing.T) {
 			row:  []any{int64(1004), nil, []any{}},
 			want: "1004|∅|∅|-|-|-\n",
 		},
+		{
+			// A NULL leaf inside a repeated record shows null on its
+			// element's first line; the lines its sibling tags array
+			// adds stay blank.
+			name: "null leaf in a repeated record",
+			row:  order(1005, "Diego", "gold", []any{nil, int64(3), []any{"x", "y"}}, item("B-7", 1)),
+			want: "1005|Diego|gold|∅|3|x\n" +
+				"-|-|-|-|-|y\n" +
+				"-|-|-|B-7|1|-\n",
+		},
+		{
+			name: "null struct element in a repeated record",
+			row:  []any{int64(1006), []any{"Elisa", "silver"}, []any{nil, item("C-3", 2)}},
+			want: "1006|Elisa|silver|∅|∅|∅\n" +
+				"-|-|-|C-3|2|-\n",
+		},
 	}
 
 	for _, tt := range tests {
