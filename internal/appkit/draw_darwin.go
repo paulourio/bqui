@@ -209,6 +209,7 @@ func SystemFont(size, weight float64, mono bool) objc.ID {
 // FontWeight values.
 const (
 	WeightRegular  = 0.0
+	WeightMedium   = 0.23
 	WeightSemibold = 0.3
 )
 

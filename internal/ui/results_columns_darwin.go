@@ -191,10 +191,12 @@ type columnStyles struct {
 	titles    []titleLook
 }
 
-// titleLook is how a column's title shows its style: the column's
-// alignment, italics when its cells are in a display format, and a
-// tooltip that names the format and a TIMESTAMP's zone.
+// titleLook is how a column's title shows its style: its text (the
+// column's new name, if renamed), the column's alignment, italics when
+// its cells are in a display format, and a tooltip that names the format
+// and a TIMESTAMP's zone.
 type titleLook struct {
+	text   string
 	align  appkit.CellAlign
 	italic bool
 	tip    string
@@ -445,7 +447,7 @@ func (p *ResultsPane) formatted(i int) bool {
 }
 
 func (p *ResultsPane) titleLook(i int) titleLook {
-	return titleLook{align: p.cellAlign(i), italic: p.formatted(i), tip: p.titleTip(i)}
+	return titleLook{text: p.columnTitle(i), align: p.cellAlign(i), italic: p.formatted(i), tip: p.titleTip(i)}
 }
 
 // titleTip is column i's title tooltip: its name and type, then the
@@ -491,6 +493,26 @@ func (p *ResultsPane) redrawRelative() {
 	}
 }
 
+// columnTitle is what column i is called: its new name when renamed,
+// else its name.
+func (p *ResultsPane) columnTitle(i int) string {
+	if t := p.styleOf(i).Title; t != "" {
+		return t
+	}
+
+	return p.cols[i].Name
+}
+
+// columnTitles is what each column is called, by name (a renamed
+// column's new name), for the chart: its axis titles, legend and hover.
+// The function it returns reads the styles shown when it was made, so
+// it is safe off the main thread.
+func (p *ResultsPane) columnTitles() func(column string) string {
+	s := p.style.styles
+
+	return s.Title
+}
+
 // applyStyles shows the current styles: the titles whose alignment or
 // italics changed, then the cells (columns fit to the new text unless
 // sized by hand). The first call for a grid sets every title once; later
@@ -512,6 +534,7 @@ func (p *ResultsPane) applyStyles() {
 		}
 
 		id := colPrefix + strconv.Itoa(i)
+		p.Table.SetColumnTitle(id, look.text)
 		p.Table.SetColumnAlign(id, look.align)
 		p.Table.SetColumnItalic(id, look.italic)
 		p.Table.SetColumnToolTip(id, look.tip)
@@ -595,8 +618,9 @@ func (p *ResultsPane) fail(what string, err error) {
 	p.notify(what + ": " + err.Error())
 }
 
-// headerMenu is the menu of column's title: the sort items, then Format,
-// Align, Background and Reset Column. The gutter has none.
+// headerMenu is the menu of column's title: the sort items, then
+// Rename, Format, Align, Background and Reset Column. The gutter has
+// none.
 func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	i, ok := columnIndex(column)
 	if !ok || p.grid == nil || i < 0 || i >= len(p.cols) {
@@ -607,12 +631,57 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	items := append(p.sortItems(i), appkit.MenuItem{})
 
 	return append(items,
+		appkit.MenuItem{Title: renameColumnTitle, Symbol: "pencil", Run: func() { p.promptRename(i) }},
 		appkit.MenuItem{Title: "Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Items: p.formatItems(i, st)}},
 		appkit.MenuItem{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
 		appkit.MenuItem{Title: "Background", Symbol: "paintpalette", Submenu: &appkit.Menu{Items: p.backgroundItems(i, st)}},
 		appkit.MenuItem{},
 		p.resetColumnItem(i, st),
 	)
+}
+
+// renameColumnTitle is the column-title menu's item that renames a
+// column.
+const renameColumnTitle = "Rename…"
+
+// promptRename asks for column i's new name. An empty name gives the
+// column its own name back.
+func (p *ResultsPane) promptRename(i int) {
+	if i < 0 || i >= len(p.cols) {
+		return
+	}
+
+	name := p.cols[i].Name
+	ask := p.prompt
+	if ask == nil {
+		ask = appkit.Prompt
+	}
+
+	title, ok := ask("Rename Column", "Shown in the results and in the chart's axes, legend and hover. Leave it empty to show “"+name+"”.", p.columnTitle(i))
+	if ok {
+		p.RenameColumn(name, title)
+	}
+}
+
+// RenameColumn gives the column named name a new title in the grid and
+// in the chart, saved with the column's style ("" or name itself: its
+// own name back). Copies and exports keep the column's name.
+func (p *ResultsPane) RenameColumn(name, title string) {
+	i := p.ColumnIndex(name)
+	if i < 0 {
+		return
+	}
+
+	t, err := colstyle.CleanTitle(name, title)
+	if err != nil {
+		p.fail("Column not renamed", err)
+
+		return
+	}
+
+	next := p.styleOf(i)
+	next.Title = t
+	p.setStyle(i, next)
 }
 
 // formatItems is the Format submenu: Default, the number formats, then

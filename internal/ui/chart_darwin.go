@@ -105,6 +105,14 @@ type ChartPane struct {
 	// job, so a style change that changes none rebuilds nothing.
 	formats    func() map[string]numfmt.Spec
 	jobFormats map[string]numfmt.Spec
+	// titles gives the grid's column titles (nil: the column names) for
+	// the axis titles, legend and hover; rename renames a grid column
+	// (nil: the chart offers no Rename).
+	titles func() func(column string) string
+	rename func(column, title string)
+	// prompt asks for a column's new name (nil: appkit.Prompt; tests
+	// answer it).
+	prompt func(message, info, value string) (string, bool)
 
 	// visible: the Chart tab is selected. pointer is where the mouse last
 	// moved over the canvas (pointerIn while it is there), so the hover
@@ -460,10 +468,24 @@ func (p *ChartPane) job(gen int) app.ChartJob {
 	return j
 }
 
-// stylesChanged rebuilds the chart shown when the grid's number formats
-// changed and the chart follows them (Number Format is Automatic).
+// stylesChanged lays the chart out again for the grid's column titles,
+// and rebuilds it when the grid's number formats changed and the chart
+// follows them (Number Format is Automatic).
 func (p *ChartPane) stylesChanged() {
-	if p.formats == nil || p.closed || p.run == nil {
+	if p.closed {
+		return
+	}
+
+	// Titles change the margins, the legend and the hover. Lay out now,
+	// not on the next Draw: the chart stays hoverable meanwhile (a new
+	// run resets the grid's styles while the last chart shows).
+	if p.layout.ok && p.layout.chart == p.shown {
+		p.layout = p.layoutFor(p.shown, p.layout.bounds)
+		p.rehover()
+		p.redraw()
+	}
+
+	if p.formats == nil || p.run == nil {
 		return
 	}
 
@@ -970,6 +992,20 @@ func (p *ChartPane) YPicker() objc.ID { return p.tb.Y }
 // axis (smoke checks).
 func (p *ChartPane) XValueAt(x float64) float64 {
 	return p.layout.x.Scale.Value(x - p.layout.plot.Origin.X)
+}
+
+// AxisTitles are the axis titles the last Draw drew ("": none), and
+// the series names of its legend (smoke checks).
+func (p *ChartPane) AxisTitles() (x, y string, legend []string) {
+	if !p.layout.ok {
+		return "", "", nil
+	}
+
+	for _, e := range p.layout.legend {
+		legend = append(legend, e.name)
+	}
+
+	return p.layout.titles.X, p.layout.titles.Y, legend
 }
 
 // HeatLegend is the drawn heatmap's legend text ("" for none).

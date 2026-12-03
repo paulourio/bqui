@@ -82,13 +82,18 @@ func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayo
 	}
 
 	lineH := p.textH("0")
+	l.titles = c.Titles(p.columnTitle())
 	top := chartTop + p.look.legendH() + 6
-	plotH := bounds.Size.Height - top - (lineH + chartLabelGap + 6)
+	bottom := lineH + chartLabelGap + 6
+	bottom += p.xTitleSpace(&l, bounds.Size.Height-top-bottom)
+	plotH := bounds.Size.Height - top - bottom
 
 	left := chartMinLeft
-	for _, s := range c.Series {
-		left = max(left, min(p.textW(s.Name), heatLabelMax)+chartLabelGap+8)
+	for _, name := range l.titles.Series {
+		left = max(left, min(p.textW(name), heatLabelMax)+chartLabelGap+8)
 	}
+
+	left += p.yTitleSpace(&l, bounds.Size.Width-left-chartRight)
 
 	// On a device pixel, so the image's snapped cell edges stay on the
 	// screen's pixels (the label widths are fractional).
@@ -106,13 +111,14 @@ func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayo
 		chart.Space{ExtentPx: plotW, LabelPx: p.textW})
 	l.heatRows = heatRowsShown(len(c.Series), plotH)
 	l.rowH = plotH / float64(l.heatRows)
-	l.rowStride = chart.LabelStride(func(i int) string { return c.Series[i].Name }, l.heatRows,
+	l.rowStride = chart.LabelStride(func(i int) string { return l.titles.Series[i] }, l.heatRows,
 		chart.Space{ExtentPx: plotH, Vertical: true, LabelPx: p.textH, GapPx: 2})
 
 	if a, ok := p.heatAnchors(); ok {
 		l.heatLegend = p.heatLegendText(c, a)
 	}
 
+	p.placeTitles(&l, lineH)
 	l.ok = true
 
 	return l
@@ -156,7 +162,8 @@ func (p *ChartPane) drawHeat(c *chartdata.Chart, l chartLayout) {
 
 	for r := 0; r < l.heatRows; r += max(l.rowStride, 1) {
 		y := l.plot.Origin.Y + (float64(r)+0.5)*l.rowH
-		appkit.DrawTextAligned(c.Series[r].Name, appkit.MakeRect(0, y-h/2, l.plot.Origin.X-chartLabelGap, h), p.look.font, p.look.secondary, appkit.AlignRight)
+		x0 := l.yTitle.Origin.X + l.yTitle.Size.Width // right of the Y title, if any
+		appkit.DrawTextAligned(l.seriesTitle(r), appkit.MakeRect(x0, y-h/2, l.plot.Origin.X-chartLabelGap-x0, h), p.look.font, p.look.secondary, appkit.AlignRight)
 		p.frame.Labels++
 	}
 }
@@ -380,7 +387,7 @@ func (p *ChartPane) heatHover(c *chartdata.Chart, l chartLayout, g int, pt appki
 		}
 	}
 
-	h.Names, h.Rows, h.Series = append(h.Names, c.Series[r].Name), append(h.Rows, c.FormatAt(r, float64(g))), append(h.Series, -1)
+	h.Names, h.Rows, h.Series = append(h.Names, l.seriesTitle(r)), append(h.Rows, c.FormatAt(r, float64(g))), append(h.Series, -1)
 }
 
 // drawHeatHover outlines the hovered cell.

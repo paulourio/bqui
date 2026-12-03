@@ -27,6 +27,14 @@ const (
 	chartSwatch     = 10.0
 	chartFontSize   = 10.5
 	chartMinPlot    = 40.0 // narrower or lower: no plot
+	// Axis titles: their font size, the gap between a title and its
+	// axis' labels, and the Y title's inset from the canvas' left edge.
+	chartTitleSize  = 11.0
+	chartTitleGap   = 8.0
+	chartTitleInset = 6.0
+	// chartTitlePlot is the plot height (X title) or width (Y title) an
+	// axis title leaves at least; on a smaller canvas it is left out.
+	chartTitlePlot = 120.0
 )
 
 // chartLook is the pane's resolved colours and fonts (retained), from the
@@ -38,7 +46,7 @@ type chartLook struct {
 	grid, axis, label, secondary    objc.ID
 	guide, band, boxFill, boxBorder objc.ID
 	background                      objc.ID
-	font, bold                      objc.ID
+	font, bold, title               objc.ID
 	dark                            bool
 	palette                         colorscale.Palette
 	// legendRow and hoverRow are chartLegendRow and hoverRow at the
@@ -136,6 +144,7 @@ func (p *ChartPane) setLook(dark bool) {
 	l.font = objc.Retain(appkit.UIFont(chartFontSize, appkit.WeightRegular, false))
 	l.bold = objc.Retain(appkit.UIFont(chartFontSize, appkit.WeightSemibold, false))
 	l.legendRow, l.hoverRow = math.Ceil(appkit.UISize(chartLegendRow)), math.Ceil(appkit.UISize(hoverRow))
+	l.title = objc.Retain(appkit.UIFont(chartTitleSize, appkit.WeightMedium, false))
 	p.look = l
 }
 
@@ -149,7 +158,7 @@ func (l *chartLook) release() {
 }
 
 func (l *chartLook) retained() []objc.ID {
-	out := []objc.ID{l.grid, l.axis, l.label, l.secondary, l.guide, l.band, l.boxFill, l.boxBorder, l.background, l.font, l.bold}
+	out := []objc.ID{l.grid, l.axis, l.label, l.secondary, l.guide, l.band, l.boxFill, l.boxBorder, l.background, l.font, l.bold, l.title}
 	out = append(out, l.fill[:]...)
 	out = append(out, l.edge[:]...)
 
@@ -191,6 +200,10 @@ type chartLayout struct {
 	bands  chartdata.Bands // Band X
 	stride int             // Band X: every stride-th label shows
 	legend []legendEntry
+	// titles name the axes and series in the user's column names; xTitle
+	// and yTitle are where the axis titles go (empty: none).
+	titles         chartdata.Titles
+	xTitle, yTitle appkit.Rect
 
 	// Heatmap: the rows shown (heatRowsShown), a row's height, every
 	// rowStride-th row label shows, and the colour legend's anchors.
@@ -232,6 +245,103 @@ func (p *ChartPane) textW(s string) float64 { return appkit.TextSize(s, p.look.f
 
 func (p *ChartPane) textH(s string) float64 { return appkit.TextSize(s, p.look.font).Height }
 
+// titleH is an axis title's line height ("" has none).
+func (p *ChartPane) titleH(s string) float64 {
+	if s == "" {
+		return 0
+	}
+
+	return appkit.TextSize(s, p.look.title).Height
+}
+
+// columnTitle is a column's name as the user calls it: its title in the
+// results grid when renamed there.
+func (p *ChartPane) columnTitle() func(string) string {
+	if p.titles == nil {
+		return nil
+	}
+
+	return p.titles()
+}
+
+// titleSpace is the room an axis title of line height h takes beside
+// its axis' labels (none without a title).
+func titleSpace(h float64) float64 {
+	if h == 0 {
+		return 0
+	}
+
+	return h + chartTitleGap
+}
+
+// xTitleSpace is the height l's X title takes below the X labels, when
+// the plot keeps chartTitlePlot of the free height with it; otherwise
+// the title is left out (none: 0).
+func (p *ChartPane) xTitleSpace(l *chartLayout, free float64) float64 {
+	sp := titleSpace(p.titleH(l.titles.X))
+	if free-sp < chartTitlePlot {
+		l.titles.X, sp = "", 0
+	}
+
+	return sp
+}
+
+// yTitleSpace is the width l's Y title adds left of the Y labels, when
+// the plot keeps chartTitlePlot of the free width with it; otherwise the
+// title is left out (none: 0).
+func (p *ChartPane) yTitleSpace(l *chartLayout, free float64) float64 {
+	sp := titleSpace(p.titleH(l.titles.Y))
+	if sp > 0 {
+		sp += chartTitleInset - 4
+	}
+
+	if free-sp < chartTitlePlot {
+		l.titles.Y, sp = "", 0
+	}
+
+	return sp
+}
+
+// placeTitles puts l's axis titles beside its plot: X centred on the
+// plot below the X labels (lineH high), Y turned up and centred on the
+// plot at the canvas' left edge.
+func (p *ChartPane) placeTitles(l *chartLayout, lineH float64) {
+	if h := p.titleH(l.titles.X); h > 0 {
+		y := l.plot.Origin.Y + l.plot.Size.Height + chartLabelGap + lineH + chartTitleGap - 2
+		l.xTitle = appkit.MakeRect(l.plot.Origin.X, y, l.plot.Size.Width, h)
+	}
+
+	if h := p.titleH(l.titles.Y); h > 0 {
+		l.yTitle = appkit.MakeRect(l.bounds.Origin.X+chartTitleInset, l.plot.Origin.Y, h, l.plot.Size.Height)
+	}
+}
+
+// drawTitles draws the axis titles placed by placeTitles.
+func (p *ChartPane) drawTitles(l chartLayout) {
+	if l.xTitle.Size.Width > 0 {
+		appkit.DrawTextAligned(l.titles.X, l.xTitle, p.look.title, p.look.label, appkit.AlignCenter)
+		p.frame.Labels++
+	}
+
+	if l.yTitle.Size.Height > 0 {
+		appkit.DrawTextUp(l.titles.Y, l.yTitle, p.look.title, p.look.label)
+		p.frame.Labels++
+	}
+}
+
+// seriesTitle is series s's name in the layout's titles.
+func (l chartLayout) seriesTitle(s int) string {
+	if s >= 0 && s < len(l.titles.Series) {
+		return l.titles.Series[s]
+	}
+
+	if l.chart != nil && s >= 0 && s < len(l.chart.Series) {
+		return l.chart.Series[s].Name
+	}
+
+	return ""
+}
+
 // layoutFor lays c out in bounds: legend on top, Y labels left, X labels
 // below. ok is false when the canvas is too small to plot.
 func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayout {
@@ -245,7 +355,8 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	}
 
 	lineH := p.textH("0")
-	l.legend = p.legendFor(c, bounds.Size.Width-chartMinLeft-chartRight)
+	l.titles = c.Titles(p.columnTitle())
+	l.legend = p.legendFor(c, l.titles.Series, bounds.Size.Width-chartMinLeft-chartRight)
 	rows := 0
 
 	for _, e := range l.legend {
@@ -254,6 +365,7 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 
 	top := chartTop + float64(rows)*p.look.legendH() + 6
 	bottom := lineH + chartLabelGap + 6
+	bottom += p.xTitleSpace(&l, bounds.Size.Height-top-bottom)
 	plotH := bounds.Size.Height - top - bottom
 
 	if plotH < chartMinPlot {
@@ -266,6 +378,8 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	for _, t := range l.y.Ticks {
 		left = max(left, p.textW(t.Label)+chartLabelGap+8)
 	}
+
+	left += p.yTitleSpace(&l, bounds.Size.Width-left-chartRight)
 
 	plotW := bounds.Size.Width - left - chartRight
 	if plotW < chartMinPlot {
@@ -288,6 +402,7 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 			chart.Space{ExtentPx: plotW, LabelPx: p.textW})
 	}
 
+	p.placeTitles(&l, lineH)
 	l.ok = true
 
 	return l
@@ -336,7 +451,7 @@ func (p *ChartPane) xAxis(c *chartdata.Chart, w float64) chart.Axis {
 // legendFor places the series names in rows of width w (relative to the
 // legend's origin), at most chartLegendRows rows. Series that do not fit
 // are counted in a last "+N more" entry (their values show in the hover).
-func (p *ChartPane) legendFor(c *chartdata.Chart, w float64) []legendEntry {
+func (p *ChartPane) legendFor(c *chartdata.Chart, names []string, w float64) []legendEntry {
 	if len(c.Series) < 2 {
 		return nil
 	}
@@ -344,8 +459,8 @@ func (p *ChartPane) legendFor(c *chartdata.Chart, w float64) []legendEntry {
 	out := make([]legendEntry, 0, len(c.Series))
 	x, row := 0.0, 0
 
-	for i, s := range c.Series {
-		nameW := min(p.textW(s.Name), chartLegendName)
+	for i, name := range names {
+		nameW := min(p.textW(name), chartLegendName)
 		entryW := chartSwatch + 4 + nameW
 
 		if x > 0 && x+entryW > w {
@@ -356,7 +471,7 @@ func (p *ChartPane) legendFor(c *chartdata.Chart, w float64) []legendEntry {
 			return p.legendMore(out, len(c.Series)-i, w)
 		}
 
-		out = append(out, legendEntry{series: i, name: s.Name, at: appkit.MakeRect(x, float64(row)*p.look.legendH(), entryW, p.look.legendH())})
+		out = append(out, legendEntry{series: i, name: name, at: appkit.MakeRect(x, float64(row)*p.look.legendH(), entryW, p.look.legendH())})
 		x += entryW + chartLegendGap
 	}
 
@@ -418,6 +533,7 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 	}
 
 	p.drawXAxis(c, l)
+	p.drawTitles(l)
 
 	// The band marks a hovered bar group; a line over categories has the
 	// guide instead.

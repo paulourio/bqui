@@ -662,7 +662,68 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 		})
 	}
 
-	return append(items, appkit.MenuItem{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: p.paletteItems()}})
+	items = append(items, appkit.MenuItem{Title: "Palette", Symbol: "paintpalette", Submenu: &appkit.Menu{Title: "Palette", Items: p.paletteItems()}})
+
+	if rename := p.renameItems(); len(rename) > 0 {
+		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: chartRenameTitle, Symbol: "pencil", Submenu: &appkit.Menu{Title: chartRenameTitle, Items: rename}})
+	}
+
+	return items
+}
+
+// chartRenameTitle is the context menu's submenu that renames the
+// charted columns.
+const chartRenameTitle = "Rename Column"
+
+// renameItems are Rename Column's items: the X column, the Y columns and
+// the breakdown of the chart shown, each by its title, renamed as in the
+// results grid (so the grid shows the new name too). None without a
+// chart. While a new run has no rows yet, the chart shown is the last
+// run's: renaming a column the new grid lacks does nothing.
+func (p *ChartPane) renameItems() []appkit.MenuItem {
+	c := p.shown
+	if c == nil || p.rename == nil {
+		return nil
+	}
+
+	title := p.columnTitle()
+	if title == nil {
+		title = func(s string) string { return s }
+	}
+
+	var items []appkit.MenuItem
+
+	add := func(role, column string) {
+		items = append(items, appkit.MenuItem{
+			Title: role + ": " + title(column) + "…",
+			Run:   func() { p.promptRename(column, title(column)) },
+		})
+	}
+
+	add("X", c.X.Name)
+
+	for _, y := range c.Ys {
+		add("Y", y)
+	}
+
+	if c.Breakdown != "" {
+		add("Breakdown", c.Breakdown)
+	}
+
+	return items
+}
+
+// promptRename asks for a charted column's new name (current is its
+// title now) and renames it in the grid.
+func (p *ChartPane) promptRename(column, current string) {
+	ask := p.prompt
+	if ask == nil {
+		ask = appkit.Prompt
+	}
+
+	if t, ok := ask("Rename Column", "Shown in the chart and in the results. Leave it empty to show “"+column+"”.", current); ok {
+		p.rename(column, t)
+	}
 }
 
 // chartShowValues is the heatmap's Show Values item.
@@ -726,8 +787,21 @@ func (p *ChartPane) CopyButton() objc.ID { return p.tb.Copy }
 // CanCopyImage reports whether a chart is drawn to copy (main thread).
 func (p *ChartPane) CanCopyImage() bool { return p.shown != nil && p.shown.HasY }
 
+// chartImagePad is the margin around a copied chart, so its axis titles
+// and labels do not touch the image's edges.
+const chartImagePad = 16.0
+
+// ImageSize is the size, in points, of the image Copy Image makes: the
+// canvas with a chartImagePad margin on every side.
+func (p *ChartPane) ImageSize() appkit.Size {
+	b := appkit.ViewBounds(p.Canvas).Size
+
+	return appkit.Size{Width: b.Width + 2*chartImagePad, Height: b.Height + 2*chartImagePad}
+}
+
 // CopyImage copies the chart as drawn, without the hover, to the
-// pasteboard as an image (copyImage). Main thread.
+// pasteboard as an image (copyImage), inside a chartImagePad margin of
+// the chart's background. Main thread.
 func (p *ChartPane) CopyImage() {
 	if !p.CanCopyImage() {
 		return
@@ -739,7 +813,12 @@ func (p *ChartPane) CopyImage() {
 	p.clearHover()
 	defer func() { p.hover = hover }()
 
-	copyImage(p.main, p.notify, "chart", p.Canvas, b.Size, func() { p.Draw(b) })
+	size := p.ImageSize()
+	copyImage(p.main, p.notify, "chart", p.Canvas, size, func() {
+		appkit.FillRect(appkit.MakeRect(0, 0, size.Width, size.Height), p.look.background)
+		appkit.WithTransform(func(t objc.ID) { objc.Msg(t, "translateXBy:yBy:", chartImagePad, chartImagePad) },
+			func() { p.Draw(b) })
+	})
 }
 
 // SetChartPalette makes pal every chart's series palette, in every

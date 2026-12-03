@@ -52,8 +52,12 @@ type Chart struct {
 	YDomain chart.Domain // drawn values; Bar/Stacked include 0; Log10 positive only; Percent in [-1, 1]
 	HasY    bool         // false: no finite value to draw (message, no axes)
 	Series  []Series     // legend order (total, largest first); a heatmap's rows by Picks.Rows
-	Notes   []Note
-	Rows    RowCount
+	// Ys are the Y columns charted, in pick order; Breakdown is the
+	// breakdown column ("" without one). Titles names the axes by them.
+	Ys        []string
+	Breakdown string
+	Notes     []Note
+	Rows      RowCount
 
 	xType   string
 	loc     *time.Location
@@ -271,6 +275,14 @@ func newBuilder(t *Table, r Resolved, o Options) *builder {
 		},
 		xType: t.xcol.Type, loc: o.Loc, xFormat: o.format(t.xcol.Name), agg: r.Picks.Agg,
 		Rows: RowCount{Charted: t.n, Loaded: o.Loaded, Total: o.Total, Complete: o.Complete},
+	}
+
+	for _, y := range t.ycols {
+		b.c.Ys = append(b.c.Ys, y.Name)
+	}
+
+	if t.bi >= 0 {
+		b.c.Breakdown = t.bcol.Name
 	}
 
 	return b
@@ -1285,7 +1297,11 @@ func (t *Table) roomFor(m, ng int64) int64 {
 
 // bytes is the heap the chart keeps, from its slices' capacities.
 func (c *Chart) bytes() int64 {
-	n := int64(buildSlack)
+	n := int64(buildSlack) + int64(len(c.Breakdown))
+
+	for _, y := range c.Ys {
+		n += 16 + int64(len(y))
+	}
 
 	for _, g := range c.Groups {
 		n += 40 + int64(len(g.Label))

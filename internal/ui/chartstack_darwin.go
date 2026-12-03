@@ -61,7 +61,7 @@ func (p *ChartPane) stackHover(c *chartdata.Chart, l chartLayout, g int, pt appk
 			h.Bold = len(h.Rows)
 		}
 
-		h.Names, h.Rows, h.Series = append(h.Names, c.Series[s].Name), append(h.Rows, c.FormatAt(s, float64(g))), append(h.Series, s)
+		h.Names, h.Rows, h.Series = append(h.Names, l.seriesTitle(s)), append(h.Rows, c.FormatAt(s, float64(g))), append(h.Series, s)
 		if c.Scale == chartdata.Percent {
 			h.Shares = append(h.Shares, c.FormatShare(c.Share(s, g)))
 		}
