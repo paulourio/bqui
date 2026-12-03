@@ -37,6 +37,15 @@ type ServiceHealth struct {
 	Name   string
 	State  HealthState
 	Detail string
+	// OwnSegment marks a service the status bar shows in a segment of
+	// its own (Compose). The health indicator leaves it out, so the bar
+	// does not name one problem twice; the tooltip and popover list it.
+	OwnSegment bool
+}
+
+// issue reports whether svc counts against the health indicator.
+func (svc ServiceHealth) issue() bool {
+	return !svc.OwnSegment && (svc.State == HealthDegraded || svc.State == HealthError)
 }
 
 // HealthSnapshot aggregates all monitored services into one status bar summary.
@@ -46,11 +55,16 @@ type HealthSnapshot struct {
 
 // Overall returns the worst active state across all services: Error if any
 // service is in Error, Degraded if any is Degraded, otherwise OK. Disabled
-// optional services do not turn the overall indicator red or yellow.
+// optional services, and services with a segment of their own, do not
+// turn the overall indicator red or yellow.
 func (h HealthSnapshot) Overall() HealthState {
 	overall := HealthOK
 
 	for _, svc := range h.Services {
+		if svc.OwnSegment {
+			continue
+		}
+
 		switch svc.State {
 		case HealthError:
 			return HealthError
@@ -63,11 +77,12 @@ func (h HealthSnapshot) Overall() HealthState {
 	return overall
 }
 
-// IssueCount returns how many services are Degraded or in Error.
+// IssueCount returns how many services are Degraded or in Error, leaving
+// out services with a segment of their own.
 func (h HealthSnapshot) IssueCount() int {
 	n := 0
 	for _, svc := range h.Services {
-		if svc.State == HealthDegraded || svc.State == HealthError {
+		if svc.issue() {
 			n++
 		}
 	}
@@ -83,7 +98,11 @@ func (h HealthSnapshot) AccessibilityLabel() string {
 	}
 
 	if n == 1 {
-		return "Service health: 1 issue"
+		for _, svc := range h.Services {
+			if svc.issue() {
+				return "Service health: " + svc.Name + ", " + strings.ToLower(svc.State.Label())
+			}
+		}
 	}
 
 	return fmt.Sprintf("Service health: %d issues", n)
@@ -95,11 +114,20 @@ func (h HealthSnapshot) ToolTip() string {
 
 	b.WriteString("Service health")
 
-	if n := h.IssueCount(); n == 0 {
+	// "all OK" only when every listed service is: a service with its own
+	// segment is listed, but not counted.
+	segmented := false
+
+	for _, svc := range h.Services {
+		segmented = segmented || svc.OwnSegment && (svc.State == HealthDegraded || svc.State == HealthError)
+	}
+
+	switch n := h.IssueCount(); {
+	case n == 0 && !segmented:
 		b.WriteString(" — all OK")
-	} else if n == 1 {
+	case n == 1:
 		b.WriteString(" — 1 issue")
-	} else {
+	case n > 1:
 		fmt.Fprintf(&b, " — %d issues", n)
 	}
 
@@ -112,6 +140,10 @@ func (h HealthSnapshot) ToolTip() string {
 		if svc.Detail != "" {
 			b.WriteString(" — ")
 			b.WriteString(svc.Detail)
+		}
+
+		if svc.OwnSegment && svc.State != HealthOK && svc.State != HealthDisabled {
+			b.WriteString(" (see its status bar segment)")
 		}
 	}
 
@@ -186,26 +218,26 @@ func BQPLSHealth(state, detail string) ServiceHealth {
 // ComposeHealth summarizes Compose CLI readiness from its cached status.
 func ComposeHealth(disabled bool, fail, activeName string, runningCount int) ServiceHealth {
 	if disabled {
-		return ServiceHealth{Name: "Compose", State: HealthDisabled, Detail: "Disabled in settings"}
+		return ServiceHealth{Name: "Compose", OwnSegment: true, State: HealthDisabled, Detail: "Disabled in settings"}
 	}
 
 	if fail != "" {
-		return ServiceHealth{Name: "Compose", State: HealthError, Detail: trimHealthDetail(fail)}
+		return ServiceHealth{Name: "Compose", OwnSegment: true, State: HealthError, Detail: trimHealthDetail(fail)}
 	}
 
 	if runningCount > 0 {
 		if activeName != "" {
-			return ServiceHealth{Name: "Compose", State: HealthOK, Detail: activeName + " running"}
+			return ServiceHealth{Name: "Compose", OwnSegment: true, State: HealthOK, Detail: activeName + " running"}
 		}
 
-		return ServiceHealth{Name: "Compose", State: HealthOK, Detail: fmt.Sprintf("%d agent running", runningCount)}
+		return ServiceHealth{Name: "Compose", OwnSegment: true, State: HealthOK, Detail: fmt.Sprintf("%d agent running", runningCount)}
 	}
 
 	if activeName != "" {
-		return ServiceHealth{Name: "Compose", State: HealthOK, Detail: activeName + " ready"}
+		return ServiceHealth{Name: "Compose", OwnSegment: true, State: HealthOK, Detail: activeName + " ready"}
 	}
 
-	return ServiceHealth{Name: "Compose", State: HealthDegraded, Detail: "No agent CLI detected"}
+	return ServiceHealth{Name: "Compose", OwnSegment: true, State: HealthDegraded, Detail: "No agent CLI detected"}
 }
 
 // AutocompleteHealth summarizes inline completion (bqpls + optional Kiro backend).
@@ -243,4 +275,26 @@ func AutocompleteHealth(bqplsOK bool, kiroState, kiroDetail string) ServiceHealt
 	default:
 		return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls ready"}
 	}
+}
+
+// ShortLabel is the status bar text next to the health indicator: "" when
+// every service is fine, the service's name for one issue ("Autocomplete"),
+// and "N issues" for more. The tooltip and the popover give the details.
+func (h HealthSnapshot) ShortLabel() string {
+	n := h.IssueCount()
+	if n == 0 {
+		return ""
+	}
+
+	if n > 1 {
+		return fmt.Sprintf("%d issues", n)
+	}
+
+	for _, svc := range h.Services {
+		if svc.issue() {
+			return svc.Name
+		}
+	}
+
+	return "1 issue"
 }

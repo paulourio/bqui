@@ -39,7 +39,7 @@ func (s *Shell) ResetLayout() {
 	s.Workspace.ChartPicks().Reset()
 
 	if err := s.State.ResetInterface(open); err != nil {
-		s.status("✕ Reset failed: " + err.Error())
+		s.fail("Reset failed", err)
 
 		return
 	}

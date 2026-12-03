@@ -57,7 +57,9 @@ type uiFontResult struct {
 	Base, Big, Themed, Refused, Back uiFontSizes
 	Shot                             string
 	ShotOK                           bool
-	Err                              string
+	// The status bar at 900 pt with the health indicator's text showing.
+	NarrowHealth []string // what is wrong ("" none)
+	Err          string
 }
 
 // uiFontFlow sets [ui.appearance] font_size in the user file and has the
@@ -126,6 +128,8 @@ func uiFontFlow(s *ui.Shell, dir string) uiFontResult {
 			r.Shot += ": " + err.Error()
 		}
 	})
+
+	r.NarrowHealth = narrowHealthLabel(s)
 
 	// A theme's own sizes win; the zoom still adds to them.
 	onMain(func() {
@@ -293,6 +297,8 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 	rep.check("ui-font-size-round-trip", same, "back at the default: %+v (was %+v)", k, b)
 
 	rep.check("ui-font-size-screenshot", r.ShotOK, "%s", r.Shot)
+	rep.check("ui-font-size-narrow-health", len(r.NarrowHealth) == 0,
+		"at 900 pt and %d pt, the health indicator's text fits the status bar: %s", uiFontBig, strings.Join(r.NarrowHealth, "; "))
 
 	uiFontDrawnCheck(rep, b, g, k, ratio)
 }
@@ -326,4 +332,53 @@ func uiFontDrawnCheck(rep *Report, b, g, k uiFontSizes, ratio float64) {
 	}
 
 	rep.check("ui-font-size-drawn", ok, "%s (×%.3f)", strings.Join(text, ", "), ratio)
+}
+
+// narrowHealthLabel narrows the window to 900 pt, shows a service issue
+// in the health indicator, and lists what does not fit: the indicator
+// truncated or outside the bar, or the bar's message over the segments.
+// It restores the window and the real health.
+func narrowHealthLabel(s *ui.Shell) []string {
+	var (
+		errs  []string
+		frame appkit.Rect
+	)
+
+	onMain(func() {
+		frame = objc.Send[appkit.Rect](s.Window, "frame")
+		appkit.WindowResize(s.Window, layoutNarrowWidth, layoutNarrowHeight)
+		s.ShowHealthSnapshot(app.HealthSnapshot{Services: []app.ServiceHealth{
+			{Name: "BigQuery", State: app.HealthOK},
+			{Name: "Autocomplete", State: app.HealthDegraded, Detail: "Kiro login expired"},
+		}})
+		layoutWindow(s.Window)
+	})
+	pumpMainLoop()
+
+	onMain(func() {
+		btn := s.HealthButton()
+		f := appkit.ViewFrameIn(btn, objc.Nil)
+		bar := appkit.ViewFrameIn(s.Bar.View, objc.Nil)
+		fit := objc.Send[appkit.Size](btn, "fittingSize")
+
+		if title := objc.GoString(objc.Msg(btn, "title")); title != "Autocomplete" {
+			errs = append(errs, fmt.Sprintf("indicator text %q, want \"Autocomplete\"", title))
+		}
+
+		if f.Size.Width+0.5 < fit.Width {
+			errs = append(errs, fmt.Sprintf("indicator %.1f pt wide, needs %.1f", f.Size.Width, fit.Width))
+		}
+
+		if f.Origin.X < bar.Origin.X || f.Origin.X+f.Size.Width > bar.Origin.X+bar.Size.Width+0.5 {
+			errs = append(errs, fmt.Sprintf("indicator %+v outside the bar %+v", f, bar))
+		}
+
+		errs = append(errs, checkStatusBar(s)...)
+
+		s.ShowHealthSnapshot(s.HealthSnapshot())
+		objc.Msg(s.Window, "setFrame:display:", frame, true)
+		layoutWindow(s.Window)
+	})
+
+	return errs
 }

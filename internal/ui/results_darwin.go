@@ -52,6 +52,8 @@ type ResultsPane struct {
 	// Notify shows an app message, such as why a copy was refused (nil:
 	// dropped).
 	Notify func(string)
+	// Fail shows an error: what failed and why (nil: Notify with both).
+	Fail func(what string, err error)
 	// ExportAs gives the title and action of the Export as button at the
 	// end of the status line (nil: no button, as in the preview pane).
 	ExportAs func() (title string, run func())

@@ -94,7 +94,7 @@ func (p *ResultsPane) probeDone(run *app.Run, res app.TableProbe, err error) {
 	if err != nil {
 		if p.sort.waiting && p.sort.server {
 			p.sort.waiting = false
-			p.notify("Could not read the result table's size: " + err.Error())
+			p.fail("Could not read the result table's size", err)
 			p.setStatus()
 		}
 
@@ -120,7 +120,7 @@ func (p *ResultsPane) startServerSort(key results.SortKey) {
 	req, err := p.Server.ResortBase()
 	if err != nil {
 		p.sort.waiting = false
-		p.notify("Could not sort on the server: " + err.Error())
+		p.fail("Could not sort on the server", err)
 
 		return
 	}
@@ -249,7 +249,7 @@ func (p *ResultsPane) resortFailed(err error) {
 		p.sort.probe.known, p.sort.probe.res = true, app.TableProbe{Gone: true}
 		p.notify(app.ReasonExpired)
 	default:
-		p.notify("Could not sort on the server: " + err.Error())
+		p.fail("Could not sort on the server", err)
 	}
 
 	p.setStatus()

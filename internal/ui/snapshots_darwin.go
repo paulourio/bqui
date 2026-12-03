@@ -95,7 +95,7 @@ func (s *Shell) restoreSnapshotText(doc string, e app.SnapshotEntry, text string
 	case errors.Is(err, store.ErrSnapshotGone):
 		s.status("That snapshot is no longer kept.")
 	case err != nil:
-		s.status("✕ Could not restore the snapshot: " + err.Error())
+		s.fail("Could not restore the snapshot", err)
 	case store.SameSnapshotText(text, s.Workspace.Tab().SQL):
 		s.status("The query already has this text.")
 	default:

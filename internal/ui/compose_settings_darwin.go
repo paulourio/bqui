@@ -14,8 +14,12 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// userFileDisabledText says why a setting cannot be saved: the user
+// turned the user file off. It is a warning, not an error.
+const userFileDisabledText = "the bqlang user file is disabled (" + bqconfig.UserConfigEnv + ")"
+
 // errUserFileDisabled: settings cannot be saved without a user file.
-var errUserFileDisabled = errors.New("the bqlang user file is disabled (" + bqconfig.UserConfigEnv + ")")
+var errUserFileDisabled = errors.New(userFileDisabledText)
 
 // composeOffText is what an open box shows when Compose is turned off.
 const composeOffText = string(compose.ErrOff)
@@ -51,8 +55,11 @@ func (s *Shell) setComposeKeys(keys []app.UserKey) error {
 
 // SetComposeAgent sets the agent setting (Query ▸ Compose Agent).
 func (s *Shell) SetComposeAgent(value string) {
-	if err := s.setComposeKeys([]app.UserKey{{Name: "agent", Value: value}}); err != nil {
-		s.warn("Compose agent: " + err.Error())
+	switch err := s.setComposeKeys([]app.UserKey{{Name: "agent", Value: value}}); {
+	case errors.Is(err, errUserFileDisabled):
+		s.warn("Compose agent: " + userFileDisabledText)
+	case err != nil:
+		s.fail("Could not set the Compose agent", err)
 	}
 }
 

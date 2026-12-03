@@ -178,14 +178,14 @@ func (s *Shell) runExport(src app.ExportSource, path string, f export.Format, op
 		case errors.Is(p.Err, app.ErrResultsClosed):
 			s.exportCancel = nil
 			s.syncControls()
-			s.status("✕ Export failed: the results were discarded; run the query again.")
+			s.failText("Export failed: the results were discarded; run the query again.")
 		case errors.Is(p.Err, app.ErrNoColumns):
 			s.exportCancel = nil
 			s.status("Nothing to export: the table has no columns.")
 		case p.Err != nil:
 			s.exportCancel = nil
 			s.syncControls()
-			s.status("✕ Export failed: " + p.Err.Error())
+			s.fail("Export failed", p.Err)
 		default:
 			s.exportCancel = nil
 			s.syncControls()

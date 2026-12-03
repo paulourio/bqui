@@ -130,6 +130,9 @@ type Shell struct {
 
 	costWatch       app.CostWatcher
 	lastCostDisplay app.CostDisplay
+	// configErr is the bqlang config error the window last showed ("":
+	// none), so coming to the front does not show it again.
+	configErr string
 
 	// id names the window in the saved layout; layout is its part of it.
 	id     string
@@ -140,6 +143,10 @@ type Shell struct {
 	closing, closed bool
 	workbooksStale  bool   // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
 	slotErr         string // the Open Query listing error last shown ("" after a good read)
+
+	// closePending is set while shouldClose waits for the editor and the
+	// save, so a second close does not skip them.
+	closePending bool
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
@@ -284,7 +291,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.runPanes = newRunPanes(runPanesOptions{
-		Post: s.main, Notify: s.notify, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
+		Post: s.main, Notify: s.notify, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
 			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
@@ -338,6 +345,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.fitSidebarMin()
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
+	// An autosave (on the timer goroutine) clears the edited dot.
+	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
 	appkit.SetWindowCloseHandlers(s.Window, appkit.WindowCloseHandlers{ShouldClose: s.shouldClose, WillClose: s.willClose})
 	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))
@@ -653,10 +662,17 @@ func (s *Shell) applyUserSettings() {
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
-		s.warn("bqlang config: " + err.Error())
+		// As a run shows it, once per error: this runs every time the app
+		// comes to the front, and the banner may have been dismissed.
+		if err.Error() != s.configErr {
+			s.configErr = err.Error()
+			s.problem(configProblem(err))
+		}
 
 		return
 	}
+
+	s.configErr = ""
 
 	opts, warnings := app.EditorOptions(cfg.UI)
 	_, sizeWarnings := app.UIFontSize(cfg.UI) // App applies the size
@@ -992,7 +1008,7 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 
 		s.main(func() {
 			if err != nil {
-				s.status("Cancel failed: " + err.Error())
+				s.fail("Cancel failed", err)
 			}
 
 			s.History.Reload()
@@ -1077,6 +1093,10 @@ func (s *Shell) applyCostDisplay(d app.CostDisplay) {
 
 // ApplyCost feeds a DocCost through the window's cost watcher (tests/smoke).
 func (s *Shell) ApplyCost(c app.DocCost) { s.onCost(c) }
+
+// LastCost is the last cost report the window took, with its SQL errors
+// (smoke checks).
+func (s *Shell) LastCost() app.DocCost { return s.lastCost }
 
 // ApplyPartitionFilter feeds BQP001 diagnostics through the cost watcher (tests/smoke).
 func (s *Shell) ApplyPartitionFilter(uri string, messages []string) {

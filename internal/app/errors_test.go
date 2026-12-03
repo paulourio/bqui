@@ -1,9 +1,16 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -113,5 +120,83 @@ func TestExplainPosAndObject(t *testing.T) {
 		if p.Pos != c.pos || p.Object != c.obj {
 			t.Errorf("%q: Pos %+v Object %+v", c.msg, p.Pos, p.Object)
 		}
+	}
+}
+
+// ExplainFailure keeps the error's type: a wrapped BigQuery error keeps
+// its specific title, with the context in front, and an unrecognised one
+// reads like the "what: err" line it replaces.
+func TestExplainFailure(t *testing.T) {
+	plain := errors.New("disk full")
+	if got, want := ExplainFailure("Export failed", plain).Summary(),
+		Explain(errors.New("Export failed: disk full")).Summary(); got != want || got != "Export failed: disk full" {
+		t.Errorf("plain: Summary = %q, want %q", got, want)
+	}
+
+	syntax := fmt.Errorf("rerun: %w", &bq.QueryError{Reason: "invalidQuery", Message: "Syntax error: Unexpected end of script at [1:7]"})
+	if p := ExplainFailure("Run Again", syntax); p.Title != "Run Again: Syntax error" || p.Pos != (SQLPos{Line: 1, Column: 7}) {
+		t.Errorf("wrapped QueryError: %+v", p)
+	}
+
+	timeout := fmt.Errorf("preview: %w", ErrPreviewTimeout)
+	if p := ExplainFailure("Preview", timeout); !p.Warning || !strings.HasPrefix(p.Title, "Preview: The view's query") {
+		t.Errorf("timeout: %+v", p)
+	}
+
+	denied := errors.New("googleapi: Error 403: Access Denied: Table x: denied, accessDenied")
+	if got, want := ExplainFailure("", denied), Explain(denied); got != want {
+		t.Errorf("no context: %+v, want %+v", got, want)
+	}
+
+	if p := ExplainFailure("Open in Editor: no query library", nil); p != (Problem{Title: "Open in Editor: no query library"}) {
+		t.Errorf("nil err: %+v", p)
+	}
+}
+
+// A local file the app may not write is not a BigQuery permission
+// problem: no billing project hint. A timeout says so.
+func TestExplainLocalErrors(t *testing.T) {
+	denied := &fs.PathError{Op: "open", Path: "/Users/x/bqlang/keybindings.json", Err: fs.ErrPermission}
+
+	p := ExplainFailure("Could not create the keyboard shortcuts file", denied)
+	if p.Title != "Could not create the keyboard shortcuts file: Permission denied" ||
+		p.Hint == permissionHint || p.Hint == "" || !strings.Contains(p.Detail, "keybindings.json") {
+		t.Errorf("file permission: %+v", p)
+	}
+
+	gone := &fs.PathError{Op: "open", Path: "/Users/x/q.sql", Err: fs.ErrNotExist}
+	if p := Explain(gone); p.Title != "File not found" || p.Hint != "" {
+		t.Errorf("missing file: %+v", p)
+	}
+
+	late := fmt.Errorf("cancel job_1: %w", context.DeadlineExceeded)
+	if p := ExplainFailure("Cancel failed", late); p.Title != "Cancel failed: Timed out" || !strings.Contains(p.Detail, "cancel job_1") {
+		t.Errorf("timeout: %+v", p)
+	}
+
+	// A rename is a file operation too.
+	moved := &os.LinkError{Op: "rename", Old: "/a/q.sql", New: "/b/q.sql", Err: fs.ErrPermission}
+	if p := Explain(moved); p.Title != "Permission denied" || p.Hint != filePermissionHint {
+		t.Errorf("rename: %+v", p)
+	}
+
+	// EPERM from a connect (a firewall or content filter) and a missing
+	// executable are not file problems.
+	dial := &url.Error{Op: "Post", URL: "https://bigquery.googleapis.com/", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EPERM),
+	}}
+	if p := ExplainFailure("Run", dial); p.Hint == filePermissionHint || p.Title == "Run: Permission denied" {
+		t.Errorf("connect EPERM: %+v", p)
+	}
+
+	noCLI := &exec.Error{Name: "/opt/kiro/bin/kiro-cli", Err: fs.ErrNotExist}
+	if p := Explain(noCLI); p.Title == "File not found" {
+		t.Errorf("missing executable: %+v", p)
+	}
+
+	// BigQuery's own "permission" messages keep their hint.
+	bqDenied := errors.New("googleapi: Error 403: Access Denied: Table x: User does not have permission, accessDenied")
+	if p := Explain(bqDenied); p.Title != "Permission denied" || p.Hint != permissionHint {
+		t.Errorf("BigQuery permission: %+v", p)
 	}
 }

@@ -53,7 +53,7 @@ func (s *Shell) RunJobAgain(ref bq.JobRef, sql string) {
 
 	sql, err := app.CheckRunSQL(sql)
 	if err != nil {
-		s.status("✕ " + runAgainTitle + ": " + err.Error())
+		s.fail(runAgainTitle, err)
 
 		return
 	}
@@ -131,7 +131,7 @@ func (s *Shell) placeRunAgain(gen int, doc string, ref bq.JobRef, sql string) {
 // it.
 func (s *Shell) runFoundAgain(ref bq.JobRef, sql string, res store.FindResult, err error) {
 	if err != nil {
-		s.status("✕ " + runAgainTitle + ": " + err.Error())
+		s.fail(runAgainTitle, err)
 
 		return
 	}
@@ -167,7 +167,7 @@ func (s *Shell) runFoundAgain(ref bq.JobRef, sql string, res store.FindResult, e
 	q, err := s.Workspace.NewRunQuery(ref.JobID, sql, time.Now())
 	if err != nil {
 		s.Workbooks.rebuild()
-		s.status("✕ " + runAgainTitle + ": " + err.Error())
+		s.fail(runAgainTitle, err)
 
 		return
 	}

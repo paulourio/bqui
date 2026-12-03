@@ -84,7 +84,7 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 	app.ApplyPreferences(s.settings.Prefs, &req)
 
 	if err := s.applyConfigOf(&req, path); err != nil {
-		s.problem(app.Problem{Title: "Could not apply the bqlang settings", Detail: err.Error(), Warning: true})
+		s.problem(configProblem(err))
 
 		return nil
 	}
@@ -311,3 +311,11 @@ func (s *Shell) PreferencesField(i int) objc.ID {
 
 	return s.prefs.fields[i]
 }
+
+// configProblem explains a .bqlang/config.toml that could not be read:
+// the run, the inspector and the user settings show it alike.
+func configProblem(err error) app.Problem {
+	return app.Problem{Title: configProblemTitle, Detail: err.Error(), Warning: true}
+}
+
+const configProblemTitle = "Could not apply the bqlang settings"

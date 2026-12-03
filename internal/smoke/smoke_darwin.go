@@ -195,7 +195,7 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 	structuralChecks(s, rep)
 
 	ax := appkit.AXTree(s.Window)
-	accessibilityChecks(ax, rep)
+	accessibilityChecks(ax, rep, appkit.IsVisible(s.Cost))
 
 	if err := writeJSON(filepath.Join(dir, "ax.json"), ax); err != nil {
 		return err
@@ -1522,7 +1522,7 @@ func editorChecks(s *ui.Shell, rep *Report, ready bool, boot time.Duration, self
 	rep.check("editor-console", len(consoleErrs) == 0, "%d console errors; first: %q", len(consoleErrs), first)
 }
 
-func accessibilityChecks(ax *appkit.AXNode, rep *Report) {
+func accessibilityChecks(ax *appkit.AXNode, rep *Report, costShown bool) {
 	for _, role := range []string{"AXOutline", "AXSplitGroup", "AXToolbar"} {
 		found := ax.Find(func(n *appkit.AXNode) bool { return n.Role == role }) != nil
 		rep.check("ax-"+role, found, "role %s present: %v", role, found)
@@ -1536,14 +1536,15 @@ func accessibilityChecks(ax *appkit.AXNode, rep *Report) {
 	rep.check("ax-editor-host", inner != nil, "editor web view host present: %v", inner != nil)
 
 	// The status bar is a labelled group. Its message is hidden while
-	// empty; statusbar-message checks what VoiceOver reads from it.
+	// empty; statusbar-message checks what VoiceOver reads from it. The
+	// cost estimate is there exactly while it shows (hidden without one).
 	bar := ax.Find(func(n *appkit.AXNode) bool { return n.Identifier == "statusbar" })
 	cost := bar != nil && bar.Find(func(n *appkit.AXNode) bool { return n.Role == "AXStaticText" && n.Label == "Cost estimate" }) != nil
 	billing := bar != nil && bar.Find(func(n *appkit.AXNode) bool {
 		return (n.Role == "AXPopUpButton" || n.Role == "AXMenuButton") && n.Label == "Billing project"
 	}) != nil
-	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar" && cost && billing,
-		"status bar group %+v, cost estimate %v, billing project %v", bar, cost, billing)
+	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar" && cost == costShown && billing,
+		"status bar group %+v, cost estimate %v (shown %v), billing project %v", bar, cost, costShown, billing)
 }
 
 // screenshots captures the window per appearance. The WindowServer capture

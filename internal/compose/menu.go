@@ -73,13 +73,23 @@ func (s *Service) Health() HealthInfo {
 	}
 }
 
-// StatusMenu is the status bar's Compose segment: its title, such as
-// "✦ Kiro · Claude Haiku 4.5", and its menu: the models of the agent in
-// use, the agent choices, Stop Agents Now and Compose Settings. It reads
-// only what bqui already knows, so it never blocks: the models are those
-// the agent's last session offered, and an "auto" agent is the one the
-// last box used.
-func (s *Service) StatusMenu() (string, []MenuItem) {
+// StatusMenu is the status bar's Compose segment.
+type StatusMenu struct {
+	// Title is what the segment shows, such as "✦ Kiro · Claude Haiku
+	// 4.5", or "✕ Compose" while the agent cannot start (display only).
+	Title string
+	// Blocked says why the agent cannot start ("" when it can).
+	Blocked string
+	// Items is the menu: the models of the agent in use, the agent
+	// choices, Stop Agents Now and Compose Settings.
+	Items []MenuItem
+}
+
+// StatusMenu returns the status bar's Compose segment. It reads only what
+// bqui already knows, so it never blocks: the models are those the
+// agent's last session offered, and an "auto" agent is the one the last
+// box used.
+func (s *Service) StatusMenu() StatusMenu {
 	s.mu.Lock()
 	set := s.settings
 	key := set.Agent
@@ -100,8 +110,13 @@ func (s *Service) StatusMenu() (string, []MenuItem) {
 
 	// ✕ while the agent's CLI could not start (not logged in, not found,
 	// broken); the menu's first line says why.
-	icon := "✦ "
+	var blocked string
 	if fail != "" && set.Agent != AgentOff {
+		blocked = fail
+	}
+
+	icon := "✦ "
+	if blocked != "" {
 		icon = "✕ "
 	}
 
@@ -109,8 +124,8 @@ func (s *Service) StatusMenu() (string, []MenuItem) {
 
 	var items []MenuItem
 
-	if icon == "✕ " {
-		items = append(items, MenuItem{Title: fail}, MenuItem{Separator: true})
+	if blocked != "" {
+		items = append(items, MenuItem{Title: blocked}, MenuItem{Separator: true})
 	}
 
 	switch {
@@ -159,11 +174,11 @@ func (s *Service) StatusMenu() (string, []MenuItem) {
 		items = append(items, MenuItem{Title: c.Title, Action: MenuAgent, Value: c.Value, Checked: c.Value == set.Agent, Enabled: true})
 	}
 
-	return title, append(items,
+	return StatusMenu{Title: title, Blocked: blocked, Items: append(items,
 		MenuItem{Separator: true},
 		MenuItem{Title: "Stop Agents Now", Action: MenuStop, Enabled: s.Running()},
 		MenuItem{Title: "Compose Settings…", Action: MenuSettings, Enabled: true},
-	)
+	)}
 }
 
 // modelName is the agent's name for model id, or the id itself.

@@ -131,6 +131,7 @@ func (w *CostWatcher) OnPartitionFilter(uri string, messages []string) (CostDisp
 }
 
 // Display renders the current status-bar text, tooltip and warning flags.
+// Text is "" when there is no estimate and nothing to warn about.
 func (w *CostWatcher) Display() CostDisplay {
 	est := ""
 	if w.hasCost {
@@ -141,10 +142,6 @@ func (w *CostWatcher) Display() CostDisplay {
 	missingPart := len(partErrs) > 0
 
 	if !w.jumpActive && !missingPart {
-		if est == "" {
-			est = "—"
-		}
-
 		return CostDisplay{
 			Text:    est,
 			ToolTip: "Estimated bytes processed (bqpls dry run)",

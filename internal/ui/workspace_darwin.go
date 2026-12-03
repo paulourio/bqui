@@ -136,23 +136,26 @@ func (s *Shell) syncDocPath() {
 	}
 }
 
+// updateTitle syncs the window with the open document: read-only state,
+// the editor's path, the title and the sidebar selection.
 func (s *Shell) updateTitle() {
 	s.syncReadOnly()
 	s.syncDocPath()
-
-	edited := s.Workspace.Dirty() && s.Workspace.Tab().File != ""
-	group, name := s.Workspace.Heading()
-	if group == "" {
-		group = AppName
-	}
-
-	appkit.SetWindowDocument(s.Window, group, name, edited)
+	s.showTitle()
 
 	if s.Workbooks != nil {
 		s.Workbooks.selectCurrent()
 	}
 
 	s.syncControls()
+}
+
+// showTitle sets the window's title (the query), subtitle (its workbook)
+// and edited dot from the open document; cheap enough to call after every
+// autosave.
+func (s *Shell) showTitle() {
+	d := s.Workspace.DocTitle()
+	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited)
 }
 
 // keepChanges asks before replacing edited text; false cancels.
@@ -165,7 +168,7 @@ func (s *Shell) keepChanges() bool {
 
 	// Library queries autosave: switching away just saves.
 	if _, ok := s.Workspace.CurrentQuery(); ok {
-		return s.saved(s.Workspace.Save())
+		return s.saved(t.File, s.Workspace.Save())
 	}
 
 	if t.File == "" {
@@ -205,7 +208,7 @@ func (s *Shell) OpenQuery(path string) {
 	}
 
 	if _, err := s.Workspace.Open(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -219,12 +222,20 @@ func (s *Shell) OpenQuery(path string) {
 // SaveQuery saves to the linked file, or asks for a file; false if the
 // save did not happen.
 func (s *Shell) SaveQuery() bool {
+	// A job document is read-only and has no file: Save copies it into a
+	// workbook, as File ▸ Save Job SQL to Workbook does.
+	if _, ok := s.Workspace.JobDoc(); ok {
+		return s.SaveJobDocToWorkbook()
+	}
+
+	path := s.Workspace.Tab().File
+
 	err := s.Workspace.Save()
 	if errors.Is(err, app.ErrNoFile) {
 		return s.SaveQueryAs()
 	}
 
-	if !s.saved(err) {
+	if !s.saved(path, err) {
 		return false
 	}
 
@@ -238,8 +249,13 @@ func (s *Shell) SaveQuery() bool {
 	return true
 }
 
-// SaveQueryAs asks for a file name in the saved-queries folder.
+// SaveQueryAs asks for a file name in the saved-queries folder. A job
+// document goes to a workbook instead (see SaveQuery).
 func (s *Shell) SaveQueryAs() bool {
+	if _, ok := s.Workspace.JobDoc(); ok {
+		return s.SaveJobDocToWorkbook()
+	}
+
 	name := store.QueryFileName(s.Workspace.Tab().Title)
 	if s.Workspace.Tab().File == "" {
 		name = "query.sql"
@@ -257,7 +273,7 @@ func (s *Shell) SaveQueryAs() bool {
 // this directly; menus go through the save panel). A path in the library
 // adds a query there, which the other windows on it then list too.
 func (s *Shell) SaveQueryTo(path string) bool {
-	if !s.saved(s.Workspace.SaveAs(path, "", s.BillingProject())) {
+	if !s.saved(path, s.Workspace.SaveAs(path, "", s.BillingProject())) {
 		return false
 	}
 
@@ -270,15 +286,17 @@ func (s *Shell) SaveQueryTo(path string) bool {
 	return true
 }
 
-func (s *Shell) saved(err error) bool {
+// saved reports a save of path: the error, or the title and the file it
+// wrote.
+func (s *Shell) saved(path string, err error) bool {
 	if err != nil {
-		s.status("✕ Save failed: " + err.Error())
+		s.fail("Save failed", err)
 
 		return false
 	}
 
 	s.updateTitle()
-	s.status("Saved " + filepath.Base(s.Workspace.Tab().File) + ".")
+	s.status("Saved " + filepath.Base(path) + ".")
 
 	if s.sideTabs.Selected() == SidebarWorkbooks {
 		s.Workbooks.rebuild()

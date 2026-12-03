@@ -261,6 +261,6 @@ func configChecks(rep *Report, r configResult) {
 
 	f := r.Refused
 	rep.check("config-error-banner", !f.Started && f.Banner && f.Title == "Could not apply the bqlang settings" &&
-		strings.Contains(f.Detail, "toml") && f.Bar.Level == app.StatusError,
+		strings.Contains(f.Detail, "toml") && f.Bar.Level == app.StatusWarning, // the banner is orange too
 		"run started %v; banner %v %q %q; bar %+v", f.Started, f.Banner, f.Title, f.Detail, f.Bar)
 }

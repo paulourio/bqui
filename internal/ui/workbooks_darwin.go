@@ -661,7 +661,7 @@ func (s *Shell) OpenLibraryQuery(path string) {
 	}
 
 	if _, err := s.Workspace.Switch(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -695,7 +695,7 @@ func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
 // reports whether it did. The query is Untitled-N when name is "", else
 // name, with -2, -3, … when taken (Workspace.NewNamedQuery, which removes
 // a file it cannot open). It leaves the sidebar to the caller. A failure
-// shows in the status bar as "✕ " + what + the error.
+// shows as an error, with what ("" for none) as its context.
 func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	lib := s.Workspace.Library()
 	if lib == nil {
@@ -705,7 +705,7 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	if workbook == "" {
 		w, err := lib.CreateWorkbook("", time.Now())
 		if err != nil {
-			s.status("✕ " + what + err.Error())
+			s.fail(what, err)
 
 			return false
 		}
@@ -721,7 +721,7 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	}
 
 	if err != nil {
-		s.status("✕ " + what + err.Error())
+		s.fail(what, err)
 
 		return false
 	}
@@ -745,7 +745,7 @@ func (s *Shell) NewWorkbook() {
 
 	w, err := lib.CreateWorkbook("", time.Now())
 	if err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -767,7 +767,7 @@ func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 
 	nw, err := s.Workspace.Library().RenameWorkbook(w.Name, name)
 	if err != nil {
-		s.status("✕ " + renameError(err))
+		s.failText(renameError(err))
 
 		return
 	}
@@ -799,7 +799,7 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 
 	nq, err := s.Workspace.Library().MoveQuery(q, workbook, name)
 	if err != nil {
-		s.status("✕ " + renameError(err))
+		s.failText(renameError(err))
 
 		return
 	}
@@ -814,7 +814,7 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 func (s *Shell) DuplicateQuery(q store.Query) {
 	nq, err := s.Workspace.Library().DuplicateQuery(q)
 	if err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -828,7 +828,7 @@ func (s *Shell) DuplicateQuery(q store.Query) {
 // another one in its workbook (or a new one).
 func (s *Shell) TrashQuery(q store.Query) {
 	if err := appkit.Trash(q.Path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -868,7 +868,7 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 	}
 
 	if err := appkit.Trash(w.Path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -920,7 +920,7 @@ func (s *Shell) openAfterRemoval(workbook string) {
 // openWithoutSaving opens a query when the open file no longer exists.
 func (s *Shell) openWithoutSaving(path string) {
 	if _, err := s.Workspace.Open(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -1002,7 +1002,7 @@ func (s *Shell) CopyQueryContents(path string) {
 	copyText := func() {
 		sql, err := s.Workspace.QueryText(path)
 		if err != nil {
-			s.status("✕ " + err.Error())
+			s.fail("", err)
 
 			return
 		}

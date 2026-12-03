@@ -23,7 +23,7 @@ func (s *Shell) OpenUserConfig() {
 	}
 
 	if err := app.EnsureUserConfig(path); err != nil {
-		s.status(err.Error())
+		s.fail("Could not create the bqlang user file", err)
 
 		return
 	}
@@ -44,7 +44,7 @@ func (s *Shell) OpenKeybindings() {
 	}
 
 	if err := app.EnsureKeybindings(path); err != nil {
-		s.warn(err.Error())
+		s.fail("Could not create the keyboard shortcuts file", err)
 
 		return
 	}

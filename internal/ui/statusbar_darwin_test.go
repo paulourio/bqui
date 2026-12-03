@@ -91,8 +91,15 @@ func TestShellStatusRouting(t *testing.T) {
 			t.Errorf("window root children %v, want the outer split %v", kids, s.Split)
 		}
 
+		// The "✕ " prefix no longer marks an error: status is info only.
+		s.status("✕ x")
+
+		if m := s.Message(); m.Level != app.StatusInfo || s.Results.Banner.Visible() {
+			t.Errorf("status(\"✕ x\") shows %+v, banner %v; want info and no banner", m, s.Results.Banner.Visible())
+		}
+
 		s.progress("Exporting a.csv…")
-		s.status("✕ Export failed: disk full")
+		s.fail("Export failed", errors.New("disk full"))
 
 		if !s.Results.Banner.Visible() {
 			t.Error("an app error did not open the results banner")
@@ -150,7 +157,7 @@ func TestShellProblemKeepsRunBanner(t *testing.T) {
 			t.Fatalf("the failed run shows no banner (state %v)", r.Snapshot().State)
 		}
 
-		s.status("✕ Not a project ID: “x y”.")
+		s.failText("Not a project ID: “x y”.")
 		s.status("Layout reset.")
 
 		got, _, _ := s.Results.Banner.Text()

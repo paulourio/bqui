@@ -32,7 +32,7 @@ func TestStatusMenu(t *testing.T) {
 	svc, _ := fakeService(t, "local", fakeacp.Script{}, "")
 
 	// Before any box: no model to show yet.
-	title, items := svc.StatusMenu()
+	title, items := titleItems(svc.StatusMenu())
 	if got := strings.Join(menuTitles(items), "|"); title != "✦ local" ||
 		got != "local model|✓The agent's default|Other models show after the first Compose|---|Agent|Automatic|Kiro|Antigravity|✓local|Off|---|Stop Agents Now|Compose Settings…" {
 		t.Errorf("before: %q %q", title, got)
@@ -45,7 +45,7 @@ func TestStatusMenu(t *testing.T) {
 	defer box.Close()
 
 	// After: the models the session offered, the one in use checked.
-	title, items = svc.StatusMenu()
+	title, items = titleItems(svc.StatusMenu())
 	if got := strings.Join(menuTitles(items[:3]), "|"); title != "✦ local · Big 1" || got != "local model|✓Big 1|Small 1" {
 		t.Errorf("after: %q %q", title, got)
 	}
@@ -65,14 +65,14 @@ func TestStatusMenu(t *testing.T) {
 	set.Agents["local"] = a
 	svc.Configure(set, "")
 
-	if title, _ = svc.StatusMenu(); title != "✦ local · Small 1" {
+	if title, _ = titleItems(svc.StatusMenu()); title != "✦ local · Small 1" {
 		t.Errorf("configured: %q", title)
 	}
 
 	set.Agent = AgentOff
 	svc.Configure(set, "")
 
-	if title, items = svc.StatusMenu(); title != "✦ Compose off" || items[0].Title != "Agent" {
+	if title, items = titleItems(svc.StatusMenu()); title != "✦ Compose off" || items[0].Title != "Agent" {
 		t.Errorf("off: %q %q", title, menuTitles(items))
 	}
 }
@@ -86,7 +86,12 @@ func TestStatusMenuFailure(t *testing.T) {
 		t.Fatal("open succeeded")
 	}
 
-	title, items := svc.StatusMenu()
+	m := svc.StatusMenu()
+	if m.Blocked != "local isn't logged in" {
+		t.Errorf("blocked %q, want the reason", m.Blocked)
+	}
+
+	title, items := titleItems(m)
 	if title != "✕ local" || items[0].Title != "local isn't logged in" || items[0].Enabled || !items[1].Separator {
 		t.Errorf("failed: %q %q", title, menuTitles(items))
 	}
@@ -102,10 +107,17 @@ func TestStatusMenuFailure(t *testing.T) {
 	}
 	defer box.Close()
 
-	if title, items = svc.StatusMenu(); title != "✦ local · Big 1" || items[0].Title != "local model" {
+	if title, items = titleItems(svc.StatusMenu()); title != "✦ local · Big 1" || items[0].Title != "local model" {
 		t.Errorf("after login: %q %q", title, menuTitles(items))
 	}
+
+	if b := svc.StatusMenu().Blocked; b != "" {
+		t.Errorf("after login: blocked %q", b)
+	}
 }
+
+// titleItems is a status menu's title and items.
+func titleItems(m StatusMenu) (string, []MenuItem) { return m.Title, m.Items }
 
 // With "auto" and no CLI anywhere, the segment reads "✕ Compose".
 func TestStatusMenuNoCLI(t *testing.T) {
@@ -120,8 +132,8 @@ func TestStatusMenuNoCLI(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 
-	if title, items := svc.StatusMenu(); title != "✕ Compose" || items[0].Title != "No agent found" {
-		t.Errorf("%q %q", title, menuTitles(items))
+	if m := svc.StatusMenu(); m.Title != "✕ Compose" || m.Items[0].Title != "No agent found" || m.Blocked != "No agent found" {
+		t.Errorf("%q %q, blocked %q", m.Title, menuTitles(m.Items), m.Blocked)
 	}
 
 	// Even after an earlier box used Kiro, no CLI found names no agent.
@@ -129,7 +141,7 @@ func TestStatusMenuNoCLI(t *testing.T) {
 	svc.lastKey = "kiro"
 	svc.mu.Unlock()
 
-	if title, _ := svc.StatusMenu(); title != "✕ Compose" {
+	if title, _ := titleItems(svc.StatusMenu()); title != "✕ Compose" {
 		t.Errorf("after an earlier Kiro box: %q", title)
 	}
 
@@ -138,7 +150,7 @@ func TestStatusMenuNoCLI(t *testing.T) {
 	set.Agent = AgentOff
 	svc.Configure(set, "")
 
-	if title, _ := svc.StatusMenu(); title != "✦ Compose off" {
+	if title, _ := titleItems(svc.StatusMenu()); title != "✦ Compose off" {
 		t.Errorf("off: %q", title)
 	}
 }
@@ -147,7 +159,7 @@ func TestStatusMenuNoCLI(t *testing.T) {
 func TestStatusMenuAuto(t *testing.T) {
 	svc := NewService(ServiceOptions{Dir: t.TempDir()})
 
-	if title, items := svc.StatusMenu(); title != "✦ Compose" || items[0].Title != "Agent" {
+	if title, items := titleItems(svc.StatusMenu()); title != "✦ Compose" || items[0].Title != "Agent" {
 		t.Errorf("auto before any box: %q %q", title, menuTitles(items))
 	}
 
@@ -155,7 +167,7 @@ func TestStatusMenuAuto(t *testing.T) {
 	svc.lastKey = "kiro"
 	svc.mu.Unlock()
 
-	if title, _ := svc.StatusMenu(); title != "✦ Kiro · claude-haiku-4.5" {
+	if title, _ := titleItems(svc.StatusMenu()); title != "✦ Kiro · claude-haiku-4.5" {
 		t.Errorf("auto after Kiro: %q", title)
 	}
 }

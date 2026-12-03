@@ -172,7 +172,7 @@ func pickedTable(info app.ObjectInfo) composeTable {
 // takes the table when a box there waits for an instruction; otherwise a
 // new query opens first, in the selected workbook.
 func (s *Shell) ComposeWithTable(info app.ObjectInfo, newQuery bool) {
-	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query: ") {
+	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query") {
 		return
 	}
 
@@ -263,8 +263,7 @@ func (s *Shell) onComposeOpen(doc string) {
 		d.path = s.Workspace.DocPath()
 	}
 
-	_, name := s.Workspace.Heading()
-	d.name = strings.TrimSuffix(name, " — Edited") // the window title's marker, not part of the name
+	_, d.name = s.Workspace.Heading()
 
 	s.composeDocs = slices.DeleteFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc })
 	s.composeDocs = append(s.composeDocs, d)

@@ -74,6 +74,22 @@ type Workspace struct {
 
 	snaps    *snapshotWriter // nil without a DB
 	runNotes map[int]runNote // editor runs still going, by run ID
+	onWrite  func()          // after each write of the open file (SetOnWrite)
+	// afterWrite runs between a write's file write and its relink (tests
+	// switch documents there, as the main thread can).
+	afterWrite func()
+}
+
+// SetOnWrite makes fn run after every successful write of the open
+// query's file (an autosave, Save or Save As), from the goroutine that
+// wrote it and outside the workspace's lock, so the window can clear its
+// edited dot. A failed write does not call it. It is per workspace (a
+// Sibling has its own). nil removes it.
+func (w *Workspace) SetOnWrite(fn func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.onWrite = fn
 }
 
 // shownDoc is a document the editor showed: its key and file.
@@ -462,12 +478,15 @@ func (w *Workspace) Forget() error {
 	return w.opts.DB.DeleteTab(ctx, id)
 }
 
-// Flush writes pending state now (also called on quit).
+// Flush writes pending state now (also called on quit). It returns the
+// query file's save error and the tab row's, joined; the timer ignores
+// them (both are logged).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
-	if w.opts.Library != nil && w.Tab().File != "" && w.Dirty() {
-		if err := w.Save(); err != nil {
-			w.opts.Logger.Warn("query autosave failed", "err", err)
+	var saveErr error
+	if w.autosaves() && w.Dirty() {
+		if saveErr = w.Save(); saveErr != nil {
+			w.opts.Logger.Warn("query autosave failed", "err", saveErr)
 		}
 	}
 
@@ -476,7 +495,7 @@ func (w *Workspace) Flush() error {
 		w.pending = false
 		w.mu.Unlock()
 
-		return nil
+		return saveErr
 	}
 
 	w.pending = false
@@ -510,7 +529,7 @@ func (w *Workspace) Flush() error {
 		w.opts.Logger.Warn("workspace autosave failed", "err", err)
 	}
 
-	return err
+	return errors.Join(saveErr, err)
 }
 
 // Saves reports how many autosaves ran and the last error (tests, smoke).
@@ -541,6 +560,10 @@ func (w *Workspace) Dirty() bool {
 // Title is the tab title: "workbook / query" plus an edited marker.
 func (w *Workspace) Title() string {
 	group, name := w.Heading()
+	if w.Unsaved() {
+		name += editedMarker
+	}
+
 	if group == "" {
 		return name
 	}
@@ -548,9 +571,51 @@ func (w *Workspace) Title() string {
 	return group + " / " + name
 }
 
-// Heading splits the title for the window: the workbook (or Job History)
-// is the title and the query name, with the edited marker, the subtitle.
-// group is "" for a file outside the library.
+// editedMarker follows the name of a document with unsaved edits, as
+// NSDocument titles do.
+const editedMarker = " — Edited"
+
+// Unsaved reports whether the open query file has edits not written to
+// it yet (the window's edited dot). Unlinked text has no file to save.
+func (w *Workspace) Unsaved() bool { return w.Dirty() && w.Tab().File != "" }
+
+// autosaves reports whether the open file saves itself after edits
+// (Flush): any linked file, in or out of the library, once the app has
+// a library. Without one, only ⌘S saves.
+func (w *Workspace) autosaves() bool { return w.opts.Library != nil && w.Tab().File != "" }
+
+// DocTitle is how a window names its document.
+type DocTitle struct {
+	// Title is the query's name: the library query's, the job ID for a
+	// job document, the file's title for a linked file, else "Untitled".
+	// A file that only ⌘S saves (no autosave) carries the edited marker
+	// while it has unsaved edits.
+	Title string
+	// Subtitle is the query's workbook, Job History for a job document,
+	// and "" otherwise. The Window menu shows it after the title, which
+	// tells apart the Untitled-1 of two workbooks.
+	Subtitle string
+	// Edited is Unsaved (the close button's dot).
+	Edited bool
+}
+
+// DocTitle returns the window title of the open document. A file that
+// autosaves shows its edits by the dot alone: the save comes within
+// seconds, and a text marker would flicker.
+func (w *Workspace) DocTitle() DocTitle {
+	group, name := w.Heading()
+	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved()}
+
+	if d.Edited && !w.autosaves() {
+		d.Title += editedMarker
+	}
+
+	return d
+}
+
+// Heading names the open document: name is the query (the window title)
+// and group its workbook or Job History (the subtitle). group is "" for a
+// file outside the library. Neither carries the edited marker.
 func (w *Workspace) Heading() (group, name string) {
 	t := w.Tab()
 
@@ -565,10 +630,6 @@ func (w *Workspace) Heading() (group, name string) {
 
 	if ref, ok := w.JobDoc(); ok {
 		group, name = JobHistoryTitle, ref.JobID
-	}
-
-	if w.Dirty() && t.File != "" {
-		name += " — Edited"
 	}
 
 	return group, name
@@ -630,7 +691,7 @@ func (w *Workspace) Save() error {
 
 	meta.Path = t.File
 
-	return w.write(meta, t.SQL)
+	return w.write(meta, t.SQL, t.File)
 }
 
 // SaveAs writes the tab to a new file and links it. An empty title derives
@@ -647,19 +708,38 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 		defer lib.Invalidate()
 	}
 
-	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, t.SQL)
+	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, t.SQL, t.File)
 }
 
-func (w *Workspace) write(q store.SavedQuery, sql string) error {
+// write writes sql to q.Path and links the tab to it, unless the tab left
+// from (the file it showed when the save began) meanwhile. The autosave
+// writes on the timer goroutine while the main thread may switch to
+// another query: linking that query's text to this file would make the
+// next save overwrite this file with it.
+func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 	if err := store.WriteQuery(q, sql); err != nil {
 		return err
 	}
 
+	if w.afterWrite != nil {
+		w.afterWrite()
+	}
+
 	w.mu.Lock()
-	defer w.mu.Unlock()
+	if w.tab.File != from || w.jobDoc != nil {
+		w.mu.Unlock()
+
+		return nil // the file holds sql; the tab shows another document
+	}
 
 	w.tab.File, w.tab.Title, w.fileText = q.Path, q.Title, sql
 	w.scheduleLocked()
+	done := w.onWrite
+	w.mu.Unlock()
+
+	if done != nil {
+		done()
+	}
 
 	return nil
 }

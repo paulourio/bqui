@@ -61,7 +61,7 @@ func (s *Shell) OpenInExcel(formatted bool) {
 
 	path, err := app.ExcelFile(s.excelDir(), name, formatted)
 	if err != nil {
-		s.status("✕ Open in Excel failed: " + err.Error())
+		s.fail("Open in Excel failed", err)
 
 		return
 	}

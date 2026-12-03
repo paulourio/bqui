@@ -142,7 +142,7 @@ func (s *Shell) ReloadThemes() {
 	s.RebuildMenus()
 
 	if len(s.themeErrs) > 0 {
-		s.status("✕ " + s.themeErrs[0].Error())
+		s.fail("", s.themeErrs[0])
 	} else {
 		s.status(fmt.Sprintf("Loaded %d themes.", len(s.Themes)))
 	}
@@ -155,7 +155,7 @@ func (s *Shell) chooseVSCodeTheme() {
 	}
 
 	if _, err := s.ImportVSCodeTheme(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 	}
 }
 
@@ -190,7 +190,7 @@ func (s *Shell) duplicateTheme() {
 	t.Name += " Copy"
 
 	if err := s.saveTheme(&t); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}

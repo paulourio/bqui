@@ -4,7 +4,10 @@ package smoke
 
 import (
 	"slices"
+	"strings"
 
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
@@ -20,6 +23,12 @@ type windowsSyncResult struct {
 	WorkbookInTree   bool
 	WorkbookFollowed bool // B's title and tree show the new workbook name
 	WorkbookBack     bool
+	// B's window: titled by the query, the workbook below.
+	WindowTitle, WindowSubtitle string
+	// Both windows' Window menu entries, and whether each names its
+	// query and workbook (AppKit's "title (subtitle)").
+	MenuItems []string
+	MenuNamed bool
 
 	BillingBoth bool // both editors' bqls got A's billing change
 	DatasetBoth bool // and its preferences
@@ -42,6 +51,15 @@ func windowsSyncFlow(s, w *ui.Shell) windowsSyncResult {
 	)
 
 	onMain(func() {
+		r.MenuNamed = true
+
+		for _, sh := range []*ui.Shell{s, w} {
+			q, _ := sh.Workspace.CurrentQuery()
+			item := appkit.WindowsMenuTitle(sh.Window)
+			r.MenuItems = append(r.MenuItems, item)
+			r.MenuNamed = r.MenuNamed && q.Name != "" && strings.HasPrefix(item, q.Name) && strings.Contains(item, q.Workbook)
+		}
+
 		qB, okB = w.Workspace.CurrentQuery()
 		if !okB {
 			return
@@ -66,8 +84,9 @@ func windowsSyncFlow(s, w *ui.Shell) windowsSyncResult {
 	r.QueryRenamed = waitMain(loadTimeout, func() bool {
 		_, r.QueryTitle = w.Workspace.Heading()
 		r.QueryInTree = slices.Contains(w.Workbooks.Queries(qB.Workbook), smokeRenamed)
+		r.WindowTitle = objc.GoString(objc.Msg(w.Window, "title"))
 
-		return r.QueryTitle == smokeRenamed && r.QueryInTree
+		return r.QueryTitle == smokeRenamed && r.QueryInTree && r.WindowTitle == smokeRenamed
 	})
 
 	renamed := book.Name + "-moved"
@@ -77,8 +96,9 @@ func windowsSyncFlow(s, w *ui.Shell) windowsSyncResult {
 	r.WorkbookFollowed = waitMain(loadTimeout, func() bool {
 		r.WorkbookTitle, _ = w.Workspace.Heading()
 		r.WorkbookInTree = slices.Contains(w.Workbooks.Workbooks(), renamed)
+		r.WindowSubtitle = objc.GoString(objc.Msg(w.Window, "subtitle"))
 
-		return r.WorkbookTitle == renamed && r.WorkbookInTree
+		return r.WorkbookTitle == renamed && r.WorkbookInTree && r.WindowSubtitle == renamed
 	})
 
 	// Back, so the later checks find the workbook where they left it.
@@ -161,10 +181,12 @@ func windowsConfigFlow(s, w *ui.Shell, r *windowsSyncResult) {
 
 func windowsSyncChecks(rep *Report, r windowsSyncResult) {
 	rep.check("windows-rename-query", r.QueryRenamed,
-		"A renamed B's query: B's title %q, B's tree lists it %v (%s)", r.QueryTitle, r.QueryInTree, r.Err)
+		"A renamed B's query: B's title %q, window title %q, B's tree lists it %v (%s)", r.QueryTitle, r.WindowTitle, r.QueryInTree, r.Err)
 	rep.check("windows-rename-workbook", r.WorkbookFollowed && r.WorkbookBack,
-		"A renamed B's workbook: B's title group %q, B's tree lists it %v, renamed back %v",
-		r.WorkbookTitle, r.WorkbookInTree, r.WorkbookBack)
+		"A renamed B's workbook: B's title group %q, window subtitle %q, B's tree lists it %v, renamed back %v",
+		r.WorkbookTitle, r.WindowSubtitle, r.WorkbookInTree, r.WorkbookBack)
+	rep.check("window-menu-distinct", len(r.MenuItems) == 2 && r.MenuItems[0] != r.MenuItems[1] && r.MenuNamed,
+		"Window menu entries %q, each naming its query and workbook %v", r.MenuItems, r.MenuNamed)
 	rep.check("windows-billing-both", r.BillingBoth, "a billing change reached both windows' bqls: %v", r.BillingBoth)
 	rep.check("windows-prefs-both", r.DatasetBoth, "a preferences change reached both windows' bqls: %v (%s)", r.DatasetBoth, r.Err)
 	rep.check("windows-refresh-both", r.RefreshBoth, "Refresh All Metadata reached the other window's bqls: %v", r.RefreshBoth)

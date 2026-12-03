@@ -1,7 +1,10 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"io/fs"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,6 +49,10 @@ const (
 	jobsHint       = "Choose a billing project you can run queries in from the billing project menu in the status bar."
 )
 
+// filePermissionHint is the hint for a file the app may not read or
+// write.
+const filePermissionHint = "Check the file's and its folder's permissions in Finder (Get Info)."
+
 const signInHint = "In Terminal, run:  gcloud auth application-default login\nThen try again. bqui uses Application Default Credentials, or the gcloud CLI if it is installed."
 
 // previewWait is PreviewQueryTimeout in words, such as "10 seconds".
@@ -83,6 +90,22 @@ func Explain(err error) Problem {
 		return explainQuery(qe)
 	}
 
+	// Local file errors and timeouts come before the text matches below,
+	// which are for BigQuery's messages: "permission denied" from the
+	// file system is not a billing project problem. Only a path error is
+	// a file's: EPERM from a connect (a firewall or content filter) or a
+	// missing executable is not.
+	fileErr := fileCause(err)
+
+	switch {
+	case errors.Is(fileErr, fs.ErrPermission):
+		return Problem{Title: "Permission denied", Detail: clean(msg), Hint: filePermissionHint}
+	case errors.Is(fileErr, fs.ErrNotExist):
+		return Problem{Title: "File not found", Detail: clean(msg)}
+	case errors.Is(err, context.DeadlineExceeded):
+		return Problem{Title: "Timed out", Detail: clean(msg)}
+	}
+
 	switch {
 	case strings.Contains(lower, "jobs.create") || strings.Contains(lower, "billing"):
 		return Problem{Title: "Can't run jobs in this project", Detail: clean(msg), Hint: jobsHint}
@@ -93,6 +116,20 @@ func Explain(err error) Problem {
 	}
 
 	return Problem{Title: GenericProblemTitle, Detail: clean(msg)}
+}
+
+// fileCause is the cause of a file operation's error (a path or a rename
+// error) in err's chain, nil when there is none.
+func fileCause(err error) error {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Err
+	}
+
+	if le, ok := errors.AsType[*os.LinkError](err); ok {
+		return le.Err
+	}
+
+	return nil
 }
 
 // GenericProblemTitle titles an error Explain does not recognise.
@@ -106,6 +143,31 @@ func (p Problem) Summary() string {
 	}
 
 	return p.Title
+}
+
+// ExplainFailure explains err as the failure of what ("Export failed",
+// "Run Again"; "" for none). err keeps its type, so wrapped BigQuery
+// errors are recognised. A recognised error's title gets the context
+// ("Run Again: Permission denied"); an unrecognised one keeps the generic
+// title and its detail reads "what: err", so its Summary is the
+// "what: err" line. A nil err gives Problem{Title: what}.
+func ExplainFailure(what string, err error) Problem {
+	if err == nil {
+		return Problem{Title: what}
+	}
+
+	p := Explain(err)
+	if what == "" {
+		return p
+	}
+
+	if p.Title == GenericProblemTitle {
+		p.Detail = what + ": " + p.Detail
+	} else {
+		p.Title = what + ": " + p.Title
+	}
+
+	return p
 }
 
 // queryTitles titles BigQuery's error reasons (other than the ones

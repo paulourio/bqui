@@ -1,0 +1,153 @@
+//go:build darwin
+
+package ui
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// Closing a window whose query cannot be saved keeps the window, with the
+// error, instead of dropping the edits with its tab.
+func TestCloseKeepsWindowWhenSaveFails(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+
+	var w *Shell
+
+	onMain(t, func() { w = s.NewWindow() })
+
+	if w == nil || !w.Editor.WaitReady(20*time.Second) {
+		t.Fatal("no second window")
+	}
+
+	var path string
+
+	onMain(t, func() {
+		path = w.Workspace.Tab().File
+		text := "SELECT 'edited'"
+		w.onEdited(Change{Doc: w.Workspace.DocKey(), Text: &text})
+	})
+
+	// The query file becomes a folder: it cannot be written.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second ⌘W while the first waits for the save must not skip it.
+	onMain(t, func() {
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+	})
+
+	waitMain(t, "the save error", func() bool { return w.Message().Level == app.StatusError })
+	time.Sleep(500 * time.Millisecond) // a close would have happened by now
+
+	onMain(t, func() {
+		if w.Closed() || !objc.Send[bool](w.Window, "isVisible") {
+			t.Fatal("the window closed with its edits unsaved")
+		}
+
+		if m := w.Message(); !strings.HasPrefix(m.Text, "Could not save ") || !w.Results.Banner.Visible() {
+			t.Errorf("bar %+v, banner %v: want the save error", m, w.Results.Banner.Visible())
+		}
+
+		if w.Workspace.Tab().SQL != "SELECT 'edited'" {
+			t.Errorf("the edits went: %q", w.Workspace.Tab().SQL)
+		}
+	})
+
+	// Once the file can be written, the window closes.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() { objc.Msg(w.Window, "performClose:", objc.Nil) })
+	waitMain(t, "the close", w.Closed)
+}
+
+// Closing the last window saves its query before it asks about unsaved
+// Settings edits: a failed save keeps the window and asks nothing, and
+// once the save works, Cancel on the Settings prompt still keeps it.
+func TestLastWindowSavesBeforeSettings(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+
+	var (
+		path   string
+		asked  int
+		answer = alertSecond + 1 // Cancel
+	)
+
+	onMain(t, func() {
+		s.ShowPreferences()
+
+		p := s.prefs
+		if err := p.ensureWeb(); err != nil {
+			t.Fatal(err)
+		}
+
+		p.confirm = func(string, string, ...string) int { asked++; return answer }
+		p.dirty = true
+
+		path = s.Workspace.Tab().File
+		text := "SELECT 'edited'"
+		s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+	})
+
+	// The query file becomes a folder: it cannot be written.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		if s.shouldClose() {
+			t.Fatal("the last window closed with its query unsaved")
+		}
+
+		if asked != 0 {
+			t.Errorf("asked about Settings %d times over a failed save", asked)
+		}
+
+		if m := s.Message(); m.Level != app.StatusError || !strings.HasPrefix(m.Text, "Could not save ") {
+			t.Errorf("bar %+v: want the save error", m)
+		}
+	})
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		if s.shouldClose() {
+			t.Error("the last window closed over unsaved Settings edits after Cancel")
+		}
+
+		if asked != 1 || s.Workspace.Unsaved() {
+			t.Errorf("asked %d times, query unsaved %v; want 1 and the query saved", asked, s.Workspace.Unsaved())
+		}
+
+		answer = alertSecond // Discard
+
+		if !s.shouldClose() || asked != 2 {
+			t.Errorf("Discard: close refused or asked %d times", asked)
+		}
+
+		objc.Msg(s.prefs.window, "close")
+	})
+
+	if b, err := os.ReadFile(path); err != nil || !strings.Contains(string(b), "SELECT 'edited'") {
+		t.Errorf("saved file %q, %v: want the edits", b, err)
+	}
+}
