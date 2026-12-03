@@ -387,8 +387,8 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 	if r.Resync {
 		fmt.Fprintln(os.Stderr, "bqui editor: asking for the whole text:", err)
 
-		if p.resync.Request(r.Doc) {
-			_ = p.Bridge.SendApp("resendText", map[string]string{"doc": r.Doc})
+		if p.resync.Request(r.Doc, time.Now()) {
+			p.askResync(r.Doc)
 		}
 	}
 
@@ -401,6 +401,20 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 	if r.Full {
 		runAll(p.resync.Release())
 	}
+}
+
+// askResync asks the page for doc's whole text and checks back after
+// editor.ResyncRetryAfter, asking again if no answer came; the gate
+// bounds how often (editor.MaxResyncAsks).
+func (p *EditorPane) askResync(doc string) {
+	_ = p.Bridge.SendApp("resendText", map[string]string{"doc": doc})
+
+	appkit.After(editor.ResyncRetryAfter.Seconds(), func() {
+		if again, ok := p.resync.Overdue(time.Now()); ok {
+			fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q, asking again\n", again)
+			p.askResync(again)
+		}
+	})
 }
 
 // onResent ends a resync: the page sent the document's whole text before

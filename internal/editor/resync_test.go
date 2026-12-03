@@ -3,7 +3,65 @@ package editor
 import (
 	"slices"
 	"testing"
+	"time"
 )
+
+// t0 is the tests' clock start.
+var t0 = time.Unix(1_000_000, 0)
+
+// TestResyncGateRetries: an unanswered request is asked again after
+// ResyncRetryAfter (from the timer, Overdue) or after resyncRetryFails
+// more failed deltas, at most MaxResyncAsks times; an answer resets it.
+func TestResyncGateRetries(t *testing.T) {
+	var g ResyncGate
+
+	if !g.Request("q1", t0) {
+		t.Fatal("the first Request did not ask")
+	}
+
+	// Under the delay: neither the timer nor a few failed deltas ask.
+	if doc, ok := g.Overdue(t0.Add(ResyncRetryAfter - time.Millisecond)); ok {
+		t.Fatalf("Overdue before the delay asked again for %q", doc)
+	}
+
+	for i := 1; i < resyncRetryFails; i++ {
+		if g.Request("q1", t0.Add(time.Millisecond)) {
+			t.Fatalf("failed delta %d under the bound asked again", i)
+		}
+	}
+
+	// The resyncRetryFails-th failed delta asks again (ask 2).
+	if !g.Request("q1", t0.Add(time.Millisecond)) {
+		t.Fatal("failed deltas past the bound did not ask again")
+	}
+
+	// The timer asks again once the delay passed since that ask (ask 3).
+	at := t0.Add(time.Millisecond + ResyncRetryAfter)
+	if doc, ok := g.Overdue(at); !ok || doc != "q1" {
+		t.Fatalf("Overdue after the delay = %q, %v; want q1, true", doc, ok)
+	}
+
+	// MaxResyncAsks reached: no more asks, by timer or by deltas.
+	later := at.Add(10 * ResyncRetryAfter)
+	if _, ok := g.Overdue(later); ok {
+		t.Fatalf("asked more than %d times", MaxResyncAsks)
+	}
+
+	if g.Request("q1", later) {
+		t.Fatalf("a failed delta asked more than %d times", MaxResyncAsks)
+	}
+
+	if !g.Pending() {
+		t.Fatal("the gate gave up the request")
+	}
+
+	// An answer resets the count: the next mismatch asks at once.
+	g.Answered("q1")
+
+	if !g.Request("q1", later) {
+		t.Fatal("a new mismatch after the answer did not ask")
+	}
+}
 
 // recorder makes callbacks that record their names when run.
 type recorder struct{ ran []string }
@@ -26,11 +84,11 @@ func TestResyncGateHoldsUntilAnswered(t *testing.T) {
 		t.Fatal("Hold with no request in flight held the callback")
 	}
 
-	if !g.Request("q1") {
+	if !g.Request("q1", t0) {
 		t.Fatal("the first Request did not ask the page")
 	}
 
-	if g.Request("q1") {
+	if g.Request("q1", t0) {
 		t.Error("a second Request for the same document asked again")
 	}
 
@@ -62,11 +120,11 @@ func TestResyncGateEmptyDoc(t *testing.T) {
 		rec recorder
 	)
 
-	if !g.Request("") {
+	if !g.Request("", t0) {
 		t.Fatal("Request for an empty document key did not ask the page")
 	}
 
-	if g.Request("") {
+	if g.Request("", t0) {
 		t.Error("a second Request for the empty key asked again")
 	}
 
@@ -87,7 +145,7 @@ func TestResyncGateReleasedByFullReport(t *testing.T) {
 		rec recorder
 	)
 
-	g.Request("q1")
+	g.Request("q1", t0)
 	g.Hold(rec.cb("save"))
 	run(g.Release())
 
@@ -107,9 +165,9 @@ func TestResyncGateReleasedByFullReport(t *testing.T) {
 func TestResyncGateOtherDoc(t *testing.T) {
 	var g ResyncGate
 
-	g.Request("q1")
+	g.Request("q1", t0)
 
-	if !g.Request("q2") {
+	if !g.Request("q2", t0) {
 		t.Fatal("Request for another document did not ask the page")
 	}
 
@@ -129,7 +187,7 @@ func TestResyncGateOtherDoc(t *testing.T) {
 func TestResyncGateBound(t *testing.T) {
 	var g ResyncGate
 
-	g.Request("q1")
+	g.Request("q1", t0)
 
 	for i := range MaxHeldFlushes {
 		if !g.Hold(func() {}) {
