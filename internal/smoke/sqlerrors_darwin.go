@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
@@ -47,6 +48,14 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 	var costBefore appkit.Rect
 
 	onMain(func() {
+		// The estimate is hidden until there is one; give it one, so the
+		// check measures where the error bar would push it.
+		s.ApplyCost(app.DocCost{
+			URI:                 "file:///smoke-sql-errors.sql",
+			TotalBytesProcessed: 1 << 30,
+			Statements:          []app.CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
+		})
+		layoutWindow(s.Window)
 		costBefore = appkit.ViewFrameIn(s.Cost, objc.Nil)
 		r.Title = objc.GoString(objc.Msg(s.Window, "title"))
 		r.Subtitle = objc.GoString(objc.Msg(s.Window, "subtitle"))

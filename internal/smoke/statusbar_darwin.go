@@ -59,6 +59,10 @@ type costWarnSmokeResult struct {
 	PartText    string
 	PartWarn    bool
 	ClearedWarn bool
+	EmptyShown  bool     // the cost segment shows without an estimate
+	EmptyTexts  []string // the trailing segments' texts meanwhile
+	ShownAfter  bool     // the segment shows again with an estimate
+	AXLabel     string   // what VoiceOver calls it then
 }
 
 // billingResult captures the status bar's billing pull-down.
@@ -166,6 +170,11 @@ func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
 	uri := "file:///smoke-cost-warn.sql"
 	var r costWarnSmokeResult
 
+	// Without an estimate the segment goes, with no placeholder left.
+	s.Bar.SetCost(app.CostDisplay{})
+	r.EmptyShown = appkit.IsVisible(s.Cost)
+	r.EmptyTexts = visibleTexts(s.Bar.TrailingView())
+
 	s.ApplyCost(app.DocCost{
 		URI:                 uri,
 		TotalBytesProcessed: 1 << 30,
@@ -188,8 +197,35 @@ func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
 
 	s.ApplyPartitionFilter(uri, nil)
 	r.ClearedWarn = !s.CostDisplay().Warning
+	r.ShownAfter = appkit.IsVisible(s.Cost)
+	r.AXLabel = objc.GoString(objc.Msg(s.Cost, "accessibilityLabel"))
 
 	return r
+}
+
+// visibleTexts lists the text of the visible labels and buttons in root's
+// subtree.
+func visibleTexts(root objc.ID) []string {
+	if root == objc.Nil || objc.Send[bool](root, "isHidden") {
+		return nil
+	}
+
+	var out []string
+
+	kind := func(cls string) bool { return objc.Send[bool](root, "isKindOfClass:", objc.Cls(cls)) }
+
+	switch {
+	case kind("NSTextField"):
+		out = append(out, objc.GoString(objc.Msg(root, "stringValue")))
+	case kind("NSButton"):
+		out = append(out, objc.GoString(objc.Msg(root, "title")))
+	}
+
+	for _, v := range objc.ArrayItems(objc.Msg(root, "subviews")) {
+		out = append(out, visibleTexts(v)...)
+	}
+
+	return out
 }
 
 const smokeBarProject = "smoke-bar-project"
@@ -406,4 +442,6 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 	rep.check("statusbar-cost-warn", cw.JumpWarn && strings.Contains(cw.JumpText, "→") && strings.Contains(cw.JumpText, "⚠") &&
 		cw.PartWarn && strings.Contains(cw.PartText, "Partition filter required ⚠") && cw.ClearedWarn,
 		"jump %v %q, partition %v %q, cleared %v", cw.JumpWarn, cw.JumpText, cw.PartWarn, cw.PartText, cw.ClearedWarn)
+	rep.check("status-cost-empty-hidden", !cw.EmptyShown && !slices.Contains(cw.EmptyTexts, "—") && cw.ShownAfter && cw.AXLabel == "Cost estimate",
+		"without an estimate shown %v, segment texts %q; with one shown %v as %q", cw.EmptyShown, cw.EmptyTexts, cw.ShownAfter, cw.AXLabel)
 }

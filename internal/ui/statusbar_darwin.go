@@ -95,9 +95,11 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	appkit.UseAutoLayout(b.trailing)
 
 	// The estimate truncates last: it gives way after the message.
-	b.cost = appkit.Label("—", statusFontSize)
+	// Hidden until there is an estimate (SetCost).
+	b.cost = appkit.Label("", statusFontSize)
+	appkit.SetHidden(b.cost, true)
 	objc.Msg(b.cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
-	objc.Msg(b.cost, "setToolTip:", objc.String("Estimated bytes processed (bqls dry run)"))
+	objc.Msg(b.cost, "setToolTip:", objc.String(costToolTip))
 	objc.Msg(b.cost, "setLineBreakMode:", lineBreakTruncatingTail)
 	appkit.SetCompressionResistance(b.cost, appkit.OrientHorizontal, appkit.PriorityDefaultHigh)
 	appkit.SetAccessibilityLabel(b.cost, "Cost estimate")
@@ -269,20 +271,21 @@ func (b *StatusBar) BillingView() objc.ID { return b.billing }
 // CostView returns the cost estimate label.
 func (b *StatusBar) CostView() objc.ID { return b.cost }
 
+// costToolTip is the cost estimate's tooltip when the estimate has none
+// of its own.
+const costToolTip = "Estimated bytes processed (bqpls dry run)"
+
 // SetCost updates the cost estimate label, applying warning color and
 // accessibility text when d.Warning is set (cost jump >10× or missing
-// required partition filter).
+// required partition filter). Without an estimate (d.Text "") the label
+// is hidden, and the stack closes the gap.
 func (b *StatusBar) SetCost(d app.CostDisplay) {
-	text := d.Text
-	if text == "" {
-		text = "—"
-	}
-
-	appkit.SetString(b.cost, text)
+	appkit.SetString(b.cost, d.Text)
+	appkit.SetHidden(b.cost, d.Text == "")
 
 	tip := d.ToolTip
 	if tip == "" {
-		tip = "Estimated bytes processed (bqpls dry run)"
+		tip = costToolTip
 	}
 
 	objc.Msg(b.cost, "setToolTip:", objc.String(tip))
