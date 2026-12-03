@@ -139,8 +139,14 @@ func (l *Library) Queries(workbook string) (qs []Query, truncated bool, err erro
 }
 
 // List reads a workbook folder: its queries by name, with what the read
-// cost.
+// cost, and each query's modification time.
 func (l *Library) List(workbook string) (Listing, error) {
+	return l.list(workbook, true)
+}
+
+// list reads a workbook folder; modTimes fills Query.Modified, one lstat
+// per query.
+func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
 	dir := filepath.Join(l.Root, workbook)
 
 	entries, truncated, err := listDir(dir, MaxFolderEntries)
@@ -157,8 +163,11 @@ func (l *Library) List(workbook string) (Listing, error) {
 		}
 
 		q := Query{Name: name, Path: filepath.Join(dir, e.Name()), Workbook: workbook}
-		if info, err := e.Info(); err == nil {
-			q.Modified = info.ModTime()
+
+		if modTimes {
+			if info, err := e.Info(); err == nil {
+				q.Modified = info.ModTime()
+			}
 		}
 
 		ls.Queries = append(ls.Queries, q)

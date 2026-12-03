@@ -26,7 +26,8 @@ type listingCache struct {
 	listings map[string]*listing
 }
 
-// CachedQueries is Queries served from memory: a workbook's folder is read
+// CachedQueries is Queries served from memory, without Query.Modified
+// (left zero): a workbook's folder is read
 // once, then again when its modification time moves or after Invalidate.
 // A hit costs one stat of the folder. A failed read is not kept, so a
 // passing error (too many open files, a network volume waking up) lasts
@@ -59,10 +60,14 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 	gen := c.gen
 	l.mu.Unlock()
 
-	qs, truncated, err := l.Queries(workbook)
+	// No modification times: the slots need names and paths only, and a
+	// miss then costs one folder read, not one lstat per query as well.
+	ls, err := l.list(workbook, false)
 	if err != nil {
 		return nil, false, err
 	}
+
+	qs, truncated := ls.Queries, ls.Truncated
 
 	l.mu.Lock()
 	defer l.mu.Unlock()

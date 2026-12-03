@@ -125,6 +125,50 @@ func TestCachedQueriesInflightInvalidate(t *testing.T) {
 	}
 }
 
+// infoCounter counts the Info calls (one lstat each) made on its entry.
+type infoCounter struct {
+	fs.DirEntry
+
+	n *int
+}
+
+func (e infoCounter) Info() (fs.FileInfo, error) {
+	*e.n++
+
+	return e.DirEntry.Info()
+}
+
+// A slot listing reads the folder and stats nothing per query; List
+// (the tree, whose tooltips show the times) stats each query.
+func TestCachedQueriesSkipsModTimes(t *testing.T) {
+	l := cacheLibrary(t, "wb")
+	check(t, os.WriteFile(filepath.Join(l.Root, "wb", "second.sql"), nil, 0o600))
+
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+
+	infos := 0
+	listDir = func(dir string, n int) ([]fs.DirEntry, bool, error) {
+		es, truncated, err := orig(dir, n)
+		for i, e := range es {
+			es[i] = infoCounter{DirEntry: e, n: &infos}
+		}
+
+		return es, truncated, err
+	}
+
+	qs, _, err := l.CachedQueries("wb")
+	if err != nil || len(qs) != 2 || infos != 0 || !qs[0].Modified.IsZero() {
+		t.Errorf("CachedQueries: %v (%v), %d Info calls, modified %v; want 2 queries, 0 calls, zero times",
+			names(qs), err, infos, qs[0].Modified)
+	}
+
+	ls, err := l.List("wb")
+	if err != nil || len(ls.Queries) != 2 || infos != 2 || ls.Queries[0].Modified.IsZero() {
+		t.Errorf("List: %d queries (%v), %d Info calls; want 2, 2, with times", len(ls.Queries), err, infos)
+	}
+}
+
 // keepModTime runs fn, then puts dir's modification time back: a change
 // made within the time's granularity.
 func keepModTime(t *testing.T, dir string, fn func()) {
