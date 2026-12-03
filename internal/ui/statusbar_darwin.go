@@ -204,6 +204,17 @@ func (b *StatusBar) render() {
 		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("exclamationmark.triangle.fill", "Warning"))
 		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemOrangeColor"))
 	}
+
+	// Hovering the icon explains it too.
+	if ok && icon != "" {
+		what := "Error: " + m.Text
+		if icon == "warning" {
+			what = "Warning: " + m.Text
+		}
+
+		objc.Msg(b.icon, "setToolTip:", objc.String(what))
+		appkit.SetAccessibilityLabel(b.icon, what)
+	}
 }
 
 // Message returns the message shown now (zero when none).

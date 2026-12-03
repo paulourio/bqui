@@ -60,3 +60,39 @@ func TestStatusBarCostHiddenWhenEmpty(t *testing.T) {
 		}
 	})
 }
+
+// The health button names its issue next to the icon; all fine is the
+// bare dot. The message icon explains itself on hover.
+func TestHealthButtonLabel(t *testing.T) {
+	s := newReleaseShell(t)
+
+	onMain(t, func() {
+		btn := s.healthBar.button
+		title := func() string { return objc.GoString(objc.Msg(btn, "title")) }
+		pos := func() int64 { return objc.Send[int64](btn, "imagePosition") }
+
+		bad := app.HealthSnapshot{Services: []app.ServiceHealth{
+			{Name: "BigQuery", State: app.HealthOK},
+			{Name: "Autocomplete", State: app.HealthDegraded, Detail: "Kiro login expired"},
+		}}
+		s.healthBar.refresh(bad)
+
+		tip := objc.GoString(objc.Msg(btn, "toolTip"))
+		if title() != bad.ShortLabel() || title() != "Autocomplete" || pos() != statusButtonImageLeading || tip == "" {
+			t.Errorf("degraded: title %q, image position %d, tooltip %q", title(), pos(), tip)
+		}
+
+		s.healthBar.refresh(app.HealthSnapshot{Services: []app.ServiceHealth{{Name: "BigQuery", State: app.HealthOK}}})
+
+		if title() != "" || pos() != statusButtonImageOnly {
+			t.Errorf("all OK: title %q, image position %d", title(), pos())
+		}
+
+		s.Bar.Post(app.NewStatus(app.StatusWarning, "Compose model: not found"))
+
+		icon := s.Bar.IconView()
+		if got := objc.GoString(objc.Msg(icon, "toolTip")); got != "Warning: Compose model: not found" {
+			t.Errorf("message icon tooltip %q", got)
+		}
+	})
+}

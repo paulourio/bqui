@@ -6,6 +6,26 @@ import (
 	"testing"
 )
 
+// The status bar names a lone issue's service and counts several; a
+// disabled service is no issue.
+func TestHealthShortLabel(t *testing.T) {
+	svc := func(name string, st HealthState) ServiceHealth { return ServiceHealth{Name: name, State: st} }
+	cases := []struct {
+		services []ServiceHealth
+		want     string
+	}{
+		{[]ServiceHealth{svc("BigQuery", HealthOK), svc("Compose", HealthDisabled)}, ""},
+		{[]ServiceHealth{svc("BigQuery", HealthOK), svc("Autocomplete", HealthDegraded), svc("Compose", HealthDisabled)}, "Autocomplete"},
+		{[]ServiceHealth{svc("BigQuery", HealthError), svc("bqpls", HealthDegraded), svc("Autocomplete", HealthDegraded)}, "3 issues"},
+	}
+
+	for _, c := range cases {
+		if got := (HealthSnapshot{Services: c.services}).ShortLabel(); got != c.want {
+			t.Errorf("ShortLabel(%v) = %q, want %q", c.services, got, c.want)
+		}
+	}
+}
+
 func TestHealthSnapshotRollup(t *testing.T) {
 	ok := HealthSnapshot{Services: []ServiceHealth{
 		BigQueryHealth(true, false, "proj-a", nil),

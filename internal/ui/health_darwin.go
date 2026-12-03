@@ -155,6 +155,15 @@ func (h *healthSegment) refresh(snap app.HealthSnapshot) {
 	objc.Msg(h.button, "setToolTip:", objc.String(snap.ToolTip()))
 	appkit.SetAccessibilityLabel(h.button, snap.AccessibilityLabel())
 
+	// An issue gets a short text next to the icon; all fine is the bare dot.
+	label, pos := snap.ShortLabel(), statusButtonImageLeading
+	if label == "" {
+		pos = statusButtonImageOnly
+	}
+
+	objc.Msg(h.button, "setTitle:", objc.String(label))
+	objc.Msg(h.button, "setImagePosition:", pos)
+
 	if h.pop != nil && h.pop.Shown() {
 		h.syncPopover(snap)
 	}

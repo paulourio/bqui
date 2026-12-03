@@ -244,3 +244,25 @@ func AutocompleteHealth(bqplsOK bool, kiroState, kiroDetail string) ServiceHealt
 		return ServiceHealth{Name: "Autocomplete", State: HealthOK, Detail: "bqpls ready"}
 	}
 }
+
+// ShortLabel is the status bar text next to the health indicator: "" when
+// every service is fine, the service's name for one issue ("Autocomplete"),
+// and "N issues" for more. The tooltip and the popover give the details.
+func (h HealthSnapshot) ShortLabel() string {
+	n := h.IssueCount()
+	if n == 0 {
+		return ""
+	}
+
+	if n > 1 {
+		return fmt.Sprintf("%d issues", n)
+	}
+
+	for _, svc := range h.Services {
+		if svc.State == HealthDegraded || svc.State == HealthError {
+			return svc.Name
+		}
+	}
+
+	return "1 issue"
+}

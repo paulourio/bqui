@@ -48,9 +48,12 @@ type usageSmokeResult struct {
 }
 
 type healthSmokeResult struct {
-	Services []string
-	Opened   bool
-	Closed   bool
+	Services  []string
+	Opened    bool
+	Closed    bool
+	ToolTip   string // the indicator's tooltip
+	Title     string // the indicator's text
+	WantTitle string // the snapshot's short label
 }
 
 type costWarnSmokeResult struct {
@@ -157,7 +160,13 @@ func healthFlow(s *ui.Shell) healthSmokeResult {
 		names[i] = svc.Name
 	}
 
-	r := healthSmokeResult{Services: names}
+	btn := s.HealthButton()
+	r := healthSmokeResult{
+		Services:  names,
+		ToolTip:   objc.GoString(objc.Msg(btn, "toolTip")),
+		Title:     objc.GoString(objc.Msg(btn, "title")),
+		WantTitle: snap.ShortLabel(),
+	}
 	s.ToggleHealthPopover()
 	r.Opened = s.HealthPopoverShown()
 	s.ToggleHealthPopover()
@@ -437,6 +446,14 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 	wantSvcs := []string{"BigQuery", "bqpls", "Compose", "Autocomplete"}
 	rep.check("statusbar-health", slices.Equal(h.Services, wantSvcs) && h.Opened && h.Closed,
 		"services %q, popover open %v close %v", h.Services, h.Opened, h.Closed)
+
+	named := h.ToolTip != ""
+	for _, svc := range wantSvcs {
+		named = named && strings.Contains(h.ToolTip, svc+": ")
+	}
+
+	rep.check("statusbar-health-label", named && h.Title == h.WantTitle,
+		"indicator text %q (want %q), tooltip %q", h.Title, h.WantTitle, h.ToolTip)
 
 	cw := r.CostWarn
 	rep.check("statusbar-cost-warn", cw.JumpWarn && strings.Contains(cw.JumpText, "→") && strings.Contains(cw.JumpText, "⚠") &&
