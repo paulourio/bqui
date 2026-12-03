@@ -92,18 +92,18 @@ func copyFlow(s *ui.Shell) copyResult {
 	var r copyResult
 
 	onMain(func() {
-		r.RowJSON, _, r.HasRow = s.Results.CopyText("Copy ▸ Row as JSON", 0, []int{0})
-		r.Indented, _, r.HasIndent = s.Results.CopyText("Copy ▸ Row as Indented JSON", 0, []int{0})
-		r.NDJSON, _, r.HasNDJSON = s.Results.CopyText("Copy ▸ Rows as NDJSON", 0, []int{0, 1})
+		r.RowJSON, _, r.HasRow = s.Results.CopyText(ui.CopyRowJSONPath, 0, []int{0})
+		r.Indented, _, r.HasIndent = s.Results.CopyText(ui.CopyRowIndentedPath, 0, []int{0})
+		r.NDJSON, _, r.HasNDJSON = s.Results.CopyText(ui.CopyRowsNDJSONPath, 0, []int{0, 1})
 		r.TSV, _, _ = s.Results.CopyText("Copy Rows", 0, []int{0, 1, 2, 3})
-		r.CapFull, _, _ = s.Results.CopyText("Copy ▸ Rows as NDJSON", 0, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+		r.CapFull, _, _ = s.Results.CopyText(ui.CopyRowsNDJSONPath, 0, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
 	})
 
-	r.Pasted, _ = pasteAfter(s, func() { r.Ran = s.Results.RunMenuItem("Copy ▸ Row as Indented JSON", 0, "") })
+	r.Pasted, _ = pasteAfter(s, func() { r.Ran = s.Results.RunMenuItem(ui.CopyRowIndentedPath, 0, "") })
 
 	r.NDJSONPasted, _ = pasteAfter(s, func() {
 		s.Results.Table.SelectRows(0, 1)
-		s.Results.RunMenuItem("Copy ▸ Rows as NDJSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 
 	r.TSVPasted, _ = pasteAfter(s, func() {
@@ -119,20 +119,20 @@ func copyFlow(s *ui.Shell) copyResult {
 	r.CutPasted, r.CutMsg = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: under})
 		s.Results.Table.SelectRows(0, 9)
-		s.Results.RunMenuItem("Copy ▸ Rows as NDJSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 	r.WholePasted, r.WholeMsg = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.CapFull)})
-		s.Results.RunMenuItem("Copy ▸ Rows as NDJSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 
 	r.RowOverPasted, r.RowOverMsg = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON) - 1})
-		s.Results.RunMenuItem("Copy ▸ Row as JSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowJSONPath, 0, "")
 	})
 	r.RowAtPasted, _ = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON)})
-		s.Results.RunMenuItem("Copy ▸ Row as JSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowJSONPath, 0, "")
 	})
 
 	onMain(func() {
@@ -178,10 +178,10 @@ func clickedCopies(s *ui.Shell, r *copyResult) {
 			r.CopyMenu = menuTitles(it.Submenu.Items)
 		}
 
-		r.SubWant, _, _ = s.Results.CopyText("Copy ▸ Row as JSON", 0, nil)
+		r.SubWant, _, _ = s.Results.CopyText(ui.CopyRowJSONPath, 0, nil)
 	})
 
-	r.SubPasted, _ = pasteAfter(s, func() { r.SubRan = appkit.RunRowMenuItem(s.Results.Table, 0, "c0", "Copy ▸ Row as JSON") })
+	r.SubPasted, _ = pasteAfter(s, func() { r.SubRan = appkit.RunRowMenuItem(s.Results.Table, 0, "c0", ui.CopyRowJSONPath) })
 }
 
 // menuOrderOK reports whether a results menu on a value cell opens with

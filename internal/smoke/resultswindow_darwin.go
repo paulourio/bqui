@@ -291,11 +291,11 @@ var copyItems = []struct {
 	title, colum string
 }{
 	{false, "Copy Rows", ""},
-	{false, "Copy ▸ Row as JSON", ""},
-	{false, "Copy ▸ Row as Indented JSON", ""},
-	{false, "Copy ▸ Rows as NDJSON", ""},
-	{false, "Copy ▸ All", ""},
-	{false, "Copy ▸ All as NDJSON", ""},
+	{false, ui.CopyRowJSONPath, ""},
+	{false, ui.CopyRowIndentedPath, ""},
+	{false, ui.CopyRowsNDJSONPath, ""},
+	{false, ui.CopyAllPath, ""},
+	{false, ui.CopyAllNDJSONPath, ""},
 	{false, "Copy Cell Value", "c0"},
 	{true, "Copy Row as JSON", ""},
 	{true, "Copy Row as Indented JSON", ""},

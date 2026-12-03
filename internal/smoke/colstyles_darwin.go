@@ -87,7 +87,7 @@ func colStylesFlow(s *ui.Shell, dir string) colStylesResult {
 
 	onMain(func() {
 		p := s.Results
-		r.RowJSON, _, _ = p.CopyText("Copy ▸ Row as JSON", 0, []int{0})
+		r.RowJSON, _, _ = p.CopyText(ui.CopyRowJSONPath, 0, []int{0})
 
 		p.RunHeaderMenuItem(total, "Align", "Center")
 		r.AlignCell = cell(p, total).Align

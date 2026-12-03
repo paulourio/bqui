@@ -951,7 +951,7 @@ func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 // Rows", "Copy ▸ All") copies for line, with lines selected, built at
 // once with the current copy limits (smoke checks); ok is false when the
 // menu lacks it. The message is the one the copy would show.
-func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg string, ok bool) {
+func (p *ResultsPane) CopyText(path string, line int, lines []int) (text, msg string, ok bool) {
 	if p.grid == nil {
 		return "", "", false
 	}
@@ -960,20 +960,20 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 		Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols, Limits: copyLimits, Lines: p.gridLines(intLines(lines)),
 	}
 
-	switch title {
+	switch path {
 	case "Copy Rows":
 		req.Kind = app.CopyTSV
-	case copyRowJSONPath:
+	case CopyRowJSONPath:
 		req.Kind = app.CopyRowJSON
-	case copyRowIndentedPath:
+	case CopyRowIndentedPath:
 		req.Kind = app.CopyRowIndented
-	case copyRowsNDJSONPath:
+	case CopyRowsNDJSONPath:
 		req.Kind = app.CopyNDJSON
-	case copyAllPath, copyAllNDJSONPath:
+	case CopyAllPath, CopyAllNDJSONPath:
 		req = p.copyAllRequest(app.CopyTSV)
 		req.Limits = copyLimits
 
-		if title == copyAllNDJSONPath {
+		if path == CopyAllNDJSONPath {
 			req.Kind = app.CopyNDJSON
 		}
 	default:
@@ -982,7 +982,7 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 
 	res := app.BuildCopy(context.Background(), req)
 
-	return res.Text, res.Msg, p.hasMenuItem(line, "", title)
+	return res.Text, res.Msg, p.hasMenuItem(line, "", path)
 }
 
 // RunMenuItem runs the context-menu item at path ("Copy Rows", "Copy ▸
@@ -1205,16 +1205,18 @@ func menuSections(groups ...[]appkit.MenuItem) []appkit.MenuItem {
 	return items
 }
 
-// Results context-menu paths of the copies the smoke checks and CopyText
-// name (see appkit.FindMenuItem).
+// Results context-menu paths of the Copy submenu items, for RunMenuItem,
+// HasMenuItem and CopyText (see appkit.FindMenuItem). Tests and smoke
+// checks name items by these, so a renamed item needs no hunt for
+// copies of its title.
 const (
 	copySubmenuTitle    = "Copy"
-	copyRowJSONPath     = copySubmenuTitle + appkit.MenuPathSep + "Row as JSON"
-	copyRowIndentedPath = copySubmenuTitle + appkit.MenuPathSep + "Row as Indented JSON"
-	copyRowsNDJSONPath  = copySubmenuTitle + appkit.MenuPathSep + "Rows as NDJSON"
-	copyAllPath         = copySubmenuTitle + appkit.MenuPathSep + "All"
-	copyAllNDJSONPath   = copySubmenuTitle + appkit.MenuPathSep + "All as NDJSON"
-	copyTableImagePath  = copySubmenuTitle + appkit.MenuPathSep + copyTableImageTitle
+	CopyRowJSONPath     = copySubmenuTitle + appkit.MenuPathSep + "Row as JSON"
+	CopyRowIndentedPath = copySubmenuTitle + appkit.MenuPathSep + "Row as Indented JSON"
+	CopyRowsNDJSONPath  = copySubmenuTitle + appkit.MenuPathSep + "Rows as NDJSON"
+	CopyAllPath         = copySubmenuTitle + appkit.MenuPathSep + "All"
+	CopyAllNDJSONPath   = copySubmenuTitle + appkit.MenuPathSep + "All as NDJSON"
+	CopyTableImagePath  = copySubmenuTitle + appkit.MenuPathSep + copyTableImageTitle
 )
 
 // openWindowItem is the context menus' Open in New Window item.

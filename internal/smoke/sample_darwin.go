@@ -34,7 +34,7 @@ func sampleFlow(s *ui.Shell) sampleResult {
 	onMain(func() { r.LoadedFirst, _ = s.Results.LoadedRows() })
 
 	copyAll := func() (results, json string) {
-		jsonPaste(s, func() { s.Results.RunMenuItem("Copy ▸ All as NDJSON", 0, "") })
+		jsonPaste(s, func() { s.Results.RunMenuItem(ui.CopyAllNDJSONPath, 0, "") })
 		jsonPaste(s, func() { s.JSON.RunMenuItem("Copy All as NDJSON", -1) })
 		onMain(func() { results, json = s.Results.SampleNote(), s.JSON.SampleNote() })
 

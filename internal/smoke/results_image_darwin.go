@@ -19,7 +19,7 @@ import (
 const (
 	resultsImageSQL  = "SELECT order_id, total FROM orders LIMIT 2"
 	resultsImageRows = 2
-	copyTableImage   = "Copy ▸ Visible Rows as Image" // a menu path (appkit.FindMenuItem)
+	copyTableImage   = ui.CopyTableImagePath // a menu path (appkit.FindMenuItem)
 )
 
 // resultsImageResult is what Copy as Image on the results grid copied.

@@ -3,7 +3,7 @@
 package ui
 
 // copyTableImageTitle is the grid context menu's Copy submenu item that
-// copies the grid as an image (copyTableImagePath).
+// copies the grid as an image (CopyTableImagePath).
 const copyTableImageTitle = "Visible Rows as Image"
 
 // copyTableImage copies the grid as it shows, as an image: the column

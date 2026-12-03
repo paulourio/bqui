@@ -71,7 +71,7 @@ func TestResultsMenuOrder(t *testing.T) {
 			t.Errorf("Copy submenu %+v, want %q", sub.Submenu, wantSub)
 		}
 
-		for _, path := range []string{copyRowJSONPath, copyRowIndentedPath, copyRowsNDJSONPath, copyAllPath, copyAllNDJSONPath, copyTableImagePath} {
+		for _, path := range []string{CopyRowJSONPath, CopyRowIndentedPath, CopyRowsNDJSONPath, CopyAllPath, CopyAllNDJSONPath, CopyTableImagePath} {
 			if it, ok := appkit.FindMenuItem(items, path); !ok || it.Run == nil {
 				t.Errorf("%q not in the menu", path)
 			}
@@ -279,7 +279,7 @@ func TestResultsCopyAll(t *testing.T) {
 		title string
 		kind  app.CopyKind
 		unit  string
-	}{{copyAllPath, app.CopyTSV, "lines"}, {copyAllNDJSONPath, app.CopyNDJSON, "rows"}} {
+	}{{CopyAllPath, app.CopyTSV, "lines"}, {CopyAllNDJSONPath, app.CopyNDJSON, "rows"}} {
 		full := app.BuildCopy(context.Background(), app.CopyRequest{Kind: c.kind, Grid: g, Lines: gridLines(lines)}).Text
 
 		for _, limit := range []int{0, len(full) / 2} {
