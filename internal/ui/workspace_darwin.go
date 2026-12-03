@@ -155,7 +155,7 @@ func (s *Shell) keepChanges() bool {
 
 	// Library queries autosave: switching away just saves.
 	if _, ok := s.Workspace.CurrentQuery(); ok {
-		return s.saved(s.Workspace.Save())
+		return s.saved(t.File, s.Workspace.Save())
 	}
 
 	if t.File == "" {
@@ -209,12 +209,20 @@ func (s *Shell) OpenQuery(path string) {
 // SaveQuery saves to the linked file, or asks for a file; false if the
 // save did not happen.
 func (s *Shell) SaveQuery() bool {
+	// A job document is read-only and has no file: Save copies it into a
+	// workbook, as File ▸ Save Job SQL to Workbook does.
+	if _, ok := s.Workspace.JobDoc(); ok {
+		return s.SaveJobDocToWorkbook()
+	}
+
+	path := s.Workspace.Tab().File
+
 	err := s.Workspace.Save()
 	if errors.Is(err, app.ErrNoFile) {
 		return s.SaveQueryAs()
 	}
 
-	if !s.saved(err) {
+	if !s.saved(path, err) {
 		return false
 	}
 
@@ -228,8 +236,13 @@ func (s *Shell) SaveQuery() bool {
 	return true
 }
 
-// SaveQueryAs asks for a file name in the saved-queries folder.
+// SaveQueryAs asks for a file name in the saved-queries folder. A job
+// document goes to a workbook instead (see SaveQuery).
 func (s *Shell) SaveQueryAs() bool {
+	if _, ok := s.Workspace.JobDoc(); ok {
+		return s.SaveJobDocToWorkbook()
+	}
+
 	name := store.QueryFileName(s.Workspace.Tab().Title)
 	if s.Workspace.Tab().File == "" {
 		name = "query.sql"
@@ -246,10 +259,12 @@ func (s *Shell) SaveQueryAs() bool {
 // SaveQueryTo saves and links the editor text to path (smoke checks call
 // this directly; menus go through the save panel).
 func (s *Shell) SaveQueryTo(path string) bool {
-	return s.saved(s.Workspace.SaveAs(path, "", s.BillingProject()))
+	return s.saved(path, s.Workspace.SaveAs(path, "", s.BillingProject()))
 }
 
-func (s *Shell) saved(err error) bool {
+// saved reports a save of path: the error, or the title and the file it
+// wrote.
+func (s *Shell) saved(path string, err error) bool {
 	if err != nil {
 		s.fail("Save failed", err)
 
@@ -257,7 +272,7 @@ func (s *Shell) saved(err error) bool {
 	}
 
 	s.updateTitle()
-	s.status("Saved " + filepath.Base(s.Workspace.Tab().File) + ".")
+	s.status("Saved " + filepath.Base(path) + ".")
 
 	if s.sideTabs.Selected() == SidebarWorkbooks {
 		s.Workbooks.rebuild()

@@ -33,12 +33,13 @@ func (s *Shell) OpenJobDoc(r app.JobRow) {
 }
 
 // SaveJobDocToWorkbook copies the open job document into a new query in
-// the selected workbook and opens it for editing.
-func (s *Shell) SaveJobDocToWorkbook() {
+// the selected workbook and opens it for editing. It reports whether it
+// did.
+func (s *Shell) SaveJobDocToWorkbook() bool {
 	if _, ok := s.Workspace.JobDoc(); !ok {
 		s.status("Open a job from History first.")
 
-		return
+		return false
 	}
 
 	workbook := s.Workbooks.SelectedWorkbook()
@@ -52,7 +53,7 @@ func (s *Shell) SaveJobDocToWorkbook() {
 	if err != nil {
 		s.fail("", err)
 
-		return
+		return false
 	}
 
 	s.showDocument()
@@ -61,6 +62,8 @@ func (s *Shell) SaveJobDocToWorkbook() {
 	s.Workbooks.rebuild()
 	s.Runs.Reload()
 	s.status("Saved as " + q.Workbook + " / " + q.Name + ".")
+
+	return true
 }
 
 // syncReadOnly makes the editor read-only while a job document is open.
