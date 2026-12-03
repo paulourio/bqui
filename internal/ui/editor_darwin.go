@@ -164,6 +164,7 @@ type EditorPane struct {
 	keyProbe  chan json.RawMessage
 	dropProbe chan json.RawMessage
 	syncProbe chan json.RawMessage
+	ruleProbe chan json.RawMessage
 
 	// compose runs the Compose boxes; composeProbe receives the page's
 	// reports to smoke checks.
@@ -206,7 +207,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -845,6 +846,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.undoProbe, params)
 	case "keyProbe":
 		deliverProbe(p.keyProbe, params)
+	case "focusRuleProbe":
+		deliverProbe(p.ruleProbe, params)
 	case "syncProbe":
 		deliverProbe(p.syncProbe, params)
 	case "dropProbe":
@@ -1061,6 +1064,14 @@ func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
 // goroutine.
 func (p *EditorPane) ProbeSync(do, text string, timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("syncProbe", map[string]string{"do": do, "text": text}, p.syncProbe, timeout)
+}
+
+// ProbeFocusRule runs the page's focus rule with a selection outside the
+// editor and without one, and reports whether the selection was kept and
+// whether Monaco took the focus in the control (smoke checks). Call from
+// a worker goroutine.
+func (p *EditorPane) ProbeFocusRule(timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("focusRuleProbe", nil, p.ruleProbe, timeout)
 }
 
 // ProbeDrop drops each text on the page after "FROM " in a fixed query,

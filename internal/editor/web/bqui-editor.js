@@ -174,8 +174,10 @@
   // focus goes back to it. When the page gains the focus with nothing in
   // it focused, Monaco takes it whatever the request's age: AppKit made
   // the web view first responder, so nothing is taken from another view,
-  // and typing would otherwise go nowhere. Clicks and drops focus
-  // directly: the page is focused by then.
+  // and typing would otherwise go nowhere; unless the user selected text
+  // outside the editor (a Compose status line, a hover), which focusing
+  // Monaco would drop, so ⌘C would copy an editor line instead. Clicks
+  // and drops focus directly: the page is focused by then.
   var FOCUS_INTENT_MS = 1500;
   // Monaco's own text input: a textarea, or the EditContext element where
   // the browser has that API.
@@ -193,11 +195,19 @@
     if (state.editor && state.editor.hasTextFocus()) return true;
     return !!(t && t.classList && MONACO_TEXT_INPUTS.some(function (c) { return t.classList.contains(c); }));
   }
+  // selectedOutsideEditor reports a text selection the user made in the
+  // page outside the editor's own DOM.
+  function selectedOutsideEditor() {
+    var sel = window.getSelection();
+    return !!(sel && !sel.isCollapsed && sel.anchorNode &&
+      !state.editor.getContainerDomNode().contains(sel.anchorNode));
+  }
   window.addEventListener('focus', function () {
     var wanted = focusWantedAt && performance.now() - focusWantedAt < FOCUS_INTENT_MS;
     var a = document.activeElement;
     focusWantedAt = 0;
-    if ((wanted || !a || a === document.body) && state.editor) state.editor.focus();
+    if (!state.editor) return;
+    if (wanted || ((!a || a === document.body) && !selectedOutsideEditor())) state.editor.focus();
   });
   document.addEventListener('focusin', function (e) {
     if (!focusWantedAt) return;
@@ -615,6 +625,9 @@
       case 'runMarkProbe':
         window.bqui.runMarkProbe();
         break;
+      case 'focusRuleProbe':
+        window.bqui.focusRuleProbe();
+        break;
       case 'syncProbe':
         window.bqui.syncProbe(p || {});
         break;
@@ -866,6 +879,31 @@
         return { line: k.startLineNumber, col: k.startColumn, endLine: k.endLineNumber, endCol: k.endColumn, msg: k.message };
       });
       app('runMarkProbe', out);
+    },
+    // focusRuleProbe runs the page-focus rule (the window focus event)
+    // with nothing focused in the page: once with text selected outside
+    // the editor, which must keep the selection and leave Monaco
+    // unfocused, and once with no selection, the control, where Monaco
+    // must take the focus (smoke checks).
+    focusRuleProbe: function () {
+      var ed = state.editor, sel = window.getSelection();
+      var div = document.createElement('div');
+      div.textContent = 'selected outside the editor';
+      document.body.appendChild(div);
+      function blurAll() { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
+      blurAll();
+      var range = document.createRange();
+      range.selectNodeContents(div);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      window.dispatchEvent(new Event('focus'));
+      var out = { kept: !sel.isCollapsed && !ed.hasTextFocus() };
+      sel.removeAllRanges();
+      blurAll();
+      window.dispatchEvent(new Event('focus'));
+      out.control = ed.hasTextFocus();
+      div.remove();
+      app('focusRuleProbe', out);
     },
     // syncProbe makes one kind of edit, p.do, and reports the text and
     // version that result (smoke checks: Go's copy of the text must

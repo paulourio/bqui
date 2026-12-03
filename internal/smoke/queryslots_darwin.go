@@ -35,6 +35,10 @@ type querySlotsResult struct {
 	// NewQueryFocus and FindFocus: New Query and Edit ▸ Find, started
 	// with the tree focused, focused Monaco and the find input.
 	NewQueryFocus, FindFocus bool
+	// Rule is the page focus rule run in place (window focus event, nothing
+	// focused): Kept, a selection outside the editor stays; Control, with
+	// none Monaco takes the focus.
+	Rule struct{ Kept, Control bool }
 
 	Err string
 }
@@ -172,6 +176,19 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 	r.Empty3 = press(tree, "3", "", settleDelay)
 	r.Kept, r.Takes = focusSwitchRounds(s, tree)
 	r.NewQueryFocus, r.FindFocus = focusEntryPoints(s, tree)
+
+	onMain(s.Editor.Focus)
+
+	if raw, err := s.Editor.ProbeFocusRule(keyProbeTimeout); err == nil {
+		var rule struct {
+			Kept    bool `json:"kept"`
+			Control bool `json:"control"`
+		}
+
+		if json.Unmarshal(raw, &rule) == nil {
+			r.Rule.Kept, r.Rule.Control = rule.Kept, rule.Control
+		}
+	}
 
 	onMain(func() { r.Stray = closeStrayModal(s) })
 
@@ -314,4 +331,7 @@ func querySlotsChecks(rep *Report, r querySlotsResult) {
 		"New Query from the Workbooks tree: Monaco focused within %v: %v", focusEntryWait, r.NewQueryFocus)
 	rep.check("editor-focus-find", r.FindFocus,
 		"Edit ▸ Find from the Workbooks tree: the find input focused within %v: %v", focusEntryWait, r.FindFocus)
+	rep.check("editor-focus-keeps-selection", r.Rule.Kept && r.Rule.Control,
+		"page focus with nothing focused: a selection outside the editor kept %v (want true), Monaco focused "+
+			"without one %v (want true)", r.Rule.Kept, r.Rule.Control)
 }
