@@ -16,7 +16,8 @@ import (
 
 // The usage popover is built once and lives outside every window while
 // closed: after a size change its text, chart and size follow when it
-// next shows, and come back exactly; an open popover closes on a change.
+// next shows, and come back exactly. An open popover follows a change
+// in the order App.applyUIFontSize applies it, and moves only once.
 func TestUsagePopoverFollowsUISize(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "usage.db"))
 	if err != nil {
@@ -50,44 +51,55 @@ func TestUsagePopoverFollowsUISize(t *testing.T) {
 		near := func(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
 		chartH := func() float64 { return objc.Send[float64](u.chartH, "constant") }
 		title := func() float64 { return objc.Send[float64](objc.Msg(u.title, "font"), "pointSize") }
+		// open and shut show or close the popover, whatever it was.
 		open := func() {
-			s.ToggleUsagePopover()
+			if !s.UsagePopoverShown() {
+				s.ToggleUsagePopover()
+			}
 
 			if !s.UsagePopoverShown() {
-				t.Fatal("usage popover did not open")
+				t.Error("usage popover did not open")
+			}
+		}
+		shut := func() {
+			if s.UsagePopoverShown() {
+				s.ToggleUsagePopover()
 			}
 		}
 
-		open()
-
-		if !near(chartH(), usageChartH) || !near(title(), 12) {
-			t.Fatalf("default: chart %v, title %v", chartH(), title())
-		}
-
-		// A change while open closes it.
-		appkit.SetUIFontSize(18)
-		s.rescaleUI()
-
-		if s.UsagePopoverShown() {
-			t.Error("the popover stayed open across a size change")
-		}
-
 		ratio := 18 / theme.DefaultUIFontSize
+		want := func(what string, scale float64) {
+			t.Helper()
 
-		open()
-
-		if !near(chartH(), usageChartH*ratio) || !near(title(), 12*ratio) {
-			t.Errorf("at 18 pt: chart %v, title %v; want %v, %v", chartH(), title(), usageChartH*ratio, 12*ratio)
+			if !near(chartH(), usageChartH*scale) || !near(title(), usageTitleSize*scale) {
+				t.Errorf("%s: chart %v, title %v; want %v, %v", what, chartH(), title(), usageChartH*scale, usageTitleSize*scale)
+			}
+		}
+		// change applies a size as App.applyUIFontSize does.
+		change := func(size float64) {
+			old := appkit.UIFontSize()
+			appkit.SetUIFontSize(size)
+			rescaleWindows([]*Shell{s}, old)
 		}
 
-		s.ToggleUsagePopover()
-		appkit.SetUIFontSize(theme.DefaultUIFontSize)
 		open()
+		want("default", 1)
 
-		if !near(chartH(), usageChartH) || !near(title(), 12) {
-			t.Errorf("back: chart %v, title %v", chartH(), title())
-		}
+		// A change while open: its window is among those
+		// appkit.RescaleWindows visits, and the popover moves once.
+		change(18)
+		want("open across the change", ratio)
 
-		s.ToggleUsagePopover()
+		shut()
+		open()
+		want("reopened at 18 pt", ratio)
+
+		// A change while closed: the popover moves when it shows.
+		shut()
+		change(theme.DefaultUIFontSize)
+		open()
+		want("back at the default", 1)
+
+		shut()
 	})
 }

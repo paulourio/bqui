@@ -43,12 +43,14 @@ type usageSegment struct {
 	canvas   objc.ID
 	chart    *usageCanvas
 	// root is the popover's content and chartH the chart's height
-	// constraint; builtAt is the interface scale (appkit.UISize(1)) they
-	// were last sized at. The closed popover is outside every window, so
-	// a size change reaches it when it next shows (fitPopover).
+	// constraint. The closed popover is outside every window, so a size
+	// change reaches it when it next shows (fitPopover).
 	root, chartH objc.ID
-	builtAt      float64
 }
+
+// usageTitleSize is the popover title's size at the default interface
+// size; fitPopover reads the title to learn the size the popover is at.
+const usageTitleSize = 12.0
 
 // newUsageSegment builds the status bar usage button and inserts it right
 // after the cost estimate segment.
@@ -70,7 +72,7 @@ func (u *usageSegment) ensurePopover() {
 		return
 	}
 
-	u.title = appkit.BoldLabel("Usage — Last 30 Days (UTC)", 12)
+	u.title = appkit.BoldLabel("Usage — Last 30 Days (UTC)", usageTitleSize)
 	u.todayLbl = appkit.Label("", statusFontSize)
 	objc.Msg(u.todayLbl, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	u.totalLbl = appkit.Label("", statusFontSize)
@@ -93,7 +95,6 @@ func (u *usageSegment) ensurePopover() {
 	u.root = appkit.NewView()
 	appkit.AddFilling(u.root, body, 0)
 
-	u.builtAt = appkit.UISize(1)
 	u.pop = appkit.NewPopover(u.root, appkit.UISize(usagePopWidth), appkit.UISize(usagePopHeight), nil)
 	if u.s.opts.Deterministic {
 		u.pop.SetAnimates(false)
@@ -120,25 +121,30 @@ func (u *usageSegment) toggle() {
 }
 
 // fitPopover moves the popover's text, chart and size to the current
-// interface size when it changed since they were last sized.
+// interface size. The text's scale is read from the title, not
+// remembered: an open popover's window is among those
+// appkit.RescaleWindows visits, so its text may have moved already, and
+// it must not move twice.
 func (u *usageSegment) fitPopover() {
-	now := appkit.UISize(1)
-	if u.pop == nil || u.builtAt == now {
+	if u.pop == nil {
 		return
 	}
 
-	appkit.RescaleView(u.root, now/u.builtAt)
+	if got := objc.Send[float64](objc.Msg(u.title, "font"), "pointSize"); got > 0 {
+		if ratio := appkit.UISize(usageTitleSize) / got; math.Abs(ratio-1) > 1e-9 {
+			appkit.RescaleView(u.root, ratio)
+		}
+	}
+
 	objc.Msg(u.chartH, "setConstant:", appkit.UISize(usageChartH))
 	u.pop.SetSize(appkit.UISize(usagePopWidth), appkit.UISize(usagePopHeight))
-	u.builtAt = now
 }
 
-// rescaleUI closes the popover on an interface size change: it is sized
-// again when it next shows, and is never moved twice (an open popover's
-// window is among those appkit.RescaleWindows visits).
+// rescaleUI fits an open popover to a new interface size after
+// appkit.RescaleWindows; a closed one is fitted when it next shows.
 func (u *usageSegment) rescaleUI() {
 	if u != nil && u.pop != nil && u.pop.Shown() {
-		u.pop.Close()
+		u.fitPopover()
 	}
 }
 

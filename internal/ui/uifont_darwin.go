@@ -32,11 +32,7 @@ func (a *App) applyUIFontSize() {
 		return
 	}
 
-	appkit.RescaleWindows(old)
-
-	for _, s := range a.windows {
-		s.rescaleUI()
-	}
+	rescaleWindows(a.windows, old)
 
 	if a.prefs != nil {
 		a.prefs.rescaleUI(appkit.UIFontSize() / old)
@@ -44,6 +40,17 @@ func (a *App) applyUIFontSize() {
 
 	if a.Theme != nil {
 		a.ApplyTheme(a.Theme.Name) // the editor and the grids, at their zoom
+	}
+}
+
+// rescaleWindows moves every window from the interface size old to the
+// current one: the views appkit.RescaleWindows reaches, then what each
+// main window sizes itself.
+func rescaleWindows(windows []*Shell, old float64) {
+	appkit.RescaleWindows(old)
+
+	for _, s := range windows {
+		s.rescaleUI()
 	}
 }
 
