@@ -64,6 +64,10 @@ func (s *Shell) ShowSidebarTab(i int) {
 	s.SelectSidebar(i)
 }
 
+// SidebarTab is the sidebar's tab, SidebarExplorer or SidebarWorkbooks
+// (smoke checks).
+func (s *Shell) SidebarTab() int { return s.sideTabs.Selected() }
+
 // bottomTabItem is the View ▸ Bottom Pane item of tab i.
 func (s *Shell) bottomTabItem(title, symbol, id string, i int) appkit.MenuItem {
 	return appkit.MenuItem{

@@ -1262,11 +1262,19 @@ type definitionResult struct {
 func definitionFlow(s *ui.Shell) definitionResult {
 	var r definitionResult
 
+	// The first jump calls the action, the second presses F12, the
+	// command's default key.
+	viaKey := false
 	jump := func(sql string, character int, want string) string {
 		onMain(func() {
 			s.Editor.SetTextAt(sql, 0, character)
 			s.Editor.Focus()
-			s.Editor.GoToDefinition()
+
+			if viaKey {
+				sendKey(s, keyF12, nsFunctionKey)
+			} else {
+				s.Editor.GoToDefinition()
+			}
 		})
 		waitMain(loadTimeout, func() bool { return s.Inspector.Current().Name == want && s.Inspector.TableLoaded() })
 
@@ -1288,6 +1296,7 @@ func definitionFlow(s *ui.Shell) definitionResult {
 	})
 
 	// dataset.table after JOIN resolves in the billing project.
+	viaKey = true
 	r.Partial = jump("SELECT 1 FROM x JOIN analytics.users AS u ON TRUE", 30, "users")
 
 	lookups, opens := s.Editor.ObjectRequests()
@@ -1300,7 +1309,7 @@ func definitionFlow(s *ui.Shell) definitionResult {
 func definitionChecks(rep *Report, r definitionResult) {
 	rep.check("definition-full", strings.HasSuffix(r.Full, "samples.natality") && r.FullSeg == 0 && r.SelectedName == "natality",
 		"inspector %q (tab %d), explorer selected %q; %s", r.Full, r.FullSeg, r.SelectedName, r.Error)
-	rep.check("definition-partial", r.Partial == app.FakeProject+".analytics.users", "inspector %q", r.Partial)
+	rep.check("definition-partial", r.Partial == app.FakeProject+".analytics.users", "inspector %q after F12", r.Partial)
 }
 
 func inspectChecks(rep *Report, r inspectResult) {
