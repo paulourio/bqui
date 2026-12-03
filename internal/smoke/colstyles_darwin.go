@@ -46,6 +46,9 @@ type colStylesResult struct {
 	SymbolText, SymbolBack string
 	SymbolMenu             bool
 	SymbolErr              string
+	// SymbolLSP* are the symbols the editor last sent bqls, which labels
+	// its estimates with them.
+	SymbolLSP, SymbolLSPBack string
 }
 
 // cell is the first line's cell of column col.
@@ -133,6 +136,7 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 	onMain(func() {
 		r.SymbolText = cell(s.Results, total).Text
 		r.SymbolMenu = slices.Contains(s.Results.HeaderMenuTitles(total), "  ✓ Currency (R$)")
+		r.SymbolLSP = s.Editor.Configured().CostCurrencySymbol
 	})
 
 	if readErr == nil {
@@ -142,7 +146,10 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 	}
 
 	onMain(s.ApplyUserSettings)
-	onMain(func() { r.SymbolBack = cell(s.Results, total).Text })
+	onMain(func() {
+		r.SymbolBack = cell(s.Results, total).Text
+		r.SymbolLSPBack = s.Editor.Configured().CostCurrencySymbol
+	})
 }
 
 // previewFlow formats the first numeric column of a previewed table.
@@ -205,6 +212,9 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		strings.Contains(r.SymbolText, "R$") && r.SymbolText != r.Saved && r.SymbolBack == r.Saved,
 		"currency_symbol R$: total %q (menu item checked %v), unset: %q (want %q) %s",
 		r.SymbolText, r.SymbolMenu, r.SymbolBack, r.Saved, r.SymbolErr)
+	rep.check("editor-cost-currency-symbol", r.SymbolErr == "" && r.SymbolLSP == "R$" && r.SymbolLSPBack == "$",
+		"bqls estimates labeled %q with currency_symbol R$ (want R$), %q unset (want $) %s",
+		r.SymbolLSP, r.SymbolLSPBack, r.SymbolErr)
 	rep.check("preview-format", strings.HasPrefix(r.PreviewKey, "table:") && r.PreviewRan && r.PreviewText != "" && r.PreviewText != r.PreviewRaw,
 		"key %q, raw %q, Number %q", r.PreviewKey, r.PreviewRaw, r.PreviewText)
 	rep.check("results-format-italic-title", r.ItalicTotal && !r.ItalicName && r.ItalicSaved && !r.ItalicReset,
