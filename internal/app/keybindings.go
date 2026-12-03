@@ -86,6 +86,9 @@ var Commands = []Command{
 	{"bqui.goToDefinition", "Go to Definition"},
 	{"bqui.toggleSession", "BigQuery Session Mode"},
 	{"bqui.endSession", "End Session"},
+	{"bqui.help", "bqui Help"},
+	{"bqui.helpKeyboardShortcuts", "Keyboard Shortcuts"},
+	{"bqui.helpSettings", "Settings Reference"},
 }
 
 // defaultKeys are bqui's default bindings, as keybindings.json entries.
@@ -601,7 +604,7 @@ func capWarnings(w []string) []string {
 func KeybindingsTemplate() string {
 	var b strings.Builder
 
-	b.WriteString(`// bqui keyboard shortcuts (docs/keybindings.md has the details).
+	b.WriteString(`// bqui keyboard shortcuts (Help > Keyboard Shortcuts has the details).
 //
 // Add entries to the array at the end, in VS Code's format:
 //   {"key": "cmd+r", "command": "bqui.run"}

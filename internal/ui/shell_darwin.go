@@ -571,9 +571,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Bring All to Front", Symbol: "square.stack.3d.up", Action: "arrangeInFront:"},
 		}},
-		{Role: appkit.MenuHelp, Title: "Help", Items: []appkit.MenuItem{
-			{Title: AppName + " Help", Symbol: "questionmark.circle", Run: func() { s.status("Help is not written yet.") }},
-		}},
+		s.helpMenu(),
 	}
 }
 

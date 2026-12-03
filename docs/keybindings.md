@@ -2,7 +2,7 @@
 
 bqui routes its shortcuts through one keymap. The main window sees every key pressed with Command or Control, and every function key, before the focused view does. A key bound to a bqui command runs that command whether the SQL editor, the explorer, a text field or the results grid has focus. A key that no bqui command takes goes on as usual: to the focused view, then to the menus.
 
-Each command is a menu item, and the item shows its effective shortcut.
+Each command is a menu item, and the item shows its effective shortcut. Help > Keyboard Shortcuts shows this page in the app.
 
 ## The file
 
@@ -86,6 +86,9 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.goToDefinition` | Query > Go to Definition | F12 |
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
+| `bqui.help` | Help > bqui Help | none |
+| `bqui.helpKeyboardShortcuts` | Help > Keyboard Shortcuts | none |
+| `bqui.helpSettings` | Help > Settings Reference | none |
 
 ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
 
