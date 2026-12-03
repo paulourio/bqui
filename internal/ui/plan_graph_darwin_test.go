@@ -134,3 +134,56 @@ func TestGraphFollowsUISize(t *testing.T) {
 		}
 	})
 }
+
+// TestGraphShrinkAtFarEdge scrolls the graph to its bottom-right corner
+// at 18 pt and goes back to 13: the view stays inside the smaller graph,
+// still at its far edge, and a click on the last stage selects it.
+func TestGraphShrinkAtFarEdge(t *testing.T) {
+	pl := flaggedPlan(t)
+
+	onMain(t, func() {
+		t.Cleanup(func() { onMain(t, func() { appkit.SetUIFontSize(theme.DefaultUIFontSize) }) })
+
+		appkit.SetUIFontSize(18)
+
+		g := newGraphPane(nil, nil, nil)
+		win := appkit.NewWindow("graph-shrink", appkit.MakeRect(0, 0, 320, 220))
+		appkit.AddFilling(objc.Msg(win, "contentView"), g.View, 0)
+		objc.Msg(win, "layoutIfNeeded")
+
+		defer objc.Msg(win, "close")
+
+		g.SetPlan(pl)
+		objc.Msg(win, "layoutIfNeeded")
+
+		visible := func() appkit.Rect { return objc.Send[appkit.Rect](g.Scroll, "documentVisibleRect") }
+		l, v := g.Layout(), visible()
+
+		if l.Width <= v.Size.Width || l.Height <= v.Size.Height {
+			t.Fatalf("graph %v×%v fits the view %v×%v: nothing to scroll", l.Width, l.Height, v.Size.Width, v.Size.Height)
+		}
+
+		appkit.ScrollDocumentTo(g.Scroll, appkit.Point{X: l.Width - v.Size.Width, Y: l.Height - v.Size.Height})
+
+		appkit.SetUIFontSize(theme.DefaultUIFontSize)
+		appkit.RescaleView(g.View, theme.DefaultUIFontSize/18)
+		objc.Msg(win, "layoutIfNeeded")
+
+		l, v = g.Layout(), visible()
+		const slack = 0.5
+
+		if v.Origin.X < -slack || v.Origin.Y < -slack ||
+			v.Origin.X+v.Size.Width > l.Width+slack || v.Origin.Y+v.Size.Height > l.Height+slack {
+			t.Errorf("view %+v past the %v×%v graph", v, l.Width, l.Height)
+		}
+
+		if far := (appkit.Point{X: max(l.Width-v.Size.Width, 0), Y: max(l.Height-v.Size.Height, 0)}); math.Abs(v.Origin.X-far.X) > slack || math.Abs(v.Origin.Y-far.Y) > slack {
+			t.Errorf("view origin %+v, want the far edge %+v", v.Origin, far)
+		}
+
+		last := pl.Stages[len(pl.Stages)-1].ID
+		if g.SelectStage(last); g.selected != last {
+			t.Errorf("a click on the last stage selected %d, want %d", g.selected, last)
+		}
+	})
+}

@@ -414,7 +414,10 @@ func (g *GraphPane) RescaleUI(float64) {
 	origin := objc.Send[appkit.Rect](objc.Msg(g.Scroll, "contentView"), "bounds").Origin
 
 	g.relayout()
-	appkit.ScrollDocumentTo(g.Scroll, appkit.Point{X: origin.X * ratio, Y: origin.Y * ratio})
+
+	visible := objc.Send[appkit.Rect](g.Scroll, "documentVisibleRect").Size
+	at := plan.ScaledOrigin(plan.Point(origin), ratio, g.layout.Width, g.layout.Height, visible.Width, visible.Height)
+	appkit.ScrollDocumentTo(g.Scroll, appkit.Point(at))
 }
 
 // Nodes reports how many nodes are laid out (smoke checks).

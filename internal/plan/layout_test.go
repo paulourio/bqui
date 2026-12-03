@@ -61,3 +61,31 @@ func TestLayoutAt(t *testing.T) {
 		}
 	}
 }
+
+// TestScaledOrigin checks that the origin scales and stays inside the
+// new graph, the far edge included.
+func TestScaledOrigin(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name                          string
+		origin                        Point
+		ratio, docW, docH, visW, visH float64
+		want                          Point
+	}{
+		{"grow", Point{100, 50}, 2, 1000, 800, 300, 200, Point{200, 100}},
+		{"shrink in the middle", Point{200, 100}, 0.5, 600, 500, 300, 200, Point{100, 50}},
+		// At 18 pt scrolled to the far edge of a 900 × 700 graph, back
+		// to 13: 600·13/18 ≈ 433 would pass the new 650 − 300 = 350.
+		{"shrink at the far edge", Point{600, 500}, 13.0 / 18, 650, 505, 300, 200, Point{350, 305}},
+		{"graph smaller than the view", Point{40, 30}, 0.5, 200, 150, 300, 200, Point{0, 0}},
+		{"negative", Point{-5, -5}, 1.5, 1000, 1000, 300, 200, Point{0, 0}},
+	}
+
+	for _, c := range cases {
+		got := ScaledOrigin(c.origin, c.ratio, c.docW, c.docH, c.visW, c.visH)
+		if math.Abs(got.X-c.want.X) > 1e-9 || math.Abs(got.Y-c.want.Y) > 1e-9 {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
