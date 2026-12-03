@@ -569,6 +569,9 @@
       case 'runMarkProbe':
         window.bqui.runMarkProbe();
         break;
+      case 'syncProbe':
+        window.bqui.syncProbe(p || {});
+        break;
       case 'undoProbe':
         window.bqui.undoProbe();
         break;
@@ -812,6 +815,37 @@
         return { line: k.startLineNumber, col: k.startColumn, endLine: k.endLineNumber, endCol: k.endColumn, msg: k.message };
       });
       app('runMarkProbe', out);
+    },
+    // syncProbe makes one kind of edit, p.do, and reports the text and
+    // version that result (smoke checks: Go's copy of the text must
+    // match once the change report arrived): type p.text as typing does,
+    // insert p.text at the start of lines 1-3 in one edit (several
+    // cursors), paste p.text over the selection, format, undo, redo,
+    // switch to CRLF line ends, or only read.
+    syncProbe: function (p) {
+      var ed = state.editor, model = ed.getModel();
+      function reply() {
+        app('syncProbe', { text: model.getValue(), version: model.getVersionId() });
+      }
+      function edit(ops) {
+        ed.pushUndoStop();
+        ed.executeEdits('syncProbe', ops);
+        ed.pushUndoStop();
+      }
+      switch (p.do) {
+        case 'type': ed.trigger('keyboard', 'type', { text: p.text || '' }); break;
+        case 'multi':
+          edit([1, 2, 3].map(function (l) { return { range: new monaco.Range(l, 1, l, 1), text: p.text || '' }; }));
+          break;
+        case 'paste': edit([{ range: ed.getSelection(), text: p.text || '' }]); break;
+        case 'undo': model.undo(); break;
+        case 'redo': model.redo(); break;
+        case 'crlf': model.pushEOL(monaco.editor.EndOfLineSequence.CRLF); break;
+        case 'format':
+          ed.getAction('editor.action.formatDocument').run().then(reply, reply);
+          return;
+      }
+      reply();
     },
     // undoProbe makes three undoable edits at the end of the text, lets the
     // app's traffic run (change report, autosave, bqpls, cost, gutter) and

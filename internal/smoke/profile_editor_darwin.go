@@ -58,18 +58,22 @@ func relayed(b *editor.Bridge, method string) int64 {
 
 // relayWatch measures the bridge and page traffic of one editor phase.
 type relayWatch struct {
-	b    *editor.Bridge
-	go0  editor.RelayStats
-	js0  editor.PageStats
-	js0e error
+	p     *ui.EditorPane
+	b     *editor.Bridge
+	go0   editor.RelayStats
+	sync0 ui.SyncStats
+	js0   editor.PageStats
+	js0e  error
 }
 
-func watchRelay(b *editor.Bridge) *relayWatch {
-	w := &relayWatch{b: b}
+func watchRelay(p *ui.EditorPane) *relayWatch {
+	b := p.Bridge
+	w := &relayWatch{p: p, b: b}
 	_ = b.SetPageProfiling(true)
 	w.js0, w.js0e = pageStats(b)
 	b.ResetStatsMax()
 	w.go0 = b.Stats()
+	w.sync0 = p.SyncStats()
 
 	return w
 }
@@ -90,6 +94,17 @@ func (w *relayWatch) finish(ph *phaseRun) {
 	g := w.b.Stats().Sub(w.go0)
 	js, err := pageStats(w.b)
 	_ = w.b.SetPageProfiling(false)
+
+	// How change reports carried the text; a resync means the edits
+	// reported did not apply to Go's copy.
+	sy := w.p.SyncStats()
+	ph.count("change_full", int64(sy.Full-w.sync0.Full))
+	ph.count("change_delta", int64(sy.Delta-w.sync0.Delta))
+	ph.count("change_resync", int64(sy.Resyncs-w.sync0.Resyncs))
+
+	if n := sy.Resyncs - w.sync0.Resyncs; n > 0 {
+		ph.fail("%d change reports did not apply to Go's copy of the text", n)
+	}
 
 	ph.count("page_messages", g.PageMessages)
 	ph.count("page_bytes", g.PageBytes)
@@ -129,6 +144,8 @@ func (w *relayWatch) finish(ph *phaseRun) {
 	ph.count("js_gutter_updates", d.GutterUpdates)
 	ph.count("js_decorations", d.Decorations)
 	ph.count("js_changes", d.Changes)
+	ph.count("js_change_full", d.ChangeFull)
+	ph.count("js_change_delta", d.ChangeDelta)
 	ph.count("js_lag_samples", d.Lag.Samples)
 	ph.count("js_lag_over_50ms", d.Lag.Over50)
 	ph.count("js_lag_over_100ms", d.Lag.Over100)
@@ -224,7 +241,7 @@ func (pr *profiler) editorPhase(s *ui.Shell, ph *phaseRun, pid string) ([]time.D
 	go pr.tool("sample-editor.txt", "sample", pid, strconv.Itoa(sampleSecs), "-mayDie")
 	ph.count("sample_overlap_s", sampleSecs)
 
-	w := watchRelay(s.Editor.Bridge)
+	w := watchRelay(s.Editor)
 	ops := insertOps(s, ph, slices.Repeat([]string{"x"}, 300))
 	w.finish(ph)
 

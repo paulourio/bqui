@@ -163,6 +163,7 @@ type EditorPane struct {
 	undoProbe chan json.RawMessage
 	keyProbe  chan json.RawMessage
 	dropProbe chan json.RawMessage
+	syncProbe chan json.RawMessage
 
 	// compose runs the Compose boxes; composeProbe receives the page's
 	// reports to smoke checks.
@@ -206,7 +207,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -831,6 +832,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.undoProbe, params)
 	case "keyProbe":
 		deliverProbe(p.keyProbe, params)
+	case "syncProbe":
+		deliverProbe(p.syncProbe, params)
 	case "dropProbe":
 		deliverProbe(p.dropProbe, params)
 	case "runMarkCleared":
@@ -1037,6 +1040,14 @@ func (p *EditorPane) ProbeUndo(timeout time.Duration) (json.RawMessage, error) {
 // goroutine.
 func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("keyProbe", nil, p.keyProbe, timeout)
+}
+
+// ProbeSync makes one kind of edit in the page (do: type, multi, paste,
+// format, undo, redo, crlf, or "" to only read) and reports the page's
+// text and model version after it (smoke checks). Call from a worker
+// goroutine.
+func (p *EditorPane) ProbeSync(do, text string, timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("syncProbe", map[string]string{"do": do, "text": text}, p.syncProbe, timeout)
 }
 
 // ProbeDrop drops each text on the page after "FROM " in a fixed query,

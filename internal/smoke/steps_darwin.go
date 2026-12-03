@@ -90,6 +90,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("keys", slow, shellOnly(keysFlow), keysChecks),
 		flowStep("keys-user", slow, shellOnly(keysUserFlow), keysUserChecks),
 		flowStep("query-slots", quick, shellOnly(querySlotsFlow), querySlotsChecks),
+		flowStep("editor-sync", quick, shellOnly(editorSyncFlow), editorSyncChecks),
 		flowStep("query-panes", quick, shellOnly(queryPanesFlow), queryPanesChecks),
 		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout
