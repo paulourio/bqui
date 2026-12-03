@@ -151,7 +151,7 @@ type pageTimer struct {
 	times []time.Duration
 	bytes int64
 	rows  []int
-	query *queryStats
+	query *bigRowQueryStats
 }
 
 // rawRowCount counts the rows of a raw "rows" array (0 when absent).
@@ -164,10 +164,10 @@ func rawRowCount(raw []byte) int {
 	return len(rows)
 }
 
-// queryStats is what the Runner's jobs.query returned. Its latency
+// bigRowQueryStats is what the Runner's jobs.query returned. Its latency
 // includes the jobs.get bq.Client adds when a job exists; the inline rows
 // are kept to be measured after the run, off the timed path.
-type queryStats struct {
+type bigRowQueryStats struct {
 	d       time.Duration
 	res     *bq.QueryResult
 	inline  []byte // the raw first page
@@ -182,7 +182,7 @@ func (p *pageTimer) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryRe
 
 	if res != nil {
 		p.mu.Lock()
-		p.query = &queryStats{d: d, res: res, inline: res.RawRows, reqRows: req.MaxInlineRows, reqJob: req.RequireJob}
+		p.query = &bigRowQueryStats{d: d, res: res, inline: res.RawRows, reqRows: req.MaxInlineRows, reqJob: req.RequireJob}
 		p.mu.Unlock()
 	}
 
