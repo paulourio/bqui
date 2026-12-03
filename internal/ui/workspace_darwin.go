@@ -40,11 +40,9 @@ func (s *Shell) sidebar() objc.ID {
 		appkit.AddFilling(content, sv, 0)
 	}
 
-	// The switch starts at the Filter field's inset; a sidebar at its
-	// minimum, barely wider than the switch, slides it flush instead of
-	// cutting it. The inset gives way to a window resize (its priority is
-	// below the window's own size), so the window still reaches its
-	// minimum width.
+	// The switch starts at the Filter field's inset; a sidebar narrower
+	// than the switch plus the inset slides it flush instead of cutting it.
+	// The inset never sets the sidebar's width (sidebarSwitchInsetPrio).
 	safeTop := objc.Msg(objc.Msg(v, "safeAreaLayoutGuide"), "topAnchor")
 	inset := appkit.Equal(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), sidebarInset)
 	objc.Msg(inset, "setPriority:", sidebarSwitchInsetPrio)
@@ -64,10 +62,10 @@ func (s *Shell) sidebar() objc.ID {
 	return v
 }
 
-// sidebarSwitchInsetPrio is NSLayoutPriorityDragThatCannotResizeWindow:
-// below NSLayoutPriorityWindowSizeStayPut (500), so the switch's inset
-// never holds the window wider than its minimum.
-const sidebarSwitchInsetPrio = float32(490)
+// sidebarSwitchInsetPrio is below every split item's holding priority
+// (the content's is 250), so the switch's inset never widens a saved or
+// dragged sidebar, nor holds the window wider than its minimum.
+const sidebarSwitchInsetPrio = appkit.PriorityDefaultLow - 1
 
 // fitSidebarMin keeps the sidebar at least as wide as its Explorer and
 // Workbooks switch. The switch's segments grow with the interface font

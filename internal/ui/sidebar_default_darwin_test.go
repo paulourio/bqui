@@ -35,6 +35,22 @@ func TestDefaultSidebar(t *testing.T) {
 			t.Errorf("switch starts at x=%.1f, the Filter field at x=%.1f", sw.Origin.X, field.Origin.X)
 		}
 
+		// A saved or dragged width just above the minimum keeps: the
+		// switch's inset gives way instead of widening the sidebar to
+		// switch + inset. Layout is forced and the window resized and back
+		// so nothing is left pending.
+		outer := objc.Msg(s.Split, "splitView")
+		for _, pos := range []float64{math.Ceil(minW), math.Ceil(minW) + 4} {
+			objc.Msg(outer, "setPosition:ofDividerAtIndex:", pos, int64(0))
+			appkit.WindowResize(s.Window, defaultWidth-80, defaultHeight)
+			appkit.WindowResize(s.Window, defaultWidth, defaultHeight)
+
+			w := appkit.ViewBounds(side).Size.Width
+			if sw = appkit.ViewFrameIn(s.sideTabs.View, side); math.Abs(w-pos) > 0.5 || sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 {
+				t.Errorf("sidebar set to %.0f pt: %.1f pt wide, switch %+v", pos, w, sw)
+			}
+		}
+
 		appkit.WindowResize(s.Window, windowMinWidth, 600)
 
 		// Nothing in the sidebar holds the window wider than its minimum.
