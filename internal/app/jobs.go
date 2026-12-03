@@ -390,6 +390,29 @@ func (h *History) Err() error { return h.err }
 // AllUsers reports whether project-wide history is shown.
 func (h *History) AllUsers() bool { return h.allUsers }
 
+// EmptyNote is the jobs list's centred note when shown rows are listed
+// (filtered: a search is on), or "" when rows show. It tells a missing
+// billing project, a failed or running fetch, a search that matched
+// nothing and an empty history apart.
+func (h *History) EmptyNote(shown int, filtered bool) string {
+	switch {
+	case shown > 0:
+		return ""
+	case h.project == "":
+		return "Choose a billing project in the status bar to list jobs."
+	case h.err != nil:
+		return "Could not list jobs: " + h.err.Error()
+	case h.loading:
+		return "Loading jobs…"
+	case filtered && len(h.rows) > 0:
+		return "No jobs match."
+	case h.allUsers:
+		return "No jobs in " + h.project + "."
+	}
+
+	return "You have no jobs in " + h.project + "."
+}
+
 func (h *History) fetch() {
 	if h.project == "" {
 		return
