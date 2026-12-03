@@ -91,6 +91,36 @@ func TestCachedQueriesReadsOnce(t *testing.T) {
 	}
 }
 
+// An Invalidate while a read is in flight keeps that read out of the
+// cache: the write it reports may have landed after the read.
+func TestCachedQueriesInflightInvalidate(t *testing.T) {
+	l := cacheLibrary(t, "wb")
+
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+
+	first := true
+	listDir = func(dir string, n int) ([]fs.DirEntry, bool, error) {
+		es, truncated, err := orig(dir, n)
+		if first {
+			first = false
+
+			check(t, os.WriteFile(filepath.Join(dir, "late.sql"), nil, 0o600))
+			l.Invalidate()
+		}
+
+		return es, truncated, err
+	}
+
+	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 1 {
+		t.Fatalf("first listing = %v, want the query read before the write", names(qs))
+	}
+
+	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 2 {
+		t.Errorf("after an in-flight Invalidate: %v, want 2 queries (stale listing cached)", names(qs))
+	}
+}
+
 func TestCachedQueriesLibraryWritesInvalidate(t *testing.T) {
 	for _, c := range []struct {
 		name  string
