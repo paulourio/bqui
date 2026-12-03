@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -142,13 +143,13 @@ func TestLogAfterClose(t *testing.T) {
 	}
 }
 
-// finderChild is the environment variable that turns the test binary
+// crashChild is the environment variable that turns the test binary
 // into a launch of the app (see TestMain).
-const finderChild = "BQUI_LOGS_TEST_CHILD"
+const crashChild = "BQUI_LOGS_TEST_CHILD"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(finderChild) != "" {
-		runChild()
+	if mode := os.Getenv(crashChild); mode != "" {
+		runChild(mode)
 
 		return
 	}
@@ -157,8 +158,8 @@ func TestMain(m *testing.M) {
 }
 
 // runChild sets up the log as the app does, with whatever stderr the
-// parent gave it, writes to fd 2 as native code would, and panics.
-func runChild() {
+// parent gave it, then exits cleanly or panics.
+func runChild(mode string) {
 	dir, err := os.Getwd() // the parent runs it in the log folder
 	if err != nil {
 		os.Exit(3)
@@ -168,22 +169,22 @@ func runChild() {
 		os.Exit(3)
 	}
 
-	slog.Default().Info("child running")
+	slog.Default().Info("child running", "mode", mode)
 
-	_, _ = os.NewFile(2, "fd2").WriteString("native line on fd 2\n")
+	if mode == "panic" {
+		// What native code writes to stderr goes to fd 2.
+		_, _ = os.NewFile(2, "fd2").WriteString("native line on fd 2\n")
 
-	go func() { panic("boom from a goroutine") }()
+		go func() { panic("boom from a goroutine") }()
 
-	time.Sleep(10 * time.Second)
+		time.Sleep(10 * time.Second)
+	}
+
 	os.Exit(0)
 }
 
-// TestFinderStderrIsKept launches a child with stderr on /dev/null, as
-// Finder does, that panics in a goroutine: its record, a line written
-// to fd 2 and the panic trace must all land in bqui.log, in order, and
-// the trace in crash.log.
-func TestFinderStderrIsKept(t *testing.T) {
-	dir := t.TempDir()
+func launch(t *testing.T, dir, mode string) error {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -196,26 +197,66 @@ func TestFinderStderrIsKept(t *testing.T) {
 	}
 
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^$")
-	cmd.Env = append(os.Environ(), finderChild+"=1")
+	cmd.Env = append(os.Environ(), crashChild+"="+mode)
 	cmd.Dir = dir
 	// Stdin, Stdout and Stderr stay nil: /dev/null, as for a Finder launch.
-	if err := cmd.Run(); err == nil {
+	return cmd.Run()
+}
+
+// TestCrashIsKept launches a child with stderr on /dev/null that panics
+// in a goroutine: the trace must land in crash.log and, through fd 2,
+// in bqui.log after the child's last record. The next launch archives
+// the report and names it in the log.
+func TestCrashIsKept(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := launch(t, dir, "panic"); err == nil {
 		t.Fatal("the panicking child exited cleanly")
 	}
 
-	crash, _ := os.ReadFile(filepath.Join(dir, crashName))
-	if !strings.HasPrefix(string(crash), "panic: boom from a goroutine") {
-		t.Errorf("crash.log = %q", crash)
+	crash := read(t, filepath.Join(dir, crashName))
+	if !strings.HasPrefix(crash, "panic: boom from a goroutine") || !strings.Contains(crash, "goroutine ") {
+		t.Fatalf("crash.log = %q", crash)
 	}
 
-	b, _ := os.ReadFile(filepath.Join(dir, logName))
-	log := string(b)
+	log := read(t, filepath.Join(dir, logName))
 
 	running := strings.Index(log, "child running")
 	native := strings.Index(log, "native line on fd 2")
 	panicked := strings.Index(log, "panic: boom from a goroutine")
 
 	if running < 0 || native < running || panicked < native {
-		t.Errorf("bqui.log lacks the record, the fd 2 line or the trace, in that order:\n%s", log)
+		t.Fatalf("bqui.log lacks the record, the fd 2 line or the trace, in that order:\n%s", log)
+	}
+
+	if err := launch(t, dir, "clean"); err != nil {
+		t.Fatalf("clean launch: %v", err)
+	}
+
+	if b := read(t, filepath.Join(dir, crashName)); b != "" {
+		t.Errorf("crash.log not emptied: %q", b)
+	}
+
+	archived, _ := filepath.Glob(filepath.Join(dir, crashPrefix+"*"+crashSuffix))
+	if len(archived) != 1 || !strings.HasPrefix(read(t, archived[0]), "panic: boom") {
+		t.Fatalf("archived reports = %v", archived)
+	}
+
+	log = read(t, filepath.Join(dir, logName))
+	// The child names the report by its resolved path (/private/var/…
+	// on macOS for /var/…): compare the file name.
+	announced := regexp.MustCompile(`msg="the previous run crashed" report=\S+/` + regexp.QuoteMeta(filepath.Base(archived[0])) +
+		` first_line="panic: boom from a goroutine"`)
+	if !announced.MatchString(log) {
+		t.Errorf("the next launch did not announce the crash:\n%s", log)
+	}
+
+	// A third launch has nothing new to report.
+	if err := launch(t, dir, "clean"); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := strings.Count(read(t, filepath.Join(dir, logName)), "the previous run crashed"); n != 1 {
+		t.Errorf("crash announced %d times", n)
 	}
 }

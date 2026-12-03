@@ -173,6 +173,79 @@ func TestTerminalUnderQueue(t *testing.T) {
 	}
 }
 
+// TestCrashArchiveKeepsNewest crosses the archive bound: with 5 old
+// reports, archiving a sixth removes the oldest only.
+func TestCrashArchiveKeepsNewest(t *testing.T) {
+	dir := t.TempDir()
+
+	old := []string{"crash-20260101-000000.log", "crash-20260102-000000.log", "crash-20260103-000000.log", "crash-20260104-000000.log", "crash-20260105-000000.log"}
+	for _, n := range append(old, "bqui.log", "stall-20260101-000000.000.txt") {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	live := filepath.Join(dir, crashName)
+	if err := os.WriteFile(live, []byte("\nfatal error: concurrent map writes\n\ngoroutine 7 [running]:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	when := time.Date(2026, 12, 3, 16, 4, 5, 0, time.Local)
+	_ = os.Chtimes(live, when, when)
+
+	c, err := archiveCrash(dir)
+	if err != nil || c.File == "" {
+		t.Fatalf("archiveCrash = %v, %v", c, err)
+	}
+
+	if c.Summary != "fatal error: concurrent map writes" || filepath.Base(c.File) != "crash-20261203-160405.log" {
+		t.Errorf("crash = %+v", c)
+	}
+
+	entries, _ := os.ReadDir(dir)
+
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	want := slices.Concat(old[1:], []string{"bqui.log", "crash-20261203-160405.log", "stall-20260101-000000.000.txt"})
+	slices.Sort(want)
+
+	if !slices.Equal(names, want) {
+		t.Errorf("files = %v\nwant    %v", names, want)
+	}
+}
+
+// TestCrashArchiveNothingToDo is the control: an empty or missing
+// crash.log is no crash, and a second report from the same second gets
+// its own name.
+func TestCrashArchiveNothingToDo(t *testing.T) {
+	dir := t.TempDir()
+
+	if c, err := archiveCrash(dir); c.File != "" || err != nil {
+		t.Errorf("missing crash.log: %v, %v", c, err)
+	}
+
+	live := filepath.Join(dir, crashName)
+	_ = os.WriteFile(live, nil, 0o600)
+
+	if c, err := archiveCrash(dir); c.File != "" || err != nil {
+		t.Errorf("empty crash.log: %v, %v", c, err)
+	}
+
+	when := time.Date(2026, 12, 3, 16, 4, 5, 0, time.Local)
+
+	for _, want := range []string{"crash-20261203-160405.log", "crash-20261203-160405-2.log"} {
+		_ = os.WriteFile(live, []byte("panic: x\n"), 0o600)
+		_ = os.Chtimes(live, when, when)
+
+		if c, err := archiveCrash(dir); err != nil || c.File == "" || filepath.Base(c.File) != want {
+			t.Errorf("archiveCrash = %+v, %v, want %s", c, err, want)
+		}
+	}
+}
+
 // TestRecordsStayWhole logs from many goroutines into one sink: every
 // line is a complete record and every block follows its own line.
 func TestRecordsStayWhole(t *testing.T) {

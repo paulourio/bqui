@@ -7,17 +7,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"time"
 )
 
 const (
-	logName   = "bqui.log"
-	crashName = "crash.log"
-	maxSize   = 5 << 20 // rotate bqui.log beyond this
-	keep      = 3       // bqui.log.1 .. bqui.log.3
-	dirPerm   = 0o750
-	filePerm  = 0o600
+	logName  = "bqui.log"
+	maxSize  = 5 << 20 // rotate bqui.log beyond this
+	keep     = 3       // bqui.log.1 .. bqui.log.3
+	dirPerm  = 0o750
+	filePerm = 0o600
 
 	// termDrain bounds how long closing waits for the terminal.
 	termDrain = 200 * time.Millisecond
@@ -48,7 +46,9 @@ func DefaultDir() (string, error) {
 //   - When stderr goes nowhere (/dev/null: launched from Finder), fd 2
 //     is pointed at the log, so what native code and the Go runtime
 //     write there is kept.
-//   - Go crash output goes to dir/crash.log.
+//   - Go crash output goes to dir/crash.log. A report the previous run
+//     left there moves to crash-<time>.log (the newest 5 are kept) and
+//     is announced in the log.
 func Setup(dir string, verbose bool) (closeFn func(), err error) {
 	return setup(dir, verbose, os.Stderr)
 }
@@ -85,10 +85,14 @@ func setup(dir string, verbose bool, stderr *os.File) (func(), error) {
 
 	logger.Info("bqui started", "pid", os.Getpid(), "verbose", verbose)
 
-	crash, err := os.OpenFile(filepath.Join(dir, crashName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, filePerm)
-	if err == nil {
-		_ = debug.SetCrashOutput(crash, debug.CrashOptions{})
-		_ = crash.Close() // SetCrashOutput keeps its own copy.
+	if c, err := archiveCrash(dir); err != nil {
+		logger.Warn("reading the last crash report", "err", err)
+	} else if c.File != "" {
+		logger.Error("the previous run crashed", "report", c.File, "first_line", c.Summary)
+	}
+
+	if err := catchCrashes(dir); err != nil {
+		logger.Warn("crash reports will not be kept", "err", err)
 	}
 
 	return func() {
