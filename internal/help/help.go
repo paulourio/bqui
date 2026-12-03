@@ -71,10 +71,6 @@ func PageForFile(file string) (Page, bool) {
 	return 0, false
 }
 
-// MessageName is the script message channel a page posts an external
-// link to when it is clicked, for the app to open in the browser.
-const MessageName = "bquiHelp"
-
 // Render returns page p as a complete HTML document.
 func Render(p Page) ([]byte, error) {
 	info, ok := pages[p]
@@ -195,15 +191,14 @@ func (r linkRewriter) rewrite(dest string) (string, bool) {
 	return "", false
 }
 
-// pageScript sends a click on a web link to the app (MessageName), which
-// opens it in the browser; the help window itself never leaves the
-// bundled pages.
-const pageScript = `document.addEventListener('click', function (e) {
-  var a = e.target.closest && e.target.closest('a[href]');
-  if (!a || !/^https?:/i.test(a.href)) return;
-  e.preventDefault();
-  var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.` + MessageName + `;
-  if (h) h.postMessage(a.href);
+// pageScript drops WebKit's link context menu (Open Link, Download Linked
+// File) and ignores drops, so the page offers no way off the bundled
+// pages. The app's navigation policy enforces the same (help_darwin.go).
+const pageScript = `document.addEventListener('contextmenu', function (e) {
+  if (e.target.closest && e.target.closest('a[href]')) e.preventDefault();
+});
+['dragover', 'drop'].forEach(function (t) {
+  window.addEventListener(t, function (e) { e.preventDefault(); });
 });`
 
 const pageCSS = `

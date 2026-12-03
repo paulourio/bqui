@@ -55,12 +55,30 @@ type Options struct {
 	OnMessage func(body string)
 	// Inspectable enables the Safari Web Inspector (debug builds).
 	Inspectable bool
+	// Ephemeral gives the view a non-persistent website data store, so
+	// nothing it loads (cookies, caches, storage) reaches the disk.
+	Ephemeral bool
+	// Navigate, if set, decides every navigation of the view: it is
+	// allowed only when Navigate returns true (main thread). Without it
+	// WebKit allows every navigation.
+	Navigate func(Navigation) bool
+}
+
+// Navigation is one navigation a page or the user asks for.
+type Navigation struct {
+	URL string
+	// LinkActivated is true for a click on a link.
+	LinkActivated bool
+	// Download is true when the navigation would download the target.
+	Download bool
 }
 
 // WebView is a configured WKWebView.
 type WebView struct {
 	View objc.ID
 	opts Options
+	// nav is the navigation delegate, which the view holds weakly.
+	nav objc.ID
 }
 
 var (
@@ -130,8 +148,18 @@ func New(opts Options) (*WebView, error) {
 		objc.Release(mh) // the content controller keeps it
 	}
 
+	if opts.Ephemeral {
+		objc.Msg(cfg, "setWebsiteDataStore:", objc.Msg(objc.Cls("WKWebsiteDataStore"), "nonPersistentDataStore"))
+	}
+
 	w.View = objc.Msg(objc.Msg(objc.Cls("WKWebView"), "alloc"), "initWithFrame:configuration:", appkit.MakeRect(0, 0, 100, 100), cfg)
 	objc.Release(cfg)
+
+	if opts.Navigate != nil {
+		w.nav = objc.Msg(objc.Msg(navigationDelegateClass(), "alloc"), "init")
+		navOwners.Bind(w.nav, w)
+		objc.Msg(w.View, "setNavigationDelegate:", w.nav)
+	}
 
 	// Avoid a white flash before the page paints (supported KVC key on macOS).
 	objc.Msg(w.View, "setValue:forKey:", objc.Msg(objc.Cls("NSNumber"), "numberWithBool:", false), objc.String("drawsBackground"))
@@ -190,8 +218,40 @@ func (w *WebView) Close() {
 		objc.Msg(ucc, "removeScriptMessageHandlerForName:", objc.String(w.opts.MessageName))
 	}
 
+	objc.Msg(w.View, "setNavigationDelegate:", objc.Nil)
 	objc.Release(w.View)
 	w.View = objc.Nil
+
+	if w.nav != objc.Nil {
+		objc.Release(w.nav)
+		w.nav = objc.Nil
+	}
+}
+
+// URL is the address of the page the view shows, "" for none (tests).
+func (w *WebView) URL() string {
+	if w.View == objc.Nil {
+		return ""
+	}
+
+	u := objc.Msg(w.View, "URL")
+	if u == objc.Nil {
+		return ""
+	}
+
+	return objc.GoString(objc.Msg(u, "absoluteString"))
+}
+
+// Persistent reports whether the view's website data store keeps data on
+// disk (tests).
+func (w *WebView) Persistent() bool {
+	if w.View == objc.Nil {
+		return false
+	}
+
+	store := objc.Msg(objc.Msg(w.View, "configuration"), "websiteDataStore")
+
+	return objc.Send[bool](store, "isPersistent")
 }
 
 func (w *WebView) serveTask(task objc.ID) {

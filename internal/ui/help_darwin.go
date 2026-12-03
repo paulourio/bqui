@@ -28,6 +28,8 @@ type helpWindow struct {
 	window objc.ID
 	web    *webkit.WebView
 	served []string // pages served, newest last (smoke checks); at most maxHelpServed
+	// openURL opens a clicked web link in the browser (tests replace it).
+	openURL func(string)
 }
 
 // maxHelpServed bounds helpWindow.served.
@@ -35,15 +37,13 @@ const maxHelpServed = 16
 
 // helpMenu is the Help menu: the overview, then the reference pages.
 func (s *Shell) helpMenu() appkit.Menu {
-	item := func(title, symbol, id string, p help.Page) appkit.MenuItem {
-		return appkit.MenuItem{Title: title, Symbol: symbol, ID: id, Run: func() { s.ShowHelp(p) }}
-	}
+	show := func(p help.Page) func() { return func() { s.ShowHelp(p) } }
 
 	return appkit.Menu{Role: appkit.MenuHelp, Title: "Help", Items: []appkit.MenuItem{
-		item(AppName+" Help", "questionmark.circle", "bqui.help", help.Overview),
+		{Title: AppName + " Help", Symbol: "questionmark.circle", ID: "bqui.help", Run: show(help.Overview)},
 		{},
-		item("Keyboard Shortcuts", "keyboard", "bqui.helpKeyboardShortcuts", help.KeyboardShortcuts),
-		item("Settings Reference", "list.bullet.rectangle", "bqui.helpSettings", help.SettingsReference),
+		{Title: "Keyboard Shortcuts", Symbol: "keyboard", ID: "bqui.helpKeyboardShortcuts", Run: show(help.KeyboardShortcuts)},
+		{Title: "Settings Reference", Symbol: "list.bullet.rectangle", ID: "bqui.helpSettings", Run: show(help.SettingsReference)},
 	}}
 }
 
@@ -72,14 +72,14 @@ func (s *Shell) ShowHelp(p help.Page) {
 }
 
 func (s *Shell) newHelpWindow() (*helpWindow, error) {
-	h := &helpWindow{a: s.App}
+	h := &helpWindow{a: s.App, openURL: openHelpLink}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
 		Serve:       h.serve,
-		MessageName: help.MessageName,
-		OnMessage:   openHelpLink,
 		Inspectable: s.opts.Inspectable,
+		Ephemeral:   true,
+		Navigate:    h.navigate,
 	})
 	if err != nil {
 		return nil, err
@@ -118,13 +118,24 @@ func (h *helpWindow) serve(host, path string) webkit.Response {
 	return webkit.Response{ContentType: "text/html; charset=utf-8", Body: body}
 }
 
-// openHelpLink opens a web link clicked in a help page in the browser.
-// The page posts only http(s) links; anything else is ignored.
-func openHelpLink(link string) {
-	if !strings.HasPrefix(link, "https://") && !strings.HasPrefix(link, "http://") {
-		return
+// navigate is the Help view's navigation policy: it stays on the bundled
+// pages. A click on a web link opens the link in the browser; every
+// other navigation (a dropped file or URL, a download, a page's own
+// redirect) is refused.
+func (h *helpWindow) navigate(n webkit.Navigation) bool {
+	if strings.HasPrefix(n.URL, helpURL) && !n.Download {
+		return true
 	}
 
+	if n.LinkActivated && !n.Download && (strings.HasPrefix(n.URL, "https://") || strings.HasPrefix(n.URL, "http://")) {
+		h.openURL(n.URL)
+	}
+
+	return false
+}
+
+// openHelpLink opens a web link clicked in a help page in the browser.
+func openHelpLink(link string) {
 	if !appkit.OpenURL(link) {
 		slog.Default().Warn("help: cannot open link", "url", link)
 	}
