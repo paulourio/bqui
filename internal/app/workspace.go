@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -68,8 +69,12 @@ type Workspace struct {
 	fileID   string     // tab.File's stable ID (run history)
 	jobDoc   *bq.JobRef // read-only job document shown (M16)
 	prev     shownDoc   // the document shown before this one
-	timer    *time.Timer
-	pending  bool
+	// shown counts the documents shown, so each unlinked buffer has its
+	// own document key: the editor's late reports for one must not land
+	// on the next.
+	shown   int
+	timer   *time.Timer
+	pending bool
 	// cursorOnly means every pending change is a cursor move, so the
 	// autosave updates the cursor without rewriting the text.
 	cursorOnly bool
@@ -349,8 +354,15 @@ func (w *Workspace) docKeyLocked() string {
 		return "job:" + w.jobDoc.JobID
 	}
 
+	if w.fileID == "" {
+		return untitledKeyPrefix + strconv.Itoa(w.shown)
+	}
+
 	return w.fileID
 }
+
+// untitledKeyPrefix starts the document key of a buffer with no file ID.
+const untitledKeyPrefix = "untitled:"
 
 // DocPath is the path the editor's document resolves as, for its editor
 // URI and its .bqlang/config.toml configuration: the query file, or a virtual file
@@ -417,6 +429,7 @@ func (w *Workspace) lateEdit(path, text string) {
 // leaveLocked remembers the shown document before another replaces it.
 func (w *Workspace) leaveLocked() {
 	w.prev = shownDoc{key: w.docKeyLocked(), path: w.tab.File}
+	w.shown++
 }
 
 func (w *Workspace) scheduleLocked() {
@@ -586,7 +599,7 @@ func (w *Workspace) New() {
 	w.leaveLocked()
 	w.clearJobDocLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = "", "", "Untitled", 0, 0
-	w.fileText = ""
+	w.fileText, w.fileID = "", ""
 	w.scheduleLocked()
 }
 
