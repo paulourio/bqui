@@ -103,6 +103,23 @@ func fine(f objc.ID, size float64) {
 	h := objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", small)
 }
 `)},
+		"forms_darwin.go": {Data: []byte(`package ui
+
+import (
+	th "github.com/paulourio/bqui/internal/theme"
+)
+
+func forms() {
+	const local = 9.0
+	a := appkit.SystemFont(local, 0, false)
+	b := appkit.SystemFont(float64(11), 0, false)
+	c := appkit.SystemFont(th.DefaultUIFontSize, 0, false)
+	d := objc.Send[objc.ID](objc.Cls("NSFont"), "systemFontOfSize:", 11.0)
+	e := appkit.SystemFont(12, 0, false) // fixed size: exempts this line only
+	f := appkit.SystemFont(12, 0, false)
+	g := appkit.SystemFont(th.Scaled(12, 13), 0, false)
+}
+`)},
 		"skip_test.go": {Data: []byte(`package ui
 
 func x() { appkit.SystemFont(12, 0, false) }
@@ -115,7 +132,9 @@ func x() { appkit.SystemFont(12, 0, false) }
 	}
 
 	want := []string{
-		"chartdraw_darwin.go:6", "plan_darwin.go:4", "popupmenu_darwin.go:4", "usage_darwin.go:8",
+		"chartdraw_darwin.go:6",
+		"forms_darwin.go:9", "forms_darwin.go:10", "forms_darwin.go:11", "forms_darwin.go:12", "forms_darwin.go:14",
+		"plan_darwin.go:4", "popupmenu_darwin.go:4", "usage_darwin.go:8",
 	}
 
 	got := make([]string, 0, len(found))
@@ -124,8 +143,8 @@ func x() { appkit.SystemFont(12, 0, false) }
 		got = append(got, at)
 	}
 
-	if n != 5 || strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("checked %d files, found %q; want 5 files and %q", n, found, want)
+	if n != 6 || strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("checked %d files, found %q; want 6 files and %q", n, found, want)
 	}
 }
 
@@ -155,9 +174,14 @@ var fontSelectors = map[string]int{
 
 // literalFontSizes lists, as "file:line: call", every font made at a
 // constant size in the package in fsys (its top-level .go files, tests
-// left out): a SystemFont call or an objc.Msg with an NSFont size
-// selector whose size is a literal, a package constant or arithmetic on
-// those. n is the number of files read.
+// left out): a SystemFont call, or an objc.Msg or objc.Send with an
+// NSFont size selector, whose size is a constant expression (see
+// constantExpr). n is the number of files read.
+//
+// It works on syntax alone, without type information, so it misses a
+// size handed to a wrapper that forwards it to SystemFont, and it reads
+// a parameter or variable that shadows a constant's name as that
+// constant.
 func literalFontSizes(fsys fs.FS) (found []string, n int, err error) {
 	names, err := fs.Glob(fsys, "*.go")
 	if err != nil {
@@ -187,15 +211,18 @@ func literalFontSizes(fsys fs.FS) (found []string, n int, err error) {
 		files[name], srcs[name] = f, src
 		n++
 
-		for _, d := range f.Decls {
-			if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
+		// Constants at the top level and inside functions.
+		ast.Inspect(f, func(node ast.Node) bool {
+			if g, ok := node.(*ast.GenDecl); ok && g.Tok == token.CONST {
 				for _, spec := range g.Specs {
 					for _, id := range spec.(*ast.ValueSpec).Names {
 						consts[id.Name] = true
 					}
 				}
 			}
-		}
+
+			return true
+		})
 	}
 
 	for _, name := range names {
@@ -204,7 +231,8 @@ func literalFontSizes(fsys fs.FS) (found []string, n int, err error) {
 			continue
 		}
 
-		exempt := exemptLines(fset, f)
+		here, above := exemptLines(fset, f, srcs[name])
+		scope := constScope{consts: consts, pkgs: importNames(f)}
 
 		ast.Inspect(f, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
@@ -213,12 +241,12 @@ func literalFontSizes(fsys fs.FS) (found []string, n int, err error) {
 			}
 
 			size, ok := fontSizeArg(call)
-			if !ok || !constantExpr(size, consts) {
+			if !ok || !scope.constantExpr(size) {
 				return true
 			}
 
 			line := fset.Position(call.Pos()).Line
-			if !exempt[line] && !exempt[line-1] {
+			if !here[line] && !above[line-1] {
 				found = append(found, fmt.Sprintf("%s:%d: %s", name, line, exprText(fset, srcs[name], call)))
 			}
 
@@ -230,14 +258,14 @@ func literalFontSizes(fsys fs.FS) (found []string, n int, err error) {
 }
 
 // fontSizeArg is the size argument of a SystemFont call or of an
-// objc.Msg with a font selector.
+// objc.Msg or objc.Send with a font selector.
 func fontSizeArg(call *ast.CallExpr) (ast.Expr, bool) {
 	switch callee(call.Fun) {
 	case "SystemFont":
 		if len(call.Args) > 0 {
 			return call.Args[0], true
 		}
-	case "Msg":
+	case "Msg", "Send":
 		if len(call.Args) < 2 {
 			return nil, false
 		}
@@ -274,38 +302,88 @@ func callee(fun ast.Expr) string {
 	return ""
 }
 
-// constantExpr reports whether e is a literal, a package constant or
+// constScope is what constantExpr reads as constant in one file: the
+// package's constant names (any scope) and the file's imported package
+// names.
+type constScope struct{ consts, pkgs map[string]bool }
+
+// numericTypes are the conversions constantExpr sees through.
+var numericTypes = map[string]bool{
+	"float64": true, "float32": true, "int": true, "int64": true, "int32": true, "uint": true, "uint64": true,
+}
+
+// constantExpr reports whether e is a numeric literal, a constant of the
+// package (top level or local), an exported name of an imported package
+// (pkg.Name: read as a constant, since such names are almost always
+// constants where a size is wanted), a numeric conversion of one, or
 // arithmetic on those.
-func constantExpr(e ast.Expr, consts map[string]bool) bool {
+func (s constScope) constantExpr(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		return x.Kind == token.INT || x.Kind == token.FLOAT
 	case *ast.Ident:
-		return consts[x.Name]
+		return s.consts[x.Name]
+	case *ast.SelectorExpr:
+		pkg, ok := x.X.(*ast.Ident)
+
+		return ok && s.pkgs[pkg.Name] && x.Sel.IsExported()
+	case *ast.CallExpr:
+		fn, ok := x.Fun.(*ast.Ident)
+
+		return ok && numericTypes[fn.Name] && len(x.Args) == 1 && s.constantExpr(x.Args[0])
 	case *ast.ParenExpr:
-		return constantExpr(x.X, consts)
+		return s.constantExpr(x.X)
 	case *ast.UnaryExpr:
-		return constantExpr(x.X, consts)
+		return s.constantExpr(x.X)
 	case *ast.BinaryExpr:
-		return constantExpr(x.X, consts) && constantExpr(x.Y, consts)
+		return s.constantExpr(x.X) && s.constantExpr(x.Y)
 	}
 
 	return false
 }
 
-// exemptLines are the lines that carry the fixed-size comment.
-func exemptLines(fset *token.FileSet, f *ast.File) map[int]bool {
-	out := map[int]bool{}
+// importNames are the names f's imports go by: the alias, else the
+// path's last element.
+func importNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
 
-	for _, g := range f.Comments {
-		for _, c := range g.List {
-			if strings.HasPrefix(c.Text, fixedSizeExempt) {
-				out[fset.Position(c.Pos()).Line] = true
-			}
+	for _, spec := range f.Imports {
+		if spec.Name != nil {
+			out[spec.Name.Name] = true
+
+			continue
+		}
+
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err == nil {
+			out[path.Base(p)] = true
 		}
 	}
 
 	return out
+}
+
+// exemptLines are the lines that carry the fixed-size comment (here) and
+// the lines where it stands alone, which exempts the line below (above).
+func exemptLines(fset *token.FileSet, f *ast.File, src []byte) (here, above map[int]bool) {
+	here, above = map[int]bool{}, map[int]bool{}
+
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			if !strings.HasPrefix(c.Text, fixedSizeExempt) {
+				continue
+			}
+
+			pos := fset.Position(c.Pos())
+			here[pos.Line] = true
+
+			if strings.TrimSpace(string(src[pos.Offset-pos.Column+1:pos.Offset])) == "" {
+				above[pos.Line] = true
+			}
+		}
+	}
+
+	return here, above
 }
 
 // exprText is e's source text in src, its first line only.
