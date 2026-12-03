@@ -182,56 +182,21 @@ func TestInstructionRefs(t *testing.T) {
 	}
 }
 
-func TestQueryRefs(t *testing.T) {
-	// The statement does not parse: the CASE has no END.
-	q := "SELECT o.order_id,\n       CASE WHEN o.status = 'x'\n  FROM `shop.sales.orders` AS o\n" +
-		"  left join\n proj-1.sales.stores s ON s.id = o.store_id\n  JOIN orders_cte USING (id)\n" +
-		" WHERE o.dt IN (SELECT dt FROM shop.cal.days) AND x.y = 1 -- from a.b\n  FROM `shop.sales.orders`"
-	got := QueryRefs(q)
-	want := []string{"shop.sales.orders", "proj-1.sales.stores", "shop.cal.days", "a.b"}
-
-	if !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-
-	var many strings.Builder
-	for i := range MaxQueryRefs + 5 {
-		fmt.Fprintf(&many, "FROM d.t%d JOIN d.t%d ", i, i)
-	}
-
-	if n := len(QueryRefs(many.String())); n != MaxQueryRefs {
-		t.Errorf("%d refs, want the cap %d", n, MaxQueryRefs)
-	}
-
-	if n := len(QueryRefs(strings.Repeat("FROM d.t ", MaxQueryRefs-1) + "FROM d.u")); n != 2 {
-		t.Errorf("repeats: %d refs, want 2", n)
-	}
-}
-
 func TestExtraRefs(t *testing.T) {
-	doc := "SELECT 1 FROM a.first;\nSELECT CASE WHEN x FROM b.second;\n"
-	second := strings.Index(doc, "SELECT CASE")
+	if got, want := extraRefs("join it with c.third and b.second", nil), []string{"c.third", "b.second"}; !slices.Equal(got, want) {
+		t.Errorf("instruction: got %q, want %q", got, want)
+	}
 
-	t.Run("target statement only", func(t *testing.T) {
-		got := extraRefs(doc, Span{second, len(doc) - 2}, second+5, "join it with c.third and b.second", nil)
-		if want := []string{"c.third", "b.second"}; !slices.Equal(got, want) {
-			t.Errorf("got %q, want %q", got, want)
-		}
-	})
+	// Picked tables come first; a name the instruction repeats is listed
+	// once.
+	got := extraRefs("join C.Third", []string{"c.third", "p.d.picked"})
+	if want := []string{"c.third", "p.d.picked"}; !slices.Equal(got, want) {
+		t.Errorf("picked: got %q, want %q", got, want)
+	}
 
-	t.Run("no statement: text near the cursor", func(t *testing.T) {
-		far := doc + strings.Repeat("-\n", RefWindowBytes) + "SELECT 1 FROM z.far"
-		if got, want := extraRefs(far, Span{}, second, "", nil), []string{"a.first", "b.second"}; !slices.Equal(got, want) {
-			t.Errorf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("picked tables first", func(t *testing.T) {
-		got := extraRefs(doc, Span{second, len(doc) - 2}, second+5, "join C.Third", []string{"c.third", "p.d.picked"})
-		if want := []string{"c.third", "p.d.picked", "b.second"}; !slices.Equal(got, want) {
-			t.Errorf("got %q, want %q", got, want)
-		}
-	})
+	if got := extraRefs("", nil); len(got) != 0 {
+		t.Errorf("nothing: got %q, want none", got)
+	}
 }
 
 func TestPickedRefs(t *testing.T) {

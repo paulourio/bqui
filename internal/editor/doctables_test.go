@@ -139,10 +139,8 @@ func TestDocumentTablesTemplated(t *testing.T) {
 
 // TestDocumentTablesUnparsed records that bqpls (since bqlang v1.13.0)
 // lists the tables after FROM in a statement it cannot parse, and that
-// the same path passed as an extra ref resolves too. Compose also scans an
-// unparsed statement for FROM/JOIN paths (compose.QueryRefs) and sends
-// them as extra refs; it shows such a table as "-- named:" only when bqpls
-// did not list it, so the two never duplicate.
+// the same path passed as an extra ref resolves too. Compose relies on the
+// first: it no longer scans the query text for table names.
 func TestDocumentTablesUnparsed(t *testing.T) {
 	h := newHarness(t)
 	h.initialize(t)
