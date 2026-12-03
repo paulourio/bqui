@@ -42,6 +42,12 @@ type usageSegment struct {
 	totalLbl objc.ID
 	canvas   objc.ID
 	chart    *usageCanvas
+	// root is the popover's content and chartH the chart's height
+	// constraint; builtAt is the interface scale (appkit.UISize(1)) they
+	// were last sized at. The closed popover is outside every window, so
+	// a size change reaches it when it next shows (fitPopover).
+	root, chartH objc.ID
+	builtAt      float64
 }
 
 // newUsageSegment builds the status bar usage button and inserts it right
@@ -74,7 +80,8 @@ func (u *usageSegment) ensurePopover() {
 	u.canvas = appkit.NewCanvas(u.chart)
 	u.chart.canvas = u.canvas
 	appkit.UseAutoLayout(u.canvas)
-	appkit.Activate(appkit.EqualConst(appkit.Anchor(u.canvas, "heightAnchor"), usageChartH))
+	u.chartH = appkit.EqualConst(appkit.Anchor(u.canvas, "heightAnchor"), appkit.UISize(usageChartH))
+	appkit.Activate(u.chartH)
 
 	sep := objc.Msg(objc.New("NSBox"), "autorelease")
 	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
@@ -83,10 +90,11 @@ func (u *usageSegment) ensurePopover() {
 	header := appkit.VStack(2, 0, u.title, u.todayLbl, u.totalLbl)
 	body := appkit.VStack(8, usagePopInset, header, sep, u.canvas)
 
-	root := appkit.NewView()
-	appkit.AddFilling(root, body, 0)
+	u.root = appkit.NewView()
+	appkit.AddFilling(u.root, body, 0)
 
-	u.pop = appkit.NewPopover(root, usagePopWidth, usagePopHeight, nil)
+	u.builtAt = appkit.UISize(1)
+	u.pop = appkit.NewPopover(u.root, appkit.UISize(usagePopWidth), appkit.UISize(usagePopHeight), nil)
 	if u.s.opts.Deterministic {
 		u.pop.SetAnimates(false)
 	}
@@ -106,8 +114,32 @@ func (u *usageSegment) toggle() {
 	}
 
 	u.ensurePopover()
+	u.fitPopover()
 	u.syncPopover(u.s.usage.Summary())
 	u.pop.Show(u.button, appkit.EdgeMaxY)
+}
+
+// fitPopover moves the popover's text, chart and size to the current
+// interface size when it changed since they were last sized.
+func (u *usageSegment) fitPopover() {
+	now := appkit.UISize(1)
+	if u.pop == nil || u.builtAt == now {
+		return
+	}
+
+	appkit.RescaleView(u.root, now/u.builtAt)
+	objc.Msg(u.chartH, "setConstant:", appkit.UISize(usageChartH))
+	u.pop.SetSize(appkit.UISize(usagePopWidth), appkit.UISize(usagePopHeight))
+	u.builtAt = now
+}
+
+// rescaleUI closes the popover on an interface size change: it is sized
+// again when it next shows, and is never moved twice (an open popover's
+// window is among those appkit.RescaleWindows visits).
+func (u *usageSegment) rescaleUI() {
+	if u != nil && u.pop != nil && u.pop.Shown() {
+		u.pop.Close()
+	}
 }
 
 func (u *usageSegment) refresh() {
@@ -216,8 +248,10 @@ func (c *usageCanvas) Draw(bounds appkit.Rect) {
 		return
 	}
 
-	font := appkit.SystemFont(usageFontSize, appkit.WeightRegular, false)
-	bold := appkit.SystemFont(usageFontSize, appkit.WeightSemibold, false)
+	fs := appkit.UISize(usageFontSize)
+	font := appkit.SystemFont(fs, appkit.WeightRegular, false)
+	bold := appkit.SystemFont(fs, appkit.WeightSemibold, false)
+	bottom := appkit.UISize(usageBottom)
 	labelCol := appkit.SystemColor("labelColor")
 	secCol := appkit.SystemColor("secondaryLabelColor")
 	gridCol := appkit.WithAlpha(appkit.SystemColor("separatorColor"), 0.7)
@@ -225,12 +259,12 @@ func (c *usageCanvas) Draw(bounds appkit.Rect) {
 	bandCol := appkit.WithAlpha(appkit.SystemColor("labelColor"), 0.07)
 
 	ys, maxY, fmtTick := c.values()
-	plotH := bounds.Size.Height - usageTop - usageBottom
+	plotH := bounds.Size.Height - usageTop - bottom
 
 	yAxis := chart.Linear(chart.Domain{Min: 0, Max: maxY}, chart.Space{
 		ExtentPx: plotH,
 		Vertical: true,
-		LabelPx:  func(string) float64 { return usageFontSize + 4 },
+		LabelPx:  func(string) float64 { return fs + 4 },
 		GapPx:    10,
 	}, chart.LinearOptions{IncludeZero: true, Nice: true})
 
@@ -250,7 +284,7 @@ func (c *usageCanvas) Draw(bounds appkit.Rect) {
 		y := usageTop + tk.Pos
 		appkit.FillRoundedRect(appkit.MakeRect(left, y, plotW, 0.5), 0, gridCol)
 
-		r := appkit.MakeRect(0, y-usageFontSize*0.65, left-usageLabelGap, usageFontSize+4)
+		r := appkit.MakeRect(0, y-fs*0.65, left-usageLabelGap, fs+4)
 		appkit.DrawTextAligned(yLabels[i], r, font, secCol, appkit.AlignRight)
 	}
 
@@ -321,7 +355,7 @@ func (c *usageCanvas) drawXLabels(left, plotW, baseY float64, font, secCol objc.
 		lbl := c.summary.Days[idx].Date.Format("Jan 2")
 		w := appkit.TextSize(lbl, font).Width + 4
 		lx := math.Max(left, math.Min(cx-w/2, left+plotW-w))
-		appkit.DrawTextAligned(lbl, appkit.MakeRect(lx, baseY+4, w, usageBottom-4), font, secCol, appkit.AlignCenter)
+		appkit.DrawTextAligned(lbl, appkit.MakeRect(lx, baseY+4, w, appkit.UISize(usageBottom)-4), font, secCol, appkit.AlignCenter)
 	}
 }
 
@@ -337,7 +371,7 @@ func (c *usageCanvas) drawHover(bounds appkit.Rect, day app.UsageDayPoint, font,
 	}
 
 	boxW := 0.0
-	lineH := usageFontSize + 4
+	lineH := appkit.UISize(usageFontSize) + 4
 
 	for i, l := range lines {
 		f := font
