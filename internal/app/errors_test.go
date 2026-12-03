@@ -115,3 +115,33 @@ func TestExplainPosAndObject(t *testing.T) {
 		}
 	}
 }
+
+// ExplainFailure keeps the error's type: a wrapped BigQuery error keeps
+// its specific title, with the context in front, and an unrecognised one
+// reads like the "what: err" line it replaces.
+func TestExplainFailure(t *testing.T) {
+	plain := errors.New("disk full")
+	if got, want := ExplainFailure("Export failed", plain).Summary(),
+		Explain(errors.New("Export failed: disk full")).Summary(); got != want || got != "Export failed: disk full" {
+		t.Errorf("plain: Summary = %q, want %q", got, want)
+	}
+
+	syntax := fmt.Errorf("rerun: %w", &bq.QueryError{Reason: "invalidQuery", Message: "Syntax error: Unexpected end of script at [1:7]"})
+	if p := ExplainFailure("Run Again", syntax); p.Title != "Run Again: Syntax error" || p.Pos != (SQLPos{Line: 1, Column: 7}) {
+		t.Errorf("wrapped QueryError: %+v", p)
+	}
+
+	timeout := fmt.Errorf("preview: %w", ErrPreviewTimeout)
+	if p := ExplainFailure("Preview", timeout); !p.Warning || !strings.HasPrefix(p.Title, "Preview: The view's query") {
+		t.Errorf("timeout: %+v", p)
+	}
+
+	denied := errors.New("googleapi: Error 403: Access Denied: Table x: denied, accessDenied")
+	if got, want := ExplainFailure("", denied), Explain(denied); got != want {
+		t.Errorf("no context: %+v, want %+v", got, want)
+	}
+
+	if p := ExplainFailure("Open in Editor: no query library", nil); p != (Problem{Title: "Open in Editor: no query library"}) {
+		t.Errorf("nil err: %+v", p)
+	}
+}

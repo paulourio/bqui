@@ -108,6 +108,31 @@ func (p Problem) Summary() string {
 	return p.Title
 }
 
+// ExplainFailure explains err as the failure of what ("Export failed",
+// "Run Again"; "" for none). err keeps its type, so wrapped BigQuery
+// errors are recognised. A recognised error's title gets the context
+// ("Run Again: Permission denied"); an unrecognised one keeps the generic
+// title and its detail reads "what: err", so its Summary is the
+// "what: err" line. A nil err gives Problem{Title: what}.
+func ExplainFailure(what string, err error) Problem {
+	if err == nil {
+		return Problem{Title: what}
+	}
+
+	p := Explain(err)
+	if what == "" {
+		return p
+	}
+
+	if p.Title == GenericProblemTitle {
+		p.Detail = what + ": " + p.Detail
+	} else {
+		p.Title = what + ": " + p.Title
+	}
+
+	return p
+}
+
 // queryTitles titles BigQuery's error reasons (other than the ones
 // explainQuery handles itself), with an optional hint.
 var queryTitles = map[string]Problem{
