@@ -475,12 +475,15 @@ func (w *Workspace) Forget() error {
 	return w.opts.DB.DeleteTab(ctx, id)
 }
 
-// Flush writes pending state now (also called on quit).
+// Flush writes pending state now (also called on quit). It returns the
+// query file's save error and the tab row's, joined; the timer ignores
+// them (both are logged).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
+	var saveErr error
 	if w.autosaves() && w.Dirty() {
-		if err := w.Save(); err != nil {
-			w.opts.Logger.Warn("query autosave failed", "err", err)
+		if saveErr = w.Save(); saveErr != nil {
+			w.opts.Logger.Warn("query autosave failed", "err", saveErr)
 		}
 	}
 
@@ -489,7 +492,7 @@ func (w *Workspace) Flush() error {
 		w.pending = false
 		w.mu.Unlock()
 
-		return nil
+		return saveErr
 	}
 
 	w.pending = false
@@ -523,7 +526,7 @@ func (w *Workspace) Flush() error {
 		w.opts.Logger.Warn("workspace autosave failed", "err", err)
 	}
 
-	return err
+	return errors.Join(saveErr, err)
 }
 
 // Saves reports how many autosaves ran and the last error (tests, smoke).

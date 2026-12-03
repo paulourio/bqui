@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -121,7 +122,21 @@ func (s *Shell) shouldClose() bool {
 
 	s.closing = true
 	s.afterEditorReports(func() {
-		s.main(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
+		s.main(func() {
+			// A query that cannot be saved keeps its window open, with
+			// the error, as a document does: closing would lose the text.
+			if s.Workspace.Unsaved() {
+				if err := s.Workspace.Save(); err != nil {
+					s.closing = false
+					_, name := s.Workspace.Heading()
+					s.fail("Could not save "+name, err)
+
+					return
+				}
+			}
+
+			objc.Msg(s.Window, "performClose:", objc.Nil)
+		})
 	})
 
 	return false
@@ -161,9 +176,10 @@ func (s *Shell) Close() {
 	s.closeParked()
 	s.Inspector.preview.Reset()
 
-	if err := s.Workspace.Flush(); err != nil {
-		s.warn("saving the closed window's query: " + err.Error())
-	}
+	// shouldClose saved the query; a failure here (the tab row, or a
+	// late edit) cannot show in this window any more.
+	flushErr := s.Workspace.Flush()
+	s.Workspace.SetOnWrite(nil)
 
 	_ = s.Workspace.Forget()
 	s.State.RemoveWindow(s.id)
@@ -175,6 +191,14 @@ func (s *Shell) Close() {
 	s.Explorer.Model.Close()
 	s.removeWindow(s)
 	s.refreshAllHealth()
+
+	if flushErr != nil {
+		slog.Default().Warn("saving a closed window's query", "err", flushErr)
+
+		if next := s.last; next != nil {
+			next.fail("Could not save the closed window's query", flushErr)
+		}
+	}
 
 	// Once AppKit is done closing the window, its views and toolbar go,
 	// then the window object as soon as AppKit lets it go.
