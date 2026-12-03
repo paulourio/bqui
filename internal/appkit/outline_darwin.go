@@ -57,6 +57,16 @@ type CellText struct {
 	// Symbol, if set, shows this SF Symbols image centered in place of
 	// Text (table state columns), tinted like Text, with ToolTip on hover.
 	Symbol string
+	// Buttons, if set, are icon buttons at the cell's trailing edge, on
+	// its first line (outline cells).
+	Buttons []CellButton
+}
+
+// CellButton is an icon button beside a cell's text.
+type CellButton struct {
+	Icon Icon
+	Tip  string // tooltip and accessibility name
+	Run  func()
 }
 
 // Span is a run of colored text (nil Color = label color).
@@ -1013,9 +1023,14 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 		id += "Auto"
 	}
 
-	cell := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
-	if cell == objc.Nil {
-		cell = newTextCellWithBreak(id, c.Wrap, c.CharWrap, auto)
+	var cell objc.ID
+	if len(c.Buttons) > 0 {
+		cell = newTextCellView("", c.Wrap, c.CharWrap, auto, c.Buttons)
+	} else {
+		cell = objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
+		if cell == objc.Nil {
+			cell = newTextCellWithBreak(id, c.Wrap, c.CharWrap, auto)
+		}
 	}
 
 	tf := objc.Msg(cell, "textField")
@@ -1078,8 +1093,20 @@ func newTextCell(id string, wrap, auto bool) objc.ID {
 }
 
 func newTextCellWithBreak(id string, wrap, charWrap, auto bool) objc.ID {
+	return newTextCellView(id, wrap, charWrap, auto, nil)
+}
+
+// cellButtonGap separates a cell's text from its buttons.
+const cellButtonGap = 4.0
+
+// newTextCellView builds a text cell, with buttons at its trailing edge
+// when given. A cell with buttons has no identifier: its buttons run one
+// row's actions, so NSOutlineView must never reuse it for another row.
+func newTextCellView(id string, wrap, charWrap, auto bool, buttons []CellButton) objc.ID {
 	cell := objc.New("NSTableCellView")
-	SetIdentifier(cell, id)
+	if id != "" {
+		SetIdentifier(cell, id)
+	}
 
 	var tf objc.ID
 	if wrap {
@@ -1099,18 +1126,55 @@ func newTextCellWithBreak(id string, wrap, charWrap, auto bool) objc.ID {
 	objc.Msg(cell, "addSubview:", tf)
 	objc.Msg(cell, "setTextField:", tf)
 
-	constraints := []objc.ID{
-		Equal(Anchor(tf, "leadingAnchor"), Anchor(cell, "leadingAnchor"), 2),
-		Equal(Anchor(tf, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2),
+	constraints := []objc.ID{Equal(Anchor(tf, "leadingAnchor"), Anchor(cell, "leadingAnchor"), 2)}
+
+	if len(buttons) == 0 {
+		constraints = append(constraints, Equal(Anchor(tf, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2))
+
+		if auto {
+			constraints = append(constraints,
+				Equal(Anchor(tf, "topAnchor"), Anchor(cell, "topAnchor"), cellPad),
+				Equal(Anchor(tf, "bottomAnchor"), Anchor(cell, "bottomAnchor"), -cellPad),
+			)
+		} else {
+			constraints = append(constraints, Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0))
+		}
+
+		Activate(constraints...)
+
+		return objc.Msg(cell, "autorelease")
 	}
 
+	views := make([]objc.ID, len(buttons))
+	for i, b := range buttons {
+		views[i] = IconButton(b.Icon, b.Tip, b.Run)
+	}
+
+	stack := HStack(0, views...)
+	SetHuggingPriority(stack, OrientHorizontal, PriorityRequired)
+	SetCompressionResistance(stack, OrientHorizontal, PriorityRequired)
+	objc.Msg(cell, "addSubview:", stack)
+
+	constraints = append(constraints,
+		Equal(Anchor(stack, "leadingAnchor"), Anchor(tf, "trailingAnchor"), cellButtonGap),
+		Equal(Anchor(stack, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2),
+	)
+
+	// The buttons are taller than a line: in rows sized to their cells
+	// they sit at the top, beside the first line, and the row grows to
+	// hold them; otherwise both are centered.
 	if auto {
 		constraints = append(constraints,
 			Equal(Anchor(tf, "topAnchor"), Anchor(cell, "topAnchor"), cellPad),
-			Equal(Anchor(tf, "bottomAnchor"), Anchor(cell, "bottomAnchor"), -cellPad),
+			LessOrEqual(Anchor(tf, "bottomAnchor"), Anchor(cell, "bottomAnchor"), -cellPad),
+			Equal(Anchor(stack, "topAnchor"), Anchor(cell, "topAnchor"), 0),
+			LessOrEqual(Anchor(stack, "bottomAnchor"), Anchor(cell, "bottomAnchor"), 0),
 		)
 	} else {
-		constraints = append(constraints, Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0))
+		constraints = append(constraints,
+			Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
+			Equal(Anchor(stack, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
+		)
 	}
 
 	Activate(constraints...)

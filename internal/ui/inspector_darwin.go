@@ -90,7 +90,7 @@ type InspectorPane struct {
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p := &InspectorPane{s: s, be: be, cache: app.NewMetadataCache(metadataCacheTTL, metadataCacheMax)}
 	p.schemaSrc = &schemaSource{}
-	p.detailsSrc = &detailsSource{}
+	p.detailsSrc = &detailsSource{shell: s}
 
 	p.schema = appkit.NewOutline(p.schemaSrc, appkit.OutlineOptions{
 		Columns: []appkit.Column{ // in schemaColumnIDs order
@@ -911,6 +911,10 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 		return p.detailsSrc.sqlMenu(item, p.s, redrawDetails(p.details, p.detailsFit))
 	}
 
+	if r.Table != nil && p.s != nil {
+		return p.s.tableMenu(*r.Table)
+	}
+
 	return []appkit.MenuItem{
 		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }},
 		{Title: "Copy Property and Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},
@@ -1028,6 +1032,9 @@ type detailsSource struct {
 	sqlRows map[uint64]*sqlRowState
 	gen     uint64
 	format  sqlFormatQueue
+	// shell gives rows naming a table their buttons (nil: panes built
+	// alone in tests show none).
+	shell *Shell
 }
 
 func (s *detailsSource) set(sections []app.Section) {
@@ -1077,7 +1084,12 @@ func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
 		return appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), Spans: s.sqlSpans(r.SQL)}
 	}
 
-	return appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), ToolTip: r.Value}
+	cell := appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), ToolTip: r.Value}
+	if r.Table != nil && s.shell != nil {
+		cell.Buttons = s.shell.tableButtons(*r.Table)
+	}
+
+	return cell
 }
 
 // sqlSpans colors SQL runs (nil without theme colors).

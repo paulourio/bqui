@@ -114,6 +114,10 @@ func (p *JobPane) menu(item uint64) []appkit.MenuItem {
 		return p.src.sqlMenu(item, p.shell, redrawDetails(p.Outline, p.fit))
 	}
 
+	if r.Table != nil && p.shell != nil {
+		return p.shell.tableMenu(*r.Table)
+	}
+
 	return []appkit.MenuItem{{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }}}
 }
 

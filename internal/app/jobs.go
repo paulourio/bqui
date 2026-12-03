@@ -271,22 +271,31 @@ func jobTables(j *bigquery.Job) Section {
 	tables := Section{Title: "Tables"}
 
 	if d := Destination(j); d != nil {
-		tables.mono("Destination", d.String())
+		tables.table("Destination", "", *d)
 	}
 
 	if st := j.Statistics; st != nil && st.Query != nil {
-		tables.mono("DDL target", DDLTargetText(st.Query))
-
-		if d := st.Query.DdlDestinationTable; d != nil {
-			tables.mono("Renamed to", d.ProjectId+"."+d.DatasetId+"."+d.TableId)
+		q := st.Query
+		if t := q.DdlTargetTable; t != nil {
+			tables.table("DDL target", DDLTargetText(q), tableRefOf(t))
+		} else {
+			tables.mono("DDL target", DDLTargetText(q))
 		}
 
-		for _, t := range st.Query.ReferencedTables {
-			tables.mono("Referenced", t.ProjectId+"."+t.DatasetId+"."+t.TableId)
+		if t := q.DdlDestinationTable; t != nil {
+			tables.table("Renamed to", "", tableRefOf(t))
+		}
+
+		for _, t := range q.ReferencedTables {
+			tables.table("Referenced", "", tableRefOf(t))
 		}
 	}
 
 	return tables
+}
+
+func tableRefOf(t *bigquery.TableReference) bq.TableRef {
+	return bq.TableRef{Project: t.ProjectId, Dataset: t.DatasetId, Table: t.TableId}
 }
 
 func jobErrors(j *bigquery.Job) Section {
