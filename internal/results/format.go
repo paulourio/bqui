@@ -86,3 +86,32 @@ func FormatTimestamp(t time.Time) string {
 
 	return t.Format("2006-01-02 15:04:05.000000") + " UTC"
 }
+
+// MaxCivilBytes caps the DATE, DATETIME and TIME text ParseCivil reads
+// ("2006-01-02T15:04:05.999999" is 26 bytes).
+const MaxCivilBytes = 32
+
+var civilLayouts = map[string]string{
+	TypeDate:     "2006-01-02",
+	TypeDatetime: "2006-01-02T15:04:05.999999",
+	TypeTime:     "15:04:05.999999",
+}
+
+// ParseCivil reads the text of a DATE, DATETIME or TIME value as a time
+// in UTC (a TIME on 0000-01-01). A DATETIME may separate its date and
+// time with a space. Other types, text over MaxCivilBytes and text that
+// does not parse give false.
+func ParseCivil(typ, s string) (time.Time, bool) {
+	layout, ok := civilLayouts[typ]
+	if !ok || len(s) > MaxCivilBytes {
+		return time.Time{}, false
+	}
+
+	if typ == TypeDatetime && len(s) > 10 && s[10] == ' ' {
+		s = s[:10] + "T" + s[11:]
+	}
+
+	t, err := time.Parse(layout, s)
+
+	return t, err == nil
+}
