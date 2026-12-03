@@ -306,10 +306,10 @@ func (s *Shell) onComposeStatus(doc, kind, text string) {
 	s.Bar.PostAction(m, open)
 }
 
-// DidBecomeActive runs each time bqui comes to the front: settings edited
-// elsewhere apply to every window, and a Compose box whose CLI was not
-// logged in or not found tries again (with backoff), and the library
-// listings cached for ⌘1–⌘9 are dropped (libraryActivated).
+// DidBecomeActive runs each time bqui comes to the front. Settings edited
+// elsewhere apply to every window; a Compose box whose CLI was not logged
+// in or not found tries again (with backoff); each window's library is
+// read again for ⌘1–⌘9 and a shown Workbooks tree (libraryActivated).
 func (a *App) DidBecomeActive() {
 	a.ApplyUserSettings()
 
