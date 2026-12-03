@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
+	"github.com/paulourio/bqui/internal/netbound"
 )
 
 var version = "dev"
@@ -103,6 +105,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 
 		return 2
+	}
+
+	// Before any client clones http.DefaultTransport.
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		if err := netbound.Install(t, netbound.DefaultLimits); err != nil {
+			fmt.Fprintln(stderr, "bquictl: warning:", err)
+		}
 	}
 
 	if g.project == "" {
