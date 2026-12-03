@@ -42,7 +42,11 @@ func TestCloseKeepsWindowWhenSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	onMain(t, func() { objc.Msg(w.Window, "performClose:", objc.Nil) })
+	// A second ⌘W while the first waits for the save must not skip it.
+	onMain(t, func() {
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+	})
 
 	waitMain(t, "the save error", func() bool { return w.Message().Level == app.StatusError })
 	time.Sleep(500 * time.Millisecond) // a close would have happened by now

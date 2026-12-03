@@ -106,12 +106,21 @@ func (s *Shell) busy() bool {
 }
 
 // shouldClose answers windowShouldClose:. A busy window asks first. The
-// close then waits for the editor's last reports (as quitting does) and
-// runs again, decided. The last window closes at once: closing it quits,
-// and the quit path saves the window as it is.
+// close then waits for the editor's last reports (as quitting does),
+// saves the query, and runs again, decided (closing). The last window
+// closes at once: closing it quits, and the quit path saves the window as
+// it is.
+//
+// The steps, for whoever adds another check here: closePending answers
+// false to a second close while the reports and the save are under way;
+// closing is set only once the query is saved, right before the second
+// performClose:, which this function then answers true.
 func (s *Shell) shouldClose() bool {
-	if s.closing || len(s.windows) <= 1 {
+	switch {
+	case s.closing || len(s.windows) <= 1:
 		return true
+	case s.closePending:
+		return false
 	}
 
 	if s.busy() && appkit.Confirm("Stop the running query and close the window?",
@@ -120,14 +129,15 @@ func (s *Shell) shouldClose() bool {
 		return false
 	}
 
-	s.closing = true
+	s.closePending = true
 	s.afterEditorReports(func() {
 		s.main(func() {
+			s.closePending = false
+
 			// A query that cannot be saved keeps its window open, with
 			// the error, as a document does: closing would lose the text.
 			if s.Workspace.Unsaved() {
 				if err := s.Workspace.Save(); err != nil {
-					s.closing = false
 					_, name := s.Workspace.Heading()
 					s.fail("Could not save "+name, err)
 
@@ -135,6 +145,7 @@ func (s *Shell) shouldClose() bool {
 				}
 			}
 
+			s.closing = true
 			objc.Msg(s.Window, "performClose:", objc.Nil)
 		})
 	})
@@ -176,9 +187,18 @@ func (s *Shell) Close() {
 	s.closeParked()
 	s.Inspector.preview.Reset()
 
-	// shouldClose saved the query; a failure here (the tab row, or a
-	// late edit) cannot show in this window any more.
-	flushErr := s.Workspace.Flush()
+	// shouldClose saved the query. A late edit that cannot be saved now
+	// can only show in another window; the tab row goes with the window,
+	// so its error is only logged.
+	var saveErr error
+	if s.Workspace.Unsaved() {
+		saveErr = s.Workspace.Save()
+	}
+
+	if err := s.Workspace.Flush(); err != nil {
+		slog.Default().Warn("saving a closed window's tab", "err", err)
+	}
+
 	s.Workspace.SetOnWrite(nil)
 
 	_ = s.Workspace.Forget()
@@ -192,11 +212,11 @@ func (s *Shell) Close() {
 	s.removeWindow(s)
 	s.refreshAllHealth()
 
-	if flushErr != nil {
-		slog.Default().Warn("saving a closed window's query", "err", flushErr)
+	if saveErr != nil {
+		slog.Default().Warn("saving a closed window's query", "err", saveErr)
 
 		if next := s.last; next != nil {
-			next.fail("Could not save the closed window's query", flushErr)
+			next.fail("Could not save the closed window's query", saveErr)
 		}
 	}
 

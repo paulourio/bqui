@@ -138,6 +138,10 @@ type Shell struct {
 	closing, closed bool
 	workbooksStale  bool // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
 
+	// closePending is set while shouldClose waits for the editor and the
+	// save, so a second close does not skip them.
+	closePending bool
+
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
 	Explorer  *ExplorerPane

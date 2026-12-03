@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,5 +77,18 @@ func TestWorkspaceOnWrite(t *testing.T) {
 
 	if !w.Unsaved() || writes.Load() != 2 {
 		t.Errorf("after failed writes: unsaved %v, %d callbacks, want 2", w.Unsaved(), writes.Load())
+	}
+
+	// Flush returns the file's error, and still writes the tab row, which
+	// keeps the text for the next launch.
+	n, _ := w.Saves()
+	w.Edited("SELECT 4", 0, 0)
+
+	if flushErr := w.Flush(); flushErr == nil || !strings.Contains(flushErr.Error(), filepath.Base(path)) {
+		t.Errorf("Flush = %v, want the query file's error", flushErr)
+	}
+
+	if m, dbErr := w.Saves(); m <= n || dbErr != nil {
+		t.Errorf("tab row: %d saves (before %d), error %v", m, n, dbErr)
 	}
 }
