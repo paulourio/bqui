@@ -29,15 +29,107 @@ type RGB struct{ R, G, B float64 }
 // at opacity alpha (clamped to [0, 1]; 1 is opaque) over background bg.
 // macOS draws label text at about 0.85.
 func Contrast(fg RGB, alpha float64, bg RGB) float64 {
-	alpha = min(max(alpha, 0), 1)
+	return ratio(luminance(Over(fg, alpha, bg)), luminance(bg))
+}
+
+// ratio is the WCAG contrast ratio of two relative luminances.
+func ratio(a, b float64) float64 {
+	return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+}
+
+// Mix is a + t·(b − a) in sRGB: a at t = 0, b at t = 1. t is clamped to
+// [0, 1]; NaN reads as 0.
+func Mix(a, b RGB, t float64) RGB {
+	if !(t > 0) {
+		return a
+	}
+
+	t = min(t, 1)
+
+	return RGB{a.R + t*(b.R-a.R), a.G + t*(b.G-a.G), a.B + t*(b.B-a.B)}
+}
+
+// Over is fg at opacity alpha (clamped to [0, 1]; NaN reads as 1)
+// composited over bg: the colour a translucent fg puts on screen.
+func Over(fg RGB, alpha float64, bg RGB) RGB {
 	if math.IsNaN(alpha) {
 		alpha = 1
 	}
 
-	text := RGB{bg.R + alpha*(fg.R-bg.R), bg.G + alpha*(fg.G-bg.G), bg.B + alpha*(fg.B-bg.B)}
-	lt, lb := luminance(text), luminance(bg)
+	return Mix(bg, fg, alpha)
+}
 
-	return (max(lt, lb) + 0.05) / (min(lt, lb) + 0.05)
+// MaxTextContrast is the highest minimum Readable meets: WCAG AA for
+// small text. Over any background, white or black reaches at least
+// √21 ≈ 4.58, so this minimum is always reachable.
+const MaxTextContrast = 4.5
+
+// Readable is the opaque colour closest to fg (drawn at opacity alpha)
+// that reaches minRatio (clamped to [1, MaxTextContrast]) against bg:
+// fg composited over bg when that already reaches it, otherwise that
+// colour mixed toward black or white, whichever end needs the smaller
+// mix. O(1): one bisection per end.
+func Readable(fg RGB, alpha float64, bg RGB, minRatio float64) RGB {
+	c, _, _ := readable(fg, alpha, bg, minRatio)
+
+	return c
+}
+
+// readable is Readable plus the end it mixed toward and the fraction
+// (t = 0 when the composite already meets the minimum).
+func readable(fg RGB, alpha float64, bg RGB, minRatio float64) (out, end RGB, t float64) {
+	if !(minRatio >= 1) {
+		minRatio = 1
+	}
+
+	minRatio = min(minRatio, MaxTextContrast)
+	c := Over(fg, alpha, bg)
+	lb := luminance(bg)
+
+	if ratio(luminance(c), lb) >= minRatio {
+		return c, c, 0
+	}
+
+	// Moving toward either end the luminance is monotone in t, so the
+	// mix reaches the minimum on the far side of bg from where the
+	// target luminance lies: below dark or above light.
+	dark := (lb+0.05)/minRatio - 0.05
+	light := minRatio*(lb+0.05) - 0.05
+	black, white := RGB{}, RGB{R: 1, G: 1, B: 1}
+
+	best := math.Inf(1)
+	out = c
+
+	if dark >= 0 {
+		if s := bisect(func(t float64) bool { return luminance(Mix(c, black, t)) <= dark }); s < best {
+			best, out, end = s, Mix(c, black, s), black
+		}
+	}
+
+	if light <= 1 {
+		if s := bisect(func(t float64) bool { return luminance(Mix(c, white, t)) >= light }); s < best {
+			best, out, end = s, Mix(c, white, s), white
+		}
+	}
+
+	return out, end, best
+}
+
+// bisect is the smallest t in [0, 1] (to 1e-12) where ok, a predicate
+// false then true as t grows, holds; ok(1) must hold.
+func bisect(ok func(float64) bool) float64 {
+	lo, hi := 0.0, 1.0
+
+	for range 40 {
+		mid := (lo + hi) / 2
+		if ok(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+
+	return hi
 }
 
 // luminance is the WCAG relative luminance of c.

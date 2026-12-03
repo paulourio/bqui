@@ -56,9 +56,9 @@ func (g Gradient) At(v float64) (c RGB, ok bool) {
 	case v >= hi:
 		return g.stops[2], true
 	case v < mid:
-		return mix(g.stops[0], g.stops[1], frac(lo, mid, v)), true
+		return Mix(g.stops[0], g.stops[1], frac(lo, mid, v)), true
 	default:
-		return mix(g.stops[1], g.stops[2], frac(mid, hi, v)), true
+		return Mix(g.stops[1], g.stops[2], frac(mid, hi, v)), true
 	}
 }
 
@@ -73,10 +73,6 @@ func frac(a, b, v float64) float64 {
 	}
 
 	return min(f, 1)
-}
-
-func mix(a, b RGB, f float64) RGB {
-	return RGB{a.R + f*(b.R-a.R), a.G + f*(b.G-a.G), a.B + f*(b.B-a.B)}
 }
 
 // Stops are the colours at the three anchors (legend swatches).
