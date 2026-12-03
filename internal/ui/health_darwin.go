@@ -399,3 +399,7 @@ func (s *Shell) HealthButton() objc.ID {
 
 	return s.healthBar.button
 }
+
+// ShowHealthSnapshot shows snap in the health indicator, as a refresh
+// would (smoke checks: offline, every service is fine).
+func (s *Shell) ShowHealthSnapshot(snap app.HealthSnapshot) { s.healthBar.refresh(snap) }

@@ -82,6 +82,19 @@ func TestHealthButtonLabel(t *testing.T) {
 			t.Errorf("degraded: title %q, image position %d, tooltip %q", title(), pos(), tip)
 		}
 
+		if ax := objc.GoString(objc.Msg(btn, "accessibilityLabel")); ax != "Service health: Autocomplete, degraded" {
+			t.Errorf("degraded: VoiceOver hears %q, want the service named", ax)
+		}
+
+		// Compose has its own segment: the indicator does not name it.
+		s.healthBar.refresh(app.HealthSnapshot{Services: []app.ServiceHealth{
+			{Name: "BigQuery", State: app.HealthOK}, app.ComposeHealth(false, "", "", 0),
+		}})
+
+		if title() != "" || pos() != statusButtonImageOnly {
+			t.Errorf("Compose alone: title %q, image position %d", title(), pos())
+		}
+
 		s.healthBar.refresh(app.HealthSnapshot{Services: []app.ServiceHealth{{Name: "BigQuery", State: app.HealthOK}}})
 
 		if title() != "" || pos() != statusButtonImageOnly {
