@@ -819,6 +819,16 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	return page, nil
 }
 
+// AddJob records j as the newest job (profile workloads that need jobs
+// no fake query makes, such as ones with very long SQL).
+func (f *FakeBackend) AddJob(j *bigquery.Job) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.seedJobs()
+	f.jobs = append(f.jobs, j)
+}
+
 // GetJob implements JobsBackend.
 func (f *FakeBackend) GetJob(ctx context.Context, ref bq.JobRef) (*bigquery.Job, error) {
 	if err := f.wait(ctx); err != nil {
