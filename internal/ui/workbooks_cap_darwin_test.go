@@ -158,6 +158,47 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 	}
 }
 
+// TestWorkbooksTreeLibraryCapNote fills the library folder to just over
+// store.MaxFolderEntries entries, and to exactly that as a control.
+func TestWorkbooksTreeLibraryCapNote(t *testing.T) {
+	const note = "Only 5,000 folders of the library are read"
+
+	for _, c := range []struct {
+		name  string
+		extra int // entries past the cap
+		want  bool
+	}{
+		{name: "over", extra: 1, want: true},
+		{name: "at", extra: 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, lib, _ := newLibraryShell(t, "SELECT 1")
+			defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+			have, err := os.ReadDir(lib.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for i := range store.MaxFolderEntries - len(have) + c.extra {
+				if err := os.Mkdir(filepath.Join(lib.Root, fmt.Sprintf("w%05d", i)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			onMain(t, func() {
+				s.SelectSidebar(SidebarWorkbooks)
+				s.Workbooks.rebuild()
+
+				notes := s.Workbooks.Notes("")
+				if got := slices.Contains(notes, note); got != c.want {
+					t.Errorf("root notes = %q, want the library note %v", notes, c.want)
+				}
+			})
+		})
+	}
+}
+
 // The Move to Trash confirmation counts the queries of a workbook, or
 // gives the bound when the listing was cut there.
 func TestTrashWorkbookDetail(t *testing.T) {
