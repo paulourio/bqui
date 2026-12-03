@@ -90,7 +90,8 @@ type conn struct {
 
 // NoReplyAfter is how long a connection may wait for its first reply
 // before the log says so, without waiting for the connection to close
-// (a dial stuck on a proxy's CONNECT is never closed).
+// (a dial stuck on a proxy's CONNECT closes only at netbound's Connect
+// limit or when its owned request ends).
 var NoReplyAfter = 5 * time.Second
 
 var connectPrefix = []byte("CONNECT ")
