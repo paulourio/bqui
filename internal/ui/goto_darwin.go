@@ -31,6 +31,25 @@ func (s *Shell) Preview(info app.ObjectInfo) {
 	s.Inspector.ShowPreview(info)
 }
 
+// Inspect shows info in the inspector. A click that asks to see an
+// object (opensInspector) opens the inspector if it is collapsed; a click
+// on a project or dataset, which unfolds it, leaves the inspector as it
+// is.
+func (s *Shell) Inspect(info app.ObjectInfo) {
+	if opensInspector(info.Kind) {
+		s.setPaneCollapsed(inspectorItem, false)
+	}
+
+	s.Inspector.Show(info)
+}
+
+// opensInspector reports whether clicking an object of kind k asks to see
+// it: tables, views, routines, models and the other objects the inspector
+// describes.
+func opensInspector(k app.NodeKind) bool {
+	return k == app.KindShardGroup || (!k.Container() && k != app.KindPlaceholder)
+}
+
 // showInExplorer reveals a statement's object, which the statement may
 // have just created or replaced: its cached metadata is dropped, and the
 // listing that should hold it reloads first (refreshForReveal).

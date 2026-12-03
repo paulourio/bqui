@@ -55,3 +55,32 @@ func TestExplorerPreviewOpensInspector(t *testing.T) {
 		before = nil
 	}
 }
+
+// A click that shows a table in the inspector (explorer, a query's
+// tables, Go to Definition) opens a collapsed inspector; a click on a
+// project or dataset, which unfolds it, does not.
+func TestInspectOpensInspectorForObjects(t *testing.T) {
+	s := newReleaseShell(t)
+
+	cases := []struct {
+		info app.ObjectInfo
+		open bool
+	}{
+		{app.ObjectInfo{Kind: app.KindProject, Project: app.FakeProject}, false},
+		{app.ObjectInfo{Kind: app.KindDataset, Project: app.FakeProject, Dataset: "analytics"}, false},
+		{app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "events"}, true},
+		{app.ObjectInfo{Kind: app.KindView, Project: app.FakeProject, Dataset: "analytics", Name: "v"}, true},
+		{app.ObjectInfo{Kind: app.KindShardGroup, Project: app.FakeProject, Dataset: "analytics", Name: "daily_"}, true},
+	}
+
+	for _, c := range cases {
+		onMain(t, func() {
+			s.setPaneCollapsed(inspectorItem, true)
+			s.Inspect(c.info)
+
+			if open := !inspectorCollapsed(s); open != c.open {
+				t.Errorf("Inspect(%s %s): inspector open = %v, want %v", c.info.Kind, c.info.FullID(), open, c.open)
+			}
+		})
+	}
+}

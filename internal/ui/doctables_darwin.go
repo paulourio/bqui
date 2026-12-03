@@ -414,7 +414,7 @@ func (p *WorkbooksPane) tableSelect(id uint64) bool {
 		return true
 	}
 
-	p.s.Inspector.Show(n.Object)
+	p.s.Inspect(n.Object)
 
 	// Clicking a folded project or dataset opens it, as in the explorer.
 	if len(n.Children) > 0 && !p.Outline.IsExpanded(id) {

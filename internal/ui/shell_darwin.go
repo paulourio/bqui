@@ -326,7 +326,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OnServerOrder = s.cancelSortEdit
 	s.Results.PreviewObject = s.Preview
 	s.Results.ShowInExplorer = s.showInExplorer
-	s.Job.shell = s
+	s.Job.shell, s.Job.src.shell = s, s
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs

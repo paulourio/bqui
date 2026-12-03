@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -148,6 +149,67 @@ func TestJobSectionsNil(t *testing.T) {
 
 	if got := JobRowFromJob(nil); got != (JobRow{}) {
 		t.Errorf("JobRowFromJob(nil) = %+v, want zero", got)
+	}
+}
+
+// The Tables rows that name a table carry its reference, which the
+// details views copy and preview; a DDL target in a hidden dataset shows
+// its short name but refers to the whole ID, and a dataset target is
+// text only.
+func TestJobTablesCarryRefs(t *testing.T) {
+	ref := func(p, d, t string) *bigquery.TableReference {
+		return &bigquery.TableReference{ProjectId: p, DatasetId: d, TableId: t}
+	}
+
+	job := &bigquery.Job{
+		Configuration: &bigquery.JobConfiguration{Query: &bigquery.JobConfigurationQuery{DestinationTable: ref("p", "_anon", "anon1")}},
+		Statistics: &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{
+			DdlTargetTable:      ref("p", "_script1", "tmp"),
+			DdlDestinationTable: ref("p", "d", "renamed"),
+			ReferencedTables:    []*bigquery.TableReference{ref("p", "d", "a"), ref("q", "e", "b")},
+		}},
+	}
+
+	type row struct{ key, value, table string }
+
+	var got []row
+
+	for _, s := range testFmt.JobSections(job) {
+		if s.Title != "Tables" {
+			continue
+		}
+
+		for _, r := range s.Rows {
+			t := ""
+			if r.Table != nil {
+				t = r.Table.String()
+			}
+
+			got = append(got, row{r.Key, r.Value, t})
+		}
+	}
+
+	want := []row{
+		{"Destination", "p._anon.anon1", "p._anon.anon1"},
+		{"DDL target", "tmp", "p._script1.tmp"},
+		{"Renamed to", "p.d.renamed", "p.d.renamed"},
+		{"Referenced", "p.d.a", "p.d.a"},
+		{"Referenced", "q.e.b", "q.e.b"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Tables rows =\n%v\nwant\n%v", got, want)
+	}
+
+	dataset := &bigquery.Job{Statistics: &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{
+		DdlTargetDataset: &bigquery.DatasetReference{ProjectId: "p", DatasetId: "d"},
+	}}}
+
+	for _, s := range testFmt.JobSections(dataset) {
+		for _, r := range s.Rows {
+			if r.Key == "DDL target" && (r.Value != "p.d" || r.Table != nil) {
+				t.Errorf("dataset DDL target row = %+v, want p.d without a table", r)
+			}
+		}
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
+
+	"github.com/paulourio/bqui/internal/bq"
 )
 
 // Detail is one key/value row of a details view.
@@ -21,6 +23,9 @@ type Detail struct {
 	SQL []SQLSpan
 	// Body is set on rows that show an SQL body (Value may be its cut).
 	Body *SQLBody
+	// Table is set on rows that name a table: the details views offer
+	// to copy its ID and preview it.
+	Table *bq.TableRef
 }
 
 // Section groups detail rows under a heading.
@@ -39,6 +44,15 @@ func (s *Section) mono(key, value string) {
 	if value != "" {
 		s.Rows = append(s.Rows, Detail{Key: key, Value: value, Mono: true})
 	}
+}
+
+// table adds a row naming ref, which shows value ("": ref's ID).
+func (s *Section) table(key, value string, ref bq.TableRef) {
+	if value == "" {
+		value = ref.String()
+	}
+
+	s.Rows = append(s.Rows, Detail{Key: key, Value: value, Mono: true, Table: &ref})
 }
 
 // sql adds a row showing the SQL body of owner as written, highlighted
