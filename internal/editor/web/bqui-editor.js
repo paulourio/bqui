@@ -146,6 +146,39 @@
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
   var CLIPBOARD_TIMEOUT_MS = 2000;
 
+  // takeFocus gives Monaco the focus for the app (a document switch, Go
+  // to Definition, an inserted snippet). Go makes the web view first
+  // responder before it asks, but the request lands later: if the user
+  // focused another view meanwhile, the page is no longer focused, and a
+  // DOM focus then makes WebKit take the first responder back. So the
+  // page focuses Monaco only while it has the focus itself; otherwise the
+  // request waits for the page's next focus, for FOCUS_INTENT_MS, so a
+  // stale request never takes the focus later. A request also lapses
+  // when an input other than Monaco's text takes the DOM focus meanwhile
+  // (the Compose box, the find widget an action opened): the page's
+  // focus goes back to it. Clicks and drops focus directly: the page is
+  // focused by then.
+  var FOCUS_INTENT_MS = 1500;
+  var MONACO_INPUT_CLASS = 'inputarea';
+  var focusWantedAt = 0;
+  function takeFocus() {
+    if (document.hasFocus()) {
+      focusWantedAt = 0;
+      state.editor.focus();
+      return;
+    }
+    focusWantedAt = performance.now();
+  }
+  window.addEventListener('focus', function () {
+    var wanted = focusWantedAt && performance.now() - focusWantedAt < FOCUS_INTENT_MS;
+    focusWantedAt = 0;
+    if (wanted && state.editor) state.editor.focus();
+  });
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (focusWantedAt && !(t && t.classList && t.classList.contains(MONACO_INPUT_CLASS))) focusWantedAt = 0;
+  }, true);
+
   function modelURI(model) {
     // Monaco's LSP client lowercases URIs; report them the same way.
     return model.uri.toString(true).toLowerCase();
@@ -462,14 +495,14 @@
         app('themeApplied', { theme: state.themeName });
         break;
       case 'focus':
-        ed.focus();
+        takeFocus();
         break;
       case 'reveal': {
         // Move the cursor to a 1-based line/column, show it and focus.
         var to = { lineNumber: p.line || 1, column: p.column || 1 };
         ed.setPosition(to);
         ed.revealPositionInCenterIfOutsideViewport(to);
-        ed.focus();
+        takeFocus();
         if (state.reportChange) state.reportChange();
         break;
       }
@@ -525,7 +558,8 @@
         window.bqui.undoProbe();
         break;
       case 'keyProbe':
-        app('keyProbe', { cmdZ: state.cmdZ || 0 });
+        // Also where the focus is: Monaco's text input, and the page.
+        app('keyProbe', { cmdZ: state.cmdZ || 0, textFocus: ed.hasTextFocus(), pageFocus: document.hasFocus() });
         break;
       case 'dropProbe':
         window.bqui.dropProbe(p);
@@ -567,7 +601,7 @@
         ed.pushUndoStop();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
         ed.pushUndoStop();
-        ed.focus();
+        takeFocus();
         break;
       }
       case 'appendText': {
@@ -588,7 +622,7 @@
           ed.setSelection(new monaco.Range(startLine, 1, model.getLineCount(), model.getLineMaxColumn(model.getLineCount())));
         }
         ed.revealRangeInCenterIfOutsideViewport(ed.getSelection());
-        ed.focus();
+        takeFocus();
         break;
       }
       case 'applyEdits': {
@@ -636,7 +670,7 @@
         ed.pushUndoStop();
         ed.setPosition({ lineNumber: 1, column: 1 });
         ed.revealLine(1);
-        ed.focus();
+        takeFocus();
         break;
       }
       case 'runAction':
@@ -651,7 +685,7 @@
         // Current Query… / Compose in New Query…). It follows the setText
         // of a query opened for it in the app queue.
         if (state.compose && !ed.getOption(monaco.editor.EditorOption.readOnly)) {
-          ed.focus();
+          takeFocus();
           state.compose.openTables(p.tables || []);
         }
         break;
@@ -738,7 +772,7 @@
     action: function (id) {
       var ed = state.editor;
       if (!ed) return;
-      ed.focus();
+      takeFocus();
       var a = ed.getAction(id);
       // Some contributed actions (e.g. revealDefinition) are not returned by
       // getAction; trigger dispatches them through the command service.

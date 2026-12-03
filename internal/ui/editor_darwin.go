@@ -949,8 +949,9 @@ func (p *EditorPane) ProbeUndo(timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("undoProbe", nil, p.undoProbe, timeout)
 }
 
-// ProbeKeys reports how many ⌘Z key presses reached the page (smoke
-// checks). Call from a worker goroutine.
+// ProbeKeys reports how many ⌘Z key presses reached the page and whether
+// Monaco and the page have the focus (smoke checks). Call from a worker
+// goroutine.
 func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("keyProbe", nil, p.keyProbe, timeout)
 }

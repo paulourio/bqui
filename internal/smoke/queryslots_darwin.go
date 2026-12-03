@@ -3,6 +3,7 @@
 package smoke
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -25,8 +26,37 @@ type querySlotsResult struct {
 	Empty3  slotPress // ⌘3 in the tree with two queries: nothing opens
 	Stray   string    // a modal, sheet or panel left open
 
+	// Kept holds the editor-focus-switch rounds: a slot key from the
+	// tree, the tree focused again on the next main-thread turn, and
+	// whether it still had the focus focusHold later. Takes is the
+	// positive control: the slot key alone gives the editor the focus.
+	Kept  []focusRound
+	Takes focusTake
+
 	Err string
 }
+
+// focusRound is one slot key press whose switch the user overrides at
+// once by focusing the tree.
+type focusRound struct {
+	Open      string
+	TreeLater bool // the tree still had the focus focusHold later
+}
+
+// focusTake is a slot key press from the tree left alone.
+type focusTake struct {
+	Open          string
+	EditorFocused bool // the web view is first responder after the key
+	TextFocus     bool // Monaco's text input got the focus within keyWait
+}
+
+// focusHold is how long a focus moved away during a switch must stay
+// put: as long as the page keeps a pending focus request.
+const focusHold = 1500 * time.Millisecond
+
+// focusRounds is how many times editor-focus-switch tries to lose the
+// focus.
+const focusRounds = 5
 
 // slotPress is one slot key press: the query open afterwards and where
 // the focus was just before the key, in the same main-thread turn right
@@ -109,10 +139,9 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 	press := func(focus func(), chars, want string, wait time.Duration) slotPress {
 		var p slotPress
 
-		// The previous press's switch ends with the page focusing Monaco,
-		// which takes the focus back from a view focused before it lands
-		// (seen in the VM within 600 ms). Let it land first.
-		time.Sleep(settleDelay)
+		// No pause after the previous press: its switch must not take
+		// the focus back from the view focused next
+		// (editor-focus-switch).
 		onMain(focus)
 		time.Sleep(settleDelay)
 		onMain(func() {
@@ -138,10 +167,68 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 	// the focus in the tree. The switch is synchronous, so a short wait
 	// is enough to see a wrong one.
 	r.Empty3 = press(tree, "3", "", settleDelay)
+	r.Kept, r.Takes = focusSwitchRounds(s, tree)
 
 	onMain(func() { r.Stray = closeStrayModal(s) })
 
 	return r
+}
+
+// focusSwitchRounds presses slot keys from the tree, alternating between
+// the workbook's two queries (the first one is open). In focusRounds
+// rounds the tree takes the focus back on the next main-thread turn,
+// before the page handles the switch, and must keep it; then one key
+// alone must give Monaco the focus.
+func focusSwitchRounds(s *ui.Shell, tree func()) ([]focusRound, focusTake) {
+	var (
+		kept []focusRound
+		take focusTake
+	)
+
+	current := func() string {
+		q, _ := s.Workspace.CurrentQuery()
+
+		return q.Name
+	}
+
+	for i := range focusRounds {
+		n := (i + 1) % 2
+		onMain(tree)
+		onMain(func() { sendKey(s, strconv.Itoa(n+1), nsCommandKey) })
+		onMain(tree)
+		time.Sleep(focusHold)
+
+		var r focusRound
+
+		onMain(func() { r.Open, r.TreeLater = current(), s.Workbooks.Outline.Focused() })
+		kept = append(kept, r)
+	}
+
+	n := (focusRounds + 1) % 2 // the query the last round did not open
+	onMain(tree)
+	onMain(func() {
+		sendKey(s, strconv.Itoa(n+1), nsCommandKey)
+		take.Open, take.EditorFocused = current(), editorFocused(s)
+	})
+
+	deadline := time.Now().Add(keyWait)
+	for !take.TextFocus && time.Now().Before(deadline) {
+		raw, err := s.Editor.ProbeKeys(keyProbeTimeout)
+		if err != nil {
+			break
+		}
+
+		var k struct {
+			TextFocus bool `json:"textFocus"`
+		}
+
+		take.TextFocus = json.Unmarshal(raw, &k) == nil && k.TextFocus
+		if !take.TextFocus {
+			time.Sleep(pollInterval)
+		}
+	}
+
+	return kept, take
 }
 
 func querySlotsChecks(rep *Report, r querySlotsResult) {
@@ -165,4 +252,21 @@ func querySlotsChecks(rep *Report, r querySlotsResult) {
 	rep.check("query-slots-empty", r.Empty3.Open == name(0) && r.Empty3.TreeBefore && !r.Empty3.EditorAfterKey,
 		"⌘3 with two queries: %v; want %q, the focus left in the tree by the key", r.Empty3, name(0))
 	rep.check("query-slots-no-modal", r.Stray == "", "left open after the slot keys: %q", r.Stray)
+
+	lost := 0
+
+	for i, k := range r.Kept {
+		if k.Open != name((i+1)%2) || !k.TreeLater {
+			lost++
+		}
+	}
+
+	rep.check("editor-focus-switch", len(r.Kept) == focusRounds && lost == 0,
+		"%d of %d slot keys from the tree, the tree focused again at once: the switch took the focus back "+
+			"or opened the wrong query (%+v)", lost, len(r.Kept), r.Kept)
+
+	want := name((focusRounds + 1) % 2)
+	rep.check("editor-focus-switch-takes", r.Takes.Open == want && r.Takes.EditorFocused && r.Takes.TextFocus,
+		"a slot key from the tree: %+v; want %q open, the editor first responder and Monaco focused within %v",
+		r.Takes, want, keyWait)
 }
