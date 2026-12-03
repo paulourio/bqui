@@ -311,20 +311,29 @@ func TestJobSectionsSlotTimeCost(t *testing.T) {
 
 func TestFormatSlotSeconds(t *testing.T) {
 	unit := "\u00a0" + SlotSecondUnit
+	hours := "\u00a0" + SlotHourUnit
 
 	for _, c := range []struct {
 		ms   int64
 		want string
 	}{
 		{0, "<0.1" + unit},
-		{30, "<0.1" + unit},
+		{49, "<0.1" + unit},
+		{50, "0.1" + unit},
 		{640, "0.6" + unit},
 		{3_200, "3.2" + unit},
 		{9_940, "9.9" + unit},
+		{9_949, "9.9" + unit},
+		{9_950, "10" + unit}, // rounds into whole seconds, never "10.0"
+		{9_960, "10" + unit},
+		{10_499, "10" + unit},
+		{10_500, "11" + unit},
 		{45_000, "45" + unit},
+		{45_999, "46" + unit}, // rounded, not truncated
 		{1_250_000, "1,250" + unit},
-		{3_599_999, "3,599" + unit},
-		{9_000_000, "2.50\u00a0slot-h"},
+		{3_599_499, "3,599" + unit},
+		{3_599_500, "1.00" + hours},
+		{9_000_000, "2.50" + hours},
 	} {
 		if got := FormatSlotSeconds(c.ms); got != c.want {
 			t.Errorf("FormatSlotSeconds(%d) = %q, want %q", c.ms, got, c.want)
@@ -343,8 +352,8 @@ func TestJobUsage(t *testing.T) {
 		want []string
 	}{
 		{"default", def, 3_200, []string{slot, "<$0.01"}},
-		{"hour", def, 3_600_000, []string{"1.00\u00a0slot-h", "$0.06"}},
-		{"reais", Pricing{PerSlotHour: 0.33, Symbol: "R$"}, 3_600_000, []string{"1.00\u00a0slot-h", "R$0.33"}},
+		{"hour", def, 3_600_000, []string{"1.00\u00a0" + SlotHourUnit, "$0.06"}},
+		{"reais", Pricing{PerSlotHour: 0.33, Symbol: "R$"}, 3_600_000, []string{"1.00\u00a0" + SlotHourUnit, "R$0.33"}},
 		{"no price", Pricing{Symbol: "R$"}, 3_200, []string{slot}},
 		{"no slot time", def, 0, nil},
 	} {

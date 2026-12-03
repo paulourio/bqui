@@ -180,25 +180,33 @@ func FormatSlotTime(slotMs int64) string {
 	return fmt.Sprintf("%.2f slot-h", SlotHours(slotMs))
 }
 
-// SlotSecondUnit is the unit FormatSlotSeconds writes. Its hyphen is
-// U+2011 (non-breaking), so a wrapping label never splits the unit.
-const SlotSecondUnit = "slot\u2011s"
+// SlotSecondUnit and SlotHourUnit are the units FormatSlotSeconds writes.
+// Their hyphen is U+2011 (non-breaking), so a wrapping label never splits
+// the unit.
+const (
+	SlotSecondUnit = "slot\u2011s"
+	SlotHourUnit   = "slot\u2011h"
+)
 
-// FormatSlotSeconds formats a finished job's slot time in slot-seconds:
-// "<0.1 slot-s", "3.2 slot-s", "1,250 slot-s", or "2.50 slot-h" from an
-// hour on. A no-break space joins the number and the unit.
+// FormatSlotSeconds formats a finished job's slot time in slot-seconds,
+// rounded to what it shows: "<0.1 slot-s", "3.2 slot-s" below 9.95 s,
+// "10 slot-s" and "1,250 slot-s" below an hour, then "2.50 slot-h". A
+// no-break space joins the number and the unit.
 func FormatSlotSeconds(slotMs int64) string {
 	const sp = "\u00a0"
+
+	tenths := (slotMs + 50) / 100
+	secs := (slotMs + 500) / 1000
 
 	switch {
 	case slotMs < 50:
 		return "<0.1" + sp + SlotSecondUnit
-	case slotMs < 10_000:
-		return strconv.FormatFloat(float64(slotMs)/1000, 'f', 1, 64) + sp + SlotSecondUnit
-	case slotMs < msPerSlotHour:
-		return Count(uint64(slotMs/1000)) + sp + SlotSecondUnit
+	case tenths < 100:
+		return strconv.FormatFloat(float64(tenths)/10, 'f', 1, 64) + sp + SlotSecondUnit
+	case secs < 3600:
+		return Count(uint64(secs)) + sp + SlotSecondUnit
 	default:
-		return fmt.Sprintf("%.2f%sslot-h", SlotHours(slotMs), sp)
+		return fmt.Sprintf("%.2f", SlotHours(slotMs)) + sp + SlotHourUnit
 	}
 }
 
