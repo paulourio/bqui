@@ -480,11 +480,20 @@ func TestTextMirrorForget(t *testing.T) {
 	mustResync(t, &m, deltaMsg(t, "q1", 1, 1, 2, "xy", edit{1, 0, "y"}), errNotSynced)
 }
 
+// TestTextMirrorMalformed: a report whose envelope does not decode
+// returns only an error, but leaves the mirror out of step, so the next
+// delta resyncs instead of building on a text that missed that report.
 func TestTextMirrorMalformed(t *testing.T) {
-	var m TextMirror
+	for _, msg := range []string{`{`, `{"doc":1}`, `{"doc":"q1","line":"x"}`} {
+		var m TextMirror
 
-	if r, err := m.Receive(json.RawMessage(`{`)); err == nil || r.Text != nil || r.Resync {
-		t.Errorf("Receive({) = %+v, %v; want only an error", r, err)
+		mustText(t, &m, fullMsg(t, "q1", 1, 1, "x"), "x")
+
+		if r, err := m.Receive(json.RawMessage(msg)); err == nil || r.Text != nil || r.Resync {
+			t.Errorf("Receive(%s) = %+v, %v; want only an error", msg, r, err)
+		}
+
+		mustResync(t, &m, deltaMsg(t, "q1", 1, 1, 2, "xy", edit{1, 0, "y"}), errNotSynced)
 	}
 }
 

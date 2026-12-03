@@ -130,11 +130,15 @@ var (
 
 // Receive applies one "changed" message. A report that cannot apply
 // returns Resync set, the cursor filled in, and an error naming why; every
-// later delta resyncs too until a full report arrives. A message that is
-// not JSON returns only an error.
+// later delta resyncs too until a full report arrives. A message whose
+// envelope does not decode returns only an error: its document is
+// unknown, so no resync can be asked for, but the mirror is marked out
+// of step, so the next delta asks.
 func (m *TextMirror) Receive(params json.RawMessage) (ChangeReport, error) {
 	var p changeParams
 	if err := json.Unmarshal(params, &p); err != nil {
+		m.ok = false
+
 		return ChangeReport{}, fmt.Errorf("editor: change report: %w", err)
 	}
 
