@@ -137,6 +137,14 @@ func (w *relayWatch) finish(ph *phaseRun) {
 	ph.timing("js_gutter_sum", ms(d.GutterMs))
 	ph.timing("js_lag_max", ms(d.Lag.MaxMs))
 
+	ph.count("js_diag_frames", d.Diag.N)
+	ph.count("js_diag_chars", d.Diag.Chars)
+	ph.count("js_diag_markers", d.Diag.MarkersN)
+	ph.timing("js_diag_parse_sum", ms(d.Diag.ParseMs))
+	ph.timing("js_diag_parse_max", ms(d.Diag.ParseMaxMs))
+	ph.timing("js_diag_markers_sum", ms(d.Diag.MarkersMs))
+	ph.timing("js_diag_markers_max", ms(d.Diag.MarkersMaxMs))
+
 	for k, v := range d.RecvByKey {
 		ph.count("js_recv."+keyName(k)+".n", v.N)
 		ph.timing("js_recv."+keyName(k), ms(v.Ms))

@@ -202,17 +202,24 @@ vm-restore-locked:
 # LDFLAGS='-X main.version=prof' to keep symbols for macOS sample.
 # Phases: idle, query, scroll-seq, scroll-random, autofit, copy, json,
 # query-storage and the same grid phases with -storage, explorer,
-# explorer-filter, editor, editor-typical, editor-burst, window-1, window-2,
-# window-2-closed, doc-switch, wasm-stress, compose, settings-open,
-# settings-closed, churn,
+# explorer-filter, editor, editor-typical, editor-burst, editor-corpus,
+# window-1, window-2, window-2-closed, doc-switch, wasm-stress, compose,
+# settings-open, settings-closed, churn,
 # idle-after. Grid phases read the rows their query phase loads.
+# editor-corpus runs only with PROFILE_CORPUS set to bqlang's
+# e2e/testdata/bqlint_corpus folder, which is copied to the test Mac.
 PROFILE_ONLY ?=
+PROFILE_CORPUS ?=
 vm-profile: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
+	@# A corpus from the Go module cache arrives read-only.
+	$(SSH) 'if [ -d "$(VM_DIR)/corpus" ]; then chmod -R u+w -- "$(VM_DIR)/corpus"; fi; rm -rf -- "$(VM_DIR)/corpus"'
+	$(if $(PROFILE_CORPUS),scp -q -P $(VM_PORT) -r '$(PROFILE_CORPUS)' $(VM_HOST):$(VM_DIR)/corpus)
 	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+		--env BQUI_PROF_CORPUS=$(if $(PROFILE_CORPUS),$$HOME/$(VM_DIR)/corpus) \
 		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'

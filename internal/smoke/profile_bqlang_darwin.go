@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -260,6 +261,71 @@ func wasmStressPhase(s *ui.Shell, ph *phaseRun, pid int) ([]time.Duration, strin
 
 	return ops, fmt.Sprintf("%d windows on a %d KiB document, %d inserts each; op = insert → change report",
 		stressWindows, len(doc)>>10, stressInserts)
+}
+
+// corpusInserts is how many keys the editor-corpus phase types; each one
+// makes bqpls republish every diagnostic of the document.
+const corpusInserts = 20
+
+// corpusPhase loads bqlang's lint corpus document (workload.Corpus, from
+// the folder in BQUI_PROF_CORPUS) and types corpusInserts keys, waiting
+// for each republish. It measures what a full publishDiagnostics costs
+// the page, for bqlang's delta-protocol decision: the page's js_diag_*
+// counts. The ops are insert → diagnostics relayed in Go.
+func corpusPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
+	dir := os.Getenv("BQUI_PROF_CORPUS")
+	if dir == "" {
+		return nil, "skipped: no BQUI_PROF_CORPUS (make vm-profile PROFILE_CORPUS=…)"
+	}
+
+	schemas, err := os.MkdirTemp("", "bqui-corpus-schemas")
+	if err != nil {
+		ph.fail("schema folder: %v", err)
+
+		return nil, ""
+	}
+
+	defer func() { _ = os.RemoveAll(schemas) }()
+
+	doc, err := workload.Corpus(dir, workload.BigStatements, schemas)
+	if err != nil {
+		ph.fail("corpus: %v", err)
+
+		return nil, ""
+	}
+
+	ph.count("doc_bytes", int64(len(doc)))
+	setTextAndWait(s, ph, func() { s.Editor.SetText(doc) })
+
+	b := s.Editor.Bridge
+	w := watchRelay(b)
+	ops := make([]time.Duration, 0, corpusInserts)
+
+	for i := range corpusInserts {
+		d := diagsRelayed(b)
+		t0 := time.Now()
+
+		onMain(func() { s.Editor.InsertText("x") })
+
+		if !waitEditorFor(switchSettle, func() bool { return diagsRelayed(b) > d }) {
+			ph.fail("no diagnostics after insert %d", i)
+
+			break
+		}
+
+		ops = append(ops, time.Since(t0))
+	}
+
+	time.Sleep(2 * time.Second) // the last markers settle on the page
+	w.finish(ph)
+
+	if ph.counts["js_diag_frames"] == 0 || ph.counts["js_diag_markers"] == 0 {
+		ph.fail("the page timed %d diagnostics frames and %d marker changes; want both above 0",
+			ph.counts["js_diag_frames"], ph.counts["js_diag_markers"])
+	}
+
+	return ops, fmt.Sprintf("%d inserts into the %d KiB lint corpus document; op = insert → diagnostics relayed",
+		corpusInserts, len(doc)>>10)
 }
 
 // loadAndWait sets ed's text and waits for bqls' diagnostics of that

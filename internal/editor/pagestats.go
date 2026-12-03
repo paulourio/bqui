@@ -22,6 +22,21 @@ type PageLag struct {
 	Over100 int64   `json:"over100"`
 }
 
+// PageDiag is what the page measured of publishDiagnostics frames while
+// profiling was on: N frames of Chars JSON characters, a JSON.parse of
+// each (a stand-in for WebKit parsing the frame before recv runs), and,
+// for MarkersN of them, the time from arrival to Monaco's marker change
+// for that document.
+type PageDiag struct {
+	N            int64   `json:"n"`
+	Chars        int64   `json:"chars"`
+	ParseMs      float64 `json:"parseMs"`
+	ParseMaxMs   float64 `json:"parseMaxMs"`
+	MarkersN     int64   `json:"markersN"`
+	MarkersMs    float64 `json:"markersMs"`
+	MarkersMaxMs float64 `json:"markersMaxMs"`
+}
+
 // PageStats is the page's own count of bridge traffic (bqui-editor.js).
 // Keys are "lsp:<method>", "lsp:response" or "app:<method>". Times come
 // from performance.now() and are indicative only.
@@ -39,10 +54,12 @@ type PageStats struct {
 	Decorations   int64                `json:"decorations"`
 	Changes       int64                `json:"changes"`
 	Lag           PageLag              `json:"lag"`
+	Diag          PageDiag             `json:"diag"`
 }
 
-// Sub returns the change from prev to s. RecvMaxMs and Lag keep s's
-// values: they are maxima, and the lag probe restarts with profiling.
+// Sub returns the change from prev to s. RecvMaxMs, Lag and the Diag
+// maxima keep s's values: they are maxima, and the lag probe restarts
+// with profiling.
 func (s PageStats) Sub(prev PageStats) PageStats {
 	d := s
 	d.RecvCalls -= prev.RecvCalls
@@ -54,6 +71,11 @@ func (s PageStats) Sub(prev PageStats) PageStats {
 	d.GutterMs -= prev.GutterMs
 	d.Decorations -= prev.Decorations
 	d.Changes -= prev.Changes
+	d.Diag.N -= prev.Diag.N
+	d.Diag.Chars -= prev.Diag.Chars
+	d.Diag.ParseMs -= prev.Diag.ParseMs
+	d.Diag.MarkersN -= prev.Diag.MarkersN
+	d.Diag.MarkersMs -= prev.Diag.MarkersMs
 	d.RecvByKey = subCounts(s.RecvByKey, prev.RecvByKey)
 	d.PostsByKind = subCounts(s.PostsByKind, prev.PostsByKind)
 
