@@ -20,8 +20,15 @@ const (
 	maxDocTableURIs = 32
 )
 
-// DocTablesFetch asks bqpls for an open document's tables.
-type DocTablesFetch func(ctx context.Context, uri string) (lsp.DocumentTablesResult, error)
+// DocTablesFetch asks bqpls for an open document's tables and finds its
+// temp tables. It runs off the main thread.
+type DocTablesFetch func(ctx context.Context, uri string) (DocTablesReply, error)
+
+// DocTablesReply is what DocTablesFetch learns about a document.
+type DocTablesReply struct {
+	Tables lsp.DocumentTablesResult
+	Temps  DocTemps
+}
 
 // DocTablesLoaderOptions tunes a DocTablesLoader; zero values pick the
 // defaults.
@@ -69,7 +76,7 @@ type DocTablesLoader struct {
 	closed   bool
 
 	status DocTablesStatus
-	result lsp.DocumentTablesResult
+	result DocTablesReply
 	err    error
 }
 
@@ -132,7 +139,7 @@ func (l *DocTablesLoader) reset() {
 	}
 
 	l.inFlight, l.again, l.uri = false, false, ""
-	l.result, l.err = lsp.DocumentTablesResult{}, nil
+	l.result, l.err = DocTablesReply{}, nil
 }
 
 // Analyzed hears that bqpls published diagnostics for uri, so its
@@ -218,7 +225,7 @@ func (l *DocTablesLoader) start() {
 
 var errDocTablesTimeout = errors.New("bqpls did not list the tables in time")
 
-func (l *DocTablesLoader) done(gen uint64, res lsp.DocumentTablesResult, err error) {
+func (l *DocTablesLoader) done(gen uint64, res DocTablesReply, err error) {
 	if l.closed || gen != l.gen {
 		return
 	}
@@ -233,7 +240,7 @@ func (l *DocTablesLoader) done(gen uint64, res lsp.DocumentTablesResult, err err
 	case errors.Is(err, editor.ErrClosed):
 		return
 	default:
-		l.status, l.result, l.err = DocTablesFailed, lsp.DocumentTablesResult{}, err
+		l.status, l.result, l.err = DocTablesFailed, DocTablesReply{}, err
 	}
 
 	l.changed()
@@ -254,7 +261,7 @@ func (l *DocTablesLoader) Close() {
 func (l *DocTablesLoader) Status() DocTablesStatus { return l.status }
 
 // Result is the last reply for the current document (Status Ready).
-func (l *DocTablesLoader) Result() lsp.DocumentTablesResult { return l.result }
+func (l *DocTablesLoader) Result() DocTablesReply { return l.result }
 
 // Err is the failure behind Status Failed.
 func (l *DocTablesLoader) Err() error { return l.err }

@@ -16,17 +16,19 @@ const maxServerDocTables = 256
 // maxStatementsListed bounds the statement numbers a table's tooltip names.
 const maxStatementsListed = 10
 
-// Document table roles, indexing DocTables.Groups and DocTableGroups.
+// Document table roles, indexing DocTables.Groups and DocTableGroups;
+// RoleTemp is the Temp Tables group (TempTableGroup).
 const (
 	RoleDestination = 0 // tables the query writes
 	RoleReference   = 1 // tables the query reads
+	RoleTemp        = 2 // temp tables the query creates, and its result
 )
 
-// roleKeys are the group keys and the saved-layout names of the roles.
-var roleKeys = [2]string{"dst", "ref"}
+// roleKeys are the group keys of the roles.
+var roleKeys = [3]string{"dst", "ref", "tmp"}
 
 // RoleName names a role in the saved layout and in smoke checks.
-func RoleName(role int) string { return [2]string{"destination", "reference"}[role] }
+func RoleName(role int) string { return [3]string{"destination", "reference", "temp"}[role] }
 
 // RoleOf parses RoleName; false for anything else.
 func RoleOf(name string) (int, bool) {
@@ -35,6 +37,8 @@ func RoleOf(name string) (int, bool) {
 		return RoleDestination, true
 	case "reference":
 		return RoleReference, true
+	case "temp":
+		return RoleTemp, true
 	}
 
 	return 0, false
@@ -231,7 +235,8 @@ const (
 	DocTablesFailed
 )
 
-// TableTreeNode is one row of the Destination or Referenced Tables group.
+// TableTreeNode is one row of the Destination, Referenced or Temp Tables
+// group.
 type TableTreeNode struct {
 	// Key is stable whatever the input order: the role and path
 	// components joined by \x1f ("dst\x1fp\x1fd\x1ft"); notes and status
@@ -246,6 +251,8 @@ type TableTreeNode struct {
 	// KindPlaceholder.
 	Object   ObjectInfo
 	Children []TableTreeNode
+	// Temp is set on the Temp Tables group's temp table and result rows.
+	Temp *TempRef
 }
 
 // DocTablesView is everything the two groups show.
@@ -253,6 +260,7 @@ type DocTablesView struct {
 	Status      DocTablesStatus
 	Err         error
 	Tables      DocTables
+	Temps       DocTemps
 	SyntaxError bool // the open document has a bqpls "syntax" diagnostic
 }
 
@@ -501,7 +509,8 @@ func filterTableTree(nodes []TableTreeNode, filter string) []TableTreeNode {
 // kinds, titles, tooltips, objects and children.
 func SameTableTree(a, b TableTreeNode) bool {
 	if a.Key != b.Key || a.Kind != b.Kind || a.Title != b.Title || a.Detail != b.Detail ||
-		a.Secondary != b.Secondary || !sameObject(a.Object, b.Object) || len(a.Children) != len(b.Children) {
+		a.Secondary != b.Secondary || !sameObject(a.Object, b.Object) || len(a.Children) != len(b.Children) ||
+		(a.Temp == nil) != (b.Temp == nil) || a.Temp != nil && *a.Temp != *b.Temp {
 		return false
 	}
 

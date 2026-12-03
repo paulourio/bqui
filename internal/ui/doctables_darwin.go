@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/paulourio/bqlang/lsp"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 )
@@ -19,27 +17,33 @@ import (
 const (
 	tablesDstID = uint64(1)<<54 + 20
 	tablesRefID = tablesDstID + 1
+	tablesTmpID = tablesDstID + 2
 )
 
-var tableGroupIDs = [2]uint64{tablesDstID, tablesRefID}
+// tableGroupIDs are the groups by role (app.RoleDestination, RoleReference,
+// RoleTemp).
+var tableGroupIDs = [3]uint64{tablesDstID, tablesRefID, tablesTmpID}
 
 // maxFoldedTableKeys bounds the folded projects and datasets remembered;
 // the oldest fold is forgotten and that node opens expanded next time.
 const maxFoldedTableKeys = 256
 
-// docTables is the Workbooks pane's Destination Tables and Reference
-// Tables groups: the tables the open query writes and reads.
+// docTables is the Workbooks pane's Destination Tables, Reference Tables
+// and Temp Tables groups: the tables the open query writes, reads and
+// creates for itself.
 type docTables struct {
 	loader *app.DocTablesLoader
+	temps  app.TempFinder
 	view   app.DocTablesView
-	groups [2]app.TableTreeNode
+	groups [3]app.TableTreeNode
 	byID   map[uint64]*app.TableTreeNode
 	keyIDs map[string]uint64 // only the keys in the current groups
 	// folded lists folded project and dataset keys, oldest first (in
 	// memory only); groupsFolded folds the groups (saved).
 	folded       []string
-	groupsFolded [2]bool
+	groupsFolded [3]bool
 	pending      bool // a reload is posted
+	lookups      int  // Preview lookups of temp tables started (previewTemp)
 	// reloading is set while the outline reloads: the collapses
 	// NSOutlineView reports for rows it drops or reloads under a folded
 	// group are not the user's folds.
@@ -48,16 +52,35 @@ type docTables struct {
 	reloads int // group reloads (tests)
 }
 
-// initTables creates the loader, which asks the editor's bqls.
+// initTables creates the loader, which asks the editor's bqls for the
+// tables and the statements, and parses the statements that may create
+// temp tables (on the loader's goroutine).
 func (p *WorkbooksPane) initTables() {
 	p.tables.byID = map[uint64]*app.TableTreeNode{}
 	p.tables.keyIDs = map[string]uint64{}
 	p.tables.loader = app.NewDocTablesLoader(
-		func(ctx context.Context, uri string) (lsp.DocumentTablesResult, error) {
-			return p.s.Editor.Bridge.DocumentTables(ctx, uri, nil)
+		func(ctx context.Context, uri string) (app.DocTablesReply, error) {
+			tables, err := p.s.Editor.Bridge.DocumentTables(ctx, uri, nil)
+			if err != nil {
+				return app.DocTablesReply{}, err
+			}
+
+			stmts, err := p.s.Editor.Bridge.Statements(ctx, uri)
+			if err != nil {
+				return app.DocTablesReply{}, err
+			}
+
+			return app.DocTablesReply{Tables: tables, Temps: p.tables.temps.Temps(stmts)}, nil
 		},
 		p.s.main, p.tablesChanged, app.DocTablesLoaderOptions{})
-	p.tables.groups = app.DocTableGroups(p.tables.view, "")
+	p.tables.groups = tableGroups(p.tables.view, "")
+}
+
+// tableGroups builds the three groups by role.
+func tableGroups(v app.DocTablesView, filter string) [3]app.TableTreeNode {
+	g := app.DocTableGroups(v, filter)
+
+	return [3]app.TableTreeNode{g[app.RoleDestination], g[app.RoleReference], app.TempTableGroup(v, filter)}
 }
 
 // closeTables stops the loader when the window closes, so no request or
@@ -90,7 +113,8 @@ func (p *WorkbooksPane) reloadTables() {
 	v := app.DocTablesView{Status: l.Status(), Err: l.Err(), SyntaxError: p.s.syntaxError}
 
 	if v.Status == app.DocTablesReady {
-		v.Tables = app.DocTablesOf(l.Result(), p.s.explorerObject)
+		v.Tables = app.DocTablesOf(l.Result().Tables, p.s.explorerObject)
+		v.Temps = l.Result().Temps
 	}
 
 	p.showTablesView(v)
@@ -99,14 +123,14 @@ func (p *WorkbooksPane) reloadTables() {
 // showTablesView applies a view (reloadTables; tests feed views directly).
 func (p *WorkbooksPane) showTablesView(v app.DocTablesView) {
 	p.tables.view = v
-	groups := app.DocTableGroups(v, p.filter)
+	groups := tableGroups(v, p.filter)
 
-	var changed [2]bool
+	var changed [3]bool
 	for role := range groups {
 		changed[role] = !app.SameTableTree(p.tables.groups[role], groups[role])
 	}
 
-	if !changed[0] && !changed[1] {
+	if !slices.Contains(changed[:], true) {
 		return
 	}
 
@@ -137,12 +161,12 @@ func (p *WorkbooksPane) showTablesView(v app.DocTablesView) {
 // rebuildTables recomputes the groups for the filter (rebuild, which
 // reloads the whole outline).
 func (p *WorkbooksPane) rebuildTables() {
-	p.setTableGroups(app.DocTableGroups(p.tables.view, p.filter))
+	p.setTableGroups(tableGroups(p.tables.view, p.filter))
 }
 
 // setTableGroups indexes the groups' rows by ID. Keys keep their ID while
 // they stay in a group; IDs of vanished keys are freed.
-func (p *WorkbooksPane) setTableGroups(groups [2]app.TableTreeNode) {
+func (p *WorkbooksPane) setTableGroups(groups [3]app.TableTreeNode) {
 	p.tables.groups = groups
 	clear(p.tables.byID)
 
@@ -237,7 +261,7 @@ func (p *WorkbooksPane) tableAncestorsOpen(key string) bool {
 }
 
 // tableRoleKeys are the key prefixes of the groups, by role.
-var tableRoleKeys = [2]string{app.TableKey(app.RoleDestination), app.TableKey(app.RoleReference)}
+var tableRoleKeys = [3]string{app.TableKey(app.RoleDestination), app.TableKey(app.RoleReference), app.TableKey(app.RoleTemp)}
 
 // tableRole returns the group of a group ID.
 func tableRole(id uint64) (int, bool) {
@@ -285,7 +309,7 @@ func (p *WorkbooksPane) setTableFolded(id uint64, folded bool) bool {
 
 // resetTableFolds unfolds everything (Reset Layout).
 func (p *WorkbooksPane) resetTableFolds() {
-	p.tables.groupsFolded = [2]bool{}
+	p.tables.groupsFolded = [3]bool{}
 	p.tables.folded = nil
 }
 
@@ -304,7 +328,7 @@ func (p *WorkbooksPane) collapsedTableGroups() []string {
 
 // restoreTableGroups folds the saved groups; unknown names are ignored.
 func (p *WorkbooksPane) restoreTableGroups(names []string) {
-	p.tables.groupsFolded = [2]bool{}
+	p.tables.groupsFolded = [3]bool{}
 
 	for _, n := range names {
 		if role, ok := app.RoleOf(n); ok {
@@ -379,6 +403,10 @@ func (p *WorkbooksPane) tableMenu(id uint64) ([]appkit.MenuItem, bool) {
 		return nil, false
 	}
 
+	if n.Temp != nil {
+		return p.tempMenu(*n.Temp), true
+	}
+
 	if unresolvedName(n) {
 		name := n.Title
 
@@ -407,6 +435,15 @@ func (p *WorkbooksPane) tableSelect(id uint64) bool {
 	n, ok := p.tables.byID[id]
 	if !ok {
 		return false
+	}
+
+	// A temp table or the result goes to its statement in the editor.
+	if n.Temp != nil {
+		if !p.selecting {
+			p.goToTemp(*n.Temp)
+		}
+
+		return true
 	}
 
 	// Notes, status rows and unresolved names have nothing to inspect.
@@ -450,7 +487,7 @@ func (p *WorkbooksPane) tableActivate(id uint64) bool {
 func (p *WorkbooksPane) tableCommandClick(id uint64) bool {
 	n, ok := p.tables.byID[id]
 
-	return ok && p.s.commandClickQuery(n.Object)
+	return ok && n.Temp == nil && p.s.commandClickQuery(n.Object)
 }
 
 // copyText is what ⌘C copies: an object row's SQL reference (a
@@ -458,6 +495,10 @@ func (p *WorkbooksPane) tableCommandClick(id uint64) bool {
 // other rows.
 func (p *WorkbooksPane) copyText(id uint64) string {
 	if n, ok := p.tables.byID[id]; ok {
+		if n.Temp != nil {
+			return n.Temp.Name // a temp table's name; nothing for the result
+		}
+
 		if unresolvedName(n) {
 			return n.Title
 		}

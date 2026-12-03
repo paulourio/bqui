@@ -624,8 +624,15 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 		}
 	}
 
+	var children []*bigquery.Job
+
+	if stmts := fakeScriptStatements(strings.TrimSpace(sql)); err == nil && stmts != nil {
+		children = fakeChildJobs(ref, stmts, started)
+		j.Statistics.NumChildJobs = int64(len(children))
+	}
+
 	f.mu.Lock()
-	f.jobs = append(f.jobs, j)
+	f.jobs = append(append(f.jobs, j), children...)
 	f.mu.Unlock()
 }
 
@@ -780,7 +787,7 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	var matched []*bigquery.Job
 
 	for _, j := range slices.Backward(f.jobs) {
-		if filter.AllUsers || j.UserEmail == fakeUser {
+		if (filter.AllUsers || j.UserEmail == fakeUser) && childOf(j, filter) {
 			matched = append(matched, j)
 		}
 	}
