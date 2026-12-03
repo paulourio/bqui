@@ -347,11 +347,11 @@ func TestPaletteNote(t *testing.T) {
 func TestCapRows(t *testing.T) {
 	h := ChartHover{Names: make([]string, 12), Rows: make([]string, 12)}
 
-	if got := capRows(h, 500); got.More != 0 || len(got.Rows) != 12 {
+	if got := capRows(h, 500, hoverRow); got.More != 0 || len(got.Rows) != 12 {
 		t.Fatalf("tall plot: %d rows, more %d", len(got.Rows), got.More)
 	}
 
-	got := capRows(h, 120) // (120-8)/16 = 7 rows: header + 6
+	got := capRows(h, 120, hoverRow) // (120-8)/16 = 7 rows: header + 6
 	if got.More != 7 || len(got.Rows) != 6 || got.Names[5] != "+7 more" {
 		t.Fatalf("short plot: %d rows, more %d, last %q", len(got.Rows), got.More, got.Names[len(got.Names)-1])
 	}

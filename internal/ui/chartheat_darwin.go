@@ -82,7 +82,7 @@ func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayo
 	}
 
 	lineH := p.textH("0")
-	top := chartTop + chartLegendRow + 6
+	top := chartTop + p.look.legendH() + 6
 	plotH := bounds.Size.Height - top - (lineH + chartLabelGap + 6)
 
 	left := chartMinLeft
@@ -353,7 +353,7 @@ func (p *ChartPane) drawHeatLegend(l chartLayout) {
 		return
 	}
 
-	x, y := l.plot.Origin.X, chartTop+(chartLegendRow-chartSwatch)/2
+	x, y := l.plot.Origin.X, chartTop+(p.look.legendH()-chartSwatch)/2
 
 	for _, k := range []int{0, (heatSteps - 1) / 2, heatSteps - 1} {
 		sw := appkit.MakeRect(x, y, chartSwatch, chartSwatch)
@@ -364,7 +364,7 @@ func (p *ChartPane) drawHeatLegend(l chartLayout) {
 	appkit.StrokeRect(edgeRect(appkit.MakeRect(l.plot.Origin.X, y, 3*chartSwatch, chartSwatch)), 1, p.look.boxBorder)
 
 	h := p.textH("0")
-	appkit.DrawText(l.heatLegend, appkit.MakeRect(x+6, chartTop+(chartLegendRow-h)/2, l.plot.Size.Width-3*chartSwatch-6, h), p.look.font, p.look.secondary)
+	appkit.DrawText(l.heatLegend, appkit.MakeRect(x+6, chartTop+(p.look.legendH()-h)/2, l.plot.Size.Width-3*chartSwatch-6, h), p.look.font, p.look.secondary)
 	p.frame.Labels++
 }
 

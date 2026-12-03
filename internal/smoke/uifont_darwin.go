@@ -49,8 +49,8 @@ type uiFontSizes struct {
 	SideMin, SideWidth, SideSwitch float64
 	// Drawn text: the execution graph's node width (0: no plan).
 	GraphNodeW float64
-	// The chart toolbar's pop-up text.
-	PopUpFont float64
+	// The chart toolbar's pop-up text and the chart's own text.
+	PopUpFont, ChartFont float64
 }
 
 type uiFontResult struct {
@@ -181,6 +181,7 @@ func uiFontMeasure(s *ui.Shell, editor float64) uiFontSizes {
 			ResultsLevel: s.Zoom().Level(app.ZoomResults),
 			GraphNodeW:   s.Graph.Layout().NodeW,
 			PopUpFont:    fontSize(s.Chart.YPicker()),
+			ChartFont:    s.Chart.FontSize(),
 		}
 		z.SideMin, z.SideSwitch = s.SidebarFit()
 		z.SideWidth, _, _ = s.SidebarWidth()
@@ -297,8 +298,8 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 }
 
 // uiFontDrawnCheck: text sized outside the label helpers (the execution
-// graph, the chart toolbar's pop-ups) moves with the interface size and
-// comes back.
+// graph, the chart toolbar's pop-ups, the chart) moves with the
+// interface size and comes back.
 func uiFontDrawnCheck(rep *Report, b, g, k uiFontSizes, ratio float64) {
 	if b.GraphNodeW == 0 {
 		rep.check("ui-font-size-drawn", false, "no plan in the execution graph")
@@ -313,6 +314,7 @@ func uiFontDrawnCheck(rep *Report, b, g, k uiFontSizes, ratio float64) {
 	}{
 		{"graph node width", b.GraphNodeW, g.GraphNodeW, k.GraphNodeW},
 		{"pop-up font", b.PopUpFont, g.PopUpFont, k.PopUpFont},
+		{"chart font", b.ChartFont, g.ChartFont, k.ChartFont},
 	}
 
 	ok := true

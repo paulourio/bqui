@@ -98,7 +98,7 @@ func (p *ChartPane) hoverAt(pt appkit.Point) {
 		return
 	}
 
-	h = capRows(h, l.plot.Size.Height)
+	h = capRows(h, l.plot.Size.Height, p.look.hoverH())
 	w, bh := p.boxSize(h)
 	plot := chartdata.Rect{X: l.plot.Origin.X, Y: l.plot.Origin.Y, W: l.plot.Size.Width, H: l.plot.Size.Height}
 	h.Box = chartdata.PlaceBox(pt.X, pt.Y, w, bh, plot)
@@ -187,8 +187,13 @@ func inside(r appkit.Rect, pt appkit.Point) bool {
 // not fit are counted in "+N more" rows in their place, above or below
 // the rows shown (cutRows), so the bold row (a stacked bar's hovered
 // segment) stays in sight; the h.Tail rows (its Total) always show.
-func capRows(h ChartHover, plotH float64) ChartHover {
-	fit := int((plotH-hoverPad)/hoverRow) - 1 // rows under the header
+// rowH is a row's height (≤ 0: hoverRow).
+func capRows(h ChartHover, plotH, rowH float64) ChartHover {
+	if !(rowH > 0) {
+		rowH = hoverRow
+	}
+
+	fit := int((plotH-hoverPad)/rowH) - 1 // rows under the header
 	tail := min(max(h.Tail, 0), len(h.Rows))
 	body := len(h.Rows) - tail
 
@@ -303,7 +308,7 @@ func (p *ChartPane) boxSize(h ChartHover) (w, ht float64) {
 		w = max(w, chartSwatch+6+appkit.TextSize(name, font).Width+16+appkit.TextSize(h.Rows[i], font).Width+extra)
 	}
 
-	return min(w+2*hoverPad, hoverMaxW+extra), float64(len(h.Rows)+1)*hoverRow + hoverPad
+	return min(w+2*hoverPad, hoverMaxW+extra), float64(len(h.Rows)+1)*p.look.hoverH() + hoverPad
 }
 
 // drawBand shades the hovered group behind its bars.
@@ -354,7 +359,8 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 
 	inner := b.W - 2*hoverPad
 	th := p.textH("0")
-	y := b.Y + hoverPad/2 + (hoverRow-th)/2
+	row := p.look.hoverH()
+	y := b.Y + hoverPad/2 + (row-th)/2
 	appkit.DrawText(h.X, appkit.MakeRect(b.X+hoverPad, y, inner, th), p.look.bold, p.look.label)
 
 	shareW, right := p.shareWidth(h), b.X+b.W-hoverPad // right: where the value ends
@@ -364,7 +370,7 @@ func (p *ChartPane) drawHover(c *chartdata.Chart, l chartLayout) {
 	}
 
 	for i, name := range h.Names {
-		y += hoverRow
+		y += row
 
 		if h.moreRow(i) {
 			appkit.DrawText(name, appkit.MakeRect(b.X+hoverPad, y, inner, th), p.look.font, p.look.secondary)
