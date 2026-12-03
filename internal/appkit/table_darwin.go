@@ -202,6 +202,10 @@ var (
 	rowSeparators   objc.Registry[objc.ID] // row view → its separator (NSView.tag is read-only)
 	tableController = objc.LazyClass("BQUITableController", "NSObject",
 		[]string{"NSTableViewDataSource", "NSTableViewDelegate", "NSMenuDelegate"}, tableMethods)
+	// gridTableClass is NSTableView with Go overrides. They call
+	// NSTableView's implementation by name (objc.SendSuperOf): KVO can
+	// isa-swizzle the view to a runtime subclass, and a super call that
+	// starts from the dynamic class would re-enter the override.
 	gridTableClass = objc.LazyClass("BQUIGridTableView", "NSTableView", nil, func() []objc.Method {
 		return []objc.Method{
 			// NSTableView refuses the focus while it has no columns, as a
@@ -231,18 +235,18 @@ var (
 					return
 				}
 
-				self.SendSuper(cmd, event)
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, event)
 			}},
 			{Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
 				t, ok := tableByView.Get(self)
 				if !ok || t.opts.OnReclick == nil {
-					self.SendSuper(cmd, event)
+					objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, event)
 
 					return
 				}
 
 				before := t.soleSelectedRow()
-				self.SendSuper(cmd, event) // AppKit tracks the click to mouse-up here
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, event) // AppKit tracks the click to mouse-up here
 
 				if row := t.reclickedRow(before, event); row >= 0 {
 					t.later(func() { t.opts.OnReclick(row) })
