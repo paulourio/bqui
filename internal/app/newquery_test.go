@@ -94,7 +94,7 @@ func TestNewNamedQuery(t *testing.T) {
 func TestNewNamedQueryBound(t *testing.T) {
 	w, lib := runAgainWorkspace(t)
 	open, _ := w.CurrentQuery()
-	base, _ := lib.Queries(open.Workbook)
+	base, _, _ := lib.Queries(open.Workbook)
 
 	_, err := w.NewNamedQuery(open.Workbook, "over", strings.Repeat("x", store.MaxNewQueryTextBytes+1))
 	if !errors.Is(err, fsbound.ErrTooLarge) {
@@ -105,7 +105,7 @@ func TestNewNamedQueryBound(t *testing.T) {
 		t.Errorf("over the bound: open %s", cur.Name)
 	}
 
-	if qs, _ := lib.Queries(open.Workbook); len(qs) != len(base) {
+	if qs, _, _ := lib.Queries(open.Workbook); len(qs) != len(base) {
 		t.Errorf("over the bound: %d queries, want %d", len(qs), len(base))
 	}
 

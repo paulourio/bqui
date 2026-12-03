@@ -69,7 +69,7 @@ func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	var tree []string
 
 	for _, wb := range l.MustWorkbooks() {
-		qs, err := l.Queries(wb.Name)
+		qs, _, err := l.Queries(wb.Name)
 		if err != nil {
 			t.Fatal(err)
 		}

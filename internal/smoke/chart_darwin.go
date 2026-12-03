@@ -738,11 +738,11 @@ func waitStored(s *ui.Shell, id string, want chartdata.Picks) bool {
 
 func chartDuplicate(s *ui.Shell, q store.Query, want chartdata.Picks, r *chartResult) {
 	lib := s.Workspace.Library()
-	before, _ := lib.Queries(q.Workbook)
+	before, _, _ := lib.Queries(q.Workbook)
 
 	onMain(func() { s.DuplicateQuery(q) })
 
-	after, _ := lib.Queries(q.Workbook)
+	after, _, _ := lib.Queries(q.Workbook)
 
 	for _, nq := range after {
 		if slices.ContainsFunc(before, func(o store.Query) bool { return o.Path == nq.Path }) {

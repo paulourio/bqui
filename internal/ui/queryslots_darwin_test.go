@@ -120,7 +120,7 @@ func TestQuerySlotKeys(t *testing.T) {
 	})
 
 	// The new workspace adds a query of its own to wb, after qs.
-	all, err := lib.Queries("wb")
+	all, _, err := lib.Queries("wb")
 	if err != nil || len(all) < len(qs) || len(all) >= app.QuerySlots {
 		t.Fatalf("wb holds %d queries (%v), want %d to %d", len(all), err, len(qs), app.QuerySlots-1)
 	}

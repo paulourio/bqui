@@ -120,7 +120,7 @@ func TestOpenSQLInNewQueryBound(t *testing.T) {
 func mustQueries(t *testing.T, lib *store.Library, wb string) []store.Query {
 	t.Helper()
 
-	qs, err := lib.Queries(wb)
+	qs, _, err := lib.Queries(wb)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,7 @@ func windowsSyncFlow(s, w *ui.Shell) windowsSyncResult {
 			return
 		}
 
-		wbs, _ := s.Workspace.Library().Workbooks()
+		wbs, _, _ := s.Workspace.Library().Workbooks()
 		for _, wb := range wbs {
 			if wb.Name == qB.Workbook {
 				book = wb
@@ -83,7 +83,7 @@ func windowsSyncFlow(s, w *ui.Shell) windowsSyncResult {
 
 	// Back, so the later checks find the workbook where they left it.
 	onMain(func() {
-		wbs, _ := s.Workspace.Library().Workbooks()
+		wbs, _, _ := s.Workspace.Library().Workbooks()
 		for _, wb := range wbs {
 			if wb.Name == renamed {
 				s.RenameWorkbookTo(wb, book.Name)

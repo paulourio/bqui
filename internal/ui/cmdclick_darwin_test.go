@@ -48,7 +48,7 @@ func readLibraryState(t *testing.T, s *Shell) libraryState {
 
 	onMain(t, func() {
 		q, _ := s.Workspace.CurrentQuery()
-		qs, err := s.Workspace.Library().Queries(q.Workbook)
+		qs, _, err := s.Workspace.Library().Queries(q.Workbook)
 		if err != nil {
 			t.Fatal(err)
 		}

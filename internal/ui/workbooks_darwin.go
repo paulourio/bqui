@@ -210,13 +210,13 @@ func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 }
 
 func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
-	wbs, err := lib.Workbooks()
+	wbs, _, err := lib.Workbooks()
 	if err != nil {
 		return err
 	}
 
 	for _, w := range wbs {
-		qs, err := lib.Queries(w.Name)
+		qs, _, err := lib.Queries(w.Name)
 		if err != nil {
 			return err
 		}
@@ -690,9 +690,15 @@ func (s *Shell) TrashQuery(q store.Query) {
 
 // TrashWorkbook moves a workbook folder to the Trash (after confirming).
 func (s *Shell) TrashWorkbook(w store.Workbook) {
-	qs, _ := s.Workspace.Library().Queries(w.Name)
+	qs, truncated, _ := s.Workspace.Library().Queries(w.Name)
+
+	goes := app.Count(uint64(len(qs))) + " queries go with it."
+	if truncated {
+		goes = "More than " + app.Count(store.MaxFolderEntries) + " files go with it."
+	}
+
 	if !s.opts.Deterministic && appkit.Confirm("Move “"+w.Name+"” to the Trash?",
-		app.Count(uint64(len(qs)))+" queries go with it. You can restore it from the Trash.", "Move to Trash", "Cancel") != appkit.AlertFirst {
+		goes+" You can restore it from the Trash.", "Move to Trash", "Cancel") != appkit.AlertFirst {
 		return
 	}
 
@@ -718,13 +724,13 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 func (s *Shell) openAfterRemoval(workbook string) {
 	lib := s.Workspace.Library()
 
-	wbs, _ := lib.Workbooks()
+	wbs, _, _ := lib.Workbooks()
 	for _, w := range wbs {
 		if workbook != "" && w.Name != workbook {
 			continue
 		}
 
-		if qs, _ := lib.Queries(w.Name); len(qs) > 0 {
+		if qs, _, _ := lib.Queries(w.Name); len(qs) > 0 {
 			s.openWithoutSaving(qs[0].Path)
 
 			return
@@ -784,7 +790,7 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 
 	var moves []appkit.MenuItem
 
-	if wbs, err := lib.Workbooks(); err == nil {
+	if wbs, _, err := lib.Workbooks(); err == nil {
 		for _, w := range wbs {
 			if w.Name != q.Workbook {
 				to := w.Name

@@ -41,7 +41,7 @@ func TestLibraryWorkbooksAndQueries(t *testing.T) {
 		}
 	}
 
-	qs, _ := l.Queries(first.Workbook)
+	qs, _, _ := l.Queries(first.Workbook)
 	if len(qs) != 11 || qs[1].Name != "Untitled-2" || qs[10].Name != "Untitled-11" {
 		t.Fatalf("natural order = %v", names(qs))
 	}
@@ -97,7 +97,7 @@ func TestLibraryWorkbooksAndQueries(t *testing.T) {
 		t.Error("found a file outside the library")
 	}
 
-	wbs, _ := l.Workbooks()
+	wbs, _, _ := l.Workbooks()
 	if len(wbs) != 2 || wbs[0].Name != "reports" {
 		t.Errorf("workbooks = %+v", wbs)
 	}
@@ -116,7 +116,7 @@ func TestImportQueries(t *testing.T) {
 		t.Fatalf("import = %v %v", moved, err)
 	}
 
-	qs, _ := l.Queries("imported")
+	qs, _, _ := l.Queries("imported")
 	if len(qs) != 1 || qs[0].Name != "a" {
 		t.Fatalf("imported = %v", names(qs))
 	}
@@ -221,7 +221,7 @@ func TestCreateNamedQuery(t *testing.T) {
 		}
 	}
 
-	if qs, _ := l.Queries(wb.Name); len(qs) != 2 {
+	if qs, _, _ := l.Queries(wb.Name); len(qs) != 2 {
 		t.Errorf("queries after bad names = %v", names(qs))
 	}
 }
@@ -261,7 +261,7 @@ func TestCreateNamedQueryBound(t *testing.T) {
 		t.Errorf("over the bound: %v", err)
 	}
 
-	if qs, _ := l.Queries(wb.Name); len(qs) != 1 {
+	if qs, _, _ := l.Queries(wb.Name); len(qs) != 1 {
 		t.Errorf("queries after the refused create: %v", names(qs))
 	}
 }

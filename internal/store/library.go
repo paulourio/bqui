@@ -83,36 +83,47 @@ func ValidName(name string) error {
 	return nil
 }
 
-// Workbooks lists the workbooks by name.
-func (l *Library) Workbooks() ([]Workbook, error) {
-	entries, err := os.ReadDir(l.Root)
-	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
-	}
+// MaxFolderEntries is the most directory entries one listing reads. All
+// entries count, not only workbooks or .sql files, because the bound is on
+// the folder I/O. It is far above a hand-made workbook and keeps one
+// listing in the low milliseconds.
+const MaxFolderEntries = 5_000
 
-	var out []Workbook
+// listDir reads a folder for Workbooks and Queries (a test hook).
+var listDir = fsbound.ReadDir
+
+// Workbooks lists the workbooks by name. truncated reports that the
+// library folder holds more than MaxFolderEntries entries; the kept ones
+// are then the first the system returned (disk order, not name order),
+// sorted afterwards.
+func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
+	entries, truncated, err := listDir(l.Root, MaxFolderEntries)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: %w", err)
+	}
 
 	for _, e := range entries {
 		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			out = append(out, Workbook{Name: e.Name(), Path: filepath.Join(l.Root, e.Name())})
+			wbs = append(wbs, Workbook{Name: e.Name(), Path: filepath.Join(l.Root, e.Name())})
 		}
 	}
 
-	slices.SortFunc(out, func(a, b Workbook) int { return compareNames(a.Name, b.Name) })
+	slices.SortFunc(wbs, func(a, b Workbook) int { return compareNames(a.Name, b.Name) })
 
-	return out, nil
+	return wbs, truncated, nil
 }
 
-// Queries lists a workbook's queries by name.
-func (l *Library) Queries(workbook string) ([]Query, error) {
+// Queries lists a workbook's queries by name. truncated reports that the
+// folder holds more than MaxFolderEntries entries; the kept ones are then
+// the first the system returned (disk order, not name order), sorted
+// afterwards.
+func (l *Library) Queries(workbook string) (qs []Query, truncated bool, err error) {
 	dir := filepath.Join(l.Root, workbook)
 
-	entries, err := os.ReadDir(dir)
+	entries, truncated, err := listDir(dir, MaxFolderEntries)
 	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+		return nil, false, fmt.Errorf("store: %w", err)
 	}
-
-	var out []Query
 
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), sqlExt)
@@ -125,12 +136,12 @@ func (l *Library) Queries(workbook string) ([]Query, error) {
 			q.Modified = info.ModTime()
 		}
 
-		out = append(out, q)
+		qs = append(qs, q)
 	}
 
-	slices.SortFunc(out, func(a, b Query) int { return compareNames(a.Name, b.Name) })
+	slices.SortFunc(qs, func(a, b Query) int { return compareNames(a.Name, b.Name) })
 
-	return out, nil
+	return qs, truncated, nil
 }
 
 // compareNames orders case-insensitively with numbers in numeric order
@@ -334,8 +345,11 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 
 // EnsureStarted creates the first workbook and query when the library is
 // empty, holding text; it returns the query to open ("" if not empty).
+//
+// A listing cut at MaxFolderEntries still has workbooks, so truncation is
+// ignored here.
 func (l *Library) EnsureStarted(text string, now time.Time) (Query, error) {
-	wbs, err := l.Workbooks()
+	wbs, _, err := l.Workbooks()
 	if err != nil || len(wbs) > 0 {
 		return Query{}, err
 	}
@@ -415,9 +429,10 @@ func NewID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// MustWorkbooks lists workbooks, or none on error (UI conveniences).
+// MustWorkbooks lists workbooks, or none on error (UI conveniences). A
+// listing cut at MaxFolderEntries is returned without saying so.
 func (l *Library) MustWorkbooks() []Workbook {
-	wbs, _ := l.Workbooks()
+	wbs, _, _ := l.Workbooks()
 
 	return wbs
 }

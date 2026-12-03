@@ -172,7 +172,7 @@ func (w *Workspace) adopt() error {
 	}
 
 	if q.Path == "" {
-		wbs, werr := l.Workbooks()
+		wbs, _, werr := l.Workbooks()
 		if werr != nil || len(wbs) == 0 {
 			return werr
 		}

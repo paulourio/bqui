@@ -45,7 +45,7 @@ func (s *Shell) querySlot(n int) (store.Query, bool) {
 		return store.Query{}, false
 	}
 
-	queries, err := lib.Queries(cur.Workbook)
+	queries, _, err := lib.Queries(cur.Workbook)
 	if err != nil {
 		return store.Query{}, false
 	}
