@@ -31,7 +31,9 @@
   var MAX_PENDING_EDITS = 512;
   var MAX_PENDING_CHARS = 64 << 10;
   // pending edits × text length (UTF-16 units): what Go may scan and
-  // move for one report stays within a few copies of the text.
+  // move for one report stays within a few copies of the text. Go counts
+  // bytes (up to three per unit) against its own budget, so on non-ASCII
+  // text it may still refuse a report and resync (editor.deltaWorkFloor).
   var MAX_PENDING_WORK = 32 << 20;
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;

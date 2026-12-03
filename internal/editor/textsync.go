@@ -18,6 +18,12 @@ const MaxReportEdits = 4096
 // the larger of this and four times the text. Edits near the top of a
 // large text each move its tail, so edits × size is bounded here: past
 // the budget the page's whole text is the cheaper path.
+//
+// The page bounds the same work in UTF-16 units (MAX_PENDING_WORK in
+// bqui-editor.js) while this counts bytes, up to three per unit, so on
+// non-ASCII text Go may refuse a report the page thought small. That
+// costs a resync round trip, never text; measure change_resync on a large
+// CJK document before tuning either side.
 const deltaWorkFloor = 32 << 20
 
 // shrinkAbove is the buffer capacity past which a full report that needs
