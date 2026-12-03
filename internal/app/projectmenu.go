@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 )
@@ -32,11 +33,10 @@ type ProjectMenuItem struct {
 
 // ProjectMenuInput is what a billing project menu shows.
 type ProjectMenuInput struct {
-	Choices  []string // projects offered, sorted
-	Billing  string   // the billing project ("" for none)
-	Location string   // the jobs' location ("" lets BigQuery choose)
-	Loading  bool     // the project list is loading
-	Err      error    // listing the projects failed
+	Choices  []string   // projects offered, sorted
+	Billing  string     // the billing project ("" for none)
+	Location string     // the jobs' location ("" lets BigQuery choose)
+	Load     RetryState // where listing the projects stands
 }
 
 // noBillingTip explains the warning a menu without a billing project shows.
@@ -45,8 +45,8 @@ const noBillingTip = "No billing project: queries cannot run until you choose on
 // ProjectMenu lists the billing project pull-down: its title item
 // (BillingLabel, a warning when no project is set), the projects (at
 // most MaxProjectItems) with the billing project checked, a note while
-// loading, on error or when there are none, then Enter Project ID and
-// Refresh Project List.
+// loading, while waiting to try again, on error or when there are none,
+// then Enter Project ID and Refresh Project List.
 func ProjectMenu(in ProjectMenuInput) []ProjectMenuItem {
 	head := ProjectMenuItem{Title: BillingLabel(in.Billing, in.Location), Pick: PickNone, Enabled: true}
 	if in.Billing == "" {
@@ -64,13 +64,9 @@ func ProjectMenu(in ProjectMenuInput) []ProjectMenuItem {
 		out = append(out, ProjectMenuItem{Title: strconv.Itoa(cut) + " more: use Enter Project ID…", Pick: PickNone})
 	}
 
-	switch {
-	case in.Loading:
-		out = append(out, ProjectMenuItem{Title: "Loading projects…", Pick: PickNone})
-	case in.Err != nil:
-		pr := Explain(in.Err)
-		out = append(out, ProjectMenuItem{Title: "⚠︎ " + pr.Title, ToolTip: pr.Detail, Pick: PickNone})
-	case len(in.Choices) == 0:
+	if note, ok := loadNote(in.Load); ok {
+		out = append(out, note)
+	} else if len(in.Choices) == 0 {
 		out = append(out, ProjectMenuItem{Title: "No projects found", Pick: PickNone})
 	}
 
@@ -79,6 +75,42 @@ func ProjectMenu(in ProjectMenuInput) []ProjectMenuItem {
 		ProjectMenuItem{Title: "Enter Project ID…", ToolTip: "Use any project you can run BigQuery jobs in", Pick: PickEnterID, Enabled: true},
 		ProjectMenuItem{Title: "Refresh Project List", Pick: PickRefresh, Enabled: true},
 	)
+}
+
+// loadNote is the menu's note on the project list's load: loading (with
+// the try past the first), waiting to try again, or the failure, naming
+// the cap once the retries gave up.
+func loadNote(st RetryState) (ProjectMenuItem, bool) {
+	switch {
+	case st.Running:
+		return ProjectMenuItem{Title: "Loading projects…" + TryOf(st), Pick: PickNone}, true
+	case st.Waiting:
+		pr := Explain(st.Err)
+		next := " · trying again (" + strconv.Itoa(st.Try+1) + " of " + strconv.Itoa(st.Tries) + ")"
+
+		return ProjectMenuItem{Title: "⚠︎ " + pr.Title + next, ToolTip: pr.Detail, Pick: PickNone}, true
+	case st.Err != nil:
+		pr := Explain(st.Err)
+		item := ProjectMenuItem{Title: "⚠︎ " + pr.Title, ToolTip: pr.Detail, Pick: PickNone}
+
+		if re, ok := errors.AsType[*RetriesError](st.Err); ok {
+			item.Title += " · " + GaveUpText(re.Tries)
+			item.ToolTip += "\n" + pr.Hint
+		}
+
+		return item, true
+	}
+
+	return ProjectMenuItem{}, false
+}
+
+// TryOf is " (try n of m)" while a try past the first runs, else "".
+func TryOf(st RetryState) string {
+	if !st.Running || st.Try <= 1 {
+		return ""
+	}
+
+	return " (try " + strconv.Itoa(st.Try) + " of " + strconv.Itoa(st.Tries) + ")"
 }
 
 // capProjects keeps the first MaxProjectItems choices, swapping the last

@@ -63,13 +63,28 @@ func TestProjectMenu(t *testing.T) {
 		},
 		{
 			"loading",
-			ProjectMenuInput{Billing: "b-proj", Loading: true},
+			ProjectMenuInput{Billing: "b-proj", Load: RetryState{Try: 1, Tries: 4, Running: true}},
 			[]string{"b-proj · Auto [3]", "Loading projects… [3 off]"},
 		},
 		{
 			"error",
-			ProjectMenuInput{Choices: two, Billing: "a-proj", Err: errors.New("googleapi: Error 403: denied")},
+			ProjectMenuInput{Choices: two, Billing: "a-proj", Load: RetryState{Try: 1, Tries: 4, Err: errors.New("googleapi: Error 403: denied")}},
 			[]string{"a-proj · Auto [3]", "a-proj [0 ✓]", "b-proj [0]", "⚠︎ Permission denied [3 off tip]"},
+		},
+		{
+			"second try",
+			ProjectMenuInput{Billing: "b-proj", Load: RetryState{Try: 2, Tries: 4, Running: true, Err: errUnavailable}},
+			[]string{"b-proj · Auto [3]", "Loading projects… (try 2 of 4) [3 off]"},
+		},
+		{
+			"waiting",
+			ProjectMenuInput{Billing: "b-proj", Load: RetryState{Try: 1, Tries: 4, Waiting: true, Err: errUnavailable}},
+			[]string{"b-proj · Auto [3]", "⚠︎ " + GenericProblemTitle + " · trying again (2 of 4) [3 off tip]"},
+		},
+		{
+			"gave up",
+			ProjectMenuInput{Billing: "b-proj", Load: RetryState{Try: 4, Tries: 4, Err: &RetriesError{Tries: 4, Last: errUnavailable}}},
+			[]string{"b-proj · Auto [3]", "⚠︎ " + GenericProblemTitle + " · gave up after 4 tries [3 off tip]"},
 		},
 		{
 			"none found",
@@ -82,6 +97,23 @@ func TestProjectMenu(t *testing.T) {
 		got := menuRows(ProjectMenu(tt.in))
 		if want := append(slices.Clone(tt.want), tail...); !slices.Equal(got, want) {
 			t.Errorf("%s:\n got %q\nwant %q", tt.name, got, want)
+		}
+	}
+}
+
+// errUnavailable is a transient server answer, as the project list's
+// retries see it.
+var errUnavailable = errors.New("bq: list projects: googleapi: Error 503: backend unavailable")
+
+// TestProjectMenuGaveUpTip: once the retries gave up, the note's tooltip
+// names the cap and the way to try again.
+func TestProjectMenuGaveUpTip(t *testing.T) {
+	items := ProjectMenu(ProjectMenuInput{Billing: "b", Load: RetryState{Try: 4, Tries: 4, Err: &RetriesError{Tries: 4, Last: errUnavailable}}})
+
+	tip := items[1].ToolTip
+	for _, want := range []string{"Gave up after 4 tries", "backend unavailable", "Refresh Project List"} {
+		if !strings.Contains(tip, want) {
+			t.Errorf("tooltip %q does not name %q", tip, want)
 		}
 	}
 }

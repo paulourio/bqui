@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/fakeacp"
 	"github.com/paulourio/bqui/internal/logs"
+	"github.com/paulourio/bqui/internal/netbound"
 	"github.com/paulourio/bqui/internal/netlog"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/smoke"
@@ -196,6 +198,7 @@ func main() {
 			ShouldTerminate: bqui.PrepareQuit,
 			WillTerminate: func() {
 				bqui.StopCompose()
+				bqui.StopProjectList()
 				_ = bqui.Flush()
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)
@@ -340,6 +343,24 @@ func startBootProfile(profile bool, dir string) {
 	}
 }
 
+// installNetBounds bounds the proxy CONNECTs and dials of
+// http.DefaultTransport, which the BigQuery and OAuth clients clone or
+// use. It runs after netlog.Enable (verbose mode), so its guard wraps the
+// traced connection: when the guard closes a stuck CONNECT, the network
+// log records it as closed without a reply.
+func installNetBounds() {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		slog.Default().Warn("network bounds not installed: http.DefaultTransport is not an *http.Transport")
+
+		return
+	}
+
+	if err := netbound.Install(t, netbound.DefaultLimits); err != nil {
+		slog.Default().Warn("network bounds not installed", "err", err)
+	}
+}
+
 type backends struct {
 	metadata app.Backend
 	queries  app.QueryBackend
@@ -357,6 +378,8 @@ func newBackends(fake, verbose bool, billing func() string) (backends, error) {
 
 		return backends{metadata: f, queries: f, jobs: f}, nil
 	}
+
+	installNetBounds() // before bq.New clones http.DefaultTransport
 
 	ctx := context.Background()
 
