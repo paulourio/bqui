@@ -480,7 +480,7 @@
         // Compose goes first: a review is discarded before the outgoing
         // text is reported, so an unreviewed change is never saved.
         if (state.compose && p.doc !== undefined) state.compose.leaving(p.doc);
-        state.flushReports();
+        state.flushReports(true);
         clearRunMark(true);
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
@@ -544,9 +544,10 @@
         // p: { path }. The shown file was renamed or moved: keep its text,
         // undo-free, and its view state under the new file URI.
         if (!p.path) break;
-        // Edits still in the debounce go first: textSent below starts a
-        // new sync epoch.
-        state.flushReports();
+        // Edits still in the debounce go first, as the whole text: textSent
+        // below starts a new sync epoch, and Go can ask only the shown text
+        // again.
+        state.flushReports(true);
         clearRunMark(true);
         var view = ed.saveViewState();
         state.quiet = true;
@@ -1505,8 +1506,11 @@
       viewTimer = setTimeout(sendView, VIEW_DEBOUNCE_MS);
     }
 
-    state.flushReports = function () {
-      if (changeTimer) { clearTimeout(changeTimer); sendChange(); }
+    // flushReports sends the pending reports now; with full, the edits go
+    // as the whole text (a switch or rename: Go cannot ask the page for
+    // the outgoing text once it shows another).
+    state.flushReports = function (full) {
+      if (changeTimer) { clearTimeout(changeTimer); if (full) wantFull(); sendChange(); }
       if (viewTimer) { clearTimeout(viewTimer); sendView(); }
     };
     state.reportChange = changed;

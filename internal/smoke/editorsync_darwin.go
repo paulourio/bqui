@@ -20,8 +20,9 @@ const (
 	editorSyncPasteBytes = 200 << 10
 	// editorSyncDeltaMax bounds the change report of one typed character
 	// in the 100 KB document: edits only, not the text.
-	editorSyncDeltaMax = 1 << 10
-	editorSyncLate     = "-- typed just before the switch"
+	editorSyncDeltaMax   = 1 << 10
+	editorSyncLate       = "-- typed just before the switch"
+	editorSyncLateForget = "-- typed out of step, just before the switch"
 )
 
 // editorSyncResult captures Go's copy of the text (TextMirror) against
@@ -40,8 +41,11 @@ type editorSyncResult struct {
 	Resyncs, AfterForget int
 	ForgetMatch          bool
 
-	LateFile string // the left query's file after a switch within 100 ms
-	Late     bool
+	// LateFile is the left query's file after a switch within 50 ms;
+	// LateForget* the same with Go's copy out of step.
+	LateFile, LateForgetFile string
+	LateForget               bool
+	Late                     bool
 
 	Err string
 }
@@ -152,14 +156,18 @@ func editorSyncFlow(s *ui.Shell) editorSyncResult {
 	r.ForgetMatch = probe("after ForgetMirror", "type", "y")
 	r.AfterForget = s.Editor.SyncStats().Resyncs - sync0.Resyncs - r.Resyncs
 
-	editorSyncLateEdit(s, &r, a, b)
+	r.Late, r.LateFile = editorSyncLateEdit(s, &r, a, b, editorSyncLate, false)
+	// Go's copy out of step when the switch comes: the late edits must
+	// still reach the left query, which the page no longer shows.
+	r.LateForget, r.LateForgetFile = editorSyncLateEdit(s, &r, b, a, editorSyncLateForget, true)
 
 	return r
 }
 
-// editorSyncLateEdit types into a, switches to b within 100 ms (inside
-// the page's report debounce) and waits for a's file to hold the text.
-func editorSyncLateEdit(s *ui.Shell, r *editorSyncResult, a, b store.Query) {
+// editorSyncLateEdit types marker into from (open), switches to to within
+// 50 ms (inside the page's report debounce) and waits for from's file to
+// hold the text. With forget, Go's copy of the text is dropped first.
+func editorSyncLateEdit(s *ui.Shell, r *editorSyncResult, from, to store.Query, marker string, forget bool) (bool, string) {
 	// The new text's report goes first, so the late one lists edits.
 	const start = "SELECT 1\n"
 
@@ -168,24 +176,32 @@ func editorSyncLateEdit(s *ui.Shell, r *editorSyncResult, a, b store.Query) {
 	if !waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == start }) {
 		r.Err = "late edit: the new text was not reported"
 
-		return
+		return false, ""
 	}
 
-	if _, err := s.Editor.ProbeSync("type", editorSyncLate, loadTimeout); err != nil {
+	if forget {
+		onMain(s.Editor.ForgetMirror)
+	}
+
+	if _, err := s.Editor.ProbeSync("type", marker, loadTimeout); err != nil {
 		r.Err = "late edit: " + err.Error()
 
-		return
+		return false, ""
 	}
 
 	time.Sleep(50 * time.Millisecond)
-	onMain(func() { s.OpenLibraryQuery(b.Path) })
+	onMain(func() { s.OpenLibraryQuery(to.Path) })
 
-	r.Late = waitMain(loadTimeout, func() bool {
-		_, body, err := store.ReadQuery(a.Path)
-		r.LateFile = body
+	var file string
 
-		return err == nil && strings.Contains(body, editorSyncLate)
+	ok := waitMain(loadTimeout, func() bool {
+		_, body, err := store.ReadQuery(from.Path)
+		file = body
+
+		return err == nil && strings.Contains(body, marker)
 	})
+
+	return ok, file
 }
 
 func editorSyncChecks(rep *Report, r editorSyncResult) {
@@ -210,6 +226,9 @@ func editorSyncChecks(rep *Report, r editorSyncResult) {
 	rep.check("editor-sync-late-edit", r.Late,
 		"a switch 50 ms after typing: the left query's file holds %q; want it to contain %q",
 		tail(r.LateFile, 80), editorSyncLate)
+	rep.check("editor-sync-late-edit-resync", r.LateForget,
+		"Go's copy out of step, a switch 50 ms after typing: the left query's file holds %q; want it to contain %q",
+		tail(r.LateForgetFile, 80), editorSyncLateForget)
 }
 
 // tail returns the last n bytes of s.
