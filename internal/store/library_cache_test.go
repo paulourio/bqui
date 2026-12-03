@@ -295,6 +295,68 @@ func check(t *testing.T, err error) {
 	}
 }
 
+// A write that lands while the folder is read, and moves its time, is
+// seen by the next call without any Invalidate: the folder time kept
+// with the listing is taken before the read, so it is the older one.
+func TestCachedQueriesWriteDuringRead(t *testing.T) {
+	l := cacheLibrary(t, "wb")
+
+	orig := listDir
+	t.Cleanup(func() { listDir = orig })
+
+	first := true
+	listDir = func(dir string, n int) ([]fs.DirEntry, bool, error) {
+		es, truncated, err := orig(dir, n)
+		if first {
+			first = false
+
+			check(t, os.WriteFile(filepath.Join(dir, "late.sql"), nil, 0o600))
+			touchLater(t, dir)
+		}
+
+		return es, truncated, err
+	}
+
+	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 1 {
+		t.Fatalf("first listing = %v, want the query read before the write", names(qs))
+	}
+
+	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 2 {
+		t.Errorf("after a write during the read: %v, want 2 queries", names(qs))
+	}
+}
+
+// A folder that cannot be read while its time stays put (a mode change)
+// is listed again once readable: the failed read was not cached. A
+// missing folder could not tell the two apart, since its stat fails too.
+func TestCachedQueriesPermissionErrorNotCached(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+
+	l := cacheLibrary(t, "wb")
+	dir := filepath.Join(l.Root, "wb")
+
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	if _, _, err := l.CachedQueries("wb"); err != nil {
+		t.Fatal(err)
+	}
+
+	check(t, os.Chmod(dir, 0))
+	l.Invalidate()
+
+	if _, _, err := l.CachedQueries("wb"); err == nil {
+		t.Fatal("no error on an unreadable folder")
+	}
+
+	check(t, os.Chmod(dir, 0o755))
+
+	if qs, _, err := l.CachedQueries("wb"); err != nil || len(qs) != 1 {
+		t.Errorf("readable again: %v %v, want one query", names(qs), err)
+	}
+}
+
 // A failed read is not kept: the next call reads again, and lists the
 // folder once it can be read.
 func TestCachedQueriesRetriesErrors(t *testing.T) {
