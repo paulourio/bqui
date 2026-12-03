@@ -3,6 +3,8 @@
 package appkit
 
 import (
+	"strings"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -66,6 +68,54 @@ type MenuItem struct {
 
 func (it MenuItem) separator() bool {
 	return it.Title == "" && it.Action == "" && it.Run == nil && it.Submenu == nil
+}
+
+// MenuPathSep joins the titles of a menu path, "Copy ▸ Row as JSON": the
+// way a user names an item inside a submenu.
+const MenuPathSep = " ▸ "
+
+// splitMenuPath splits a menu path into its titles; a plain title is a
+// path of one.
+func splitMenuPath(path string) []string {
+	titles := strings.Split(path, strings.TrimSpace(MenuPathSep))
+	for i, t := range titles {
+		titles[i] = strings.TrimSpace(t)
+	}
+
+	return titles
+}
+
+// FindMenuItem finds the item at path in items, descending into
+// submenus: "Copy Rows" is a top-level item, "Copy ▸ Row as JSON" one in
+// the Copy submenu. Separators never match.
+func FindMenuItem(items []MenuItem, path string) (MenuItem, bool) {
+	titles := splitMenuPath(path)
+
+	for depth, title := range titles {
+		found := false
+
+		for _, it := range items {
+			if it.separator() || it.Title != title {
+				continue
+			}
+
+			if depth == len(titles)-1 {
+				return it, true
+			}
+
+			if it.Submenu != nil {
+				items, found = it.Submenu.Items, true
+			}
+
+			break
+		}
+
+		if !found {
+			break
+		}
+	}
+
+	return MenuItem{}, false
 }
 
 // SetMainMenu builds and installs the main menu bar.

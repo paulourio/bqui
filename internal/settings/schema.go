@@ -192,7 +192,7 @@ var coreUISettings = []Setting{
 	{
 		Path: "ui.results.json_width", Title: "JSON Width",
 		Description: "Widest line, in characters, of a row's JSON in the inspector, which lays rows out 5% wider than it shows and scrolls sideways past its edge; " +
-			"the line width of Copy Row as Indented JSON.",
+			"the line width of Copy ▸ Row as Indented JSON in Results and Copy Row as Indented JSON in JSON.",
 		Kind: bqconfig.KindInt, Default: int64(results.DefaultColumns), Min: new(float64(results.MinColumns)),
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxColumns)),
 		convert: intRange(results.MinColumns, results.MaxColumns),

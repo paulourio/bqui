@@ -46,6 +46,15 @@ type copyResult struct {
 	ClickedRan, OutRan                bool
 	ClickedWant, OutWant              string
 	ClickedIn, ClickedOut, ClickedKey string
+
+	// Copy ▸ Row as JSON of line 0 from a real right-click through the
+	// submenu (SubRan, SubPasted), and what it copies (SubWant).
+	SubRan             bool
+	SubPasted, SubWant string
+
+	// Menu is the top-level titles of line 0's menu on a value cell ("-"
+	// a separator, see menuTitles), CopyMenu the Copy submenu's.
+	Menu, CopyMenu []string
 }
 
 // pasteAfter presets the pasteboard to the marker, runs fn on the main
@@ -83,18 +92,18 @@ func copyFlow(s *ui.Shell) copyResult {
 	var r copyResult
 
 	onMain(func() {
-		r.RowJSON, _, r.HasRow = s.Results.CopyText("Copy Row as JSON", 0, []int{0})
-		r.Indented, _, r.HasIndent = s.Results.CopyText("Copy Row as Indented JSON", 0, []int{0})
-		r.NDJSON, _, r.HasNDJSON = s.Results.CopyText("Copy Rows as NDJSON", 0, []int{0, 1})
+		r.RowJSON, _, r.HasRow = s.Results.CopyText(ui.CopyRowJSONPath, 0, []int{0})
+		r.Indented, _, r.HasIndent = s.Results.CopyText(ui.CopyRowIndentedPath, 0, []int{0})
+		r.NDJSON, _, r.HasNDJSON = s.Results.CopyText(ui.CopyRowsNDJSONPath, 0, []int{0, 1})
 		r.TSV, _, _ = s.Results.CopyText("Copy Rows", 0, []int{0, 1, 2, 3})
-		r.CapFull, _, _ = s.Results.CopyText("Copy Rows as NDJSON", 0, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+		r.CapFull, _, _ = s.Results.CopyText(ui.CopyRowsNDJSONPath, 0, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
 	})
 
-	r.Pasted, _ = pasteAfter(s, func() { r.Ran = s.Results.RunMenuItem("Copy Row as Indented JSON", 0, "") })
+	r.Pasted, _ = pasteAfter(s, func() { r.Ran = s.Results.RunMenuItem(ui.CopyRowIndentedPath, 0, "") })
 
 	r.NDJSONPasted, _ = pasteAfter(s, func() {
 		s.Results.Table.SelectRows(0, 1)
-		s.Results.RunMenuItem("Copy Rows as NDJSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 
 	r.TSVPasted, _ = pasteAfter(s, func() {
@@ -110,20 +119,20 @@ func copyFlow(s *ui.Shell) copyResult {
 	r.CutPasted, r.CutMsg = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: under})
 		s.Results.Table.SelectRows(0, 9)
-		s.Results.RunMenuItem("Copy Rows as NDJSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 	r.WholePasted, r.WholeMsg = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.CapFull)})
-		s.Results.RunMenuItem("Copy Rows as NDJSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 
 	r.RowOverPasted, r.RowOverMsg = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON) - 1})
-		s.Results.RunMenuItem("Copy Row as JSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowJSONPath, 0, "")
 	})
 	r.RowAtPasted, _ = pasteAfter(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON)})
-		s.Results.RunMenuItem("Copy Row as JSON", 0, "")
+		s.Results.RunMenuItem(ui.CopyRowJSONPath, 0, "")
 	})
 
 	onMain(func() {
@@ -160,6 +169,39 @@ func clickedCopies(s *ui.Shell, r *copyResult) {
 	r.ClickedIn, _ = pasteAfter(s, func() { r.ClickedRan = appkit.RunRowMenuItem(s.Results.Table, 2, "c0", "Copy Rows") })
 	r.ClickedOut, _ = pasteAfter(s, func() { r.OutRan = appkit.RunRowMenuItem(s.Results.Table, 7, "c0", "Copy Rows") })
 	r.ClickedKey, _ = pasteAfter(s, func() { objc.Msg(s.Results.Table.View, "copy:", objc.Nil) })
+
+	onMain(func() {
+		items := s.Results.MenuItems(0, "c1")
+		r.Menu = menuTitles(items)
+
+		if it, ok := appkit.FindMenuItem(items, "Copy"); ok && it.Submenu != nil {
+			r.CopyMenu = menuTitles(it.Submenu.Items)
+		}
+
+		r.SubWant, _, _ = s.Results.CopyText(ui.CopyRowJSONPath, 0, nil)
+	})
+
+	r.SubPasted, _ = pasteAfter(s, func() { r.SubRan = appkit.RunRowMenuItem(s.Results.Table, 0, "c0", ui.CopyRowJSONPath) })
+}
+
+// menuOrderOK reports whether a results menu on a value cell opens with
+// Copy Cell Value, ends its first group with Copy Rows and the Copy
+// submenu, puts Auto-fit next, and has no separator at an end or twice
+// in a row.
+func menuOrderOK(m []string) bool {
+	sep := slices.Index(m, "-")
+	if sep < 3 || sep+1 >= len(m) || m[0] != "Copy Cell Value" || m[sep-2] != "Copy Rows" || m[sep-1] != "Copy" ||
+		m[sep+1] != "Auto-fit Column Widths" || m[len(m)-1] == "-" {
+		return false
+	}
+
+	for i := 1; i < len(m); i++ {
+		if m[i] == "-" && m[i-1] == "-" {
+			return false
+		}
+	}
+
+	return true
 }
 
 func copyChecks(rep *Report, r copyResult) {
@@ -213,4 +255,11 @@ func copyChecks(rep *Report, r copyResult) {
 		"clicks selected %v; right-click inside ran %v, %d lines (want 6); outside ran %v, %d lines (want 2); ⌘C %d lines",
 		r.ClickedSel, r.ClickedRan, strings.Count(r.ClickedIn, "\n"), r.OutRan, strings.Count(r.ClickedOut, "\n"),
 		strings.Count(r.ClickedKey, "\n"))
+
+	rep.check("results-copy-submenu-click", r.SubRan && r.SubWant != "" && r.SubPasted == r.SubWant,
+		"right-click Copy ▸ Row as JSON ran %v, pasted %.60q, want %.60q", r.SubRan, r.SubPasted, r.SubWant)
+
+	wantCopy := []string{"Row as JSON", "Row as Indented JSON", "Rows as NDJSON", "-", "All", "All as NDJSON", "-", "Visible Rows as Image"}
+	rep.check("results-menu-order", menuOrderOK(r.Menu) && slices.Equal(r.CopyMenu, wantCopy),
+		"menu %q; Copy ▸ %q", r.Menu, r.CopyMenu)
 }
