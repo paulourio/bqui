@@ -178,6 +178,8 @@ func (p *WorkbooksPane) rebuild() {
 
 	if lib := p.s.Workspace.Library(); lib != nil {
 		p.listing = readLibrary(lib)
+		// ⌘1–⌘9 then number the queries this read shows.
+		lib.Invalidate()
 	}
 
 	p.show()

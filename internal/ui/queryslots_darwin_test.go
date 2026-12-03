@@ -253,4 +253,11 @@ func TestQuerySlotKeys(t *testing.T) {
 		onMain(t, func() { s.TrashQuery(store.Query{Name: "fourth", Path: fourth, Workbook: other.Name}) })
 	})
 	enabled(3)
+
+	// A Workbooks tree read (here a save's rebuild) shows what is on disk,
+	// and the slots follow it, so both number the same queries.
+	keepModTime(func() { write("fifth") })
+	enabled(3)
+	onMain(t, s.Workbooks.rebuild)
+	enabled(4)
 }
