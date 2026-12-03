@@ -53,7 +53,7 @@ func (s *Shell) promptAddProject() {
 func (s *Shell) AddProject(project string) {
 	project = strings.TrimSpace(strings.ReplaceAll(project, "`", ""))
 	if project == "" || strings.ContainsAny(project, " \t/") {
-		s.status("✕ Not a project ID: “" + project + "”.")
+		s.failText("Not a project ID: “" + project + "”.")
 
 		return
 	}

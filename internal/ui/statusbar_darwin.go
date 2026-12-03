@@ -3,11 +3,9 @@
 package ui
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -362,16 +360,26 @@ func (s *Shell) windowRoot(split objc.ID) objc.ID {
 	return appkit.RootViewController(root, split)
 }
 
-// status shows an app message. Messages starting with "✕ " are errors:
-// they open the results pane's banner (see problem).
+// status shows an informational app message. Errors go through fail.
 func (s *Shell) status(msg string) {
-	if detail, isErr := strings.CutPrefix(msg, "✕ "); isErr {
-		s.problem(app.Explain(errors.New(detail)))
-
-		return
-	}
-
 	s.post(app.NewStatus(app.StatusInfo, msg))
+}
+
+// fail shows an app error, what failed ("" for none) and why, in the
+// results banner, with its summary in the status bar (see problem).
+// No-op on a nil Shell (panes built without a window).
+func (s *Shell) fail(what string, err error) {
+	if s != nil {
+		s.problem(app.ExplainFailure(what, err))
+	}
+}
+
+// failText is fail for a failure the app detects itself, with no error
+// value (revive's error-strings rule forbids capitalised errors.New).
+func (s *Shell) failText(text string) {
+	if s != nil {
+		s.problem(app.Problem{Title: app.GenericProblemTitle, Detail: text})
+	}
 }
 
 // problem shows an app error in the results pane's banner. The bar

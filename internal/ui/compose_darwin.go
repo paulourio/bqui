@@ -172,7 +172,7 @@ func pickedTable(info app.ObjectInfo) composeTable {
 // takes the table when a box there waits for an instruction; otherwise a
 // new query opens first, in the selected workbook.
 func (s *Shell) ComposeWithTable(info app.ObjectInfo, newQuery bool) {
-	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query: ") {
+	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query") {
 		return
 	}
 

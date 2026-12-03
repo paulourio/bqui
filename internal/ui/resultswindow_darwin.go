@@ -132,7 +132,7 @@ func (s *Shell) OpenResultsWindow(tab int) *ResultsWindow {
 	// the main thread, which is busy here.
 	release, err := r.Share(w.main, w.onRunUpdate)
 	if err != nil {
-		s.status("✕ Open in New Window: " + err.Error())
+		s.fail("Open in New Window", err)
 
 		return nil
 	}

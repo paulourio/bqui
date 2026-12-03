@@ -19,7 +19,7 @@ func (s *Shell) OpenJobDoc(r app.JobRow) {
 	}
 
 	if err := s.Workspace.OpenJobDoc(r.Ref, r.SQL); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -50,7 +50,7 @@ func (s *Shell) SaveJobDocToWorkbook() {
 
 	q, err := s.Workspace.SaveJobDocTo(workbook)
 	if err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}

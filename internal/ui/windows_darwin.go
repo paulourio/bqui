@@ -51,14 +51,14 @@ func (a *App) NewWindow() *Shell {
 
 	ws, err := from.Workspace.Sibling(id, workbook)
 	if err != nil {
-		from.status("✕ New window: " + err.Error())
+		from.fail("New window", err)
 
 		return nil
 	}
 
 	s, err := a.newWindow(ws, id)
 	if err != nil {
-		from.status("✕ New window: " + err.Error())
+		from.fail("New window", err)
 
 		return nil
 	}

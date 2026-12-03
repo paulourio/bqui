@@ -17,18 +17,18 @@ const openSQLShowsWorkbooks = false
 func (s *Shell) OpenSQLInNewQuery(owner, sql string) {
 	sql, err := app.CheckQuerySQL(sql)
 	if err != nil {
-		s.status("✕ Open in Editor: " + err.Error())
+		s.fail("Open in Editor", err)
 
 		return
 	}
 
 	if s.Workspace.Library() == nil {
-		s.status("✕ Open in Editor: no query library")
+		s.failText("Open in Editor: no query library")
 
 		return
 	}
 
-	if s.createQuery(s.Workbooks.SelectedWorkbook(), app.QueryOfName(owner), sql, "Open in Editor: ") && openSQLShowsWorkbooks {
+	if s.createQuery(s.Workbooks.SelectedWorkbook(), app.QueryOfName(owner), sql, "Open in Editor") && openSQLShowsWorkbooks {
 		s.SelectSidebar(SidebarWorkbooks)
 	}
 }

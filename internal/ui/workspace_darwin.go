@@ -192,7 +192,7 @@ func (s *Shell) OpenQuery(path string) {
 	}
 
 	if _, err := s.Workspace.Open(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -248,7 +248,7 @@ func (s *Shell) SaveQueryTo(path string) bool {
 
 func (s *Shell) saved(err error) bool {
 	if err != nil {
-		s.status("✕ Save failed: " + err.Error())
+		s.fail("Save failed", err)
 
 		return false
 	}
