@@ -123,7 +123,7 @@ func TestSwapsInOneTurnLogNoConsoleError(t *testing.T) {
 func findQuery(t *testing.T, lib *store.Library, workbook, name string) store.Query {
 	t.Helper()
 
-	qs, err := lib.Queries(workbook)
+	qs, _, err := lib.Queries(workbook)
 	if err != nil {
 		t.Fatal(err)
 	}

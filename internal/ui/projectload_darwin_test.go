@@ -83,29 +83,6 @@ func newProjectsShell(t *testing.T, f *flakyProjects, first time.Duration) *Shel
 	return s
 }
 
-// waitFor polls cond on the main thread until it holds, for at most 5 s.
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-
-	deadline := time.Now().Add(5 * time.Second)
-
-	for {
-		var ok bool
-
-		onMain(t, func() { ok = cond() })
-
-		if ok {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 // billingTitles are the billing pull-down's item titles. Main thread.
 func billingTitles(s *Shell) []string {
 	var out []string
@@ -150,7 +127,7 @@ func TestProjectListRetriesUnderCap(t *testing.T) {
 	f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: 2, err: errProjectsUnavailable}
 	s := newProjectsShell(t, f, 20*time.Millisecond)
 
-	waitFor(t, "the project list", func() bool { return loadDone(s) })
+	waitMain(t, "the project list", func() bool { return loadDone(s) })
 
 	if n := f.calls.Load(); n != 3 {
 		t.Errorf("%d calls, want 3", n)
@@ -177,7 +154,7 @@ func TestProjectListGivesUp(t *testing.T) {
 	f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: -1, err: errProjectsUnavailable}
 	s := newProjectsShell(t, f, 20*time.Millisecond)
 
-	waitFor(t, "the retries to give up", func() bool { return loadDone(s) })
+	waitMain(t, "the retries to give up", func() bool { return loadDone(s) })
 
 	time.Sleep(100 * time.Millisecond) // no fourth try comes
 
@@ -206,7 +183,7 @@ func TestProjectListNotRetryable(t *testing.T) {
 	f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: -1, err: denied}
 	s := newProjectsShell(t, f, 20*time.Millisecond)
 
-	waitFor(t, "the project list", func() bool { return loadDone(s) })
+	waitMain(t, "the project list", func() bool { return loadDone(s) })
 
 	if n := f.calls.Load(); n != 1 {
 		t.Errorf("%d calls, want 1", n)
@@ -229,7 +206,7 @@ func TestProjectListWaitingState(t *testing.T) {
 	f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: -1, err: errProjectsUnavailable}
 	s := newProjectsShell(t, f, longWait)
 
-	waitFor(t, "the first wait", func() bool { return s.projects.state.Waiting })
+	waitMain(t, "the first wait", func() bool { return s.projects.state.Waiting })
 
 	onMain(t, func() {
 		if note := billingNote(s, "trying again (2 of 3)"); note == "" {
@@ -253,9 +230,9 @@ func TestProjectListHandPickStops(t *testing.T) {
 	f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: -1, err: errProjectsUnavailable}
 	s := newProjectsShell(t, f, longWait)
 
-	waitFor(t, "the first wait", func() bool { return s.projects.state.Waiting })
+	waitMain(t, "the first wait", func() bool { return s.projects.state.Waiting })
 	onMain(t, func() { s.PickBillingProject("picked-by-hand") })
-	waitFor(t, "the retries to stop", func() bool { return loadDone(s) })
+	waitMain(t, "the retries to stop", func() bool { return loadDone(s) })
 
 	if n := f.calls.Load(); n != 1 {
 		t.Errorf("%d calls after the pick, want 1", n)
@@ -289,10 +266,10 @@ func TestProjectListHandPickDuringTry(t *testing.T) {
 			f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: tc.fails, err: errProjectsUnavailable, hold: hold}
 			s := newProjectsShell(t, f, 20*time.Millisecond)
 
-			waitFor(t, "the first try", func() bool { return s.projects.state.Running && f.calls.Load() == 1 })
+			waitMain(t, "the first try", func() bool { return s.projects.state.Running && f.calls.Load() == 1 })
 			onMain(t, func() { s.PickBillingProject("picked-by-hand") })
 			close(hold)
-			waitFor(t, "the try to finish", func() bool { return loadDone(s) })
+			waitMain(t, "the try to finish", func() bool { return loadDone(s) })
 
 			if n := f.calls.Load(); n != 1 {
 				t.Errorf("%d calls, want the running try only", n)
@@ -319,7 +296,7 @@ func TestProjectListRefreshRestarts(t *testing.T) {
 	s := newProjectsShell(t, f, longWait)
 
 	for want := int32(1); want <= 3; want++ {
-		waitFor(t, "a wait", func() bool { return s.projects.state.Waiting && f.calls.Load() == want })
+		waitMain(t, "a wait", func() bool { return s.projects.state.Waiting && f.calls.Load() == want })
 
 		if want < 3 {
 			onMain(t, s.LoadProjects)
@@ -343,9 +320,9 @@ func TestProjectListStopOnQuit(t *testing.T) {
 	f := &flakyProjects{FakeBackend: &app.FakeBackend{}, fails: -1, err: errProjectsUnavailable}
 	s := newProjectsShell(t, f, longWait)
 
-	waitFor(t, "the first wait", func() bool { return s.projects.state.Waiting })
+	waitMain(t, "the first wait", func() bool { return s.projects.state.Waiting })
 	onMain(t, s.StopProjectList)
-	waitFor(t, "the load to end", func() bool { return loadDone(s) })
+	waitMain(t, "the load to end", func() bool { return loadDone(s) })
 
 	if n := f.calls.Load(); n != 1 {
 		t.Errorf("%d calls after the stop, want 1", n)

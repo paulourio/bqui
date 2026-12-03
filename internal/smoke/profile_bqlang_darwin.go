@@ -298,7 +298,7 @@ func corpusPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 	setTextAndWait(s, ph, func() { s.Editor.SetText(doc) })
 
 	b := s.Editor.Bridge
-	w := watchRelay(b)
+	w := watchRelay(s.Editor)
 	ops := make([]time.Duration, 0, corpusInserts)
 
 	for i := range corpusInserts {
