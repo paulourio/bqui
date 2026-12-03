@@ -3,6 +3,8 @@
 package appkit
 
 import (
+	"slices"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -1145,37 +1147,41 @@ func newTextCellView(id string, wrap, charWrap, auto bool, buttons []CellButton)
 		return objc.Msg(cell, "autorelease")
 	}
 
-	views := make([]objc.ID, len(buttons))
-	for i, b := range buttons {
-		views[i] = IconButton(b.Icon, b.Tip, b.Run)
-	}
-
-	stack := HStack(0, views...)
-	SetHuggingPriority(stack, OrientHorizontal, PriorityRequired)
-	SetCompressionResistance(stack, OrientHorizontal, PriorityRequired)
-	objc.Msg(cell, "addSubview:", stack)
-
-	constraints = append(constraints,
-		Equal(Anchor(stack, "leadingAnchor"), Anchor(tf, "trailingAnchor"), cellButtonGap),
-		Equal(Anchor(stack, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2),
-	)
-
-	// The buttons are taller than a line: in rows sized to their cells
-	// they sit at the top, beside the first line, and the row grows to
-	// hold them; otherwise both are centered.
+	// The buttons line up at the cell's trailing edge, the text taking the
+	// rest, so every row's buttons share one column. They are taller than
+	// a line: in rows sized to their cells they sit at the top, beside the
+	// first line, and the row grows to hold them; otherwise all is
+	// centered.
 	if auto {
 		constraints = append(constraints,
 			Equal(Anchor(tf, "topAnchor"), Anchor(cell, "topAnchor"), cellPad),
 			LessOrEqual(Anchor(tf, "bottomAnchor"), Anchor(cell, "bottomAnchor"), -cellPad),
-			Equal(Anchor(stack, "topAnchor"), Anchor(cell, "topAnchor"), 0),
-			LessOrEqual(Anchor(stack, "bottomAnchor"), Anchor(cell, "bottomAnchor"), 0),
 		)
 	} else {
-		constraints = append(constraints,
-			Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
-			Equal(Anchor(stack, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0),
-		)
+		constraints = append(constraints, Equal(Anchor(tf, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0))
 	}
+
+	trailing := Anchor(cell, "trailingAnchor")
+	inset := -2.0
+
+	for _, b := range slices.Backward(buttons) {
+		v := IconButton(b.Icon, b.Tip, b.Run)
+		objc.Msg(cell, "addSubview:", v)
+
+		constraints = append(constraints, Equal(Anchor(v, "trailingAnchor"), trailing, inset))
+		if auto {
+			constraints = append(constraints,
+				Equal(Anchor(v, "topAnchor"), Anchor(cell, "topAnchor"), 0),
+				LessOrEqual(Anchor(v, "bottomAnchor"), Anchor(cell, "bottomAnchor"), 0),
+			)
+		} else {
+			constraints = append(constraints, Equal(Anchor(v, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 0))
+		}
+
+		trailing, inset = Anchor(v, "leadingAnchor"), 0
+	}
+
+	constraints = append(constraints, Equal(trailing, Anchor(tf, "trailingAnchor"), cellButtonGap))
 
 	Activate(constraints...)
 
