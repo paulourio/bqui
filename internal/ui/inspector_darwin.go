@@ -147,7 +147,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	// as clickable.
 	p.copyButton = appkit.IconButton(copyIcon, copyIDTip, p.copyShown)
 	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query in Current Query", p.QueryCurrent)
-	appkit.SetToolTip(p.queryButton, queryTip)
+	appkit.SetToolTip(p.queryButton, queryButtonTip)
 	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
 	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
 	// The title takes the row's spare width.

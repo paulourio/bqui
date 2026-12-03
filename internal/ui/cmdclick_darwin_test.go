@@ -157,8 +157,8 @@ func TestCommandClickInspectorQuery(t *testing.T) {
 		t.Errorf("plain click on read-only SQL (read-only %v): %+v, was %+v; want a new query holding %q", wasRO, ro, after, usersQuery)
 	}
 
-	if tips[0] != queryTip || tips[1] != queryTipReadOnly {
-		t.Errorf("tooltips %q, want %q then %q", tips, queryTip, queryTipReadOnly)
+	if tips[0] != queryButtonTip || tips[1] != queryButtonTipReadOnly {
+		t.Errorf("tooltips %q, want %q then %q", tips, queryButtonTip, queryButtonTipReadOnly)
 	}
 }
 
