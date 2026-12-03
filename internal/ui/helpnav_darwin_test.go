@@ -11,6 +11,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/help"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/webkit"
 )
 
 // TestLastWindowClosesHelpAndSettings: closing the last editor window
@@ -36,6 +37,38 @@ func TestLastWindowClosesHelpAndSettings(t *testing.T) {
 			t.Error("the Settings window stayed open after the last editor window closed")
 		}
 	})
+}
+
+// TestHelpNavigationPolicy checks the Help view's policy on each kind of
+// navigation: what it allows and what it hands to the browser.
+func TestHelpNavigationPolicy(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		nav    webkit.Navigation
+		allow  bool
+		opened bool
+	}{
+		{"help page", webkit.Navigation{URL: helpURL + "settings.html"}, true, false},
+		{"help page link", webkit.Navigation{URL: helpURL + "index.html#reference", LinkActivated: true}, true, false},
+		{"help page download", webkit.Navigation{URL: helpURL + "index.html", Download: true}, false, false},
+		{"web link click", webkit.Navigation{URL: "https://example.com/", LinkActivated: true}, false, true},
+		{"plain http link click", webkit.Navigation{URL: "http://example.com/", LinkActivated: true}, false, true},
+		{"web link download", webkit.Navigation{URL: "https://example.com/x.zip", LinkActivated: true, Download: true}, false, false},
+		{"web load, not a click", webkit.Navigation{URL: "https://example.com/"}, false, false},
+		{"mailto click", webkit.Navigation{URL: "mailto:someone@example.com", LinkActivated: true}, false, false},
+		{"file click", webkit.Navigation{URL: "file:///etc/hosts", LinkActivated: true}, false, false},
+		{"dropped file", webkit.Navigation{URL: "file:///Users/x/notes.md"}, false, false},
+		{"another bqui host", webkit.Navigation{URL: "bqui://elsewhere/index.html"}, false, false},
+		{"editor page", webkit.Navigation{URL: "bqui://editor/index.html", LinkActivated: true}, false, false},
+	} {
+		var opened []string
+
+		h := &helpWindow{openURL: func(u string) { opened = append(opened, u) }}
+
+		if got := h.navigate(c.nav); got != c.allow || (len(opened) == 1) != c.opened || len(opened) > 1 {
+			t.Errorf("%s: allow %v, opened %q; want allow %v, opened %v", c.name, got, opened, c.allow, c.opened)
+		}
+	}
 }
 
 // TestHelpWindowStaysHome checks that the Help view never leaves the
@@ -64,19 +97,29 @@ func TestHelpWindowStaysHome(t *testing.T) {
 		if s.help.web.Persistent() {
 			t.Error("the Help view's website data store is persistent")
 		}
-
-		for _, u := range []string{"https://example.invalid/", "file:///etc/hosts", "bqui://elsewhere/index.html"} {
-			s.help.web.Load(u)
-		}
 	})
 
-	time.Sleep(time.Second) // a load the policy let through commits by now
+	// One load at a time: each waits for its policy decision, then long
+	// enough for a load the policy let through to commit (the 404 page
+	// of bqui://elsewhere would).
+	for _, u := range []string{"https://example.invalid/", "file:///etc/hosts", "bqui://elsewhere/index.html"} {
+		var before int
+
+		onMain(t, func() {
+			before = s.help.decided
+			s.help.web.Load(u)
+		})
+		waitMain(t, "the policy decision on "+u, func() bool { return s.help.decided > before })
+		time.Sleep(500 * time.Millisecond)
+
+		onMain(t, func() {
+			if got := s.help.web.URL(); got != home {
+				t.Errorf("after loading %s the Help view is at %q", u, got)
+			}
+		})
+	}
 
 	onMain(t, func() {
-		if got := s.help.web.URL(); got != home {
-			t.Errorf("the Help view left its page: %q", got)
-		}
-
 		if len(opened) != 0 {
 			t.Errorf("a load opened the browser: %q", opened)
 		}

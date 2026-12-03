@@ -30,6 +30,7 @@ type helpWindow struct {
 	served []string // pages served, newest last (smoke checks); at most maxHelpServed
 	// openURL opens a clicked web link in the browser (tests replace it).
 	openURL func(string)
+	decided int // navigation decisions made (tests)
 }
 
 // maxHelpServed bounds helpWindow.served.
@@ -123,6 +124,8 @@ func (h *helpWindow) serve(host, path string) webkit.Response {
 // other navigation (a dropped file or URL, a download, a page's own
 // redirect) is refused.
 func (h *helpWindow) navigate(n webkit.Navigation) bool {
+	h.decided++
+
 	if strings.HasPrefix(n.URL, helpURL) && !n.Download {
 		return true
 	}
