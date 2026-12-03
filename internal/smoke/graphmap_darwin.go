@@ -90,8 +90,9 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 	// Click over the last stage, then drag to the first.
 	pan := func(typ uint64, id int64) (want, got plan.Point) {
 		onMain(func() {
-			n := s.Graph.Layout().Nodes[id]
-			at := r.Geo.ToMap(plan.Point{X: n.X + plan.NodeWidth/2, Y: n.Y + plan.NodeHeight/2})
+			l := s.Graph.Layout()
+			n := l.Nodes[id]
+			at := r.Geo.ToMap(plan.Point{X: n.X + l.NodeW/2, Y: n.Y + l.NodeH/2})
 			v := s.Graph.VisibleRect()
 			want = r.Geo.PanTo(at, v.W, v.H)
 

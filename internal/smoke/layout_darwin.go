@@ -921,8 +921,8 @@ func checkPlanAndGraphRuntime(s *ui.Shell) []string {
 		nodes = append(nodes, n)
 
 		if n.X < -layoutBoundTol || n.Y < -layoutBoundTol ||
-			n.X+plan.NodeWidth > l.Width+layoutBoundTol ||
-			n.Y+plan.NodeHeight > l.Height+layoutBoundTol {
+			n.X+l.NodeW > l.Width+layoutBoundTol ||
+			n.Y+l.NodeH > l.Height+layoutBoundTol {
 			errs = append(errs, fmt.Sprintf("graph stage %d (%v,%v) exceeds canvas %.0fx%.0f", n.ID, n.X, n.Y, l.Width, l.Height))
 		}
 	}
@@ -930,8 +930,8 @@ func checkPlanAndGraphRuntime(s *ui.Shell) []string {
 	for i := range nodes {
 		for j := i + 1; j < len(nodes); j++ {
 			a, b := nodes[i], nodes[j]
-			overlapX := a.X < b.X+plan.NodeWidth-layoutBoundTol && b.X < a.X+plan.NodeWidth-layoutBoundTol
-			overlapY := a.Y < b.Y+plan.NodeHeight-layoutBoundTol && b.Y < a.Y+plan.NodeHeight-layoutBoundTol
+			overlapX := a.X < b.X+l.NodeW-layoutBoundTol && b.X < a.X+l.NodeW-layoutBoundTol
+			overlapY := a.Y < b.Y+l.NodeH-layoutBoundTol && b.Y < a.Y+l.NodeH-layoutBoundTol
 
 			if overlapX && overlapY {
 				errs = append(errs, fmt.Sprintf("graph stage %d overlaps stage %d", a.ID, b.ID))

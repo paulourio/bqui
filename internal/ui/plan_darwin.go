@@ -421,7 +421,7 @@ func (g *GraphPane) Draw(appkit.Rect) {
 
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
-		r := appkit.MakeRect(n.X, n.Y, plan.NodeWidth, plan.NodeHeight)
+		r := appkit.MakeRect(n.X, n.Y, g.layout.NodeW, g.layout.NodeH)
 		inks := pal.node(slotShare(st.SlotMs, maxSlot))
 
 		appkit.FillRoundedRect(r, 8, ink(inks.Fill))
@@ -433,12 +433,12 @@ func (g *GraphPane) Draw(appkit.Rect) {
 
 		appkit.StrokeRoundedRect(r, 8, width, color)
 
-		appkit.DrawText(st.Name, appkit.MakeRect(n.X+10, n.Y+7, plan.NodeWidth-20, 16), title, ink(inks.Title))
+		appkit.DrawText(st.Name, appkit.MakeRect(n.X+10, n.Y+7, g.layout.NodeW-20, 16), title, ink(inks.Title))
 		appkit.DrawText(msShort(st.SlotMs)+" slot · "+app.Count(uint64(st.RecordsWritten))+" rows", //nolint:gosec // non-negative
-			appkit.MakeRect(n.X+10, n.Y+25, plan.NodeWidth-20, 14), small, ink(inks.Detail))
+			appkit.MakeRect(n.X+10, n.Y+25, g.layout.NodeW-20, 14), small, ink(inks.Detail))
 
 		if flags := g.plan.Flags(st); len(flags) > 0 {
-			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+10, n.Y+39, plan.NodeWidth-20, 14), small, ink(inks.Flag))
+			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+10, n.Y+39, g.layout.NodeW-20, 14), small, ink(inks.Flag))
 		}
 	}
 }
@@ -448,7 +448,7 @@ func (g *GraphPane) MouseDown(p appkit.Point) {
 	g.selected = -1
 
 	for id, n := range g.layout.Nodes {
-		if p.X >= n.X && p.X <= n.X+plan.NodeWidth && p.Y >= n.Y && p.Y <= n.Y+plan.NodeHeight {
+		if p.X >= n.X && p.X <= n.X+g.layout.NodeW && p.Y >= n.Y && p.Y <= n.Y+g.layout.NodeH {
 			g.selected = id
 		}
 	}
