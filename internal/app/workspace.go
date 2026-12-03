@@ -598,8 +598,17 @@ func (w *Workspace) Open(path string) (string, error) {
 
 	id := q.ID
 	if id == "" {
-		// Give the file a stable ID for its run history.
-		id, _ = store.EnsureID(path)
+		// Give the file a stable ID for its run history. When it cannot be
+		// written (a read-only file), a new ID still keys this session's
+		// reports and history; the next open makes another.
+		var err error
+		if id, err = store.EnsureID(path); err != nil {
+			w.opts.Logger.Warn("saving the query's ID failed; using one for this session", "path", path, "err", err)
+
+			if id == "" {
+				id = store.NewID()
+			}
+		}
 	}
 
 	title := q.Title
