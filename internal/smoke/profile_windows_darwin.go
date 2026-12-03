@@ -140,38 +140,15 @@ func (pr *profiler) windowPhases(s *ui.Shell, pid int) {
 // bqls has diagnostics for it (setText is not an edit, so the page reports
 // no change), then types probeInserts keys, waiting for each change report.
 func typeBigDoc(ph *phaseRun, ed *ui.EditorPane) []time.Duration {
-	b := ed.Bridge
-	st0 := b.Stats()
-
-	onMain(func() { ed.SetText(workload.Big()) })
-
-	var v int64
-
-	if !waitEditor(func() bool { v = b.Stats().DocVersion; return v != st0.DocVersion }) ||
-		!waitEditorFor(backlogTimeout, func() bool { return b.Stats().DiagVersion >= v }) {
-		ph.fail("probe: no diagnostics for the 3000-line document (version %d)", v)
+	if !loadAndWait(ed, workload.Big()) {
+		ph.fail("probe: no diagnostics for the 3000-line document")
 
 		return nil
 	}
 
-	ops := make([]time.Duration, 0, probeInserts)
-
-	for i := range probeInserts {
-		var c int
-
-		onMain(func() { c = ed.Changes() })
-
-		t0 := time.Now()
-
-		onMain(func() { ed.InsertText("x") })
-
-		if !waitEditor(func() bool { return ed.Changes() > c }) {
-			ph.fail("probe: timed out waiting for change %d", i)
-
-			return ops
-		}
-
-		ops = append(ops, time.Since(t0))
+	ops, ok := typeInto(ed, probeInserts)
+	if !ok {
+		ph.fail("probe: timed out waiting for change %d", len(ops))
 	}
 
 	return ops

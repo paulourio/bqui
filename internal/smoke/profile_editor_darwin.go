@@ -51,9 +51,9 @@ func waitEditorFor(timeout time.Duration, cond func() bool) bool {
 	return false
 }
 
-// relayed returns how many frames of method bqls has sent so far.
-func relayed(b *editor.Bridge, method string) int64 {
-	return b.Stats().ServerByMethod[method].N
+// diagsRelayed returns how many diagnostics frames bqls has sent so far.
+func diagsRelayed(b *editor.Bridge) int64 {
+	return b.Stats().ServerByMethod[methodDiagnostics].N
 }
 
 // relayWatch measures the bridge and page traffic of one editor phase.
@@ -177,7 +177,7 @@ func setTextAndWait(s *ui.Shell, ph *phaseRun, set func()) {
 	ph.count("initial_doc_version", v)
 	// Diagnostics frames that arrived during the wait besides the one for
 	// the new text: publishes for the previous text.
-	ph.count("initial_stale_diags", relayed(b, methodDiagnostics)-st0.ServerByMethod[methodDiagnostics].N-1)
+	ph.count("initial_stale_diags", diagsRelayed(b)-st0.ServerByMethod[methodDiagnostics].N-1)
 
 	if ok {
 		ph.count("initial_wait_ok", 1)

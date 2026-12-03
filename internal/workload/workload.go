@@ -28,10 +28,26 @@ const TypicalInsert = " AND user_id IS NOT NULL"
 func Big() string {
 	var b strings.Builder
 	for i := range BigStatements {
-		fmt.Fprintf(&b, "SELECT col_%d, SUM(x) AS s FROM `proj.ds.table_%d` WHERE y > %d GROUP BY 1;\n", i, i%50, i)
+		bigStatement(&b, i)
 	}
 
 	return b.String()
+}
+
+// Sized holds Big's statements numbered from first on, as many as reach
+// minBytes. Different first values give texts that share no statement,
+// so bqpls analyzes each anew.
+func Sized(first, minBytes int) string {
+	var b strings.Builder
+	for i := first; b.Len() < minBytes; i++ {
+		bigStatement(&b, i)
+	}
+
+	return b.String()
+}
+
+func bigStatement(b *strings.Builder, i int) {
+	fmt.Fprintf(b, "SELECT col_%d, SUM(x) AS s FROM `proj.ds.table_%d` WHERE y > %d GROUP BY 1;\n", i, i%50, i)
 }
 
 // shapes are the statement shapes the typical buffer cycles

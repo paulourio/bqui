@@ -44,7 +44,7 @@ func typicalPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 
 		onMain(func() { c = s.Editor.Changes() })
 
-		d := relayed(b, methodDiagnostics)
+		d := diagsRelayed(b)
 		t0 := time.Now()
 
 		onMain(func() { s.Editor.InsertText(ch) })
@@ -52,7 +52,7 @@ func typicalPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 		var changed, diag time.Duration
 
 		waitEditor(func() bool {
-			if diag == 0 && relayed(b, methodDiagnostics) > d {
+			if diag == 0 && diagsRelayed(b) > d {
 				diag = time.Since(t0)
 			}
 

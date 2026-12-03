@@ -59,6 +59,7 @@ func sampleMemory(ph *phaseRun, label string) {
 	var m runtime.MemStats
 
 	runtime.ReadMemStats(&m)
+	ph.count(label+"_heap_alloc_kb", int64(m.HeapAlloc>>10))
 	ph.count(label+"_heap_inuse_kb", int64(m.HeapInuse>>10))
 	ph.count(label+"_heap_sys_kb", int64(m.HeapSys>>10))
 	ph.count(label+"_rss_kb", int64(rssMB()*1024))
