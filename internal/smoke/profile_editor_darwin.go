@@ -146,6 +146,8 @@ func (w *relayWatch) finish(ph *phaseRun) {
 	ph.count("js_changes", d.Changes)
 	ph.count("js_change_full", d.ChangeFull)
 	ph.count("js_change_delta", d.ChangeDelta)
+	ph.count("js_sums", d.Sums)
+	ph.timing("js_sum_sum", ms(d.SumMs))
 	ph.count("js_lag_samples", d.Lag.Samples)
 	ph.count("js_lag_over_50ms", d.Lag.Over50)
 	ph.count("js_lag_over_100ms", d.Lag.Over100)

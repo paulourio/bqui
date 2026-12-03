@@ -30,6 +30,9 @@
   // editor.MaxReportEdits edits in one report.
   var MAX_PENDING_EDITS = 512;
   var MAX_PENDING_CHARS = 64 << 10;
+  // pending edits × text length (UTF-16 units): what Go may scan and
+  // move for one report stays within a few copies of the text.
+  var MAX_PENDING_WORK = 32 << 20;
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
   var RUN_MARKER_OWNER = 'bqui-run';
@@ -60,7 +63,7 @@
     return {
       recvCalls: 0, recvEnvelopes: 0, recvMs: 0, recvMaxMs: 0, recvByKey: {},
       posts: 0, postChars: 0, postsByKind: {},
-      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0, changeFull: 0, changeDelta: 0,
+      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0, changeFull: 0, changeDelta: 0, sums: 0, sumMs: 0,
       lag: { samples: 0, maxMs: 0, over50: 0, over100: 0 },
     };
   }
@@ -183,6 +186,25 @@
     var t = e.target;
     if (focusWantedAt && !(t && t.classList && t.classList.contains(MONACO_INPUT_CLASS))) focusWantedAt = 0;
   }, true);
+
+  // textSum is a change report's checksum: FNV-1a (32 bits) over the
+  // text's UTF-16 code units, the same as editor.TextSum in Go. An
+  // unpaired surrogate counts as U+FFFD, which is what JSON decoding in Go
+  // turns it into. (charCodeAt past either end is NaN, which fails the
+  // pairing test: an edge surrogate is unpaired.)
+  function textSum(s) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if ((c & 0xF800) === 0xD800) {
+        var high = c < 0xDC00;
+        var mate = high ? s.charCodeAt(i + 1) : s.charCodeAt(i - 1);
+        if (!(high ? (mate & 0xFC00) === 0xDC00 : (mate & 0xFC00) === 0xD800)) c = 0xFFFD;
+      }
+      h = Math.imul(h ^ c, 0x01000193) >>> 0;
+    }
+    return h;
+  }
 
   function modelURI(model) {
     // Monaco's LSP client lowercases URIs; report them the same way.
@@ -1391,8 +1413,14 @@
     // Monaco version ids are per model and restart with a new one, so
     // syncEpoch, raised by textSent, keeps Go from applying edits to
     // another text.
+    // A delta also carries the text's length and checksum (textSum), so
+    // Go detects any divergence the edits did not show and asks for the
+    // whole text before using it.
     var changeTimer = null, sentVersion = model.getVersionId();
     var syncEpoch = 0, pending = [], pendingChars = 0, needFull = true;
+    // lastVersion is the version of the last content event seen: Monaco
+    // raises it by one per event, so a gap means an event was missed.
+    var lastVersion = model.getVersionId();
     function wantFull() {
       needFull = true;
       pending = [];
@@ -1409,7 +1437,13 @@
           msg.sync = { epoch: syncEpoch, version: v, text: cur.getValue() };
           stats.changeFull++;
         } else {
-          msg.sync = { epoch: syncEpoch, base: sentVersion, version: v, len: cur.getValueLength(), edits: pending };
+          var t0 = performance.now();
+          var sum = textSum(cur.getValue());
+          stats.sums++;
+          stats.sumMs += performance.now() - t0;
+          msg.sync = {
+            epoch: syncEpoch, base: sentVersion, version: v, len: cur.getValueLength(), sum: sum, edits: pending,
+          };
           stats.changeDelta++;
         }
         sentVersion = v;
@@ -1425,26 +1459,30 @@
       changeTimer = setTimeout(sendChange, CHANGE_DEBOUNCE_MS);
     }
     // recordEdits keeps an edit event's changes for the next report. A
-    // flush (setValue), an end-of-line change or more than the caps falls
-    // back to the whole text: that bounds what the page holds, and a
-    // large paste is cheaper sent whole.
+    // missed event (a version gap), a flush (setValue), an end-of-line
+    // change or more than the caps falls back to the whole text: that
+    // bounds what the page holds and what Go does per report (edits ×
+    // text size), and a large paste is cheaper sent whole.
     function recordEdits(e) {
+      var contiguous = e.versionId === lastVersion + 1;
+      lastVersion = e.versionId;
       if (needFull) return;
-      if (state.quiet || e.isFlush || e.isEolChange) { wantFull(); return; }
+      if (!contiguous || state.quiet || e.isFlush || e.isEolChange) { wantFull(); return; }
       for (var i = 0; i < e.changes.length; i++) {
         var c = e.changes[i];
         pending.push([c.rangeOffset, c.rangeLength, c.text]);
         pendingChars += c.text.length;
       }
-      if (pending.length > MAX_PENDING_EDITS ||
-          pendingChars > Math.max(MAX_PENDING_CHARS, ed.getModel().getValueLength() / 2)) {
+      var size = ed.getModel().getValueLength();
+      if (pending.length > MAX_PENDING_EDITS || pendingChars > Math.max(MAX_PENDING_CHARS, size / 2) ||
+          pending.length * size > MAX_PENDING_WORK) {
         wantFull();
       }
     }
     state.textSent = function () {
       syncEpoch++;
       wantFull();
-      sentVersion = ed.getModel().getVersionId();
+      sentVersion = lastVersion = ed.getModel().getVersionId();
     };
     // resendText sends the whole text now: Go's copy is out of step.
     state.resendText = function () {

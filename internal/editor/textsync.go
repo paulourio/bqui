@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -12,12 +13,25 @@ import (
 // a report past it is refused and resynced.
 const MaxReportEdits = 4096
 
+// deltaWorkFloor is the least work, in bytes scanned and moved, that one
+// delta report may cost before it is refused and resynced; the budget is
+// the larger of this and four times the text. Edits near the top of a
+// large text each move its tail, so edits × size is bounded here: past
+// the budget the page's whole text is the cheaper path.
+const deltaWorkFloor = 32 << 20
+
+// shrinkAbove is the buffer capacity past which a full report that needs
+// less than a quarter of it allocates a smaller buffer.
+const shrinkAbove = 1 << 20
+
 // TextMirror keeps Go's copy of the shown document's text in step with
 // the page's change reports (the app message "changed"). The page sends
 // the whole text after Go set it (a document switch, a rename) and
 // otherwise only the edits since its last report, tagged with a sync
-// epoch and the model version they start from. Anything that does not
-// line up asks for a resync, one full report, never a silent mismatch.
+// epoch, the model version they start from, the UTF-16 length and a
+// checksum of the text they leave. A report that does not line up, or
+// whose result does not match the checksum, asks for a resync (one full
+// report) before its text is used.
 //
 // A TextMirror is not safe for concurrent use; the editor pane uses it on
 // the main thread only.
@@ -34,6 +48,10 @@ type TextMirror struct {
 	// bytes, so the edits of one event, which come in descending order,
 	// scan only the text between them.
 	at16, atByte int
+
+	// work counts the bytes one delta report has scanned and moved, up to
+	// budget; workFloor replaces deltaWorkFloor when set (tests).
+	work, budget, workFloor int
 }
 
 // ChangeReport is a change report as the mirror resolved it.
@@ -50,22 +68,24 @@ type ChangeReport struct {
 	Resync bool
 }
 
-// changeParams is the page's "changed" message.
+// changeParams is the page's "changed" message. Sync is decoded apart,
+// so a report whose edits do not decode still names its document.
 type changeParams struct {
-	Doc       string      `json:"doc"`
-	Line      int         `json:"line"`
-	Character int         `json:"character"`
-	Sync      *syncParams `json:"sync"`
+	Doc       string          `json:"doc"`
+	Line      int             `json:"line"`
+	Character int             `json:"character"`
+	Sync      json.RawMessage `json:"sync"`
 }
 
 // syncParams is a report's text: the whole Text, or the Edits from model
-// version Base that leave Len UTF-16 units.
+// version Base that leave Len UTF-16 units whose TextSum is Sum.
 type syncParams struct {
 	Epoch   int64      `json:"epoch"`
 	Version int64      `json:"version"`
 	Text    *string    `json:"text"`
 	Base    *int64     `json:"base"`
 	Len     *int       `json:"len"`
+	Sum     *uint32    `json:"sum"`
 	Edits   []textEdit `json:"edits"`
 }
 
@@ -76,36 +96,36 @@ type textEdit struct {
 	text           string
 }
 
+// UnmarshalJSON decodes [offset, length, text] in one pass: the decoder
+// fills the pointers the array holds, and the fourth slot catches a
+// longer array.
 func (e *textEdit) UnmarshalJSON(b []byte) error {
-	var parts []json.RawMessage
+	var extra json.RawMessage
+
+	parts := [4]any{&e.offset, &e.length, &e.text, &extra}
 	if err := json.Unmarshal(b, &parts); err != nil {
 		return err
 	}
 
-	if len(parts) != 3 {
-		return fmt.Errorf("edit has %d fields, want 3", len(parts))
+	if parts[2] == nil || extra != nil {
+		return errors.New("edit is not [offset, length, text]")
 	}
 
-	if err := json.Unmarshal(parts[0], &e.offset); err != nil {
-		return err
-	}
-
-	if err := json.Unmarshal(parts[1], &e.length); err != nil {
-		return err
-	}
-
-	return json.Unmarshal(parts[2], &e.text)
+	return nil
 }
 
 // Reasons a delta report resyncs. Receive wraps them with the details.
 var (
-	errNoSyncBody = errors.New("sync has neither text nor base and len")
+	errDecode     = errors.New("sync does not decode")
+	errNoSyncBody = errors.New("sync has neither text nor base, len and sum")
 	errNotSynced  = errors.New("no full text since the last mismatch")
 	errStale      = errors.New("edits start from another text")
 	errTooMany    = errors.New("too many edits")
 	errBadRange   = errors.New("edit range outside the text")
 	errSurrogate  = errors.New("edit splits a surrogate pair")
 	errLength     = errors.New("text length differs from the page's")
+	errChecksum   = errors.New("text checksum differs from the page's")
+	errBudget     = errors.New("edits cost more than the whole text")
 )
 
 // Receive applies one "changed" message. A report that cannot apply
@@ -120,19 +140,27 @@ func (m *TextMirror) Receive(params json.RawMessage) (ChangeReport, error) {
 
 	r := ChangeReport{Doc: p.Doc, Line: p.Line, Character: p.Character}
 
-	s := p.Sync
-	if s == nil {
+	if len(p.Sync) == 0 || string(p.Sync) == "null" {
 		return r, nil
 	}
 
-	if s.Text != nil {
+	var s syncParams
+
+	err := json.Unmarshal(p.Sync, &s)
+
+	switch {
+	case err != nil:
+		err = fmt.Errorf("%w: %w", errDecode, err)
+	case s.Text != nil:
 		m.full(p.Doc, s.Epoch, s.Version, *s.Text)
 		r.Text, r.Full = s.Text, true
 
 		return r, nil
+	default:
+		err = m.delta(p.Doc, &s)
 	}
 
-	if err := m.delta(p.Doc, s); err != nil {
+	if err != nil {
 		m.ok = false
 		r.Resync = true
 
@@ -151,6 +179,11 @@ func (m *TextMirror) Forget() { m.ok = false }
 
 func (m *TextMirror) full(doc string, epoch, version int64, text string) {
 	m.doc, m.epoch, m.version = doc, epoch, version
+	// A buffer grown for a much larger text is let go.
+	if cap(m.buf) > shrinkAbove && cap(m.buf) > 4*len(text) {
+		m.buf = nil
+	}
+
 	m.buf = append(m.buf[:0], text...)
 	m.len16, m.ascii = utf16Len(text)
 	m.at16, m.atByte = 0, 0
@@ -159,7 +192,7 @@ func (m *TextMirror) full(doc string, epoch, version int64, text string) {
 
 func (m *TextMirror) delta(doc string, s *syncParams) error {
 	switch {
-	case s.Base == nil || s.Len == nil:
+	case s.Base == nil || s.Len == nil || s.Sum == nil:
 		return errNoSyncBody
 	case !m.ok:
 		return errNotSynced
@@ -170,6 +203,11 @@ func (m *TextMirror) delta(doc string, s *syncParams) error {
 		return fmt.Errorf("%w: %d, the limit is %d", errTooMany, len(s.Edits), MaxReportEdits)
 	}
 
+	m.work, m.budget = 0, max(4*len(m.buf), m.workFloor)
+	if m.workFloor == 0 {
+		m.budget = max(m.budget, deltaWorkFloor)
+	}
+
 	for i, e := range s.Edits {
 		if err := m.apply(e); err != nil {
 			return fmt.Errorf("edit %d [%d, %d]: %w", i, e.offset, e.length, err)
@@ -178,6 +216,10 @@ func (m *TextMirror) delta(doc string, s *syncParams) error {
 
 	if m.len16 != *s.Len {
 		return fmt.Errorf("%w: %d UTF-16 units, the page has %d", errLength, m.len16, *s.Len)
+	}
+
+	if sum := TextSum(m.buf); sum != *s.Sum {
+		return fmt.Errorf("%w: %08x, the page has %08x", errChecksum, sum, *s.Sum)
 	}
 
 	m.version = s.Version
@@ -200,6 +242,10 @@ func (m *TextMirror) apply(e textEdit) error {
 		return err
 	}
 
+	if err := m.spend(len(m.buf) - end + len(e.text)); err != nil {
+		return err
+	}
+
 	n16, ascii := utf16Len(e.text)
 	m.buf = replaceBytes(m.buf, start, end, e.text)
 	m.len16 += n16 - e.length
@@ -207,6 +253,17 @@ func (m *TextMirror) apply(e textEdit) error {
 	// The text before the edit is unchanged, so its start stays a valid
 	// mapping.
 	m.at16, m.atByte = e.offset, start
+
+	return nil
+}
+
+// spend counts n bytes of work for the current report, refusing it past
+// the budget before the work is done.
+func (m *TextMirror) spend(n int) error {
+	m.work += n
+	if m.work > m.budget {
+		return fmt.Errorf("%w: over %d bytes scanned and moved", errBudget, m.budget)
+	}
 
 	return nil
 }
@@ -241,7 +298,11 @@ func (m *TextMirror) byteAt(off int) (int, error) {
 	}
 
 	if d := off - m.at16; max(d, -d) < dist {
-		at16, atByte = m.at16, m.atByte
+		at16, atByte, dist = m.at16, m.atByte, max(d, -d)
+	}
+
+	if err := m.spend(dist); err != nil {
+		return 0, err
 	}
 
 	for at16 < off {
@@ -263,6 +324,49 @@ func (m *TextMirror) byteAt(off int) (int, error) {
 	m.at16, m.atByte = at16, atByte
 
 	return atByte, nil
+}
+
+// FNV-1a, 32 bits.
+const (
+	fnvOffset = 0x811c9dc5
+	fnvPrime  = 0x01000193
+)
+
+// TextSum is the change report checksum: FNV-1a (32 bits) over the text's
+// UTF-16 code units, as the page computes it over the model's value
+// (bqui-editor.js textSum). The page counts an unpaired surrogate as
+// U+FFFD, which is what JSON decoding turns it into here, so a text that
+// went through a full report sums the same on both sides.
+func TextSum(text []byte) uint32 {
+	h := uint32(fnvOffset)
+
+	for i := 0; i < len(text); {
+		if c := text[i]; c < utf8.RuneSelf {
+			h = (h ^ uint32(c)) * fnvPrime
+			i++
+
+			continue
+		}
+
+		r, size := utf8.DecodeRune(text[i:])
+		i += size
+
+		if r >= 0x10000 {
+			hi, lo := utf16.EncodeRune(r)
+			h = fnvUnit(fnvUnit(h, hi), lo)
+
+			continue
+		}
+
+		h = fnvUnit(h, r)
+	}
+
+	return h
+}
+
+// fnvUnit mixes one UTF-16 code unit (or BMP rune) u into h.
+func fnvUnit(h uint32, u rune) uint32 {
+	return (h ^ uint32(u)) * fnvPrime //nolint:gosec // a decoded rune or surrogate half is in [0, 0xFFFF]
 }
 
 // utf16Len returns the UTF-16 length of text and whether it is all ASCII.
