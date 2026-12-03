@@ -1003,7 +1003,7 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 
 		s.main(func() {
 			if err != nil {
-				s.status("Cancel failed: " + err.Error())
+				s.fail("Cancel failed", err)
 			}
 
 			s.History.Reload()
