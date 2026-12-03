@@ -19,10 +19,10 @@ import (
 func TestHelpWindow(t *testing.T) {
 	s, _, _ := newPanesShell(t, &app.FakeBackend{})
 
-	var scheme0, message0 int
+	var owners0 webkit.OwnerCounts
 
 	onMain(t, func() {
-		scheme0, message0 = webkit.Owners()
+		owners0 = webkit.Owners()
 
 		for _, id := range []string{"bqui.help", "bqui.helpKeyboardShortcuts", "bqui.helpSettings"} {
 			if st, ok := appkit.MenuItemByID(s.NSApp, id); !ok || !st.Enabled {
@@ -72,9 +72,6 @@ func TestHelpWindow(t *testing.T) {
 		}
 	})
 
-	waitMain(t, "web view freed", func() bool {
-		scheme, message := webkit.Owners()
-
-		return scheme == scheme0 && message == message0
-	})
+	// The navigation delegate goes too (help views have one).
+	waitMain(t, "web view freed", func() bool { return webkit.Owners() == owners0 })
 }

@@ -121,9 +121,14 @@ var (
 		})
 )
 
-// Owners is how many web views own a live scheme handler and a live
-// message handler (leak checks).
-func Owners() (scheme, message int) { return schemeOwners.Len(), messageOwners.Len() }
+// OwnerCounts is how many web views own a live scheme handler, message
+// handler and navigation delegate.
+type OwnerCounts struct{ Scheme, Message, Navigation int }
+
+// Owners counts the live Go-backed WebKit handlers (leak checks).
+func Owners() OwnerCounts {
+	return OwnerCounts{Scheme: schemeOwners.Len(), Message: messageOwners.Len(), Navigation: navOwners.Len()}
+}
 
 // New creates a WKWebView with the custom scheme and message channel wired.
 func New(opts Options) (*WebView, error) {
