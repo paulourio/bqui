@@ -226,6 +226,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		s.Workspace = w
 	}
 
+	// An autosave (on the timer goroutine) clears the edited dot.
+	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
+
 	s.id = id
 	s.layout = a.State.Window(s.id)
 	a.windows = append(a.windows, s)

@@ -123,10 +123,23 @@ func (s *Shell) syncDocPath() {
 	}
 }
 
+// updateTitle syncs the window with the open document: read-only state,
+// the editor's path, the title and the sidebar selection.
 func (s *Shell) updateTitle() {
 	s.syncReadOnly()
 	s.syncDocPath()
+	s.showTitle()
 
+	if s.Workbooks != nil {
+		s.Workbooks.selectCurrent()
+	}
+
+	s.syncControls()
+}
+
+// showTitle sets the window's title, subtitle and edited dot from the
+// open document; cheap enough to call after every autosave.
+func (s *Shell) showTitle() {
 	edited := s.Workspace.Unsaved()
 	group, name := s.Workspace.Heading()
 	if group == "" {
@@ -138,12 +151,6 @@ func (s *Shell) updateTitle() {
 	}
 
 	appkit.SetWindowDocument(s.Window, group, name, edited)
-
-	if s.Workbooks != nil {
-		s.Workbooks.selectCurrent()
-	}
-
-	s.syncControls()
 }
 
 // keepChanges asks before replacing edited text; false cancels.

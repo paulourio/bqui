@@ -74,6 +74,19 @@ type Workspace struct {
 
 	snaps    *snapshotWriter // nil without a DB
 	runNotes map[int]runNote // editor runs still going, by run ID
+	onWrite  func()          // after each write of the open file (SetOnWrite)
+}
+
+// SetOnWrite makes fn run after every successful write of the open
+// query's file (an autosave, Save or Save As), from the goroutine that
+// wrote it and outside the workspace's lock, so the window can clear its
+// edited dot. A failed write does not call it. It is per workspace (a
+// Sibling has its own). nil removes it.
+func (w *Workspace) SetOnWrite(fn func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.onWrite = fn
 }
 
 // shownDoc is a document the editor showed: its key and file.
@@ -695,10 +708,14 @@ func (w *Workspace) write(q store.SavedQuery, sql string) error {
 	}
 
 	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	w.tab.File, w.tab.Title, w.fileText = q.Path, q.Title, sql
 	w.scheduleLocked()
+	done := w.onWrite
+	w.mu.Unlock()
+
+	if done != nil {
+		done()
+	}
 
 	return nil
 }
