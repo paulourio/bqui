@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"math"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,9 +22,10 @@ type sqlErrorsResult struct {
 	Title, Subtitle  string
 	WantTitle        string
 	WantSubtitle     string
-	Cost             string
-	CostInBar        bool // the estimate sits in the status bar
-	CostMoved        bool // the error bar moved or resized the estimate
+	Cost             string // the estimate shown with the error bar ("" when hidden)
+	CostBefore       string // and before it
+	CostInBar        bool   // the estimate sits in the status bar
+	CostMoved        bool   // the error bar moved or resized the estimate
 	BarShown         bool
 	BarTitle, Detail string
 	GutterErrors     int
@@ -51,15 +53,7 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 	var costBefore appkit.Rect
 
 	onMain(func() {
-		// The estimate is hidden until there is one; give it one, so the
-		// check measures where the error bar would push it.
-		s.ApplyCost(app.DocCost{
-			URI:                 "file:///smoke-sql-errors.sql",
-			TotalBytesProcessed: 1 << 30,
-			Statements:          []app.CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
-		})
-		layoutWindow(s.Window)
-		costBefore = appkit.ViewFrameIn(s.Cost, objc.Nil)
+		r.CostBefore, costBefore = showEstimate(s)
 		r.Title = objc.GoString(objc.Msg(s.Window, "title"))
 		r.Subtitle = objc.GoString(objc.Msg(s.Window, "subtitle"))
 
@@ -80,10 +74,12 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 
 	time.Sleep(settleDelay)
 	onMain(func() {
-		r.Cost = s.CostText()
-		cost := appkit.ViewFrameIn(s.Cost, objc.Nil)
+		var cost appkit.Rect
+
+		r.Cost, cost = showEstimate(s)
 		bar := appkit.ViewFrameIn(s.Bar.View, objc.Nil)
-		r.CostInBar = cost.Size.Width > 0 && cost.Origin.X >= bar.Origin.X && cost.Origin.X+cost.Size.Width <= bar.Origin.X+bar.Size.Width &&
+		r.CostInBar = r.CostBefore == sqlErrorsEstimate && r.Cost == sqlErrorsEstimate &&
+			cost.Size.Width > 0 && cost.Origin.X >= bar.Origin.X && cost.Origin.X+cost.Size.Width <= bar.Origin.X+bar.Size.Width &&
 			cost.Origin.Y >= bar.Origin.Y && cost.Origin.Y+cost.Size.Height <= bar.Origin.Y+bar.Size.Height
 		r.CostMoved = cost.Origin.Y != costBefore.Origin.Y || cost.Size.Height != costBefore.Size.Height
 		r.BarShown = s.SQLErrors.Visible()
@@ -142,11 +138,34 @@ func sqlErrorsChecks(rep *Report, r sqlErrorsResult) {
 		strings.HasPrefix(r.Detail, "Line 2, column 1 Syntax error") && r.GutterErrors == 1 && !strings.HasPrefix(r.Shot, "✕"),
 		"bar %v %q %q, gutter error lines %d, %s %s", r.BarShown, r.BarTitle, r.Detail, r.GutterErrors, r.Shot, r.Err)
 	rep.check("cost-in-status-bar", r.CostInBar && !r.CostMoved && !strings.Contains(r.Cost, "error"),
-		"estimate %q in the status bar %v, moved by the error bar %v", r.Cost, r.CostInBar, r.CostMoved)
+		"estimate %q (before the error bar %q) in the status bar %v, moved by the error bar %v", r.Cost, r.CostBefore, r.CostInBar, r.CostMoved)
 	rep.check("editor-fills-area", r.ClearedBar && math.Abs(r.EditorGap) <= 0.5,
 		"editor bottom %.1f pt above its area's bottom (error bar hidden %v)", r.EditorGap, r.ClearedBar)
 	rep.check("sql-errors-link", r.JumpedLine == 1 && r.JumpFocused && r.LinkCursor,
 		"cursor line %d (want 1, 0-based), editor focused %v, pointing-hand link %v", r.JumpedLine, r.JumpFocused, r.LinkCursor)
 	rep.check("sql-errors-cleared", r.ClearedBar && r.ClearedGutter && !strings.Contains(r.ClearedCost, "error"),
 		"bar hidden %v, gutter cleared %v, estimate %q", r.ClearedBar, r.ClearedGutter, r.ClearedCost)
+}
+
+// sqlErrorsEstimate is the estimate the flow gives the open query.
+const sqlErrorsEstimate = "Est. 1.00 GiB ($0.01)"
+
+// showEstimate gives the open document an estimate, as bqpls reports one
+// (offline there is none, and the label hides), lays the window out and
+// returns the label's text ("" while hidden) and frame. The editor's own
+// cost reports replace it later, so callers measure in the same turn.
+// Main thread.
+func showEstimate(s *ui.Shell) (string, appkit.Rect) {
+	s.ApplyCost(app.DocCost{
+		URI:                 (&url.URL{Scheme: "file", Path: s.Workspace.DocPath()}).String(),
+		TotalBytesProcessed: 1 << 30,
+		Statements:          []app.CostStatement{{Label: sqlErrorsEstimate, Source: "dry_run", BytesProcessed: 1 << 30}},
+	})
+	layoutWindow(s.Window)
+
+	if !appkit.IsVisible(s.Cost) {
+		return "", appkit.ViewFrameIn(s.Cost, objc.Nil)
+	}
+
+	return s.CostText(), appkit.ViewFrameIn(s.Cost, objc.Nil)
 }
