@@ -20,11 +20,13 @@ import (
 // (see doctables_darwin.go).
 
 // A wbNode is a workbook, a query, or a note saying the tree lists less
-// than the library holds (exactly one is set).
+// than the library holds (exactly one of the three is set). A note under
+// a workbook stands for it (noteOf) as a target: ⌘N, its context menu.
 type wbNode struct {
 	workbook *store.Workbook
 	query    *store.Query
 	note     *appkit.OutlineCell
+	noteOf   *store.Workbook
 }
 
 // maxTreeEntries is the most folder entries (of every kind, not only
@@ -298,7 +300,7 @@ func readLibrary(lib *store.Library) libraryListing {
 // the workbooks past the budget. It returns the listing's read error.
 func (p *WorkbooksPane) addListing(l libraryListing) error {
 	if l.truncated {
-		p.addNote(0, l.root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
+		p.addNote(0, nil, l.root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
 			"The library folder holds more than "+app.Count(store.MaxFolderEntries)+" entries; workbooks past them are not listed. "+
 				"Which ones are read follows the folder's order on disk, not their names.")
 	}
@@ -313,7 +315,7 @@ func (p *WorkbooksPane) addListing(l libraryListing) error {
 			title = "1 more workbook is not listed"
 		}
 
-		p.addNote(0, l.root+"\x00budget", title,
+		p.addNote(0, nil, l.root+"\x00budget", title,
 			"The Workbooks tree reads at most "+app.Count(maxTreeEntries)+" files across the workbook folders. "+
 				"Use Show Library in Finder to see the rest.")
 	}
@@ -346,7 +348,7 @@ func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
 	p.roots = append(p.roots, wid)
 
 	if wl.Truncated {
-		p.addNote(wid, w.Path+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" files of this folder are read",
+		p.addNote(wid, &w, w.Path+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" files of this folder are read",
 			"The folder holds more than "+app.Count(store.MaxFolderEntries)+" files; queries past them are not listed, "+
 				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
 				"Move queries into other workbooks to list them all.")
@@ -354,10 +356,11 @@ func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
 }
 
 // addNote adds a note row under parent (0: the root), after its other
-// rows. key gives the row a stable ID across rebuilds.
-func (p *WorkbooksPane) addNote(parent uint64, key, title, tip string) {
+// rows; of is the parent's workbook (nil at the root). key gives the row a
+// stable ID across rebuilds.
+func (p *WorkbooksPane) addNote(parent uint64, of *store.Workbook, key, title, tip string) {
 	id := p.id(key)
-	p.nodes[id] = wbNode{note: &appkit.OutlineCell{Title: title, Symbol: "exclamationmark.triangle", ToolTip: tip, Secondary: true}}
+	p.nodes[id] = wbNode{note: &appkit.OutlineCell{Title: title, Symbol: "exclamationmark.triangle", ToolTip: tip, Secondary: true}, noteOf: of}
 	p.notes[parent] = append(p.notes[parent], id)
 }
 
@@ -479,6 +482,10 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 		if n.query != nil {
 			return n.query.Workbook
 		}
+
+		if n.noteOf != nil {
+			return n.noteOf.Name
+		}
 	}
 
 	if q, ok := p.s.Workspace.CurrentQuery(); ok {
@@ -544,6 +551,9 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	}
 
 	n, ok := p.nodes[id]
+	if ok && n.noteOf != nil {
+		n = wbNode{workbook: n.noteOf} // a workbook's note acts for it
+	}
 
 	switch {
 	case ok && n.workbook != nil:

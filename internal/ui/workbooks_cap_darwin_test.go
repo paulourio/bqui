@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -93,10 +95,18 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 			p.Outline.Focus()
 			p.Outline.Select(id)
 			p.onSelect(id)
-			_ = p.SelectedWorkbook()
 			_ = p.RootTitles()
 			_ = p.Workbooks()
-			_ = p.menu(id)
+
+			// The note stands for its workbook: ⌘N creates the query
+			// there, and its menu is the workbook's.
+			if got := p.SelectedWorkbook(); got != "big" {
+				t.Errorf("with the note selected, the workbook is %q, want big", got)
+			}
+
+			if items := p.menu(id); !slices.ContainsFunc(items, func(m appkit.MenuItem) bool { return m.Title == "New Query" }) {
+				t.Errorf("the note's menu lacks the workbook's New Query: %d items", len(items))
+			}
 		})
 
 		if got := openQuery(t, s); got != before {
