@@ -99,8 +99,11 @@ func (s Styles) With(column string, st Style) (out Styles, dropped []string, err
 //	{"v":1,"columns":[{"name":"total","format":{"kind":"currency"},
 //	  "align":"right","background":{"kind":"percentiles"}}]}
 //
+// A TIMESTAMP column's format may name a zone: {"kind":"brdate",
+// "zone":"America/Sao_Paulo"}; "local" is the Mac's, and no zone is UTC.
 // Columns are oldest-set first. Unknown fields are ignored; an unknown
-// format, alignment or background drops that part of that column only.
+// format, zone, alignment or background drops that part of that column
+// only. The retired {"kind":"localtime"} reads as {"zone":"local"}.
 // Forward compatibility has a limit: a newer bqui's options that this
 // version does not know are dropped when it saves the record again, and a
 // newer kind it does not know resets that part of the column.
@@ -205,11 +208,9 @@ func (c savedColumn) style() (Style, []string) {
 	)
 
 	if c.Format != nil {
-		if _, ok := lookup(c.Format.Kind); ok {
-			st.Format = *c.Format
-		} else if c.Format.Kind != FormatDefault {
-			notes = append(notes, fmt.Sprintf("column %q: unknown format %q", c.Name, c.Format.Kind))
-		}
+		f, fn := c.format()
+		st.Format = f
+		notes = append(notes, fn...)
 	}
 
 	if knownAlign(c.Align) {
@@ -227,4 +228,36 @@ func (c savedColumn) style() (Style, []string) {
 	}
 
 	return st, notes
+}
+
+// legacyLocalTime is the saved name of the Local Time format, which
+// showed a TIMESTAMP in the Mac's zone; it reads as Default in ZoneLocal.
+const legacyLocalTime FormatKind = "localtime"
+
+// format reads the column's saved format: an unknown kind or zone drops
+// that part only.
+func (c savedColumn) format() (Format, []string) {
+	var (
+		f     Format
+		notes []string
+	)
+
+	switch _, ok := lookup(c.Format.Kind); {
+	case c.Format.Kind == legacyLocalTime:
+		f.Zone = ZoneLocal
+	case ok:
+		f.Kind = c.Format.Kind
+	case c.Format.Kind != FormatDefault:
+		notes = append(notes, fmt.Sprintf("column %q: unknown format %q", c.Name, c.Format.Kind))
+	}
+
+	switch {
+	case c.Format.Zone == ZoneUTC:
+	case knownZone(c.Format.Zone):
+		f.Zone = c.Format.Zone
+	default:
+		notes = append(notes, fmt.Sprintf("column %q: unknown time zone %q", c.Name, c.Format.Zone))
+	}
+
+	return f, notes
 }

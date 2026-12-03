@@ -6,6 +6,7 @@ import (
 	"time"
 	_ "time/tzdata" // the zones below, whatever the host has
 
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -33,12 +34,12 @@ func formatters(t testing.TB) (enUS, ptBR Formatter) {
 
 	sp := mustLocation(t, "America/Sao_Paulo")
 
-	enUS, err = NewFormatter(numfmt.EnUS, sp, "R$")
+	enUS, err = NewFormatter(numfmt.EnUS, datefmt.Style{}, sp, "R$")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	ptBR, err = NewFormatter(br, sp, "R$")
+	ptBR, err = NewFormatter(br, macPtBR(t), sp, "R$")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +53,6 @@ func TestFormatterFixedForms(t *testing.T) {
 	t.Parallel()
 
 	enUS, ptBR := formatters(t)
-	ts := time.Date(2024, 1, 2, 0, 4, 5, 0, time.UTC)
-
 	cases := []struct {
 		kind       FormatKind
 		typ        string
@@ -82,8 +81,6 @@ func TestFormatterFixedForms(t *testing.T) {
 		{kind: FormatYesNo, typ: results.TypeBool, v: false, en: "No", br: "No"},
 		{kind: FormatYesNo, typ: results.TypeInt64, v: int64(1), en: "Yes", br: "Yes"},
 		{kind: FormatYesNo, typ: results.TypeInt64, v: int64(0), en: "No", br: "No"},
-		{kind: FormatLocalTime, typ: results.TypeTimestamp, v: ts, en: "2024-01-01 21:04:05 -03", br: "2024-01-01 21:04:05 -03"},
-		{kind: FormatLocalTime, typ: results.TypeTimestamp, v: ts.Add(1500 * time.Microsecond), en: "2024-01-01 21:04:05.001500 -03", br: "2024-01-01 21:04:05.001500 -03"},
 		{kind: FormatDuration, typ: results.TypeInt64, v: int64(3723000), en: "1h 02m 03s", br: "1h 02m 03s"},
 		{kind: FormatDuration, typ: results.TypeFloat64, v: 4250.0, en: "4.25s", br: "4,25s"},
 		// BIGNUMERIC with 38 decimals.
@@ -132,14 +129,21 @@ func TestFormatterRaw(t *testing.T) {
 		{FormatNumber, results.TypeNumeric, "not a number"},
 		{FormatYesNo, results.TypeBool, int64(1)},
 		{FormatYesNo, results.TypeInt64, true},
-		{FormatLocalTime, results.TypeTimestamp, "2024-01-02"},
+		{FormatDate, results.TypeTimestamp, "2024-01-02"},
+		{FormatDate, results.TypeDatetime, "2024-13-01T00:00:00"},
+		{FormatMonth, results.TypeDate, "yesterday"},
+		{FormatSeconds, results.TypeTime, "14:07:09" + string(make([]byte, results.MaxCivilBytes))},
 		// Formats that do not suit the column's type.
 		{FormatNumber, results.TypeString, "12"},
 		{FormatRatio, results.TypeInt64, int64(12)},
 		{FormatRatio2, results.TypeInt64, int64(12)},
 		{FormatRatio4, results.TypeInt64, int64(12)},
 		{FormatRatioFull, results.TypeInt64, int64(12)},
-		{FormatLocalTime, results.TypeDatetime, time.Now()},
+		{FormatDate, results.TypeDatetime, time.Now()},
+		{FormatDate, results.TypeDate, "2024-03-05"},
+		{FormatRelative, results.TypeDatetime, "2024-03-05T14:07:09"},
+		{FormatBrazilian, results.TypeTime, "14:07:09"},
+		{FormatSeconds, results.TypeString, "2024-03-05 14:07:09"},
 		{FormatYesNo, results.TypeString, "true"},
 		{"sparkline", results.TypeInt64, int64(1)},
 		// numfmt's own bounds: a NUMERIC string over MaxDecimalBytes.
@@ -153,10 +157,12 @@ func TestFormatterRaw(t *testing.T) {
 	}
 }
 
-func TestFormatterLocalTimeDST(t *testing.T) {
+// TestFormatterLocalZoneDST shows a TIMESTAMP in the Mac's zone across
+// both daylight-saving changes.
+func TestFormatterLocalZoneDST(t *testing.T) {
 	t.Parallel()
 
-	fm, err := NewFormatter(numfmt.EnUS, mustLocation(t, "America/New_York"), DefaultCurrencySymbol)
+	fm, err := NewFormatter(numfmt.EnUS, datefmt.Style{}, mustLocation(t, "America/New_York"), DefaultCurrencySymbol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +175,7 @@ func TestFormatterLocalTimeDST(t *testing.T) {
 	}
 
 	for in, want := range cases {
-		if got, ok := fm.Text(Format{Kind: FormatLocalTime}, results.TypeTimestamp, in); !ok || got != want {
+		if got, ok := fm.Text(Format{Zone: ZoneLocal}, results.TypeTimestamp, in); !ok || got != want {
 			t.Errorf("%v: got %q, want %q", in, got, want)
 		}
 	}
@@ -178,7 +184,7 @@ func TestFormatterLocalTimeDST(t *testing.T) {
 func TestNewFormatterFallback(t *testing.T) {
 	t.Parallel()
 
-	fm, err := NewFormatter(numfmt.Locale{}, nil, DefaultCurrencySymbol)
+	fm, err := NewFormatter(numfmt.Locale{}, datefmt.Style{}, nil, DefaultCurrencySymbol)
 	if err == nil {
 		t.Fatal("invalid locale accepted")
 	}
@@ -207,7 +213,7 @@ func TestFormatterCurrencySymbol(t *testing.T) {
 		{"R $", "$1,234.50", "Currency ($)", true},
 		{"$$$$$$$$$$$$$$$$$", "$1,234.50", "Currency ($)", true}, // 17 bytes, over numfmt.MaxSymbolBytes
 	} {
-		fm, err := NewFormatter(numfmt.EnUS, time.UTC, c.symbol)
+		fm, err := NewFormatter(numfmt.EnUS, datefmt.Style{}, time.UTC, c.symbol)
 		if (err != nil) != c.refused {
 			t.Errorf("%q: error %v, refused %v", c.symbol, err, c.refused)
 		}
@@ -232,8 +238,17 @@ func TestFormatterCurrencySymbol(t *testing.T) {
 		t.Errorf("zero Formatter: %q, %v", got, ok)
 	}
 
-	if _, ok := zero.Text(Format{Kind: FormatLocalTime}, results.TypeTimestamp, time.Unix(0, 0)); !ok {
-		t.Error("zero Formatter: no Local Time")
+	if _, ok := zero.Text(Format{Zone: ZoneLocal}, results.TypeTimestamp, time.Unix(0, 0)); !ok {
+		t.Error("zero Formatter: no local zone")
+	}
+
+	// It has no America/Sao_Paulo: such a column shows the raw UTC text.
+	if got, ok := zero.Text(Format{Zone: ZoneSaoPaulo}, results.TypeTimestamp, time.Unix(0, 0)); ok {
+		t.Errorf("zero Formatter: São Paulo gave %q", got)
+	}
+
+	if got, ok := zero.Text(Format{Kind: FormatMacDate}, results.TypeTimestamp, time.Unix(0, 0)); !ok || got != "Jan 1, 1970" {
+		t.Errorf("zero Formatter: Mac Style (Date) gave %q, %v; want the en-US style", got, ok)
 	}
 }
 
@@ -241,20 +256,26 @@ func BenchmarkFormatterText(b *testing.B) {
 	enUS, ptBR := formatters(b)
 	ts := time.Date(2024, 1, 2, 0, 4, 5, 123000, time.UTC)
 	cases := []struct {
-		kind FormatKind
+		name string
+		f    Format
 		typ  string
 		v    any
 	}{
-		{FormatBytes, results.TypeInt64, int64(1572864)},
-		{FormatCurrency, results.TypeNumeric, "-1234567.891"},
-		{FormatQuantity, results.TypeFloat64, 1234.56},
-		{FormatPercent, results.TypeFloat64, 0.125},
-		{FormatSI, results.TypeInt64, int64(1234567)},
-		{FormatNumber, results.TypeFloat64, 1234.5678},
-		{FormatRatio, results.TypeFloat64, 0.123456},
-		{FormatYesNo, results.TypeBool, true},
-		{FormatLocalTime, results.TypeTimestamp, ts},
-		{FormatDuration, results.TypeInt64, int64(3723000)},
+		{"bytes", Format{Kind: FormatBytes}, results.TypeInt64, int64(1572864)},
+		{"currency", Format{Kind: FormatCurrency}, results.TypeNumeric, "-1234567.891"},
+		{"quantity", Format{Kind: FormatQuantity}, results.TypeFloat64, 1234.56},
+		{"percent", Format{Kind: FormatPercent}, results.TypeFloat64, 0.125},
+		{"si", Format{Kind: FormatSI}, results.TypeInt64, int64(1234567)},
+		{"number", Format{Kind: FormatNumber}, results.TypeFloat64, 1234.5678},
+		{"ratio", Format{Kind: FormatRatio}, results.TypeFloat64, 0.123456},
+		{"yesno", Format{Kind: FormatYesNo}, results.TypeBool, true},
+		{"duration", Format{Kind: FormatDuration}, results.TypeInt64, int64(3723000)},
+		{"local", Format{Zone: ZoneLocal}, results.TypeTimestamp, ts},
+		{"seconds", Format{Kind: FormatSeconds, Zone: ZoneSaoPaulo}, results.TypeTimestamp, ts},
+		{"macstyle", Format{Kind: FormatMacStyle}, results.TypeTimestamp, ts},
+		{"brextended", Format{Kind: FormatBRExtended}, results.TypeDatetime, "2024-03-05T14:07:09.250000"},
+		{"brdate", Format{Kind: FormatBRDate}, results.TypeDate, "2024-03-05"},
+		{"relative", Format{Kind: FormatRelative}, results.TypeTimestamp, ts},
 	}
 
 	for _, c := range cases {
@@ -262,11 +283,11 @@ func BenchmarkFormatterText(b *testing.B) {
 			name string
 			fm   Formatter
 		}{{"en_US", enUS}, {"pt_BR", ptBR}} {
-			b.Run(string(c.kind)+"/"+side.name, func(b *testing.B) {
+			b.Run(c.name+"/"+side.name, func(b *testing.B) {
 				b.ReportAllocs()
 
 				for b.Loop() {
-					if _, ok := side.fm.Text(Format{Kind: c.kind}, c.typ, c.v); !ok {
+					if _, ok := side.fm.Text(c.f, c.typ, c.v); !ok {
 						b.Fatal("not formatted")
 					}
 				}
@@ -285,6 +306,7 @@ func BenchmarkFormatCell(b *testing.B) {
 		{"numeric", results.TypeNumeric, "-1234567.891"},
 		{"float64", results.TypeFloat64, 1234.5678},
 		{"timestamp", results.TypeTimestamp, time.Date(2024, 1, 2, 0, 4, 5, 123000, time.UTC)},
+		{"datetime", results.TypeDatetime, "2024-03-05T14:07:09.250000"},
 	}
 
 	for _, c := range cases {

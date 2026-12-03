@@ -181,7 +181,7 @@ func TestPicksNewKeys(t *testing.T) {
 		t.Fatalf("unknown values: %+v, %v", p, err)
 	}
 
-	for _, f := range []colstyle.FormatKind{colstyle.FormatYesNo, colstyle.FormatLocalTime, "sparkline"} {
+	for _, f := range []colstyle.FormatKind{colstyle.FormatYesNo, colstyle.FormatSeconds, "sparkline"} {
 		if err := (Picks{Format: f}).Validate(); err == nil {
 			t.Errorf("format %q validated", f)
 		}
