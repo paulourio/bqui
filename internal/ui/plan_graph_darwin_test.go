@@ -187,3 +187,51 @@ func TestGraphShrinkAtFarEdge(t *testing.T) {
 		}
 	})
 }
+
+// slotPlan is a chain of stages 0, 1, … with the given slot times.
+func slotPlan(t *testing.T, slots ...int64) *plan.Plan {
+	t.Helper()
+
+	stages := make([]*bigquery.ExplainQueryStage, len(slots))
+	for i, ms := range slots {
+		stages[i] = &bigquery.ExplainQueryStage{Id: int64(i), Name: "S", SlotMs: ms}
+		if i > 0 {
+			stages[i].InputStages = []int64{int64(i - 1)}
+		}
+	}
+
+	pl := plan.FromJob(&bigquery.Job{Statistics: &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{QueryPlan: stages}}})
+	if pl == nil {
+		t.Fatal("no plan")
+	}
+
+	return pl
+}
+
+// TestGraphNewPlanFreshInks shows a plan, then another whose stages
+// reuse its IDs (BigQuery numbers every job's stages from 0, and a
+// running job's plan is replaced on each poll) with other slot times:
+// the graph draws the new shares, not the inks kept for the old plan.
+func TestGraphNewPlanFreshInks(t *testing.T) {
+	hot, idle := slotPlan(t, 9000, 30, 5), slotPlan(t, 5, 30, 9000)
+
+	onMain(t, func() {
+		g := newGraphPane(nil, nil, nil)
+		keepView(g.View)
+
+		var before, after, want colorscale.RGB
+
+		g.SetPlan(hot)
+		appkit.DrawAs(g.Canvas, func() { before, _, _, _ = g.NodeInks(0) })
+
+		g.SetPlan(idle)
+		appkit.DrawAs(g.Canvas, func() {
+			after, _, _, _ = g.NodeInks(0)
+			want = g.palette().node(slotShare(5, 9000)).Fill
+		})
+
+		if after != want || after == before {
+			t.Errorf("stage 0 after the new plan: fill %v, want %v (the old plan's was %v)", after, want, before)
+		}
+	})
+}
