@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -208,6 +209,7 @@ func New(opts Options) (*Bridge, error) {
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("bqpls panic: %v", r)
+				b.log.Error("bqpls panicked", "panic", r, "stack", string(debug.Stack()))
 			}
 
 			_ = sw.Close()

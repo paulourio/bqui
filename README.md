@@ -54,6 +54,27 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 bqui also reads `[ui]` keys from the bqlang user file: editor options, the spill limit and
 how many query snapshots to keep. [docs/settings.md](docs/settings.md) lists them.
 
+## Logs and crash reports
+
+bqui writes `~/Library/Logs/bqui/bqui.log` at Debug level. Each launch opens with a `bqui
+started` line that names the build: version, commit (`+dirty` for uncommitted changes), the
+commit's time, Go version and platform. Each line carries its time stamp
+and source line, and a stack or other multi-line value follows its line as a tab-indented
+block. The file rotates at 5 MiB, during a run as well as at launch, and keeps 3 older files.
+
+A terminal that started bqui shows warnings and errors only, with the time of day and a line
+count in place of each stack. The terminal never slows the app: when it stops reading, bqui
+drops records for it and later prints how many it dropped. The file keeps them all.
+
+An app started from Finder has its stderr on `/dev/null`. bqui points that descriptor at
+`bqui.log`, so an uncaught Objective-C exception (name, reason and native stack) and the Go
+runtime's fatal errors land in the log.
+
+A Go crash also writes its full trace to `crash.log`, below a first line that names the build,
+so a report sent on its own still says which build crashed. The next launch renames that file
+to `crash-<time>.log`, keeps the 5 newest, and logs "the previous run crashed" with the
+report's first line and the build that crashed.
+
 ## Verbose log
 
 When bqui freezes or loads slowly, launch one instance in verbose mode:
@@ -62,9 +83,8 @@ When bqui freezes or loads slowly, launch one instance in verbose mode:
 open -n --env BQUI_LOG=debug /Applications/bqui.app
 ```
 
-The file `bqui.log` then also records:
+A terminal then shows every level, and the file `bqui.log` also records:
 
-- Each launch step and its time since start.
 - Each network connection: dial time, the first reply, a warning when a reply is still
   missing after 5 seconds, and connections closed without one. Through an HTTP proxy, the
   log names the target host and says whether the proxy or the server is not answering.

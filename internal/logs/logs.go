@@ -1,24 +1,25 @@
-// Package logs sets up bqui's log file and crash output under
-// ~/Library/Logs/bqui, with simple size-based rotation.
+// Package logs sets up bqui's log under ~/Library/Logs/bqui: a detailed
+// file with size-based rotation, a quiet terminal, and crash reports.
 package logs
 
 import (
+	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"time"
 )
 
 const (
-	logName   = "bqui.log"
-	crashName = "crash.log"
-	maxSize   = 5 << 20 // rotate bqui.log beyond this
-	keep      = 3       // bqui.log.1 .. bqui.log.3
-	dirPerm   = 0o750
-	filePerm  = 0o600
+	logName  = "bqui.log"
+	maxSize  = 5 << 20 // rotate bqui.log beyond this
+	keep     = 3       // bqui.log.1 .. bqui.log.3
+	dirPerm  = 0o750
+	filePerm = 0o600
+
+	// termDrain bounds how long closing waits for the terminal.
+	termDrain = 200 * time.Millisecond
 )
 
 // DefaultDir is ~/Library/Logs/bqui.
@@ -31,68 +32,99 @@ func DefaultDir() (string, error) {
 	return filepath.Join(home, "Library", "Logs", "bqui"), nil
 }
 
-// Setup rotates and opens dir/bqui.log, makes it the default slog
-// destination (also echoed to stderr when that is a terminal), sends Go
-// crash reports to dir/crash.log, and, when stderr is not a terminal (the
-// app was launched from Finder), redirects os.Stderr into the log so
-// diagnostics are kept. Records below level are dropped (slog.LevelDebug
-// in verbose mode). Call the returned func on exit.
-func Setup(dir string, level slog.Level) (closeFn func(), err error) {
-	if err = os.MkdirAll(dir, dirPerm); err != nil {
+// Setup makes dir/bqui.log the default slog destination and returns the
+// func that closes it (call it on exit).
+//
+//   - The file takes every record from Debug up, with its source line.
+//     Multi-line values, such as stacks, follow their line as an
+//     indented block. It rotates at 5 MiB, during the run too, and
+//     keeps 3 older files.
+//   - The terminal, when stderr goes somewhere, shows warnings and
+//     errors only (everything in verbose mode), with a short time
+//     stamp and a line count in place of multi-line values. It never
+//     blocks the caller: a terminal that stops reading loses records,
+//     not time.
+//   - When stderr goes nowhere (/dev/null: launched from Finder), fd 2
+//     is pointed at the log, so what native code and the Go runtime
+//     write there is kept.
+//   - Go crash output goes to dir/crash.log, after a first line that
+//     names the build. A report the previous run left there moves to
+//     crash-<time>.log (the newest 5 are kept) and is announced in the
+//     log with the build that crashed.
+func Setup(dir string, opts Options) (closeFn func(), err error) {
+	return setup(dir, opts, os.Stderr)
+}
+
+// Options are what the log records about this run.
+type Options struct {
+	// Verbose shows every level on the terminal too.
+	Verbose bool
+	// Build describes the binary (see Build); it goes on the first
+	// record and at the top of crash.log.
+	Build []slog.Attr
+}
+
+func setup(dir string, opts Options, stderr *os.File) (func(), error) {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return func() {}, fmt.Errorf("logs: %w", err)
 	}
 
-	path := filepath.Join(dir, logName)
-	rotate(path)
+	discarded := stderrDiscarded(stderr)
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, filePerm)
+	var reopened func(*os.File)
+	if discarded {
+		reopened = sendFd2
+	}
+
+	file, err := openRotating(filepath.Join(dir, logName), maxSize, keep, reopened)
 	if err != nil {
-		return func() {}, fmt.Errorf("logs: %w", err)
+		return func() {}, err
 	}
 
-	var out io.Writer = f
-	if terminal(os.Stderr) {
-		out = io.MultiWriter(f, os.Stderr)
-	} else {
-		os.Stderr = f
+	sinks := []sink{{out: file, level: slog.LevelDebug, blocks: true}}
+
+	var term *queuedWriter
+
+	if !discarded {
+		term = newQueuedWriter(stderr, queueLines)
+		sinks = append(sinks, sink{out: term, level: termLevel(opts.Verbose), terse: true, elsewhere: " in " + logName})
 	}
 
-	logger := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level}))
+	h := newHandler(sinks...)
+	logger := slog.New(h)
 	slog.SetDefault(logger)
-	logger.Info("bqui started", "pid", os.Getpid(), "time", time.Now().Format(time.RFC3339))
 
-	crash, err := os.OpenFile(filepath.Join(dir, crashName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, filePerm)
-	if err == nil {
-		_ = debug.SetCrashOutput(crash, debug.CrashOptions{})
+	started := append([]slog.Attr{slog.Int("pid", os.Getpid()), slog.Bool("verbose", opts.Verbose)}, opts.Build...)
+	logger.LogAttrs(context.Background(), slog.LevelInfo, "bqui started", started...)
+
+	if c, err := archiveCrash(dir); err != nil {
+		logger.Warn("reading the last crash report", "err", err)
+	} else if c.File != "" {
+		logger.Error("the previous run crashed", "report", c.File, "first_line", c.Summary, "build", c.Build)
+	}
+
+	if err := catchCrashes(dir, crashHeader(opts.Build, os.Getpid(), time.Now())); err != nil {
+		logger.Warn("crash reports will not be kept", "err", err)
 	}
 
 	return func() {
 		logger.Info("bqui exiting")
 
-		_ = f.Close()
+		fileState := h.sinks[0].state
+		fileState.mu.Lock()
+		_ = file.Close()
+		fileState.mu.Unlock()
 
-		if crash != nil {
-			_ = crash.Close()
+		if term != nil {
+			term.Close(termDrain)
 		}
 	}, nil
 }
 
-// rotate shifts bqui.log → .1 → .2 … when it grew past maxSize.
-func rotate(path string) {
-	info, err := os.Stat(path)
-	if err != nil || info.Size() < maxSize {
-		return
+func termLevel(verbose bool) slog.Level {
+	if verbose {
+		return slog.LevelDebug
 	}
 
-	for i := keep - 1; i >= 1; i-- {
-		_ = os.Rename(fmt.Sprintf("%s.%d", path, i), fmt.Sprintf("%s.%d", path, i+1))
-	}
-
-	_ = os.Rename(path, path+".1")
-}
-
-func terminal(f *os.File) bool {
-	info, err := f.Stat()
-
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return slog.LevelWarn
 }

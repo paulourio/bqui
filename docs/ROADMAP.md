@@ -567,6 +567,7 @@ What had shipped, and where it differed from the plan below:
   - Go crash output goes to `crash.log` through `debug.SetCrashOutput`.
   - When launched from Finder, stderr is redirected into the log.
   - The logs close on terminate.
+  - Reworked 2026-12-03 (README "Logs and crash reports"): the file takes Debug and up with source lines and stacks as blocks, and it rotates during the run. The terminal shows Warn and up (everything with `--verbose`) through a queue that drops records instead of blocking. A Finder launch's fd 2 (`/dev/null`; the old check took it for a terminal, so nothing was redirected) now points at the log, which catches uncaught Objective-C exceptions. Crash reports are archived and announced at the next launch, and the bqpls panic recovery logs its stack. The first record and the top of `crash.log` name the build (linker version, or the module version of a `go install` build, plus the stamped commit).
 - **Packaging:**
   - `make release-arm64` writes `dist/bqui-<version>-darwin-arm64.zip`. Executable modes are kept, and Go's linker ad-hoc signs the darwin/arm64 binary.
   - `CFBundleVersion` is numeric: a tag, or `0.0.0` for development builds, with the full `git describe` in `BQUIBuild`.
