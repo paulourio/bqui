@@ -147,6 +147,10 @@ func main() {
 		fatal(err)
 	}
 
+	if *smokeDir != "" {
+		smoke.Fake, _ = backends.queries.(*app.FakeBackend)
+	}
+
 	if *profile && *smokeDir != "" && *smokeRestore == "" {
 		profileStorage(&backends)
 	}
