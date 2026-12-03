@@ -112,9 +112,12 @@ func statusBarFlow(s *ui.Shell) statusBarResult {
 		r.ErrCleared = !s.Results.Banner.Visible()
 
 		s.Bar.Post(app.NewStatus(app.StatusInfo, strings.Repeat("A long status bar message. ", 15)))
+		// A long run status beside it: the run segment must fit too.
+		s.Bar.SetRun("Running… 12 s · 3/5 stages · slot 45 s · bquxjob_"+strings.Repeat("5e1c2b3a", 8), app.RunRunning)
 		layoutWindow(s.Window)
 		r.LayoutErrs = checkStatusBar(s)
 		r.Tracking = checkTrackingSeparators(s)
+		s.Bar.SetRun("", app.RunDone)
 	})
 
 	r.Toggled, r.Restored, r.ToggleDetail = toggleSidePanes(s)
@@ -278,6 +281,19 @@ func checkStatusBar(s *ui.Shell) []string {
 
 	if m.Origin.X+m.Size.Width > trail.Origin.X+0.5 || m.Origin.X < bar.Origin.X || trail.Origin.X+trail.Size.Width > bar.Origin.X+bar.Size.Width+0.5 {
 		errs = append(errs, fmt.Sprintf("message %+v and segments %+v overlap or leave the bar %+v", m, trail, bar))
+	}
+
+	if run := s.Bar.RunView(); appkit.IsVisible(run) {
+		rf, cost := appkit.ViewFrameIn(run, objc.Nil), appkit.ViewFrameIn(s.Bar.CostView(), objc.Nil)
+
+		switch {
+		case rf.Size.Width < 40:
+			errs = append(errs, fmt.Sprintf("run segment %+v squeezed out", rf))
+		case rf.Origin.Y < bar.Origin.Y-0.5 || rf.Origin.Y+rf.Size.Height > bar.Origin.Y+bar.Size.Height+0.5:
+			errs = append(errs, fmt.Sprintf("run segment %+v taller than the bar %+v", rf, bar))
+		case rf.Origin.X < m.Origin.X+m.Size.Width-0.5 || rf.Origin.X+rf.Size.Width > cost.Origin.X+0.5:
+			errs = append(errs, fmt.Sprintf("run segment %+v overlaps the message %+v or the estimate %+v", rf, m, cost))
+		}
 	}
 
 	return errs

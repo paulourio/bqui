@@ -30,7 +30,9 @@ const (
 	statusButtonImageLeading int64 = 2
 	// statusButtonImageOnly is NSImageOnly (1).
 	statusButtonImageOnly int64 = 1
-	billingTip                  = "Billing project and location of the next run. Choose another project here; set the location in Settings."
+	// progressStyleSpinning is NSProgressIndicatorStyleSpinning (1).
+	progressStyleSpinning uint64 = 1
+	billingTip                   = "Billing project and location of the next run. Choose another project here; set the location in Settings."
 )
 
 // StatusBar is the strip along the bottom of the window: an app message
@@ -44,6 +46,14 @@ type StatusBar struct {
 	cost     objc.ID
 	billing  objc.ID // pull-down: billing project and location
 	height   objc.ID // the bar's height constraint
+
+	// The active run: a spinner and the Results pane's status text,
+	// shown only while the run is going (SetRun). RunClicked runs when
+	// the text is clicked.
+	run        objc.ID // stack of runSpinner and runButton
+	runSpinner objc.ID
+	runButton  objc.ID
+	RunClicked func()
 
 	line app.StatusLine
 	stop func() bool // stops the expiry timer (nil: none armed)
@@ -95,6 +105,9 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	objc.Msg(b.trailing, "setSpacing:", statusBarSpacing)
 	objc.Msg(b.trailing, "setDetachesHiddenViews:", true)
 	appkit.UseAutoLayout(b.trailing)
+
+	b.newRunSegment()
+	b.AddSegment(b.run)
 
 	// The estimate truncates last: it gives way after the message.
 	b.cost = appkit.Label("—", statusFontSize)
@@ -296,6 +309,76 @@ func (b *StatusBar) SetCost(d app.CostDisplay) {
 		objc.Msg(b.cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 		appkit.SetAccessibilityLabel(b.cost, "Cost estimate")
 	}
+}
+
+// newRunSegment builds the active run's segment, hidden until SetRun
+// shows a run.
+func (b *StatusBar) newRunSegment() {
+	b.runSpinner = objc.Msg(objc.Msg(objc.Cls("NSProgressIndicator"), "alloc"), "initWithFrame:", appkit.MakeRect(0, 0, 0, 0))
+	objc.Msg(b.runSpinner, "autorelease")
+	objc.Msg(b.runSpinner, "setStyle:", progressStyleSpinning)
+	objc.Msg(b.runSpinner, "setControlSize:", controlSizeSmall)
+	objc.Msg(b.runSpinner, "setIndeterminate:", true)
+	objc.Msg(b.runSpinner, "setDisplayedWhenStopped:", false)
+	appkit.UseAutoLayout(b.runSpinner)
+
+	side := math.Ceil(appkit.UISize(statusFontSize))
+	appkit.Activate(
+		appkit.EqualConst(appkit.Anchor(b.runSpinner, "widthAnchor"), side),
+		appkit.EqualConst(appkit.Anchor(b.runSpinner, "heightAnchor"), side),
+	)
+
+	b.runButton = newStatusButton("", "", "Query status", func() {
+		if b.RunClicked != nil {
+			b.RunClicked()
+		}
+	})
+	objc.Msg(objc.Msg(b.runButton, "cell"), "setLineBreakMode:", lineBreakTruncatingTail)
+	// A long status gives way after the message, before the estimate.
+	appkit.SetCompressionResistance(b.runButton, appkit.OrientHorizontal, appkit.PriorityDefaultLow+1)
+	appkit.UseAutoLayout(b.runButton)
+
+	b.run = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(b.runSpinner, b.runButton))
+	objc.Msg(b.run, "setSpacing:", 4.0)
+	appkit.SetHidden(b.run, true)
+}
+
+// SetRun shows the shown run's status text while the run is going
+// (running or loading its rows) and hides the segment otherwise. The text
+// is the Results pane's (ResultsPane.onStatus), so the bar, Results and
+// JSON say the same.
+func (b *StatusBar) SetRun(text string, st app.RunState) {
+	going := text != "" && (st == app.RunRunning || st == app.RunFetching)
+
+	if going {
+		objc.Msg(b.runButton, "setTitle:", objc.String(text))
+		objc.Msg(b.runButton, "setToolTip:", objc.String(text+"\nClick to show the results."))
+	}
+
+	if going == !objc.Send[bool](b.run, "isHidden") {
+		return
+	}
+
+	appkit.SetHidden(b.run, !going)
+
+	if going {
+		objc.Msg(b.runSpinner, "startAnimation:", objc.Nil)
+	} else {
+		objc.Msg(b.runSpinner, "stopAnimation:", objc.Nil)
+	}
+}
+
+// RunView returns the active run's segment (checks).
+func (b *StatusBar) RunView() objc.ID { return b.run }
+
+// RunText returns the active run's text, "" while the segment is hidden
+// (checks).
+func (b *StatusBar) RunText() string {
+	if objc.Send[bool](b.run, "isHidden") {
+		return ""
+	}
+
+	return objc.GoString(objc.Msg(b.runButton, "title"))
 }
 
 // newStatusButton creates a borderless small NSButton for a clickable status
