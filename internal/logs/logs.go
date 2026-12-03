@@ -32,11 +32,12 @@ func DefaultDir() (string, error) {
 }
 
 // Setup rotates and opens dir/bqui.log, makes it the default slog
-// destination (also echoed to stderr when that is a terminal), sends Go
-// crash reports to dir/crash.log, and, when stderr is not a terminal (the
-// app was launched from Finder), redirects os.Stderr into the log so
-// diagnostics are kept. Records below level are dropped (slog.LevelDebug
-// in verbose mode). Call the returned func on exit.
+// destination (also echoed to stderr when stderr goes somewhere), and
+// sends Go crash reports to dir/crash.log. When stderr goes nowhere
+// (/dev/null: the app was launched from Finder), fd 2 is pointed at the
+// log, so what native code and the Go runtime write there is kept.
+// Records below level are dropped (slog.LevelDebug in verbose mode).
+// Call the returned func on exit.
 func Setup(dir string, level slog.Level) (closeFn func(), err error) {
 	if err = os.MkdirAll(dir, dirPerm); err != nil {
 		return func() {}, fmt.Errorf("logs: %w", err)
@@ -51,10 +52,10 @@ func Setup(dir string, level slog.Level) (closeFn func(), err error) {
 	}
 
 	var out io.Writer = f
-	if terminal(os.Stderr) {
-		out = io.MultiWriter(f, os.Stderr)
+	if stderrDiscarded(os.Stderr) {
+		sendFd2(f)
 	} else {
-		os.Stderr = f
+		out = io.MultiWriter(f, os.Stderr)
 	}
 
 	logger := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level}))
@@ -89,10 +90,4 @@ func rotate(path string) {
 	}
 
 	_ = os.Rename(path, path+".1")
-}
-
-func terminal(f *os.File) bool {
-	info, err := f.Stat()
-
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
