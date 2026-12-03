@@ -530,6 +530,10 @@ func (p *ResultsPane) setStatus() {
 			text += fmt.Sprintf(" · %d/%d stages", s.StagesDone, s.Stages)
 		}
 
+		if s.SlotMs > 0 {
+			text += " · " + p.slotText(s.SlotMs)
+		}
+
 		if s.Job != nil {
 			text += " · " + s.Job.JobID
 		}
@@ -625,12 +629,22 @@ func (p *ResultsPane) doneText() string {
 		}
 	}
 
-	// Slot time and its cost are two parts: "3.2 slot-s", "<$0.01".
-	for _, u := range p.pricing.JobUsage(s.SlotMs) {
-		parts = append(parts, noBreak(u))
+	if s.SlotMs > 0 {
+		parts = append(parts, p.slotText(s.SlotMs))
 	}
 
 	parts = append(parts, seconds(s.Elapsed))
+
+	return strings.Join(parts, " · ")
+}
+
+// slotText is a job's slot time so far, with its cost as a second part
+// when the slot-hour price is set: "3.2 slot-s · <$0.01".
+func (p *ResultsPane) slotText(slotMs int64) string {
+	parts := p.pricing.JobUsage(slotMs)
+	for i, u := range parts {
+		parts[i] = noBreak(u)
+	}
 
 	return strings.Join(parts, " · ")
 }

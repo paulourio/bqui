@@ -10,6 +10,60 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// While the shown run is going, the status bar shows the Results pane's
+// status text, slot time included once the job reports it, and a click on
+// it shows Results; once the run is done the segment hides.
+func TestRunStatusInStatusBar(t *testing.T) {
+	s, _, _ := newPanesShell(t, &app.FakeBackend{})
+
+	var r *app.Run
+
+	onMain(t, func() {
+		if got := s.Bar.RunText(); got != "" || !objc.Send[bool](s.Bar.RunView(), "isHidden") {
+			t.Errorf("control: status bar run text %q before a run", got)
+		}
+
+		s.RunSQL("SELECT order_id FROM orders LIMIT 100")
+		r = s.Results.Current()
+
+		if got, res := s.Bar.RunText(), s.Results.StatusText(); !strings.HasPrefix(got, "Running…") || got != res {
+			t.Errorf("running: status bar %q, Results %q", got, res)
+		}
+	})
+
+	var bar, res, json string
+
+	// The fake job reports slot time after its first stage, while running.
+	waitMain(t, "slot time in the running status", func() bool {
+		snap, _ := s.Results.Snapshot()
+		bar, res, json = s.Bar.RunText(), s.Results.StatusText(), s.JSON.StatusText()
+
+		return snap.State == app.RunRunning && snap.SlotMs > 0
+	})
+
+	if !strings.HasPrefix(bar, "Running…") || !strings.Contains(bar, app.SlotSecondUnit) || bar != res || bar != json {
+		t.Errorf("running with slot time: status bar %q, Results %q, JSON %q", bar, res, json)
+	}
+
+	onMain(t, func() {
+		s.SelectTab(TabHistory)
+		s.Bar.RunClicked()
+
+		if got := s.tabs.Selected(); got != TabResults {
+			t.Errorf("a click on the run status left tab %d, want Results", got)
+		}
+	})
+
+	waitDone(t, r)
+	waitMain(t, "done", func() bool { snap, _ := s.Results.Snapshot(); return snap.State == app.RunDone })
+
+	onMain(t, func() {
+		if got := s.Bar.RunText(); got != "" || !objc.Send[bool](s.Bar.RunView(), "isHidden") {
+			t.Errorf("done: status bar run text %q", got)
+		}
+	})
+}
+
 // While a run has no rows, Results and JSON both center its status; once
 // it is done, JSON shows the rows alone and Results its status line.
 func TestRunStatusInResultsAndJSON(t *testing.T) {

@@ -122,6 +122,13 @@ func (s *Shell) ToggleContent() {
 	s.setPaneCollapsed(contentItem, collapse)
 }
 
+// showResultsTab shows the Results tab, and the editor and results when
+// they are collapsed (the status bar's run segment).
+func (s *Shell) showResultsTab() {
+	s.setPaneCollapsed(contentItem, false)
+	s.SelectTab(TabResults)
+}
+
 // keepContentShown shows the editor and results again when they are
 // collapsed while the inspector is too, so the window is never left
 // with the sidebar alone or nothing (the inspector was toggled off).

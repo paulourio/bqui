@@ -305,6 +305,14 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		},
 	})
 	s.Results.SetPricing(a.usage.Pricing())
+
+	// The status bar says what Results and JSON say about the shown run.
+	toJSON := s.Results.onStatus
+	s.Results.onStatus = func(text string, st app.RunState) {
+		toJSON(text, st)
+		s.Bar.SetRun(text, st)
+	}
+	s.Bar.RunClicked = s.showResultsTab
 	s.Job.SetPricing(a.usage.Pricing())
 	s.Results.Explain = s.explainRun
 	s.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { s.Inspector.ShowRow(f, row, i, path) }
