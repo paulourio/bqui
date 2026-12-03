@@ -119,11 +119,17 @@ func (p *ExplorerPane) ToggleStar(info app.ObjectInfo) {
 }
 
 // SetStarredOnly shows only starred datasets (saved across launches) and
-// loads the projects that hold them.
+// loads the projects that hold them. Turning it off shows the tree as it
+// was, as clearing a filter does.
 func (p *ExplorerPane) SetStarredOnly(on bool) {
+	was := p.Model.StarredOnly()
 	p.s.settings.StarredOnly = on
 	p.s.saveSettings()
 	p.Model.SetStarredOnly(on)
+
+	if was && !on && !p.filter {
+		p.restoreExpansion()
+	}
 
 	symbol := "star"
 	if on {

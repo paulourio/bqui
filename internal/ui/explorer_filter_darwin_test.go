@@ -146,3 +146,29 @@ func TestExplorerFilterRestoresExpansion(t *testing.T) {
 
 	onMain(t, func() { p.SetFilter("") })
 }
+
+// Starred only hides rows as a filter does; turning it off shows the tree
+// as it was.
+func TestExplorerStarredOnlyRestoresExpansion(t *testing.T) {
+	s := newReleaseShell(t)
+	f := openExplorerFixture(t, s)
+	p := s.Explorer
+
+	before := viewOf(t, s, f)
+
+	onMain(t, func() {
+		info, _ := p.Model.Info(f.samples)
+		p.ToggleStar(info)
+		p.SetStarredOnly(true)
+	})
+
+	if on := viewOf(t, s, f); on.rows >= before.rows {
+		t.Fatalf("starred only shows %d rows, want fewer than %d", on.rows, before.rows)
+	}
+
+	onMain(t, func() { p.SetStarredOnly(false) })
+
+	if after := viewOf(t, s, f); !sameView(after, before) {
+		t.Errorf("after starred only: %+v, want %+v", after, before)
+	}
+}
