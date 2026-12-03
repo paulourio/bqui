@@ -1949,7 +1949,7 @@ A Chart bottom tab after JSON draws a query's results natively with `appkit.NewC
   - An installer (a `.dmg` or `.pkg`) for giving bqui to other people. It ships `THIRD_PARTY_NOTICES.md` and the full license texts (Monaco's LICENSE and ThirdPartyNotices, the Fira Code OFL, and the Go modules' licenses, collected at release time) next to the app, since the binary no longer carries them (decided 2026-11-29).
   - Update checks against Gitea releases.
 - **Extras:**
-  - A lineage view.
+  - A lineage view. The static part, a Lineage bottom tab drawn from the SQL alone, is planned in [lineage.md](lineage.md) (2026-12-03). Lineage from job history (`INFORMATION_SCHEMA.JOBS` or `jobs.list`, on request and over a short window) stays open.
   - A charts tab: **done**, merged in `3e25a0c` (see "Charts tab (planned 2026-11-29, merged in `3e25a0c`)" above). Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
 
 ## Critical files
