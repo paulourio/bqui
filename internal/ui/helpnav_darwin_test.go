@@ -10,7 +10,33 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/help"
+	"github.com/paulourio/bqui/internal/objc"
 )
+
+// TestLastWindowClosesHelpAndSettings: closing the last editor window
+// closes Help and Settings too, so no window is left on a closed shell.
+func TestLastWindowClosesHelpAndSettings(t *testing.T) {
+	s, _, _ := newPanesShell(t, &app.FakeBackend{})
+
+	onMain(t, func() {
+		s.ShowHelp(help.KeyboardShortcuts)
+		s.ShowPreferences()
+
+		if w, _ := s.HelpWindow(); w == objc.Nil || s.PreferencesWindow() == objc.Nil {
+			t.Fatal("control: Help or Settings did not open")
+		}
+
+		objc.Msg(s.Window, "close")
+
+		if w, _ := s.HelpWindow(); w != objc.Nil {
+			t.Error("the Help window stayed open after the last editor window closed")
+		}
+
+		if s.PreferencesWindow() != objc.Nil {
+			t.Error("the Settings window stayed open after the last editor window closed")
+		}
+	})
+}
 
 // TestHelpWindowStaysHome checks that the Help view never leaves the
 // bundled pages: loads of a web page, a file (what a drop does) and

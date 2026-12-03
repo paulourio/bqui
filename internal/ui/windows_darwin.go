@@ -131,9 +131,10 @@ func (s *Shell) shouldClose() bool {
 // closed for good (Close); the last one stays as it is for the quit.
 func (s *Shell) willClose() {
 	if !s.closing {
-		// The last editor window: its results windows go first, so no
-		// window is left and the app quits as before.
+		// The last editor window: its results windows, Help and Settings
+		// go first, so no window is left and the app quits as before.
 		s.closeResultsWindows()
+		s.closeAppWindows()
 
 		return
 	}

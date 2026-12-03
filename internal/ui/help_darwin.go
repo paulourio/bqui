@@ -173,6 +173,20 @@ func (s *Shell) HelpWindow() (objc.ID, []string) {
 	return s.help.window, append([]string(nil), s.help.served...)
 }
 
+// closeAppWindows closes the Help and Settings windows when the last
+// editor window closes: the app quits once no window is left, and their
+// menus would otherwise act on a closed editor window. Settings closes
+// without asking about unsaved TOML edits, as quitting does.
+func (a *App) closeAppWindows() {
+	if a.help != nil && a.help.window != objc.Nil {
+		objc.Msg(a.help.window, "close")
+	}
+
+	if a.prefs != nil && a.prefs.window != objc.Nil {
+		objc.Msg(a.prefs.window, "close")
+	}
+}
+
 // CloseHelp closes the Help window, if open (smoke checks).
 func (s *Shell) CloseHelp() {
 	if s.help != nil && s.help.window != objc.Nil {
