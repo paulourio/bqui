@@ -37,7 +37,7 @@ type windowsResult struct {
 	Cycles                    int
 	GoroutinesBefore          int
 	GoroutinesAfter           int
-	WebBefore, WebAfter       [2]int
+	WebBefore, WebAfter       webkit.OwnerCounts
 	TargetsBefore             int
 	TargetsAfter              int
 	RegistriesBefore          []appkit.RegistryStat
@@ -159,7 +159,7 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 
 	onMain(func() {
 		r.TargetsBefore = objc.TargetCount()
-		r.WebBefore[0], r.WebBefore[1] = webkit.Owners()
+		r.WebBefore = webkit.Owners()
 		r.RegistriesBefore = appkit.RegistryStats()
 		r.StoresBefore = s.CatalogStores()
 	})
@@ -191,7 +191,7 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 
 	onMain(func() {
 		r.TargetsAfter = objc.TargetCount()
-		r.WebAfter[0], r.WebAfter[1] = webkit.Owners()
+		r.WebAfter = webkit.Owners()
 		r.RegistriesAfter = appkit.RegistryStats()
 		r.StoresAfter = s.CatalogStores()
 	})

@@ -493,7 +493,7 @@ func (s *Shell) onProjectPicked(popup objc.ID) {
 }
 
 func (s *Shell) menus() []appkit.Menu {
-	cmd, shift, ctrl, opt := appkit.ModCommand, appkit.ModShift, appkit.ModControl, appkit.ModOption
+	cmd, shift, opt := appkit.ModCommand, appkit.ModShift, appkit.ModOption
 
 	return []appkit.Menu{
 		{Role: appkit.MenuApp, Title: AppName, Items: []appkit.MenuItem{
@@ -520,7 +520,6 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
 			{Title: "Save Job SQL to Workbook", Symbol: "tray.and.arrow.down", ID: "bqui.saveJobToWorkbook", Run: func() { s.SaveJobDocToWorkbook() }},
 			{Title: "New Workbook", Symbol: "folder.badge.plus", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
-			{Title: "Show Workbooks", Symbol: "books.vertical", ID: "bqui.showWorkbooks", Run: func() { s.SelectSidebar(SidebarWorkbooks) }},
 			{},
 			{Title: "Close Window", Symbol: "xmark.square", Action: "performClose:", Key: "w"},
 		}},
@@ -546,22 +545,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Command Palette…", Symbol: "command", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }, Enabled: s.EditorFocused},
 		}},
-		{Title: "View", Items: []appkit.MenuItem{
-			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
-			{Title: "Toggle Inspector", Symbol: "sidebar.right", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
-			{Title: "Toggle Editor and Results", Symbol: "rectangle.center.inset.filled", ID: "bqui.toggleContent", Key: "e", Mods: cmd | ctrl, Run: s.ToggleContent},
-			{},
-			{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
-			{Title: "Zoom Out", Symbol: "minus.magnifyingglass", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},
-			{Title: "Actual Size", Symbol: "1.magnifyingglass", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
-			{},
-			{Title: "History", Symbol: "clock.arrow.circlepath", ID: "bqui.showHistory", Run: s.ShowHistory},
-			{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
-			{},
-			s.themeMenu(),
-			{},
-			{Title: "Enter Full Screen", Symbol: "arrow.up.left.and.arrow.down.right", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
-		}},
+		s.viewMenu(),
 		{Title: "Query", Items: []appkit.MenuItem{
 			{Title: "Run", Symbol: "play.fill", ID: "bqui.run", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
 			{Title: "Run Statement at Cursor", Symbol: "text.line.first.and.arrowtriangle.forward", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
@@ -573,11 +557,12 @@ func (s *Shell) menus() []appkit.Menu {
 			s.composeAgentMenu(),
 			{},
 			{Title: "Format", Symbol: "text.alignleft", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
-			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},
-			{Title: "Go to Definition", Symbol: "arrow.right.circle", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }},
+			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }, Enabled: s.fixAllEnabled},
+			// The action works at the cursor, so only while the editor has focus.
+			{Title: "Go to Definition", Symbol: "arrow.right.circle", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }, Enabled: s.EditorFocused},
 			{},
 			{Title: "BigQuery Session Mode", Symbol: "link", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
-			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession},
+			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession, Enabled: s.sessionOn},
 			{},
 			s.resultsExportMenu(),
 		}},
@@ -587,9 +572,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Bring All to Front", Symbol: "square.stack.3d.up", Action: "arrangeInFront:"},
 		}},
-		{Role: appkit.MenuHelp, Title: "Help", Items: []appkit.MenuItem{
-			{Title: AppName + " Help", Symbol: "questionmark.circle", Run: func() { s.status("Help is not written yet.") }},
-		}},
+		s.helpMenu(),
 	}
 }
 

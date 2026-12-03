@@ -49,7 +49,6 @@ var Commands = []Command{
 	{"bqui.saveAs", "Save As…"},
 	{"bqui.saveJobToWorkbook", "Save Job SQL to Workbook"},
 	{"bqui.newWorkbook", "New Workbook"},
-	{"bqui.showWorkbooks", "Show Workbooks"},
 	{"bqui.openQuery1", "Open Query 1"},
 	{"bqui.openQuery2", "Open Query 2"},
 	{"bqui.openQuery3", "Open Query 3"},
@@ -61,10 +60,22 @@ var Commands = []Command{
 	{"bqui.openQuery9", "Open Query 9"},
 	{"bqui.insertReference", "Insert Reference"},
 	{"bqui.copyReference", "Copy SQL Reference"},
+	{"bqui.toggleContent", "Show/Hide Editor and Results"},
+	{"bqui.showExplorer", "Explorer"},
+	{"bqui.showWorkbooks", "Workbooks"},
+	{"bqui.showResults", "Results"},
+	{"bqui.showJSON", "JSON"},
+	{"bqui.showChart", "Chart"},
+	{"bqui.showExecutionDetails", "Execution Details"},
+	{"bqui.showExecutionGraph", "Execution Graph"},
+	{"bqui.showJobInfo", "Job Info"},
+	{"bqui.showHistory", "History"},
+	{"bqui.inspectorSchema", "Schema"},
+	{"bqui.inspectorDetails", "Details"},
+	{"bqui.inspectorPreview", "Preview"},
 	{"bqui.zoomIn", "Zoom In"},
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},
-	{"bqui.showHistory", "History"},
 	{"bqui.refreshAllMetadata", "Refresh All Table Metadata"},
 	{"bqui.run", "Run"},
 	{"bqui.runStatement", "Run Statement at Cursor"},
@@ -75,6 +86,9 @@ var Commands = []Command{
 	{"bqui.goToDefinition", "Go to Definition"},
 	{"bqui.toggleSession", "BigQuery Session Mode"},
 	{"bqui.endSession", "End Session"},
+	{"bqui.help", "bqui Help"},
+	{"bqui.helpKeyboardShortcuts", "Keyboard Shortcuts"},
+	{"bqui.helpSettings", "Settings Reference"},
 }
 
 // defaultKeys are bqui's default bindings, as keybindings.json entries.
@@ -91,7 +105,21 @@ var defaultKeys = []struct {
 	{"cmd+s", "bqui.save", false},
 	{"cmd+shift+s", "bqui.saveAs", false},
 	{"cmd+shift+n", "bqui.newWorkbook", false},
+	// The sidebar, bottom pane and inspector tabs, numbered by position
+	// as in Xcode; ⌘1 to ⌘9 stay with the query slots.
+	{"cmd+alt+0", "bqui.showExplorer", false},
 	{"cmd+alt+1", "bqui.showWorkbooks", false},
+	{"ctrl+cmd+1", "bqui.showResults", false},
+	{"ctrl+cmd+2", "bqui.showJSON", false},
+	{"ctrl+cmd+3", "bqui.showChart", false},
+	{"ctrl+cmd+4", "bqui.showExecutionDetails", false},
+	{"ctrl+cmd+5", "bqui.showExecutionGraph", false},
+	{"ctrl+cmd+6", "bqui.showJobInfo", false},
+	{"cmd+y", "bqui.showHistory", false},
+	{"ctrl+cmd+7", "bqui.showHistory", false},
+	{"ctrl+alt+cmd+1", "bqui.inspectorSchema", false},
+	{"ctrl+alt+cmd+2", "bqui.inspectorDetails", false},
+	{"ctrl+alt+cmd+3", "bqui.inspectorPreview", false},
 	// ⌘1 to ⌘9 open the first nine queries of the open query's workbook.
 	{"cmd+1", "bqui.openQuery1", false},
 	{"cmd+2", "bqui.openQuery2", false},
@@ -103,6 +131,7 @@ var defaultKeys = []struct {
 	{"cmd+8", "bqui.openQuery8", false},
 	{"cmd+9", "bqui.openQuery9", false},
 	{"cmd+i", "bqui.insertReference", false},
+	{"ctrl+cmd+e", "bqui.toggleContent", false},
 	// ⌘+ is ⇧⌘= on most layouts and a key of its own on others; plain
 	// ⌘= zooms in too, as in other Mac apps.
 	{"cmd++", "bqui.zoomIn", false},
@@ -110,12 +139,13 @@ var defaultKeys = []struct {
 	{"cmd+shift++", "bqui.zoomIn", false},
 	{"cmd+-", "bqui.zoomOut", false},
 	{"cmd+0", "bqui.actualSize", false},
-	{"cmd+y", "bqui.showHistory", false},
 	{"cmd+enter", "bqui.run", false},
 	{"cmd+shift+enter", "bqui.runStatement", false},
 	// In a text field ⌘. cancels editing (cancelOperation:), like Escape.
 	{"cmd+.", "bqui.stop", true},
 	{"cmd+shift+f", "bqui.format", false},
+	// Monaco's own key for the same action, so the editor loses nothing.
+	{"f12", "bqui.goToDefinition", false},
 	// ⌘I is Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C); ⌘J is Join
 	// Lines in many editors. Monaco binds ⇧⌘I only on Linux.
 	{"cmd+shift+i", "bqui.compose", false},
@@ -574,7 +604,7 @@ func capWarnings(w []string) []string {
 func KeybindingsTemplate() string {
 	var b strings.Builder
 
-	b.WriteString(`// bqui keyboard shortcuts (docs/keybindings.md has the details).
+	b.WriteString(`// bqui keyboard shortcuts (Help > Keyboard Shortcuts has the details).
 //
 // Add entries to the array at the end, in VS Code's format:
 //   {"key": "cmd+r", "command": "bqui.run"}
@@ -602,7 +632,7 @@ func KeybindingsTemplate() string {
 			}
 		}
 
-		line := fmt.Sprintf("//   %-24s %s", c.ID, strings.Join(keys, ", "))
+		line := fmt.Sprintf("//   %-28s %s", c.ID, strings.Join(keys, ", "))
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
 	}
 

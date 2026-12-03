@@ -935,7 +935,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	waitMain(loadTimeout, func() bool { return len(s.Runs.Runs()) != r.FileRuns })
 	onMain(func() { r.OtherFileRuns = len(s.Runs.Runs()) })
 
-	// View ▸ History (⌘Y) shows the History tab: Runs, My jobs and
+	// View ▸ Bottom Pane ▸ History (⌘Y) shows the History tab: Runs, My jobs and
 	// Project jobs. The Runs scope lists the open query's runs.
 	_, _, count, _ := s.History.HeaderViews()
 	countIs := func() bool {
@@ -1264,11 +1264,19 @@ type definitionResult struct {
 func definitionFlow(s *ui.Shell) definitionResult {
 	var r definitionResult
 
+	// The first jump calls the action, the second presses F12, the
+	// command's default key.
+	viaKey := false
 	jump := func(sql string, character int, want string) string {
 		onMain(func() {
 			s.Editor.SetTextAt(sql, 0, character)
 			s.Editor.Focus()
-			s.Editor.GoToDefinition()
+
+			if viaKey {
+				sendKey(s, keyF12, nsFunctionKey)
+			} else {
+				s.Editor.GoToDefinition()
+			}
 		})
 		waitMain(loadTimeout, func() bool { return s.Inspector.Current().Name == want && s.Inspector.TableLoaded() })
 
@@ -1290,6 +1298,7 @@ func definitionFlow(s *ui.Shell) definitionResult {
 	})
 
 	// dataset.table after JOIN resolves in the billing project.
+	viaKey = true
 	r.Partial = jump("SELECT 1 FROM x JOIN analytics.users AS u ON TRUE", 30, "users")
 
 	lookups, opens := s.Editor.ObjectRequests()
@@ -1302,7 +1311,7 @@ func definitionFlow(s *ui.Shell) definitionResult {
 func definitionChecks(rep *Report, r definitionResult) {
 	rep.check("definition-full", strings.HasSuffix(r.Full, "samples.natality") && r.FullSeg == 0 && r.SelectedName == "natality",
 		"inspector %q (tab %d), explorer selected %q; %s", r.Full, r.FullSeg, r.SelectedName, r.Error)
-	rep.check("definition-partial", r.Partial == app.FakeProject+".analytics.users", "inspector %q", r.Partial)
+	rep.check("definition-partial", r.Partial == app.FakeProject+".analytics.users", "inspector %q after F12", r.Partial)
 }
 
 func inspectChecks(rep *Report, r inspectResult) {
@@ -1353,7 +1362,7 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 		"session %q, after second run %q, ended %v", r.SessionID, r.SessionAfter, r.SessionEnded)
 	rep.check("workbook-runs", r.FileRuns == 2 && r.RunsTab == "Runs (2)" && r.OtherFileRuns > 2,
 		"runs of reports/Untitled-1 %d (tab %q); smoke query %d", r.FileRuns, r.RunsTab, r.OtherFileRuns)
-	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ History selected tab %d", r.HistoryTab)
+	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ Bottom Pane ▸ History selected tab %d", r.HistoryTab)
 	rep.check("history-scopes", len(r.HistoryScopes) == 3 && strings.HasPrefix(r.HistoryScopes[0], "Runs") &&
 		slices.Equal(r.HistoryScopes[1:], []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
 	rep.check("history-runs-scope", r.HistoryRunsShown && r.HistoryRunsListed == r.OtherFileRuns &&

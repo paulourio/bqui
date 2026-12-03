@@ -109,8 +109,14 @@ func (s *Shell) busy() bool {
 // runs again, decided. The last window closes at once: closing it quits,
 // and the quit path saves the window as it is.
 func (s *Shell) shouldClose() bool {
-	if s.closing || len(s.windows) <= 1 {
+	if s.closing {
 		return true
+	}
+
+	if len(s.windows) <= 1 {
+		// The last window quits the app and closes Settings: unsaved
+		// TOML edits ask first, and Cancel keeps the window.
+		return s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
 	}
 
 	if s.busy() && appkit.Confirm("Stop the running query and close the window?",
@@ -131,9 +137,10 @@ func (s *Shell) shouldClose() bool {
 // closed for good (Close); the last one stays as it is for the quit.
 func (s *Shell) willClose() {
 	if !s.closing {
-		// The last editor window: its results windows go first, so no
-		// window is left and the app quits as before.
+		// The last editor window: its results windows, Help and Settings
+		// go first, so no window is left and the app quits as before.
 		s.closeResultsWindows()
+		s.closeAppWindows()
 
 		return
 	}

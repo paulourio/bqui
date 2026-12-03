@@ -17,7 +17,7 @@ import (
 // its EditorPane, its Bridge and its WebKit handlers to go, so a closed
 // window returns its bqls memory. Each failure names what stayed.
 func TestClosedProbeWindowIsCollected(t *testing.T) {
-	scheme0, message0 := webkit.Owners()
+	owners0 := webkit.Owners()
 
 	var p *ProbeWindow
 
@@ -49,21 +49,21 @@ func TestClosedProbeWindowIsCollected(t *testing.T) {
 	// WebKit tears the page down asynchronously, on the main thread.
 	deadline := time.Now().Add(editorTestTimeout)
 
-	var scheme, message int
+	var owners webkit.OwnerCounts
 
 	for time.Now().Before(deadline) {
 		runtime.GC()
-		onMain(t, func() { scheme, message = webkit.Owners() })
+		onMain(t, func() { owners = webkit.Owners() })
 
-		if pane.Value() == nil && bridge.Value() == nil && scheme == scheme0 && message == message0 {
+		if pane.Value() == nil && bridge.Value() == nil && owners == owners0 {
 			return
 		}
 
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	t.Errorf("after closing: EditorPane collected %v, Bridge collected %v, scheme handlers %d (was %d), message handlers %d (was %d)",
-		pane.Value() == nil, bridge.Value() == nil, scheme, scheme0, message, message0)
+	t.Errorf("after closing: EditorPane collected %v, Bridge collected %v, WebKit owners %+v (was %+v)",
+		pane.Value() == nil, bridge.Value() == nil, owners, owners0)
 }
 
 // editorTestTimeout bounds Monaco's start in the VM (no GPU) and the

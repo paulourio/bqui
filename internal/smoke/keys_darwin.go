@@ -22,10 +22,13 @@ const nsShiftKey = 1 << 17
 var layoutKeyCodes map[string]uint16
 
 // keyCodeFor returns the key code that types ch (lowercased) on the current
-// keyboard layout; Return is fixed.
+// keyboard layout; Return and F12 are fixed.
 func keyCodeFor(ch string) (uint16, bool) {
-	if ch == "\r" {
+	switch ch {
+	case "\r":
 		return kVKReturn, true
+	case keyF12:
+		return kVKF12, true
 	}
 
 	if layoutKeyCodes == nil {
@@ -48,7 +51,11 @@ func keyCodeFor(ch string) (uint16, bool) {
 
 const (
 	kVKReturn  = 36
+	kVKF12     = 111
 	maxKeyCode = 128
+	// keyF12 is F12's characters; its events carry nsFunctionKey.
+	keyF12        = "\uF70F"
+	nsFunctionKey = 1 << 23
 )
 
 // sendKey sends a key press (down and up) to the main window through NSApp,
@@ -241,7 +248,11 @@ func keysFlow(s *ui.Shell) keysResult {
 
 	onMain(func() {
 		for _, mi := range [][2]string{
-			{"File", "New Query"}, {"Edit", "Insert Reference"}, {"Query", "Stop"}, {"Query", "Run"},
+			{"File", "New Query"},
+			{"Edit", "Insert Reference"},
+			{"Query", "Stop"},
+			{"Query", "Run"},
+			{"View", "Hide Editor and Results"},
 		} {
 			r.Menus[mi[0]+" ▸ "+mi[1]] = menuKey(s, mi[0], mi[1])
 		}
@@ -418,6 +429,7 @@ func keysSave(s *ui.Shell, r *keysResult) {
 func keysChecks(rep *Report, r keysResult) {
 	want := map[string]string{
 		"File ▸ New Query": "⌘t", "Edit ▸ Insert Reference": "⌘i", "Query ▸ Stop": "⌘.", "Query ▸ Run": "⌘↩",
+		"View ▸ Hide Editor and Results": "⌃⌘e",
 	}
 	menus := true
 

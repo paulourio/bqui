@@ -223,7 +223,7 @@ func toolbarToggles(s *ui.Shell) []toggleSeen {
 	return out
 }
 
-// viewMenuToggleTitles updates the menu holding Toggle Inspector (only that
+// viewMenuToggleTitles updates the menu holding Show/Hide Inspector (only that
 // menu: the Edit menu's validation is not part of this check) and returns
 // its sidebar and inspector items' titles by action. Main thread.
 func viewMenuToggleTitles(s *ui.Shell) map[string]string {

@@ -43,6 +43,7 @@ type App struct {
 	compose   *compose.Service     // the Compose agents every window's boxes share
 	themeErrs []error
 	prefs     *prefsWindow
+	help      *helpWindow // the Help window, while open
 	keys      keyState
 	warned    map[string]bool        // configuration warnings already logged
 	fonts     appFonts               // the user file's font families, resolved

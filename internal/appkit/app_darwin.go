@@ -25,15 +25,19 @@ type AppDelegate struct {
 	// call reply exactly once (it may do so later, from the main thread)
 	// to let the quit continue. WillTerminate then runs.
 	ShouldTerminate func(reply func())
-	WillTerminate   func()
+	// CanTerminate, if set, runs first when the app is asked to quit;
+	// false cancels the quit (the user kept unsaved edits, say).
+	CanTerminate  func() bool
+	WillTerminate func()
 	// DidBecomeActive runs each time the app comes to the front.
 	DidBecomeActive func()
 }
 
 // NSApplicationTerminateReply values.
 const (
-	terminateNow   uint64 = 1
-	terminateLater uint64 = 2
+	terminateCancel uint64 = 0
+	terminateNow    uint64 = 1
+	terminateLater  uint64 = 2
 )
 
 var (
@@ -47,6 +51,10 @@ var (
 			}},
 			{Sel: "applicationShouldTerminate:", Fn: func(self objc.ID, _ objc.SEL, app objc.ID) uint64 {
 				d, ok := appDelegates.Get(self)
+				if ok && d.CanTerminate != nil && !d.CanTerminate() {
+					return terminateCancel
+				}
+
 				if !ok || d.ShouldTerminate == nil {
 					return terminateNow
 				}

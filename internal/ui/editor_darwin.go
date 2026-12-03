@@ -183,6 +183,7 @@ type EditorPane struct {
 	nextFlush     int
 	gutterErrors  int // lines with an error dot
 	syntaxErrors  int // error markers with code "syntax"
+	lintMarkers   int // other markers, at any severity (Fix All)
 	objectLookups int
 	objectOpens   int
 	appliedTheme  string
@@ -593,12 +594,13 @@ func (p *EditorPane) Diagnostics() (consoleErrors []string, bootError string) {
 	return append([]string(nil), p.consoleErrors...), p.bootError
 }
 
-// onGutter records how many lines carry an error dot and how many syntax
-// errors the document has.
+// onGutter records how many lines carry an error dot, how many syntax
+// errors the document has, and how many other markers.
 func (p *EditorPane) onGutter(params json.RawMessage) {
 	var g struct {
 		ErrorLines   int `json:"errorLines"`
 		SyntaxErrors int `json:"syntaxErrors"`
+		LintMarkers  int `json:"lintMarkers"`
 	}
 
 	if json.Unmarshal(params, &g) != nil {
@@ -609,6 +611,7 @@ func (p *EditorPane) onGutter(params json.RawMessage) {
 	p.gutterErrors = g.ErrorLines
 	had := p.syntaxErrors > 0
 	p.syntaxErrors = g.SyntaxErrors
+	p.lintMarkers = g.LintMarkers
 	p.mu.Unlock()
 
 	if has := g.SyntaxErrors > 0; has != had && p.opts.OnSyntax != nil {
@@ -623,6 +626,15 @@ func (p *EditorPane) SyntaxErrors() int {
 	defer p.mu.Unlock()
 
 	return p.syntaxErrors
+}
+
+// LintMarkers is the number of markers in the open document other than
+// syntax errors, at any severity: what Fix All may fix.
+func (p *EditorPane) LintMarkers() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.lintMarkers
 }
 
 // GutterErrors is the number of lines marked with an error dot (smoke checks).

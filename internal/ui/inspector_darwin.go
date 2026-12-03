@@ -146,8 +146,8 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	// Icon buttons have a fixed frame and highlight on hover, so they read
 	// as clickable.
 	p.copyButton = appkit.IconButton(copyIcon, copyIDTip, p.copyShown)
-	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query", p.QueryCurrent)
-	appkit.SetToolTip(p.queryButton, "Query (⌘-click: in a new query)")
+	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query in Current Query", p.QueryCurrent)
+	appkit.SetToolTip(p.queryButton, queryButtonTip)
 	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
 	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
 	// The title takes the row's spare width.
@@ -739,13 +739,14 @@ func (p *InspectorPane) layoutActions(query, insert bool) {
 }
 
 // QueryCurrent appends a SELECT of the shown object to the editor and
-// focuses it; a ⌘-click puts it in a new query instead.
+// focuses it; a ⌘-click puts it in a new query instead, as does any
+// click on a job's read-only SQL.
 func (p *InspectorPane) QueryCurrent() {
 	if p.s == nil {
 		return
 	}
 
-	if appkit.CommandClick() {
+	if appkit.CommandClick() || !p.s.queryInCurrentEnabled() {
 		p.s.QueryInNewQuery(p.current)
 
 		return
@@ -1255,7 +1256,7 @@ func (p *InspectorPane) ShowPreview(info app.ObjectInfo) {
 	p.Show(info)
 }
 
-// SelectSegment switches tabs as if clicked (smoke checks).
+// SelectSegment switches tabs as if clicked (View ▸ Inspector, smoke checks).
 func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
 	p.wantSeg = i

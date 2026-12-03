@@ -70,5 +70,6 @@ func (s *Shell) syncReadOnly() {
 	if ro != s.readOnly {
 		s.readOnly = ro
 		s.Editor.SetReadOnly(ro)
+		s.updateQueryTip()
 	}
 }

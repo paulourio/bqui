@@ -194,6 +194,8 @@ func main() {
 			// Quitting waits (briefly) for the editor's last keystrokes and
 			// view state, which the page sends debounced.
 			ShouldTerminate: bqui.PrepareQuit,
+			// Unsaved Settings TOML edits ask first; Cancel keeps the app.
+			CanTerminate: bqui.CanQuit,
 			WillTerminate: func() {
 				bqui.StopCompose()
 				_ = bqui.Flush()

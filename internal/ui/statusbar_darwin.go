@@ -339,8 +339,8 @@ func (b *StatusBar) AddSegment(v objc.ID) {
 
 // windowRoot puts the window's split views above the status bar, which
 // spans the whole window width. The outer split's controller becomes a
-// child of the window's content view controller, which forwards Toggle
-// Sidebar and Toggle Inspector to it from outside the split (the bar).
+// child of the window's content view controller, which forwards Show/Hide
+// Sidebar and Show/Hide Inspector to it from outside the split (the bar).
 func (s *Shell) windowRoot(split objc.ID) objc.ID {
 	root := appkit.NewView()
 	top := objc.Msg(split, "view")

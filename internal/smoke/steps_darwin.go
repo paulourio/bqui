@@ -55,7 +55,8 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("theme", quick, themeFlow, themeChecks),
 		flowStep("prefs", quick, prefsFlow, prefsChecks),
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
-		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks), // after a table shows in the inspector
+		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks),      // after a table shows in the inspector
+		flowStep("view-commands", quick, shellOnly(viewCommandsFlow), viewCommandsChecks), // after toolbar-toggles: a table in the inspector
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
 		flowStep("sql-details", quick, shellOnly(sqlDetailsFlow), sqlDetailsChecks),
