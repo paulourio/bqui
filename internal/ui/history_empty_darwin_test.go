@@ -29,8 +29,8 @@ func TestHistoryEmptyStates(t *testing.T) {
 	}
 
 	var (
-		loading      string
-		loadingShown bool
+		loading                   string
+		loadingShown, countHidden bool
 	)
 
 	// The first page's reply is posted to a later main-thread turn: read
@@ -39,16 +39,24 @@ func TestHistoryEmptyStates(t *testing.T) {
 		s.SelectTab(TabHistory)
 		p.SetScope(HistoryScopeMine)
 		loading, loadingShown = p.NoteText()
+		countHidden = hidden(p.count)
 	})
 
-	if loading != "Loading jobs…" || !loadingShown {
-		t.Errorf("while loading: note %q shown %v, want \"Loading jobs…\" shown", loading, loadingShown)
+	if loading != "Loading jobs…" || !loadingShown || !countHidden {
+		t.Errorf("while loading: note %q shown %v, count hidden %v; want \"Loading jobs…\" shown, count hidden",
+			loading, loadingShown, countHidden)
 	}
 
 	waitMain(t, "the first jobs page", func() bool { return len(p.Rows()) > 0 })
 
 	if text, shown := note(); shown {
 		t.Errorf("with rows: note %q shown, want hidden", text)
+	}
+
+	onMain(t, func() { countHidden = hidden(p.count) })
+
+	if countHidden {
+		t.Error("with rows: the header count is hidden")
 	}
 
 	// Every other reload path says loading too, not "no jobs": the

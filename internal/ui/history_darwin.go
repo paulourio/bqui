@@ -318,6 +318,9 @@ func (p *HistoryPane) updateNote() {
 	t := p.Model.EmptyNote(len(p.rows()), p.filter != "")
 	appkit.SetString(p.note, t)
 	appkit.SetHidden(p.note, t == "")
+	objc.Msg(p.note, "setToolTip:", objc.String(p.Model.EmptyNoteTip()))
+	// The note says it all: the header count would repeat it.
+	appkit.SetHidden(p.count, t != "" && p.jobsScope())
 }
 
 // writeJobsCount writes the jobs count, the loading state or the error.
