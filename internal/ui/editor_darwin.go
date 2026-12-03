@@ -174,6 +174,8 @@ type EditorPane struct {
 	editsSeq     int
 	editsPending map[int]func(editor.EditsApplied)
 
+	lastGoTo [2]int // the last GoTo's line and column (main thread; smoke checks)
+
 	mu            sync.Mutex
 	uri           string
 	changes       int
@@ -499,9 +501,13 @@ func (p *EditorPane) Focus() {
 // GoTo moves the cursor to a 1-based line and column, scrolls it into view
 // and focuses the editor.
 func (p *EditorPane) GoTo(line, column int) {
+	p.lastGoTo = [2]int{line, column}
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("reveal", map[string]int{"line": line, "column": column})
 }
+
+// LastGoTo is the position the last GoTo asked for (smoke checks).
+func (p *EditorPane) LastGoTo() (line, column int) { return p.lastGoTo[0], p.lastGoTo[1] }
 
 // WaitReady blocks until Monaco is loaded or timeout elapses.
 func (p *EditorPane) WaitReady(timeout time.Duration) bool {

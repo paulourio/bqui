@@ -41,7 +41,7 @@ func newLoaderRig(t *testing.T) *loaderRig {
 	r := &loaderRig{t: t, ui: make(chan func(), 64)}
 	r.result = lsp.DocumentTablesResult{Tables: []lsp.DocumentTableEntry{{Ref: "p.d.t", Role: "read"}}}
 
-	fetch := func(ctx context.Context, uri string) (lsp.DocumentTablesResult, error) {
+	fetch := func(ctx context.Context, uri string) (DocTablesReply, error) {
 		r.mu.Lock()
 		r.fetches = append(r.fetches, uri)
 		r.ctxs = append(r.ctxs, ctx)
@@ -52,17 +52,17 @@ func newLoaderRig(t *testing.T) *loaderRig {
 			select {
 			case <-block:
 			case <-ctx.Done():
-				return lsp.DocumentTablesResult{}, ctx.Err()
+				return DocTablesReply{}, ctx.Err()
 			}
 		}
 
 		if reply != nil {
 			if err := reply(uri); err != nil {
-				return lsp.DocumentTablesResult{}, err
+				return DocTablesReply{}, err
 			}
 		}
 
-		return res, nil
+		return DocTablesReply{Tables: res}, nil
 	}
 
 	after := func(_ time.Duration, fn func()) func() {
@@ -167,7 +167,7 @@ func TestDocTablesLoaderDebounce(t *testing.T) {
 		t.Fatalf("%d fetches for 10 triggers in one debounce", n)
 	}
 
-	if r.l.Status() != DocTablesReady || len(r.l.Result().Tables) != 1 {
+	if r.l.Status() != DocTablesReady || len(r.l.Result().Tables.Tables) != 1 {
 		t.Fatalf("status %v, result %+v", r.l.Status(), r.l.Result())
 	}
 }
@@ -225,7 +225,7 @@ func TestDocTablesLoaderSwitchCancels(t *testing.T) {
 
 	r.settle() // A's late reply lands and is dropped
 
-	if r.l.Status() != DocTablesWaiting || len(r.l.Result().Tables) != 0 || r.l.Err() != nil {
+	if r.l.Status() != DocTablesWaiting || len(r.l.Result().Tables.Tables) != 0 || r.l.Err() != nil {
 		t.Fatalf("after switch: %v %+v %v", r.l.Status(), r.l.Result(), r.l.Err())
 	}
 

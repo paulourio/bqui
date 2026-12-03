@@ -47,7 +47,7 @@ func tablesView(refs ...string) app.DocTablesView {
 }
 
 func TestDocTablesGroups(t *testing.T) {
-	for _, id := range []uint64{tablesDstID, tablesRefID} {
+	for _, id := range tableGroupIDs {
 		if a, b := objc.Number(id), objc.Number(id); id >= 1<<55 || a != b {
 			t.Errorf("group ID %d is not a stable tagged pointer", id)
 		}
@@ -61,12 +61,12 @@ func TestDocTablesGroups(t *testing.T) {
 		src := workbooksSource{p}
 
 		root := src.Children(0)
-		if !slices.Contains(root, tablesDstID) || !slices.Contains(root, tablesRefID) {
+		if !slices.Contains(root, tablesDstID) || !slices.Contains(root, tablesRefID) || !slices.Contains(root, tablesTmpID) {
 			t.Fatalf("root = %v", root)
 		}
 
 		for role, id := range tableGroupIDs {
-			if c := src.Cell(id); !c.Group || c.Title != [2]string{"Destination Tables", "Referenced Tables"}[role] {
+			if c := src.Cell(id); !c.Group || c.Title != [3]string{"Destination Tables", "Referenced Tables", "Temp Tables"}[role] {
 				t.Errorf("group cell %+v", c)
 			}
 		}
@@ -238,6 +238,107 @@ func TestDocTablesGroupFoldSaved(t *testing.T) {
 
 		if !p.TableGroupExpanded("reference") {
 			t.Error("reset kept the fold")
+		}
+	})
+}
+
+func TestTempTablesRows(t *testing.T) {
+	var (
+		s              *Shell
+		stage, result  uint64
+		shakespeareRef = "bigquery-public-data.samples.shakespeare"
+	)
+
+	onMain(t, func() {
+		s = newTablesShell(t)
+		isolateTables(s)
+	})
+	pumpMain(t) // reloads the shell posted before isolateTables
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	p := s.Workbooks
+
+	onMain(t, func() {
+		s.Inspector.Show(app.ObjectInfo{Kind: app.KindTable, Project: "bigquery-public-data", Dataset: "samples", Name: "shakespeare"})
+
+		v := tablesView(shakespeareRef)
+		v.Temps = app.DocTemps{
+			Tables: []app.DocTemp{{Name: "Stage", Statement: 0, Line: 3, Column: 5, Statements: []int{0}}},
+			Result: &app.TempRef{Statement: 2, Line: 9, Column: 1},
+		}
+		p.showTablesView(v)
+
+		if got := p.TableGroup("temp"); !slices.Equal(got, []string{"Stage", app.ResultTitle}) {
+			t.Fatalf("temp rows %q", got)
+		}
+
+		var ok, ok2 bool
+
+		stage, ok = p.TableRowID("temp", "stage")
+		result, ok2 = p.TableRowID("temp", app.ResultTitle)
+
+		if !ok || !ok2 || !p.TableGroupExpanded("temp") {
+			t.Fatalf("rows %v %v, expanded %v", ok, ok2, p.TableGroupExpanded("temp"))
+		}
+
+		if c := (workbooksSource{p}).Cell(stage); c.Title != "Stage" || c.Symbol != kindSymbol(app.KindTable) {
+			t.Errorf("stage cell %+v", c)
+		}
+
+		if got := menuTitles(p.TablesMenu(stage)); !slices.Equal(got, []string{"Preview", "Go to Statement", "Copy Name"}) {
+			t.Errorf("stage menu %q", got)
+		}
+
+		if got := menuTitles(p.TablesMenu(result)); !slices.Equal(got, []string{"Preview", "Go to Statement"}) {
+			t.Errorf("result menu %q", got)
+		}
+
+		if p.CopyRow(stage) != "Stage" || p.CopyRow(result) != "" {
+			t.Errorf("copy %q / %q", p.CopyRow(stage), p.CopyRow(result))
+		}
+	})
+
+	// Selecting a row sends the editor to its statement (on the next
+	// main-loop turn, as the outline posts selections); the inspector
+	// keeps its object.
+	for _, tc := range []struct {
+		row       *uint64
+		line, col int
+	}{{&stage, 3, 5}, {&result, 9, 1}} {
+		onMain(t, func() {
+			p.Outline.Focus()
+
+			if !p.Outline.Select(*tc.row) {
+				t.Errorf("row %d not selectable", *tc.row)
+			}
+		})
+
+		if !pumpUntil(t, func() bool {
+			l, c := s.Editor.LastGoTo()
+
+			return l == tc.line && c == tc.col
+		}) {
+			l, c := s.Editor.LastGoTo()
+			t.Errorf("row %d went to %d:%d, want %d:%d", *tc.row, l, c, tc.line, tc.col)
+		}
+	}
+
+	onMain(t, func() {
+		if got := s.Inspector.Current().FullID(); got != shakespeareRef {
+			t.Errorf("selecting a temp row inspected %q", got)
+		}
+
+		// ⌘-click on a temp row opens no query: the click selects it.
+		if p.tableCommandClick(stage) {
+			t.Error("⌘-click on a temp table opened a query")
+		}
+
+		// The group's fold is saved like the others'.
+		p.CollapseTableGroup("temp")
+
+		if got := p.collapsedTableGroups(); !slices.Equal(got, []string{"temp"}) {
+			t.Errorf("saved folds %q", got)
 		}
 	})
 }
