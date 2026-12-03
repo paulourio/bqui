@@ -198,6 +198,7 @@ func main() {
 			ShouldTerminate: bqui.PrepareQuit,
 			WillTerminate: func() {
 				bqui.StopCompose()
+				bqui.StopProjectList()
 				_ = bqui.Flush()
 				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)

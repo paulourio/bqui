@@ -275,7 +275,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 
 	switch info.Kind {
 	case app.KindProject:
-		items := slices.Concat(refresh, []appkit.MenuItem{{Title: "Use as Billing Project", Symbol: "creditcard", Run: func() { s.SetBillingProject(info.Project) }}})
+		items := slices.Concat(refresh, []appkit.MenuItem{{Title: "Use as Billing Project", Symbol: "creditcard", Run: func() { s.PickBillingProject(info.Project) }}})
 		if o.Pinned {
 			items = append(items,
 				appkit.MenuItem{Title: "Unpin Project", Symbol: "pin.slash", Run: func() { s.UnpinProject(info.Project) }},

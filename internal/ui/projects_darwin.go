@@ -79,8 +79,7 @@ func (s *Shell) projectMenuInput() app.ProjectMenuInput {
 		Choices:  s.ProjectChoices(),
 		Billing:  s.settings.BillingProject,
 		Location: s.settings.Prefs.Location,
-		Loading:  s.projectsLoading,
-		Err:      s.projectsErr,
+		Load:     s.projects.state,
 	}
 }
 

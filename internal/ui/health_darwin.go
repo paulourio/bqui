@@ -234,12 +234,7 @@ func healthRowStyle(st app.HealthState) healthStyle {
 // HealthSnapshot returns the current health of BigQuery, bqpls, Compose and
 // Autocomplete. Main thread only.
 func (a *App) HealthSnapshot() app.HealthSnapshot {
-	bqErr := a.projectsErr
-	if bqErr == nil {
-		bqErr = a.bqHealthErr
-	}
-
-	bqSvc := app.BigQueryHealth(a.opts.Live, a.projectsLoading, a.settings.BillingProject, bqErr)
+	bqSvc := app.BigQueryHealth(a.opts.Live, a.projects.state, a.settings.BillingProject, a.bqHealthErr)
 
 	bqplsState, bqplsDetail := a.aggregateBQPLSHealth()
 	bqplsSvc := app.BQPLSHealth(bqplsState, bqplsDetail)
@@ -359,11 +354,12 @@ func checkKiroHealth() (state, detail string) {
 }
 
 // RefreshHealth re-probes BigQuery (in live mode) and Autocomplete in the
-// background and updates every window's health indicator.
+// background and updates every window's health indicator. While the
+// project list waits between tries, it lists them again at once.
 func (a *App) RefreshHealth() {
 	a.probeAutocomplete()
 
-	if a.opts.Live && a.opts.Backend != nil && !a.projectsLoading {
+	if a.opts.Live && a.opts.Backend != nil && !a.projects.state.Running {
 		a.LoadProjects()
 	} else {
 		a.refreshAllHealth()
