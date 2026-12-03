@@ -250,9 +250,13 @@ func startLogging(smokeRun, verbose, fake bool) func() {
 
 	dir, err := logs.DefaultDir()
 	if err == nil {
-		if c, err := logs.Setup(dir, verbose); err == nil {
-			closeLogs = c
-		}
+		closeLogs, err = logs.Setup(dir, verbose)
+	}
+
+	if err != nil {
+		slog.Default().Warn("no log file", "err", err)
+	} else {
+		logFile = true
 	}
 
 	slog.Default().Info("bqui", "version", version, "fake", fake, "verbose", verbose)
@@ -260,6 +264,9 @@ func startLogging(smokeRun, verbose, fake bool) func() {
 
 	return closeLogs
 }
+
+// logFile is set once the log file is open: fatal errors go there too.
+var logFile bool
 
 // startVerbose turns on verbose mode's network log (before any client
 // exists) and returns the watchdog's stall hook, which samples the
@@ -441,14 +448,14 @@ func loadSettings(fake, smoke bool) (*store.Settings, string) {
 
 	path, err := store.DefaultPath()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bqui:", err)
+		slog.Default().Warn("settings path unavailable", "err", err)
 
 		return &store.Settings{PinnedProjects: []string{store.DefaultPinned}}, ""
 	}
 
 	s, err := store.LoadSettings(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bqui:", err)
+		slog.Default().Warn("settings unreadable, using defaults", "path", path, "err", err)
 
 		return &store.Settings{PinnedProjects: []string{store.DefaultPinned}}, ""
 	}
@@ -456,8 +463,15 @@ func loadSettings(fake, smoke bool) (*store.Settings, string) {
 	return s, path
 }
 
+// fatal reports err and exits. Without a log file (smoke and profile
+// runs, whose harness greps for it) it prints "bqui: <err>" on stderr.
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "bqui:", err)
+	if logFile {
+		slog.Default().Error("fatal", "err", err)
+	} else {
+		fmt.Fprintln(os.Stderr, "bqui:", err)
+	}
+
 	os.Exit(1)
 }
 
@@ -481,7 +495,7 @@ func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset boo
 	if restorePhase == smoke.RestoreMigrate && db != nil {
 		// Start from what bqui saved before layout version 2.
 		if err := smoke.SeedVersion1Layout(db, smokeAutosaveSuffix(restorePhase)); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui: seeding the version 1 layout:", err)
+			slog.Default().Warn("seeding the version 1 layout", "err", err)
 		}
 	}
 
@@ -489,14 +503,14 @@ func openLaunchState(db *store.DB, smokeRun bool, restorePhase string, reset boo
 
 	st, err := app.OpenState(app.StateOptions{DB: db, Skip: skip})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bqui: saved layout unavailable:", err)
+		slog.Default().Warn("saved layout unavailable", "err", err)
 
 		st, _ = app.OpenState(app.StateOptions{Skip: skip})
 	}
 
 	if reset {
 		if err := st.Reset(); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui: resetting the layout:", err)
+			slog.Default().Warn("resetting the layout", "err", err)
 		}
 	}
 
@@ -571,15 +585,15 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 	case !fake:
 		var err error
 		if dbPath, err = store.DefaultDBPath(); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui:", err)
+			slog.Default().Warn("database path unavailable", "err", err)
 		}
 
 		if queries, err = store.DefaultQueriesDir(); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui:", err)
+			slog.Default().Warn("queries folder unavailable", "err", err)
 		}
 
 		if libraries, err = store.DefaultLibrariesDir(); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui:", err)
+			slog.Default().Warn("libraries folder unavailable", "err", err)
 		}
 	default:
 		// Fake runs keep their own library, away from real queries.
@@ -595,7 +609,7 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 	if dbPath != "" {
 		var err error
 		if db, err = store.Open(dbPath); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui: local database unavailable, nothing will be restored:", err)
+			slog.Default().Warn("local database unavailable, nothing will be restored", "err", err)
 		}
 	}
 
@@ -606,7 +620,7 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 
 	w, err := app.OpenWorkspace(opts)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bqui: restoring the workspace failed:", err)
+		slog.Default().Warn("restoring the workspace failed", "err", err)
 
 		opts.DB = nil
 		w, _ = app.OpenWorkspace(opts)
@@ -683,14 +697,14 @@ func openLibrary(librariesDir, name, oldQueries string, importOld bool) *store.L
 
 	lib, err := store.OpenLibrary(librariesDir, name)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bqui: library:", err)
+		slog.Default().Warn("library unavailable", "name", name, "err", err)
 
 		return nil
 	}
 
 	if importOld && name == store.DefaultLibrary && oldQueries != "" {
 		if moved, err := lib.ImportQueries(oldQueries); err != nil {
-			fmt.Fprintln(os.Stderr, "bqui:", err)
+			slog.Default().Warn("importing saved queries", "from", oldQueries, "err", err)
 		} else if moved {
 			slog.Default().Info("imported saved queries", "from", oldQueries, "to", lib.Root)
 		}
