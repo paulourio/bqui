@@ -41,7 +41,9 @@ type FakeBackend struct {
 	Latency time.Duration
 	// StorageResults gives queries that read "orders_storage" a
 	// destination table in FakeStorageDataset, so their results load
-	// through the Storage Read path (FakeStorage serves them).
+	// through the Storage Read path when the runner has FakeStorage, and
+	// a server sort has a result table to read. Set it before use, or
+	// switch it with SetStorageResults.
 	StorageResults bool
 	// QueryHold, when set, keeps every query running until it is closed
 	// (or the query is cancelled), for tests that check a running state.
@@ -60,6 +62,23 @@ type FakeBackend struct {
 }
 
 var _ Backend = (*FakeBackend)(nil)
+
+// SetStorageResults switches StorageResults while queries may run on
+// other goroutines (a smoke flow turns it on for its own queries).
+func (f *FakeBackend) SetStorageResults(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.StorageResults = on
+}
+
+// storageResults reads StorageResults under the lock.
+func (f *FakeBackend) storageResults() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.StorageResults
+}
 
 func (f *FakeBackend) wait(ctx context.Context) error {
 	if f.Latency <= 0 {

@@ -55,7 +55,9 @@ const FakeDryRunBytes = 121 << 40 / 100
 // fakeTotal is what ResultPage needs of a finished job's results.
 type fakeTotal struct {
 	rows    int
-	refunds bool // silver totals negative (fakeRefunds)
+	refunds bool   // silver totals negative (fakeRefunds)
+	sortCol string // a server sort's column (fakeResort); "": the table's order
+	desc    bool   // sortCol descending
 }
 
 // fakeQueryError is the error BigQuery would report for sql in the fake's
@@ -176,7 +178,7 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	}
 
 	if m := fakeResort.FindStringSubmatch(sql); m != nil {
-		return f.resortResult(res, m)
+		return f.resortResult(res, m, req.SkipJobRows)
 	}
 
 	res = f.selectResult(res, sql)
@@ -207,7 +209,7 @@ func (f *FakeBackend) selectResult(res *bq.QueryResult, sql string) *bq.QueryRes
 		res.PageToken = fmt.Sprintf("%d/%d", first, n)
 	}
 
-	if f.StorageResults && fakeStorageQuery.MatchString(sql) {
+	if f.storageResults() && fakeStorageQuery.MatchString(sql) {
 		res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: fakeStorageTable + strconv.Itoa(n)}
 	}
 
@@ -221,9 +223,19 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 		return nil, err
 	}
 
+	var rows []*bigquery.TableRow
+
+	if pg.ids == nil {
+		rows = fakeOrders(pg.start, pg.end-pg.start, pg.refunds)
+	} else {
+		rows = make([]*bigquery.TableRow, 0, len(pg.ids))
+		for _, id := range pg.ids {
+			rows = append(rows, fakeOrders(id, 1, false)...)
+		}
+	}
+
 	return &bigquery.GetQueryResultsResponse{
-		JobComplete: true, Schema: FakeOrdersSchema(), Rows: fakeOrders(pg.start, pg.end-pg.start, pg.refunds),
-		TotalRows: pg.total, PageToken: pg.next,
+		JobComplete: true, Schema: FakeOrdersSchema(), Rows: rows, TotalRows: pg.total, PageToken: pg.next,
 	}, nil
 }
 
@@ -236,10 +248,14 @@ func (f *FakeBackend) ResultPageRaw(ctx context.Context, job bq.JobRef, token st
 		return nil, err
 	}
 
-	return &bq.RawPage{
-		Schema: FakeOrdersSchema(), Rows: appendFakeOrdersJSON(make([]byte, 0, fakeRowJSONBytes*(pg.end-pg.start)+2), pg.start, pg.end-pg.start, pg.refunds),
-		PageToken: pg.next, TotalRows: pg.total, JobComplete: true,
-	}, nil
+	buf := make([]byte, 0, fakeRowJSONBytes*(pg.end-pg.start)+2)
+	if pg.ids != nil {
+		buf = appendFakeOrderIDsJSON(buf, pg.ids)
+	} else {
+		buf = appendFakeOrdersJSON(buf, pg.start, pg.end-pg.start, pg.refunds)
+	}
+
+	return &bq.RawPage{Schema: FakeOrdersSchema(), Rows: buf, PageToken: pg.next, TotalRows: pg.total, JobComplete: true}, nil
 }
 
 // fakePage is one result page: rows [start, end) of total, and the token
@@ -248,7 +264,8 @@ type fakePage struct {
 	start, end int
 	total      uint64
 	next       string
-	refunds    bool // silver totals negative (fakeRefunds)
+	refunds    bool  // silver totals negative (fakeRefunds)
+	ids        []int // a server sort's page: its 0-based order ids, in order; nil: [start, end)
 }
 
 // page waits like a request and resolves a page token. Tokens are
@@ -279,6 +296,17 @@ func (f *FakeBackend) page(ctx context.Context, job bq.JobRef, token string, max
 
 	if end < total {
 		pg.next = fmt.Sprintf("%d/%d", end, total)
+	}
+
+	// A server sort pages its table's orders sorted. The order is built
+	// per page, bounded by fakeMaxRows, with no cache to bound.
+	if ft.sortCol != "" {
+		order, ok := FakeSortedOrders(total, ft.sortCol, ft.desc)
+		if !ok {
+			return fakePage{}, fmt.Errorf("fake: cannot sort by %s", ft.sortCol)
+		}
+
+		pg.ids = order[min(start, end):end]
 	}
 
 	return pg, nil
@@ -402,6 +430,22 @@ func appendFakeOrdersJSON(dst []byte, start, n int, refunds bool) []byte {
 		}
 
 		dst = appendFakeOrderJSON(dst, id, refunds)
+	}
+
+	return append(dst, ']')
+}
+
+// appendFakeOrderIDsJSON appends orders ids (0-based), in that order, as
+// the REST "rows" JSON array.
+func appendFakeOrderIDsJSON(dst []byte, ids []int) []byte {
+	dst = append(dst, '[')
+
+	for i, id := range ids {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+
+		dst = appendFakeOrderJSON(dst, id, false)
 	}
 
 	return append(dst, ']')
@@ -568,7 +612,15 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 			}
 
 			j.Configuration.Query.DestinationTable = dest
-			f.setTotal(ref.JobID, fakeTotal{rows: int(res.TotalRows), refunds: fakeRefunds.MatchString(sql)}) //nolint:gosec // bounded by fakeMaxRows
+			t := fakeTotal{rows: int(res.TotalRows), refunds: fakeRefunds.MatchString(sql)} //nolint:gosec // bounded by fakeMaxRows
+
+			// A server sort pages its rows sorted over REST too, for a
+			// runner without a Storage Read opener (the smoke app).
+			if m := fakeResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
+				t.sortCol, t.desc = m[2], m[3] == "DESC"
+			}
+
+			f.setTotal(ref.JobID, t)
 		}
 	}
 
@@ -615,8 +667,10 @@ func (f *FakeBackend) dryRun(sql string) (*bq.QueryResult, error) {
 }
 
 // resortResult answers a re-sort of a fake storage table with the sorted
-// table orders_<n>_by_<column>_<asc|desc> as its destination.
-func (f *FakeBackend) resortResult(res *bq.QueryResult, m []string) (*bq.QueryResult, error) {
+// table orders_<n>_by_<column>_<asc|desc> as its destination. Like
+// jobs.query, it sends the first page of sorted rows inline unless the
+// caller skips job rows (it reads the table instead).
+func (f *FakeBackend) resortResult(res *bq.QueryResult, m []string, skipRows bool) (*bq.QueryResult, error) {
 	n, _ := strconv.Atoi(m[1])
 	if n > fakeMaxRows {
 		return nil, &bq.QueryError{Status: 400, Reason: "resourcesExceeded", Message: "Resources exceeded during query execution"}
@@ -634,8 +688,22 @@ func (f *FakeBackend) resortResult(res *bq.QueryResult, m []string) (*bq.QueryRe
 	res.Statement = "SELECT"
 	res.Schema = FakeOrdersSchema()
 	res.TotalRows = uint64(n) //nolint:gosec // bounded above
-	res.RowsSkipped = true
 	res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: order}
+
+	if skipRows {
+		res.RowsSkipped = true
+
+		return res, nil
+	}
+
+	// n ≤ fakeMaxRows: the order is built once per job, like a page's.
+	ids, _ := FakeSortedOrders(n, m[2], m[3] == "DESC")
+	first := min(n, fakeFirstPage)
+	res.RawRows = appendFakeOrderIDsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), ids[:first])
+
+	if first < n {
+		res.PageToken = fmt.Sprintf("%d/%d", first, n)
+	}
 
 	return res, nil
 }
