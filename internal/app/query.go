@@ -1089,7 +1089,8 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 
 	fields := results.FieldsFromREST(t.Schema.Fields)
 
-	if lister, ok := rn.opts.Metadata.(tableLister); ok && previewOverREST(t) {
+	lister, canList := rn.opts.Metadata.(tableLister)
+	if canList && previewOverREST(t) {
 		return rn.tableDataResult(ctx, r, fields, t.Schema.Fields, lister, ref)
 	}
 
@@ -1098,6 +1099,12 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 		o = <-early
 	} else {
 		o.sess, o.err = rn.opts.PreviewStorage(ctx, ref)
+	}
+
+	// A read session of a table that requires a partition filter needs
+	// one; tabledata.list does not (slower for wide rows, but free).
+	if _, _, needsFilter := requiredPartitionFilter(o.err); needsFilter && canList {
+		return rn.tableDataResult(ctx, r, fields, t.Schema.Fields, lister, ref)
 	}
 
 	if o.err != nil {

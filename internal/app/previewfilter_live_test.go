@@ -164,6 +164,32 @@ func TestLivePreviewPartitionFilter(t *testing.T) {
 		})
 	}
 
+	// Table previews read storage or tabledata.list, not a query: they
+	// need no filter. t_wide's rows are wide enough for a read session,
+	// which BigQuery refuses without a filter: it falls back to
+	// tabledata.list.
+	for _, name := range []string{"t_day", "t_hour", "t_wide"} {
+		if meta, err := client.GetTable(ctx, ref(name)); err == nil {
+			t.Logf("%s: %d rows, %d bytes, over REST: %v", name, meta.NumRows, meta.NumBytes, previewOverREST(meta))
+		}
+
+		s := wait(t, rn.Preview(ref(name)))
+		t.Logf("table preview %s: state %v, rows %d, err %v", name, s.State, s.TotalRows, s.Err)
+
+		if s.State != RunDone || s.Err != nil {
+			t.Errorf("table preview %s: %v, %v", name, s.State, s.Err)
+		}
+	}
+
+	// Small tables preview over tabledata.list; larger ones open a read
+	// session, which BigQuery refuses on a table requiring a filter.
+	_, err = NewStorageOpener(sc, func() string { return project })(ctx, ref("t_day"))
+	t.Logf("storage session on t_day: err %v", err)
+
+	if _, _, ok := requiredPartitionFilter(err); !ok {
+		t.Errorf("storage session: %v; want BigQuery's partition filter error (the reason for the fallback)", err)
+	}
+
 	livePreviewThroughCatalog(ctx, t, client, project, ref, base)
 }
 

@@ -373,3 +373,40 @@ func TestLatestPartitionSQLQuotes(t *testing.T) {
 		t.Errorf("sql %s", got)
 	}
 }
+
+// A read session of a table that requires a partition filter fails (live:
+// "Cannot query over table … without a filter over column(s) …"): the
+// preview of its wide rows falls back to tabledata.list. Control: another
+// session error still fails the preview.
+func TestTablePreviewFallsBackWithoutPartitionFilter(t *testing.T) {
+	cases := []struct {
+		err      error
+		wantRows bool
+	}{
+		{errors.New("bqstorage: create session: rpc error: code = InvalidArgument desc = request failed: Query error: " +
+			"Cannot query over table 'p.d.t' without a filter over column(s) 'dt' that can be used for partition elimination"), true},
+		{errors.New("bqstorage: create session: rpc error: code = PermissionDenied"), false},
+	}
+
+	for _, tc := range cases {
+		meta := &previewMeta{rows: 50, rowBytes: 64 << 10}
+		open := func(context.Context, bq.TableRef) (StorageSession, error) { return nil, tc.err }
+
+		rn := NewRunner(RunnerOptions{
+			Backend: &FakeBackend{}, Metadata: meta, Storage: open, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		})
+
+		s := wait(t, rn.PreviewTable(previewRef, meta.table()))
+
+		meta.mu.Lock()
+		pages := len(meta.pages)
+		meta.mu.Unlock()
+
+		switch {
+		case tc.wantRows && (s.Err != nil || s.State != RunDone || pages == 0):
+			t.Errorf("partition filter error: state %v, err %v, %d tabledata pages", s.State, s.Err, pages)
+		case !tc.wantRows && (s.State != RunFailed || pages != 0):
+			t.Errorf("other error: state %v, %d tabledata pages; want it to fail", s.State, pages)
+		}
+	}
+}
