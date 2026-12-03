@@ -106,6 +106,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.openQuery9":         RoleNone,
 	"bqui.insertReference":    RoleNone,
 	"bqui.copyReference":      RoleNone,
+	"bqui.toggleContent":      RoleNone, // the editor window's layout
 	"bqui.showHistory":        RoleNone,
 	"bqui.run":                RoleNone,
 	"bqui.runStatement":       RoleNone,

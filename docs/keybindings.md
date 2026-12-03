@@ -61,6 +61,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.openQuery9` | Query > Open Query > Open Query 9 | ⌘9 |
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
+| `bqui.toggleContent` | View > Toggle Editor and Results | ⌃⌘E |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |

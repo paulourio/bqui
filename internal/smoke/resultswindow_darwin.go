@@ -27,6 +27,13 @@ const (
 	// resultsWindowCycles is how many times the cycles flow opens and
 	// closes a copy of one run.
 	resultsWindowCycles = 20
+	// copyFormattedValue copies a cell in its column's format, here
+	// copyFormat on order_id (the first value, 1, reads 100%).
+	copyFormattedValue = "Copy Formatted Value"
+	copyFormat         = "Percentage"
+	// toggleContentItem acts on the editor window's layout: the gate
+	// disables it while a copy is key.
+	toggleContentItem = "Toggle Editor and Results"
 )
 
 type resultsWindowResult struct {
@@ -77,6 +84,7 @@ type resultsWindowResult struct {
 	RunKept, CopyKeptB            bool
 	RunEnabled, ZoomEnabled       bool
 	ExportEnabled, ThemeEnabled   bool
+	ToggleEnabled, ToggleAfter    bool // View ▸ Toggle Editor and Results while the copy is key, after it closed
 	ClosedByKey                   bool
 	CapBelow, CapCount            int
 	CapRefused                    bool
@@ -94,6 +102,9 @@ type resultsWindowResult struct {
 	// Excel item.
 	Copies   map[string]string
 	NoExport bool
+	// FormatSet and FormatReset: order_id got copyFormat for Copy
+	// Formatted Value, and lost it after.
+	FormatSet, FormatReset bool
 
 	Parked resultsParkedResult
 
@@ -285,7 +296,9 @@ func resultsWindowImage(s *ui.Shell, dir string, w *ui.ResultsWindow, r *results
 }
 
 // copyItems are the copy's Results and JSON menu items that copy, with
-// the row and column they are run on.
+// the row and column they are run on. Copy as Image puts a PNG on the
+// pasteboard; Copy Formatted Value needs a column format, which the
+// flow sets on order_id (c0) while it copies.
 var copyItems = []struct {
 	json         bool
 	title, colum string
@@ -297,6 +310,8 @@ var copyItems = []struct {
 	{false, "Copy All", ""},
 	{false, "Copy All as NDJSON", ""},
 	{false, "Copy Cell Value", "c0"},
+	{false, copyFormattedValue, "c0"},
+	{false, copyTableImage, ""},
 	{true, "Copy Row as JSON", ""},
 	{true, "Copy Row as Indented JSON", ""},
 	{true, "Copy All as NDJSON", ""},
@@ -318,7 +333,10 @@ func resultsWindowCopies(w *ui.ResultsWindow, r *resultsWindowResult) {
 
 		w.SelectTab(ui.TabResults)
 		w.Results().Table.SelectRows(0, 1)
+		r.FormatSet = w.Results().RunHeaderMenuItem(0, "Format", copyFormat)
 	})
+
+	defer onMain(func() { r.FormatReset = w.Results().RunHeaderMenuItem(0, "Reset Column") })
 
 	for _, it := range copyItems {
 		key := it.title
@@ -340,14 +358,39 @@ func resultsWindowCopies(w *ui.ResultsWindow, r *resultsWindowResult) {
 
 		waitMain(loadTimeout, func() bool { return !w.Results().CopyBusy() })
 
-		onMain(func() {
-			if got := appkit.PasteboardString(); ran && got != copyMarker {
-				r.Copies[key] = got
-			} else {
-				r.Copies[key] = ""
-			}
-		})
+		r.Copies[key] = pastedCopy(ran, it.title == copyTableImage)
 	}
+}
+
+// pastedCopy is what a Copy item put on the pasteboard over the marker
+// ("" when it did not run or left the marker): its text, or for an image
+// the PNG's size, waited for.
+func pastedCopy(ran, image bool) string {
+	if !ran {
+		return ""
+	}
+
+	var got string
+
+	if image {
+		waitMain(loadTimeout, func() bool {
+			if png := appkit.PasteboardData("public.png"); len(png) > 0 {
+				got = fmt.Sprintf("%d bytes of PNG", len(png))
+			}
+
+			return got != ""
+		})
+
+		return got
+	}
+
+	onMain(func() {
+		if s := appkit.PasteboardString(); s != copyMarker {
+			got = s
+		}
+	})
+
+	return got
 }
 
 // resultsWindowParked runs P in a query of a new workbook, opens P's copy,
@@ -754,6 +797,7 @@ func resultsWindowKeys(s *ui.Shell, w2 *ui.ResultsWindow, c, b *app.Run, r *resu
 		r.ZoomEnabled = menuOn(s, "View", "Zoom In")
 		r.ExportEnabled = subMenuItemOn(s.NSApp, "Query", "Export Results", 0)
 		r.ThemeEnabled = menuOn(s, "View", "Theme") // app-wide: stays enabled (control)
+		r.ToggleEnabled = menuOn(s, "View", toggleContentItem)
 		sendKeyTo(s, w2.Window, "\r", appkit.ModCommand)
 	})
 
@@ -766,6 +810,9 @@ func resultsWindowKeys(s *ui.Shell, w2 *ui.ResultsWindow, c, b *app.Run, r *resu
 	})
 
 	r.ClosedByKey = waitMain(loadTimeout, w2.Closed)
+
+	// Control: with the copy gone the editor window's item is enabled.
+	r.ToggleAfter = waitMain(loadTimeout, func() bool { return menuOn(s, "View", toggleContentItem) })
 }
 
 func resultsWindowCap(s *ui.Shell, r *resultsWindowResult) {
@@ -845,9 +892,10 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 		r.RunKept && r.CopyKeptB && r.ZoomEnabled && r.ClosedByKey,
 		"active %v, copy key %v; ⌘= copy %d → %d, main %d → %d; ⌘↩ left main %v, copy on B %v; menu Zoom In enabled %v; ⌘W closed %v",
 		r.Active, r.Key, r.ZoomCopyBefore, r.ZoomCopy, r.ZoomMainBefore, r.ZoomMainAfter, r.RunKept, r.CopyKeptB, r.ZoomEnabled, r.ClosedByKey)
-	rep.check("results-window-menu-gate", !r.RunEnabled && !r.ExportEnabled && r.ThemeEnabled,
-		"the real main menu while a copy is key: Query ▸ Run enabled %v, Query ▸ Export Results ▸ first format enabled %v; "+
-			"control: View ▸ Theme enabled %v", r.RunEnabled, r.ExportEnabled, r.ThemeEnabled)
+	rep.check("results-window-menu-gate", !r.RunEnabled && !r.ExportEnabled && !r.ToggleEnabled && r.ThemeEnabled && r.ToggleAfter,
+		"the real main menu while a copy is key: Query ▸ Run enabled %v, Query ▸ Export Results ▸ first format enabled %v, "+
+			"View ▸ %s enabled %v; controls: View ▸ Theme enabled %v, View ▸ %s enabled once the copy closed %v",
+		r.RunEnabled, r.ExportEnabled, toggleContentItem, r.ToggleEnabled, r.ThemeEnabled, toggleContentItem, r.ToggleAfter)
 	rep.check("results-window-cap", r.CapBelow == ui.MaxResultsWindows && r.CapRefused,
 		"%d copies at the cap (control: all opened), after one more %d; status %q", r.CapBelow, r.CapCount, r.CapStatus)
 	rep.check("results-window-theme", r.ThemeSame, "Midnight's JSON key colour reached the copy: %v", r.ThemeSame)
@@ -872,9 +920,12 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 		}
 	}
 
-	rep.check("results-window-copies", len(r.Copies) == len(copyItems) && len(missing) == 0 && r.NoExport,
-		"every Copy item of the copy replaced the marker on the pasteboard; not: %q; no Export or Open in Excel %v",
-		missing, r.NoExport)
+	formatted := r.Copies[copyFormattedValue]
+	rep.check("results-window-copies", len(r.Copies) == len(copyItems) && len(missing) == 0 && r.NoExport &&
+		r.FormatSet && r.FormatReset && formatted == "100%",
+		"every Copy item of the copy replaced the marker on the pasteboard; not: %q; no Export or Open in Excel %v; "+
+			"order_id as %s %v (reset after %v), Copy Formatted Value %q, Copy as Image %q",
+		missing, r.NoExport, copyFormat, r.FormatSet, r.FormatReset, formatted, r.Copies[copyTableImage])
 
 	pk := r.Parked
 	rep.check("results-window-parked", pk.Err == "" && pk.Parked && pk.OwnersParked == 2 && pk.Refocused &&
