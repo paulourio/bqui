@@ -35,11 +35,12 @@ const eventRightMouseDown = uint64(3)
 
 // RunRowMenuItem right-clicks the middle of the cell at row and column
 // col as a user would, without changing the selection, and runs the item
-// titled title of the menu the table offers; false when the menu lacks
-// it. The menu is asked of the table with menuForEvent:, which sets the
-// clicked row and column, and filled by its delegate as AppKit fills it
+// at path ("Copy Rows", "Copy ▸ Row as JSON"; see FindMenuItem) of the
+// menu the table offers; false when the menu lacks it. The menu is asked
+// of the table with menuForEvent:, which sets the clicked row and column,
+// and each menu on the path is filled by its delegate as AppKit fills it
 // before showing it. Smoke checks call it on the main thread.
-func RunRowMenuItem(t *Table, row int, col, title string) bool {
+func RunRowMenuItem(t *Table, row int, col, path string) bool {
 	ci := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(col))
 	if ci < 0 || row < 0 || row >= t.Rows() {
 		return false
@@ -58,18 +59,30 @@ func RunRowMenuItem(t *Table, row int, col, title string) bool {
 		return false
 	}
 
-	if d := objc.Msg(menu, "delegate"); d != objc.Nil {
-		objc.Msg(d, "menuNeedsUpdate:", menu)
+	titles := splitMenuPath(path)
+
+	for depth, title := range titles {
+		if d := objc.Msg(menu, "delegate"); d != objc.Nil {
+			objc.Msg(d, "menuNeedsUpdate:", menu)
+		}
+
+		i := objc.Send[int64](menu, "indexOfItemWithTitle:", objc.String(title))
+		if i < 0 {
+			return false
+		}
+
+		if depth == len(titles)-1 {
+			objc.Msg(menu, "performActionForItemAtIndex:", i)
+
+			return true
+		}
+
+		if menu = objc.Msg(objc.Msg(menu, "itemAtIndex:", i), "submenu"); menu == objc.Nil {
+			return false
+		}
 	}
 
-	i := objc.Send[int64](menu, "indexOfItemWithTitle:", objc.String(title))
-	if i < 0 {
-		return false
-	}
-
-	objc.Msg(menu, "performActionForItemAtIndex:", i)
-
-	return true
+	return false
 }
 
 // ClickItem clicks the middle of item's row in outline o, as ClickRow
