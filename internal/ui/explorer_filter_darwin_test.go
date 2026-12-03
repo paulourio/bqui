@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // explorerFixture lists the public and demo projects in s's explorer and
@@ -130,8 +132,9 @@ func TestExplorerFilterRestoresExpansion(t *testing.T) {
 		t.Errorf("after clearing the filter: %+v, want %+v", after, before)
 	}
 
-	if selAfter != selBefore {
-		t.Logf("selection %d before filtering, %d after (not part of this fix)", selBefore, selAfter)
+	// The filter hid the selected samples; clearing selects it again.
+	if selAfter != selBefore || selBefore != f.samples {
+		t.Errorf("selection %d before filtering, %d after; want samples %d", selBefore, selAfter, f.samples)
 	}
 
 	// Whitespace filters nothing, so expansion is the user's and recorded.
@@ -170,6 +173,82 @@ func TestExplorerStarredOnlyRestoresExpansion(t *testing.T) {
 
 	if after := viewOf(t, s, f); !sameView(after, before) {
 		t.Errorf("after starred only: %+v, want %+v", after, before)
+	}
+}
+
+// flushMain lets deferred outline callbacks (selection) run.
+func flushMain(t *testing.T) {
+	t.Helper()
+	onMain(t, func() {})
+	onMain(t, func() {})
+}
+
+// rowOf is item's row in the outline, -1 when hidden.
+func rowOf(o *appkit.Outline, item uint64) int64 {
+	return objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+}
+
+// An item picked while filtering stays selected and in view after the
+// filter clears, its parents opened (Xcode does the same), without the
+// reselection acting as a click.
+func TestExplorerFilterKeepsSelectionInView(t *testing.T) {
+	s := newReleaseShell(t)
+	f := openExplorerFixture(t, s)
+	p := s.Explorer
+	before := viewOf(t, s, f)
+
+	var shard uint64
+
+	onMain(t, func() {
+		p.SetFilter("ga_sess")
+		shard, _ = p.Model.Find("bigquery-public-data", "google_analytics_sample", "ga_sessions_")
+		p.Outline.Select(shard)
+	})
+	flushMain(t)
+	// The click opened the shard group; fold it, so a reselection that
+	// acted as a click would show by opening it again.
+	onMain(t, func() { p.Outline.Collapse(shard, false) })
+	flushMain(t)
+
+	var (
+		sel               uint64
+		row               int64
+		gaOpen, shardOpen bool
+		current           string
+	)
+
+	onMain(t, func() { p.SetFilter("") })
+	flushMain(t)
+	onMain(t, func() {
+		sel, row, gaOpen = p.Outline.Selected(), rowOf(p.Outline, shard), p.Outline.IsExpanded(f.ga)
+		shardOpen, current = p.Outline.IsExpanded(shard), s.Inspector.Current().FullID()
+	})
+
+	if shard == 0 || sel != shard || row < 0 || !gaOpen || shardOpen || current != "bigquery-public-data.google_analytics_sample.ga_sessions_" {
+		t.Errorf("after clearing: selection %d (want %d), row %d, google_analytics_sample open %v, shard group open %v (want folded), inspector %q",
+			sel, shard, row, gaOpen, shardOpen, current)
+	}
+
+	if after := viewOf(t, s, f); !slices.Equal(after.keys, before.keys) {
+		t.Errorf("revealing recorded expansion: keys %v, want %v", after.keys, before.keys)
+	}
+
+	// A dataset picked while filtering: the reselection must not expand
+	// it, as a click on its name would. It is folded first, so the filter
+	// is what opens it.
+	onMain(t, func() { p.Outline.Collapse(f.ga, false) })
+	onMain(t, func() {
+		p.SetFilter("google_analytics")
+		p.Outline.Select(f.ga)
+	})
+	flushMain(t)
+	onMain(t, func() { p.SetFilter("") })
+	flushMain(t)
+	onMain(t, func() { sel, gaOpen = p.Outline.Selected(), p.Outline.IsExpanded(f.ga) })
+
+	if after := viewOf(t, s, f); sel != f.ga || gaOpen || !slices.Equal(after.keys, before.keys) {
+		t.Errorf("dataset: selection %d (want %d), expanded %v (want folded), keys %v (want %v)",
+			sel, f.ga, gaOpen, after.keys, before.keys)
 	}
 }
 

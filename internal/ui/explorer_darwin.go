@@ -34,6 +34,12 @@ type ExplorerPane struct {
 	// matches (at most the loaded containers), to fold again when the
 	// filter clears.
 	opened map[uint64]bool
+	// preFilterSel is the selection when the filter came on, kept for a
+	// clear that finds nothing selected.
+	preFilterSel uint64
+	// quiet is set from a restore until the selection callbacks it queued
+	// have run: they report the restore's reselection, not a click.
+	quiet bool
 
 	// LastReload / MaxReload measure main-thread time spent reloading the
 	// outline after a load (smoke checks keep this bounded).
@@ -127,13 +133,13 @@ func (p *ExplorerPane) ToggleStar(info app.ObjectInfo) {
 // loads the projects that hold them. Turning it off shows the tree as it
 // was, as clearing a filter does.
 func (p *ExplorerPane) SetStarredOnly(on bool) {
-	was := p.Model.StarredOnly()
+	was, sel := p.Model.StarredOnly(), p.Outline.Selected()
 	p.s.settings.StarredOnly = on
 	p.s.saveSettings()
 	p.Model.SetStarredOnly(on)
 
 	if was && !on && !p.filter {
-		p.restoreExpansion()
+		p.restoreExpansion(sel)
 	}
 
 	symbol := "star"
@@ -155,22 +161,31 @@ func (p *ExplorerPane) SetStarredOnly(on bool) {
 // SetFilter filters the tree (the search field calls this as the user
 // types). Clearing it shows the tree as it was before filtering.
 func (p *ExplorerPane) SetFilter(q string) {
-	was := p.filter
+	was, sel := p.filter, p.Outline.Selected()
 	p.filter = strings.TrimSpace(q) != "" // what the model filters by
+
+	if !was && p.filter {
+		p.preFilterSel = sel
+	}
+
 	p.Model.SetFilter(q)
 
 	if was && !p.filter {
-		p.restoreExpansion()
+		p.restoreExpansion(cmp.Or(sel, p.preFilterSel))
+		p.preFilterSel = 0
 	}
 }
 
 // restoreExpansion folds what a filter opened and reopens what the user
 // had open before it, as Finder and Xcode do: the outline forgets the
 // expansion of rows a filter removed. Containers the filter neither
-// opened nor hid keep their state.
-func (p *ExplorerPane) restoreExpansion() {
+// opened nor hid keep their state. The selection sel (0 for none) stays
+// selected and in view, its parents opened.
+func (p *ExplorerPane) restoreExpansion(sel uint64) {
 	p.restoring = true
 	defer func() { p.restoring = false }()
+
+	p.quiet = true
 
 	for _, id := range p.deepestFirst(p.opened) {
 		p.Outline.Collapse(id, false)
@@ -178,6 +193,31 @@ func (p *ExplorerPane) restoreExpansion() {
 
 	clear(p.opened)
 	p.Outline.ExpandAll(p.Model.ReopenExpanded())
+	p.reveal(sel)
+
+	// Selection callbacks are deferred, first in first out on the main
+	// queue: however many the reload, the folds and the reselection
+	// queued, they all run before this clears the flag.
+	p.s.main(func() { p.quiet = false })
+}
+
+// reveal opens sel's parents, then selects sel and scrolls to it without
+// running onSelect again: the inspector already shows it, and onSelect
+// would expand a project or dataset as if clicked.
+func (p *ExplorerPane) reveal(sel uint64) {
+	if sel == 0 {
+		return
+	}
+
+	var parents []uint64
+
+	for n, ok := p.Model.Tree().Node(sel); ok && n.Parent != app.RootID; n, ok = p.Model.Tree().Node(n.Parent) {
+		parents = append(parents, n.Parent)
+	}
+
+	slices.Reverse(parents)
+	p.Outline.ExpandAll(parents)
+	p.Outline.Select(sel)
 }
 
 // deepestFirst returns ids ordered children before parents, so each one
@@ -241,6 +281,10 @@ func (p *ExplorerPane) expandLoaded(id uint64) {
 }
 
 func (p *ExplorerPane) onSelect(id uint64) {
+	if p.quiet {
+		return
+	}
+
 	info, ok := p.Model.Info(id)
 	if !ok {
 		return
