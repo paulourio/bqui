@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -59,6 +60,74 @@ func NumberLocale(id string) (numfmt.Locale, error) {
 	}
 
 	return loc, nil
+}
+
+// NSDateFormatterStyle values.
+const (
+	dateStyleNone   = uint64(0)
+	dateStyleMedium = uint64(2)
+)
+
+// DateStyle reads how the Mac writes dates in locale id ("" for the
+// user's current locale): the patterns of NSDateFormatter's medium date
+// and time styles, alone and together, and its month and weekday names.
+// Reading once and rendering in Go keeps Objective-C calls out of cell
+// drawing. It returns datefmt.EnUS and an error when the answer cannot be
+// used (a pattern letter datefmt does not know, a missing name).
+func DateStyle(id string) (datefmt.Style, error) {
+	var (
+		st  datefmt.Style
+		err error
+	)
+
+	objc.WithPool(func() {
+		nsLoc := objc.Msg(objc.Cls("NSLocale"), "currentLocale")
+		if id != "" {
+			nsLoc = objc.Msg(objc.Cls("NSLocale"), "localeWithLocaleIdentifier:", objc.String(id))
+		}
+
+		f := objc.Msg(objc.New("NSDateFormatter"), "autorelease")
+		objc.Msg(f, "setLocale:", nsLoc)
+
+		pattern := func(date, clock uint64) string {
+			objc.Msg(f, "setDateStyle:", date)
+			objc.Msg(f, "setTimeStyle:", clock)
+
+			return objc.GoString(objc.Msg(f, "dateFormat"))
+		}
+
+		date, clock, both := pattern(dateStyleMedium, dateStyleNone),
+			pattern(dateStyleNone, dateStyleMedium), pattern(dateStyleMedium, dateStyleMedium)
+
+		var names datefmt.Names
+
+		names.AM = objc.GoString(objc.Msg(f, "AMSymbol"))
+		names.PM = objc.GoString(objc.Msg(f, "PMSymbol"))
+		readNames(names.Months[:], objc.Msg(f, "monthSymbols"))
+		readNames(names.ShortMonths[:], objc.Msg(f, "shortMonthSymbols"))
+		readNames(names.Weekdays[:], objc.Msg(f, "weekdaySymbols"))
+		readNames(names.ShortDays[:], objc.Msg(f, "shortWeekdaySymbols"))
+
+		st, err = datefmt.NewStyle(date, clock, both, names)
+	})
+
+	if err != nil {
+		return datefmt.EnUS, fmt.Errorf("date style %q: %w", id, err)
+	}
+
+	return st, nil
+}
+
+// readNames copies an NSArray of strings into dst; missing entries stay
+// empty, which datefmt.Names.Validate refuses.
+func readNames(dst []string, arr objc.ID) {
+	for i, it := range objc.ArrayItems(arr) {
+		if i >= len(dst) {
+			return
+		}
+
+		dst[i] = objc.GoString(it)
+	}
 }
 
 // Notification names, read from Foundation's exported constants (their
