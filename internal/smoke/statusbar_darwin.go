@@ -119,12 +119,15 @@ func statusBarFlow(s *ui.Shell) statusBarResult {
 		r.ErrCleared = !s.Results.Banner.Visible()
 
 		s.Bar.Post(app.NewStatus(app.StatusInfo, strings.Repeat("A long status bar message. ", 15)))
-		// A long run status beside it: the run segment must fit too.
+		// A long run status beside it, and an estimate after it: the run
+		// segment must fit between them.
 		s.Bar.SetRun("Running… 12 s · 3/5 stages · slot 45 s · bquxjob_"+strings.Repeat("5e1c2b3a", 8), app.RunRunning)
+		s.Bar.SetCost(app.CostDisplay{Text: "1.2 GB"})
 		layoutWindow(s.Window)
 		r.LayoutErrs = checkStatusBar(s)
 		r.Tracking = checkTrackingSeparators(s)
 		s.Bar.SetRun("", app.RunDone)
+		s.Bar.SetCost(app.CostDisplay{})
 	})
 
 	r.Toggled, r.Restored, r.ToggleDetail = toggleSidePanes(s)
@@ -273,6 +276,27 @@ func billingFlow(s *ui.Shell) billingResult {
 	return r
 }
 
+// nextSegment is the frame of the first visible segment after v, in
+// window coordinates. The estimate hides without one, and a hidden
+// segment keeps a stale frame, so the next visible one bounds v; with
+// none, the bar's trailing edge does.
+func nextSegment(bar *ui.StatusBar, v objc.ID) appkit.Rect {
+	after := false
+
+	for _, seg := range objc.ArrayItems(objc.Msg(bar.TrailingView(), "arrangedSubviews")) {
+		switch {
+		case seg == v:
+			after = true
+		case after && appkit.IsVisible(seg):
+			return appkit.ViewFrameIn(seg, objc.Nil)
+		}
+	}
+
+	f := appkit.ViewFrameIn(bar.View, objc.Nil)
+
+	return appkit.MakeRect(f.Origin.X+f.Size.Width, f.Origin.Y, 0, f.Size.Height)
+}
+
 // checkStatusBar verifies the bar spans the window's bottom edge under
 // the split views, and that a long message stays on one line clear of the
 // trailing segments.
@@ -306,15 +330,15 @@ func checkStatusBar(s *ui.Shell) []string {
 	}
 
 	if run := s.Bar.RunView(); appkit.IsVisible(run) {
-		rf, cost := appkit.ViewFrameIn(run, objc.Nil), appkit.ViewFrameIn(s.Bar.CostView(), objc.Nil)
+		rf, next := appkit.ViewFrameIn(run, objc.Nil), nextSegment(s.Bar, run)
 
 		switch {
 		case rf.Size.Width < 40:
 			errs = append(errs, fmt.Sprintf("run segment %+v squeezed out", rf))
 		case rf.Origin.Y < bar.Origin.Y-0.5 || rf.Origin.Y+rf.Size.Height > bar.Origin.Y+bar.Size.Height+0.5:
 			errs = append(errs, fmt.Sprintf("run segment %+v taller than the bar %+v", rf, bar))
-		case rf.Origin.X < m.Origin.X+m.Size.Width-0.5 || rf.Origin.X+rf.Size.Width > cost.Origin.X+0.5:
-			errs = append(errs, fmt.Sprintf("run segment %+v overlaps the message %+v or the estimate %+v", rf, m, cost))
+		case rf.Origin.X < m.Origin.X+m.Size.Width-0.5 || rf.Origin.X+rf.Size.Width > next.Origin.X+0.5:
+			errs = append(errs, fmt.Sprintf("run segment %+v overlaps the message %+v or the next segment %+v", rf, m, next))
 		}
 	}
 
