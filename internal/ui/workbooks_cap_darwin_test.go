@@ -1,0 +1,129 @@
+//go:build darwin
+
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// fillWorkbook makes a workbook folder holding n empty .sql files.
+func fillWorkbook(t *testing.T, lib *store.Library, name string, n int) string {
+	t.Helper()
+
+	dir := filepath.Join(lib.Root, name)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range n {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("q%05d.sql", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+// TestWorkbooksTreeCapNotes checks the notes the Workbooks tree shows when
+// it lists less than the library holds: a workbook folder over
+// store.MaxFolderEntries entries, and a library over the tree's query
+// budget. Controls sit just under each bound.
+func TestWorkbooksTreeCapNotes(t *testing.T) {
+	t.Run("folder", func(t *testing.T) {
+		s, lib, _ := newLibraryShell(t, "SELECT 1")
+		defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+		big := fillWorkbook(t, lib, "big", store.MaxFolderEntries+1)
+		fillWorkbook(t, lib, "edge", store.MaxFolderEntries)
+
+		before := openQuery(t, s)
+
+		onMain(t, func() {
+			s.SelectSidebar(SidebarWorkbooks)
+			s.Workbooks.rebuild()
+
+			p := s.Workbooks
+			if got := len(p.Queries("big")); got != store.MaxFolderEntries {
+				t.Errorf("big lists %d queries, want %d", got, store.MaxFolderEntries)
+			}
+
+			if notes := p.Notes("big"); len(notes) != 1 || !strings.HasPrefix(notes[0], "Only 5,000 files") {
+				t.Errorf("big notes = %q, want one cap note", notes)
+			}
+
+			if got := len(p.Queries("edge")); got != store.MaxFolderEntries {
+				t.Errorf("edge lists %d queries, want %d", got, store.MaxFolderEntries)
+			}
+
+			if notes := p.Notes("edge"); len(notes) != 0 {
+				t.Errorf("edge (at the cap) notes = %q, want none", notes)
+			}
+
+			if notes := p.Notes(""); len(notes) != 0 {
+				t.Errorf("root notes = %q, want none", notes)
+			}
+
+			// Selecting the note opens nothing, and the helpers that walk
+			// the tree take it in their stride.
+			id, ok := p.ids[big+"\x00note"]
+			if !ok {
+				t.Fatal("no note row for big")
+			}
+
+			p.Outline.Focus()
+			p.Outline.Select(id)
+			p.onSelect(id)
+			_ = p.SelectedWorkbook()
+			_ = p.RootTitles()
+			_ = p.Workbooks()
+			_ = p.menu(id)
+		})
+
+		if got := openQuery(t, s); got != before {
+			t.Errorf("selecting the note opened %s, want %s still open", got, before)
+		}
+	})
+
+	// The tree stops reading workbooks once it lists maxTreeQueries
+	// queries; "a…" workbooks sort before the shell's own "wb".
+	for _, c := range []struct {
+		name     string
+		lastSize int
+		want     string
+	}{
+		{name: "budget reached", lastSize: maxTreeQueries / 5, want: "1 more workbook is not listed"},
+		{name: "budget under", lastSize: maxTreeQueries/5 - 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, lib, _ := newLibraryShell(t, "SELECT 1")
+			defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+			for i := range 4 {
+				fillWorkbook(t, lib, fmt.Sprintf("a%d", i), maxTreeQueries/5)
+			}
+
+			fillWorkbook(t, lib, "a4", c.lastSize)
+
+			onMain(t, func() {
+				s.SelectSidebar(SidebarWorkbooks)
+				s.Workbooks.rebuild()
+
+				notes := s.Workbooks.Notes("")
+				if c.want == "" && len(notes) != 0 || c.want != "" && (len(notes) != 1 || notes[0] != c.want) {
+					t.Errorf("root notes = %q, want %q", notes, c.want)
+				}
+
+				if listed := len(s.Workbooks.Workbooks()); c.want == "" && listed != 6 || c.want != "" && listed != 5 {
+					t.Errorf("%d workbooks listed", listed)
+				}
+			})
+		})
+	}
+}

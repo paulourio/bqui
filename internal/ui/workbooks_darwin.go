@@ -19,10 +19,19 @@ import (
 // expansion survive reloads); the table groups use fixed IDs above them
 // (see doctables_darwin.go).
 
+// A wbNode is a workbook, a query, or a note saying the tree lists less
+// than the library holds (exactly one is set).
 type wbNode struct {
 	workbook *store.Workbook
 	query    *store.Query
+	note     *appkit.OutlineCell
 }
+
+// maxTreeQueries is the most queries one rebuild of the tree reads before
+// it stops reading workbooks (the same budget as fsbound.DefaultLimits).
+// One rebuild reads at most this plus one folder (store.MaxFolderEntries)
+// plus the library folder itself.
+const maxTreeQueries = 20_000
 
 // WorkbooksPane is the Library › Workbook › Query tree, plus the
 // Destination Tables and Referenced Tables groups of the open query.
@@ -39,6 +48,7 @@ type WorkbooksPane struct {
 	next    uint64
 	roots   []uint64
 	kids    map[uint64][]uint64
+	notes   map[uint64][]uint64 // parent (0: the root) → note rows, after its other rows
 	loadErr error
 
 	tables docTables
@@ -158,7 +168,7 @@ func (p *WorkbooksPane) rebuild() {
 		kept = p.Outline.Selected()
 	}
 
-	p.roots, p.kids, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
+	p.roots, p.kids, p.notes, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
 	p.libraryReads++
 
 	if lib := p.s.Workspace.Library(); lib != nil {
@@ -209,38 +219,116 @@ func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 	p.s.recordWorkbooksExpansion()
 }
 
+// addLibrary lists the library's workbooks and their queries. It stops
+// reading workbooks once maxTreeQueries queries were read, and notes each
+// cut: a workbook or library folder over store.MaxFolderEntries, and the
+// workbooks past the budget.
 func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
-	wbs, _, err := lib.Workbooks()
+	wbs, truncated, err := lib.Workbooks()
 	if err != nil {
 		return err
 	}
 
-	for _, w := range wbs {
-		qs, _, err := lib.Queries(w.Name)
+	if truncated {
+		p.addNote(0, lib.Root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
+			"The library folder holds more than "+app.Count(store.MaxFolderEntries)+" entries; workbooks past them are not listed. "+
+				"Which ones are read follows the folder's order on disk, not their names.")
+	}
+
+	read := 0
+
+	for i, w := range wbs {
+		if read >= maxTreeQueries {
+			title := app.CountInt(int64(len(wbs)-i)) + " more workbooks are not listed"
+			if i == len(wbs)-1 {
+				title = "1 more workbook is not listed"
+			}
+
+			p.addNote(0, lib.Root+"\x00budget", title,
+				"The Workbooks tree lists at most "+app.Count(maxTreeQueries)+" queries. Use Show Library in Finder to see the rest.")
+
+			break
+		}
+
+		n, err := p.addWorkbook(lib, w)
 		if err != nil {
 			return err
 		}
 
-		wid := p.id(w.Path)
-		wbMatch := p.matches(w.Name)
-
-		for _, q := range qs {
-			if !wbMatch && !p.matches(q.Name) {
-				continue
-			}
-
-			qid := p.id(q.Path)
-			p.nodes[qid] = wbNode{query: &q}
-			p.kids[wid] = append(p.kids[wid], qid)
-		}
-
-		if wbMatch || len(p.kids[wid]) > 0 {
-			p.nodes[wid] = wbNode{workbook: &w}
-			p.roots = append(p.roots, wid)
-		}
+		read += n
 	}
 
 	return nil
+}
+
+// addWorkbook lists a workbook and its queries that pass the filter, with
+// a note when its folder is over store.MaxFolderEntries. It returns how
+// many queries it read.
+func (p *WorkbooksPane) addWorkbook(lib *store.Library, w store.Workbook) (int, error) {
+	qs, truncated, err := lib.Queries(w.Name)
+	if err != nil {
+		return 0, err
+	}
+
+	wid := p.id(w.Path)
+	wbMatch := p.matches(w.Name)
+
+	for _, q := range qs {
+		if !wbMatch && !p.matches(q.Name) {
+			continue
+		}
+
+		qid := p.id(q.Path)
+		p.nodes[qid] = wbNode{query: &q}
+		p.kids[wid] = append(p.kids[wid], qid)
+	}
+
+	if !wbMatch && len(p.kids[wid]) == 0 {
+		return len(qs), nil
+	}
+
+	p.nodes[wid] = wbNode{workbook: &w}
+	p.roots = append(p.roots, wid)
+
+	if truncated {
+		p.addNote(wid, w.Path+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" files of this folder are read",
+			"The folder holds more than "+app.Count(store.MaxFolderEntries)+" files; queries past them are not listed, "+
+				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
+				"Move queries into other workbooks to list them all.")
+	}
+
+	return len(qs), nil
+}
+
+// addNote adds a note row under parent (0: the root), after its other
+// rows. key gives the row a stable ID across rebuilds.
+func (p *WorkbooksPane) addNote(parent uint64, key, title, tip string) {
+	id := p.id(key)
+	p.nodes[id] = wbNode{note: &appkit.OutlineCell{Title: title, Symbol: "exclamationmark.triangle", ToolTip: tip, Secondary: true}}
+	p.notes[parent] = append(p.notes[parent], id)
+}
+
+// Notes lists the titles of a workbook's note rows, or the root's for ""
+// (tests and smoke checks).
+func (p *WorkbooksPane) Notes(workbook string) []string {
+	parent := uint64(0)
+
+	if workbook != "" {
+		parent = ^uint64(0)
+
+		for _, id := range p.roots {
+			if p.nodes[id].workbook.Name == workbook {
+				parent = id
+			}
+		}
+	}
+
+	var out []string
+	for _, id := range p.notes[parent] {
+		out = append(out, p.nodes[id].note.Title)
+	}
+
+	return out
 }
 
 func (p *WorkbooksPane) matches(text string) bool {
@@ -438,14 +526,18 @@ func (s workbooksSource) Children(parent uint64) []uint64 {
 	p := s.p
 
 	if parent == 0 {
-		return slices.Concat(p.roots, tableGroupIDs[:])
+		return slices.Concat(p.roots, p.notes[0], tableGroupIDs[:])
 	}
 
 	if ids, ok := p.tableChildren(parent); ok {
 		return ids
 	}
 
-	return p.kids[parent]
+	if len(p.notes[parent]) == 0 {
+		return p.kids[parent]
+	}
+
+	return slices.Concat(p.kids[parent], p.notes[parent])
 }
 
 func (s workbooksSource) Expandable(id uint64) bool {
@@ -472,6 +564,8 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", ToolTip: n.workbook.Path}
 	case ok && n.query != nil:
 		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", ToolTip: p.s.queryTip(*n.query)}
+	case ok && n.note != nil:
+		return *n.note
 	}
 
 	return appkit.OutlineCell{}
