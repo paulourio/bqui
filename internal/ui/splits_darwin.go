@@ -221,8 +221,8 @@ func (s *Shell) watchFrames() {
 	}
 }
 
-// applyDefaultSplits gives the editor ~55% of the content height and the
-// inspector room for a schema.
+// applyDefaultSplits gives the editor ~55% of the content height, the
+// sidebar room for names and the inspector room for a schema.
 func (s *Shell) applyDefaultSplits() {
 	objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
@@ -230,10 +230,33 @@ func (s *Shell) applyDefaultSplits() {
 	h := objc.Send[appkit.Rect](inner, "bounds").Size.Height
 	objc.Msg(inner, "setPosition:ofDividerAtIndex:", h*editorShare, int64(0))
 
-	// Divider 1 separates the content from the inspector.
+	// Divider 0 ends the sidebar; divider 1 separates the content from the
+	// inspector.
 	outer := objc.Msg(s.Split, "splitView")
 	w := objc.Send[appkit.Rect](outer, "bounds").Size.Width
+	objc.Msg(outer, "setPosition:ofDividerAtIndex:", s.defaultSidebarWidth(w), int64(0))
 	objc.Msg(outer, "setPosition:ofDividerAtIndex:", w-inspectorWidth, int64(1))
+}
+
+// defaultSidebarWidth is the sidebar's width in a new layout and after
+// Reset Interface for an outer split w points wide: sidebarWidth scaled
+// with the interface font size, cut so the content keeps contentMin beside
+// the default inspector, and never under the sidebar's minimum.
+func (s *Shell) defaultSidebarWidth(w float64) float64 {
+	div := objc.Send[float64](objc.Msg(s.Split, "splitView"), "dividerThickness")
+	side := min(appkit.UISize(sidebarWidth), w-inspectorWidth-contentMin-2*div)
+
+	if items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems")); len(items) > sidebarItem {
+		side = max(side, objc.Send[float64](items[sidebarItem], "minimumThickness"))
+	}
+
+	return side
+}
+
+// DefaultSidebarWidth is the sidebar width that Reset Interface gives the
+// window at its current width (smoke checks).
+func (s *Shell) DefaultSidebarWidth() float64 {
+	return s.defaultSidebarWidth(objc.Send[appkit.Rect](objc.Msg(s.Split, "splitView"), "bounds").Size.Width)
 }
 
 // ResetSavedFrames forgets the window frame and split sizes AppKit saved
