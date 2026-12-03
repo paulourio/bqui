@@ -359,18 +359,26 @@ func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
 	return &History{be: be, post: post, changed: changed}
 }
 
-// Reload starts over for a project (allUsers: project-wide history).
+// Reload starts over for a project (allUsers: project-wide history). The
+// fetch starts before the change is reported, so listeners see the list
+// loading rather than empty.
 func (h *History) Reload(project string, allUsers bool) {
 	h.gen++
 	h.project, h.allUsers = project, allUsers
 	h.rows, h.next, h.err, h.loading = nil, "", nil, false
-	h.changed()
 	h.fetch()
+	h.changed()
 }
 
-// LoadMore fetches the next page if there is one.
+// CanLoadMore reports whether LoadMore would fetch: a next page exists,
+// no fetch is in flight and the last one did not fail. After a failure
+// only Reload (the Refresh button) tries again, so paging never retries
+// a failing page in a loop.
+func (h *History) CanLoadMore() bool { return h.next != "" && !h.loading && h.err == nil }
+
+// LoadMore fetches the next page when CanLoadMore.
 func (h *History) LoadMore() {
-	if h.next != "" && !h.loading {
+	if h.CanLoadMore() {
 		h.fetch()
 	}
 }
@@ -389,6 +397,77 @@ func (h *History) Err() error { return h.err }
 
 // AllUsers reports whether project-wide history is shown.
 func (h *History) AllUsers() bool { return h.allUsers }
+
+// Bounds of a fetch error in the jobs list's note: the note shows its first
+// line cut to NoteErrorBytes, its tooltip up to NoteTipBytes (a server or
+// proxy can answer with a whole HTML page).
+const (
+	NoteErrorBytes = 200
+	NoteTipBytes   = 4096
+)
+
+// EmptyNote is the note over the jobs list when it shows shown rows
+// (filtered: a search is on), or "" when rows show. It tells a missing
+// billing project, a failed or running fetch, a search that matched
+// nothing and an empty history apart. A search covers only the loaded
+// jobs, which the note says while more exist.
+func (h *History) EmptyNote(shown int, filtered bool) string {
+	switch {
+	case shown > 0:
+		return ""
+	case h.project == "":
+		return "Choose a billing project in the status bar to list jobs."
+	case h.err != nil:
+		return "Could not list jobs: " + cutLineText(h.err.Error(), NoteErrorBytes)
+	case h.loading && filtered && len(h.rows) > 0:
+		return "Searching older jobs…"
+	case h.loading:
+		return "Loading jobs…"
+	case filtered && len(h.rows) >= MaxHistoryRows:
+		return "No match in the newest " + CountInt(MaxHistoryRows) + " jobs."
+	case filtered && h.next != "":
+		return "No loaded jobs match."
+	case filtered && len(h.rows) > 0:
+		return "No jobs match."
+	case h.allUsers:
+		return "No jobs in " + h.project + "."
+	}
+
+	return "You have no jobs in " + h.project + "."
+}
+
+// EmptyNoteTip is the tooltip of EmptyNote's error: the whole error, up to
+// NoteTipBytes; "" without an error.
+func (h *History) EmptyNoteTip() string {
+	if h.err == nil {
+		return ""
+	}
+
+	return cutText(h.err.Error(), NoteTipBytes)
+}
+
+// cutLineText returns s's first line cut to at most n bytes at a rune
+// boundary, ending in "…" when anything was left out.
+func cutLineText(s string, n int) string {
+	i := strings.IndexAny(s, "\r\n")
+	if i < 0 {
+		return cutText(s, n)
+	}
+
+	line := s[:i]
+
+	return line[:runeCut(line, n)] + "…"
+}
+
+// cutText cuts s to at most n bytes at a rune boundary, ending in "…" when
+// cut.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+
+	return s[:runeCut(s, n)] + "…"
+}
 
 func (h *History) fetch() {
 	if h.project == "" {

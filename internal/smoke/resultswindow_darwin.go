@@ -62,6 +62,9 @@ type resultsWindowResult struct {
 
 	DrawerClosedBefore, DrawerOpen, DrawerJSON bool
 	DrawerTitle, MainTitle                     string
+	// DetailsEmpty is the main inspector's Details note for the marker,
+	// which has no sections.
+	DetailsEmpty shownText
 
 	// Copies of A and B while main shows C.
 	Repeat bool
@@ -721,6 +724,7 @@ func resultsWindowKeeps(s *ui.Shell, a *app.Run, w *ui.ResultsWindow, r *results
 func resultsWindowDrawer(s *ui.Shell, w *ui.ResultsWindow, r *resultsWindowResult) {
 	onMain(func() {
 		s.Inspector.ShowSections("smoke marker", "", nil)
+		r.DetailsEmpty.Text, r.DetailsEmpty.Shown = s.Inspector.DetailsEmptyText()
 		r.DrawerClosedBefore = !w.DrawerOpen()
 		w.SelectTab(ui.TabResults)
 		w.Results().InspectCell(0, 0)
@@ -839,6 +843,8 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 	rep.check("results-window-load-more", r.MoreAfter > r.MoreBefore, "copy rows %d → %d", r.MoreBefore, r.MoreAfter)
 	rep.check("results-window-drawer", r.DrawerClosedBefore && r.DrawerOpen && r.DrawerTitle == "Row 1" && r.DrawerJSON && r.MainTitle == "smoke marker",
 		"drawer closed before %v, open %v, title %q, JSON %v; main inspector %q", r.DrawerClosedBefore, r.DrawerOpen, r.DrawerTitle, r.DrawerJSON, r.MainTitle)
+	rep.check("inspector-details-empty", r.DetailsEmpty == shownText{"No details to show.", true},
+		"Details for an object without sections: note %+v", r.DetailsEmpty)
 	rep.check("results-window-repeat", r.Repeat, "copies of A and B while main shows C: %v", r.Repeat)
 	rep.check("results-window-frees", r.Closed && r.SpillGone && r.HoldRefused && r.BReadable,
 		"closed %v, A's spill file gone %v, A refused %v; B readable %v", r.Closed, r.SpillGone, r.HoldRefused, r.BReadable)

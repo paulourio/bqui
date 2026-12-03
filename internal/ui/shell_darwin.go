@@ -60,6 +60,11 @@ const (
 	lineBreakTruncatingTail uint64 = 4
 )
 
+// sidebarWidth is a new layout's sidebar width at the default interface
+// size: room for a dated workbook name or a long dataset name at depth 2
+// (about 150 pt of text from x≈60), the scroller and the inset.
+const sidebarWidth = 240
+
 // Options configures the shell.
 type Options struct {
 	// Deterministic disables frame/split autosave so screenshots are stable.

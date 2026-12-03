@@ -156,7 +156,7 @@ func explorerPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 }
 
 // explorerFilterPhase types filters over the expanded outline, clears
-// them, and re-expands the nodes the filter collapsed.
+// them, and checks that clearing reopened what the filters collapsed.
 func explorerFilterPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 	out := s.Explorer.Outline
 
@@ -177,25 +177,21 @@ func explorerFilterPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 		ph.count(fmt.Sprintf("rows_after_%02d", i), rows)
 	}
 
-	// A filter that hides an expanded node makes the outline forget its
-	// expansion, so clearing it shows the collapsed projects (recorded, not
-	// asserted: see the report).
-	var cleared int64
+	// Clearing the filter reopens what the user had expanded before it,
+	// nodes the filter hid included.
+	var (
+		cleared  int64
+		reopened bool
+	)
 
-	onMain(func() { cleared = out.Rows() })
+	onMain(func() { cleared, reopened = out.Rows(), out.IsExpanded(demo) && out.IsExpanded(scale) })
 	ph.count("rows_after_clear", cleared)
-
-	onMain(func() { out.Expand(demo, false); out.Expand(scale, false) })
-
-	var rows int64
-
-	onMain(func() { rows = out.Rows() })
-	ph.count("rows_reexpanded", rows)
 	ph.count("expected_rows", want)
 
-	if rows != want {
-		ph.fail("outline shows %d rows after re-expanding, want %d", rows, want)
+	if cleared != want || !reopened {
+		ph.fail("outline shows %d rows after clearing the filters, want %d; %s and %s reopened %v",
+			cleared, want, app.FakeProject, app.FakeScaleDataset, reopened)
 	}
 
-	return ops, fmt.Sprintf("%d filters; rows after clear=%d, re-expanded=%d", len(explorerFilters), cleared, rows)
+	return ops, fmt.Sprintf("%d filters; rows after clear=%d", len(explorerFilters), cleared)
 }

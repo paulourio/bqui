@@ -69,6 +69,7 @@ type InspectorPane struct {
 	table   *bigquery.Table // current table/view metadata (nil otherwise)
 
 	schemaEmpty   objc.ID // "This table has no columns." (Schema tab, no fields)
+	detailsEmpty  objc.ID // "No details to show." (Details tab, no rows)
 	preview       *ResultsPane
 	previewHolder objc.ID
 	viewPrompt    objc.ID // prompt.stack
@@ -182,6 +183,10 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	appkit.AddCenteredWrapping(content, p.schemaEmpty, inspectorCenteredInset)
 	appkit.SetHidden(p.schemaEmpty, true)
 
+	p.detailsEmpty = appkit.SecondaryLabel("No details to show.")
+	appkit.AddCenteredWrapping(content, p.detailsEmpty, inspectorCenteredInset)
+	appkit.SetHidden(p.detailsEmpty, true)
+
 	safeTop := objc.Msg(objc.Msg(p.View, "safeAreaLayoutGuide"), "topAnchor")
 	lead, trail := appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
 	subtitleTop := appkit.Equal(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.title, "bottomAnchor"), subtitleGap)
@@ -244,6 +249,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 
 	if st != stateReady {
 		appkit.SetHidden(p.schemaEmpty, true)
+		appkit.SetHidden(p.detailsEmpty, true)
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)
 		appkit.SetHidden(p.previewHolder, true)
@@ -407,7 +413,10 @@ func (p *InspectorPane) showSegment(i int) {
 	noColumns := len(p.schemaSrc.fields) == 0
 	appkit.SetHidden(p.schemaEmpty, i != segSchema || !noColumns)
 	appkit.SetHidden(p.schema.Scroll, i != segSchema || noColumns)
-	appkit.SetHidden(p.details.Scroll, i != segDetails)
+	// Likewise an object without detail rows, in place of bare headers.
+	noDetails := p.detailsSrc.empty()
+	appkit.SetHidden(p.detailsEmpty, i != segDetails || !noDetails)
+	appkit.SetHidden(p.details.Scroll, i != segDetails || noDetails)
 	appkit.SetHidden(p.previewHolder, i != segPreview)
 
 	switch i {
@@ -1053,6 +1062,10 @@ func (s *detailsSource) set(sections []app.Section) {
 		}
 	}
 }
+
+// empty reports whether no section has a row (titles alone count as
+// empty).
+func (s *detailsSource) empty() bool { return len(s.rows) == 0 }
 
 func (s *detailsSource) Children(parent uint64) []uint64 { return s.children[parent] }
 func (s *detailsSource) Expandable(item uint64) bool     { return len(s.children[item]) > 0 }
