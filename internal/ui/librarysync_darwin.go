@@ -34,11 +34,20 @@ func (s *Shell) libraryEdited(follow func(w *Shell)) {
 
 // libraryActivated drops the cached listings of s's library when the app
 // comes to the front: Finder or git may have changed its folders while
-// bqui was in the background. It reads nothing; the next ⌘1–⌘9 or menu
-// validation does. Main thread.
+// bqui was in the background. The next ⌘1–⌘9 or menu validation reads
+// the folder again, and a shown Workbooks tree rereads the library on the
+// next turn of the main loop (its Filter only narrows the last read).
+// Main thread.
 func (s *Shell) libraryActivated() {
-	if lib := s.Workspace.Library(); lib != nil {
-		lib.Invalidate()
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return
+	}
+
+	lib.Invalidate()
+
+	if s.sideTabs.Selected() == SidebarWorkbooks {
+		s.rebuildWorkbooksSoon()
 	}
 }
 

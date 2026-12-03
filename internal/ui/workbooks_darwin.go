@@ -53,6 +53,9 @@ type WorkbooksPane struct {
 	notes   map[uint64][]uint64 // parent (0: the root) → note rows, after its other rows
 	loadErr error
 
+	listing libraryListing // the last read, which the filter narrows
+	read    bool           // listing holds a read
+
 	tables docTables
 
 	libraryReads int // rebuilds that read the library (tests)
@@ -167,20 +170,30 @@ func (p *WorkbooksPane) Reload() {
 	p.tables.loader.Refresh()
 }
 
-// rebuild rereads the library from disk (it is small: folder listings).
+// rebuild rereads the library from disk (folder listings, bounded by
+// maxTreeEntries) and shows it.
 func (p *WorkbooksPane) rebuild() {
+	p.listing, p.read = libraryListing{}, true
+	p.libraryReads++
+
+	if lib := p.s.Workspace.Library(); lib != nil {
+		p.listing = readLibrary(lib)
+	}
+
+	p.show()
+}
+
+// show rebuilds the tree from the last library listing, through the
+// filter; it reads nothing from disk.
+func (p *WorkbooksPane) show() {
 	// A row the user selected in the focused tree survives the reload.
 	kept := uint64(0)
 	if p.Outline.Focused() {
 		kept = p.Outline.Selected()
 	}
 
-	p.roots, p.kids, p.notes, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
-	p.libraryReads++
-
-	if lib := p.s.Workspace.Library(); lib != nil {
-		p.loadErr = p.addLibrary(lib)
-	}
+	p.roots, p.kids, p.notes, p.nodes = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}
+	p.loadErr = p.addListing(p.listing)
 
 	p.rebuildTables()
 	p.reloadOutline(0)
@@ -226,64 +239,94 @@ func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 	p.s.recordWorkbooksExpansion()
 }
 
-// addLibrary lists the library's workbooks and their queries. It stops
-// reading workbooks once maxTreeEntries folder entries were read, and
-// notes each cut: a workbook or library folder over
-// store.MaxFolderEntries, and the workbooks past the budget.
-func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
+// A libraryListing is one read of the library for the tree: the
+// workbooks read, in order, and what was left out.
+type libraryListing struct {
+	root      string
+	truncated bool // the library folder is over store.MaxFolderEntries
+	workbooks []workbookListing
+	skipped   int   // workbooks left unread past maxTreeEntries
+	err       error // the read that failed (the workbooks before it are kept)
+}
+
+type workbookListing struct {
+	workbook store.Workbook
+	store.Listing
+}
+
+// readLibrary reads the library for the tree. It stops reading workbooks
+// once maxTreeEntries folder entries were read; each workbook costs the
+// entries its folder holds, at least 1.
+func readLibrary(lib *store.Library) libraryListing {
+	out := libraryListing{root: lib.Root}
+
 	wbs, truncated, err := lib.Workbooks()
 	if err != nil {
-		return err
+		out.err = err
+
+		return out
 	}
 
-	if truncated {
-		p.addNote(0, lib.Root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
-			"The library folder holds more than "+app.Count(store.MaxFolderEntries)+" entries; workbooks past them are not listed. "+
-				"Which ones are read follows the folder's order on disk, not their names.")
-	}
-
+	out.truncated = truncated
 	read := 0
 
 	for i, w := range wbs {
 		if read >= maxTreeEntries {
-			title := app.CountInt(int64(len(wbs)-i)) + " more workbooks are not listed"
-			if i == len(wbs)-1 {
-				title = "1 more workbook is not listed"
-			}
-
-			p.addNote(0, lib.Root+"\x00budget", title,
-				"The Workbooks tree reads at most "+app.Count(maxTreeEntries)+" files across the workbook folders. "+
-					"Use Show Library in Finder to see the rest.")
+			out.skipped = len(wbs) - i
 
 			break
 		}
 
-		n, err := p.addWorkbook(lib, w)
+		ls, err := lib.List(w.Name)
 		if err != nil {
-			return err
+			out.err = err
+
+			break
 		}
 
-		read += n
+		out.workbooks = append(out.workbooks, workbookListing{workbook: w, Listing: ls})
+		read += max(ls.Entries, 1)
 	}
 
-	return nil
+	return out
 }
 
-// addWorkbook lists a workbook and its queries that pass the filter, with
-// a note when its folder is over store.MaxFolderEntries. It returns the
-// folder entries it read, at least 1 (the folder itself).
-func (p *WorkbooksPane) addWorkbook(lib *store.Library, w store.Workbook) (int, error) {
-	ls, err := lib.List(w.Name)
-	if err != nil {
-		return 0, err
+// addListing shows a library listing through the filter, with a note for
+// each cut: a workbook or library folder over store.MaxFolderEntries, and
+// the workbooks past the budget. It returns the listing's read error.
+func (p *WorkbooksPane) addListing(l libraryListing) error {
+	if l.truncated {
+		p.addNote(0, l.root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
+			"The library folder holds more than "+app.Count(store.MaxFolderEntries)+" entries; workbooks past them are not listed. "+
+				"Which ones are read follows the folder's order on disk, not their names.")
 	}
 
-	qs, truncated, cost := ls.Queries, ls.Truncated, max(ls.Entries, 1)
+	for _, wl := range l.workbooks {
+		p.addWorkbook(wl)
+	}
 
+	if l.skipped > 0 {
+		title := app.CountInt(int64(l.skipped)) + " more workbooks are not listed"
+		if l.skipped == 1 {
+			title = "1 more workbook is not listed"
+		}
+
+		p.addNote(0, l.root+"\x00budget", title,
+			"The Workbooks tree reads at most "+app.Count(maxTreeEntries)+" files across the workbook folders. "+
+				"Use Show Library in Finder to see the rest.")
+	}
+
+	return l.err
+}
+
+// addWorkbook shows a workbook and its queries that pass the filter, with
+// a note when its folder is over store.MaxFolderEntries.
+func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
+	w := wl.workbook
 	wid := p.id(w.Path)
 	wbMatch := p.matches(w.Name)
 
-	for _, q := range qs {
+	for _, q := range wl.Queries {
 		if !wbMatch && !p.matches(q.Name) {
 			continue
 		}
@@ -294,20 +337,18 @@ func (p *WorkbooksPane) addWorkbook(lib *store.Library, w store.Workbook) (int, 
 	}
 
 	if !wbMatch && len(p.kids[wid]) == 0 {
-		return cost, nil
+		return
 	}
 
 	p.nodes[wid] = wbNode{workbook: &w}
 	p.roots = append(p.roots, wid)
 
-	if truncated {
+	if wl.Truncated {
 		p.addNote(wid, w.Path+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" files of this folder are read",
 			"The folder holds more than "+app.Count(store.MaxFolderEntries)+" files; queries past them are not listed, "+
 				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
 				"Move queries into other workbooks to list them all.")
 	}
-
-	return cost, nil
 }
 
 // addNote adds a note row under parent (0: the root), after its other

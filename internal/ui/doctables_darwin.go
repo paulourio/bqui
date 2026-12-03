@@ -588,10 +588,19 @@ func (p *WorkbooksPane) RootTitles() []string {
 	return out
 }
 
-// SetFilter filters the tree as typing in its search field does.
+// SetFilter filters the tree as typing in its search field does. It
+// narrows the last library listing, so a keystroke reads nothing from
+// disk; Reload, the app's writes and coming to the front read it again.
 func (p *WorkbooksPane) SetFilter(q string) {
 	p.filter = strings.ToLower(strings.TrimSpace(q))
-	p.rebuild()
+
+	if !p.read {
+		p.rebuild()
+
+		return
+	}
+
+	p.show()
 }
 
 // TablesStatus reports the loader's state.
