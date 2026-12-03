@@ -75,7 +75,7 @@ func TestResultsColumnRename(t *testing.T) {
 		}
 
 		// Copies keep the column's name.
-		if text, _, ok := p.CopyText("Copy Row as JSON", 0, []int{0}); !ok || !strings.Contains(text, `"size"`) {
+		if text, _, ok := p.CopyText(CopyRowJSONPath, 0, []int{0}); !ok || !strings.Contains(text, `"size"`) {
 			t.Errorf("row JSON %q, copied %v", text, ok)
 		}
 

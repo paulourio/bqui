@@ -41,13 +41,30 @@ func probeEditor(t *testing.T, s *Shell) editorProbe {
 
 // focusEditor focuses the editor and waits until Monaco itself reports
 // text focus, which its word highlighter needs to clear its shared query.
+// The page focuses Monaco only after Go confirms the web view is the key
+// window's first responder, so a window that cannot become key skips the
+// test.
 func focusEditor(t *testing.T, s *Shell) {
 	t.Helper()
 
 	onMain(t, func() {
+		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
-		s.Editor.Focus()
 	})
+
+	key := func() bool {
+		var ok bool
+
+		onMain(t, func() { ok = objc.Send[bool](s.Window, "isKeyWindow") })
+
+		return ok
+	}
+
+	if !waitFor(5*time.Second, key) {
+		t.Skip("the window cannot become key in this process: focus requests are not answered")
+	}
+
+	onMain(t, s.Editor.Focus)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for !probeEditor(t, s).TextFocus {
