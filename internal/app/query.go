@@ -308,9 +308,12 @@ func (r *Run) update(fn func(s *RunSnapshot)) {
 // RunnerOptions configures a Runner.
 type RunnerOptions struct {
 	Backend  QueryBackend
-	Metadata Backend       // table schemas for previews
-	Jobs     JobsBackend   // past jobs (OpenJob)
-	Storage  StorageOpener // nil disables the Storage Read API path
+	Metadata Backend // table schemas for previews
+	// Partitions finds the most recent partition of a view whose tables
+	// require a partition filter (nil: only their partitions lookups).
+	Partitions PartitionFinder
+	Jobs       JobsBackend   // past jobs (OpenJob)
+	Storage    StorageOpener // nil disables the Storage Read API path
 	// PreviewStorage opens table previews' read sessions (nil: Storage);
 	// the app gives it a single stream, as a preview reads one window.
 	PreviewStorage StorageOpener
@@ -399,8 +402,9 @@ func NewRunner(opts RunnerOptions) *Runner {
 
 	rn := &Runner{
 		opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool),
-		estimates: NewPreviewEstimates(opts.Backend, nil),
+		estimates: NewPreviewEstimates(opts.Backend, opts.Metadata, nil),
 	}
+	rn.estimates.finder = opts.Partitions
 	rn.maxSpill.Store(opts.MaxSpillBytes)
 	rn.previewRows.Store(results.DefaultPreviewRows)
 
@@ -1249,10 +1253,25 @@ func previewSQL(ref bq.TableRef, rows int64) string {
 	return fmt.Sprintf("SELECT * FROM %s LIMIT %d", ref.SQL(), rows)
 }
 
-// EstimatePreview returns the bytes the preview of view ref, billed to
-// project, would scan (a cached or new dry run; see PreviewEstimates).
-func (rn *Runner) EstimatePreview(ctx context.Context, ref bq.TableRef, project string) (int64, error) {
-	return rn.estimates.Estimate(ctx, ref, project, rn.previewRows.Load())
+// EstimatePreview returns the plan of the preview of view ref sent as
+// base (its billing project, location, byte limit and labels): the bytes
+// it would scan and the partition filters it adds (cached or new; see
+// PreviewEstimates). progress (nil: none) hears FindingPartitionText,
+// from the calling goroutine, when it searches for a partition.
+func (rn *Runner) EstimatePreview(ctx context.Context, ref bq.TableRef, base bq.QueryRequest,
+	progress func(string),
+) (PreviewPlan, error) {
+	return rn.estimates.Estimate(ctx, ref, base, rn.previewRows.Load(), progress)
+}
+
+// PrefetchView starts loading view ref's metadata in the catalog, which
+// finds its partition column in the background (once per view), so a
+// later preview searches less. It returns at once: the catalog's disk
+// cache is read on another goroutine.
+func (rn *Runner) PrefetchView(ref bq.TableRef) {
+	if rn.opts.Partitions != nil {
+		go rn.opts.Partitions.Prefetch(ref)
+	}
 }
 
 // ErrPreviewTimeout means a view preview query did not finish in time; its
@@ -1261,32 +1280,39 @@ var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
 
 // PreviewQuery previews a view (or any table) with a LIMIT query sent as
 // req (its billing project, location, byte limit and labels; the SQL,
-// first page and bqui's preview labels are set here). If it takes longer than timeout the job is
-// cancelled and the run fails with ErrPreviewTimeout.
+// first page and bqui's preview labels are set here). It keeps the
+// partition filters of a fresh plan (EstimatePreview); without one, when
+// BigQuery answers that a table the view reads requires a partition
+// filter, it plans them (dropping any stale plan) and runs again. The
+// timeout bounds each preview query alone, never the planning (bounded by
+// PreviewEstimateTimeout): if a query takes longer, its job is cancelled
+// and the run fails with ErrPreviewTimeout.
 func (rn *Runner) PreviewQuery(ref bq.TableRef, req bq.QueryRequest, timeout time.Duration) *Run {
 	r, ctx := rn.newRun(RunKindPreview, "Preview of "+ref.String())
 
 	go func() {
 		defer close(r.done)
 
-		var timedOut atomic.Bool
+		req.MaxInlineRows, req.Labels = r.maxRows, PreviewLabels(req.Labels, ref)
+		base := req
 
-		timer := time.AfterFunc(timeout, func() {
-			timedOut.Store(true)
-			r.Cancel() // stops local work and cancels the BigQuery job
-		})
+		plan, _ := rn.estimates.cached(estimateKey{req.Project, ref.String()})
+		err := rn.previewOnce(ctx, r, ref, req, plan.Filters, timeout)
 
-		// The timeout bounds the query; its rows then load like any
-		// preview's (a slow window used to cancel rows already shown).
-		r.queried = func() { timer.Stop() }
+		if _, _, ok := requiredPartitionFilter(err); ok && ctx.Err() == nil {
+			rn.estimates.forget(estimateKey{req.Project, ref.String()})
 
-		req.SQL, req.MaxInlineRows, req.Labels = previewSQL(ref, r.maxRows), r.maxRows, PreviewLabels(req.Labels, ref)
-		err := rn.execute(ctx, r, req)
+			searching := func(text string) {
+				r.update(func(s *RunSnapshot) { s.Title = "Preview of " + ref.String() + ": " + text })
+			}
 
-		timer.Stop()
+			if plan, err = rn.estimates.Estimate(ctx, ref, base, r.maxRows, searching); err == nil {
+				err = rn.previewOnce(ctx, r, ref, req, plan.Filters, timeout)
+			}
+		}
 
-		if timedOut.Load() {
-			r.finish(context.Background(), fmt.Errorf("%w (%s)", ErrPreviewTimeout, timeout))
+		if errors.Is(err, ErrPreviewTimeout) {
+			r.finish(context.Background(), err)
 
 			return
 		}
@@ -1297,4 +1323,36 @@ func (rn *Runner) PreviewQuery(ref bq.TableRef, req bq.QueryRequest, timeout tim
 	rn.notify(r)
 
 	return r
+}
+
+// previewOnce runs the preview query of ref with filters, cancelled
+// (ErrPreviewTimeout) if it takes longer than timeout.
+func (rn *Runner) previewOnce(ctx context.Context, r *Run, ref bq.TableRef, req bq.QueryRequest,
+	filters []PartitionFilter, timeout time.Duration,
+) error {
+	if len(filters) > 0 {
+		r.update(func(s *RunSnapshot) { s.Title = PreviewFilteredTitle(ref, filters) })
+	}
+
+	var timedOut atomic.Bool
+
+	timer := time.AfterFunc(timeout, func() {
+		timedOut.Store(true)
+		r.Cancel() // stops local work and cancels the BigQuery job
+	})
+
+	// The timeout bounds the query; its rows then load like any
+	// preview's (a slow window used to cancel rows already shown).
+	r.queried = func() { timer.Stop() }
+
+	req.SQL = previewFilteredSQL(ref, r.maxRows, filters)
+	err := rn.execute(ctx, r, req)
+
+	timer.Stop()
+
+	if timedOut.Load() {
+		return fmt.Errorf("%w (%s)", ErrPreviewTimeout, timeout)
+	}
+
+	return err
 }

@@ -68,6 +68,12 @@ func Explain(err error) Problem {
 			Hint:    "Query the view yourself (with filters) to wait longer.",
 			Warning: true,
 		}
+	case errors.Is(err, ErrPreviewFilter):
+		return Problem{
+			Title:  "The view's tables need a partition filter",
+			Detail: strings.TrimPrefix(msg, ErrPreviewFilter.Error()+": "),
+			Hint:   "Query the view yourself, with a filter on its partition column.",
+		}
 	case strings.Contains(lower, "could not find default credentials") ||
 		strings.Contains(lower, "gcloud") && strings.Contains(lower, "executable file not found"):
 		return Problem{
