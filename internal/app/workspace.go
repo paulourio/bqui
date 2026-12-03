@@ -75,6 +75,9 @@ type Workspace struct {
 	snaps    *snapshotWriter // nil without a DB
 	runNotes map[int]runNote // editor runs still going, by run ID
 	onWrite  func()          // after each write of the open file (SetOnWrite)
+	// afterWrite runs between a write's file write and its relink (tests
+	// switch documents there, as the main thread can).
+	afterWrite func()
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -688,7 +691,7 @@ func (w *Workspace) Save() error {
 
 	meta.Path = t.File
 
-	return w.write(meta, t.SQL)
+	return w.write(meta, t.SQL, t.File)
 }
 
 // SaveAs writes the tab to a new file and links it. An empty title derives
@@ -700,15 +703,30 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 
 	t := w.Tab()
 
-	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, t.SQL)
+	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, t.SQL, t.File)
 }
 
-func (w *Workspace) write(q store.SavedQuery, sql string) error {
+// write writes sql to q.Path and links the tab to it, unless the tab left
+// from (the file it showed when the save began) meanwhile. The autosave
+// writes on the timer goroutine while the main thread may switch to
+// another query: linking that query's text to this file would make the
+// next save overwrite this file with it.
+func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 	if err := store.WriteQuery(q, sql); err != nil {
 		return err
 	}
 
+	if w.afterWrite != nil {
+		w.afterWrite()
+	}
+
 	w.mu.Lock()
+	if w.tab.File != from || w.jobDoc != nil {
+		w.mu.Unlock()
+
+		return nil // the file holds sql; the tab shows another document
+	}
+
 	w.tab.File, w.tab.Title, w.fileText = q.Path, q.Title, sql
 	w.scheduleLocked()
 	done := w.onWrite
