@@ -9,6 +9,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 )
@@ -321,20 +322,47 @@ func (g *GraphPane) CopyImage() {
 	})
 }
 
-// heatColors returns the colors of an idle and of the busiest stage.
-func (g *GraphPane) heatColors() (base, hot objc.ID) {
-	hot = appkit.RGB(0.95, 0.45, 0.15, 1)
-	if g.Hot != objc.Nil {
-		hot = g.Hot
+// palette resolves the graph's colours for the current drawing
+// appearance (inside Draw, or inside DrawAs); a colour that does not
+// resolve falls back to its macOS value for the canvas's appearance.
+func (g *GraphPane) palette() graphPalette {
+	p := fallbackGraphPalette(viewDark(g.Canvas))
+	resolve := func(c objc.ID, rgb *colorscale.RGB, alpha *float64) {
+		if r, gr, b, a, ok := appkit.ResolveRGBA(c); ok {
+			*rgb, *alpha = colorscale.RGB{R: r, G: gr, B: b}, a
+		}
 	}
 
-	return appkit.SystemColor("controlBackgroundColor"), hot
+	var baseA float64
+
+	resolve(appkit.SystemColor("controlBackgroundColor"), &p.Base, &baseA)
+	resolve(appkit.SystemColor("labelColor"), &p.Label, &p.LabelA)
+	resolve(appkit.SystemColor("secondaryLabelColor"), &p.Secondary, &p.SecondaryA)
+	resolve(g.Hot, &p.Hot, &p.HotA)
+
+	return p
 }
 
-// heat is a stage's fill: its share of the busiest stage's slot time.
-func heat(base, hot objc.ID, slotMs int64, maxSlot float64) objc.ID {
-	return appkit.Blend(base, hot, 0.7*float64(slotMs)/maxSlot)
+// NodeInks is the fill, title and flag colours the graph draws stage id
+// with, for the current drawing appearance (smoke checks: call inside
+// appkit.DrawAs on the canvas).
+func (g *GraphPane) NodeInks(id int64) (fill, title, flag colorscale.RGB, ok bool) {
+	if g.plan == nil {
+		return fill, title, flag, false
+	}
+
+	st, ok := g.plan.Stage(id)
+	if !ok {
+		return fill, title, flag, false
+	}
+
+	in := g.palette().node(slotShare(st.SlotMs, float64(max(g.plan.MaxSlotMs(), 1))))
+
+	return in.Fill, in.Title, in.Flag, true
 }
+
+// ink is an opaque NSColor for c.
+func ink(c colorscale.RGB) objc.ID { return appkit.RGB(c.R, c.G, c.B, 1) }
 
 // SetPlan lays out and shows a plan (nil shows the placeholder).
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
@@ -356,6 +384,9 @@ func (g *GraphPane) SetPlan(pl *plan.Plan) {
 
 // Nodes reports how many nodes are laid out (smoke checks).
 func (g *GraphPane) Nodes() int { return len(g.layout.Nodes) }
+
+// Plan returns the shown plan, nil for none (smoke checks).
+func (g *GraphPane) Plan() *plan.Plan { return g.plan }
 
 // Layout returns the laid-out stage graph (smoke checks).
 func (g *GraphPane) Layout() plan.Layout { return g.layout }
@@ -381,11 +412,9 @@ func (g *GraphPane) Draw(appkit.Rect) {
 		appkit.StrokeCurve(appkit.Point(e.A), appkit.Point(e.B), 1.5, edge)
 	}
 
-	base, hot := g.heatColors()
+	pal := g.palette()
 	border := appkit.SystemColor("separatorColor")
 	accent := appkit.SystemColor("controlAccentColor")
-	label := appkit.SystemColor("labelColor")
-	secondary := appkit.SystemColor("secondaryLabelColor")
 	title := appkit.SystemFont(12, appkit.WeightSemibold, false)
 	small := appkit.SystemFont(10.5, appkit.WeightRegular, true)
 	maxSlot := float64(max(g.plan.MaxSlotMs(), 1))
@@ -393,8 +422,9 @@ func (g *GraphPane) Draw(appkit.Rect) {
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
 		r := appkit.MakeRect(n.X, n.Y, plan.NodeWidth, plan.NodeHeight)
+		inks := pal.node(slotShare(st.SlotMs, maxSlot))
 
-		appkit.FillRoundedRect(r, 8, heat(base, hot, st.SlotMs, maxSlot))
+		appkit.FillRoundedRect(r, 8, ink(inks.Fill))
 
 		width, color := 1.0, border
 		if st.ID == g.selected {
@@ -403,12 +433,12 @@ func (g *GraphPane) Draw(appkit.Rect) {
 
 		appkit.StrokeRoundedRect(r, 8, width, color)
 
-		appkit.DrawText(st.Name, appkit.MakeRect(n.X+10, n.Y+7, plan.NodeWidth-20, 16), title, label)
+		appkit.DrawText(st.Name, appkit.MakeRect(n.X+10, n.Y+7, plan.NodeWidth-20, 16), title, ink(inks.Title))
 		appkit.DrawText(msShort(st.SlotMs)+" slot · "+app.Count(uint64(st.RecordsWritten))+" rows", //nolint:gosec // non-negative
-			appkit.MakeRect(n.X+10, n.Y+25, plan.NodeWidth-20, 14), small, secondary)
+			appkit.MakeRect(n.X+10, n.Y+25, plan.NodeWidth-20, 14), small, ink(inks.Detail))
 
 		if flags := g.plan.Flags(st); len(flags) > 0 {
-			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+10, n.Y+39, plan.NodeWidth-20, 14), small, hot)
+			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+10, n.Y+39, plan.NodeWidth-20, 14), small, ink(inks.Flag))
 		}
 	}
 }

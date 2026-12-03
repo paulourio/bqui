@@ -179,6 +179,24 @@ func Blend(a, b objc.ID, t float64) objc.ID {
 	return a
 }
 
+// ResolveRGBA is c's sRGB components and alpha. A dynamic colour
+// resolves against the current drawing appearance: call it inside a
+// view's drawRect: or inside DrawAs. ok is false when c is nil or has no
+// sRGB form (a pattern colour, say).
+func ResolveRGBA(c objc.ID) (r, g, b, a float64, ok bool) {
+	if c == objc.Nil {
+		return 0, 0, 0, 0, false
+	}
+
+	s := objc.Msg(c, "colorUsingColorSpace:", objc.Msg(objc.Cls("NSColorSpace"), "sRGBColorSpace"))
+	if s == objc.Nil {
+		return 0, 0, 0, 0, false
+	}
+
+	return objc.Send[float64](s, "redComponent"), objc.Send[float64](s, "greenComponent"),
+		objc.Send[float64](s, "blueComponent"), objc.Send[float64](s, "alphaComponent"), true
+}
+
 // SystemFont returns the system font (mono picks the monospaced variant).
 func SystemFont(size, weight float64, mono bool) objc.ID {
 	if mono {
