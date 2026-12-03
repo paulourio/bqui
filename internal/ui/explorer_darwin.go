@@ -5,6 +5,7 @@ package ui
 import (
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -24,6 +25,10 @@ type ExplorerPane struct {
 	filter bool
 	search objc.ID
 	star   objc.ID // starred-only toggle button
+
+	// restoring is set while restoreExpansion folds and reopens the tree,
+	// whose expand and collapse events are not the user's.
+	restoring bool
 
 	// LastReload / MaxReload measure main-thread time spent reloading the
 	// outline after a load (smoke checks keep this bounded).
@@ -92,9 +97,10 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 }
 
 // recordExpansion saves the tree's expansion. Expansion done to show
-// filter matches is not the user's and is not saved.
+// filter matches, or to restore the tree after one, is not the user's and
+// is not saved.
 func (p *ExplorerPane) recordExpansion(id uint64, open bool) {
-	if p.filter {
+	if p.filter || p.restoring {
 		return
 	}
 
@@ -135,10 +141,28 @@ func (p *ExplorerPane) SetStarredOnly(on bool) {
 	objc.Msg(p.star, "setImage:", appkit.SymbolImage(symbol, "Starred only"))
 }
 
-// SetFilter filters the tree (the search field calls this as the user types).
+// SetFilter filters the tree (the search field calls this as the user
+// types). Clearing it shows the tree as it was before filtering.
 func (p *ExplorerPane) SetFilter(q string) {
-	p.filter = q != ""
+	was := p.filter
+	p.filter = strings.TrimSpace(q) != "" // what the model filters by
 	p.Model.SetFilter(q)
+
+	if was && !p.filter {
+		p.restoreExpansion()
+	}
+}
+
+// restoreExpansion folds what a filter opened and reopens what the user
+// had open before it, as Finder and Xcode do: the outline forgets the
+// expansion of rows a filter removed. Expansion changed while filtering
+// is dropped.
+func (p *ExplorerPane) restoreExpansion() {
+	p.restoring = true
+	defer func() { p.restoring = false }()
+
+	p.Outline.Collapse(0, true)
+	p.Outline.ExpandAll(p.Model.ReopenExpanded())
 }
 
 // changed runs on the main thread after the model changed under id.

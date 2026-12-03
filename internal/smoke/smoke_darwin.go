@@ -301,6 +301,18 @@ type exploreResult struct {
 	FilterRows                               int64
 	SegGeometry                              string
 	Errors                                   []string
+	// FilterRestore reports whether clearing a filter showed the tree as
+	// before it (FilterDetail says what was seen).
+	FilterRestore bool
+	FilterDetail  string
+}
+
+// filterView is the explorer as the filter-restore check sees it: rows,
+// which fixture containers are expanded and the recorded keys.
+type filterView struct {
+	Rows     int64
+	Expanded [4]bool // samples, scale, demo, google_analytics_sample
+	Keys     string
 }
 
 // exploreFlow drives the explorer through the real UI path: expanding via
@@ -351,7 +363,8 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 		onMain(func() { r.SampleTables = len(m.Children(samples)) })
 	}
 
-	if ga := find("bigquery-public-data", "google_analytics_sample", ""); expand(ga) {
+	ga := find("bigquery-public-data", "google_analytics_sample", "")
+	if expand(ga) {
 		var id uint64
 
 		onMain(func() { id, _ = m.Find("bigquery-public-data", "google_analytics_sample", "ga_sessions_") })
@@ -362,16 +375,38 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 	demo := find(app.FakeProject, "", "")
 	expand(demo)
 
-	if scale := find(app.FakeProject, app.FakeScaleDataset, ""); expand(scale) {
+	scale := find(app.FakeProject, app.FakeScaleDataset, "")
+	if expand(scale) {
 		onMain(func() {
 			r.ScaleRows = len(m.Children(scale))
 			r.ScaleReload = s.Explorer.LastReload
 		})
 	}
 
+	// Clearing a filter shows the tree as before: ga, which the user
+	// folded and "ga_sess" opens, is folded again; the rest stays open.
+	expanded := func() [4]bool {
+		return [4]bool{out.IsExpanded(samples), out.IsExpanded(scale), out.IsExpanded(demo), out.IsExpanded(ga)}
+	}
+
+	var before, after filterView
+
+	onMain(func() {
+		out.Collapse(ga, false)
+		before = filterView{out.Rows(), expanded(), strings.Join(m.ExpandedKeys(), ",")}
+	})
 	onMain(func() { s.Explorer.SetFilter("shakes") })
 	onMain(func() { r.FilterRows = out.Rows() })
-	onMain(func() { s.Explorer.SetFilter("") })
+	onMain(func() { s.Explorer.SetFilter("ga_sess") })
+	onMain(func() {
+		s.Explorer.SetFilter("")
+		after = filterView{out.Rows(), expanded(), strings.Join(m.ExpandedKeys(), ",")}
+	})
+
+	r.FilterRestore = before == after && before.Expanded == [4]bool{true, true, true, false}
+	r.FilterDetail = fmt.Sprintf("before %+v, after clearing %+v", before, after)
+
+	expand(ga) // later flows find it open
 
 	// Dataset: details only.
 	onMain(func() { out.Select(samples) })
@@ -417,6 +452,7 @@ func explorerChecks(rep *Report, r exploreResult) {
 	rep.check("explorer-scale", r.ScaleRows == app.FakeScaleTables && r.ScaleReload < maxReload,
 		"%d tables; main-thread reload %v (max over run %v)", r.ScaleRows, r.ScaleReload.Round(time.Millisecond), r.MaxReload.Round(time.Millisecond))
 	rep.check("explorer-filter", r.FilterRows >= 3 && r.FilterRows <= 6, "%d rows visible for filter \"shakes\"", r.FilterRows)
+	rep.check("explorer-filter-restores-expansion", r.FilterRestore, "%s", r.FilterDetail)
 	rep.check("inspector-dataset", r.DatasetDetails > 3 && r.DatasetSegment == 1, "%d detail rows, segment %d", r.DatasetDetails, r.DatasetSegment)
 	rep.check("inspector-schema", r.SchemaFields > 20 && r.SchemaRows > 5 && r.SchemaSegment == 0,
 		"%d fields (%d top-level rows), segment %d", r.SchemaFields, r.SchemaRows, r.SchemaSegment)
