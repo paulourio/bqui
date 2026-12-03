@@ -49,8 +49,15 @@ func scriptParent() *bigquery.Job {
 	}}
 }
 
-// ddlChild is a child job that ran sql, a DDL statement on table id.
+// ddlChild is a child job that ran sql, a DDL statement on the script's
+// temp table id.
 func ddlChild(sql, typ, op, id string) *bigquery.JobListJobs {
+	return ddlChildIn("_script1", sql, typ, op, id)
+}
+
+// ddlChildIn is a child job that ran sql, a DDL statement on table id of
+// dataset ds.
+func ddlChildIn(ds, sql, typ, op, id string) *bigquery.JobListJobs {
 	return &bigquery.JobListJobs{
 		Statistics: &bigquery.JobStatistics{
 			ScriptStatistics: &bigquery.ScriptStatistics{
@@ -58,10 +65,20 @@ func ddlChild(sql, typ, op, id string) *bigquery.JobListJobs {
 			},
 			Query: &bigquery.JobStatistics2{
 				StatementType: typ, DdlOperationPerformed: op,
-				DdlTargetTable: &bigquery.TableReference{ProjectId: "p", DatasetId: "_script1", TableId: id},
+				DdlTargetTable: &bigquery.TableReference{ProjectId: "p", DatasetId: ds, TableId: id},
 			},
 		},
 	}
+}
+
+// textOnly drops c's DDL target, leaving its statement text and
+// destination table to name it.
+func textOnly(c *bigquery.JobListJobs) *bigquery.JobListJobs {
+	t := c.Statistics.Query.DdlTargetTable
+	c.Statistics.Query.DdlTargetTable = nil
+	c.Configuration = &bigquery.JobConfiguration{Query: &bigquery.JobConfigurationQuery{DestinationTable: t}}
+
+	return c
 }
 
 func selectChild(kind, table string) *bigquery.JobListJobs {
@@ -85,14 +102,18 @@ func TestFindTempTableScript(t *testing.T) {
 	be := &childJobs{parent: scriptParent(), children: []*bigquery.JobListJobs{
 		selectChild("EXPRESSION", "anon_condition"), // an IF condition: skipped
 		failed,
+		// A permanent table with a temp table's name is not it.
+		ddlChildIn("d", "CREATE OR REPLACE TABLE d.loop AS SELECT x FROM loop", "CREATE_TABLE_AS_SELECT", "REPLACE", "loop"),
+		textOnly(ddlChildIn("d", "DROP TABLE d.once", "DROP_TABLE", "DROP", "once")),
 		selectChild("STATEMENT", "anon_last"),
 		ddlChild("DROP TABLE gone", "DROP_TABLE", "DROP", "gone"),
 		// The newest iteration of a loop wins.
 		ddlChild("CREATE OR REPLACE TEMP TABLE loop AS SELECT 3 x", "CREATE_TABLE_AS_SELECT", "REPLACE", "loop"),
-		ddlChild("CREATE OR REPLACE TEMP TABLE loop AS SELECT 2 x", "CREATE_TABLE_AS_SELECT", "REPLACE", "loop_older"),
+		ddlChildIn("_script0", "CREATE OR REPLACE TEMP TABLE loop AS SELECT 2 x", "CREATE_TABLE_AS_SELECT", "REPLACE", "loop"),
 		ddlChild("CREATE TEMP TABLE IF NOT EXISTS once (x INT64)", "CREATE_TABLE", "SKIP", "once"),
-		// The table ID need not be the declared name: the text names it.
-		ddlChild("CREATE TEMP TABLE `Once` (x INT64)", "CREATE_TABLE", "CREATE", "anon_t1"),
+		// Without a DDL target, the statement text names the table.
+		textOnly(ddlChild("CREATE TEMP TABLE `Once` (x INT64)", "CREATE_TABLE", "CREATE", "Once")),
+		ddlChild("CREATE TEMP TABLE once (x INT64)", "CREATE_TABLE", "CREATE", "once"),
 		ddlChild("CREATE TEMP TABLE gone AS SELECT 1 x", "CREATE_TABLE_AS_SELECT", "CREATE", "gone"),
 		selectChild("STATEMENT", "anon_first"),
 	}}
@@ -104,8 +125,9 @@ func TestFindTempTableScript(t *testing.T) {
 	}{
 		{"", "anon_last", nil},
 		{"loop", "loop", nil},
-		{"LOOP", "loop", nil},
-		{"once", "anon_t1", nil},
+		{"LOOP", "", ErrTempNotCreated}, // names are case-sensitive
+		{"Once", "Once", nil},
+		{"once", "once", nil},
 		{"gone", "", ErrTempDropped},
 		{"missing", "", ErrTempNotCreated},
 	}

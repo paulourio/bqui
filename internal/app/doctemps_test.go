@@ -22,9 +22,11 @@ func tempScript() []lsp.StatementInfo {
 		stmtAt(lsp.StatementKindDDL, 0, 0, "CREATE TEMP TABLE stage AS SELECT 1 x;"),
 		stmtAt(lsp.StatementKindScript, 2, 0, "FOR r IN (SELECT 1 n) DO\n  CREATE OR REPLACE TEMP TABLE looped AS SELECT r.n;\nEND FOR;"),
 		stmtAt(lsp.StatementKindDML, 5, 0, "INSERT INTO stage VALUES (2);"),
-		stmtAt(lsp.StatementKindDDL, 6, 4, "create temporary table STAGE as select 3 x;"),
+		stmtAt(lsp.StatementKindDDL, 6, 4, "create temporary table stage as select 3 x;"),
 		stmtAt(lsp.StatementKindDDL, 7, 0, "CREATE TABLE d.kept AS SELECT 1 x;"),
-		stmtAt(lsp.StatementKindQuery, 8, 0, "SELECT x FROM stage"),
+		// Names are case-sensitive: Stage is another table.
+		stmtAt(lsp.StatementKindDDL, 8, 0, "CREATE TEMP TABLE Stage (x INT64);"),
+		stmtAt(lsp.StatementKindQuery, 9, 0, "SELECT x FROM stage"),
 	}
 }
 
@@ -36,6 +38,7 @@ func TestTempFinderTemps(t *testing.T) {
 	want := []DocTemp{
 		{Name: "stage", Statement: 0, Line: 1, Column: 1, Statements: []int{0, 3}},
 		{Name: "looped", Statement: 1, Line: 4, Column: 3, Statements: []int{1}},
+		{Name: "Stage", Statement: 5, Line: 9, Column: 1, Statements: []int{5}},
 	}
 
 	if len(got.Tables) != len(want) {
@@ -48,7 +51,7 @@ func TestTempFinderTemps(t *testing.T) {
 		}
 	}
 
-	if r := got.Result; r == nil || *r != (TempRef{Statement: 5, Line: 9, Column: 1}) {
+	if r := got.Result; r == nil || *r != (TempRef{Statement: 6, Line: 10, Column: 1}) {
 		t.Errorf("result = %+v", r)
 	}
 
@@ -104,8 +107,8 @@ func TestTempFinderMemoBound(t *testing.T) {
 
 	f.Temps(tempScript())
 
-	if n := len(f.memo); n != 3 { // the statements that mention TEMP
-		t.Fatalf("memo = %d entries, want 3", n)
+	if n := len(f.memo); n != 4 { // the statements that mention TEMP
+		t.Fatalf("memo = %d entries, want 4", n)
 	}
 
 	f.Temps(tempScript()[:1])
@@ -130,7 +133,7 @@ func TestTempTableGroup(t *testing.T) {
 	ready := DocTablesView{Status: DocTablesReady, Temps: f.Temps(tempScript())}
 
 	g := TempTableGroup(ready, "")
-	if g.Title != "Temp Tables" || !slices.Equal(flatTitles(g), []string{"stage", "looped", ResultTitle}) {
+	if g.Title != "Temp Tables" || !slices.Equal(flatTitles(g), []string{"stage", "looped", "Stage", ResultTitle}) {
 		t.Fatalf("group %q rows %q", g.Title, flatTitles(g))
 	}
 
@@ -140,7 +143,11 @@ func TestTempTableGroup(t *testing.T) {
 		t.Errorf("stage row = %+v", stage)
 	}
 
-	if r := g.Children[2]; r.Temp == nil || !r.Temp.Result() || r.Key != TableKey(RoleTemp, ResultTitle) {
+	if c := g.Children[2]; c.Key != TableKey(RoleTemp, "Stage") || c.Key == stage.Key {
+		t.Errorf("Stage row key %q, stage %q", c.Key, stage.Key)
+	}
+
+	if r := g.Children[3]; r.Temp == nil || !r.Temp.Result() || r.Key != TableKey(RoleTemp, ResultTitle) {
 		t.Errorf("result row = %+v", r)
 	}
 

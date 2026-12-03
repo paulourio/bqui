@@ -3,6 +3,8 @@
 package temptables
 
 import (
+	"strings"
+
 	"github.com/goccy/go-googlesql"
 
 	"github.com/paulourio/bqui/internal/sqlorder"
@@ -58,8 +60,10 @@ func appendCreates(out []Create, n googlesql.ASTNode) []Create {
 	return out
 }
 
-// Target names the table sql's first statement creates (CREATE TABLE,
-// temp or not) or drops (DROP TABLE): what a script's child job ran.
+// Target names the temp table sql's first statement creates (CREATE TEMP
+// TABLE) or drops (DROP TABLE of a name without a dataset, or with
+// _SESSION): what a script's child job ran. A permanent table is no
+// target, even one with a temp table's name.
 func Target(sql string) (string, bool) {
 	var (
 		name string
@@ -73,15 +77,32 @@ func Target(sql string) (string, bool) {
 
 		switch st := stmts[0].(type) {
 		case *googlesql.ASTCreateTableStatement:
-			name, ok = lastName(st.Name())
+			if temp, err := st.IsTemp(); err == nil && temp {
+				name, ok = lastName(st.Name())
+			}
 		case *googlesql.ASTDropStatement:
-			if k, err := st.SchemaObjectKind(); err == nil && k == googlesql.SchemaObjectKindKTable {
+			if k, err := st.SchemaObjectKind(); err == nil && k == googlesql.SchemaObjectKindKTable && tempPath(st.Name()) {
 				name, ok = lastName(st.Name())
 			}
 		}
 	})
 
 	return name, ok
+}
+
+// tempPath reports a path that can name a temp table: one name, or
+// _SESSION.name.
+func tempPath(p *googlesql.ASTPathExpression, err error) bool {
+	if err != nil || p == nil {
+		return false
+	}
+
+	names, err := p.ToIdentifierVector()
+	if err != nil {
+		return false
+	}
+
+	return len(names) == 1 || len(names) == 2 && strings.EqualFold(names[0], "_SESSION")
 }
 
 // lastName is a path's last identifier: a temp table's name (a script's

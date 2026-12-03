@@ -107,9 +107,16 @@ func TestTarget(t *testing.T) {
 		ok   bool
 	}{
 		{"CREATE TEMP TABLE a AS SELECT 1 x", "a", true},
-		{"CREATE OR REPLACE TABLE p.d.t AS SELECT 1 x", "t", true},
+		{"CREATE TEMP TABLE Stage (x INT64)", "Stage", true},
+		{"CREATE TEMP TABLE _SESSION.s AS SELECT 1 x", "s", true},
 		{"DROP TABLE a", "a", true},
 		{"DROP TABLE IF EXISTS `my-tbl`", "my-tbl", true},
+		{"DROP TABLE _session.s", "s", true},
+		// Permanent tables, even with a temp table's name.
+		{"CREATE OR REPLACE TABLE p.d.t AS SELECT 1 x", "", false},
+		{"CREATE TABLE t AS SELECT 1 x", "", false},
+		{"DROP TABLE d.t", "", false},
+		{"DROP TABLE p.d.t", "", false},
 		{"DROP VIEW v", "", false},
 		{"SELECT 1", "", false},
 		{"INSERT INTO a VALUES (1)", "", false},

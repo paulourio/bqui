@@ -64,11 +64,11 @@ func fakeChildJobs(parent bq.JobRef, stmts []string, started time.Time) []*bigqu
 				q.DdlOperationPerformed = "REPLACE"
 			}
 
-			q.DdlTargetTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: fakeLastName(m[3])}
+			q.DdlTargetTable = fakeDDLTarget(ds, m[3])
 		case fakeDropTable.MatchString(sql):
 			m := fakeDropTable.FindStringSubmatch(sql)
 			q.StatementType, q.DdlOperationPerformed = "DROP_TABLE", "DROP"
-			q.DdlTargetTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: fakeLastName(m[2])}
+			q.DdlTargetTable = fakeDDLTarget(ds, m[2])
 		case strings.HasPrefix(upper, "SELECT"), strings.HasPrefix(upper, "WITH"), strings.HasPrefix(upper, "FROM"):
 			q.StatementType = "SELECT"
 			conf.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: fmt.Sprintf("anon%d", i)}
@@ -92,11 +92,21 @@ func fakeChildJobs(parent bq.JobRef, stmts []string, started time.Time) []*bigqu
 	return out
 }
 
-// fakeLastName is a statement name's last part, unquoted.
-func fakeLastName(name string) string {
+// fakeDDLTarget is the table a script's DDL statement names, as BigQuery
+// reports it: a name without a dataset is a temp table in the script's
+// dataset ds, a qualified one is that permanent table.
+func fakeDDLTarget(ds, name string) *bigquery.TableReference {
 	parts := strings.Split(strings.ReplaceAll(name, "`", ""), ".")
+	t := &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: parts[len(parts)-1]}
 
-	return parts[len(parts)-1]
+	switch len(parts) {
+	case 2:
+		t.DatasetId = parts[0]
+	case 3:
+		t.ProjectId, t.DatasetId = parts[0], parts[1]
+	}
+
+	return t
 }
 
 // childOf reports whether j is listed for filter: child jobs only for

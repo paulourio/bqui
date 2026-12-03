@@ -24,6 +24,11 @@ const (
 	tempChildPage    = 100
 )
 
+// scriptDatasetPrefix starts the dataset that holds a script's temp
+// tables: BigQuery names it _script and a hash, and keeps each table's
+// declared name (seen on BigQuery, 2026-12-03).
+const scriptDatasetPrefix = "_script"
+
 // FindTempTable's failures; TempLookupMessage words them for the user.
 var (
 	ErrTempNoRun      = errors.New("the query has not run")
@@ -48,12 +53,14 @@ func TempRunJob(runs []store.Run) (bq.JobRef, error) {
 // (a script's parent job): a temp table by name, or the result (name "").
 //
 // A script runs each statement as a child job, listed newest first. A
-// temp table is the newest child that created or dropped that name: its
-// statement text gives the declared name (temptables.Target), its DDL
-// target the table BigQuery made (a _script… dataset). A DROP there means
-// the table is gone. The result is the newest SELECT statement's
-// destination (an anonymous table); a run that is not a script has its
-// own. Child jobs evaluating expressions (IF conditions, SET) are skipped.
+// temp table is the newest child that created or dropped a table of that
+// name in the script's _script… dataset: the DDL target BigQuery reports
+// (or, without one, the temp table its statement text names). Names are
+// case-sensitive, as BigQuery's are: Stage and stage are two tables. A
+// DROP means the table is gone; a permanent table of the same name is not
+// it. The result is the newest SELECT statement's destination (an
+// anonymous table); a run that is not a script has its own. Child jobs
+// evaluating expressions (IF conditions, SET) are skipped.
 func FindTempTable(ctx context.Context, be JobsBackend, run bq.JobRef, name string) (bq.TableRef, error) {
 	job, err := be.GetJob(ctx, run)
 	if err != nil {
@@ -139,7 +146,7 @@ func matchChild(c *bigquery.JobListJobs, name string) (bq.TableRef, bool, error)
 		return bq.TableRef{}, true, ErrTempNoResult
 	}
 
-	if !ddlOnTable(q) || !strings.EqualFold(childTarget(c), name) {
+	if !ddlOnTable(q) || childTarget(c) != name {
 		return bq.TableRef{}, false, nil
 	}
 
@@ -171,9 +178,19 @@ func ddlOnTable(q *bigquery.JobStatistics2) bool {
 	return false
 }
 
-// childTarget is the table name a child job's statement creates or drops:
-// parsed from its text when the DDL target's ID is not that name already.
+// childTarget is the temp table a child job's statement creates or drops,
+// or "" for a permanent table: the DDL target when BigQuery reports one,
+// else the name its statement text gives (temptables.Target), so a lookup
+// parses no text in the usual case.
 func childTarget(c *bigquery.JobListJobs) string {
+	if t := c.Statistics.Query.DdlTargetTable; t != nil {
+		if strings.HasPrefix(t.DatasetId, scriptDatasetPrefix) {
+			return t.TableId
+		}
+
+		return ""
+	}
+
 	text := ""
 	if s := c.Statistics.ScriptStatistics; s != nil && len(s.StackFrames) > 0 && s.StackFrames[0] != nil {
 		text = s.StackFrames[0].Text // the leaf frame: this statement
@@ -183,15 +200,9 @@ func childTarget(c *bigquery.JobListJobs) string {
 		text = c.Configuration.Query.Query
 	}
 
-	if name, ok := temptables.Target(text); ok {
-		return name
-	}
+	name, _ := temptables.Target(text)
 
-	if t := c.Statistics.Query.DdlTargetTable; t != nil {
-		return t.TableId
-	}
-
-	return ""
+	return name
 }
 
 func scriptJob(j *bigquery.Job) bool {

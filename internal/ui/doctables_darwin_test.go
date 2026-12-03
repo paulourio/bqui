@@ -275,7 +275,7 @@ func TestTempTablesRows(t *testing.T) {
 
 		var ok, ok2 bool
 
-		stage, ok = p.TableRowID("temp", "stage")
+		stage, ok = p.TableRowID("temp", "Stage") // names are case-sensitive
 		result, ok2 = p.TableRowID("temp", app.ResultTitle)
 
 		if !ok || !ok2 || !p.TableGroupExpanded("temp") {

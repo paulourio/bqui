@@ -29,8 +29,8 @@ func (r TempRef) Result() bool { return r.Name == "" }
 // DocTemps is what the Temp Tables group lists for the open document.
 type DocTemps struct {
 	// Tables are the temp tables in the order they are first created; a
-	// name created by several statements is one entry (names compare
-	// case-insensitively).
+	// name created by several statements is one entry. Names are
+	// case-sensitive, as BigQuery's are: Stage and stage are two tables.
 	Tables []DocTemp
 	// Result is set when the last statement is a query (SELECT, or a
 	// pipe query without a sink): the run's result.
@@ -91,8 +91,7 @@ func (f *TempFinder) Temps(stmts []lsp.StatementInfo) DocTemps {
 		}
 
 		for _, c := range m.creates {
-			key := strings.ToLower(c.Name)
-			if j, ok := index[key]; ok {
+			if j, ok := index[c.Name]; ok {
 				if t := &out.Tables[j]; t.Statements[len(t.Statements)-1] != i {
 					t.Statements = append(t.Statements, i)
 				}
@@ -101,7 +100,7 @@ func (f *TempFinder) Temps(stmts []lsp.StatementInfo) DocTemps {
 			}
 
 			line, col := positionIn(st, c.Offset)
-			index[key] = len(out.Tables)
+			index[c.Name] = len(out.Tables)
 			out.Tables = append(out.Tables, DocTemp{Name: c.Name, Statement: i, Line: line, Column: col, Statements: []int{i}})
 		}
 	}
@@ -202,7 +201,7 @@ func TempTableGroup(v DocTablesView, filter string) TableTreeNode {
 }
 
 func tempRow(r TempRef, title, detail string) TableTreeNode {
-	key := TableKey(RoleTemp, strings.ToLower(r.Name))
+	key := TableKey(RoleTemp, r.Name)
 	if r.Result() {
 		key = TableKey(RoleTemp, ResultTitle)
 	}
