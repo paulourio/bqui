@@ -75,6 +75,9 @@ type ResultsPane struct {
 	// onStyles is told when the column styles shown change (nil: none);
 	// the chart beside the grid follows their number formats.
 	onStyles func()
+	// prompt asks for a column's new name (nil: appkit.Prompt; tests
+	// answer it).
+	prompt func(message, info, value string) (string, bool)
 
 	status, empty objc.ID
 	// waiting is the run's status, centered, while it has no rows yet;
@@ -654,7 +657,7 @@ func (p *ResultsPane) columns() []appkit.TableColumn {
 
 	for i, c := range p.cols {
 		out = append(out, appkit.TableColumn{
-			ID: colPrefix + strconv.Itoa(i), Title: c.Name, ToolTip: c.Name + " · " + c.Type,
+			ID: colPrefix + strconv.Itoa(i), Title: p.columnTitle(i), ToolTip: c.Name + " · " + c.Type,
 			Width: colMinWidth, MinWidth: colMinWidth, Align: p.cellAlign(i), Italic: p.formatted(i),
 			Sortable: results.Orderable(c),
 		})
