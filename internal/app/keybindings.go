@@ -632,7 +632,7 @@ func KeybindingsTemplate() string {
 			}
 		}
 
-		line := fmt.Sprintf("//   %-24s %s", c.ID, strings.Join(keys, ", "))
+		line := fmt.Sprintf("//   %-28s %s", c.ID, strings.Join(keys, ", "))
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
 	}
 

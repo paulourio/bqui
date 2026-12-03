@@ -92,7 +92,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 
 ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
 
-The tab commands number the tabs by position, as Xcode does: ⌥⌘0 and ⌥⌘1 for the sidebar's Explorer and Workbooks, ⌃⌘1 to ⌃⌘7 for the bottom pane, and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
+The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘7 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
 ⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
 

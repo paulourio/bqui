@@ -30,7 +30,7 @@ type statusBarResult struct {
 	ErrCleared        bool              // the next app message hid that banner
 	LayoutErrs        []string
 	Tracking          []string // tracking separators not following the outer split
-	Toggled, Restored bool     // Toggle Sidebar / Inspector through the responder chain
+	Toggled, Restored bool     // Show/Hide Sidebar / Inspector through the responder chain
 	ToggleDetail      string
 	Billing           billingResult
 	Usage             usageSmokeResult

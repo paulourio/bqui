@@ -1256,7 +1256,7 @@ func (p *InspectorPane) ShowPreview(info app.ObjectInfo) {
 	p.Show(info)
 }
 
-// SelectSegment switches tabs as if clicked (smoke checks).
+// SelectSegment switches tabs as if clicked (View ▸ Inspector, smoke checks).
 func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
 	p.wantSeg = i
