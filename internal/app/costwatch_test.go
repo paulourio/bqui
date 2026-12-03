@@ -76,6 +76,67 @@ func TestCostWatcherJumpThreshold(t *testing.T) {
 	}
 }
 
+// costOf is one statement's estimate as bqpls publishes it.
+func costOf(gib int64, source string) DocCost {
+	return DocCost{
+		URI:                 "file:///events.sql",
+		TotalBytesProcessed: gib << 30,
+		Source:              source,
+		Statements:          []CostStatement{{Label: "Est.", Source: source, BytesProcessed: gib << 30}},
+	}
+}
+
+// After each edit bqpls publishes the offline upper bound (whole tables, no
+// pruning) until the debounced dry run returns. The bound must not count
+// against a dry-run baseline, or a pruned query warns after every edit.
+func TestCostWatcherOfflineBoundWhileDryRunPending(t *testing.T) {
+	var w CostWatcher
+
+	steps := []struct {
+		name string
+		cost DocCost
+		jump bool
+	}{
+		{"open: bound before the first dry run", costOf(340, "offline"), false},
+		{"first dry run (pruned)", costOf(1, "dry_run"), false},
+		{"edit: bound while the dry run is pending", costOf(340, "offline"), false},
+		{"edit's dry run, still pruned", costOf(2, "dry_run"), false},
+		{"filter dropped: bound while pending", costOf(340, "offline"), false},
+		{"filter dropped: dry run", costOf(340, "dry_run"), true},
+		{"next edit: bound while pending keeps the warning", costOf(340, "offline"), true},
+		{"filter restored: dry run", costOf(1, "dry_run"), false},
+	}
+
+	for _, s := range steps {
+		d := w.OnCost(s.cost)
+		if d.Jump != s.jump {
+			t.Fatalf("%s: jump = %v, want %v (%+v)", s.name, d.Jump, s.jump, d)
+		}
+
+		if s.jump && !strings.Contains(d.Text, "2.00 GiB → 340.00 GiB") {
+			t.Fatalf("%s: text = %q", s.name, d.Text)
+		}
+	}
+}
+
+// Without dry runs (BigQuery API off) bounds are compared with bounds: a
+// join to a much larger table still warns.
+func TestCostWatcherOfflineOnly(t *testing.T) {
+	var w CostWatcher
+
+	if d := w.OnCost(costOf(1, "offline")); d.Jump {
+		t.Fatalf("baseline: %+v", d)
+	}
+
+	if d := w.OnCost(costOf(50, "offline")); !d.Jump {
+		t.Fatalf("bigger join: %+v", d)
+	}
+
+	if d := w.OnCost(costOf(2, "dry_run")); d.Jump {
+		t.Fatalf("a dry run replaces an offline baseline: %+v", d)
+	}
+}
+
 func TestCostWatcherDocumentSwitchAndAcknowledgeRun(t *testing.T) {
 	var w CostWatcher
 
