@@ -250,7 +250,7 @@ func startLogging(smokeRun, verbose, fake bool) func() {
 
 	dir, err := logs.DefaultDir()
 	if err == nil {
-		if c, err := logs.Setup(dir, logLevel(verbose)); err == nil {
+		if c, err := logs.Setup(dir, verbose); err == nil {
 			closeLogs = c
 		}
 	}
@@ -259,14 +259,6 @@ func startLogging(smokeRun, verbose, fake bool) func() {
 	ui.WatchStalls(slog.Default(), startVerbose(verbose, dir))
 
 	return closeLogs
-}
-
-func logLevel(verbose bool) slog.Level {
-	if verbose {
-		return slog.LevelDebug
-	}
-
-	return slog.LevelInfo
 }
 
 // startVerbose turns on verbose mode's network log (before any client
