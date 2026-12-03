@@ -5,6 +5,8 @@ package ui
 import (
 	"context"
 
+	"github.com/paulourio/bqlang/catalog"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
@@ -108,24 +110,40 @@ func (p *InspectorPane) startEstimate() {
 	pp.cancel = cancel
 	appkit.SetString(pp.estimate, app.EstimatingText)
 
-	rn, asked, id, ref, project := p.s.Runner, pp.asked, p.previewFor, p.current.ObjectRef(), p.s.BillingProject()
+	rn, asked, id, ref := p.s.Runner, pp.asked, p.previewFor, p.current.ObjectRef()
 
-	var limit int64 // the preview's byte limit, for the warning
-	if req, err := p.s.previewRequest(p.table.Location); err == nil {
-		limit = req.MaxBytesBilled
+	// The preview's request: its byte limit for the warning, and what a
+	// partitions lookup for a partition filter runs under.
+	req, err := p.s.previewRequest(p.table.Location)
+	if err != nil {
+		req = bq.QueryRequest{Project: p.s.BillingProject(), Location: p.table.Location}
+	}
+
+	// show sets the estimate line unless a newer request, a stop or
+	// another object came since (a late answer).
+	show := func(text string) {
+		p.s.main(func() {
+			if asked == pp.asked && id == p.previewFor {
+				appkit.SetString(pp.estimate, text)
+			}
+		})
 	}
 
 	go func() {
-		n, err := rn.EstimatePreview(ctx, ref, project)
-
-		p.s.main(func() {
-			if asked != pp.asked || id != p.previewFor {
-				return // a newer request, a stop or another object: a late answer
-			}
-
-			appkit.SetString(pp.estimate, app.EstimateText(n, limit, err))
-		})
+		plan, err := rn.EstimatePreview(ctx, ref, req, show)
+		show(app.EstimateText(plan, req.MaxBytesBilled, err))
 	}()
+}
+
+// catalogStore is the catalog store this window's editor shares (nil:
+// no editor yet, or its server made its own). Safe off the main thread:
+// the editor and its bridge are set once, at the window's start.
+func (s *Shell) catalogStore() *catalog.Store {
+	if s.Editor == nil || s.Editor.Bridge == nil {
+		return nil
+	}
+
+	return s.Editor.Bridge.SharedStore()
 }
 
 // previewRequest is the request a view preview sends: billed to the

@@ -600,7 +600,16 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.setTitle(displayName(info))
 	p.setSubtitle(info.Kind.String() + " · " + info.FullID())
 	p.setActions(info, info.FullID())
+	p.prefetchView(info)
 	p.apply(p.gen, info, tbl, nil)
+}
+
+// prefetchView has the catalog start finding a view's partition column,
+// which its preview may need, whatever tab shows.
+func (p *InspectorPane) prefetchView(info app.ObjectInfo) {
+	if info.Kind == app.KindView && p.s != nil && p.s.Runner != nil {
+		p.s.Runner.PrefetchView(info.ObjectRef())
+	}
 }
 
 // SetPricing sets the slot-time price and currency shown for inspected jobs.
@@ -678,6 +687,8 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 
 		return
 	}
+
+	p.prefetchView(info)
 
 	if v, ok := p.cached(info.FullID()); ok {
 		p.apply(gen, info, v, nil)

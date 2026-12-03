@@ -137,7 +137,7 @@ func TestViewPromptTextsAndEstimate(t *testing.T) {
 	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_active_users"}
 	showObject(t, s, fake, app.KindView, view)
 
-	want := app.EstimateText(app.FakeDryRunBytes, 0, nil)
+	want := app.EstimateText(app.PreviewPlan{Bytes: app.FakeDryRunBytes}, 0, nil)
 	waitPreview(t, "the estimate", func() bool { _, _, e, _ := s.Inspector.ViewPromptTexts(); return e == want })
 
 	onMain(t, func() {
@@ -162,6 +162,97 @@ func TestViewPromptTextsAndEstimate(t *testing.T) {
 		if title, _, _, _ := s.Inspector.ViewPromptTexts(); title != "This is a materialized view" {
 			t.Errorf("materialized view title %q", title)
 		}
+	})
+}
+
+// requiresFilter dry-runs a view as reading a table that requires a
+// partition filter on dt: unfiltered, it fails as BigQuery does.
+type requiresFilter struct{ app.FakeBackend }
+
+func (r *requiresFilter) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	if !req.DryRun {
+		return r.FakeBackend.Query(ctx, req)
+	}
+
+	if !strings.Contains(req.SQL, "`dt` >= ") {
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "Cannot query over table " +
+			"'bqui-demo.raw.events' without a filter over column(s) 'dt' that can be used for partition elimination"}
+	}
+
+	return &bq.QueryResult{DryRun: true, BytesProc: 4096}, nil
+}
+
+// gatedFinder answers once its gate opens and records prefetches.
+type gatedFinder struct {
+	gate chan struct{}
+
+	mu        sync.Mutex
+	prefetchs []bq.TableRef
+}
+
+func (g *gatedFinder) LatestPartition(ctx context.Context, _ bq.TableRef, _ bq.QueryRequest) (app.PartitionFilter, error) {
+	select {
+	case <-g.gate:
+		return app.PartitionFilter{Column: "dt", Since: "'2026-11-20'"}, nil
+	case <-ctx.Done():
+		return app.PartitionFilter{}, ctx.Err()
+	}
+}
+
+func (g *gatedFinder) Prefetch(ref bq.TableRef) {
+	g.mu.Lock()
+	g.prefetchs = append(g.prefetchs, ref)
+	g.mu.Unlock()
+}
+
+func (g *gatedFinder) prefetched() []bq.TableRef {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return append([]bq.TableRef(nil), g.prefetchs...)
+}
+
+// Opening a view prefetches its partition column; its estimate says it
+// is finding the most recent partition while the search runs, then
+// which data the preview keeps.
+func TestViewPromptFindingPartition(t *testing.T) {
+	fake := &app.FakeBackend{}
+	finder := &gatedFinder{gate: make(chan struct{})}
+
+	var s *Shell
+
+	onMain(t, func() {
+		var err error
+
+		s, err = NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: &requiresFilter{}, Jobs: fake, Partitions: finder,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_active_users"}
+	showObject(t, s, fake, app.KindView, view)
+
+	waitPreview(t, "the finding hint", func() bool {
+		_, _, e, _ := s.Inspector.ViewPromptTexts()
+		return e == app.FindingPartitionText
+	})
+
+	if got := finder.prefetched(); len(got) != 1 || got[0] != view {
+		t.Errorf("prefetched %v, want [%v]", got, view)
+	}
+
+	close(finder.gate)
+
+	want := "Shows the most recent data of bqui-demo.raw.events (dt >= '2026-11-20'), which requires a partition filter."
+	waitPreview(t, "the filtered estimate", func() bool {
+		_, _, e, _ := s.Inspector.ViewPromptTexts()
+		return strings.HasPrefix(e, want)
 	})
 }
 
@@ -228,7 +319,7 @@ func TestViewPromptDropsLateEstimate(t *testing.T) {
 
 	close(gated.gate("v_second"))
 
-	want := app.EstimateText(2<<30, 0, nil)
+	want := app.EstimateText(app.PreviewPlan{Bytes: 2 << 30}, 0, nil)
 	waitPreview(t, "the second view's estimate", func() bool { _, _, e, _ := s.Inspector.ViewPromptTexts(); return e == want })
 }
 
@@ -246,7 +337,7 @@ func TestViewPromptButtonInside(t *testing.T) {
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 
 		p.prompt.set(app.ViewPromptFor("MATERIALIZED_VIEW", "a-rather-long-billing-project-name", 10_000))
-		appkit.SetString(p.prompt.estimate, app.EstimateText(app.FakeDryRunBytes, 0, nil))
+		appkit.SetString(p.prompt.estimate, app.EstimateText(app.PreviewPlan{Bytes: app.FakeDryRunBytes}, 0, nil))
 		p.showViewPrompt(true)
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)
@@ -302,7 +393,7 @@ func TestViewPromptKeepsEstimateWhenReshown(t *testing.T) {
 
 		close(gated.gate("v_first"))
 
-		want := app.EstimateText(1<<40, 0, nil)
+		want := app.EstimateText(app.PreviewPlan{Bytes: 1 << 40}, 0, nil)
 		waitPreview(t, "the estimate (shown again: "+strconv.FormatBool(again)+")", func() bool {
 			_, _, e, _ := s.Inspector.ViewPromptTexts()
 
@@ -338,7 +429,7 @@ func TestViewPreviewObeysTheByteLimit(t *testing.T) {
 		}
 	})
 
-	want := app.EstimateText(app.FakeDryRunBytes, 1_000_000, nil)
+	want := app.EstimateText(app.PreviewPlan{Bytes: app.FakeDryRunBytes}, 1_000_000, nil)
 	waitPreview(t, "the estimate with the limit", func() bool { _, _, e, _ := s.Inspector.ViewPromptTexts(); return e == want })
 
 	onMain(t, func() { s.Inspector.LoadViewPreview() })

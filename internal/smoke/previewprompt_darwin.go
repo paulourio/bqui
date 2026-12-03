@@ -69,7 +69,7 @@ func accentTint(c, accent [3]float64) (tinted, ok bool) {
 func readViewPrompt(s *ui.Shell) viewPromptResult {
 	var r viewPromptResult
 
-	want := app.EstimateText(app.FakeDryRunBytes, 0, nil)
+	want := app.EstimateText(app.PreviewPlan{Bytes: app.FakeDryRunBytes}, 0, nil)
 	r.Estimated = waitMain(loadTimeout, func() bool {
 		_, _, e, _ := s.Inspector.ViewPromptTexts()
 
@@ -138,7 +138,7 @@ type viewLimitResult struct {
 func viewLimitFlow(s *ui.Shell, reselect func() bool, done func() (app.RunState, int64)) viewLimitResult {
 	const limit = 1_000_000
 
-	r := viewLimitResult{Want: app.EstimateText(app.FakeDryRunBytes, limit, nil)}
+	r := viewLimitResult{Want: app.EstimateText(app.PreviewPlan{Bytes: app.FakeDryRunBytes}, limit, nil)}
 
 	onMain(func() {
 		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB"}); err != nil {

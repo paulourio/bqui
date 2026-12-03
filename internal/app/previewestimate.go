@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -13,9 +11,12 @@ import (
 
 // A view's preview runs its query, and LIMIT does not reduce what the
 // view reads: a dry run of the same SQL tells how much it scans, free of
-// charge. Its bounds:
+// charge. A view that reads tables requiring a partition filter gets
+// filters first (planFilters), kept with the estimate. Its bounds:
 const (
-	// PreviewEstimateTimeout bounds one dry run.
+	// PreviewEstimateTimeout bounds each dry run of an estimate and each
+	// lookup of a table's partitions (PartitionSearchTimeout bounds the
+	// search through the view).
 	PreviewEstimateTimeout = 10 * time.Second
 	// maxPreviewEstimates is how many (billing project, view) estimates
 	// are kept; the least recently used one is evicted past it.
@@ -25,15 +26,24 @@ const (
 	previewEstimateTTL = 10 * time.Minute
 )
 
-// estimateWait is PreviewEstimateTimeout in words, such as "10 seconds".
-var estimateWait = strconv.Itoa(int(PreviewEstimateTimeout.Seconds())) + " seconds"
+// estimateWait and searchWait are PreviewEstimateTimeout and
+// PartitionSearchTimeout in words, such as "10 seconds".
+var (
+	estimateWait = strconv.Itoa(int(PreviewEstimateTimeout.Seconds())) + " seconds"
+	searchWait   = strconv.Itoa(int(PartitionSearchTimeout.Seconds())) + " seconds"
+)
 
-// PreviewEstimates dry-runs view previews and keeps their scan sizes for
-// a while. Failures are not kept. Safe for concurrent use.
+// PreviewEstimates dry-runs view previews and keeps their plans (scan
+// size and partition filters) for a while. Failures are not kept. Safe
+// for concurrent use.
 type PreviewEstimates struct {
 	be      QueryBackend
+	tables  tableGetter     // metadata for partition filters (nil: none)
+	finder  PartitionFinder // searches through views (nil: none)
 	now     func() time.Time
 	timeout time.Duration // PreviewEstimateTimeout (tests shorten it)
+	// searchTimeout is PartitionSearchTimeout (tests shorten it).
+	searchTimeout time.Duration
 
 	mu      sync.Mutex
 	entries map[estimateKey]estimate // at most maxPreviewEstimates
@@ -43,81 +53,95 @@ type PreviewEstimates struct {
 type estimateKey struct{ project, ref string }
 
 type estimate struct {
-	bytes int64
-	at    time.Time // when the dry run answered
-	used  uint64    // the uses tick of the last hit or store
+	plan PreviewPlan
+	at   time.Time // when the dry run answered
+	used uint64    // the uses tick of the last hit or store
 }
 
-// NewPreviewEstimates dry-runs through be; now is the clock (nil:
-// time.Now).
-func NewPreviewEstimates(be QueryBackend, now func() time.Time) *PreviewEstimates {
+// PreviewPlan is how a view preview runs: the bytes its query scans
+// (dry run) and the partition filters it adds, if any.
+type PreviewPlan struct {
+	Bytes   int64
+	Filters []PartitionFilter
+}
+
+// NewPreviewEstimates dry-runs through be and looks up tables through
+// tables (nil: no partition filters); now is the clock (nil: time.Now).
+func NewPreviewEstimates(be QueryBackend, tables tableGetter, now func() time.Time) *PreviewEstimates {
 	if now == nil {
 		now = time.Now
 	}
 
-	return &PreviewEstimates{be: be, now: now, timeout: PreviewEstimateTimeout, entries: make(map[estimateKey]estimate)}
+	return &PreviewEstimates{
+		be: be, tables: tables, now: now, timeout: PreviewEstimateTimeout, searchTimeout: PartitionSearchTimeout,
+		entries: make(map[estimateKey]estimate),
+	}
 }
 
-// Estimate returns the bytes the preview of ref (rows rows; LIMIT does
-// not change a view's scan, so the cache ignores it), billed to project,
-// would scan: from the cache when a fresh estimate is there, else from a
-// dry run of previewSQL(ref, rows) bounded by PreviewEstimateTimeout. A dry run
-// past it fails with an error naming the bound that wraps
-// context.DeadlineExceeded.
-func (e *PreviewEstimates) Estimate(ctx context.Context, ref bq.TableRef, project string, rows int64) (int64, error) {
-	key := estimateKey{project, ref.String()}
+// Estimate returns the plan of the preview of ref (rows rows; LIMIT
+// does not change a view's scan, so the cache ignores it), billed to
+// base's project: from the cache when a fresh plan is there, else from
+// planFilters (base's location, labels and byte limit apply to its
+// partitions lookups and search), which hands progress (nil: none)
+// FindingPartitionText when it searches. Past a step's bound, it fails
+// with an error naming the bound that wraps context.DeadlineExceeded.
+func (e *PreviewEstimates) Estimate(ctx context.Context, ref bq.TableRef, base bq.QueryRequest, rows int64,
+	progress func(string),
+) (PreviewPlan, error) {
+	key := estimateKey{base.Project, ref.String()}
 
-	if n, ok := e.cached(key); ok {
-		return n, nil
+	if p, ok := e.cached(key); ok {
+		return p, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, e.timeout)
-	defer cancel()
-
-	res, err := e.be.Query(ctx, bq.QueryRequest{SQL: previewSQL(ref, rows), Project: project, DryRun: true})
+	n, filters, err := e.planFilters(ctx, ref, base, rows, progress)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return 0, fmt.Errorf("app: the dry run took longer than %s: %w", e.timeout, context.DeadlineExceeded)
-		}
-
-		return 0, err
+		return PreviewPlan{}, err
 	}
 
-	e.store(key, res.BytesProc)
+	p := PreviewPlan{Bytes: n, Filters: filters}
+	e.store(key, p)
 
-	return res.BytesProc, nil
+	return p, nil
 }
 
-func (e *PreviewEstimates) cached(key estimateKey) (int64, bool) {
+func (e *PreviewEstimates) cached(key estimateKey) (PreviewPlan, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	est, ok := e.entries[key]
 	if !ok {
-		return 0, false
+		return PreviewPlan{}, false
 	}
 
 	if e.now().Sub(est.at) >= previewEstimateTTL {
 		delete(e.entries, key)
 
-		return 0, false
+		return PreviewPlan{}, false
 	}
 
 	e.uses++
 	est.used = e.uses
 	e.entries[key] = est
 
-	return est.bytes, true
+	return est.plan, true
 }
 
-// store keeps an estimate, evicting the least recently used one past
+// forget drops key's plan (BigQuery said it no longer holds).
+func (e *PreviewEstimates) forget(key estimateKey) {
+	e.mu.Lock()
+	delete(e.entries, key)
+	e.mu.Unlock()
+}
+
+// store keeps a plan, evicting the least recently used one past
 // maxPreviewEstimates (a scan of at most 64 entries).
-func (e *PreviewEstimates) store(key estimateKey, bytes int64) {
+func (e *PreviewEstimates) store(key estimateKey, p PreviewPlan) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	e.uses++
-	e.entries[key] = estimate{bytes: bytes, at: e.now(), used: e.uses}
+	e.entries[key] = estimate{plan: p, at: e.now(), used: e.uses}
 
 	if len(e.entries) <= maxPreviewEstimates {
 		return

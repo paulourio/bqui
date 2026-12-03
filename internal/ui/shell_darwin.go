@@ -87,6 +87,9 @@ type Options struct {
 	Storage app.StorageOpener
 	// PreviewStorage (optional) opens table previews' read sessions.
 	PreviewStorage app.StorageOpener
+	// Partitions finds views' most recent partitions (nil: through the
+	// editor's catalog store, shared with completion).
+	Partitions app.PartitionFinder
 	// Jobs lists and inspects job history.
 	Jobs app.JobsBackend
 	// SpillDir holds result spill files ("" = OS temp dir).
@@ -320,11 +323,18 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
 	s.wireZoom()
+
+	partitions := opts.Partitions
+	if partitions == nil {
+		partitions = app.CatalogPartitions(s.catalogStore)
+	}
+
 	s.Runner = app.NewRunner(app.RunnerOptions{
-		Backend:  opts.Queries,
-		Metadata: opts.Backend,
-		Jobs:     opts.Jobs,
-		Storage:  opts.Storage,
+		Backend:    opts.Queries,
+		Metadata:   opts.Backend,
+		Partitions: partitions,
+		Jobs:       opts.Jobs,
+		Storage:    opts.Storage,
 		// Previews read one window: a single stream (nil: Storage).
 		PreviewStorage: opts.PreviewStorage,
 		Post:           s.main,

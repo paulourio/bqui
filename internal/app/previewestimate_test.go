@@ -64,12 +64,12 @@ func TestPreviewEstimateSameSQLAndCache(t *testing.T) {
 	<-run.Done()
 	run.Close()
 
-	n, err := rn.EstimatePreview(context.Background(), ref, "bill")
-	if err != nil || n == 0 {
-		t.Fatalf("estimate = %d, %v", n, err)
+	n, err := rn.EstimatePreview(context.Background(), ref, bq.QueryRequest{Project: "bill"}, nil)
+	if err != nil || n.Bytes == 0 {
+		t.Fatalf("estimate = %d, %v", n.Bytes, err)
 	}
 
-	if _, err := rn.EstimatePreview(context.Background(), ref, "bill"); err != nil {
+	if _, err := rn.EstimatePreview(context.Background(), ref, bq.QueryRequest{Project: "bill"}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -93,10 +93,10 @@ func TestPreviewEstimateEviction(t *testing.T) {
 
 	for _, n := range []int{maxPreviewEstimates, maxPreviewEstimates + 1} {
 		be := &dryRunBackend{}
-		e := NewPreviewEstimates(be, nil)
+		e := NewPreviewEstimates(be, nil, nil)
 
 		for i := range n {
-			if _, err := e.Estimate(ctx, viewRef(i), "p", 128); err != nil {
+			if _, err := e.Estimate(ctx, viewRef(i), bq.QueryRequest{Project: "p"}, 128, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -105,7 +105,7 @@ func TestPreviewEstimateEviction(t *testing.T) {
 			}
 
 			// Entry 0 is used again after each new one: it stays.
-			if _, err := e.Estimate(ctx, viewRef(0), "p", 128); err != nil {
+			if _, err := e.Estimate(ctx, viewRef(0), bq.QueryRequest{Project: "p"}, 128, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -113,7 +113,7 @@ func TestPreviewEstimateEviction(t *testing.T) {
 		before := be.calls()
 
 		for i := range n {
-			if _, err := e.Estimate(ctx, viewRef(i), "p", 128); err != nil {
+			if _, err := e.Estimate(ctx, viewRef(i), bq.QueryRequest{Project: "p"}, 128, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -138,21 +138,21 @@ func TestPreviewEstimateExpiry(t *testing.T) {
 	ctx := context.Background()
 	clock := &fakeClock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	be := &dryRunBackend{}
-	e := NewPreviewEstimates(be, clock.now)
+	e := NewPreviewEstimates(be, nil, clock.now)
 
-	if _, err := e.Estimate(ctx, viewRef(1), "p", 128); err != nil {
+	if _, err := e.Estimate(ctx, viewRef(1), bq.QueryRequest{Project: "p"}, 128, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	clock.t = clock.t.Add(previewEstimateTTL - time.Second)
 
-	if _, err := e.Estimate(ctx, viewRef(1), "p", 128); err != nil || be.calls() != 1 {
+	if _, err := e.Estimate(ctx, viewRef(1), bq.QueryRequest{Project: "p"}, 128, nil); err != nil || be.calls() != 1 {
 		t.Fatalf("just under the TTL: %d calls, %v; want the cached one", be.calls(), err)
 	}
 
 	clock.t = clock.t.Add(time.Second)
 
-	if _, err := e.Estimate(ctx, viewRef(1), "p", 128); err != nil || be.calls() != 2 {
+	if _, err := e.Estimate(ctx, viewRef(1), bq.QueryRequest{Project: "p"}, 128, nil); err != nil || be.calls() != 2 {
 		t.Fatalf("at the TTL: %d calls, %v; want a new dry run", be.calls(), err)
 	}
 }
@@ -161,12 +161,12 @@ func TestPreviewEstimateExpiry(t *testing.T) {
 // not cached; a cancelled context returns at once.
 func TestPreviewEstimateTimeoutAndCancel(t *testing.T) {
 	be := &dryRunBackend{block: true}
-	e := NewPreviewEstimates(be, nil)
+	e := NewPreviewEstimates(be, nil, nil)
 	e.timeout = 50 * time.Millisecond
 
 	start := time.Now()
 
-	_, err := e.Estimate(context.Background(), viewRef(1), "p", 128)
+	_, err := e.Estimate(context.Background(), viewRef(1), bq.QueryRequest{Project: "p"}, 128, nil)
 	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 5*time.Second {
 		t.Fatalf("err %v after %s", err, took)
 	}
@@ -177,7 +177,7 @@ func TestPreviewEstimateTimeoutAndCancel(t *testing.T) {
 
 	be.block = false
 
-	if _, err := e.Estimate(context.Background(), viewRef(1), "p", 128); err != nil || be.calls() != 2 {
+	if _, err := e.Estimate(context.Background(), viewRef(1), bq.QueryRequest{Project: "p"}, 128, nil); err != nil || be.calls() != 2 {
 		t.Errorf("after a failure: %d calls, %v; want a new dry run", be.calls(), err)
 	}
 
@@ -187,7 +187,7 @@ func TestPreviewEstimateTimeoutAndCancel(t *testing.T) {
 
 	start = time.Now()
 
-	if _, err := e.Estimate(ctx, viewRef(2), "p", 128); !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
+	if _, err := e.Estimate(ctx, viewRef(2), bq.QueryRequest{Project: "p"}, 128, nil); !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
 		t.Errorf("cancelled: %v after %s", err, time.Since(start))
 	}
 }

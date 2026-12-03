@@ -45,7 +45,7 @@ func TestEstimateText(t *testing.T) {
 		},
 		{0, 0, errors.New("boom"), "Could not estimate the scan: boom."},
 	} {
-		if got := EstimateText(tc.bytes, tc.limit, tc.err); got != tc.want {
+		if got := EstimateText(PreviewPlan{Bytes: tc.bytes}, tc.limit, tc.err); got != tc.want {
 			t.Errorf("EstimateText(%d, %d, %v) = %q, want %q", tc.bytes, tc.limit, tc.err, got, tc.want)
 		}
 	}
