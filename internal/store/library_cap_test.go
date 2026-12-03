@@ -97,3 +97,26 @@ func TestWorkbooksCapsFolderEntries(t *testing.T) {
 		})
 	}
 }
+
+// List reports the entries it read, of every kind: the cost a caller
+// budgets, which the query count understates.
+func TestListCountsEntries(t *testing.T) {
+	l, err := OpenLibrary(t.TempDir(), DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(l.Root, "wb")
+	if err = os.Mkdir(dir, dirPerm); err != nil {
+		t.Fatal(err)
+	}
+
+	fillFolder(t, dir, "q", sqlExt, 2, false)
+	fillFolder(t, dir, "t", ".txt", 5, false)
+	fillFolder(t, dir, "d", "", 1, true)
+
+	ls, err := l.List("wb")
+	if err != nil || len(ls.Queries) != 2 || ls.Entries != 8 || ls.Truncated {
+		t.Errorf("List = %d queries, %d entries, truncated %v (%v); want 2, 8, false", len(ls.Queries), ls.Entries, ls.Truncated, err)
+	}
+}

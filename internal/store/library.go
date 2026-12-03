@@ -119,17 +119,36 @@ func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
 	return wbs, truncated, nil
 }
 
-// Queries lists a workbook's queries by name. truncated reports that the
-// folder holds more than MaxFolderEntries entries; the kept ones are then
-// the first the system returned (disk order, not name order), sorted
-// afterwards.
+// A Listing is one read of a workbook folder.
+type Listing struct {
+	Queries []Query // by name
+	// Truncated reports that the folder holds more than MaxFolderEntries
+	// entries; the kept ones are then the first the system returned (disk
+	// order, not name order), sorted afterwards.
+	Truncated bool
+	// Entries counts the directory entries read, of every kind: the I/O
+	// the listing cost, for callers that budget several listings.
+	Entries int
+}
+
+// Queries lists a workbook's queries by name; see Listing for truncated.
 func (l *Library) Queries(workbook string) (qs []Query, truncated bool, err error) {
+	ls, err := l.List(workbook)
+
+	return ls.Queries, ls.Truncated, err
+}
+
+// List reads a workbook folder: its queries by name, with what the read
+// cost.
+func (l *Library) List(workbook string) (Listing, error) {
 	dir := filepath.Join(l.Root, workbook)
 
 	entries, truncated, err := listDir(dir, MaxFolderEntries)
 	if err != nil {
-		return nil, false, fmt.Errorf("store: %w", err)
+		return Listing{}, fmt.Errorf("store: %w", err)
 	}
+
+	ls := Listing{Truncated: truncated, Entries: len(entries)}
 
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), sqlExt)
@@ -142,12 +161,12 @@ func (l *Library) Queries(workbook string) (qs []Query, truncated bool, err erro
 			q.Modified = info.ModTime()
 		}
 
-		qs = append(qs, q)
+		ls.Queries = append(ls.Queries, q)
 	}
 
-	slices.SortFunc(qs, func(a, b Query) int { return compareNames(a.Name, b.Name) })
+	slices.SortFunc(ls.Queries, func(a, b Query) int { return compareNames(a.Name, b.Name) })
 
-	return qs, truncated, nil
+	return ls, nil
 }
 
 // compareNames orders case-insensitively with numbers in numeric order

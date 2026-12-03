@@ -17,13 +17,26 @@ import (
 func fillWorkbook(t *testing.T, lib *store.Library, name string, n int) string {
 	t.Helper()
 
+	return fillFolder(t, lib, name, n, 0)
+}
+
+// fillFolder makes a workbook folder holding sql empty .sql files and txt
+// empty .txt files.
+func fillFolder(t *testing.T, lib *store.Library, name string, sql, txt int) string {
+	t.Helper()
+
 	dir := filepath.Join(lib.Root, name)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	for i := range n {
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("q%05d.sql", i)), nil, 0o600); err != nil {
+	for i := range sql + txt {
+		name := fmt.Sprintf("q%05d.sql", i)
+		if i >= sql {
+			name = fmt.Sprintf("t%05d.txt", i)
+		}
+
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,25 +104,32 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 		}
 	})
 
-	// The tree stops reading workbooks once it lists maxTreeQueries
-	// queries; "a…" workbooks sort before the shell's own "wb".
+	// The tree stops reading workbooks once it has read maxTreeEntries
+	// folder entries, queries or not; "a…" workbooks sort before the
+	// shell's own "wb". Each case fills a0…a3 with sql+txt files and a4
+	// with sql+lastTxt (or lastSQL) files.
+	const share = maxTreeEntries / 5
+
 	for _, c := range []struct {
-		name     string
-		lastSize int
-		want     string
+		name             string
+		sql, txt         int
+		lastSQL, lastTxt int
+		want             string
 	}{
-		{name: "budget reached", lastSize: maxTreeQueries / 5, want: "1 more workbook is not listed"},
-		{name: "budget under", lastSize: maxTreeQueries/5 - 1},
+		{name: "queries reach the budget", sql: share, lastSQL: share, want: "1 more workbook is not listed"},
+		{name: "queries under the budget", sql: share, lastSQL: share - 1},
+		{name: "other files reach the budget", sql: 1, txt: share - 1, lastSQL: 1, lastTxt: share - 1, want: "1 more workbook is not listed"},
+		{name: "other files under the budget", sql: 1, txt: share - 1, lastSQL: 1, lastTxt: share - 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, lib, _ := newLibraryShell(t, "SELECT 1")
 			defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
 			for i := range 4 {
-				fillWorkbook(t, lib, fmt.Sprintf("a%d", i), maxTreeQueries/5)
+				fillFolder(t, lib, fmt.Sprintf("a%d", i), c.sql, c.txt)
 			}
 
-			fillWorkbook(t, lib, "a4", c.lastSize)
+			fillFolder(t, lib, "a4", c.lastSQL, c.lastTxt)
 
 			onMain(t, func() {
 				s.SelectSidebar(SidebarWorkbooks)

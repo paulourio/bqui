@@ -27,11 +27,13 @@ type wbNode struct {
 	note     *appkit.OutlineCell
 }
 
-// maxTreeQueries is the most queries one rebuild of the tree reads before
-// it stops reading workbooks (the same budget as fsbound.DefaultLimits).
-// One rebuild reads at most this plus one folder (store.MaxFolderEntries)
-// plus the library folder itself.
-const maxTreeQueries = 20_000
+// maxTreeEntries is the most folder entries (of every kind, not only
+// queries) one read of the library for the tree takes before it stops
+// reading workbooks: the same budget as fsbound.DefaultLimits. Each
+// workbook costs at least one entry, so one read takes at most this plus
+// one workbook folder (store.MaxFolderEntries) plus the library folder
+// itself (store.MaxFolderEntries).
+const maxTreeEntries = 20_000
 
 // WorkbooksPane is the Library › Workbook › Query tree, plus the
 // Destination Tables and Referenced Tables groups of the open query.
@@ -225,9 +227,9 @@ func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 }
 
 // addLibrary lists the library's workbooks and their queries. It stops
-// reading workbooks once maxTreeQueries queries were read, and notes each
-// cut: a workbook or library folder over store.MaxFolderEntries, and the
-// workbooks past the budget.
+// reading workbooks once maxTreeEntries folder entries were read, and
+// notes each cut: a workbook or library folder over
+// store.MaxFolderEntries, and the workbooks past the budget.
 func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
 	wbs, truncated, err := lib.Workbooks()
 	if err != nil {
@@ -243,14 +245,15 @@ func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
 	read := 0
 
 	for i, w := range wbs {
-		if read >= maxTreeQueries {
+		if read >= maxTreeEntries {
 			title := app.CountInt(int64(len(wbs)-i)) + " more workbooks are not listed"
 			if i == len(wbs)-1 {
 				title = "1 more workbook is not listed"
 			}
 
 			p.addNote(0, lib.Root+"\x00budget", title,
-				"The Workbooks tree lists at most "+app.Count(maxTreeQueries)+" queries. Use Show Library in Finder to see the rest.")
+				"The Workbooks tree reads at most "+app.Count(maxTreeEntries)+" files across the workbook folders. "+
+					"Use Show Library in Finder to see the rest.")
 
 			break
 		}
@@ -267,13 +270,15 @@ func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
 }
 
 // addWorkbook lists a workbook and its queries that pass the filter, with
-// a note when its folder is over store.MaxFolderEntries. It returns how
-// many queries it read.
+// a note when its folder is over store.MaxFolderEntries. It returns the
+// folder entries it read, at least 1 (the folder itself).
 func (p *WorkbooksPane) addWorkbook(lib *store.Library, w store.Workbook) (int, error) {
-	qs, truncated, err := lib.Queries(w.Name)
+	ls, err := lib.List(w.Name)
 	if err != nil {
 		return 0, err
 	}
+
+	qs, truncated, cost := ls.Queries, ls.Truncated, max(ls.Entries, 1)
 
 	wid := p.id(w.Path)
 	wbMatch := p.matches(w.Name)
@@ -289,7 +294,7 @@ func (p *WorkbooksPane) addWorkbook(lib *store.Library, w store.Workbook) (int, 
 	}
 
 	if !wbMatch && len(p.kids[wid]) == 0 {
-		return len(qs), nil
+		return cost, nil
 	}
 
 	p.nodes[wid] = wbNode{workbook: &w}
@@ -302,7 +307,7 @@ func (p *WorkbooksPane) addWorkbook(lib *store.Library, w store.Workbook) (int, 
 				"Move queries into other workbooks to list them all.")
 	}
 
-	return len(qs), nil
+	return cost, nil
 }
 
 // addNote adds a note row under parent (0: the root), after its other
