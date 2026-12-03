@@ -415,6 +415,16 @@ func (p *ResultsPane) columnTitle(i int) string {
 	return p.cols[i].Name
 }
 
+// columnTitles is what each column is called, by name (a renamed
+// column's new name), for the chart: its axis titles, legend and hover.
+// The function it returns reads the styles shown when it was made, so
+// it is safe off the main thread.
+func (p *ResultsPane) columnTitles() func(column string) string {
+	s := p.style.styles
+
+	return s.Title
+}
+
 // applyStyles shows the current styles: the titles whose alignment or
 // italics changed, then the cells (columns fit to the new text unless
 // sized by hand). The first call for a grid sets every title once; later

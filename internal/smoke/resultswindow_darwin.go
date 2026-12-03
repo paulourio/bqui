@@ -264,7 +264,7 @@ func resultsWindowImage(s *ui.Shell, dir string, w *ui.ResultsWindow, r *results
 
 	onMain(func() {
 		w.Chart().MouseExited()
-		size = appkit.ViewBounds(w.Chart().Canvas).Size
+		size = w.Chart().ImageSize()
 	})
 
 	r.ImageCopy = copyImageVia(s, dir, "copied-copy-chart.png", w.Chart().CopyButton(), w.Chart().Canvas, w.Chart().Canvas, size)

@@ -175,7 +175,7 @@ func seriesHover(c *chartdata.Chart, l chartLayout, h *ChartHover, vals []float6
 			h.Dots, h.DotOf = append(h.Dots, appkit.Point{X: h.PX, Y: y}), append(h.DotOf, s)
 		}
 
-		h.Names, h.Rows, h.Series = append(h.Names, c.Series[s].Name), append(h.Rows, c.FormatAt(s, x)), append(h.Series, s)
+		h.Names, h.Rows, h.Series = append(h.Names, l.seriesTitle(s)), append(h.Rows, c.FormatAt(s, x)), append(h.Series, s)
 	}
 }
 

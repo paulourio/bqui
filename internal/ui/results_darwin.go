@@ -73,7 +73,7 @@ type ResultsPane struct {
 	// pane and a results window).
 	PreviewObject, ShowInExplorer func(app.ObjectInfo)
 	// onStyles is told when the column styles shown change (nil: none);
-	// the chart beside the grid follows their number formats.
+	// the chart beside the grid follows their number formats and titles.
 	onStyles func()
 	// prompt asks for a column's new name (nil: appkit.Prompt; tests
 	// answer it).

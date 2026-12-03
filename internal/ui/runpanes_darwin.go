@@ -39,9 +39,12 @@ func newRunPanes(o runPanesOptions) runPanes {
 	json := newJSONPane(o.Post, o.Notify, o.Rows, res)
 	res.onStatus = json.SetRunStatus // one status text for both tabs
 
-	// The chart's Automatic number format is each column's in the grid.
+	// The chart's Automatic number format is each column's in the grid,
+	// and it calls the columns by their titles there.
 	chart := newChartPane(o.Chart)
 	chart.formats = res.numberFormats
+	chart.titles = res.columnTitles
+	chart.rename = res.RenameColumn
 	res.onStyles = chart.stylesChanged
 
 	return runPanes{

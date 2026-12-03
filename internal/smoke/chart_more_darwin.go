@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,15 +69,20 @@ type chartMoreResult struct {
 	// change of appearance.
 	Renders [3]int
 
-	LogScale             chartdata.Scale
-	LogNotes             []string
-	LogBarNotes          []string
-	LogWant              string // both notes; the grid has more than one such total
-	ScaleOn              map[chartdata.Kind]bool
-	ScaleTips            map[chartdata.Kind]string
-	Copy                 imageCopy // the log10 chart, copied as an image
-	Shots                []string
-	shotsOK, shotsFailed int
+	LogScale    chartdata.Scale
+	LogNotes    []string
+	LogBarNotes []string
+	LogWant     string // both notes; the grid has more than one such total
+	ScaleOn     map[chartdata.Kind]bool
+	ScaleTips   map[chartdata.Kind]string
+	Copy        imageCopy // the log10 chart, copied as an image
+	// Titles: the axis titles before the grid renamed total, after, and
+	// after it got its name back; the grid's title after the rename and
+	// after the restore.
+	Titles                 [3][2]string
+	GridRenamed, GridAfter string
+	Shots                  []string
+	shotsOK, shotsFailed   int
 }
 
 // chartMoreFlow checks stacked bars (with negative values), heatmaps in
@@ -135,7 +141,9 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 		func() error { return chartPercent(s, dir, &r) },
 		func() error { return chartHeatmap(s, dir, &r) },
 		func() error { return chartLog(s, dir, &r) },
+		func() error { chartRename(s, &r, 0, ""); chartRename(s, &r, 1, chartRenamed); return nil },
 		func() error { r.Copy = copyChartImage(s, dir); return nil },
+		func() error { chartRename(s, &r, 2, ""); return nil },
 	} {
 		if err := step(); err != nil {
 			r.Err = fmt.Sprintf("step %d: %v", i+1, err)
@@ -147,13 +155,40 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 	return r
 }
 
-// copyChartImage presses the chart's Copy Image button.
+// chartRenamed is the name chartRename gives the total column.
+const chartRenamed = "Refund total"
+
+// chartRename gives the grid's total column title ("" without one, the
+// first call only reads), draws the chart and records its axis titles
+// as Titles[i] and the grid's title.
+func chartRename(s *ui.Shell, r *chartMoreResult, i int, title string) {
+	onMain(func() {
+		if i > 0 {
+			s.Results.RenameColumn("total", title)
+		}
+
+		renderChart(s)
+		x, y, _ := s.Chart.AxisTitles()
+		r.Titles[i] = [2]string{x, y}
+		grid := s.Results.Table.ColumnTitle("c" + strconv.Itoa(s.Results.ColumnIndex("total")))
+
+		switch i {
+		case 1:
+			r.GridRenamed = grid
+		case 2:
+			r.GridAfter = grid
+		}
+	})
+}
+
+// copyChartImage presses the chart's Copy Image button: the image is the
+// canvas inside a margin.
 func copyChartImage(s *ui.Shell, dir string) imageCopy {
 	var size appkit.Size
 
 	onMain(func() {
 		s.Chart.MouseExited()
-		size = appkit.ViewBounds(s.Chart.Canvas).Size
+		size = s.Chart.ImageSize()
 	})
 
 	return copyImageVia(s, dir, "copied-chart.png", s.Chart.CopyButton(), s.Chart.Canvas, s.Chart.Canvas, size)
@@ -495,6 +530,10 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 	}
 
 	rep.check("chart-copy-image", r.Copy.ok(), "%s", r.Copy)
+	rep.check("chart-axis-titles", r.Titles == [3][2]string{
+		{"customer.name", "total"}, {"customer.name", chartRenamed}, {"customer.name", "total"},
+	} && r.GridRenamed == chartRenamed && r.GridAfter == "total",
+		"axis titles %q (before, renamed, restored); grid title renamed %q, restored %q", r.Titles, r.GridRenamed, r.GridAfter)
 
 	rep.check("chart-stacked", r.StackGroups == 5 && r.StackSeries == 3 && slices.Equal(r.StackSegs, r.StackTiers) &&
 		r.StackNeg && r.StackRects == r.StackWant && r.StackRows == r.StackHovered+1 &&
