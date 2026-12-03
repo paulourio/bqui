@@ -35,8 +35,8 @@ func TestGradientStops(t *testing.T) {
 		{9.999, st[0]},
 		{40.001, st[2]},
 		{math.MaxFloat64, st[2]},
-		{15, mix(st[0], st[1], 0.5)},
-		{30, mix(st[1], st[2], 0.5)},
+		{15, Mix(st[0], st[1], 0.5)},
+		{30, Mix(st[1], st[2], 0.5)},
 	}
 
 	for _, c := range cases {
@@ -78,7 +78,7 @@ func TestGradientDegenerate(t *testing.T) {
 		t.Errorf("low = mid: At(low) = %v, want the low colour", got)
 	}
 
-	if got, _ := g.At(7); !near(got, mix(st[1], st[2], 0.5)) {
+	if got, _ := g.At(7); !near(got, Mix(st[1], st[2], 0.5)) {
 		t.Errorf("low = mid: At(7) = %v, want halfway from middle to high", got)
 	}
 
@@ -89,7 +89,7 @@ func TestGradientDegenerate(t *testing.T) {
 
 	// Anchors at the ends of float64: the fraction does not overflow.
 	g = New(Anchors{-math.MaxFloat64, 0, math.MaxFloat64}, testStops)
-	if got, ok := g.At(-math.MaxFloat64 / 2); !ok || !near(got, mix(g.Stops()[0], g.Stops()[1], 0.5)) {
+	if got, ok := g.At(-math.MaxFloat64 / 2); !ok || !near(got, Mix(g.Stops()[0], g.Stops()[1], 0.5)) {
 		t.Errorf("huge anchors: At = %v, %v", got, ok)
 	}
 

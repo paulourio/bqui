@@ -60,6 +60,11 @@ const (
 	lineBreakTruncatingTail uint64 = 4
 )
 
+// sidebarWidth is a new layout's sidebar width at the default interface
+// size: room for a dated workbook name or a long dataset name at depth 2
+// (about 150 pt of text from x≈60), the scroller and the inset.
+const sidebarWidth = 240
+
 // Options configures the shell.
 type Options struct {
 	// Deterministic disables frame/split autosave so screenshots are stable.
@@ -125,6 +130,9 @@ type Shell struct {
 
 	costWatch       app.CostWatcher
 	lastCostDisplay app.CostDisplay
+	// configErr is the bqlang config error the window last showed ("":
+	// none), so coming to the front does not show it again.
+	configErr string
 
 	// id names the window in the saved layout; layout is its part of it.
 	id     string
@@ -133,7 +141,12 @@ type Shell struct {
 	// closing is set once a close is decided (shouldClose); closed once
 	// Close released the window.
 	closing, closed bool
-	workbooksStale  bool // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
+	workbooksStale  bool   // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
+	slotErr         string // the Open Query listing error last shown ("" after a good read)
+
+	// closePending is set while shouldClose waits for the editor and the
+	// save, so a second close does not skip them.
+	closePending bool
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
@@ -278,7 +291,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.runPanes = newRunPanes(runPanesOptions{
-		Post: s.main, Notify: s.notify, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
+		Post: s.main, Notify: s.notify, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
 			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
@@ -332,6 +345,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.fitSidebarMin()
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
+	// An autosave (on the timer goroutine) clears the edited dot.
+	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
 	appkit.SetWindowCloseHandlers(s.Window, appkit.WindowCloseHandlers{ShouldClose: s.shouldClose, WillClose: s.willClose})
 	objc.Msg(s.Window, "setContentViewController:", s.windowRoot(s.Split))
@@ -492,7 +507,7 @@ func (s *Shell) onProjectPicked(popup objc.ID) {
 }
 
 func (s *Shell) menus() []appkit.Menu {
-	cmd, shift, ctrl, opt := appkit.ModCommand, appkit.ModShift, appkit.ModControl, appkit.ModOption
+	cmd, shift, opt := appkit.ModCommand, appkit.ModShift, appkit.ModOption
 
 	return []appkit.Menu{
 		{Role: appkit.MenuApp, Title: AppName, Items: []appkit.MenuItem{
@@ -519,7 +534,6 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
 			{Title: "Save Job SQL to Workbook", Symbol: "tray.and.arrow.down", ID: "bqui.saveJobToWorkbook", Run: func() { s.SaveJobDocToWorkbook() }},
 			{Title: "New Workbook", Symbol: "folder.badge.plus", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
-			{Title: "Show Workbooks", Symbol: "books.vertical", ID: "bqui.showWorkbooks", Run: func() { s.SelectSidebar(SidebarWorkbooks) }},
 			{},
 			{Title: "Close Window", Symbol: "xmark.square", Action: "performClose:", Key: "w"},
 		}},
@@ -545,22 +559,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Command Palette…", Symbol: "command", Key: "p", Mods: cmd | shift, Run: func() { s.Editor.Action("editor.action.quickCommand") }, Enabled: s.EditorFocused},
 		}},
-		{Title: "View", Items: []appkit.MenuItem{
-			{Title: "Toggle Sidebar", Symbol: "sidebar.left", Action: "toggleSidebar:", Key: "s", Mods: cmd | ctrl},
-			{Title: "Toggle Inspector", Symbol: "sidebar.right", Action: "toggleInspector:", Key: "i", Mods: cmd | ctrl},
-			{Title: "Toggle Editor and Results", Symbol: "rectangle.center.inset.filled", ID: "bqui.toggleContent", Key: "e", Mods: cmd | ctrl, Run: s.ToggleContent},
-			{},
-			{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
-			{Title: "Zoom Out", Symbol: "minus.magnifyingglass", ID: "bqui.zoomOut", Run: s.ZoomOut, Enabled: func() bool { return s.zoomEnabled(-1) }},
-			{Title: "Actual Size", Symbol: "1.magnifyingglass", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
-			{},
-			{Title: "History", Symbol: "clock.arrow.circlepath", ID: "bqui.showHistory", Run: s.ShowHistory},
-			{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
-			{},
-			s.themeMenu(),
-			{},
-			{Title: "Enter Full Screen", Symbol: "arrow.up.left.and.arrow.down.right", Action: "toggleFullScreen:", Key: "f", Mods: cmd | ctrl},
-		}},
+		s.viewMenu(),
 		{Title: "Query", Items: []appkit.MenuItem{
 			{Title: "Run", Symbol: "play.fill", ID: "bqui.run", Run: func() { s.Editor.RequestRun(false) }, Enabled: s.runEnabled},
 			{Title: "Run Statement at Cursor", Symbol: "text.line.first.and.arrowtriangle.forward", ID: "bqui.runStatement", Run: func() { s.Editor.RequestRun(true) }, Enabled: s.runEnabled},
@@ -572,11 +571,12 @@ func (s *Shell) menus() []appkit.Menu {
 			s.composeAgentMenu(),
 			{},
 			{Title: "Format", Symbol: "text.alignleft", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
-			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }},
-			{Title: "Go to Definition", Symbol: "arrow.right.circle", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }},
+			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }, Enabled: s.fixAllEnabled},
+			// The action works at the cursor, so only while the editor has focus.
+			{Title: "Go to Definition", Symbol: "arrow.right.circle", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }, Enabled: s.EditorFocused},
 			{},
 			{Title: "BigQuery Session Mode", Symbol: "link", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
-			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession},
+			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession, Enabled: s.sessionOn},
 			{},
 			s.resultsExportMenu(),
 		}},
@@ -586,9 +586,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Bring All to Front", Symbol: "square.stack.3d.up", Action: "arrangeInFront:"},
 		}},
-		{Role: appkit.MenuHelp, Title: "Help", Items: []appkit.MenuItem{
-			{Title: AppName + " Help", Symbol: "questionmark.circle", Run: func() { s.status("Help is not written yet.") }},
-		}},
+		s.helpMenu(),
 	}
 }
 
@@ -664,10 +662,17 @@ func (s *Shell) applyUserSettings() {
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
-		s.warn("bqlang config: " + err.Error())
+		// As a run shows it, once per error: this runs every time the app
+		// comes to the front, and the banner may have been dismissed.
+		if err.Error() != s.configErr {
+			s.configErr = err.Error()
+			s.problem(configProblem(err))
+		}
 
 		return
 	}
+
+	s.configErr = ""
 
 	opts, warnings := app.EditorOptions(cfg.UI)
 	_, sizeWarnings := app.UIFontSize(cfg.UI) // App applies the size
@@ -1003,7 +1008,7 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 
 		s.main(func() {
 			if err != nil {
-				s.status("Cancel failed: " + err.Error())
+				s.fail("Cancel failed", err)
 			}
 
 			s.History.Reload()
@@ -1088,6 +1093,10 @@ func (s *Shell) applyCostDisplay(d app.CostDisplay) {
 
 // ApplyCost feeds a DocCost through the window's cost watcher (tests/smoke).
 func (s *Shell) ApplyCost(c app.DocCost) { s.onCost(c) }
+
+// LastCost is the last cost report the window took, with its SQL errors
+// (smoke checks).
+func (s *Shell) LastCost() app.DocCost { return s.lastCost }
 
 // ApplyPartitionFilter feeds BQP001 diagnostics through the cost watcher (tests/smoke).
 func (s *Shell) ApplyPartitionFilter(uri string, messages []string) {

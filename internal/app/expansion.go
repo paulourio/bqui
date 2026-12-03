@@ -103,6 +103,46 @@ func (e *Explorer) PendingExpansions(id uint64) []uint64 {
 	return out
 }
 
+// ReopenExpanded returns the visible containers the user had expanded
+// (recorded keys), parents first, for the UI to expand again after a
+// filter cleared. Recorded keys under a project or dataset that has not
+// loaded are marked pending, to open as it loads. The walk descends only
+// into recorded containers, at most maxExpanded of them: containers
+// expanded past that cap were never recorded and come back collapsed, as
+// after a relaunch.
+func (e *Explorer) ReopenExpanded() []uint64 {
+	if len(e.exp.open) == 0 {
+		return nil
+	}
+
+	e.exp.init()
+
+	return e.reopenUnder(RootID, nil)
+}
+
+// reopenUnder appends id's visible children whose keys are recorded open,
+// and theirs, to out (ReopenExpanded).
+func (e *Explorer) reopenUnder(id uint64, out []uint64) []uint64 {
+	for _, k := range e.Children(id) {
+		o := e.info[k]
+		if _, open := e.exp.open[o.FullID()]; !open || !o.Kind.Container() {
+			continue
+		}
+
+		out = append(out, k)
+
+		if (o.Kind == KindProject || o.Kind == KindDataset) && !e.Loaded(k) {
+			e.reexpandUnder(o.FullID())
+
+			continue
+		}
+
+		out = e.reopenUnder(k, out)
+	}
+
+	return out
+}
+
 // keepExpansion drops recorded keys of projects no longer listed and asks
 // for the rest to be expanded again (the project nodes are new).
 func (e *Explorer) keepExpansion(projects []string) {

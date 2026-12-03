@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -51,14 +52,14 @@ func (a *App) NewWindow() *Shell {
 
 	ws, err := from.Workspace.Sibling(id, workbook)
 	if err != nil {
-		from.status("✕ New window: " + err.Error())
+		from.fail("New window", err)
 
 		return nil
 	}
 
 	s, err := a.newWindow(ws, id)
 	if err != nil {
-		from.status("✕ New window: " + err.Error())
+		from.fail("New window", err)
 
 		return nil
 	}
@@ -105,12 +106,23 @@ func (s *Shell) busy() bool {
 }
 
 // shouldClose answers windowShouldClose:. A busy window asks first. The
-// close then waits for the editor's last reports (as quitting does) and
-// runs again, decided. The last window closes at once: closing it quits,
-// and the quit path saves the window as it is.
+// close then waits for the editor's last reports (as quitting does),
+// saves the query, and runs again, decided (closing). The last window
+// quits the app instead (lastWindowClose); the quit path saves the window
+// as it is.
+//
+// The steps, for whoever adds another check here: closePending answers
+// false to a second close while the reports and the save are under way;
+// closing is set only once the query is saved, right before the second
+// performClose:, which this function then answers true.
 func (s *Shell) shouldClose() bool {
-	if s.closing || len(s.windows) <= 1 {
+	switch {
+	case s.closing:
 		return true
+	case s.closePending:
+		return false
+	case len(s.windows) <= 1:
+		return s.lastWindowClose()
 	}
 
 	if s.busy() && appkit.Confirm("Stop the running query and close the window?",
@@ -119,21 +131,56 @@ func (s *Shell) shouldClose() bool {
 		return false
 	}
 
-	s.closing = true
+	s.closePending = true
 	s.afterEditorReports(func() {
-		s.main(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
+		s.main(func() {
+			s.closePending = false
+
+			// A query that cannot be saved keeps its window open, with
+			// the error, as a document does: closing would lose the text.
+			if s.Workspace.Unsaved() {
+				if err := s.Workspace.Save(); err != nil {
+					_, name := s.Workspace.Heading()
+					s.fail("Could not save "+name, err)
+
+					return
+				}
+			}
+
+			s.closing = true
+			objc.Msg(s.Window, "performClose:", objc.Nil)
+		})
 	})
 
 	return false
+}
+
+// lastWindowClose answers a close of the last editor window, which quits
+// the app, at once. A query that cannot be saved keeps the window open,
+// with the error, and nothing else is asked; then unsaved Settings TOML
+// edits ask, and Cancel keeps the window (Save closes it once the file is
+// written).
+func (s *Shell) lastWindowClose() bool {
+	if s.Workspace.Unsaved() {
+		if err := s.Workspace.Save(); err != nil {
+			_, name := s.Workspace.Heading()
+			s.fail("Could not save "+name, err)
+
+			return false
+		}
+	}
+
+	return s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
 }
 
 // willClose answers windowWillClose:. A window that is not the last one is
 // closed for good (Close); the last one stays as it is for the quit.
 func (s *Shell) willClose() {
 	if !s.closing {
-		// The last editor window: its results windows go first, so no
-		// window is left and the app quits as before.
+		// The last editor window: its results windows, Help and Settings
+		// go first, so no window is left and the app quits as before.
 		s.closeResultsWindows()
+		s.closeAppWindows()
 
 		return
 	}
@@ -161,9 +208,19 @@ func (s *Shell) Close() {
 	s.closeParked()
 	s.Inspector.preview.Reset()
 
-	if err := s.Workspace.Flush(); err != nil {
-		s.warn("saving the closed window's query: " + err.Error())
+	// shouldClose saved the query. A late edit that cannot be saved now
+	// can only show in another window; the tab row goes with the window,
+	// so its error is only logged.
+	var saveErr error
+	if s.Workspace.Unsaved() {
+		saveErr = s.Workspace.Save()
 	}
+
+	if err := s.Workspace.Flush(); err != nil {
+		slog.Default().Warn("saving a closed window's tab", "err", err)
+	}
+
+	s.Workspace.SetOnWrite(nil)
 
 	_ = s.Workspace.Forget()
 	s.State.RemoveWindow(s.id)
@@ -175,6 +232,14 @@ func (s *Shell) Close() {
 	s.Explorer.Model.Close()
 	s.removeWindow(s)
 	s.refreshAllHealth()
+
+	if saveErr != nil {
+		slog.Default().Warn("saving a closed window's query", "err", saveErr)
+
+		if next := s.last; next != nil {
+			next.fail("Could not save the closed window's query", saveErr)
+		}
+	}
 
 	// Once AppKit is done closing the window, its views and toolbar go,
 	// then the window object as soon as AppKit lets it go.

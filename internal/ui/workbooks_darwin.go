@@ -19,10 +19,23 @@ import (
 // expansion survive reloads); the table groups use fixed IDs above them
 // (see doctables_darwin.go).
 
+// A wbNode is a workbook, a query, or a note saying the tree lists less
+// than the library holds (exactly one of the three is set). A note under
+// a workbook stands for it (noteOf) as a target: ⌘N, its context menu.
 type wbNode struct {
 	workbook *store.Workbook
 	query    *store.Query
+	note     *appkit.OutlineCell
+	noteOf   *store.Workbook
 }
+
+// maxTreeEntries is the most folder entries (of every kind, not only
+// queries) one read of the library for the tree takes before it stops
+// reading workbooks: the same budget as fsbound.DefaultLimits. Each
+// workbook costs at least one entry, so one read takes at most this plus
+// one workbook folder (store.MaxFolderEntries) plus the library folder
+// itself (store.MaxFolderEntries).
+const maxTreeEntries = 20_000
 
 // WorkbooksPane is the Library › Workbook › Query tree, plus the
 // Destination Tables and Referenced Tables groups of the open query.
@@ -39,7 +52,11 @@ type WorkbooksPane struct {
 	next    uint64
 	roots   []uint64
 	kids    map[uint64][]uint64
+	notes   map[uint64][]uint64 // parent (0: the root) → note rows, after its other rows
 	loadErr error
+
+	listing libraryListing // the last read, which the filter narrows
+	read    bool           // listing holds a read
 
 	tables docTables
 
@@ -144,26 +161,43 @@ func (p *WorkbooksPane) id(path string) uint64 {
 	return p.next
 }
 
-// Reload rereads the library and asks for the open query's tables again.
+// Reload rereads the library (dropping its cached listings) and asks for
+// the open query's tables again.
 func (p *WorkbooksPane) Reload() {
+	if lib := p.s.Workspace.Library(); lib != nil {
+		lib.Invalidate()
+	}
+
 	p.rebuild()
 	p.tables.loader.Refresh()
 }
 
-// rebuild rereads the library from disk (it is small: folder listings).
+// rebuild rereads the library from disk (folder listings, bounded by
+// maxTreeEntries) and shows it.
 func (p *WorkbooksPane) rebuild() {
+	p.listing, p.read = libraryListing{}, true
+	p.libraryReads++
+
+	if lib := p.s.Workspace.Library(); lib != nil {
+		p.listing = readLibrary(lib)
+		// ⌘1–⌘9 then number the queries this read shows.
+		lib.Invalidate()
+	}
+
+	p.show()
+}
+
+// show rebuilds the tree from the last library listing, through the
+// filter; it reads nothing from disk.
+func (p *WorkbooksPane) show() {
 	// A row the user selected in the focused tree survives the reload.
 	kept := uint64(0)
 	if p.Outline.Focused() {
 		kept = p.Outline.Selected()
 	}
 
-	p.roots, p.kids, p.nodes, p.loadErr = nil, map[uint64][]uint64{}, map[uint64]wbNode{}, nil
-	p.libraryReads++
-
-	if lib := p.s.Workspace.Library(); lib != nil {
-		p.loadErr = p.addLibrary(lib)
-	}
+	p.roots, p.kids, p.notes, p.nodes = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}
+	p.loadErr = p.addListing(p.listing)
 
 	p.rebuildTables()
 	p.reloadOutline(0)
@@ -209,38 +243,148 @@ func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 	p.s.recordWorkbooksExpansion()
 }
 
-func (p *WorkbooksPane) addLibrary(lib *store.Library) error {
-	wbs, err := lib.Workbooks()
+// A libraryListing is one read of the library for the tree: the
+// workbooks read, in order, and what was left out.
+type libraryListing struct {
+	root      string
+	truncated bool // the library folder is over store.MaxFolderEntries
+	workbooks []workbookListing
+	skipped   int   // workbooks left unread past maxTreeEntries
+	err       error // the read that failed (the workbooks before it are kept)
+}
+
+type workbookListing struct {
+	workbook store.Workbook
+	store.Listing
+}
+
+// readLibrary reads the library for the tree. It stops reading workbooks
+// once maxTreeEntries folder entries were read; each workbook costs the
+// entries its folder holds, at least 1.
+func readLibrary(lib *store.Library) libraryListing {
+	out := libraryListing{root: lib.Root}
+
+	wbs, truncated, err := lib.Workbooks()
 	if err != nil {
-		return err
+		out.err = err
+
+		return out
 	}
 
-	for _, w := range wbs {
-		qs, err := lib.Queries(w.Name)
+	out.truncated = truncated
+	read := 0
+
+	for i, w := range wbs {
+		if read >= maxTreeEntries {
+			out.skipped = len(wbs) - i
+
+			break
+		}
+
+		ls, err := lib.List(w.Name)
 		if err != nil {
-			return err
+			out.err = err
+
+			break
 		}
 
-		wid := p.id(w.Path)
-		wbMatch := p.matches(w.Name)
+		out.workbooks = append(out.workbooks, workbookListing{workbook: w, Listing: ls})
+		read += max(ls.Entries, 1)
+	}
 
-		for _, q := range qs {
-			if !wbMatch && !p.matches(q.Name) {
-				continue
+	return out
+}
+
+// addListing shows a library listing through the filter, with a note for
+// each cut: a workbook or library folder over store.MaxFolderEntries, and
+// the workbooks past the budget. It returns the listing's read error.
+func (p *WorkbooksPane) addListing(l libraryListing) error {
+	if l.truncated {
+		p.addNote(0, nil, l.root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
+			"The library folder holds more than "+app.Count(store.MaxFolderEntries)+" entries; workbooks past them are not listed. "+
+				"Which ones are read follows the folder's order on disk, not their names.")
+	}
+
+	for _, wl := range l.workbooks {
+		p.addWorkbook(wl)
+	}
+
+	if l.skipped > 0 {
+		title := app.CountInt(int64(l.skipped)) + " more workbooks are not listed"
+		if l.skipped == 1 {
+			title = "1 more workbook is not listed"
+		}
+
+		p.addNote(0, nil, l.root+"\x00budget", title,
+			"The Workbooks tree reads at most "+app.Count(maxTreeEntries)+" files across the workbook folders. "+
+				"Use Show Library in Finder to see the rest.")
+	}
+
+	return l.err
+}
+
+// addWorkbook shows a workbook and its queries that pass the filter, with
+// a note when its folder is over store.MaxFolderEntries.
+func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
+	w := wl.workbook
+	wid := p.id(w.Path)
+	wbMatch := p.matches(w.Name)
+
+	for _, q := range wl.Queries {
+		if !wbMatch && !p.matches(q.Name) {
+			continue
+		}
+
+		qid := p.id(q.Path)
+		p.nodes[qid] = wbNode{query: &q}
+		p.kids[wid] = append(p.kids[wid], qid)
+	}
+
+	if !wbMatch && len(p.kids[wid]) == 0 {
+		return
+	}
+
+	p.nodes[wid] = wbNode{workbook: &w}
+	p.roots = append(p.roots, wid)
+
+	if wl.Truncated {
+		p.addNote(wid, &w, w.Path+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" files of this folder are read",
+			"The folder holds more than "+app.Count(store.MaxFolderEntries)+" files; queries past them are not listed, "+
+				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
+				"Move queries into other workbooks to list them all.")
+	}
+}
+
+// addNote adds a note row under parent (0: the root), after its other
+// rows; of is the parent's workbook (nil at the root). key gives the row a
+// stable ID across rebuilds.
+func (p *WorkbooksPane) addNote(parent uint64, of *store.Workbook, key, title, tip string) {
+	id := p.id(key)
+	p.nodes[id] = wbNode{note: &appkit.OutlineCell{Title: title, Symbol: "exclamationmark.triangle", ToolTip: tip, Secondary: true}, noteOf: of}
+	p.notes[parent] = append(p.notes[parent], id)
+}
+
+// Notes lists the titles of a workbook's note rows, or the root's for ""
+// (tests and smoke checks).
+func (p *WorkbooksPane) Notes(workbook string) []string {
+	parent := uint64(0)
+
+	if workbook != "" {
+		parent = ^uint64(0)
+
+		for _, id := range p.roots {
+			if p.nodes[id].workbook.Name == workbook {
+				parent = id
 			}
-
-			qid := p.id(q.Path)
-			p.nodes[qid] = wbNode{query: &q}
-			p.kids[wid] = append(p.kids[wid], qid)
-		}
-
-		if wbMatch || len(p.kids[wid]) > 0 {
-			p.nodes[wid] = wbNode{workbook: &w}
-			p.roots = append(p.roots, wid)
 		}
 	}
 
-	return nil
+	var out []string
+	for _, id := range p.notes[parent] {
+		out = append(out, p.nodes[id].note.Title)
+	}
+
+	return out
 }
 
 func (p *WorkbooksPane) matches(text string) bool {
@@ -338,6 +482,10 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 		if n.query != nil {
 			return n.query.Workbook
 		}
+
+		if n.noteOf != nil {
+			return n.noteOf.Name
+		}
 	}
 
 	if q, ok := p.s.Workspace.CurrentQuery(); ok {
@@ -403,6 +551,9 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	}
 
 	n, ok := p.nodes[id]
+	if ok && n.noteOf != nil {
+		n = wbNode{workbook: n.noteOf} // a workbook's note acts for it
+	}
 
 	switch {
 	case ok && n.workbook != nil:
@@ -438,14 +589,18 @@ func (s workbooksSource) Children(parent uint64) []uint64 {
 	p := s.p
 
 	if parent == 0 {
-		return slices.Concat(p.roots, tableGroupIDs[:])
+		return slices.Concat(p.roots, p.notes[0], tableGroupIDs[:])
 	}
 
 	if ids, ok := p.tableChildren(parent); ok {
 		return ids
 	}
 
-	return p.kids[parent]
+	if len(p.notes[parent]) == 0 {
+		return p.kids[parent]
+	}
+
+	return slices.Concat(p.kids[parent], p.notes[parent])
 }
 
 func (s workbooksSource) Expandable(id uint64) bool {
@@ -472,6 +627,8 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", ToolTip: n.workbook.Path}
 	case ok && n.query != nil:
 		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", ToolTip: p.s.queryTip(*n.query)}
+	case ok && n.note != nil:
+		return *n.note
 	}
 
 	return appkit.OutlineCell{}
@@ -504,7 +661,7 @@ func (s *Shell) OpenLibraryQuery(path string) {
 	}
 
 	if _, err := s.Workspace.Switch(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -538,7 +695,7 @@ func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
 // reports whether it did. The query is Untitled-N when name is "", else
 // name, with -2, -3, … when taken (Workspace.NewNamedQuery, which removes
 // a file it cannot open). It leaves the sidebar to the caller. A failure
-// shows in the status bar as "✕ " + what + the error.
+// shows as an error, with what ("" for none) as its context.
 func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	lib := s.Workspace.Library()
 	if lib == nil {
@@ -548,7 +705,7 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	if workbook == "" {
 		w, err := lib.CreateWorkbook("", time.Now())
 		if err != nil {
-			s.status("✕ " + what + err.Error())
+			s.fail(what, err)
 
 			return false
 		}
@@ -564,7 +721,7 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	}
 
 	if err != nil {
-		s.status("✕ " + what + err.Error())
+		s.fail(what, err)
 
 		return false
 	}
@@ -588,7 +745,7 @@ func (s *Shell) NewWorkbook() {
 
 	w, err := lib.CreateWorkbook("", time.Now())
 	if err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -610,7 +767,7 @@ func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 
 	nw, err := s.Workspace.Library().RenameWorkbook(w.Name, name)
 	if err != nil {
-		s.status("✕ " + renameError(err))
+		s.failText(renameError(err))
 
 		return
 	}
@@ -642,7 +799,7 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 
 	nq, err := s.Workspace.Library().MoveQuery(q, workbook, name)
 	if err != nil {
-		s.status("✕ " + renameError(err))
+		s.failText(renameError(err))
 
 		return
 	}
@@ -657,7 +814,7 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 func (s *Shell) DuplicateQuery(q store.Query) {
 	nq, err := s.Workspace.Library().DuplicateQuery(q)
 	if err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -671,7 +828,7 @@ func (s *Shell) DuplicateQuery(q store.Query) {
 // another one in its workbook (or a new one).
 func (s *Shell) TrashQuery(q store.Query) {
 	if err := appkit.Trash(q.Path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -688,16 +845,30 @@ func (s *Shell) TrashQuery(q store.Query) {
 	})
 }
 
+// trashWorkbookDetail is the Move to Trash confirmation's detail for a
+// workbook listed with queries; a listing cut at store.MaxFolderEntries
+// does not know the count, so it gives the bound (of files: subfolders
+// count too).
+func trashWorkbookDetail(queries int, truncated bool) string {
+	goes := app.CountInt(int64(queries)) + " queries go with it."
+	if truncated {
+		goes = "More than " + app.Count(store.MaxFolderEntries) + " files go with it."
+	}
+
+	return goes + " You can restore it from the Trash."
+}
+
 // TrashWorkbook moves a workbook folder to the Trash (after confirming).
 func (s *Shell) TrashWorkbook(w store.Workbook) {
-	qs, _ := s.Workspace.Library().Queries(w.Name)
+	qs, truncated, _ := s.Workspace.Library().Queries(w.Name)
+
 	if !s.opts.Deterministic && appkit.Confirm("Move “"+w.Name+"” to the Trash?",
-		app.Count(uint64(len(qs)))+" queries go with it. You can restore it from the Trash.", "Move to Trash", "Cancel") != appkit.AlertFirst {
+		trashWorkbookDetail(len(qs), truncated), "Move to Trash", "Cancel") != appkit.AlertFirst {
 		return
 	}
 
 	if err := appkit.Trash(w.Path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -718,13 +889,13 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 func (s *Shell) openAfterRemoval(workbook string) {
 	lib := s.Workspace.Library()
 
-	wbs, _ := lib.Workbooks()
+	wbs, _, _ := lib.Workbooks()
 	for _, w := range wbs {
 		if workbook != "" && w.Name != workbook {
 			continue
 		}
 
-		if qs, _ := lib.Queries(w.Name); len(qs) > 0 {
+		if qs, _, _ := lib.Queries(w.Name); len(qs) > 0 {
 			s.openWithoutSaving(qs[0].Path)
 
 			return
@@ -749,7 +920,7 @@ func (s *Shell) openAfterRemoval(workbook string) {
 // openWithoutSaving opens a query when the open file no longer exists.
 func (s *Shell) openWithoutSaving(path string) {
 	if _, err := s.Workspace.Open(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -784,7 +955,7 @@ func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
 
 	var moves []appkit.MenuItem
 
-	if wbs, err := lib.Workbooks(); err == nil {
+	if wbs, _, err := lib.Workbooks(); err == nil {
 		for _, w := range wbs {
 			if w.Name != q.Workbook {
 				to := w.Name
@@ -831,7 +1002,7 @@ func (s *Shell) CopyQueryContents(path string) {
 	copyText := func() {
 		sql, err := s.Workspace.QueryText(path)
 		if err != nil {
-			s.status("✕ " + err.Error())
+			s.fail("", err)
 
 			return
 		}

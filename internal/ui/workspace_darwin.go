@@ -40,10 +40,17 @@ func (s *Shell) sidebar() objc.ID {
 		appkit.AddFilling(content, sv, 0)
 	}
 
+	// The switch starts at the Filter field's inset; a sidebar narrower
+	// than the switch plus the inset slides it flush instead of cutting it.
+	// The inset never sets the sidebar's width (sidebarSwitchInsetPrio).
 	safeTop := objc.Msg(objc.Msg(v, "safeAreaLayoutGuide"), "topAnchor")
+	inset := appkit.Equal(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), sidebarInset)
+	objc.Msg(inset, "setPriority:", sidebarSwitchInsetPrio)
 	appkit.Activate(
 		appkit.Equal(appkit.Anchor(s.sideTabs.View, "topAnchor"), safeTop, sidebarInset),
-		appkit.Equal(appkit.Anchor(s.sideTabs.View, "centerXAnchor"), appkit.Anchor(v, "centerXAnchor"), 0),
+		inset,
+		appkit.GreaterOrEqual(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
+		appkit.LessOrEqual(appkit.Anchor(s.sideTabs.View, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(s.sideTabs.View, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
@@ -55,12 +62,18 @@ func (s *Shell) sidebar() objc.ID {
 	return v
 }
 
+// sidebarSwitchInsetPrio is below every split item's holding priority
+// (the content's is 250), so the switch's inset never widens a saved or
+// dragged sidebar, nor holds the window wider than its minimum.
+const sidebarSwitchInsetPrio = appkit.PriorityDefaultLow - 1
+
 // fitSidebarMin keeps the sidebar at least as wide as its Explorer and
 // Workbooks switch. The switch's segments grow with the interface font
-// size; at large sizes a sidebar held at sidebarMin cut both titles, since
-// the switch is centred. No inset is added: at the default size the switch
-// is about 176 pt, and the window's 900 pt minimum leaves the sidebar
-// little more than that beside the content's and the inspector's minimums.
+// size; at large sizes a sidebar held at sidebarMin cut both titles. No
+// inset is added: at the default size the switch is about 176 pt, and the
+// window's 900 pt minimum leaves the sidebar little more than that beside
+// the content's and the inspector's minimums, so at the minimum the switch
+// gives up its leading inset instead.
 func (s *Shell) fitSidebarMin() {
 	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 	if len(items) <= sidebarItem || s.sideTabs == nil {
@@ -123,23 +136,26 @@ func (s *Shell) syncDocPath() {
 	}
 }
 
+// updateTitle syncs the window with the open document: read-only state,
+// the editor's path, the title and the sidebar selection.
 func (s *Shell) updateTitle() {
 	s.syncReadOnly()
 	s.syncDocPath()
-
-	edited := s.Workspace.Dirty() && s.Workspace.Tab().File != ""
-	group, name := s.Workspace.Heading()
-	if group == "" {
-		group = AppName
-	}
-
-	appkit.SetWindowDocument(s.Window, group, name, edited)
+	s.showTitle()
 
 	if s.Workbooks != nil {
 		s.Workbooks.selectCurrent()
 	}
 
 	s.syncControls()
+}
+
+// showTitle sets the window's title (the query), subtitle (its workbook)
+// and edited dot from the open document; cheap enough to call after every
+// autosave.
+func (s *Shell) showTitle() {
+	d := s.Workspace.DocTitle()
+	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited)
 }
 
 // keepChanges asks before replacing edited text; false cancels.
@@ -152,7 +168,7 @@ func (s *Shell) keepChanges() bool {
 
 	// Library queries autosave: switching away just saves.
 	if _, ok := s.Workspace.CurrentQuery(); ok {
-		return s.saved(s.Workspace.Save())
+		return s.saved(t.File, s.Workspace.Save())
 	}
 
 	if t.File == "" {
@@ -192,7 +208,7 @@ func (s *Shell) OpenQuery(path string) {
 	}
 
 	if _, err := s.Workspace.Open(path); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -206,12 +222,20 @@ func (s *Shell) OpenQuery(path string) {
 // SaveQuery saves to the linked file, or asks for a file; false if the
 // save did not happen.
 func (s *Shell) SaveQuery() bool {
+	// A job document is read-only and has no file: Save copies it into a
+	// workbook, as File ▸ Save Job SQL to Workbook does.
+	if _, ok := s.Workspace.JobDoc(); ok {
+		return s.SaveJobDocToWorkbook()
+	}
+
+	path := s.Workspace.Tab().File
+
 	err := s.Workspace.Save()
 	if errors.Is(err, app.ErrNoFile) {
 		return s.SaveQueryAs()
 	}
 
-	if !s.saved(err) {
+	if !s.saved(path, err) {
 		return false
 	}
 
@@ -225,8 +249,13 @@ func (s *Shell) SaveQuery() bool {
 	return true
 }
 
-// SaveQueryAs asks for a file name in the saved-queries folder.
+// SaveQueryAs asks for a file name in the saved-queries folder. A job
+// document goes to a workbook instead (see SaveQuery).
 func (s *Shell) SaveQueryAs() bool {
+	if _, ok := s.Workspace.JobDoc(); ok {
+		return s.SaveJobDocToWorkbook()
+	}
+
 	name := store.QueryFileName(s.Workspace.Tab().Title)
 	if s.Workspace.Tab().File == "" {
 		name = "query.sql"
@@ -241,20 +270,33 @@ func (s *Shell) SaveQueryAs() bool {
 }
 
 // SaveQueryTo saves and links the editor text to path (smoke checks call
-// this directly; menus go through the save panel).
+// this directly; menus go through the save panel). A path in the library
+// adds a query there, which the other windows on it then list too.
 func (s *Shell) SaveQueryTo(path string) bool {
-	return s.saved(s.Workspace.SaveAs(path, "", s.BillingProject()))
+	if !s.saved(path, s.Workspace.SaveAs(path, "", s.BillingProject())) {
+		return false
+	}
+
+	if lib := s.Workspace.Library(); lib != nil {
+		if _, ok := lib.Find(path); ok {
+			s.libraryEdited(nil)
+		}
+	}
+
+	return true
 }
 
-func (s *Shell) saved(err error) bool {
+// saved reports a save of path: the error, or the title and the file it
+// wrote.
+func (s *Shell) saved(path string, err error) bool {
 	if err != nil {
-		s.status("✕ Save failed: " + err.Error())
+		s.fail("Save failed", err)
 
 		return false
 	}
 
 	s.updateTitle()
-	s.status("Saved " + filepath.Base(s.Workspace.Tab().File) + ".")
+	s.status("Saved " + filepath.Base(path) + ".")
 
 	if s.sideTabs.Selected() == SidebarWorkbooks {
 		s.Workbooks.rebuild()

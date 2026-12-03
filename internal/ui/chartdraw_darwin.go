@@ -41,6 +41,27 @@ type chartLook struct {
 	font, bold                      objc.ID
 	dark                            bool
 	palette                         colorscale.Palette
+	// legendRow and hoverRow are chartLegendRow and hoverRow at the
+	// interface size (0: no look yet; see legendH and hoverH).
+	legendRow, hoverRow float64
+}
+
+// legendH is a legend row's height at the interface size.
+func (l *chartLook) legendH() float64 {
+	if l.legendRow > 0 {
+		return l.legendRow
+	}
+
+	return chartLegendRow
+}
+
+// hoverH is a hover box row's height at the interface size.
+func (l *chartLook) hoverH() float64 {
+	if l.hoverRow > 0 {
+		return l.hoverRow
+	}
+
+	return hoverRow
 }
 
 // palette is the app's chart palette.
@@ -112,8 +133,9 @@ func (p *ChartPane) setLook(dark bool) {
 	l.guide, l.band = sys("tertiaryLabelColor"), withAlpha("labelColor", 0.06)
 	l.boxFill, l.boxBorder = withAlpha("windowBackgroundColor", 0.95), sys("separatorColor")
 	l.background = sys("controlBackgroundColor")
-	l.font = objc.Retain(appkit.SystemFont(chartFontSize, appkit.WeightRegular, false))
-	l.bold = objc.Retain(appkit.SystemFont(chartFontSize, appkit.WeightSemibold, false))
+	l.font = objc.Retain(appkit.UIFont(chartFontSize, appkit.WeightRegular, false))
+	l.bold = objc.Retain(appkit.UIFont(chartFontSize, appkit.WeightSemibold, false))
+	l.legendRow, l.hoverRow = math.Ceil(appkit.UISize(chartLegendRow)), math.Ceil(appkit.UISize(hoverRow))
 	p.look = l
 }
 
@@ -194,6 +216,15 @@ type ChartFrame struct {
 	Plot          appkit.Rect
 }
 
+// FontSize is the size the chart draws its text at (smoke checks).
+func (p *ChartPane) FontSize() float64 {
+	if p.look.font == objc.Nil {
+		return 0
+	}
+
+	return objc.Send[float64](p.look.font, "pointSize")
+}
+
 // Frame is what the last Draw drew.
 func (p *ChartPane) Frame() ChartFrame { return p.frame }
 
@@ -218,10 +249,10 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	rows := 0
 
 	for _, e := range l.legend {
-		rows = max(rows, int(e.at.Origin.Y/chartLegendRow)+1)
+		rows = max(rows, int(e.at.Origin.Y/p.look.legendH())+1)
 	}
 
-	top := chartTop + float64(rows)*chartLegendRow + 6
+	top := chartTop + float64(rows)*p.look.legendH() + 6
 	bottom := lineH + chartLabelGap + 6
 	plotH := bounds.Size.Height - top - bottom
 
@@ -325,7 +356,7 @@ func (p *ChartPane) legendFor(c *chartdata.Chart, w float64) []legendEntry {
 			return p.legendMore(out, len(c.Series)-i, w)
 		}
 
-		out = append(out, legendEntry{series: i, name: s.Name, at: appkit.MakeRect(x, float64(row)*chartLegendRow, entryW, chartLegendRow)})
+		out = append(out, legendEntry{series: i, name: s.Name, at: appkit.MakeRect(x, float64(row)*p.look.legendH(), entryW, p.look.legendH())})
 		x += entryW + chartLegendGap
 	}
 
@@ -341,7 +372,7 @@ func (p *ChartPane) legendMore(out []legendEntry, left int, w float64) []legendE
 		textW := p.textW(text)
 
 		if x := last.at.Origin.X + last.at.Size.Width + chartLegendGap; x+textW <= w {
-			return append(out, legendEntry{series: -1, name: text, at: appkit.MakeRect(x, last.at.Origin.Y, textW, chartLegendRow)})
+			return append(out, legendEntry{series: -1, name: text, at: appkit.MakeRect(x, last.at.Origin.Y, textW, p.look.legendH())})
 		}
 
 		out, left = out[:len(out)-1], left+1
@@ -538,21 +569,21 @@ func (p *ChartPane) drawLegend(l chartLayout) {
 
 	for _, e := range l.legend {
 		if e.series < 0 {
-			appkit.DrawText(e.name, appkit.MakeRect(e.at.Origin.X, e.at.Origin.Y+(chartLegendRow-h)/2, e.at.Size.Width+2, h), p.look.font, p.look.secondary)
+			appkit.DrawText(e.name, appkit.MakeRect(e.at.Origin.X, e.at.Origin.Y+(p.look.legendH()-h)/2, e.at.Size.Width+2, h), p.look.font, p.look.secondary)
 			p.frame.Labels++
 
 			continue
 		}
 
 		k := e.series % len(p.look.fill)
-		sw := appkit.MakeRect(e.at.Origin.X, e.at.Origin.Y+(chartLegendRow-chartSwatch)/2, chartSwatch, chartSwatch)
+		sw := appkit.MakeRect(e.at.Origin.X, e.at.Origin.Y+(p.look.legendH()-chartSwatch)/2, chartSwatch, chartSwatch)
 		appkit.FillRoundedRect(sw, 2, p.look.fill[k])
 
 		if p.look.series[k].HasEdge {
 			appkit.StrokeRoundedRect(edgeRect(sw), 2, 1, p.look.edge[k])
 		}
 
-		name := appkit.MakeRect(sw.Origin.X+chartSwatch+4, e.at.Origin.Y+(chartLegendRow-h)/2, e.at.Size.Width-chartSwatch-4, h)
+		name := appkit.MakeRect(sw.Origin.X+chartSwatch+4, e.at.Origin.Y+(p.look.legendH()-h)/2, e.at.Size.Width-chartSwatch-4, h)
 		appkit.DrawText(e.name, name, p.look.font, p.look.label)
 		p.frame.Labels++
 	}

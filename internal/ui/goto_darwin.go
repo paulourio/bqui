@@ -110,11 +110,11 @@ func (s *Shell) RevealObject(ref string) {
 		case done:
 			return
 		case err != "":
-			s.status("✕ " + err)
+			s.failText(err)
 
 			return
 		case time.Now().After(deadline):
-			s.status("✕ Could not find " + ref + " in the explorer.")
+			s.failText("Could not find " + ref + " in the explorer.")
 
 			return
 		}

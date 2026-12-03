@@ -3,11 +3,9 @@
 package ui
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -97,9 +95,11 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	appkit.UseAutoLayout(b.trailing)
 
 	// The estimate truncates last: it gives way after the message.
-	b.cost = appkit.Label("—", statusFontSize)
+	// Hidden until there is an estimate (SetCost).
+	b.cost = appkit.Label("", statusFontSize)
+	appkit.SetHidden(b.cost, true)
 	objc.Msg(b.cost, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
-	objc.Msg(b.cost, "setToolTip:", objc.String("Estimated bytes processed (bqls dry run)"))
+	objc.Msg(b.cost, "setToolTip:", objc.String(costToolTip))
 	objc.Msg(b.cost, "setLineBreakMode:", lineBreakTruncatingTail)
 	appkit.SetCompressionResistance(b.cost, appkit.OrientHorizontal, appkit.PriorityDefaultHigh)
 	appkit.SetAccessibilityLabel(b.cost, "Cost estimate")
@@ -197,12 +197,18 @@ func (b *StatusBar) render() {
 	objc.Msg(b.message, "setTextColor:", appkit.SystemColor(color))
 	appkit.SetHidden(b.icon, !ok || icon == "")
 
+	// Hovering the icon explains it; VoiceOver hears its kind only, since
+	// the message next to it reads the text.
 	if ok && icon == "error" {
 		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("xmark.octagon.fill", "Error"))
 		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemRedColor"))
+		objc.Msg(b.icon, "setToolTip:", objc.String("Error: "+m.Text))
+		appkit.SetAccessibilityLabel(b.icon, "Error")
 	} else if ok && icon == "warning" {
 		objc.Msg(b.icon, "setImage:", appkit.SymbolImage("exclamationmark.triangle.fill", "Warning"))
 		objc.Msg(b.icon, "setContentTintColor:", appkit.SystemColor("systemOrangeColor"))
+		objc.Msg(b.icon, "setToolTip:", objc.String("Warning: "+m.Text))
+		appkit.SetAccessibilityLabel(b.icon, "Warning")
 	}
 }
 
@@ -271,20 +277,21 @@ func (b *StatusBar) BillingView() objc.ID { return b.billing }
 // CostView returns the cost estimate label.
 func (b *StatusBar) CostView() objc.ID { return b.cost }
 
+// costToolTip is the cost estimate's tooltip when the estimate has none
+// of its own.
+const costToolTip = "Estimated bytes processed (bqpls dry run)"
+
 // SetCost updates the cost estimate label, applying warning color and
 // accessibility text when d.Warning is set (cost jump >10× or missing
-// required partition filter).
+// required partition filter). Without an estimate (d.Text "") the label
+// is hidden, and the stack closes the gap.
 func (b *StatusBar) SetCost(d app.CostDisplay) {
-	text := d.Text
-	if text == "" {
-		text = "—"
-	}
-
-	appkit.SetString(b.cost, text)
+	appkit.SetString(b.cost, d.Text)
+	appkit.SetHidden(b.cost, d.Text == "")
 
 	tip := d.ToolTip
 	if tip == "" {
-		tip = "Estimated bytes processed (bqpls dry run)"
+		tip = costToolTip
 	}
 
 	objc.Msg(b.cost, "setToolTip:", objc.String(tip))
@@ -339,8 +346,8 @@ func (b *StatusBar) AddSegment(v objc.ID) {
 
 // windowRoot puts the window's split views above the status bar, which
 // spans the whole window width. The outer split's controller becomes a
-// child of the window's content view controller, which forwards Toggle
-// Sidebar and Toggle Inspector to it from outside the split (the bar).
+// child of the window's content view controller, which forwards Show/Hide
+// Sidebar and Show/Hide Inspector to it from outside the split (the bar).
 func (s *Shell) windowRoot(split objc.ID) objc.ID {
 	root := appkit.NewView()
 	top := objc.Msg(split, "view")
@@ -362,21 +369,32 @@ func (s *Shell) windowRoot(split objc.ID) objc.ID {
 	return appkit.RootViewController(root, split)
 }
 
-// status shows an app message. Messages starting with "✕ " are errors:
-// they open the results pane's banner (see problem).
+// status shows an informational app message. Errors go through fail.
 func (s *Shell) status(msg string) {
-	if detail, isErr := strings.CutPrefix(msg, "✕ "); isErr {
-		s.problem(app.Explain(errors.New(detail)))
-
-		return
-	}
-
 	s.post(app.NewStatus(app.StatusInfo, msg))
+}
+
+// fail shows an app error, what failed ("" for none) and why, in the
+// results banner, with its summary in the status bar (see problem).
+// No-op on a nil Shell (panes built without a window).
+func (s *Shell) fail(what string, err error) {
+	if s != nil {
+		s.problem(app.ExplainFailure(what, err))
+	}
+}
+
+// failText is fail for a failure the app detects itself, with no error
+// value (revive's error-strings rule forbids capitalised errors.New).
+func (s *Shell) failText(text string) {
+	if s != nil {
+		s.problem(app.Problem{Title: app.GenericProblemTitle, Detail: text})
+	}
 }
 
 // problem shows an app error in the results pane's banner. The bar
 // shows its title for 30 s, replacing any stale progress, and points at
-// Results when another tab hides the banner.
+// Results when another tab hides the banner. A warning-class problem
+// (pr.Warning) is a warning in the bar too.
 func (s *Shell) problem(pr app.Problem) {
 	if s.Bar != nil {
 		text := pr.Summary()
@@ -384,7 +402,12 @@ func (s *Shell) problem(pr app.Problem) {
 			text += " (details in Results)"
 		}
 
-		s.Bar.Post(app.NewStatus(app.StatusError, text))
+		level := app.StatusError
+		if pr.Warning {
+			level = app.StatusWarning
+		}
+
+		s.Bar.Post(app.NewStatus(level, text))
 	}
 
 	s.Results.ShowProblem(pr)

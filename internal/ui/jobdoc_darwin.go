@@ -19,7 +19,7 @@ func (s *Shell) OpenJobDoc(r app.JobRow) {
 	}
 
 	if err := s.Workspace.OpenJobDoc(r.Ref, r.SQL); err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
 		return
 	}
@@ -33,12 +33,13 @@ func (s *Shell) OpenJobDoc(r app.JobRow) {
 }
 
 // SaveJobDocToWorkbook copies the open job document into a new query in
-// the selected workbook and opens it for editing.
-func (s *Shell) SaveJobDocToWorkbook() {
+// the selected workbook and opens it for editing. It reports whether it
+// did.
+func (s *Shell) SaveJobDocToWorkbook() bool {
 	if _, ok := s.Workspace.JobDoc(); !ok {
 		s.status("Open a job from History first.")
 
-		return
+		return false
 	}
 
 	workbook := s.Workbooks.SelectedWorkbook()
@@ -50,17 +51,20 @@ func (s *Shell) SaveJobDocToWorkbook() {
 
 	q, err := s.Workspace.SaveJobDocTo(workbook)
 	if err != nil {
-		s.status("✕ " + err.Error())
+		s.fail("", err)
 
-		return
+		return false
 	}
 
 	s.showDocument()
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
+	s.libraryEdited(nil) // the other windows on the library list it too
 	s.Runs.Reload()
 	s.status("Saved as " + q.Workbook + " / " + q.Name + ".")
+
+	return true
 }
 
 // syncReadOnly makes the editor read-only while a job document is open.
@@ -69,5 +73,6 @@ func (s *Shell) syncReadOnly() {
 	if ro != s.readOnly {
 		s.readOnly = ro
 		s.Editor.SetReadOnly(ro)
+		s.updateQueryTip()
 	}
 }

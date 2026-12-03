@@ -48,7 +48,7 @@ func TestWorkspaceSiblings(t *testing.T) {
 		t.Fatalf("second window: query %+v (first %+v), tab %q", q2, q1, second.Tab().ID)
 	}
 
-	qs, _ := lib.Queries(q1.Workbook)
+	qs, _, _ := lib.Queries(q1.Workbook)
 	if len(qs) != 2 {
 		t.Errorf("the workbook holds %d queries, want 2 (no stray Untitled)", len(qs))
 	}

@@ -52,6 +52,8 @@ type ResultsPane struct {
 	// Notify shows an app message, such as why a copy was refused (nil:
 	// dropped).
 	Notify func(string)
+	// Fail shows an error: what failed and why (nil: Notify with both).
+	Fail func(what string, err error)
 	// ExportAs gives the title and action of the Export as button at the
 	// end of the status line (nil: no button, as in the preview pane).
 	ExportAs func() (title string, run func())
@@ -131,12 +133,13 @@ type ResultsPane struct {
 	// sample says when a Copy All or export holds only the loaded rows
 	// (sample_darwin.go).
 	sample *sampleNote
-	// exportButton is the Export as <format>… link (see ExportAs), and
-	// exportTitle its title.
+	// exportButton is the Export as <format>… titled icon button (see
+	// ExportAs), and exportTitle its title.
 	exportButton objc.ID
 	exportTitle  string
-	// exportTitleW is the title's width; exportCompact and statusCut
-	// are the forms fitStatusLine chose (icon button, one-line status).
+	// exportTitleW is the button's width with its title; exportCompact
+	// and statusCut are the forms fitStatusLine chose (glyph alone,
+	// one-line status).
 	exportTitleW  float64
 	exportCompact bool
 	statusCut     bool
@@ -166,7 +169,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 	// The Export as button hugs its title at the end of the status line;
 	// the status wraps in what is left, except where fitStatusLine makes
 	// the line narrow.
-	p.exportButton = appkit.LinkButton(p.clickExport)
+	p.exportButton = appkit.TitledIconButton(exportIcon, "", p.clickExport)
 	appkit.SetHuggingPriority(p.exportButton, appkit.OrientHorizontal, appkit.PriorityRequired)
 	appkit.SetCompressionResistance(p.exportButton, appkit.OrientHorizontal, appkit.PriorityRequired)
 	appkit.SetHidden(p.exportButton, true)
@@ -622,13 +625,9 @@ func (p *ResultsPane) doneText() string {
 		}
 	}
 
-	if s.SlotMs > 0 {
-		slot := "slot\u00a0" + seconds(time.Duration(s.SlotMs)*time.Millisecond)
-		if cost := p.pricing.JobCost(s.SlotMs); cost != "" {
-			slot += " (" + cost + ")"
-		}
-
-		parts = append(parts, slot)
+	// Slot time and its cost are two parts: "3.2 slot-s", "<$0.01".
+	for _, u := range p.pricing.JobUsage(s.SlotMs) {
+		parts = append(parts, noBreak(u))
 	}
 
 	parts = append(parts, seconds(s.Elapsed))
@@ -950,11 +949,11 @@ func (p *ResultsPane) SetPricing(pr app.Pricing) {
 // ([ui.results] json_width).
 func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 
-// CopyText returns what a results context-menu item copies for line, with
-// lines selected, built at once with the current copy limits (smoke
-// checks); ok is false when the menu lacks it. The message is the one the
-// copy would show.
-func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg string, ok bool) {
+// CopyText returns what the results context-menu item at path ("Copy
+// Rows", "Copy ▸ All") copies for line, with lines selected, built at
+// once with the current copy limits (smoke checks); ok is false when the
+// menu lacks it. The message is the one the copy would show.
+func (p *ResultsPane) CopyText(path string, line int, lines []int) (text, msg string, ok bool) {
 	if p.grid == nil {
 		return "", "", false
 	}
@@ -963,20 +962,20 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 		Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols, Limits: copyLimits, Lines: p.gridLines(intLines(lines)),
 	}
 
-	switch title {
+	switch path {
 	case "Copy Rows":
 		req.Kind = app.CopyTSV
-	case "Copy Row as JSON":
+	case CopyRowJSONPath:
 		req.Kind = app.CopyRowJSON
-	case "Copy Row as Indented JSON":
+	case CopyRowIndentedPath:
 		req.Kind = app.CopyRowIndented
-	case "Copy Rows as NDJSON":
+	case CopyRowsNDJSONPath:
 		req.Kind = app.CopyNDJSON
-	case "Copy All", "Copy All as NDJSON":
+	case CopyAllPath, CopyAllNDJSONPath:
 		req = p.copyAllRequest(app.CopyTSV)
 		req.Limits = copyLimits
 
-		if title == "Copy All as NDJSON" {
+		if path == CopyAllNDJSONPath {
 			req.Kind = app.CopyNDJSON
 		}
 	default:
@@ -985,22 +984,21 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 
 	res := app.BuildCopy(context.Background(), req)
 
-	return res.Text, res.Msg, p.hasMenuItem(line, "", title)
+	return res.Text, res.Msg, p.hasMenuItem(line, "", path)
 }
 
-// RunMenuItem runs the context-menu item titled title for line and column
-// (a column ID, "" for none), as a click on it would; false when the menu
-// lacks it (smoke checks).
-func (p *ResultsPane) RunMenuItem(title string, line int, column string) bool {
-	for _, it := range p.menu(line, column) {
-		if it.Title == title && it.Run != nil {
-			it.Run()
-
-			return true
-		}
+// RunMenuItem runs the context-menu item at path ("Copy Rows", "Copy ▸
+// Row as JSON") for line and column (a column ID, "" for none), as a
+// click on it would; false when the menu lacks it (smoke checks).
+func (p *ResultsPane) RunMenuItem(path string, line int, column string) bool {
+	it, ok := appkit.FindMenuItem(p.menu(line, column), path)
+	if !ok || it.Run == nil {
+		return false
 	}
 
-	return false
+	it.Run()
+
+	return true
 }
 
 // SyncExportButton shows the Export as button, with its current title,
@@ -1012,8 +1010,8 @@ func (p *ResultsPane) SyncExportButton() {
 	if show {
 		if title, _ := p.ExportAs(); title != p.exportTitle {
 			p.exportTitle = title
-			p.exportTitleW = appkit.LinkTitleWidth(title)
-			appkit.SetLinkCompact(p.exportButton, title, exportSymbol, p.exportCompact)
+			p.exportTitleW = appkit.TitledIconWidth(exportIcon, title)
+			appkit.SetTitledIconCompact(p.exportButton, exportIcon, title, p.exportCompact)
 		}
 	}
 
@@ -1021,14 +1019,25 @@ func (p *ResultsPane) SyncExportButton() {
 	p.fitStatusLine()
 }
 
+// rescaleUI re-measures the Export as button for the interface size after
+// a live font_size change: appkit.RescaleWindows scaled its font, but its
+// width and the width fitStatusLine reads were measured at the old size.
+func (p *ResultsPane) rescaleUI() {
+	p.exportTitleW = appkit.TitledIconWidth(exportIcon, p.exportTitle)
+	appkit.SetTitledIconCompact(p.exportButton, exportIcon, p.exportTitle, p.exportCompact)
+	p.fitStatusLine()
+}
+
 // Status line fitting (fitStatusLine).
 const (
-	exportSymbol     = "square.and.arrow.up"
-	statusGap        = 8.0  // between the status and the button (the HStack)
-	statusTextPad    = 6.0  // the label's own insets
-	exportIconWidth  = 20.0 // the button as an icon
+	statusGap        = 8.0 // between the status and the button (the HStack)
+	statusTextPad    = 6.0 // the label's own insets
 	statusLineInsets = 2 * statusInset
 )
+
+// exportIcon is the Export as button's glyph, shown before its title and
+// alone when the line is narrow.
+var exportIcon = appkit.Icon{Symbol: "square.and.arrow.up"}
 
 // fitStatusLine fits the status line to the pane's width while the Export
 // as button shows: the button keeps its title when the status and the
@@ -1046,11 +1055,11 @@ func (p *ResultsPane) fitStatusLine() {
 	text := appkit.MeasureText(p.status, 0).Width + statusTextPad
 
 	compact := shown && text+p.exportTitleW > avail
-	cut := compact && text+exportIconWidth > avail
+	cut := compact && text+appkit.TitledIconWidth(exportIcon, "") > avail
 
 	if shown && compact != p.exportCompact {
 		p.exportCompact = compact
-		appkit.SetLinkCompact(p.exportButton, p.exportTitle, exportSymbol, compact)
+		appkit.SetTitledIconCompact(p.exportButton, exportIcon, p.exportTitle, compact)
 	}
 
 	if cut != p.statusCut {
@@ -1077,7 +1086,7 @@ func (p *ResultsPane) clickExport() {
 // ExportButton returns the Export as button's title (its tooltip when it
 // shows as an icon) and whether it shows (smoke checks).
 func (p *ResultsPane) ExportButton() (title string, shown bool) {
-	title = appkit.LinkTitle(p.exportButton)
+	title = objc.GoString(objc.Msg(p.exportButton, "title"))
 	if p.exportCompact {
 		title = objc.GoString(objc.Msg(p.exportButton, "toolTip"))
 	}
@@ -1088,6 +1097,9 @@ func (p *ResultsPane) ExportButton() (title string, shown bool) {
 // StatusLineForm reports how fitStatusLine shows the status line: the
 // button as an icon, the status cut to one line (smoke checks).
 func (p *ResultsPane) StatusLineForm() (compact, cut bool) { return p.exportCompact, p.statusCut }
+
+// ExportButtonView is the Export as button (smoke checks).
+func (p *ResultsPane) ExportButtonView() objc.ID { return p.exportButton }
 
 // ClickExport clicks the Export as button (smoke checks).
 func (p *ResultsPane) ClickExport() { objc.Msg(p.exportButton, "performClick:", objc.Nil) }
@@ -1105,19 +1117,15 @@ func (p *ResultsPane) SampleNote() string { return p.sample.Text() }
 func (*ResultsPane) CopyBusy() bool { return copyBusy() }
 
 // HasMenuItem reports whether the context menu of line and column (a
-// column ID) lists title (smoke checks).
-func (p *ResultsPane) HasMenuItem(line int, column, title string) bool {
-	return p.hasMenuItem(line, column, title)
+// column ID) lists the item at path (smoke checks).
+func (p *ResultsPane) HasMenuItem(line int, column, path string) bool {
+	return p.hasMenuItem(line, column, path)
 }
 
-func (p *ResultsPane) hasMenuItem(line int, column, title string) bool {
-	for _, it := range p.menu(line, column) {
-		if it.Title == title {
-			return true
-		}
-	}
+func (p *ResultsPane) hasMenuItem(line int, column, path string) bool {
+	_, ok := appkit.FindMenuItem(p.menu(line, column), path)
 
-	return false
+	return ok
 }
 
 // menu is the grid's context menu. It reads no selection and formats no
@@ -1127,49 +1135,91 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		return nil
 	}
 
-	items := []appkit.MenuItem{
-		{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit},
-		{},
-		{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { p.copySelected(app.CopyTSV, row) }},
-		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
-		{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
-		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
-		{Title: "Copy All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
-		{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
-		{Title: copyTableImageTitle, Symbol: "photo", Run: p.copyTableImage},
-	}
+	// The copies used most come first, the cell's own above the rows';
+	// the other forms wait in the Copy submenu.
+	var copies []appkit.MenuItem
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {
 		if cell, _, err := p.grid.Cell(p.gridLine(int64(row)), i); err == nil && cell.Kind == results.Value {
-			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
+			copies = append(copies, appkit.MenuItem{
 				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { p.copyCell(row, i) },
 			})
 
 			if p.hasFormat(i) {
-				items = append(items, appkit.MenuItem{
+				copies = append(copies, appkit.MenuItem{
 					Title: copyFormattedTitle, Symbol: "doc.on.doc", Run: func() { p.copyFormatted(row, i) },
 				})
 			}
 		}
 	}
 
+	copies = append(copies,
+		appkit.MenuItem{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { p.copySelected(app.CopyTSV, row) }},
+		appkit.MenuItem{Title: copySubmenuTitle, Symbol: "doc.on.doc", Submenu: &appkit.Menu{Title: copySubmenuTitle, Items: []appkit.MenuItem{
+			{Title: "Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
+			{Title: "Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
+			{Title: "Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
+			{},
+			{Title: "All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
+			{Title: "All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
+			{},
+			{Title: copyTableImageTitle, Symbol: "photo", Run: p.copyTableImage},
+		}}},
+	)
+
+	view := []appkit.MenuItem{{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit}}
 	if p.OpenWindow != nil && p.run != nil && app.CanOpenResultsWindow(p.snap) {
-		items = append(items, appkit.MenuItem{}, openWindowItem(p.OpenWindow))
+		view = append(view, openWindowItem(p.OpenWindow))
 	}
 
+	var export []appkit.MenuItem
 	if p.ExportMenu != nil {
-		items = append(items, appkit.MenuItem{}, p.ExportMenu())
+		export = append(export, p.ExportMenu())
 	}
 
 	if open := p.OpenInExcel; open != nil {
-		items = append(items,
+		export = append(export,
 			appkit.MenuItem{Title: openInExcelTitle, Symbol: "tablecells", Run: func() { open(false) }},
 			appkit.MenuItem{Title: openInExcelFormattedTitle, Symbol: "tablecells", Run: func() { open(true) }},
 		)
 	}
 
+	return menuSections(copies, view, export)
+}
+
+// menuSections joins groups of menu items with a separator between
+// non-empty groups, so a menu never starts or ends with one.
+func menuSections(groups ...[]appkit.MenuItem) []appkit.MenuItem {
+	var items []appkit.MenuItem
+
+	for _, g := range groups {
+		if len(g) == 0 {
+			continue
+		}
+
+		if len(items) > 0 {
+			items = append(items, appkit.MenuItem{})
+		}
+
+		items = append(items, g...)
+	}
+
 	return items
 }
+
+// Results context-menu paths of the Copy submenu items, for RunMenuItem,
+// HasMenuItem and CopyText (see appkit.FindMenuItem). Tests and smoke
+// checks name items by these, so a renamed item needs no hunt for
+// copies of its title.
+const (
+	copySubmenuTitle    = "Copy"
+	CopyRowJSONPath     = copySubmenuTitle + appkit.MenuPathSep + "Row as JSON"
+	CopyRowIndentedPath = copySubmenuTitle + appkit.MenuPathSep + "Row as Indented JSON"
+	CopyRowsNDJSONPath  = copySubmenuTitle + appkit.MenuPathSep + "Rows as NDJSON"
+	CopyAllPath         = copySubmenuTitle + appkit.MenuPathSep + "All"
+	CopyAllNDJSONPath   = copySubmenuTitle + appkit.MenuPathSep + "All as NDJSON"
+	CopyTableImagePath  = copySubmenuTitle + appkit.MenuPathSep + copyTableImageTitle
+)
 
 // openWindowItem is the context menus' Open in New Window item.
 func openWindowItem(run func()) appkit.MenuItem {

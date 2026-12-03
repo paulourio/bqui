@@ -451,7 +451,7 @@ func (p *ResultsPane) setStyle(i int, st colstyle.Style) {
 
 	s, dropped, err := p.style.styles.With(name, st)
 	if err != nil {
-		p.notify("Column style not set: " + err.Error())
+		p.fail("Column style not set", err)
 
 		return
 	}
@@ -484,7 +484,7 @@ func (p *ResultsPane) save() {
 		if errors.Is(err, app.ErrColumnStylesBacklog) {
 			p.notify("Column style not saved: " + strings.TrimPrefix(err.Error(), "column style not saved: "))
 		} else {
-			p.notify("Column style not saved: " + err.Error())
+			p.fail("Column style not saved", err)
 		}
 	}
 }
@@ -493,6 +493,17 @@ func (p *ResultsPane) notify(msg string) {
 	if p.Notify != nil {
 		p.Notify(msg)
 	}
+}
+
+// fail shows an error through Fail, else as a message.
+func (p *ResultsPane) fail(what string, err error) {
+	if p.Fail != nil {
+		p.Fail(what, err)
+
+		return
+	}
+
+	p.notify(what + ": " + err.Error())
 }
 
 // headerMenu is the menu of column's title: the sort items, then Format,

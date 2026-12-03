@@ -5,9 +5,11 @@ package smoke
 import (
 	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/ui"
@@ -19,6 +21,11 @@ const (
 	nsLeftMouseDragged = 6
 	// minimapTolerance absorbs the clip view's pixel alignment.
 	minimapTolerance = 1.0
+	// graphTextContrast is WCAG AA for small text.
+	graphTextContrast = colorscale.MaxTextContrast
+	// contrastSlack absorbs float rounding: the inks are bisected onto
+	// the minimum and can land a few ulps under it.
+	contrastSlack = 1e-9
 )
 
 type minimapResult struct {
@@ -34,6 +41,11 @@ type minimapResult struct {
 	Err                                    string
 	// Copy: the whole graph copied as an image, at 2× magnification.
 	Copy imageCopy
+	// The lowest contrast of a flag or title on its node's fill, over
+	// the flagged stages, and where it was found.
+	Flagged     int
+	MinContrast float64
+	MinAt       string
 }
 
 // minimapFlow checks the execution graph's overview: hidden while the
@@ -65,6 +77,8 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 		s.SelectTab(ui.TabResults)
 	})
 
+	onMain(func() { nodeContrast(s.Graph, &r) })
+
 	onMain(func() {
 		magnify(objc.Send[float64](s.Graph.Scroll, "minMagnification"))
 		r.FitShown = s.Graph.MinimapShown()
@@ -79,8 +93,9 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 	// Click over the last stage, then drag to the first.
 	pan := func(typ uint64, id int64) (want, got plan.Point) {
 		onMain(func() {
-			n := s.Graph.Layout().Nodes[id]
-			at := r.Geo.ToMap(plan.Point{X: n.X + plan.NodeWidth/2, Y: n.Y + plan.NodeHeight/2})
+			l := s.Graph.Layout()
+			n := l.Nodes[id]
+			at := r.Geo.ToMap(plan.Point{X: n.X + l.NodeW/2, Y: n.Y + l.NodeH/2})
 			v := s.Graph.VisibleRect()
 			want = r.Geo.PanTo(at, v.W, v.H)
 
@@ -116,6 +131,41 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 	return r
 }
 
+// nodeContrast measures, as the graph draws them in its appearance, the
+// flag and title colours of every flagged stage against the node's fill.
+// Main thread.
+func nodeContrast(g *ui.GraphPane, r *minimapResult) {
+	pl := g.Plan()
+	r.MinContrast = math.Inf(1)
+
+	appkit.DrawAs(g.Canvas, func() {
+		for _, st := range pl.Stages {
+			flags := pl.Flags(st)
+			if len(flags) == 0 {
+				continue
+			}
+
+			fill, title, flag, ok := g.NodeInks(st.ID)
+			if !ok {
+				r.MinContrast, r.MinAt = 0, st.Name+": no inks"
+
+				return
+			}
+
+			r.Flagged++
+
+			for _, c := range []struct {
+				what string
+				ink  colorscale.RGB
+			}{{"flag " + strconv.Quote(flags[0]), flag}, {"title", title}} {
+				if v := colorscale.Contrast(c.ink, 1, fill); v < r.MinContrast {
+					r.MinContrast, r.MinAt = v, st.Name+" "+c.what
+				}
+			}
+		}
+	})
+}
+
 // sendMouse delivers a left mouse event, or a mouse move, at p (view
 // coordinates) to view, as the window would. Call on the main thread.
 func sendMouse(view objc.ID, typ uint64, p objc.Point) {
@@ -149,6 +199,8 @@ func minimapChecks(rep *Report, r minimapResult) {
 		"click over the last stage: origin %+v, want %+v (scale %.3f)", r.ClickGot, r.ClickWant, r.Geo.Scale)
 	rep.check("graph-minimap-drag", near(r.DragGot, r.DragWant) && !near(r.DragGot, r.ClickGot),
 		"drag to the first stage: origin %+v, want %+v", r.DragGot, r.DragWant)
+	rep.check("graph-node-contrast", r.Flagged > 0 && r.MinContrast >= graphTextContrast-contrastSlack,
+		"%d flagged stages; lowest text contrast %.2f:1 (%s), want ≥ %.1f", r.Flagged, r.MinContrast, r.MinAt, graphTextContrast)
 	rep.check("graph-copy-image", r.Copy.ok(), "%s", r.Copy)
 	rep.check("graph-minimap-screenshot", r.Shot != "" && !strings.HasPrefix(r.Shot, "✕"), "%s", r.Shot)
 }

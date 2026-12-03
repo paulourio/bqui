@@ -163,6 +163,8 @@ type EditorPane struct {
 	undoProbe chan json.RawMessage
 	keyProbe  chan json.RawMessage
 	dropProbe chan json.RawMessage
+	syncProbe chan json.RawMessage
+	ruleProbe chan json.RawMessage
 
 	// compose runs the Compose boxes; composeProbe receives the page's
 	// reports to smoke checks.
@@ -174,15 +176,24 @@ type EditorPane struct {
 	editsSeq     int
 	editsPending map[int]func(editor.EditsApplied)
 
+	// mirror is Go's copy of the shown document's text, kept from the
+	// page's change reports; resync tracks Go's request for the whole
+	// text when a report did not apply and holds flushes until it arrives
+	// (main thread).
+	mirror editor.TextMirror
+	resync editor.ResyncGate
+
 	mu            sync.Mutex
 	uri           string
 	changes       int
 	textReports   int // change reports that carried the text
+	syncStats     SyncStats
 	views         int
 	flushes       map[int]func()
 	nextFlush     int
 	gutterErrors  int // lines with an error dot
 	syntaxErrors  int // error markers with code "syntax"
+	lintMarkers   int // other markers, at any severity (Fix All)
 	objectLookups int
 	objectOpens   int
 	appliedTheme  string
@@ -197,7 +208,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -344,29 +355,106 @@ func (p *EditorPane) Flush(done func()) {
 	_ = p.Bridge.SendApp("flush", map[string]int{"id": id})
 }
 
-func (p *EditorPane) onChanged(params json.RawMessage) {
-	var c struct {
-		Doc       string  `json:"doc"`
-		Text      *string `json:"text"`
-		Line      int     `json:"line"`
-		Character int     `json:"character"`
-	}
+// SyncStats counts how change reports carried the text (smoke checks and
+// the profile): whole, as edits, and as edits that did not apply, after
+// which Go asked the page for the whole text.
+type SyncStats struct {
+	Full, Delta, Resyncs int
+}
 
-	if json.Unmarshal(params, &c) != nil {
+func (p *EditorPane) onChanged(params json.RawMessage) {
+	r, err := p.mirror.Receive(params)
+	if err != nil && !r.Resync {
+		fmt.Fprintln(os.Stderr, "bqui editor:", err)
+
 		return
 	}
 
 	p.mu.Lock()
 	p.changes++
-	if c.Text != nil {
+
+	switch {
+	case r.Full:
 		p.textReports++
+		p.syncStats.Full++
+	case r.Text != nil:
+		p.textReports++
+		p.syncStats.Delta++
+	case r.Resync:
+		p.textReports++
+		p.syncStats.Resyncs++
 	}
 	p.mu.Unlock()
 
+	if r.Resync {
+		fmt.Fprintln(os.Stderr, "bqui editor: asking for the whole text:", err)
+
+		if p.resync.Request(r.Doc, time.Now()) {
+			p.askResync(r.Doc)
+		}
+	}
+
 	if p.opts.OnChange != nil {
-		p.opts.OnChange(Change{Doc: c.Doc, Text: c.Text, Line: c.Line, Character: c.Character})
+		p.opts.OnChange(Change{Doc: r.Doc, Text: r.Text, Line: r.Line, Character: r.Character})
+	}
+
+	// The whole text is in Go again: flushes held for it run now, after
+	// the workspace has it.
+	if r.Full {
+		runAll(p.resync.Release())
 	}
 }
+
+// askResync asks the page for doc's whole text and checks back after
+// editor.ResyncRetryAfter, asking again if no answer came; the gate
+// bounds how often (editor.MaxResyncAsks).
+func (p *EditorPane) askResync(doc string) {
+	_ = p.Bridge.SendApp("resendText", map[string]string{"doc": doc})
+
+	appkit.After(editor.ResyncRetryAfter.Seconds(), func() {
+		if again, ok := p.resync.Overdue(time.Now()); ok {
+			fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q, asking again\n", again)
+			p.askResync(again)
+		}
+	})
+}
+
+// onResent ends a resync: the page sent the document's whole text before
+// this answer, or no longer shows it. Flushes held meanwhile run now.
+func (p *EditorPane) onResent(params json.RawMessage) {
+	var a struct {
+		Doc string `json:"doc"`
+		OK  bool   `json:"ok"`
+	}
+
+	if json.Unmarshal(params, &a) != nil {
+		return
+	}
+
+	if !a.OK {
+		fmt.Fprintf(os.Stderr, "bqui editor: no whole text for %q, another document is shown: its last edits are lost\n", a.Doc)
+	}
+
+	runAll(p.resync.Answered(a.Doc))
+}
+
+func runAll(fns []func()) {
+	for _, f := range fns {
+		f()
+	}
+}
+
+// SyncStats returns the change report counts (smoke checks, profile).
+func (p *EditorPane) SyncStats() SyncStats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.syncStats
+}
+
+// ForgetMirror drops Go's copy of the text, so the next edit report
+// takes the resync path (smoke checks). Main thread.
+func (p *EditorPane) ForgetMirror() { p.mirror.Forget() }
 
 func (p *EditorPane) onView(params json.RawMessage) {
 	var v struct {
@@ -399,7 +487,13 @@ func (p *EditorPane) onFlushed(params json.RawMessage) {
 	delete(p.flushes, f.ID)
 	p.mu.Unlock()
 
-	if done != nil {
+	if done == nil {
+		return
+	}
+
+	// The flushed edits did not apply: wait for the whole text, or Save,
+	// quit and close would miss them. Callers bound the wait.
+	if !p.resync.Hold(done) {
 		done()
 	}
 }
@@ -494,6 +588,39 @@ func (p *EditorPane) FixAll() {
 func (p *EditorPane) Focus() {
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("focus", nil)
+}
+
+// onWantFocus answers the page's request to focus Monaco for the app
+// (takeFocus in bqui-editor.js): focusNow, only while the web view is
+// still the first responder of the key window. The page cannot tell by
+// itself: WebKit tells it late that the web view lost the first
+// responder, so a view focused right after Focus could read as unfocused
+// to AppKit and focused to the page, and Monaco's DOM focus would take
+// the first responder back from it. Main thread (the page's messages).
+func (p *EditorPane) onWantFocus(params json.RawMessage) {
+	var r struct {
+		Seq int `json:"seq"`
+	}
+
+	if json.Unmarshal(params, &r) != nil || !p.HasFirstResponder() {
+		return
+	}
+
+	_ = p.Bridge.SendApp("focusNow", map[string]int{"seq": r.Seq})
+}
+
+// HasFirstResponder reports whether the web view, or a view inside it, is
+// the first responder of the key window. Main thread.
+func (p *EditorPane) HasFirstResponder() bool {
+	win := objc.Msg(p.Web.View, "window")
+	if win == objc.Nil || !objc.Send[bool](win, "isKeyWindow") {
+		return false
+	}
+
+	fr := objc.Msg(win, "firstResponder")
+
+	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
+		objc.Send[bool](fr, "isDescendantOf:", p.Web.View)
 }
 
 // GoTo moves the cursor to a 1-based line and column, scrolls it into view
@@ -593,12 +720,13 @@ func (p *EditorPane) Diagnostics() (consoleErrors []string, bootError string) {
 	return append([]string(nil), p.consoleErrors...), p.bootError
 }
 
-// onGutter records how many lines carry an error dot and how many syntax
-// errors the document has.
+// onGutter records how many lines carry an error dot, how many syntax
+// errors the document has, and how many other markers.
 func (p *EditorPane) onGutter(params json.RawMessage) {
 	var g struct {
 		ErrorLines   int `json:"errorLines"`
 		SyntaxErrors int `json:"syntaxErrors"`
+		LintMarkers  int `json:"lintMarkers"`
 	}
 
 	if json.Unmarshal(params, &g) != nil {
@@ -609,6 +737,7 @@ func (p *EditorPane) onGutter(params json.RawMessage) {
 	p.gutterErrors = g.ErrorLines
 	had := p.syntaxErrors > 0
 	p.syntaxErrors = g.SyntaxErrors
+	p.lintMarkers = g.LintMarkers
 	p.mu.Unlock()
 
 	if has := g.SyntaxErrors > 0; has != had && p.opts.OnSyntax != nil {
@@ -623,6 +752,15 @@ func (p *EditorPane) SyntaxErrors() int {
 	defer p.mu.Unlock()
 
 	return p.syntaxErrors
+}
+
+// LintMarkers is the number of markers in the open document other than
+// syntax errors, at any severity: what Fix All may fix.
+func (p *EditorPane) LintMarkers() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.lintMarkers
 }
 
 // GutterErrors is the number of lines marked with an error dot (smoke checks).
@@ -661,6 +799,9 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.uri = r.URI
 		p.mu.Unlock()
 		p.readyOnce.Do(func() { close(p.ready) })
+		// A (re)loaded page answers no earlier request; its first report
+		// carries the whole text.
+		runAll(p.resync.Release())
 	case "run":
 		var req RunRequest
 		if err := json.Unmarshal(params, &req); err == nil {
@@ -668,10 +809,14 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "changed":
 		p.onChanged(params)
+	case "wantFocus":
+		p.onWantFocus(params)
 	case "view":
 		p.onView(params)
 	case "flushed":
 		p.onFlushed(params)
+	case "resent":
+		p.onResent(params)
 	case "compose", "composeProbe", "composeStatus":
 		p.onCompose(method, params)
 	case "objectAt":
@@ -748,6 +893,10 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.undoProbe, params)
 	case "keyProbe":
 		deliverProbe(p.keyProbe, params)
+	case "focusRuleProbe":
+		deliverProbe(p.ruleProbe, params)
+	case "syncProbe":
+		deliverProbe(p.syncProbe, params)
 	case "dropProbe":
 		deliverProbe(p.dropProbe, params)
 	case "runMarkCleared":
@@ -949,10 +1098,27 @@ func (p *EditorPane) ProbeUndo(timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("undoProbe", nil, p.undoProbe, timeout)
 }
 
-// ProbeKeys reports how many ⌘Z key presses reached the page (smoke
-// checks). Call from a worker goroutine.
+// ProbeKeys reports how many ⌘Z key presses reached the page and whether
+// Monaco and the page have the focus (smoke checks). Call from a worker
+// goroutine.
 func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("keyProbe", nil, p.keyProbe, timeout)
+}
+
+// ProbeSync makes one kind of edit in the page (do: type, multi, paste,
+// format, undo, redo, crlf, or "" to only read) and reports the page's
+// text and model version after it (smoke checks). Call from a worker
+// goroutine.
+func (p *EditorPane) ProbeSync(do, text string, timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("syncProbe", map[string]string{"do": do, "text": text}, p.syncProbe, timeout)
+}
+
+// ProbeFocusRule runs the page's focus rule with a selection outside the
+// editor and without one, and reports whether the selection was kept and
+// whether Monaco took the focus in the control (smoke checks). Call from
+// a worker goroutine.
+func (p *EditorPane) ProbeFocusRule(timeout time.Duration) (json.RawMessage, error) {
+	return p.probe("focusRuleProbe", nil, p.ruleProbe, timeout)
 }
 
 // ProbeDrop drops each text on the page after "FROM " in a fixed query,

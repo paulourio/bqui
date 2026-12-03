@@ -162,7 +162,7 @@ func cutRunes(s string, n int) string {
 func (s *detailsSource) copySQL(item uint64, sh *Shell) {
 	text, err := app.CheckQuerySQL(s.wholeSQL(item))
 	if err != nil {
-		sh.notify("✕ Copy SQL: " + err.Error())
+		sh.fail("Copy SQL", err)
 
 		return
 	}
@@ -226,7 +226,7 @@ func (s *detailsSource) formatDone(req *sqlFormatReq, out string, row app.Detail
 
 		if err != nil {
 			st.err = err.Error()
-			req.sh.notify("✕ Format SQL: " + st.err)
+			req.sh.fail("Format SQL", err)
 		} else {
 			st.formatted, st.text, st.row = true, out, row
 		}

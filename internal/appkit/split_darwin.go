@@ -224,7 +224,7 @@ func DividerPositions(frames []string, vertical bool) ([]float64, bool) {
 	return out, true
 }
 
-// rootViewControllerClass forwards Toggle Sidebar and Toggle Inspector,
+// rootViewControllerClass forwards Show/Hide Sidebar and Show/Hide Inspector,
 // and their validation, to the child that handles them, so they work
 // while the first responder sits outside the children (in a status bar,
 // say) or is the window itself.

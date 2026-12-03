@@ -348,7 +348,7 @@ func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {
 		target := objc.NewTarget
 		if it.Enabled != nil {
 			enabled := it.Enabled
-			target = func(fn func(objc.ID)) objc.ID { return newCommandTarget(fn, enabled) }
+			target = func(fn func(objc.ID)) objc.ID { return newCommandTarget(fn, enabled, nil) }
 		}
 
 		objc.Msg(item, "setTarget:", objc.Own(item, target(func(objc.ID) { run() })))

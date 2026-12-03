@@ -59,3 +59,29 @@ func TestRunStatusInResultsAndJSON(t *testing.T) {
 		}
 	})
 }
+
+// A finished job's status says "slot" once: its slot time in slot-seconds,
+// then the cost as its own part, not "slot 1.2 s (<$0.01 slot)".
+func TestStatusSlotWording(t *testing.T) {
+	s, _, _ := newPanesShell(t, &app.FakeBackend{})
+
+	var r *app.Run
+
+	onMain(t, func() {
+		s.Results.SetPricing(app.DefaultPricing())
+		s.RunSQL("SELECT order_id FROM orders LIMIT 100")
+		r = s.Results.Current()
+	})
+
+	waitDone(t, r)
+	waitMain(t, "done", func() bool { snap, _ := s.Results.Snapshot(); return snap.State == app.RunDone })
+
+	onMain(t, func() {
+		status := s.Results.StatusText()
+		want := app.SlotSecondUnit + " · <$0.01 · "
+
+		if strings.Count(status, "slot") != 1 || !strings.Contains(status, want) || strings.Contains(status, "(<") {
+			t.Errorf("status %q: want one \"slot\" and %q, no parenthesised cost", status, want)
+		}
+	})
+}

@@ -289,9 +289,7 @@ func (p *ResultsPane) sortDone(gen int, g *results.Grid, key results.SortKey, v 
 	switch {
 	case errors.Is(err, context.Canceled):
 	case err != nil:
-		if p.Notify != nil {
-			p.Notify("Could not sort: " + err.Error())
-		}
+		p.fail("Could not sort", err)
 
 		p.setStatus()
 	default:

@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-// Node geometry (points).
+// Node geometry (points) at scale 1, the default interface size.
 const (
 	NodeWidth  = 190.0
 	NodeHeight = 58.0
@@ -37,13 +37,27 @@ type Layout struct {
 	Edges         []Edge
 	Width, Height float64
 	Layers        [][]int64
+	// NodeW and NodeH are every node's size at the layout's scale.
+	NodeW, NodeH float64
 }
 
-// Layout places stages in layers by longest path from the inputs, orders
-// each layer by barycenter sweeps to reduce edge crossings, then centers
-// layers horizontally.
-func (p *Plan) Layout() Layout {
-	l := Layout{Nodes: make(map[int64]*Node)}
+// Layout is LayoutAt(1).
+func (p *Plan) Layout() Layout { return p.LayoutAt(1) }
+
+// LayoutAt places stages in layers by longest path from the inputs,
+// orders each layer by barycenter sweeps to reduce edge crossings, then
+// centers layers horizontally. The node size, gaps and margin are the
+// package constants times scale (≤ 0 or NaN reads as 1), so the drawing
+// grows with the interface text.
+func (p *Plan) LayoutAt(scale float64) Layout {
+	if !(scale > 0) {
+		scale = 1
+	}
+
+	nodeW, nodeH := NodeWidth*scale, NodeHeight*scale
+	hGap, vGap, margin := HGap*scale, VGap*scale, Margin*scale
+
+	l := Layout{Nodes: make(map[int64]*Node), NodeW: nodeW, NodeH: nodeH}
 	if p == nil || len(p.Stages) == 0 {
 		return l
 	}
@@ -67,18 +81,18 @@ func (p *Plan) Layout() Layout {
 		widest = max(widest, len(ids))
 	}
 
-	l.Width = 2*Margin + float64(widest)*NodeWidth + float64(max(widest-1, 0))*HGap
-	l.Height = 2*Margin + float64(len(l.Layers))*NodeHeight + float64(len(l.Layers)-1)*VGap
+	l.Width = 2*margin + float64(widest)*nodeW + float64(max(widest-1, 0))*hGap
+	l.Height = 2*margin + float64(len(l.Layers))*nodeH + float64(len(l.Layers)-1)*vGap
 
 	for li, ids := range l.Layers {
-		rowW := float64(len(ids))*NodeWidth + float64(max(len(ids)-1, 0))*HGap
+		rowW := float64(len(ids))*nodeW + float64(max(len(ids)-1, 0))*hGap
 		x0 := (l.Width - rowW) / 2
 
 		for oi, id := range ids {
 			l.Nodes[id] = &Node{
 				ID: id, Layer: li, Order: oi,
-				X: x0 + float64(oi)*(NodeWidth+HGap),
-				Y: Margin + float64(li)*(NodeHeight+VGap),
+				X: x0 + float64(oi)*(nodeW+hGap),
+				Y: margin + float64(li)*(nodeH+vGap),
 			}
 		}
 	}
@@ -94,8 +108,8 @@ func (p *Plan) Layout() Layout {
 
 			l.Edges = append(l.Edges, Edge{
 				From: in, To: s.ID,
-				A: Point{from.X + NodeWidth/2, from.Y + NodeHeight},
-				B: Point{to.X + NodeWidth/2, to.Y},
+				A: Point{from.X + nodeW/2, from.Y + nodeH},
+				B: Point{to.X + nodeW/2, to.Y},
 			})
 		}
 	}

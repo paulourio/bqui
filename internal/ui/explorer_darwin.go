@@ -3,8 +3,10 @@
 package ui
 
 import (
+	"cmp"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -24,6 +26,20 @@ type ExplorerPane struct {
 	filter bool
 	search objc.ID
 	star   objc.ID // starred-only toggle button
+
+	// restoring is set while restoreExpansion folds and reopens the tree,
+	// whose expand and collapse events are not the user's.
+	restoring bool
+	// opened holds the containers expandLoaded opened to show filter
+	// matches (at most the loaded containers), to fold again when the
+	// filter clears.
+	opened map[uint64]bool
+	// preFilterSel is the selection when the filter came on, kept for a
+	// clear that finds nothing selected.
+	preFilterSel uint64
+	// quiet is set from a restore until the selection callbacks it queued
+	// have run: they report the restore's reselection, not a click.
+	quiet bool
 
 	// LastReload / MaxReload measure main-thread time spent reloading the
 	// outline after a load (smoke checks keep this bounded).
@@ -92,9 +108,10 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 }
 
 // recordExpansion saves the tree's expansion. Expansion done to show
-// filter matches is not the user's and is not saved.
+// filter matches, or to restore the tree after one, is not the user's and
+// is not saved.
 func (p *ExplorerPane) recordExpansion(id uint64, open bool) {
-	if p.filter {
+	if p.filter || p.restoring {
 		return
 	}
 
@@ -113,11 +130,17 @@ func (p *ExplorerPane) ToggleStar(info app.ObjectInfo) {
 }
 
 // SetStarredOnly shows only starred datasets (saved across launches) and
-// loads the projects that hold them.
+// loads the projects that hold them. Turning it off shows the tree as it
+// was, as clearing a filter does.
 func (p *ExplorerPane) SetStarredOnly(on bool) {
+	was, sel := p.Model.StarredOnly(), p.Outline.Selected()
 	p.s.settings.StarredOnly = on
 	p.s.saveSettings()
 	p.Model.SetStarredOnly(on)
+
+	if was && !on && !p.filter {
+		p.restoreExpansion(sel)
+	}
 
 	symbol := "star"
 	if on {
@@ -135,10 +158,87 @@ func (p *ExplorerPane) SetStarredOnly(on bool) {
 	objc.Msg(p.star, "setImage:", appkit.SymbolImage(symbol, "Starred only"))
 }
 
-// SetFilter filters the tree (the search field calls this as the user types).
+// SetFilter filters the tree (the search field calls this as the user
+// types). Clearing it shows the tree as it was before filtering.
 func (p *ExplorerPane) SetFilter(q string) {
-	p.filter = q != ""
+	was, sel := p.filter, p.Outline.Selected()
+	p.filter = strings.TrimSpace(q) != "" // what the model filters by
+
+	if !was && p.filter {
+		p.preFilterSel = sel
+	}
+
 	p.Model.SetFilter(q)
+
+	if was && !p.filter {
+		p.restoreExpansion(cmp.Or(sel, p.preFilterSel))
+		p.preFilterSel = 0
+	}
+}
+
+// restoreExpansion folds what a filter opened and reopens what the user
+// had open before it, as Finder and Xcode do: the outline forgets the
+// expansion of rows a filter removed. Containers the filter neither
+// opened nor hid keep their state. The selection sel (0 for none) stays
+// selected and in view, its parents opened.
+func (p *ExplorerPane) restoreExpansion(sel uint64) {
+	p.restoring = true
+	defer func() { p.restoring = false }()
+
+	p.quiet = true
+
+	for _, id := range p.deepestFirst(p.opened) {
+		p.Outline.Collapse(id, false)
+	}
+
+	clear(p.opened)
+	p.Outline.ExpandAll(p.Model.ReopenExpanded())
+	p.reveal(sel)
+
+	// Selection callbacks are deferred, first in first out on the main
+	// queue: however many the reload, the folds and the reselection
+	// queued, they all run before this clears the flag.
+	p.s.main(func() { p.quiet = false })
+}
+
+// reveal opens sel's parents, then selects sel and scrolls to it without
+// running onSelect again: the inspector already shows it, and onSelect
+// would expand a project or dataset as if clicked.
+func (p *ExplorerPane) reveal(sel uint64) {
+	if sel == 0 {
+		return
+	}
+
+	var parents []uint64
+
+	for n, ok := p.Model.Tree().Node(sel); ok && n.Parent != app.RootID; n, ok = p.Model.Tree().Node(n.Parent) {
+		parents = append(parents, n.Parent)
+	}
+
+	slices.Reverse(parents)
+	p.Outline.ExpandAll(parents)
+	p.Outline.Select(sel)
+}
+
+// deepestFirst returns ids ordered children before parents, so each one
+// folds while it is still visible.
+func (p *ExplorerPane) deepestFirst(ids map[uint64]bool) []uint64 {
+	depth := make(map[uint64]int, len(ids))
+	out := make([]uint64, 0, len(ids))
+
+	for id := range ids {
+		d := 0
+		for n, ok := p.Model.Tree().Node(id); ok && n.ID != app.RootID; n, ok = p.Model.Tree().Node(n.Parent) {
+			d++
+		}
+
+		depth[id] = d
+		out = append(out, id)
+	}
+
+	slices.SortFunc(out, func(a, b uint64) int { return cmp.Or(cmp.Compare(depth[b], depth[a]), cmp.Compare(a, b)) })
+
+	return out
 }
 
 // changed runs on the main thread after the model changed under id.
@@ -166,6 +266,14 @@ func (p *ExplorerPane) changed(id uint64) {
 func (p *ExplorerPane) expandLoaded(id uint64) {
 	for _, k := range p.Model.Children(id) {
 		if p.Model.Loaded(k) {
+			if !p.Outline.IsExpanded(k) {
+				if p.opened == nil {
+					p.opened = map[uint64]bool{}
+				}
+
+				p.opened[k] = true
+			}
+
 			p.Outline.Expand(k, false)
 			p.expandLoaded(k)
 		}
@@ -173,6 +281,10 @@ func (p *ExplorerPane) expandLoaded(id uint64) {
 }
 
 func (p *ExplorerPane) onSelect(id uint64) {
+	if p.quiet {
+		return
+	}
+
 	info, ok := p.Model.Info(id)
 	if !ok {
 		return
@@ -295,7 +407,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
 		app.KindSnapshot, app.KindShardGroup:
 		items := []appkit.MenuItem{
-			{Title: "Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }},
+			{Title: "Query in Current Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }, Enabled: s.queryInCurrentEnabled},
 			{Title: "Query in New Query", Symbol: "square.and.pencil", Run: func() { s.QueryInNewQuery(info) }},
 			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
 		}
@@ -446,10 +558,13 @@ func kindSymbol(k app.NodeKind) string {
 // Activate acts like a double-click on a node (smoke checks).
 func (p *ExplorerPane) Activate(id uint64) { p.onDoubleClick(id) }
 
-// EditorFocused reports whether keyboard focus is in the editor.
+// EditorFocused reports whether keyboard focus is in the editor: its
+// window is key, or no window is (the app is in the background).
 func (s *Shell) EditorFocused() bool {
-	if s.keyResultsWindow() != nil {
-		return false // Find and the command palette would act on a background editor
+	// Find, Go to Definition and the command palette would act on a
+	// background editor (a results, Help or Settings window is key).
+	if kw := objc.Msg(s.NSApp, "keyWindow"); s.keyResultsWindow() != nil || (kw != objc.Nil && kw != s.Window) {
+		return false
 	}
 
 	fr := objc.Msg(s.Window, "firstResponder")

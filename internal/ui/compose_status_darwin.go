@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"strings"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/compose"
@@ -41,7 +39,8 @@ func (s *Shell) refreshComposeSegment() {
 		return
 	}
 
-	title, items := s.compose.StatusMenu()
+	m := s.compose.StatusMenu()
+	title, items := m.Title, m.Items
 	p := s.composeBar.popup
 
 	objc.Msg(p, "removeAllItems")
@@ -68,11 +67,11 @@ func (s *Shell) refreshComposeSegment() {
 
 	s.composeBar.items = items
 
-	// While the agent cannot start, the tooltip says why (the menu's
-	// first line); otherwise it explains the segment.
+	// While the agent cannot start, the tooltip says why; otherwise it
+	// explains the segment.
 	tip := "Compose agent and model. Choose another model or agent here."
-	if strings.HasPrefix(title, "✕") && len(items) > 0 {
-		tip = "Compose cannot start: " + items[0].Title
+	if m.Blocked != "" {
+		tip = "Compose cannot start: " + m.Blocked
 	}
 
 	objc.Msg(p, "setToolTip:", objc.String(tip))
@@ -118,18 +117,18 @@ func (s *Shell) onComposeModel(agent, model string) {
 
 // saveComposeModel writes [ui.compose.agents.<agent>] model and applies
 // the user file; a model change keeps the running agents
-// (compose.Service.Configure). It reports success; a failure is a
-// warning.
+// (compose.Service.Configure). It reports success. A user file the
+// user turned off is a warning; a failed write is an error.
 func (s *Shell) saveComposeModel(agent, model string) bool {
 	path := s.opts.Config.UserConfigPath()
 	if path == "" {
-		s.warn("Compose model: " + errUserFileDisabled.Error())
+		s.warn("Compose model: " + userFileDisabledText)
 
 		return false
 	}
 
 	if err := app.SetUserKeys(path, "ui.compose.agents."+agent, []app.UserKey{{Name: "model", Value: model}}); err != nil {
-		s.warn("Compose model: " + err.Error())
+		s.fail("Could not save the Compose model", err)
 
 		return false
 	}

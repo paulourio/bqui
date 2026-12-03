@@ -30,7 +30,7 @@ type statusBarResult struct {
 	ErrCleared        bool              // the next app message hid that banner
 	LayoutErrs        []string
 	Tracking          []string // tracking separators not following the outer split
-	Toggled, Restored bool     // Toggle Sidebar / Inspector through the responder chain
+	Toggled, Restored bool     // Show/Hide Sidebar / Inspector through the responder chain
 	ToggleDetail      string
 	Billing           billingResult
 	Usage             usageSmokeResult
@@ -48,9 +48,12 @@ type usageSmokeResult struct {
 }
 
 type healthSmokeResult struct {
-	Services []string
-	Opened   bool
-	Closed   bool
+	Services  []string
+	Opened    bool
+	Closed    bool
+	ToolTip   string // the indicator's tooltip
+	Title     string // the indicator's text
+	WantTitle string // the snapshot's short label
 }
 
 type costWarnSmokeResult struct {
@@ -59,6 +62,10 @@ type costWarnSmokeResult struct {
 	PartText    string
 	PartWarn    bool
 	ClearedWarn bool
+	EmptyShown  bool     // the cost segment shows without an estimate
+	EmptyTexts  []string // the trailing segments' texts meanwhile
+	ShownAfter  bool     // the segment shows again with an estimate
+	AXShown     bool     // the accessibility tree has it as "Cost estimate" then
 }
 
 // billingResult captures the status bar's billing pull-down.
@@ -153,7 +160,13 @@ func healthFlow(s *ui.Shell) healthSmokeResult {
 		names[i] = svc.Name
 	}
 
-	r := healthSmokeResult{Services: names}
+	btn := s.HealthButton()
+	r := healthSmokeResult{
+		Services:  names,
+		ToolTip:   objc.GoString(objc.Msg(btn, "toolTip")),
+		Title:     objc.GoString(objc.Msg(btn, "title")),
+		WantTitle: snap.ShortLabel(),
+	}
 	s.ToggleHealthPopover()
 	r.Opened = s.HealthPopoverShown()
 	s.ToggleHealthPopover()
@@ -165,6 +178,11 @@ func healthFlow(s *ui.Shell) healthSmokeResult {
 func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
 	uri := "file:///smoke-cost-warn.sql"
 	var r costWarnSmokeResult
+
+	// Without an estimate the segment goes, with no placeholder left.
+	s.Bar.SetCost(app.CostDisplay{})
+	r.EmptyShown = appkit.IsVisible(s.Cost)
+	r.EmptyTexts = appkit.VisibleTexts(s.Bar.TrailingView())
 
 	s.ApplyCost(app.DocCost{
 		URI:                 uri,
@@ -188,6 +206,10 @@ func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
 
 	s.ApplyPartitionFilter(uri, nil)
 	r.ClearedWarn = !s.CostDisplay().Warning
+	r.ShownAfter = appkit.IsVisible(s.Cost)
+	r.AXShown = appkit.AXTree(s.Window).Find(func(n *appkit.AXNode) bool {
+		return n.Role == "AXStaticText" && n.Label == "Cost estimate"
+	}) != nil
 
 	return r
 }
@@ -402,8 +424,18 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 	rep.check("statusbar-health", slices.Equal(h.Services, wantSvcs) && h.Opened && h.Closed,
 		"services %q, popover open %v close %v", h.Services, h.Opened, h.Closed)
 
+	named := h.ToolTip != ""
+	for _, svc := range wantSvcs {
+		named = named && strings.Contains(h.ToolTip, svc+": ")
+	}
+
+	rep.check("statusbar-health-label", named && h.Title == h.WantTitle,
+		"indicator text %q (want %q), tooltip %q", h.Title, h.WantTitle, h.ToolTip)
+
 	cw := r.CostWarn
 	rep.check("statusbar-cost-warn", cw.JumpWarn && strings.Contains(cw.JumpText, "→") && strings.Contains(cw.JumpText, "⚠") &&
 		cw.PartWarn && strings.Contains(cw.PartText, "Partition filter required ⚠") && cw.ClearedWarn,
 		"jump %v %q, partition %v %q, cleared %v", cw.JumpWarn, cw.JumpText, cw.PartWarn, cw.PartText, cw.ClearedWarn)
+	rep.check("status-cost-empty-hidden", !cw.EmptyShown && !slices.Contains(cw.EmptyTexts, "—") && cw.ShownAfter && cw.AXShown,
+		"without an estimate shown %v, segment texts %q; with one shown %v, in the accessibility tree %v", cw.EmptyShown, cw.EmptyTexts, cw.ShownAfter, cw.AXShown)
 }

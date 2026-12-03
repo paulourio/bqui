@@ -90,10 +90,28 @@ func TestMenusFollowKeymap(t *testing.T) {
 			{"Query", "Stop", ".", cmd},
 			{"Query", "Run", "\r", cmd},
 			{"Edit", "Find…", "f", cmd},
+			{"View", "Hide Editor and Results", "e", cmd | appkit.ModControl},
+			{"Query", "Go to Definition", "\uF70F", 0},
 		} {
 			key, mods := mainMenuKey(t, s, c.menu, c.item)
 			if key != c.key || (c.key != "" && mods != c.mods) {
 				t.Errorf("default %s ▸ %s = %q %#x, want %q %#x", c.menu, c.item, key, mods, c.key, c.mods)
+			}
+		}
+
+		// Items in View's submenus, by identifier.
+		for _, c := range []struct {
+			id, key string
+			mods    uint64
+		}{
+			{"bqui.showChart", "3", cmd | appkit.ModControl},
+			{"bqui.showExplorer", "0", cmd | appkit.ModOption},
+			{"bqui.showHistory", "y", cmd},
+			{"bqui.inspectorPreview", "3", cmd | appkit.ModControl | appkit.ModOption},
+		} {
+			st, ok := appkit.MenuItemByID(s.NSApp, c.id)
+			if !ok || st.Key != c.key || st.Mods != c.mods {
+				t.Errorf("default %s = %+v (found %v), want %q %#x", c.id, st, ok, c.key, c.mods)
 			}
 		}
 

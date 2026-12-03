@@ -60,9 +60,9 @@ func jsonCopyFlow(s *ui.Shell) jsonCopyResult {
 
 	onMain(func() { _, r.GridLines, _ = s.Results.Current().Snapshot().Grid.Size() })
 
-	tsv, _ := jsonPaste(s, func() { s.Results.RunMenuItem("Copy All", 0, "") })
+	tsv, _ := jsonPaste(s, func() { s.Results.RunMenuItem(ui.CopyAllPath, 0, "") })
 	r.AllTSVLines = strings.Count(tsv, "\n")
-	ndjson, _ := jsonPaste(s, func() { s.Results.RunMenuItem("Copy All as NDJSON", 0, "") })
+	ndjson, _ := jsonPaste(s, func() { s.Results.RunMenuItem(ui.CopyAllNDJSONPath, 0, "") })
 	r.AllNDJSONLines = strings.Count(ndjson, "\n")
 
 	r.RowJSON, _ = jsonPaste(s, func() { s.JSON.RunMenuItem("Copy Row as JSON", 0) })

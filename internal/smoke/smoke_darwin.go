@@ -64,6 +64,7 @@ type Report struct {
 	GoVersion     string        `json:"goVersion"`
 	Arch          string        `json:"arch"`
 	OSVersion     string        `json:"osVersion"`
+	ObjcSafe      bool          `json:"objcSafe"` // objc bridge safety valve (BQUI_OBJC_SAFE=1)
 	WindowFrame   appkit.Rect   `json:"windowFrame"`
 	DispatchDelay time.Duration `json:"dispatchDelayNs"`
 	Screenshots   []string      `json:"screenshots"`
@@ -144,6 +145,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 			GoVersion:     runtime.Version(),
 			Arch:          runtime.GOARCH,
 			OSVersion:     appkit.OSVersion(),
+			ObjcSafe:      objc.SafeMode(),
 			DispatchDelay: time.Since(queued),
 			Run:           runName(spec),
 		}
@@ -193,7 +195,7 @@ func run(s *ui.Shell, dir string, rep *Report, done func(error)) error {
 	structuralChecks(s, rep)
 
 	ax := appkit.AXTree(s.Window)
-	accessibilityChecks(ax, rep)
+	accessibilityChecks(ax, rep, appkit.IsVisible(s.Cost))
 
 	if err := writeJSON(filepath.Join(dir, "ax.json"), ax); err != nil {
 		return err
@@ -301,6 +303,18 @@ type exploreResult struct {
 	FilterRows                               int64
 	SegGeometry                              string
 	Errors                                   []string
+	// FilterRestore reports whether clearing a filter showed the tree as
+	// before it (FilterDetail says what was seen).
+	FilterRestore bool
+	FilterDetail  string
+}
+
+// filterView is the explorer as the filter-restore check sees it: rows,
+// which fixture containers are expanded and the recorded keys.
+type filterView struct {
+	Rows     int64
+	Expanded [4]bool // samples, scale, demo, google_analytics_sample
+	Keys     string
 }
 
 // exploreFlow drives the explorer through the real UI path: expanding via
@@ -351,7 +365,8 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 		onMain(func() { r.SampleTables = len(m.Children(samples)) })
 	}
 
-	if ga := find("bigquery-public-data", "google_analytics_sample", ""); expand(ga) {
+	ga := find("bigquery-public-data", "google_analytics_sample", "")
+	if expand(ga) {
 		var id uint64
 
 		onMain(func() { id, _ = m.Find("bigquery-public-data", "google_analytics_sample", "ga_sessions_") })
@@ -362,16 +377,38 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 	demo := find(app.FakeProject, "", "")
 	expand(demo)
 
-	if scale := find(app.FakeProject, app.FakeScaleDataset, ""); expand(scale) {
+	scale := find(app.FakeProject, app.FakeScaleDataset, "")
+	if expand(scale) {
 		onMain(func() {
 			r.ScaleRows = len(m.Children(scale))
 			r.ScaleReload = s.Explorer.LastReload
 		})
 	}
 
+	// Clearing a filter shows the tree as before: ga, which the user
+	// folded and "ga_sess" opens, is folded again; the rest stays open.
+	expanded := func() [4]bool {
+		return [4]bool{out.IsExpanded(samples), out.IsExpanded(scale), out.IsExpanded(demo), out.IsExpanded(ga)}
+	}
+
+	var before, after filterView
+
+	onMain(func() {
+		out.Collapse(ga, false)
+		before = filterView{out.Rows(), expanded(), strings.Join(m.ExpandedKeys(), ",")}
+	})
 	onMain(func() { s.Explorer.SetFilter("shakes") })
 	onMain(func() { r.FilterRows = out.Rows() })
-	onMain(func() { s.Explorer.SetFilter("") })
+	onMain(func() { s.Explorer.SetFilter("ga_sess") })
+	onMain(func() {
+		s.Explorer.SetFilter("")
+		after = filterView{out.Rows(), expanded(), strings.Join(m.ExpandedKeys(), ",")}
+	})
+
+	r.FilterRestore = before == after && before.Expanded == [4]bool{true, true, true, false}
+	r.FilterDetail = fmt.Sprintf("before %+v, after clearing %+v", before, after)
+
+	expand(ga) // later flows find it open
 
 	// Dataset: details only.
 	onMain(func() { out.Select(samples) })
@@ -417,6 +454,7 @@ func explorerChecks(rep *Report, r exploreResult) {
 	rep.check("explorer-scale", r.ScaleRows == app.FakeScaleTables && r.ScaleReload < maxReload,
 		"%d tables; main-thread reload %v (max over run %v)", r.ScaleRows, r.ScaleReload.Round(time.Millisecond), r.MaxReload.Round(time.Millisecond))
 	rep.check("explorer-filter", r.FilterRows >= 3 && r.FilterRows <= 6, "%d rows visible for filter \"shakes\"", r.FilterRows)
+	rep.check("explorer-filter-restores-expansion", r.FilterRestore, "%s", r.FilterDetail)
 	rep.check("inspector-dataset", r.DatasetDetails > 3 && r.DatasetSegment == 1, "%d detail rows, segment %d", r.DatasetDetails, r.DatasetSegment)
 	rep.check("inspector-schema", r.SchemaFields > 20 && r.SchemaRows > 5 && r.SchemaSegment == 0,
 		"%d fields (%d top-level rows), segment %d", r.SchemaFields, r.SchemaRows, r.SchemaSegment)
@@ -649,6 +687,15 @@ type jobsResult struct {
 	RowsBeforeTheme, RowsAfterTheme [2]int64
 	ReopenedRows                    int64
 	ReopenedStatus                  string
+	// NoteLoading, NoteRows and NoteNoMatch are the jobs list's empty-state
+	// note while loading, with rows, and for a search with no match.
+	NoteLoading, NoteRows, NoteNoMatch shownText
+}
+
+// shownText is a note's text and whether it shows.
+type shownText struct {
+	Text  string
+	Shown bool
 }
 
 // jobsFlow exercises Job information, History and reopening past results.
@@ -668,12 +715,22 @@ func jobsFlow(s *ui.Shell) jobsResult {
 	onMain(func() {
 		s.SelectTab(ui.TabHistory)
 		s.History.SetScope(ui.HistoryScopeMine)
+		// The first page's reply is posted later: the list is loading.
+		r.NoteLoading.Text, r.NoteLoading.Shown = s.History.NoteText()
 	})
 	waitMain(loadTimeout, func() bool { return len(s.History.Model.Rows()) > 0 && !s.History.Model.Loading() })
 	onMain(func() {
 		rows := s.History.Model.Rows()
 		r.HistoryMine = len(rows)
 		r.FirstJob, r.FirstUser = rows[0].Ref.JobID, rows[0].User
+		r.NoteRows.Text, r.NoteRows.Shown = s.History.NoteText()
+		s.History.SetFilter("zzz-no-such-job")
+	})
+	// With more than a page of jobs the search pages on first.
+	waitMain(loadTimeout, func() bool { return !s.History.Model.Loading() })
+	onMain(func() {
+		r.NoteNoMatch.Text, r.NoteNoMatch.Shown = s.History.NoteText()
+		s.History.SetFilter("")
 		s.History.Table.SelectRows(0, 0)
 	})
 
@@ -933,7 +990,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	waitMain(loadTimeout, func() bool { return len(s.Runs.Runs()) != r.FileRuns })
 	onMain(func() { r.OtherFileRuns = len(s.Runs.Runs()) })
 
-	// View ▸ History (⌘Y) shows the History tab: Runs, My jobs and
+	// View ▸ Bottom Pane ▸ History (⌘Y) shows the History tab: Runs, My jobs and
 	// Project jobs. The Runs scope lists the open query's runs.
 	_, _, count, _ := s.History.HeaderViews()
 	countIs := func() bool {
@@ -1262,11 +1319,19 @@ type definitionResult struct {
 func definitionFlow(s *ui.Shell) definitionResult {
 	var r definitionResult
 
+	// The first jump calls the action, the second presses F12, the
+	// command's default key.
+	viaKey := false
 	jump := func(sql string, character int, want string) string {
 		onMain(func() {
 			s.Editor.SetTextAt(sql, 0, character)
 			s.Editor.Focus()
-			s.Editor.GoToDefinition()
+
+			if viaKey {
+				sendKey(s, keyF12, nsFunctionKey)
+			} else {
+				s.Editor.GoToDefinition()
+			}
 		})
 		waitMain(loadTimeout, func() bool { return s.Inspector.Current().Name == want && s.Inspector.TableLoaded() })
 
@@ -1288,6 +1353,7 @@ func definitionFlow(s *ui.Shell) definitionResult {
 	})
 
 	// dataset.table after JOIN resolves in the billing project.
+	viaKey = true
 	r.Partial = jump("SELECT 1 FROM x JOIN analytics.users AS u ON TRUE", 30, "users")
 
 	lookups, opens := s.Editor.ObjectRequests()
@@ -1300,7 +1366,7 @@ func definitionFlow(s *ui.Shell) definitionResult {
 func definitionChecks(rep *Report, r definitionResult) {
 	rep.check("definition-full", strings.HasSuffix(r.Full, "samples.natality") && r.FullSeg == 0 && r.SelectedName == "natality",
 		"inspector %q (tab %d), explorer selected %q; %s", r.Full, r.FullSeg, r.SelectedName, r.Error)
-	rep.check("definition-partial", r.Partial == app.FakeProject+".analytics.users", "inspector %q", r.Partial)
+	rep.check("definition-partial", r.Partial == app.FakeProject+".analytics.users", "inspector %q after F12", r.Partial)
 }
 
 func inspectChecks(rep *Report, r inspectResult) {
@@ -1351,7 +1417,7 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 		"session %q, after second run %q, ended %v", r.SessionID, r.SessionAfter, r.SessionEnded)
 	rep.check("workbook-runs", r.FileRuns == 2 && r.RunsTab == "Runs (2)" && r.OtherFileRuns > 2,
 		"runs of reports/Untitled-1 %d (tab %q); smoke query %d", r.FileRuns, r.RunsTab, r.OtherFileRuns)
-	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ History selected tab %d", r.HistoryTab)
+	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ Bottom Pane ▸ History selected tab %d", r.HistoryTab)
 	rep.check("history-scopes", len(r.HistoryScopes) == 3 && strings.HasPrefix(r.HistoryScopes[0], "Runs") &&
 		slices.Equal(r.HistoryScopes[1:], []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
 	rep.check("history-runs-scope", r.HistoryRunsShown && r.HistoryRunsListed == r.OtherFileRuns &&
@@ -1391,6 +1457,9 @@ func jobsChecks(rep *Report, r jobsResult) {
 		r.RowsBeforeTheme, r.RowsAfterTheme, r.SQLColorsAfterTheme)
 	rep.check("jobs-reopen", r.ReopenedRows == 5000, "reopened %d rows; status %q", r.ReopenedRows, r.ReopenedStatus)
 	rep.check("jobs-project", r.HistoryAll >= app.HistoryPage, "%d project jobs loaded", r.HistoryAll)
+	rep.check("history-empty-states",
+		r.NoteLoading == shownText{"Loading jobs…", true} && !r.NoteRows.Shown && r.NoteNoMatch == shownText{"No jobs match.", true},
+		"note loading %+v, with rows %+v, no match %+v", r.NoteLoading, r.NoteRows, r.NoteNoMatch)
 }
 
 func resultsChecks(rep *Report, r resultsResult) {
@@ -1453,7 +1522,7 @@ func editorChecks(s *ui.Shell, rep *Report, ready bool, boot time.Duration, self
 	rep.check("editor-console", len(consoleErrs) == 0, "%d console errors; first: %q", len(consoleErrs), first)
 }
 
-func accessibilityChecks(ax *appkit.AXNode, rep *Report) {
+func accessibilityChecks(ax *appkit.AXNode, rep *Report, costShown bool) {
 	for _, role := range []string{"AXOutline", "AXSplitGroup", "AXToolbar"} {
 		found := ax.Find(func(n *appkit.AXNode) bool { return n.Role == role }) != nil
 		rep.check("ax-"+role, found, "role %s present: %v", role, found)
@@ -1467,14 +1536,15 @@ func accessibilityChecks(ax *appkit.AXNode, rep *Report) {
 	rep.check("ax-editor-host", inner != nil, "editor web view host present: %v", inner != nil)
 
 	// The status bar is a labelled group. Its message is hidden while
-	// empty; statusbar-message checks what VoiceOver reads from it.
+	// empty; statusbar-message checks what VoiceOver reads from it. The
+	// cost estimate is there exactly while it shows (hidden without one).
 	bar := ax.Find(func(n *appkit.AXNode) bool { return n.Identifier == "statusbar" })
 	cost := bar != nil && bar.Find(func(n *appkit.AXNode) bool { return n.Role == "AXStaticText" && n.Label == "Cost estimate" }) != nil
 	billing := bar != nil && bar.Find(func(n *appkit.AXNode) bool {
 		return (n.Role == "AXPopUpButton" || n.Role == "AXMenuButton") && n.Label == "Billing project"
 	}) != nil
-	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar" && cost && billing,
-		"status bar group %+v, cost estimate %v, billing project %v", bar, cost, billing)
+	rep.check("ax-statusbar", bar != nil && bar.Role == "AXGroup" && bar.Label == "Status bar" && cost == costShown && billing,
+		"status bar group %+v, cost estimate %v (shown %v), billing project %v", bar, cost, costShown, billing)
 }
 
 // screenshots captures the window per appearance. The WindowServer capture

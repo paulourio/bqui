@@ -8,7 +8,7 @@ bqui opens up to eight query windows in one process. Each window has its own edi
 
 - **⌘N** opens a new window holding a new query in the workbook of the current window's query. **⌘T** creates a new query in the current window, which replaces the window's query because bqui has no editor tabs. The keyboard shortcuts item in the roadmap already assigns both keys.
 - **⌘W** closes the window. If the window has a run or an export in progress, bqui asks first and then stops it. Closing the last window quits the app, as it does today.
-- The window title is the query's name, so the standard Window menu lists the windows by query. New windows cascade from the current one.
+- The window title is the query's name, and the subtitle (`NSWindow.subtitle`) names the query's workbook. The Window menu lists each window by both, as "query (workbook)", which tells apart the Untitled-1 of two workbooks. The close button shows the edited dot until the query's autosave writes it. New windows cascade from the current one.
 - The main menu acts on the main window (`NSApp mainWindow`), so Run, Format and Export keep working while Settings or a sheet is key.
 - At the cap, ⌘N leaves the window set alone and the status line says: "bqui keeps at most 8 windows open. Close one to open another."
 
@@ -17,7 +17,7 @@ bqui opens up to eight query windows in one process. Each window has its own edi
 A library is a folder of workbooks. Today one library is chosen at launch (`--library <name>`, a folder under `~/Documents/bqui/libraries`). With several windows, each window works in one library, and different windows can work in different libraries.
 
 - **File ▸ Open Library…** picks a folder and opens it in a new window. Any folder can be a library, such as a git checkout; the folders under `~/Documents/bqui/libraries` stay the default place. **File ▸ Open Recent Library** lists the last 10.
-- **⌘N** opens the new window in the current window's library. The window subtitle (`NSWindow.subtitle`) names the library, so the Window menu and Mission Control tell two libraries apart.
+- **⌘N** opens the new window in the current window's library. The library's name will join the workbook in the subtitle and the Window menu entry, so the Window menu and Mission Control tell two libraries apart.
 - The Workbooks sidebar shows the window's library only. Moving a query into another library is Finder's job; bqui does not drag between windows.
 - Each window's bqpls takes the library folder as its root, so a `.bqlang/config.toml` in the library sets that library's defaults (default dataset, schema folders, lint rules). The billing project stays one for the app (decision 7): a library's config can still name a default project for unqualified tables, which is what it does today for a folder.
 

@@ -33,6 +33,9 @@ func (st *popUp) runsOf(menu objc.ID) []func() {
 
 var popUps objc.Registry[*popUp]
 
+// popUpFontSize is a MenuPopUp's text size at the default interface size.
+const popUpFontSize = 11.0
+
 // MenuPopUp creates a small pop-up button (pullsDown false) or pull-down
 // button (pullsDown true) whose items SetPopUpMenu fills. A pull-down
 // shows its first item as its title. All its items share one target, so
@@ -41,7 +44,7 @@ func MenuPopUp(pullsDown bool) objc.ID {
 	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
 		"initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), pullsDown), "autorelease") // see NewView
 	objc.Msg(p, "setControlSize:", uint64(1)) // NSControlSizeSmall
-	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", 11.0))
+	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(popUpFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
 	UseAutoLayout(p)
 

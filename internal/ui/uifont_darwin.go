@@ -32,10 +32,10 @@ func (a *App) applyUIFontSize() {
 		return
 	}
 
-	appkit.RescaleWindows(old)
+	rescaleWindows(a.windows, old)
 
-	for _, s := range a.windows {
-		s.rescaleUI()
+	for _, w := range a.results {
+		w.panes.Results.rescaleUI()
 	}
 
 	if a.prefs != nil {
@@ -47,8 +47,20 @@ func (a *App) applyUIFontSize() {
 	}
 }
 
-// rescaleUI resizes the window's fixed-height bars to the interface size;
-// appkit.RescaleWindows has resized their text.
+// rescaleWindows moves every window from the interface size old to the
+// current one: the views appkit.RescaleWindows reaches, then what each
+// main window sizes itself.
+func rescaleWindows(windows []*Shell, old float64) {
+	appkit.RescaleWindows(old)
+
+	for _, s := range windows {
+		s.rescaleUI()
+	}
+}
+
+// rescaleUI resizes the window's fixed-height bars, the usage segment and
+// the Export as button to the interface size; appkit.RescaleWindows has
+// resized their text.
 func (s *Shell) rescaleUI() {
 	objc.Msg(s.Bar.height, "setConstant:", math.Ceil(appkit.UISize(statusBarHeight)))
 
@@ -56,6 +68,8 @@ func (s *Shell) rescaleUI() {
 	objc.Msg(s.tabs.View, "sizeToFit")
 	objc.Msg(s.tabHeight, "setConstant:", objc.Send[appkit.Size](s.tabs.View, "fittingSize").Height)
 	s.fitSidebarMin()
+	s.usageBar.rescaleUI()
+	s.Results.rescaleUI()
 }
 
 // rescaleUI resizes the Settings rows built so far: the lists keep them

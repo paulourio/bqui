@@ -106,6 +106,24 @@ func TestCostWatcherDocumentSwitchAndAcknowledgeRun(t *testing.T) {
 	}
 }
 
+// Without an estimate the display has no text (the status bar hides the
+// segment), not a placeholder.
+func TestCostWatcherNoEstimateIsEmpty(t *testing.T) {
+	var w CostWatcher
+
+	if d := w.Display(); d.Text != "" || d.Warning {
+		t.Errorf("before any estimate: %+v", d)
+	}
+
+	if d := w.OnCost(DocCost{URI: "file:///a.sql"}); d.Text != "" {
+		t.Errorf("an estimate with no statements: %+v", d)
+	}
+
+	if d := w.OnCost(DocCost{URI: "file:///a.sql", Statements: []CostStatement{{Label: "Est. 1 GiB", Source: "dry_run"}}}); d.Text == "" {
+		t.Errorf("an estimate shows no text: %+v", d)
+	}
+}
+
 func TestCostWatcherRequiredPartitionFilter(t *testing.T) {
 	var w CostWatcher
 

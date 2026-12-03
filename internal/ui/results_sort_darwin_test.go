@@ -92,7 +92,7 @@ func TestResultsSortLocal(t *testing.T) {
 			t.Errorf("Copy Rows %q %q %v", text, msg, ok)
 		}
 
-		if text, _, _ := p.CopyText("Copy Row as JSON", 1, nil); !strings.Contains(text, `"v":4`) {
+		if text, _, _ := p.CopyText(CopyRowJSONPath, 1, nil); !strings.Contains(text, `"v":4`) {
 			t.Errorf("Copy Row as JSON of line 1 %q", text)
 		}
 

@@ -5,6 +5,7 @@ package smoke
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -68,6 +69,11 @@ type zoomResult struct {
 	RunBefore, RunAfter             int
 	SavedInspected                  string
 	SavedRun                        bool
+	// The sidebar's width dragged to 200 pt before the reset, and after it.
+	SidebarDragged, SidebarReset float64
+	// SwitchX and FilterX are the leading edges of the Explorer/Workbooks
+	// switch and the Filter field in the sidebar after the reset.
+	SwitchX, FilterX float64
 	// Collapse All: expanded containers before, and recorded and saved
 	// after.
 	ExpandedBefore, ExpandedAfter, SavedExpanded int
@@ -173,6 +179,17 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		r.PreviewBack = s.Zoom().Preview
 	})
 
+	// Inspect a table first: the saved state keeps tables and views only,
+	// so a job that an earlier flow left in the inspector (the order
+	// depends on which flows run) would leave nothing to save.
+	users := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"}
+
+	onMain(func() { s.Inspector.Show(users) })
+
+	if !waitMain(loadTimeout, func() bool { return s.Inspector.Current().Name == "users" && s.Inspector.TableLoaded() }) {
+		r.Err = "users did not load before Reset Layout"
+	}
+
 	// Reset Layout returns every pane to Actual Size and keeps the
 	// inspected object, its tab and the results.
 	runID := func() int {
@@ -189,7 +206,16 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		// Preview, not Schema: the old reset sent the inspector to Schema.
 		s.Inspector.SelectSegment(inspectorPreviewTab)
 		r.InspectedBefore, r.SegBefore, r.RunBefore = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
+		objc.Msg(objc.Msg(s.Split, "splitView"), "setPosition:ofDividerAtIndex:", float64(200), int64(0))
+		r.SidebarDragged, _, _ = s.SidebarWidth()
 		s.ResetLayout()
+		r.SidebarReset, _, _ = s.SidebarWidth()
+
+		layoutWindow(s.Window)
+		search, _ := s.Explorer.HeaderViews()
+		side := objc.Msg(s.SideTabs().View, "superview")
+		r.SwitchX = appkit.ViewFrameIn(s.SideTabs().View, side).Origin.X
+		r.FilterX = appkit.ViewFrameIn(search, side).Origin.X
 		r.ResetZoom = s.Zoom()
 		r.InspectedAfter, r.SegAfter, r.RunAfter = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
 
@@ -407,6 +433,12 @@ func resetChecks(rep *Report, r zoomResult) {
 		"inspector %q tab %d → %q tab %d, saved %q", r.InspectedBefore, r.SegBefore, r.InspectedAfter, r.SegAfter, r.SavedInspected)
 	rep.check("reset-keeps-results", r.RunBefore != 0 && r.RunAfter == r.RunBefore && r.SavedRun,
 		"results run %d → %d, saved reference kept %v", r.RunBefore, r.RunAfter, r.SavedRun)
+	// 240 pt: the default at the default interface size, which the
+	// smoke's 1280 pt window leaves uncut.
+	rep.check("reset-sidebar-width", math.Abs(r.SidebarDragged-200) <= 1 && math.Abs(r.SidebarReset-240) <= 1,
+		"sidebar dragged to %.1f pt, %.1f pt after the reset (want 240)", r.SidebarDragged, r.SidebarReset)
+	rep.check("sidebar-switch-inset", r.FilterX > 0 && math.Abs(r.SwitchX-r.FilterX) <= 1,
+		"switch starts at x=%.1f, the Filter field at x=%.1f", r.SwitchX, r.FilterX)
 	rep.check("explorer-collapse-all", r.ExpandedBefore >= 2 && r.ExpandedAfter == 0 && r.SavedExpanded == 0,
 		"expanded %d before Collapse All, %d after, %d saved", r.ExpandedBefore, r.ExpandedAfter, r.SavedExpanded)
 }

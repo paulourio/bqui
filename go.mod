@@ -10,6 +10,7 @@ require (
 	github.com/goccy/go-googlesql v0.4.0
 	github.com/paulourio/bqlang v1.14.0
 	github.com/paulourio/go-jsonfmt v1.2.0
+	github.com/yuin/goldmark v1.8.7
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 	google.golang.org/grpc v1.85.0

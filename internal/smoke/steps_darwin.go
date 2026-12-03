@@ -55,7 +55,8 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("theme", quick, themeFlow, themeChecks),
 		flowStep("prefs", quick, prefsFlow, prefsChecks),
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
-		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks), // after a table shows in the inspector
+		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks),      // after a table shows in the inspector
+		flowStep("view-commands", quick, shellOnly(viewCommandsFlow), viewCommandsChecks), // after toolbar-toggles: a table in the inspector
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-doc", quick, historyJobDocFlow, jobDocChecks),
 		flowStep("sql-details", quick, shellOnly(sqlDetailsFlow), sqlDetailsChecks),
@@ -90,6 +91,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("keys", slow, shellOnly(keysFlow), keysChecks),
 		flowStep("keys-user", slow, shellOnly(keysUserFlow), keysUserChecks),
 		flowStep("query-slots", quick, shellOnly(querySlotsFlow), querySlotsChecks),
+		flowStep("editor-sync", quick, shellOnly(editorSyncFlow), editorSyncChecks),
 		flowStep("query-panes", quick, shellOnly(queryPanesFlow), queryPanesChecks),
 		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout

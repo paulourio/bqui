@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,18 +54,6 @@ func TestSlotHourPricingAndFormatting(t *testing.T) {
 		if got := c.p.Format(c.amount); got != c.want {
 			t.Errorf("Pricing{Symbol: %q}.Format(%v) = %q, want %q", c.p.Symbol, c.amount, got, c.want)
 		}
-	}
-
-	if got := def.JobCost(3_600_000); got != "$0.06 slot" {
-		t.Errorf("JobCost = %q", got)
-	}
-
-	if got := (Pricing{PerSlotHour: 0.33, Symbol: "R$"}).JobCost(3_600_000); got != "R$0.33 slot" {
-		t.Errorf("JobCost in R$ = %q", got)
-	}
-
-	if got := (Pricing{Symbol: "R$"}).JobCost(3_600_000); got != "" {
-		t.Errorf("JobCost(price=0) = %q, want empty", got)
 	}
 
 	if got := (Pricing{PerSlotHour: 0.33, Symbol: "R$"}).Rate(); got != "R$0.33/slot-h" {
@@ -317,5 +306,59 @@ func TestJobSectionsSlotTimeCost(t *testing.T) {
 
 	if !found {
 		t.Fatalf("Slot-time cost row not found in %+v", secs)
+	}
+}
+
+func TestFormatSlotSeconds(t *testing.T) {
+	unit := "\u00a0" + SlotSecondUnit
+	hours := "\u00a0" + SlotHourUnit
+
+	for _, c := range []struct {
+		ms   int64
+		want string
+	}{
+		{0, "<0.1" + unit},
+		{49, "<0.1" + unit},
+		{50, "0.1" + unit},
+		{640, "0.6" + unit},
+		{3_200, "3.2" + unit},
+		{9_940, "9.9" + unit},
+		{9_949, "9.9" + unit},
+		{9_950, "10" + unit}, // rounds into whole seconds, never "10.0"
+		{9_960, "10" + unit},
+		{10_499, "10" + unit},
+		{10_500, "11" + unit},
+		{45_000, "45" + unit},
+		{45_999, "46" + unit}, // rounded, not truncated
+		{1_250_000, "1,250" + unit},
+		{3_599_499, "3,599" + unit},
+		{3_599_500, "1.00" + hours},
+		{9_000_000, "2.50" + hours},
+	} {
+		if got := FormatSlotSeconds(c.ms); got != c.want {
+			t.Errorf("FormatSlotSeconds(%d) = %q, want %q", c.ms, got, c.want)
+		}
+	}
+}
+
+func TestJobUsage(t *testing.T) {
+	def := DefaultPricing()
+	slot := "3.2\u00a0" + SlotSecondUnit
+
+	for _, c := range []struct {
+		name string
+		p    Pricing
+		ms   int64
+		want []string
+	}{
+		{"default", def, 3_200, []string{slot, "<$0.01"}},
+		{"hour", def, 3_600_000, []string{"1.00\u00a0" + SlotHourUnit, "$0.06"}},
+		{"reais", Pricing{PerSlotHour: 0.33, Symbol: "R$"}, 3_600_000, []string{"1.00\u00a0" + SlotHourUnit, "R$0.33"}},
+		{"no price", Pricing{Symbol: "R$"}, 3_200, []string{slot}},
+		{"no slot time", def, 0, nil},
+	} {
+		if got := c.p.JobUsage(c.ms); !slices.Equal(got, c.want) {
+			t.Errorf("%s: JobUsage(%d) = %q, want %q", c.name, c.ms, got, c.want)
+		}
 	}
 }

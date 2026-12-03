@@ -11,6 +11,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -48,7 +49,7 @@ func readLibraryState(t *testing.T, s *Shell) libraryState {
 
 	onMain(t, func() {
 		q, _ := s.Workspace.CurrentQuery()
-		qs, err := s.Workspace.Library().Queries(q.Workbook)
+		qs, _, err := s.Workspace.Library().Queries(q.Workbook)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,6 +132,33 @@ func TestCommandClickInspectorQuery(t *testing.T) {
 	after := readLibraryState(t, s)
 	if after.queries != before.queries+1 || after.path == before.path || after.sql != usersQuery {
 		t.Errorf("⌘-click on Query: %+v, was %+v; want a new query holding %q", after, before, usersQuery)
+	}
+
+	// A plain click on a job's read-only SQL opens a new query too: the
+	// read-only document is not appended to, and the tooltip says so.
+	var (
+		tips  [2]string
+		wasRO bool
+	)
+
+	onMain(t, func() {
+		tips[0] = objc.GoString(objc.Msg(s.Inspector.queryButton, "toolTip"))
+		s.OpenJobDoc(app.JobRow{Ref: bq.JobRef{Project: app.FakeProject, JobID: "job_ro"}, SQL: "SELECT 1"})
+
+		info, _ := s.Explorer.Model.Info(table)
+		s.Inspector.Show(info)
+		tips[1], wasRO = objc.GoString(objc.Msg(s.Inspector.queryButton, "toolTip")), s.readOnly
+	})
+	onMain(t, func() { appkit.ClickView(s.Inspector.queryButton, 0) })
+
+	ro := readLibraryState(t, s)
+
+	if !wasRO || ro.queries != after.queries+1 || ro.sql != usersQuery {
+		t.Errorf("plain click on read-only SQL (read-only %v): %+v, was %+v; want a new query holding %q", wasRO, ro, after, usersQuery)
+	}
+
+	if tips[0] != queryButtonTip || tips[1] != queryButtonTipReadOnly {
+		t.Errorf("tooltips %q, want %q then %q", tips, queryButtonTip, queryButtonTipReadOnly)
 	}
 }
 

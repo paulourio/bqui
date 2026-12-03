@@ -60,7 +60,10 @@ const quitColumn = 7
 // StartRestore runs a restore test phase (from a worker goroutine) and
 // calls done on the main thread.
 func StartRestore(s *ui.Shell, dir, phaseName string, done func(error)) {
-	rep := &Report{GoVersion: runtime.Version(), Arch: runtime.GOARCH, OSVersion: appkit.OSVersion()}
+	rep := &Report{
+		GoVersion: runtime.Version(), Arch: runtime.GOARCH, OSVersion: appkit.OSVersion(),
+		ObjcSafe: objc.SafeMode(),
+	}
 
 	ready := s.Editor.WaitReady(editorReadyTimeout)
 	rep.check("restore-editor-ready", ready, "Monaco ready: %v", ready)
@@ -325,6 +328,21 @@ func restoreCheck(s *ui.Shell, dir string, rep *Report) {
 
 	q, _ := s.Workspace.CurrentQuery()
 	rep.check("restore-query", q.Path == exp.Query, "open query %s", filepath.Base(q.Path))
+
+	// The title is set during the restore: the query over its workbook,
+	// with no edited dot.
+	var (
+		winTitle, subtitle string
+		dot                bool
+	)
+
+	onMain(func() {
+		winTitle = objc.GoString(objc.Msg(s.Window, "title"))
+		subtitle = objc.GoString(objc.Msg(s.Window, "subtitle"))
+		dot = objc.Send[bool](s.Window, "isDocumentEdited")
+	})
+	rep.check("restore-window-title", q.Name != "" && winTitle == q.Name && subtitle == q.Workbook && !dot,
+		"title %q subtitle %q edited %v, want %q over %q", winTitle, subtitle, dot, q.Name, q.Workbook)
 
 	// The page reports the restored view state's cursor back.
 	cursor := waitMain(loadTimeout, func() bool {

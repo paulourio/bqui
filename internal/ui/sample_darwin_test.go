@@ -36,7 +36,7 @@ func TestResultsSampleNote(t *testing.T) {
 			t.Errorf("note before any copy: %q", got)
 		}
 
-		p.RunMenuItem("Copy All as NDJSON", 0, "")
+		p.RunMenuItem(CopyAllNDJSONPath, 0, "")
 	})
 	waitMain(t, "the sample note", func() bool { return !copyBusy() && p.SampleNote() == want })
 

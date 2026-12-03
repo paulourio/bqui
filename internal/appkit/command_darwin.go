@@ -6,10 +6,12 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// command is a Go action with a validation callback.
+// command is a Go action with a validation callback and, for a menu
+// item, an optional title callback.
 type command struct {
 	run     func(sender objc.ID)
 	enabled func() bool
+	title   func() string
 }
 
 var (
@@ -21,11 +23,16 @@ var (
 			return !ok || c.enabled == nil || c.enabled()
 		}
 		validateMenu := func(self objc.ID, sel objc.SEL, item objc.ID) bool {
-			if objc.MenuItemGate != nil && !objc.MenuItemGate(item) {
-				return false
+			on := (objc.MenuItemGate == nil || objc.MenuItemGate(item)) && validate(self, sel, item)
+
+			// A disabled item follows its state too (Show/Hide titles).
+			if c, ok := commands.Get(self); ok && c.title != nil {
+				if t := c.title(); t != objc.GoString(objc.Msg(item, "title")) {
+					objc.Msg(item, "setTitle:", objc.String(t))
+				}
 			}
 
-			return validate(self, sel, item)
+			return on
 		}
 
 		return []objc.Method{
@@ -46,12 +53,14 @@ var (
 )
 
 // newCommandTarget returns a target (owned by the caller, like
-// objc.NewTarget) that runs run on ActionSelector and
-// answers AppKit's item validation with enabled. enabled runs on every
-// validation pass (each event), so it must only read cached state.
-func newCommandTarget(run func(sender objc.ID), enabled func() bool) objc.ID {
+// objc.NewTarget) that runs run on ActionSelector and answers AppKit's
+// item validation with enabled (nil: always enabled). A menu item's
+// validation also sets its title to title() when title is set. Both run
+// on every validation pass (each event), so they must only read cached
+// state.
+func newCommandTarget(run func(sender objc.ID), enabled func() bool, title func() string) objc.ID {
 	t := objc.Msg(objc.Msg(commandClass(), "alloc"), "init")
-	commands.Bind(t, command{run: run, enabled: enabled})
+	commands.Bind(t, command{run: run, enabled: enabled, title: title})
 
 	return t
 }
@@ -157,4 +166,55 @@ func MenuItemsWithoutImage(app objc.ID) []string {
 	}
 
 	return out
+}
+
+// menuIDDepth bounds the walk of MenuItemByID: a top menu, a submenu
+// (View ▸ Bottom Pane) and one more level.
+const menuIDDepth = 3
+
+// MenuItemState is what MenuItemByID reports about a menu item.
+type MenuItemState struct {
+	Title, Key string
+	Mods       uint64
+	Enabled    bool
+}
+
+// MenuItemByID validates the main menu's item whose identifier is id, in
+// any menu down to menuIDDepth levels, and returns its title, key
+// equivalent, modifier mask and enabled state. Items whose titles follow
+// state (Show/Hide) are looked up this way (smoke checks and tests).
+func MenuItemByID(app objc.ID, id string) (MenuItemState, bool) {
+	bar := objc.Msg(app, "mainMenu")
+	if bar == objc.Nil {
+		return MenuItemState{}, false
+	}
+
+	return menuItemByID(bar, id, 0)
+}
+
+func menuItemByID(menu objc.ID, id string, depth int) (MenuItemState, bool) {
+	if depth > menuIDDepth {
+		return MenuItemState{}, false
+	}
+
+	objc.Msg(menu, "update")
+
+	for _, mi := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
+		if objc.GoString(objc.Msg(mi, "identifier")) == id {
+			return MenuItemState{
+				Title:   objc.GoString(objc.Msg(mi, "title")),
+				Key:     objc.GoString(objc.Msg(mi, "keyEquivalent")),
+				Mods:    objc.Send[uint64](mi, "keyEquivalentModifierMask"),
+				Enabled: objc.Send[bool](mi, "isEnabled"),
+			}, true
+		}
+
+		if sub := objc.Msg(mi, "submenu"); sub != objc.Nil {
+			if st, ok := menuItemByID(sub, id, depth+1); ok {
+				return st, true
+			}
+		}
+	}
+
+	return MenuItemState{}, false
 }

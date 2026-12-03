@@ -2,7 +2,7 @@
 
 bqui routes its shortcuts through one keymap. The main window sees every key pressed with Command or Control, and every function key, before the focused view does. A key bound to a bqui command runs that command whether the SQL editor, the explorer, a text field or the results grid has focus. A key that no bqui command takes goes on as usual: to the focused view, then to the menus.
 
-Each command is a menu item, and the item shows its effective shortcut.
+Each command is a menu item, and the item shows its effective shortcut. Help > Keyboard Shortcuts shows this page in the app.
 
 ## The file
 
@@ -49,7 +49,6 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
 | `bqui.saveJobToWorkbook` | File > Save Job SQL to Workbook | none |
 | `bqui.newWorkbook` | File > New Workbook | ⇧⌘N |
-| `bqui.showWorkbooks` | File > Show Workbooks | ⌥⌘1 |
 | `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
 | `bqui.openQuery2` | Query > Open Query > Open Query 2 | ⌘2 |
 | `bqui.openQuery3` | Query > Open Query > Open Query 3 | ⌘3 |
@@ -61,10 +60,22 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.openQuery9` | Query > Open Query > Open Query 9 | ⌘9 |
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
+| `bqui.toggleContent` | View > Show/Hide Editor and Results | ⌃⌘E |
+| `bqui.showExplorer` | View > Sidebar > Explorer | ⌥⌘0 |
+| `bqui.showWorkbooks` | View > Sidebar > Workbooks | ⌥⌘1 |
+| `bqui.showResults` | View > Bottom Pane > Results | ⌃⌘1 |
+| `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
+| `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
+| `bqui.showExecutionDetails` | View > Bottom Pane > Execution Details | ⌃⌘4 |
+| `bqui.showExecutionGraph` | View > Bottom Pane > Execution Graph | ⌃⌘5 |
+| `bqui.showJobInfo` | View > Bottom Pane > Job Info | ⌃⌘6 |
+| `bqui.showHistory` | View > Bottom Pane > History | ⌘Y, ⌃⌘7 |
+| `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⌥⌘1 |
+| `bqui.inspectorDetails` | View > Inspector > Details | ⌃⌥⌘2 |
+| `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⌥⌘3 |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
-| `bqui.showHistory` | View > History | ⌘Y |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
@@ -72,11 +83,16 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.compose` | Query > Compose… | ⇧⌘I |
 | `bqui.format` | Query > Format | ⇧⌘F |
 | `bqui.fixAll` | Query > Fix All Lint Problems | none |
-| `bqui.goToDefinition` | Query > Go to Definition | none |
+| `bqui.goToDefinition` | Query > Go to Definition | F12 |
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
+| `bqui.help` | Help > bqui Help | none |
+| `bqui.helpKeyboardShortcuts` | Help > Keyboard Shortcuts | none |
+| `bqui.helpSettings` | Help > Settings Reference | none |
 
 ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
+
+The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘7 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
 ⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
 
@@ -84,7 +100,7 @@ Insert Reference acts on the explorer's selection while the explorer has focus. 
 
 Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
 
-Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, the sidebar and inspector toggles and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
+Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, Show/Hide Sidebar, Show/Hide Inspector and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
 
 In a native text field (the explorer filter, a rename in the Workbooks tree), ⌘. keeps its macOS meaning and cancels editing, as Escape does; the editor and other views use it for Stop.
 
@@ -117,7 +133,14 @@ Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry 
 
 A command outside `bqui.*`, such as `editor.action.transformToUppercase` or `actions.find`, goes to Monaco through `addKeybindingRules`. It applies only while the editor has focus. Its key must have a Monaco key code: letters, digits, the named keys and the unshifted punctuation keys `; = , - . / `` ` `` [ \ ] '`. A shifted character such as `>` is skipped with a warning; write `shift+.` instead.
 
-In the editor, bqui's defaults take two keys from Monaco: ⌘. (Quick Fix, still on the light bulb and the context menu) and ⌘I (Trigger Suggest, still on ⌃Space). A `-bqui.stop` or `-bqui.insertReference` entry for that key gives it back.
+In the editor, bqui's defaults take these keys from Monaco:
+
+- ⌘. (Quick Fix, still on the light bulb and the context menu) for Stop.
+- ⌘I (Trigger Suggest, still on ⌃Space) for Insert Reference.
+- ⌘↩ and ⇧⌘↩ (Insert Line Below and Above) for Run and Run Statement at Cursor.
+- F12 for Go to Definition, which runs Monaco's own Go to Definition, so the editor keeps the action. Outside the editor the item is disabled and F12 beeps.
+
+An entry that removes a default gives its key back to Monaco, for example `{"key": "f12", "command": "-bqui.goToDefinition"}`. On a Mac keyboard F12 needs fn unless "Use F1, F2, etc. keys as standard function keys" is on in System Settings ▸ Keyboard.
 
 ## Limits
 

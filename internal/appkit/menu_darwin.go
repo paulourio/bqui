@@ -3,6 +3,8 @@
 package appkit
 
 import (
+	"strings"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -55,6 +57,10 @@ type MenuItem struct {
 	// AppKit calls it on every validation pass: read cached state only.
 	// It is not combined with WorksWhenModal.
 	Enabled func() bool
+	// Retitle, if set with Run, gives the item's title: at build time
+	// and on every validation pass, enabled or not (Show/Hide titles that
+	// follow a pane). It must only read cached state.
+	Retitle func() string
 	// Disabled greys the item out in menus that do not auto-enable items
 	// (SetPopUpMenu); Secondary draws its title in the secondary label
 	// colour.
@@ -66,6 +72,54 @@ type MenuItem struct {
 
 func (it MenuItem) separator() bool {
 	return it.Title == "" && it.Action == "" && it.Run == nil && it.Submenu == nil
+}
+
+// MenuPathSep joins the titles of a menu path, "Copy ▸ Row as JSON": the
+// way a user names an item inside a submenu.
+const MenuPathSep = " ▸ "
+
+// splitMenuPath splits a menu path into its titles; a plain title is a
+// path of one.
+func splitMenuPath(path string) []string {
+	titles := strings.Split(path, strings.TrimSpace(MenuPathSep))
+	for i, t := range titles {
+		titles[i] = strings.TrimSpace(t)
+	}
+
+	return titles
+}
+
+// FindMenuItem finds the item at path in items, descending into
+// submenus: "Copy Rows" is a top-level item, "Copy ▸ Row as JSON" one in
+// the Copy submenu. Separators never match.
+func FindMenuItem(items []MenuItem, path string) (MenuItem, bool) {
+	titles := splitMenuPath(path)
+
+	for depth, title := range titles {
+		found := false
+
+		for _, it := range items {
+			if it.separator() || it.Title != title {
+				continue
+			}
+
+			if depth == len(titles)-1 {
+				return it, true
+			}
+
+			if it.Submenu != nil {
+				items, found = it.Submenu.Items, true
+			}
+
+			break
+		}
+
+		if !found {
+			break
+		}
+	}
+
+	return MenuItem{}, false
 }
 
 // SetMainMenu builds and installs the main menu bar.
@@ -138,32 +192,17 @@ func buildItem(it MenuItem) objc.ID {
 		action = objc.Sel(objc.ActionSelector)
 	}
 
+	title := it.Title
+	if it.Retitle != nil && it.Run != nil {
+		title = it.Retitle()
+	}
+
 	mi := objc.Msg(objc.Msg(objc.Cls("NSMenuItem"), "alloc"),
 		"initWithTitle:action:keyEquivalent:",
-		objc.String(it.Title), action, objc.String(it.Key))
+		objc.String(title), action, objc.String(it.Key))
 
 	if it.Run != nil {
-		run, checked := it.Run, it.Checked
-		fn := func(sender objc.ID) {
-			run()
-
-			if checked != nil {
-				objc.Msg(sender, "setState:", menuState(checked()))
-			}
-		}
-
-		var target objc.ID
-
-		switch {
-		case it.Enabled != nil:
-			target = newCommandTarget(fn, it.Enabled)
-		case it.WorksWhenModal:
-			target = objc.NewModalTarget(fn)
-		default:
-			target = objc.NewTarget(fn)
-		}
-
-		objc.Msg(mi, "setTarget:", objc.Own(mi, target))
+		objc.Msg(mi, "setTarget:", objc.Own(mi, it.target()))
 	}
 
 	if img := it.image(); img != objc.Nil {
@@ -198,7 +237,7 @@ func buildItem(it MenuItem) objc.ID {
 	}
 
 	if it.Secondary {
-		secondaryTitle(mi, it.Title)
+		secondaryTitle(mi, title)
 	}
 
 	if it.Submenu != nil {
@@ -208,6 +247,28 @@ func buildItem(it MenuItem) objc.ID {
 	}
 
 	return mi
+}
+
+// target returns a new Go target (owned by the caller) that runs the
+// item's Run and refreshes its check mark.
+func (it MenuItem) target() objc.ID {
+	run, checked := it.Run, it.Checked
+	fn := func(sender objc.ID) {
+		run()
+
+		if checked != nil {
+			objc.Msg(sender, "setState:", menuState(checked()))
+		}
+	}
+
+	switch {
+	case it.Enabled != nil || it.Retitle != nil:
+		return newCommandTarget(fn, it.Enabled, it.Retitle)
+	case it.WorksWhenModal:
+		return objc.NewModalTarget(fn)
+	default:
+		return objc.NewTarget(fn)
+	}
 }
 
 // image returns the item's symbol image, or nil when it has none or the

@@ -377,7 +377,7 @@ func copyWhole(pane *ui.ResultsPane, run *app.Run) copyWholeResult {
 		pane.RunMenuItem("Copy Rows", 0, "")
 	})
 	r.Cell = paneCopy(pane, func() { pane.RunMenuItem("Copy Cell Value", 0, noteCol) })
-	r.RowJSON = paneCopy(pane, func() { pane.RunMenuItem("Copy Row as JSON", 0, "") })
+	r.RowJSON = paneCopy(pane, func() { pane.RunMenuItem(ui.CopyRowJSONPath, 0, "") })
 
 	onMain(func() { objc.Msg(pane.Table.View, "deselectAll:", objc.Nil) })
 

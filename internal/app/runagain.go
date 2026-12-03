@@ -142,6 +142,7 @@ func (w *Workspace) NewRunQuery(jobID, sql string, now time.Time) (store.Query, 
 	q, err := lib.CreateQuery(wb.Name, sql)
 	if err != nil {
 		_ = os.Remove(wb.Path) // still empty: do not leave it behind
+		lib.Invalidate()
 
 		return store.Query{}, err
 	}
