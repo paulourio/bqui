@@ -109,6 +109,10 @@ func (p *InspectorPane) TabEnabled(i int) bool {
 	return p.seg != nil && !objc.Send[bool](p.seg.View, "isHidden") && p.seg.Enabled(i)
 }
 
+// queryInCurrentEnabled enables a table's Query in Current Query: it
+// appends to the document, which a job's read-only SQL must not take.
+func (s *Shell) queryInCurrentEnabled() bool { return !s.readOnly }
+
 // fixAllEnabled enables Fix All Lint Problems while the document has a
 // marker other than a syntax error and can be edited. A marker without
 // a fix still enables it; Monaco then says no fix is available.

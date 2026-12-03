@@ -132,6 +132,19 @@ func TestCommandClickInspectorQuery(t *testing.T) {
 	if after.queries != before.queries+1 || after.path == before.path || after.sql != usersQuery {
 		t.Errorf("⌘-click on Query: %+v, was %+v; want a new query holding %q", after, before, usersQuery)
 	}
+
+	// A plain click on a job's read-only SQL opens a new query too: the
+	// read-only document is not appended to.
+	onMain(t, func() { s.readOnly = true })
+	onMain(t, func() { appkit.ClickView(s.Inspector.queryButton, 0) })
+
+	ro := readLibraryState(t, s)
+
+	onMain(t, func() { s.readOnly = false })
+
+	if ro.queries != after.queries+1 || ro.sql != usersQuery {
+		t.Errorf("plain click on read-only SQL: %+v, was %+v; want a new query holding %q", ro, after, usersQuery)
+	}
 }
 
 // TestTreeDragText checks what tree rows drag into the editor: an

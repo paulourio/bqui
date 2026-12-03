@@ -295,7 +295,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
 		app.KindSnapshot, app.KindShardGroup:
 		items := []appkit.MenuItem{
-			{Title: "Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }},
+			{Title: "Query in Current Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }, Enabled: s.queryInCurrentEnabled},
 			{Title: "Query in New Query", Symbol: "square.and.pencil", Run: func() { s.QueryInNewQuery(info) }},
 			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
 		}

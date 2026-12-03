@@ -73,7 +73,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				explorer,
 				[]string{
-					"Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
+					"Query in Current Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
 					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
 				},
 			},
@@ -98,7 +98,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				objectMenuOptions{Reveal: true},
 				[]string{
-					"Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
+					"Query in Current Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
 					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
 					"-", "Show in Explorer",
 				},
@@ -108,5 +108,32 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				t.Errorf("%v %+v:\n got %q\nwant %q", tc.info.Kind, tc.opts, got, tc.want)
 			}
 		}
+
+		// Query in Current Query appends to the document, so a job's
+		// read-only SQL disables it; Query in New Query stays.
+		view := app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"}
+		enabled := func(title string) bool {
+			for _, it := range s.objectMenu(view, explorer) {
+				if it.Title == title {
+					return it.Enabled == nil || it.Enabled()
+				}
+			}
+
+			t.Fatalf("no %q item", title)
+
+			return false
+		}
+
+		if !enabled("Query in Current Query") {
+			t.Error("Query in Current Query disabled on an editable query")
+		}
+
+		s.readOnly = true
+
+		if enabled("Query in Current Query") || !enabled("Query in New Query") {
+			t.Errorf("read-only: current %v, new %v", enabled("Query in Current Query"), enabled("Query in New Query"))
+		}
+
+		s.readOnly = false
 	})
 }
