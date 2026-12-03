@@ -9,6 +9,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 )
@@ -240,11 +241,15 @@ type GraphPane struct {
 	// Hot is the heat color for the busiest stage (theme; nil = default).
 	Hot objc.ID
 
-	post     func(func())
-	notify   func(string)            // app messages (image copies)
-	onStage  func(*plan.Plan, int64) // nil: a click only selects
-	plan     *plan.Plan
-	layout   plan.Layout
+	post    func(func())
+	notify  func(string)            // app messages (image copies)
+	onStage func(*plan.Plan, int64) // nil: a click only selects
+	plan    *plan.Plan
+	layout  plan.Layout
+	// scale is the layout's: the interface size over the default one
+	// when the plan was laid out.
+	scale    float64
+	inks     graphInks // per stage, for the last palette drawn
 	selected int64
 	note     objc.ID
 	minimap  *graphMinimap
@@ -256,7 +261,7 @@ type GraphPane struct {
 // main-thread dispatch, notify shows its messages (nil: dropped) and
 // onStage (nil: none) shows a clicked stage.
 func newGraphPane(post func(func()), notify func(string), onStage func(*plan.Plan, int64)) *GraphPane {
-	g := &GraphPane{post: orMain(post), notify: orDrop(notify), onStage: onStage, selected: -1}
+	g := &GraphPane{post: orMain(post), notify: orDrop(notify), onStage: onStage, selected: -1, scale: 1}
 	g.Canvas = appkit.NewCanvas(g)
 	g.Scroll = appkit.MagnifyingScroll(g.Canvas, 0.2, 2.0)
 	g.note = appkit.SecondaryLabel(noPlan)
@@ -321,32 +326,75 @@ func (g *GraphPane) CopyImage() {
 	})
 }
 
-// heatColors returns the colors of an idle and of the busiest stage.
-func (g *GraphPane) heatColors() (base, hot objc.ID) {
-	hot = appkit.RGB(0.95, 0.45, 0.15, 1)
-	if g.Hot != objc.Nil {
-		hot = g.Hot
+// palette resolves the graph's colours for the current drawing
+// appearance (inside Draw, or inside DrawAs); a colour that does not
+// resolve falls back to its macOS value for the canvas's appearance.
+func (g *GraphPane) palette() graphPalette {
+	p := fallbackGraphPalette(viewDark(g.Canvas))
+	resolve := func(c objc.ID, rgb *colorscale.RGB, alpha *float64) {
+		if r, gr, b, a, ok := appkit.ResolveRGBA(c); ok {
+			*rgb, *alpha = colorscale.RGB{R: r, G: gr, B: b}, a
+		}
 	}
 
-	return appkit.SystemColor("controlBackgroundColor"), hot
+	var baseA float64
+
+	resolve(appkit.SystemColor("controlBackgroundColor"), &p.Base, &baseA)
+	resolve(appkit.SystemColor("labelColor"), &p.Label, &p.LabelA)
+	resolve(appkit.SystemColor("secondaryLabelColor"), &p.Secondary, &p.SecondaryA)
+	resolve(g.Hot, &p.Hot, &p.HotA)
+
+	return p
 }
 
-// heat is a stage's fill: its share of the busiest stage's slot time.
-func heat(base, hot objc.ID, slotMs int64, maxSlot float64) objc.ID {
-	return appkit.Blend(base, hot, 0.7*float64(slotMs)/maxSlot)
+// NodeInks is the fill, title and flag colours the graph draws stage id
+// with, for the current drawing appearance (smoke checks: call inside
+// appkit.DrawAs on the canvas).
+func (g *GraphPane) NodeInks(id int64) (fill, title, flag colorscale.RGB, ok bool) {
+	if g.plan == nil {
+		return fill, title, flag, false
+	}
+
+	st, ok := g.plan.Stage(id)
+	if !ok {
+		return fill, title, flag, false
+	}
+
+	in := g.inks.node(g.palette(), id, slotShare(st.SlotMs, float64(max(g.plan.MaxSlotMs(), 1))))
+
+	return in.Fill, in.Title, in.Flag, true
 }
 
-// SetPlan lays out and shows a plan (nil shows the placeholder).
+// ink is an opaque NSColor for c.
+func ink(c colorscale.RGB) objc.ID { return appkit.RGB(c.R, c.G, c.B, 1) }
+
+// Graph text sizes at the default interface size; the nodes, gaps and
+// text boxes scale with them (plan.LayoutAt).
+const (
+	graphTitleSize  = 12.0
+	graphDetailSize = 10.5
+)
+
+// SetPlan lays out and shows a plan (nil shows the placeholder) at the
+// current interface size.
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.plan = pl
+	g.inks.reset()
 	appkit.SetHidden(g.note, pl != nil)
 	appkit.SetHidden(g.Copy, pl == nil)
+	g.relayout()
+}
 
-	if pl == nil {
+// relayout lays the plan out at the current interface size and sizes the
+// canvas to it.
+func (g *GraphPane) relayout() {
+	g.scale = appkit.UISize(1)
+
+	if g.plan == nil {
 		g.layout = plan.Layout{}
 		appkit.SetFrameSize(g.Canvas, 1, 1)
 	} else {
-		g.layout = pl.Layout()
+		g.layout = g.plan.LayoutAt(g.scale)
 		appkit.SetFrameSize(g.Canvas, g.layout.Width, g.layout.Height)
 	}
 
@@ -354,8 +402,33 @@ func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.minimap.update()
 }
 
+// RescaleUI implements appkit.UIRescaler: lays the graph out again at
+// the new interface size and keeps the same part of it in view (the
+// user's magnification stays).
+func (g *GraphPane) RescaleUI(float64) {
+	if g.scale == appkit.UISize(1) {
+		return
+	}
+
+	ratio := appkit.UISize(1) / g.scale
+	clip := objc.Msg(g.Scroll, "contentView")
+	origin := objc.Send[appkit.Rect](clip, "bounds").Origin
+
+	g.relayout()
+
+	// The clip view's size in document coordinates is the viewport, never
+	// cut to the (now smaller) document; read after the relayout, which
+	// may show or hide a scroller.
+	visible := objc.Send[appkit.Rect](clip, "bounds").Size
+	at := plan.ScaledOrigin(plan.Point(origin), ratio, g.layout.Width, g.layout.Height, visible.Width, visible.Height)
+	appkit.ScrollDocumentTo(g.Scroll, appkit.Point(at))
+}
+
 // Nodes reports how many nodes are laid out (smoke checks).
 func (g *GraphPane) Nodes() int { return len(g.layout.Nodes) }
+
+// Plan returns the shown plan, nil for none (smoke checks).
+func (g *GraphPane) Plan() *plan.Plan { return g.plan }
 
 // Layout returns the laid-out stage graph (smoke checks).
 func (g *GraphPane) Layout() plan.Layout { return g.layout }
@@ -381,34 +454,36 @@ func (g *GraphPane) Draw(appkit.Rect) {
 		appkit.StrokeCurve(appkit.Point(e.A), appkit.Point(e.B), 1.5, edge)
 	}
 
-	base, hot := g.heatColors()
+	pal := g.palette()
 	border := appkit.SystemColor("separatorColor")
 	accent := appkit.SystemColor("controlAccentColor")
-	label := appkit.SystemColor("labelColor")
-	secondary := appkit.SystemColor("secondaryLabelColor")
-	title := appkit.SystemFont(12, appkit.WeightSemibold, false)
-	small := appkit.SystemFont(10.5, appkit.WeightRegular, true)
+	title := appkit.UIFont(graphTitleSize, appkit.WeightSemibold, false)
+	small := appkit.UIFont(graphDetailSize, appkit.WeightRegular, true)
 	maxSlot := float64(max(g.plan.MaxSlotMs(), 1))
+	w, h := g.layout.NodeW, g.layout.NodeH
+	k := w / plan.NodeWidth // the text boxes' scale
+	inset, textW := 10*k, w-20*k
 
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
-		r := appkit.MakeRect(n.X, n.Y, plan.NodeWidth, plan.NodeHeight)
+		r := appkit.MakeRect(n.X, n.Y, w, h)
+		inks := g.inks.node(pal, st.ID, slotShare(st.SlotMs, maxSlot))
 
-		appkit.FillRoundedRect(r, 8, heat(base, hot, st.SlotMs, maxSlot))
+		appkit.FillRoundedRect(r, 8*k, ink(inks.Fill))
 
 		width, color := 1.0, border
 		if st.ID == g.selected {
 			width, color = 2.5, accent
 		}
 
-		appkit.StrokeRoundedRect(r, 8, width, color)
+		appkit.StrokeRoundedRect(r, 8*k, width, color)
 
-		appkit.DrawText(st.Name, appkit.MakeRect(n.X+10, n.Y+7, plan.NodeWidth-20, 16), title, label)
+		appkit.DrawText(st.Name, appkit.MakeRect(n.X+inset, n.Y+7*k, textW, 16*k), title, ink(inks.Title))
 		appkit.DrawText(msShort(st.SlotMs)+" slot · "+app.Count(uint64(st.RecordsWritten))+" rows", //nolint:gosec // non-negative
-			appkit.MakeRect(n.X+10, n.Y+25, plan.NodeWidth-20, 14), small, secondary)
+			appkit.MakeRect(n.X+inset, n.Y+25*k, textW, 14*k), small, ink(inks.Detail))
 
 		if flags := g.plan.Flags(st); len(flags) > 0 {
-			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+10, n.Y+39, plan.NodeWidth-20, 14), small, hot)
+			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+inset, n.Y+39*k, textW, 14*k), small, ink(inks.Flag))
 		}
 	}
 }
@@ -418,7 +493,7 @@ func (g *GraphPane) MouseDown(p appkit.Point) {
 	g.selected = -1
 
 	for id, n := range g.layout.Nodes {
-		if p.X >= n.X && p.X <= n.X+plan.NodeWidth && p.Y >= n.Y && p.Y <= n.Y+plan.NodeHeight {
+		if p.X >= n.X && p.X <= n.X+g.layout.NodeW && p.Y >= n.Y && p.Y <= n.Y+g.layout.NodeH {
 			g.selected = id
 		}
 	}

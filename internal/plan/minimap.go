@@ -81,3 +81,15 @@ func Overflows(docW, docH float64, visible Rect) bool {
 	return visible.X > slack || visible.Y > slack ||
 		visible.X+visible.W < docW-slack || visible.Y+visible.H < docH-slack
 }
+
+// ScaledOrigin is the visible area's document origin after the graph is
+// laid out again ratio times larger (ratio < 1: smaller): the same point
+// of the graph stays at the top left, kept inside the new docW × docH
+// graph so that shrinking it while scrolled to the far edge does not
+// leave blank space past it.
+func ScaledOrigin(origin Point, ratio, docW, docH, visibleW, visibleH float64) Point {
+	return Point{
+		X: min(max(origin.X*ratio, 0), max(docW-visibleW, 0)),
+		Y: min(max(origin.Y*ratio, 0), max(docH-visibleH, 0)),
+	}
+}

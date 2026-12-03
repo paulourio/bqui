@@ -110,13 +110,13 @@ func (m *graphMinimap) Draw(bounds appkit.Rect) {
 		appkit.StrokeCurve(appkit.Point(m.geo.ToMap(e.A)), appkit.Point(m.geo.ToMap(e.B)), 0.75, edge)
 	}
 
-	base, hot := g.heatColors()
+	pal := g.palette()
 	maxSlot := float64(max(g.plan.MaxSlotMs(), 1))
 
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
-		r := m.geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: plan.NodeWidth, H: plan.NodeHeight})
-		appkit.FillRoundedRect(mapRect(r), 1.5, heat(base, hot, st.SlotMs, maxSlot))
+		r := m.geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: g.layout.NodeW, H: g.layout.NodeH})
+		appkit.FillRoundedRect(mapRect(r), 1.5, ink(pal.fill(slotShare(st.SlotMs, maxSlot))))
 	}
 
 	accent := appkit.SystemColor("controlAccentColor")

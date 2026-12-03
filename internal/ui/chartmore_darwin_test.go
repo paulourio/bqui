@@ -232,7 +232,7 @@ func TestCapRowsKeepsBoldAndTotal(t *testing.T) {
 
 	sh.Names, sh.Rows, sh.Series, sh.Shares = append(sh.Names, chartTotal), append(sh.Rows, "12"), append(sh.Series, -1), append(sh.Shares, "100%")
 
-	cut := capRows(sh, 180)
+	cut := capRows(sh, 180, hoverRow)
 	if len(cut.Shares) != len(cut.Rows) || cut.Shares[cut.Bold] != "5%" || cut.Shares[len(cut.Shares)-1] != "100%" {
 		t.Fatalf("shares %q of rows %q", cut.Shares, cut.Names)
 	}
@@ -251,7 +251,7 @@ func TestCapRowsKeepsBoldAndTotal(t *testing.T) {
 
 		h.Names, h.Rows, h.Series = append(h.Names, chartTotal), append(h.Rows, "12"), append(h.Series, -1)
 
-		got := capRows(h, 180)
+		got := capRows(h, 180, hoverRow)
 		if got.Bold < 0 || got.Names[got.Bold] != h.Names[bold] || got.Series[got.Bold] != bold {
 			t.Fatalf("bold %d: rows %q, bold row %d", bold, got.Names, got.Bold)
 		}
@@ -293,19 +293,19 @@ func TestCapRowsKeepsTail(t *testing.T) {
 	h := ChartHover{Names: make([]string, 13), Rows: make([]string, 13), Series: make([]int, 13), Tail: 1, Bold: 12}
 	h.Names[12] = chartTotal
 
-	got := capRows(h, 120) // 6 rows: 4 kept, "+8 more", Total
+	got := capRows(h, 120, hoverRow) // 6 rows: 4 kept, "+8 more", Total
 	if len(got.Rows) != 6 || got.Names[4] != "+8 more" || got.Names[5] != chartTotal || got.Bold != 5 || !got.moreRow(4) {
 		t.Fatalf("rows %q, bold %d", got.Names, got.Bold)
 	}
 
 	// A two-row box keeps the bold row, with one "+N more" for the rest.
-	two := capRows(ChartHover{Names: h.Names, Rows: h.Rows, Series: h.Series, Tail: 1, Bold: 6}, 72) // 3 rows fit
+	two := capRows(ChartHover{Names: h.Names, Rows: h.Rows, Series: h.Series, Tail: 1, Bold: 6}, 72, hoverRow) // 3 rows fit
 	if two.Bold != 0 || !two.moreRow(1) || two.Names[1] != "+11 more" || two.Names[2] != chartTotal || len(two.Rows) != 3 {
 		t.Fatalf("two-row box: rows %q, bold %d", two.Names, two.Bold)
 	}
 
 	h.Bold = 6 // in the middle: "+N more" above and below it
-	if got := capRows(h, 120); got.Bold < 0 || got.Bold >= len(got.Rows) || !got.moreRow(0) || got.Names[len(got.Names)-1] != chartTotal {
+	if got := capRows(h, 120, hoverRow); got.Bold < 0 || got.Bold >= len(got.Rows) || !got.moreRow(0) || got.Names[len(got.Names)-1] != chartTotal {
 		t.Fatalf("middle bold: rows %q, bold %d", got.Names, got.Bold)
 	}
 }

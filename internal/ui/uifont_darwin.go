@@ -32,11 +32,7 @@ func (a *App) applyUIFontSize() {
 		return
 	}
 
-	appkit.RescaleWindows(old)
-
-	for _, s := range a.windows {
-		s.rescaleUI()
-	}
+	rescaleWindows(a.windows, old)
 
 	if a.prefs != nil {
 		a.prefs.rescaleUI(appkit.UIFontSize() / old)
@@ -44,6 +40,17 @@ func (a *App) applyUIFontSize() {
 
 	if a.Theme != nil {
 		a.ApplyTheme(a.Theme.Name) // the editor and the grids, at their zoom
+	}
+}
+
+// rescaleWindows moves every window from the interface size old to the
+// current one: the views appkit.RescaleWindows reaches, then what each
+// main window sizes itself.
+func rescaleWindows(windows []*Shell, old float64) {
+	appkit.RescaleWindows(old)
+
+	for _, s := range windows {
+		s.rescaleUI()
 	}
 }
 
@@ -56,6 +63,7 @@ func (s *Shell) rescaleUI() {
 	objc.Msg(s.tabs.View, "sizeToFit")
 	objc.Msg(s.tabHeight, "setConstant:", objc.Send[appkit.Size](s.tabs.View, "fittingSize").Height)
 	s.fitSidebarMin()
+	s.usageBar.rescaleUI()
 }
 
 // rescaleUI resizes the Settings rows built so far: the lists keep them
