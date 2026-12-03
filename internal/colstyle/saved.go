@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // Limits on a query's saved column styles.
@@ -16,6 +18,8 @@ const (
 	MaxBytes = 16 << 10
 	// MaxNameBytes caps a column name that can be styled.
 	MaxNameBytes = 1024
+	// MaxTitleBytes caps a column's title (its new name).
+	MaxTitleBytes = 256
 	// Version is the saved form's version; Decode reads newer versions as
 	// far as it knows them.
 	Version = 1
@@ -47,6 +51,16 @@ func (s Styles) Get(column string) Style {
 	return Style{}
 }
 
+// Title is what a column is called: its title when renamed, else its
+// name.
+func (s Styles) Title(column string) string {
+	if t := s.Get(column).Title; t != "" {
+		return t
+	}
+
+	return column
+}
+
 // Len is the number of styled columns.
 func (s Styles) Len() int { return len(s.entries) }
 
@@ -60,11 +74,15 @@ func (s Styles) index(column string) int {
 // With returns s with column set to st, as the newest entry; the zero
 // Style removes it. Past MaxColumns, or when the saved record would pass
 // MaxBytes, the oldest entries are dropped and named in dropped; the
-// newest is always kept. A column name over MaxNameBytes is refused with
-// ErrTooLarge and s returned unchanged.
+// newest is always kept. A column name over MaxNameBytes, or a title over
+// MaxTitleBytes, is refused with ErrTooLarge and s returned unchanged.
 func (s Styles) With(column string, st Style) (out Styles, dropped []string, err error) {
 	if len(column) > MaxNameBytes {
 		return s, nil, fmt.Errorf("%w: column name of %d bytes exceeds %d", ErrTooLarge, len(column), MaxNameBytes)
+	}
+
+	if len(st.Title) > MaxTitleBytes {
+		return s, nil, fmt.Errorf("%w: title of %d bytes exceeds %d", ErrTooLarge, len(st.Title), MaxTitleBytes)
 	}
 
 	es := slices.DeleteFunc(slices.Clone(s.entries), func(e Entry) bool { return e.Column == column })
@@ -81,7 +99,8 @@ func (s Styles) With(column string, st Style) (out Styles, dropped []string, err
 	}
 
 	// Drop the oldest until the record fits (a column's entry is at most
-	// MaxNameBytes plus a few dozen bytes, so the newest always fits).
+	// MaxNameBytes and MaxTitleBytes, six times over when every byte is
+	// escaped, plus a few dozen bytes: the newest always fits).
 	for len(es) > 1 {
 		if b, err := Encode(Styles{entries: es}); err == nil && len(b) <= MaxBytes {
 			break
@@ -96,11 +115,13 @@ func (s Styles) With(column string, st Style) (out Styles, dropped []string, err
 
 // The saved form:
 //
-//	{"v":1,"columns":[{"name":"total","format":{"kind":"currency"},
-//	  "align":"right","background":{"kind":"percentiles"}}]}
+//	{"v":1,"columns":[{"name":"total","title":"Total (USD)",
+//	  "format":{"kind":"currency"},"align":"right",
+//	  "background":{"kind":"percentiles"}}]}
 //
 // Columns are oldest-set first. Unknown fields are ignored; an unknown
-// format, alignment or background drops that part of that column only.
+// format, alignment or background, or a title over MaxTitleBytes, drops
+// that part of that column only.
 // Forward compatibility has a limit: a newer bqui's options that this
 // version does not know are dropped when it saves the record again, and a
 // newer kind it does not know resets that part of the column.
@@ -111,6 +132,7 @@ type savedRecord struct {
 
 type savedColumn struct {
 	Name       string      `json:"name"`
+	Title      string      `json:"title,omitempty"`
 	Format     *Format     `json:"format,omitempty"`
 	Align      Align       `json:"align,omitempty"`
 	Background *Background `json:"background,omitempty"`
@@ -122,7 +144,7 @@ func Encode(s Styles) ([]byte, error) {
 	rec := savedRecord{V: Version, Columns: make([]savedColumn, 0, len(s.entries))}
 
 	for _, e := range s.entries {
-		c := savedColumn{Name: e.Column, Align: e.Style.Align}
+		c := savedColumn{Name: e.Column, Title: e.Style.Title, Align: e.Style.Align}
 		if e.Style.Format != (Format{}) {
 			f := e.Style.Format
 			c.Format = &f
@@ -204,6 +226,12 @@ func (c savedColumn) style() (Style, []string) {
 		notes []string
 	)
 
+	if t, err := CleanTitle(c.Name, c.Title); err != nil {
+		notes = append(notes, fmt.Sprintf("column %q: %v", c.Name, err))
+	} else {
+		st.Title = t
+	}
+
 	if c.Format != nil {
 		if _, ok := lookup(c.Format.Kind); ok {
 			st.Format = *c.Format
@@ -227,4 +255,29 @@ func (c savedColumn) style() (Style, []string) {
 	}
 
 	return st, notes
+}
+
+// CleanTitle is the title to keep when the user renames column to title:
+// one line (line breaks, tabs and other control characters become
+// spaces) without leading or trailing spaces. It is "" (the column's own
+// name) when title is blank or is the name. A title over MaxTitleBytes is
+// refused with ErrTooLarge.
+func CleanTitle(column, title string) (string, error) {
+	title = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+
+		return r
+	}, title))
+
+	if len(title) > MaxTitleBytes {
+		return "", fmt.Errorf("%w: title of %d bytes exceeds %d", ErrTooLarge, len(title), MaxTitleBytes)
+	}
+
+	if title == column {
+		return "", nil
+	}
+
+	return title, nil
 }

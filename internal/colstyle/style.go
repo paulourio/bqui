@@ -1,5 +1,5 @@
 // Package colstyle describes how a result column is presented: its
-// display format, its alignment and its background, the saved form of a
+// title, display format, alignment and background, the saved form of a
 // query's column styles, and the cell text a format produces. Styles are
 // display-only: copies, exports and the inspector keep raw values.
 //
@@ -76,8 +76,12 @@ type Background struct {
 }
 
 // Style is how one column is presented. The zero value is the default:
-// raw values, automatic alignment, no background.
+// the column's own name, raw values, automatic alignment, no background.
 type Style struct {
+	// Title replaces the column's name in the grid's title and in the
+	// chart's axis titles, legend and hover ("": the name). Set it
+	// through CleanTitle.
+	Title      string
 	Format     Format
 	Align      Align
 	Background Background
