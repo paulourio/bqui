@@ -31,6 +31,47 @@ func (s *scriptedJobsBackend) ListJobs(ctx context.Context, _ bq.JobFilter) (*bq
 	}
 }
 
+// A reload tells its listener that the list is loading, not empty: the
+// pane reads the note inside the changed callback, on every reload path
+// (refresh, after a run, Show History), not only a scope switch.
+func TestHistoryReloadNotifiesLoading(t *testing.T) {
+	be := &scriptedJobsBackend{replies: make(chan jobsReply, 1)}
+	posted := make(chan func(), 1)
+
+	var (
+		h     *History
+		notes []string
+	)
+
+	h = NewHistory(be, func(f func()) { posted <- f }, func() { notes = append(notes, h.EmptyNote(len(h.Rows()), false)) })
+
+	for _, all := range []bool{false, true} {
+		notes = nil
+		h.Reload("p", all)
+
+		if len(notes) != 1 || notes[0] != "Loading jobs…" {
+			t.Errorf("Reload(p, %v): the changed callback saw %q, want [\"Loading jobs…\"]", all, notes)
+		}
+
+		be.replies <- jobsReply{page: &bq.JobPage{}}
+
+		select {
+		case f := <-posted:
+			f()
+		case <-time.After(5 * time.Second):
+			t.Fatal("fetch did not post its reply")
+		}
+	}
+
+	// Control: without a project nothing loads, and the callback says so.
+	notes = nil
+	h.Reload("", false)
+
+	if len(notes) != 1 || notes[0] != "Choose a billing project in the status bar to list jobs." {
+		t.Errorf("Reload(\"\"): the changed callback saw %q", notes)
+	}
+}
+
 // TestHistoryEmptyNote walks History through each state the jobs list's
 // note names, in the order EmptyNote checks them.
 func TestHistoryEmptyNote(t *testing.T) {

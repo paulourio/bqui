@@ -51,6 +51,33 @@ func TestHistoryEmptyStates(t *testing.T) {
 		t.Errorf("with rows: note %q shown, want hidden", text)
 	}
 
+	// Every other reload path says loading too, not "no jobs": the
+	// refresh button, Show History and the refresh after a run.
+	for _, c := range []struct {
+		name   string
+		reload func()
+	}{
+		{"refresh", p.Reload},
+		{"Show History", s.ShowHistory},
+		{"after a run", p.RefreshIfShown},
+	} {
+		var (
+			text   string
+			isShow bool
+		)
+
+		onMain(t, func() {
+			c.reload()
+			text, isShow = p.NoteText()
+		})
+
+		if text != "Loading jobs…" || !isShow {
+			t.Errorf("%s: note %q shown %v, want \"Loading jobs…\" shown", c.name, text, isShow)
+		}
+
+		waitMain(t, "the jobs after "+c.name, func() bool { return len(p.Rows()) > 0 })
+	}
+
 	onMain(t, func() { p.SetFilter("zzz-no-such-job") })
 
 	if text, shown := note(); text != "No jobs match." || !shown {

@@ -359,13 +359,15 @@ func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
 	return &History{be: be, post: post, changed: changed}
 }
 
-// Reload starts over for a project (allUsers: project-wide history).
+// Reload starts over for a project (allUsers: project-wide history). The
+// fetch starts before the change is reported, so listeners see the list
+// loading rather than empty.
 func (h *History) Reload(project string, allUsers bool) {
 	h.gen++
 	h.project, h.allUsers = project, allUsers
 	h.rows, h.next, h.err, h.loading = nil, "", nil, false
-	h.changed()
 	h.fetch()
+	h.changed()
 }
 
 // LoadMore fetches the next page if there is one.
