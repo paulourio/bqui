@@ -30,7 +30,7 @@ func restoreSaveStyles(s *ui.Shell, rep *Report) {
 			p.RunHeaderMenuItem(total, "Format", "Currency ($)") &&
 			p.RunHeaderMenuItem(total, "Align", "Center") &&
 			p.RunHeaderMenuItem(total, "Background", "Gradient Min-Avg-Max") &&
-			p.RunHeaderMenuItem(at, "Format", "Date & Time", "Brazilian") &&
+			p.RunHeaderMenuItem(at, "Format", "Brazilian") &&
 			p.RunHeaderMenuItem(at, "Format", "Time Zone", "America/Sao_Paulo")
 	})
 
@@ -108,14 +108,14 @@ func restoreStylesCheck(s *ui.Shell, rep *Report) {
 		totalText, align = cell(p, total).Text, cell(p, total).Align
 		atText, raw = cell(p, at).Text, cell(p, name).Text
 
-		for _, t := range p.HeaderMenuTitles(name) {
-			nameMenuDefault = nameMenuDefault || t == "  ✓ Default"
-		}
+		// customer.name (STRING) has no format to pick: Align says it is
+		// unstyled.
+		nameMenuDefault = slices.Contains(p.HeaderMenuTitles(name), "  ✓ Automatic")
 
 		// The menu and the text: Brazilian in São Paulo, which has kept
 		// -03 all year since 2019, whatever the Mac's own zone.
 		menu := p.HeaderMenuTitles(at)
-		atZoned = slices.Contains(menu, "    ✓ Brazilian") && slices.Contains(menu, "    ✓ America/Sao_Paulo") &&
+		atZoned = slices.Contains(menu, "  ✓ Brazilian") && slices.Contains(menu, "    ✓ America/Sao_Paulo") &&
 			strings.Count(atText, "/") == 2 && strings.HasSuffix(atText, " -03")
 		totalBg = slices.Contains(p.HeaderMenuTitles(total), "  ✓ Gradient Min-Avg-Max")
 	})

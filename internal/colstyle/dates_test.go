@@ -1,6 +1,7 @@
 package colstyle
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -239,12 +240,23 @@ func TestShows(t *testing.T) {
 	}
 }
 
-// TestDateSections lists the Date & Time submenu per type: only the
-// formats that change the column's text.
-func TestDateSections(t *testing.T) {
+// TestSections lists the Format menu per type: only the formats that
+// change the column's text, numbers and dates never mixed.
+func TestSections(t *testing.T) {
 	t.Parallel()
 
+	numbers := []FormatKind{FormatBytes, FormatCurrency, FormatQuantity, FormatPercent, FormatSI, FormatNumber}
+
 	want := map[string][][]FormatKind{
+		results.TypeInt64: {
+			append(slices.Clone(numbers), FormatYesNo, FormatDuration),
+		},
+		results.TypeFloat64: {
+			append(slices.Clone(numbers), FormatRatio2, FormatRatio, FormatRatio4, FormatRatioFull, FormatDuration),
+		},
+		results.TypeBool:   {{FormatYesNo}},
+		results.TypeString: nil,
+		results.TypeJSON:   nil,
 		results.TypeDate: {
 			{FormatMonth, FormatMonthName},
 			{FormatMacStyle},
@@ -266,11 +278,10 @@ func TestDateSections(t *testing.T) {
 			{FormatSeconds, FormatISO},
 			{FormatMacStyle},
 		},
-		results.TypeInt64: nil,
 	}
 
 	for typ, w := range want {
-		got := DateSections(typ)
+		got := Sections(typ)
 		if len(got) != len(w) {
 			t.Errorf("%s: %v, want %v", typ, got, w)
 
@@ -278,16 +289,8 @@ func TestDateSections(t *testing.T) {
 		}
 
 		for i := range w {
-			if len(got[i]) != len(w[i]) {
+			if !slices.Equal(got[i], w[i]) {
 				t.Errorf("%s section %d: %v, want %v", typ, i, got[i], w[i])
-
-				continue
-			}
-
-			for j := range w[i] {
-				if got[i][j] != w[i][j] {
-					t.Errorf("%s section %d: %v, want %v", typ, i, got[i], w[i])
-				}
 			}
 		}
 	}

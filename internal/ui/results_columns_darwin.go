@@ -632,7 +632,7 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 
 	return append(items,
 		appkit.MenuItem{Title: renameColumnTitle, Symbol: "pencil", Run: func() { p.promptRename(i) }},
-		appkit.MenuItem{Title: "Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Items: p.formatItems(i, st)}},
+		p.formatMenuItem(i, st),
 		appkit.MenuItem{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
 		appkit.MenuItem{Title: "Background", Symbol: "paintpalette", Submenu: &appkit.Menu{Items: p.backgroundItems(i, st)}},
 		appkit.MenuItem{},
@@ -684,61 +684,54 @@ func (p *ResultsPane) RenameColumn(name, title string) {
 	p.setStyle(i, next)
 }
 
-// formatItems is the Format submenu: Default, the number formats, then
-// for date and time columns a Date & Time submenu that lists only the
-// formats that change the column's text, and for TIMESTAMP a Time Zone
-// submenu. Picking a format keeps the zone, and picking a zone keeps the
-// format.
-func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {
+// formatMenuItem is the Format submenu: Default, then only the formats
+// that suit the column's type, in sections (the numbers, or the four
+// Date & Time sections), and for TIMESTAMP a Time Zone submenu. Picking a
+// format keeps the zone, and picking a zone keeps the format. It is
+// disabled on a column no format suits (STRING, BYTES, JSON, …).
+func (p *ResultsPane) formatMenuItem(i int, st colstyle.Style) appkit.MenuItem {
+	it := appkit.MenuItem{Title: formatTitle, Symbol: "textformat.123"}
 	typ := p.cols[i].Type
+
+	sections := colstyle.Sections(typ)
+	if len(sections) == 0 && !colstyle.HasZone(typ) {
+		return it // no Submenu or Run: shown disabled
+	}
+
 	item := func(k colstyle.FormatKind) appkit.MenuItem {
-		it := appkit.MenuItem{Title: p.style.formatter.Title(k)}
-		if !colstyle.Enabled(k, typ) {
-			return it // no Run: shown disabled
+		return appkit.MenuItem{
+			Title: p.style.formatter.Title(k),
+			Run: func() {
+				next := p.styleOf(i)
+				next.Format.Kind = k
+				p.setStyle(i, next)
+			},
+			Checked: func() bool { return st.Format.Kind == k },
 		}
-
-		it.Run = func() {
-			next := p.styleOf(i)
-			next.Format.Kind = k
-			p.setStyle(i, next)
-		}
-		it.Checked = func() bool { return st.Format.Kind == k }
-
-		return it
 	}
 
-	items := []appkit.MenuItem{item(colstyle.FormatDefault), {}}
-	for _, k := range colstyle.Kinds() {
-		items = append(items, item(k))
-	}
+	items := []appkit.MenuItem{item(colstyle.FormatDefault)}
 
-	if sections := colstyle.DateSections(typ); len(sections) > 0 {
-		var dates []appkit.MenuItem
-
-		for j, sec := range sections {
-			if j > 0 {
-				dates = append(dates, appkit.MenuItem{})
-			}
-
-			for _, k := range sec {
-				dates = append(dates, item(k))
-			}
+	for _, sec := range sections {
+		items = append(items, appkit.MenuItem{})
+		for _, k := range sec {
+			items = append(items, item(k))
 		}
-
-		items = append(items, appkit.MenuItem{},
-			appkit.MenuItem{Title: dateTimeTitle, Symbol: "calendar", Submenu: &appkit.Menu{Items: dates}})
 	}
 
 	if colstyle.HasZone(typ) {
-		items = append(items, appkit.MenuItem{Title: timeZoneTitle, Symbol: "globe", Submenu: &appkit.Menu{Items: p.zoneItems(i, st)}})
+		items = append(items, appkit.MenuItem{},
+			appkit.MenuItem{Title: timeZoneTitle, Symbol: "globe", Submenu: &appkit.Menu{Items: p.zoneItems(i, st)}})
 	}
 
-	return items
+	it.Submenu = &appkit.Menu{Items: items}
+
+	return it
 }
 
-// Titles of the Format submenus for date and time columns.
+// Titles of the Format menu and its Time Zone submenu.
 const (
-	dateTimeTitle = "Date & Time"
+	formatTitle   = "Format"
 	timeZoneTitle = "Time Zone"
 )
 
