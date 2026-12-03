@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,7 +131,8 @@ func TestHistoryEmptyNote(t *testing.T) {
 	reply(jobsReply{page: page(2, "2")})
 	check("rows shown", 2, false, "")
 	check("rows shown, filtered", 1, true, "")
-	check("no match", 0, true, "No jobs match.")
+	// More pages exist: the search covered only the loaded jobs.
+	check("no match, more pages", 0, true, "No loaded jobs match.")
 
 	// A failed next page leaves the rows and the error; loading again
 	// keeps the error until the reply: the error wins over loading and
@@ -146,4 +148,52 @@ func TestHistoryEmptyNote(t *testing.T) {
 	check("error while loading", 0, true, "Could not list jobs: quota")
 	reply(jobsReply{page: page(0, "")})
 	check("recovered, no match", 0, true, "No jobs match.")
+
+	// At the row cap the search covered the newest MaxHistoryRows.
+	h.Reload("p", true)
+	reply(jobsReply{page: page(MaxHistoryRows+1, "more")})
+	check("no match at the cap", 0, true, "No match in the newest 1,000 jobs.")
+}
+
+// A fetch error shows in the note as one bounded line; the tooltip holds
+// the rest, bounded too.
+func TestHistoryEmptyNoteBoundsErrors(t *testing.T) {
+	be := &scriptedJobsBackend{replies: make(chan jobsReply, 1)}
+	posted := make(chan func(), 1)
+	h := NewHistory(be, func(f func()) { posted <- f }, func() {})
+
+	fail := func(msg string) (note, tip string) {
+		t.Helper()
+
+		h.Reload("p", false)
+		be.replies <- jobsReply{err: errors.New(msg)}
+
+		select {
+		case f := <-posted:
+			f()
+		case <-time.After(5 * time.Second):
+			t.Fatal("fetch did not post its reply")
+		}
+
+		return h.EmptyNote(0, false), h.EmptyNoteTip()
+	}
+
+	const prefix = "Could not list jobs: "
+
+	for _, c := range []struct {
+		name, msg, note, tip string
+	}{
+		// Control just under the bound: kept whole.
+		{"at the bound", strings.Repeat("x", NoteErrorBytes), strings.Repeat("x", NoteErrorBytes), strings.Repeat("x", NoteErrorBytes)},
+		{"over the bound", strings.Repeat("x", NoteErrorBytes+1), strings.Repeat("x", NoteErrorBytes) + "…", strings.Repeat("x", NoteErrorBytes+1)},
+		{"two lines", "quota\n<html>proxy page</html>", "quota…", "quota\n<html>proxy page</html>"},
+		// A cut never splits a rune.
+		{"runes", strings.Repeat("é", NoteErrorBytes), strings.Repeat("é", NoteErrorBytes/2) + "…", strings.Repeat("é", NoteErrorBytes)},
+		{"huge", strings.Repeat("y", 3*NoteTipBytes), strings.Repeat("y", NoteErrorBytes) + "…", strings.Repeat("y", NoteTipBytes) + "…"},
+	} {
+		note, tip := fail(c.msg)
+		if note != prefix+c.note || tip != c.tip {
+			t.Errorf("%s: note %q (%d bytes), tip %d bytes; want %q, %d bytes", c.name, note, len(note), len(tip), prefix+c.note, len(c.tip))
+		}
+	}
 }

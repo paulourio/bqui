@@ -392,10 +392,19 @@ func (h *History) Err() error { return h.err }
 // AllUsers reports whether project-wide history is shown.
 func (h *History) AllUsers() bool { return h.allUsers }
 
-// EmptyNote is the jobs list's centred note when shown rows are listed
+// Bounds of a fetch error in the jobs list's note: the note shows its first
+// line cut to NoteErrorBytes, its tooltip up to NoteTipBytes (a server or
+// proxy can answer with a whole HTML page).
+const (
+	NoteErrorBytes = 200
+	NoteTipBytes   = 4096
+)
+
+// EmptyNote is the note over the jobs list when it shows shown rows
 // (filtered: a search is on), or "" when rows show. It tells a missing
 // billing project, a failed or running fetch, a search that matched
-// nothing and an empty history apart.
+// nothing and an empty history apart. A search covers only the loaded
+// jobs, which the note says while more exist.
 func (h *History) EmptyNote(shown int, filtered bool) string {
 	switch {
 	case shown > 0:
@@ -403,9 +412,13 @@ func (h *History) EmptyNote(shown int, filtered bool) string {
 	case h.project == "":
 		return "Choose a billing project in the status bar to list jobs."
 	case h.err != nil:
-		return "Could not list jobs: " + h.err.Error()
+		return "Could not list jobs: " + cutLineText(h.err.Error(), NoteErrorBytes)
 	case h.loading:
 		return "Loading jobs…"
+	case filtered && len(h.rows) >= MaxHistoryRows:
+		return "No match in the newest " + CountInt(MaxHistoryRows) + " jobs."
+	case filtered && h.next != "":
+		return "No loaded jobs match."
 	case filtered && len(h.rows) > 0:
 		return "No jobs match."
 	case h.allUsers:
@@ -413,6 +426,39 @@ func (h *History) EmptyNote(shown int, filtered bool) string {
 	}
 
 	return "You have no jobs in " + h.project + "."
+}
+
+// EmptyNoteTip is the tooltip of EmptyNote's error: the whole error, up to
+// NoteTipBytes; "" without an error.
+func (h *History) EmptyNoteTip() string {
+	if h.err == nil {
+		return ""
+	}
+
+	return cutText(h.err.Error(), NoteTipBytes)
+}
+
+// cutLineText returns s's first line cut to at most n bytes at a rune
+// boundary, ending in "…" when anything was left out.
+func cutLineText(s string, n int) string {
+	i := strings.IndexAny(s, "\r\n")
+	if i < 0 {
+		return cutText(s, n)
+	}
+
+	line := s[:i]
+
+	return line[:runeCut(line, n)] + "…"
+}
+
+// cutText cuts s to at most n bytes at a rune boundary, ending in "…" when
+// cut.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+
+	return s[:runeCut(s, n)] + "…"
 }
 
 func (h *History) fetch() {
