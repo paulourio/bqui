@@ -94,7 +94,24 @@ A terminal then shows every level, and the file `bqui.log` also records:
 
 The log never contains request headers or tokens. The `--verbose` flag does the same.
 Without it, bqui installs none of these hooks. It only reports main-thread stalls longer
-than one second, from launch on.
+than one second, from launch on, and inspector shows that take 250 ms or more. A context
+menu left open for more than a second is also logged as a stall: bqui's main-thread work
+waits while a menu is open.
+
+A slow inspector show is logged as `inspector show was slow`. The record gives the total
+time, each step's time, how many row-height passes ran, and the size of the largest SQL
+row: bytes, lines, longest line and highlight spans. It never holds the SQL itself.
+
+To try measuring the inspector's rows once per shown object instead of once per step,
+start bqui with `BQUI_INSPECTOR_ONE_PASS=1`:
+
+```sh
+BQUI_INSPECTOR_ONE_PASS=1 bqui                                  # go install build
+open -n --env BQUI_INSPECTOR_ONE_PASS=1 /Applications/bqui.app  # app bundle
+```
+
+The switch is off by default while it is tried. The slow-show record says whether it was on
+(`one_pass`).
 
 ## Build and test
 

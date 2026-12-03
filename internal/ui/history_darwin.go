@@ -451,7 +451,8 @@ func (s historySource) CellText(i int, column string) appkit.CellText {
 	}
 
 	if ok && column == "query" {
-		return appkit.CellText{Text: r.Summary(), ToolTip: r.SQL}
+		// Bounded like FitText: a job's SQL may be megabytes.
+		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(r.SQL)}
 	}
 
 	return s.FitText(i, column)

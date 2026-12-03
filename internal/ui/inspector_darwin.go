@@ -867,6 +867,16 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 		sections = []app.Section{{Title: "Project", Rows: []app.Detail{{Key: "Project ID", Value: info.Project, Mono: true}}}}
 	}
 
+	t := p.startShowTimer()
+
+	p.withRowHeightBatch(func() { p.layoutLoaded(gen, info, v, fields, sections, t) })
+	t.mark("heights")
+	p.reportSlowShow(info, sections, t)
+}
+
+// layoutLoaded fills the Schema and Details lists with a loaded object
+// and shows its tab (apply's main-thread work), marking each step on t.
+func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fields []app.SchemaField, sections []app.Section, t *showTimer) {
 	p.schemaSrc.set(fields)
 	p.detailsSrc.set(sections)
 
@@ -876,9 +886,13 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 	p.schema.ExpandAll(p.schemaSrc.groups())
 	p.showSchemaColumns(fields)
 	p.schemaFit.Fit(true)
+	t.mark("schema")
 	p.details.Reload(0)
+	t.mark("details_reload")
 	p.details.Expand(0, true)
+	t.mark("details_expand")
 	p.detailsFit.Fit(true)
+	t.mark("details_fit")
 
 	// Both tabs follow the value received: p.table may still hold the
 	// previous table while a job is shown.
@@ -905,6 +919,7 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 
 	p.seg.Select(seg)
 	p.showSegment(seg)
+	t.mark("tab")
 }
 
 func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {

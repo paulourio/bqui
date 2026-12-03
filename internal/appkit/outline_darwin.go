@@ -261,6 +261,11 @@ type Outline struct {
 	// commandClicked is the item OnCommandClick last took, so the rest
 	// of a ⌘-double-click on it is consumed too.
 	commandClicked uint64
+	// batching is set inside BatchRowHeights; heightsPending records that
+	// an InvalidateRowHeights was asked for meanwhile.
+	batching, heightsPending bool
+	// heightPasses counts the row-height passes run (tests, slow-show log).
+	heightPasses int
 }
 
 const (
@@ -578,15 +583,52 @@ func (o *Outline) InvalidateRowHeights() {
 
 	checkReentrancy("outline note heights")
 
+	if o.batching {
+		o.heightsPending = true
+
+		return
+	}
+
 	n := o.Rows()
 	if n <= 0 {
 		return
 	}
 
+	o.heightPasses++
 	set := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: uint64(n)})
 	objc.Msg(o.View, "noteHeightOfRowsWithIndexesChanged:", set)
 	objc.Msg(o.View, "layoutSubtreeIfNeeded")
 }
+
+// BatchRowHeights runs fn, then measures the rows once if anything in fn
+// asked for it (InvalidateRowHeights, and so RemeasureRowHeights, Expand
+// and ExpandAll). Each pass measures every row in view, which for a tall
+// wrapped row is the cost of showing it; a reload that expands, fits
+// columns and shows a tab would otherwise measure the rows three times.
+// Nested calls join the outer batch.
+func (o *Outline) BatchRowHeights(fn func()) {
+	if o == nil || o.View == objc.Nil || o.batching {
+		fn()
+
+		return
+	}
+
+	o.batching = true
+
+	func() {
+		defer func() { o.batching = false }()
+
+		fn()
+	}()
+
+	if o.heightsPending {
+		o.heightsPending = false
+		o.InvalidateRowHeights()
+	}
+}
+
+// HeightPasses returns how many row-height passes the outline has run.
+func (o *Outline) HeightPasses() int { return o.heightPasses }
 
 func (o *Outline) onColumnDidResize(notif objc.ID) {
 	if notif != objc.Nil {
