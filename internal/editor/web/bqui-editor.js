@@ -315,6 +315,11 @@
   // make every request name a document the server never opened. macOS
   // volumes are case-insensitive by default, so the server still finds the
   // file's .bqlang/config.toml through the lowercased path.
+  // Every message that reaches here must end its evaluateJavaScript call
+  // (Go sends it with SendAppYield), so the microtasks the swap queued run
+  // before the next swap: a second swap before them makes Monaco's word
+  // highlighter throw "Unexpected error during occurrence request". Never
+  // call ed.setModel elsewhere.
   function showModel(ed, path, text) {
     var uri = monaco.Uri.file(path.toLowerCase());
     var cur = ed.getModel();

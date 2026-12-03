@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -20,10 +21,12 @@ const (
 
 // fakePage plays the role of the WKWebView page.
 type fakePage struct {
-	mu     sync.Mutex
-	evals  int
-	recv   []Envelope
-	notify chan struct{}
+	mu    sync.Mutex
+	evals int
+	recv  []Envelope
+	// batches holds each evaluateJavaScript call's envelopes.
+	batches [][]Envelope
+	notify  chan struct{}
 	// onEnvelope, when set, sees each delivered envelope (on the run loop).
 	onEnvelope func(Envelope)
 }
@@ -45,6 +48,7 @@ func (p *fakePage) eval(js string) {
 	p.mu.Lock()
 	p.evals++
 	p.recv = append(p.recv, batch...)
+	p.batches = append(p.batches, batch)
 	hook := p.onEnvelope
 	p.mu.Unlock()
 
@@ -158,6 +162,7 @@ func (l *runLoop) schedule(fn func()) {
 type harness struct {
 	b     *Bridge
 	page  *fakePage
+	loop  *runLoop
 	mu    sync.Mutex
 	apps  []string
 	diags map[string]int
@@ -171,12 +176,12 @@ func newHarness(t *testing.T) *harness {
 	opts.BigQueryAPIEnabled = false
 	opts.CacheDir = t.TempDir()
 
-	h := &harness{page: newFakePage(), diags: make(map[string]int)}
+	h := &harness{page: newFakePage(), loop: newRunLoop(t), diags: make(map[string]int)}
 
 	b, err := New(Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: opts},
 		Eval:     h.page.eval,
-		Schedule: newRunLoop(t).schedule,
+		Schedule: h.loop.schedule,
 		OnApp: func(method string, _ json.RawMessage) {
 			h.mu.Lock()
 			h.apps = append(h.apps, method)
@@ -369,6 +374,123 @@ func TestBridgeBatchesBursts(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("got %d of 20 app messages", got)
 		}
+	}
+}
+
+func TestChunks(t *testing.T) {
+	env := func(m string) Envelope { return Envelope{T: "app", M: json.RawMessage(`"` + m + `"`)} }
+	q := func(m string) queued { return queued{env: env(m)} }
+	y := func(m string) queued { return queued{env: env(m), yield: true} }
+	names := func(cs [][]Envelope) [][]string {
+		out := [][]string{}
+		for _, c := range cs {
+			var n []string
+			for _, e := range c {
+				n = append(n, strings.Trim(string(e.M), `"`))
+			}
+
+			out = append(out, n)
+		}
+
+		return out
+	}
+
+	for _, tc := range []struct {
+		name  string
+		batch []queued
+		want  string
+	}{
+		{"empty", nil, "[]"},
+		{"no yield", []queued{q("a"), q("b"), q("c")}, "[[a b c]]"},
+		{"trailing yield", []queued{q("a"), y("Y")}, "[[a Y]]"},
+		{"mixed", []queued{q("a"), y("Y1"), q("b"), q("c"), y("Y2"), y("Y3"), q("d")}, "[[a Y1] [b c Y2] [Y3] [d]]"},
+	} {
+		if got := fmt.Sprint(names(chunks(tc.batch))); got != tc.want {
+			t.Errorf("%s: chunks = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestBridgeYieldEndsEval checks that a yield message ends its
+// evaluateJavaScript call when one flush takes the whole burst, and that
+// the same burst without yields stays one call.
+func TestBridgeYieldEndsEval(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		yield bool
+		want  string
+	}{
+		{"yield", true, "[[a swap1] [b swap2]]"},
+		{"control", false, "[[a swap1 b swap2]]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.initialize(t)
+
+			h.page.mu.Lock()
+			before := len(h.page.batches)
+			h.page.mu.Unlock()
+
+			swap := h.b.SendApp
+			if tc.yield {
+				swap = h.b.SendAppYield
+			}
+
+			// One run-loop turn queues all four, so one flush takes them.
+			h.loop.schedule(func() {
+				for _, send := range []func() error{
+					func() error { return h.b.SendApp("a", nil) },
+					func() error { return swap("swap1", nil) },
+					func() error { return h.b.SendApp("b", nil) },
+					func() error { return swap("swap2", nil) },
+				} {
+					if err := send(); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+
+			deadline := time.After(waitTimeout)
+
+			for {
+				h.page.mu.Lock()
+				var apps [][]string
+
+				n := 0
+
+				for _, batch := range h.page.batches[before:] {
+					var m []string
+
+					for _, e := range batch {
+						if e.T == "app" {
+							var name string
+							_ = json.Unmarshal(e.M, &name)
+							m = append(m, name)
+						}
+					}
+
+					if len(m) > 0 {
+						apps = append(apps, m)
+						n += len(m)
+					}
+				}
+				h.page.mu.Unlock()
+
+				if n == 4 {
+					if got := fmt.Sprint(apps); got != tc.want {
+						t.Errorf("evaluateJavaScript calls = %s, want %s", got, tc.want)
+					}
+
+					return
+				}
+
+				select {
+				case <-h.page.notify:
+				case <-deadline:
+					t.Fatalf("got %d of 4 app messages", n)
+				}
+			}
+		})
 	}
 }
 
