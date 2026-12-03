@@ -229,8 +229,9 @@ vm-profile-locked:
 	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
 # Cross-compile every package's tests for darwin/$(VM_ARCH) and run them on the
-# test Mac, then run the appkit tests again with the objc bridge's safety
-# valve on (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
+# test Mac: the first pass uses the objc bridge's fast paths (the default),
+# then the appkit tests run again with its safety valve on
+# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 # Each binary times out after VMTEST_TIMEOUT: a hung test panics with
 # every goroutine's stack instead of running on and skewing the Mac's
 # timings for every other run.

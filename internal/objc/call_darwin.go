@@ -4,7 +4,6 @@ package objc
 
 import (
 	"os"
-	"runtime"
 	"structs"
 	"sync"
 	"unsafe"
@@ -51,31 +50,20 @@ var frames = sync.Pool{New: func() any { return new(callFrame) }}
 // purego.SyscallN or purego's reflective path instead. It is read once at
 // startup, and the tests run with it both on and off.
 //
-// BQUI_OBJC_SAFE=1 turns the valve on and BQUI_OBJC_SAFE=0 turns it off.
-// Unset, it is on for arm64 and off for amd64: the new paths have only run
-// on amd64 (the VM), and a register-mapping slip on Apple silicon could
-// hang the app at launch, since autorelease pools use send too. Make arm64
-// default to the fast paths once `go test ./internal/objc ./internal/appkit`
-// has passed there with BQUI_OBJC_SAFE=0.
+// The fast paths are the default on both architectures; make vm-test runs
+// the objc and appkit tests both ways on Apple silicon. BQUI_OBJC_SAFE=1
+// turns the valve on, as an escape hatch should a register-mapping slip
+// show up on some machine: autorelease pools use send too, so such a slip
+// could hang the app at launch. Any other value leaves the valve off.
 //
 // An app started from Finder or the Dock does not see shell variables. To
-// set the valve for it, run `launchctl setenv BQUI_OBJC_SAFE 0` (or 1) and
+// set the valve for it, run `launchctl setenv BQUI_OBJC_SAFE 1` and
 // relaunch bqui (`launchctl unsetenv BQUI_OBJC_SAFE` undoes it), or start
-// one instance with `open -n --env BQUI_OBJC_SAFE=0 bqui.app`.
-var safeSend = safeMode(os.Getenv("BQUI_OBJC_SAFE"), runtime.GOARCH)
+// one instance with `open -n --env BQUI_OBJC_SAFE=1 bqui.app`.
+var safeSend = safeMode(os.Getenv("BQUI_OBJC_SAFE"))
 
-// safeMode reports whether the valve is on for the BQUI_OBJC_SAFE value env
-// on architecture arch.
-func safeMode(env, arch string) bool {
-	switch env {
-	case "1":
-		return true
-	case "0":
-		return false
-	default:
-		return arch == "arm64"
-	}
-}
+// safeMode reports whether the valve is on for the BQUI_OBJC_SAFE value env.
+func safeMode(env string) bool { return env == "1" }
 
 // SafeMode reports whether the safety valve is on (see safeSend).
 func SafeMode() bool { return safeSend }

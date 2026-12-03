@@ -22,28 +22,36 @@ func skipInSafeMode(t *testing.T) {
 }
 
 func TestSafeModeFromEnv(t *testing.T) {
-	if want := safeMode(os.Getenv("BQUI_OBJC_SAFE"), runtime.GOARCH); safeSend != want {
+	if want := safeMode(os.Getenv("BQUI_OBJC_SAFE")); safeSend != want {
 		t.Fatalf("safeSend = %v, want %v from the environment", safeSend, want)
+	}
+}
+
+// TestSafeModeOffByDefault checks that, with BQUI_OBJC_SAFE unset, the
+// bridge uses its fast paths on every architecture.
+func TestSafeModeOffByDefault(t *testing.T) {
+	if _, set := os.LookupEnv("BQUI_OBJC_SAFE"); set {
+		t.Skip("BQUI_OBJC_SAFE is set")
+	}
+
+	if safeSend {
+		t.Fatalf("safeSend = true with BQUI_OBJC_SAFE unset on %s, want the fast paths", runtime.GOARCH)
 	}
 }
 
 func TestSafeModeDefaults(t *testing.T) {
 	cases := []struct {
-		env, arch string
-		want      bool
+		env  string
+		want bool
 	}{
-		{"", "arm64", true},
-		{"", "amd64", false},
-		{"1", "amd64", true},
-		{"1", "arm64", true},
-		{"0", "arm64", false},
-		{"0", "amd64", false},
-		{"yes", "arm64", true},
-		{"yes", "amd64", false},
+		{"", false},
+		{"0", false},
+		{"yes", false},
+		{"1", true},
 	}
 	for _, c := range cases {
-		if got := safeMode(c.env, c.arch); got != c.want {
-			t.Errorf("safeMode(%q, %q) = %v, want %v", c.env, c.arch, got, c.want)
+		if got := safeMode(c.env); got != c.want {
+			t.Errorf("safeMode(%q) = %v, want %v", c.env, got, c.want)
 		}
 	}
 }
@@ -51,7 +59,7 @@ func TestSafeModeDefaults(t *testing.T) {
 // TestSafeModeRunsTheSuite runs this package's tests again in a child
 // process with the safety valve flipped, so every parity and round-trip
 // test covers both the fast paths and the purego paths the valve falls back
-// to, whichever one the architecture uses by default.
+// to.
 func TestSafeModeRunsTheSuite(t *testing.T) {
 	if _, set := os.LookupEnv("BQUI_OBJC_SAFE"); set {
 		t.Skip("BQUI_OBJC_SAFE is set: this is the flipped run, or the caller chose a mode")
