@@ -281,7 +281,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.runPanes = newRunPanes(runPanesOptions{
-		Post: s.main, Notify: s.notify, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
+		Post: s.main, Notify: s.notify, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
 			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },

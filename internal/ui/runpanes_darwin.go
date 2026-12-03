@@ -27,6 +27,7 @@ type runPanes struct {
 type runPanesOptions struct {
 	Post    func(func())            // the window's main-thread dispatch
 	Notify  func(string)            // app messages
+	Fail    func(string, error)     // errors: what failed and why
 	Rows    rowSink                 // where inspected rows open
 	Chart   chartHost               // the chart's palette, picks and editor
 	Jobs    app.JobsBackend         // Job info
@@ -35,7 +36,7 @@ type runPanesOptions struct {
 
 func newRunPanes(o runPanesOptions) runPanes {
 	res := newResultsPane(o.Post)
-	res.Notify = o.Notify
+	res.Notify, res.Fail = o.Notify, o.Fail
 	json := newJSONPane(o.Post, o.Notify, o.Rows, res)
 	res.onStatus = json.SetRunStatus // one status text for both tabs
 

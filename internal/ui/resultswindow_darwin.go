@@ -195,7 +195,7 @@ func (w *ResultsWindow) build(title string) {
 	// the palette is the app's. Copy as Image works here as in an editor
 	// window; its messages show in the header.
 	w.panes = newRunPanes(runPanesOptions{
-		Post: w.main, Notify: w.notify, Rows: w.drawer, Jobs: w.app.opts.Jobs,
+		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs,
 		Chart: chartHost{post: w.main, app: w.app, notify: w.notify},
 	})
 	w.panes.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { w.drawer.ShowRow(f, row, i, path) }
@@ -285,6 +285,12 @@ func (w *ResultsWindow) main(fn func()) {
 
 // notify shows an app message in the header for a few seconds: a
 // results window has no status bar.
+// fail shows an error in the window's own header, which stands in for
+// the main window's banner: the main window may be showing other results.
+func (w *ResultsWindow) fail(what string, err error) {
+	w.notify("✕ " + app.ExplainFailure(what, err).Summary())
+}
+
 func (w *ResultsWindow) notify(msg string) {
 	if w.closed {
 		return
