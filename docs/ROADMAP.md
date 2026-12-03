@@ -1561,7 +1561,7 @@ A GUI review listed 18 defects. Eight chains fixed them, each planned, implement
 - **window-status** (items 5, 6, 17): a window's title is its query and its subtitle the workbook, with the edited dot. The status bar hides an empty cost segment and names service issues beside ⚠. Errors go through `Shell.fail`, which replaces the "✕ " prefix. A window whose query cannot be saved stays open with the error.
 - **empty-sidebar** (items 8, 10, 18): History says when it is loading, empty or without a match, and the inspector's Details says when there is nothing to show. A new layout's sidebar is 240 pt, scaled by `font_size`, and the Explorer and Workbooks switch is inset like the filter. Clearing the explorer filter restores the expansion from before the filter.
 - **editor-sync** (item 3b): the page reports edits as deltas checked by a checksum, and Go asks for the whole text again on a mismatch; a quick switch sends the whole text. The page keeps a focus that moved during a switch.
-- **At the merge:** closing the last window saves its query first, keeping the window when the save fails, and then asks about Settings. Text typed just before that close reaches the file through the quit path (`TestLastWindowKeepsLateTyping`).
+- **At the merge:** closing the last window saves its query first, keeping the window when the save fails, and then asks about Settings. Text typed just before that close reaches the file through the quit path (`TestLastWindowKeepsLateTyping`). The first full smoke showed that the editor sometimes took the focus back after a ⌘1 to ⌘9 slot key, because the page trusted `document.hasFocus()`, which WebKit updates late. The page now asks Go (`wantFocus`), and Go answers only while the web view is still the key window's first responder (`TestEditorFocusRequestKeepsOtherView`).
 
 **Decisions to confirm**
 - Status wording "3.2 slot-s · <$0.01", and Export as a toolbar-style glyph and title rather than a recessed bezel.
@@ -1572,7 +1572,7 @@ A GUI review listed 18 defects. Eight chains fixed them, each planned, implement
 - Caps of 5,000 entries per folder, 20,000 in the tree and 16 cached listings; the slots refresh on activation rather than with a file watcher; a cap note's menu still offers Rename… and Move to Trash….
 - Title is the query and subtitle the workbook; library queries show only the edited dot; the cost segment hides without an estimate.
 - A 240 pt default sidebar, and the switch at the leading inset rather than full width.
-- The editor's focus request waits up to 1.5 s for the window to become key, and is skipped when the user selected text outside Monaco.
+- The editor's focus request waits for Go to confirm that the web view is still the first responder, lapses after 1.5 s, and is skipped when the user selected text outside Monaco.
 
 **Measurements owed** (none is claimed; each needs a quiet Mini)
 - perf-bridge AB1, safe mode on against off: `GATE_WAIT=1200 ab.sh ab1 idle,query,scroll-seq,scroll-random,autofit,copy,json,query-storage,scroll-random-storage,explorer,explorer-filter,editor,editor-typical,editor-burst 5 safe1:bqui-ab1:BQUI_OBJC_SAFE=1 safe0:bqui-ab1:BQUI_OBJC_SAFE=0`. The scripts (`ab.sh`, `gate.py`) are in the coordinator's scratch folder `perf-bridge/`. The first try stopped after 25 minutes because one P-core stayed busy.
@@ -1589,6 +1589,8 @@ A GUI review listed 18 defects. Eight chains fixed them, each planned, implement
 - Image copy, a refused copy and a failed column-style load still report through `Notify` as information, not as errors (window-status m5).
 - File ▸ Open and Go to Definition have no focus check in the smoke.
 - The Workbooks tree rereads on every activation; its cost is unmeasured (see above).
+- The darwin test `TestEditorFocusRequestKeepsOtherView` has no negative control, and it may skip on the Mini when the test process gets no key window; `make vm-test` runs without `-v`, so a skip does not show.
+- The negative control of `TestLastWindowKeepsLateTyping` is owed: run `~/.cache/bqui-wt/polish-integrate-scratch.DJWEfh/ui-arm64-negctl.test -test.run TestLastWindowKeepsLateTyping` on the Mini under the VM lock. It must fail.
 
 ### GUI state restore (2026-11-27)
 
