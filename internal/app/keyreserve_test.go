@@ -91,6 +91,7 @@ var allowedReserved = map[string]string{
 	"cmd+i":           "Insert Reference; Trigger Suggest stays on ⌃Space",
 	"cmd+enter":       "Run, the usual SQL editor key",
 	"cmd+shift+enter": "Run Statement at Cursor",
+	"f12":             "Go to Definition runs Monaco's own action",
 }
 
 // TestDefaultKeysAvoidReserved keeps bqui's defaults off the keys of

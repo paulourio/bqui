@@ -73,7 +73,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.compose` | Query > Compose… | ⇧⌘I |
 | `bqui.format` | Query > Format | ⇧⌘F |
 | `bqui.fixAll` | Query > Fix All Lint Problems | none |
-| `bqui.goToDefinition` | Query > Go to Definition | none |
+| `bqui.goToDefinition` | Query > Go to Definition | F12 |
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
 
@@ -118,7 +118,14 @@ Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry 
 
 A command outside `bqui.*`, such as `editor.action.transformToUppercase` or `actions.find`, goes to Monaco through `addKeybindingRules`. It applies only while the editor has focus. Its key must have a Monaco key code: letters, digits, the named keys and the unshifted punctuation keys `; = , - . / `` ` `` [ \ ] '`. A shifted character such as `>` is skipped with a warning; write `shift+.` instead.
 
-In the editor, bqui's defaults take two keys from Monaco: ⌘. (Quick Fix, still on the light bulb and the context menu) and ⌘I (Trigger Suggest, still on ⌃Space). A `-bqui.stop` or `-bqui.insertReference` entry for that key gives it back.
+In the editor, bqui's defaults take these keys from Monaco:
+
+- ⌘. (Quick Fix, still on the light bulb and the context menu) for Stop.
+- ⌘I (Trigger Suggest, still on ⌃Space) for Insert Reference.
+- ⌘↩ and ⇧⌘↩ (Insert Line Below and Above) for Run and Run Statement at Cursor.
+- F12 for Go to Definition, which runs Monaco's own Go to Definition, so the editor keeps the action. Outside the editor the item is disabled and F12 beeps.
+
+An entry that removes a default gives its key back to Monaco, for example `{"key": "f12", "command": "-bqui.goToDefinition"}`. On a Mac keyboard F12 needs fn unless "Use F1, F2, etc. keys as standard function keys" is on in System Settings ▸ Keyboard.
 
 ## Limits
 
