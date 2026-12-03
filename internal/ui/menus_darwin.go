@@ -27,18 +27,18 @@ func (s *Shell) viewMenu() appkit.Menu {
 			{Title: "Workbooks", Symbol: "books.vertical", ID: "bqui.showWorkbooks", Run: func() { s.ShowSidebarTab(SidebarWorkbooks) }},
 		}}},
 		{Title: "Bottom Pane", Symbol: "rectangle.bottomhalf.inset.filled", Submenu: &appkit.Menu{Title: "Bottom Pane", Items: []appkit.MenuItem{
-			s.bottomTabItem("Results", "tablecells", "bqui.showResults", TabResults),
-			s.bottomTabItem("JSON", "curlybraces", "bqui.showJSON", TabJSON),
-			s.bottomTabItem("Chart", "chart.bar", "bqui.showChart", TabChart),
-			s.bottomTabItem("Execution Details", "list.bullet.indent", "bqui.showExecutionDetails", TabPlan),
-			s.bottomTabItem("Execution Graph", "point.3.connected.trianglepath.dotted", "bqui.showExecutionGraph", TabGraph),
-			s.bottomTabItem("Job Info", "info.circle", "bqui.showJobInfo", TabJob),
-			s.bottomTabItem("History", "clock.arrow.circlepath", "bqui.showHistory", TabHistory),
+			s.bottomTabItem(appkit.MenuItem{Title: "Results", Symbol: "tablecells", ID: "bqui.showResults"}, TabResults),
+			s.bottomTabItem(appkit.MenuItem{Title: "JSON", Symbol: "curlybraces", ID: "bqui.showJSON"}, TabJSON),
+			s.bottomTabItem(appkit.MenuItem{Title: "Chart", Symbol: "chart.bar", ID: "bqui.showChart"}, TabChart),
+			s.bottomTabItem(appkit.MenuItem{Title: "Execution Details", Symbol: "list.bullet.indent", ID: "bqui.showExecutionDetails"}, TabPlan),
+			s.bottomTabItem(appkit.MenuItem{Title: "Execution Graph", Symbol: "point.3.connected.trianglepath.dotted", ID: "bqui.showExecutionGraph"}, TabGraph),
+			s.bottomTabItem(appkit.MenuItem{Title: "Job Info", Symbol: "info.circle", ID: "bqui.showJobInfo"}, TabJob),
+			s.bottomTabItem(appkit.MenuItem{Title: "History", Symbol: "clock.arrow.circlepath", ID: "bqui.showHistory"}, TabHistory),
 		}}},
 		{Title: "Inspector", Symbol: "sidebar.right", Submenu: &appkit.Menu{Title: "Inspector", Items: []appkit.MenuItem{
-			s.inspectorTabItem("Schema", "list.bullet.rectangle", "bqui.inspectorSchema", segSchema),
-			s.inspectorTabItem("Details", "info.circle", "bqui.inspectorDetails", segDetails),
-			s.inspectorTabItem("Preview", "eye", "bqui.inspectorPreview", segPreview),
+			s.inspectorTabItem(appkit.MenuItem{Title: "Schema", Symbol: "list.bullet.rectangle", ID: "bqui.inspectorSchema"}, segSchema),
+			s.inspectorTabItem(appkit.MenuItem{Title: "Details", Symbol: "info.circle", ID: "bqui.inspectorDetails"}, segDetails),
+			s.inspectorTabItem(appkit.MenuItem{Title: "Preview", Symbol: "eye", ID: "bqui.inspectorPreview"}, segPreview),
 		}}},
 		{},
 		{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},
@@ -68,13 +68,14 @@ func (s *Shell) ShowSidebarTab(i int) {
 // (smoke checks).
 func (s *Shell) SidebarTab() int { return s.sideTabs.Selected() }
 
-// bottomTabItem is the View ▸ Bottom Pane item of tab i.
-func (s *Shell) bottomTabItem(title, symbol, id string, i int) appkit.MenuItem {
-	return appkit.MenuItem{
-		Title: title, Symbol: symbol, ID: id,
-		Run:     func() { s.ShowBottomTab(i) },
-		Enabled: func() bool { return s.tabEnabled(i) },
-	}
+// bottomTabItem makes it the View ▸ Bottom Pane item of tab i. The
+// caller passes the title, symbol and ID as a literal, where the symbol
+// test finds the symbol name.
+func (s *Shell) bottomTabItem(it appkit.MenuItem, i int) appkit.MenuItem {
+	it.Run = func() { s.ShowBottomTab(i) }
+	it.Enabled = func() bool { return s.tabEnabled(i) }
+
+	return it
 }
 
 // ShowBottomTab shows the editor and results and switches the bottom
@@ -91,13 +92,13 @@ func (s *Shell) ShowBottomTab(i int) {
 	s.SelectTab(i)
 }
 
-// inspectorTabItem is the View ▸ Inspector item of tab i.
-func (s *Shell) inspectorTabItem(title, symbol, id string, i int) appkit.MenuItem {
-	return appkit.MenuItem{
-		Title: title, Symbol: symbol, ID: id,
-		Run:     func() { s.ShowInspectorTab(i) },
-		Enabled: func() bool { return s.Inspector.TabEnabled(i) },
-	}
+// inspectorTabItem makes it the View ▸ Inspector item of tab i, as
+// bottomTabItem does.
+func (s *Shell) inspectorTabItem(it appkit.MenuItem, i int) appkit.MenuItem {
+	it.Run = func() { s.ShowInspectorTab(i) }
+	it.Enabled = func() bool { return s.Inspector.TabEnabled(i) }
+
+	return it
 }
 
 // ShowInspectorTab shows the inspector and switches it to tab i, as a
