@@ -204,6 +204,10 @@ var (
 		[]string{"NSTableViewDataSource", "NSTableViewDelegate", "NSMenuDelegate"}, tableMethods)
 	gridTableClass = objc.LazyClass("BQUIGridTableView", "NSTableView", nil, func() []objc.Method {
 		return []objc.Method{
+			// NSTableView refuses the focus while it has no columns, as a
+			// results grid has from a run's start until its rows arrive; a
+			// run focuses its grid then (Shell.focusAfterRun).
+			{Sel: "acceptsFirstResponder", Fn: func(objc.ID, objc.SEL) bool { return true }},
 			{Sel: "copy:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 				if t, ok := tableByView.Get(self); ok && t.opts.CopyAction != nil {
 					t.opts.CopyAction()
