@@ -114,6 +114,24 @@ func (p *InspectorPane) TabEnabled(i int) bool {
 	return p.seg != nil && !objc.Send[bool](p.seg.View, "isHidden") && p.seg.Enabled(i)
 }
 
+// The inspector's Query button tooltips: as usual, and on a job's
+// read-only SQL, where a plain click opens a new query too.
+const (
+	queryTip         = "Query in Current Query (⌘-click: Query in New Query)"
+	queryTipReadOnly = "Query in New Query (the job's SQL is read-only)"
+)
+
+// updateQueryTip makes the inspector's Query tooltip say what a click
+// does in the open document.
+func (s *Shell) updateQueryTip() {
+	tip := queryTip
+	if !s.queryInCurrentEnabled() {
+		tip = queryTipReadOnly
+	}
+
+	appkit.SetToolTip(s.Inspector.queryButton, tip)
+}
+
 // queryInCurrentEnabled enables a table's Query in Current Query: it
 // appends to the document, which a job's read-only SQL must not take.
 func (s *Shell) queryInCurrentEnabled() bool { return !s.readOnly }
