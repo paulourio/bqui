@@ -27,6 +27,10 @@ const (
 	// resultsWindowCycles is how many times the cycles flow opens and
 	// closes a copy of one run.
 	resultsWindowCycles = 20
+	// copyFormattedValue copies a cell in its column's format, here
+	// copyFormat on order_id (the first value, 1, reads 100%).
+	copyFormattedValue = "Copy Formatted Value"
+	copyFormat         = "Percentage"
 )
 
 type resultsWindowResult struct {
@@ -94,6 +98,9 @@ type resultsWindowResult struct {
 	// Excel item.
 	Copies   map[string]string
 	NoExport bool
+	// FormatSet and FormatReset: order_id got copyFormat for Copy
+	// Formatted Value, and lost it after.
+	FormatSet, FormatReset bool
 
 	Parked resultsParkedResult
 
@@ -285,7 +292,9 @@ func resultsWindowImage(s *ui.Shell, dir string, w *ui.ResultsWindow, r *results
 }
 
 // copyItems are the copy's Results and JSON menu items that copy, with
-// the row and column they are run on.
+// the row and column they are run on. Copy as Image puts a PNG on the
+// pasteboard; Copy Formatted Value needs a column format, which the
+// flow sets on order_id (c0) while it copies.
 var copyItems = []struct {
 	json         bool
 	title, colum string
@@ -297,6 +306,8 @@ var copyItems = []struct {
 	{false, "Copy All", ""},
 	{false, "Copy All as NDJSON", ""},
 	{false, "Copy Cell Value", "c0"},
+	{false, copyFormattedValue, "c0"},
+	{false, copyTableImage, ""},
 	{true, "Copy Row as JSON", ""},
 	{true, "Copy Row as Indented JSON", ""},
 	{true, "Copy All as NDJSON", ""},
@@ -318,7 +329,10 @@ func resultsWindowCopies(w *ui.ResultsWindow, r *resultsWindowResult) {
 
 		w.SelectTab(ui.TabResults)
 		w.Results().Table.SelectRows(0, 1)
+		r.FormatSet = w.Results().RunHeaderMenuItem(0, "Format", copyFormat)
 	})
+
+	defer onMain(func() { r.FormatReset = w.Results().RunHeaderMenuItem(0, "Reset Column") })
 
 	for _, it := range copyItems {
 		key := it.title
@@ -340,14 +354,39 @@ func resultsWindowCopies(w *ui.ResultsWindow, r *resultsWindowResult) {
 
 		waitMain(loadTimeout, func() bool { return !w.Results().CopyBusy() })
 
-		onMain(func() {
-			if got := appkit.PasteboardString(); ran && got != copyMarker {
-				r.Copies[key] = got
-			} else {
-				r.Copies[key] = ""
-			}
-		})
+		r.Copies[key] = pastedCopy(ran, it.title == copyTableImage)
 	}
+}
+
+// pastedCopy is what a Copy item put on the pasteboard over the marker
+// ("" when it did not run or left the marker): its text, or for an image
+// the PNG's size, waited for.
+func pastedCopy(ran, image bool) string {
+	if !ran {
+		return ""
+	}
+
+	var got string
+
+	if image {
+		waitMain(loadTimeout, func() bool {
+			if png := appkit.PasteboardData("public.png"); len(png) > 0 {
+				got = fmt.Sprintf("%d bytes of PNG", len(png))
+			}
+
+			return got != ""
+		})
+
+		return got
+	}
+
+	onMain(func() {
+		if s := appkit.PasteboardString(); s != copyMarker {
+			got = s
+		}
+	})
+
+	return got
 }
 
 // resultsWindowParked runs P in a query of a new workbook, opens P's copy,
@@ -872,9 +911,12 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 		}
 	}
 
-	rep.check("results-window-copies", len(r.Copies) == len(copyItems) && len(missing) == 0 && r.NoExport,
-		"every Copy item of the copy replaced the marker on the pasteboard; not: %q; no Export or Open in Excel %v",
-		missing, r.NoExport)
+	formatted := r.Copies[copyFormattedValue]
+	rep.check("results-window-copies", len(r.Copies) == len(copyItems) && len(missing) == 0 && r.NoExport &&
+		r.FormatSet && r.FormatReset && formatted == "100%",
+		"every Copy item of the copy replaced the marker on the pasteboard; not: %q; no Export or Open in Excel %v; "+
+			"order_id as %s %v (reset after %v), Copy Formatted Value %q, Copy as Image %q",
+		missing, r.NoExport, copyFormat, r.FormatSet, r.FormatReset, formatted, r.Copies[copyTableImage])
 
 	pk := r.Parked
 	rep.check("results-window-parked", pk.Err == "" && pk.Parked && pk.OwnersParked == 2 && pk.Refocused &&
