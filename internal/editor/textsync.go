@@ -84,11 +84,15 @@ type changeParams struct {
 }
 
 // syncParams is a report's text: the whole Text, or the Edits from model
-// version Base that leave Len UTF-16 units whose TextSum is Sum.
+// version Base that leave Len UTF-16 units whose TextSum is Sum. Late
+// marks the whole text of a document the page no longer shows, sent to
+// answer a resync for it: it goes on to the workspace but does not
+// replace the mirror, which follows the shown document.
 type syncParams struct {
 	Epoch   int64      `json:"epoch"`
 	Version int64      `json:"version"`
 	Text    *string    `json:"text"`
+	Late    bool       `json:"late"`
 	Base    *int64     `json:"base"`
 	Len     *int       `json:"len"`
 	Sum     *uint32    `json:"sum"`
@@ -162,7 +166,10 @@ func (m *TextMirror) Receive(params json.RawMessage) (ChangeReport, error) {
 	case err != nil:
 		err = fmt.Errorf("%w: %w", errDecode, err)
 	case s.Text != nil:
-		m.full(p.Doc, s.Epoch, s.Version, *s.Text)
+		if !s.Late {
+			m.full(p.Doc, s.Epoch, s.Version, *s.Text)
+		}
+
 		r.Text, r.Full = s.Text, true
 
 		return r, nil

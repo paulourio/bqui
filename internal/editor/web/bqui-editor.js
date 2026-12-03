@@ -35,6 +35,10 @@
   // bytes (up to three per unit) against its own budget, so on non-ASCII
   // text it may still refuse a report and resync (editor.deltaWorkFloor).
   var MAX_PENDING_WORK = 32 << 20;
+  // How recent a delta must be for a switch to keep the left document's
+  // text (keepOutgoing), and how long that text is kept.
+  var OUTGOING_DELTA_MS = 2000;
+  var OUTGOING_KEEP_MS = 5000;
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
   var RUN_MARKER_OWNER = 'bqui-run';
@@ -150,7 +154,8 @@
   // they came from. flushReports sends pending reports at once.
   var state = {
     editor: null, mode: 'system', pendingObjects: {}, nextObject: 1, pendingClips: {}, nextClip: 1,
-    doc: '', flushReports: function () {}, textSent: function () {}, resendText: function () {}, reportChange: null,
+    doc: '', flushReports: function () {}, textSent: function () {}, resendText: function () {},
+    keepOutgoing: function () {}, resendOutgoing: function () { return false; }, reportChange: null,
   };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
@@ -496,6 +501,7 @@
         // text is reported, so an unreviewed change is never saved.
         if (state.compose && p.doc !== undefined) state.compose.leaving(p.doc);
         state.flushReports(true);
+        if (p.doc !== undefined && p.doc !== state.doc) state.keepOutgoing();
         clearRunMark(true);
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
@@ -526,10 +532,12 @@
         break;
       case 'resendText':
         // p: { doc }. Go's copy of the text is out of step: send the whole
-        // text of the shown document, then answer resent, also when doc
-        // is no longer shown (its edits are then lost to Go).
-        if (p.doc === state.doc) state.resendText();
-        app('resent', { doc: p.doc, ok: p.doc === state.doc });
+        // text of the shown document, or the text kept for the document
+        // just left (a delta for it may have failed in Go after the
+        // switch), then answer resent; ok is false when neither is there,
+        // and that document's last edits are then lost to Go.
+        var resentOK = p.doc === state.doc ? (state.resendText(), true) : state.resendOutgoing(p.doc);
+        app('resent', { doc: p.doc, ok: resentOK });
         break;
       case 'setTheme':
         // p: { light, dark: IStandaloneThemeData, mode: system|light|dark,
@@ -1466,6 +1474,7 @@
             epoch: syncEpoch, base: sentVersion, version: v, len: cur.getValueLength(), sum: sum, edits: pending,
           };
           stats.changeDelta++;
+          lastDeltaAt = performance.now();
         }
         sentVersion = v;
         pending = [];
@@ -1511,6 +1520,36 @@
       wantFull();
       sentVersion = -1;
       sendChange();
+    };
+
+    // A delta posted just before a switch may still be on its way to Go,
+    // and if it does not apply there, Go asks for the whole text of a
+    // document the page no longer shows. keepOutgoing keeps that text
+    // (one document, the one just left, only when a delta went out within
+    // OUTGOING_DELTA_MS) for OUTGOING_KEEP_MS or until it is asked for;
+    // resendOutgoing answers with it as a late full report, which Go
+    // passes on to the left query without replacing its copy of the
+    // shown one.
+    var lastDeltaAt = 0, outgoing = null, outgoingTimer = null;
+    function dropOutgoing() {
+      outgoing = null;
+      if (outgoingTimer) { clearTimeout(outgoingTimer); outgoingTimer = null; }
+    }
+    state.keepOutgoing = function () {
+      dropOutgoing();
+      if (!lastDeltaAt || performance.now() - lastDeltaAt > OUTGOING_DELTA_MS) return;
+      outgoing = { doc: state.doc, epoch: syncEpoch, version: sentVersion, text: ed.getModel().getValue() };
+      outgoingTimer = setTimeout(dropOutgoing, OUTGOING_KEEP_MS);
+    };
+    state.resendOutgoing = function (doc) {
+      if (!outgoing || outgoing.doc !== doc) return false;
+      app('changed', {
+        doc: doc, line: 0, character: 0,
+        sync: { epoch: outgoing.epoch, version: outgoing.version, text: outgoing.text, late: true },
+      });
+      stats.changeFull++;
+      dropOutgoing();
+      return true;
     };
 
     // Report the view state (cursor, selections, scroll, folds) for the

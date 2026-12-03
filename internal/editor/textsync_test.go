@@ -480,6 +480,29 @@ func TestTextMirrorForget(t *testing.T) {
 	mustResync(t, &m, deltaMsg(t, "q1", 1, 1, 2, "xy", edit{1, 0, "y"}), errNotSynced)
 }
 
+// TestTextMirrorLateFull: the page answers a resync for a document it no
+// longer shows with that document's last text, marked late. The text
+// goes on, as a full report, but the mirror keeps following the shown
+// document.
+func TestTextMirrorLateFull(t *testing.T) {
+	var m TextMirror
+
+	mustText(t, &m, fullMsg(t, "b", 2, 1, "SELECT b"), "SELECT b")
+
+	late := mustJSON(t, map[string]any{
+		"doc": "a", "line": 0, "character": 0,
+		"sync": map[string]any{"epoch": 1, "version": 7, "text": "SELECT a -- typed", "late": true},
+	})
+
+	r := mustText(t, &m, late, "SELECT a -- typed")
+	if !r.Full || r.Doc != "a" {
+		t.Fatalf("late report %+v: want a full report for a", r)
+	}
+
+	// b's deltas still apply.
+	mustText(t, &m, deltaMsg(t, "b", 2, 1, 2, "SELECT b;", edit{8, 0, ";"}), "SELECT b;")
+}
+
 // TestTextMirrorMalformed: a report whose envelope does not decode
 // returns only an error, but leaves the mirror out of step, so the next
 // delta resyncs instead of building on a text that missed that report.

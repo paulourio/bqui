@@ -27,6 +27,10 @@ const (
 	// editorSyncSaveWait is how long ⌘S may take to write the typed text:
 	// well under the autosave delay, which would write it anyway.
 	editorSyncSaveWait = time.Second
+	editorSyncInFlight = "-- typed out of step, its delta in flight at the switch"
+	// editorSyncDebounceWait holds the main thread past the page's 300 ms
+	// report debounce, so the page posts the delta before Go reads it.
+	editorSyncDebounceWait = 500 * time.Millisecond
 )
 
 // editorSyncResult captures Go's copy of the text (TextMirror) against
@@ -53,7 +57,11 @@ type editorSyncResult struct {
 	// typed text within editorSyncSaveWait; SaveFile is the file then.
 	SaveHeld bool
 	SaveFile string
-	Late     bool
+	// InFlight: a delta Go reads only after the switch, out of step,
+	// still reached the left query's file; InFlightFile is that file.
+	InFlight     bool
+	InFlightFile string
+	Late         bool
 
 	Err string
 }
@@ -169,8 +177,51 @@ func editorSyncFlow(s *ui.Shell) editorSyncResult {
 	// still reach the left query, which the page no longer shows.
 	r.LateForget, r.LateForgetFile = editorSyncLateEdit(s, &r, b, a, editorSyncLateForget, true)
 	r.SaveHeld, r.SaveFile = editorSyncSaveOutOfStep(s, &r, a)
+	r.InFlight, r.InFlightFile = editorSyncDeltaInFlight(s, &r, a, b)
 
 	return r
+}
+
+// editorSyncDeltaInFlight drops Go's copy of from's text (open) and
+// types; then, in one main-thread turn, waits past the page's debounce
+// (the page posts the delta, which Go cannot read yet) and switches to
+// to. Go reads the delta after the switch, it does not apply, and Go asks
+// for from's text, which the page no longer shows: the page answers with
+// the text it kept, and from's file must hold the typed text.
+func editorSyncDeltaInFlight(s *ui.Shell, r *editorSyncResult, from, to store.Query) (bool, string) {
+	const start = "SELECT 3\n"
+
+	onMain(func() { s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(start) })
+
+	if !waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == start }) {
+		r.Err = "delta in flight: the new text was not reported"
+
+		return false, ""
+	}
+
+	onMain(s.Editor.ForgetMirror)
+
+	if _, err := s.Editor.ProbeSync("type", editorSyncInFlight, loadTimeout); err != nil {
+		r.Err = "delta in flight: " + err.Error()
+
+		return false, ""
+	}
+
+	onMain(func() {
+		time.Sleep(editorSyncDebounceWait)
+		s.OpenLibraryQuery(to.Path)
+	})
+
+	var file string
+
+	ok := waitMain(loadTimeout, func() bool {
+		_, body, err := store.ReadQuery(from.Path)
+		file = body
+
+		return err == nil && strings.Contains(body, editorSyncInFlight)
+	})
+
+	return ok, file
 }
 
 // editorSyncSaveOutOfStep drops Go's copy of q's text (open), types and
@@ -271,20 +322,26 @@ func editorSyncChecks(rep *Report, r editorSyncResult) {
 		"after ForgetMirror and a keystroke: %d resyncs, texts match %v; want 1 and a match", r.AfterForget, r.ForgetMatch)
 	rep.check("editor-sync-late-edit", r.Late,
 		"a switch 50 ms after typing: the left query's file holds %q; want it to contain %q",
-		tail(r.LateFile, 80), editorSyncLate)
+		tail(r.LateFile), editorSyncLate)
 	rep.check("editor-sync-late-edit-resync", r.LateForget,
 		"Go's copy out of step, a switch 50 ms after typing: the left query's file holds %q; want it to contain %q",
-		tail(r.LateForgetFile, 80), editorSyncLateForget)
+		tail(r.LateForgetFile), editorSyncLateForget)
 	rep.check("editor-sync-save-resync", r.SaveHeld,
 		"Go's copy out of step, ⌘S right after typing: within %v the file holds %q; want it to contain %q",
-		editorSyncSaveWait, tail(r.SaveFile, 80), editorSyncSaved)
+		editorSyncSaveWait, tail(r.SaveFile), editorSyncSaved)
+	rep.check("editor-sync-in-flight-resync", r.InFlight,
+		"a delta Go read after the switch did not apply: the left query's file holds %q; want it to contain %q",
+		tail(r.InFlightFile), editorSyncInFlight)
 }
 
-// tail returns the last n bytes of s.
-func tail(s string, n int) string {
-	if len(s) <= n {
+// tailBytes is how much of a file a check shows.
+const tailBytes = 80
+
+// tail returns the last tailBytes bytes of s.
+func tail(s string) string {
+	if len(s) <= tailBytes {
 		return s
 	}
 
-	return "…" + s[len(s)-n:]
+	return "…" + s[len(s)-tailBytes:]
 }
