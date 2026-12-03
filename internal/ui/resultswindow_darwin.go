@@ -283,14 +283,14 @@ func (w *ResultsWindow) main(fn func()) {
 	})
 }
 
-// notify shows an app message in the header for a few seconds: a
-// results window has no status bar.
 // fail shows an error in the window's own header, which stands in for
 // the main window's banner: the main window may be showing other results.
 func (w *ResultsWindow) fail(what string, err error) {
 	w.notify("✕ " + app.ExplainFailure(what, err).Summary())
 }
 
+// notify shows an app message in the header for a few seconds: a
+// results window has no status bar.
 func (w *ResultsWindow) notify(msg string) {
 	if w.closed {
 		return
