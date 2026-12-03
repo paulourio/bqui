@@ -42,7 +42,7 @@ export CGO_ENABLED := 0
 PUREGO_DIR := $(DIST)/puregomod
 PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test test-build puregomod clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-locked test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -205,13 +205,17 @@ vm-restore-locked:
 # explorer-filter, editor, editor-typical, editor-burst, compose, settings-open,
 # settings-closed, churn,
 # idle-after. Grid phases read the rows their query phase loads.
+# VM_PROFILE_ENV sets environment variables for the app, for example
+# VM_PROFILE_ENV=BQUI_OBJC_SAFE=1 to profile the objc bridge's safe paths.
 PROFILE_ONLY ?=
+VM_PROFILE_ENV ?=
 vm-profile: vm-deploy
 	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
 	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
 	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+		$(foreach e,$(VM_PROFILE_ENV),--env $(e)) \
 		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
 		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
@@ -225,11 +229,14 @@ vm-profile-locked:
 	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
 # Cross-compile every package's tests for darwin/$(VM_ARCH) and run them on the
-# test Mac, then run the appkit tests again with the objc bridge's safety
-# valve on (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
+# test Mac: the first pass uses the objc bridge's fast paths (the default),
+# then the appkit tests run again with its safety valve on
+# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
 # Each binary times out after VMTEST_TIMEOUT: a hung test panics with
 # every goroutine's stack instead of running on and skewing the Mac's
-# timings for every other run.
+# timings for every other run. The tests run while vm-test holds the lock
+# of the Mini and of every VM_SLOTS guest on it, so they do not load the
+# Mac during another worktree's smoke or measurement.
 VMTEST := $(DIST)/vmtest
 VMTEST_TIMEOUT ?= 10m
 vm-test: puregomod
@@ -238,6 +245,9 @@ vm-test: puregomod
 	for p in $$(GOOS=darwin go list ./...); do \
 		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-test-locked
+
+vm-test-locked:
 	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
 	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 -test.timeout $(VMTEST_TIMEOUT) || rc=1; done; \

@@ -243,6 +243,8 @@ func main() {
 // the func that closes the log.
 func startLogging(smokeRun, verbose, fake bool) func() {
 	if smokeRun {
+		logBridgeMode(slog.Default())
+
 		return func() {}
 	}
 
@@ -256,9 +258,23 @@ func startLogging(smokeRun, verbose, fake bool) func() {
 	}
 
 	slog.Default().Info("bqui", "version", version, "fake", fake, "verbose", verbose)
+	logBridgeMode(slog.Default())
 	ui.WatchStalls(slog.Default(), startVerbose(verbose, dir))
 
 	return closeLogs
+}
+
+// logBridgeMode logs once at launch when the objc bridge's safety valve is
+// on, or when BQUI_OBJC_SAFE holds a value the valve ignores, so a report
+// of a hang at launch shows which paths ran.
+func logBridgeMode(log *slog.Logger) {
+	if w := objc.SafeModeWarning(); w != "" {
+		log.Warn(w)
+	}
+
+	if objc.SafeMode() {
+		log.Info("objc safety valve on (BQUI_OBJC_SAFE=1): the bridge's fast paths are off")
+	}
 }
 
 func logLevel(verbose bool) slog.Level {
