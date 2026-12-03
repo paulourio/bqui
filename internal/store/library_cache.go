@@ -1,5 +1,11 @@
 package store
 
+import (
+	"os"
+	"path/filepath"
+	"time"
+)
+
 // maxCachedListings is the most workbook listings a Library keeps for
 // CachedQueries; the least recently used goes first.
 const maxCachedListings = 16
@@ -8,7 +14,8 @@ const maxCachedListings = 16
 type listing struct {
 	queries   []Query
 	truncated bool
-	used      uint64 // cache.tick when last returned
+	modified  time.Time // the folder's, taken before the read
+	used      uint64    // cache.tick when last returned
 }
 
 // listingCache holds the CachedQueries listings of a Library. The zero
@@ -20,23 +27,33 @@ type listingCache struct {
 }
 
 // CachedQueries is Queries served from memory: a workbook's folder is read
-// once, then again only after Invalidate. A failed read is not kept, so a
+// once, then again when its modification time moves or after Invalidate.
+// A hit costs one stat of the folder. A failed read is not kept, so a
 // passing error (too many open files, a network volume waking up) lasts
 // one call. The slice is shared between callers, who must not modify it.
 //
-// The Library's own writes invalidate the cache; writes it cannot see
-// (another program, a file the app trashes or saves elsewhere) need a call
-// to Invalidate.
+// The modification time catches adds, removes and renames by any program,
+// but some file systems keep it to the second or coarser, so the
+// Library's own writes also invalidate the cache, and callers that write
+// to the library by other means should call Invalidate.
 func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
+	// Before the read: a write between this stat and the read leaves an
+	// older time with the listing, which the next call then rereads.
+	info, statErr := os.Stat(filepath.Join(l.Root, workbook))
+
 	l.mu.Lock()
 	c := &l.cache
 	c.tick++
 
 	if e, ok := c.listings[workbook]; ok {
-		e.used = c.tick
-		l.mu.Unlock()
+		if statErr == nil && info.ModTime().Equal(e.modified) {
+			e.used = c.tick
+			l.mu.Unlock()
 
-		return e.queries, e.truncated, nil
+			return e.queries, e.truncated, nil
+		}
+
+		delete(c.listings, workbook)
 	}
 
 	gen := c.gen
@@ -51,7 +68,8 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 	defer l.mu.Unlock()
 
 	// A concurrent Invalidate wins: the listing may predate its write.
-	if c.gen != gen {
+	// Without a folder time there is nothing to check a hit against.
+	if c.gen != gen || statErr != nil {
 		return qs, truncated, nil
 	}
 
@@ -64,7 +82,7 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 	}
 
 	c.tick++
-	c.listings[workbook] = &listing{queries: qs, truncated: truncated, used: c.tick}
+	c.listings[workbook] = &listing{queries: qs, truncated: truncated, modified: info.ModTime(), used: c.tick}
 
 	return qs, truncated, nil
 }

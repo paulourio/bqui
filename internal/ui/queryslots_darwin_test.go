@@ -198,18 +198,59 @@ func TestQuerySlotKeys(t *testing.T) {
 	enabled(2)
 	expect("⌘2 after a query was added on disk", tree, "2", second.Path, true)
 
-	// A file another program writes is not read by menu validation (the
-	// listing is cached) until bqui comes back to the front.
-	third := filepath.Join(other.Path, "third.sql")
-	if err := os.WriteFile(third, []byte("SELECT 3\n"), 0o600); err != nil {
+	// keepModTime runs fn, then puts the workbook folder's time back: a
+	// change the folder time does not show (a coarse clock).
+	keepModTime := func(fn func()) {
+		t.Helper()
+
+		info, err := os.Stat(other.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fn()
+
+		if err := os.Chtimes(other.Path, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write := func(name string) string {
+		t.Helper()
+
+		path := filepath.Join(other.Path, name+".sql")
+		if err := os.WriteFile(path, []byte("SELECT 3\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return path
+	}
+
+	// A file another program writes moves the folder time: the next
+	// validation reads the folder again.
+	write("third")
+
+	later := time.Now().Add(3 * time.Second)
+
+	if err := os.Chtimes(other.Path, later, later); err != nil {
 		t.Fatal(err)
 	}
 
-	enabled(2)
-	onMain(t, s.DidBecomeActive)
 	enabled(3)
 
-	// Move to Trash does not go through the Library; the slot goes anyway.
-	onMain(t, func() { s.TrashQuery(store.Query{Name: "third", Path: third, Workbook: other.Name}) })
-	enabled(2)
+	// One the folder time misses is not read by menu validation (the
+	// listing is cached) until bqui comes back to the front.
+	var fourth string
+
+	keepModTime(func() { fourth = write("fourth") })
+	enabled(3)
+	onMain(t, s.DidBecomeActive)
+	enabled(4)
+
+	// Move to Trash does not go through the Library; the slot goes anyway,
+	// whatever the folder time says.
+	keepModTime(func() {
+		onMain(t, func() { s.TrashQuery(store.Query{Name: "fourth", Path: fourth, Workbook: other.Name}) })
+	})
+	enabled(3)
 }

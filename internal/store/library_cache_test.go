@@ -74,11 +74,11 @@ func TestCachedQueriesReadsOnce(t *testing.T) {
 		t.Errorf("two calls read the folder %d times, want 1", n)
 	}
 
-	// A file written behind the Library's back stays unseen until
-	// Invalidate.
-	if err := os.WriteFile(filepath.Join(l.Root, "wb", "outside.sql"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// A file written behind the Library's back within the folder time's
+	// granularity (the time does not move) stays unseen until Invalidate.
+	keepModTime(t, filepath.Join(l.Root, "wb"), func() {
+		check(t, os.WriteFile(filepath.Join(l.Root, "wb", "outside.sql"), nil, 0o600))
+	})
 
 	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 1 || reads("wb") != 1 {
 		t.Errorf("before Invalidate: %v, %d reads; want the cached listing", names(qs), reads("wb"))
@@ -105,7 +105,11 @@ func TestCachedQueriesInflightInvalidate(t *testing.T) {
 		if first {
 			first = false
 
-			check(t, os.WriteFile(filepath.Join(dir, "late.sql"), nil, 0o600))
+			// The folder time stays put, so only the generation can
+			// tell that the listing is stale.
+			keepModTime(t, dir, func() {
+				check(t, os.WriteFile(filepath.Join(dir, "late.sql"), nil, 0o600))
+			})
 			l.Invalidate()
 		}
 
@@ -118,6 +122,63 @@ func TestCachedQueriesInflightInvalidate(t *testing.T) {
 
 	if qs, _, _ := l.CachedQueries("wb"); len(qs) != 2 {
 		t.Errorf("after an in-flight Invalidate: %v, want 2 queries (stale listing cached)", names(qs))
+	}
+}
+
+// keepModTime runs fn, then puts dir's modification time back: a change
+// made within the time's granularity.
+func keepModTime(t *testing.T, dir string, fn func()) {
+	t.Helper()
+
+	info, err := os.Stat(dir)
+	check(t, err)
+	fn()
+	check(t, os.Chtimes(dir, info.ModTime(), info.ModTime()))
+}
+
+// touchLater moves dir's modification time a few seconds ahead, as any
+// add, remove or rename in it does (made explicit so a coarse clock
+// cannot hide it).
+func touchLater(t *testing.T, dir string) {
+	t.Helper()
+
+	info, err := os.Stat(dir)
+	check(t, err)
+
+	later := info.ModTime().Add(3 * time.Second)
+	check(t, os.Chtimes(dir, later, later))
+}
+
+// A change by another program (or by Workspace.Save re-creating a file)
+// moves the folder's time, and the next call reads the folder again
+// without any Invalidate.
+func TestCachedQueriesSeesFolderChanges(t *testing.T) {
+	l := cacheLibrary(t, "wb")
+	dir := filepath.Join(l.Root, "wb")
+	reads := countReads(t)
+
+	qs, _, err := l.CachedQueries("wb")
+	if err != nil || len(qs) != 1 {
+		t.Fatalf("listing = %v %v", names(qs), err)
+	}
+
+	check(t, os.WriteFile(filepath.Join(dir, "added.sql"), nil, 0o600))
+	touchLater(t, dir)
+
+	if got, _, _ := l.CachedQueries("wb"); len(got) != 2 || reads("wb") != 2 {
+		t.Errorf("after an add: %v, %d reads; want 2 queries, 2 reads", names(got), reads("wb"))
+	}
+
+	check(t, os.Remove(qs[0].Path))
+	touchLater(t, dir)
+
+	if got, _, _ := l.CachedQueries("wb"); len(got) != 1 || reads("wb") != 3 {
+		t.Errorf("after a remove: %v, %d reads; want 1 query, 3 reads", names(got), reads("wb"))
+	}
+
+	// Control: an unchanged folder is not read again.
+	if _, _, _ = l.CachedQueries("wb"); reads("wb") != 3 {
+		t.Errorf("an unchanged folder was read again (%d reads)", reads("wb"))
 	}
 }
 
@@ -171,7 +232,9 @@ func TestCachedQueriesLibraryWritesInvalidate(t *testing.T) {
 
 			reads := countReads(t)
 
-			c.write(t, l, qs[0])
+			// The folder time stays put, so only the write's own
+			// Invalidate can make the next call read again.
+			keepModTime(t, filepath.Join(l.Root, "wb"), func() { c.write(t, l, qs[0]) })
 
 			if _, _, err := l.CachedQueries("wb"); err != nil || reads("wb") != 1 {
 				t.Errorf("after %s: %d reads of wb (%v), want 1", c.name, reads("wb"), err)
