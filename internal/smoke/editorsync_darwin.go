@@ -23,6 +23,10 @@ const (
 	editorSyncDeltaMax   = 1 << 10
 	editorSyncLate       = "-- typed just before the switch"
 	editorSyncLateForget = "-- typed out of step, just before the switch"
+	editorSyncSaved      = "-- typed out of step, then saved"
+	// editorSyncSaveWait is how long ⌘S may take to write the typed text:
+	// well under the autosave delay, which would write it anyway.
+	editorSyncSaveWait = time.Second
 )
 
 // editorSyncResult captures Go's copy of the text (TextMirror) against
@@ -45,7 +49,11 @@ type editorSyncResult struct {
 	// LateForget* the same with Go's copy out of step.
 	LateFile, LateForgetFile string
 	LateForget               bool
-	Late                     bool
+	// SaveHeld: ⌘S right after typing, Go's copy out of step, saved the
+	// typed text within editorSyncSaveWait; SaveFile is the file then.
+	SaveHeld bool
+	SaveFile string
+	Late     bool
 
 	Err string
 }
@@ -160,8 +168,46 @@ func editorSyncFlow(s *ui.Shell) editorSyncResult {
 	// Go's copy out of step when the switch comes: the late edits must
 	// still reach the left query, which the page no longer shows.
 	r.LateForget, r.LateForgetFile = editorSyncLateEdit(s, &r, b, a, editorSyncLateForget, true)
+	r.SaveHeld, r.SaveFile = editorSyncSaveOutOfStep(s, &r, a)
 
 	return r
+}
+
+// editorSyncSaveOutOfStep drops Go's copy of q's text (open), types and
+// saves at once (⌘S): Save must wait for the whole text the page sends
+// on the resync, so the file holds the typed text well before autosave
+// (2 s) could write it.
+func editorSyncSaveOutOfStep(s *ui.Shell, r *editorSyncResult, q store.Query) (bool, string) {
+	const start = "SELECT 2\n"
+
+	onMain(func() { s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(start) })
+
+	if !waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == start }) {
+		r.Err = "save out of step: the new text was not reported"
+
+		return false, ""
+	}
+
+	onMain(s.Editor.ForgetMirror)
+
+	if _, err := s.Editor.ProbeSync("type", editorSyncSaved, loadTimeout); err != nil {
+		r.Err = "save out of step: " + err.Error()
+
+		return false, ""
+	}
+
+	onMain(s.SaveNow)
+
+	var file string
+
+	ok := waitMain(editorSyncSaveWait, func() bool {
+		_, body, err := store.ReadQuery(q.Path)
+		file = body
+
+		return err == nil && strings.Contains(body, editorSyncSaved)
+	})
+
+	return ok, file
 }
 
 // editorSyncLateEdit types marker into from (open), switches to to within
@@ -229,6 +275,9 @@ func editorSyncChecks(rep *Report, r editorSyncResult) {
 	rep.check("editor-sync-late-edit-resync", r.LateForget,
 		"Go's copy out of step, a switch 50 ms after typing: the left query's file holds %q; want it to contain %q",
 		tail(r.LateForgetFile, 80), editorSyncLateForget)
+	rep.check("editor-sync-save-resync", r.SaveHeld,
+		"Go's copy out of step, ⌘S right after typing: within %v the file holds %q; want it to contain %q",
+		editorSyncSaveWait, tail(r.SaveFile, 80), editorSyncSaved)
 }
 
 // tail returns the last n bytes of s.

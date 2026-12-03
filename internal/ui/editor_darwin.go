@@ -176,12 +176,11 @@ type EditorPane struct {
 	editsPending map[int]func(editor.EditsApplied)
 
 	// mirror is Go's copy of the shown document's text, kept from the
-	// page's change reports. While resyncDoc is set, Go has asked the
-	// page for that document's whole text, and flush callbacks wait in
-	// afterResync until the page answers (main thread).
-	mirror      editor.TextMirror
-	resyncDoc   string
-	afterResync []func()
+	// page's change reports; resync tracks Go's request for the whole
+	// text when a report did not apply and holds flushes until it arrives
+	// (main thread).
+	mirror editor.TextMirror
+	resync editor.ResyncGate
 
 	mu            sync.Mutex
 	uri           string
@@ -361,10 +360,6 @@ type SyncStats struct {
 	Full, Delta, Resyncs int
 }
 
-// maxParkedFlushes bounds the flush callbacks held while a resync is
-// pending; past it they run at once, with the text Go has.
-const maxParkedFlushes = 64
-
 func (p *EditorPane) onChanged(params json.RawMessage) {
 	r, err := p.mirror.Receive(params)
 	if err != nil && !r.Resync {
@@ -392,14 +387,19 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 	if r.Resync {
 		fmt.Fprintln(os.Stderr, "bqui editor: asking for the whole text:", err)
 
-		if p.resyncDoc != r.Doc {
-			p.resyncDoc = r.Doc
+		if p.resync.Request(r.Doc) {
 			_ = p.Bridge.SendApp("resendText", map[string]string{"doc": r.Doc})
 		}
 	}
 
 	if p.opts.OnChange != nil {
 		p.opts.OnChange(Change{Doc: r.Doc, Text: r.Text, Line: r.Line, Character: r.Character})
+	}
+
+	// The whole text is in Go again: flushes held for it run now, after
+	// the workspace has it.
+	if r.Full {
+		runAll(p.resync.Release())
 	}
 }
 
@@ -411,7 +411,7 @@ func (p *EditorPane) onResent(params json.RawMessage) {
 		OK  bool   `json:"ok"`
 	}
 
-	if json.Unmarshal(params, &a) != nil || a.Doc != p.resyncDoc {
+	if json.Unmarshal(params, &a) != nil {
 		return
 	}
 
@@ -419,12 +419,12 @@ func (p *EditorPane) onResent(params json.RawMessage) {
 		fmt.Fprintf(os.Stderr, "bqui editor: no whole text for %q, another document is shown: its last edits are lost\n", a.Doc)
 	}
 
-	p.resyncDoc = ""
-	parked := p.afterResync
-	p.afterResync = nil
+	runAll(p.resync.Answered(a.Doc))
+}
 
-	for _, done := range parked {
-		done()
+func runAll(fns []func()) {
+	for _, f := range fns {
+		f()
 	}
 }
 
@@ -476,14 +476,10 @@ func (p *EditorPane) onFlushed(params json.RawMessage) {
 	}
 
 	// The flushed edits did not apply: wait for the whole text, or Save,
-	// quit and switch would miss them. Callers bound the wait.
-	if p.resyncDoc != "" && len(p.afterResync) < maxParkedFlushes {
-		p.afterResync = append(p.afterResync, done)
-
-		return
+	// quit and close would miss them. Callers bound the wait.
+	if !p.resync.Hold(done) {
+		done()
 	}
-
-	done()
 }
 
 // Reports counts change reports, those that carried the text, and view
@@ -743,6 +739,9 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.uri = r.URI
 		p.mu.Unlock()
 		p.readyOnce.Do(func() { close(p.ready) })
+		// A (re)loaded page answers no earlier request; its first report
+		// carries the whole text.
+		runAll(p.resync.Release())
 	case "run":
 		var req RunRequest
 		if err := json.Unmarshal(params, &req); err == nil {
