@@ -38,6 +38,8 @@ type PageStats struct {
 	GutterMs      float64              `json:"gutterMs"`
 	Decorations   int64                `json:"decorations"`
 	Changes       int64                `json:"changes"`
+	ChangeFull    int64                `json:"changeFull"`  // change reports with the whole text
+	ChangeDelta   int64                `json:"changeDelta"` // change reports with edits only
 	Lag           PageLag              `json:"lag"`
 }
 
@@ -54,6 +56,8 @@ func (s PageStats) Sub(prev PageStats) PageStats {
 	d.GutterMs -= prev.GutterMs
 	d.Decorations -= prev.Decorations
 	d.Changes -= prev.Changes
+	d.ChangeFull -= prev.ChangeFull
+	d.ChangeDelta -= prev.ChangeDelta
 	d.RecvByKey = subCounts(s.RecvByKey, prev.RecvByKey)
 	d.PostsByKind = subCounts(s.PostsByKind, prev.PostsByKind)
 

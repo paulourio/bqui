@@ -174,10 +174,19 @@ type EditorPane struct {
 	editsSeq     int
 	editsPending map[int]func(editor.EditsApplied)
 
+	// mirror is Go's copy of the shown document's text, kept from the
+	// page's change reports. While resyncDoc is set, Go has asked the
+	// page for that document's whole text, and flush callbacks wait in
+	// afterResync until the page answers (main thread).
+	mirror      editor.TextMirror
+	resyncDoc   string
+	afterResync []func()
+
 	mu            sync.Mutex
 	uri           string
 	changes       int
 	textReports   int // change reports that carried the text
+	syncStats     SyncStats
 	views         int
 	flushes       map[int]func()
 	nextFlush     int
@@ -344,29 +353,91 @@ func (p *EditorPane) Flush(done func()) {
 	_ = p.Bridge.SendApp("flush", map[string]int{"id": id})
 }
 
-func (p *EditorPane) onChanged(params json.RawMessage) {
-	var c struct {
-		Doc       string  `json:"doc"`
-		Text      *string `json:"text"`
-		Line      int     `json:"line"`
-		Character int     `json:"character"`
-	}
+// SyncStats counts how change reports carried the text (smoke checks and
+// the profile): whole, as edits, and as edits that did not apply, after
+// which Go asked the page for the whole text.
+type SyncStats struct {
+	Full, Delta, Resyncs int
+}
 
-	if json.Unmarshal(params, &c) != nil {
+// maxParkedFlushes bounds the flush callbacks held while a resync is
+// pending; past it they run at once, with the text Go has.
+const maxParkedFlushes = 64
+
+func (p *EditorPane) onChanged(params json.RawMessage) {
+	r, err := p.mirror.Receive(params)
+	if err != nil && !r.Resync {
+		fmt.Fprintln(os.Stderr, "bqui editor:", err)
+
 		return
 	}
 
 	p.mu.Lock()
 	p.changes++
-	if c.Text != nil {
+
+	switch {
+	case r.Full:
 		p.textReports++
+		p.syncStats.Full++
+	case r.Text != nil:
+		p.textReports++
+		p.syncStats.Delta++
+	case r.Resync:
+		p.textReports++
+		p.syncStats.Resyncs++
 	}
 	p.mu.Unlock()
 
+	if r.Resync {
+		fmt.Fprintln(os.Stderr, "bqui editor: asking for the whole text:", err)
+
+		if p.resyncDoc != r.Doc {
+			p.resyncDoc = r.Doc
+			_ = p.Bridge.SendApp("resendText", map[string]string{"doc": r.Doc})
+		}
+	}
+
 	if p.opts.OnChange != nil {
-		p.opts.OnChange(Change{Doc: c.Doc, Text: c.Text, Line: c.Line, Character: c.Character})
+		p.opts.OnChange(Change{Doc: r.Doc, Text: r.Text, Line: r.Line, Character: r.Character})
 	}
 }
+
+// onResent ends a resync: the page sent the document's whole text before
+// this answer, or no longer shows it. Flushes held meanwhile run now.
+func (p *EditorPane) onResent(params json.RawMessage) {
+	var a struct {
+		Doc string `json:"doc"`
+		OK  bool   `json:"ok"`
+	}
+
+	if json.Unmarshal(params, &a) != nil || a.Doc != p.resyncDoc {
+		return
+	}
+
+	if !a.OK {
+		fmt.Fprintf(os.Stderr, "bqui editor: no whole text for %q, another document is shown: its last edits are lost\n", a.Doc)
+	}
+
+	p.resyncDoc = ""
+	parked := p.afterResync
+	p.afterResync = nil
+
+	for _, done := range parked {
+		done()
+	}
+}
+
+// SyncStats returns the change report counts (smoke checks, profile).
+func (p *EditorPane) SyncStats() SyncStats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.syncStats
+}
+
+// ForgetMirror drops Go's copy of the text, so the next edit report
+// takes the resync path (smoke checks). Main thread.
+func (p *EditorPane) ForgetMirror() { p.mirror.Forget() }
 
 func (p *EditorPane) onView(params json.RawMessage) {
 	var v struct {
@@ -399,9 +470,19 @@ func (p *EditorPane) onFlushed(params json.RawMessage) {
 	delete(p.flushes, f.ID)
 	p.mu.Unlock()
 
-	if done != nil {
-		done()
+	if done == nil {
+		return
 	}
+
+	// The flushed edits did not apply: wait for the whole text, or Save,
+	// quit and switch would miss them. Callers bound the wait.
+	if p.resyncDoc != "" && len(p.afterResync) < maxParkedFlushes {
+		p.afterResync = append(p.afterResync, done)
+
+		return
+	}
+
+	done()
 }
 
 // Reports counts change reports, those that carried the text, and view
@@ -672,6 +753,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.onView(params)
 	case "flushed":
 		p.onFlushed(params)
+	case "resent":
+		p.onResent(params)
 	case "compose", "composeProbe", "composeStatus":
 		p.onCompose(method, params)
 	case "objectAt":

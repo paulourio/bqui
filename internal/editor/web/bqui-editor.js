@@ -25,6 +25,11 @@
   var WHEEL_LINE_PIXELS = 40;
   var WHEEL_PAGE_PIXELS = 800;
   var CHANGE_DEBOUNCE_MS = 300;
+  // Caps on the edits a change report lists (see recordEdits): past them
+  // the report carries the whole text. Go refuses more than
+  // editor.MaxReportEdits edits in one report.
+  var MAX_PENDING_EDITS = 512;
+  var MAX_PENDING_CHARS = 64 << 10;
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
   var RUN_MARKER_OWNER = 'bqui-run';
@@ -55,7 +60,7 @@
     return {
       recvCalls: 0, recvEnvelopes: 0, recvMs: 0, recvMaxMs: 0, recvByKey: {},
       posts: 0, postChars: 0, postsByKind: {},
-      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0,
+      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0, changeFull: 0, changeDelta: 0,
       lag: { samples: 0, maxMs: 0, over50: 0, over100: 0 },
     };
   }
@@ -140,7 +145,7 @@
   // they came from. flushReports sends pending reports at once.
   var state = {
     editor: null, mode: 'system', pendingObjects: {}, nextObject: 1, pendingClips: {}, nextClip: 1,
-    doc: '', flushReports: function () {}, textSent: function () {}, reportChange: null,
+    doc: '', flushReports: function () {}, textSent: function () {}, resendText: function () {}, reportChange: null,
   };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
@@ -482,6 +487,13 @@
         state.flushReports();
         app('flushed', { id: p.id });
         break;
+      case 'resendText':
+        // p: { doc }. Go's copy of the text is out of step: send the whole
+        // text of the shown document, then answer resent, also when doc
+        // is no longer shown (its edits are then lost to Go).
+        if (p.doc === state.doc) state.resendText();
+        app('resent', { doc: p.doc, ok: p.doc === state.doc });
+        break;
       case 'setTheme':
         // p: { light, dark: IStandaloneThemeData, mode: system|light|dark,
         //      fontSize, ligatures }
@@ -510,6 +522,9 @@
         // p: { path }. The shown file was renamed or moved: keep its text,
         // undo-free, and its view state under the new file URI.
         if (!p.path) break;
+        // Edits still in the debounce go first: textSent below starts a
+        // new sync epoch.
+        state.flushReports();
         clearRunMark(true);
         var view = ed.saveViewState();
         state.quiet = true;
@@ -1333,18 +1348,41 @@
     // keymap: the window routes them before the page sees the key.
 
     // Report edits (debounced) so the app can autosave text and cursor.
-    // The text goes only when it changed since it was last sent (or set by
-    // Go); cursor moves alone send just the position.
-    // Monaco version ids are per model; a model switch resets sentVersion
-    // through textSent.
+    // Go keeps its own copy of the text (editor.TextMirror), so a report
+    // carries sync only when the text changed since the last one: the
+    // whole text after Go set it (textSent) or asked for it (resendText),
+    // or after a change too large to list; otherwise the content changes
+    // since version sentVersion, in the order they fired, as [rangeOffset,
+    // rangeLength, text]. Cursor moves alone send just the position.
+    // Monaco version ids are per model and restart with a new one, so
+    // syncEpoch, raised by textSent, keeps Go from applying edits to
+    // another text.
     var changeTimer = null, sentVersion = model.getVersionId();
+    var syncEpoch = 0, pending = [], pendingChars = 0, needFull = true;
+    function wantFull() {
+      needFull = true;
+      pending = [];
+      pendingChars = 0;
+    }
     function sendChange() {
       changeTimer = null;
       var cur = ed.getModel();
       var pos = ed.getPosition() || { lineNumber: 1, column: 1 };
       var msg = { doc: state.doc, line: pos.lineNumber - 1, character: pos.column - 1 };
       var v = cur.getVersionId();
-      if (v !== sentVersion) { msg.text = cur.getValue(); sentVersion = v; }
+      if (v !== sentVersion) {
+        if (needFull) {
+          msg.sync = { epoch: syncEpoch, version: v, text: cur.getValue() };
+          stats.changeFull++;
+        } else {
+          msg.sync = { epoch: syncEpoch, base: sentVersion, version: v, len: cur.getValueLength(), edits: pending };
+          stats.changeDelta++;
+        }
+        sentVersion = v;
+        pending = [];
+        pendingChars = 0;
+        needFull = false;
+      }
       stats.changes++;
       app('changed', msg);
     }
@@ -1352,7 +1390,35 @@
       if (changeTimer) clearTimeout(changeTimer);
       changeTimer = setTimeout(sendChange, CHANGE_DEBOUNCE_MS);
     }
-    state.textSent = function () { sentVersion = ed.getModel().getVersionId(); };
+    // recordEdits keeps an edit event's changes for the next report. A
+    // flush (setValue), an end-of-line change or more than the caps falls
+    // back to the whole text: that bounds what the page holds, and a
+    // large paste is cheaper sent whole.
+    function recordEdits(e) {
+      if (needFull) return;
+      if (state.quiet || e.isFlush || e.isEolChange) { wantFull(); return; }
+      for (var i = 0; i < e.changes.length; i++) {
+        var c = e.changes[i];
+        pending.push([c.rangeOffset, c.rangeLength, c.text]);
+        pendingChars += c.text.length;
+      }
+      if (pending.length > MAX_PENDING_EDITS ||
+          pendingChars > Math.max(MAX_PENDING_CHARS, ed.getModel().getValueLength() / 2)) {
+        wantFull();
+      }
+    }
+    state.textSent = function () {
+      syncEpoch++;
+      wantFull();
+      sentVersion = ed.getModel().getVersionId();
+    };
+    // resendText sends the whole text now: Go's copy is out of step.
+    state.resendText = function () {
+      if (changeTimer) clearTimeout(changeTimer);
+      wantFull();
+      sentVersion = -1;
+      sendChange();
+    };
 
     // Report the view state (cursor, selections, scroll, folds) for the
     // app to restore per query; debounced apart from edits.
@@ -1372,7 +1438,10 @@
       if (viewTimer) { clearTimeout(viewTimer); sendView(); }
     };
     state.reportChange = changed;
-    ed.onDidChangeModelContent(function () { if (!state.quiet) { changed(); viewChanged(); } });
+    ed.onDidChangeModelContent(function (e) {
+      recordEdits(e);
+      if (!state.quiet) { changed(); viewChanged(); }
+    });
     // An edit touching the run's lines (pre-edit coordinates, as e.changes)
     // clears its marks.
     ed.onDidChangeModelContent(function (e) {
