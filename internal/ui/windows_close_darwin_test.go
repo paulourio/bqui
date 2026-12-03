@@ -74,6 +74,58 @@ func TestCloseKeepsWindowWhenSaveFails(t *testing.T) {
 	waitMain(t, "the close", w.Closed)
 }
 
+// Text typed in the last window right before it closes, still in the
+// page's debounce, reaches the query file: the closed window keeps its
+// editor for the quit, which collects every window's last reports
+// (PrepareQuit) and then saves (Flush), as applicationWillTerminate: does.
+func TestLastWindowKeepsLateTyping(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	var path string
+
+	onMain(t, func() {
+		path = s.Workspace.Tab().File
+		s.Editor.AppendText("\nSELECT 'typed late'")
+	})
+
+	time.Sleep(50 * time.Millisecond) // well inside the page's debounce
+
+	onMain(t, func() {
+		if !s.shouldClose() {
+			t.Fatal("the last window refused to close")
+		}
+
+		// willClose leaves the last window as it is for the quit; the
+		// close itself only orders it out.
+		s.willClose()
+		objc.Msg(s.Window, "orderOut:", objc.Nil)
+	})
+
+	quit := make(chan struct{})
+
+	onMain(t, func() { s.App.PrepareQuit(func() { close(quit) }) })
+
+	select {
+	case <-quit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the quit never collected the editor's reports")
+	}
+
+	onMain(t, func() {
+		if err := s.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	if b, err := os.ReadFile(path); err != nil || !strings.Contains(string(b), "SELECT 'typed late'") {
+		t.Errorf("saved file %q, %v: want the late typing", b, err)
+	}
+}
+
 // Closing the last window saves its query before it asks about unsaved
 // Settings edits: a failed save keeps the window and asks nothing, and
 // once the save works, Cancel on the Settings prompt still keeps it.
