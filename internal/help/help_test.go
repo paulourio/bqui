@@ -65,28 +65,42 @@ func TestRenderPages(t *testing.T) {
 	}
 }
 
-// TestReadmeLinks checks the README's links: the bundled docs it links
-// become page links, ROADMAP.md (not bundled) keeps only its text, and
-// web links stay.
-func TestReadmeLinks(t *testing.T) {
+// TestPageLinks checks the links of the pages: the bundled docs the index
+// links become page links, compose.md (not bundled) keeps only its text,
+// and the navigation bar marks the current page.
+func TestPageLinks(t *testing.T) {
 	out, _ := render(t, Overview)
 
-	for _, want := range []string{`href="keybindings.html"`, `href="settings.html"`, `href="https://github.com/ebitengine/purego"`} {
+	for _, want := range []string{`href="keybindings.html"`, `href="settings.html"`, `<a href="index.html" class="current">`} {
 		if !strings.Contains(out, want) {
-			t.Errorf("README page has no %s", want)
+			t.Errorf("index page has no %s", want)
 		}
 	}
 
-	if strings.Contains(out, "ROADMAP") && strings.Contains(out, `ROADMAP.md"`) {
-		t.Error("README page links to ROADMAP.md")
-	}
+	settings, _ := render(t, SettingsReference)
 
-	if !strings.Contains(out, "docs/ROADMAP.md") {
-		t.Error("the ROADMAP link lost its text")
+	if strings.Contains(settings, `compose.md"`) || !strings.Contains(settings, "described in compose.md.") {
+		t.Error("the compose.md link kept its target or lost its text")
 	}
+}
 
-	if !strings.Contains(out, `<a href="index.html" class="current">`) {
-		t.Error("the navigation bar does not mark the current page")
+// TestLinkRewrite checks each kind of link destination.
+func TestLinkRewrite(t *testing.T) {
+	r := linkRewriter{dir: "docs"}
+
+	for dest, want := range map[string]string{
+		"keybindings.md":           "keybindings.html",
+		"settings.md#limits":       "settings.html#limits",
+		"../docs/help.md":          "index.html",
+		"#conditions":              "#conditions",
+		"https://example.com/x.md": "https://example.com/x.md",
+		"ROADMAP.md":               "",
+		"../README.md":             "",
+	} {
+		got, ok := r.rewrite(dest)
+		if got != want || ok != (want != "") {
+			t.Errorf("rewrite(%q) = %q, %v; want %q", dest, got, ok, want)
+		}
 	}
 }
 

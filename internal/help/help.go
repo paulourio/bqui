@@ -1,7 +1,7 @@
-// Package help renders the Markdown docs bundled with bqui (README,
-// keyboard shortcuts, settings reference) to HTML pages for the Help
-// window. Nothing is fetched: the pages, their styles and their links
-// between each other all come from the binary.
+// Package help renders the Markdown docs bundled with bqui (the help
+// index, keyboard shortcuts, settings reference) to HTML pages for the
+// Help window. Nothing is fetched: the pages, their styles and their
+// links between each other all come from the binary.
 package help
 
 import (
@@ -41,7 +41,7 @@ type pageInfo struct {
 }
 
 var pages = map[Page]pageInfo{
-	Overview:          {"README.md", "index.html", "bqui"},
+	Overview:          {"docs/help.md", "index.html", "bqui Help"},
 	KeyboardShortcuts: {"docs/keybindings.md", "keybindings.html", "Keyboard Shortcuts"},
 	SettingsReference: {"docs/settings.md", "settings.html", "Settings Reference"},
 }

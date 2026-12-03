@@ -6,5 +6,5 @@ import "embed"
 
 // Docs are the user-facing pages the Help menu renders.
 //
-//go:embed README.md docs/keybindings.md docs/settings.md
+//go:embed docs/help.md docs/keybindings.md docs/settings.md
 var Docs embed.FS
