@@ -64,6 +64,7 @@ type Report struct {
 	GoVersion     string        `json:"goVersion"`
 	Arch          string        `json:"arch"`
 	OSVersion     string        `json:"osVersion"`
+	ObjcSafe      bool          `json:"objcSafe"` // objc bridge safety valve (BQUI_OBJC_SAFE=1)
 	WindowFrame   appkit.Rect   `json:"windowFrame"`
 	DispatchDelay time.Duration `json:"dispatchDelayNs"`
 	Screenshots   []string      `json:"screenshots"`
@@ -144,6 +145,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 			GoVersion:     runtime.Version(),
 			Arch:          runtime.GOARCH,
 			OSVersion:     appkit.OSVersion(),
+			ObjcSafe:      objc.SafeMode(),
 			DispatchDelay: time.Since(queued),
 			Run:           runName(spec),
 		}

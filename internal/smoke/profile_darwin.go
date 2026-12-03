@@ -51,6 +51,10 @@ type PhaseStats struct {
 	HeapSysMB      float64       `json:"heap_sys_mb"`
 	RSSMB          float64       `json:"rss_mb"`
 	Note           string        `json:"note"`
+	// ObjcSafe is whether the objc bridge's safety valve was on
+	// (BQUI_OBJC_SAFE=1). Every phase carries it, so a profile limited
+	// by BQUI_PROF_ONLY still says which bridge paths it measured.
+	ObjcSafe bool `json:"objc_safe"`
 	// Counts holds deterministic values (rows, messages, bytes, calls).
 	Counts map[string]int64 `json:"counts,omitempty"`
 	// Timings holds secondary latencies; indicative only on a busy host.
@@ -267,6 +271,7 @@ func (pr *profiler) phase(name string, fn func(ph *phaseRun) ([]time.Duration, s
 		HeapSysMB:     float64(gc.HeapSys) / (1 << 20),
 		RSSMB:         rss,
 		Note:          note,
+		ObjcSafe:      objc.SafeMode(),
 		Counts:        ph.counts,
 		Timings:       ph.timings,
 		Failures:      ph.failures,
@@ -347,6 +352,8 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 	pr := &profiler{dir: dir}
 	pid := strconv.Itoa(os.Getpid())
 
+	fmt.Fprintf(os.Stderr, "profile run arch=%s objc_safe=%v\n", runtime.GOARCH, objc.SafeMode())
+
 	bootStart := time.Now()
 	ready := s.Editor.WaitReady(editorReadyTimeout)
 	readyAfter := time.Since(bootStart)
@@ -356,21 +363,11 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 		ph.timing("editor_ready", readyAfter)
 
-		// Which objc bridge paths ran, so an A/B on BQUI_OBJC_SAFE
-		// describes itself.
-		safe := int64(0)
-		if objc.SafeMode() {
-			safe = 1
-		}
-
-		ph.count("objc_safe", safe)
-
 		if !ready {
 			ph.fail("editor not ready after %v", readyAfter.Round(time.Millisecond))
 		}
 
-		return nil, fmt.Sprintf("%s editor ready=%v after %v objc_safe=%v",
-			runtime.GOARCH, ready, readyAfter.Round(time.Millisecond), objc.SafeMode())
+		return nil, fmt.Sprintf("editor ready=%v after %v", ready, readyAfter.Round(time.Millisecond))
 	})
 
 	pr.tool("vmmap-boot.txt", "vmmap", "--summary", pid)

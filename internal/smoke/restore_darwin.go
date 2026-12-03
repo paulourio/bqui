@@ -60,7 +60,10 @@ const quitColumn = 7
 // StartRestore runs a restore test phase (from a worker goroutine) and
 // calls done on the main thread.
 func StartRestore(s *ui.Shell, dir, phaseName string, done func(error)) {
-	rep := &Report{GoVersion: runtime.Version(), Arch: runtime.GOARCH, OSVersion: appkit.OSVersion()}
+	rep := &Report{
+		GoVersion: runtime.Version(), Arch: runtime.GOARCH, OSVersion: appkit.OSVersion(),
+		ObjcSafe: objc.SafeMode(),
+	}
 
 	ready := s.Editor.WaitReady(editorReadyTimeout)
 	rep.check("restore-editor-ready", ready, "Monaco ready: %v", ready)
