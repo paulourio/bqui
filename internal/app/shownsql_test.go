@@ -109,6 +109,38 @@ func TestShownSQLLineBound(t *testing.T) {
 	}
 }
 
+func TestSQLTipBound(t *testing.T) {
+	lines := func(n int, eol string) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = "select 1"
+		}
+
+		return strings.Join(parts, eol)
+	}
+
+	// Control under both caps: as written.
+	if at := lines(MaxTipSQLLines, "\n"); SQLTip(at) != at {
+		t.Errorf("at the line cap: changed")
+	}
+
+	// One line over: the first MaxTipSQLLines lines and a note.
+	if got := SQLTip(lines(MaxTipSQLLines+1, "\n")); got != lines(MaxTipSQLLines, "\n")+"\n… 8 B more (Copy SQL gives all of it)" {
+		t.Errorf("one line over: %q", got[len(got)-60:])
+	}
+
+	// One long line: cut at the byte cap, on a rune boundary.
+	long := strings.Repeat("a", MaxTipSQLBytes-1) + "€" + strings.Repeat("b", 100)
+	if got := SQLTip(long); !strings.HasPrefix(got, long[:MaxTipSQLBytes-1]+"\n… ") || !strings.HasSuffix(got, "(Copy SQL gives all of it)") {
+		t.Errorf("long line: %q", got[MaxTipSQLBytes-10:])
+	}
+
+	// CR LF lines: no CR before the note.
+	if got := SQLTip(lines(MaxTipSQLLines+3, "\r\n")); strings.Contains(got, "\r\n…") || strings.Count(got, "\n") != MaxTipSQLLines {
+		t.Errorf("CR LF: %q", got[len(got)-60:])
+	}
+}
+
 func TestShownSQLBound(t *testing.T) {
 	at := "select " + strings.Repeat("a", MaxShownSQLBytes-len("select "))
 	if got := ShownSQL(at); got != at {

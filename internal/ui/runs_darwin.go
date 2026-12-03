@@ -282,7 +282,8 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 	case "rows":
 		return appkit.CellText{Text: app.CountInt(r.Rows), Right: true}
 	case "query":
-		return appkit.CellText{Text: strings.Join(strings.Fields(r.SQL), " "), ToolTip: r.SQL}
+		// Bounded like FitText: a run's SQL may be megabytes.
+		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(r.SQL)}
 	case "job":
 		return appkit.CellText{Text: r.JobID, Secondary: true}
 	}

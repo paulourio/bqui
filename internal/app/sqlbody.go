@@ -80,6 +80,32 @@ func ShownSQL(sql string) string {
 	return strings.TrimRight(sql[:cut], " \t\r\n") + "\n-- … " + Bytes(int64(len(sql)-cut)) + sqlNote
 }
 
+// Caps of the SQL a job list's tooltip shows (SQLTip): AppKit sizes a
+// tooltip's whole text when it appears.
+const (
+	MaxTipSQLBytes = 4 << 10
+	MaxTipSQLLines = 40
+)
+
+// SQLTip is sql for a job list's tooltip: its first MaxTipSQLLines lines
+// or MaxTipSQLBytes bytes, whichever is shorter, then a line saying the
+// rest is left out.
+func SQLTip(sql string) string {
+	sql = strings.TrimSpace(sql)
+
+	cut := len(sql)
+	if c := lineCut(sql, MaxTipSQLLines); c >= 0 {
+		cut = c
+	}
+
+	cut = runeCut(sql, min(cut, MaxTipSQLBytes))
+	if cut == len(sql) {
+		return sql
+	}
+
+	return strings.TrimRight(sql[:cut], " \t\r\n") + "\n… " + Bytes(int64(len(sql)-cut)) + " more (Copy SQL gives all of it)"
+}
+
 // lineCut is the offset where line n+1 of s starts (-1 when s has at most
 // n lines). It reads only as far as that line.
 func lineCut(s string, n int) int {
