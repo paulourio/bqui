@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
+	"github.com/paulourio/bqui/internal/theme"
 )
 
 // flaggedPlan has a hot stage flagged "% of slot time", an idle stage
@@ -89,6 +91,46 @@ func TestGraphInksBothAppearances(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// TestGraphFollowsUISize checks that the graph lays out at the interface
+// size when it gets a plan, and moves with a live size change.
+func TestGraphFollowsUISize(t *testing.T) {
+	pl := flaggedPlan(t)
+
+	onMain(t, func() {
+		t.Cleanup(func() { onMain(t, func() { appkit.SetUIFontSize(theme.DefaultUIFontSize) }) })
+
+		near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+		frame := func(g *GraphPane) appkit.Size { return objc.Send[appkit.Rect](g.Canvas, "frame").Size }
+
+		appkit.SetUIFontSize(18)
+
+		g := newGraphPane(nil, nil, nil)
+		keepView(g.View)
+		g.SetPlan(pl)
+
+		l := g.Layout()
+		if want := plan.NodeWidth * 18 / theme.DefaultUIFontSize; !near(l.NodeW, want) {
+			t.Errorf("node width at 18 pt = %v, want %v", l.NodeW, want)
+		}
+
+		if f := frame(g); !near(f.Width, l.Width) || !near(f.Height, l.Height) {
+			t.Errorf("canvas %v×%v, layout %v×%v", f.Width, f.Height, l.Width, l.Height)
+		}
+
+		appkit.SetUIFontSize(theme.DefaultUIFontSize)
+		appkit.RescaleView(g.View, theme.DefaultUIFontSize/18)
+
+		l = g.Layout()
+		if !near(l.NodeW, plan.NodeWidth) || !near(l.NodeH, plan.NodeHeight) {
+			t.Errorf("node size back at the default = %v×%v, want %v×%v", l.NodeW, l.NodeH, plan.NodeWidth, plan.NodeHeight)
+		}
+
+		if f := frame(g); !near(f.Width, l.Width) || !near(f.Height, l.Height) {
+			t.Errorf("canvas %v×%v after the change, layout %v×%v", f.Width, f.Height, l.Width, l.Height)
 		}
 	})
 }

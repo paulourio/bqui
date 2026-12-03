@@ -241,11 +241,14 @@ type GraphPane struct {
 	// Hot is the heat color for the busiest stage (theme; nil = default).
 	Hot objc.ID
 
-	post     func(func())
-	notify   func(string)            // app messages (image copies)
-	onStage  func(*plan.Plan, int64) // nil: a click only selects
-	plan     *plan.Plan
-	layout   plan.Layout
+	post    func(func())
+	notify  func(string)            // app messages (image copies)
+	onStage func(*plan.Plan, int64) // nil: a click only selects
+	plan    *plan.Plan
+	layout  plan.Layout
+	// scale is the layout's: the interface size over the default one
+	// when the plan was laid out.
+	scale    float64
 	selected int64
 	note     objc.ID
 	minimap  *graphMinimap
@@ -257,7 +260,7 @@ type GraphPane struct {
 // main-thread dispatch, notify shows its messages (nil: dropped) and
 // onStage (nil: none) shows a clicked stage.
 func newGraphPane(post func(func()), notify func(string), onStage func(*plan.Plan, int64)) *GraphPane {
-	g := &GraphPane{post: orMain(post), notify: orDrop(notify), onStage: onStage, selected: -1}
+	g := &GraphPane{post: orMain(post), notify: orDrop(notify), onStage: onStage, selected: -1, scale: 1}
 	g.Canvas = appkit.NewCanvas(g)
 	g.Scroll = appkit.MagnifyingScroll(g.Canvas, 0.2, 2.0)
 	g.note = appkit.SecondaryLabel(noPlan)
@@ -364,22 +367,52 @@ func (g *GraphPane) NodeInks(id int64) (fill, title, flag colorscale.RGB, ok boo
 // ink is an opaque NSColor for c.
 func ink(c colorscale.RGB) objc.ID { return appkit.RGB(c.R, c.G, c.B, 1) }
 
-// SetPlan lays out and shows a plan (nil shows the placeholder).
+// Graph text sizes at the default interface size; the nodes, gaps and
+// text boxes scale with them (plan.LayoutAt).
+const (
+	graphTitleSize  = 12.0
+	graphDetailSize = 10.5
+)
+
+// SetPlan lays out and shows a plan (nil shows the placeholder) at the
+// current interface size.
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.plan = pl
 	appkit.SetHidden(g.note, pl != nil)
 	appkit.SetHidden(g.Copy, pl == nil)
+	g.relayout()
+}
 
-	if pl == nil {
+// relayout lays the plan out at the current interface size and sizes the
+// canvas to it.
+func (g *GraphPane) relayout() {
+	g.scale = appkit.UISize(1)
+
+	if g.plan == nil {
 		g.layout = plan.Layout{}
 		appkit.SetFrameSize(g.Canvas, 1, 1)
 	} else {
-		g.layout = pl.Layout()
+		g.layout = g.plan.LayoutAt(g.scale)
 		appkit.SetFrameSize(g.Canvas, g.layout.Width, g.layout.Height)
 	}
 
 	appkit.SetNeedsDisplay(g.Canvas)
 	g.minimap.update()
+}
+
+// RescaleUI implements appkit.UIRescaler: lays the graph out again at
+// the new interface size and keeps the same part of it in view (the
+// user's magnification stays).
+func (g *GraphPane) RescaleUI(float64) {
+	if g.scale == appkit.UISize(1) {
+		return
+	}
+
+	ratio := appkit.UISize(1) / g.scale
+	origin := objc.Send[appkit.Rect](objc.Msg(g.Scroll, "contentView"), "bounds").Origin
+
+	g.relayout()
+	appkit.ScrollDocumentTo(g.Scroll, appkit.Point{X: origin.X * ratio, Y: origin.Y * ratio})
 }
 
 // Nodes reports how many nodes are laid out (smoke checks).
@@ -415,30 +448,33 @@ func (g *GraphPane) Draw(appkit.Rect) {
 	pal := g.palette()
 	border := appkit.SystemColor("separatorColor")
 	accent := appkit.SystemColor("controlAccentColor")
-	title := appkit.SystemFont(12, appkit.WeightSemibold, false)
-	small := appkit.SystemFont(10.5, appkit.WeightRegular, true)
+	title := appkit.UIFont(graphTitleSize, appkit.WeightSemibold, false)
+	small := appkit.UIFont(graphDetailSize, appkit.WeightRegular, true)
 	maxSlot := float64(max(g.plan.MaxSlotMs(), 1))
+	w, h := g.layout.NodeW, g.layout.NodeH
+	k := w / plan.NodeWidth // the text boxes' scale
+	inset, textW := 10*k, w-20*k
 
 	for _, st := range g.plan.Stages {
 		n := g.layout.Nodes[st.ID]
-		r := appkit.MakeRect(n.X, n.Y, g.layout.NodeW, g.layout.NodeH)
+		r := appkit.MakeRect(n.X, n.Y, w, h)
 		inks := pal.node(slotShare(st.SlotMs, maxSlot))
 
-		appkit.FillRoundedRect(r, 8, ink(inks.Fill))
+		appkit.FillRoundedRect(r, 8*k, ink(inks.Fill))
 
 		width, color := 1.0, border
 		if st.ID == g.selected {
 			width, color = 2.5, accent
 		}
 
-		appkit.StrokeRoundedRect(r, 8, width, color)
+		appkit.StrokeRoundedRect(r, 8*k, width, color)
 
-		appkit.DrawText(st.Name, appkit.MakeRect(n.X+10, n.Y+7, g.layout.NodeW-20, 16), title, ink(inks.Title))
+		appkit.DrawText(st.Name, appkit.MakeRect(n.X+inset, n.Y+7*k, textW, 16*k), title, ink(inks.Title))
 		appkit.DrawText(msShort(st.SlotMs)+" slot · "+app.Count(uint64(st.RecordsWritten))+" rows", //nolint:gosec // non-negative
-			appkit.MakeRect(n.X+10, n.Y+25, g.layout.NodeW-20, 14), small, ink(inks.Detail))
+			appkit.MakeRect(n.X+inset, n.Y+25*k, textW, 14*k), small, ink(inks.Detail))
 
 		if flags := g.plan.Flags(st); len(flags) > 0 {
-			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+10, n.Y+39, g.layout.NodeW-20, 14), small, ink(inks.Flag))
+			appkit.DrawText("⚠︎ "+flags[0], appkit.MakeRect(n.X+inset, n.Y+39*k, textW, 14*k), small, ink(inks.Flag))
 		}
 	}
 }

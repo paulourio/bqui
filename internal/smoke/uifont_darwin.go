@@ -46,6 +46,8 @@ type uiFontSizes struct {
 	// The sidebar's minimum and current widths, and its Explorer and
 	// Workbooks switch's width.
 	SideMin, SideWidth, SideSwitch float64
+	// Drawn text: the execution graph's node width (0: no plan).
+	GraphNodeW float64
 }
 
 type uiFontResult struct {
@@ -174,6 +176,7 @@ func uiFontMeasure(s *ui.Shell, editor float64) uiFontSizes {
 			Results:      s.Results.Table.FontSize(),
 			History:      s.History.Table.FontSize(),
 			ResultsLevel: s.Zoom().Level(app.ZoomResults),
+			GraphNodeW:   s.Graph.Layout().NodeW,
 		}
 		z.SideMin, z.SideSwitch = s.SidebarFit()
 		z.SideWidth, _, _ = s.SidebarWidth()
@@ -285,4 +288,21 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 	rep.check("ui-font-size-round-trip", same, "back at the default: %+v (was %+v)", k, b)
 
 	rep.check("ui-font-size-screenshot", r.ShotOK, "%s", r.Shot)
+
+	uiFontDrawnCheck(rep, b, g, k, ratio)
+}
+
+// uiFontDrawnCheck: what views draw themselves (the execution graph)
+// moves with the interface size and comes back.
+func uiFontDrawnCheck(rep *Report, b, g, k uiFontSizes, ratio float64) {
+	near := func(got, want float64) bool { return math.Abs(got-want) < 0.01 }
+
+	if b.GraphNodeW == 0 {
+		rep.check("ui-font-size-drawn", false, "no plan in the execution graph")
+
+		return
+	}
+
+	rep.check("ui-font-size-drawn", near(g.GraphNodeW, b.GraphNodeW*ratio) && near(k.GraphNodeW, b.GraphNodeW),
+		"graph node width %.2f → %.2f → %.2f (×%.3f)", b.GraphNodeW, g.GraphNodeW, k.GraphNodeW, ratio)
 }
