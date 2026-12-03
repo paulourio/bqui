@@ -848,7 +848,8 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 
 	t := p.startShowTimer()
 
-	p.layoutLoaded(gen, info, v, fields, sections, t)
+	p.withRowHeightBatch(func() { p.layoutLoaded(gen, info, v, fields, sections, t) })
+	t.mark("heights")
 	p.reportSlowShow(info, sections, t)
 }
 

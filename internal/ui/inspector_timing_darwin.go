@@ -5,12 +5,18 @@ package ui
 import (
 	"context"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 )
+
+// inspectorOnePass makes the inspector measure its rows once per shown
+// object instead of once per step (Outline.BatchRowHeights). It is off by
+// default while it is being tried: BQUI_INSPECTOR_ONE_PASS=1 turns it on.
+var inspectorOnePass = os.Getenv("BQUI_INSPECTOR_ONE_PASS") == "1"
 
 // slowShow is how long showing an object may take on the main thread,
 // until the next turn of the main loop, before it is logged.
@@ -36,6 +42,18 @@ func (t *showTimer) mark(name string) {
 	t.last = now
 }
 
+// withRowHeightBatch runs fn with the inspector's row heights measured
+// once at the end when inspectorOnePass is on.
+func (p *InspectorPane) withRowHeightBatch(fn func()) {
+	if !inspectorOnePass {
+		fn()
+
+		return
+	}
+
+	p.details.BatchRowHeights(func() { p.schema.BatchRowHeights(fn) })
+}
+
 // reportSlowShow logs showing info when it took slowShow or more,
 // counting the main-thread work after apply until the next turn of the
 // main loop (AppKit's layout and drawing of the new rows). The record
@@ -56,6 +74,7 @@ func (p *InspectorPane) reportSlowShow(info app.ObjectInfo, sections []app.Secti
 			slog.Duration("total", total.Round(time.Millisecond)),
 			slog.Duration("after_apply", time.Since(applied).Round(time.Millisecond)),
 			slog.Int("height_passes", passes),
+			slog.Bool("one_pass", inspectorOnePass),
 			slog.Float64("width", width),
 		}, t.steps...)
 		attrs = append(attrs, detailsShape(sections)...)
