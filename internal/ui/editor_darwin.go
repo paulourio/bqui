@@ -590,6 +590,39 @@ func (p *EditorPane) Focus() {
 	_ = p.Bridge.SendApp("focus", nil)
 }
 
+// onWantFocus answers the page's request to focus Monaco for the app
+// (takeFocus in bqui-editor.js): focusNow, only while the web view is
+// still the first responder of the key window. The page cannot tell by
+// itself: WebKit tells it late that the web view lost the first
+// responder, so a view focused right after Focus could read as unfocused
+// to AppKit and focused to the page, and Monaco's DOM focus would take
+// the first responder back from it. Main thread (the page's messages).
+func (p *EditorPane) onWantFocus(params json.RawMessage) {
+	var r struct {
+		Seq int `json:"seq"`
+	}
+
+	if json.Unmarshal(params, &r) != nil || !p.HasFirstResponder() {
+		return
+	}
+
+	_ = p.Bridge.SendApp("focusNow", map[string]int{"seq": r.Seq})
+}
+
+// HasFirstResponder reports whether the web view, or a view inside it, is
+// the first responder of the key window. Main thread.
+func (p *EditorPane) HasFirstResponder() bool {
+	win := objc.Msg(p.Web.View, "window")
+	if win == objc.Nil || !objc.Send[bool](win, "isKeyWindow") {
+		return false
+	}
+
+	fr := objc.Msg(win, "firstResponder")
+
+	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
+		objc.Send[bool](fr, "isDescendantOf:", p.Web.View)
+}
+
 // GoTo moves the cursor to a 1-based line and column, scrolls it into view
 // and focuses the editor.
 func (p *EditorPane) GoTo(line, column int) {
@@ -776,6 +809,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "changed":
 		p.onChanged(params)
+	case "wantFocus":
+		p.onWantFocus(params)
 	case "view":
 		p.onView(params)
 	case "flushed":

@@ -164,9 +164,11 @@
   // takeFocus gives Monaco the focus for the app (a document switch, Go
   // to Definition, an inserted snippet). Go makes the web view first
   // responder before it asks, but the request lands later: if the user
-  // focused another view meanwhile, the page is no longer focused, and a
-  // DOM focus then makes WebKit take the first responder back. So the
-  // page focuses Monaco only while it has the focus itself; otherwise the
+  // focused another view meanwhile, a DOM focus would make WebKit take
+  // the first responder back. The page's own focus state cannot tell,
+  // since WebKit reports the lost first responder late, so the page asks
+  // Go (wantFocus), which answers focusNow only while the web view is
+  // still the key window's first responder. Without that answer the
   // request waits for the page's next focus, for FOCUS_INTENT_MS, so a
   // stale request never takes the focus later. A request also lapses
   // when an input other than Monaco's text takes the DOM focus meanwhile
@@ -183,13 +185,19 @@
   // the browser has that API.
   var MONACO_TEXT_INPUTS = ['inputarea', 'native-edit-context'];
   var focusWantedAt = 0;
+  var focusSeq = 0;
   function takeFocus() {
-    if (document.hasFocus()) {
-      focusWantedAt = 0;
-      state.editor.focus();
-      return;
-    }
     focusWantedAt = performance.now();
+    focusSeq++;
+    app('wantFocus', { seq: focusSeq });
+  }
+  // focusNow is Go's answer to the latest wantFocus: the web view still
+  // has the first responder, so Monaco takes the DOM focus, unless the
+  // request lapsed or a newer one waits for its own answer.
+  function focusNow(seq) {
+    if (seq !== focusSeq || !focusWantedAt || performance.now() - focusWantedAt >= FOCUS_INTENT_MS) return;
+    focusWantedAt = 0;
+    state.editor.focus();
   }
   function isMonacoText(t) {
     if (state.editor && state.editor.hasTextFocus()) return true;
@@ -207,7 +215,9 @@
     var a = document.activeElement;
     focusWantedAt = 0;
     if (!state.editor) return;
-    if (wanted || ((!a || a === document.body) && !selectedOutsideEditor())) state.editor.focus();
+    // The event can be as late as the page's focus state, so Go confirms
+    // the first responder here too.
+    if (wanted || ((!a || a === document.body) && !selectedOutsideEditor())) takeFocus();
   });
   document.addEventListener('focusin', function (e) {
     if (!focusWantedAt) return;
@@ -564,6 +574,9 @@
       case 'focus':
         takeFocus();
         break;
+      case 'focusNow':
+        focusNow(p.seq);
+        break;
       case 'reveal': {
         // Move the cursor to a 1-based line/column, show it and focus.
         var to = { lineNumber: p.line || 1, column: p.column || 1 };
@@ -884,7 +897,8 @@
     // with nothing focused in the page: once with text selected outside
     // the editor, which must keep the selection and leave Monaco
     // unfocused, and once with no selection, the control, where Monaco
-    // must take the focus (smoke checks).
+    // must take the focus once Go confirms the first responder, within a
+    // second (smoke checks).
     focusRuleProbe: function () {
       var ed = state.editor, sel = window.getSelection();
       var div = document.createElement('div');
@@ -901,9 +915,16 @@
       sel.removeAllRanges();
       blurAll();
       window.dispatchEvent(new Event('focus'));
-      out.control = ed.hasTextFocus();
       div.remove();
-      app('focusRuleProbe', out);
+      var t0 = performance.now();
+      (function answer() {
+        if (!ed.hasTextFocus() && performance.now() - t0 < 1000) {
+          setTimeout(answer, 10);
+          return;
+        }
+        out.control = ed.hasTextFocus();
+        app('focusRuleProbe', out);
+      })();
     },
     // syncProbe makes one kind of edit, p.do, and reports the text and
     // version that result (smoke checks: Go's copy of the text must
