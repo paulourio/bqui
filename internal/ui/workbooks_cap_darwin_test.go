@@ -157,3 +157,20 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 		})
 	}
 }
+
+// The Move to Trash confirmation counts the queries of a workbook, or
+// gives the bound when the listing was cut there.
+func TestTrashWorkbookDetail(t *testing.T) {
+	for _, c := range []struct {
+		queries   int
+		truncated bool
+		want      string
+	}{
+		{1_234, false, "1,234 queries go with it. You can restore it from the Trash."},
+		{store.MaxFolderEntries, true, "More than 5,000 files go with it. You can restore it from the Trash."},
+	} {
+		if got := trashWorkbookDetail(c.queries, c.truncated); got != c.want {
+			t.Errorf("trashWorkbookDetail(%d, %v) = %q, want %q", c.queries, c.truncated, got, c.want)
+		}
+	}
+}
