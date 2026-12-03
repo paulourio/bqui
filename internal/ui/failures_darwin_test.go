@@ -107,5 +107,33 @@ func TestOpenUserConfigFailureIsError(t *testing.T) {
 		s.status("Layout reset.")
 		s.OpenKeybindings()
 		wantError(t, s, "Could not create the keyboard shortcuts file")
+
+		s.status("Layout reset.")
+		s.SetComposeAgent("kiro")
+		wantError(t, s, "Could not set the Compose agent")
+
+		s.status("Layout reset.")
+		s.saveComposeModel("kiro", "claude-haiku-4.5")
+		wantError(t, s, "Could not save the Compose model")
+	})
+}
+
+// A broken user file shows as a run shows it: the bqlang settings banner.
+func TestUserSettingsConfigErrorShows(t *testing.T) {
+	user := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(user, []byte("this is [[[ not toml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := failureShell(t, nil, user)
+
+	onMain(t, func() {
+		s.status("Layout reset.")
+		s.applyUserSettings()
+
+		title, _, _ := s.Results.Banner.Text()
+		if !s.Results.Banner.Visible() || title != configProblemTitle {
+			t.Errorf("banner %v %q, want %q", s.Results.Banner.Visible(), title, configProblemTitle)
+		}
 	})
 }

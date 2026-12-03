@@ -1220,7 +1220,7 @@ func (p *InspectorPane) LoadViewPreview() {
 
 	req, err := p.s.previewRequest(p.table.Location)
 	if err != nil {
-		p.s.problem(app.Problem{Title: "Could not apply the bqlang settings", Detail: err.Error(), Warning: true})
+		p.s.problem(configProblem(err))
 
 		return
 	}

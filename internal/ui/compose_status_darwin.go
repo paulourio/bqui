@@ -117,18 +117,18 @@ func (s *Shell) onComposeModel(agent, model string) {
 
 // saveComposeModel writes [ui.compose.agents.<agent>] model and applies
 // the user file; a model change keeps the running agents
-// (compose.Service.Configure). It reports success; a failure is a
-// warning.
+// (compose.Service.Configure). It reports success. A user file the
+// user turned off is a warning; a failed write is an error.
 func (s *Shell) saveComposeModel(agent, model string) bool {
 	path := s.opts.Config.UserConfigPath()
 	if path == "" {
-		s.warn("Compose model: " + errUserFileDisabled.Error())
+		s.warn("Compose model: " + userFileDisabledText)
 
 		return false
 	}
 
 	if err := app.SetUserKeys(path, "ui.compose.agents."+agent, []app.UserKey{{Name: "model", Value: model}}); err != nil {
-		s.warn("Compose model: " + err.Error())
+		s.fail("Could not save the Compose model", err)
 
 		return false
 	}

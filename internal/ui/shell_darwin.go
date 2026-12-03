@@ -667,7 +667,7 @@ func (s *Shell) applyUserSettings() {
 
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
-		s.warn("bqlang config: " + err.Error())
+		s.problem(configProblem(err)) // as a run shows it
 
 		return
 	}
