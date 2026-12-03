@@ -933,7 +933,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	waitMain(loadTimeout, func() bool { return len(s.Runs.Runs()) != r.FileRuns })
 	onMain(func() { r.OtherFileRuns = len(s.Runs.Runs()) })
 
-	// View ▸ History (⌘Y) shows the History tab: Runs, My jobs and
+	// View ▸ Bottom Pane ▸ History (⌘Y) shows the History tab: Runs, My jobs and
 	// Project jobs. The Runs scope lists the open query's runs.
 	_, _, count, _ := s.History.HeaderViews()
 	countIs := func() bool {
@@ -1351,7 +1351,7 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 		"session %q, after second run %q, ended %v", r.SessionID, r.SessionAfter, r.SessionEnded)
 	rep.check("workbook-runs", r.FileRuns == 2 && r.RunsTab == "Runs (2)" && r.OtherFileRuns > 2,
 		"runs of reports/Untitled-1 %d (tab %q); smoke query %d", r.FileRuns, r.RunsTab, r.OtherFileRuns)
-	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ History selected tab %d", r.HistoryTab)
+	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ Bottom Pane ▸ History selected tab %d", r.HistoryTab)
 	rep.check("history-scopes", len(r.HistoryScopes) == 3 && strings.HasPrefix(r.HistoryScopes[0], "Runs") &&
 		slices.Equal(r.HistoryScopes[1:], []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
 	rep.check("history-runs-scope", r.HistoryRunsShown && r.HistoryRunsListed == r.OtherFileRuns &&

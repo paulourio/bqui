@@ -49,7 +49,6 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
 | `bqui.saveJobToWorkbook` | File > Save Job SQL to Workbook | none |
 | `bqui.newWorkbook` | File > New Workbook | ⇧⌘N |
-| `bqui.showWorkbooks` | File > Show Workbooks | ⌥⌘1 |
 | `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
 | `bqui.openQuery2` | Query > Open Query > Open Query 2 | ⌘2 |
 | `bqui.openQuery3` | Query > Open Query > Open Query 3 | ⌘3 |
@@ -62,10 +61,21 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
 | `bqui.toggleContent` | View > Show/Hide Editor and Results | ⌃⌘E |
+| `bqui.showExplorer` | View > Sidebar > Explorer | ⌥⌘0 |
+| `bqui.showWorkbooks` | View > Sidebar > Workbooks | ⌥⌘1 |
+| `bqui.showResults` | View > Bottom Pane > Results | ⌃⌘1 |
+| `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
+| `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
+| `bqui.showExecutionDetails` | View > Bottom Pane > Execution Details | ⌃⌘4 |
+| `bqui.showExecutionGraph` | View > Bottom Pane > Execution Graph | ⌃⌘5 |
+| `bqui.showJobInfo` | View > Bottom Pane > Job Info | ⌃⌘6 |
+| `bqui.showHistory` | View > Bottom Pane > History | ⌘Y, ⌃⌘7 |
+| `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⌥⌘1 |
+| `bqui.inspectorDetails` | View > Inspector > Details | ⌃⌥⌘2 |
+| `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⌥⌘3 |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
-| `bqui.showHistory` | View > History | ⌘Y |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
@@ -78,6 +88,8 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.endSession` | Query > End Session | none |
 
 ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
+
+The tab commands number the tabs by position, as Xcode does: ⌥⌘0 and ⌥⌘1 for the sidebar's Explorer and Workbooks, ⌃⌘1 to ⌃⌘7 for the bottom pane, and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
 ⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
 

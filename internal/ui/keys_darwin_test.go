@@ -99,6 +99,22 @@ func TestMenusFollowKeymap(t *testing.T) {
 			}
 		}
 
+		// Items in View's submenus, by identifier.
+		for _, c := range []struct {
+			id, key string
+			mods    uint64
+		}{
+			{"bqui.showChart", "3", cmd | appkit.ModControl},
+			{"bqui.showExplorer", "0", cmd | appkit.ModOption},
+			{"bqui.showHistory", "y", cmd},
+			{"bqui.inspectorPreview", "3", cmd | appkit.ModControl | appkit.ModOption},
+		} {
+			st, ok := appkit.MenuItemByID(s.NSApp, c.id)
+			if !ok || st.Key != c.key || st.Mods != c.mods {
+				t.Errorf("default %s = %+v (found %v), want %q %#x", c.id, st, ok, c.key, c.mods)
+			}
+		}
+
 		if tip := appkit.ToolbarToolTip(s.Window, "run"); tip != "Run (⌘↩)" {
 			t.Errorf("default run tooltip %q", tip)
 		}
