@@ -55,7 +55,7 @@ func (s *Shell) querySlot(n int) (store.Query, bool) {
 	if err != nil {
 		if msg := "Can't list workbook “" + cur.Workbook + "” for ⌘1–⌘9: " + err.Error(); msg != s.slotErr {
 			s.slotErr = msg
-			s.warn(msg)
+			s.main(func() { s.slotWarning(msg) })
 		}
 
 		return store.Query{}, false
@@ -64,6 +64,16 @@ func (s *Shell) querySlot(n int) (store.Query, bool) {
 	s.slotErr = ""
 
 	return app.QueryInSlot(queries, n)
+}
+
+// slotWarning shows a failed Open Query listing in the status bar. It is
+// posted after menu validation returns (querySlot defers it with s.main),
+// and straight to the bar: unlike warn, it leaves an app error banner in
+// Results alone, since the warning is about another thing.
+func (s *Shell) slotWarning(msg string) {
+	if s.Bar != nil {
+		s.Bar.Post(app.NewStatus(app.StatusWarning, msg))
+	}
 }
 
 // openQuerySlot opens the query in slot n (⌘n) and puts the focus in the

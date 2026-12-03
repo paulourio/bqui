@@ -14,7 +14,8 @@ import (
 
 // TestQuerySlotListingError makes the open query's workbook unreadable:
 // the slots go disabled and the status bar says why, once however many
-// validations follow, and again after a good read.
+// validations follow, and again after a good read. The warning is posted
+// after validation returns, and leaves an app error banner in Results up.
 func TestQuerySlotListingError(t *testing.T) {
 	s, lib, _ := newLibraryShell(t, "SELECT 1")
 	defer onMain(t, func() { objc.Msg(s.Window, "close") })
@@ -23,27 +24,51 @@ func TestQuerySlotListingError(t *testing.T) {
 
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
+	warnings := func() int {
+		n := 0
+
+		for _, m := range s.Bar.Recent() {
+			if strings.HasPrefix(m.Text, "Can't list workbook “wb”") {
+				n++
+			}
+		}
+
+		return n
+	}
+
 	// validate asks for every slot, as menu validation does, and returns
-	// how many are enabled and how many listing warnings were posted.
-	validate := func() (enabled, warnings int) {
+	// how many are enabled and how many listing warnings were posted
+	// once the main loop turned. A warning posted during validation
+	// itself is an error.
+	validate := func() (enabled, posted int) {
 		t.Helper()
 
 		onMain(t, func() {
+			before := warnings()
+
 			for n := 1; n <= app.QuerySlots; n++ {
 				if _, ok := s.querySlot(n); ok {
 					enabled++
 				}
 			}
 
-			for _, m := range s.Bar.Recent() {
-				if strings.HasPrefix(m.Text, "Can't list workbook “wb”") {
-					warnings++
-				}
+			if during := warnings() - before; during != 0 {
+				t.Errorf("%d warnings posted during validation, want 0", during)
 			}
 		})
+		onMain(t, func() { posted = warnings() })
 
-		return enabled, warnings
+		return enabled, posted
 	}
+
+	// An unrelated app error shows in Results all along.
+	onMain(t, func() { s.Results.ShowProblem(app.Problem{Title: "Something else went wrong"}) })
+
+	defer onMain(t, func() {
+		if !s.Results.problem {
+			t.Error("the listing warning cleared the Results error banner")
+		}
+	})
 
 	// lock makes the folder unreadable. A mode change leaves the folder's
 	// time alone, so the cached listing would still serve: Invalidate, as
