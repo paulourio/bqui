@@ -96,7 +96,7 @@ type Bridge struct {
 	statsWait map[int64]chan json.RawMessage // PageStats callers by id
 
 	outMu     sync.Mutex
-	outbox    []Envelope
+	outbox    []queued
 	scheduled bool
 	ready     bool
 	closed    atomic.Bool
@@ -329,19 +329,47 @@ func (b *Bridge) Receive(raw string) {
 
 // SendApp queues an app message for the page.
 func (b *Bridge) SendApp(method string, params any) error {
-	m, err := json.Marshal(method)
+	env, err := appEnvelope(method, params)
 	if err != nil {
 		return err
 	}
 
-	p, err := json.Marshal(params)
-	if err != nil {
-		return fmt.Errorf("editor: marshal %s params: %w", method, err)
-	}
-
-	b.enqueue(Envelope{T: "app", M: m, P: p})
+	b.enqueue(env)
 
 	return nil
+}
+
+// SendAppYield is SendApp for a message after which no other page code
+// may run in the same task: the page finishes handling it, with its
+// microtasks, before it receives the next envelope. Use it for editor
+// model swaps (setPath, setText with a path). Monaco's word highlighter
+// keeps its pending occurrence request in a static field shared by every
+// model, reads it again after an await, and throws "Unexpected error
+// during occurrence request" when a second swap in the same task has
+// cleared it.
+func (b *Bridge) SendAppYield(method string, params any) error {
+	env, err := appEnvelope(method, params)
+	if err != nil {
+		return err
+	}
+
+	b.push(queued{env: env, yield: true})
+
+	return nil
+}
+
+func appEnvelope(method string, params any) (Envelope, error) {
+	m, err := json.Marshal(method)
+	if err != nil {
+		return Envelope{}, err
+	}
+
+	p, err := json.Marshal(params)
+	if err != nil {
+		return Envelope{}, fmt.Errorf("editor: marshal %s params: %w", method, err)
+	}
+
+	return Envelope{T: "app", M: m, P: p}, nil
 }
 
 // Notify sends a JSON-RPC notification to bqls (e.g.
@@ -636,10 +664,20 @@ func (b *Bridge) failPending() {
 	}
 }
 
+// queued is an outbox entry. yield ends the delivery chunk after env, so
+// the page handles env in its own task.
+type queued struct {
+	env   Envelope
+	yield bool
+}
+
 // enqueue adds env to the outbox and schedules one flush per burst.
-func (b *Bridge) enqueue(env Envelope) {
+func (b *Bridge) enqueue(env Envelope) { b.push(queued{env: env}) }
+
+// push adds q to the outbox and schedules one flush per burst.
+func (b *Bridge) push(q queued) {
 	b.outMu.Lock()
-	b.outbox = append(b.outbox, env)
+	b.outbox = append(b.outbox, q)
 	schedule := b.ready && !b.scheduled
 	b.scheduled = b.scheduled || schedule
 	b.outMu.Unlock()
@@ -661,7 +699,14 @@ func (b *Bridge) markReady() {
 	}
 }
 
-// flush runs on the UI thread and delivers the whole outbox in one call.
+// flush runs on the UI thread and delivers the outbox in one
+// evaluateJavaScript call per chunk (see chunks). WebCore runs a microtask
+// checkpoint at the end of each outermost script evaluation, so each call
+// ends with one: the microtasks a yield envelope's handling queued (Monaco
+// resumes its word highlighter in one) run before the next chunk starts.
+// TestSwapsInOneTurnLogNoConsoleError (internal/ui) guards this on WebKit.
+// A flush makes at most 1 + (yield envelopes) calls, so the outbox
+// bounds it. A chunk that fails to marshal is dropped alone.
 func (b *Bridge) flush() {
 	b.outMu.Lock()
 	batch := b.outbox
@@ -675,18 +720,43 @@ func (b *Bridge) flush() {
 		return
 	}
 
-	t0 := time.Now()
+	for _, chunk := range chunks(batch) {
+		t0 := time.Now()
 
-	data, err := json.Marshal(batch)
-	if err != nil {
-		b.log.Warn("editor: marshal batch", slog.Any("error", err))
+		data, err := json.Marshal(chunk)
+		if err != nil {
+			b.log.Warn("editor: marshal batch", slog.Any("error", err))
 
-		return
+			continue
+		}
+
+		js := "window.bqui&&window.bqui.recv(" + string(data) + ");"
+		b.opts.Eval(js)
+		b.stats.flushed(len(chunk), len(js), time.Since(t0))
+	}
+}
+
+// chunks splits batch into the envelope lists flush delivers, in order:
+// a yield entry ends its chunk, and the rest forms the last one.
+func chunks(batch []queued) [][]Envelope {
+	var out [][]Envelope
+
+	var cur []Envelope
+
+	for _, q := range batch {
+		cur = append(cur, q.env)
+
+		if q.yield {
+			out = append(out, cur)
+			cur = nil
+		}
 	}
 
-	js := "window.bqui&&window.bqui.recv(" + string(data) + ");"
-	b.opts.Eval(js)
-	b.stats.flushed(len(batch), len(js), time.Since(t0))
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+
+	return out
 }
 
 // maxFrame bounds one frame from bqls. A longer frame is skipped without

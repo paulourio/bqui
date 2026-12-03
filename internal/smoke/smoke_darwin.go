@@ -835,6 +835,8 @@ type workspaceResult struct {
 	FirstQuery, FirstTitle              string
 	Autosaved, SwitchedBack, SecondSave bool
 	Renamed, RenamedTitle               string
+	RenameFocused                       bool     // Monaco had text focus before the swaps
+	RenameConsole                       []string // console errors the swaps logged
 	NewWorkbook, WorkbookTitle          string
 	Workbooks                           []string
 	SessionID, SessionAfter             string
@@ -886,7 +888,23 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 	r.SwitchedBack = waitMain(loadTimeout, sqlIs(text))
 	r.SecondSave = second.Name == "Untitled-2" && body(second.Path) == "SELECT 2 AS second"
 
-	// Rename the open query; the title follows.
+	// Rename the open query (the title follows), then make a new workbook
+	// with its first query and rename it, all in one main-loop turn with
+	// the editor focused: the model swaps must not log Monaco's
+	// "Unexpected error during occurrence request".
+	onMain(s.Editor.Focus)
+	waitFor(loadTimeout, func() bool {
+		var p struct {
+			TextFocus bool `json:"textFocus"`
+		}
+
+		raw, err := s.Editor.ProbeOptions(loadTimeout)
+		r.RenameFocused = err == nil && json.Unmarshal(raw, &p) == nil && p.TextFocus
+
+		return r.RenameFocused
+	})
+	errs0, _ := s.Editor.Diagnostics()
+
 	onMain(func() {
 		s.MoveQuery(first, first.Workbook, "smoke query")
 
@@ -895,10 +913,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 		}
 
 		r.RenamedTitle = s.Workspace.Title()
-	})
 
-	// New workbook (with its first query), then rename it.
-	onMain(func() {
 		s.NewWorkbook()
 
 		q, _ := s.Workspace.CurrentQuery()
@@ -911,6 +926,12 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 		q, _ = s.Workspace.CurrentQuery()
 		r.NewWorkbook, r.WorkbookTitle, r.Workbooks = q.Workbook+"/"+q.Name, s.Workspace.Title(), s.Workbooks.Workbooks()
 	})
+
+	// The probe's reply follows every message the page sent while handling
+	// the swaps, console errors included.
+	_, _ = s.Editor.ProbeOptions(loadTimeout)
+	errs, _ := s.Editor.Diagnostics()
+	r.RenameConsole = errs[len(errs0):]
 
 	// Session mode: the first run creates a session, the next joins it.
 	onMain(s.ToggleSessionMode)
@@ -1347,6 +1368,14 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 	rep.check("workbook-rename", r.Renamed == "smoke query" && strings.HasSuffix(r.RenamedTitle, "/ smoke query") &&
 		r.NewWorkbook == "reports/Untitled-1" && r.WorkbookTitle == "reports / Untitled-1" && len(r.Workbooks) == 2,
 		"query %q (%q); new workbook %q (%q); workbooks %q", r.Renamed, r.RenamedTitle, r.NewWorkbook, r.WorkbookTitle, r.Workbooks)
+	first := ""
+	if len(r.RenameConsole) > 0 {
+		first = r.RenameConsole[0]
+	}
+
+	rep.check("workspace-swap-console", r.RenameFocused && len(r.RenameConsole) == 0,
+		"editor focused %v; %d console errors after rename + new workbook in one turn; first %q",
+		r.RenameFocused, len(r.RenameConsole), first)
 	rep.check("workspace-session", r.SessionID != "" && r.SessionAfter == r.SessionID && r.SessionEnded,
 		"session %q, after second run %q, ended %v", r.SessionID, r.SessionAfter, r.SessionEnded)
 	rep.check("workbook-runs", r.FileRuns == 2 && r.RunsTab == "Runs (2)" && r.OtherFileRuns > 2,

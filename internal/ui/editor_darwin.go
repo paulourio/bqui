@@ -320,8 +320,19 @@ func (p *EditorPane) SetTextAt(text string, line, character int) {
 
 // SetDocument shows another document. The page first sends its pending
 // reports for the current one.
+//
+// With a path, setText swaps the editor's model, so it is sent with
+// SendAppYield: two swaps in one page task make Monaco's word highlighter
+// (whose pending request is a static WordHighlighter.query shared by all
+// models) log "Unexpected error during occurrence request". Every model
+// swap must go through SendAppYield.
 func (p *EditorPane) SetDocument(d Document) {
-	_ = p.Bridge.SendApp("setText", map[string]any{
+	send := p.Bridge.SendApp
+	if d.Path != "" {
+		send = p.Bridge.SendAppYield
+	}
+
+	_ = send("setText", map[string]any{
 		"text": d.Text, "doc": d.Key, "path": d.Path, "view": d.View, "line": d.Line, "character": d.Character,
 	})
 }
@@ -884,9 +895,10 @@ func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 }
 
 // SetPath renames the shown document's model after its file moved, keeping
-// the text and the view state.
+// the text and the view state. The page swaps to a new model, so this
+// yields like SetDocument with a path (see there).
 func (p *EditorPane) SetPath(path string) {
-	_ = p.Bridge.SendApp("setPath", map[string]string{"path": path})
+	_ = p.Bridge.SendAppYield("setPath", map[string]string{"path": path})
 }
 
 // StartRunMark marks the span a run executes (nil: the whole text) in the
