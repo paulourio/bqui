@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,6 +48,10 @@ const (
 	jobsHint       = "Choose a billing project you can run queries in from the billing project menu in the status bar."
 )
 
+// filePermissionHint is the hint for a file the app may not read or
+// write.
+const filePermissionHint = "Check the file's and its folder's permissions in Finder (Get Info)."
+
 const signInHint = "In Terminal, run:  gcloud auth application-default login\nThen try again. bqui uses Application Default Credentials, or the gcloud CLI if it is installed."
 
 // previewWait is PreviewQueryTimeout in words, such as "10 seconds".
@@ -81,6 +87,18 @@ func Explain(err error) Problem {
 
 	if qe, ok := errors.AsType[*bq.QueryError](err); ok {
 		return explainQuery(qe)
+	}
+
+	// Local file errors and timeouts come before the text matches below,
+	// which are for BigQuery's messages: "permission denied" from the
+	// file system is not a billing project problem.
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return Problem{Title: "Permission denied", Detail: clean(msg), Hint: filePermissionHint}
+	case errors.Is(err, fs.ErrNotExist):
+		return Problem{Title: "File not found", Detail: clean(msg)}
+	case errors.Is(err, context.DeadlineExceeded):
+		return Problem{Title: "Timed out", Detail: clean(msg)}
 	}
 
 	switch {

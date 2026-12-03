@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -143,5 +145,33 @@ func TestExplainFailure(t *testing.T) {
 
 	if p := ExplainFailure("Open in Editor: no query library", nil); p != (Problem{Title: "Open in Editor: no query library"}) {
 		t.Errorf("nil err: %+v", p)
+	}
+}
+
+// A local file the app may not write is not a BigQuery permission
+// problem: no billing project hint. A timeout says so.
+func TestExplainLocalErrors(t *testing.T) {
+	denied := &fs.PathError{Op: "open", Path: "/Users/x/bqlang/keybindings.json", Err: fs.ErrPermission}
+
+	p := ExplainFailure("Could not create the keyboard shortcuts file", denied)
+	if p.Title != "Could not create the keyboard shortcuts file: Permission denied" ||
+		p.Hint == permissionHint || p.Hint == "" || !strings.Contains(p.Detail, "keybindings.json") {
+		t.Errorf("file permission: %+v", p)
+	}
+
+	gone := &fs.PathError{Op: "open", Path: "/Users/x/q.sql", Err: fs.ErrNotExist}
+	if p := Explain(gone); p.Title != "File not found" || p.Hint != "" {
+		t.Errorf("missing file: %+v", p)
+	}
+
+	late := fmt.Errorf("cancel job_1: %w", context.DeadlineExceeded)
+	if p := ExplainFailure("Cancel failed", late); p.Title != "Cancel failed: Timed out" || !strings.Contains(p.Detail, "cancel job_1") {
+		t.Errorf("timeout: %+v", p)
+	}
+
+	// BigQuery's own "permission" messages keep their hint.
+	bqDenied := errors.New("googleapi: Error 403: Access Denied: Table x: User does not have permission, accessDenied")
+	if p := Explain(bqDenied); p.Title != "Permission denied" || p.Hint != permissionHint {
+		t.Errorf("BigQuery permission: %+v", p)
 	}
 }
