@@ -4,6 +4,7 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/appkit"
@@ -47,11 +48,22 @@ func TestChartFollowsUISize(t *testing.T) {
 			t.Errorf("hover row at 18 pt = %v, want %v", p.look.hoverH(), want)
 		}
 
+		// A hover box too wide for its cap is cut at the cap, which
+		// grows with the text.
+		long := ChartHover{X: strings.Repeat("W", 200)}
+		if w, _ := p.boxSize(long); !near(w, hoverMaxW*ratio) {
+			t.Errorf("widest hover box at 18 pt = %v, want %v", w, hoverMaxW*ratio)
+		}
+
 		appkit.SetUIFontSize(theme.DefaultUIFontSize)
 		p.restyle()
 
 		if !near(p.FontSize(), chartFontSize) || p.look.legendH() != chartLegendRow || p.look.hoverH() != hoverRow {
 			t.Errorf("back: font %v, legend row %v, hover row %v", p.FontSize(), p.look.legendH(), p.look.hoverH())
+		}
+
+		if w, _ := p.boxSize(long); !near(w, hoverMaxW) {
+			t.Errorf("widest hover box back at the default = %v, want %v", w, hoverMaxW)
 		}
 	})
 }

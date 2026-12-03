@@ -308,7 +308,7 @@ func (p *ChartPane) boxSize(h ChartHover) (w, ht float64) {
 		w = max(w, chartSwatch+6+appkit.TextSize(name, font).Width+16+appkit.TextSize(h.Rows[i], font).Width+extra)
 	}
 
-	return min(w+2*hoverPad, hoverMaxW+extra), float64(len(h.Rows)+1)*p.look.hoverH() + hoverPad
+	return min(w+2*hoverPad, appkit.UISize(hoverMaxW)+extra), float64(len(h.Rows)+1)*p.look.hoverH() + hoverPad
 }
 
 // drawBand shades the hovered group behind its bars.
