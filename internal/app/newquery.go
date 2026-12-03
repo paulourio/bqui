@@ -58,6 +58,7 @@ func (w *Workspace) NewNamedQuery(workbook, name, sql string) (store.Query, erro
 	if _, err := w.Switch(q.Path); err != nil {
 		if cur, ok := w.CurrentQuery(); !ok || cur.Path != q.Path {
 			_ = os.Remove(q.Path) // never opened: do not leave it behind
+			lib.Invalidate()
 		}
 
 		return store.Query{}, err

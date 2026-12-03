@@ -173,6 +173,17 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		r.PreviewBack = s.Zoom().Preview
 	})
 
+	// Inspect a table first: the saved state keeps tables and views only,
+	// so a job that an earlier flow left in the inspector (the order
+	// depends on which flows run) would leave nothing to save.
+	users := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"}
+
+	onMain(func() { s.Inspector.Show(users) })
+
+	if !waitMain(loadTimeout, func() bool { return s.Inspector.Current().Name == "users" && s.Inspector.TableLoaded() }) {
+		r.Err = "users did not load before Reset Layout"
+	}
+
 	// Reset Layout returns every pane to Actual Size and keeps the
 	// inspected object, its tab and the results.
 	runID := func() int {

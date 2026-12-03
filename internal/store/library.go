@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -16,9 +17,14 @@ import (
 // A Library is a folder of workbooks (folders) holding queries (.sql
 // files): ~/Documents/bqui/libraries/<name>/<workbook>/<query>.sql. Disk is
 // the source of truth, so the tree can be edited in Finder or kept in git.
+//
+// Every window on a library shares one *Library; it must not be copied.
 type Library struct {
 	Name string
 	Root string
+
+	mu    sync.Mutex
+	cache listingCache // CachedQueries
 }
 
 // Workbook is a folder of queries.
@@ -83,36 +89,72 @@ func ValidName(name string) error {
 	return nil
 }
 
-// Workbooks lists the workbooks by name.
-func (l *Library) Workbooks() ([]Workbook, error) {
-	entries, err := os.ReadDir(l.Root)
-	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
-	}
+// MaxFolderEntries is the most directory entries one listing reads. All
+// entries count, not only workbooks or .sql files, because the bound is on
+// the folder I/O. It is far above a hand-made workbook and keeps one
+// listing in the low milliseconds.
+const MaxFolderEntries = 5_000
 
-	var out []Workbook
+// listDir reads a folder for Workbooks and Queries (a test hook).
+var listDir = fsbound.ReadDir
+
+// Workbooks lists the workbooks by name. truncated reports that the
+// library folder holds more than MaxFolderEntries entries; the kept ones
+// are then the first the system returned (disk order, not name order),
+// sorted afterwards.
+func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
+	entries, truncated, err := listDir(l.Root, MaxFolderEntries)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: %w", err)
+	}
 
 	for _, e := range entries {
 		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			out = append(out, Workbook{Name: e.Name(), Path: filepath.Join(l.Root, e.Name())})
+			wbs = append(wbs, Workbook{Name: e.Name(), Path: filepath.Join(l.Root, e.Name())})
 		}
 	}
 
-	slices.SortFunc(out, func(a, b Workbook) int { return compareNames(a.Name, b.Name) })
+	slices.SortFunc(wbs, func(a, b Workbook) int { return compareNames(a.Name, b.Name) })
 
-	return out, nil
+	return wbs, truncated, nil
 }
 
-// Queries lists a workbook's queries by name.
-func (l *Library) Queries(workbook string) ([]Query, error) {
+// A Listing is one read of a workbook folder.
+type Listing struct {
+	Queries []Query // by name
+	// Truncated reports that the folder holds more than MaxFolderEntries
+	// entries; the kept ones are then the first the system returned (disk
+	// order, not name order), sorted afterwards.
+	Truncated bool
+	// Entries counts the directory entries read, of every kind: the I/O
+	// the listing cost, for callers that budget several listings.
+	Entries int
+}
+
+// Queries lists a workbook's queries by name; see Listing for truncated.
+func (l *Library) Queries(workbook string) (qs []Query, truncated bool, err error) {
+	ls, err := l.List(workbook)
+
+	return ls.Queries, ls.Truncated, err
+}
+
+// List reads a workbook folder: its queries by name, with what the read
+// cost, and each query's modification time.
+func (l *Library) List(workbook string) (Listing, error) {
+	return l.list(workbook, true)
+}
+
+// list reads a workbook folder; modTimes fills Query.Modified, one lstat
+// per query.
+func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
 	dir := filepath.Join(l.Root, workbook)
 
-	entries, err := os.ReadDir(dir)
+	entries, truncated, err := listDir(dir, MaxFolderEntries)
 	if err != nil {
-		return nil, fmt.Errorf("store: %w", err)
+		return Listing{}, fmt.Errorf("store: %w", err)
 	}
 
-	var out []Query
+	ls := Listing{Truncated: truncated, Entries: len(entries)}
 
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), sqlExt)
@@ -121,16 +163,19 @@ func (l *Library) Queries(workbook string) ([]Query, error) {
 		}
 
 		q := Query{Name: name, Path: filepath.Join(dir, e.Name()), Workbook: workbook}
-		if info, err := e.Info(); err == nil {
-			q.Modified = info.ModTime()
+
+		if modTimes {
+			if info, err := e.Info(); err == nil {
+				q.Modified = info.ModTime()
+			}
 		}
 
-		out = append(out, q)
+		ls.Queries = append(ls.Queries, q)
 	}
 
-	slices.SortFunc(out, func(a, b Query) int { return compareNames(a.Name, b.Name) })
+	slices.SortFunc(ls.Queries, func(a, b Query) int { return compareNames(a.Name, b.Name) })
 
-	return out, nil
+	return ls, nil
 }
 
 // compareNames orders case-insensitively with numbers in numeric order
@@ -190,6 +235,8 @@ func pathExists(p string) bool {
 // CreateWorkbook makes a workbook; an empty name uses workbook-YYYY-MM-DD
 // (with -2, -3… on collisions).
 func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
+	defer l.Invalidate()
+
 	if name == "" {
 		name = workbookPrefix + now.Format(time.DateOnly)
 	} else if err := ValidName(name); err != nil {
@@ -208,6 +255,8 @@ func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
 
 // CreateQuery adds Untitled-N.sql (the lowest free N) with text.
 func (l *Library) CreateQuery(workbook, text string) (Query, error) {
+	defer l.Invalidate()
+
 	dir := filepath.Join(l.Root, workbook)
 
 	var name string
@@ -243,6 +292,8 @@ var MaxNewQueryTextBytes = func() int {
 // would be over MaxQueryBytes (see MaxNewQueryTextBytes) fails with an
 // error wrapping fsbound.ErrTooLarge, and nothing is written.
 func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
+	defer l.Invalidate()
+
 	if err := ValidName(name); err != nil {
 		return Query{}, err
 	}
@@ -270,6 +321,8 @@ func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
 
 // RenameWorkbook renames a workbook folder.
 func (l *Library) RenameWorkbook(old, name string) (Workbook, error) {
+	defer l.Invalidate()
+
 	if err := ValidName(name); err != nil {
 		return Workbook{}, err
 	}
@@ -293,6 +346,8 @@ func (l *Library) RenameWorkbook(old, name string) (Workbook, error) {
 // MoveQuery renames a query and/or moves it to another workbook. name is
 // without .sql (a typed ".sql" suffix is dropped).
 func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
+	defer l.Invalidate()
+
 	name = strings.TrimSuffix(strings.TrimSpace(name), sqlExt)
 	if err := ValidName(name); err != nil {
 		return Query{}, err
@@ -316,6 +371,8 @@ func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
 
 // DuplicateQuery copies a query as "<name> copy" (new file ID).
 func (l *Library) DuplicateQuery(q Query) (Query, error) {
+	defer l.Invalidate()
+
 	meta, body, err := ReadQuery(q.Path)
 	if err != nil {
 		return Query{}, err
@@ -334,8 +391,11 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 
 // EnsureStarted creates the first workbook and query when the library is
 // empty, holding text; it returns the query to open ("" if not empty).
+//
+// A listing cut at MaxFolderEntries still has workbooks, so truncation is
+// ignored here.
 func (l *Library) EnsureStarted(text string, now time.Time) (Query, error) {
-	wbs, err := l.Workbooks()
+	wbs, _, err := l.Workbooks()
 	if err != nil || len(wbs) > 0 {
 		return Query{}, err
 	}
@@ -351,6 +411,8 @@ func (l *Library) EnsureStarted(text string, now time.Time) (Query, error) {
 // ImportQueries moves an old saved-queries folder (M10) into the
 // "imported" workbook, once. Missing or empty folders are ignored.
 func (l *Library) ImportQueries(oldDir string) (bool, error) {
+	defer l.Invalidate()
+
 	list, err := ListQueries(oldDir)
 	if err != nil || len(list) == 0 {
 		return false, err
@@ -415,9 +477,10 @@ func NewID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// MustWorkbooks lists workbooks, or none on error (UI conveniences).
+// MustWorkbooks lists workbooks, or none on error (UI conveniences). A
+// listing cut at MaxFolderEntries is returned without saying so.
 func (l *Library) MustWorkbooks() []Workbook {
-	wbs, _ := l.Workbooks()
+	wbs, _, _ := l.Workbooks()
 
 	return wbs
 }

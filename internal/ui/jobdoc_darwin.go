@@ -59,6 +59,7 @@ func (s *Shell) SaveJobDocToWorkbook() {
 	s.updateTitle()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.rebuild()
+	s.libraryEdited(nil) // the other windows on the library list it too
 	s.Runs.Reload()
 	s.status("Saved as " + q.Workbook + " / " + q.Name + ".")
 }

@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // openQueryMenuKey returns the key equivalent and modifier mask of Query ▸
@@ -120,7 +122,7 @@ func TestQuerySlotKeys(t *testing.T) {
 	})
 
 	// The new workspace adds a query of its own to wb, after qs.
-	all, err := lib.Queries("wb")
+	all, _, err := lib.Queries("wb")
 	if err != nil || len(all) < len(qs) || len(all) >= app.QuerySlots {
 		t.Fatalf("wb holds %d queries (%v), want %d to %d", len(all), err, len(qs), app.QuerySlots-1)
 	}
@@ -195,4 +197,67 @@ func TestQuerySlotKeys(t *testing.T) {
 
 	enabled(2)
 	expect("⌘2 after a query was added on disk", tree, "2", second.Path, true)
+
+	// keepModTime runs fn, then puts the workbook folder's time back: a
+	// change the folder time does not show (a coarse clock).
+	keepModTime := func(fn func()) {
+		t.Helper()
+
+		info, err := os.Stat(other.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fn()
+
+		if err := os.Chtimes(other.Path, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write := func(name string) string {
+		t.Helper()
+
+		path := filepath.Join(other.Path, name+".sql")
+		if err := os.WriteFile(path, []byte("SELECT 3\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return path
+	}
+
+	// A file another program writes moves the folder time: the next
+	// validation reads the folder again.
+	write("third")
+
+	later := time.Now().Add(3 * time.Second)
+
+	if err := os.Chtimes(other.Path, later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled(3)
+
+	// One the folder time misses is not read by menu validation (the
+	// listing is cached) until bqui comes back to the front.
+	var fourth string
+
+	keepModTime(func() { fourth = write("fourth") })
+	enabled(3)
+	onMain(t, s.DidBecomeActive)
+	enabled(4)
+
+	// Move to Trash does not go through the Library; the slot goes anyway,
+	// whatever the folder time says.
+	keepModTime(func() {
+		onMain(t, func() { s.TrashQuery(store.Query{Name: "fourth", Path: fourth, Workbook: other.Name}) })
+	})
+	enabled(3)
+
+	// A Workbooks tree read (here a save's rebuild) shows what is on disk,
+	// and the slots follow it, so both number the same queries.
+	keepModTime(func() { write("fifth") })
+	enabled(3)
+	onMain(t, s.Workbooks.rebuild)
+	enabled(4)
 }
