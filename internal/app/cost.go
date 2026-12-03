@@ -45,6 +45,10 @@ type CostStatement struct {
 // costSourceDryRun marks estimates BigQuery computed (not offline bounds).
 const costSourceDryRun = "dry_run"
 
+// costSourceOffline marks bqls' offline upper bounds: whole-table sizes from
+// metadata, with no partition pruning.
+const costSourceOffline = "offline"
+
 // statementPos is the "[at 1:1]" suffix bqls' parser adds: a position
 // within the statement, which contradicts the document line shown first.
 var statementPos = regexp.MustCompile(`\s*\[at \d+:\d+\]$`)
