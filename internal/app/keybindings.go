@@ -61,6 +61,7 @@ var Commands = []Command{
 	{"bqui.openQuery9", "Open Query 9"},
 	{"bqui.insertReference", "Insert Reference"},
 	{"bqui.copyReference", "Copy SQL Reference"},
+	{"bqui.toggleContent", "Toggle Editor and Results"},
 	{"bqui.zoomIn", "Zoom In"},
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},
@@ -103,6 +104,7 @@ var defaultKeys = []struct {
 	{"cmd+8", "bqui.openQuery8", false},
 	{"cmd+9", "bqui.openQuery9", false},
 	{"cmd+i", "bqui.insertReference", false},
+	{"cmd+ctrl+e", "bqui.toggleContent", false},
 	// ⌘+ is ⇧⌘= on most layouts and a key of its own on others; plain
 	// ⌘= zooms in too, as in other Mac apps.
 	{"cmd++", "bqui.zoomIn", false},

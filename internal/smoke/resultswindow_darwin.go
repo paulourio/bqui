@@ -31,6 +31,9 @@ const (
 	// copyFormat on order_id (the first value, 1, reads 100%).
 	copyFormattedValue = "Copy Formatted Value"
 	copyFormat         = "Percentage"
+	// toggleContentItem acts on the editor window's layout: the gate
+	// disables it while a copy is key.
+	toggleContentItem = "Toggle Editor and Results"
 )
 
 type resultsWindowResult struct {
@@ -81,6 +84,7 @@ type resultsWindowResult struct {
 	RunKept, CopyKeptB            bool
 	RunEnabled, ZoomEnabled       bool
 	ExportEnabled, ThemeEnabled   bool
+	ToggleEnabled, ToggleAfter    bool // View ▸ Toggle Editor and Results while the copy is key, after it closed
 	ClosedByKey                   bool
 	CapBelow, CapCount            int
 	CapRefused                    bool
@@ -793,6 +797,7 @@ func resultsWindowKeys(s *ui.Shell, w2 *ui.ResultsWindow, c, b *app.Run, r *resu
 		r.ZoomEnabled = menuOn(s, "View", "Zoom In")
 		r.ExportEnabled = subMenuItemOn(s.NSApp, "Query", "Export Results", 0)
 		r.ThemeEnabled = menuOn(s, "View", "Theme") // app-wide: stays enabled (control)
+		r.ToggleEnabled = menuOn(s, "View", toggleContentItem)
 		sendKeyTo(s, w2.Window, "\r", appkit.ModCommand)
 	})
 
@@ -805,6 +810,9 @@ func resultsWindowKeys(s *ui.Shell, w2 *ui.ResultsWindow, c, b *app.Run, r *resu
 	})
 
 	r.ClosedByKey = waitMain(loadTimeout, w2.Closed)
+
+	// Control: with the copy gone the editor window's item is enabled.
+	r.ToggleAfter = waitMain(loadTimeout, func() bool { return menuOn(s, "View", toggleContentItem) })
 }
 
 func resultsWindowCap(s *ui.Shell, r *resultsWindowResult) {
@@ -884,9 +892,10 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 		r.RunKept && r.CopyKeptB && r.ZoomEnabled && r.ClosedByKey,
 		"active %v, copy key %v; ⌘= copy %d → %d, main %d → %d; ⌘↩ left main %v, copy on B %v; menu Zoom In enabled %v; ⌘W closed %v",
 		r.Active, r.Key, r.ZoomCopyBefore, r.ZoomCopy, r.ZoomMainBefore, r.ZoomMainAfter, r.RunKept, r.CopyKeptB, r.ZoomEnabled, r.ClosedByKey)
-	rep.check("results-window-menu-gate", !r.RunEnabled && !r.ExportEnabled && r.ThemeEnabled,
-		"the real main menu while a copy is key: Query ▸ Run enabled %v, Query ▸ Export Results ▸ first format enabled %v; "+
-			"control: View ▸ Theme enabled %v", r.RunEnabled, r.ExportEnabled, r.ThemeEnabled)
+	rep.check("results-window-menu-gate", !r.RunEnabled && !r.ExportEnabled && !r.ToggleEnabled && r.ThemeEnabled && r.ToggleAfter,
+		"the real main menu while a copy is key: Query ▸ Run enabled %v, Query ▸ Export Results ▸ first format enabled %v, "+
+			"View ▸ %s enabled %v; controls: View ▸ Theme enabled %v, View ▸ %s enabled once the copy closed %v",
+		r.RunEnabled, r.ExportEnabled, toggleContentItem, r.ToggleEnabled, r.ThemeEnabled, toggleContentItem, r.ToggleAfter)
 	rep.check("results-window-cap", r.CapBelow == ui.MaxResultsWindows && r.CapRefused,
 		"%d copies at the cap (control: all opened), after one more %d; status %q", r.CapBelow, r.CapCount, r.CapStatus)
 	rep.check("results-window-theme", r.ThemeSame, "Midnight's JSON key colour reached the copy: %v", r.ThemeSame)

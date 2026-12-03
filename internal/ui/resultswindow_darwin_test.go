@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -698,6 +699,7 @@ func TestMenuGateIDs(t *testing.T) {
 			{"Query", "Run", false, "bqui.run"},
 			{"Query", "Export Results", true, app.MenuExportResults},
 			{"Edit", "Copy", false, ""},
+			{"View", "Toggle Editor and Results", false, "bqui.toggleContent"},
 		}
 
 		for _, c := range cases {
@@ -709,6 +711,60 @@ func TestMenuGateIDs(t *testing.T) {
 			if got := gatedID(item); got != c.want {
 				t.Errorf("%s ▸ %s (sub %v): gated as %q, want %q", c.menu, c.title, c.sub, got, c.want)
 			}
+		}
+	})
+}
+
+// TestMenuBquiIDsGated walks the real main menu: every item whose
+// identifier names a bqui command or menu ("bqui.") must be one the
+// results-window gate knows, or a copy being key would leave it enabled
+// and bindItems would drop its key. View ▸ Toggle Editor and Results
+// keeps its ⌃⌘E (control: the walk reaches it).
+func TestMenuBquiIDsGated(t *testing.T) {
+	s, _ := newCopyShell(t)
+
+	onMain(t, func() {
+		s.RebuildMenus()
+
+		var (
+			ids  []string
+			walk func(menu objc.ID, depth int)
+		)
+
+		walk = func(menu objc.ID, depth int) {
+			if menu == objc.Nil || depth > 4 {
+				return
+			}
+
+			for _, it := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
+				if id := objc.GoString(objc.Msg(it, "identifier")); strings.HasPrefix(id, "bqui.") {
+					ids = append(ids, id)
+
+					if !app.GatedMenuID(id) {
+						t.Errorf("menu item %q (%s) is not gated", objc.GoString(objc.Msg(it, "title")), id)
+					}
+				}
+
+				walk(objc.Msg(it, "submenu"), depth+1)
+			}
+		}
+
+		walk(objc.Msg(s.NSApp, "mainMenu"), 0)
+
+		if !slices.Contains(ids, "bqui.toggleContent") || !slices.Contains(ids, "bqui.run") {
+			t.Errorf("the walk missed known items: %q", ids)
+		}
+
+		item := menuItemNamed(s.NSApp, "View", "Toggle Editor and Results", false)
+		key := objc.GoString(objc.Msg(item, "keyEquivalent"))
+		mods := objc.Send[uint64](item, "keyEquivalentModifierMask") & (appkit.ModShift | appkit.ModControl | appkit.ModOption | appkit.ModCommand)
+
+		if key != "e" || mods != appkit.ModControl|appkit.ModCommand {
+			t.Errorf("View ▸ Toggle Editor and Results key %q mods %#x, want ⌃⌘E", key, mods)
+		}
+
+		if app.ResultsWindowRole("bqui.toggleContent") != app.RoleNone {
+			t.Error("Toggle Editor and Results acts on a results window")
 		}
 	})
 }
