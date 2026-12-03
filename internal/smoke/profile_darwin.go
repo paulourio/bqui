@@ -356,11 +356,21 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 		ph.timing("editor_ready", readyAfter)
 
+		// Which objc bridge paths ran, so an A/B on BQUI_OBJC_SAFE
+		// describes itself.
+		safe := int64(0)
+		if objc.SafeMode() {
+			safe = 1
+		}
+
+		ph.count("objc_safe", safe)
+
 		if !ready {
 			ph.fail("editor not ready after %v", readyAfter.Round(time.Millisecond))
 		}
 
-		return nil, fmt.Sprintf("editor ready=%v after %v", ready, readyAfter.Round(time.Millisecond))
+		return nil, fmt.Sprintf("%s editor ready=%v after %v objc_safe=%v",
+			runtime.GOARCH, ready, readyAfter.Round(time.Millisecond), objc.SafeMode())
 	})
 
 	pr.tool("vmmap-boot.txt", "vmmap", "--summary", pid)
