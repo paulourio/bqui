@@ -478,7 +478,7 @@ func (w *Workspace) Forget() error {
 // Flush writes pending state now (also called on quit).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
-	if w.opts.Library != nil && w.Tab().File != "" && w.Dirty() {
+	if w.autosaves() && w.Dirty() {
 		if err := w.Save(); err != nil {
 			w.opts.Logger.Warn("query autosave failed", "err", err)
 		}
@@ -573,12 +573,17 @@ const editedMarker = " — Edited"
 // it yet (the window's edited dot). Unlinked text has no file to save.
 func (w *Workspace) Unsaved() bool { return w.Dirty() && w.Tab().File != "" }
 
+// autosaves reports whether the open file saves itself after edits
+// (Flush): any linked file, in or out of the library, once the app has
+// a library. Without one, only ⌘S saves.
+func (w *Workspace) autosaves() bool { return w.opts.Library != nil && w.Tab().File != "" }
+
 // DocTitle is how a window names its document.
 type DocTitle struct {
 	// Title is the query's name: the library query's, the job ID for a
 	// job document, the file's title for a linked file, else "Untitled".
-	// A linked file outside the library, which only ⌘S saves, carries
-	// the edited marker while it has unsaved edits.
+	// A file that only ⌘S saves (no autosave) carries the edited marker
+	// while it has unsaved edits.
 	Title string
 	// Subtitle is the query's workbook, Job History for a job document,
 	// and "" otherwise. The Window menu shows it after the title, which
@@ -588,23 +593,23 @@ type DocTitle struct {
 	Edited bool
 }
 
-// DocTitle returns the window title of the open document. A library query
-// shows its edits by the dot alone: it autosaves within seconds, and a
-// text marker would flicker.
+// DocTitle returns the window title of the open document. A file that
+// autosaves shows its edits by the dot alone: the save comes within
+// seconds, and a text marker would flicker.
 func (w *Workspace) DocTitle() DocTitle {
 	group, name := w.Heading()
 	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved()}
 
-	if group == "" && d.Edited {
+	if d.Edited && !w.autosaves() {
 		d.Title += editedMarker
 	}
 
 	return d
 }
 
-// Heading splits the title for the window: the workbook (or Job History)
-// is the title and the query name the subtitle. group is "" for a file
-// outside the library. Neither carries the edited marker.
+// Heading names the open document: name is the query (the window title)
+// and group its workbook or Job History (the subtitle). group is "" for a
+// file outside the library. Neither carries the edited marker.
 func (w *Workspace) Heading() (group, name string) {
 	t := w.Tab()
 

@@ -8,8 +8,8 @@ import (
 )
 
 // A window is titled by its query, with the workbook below. Only a file
-// outside the library, which autosave does not cover, carries the edited
-// marker in its title.
+// that autosave does not cover (no library) carries the edited marker in
+// its title.
 func TestWorkspaceDocTitle(t *testing.T) {
 	w, _ := openLibraryWorkspace(t, t.TempDir())
 
@@ -41,6 +41,21 @@ func TestWorkspaceDocTitle(t *testing.T) {
 	job := DocTitle{Title: "job_42", Subtitle: JobHistoryTitle}
 	if got := w.DocTitle(); got != job {
 		t.Errorf("job document: %+v, want %+v", got, job)
+	}
+
+	// With a library, a file saved outside it autosaves too: the dot
+	// alone, or the marker would come and go with every pause.
+	w.New()
+
+	outside := filepath.Join(t.TempDir(), "outside.sql")
+	if err := w.SaveAs(outside, "", "p"); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 3", 0, 0)
+
+	if got := w.DocTitle(); got != (DocTitle{Title: "outside", Edited: true}) {
+		t.Errorf("edited file outside the library: %+v", got)
 	}
 
 	tmp := t.TempDir()
