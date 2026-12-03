@@ -28,6 +28,10 @@ const (
 // ErrNoFile is returned by Save when the tab is not linked to a file yet.
 var ErrNoFile = errors.New("app: query has no file yet; use Save As")
 
+// ensureID gives a query file a stable ID (store.EnsureID); tests replace
+// it to reach the case where no ID comes back.
+var ensureID = store.EnsureID
+
 // WorkspaceOptions configures a Workspace.
 type WorkspaceOptions struct {
 	DB         *store.DB // nil: nothing persists (fake/smoke runs)
@@ -602,7 +606,7 @@ func (w *Workspace) Open(path string) (string, error) {
 		// written (a read-only file), a new ID still keys this session's
 		// reports and history; the next open makes another.
 		var err error
-		if id, err = store.EnsureID(path); err != nil {
+		if id, err = ensureID(path); err != nil {
 			w.opts.Logger.Warn("saving the query's ID failed; using one for this session", "path", path, "err", err)
 
 			if id == "" {
