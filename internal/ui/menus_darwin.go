@@ -34,6 +34,13 @@ func (s *Shell) viewMenu() appkit.Menu {
 	}}
 }
 
+// fixAllEnabled enables Fix All Lint Problems while the document has a
+// marker other than a syntax error and can be edited. A marker without
+// a fix still enables it; Monaco then says no fix is available.
+func (s *Shell) fixAllEnabled() bool {
+	return !s.readOnly && s.Editor != nil && s.Editor.LintMarkers() > 0
+}
+
 // paneTitle is a View menu title for pane: "Show Sidebar" while it is
 // collapsed, "Hide Sidebar" while it shows.
 func paneTitle(pane string, collapsed bool) string {

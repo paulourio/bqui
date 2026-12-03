@@ -1120,10 +1120,12 @@
       var t0 = performance.now();
       var model = ed.getModel();
       if (!model) return;
-      var lines = {}, syntax = 0;
+      var lines = {}, syntax = 0, lint = 0;
       monaco.editor.getModelMarkers({ resource: model.uri }).forEach(function (m) {
-        if (m.severity < S.Warning) return;
         var code = m.code && typeof m.code === 'object' ? m.code.value : m.code;
+        // Any marker but a syntax error may have a fix (Fix All's state).
+        if (code !== 'syntax') lint++;
+        if (m.severity < S.Warning) return;
         if (m.severity >= S.Error && code === 'syntax') syntax++;
         var prev = lines[m.startLineNumber];
         if (!prev || m.severity > prev.severity) {
@@ -1149,7 +1151,7 @@
       stats.gutterUpdates++;
       stats.decorations += decorations.length;
       stats.gutterMs += performance.now() - t0;
-      app('gutter', { errorLines: errors, warningLines: warnings, syntaxErrors: syntax });
+      app('gutter', { errorLines: errors, warningLines: warnings, syntaxErrors: syntax, lintMarkers: lint });
     }
     monaco.editor.onDidChangeMarkers(function (uris) {
       var model = ed.getModel();
