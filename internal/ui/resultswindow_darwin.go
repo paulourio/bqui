@@ -5,7 +5,6 @@ package ui
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -173,7 +172,7 @@ func (s *Shell) resultsName(snap app.RunSnapshot) string {
 	if file != "" && file == s.Workspace.FileID() {
 		_, name := s.Workspace.Heading()
 
-		return strings.TrimSuffix(name, " — Edited")
+		return name
 	}
 
 	return snap.Title

@@ -263,8 +263,7 @@ func (s *Shell) onComposeOpen(doc string) {
 		d.path = s.Workspace.DocPath()
 	}
 
-	_, name := s.Workspace.Heading()
-	d.name = strings.TrimSuffix(name, " — Edited") // the window title's marker, not part of the name
+	_, d.name = s.Workspace.Heading()
 
 	s.composeDocs = slices.DeleteFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc })
 	s.composeDocs = append(s.composeDocs, d)

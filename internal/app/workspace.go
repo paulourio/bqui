@@ -541,6 +541,10 @@ func (w *Workspace) Dirty() bool {
 // Title is the tab title: "workbook / query" plus an edited marker.
 func (w *Workspace) Title() string {
 	group, name := w.Heading()
+	if w.Unsaved() {
+		name += editedMarker
+	}
+
 	if group == "" {
 		return name
 	}
@@ -548,9 +552,53 @@ func (w *Workspace) Title() string {
 	return group + " / " + name
 }
 
+// editedMarker follows the name of a document with unsaved edits, as
+// NSDocument titles do.
+const editedMarker = " — Edited"
+
+// Unsaved reports whether the open query file has edits not written to
+// it yet (the window's edited dot). Unlinked text has no file to save.
+func (w *Workspace) Unsaved() bool { return w.Dirty() && w.Tab().File != "" }
+
+// DocTitle is how a window names its document.
+type DocTitle struct {
+	// Title is the query's name: the library query's, the job ID for a
+	// job document, the file's title for a linked file, else "Untitled".
+	// A linked file outside the library, which only ⌘S saves, carries
+	// the edited marker while it has unsaved edits.
+	Title string
+	// Subtitle is the query's workbook, Job History for a job document,
+	// and "" otherwise.
+	Subtitle string
+	// MenuTitle names the window in the Window menu: "query — workbook",
+	// since every workbook has an Untitled-1.
+	MenuTitle string
+	// Edited is Unsaved (the close button's dot).
+	Edited bool
+}
+
+// DocTitle returns the window title of the open document. A library query
+// shows its edits by the dot alone: it autosaves within seconds, and a
+// text marker would flicker.
+func (w *Workspace) DocTitle() DocTitle {
+	group, name := w.Heading()
+	d := DocTitle{Title: name, Subtitle: group, MenuTitle: name, Edited: w.Unsaved()}
+
+	if group == "" && d.Edited {
+		d.Title += editedMarker
+		d.MenuTitle = d.Title
+	}
+
+	if group != "" {
+		d.MenuTitle = name + " — " + group
+	}
+
+	return d
+}
+
 // Heading splits the title for the window: the workbook (or Job History)
-// is the title and the query name, with the edited marker, the subtitle.
-// group is "" for a file outside the library.
+// is the title and the query name the subtitle. group is "" for a file
+// outside the library. Neither carries the edited marker.
 func (w *Workspace) Heading() (group, name string) {
 	t := w.Tab()
 
@@ -565,10 +613,6 @@ func (w *Workspace) Heading() (group, name string) {
 
 	if ref, ok := w.JobDoc(); ok {
 		group, name = JobHistoryTitle, ref.JobID
-	}
-
-	if w.Dirty() && t.File != "" {
-		name += " — Edited"
 	}
 
 	return group, name

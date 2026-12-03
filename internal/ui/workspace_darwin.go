@@ -127,10 +127,14 @@ func (s *Shell) updateTitle() {
 	s.syncReadOnly()
 	s.syncDocPath()
 
-	edited := s.Workspace.Dirty() && s.Workspace.Tab().File != ""
+	edited := s.Workspace.Unsaved()
 	group, name := s.Workspace.Heading()
 	if group == "" {
 		group = AppName
+	}
+
+	if edited {
+		name += " — Edited"
 	}
 
 	appkit.SetWindowDocument(s.Window, group, name, edited)
