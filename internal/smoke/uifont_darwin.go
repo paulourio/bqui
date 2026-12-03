@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
@@ -48,6 +49,8 @@ type uiFontSizes struct {
 	SideMin, SideWidth, SideSwitch float64
 	// Drawn text: the execution graph's node width (0: no plan).
 	GraphNodeW float64
+	// The chart toolbar's pop-up text.
+	PopUpFont float64
 }
 
 type uiFontResult struct {
@@ -177,6 +180,7 @@ func uiFontMeasure(s *ui.Shell, editor float64) uiFontSizes {
 			History:      s.History.Table.FontSize(),
 			ResultsLevel: s.Zoom().Level(app.ZoomResults),
 			GraphNodeW:   s.Graph.Layout().NodeW,
+			PopUpFont:    fontSize(s.Chart.YPicker()),
 		}
 		z.SideMin, z.SideSwitch = s.SidebarFit()
 		z.SideWidth, _, _ = s.SidebarWidth()
@@ -292,17 +296,32 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 	uiFontDrawnCheck(rep, b, g, k, ratio)
 }
 
-// uiFontDrawnCheck: what views draw themselves (the execution graph)
-// moves with the interface size and comes back.
+// uiFontDrawnCheck: text sized outside the label helpers (the execution
+// graph, the chart toolbar's pop-ups) moves with the interface size and
+// comes back.
 func uiFontDrawnCheck(rep *Report, b, g, k uiFontSizes, ratio float64) {
-	near := func(got, want float64) bool { return math.Abs(got-want) < 0.01 }
-
 	if b.GraphNodeW == 0 {
 		rep.check("ui-font-size-drawn", false, "no plan in the execution graph")
 
 		return
 	}
 
-	rep.check("ui-font-size-drawn", near(g.GraphNodeW, b.GraphNodeW*ratio) && near(k.GraphNodeW, b.GraphNodeW),
-		"graph node width %.2f → %.2f → %.2f (×%.3f)", b.GraphNodeW, g.GraphNodeW, k.GraphNodeW, ratio)
+	near := func(got, want float64) bool { return math.Abs(got-want) < 0.01 }
+	measures := []struct {
+		name          string
+		base, big, at float64
+	}{
+		{"graph node width", b.GraphNodeW, g.GraphNodeW, k.GraphNodeW},
+		{"pop-up font", b.PopUpFont, g.PopUpFont, k.PopUpFont},
+	}
+
+	ok := true
+	text := make([]string, 0, len(measures))
+
+	for _, m := range measures {
+		ok = ok && m.base > 0 && near(m.big, m.base*ratio) && near(m.at, m.base)
+		text = append(text, fmt.Sprintf("%s %.2f → %.2f → %.2f", m.name, m.base, m.big, m.at))
+	}
+
+	rep.check("ui-font-size-drawn", ok, "%s (×%.3f)", strings.Join(text, ", "), ratio)
 }

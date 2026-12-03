@@ -92,3 +92,32 @@ func TestUIFontSize(t *testing.T) {
 		}
 	})
 }
+
+// A pop-up made at a large interface size starts at that size, as one
+// made at the default size and moved there does, and comes back exactly.
+func TestMenuPopUpFollowsUISize(t *testing.T) {
+	onMain(t, func() {
+		t.Cleanup(func() { onMain(t, func() { SetUIFontSize(theme.DefaultUIFontSize) }) })
+
+		size := func(v objc.ID) float64 { return objc.Send[float64](objc.Msg(v, "font"), "pointSize") }
+		near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+		if got := size(MenuPopUp(false)); got != popUpFontSize {
+			t.Fatalf("pop-up at the default size = %v, want %v", got, popUpFontSize)
+		}
+
+		SetUIFontSize(18)
+
+		p := MenuPopUp(false)
+		if want := popUpFontSize * 18 / theme.DefaultUIFontSize; !near(size(p), want) {
+			t.Errorf("pop-up made at 18 pt = %v, want %v", size(p), want)
+		}
+
+		SetUIFontSize(theme.DefaultUIFontSize)
+		RescaleView(p, theme.DefaultUIFontSize/18)
+
+		if !near(size(p), popUpFontSize) {
+			t.Errorf("pop-up back at the default = %v, want %v", size(p), popUpFontSize)
+		}
+	})
+}
