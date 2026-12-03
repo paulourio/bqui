@@ -3,6 +3,7 @@
 package objc
 
 import (
+	"fmt"
 	"os"
 	"structs"
 	"sync"
@@ -54,19 +55,38 @@ var frames = sync.Pool{New: func() any { return new(callFrame) }}
 // the objc and appkit tests both ways on Apple silicon. BQUI_OBJC_SAFE=1
 // turns the valve on, as an escape hatch should a register-mapping slip
 // show up on some machine: autorelease pools use send too, so such a slip
-// could hang the app at launch. Any other value leaves the valve off.
+// could hang the app at launch. Any other value leaves the valve off, and
+// the app logs a warning at launch (SafeModeWarning).
 //
 // An app started from Finder or the Dock does not see shell variables. To
 // set the valve for it, run `launchctl setenv BQUI_OBJC_SAFE 1` and
 // relaunch bqui (`launchctl unsetenv BQUI_OBJC_SAFE` undoes it), or start
 // one instance with `open -n --env BQUI_OBJC_SAFE=1 bqui.app`.
-var safeSend = safeMode(os.Getenv("BQUI_OBJC_SAFE"))
+var safeSend = safeMode(safeEnv)
+
+// safeEnv is the BQUI_OBJC_SAFE value read at startup.
+var safeEnv = os.Getenv("BQUI_OBJC_SAFE")
 
 // safeMode reports whether the valve is on for the BQUI_OBJC_SAFE value env.
 func safeMode(env string) bool { return env == "1" }
 
+// safeModeWarning says why the BQUI_OBJC_SAFE value env is ignored, or
+// returns "" for the values the valve knows: none, 0 and 1.
+func safeModeWarning(env string) string {
+	switch env {
+	case "", "0", "1":
+		return ""
+	default:
+		return fmt.Sprintf("BQUI_OBJC_SAFE=%q ignored: set it to 1 to turn the objc safety valve on", env)
+	}
+}
+
 // SafeMode reports whether the safety valve is on (see safeSend).
 func SafeMode() bool { return safeSend }
+
+// SafeModeWarning returns a warning when BQUI_OBJC_SAFE holds a value the
+// valve ignores, which leaves it off, and "" otherwise.
+func SafeModeWarning() string { return safeModeWarning(safeEnv) }
 
 // send calls the C function fn (objc_msgSend or a runtime entry point) with
 // id, sel and the four words of a in the first six integer argument

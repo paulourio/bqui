@@ -43,15 +43,22 @@ func TestSafeModeDefaults(t *testing.T) {
 	cases := []struct {
 		env  string
 		want bool
+		warn bool
 	}{
-		{"", false},
-		{"0", false},
-		{"yes", false},
-		{"1", true},
+		{"", false, false},
+		{"0", false, false},
+		{"1", true, false},
+		{"yes", false, true},
+		{"true", false, true},
+		{"1 ", false, true},
 	}
 	for _, c := range cases {
 		if got := safeMode(c.env); got != c.want {
 			t.Errorf("safeMode(%q) = %v, want %v", c.env, got, c.want)
+		}
+
+		if w := safeModeWarning(c.env); (w != "") != c.warn {
+			t.Errorf("safeModeWarning(%q) = %q, want a warning: %v", c.env, w, c.warn)
 		}
 	}
 }
