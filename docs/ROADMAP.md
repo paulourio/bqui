@@ -65,7 +65,7 @@ bqui/
 - `github.com/apache/arrow-go/v18` (ipc, array)
 - `github.com/parquet-go/parquet-go` or `arrow-go/parquet/pqarrow`
 - `modernc.org/sqlite` (already used by bqlang)
-- `monaco-editor@0.57.0` (MIT; static JS/CSS assets embedded with `go:embed`, not a Go dependency)
+- `monaco-editor@0.58.0` (MIT; static JS/CSS assets embedded with `go:embed`, not a Go dependency)
 - `github.com/BurntSushi/toml`
 - `github.com/paulourio/bqlang` v1.2.0 (public `lsp`, `catalog`, `bqconfig`)
 

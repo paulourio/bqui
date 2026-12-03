@@ -6,7 +6,7 @@ only by maintainers with `make update-assets` (`tools/fetchassets`), which
 verifies each release against a pinned digest. Builds never download them. The
 full license texts are vendored alongside the assets.
 
-## Monaco Editor 0.57.0
+## Monaco Editor 0.58.0
 
 - Source: https://github.com/microsoft/monaco-editor (npm `monaco-editor`)
 - License: MIT, Copyright (c) Microsoft Corporation

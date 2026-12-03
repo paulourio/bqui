@@ -68,9 +68,9 @@ type sideFile struct {
 var assets = []asset{
 	{
 		name:    "monaco-editor",
-		version: "0.57.0",
-		url:     "https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.57.0.tgz",
-		digest:  "sha512-5BkI9KGoqrNvBGUe15/QlZq3OooZ8WLg1AxTpaqHRCP3HNpzPPZKE2EDz8M7c+VRmCeUw1Brp4cx/PWm3kI/5A==",
+		version: "0.58.0",
+		url:     "https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.58.0.tgz",
+		digest:  "sha512-Lj5hlfT4zdM5GSG9VxTHslWnwibGBvO6d9Mq/+9zmb1CkTZnib4+uAZUKl1zg+tMHRgY2OGax6hHKZNBtldR1g==",
 		format:  "tgz",
 		dir:     "monaco",
 		pick:    pickMonaco,
