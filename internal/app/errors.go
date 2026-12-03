@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/netbound"
 )
 
 // Problem is an error explained for people: a short title, the details,
@@ -53,6 +54,11 @@ const (
 // write.
 const filePermissionHint = "Check the file's and its folder's permissions in Finder (Get Info)."
 
+// retriesHint is the way out once the project list's retries gave up.
+const retriesHint = "Choose Refresh Project List in the billing project menu to try again, or Enter Project ID…"
+
+const proxyHint = "Check the proxy setting (HTTPS_PROXY) or the network, then try again."
+
 const signInHint = "In Terminal, run:  gcloud auth application-default login\nThen try again. bqui uses Application Default Credentials, or the gcloud CLI if it is installed."
 
 // previewWait is PreviewQueryTimeout in words, such as "10 seconds".
@@ -62,6 +68,23 @@ var previewWait = strconv.Itoa(int(PreviewQueryTimeout.Seconds())) + " seconds"
 func Explain(err error) Problem {
 	if err == nil {
 		return Problem{}
+	}
+
+	if re, ok := errors.AsType[*RetriesError](err); ok {
+		p := Explain(re.Last)
+		gaveUp := GaveUpText(re.Tries)
+		p.Detail = strings.ToUpper(gaveUp[:1]) + gaveUp[1:] + ": " + p.Detail
+		p.Hint = retriesHint
+
+		return p
+	}
+
+	if ce, ok := errors.AsType[*netbound.ConnectTimeoutError](err); ok {
+		return Problem{
+			Title:  "The proxy did not answer",
+			Detail: "The proxy at " + ce.Proxy + " did not open a connection to " + ce.Target + " within " + ce.Limit.String() + ".",
+			Hint:   proxyHint,
+		}
 	}
 
 	msg := err.Error()

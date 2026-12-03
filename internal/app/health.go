@@ -167,18 +167,23 @@ func trimHealthDetail(s string) string {
 	return string(runes[:maxHealthDetailRunes-1]) + "…"
 }
 
-// BigQueryHealth summarizes BigQuery credential and reachability status.
-func BigQueryHealth(live, loading bool, billingProject string, err error) ServiceHealth {
+// BigQueryHealth summarizes BigQuery credential and reachability status:
+// load is where the project list stands (the same state the billing
+// menus show), otherErr another BigQuery failure.
+func BigQueryHealth(live bool, load RetryState, billingProject string, otherErr error) ServiceHealth {
 	if !live {
 		return ServiceHealth{Name: "BigQuery", State: HealthOK, Detail: "Offline fixture mode"}
 	}
 
-	if err != nil {
-		return ServiceHealth{Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(err.Error())}
-	}
-
-	if loading {
-		return ServiceHealth{Name: "BigQuery", State: HealthDegraded, Detail: "Connecting…"}
+	switch {
+	case load.Running:
+		return ServiceHealth{Name: "BigQuery", State: HealthDegraded, Detail: "Connecting…" + TryOf(load)}
+	case load.Waiting:
+		return ServiceHealth{Name: "BigQuery", State: HealthDegraded, Detail: trimHealthDetail("Retrying: " + Explain(load.Err).Summary())}
+	case load.Err != nil:
+		return ServiceHealth{Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(load.Err.Error())}
+	case otherErr != nil:
+		return ServiceHealth{Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(otherErr.Error())}
 	}
 
 	if billingProject == "" {

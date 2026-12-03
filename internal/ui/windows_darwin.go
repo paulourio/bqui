@@ -78,6 +78,10 @@ func (a *App) NewWindow() *Shell {
 func (a *App) removeWindow(s *Shell) {
 	a.windows = slices.DeleteFunc(a.windows, func(w *Shell) bool { return w == s })
 
+	if len(a.windows) == 0 {
+		a.StopProjectList() // nothing is left to show it
+	}
+
 	if a.last == s {
 		a.last = nil
 		if len(a.windows) > 0 {

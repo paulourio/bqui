@@ -426,6 +426,18 @@ func (p *ResultsPane) sortItems(i int) []appkit.MenuItem {
 	return items
 }
 
+// SetSortLimits lowers the local sort's row limit (0: the default), so a
+// smoke check can put a result over it (smoke).
+func (p *ResultsPane) SetSortLimits(rows int64) {
+	p.sortLimits = results.SortLimits{}
+	if rows > 0 {
+		p.sortLimits = results.SortLimits{Rows: rows, KeyBytes: results.DefaultSortLimits.KeyBytes}
+	}
+}
+
+// SortLimitRows is the local sort's row limit (0: the default; smoke).
+func (p *ResultsPane) SortLimitRows() int64 { return p.sortLimits.Rows }
+
 // SortState is the shown order and whether another is pending (smoke).
 func (p *ResultsPane) SortState() (shown results.SortKey, pending bool) {
 	return p.sort.key, p.sort.waiting

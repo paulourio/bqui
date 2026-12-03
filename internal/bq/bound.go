@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/paulourio/bqui/internal/netbound"
 )
 
 // MaxResponseBytes bounds every BigQuery REST response body: result and
@@ -30,6 +32,12 @@ func tooLarge(limit int64) error {
 // whose longer body is cut (it then fails to parse as JSON and is kept as
 // googleapi.Error.Body). The generated service and the raw requests share
 // one client with this transport.
+//
+// It also marks each request netbound.Owned, so a dial started for a
+// request that ends (its timeout, or a cancel) while the TCP connect or
+// a proxy's CONNECT is still in progress is closed at once, instead of
+// running on for up to a minute. Token requests do not pass here; they
+// are bounded by netbound's Connect limit only.
 type boundedTransport struct{ base http.RoundTripper }
 
 func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -38,7 +46,7 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		base = http.DefaultTransport
 	}
 
-	res, err := base.RoundTrip(req)
+	res, err := base.RoundTrip(req.WithContext(netbound.Owned(req.Context())))
 	if err != nil || res.Body == nil {
 		return res, err
 	}

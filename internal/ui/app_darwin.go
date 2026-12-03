@@ -58,12 +58,11 @@ type App struct {
 	// above and the [ui.usage] currency symbol.
 	columnFormatter colstyle.Formatter
 
-	projectsLoading bool
-	projectsErr     error
-	bqHealthErr     error
-	kiroState       string
-	kiroDetail      string
-	kiroProbing     bool
+	projects    projectLoader // the project list's load (projectload_darwin.go)
+	bqHealthErr error
+	kiroState   string
+	kiroDetail  string
+	kiroProbing bool
 
 	windows []*Shell
 	// results are the open results windows (at most MaxResultsWindows).

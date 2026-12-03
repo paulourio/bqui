@@ -75,6 +75,9 @@ type Options struct {
 	Backend app.Backend
 	// Live is true when Backend talks to BigQuery (enables bqls API access).
 	Live bool
+	// ProjectRetry bounds the project list's retries; zero is
+	// app.ProjectListRetry (tests pass short ones).
+	ProjectRetry app.RetryPolicy
 	// Settings and SettingsPath persist pinned projects and the billing project.
 	Settings     *store.Settings
 	SettingsPath string
@@ -415,52 +418,6 @@ func (s *Shell) showPinned() {
 	}
 }
 
-// LoadProjects lists the user's projects in the background for the picker.
-// Failures are explained in the results pane and offered for retry; a
-// project ID can always be typed in.
-func (a *App) LoadProjects() {
-	a.projectsLoading, a.projectsErr = true, nil
-
-	for _, s := range a.windows {
-		s.rebuildBillingMenu()
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), projectsTimeout)
-		defer cancel()
-
-		ps, err := a.opts.Backend.ListProjects(ctx)
-
-		ids := make([]string, 0, len(ps))
-		for _, p := range ps {
-			ids = append(ids, p.ID)
-		}
-
-		slices.Sort(ids)
-
-		objc.Main(func() { // app-wide
-			a.projectsLoading = false
-
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "bqui: list projects:", err)
-				a.projectsErr = err
-
-				if s := a.Main(); s != nil {
-					s.Results.ShowProblem(app.Explain(err))
-				}
-			} else {
-				a.all = ids
-			}
-
-			for _, s := range a.windows {
-				s.rebuildBillingMenu()
-			}
-
-			a.refreshAllHealth()
-		})
-	}()
-}
-
 // ProjectChoices are the billing projects offered: listed projects plus
 // pinned ones the user chose, never the public datasets project.
 func (s *Shell) ProjectChoices() []string {
@@ -493,11 +450,11 @@ func (s *Shell) onProjectPicked(popup objc.ID) {
 
 	switch app.ProjectPick(tag) {
 	case app.PickProject:
-		s.SetBillingProject(title)
+		s.PickBillingProject(title)
 	case app.PickEnterID:
 		if id, ok := appkit.Prompt("Billing Project", "Enter the ID of a project you can run BigQuery jobs in (for example my-project-123).", s.settings.BillingProject); ok {
 			if id = strings.TrimSpace(id); id != "" {
-				s.SetBillingProject(id)
+				s.PickBillingProject(id)
 			}
 		}
 	case app.PickRefresh:
