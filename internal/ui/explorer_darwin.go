@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"net/url"
 	"slices"
 	"strings"
@@ -29,6 +30,10 @@ type ExplorerPane struct {
 	// restoring is set while restoreExpansion folds and reopens the tree,
 	// whose expand and collapse events are not the user's.
 	restoring bool
+	// opened holds the containers expandLoaded opened to show filter
+	// matches (at most the loaded containers), to fold again when the
+	// filter clears.
+	opened map[uint64]bool
 
 	// LastReload / MaxReload measure main-thread time spent reloading the
 	// outline after a load (smoke checks keep this bounded).
@@ -161,14 +166,39 @@ func (p *ExplorerPane) SetFilter(q string) {
 
 // restoreExpansion folds what a filter opened and reopens what the user
 // had open before it, as Finder and Xcode do: the outline forgets the
-// expansion of rows a filter removed. Expansion changed while filtering
-// is dropped.
+// expansion of rows a filter removed. Containers the filter neither
+// opened nor hid keep their state.
 func (p *ExplorerPane) restoreExpansion() {
 	p.restoring = true
 	defer func() { p.restoring = false }()
 
-	p.Outline.Collapse(0, true)
+	for _, id := range p.deepestFirst(p.opened) {
+		p.Outline.Collapse(id, false)
+	}
+
+	clear(p.opened)
 	p.Outline.ExpandAll(p.Model.ReopenExpanded())
+}
+
+// deepestFirst returns ids ordered children before parents, so each one
+// folds while it is still visible.
+func (p *ExplorerPane) deepestFirst(ids map[uint64]bool) []uint64 {
+	depth := make(map[uint64]int, len(ids))
+	out := make([]uint64, 0, len(ids))
+
+	for id := range ids {
+		d := 0
+		for n, ok := p.Model.Tree().Node(id); ok && n.ID != app.RootID; n, ok = p.Model.Tree().Node(n.Parent) {
+			d++
+		}
+
+		depth[id] = d
+		out = append(out, id)
+	}
+
+	slices.SortFunc(out, func(a, b uint64) int { return cmp.Or(cmp.Compare(depth[b], depth[a]), cmp.Compare(a, b)) })
+
+	return out
 }
 
 // changed runs on the main thread after the model changed under id.
@@ -196,6 +226,14 @@ func (p *ExplorerPane) changed(id uint64) {
 func (p *ExplorerPane) expandLoaded(id uint64) {
 	for _, k := range p.Model.Children(id) {
 		if p.Model.Loaded(k) {
+			if !p.Outline.IsExpanded(k) {
+				if p.opened == nil {
+					p.opened = map[uint64]bool{}
+				}
+
+				p.opened[k] = true
+			}
+
 			p.Outline.Expand(k, false)
 			p.expandLoaded(k)
 		}

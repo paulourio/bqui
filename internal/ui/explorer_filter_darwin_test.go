@@ -172,3 +172,29 @@ func TestExplorerStarredOnlyRestoresExpansion(t *testing.T) {
 		t.Errorf("after starred only: %+v, want %+v", after, before)
 	}
 }
+
+// A container open in the outline but not recorded (past the recorded
+// cap, maxExpanded) stays open across a filter that never hid it: clearing
+// folds only what the filter opened.
+func TestExplorerFilterKeepsUnrecordedExpansion(t *testing.T) {
+	s := newReleaseShell(t)
+	f := openExplorerFixture(t, s)
+	p := s.Explorer
+
+	// samples stays open but is no longer recorded, as past the cap.
+	onMain(t, func() { p.Model.SetExpanded(f.samples, false) })
+
+	before := viewOf(t, s, f)
+	if !before.expanded[1] || slices.Contains(before.keys, "bigquery-public-data.samples") {
+		t.Fatalf("setup: samples expanded %v, keys %v", before.expanded[1], before.keys)
+	}
+
+	onMain(t, func() {
+		p.SetFilter("shakes") // shows samples.shakespeare: samples stays listed
+		p.SetFilter("")
+	})
+
+	if after := viewOf(t, s, f); !sameView(after, before) {
+		t.Errorf("after clearing the filter: %+v, want %+v", after, before)
+	}
+}
