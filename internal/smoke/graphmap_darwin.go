@@ -23,6 +23,9 @@ const (
 	minimapTolerance = 1.0
 	// graphTextContrast is WCAG AA for small text.
 	graphTextContrast = colorscale.MaxTextContrast
+	// contrastSlack absorbs float rounding: the inks are bisected onto
+	// the minimum and can land a few ulps under it.
+	contrastSlack = 1e-9
 )
 
 type minimapResult struct {
@@ -196,7 +199,7 @@ func minimapChecks(rep *Report, r minimapResult) {
 		"click over the last stage: origin %+v, want %+v (scale %.3f)", r.ClickGot, r.ClickWant, r.Geo.Scale)
 	rep.check("graph-minimap-drag", near(r.DragGot, r.DragWant) && !near(r.DragGot, r.ClickGot),
 		"drag to the first stage: origin %+v, want %+v", r.DragGot, r.DragWant)
-	rep.check("graph-node-contrast", r.Flagged > 0 && r.MinContrast >= graphTextContrast,
+	rep.check("graph-node-contrast", r.Flagged > 0 && r.MinContrast >= graphTextContrast-contrastSlack,
 		"%d flagged stages; lowest text contrast %.2f:1 (%s), want ≥ %.1f", r.Flagged, r.MinContrast, r.MinAt, graphTextContrast)
 	rep.check("graph-copy-image", r.Copy.ok(), "%s", r.Copy)
 	rep.check("graph-minimap-screenshot", r.Shot != "" && !strings.HasPrefix(r.Shot, "✕"), "%s", r.Shot)
