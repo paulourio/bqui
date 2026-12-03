@@ -430,7 +430,7 @@ func (s historySource) RowSeparator(int) bool { return true }
 func (s historySource) CellText(i int, column string) appkit.CellText {
 	// Load the next page as the user nears the end (outside this callback).
 	r, ok := s.p.row(i)
-	if ok && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.HasMore() && !s.p.asking {
+	if ok && i >= len(s.p.rows())-historyLoadAhead && s.p.Model.CanLoadMore() && !s.p.asking {
 		s.p.asking = true
 
 		s.p.s.main(s.p.Model.LoadMore)

@@ -370,9 +370,15 @@ func (h *History) Reload(project string, allUsers bool) {
 	h.changed()
 }
 
-// LoadMore fetches the next page if there is one.
+// CanLoadMore reports whether LoadMore would fetch: a next page exists,
+// no fetch is in flight and the last one did not fail. After a failure
+// only Reload (the Refresh button) tries again, so paging never retries
+// a failing page in a loop.
+func (h *History) CanLoadMore() bool { return h.next != "" && !h.loading && h.err == nil }
+
+// LoadMore fetches the next page when CanLoadMore.
 func (h *History) LoadMore() {
-	if h.next != "" && !h.loading {
+	if h.CanLoadMore() {
 		h.fetch()
 	}
 }

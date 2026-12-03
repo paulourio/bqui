@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -134,20 +135,18 @@ func TestHistoryEmptyNote(t *testing.T) {
 	// More pages exist: the search covered only the loaded jobs.
 	check("no match, more pages", 0, true, "No loaded jobs match.")
 
-	// A failed next page leaves the rows and the error; loading again
-	// keeps the error until the reply: the error wins over loading and
-	// over the search.
+	// A failed next page leaves the rows and the error, which wins over
+	// the search; paging stops until a Reload.
 	h.LoadMore()
 	reply(jobsReply{err: errors.New("quota")})
 	h.LoadMore()
 
-	if !h.Loading() || h.Err() == nil {
-		t.Fatalf("setup: loading=%v err=%v, want both", h.Loading(), h.Err())
+	if h.Loading() || h.CanLoadMore() || !h.HasMore() {
+		t.Fatalf("after a failed page: loading %v, can load more %v, has more %v; want false, false, true",
+			h.Loading(), h.CanLoadMore(), h.HasMore())
 	}
 
-	check("error while loading", 0, true, "Could not list jobs: quota")
-	reply(jobsReply{page: page(0, "")})
-	check("recovered, no match", 0, true, "No jobs match.")
+	check("failed next page", 0, true, "Could not list jobs: quota")
 
 	// At the row cap the search covered the newest MaxHistoryRows.
 	h.Reload("p", true)
@@ -196,4 +195,72 @@ func TestHistoryEmptyNoteBoundsErrors(t *testing.T) {
 			t.Errorf("%s: note %q (%d bytes), tip %d bytes; want %q, %d bytes", c.name, note, len(note), len(tip), prefix+c.note, len(c.tip))
 		}
 	}
+}
+
+// Paging after a failed page is a loop the model refuses: a listener that
+// asks for more on every change (as the jobs pane does while a search
+// finds nothing) makes one failing call, not one per change. Control:
+// when every page succeeds it stops at the row cap.
+func TestHistoryPagingStopsAtError(t *testing.T) {
+	run := func(t *testing.T, failAt int) (calls, rows int) {
+		t.Helper()
+
+		be := &failingPagesBackend{failAt: failAt}
+		be.total = 10 * MaxHistoryRows
+		l := newUILoop(t)
+		idle := make(chan struct{}, 1)
+
+		var h *History
+
+		h = NewHistory(be, l.post, func() {
+			if h.CanLoadMore() {
+				h.LoadMore()
+			}
+
+			if !h.Loading() {
+				select {
+				case idle <- struct{}{}:
+				default:
+				}
+			}
+		})
+
+		l.do(func() { h.Reload("p", true) })
+
+		select {
+		case <-idle:
+		case <-time.After(10 * time.Second):
+			t.Fatal("paging did not settle")
+		}
+
+		time.Sleep(50 * time.Millisecond) // any retry would show here
+
+		l.do(func() { rows = len(h.Rows()) })
+
+		return int(be.calls.Load()), rows
+	}
+
+	if calls, rows := run(t, 2); calls != 2 || rows != HistoryPage {
+		t.Errorf("page 2 fails: %d calls, %d rows; want 2 calls, %d rows", calls, rows, HistoryPage)
+	}
+
+	if calls, rows := run(t, 0); calls != MaxHistoryRows/HistoryPage || rows != MaxHistoryRows {
+		t.Errorf("all pages succeed: %d calls, %d rows; want %d, %d", calls, rows, MaxHistoryRows/HistoryPage, MaxHistoryRows)
+	}
+}
+
+// failingPagesBackend serves pagedJobsBackend's pages and fails page
+// failAt (1-based; 0 never), counting calls.
+type failingPagesBackend struct {
+	pagedJobsBackend
+	failAt int
+	calls  atomic.Int64
+}
+
+func (b *failingPagesBackend) ListJobs(ctx context.Context, f bq.JobFilter) (*bq.JobPage, error) {
+	if n := b.calls.Add(1); b.failAt > 0 && n >= int64(b.failAt) {
+		return nil, errors.New("no such host")
+	}
+
+	return b.pagedJobsBackend.ListJobs(ctx, f)
 }
