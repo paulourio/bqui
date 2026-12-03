@@ -836,6 +836,34 @@ func (t *Table) SetColumnAlign(id string, a CellAlign) {
 	}
 }
 
+// SetColumnToolTip changes an existing column's title tooltip ("" for
+// none).
+func (t *Table) SetColumnToolTip(id, tip string) {
+	col, ok := t.colByID[id]
+	if !ok {
+		return
+	}
+
+	i, ok := t.colIndex[id]
+	if !ok || t.cols[i].ToolTip == tip {
+		return
+	}
+
+	t.cols[i].ToolTip = tip
+	objc.Msg(col, "setHeaderToolTip:", stringOrNil(tip))
+}
+
+// ColumnToolTip is column id's title tooltip, as AppKit holds it (tests
+// and smoke).
+func (t *Table) ColumnToolTip(id string) string {
+	col, ok := t.colByID[id]
+	if !ok {
+		return ""
+	}
+
+	return objc.GoString(objc.Msg(col, "headerToolTip"))
+}
+
 // SetColumnItalic sets an existing column's title in italics or upright,
 // and redraws the header when that changes.
 func (t *Table) SetColumnItalic(id string, italic bool) {

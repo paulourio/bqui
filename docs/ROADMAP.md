@@ -1181,11 +1181,11 @@ A second round of hands-on testing in the QEMU VM, on master `02bf76e`. As with 
     - **Ratio (2), Ratio (3), Ratio (4):** that many decimals without separators, `0.123456` → `0.12`, `0.123`, `0.1235` (FLOAT64, NUMERIC and BIGNUMERIC). Ratio (3) was "Round Ratio" until 2026-12-02 and keeps its saved name, `ratio`.
     - **Ratio (Full):** every digit without separators: a FLOAT64's shortest round-trip form and a decimal's exact digits, without trailing zeros, `0.1234567` → `0.1234567`.
     - **Yes/No:** BOOL, and INT64 0 and 1.
-    - **Local Time:** a TIMESTAMP in the Mac's time zone with the zone's abbreviation, `2024-01-02 00:04:05 UTC` → `2024-01-01 21:04:05 -03`; the fraction shows only when it is not zero.
+    - **Local Time:** a TIMESTAMP in the Mac's time zone with the zone's abbreviation, `2024-01-02 00:04:05 UTC` → `2024-01-01 21:04:05 -03`; the fraction shows only when it is not zero. Replaced on 2026-12-03 by Format › Time Zone › Local (Mac); see "Date and time formats (2026-12-03)".
     - **Duration (from ms):** milliseconds as units, `3723000` → `1h 02m 03s`.
   - Each fixed form is one entry of the format table in `internal/colstyle/style.go`. Formats that do not suit the column's type are disabled. A value a format cannot show (NULL, NaN, a 2 in a Yes/No column, a number past `numfmt`'s bounds) shows its raw text.
   - Separators and the currency layout come from `NSLocale` and `NSNumberFormatter` (`appkit.NumberLocale`) and follow changes to the region settings while bqui runs. The package `numfmt` takes them as a `Locale`, and its `Format` keeps en-US for the charts.
-  - Local Time uses the Mac's time zone and follows changes to it while bqui runs.
+  - Local Time used the Mac's time zone and followed changes to it while bqui ran; Time Zone › Local (Mac) does the same.
   - Known gaps against the Mac's own formatting: Arabic locales get Latin digits with Arabic separators; locales that group only from five digits (es_ES, pl, pt_PT) still write `1.234`; and the percent sign is never spaced (`12,5%`, where fr_FR writes `12,5 %`).
   - Align › offers Automatic (numbers right, the rest left), Left, Center and Right, for the cells and the title together.
   - Reset Column clears the column's format and alignment, and later its background.
@@ -1603,6 +1603,49 @@ Requested 2026-12-03: a Workbooks group for the tables the open query creates, w
 - **Fake backend:** SQL with several statements, split at a semicolon that ends a line, records child jobs (`internal/app/fake_script.go`), listed only under their parent's ID.
 - **Checks:** Linux tests cover the finder (every block kind, offsets in UTF-16, the 1 MiB bound with a control under it), the group's rows and notes, and the lookup: a loop's newest iteration, a later DROP, IF NOT EXISTS skips, expression child jobs, names that differ only in case, a permanent table with a temp table's name, a job without a DDL target, and the 1,000-job cap with a match at the last job read as the control. The darwin test `TestTempTablesRows` covers rows, menus, Copy, the click and the saved fold. The smoke flow `temp-tables` covers the click, Preview before and after a run, and a query with only a result. The full `make vm-smoke` passed (485 checks, none failed), and so did `make vm-test`.
 - **Checked on BigQuery** (2026-12-03, `TestLiveTempTables`, build tag `live`): every temp-table child job fills `ddlTargetTable` with the declared name in a `_script…` dataset, for `CREATE`, `CREATE` with a column list, `REPLACE` and `DROP`; the destination table names the same table. The test runs a script with `Stage` and `stage`, a `FOR` loop, a later `DROP`, a `CREATE` inside `IF` and a final `SELECT`, then reads the rows of each table found: `looped` holds the last iteration's value, and `<Result>` is the anonymous table in another hidden dataset. The first run found that names are case-sensitive (`stage` does not resolve to `Stage`); the lookup had matched them case-insensitively. Not run on BigQuery: a permanent table with a temp table's name, which needs a dataset to write to.
+
+### Date and time formats (2026-12-03)
+
+Requested 2026-12-03 ("format options for date and timestamp columns"); the formats below were chosen with the user the same day. Branch `worktree-format-dates`.
+
+- **Menu:** Format › gains two submenus for date and time columns. A submenu lists only the formats that change the column's text, so a DATE column has no Date, Seconds or ISO 8601, and a STRING column has neither submenu (decided 2026-12-03: "we should not even show timestamp options for date columns"). The numeric formats stay listed and disabled on other types, as before.
+- **Date & Time ›**, in four sections. Examples are for `2024-03-05 14:07:09.25`:
+
+  | Format | DATE | DATETIME | TIMESTAMP (UTC) | TIME |
+  |---|---|---|---|---|
+  | Date | — | `2024-03-05` | `2024-03-05` | — |
+  | Seconds | — | `2024-03-05 14:07:09` | `2024-03-05 14:07:09 UTC` | `14:07:09` |
+  | Month | `2024-03` | `2024-03` | `2024-03` | — |
+  | Month (Name) | `Mar, 2024` | `Mar, 2024` | `Mar, 2024` | — |
+  | ISO 8601 | — | `2024-03-05T14:07:09.25` | `2024-03-05T14:07:09.25Z` | `14:07:09.25` |
+  | Mac Style | `Mar 5, 2024` | `Mar 5, 2024 at 2:07:09 PM` | `Mar 5, 2024 at 2:07:09 PM UTC` | `2:07:09 PM` |
+  | Mac Style (Date) | — | `Mar 5, 2024` | `Mar 5, 2024` | — |
+  | Brazilian | `05/03/2024` | `05/03/2024 14:07:09` | `05/03/2024 14:07:09 UTC` | — |
+  | Brazilian (Date) | — | `05/03/2024` | `05/03/2024` | — |
+  | Brazilian (Extended) | `5 de março de 2024` | `5 de março de 2024, 14:07` | `5 de março de 2024, 14:07 UTC` | — |
+  | Brazilian (Extended, Date) | — | `5 de março de 2024` | `5 de março de 2024` | — |
+  | Brazilian Month | `mar/2024` | `mar/2024` | `mar/2024` | — |
+  | Relative | `2 days ago`, `today` | — | `3 h ago`, `in 12 min` | — |
+
+  The table in `internal/colstyle/style.go` (`kinds`) and the test `TestDateFormats` hold these forms.
+- **Fixed forms:** Seconds truncates the fraction, so `23:59:59.9` never shows the next day. Month (Name) is English and the Brazilian forms are pt-BR on any Mac (decided 2026-12-03). Mac Style follows the region: on a Brazilian Mac it writes `5 de mar. de 2024 14:07:09`.
+- **Relative** is English and rounds down: under a minute `just now`, then minutes, hours, days up to 29, 30-day months up to 11 and 365-day years. A DATE counts calendar days from today in the Mac's zone. DATETIME has no Relative, since it has no zone. One app-wide timer redraws, once a minute, the grids that show a Relative column.
+- **Time Zone ›**, on TIMESTAMP columns only, offers UTC (the default), America/Sao_Paulo and Local (Mac) (decided 2026-12-03). The zone applies to Default too, which shows the raw text in that zone: `2024-03-05 11:07:09.250000 -03`. Picking a format keeps the zone, and picking a zone keeps the format. America/Sao_Paulo is saved by name and shows the same on any Mac; Local follows the Mac's zone as it changes.
+- **The zone is always visible.** The raw text says `UTC`, so every TIMESTAMP form with a time of day ends with its zone (`UTC`, `-03`, `EST`), and ISO 8601 ends with `Z` or `-03:00`. A date-only form cannot, so the column title's tooltip names the format and zone: "created_at · TIMESTAMP · Brazilian (Date), in America/Sao_Paulo". The title is italic whenever the text differs from the raw text, a zone other than UTC included.
+- **Local Time is retired.** Its saved records (`{"kind":"localtime"}`) load as Default in Local (Mac) and look the same. The saved form adds an optional `zone`; an unknown zone drops that part of the column with a log note.
+- **Code:**
+  - `internal/datefmt` (pure Go) compiles Unicode date patterns once and writes them with a language's names. It also writes Relative.
+  - `appkit.DateStyle` reads the Mac's medium date and time patterns and the month and weekday names from `NSDateFormatter` once, and again on region changes, so cell drawing makes no Objective-C calls.
+  - `results.ParseCivil` reads DATE, DATETIME and TIME text for the formats and the charts, which used their own copy.
+- **Bounds:** a pattern is at most 128 bytes, a name 64 bytes, and DATE, DATETIME and TIME text 32 bytes (`results.MaxCivilBytes`, as the charts had). A Mac pattern with a letter `datefmt` does not know, or a missing name, falls back to the en-US style with a warning in the log. Tests cross each bound with a control just under it.
+- **Checks:**
+  - Linux: every format on every type in UTC, São Paulo and a New York local zone, with the midnight cases where the zone changes the day or month. Also the raw fallbacks (unparsable text, type mismatches, the zero Formatter without São Paulo), the menu sections per type, `localtime` decoding and Relative's units.
+  - Mac Mini: `TestDateStyleMatchesAppKit` writes the medium styles of en_US, en_GB, pt_BR, de_DE, fr_FR, es_ES, ja_JP, zh_CN and ko_KR exactly as `NSDateFormatter` does, at 14:07 and 00:05. The test `TestResultsColumnStyles` drives the two submenus, the cells, the italic title and the tooltip.
+  - Smoke: `results-format-dates` (column-styles flow) checks created_at in Brazilian (Extended) and São Paulo, Copy Formatted Value, Mac Style, Relative and Reset Column. The check `restore-column-styles` saves Brazilian in America/Sao_Paulo and checks it after the relaunch.
+- **Open:**
+  - Show an example from the column's first value next to each Date & Time item.
+  - Hide the numeric formats on date columns too, for the same reason as the dates.
+- **Smoke runs (2026-12-03, on the Mini):** the full `make vm-smoke` passed 480 of 480 checks on `7c86ea3`, and `make vm-restore` passed 52 of 52.
 
 ### GUI state restore (2026-11-27)
 

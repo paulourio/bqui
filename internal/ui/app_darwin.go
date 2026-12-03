@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
@@ -53,8 +54,9 @@ type App struct {
 	columnStyles *app.ColumnStyles // every window's saved result column styles
 	usage        *app.UsageTracker // daily & session slot-time usage across windows
 	numberLocale numfmt.Locale     // the Mac's number locale, for column formats
-	timeZone     *time.Location    // the Mac's time zone, for Local Time
-	// columnFormatter writes formatted cells: the locale and time zone
+	dateStyle    datefmt.Style     // the Mac's medium date style (Mac Style)
+	timeZone     *time.Location    // the Mac's time zone (Time Zone › Local)
+	// columnFormatter writes formatted cells: the region and time zone
 	// above and the [ui.usage] currency symbol.
 	columnFormatter colstyle.Formatter
 

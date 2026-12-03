@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -146,6 +147,63 @@ func TestNumberLocaleNegativeControl(t *testing.T) {
 	onMain(t, func() {
 		if bad := checkLocaleAgainstAppKit("pt_BR", numfmt.EnUS); len(bad) == 0 {
 			t.Error("en-US separators passed for pt_BR")
+		}
+	})
+}
+
+// appKitDate is what an NSDateFormatter in locale id, in UTC, writes for
+// t in the medium date and time styles (NSDateFormatterNoStyle drops one).
+func appKitDate(id string, date, clock uint64, t time.Time) string {
+	var out string
+
+	objc.WithPool(func() {
+		f := objc.Msg(objc.New("NSDateFormatter"), "autorelease")
+		objc.Msg(f, "setLocale:", objc.Msg(objc.Cls("NSLocale"), "localeWithLocaleIdentifier:", objc.String(id)))
+		objc.Msg(f, "setTimeZone:", objc.Msg(objc.Cls("NSTimeZone"), "timeZoneWithName:", objc.String("UTC")))
+		objc.Msg(f, "setDateStyle:", date)
+		objc.Msg(f, "setTimeStyle:", clock)
+
+		d := objc.Msg(objc.Cls("NSDate"), "dateWithTimeIntervalSince1970:", float64(t.Unix()))
+		out = objc.GoString(objc.Msg(f, "stringFromDate:", d))
+	})
+
+	return out
+}
+
+// TestDateStyleMatchesAppKit reads the medium style of locales with Latin
+// digits and writes dates in them: the text equals NSDateFormatter's, in
+// the morning and the afternoon (AM/PM, 12- and 24-hour clocks).
+func TestDateStyleMatchesAppKit(t *testing.T) {
+	onMain(t, func() {
+		for _, id := range []string{"en_US", "en_GB", "pt_BR", "de_DE", "fr_FR", "es_ES", "ja_JP", "zh_CN", "ko_KR"} {
+			st, err := DateStyle(id)
+			if err != nil {
+				t.Errorf("%s: %v", id, err)
+
+				continue
+			}
+
+			for _, ts := range []time.Time{
+				time.Date(2024, 3, 5, 14, 7, 9, 0, time.UTC),
+				time.Date(2024, 11, 30, 0, 5, 0, 0, time.UTC),
+			} {
+				for _, c := range []struct {
+					p           datefmt.Pattern
+					date, clock uint64
+				}{
+					{st.Date, dateStyleMedium, dateStyleNone},
+					{st.Time, dateStyleNone, dateStyleMedium},
+					{st.DateTime, dateStyleMedium, dateStyleMedium},
+				} {
+					if got, want := c.p.Format(ts, &st.Names), appKitDate(id, c.date, c.clock, ts); got != want {
+						t.Errorf("%s %v: got %q, AppKit %q", id, ts, got, want)
+					}
+				}
+			}
+		}
+
+		if _, err := DateStyle(""); err != nil {
+			t.Errorf("current locale: %v", err)
 		}
 	})
 }

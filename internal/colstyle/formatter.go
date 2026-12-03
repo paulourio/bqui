@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -14,25 +15,32 @@ import (
 // sets none ([ui.usage] currency_symbol).
 const DefaultCurrencySymbol = "$"
 
-// Formatter writes cell text for a column's format in one locale, time
-// zone and currency symbol. It is immutable and safe for concurrent use.
-// The zero Formatter writes en-US in time.Local with DefaultCurrencySymbol.
+// Formatter writes cell text for a column's format in one region (number
+// separators and the Mac's date style), local time zone and currency
+// symbol. It is immutable and safe for concurrent use. The zero Formatter
+// writes en-US in time.Local with DefaultCurrencySymbol, and without
+// America/Sao_Paulo.
 type Formatter struct {
-	loc    numfmt.CheckedLocale // checked once, not per cell
-	zone   *time.Location
-	symbol string // "" is DefaultCurrencySymbol
+	loc      numfmt.CheckedLocale // checked once, not per cell
+	dates    datefmt.Style        // the zero Style is datefmt.EnUS
+	zone     *time.Location       // ZoneLocal
+	saoPaulo *time.Location       // ZoneSaoPaulo; nil when it cannot be loaded
+	symbol   string               // "" is DefaultCurrencySymbol
+	now      func() time.Time     // Relative's clock; nil is time.Now
 }
 
-// NewFormatter returns a Formatter for loc, zone (nil: time.Local) and the
-// Currency format's symbol. An invalid loc falls back to numfmt.EnUS and
-// an invalid symbol to DefaultCurrencySymbol; the error says why, for the
-// caller to log.
-func NewFormatter(loc numfmt.Locale, zone *time.Location, symbol string) (Formatter, error) {
+// NewFormatter returns a Formatter for the number locale loc, the Mac's
+// date style dates (the zero Style: datefmt.EnUS), its time zone (nil:
+// time.Local) and the Currency format's symbol. An invalid loc falls back
+// to numfmt.EnUS, an invalid symbol to DefaultCurrencySymbol, and a
+// missing America/Sao_Paulo zone leaves those columns in UTC; the error
+// says why, for the caller to log.
+func NewFormatter(loc numfmt.Locale, dates datefmt.Style, zone *time.Location, symbol string) (Formatter, error) {
 	if zone == nil {
 		zone = time.Local
 	}
 
-	fm := Formatter{zone: zone, symbol: symbol}
+	fm := Formatter{dates: dates.OrEnUS(), zone: zone, symbol: symbol}
 
 	var errs []error
 
@@ -48,7 +56,21 @@ func NewFormatter(loc numfmt.Locale, zone *time.Location, symbol string) (Format
 		fm.loc = checked
 	}
 
+	if sp, err := saoPaulo(); err != nil {
+		errs = append(errs, fmt.Errorf("time zone %s: %w", ZoneSaoPaulo, err))
+	} else {
+		fm.saoPaulo = sp
+	}
+
 	return fm, errors.Join(errs...)
+}
+
+// WithClock returns fm with Relative measured from now() (tests; nil
+// restores time.Now).
+func (fm Formatter) WithClock(now func() time.Time) Formatter {
+	fm.now = now
+
+	return fm
 }
 
 // Symbol is the Currency format's symbol.
@@ -72,25 +94,26 @@ func (fm Formatter) Title(k FormatKind) string {
 
 // Text returns the text of v (a cell value of a column of type typ) in
 // format f. It returns false, and the caller shows the raw
-// results.FormatCell text, for FormatDefault, NULL, a value that does not
-// suit the format (a 2 in a Yes/No column, NaN or ±Infinity) and any
-// format error. It never panics.
+// results.FormatCell text, when f does not change the column's text (see
+// Shows), for NULL, a value that does not suit the format (a 2 in a
+// Yes/No column, NaN or ±Infinity, unparsable date text) and any format
+// error. It never panics.
 func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
-	if v == nil || !Enabled(f.Kind, typ) || f.Kind == FormatDefault {
+	if v == nil || !Shows(f, typ) {
 		return "", false
 	}
 
-	switch f.Kind {
-	case FormatYesNo:
-		return yesNo(typ, v)
-	case FormatLocalTime:
-		t, ok := v.(time.Time)
-		if !ok {
-			return "", false
-		}
+	if !Enabled(f.Kind, typ) {
+		f.Kind = FormatDefault // a TIMESTAMP shown in another zone
+	}
 
-		return fm.localTime(t), true
-	default:
+	switch {
+	case f.Kind == FormatDefault:
+		return fm.zonedRaw(f.Zone, v)
+	case f.Kind == FormatYesNo:
+		return yesNo(typ, v)
+	case IsDate(f.Kind):
+		return fm.dateText(f, typ, v)
 	}
 
 	ki, _ := lookup(f.Kind)
@@ -140,21 +163,4 @@ func yesNo(typ string, v any) (string, bool) {
 	}
 
 	return "", false
-}
-
-// localTime writes t in the formatter's zone like FormatTimestamp writes
-// UTC: the fraction only when it is not zero, then the zone's
-// abbreviation.
-func (fm Formatter) localTime(t time.Time) string {
-	zone := fm.zone
-	if zone == nil {
-		zone = time.Local // the zero Formatter
-	}
-
-	t = t.In(zone)
-	if t.Nanosecond() == 0 {
-		return t.Format("2006-01-02 15:04:05 MST")
-	}
-
-	return t.Format("2006-01-02 15:04:05.000000 MST")
 }

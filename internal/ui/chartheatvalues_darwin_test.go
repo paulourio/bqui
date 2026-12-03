@@ -171,7 +171,7 @@ func TestChartPaneNumberFormat(t *testing.T) {
 
 	auto, pct := menuAt(items, "Number Format", "Automatic"), menuAt(items, "Number Format", "Percentage")
 	if auto == nil || !auto.Checked() || pct == nil || pct.Checked() || pct.Run == nil ||
-		menuAt(items, "Number Format", "Yes/No") != nil || menuAt(items, "Number Format", "Local Time") != nil {
+		menuAt(items, "Number Format", "Yes/No") != nil || menuAt(items, "Number Format", "Seconds") != nil {
 		t.Fatalf("Number Format items %+v", menuAt(items, "Number Format").Submenu.Items)
 	}
 

@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
@@ -74,7 +75,7 @@ func styledRun(t *testing.T, n, cols int) *app.Run {
 func styledPane(run *app.Run, keeper *app.ColumnStyles) (*ResultsPane, objc.ID) {
 	p := newResultsPane(objc.Main)
 	p.style.keeper = keeper
-	fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local, colstyle.DefaultCurrencySymbol)
+	fm, _ := colstyle.NewFormatter(numfmt.EnUS, datefmt.Style{}, time.Local, colstyle.DefaultCurrencySymbol)
 	p.SetFormatting(fm)
 
 	win := appkit.NewWindow("ui-colstyles", appkit.MakeRect(0, 0, 1200, 900))
@@ -96,7 +97,8 @@ const (
 
 func colKey(i int) string { return colPrefix + strconv.Itoa(i) }
 
-// enabledFormats lists the enabled Format items of a column's title menu.
+// enabledFormats lists the enabled items of a column's Format menu
+// itself, submenus by their titles but not their items.
 func enabledFormats(p *ResultsPane, i int) []string {
 	var out []string
 
@@ -108,7 +110,7 @@ func enabledFormats(p *ResultsPane, i int) []string {
 			inFormat = true
 		case !strings.HasPrefix(line, "  "):
 			inFormat = false
-		case inFormat && line != "  —" && !strings.HasPrefix(line, "  ["):
+		case inFormat && line != "  —" && !strings.HasPrefix(line, "  [") && !strings.HasPrefix(line, "    "):
 			out = append(out, strings.TrimPrefix(strings.TrimPrefix(line, "  "), "✓ "))
 		}
 	}
@@ -127,7 +129,7 @@ func TestResultsColumnStyles(t *testing.T) {
 		numeric := []string{"Default", "Data Size", "Currency ($)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
 		for i, want := range map[int][]string{
 			colName:  {"Default"},
-			colAt:    {"Default", "Local Time"},
+			colAt:    {"Default", "Date & Time", "Time Zone"},
 			colOK:    {"Default", "Yes/No"},
 			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)"),
 			colRatio: append(slices.Clone(numeric[:7]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)"),
@@ -141,7 +143,7 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Error("the gutter has a title menu")
 		}
 
-		fm, _ := colstyle.NewFormatter(numfmt.EnUS, time.Local, "R$")
+		fm, _ := colstyle.NewFormatter(numfmt.EnUS, datefmt.Style{}, time.Local, "R$")
 		p.SetFormatting(fm)
 		before := p.Table.FitWidth(colKey(colSize))
 
@@ -179,13 +181,7 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Errorf("Copy Rows has %q", got)
 		}
 
-		p.RunHeaderMenuItem(colAt, "Format", "Local Time")
-		wantAt, _ := fm.Text(colstyle.Format{Kind: colstyle.FormatLocalTime}, results.TypeTimestamp,
-			time.Unix(1704153845, 500_000_000))
-
-		if got := p.Table.VisibleText(0, colKey(colAt)).Text; got != wantAt {
-			t.Errorf("local time %q, want %q", got, wantAt)
-		}
+		wantAt := checkDateFormats(t, p, fm)
 
 		// Align Center: cells and title.
 		p.RunHeaderMenuItem(colSize, "Align", "Center")
@@ -348,4 +344,66 @@ func TestResultsFormattedDrawCost(t *testing.T) {
 			t.Errorf("formatted drawing costs %.2f× the raw drawing", ratio)
 		}
 	})
+}
+
+// checkDateFormats picks a zone, then a Date & Time format, on the
+// TIMESTAMP column: each keeps the other, the cells follow, and the title
+// is italic with a tooltip naming both.
+func checkDateFormats(t *testing.T, p *ResultsPane, fm colstyle.Formatter) string {
+	t.Helper()
+
+	at := time.Unix(1704153845, 500_000_000)
+
+	if !p.RunHeaderMenuItem(colAt, "Format", "Time Zone", "Local (Mac)") {
+		t.Fatal("Time Zone › Local (Mac) not offered")
+	}
+
+	want, _ := fm.Text(colstyle.Format{Zone: colstyle.ZoneLocal}, results.TypeTimestamp, at)
+	if got := p.Table.VisibleText(0, colKey(colAt)).Text; got != want || want == "" {
+		t.Errorf("local time %q, want %q", got, want)
+	}
+
+	if !p.RunHeaderMenuItem(colAt, "Format", "Date & Time", "Brazilian") {
+		t.Fatal("Date & Time › Brazilian not offered")
+	}
+
+	want, _ = fm.Text(colstyle.Format{Kind: colstyle.FormatBrazilian, Zone: colstyle.ZoneLocal}, results.TypeTimestamp, at)
+	if got := p.Table.VisibleText(0, colKey(colAt)).Text; got != want || !strings.Contains(want, "/2024 ") {
+		t.Errorf("Brazilian %q, want %q", got, want)
+	}
+
+	if !p.Table.ColumnItalic(colKey(colAt)) {
+		t.Error("the formatted TIMESTAMP title is upright")
+	}
+
+	if got := p.Table.ColumnToolTip(colKey(colAt)); !strings.HasSuffix(got, "TIMESTAMP · Brazilian, in Local (Mac)") {
+		t.Errorf("title tooltip %q", got)
+	}
+
+	menu := strings.Join(p.HeaderMenuTitles(colAt), "\n")
+	for _, line := range []string{"    ✓ Brazilian", "    ✓ Local (Mac)", "    Relative"} {
+		if !strings.Contains(menu, line) {
+			t.Errorf("menu lacks %q:\n%s", line, menu)
+		}
+	}
+
+	// Time Zone › UTC keeps Brazilian; the time then ends with "UTC".
+	p.RunHeaderMenuItem(colAt, "Format", "Time Zone", "UTC")
+
+	if got := p.Table.VisibleText(0, colKey(colAt)).Text; !strings.HasSuffix(got, " UTC") {
+		t.Errorf("Brazilian in UTC %q", got)
+	}
+
+	// Default in UTC is the raw text: upright title, plain tooltip.
+	p.RunHeaderMenuItem(colAt, "Format", "Default")
+
+	if p.Table.ColumnItalic(colKey(colAt)) || strings.Contains(p.Table.ColumnToolTip(colKey(colAt)), "Default") {
+		t.Errorf("raw TIMESTAMP: italic %v, tooltip %q", p.Table.ColumnItalic(colKey(colAt)), p.Table.ColumnToolTip(colKey(colAt)))
+	}
+
+	// Leave the raw text in the Mac's zone, for the caller to check later.
+	p.RunHeaderMenuItem(colAt, "Format", "Time Zone", "Local (Mac)")
+	want, _ = fm.Text(colstyle.Format{Zone: colstyle.ZoneLocal}, results.TypeTimestamp, at)
+
+	return want
 }

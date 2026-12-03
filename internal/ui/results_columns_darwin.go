@@ -14,28 +14,65 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/numfmt"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 )
 
-// setUpColumnStyles reads the Mac's number locale and time zone and keeps
-// them current; every window's results share one style keeper.
+// setUpColumnStyles reads the Mac's number locale, date style and time
+// zone and keeps them current; every window's results share one style
+// keeper. Relative cells are redrawn every relativeTick.
 func (a *App) setUpColumnStyles() {
 	a.columnStyles = a.opts.ColumnStyles
 	if a.columnStyles == nil {
 		a.columnStyles = app.NewColumnStyles(nil, nil)
 	}
 
-	a.numberLocale, a.timeZone = readNumberLocale(), appkit.SystemTimeZone()
+	a.numberLocale, a.dateStyle, a.timeZone = readNumberLocale(), readDateStyle(), appkit.SystemTimeZone()
 	a.columnFormatter = a.newColumnFormatter()
 
-	if err := appkit.OnLocaleChange(a.NSApp, func() { a.numberLocale = readNumberLocale(); a.refreshColumnFormats() }); err != nil {
+	onLocale := func() {
+		a.numberLocale, a.dateStyle = readNumberLocale(), readDateStyle()
+		a.refreshColumnFormats()
+	}
+
+	if err := appkit.OnLocaleChange(a.NSApp, onLocale); err != nil {
 		slog.Default().Warn("column formats will not follow region changes", "err", err)
 	}
 
 	if err := appkit.OnTimeZoneChange(a.NSApp, func() { a.timeZone = appkit.SystemTimeZone(); a.refreshColumnFormats() }); err != nil {
-		slog.Default().Warn("Local Time will not follow time zone changes", "err", err)
+		slog.Default().Warn("Time Zone › Local will not follow time zone changes", "err", err)
+	}
+
+	a.tickRelative()
+}
+
+// relativeTick is how often Relative cells ("3 min ago") are redrawn;
+// the finest unit they show is a minute.
+const relativeTick = time.Minute
+
+// tickRelative redraws, every relativeTick for the app's life, the grids
+// with a Relative column. One timer serves every window, and a grid
+// without such a column costs one scan of its column styles.
+func (a *App) tickRelative() {
+	time.AfterFunc(relativeTick, func() {
+		objc.Main(func() { // app-wide: every window's grids
+			a.redrawRelative()
+			a.tickRelative()
+		})
+	})
+}
+
+func (a *App) redrawRelative() {
+	for _, w := range a.windows {
+		w.Results.redrawRelative()
+		w.Inspector.PreviewPane().redrawRelative()
+	}
+
+	for _, w := range a.results {
+		w.panes.Results.redrawRelative()
 	}
 }
 
@@ -47,7 +84,7 @@ func (a *App) newColumnFormatter() colstyle.Formatter {
 		symbol = a.usage.Pricing().Symbol
 	}
 
-	f, err := colstyle.NewFormatter(a.numberLocale, a.timeZone, symbol)
+	f, err := colstyle.NewFormatter(a.numberLocale, a.dateStyle, a.timeZone, symbol)
 	if err != nil {
 		slog.Default().Warn("column formats", "err", err)
 	}
@@ -78,6 +115,15 @@ func readNumberLocale() numfmt.Locale {
 	}
 
 	return loc
+}
+
+func readDateStyle() datefmt.Style {
+	st, err := appkit.DateStyle("")
+	if err != nil {
+		slog.Default().Warn("Mac Style dates use en-US", "err", err)
+	}
+
+	return st
 }
 
 // wireColumnStyles gives the window's results and preview grids the
@@ -146,10 +192,12 @@ type columnStyles struct {
 }
 
 // titleLook is how a column's title shows its style: the column's
-// alignment, and italics when its cells are in a display format.
+// alignment, italics when its cells are in a display format, and a
+// tooltip that names the format and a TIMESTAMP's zone.
 type titleLook struct {
 	align  appkit.CellAlign
 	italic bool
+	tip    string
 }
 
 // SetFormatting changes the separators, currency layout and symbol, and
@@ -331,7 +379,7 @@ func (p *ResultsPane) forgetStyleCaches() {
 // raw text when it has none or the value does not suit it.
 func (p *ResultsPane) cellText(i int, v any) string {
 	typ := p.cols[i].Type
-	if f := p.styleOf(i).Format; f.Kind != colstyle.FormatDefault {
+	if f := p.styleOf(i).Format; f != (colstyle.Format{}) {
 		if text, ok := p.style.formatter.Text(f, typ, v); ok {
 			return text
 		}
@@ -347,9 +395,7 @@ const copyFormattedTitle = "Copy Formatted Value"
 // hasFormat reports whether column i shows its values in a format of
 // its own (Copy Formatted Value would copy the raw value otherwise).
 func (p *ResultsPane) hasFormat(i int) bool {
-	f := p.styleOf(i).Format
-
-	return f.Kind != colstyle.FormatDefault && colstyle.Enabled(f.Kind, p.cols[i].Type)
+	return colstyle.Shows(p.styleOf(i).Format, p.cols[i].Type)
 }
 
 // formattedValue is the text column i shows for value v, whole: cellText
@@ -391,16 +437,58 @@ func (p *ResultsPane) cellAlign(i int) appkit.CellAlign {
 }
 
 // formatted reports whether column i's cells are in a display format:
-// it has one, and the format suits the column's type (a saved format
-// that no longer suits it leaves the raw values).
+// it has one that suits the column's type (a saved format that no longer
+// suits it leaves the raw values), or it is a TIMESTAMP shown outside
+// UTC.
 func (p *ResultsPane) formatted(i int) bool {
-	k := p.styleOf(i).Format.Kind
-
-	return k != colstyle.FormatDefault && colstyle.Enabled(k, p.cols[i].Type)
+	return colstyle.Shows(p.styleOf(i).Format, p.cols[i].Type)
 }
 
 func (p *ResultsPane) titleLook(i int) titleLook {
-	return titleLook{align: p.cellAlign(i), italic: p.formatted(i)}
+	return titleLook{align: p.cellAlign(i), italic: p.formatted(i), tip: p.titleTip(i)}
+}
+
+// titleTip is column i's title tooltip: its name and type, then the
+// format it is shown in and, for a TIMESTAMP, the zone, which the
+// date-only forms do not write: "created · TIMESTAMP · Brazilian (Date),
+// in America/Sao_Paulo".
+func (p *ResultsPane) titleTip(i int) string {
+	c := p.cols[i]
+
+	tip := c.Name + " · " + c.Type
+	if !p.formatted(i) {
+		return tip
+	}
+
+	f := p.styleOf(i).Format
+
+	title := p.style.formatter.Title(f.Kind)
+	if !colstyle.Enabled(f.Kind, c.Type) {
+		title = colstyle.Title(colstyle.FormatDefault)
+	}
+
+	tip += " · " + title
+	if colstyle.HasZone(c.Type) {
+		tip += ", in " + colstyle.ZoneTitle(f.Zone)
+	}
+
+	return tip
+}
+
+// redrawRelative redraws the grid when a column shows Relative times,
+// which change as time passes.
+func (p *ResultsPane) redrawRelative() {
+	if p.grid == nil {
+		return
+	}
+
+	for i := range p.cols {
+		if f := p.styleOf(i).Format; f.Kind == colstyle.FormatRelative && colstyle.Shows(f, p.cols[i].Type) {
+			p.Table.Redraw()
+
+			return
+		}
+	}
 }
 
 // applyStyles shows the current styles: the titles whose alignment or
@@ -426,6 +514,7 @@ func (p *ResultsPane) applyStyles() {
 		id := colPrefix + strconv.Itoa(i)
 		p.Table.SetColumnAlign(id, look.align)
 		p.Table.SetColumnItalic(id, look.italic)
+		p.Table.SetColumnToolTip(id, look.tip)
 	}
 
 	p.syncScales()
@@ -526,6 +615,11 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	)
 }
 
+// formatItems is the Format submenu: Default, the number formats, then
+// for date and time columns a Date & Time submenu that lists only the
+// formats that change the column's text, and for TIMESTAMP a Time Zone
+// submenu. Picking a format keeps the zone, and picking a zone keeps the
+// format.
 func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {
 	typ := p.cols[i].Type
 	item := func(k colstyle.FormatKind) appkit.MenuItem {
@@ -536,7 +630,7 @@ func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {
 
 		it.Run = func() {
 			next := p.styleOf(i)
-			next.Format = colstyle.Format{Kind: k}
+			next.Format.Kind = k
 			p.setStyle(i, next)
 		}
 		it.Checked = func() bool { return st.Format.Kind == k }
@@ -547,6 +641,51 @@ func (p *ResultsPane) formatItems(i int, st colstyle.Style) []appkit.MenuItem {
 	items := []appkit.MenuItem{item(colstyle.FormatDefault), {}}
 	for _, k := range colstyle.Kinds() {
 		items = append(items, item(k))
+	}
+
+	if sections := colstyle.DateSections(typ); len(sections) > 0 {
+		var dates []appkit.MenuItem
+
+		for j, sec := range sections {
+			if j > 0 {
+				dates = append(dates, appkit.MenuItem{})
+			}
+
+			for _, k := range sec {
+				dates = append(dates, item(k))
+			}
+		}
+
+		items = append(items, appkit.MenuItem{},
+			appkit.MenuItem{Title: dateTimeTitle, Symbol: "calendar", Submenu: &appkit.Menu{Items: dates}})
+	}
+
+	if colstyle.HasZone(typ) {
+		items = append(items, appkit.MenuItem{Title: timeZoneTitle, Symbol: "globe", Submenu: &appkit.Menu{Items: p.zoneItems(i, st)}})
+	}
+
+	return items
+}
+
+// Titles of the Format submenus for date and time columns.
+const (
+	dateTimeTitle = "Date & Time"
+	timeZoneTitle = "Time Zone"
+)
+
+func (p *ResultsPane) zoneItems(i int, st colstyle.Style) []appkit.MenuItem {
+	items := make([]appkit.MenuItem, 0, len(colstyle.Zones))
+
+	for _, z := range colstyle.Zones {
+		items = append(items, appkit.MenuItem{
+			Title: colstyle.ZoneTitle(z),
+			Run: func() {
+				next := p.styleOf(i)
+				next.Format.Zone = z
+				p.setStyle(i, next)
+			},
+			Checked: func() bool { return st.Format.Zone == z },
+		})
 	}
 
 	return items

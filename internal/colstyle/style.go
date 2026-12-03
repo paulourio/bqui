@@ -31,16 +31,74 @@ const (
 	FormatRatio4    FormatKind = "ratio4"
 	FormatRatioFull FormatKind = "ratiofull"
 	FormatYesNo     FormatKind = "yesno"
-	FormatLocalTime FormatKind = "localtime"
 	FormatDuration  FormatKind = "duration"
 )
 
-// Format is a column's display format. Kind alone selects one fixed form
-// today; per-format options (decimals, units, currency) become optional
-// fields of this struct and of its saved object, whose zero values keep
-// those fixed forms, so adding one changes no stored record.
+// Date & Time formats, in submenu order. Examples are for
+// 2024-03-05 14:07:09.25; a TIMESTAMP is first moved to its Format's Zone.
+const (
+	FormatDate       FormatKind = "date"       // 2024-03-05
+	FormatSeconds    FormatKind = "seconds"    // 2024-03-05 14:07:09
+	FormatMonth      FormatKind = "month"      // 2024-03
+	FormatMonthName  FormatKind = "monthname"  // Mar, 2024
+	FormatISO        FormatKind = "iso8601"    // 2024-03-05T14:07:09.25Z
+	FormatMacStyle   FormatKind = "macstyle"   // Mar 5, 2024 at 2:07:09 PM
+	FormatMacDate    FormatKind = "macdate"    // Mar 5, 2024
+	FormatBrazilian  FormatKind = "brazilian"  // 05/03/2024 14:07:09
+	FormatBRDate     FormatKind = "brdate"     // 05/03/2024
+	FormatBRExtended FormatKind = "brextended" // 5 de março de 2024, 14:07
+	FormatBRExtDate  FormatKind = "brextdate"  // 5 de março de 2024
+	FormatBRMonth    FormatKind = "brmonth"    // mar/2024
+	FormatRelative   FormatKind = "relative"   // 3 h ago
+)
+
+// Zone is the time zone a TIMESTAMP column is shown in. The strings are
+// the saved form; other column types ignore it.
+type Zone string
+
+// Zones, in menu order. ZoneUTC is BigQuery's own, the raw text's zone.
+const (
+	ZoneUTC      Zone = ""
+	ZoneSaoPaulo Zone = "America/Sao_Paulo"
+	ZoneLocal    Zone = "local" // the Mac's zone, following its changes
+)
+
+// Zones lists the time zones in menu order.
+var Zones = []Zone{ZoneUTC, ZoneSaoPaulo, ZoneLocal}
+
+// ZoneTitle is the menu title of a time zone.
+func ZoneTitle(z Zone) string {
+	switch z {
+	case ZoneSaoPaulo:
+		return "America/Sao_Paulo"
+	case ZoneLocal:
+		return "Local (Mac)"
+	default:
+		return "UTC"
+	}
+}
+
+func knownZone(z Zone) bool { return slices.Contains(Zones, z) }
+
+// HasZone reports whether a column of type typ can be shown in a time
+// zone (TIMESTAMP only).
+func HasZone(typ string) bool { return typ == results.TypeTimestamp }
+
+// Format is a column's display format: a Kind with one fixed form, and
+// for a TIMESTAMP column the Zone it is shown in, which applies to
+// FormatDefault too. Per-format options are optional fields of this struct
+// and of its saved object, whose zero values keep the fixed forms, so
+// adding one changes no stored record.
 type Format struct {
 	Kind FormatKind `json:"kind"`
+	Zone Zone       `json:"zone,omitempty"`
+}
+
+// Shows reports whether f changes the text of a column of type typ: its
+// kind suits the type, or the column is a TIMESTAMP shown outside UTC.
+// Such a column's title is in italics.
+func Shows(f Format, typ string) bool {
+	return (f.Kind != FormatDefault && Enabled(f.Kind, typ)) || (f.Zone != ZoneUTC && HasZone(typ))
 }
 
 // Align is a column's horizontal alignment. The strings are the saved
@@ -89,6 +147,26 @@ func (s Style) IsZero() bool { return s == Style{} }
 var (
 	numeric    = []string{results.TypeInt64, results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric}
 	fractional = []string{results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric}
+
+	// Date & Time types: a format is listed only where it changes the text.
+	withDate  = []string{results.TypeDate, results.TypeDatetime, results.TypeTimestamp}
+	withTime  = []string{results.TypeDatetime, results.TypeTimestamp, results.TypeTime}
+	dateOfDay = []string{results.TypeDatetime, results.TypeTimestamp} // the date part of a date and time
+	allDates  = []string{results.TypeDate, results.TypeDatetime, results.TypeTimestamp, results.TypeTime}
+	instants  = []string{results.TypeDate, results.TypeTimestamp} // Relative: DATETIME has no zone
+)
+
+// group is where a format is listed: the Format menu itself, or a section
+// of its Date & Time submenu.
+type group uint8
+
+const (
+	groupNumber   group = iota // numeric, with a number spec
+	groupValue                 // Yes/No
+	groupDate                  // Date & Time: fixed ISO-like forms
+	groupMac                   // Date & Time: the Mac's style
+	groupBrazil                // Date & Time: pt-BR forms
+	groupRelative              // Date & Time: Relative
 )
 
 // ratio is the Ratio formats' base: no grouping, automatic decimals.
@@ -101,38 +179,52 @@ type kindInfo struct {
 	kind  FormatKind
 	title string
 	types []string
-	spec  numfmt.Spec // numeric formats only
+	spec  numfmt.Spec // groupNumber only
+	group group
 }
 
 // kinds is the format table, in menu order. Examples are en-US; the Mac's
 // locale changes the separators and the currency layout.
 var kinds = []kindInfo{
 	// 1572864 → "1.5 MiB", 512 → "512 B": at most two decimals
-	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC).WithTrimmedZeros(true)},
+	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC).WithTrimmedZeros(true), groupNumber},
 	// 1234.5 → "$1,234.50"; Formatter sets the symbol ([ui.usage] currency_symbol)
-	{FormatCurrency, "Currency", numeric, numfmt.Currency(DefaultCurrencySymbol)},
+	{FormatCurrency, "Currency", numeric, numfmt.Currency(DefaultCurrencySymbol), groupNumber},
 	// 1234.56 → "1,235"
-	{FormatQuantity, "Quantity", numeric, numfmt.Number().WithDecimals(0)},
+	{FormatQuantity, "Quantity", numeric, numfmt.Number().WithDecimals(0), groupNumber},
 	// 0.125 → "12.5%", at most two decimals
-	{FormatPercent, "Percentage", numeric, numfmt.Percent()},
+	{FormatPercent, "Percentage", numeric, numfmt.Percent(), groupNumber},
 	// 1234567 → "1.23M", three significant digits
-	{FormatSI, "Compact (SI)", numeric, numfmt.SI()},
+	{FormatSI, "Compact (SI)", numeric, numfmt.SI(), groupNumber},
 	// 1234.5678 → "1,234.57"
-	{FormatNumber, "Number", numeric, numfmt.Number().WithDecimals(2)},
+	{FormatNumber, "Number", numeric, numfmt.Number().WithDecimals(2), groupNumber},
 	// 0.123456 → "0.12", no grouping
-	{FormatRatio2, "Ratio (2)", fractional, ratio.WithDecimals(2)},
+	{FormatRatio2, "Ratio (2)", fractional, ratio.WithDecimals(2), groupNumber},
 	// 0.123456 → "0.123"
-	{FormatRatio, "Ratio (3)", fractional, ratio.WithDecimals(3)},
+	{FormatRatio, "Ratio (3)", fractional, ratio.WithDecimals(3), groupNumber},
 	// 0.123456 → "0.1235"
-	{FormatRatio4, "Ratio (4)", fractional, ratio.WithDecimals(4)},
+	{FormatRatio4, "Ratio (4)", fractional, ratio.WithDecimals(4), groupNumber},
 	// every digit: FLOAT64 shortest round-trip, NUMERIC exact, 0.1234567 → "0.1234567"
-	{FormatRatioFull, "Ratio (Full)", fractional, ratio},
+	{FormatRatioFull, "Ratio (Full)", fractional, ratio, groupNumber},
 	// true or 1 → "Yes", false or 0 → "No"
-	{FormatYesNo, "Yes/No", []string{results.TypeBool, results.TypeInt64}, numfmt.Spec{}},
-	// TIMESTAMP in the Mac's time zone: "2024-01-01 21:04:05 -03"
-	{FormatLocalTime, "Local Time", []string{results.TypeTimestamp}, numfmt.Spec{}},
+	{FormatYesNo, "Yes/No", []string{results.TypeBool, results.TypeInt64}, numfmt.Spec{}, groupValue},
 	// 3723000 → "1h 02m 03s"
-	{FormatDuration, "Duration (from ms)", numeric, numfmt.Duration(numfmt.Millis, numfmt.Units)},
+	{FormatDuration, "Duration (from ms)", numeric, numfmt.Duration(numfmt.Millis, numfmt.Units), groupNumber},
+
+	// Date & Time; dates.go writes them.
+	{FormatDate, "Date", dateOfDay, numfmt.Spec{}, groupDate},
+	{FormatSeconds, "Seconds", withTime, numfmt.Spec{}, groupDate},
+	{FormatMonth, "Month", withDate, numfmt.Spec{}, groupDate},
+	{FormatMonthName, "Month (Name)", withDate, numfmt.Spec{}, groupDate},
+	{FormatISO, "ISO 8601", withTime, numfmt.Spec{}, groupDate},
+	{FormatMacStyle, "Mac Style", allDates, numfmt.Spec{}, groupMac},
+	{FormatMacDate, "Mac Style (Date)", dateOfDay, numfmt.Spec{}, groupMac},
+	{FormatBrazilian, "Brazilian", withDate, numfmt.Spec{}, groupBrazil},
+	{FormatBRDate, "Brazilian (Date)", dateOfDay, numfmt.Spec{}, groupBrazil},
+	{FormatBRExtended, "Brazilian (Extended)", withDate, numfmt.Spec{}, groupBrazil},
+	{FormatBRExtDate, "Brazilian (Extended, Date)", dateOfDay, numfmt.Spec{}, groupBrazil},
+	{FormatBRMonth, "Brazilian Month", withDate, numfmt.Spec{}, groupBrazil},
+	{FormatRelative, "Relative", instants, numfmt.Spec{}, groupRelative},
 }
 
 func lookup(k FormatKind) (kindInfo, bool) {
@@ -144,21 +236,57 @@ func lookup(k FormatKind) (kindInfo, bool) {
 	return kinds[i], true
 }
 
-// Kinds lists the formats in menu order, without FormatDefault.
+// Kinds lists the formats of the Format menu itself in menu order,
+// without FormatDefault and the Date & Time formats.
 func Kinds() []FormatKind {
-	out := make([]FormatKind, len(kinds))
-	for i, ki := range kinds {
-		out[i] = ki.kind
+	var out []FormatKind
+
+	for _, ki := range kinds {
+		if ki.group < groupDate {
+			out = append(out, ki.kind)
+		}
 	}
 
 	return out
 }
 
+// DateSections lists the Date & Time formats that suit a column of type
+// typ, in submenu order, one slice per section (the runs between
+// separators); it is empty for other types.
+func DateSections(typ string) [][]FormatKind {
+	var (
+		out  [][]FormatKind
+		last group
+	)
+
+	for _, ki := range kinds {
+		if ki.group < groupDate || !slices.Contains(ki.types, typ) {
+			continue
+		}
+
+		if len(out) == 0 || ki.group != last {
+			out = append(out, nil)
+		}
+
+		out[len(out)-1] = append(out[len(out)-1], ki.kind)
+		last = ki.group
+	}
+
+	return out
+}
+
+// IsDate reports whether k is a Date & Time format.
+func IsDate(k FormatKind) bool {
+	ki, ok := lookup(k)
+
+	return ok && ki.group >= groupDate
+}
+
 // NumberSpec is the number format of a numeric format kind; ok is false
-// for FormatDefault, Yes/No, Local Time and unknown kinds.
+// for FormatDefault, Yes/No, the Date & Time formats and unknown kinds.
 func NumberSpec(k FormatKind) (spec numfmt.Spec, ok bool) {
 	ki, found := lookup(k)
-	if !found || k == FormatYesNo || k == FormatLocalTime {
+	if !found || ki.group != groupNumber {
 		return numfmt.Spec{}, false
 	}
 

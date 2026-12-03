@@ -27,7 +27,8 @@ func TestEncodeGolden(t *testing.T) {
 
 	var s Styles
 	s = mustWith(t, s, "total", Style{Format: Format{Kind: FormatCurrency}, Align: AlignRight, Background: Background{Kind: BackgroundPercentiles}})
-	s = mustWith(t, s, "created_at", Style{Format: Format{Kind: FormatLocalTime}})
+	s = mustWith(t, s, "created_at", Style{Format: Format{Kind: FormatBRDate, Zone: ZoneSaoPaulo}})
+	s = mustWith(t, s, "updated_at", Style{Format: Format{Zone: ZoneLocal}})
 	s = mustWith(t, s, "customer.name", Style{Align: AlignCenter})
 
 	b, err := Encode(s)
@@ -37,7 +38,8 @@ func TestEncodeGolden(t *testing.T) {
 
 	const want = `{"v":1,"columns":[` +
 		`{"name":"total","format":{"kind":"currency"},"align":"right","background":{"kind":"percentiles"}},` +
-		`{"name":"created_at","format":{"kind":"localtime"}},` +
+		`{"name":"created_at","format":{"kind":"brdate","zone":"America/Sao_Paulo"}},` +
+		`{"name":"updated_at","format":{"kind":"","zone":"local"}},` +
 		`{"name":"customer.name","align":"center"}]}`
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
@@ -138,7 +140,8 @@ func TestDecodeTolerant(t *testing.T) {
 		`{"name":"b","format":{"kind":"bytes","units":"si"},"align":"diagonal"},` +
 		`{"name":"c","background":{"kind":"rainbow"}},` +
 		`{"name":"d","format":{"kind":"yesno"},"background":{"kind":"minavgmax","reverse":true}},` +
-		`{"name":"d","align":"left"}]}`
+		`{"name":"d","align":"left"},` +
+		`{"name":"e","format":{"kind":"month","zone":"Mars/Olympus_Mons"}}]}`
 
 	s, notes, err := Decode([]byte(in))
 	if err != nil {
@@ -149,15 +152,37 @@ func TestDecodeTolerant(t *testing.T) {
 		{"a", Style{Align: AlignCenter}},
 		{"b", Style{Format: Format{Kind: FormatBytes}}},
 		{"d", Style{Align: AlignLeft}}, // the last of the duplicates wins
+		{"e", Style{Format: Format{Kind: FormatMonth}}},
 	}
 	if !reflect.DeepEqual(s.Entries(), want) {
 		t.Fatalf("got %+v\nwant %+v", s.Entries(), want)
 	}
 
-	for _, frag := range []string{`unknown format "sparkline"`, `unknown alignment "diagonal"`, `unknown background "rainbow"`, `"d" appears twice`} {
+	for _, frag := range []string{`unknown format "sparkline"`, `unknown alignment "diagonal"`, `unknown background "rainbow"`, `"d" appears twice`, `unknown time zone "Mars/Olympus_Mons"`} {
 		if !strings.Contains(strings.Join(notes, "\n"), frag) {
 			t.Errorf("notes %q lack %q", notes, frag)
 		}
+	}
+}
+
+// TestDecodeLocalTime reads the retired Local Time format as the raw
+// text in the Mac's zone, which is what it showed.
+func TestDecodeLocalTime(t *testing.T) {
+	t.Parallel()
+
+	s, notes, err := Decode([]byte(`{"v":1,"columns":[{"name":"at","format":{"kind":"localtime"},"align":"left"}]}`))
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("Decode: %v %v", err, notes)
+	}
+
+	want := Style{Format: Format{Zone: ZoneLocal}, Align: AlignLeft}
+	if got := s.Get("at"); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+
+	b, err := Encode(s)
+	if err != nil || string(b) != `{"v":1,"columns":[{"name":"at","format":{"kind":"","zone":"local"},"align":"left"}]}` {
+		t.Fatalf("saved again as %s, %v", b, err)
 	}
 }
 
@@ -270,24 +295,37 @@ func TestEnabled(t *testing.T) {
 	types := []string{
 		results.TypeInt64, results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric,
 		results.TypeBool, results.TypeString, results.TypeTimestamp, results.TypeDate,
+		results.TypeDatetime, results.TypeTime,
 	}
 	want := map[FormatKind]string{
-		FormatBytes:     "IFNB....",
-		FormatCurrency:  "IFNB....",
-		FormatQuantity:  "IFNB....",
-		FormatPercent:   "IFNB....",
-		FormatSI:        "IFNB....",
-		FormatNumber:    "IFNB....",
-		FormatRatio2:    ".FNB....",
-		FormatRatio:     ".FNB....",
-		FormatRatio4:    ".FNB....",
-		FormatRatioFull: ".FNB....",
-		FormatYesNo:     "I...b...",
-		FormatLocalTime: "......T.",
-		FormatDuration:  "IFNB....",
-		FormatDefault:   "IFNBbSTD",
+		FormatBytes:      "IFNB......",
+		FormatCurrency:   "IFNB......",
+		FormatQuantity:   "IFNB......",
+		FormatPercent:    "IFNB......",
+		FormatSI:         "IFNB......",
+		FormatNumber:     "IFNB......",
+		FormatRatio2:     ".FNB......",
+		FormatRatio:      ".FNB......",
+		FormatRatio4:     ".FNB......",
+		FormatRatioFull:  ".FNB......",
+		FormatYesNo:      "I...b.....",
+		FormatDuration:   "IFNB......",
+		FormatDate:       "......T.X.",
+		FormatSeconds:    "......T.XC",
+		FormatMonth:      "......TDX.",
+		FormatMonthName:  "......TDX.",
+		FormatISO:        "......T.XC",
+		FormatMacStyle:   "......TDXC",
+		FormatMacDate:    "......T.X.",
+		FormatBrazilian:  "......TDX.",
+		FormatBRDate:     "......T.X.",
+		FormatBRExtended: "......TDX.",
+		FormatBRExtDate:  "......T.X.",
+		FormatBRMonth:    "......TDX.",
+		FormatRelative:   "......TD..",
+		FormatDefault:    "IFNBbSTDXC",
 	}
-	marks := "IFNBbSTD"
+	marks := "IFNBbSTDXC"
 
 	for k, w := range want {
 		var got strings.Builder
@@ -309,13 +347,23 @@ func TestEnabled(t *testing.T) {
 		t.Error("unknown kind enabled")
 	}
 
-	if len(Kinds()) != len(want)-1 {
-		t.Errorf("Kinds() has %d entries, the table %d", len(Kinds()), len(want)-1)
+	if len(kinds) != len(want)-1 {
+		t.Errorf("the format table has %d entries, this test %d", len(kinds), len(want)-1)
+	}
+
+	for _, ki := range kinds {
+		if Title(ki.kind) == "" {
+			t.Errorf("%q has no title", ki.kind)
+		}
+
+		if _, ok := NumberSpec(ki.kind); ok == IsDate(ki.kind) && ki.kind != FormatYesNo {
+			t.Errorf("%q: number spec %v, date %v", ki.kind, ok, IsDate(ki.kind))
+		}
 	}
 
 	for _, k := range Kinds() {
-		if Title(k) == "" {
-			t.Errorf("%q has no title", k)
+		if IsDate(k) {
+			t.Errorf("Kinds() lists the Date & Time format %q", k)
 		}
 	}
 }

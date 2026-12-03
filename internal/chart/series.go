@@ -25,10 +25,6 @@ const (
 // ErrNotPlottable reports a column type with no axis.
 var ErrNotPlottable = errors.New("chart: column cannot be plotted")
 
-// maxCivilBytes caps the DATE, DATETIME and TIME text parsed
-// ("2006-01-02T15:04:05.999999" is 26 bytes); longer text is a gap.
-const maxCivilBytes = 32
-
 // ColumnAxis is the axis for a column of type typ (a results.Type*
 // name); other types fail with ErrNotPlottable naming the type.
 func ColumnAxis(typ string) (AxisKind, error) {
@@ -72,12 +68,6 @@ func ColumnValue(typ string, v any) float64 {
 	return math.NaN()
 }
 
-var civilLayouts = map[string]string{
-	results.TypeDate:     "2006-01-02",
-	results.TypeDatetime: "2006-01-02T15:04:05.999999",
-	results.TypeTime:     "15:04:05.999999",
-}
-
 func textValue(typ, s string) float64 {
 	switch typ {
 	case results.TypeNumeric, results.TypeBigNumeric:
@@ -93,17 +83,9 @@ func textValue(typ, s string) float64 {
 		return f
 	}
 
-	layout, ok := civilLayouts[typ]
-	if !ok || len(s) > maxCivilBytes {
-		return math.NaN()
-	}
-
-	if typ == results.TypeDatetime && len(s) > 10 && s[10] == ' ' {
-		s = s[:10] + "T" + s[11:]
-	}
-
-	t, err := time.Parse(layout, s)
-	if err != nil {
+	// Text over results.MaxCivilBytes, or that does not parse, is a gap.
+	t, ok := results.ParseCivil(typ, s)
+	if !ok {
 		return math.NaN()
 	}
 

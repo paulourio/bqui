@@ -49,6 +49,14 @@ type colStylesResult struct {
 	// SymbolLSP* are the symbols the editor last sent bqls, which labels
 	// its estimates with them.
 	SymbolLSP, SymbolLSPBack string
+	// Date* are the TIMESTAMP created_at: raw, Brazilian (Extended) in
+	// America/Sao_Paulo (cell, title tooltip, Copy Formatted Value), Mac
+	// Style, Relative and after Reset Column; DateMenu says its Format
+	// menu lists the Date & Time and Time Zone submenus, NameNoDates that
+	// the STRING customer.name lists neither.
+	DateRaw, DateExt, DateTip, DateCopy string
+	DateMac, DateRel, DateReset         string
+	DateMenu, DateItalic, NameNoDates   bool
 }
 
 // cell is the first line's cell of column col.
@@ -113,6 +121,7 @@ func colStylesFlow(s *ui.Shell, dir string) colStylesResult {
 		r.AfterReset = cell(s.Results, total).Text
 		r.ItalicReset = s.Results.Table.ColumnItalic("c" + strconv.Itoa(total))
 	})
+	r.dateFlow(s, name)
 
 	r.previewFlow(s)
 
@@ -149,6 +158,45 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 	onMain(func() {
 		r.SymbolBack = cell(s.Results, total).Text
 		r.SymbolLSPBack = s.Editor.Configured().CostCurrencySymbol
+	})
+}
+
+// dateFlow shows the TIMESTAMP created_at in São Paulo, in the
+// Date & Time formats, then resets it.
+func (r *colStylesResult) dateFlow(s *ui.Shell, name int) {
+	at := -1
+
+	onMain(func() {
+		p := s.Results
+		at = p.ColumnIndex("created_at")
+		id := "c" + strconv.Itoa(at)
+		r.DateRaw = cell(p, at).Text
+
+		menu := p.HeaderMenuTitles(at)
+		r.DateMenu = slices.Contains(menu, "  Date & Time") && slices.Contains(menu, "  Time Zone") &&
+			slices.Contains(menu, "    Relative") && slices.Contains(menu, "    ✓ UTC") && !slices.Contains(menu, "    [Relative]")
+		names := p.HeaderMenuTitles(name)
+		r.NameNoDates = !slices.Contains(names, "  Date & Time") && !slices.Contains(names, "  Time Zone")
+
+		if !p.RunHeaderMenuItem(at, "Format", "Time Zone", "America/Sao_Paulo") ||
+			!p.RunHeaderMenuItem(at, "Format", "Date & Time", "Brazilian (Extended)") {
+			return
+		}
+
+		r.DateExt, r.DateTip = cell(p, at).Text, p.Table.ColumnToolTip(id)
+		r.DateItalic = p.Table.ColumnItalic(id)
+	})
+
+	r.DateCopy, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Formatted Value", 0, "c"+strconv.Itoa(at)) })
+
+	onMain(func() {
+		p := s.Results
+		p.RunHeaderMenuItem(at, "Format", "Date & Time", "Mac Style")
+		r.DateMac = cell(p, at).Text
+		p.RunHeaderMenuItem(at, "Format", "Date & Time", "Relative")
+		r.DateRel = cell(p, at).Text
+		p.RunHeaderMenuItem(at, "Reset Column")
+		r.DateReset = cell(p, at).Text
 	})
 }
 
@@ -222,4 +270,13 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		r.ItalicTotal, r.ItalicName, r.ItalicSaved, r.ItalicReset)
 	rep.check("preview-format-italic-title", r.PreviewItalic && !r.PreviewReset,
 		"preview title italic %v, after Reset Column %v", r.PreviewItalic, r.PreviewReset)
+	rep.check("results-format-dates", r.DateMenu && r.NameNoDates && r.DateItalic &&
+		strings.Contains(r.DateExt, " de ") && strings.HasSuffix(r.DateExt, " -03") && r.DateCopy == r.DateExt &&
+		strings.HasSuffix(r.DateTip, "Brazilian (Extended), in America/Sao_Paulo") &&
+		strings.HasSuffix(r.DateMac, " -03") && r.DateMac != r.DateExt &&
+		(strings.HasSuffix(r.DateRel, " ago") || strings.HasPrefix(r.DateRel, "in ") || r.DateRel == "just now") &&
+		r.DateReset == r.DateRaw && strings.HasSuffix(r.DateRaw, " UTC"),
+		"created_at %q: menu %v (customer.name without dates %v); Brazilian (Extended) in São Paulo %q (italic %v, tooltip %q, copied %q); "+
+			"Mac Style %q; Relative %q; after Reset Column %q",
+		r.DateRaw, r.DateMenu, r.NameNoDates, r.DateExt, r.DateItalic, r.DateTip, r.DateCopy, r.DateMac, r.DateRel, r.DateReset)
 }
