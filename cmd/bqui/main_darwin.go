@@ -248,18 +248,21 @@ func startLogging(smokeRun, verbose, fake bool) func() {
 
 	closeLogs := func() {}
 
+	build := logs.Build(version)
+
 	dir, err := logs.DefaultDir()
 	if err == nil {
-		closeLogs, err = logs.Setup(dir, verbose)
+		closeLogs, err = logs.Setup(dir, logs.Options{Verbose: verbose, Build: build})
 	}
 
 	if err != nil {
 		slog.Default().Warn("no log file", "err", err)
+		slog.Default().LogAttrs(context.Background(), slog.LevelInfo, "bqui started", build...)
 	} else {
 		logFile = true
 	}
 
-	slog.Default().Info("bqui", "version", version, "fake", fake, "verbose", verbose)
+	slog.Default().Info("bqui", "fake", fake)
 	ui.WatchStalls(slog.Default(), startVerbose(verbose, dir))
 
 	return closeLogs

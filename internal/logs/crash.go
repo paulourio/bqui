@@ -2,11 +2,13 @@ package logs
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
@@ -18,20 +20,25 @@ const (
 	keepCrashes = 5
 	// crashHead is how much of a crash report is read for its summary.
 	crashHead = 64 << 10
+	// crashTag starts the line each launch writes at the top of
+	// crash.log, before any crash output.
+	crashTag = "bqui build: "
 )
 
 // Crash describes the crash report a previous run left.
 type Crash struct {
 	File    string // the archived report
 	Summary string // its first line, such as "panic: runtime error: …"
+	Build   string // the build that crashed, from the header ("" if none)
 }
 
 // archiveCrash moves a crash report the previous run left in crash.log
 // to crash-<time>.log, keeps the newest keepCrashes of those, and
 // returns it (zero when the last run did not crash).
 //
-// Each launch starts with an empty crash.log, so anything in it was
-// written by a run since the last launch.
+// Each launch starts crash.log with only its header line, so anything
+// after that line was written by a run since the last launch. A file
+// with no header (from an older bqui) is all report.
 func archiveCrash(dir string) (Crash, error) {
 	live := filepath.Join(dir, crashName)
 
@@ -43,6 +50,11 @@ func archiveCrash(dir string) (Crash, error) {
 	head, err := fsbound.ReadHead(live, crashHead)
 	if err != nil {
 		return Crash{}, fmt.Errorf("logs: %w", err)
+	}
+
+	build, report := splitHeader(string(head))
+	if strings.TrimSpace(report) == "" {
+		return Crash{}, nil // only the header: that run did not crash
 	}
 
 	stamp := info.ModTime().Format("20060102-150405")
@@ -59,7 +71,34 @@ func archiveCrash(dir string) (Crash, error) {
 
 	pruneCrashes(dir, keepCrashes)
 
-	return Crash{File: archived, Summary: crashSummary(string(head))}, nil
+	return Crash{File: archived, Summary: crashSummary(report), Build: build}, nil
+}
+
+// crashHeader is the line a launch writes at the top of crash.log.
+func crashHeader(build []slog.Attr, pid int, started time.Time) string {
+	var b strings.Builder
+
+	b.WriteString(crashTag)
+
+	for _, a := range build {
+		fmt.Fprintf(&b, "%s=%s ", a.Key, a.Value)
+	}
+
+	fmt.Fprintf(&b, "pid=%d started=%s\n", pid, started.Format(time.RFC3339))
+
+	return b.String()
+}
+
+// splitHeader separates the header's build description from the report.
+func splitHeader(content string) (build, report string) {
+	rest, ok := strings.CutPrefix(content, crashTag)
+	if !ok {
+		return "", content
+	}
+
+	build, report, _ = strings.Cut(rest, "\n")
+
+	return build, report
 }
 
 // crashSummary is the report's first non-empty line: Go starts one with
@@ -98,15 +137,20 @@ func pruneCrashes(dir string, keep int) {
 	}
 }
 
-// catchCrashes sends this run's Go crash output (an unrecovered panic,
-// a fatal runtime error) to a fresh crash.log.
-func catchCrashes(dir string) error {
+// catchCrashes starts a fresh crash.log with header and sends this
+// run's Go crash output (an unrecovered panic, a fatal runtime error)
+// after it.
+func catchCrashes(dir, header string) error {
 	f, err := os.OpenFile(filepath.Join(dir, crashName), os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, filePerm)
 	if err != nil {
 		return fmt.Errorf("logs: %w", err)
 	}
 
 	defer func() { _ = f.Close() }() // SetCrashOutput keeps its own copy.
+
+	if _, err := f.WriteString(header); err != nil {
+		return fmt.Errorf("logs: %w", err)
+	}
 
 	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
 		return fmt.Errorf("logs: %w", err)

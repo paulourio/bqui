@@ -3,6 +3,7 @@
 package logs
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -46,14 +47,24 @@ func DefaultDir() (string, error) {
 //   - When stderr goes nowhere (/dev/null: launched from Finder), fd 2
 //     is pointed at the log, so what native code and the Go runtime
 //     write there is kept.
-//   - Go crash output goes to dir/crash.log. A report the previous run
-//     left there moves to crash-<time>.log (the newest 5 are kept) and
-//     is announced in the log.
-func Setup(dir string, verbose bool) (closeFn func(), err error) {
-	return setup(dir, verbose, os.Stderr)
+//   - Go crash output goes to dir/crash.log, after a first line that
+//     names the build. A report the previous run left there moves to
+//     crash-<time>.log (the newest 5 are kept) and is announced in the
+//     log with the build that crashed.
+func Setup(dir string, opts Options) (closeFn func(), err error) {
+	return setup(dir, opts, os.Stderr)
 }
 
-func setup(dir string, verbose bool, stderr *os.File) (func(), error) {
+// Options are what the log records about this run.
+type Options struct {
+	// Verbose shows every level on the terminal too.
+	Verbose bool
+	// Build describes the binary (see Build); it goes on the first
+	// record and at the top of crash.log.
+	Build []slog.Attr
+}
+
+func setup(dir string, opts Options, stderr *os.File) (func(), error) {
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return func() {}, fmt.Errorf("logs: %w", err)
 	}
@@ -76,22 +87,23 @@ func setup(dir string, verbose bool, stderr *os.File) (func(), error) {
 
 	if !discarded {
 		term = newQueuedWriter(stderr, queueLines)
-		sinks = append(sinks, sink{out: term, level: termLevel(verbose), terse: true, elsewhere: " in " + logName})
+		sinks = append(sinks, sink{out: term, level: termLevel(opts.Verbose), terse: true, elsewhere: " in " + logName})
 	}
 
 	h := newHandler(sinks...)
 	logger := slog.New(h)
 	slog.SetDefault(logger)
 
-	logger.Info("bqui started", "pid", os.Getpid(), "verbose", verbose)
+	started := append([]slog.Attr{slog.Int("pid", os.Getpid()), slog.Bool("verbose", opts.Verbose)}, opts.Build...)
+	logger.LogAttrs(context.Background(), slog.LevelInfo, "bqui started", started...)
 
 	if c, err := archiveCrash(dir); err != nil {
 		logger.Warn("reading the last crash report", "err", err)
 	} else if c.File != "" {
-		logger.Error("the previous run crashed", "report", c.File, "first_line", c.Summary)
+		logger.Error("the previous run crashed", "report", c.File, "first_line", c.Summary, "build", c.Build)
 	}
 
-	if err := catchCrashes(dir); err != nil {
+	if err := catchCrashes(dir, crashHeader(opts.Build, os.Getpid(), time.Now())); err != nil {
 		logger.Warn("crash reports will not be kept", "err", err)
 	}
 

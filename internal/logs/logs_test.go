@@ -47,7 +47,7 @@ func TestSetupSplitsFileAndTerminal(t *testing.T) {
 	}
 	defer stderr.Close()
 
-	closeFn, err := setup(dir, false, stderr)
+	closeFn, err := setup(dir, Options{}, stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestSetupVerboseTerminal(t *testing.T) {
 	}
 	defer stderr.Close()
 
-	closeFn, err := setup(t.TempDir(), true, stderr)
+	closeFn, err := setup(t.TempDir(), Options{Verbose: true}, stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestLogAfterClose(t *testing.T) {
 	}
 	defer stderr.Close()
 
-	closeFn, err := setup(dir, false, stderr)
+	closeFn, err := setup(dir, Options{}, stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,12 @@ func TestLogAfterClose(t *testing.T) {
 		t.Error("a record after close reached the file")
 	}
 }
+
+// childBuild is the build the child launches describe; childHeader is
+// how crash.log starts for them.
+var childBuild = []slog.Attr{slog.String("version", "test-1.2.3"), slog.String("commit", "abc123def456")}
+
+const childHeader = "bqui build: version=test-1.2.3 commit=abc123def456 pid="
 
 // crashChild is the environment variable that turns the test binary
 // into a launch of the app (see TestMain).
@@ -165,7 +171,7 @@ func runChild(mode string) {
 		os.Exit(3)
 	}
 
-	if _, err := Setup(dir, false); err != nil {
+	if _, err := Setup(dir, Options{Build: childBuild}); err != nil {
 		os.Exit(3)
 	}
 
@@ -215,7 +221,7 @@ func TestCrashIsKept(t *testing.T) {
 	}
 
 	crash := read(t, filepath.Join(dir, crashName))
-	if !strings.HasPrefix(crash, "panic: boom from a goroutine") || !strings.Contains(crash, "goroutine ") {
+	if !strings.HasPrefix(crash, childHeader) || !strings.Contains(crash, "\npanic: boom from a goroutine") || !strings.Contains(crash, "goroutine ") {
 		t.Fatalf("crash.log = %q", crash)
 	}
 
@@ -229,16 +235,20 @@ func TestCrashIsKept(t *testing.T) {
 		t.Fatalf("bqui.log lacks the record, the fd 2 line or the trace, in that order:\n%s", log)
 	}
 
+	if !regexp.MustCompile(`msg="bqui started" pid=[0-9]+ verbose=false version=test-1.2.3 commit=abc123def456\n`).MatchString(log) {
+		t.Errorf("the first record does not name the build:\n%s", log)
+	}
+
 	if err := launch(t, dir, "clean"); err != nil {
 		t.Fatalf("clean launch: %v", err)
 	}
 
-	if b := read(t, filepath.Join(dir, crashName)); b != "" {
-		t.Errorf("crash.log not emptied: %q", b)
+	if b := read(t, filepath.Join(dir, crashName)); !strings.HasPrefix(b, childHeader) || strings.Count(b, "\n") != 1 {
+		t.Errorf("crash.log is not just the new header: %q", b)
 	}
 
 	archived, _ := filepath.Glob(filepath.Join(dir, crashPrefix+"*"+crashSuffix))
-	if len(archived) != 1 || !strings.HasPrefix(read(t, archived[0]), "panic: boom") {
+	if len(archived) != 1 || !strings.Contains(read(t, archived[0]), "\npanic: boom") {
 		t.Fatalf("archived reports = %v", archived)
 	}
 
@@ -246,7 +256,7 @@ func TestCrashIsKept(t *testing.T) {
 	// The child names the report by its resolved path (/private/var/…
 	// on macOS for /var/…): compare the file name.
 	announced := regexp.MustCompile(`msg="the previous run crashed" report=\S+/` + regexp.QuoteMeta(filepath.Base(archived[0])) +
-		` first_line="panic: boom from a goroutine"`)
+		` first_line="panic: boom from a goroutine" build="version=test-1.2.3 commit=abc123def456 pid=[0-9]+ started=[^"]+"`)
 	if !announced.MatchString(log) {
 		t.Errorf("the next launch did not announce the crash:\n%s", log)
 	}
