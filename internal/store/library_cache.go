@@ -8,7 +8,6 @@ const maxCachedListings = 16
 type listing struct {
 	queries   []Query
 	truncated bool
-	err       error
 	used      uint64 // cache.tick when last returned
 }
 
@@ -21,9 +20,9 @@ type listingCache struct {
 }
 
 // CachedQueries is Queries served from memory: a workbook's folder is read
-// once, then again only after Invalidate. Errors are kept too, so a broken
-// folder is not read again on every call. The slice is shared between
-// callers, who must not modify it.
+// once, then again only after Invalidate. A failed read is not kept, so a
+// passing error (too many open files, a network volume waking up) lasts
+// one call. The slice is shared between callers, who must not modify it.
 //
 // The Library's own writes invalidate the cache; writes it cannot see
 // (another program, a file the app trashes or saves elsewhere) need a call
@@ -37,20 +36,23 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 		e.used = c.tick
 		l.mu.Unlock()
 
-		return e.queries, e.truncated, e.err
+		return e.queries, e.truncated, nil
 	}
 
 	gen := c.gen
 	l.mu.Unlock()
 
 	qs, truncated, err := l.Queries(workbook)
+	if err != nil {
+		return nil, false, err
+	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	// A concurrent Invalidate wins: the listing may predate its write.
 	if c.gen != gen {
-		return qs, truncated, err
+		return qs, truncated, nil
 	}
 
 	if c.listings == nil {
@@ -62,9 +64,9 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 	}
 
 	c.tick++
-	c.listings[workbook] = &listing{queries: qs, truncated: truncated, err: err, used: c.tick}
+	c.listings[workbook] = &listing{queries: qs, truncated: truncated, used: c.tick}
 
-	return qs, truncated, err
+	return qs, truncated, nil
 }
 
 // evictOldest drops the least recently used listing.

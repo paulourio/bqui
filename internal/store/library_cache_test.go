@@ -158,7 +158,9 @@ func check(t *testing.T, err error) {
 	}
 }
 
-func TestCachedQueriesCachesErrors(t *testing.T) {
+// A failed read is not kept: the next call reads again, and lists the
+// folder once it can be read.
+func TestCachedQueriesRetriesErrors(t *testing.T) {
 	l := cacheLibrary(t)
 	reads := countReads(t)
 
@@ -168,8 +170,15 @@ func TestCachedQueriesCachesErrors(t *testing.T) {
 		}
 	}
 
-	if n := reads("missing"); n != 1 {
-		t.Errorf("a missing workbook was read %d times, want 1", n)
+	if n := reads("missing"); n != 2 {
+		t.Errorf("a missing workbook was read %d times, want 2", n)
+	}
+
+	check(t, os.Mkdir(filepath.Join(l.Root, "missing"), dirPerm))
+	check(t, os.WriteFile(filepath.Join(l.Root, "missing", "q.sql"), nil, 0o600))
+
+	if qs, _, err := l.CachedQueries("missing"); err != nil || len(qs) != 1 {
+		t.Errorf("once created: %v %v, want one query", names(qs), err)
 	}
 }
 
