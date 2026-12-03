@@ -947,10 +947,10 @@ func (p *ResultsPane) SetPricing(pr app.Pricing) {
 // ([ui.results] json_width).
 func (p *ResultsPane) SetJSONColumns(cols int) { p.jsonCols = cols }
 
-// CopyText returns what a results context-menu item copies for line, with
-// lines selected, built at once with the current copy limits (smoke
-// checks); ok is false when the menu lacks it. The message is the one the
-// copy would show.
+// CopyText returns what the results context-menu item at path ("Copy
+// Rows", "Copy ▸ All") copies for line, with lines selected, built at
+// once with the current copy limits (smoke checks); ok is false when the
+// menu lacks it. The message is the one the copy would show.
 func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg string, ok bool) {
 	if p.grid == nil {
 		return "", "", false
@@ -963,17 +963,17 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 	switch title {
 	case "Copy Rows":
 		req.Kind = app.CopyTSV
-	case "Copy Row as JSON":
+	case copyRowJSONPath:
 		req.Kind = app.CopyRowJSON
-	case "Copy Row as Indented JSON":
+	case copyRowIndentedPath:
 		req.Kind = app.CopyRowIndented
-	case "Copy Rows as NDJSON":
+	case copyRowsNDJSONPath:
 		req.Kind = app.CopyNDJSON
-	case "Copy All", "Copy All as NDJSON":
+	case copyAllPath, copyAllNDJSONPath:
 		req = p.copyAllRequest(app.CopyTSV)
 		req.Limits = copyLimits
 
-		if title == "Copy All as NDJSON" {
+		if title == copyAllNDJSONPath {
 			req.Kind = app.CopyNDJSON
 		}
 	default:
@@ -985,19 +985,18 @@ func (p *ResultsPane) CopyText(title string, line int, lines []int) (text, msg s
 	return res.Text, res.Msg, p.hasMenuItem(line, "", title)
 }
 
-// RunMenuItem runs the context-menu item titled title for line and column
-// (a column ID, "" for none), as a click on it would; false when the menu
-// lacks it (smoke checks).
-func (p *ResultsPane) RunMenuItem(title string, line int, column string) bool {
-	for _, it := range p.menu(line, column) {
-		if it.Title == title && it.Run != nil {
-			it.Run()
-
-			return true
-		}
+// RunMenuItem runs the context-menu item at path ("Copy Rows", "Copy ▸
+// Row as JSON") for line and column (a column ID, "" for none), as a
+// click on it would; false when the menu lacks it (smoke checks).
+func (p *ResultsPane) RunMenuItem(path string, line int, column string) bool {
+	it, ok := appkit.FindMenuItem(p.menu(line, column), path)
+	if !ok || it.Run == nil {
+		return false
 	}
 
-	return false
+	it.Run()
+
+	return true
 }
 
 // SyncExportButton shows the Export as button, with its current title,
@@ -1107,19 +1106,15 @@ func (p *ResultsPane) SampleNote() string { return p.sample.Text() }
 func (*ResultsPane) CopyBusy() bool { return copyBusy() }
 
 // HasMenuItem reports whether the context menu of line and column (a
-// column ID) lists title (smoke checks).
-func (p *ResultsPane) HasMenuItem(line int, column, title string) bool {
-	return p.hasMenuItem(line, column, title)
+// column ID) lists the item at path (smoke checks).
+func (p *ResultsPane) HasMenuItem(line int, column, path string) bool {
+	return p.hasMenuItem(line, column, path)
 }
 
-func (p *ResultsPane) hasMenuItem(line int, column, title string) bool {
-	for _, it := range p.menu(line, column) {
-		if it.Title == title {
-			return true
-		}
-	}
+func (p *ResultsPane) hasMenuItem(line int, column, path string) bool {
+	_, ok := appkit.FindMenuItem(p.menu(line, column), path)
 
-	return false
+	return ok
 }
 
 // menu is the grid's context menu. It reads no selection and formats no
@@ -1129,49 +1124,89 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		return nil
 	}
 
-	items := []appkit.MenuItem{
-		{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit},
-		{},
-		{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { p.copySelected(app.CopyTSV, row) }},
-		{Title: "Copy Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
-		{Title: "Copy Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
-		{Title: "Copy Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
-		{Title: "Copy All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
-		{Title: "Copy All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
-		{Title: copyTableImageTitle, Symbol: "photo", Run: p.copyTableImage},
-	}
+	// The copies used most come first, the cell's own above the rows';
+	// the other forms wait in the Copy submenu.
+	var copies []appkit.MenuItem
 
 	if i, ok := columnIndex(column); ok && i < len(p.cols) {
 		if cell, _, err := p.grid.Cell(p.gridLine(int64(row)), i); err == nil && cell.Kind == results.Value {
-			items = append(items, appkit.MenuItem{}, appkit.MenuItem{
+			copies = append(copies, appkit.MenuItem{
 				Title: "Copy Cell Value", Symbol: "doc.on.doc", Run: func() { p.copyCell(row, i) },
 			})
 
 			if p.hasFormat(i) {
-				items = append(items, appkit.MenuItem{
+				copies = append(copies, appkit.MenuItem{
 					Title: copyFormattedTitle, Symbol: "doc.on.doc", Run: func() { p.copyFormatted(row, i) },
 				})
 			}
 		}
 	}
 
+	copies = append(copies,
+		appkit.MenuItem{Title: "Copy Rows", Symbol: "doc.on.doc", Run: func() { p.copySelected(app.CopyTSV, row) }},
+		appkit.MenuItem{Title: copySubmenuTitle, Symbol: "doc.on.doc", Submenu: &appkit.Menu{Title: copySubmenuTitle, Items: []appkit.MenuItem{
+			{Title: "Row as JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowJSON, row) }},
+			{Title: "Row as Indented JSON", Symbol: "curlybraces", Run: func() { p.copyRow(app.CopyRowIndented, row) }},
+			{Title: "Rows as NDJSON", Symbol: "curlybraces", Run: func() { p.copySelected(app.CopyNDJSON, row) }},
+			{},
+			{Title: "All", Symbol: "doc.on.doc", Run: func() { p.copyAll(app.CopyTSV) }},
+			{Title: "All as NDJSON", Symbol: "curlybraces", Run: func() { p.copyAll(app.CopyNDJSON) }},
+			{},
+			{Title: copyTableImageTitle, Symbol: "photo", Run: p.copyTableImage},
+		}}},
+	)
+
+	view := []appkit.MenuItem{{Title: "Auto-fit Column Widths", Symbol: "arrow.left.and.right", Run: p.AutoFit}}
 	if p.OpenWindow != nil && p.run != nil && app.CanOpenResultsWindow(p.snap) {
-		items = append(items, appkit.MenuItem{}, openWindowItem(p.OpenWindow))
+		view = append(view, openWindowItem(p.OpenWindow))
 	}
 
+	var export []appkit.MenuItem
 	if p.ExportMenu != nil {
-		items = append(items, appkit.MenuItem{}, p.ExportMenu())
+		export = append(export, p.ExportMenu())
 	}
 
 	if open := p.OpenInExcel; open != nil {
-		items = append(items,
+		export = append(export,
 			appkit.MenuItem{Title: openInExcelTitle, Symbol: "tablecells", Run: func() { open(false) }},
 			appkit.MenuItem{Title: openInExcelFormattedTitle, Symbol: "tablecells", Run: func() { open(true) }},
 		)
 	}
 
+	return menuSections(copies, view, export)
+}
+
+// menuSections joins groups of menu items with a separator between
+// non-empty groups, so a menu never starts or ends with one.
+func menuSections(groups ...[]appkit.MenuItem) []appkit.MenuItem {
+	var items []appkit.MenuItem
+
+	for _, g := range groups {
+		if len(g) == 0 {
+			continue
+		}
+
+		if len(items) > 0 {
+			items = append(items, appkit.MenuItem{})
+		}
+
+		items = append(items, g...)
+	}
+
 	return items
 }
+
+// Results context-menu paths of the copies the smoke checks and CopyText
+// name (see appkit.FindMenuItem).
+const (
+	copySubmenuTitle    = "Copy"
+	copyRowJSONPath     = copySubmenuTitle + appkit.MenuPathSep + "Row as JSON"
+	copyRowIndentedPath = copySubmenuTitle + appkit.MenuPathSep + "Row as Indented JSON"
+	copyRowsNDJSONPath  = copySubmenuTitle + appkit.MenuPathSep + "Rows as NDJSON"
+	copyAllPath         = copySubmenuTitle + appkit.MenuPathSep + "All"
+	copyAllNDJSONPath   = copySubmenuTitle + appkit.MenuPathSep + "All as NDJSON"
+	copyTableImagePath  = copySubmenuTitle + appkit.MenuPathSep + copyTableImageTitle
+)
 
 // openWindowItem is the context menus' Open in New Window item.
 func openWindowItem(run func()) appkit.MenuItem {

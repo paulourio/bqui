@@ -30,21 +30,7 @@ type exportButtonResult struct {
 // runExportItem runs the results context menu's Export Results ▸ title
 // for line 0; false when the menu lacks it (main thread).
 func runExportItem(s *ui.Shell, title string) bool {
-	for _, it := range s.Results.MenuItems(0, "") {
-		if it.Title != "Export Results" || it.Submenu == nil {
-			continue
-		}
-
-		for _, sub := range it.Submenu.Items {
-			if sub.Title == title && sub.Run != nil {
-				sub.Run()
-
-				return true
-			}
-		}
-	}
-
-	return false
+	return s.Results.RunMenuItem("Export Results"+appkit.MenuPathSep+title, 0, "")
 }
 
 // exportButtonFlow checks the Export as button: titled CSV at first,

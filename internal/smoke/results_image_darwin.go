@@ -19,7 +19,7 @@ import (
 const (
 	resultsImageSQL  = "SELECT order_id, total FROM orders LIMIT 2"
 	resultsImageRows = 2
-	copyTableImage   = "Copy as Image"
+	copyTableImage   = "Copy ▸ Visible Rows as Image" // a menu path (appkit.FindMenuItem)
 )
 
 // resultsImageResult is what Copy as Image on the results grid copied.
@@ -65,10 +65,8 @@ func resultsImageFlow(s *ui.Shell, dir string) resultsImageResult {
 		r.Copy.Dark = appearanceDark(t.View)
 		r.Copy.Want = wantPixels(t.View, r.Size)
 
-		for _, it := range s.Results.MenuItems(1, "") {
-			if it.Title == copyTableImage {
-				r.Copy.Menu = append(r.Copy.Menu, it.Title)
-			}
+		if _, ok := appkit.FindMenuItem(s.Results.MenuItems(1, ""), copyTableImage); ok {
+			r.Copy.Menu = append(r.Copy.Menu, copyTableImage)
 		}
 
 		r.Copy.Enabled = len(r.Copy.Menu) > 0 // the menu item stands for the button

@@ -94,12 +94,13 @@ model = "claude-haiku-4.5"
 Without `spill_limit`, bqui uses the limit an earlier version kept in its own
 settings, or 8 GiB when there is none.
 
-The `json_width` key sets how wide Copy Row as Indented JSON lays out a
-row's JSON, and the widest the inspector does. The inspector lays a row
+The `json_width` key sets how wide Copy ▸ Row as Indented JSON (in
+Results; Copy Row as Indented JSON in JSON) lays out a row's JSON, and
+the widest the inspector does. The inspector lays a row
 out at 5% more characters than it shows across, so a line that almost
 fits scrolls a little instead of breaking, and lays the row out again
 when its width or font changes; its copy button copies the row as it is
-laid out there. Copy Row as JSON copies one line and ignores the key.
+laid out there. Copy ▸ Row as JSON copies one line and ignores the key.
 Containers that fit the width stay on one line, long arrays pack into
 columns, and arrays of similar objects become tables. The inspector does
 not wrap lines; it scrolls sideways, and a line over 4,096 characters

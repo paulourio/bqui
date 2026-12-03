@@ -4,15 +4,98 @@ package ui
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
+
+// TestResultsMenuOrder checks the grid's context menu puts the copies used
+// most first (the cell's value, its formatted value, the rows), the other
+// copies in a Copy submenu, then the view and export items, with one
+// separator between non-empty groups and none at either end.
+func TestResultsMenuOrder(t *testing.T) {
+	r := ordersRun(t, t.TempDir())
+	defer r.Close()
+
+	titles := func(items []appkit.MenuItem) []string {
+		out := make([]string, len(items))
+		for i, it := range items {
+			out[i] = it.Title
+		}
+
+		return out
+	}
+
+	onMain(t, func() {
+		s := buttonShell(t)
+		p := s.Results
+		p.OpenWindow = func() {}
+		p.ExportMenu = func() appkit.MenuItem {
+			return appkit.MenuItem{Title: "Export Results", Submenu: &appkit.Menu{Items: []appkit.MenuItem{{Title: "CSV…", Run: func() {}}}}}
+		}
+		p.OpenInExcel = func(bool) {}
+		p.Show(r)
+
+		col := func(name string) (int, string) {
+			i := slices.IndexFunc(p.cols, func(c results.Column) bool { return c.Name == name })
+
+			return i, colPrefix + strconv.Itoa(i)
+		}
+
+		total, totalID := col("total")
+		p.setStyle(total, colstyle.Style{Format: colstyle.Format{Kind: colstyle.FormatCurrency}})
+
+		items := p.MenuItems(0, totalID)
+		want := []string{
+			"Copy Cell Value", copyFormattedTitle, "Copy Rows", copySubmenuTitle, "",
+			"Auto-fit Column Widths", openWindowTitle, "",
+			"Export Results", openInExcelTitle, openInExcelFormattedTitle,
+		}
+
+		if got := titles(items); !slices.Equal(got, want) {
+			t.Errorf("menu on a formatted value\n got %q\nwant %q", got, want)
+		}
+
+		sub, ok := appkit.FindMenuItem(items, copySubmenuTitle)
+		wantSub := []string{"Row as JSON", "Row as Indented JSON", "Rows as NDJSON", "", "All", "All as NDJSON", "", copyTableImageTitle}
+
+		if !ok || sub.Submenu == nil || !slices.Equal(titles(sub.Submenu.Items), wantSub) {
+			t.Errorf("Copy submenu %+v, want %q", sub.Submenu, wantSub)
+		}
+
+		for _, path := range []string{copyRowJSONPath, copyRowIndentedPath, copyRowsNDJSONPath, copyAllPath, copyAllNDJSONPath, copyTableImagePath} {
+			if it, ok := appkit.FindMenuItem(items, path); !ok || it.Run == nil {
+				t.Errorf("%q not in the menu", path)
+			}
+		}
+
+		if _, ok := appkit.FindMenuItem(items, "Copy Row as JSON"); ok {
+			t.Error("the flat Copy Row as JSON is still at the top level")
+		}
+
+		// Row 3 (line 2) has a NULL customer.tier: no cell copies.
+		_, tierID := col("customer.tier")
+		if got := titles(p.MenuItems(2, tierID)); len(got) == 0 || got[0] != "Copy Rows" {
+			t.Errorf("menu on a NULL cell starts %q, want Copy Rows", got)
+		}
+
+		preview := newResultsPane(objc.Main) // no window, export or Excel hooks
+		keepView(preview.View)
+		preview.Show(r)
+
+		if got, want := titles(preview.MenuItems(0, "")), []string{"Copy Rows", copySubmenuTitle, "", "Auto-fit Column Widths"}; !slices.Equal(got, want) {
+			t.Errorf("preview menu %q, want %q", got, want)
+		}
+	})
+}
 
 // gridPane shows g in a results pane without a run (main thread); its
 // messages go to notes.
@@ -196,7 +279,7 @@ func TestResultsCopyAll(t *testing.T) {
 		title string
 		kind  app.CopyKind
 		unit  string
-	}{{"Copy All", app.CopyTSV, "lines"}, {"Copy All as NDJSON", app.CopyNDJSON, "rows"}} {
+	}{{copyAllPath, app.CopyTSV, "lines"}, {copyAllNDJSONPath, app.CopyNDJSON, "rows"}} {
 		full := app.BuildCopy(context.Background(), app.CopyRequest{Kind: c.kind, Grid: g, Lines: gridLines(lines)}).Text
 
 		for _, limit := range []int{0, len(full) / 2} {
