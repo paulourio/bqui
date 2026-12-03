@@ -76,3 +76,33 @@ func TestDefaultSidebar(t *testing.T) {
 		}
 	})
 }
+
+// At the largest interface size the default sidebar still fits its switch
+// uncut and leaves the content its minimum.
+func TestDefaultSidebarLargeFont(t *testing.T) {
+	var old float64
+
+	onMain(t, func() {
+		old = appkit.UIFontSize()
+		appkit.SetUIFontSize(24)
+	})
+	t.Cleanup(func() { onMain(t, func() { appkit.SetUIFontSize(old) }) })
+
+	s := newReleaseShell(t)
+
+	onMain(t, func() {
+		defer objc.Msg(s.Window, "close")
+
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+		w, _, _ := s.SidebarWidth()
+		side := objc.Msg(s.sideTabs.View, "superview")
+		sw := appkit.ViewFrameIn(s.sideTabs.View, side)
+		outer := objc.ArrayItems(objc.Msg(objc.Msg(s.Split, "splitView"), "arrangedSubviews"))
+		content := appkit.ViewBounds(outer[contentItem]).Size.Width
+
+		if w <= appkit.UISize(sidebarMin) || sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 || content < contentMin-0.5 {
+			t.Errorf("24 pt: sidebar %.1f pt, switch %+v, content %.1f pt (minimum %d)", w, sw, content, contentMin)
+		}
+	})
+}
