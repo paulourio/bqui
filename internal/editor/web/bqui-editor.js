@@ -25,6 +25,20 @@
   var WHEEL_LINE_PIXELS = 40;
   var WHEEL_PAGE_PIXELS = 800;
   var CHANGE_DEBOUNCE_MS = 300;
+  // Caps on the edits a change report lists (see recordEdits): past them
+  // the report carries the whole text. Go refuses more than
+  // editor.MaxReportEdits edits in one report.
+  var MAX_PENDING_EDITS = 512;
+  var MAX_PENDING_CHARS = 64 << 10;
+  // pending edits × text length (UTF-16 units): what Go may scan and
+  // move for one report stays within a few copies of the text. Go counts
+  // bytes (up to three per unit) against its own budget, so on non-ASCII
+  // text it may still refuse a report and resync (editor.deltaWorkFloor).
+  var MAX_PENDING_WORK = 32 << 20;
+  // How recent a delta must be for a switch to keep the left document's
+  // text (keepOutgoing), and how long that text is kept.
+  var OUTGOING_DELTA_MS = 2000;
+  var OUTGOING_KEEP_MS = 5000;
   var VIEW_DEBOUNCE_MS = 500;
   var RUN_FADE_MS = 2000;
   var RUN_MARKER_OWNER = 'bqui-run';
@@ -55,7 +69,7 @@
     return {
       recvCalls: 0, recvEnvelopes: 0, recvMs: 0, recvMaxMs: 0, recvByKey: {},
       posts: 0, postChars: 0, postsByKind: {},
-      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0,
+      gutterUpdates: 0, gutterMs: 0, decorations: 0, changes: 0, changeFull: 0, changeDelta: 0, sums: 0, sumMs: 0,
       lag: { samples: 0, maxMs: 0, over50: 0, over100: 0 },
     };
   }
@@ -140,11 +154,87 @@
   // they came from. flushReports sends pending reports at once.
   var state = {
     editor: null, mode: 'system', pendingObjects: {}, nextObject: 1, pendingClips: {}, nextClip: 1,
-    doc: '', flushReports: function () {}, textSent: function () {}, reportChange: null,
+    doc: '', flushReports: function () {}, textSent: function () {}, resendText: function () {},
+    keepOutgoing: function () {}, resendOutgoing: function () { return false; }, reportChange: null,
   };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
   var CLIPBOARD_TIMEOUT_MS = 2000;
+
+  // takeFocus gives Monaco the focus for the app (a document switch, Go
+  // to Definition, an inserted snippet). Go makes the web view first
+  // responder before it asks, but the request lands later: if the user
+  // focused another view meanwhile, the page is no longer focused, and a
+  // DOM focus then makes WebKit take the first responder back. So the
+  // page focuses Monaco only while it has the focus itself; otherwise the
+  // request waits for the page's next focus, for FOCUS_INTENT_MS, so a
+  // stale request never takes the focus later. A request also lapses
+  // when an input other than Monaco's text takes the DOM focus meanwhile
+  // (the Compose box, the find widget an action opened): the page's
+  // focus goes back to it. When the page gains the focus with nothing in
+  // it focused, Monaco takes it whatever the request's age: AppKit made
+  // the web view first responder, so nothing is taken from another view,
+  // and typing would otherwise go nowhere; unless the user selected text
+  // outside the editor (a Compose status line, a hover), which focusing
+  // Monaco would drop, so ⌘C would copy an editor line instead. Clicks
+  // and drops focus directly: the page is focused by then.
+  var FOCUS_INTENT_MS = 1500;
+  // Monaco's own text input: a textarea, or the EditContext element where
+  // the browser has that API.
+  var MONACO_TEXT_INPUTS = ['inputarea', 'native-edit-context'];
+  var focusWantedAt = 0;
+  function takeFocus() {
+    if (document.hasFocus()) {
+      focusWantedAt = 0;
+      state.editor.focus();
+      return;
+    }
+    focusWantedAt = performance.now();
+  }
+  function isMonacoText(t) {
+    if (state.editor && state.editor.hasTextFocus()) return true;
+    return !!(t && t.classList && MONACO_TEXT_INPUTS.some(function (c) { return t.classList.contains(c); }));
+  }
+  // selectedOutsideEditor reports a text selection the user made in the
+  // page outside the editor's own DOM.
+  function selectedOutsideEditor() {
+    var sel = window.getSelection();
+    return !!(sel && !sel.isCollapsed && sel.anchorNode &&
+      !state.editor.getContainerDomNode().contains(sel.anchorNode));
+  }
+  window.addEventListener('focus', function () {
+    var wanted = focusWantedAt && performance.now() - focusWantedAt < FOCUS_INTENT_MS;
+    var a = document.activeElement;
+    focusWantedAt = 0;
+    if (!state.editor) return;
+    if (wanted || ((!a || a === document.body) && !selectedOutsideEditor())) state.editor.focus();
+  });
+  document.addEventListener('focusin', function (e) {
+    if (!focusWantedAt) return;
+    var t = e.target;
+    // Monaco updates its own focus state from the same event: look once
+    // it has.
+    Promise.resolve().then(function () { if (!isMonacoText(t)) focusWantedAt = 0; });
+  }, true);
+
+  // textSum is a change report's checksum: FNV-1a (32 bits) over the
+  // text's UTF-16 code units, the same as editor.TextSum in Go. An
+  // unpaired surrogate counts as U+FFFD, which is what JSON decoding in Go
+  // turns it into. (charCodeAt past either end is NaN, which fails the
+  // pairing test: an edge surrogate is unpaired.)
+  function textSum(s) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if ((c & 0xF800) === 0xD800) {
+        var high = c < 0xDC00;
+        var mate = high ? s.charCodeAt(i + 1) : s.charCodeAt(i - 1);
+        if (!(high ? (mate & 0xFC00) === 0xDC00 : (mate & 0xFC00) === 0xD800)) c = 0xFFFD;
+      }
+      h = Math.imul(h ^ c, 0x01000193) >>> 0;
+    }
+    return h;
+  }
 
   function modelURI(model) {
     // Monaco's LSP client lowercases URIs; report them the same way.
@@ -420,7 +510,8 @@
         // Compose goes first: a review is discarded before the outgoing
         // text is reported, so an unreviewed change is never saved.
         if (state.compose && p.doc !== undefined) state.compose.leaving(p.doc);
-        state.flushReports();
+        state.flushReports(true);
+        if (p.doc !== undefined && p.doc !== state.doc) state.keepOutgoing();
         clearRunMark(true);
         if (p.doc !== undefined) state.doc = p.doc;
         state.quiet = true; // restoring text is not an edit
@@ -449,6 +540,15 @@
         state.flushReports();
         app('flushed', { id: p.id });
         break;
+      case 'resendText':
+        // p: { doc }. Go's copy of the text is out of step: send the whole
+        // text of the shown document, or the text kept for the document
+        // just left (a delta for it may have failed in Go after the
+        // switch), then answer resent; ok is false when neither is there,
+        // and that document's last edits are then lost to Go.
+        var resentOK = p.doc === state.doc ? (state.resendText(), true) : state.resendOutgoing(p.doc);
+        app('resent', { doc: p.doc, ok: resentOK });
+        break;
       case 'setTheme':
         // p: { light, dark: IStandaloneThemeData, mode: system|light|dark,
         //      fontSize, ligatures }
@@ -462,14 +562,14 @@
         app('themeApplied', { theme: state.themeName });
         break;
       case 'focus':
-        ed.focus();
+        takeFocus();
         break;
       case 'reveal': {
         // Move the cursor to a 1-based line/column, show it and focus.
         var to = { lineNumber: p.line || 1, column: p.column || 1 };
         ed.setPosition(to);
         ed.revealPositionInCenterIfOutsideViewport(to);
-        ed.focus();
+        takeFocus();
         if (state.reportChange) state.reportChange();
         break;
       }
@@ -477,6 +577,10 @@
         // p: { path }. The shown file was renamed or moved: keep its text,
         // undo-free, and its view state under the new file URI.
         if (!p.path) break;
+        // Edits still in the debounce go first, as the whole text: textSent
+        // below starts a new sync epoch, and Go can ask only the shown text
+        // again.
+        state.flushReports(true);
         clearRunMark(true);
         var view = ed.saveViewState();
         state.quiet = true;
@@ -521,11 +625,23 @@
       case 'runMarkProbe':
         window.bqui.runMarkProbe();
         break;
+      case 'focusRuleProbe':
+        window.bqui.focusRuleProbe();
+        break;
+      case 'syncProbe':
+        window.bqui.syncProbe(p || {});
+        break;
       case 'undoProbe':
         window.bqui.undoProbe();
         break;
       case 'keyProbe':
-        app('keyProbe', { cmdZ: state.cmdZ || 0 });
+        // Also where the focus is: Monaco's text input, the page and the
+        // find widget.
+        var act = document.activeElement;
+        app('keyProbe', {
+          cmdZ: state.cmdZ || 0, textFocus: ed.hasTextFocus(), pageFocus: document.hasFocus(),
+          findFocus: !!(act && act.closest && act.closest('.find-widget')),
+        });
         break;
       case 'dropProbe':
         window.bqui.dropProbe(p);
@@ -567,7 +683,7 @@
         ed.pushUndoStop();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
         ed.pushUndoStop();
-        ed.focus();
+        takeFocus();
         break;
       }
       case 'appendText': {
@@ -588,7 +704,7 @@
           ed.setSelection(new monaco.Range(startLine, 1, model.getLineCount(), model.getLineMaxColumn(model.getLineCount())));
         }
         ed.revealRangeInCenterIfOutsideViewport(ed.getSelection());
-        ed.focus();
+        takeFocus();
         break;
       }
       case 'applyEdits': {
@@ -636,7 +752,7 @@
         ed.pushUndoStop();
         ed.setPosition({ lineNumber: 1, column: 1 });
         ed.revealLine(1);
-        ed.focus();
+        takeFocus();
         break;
       }
       case 'runAction':
@@ -651,7 +767,7 @@
         // Current Query… / Compose in New Query…). It follows the setText
         // of a query opened for it in the app queue.
         if (state.compose && !ed.getOption(monaco.editor.EditorOption.readOnly)) {
-          ed.focus();
+          takeFocus();
           state.compose.openTables(p.tables || []);
         }
         break;
@@ -738,7 +854,7 @@
     action: function (id) {
       var ed = state.editor;
       if (!ed) return;
-      ed.focus();
+      takeFocus();
       var a = ed.getAction(id);
       // Some contributed actions (e.g. revealDefinition) are not returned by
       // getAction; trigger dispatches them through the command service.
@@ -763,6 +879,62 @@
         return { line: k.startLineNumber, col: k.startColumn, endLine: k.endLineNumber, endCol: k.endColumn, msg: k.message };
       });
       app('runMarkProbe', out);
+    },
+    // focusRuleProbe runs the page-focus rule (the window focus event)
+    // with nothing focused in the page: once with text selected outside
+    // the editor, which must keep the selection and leave Monaco
+    // unfocused, and once with no selection, the control, where Monaco
+    // must take the focus (smoke checks).
+    focusRuleProbe: function () {
+      var ed = state.editor, sel = window.getSelection();
+      var div = document.createElement('div');
+      div.textContent = 'selected outside the editor';
+      document.body.appendChild(div);
+      function blurAll() { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
+      blurAll();
+      var range = document.createRange();
+      range.selectNodeContents(div);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      window.dispatchEvent(new Event('focus'));
+      var out = { kept: !sel.isCollapsed && !ed.hasTextFocus() };
+      sel.removeAllRanges();
+      blurAll();
+      window.dispatchEvent(new Event('focus'));
+      out.control = ed.hasTextFocus();
+      div.remove();
+      app('focusRuleProbe', out);
+    },
+    // syncProbe makes one kind of edit, p.do, and reports the text and
+    // version that result (smoke checks: Go's copy of the text must
+    // match once the change report arrived): type p.text as typing does,
+    // insert p.text at the start of lines 1-3 in one edit (several
+    // cursors), paste p.text over the selection, format, undo, redo,
+    // switch to CRLF line ends, or only read.
+    syncProbe: function (p) {
+      var ed = state.editor, model = ed.getModel();
+      function reply() {
+        app('syncProbe', { text: model.getValue(), version: model.getVersionId() });
+      }
+      function edit(ops) {
+        ed.pushUndoStop();
+        ed.executeEdits('syncProbe', ops);
+        ed.pushUndoStop();
+      }
+      switch (p.do) {
+        case 'type': ed.trigger('keyboard', 'type', { text: p.text || '' }); break;
+        case 'multi':
+          edit([1, 2, 3].map(function (l) { return { range: new monaco.Range(l, 1, l, 1), text: p.text || '' }; }));
+          break;
+        case 'paste': edit([{ range: ed.getSelection(), text: p.text || '' }]); break;
+        case 'undo': model.undo(); break;
+        case 'redo': model.redo(); break;
+        case 'crlf': model.pushEOL(monaco.editor.EndOfLineSequence.CRLF); break;
+        case 'format':
+          ed.getAction('editor.action.formatDocument').run().then(reply, reply);
+          return;
+      }
+      reply();
     },
     // undoProbe makes three undoable edits at the end of the text, lets the
     // app's traffic run (change report, autosave, bqpls, cost, gutter) and
@@ -1301,18 +1473,54 @@
     // keymap: the window routes them before the page sees the key.
 
     // Report edits (debounced) so the app can autosave text and cursor.
-    // The text goes only when it changed since it was last sent (or set by
-    // Go); cursor moves alone send just the position.
-    // Monaco version ids are per model; a model switch resets sentVersion
-    // through textSent.
+    // Go keeps its own copy of the text (editor.TextMirror), so a report
+    // carries sync only when the text changed since the last one: the
+    // whole text after Go set it (textSent) or asked for it (resendText),
+    // or after a change too large to list; otherwise the content changes
+    // since version sentVersion, in the order they fired, as [rangeOffset,
+    // rangeLength, text]. Cursor moves alone send just the position.
+    // Monaco version ids are per model and restart with a new one, so
+    // syncEpoch, raised by textSent, keeps Go from applying edits to
+    // another text.
+    // A delta also carries the text's length and checksum (textSum), so
+    // Go detects any divergence the edits did not show and asks for the
+    // whole text before using it.
     var changeTimer = null, sentVersion = model.getVersionId();
+    var syncEpoch = 0, pending = [], pendingChars = 0, needFull = true;
+    // lastVersion is the version of the last content event seen: Monaco
+    // raises it by one per event, so a gap means an event was missed.
+    var lastVersion = model.getVersionId();
+    function wantFull() {
+      needFull = true;
+      pending = [];
+      pendingChars = 0;
+    }
     function sendChange() {
       changeTimer = null;
       var cur = ed.getModel();
       var pos = ed.getPosition() || { lineNumber: 1, column: 1 };
       var msg = { doc: state.doc, line: pos.lineNumber - 1, character: pos.column - 1 };
       var v = cur.getVersionId();
-      if (v !== sentVersion) { msg.text = cur.getValue(); sentVersion = v; }
+      if (v !== sentVersion) {
+        if (needFull) {
+          msg.sync = { epoch: syncEpoch, version: v, text: cur.getValue() };
+          stats.changeFull++;
+        } else {
+          var t0 = performance.now();
+          var sum = textSum(cur.getValue());
+          stats.sums++;
+          stats.sumMs += performance.now() - t0;
+          msg.sync = {
+            epoch: syncEpoch, base: sentVersion, version: v, len: cur.getValueLength(), sum: sum, edits: pending,
+          };
+          stats.changeDelta++;
+          lastDeltaAt = performance.now();
+        }
+        sentVersion = v;
+        pending = [];
+        pendingChars = 0;
+        needFull = false;
+      }
       stats.changes++;
       app('changed', msg);
     }
@@ -1320,7 +1528,69 @@
       if (changeTimer) clearTimeout(changeTimer);
       changeTimer = setTimeout(sendChange, CHANGE_DEBOUNCE_MS);
     }
-    state.textSent = function () { sentVersion = ed.getModel().getVersionId(); };
+    // recordEdits keeps an edit event's changes for the next report. A
+    // missed event (a version gap), a flush (setValue), an end-of-line
+    // change or more than the caps falls back to the whole text: that
+    // bounds what the page holds and what Go does per report (edits ×
+    // text size), and a large paste is cheaper sent whole.
+    function recordEdits(e) {
+      var contiguous = e.versionId === lastVersion + 1;
+      lastVersion = e.versionId;
+      if (needFull) return;
+      if (!contiguous || state.quiet || e.isFlush || e.isEolChange) { wantFull(); return; }
+      for (var i = 0; i < e.changes.length; i++) {
+        var c = e.changes[i];
+        pending.push([c.rangeOffset, c.rangeLength, c.text]);
+        pendingChars += c.text.length;
+      }
+      var size = ed.getModel().getValueLength();
+      if (pending.length > MAX_PENDING_EDITS || pendingChars > Math.max(MAX_PENDING_CHARS, size / 2) ||
+          pending.length * size > MAX_PENDING_WORK) {
+        wantFull();
+      }
+    }
+    state.textSent = function () {
+      syncEpoch++;
+      wantFull();
+      sentVersion = lastVersion = ed.getModel().getVersionId();
+    };
+    // resendText sends the whole text now: Go's copy is out of step.
+    state.resendText = function () {
+      if (changeTimer) clearTimeout(changeTimer);
+      wantFull();
+      sentVersion = -1;
+      sendChange();
+    };
+
+    // A delta posted just before a switch may still be on its way to Go,
+    // and if it does not apply there, Go asks for the whole text of a
+    // document the page no longer shows. keepOutgoing keeps that text
+    // (one document, the one just left, only when a delta went out within
+    // OUTGOING_DELTA_MS) for OUTGOING_KEEP_MS or until it is asked for;
+    // resendOutgoing answers with it as a late full report, which Go
+    // passes on to the left query without replacing its copy of the
+    // shown one.
+    var lastDeltaAt = 0, outgoing = null, outgoingTimer = null;
+    function dropOutgoing() {
+      outgoing = null;
+      if (outgoingTimer) { clearTimeout(outgoingTimer); outgoingTimer = null; }
+    }
+    state.keepOutgoing = function () {
+      dropOutgoing();
+      if (!lastDeltaAt || performance.now() - lastDeltaAt > OUTGOING_DELTA_MS) return;
+      outgoing = { doc: state.doc, epoch: syncEpoch, version: sentVersion, text: ed.getModel().getValue() };
+      outgoingTimer = setTimeout(dropOutgoing, OUTGOING_KEEP_MS);
+    };
+    state.resendOutgoing = function (doc) {
+      if (!outgoing || outgoing.doc !== doc) return false;
+      app('changed', {
+        doc: doc, line: 0, character: 0,
+        sync: { epoch: outgoing.epoch, version: outgoing.version, text: outgoing.text, late: true },
+      });
+      stats.changeFull++;
+      dropOutgoing();
+      return true;
+    };
 
     // Report the view state (cursor, selections, scroll, folds) for the
     // app to restore per query; debounced apart from edits.
@@ -1335,12 +1605,18 @@
       viewTimer = setTimeout(sendView, VIEW_DEBOUNCE_MS);
     }
 
-    state.flushReports = function () {
-      if (changeTimer) { clearTimeout(changeTimer); sendChange(); }
+    // flushReports sends the pending reports now; with full, the edits go
+    // as the whole text (a switch or rename: Go cannot ask the page for
+    // the outgoing text once it shows another).
+    state.flushReports = function (full) {
+      if (changeTimer) { clearTimeout(changeTimer); if (full) wantFull(); sendChange(); }
       if (viewTimer) { clearTimeout(viewTimer); sendView(); }
     };
     state.reportChange = changed;
-    ed.onDidChangeModelContent(function () { if (!state.quiet) { changed(); viewChanged(); } });
+    ed.onDidChangeModelContent(function (e) {
+      recordEdits(e);
+      if (!state.quiet) { changed(); viewChanged(); }
+    });
     // An edit touching the run's lines (pre-edit coordinates, as e.changes)
     // clears its marks.
     ed.onDidChangeModelContent(function (e) {

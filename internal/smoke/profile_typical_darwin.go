@@ -33,7 +33,7 @@ func typicalPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 	ph.count("doc_lines", int64(strings.Count(sql, "\n")))
 	setTextAndWait(s, ph, func() { s.Editor.SetTextAt(sql, line, char) })
 
-	w := watchRelay(b)
+	w := watchRelay(s.Editor)
 	ops := make([]time.Duration, 0, typicalInserts)
 	diags := make([]time.Duration, 0, typicalInserts)
 
@@ -98,7 +98,7 @@ func burstPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 
 	onMain(func() { c0 = s.Editor.Changes() })
 
-	w := watchRelay(b)
+	w := watchRelay(s.Editor)
 
 	for i := range burstKeys {
 		ch := string(workload.TypicalInsert[i%len(workload.TypicalInsert)])
