@@ -269,6 +269,14 @@ func TestClick(t *testing.T) {
 	}
 }
 
+func TestGrouped(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -1234: "-1,234", -100: "-100"} {
+		if got := Grouped(n); got != want {
+			t.Errorf("Grouped(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 func TestBanners(t *testing.T) {
 	when := time.Date(2026, 12, 4, 14, 2, 31, 0, time.Local)
 
