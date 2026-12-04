@@ -332,8 +332,10 @@ func (a *App) DidBecomeActive() {
 func (s *Shell) ClickStatus() { s.Bar.Click() }
 
 // ProbeCompose drives the Compose box with one action ("open", "send",
-// "accept", "discard", "stop", "close", "runKey" or "" to only read it)
-// and returns what the page reports (smoke checks). Call from a worker
+// "type", "accept", "discard", "refine", "escape", "stop", "close",
+// "runKey", "model", "scrollEnd" or "" to only read it) and returns what
+// the page reports (smoke checks). "escape" with text "button" presses Esc
+// on the box's first button instead of its field. Call from a worker
 // goroutine.
 func (p *EditorPane) ProbeCompose(do, text string, timeout time.Duration) (json.RawMessage, error) {
 	p.opts.Post(func() {
