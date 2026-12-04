@@ -269,7 +269,7 @@ func newGraphPane(post func(func()), notify func(string), onStage func(*plan.Pla
 	g.View = appkit.NewView()
 	appkit.AddFilling(g.View, g.Scroll, 0)
 	appkit.AddCenteredWrapping(g.View, g.note, 16)
-	g.minimap = newGraphMinimap(g) // above the canvas
+	g.minimap = newGraphMinimap(g, g.View, g.Scroll, g.post, "graph-minimap") // above the canvas
 
 	g.Copy = appkit.IconButton(copyIcon, graphCopyTip, g.CopyImage)
 	objc.Msg(g.View, "addSubview:", g.Copy)
