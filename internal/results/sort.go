@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 // Errors of a local sort.
@@ -28,7 +28,7 @@ var (
 // SortLimits bound a local sort.
 type SortLimits struct {
 	Rows     int64 // logical rows
-	KeyBytes int64 // bytes of string, BYTES and decimal keys copied out
+	KeyBytes int64 // bytes of key slices and copied string/BYTES payloads
 }
 
 // DefaultSortLimits sort up to 500,000 rows and 64 MiB of keys. On a Mac
@@ -76,16 +76,36 @@ func (v *View) GridLine(line int64) int64 {
 // GridRow is the grid row at view row k.
 func (v *View) GridRow(k int) int64 { return int64(v.perm[k]) }
 
-// sortKey is one row's key; null sorts before every value.
-type sortKey struct {
-	null bool
-	i    int64
-	f    float64
-	s    string
-	b    []byte
-	t    time.Time
-	r    *big.Rat
-}
+// Pointer-free typed sort keys for numeric, boolean, timestamp and decimal
+// columns so the Go GC never scans them, plus compact string/bytes keys.
+type (
+	intKey struct {
+		v    int64
+		null bool
+	}
+	boolKey  uint8 // 0 = null, 1 = false, 2 = true
+	floatKey struct {
+		v    float64
+		null bool
+	}
+	timeKey struct {
+		sec  int64
+		nsec int32
+		null bool
+	}
+	decKey struct {
+		v    Decimal
+		null bool
+	}
+	bytesKey struct {
+		v    []byte
+		null bool
+	}
+	strKey struct {
+		v    string
+		null bool
+	}
+)
 
 // SortView orders the rows of a complete grid by column c, stable, in
 // BigQuery's default NULL order: ascending puts NULLs first, descending
@@ -109,24 +129,68 @@ func SortView(ctx context.Context, g *Grid, c Column, desc bool, lim SortLimits)
 		return nil, fmt.Errorf("%w: %d rows exceed %d", ErrSortTooLarge, rows, lim.Rows)
 	}
 
-	keys := make([]sortKey, 0, rows)
+	perm, err := sortPerm(ctx, g, c, rows, desc, lim)
+	if err != nil {
+		return nil, err
+	}
 
-	var (
-		keyBytes int64
-		keyErr   error
-	)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return newView(g, perm)
+}
+
+func sortPerm(ctx context.Context, g *Grid, c Column, rows int64, desc bool, lim SortLimits) ([]int32, error) {
+	switch c.Type {
+	case TypeInt64:
+		return scanAndSort(ctx, g, c, rows, desc, lim, makeIntKey, cmpIntKey)
+	case TypeBool:
+		return scanAndSort(ctx, g, c, rows, desc, lim, makeBoolKey, cmpBoolKey)
+	case TypeFloat64:
+		return scanAndSort(ctx, g, c, rows, desc, lim, makeFloatKey, cmpFloatKey)
+	case TypeTimestamp:
+		return scanAndSort(ctx, g, c, rows, desc, lim, makeTimeKey, cmpTimeKey)
+	case TypeNumeric, TypeBigNumeric:
+		return scanAndSort(ctx, g, c, rows, desc, lim, func(v any) (decKey, int64, error) {
+			return makeDecKey(c.Type, v)
+		}, cmpDecKey)
+	case TypeBytes:
+		return scanAndSort(ctx, g, c, rows, desc, lim, makeBytesKey, cmpBytesKey)
+	default: // STRING, DATE, DATETIME, TIME: canonical text sorts in order
+		return scanAndSort(ctx, g, c, rows, desc, lim, func(v any) (strKey, int64, error) {
+			return makeStrKey(c.Type, v)
+		}, cmpStrKey)
+	}
+}
+
+func scanAndSort[K any](ctx context.Context, g *Grid, c Column, rows int64, desc bool, lim SortLimits,
+	extract func(any) (K, int64, error), compare func(a, b K) int,
+) ([]int32, error) {
+	var zero K
+
+	elemBytes := int64(unsafe.Sizeof(zero)) //nolint:gosec // sizeof a small key struct (<= 64 bytes)
+	keyBytes := rows * elemBytes
+
+	if lim.KeyBytes > 0 && keyBytes > lim.KeyBytes {
+		return nil, fmt.Errorf("%w: keys exceed %d bytes", ErrSortTooLarge, lim.KeyBytes)
+	}
+
+	keys := make([]K, 0, rows)
+
+	var keyErr error
 
 	_, err := g.ScanRows(ctx, 0, rows, func(row []any) bool {
 		v, _ := LeafValue(row, c)
 
-		k, n, err := makeKey(c.Type, v)
+		k, n, err := extract(v)
 		if err != nil {
 			keyErr = err
 
 			return false
 		}
 
-		if keyBytes += n; keyBytes > lim.KeyBytes {
+		if keyBytes += n; lim.KeyBytes > 0 && keyBytes > lim.KeyBytes {
 			keyErr = fmt.Errorf("%w: keys exceed %d bytes", ErrSortTooLarge, lim.KeyBytes)
 
 			return false
@@ -151,7 +215,6 @@ func SortView(ctx context.Context, g *Grid, c Column, desc bool, lim SortLimits)
 		perm[i] = int32(i)
 	}
 
-	compare := keyCompare(c.Type)
 	slices.SortStableFunc(perm, func(a, b int32) int {
 		if desc {
 			return compare(keys[b], keys[a])
@@ -160,11 +223,7 @@ func SortView(ctx context.Context, g *Grid, c Column, desc bool, lim SortLimits)
 		return compare(keys[a], keys[b])
 	})
 
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	return newView(g, perm)
+	return perm, nil
 }
 
 func newView(g *Grid, perm []int32) (*View, error) {
@@ -192,53 +251,96 @@ func newView(g *Grid, perm []int32) (*View, error) {
 	return v, nil
 }
 
-// makeKey converts a value to its key and the bytes it copies.
-func makeKey(typ string, v any) (sortKey, int64, error) {
+func makeIntKey(v any) (intKey, int64, error) {
 	if v == nil {
-		return sortKey{null: true}, 0, nil
+		return intKey{null: true}, 0, nil
 	}
 
-	switch typ {
-	case TypeInt64:
-		i, ok := v.(int64)
+	i, ok := v.(int64)
 
-		return sortKey{i: i}, 0, typeErr(ok, typ, v)
-	case TypeFloat64:
-		f, ok := v.(float64)
+	return intKey{v: i}, 0, typeErr(ok, TypeInt64, v)
+}
 
-		return sortKey{f: f}, 0, typeErr(ok, typ, v)
-	case TypeBool:
-		b, ok := v.(bool)
-		if b {
-			return sortKey{i: 1}, 0, typeErr(ok, typ, v)
-		}
-
-		return sortKey{}, 0, typeErr(ok, typ, v)
-	case TypeTimestamp:
-		t, ok := v.(time.Time)
-
-		return sortKey{t: t}, 0, typeErr(ok, typ, v)
-	case TypeBytes:
-		b, ok := v.([]byte)
-
-		return sortKey{b: b}, int64(len(b)), typeErr(ok, typ, v)
-	case TypeNumeric, TypeBigNumeric:
-		s, ok := v.(string)
-		if !ok {
-			return sortKey{}, 0, typeErr(false, typ, v)
-		}
-
-		r, ok := new(big.Rat).SetString(s)
-		if !ok || len(s) > 100 {
-			return sortKey{}, 0, fmt.Errorf("%w: %s value %q", ErrNotOrderable, typ, s)
-		}
-
-		return sortKey{r: r}, int64(len(s)), nil
-	default: // STRING, DATE, DATETIME, TIME: canonical text sorts in order
-		s, ok := v.(string)
-
-		return sortKey{s: s}, int64(len(s)), typeErr(ok, typ, v)
+func makeBoolKey(v any) (boolKey, int64, error) {
+	if v == nil {
+		return 0, 0, nil
 	}
+
+	b, ok := v.(bool)
+	if !ok {
+		return 0, 0, typeErr(false, TypeBool, v)
+	}
+
+	if b {
+		return 2, 0, nil
+	}
+
+	return 1, 0, nil
+}
+
+func makeFloatKey(v any) (floatKey, int64, error) {
+	if v == nil {
+		return floatKey{null: true}, 0, nil
+	}
+
+	f, ok := v.(float64)
+
+	return floatKey{v: f}, 0, typeErr(ok, TypeFloat64, v)
+}
+
+func makeTimeKey(v any) (timeKey, int64, error) {
+	if v == nil {
+		return timeKey{null: true}, 0, nil
+	}
+
+	t, ok := v.(time.Time)
+	if !ok {
+		return timeKey{}, 0, typeErr(false, TypeTimestamp, v)
+	}
+
+	return timeKey{sec: t.Unix(), nsec: int32(t.Nanosecond())}, 0, nil //nolint:gosec // Nanosecond is in [0, 999_999_999]
+}
+
+func makeDecKey(typ string, v any) (decKey, int64, error) {
+	if v == nil {
+		return decKey{null: true}, 0, nil
+	}
+
+	s, ok := v.(string)
+	if !ok {
+		return decKey{}, 0, typeErr(false, typ, v)
+	}
+
+	if len(s) > MaxDecimalBytes {
+		return decKey{}, 0, fmt.Errorf("%w: %s value length %d exceeds %d", ErrNotOrderable, typ, len(s), MaxDecimalBytes)
+	}
+
+	d, ok := ParseDecimal(s)
+	if !ok {
+		return decKey{}, 0, fmt.Errorf("%w: %s value %q", ErrNotOrderable, typ, s)
+	}
+
+	return decKey{v: d}, 0, nil
+}
+
+func makeBytesKey(v any) (bytesKey, int64, error) {
+	if v == nil {
+		return bytesKey{null: true}, 0, nil
+	}
+
+	b, ok := v.([]byte)
+
+	return bytesKey{v: b}, int64(len(b)), typeErr(ok, TypeBytes, v)
+}
+
+func makeStrKey(typ string, v any) (strKey, int64, error) {
+	if v == nil {
+		return strKey{null: true}, 0, nil
+	}
+
+	s, ok := v.(string)
+
+	return strKey{v: s}, int64(len(s)), typeErr(ok, typ, v)
 }
 
 func typeErr(ok bool, typ string, v any) error {
@@ -249,48 +351,82 @@ func typeErr(ok bool, typ string, v any) error {
 	return fmt.Errorf("%w: %T in a %s column", ErrNotOrderable, v, typ)
 }
 
-// keyCompare orders keys ascending, NULL first.
-func keyCompare(typ string) func(a, b sortKey) int {
-	var values func(a, b sortKey) int
-
-	switch typ {
-	case TypeInt64, TypeBool:
-		values = func(a, b sortKey) int { return cmp.Compare(a.i, b.i) }
-	case TypeFloat64:
-		values = func(a, b sortKey) int {
-			an, bn := math.IsNaN(a.f), math.IsNaN(b.f)
-
-			switch {
-			case an && bn:
-				return 0
-			case an:
-				return -1
-			case bn:
-				return 1
-			}
-
-			return cmp.Compare(a.f, b.f)
-		}
-	case TypeTimestamp:
-		values = func(a, b sortKey) int { return a.t.Compare(b.t) }
-	case TypeBytes:
-		values = func(a, b sortKey) int { return bytes.Compare(a.b, b.b) }
-	case TypeNumeric, TypeBigNumeric:
-		values = func(a, b sortKey) int { return a.r.Cmp(b.r) }
+func cmpNull(an, bn bool) (int, bool) {
+	switch {
+	case an && bn:
+		return 0, true
+	case an:
+		return -1, true
+	case bn:
+		return 1, true
 	default:
-		values = func(a, b sortKey) int { return strings.Compare(a.s, b.s) }
+		return 0, false
+	}
+}
+
+func cmpIntKey(a, b intKey) int {
+	if c, done := cmpNull(a.null, b.null); done {
+		return c
 	}
 
-	return func(a, b sortKey) int {
-		switch {
-		case a.null && b.null:
-			return 0
-		case a.null:
-			return -1
-		case b.null:
-			return 1
-		}
+	return cmp.Compare(a.v, b.v)
+}
 
-		return values(a, b)
+func cmpBoolKey(a, b boolKey) int {
+	return cmp.Compare(a, b)
+}
+
+func cmpFloatKey(a, b floatKey) int {
+	if c, done := cmpNull(a.null, b.null); done {
+		return c
 	}
+
+	an, bn := math.IsNaN(a.v), math.IsNaN(b.v)
+
+	switch {
+	case an && bn:
+		return 0
+	case an:
+		return -1
+	case bn:
+		return 1
+	}
+
+	return cmp.Compare(a.v, b.v)
+}
+
+func cmpTimeKey(a, b timeKey) int {
+	if c, done := cmpNull(a.null, b.null); done {
+		return c
+	}
+
+	if c := cmp.Compare(a.sec, b.sec); c != 0 {
+		return c
+	}
+
+	return cmp.Compare(a.nsec, b.nsec)
+}
+
+func cmpDecKey(a, b decKey) int {
+	if c, done := cmpNull(a.null, b.null); done {
+		return c
+	}
+
+	return a.v.Compare(b.v)
+}
+
+func cmpBytesKey(a, b bytesKey) int {
+	if c, done := cmpNull(a.null, b.null); done {
+		return c
+	}
+
+	return bytes.Compare(a.v, b.v)
+}
+
+func cmpStrKey(a, b strKey) int {
+	if c, done := cmpNull(a.null, b.null); done {
+		return c
+	}
+
+	return strings.Compare(a.v, b.v)
 }

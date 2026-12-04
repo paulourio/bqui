@@ -138,6 +138,8 @@ func TestTraceSilentServer(t *testing.T) {
 	}
 	defer ln.Close()
 
+	helloAt := make(chan time.Time, 1)
+
 	go func() {
 		for {
 			c, acceptErr := ln.Accept()
@@ -145,7 +147,18 @@ func TestTraceSilentServer(t *testing.T) {
 				return
 			}
 
-			go func() { _, _ = io.Copy(io.Discard, c); _ = c.Close() }() // read, never write
+			go func() {
+				var buf [1]byte
+				if n, _ := c.Read(buf[:]); n > 0 {
+					select {
+					case helloAt <- time.Now():
+					default:
+					}
+				}
+
+				_, _ = io.Copy(io.Discard, c)
+				_ = c.Close()
+			}() // read, never write
 		}
 	}()
 
@@ -162,6 +175,8 @@ func TestTraceSilentServer(t *testing.T) {
 	if err = Trace(tr, slog.New(rec)); err != nil {
 		t.Fatal(err)
 	}
+
+	beforeGet := time.Now()
 
 	_, err = (&http.Client{Transport: tr, Timeout: 10 * time.Second}).Get("https://" + ln.Addr().String())
 	if err == nil {
@@ -181,8 +196,20 @@ func TestTraceSilentServer(t *testing.T) {
 		t.Errorf("sent/received = %s/%s, want ClientHello out and nothing back", a["sent"], a["received"])
 	}
 
-	if d, err := time.ParseDuration(a["waited"]); err != nil || d < handshake {
-		t.Errorf("waited = %q, want at least %v", a["waited"], handshake)
+	// net/http starts TLSHandshakeTimeout before crypto/tls builds the
+	// ClientHello, so the time observed after ClientHello is written can
+	// be shorter than handshake by the key-generation time (notably under
+	// -race). Compare against the server-observed post-ClientHello floor.
+	minWait := handshake
+	select {
+	case seen := <-helloAt:
+		minWait = max(NoReplyAfter, handshake-seen.Sub(beforeGet)-2*time.Millisecond)
+	default:
+		t.Fatal("silent server never received ClientHello")
+	}
+
+	if d, err := time.ParseDuration(a["waited"]); err != nil || d < minWait {
+		t.Errorf("waited = %q, want at least %v", a["waited"], minWait)
 	}
 
 	if _, _, ok := rec.find("net: first reply"); ok {
@@ -420,4 +447,99 @@ func TestGRPCLoggerLevels(t *testing.T) {
 	}()
 
 	g.Fatal(errors.New("boom"))
+}
+
+// TestProxyPartialHeaderStaysTunneling checks that tunneling does not clear
+// on the first bytes of a proxy CONNECT reply, only after \r\n\r\n or \n\n.
+func TestProxyPartialHeaderStaysTunneling(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"crlf split", []string{"HTTP/1.1 200 Connection established\r\n", "Proxy-Agent: test\r", "\n\r", "\n"}},
+		{"lf lf split", []string{"HTTP/1.1 200 OK\n", "\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, serverConn := net.Pipe()
+			defer clientConn.Close()
+			defer serverConn.Close()
+
+			rec := &records{}
+			c := &conn{Conn: clientConn, log: slog.New(rec), addr: "proxy:8080", opened: time.Now()}
+
+			go func() {
+				buf := make([]byte, 256)
+				_, _ = serverConn.Read(buf)
+
+				for _, ch := range tc.chunks {
+					_, _ = io.WriteString(serverConn, ch)
+				}
+			}()
+
+			if _, err := c.Write([]byte("CONNECT example.com:443 HTTP/1.1\r\n\r\n")); err != nil {
+				t.Fatal(err)
+			}
+
+			buf := make([]byte, 256)
+			for i := range tc.chunks {
+				if _, err := c.Read(buf); err != nil {
+					t.Fatal(err)
+				}
+
+				if i < len(tc.chunks)-1 && !c.tunneling.Load() {
+					t.Fatalf("tunneling cleared early after chunk %d (%q)", i, tc.chunks[i])
+				}
+			}
+
+			if c.tunneling.Load() {
+				t.Fatal("tunneling still true after header terminator")
+			}
+
+			if _, a, ok := rec.find("net: proxy answered"); !ok || a["target"] != "example.com:443" {
+				t.Errorf("missing proxy answered log:\n%s", rec.text())
+			}
+
+			_ = c.Close()
+		})
+	}
+}
+
+// TestWriteCloseTimerRace exercises concurrent Write and Close so Close never
+// leaves a NoReplyAfter timer armed after it returns.
+func TestWriteCloseTimerRace(t *testing.T) {
+	old := NoReplyAfter
+	NoReplyAfter = 10 * time.Millisecond
+
+	t.Cleanup(func() { NoReplyAfter = old })
+
+	for range 50 {
+		clientConn, serverConn := net.Pipe()
+		rec := &records{}
+		c := &conn{Conn: clientConn, log: slog.New(rec), addr: "host:443", opened: time.Now()}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+
+			_, _ = c.Write([]byte("hello"))
+		}()
+
+		go func() {
+			defer wg.Done()
+
+			_ = c.Close()
+		}()
+
+		_ = serverConn.Close()
+
+		wg.Wait()
+
+		time.Sleep(20 * time.Millisecond)
+
+		if _, _, ok := rec.find("net: no reply yet"); ok {
+			t.Fatalf("waiting timer fired after Close:\n%s", rec.text())
+		}
+	}
 }

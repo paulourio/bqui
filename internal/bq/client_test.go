@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/option"
@@ -350,5 +351,159 @@ func TestRequestsFollowProviderRotation(t *testing.T) {
 		if got := seen.Load(); got != "Bearer "+want {
 			t.Fatalf("raw client Authorization = %v, want Bearer %s", got, want)
 		}
+	}
+}
+
+func TestListMetadataCap(t *testing.T) {
+	old := maxListedObjects
+	maxListedObjects = 5
+
+	t.Cleanup(func() { maxListedObjects = old })
+
+	var pageCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pageCalls.Add(1)
+
+		path := strings.TrimPrefix(r.URL.Path, "/bigquery/v2")
+		switch path {
+		case "/projects":
+			writeJSON(w, bigquery.ProjectList{
+				Projects: []*bigquery.ProjectListProjects{
+					{Id: "p1"}, {Id: "p2"}, {Id: "p3"},
+				},
+				NextPageToken: "more",
+			})
+		case "/projects/p/datasets":
+			writeJSON(w, bigquery.DatasetList{
+				Datasets: []*bigquery.DatasetListDatasets{
+					{DatasetReference: &bigquery.DatasetReference{ProjectId: "p", DatasetId: "d1"}},
+					{DatasetReference: &bigquery.DatasetReference{ProjectId: "p", DatasetId: "d2"}},
+					{DatasetReference: &bigquery.DatasetReference{ProjectId: "p", DatasetId: "d3"}},
+				},
+				NextPageToken: "more",
+			})
+		case "/projects/p/datasets/d/tables":
+			writeJSON(w, bigquery.TableList{
+				Tables: []*bigquery.TableListTables{
+					{TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "t1"}},
+					{TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "t2"}},
+					{TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "t3"}},
+				},
+				NextPageToken: "more",
+			})
+		case "/projects/p/datasets/d/routines":
+			writeJSON(w, bigquery.ListRoutinesResponse{
+				Routines: []*bigquery.Routine{
+					{RoutineReference: &bigquery.RoutineReference{ProjectId: "p", DatasetId: "d", RoutineId: "r1"}},
+					{RoutineReference: &bigquery.RoutineReference{ProjectId: "p", DatasetId: "d", RoutineId: "r2"}},
+					{RoutineReference: &bigquery.RoutineReference{ProjectId: "p", DatasetId: "d", RoutineId: "r3"}},
+				},
+				NextPageToken: "more",
+			})
+		case "/projects/p/datasets/d/models":
+			writeJSON(w, bigquery.ListModelsResponse{
+				Models: []*bigquery.Model{
+					{ModelReference: &bigquery.ModelReference{ProjectId: "p", DatasetId: "d", ModelId: "m1"}},
+					{ModelReference: &bigquery.ModelReference{ProjectId: "p", DatasetId: "d", ModelId: "m2"}},
+					{ModelReference: &bigquery.ModelReference{ProjectId: "p", DatasetId: "d", ModelId: "m3"}},
+				},
+				NextPageToken: "more",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint(srv.URL + "/bigquery/v2/"), option.WithHTTPClient(srv.Client())},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ds := DatasetRef{Project: "p", Dataset: "d"}
+
+	pageCalls.Store(0)
+
+	if got, err := c.ListProjects(t.Context()); err != nil || len(got) != 5 || pageCalls.Load() != 2 {
+		t.Fatalf("ListProjects: len=%d calls=%d err=%v", len(got), pageCalls.Load(), err)
+	}
+
+	pageCalls.Store(0)
+
+	if got, err := c.ListDatasets(t.Context(), "p", false); err != nil || len(got) != 5 || pageCalls.Load() != 2 {
+		t.Fatalf("ListDatasets: len=%d calls=%d err=%v", len(got), pageCalls.Load(), err)
+	}
+
+	pageCalls.Store(0)
+
+	if got, err := c.ListTables(t.Context(), ds); err != nil || len(got) != 5 || pageCalls.Load() != 2 {
+		t.Fatalf("ListTables: len=%d calls=%d err=%v", len(got), pageCalls.Load(), err)
+	}
+
+	pageCalls.Store(0)
+
+	if got, err := c.ListRoutines(t.Context(), ds); err != nil || len(got) != 5 || pageCalls.Load() != 2 {
+		t.Fatalf("ListRoutines: len=%d calls=%d err=%v", len(got), pageCalls.Load(), err)
+	}
+
+	pageCalls.Store(0)
+
+	if got, err := c.ListModels(t.Context(), ds); err != nil || len(got) != 5 || pageCalls.Load() != 2 {
+		t.Fatalf("ListModels: len=%d calls=%d err=%v", len(got), pageCalls.Load(), err)
+	}
+}
+
+func TestWaitForResultsMinPollFloor(t *testing.T) {
+	var polls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/bigquery/v2")
+		switch {
+		case r.Method == http.MethodPost && path == "/projects/p/queries":
+			writeJSON(w, bigquery.QueryResponse{
+				JobComplete:  false,
+				JobReference: &bigquery.JobReference{ProjectId: "p", JobId: "job_fast", Location: "US"},
+			})
+		case r.Method == http.MethodGet && path == "/projects/p/queries/job_fast":
+			if polls.Add(1) < 3 {
+				writeJSON(w, bigquery.GetQueryResultsResponse{JobComplete: false})
+
+				return
+			}
+
+			writeJSON(w, bigquery.GetQueryResultsResponse{JobComplete: true})
+		case r.Method == http.MethodGet && path == "/projects/p/jobs/job_fast":
+			writeJSON(w, bigquery.Job{
+				JobReference: &bigquery.JobReference{ProjectId: "p", JobId: "job_fast", Location: "US"},
+				Status:       &bigquery.JobStatus{State: "DONE"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint(srv.URL + "/bigquery/v2/"), option.WithHTTPClient(srv.Client())},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+
+	if _, err := c.Query(t.Context(), QueryRequest{SQL: "SELECT 1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if elapsed := time.Since(start); elapsed < 2*minPollInterval-20*time.Millisecond {
+		t.Fatalf("fast incomplete polls finished in %v, want >= %v", elapsed, 2*minPollInterval)
 	}
 }

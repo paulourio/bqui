@@ -173,12 +173,42 @@ func TestPlanRefusals(t *testing.T) {
 		"SELECT 1 AS total",
 		"SELECT o.id, c.total FROM o JOIN c ON o.cid = c.id",
 		"SELECT COUNT(*) AS total, k FROM t GROUP BY k",
+		"SELECT k, COUNT(*) AS n FROM t GROUP BY k",
 		"SELECT * FROM t",
 		"FROM t |> EXTEND v * 2 AS total",
 	} {
-		if _, err := Plan(sql, p("total"), true); err != nil {
+		col := p("total")
+		if strings.HasPrefix(sql, "SELECT k,") {
+			col = p("k")
+		}
+
+		if _, err := Plan(sql, col, true); err != nil {
 			t.Errorf("control %q: %v", sql, err)
 		}
+	}
+
+	// Duplicate output names and SELECT *, expr over a join must be refused.
+	for _, tc := range []struct {
+		sql, col, want string
+	}{
+		{"SELECT 1 AS x, 2 AS x", "x", "more than once"},
+		{"SELECT 1 AS X, 2 AS x", "x", "more than once"},
+		{"FROM t |> AGGREGATE COUNT(*) AS k GROUP BY k", "k", "more than once"},
+		{"SELECT *, a.id FROM t1 AS a JOIN t2 AS b ON a.id = b.id", "id", "* from a join"},
+	} {
+		_, err := Plan(tc.sql, p(tc.col), true)
+
+		var r *RefusalError
+		if !errors.As(err, &r) || !strings.Contains(r.Reason, tc.want) {
+			t.Errorf("%q (%s): err=%v, want refusal with %q", tc.sql, tc.col, err, tc.want)
+		}
+	}
+
+	// Pipe AGGREGATE group key remains orderable when unique.
+	if edits, err := Plan("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k", p("k"), true); err != nil {
+		t.Errorf("pipe aggregate unique group key: %v", err)
+	} else if got := Apply("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k", edits); got != "FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k |> ORDER BY k DESC" {
+		t.Errorf("pipe aggregate unique group key = %q", got)
 	}
 }
 

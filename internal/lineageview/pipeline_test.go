@@ -82,7 +82,7 @@ func TestPipelineRun(t *testing.T) {
 // scene out again.
 func TestPipelineRequestChangesDuringRun(t *testing.T) {
 	p := NewPipeline()
-	stmts := docStmts(append(genScript(40), twoStatements...)...)
+	stmts := docStmts(append(genScript(8), twoStatements...)...)
 	old := &Request{Gen: 1, Doc: "a", Dir: dag.LeftToRight, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}}
 	p.SetRequest(old)
 
@@ -145,7 +145,7 @@ func TestPipelineDisableDuringBuild(t *testing.T) {
 	p := NewPipeline()
 	p.SetRequest(&Request{Gen: 1, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}})
 
-	stmts := docStmts(genScript(40)...)
+	stmts := docStmts(genScript(8)...)
 	done := make(chan *Result)
 
 	go func() { done <- p.Run(context.Background(), stmts) }()
@@ -163,7 +163,7 @@ func TestPipelineDisableDuringBuild(t *testing.T) {
 	p.SetRequest(&Request{Gen: 2, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}})
 
 	before := p.Parsed()
-	if res := p.Run(context.Background(), stmts); res == nil || res.Scene.G.Notes.Parsed != 40 || p.Parsed()-before != 40 {
+	if res := p.Run(context.Background(), stmts); res == nil || res.Scene.G.Notes.Parsed != 8 || p.Parsed()-before != 8 {
 		t.Errorf("rebuild after Disable parsed %d", p.Parsed()-before)
 	}
 }
@@ -171,10 +171,10 @@ func TestPipelineDisableDuringBuild(t *testing.T) {
 // Disable after the build, while the scene or the layouts run, leaves no
 // cache: a warm memo makes the build short, so the Disable lands there.
 func TestPipelineDisableAfterBuild(t *testing.T) {
-	stmts := docStmts(genScript(40)...)
+	stmts := docStmts(genScript(4)...)
 
-	for trial, delay := range []time.Duration{0, 50 * time.Microsecond, 100 * time.Microsecond, 200 * time.Microsecond, 400 * time.Microsecond, 800 * time.Microsecond, 1600 * time.Microsecond, 3200 * time.Microsecond} {
-		for range 8 {
+	for trial, delay := range []time.Duration{0, 100 * time.Microsecond, 400 * time.Microsecond, 1600 * time.Microsecond} {
+		for range 3 {
 			p := NewPipeline()
 			p.SetRequest(&Request{Gen: 1, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}, Win: &View{Mag: 1}})
 

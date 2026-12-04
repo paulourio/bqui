@@ -1,10 +1,13 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 func TestSettingsDefaultsRoundTripAndPins(t *testing.T) {
@@ -61,5 +64,32 @@ func TestLoadSettingsRejectsCorruptFile(t *testing.T) {
 
 	if _, err := LoadSettings(path); err == nil {
 		t.Fatal("expected parse error")
+	}
+}
+
+func TestLoadSettingsEnforcesSizeCap(t *testing.T) {
+	dir := t.TempDir()
+	over := filepath.Join(dir, "over.json")
+	writeSparse(t, over, "{}", MaxSettingsBytes+1)
+
+	if _, err := LoadSettings(over); !errors.Is(err, fsbound.ErrTooLarge) {
+		t.Fatalf("over MaxSettingsBytes: err=%v, want ErrTooLarge", err)
+	}
+
+	// Control: exact MaxSettingsBytes valid JSON (trailing spaces) loads cleanly.
+	at := filepath.Join(dir, "at.json")
+	buf := make([]byte, MaxSettingsBytes)
+	buf[0], buf[1] = '{', '}'
+
+	for i := 2; i < len(buf); i++ {
+		buf[i] = ' '
+	}
+
+	if err := os.WriteFile(at, buf, filePerm); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadSettings(at); err != nil {
+		t.Fatalf("at MaxSettingsBytes: %v", err)
 	}
 }

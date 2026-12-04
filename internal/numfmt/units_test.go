@@ -132,3 +132,22 @@ func TestForTicks(t *testing.T) {
 		t.Errorf("non-finite step: %d decimals, want 0", d)
 	}
 }
+
+func TestForTicksExtremeCompactDuration(t *testing.T) {
+	t.Parallel()
+
+	// maxAbs * ns overflows float64 past ~2.08e294 for Days; ForTicks must
+	// pin to ladderDays instead of falling back to ladderNanos.
+	for _, maxAbs := range []float64{1e20, 1e295, 1e307, math.MaxFloat64} {
+		s := Duration(Days, Compact).ForTicks(maxAbs/10, maxAbs)
+		if !s.pinned || s.pin != ladderDays {
+			t.Errorf("maxAbs=%g: pinned=%v pin=%d, want pinned=true pin=%d (ladderDays)", maxAbs, s.pinned, s.pin, ladderDays)
+		}
+	}
+
+	// Control: small duration still pins to sub-day unit.
+	small := Duration(Seconds, Compact).ForTicks(0.5, 2)
+	if !small.pinned || small.pin == ladderDays {
+		t.Errorf("2s duration: pinned=%v pin=%d, want sub-day unit", small.pinned, small.pin)
+	}
+}

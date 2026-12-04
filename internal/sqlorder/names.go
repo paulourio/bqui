@@ -8,33 +8,40 @@ import (
 )
 
 var (
-	errUnnamed  = &RefusalError{"the column has no name in the query"}
-	errStarJoin = &RefusalError{"the query selects * from a join, where names can clash"}
+	errUnnamed   = &RefusalError{"the column has no name in the query"}
+	errAmbiguous = &RefusalError{"the column name appears more than once in the query"}
+	errStarJoin  = &RefusalError{"the query selects * from a join, where names can clash"}
 )
 
 // checkNamed refuses an edit whose column the query does not name: the
 // edit writes the column's name, so it must be an output name of the
 // step that produced the result's columns. An unaliased expression (that
-// BigQuery calls f0_) has none, and * over a join can clash. When bqui
-// cannot list the names (a set operation, a pipe step that adds or
-// renames columns), the edit goes ahead.
+// BigQuery calls f0_) has none, duplicate output names are ambiguous, and
+// * over a join can clash. When bqui cannot list the names (a set
+// operation, a pipe step that adds or renames columns), the edit goes
+// ahead.
 func (lq *lastQuery) checkNamed(name string) error {
-	list, hasJoin := lq.namingList()
+	list, includeGroupBy, hasJoin := lq.namingList()
 	if list == nil {
 		return nil
 	}
 
-	names, star := lq.outputNames(list)
+	names, star := lq.outputNames(list, includeGroupBy)
 
+	matches := 0
 	for _, n := range names {
 		if strings.EqualFold(n, name) {
-			return nil
+			matches++
 		}
 	}
 
 	switch {
+	case matches > 1:
+		return errAmbiguous
 	case star && hasJoin:
 		return errStarJoin
+	case matches == 1:
+		return nil
 	case star:
 		return nil // a table's columns: unknown here, and unique
 	default:
@@ -44,32 +51,42 @@ func (lq *lastQuery) checkNamed(name string) error {
 
 // namingList finds the select list that names the result's columns: the
 // last |> SELECT or |> AGGREGATE, looking through steps that keep the
-// columns, or the classic SELECT. hasJoin reports a join in that SELECT's
-// FROM. nil: bqui cannot tell.
-func (lq *lastQuery) namingList() (list googlesql.ASTNode, hasJoin bool) {
+// columns, or the classic SELECT. includeGroupBy is true only for
+// |> AGGREGATE (where GROUP BY keys are output columns not listed in
+// ASTSelectList; in classic SELECT they already appear in ASTSelectList).
+// hasJoin reports a join in that SELECT's FROM. nil: bqui cannot tell.
+func (lq *lastQuery) namingList() (list googlesql.ASTNode, includeGroupBy, hasJoin bool) {
 	for _, n := range slices.Backward(lq.pipes) {
 		switch p := n.(type) {
 		case *googlesql.ASTPipeWhere, *googlesql.ASTPipeOrderBy, *googlesql.ASTPipeLimitOffset:
 			continue
-		case *googlesql.ASTPipeSelect, *googlesql.ASTPipeAggregate:
+		case *googlesql.ASTPipeSelect:
 			for _, c := range children(p) {
 				if sel, ok := c.(*googlesql.ASTSelect); ok {
-					return sel, false
+					return sel, false, false
 				}
 			}
 
-			return nil, false
+			return nil, false, false
+		case *googlesql.ASTPipeAggregate:
+			for _, c := range children(p) {
+				if sel, ok := c.(*googlesql.ASTSelect); ok {
+					return sel, true, false
+				}
+			}
+
+			return nil, false, false
 		default:
-			return nil, false
+			return nil, false, false
 		}
 	}
 
 	sel, ok := lq.expr.(*googlesql.ASTSelect)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 
-	return sel, fromJoins(sel)
+	return sel, false, fromJoins(sel)
 }
 
 // fromJoins reports a join in a SELECT's FROM clause.
@@ -88,26 +105,35 @@ func fromJoins(sel *googlesql.ASTSelect) bool {
 }
 
 // outputNames lists a SELECT's (or AGGREGATE's) output column names: each
-// item's alias, else its path's last name; group keys too. star reports
-// a * item, whose names are not listed.
-func (lq *lastQuery) outputNames(sel googlesql.ASTNode) (names []string, star bool) {
+// item's alias, else its path's last name; group keys too when
+// includeGroupBy is true (|> AGGREGATE only). star reports a * item,
+// whose names are not listed.
+func (lq *lastQuery) outputNames(sel googlesql.ASTNode, includeGroupBy bool) (names []string, star bool) {
 	for _, c := range children(sel) {
 		switch n := c.(type) {
 		case *googlesql.ASTSelectList:
-			for _, item := range children(n) {
-				name, isStar := lq.itemName(item)
-				star = star || isStar
-
-				if name != "" {
-					names = append(names, name)
-				}
-			}
+			var hasStar bool
+			names, hasStar = lq.appendItemNames(n, names)
+			star = star || hasStar
 		case *googlesql.ASTGroupBy:
-			for _, item := range children(n) {
-				if name, _ := lq.itemName(item); name != "" {
-					names = append(names, name)
-				}
+			if includeGroupBy {
+				names, _ = lq.appendItemNames(n, names)
 			}
+		}
+	}
+
+	return names, star
+}
+
+func (lq *lastQuery) appendItemNames(list googlesql.ASTNode, names []string) ([]string, bool) {
+	star := false
+
+	for _, item := range children(list) {
+		name, isStar := lq.itemName(item)
+		star = star || isStar
+
+		if name != "" {
+			names = append(names, name)
 		}
 	}
 
@@ -144,8 +170,8 @@ func (lq *lastQuery) unqualify(path []string) []string {
 		return path
 	}
 
-	if list, _ := lq.namingList(); list != nil {
-		names, _ := lq.outputNames(list)
+	if list, includeGroupBy, _ := lq.namingList(); list != nil {
+		names, _ := lq.outputNames(list, includeGroupBy)
 		for _, n := range names {
 			if strings.EqualFold(n, path[0]) {
 				return path

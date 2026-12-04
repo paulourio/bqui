@@ -253,7 +253,9 @@ func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
 	return w, nil
 }
 
-// CreateQuery adds Untitled-N.sql (the lowest free N) with text.
+// CreateQuery adds Untitled-N.sql (the lowest free N) with text. Text whose
+// encoded file would exceed MaxQueryBytes fails with an error wrapping
+// fsbound.ErrTooLarge and writes nothing.
 func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 	defer l.Invalidate()
 
@@ -268,7 +270,17 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 	}
 
 	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
-	if err := WriteQuery(SavedQuery{Path: q.Path, ID: NewID()}, text); err != nil {
+
+	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: NewID()}, text)
+	if err != nil {
+		return Query{}, err
+	}
+
+	if len(b) > MaxQueryBytes {
+		return Query{}, fmt.Errorf("store: the query file would be over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
+
+	if err := writeQueryFile(q.Path, b); err != nil {
 		return Query{}, err
 	}
 

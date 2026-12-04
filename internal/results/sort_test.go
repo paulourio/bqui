@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func sortFields() []Field {
@@ -240,19 +241,117 @@ func TestSortViewLimits(t *testing.T) {
 	g := sortGrid(rows, 30)
 	cols := g.Columns()
 
-	if _, err := SortView(context.Background(), g, cols[0], false, SortLimits{Rows: 100, KeyBytes: 1}); err != nil {
+	intBacking := int64(100) * int64(unsafe.Sizeof(intKey{}))
+
+	if _, err := SortView(context.Background(), g, cols[0], false, SortLimits{Rows: 100, KeyBytes: intBacking}); err != nil {
 		t.Errorf("100 rows at the limit: %v", err)
 	}
 
-	if _, err := SortView(context.Background(), g, cols[0], false, SortLimits{Rows: 99, KeyBytes: 1}); !errors.Is(err, ErrSortTooLarge) {
+	if _, err := SortView(context.Background(), g, cols[0], false, SortLimits{Rows: 100, KeyBytes: intBacking - 1}); !errors.Is(err, ErrSortTooLarge) {
+		t.Errorf("int backing bytes over the limit: %v", err)
+	}
+
+	if _, err := SortView(context.Background(), g, cols[0], false, SortLimits{Rows: 99, KeyBytes: intBacking}); !errors.Is(err, ErrSortTooLarge) {
 		t.Errorf("100 rows over 99: %v", err)
 	}
 
-	if _, err := SortView(context.Background(), g, cols[3], false, SortLimits{Rows: 100, KeyBytes: 100 * 1000}); err != nil {
+	strTotal := int64(100)*int64(unsafe.Sizeof(strKey{})) + 100*1000
+
+	if _, err := SortView(context.Background(), g, cols[3], false, SortLimits{Rows: 100, KeyBytes: strTotal}); err != nil {
 		t.Errorf("keys at the limit: %v", err)
 	}
 
-	if _, err := SortView(context.Background(), g, cols[3], false, SortLimits{Rows: 100, KeyBytes: 100*1000 - 1}); !errors.Is(err, ErrSortTooLarge) {
+	if _, err := SortView(context.Background(), g, cols[3], false, SortLimits{Rows: 100, KeyBytes: strTotal - 1}); !errors.Is(err, ErrSortTooLarge) {
 		t.Errorf("keys over the limit: %v", err)
+	}
+}
+
+func TestParseDecimalAndSortRejectsExponentDoS(t *testing.T) {
+	// Zero-alloc parsing and exact ordering across NUMERIC and BIGNUMERIC extremes.
+	ordered := []string{
+		"-578960446186580977117854925043439539266.34992332820282019728792003956564819968",
+		"-578960446186580977117854925043439539266.34992332820282019728792003956564819967",
+		"-10.9",
+		"-10.10",
+		"-2",
+		"-0.001",
+		"-0.0009999",
+		"0",
+		"0.0009999",
+		"0.001",
+		"9.5",
+		"10.10",
+		"10.9",
+		"578960446186580977117854925043439539266.34992332820282019728792003956564819966",
+		"578960446186580977117854925043439539266.34992332820282019728792003956564819967",
+	}
+
+	for i := range len(ordered) - 1 {
+		a, okA := ParseDecimal(ordered[i])
+		b, okB := ParseDecimal(ordered[i+1])
+
+		if !okA || !okB {
+			t.Fatalf("ParseDecimal failed on %q or %q", ordered[i], ordered[i+1])
+		}
+
+		if got := a.Compare(b); got >= 0 {
+			t.Errorf("Compare(%q, %q) = %d, want < 0", ordered[i], ordered[i+1], got)
+		}
+
+		if got := b.Compare(a); got <= 0 {
+			t.Errorf("Compare(%q, %q) = %d, want > 0", ordered[i+1], ordered[i], got)
+		}
+	}
+
+	// Canonical equality across leading/trailing zeros and signed zero.
+	for _, pair := range [][2]string{
+		{"0", "-0.000"},
+		{"+0", "0.0"},
+		{"10.10", "00010.1"},
+		{"0.005", ".00500"},
+		{"5.", "+5.00"},
+	} {
+		a, okA := ParseDecimal(pair[0])
+		b, okB := ParseDecimal(pair[1])
+
+		if !okA || !okB || a.Compare(b) != 0 {
+			t.Errorf("pair %v: ok=(%v,%v) cmp=%d, want equal", pair, okA, okB, a.Compare(b))
+		}
+	}
+
+	// Scientific-notation DoS and >100-byte strings must fail immediately.
+	for _, bad := range []string{
+		"",
+		"-",
+		"+",
+		".",
+		"-.",
+		"1..2",
+		"1e100000000",
+		"1E100",
+		" 1",
+		strings.Repeat("9", MaxDecimalBytes+1),
+	} {
+		if _, ok := ParseDecimal(bad); ok {
+			t.Errorf("ParseDecimal(%q) = ok, want false", bad)
+		}
+	}
+
+	// Exactly MaxDecimalBytes digits is accepted (control).
+	if _, ok := ParseDecimal(strings.Repeat("9", MaxDecimalBytes)); !ok {
+		t.Error("ParseDecimal rejected exact MaxDecimalBytes digits")
+	}
+
+	// Zero heap allocations for ParseDecimal.
+	if allocs := testing.AllocsPerRun(100, func() {
+		_, _ = ParseDecimal("578960446186580977117854925043439539266.34992332820282019728792003956564819967")
+	}); allocs != 0 {
+		t.Errorf("ParseDecimal allocated %v times, want 0", allocs)
+	}
+
+	// SortView rejects scientific-notation DoS in NUMERIC column.
+	g := sortGrid([][]any{sortRow(0, 0.0, "1e100000000", "", false, time.Time{}, "", nil, nil)}, 10)
+	if _, err := SortView(context.Background(), g, g.Columns()[2], false, DefaultSortLimits); !errors.Is(err, ErrNotOrderable) {
+		t.Errorf("SortView(1e100000000) = %v, want ErrNotOrderable", err)
 	}
 }

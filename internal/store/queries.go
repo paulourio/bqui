@@ -63,11 +63,18 @@ func DefaultQueriesDir() (string, error) {
 // ListQueries returns the .sql files under dir (recursively), by path.
 // The header is parsed from the first bytes of each file; bodies are not
 // read. The walk stays within fsbound.DefaultLimits and skips hidden and
-// dependency folders, so a cut-off listing omits files silently.
+// dependency folders; callers that need to know whether the walk hit a
+// bound should call ListQueriesBounded.
 func ListQueries(dir string) ([]SavedQuery, error) {
-	var out []SavedQuery
+	out, _, err := ListQueriesBounded(dir)
 
-	_, err := fsbound.Walk(dir, fsbound.DefaultLimits, func(path string, _ fs.DirEntry) error {
+	return out, err
+}
+
+// ListQueriesBounded is ListQueries that also reports whether the walk hit
+// fsbound.DefaultLimits (entry count or depth).
+func ListQueriesBounded(dir string) (out []SavedQuery, truncated bool, err error) {
+	truncated, err = fsbound.Walk(dir, fsbound.DefaultLimits, func(path string, _ fs.DirEntry) error {
 		if !strings.EqualFold(filepath.Ext(path), sqlExt) {
 			return nil
 		}
@@ -91,12 +98,12 @@ func ListQueries(dir string) ([]SavedQuery, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("store: list queries: %w", err)
+		return nil, false, fmt.Errorf("store: list queries: %w", err)
 	}
 
 	slices.SortFunc(out, func(a, b SavedQuery) int { return strings.Compare(a.Path, b.Path) })
 
-	return out, nil
+	return out, truncated, nil
 }
 
 // ReadQuery reads a saved query: metadata and the SQL body.
@@ -159,11 +166,17 @@ func parseQuery(path string, b []byte) (SavedQuery, string, error) {
 }
 
 // WriteQuery writes a saved query atomically with a stable header (keys in
-// a fixed order) so files diff cleanly in git.
+// a fixed order) so files diff cleanly in git. A file that would exceed
+// MaxQueryBytes fails with an error wrapping fsbound.ErrTooLarge and writes
+// nothing.
 func WriteQuery(q SavedQuery, sqlText string) error {
 	b, err := encodeQuery(q, sqlText)
 	if err != nil {
 		return err
+	}
+
+	if len(b) > MaxQueryBytes {
+		return fmt.Errorf("store: the query file would be over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
 	}
 
 	return writeQueryFile(q.Path, b)

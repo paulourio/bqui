@@ -108,7 +108,7 @@ func Locate(data []byte, path []string) int {
 			return lineOf(data, st.lineStart+len(st.indent))
 		}
 
-		if st.kind != stmtKeyValue && len(full) > bestLen && len(full) < len(path) && slices.Equal(full, path[:len(full)]) {
+		if st.kind != stmtKeyValue && len(full) > bestLen && len(full) <= len(path) && slices.Equal(full, path[:len(full)]) {
 			best, bestLen = i, len(full)
 		}
 	}
@@ -363,7 +363,7 @@ func without(doc map[string]any, path []string) map[string]any {
 
 func encodeValue(v any) (string, error) {
 	switch v.(type) {
-	case bool, int, int64, float64, string, []string, []int64, []any:
+	case bool, int, int64, float64, string, []string, []int, []int64, []float64, []bool, []any:
 	default:
 		return "", fmt.Errorf("tomledit: cannot write a %T", v)
 	}

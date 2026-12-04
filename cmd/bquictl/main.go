@@ -26,6 +26,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/netbound"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 var version = "dev"
@@ -202,8 +203,12 @@ func runProjects(ctx context.Context, g *globals, c *bq.Client, _ []string) erro
 }
 
 func runLs(ctx context.Context, g *globals, c *bq.Client, args []string) error {
+	if len(args) > 1 {
+		return errors.New("usage: ls [project | project.dataset]")
+	}
+
 	target := c.Project()
-	if len(args) > 0 {
+	if len(args) == 1 {
 		target = args[0]
 	}
 
@@ -285,6 +290,10 @@ func runQuery(ctx context.Context, g *globals, c *bq.Client, args []string) erro
 		return err
 	}
 
+	if *rows < 0 {
+		return errors.New("query: -rows must be non-negative")
+	}
+
 	sql, err := sqlArg(fs.Args())
 	if err != nil {
 		return err
@@ -331,10 +340,21 @@ func runQuery(ctx context.Context, g *globals, c *bq.Client, args []string) erro
 }
 
 func sqlArg(args []string) (string, error) {
-	if len(args) == 1 && args[0] == "-" {
-		b, err := io.ReadAll(os.Stdin)
+	return sqlArgFrom(args, os.Stdin)
+}
 
-		return string(b), err
+func sqlArgFrom(args []string, stdin io.Reader) (string, error) {
+	if len(args) == 1 && args[0] == "-" {
+		b, err := io.ReadAll(io.LimitReader(stdin, store.MaxQueryBytes+1))
+		if err != nil {
+			return "", err
+		}
+
+		if len(b) > store.MaxQueryBytes {
+			return "", fmt.Errorf("stdin SQL exceeds the %d MiB limit", store.MaxQueryBytes>>20)
+		}
+
+		return string(b), nil
 	}
 
 	if len(args) == 0 {
@@ -414,6 +434,10 @@ func runJobs(ctx context.Context, g *globals, c *bq.Client, args []string) error
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if fs.NArg() > 0 {
+		return errors.New("usage: jobs [-all] [-n N] [-state pending|running|done]")
 	}
 
 	f := bq.JobFilter{AllUsers: *all, Limit: *n}

@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func openTest(t *testing.T) (*DB, string) {
@@ -279,5 +281,81 @@ func TestJobFile(t *testing.T) {
 
 	if !strings.Contains(plan, "runs_job") {
 		t.Errorf("query plan %q does not use runs_job", plan)
+	}
+}
+
+func TestRecordRunCapsTextAndPrunesWithFTSIntegrity(t *testing.T) {
+	old := maxStoredRuns
+	maxStoredRuns = 5
+
+	t.Cleanup(func() { maxStoredRuns = old })
+
+	ctx := context.Background()
+	db, _ := openTest(t)
+	base := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	// Cap SQL and error text at MaxRunTextBytes without splitting multi-byte UTF-8.
+	longSQL := strings.Repeat("é", MaxRunTextBytes) // 2 bytes per rune -> 512 KiB
+	longErr := strings.Repeat("x", MaxRunTextBytes+128)
+
+	if err := db.RecordRun(ctx, Run{
+		Started: base,
+		Project: "p",
+		JobID:   "job_0",
+		SQL:     longSQL,
+		Error:   longErr,
+		State:   "failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.SearchRuns(ctx, "", 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%d err=%v", len(got), err)
+	}
+
+	if len(got[0].SQL) > MaxRunTextBytes || !utf8.ValidString(got[0].SQL) {
+		t.Errorf("SQL len=%d validUTF8=%v, want <= %d and valid", len(got[0].SQL), utf8.ValidString(got[0].SQL), MaxRunTextBytes)
+	}
+
+	if len(got[0].Error) != MaxRunTextBytes {
+		t.Errorf("Error len=%d, want %d", len(got[0].Error), MaxRunTextBytes)
+	}
+
+	// Insert 7 more runs (total 8 -> oldest 3 pruned, keeping newest 5).
+	for i := 1; i <= 7; i++ {
+		if err = db.RecordRun(ctx, Run{
+			Started: base.Add(time.Duration(i) * time.Minute),
+			Project: "p",
+			JobID:   "job_" + strconv.Itoa(i),
+			SQL:     "SELECT token_" + strconv.Itoa(i),
+			State:   "done",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all, err := db.SearchRuns(ctx, "", 20)
+	if err != nil || len(all) != 5 {
+		t.Fatalf("after prune: len=%d err=%v, want 5", len(all), err)
+	}
+
+	if all[0].JobID != "job_7" || all[4].JobID != "job_3" {
+		t.Errorf("retained range = %s..%s, want job_7..job_3", all[0].JobID, all[4].JobID)
+	}
+
+	// Pruned runs must no longer match FTS5 (runs_ad trigger fired).
+	if stale, err := db.SearchRuns(ctx, "token_1", 10); err != nil || len(stale) != 0 {
+		t.Errorf("pruned run still in FTS: len=%d err=%v", len(stale), err)
+	}
+
+	// Retained runs still match FTS5.
+	if kept, err := db.SearchRuns(ctx, "token_7", 10); err != nil || len(kept) != 1 || kept[0].JobID != "job_7" {
+		t.Errorf("retained run missing in FTS: %+v err=%v", kept, err)
+	}
+
+	// FTS5 integrity check must succeed after deletes.
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO runs_fts(runs_fts) VALUES('integrity-check')`); err != nil {
+		t.Fatalf("runs_fts integrity-check failed after prune: %v", err)
 	}
 }

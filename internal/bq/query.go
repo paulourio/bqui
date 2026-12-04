@@ -20,6 +20,7 @@ const (
 	defaultInlineRows = 1000
 	firstWait         = 10 * time.Second
 	pollWait          = 10 * time.Second
+	minPollInterval   = 200 * time.Millisecond
 )
 
 // QueryRequest describes one query run.
@@ -228,6 +229,8 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 	}
 
 	for {
+		pollStart := time.Now()
+
 		qr, err := c.pollResults(ctx, *res.Job, rows)
 		if err != nil {
 			return err
@@ -245,6 +248,18 @@ func (c *Client) waitForResults(ctx context.Context, req QueryRequest, res *Quer
 
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("bq: wait for %s: %w", res.Job.JobID, err)
+		}
+
+		if wait := minPollInterval - time.Since(pollStart); wait > 0 {
+			timer := time.NewTimer(wait)
+
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+
+				return fmt.Errorf("bq: wait for %s: %w", res.Job.JobID, ctx.Err())
+			case <-timer.C:
+			}
 		}
 	}
 }

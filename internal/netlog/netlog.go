@@ -84,8 +84,13 @@ type conn struct {
 	firstWrite atomic.Int64           // unix nanoseconds of the first write of this phase; 0 before
 	answered   atomic.Bool
 	in, out    atomic.Int64
-	waiting    atomic.Pointer[time.Timer] // reports a reply still missing after NoReplyAfter
-	closeOnce  sync.Once
+
+	waitMu     sync.Mutex
+	waiting    *time.Timer // reports a reply still missing after NoReplyAfter
+	closed     bool
+	proxyState uint8 // tracks \r\n\r\n or \n\n at the end of a proxy CONNECT reply
+
+	closeOnce sync.Once
 }
 
 // NoReplyAfter is how long a connection may wait for its first reply
@@ -107,7 +112,7 @@ func (c *conn) Write(p []byte) (int, error) {
 			}
 		}
 
-		c.waiting.Store(time.AfterFunc(NoReplyAfter, c.reportWaiting))
+		c.startWaiting()
 	}
 
 	n, err := c.Conn.Write(p)
@@ -124,15 +129,23 @@ func (c *conn) Read(p []byte) (int, error) {
 
 	c.in.Add(int64(n))
 
-	if !c.answered.Load() {
-		c.stopWaiting()
-	}
+	if c.tunneling.Load() {
+		if !c.consumeProxyHeader(p[:n]) {
+			return n, err
+		}
 
-	if c.tunneling.CompareAndSwap(true, false) {
-		c.log.Debug("net: proxy answered", c.attrs("after", c.sinceFirstWrite())...)
-		c.firstWrite.Store(0) // the next write opens the tunnel's own exchange
+		c.stopWaiting()
+
+		if c.tunneling.CompareAndSwap(true, false) {
+			c.log.Debug("net: proxy answered", c.attrs("after", c.sinceFirstWrite())...)
+			c.firstWrite.Store(0) // the next write opens the tunnel's own exchange
+		}
 
 		return n, err
+	}
+
+	if !c.answered.Load() {
+		c.stopWaiting()
 	}
 
 	if c.answered.CompareAndSwap(false, true) {
@@ -142,9 +155,67 @@ func (c *conn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// consumeProxyHeader advances the proxy CONNECT header terminator detector
+// over buf, reporting true once \r\n\r\n or \n\n has been seen.
+func (c *conn) consumeProxyHeader(buf []byte) bool {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+
+	s := c.proxyState
+	for _, b := range buf {
+		switch b {
+		case '\n':
+			if s == 2 || s == 3 {
+				c.proxyState = 0
+
+				return true
+			}
+
+			s = 2
+		case '\r':
+			if s == 2 {
+				s = 3
+			} else {
+				s = 1
+			}
+		default:
+			s = 0
+		}
+	}
+
+	c.proxyState = s
+
+	return false
+}
+
+// startWaiting arms the NoReplyAfter timer unless the connection is already
+// closed or answered.
+func (c *conn) startWaiting() {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+
+	if c.closed || c.answered.Load() {
+		return
+	}
+
+	if c.waiting != nil {
+		c.waiting.Stop()
+	}
+
+	c.waiting = time.AfterFunc(NoReplyAfter, c.reportWaiting)
+}
+
 // reportWaiting says a reply is late; through a proxy, also whether the
 // proxy or the server behind it is the one not answering.
 func (c *conn) reportWaiting() {
+	c.waitMu.Lock()
+	closed := c.closed
+	c.waitMu.Unlock()
+
+	if closed || c.answered.Load() {
+		return
+	}
+
 	args := c.attrs("waited", c.sinceFirstWrite())
 
 	if c.target.Load() != nil {
@@ -160,14 +231,26 @@ func (c *conn) reportWaiting() {
 }
 
 func (c *conn) stopWaiting() {
-	if t := c.waiting.Swap(nil); t != nil {
-		t.Stop()
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+
+	if c.waiting != nil {
+		c.waiting.Stop()
+		c.waiting = nil
 	}
 }
 
 func (c *conn) Close() error {
 	c.closeOnce.Do(func() {
-		c.stopWaiting()
+		c.waitMu.Lock()
+		c.closed = true
+
+		if c.waiting != nil {
+			c.waiting.Stop()
+			c.waiting = nil
+		}
+
+		c.waitMu.Unlock()
 
 		args := c.attrs("open", time.Since(c.opened).Round(time.Millisecond), "sent", c.out.Load(), "received", c.in.Load())
 
