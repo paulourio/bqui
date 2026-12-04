@@ -1,6 +1,10 @@
 package lineage
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestLiteralFacts(t *testing.T) {
 	cases := []struct {
@@ -76,25 +80,67 @@ frame 2 IF "a" ⊂ 1 depth 2 lane 0
 	}
 }
 
-// TestLiteralPositions: every unit of a literal sits at its EXECUTE
-// IMMEDIATE, whose positions inside the literal do not map back.
+// TestLiteralPositions: units of a literal point inside it, through its
+// quote and its escapes.
 func TestLiteralPositions(t *testing.T) {
-	f := parse("SELECT 1;\nEXECUTE IMMEDIATE 'WITH a AS (SELECT x FROM s) SELECT x FROM a'")
+	cases := []struct{ sql, stmt, cte, read, final string }{
+		{
+			"SELECT 1;\nEXECUTE IMMEDIATE 'WITH a AS (SELECT x FROM s) SELECT x FROM a'",
+			"WITH", "a AS", "s)", "SELECT x FROM a",
+		},
+		{
+			`EXECUTE IMMEDIATE 'WITH a AS (SELECT \'\\n\' FROM s) SELECT x FROM a'`,
+			"WITH", "a AS", "s)", "SELECT x FROM a",
+		},
+	}
 
-	var lit *unit
+	for _, c := range cases {
+		f := parse(c.sql)
 
-	for i := range f.units {
-		if f.units[i].dynamic {
-			lit = &f.units[i]
+		var lit *unit
+
+		for i := range f.units {
+			if f.units[i].dynamic {
+				lit = &f.units[i]
+			}
+		}
+
+		if lit == nil {
+			t.Fatalf("%s: no literal unit", c.sql)
+		}
+
+		at := func(sub string) int32 { return int32(strings.Index(c.sql, sub)) }
+		want := []int32{at(c.stmt), at(c.cte), at(c.read), at(c.final)}
+		got := []int32{lit.offset, lit.ctes[0].offset, lit.ctes[0].reads[0].offset, lit.finalOff}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: literal offsets %v, want %v", c.sql, got, want)
 		}
 	}
+}
 
-	if lit == nil {
-		t.Fatal("no literal unit")
+func TestMapLiteral(t *testing.T) {
+	cases := []struct {
+		src, value string
+		probe      int   // value offset
+		want       int32 // statement offset (the literal starts at 100)
+	}{
+		{"'abc'", "abc", 1, 102},
+		{`"abc"`, "abc", 2, 103},
+		{"'''abc'''", "abc", 0, 103},
+		{`r'a\nb'`, `a\nb`, 3, 105},
+		{`'a\nb'`, "a\nb", 2, 104},
+		{`'\x41b'`, "Ab", 1, 105},
+		{`'\u00e9b'`, "éb", 2, 107},
+		{`'\U0001F600b'`, "😀b", 4, 111},
+		{`'\101b'`, "Ab", 1, 105},
+		{`'a' 'b'`, "ab", 1, 100}, // adjacent literals: the start
+		{`'\q'`, "?", 0, 100},     // unknown escape: the start
 	}
 
-	if lit.offset != 10 || lit.ctes[0].offset != 10 || lit.ctes[0].reads[0].offset != 10 || lit.finalOff != 10 {
-		t.Fatalf("literal offsets: unit %d cte %d read %d final %d, want 10",
-			lit.offset, lit.ctes[0].offset, lit.ctes[0].reads[0].offset, lit.finalOff)
+	for _, c := range cases {
+		if got := mapLiteral(c.src, c.value, 100).at(c.probe); got != c.want {
+			t.Errorf("mapLiteral(%s).at(%d) = %d, want %d", c.src, c.probe, got, c.want)
+		}
 	}
 }

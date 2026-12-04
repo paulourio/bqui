@@ -24,7 +24,7 @@ type walker struct {
 	stop    Cut        // set when a walk bound is crossed: every helper returns at once
 	u       *unit      // the unit being built
 	sk      *sink      // where reads go
-	litOff  int32      // the literal's offset in the outer text (lit > 0)
+	litMap  litMap     // maps offsets in a literal to the outer text (lit > 0)
 	keep    func(unit) // receives each finished unit
 	kept    int        // units kept so far
 	pending []literal  // EXECUTE IMMEDIATE literals to parse after this parse
@@ -37,8 +37,9 @@ type literal struct {
 	sql         string // the literal's value, escapes applied
 	frame       int32
 	fdepth      uint8
-	offset      int32 // the statement's offset: every literal unit sits there
-	seq         int32 // the EXECUTE IMMEDIATE's number, which its statements share
+	src         string // the literal as written, quotes included
+	srcStart    int32  // where it starts in the outer text
+	seq         int32  // the EXECUTE IMMEDIATE's number, which its statements share
 }
 
 // parse builds the facts of one statement text, its EXECUTE IMMEDIATE
@@ -91,7 +92,7 @@ func spliceLiterals(f *facts, pending []literal) []unit {
 
 		lw := &walker{
 			sql: lit.sql, f: f, visited: f.walked, frame: lit.frame, fdepth: lit.fdepth,
-			lit: 1, litOff: lit.offset,
+			lit: 1, litMap: mapLiteral(lit.src, lit.sql, lit.srcStart),
 		}
 		lw.keep = func(u unit) {
 			u.dynamic, u.seq = true, lit.seq
@@ -215,14 +216,48 @@ func (w *walker) text(n node) string {
 	return w.sql[s:e]
 }
 
-// offset maps an offset in the walked text to the unit offset: inside a
-// literal, every position is the literal's.
-func (w *walker) offset(n node) int32 {
+// at maps a byte offset in the walked text to the statement text: inside
+// a literal, through the literal's offset map.
+func (w *walker) at(off int) int32 {
 	if w.lit > 0 {
-		return w.litOff
+		return w.litMap.at(off)
 	}
 
-	return start(n)
+	return i32(off)
+}
+
+// offset is where n starts in the statement text.
+func (w *walker) offset(n node) int32 {
+	s, _ := sqlorder.Span(n)
+
+	return w.at(s)
+}
+
+// keyword is where the keyword kw starts in n's text (after a label,
+// say), or n's start when it is not found.
+func (w *walker) keyword(n node, kw string) int32 {
+	s, e := sqlorder.Span(n)
+	s, e = max(0, min(s, len(w.sql))), max(0, min(e, len(w.sql)))
+
+	if i := indexFold(w.sql[s:max(s, e)], kw, true); i >= 0 {
+		return w.at(s + i)
+	}
+
+	return w.at(s)
+}
+
+// keywordBefore is where the last keyword kw starts between from's start
+// and n's start (ELSE before its statement list), or n's start.
+func (w *walker) keywordBefore(from, n node, kw string) int32 {
+	lo, _ := sqlorder.Span(from)
+	hi, _ := sqlorder.Span(n)
+	lo, hi = max(0, min(lo, len(w.sql))), max(0, min(hi, len(w.sql)))
+
+	if i := lastIndexFold(w.sql[lo:max(lo, hi)], kw); i >= 0 {
+		return w.at(lo + i)
+	}
+
+	return w.at(hi)
 }
 
 // stmts walks a statement list.
@@ -353,12 +388,12 @@ func (w *walker) simple(n node) {
 	case *googlesql.ASTCallStatement:
 		u.unknown = true
 	case *googlesql.ASTExecuteImmediateStatement:
-		sql, ok := w.execute(s, &u, sc)
+		sql, src, srcStart, ok := w.execute(s, &u, sc)
 		w.finish(&u, bs, sh, "")
 
 		if ok {
 			w.pending = append(w.pending, literal{
-				placeholder: w.kept - 1, sql: sql, frame: w.frame, fdepth: w.fdepth, offset: u.offset, seq: u.seq,
+				placeholder: w.kept - 1, sql: sql, src: src, srcStart: srcStart, frame: w.frame, fdepth: w.fdepth, seq: u.seq,
 			})
 		}
 

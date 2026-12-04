@@ -9,11 +9,9 @@ import (
 
 // Bounds of one build (see docs/lineage.md, Bounds).
 const (
-	// MaxLiveBytes bounds the document Build parses in Live mode
-	// (statement text bytes, summed).
-	MaxLiveBytes = 256 << 10
-	// MaxDocBytes bounds the document Build parses in Once mode: the
-	// build stops at the statement that crosses it.
+	// MaxDocBytes bounds the document Build parses (statement text
+	// bytes, summed): the build stops at the statement that crosses it.
+	// It is the parser's own limit on one text.
 	MaxDocBytes = sqlorder.MaxSQLBytes
 	// MaxWalkNodes bounds the syntax nodes one build visits, counting the
 	// remembered statements' visits too, so the cut does not depend on
@@ -52,7 +50,6 @@ type Cut uint8
 // The bounds that can stop a build.
 const (
 	CutNone     Cut = iota
-	CutLive         // the document is over MaxLiveBytes (Live mode; nothing parsed)
 	CutDocBytes     // the document is over MaxDocBytes
 	CutWalk         // MaxWalkNodes
 	CutDepth        // MaxWalkDepth
@@ -66,8 +63,6 @@ func (c Cut) String() string {
 	switch c {
 	case CutNone:
 		return "no limit"
-	case CutLive:
-		return "the " + strconv.Itoa(MaxLiveBytes>>10) + " KiB live limit"
 	case CutDocBytes:
 		return "the " + strconv.Itoa(MaxDocBytes>>20) + " MiB document limit"
 	case CutWalk:

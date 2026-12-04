@@ -117,7 +117,6 @@ func TestCutText(t *testing.T) {
 func TestCutString(t *testing.T) {
 	cases := map[Cut]string{
 		CutNone:     "no limit",
-		CutLive:     "the 256 KiB live limit",
 		CutDocBytes: "the 1 MiB document limit",
 		CutWalk:     "the 100,000-node walk limit",
 		CutDepth:    "the 1,000-level nesting limit",
