@@ -198,8 +198,14 @@ func (p *LineagePane) clear() {
 	p.minimap.update()
 }
 
-// bannerClicked moves the editor to banner i's position, if it has one.
+// bannerClicked moves the editor to banner i's position, if it has one
+// and the graph is not stale.
 func (p *LineagePane) bannerClicked(i int) {
+	// A grey graph's positions may be out of date, as for node clicks.
+	if p.shown.Stale {
+		return
+	}
+
 	if i < len(p.list) && p.list[i].Pos != nil {
 		p.ctl.s.Editor.GoTo(int(p.list[i].Pos.Line), int(p.list[i].Pos.Column))
 	}
