@@ -65,7 +65,6 @@ type Stats struct {
 	Levels    int // groups (and the top level) laid out
 	Crossings int // sum of each level's crossings, as Crossings counts them
 	Back      int // routes with Back set
-	Dropped   Dropped
 }
 
 // Layout is a laid-out view. Per-node slices are indexed like the graph.
@@ -127,13 +126,12 @@ func (g *Graph) Layout(in Input, c *Cache) (Layout, error) {
 	}
 
 	p.visibility()
-	p.levels()
+	p.layoutGroups()
 	p.absolute()
 	p.routes()
 	p.buildCull()
 
 	l.Stats = p.stats
-	l.Stats.Dropped = g.dropped
 
 	return l, nil
 }
@@ -158,12 +156,12 @@ func (p *placer) visibility() {
 	}
 }
 
-// levels lays out every shown expanded group, members before their
-// groups (members have larger indices), then the top level.
-func (p *placer) levels() {
-	for g := p.g.n - 1; g >= 0; g-- {
-		if p.expanded[g] {
-			p.ext[g] = p.level(g)
+// layoutGroups lays out every shown expanded group, members before
+// their groups (members have larger indices), then the top level.
+func (p *placer) layoutGroups() {
+	for grp := p.g.n - 1; grp >= 0; grp-- {
+		if p.expanded[grp] {
+			p.ext[grp] = p.level(grp)
 		}
 	}
 
@@ -407,12 +405,12 @@ func (p *placer) screen(s span) (x, y float64) {
 }
 
 // pad maps group g's insets to the layer and order axes.
-func (p *placer) pad(g int32) pad {
+func (p *placer) pad(grp int32) pad {
 	if p.in.Insets == nil {
 		return pad{}
 	}
 
-	in := p.in.Insets[g]
+	in := p.in.Insets[grp]
 	if p.in.Dir == LeftToRight {
 		return pad{in.Left, in.Right, in.Top, in.Bottom}
 	}

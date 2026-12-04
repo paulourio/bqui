@@ -69,7 +69,8 @@ func (l *Layout) Visible(i int32) bool { return l.Layer[i] >= 0 }
 
 // NodesIn appends to dst the visible leaves and collapsed groups that meet
 // r, ordered by their start along the layer axis. It allocates nothing
-// when dst has room.
+// when dst has room. r must be finite: an infinite r such as
+// {-Inf, -Inf, +Inf, +Inf} meets nothing, since -Inf + Inf is NaN.
 func (l *Layout) NodesIn(r Rect, dst []int32) []int32 {
 	for k, end := l.leafRange(r); k < end; k++ {
 		if i := l.cull.leaves[k]; meets(r, l.Rects[i]) {
