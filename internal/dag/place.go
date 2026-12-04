@@ -77,6 +77,8 @@ type Layout struct {
 	Order         []int32 // position within that layer; -1 when hidden
 	Routes        []Route // ordered by First
 	Stats         Stats
+
+	cull cullIndex
 }
 
 // span is an extent along the layer axis (l) and the order axis (o).
@@ -128,6 +130,7 @@ func (g *Graph) Layout(in Input, c *Cache) (Layout, error) {
 	p.levels()
 	p.absolute()
 	p.routes()
+	p.buildCull()
 
 	l.Stats = p.stats
 	l.Stats.Dropped = g.dropped
