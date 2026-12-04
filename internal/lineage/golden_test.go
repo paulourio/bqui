@@ -29,6 +29,8 @@ func runGoldens(t *testing.T, cases []golden) {
 			if got != c.want {
 				t.Errorf("graph of\n%s\ngot:\n%s\nwant:\n%s", c.sql, got, c.want)
 			}
+
+			checkBatched(t, docStmts(split(c.sql)...))
 		})
 	}
 }

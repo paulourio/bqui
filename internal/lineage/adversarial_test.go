@@ -177,5 +177,7 @@ func FuzzBuild(f *testing.F) {
 		if again := mustBuild(t, &b, docStmts(parts...)); dump(&again) != dump(&g) {
 			t.Fatal("a warm rebuild gave another graph")
 		}
+
+		checkBatched(t, docStmts(parts...))
 	})
 }

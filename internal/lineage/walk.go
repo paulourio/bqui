@@ -15,6 +15,7 @@ type node = googlesql.ASTNode
 // ParseScript callback and keeps no node after it returns.
 type walker struct {
 	sql     string
+	base    int // where the statement starts in sql (a batch)
 	f       *facts
 	visited int        // syntax nodes visited, for MaxWalkNodes
 	depth   int        // recursion depth, for MaxWalkDepth
@@ -63,12 +64,23 @@ func parseCtx(ctx context.Context, text string) (*facts, error) {
 		return &facts{count: 1, failed: true, parses: 1}, nil
 	}
 
-	f.count = max(w.seq, 1)
-	f.walked = w.visited
-	f.cut = w.stop
+	w.done()
 
-	if f.cut == CutNone && len(w.pending) > 0 {
-		units, err := spliceLiterals(ctx, f, w.pending)
+	return withLiterals(ctx, f, w.pending)
+}
+
+// done records the walk's totals in its facts.
+func (w *walker) done() {
+	w.f.count = max(w.seq, 1)
+	w.f.walked = w.visited
+	w.f.cut = w.stop
+}
+
+// withLiterals parses f's pending EXECUTE IMMEDIATE literals into it,
+// unless a walk bound cut it.
+func withLiterals(ctx context.Context, f *facts, pending []literal) (*facts, error) {
+	if f.cut == CutNone && len(pending) > 0 {
+		units, err := spliceLiterals(ctx, f, pending)
 		if err != nil {
 			return nil, err
 		}
@@ -219,9 +231,6 @@ func (w *walker) kids(n node) []node {
 	return out
 }
 
-// start is n's byte offset in the walked text.
-func start(n node) int32 { return i32(sqlorder.Start(n)) }
-
 // text is n's source text.
 func (w *walker) text(n node) string {
 	s, e := sqlorder.Span(n)
@@ -248,7 +257,7 @@ func (w *walker) at(off int) int32 {
 		return w.litMap.at(off)
 	}
 
-	return i32(off)
+	return i32(off - w.base)
 }
 
 // offset is where n starts in the statement text.

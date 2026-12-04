@@ -150,7 +150,7 @@ type Notes struct {
 	Cut           Cut   // the bound that stopped the build; CutNone when complete
 	CutAt         Pos   // the statement where it stopped
 	CutStmt       int32 // that statement's number
-	Parsed        int   // parses this build ran (memo misses and literals)
+	Parsed        int   // statement texts and literals this build parsed and reached (memo misses)
 }
 
 // Pos is a 1-based editor position (UTF-16 column).
