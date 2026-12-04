@@ -54,7 +54,7 @@ const (
 	KindMoreTables                 // the reads of a box past MaxReadsPerBox, or past a cut
 )
 
-// NodeFlags are a node's badges.
+// NodeFlags are a node's badges and label facts.
 type NodeFlags uint8
 
 // The node flags.
@@ -63,6 +63,10 @@ const (
 	FlagDynamic                       // parsed from an EXECUTE IMMEDIATE literal
 	FlagUnknown                       // "?": may be a temp table that dynamic SQL created
 	FlagLoop                          // ↻: reads what its loop writes later (or a recursive CTE)
+	// FlagTargetLabel marks a box whose label ends with " " and the
+	// table it writes, as written ("CREATE TABLE p.d.t"), so a view can
+	// show that table's path as it shows the table's node.
+	FlagTargetLabel
 )
 
 // Op is a statement box's kind; its words start the box's label.

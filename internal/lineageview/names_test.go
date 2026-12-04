@@ -66,6 +66,43 @@ func TestTableNames(t *testing.T) {
 	}
 }
 
+// TestBoxLabelNames: a box that writes a table names it as the table's
+// node does, clashes and the default project included; a box without a
+// written table keeps its label.
+func TestBoxLabelNames(t *testing.T) {
+	sc, err := NewScene(build(t,
+		"CREATE TABLE `a.sales.orders` AS SELECT 1 AS id;",
+		"INSERT INTO b.raw.orders SELECT id FROM a.sales.orders;",
+		"CREATE OR REPLACE VIEW sales.v AS SELECT id FROM b.raw.orders;",
+		"SELECT id FROM sales.v;",
+	), time.Time{}, 0, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := [numNames][]string{
+		NameOnly:    {"1 · CREATE TABLE sales.orders", "2 · INSERT INTO raw.orders", "3 · CREATE VIEW v", "4 · SELECT"},
+		NameDataset: {"1 · CREATE TABLE sales.orders", "2 · INSERT INTO raw.orders", "3 · CREATE VIEW sales.v", "4 · SELECT"},
+		NameFull:    {"1 · CREATE TABLE a.sales.orders", "2 · INSERT INTO b.raw.orders", "3 · CREATE VIEW acme.sales.v", "4 · SELECT"},
+	}
+
+	for nm := range numNames {
+		var got []string
+
+		for i := range int32(sc.Len()) {
+			if n := sc.Node(i); n != nil && n.Kind == lineage.KindBox {
+				got = append(got, sc.Title(i, nm))
+			}
+		}
+
+		slices.Sort(got)
+
+		if !slices.Equal(got, want[nm]) {
+			t.Errorf("%s: %q, want %q", NamesKey(nm), got, want[nm])
+		}
+	}
+}
+
 // TestTableNamesNoClash is the control: distinct short names stay short,
 // and a table's versions are one table, not a clash.
 func TestTableNamesNoClash(t *testing.T) {

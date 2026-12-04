@@ -235,6 +235,10 @@ func (l *linker) box(in, num int32, u *unit) int32 {
 		flags |= FlagDynamic
 	}
 
+	if !u.unknown && u.target.name != "" && strings.HasSuffix(u.label, " "+u.target.name) {
+		flags |= FlagTargetLabel
+	}
+
 	bk := boxKey{kind: kind, op: u.op, target: u.target.name, dynamic: u.dynamic, sig: signature(u)}
 	if kind == KindDynamic {
 		bk = boxKey{kind: kind, target: u.label}
