@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -342,20 +343,47 @@ func Save(t *Theme, path string) error {
 		return fmt.Errorf("theme: encode: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return fmt.Errorf("theme: %w", err)
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), filePerm); err != nil {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("theme: %w", err)
+	}
+
+	tmp := f.Name()
+	cleanup := true
+
+	defer func() {
+		if cleanup {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+
+	if err := f.Chmod(filePerm); err != nil {
+		return fmt.Errorf("theme: %w", err)
+	}
+
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("theme: %w", err)
+	}
+
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("theme: %w", err)
+	}
+
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("theme: %w", err)
 	}
 
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-
 		return fmt.Errorf("theme: %w", err)
 	}
+
+	cleanup = false
 
 	return nil
 }
@@ -368,7 +396,12 @@ const (
 	// MaxFileBytes caps a theme or VS Code theme file; real ones are a few
 	// hundred KiB.
 	MaxFileBytes = 4 << 20
+
+	// MaxListEntries caps directory entries inspected by List.
+	MaxListEntries = 512
 )
+
+var maxListEntries = MaxListEntries
 
 // FileName returns a file name for a theme name ("My Theme" →
 // "my-theme.toml").
@@ -393,13 +426,29 @@ func FileName(name string) string {
 }
 
 // List returns the built-in themes followed by the valid themes in dir
-// (sorted by name). Invalid files are reported in errs, not fatal.
+// (sorted by name). Invalid files and entry-limit truncation are reported in
+// errs, not fatal.
 func List(dir string) (themes []*Theme, errs []error) {
 	themes = Builtins()
 
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	d, err := os.Open(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return themes, nil
+		}
+
 		return themes, []error{err}
+	}
+	defer d.Close()
+
+	entries, err := d.ReadDir(maxListEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return themes, []error{err}
+	}
+
+	if len(entries) > maxListEntries {
+		entries = entries[:maxListEntries]
+		errs = append(errs, fmt.Errorf("theme: %s has more than %d entries; remaining entries skipped", dir, maxListEntries))
 	}
 
 	var user []*Theme

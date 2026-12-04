@@ -391,3 +391,47 @@ func TestScaleColorsLoadAndSave(t *testing.T) {
 		t.Errorf("Load(bad) error = %v, want one naming dark.scale.mid", err)
 	}
 }
+
+func TestListEntryBoundAndSaveAtomic(t *testing.T) {
+	orig := maxListEntries
+	maxListEntries = 4
+	t.Cleanup(func() { maxListEntries = orig })
+
+	dir := t.TempDir()
+	base := Default()
+
+	// Control: exactly maxListEntries themes load with zero errors.
+	for i := range 4 {
+		th := *base
+		th.Name = "Custom " + string(rune('A'+i))
+		if err := Save(&th, filepath.Join(dir, FileName(th.Name))); err != nil {
+			t.Fatalf("Save %d: %v", i, err)
+		}
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 4 {
+		t.Fatalf("saved dir has %d entries (leftover temp files?), want 4", len(entries))
+	}
+
+	_, errs := List(dir)
+	if len(errs) != 0 {
+		t.Fatalf("List at bound: errs = %v, want none", errs)
+	}
+
+	// Over bound: one more entry triggers a truncation error naming the limit.
+	extra := *base
+	extra.Name = "Custom Z"
+	if err := Save(&extra, filepath.Join(dir, FileName(extra.Name))); err != nil {
+		t.Fatal(err)
+	}
+
+	_, errs = List(dir)
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "more than 4 entries") {
+		t.Fatalf("List over bound: errs = %v, want error naming limit 4", errs)
+	}
+}
