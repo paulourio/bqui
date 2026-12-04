@@ -130,7 +130,7 @@ An edge runs from what a statement reads to the statement, and from the statemen
   | Lane | its branch keyword (`ELSEIF`, `ELSE`, `WHEN`, `EXCEPTION`); the first lane of an `IF` or `BEGIN` block points at its first statement |
 
   A statement parsed from an `EXECUTE IMMEDIATE` literal points inside the literal: bqui maps the literal's value back through its prefix, quotes and escapes. When it cannot follow an escape, or the literal is two adjacent strings, every position falls back to the literal's opening quote.
-- **Table node menu:** Copy Name, and Preview, which opens the inspector's Preview tab as the explorer's Preview does.
+- **Node menu:** Go to Source on every element; Copy Name and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Expand or Collapse on statement boxes.
 - **Canvas menu:** Expand All, Collapse All, Layout ›, Zoom to Fit, Copy Image.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
 - **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it.
@@ -141,13 +141,13 @@ The graph rebuilds after bqpls publishes diagnostics, the trigger the Workbooks 
 
 ## Pipeline
 
-1. **Trigger.** The Workbooks tables loader, `app.DocTablesLoader`, already fetches `bqpls/statements` after each diagnostics push, debounced and one request at a time. When lineage is enabled and the tab or the window is visible, the same fetch also builds the lineage graph. Becoming visible calls `Refresh` once. No other goroutine or timer is added.
+1. **Trigger.** The Workbooks tables loader, `app.DocTablesLoader`, already fetches `bqpls/statements` after each diagnostics push, debounced and one request at a time. When lineage is enabled and the tab or the window is visible, the same fetch also builds the lineage graph. Becoming visible calls `Refresh` once. Besides that fetch, lineage adds one goroutine, a single-flight worker that lays the kept graph out again after a toggle, a direction change or a rescale, and one timer, the 2 s stale timer.
 2. **Facts per statement.** The builder, `lineage.Builder`, keeps a memo from statement text to `StmtFacts`, holding only the current statements' entries, like `app.TempFinder`. An edit therefore reparses only the statements whose text changed. An `IF` or a loop is one top-level statement, so an edit inside it reparses the whole block.
 3. **Pruned walk.** Inside `sqlorder.ParseScript`'s callback, the walk descends into select lists, `WHERE`, `ON`, `GROUP BY`, `HAVING`, `QUALIFY` and `ORDER BY` only when their source text contains `SELECT` or `FROM`. `FROM` covers pipe subqueries. The callback copies plain Go values out and keeps no AST handle, as bqlang's lifetime contract requires.
 4. **Link.** A pass in Go alone, with no parse, walks the facts in statement order. It keeps the current version of each written name, assigns the nodes to frames and emits the `Graph`. The pass is linear in the number of facts.
 5. **Project.** Collapsed boxes are a view of the graph: an edge whose end sits inside a collapsed box moves to the box, and duplicates merge. Expanding a box changes the projection without rebuilding the graph.
 6. **Lay out.** The layout is layered and compound. It lays out each expanded box and each frame first, which gives that group's size. The enclosing level then places the group as one node of that size. Layers and orders are computed without axes, and a final step maps them to x and y for either direction.
-7. **Draw.** One canvas draws only the nodes and edges that meet the dirty rectangle. Nodes are kept sorted along the layer axis, so drawing and hit testing find them by binary search.
+7. **Draw.** One canvas draws only the nodes and edges that meet the visible area (the whole graph when it copies an image). Nodes are kept sorted along the layer axis, so drawing and hit testing find them by binary search.
 
 ### Data structures
 
