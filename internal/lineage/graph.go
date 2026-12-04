@@ -119,6 +119,11 @@ const (
 	FrameLane                       // one branch of the three above
 )
 
+// laned reports a frame kind whose branches are lanes.
+func (k FrameKind) laned() bool {
+	return k == FrameIf || k == FrameCase || k == FrameException
+}
+
 // FrameFlags are a frame's badges.
 type FrameFlags uint8
 

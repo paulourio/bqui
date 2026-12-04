@@ -509,7 +509,12 @@ func mayRead(text string) bool {
 
 // containsFold reports whether s contains the upper-case ASCII word kw,
 // in any case, without allocating.
-func containsFold(s, kw string) bool {
+func containsFold(s, kw string) bool { return indexFold(s, kw, false) >= 0 }
+
+// indexFold is the first index of the upper-case ASCII word kw in s, in
+// any case, or -1. With whole, the match must not touch an identifier
+// character on either side.
+func indexFold(s, kw string, whole bool) int {
 	n := len(kw)
 
 	for i := 0; i+n <= len(s); i++ {
@@ -519,12 +524,34 @@ func containsFold(s, kw string) bool {
 			j++
 		}
 
-		if j == n {
-			return true
+		if j == n && (!whole || (i == 0 || !identByte(s[i-1])) && (i+n == len(s) || !identByte(s[i+n]))) {
+			return i
 		}
 	}
 
-	return false
+	return -1
+}
+
+// lastIndexFold is the last whole-word index of kw in s, or -1.
+func lastIndexFold(s, kw string) int {
+	last := -1
+
+	for i := indexFold(s, kw, true); i >= 0; {
+		last = i
+
+		j := indexFold(s[i+1:], kw, true)
+		if j < 0 {
+			break
+		}
+
+		i += 1 + j
+	}
+
+	return last
+}
+
+func identByte(b byte) bool {
+	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
 func upper(b byte) byte {
@@ -539,14 +566,10 @@ func upper(b byte) byte {
 // arguments pruned into it. When its SQL is a string literal and the
 // walk is not inside a literal already, it returns the literal's value
 // and true: the caller parses it once this parse ends.
-func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc *scope) (string, bool) {
+func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc *scope) (sql, src string, srcStart int32, ok bool) {
 	u.unknown = true
 
-	var (
-		sql   string
-		ok    bool
-		first = true
-	)
+	first := true
 
 	w.each(n, func(c node) {
 		if first {
@@ -554,7 +577,7 @@ func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc 
 
 			if s, isStr := c.(*googlesql.ASTStringLiteral); isStr && w.lit < MaxDynamicDepth {
 				if v, err := s.StringValue(); err == nil {
-					sql, ok = v, true
+					sql, src, srcStart, ok = v, w.text(s), start(s), true
 
 					return
 				}
@@ -564,5 +587,5 @@ func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc 
 		w.qnode(c, sc)
 	})
 
-	return sql, ok
+	return sql, src, srcStart, ok
 }

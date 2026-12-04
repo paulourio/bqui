@@ -66,12 +66,12 @@ func (w *walker) condText(n node) string {
 
 // condition walks an expression that a control statement evaluates into
 // an OpCondition unit in the current frame, kept when it reads tables.
-func (w *walker) condition(expr node, label string, seq, off int32) {
+func (w *walker) condition(expr node, label string, seq int32) {
 	if expr == nil {
 		return
 	}
 
-	u := unit{op: OpCondition, seq: seq, frame: w.frame, offset: off}
+	u := unit{op: OpCondition, seq: seq, frame: w.frame, offset: w.offset(expr)}
 	bs := &sink{self: -1}
 
 	prevU, prevS := w.u, w.sk
@@ -108,23 +108,23 @@ func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
 	}
 
 	text := w.condText(cond)
-	w.condition(cond, "IF "+text, w.seq, w.offset(n))
+	w.condition(cond, "IF "+text, w.seq)
 
 	seq := w.seq
 
-	w.framed(FrameIf, "IF", text, w.offset(n), func(opened bool, fr int32) {
+	w.framed(FrameIf, "IF", text, w.keyword(n, "IF"), func(opened bool, fr int32) {
 		branch, then := 0, true
 
 		for _, c := range kids {
 			switch x := c.(type) {
 			case *googlesql.ASTStatementList:
-				label, t := "IF", text
+				label, t, off := "IF", text, w.offset(c)
 				if !then {
-					label, t = "ELSE", ""
+					label, t, off = "ELSE", "", w.keywordBefore(n, c, "ELSE")
 				}
 
 				then = false
-				w.lane(opened, fr, branch, label, t, w.offset(c), func() { w.stmts(x) })
+				w.lane(opened, fr, branch, label, t, off, func() { w.stmts(x) })
 				branch++
 			case *googlesql.ASTElseifClauseList:
 				w.each(x, func(ec node) {
@@ -152,7 +152,7 @@ func (w *walker) clause(c node, opened bool, fr int32, branch int, label string,
 	text := w.condText(cond)
 
 	w.lane(opened, fr, branch, label, text, w.offset(c), func() {
-		w.condition(cond, label+" "+text, seq, w.offset(c))
+		w.condition(cond, label+" "+text, seq)
 
 		if body != nil {
 			w.stmts(body)
@@ -174,11 +174,11 @@ func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 	}
 
 	text := w.condText(operand)
-	w.condition(operand, "CASE "+text, w.seq, w.offset(n))
+	w.condition(operand, "CASE "+text, w.seq)
 
 	seq := w.seq
 
-	w.framed(FrameCase, "CASE", text, w.offset(n), func(opened bool, fr int32) {
+	w.framed(FrameCase, "CASE", text, w.keyword(n, "CASE"), func(opened bool, fr int32) {
 		branch := 0
 
 		for _, c := range kids {
@@ -189,7 +189,7 @@ func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 					branch++
 				})
 			case *googlesql.ASTStatementList:
-				w.lane(opened, fr, branch, "ELSE", "", w.offset(c), func() { w.stmts(x) })
+				w.lane(opened, fr, branch, "ELSE", "", w.keywordBefore(n, c, "ELSE"), func() { w.stmts(x) })
 				branch++
 			}
 		}
@@ -218,8 +218,8 @@ func (w *walker) whileStmt(n *googlesql.ASTWhileStatement) {
 
 	text := w.condText(cond)
 
-	w.framed(FrameLoop, label, text, w.offset(n), func(bool, int32) {
-		w.condition(cond, "WHILE "+text, w.seq, w.offset(n))
+	w.framed(FrameLoop, label, text, w.keyword(n, label), func(bool, int32) {
+		w.condition(cond, "WHILE "+text, w.seq)
 
 		if body != nil {
 			w.stmts(body)
@@ -249,12 +249,12 @@ func (w *walker) repeatStmt(n *googlesql.ASTRepeatStatement) {
 
 	seq := w.seq
 
-	w.framed(FrameLoop, "REPEAT", text, w.offset(n), func(bool, int32) {
+	w.framed(FrameLoop, "REPEAT", text, w.keyword(n, "REPEAT"), func(bool, int32) {
 		if body != nil {
 			w.stmts(body)
 		}
 
-		w.condition(cond, "UNTIL "+text, seq, w.offset(n))
+		w.condition(cond, "UNTIL "+text, seq)
 	})
 }
 
@@ -278,11 +278,11 @@ func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
 		}
 	}
 
-	w.condition(query, "FOR "+variable+" IN", w.seq, w.offset(n))
+	w.condition(query, "FOR "+variable+" IN", w.seq)
 
 	text := variable + " IN (" + w.condText(query) + ")"
 
-	w.framed(FrameLoop, "FOR", cutText(text), w.offset(n), func(bool, int32) {
+	w.framed(FrameLoop, "FOR", cutText(text), w.keyword(n, "FOR"), func(bool, int32) {
 		if body != nil {
 			w.stmts(body)
 		}
@@ -316,7 +316,7 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 		return
 	}
 
-	w.framed(FrameException, "BEGIN", "", w.offset(n), func(opened bool, fr int32) {
+	w.framed(FrameException, "BEGIN", "", w.keyword(n, "BEGIN"), func(opened bool, fr int32) {
 		if body != nil {
 			w.lane(opened, fr, 0, "BEGIN", "", w.offset(body), func() { w.stmts(body) })
 		}
@@ -324,7 +324,12 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 		branch := 1
 
 		w.each(handlers, func(h node) {
-			w.lane(opened, fr, branch, "EXCEPTION", "", w.offset(h), func() {
+			off := w.offset(h)
+			if branch == 1 {
+				off = w.offset(handlers) // the EXCEPTION keyword
+			}
+
+			w.lane(opened, fr, branch, "EXCEPTION", "", off, func() {
 				for _, k := range w.kids(h) {
 					if isList(k) {
 						w.stmts(k)
