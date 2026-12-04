@@ -300,7 +300,8 @@ func (l *linker) draw(in, num int32, u *unit, lo *layout, keep int) {
 	}
 
 	if u.query {
-		r := l.add(Node{Kind: KindResult, Stmt: num, Parent: -1}, place{in: in, off: u.offset})
+		key := newHasher(byte(KindResult)).u64(l.nodes[box].Key).sum()
+		r := l.add(Node{Key: key, Kind: KindResult, Stmt: num, Parent: -1}, place{in: in, off: u.offset})
 		l.edge(out, r)
 		l.lastResult = r
 	}

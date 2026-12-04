@@ -415,7 +415,7 @@ func (l *linker) versions(g *Graph) {
 }
 
 // results names each result node: <Result> for the last query, <Result
-// N> for the others, and keys it by its box.
+// N> for the others. Its key, from its box, is set when it is drawn.
 func (l *linker) results(g *Graph) {
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
@@ -429,25 +429,7 @@ func (l *linker) results(g *Graph) {
 		}
 
 		n.Name = l.strs.id(name)
-		n.Key = newHasher(byte(KindResult)).u64(l.boxOf(g, i)).sum()
 	}
-}
-
-// boxOf is the key of the box that feeds result node i.
-func (l *linker) boxOf(g *Graph, i int) uint64 {
-	for s := i - 1; s >= 0; s-- {
-		for _, d := range g.Edges(s) {
-			if int(d) == i {
-				if p := g.Nodes[s].Parent; p >= 0 {
-					return g.Nodes[p].Key
-				}
-
-				return g.Nodes[s].Key
-			}
-		}
-	}
-
-	return 0
 }
 
 // positions turns every byte offset into an editor position.
