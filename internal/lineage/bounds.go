@@ -34,6 +34,9 @@ const (
 	// MaxDynamicDepth bounds EXECUTE IMMEDIATE literal parsing: literals
 	// inside a parsed literal stay unparsed.
 	MaxDynamicDepth = 1
+	// MaxLiterals bounds the EXECUTE IMMEDIATE literals parsed in one
+	// statement; the rest stay dynamic boxes.
+	MaxLiterals = 256
 	// MaxLabel is the display cut of Title, in characters.
 	MaxLabel = 80
 	// MaxCondition is the display cut of a condition in FrameTitle, in

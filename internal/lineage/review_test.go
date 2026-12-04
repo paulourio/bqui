@@ -2,6 +2,7 @@ package lineage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -347,6 +348,31 @@ func TestReviewResetDoesNotWait(t *testing.T) {
 
 	if g := mustBuild(t, &b, big); g.Notes.Parsed != 0 {
 		t.Fatalf("a build without Reset parsed %d, want 0", g.Notes.Parsed)
+	}
+}
+
+// M4: one statement parses at most MaxLiterals literals; the rest stay
+// dynamic boxes. A cancel stops between literal parses.
+func TestReviewLiteralBound(t *testing.T) {
+	block := func(n int) string {
+		return "BEGIN\n" + strings.Repeat("EXECUTE IMMEDIATE 'SELECT 1 FROM t';\n", n) + "END"
+	}
+
+	g := mustBuild(t, &Builder{}, docStmts(block(MaxLiterals)))
+	if g.Notes.Parsed != 1+MaxLiterals || g.Notes.Dynamic != 0 {
+		t.Fatalf("%d literals: %+v", MaxLiterals, g.Notes)
+	}
+
+	g = mustBuild(t, &Builder{}, docStmts(block(1000)))
+	if g.Notes.Parsed != 1+MaxLiterals || g.Notes.Dynamic != 1000-MaxLiterals || g.Notes.Cut != CutNone {
+		t.Fatalf("1,000 literals: %+v", g.Notes)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := parseCtx(ctx, block(3)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled literal parse: %v", err)
 	}
 }
 
