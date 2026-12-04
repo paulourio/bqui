@@ -62,6 +62,11 @@ type CellText struct {
 	// Buttons, if set, are icon buttons at the cell's trailing edge, on
 	// its first line (outline cells).
 	Buttons []CellButton
+	// Body shows long wrapped text (an SQL body) in a read-only text view
+	// sized by the outline, not in a text field AppKit measures
+	// (outline_body_darwin.go). It needs OutlineOptions.AutomaticRowHeights
+	// and a column other than the outline column; Buttons are ignored.
+	Body bool
 }
 
 // CellButton is an icon button beside a cell's text.
@@ -270,6 +275,11 @@ type Outline struct {
 	heightGen uint64
 	// heightPasses counts the row-height passes run (tests, slow-show log).
 	heightPasses int
+	// bodies are the outline's live body cells (outline_body_darwin.go),
+	// each removed when AppKit frees it; bodyDelegate is their text
+	// views' shared delegate.
+	bodies       map[objc.ID]*bodyCell
+	bodyDelegate objc.ID
 }
 
 const (
@@ -648,6 +658,7 @@ func (o *Outline) onColumnDidResize(notif objc.ID) {
 		}
 
 		o.noteColumnResized(col, userIndex)
+		o.resizeBodies(col)
 	}
 
 	if !o.opts.AutomaticRowHeights {
@@ -946,7 +957,12 @@ func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {
 		return objc.Nil
 	}
 
-	return textCell(ov, cs.CellText(item, colID), o.opts.AutomaticRowHeights, o.dataFamily)
+	c := cs.CellText(item, colID)
+	if c.Body && o.opts.AutomaticRowHeights {
+		return o.showBody(ov, col, c)
+	}
+
+	return textCell(ov, c, o.opts.AutomaticRowHeights, o.dataFamily)
 }
 
 // SetDataFamily draws the cells marked Data in a font family at the mono

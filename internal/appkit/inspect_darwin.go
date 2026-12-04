@@ -142,7 +142,7 @@ func OutlineRowGeometry(o *Outline, row int, colID string) RowCellGeom {
 
 	tf := objc.Msg(cv, "textField")
 	if tf == objc.Nil {
-		return RowCellGeom{}
+		return bodyRowGeometry(rv, cv)
 	}
 
 	textBounds := ViewBounds(tf)
@@ -169,6 +169,39 @@ func OutlineRowGeometry(o *Outline, row int, colID string) RowCellGeom {
 		MaxLines:       int(objc.Send[int64](tf, "maximumNumberOfLines")),
 		UsesSingleLine: objc.Send[bool](tf, "usesSingleLineMode"),
 		ToolTip:        cellToolTip(cv, tf),
+	}
+}
+
+// bodyRowGeometry is OutlineRowGeometry for a body cell cv in row view rv
+// (outline_body_darwin.go): its text view wraps without a line limit, in
+// the line break mode of its text's paragraph style.
+func bodyRowGeometry(rv, cv objc.ID) RowCellGeom {
+	text := CellAttributedString(cv)
+	if text == objc.Nil {
+		return RowCellGeom{}
+	}
+
+	tv := objc.Msg(objc.Msg(cv, "subviews"), "firstObject")
+	width := ViewBounds(tv).Size.Width
+
+	lineBreak := int(lineBreakByWordWrapping)
+	if objc.Send[uint64](text, "length") > 0 {
+		style := objc.Msg(text, "attribute:atIndex:effectiveRange:", objc.String("NSParagraphStyle"), uint64(0), objc.Nil)
+		if m := objc.Send[uint64](style, "lineBreakMode"); style != objc.Nil && m <= math.MaxInt {
+			lineBreak = int(m)
+		}
+	}
+
+	return RowCellGeom{
+		Found:          true,
+		RowBounds:      ViewBounds(rv),
+		CellFrame:      objc.Send[Rect](cv, "frame"),
+		TextFrame:      objc.Send[Rect](tv, "frame"),
+		Text:           objc.GoString(objc.Msg(text, "string")),
+		SingleLineSize: MeasureText(text, 0),
+		WrappedSize:    MeasureText(text, width),
+		LineBreakMode:  lineBreak,
+		ToolTip:        objc.GoString(objc.Msg(cv, "toolTip")),
 	}
 }
 
