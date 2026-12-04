@@ -110,7 +110,7 @@ func (p *Plan) graph() (*dag.Graph, error) {
 func (p *Plan) fill(l *Layout, d dag.Layout) {
 	l.Width, l.Height = d.Width, d.Height
 	drop := d.Stats.Dropped
-	l.Dropped = drop.Nodes + drop.Edges
+	l.Dropped = drop.Nodes + drop.Cut + drop.Edges
 
 	// Every node is shown (nothing is collapsed), and each layer's orders
 	// run from 0 without gaps.

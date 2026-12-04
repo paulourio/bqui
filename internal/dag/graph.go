@@ -53,7 +53,8 @@ type Edge struct{ From, To int32 }
 // Dropped counts what NewGraph cut or ignored.
 type Dropped struct {
 	Nodes  int // nodes past MaxNodes, with their members
-	Edges  int // edges past MaxEdges or touching a cut node
+	Cut    int // edges with an end among the nodes cut at MaxNodes
+	Edges  int // edges past MaxEdges
 	Deep   int // nodes moved up to depth MaxDepth
 	Loops  int // self-loops
 	Nested int // edges between a group and its own member
@@ -63,21 +64,26 @@ type Dropped struct {
 func (d Dropped) Any() bool { return d != Dropped{} }
 
 // String names each limit that cut input, such as
-// "3 nodes over the 2,000-node limit". Empty when nothing was cut.
+// "3 nodes over the 2,000-node limit, 2 edges to nodes past it". Empty
+// when nothing was cut.
 func (d Dropped) String() string {
 	var parts []string
 
-	add := func(n int, format string) {
-		if n > 0 {
-			parts = append(parts, fmt.Sprintf(format, n))
+	add := func(n int, one, many string) {
+		switch {
+		case n == 1:
+			parts = append(parts, "1 "+one)
+		case n > 1:
+			parts = append(parts, thousands(n)+" "+many)
 		}
 	}
 
-	add(d.Nodes, "%d nodes over the "+thousands(MaxNodes)+"-node limit")
-	add(d.Edges, "%d edges over the "+thousands(MaxEdges)+"-edge limit")
-	add(d.Deep, "%d nodes nested deeper than "+strconv.Itoa(MaxDepth)+" levels")
-	add(d.Loops, "%d self-loops")
-	add(d.Nested, "%d edges between a group and its own member")
+	add(d.Nodes, "node over the "+thousands(MaxNodes)+"-node limit", "nodes over the "+thousands(MaxNodes)+"-node limit")
+	add(d.Cut, "edge to nodes past it", "edges to nodes past it")
+	add(d.Edges, "edge over the "+thousands(MaxEdges)+"-edge limit", "edges over the "+thousands(MaxEdges)+"-edge limit")
+	add(d.Deep, "node nested deeper than "+strconv.Itoa(MaxDepth)+" levels", "nodes nested deeper than "+strconv.Itoa(MaxDepth)+" levels")
+	add(d.Loops, "self-loop", "self-loops")
+	add(d.Nested, "edge between a group and its own member", "edges between a group and their own members")
 
 	return strings.Join(parts, ", ")
 }
@@ -228,7 +234,7 @@ func (g *Graph) lift(edges []Edge) {
 	for i, e := range edges {
 		switch {
 		case e.From >= g.n || e.To >= g.n:
-			g.dropped.Edges++
+			g.dropped.Cut++
 
 			continue
 		case e.From == e.To:

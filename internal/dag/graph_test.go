@@ -54,10 +54,25 @@ func TestNewGraphDrops(t *testing.T) {
 		t.Errorf("routes %+v, want one 1→2 standing for edges 3 and 4", l.Routes)
 	}
 
-	all := Dropped{Nodes: 1, Edges: 2, Deep: 3, Loops: 4, Nested: 5}.String()
-	for _, want := range []string{"1 nodes over the 2,000-node limit", "2 edges over the 4,000-edge limit", "3 nodes nested deeper than 16", "4 self-loops", "5 edges between"} {
-		if !strings.Contains(all, want) {
-			t.Errorf("Dropped.String() = %q, missing %q", all, want)
+	cases := []struct {
+		d    Dropped
+		want string
+	}{
+		{
+			Dropped{Nodes: 1, Cut: 1, Edges: 1, Deep: 1, Loops: 1, Nested: 1},
+			"1 node over the 2,000-node limit, 1 edge to nodes past it, 1 edge over the 4,000-edge limit, " +
+				"1 node nested deeper than 16 levels, 1 self-loop, 1 edge between a group and its own member",
+		},
+		{
+			Dropped{Nodes: 2, Cut: 3, Edges: 1200, Deep: 4, Loops: 5, Nested: 6},
+			"2 nodes over the 2,000-node limit, 3 edges to nodes past it, 1,200 edges over the 4,000-edge limit, " +
+				"4 nodes nested deeper than 16 levels, 5 self-loops, 6 edges between a group and their own members",
+		},
+	}
+
+	for _, c := range cases {
+		if got := c.d.String(); got != c.want {
+			t.Errorf("Dropped%+v.String()\n got %q\nwant %q", c.d, got, c.want)
 		}
 	}
 
@@ -82,8 +97,14 @@ func TestMaxNodes(t *testing.T) {
 	over := flat(MaxNodes + 1)
 	g := mustGraph(t, over, []Edge{{0, MaxNodes}, {MaxNodes, 1}, {0, 1}})
 
-	if g.Len() != MaxNodes || g.Dropped() != (Dropped{Nodes: 1, Edges: 2}) {
+	if g.Len() != MaxNodes || g.Dropped() != (Dropped{Nodes: 1, Cut: 2}) {
 		t.Errorf("over: len %d dropped %+v", g.Len(), g.Dropped())
+	}
+
+	// Review finding 2: the edge limit was not reached, so the text must
+	// not name it.
+	if s, want := g.Dropped().String(), "1 node over the 2,000-node limit, 2 edges to nodes past it"; s != want {
+		t.Errorf("over: Dropped.String() = %q, want %q", s, want)
 	}
 
 	// Node MaxNodes-1 is a group whose only member is cut: it becomes a leaf.
