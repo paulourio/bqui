@@ -13,6 +13,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
+	"github.com/paulourio/bqui/internal/lineage"
 	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/plan"
 )
@@ -164,6 +165,38 @@ func TestLineageHiddenReleases(t *testing.T) {
 
 		if s.LineageRetained() {
 			t.Error("the hidden tab still holds a scene, a layout or a buffer")
+		}
+	})
+}
+
+// A banner click moves the editor, but not while the graph is stale.
+func TestLineageStaleBannerClick(t *testing.T) {
+	s := newReleaseShell(t)
+
+	onMain(t, func() { s.ShowBottomTab(TabLineage) })
+	applyLineage(t, s, append(slices.Clone(lineageTestSQL), "EXECUTE IMMEDIATE sql_var;"))
+
+	onMain(t, func() {
+		p := s.Lineage()
+
+		i := slices.IndexFunc(p.list, func(b lineageview.Banner) bool { return b.Pos != nil })
+		if i < 0 {
+			t.Fatalf("no banner with a position: %q", p.Banners())
+		}
+
+		p.bannerClicked(i)
+
+		if l, _ := s.Editor.LastGoTo(); l != 3 {
+			t.Fatalf("a banner click went to line %d, want the dynamic statement's 3", l)
+		}
+
+		s.Editor.GoTo(1, 1)
+		p.chrome(lineageview.Shown{Scene: p.Scene(), Stale: true, Since: time.Now()})
+		p.list = append(p.list, lineageview.Banner{Text: "dynamic", Pos: &lineage.Pos{Line: 3, Column: 1}})
+		p.bannerClicked(len(p.list) - 1)
+
+		if l, _ := s.Editor.LastGoTo(); l != 1 {
+			t.Errorf("a banner click on a stale graph moved the editor to line %d", l)
 		}
 	})
 }
