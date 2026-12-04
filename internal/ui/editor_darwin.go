@@ -32,6 +32,8 @@ const (
 	editorURL        = editorURLPrefix + "index.html"
 	statementTimeout = 5 * time.Second
 	maxConsoleLines  = 200
+	focusCancelGuard = 500 * time.Millisecond
+	focusNowWindow   = 2 * time.Second
 )
 
 // allowEditorNavigation restricts privileged editor and settings WKWebViews to
@@ -48,22 +50,6 @@ func allowEditorNavigation(n webkit.Navigation) bool {
 
 	return false
 }
-
-var (
-	editorFocusObservers sync.Map // observer objc.ID -> *EditorPane
-	editorFocusObsClass  = objc.LazyClass("BQUIEditorFocusObserver", "NSObject", nil, func() []objc.Method {
-		return []objc.Method{{
-			Sel: "observeValueForKeyPath:ofObject:change:context:",
-			Fn: func(self objc.ID, _ objc.SEL, _, obj, _ objc.ID, _ uintptr) {
-				if v, ok := editorFocusObservers.Load(self); ok {
-					if p, ok := v.(*EditorPane); ok {
-						p.onFirstResponderChanged(obj)
-					}
-				}
-			},
-		}}
-	})
-)
 
 // Change is an editor report after edits or cursor moves.
 type Change struct {
@@ -220,10 +206,12 @@ type EditorPane struct {
 
 	lastGoTo [2]int // the last GoTo's line and column (main thread; smoke checks)
 
-	focusWin    objc.ID
-	focusObs    objc.ID
-	focusActive bool
-	closed      bool
+	focusWin            objc.ID
+	focusActive         bool
+	focusNowAt          time.Time
+	focusCancelledUntil time.Time
+	cancelEvent         objc.ID
+	closed              bool
 
 	mu            sync.Mutex
 	uri           string
@@ -653,6 +641,7 @@ func (p *EditorPane) FixAll() {
 
 // Focus moves keyboard focus into Monaco.
 func (p *EditorPane) Focus() {
+	p.focusCancelledUntil = time.Time{}
 	p.focusActive = true
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("focus", nil)
@@ -674,8 +663,9 @@ func (p *EditorPane) CancelFocus() {
 	}
 }
 
-// WatchFocus observes win's firstResponder so moving native focus away from
-// p.Web.View immediately cancels any in-flight Monaco focus handshake.
+// WatchFocus hooks win's makeFirstResponder: so moving native focus away from
+// p.Web.View immediately cancels any in-flight Monaco focus handshake and
+// rejects stale asynchronous WebKit IPC focus steals.
 func (p *EditorPane) WatchFocus(win objc.ID) {
 	if win == objc.Nil || p.focusWin == win {
 		return
@@ -683,22 +673,50 @@ func (p *EditorPane) WatchFocus(win objc.ID) {
 
 	p.unwatchFocus()
 
-	obs := objc.Msg(objc.Msg(editorFocusObsClass(), "alloc"), "init")
-	editorFocusObservers.Store(obs, p)
-	objc.Msg(win, "addObserver:forKeyPath:options:context:", obs, objc.String("firstResponder"), uint64(0), objc.Word(0))
-	p.focusWin, p.focusObs = win, obs
+	p.focusWin = win
 	p.focusActive = p.hasViewFirstResponder(win)
+	appkit.SetFirstResponderHook(win, p.allowFirstResponder, func() {
+		p.onFirstResponderChanged(win)
+	})
 }
 
 func (p *EditorPane) unwatchFocus() {
-	if p.focusWin == objc.Nil || p.focusObs == objc.Nil {
+	if p.focusWin == objc.Nil {
 		return
 	}
 
-	objc.Msg(p.focusWin, "removeObserver:forKeyPath:", p.focusObs, objc.String("firstResponder"))
-	editorFocusObservers.Delete(p.focusObs)
-	objc.Release(p.focusObs)
-	p.focusWin, p.focusObs = objc.Nil, objc.Nil
+	appkit.SetFirstResponderHook(p.focusWin, nil, nil)
+	p.focusWin = objc.Nil
+}
+
+func (p *EditorPane) isViewOrDescendant(v objc.ID) bool {
+	if v == objc.Nil || p.Web == nil || p.Web.View == objc.Nil {
+		return false
+	}
+
+	return objc.Send[bool](v, "isKindOfClass:", objc.Cls("NSView")) &&
+		objc.Send[bool](v, "isDescendantOf:", p.Web.View)
+}
+
+func (p *EditorPane) allowFirstResponder(responder objc.ID) bool {
+	if p.closed || p.focusCancelledUntil.IsZero() || !time.Now().Before(p.focusCancelledUntil) {
+		return true
+	}
+
+	if !p.isViewOrDescendant(responder) {
+		return true
+	}
+
+	if ev := objc.Msg(appkit.SharedApplication(), "currentEvent"); ev != objc.Nil && ev != p.cancelEvent {
+		switch objc.Send[uint64](ev, "type") {
+		case appkit.EventLeftMouseDown, appkit.EventRightMouseDown, appkit.EventOtherMouseDown, appkit.EventKeyDown:
+			p.focusCancelledUntil = time.Time{}
+
+			return true
+		}
+	}
+
+	return false
 }
 
 func (p *EditorPane) onFirstResponderChanged(win objc.ID) {
@@ -715,18 +733,20 @@ func (p *EditorPane) onFirstResponderChanged(win objc.ID) {
 	if p.focusActive {
 		p.focusActive = false
 		p.CancelFocus()
+
+		if !p.focusNowAt.IsZero() && time.Since(p.focusNowAt) < focusNowWindow {
+			p.focusCancelledUntil = time.Now().Add(focusCancelGuard)
+			p.cancelEvent = objc.Msg(appkit.SharedApplication(), "currentEvent")
+		}
 	}
 }
 
 func (p *EditorPane) hasViewFirstResponder(win objc.ID) bool {
-	if win == objc.Nil || p.Web == nil || p.Web.View == objc.Nil {
+	if win == objc.Nil {
 		return false
 	}
 
-	fr := objc.Msg(win, "firstResponder")
-
-	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
-		objc.Send[bool](fr, "isDescendantOf:", p.Web.View)
+	return p.isViewOrDescendant(objc.Msg(win, "firstResponder"))
 }
 
 // onWantFocus answers the page's request to focus Monaco for the app
@@ -750,6 +770,7 @@ func (p *EditorPane) onWantFocus(params json.RawMessage) {
 	}
 
 	p.focusActive = true
+	p.focusNowAt = time.Now()
 	_ = p.Bridge.SendApp("focusNow", map[string]int{"seq": r.Seq})
 }
 
@@ -773,6 +794,7 @@ func (p *EditorPane) HasFirstResponder() bool {
 // and focuses the editor.
 func (p *EditorPane) GoTo(line, column int) {
 	p.lastGoTo = [2]int{line, column}
+	p.focusCancelledUntil = time.Time{}
 	p.focusActive = true
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("reveal", map[string]int{"line": line, "column": column})
