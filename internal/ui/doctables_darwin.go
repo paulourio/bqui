@@ -9,6 +9,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/lineageview"
 )
 
 // Table group item IDs: fixed, above the per-path workbook and query IDs
@@ -60,6 +61,13 @@ func (p *WorkbooksPane) initTables() {
 	p.tables.keyIDs = map[string]uint64{}
 	p.tables.loader = app.NewDocTablesLoader(
 		func(ctx context.Context, uri string) (app.DocTablesReply, error) {
+			// The lineage request as the fetch starts: if the editor moves
+			// to another document meanwhile, RunFor builds nothing.
+			var req *lineageview.Request
+			if l := p.s.lineage; l != nil {
+				req = l.pipe.Request()
+			}
+
 			tables, err := p.s.Editor.Bridge.DocumentTables(ctx, uri, nil)
 			if err != nil {
 				return app.DocTablesReply{}, err
@@ -70,7 +78,17 @@ func (p *WorkbooksPane) initTables() {
 				return app.DocTablesReply{}, err
 			}
 
-			return app.DocTablesReply{Tables: tables, Temps: p.tables.temps.Temps(stmts)}, nil
+			reply := app.DocTablesReply{Tables: tables, Temps: p.tables.temps.Temps(stmts)}
+
+			// Lineage builds here only while its tab shows (Run is a no-op
+			// otherwise); its errors never fail the tables.
+			if l := p.s.lineage; l != nil {
+				if res := l.pipe.RunFor(ctx, req, stmts); res != nil {
+					p.s.main(func() { l.apply(res) })
+				}
+			}
+
+			return reply, nil
 		},
 		p.s.main, p.tablesChanged, app.DocTablesLoaderOptions{})
 	p.tables.groups = tableGroups(p.tables.view, "")
@@ -530,6 +548,10 @@ func (s *Shell) onDiagnostics(uri string) {
 func (s *Shell) followDocument() {
 	if s.Workbooks != nil {
 		s.Workbooks.tables.loader.SetDocument(s.docPath)
+	}
+
+	if s.lineage != nil {
+		s.lineage.follow(s.Workspace.DocKey())
 	}
 }
 

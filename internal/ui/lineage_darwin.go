@@ -1,0 +1,364 @@
+//go:build darwin
+
+package ui
+
+import (
+	"slices"
+
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/dag"
+	"github.com/paulourio/bqui/internal/lineageview"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/plan"
+)
+
+// Lineage canvas zoom bounds (docs/lineage.md, Interaction).
+const (
+	lineageMinZoom = 0.2
+	lineageMaxZoom = 2.0
+)
+
+// LineagePane draws one lineage surface: the Lineage tab, or the lineage
+// window. It shows what its lineageCtl applies, and sends clicks and
+// menu commands back to it.
+type LineagePane struct {
+	View   objc.ID
+	Canvas objc.ID
+	Scroll objc.ID
+	// Copy copies the whole graph as an image; shown with a graph.
+	Copy objc.ID
+	// Window opens the lineage window (the tab only; Nil in the window).
+	Window objc.ID
+
+	ctl      *lineageCtl
+	inWindow bool
+	note     objc.ID
+	banners  [lineageview.MaxBanners]objc.ID
+	list     []lineageview.Banner
+	minimap  *graphMinimap
+
+	scene *lineageview.Scene
+	lay   *dag.Layout
+	shown lineageview.Shown
+
+	paint    lineageview.Paint
+	pts      []dag.Point
+	apts     []appkit.Point // pts converted for drawing
+	cteCount []int32        // CTECounts of cteScene
+	tip      string         // the canvas's tooltip
+	cteScene *lineageview.Scene
+	overview lineageview.Paint // the minimap's lists
+	drawAll  bool              // CopyImage: draw everything, not only the visible part
+}
+
+func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
+	p := &LineagePane{ctl: c, inWindow: inWindow}
+	p.Canvas = appkit.NewCanvas(p)
+	p.Scroll = appkit.MagnifyingScroll(p.Canvas, lineageMinZoom, lineageMaxZoom)
+	p.note = appkit.SecondaryLabel(lineageview.Note(lineageview.Shown{}))
+
+	p.View = appkit.NewView()
+	appkit.AddFilling(p.View, p.Scroll, 0)
+	appkit.AddCenteredWrapping(p.View, p.note, 16)
+	p.minimap = newGraphMinimap(p, p.View, p.Scroll, c.s.main, "lineage-minimap")
+
+	views := make([]objc.ID, 0, len(p.banners))
+
+	for i := range p.banners {
+		p.banners[i] = appkit.LinkButton(func() { p.bannerClicked(i) })
+		appkit.UseAutoLayout(p.banners[i])
+		appkit.SetHidden(p.banners[i], true)
+		views = append(views, p.banners[i])
+	}
+
+	stack := appkit.VStack(2, 0, views...)
+	appkit.UseAutoLayout(stack)
+	objc.Msg(p.View, "addSubview:", stack)
+
+	p.Copy = appkit.IconButton(copyIcon, lineageCopyTip, p.CopyImage)
+	objc.Msg(p.View, "addSubview:", p.Copy)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(stack, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), graphCopyInset),
+		appkit.Equal(appkit.Anchor(stack, "leadingAnchor"), appkit.Anchor(p.View, "leadingAnchor"), minimapInset),
+		appkit.Equal(appkit.Anchor(p.Copy, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), graphCopyInset),
+		appkit.Equal(appkit.Anchor(p.Copy, "trailingAnchor"), appkit.Anchor(p.View, "trailingAnchor"), -minimapInset),
+	)
+	appkit.SetHidden(p.Copy, true)
+
+	if !inWindow {
+		p.Window = appkit.IconButton(lineageWindowIcon, lineageWindowTip, c.openWindow)
+		objc.Msg(p.View, "addSubview:", p.Window)
+		appkit.Activate(
+			appkit.Equal(appkit.Anchor(p.Window, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), graphCopyInset),
+			appkit.Equal(appkit.Anchor(p.Window, "trailingAnchor"), appkit.Anchor(p.Copy, "leadingAnchor"), -6),
+		)
+	}
+
+	return p
+}
+
+// The tab's button that opens the lineage window.
+var lineageWindowIcon = appkit.Icon{Symbol: "macwindow.on.rectangle"}
+
+const lineageWindowTip = "Open Lineage in a Window"
+
+// Copy Image's tooltip and the image's name in messages.
+const (
+	lineageCopyTip  = "Copy Lineage as Image"
+	lineageCopyWhat = "lineage graph"
+)
+
+// show puts a new scene and its layout on the canvas, keeping the view's
+// anchor at its offset and its magnification.
+func (p *LineagePane) show(sc *lineageview.Scene, lay *dag.Layout, v *lineageview.View) {
+	p.capture(v)
+	p.scene, p.lay = sc, nil // captured: setLayout must not capture again with the old layout
+	p.setLayout(lay, v)
+}
+
+// setLayout lays the canvas out for lay (same scene), keeping the
+// anchor where it was on screen.
+func (p *LineagePane) setLayout(lay *dag.Layout, v *lineageview.View) {
+	if p.lay != nil && p.scene != nil {
+		p.capture(v)
+	}
+
+	p.lay = lay
+	appkit.SetFrameSize(p.Canvas, lay.Width, lay.Height)
+
+	if v.Mag > 0 && objc.Send[float64](p.Scroll, "magnification") != v.Mag {
+		objc.Msg(p.Scroll, "setMagnification:", v.Mag)
+	}
+
+	clip := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "bounds").Size
+	at := lineageview.Restore(p.scene, lay, v, clip.Width, clip.Height)
+	appkit.ScrollDocumentTo(p.Scroll, appkit.Point{X: at.X, Y: at.Y})
+
+	appkit.SetNeedsDisplay(p.Canvas)
+	p.minimap.update()
+}
+
+// capture records the element at the visible area's top-left, and the
+// magnification, in v, so the next layout keeps them.
+func (p *LineagePane) capture(v *lineageview.View) {
+	if p.scene == nil || p.lay == nil {
+		return
+	}
+
+	r := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+	v.Anchor, v.AnchorUp, v.AnchorOff = lineageview.Capture(p.scene, p.lay,
+		dag.Rect{X: r.Origin.X, Y: r.Origin.Y, W: r.Size.Width, H: r.Size.Height})
+	v.Mag = objc.Send[float64](p.Scroll, "magnification")
+}
+
+// chrome shows what goes around the graph: the grey of a stale graph,
+// the banners, the note in place of an empty graph, the copy button.
+func (p *LineagePane) chrome(sh lineageview.Shown) {
+	p.shown = sh
+
+	alpha := 1.0
+	if sh.Stale {
+		alpha = lineageStaleAlpha
+	}
+
+	appkit.SetAlpha(p.Canvas, alpha)
+
+	note := lineageview.Note(sh)
+	if p.scene == nil && note == "" {
+		note = lineageview.Note(lineageview.Shown{})
+	}
+
+	objc.Msg(p.note, "setStringValue:", objc.String(note))
+	appkit.SetHidden(p.note, note == "")
+	appkit.SetHidden(p.Copy, p.lay == nil || note != "")
+
+	p.list = lineageview.Banners(sh)
+	for i, b := range p.banners {
+		if i < len(p.list) {
+			appkit.SetLinkTitle(b, p.list[i].Text)
+		}
+
+		appkit.SetHidden(b, i >= len(p.list))
+	}
+
+	appkit.SetNeedsDisplay(p.Canvas)
+}
+
+// lineageStaleAlpha is the opacity of a stale graph.
+const lineageStaleAlpha = 0.45
+
+// clear empties the canvas (the document changed, or nothing is shown).
+func (p *LineagePane) clear() {
+	p.scene, p.lay = nil, nil
+	// Every reference to a scene or a layout goes, so a hidden or
+	// switched-off pane keeps no graph alive.
+	p.cteScene, p.cteCount = nil, nil
+	p.paint, p.overview, p.pts, p.apts = lineageview.Paint{}, lineageview.Paint{}, nil, nil
+	appkit.SetFrameSize(p.Canvas, 1, 1)
+	p.chrome(lineageview.Shown{})
+	p.minimap.update()
+}
+
+// bannerClicked moves the editor to banner i's position, if it has one
+// and the graph is not stale.
+func (p *LineagePane) bannerClicked(i int) {
+	// A grey graph's positions may be out of date, as for node clicks.
+	if p.shown.Stale {
+		return
+	}
+
+	if i < len(p.list) && p.list[i].Pos != nil {
+		p.ctl.s.Editor.GoTo(int(p.list[i].Pos.Line), int(p.list[i].Pos.Column))
+	}
+}
+
+// MouseDown implements appkit.CanvasHandler (a click without a count).
+func (p *LineagePane) MouseDown(at appkit.Point) { p.MouseDownClicks(at, 1) }
+
+// MouseDownClicks implements appkit.CanvasClickHandler: the ▸ or a
+// double click toggles a box; any other click on an element selects it
+// and moves the editor to its source (not while the graph is stale).
+func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
+	if p.scene == nil || p.lay == nil {
+		return
+	}
+
+	m := p.ctl.metrics
+	act := lineageview.Click(p.scene, p.lay, dag.Point{X: at.X, Y: at.Y}, clicks, p.shown.Stale, lineageview.GeomAt(m.Scale), m)
+
+	if act.Elem >= 0 {
+		p.views().Get(p.ctl.doc).Selected = p.scene.Key(act.Elem)
+		appkit.SetNeedsDisplay(p.Canvas)
+	}
+
+	switch act.Kind {
+	case lineageview.ActToggle:
+		p.ctl.toggle(p, act.Key)
+	case lineageview.ActGoTo:
+		p.ctl.s.Editor.GoTo(int(act.Pos.Line), int(act.Pos.Column))
+	case lineageview.ActNone:
+	}
+}
+
+// CopyImage copies the whole graph to the pasteboard as an image over
+// the pane's background. Main thread.
+func (p *LineagePane) CopyImage() {
+	if p.lay == nil {
+		return
+	}
+
+	size := appkit.Size{Width: p.lay.Width, Height: p.lay.Height}
+	bg := objc.Msg(p.Scroll, "backgroundColor")
+
+	if bg == objc.Nil || !objc.Send[bool](p.Scroll, "drawsBackground") {
+		bg = appkit.SystemColor("windowBackgroundColor")
+	}
+
+	copyImage(p.ctl.s.main, p.ctl.s.notify, lineageCopyWhat, p.Canvas, size, func() {
+		p.drawAll = true
+		defer func() { p.drawAll = false }()
+
+		r := appkit.Rect{Size: size}
+		appkit.FillRect(r, bg)
+		p.Draw(r)
+	})
+}
+
+// RescaleUI implements appkit.UIRescaler: the fonts are measured again
+// and the graph laid out again at the new interface size.
+func (p *LineagePane) RescaleUI(float64) {
+	if p.ctl.metrics.Scale != appkit.UISize(1) {
+		p.ctl.rescale()
+	}
+}
+
+// docSize implements minimapSource.
+func (p *LineagePane) docSize() (w, h float64, ok bool) {
+	if p.lay == nil {
+		return 0, 0, false
+	}
+
+	return p.lay.Width, p.lay.Height, true
+}
+
+// drawOverview implements minimapSource: routes as lines, groups as
+// outlines, leaves filled.
+func (p *LineagePane) drawOverview(geo plan.Minimap) {
+	edge := appkit.SystemColor("tertiaryLabelColor")
+	for _, r := range p.lay.Routes {
+		if !r.Back {
+			appkit.StrokeLine(appkit.Point(geo.ToMap(plan.Point(r.A))), appkit.Point(geo.ToMap(plan.Point(r.B))), 0.5, edge, nil)
+		}
+	}
+
+	frame, fill := appkit.SystemColor("separatorColor"), appkit.SystemColor("secondaryLabelColor")
+	all := dag.Rect{W: p.lay.Width, H: p.lay.Height}
+
+	p.overview.Groups = p.lay.GroupsIn(all, p.overview.Groups[:0])
+	for _, i := range p.overview.Groups {
+		appkit.StrokeRoundedRect(mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i]))), 1.5, 0.5, frame)
+	}
+
+	p.overview.Leaves = p.lay.NodesIn(all, p.overview.Leaves[:0])
+	for _, i := range p.overview.Leaves {
+		appkit.FillRoundedRect(mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i]))), 1.5, fill)
+	}
+}
+
+// isCollapsed reports whether group i draws as one node: it is not
+// among the expanded groups at its own rectangle.
+func (p *LineagePane) isCollapsed(i int32) bool {
+	return !slices.Contains(p.lay.GroupsIn(p.lay.Rects[i], nil), i)
+}
+
+// --- Accessors for smoke and VM tests ---------------------------------------
+
+// Scene is the scene on the canvas, nil for none (smoke checks).
+func (p *LineagePane) Scene() *lineageview.Scene { return p.scene }
+
+// Layout is the canvas's layout, nil for none (smoke checks).
+func (p *LineagePane) Layout() *dag.Layout { return p.lay }
+
+// retains reports whether the pane still holds a scene, a layout or a
+// buffer built from them.
+func (p *LineagePane) retains() bool {
+	return p.scene != nil || p.lay != nil || p.cteScene != nil || p.cteCount != nil || p.shown.Scene != nil ||
+		p.paint.Groups != nil || p.paint.Leaves != nil || p.paint.Routes != nil || p.paint.Back != nil ||
+		p.overview.Groups != nil || p.overview.Leaves != nil || p.pts != nil || p.apts != nil
+}
+
+// Note is the note shown in place of the graph, "" when hidden (smoke
+// checks).
+func (p *LineagePane) Note() string {
+	if objc.Send[bool](p.note, "isHidden") {
+		return ""
+	}
+
+	return appkit.StringValue(p.note)
+}
+
+// Banners are the banners shown, in order (smoke checks).
+func (p *LineagePane) Banners() []string {
+	var out []string
+
+	for i, b := range p.banners {
+		if !objc.Send[bool](b, "isHidden") && i < len(p.list) {
+			out = append(out, p.list[i].Text)
+		}
+	}
+
+	return out
+}
+
+// Alpha is the canvas opacity: 0.45 while the graph is stale (smoke
+// checks).
+func (p *LineagePane) Alpha() float64 { return appkit.Alpha(p.Canvas) }
+
+// MinimapShown reports whether the overview is on screen (smoke checks).
+func (p *LineagePane) MinimapShown() bool { return !objc.Send[bool](p.minimap.View, "isHidden") }
+
+// Click clicks the canvas at a layout point, with a click count (smoke
+// checks).
+func (p *LineagePane) Click(at dag.Point, clicks int) {
+	p.MouseDownClicks(appkit.Point{X: at.X, Y: at.Y}, clicks)
+}

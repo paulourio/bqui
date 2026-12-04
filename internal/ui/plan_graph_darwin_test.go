@@ -11,6 +11,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/theme"
@@ -232,6 +233,48 @@ func TestGraphNewPlanFreshInks(t *testing.T) {
 
 		if after != want || after == before {
 			t.Errorf("stage 0 after the new plan: fill %v, want %v (the old plan's was %v)", after, want, before)
+		}
+	})
+}
+
+// bigPlan is a job plan of n chained stages.
+func bigPlan(t *testing.T, n int) *plan.Plan {
+	t.Helper()
+
+	stages := make([]*bigquery.ExplainQueryStage, n)
+	for i := range stages {
+		stages[i] = &bigquery.ExplainQueryStage{Id: int64(i), Name: "S"}
+		if i > 0 {
+			stages[i].InputStages = []int64{int64(i - 1)}
+		}
+	}
+
+	pl := plan.FromJob(&bigquery.Job{Statistics: &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{QueryPlan: stages}}})
+	if pl == nil {
+		t.Fatal("no plan")
+	}
+
+	return pl
+}
+
+// Past the layout's node cap the graph says how many stages it shows;
+// at the cap (the control) it says nothing.
+func TestGraphDropNote(t *testing.T) {
+	over, at := bigPlan(t, dag.MaxNodes+1), bigPlan(t, dag.MaxNodes)
+
+	onMain(t, func() {
+		g := newGraphPane(nil, nil, nil)
+
+		g.SetPlan(over)
+
+		if got, want := g.DropNote(), "Showing 2,000 of 2,001 stages"; got != want || g.Nodes() != dag.MaxNodes {
+			t.Errorf("over the cap: note %q, %d nodes; want %q, %d", got, g.Nodes(), want, dag.MaxNodes)
+		}
+
+		g.SetPlan(at)
+
+		if got := g.DropNote(); got != "" || g.Nodes() != dag.MaxNodes {
+			t.Errorf("at the cap: note %q, %d nodes", got, g.Nodes())
 		}
 	})
 }

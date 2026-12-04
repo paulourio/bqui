@@ -40,7 +40,7 @@ func jobReclickFlow(s *ui.Shell) jobReclickResult {
 
 	onMain(func() {
 		focus = objc.Msg(s.Window, "firstResponder")
-		tab, scope = s.Tabs().Selected(), s.History.Scope()
+		tab, scope = s.SelectedTab(), s.History.Scope()
 		s.SelectTab(ui.TabHistory)
 	})
 

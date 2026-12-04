@@ -331,7 +331,9 @@ func checkStatusBar(s *ui.Shell) []string {
 	m := appkit.ViewFrameIn(msg, objc.Nil)
 	trail := appkit.ViewFrameIn(s.Bar.TrailingView(), objc.Nil)
 
-	if one := appkit.MeasureText(msg, 0).Height; m.Size.Height > one+2.5 {
+	// An empty message cannot wrap, and MeasureText gives it a smaller
+	// height than one line of text: only a message with text is checked.
+	if one := appkit.MeasureText(msg, 0).Height; appkit.StringValue(msg) != "" && m.Size.Height > one+2.5 {
 		errs = append(errs, fmt.Sprintf("message height %.1f > one line %.1f", m.Size.Height, one))
 	}
 

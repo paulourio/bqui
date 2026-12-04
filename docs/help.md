@@ -11,7 +11,8 @@ bqui is a BigQuery client for the Mac. Browse projects, datasets and tables in t
 
 - **Sidebar:** the Explorer lists projects and their objects; Workbooks lists your saved queries. View > Sidebar switches between them.
 - **Editor:** Query > Run runs the whole script, the selection, or the statement at the cursor. The status bar shows the dry-run cost estimate before you run. It turns orange with ⚠ when an edit makes the scan more than ten times larger, as in "1.00 GiB → 340.00 GiB ⚠", or reads a table that requires a partition filter without one. Sizes under 10 MiB, BigQuery's minimum per table, count as 10 MiB. Running the query accepts the larger size.
-- **Bottom pane:** Results, JSON, Chart, Execution Details, Execution Graph, Job Info and History. View > Bottom Pane switches tabs.
+- **Bottom pane:** Results, JSON, Chart, Lineage, Exec Details (the execution details), Exec Graph (the execution graph), Job Info and History. View > Bottom Pane switches tabs.
+- **Lineage:** the tables, statements and CTEs of the open query, drawn from its SQL without running it. A click on a node moves the editor to its SQL, and a double click or the ▸ expands a statement into its CTEs. The window button at the tab's top-right opens the same graph in a window that follows the editor window. While the SQL does not parse, the graph keeps its last version and turns grey after 2 s. The feature is experimental: `[ui.lineage] enabled = false` in the user settings file removes it.
 - **Inspector:** the schema, details and a free preview of the table the explorer or the editor points at.
 - **Settings:** bqui > Settings opens the Settings window. Its Library and Workbook tabs edit the settings of the open query's library and workbook.
 

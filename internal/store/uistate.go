@@ -40,6 +40,9 @@ type UIState struct {
 	EditorZoom  int `json:"editorZoom,omitempty"`
 	ResultsZoom int `json:"resultsZoom,omitempty"`
 	PreviewZoom int `json:"previewZoom,omitempty"`
+	// LineageLayout is the lineage graph's direction, "left-to-right"
+	// or "top-to-bottom" (lineageview.DirName); empty is left to right.
+	LineageLayout string `json:"lineageLayout,omitempty"`
 }
 
 // ObjectKey names a BigQuery object by kind and path.

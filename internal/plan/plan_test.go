@@ -16,7 +16,7 @@ var jobFixture []byte
 
 // testdata/job.json is a real 13-stage plan (public shakespeare data),
 // with identities scrubbed.
-func fixture(t *testing.T) *Plan {
+func fixture(t testing.TB) *Plan {
 	t.Helper()
 
 	var j bigquery.Job

@@ -29,7 +29,7 @@ func TestQueryInSlot(t *testing.T) {
 }
 
 func TestQuerySlotCommandsAreBound(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(Tabs{Lineage: true})
 
 	for n := 1; n <= QuerySlots; n++ {
 		cmd := QuerySlotCommand(n)
@@ -42,7 +42,7 @@ func TestQuerySlotCommandsAreBound(t *testing.T) {
 
 		found := false
 
-		for _, d := range defaultKeys {
+		for _, d := range defaultsFor(Tabs{Lineage: true}) {
 			found = found || (d.cmd == cmd && d.key == key)
 		}
 

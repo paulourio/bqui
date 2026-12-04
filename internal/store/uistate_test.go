@@ -37,6 +37,7 @@ func testWindow(id string) WindowLayout {
 			CollapsedTableGroups: []string{"reference"},
 			Results:              &ResultsRef{Project: "p", Location: "US", JobID: "job_1"},
 			EditorZoom:           2, ResultsZoom: -3, PreviewZoom: 5,
+			LineageLayout: "top-to-bottom",
 		},
 	}
 }
@@ -103,6 +104,21 @@ func TestLayoutRoundTripAndReset(t *testing.T) {
 
 	if v, _ := db2.ViewState(ctx, ViewKey{"w2", "f1"}); v != "" {
 		t.Errorf("view state after reset = %q", v)
+	}
+}
+
+// The lineage direction is saved only when it is not the default.
+func TestLineageLayoutOmitted(t *testing.T) {
+	w := testWindow("w")
+	w.UI.LineageLayout = ""
+
+	enc, err := EncodeLayout(Layout{Version: LayoutVersion, Key: "w", Windows: []WindowLayout{w}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(enc), "lineageLayout") {
+		t.Errorf("an empty direction is saved: %s", enc)
 	}
 }
 

@@ -390,6 +390,7 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 	pr.phase("editor", func(ph *phaseRun) ([]time.Duration, string) { return pr.editorPhase(s, ph, pid) })
 	pr.phase("editor-typical", func(ph *phaseRun) ([]time.Duration, string) { return typicalPhase(s, ph) })
+	pr.phase("lineage", func(ph *phaseRun) ([]time.Duration, string) { return lineagePhase(s, ph) })
 	pr.phase("editor-burst", func(ph *phaseRun) ([]time.Duration, string) { return burstPhase(s, ph) })
 	pr.phase("editor-corpus", func(ph *phaseRun) ([]time.Duration, string) { return corpusPhase(s, ph) })
 	pr.windowPhases(s, os.Getpid())

@@ -49,7 +49,7 @@ func TestRunStatusInStatusBar(t *testing.T) {
 		s.SelectTab(TabHistory)
 		s.Bar.RunClicked()
 
-		if got := s.tabs.Selected(); got != TabResults {
+		if got := s.SelectedTab(); got != TabResults {
 			t.Errorf("a click on the run status left tab %d, want Results", got)
 		}
 	})

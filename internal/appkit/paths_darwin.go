@@ -46,6 +46,13 @@ func stroke(path objc.ID, width float64, color objc.ID, dash []float64) {
 	objc.Msg(path, "stroke")
 }
 
+// StrokeRoundedRectDash outlines a rounded rectangle with the on/off
+// pattern dash in points (solid when empty).
+func StrokeRoundedRectDash(r Rect, radius, width float64, color objc.ID, dash []float64) {
+	path := objc.Msg(objc.Cls("NSBezierPath"), "bezierPathWithRoundedRect:xRadius:yRadius:", r, radius, radius)
+	stroke(path, width, color, dash)
+}
+
 // FillRect fills r.
 func FillRect(r Rect, color objc.ID) {
 	objc.Msg(color, "setFill")

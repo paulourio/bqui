@@ -32,6 +32,12 @@ var (
 					return
 				}
 
+				if c, ok := h.(CanvasClickHandler); ok {
+					c.MouseDownClicks(eventPoint(self, event), int(objc.Send[int64](event, "clickCount")))
+
+					return
+				}
+
 				h.MouseDown(eventPoint(self, event))
 			}},
 			{Sel: "mouseDragged:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
@@ -125,6 +131,13 @@ func CanvasMenu(c objc.ID, p Point) objc.ID {
 // CanvasDragHandler is a CanvasHandler that also follows mouse drags.
 type CanvasDragHandler interface {
 	MouseDragged(p Point)
+}
+
+// CanvasClickHandler is a CanvasHandler that also hears how many
+// clicks a mouse-down ends: 2 for a double click. It gets
+// MouseDownClicks in place of MouseDown.
+type CanvasClickHandler interface {
+	MouseDownClicks(p Point, clicks int)
 }
 
 // eventPoint is a mouse event's location in view's coordinates.
