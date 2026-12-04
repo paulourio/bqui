@@ -146,6 +146,28 @@ cancelled after 10 seconds. LIMIT does not reduce what a view's query
 reads, so the Preview tab first shows a dry-run estimate of the scan,
 which costs nothing.
 
+## `[ui.lineage]`
+
+<!-- generated: ui.lineage -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `enabled` | `true` or `false` | `true` | Show the Lineage tab and window, drawn from the query's SQL alone. Experimental: false removes them and parses nothing for them. |
+<!-- end generated -->
+
+```toml
+[ui.lineage]
+enabled = true
+```
+
+The Lineage tab, right after Chart, draws the open query's tables,
+statements and CTEs from its SQL alone, and its button opens the same
+graph in a window. The feature is experimental. With `enabled = false`,
+bqui shows no Lineage tab, menu item or window, and it parses nothing
+to draw them. Saving the file applies the switch at once: turning it off
+closes the lineage windows and forgets the graphs and their view states.
+The ⌃⌘ keys of the bottom tabs follow the tabs' positions, so with the
+switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
+
 ## `[ui.labels]`
 
 <!-- generated: ui.labels -->
