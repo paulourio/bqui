@@ -13,11 +13,13 @@ type cullIndex struct {
 	starts []float64 // layer-axis start of each entry of leaves
 	span   float64   // largest layer-axis extent among leaves
 	groups []int32   // shown expanded groups, outer first (depth, then index)
+	depth  []uint8   // the graph's nesting depth of each node, shared
 }
 
 // buildCull indexes the shown nodes of a finished layout.
 func (p *placer) buildCull() {
 	idx := &p.out.cull
+	idx.depth = p.g.depth
 
 	for i := range p.g.n {
 		switch {
@@ -82,7 +84,9 @@ func (l *Layout) NodesIn(r Rect, dst []int32) []int32 {
 func (l *Layout) leafRange(r Rect) (from, end int) {
 	idx := &l.cull
 	lo, hi := l.layerSpan(r)
-	from = sort.SearchFloat64s(idx.starts, lo-idx.span)
+	// starts[k]+span, not lo-span: the same sum meets() compares, so a
+	// point on a leaf's far edge is not lost to rounding.
+	from = sort.Search(len(idx.starts), func(k int) bool { return idx.starts[k]+idx.span >= lo })
 	end = sort.Search(len(idx.starts), func(k int) bool { return idx.starts[k] > hi })
 
 	return max(from, 0), max(end, from)
@@ -115,21 +119,46 @@ func (l *Layout) RoutesIn(r Rect, dst []int32) []int32 {
 	return dst
 }
 
-// Hit returns the deepest visible node containing p, or -1.
+// Hit returns the innermost visible element containing p, edges
+// included: a leaf or a collapsed group, else the deepest expanded group
+// (its title bar and padding belong to it), or -1 on empty canvas. Where
+// rectangles touch at p, the deeper element wins, and between elements
+// of one depth the larger index, the one drawn later. It allocates
+// nothing: a binary search finds the leaves near p along the layer axis,
+// and the groups are scanned deepest first, stopping above the depth
+// already found.
 func (l *Layout) Hit(p Point) int32 {
-	at := Rect{X: p.X, Y: p.Y}
+	at, best := Rect{X: p.X, Y: p.Y}, int32(-1)
 
 	for k, end := l.leafRange(at); k < end; k++ {
 		if i := l.cull.leaves[k]; meets(at, l.Rects[i]) {
-			return i
+			best = l.inner(best, i)
 		}
 	}
 
 	for _, g := range slices.Backward(l.cull.groups) {
+		if best >= 0 && l.cull.depth[g] < l.cull.depth[best] {
+			break
+		}
+
 		if meets(at, l.Rects[g]) {
-			return g
+			best = l.inner(best, g)
 		}
 	}
 
-	return -1
+	return best
+}
+
+// inner applies Hit's tie rule: the deeper node, then the larger index.
+func (l *Layout) inner(a, b int32) int32 {
+	if a < 0 {
+		return b
+	}
+
+	da, db := l.cull.depth[a], l.cull.depth[b]
+	if db > da || (db == da && b > a) {
+		return b
+	}
+
+	return a
 }
