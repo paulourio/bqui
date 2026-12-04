@@ -2,8 +2,11 @@ package app
 
 import (
 	"errors"
+	"fmt"
+	"os"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -58,14 +61,29 @@ func (w *Workspace) SaveJobDocTo(workbook string) (store.Query, error) {
 		return store.Query{}, ErrNoJobDoc
 	}
 
-	q, err := w.opts.Library.CreateQuery(workbook, "-- From job "+ref.JobID+"\n"+w.Tab().SQL)
+	lib := w.Library()
+	if lib == nil {
+		return store.Query{}, errors.New("app: no library")
+	}
+
+	text := "-- From job " + ref.JobID + "\n" + w.Tab().SQL
+	if len(text) > store.MaxNewQueryTextBytes {
+		return store.Query{}, fmt.Errorf("the job's SQL is over the %d MiB query limit: %w", store.MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
+
+	q, err := lib.CreateQuery(workbook, text)
 	if err != nil {
 		return q, err
 	}
 
-	_, err = w.Open(q.Path)
+	if _, err = w.Open(q.Path); err != nil {
+		_ = os.Remove(q.Path)
+		lib.Invalidate()
 
-	return q, err
+		return store.Query{}, err
+	}
+
+	return q, nil
 }
 
 func (w *Workspace) clearJobDocLocked() { w.jobDoc = nil }

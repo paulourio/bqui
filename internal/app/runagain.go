@@ -41,8 +41,8 @@ func SameRunSQL(text, sql string) bool {
 
 // JobRunSQL returns the SQL a query job ran, for running it again. It fails
 // with ErrNoJobSQL when the job has none, and with an error wrapping
-// fsbound.ErrTooLarge when it is over store.MaxQueryBytes, the most a query
-// file holds.
+// fsbound.ErrTooLarge when it is over store.MaxNewQueryTextBytes, the most
+// SQL a new query file holds alongside its ID header.
 func JobRunSQL(j *bigquery.Job) (string, error) {
 	if j == nil || j.Configuration == nil || j.Configuration.Query == nil {
 		return "", ErrNoJobSQL
@@ -58,7 +58,7 @@ func CheckRunSQL(sql string) (string, error) {
 		return "", ErrNoJobSQL
 	}
 
-	if len(sql) > store.MaxQueryBytes {
+	if len(sql) > store.MaxNewQueryTextBytes {
 		return "", fmt.Errorf("the job's SQL is over the %d MiB query limit: %w", store.MaxQueryBytes>>20, fsbound.ErrTooLarge)
 	}
 
@@ -126,12 +126,17 @@ func (w *Workspace) FindQueryWithSQL(ctx context.Context, sql string, lim store.
 
 // NewRunQuery creates the workbook RunAgainWorkbookName(jobID) (with -2,
 // -3, … when taken) holding one query with sql, and opens it. It writes
-// and reads back sql (at most store.MaxQueryBytes, as opening a query
-// does). When the query cannot be written, the new workbook is removed.
+// and reads back sql (at most store.MaxNewQueryTextBytes, so the file with
+// its ID header fits within store.MaxQueryBytes). When creating or opening
+// the query fails, the new query file and workbook are removed.
 func (w *Workspace) NewRunQuery(jobID, sql string, now time.Time) (store.Query, error) {
 	lib := w.Library()
 	if lib == nil {
 		return store.Query{}, errors.New("no library")
+	}
+
+	if len(sql) > store.MaxNewQueryTextBytes {
+		return store.Query{}, fmt.Errorf("the job's SQL is over the %d MiB query limit: %w", store.MaxQueryBytes>>20, fsbound.ErrTooLarge)
 	}
 
 	wb, err := lib.CreateWorkbook(RunAgainWorkbookName(jobID), now)
@@ -147,7 +152,13 @@ func (w *Workspace) NewRunQuery(jobID, sql string, now time.Time) (store.Query, 
 		return store.Query{}, err
 	}
 
-	_, err = w.Switch(q.Path)
+	if _, err = w.Switch(q.Path); err != nil {
+		_ = os.Remove(q.Path)
+		_ = os.Remove(wb.Path)
+		lib.Invalidate()
 
-	return q, err
+		return store.Query{}, err
+	}
+
+	return q, nil
 }
