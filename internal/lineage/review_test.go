@@ -2,7 +2,9 @@ package lineage
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"unsafe"
 )
 
 // Regression tests for the chain A review (2026-12-03), one per finding.
@@ -148,6 +150,22 @@ func TestReviewFirstReadPosition(t *testing.T) {
 	g := buildStmts(t, docStmts(doc))
 
 	checkPositions(t, &g, doc, []posCase{{"t1", "t1", 1}})
+}
+
+// L9: the graph's strings are copies, so a kept graph does not pin the
+// statement texts.
+func TestReviewStringsAreCopies(t *testing.T) {
+	text := "IF (SELECT COUNT(*) FROM t) > 0 THEN SELECT 1 FROM u; END IF" + strings.Repeat(" ", 1<<16)
+	g := buildStmts(t, docStmts(text))
+
+	lo := uintptr(unsafe.Pointer(unsafe.StringData(text)))
+	hi := lo + uintptr(len(text))
+
+	for i, s := range g.Strings {
+		if p := uintptr(unsafe.Pointer(unsafe.StringData(s))); s != "" && p >= lo && p < hi {
+			t.Errorf("Strings[%d] %q points into the statement text", i, s)
+		}
+	}
 }
 
 // stmtBox is the index of statement n's box, or -1.
