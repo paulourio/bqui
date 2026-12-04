@@ -7,8 +7,9 @@ import (
 )
 
 // Capture picks the anchor of a view showing visible of lay: the drawn
-// leaf or collapsed box nearest the visible area's top-left corner, and
-// its offset from that corner. It returns the anchor's key, its
+// leaf or collapsed box nearest the visible area's top-left corner, else
+// the innermost expanded group in view, and its offset from that
+// corner. It returns the anchor's key, its
 // enclosing group's key (0 at the top level) and the offset; key 0 when
 // nothing is in view.
 func Capture(sc *Scene, lay *dag.Layout, visible dag.Rect) (key, up uint64, off dag.Point) {
@@ -20,6 +21,16 @@ func Capture(sc *Scene, lay *dag.Layout, visible dag.Rect) (key, up uint64, off 
 
 		if d := dx*dx + dy*dy; d < bestD || d == bestD && i < best {
 			best, bestD = i, d
+		}
+	}
+
+	if best < 0 {
+		// No leaf in view (zoomed into a big box, or over a gap): the
+		// innermost group in view keeps its place instead.
+		for _, g := range lay.GroupsIn(visible, nil) {
+			if best < 0 || sc.Depth[g] > sc.Depth[best] || sc.Depth[g] == sc.Depth[best] && g > best {
+				best = g
+			}
 		}
 	}
 
@@ -57,8 +68,8 @@ func Restore(sc *Scene, lay *dag.Layout, v *View, visibleW, visibleH float64) da
 	r := lay.Rects[i]
 
 	return dag.Point{
-		X: clamp(r.X-off.X, 0, lay.Width-visibleW),
-		Y: clamp(r.Y-off.Y, 0, lay.Height-visibleH),
+		X: clampScroll(r.X-off.X, lay.Width-visibleW),
+		Y: clampScroll(r.Y-off.Y, lay.Height-visibleH),
 	}
 }
 
@@ -77,6 +88,8 @@ func shownElem(sc *Scene, lay *dag.Layout, key uint64) int32 {
 	return i
 }
 
-func clamp(x, lo, hi float64) float64 {
-	return max(lo, min(x, max(lo, hi)))
+// clampScroll keeps a scroll coordinate within [0, hi] (0 when hi < 0:
+// the drawing is smaller than the view).
+func clampScroll(x, hi float64) float64 {
+	return max(0, min(x, max(0, hi)))
 }

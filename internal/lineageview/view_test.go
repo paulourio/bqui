@@ -265,8 +265,37 @@ func TestAnchorRestore(t *testing.T) {
 	shut := layout(t, sc2, v2, dag.LeftToRight, m)
 	box := shut.Rects[find(t, sc2, "2 · SELECT")]
 
-	if at := Restore(sc2, &shut, v2, 1, 1); at.X != clamp(box.X, 0, shut.Width-1) {
+	if at := Restore(sc2, &shut, v2, 1, 1); at.X != clampScroll(box.X, shut.Width-1) {
 		t.Errorf("hidden anchor restores to %v, box at %v", at, box)
+	}
+}
+
+// With no leaf in view, the innermost group in view is the anchor, so
+// the next build does not jump to the origin.
+func TestAnchorWithoutLeaves(t *testing.T) {
+	sc := scene(t, twoStatements...)
+	v := &View{Mag: 1}
+	box := find(t, sc, "2 · SELECT")
+	v.Toggle(sc, sc.Key(box))
+
+	lay := layout(t, sc, v, dag.LeftToRight, FixedMetrics(1))
+	r := lay.Rects[box]
+	visible := dag.Rect{X: r.X + 1, Y: r.Y + 1, W: 2, H: 2} // the title bar's corner
+
+	if got := lay.NodesIn(visible, nil); len(got) != 0 {
+		t.Fatalf("leaves in view %v: the case needs none", got)
+	}
+
+	v.Anchor, v.AnchorUp, v.AnchorOff = Capture(sc, &lay, visible)
+	if v.Anchor != sc.Key(box) || v.AnchorOff != (dag.Point{X: -1, Y: -1}) {
+		t.Fatalf("anchor %x at %v, want the box %x at {-1 -1}", v.Anchor, v.AnchorOff, sc.Key(box))
+	}
+
+	lay2 := layout(t, sc, v, dag.TopToBottom, FixedMetrics(1))
+	r2 := lay2.Rects[box]
+
+	if at := Restore(sc, &lay2, v, 2, 2); at != (dag.Point{X: clampScroll(r2.X+1, lay2.Width-2), Y: clampScroll(r2.Y+1, lay2.Height-2)}) {
+		t.Errorf("restored to %v, box now at %v", at, r2)
 	}
 }
 
