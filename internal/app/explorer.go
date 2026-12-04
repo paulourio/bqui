@@ -16,6 +16,17 @@ import (
 
 const loadTimeout = 60 * time.Second
 
+// maxListedObjects is the per-listing cap enforced by internal/bq; tests may
+// lower it to verify truncation indicators without building 50,000 nodes.
+var maxListedObjects = bq.MaxListedObjects
+
+func addTruncatedPlaceholder(tree *Tree, parent uint64, kind string, limit int) {
+	n := CountInt(int64(limit))
+	tree.Add(parent, KindPlaceholder,
+		fmt.Sprintf("Showing first %s %s (limit reached)", n, kind),
+		fmt.Sprintf("Listing stopped at %s %s to bound memory; filter or query directly for others.", n, kind))
+}
+
 // ObjectInfo describes the BigQuery object behind an explorer node.
 type ObjectInfo struct {
 	ID        uint64
@@ -178,6 +189,10 @@ func (e *Explorer) SetProjects(projects []string) {
 	for _, p := range projects {
 		id := e.tree.Add(RootID, KindProject, p, "")
 		e.info[id] = ObjectInfo{ID: id, Kind: KindProject, Project: p}
+	}
+
+	if len(projects) >= maxListedObjects {
+		addTruncatedPlaceholder(e.tree, RootID, "projects", maxListedObjects)
 	}
 
 	e.refilter()
@@ -361,7 +376,7 @@ func (e *Explorer) StarredProjects() []uint64 {
 	var out []uint64
 
 	for _, id := range e.tree.Children(RootID) {
-		if e.projectHasStar(e.info[id].Project) {
+		if o, ok := e.info[id]; ok && e.projectHasStar(o.Project) {
 			out = append(out, id)
 		}
 	}
@@ -464,6 +479,8 @@ func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo) fun
 
 		if len(sets) == 0 {
 			e.tree.Add(id, KindPlaceholder, "No datasets", "")
+		} else if len(sets) >= maxListedObjects {
+			addTruncatedPlaceholder(e.tree, id, "datasets", maxListedObjects)
 		}
 
 		e.state[id] = loaded
@@ -519,6 +536,8 @@ func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo) fun
 
 		if len(entries) == 0 {
 			e.tree.Add(id, KindPlaceholder, "No tables", "")
+		} else if len(l.tables) >= maxListedObjects || len(l.routines) >= maxListedObjects || len(l.models) >= maxListedObjects {
+			addTruncatedPlaceholder(e.tree, id, "objects", maxListedObjects)
 		}
 
 		e.state[id] = loaded
