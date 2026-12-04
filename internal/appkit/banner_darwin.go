@@ -291,7 +291,7 @@ func linkTitle(title string) objc.ID {
 		objc.Array(objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(bannerTextSize)), SystemColor("linkColor"), objc.Number(1)),
 		objc.Array(fontKey, colorKey, underline))
 
-	return objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(title), attrs)
+	return objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", nsString(title), attrs)
 }
 
 func (b *Banner) fill(title, detail, hint string) {

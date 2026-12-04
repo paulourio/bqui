@@ -47,7 +47,7 @@ func Button(title string, fn func()) objc.ID {
 func PopUp(titles []string, selected int, onChange func(index int)) objc.ID {
 	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), false), "autorelease")
 	for _, t := range titles {
-		objc.Msg(p, "addItemWithTitle:", objc.String(t))
+		objc.Msg(p, "addItemWithTitle:", nsString(t))
 	}
 
 	SelectPopUp(p, selected)
@@ -68,7 +68,7 @@ func SetPopUpItems(p objc.ID, titles []string, selected int) {
 	objc.Msg(p, "removeAllItems")
 
 	for _, t := range titles {
-		objc.Msg(p, "addItemWithTitle:", objc.String(t))
+		objc.Msg(p, "addItemWithTitle:", nsString(t))
 	}
 
 	SelectPopUp(p, selected)

@@ -114,7 +114,7 @@ func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 // st.runs.
 func (st *popUp) item(it MenuItem) objc.ID {
 	mi := objc.Msg(objc.Msg(objc.Cls("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
-		objc.String(it.Title), objc.Sel(objc.ActionSelector), objc.String(""))
+		nsString(it.Title), objc.Sel(objc.ActionSelector), objc.String(""))
 
 	if it.Submenu == nil {
 		objc.Msg(mi, "setTarget:", st.target)
@@ -175,7 +175,7 @@ func ChoosePopUpItem(p objc.ID, i int) {
 func secondaryTitle(mi objc.ID, title string) {
 	_, colorKey := attributeKeys()
 	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", SystemColor("secondaryLabelColor"), colorKey)
-	s := objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(title), attrs)
+	s := objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", nsString(title), attrs)
 	objc.Msg(mi, "setAttributedTitle:", s)
 	objc.Release(s)
 }

@@ -255,11 +255,10 @@ func SecondaryLabel(text string) objc.ID {
 	return l
 }
 
-// CopyToPasteboard places s on the general pasteboard as plain text.
+// CopyToPasteboard places s on the general pasteboard as plain text,
+// preserving interior NUL bytes and replacing invalid UTF-8 with U+FFFD.
 func CopyToPasteboard(s string) {
-	pb := objc.Msg(objc.Cls("NSPasteboard"), "generalPasteboard")
-	objc.Msg(pb, "clearContents")
-	objc.Send[bool](pb, "setString:forType:", objc.String(s), objc.String("public.utf8-plain-text"))
+	NewPasteText(s).Copy()
 }
 
 // PasteboardString returns the general pasteboard's plain text ("" if none).
