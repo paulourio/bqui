@@ -2,7 +2,7 @@
 
 A Lineage bottom tab, placed right after Chart, draws the open query's table lineage from its SQL alone. Source tables, temp tables and written tables are nodes. Each statement is a box, and a box with a top-level `WITH` expands into the DAG of its CTEs. bqui reads no job history and calls no BigQuery API to draw it, and it builds nothing while the tab and the lineage window are both closed. The feature is experimental: `[ui.lineage] enabled = false` removes it completely.
 
-**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Chain A built `internal/lineage` on `feat/lineage-core` (not merged); [Built in chain A](#built-in-chain-a) lists where it differs from the plan below.
+**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Chain A built the builder, `internal/lineage`, on `feat/lineage-core`, and chain B built the layout, `internal/dag`, on `feat/lineage-dag`; neither is in master yet. [Built in chain A](#built-in-chain-a) and [Layout decisions](#layout-decisions-2026-12-03) list where they differ from the plan below. The tab, the window and the switch (chain C, branch `feat/lineage-ui`) are not built yet.
 
 ## Decisions (2026-12-03)
 
@@ -112,6 +112,7 @@ An edge runs from what a statement reads to the statement, and from the statemen
 
 ## Interaction
 
+- **Hit test:** a click goes to the innermost element under the pointer: a CTE inside an expanded box inside a loop frame inside an `IF` lane is the CTE, and a point in a box's title bar or padding is the box. Where two rectangles touch, the deeper one wins, and at equal depth the one with the larger node index wins. The canvas must paint the elements of each depth in node index order, so that the element that wins is the one drawn on top.
 - **Click** anywhere moves the editor to the source of the innermost element under the pointer and focuses it. A double click or the ▸ disclosure expands or collapses a box. The positions, 1-based lines and UTF-16 columns as Monaco counts them:
 
   | Element | Position |
@@ -178,7 +179,17 @@ type Node struct {
 
 The graph holds no pointers, so the garbage collector does not scan its arrays. At the caps below it takes about 80 KB for nodes and 16 KB for edges. The `Key` field lets the view keep its state when an edit renumbers the nodes. A table or temp table's key is its kind, name and version. A box's key is its kind, statement kind and target, plus, for a box that writes nothing, a signature (its first CTE's name, else its first read, else its label), and its position among earlier boxes with all of these equal. A CTE's key is its box's key plus its name, and a result's or fold node's key is its box's key.
 
-The layout cache maps a group's key and a content hash (members, expanded set, direction, interface scale) to that group's local layout. The cache holds 256 entries and evicts the least recently used one. Expanding one box therefore lays out only that box and the levels above it, and an edit inside one statement lays out only that statement's box again.
+The layout cache keeps each group's ordering, the costly part of a layout: the layering and the twelve barycenter sweeps. Its key is the group's key plus a 64-bit hash of the group's member keys and of the edges between its members. An ordering does not depend on the direction, the interface size, the node sizes or which member boxes are collapsed. Switching direction or text size therefore reuses every entry, expanding a box orders only that box, and an edit inside one statement orders only that statement's box again. Geometry is computed again on every layout, in time linear in the nodes and edges. The cache holds 256 orderings and 65,536 indices, and the least recently used ordering goes first.
+
+## Layout decisions (2026-12-03)
+
+Package `internal/dag` holds the layout; it knows nothing about lineage or plans. The coordinator accepted these choices for chain B, and the user has not objected:
+
+- **Scale outside the layout.** The view passes node sizes, insets and gaps already scaled to the interface size, because text measured at 18 pt is not a fixed multiple of its width at 13 pt.
+- **Execution graph.** The function `plan.LayoutAt` is an adapter over `dag`, checked against the code it replaced on 400 random plans and on three plans at the caps (a 2,000-stage chain, a 2,000-stage layer and a 1,999-consumer star), at every size from 9 to 24 pt. Layers, orders, edges and crossings are identical for acyclic plans without repeated inputs. Coordinates are identical at 13 pt. At other sizes they differ by less than 1e-7 pt up to the caps, because `dag` adds sizes along a row or a column where the old code multiplied them, and the rounding grows with the drawing: about 1e-10 pt at 250 stages and 4.4e-8 pt for the 2,000-stage layer at 21 pt.
+- **Plans BigQuery does not return.** In a cycle, the edge that closes it no longer adds a layer. A stage listed as its own input draws no edge, and an input listed twice draws one edge. Two stages with one ID each get a node of their own, where the old code put both in the first layer; `plan.Layout.Nodes` keeps the last one listed.
+- **Caps.** The layout keeps the first 2,000 nodes and 4,000 edges in input order and reports what it cut in `dag.Dropped`, which names each limit reached. In the Execution graph, `plan.Layout.Dropped` counts the stages left out, for a "Showing N of M stages" note, and `DroppedInputs` counts the inputs left out. Groups nest at most 16 levels in the layout; a deeper node joins its ancestor's level. The 3-deep frame rule above is the builder's and comes first. Past 2,000 stages the Execution graph draws the first 2,000 without a note for now; chain C adds the note for both graphs.
+- **Back edges.** An edge whose lifted ends close a cycle inside one level, such as a frame that writes a top-level table and reads it again, is marked `Back`. An edge between two lanes stays in one layer and is not. Such an edge leaves the bottom of one lane and enters the top of the next (in Top to Bottom), so its curve crosses both lanes; chain C decides how to draw it before the canvas relies on it.
 
 The type `lineage.View` holds one view's state: the magnification, the key of the node in view with its offset, the expanded keys and the selected key. Views live in memory per document URI, for up to 64 documents (least recently used first out). Only the direction is saved, as `UIState.LineageLayout`.
 
@@ -196,7 +207,8 @@ The type `lineage.View` holds one view's state: the magnification, the key of th
 | CTEs per box | 300 (`MaxCTEs`) | The rest fold into a "+N more" node |
 | Frame depth, frames | 3 and 500 (`MaxFrameDepth`, `MaxFrames`) | Deeper statements join the third frame, whose label names the cut; the build stops at the unit that needs the 501st frame |
 | Dynamic literal depth | 1 | Nested literals stay unparsed |
-| Layout cache | 256 groups | Least recently used group out |
+| Layout input | 2,000 nodes, 4,000 edges, 16 nesting levels (`dag.MaxNodes`, `MaxEdges`, `MaxDepth`) | The rest is cut in input order and reported; deeper nodes join the 16th level |
+| Layout cache | 256 orderings, 65,536 indices (`dag.MaxCacheEntries`, `MaxCacheInts`) | Least recently used ordering out |
 | View states | 64 documents, 1,024 expanded keys each | Oldest document out; oldest expansion forgotten |
 | Labels | 80 characters, conditions 40 (`Title`, `FrameTitle`) | Cut with an ellipsis, full text on hover |
 | Stored names, labels, conditions | 1 KiB each (`MaxText`) | Cut with an ellipsis at a character boundary |
