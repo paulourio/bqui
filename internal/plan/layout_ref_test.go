@@ -379,8 +379,8 @@ func TestLayoutCap(t *testing.T) {
 	l := chainPlan(dag.MaxNodes + 1).Layout()
 
 	// The last stage and its one input are left out.
-	if len(l.Nodes) != dag.MaxNodes || l.Dropped != 2 || len(l.Layers) != dag.MaxNodes {
-		t.Errorf("over the cap: %d nodes, %d layers, dropped %d", len(l.Nodes), len(l.Layers), l.Dropped)
+	if len(l.Nodes) != dag.MaxNodes || l.Dropped != 1 || l.DroppedInputs != 1 || len(l.Layers) != dag.MaxNodes {
+		t.Errorf("over the cap: %d nodes, %d layers, dropped %d stages and %d inputs", len(l.Nodes), len(l.Layers), l.Dropped, l.DroppedInputs)
 	}
 
 	if _, ok := l.Nodes[dag.MaxNodes]; ok {
@@ -388,8 +388,24 @@ func TestLayoutCap(t *testing.T) {
 	}
 
 	control := chainPlan(dag.MaxNodes)
-	if l := control.Layout(); len(l.Nodes) != dag.MaxNodes || l.Dropped != 0 || control.Crossings(l.Layers) != 0 {
+	if l := control.Layout(); len(l.Nodes) != dag.MaxNodes || l.Dropped != 0 || l.DroppedInputs != 0 || control.Crossings(l.Layers) != 0 {
 		t.Errorf("control: %d nodes, dropped %d", len(l.Nodes), l.Dropped)
+	}
+
+	// Review finding 3: a cut source feeding 50 kept stages is one stage
+	// left out, not 51.
+	stages := make([][]int64, 0, dag.MaxNodes+1)
+	for i := range int64(dag.MaxNodes) {
+		if i < 50 {
+			stages = append(stages, []int64{i, 9999})
+		} else {
+			stages = append(stages, []int64{i})
+		}
+	}
+
+	stages = append(stages, []int64{9999})
+	if l := planOf(stages...).Layout(); l.Dropped != 1 || l.DroppedInputs != 50 || len(l.Nodes) != dag.MaxNodes {
+		t.Errorf("cut source: %d nodes, dropped %d stages and %d inputs, want 1 and 50", len(l.Nodes), l.Dropped, l.DroppedInputs)
 	}
 }
 
@@ -398,8 +414,8 @@ func benchPlans(b *testing.B) map[string]*Plan {
 
 	plans := map[string]*Plan{"fixture": fixture(b), "synthetic200": synthetic(200), "random2000": randomPlan(77, 2000)}
 
-	if d := plans["random2000"].Layout().Dropped; d != 0 {
-		b.Fatalf("random2000 crosses a cap: %d dropped", d)
+	if l := plans["random2000"].Layout(); l.Dropped+l.DroppedInputs != 0 {
+		b.Fatalf("random2000 crosses a cap: %d stages and %d inputs dropped", l.Dropped, l.DroppedInputs)
 	}
 
 	return plans
