@@ -168,6 +168,29 @@ func TestReviewStringsAreCopies(t *testing.T) {
 	}
 }
 
+// L1: a read that sees a write made earlier in the same iteration gets
+// no ↻; a read before the loop's first write does.
+func TestReviewLoopBadge(t *testing.T) {
+	g := buildSQL(t, `LOOP
+  CREATE OR REPLACE TEMP TABLE t AS SELECT 1 AS x;
+  INSERT INTO o SELECT x FROM t;
+  INSERT INTO t SELECT 2;
+END LOOP`)
+
+	if box := stmtBox(&g, 3); box < 0 || g.Nodes[box].Flags&FlagLoop != 0 {
+		t.Errorf("box 3 reads this iteration's t, yet has ↻\n%s", dump(&g))
+	}
+
+	g = buildSQL(t, `LOOP
+  INSERT INTO o SELECT x FROM t;
+  CREATE OR REPLACE TEMP TABLE t AS SELECT 1 AS x;
+END LOOP`)
+
+	if box := stmtBox(&g, 2); box < 0 || g.Nodes[box].Flags&FlagLoop == 0 {
+		t.Errorf("box 2 reads the previous iteration's t, yet has no ↻\n%s", dump(&g))
+	}
+}
+
 // stmtBox is the index of statement n's box, or -1.
 func stmtBox(g *Graph, n int32) int {
 	for i, nd := range g.Nodes {
