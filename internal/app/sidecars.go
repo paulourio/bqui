@@ -288,8 +288,8 @@ func (k *Sidecars) legacy(ctx context.Context, id string) (store.Sidecar, bool, 
 	}
 
 	sc.Styles = styles
-	if ok && len(picks.Data) > 0 {
-		sc.Chart = picks.Data
+	if ok && len(picks) > 0 {
+		sc.Chart = picks
 	}
 
 	return sc, !sc.IsEmpty(), nil

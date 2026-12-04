@@ -143,7 +143,7 @@ func TestSidecarsMovesEarlierRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := db.SaveChartPicks(ctx, "f", "lib", []byte(`{"v":1}`), at, store.DefaultChartPicksLimits); err != nil {
+	if err := db.SaveChartPicks(ctx, "f", []byte(`{"v":1}`), at); err != nil {
 		t.Fatal(err)
 	}
 

@@ -85,7 +85,7 @@ func TestLayoutRoundTripAndReset(t *testing.T) {
 		t.Fatalf("view state = %q", v)
 	}
 
-	if err := db2.SaveChartPicks(ctx, "f1", "lib", []byte("{}"), testAt, DefaultChartPicksLimits); err != nil {
+	if err := db2.SaveChartPicks(ctx, "f1", []byte("{}"), testAt); err != nil {
 		t.Fatal(err)
 	}
 
