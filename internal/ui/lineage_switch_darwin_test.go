@@ -9,6 +9,7 @@ import (
 	"github.com/paulourio/bqlang/lsp"
 
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // Switching lineage off removes the segment and hides the menu item,
@@ -41,6 +42,11 @@ func TestLineageSwitch(t *testing.T) {
 			t.Error("off: lineage kept its request, a scene, a layout or its views")
 		}
 
+		// Off, the tab's pane is not built at all.
+		if s.Lineage() != nil || len(objc.ArrayItems(objc.Msg(s.lineage.host, "subviews"))) != 0 {
+			t.Error("off: the Lineage pane still exists")
+		}
+
 		s.ShowBottomTab(TabLineage) // inert: Results stays
 
 		if s.SelectedTab() != TabResults {
@@ -58,6 +64,10 @@ func TestLineageSwitch(t *testing.T) {
 		s.SelectTab(TabJSON)
 		s.lineageOn = true
 		s.setLineageTab(true)
+
+		if s.Lineage() == nil {
+			t.Fatal("on: no Lineage pane")
+		}
 
 		if n := s.Tabs().SegmentCount(); n != 8 || s.SelectedTab() != TabJSON || s.Tabs().SegmentLabel(3) != "Lineage" {
 			t.Errorf("on: %d segments, tab %d, segment 3 %q", n, s.SelectedTab(), s.Tabs().SegmentLabel(3))

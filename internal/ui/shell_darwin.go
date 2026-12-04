@@ -779,7 +779,11 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	// By ID, not segment.
-	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View, s.lineage.tab.View}
+	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View, s.lineage.host}
+
+	if s.lineageOn {
+		s.lineage.buildTab()
+	}
 
 	tabScroll := objc.Msg(objc.New("NSScrollView"), "autorelease") // see appkit.NewView
 	objc.Msg(tabScroll, "setBorderType:", uint64(0))

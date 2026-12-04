@@ -54,13 +54,11 @@ func (a *App) setLineageOn(on bool) {
 // selected tab by ID (Results when Lineage itself goes).
 func (s *Shell) setLineageTab(on bool) {
 	sel := s.SelectedTab()
-	if !on {
-		s.lineage.setEnabled(false)
-
-		if sel == TabLineage {
-			sel = TabResults
-		}
+	if !on && sel == TabLineage {
+		sel = TabResults
 	}
+
+	s.lineage.setEnabled(on) // builds or drops the tab's pane
 
 	s.tabOrder = bottomTabOrder(on)
 	s.tabs.SetLabels(labelsOf(s.tabOrder, bottomTabLabels))

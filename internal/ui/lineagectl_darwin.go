@@ -30,7 +30,10 @@ type lineageCtl struct {
 	worker  *lineageview.Worker
 	tracker *lineageview.Tracker
 
+	// tab is the Lineage tab's pane, built only while lineage is on;
+	// host holds it in the bottom pane (tabViews[TabLineage]).
 	tab      *LineagePane
+	host     objc.ID
 	tabViews lineageview.Views
 	win      *lineageWindow // nil while closed
 	winViews lineageview.Views
@@ -53,9 +56,26 @@ func newLineageCtl(s *Shell) *lineageCtl {
 
 		return func() { t.Stop() }
 	}, 0, c.staleChanged)
-	c.tab = newLineagePane(c, false)
+	c.host = appkit.NewView()
 
 	return c
+}
+
+// buildTab builds the tab's pane, once lineage is on.
+func (c *lineageCtl) buildTab() {
+	if c.tab == nil {
+		c.tab = newLineagePane(c, false)
+		appkit.AddFilling(c.host, c.tab.View, 0)
+	}
+}
+
+// dropTab takes the tab's pane down: lineage is off, so nothing of it
+// stays.
+func (c *lineageCtl) dropTab() {
+	if c.tab != nil {
+		objc.Msg(c.tab.View, "removeFromSuperview")
+		c.tab = nil
+	}
 }
 
 // setEnabled follows the switch. Off, it drops the request, the
@@ -64,16 +84,17 @@ func newLineageCtl(s *Shell) *lineageCtl {
 // nothing builds until the tab shows (sync).
 func (c *lineageCtl) setEnabled(on bool) {
 	if on {
+		c.buildTab()
 		c.sync()
 
 		return
 	}
 
 	c.closeWindow()
-	c.tab.capture(c.tabViews.Get(c.doc))
 	c.visTab, c.visWin = false, false
 	c.pipe.Disable()
 	c.drop()
+	c.dropTab()
 	c.tabViews.Clear()
 	c.winViews.Clear()
 }
@@ -89,7 +110,7 @@ func (c *lineageCtl) visible() bool { return c.visTab || c.visWin }
 // fetch; a hidden one drops its scene, and with nothing shown the
 // request, the scenes and the layout cache go.
 func (c *lineageCtl) sync() {
-	tab := c.on() && c.s.tabs != nil && c.s.SelectedTab() == TabLineage && !c.s.ContentCollapsed()
+	tab := c.on() && c.tab != nil && c.s.tabs != nil && c.s.SelectedTab() == TabLineage && !c.s.ContentCollapsed()
 	win := c.on() && c.win != nil
 
 	if tab == c.visTab && win == c.visWin {
@@ -124,11 +145,16 @@ func (c *lineageCtl) sync() {
 
 // panes are the open surfaces.
 func (c *lineageCtl) panes() []*LineagePane {
-	if c.win != nil {
-		return []*LineagePane{c.tab, c.win.pane}
+	var out []*LineagePane
+	if c.tab != nil {
+		out = append(out, c.tab)
 	}
 
-	return []*LineagePane{c.tab}
+	if c.win != nil {
+		out = append(out, c.win.pane)
+	}
+
+	return out
 }
 
 // viewsOf are pane's view states.
