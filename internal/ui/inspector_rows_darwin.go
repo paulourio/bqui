@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -49,8 +50,9 @@ type rowInspector struct {
 	// gen counts rows shown and departures (Leave); a build for an older
 	// gen is dropped. left: Leave came after the last row was shown, so
 	// the next row starts from an empty view rather than that row.
-	gen  uint64
-	left bool
+	gen        uint64
+	left       bool
+	treeCancel context.CancelFunc // cancels any in-flight ShowTree goroutine
 	// refitQueued: a refit is posted (refitSoon).
 	refitQueued bool
 }
@@ -114,11 +116,28 @@ func (r *rowInspector) setForm(f rowForm) {
 // begin starts showing a new row: older builds are dropped, and a view
 // that was left shows nothing until the row is ready.
 func (r *rowInspector) begin() {
+	r.cancelTree()
 	r.gen++
 
 	if r.left {
 		r.setForm(formNone)
 	}
+}
+
+func (r *rowInspector) cancelTree() {
+	if r.treeCancel != nil {
+		r.treeCancel()
+		r.treeCancel = nil
+	}
+}
+
+// Close cancels any in-flight background row builds when the owning pane
+// closes.
+func (r *rowInspector) Close() {
+	r.cancelTree()
+	r.gen++
+	r.rj.want = nil
+	r.rj.row, r.rj.copied = nil, nil
 }
 
 // loadingSoon shows "Loading…" if the row of gen is not shown after
@@ -154,14 +173,26 @@ func (r *rowInspector) ShowTree(fields []results.Field, row []any, index int64, 
 	}
 
 	gen := r.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	r.treeCancel = cancel
 
 	go func() {
+		if ctx.Err() != nil {
+			return
+		}
+
 		src := build()
+		if ctx.Err() != nil {
+			return
+		}
 
 		r.o.Post(func() {
-			if gen == r.gen {
+			if gen == r.gen && ctx.Err() == nil {
+				r.treeCancel = nil
 				r.showValues(src, focus)
 			}
+
+			cancel()
 		})
 	}()
 
@@ -228,6 +259,7 @@ func (r *rowInspector) Forget() { r.rj.row = nil }
 // dropped and the row no longer follows the bottom tab or the copy
 // button.
 func (r *rowInspector) Leave() {
+	r.cancelTree()
 	r.gen++
 	r.left = true
 	r.rj.row, r.rj.copied = nil, nil
