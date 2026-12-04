@@ -34,8 +34,8 @@ func (s *Shell) ResetLayout() {
 		open = append(open, app.OpenFile{Window: w.id, File: w.Workspace.FileID()})
 	}
 
-	// Queued picks writes go first, so none lands after the reset clears
-	// the table (the store reset clears it too).
+	// Chart picks stay in the queries' sidecars; the copies kept in
+	// memory go, so they are read again.
 	s.Workspace.ChartPicks().Reset()
 
 	if err := s.State.ResetInterface(open); err != nil {
@@ -48,8 +48,7 @@ func (s *Shell) ResetLayout() {
 
 	for _, w := range s.windows {
 		w.resetInterface(w == s)
-		w.Chart.ForgetPicks() // back to the automatic choice
-		w.Chart.restyle()     // the default palette
+		w.Chart.restyle() // the default palette
 	}
 
 	s.status("Interface reset to its defaults.")

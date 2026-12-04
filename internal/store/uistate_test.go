@@ -86,16 +86,31 @@ func TestLayoutRoundTripAndReset(t *testing.T) {
 		t.Fatalf("view state = %q", v)
 	}
 
-	if err := db2.SaveChartPicks(ctx, "f1", "lib", []byte("{}"), testAt, DefaultChartPicksLimits); err != nil {
+	if err := db2.SaveChartPicks(ctx, "f1", []byte("{}"), testAt); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, k := range []string{"f1", ColumnStylesTableKey("p", "d", "t")} {
+		if err := db2.SaveColumnStyles(ctx, k, []byte(`{"v":1}`), testAt); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := db2.ResetUIState(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, ok, err := db2.LoadChartPicks(ctx, "f1"); ok || err != nil {
+	// A query's picks and styles belong to the query; a preview's go.
+	if _, ok, err := db2.LoadChartPicks(ctx, "f1"); !ok || err != nil {
 		t.Errorf("chart picks after reset: %v, %v", ok, err)
+	}
+
+	if b, _ := db2.ColumnStyles(ctx, "f1"); b == nil {
+		t.Error("a query's column styles were reset")
+	}
+
+	if b, _ := db2.ColumnStyles(ctx, ColumnStylesTableKey("p", "d", "t")); b != nil {
+		t.Error("a preview's column styles were kept")
 	}
 
 	if got, _, _ := db2.LoadLayout(ctx); len(got.Windows) != 0 {

@@ -28,7 +28,7 @@ func answer(text string, ok bool, asked *string) func(string, string, string) (s
 // name back; Cancel changes nothing.
 func TestResultsColumnRename(t *testing.T) {
 	run, again := styledRun(t, 5, 6), styledRun(t, 5, 6)
-	keeper := app.NewColumnStyles(nil, nil)
+	keeper := app.NewColumnStyles(nil, nil, nil)
 
 	var (
 		p, p2   *ResultsPane

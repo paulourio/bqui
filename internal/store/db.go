@@ -125,6 +125,8 @@ var schema = []string{
 		recorded INTEGER NOT NULL
 	)`,
 	`CREATE INDEX usage_jobs_day ON usage_jobs(day)`,
+	// The query file's path at the run, so History finds its sidecar.
+	`ALTER TABLE runs ADD COLUMN file_path TEXT NOT NULL DEFAULT ''`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -325,14 +327,15 @@ type Run struct {
 	Elapsed  time.Duration
 	Error    string
 	FileID   string // query file the run came from ("" if none)
+	FilePath string // that file's path at the run ("" unknown)
 }
 
 // RecordRun appends a run to the local history.
 func (d *DB) RecordRun(ctx context.Context, r Run) error {
 	_, err := d.db.ExecContext(ctx, `
-		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, r.SQL, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), r.Error, r.FileID)
+		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, r.SQL, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), r.Error, r.FileID, r.FilePath)
 	if err != nil {
 		return fmt.Errorf("store: record run: %w", err)
 	}
@@ -369,19 +372,18 @@ func (d *DB) FileRuns(ctx context.Context, fileID, query string, limit int) ([]R
 	return d.queryRuns(ctx, q, args, limit)
 }
 
-// JobFileID is the file ID of the newest local run of the job ("" none).
+// JobFile is the query file of the newest local run of the job: its ID
+// ("" none) and its path at that run ("" when the run predates paths).
 // Runs without a query file are ignored.
-func (d *DB) JobFileID(ctx context.Context, project, jobID string) (string, error) {
-	var id string
-
-	err := d.db.QueryRowContext(ctx, `
-		SELECT file_id FROM runs WHERE project = ? AND job_id = ? AND file_id != ''
-		ORDER BY id DESC LIMIT 1`, project, jobID).Scan(&id)
+func (d *DB) JobFile(ctx context.Context, project, jobID string) (id, path string, err error) {
+	err = d.db.QueryRowContext(ctx, `
+		SELECT file_id, file_path FROM runs WHERE project = ? AND job_id = ? AND file_id != ''
+		ORDER BY id DESC LIMIT 1`, project, jobID).Scan(&id, &path)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("store: job file: %w", err)
+		return "", "", fmt.Errorf("store: job file: %w", err)
 	}
 
-	return id, nil
+	return id, path, nil
 }
 
 func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]Run, error) {

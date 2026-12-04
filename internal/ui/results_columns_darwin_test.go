@@ -123,7 +123,7 @@ func TestResultsColumnStyles(t *testing.T) {
 	run := styledRun(t, 20, 6)
 
 	onMain(t, func() {
-		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		defer objc.Msg(win, "close")
 
 		// The menu lists only what suits each column's type; a STRING
@@ -243,7 +243,7 @@ func TestResultsColumnStyles(t *testing.T) {
 // (the same query run again) shows them once they load.
 func TestResultsColumnStylesSaved(t *testing.T) {
 	run, again := styledRun(t, 5, 6), styledRun(t, 5, 6)
-	keeper := app.NewColumnStyles(nil, nil)
+	keeper := app.NewColumnStyles(nil, nil, nil)
 
 	var (
 		p, p2   *ResultsPane
@@ -317,7 +317,7 @@ func TestResultsFormattedDrawCost(t *testing.T) {
 	run := styledRun(t, 48, 12)
 
 	onMain(t, func() {
-		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		defer objc.Msg(win, "close")
 
 		draw := func() time.Duration {

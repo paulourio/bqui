@@ -27,7 +27,7 @@ import (
 func (a *App) setUpColumnStyles() {
 	a.columnStyles = a.opts.ColumnStyles
 	if a.columnStyles == nil {
-		a.columnStyles = app.NewColumnStyles(nil, nil)
+		a.columnStyles = app.NewColumnStyles(nil, nil, nil)
 	}
 
 	a.numberLocale, a.dateStyle, a.timeZone = readNumberLocale(), readDateStyle(), appkit.SystemTimeZone()
@@ -135,18 +135,19 @@ func (s *Shell) wireColumnStyles() {
 	}
 }
 
-// resetColumnStyles forgets every saved column style (Reset Interface to
-// Defaults) and shows every window's results unstyled.
+// resetColumnStyles forgets the column styles of table previews (Reset
+// Interface to Defaults) and shows every window's results with the
+// styles saved now: a query's stay in its sidecar.
 func (a *App) resetColumnStyles() {
 	a.columnStyles.Reset()
 
 	for _, w := range a.windows {
-		w.Results.ClearStyles()
-		w.Inspector.PreviewPane().ClearStyles()
+		w.Results.ReloadStyles()
+		w.Inspector.PreviewPane().ReloadStyles()
 	}
 
 	for _, w := range a.results {
-		w.panes.Results.ClearStyles()
+		w.panes.Results.ReloadStyles()
 	}
 }
 
@@ -347,6 +348,10 @@ func (p *ResultsPane) ClearStyles() {
 	p.setStyles(colstyle.Styles{})
 	p.applyStyles()
 }
+
+// ReloadStyles shows the styles saved under the pane's key now, dropping
+// those set since that are not saved.
+func (p *ResultsPane) ReloadStyles() { p.SetStyleKey(p.style.key) }
 
 // styleOf is column i's style.
 func (p *ResultsPane) styleOf(i int) colstyle.Style {

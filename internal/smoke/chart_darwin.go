@@ -5,7 +5,9 @@ package smoke
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,10 +79,12 @@ type chartResult struct {
 	HiddenBefore, HiddenAfter   int
 	ShownAfter                  int
 	Persisted, PersistKept      bool
+	PersistFile                 bool // the picks are in the query's sidecar file
 	Duplicated                  bool
+	MovedSidecar, MovedOldGone  bool // Move to another workbook took the sidecar
 	HistoryFile                 bool
 	HistoryPicks                bool
-	ResetGone, ResetAuto        bool
+	ResetKept, ResetShown       bool
 	FramePoints, FrameRects     int
 	FrameMaxPoints              int
 	FrameMaxRects               int
@@ -699,6 +703,7 @@ func chartPersist(s *ui.Shell, dir string, q, other store.Query, r *chartResult)
 	}
 
 	r.Persisted = true
+	r.PersistFile = waitSidecar(q.Path, want)
 
 	// A query not opened before starts on Results; q keeps Chart.
 	onMain(func() {
@@ -736,6 +741,21 @@ func waitStored(s *ui.Shell, id string, want chartdata.Picks) bool {
 	return false
 }
 
+// waitSidecar waits for the sidecar of the query at path to hold want.
+func waitSidecar(path string, want chartdata.Picks) bool {
+	for deadline := time.Now().Add(chartWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if sc, _, err := store.ReadSidecar(path); err == nil && sc.Chart != nil {
+			if pk, err := chartdata.Decode(sc.Chart); err == nil && pk.Equal(want) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// chartDuplicate duplicates q (the copy's sidecar has its picks), then
+// moves the copy to another workbook (its sidecar goes with it).
 func chartDuplicate(s *ui.Shell, q store.Query, want chartdata.Picks, r *chartResult) {
 	lib := s.Workspace.Library()
 	before, _, _ := lib.Queries(q.Workbook)
@@ -749,10 +769,24 @@ func chartDuplicate(s *ui.Shell, q store.Query, want chartdata.Picks, r *chartRe
 			continue
 		}
 
-		if id, err := store.QueryID(nq.Path); err == nil && id != "" {
-			r.Duplicated = waitStored(s, id, want)
-		}
+		r.Duplicated = waitSidecar(nq.Path, want)
+
+		chartMoveSidecar(s, nq, want, r)
 	}
+}
+
+func chartMoveSidecar(s *ui.Shell, q store.Query, want chartdata.Picks, r *chartResult) {
+	wb, err := s.Workspace.Library().CreateWorkbook("", time.Now())
+	if err != nil {
+		return
+	}
+
+	onMain(func() { s.MoveQuery(q, wb.Name, q.Name) })
+
+	moved := filepath.Join(wb.Path, q.Name+".sql")
+	r.MovedSidecar = waitSidecar(moved, want)
+	_, err = os.Stat(store.SidecarPath(q.Path))
+	r.MovedOldGone = errors.Is(err, fs.ErrNotExist)
 }
 
 // chartHistory reopens the last run's job as History's Show Results
@@ -869,8 +903,8 @@ func chartPalette(s *ui.Shell, dir string, r *chartResult) error {
 	return nil
 }
 
-// chartReset: Reset Interface clears the stored picks and returns the
-// pane to the automatic choice.
+// chartReset: Reset Interface keeps the query's picks (in its sidecar)
+// and the chart drawn with them, and returns the palette to Tableau 10.
 func chartReset(s *ui.Shell, q store.Query, r *chartResult) error {
 	onMain(func() { s.OpenLibraryQuery(q.Path) })
 
@@ -883,7 +917,8 @@ func chartReset(s *ui.Shell, q store.Query, r *chartResult) error {
 	})
 
 	id := fileIDOf(s)
-	waitStored(s, id, chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}})
+	want := chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}}
+	waitStored(s, id, want)
 
 	onMain(func() {
 		s.SetChartPalette(1) // Okabe–Ito, which the reset returns to Tableau 10
@@ -892,15 +927,9 @@ func chartReset(s *ui.Shell, q store.Query, r *chartResult) error {
 		r.ResetPalette = s.State.ChartPalette().Name() == "tableau10"
 	})
 
-	for deadline := time.Now().Add(chartWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if _, ok, err := ui.PicksRecord(s.Workspace.ChartPicks(), id); err == nil && !ok {
-			r.ResetGone = true
+	r.ResetKept = waitStored(s, id, want) && waitSidecar(q.Path, want)
 
-			break
-		}
-	}
-
-	onMain(func() { r.ResetAuto = s.Chart.Picks() == nil })
+	onMain(func() { r.ResetShown = s.Chart.Picks() != nil && s.Chart.Picks().Equal(want) })
 
 	return nil
 }
@@ -942,11 +971,14 @@ func chartChecks(rep *Report, r chartResult) {
 	rep.check("chart-throttle", r.ThrottleBuilds >= 1 && float64(r.ThrottleBuilds) <= 2*r.ThrottleSecs+1 &&
 		r.HiddenAfter == r.HiddenBefore && r.ShownAfter > r.HiddenAfter && r.ShownAfter <= r.HiddenAfter+2,
 		"%d builds in %.1f s visible; hidden %d → %d; shown → %d", r.ThrottleBuilds, r.ThrottleSecs, r.HiddenBefore, r.HiddenAfter, r.ShownAfter)
-	rep.check("chart-persist", r.Persisted && r.PersistKept, "stored %v, back after another query %v", r.Persisted, r.PersistKept)
-	rep.check("chart-duplicate", r.Duplicated, "copy has the picks %v", r.Duplicated)
+	rep.check("chart-persist", r.Persisted && r.PersistKept && r.PersistFile,
+		"stored %v, back after another query %v, in the sidecar file %v", r.Persisted, r.PersistKept, r.PersistFile)
+	rep.check("chart-duplicate", r.Duplicated, "copy's sidecar has the picks %v", r.Duplicated)
+	rep.check("chart-move-sidecar", r.MovedSidecar && r.MovedOldGone,
+		"sidecar in the new workbook with the picks %v, gone from the old one %v", r.MovedSidecar, r.MovedOldGone)
 	rep.check("chart-history", r.HistoryFile && r.HistoryPicks, "file found %v, picks used %v", r.HistoryFile, r.HistoryPicks)
-	rep.check("chart-reset", r.ResetGone && r.ResetAuto && r.ResetPalette,
-		"record gone %v, pane automatic %v, palette back to Tableau 10 %v", r.ResetGone, r.ResetAuto, r.ResetPalette)
+	rep.check("chart-reset", r.ResetKept && r.ResetShown && r.ResetPalette,
+		"picks kept in the sidecar %v, still drawn %v, palette back to Tableau 10 %v", r.ResetKept, r.ResetShown, r.ResetPalette)
 	rep.check("chart-frame-bounds", r.FramePoints > 0 && r.FramePoints <= r.FrameMaxPoints && r.FrameRects <= r.FrameMaxRects,
 		"%d points (≤ %d), %d rects (≤ %d)", r.FramePoints, r.FrameMaxPoints, r.FrameRects, r.FrameMaxRects)
 	rep.check("chart-palette", len(r.PaletteTitles) == 3 && r.PaletteChecked && strings.HasPrefix(r.PaletteTitles[1], "Okabe") &&

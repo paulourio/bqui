@@ -132,9 +132,11 @@ func (d *DB) ViewState(ctx context.Context, k ViewKey) (string, error) {
 	return st, nil
 }
 
-// ResetUIState forgets the saved layout, every editor view state, every
-// query's chart picks and every result column style. Both Reset Interface
-// to Defaults and the --reset-state launch reset come here.
+// ResetUIState forgets the saved layout, every editor view state and the
+// column styles of table previews. Both Reset Interface to Defaults and
+// the --reset-state launch reset come here. A query's column styles and
+// chart picks belong to the query (its sidecar, or a record not yet moved
+// there): they are kept.
 func (d *DB) ResetUIState(ctx context.Context) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -144,8 +146,7 @@ func (d *DB) ResetUIState(ctx context.Context) error {
 	for _, q := range []string{
 		`DELETE FROM meta WHERE key = '` + uiStateKey + `'`,
 		`DELETE FROM view_states`,
-		`DELETE FROM chart_picks`,
-		`DELETE FROM column_styles`,
+		`DELETE FROM column_styles WHERE key LIKE '` + columnStylesTablePrefix + `%'`,
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			_ = tx.Rollback()

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -30,10 +31,18 @@ const (
 // record is kept.
 var ErrColumnStylesTooLarge = errors.New("store: column styles too large")
 
+// columnStylesTablePrefix starts the key of a table preview's styles; a
+// key without it is a query file ID, whose styles now live in the
+// query's sidecar (a record under one is read once, to move it there).
+const columnStylesTablePrefix = "table:"
+
 // ColumnStylesTableKey is the key of a table preview's column styles.
 func ColumnStylesTableKey(project, dataset, table string) string {
-	return "table:" + project + "." + dataset + "." + table
+	return columnStylesTablePrefix + project + "." + dataset + "." + table
 }
+
+// IsColumnStylesTableKey reports whether key is a table preview's.
+func IsColumnStylesTableKey(key string) bool { return strings.HasPrefix(key, columnStylesTablePrefix) }
 
 func checkColumnStyles(key string, data []byte) error {
 	switch {
@@ -121,10 +130,10 @@ func (d *DB) ForgetColumnStyles(ctx context.Context, key string) error {
 	return nil
 }
 
-// ClearColumnStyles deletes every record (at most
-// MaxColumnStyleRecords, so one transaction).
-func (d *DB) ClearColumnStyles(ctx context.Context) error {
-	if _, err := d.db.ExecContext(ctx, `DELETE FROM column_styles`); err != nil {
+// ClearTableColumnStyles deletes the records of table previews (at most
+// MaxColumnStyleRecords, so one transaction); queries' are kept.
+func (d *DB) ClearTableColumnStyles(ctx context.Context) error {
+	if _, err := d.db.ExecContext(ctx, `DELETE FROM column_styles WHERE key LIKE ?`, columnStylesTablePrefix+"%"); err != nil {
 		return fmt.Errorf("store: clear column styles: %w", err)
 	}
 
