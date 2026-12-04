@@ -28,6 +28,17 @@ func GeomAt(s float64) Geom {
 	}
 }
 
+// BackBadge is where the ↻ of a node that a hidden Back route points at
+// goes: a pill straddling its top edge at the right, above the title
+// line, so the node needs no room for it (the layout cannot know which
+// nodes a Back route will reach).
+func BackBadge(r dag.Rect, g Geom, m Metrics) dag.Rect {
+	w := m.Badge.Width("↻") + 2*g.PadY
+	h := m.Badge.Line
+
+	return dag.Rect{X: r.X + r.W - g.PadX - w, Y: r.Y - h/2, W: w, H: h}
+}
+
 // Badges are node n's badge texts, in drawing order.
 func Badges(n *lineage.Node) []string {
 	var out []string

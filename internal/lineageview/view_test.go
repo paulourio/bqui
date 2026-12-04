@@ -199,6 +199,24 @@ func TestInputLanes(t *testing.T) {
 	}
 }
 
+// The back-edge ↻ sits on the node's top edge, clear of its title line,
+// so no title is clipped for it.
+func TestBackBadgeClearOfTitle(t *testing.T) {
+	for _, scale := range []float64{1, 1.5} {
+		g, m := GeomAt(scale), FixedMetrics(scale)
+		r := dag.Rect{X: 100, Y: 50, W: 120, H: m.Title.Line + 2*g.PadY}
+		b := BackBadge(r, g, m)
+
+		if b.Y+b.H > r.Y+g.PadY || b.X < r.X || b.X+b.W > r.X+r.W {
+			t.Errorf("scale %v: badge %v overlaps the title line of %v", scale, b, r)
+		}
+
+		if b.Y > r.Y || b.Y+b.H < r.Y {
+			t.Errorf("scale %v: badge %v does not sit on the top edge %v", scale, b, r.Y)
+		}
+	}
+}
+
 func TestDirNames(t *testing.T) {
 	for _, d := range []dag.Dir{dag.LeftToRight, dag.TopToBottom} {
 		if ParseDir(DirName(d)) != d {
