@@ -76,7 +76,9 @@ func (p *LineagePane) Draw(bounds appkit.Rect) {
 		p: p, sc: p.scene, lay: p.lay, m: m, g: lineageview.GeomAt(m.Scale),
 		ink: newLineageInks(), font: newLineageFonts(),
 		text: p.drawAll || lineageview.ShowText(objc.Send[float64](p.Scroll, "magnification"), m.Scale),
+		sel:  p.selected(),
 	}
+	d.frameDash, d.versionDash, d.dynamicDash = d.scaled(lineageFrameDash), d.scaled(lineageVersionDash), d.scaled(lineageDynamicDash)
 
 	for _, i := range p.paint.Groups {
 		d.group(i)
@@ -100,7 +102,11 @@ type lineageDrawer struct {
 	g    lineageview.Geom
 	ink  lineageInks
 	font lineageFonts
-	text bool // labels are big enough to read
+	text bool   // labels are big enough to read
+	sel  uint64 // the selected element's key, read once per Draw
+
+	// Dash patterns at the interface scale, made once per Draw.
+	frameDash, versionDash, dynamicDash []float64
 }
 
 func rect(r dag.Rect) appkit.Rect { return appkit.MakeRect(r.X, r.Y, r.W, r.H) }
@@ -122,10 +128,10 @@ func (d *lineageDrawer) group(i int32) {
 
 	switch {
 	case d.sc.IsLane(i):
-		appkit.StrokeRoundedRectDash(rect(r), 0, 1, d.ink.tertiary, d.scaled(lineageFrameDash))
+		appkit.StrokeRoundedRectDash(rect(r), 0, 1, d.ink.tertiary, d.frameDash)
 		d.title(r, title, d.ink.secondary, 0)
 	case d.sc.IsFrame(i):
-		appkit.StrokeRoundedRectDash(rect(r), d.g.Radius, 1.25, d.ink.secondary, d.scaled(lineageFrameDash))
+		appkit.StrokeRoundedRectDash(rect(r), d.g.Radius, 1.25, d.ink.secondary, d.frameDash)
 		d.title(r, title, d.ink.secondary, 0)
 	default: // an expanded box
 		appkit.FillRoundedRect(rect(r), d.g.Radius, appkit.WithAlpha(d.ink.fill, 0.6))
@@ -162,10 +168,10 @@ func (d *lineageDrawer) leaf(i int32) {
 	case lineage.KindCTE, lineage.KindFinal:
 		fill = d.ink.cteFill
 	case lineage.KindDynamic:
-		fill, border, dash = d.ink.window, d.ink.tertiary, d.scaled(lineageDynamicDash)
+		fill, border, dash = d.ink.window, d.ink.tertiary, d.dynamicDash
 	case lineage.KindBox:
 		if n.Op == lineage.OpCondition {
-			dash = d.scaled(lineageDynamicDash)
+			dash = d.dynamicDash
 		}
 	default: // fold nodes
 		border = d.ink.tertiary
@@ -173,7 +179,7 @@ func (d *lineageDrawer) leaf(i int32) {
 
 	appkit.FillRoundedRect(rect(r), radius, fill)
 
-	if key := d.sc.Key(i); key != 0 && d.p.selected() == key {
+	if key := d.sc.Key(i); key != 0 && d.sel == key {
 		border, width = d.ink.accent, 2.5
 	}
 
@@ -208,7 +214,7 @@ func (d *lineageDrawer) leaf(i int32) {
 
 // outline strokes element i's border, in the accent when selected.
 func (d *lineageDrawer) outline(i int32, r dag.Rect, width float64, color objc.ID) {
-	if d.p.selected() == d.sc.Key(i) {
+	if d.sel != 0 && d.sel == d.sc.Key(i) {
 		width, color = 2.5, d.ink.accent
 	}
 
@@ -269,12 +275,12 @@ func (d *lineageDrawer) route(rt dag.Route) {
 
 	switch lineageview.EdgeStyle(d.sc, rt) {
 	case lineageview.Version:
-		dash = d.scaled(lineageVersionDash)
+		dash = d.versionDash
 	case lineageview.Dynamic:
-		color, dash = d.ink.secondary, d.scaled(lineageDynamicDash)
+		color, dash = d.ink.secondary, d.dynamicDash
 	case lineageview.Lane:
 		pts := lineageview.Elbow(a, b, d.lay.Dir, 2*d.g.Inset)
-		appkit.StrokePolyline(lineagePoints(pts), width, color, d.scaled(lineageFrameDash))
+		appkit.StrokePolyline(d.points(pts), width, color, d.frameDash)
 		d.arrow(b, color)
 
 		return
@@ -282,22 +288,24 @@ func (d *lineageDrawer) route(rt dag.Route) {
 	}
 
 	d.p.pts = lineageview.Curve(a, b, d.lay.Dir, d.p.pts[:0])
-	appkit.StrokePolyline(lineagePoints(d.p.pts), width, color, dash)
+	appkit.StrokePolyline(d.points(d.p.pts), width, color, dash)
 	d.arrow(b, color)
 }
 
 func (d *lineageDrawer) arrow(b dag.Point, color objc.ID) {
 	head := lineageview.Arrow(b, d.lay.Dir, 5*d.m.Scale)
-	appkit.StrokePolyline(lineagePoints(head[:]), 1.25, color, nil)
+	appkit.StrokePolyline(d.points(head[:]), 1.25, color, nil)
 }
 
-// lineagePoints converts layout points to AppKit points; both are two
-// float64s.
-func lineagePoints(pts []dag.Point) []appkit.Point {
-	out := make([]appkit.Point, len(pts))
-	for i, p := range pts {
-		out[i] = appkit.Point{X: p.X, Y: p.Y}
+// points converts layout points to AppKit points into the pane's reused
+// buffer; the result is valid until the next call.
+func (d *lineageDrawer) points(pts []dag.Point) []appkit.Point {
+	out := d.p.apts[:0]
+	for _, p := range pts {
+		out = append(out, appkit.Point{X: p.X, Y: p.Y})
 	}
+
+	d.p.apts = out
 
 	return out
 }
