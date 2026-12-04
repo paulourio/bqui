@@ -182,7 +182,7 @@ func (w *walker) pipeSink(c node) bool {
 
 	switch x := c.(type) {
 	case *googlesql.ASTPipeInsert:
-		u.op, u.query = OpInsert, false
+		u.op, u.query, u.inPlace = OpInsert, false, true
 
 		w.each(x, func(ins node) {
 			if r := w.firstPath(ins); r.name != "" {

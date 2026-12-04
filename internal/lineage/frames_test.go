@@ -37,6 +37,7 @@ edges
   3 · CREATE TEMP src -> temp src
   temp src -> 5 · INSERT INTO agg
   agg -> 5 · INSERT INTO agg
+  agg -> agg #2
   5 · INSERT INTO agg -> agg #2
   agg #2 -> 7 · SELECT
   7 · SELECT -> <Result>
@@ -199,6 +200,7 @@ edges
   s3 -> 6 · INSERT INTO f1
   6 · INSERT INTO f1 -> f1
   wc -> 7 · WHILE (SELECT COUNT(*) FROM wc) > 0
+  wc -> wc #2
   8 · DELETE wc -> wc #2
 notes
   dynamic 0, unparsed 0, cut none
@@ -272,6 +274,7 @@ edges
   temp t -> 3 · SELECT
   3 · SELECT -> <Result 3>
   o -> 6 · SELECT
+  o -> o #2
   6 · SELECT -> <Result>
   7 · INSERT INTO o -> o #2
 notes

@@ -419,6 +419,7 @@ INSERT INTO ` + "`p.d.t2`" + ` WITH w AS (SELECT 1 FROM ws) SELECT x FROM w`, `n
 edges
   s -> 1 · INSERT INTO t
   1 · INSERT INTO t -> t
+  t -> t #2
   q -> 2 · INSERT INTO t
   2 · INSERT INTO t -> t #2
   ws -> 3 · INSERT INTO p.d.t2 › w
@@ -438,6 +439,7 @@ MERGE t T USING (SELECT * FROM s) S ON T.id = S.id WHEN MATCHED THEN UPDATE SET 
   t #2 {written}
 edges
   t -> 1 · SELECT
+  t -> t #2
   1 · SELECT -> <Result>
   s -> 2 · MERGE t
   q -> 2 · MERGE t
@@ -531,6 +533,7 @@ edges
   temp t #2 -> 3 · INSERT INTO agg
   temp t #2 -> 4 · INSERT INTO agg
   3 · INSERT INTO agg -> agg
+  agg -> agg #2
   4 · INSERT INTO agg -> agg #2
   agg #2 -> 5 · SELECT
   5 · SELECT -> <Result>

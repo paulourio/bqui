@@ -26,6 +26,7 @@ type unit struct {
 	label     string // "INSERT INTO agg" (≤ MaxText)
 	target    ref    // the written name; target.name == "" for none
 	tempWrite bool   // CREATE TEMP, LOAD DATA INTO TEMP TABLE
+	inPlace   bool   // the write keeps the old rows (INSERT, UPDATE, MERGE, DELETE, LOAD DATA INTO)
 	query     bool   // has a result (a query without a pipe sink)
 	unknown   bool   // a dynamic box
 	dynamic   bool   // came from an EXECUTE IMMEDIATE literal
