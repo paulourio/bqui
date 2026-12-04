@@ -78,8 +78,17 @@ func (p *Pipeline) Request() *Request { return p.req.Load() }
 // ctx ends, or when Disable ran meanwhile. A lineage error comes back in
 // Result.Err; it never fails the caller's own work.
 func (p *Pipeline) Run(ctx context.Context, stmts []lsp.StatementInfo) *Result {
-	r := p.req.Load()
-	if r == nil {
+	return p.RunFor(ctx, p.req.Load(), stmts)
+}
+
+// RunFor is Run for request r, the one current when the caller read its
+// statements. It returns nil when the request now current is for another
+// document or generation (the editor moved on while the statements were
+// fetched), so a stale fetch never labels its graph with the new
+// document; a newer request for the same document is fine (the result
+// carries r, see NeedsRelayout).
+func (p *Pipeline) RunFor(ctx context.Context, r *Request, stmts []lsp.StatementInfo) *Result {
+	if cur := p.req.Load(); r == nil || cur == nil || cur.Doc != r.Doc || cur.Gen != r.Gen {
 		return nil
 	}
 
