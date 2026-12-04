@@ -29,8 +29,12 @@ type Durations struct{ Build, Scene, Layout time.Duration }
 
 // Result is one Run's output, for the main thread to apply.
 type Result struct {
-	Gen      uint64
-	Doc      string
+	Gen uint64
+	Doc string
+	// Req is the request Run laid the result out for. The main thread may
+	// have published another since (a toggle, a direction, a rescale
+	// while the build ran): see NeedsRelayout.
+	Req      *Request
 	Scene    *Scene
 	Tab, Win *dag.Layout // nil for a surface that is not visible
 	Err      error
@@ -84,7 +88,7 @@ func (p *Pipeline) Run(ctx context.Context, stmts []lsp.StatementInfo) *Result {
 		return nil
 	}
 
-	res := &Result{Gen: r.Gen, Doc: r.Doc}
+	res := &Result{Gen: r.Gen, Doc: r.Doc, Req: r}
 	res.Dur.Build = time.Since(t0)
 
 	if err != nil {
@@ -133,6 +137,13 @@ func (p *Pipeline) Run(ctx context.Context, stmts []lsp.StatementInfo) *Result {
 	}
 
 	return res
+}
+
+// NeedsRelayout reports whether res was laid out for an older request
+// than cur: the view, the direction or the fonts changed while it was
+// built, so the scene must be laid out again before it is right.
+func NeedsRelayout(res *Result, cur *Request) bool {
+	return res != nil && cur != nil && res.Req != cur
 }
 
 // Relayout lays sc out for view v, through the shared ordering cache.

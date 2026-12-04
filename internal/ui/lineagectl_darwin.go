@@ -234,6 +234,14 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 		p.chrome(c.shown)
 	}
 
+	// The user toggled, switched direction or rescaled while this was
+	// built: lay the new scene out for what they see now.
+	if c.shown.Scene == res.Scene && lineageview.NeedsRelayout(res, c.pipe.Request()) {
+		for _, p := range c.panes() {
+			c.relayout(p)
+		}
+	}
+
 	d := time.Since(t0)
 	c.stats.Applies++
 	c.stats.Apply, c.stats.MaxApply = d, max(c.stats.MaxApply, d)
