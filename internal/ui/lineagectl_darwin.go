@@ -9,6 +9,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/lineageview"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // LineageStats time the main thread's lineage work (profile checks).
@@ -19,9 +20,10 @@ type LineageStats struct {
 }
 
 // lineageCtl runs one editor window's lineage: it asks the pipeline for
-// graphs while the tab is visible, follows the window's document, keeps
-// each surface's view state and applies results on the main thread (see
-// docs/lineage.md, Pipeline). Main thread only, except pipe and worker.
+// graphs while the tab or the lineage window is visible, follows the
+// window's document, keeps each surface's view state and applies results
+// on the main thread (see docs/lineage.md, Pipeline). Main thread only,
+// except pipe and worker.
 type lineageCtl struct {
 	s       *Shell
 	pipe    *lineageview.Pipeline
@@ -30,13 +32,16 @@ type lineageCtl struct {
 
 	tab      *LineagePane
 	tabViews lineageview.Views
+	win      *lineageWindow // nil while closed
+	winViews lineageview.Views
 
 	gen     uint64 // bumped when the document changes: older results drop
 	doc     string
 	dir     dag.Dir
 	metrics lineageview.Metrics
 	shown   lineageview.Shown
-	visible bool // the tab shows (and lineage is on)
+	visTab  bool // the tab shows (and lineage is on)
+	visWin  bool // the window is open (and lineage is on)
 
 	stats LineageStats
 }
@@ -64,29 +69,43 @@ func (c *lineageCtl) setEnabled(on bool) {
 		return
 	}
 
+	c.closeWindow()
 	c.tab.capture(c.tabViews.Get(c.doc))
-	c.visible = false
+	c.visTab, c.visWin = false, false
 	c.pipe.Disable()
 	c.drop()
 	c.tabViews.Clear()
+	c.winViews.Clear()
 }
 
 // on reports whether [ui.lineage] enabled is on.
 func (c *lineageCtl) on() bool { return c.s.App != nil && c.s.lineageOn }
 
-// sync starts or stops building as the tab shows or hides: shown, it
-// sends a request and asks the tables loader for one more fetch; hidden,
-// it drops the request, the scenes and the layout cache.
+// visible reports whether any surface shows.
+func (c *lineageCtl) visible() bool { return c.visTab || c.visWin }
+
+// sync starts or stops building as the surfaces show or hide: a surface
+// that shows sends a request and asks the tables loader for one more
+// fetch; a hidden one drops its scene, and with nothing shown the
+// request, the scenes and the layout cache go.
 func (c *lineageCtl) sync() {
-	vis := c.on() && c.s.tabs != nil && c.s.SelectedTab() == TabLineage && !c.s.ContentCollapsed()
-	if vis == c.visible {
+	tab := c.on() && c.s.tabs != nil && c.s.SelectedTab() == TabLineage && !c.s.ContentCollapsed()
+	win := c.on() && c.win != nil
+
+	if tab == c.visTab && win == c.visWin {
 		return
 	}
 
-	c.visible = vis
+	shown := (tab && !c.visTab) || (win && !c.visWin)
 
-	if !vis {
+	if !tab && c.visTab {
 		c.tab.capture(c.tabViews.Get(c.doc))
+		c.tab.clear()
+	}
+
+	c.visTab, c.visWin = tab, win
+
+	if !c.visible() {
 		c.drop()
 
 		return
@@ -98,9 +117,27 @@ func (c *lineageCtl) sync() {
 
 	c.publish()
 
-	if c.s.Workbooks != nil {
+	if shown && c.s.Workbooks != nil {
 		c.s.Workbooks.tables.loader.Refresh()
 	}
+}
+
+// panes are the open surfaces.
+func (c *lineageCtl) panes() []*LineagePane {
+	if c.win != nil {
+		return []*LineagePane{c.tab, c.win.pane}
+	}
+
+	return []*LineagePane{c.tab}
+}
+
+// viewsOf are pane's view states.
+func (c *lineageCtl) viewsOf(p *LineagePane) *lineageview.Views {
+	if p.inWindow {
+		return &c.winViews
+	}
+
+	return &c.tabViews
 }
 
 // drop forgets what was built: nothing is visible, or lineage is off.
@@ -110,7 +147,10 @@ func (c *lineageCtl) drop() {
 	c.worker.Bump()
 	c.tracker.Stop()
 	c.shown = lineageview.Shown{}
-	c.tab.clear()
+
+	for _, p := range c.panes() {
+		p.clear()
+	}
 }
 
 // follow points lineage at the editor's document (key: Workspace.DocKey).
@@ -119,8 +159,12 @@ func (c *lineageCtl) follow(doc string) {
 		return
 	}
 
-	if c.doc != "" {
-		c.tab.capture(c.tabViews.Get(c.doc))
+	for _, p := range c.panes() {
+		if c.doc != "" {
+			p.capture(c.viewsOf(p).Get(c.doc))
+		}
+
+		p.clear()
 	}
 
 	c.doc = doc
@@ -128,29 +172,38 @@ func (c *lineageCtl) follow(doc string) {
 	c.worker.Bump()
 	c.tracker.Stop()
 	c.shown = lineageview.Shown{}
-	c.tab.clear()
 	c.publish()
+
+	if c.win != nil {
+		objc.Msg(c.win.window, "setTitle:", objc.String(c.windowTitle()))
+	}
 }
 
 // publish sends the current request: the document, the direction, the
 // fonts and copies of the visible surfaces' views.
 func (c *lineageCtl) publish() {
-	if !c.visible {
+	if !c.visible() {
 		c.pipe.SetRequest(nil)
 
 		return
 	}
 
-	c.pipe.SetRequest(&lineageview.Request{
-		Gen: c.gen, Doc: c.doc, Dir: c.dir, Metrics: c.metrics,
-		Tab: c.tabViews.Get(c.doc).Clone(),
-	})
+	r := &lineageview.Request{Gen: c.gen, Doc: c.doc, Dir: c.dir, Metrics: c.metrics}
+	if c.visTab {
+		r.Tab = c.tabViews.Get(c.doc).Clone()
+	}
+
+	if c.visWin {
+		r.Win = c.winViews.Get(c.doc).Clone()
+	}
+
+	c.pipe.SetRequest(r)
 }
 
 // apply shows a result (main thread). A result for another document, or
 // from before the document changed, is dropped.
 func (c *lineageCtl) apply(res *lineageview.Result) {
-	if res.Gen != c.gen || res.Doc != c.doc || !c.visible {
+	if res.Gen != c.gen || res.Doc != c.doc || !c.visible() {
 		return
 	}
 
@@ -167,11 +220,19 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 	t0 := time.Now()
 	c.shown = c.tracker.Apply(res.Scene)
 
-	if c.shown.Scene == res.Scene && res.Tab != nil {
-		c.tab.show(res.Scene, res.Tab, c.tabViews.Get(c.doc))
+	if c.shown.Scene == res.Scene {
+		if res.Tab != nil && c.visTab {
+			c.tab.show(res.Scene, res.Tab, c.tabViews.Get(c.doc))
+		}
+
+		if res.Win != nil && c.visWin {
+			c.win.pane.show(res.Scene, res.Win, c.winViews.Get(c.doc))
+		}
 	}
 
-	c.tab.chrome(c.shown)
+	for _, p := range c.panes() {
+		p.chrome(c.shown)
+	}
 
 	d := time.Since(t0)
 	c.stats.Applies++
@@ -181,7 +242,10 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 // staleChanged redraws after the stale timer greyed the graph.
 func (c *lineageCtl) staleChanged() {
 	c.shown = c.tracker.Shown()
-	c.tab.chrome(c.shown)
+
+	for _, p := range c.panes() {
+		p.chrome(c.shown)
+	}
 }
 
 // toggle expands or collapses a box in pane's view, without a rebuild.
@@ -190,7 +254,7 @@ func (c *lineageCtl) toggle(p *LineagePane, key uint64) {
 		return
 	}
 
-	c.tabViews.Get(c.doc).Toggle(p.scene, key)
+	c.viewsOf(p).Get(c.doc).Toggle(p.scene, key)
 	c.publish()
 	c.relayout(p)
 }
@@ -201,7 +265,7 @@ func (c *lineageCtl) setExpanded(p *LineagePane, all bool) {
 		return
 	}
 
-	v := c.tabViews.Get(c.doc)
+	v := c.viewsOf(p).Get(c.doc)
 	if all {
 		v.ExpandAll(p.scene)
 	} else {
@@ -220,7 +284,10 @@ func (c *lineageCtl) setDir(dir dag.Dir) {
 
 	c.dir = dir
 	c.publish()
-	c.relayout(c.tab)
+
+	for _, p := range c.panes() {
+		c.relayout(p)
+	}
 }
 
 // relayout lays pane's scene out again for its view on the worker.
@@ -230,7 +297,8 @@ func (c *lineageCtl) relayout(p *LineagePane) {
 		return
 	}
 
-	v, dir, m, gen := c.tabViews.Get(c.doc).Clone(), c.dir, c.metrics, c.gen
+	views := c.viewsOf(p)
+	v, dir, m, gen := views.Get(c.doc).Clone(), c.dir, c.metrics, c.gen
 
 	c.worker.Submit(func() func() {
 		t0 := time.Now()
@@ -251,7 +319,7 @@ func (c *lineageCtl) relayout(p *LineagePane) {
 
 			c.stats.Relayouts++
 			c.stats.Relayout = d
-			p.setLayout(&lay, c.tabViews.Get(c.doc))
+			p.setLayout(&lay, views.Get(c.doc))
 		}
 	})
 }
@@ -259,13 +327,16 @@ func (c *lineageCtl) relayout(p *LineagePane) {
 // rescale measures the fonts again at the new interface size and lays
 // the graph out again.
 func (c *lineageCtl) rescale() {
-	if !c.visible {
+	if !c.visible() {
 		return
 	}
 
 	c.metrics = captureLineageMetrics()
 	c.publish()
-	c.relayout(c.tab)
+
+	for _, p := range c.panes() {
+		c.relayout(p)
+	}
 }
 
 // captureLineageMetrics measures the canvas fonts' advances (main

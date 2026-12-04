@@ -319,4 +319,4 @@ func (p *LineagePane) ctes() []int32 {
 }
 
 // views are this surface's view states.
-func (p *LineagePane) views() *lineageview.Views { return &p.ctl.tabViews }
+func (p *LineagePane) views() *lineageview.Views { return p.ctl.viewsOf(p) }

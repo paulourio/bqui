@@ -25,6 +25,8 @@ type LineagePane struct {
 	Scroll objc.ID
 	// Copy copies the whole graph as an image; shown with a graph.
 	Copy objc.ID
+	// Window opens the lineage window (the tab only; Nil in the window).
+	Window objc.ID
 
 	ctl      *lineageCtl
 	inWindow bool
@@ -79,8 +81,22 @@ func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 	)
 	appkit.SetHidden(p.Copy, true)
 
+	if !inWindow {
+		p.Window = appkit.IconButton(lineageWindowIcon, lineageWindowTip, c.openWindow)
+		objc.Msg(p.View, "addSubview:", p.Window)
+		appkit.Activate(
+			appkit.Equal(appkit.Anchor(p.Window, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), graphCopyInset),
+			appkit.Equal(appkit.Anchor(p.Window, "trailingAnchor"), appkit.Anchor(p.Copy, "leadingAnchor"), -6),
+		)
+	}
+
 	return p
 }
+
+// The tab's button that opens the lineage window.
+var lineageWindowIcon = appkit.Icon{Symbol: "macwindow.on.rectangle"}
+
+const lineageWindowTip = "Open Lineage in a Window"
 
 // Copy Image's tooltip and the image's name in messages.
 const (
