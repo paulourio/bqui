@@ -40,6 +40,7 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 | Settings (billing project, pinned projects, theme, query guards) | `~/Library/Application Support/bqui/settings.json` |
 | Editor state and run history (SQLite) | `~/Library/Application Support/bqui/bqui.db` |
 | Saved queries | `~/Documents/bqui/queries/*.sql` |
+| A query's column formats, titles and chart choices | `<query>.bqui.json` next to `<query>.sql`; Rename, Move and Duplicate take it along, and so must copies made outside bqui |
 | Themes | `~/Library/Application Support/bqui/themes/*.toml` |
 | Keyboard shortcuts | `~/Library/Application Support/bqlang/keybindings.json` (see [docs/keybindings.md](docs/keybindings.md)) |
 | Result spill files | `~/Library/Caches/bqui/results` |
