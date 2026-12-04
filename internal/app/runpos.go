@@ -173,8 +173,12 @@ func utf16Units(s string) int {
 func ByteDocPos(sql string, o RunOrigin, off int) (line, character int) {
 	line, character = o.Line, o.Character
 
-	for _, r := range sql[:max(0, min(off, len(sql)))] {
-		if r == '\n' {
+	end := max(0, min(off, len(sql)))
+
+	for i, r := range sql[:end] {
+		// '\n' and a lone '\r' end a line, as in Monaco; the '\r' of
+		// "\r\n" counts as a character of its line.
+		if r == '\n' || r == '\r' && (i+1 >= len(sql) || sql[i+1] != '\n') {
 			line++
 			character = 0
 
