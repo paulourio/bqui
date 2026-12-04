@@ -855,8 +855,8 @@ func (p *ChartPane) UseAutomatic() {
 	p.ForgetPicks()
 }
 
-// ForgetPicks returns the pane to the automatic choice (Reset Interface,
-// which clears the stored picks itself).
+// ForgetPicks returns the pane to the automatic choice (UseAutomatic
+// removes the stored picks itself).
 func (p *ChartPane) ForgetPicks() {
 	p.picks, p.refused = nil, ""
 	p.loads++

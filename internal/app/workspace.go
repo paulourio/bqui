@@ -51,8 +51,11 @@ type WorkspaceOptions struct {
 	// Delay is the autosave debounce (0 = 2s).
 	Delay  time.Duration
 	Logger *slog.Logger
-	// ChartPicks keeps chart picks, shared by Sibling workspaces; nil:
-	// OpenWorkspace makes one when DB != nil.
+	// Sidecars keeps the queries' sidecars, shared by Sibling workspaces;
+	// nil: OpenWorkspace makes one.
+	Sidecars *Sidecars
+	// ChartPicks keeps chart picks (in Sidecars), shared by Sibling
+	// workspaces; nil: OpenWorkspace makes one.
 	ChartPicks *ChartPicks
 }
 
@@ -116,8 +119,12 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		opts.Logger = slog.Default()
 	}
 
-	if opts.ChartPicks == nil && opts.DB != nil {
-		opts.ChartPicks = NewChartPicks(opts.DB, opts.Library, opts.Logger)
+	if opts.Sidecars == nil {
+		opts.Sidecars = NewSidecars(opts.DB, opts.Logger)
+	}
+
+	if opts.ChartPicks == nil {
+		opts.ChartPicks = NewChartPicks(opts.DB, opts.Sidecars, opts.Logger)
 	}
 
 	id := opts.TabID
@@ -215,8 +222,12 @@ func (w *Workspace) adopt() error {
 // Library returns the workbook library (nil without one).
 func (w *Workspace) Library() *store.Library { return w.opts.Library }
 
-// ChartPicks returns the chart picks writer, shared by Sibling workspaces
-// (nil without a database).
+// Sidecars returns the queries' sidecar keeper, shared by Sibling
+// workspaces.
+func (w *Workspace) Sidecars() *Sidecars { return w.opts.Sidecars }
+
+// ChartPicks returns the chart picks writer, shared by Sibling
+// workspaces.
 func (w *Workspace) ChartPicks() *ChartPicks { return w.opts.ChartPicks }
 
 // CurrentQuery returns the open library query, if any.
@@ -698,6 +709,7 @@ func (w *Workspace) Open(path string) (string, error) {
 	w.clearJobDocLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
 	w.fileText, w.fileID = body, id
+	w.opts.Sidecars.Bind(id, path)
 	w.scheduleLocked()
 
 	return body, nil
@@ -844,7 +856,10 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		return
 	}
 
-	r := store.Run{Started: snap.Started, Project: project, SQL: snap.SQL, State: snap.State.String(), Elapsed: snap.Elapsed, FileID: fileID}
+	r := store.Run{
+		Started: snap.Started, Project: project, SQL: snap.SQL, State: snap.State.String(), Elapsed: snap.Elapsed,
+		FileID: fileID, FilePath: w.opts.Sidecars.PathOf(fileID),
+	}
 	if snap.Job != nil {
 		r.JobID, r.Location, r.Project = snap.Job.JobID, snap.Job.Location, snap.Job.Project
 	}

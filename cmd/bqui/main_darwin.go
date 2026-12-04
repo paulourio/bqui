@@ -136,8 +136,9 @@ func main() {
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 	step("local state open")
 
-	// Result column styles; records unused for months go in the background.
-	columnStyles := app.NewColumnStyles(db, slog.Default())
+	// Result column styles: queries' in their sidecars, previews' in the
+	// database, whose records unused for months go in the background.
+	columnStyles := app.NewColumnStyles(db, workspace.Sidecars(), slog.Default())
 	columnStyles.CleanUnused()
 
 	usage := app.NewUsageTracker(db, slog.Default())
@@ -219,8 +220,6 @@ func main() {
 			DidFinishLaunching: func() {
 				step("finished launching")
 				shell.ResolveBillingProject()
-				// Old chart picks go in the background (its own goroutine).
-				workspace.ChartPicks().Clean(workspace.Library())
 				bqui.ApplyUserSettings()
 
 				if *smokeDir != "" {

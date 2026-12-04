@@ -333,7 +333,9 @@ func TestSnapshotMigration(t *testing.T) {
 	}
 
 	oldDB := &DB{db: old}
-	if err = oldDB.RecordRun(ctx, Run{Started: testAt, Project: "p", SQL: "SELECT 1", State: "done", FileID: "f"}); err != nil {
+	// A run as that version recorded it (no file path yet).
+	if _, err = old.ExecContext(ctx, `INSERT INTO runs (started, project, sql, state, file_id) VALUES (?, 'p', 'SELECT 1', 'done', 'f')`,
+		testAt.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 

@@ -24,7 +24,7 @@ func queryPane(t *testing.T, sql string) *ResultsPane {
 	onMain(t, func() {
 		var win objc.ID
 
-		p, win = styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win = styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
 	})
 
