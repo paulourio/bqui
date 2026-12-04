@@ -3,6 +3,7 @@ package lineage
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -64,6 +65,17 @@ func resolvePositions(stmts []lsp.StatementInfo, reqs []posReq) {
 // offset just past the last one. "\r\n" is one break, and so is a lone
 // '\r'; a '\r' at end-1 followed by '\n' in text breaks at the '\n'.
 func lineBreaks(text string, i, end int) (n, after int) {
+	// Without '\r', the library's vectorized scans count the breaks; a
+	// byte loop here ran 2× slower or faster with its code's placement
+	// in the binary (2026-12-04, lineBreaks alone, same input).
+	if s := text[i:end]; strings.IndexByte(s, '\r') < 0 {
+		if n = strings.Count(s, "\n"); n > 0 {
+			after = i + strings.LastIndexByte(s, '\n') + 1
+		}
+
+		return n, after
+	}
+
 	for j := i; j < end; j++ {
 		switch text[j] {
 		case '\n':
