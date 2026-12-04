@@ -13,8 +13,8 @@ import (
 // TestFocusAfterRun: a run keeps focus in the editor, or in the Results,
 // JSON or Chart tab when it is there, and otherwise moves it to the
 // Results grid, on the Results tab. The Results, JSON and Chart tabs stay
-// shown; another tab gives way to Results. The focus holds while the grid
-// is hidden for the run and after its rows arrive.
+// shown; another tab, Lineage included, gives way to Results. The focus
+// holds while the grid is hidden for the run and after its rows arrive.
 func TestFocusAfterRun(t *testing.T) {
 	s, a, _ := newPanesShell(t, &app.FakeBackend{})
 	openOnMain(t, s, a)
@@ -37,6 +37,7 @@ func TestFocusAfterRun(t *testing.T) {
 	}{
 		{"editor", TabResults, func() objc.ID { return s.Editor.Web.View }, TabResults, func() objc.ID { return s.Editor.Web.View }},
 		{"editor on history", TabHistory, func() objc.ID { return s.Editor.Web.View }, TabResults, func() objc.ID { return s.Editor.Web.View }},
+		{"editor on lineage", TabLineage, func() objc.ID { return s.Editor.Web.View }, TabResults, func() objc.ID { return s.Editor.Web.View }},
 		{"editor on chart", TabChart, func() objc.ID { return s.Editor.Web.View }, TabChart, func() objc.ID { return s.Editor.Web.View }},
 		{"results", TabResults, func() objc.ID { return s.Results.Table.View }, TabResults, func() objc.ID { return s.Results.Table.View }},
 		{"json", TabJSON, func() objc.ID { return s.JSON.Table.View }, TabJSON, func() objc.ID { return s.JSON.Table.View }},

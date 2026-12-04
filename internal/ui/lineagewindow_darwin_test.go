@@ -15,6 +15,7 @@ func TestLineageWindow(t *testing.T) {
 	s := newReleaseShell(t)
 
 	onMain(t, func() {
+		s.SelectTab(TabResults) // a new shell opens on Lineage: hide the tab
 		s.OpenLineageWindow()
 		first := s.LineageWindowID()
 

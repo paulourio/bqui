@@ -7,6 +7,7 @@ A Lineage bottom tab, placed right after Chart, draws the open query's table lin
 ## Decisions (2026-12-03)
 
 - **Where:** a bottom tab named Lineage, right after Chart. The bottom tabs run Results, JSON, Chart, Lineage, Exec Details, Exec Graph, Job info, History. A button at the tab's top-right opens the same graph in a window. The Workbooks context menu gets no Lineage item.
+- **Default tab:** with nothing in Results, a new query, a query opened with no tab of its own, a first launch and Reset Interface show Lineage; with lineage off they show Results. A run moves Lineage to Results, as it does every tab but Results, JSON and Chart.
 - **Switch:** `[ui.lineage] enabled` (default `true`) in the user file and in the Settings window. With `false`, bqui shows no tab, no View menu item and no window, and it parses nothing for lineage. Turning the switch off while bqui runs closes the lineage windows and drops the cached facts, layouts and view states.
 - **Static only:** the graph comes from parsing the SQL. Job history stays a separate, later feature (see the roadmap's Extras).
 - **Written tables:** permanent tables a statement writes (`INSERT`, `MERGE`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE VIEW`) are output nodes, drawn apart from temp tables.
