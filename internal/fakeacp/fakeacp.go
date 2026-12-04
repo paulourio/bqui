@@ -95,13 +95,15 @@ type agent struct {
 	out    io.Writer
 	wmu    sync.Mutex
 	rec    *os.File
+	recMu  sync.Mutex
 	turnN  int
 
-	mu       sync.Mutex
-	cancel   chan struct{} // closed by session/cancel for the running turn
-	replies  map[string]chan json.RawMessage
-	nextID   int
-	exitCode chan int
+	mu          sync.Mutex
+	cancels     map[string]map[string]chan struct{} // sessionId → requestId → cancel chan
+	replies     map[string]chan json.RawMessage
+	nextID      int
+	nextSession int
+	exitCode    chan int
 }
 
 // Run runs the fake agent and returns its exit status. Flags: -script
@@ -124,7 +126,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	a := &agent{out: stdout, replies: map[string]chan json.RawMessage{}, exitCode: make(chan int, 1)}
+	a := &agent{
+		out:      stdout,
+		cancels:  map[string]map[string]chan struct{}{},
+		replies:  map[string]chan json.RawMessage{},
+		exitCode: make(chan int, 1),
+	}
 
 	if *scriptPath != "" {
 		b, err := os.ReadFile(*scriptPath)
@@ -207,7 +214,10 @@ func (a *agent) record(v any) {
 	}
 
 	b, _ := json.Marshal(v)
+
+	a.recMu.Lock()
 	_, _ = a.rec.Write(append(b, '\n'))
+	a.recMu.Unlock()
 }
 
 func (a *agent) exit(code int) {
@@ -232,9 +242,11 @@ func (a *agent) readLoop(stdin io.Reader) {
 	}
 
 	if err := sc.Err(); err != nil {
+		a.cancelAll()
 		a.exit(4)
 	}
 
+	a.cancelAll()
 	a.exit(0)
 }
 
@@ -261,8 +273,61 @@ func (a *agent) notify(method string, params any) {
 	a.send(msg{JSONRPC: "2.0", Method: method, Params: b})
 }
 
-func (a *agent) update(update map[string]any) {
-	a.notify("session/update", map[string]any{"sessionId": "fake-session", "update": update})
+func (a *agent) update(sessionID string, update map[string]any) {
+	a.notify("session/update", map[string]any{"sessionId": sessionID, "update": update})
+}
+
+func (a *agent) cancelSession(sessionID, reqID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if sessionID == "" {
+		a.cancelAllLocked()
+
+		return
+	}
+
+	reqs := a.cancels[sessionID]
+	if len(reqs) == 0 {
+		return
+	}
+
+	if reqID != "" {
+		if ch, ok := reqs[reqID]; ok {
+			close(ch)
+			delete(reqs, reqID)
+
+			if len(reqs) == 0 {
+				delete(a.cancels, sessionID)
+			}
+		}
+
+		return
+	}
+
+	for id, ch := range reqs {
+		close(ch)
+		delete(reqs, id)
+	}
+
+	delete(a.cancels, sessionID)
+}
+
+func (a *agent) cancelAll() {
+	a.mu.Lock()
+	a.cancelAllLocked()
+	a.mu.Unlock()
+}
+
+func (a *agent) cancelAllLocked() {
+	for sid, reqs := range a.cancels {
+		for id, ch := range reqs {
+			close(ch)
+			delete(reqs, id)
+		}
+
+		delete(a.cancels, sid)
+	}
 }
 
 func (a *agent) handle(m *msg) {
@@ -292,14 +357,14 @@ func (a *agent) handle(m *msg) {
 	case "session/set_config_option":
 		a.reply(m.ID, map[string]any{"configOptions": a.configOptions()})
 	case "session/prompt":
-		go a.prompt(m)
+		a.startPrompt(m)
 	case "session/cancel":
-		a.mu.Lock()
-		if a.cancel != nil {
-			close(a.cancel)
-			a.cancel = nil
+		var p struct {
+			SessionID string          `json:"sessionId"`
+			RequestID json.RawMessage `json:"requestId"`
 		}
-		a.mu.Unlock()
+		_ = json.Unmarshal(m.Params, &p)
+		a.cancelSession(p.SessionID, string(p.RequestID))
 	case "session/delete", "session/close":
 		a.reply(m.ID, map[string]any{})
 	default:
@@ -366,7 +431,12 @@ func (a *agent) newSession(m *msg) {
 		return
 	}
 
-	res := map[string]any{"sessionId": "fake-session", "configOptions": a.configOptions()}
+	a.mu.Lock()
+	a.nextSession++
+	sid := fmt.Sprintf("fake-session-%d", a.nextSession)
+	a.mu.Unlock()
+
+	res := map[string]any{"sessionId": sid, "configOptions": a.configOptions()}
 	if s.ModelStyle != "kiro" {
 		res["models"] = map[string]any{
 			"availableModels": []map[string]any{{"modelId": "big-1", "name": "Big 1"}, {"modelId": "small-1", "name": "Small 1"}},
@@ -374,7 +444,7 @@ func (a *agent) newSession(m *msg) {
 		}
 	}
 
-	a.notify("_fake/sessions/changed", map[string]any{"sessionId": "fake-session"})
+	a.notify("_fake/sessions/changed", map[string]any{"sessionId": sid})
 	a.reply(m.ID, res)
 }
 
@@ -413,13 +483,49 @@ func (a *agent) request(method string, params any) json.RawMessage {
 	}
 }
 
-func (a *agent) prompt(m *msg) {
+// startPrompt claims the next scripted turn and registers the cancellation
+// channel synchronously on readLoop so turn assignment is ordered by
+// arrival and an immediate session/cancel cannot race prompt startup.
+func (a *agent) startPrompt(m *msg) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+
+	sid := p.SessionID
+	if sid == "" {
+		sid = "fake-session-1"
+	}
+
+	reqID := string(m.ID)
 	t := a.nextTurn()
 	cancel := make(chan struct{})
 
 	a.mu.Lock()
-	a.cancel = cancel
+	if a.cancels[sid] == nil {
+		a.cancels[sid] = map[string]chan struct{}{}
+	}
+
+	a.cancels[sid][reqID] = cancel
 	a.mu.Unlock()
+
+	go a.prompt(m, sid, reqID, t, cancel)
+}
+
+func (a *agent) prompt(m *msg, sid, reqID string, t Turn, cancel chan struct{}) {
+	defer func() {
+		a.mu.Lock()
+		if reqs := a.cancels[sid]; reqs != nil {
+			if reqs[reqID] == cancel {
+				delete(reqs, reqID)
+			}
+
+			if len(reqs) == 0 {
+				delete(a.cancels, sid)
+			}
+		}
+		a.mu.Unlock()
+	}()
 
 	if t.IgnoreCancel {
 		cancel = make(chan struct{})
@@ -431,9 +537,9 @@ func (a *agent) prompt(m *msg) {
 		return
 	}
 
-	a.preamble(t)
+	a.preamble(sid, t)
 
-	if !a.stream(t, cancel) {
+	if !a.stream(sid, t, cancel) {
 		a.reply(m.ID, map[string]any{"stopReason": "cancelled"})
 
 		return
@@ -461,37 +567,37 @@ func (a *agent) prompt(m *msg) {
 }
 
 // preamble sends the turn's non-text messages.
-func (a *agent) preamble(t Turn) {
+func (a *agent) preamble(sid string, t Turn) {
 	for range t.Extension {
-		a.notify("_fake/status", map[string]any{"sessionId": "fake-session"})
+		a.notify("_fake/status", map[string]any{"sessionId": sid})
 	}
 
 	for range t.Unknown {
-		a.notify("fake/whatever", map[string]any{"sessionId": "fake-session"})
+		a.notify("fake/whatever", map[string]any{"sessionId": sid})
 	}
 
 	for range t.Flood {
-		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2})
+		a.update(sid, map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2})
 	}
 
 	if t.BigLine > 0 {
-		a.update(map[string]any{
+		a.update(sid, map[string]any{
 			"sessionUpdate":     "available_commands_update",
 			"availableCommands": []map[string]any{{"name": strings.Repeat("c", t.BigLine)}},
 		})
 	}
 
 	if t.Thought {
-		a.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "hmm"}})
+		a.update(sid, map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "hmm"}})
 	}
 
 	if t.ToolCall {
-		a.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "run_command"})
+		a.update(sid, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "run_command"})
 	}
 
 	if t.Permission {
 		r := a.request("session/request_permission", map[string]any{
-			"sessionId": "fake-session",
+			"sessionId": sid,
 			"toolCall":  map[string]any{"toolCallId": "t1", "title": "run_command"},
 			"options": []map[string]any{
 				{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
@@ -503,12 +609,12 @@ func (a *agent) preamble(t Turn) {
 	}
 
 	if t.FSRead {
-		r := a.request("fs/read_text_file", map[string]any{"sessionId": "fake-session", "path": "/etc/hosts"})
+		r := a.request("fs/read_text_file", map[string]any{"sessionId": sid, "path": "/etc/hosts"})
 		a.record(map[string]json.RawMessage{"fsResult": r})
 	}
 }
 
-func (a *agent) stream(t Turn, cancel chan struct{}) bool {
+func (a *agent) stream(sid string, t Turn, cancel chan struct{}) bool {
 	chunks := t.Chunks
 	for n := t.TextBytes; n > 0; n -= 64 << 10 {
 		chunks = append(chunks, strings.Repeat("x", min(n, 64<<10)))
@@ -523,7 +629,7 @@ func (a *agent) stream(t Turn, cancel chan struct{}) bool {
 			c = strings.ReplaceAll(c, "\n", "\r\n") + "\x00"
 		}
 
-		a.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": c}})
+		a.update(sid, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": c}})
 	}
 
 	return true
