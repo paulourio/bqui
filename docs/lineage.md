@@ -2,7 +2,7 @@
 
 A Lineage bottom tab, placed right after Chart, draws the open query's table lineage from its SQL alone. Source tables, temp tables and written tables are nodes. Each statement is a box, and a box with a top-level `WITH` expands into the DAG of its CTEs. bqui reads no job history and calls no BigQuery API to draw it, and it builds nothing while the tab and the lineage window are both closed. The feature is experimental: `[ui.lineage] enabled = false` removes it completely.
 
-**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Chain A built the builder, `internal/lineage`, on `feat/lineage-core`, and chain B built the layout, `internal/dag`, on `feat/lineage-dag`; neither is in master yet. [Built in chain A](#built-in-chain-a) and [Layout decisions](#layout-decisions-2026-12-03) list where they differ from the plan below. The tab, the window and the switch (chain C, branch `feat/lineage-ui`) are not built yet.
+**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Chain A built the builder, `internal/lineage`, on `feat/lineage-core`; chain B built the layout, `internal/dag`, on `feat/lineage-dag`; chain C built the tab, the window and the switch on `feat/lineage-ui` (2026-12-04). None is in master yet. [Built in chain A](#built-in-chain-a), [Layout decisions](#layout-decisions-2026-12-03) and [Built in chain C](#built-in-chain-c) list where they differ from the plan below.
 
 ## Decisions (2026-12-03)
 
@@ -191,7 +191,7 @@ Package `internal/dag` holds the layout; it knows nothing about lineage or plans
 - **Caps.** The layout keeps the first 2,000 nodes and 4,000 edges in input order and reports what it cut in `dag.Dropped`, which names each limit reached. In the Execution graph, `plan.Layout.Dropped` counts the stages left out, for a "Showing N of M stages" note, and `DroppedInputs` counts the inputs left out. Groups nest at most 16 levels in the layout; a deeper node joins its ancestor's level. The 3-deep frame rule above is the builder's and comes first. Past 2,000 stages the Execution graph draws the first 2,000 without a note for now; chain C adds the note for both graphs.
 - **Back edges.** An edge whose lifted ends close a cycle inside one level, such as a frame that writes a top-level table and reads it again, is marked `Back`. An edge between two lanes stays in one layer and is not. Such an edge leaves the bottom of one lane and enters the top of the next (in Top to Bottom), so its curve crosses both lanes; chain C decides how to draw it before the canvas relies on it.
 
-The type `lineage.View` holds one view's state: the magnification, the key of the node in view with its offset, the expanded keys and the selected key. Views live in memory per document URI, for up to 64 documents (least recently used first out). Only the direction is saved, as `UIState.LineageLayout`.
+The type `lineageview.View` holds one view's state: the magnification, the key of the node in view with its offset, the expanded keys and the selected key. Views live in memory per document URI, for up to 64 documents (least recently used first out). Only the direction is saved, as `UIState.LineageLayout`.
 
 ## Bounds
 
@@ -310,6 +310,19 @@ The package `internal/lineage` follows the design above with these differences, 
 - **"?" at read time.** An unqualified name gets "?" when, at a read after the first dynamic box, it is not a temp table known from earlier statements. A table read both before and after the dynamic box carries it too.
 - **Keys.** See [Data structures](#data-structures): boxes count only earlier boxes with the same kind, target and signature, so adding a query above another keeps the other's key unless both read the same thing first. Two queries with the same first read are still told apart by their order: adding one of them above the other shifts its key, a known limitation.
 - **Partial statements.** A statement over a cap draws what fits instead of nothing, and reads past 300 per box fold into one node (see [Bounds](#bounds)).
+
+## Built in chain C
+
+Package `internal/lineageview` joins the builder and the layout, so neither imports the other; `internal/ui` draws what it returns. Its data is immutable and every function in it is tested on Linux.
+
+- **Tab IDs.** The bottom tab constants are stable IDs, and `bottomTabOrder` maps them to segments. Lineage has ID 7 and sits fourth, after Chart, so saved tab names and results windows, which have no Lineage tab, keep working. The ⌃⌘ digits follow the positions, as the user chose: with the switch on, Lineage takes ⌃⌘4 and the four tabs after it move up one.
+- **Scene.** The type `Scene` gives the layout the frames and lanes first, then the nodes, parents before members. Frames count toward `dag.MaxNodes`, so past the cap the last statement boxes lose their members and stay collapsed, and only then does the layout cut nodes; a banner names the limit either way. A laned frame that holds anything but lanes is laid out as a plain group and counted.
+- **Pipeline.** The Workbooks tables fetch runs `Pipeline.Run` after it reads the statements, and posts the result itself; `Run` returns at once while no surface shows. Expanding, collapsing, the direction and the interface size lay the kept scene out again on a single-flight worker with no rebuild.
+- **Label metrics.** The view measures the canvas fonts' advances once, on the main thread, so labels are measured on the build goroutine; kerning is ignored and non-ASCII characters count as the widest advance.
+- **Stale rule.** A build counts as broken only when more statements fail to parse than in the last good build, so a script that always holds one statement bqlang cannot read keeps updating, with a banner naming the skipped statements (accepted by the user).
+- **Disabled state.** With the switch off, the segment, the View item and the window go; the command does nothing; the builder memo, layout cache, scenes and view states are dropped. Saving the user file applies the switch at once.
+- **Edges.** A route between two table versions is dashed, a route into or out of a dynamic box is grey and dashed, and a route between sibling lanes, which the builder does not emit today, would be a dashed elbow outside the lanes. Back routes are not drawn: their target gets a ↻ badge.
+- **Builder fix.** A box after an `IF` merge had CTEs whose `Parent` still used the provisional numbering; `finish` now maps it through the merge renumbering.
 
 ## Work chains
 
