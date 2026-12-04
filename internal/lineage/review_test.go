@@ -141,6 +141,15 @@ func TestReviewInPlaceWrites(t *testing.T) {
 	}
 }
 
+// L3: a table read by a CTE and the final query points at its first
+// read in the source, the CTE's.
+func TestReviewFirstReadPosition(t *testing.T) {
+	doc := "WITH a AS (SELECT x FROM t1) SELECT x FROM a JOIN t1 USING (id)"
+	g := buildStmts(t, docStmts(doc))
+
+	checkPositions(t, &g, doc, []posCase{{"t1", "t1", 1}})
+}
+
 // stmtBox is the index of statement n's box, or -1.
 func stmtBox(g *Graph, n int32) int {
 	for i, nd := range g.Nodes {
