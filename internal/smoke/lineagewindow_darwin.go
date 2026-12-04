@@ -31,6 +31,7 @@ type lineageWindowResult struct {
 	// Followed: the window's graph became the other query's (it names
 	// other.table1 and no longer prod.events).
 	Followed bool
+	Leaks    lineageLeakResult
 	Closed   bool
 	Err      string
 }
@@ -93,6 +94,7 @@ func lineageWindowFlow(s *ui.Shell, dir string) lineageWindowResult {
 	lineageWindowDirection(s, &r)
 	lineageWindowZoom(s, &r)
 	lineageWindowFollow(s, other.Path, q.Path, &r)
+	r.Leaks = lineageLeaks(s)
 	lineageWindowOff(s, dir, &r)
 
 	return r
@@ -244,5 +246,6 @@ func lineageWindowChecks(rep *Report, r lineageWindowResult) {
 		"magnification %v → %v; the anchor moved %.2f pt on screen: %s", r.MagBefore, r.MagAfter, r.AnchorMoved, r.AnchorDetail)
 	rep.check("lineage-window-follow", r.Followed && r.Title != r.TitleBefore && strings.HasPrefix(r.Title, "Lineage — "),
 		"the graph followed to the other query %v; title %q → %q", r.Followed, r.TitleBefore, r.Title)
+	lineageLeakChecks(rep, r.Leaks)
 	rep.check("lineage-window-off", r.Closed, "the window closed when lineage was switched off: %v", r.Closed)
 }

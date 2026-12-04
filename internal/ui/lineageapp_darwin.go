@@ -74,6 +74,10 @@ func (s *Shell) setLineageTab(on bool) {
 	s.SelectTab(sel)
 }
 
+// SetLineageOn switches lineage on or off as saving the user file does
+// (smoke checks).
+func (s *Shell) SetLineageOn(on bool) { s.setLineageOn(on) }
+
 // SetLineageStaleDelay sets how long a broken build waits before the
 // graph turns grey (smoke checks; 2 s otherwise).
 func (s *Shell) SetLineageStaleDelay(d time.Duration) { s.lineage.tracker.SetDelay(d) }
