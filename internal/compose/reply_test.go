@@ -2,11 +2,12 @@ package compose
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-const allScopes = Scopes(1<<ScopeInsert | 1<<ScopeSelection | 1<<ScopeStatement | 1<<ScopeDocument | 1<<ScopeAnswer)
+const allScopes = Scopes(1<<ScopeInsert | 1<<ScopeSelection | 1<<ScopeStatement | 1<<ScopeDocument | 1<<ScopeAnswer | 1<<ScopeQuestions)
 
 func TestParseReply(t *testing.T) {
 	tests := []struct {
@@ -111,7 +112,7 @@ func TestParseReply(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tt.err)
 			}
 
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
