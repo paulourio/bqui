@@ -10,12 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
-	"strings"
 	"sync"
 	"time"
 
@@ -111,6 +109,11 @@ func main() {
 		*fake = true
 	}
 
+	var guiPath guiPathStore
+	if !*fake {
+		initGUIPath(&guiPath)
+	}
+
 	if err := objc.Load(); err != nil {
 		fatal(err)
 	}
@@ -124,7 +127,7 @@ func main() {
 	}
 
 	if !*fake {
-		fixGUIPath()
+		startLoginShellPath(&guiPath)
 	}
 
 	settings, settingsPath := loadSettings(*fake, *smokeDir != "")
@@ -134,6 +137,7 @@ func main() {
 	defer closeDB()
 
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
+	defer state.Close()
 	step("local state open")
 
 	// Result column styles: queries' in their sidecars, previews' in the
@@ -145,7 +149,7 @@ func main() {
 
 	var bqui *ui.App
 
-	backends, err := newBackends(*fake, *verbose, func() string { return bqui.BillingProject() })
+	backends, err := newBackends(*fake, *verbose, func() string { return bqui.BillingProject() }, guiPath.Get)
 	if err != nil {
 		fatal(err)
 	}
@@ -155,7 +159,7 @@ func main() {
 	}
 
 	if *profile && *smokeDir != "" && *smokeRestore == "" {
-		profileStorage(&backends)
+		profileStorage(&backends, *smokeDir)
 	}
 
 	objc.WithPool(func() {
@@ -163,6 +167,11 @@ func main() {
 
 		config := configLoader(*smokeDir)
 		migratePreferences(settings, settingsPath, config.UserConfigPath())
+
+		var childPath func() string
+		if !*fake {
+			childPath = guiPath.Get
+		}
 
 		bqui, err = ui.NewApp(ui.Options{
 			// The restore test keeps the frame and splits on (it checks them).
@@ -176,7 +185,7 @@ func main() {
 			Live:           !*fake,
 			Settings:       settings,
 			SettingsPath:   settingsPath,
-			SpillDir:       spillDir(),
+			SpillDir:       spillDir(*smokeDir),
 			Workspace:      workspace,
 			State:          state,
 			ThemesDir:      themesDir(*smokeDir),
@@ -188,6 +197,7 @@ func main() {
 			ExcelDir:       smokeExcelDir(*smokeDir),
 			ColumnStyles:   columnStyles,
 			Usage:          usage,
+			ChildPath:      childPath,
 		})
 		if err != nil {
 			fatal(err)
@@ -207,12 +217,12 @@ func main() {
 				bqui.StopCompose()
 				bqui.StopProjectList()
 				_ = bqui.Flush()
-				_ = state.Flush()
 				workspace.FinishSnapshots(time.Second)
 				workspace.ChartPicks().Wait(time.Second)
 				columnStyles.Wait(time.Second)
 				usage.Wait(time.Second)
 				state.Started() // a quick quit is not a failed launch
+				state.Close()
 				closeDB()
 				closeLogs()
 			},
@@ -395,7 +405,7 @@ type backends struct {
 // newBackends wires BigQuery (REST + Storage Read API) or the fixture fake.
 // billing is read when a Storage Read session opens (any goroutine).
 // verbose logs token timings.
-func newBackends(fake, verbose bool, billing func() string) (backends, error) {
+func newBackends(fake, verbose bool, billing, getPath func() string) (backends, error) {
 	if fake {
 		f := &app.FakeBackend{Latency: fakeLatency}
 
@@ -406,12 +416,12 @@ func newBackends(fake, verbose bool, billing func() string) (backends, error) {
 
 	ctx := context.Background()
 
-	var opts bq.Options
+	tp := tokenProviderWithPath(catalog.NewDefaultTokenProvider(bq.ScopeCloudPlatform), getPath)
 	if verbose {
-		opts.TokenProvider = bq.LogTokens(catalog.NewDefaultTokenProvider(bq.ScopeCloudPlatform), slog.Default())
+		tp = bq.LogTokens(tp, slog.Default())
 	}
 
-	client, err := bq.New(ctx, opts)
+	client, err := bq.New(ctx, bq.Options{TokenProvider: tp})
 	if err != nil {
 		return backends{}, err
 	}
@@ -443,13 +453,13 @@ const (
 // it is set only for --profile with --smoke-test (no restore phase),
 // which runs nothing but smoke.Profile, and no profile phase previews,
 // reopens or exports. A phase that does must serve its tables here first.
-func profileStorage(b *backends) {
+func profileStorage(b *backends, smokeDir string) {
 	f, ok := b.queries.(*app.FakeBackend)
 	if !ok {
 		return
 	}
 
-	fs, err := app.NewFakeStorage(spillDir(), profileStorageRows, profileStorageBatch)
+	fs, err := app.NewFakeStorage(spillDir(smokeDir), profileStorageRows, profileStorageBatch)
 	if err != nil {
 		slog.Default().Warn("profile: no fake storage", "error", err)
 
@@ -459,31 +469,6 @@ func profileStorage(b *backends) {
 	f.StorageResults = true
 	b.storage = fs.Opener()
 	smoke.FakeStorage = fs
-}
-
-const staleSpill = 24 * time.Hour
-
-// spillDir returns the result spill directory, removing spill files left by
-// crashed sessions.
-func spillDir() string {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		return ""
-	}
-
-	dir := filepath.Join(base, "bqui", "results")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return ""
-	}
-
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleSpill {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
-		}
-	}
-
-	return dir
 }
 
 // loadSettings reads the user's settings. Fake and smoke runs use an
@@ -699,39 +684,41 @@ func themesDir(smokeDir string) string {
 	return dir
 }
 
-const shellPathTimeout = 10 * time.Second
+func dirExists(d string) bool {
+	info, err := os.Stat(d)
 
-// fixGUIPath gives a Finder-launched app the user's PATH (so the gcloud
-// credential fallback and bqls can find gcloud). The usual gcloud
-// locations apply at once; the login shell's PATH, which can take seconds
-// with a heavy shell setup, is added in the background.
-func fixGUIPath() {
+	return err == nil && info.IsDir()
+}
+
+// initGUIPath populates store (and sets PATH once before objc.Load spawns any
+// AppKit/WebKit/CFNetwork threads) with standard Homebrew/Cloud SDK locations.
+func initGUIPath(store *guiPathStore) {
 	home, _ := os.UserHomeDir()
-	exists := func(d string) bool {
-		info, err := os.Stat(d)
+	initial := app.GUIPath(os.Getenv("PATH"), "", home, dirExists)
+	store.Set(initial)
+	_ = os.Setenv("PATH", initial)
+}
 
-		return err == nil && info.IsDir()
-	}
-
-	inherited := os.Getenv("PATH")
-	_ = os.Setenv("PATH", app.GUIPath(inherited, "", home, exists))
-
-	sh := os.Getenv("SHELL")
-	if sh == "" {
+// startLoginShellPath resolves the user's login shell PATH off the main thread
+// and stores it atomically in store without mutating C environ via os.Setenv.
+func startLoginShellPath(store *guiPathStore) {
+	if os.Getenv("SHELL") == "" {
 		return
 	}
+
+	home, _ := os.UserHomeDir()
+	inherited := store.Get()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), shellPathTimeout)
 		defer cancel()
 
-		//nolint:gosec // G204: the user's own login shell, fixed arguments.
-		out, err := exec.CommandContext(ctx, sh, "-l", "-c", `printf %s "$PATH"`).Output()
-		if err != nil {
+		out, err := currentLoginShellPath(ctx)
+		if err != nil || out == "" {
 			return
 		}
 
-		_ = os.Setenv("PATH", app.GUIPath(inherited, strings.TrimSpace(string(out)), home, exists))
+		store.Set(app.GUIPath(inherited, out, home, dirExists))
 	}()
 }
 
