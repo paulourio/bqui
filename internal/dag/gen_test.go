@@ -147,10 +147,116 @@ func mustGraph(t testing.TB, nodes []Node, edges []Edge) *Graph {
 func mustLayout(t testing.TB, g *Graph, in Input) Layout {
 	t.Helper()
 
-	l, err := g.Layout(in)
+	l, err := g.Layout(in, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	return l
+}
+
+// lineage is a lineage-like graph: source tables at the top level, one
+// statement box per statement holding its CTEs and a final query, a
+// written table per statement that later statements may read, IF frames
+// (Lanes) with one lane per branch, and loop frames.
+type lineage struct {
+	nodes []Node
+	edges []Edge
+	boxes []int32 // statement box of each statement
+}
+
+func (b *lineage) add(parent int32, key uint64, f Flags) int32 {
+	b.nodes = append(b.nodes, Node{Parent: parent, Key: key, Flags: f})
+
+	return int32(len(b.nodes) - 1)
+}
+
+func lineageGraph(r *rand.Rand, stmts, ctes int) *lineage {
+	b := &lineage{}
+
+	var tables []int32
+	for i := range stmts/2 + 2 {
+		tables = append(tables, b.add(-1, 1_000_000+uint64(i), 0))
+	}
+
+	for s := 0; s < stmts; {
+		switch {
+		case s+2 <= stmts && r.IntN(5) == 0:
+			frame := b.add(-1, 2_000_000+uint64(s), Lanes)
+			l1, l2 := b.add(frame, 2_100_000+uint64(s), 0), b.add(frame, 2_200_000+uint64(s), 0)
+			tables = b.statement(r, l1, s, ctes, tables)
+			tables = b.statement(r, l2, s+1, ctes, tables)
+			s += 2
+		case r.IntN(8) == 0:
+			loop := b.add(-1, 3_000_000+uint64(s), 0)
+			tables = b.statement(r, loop, s, ctes, tables)
+			s++
+		default:
+			tables = b.statement(r, -1, s, ctes, tables)
+			s++
+		}
+	}
+
+	return b
+}
+
+// statement adds box s under parent: ctes CTEs reading tables or earlier
+// CTEs, a final query reading the last CTEs, and a written table.
+func (b *lineage) statement(r *rand.Rand, parent int32, s, ctes int, tables []int32) []int32 {
+	key := 10_000_000 + uint64(s)*1000
+	box := b.add(parent, key, 0)
+	b.boxes = append(b.boxes, box)
+
+	members := make([]int32, ctes)
+	for i := range members {
+		members[i] = b.add(box, key+uint64(i)+1, 0)
+
+		for range 1 + r.IntN(2) {
+			if i > 0 && r.IntN(2) == 0 {
+				b.edges = append(b.edges, Edge{members[r.IntN(i)], members[i]})
+			} else {
+				b.edges = append(b.edges, Edge{tables[r.IntN(len(tables))], members[i]})
+			}
+		}
+	}
+
+	final := b.add(box, key+999, 0)
+	for _, m := range members[max(0, ctes-2):] {
+		b.edges = append(b.edges, Edge{m, final})
+	}
+
+	written := b.add(-1, 20_000_000+uint64(s), 0)
+	b.edges = append(b.edges, Edge{final, written})
+
+	return append(tables, written)
+}
+
+// lineageSizes are the lineage benchmark shapes: statements × CTEs.
+var lineageSizes = []struct {
+	name        string
+	stmts, ctes int
+}{{"S", 1, 3}, {"M", 10, 5}, {"L", 40, 10}}
+
+// lineageInput lays a lineage graph out left to right with the boxes
+// collapsed and frames and lanes expanded.
+func lineageInput(b *lineage) Input {
+	n := len(b.nodes)
+	in := Input{
+		Dir:       LeftToRight,
+		Spacing:   Spacing{NodeGap: 16, LayerGap: 48, Margin: 24},
+		Sizes:     make([]Size, n),
+		Insets:    make([]Insets, n),
+		Collapsed: make([]bool, n),
+	}
+
+	for i := range n {
+		in.Sizes[i] = Size{W: 120 + float64(i%7)*10, H: 28}
+		in.Insets[i] = Insets{Top: 24, Left: 8, Bottom: 8, Right: 8}
+	}
+
+	for _, box := range b.boxes {
+		in.Collapsed[box] = true
+	}
+
+	return in
 }

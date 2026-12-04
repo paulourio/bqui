@@ -123,8 +123,9 @@ type Graph struct {
 	lvlU     []int32 // member of the level holding the edge that contains from
 	lvlV     []int32 // the same for to
 
-	lvlOff []int32 // n+2; level edges of slot s are lvl[2*lvlOff[s] : 2*lvlOff[s+1]]
-	lvl    []int32 // pairs (u, v) in local member indices, deduplicated, first occurrence order
+	lvlOff []int32  // n+2; level edges of slot s are lvl[2*lvlOff[s] : 2*lvlOff[s+1]]
+	lvl    []int32  // pairs (u, v) in local member indices, deduplicated, first occurrence order
+	hash   []uint64 // n+1; each slot's topology hash, for Cache keys
 
 	maxK, maxE int // largest level, in members and in level edges
 	dropped    Dropped
@@ -153,6 +154,7 @@ func NewGraph(nodes []Node, edges []Edge) (*Graph, error) {
 	g.members()
 	g.lift(edges)
 	g.levels()
+	g.hashLevels()
 
 	return g, nil
 }

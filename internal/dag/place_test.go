@@ -441,25 +441,25 @@ func TestInputShort(t *testing.T) {
 	g := mustGraph(t, []Node{{Parent: -1}, {Parent: -1}}, nil)
 
 	short := uniform(1, TopToBottom)
-	if _, err := g.Layout(short); !errors.Is(err, ErrInput) {
+	if _, err := g.Layout(short, nil); !errors.Is(err, ErrInput) {
 		t.Errorf("short Sizes: %v", err)
 	}
 
 	in := uniform(2, TopToBottom)
 	in.Insets = make([]Insets, 1)
 
-	if _, err := g.Layout(in); !errors.Is(err, ErrInput) {
+	if _, err := g.Layout(in, nil); !errors.Is(err, ErrInput) {
 		t.Errorf("short Insets: %v", err)
 	}
 
 	in = uniform(2, TopToBottom)
 	in.Collapsed = make([]bool, 1)
 
-	if _, err := g.Layout(in); !errors.Is(err, ErrInput) {
+	if _, err := g.Layout(in, nil); !errors.Is(err, ErrInput) {
 		t.Errorf("short Collapsed: %v", err)
 	}
 
-	if _, err := g.Layout(uniform(5, TopToBottom)); err != nil {
+	if _, err := g.Layout(uniform(5, TopToBottom), nil); err != nil {
 		t.Errorf("longer Sizes: %v", err)
 	}
 }
