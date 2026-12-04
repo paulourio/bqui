@@ -22,12 +22,16 @@ func RegistryStats() []RegistryStat {
 		stat("outlineViews", &outlineViews),
 		stat("tables", &tables),
 		stat("tableByView", &tableByView),
+		stat("tableHeaders", &tableHeaders),
 		stat("rowSeparators", &rowSeparators),
+		stat("cellFills", &cellFills),
 		stat("canvases", &canvases),
 		stat("toolbars", &toolbars),
 		stat("keyHandlers", &keyHandlers),
 		stat("windowDelegates", &windowDelegates),
 		stat("popoverDelegates", &popoverDelegates),
+		stat("popUps", &popUps),
+		stat("viewLists", &viewLists),
 	}
 }
 

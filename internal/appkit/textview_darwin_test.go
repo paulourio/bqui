@@ -19,7 +19,6 @@ import (
 func TestTextViewTextKit1(t *testing.T) {
 	onMain(t, func() {
 		tv := NewTextView()
-		defer objc.Release(tv.Scroll)
 
 		if objc.Msg(tv.View, "textLayoutManager") != objc.Nil {
 			t.Error("NewTextView is on TextKit 2")
@@ -42,7 +41,6 @@ func TestTextViewSetSpans(t *testing.T) {
 		defer objc.Release(red)
 
 		tv := NewTextView()
-		defer objc.Release(tv.Scroll)
 
 		tv.SetSpans([]Span{{Text: "{\n  "}, {Text: `"key"`, Color: red}, {Text: ": 1\n}"}})
 
@@ -129,7 +127,6 @@ func TestTextViewReplaceSpans(t *testing.T) {
 		defer objc.Msg(win, "close")
 
 		tv := NewTextView()
-		defer objc.Release(tv.Scroll)
 
 		tv.DisableWrapping()
 		AddFilling(objc.Msg(win, "contentView"), tv.Scroll, 0)
@@ -263,7 +260,7 @@ func TestTextViewReplaceColoredSpansFast(t *testing.T) {
 
 	defer onMain(t, func() {
 		objc.Msg(win, "close")
-		objc.Release(tv.Scroll)
+		DetachContent(win)
 		objc.Release(red)
 		objc.Release(blue)
 	})

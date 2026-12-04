@@ -412,6 +412,8 @@ const (
 // (AlertFirst, AlertSecond, ...). The first button is the default.
 func Confirm(message, info string, buttons ...string) int {
 	alert := objc.New("NSAlert")
+	defer objc.Release(alert)
+
 	objc.Msg(alert, "setMessageText:", objc.String(message))
 	objc.Msg(alert, "setInformativeText:", objc.String(info))
 
@@ -491,12 +493,16 @@ const promptStepDelay = 0.3
 // is up (smoke checks).
 func runPrompt(message, info, value string, inspect func(window, field objc.ID)) (text string, ok bool) {
 	alert := objc.New("NSAlert")
+	defer objc.Release(alert)
+
 	objc.Msg(alert, "setMessageText:", objc.String(message))
 	objc.Msg(alert, "setInformativeText:", objc.String(info))
 	objc.Msg(alert, "addButtonWithTitle:", objc.String("OK"))
 	objc.Msg(alert, "addButtonWithTitle:", objc.String("Cancel"))
 
 	field := objc.Msg(objc.Msg(objc.Cls("NSTextField"), "alloc"), "initWithFrame:", MakeRect(0, 0, promptFieldWidth, 24))
+	defer objc.Release(field)
+
 	objc.Msg(field, "setStringValue:", objc.String(value))
 	objc.Msg(alert, "setAccessoryView:", field)
 

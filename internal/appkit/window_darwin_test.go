@@ -112,3 +112,54 @@ func TestSetToolbarToolTip(t *testing.T) {
 		}
 	})
 }
+
+func TestDetachContentReleasesHandlersAndRegistryStatsComplete(t *testing.T) {
+	onMain(t, func() {
+		win := NewWindow("detach-test", MakeRect(0, 0, 300, 200))
+		defer objc.Msg(win, "close")
+
+		SetKeyEquivalentHandler(win, func(KeyEvent) bool { return false })
+		SetWindowCloseHandlers(win, WindowCloseHandlers{
+			ShouldClose: func() bool { return true },
+			WillClose:   func() {},
+		})
+
+		del := objc.Msg(win, "delegate")
+		if del == objc.Nil {
+			t.Fatal("window delegate not installed")
+		}
+
+		if _, ok := keyHandlers.Get(win); !ok {
+			t.Fatal("keyHandler not registered")
+		}
+
+		if _, ok := windowDelegates.Get(del); !ok {
+			t.Fatal("windowDelegate not registered")
+		}
+
+		DetachContent(win)
+
+		if _, ok := keyHandlers.Get(win); ok {
+			t.Error("keyHandler remained registered after DetachContent")
+		}
+
+		if _, ok := windowDelegates.Get(del); ok {
+			t.Error("windowDelegate remained registered after DetachContent")
+		}
+
+		if got := objc.Msg(win, "delegate"); got != objc.Nil {
+			t.Errorf("window delegate = %#x after DetachContent, want nil", got)
+		}
+	})
+
+	seen := make(map[string]bool)
+	for _, s := range RegistryStats() {
+		seen[s.Name] = true
+	}
+
+	for _, want := range []string{"cellFills", "popUps", "viewLists", "tableHeaders"} {
+		if !seen[want] {
+			t.Errorf("RegistryStats missing %q", want)
+		}
+	}
+}

@@ -79,7 +79,7 @@ func readOnlyTextMenu() objc.ID {
 // thread for over a second. TextKit 1 takes about 0.06 ms per KiB with
 // colors and 0.003 ms per KiB without (TestSpansCostProbe).
 func NewTextView() *TextView {
-	sv := objc.Msg(objc.Msg(objc.Cls("NSScrollView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100))
+	sv := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSScrollView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100)), "autorelease")
 	objc.Msg(sv, "setHasVerticalScroller:", true)
 
 	// Apple's recipe for a text view in a scroll view ("Putting an
@@ -115,8 +115,8 @@ func NewTextView() *TextView {
 	objc.Msg(sv, "setDrawsBackground:", false)
 	objc.Msg(sv, "setAutohidesScrollers:", true)
 
-	// Kept for the life of the app, like the panes that hold it (sv is
-	// already owned: it came from alloc).
+	// sv is autoreleased so its superview owns it and releases it when the
+	// window tears down, matching NewTable and NewOutline.
 	return &TextView{Scroll: sv, View: tv}
 }
 
