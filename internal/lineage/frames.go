@@ -51,8 +51,8 @@ func (l *linker) set(key nameKey, id int32) {
 }
 
 // moveTo leaves the open frames that are not ancestors of local (in
-// facts f of input in) and enters the missing ones, outermost first; local -1 leaves
-// them all.
+// facts f of input in) and enters the missing ones, outermost first;
+// local -1 leaves them all.
 func (l *linker) moveTo(in int32, f *facts, local int32) {
 	var path []int32
 
