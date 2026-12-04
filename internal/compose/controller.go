@@ -35,6 +35,11 @@ type Host interface {
 	// to model, so the setting can follow ([ui.compose.agents.<agent>]
 	// model). It must not block.
 	ModelChosen(agent, model string)
+	// Window delivers one message to the Compose window, which holds the
+	// conversation while the agent asks: op "questions" opens it or adds
+	// a round, "state" reports a turn, "close" closes it. It must not
+	// block.
+	Window(msg Message)
 }
 
 // Message is one compose message to the page: Op names it and the other
@@ -70,6 +75,21 @@ type Message struct {
 	Deleted    bool     `json:"deleted,omitempty"`
 	ParseError string   `json:"parseError,omitempty"`
 	Formatted  bool     `json:"formatted,omitempty"`
+
+	// questions (Compose window): the box's query, the instruction that
+	// led to the questions, and every round so far, oldest first.
+	Doc         string  `json:"doc,omitempty"`
+	Instruction string  `json:"instruction,omitempty"`
+	Rounds      []Round `json:"rounds,omitempty"`
+	// Rect is the box's frame, for the window's zoom.
+	Rect *BoxRect `json:"rect,omitempty"`
+}
+
+// Round is one round of questions in the Compose window.
+type Round struct {
+	Questions Questions `json:"questions"`
+	// Responses are the answers sent; nil while the round waits for them.
+	Responses *Responses `json:"responses,omitempty"`
 }
 
 // ModelChoice is one entry of the box's model picker.
@@ -145,6 +165,12 @@ type boxState struct {
 	failKind  string
 	retryAt   time.Time
 	retryWait time.Duration
+	// asking is set while the Compose window holds the conversation;
+	// askInstr is the instruction that led to the first round, and rounds
+	// are the box's rounds, at most one per turn (MaxTurns).
+	asking   bool
+	askInstr string
+	rounds   []Round
 }
 
 // NewController returns a controller for one editor.
@@ -173,6 +199,18 @@ type request struct {
 	Tables []string `json:"tables"`
 	// Model is the model ID to switch the box to (op "model").
 	Model string `json:"model"`
+	// Rect is the box's frame in the page (op "show"), where the Compose
+	// window grows from; nil when the box is not shown.
+	Rect *BoxRect `json:"rect"`
+}
+
+// BoxRect is the box's frame in the page's CSS pixels, from the top left
+// of the web view.
+type BoxRect struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
 }
 
 // Handle takes one message from the page. It never blocks.
@@ -211,6 +249,10 @@ func (c *Controller) Handle(raw json.RawMessage) {
 		c.mu.Unlock()
 	case "close":
 		c.closeBox(r.ID)
+	case "show": // the box asks for the Compose window, with its frame
+		c.showWindow(r.ID, r.Rect)
+	case "cancelAsk":
+		c.CancelAsk(r.ID)
 	default:
 		c.log.Warn("compose: unknown op", "op", r.Op)
 	}
@@ -450,6 +492,14 @@ func (c *Controller) selectModel(r request) {
 		}
 
 		c.host.Send(m)
+
+		c.mu.Lock()
+		asking := st.asking
+		c.mu.Unlock()
+
+		if asking {
+			c.host.Window(m)
+		}
 	}()
 }
 
@@ -756,9 +806,14 @@ func (c *Controller) progress(st *boxState, gen int) func(Progress) {
 			return
 		}
 
-		c.sendIf(st, gen, Message{
+		tail := p.Tail
+		if p.Scope == ScopeQuestions {
+			tail = "" // markup, not SQL to preview
+		}
+
+		c.emit(st, gen, Message{
 			Op: "state", ID: st.id, Phase: "receiving", Label: p.Scope.Label(), Bytes: p.BodyBytes,
-			Tail: p.Tail, ElapsedS: c.elapsed(st),
+			Tail: tail, ElapsedS: c.elapsed(st),
 		})
 	}
 }
@@ -775,6 +830,14 @@ func (c *Controller) finish(ctx context.Context, st *boxState, gen int, box *Box
 
 		return
 	}
+
+	if a.Reply.Scope == ScopeQuestions {
+		c.ask(st, gen, a.Reply.Questions)
+
+		return
+	}
+
+	c.endAsk(st)
 
 	if !a.HasEdit {
 		c.release(st)
@@ -860,8 +923,17 @@ func (c *Controller) stopped(ctx context.Context, st *boxState, gen int, err err
 		return // stopped or replaced: whoever did it told the page
 	}
 
-	c.release(st)
-	c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "stopped", Error: c.boxError(ctx, err, reply)})
+	c.mu.Lock()
+	asking := st.asking
+	c.mu.Unlock()
+
+	// A failed answer turn keeps the Compose window and its claim: the
+	// user can submit again or cancel.
+	if !asking {
+		c.release(st)
+	}
+
+	c.emit(st, gen, Message{Op: "state", ID: st.id, Phase: "stopped", Error: c.boxError(ctx, err, reply)})
 }
 
 // release ends the box's claim on the one-Compose rule.
@@ -885,6 +957,7 @@ func (c *Controller) stop(id int) {
 }
 
 // cancelRequest ends the box's request; its goroutine then sends nothing.
+// The Compose window, when open, closes.
 func (c *Controller) cancelRequest(st *boxState) {
 	c.mu.Lock()
 	st.gen++
@@ -892,10 +965,17 @@ func (c *Controller) cancelRequest(st *boxState) {
 	if c.active == st.id {
 		c.active = 0
 	}
+
+	asking := st.asking
+	st.asking = false
 	c.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+
+	if asking {
+		c.host.Window(Message{Op: "close", ID: st.id})
 	}
 }
 
@@ -915,6 +995,15 @@ func (c *Controller) closeBox(id int) {
 
 	if st.cancel != nil {
 		st.cancel()
+	}
+
+	c.mu.Lock()
+	asking := st.asking
+	st.asking, st.rounds = false, nil
+	c.mu.Unlock()
+
+	if asking {
+		c.host.Window(Message{Op: "close", ID: id})
 	}
 
 	go func() {

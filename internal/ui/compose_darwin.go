@@ -30,6 +30,13 @@ type composeHost struct {
 
 func (h composeHost) Send(m compose.Message) { _ = h.p.Bridge.SendApp("compose", m) }
 
+// Window hands a message to the Compose window on the main thread.
+func (h composeHost) Window(m compose.Message) {
+	if h.p.opts.OnComposeWindow != nil {
+		h.p.opts.Post(func() { h.p.opts.OnComposeWindow(m) })
+	}
+}
+
 func (h composeHost) ModelChosen(agent, model string) {
 	if h.p.opts.OnComposeModel != nil {
 		h.p.opts.OnComposeModel(agent, model)

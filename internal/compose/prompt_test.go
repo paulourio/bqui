@@ -70,7 +70,7 @@ func TestBuildCursor(t *testing.T) {
 
 	golden(t, "prompt_cursor.txt", p.Text)
 
-	want := Scopes(0).with(ScopeInsert).with(ScopeStatement).with(ScopeDocument).with(ScopeAnswer)
+	want := Scopes(0).with(ScopeInsert).with(ScopeStatement).with(ScopeDocument).with(ScopeAnswer).with(ScopeQuestions)
 	if p.Scopes != want {
 		t.Errorf("scopes %v, want %v", p.Scopes.Tags(), want.Tags())
 	}

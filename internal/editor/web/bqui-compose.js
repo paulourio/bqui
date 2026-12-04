@@ -299,6 +299,11 @@
           actions.appendChild(button('Retry with current text', function () { resend(b); }));
           actions.appendChild(button('Discard', function () { close(b, false); }));
           break;
+        case 'asking':
+          status.textContent = '? The agent has questions in the Compose window';
+          actions.appendChild(button('Show', function () { showWindow(b); }, true));
+          actions.appendChild(button('Cancel Esc', function () { cancelAsk(b); }));
+          break;
         case 'answer':
           n.appendChild(el('div', 'bqui-compose-answer', b.answer));
           actions.appendChild(button('Close Esc', function () { close(b, false); }, true));
@@ -415,6 +420,7 @@
       e.preventDefault();
       if (b.phase === 'waiting' || b.phase === 'receiving') { stop(b); return; }
       if (b.phase === 'review') { discard(b); close(b, false); return; }
+      if (b.phase === 'asking') { cancelAsk(b); return; }
       close(b, true);
     }
 
@@ -547,6 +553,23 @@
       unmount(b);
       if (box === b) box = null;
       ed.focus();
+    }
+
+    // showWindow asks Go for the Compose window, which grows out of the
+    // box's frame (docs/compose.md, "When the agent asks").
+    function showWindow(b) {
+      var msg = { op: 'show', id: b.id };
+      if (b.node && b.node.isConnected) {
+        var r = b.node.getBoundingClientRect();
+        msg.rect = { x: r.left, y: r.top, w: r.width, h: r.height };
+      }
+      send(msg);
+    }
+
+    // cancelAsk ends the conversation in the Compose window; Go answers
+    // with resume, which puts the instruction back in the field.
+    function cancelAsk(b) {
+      send({ op: 'cancelAsk', id: b.id });
     }
 
     function refineStart(b) {
@@ -771,6 +794,20 @@
         case 'answer':
           b.phase = 'answer';
           b.answer = m.text || '';
+          break;
+        case 'asking':
+          // The agent asked: the conversation moves to the Compose window.
+          b.phase = 'asking';
+          render(b);
+          showWindow(b);
+          return;
+        case 'resume':
+          // The Compose window was cancelled: back to typing, with the
+          // instruction that led to the questions.
+          b.phase = 'typing';
+          b.error = null;
+          b.label = '';
+          setInput(b, m.text || b.instruction || '');
           break;
         case 'discarded':
           if (b.review) discard(b);
