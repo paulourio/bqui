@@ -30,8 +30,8 @@ func (p *LineagePane) Menu(at appkit.Point) []appkit.MenuItem {
 	return p.canvasMenu()
 }
 
-// nodeMenu is element i's menu: Copy Name and Preview on tables, Go to
-// Source, and Expand or Collapse on boxes.
+// nodeMenu is element i's menu: Copy Name (a table's full ID) and
+// Preview on tables, Go to Source, and Expand or Collapse on boxes.
 func (p *LineagePane) nodeMenu(i int32) []appkit.MenuItem {
 	sc := p.scene
 	n := sc.Node(i)
@@ -39,7 +39,7 @@ func (p *LineagePane) nodeMenu(i int32) []appkit.MenuItem {
 	var items []appkit.MenuItem
 
 	if n != nil && (n.Kind == lineage.KindTable || n.Kind == lineage.KindTemp) {
-		name := sc.G.Strings[n.Name]
+		name := sc.FullName(i)
 		items = append(items,
 			appkit.MenuItem{Title: "Copy Name", Symbol: copyIcon.Symbol, Run: func() { appkit.CopyToPasteboard(name) }},
 			p.previewItem(n, name))
@@ -102,6 +102,7 @@ func (p *LineagePane) previewItem(n *lineage.Node, name string) appkit.MenuItem 
 func (p *LineagePane) canvasMenu() []appkit.MenuItem {
 	c := p.ctl
 	dir := func(d dag.Dir) func() bool { return func() bool { return c.dir == d } }
+	names := func(nm lineageview.Names) func() bool { return func() bool { return c.names == nm } }
 
 	return []appkit.MenuItem{
 		{Title: "Expand All", Symbol: "rectangle.expand.vertical", Run: func() { c.setExpanded(p, true) }},
@@ -109,6 +110,11 @@ func (p *LineagePane) canvasMenu() []appkit.MenuItem {
 		{Title: "Layout", Symbol: "arrow.triangle.branch", Submenu: &appkit.Menu{Items: []appkit.MenuItem{
 			{Title: "Left to Right", Run: func() { c.s.setLineageDir(dag.LeftToRight) }, Checked: dir(dag.LeftToRight)},
 			{Title: "Top to Bottom", Run: func() { c.s.setLineageDir(dag.TopToBottom) }, Checked: dir(dag.TopToBottom)},
+		}}},
+		{Title: "Names", Symbol: "textformat", Submenu: &appkit.Menu{Items: []appkit.MenuItem{
+			{Title: "Name", Run: func() { c.s.setLineageNames(lineageview.NameOnly) }, Checked: names(lineageview.NameOnly)},
+			{Title: "Dataset and Name", Run: func() { c.s.setLineageNames(lineageview.NameDataset) }, Checked: names(lineageview.NameDataset)},
+			{Title: "Full ID", Run: func() { c.s.setLineageNames(lineageview.NameFull) }, Checked: names(lineageview.NameFull)},
 		}}},
 		{Title: "Zoom to Fit", Symbol: "arrow.up.left.and.down.right.magnifyingglass", Run: p.zoomToFit},
 		{},
@@ -186,5 +192,35 @@ func (s *Shell) setLineageDir(dir dag.Dir) {
 	for _, w := range s.windows {
 		w.lineage.setDir(dir)
 		w.updateUI(func(u *store.UIState) { u.LineageLayout = lineageview.DirName(dir) })
+	}
+}
+
+// lineageNamesFor is a window's table name detail at launch, chosen as
+// lineageDirFor chooses the direction.
+func (s *Shell) lineageNamesFor(saved string) lineageview.Names {
+	if saved != "" {
+		nm := lineageview.ParseNames(saved)
+		if !s.lineageNamesSet {
+			s.lineageNames, s.lineageNamesSet = nm, true
+		}
+
+		return nm
+	}
+
+	if s.lineageNamesSet {
+		return s.lineageNames
+	}
+
+	return lineageview.DefaultNames
+}
+
+// setLineageNames shows table names in detail nm in every window's
+// lineage and saves it with each window's layout.
+func (s *Shell) setLineageNames(nm lineageview.Names) {
+	s.lineageNames, s.lineageNamesSet = nm, true
+
+	for _, w := range s.windows {
+		w.lineage.setNames(nm)
+		w.updateUI(func(u *store.UIState) { u.LineageNames = lineageview.NamesKey(nm) })
 	}
 }

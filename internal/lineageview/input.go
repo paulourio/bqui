@@ -121,11 +121,11 @@ func moreCount(s string) int {
 	return n
 }
 
-// Input is the layout input of sc for view v in direction dir, sized
-// with m: each element's size from its title, detail line and badges,
-// insets for frames, lanes and expanded boxes, and the spacing, all at
-// m.Scale.
-func Input(sc *Scene, v *View, dir dag.Dir, m Metrics) dag.Input {
+// Input is the layout input of sc for view v in direction dir with
+// table names in detail nm, sized with m: each element's size from its
+// title, detail line and badges, insets for frames, lanes and expanded
+// boxes, and the spacing, all at m.Scale.
+func Input(sc *Scene, v *View, dir dag.Dir, nm Names, m Metrics) dag.Input {
 	g := GeomAt(m.Scale)
 	n := sc.Len()
 	sizes := make([]dag.Size, n)
@@ -133,7 +133,7 @@ func Input(sc *Scene, v *View, dir dag.Dir, m Metrics) dag.Input {
 	ctes := CTECounts(sc)
 
 	for i := range n32(n) {
-		sizes[i], insets[i] = elemSize(sc, i, g, m, ctes)
+		sizes[i], insets[i] = elemSize(sc, i, g, m, ctes, nm)
 	}
 
 	in := dag.Input{
@@ -156,8 +156,8 @@ func Input(sc *Scene, v *View, dir dag.Dir, m Metrics) dag.Input {
 // bar.
 func TitleBar(g Geom, m Metrics) float64 { return m.Title.Line + 2*g.PadY }
 
-func elemSize(sc *Scene, i int32, g Geom, m Metrics, ctes []int32) (dag.Size, dag.Insets) {
-	w := m.Title.Width(sc.Title(i)) + 2*g.PadX
+func elemSize(sc *Scene, i int32, g Geom, m Metrics, ctes []int32, nm Names) (dag.Size, dag.Insets) {
+	w := m.Title.Width(sc.Title(i, nm)) + 2*g.PadX
 	h := m.Title.Line + 2*g.PadY
 
 	if sc.IsFrame(i) {

@@ -113,3 +113,7 @@ func (s *Shell) OpenLineageWindow() { s.lineage.openWindow() }
 // SavedLineageLayout is the direction saved in the window's layout
 // (smoke checks).
 func (s *Shell) SavedLineageLayout() string { return s.layout.UI().LineageLayout }
+
+// SavedLineageNames is the table name detail saved in the window's
+// layout (smoke checks).
+func (s *Shell) SavedLineageNames() string { return s.layout.UI().LineageNames }

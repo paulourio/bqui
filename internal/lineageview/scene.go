@@ -32,16 +32,19 @@ type Scene struct {
 	node  []int32 // element → lineage node, -1 for a frame
 	elem  []int32 // lineage node → element, its box's for a folded member, -1 when cut
 	index map[uint64]int32
+	names [numNames][]string // per detail, lineage node → shown table name, "" for other nodes
 }
 
 // NewScene maps g to a layout graph. Frames and lanes count toward
 // dag.MaxNodes with the nodes: when they do not all fit, the members of
 // the last boxes are left out first (the boxes stay collapsed), and if
 // that is not enough the layout cuts the last nodes and reports it in
-// D.Dropped().
-func NewScene(g lineage.Graph, built time.Time, gen uint64) (*Scene, error) {
+// D.Dropped(). project completes two-part table names in NameFull; ""
+// leaves them as written.
+func NewScene(g lineage.Graph, built time.Time, gen uint64, project string) (*Scene, error) {
 	nf, nn := len(g.Frames), len(g.Nodes)
 	sc := &Scene{G: g, Built: built, Gen: gen, Frames: nf, elem: make([]int32, nn)}
+	sc.names = tableNames(&sc.G, project)
 
 	fold := foldBoxes(g, nf+nn-dag.MaxNodes)
 
@@ -280,18 +283,47 @@ func (sc *Scene) Pos(i int32) (lineage.Pos, bool) {
 	return p, p.Line > 0
 }
 
-// Title is element i's label as drawn.
-func (sc *Scene) Title(i int32) string {
+// Title is element i's label as drawn, a table's name in detail nm.
+func (sc *Scene) Title(i int32, nm Names) string {
 	f, n := sc.Elem(i)
-	if n >= 0 {
-		return sc.G.Title(n)
+	if n < 0 {
+		return sc.G.FrameTitle(f)
 	}
 
-	return sc.G.FrameTitle(f)
+	if name := sc.tableName(n, nm); name != "" {
+		return sc.G.TitleAs(n, name)
+	}
+
+	return sc.G.Title(n)
 }
 
-// Tooltip is element i's full label, uncut, and for a ↻ box what it
-// reads from the loop's previous iteration.
+// tableName is lineage node n's table name in detail nm, "" when n is
+// no table.
+func (sc *Scene) tableName(n int, nm Names) string {
+	if nm < numNames && n < len(sc.names[nm]) {
+		return sc.names[nm][n]
+	}
+
+	return ""
+}
+
+// FullName is element i's name in full: a table's full ID (the project
+// filled in), else the node's own name; "" for a frame.
+func (sc *Scene) FullName(i int32) string {
+	_, n := sc.Elem(i)
+	if n < 0 {
+		return ""
+	}
+
+	if name := sc.tableName(n, NameFull); name != "" {
+		return name
+	}
+
+	return sc.str(sc.G.Nodes[n].Name)
+}
+
+// Tooltip is element i's full label, uncut (a table's full ID), and for
+// a ↻ box what it reads from the loop's previous iteration.
 func (sc *Scene) Tooltip(i int32) string {
 	f, n := sc.Elem(i)
 	if n < 0 {
@@ -305,8 +337,8 @@ func (sc *Scene) Tooltip(i int32) string {
 		return s
 	}
 
-	s := sc.str(sc.G.Nodes[n].Name)
-	if title := sc.G.Title(n); !strings.HasSuffix(title, "…") {
+	s := sc.FullName(i)
+	if title := sc.Title(i, NameFull); !strings.HasSuffix(title, "…") {
 		s = title
 	}
 

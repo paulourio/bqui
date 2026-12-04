@@ -63,7 +63,7 @@ func build(t testing.TB, parts ...string) lineage.Graph {
 func scene(t testing.TB, parts ...string) *Scene {
 	t.Helper()
 
-	sc, err := NewScene(build(t, parts...), time.Unix(0, 0), 1)
+	sc, err := NewScene(build(t, parts...), time.Unix(0, 0), 1, "")
 	if err != nil {
 		t.Fatalf("NewScene: %v", err)
 	}
@@ -76,14 +76,14 @@ func find(t testing.TB, sc *Scene, title string) int32 {
 	t.Helper()
 
 	for i := range int32(sc.Len()) {
-		if sc.Title(i) == title {
+		if sc.Title(i, NameFull) == title {
 			return i
 		}
 	}
 
 	var all []string
 	for i := range int32(sc.Len()) {
-		all = append(all, sc.Title(i))
+		all = append(all, sc.Title(i, NameFull))
 	}
 
 	t.Fatalf("no element %q in %q", title, all)

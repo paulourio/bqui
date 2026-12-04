@@ -13,13 +13,16 @@ import (
 )
 
 // Request says what the visible surfaces need: the document, the
-// direction, the fonts and each visible surface's view (copies, so the
-// build goroutine never reads the main thread's state). A nil view is a
-// surface that is not visible.
+// direction, the table name detail, the fonts and each visible
+// surface's view (copies, so the build goroutine never reads the main
+// thread's state). A nil view is a surface that is not visible. Project
+// completes two-part table names in full IDs.
 type Request struct {
 	Gen      uint64
 	Doc      string
 	Dir      dag.Dir
+	Names    Names
+	Project  string
 	Metrics  Metrics
 	Tab, Win *View
 }
@@ -115,7 +118,7 @@ func (p *Pipeline) RunFor(ctx context.Context, r *Request, stmts []lsp.Statement
 
 	t1 := time.Now()
 
-	sc, err := NewScene(g, p.now(), r.Gen)
+	sc, err := NewScene(g, p.now(), r.Gen, r.Project)
 	if err != nil {
 		res.Err = err
 
@@ -134,7 +137,7 @@ func (p *Pipeline) RunFor(ctx context.Context, r *Request, stmts []lsp.Statement
 			continue
 		}
 
-		lay, err := p.Relayout(sc, s.v, r.Dir, r.Metrics)
+		lay, err := p.Relayout(sc, s.v, r.Dir, r.Names, r.Metrics)
 		if err != nil {
 			res.Err = err
 
@@ -154,8 +157,9 @@ func (p *Pipeline) RunFor(ctx context.Context, r *Request, stmts []lsp.Statement
 }
 
 // NeedsRelayout reports whether res was laid out for an older request
-// than cur: the view, the direction or the fonts changed while it was
-// built, so the scene must be laid out again before it is right.
+// than cur: the view, the direction, the name detail or the fonts
+// changed while it was built, so the scene must be laid out again
+// before it is right.
 func NeedsRelayout(res *Result, cur *Request) bool {
 	return res != nil && cur != nil && res.Req != cur
 }
@@ -164,8 +168,8 @@ func NeedsRelayout(res *Result, cur *Request) bool {
 // Any goroutine. While nothing is visible (no request) it lays out
 // without a cache, so a layout that outlives Drop or Disable never
 // leaves one behind.
-func (p *Pipeline) Relayout(sc *Scene, v *View, dir dag.Dir, m Metrics) (dag.Layout, error) {
-	in := Input(sc, v, dir, m)
+func (p *Pipeline) Relayout(sc *Scene, v *View, dir dag.Dir, nm Names, m Metrics) (dag.Layout, error) {
+	in := Input(sc, v, dir, nm, m)
 
 	box := p.cacheBox()
 	if box == nil {
