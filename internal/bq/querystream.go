@@ -85,14 +85,19 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 // rows are needed is known when they start. cut cancels the request when
 // the rows run past inlineRowsWait. The rows stay raw JSON, which the
 // decoder validates (RowDecoder's precondition); a JSON null is no rows.
-// greedyReader passes small reads straight through so streamed header tokens
-// arrive without waiting, and fills large buffers (>= 64 KiB) via io.ReadFull
-// so decoding a large contiguous "rows" RawMessage does O(log N) fetches
-// instead of repeating buffer shifts on every 4 KiB HTTP chunk.
-type greedyReader struct{ r io.Reader }
+// greedyReader passes reads straight through while decoding metadata so
+// streamed header tokens arrive without waiting even when a large schema
+// (> 64 KiB) grows json.Decoder's buffer. Only when greedy is enabled around
+// decoding the "rows" RawMessage does it fill >= 64 KiB buffers via
+// io.ReadFull, keeping large inline row arrays O(log N) in fetches instead
+// of shifting buffers on every 4 KiB HTTP chunk.
+type greedyReader struct {
+	r      io.Reader
+	greedy bool
+}
 
-func (g greedyReader) Read(p []byte) (int, error) {
-	if len(p) < 64<<10 {
+func (g *greedyReader) Read(p []byte) (int, error) {
+	if !g.greedy || len(p) < 64<<10 {
 		return g.r.Read(p)
 	}
 
@@ -107,7 +112,8 @@ func (g greedyReader) Read(p []byte) (int, error) {
 func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut context.CancelFunc) (
 	*bigquery.QueryResponse, []byte, bool, error,
 ) {
-	dec := json.NewDecoder(greedyReader{r: body})
+	gr := &greedyReader{r: body}
+	dec := json.NewDecoder(gr)
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, nil, false, fmt.Errorf("bq: query response is not an object: %v (%w)", tok, err)
@@ -122,7 +128,7 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 
 	for !skipped && dec.More() {
 		var err error
-		if skipped, err = readQueryField(dec, meta, &rows, maxRows, skipJobRows, cut); err != nil {
+		if skipped, err = readQueryField(dec, gr, meta, &rows, maxRows, skipJobRows, cut); err != nil {
 			if _, job := meta["jobReference"]; !skipJobRows || !job || !isTooLarge(err) {
 				return nil, nil, false, err
 			}
@@ -162,8 +168,8 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 // readQueryField reads one field of a jobs.query answer: metadata into
 // meta, or the rows (see readRows). Errors at the body cap stay unwrapped:
 // their message already names the limit.
-func readQueryField(dec *json.Decoder, meta map[string]json.RawMessage, rows *json.RawMessage, maxRows int64,
-	skipJobRows bool, cut context.CancelFunc,
+func readQueryField(dec *json.Decoder, gr *greedyReader, meta map[string]json.RawMessage, rows *json.RawMessage,
+	maxRows int64, skipJobRows bool, cut context.CancelFunc,
 ) (skipped bool, err error) {
 	wrap := func(what string, err error) error {
 		if isTooLarge(err) {
@@ -180,7 +186,7 @@ func readQueryField(dec *json.Decoder, meta map[string]json.RawMessage, rows *js
 
 	key, _ := tok.(string)
 	if key == "rows" {
-		if skipped, err = readRows(dec, meta, rows, maxRows, skipJobRows, cut); err != nil {
+		if skipped, err = readRows(dec, gr, meta, rows, maxRows, skipJobRows, cut); err != nil {
 			return false, wrap(" rows", err)
 		}
 
@@ -200,10 +206,13 @@ func readQueryField(dec *json.Decoder, meta map[string]json.RawMessage, rows *js
 // readRows decodes the rows array, or (with skipJobRows, for a response
 // naming a job) leaves it unread when it cannot be the whole result and
 // abandons it when it takes longer than inlineRowsWait.
-func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *json.RawMessage, maxRows int64,
-	skipJobRows bool, cut context.CancelFunc,
+func readRows(dec *json.Decoder, gr *greedyReader, meta map[string]json.RawMessage, rows *json.RawMessage,
+	maxRows int64, skipJobRows bool, cut context.CancelFunc,
 ) (skipped bool, err error) {
 	if _, job := meta["jobReference"]; !skipJobRows || !job {
+		gr.greedy = true
+		defer func() { gr.greedy = false }()
+
 		return false, dec.Decode(rows)
 	}
 
@@ -213,19 +222,24 @@ func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *json.Raw
 		return true, nil
 	}
 
-	return decodeRowsWithin(dec, rows, cut)
+	return decodeRowsWithin(dec, gr, rows, cut)
 }
 
 // decodeRowsWithin decodes the rows array unless it takes longer than
 // inlineRowsWait, in which case cut aborts the request and the rows are
 // reported skipped.
-func decodeRowsWithin(dec *json.Decoder, rows *json.RawMessage, cut context.CancelFunc) (bool, error) {
+func decodeRowsWithin(dec *json.Decoder, gr *greedyReader, rows *json.RawMessage, cut context.CancelFunc) (
+	bool, error,
+) {
 	var late atomic.Bool
 
 	timer := time.AfterFunc(inlineRowsWait, func() {
 		late.Store(true)
 		cut()
 	})
+
+	gr.greedy = true
+	defer func() { gr.greedy = false }()
 
 	err := dec.Decode(rows)
 	timer.Stop()
