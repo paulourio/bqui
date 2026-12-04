@@ -74,7 +74,20 @@ type linker struct {
 	firstDyn   place
 	firstBad   place
 	cutAt      place
-	done       bool // a bound stopped the build
+	done       bool  // a bound stopped the build
+	lastNum    int32 // the number of the last unit emitted
+	emitted    int   // units emitted so far
+
+	// Frames (frames.go).
+	frames    []Frame
+	framePl   []place
+	open      []openFrame
+	journal   []undo
+	nonLane   int // materialized frames that are not lanes
+	frameOrd  map[frameKey]int
+	curFrame  int32 // the frame of the box being emitted
+	loopReads []LoopRead
+	loopSeen  map[[2]int32]bool
 }
 
 // link builds the graph of ins.
@@ -82,6 +95,7 @@ func link(ins []input) Graph {
 	l := &linker{
 		ins: ins, cur: make(map[nameKey]int32), ordinals: make(map[boxKey]int), lastResult: -1,
 		firstDyn: place{in: -1}, firstBad: place{in: -1}, cutAt: place{in: -1},
+		frameOrd: make(map[frameKey]int), loopSeen: make(map[[2]int32]bool), curFrame: -1,
 	}
 
 	var base int32
@@ -92,7 +106,10 @@ func link(ins []input) Graph {
 		}
 
 		for k := range in.f.units {
-			if !l.emit(i32(i), base, &in.f.units[k]) {
+			u := &in.f.units[k]
+			l.moveTo(i32(i), in.f, u.frame)
+
+			if l.done || !l.emit(i32(i), base, u) {
 				break
 			}
 		}
@@ -100,6 +117,8 @@ func link(ins []input) Graph {
 		if l.done {
 			break
 		}
+
+		l.moveTo(i32(i), in.f, -1)
 
 		base += in.f.count
 	}
@@ -178,7 +197,11 @@ func (l *linker) emit(in, base int32, u *unit) bool {
 		return l.stop(CutNodes, in, u, num)
 	case len(l.edges)+e > MaxEdges:
 		return l.stop(CutEdges, in, u, num)
+	case !l.materialize(in):
+		return l.stop(CutFrames, in, u, num)
 	}
+
+	l.lastNum = num
 
 	// Reads first, so that every edge points forward.
 	boxReads := l.readAll(in, u.reads)
@@ -209,12 +232,18 @@ func (l *linker) emit(in, base int32, u *unit) bool {
 		l.lastResult = r
 	}
 
+	l.recordLoop(box, u)
+
 	return true
 }
 
 // add appends a node and returns its index.
 func (l *linker) add(n Node, p place) int32 {
 	n.Frame = -1
+	if n.Kind == KindBox || n.Kind == KindDynamic || n.Parent >= 0 {
+		n.Frame = l.curFrame
+	}
+
 	l.nodes = append(l.nodes, n)
 	l.at = append(l.at, p)
 	l.outDeg = append(l.outDeg, 0)
@@ -388,7 +417,7 @@ func (l *linker) write(in int32, u *unit, out int32) {
 
 	id := l.add(n, place{in: in, off: t.offset}) // at the written name
 	l.edge(out, id)
-	l.cur[nameKey{temp: temp, name: t.name}] = id
+	l.set(nameKey{temp: temp, name: t.name}, id)
 }
 
 // finish compacts the provisional graph and fills versions, result
@@ -409,7 +438,10 @@ func (l *linker) finish() Graph {
 	}
 
 	g.Out, g.Adj = l.csr(renum, len(g.Nodes))
+	g.Frames = l.frames
+	l.assignFrames(&g)
 	l.versions(&g)
+	g.LoopReads = l.loops(renum)
 
 	if l.lastResult >= 0 {
 		l.lastResult = renum[l.resolve(l.lastResult)]
@@ -419,7 +451,7 @@ func (l *linker) finish() Graph {
 	g.Strings = l.strs.list
 	g.Notes = l.notes
 
-	l.positions(&g, places)
+	l.positions(&g, places, l.framePl)
 
 	return g
 }
@@ -543,16 +575,16 @@ func (l *linker) boxOf(g *Graph, i int) uint64 {
 }
 
 // positions turns every byte offset into an editor position.
-func (l *linker) positions(g *Graph, places []place) {
+func (l *linker) positions(g *Graph, places, framePl []place) {
 	stmts := make([]lsp.StatementInfo, len(l.ins))
 	for i, in := range l.ins {
 		stmts[i] = in.st
 	}
 
-	pos := make([]Pos, len(g.Nodes))
+	pos := make([]Pos, len(g.Nodes)+len(g.Frames))
 	reqs := make([]posReq, 0, len(pos)+3)
 
-	for i, p := range places {
+	for i, p := range append(places, framePl...) {
 		reqs = append(reqs, posReq{in: p.in, off: p.off, dst: &pos[i]})
 	}
 
@@ -569,5 +601,10 @@ func (l *linker) positions(g *Graph, places []place) {
 
 	for i := range g.Nodes {
 		g.Nodes[i].Line, g.Nodes[i].Column = pos[i].Line, pos[i].Column
+	}
+
+	for i := range g.Frames {
+		p := pos[len(g.Nodes)+i]
+		g.Frames[i].Line, g.Frames[i].Column = p.Line, p.Column
 	}
 }

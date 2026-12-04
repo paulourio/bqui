@@ -87,6 +87,13 @@ func (w *walker) condition(expr node, label string, seq int32) {
 	w.finish(&u, bs, shape{op: OpCondition, words: label}, "")
 }
 
+// isLabel reports a block or loop label (lbl: LOOP).
+func isLabel(n node) bool {
+	_, ok := n.(*googlesql.ASTLabel)
+
+	return ok
+}
+
 // isList reports a statement list.
 func isList(n node) bool {
 	_, ok := n.(*googlesql.ASTStatementList)
@@ -204,9 +211,11 @@ func (w *walker) whileStmt(n *googlesql.ASTWhileStatement) {
 	var cond, body node
 
 	for _, k := range kids {
-		if isList(k) {
+		switch {
+		case isList(k):
 			body = k
-		} else if cond == nil {
+		case isLabel(k):
+		case cond == nil:
 			cond = k
 		}
 	}
