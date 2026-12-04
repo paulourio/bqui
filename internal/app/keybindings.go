@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -66,6 +67,7 @@ var Commands = []Command{
 	{"bqui.showResults", "Results"},
 	{"bqui.showJSON", "JSON"},
 	{"bqui.showChart", "Chart"},
+	{"bqui.showLineage", "Lineage"},
 	{"bqui.showExecutionDetails", "Execution Details"},
 	{"bqui.showExecutionGraph", "Execution Graph"},
 	{"bqui.showJobInfo", "Job Info"},
@@ -91,13 +93,50 @@ var Commands = []Command{
 	{"bqui.helpSettings", "Settings Reference"},
 }
 
-// defaultKeys are bqui's default bindings, as keybindings.json entries.
-// A command's first default is the one its menu item shows. fields marks
-// a default that leaves native text fields their own meaning of the key.
-var defaultKeys = []struct {
+// Tabs says which bottom tabs that a setting switches exist. The ⌃⌘
+// digits number the bottom tabs by position, so they depend on it.
+type Tabs struct {
+	Lineage bool // [ui.lineage] enabled
+}
+
+// BottomTabCommands are the bottom tabs' commands in position order:
+// ⌃⌘1 runs the first. Lineage, when it exists, sits after Chart.
+func BottomTabCommands(t Tabs) []string {
+	cmds := []string{"bqui.showResults", "bqui.showJSON", "bqui.showChart"}
+	if t.Lineage {
+		cmds = append(cmds, "bqui.showLineage")
+	}
+
+	return append(cmds, "bqui.showExecutionDetails", "bqui.showExecutionGraph", "bqui.showJobInfo", "bqui.showHistory")
+}
+
+// defaultKey is one default binding, as a keybindings.json entry. fields
+// marks a default that leaves native text fields their own meaning of
+// the key.
+type defaultKey struct {
 	key, cmd string
 	fields   bool
-}{
+}
+
+// defaultsFor are bqui's default bindings for the tabs t: defaultKeys
+// with the bottom tabs' ⌃⌘ digits after the sidebar's. A command's
+// first default is the one its menu item shows.
+func defaultsFor(t Tabs) []defaultKey {
+	at := slices.IndexFunc(defaultKeys, func(d defaultKey) bool { return d.cmd == "bqui.showHistory" }) + 1
+	tabs := BottomTabCommands(t)
+	out := make([]defaultKey, 0, len(defaultKeys)+len(tabs))
+	out = append(out, defaultKeys[:at]...)
+
+	for i, cmd := range tabs {
+		out = append(out, defaultKey{key: "ctrl+cmd+" + strconv.Itoa(i+1), cmd: cmd})
+	}
+
+	return append(out, defaultKeys[at:]...)
+}
+
+// defaultKeys are the default bindings other than the bottom tabs' ⌃⌘
+// digits, which defaultsFor adds.
+var defaultKeys = []defaultKey{
 	{"cmd+,", "bqui.settings", false},
 	{"cmd+t", "bqui.newQuery", false},
 	{"cmd+n", "bqui.newWindow", false},
@@ -106,17 +145,11 @@ var defaultKeys = []struct {
 	{"cmd+shift+s", "bqui.saveAs", false},
 	{"cmd+shift+n", "bqui.newWorkbook", false},
 	// The sidebar, bottom pane and inspector tabs, numbered by position
-	// as in Xcode; ⌘1 to ⌘9 stay with the query slots.
+	// as in Xcode; ⌘1 to ⌘9 stay with the query slots. ⌘Y comes before
+	// History's ⌃⌘ digit, so its menu item shows ⌘Y.
 	{"cmd+alt+0", "bqui.showExplorer", false},
 	{"cmd+alt+1", "bqui.showWorkbooks", false},
-	{"ctrl+cmd+1", "bqui.showResults", false},
-	{"ctrl+cmd+2", "bqui.showJSON", false},
-	{"ctrl+cmd+3", "bqui.showChart", false},
-	{"ctrl+cmd+4", "bqui.showExecutionDetails", false},
-	{"ctrl+cmd+5", "bqui.showExecutionGraph", false},
-	{"ctrl+cmd+6", "bqui.showJobInfo", false},
 	{"cmd+y", "bqui.showHistory", false},
-	{"ctrl+cmd+7", "bqui.showHistory", false},
 	{"ctrl+alt+cmd+1", "bqui.inspectorSchema", false},
 	{"ctrl+alt+cmd+2", "bqui.inspectorDetails", false},
 	{"ctrl+alt+cmd+3", "bqui.inspectorPreview", false},
@@ -199,10 +232,11 @@ type Keymap struct {
 // editorCommandName is what a Monaco command ID may contain.
 var editorCommandName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-func defaultBindings() []binding {
-	out := make([]binding, 0, len(defaultKeys))
+func defaultBindings(t Tabs) []binding {
+	keys := defaultsFor(t)
+	out := make([]binding, 0, len(keys))
 
-	for _, d := range defaultKeys {
+	for _, d := range keys {
 		sc, err := ParseShortcut(d.key)
 		if err != nil {
 			panic("app: default shortcut " + d.key + ": " + err.Error())
@@ -214,9 +248,9 @@ func defaultBindings() []binding {
 	return out
 }
 
-// DefaultKeymap returns bqui's default shortcuts.
-func DefaultKeymap() Keymap {
-	return Keymap{bindings: defaultBindings()}
+// DefaultKeymap returns bqui's default shortcuts for the tabs t.
+func DefaultKeymap(t Tabs) Keymap {
+	return Keymap{bindings: defaultBindings(t)}
 }
 
 // ParseKeybindings parses keybindings.json: a JSON array (comments and
@@ -385,10 +419,10 @@ func stringField(e map[string]json.RawMessage, name string, limit int, required 
 //  2. A user binding for a key replaces every default binding on that key.
 //  3. Of the bindings that match a key in the current focus, the last one
 //     in the file wins. An editor command matches only in the editor.
-func ResolveKeymap(entries []Keybinding) (Keymap, []string) {
+func ResolveKeymap(entries []Keybinding, t Tabs) (Keymap, []string) {
 	var warnings []string
 
-	defaults := defaultBindings()
+	defaults := defaultBindings(t)
 	removed := make([]bool, len(defaults))
 
 	var km Keymap
@@ -564,28 +598,28 @@ func KeybindingsPath(userConfig string) string {
 // warning; a file over MaxKeybindingsFileBytes or one that is not a JSON
 // array gives the defaults and a warning saying why. At most
 // MaxKeybindingWarnings warnings are returned, then one counting the rest.
-func LoadKeybindings(path string) (Keymap, []string) {
+func LoadKeybindings(path string, t Tabs) (Keymap, []string) {
 	if path == "" {
-		return DefaultKeymap(), nil
+		return DefaultKeymap(t), nil
 	}
 
 	data, err := fsbound.ReadFile(path, MaxKeybindingsFileBytes)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return DefaultKeymap(), nil
+		return DefaultKeymap(t), nil
 	case errors.Is(err, fsbound.ErrTooLarge):
-		return DefaultKeymap(), []string{fmt.Sprintf("%s is larger than the %d MiB limit; using the default shortcuts", path, MaxKeybindingsFileBytes>>20)}
+		return DefaultKeymap(t), []string{fmt.Sprintf("%s is larger than the %d MiB limit; using the default shortcuts", path, MaxKeybindingsFileBytes>>20)}
 	case err != nil:
-		return DefaultKeymap(), []string{fmt.Sprintf("%s: %v; using the default shortcuts", KeybindingsFile, err)}
+		return DefaultKeymap(t), []string{fmt.Sprintf("%s: %v; using the default shortcuts", KeybindingsFile, err)}
 	}
 
 	entries, warnings, err := ParseKeybindings(data)
 	if err != nil {
-		return DefaultKeymap(), []string{err.Error() + "; using the default shortcuts"}
+		return DefaultKeymap(t), []string{err.Error() + "; using the default shortcuts"}
 	}
 
-	km, more := ResolveKeymap(entries)
+	km, more := ResolveKeymap(entries, t)
 
 	return km, capWarnings(append(warnings, more...))
 }
@@ -620,13 +654,14 @@ func KeybindingsTemplate() string {
 //     workbooksFocus and resultsFocus with && and negates them with !.
 //   - Other commands (editor.action.*) run in the SQL editor only.
 //
-// Commands and their default keys:
+// Commands and their default keys, with [ui.lineage] on. With it off,
+// Lineage has no ⌃⌘ digit and the bottom tabs after it move down one.
 `)
 
 	for _, c := range Commands {
 		var keys []string
 
-		for _, d := range defaultKeys {
+		for _, d := range defaultsFor(Tabs{Lineage: true}) {
 			if d.cmd == c.ID {
 				keys = append(keys, d.key)
 			}

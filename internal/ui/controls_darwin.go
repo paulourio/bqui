@@ -66,6 +66,8 @@ func (s *Shell) tabEnabled(i int) bool {
 		return s.controls.JobPlan
 	case TabJob:
 		return s.controls.JobInfo
+	case TabLineage:
+		return s.lineageOn
 	}
 
 	return true

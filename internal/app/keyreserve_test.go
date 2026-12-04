@@ -110,7 +110,7 @@ func TestDefaultKeysAvoidReserved(t *testing.T) {
 
 	defaults := map[Shortcut]bool{}
 
-	for _, d := range defaultKeys {
+	for _, d := range defaultsFor(Tabs{Lineage: true}) {
 		sc := mustShortcut(t, d.key)
 		defaults[sc] = true
 

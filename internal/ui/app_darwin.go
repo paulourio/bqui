@@ -46,6 +46,8 @@ type App struct {
 	prefs     *prefsWindow
 	help      *helpWindow // the Help window, while open
 	keys      keyState
+	// lineageOn is [ui.lineage] enabled: the Lineage tab exists.
+	lineageOn bool
 	warned    map[string]bool        // configuration warnings already logged
 	fonts     appFonts               // the user file's font families, resolved
 	billing   atomic.Pointer[string] // readable from any goroutine
@@ -122,7 +124,8 @@ func NewApp(opts Options) (*App, error) {
 	a.applyUIFontSize()   // before the first window: its views take the size
 	a.applyFontFamilies() // and its results take the family
 	a.loadThemes()
-	a.keys.keymap = app.DefaultKeymap()
+	a.lineageOn = a.readLineageOn()
+	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
 	a.gateMenuItems()
 	a.newAppCompose()
 

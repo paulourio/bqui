@@ -155,6 +155,9 @@ func (s *Shell) watchContent() {
 		s.main(func() {
 			queued = false
 			s.keepContentShown()
+			if s.lineage != nil { // a drag may have collapsed the results
+				s.lineage.sync()
+			}
 		})
 	}
 
@@ -166,6 +169,10 @@ func (s *Shell) setPaneCollapsed(i int, collapsed bool) {
 	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 	if i < len(items) && objc.Send[bool](items[i], "isCollapsed") != collapsed {
 		objc.Msg(items[i], "setCollapsed:", collapsed)
+	}
+
+	if i == contentItem && s.lineage != nil {
+		s.lineage.sync()
 	}
 }
 
