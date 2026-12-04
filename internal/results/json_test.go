@@ -1,8 +1,12 @@
 package results
 
 import (
+	"bytes"
 	"encoding/json"
+	"math"
+	"strings"
 	"testing"
+	"time"
 )
 
 // testCols is the layout width the results tests use.
@@ -39,5 +43,94 @@ func TestAppendRowJSONMatchesConsoleEncoding(t *testing.T) {
 
 	if !json.Valid([]byte(got)) {
 		t.Fatal("invalid JSON")
+	}
+}
+
+// TestAppendStringMatchesJSONMarshal verifies our direct JSON string encoder
+// matches encoding/json.Marshal byte-for-byte across ASCII control chars,
+// HTML-escaped chars, U+2028/U+2029, multibyte UTF-8, and invalid UTF-8.
+func TestAppendStringMatchesJSONMarshal(t *testing.T) {
+	var allASCII strings.Builder
+	for b := range 128 {
+		allASCII.WriteByte(byte(b))
+	}
+
+	cases := []string{
+		"",
+		"plain ascii",
+		allASCII.String(),
+		"line1\nline2\r\t\"quoted\"\\slash",
+		"<script>&</script>",
+		"sep\u2028and\u2029end",
+		"héllo 日本語 🚀",
+		"bad\xffutf8\x80\xfeend",
+	}
+
+	for _, s := range cases {
+		want, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := appendString(nil, s)
+		if !bytes.Equal(got, want) {
+			t.Errorf("appendString(%q) = %s, want %s", s, got, want)
+		}
+
+		if n := stringJSONBytes(s); n != len(want) {
+			t.Errorf("stringJSONBytes(%q) = %d, want %d", s, n, len(want))
+		}
+	}
+}
+
+// TestAppendRowJSONLimitAndRowBytes verifies AppendRowJSONLimit aborts cleanly
+// at maxBytes (control at exact length, abort 1 byte under) and matches
+// rowJSONBytes across all BigQuery scalar types.
+func TestAppendRowJSONLimitAndRowBytes(t *testing.T) {
+	fields := []Field{
+		{Name: "i", Type: TypeInt64},
+		{Name: "f", Type: TypeFloat64},
+		{Name: "nan", Type: TypeFloat64},
+		{Name: "b", Type: TypeBool},
+		{Name: "raw", Type: TypeBytes},
+		{Name: "ts", Type: TypeTimestamp},
+		{Name: "js", Type: TypeJSON},
+		{Name: "s", Type: TypeString},
+	}
+	row := []any{
+		int64(42),
+		3.5,
+		math.NaN(),
+		true,
+		[]byte("hello world"),
+		time.Date(2025, 6, 1, 12, 30, 0, 123456000, time.UTC),
+		`{ "a" : [ 1 , "x y" ] }`,
+		"abc\n<>&",
+	}
+
+	full := AppendRowJSON(nil, fields, row)
+	if !json.Valid(full) {
+		t.Fatalf("invalid JSON: %s", full)
+	}
+
+	if got := rowJSONBytes(fields, row); got != len(full) {
+		t.Fatalf("rowJSONBytes = %d, want %d", got, len(full))
+	}
+
+	// Control: exact limit succeeds and matches AppendRowJSON byte-for-byte.
+	if out, ok := AppendRowJSONLimit(nil, fields, row, len(full)); !ok || !bytes.Equal(out, full) {
+		t.Fatalf("at exact limit: ok=%v len=%d want %d", ok, len(out), len(full))
+	}
+
+	// One byte under: aborts.
+	if out, ok := AppendRowJSONLimit(nil, fields, row, len(full)-1); ok || len(out) > len(full) {
+		t.Fatalf("one byte under: ok=%v len=%d", ok, len(out))
+	}
+
+	// Oversized string aborts well before materializing the full value.
+	bigFields := []Field{{Name: "s", Type: TypeString}}
+	bigRow := []any{strings.Repeat("a", 2<<20)}
+	if out, ok := AppendRowJSONLimit(nil, bigFields, bigRow, 1024); ok || len(out) > 2048 {
+		t.Fatalf("oversized string: ok=%v len=%d", ok, len(out))
 	}
 }
