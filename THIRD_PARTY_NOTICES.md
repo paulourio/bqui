@@ -46,8 +46,8 @@ darkens them for white text.
 Go dependencies are listed in `go.mod`; their licenses are distributed with
 their source (see `go mod download -json` for module locations).
 
-The Help window renders the bundled docs (README.md, docs/keybindings.md,
-docs/settings.md) with goldmark:
+The Help window renders the bundled docs (README.md, docs/help.md,
+docs/keybindings.md, docs/settings.md) with goldmark:
 
 - goldmark v1.8.7: https://github.com/yuin/goldmark
 - License: MIT, Copyright (c) 2019 Yusuke Inuzuka
