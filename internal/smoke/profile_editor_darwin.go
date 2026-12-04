@@ -248,7 +248,7 @@ func (pr *profiler) editorPhase(s *ui.Shell, ph *phaseRun, pid string) ([]time.D
 
 	// sample suspends the process to take stacks, so it overlaps (and
 	// perturbs) the first sampleSecs of the measured inserts and lag.
-	go pr.tool("sample-editor.txt", "sample", pid, strconv.Itoa(sampleSecs), "-mayDie")
+	pr.toolAsync("sample-editor.txt", "sample", pid, strconv.Itoa(sampleSecs), "-mayDie")
 	ph.count("sample_overlap_s", sampleSecs)
 
 	w := watchRelay(s.Editor)

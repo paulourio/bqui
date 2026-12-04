@@ -139,7 +139,7 @@ func (pr *profiler) gridPhases(s *ui.Shell, suffix string, run *app.Run, pid str
 	phase("scroll-seq", func(ph *phaseRun) ([]time.Duration, string) {
 		var ops []time.Duration
 
-		go pr.tool("sample-scroll"+suffix+".txt", "sample", pid, "6", "-mayDie")
+		pr.toolAsync("sample-scroll"+suffix+".txt", "sample", pid, "6", "-mayDie")
 
 		end := time.Now().Add(7 * time.Second)
 
