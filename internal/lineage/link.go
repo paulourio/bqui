@@ -148,114 +148,6 @@ func (l *linker) unparsed(i int32) {
 	}
 }
 
-// cost is how many nodes and edges a unit may add, at most.
-func cost(u *unit) (nodes, edges int) {
-	reads, deps := len(u.reads), len(u.finalDeps)
-
-	for i := range u.ctes {
-		reads += len(u.ctes[i].reads)
-
-		if i < MaxCTEs {
-			deps += len(u.ctes[i].deps)
-
-			continue
-		}
-
-		// Between two folded entries a dep is a self-edge, never drawn.
-		for _, j := range u.ctes[i].deps {
-			if j < MaxCTEs {
-				deps++
-			}
-		}
-	}
-
-	extra := 0
-	if u.target.name != "" {
-		extra++
-	}
-
-	versionEdge := 0
-	if u.inPlace {
-		versionEdge = 1 // from the version it modifies
-	}
-
-	if u.query {
-		extra++
-	}
-
-	nodes, edges = 1+reads+extra, reads+deps+extra+versionEdge
-
-	if u.hasWith {
-		c := len(u.ctes)
-		nodes += min(c, MaxCTEs) + 1
-
-		if c > MaxCTEs {
-			nodes++
-		}
-	}
-
-	return nodes, edges
-}
-
-// stop ends the build at unit u of input in.
-func (l *linker) stop(c Cut, in int32, u *unit, num int32) bool {
-	l.notes.Cut, l.notes.CutStmt = c, num
-	l.cutAt = place{in: in, off: u.offset}
-	l.done = true
-
-	return false
-}
-
-// emit adds one unit's nodes and edges; false when a bound stops the
-// build at it.
-func (l *linker) emit(in, base int32, u *unit) bool {
-	num := base + u.seq
-
-	switch n, e := cost(u); {
-	case len(l.nodes)+n > MaxNodes:
-		return l.stop(CutNodes, in, u, num)
-	case len(l.edges)+e > MaxEdges:
-		return l.stop(CutEdges, in, u, num)
-	case !l.materialize(in):
-		return l.stop(CutFrames, in, u, num)
-	}
-
-	// Reads first, so that every edge points forward; CTE reads before
-	// the final query's, in source order, so a table's position is its
-	// first read.
-	cteReads := make([][]int32, len(u.ctes))
-	for i := range u.ctes {
-		cteReads[i] = l.readAll(in, u.ctes[i].reads)
-	}
-
-	boxReads := l.readAll(in, u.reads)
-
-	box := l.box(in, num, u)
-	out := box
-
-	if u.hasWith {
-		out = l.ctes(in, box, u, cteReads)
-	}
-
-	for _, src := range boxReads {
-		l.edge(src, out)
-	}
-
-	if u.target.name != "" {
-		l.write(in, u, out)
-	}
-
-	if u.query {
-		r := l.add(Node{Kind: KindResult, Stmt: num, Parent: -1}, place{in: in, off: u.offset})
-		l.edge(out, r)
-		l.lastResult = r
-	}
-
-	l.recordLoop(box, u)
-
-	return true
-}
-
 // add appends a node and returns its index.
 func (l *linker) add(n Node, p place) int32 {
 	n.Frame = -1
@@ -278,16 +170,6 @@ func (l *linker) edge(src, dst int32) {
 
 	l.edges = append(l.edges, [2]int32{src, dst})
 	l.outDeg[src]++
-}
-
-// readAll resolves refs to their current nodes.
-func (l *linker) readAll(in int32, refs []ref) []int32 {
-	out := make([]int32, len(refs))
-	for i, r := range refs {
-		out[i] = l.read(in, r)
-	}
-
-	return out
 }
 
 // read resolves one ref: a temp table when it is written _SESSION.name
@@ -367,66 +249,6 @@ func boolByte(b bool) byte {
 	}
 
 	return 0
-}
-
-// ctes adds a box's CTE nodes, the "+N more" node and the final query,
-// with their edges, and returns the final query's node.
-func (l *linker) ctes(in, box int32, u *unit, cteReads [][]int32) int32 {
-	boxKey := l.nodes[box].Key
-	nodeOf := make([]int32, len(u.ctes))
-	seen := make(map[string]int, len(u.ctes))
-
-	var more int32 = -1
-
-	for i := range u.ctes {
-		c := &u.ctes[i]
-
-		if i >= MaxCTEs {
-			if more < 0 {
-				name := "+" + strconv.Itoa(len(u.ctes)-MaxCTEs) + " more"
-				more = l.add(Node{
-					Key: newHasher(byte(KindMore)).u64(boxKey).sum(), Kind: KindMore, Name: l.strs.id(name), Parent: box,
-				}, place{in: in, off: c.offset})
-			}
-
-			nodeOf[i] = more
-
-			continue
-		}
-
-		ord := seen[c.name]
-		seen[c.name] = ord + 1
-
-		var flags NodeFlags
-		if c.loop {
-			flags = FlagLoop
-		}
-
-		nodeOf[i] = l.add(Node{
-			Key:  newHasher(byte(KindCTE)).u64(boxKey).str(c.name).int(ord).sum(),
-			Kind: KindCTE, Flags: flags, Name: l.strs.id(c.name), Parent: box,
-		}, place{in: in, off: c.offset})
-	}
-
-	final := l.add(Node{
-		Key: newHasher(byte(KindFinal)).u64(boxKey).sum(), Kind: KindFinal, Name: l.strs.id("SELECT"), Parent: box,
-	}, place{in: in, off: u.finalOff})
-
-	for i := range u.ctes {
-		for _, src := range cteReads[i] {
-			l.edge(src, nodeOf[i])
-		}
-
-		for _, j := range u.ctes[i].deps {
-			l.edge(nodeOf[j], nodeOf[i])
-		}
-	}
-
-	for _, j := range u.finalDeps {
-		l.edge(nodeOf[j], final)
-	}
-
-	return final
 }
 
 // write adds the version a unit writes.

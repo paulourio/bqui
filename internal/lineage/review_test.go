@@ -386,3 +386,88 @@ func stmtBox(g *Graph, n int32) int {
 
 	return -1
 }
+
+// M3: a statement over a cap still draws what fits.
+func TestReviewPartialStatements(t *testing.T) {
+	union := make([]string, 2100)
+	for i := range union {
+		union[i] = fmt.Sprintf("SELECT 1 FROM u%d", i)
+	}
+
+	var join strings.Builder
+
+	join.WriteString("SELECT 1 FROM j0")
+
+	for i := 1; i < 1000; i++ {
+		fmt.Fprintf(&join, " JOIN j%d USING (id)", i)
+	}
+
+	cases := []struct {
+		name, sql, more string
+	}{
+		{"2,100-arm UNION", strings.Join(union, " UNION ALL "), "+1800 more tables"},
+		{"1,000-table JOIN", join.String(), "+700 more tables"},
+		{"1 MB statement of 1,150 CTEs", genStatement(0, 1150), "+2001 more tables"},
+	}
+
+	for _, c := range cases {
+		g := buildStmts(t, docStmts(c.sql, "SELECT x FROM after_t"))
+		if len(g.Nodes) == 0 || stmtBox(&g, 1) < 0 || !hasTitle(&g, c.more) || !hasTitle(&g, "after_t") ||
+			g.Notes.Cut != CutNone {
+			t.Errorf("%s: %d nodes, notes %+v", c.name, len(g.Nodes), g.Notes)
+		}
+	}
+}
+
+// M3: MaxReadsPerBox reads draw; one more folds into one node.
+func TestReviewReadsPerBox(t *testing.T) {
+	g := buildSQL(t, wide(MaxReadsPerBox))
+	if hasTitle(&g, "+1 more tables") || len(g.Nodes) != MaxReadsPerBox+2 {
+		t.Fatalf("%d reads: %d nodes", MaxReadsPerBox, len(g.Nodes))
+	}
+
+	g = buildSQL(t, wide(MaxReadsPerBox+1))
+
+	more := nodeIndex(&g, "+1 more tables")
+	if more < 0 || len(g.Nodes) != MaxReadsPerBox+3 || !reaches(&g, more, nodeIndex(&g, "<Result>")) {
+		t.Fatalf("%d reads:\n%s", MaxReadsPerBox+1, dump(&g))
+	}
+}
+
+// M3: at the node bound, a statement draws its box, final query and
+// result and as many CTEs and reads as fit, in source order, folds the
+// rest, and the cut points at the first item left out.
+func TestReviewPartialAtBound(t *testing.T) {
+	last := "WITH c1 AS (SELECT x FROM p1 JOIN p2 USING (id)), c2 AS (SELECT x FROM p3 JOIN p4 USING (id)) SELECT x FROM c1, c2"
+	// 664 inserts take 1,992 nodes, leaving 8. Box, final and result
+	// take 3; c1, p1, p2 and c2 take 4; p3 and p4 fold into "+2 more
+	// tables": 8. Drawing p3 too would need 9.
+	parts := append(inserts(664), last)
+	doc := strings.Join(parts, "\n")
+	g := buildStmts(t, docStmts(parts...))
+
+	if g.Notes.Cut != CutNodes || g.Notes.CutStmt != 665 || len(g.Nodes) != MaxNodes {
+		t.Fatalf("notes %+v, %d nodes", g.Notes, len(g.Nodes))
+	}
+
+	nodes := names(&g)
+	for _, want := range []string{"665 · SELECT", "665 · SELECT › c1", "665 · SELECT › c2", "665 · SELECT › SELECT", "<Result>", "p1", "p2", "+2 more tables"} {
+		if !slices.Contains(nodes, want) {
+			t.Errorf("no %q in\n%s", want, dump(&g))
+		}
+	}
+
+	if want := docPos(t, doc, "p3", 1); g.Notes.CutAt != want {
+		t.Errorf("cut at %+v, want the first read left out at %+v", g.Notes.CutAt, want)
+	}
+}
+
+// M3: a statement that alone crosses a walk bound keeps what was walked
+// before the stop.
+func TestReviewWalkCutKeepsUnits(t *testing.T) {
+	g := buildStmts(t, docStmts("BEGIN IF a THEN SELECT x FROM before_t; END IF; "+nestedSelect(1000)+"; END"))
+
+	if g.Notes.Cut != CutDepth || g.Notes.CutStmt != 1 || !hasTitle(&g, "before_t") {
+		t.Fatalf("notes %+v\n%s", g.Notes, dump(&g))
+	}
+}

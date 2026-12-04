@@ -26,6 +26,9 @@ const (
 	// MaxCTEs bounds the CTE nodes of one statement box; the rest fold
 	// into one "+N more" node.
 	MaxCTEs = 300
+	// MaxReadsPerBox bounds the table reads one statement box draws; the
+	// rest fold into one "+N more tables" node.
+	MaxReadsPerBox = 300
 	// MaxFrameDepth bounds control-flow nesting; deeper statements join
 	// the frame at this depth.
 	MaxFrameDepth = 3
