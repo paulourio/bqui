@@ -234,7 +234,10 @@ vm-restore-locked:
 # editor-corpus runs only with PROFILE_CORPUS set to bqlang's
 # e2e/testdata/bqlint_corpus folder, which is copied to the test Mac.
 # VM_PROFILE_ENV sets environment variables for the app, for example
-# VM_PROFILE_ENV=BQUI_OBJC_SAFE=1 to profile the objc bridge's safe paths.
+# VM_PROFILE_ENV=BQUI_OBJC_SAFE=1 to profile the objc bridge's safe paths,
+# or VM_PROFILE_ENV=BQUI_PROF_JOBS=<folder on the test Mac> to have
+# job-details also show the jobs.get JSON files in that folder (a reported
+# job, copied there by hand, that must stay out of the repository).
 PROFILE_ONLY ?=
 PROFILE_CORPUS ?=
 VM_PROFILE_ENV ?=
