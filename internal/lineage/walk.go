@@ -1,0 +1,438 @@
+package lineage
+
+import (
+	"strings"
+
+	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlorder"
+)
+
+type node = googlesql.ASTNode
+
+// walker collects the facts of one parse. It lives only inside the
+// ParseScript callback and keeps no node after it returns.
+type walker struct {
+	sql     string
+	f       *facts
+	visited int        // syntax nodes visited, for MaxWalkNodes
+	depth   int        // recursion depth, for MaxWalkDepth
+	frame   int32      // current facts.frames index; -1 at top level
+	fdepth  uint8      // current frame depth
+	lit     int        // 0 for the statement text, 1 inside a literal
+	seq     int32      // the current statement's pre-order number
+	stop    Cut        // set when a walk bound is crossed: every helper returns at once
+	u       *unit      // the unit being built
+	sk      *sink      // where reads go
+	litOff  int32      // the literal's offset in the outer text (lit > 0)
+	keep    func(unit) // receives each finished unit
+}
+
+// parse builds the facts of one statement text.
+func parse(text string) *facts {
+	f := &facts{parses: 1}
+	w := &walker{sql: text, f: f, frame: -1}
+	w.keep = func(u unit) { f.units = append(f.units, u) }
+
+	err := sqlorder.ParseScript(text, func(stmts []node) {
+		for _, st := range stmts {
+			if !w.visit() {
+				break
+			}
+
+			w.stmt(st)
+		}
+	})
+	if err != nil {
+		return &facts{count: 1, failed: true, parses: 1}
+	}
+
+	f.count = max(w.seq, 1)
+	f.walked = w.visited
+	f.cut = w.stop
+
+	return f
+}
+
+// visit counts one syntax node; false once a walk bound is crossed.
+func (w *walker) visit() bool {
+	if w.stop != CutNone {
+		return false
+	}
+
+	w.visited++
+	if w.visited > MaxWalkNodes {
+		w.stop = CutWalk
+
+		return false
+	}
+
+	return true
+}
+
+// in enters one recursion level; false (and nothing to undo) once a walk
+// bound is crossed.
+func (w *walker) in() bool {
+	if w.stop != CutNone {
+		return false
+	}
+
+	if w.depth >= MaxWalkDepth {
+		w.stop = CutDepth
+
+		return false
+	}
+
+	w.depth++
+
+	return true
+}
+
+func (w *walker) out() { w.depth-- }
+
+// each calls fn for n's children, counting each as visited.
+func (w *walker) each(n node, fn func(c node)) {
+	k, err := n.NumChildren()
+	if err != nil {
+		return
+	}
+
+	for i := range k {
+		c, err := n.Child(i)
+		if err != nil || c == nil {
+			continue
+		}
+
+		if !w.visit() {
+			return
+		}
+
+		fn(c)
+	}
+}
+
+// kids lists n's children, counting each as visited.
+func (w *walker) kids(n node) []node {
+	var out []node
+
+	w.each(n, func(c node) { out = append(out, c) })
+
+	return out
+}
+
+// start is n's byte offset in the walked text.
+func start(n node) int32 {
+	s, _ := sqlorder.Span(n)
+
+	return i32(s)
+}
+
+// text is n's source text.
+func (w *walker) text(n node) string {
+	s, e := sqlorder.Span(n)
+	s = max(0, min(s, len(w.sql)))
+	e = max(s, min(e, len(w.sql)))
+
+	return w.sql[s:e]
+}
+
+// offset maps an offset in the walked text to the unit offset: inside a
+// literal, every position is the literal's.
+func (w *walker) offset(n node) int32 {
+	if w.lit > 0 {
+		return w.litOff
+	}
+
+	return start(n)
+}
+
+// stmts walks a statement list.
+func (w *walker) stmts(list node) {
+	w.each(list, w.stmt)
+}
+
+// stmt walks one statement.
+func (w *walker) stmt(n node) {
+	if !w.in() {
+		return
+	}
+	defer w.out()
+
+	if h, ok := n.(*googlesql.ASTHintedStatement); ok {
+		w.each(h, func(c node) {
+			if _, hint := c.(*googlesql.ASTHint); !hint {
+				w.stmt(c)
+			}
+		})
+
+		return
+	}
+
+	w.seq++
+
+	switch s := n.(type) {
+	case *googlesql.ASTIfStatement:
+		w.ifStmt(s)
+	case *googlesql.ASTCaseStatement:
+		w.caseStmt(s)
+	case *googlesql.ASTWhileStatement:
+		w.whileStmt(s)
+	case *googlesql.ASTRepeatStatement:
+		w.repeatStmt(s)
+	case *googlesql.ASTForInStatement:
+		w.forStmt(s)
+	case *googlesql.ASTBeginEndBlock:
+		w.block(s)
+	case *googlesql.ASTCreateFunctionStatement, *googlesql.ASTCreateTableFunctionStatement,
+		*googlesql.ASTCreateProcedureStatement:
+		// Definitions: their bodies run elsewhere, if ever.
+	default:
+		w.simple(n)
+	}
+}
+
+// shape is how a statement kind becomes a unit.
+type shape struct {
+	op     Op
+	words  string // the label's first words
+	target bool   // the first path is the written name
+	named  bool   // the first path joins the label (CREATE MODEL, CALL)
+	query  bool   // has a result
+	ranged bool   // the target is a range variable (UPDATE, DELETE, MERGE)
+}
+
+// shapeOf classifies a statement that is not control flow.
+func shapeOf(n node) shape {
+	switch s := n.(type) {
+	case *googlesql.ASTQueryStatement:
+		return shape{op: OpSelect, words: "SELECT", query: true}
+	case *googlesql.ASTCreateTableStatement:
+		if temp, _ := s.IsTemp(); temp {
+			return shape{op: OpCreateTemp, words: "CREATE TEMP", target: true}
+		}
+
+		return shape{op: OpCreateTable, words: "CREATE TABLE", target: true}
+	case *googlesql.ASTCreateViewStatement:
+		return shape{op: OpCreateView, words: "CREATE VIEW", target: true}
+	case *googlesql.ASTCreateMaterializedViewStatement:
+		return shape{op: OpCreateView, words: "CREATE MATERIALIZED VIEW", target: true}
+	case *googlesql.ASTCreateApproxViewStatement:
+		return shape{op: OpCreateView, words: "CREATE APPROX VIEW", target: true}
+	case *googlesql.ASTCreateSnapshotTableStatement:
+		return shape{op: OpCreateTable, words: "CREATE SNAPSHOT TABLE", target: true}
+	case *googlesql.ASTCreateExternalTableStatement:
+		return shape{op: OpCreateTable, words: "CREATE EXTERNAL TABLE", target: true}
+	case *googlesql.ASTCreateModelStatement:
+		return shape{op: OpCreateModel, words: "CREATE MODEL", named: true}
+	case *googlesql.ASTInsertStatement:
+		return shape{op: OpInsert, words: "INSERT INTO", target: true}
+	case *googlesql.ASTMergeStatement:
+		return shape{op: OpMerge, words: "MERGE", target: true, ranged: true}
+	case *googlesql.ASTUpdateStatement:
+		return shape{op: OpUpdate, words: "UPDATE", target: true, ranged: true}
+	case *googlesql.ASTDeleteStatement:
+		return shape{op: OpDelete, words: "DELETE", target: true, ranged: true}
+	case *googlesql.ASTTruncateStatement:
+		return shape{op: OpTruncate, words: "TRUNCATE", target: true}
+	case *googlesql.ASTAuxLoadDataStatement:
+		return shape{op: OpLoad, words: "LOAD DATA", target: true}
+	case *googlesql.ASTExportDataStatement:
+		return shape{op: OpExport, words: "EXPORT DATA"}
+	case *googlesql.ASTVariableDeclaration:
+		return shape{op: OpDeclare, words: "DECLARE"}
+	case *googlesql.ASTSingleAssignment, *googlesql.ASTAssignmentFromStruct,
+		*googlesql.ASTSystemVariableAssignment:
+		return shape{op: OpSet, words: "SET"}
+	case *googlesql.ASTAssertStatement:
+		return shape{op: OpAssert, words: "ASSERT"}
+	case *googlesql.ASTCallStatement:
+		return shape{op: OpCall, words: "CALL", named: true}
+	case *googlesql.ASTExecuteImmediateStatement:
+		return shape{op: OpExecute, words: "EXECUTE IMMEDIATE"}
+	default:
+		return shape{op: OpOther}
+	}
+}
+
+// simple walks a statement that is not control flow into one unit.
+func (w *walker) simple(n node) {
+	sh := shapeOf(n)
+	u := unit{op: sh.op, seq: w.seq, frame: w.frame, offset: w.offset(n), query: sh.query}
+	bs := &sink{self: -1}
+	sc := &scope{}
+
+	prevU, prevS := w.u, w.sk
+	w.u, w.sk = &u, bs
+
+	defer func() { w.u, w.sk = prevU, prevS }()
+
+	switch s := n.(type) {
+	case *googlesql.ASTAuxLoadDataStatement:
+		u.tempWrite, _ = s.IsTempTable()
+	case *googlesql.ASTCreateTableStatement:
+		u.tempWrite = sh.op == OpCreateTemp
+	case *googlesql.ASTCallStatement:
+		u.unknown = true
+	case *googlesql.ASTExecuteImmediateStatement:
+		w.execute(s, &u, sc)
+		w.finish(&u, bs, sh, "")
+
+		return
+	}
+
+	var name string
+
+	first := true
+
+	w.each(n, func(c node) {
+		if p, ok := c.(*googlesql.ASTPathExpression); ok && first && (sh.target || sh.named) {
+			first = false
+			name = w.pathTarget(p, &u, sh, sc)
+
+			return
+		}
+
+		w.stmtChild(c, &u, sc)
+	})
+
+	w.finish(&u, bs, sh, w.labelTail(n, sh, name))
+}
+
+// pathTarget records a statement's first path: the written name, or the
+// name its label shows. It returns the name as written.
+func (w *walker) pathTarget(p *googlesql.ASTPathExpression, u *unit, sh shape, sc *scope) string {
+	vec, err := p.ToIdentifierVector()
+	if err != nil || len(vec) == 0 {
+		return ""
+	}
+
+	r := makeRef(vec, w.offset(p))
+	if sh.target {
+		u.target = r
+	}
+
+	if sh.ranged {
+		sc.addRange(implicitAlias(vec))
+	}
+
+	return strings.Join(vec, ".")
+}
+
+// stmtChild walks one child of a statement that is not its target.
+func (w *walker) stmtChild(c node, u *unit, sc *scope) {
+	switch x := c.(type) {
+	case *googlesql.ASTQuery:
+		w.queryTop(x, sc, u.op == OpSelect)
+	case *googlesql.ASTAlias:
+		sc.addRange(aliasName(x))
+	case *googlesql.ASTFromClause:
+		w.from(x, sc)
+	case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin,
+		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF:
+		w.tableExpr(c, sc)
+	case *googlesql.ASTCloneDataSource, *googlesql.ASTCopyDataSource:
+		w.each(x, func(p node) {
+			if pe, ok := p.(*googlesql.ASTPathExpression); ok {
+				w.resolvePath(pe, sc)
+			} else {
+				w.qnode(p, sc)
+			}
+		})
+	case *googlesql.ASTPathExpression:
+		// A second path (CREATE TABLE … LIKE): schema only, not a read.
+	default:
+		w.qnode(c, sc)
+	}
+}
+
+// labelTail is what follows the label's first words.
+func (w *walker) labelTail(n node, sh shape, name string) string {
+	switch sh.op {
+	case OpDeclare:
+		for _, c := range w.kids(n) {
+			if _, ok := c.(*googlesql.ASTIdentifierList); ok {
+				return w.text(c)
+			}
+		}
+
+		return ""
+	case OpSet:
+		t := w.text(n)
+		if i := strings.IndexByte(t, '='); i > 3 {
+			return t[3:i]
+		}
+
+		return ""
+	case OpOther:
+		return firstWords(w.text(n), 2)
+	default:
+		return name
+	}
+}
+
+// finish completes u's reads and label and keeps it when it draws.
+func (w *walker) finish(u *unit, bs *sink, sh shape, tail string) {
+	u.reads, u.finalDeps = bs.reads, bs.deps
+
+	label := sh.words
+	if u.op != sh.op {
+		label = opWords(u.op) // a pipe sink changed the kind
+	}
+
+	switch {
+	case sh.op == OpOther:
+		label = tail
+	case u.target.name != "":
+		label += " " + u.target.name
+	case tail != "":
+		label += " " + tail
+	}
+
+	u.label = cutText(fold(label))
+
+	if u.draws() {
+		w.keep(*u)
+	}
+}
+
+// opWords are the label's first words of a kind a pipe sink sets.
+func opWords(op Op) string {
+	switch op {
+	case OpInsert:
+		return "INSERT INTO"
+	case OpExport:
+		return "EXPORT DATA"
+	case OpCreateTemp:
+		return "CREATE TEMP"
+	case OpCreateTable:
+		return "CREATE TABLE"
+	default:
+		return ""
+	}
+}
+
+// drawWords are the words without which a statement draws nothing.
+var drawWords = [...]string{
+	"SELECT", "FROM", "INSERT", "MERGE", "UPDATE", "DELETE", "CREATE", "TRUNCATE", "LOAD", "EXPORT",
+	"EXECUTE", "CALL", "ASSERT", "TABLE", "IF", "CASE", "WHILE", "LOOP", "REPEAT", "FOR", "BEGIN",
+}
+
+// mayDraw reports a statement worth parsing: its text mentions one of
+// drawWords in any case. One that does not (SET i = 0) draws nothing and
+// holds exactly one statement.
+func mayDraw(text string) bool {
+	for _, kw := range drawWords {
+		if containsFold(text, kw) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// firstWords is s's first n words.
+func firstWords(s string, n int) string {
+	f := strings.Fields(s[:min(len(s), 200)])
+
+	return strings.Join(f[:min(n, len(f))], " ")
+}

@@ -1,0 +1,337 @@
+package lineage
+
+import (
+	"github.com/goccy/go-googlesql"
+)
+
+// pushFrame opens a frame fact under the current frame. At
+// MaxFrameDepth it opens nothing, marks the current frame cut and
+// returns false: deeper statements join it.
+func (w *walker) pushFrame(kind FrameKind, label, text string, off int32) bool {
+	if w.fdepth >= MaxFrameDepth {
+		if w.frame >= 0 {
+			w.f.frames[w.frame].cut = true
+		}
+
+		return false
+	}
+
+	w.f.frames = append(w.f.frames, frameFact{
+		kind: kind, parent: w.frame, depth: w.fdepth + 1, label: label, text: text, offset: off,
+	})
+	w.frame = i32(len(w.f.frames) - 1)
+	w.fdepth++
+
+	return true
+}
+
+// lane runs fn inside a new lane of laned frame fr (when it was opened;
+// otherwise in the current frame).
+func (w *walker) lane(opened bool, fr int32, branch int, label, text string, off int32, fn func()) {
+	prev := w.frame
+
+	if opened {
+		w.f.frames = append(w.f.frames, frameFact{
+			kind: FrameLane, parent: fr, depth: w.fdepth, branch: int16(min(branch, 1<<15-1)), //nolint:gosec // G115: clamped
+			label: label, text: text, offset: off,
+		})
+		w.frame = i32(len(w.f.frames) - 1)
+	}
+
+	fn()
+
+	w.frame = prev
+}
+
+// framed runs fn inside a new frame and restores the frame after it.
+// opened reports whether the frame was opened (not cut at MaxFrameDepth).
+func (w *walker) framed(kind FrameKind, label, text string, off int32, fn func(opened bool, fr int32)) {
+	prev, prevDepth := w.frame, w.fdepth
+	opened := w.pushFrame(kind, label, text, off)
+
+	fn(opened, w.frame)
+
+	w.frame, w.fdepth = prev, prevDepth
+}
+
+// condText is a condition's stored text: white space folded, cut at
+// MaxText.
+func (w *walker) condText(n node) string {
+	if n == nil {
+		return ""
+	}
+
+	return cutText(fold(w.text(n)))
+}
+
+// condition walks an expression that a control statement evaluates into
+// an OpCondition unit in the current frame, kept when it reads tables.
+func (w *walker) condition(expr node, label string, seq, off int32) {
+	if expr == nil {
+		return
+	}
+
+	u := unit{op: OpCondition, seq: seq, frame: w.frame, offset: off}
+	bs := &sink{self: -1}
+
+	prevU, prevS := w.u, w.sk
+	w.u, w.sk = &u, bs
+
+	if q, ok := expr.(*googlesql.ASTQuery); ok {
+		w.queryTop(q, &scope{}, false)
+	} else {
+		w.qnode(expr, &scope{})
+	}
+
+	w.u, w.sk = prevU, prevS
+	w.finish(&u, bs, shape{op: OpCondition, words: label}, "")
+}
+
+// isList reports a statement list.
+func isList(n node) bool {
+	_, ok := n.(*googlesql.ASTStatementList)
+
+	return ok
+}
+
+// ifStmt: the first condition is a unit in the parent frame; the frame
+// has one lane per branch, an ELSEIF condition starting its lane.
+func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
+	kids := w.kids(n)
+	if len(kids) == 0 {
+		return
+	}
+
+	var cond node
+	if !isList(kids[0]) {
+		cond = kids[0]
+	}
+
+	text := w.condText(cond)
+	w.condition(cond, "IF "+text, w.seq, w.offset(n))
+
+	seq := w.seq
+
+	w.framed(FrameIf, "IF", text, w.offset(n), func(opened bool, fr int32) {
+		branch, then := 0, true
+
+		for _, c := range kids {
+			switch x := c.(type) {
+			case *googlesql.ASTStatementList:
+				label, t := "IF", text
+				if !then {
+					label, t = "ELSE", ""
+				}
+
+				then = false
+				w.lane(opened, fr, branch, label, t, w.offset(c), func() { w.stmts(x) })
+				branch++
+			case *googlesql.ASTElseifClauseList:
+				w.each(x, func(ec node) {
+					w.clause(ec, opened, fr, branch, "ELSEIF", seq)
+					branch++
+				})
+			}
+		}
+	})
+}
+
+// clause walks an ELSEIF or WHEN clause as a lane whose condition unit
+// comes first.
+func (w *walker) clause(c node, opened bool, fr int32, branch int, label string, seq int32) {
+	var cond, body node
+
+	for _, k := range w.kids(c) {
+		if isList(k) {
+			body = k
+		} else if cond == nil {
+			cond = k
+		}
+	}
+
+	text := w.condText(cond)
+
+	w.lane(opened, fr, branch, label, text, w.offset(c), func() {
+		w.condition(cond, label+" "+text, seq, w.offset(c))
+
+		if body != nil {
+			w.stmts(body)
+		}
+	})
+}
+
+// caseStmt: the operand is a unit in the parent frame; one lane per WHEN
+// and one for ELSE.
+func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
+	kids := w.kids(n)
+
+	var operand node
+
+	if len(kids) > 0 {
+		if _, ok := kids[0].(*googlesql.ASTWhenThenClauseList); !ok && !isList(kids[0]) {
+			operand = kids[0]
+		}
+	}
+
+	text := w.condText(operand)
+	w.condition(operand, "CASE "+text, w.seq, w.offset(n))
+
+	seq := w.seq
+
+	w.framed(FrameCase, "CASE", text, w.offset(n), func(opened bool, fr int32) {
+		branch := 0
+
+		for _, c := range kids {
+			switch x := c.(type) {
+			case *googlesql.ASTWhenThenClauseList:
+				w.each(x, func(wc node) {
+					w.clause(wc, opened, fr, branch, "WHEN", seq)
+					branch++
+				})
+			case *googlesql.ASTStatementList:
+				w.lane(opened, fr, branch, "ELSE", "", w.offset(c), func() { w.stmts(x) })
+				branch++
+			}
+		}
+	})
+}
+
+// whileStmt: WHILE (its condition a unit inside the loop, as it runs on
+// every iteration) or LOOP, which parses as a WHILE without condition.
+func (w *walker) whileStmt(n *googlesql.ASTWhileStatement) {
+	kids := w.kids(n)
+
+	var cond, body node
+
+	for _, k := range kids {
+		if isList(k) {
+			body = k
+		} else if cond == nil {
+			cond = k
+		}
+	}
+
+	label := "LOOP"
+	if cond != nil {
+		label = "WHILE"
+	}
+
+	text := w.condText(cond)
+
+	w.framed(FrameLoop, label, text, w.offset(n), func(bool, int32) {
+		w.condition(cond, "WHILE "+text, w.seq, w.offset(n))
+
+		if body != nil {
+			w.stmts(body)
+		}
+	})
+}
+
+// repeatStmt: REPEAT … UNTIL, its condition a unit inside the loop after
+// the body.
+func (w *walker) repeatStmt(n *googlesql.ASTRepeatStatement) {
+	kids := w.kids(n)
+
+	var body, cond node
+
+	for _, k := range kids {
+		switch x := k.(type) {
+		case *googlesql.ASTStatementList:
+			body = x
+		case *googlesql.ASTUntilClause:
+			if ks := w.kids(x); len(ks) > 0 {
+				cond = ks[0]
+			}
+		}
+	}
+
+	text := w.condText(cond)
+
+	seq := w.seq
+
+	w.framed(FrameLoop, "REPEAT", text, w.offset(n), func(bool, int32) {
+		if body != nil {
+			w.stmts(body)
+		}
+
+		w.condition(cond, "UNTIL "+text, seq, w.offset(n))
+	})
+}
+
+// forStmt: the FOR query runs once, so its unit sits in the parent
+// frame; the body is the loop.
+func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
+	var (
+		variable string
+		query    node
+		body     node
+	)
+
+	for _, k := range w.kids(n) {
+		switch x := k.(type) {
+		case *googlesql.ASTIdentifier:
+			variable, _ = x.GetAsString()
+		case *googlesql.ASTQuery:
+			query = x
+		case *googlesql.ASTStatementList:
+			body = x
+		}
+	}
+
+	w.condition(query, "FOR "+variable+" IN", w.seq, w.offset(n))
+
+	text := variable + " IN (" + w.condText(query) + ")"
+
+	w.framed(FrameLoop, "FOR", cutText(text), w.offset(n), func(bool, int32) {
+		if body != nil {
+			w.stmts(body)
+		}
+	})
+}
+
+// block: BEGIN … EXCEPTION draws a frame with a BEGIN lane and one lane
+// per handler; a plain BEGIN … END draws none.
+func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
+	kids := w.kids(n)
+
+	var (
+		body     node
+		handlers node
+	)
+
+	for _, k := range kids {
+		switch x := k.(type) {
+		case *googlesql.ASTStatementList:
+			body = x
+		case *googlesql.ASTExceptionHandlerList:
+			handlers = x
+		}
+	}
+
+	if handlers == nil {
+		if body != nil {
+			w.stmts(body)
+		}
+
+		return
+	}
+
+	w.framed(FrameException, "BEGIN", "", w.offset(n), func(opened bool, fr int32) {
+		if body != nil {
+			w.lane(opened, fr, 0, "BEGIN", "", w.offset(body), func() { w.stmts(body) })
+		}
+
+		branch := 1
+
+		w.each(handlers, func(h node) {
+			w.lane(opened, fr, branch, "EXCEPTION", "", w.offset(h), func() {
+				for _, k := range w.kids(h) {
+					if isList(k) {
+						w.stmts(k)
+					}
+				}
+			})
+			branch++
+		})
+	})
+}
