@@ -34,7 +34,7 @@ func TestResultsSortLocal(t *testing.T) {
 	onMain(t, func() {
 		var win objc.ID
 
-		p, win = styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win = styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
 
 		p.ClickColumnTitle(0)
@@ -143,7 +143,7 @@ func TestResultsSortMenu(t *testing.T) {
 	run := valueRun(t, 4)
 
 	onMain(t, func() {
-		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		defer objc.Msg(win, "close")
 
 		titles := strings.Join(p.HeaderMenuTitles(0), "\n")

@@ -19,7 +19,7 @@ import (
 // leaves the pane unstyled when the load arrives.
 func TestClearStylesDropsLoad(t *testing.T) {
 	run := styledRun(t, 3, 6)
-	keeper := app.NewColumnStyles(nil, nil)
+	keeper := app.NewColumnStyles(nil, nil, nil)
 
 	saved, _, _ := colstyle.Styles{}.With("ok", colstyle.Style{Format: colstyle.Format{Kind: colstyle.FormatYesNo}})
 	if err := keeper.Save("k", saved); err != nil {
@@ -52,7 +52,7 @@ func TestClearStylesDropsLoad(t *testing.T) {
 // type (the query changed) leaves the raw values and an upright title.
 func TestSavedFormatItalicTitle(t *testing.T) {
 	run := styledRun(t, 3, 6)
-	keeper := app.NewColumnStyles(nil, nil)
+	keeper := app.NewColumnStyles(nil, nil, nil)
 
 	saved, _, _ := colstyle.Styles{}.With("ok", colstyle.Style{Format: colstyle.Format{Kind: colstyle.FormatYesNo}})
 	saved, _, _ = saved.With("name", colstyle.Style{Format: colstyle.Format{Kind: colstyle.FormatCurrency}})
@@ -105,7 +105,7 @@ func TestFailedLoadDoesNotSave(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	keeper := app.NewColumnStyles(db, nil)
+	keeper := app.NewColumnStyles(db, nil, nil)
 	_ = db.Close() // every read fails from now on
 
 	var (
@@ -150,7 +150,7 @@ func TestApplyStylesTouchesChangedTitles(t *testing.T) {
 	run := styledRun(t, 3, 40)
 
 	onMain(t, func() {
-		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		defer objc.Msg(win, "close")
 
 		p.applyStyles() // the first pass sets every title

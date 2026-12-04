@@ -176,18 +176,30 @@ func TestCleanColumnStyles(t *testing.T) {
 	}
 }
 
-func TestResetUIStateClearsColumnStyles(t *testing.T) {
+// TestResetUIStateClearsPreviewColumnStyles: the reset deletes the
+// styles of table previews and keeps queries' records (not yet moved to
+// their sidecars).
+func TestResetUIStateClearsPreviewColumnStyles(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openTest(t)
 
 	fillColumnStyles(t, db, 3)
 
+	preview := ColumnStylesTableKey("p", "d", "t")
+	if err := db.SaveColumnStyles(ctx, preview, []byte(`{"v":1}`), testAt); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := db.ResetUIState(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	if n := countColumnStyles(t, db); n != 0 {
-		t.Fatalf("%d records after reset", n)
+	if n := countColumnStyles(t, db); n != 3 {
+		t.Fatalf("%d records after reset, want the 3 queries'", n)
+	}
+
+	if got, _ := db.ColumnStyles(ctx, preview); got != nil {
+		t.Fatal("a preview's styles survived the reset")
 	}
 }
 
