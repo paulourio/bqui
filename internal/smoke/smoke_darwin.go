@@ -687,6 +687,11 @@ type jobsResult struct {
 	RowsBeforeTheme, RowsAfterTheme [2]int64
 	ReopenedRows                    int64
 	ReopenedStatus                  string
+	// MenuPing is how long an objc.Main closure waited while a context
+	// menu over History stayed open for historySQLMenuOpen, and
+	// MenuStalls the stalls the watchdog counted meanwhile.
+	MenuPing   time.Duration
+	MenuStalls int64
 	// NoteLoading, NoteRows and NoteNoMatch are the jobs list's empty-state
 	// note while loading, with rows, and for a search with no match.
 	NoteLoading, NoteRows, NoteNoMatch shownText
@@ -751,6 +756,12 @@ func jobsFlow(s *ui.Shell) jobsResult {
 		r.SQLColorsAfterTheme = s.Inspector.SQLColorCount()
 		s.ApplyTheme("Default")
 	})
+
+	// An open context menu is not a stall: main-thread work keeps running
+	// while AppKit tracks it, the watchdog's ping included.
+	stalls0 := ui.Stalls()
+	r.MenuPing = historySQLMenuPing(s, 0)
+	r.MenuStalls = ui.Stalls() - stalls0
 
 	// Reopen the newest job's results.
 	var ref bq.JobRef
@@ -1475,6 +1486,11 @@ func valueChecks(rep *Report, r valueResult) {
 	rep.check("value-inspector", r.SelectedPath == "items[0].tags[1]" && r.ValueRows >= 5, "selected %q, %d rows visible", r.SelectedPath, r.ValueRows)
 }
 
+// menuPingMax is the longest an objc.Main closure may wait while a
+// context menu is open: a few run loop turns, far under the 1 s after
+// which the watchdog reports a stall.
+const menuPingMax = 250 * time.Millisecond
+
 func jobsChecks(rep *Report, r jobsResult) {
 	rep.check("jobs-information", r.JobRows > 5, "%d job information rows", r.JobRows)
 	rep.check("jobs-history", r.HistoryMine > 0 && r.FirstJob == r.LastRun && r.FirstUser == "you@example.com",
@@ -1484,6 +1500,9 @@ func jobsChecks(rep *Report, r jobsResult) {
 	rep.check("details-theme-expanded", r.RowsAfterTheme == r.RowsBeforeTheme && r.RowsBeforeTheme[0] > 3 && r.SQLColorsAfterTheme >= 2,
 		"details and job rows %v before a theme change, %v after; SQL colors after %d",
 		r.RowsBeforeTheme, r.RowsAfterTheme, r.SQLColorsAfterTheme)
+	rep.check("menu-open-main-runs", r.MenuPing < menuPingMax && r.MenuStalls == 0,
+		"main-thread closure waited %v with a context menu open for %v (want under %v); %d watchdog stalls",
+		r.MenuPing.Round(time.Millisecond), historySQLMenuOpen, menuPingMax, r.MenuStalls)
 	rep.check("jobs-reopen", r.ReopenedRows == 5000, "reopened %d rows; status %q", r.ReopenedRows, r.ReopenedStatus)
 	rep.check("jobs-project", r.HistoryAll >= app.HistoryPage, "%d project jobs loaded", r.HistoryAll)
 	rep.check("history-empty-states",
