@@ -1,6 +1,7 @@
 package lineage
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -303,6 +304,49 @@ func TestReviewStatementOverLimit(t *testing.T) {
 	g = mustBuild(t, &Builder{}, docStmts(padded("big", MaxDocBytes)))
 	if !hasTitle(&g, "big") || g.Notes.Unparsed != 0 || g.Notes.Cut != CutNone {
 		t.Fatalf("exactly the limit: %+v", g.Notes)
+	}
+}
+
+// M5: Reset returns while a Build runs, and that build does not store
+// its memo.
+func TestReviewResetDoesNotWait(t *testing.T) {
+	var b Builder
+
+	big := docStmts(genScript(1, 1150)...) // one 1 MB parse
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		if _, err := b.Build(context.Background(), big); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	for b.build.TryLock() { // wait until the build holds its lock
+		b.build.Unlock()
+	}
+
+	b.Reset()
+
+	select {
+	case <-done:
+		t.Fatal("Reset returned only after the build finished")
+	default:
+	}
+
+	<-done
+
+	if b.memo != nil {
+		t.Fatalf("the build stored its memo after Reset: %d statements", len(b.memo))
+	}
+
+	if g := mustBuild(t, &b, big); g.Notes.Parsed != 1 {
+		t.Fatalf("after Reset, the build parsed %d, want 1", g.Notes.Parsed)
+	}
+
+	if g := mustBuild(t, &b, big); g.Notes.Parsed != 0 {
+		t.Fatalf("a build without Reset parsed %d, want 0", g.Notes.Parsed)
 	}
 }
 

@@ -14,17 +14,22 @@ import (
 // parses only the statements whose text changed. Safe for concurrent
 // use; builds are serialized.
 type Builder struct {
-	mu   sync.Mutex
+	build sync.Mutex // serializes builds
+
+	mu   sync.Mutex        // guards memo and gen, held only briefly
 	memo map[string]*facts // the last completed build's statements only
+	gen  uint64            // bumped by Reset
 }
 
 // Reset forgets every remembered statement (the lineage switch turned
-// off).
+// off). It never waits for a running Build: that build finishes, and
+// it does not store its memo.
 func (b *Builder) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	b.memo = nil
+	b.gen++
 }
 
 // Build builds the lineage of stmts (bqpls/statements, in document
@@ -36,8 +41,18 @@ func (b *Builder) Reset() {
 // keeps what came before it. It links each statement as it parses it,
 // so it parses nothing past the statement where a bound stops it.
 func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, error) {
+	// The generation is read before waiting for an earlier build, so a
+	// Reset made after this call keeps this build from storing a memo.
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	gen := b.gen
+	b.mu.Unlock()
+
+	b.build.Lock()
+	defer b.build.Unlock()
+
+	b.mu.Lock()
+	prev := b.memo
+	b.mu.Unlock()
 
 	memo := make(map[string]*facts)
 
@@ -66,7 +81,7 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 		case bytes+len(st.Text) > MaxDocBytes:
 			cut, cutAt = CutDocBytes, i
 		case mayDraw(st.Text):
-			f = b.facts(memo, st.Text, &parsed)
+			f = lookup(prev, memo, st.Text, &parsed)
 		}
 
 		if cut != CutNone {
@@ -97,7 +112,11 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 		}
 	}
 
-	b.memo = memo
+	b.mu.Lock()
+	if b.gen == gen {
+		b.memo = memo
+	}
+	b.mu.Unlock()
 
 	number := l.base // statements linked
 	g := l.finish()
@@ -112,14 +131,14 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 	return g, nil
 }
 
-// facts are the facts of text: from this build's memo, the last
-// build's, or a parse.
-func (b *Builder) facts(memo map[string]*facts, text string, parsed *int) *facts {
+// lookup gives the facts of text: from this build's memo, the last
+// build's (prev), or a parse.
+func lookup(prev, memo map[string]*facts, text string, parsed *int) *facts {
 	if f, ok := memo[text]; ok {
 		return f
 	}
 
-	f, ok := b.memo[text]
+	f, ok := prev[text]
 	if !ok {
 		f = parse(text)
 		*parsed += f.parses
