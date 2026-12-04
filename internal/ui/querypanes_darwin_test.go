@@ -55,7 +55,8 @@ func openOnMain(t *testing.T, s *Shell, path string) {
 }
 
 // TestPanesFollowOpenQuery: a query's run and tab come back when it is
-// opened again; a query that never ran shows empty panes on Results.
+// opened again; a query that never ran shows empty panes on Lineage, or
+// on Results with lineage off.
 func TestPanesFollowOpenQuery(t *testing.T) {
 	s, a, b := newPanesShell(t, &app.FakeBackend{})
 
@@ -86,8 +87,8 @@ func TestPanesFollowOpenQuery(t *testing.T) {
 			t.Error("B shows A's run")
 		}
 
-		if got := s.SelectedTab(); got != TabResults {
-			t.Errorf("B opened on tab %d, want Results", got)
+		if got := s.SelectedTab(); got != TabLineage {
+			t.Errorf("B opened on tab %d, want Lineage", got)
 		}
 
 		if !slices.Contains(s.ParkedRuns(), runA) {
@@ -125,6 +126,19 @@ func TestPanesFollowOpenQuery(t *testing.T) {
 
 		if len(s.ParkedRuns()) != 0 {
 			t.Errorf("%d runs still parked; A's went back to the panes", len(s.ParkedRuns()))
+		}
+	})
+
+	// Lineage off: a query with nothing parked opens on Results.
+	onMain(t, func() {
+		s.lineageOn = false
+		s.setLineageTab(false)
+		s.DropParkedRuns()
+	})
+	openOnMain(t, s, b)
+	onMain(t, func() {
+		if got := s.SelectedTab(); got != TabResults {
+			t.Errorf("lineage off: B opened on tab %d, want Results", got)
 		}
 	})
 }

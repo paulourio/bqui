@@ -115,18 +115,19 @@ func lineageWindowOpen(s *ui.Shell, r *lineageWindowResult) {
 }
 
 func lineageWindowDirection(s *ui.Shell, r *lineageWindowResult) {
-	onMain(func() { s.SetLineageDir(dag.TopToBottom) })
+	// Top to bottom is the default: switch to left to right and back.
+	onMain(func() { s.SetLineageDir(dag.LeftToRight) })
 	waitMain(loadTimeout, func() bool {
 		t, w := s.Lineage().Layout(), s.LineageWindow().Layout()
 
-		return t != nil && w != nil && t.Dir == dag.TopToBottom && w.Dir == dag.TopToBottom
+		return t != nil && w != nil && t.Dir == dag.LeftToRight && w.Dir == dag.LeftToRight
 	})
 	onMain(func() {
 		r.TabDir, r.WinDir = s.Lineage().Layout().Dir, s.LineageWindow().Layout().Dir
 		r.Saved = s.SavedLineageLayout()
-		s.SetLineageDir(dag.LeftToRight)
+		s.SetLineageDir(dag.TopToBottom)
 	})
-	waitMain(loadTimeout, func() bool { return s.LineageWindow().Layout().Dir == dag.LeftToRight })
+	waitMain(loadTimeout, func() bool { return s.LineageWindow().Layout().Dir == dag.TopToBottom })
 }
 
 // lineageWindowZoom zooms the window to 1.5×, scrolls a node into view
@@ -240,7 +241,7 @@ func lineageWindowOff(s *ui.Shell, dir string, r *lineageWindowResult) {
 func lineageWindowChecks(rep *Report, r lineageWindowResult) {
 	rep.check("lineage-window-open", r.Err == "" && r.WinNodes == r.TabNodes && r.WinNodes > 0 && r.Windows == 1 && r.Key,
 		"window %d nodes, tab %d; one window after a second press %v, shown %v %s", r.WinNodes, r.TabNodes, r.Windows == 1, r.Key, r.Err)
-	rep.check("lineage-window-direction", r.TabDir == dag.TopToBottom && r.WinDir == dag.TopToBottom && r.Saved == "top-to-bottom",
+	rep.check("lineage-window-direction", r.TabDir == dag.LeftToRight && r.WinDir == dag.LeftToRight && r.Saved == "left-to-right",
 		"tab %v, window %v, saved %q", r.TabDir, r.WinDir, r.Saved)
 	rep.check("lineage-window-zoom", math.Abs(r.MagAfter-1.5) < 0.01 && math.Abs(r.MagBefore-1.5) < 0.01 && r.AnchorMoved <= 1,
 		"magnification %v → %v; the anchor moved %.2f pt on screen: %s", r.MagBefore, r.MagAfter, r.AnchorMoved, r.AnchorDetail)

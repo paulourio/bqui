@@ -7,6 +7,7 @@ A Lineage bottom tab, placed right after Chart, draws the open query's table lin
 ## Decisions (2026-12-03)
 
 - **Where:** a bottom tab named Lineage, right after Chart. The bottom tabs run Results, JSON, Chart, Lineage, Exec Details, Exec Graph, Job info, History. A button at the tab's top-right opens the same graph in a window. The Workbooks context menu gets no Lineage item.
+- **Default tab:** with nothing in Results, a new query, a query opened with no tab of its own, a first launch and Reset Interface show Lineage; with lineage off they show Results. A run moves Lineage to Results, as it does every tab but Results, JSON and Chart.
 - **Switch:** `[ui.lineage] enabled` (default `true`) in the user file and in the Settings window. With `false`, bqui shows no tab, no View menu item and no window, and it parses nothing for lineage. Turning the switch off while bqui runs closes the lineage windows and drops the cached facts, layouts and view states.
 - **Static only:** the graph comes from parsing the SQL. Job history stays a separate, later feature (see the roadmap's Extras).
 - **Written tables:** permanent tables a statement writes (`INSERT`, `MERGE`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE VIEW`) are output nodes, drawn apart from temp tables.
@@ -15,7 +16,7 @@ A Lineage bottom tab, placed right after Chart, draws the open query's table lin
 - **`EXECUTE IMMEDIATE`:** partial lineage, never a refusal. See [Dynamic SQL](#dynamic-sql).
 - **Broken SQL:** after 2 s of failing to parse, the last good graph turns grey under a banner.
 - **Zoom and minimap:** as in the Execution graph. The zoom, the expanded boxes, the selection and the node in view survive every rebuild.
-- **Direction:** left to right by default. The canvas menu's Layout › Left to Right / Top to Bottom switches it for every query, and bqui remembers the choice.
+- **Direction:** top to bottom by default. The canvas menu's Layout › Left to Right / Top to Bottom switches it for every query, and bqui remembers the choice.
 - **No live limit (decided later the same day):** the graph follows edits for documents up to the parser's 1 MiB. The 256 KiB live limit and its Build Lineage button are gone, because the lineage parse adds no WASM memory beyond what bqpls already holds (see [WASM memory](#wasm-memory-2026-12-03)). A larger document stops the build at the statement that crosses 1 MiB, with a banner like any other bound.
 - **Click goes to the innermost element (decided later the same day):** a click anywhere in the graph moves the editor to the source of the innermost element under the pointer, so every node, frame and lane carries its own position. [Interaction](#interaction) lists them.
 

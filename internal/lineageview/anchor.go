@@ -47,11 +47,25 @@ func Capture(sc *Scene, lay *dag.Layout, visible dag.Rect) (key, up uint64, off 
 	return sc.Key(best), up, dag.Point{X: r.X - visible.X, Y: r.Y - visible.Y}
 }
 
+// edgeSlop is how close, in layout points, the visible area's top or
+// left must be to the drawing's for the view to count as showing that
+// edge (Hold).
+const edgeSlop = 1
+
+// Hold records in v what a relayout keeps of a view showing visible of
+// lay: the anchor (Capture), and which of the drawing's top and left
+// edges are in view.
+func (v *View) Hold(sc *Scene, lay *dag.Layout, visible dag.Rect) {
+	v.Anchor, v.AnchorUp, v.AnchorOff = Capture(sc, lay, visible)
+	v.PinTop, v.PinLeft = visible.Y <= edgeSlop, visible.X <= edgeSlop
+}
+
 // Restore gives the scroll origin that puts v's anchor at its captured
 // offset in lay, clamped to the drawing for a visibleW × visibleH view
 // (in layout points). An anchor that is gone, or hidden in a collapsed
 // box, falls back to the visible element that stands for it, then to
-// its group, then to the origin.
+// its group, then to the origin. A pinned edge (PinTop, PinLeft) stays
+// at the origin on its axis whatever the anchor.
 func Restore(sc *Scene, lay *dag.Layout, v *View, visibleW, visibleH float64) dag.Point {
 	i := shownElem(sc, lay, v.Anchor)
 	off := v.AnchorOff
@@ -66,11 +80,20 @@ func Restore(sc *Scene, lay *dag.Layout, v *View, visibleW, visibleH float64) da
 	}
 
 	r := lay.Rects[i]
-
-	return dag.Point{
+	at := dag.Point{
 		X: clampScroll(r.X-off.X, lay.Width-visibleW),
 		Y: clampScroll(r.Y-off.Y, lay.Height-visibleH),
 	}
+
+	if v.PinLeft {
+		at.X = 0
+	}
+
+	if v.PinTop {
+		at.Y = 0
+	}
+
+	return at
 }
 
 // shownElem is the drawn element with key, or the collapsed group that

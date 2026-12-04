@@ -50,7 +50,7 @@ type lineageCtl struct {
 }
 
 func newLineageCtl(s *Shell) *lineageCtl {
-	c := &lineageCtl{s: s, pipe: lineageview.NewPipeline(), worker: lineageview.NewWorker(s.main), dir: dag.LeftToRight}
+	c := &lineageCtl{s: s, pipe: lineageview.NewPipeline(), worker: lineageview.NewWorker(s.main), dir: lineageview.DefaultDir}
 	c.tracker = lineageview.NewTracker(func(d time.Duration, fn func()) func() {
 		t := time.AfterFunc(d, func() { s.main(fn) })
 

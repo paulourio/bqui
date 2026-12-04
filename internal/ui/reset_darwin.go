@@ -93,5 +93,5 @@ func (s *Shell) resetInterface(center bool) {
 	s.Plan.fit.Fit(true)
 
 	s.SelectSidebar(SidebarExplorer)
-	s.SelectTab(TabResults)
+	s.SelectTab(s.defaultTab())
 }

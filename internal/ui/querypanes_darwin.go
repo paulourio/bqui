@@ -15,8 +15,9 @@ import (
 // The bottom panes follow the open query. Opening another query parks the
 // shown run (it keeps going) with the selected tab, under the query's
 // document key; opening the query again shows them, with no request. A
-// query with nothing parked starts with empty panes, which offer its last
-// recorded run (SetPastRun) when it has one.
+// query with nothing parked starts with empty panes on the Lineage tab
+// (Results with lineage off), which offer its last recorded run
+// (SetPastRun) when it has one.
 
 // parked is a run shown for a query that is no longer open, with what
 // showing it again needs: its chart's source (the picks it uses), its
@@ -108,12 +109,23 @@ func (s *Shell) restorePanes(key string) {
 		s.offerPastRun()
 	}
 
-	tab := TabResults
+	tab := s.defaultTab()
 	if ok {
 		tab = e.Tab
 	}
 
 	s.SelectTab(tab) // falls back to Results when the tab needs a job
+}
+
+// defaultTab is the bottom tab of panes with no tab of their own (a new
+// or reopened query, a first launch, Reset Interface): Lineage while
+// nothing is shown in Results and lineage is on, Results otherwise.
+func (s *Shell) defaultTab() int {
+	if s.lineageOn && s.Results.Current() == nil {
+		return TabLineage
+	}
+
+	return TabResults
 }
 
 // clearPanes empties the result panes (the run is already detached) and
