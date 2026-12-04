@@ -137,6 +137,9 @@ type EditorOptions struct {
 	// OnComposeModel hears that the user switched a box to model; it runs
 	// on a worker goroutine and must not block.
 	OnComposeModel func(agent, model string)
+	// OnComposeWindow takes a message for the Compose window, which holds
+	// a box's conversation while the agent asks (main thread).
+	OnComposeWindow func(m compose.Message)
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
 	Post func(func())

@@ -22,6 +22,7 @@ import (
 
 type fakeHost struct {
 	msgs chan Message
+	win  chan Message // Compose window messages
 
 	mu         sync.Mutex
 	statements []lsp.StatementInfo
@@ -39,9 +40,13 @@ func (h *fakeHost) ModelChosen(agent, model string) {
 	h.chosen = append(h.chosen, agent+"/"+model)
 }
 
-func newHost() *fakeHost { return &fakeHost{msgs: make(chan Message, 256)} }
+func newHost() *fakeHost {
+	return &fakeHost{msgs: make(chan Message, 256), win: make(chan Message, 256)}
+}
 
 func (h *fakeHost) Send(m Message) { h.msgs <- m }
+
+func (h *fakeHost) Window(m Message) { h.win <- m }
 
 func (h *fakeHost) Statements(context.Context, string) ([]lsp.StatementInfo, error) {
 	h.mu.Lock()
