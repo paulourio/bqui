@@ -183,6 +183,9 @@ func TestLocate(t *testing.T) {
 	cases := map[string]int{
 		"format.soft_max_cols": 6,
 		"format.indentation":   4, // absent: its table's header
+		"format":               4, // exact table header match
+		"lint":                 9, // exact table header match
+		"ui.editor":            19,
 		"lint.severity.BQP001": 9,
 		"cost.warn_above":      0,
 	}
@@ -190,6 +193,41 @@ func TestLocate(t *testing.T) {
 	for path, want := range cases {
 		if got := Locate([]byte(userFile), split(path)); got != want {
 			t.Errorf("Locate(%s) = %d, want %d", path, got, want)
+		}
+	}
+
+	// Array-of-tables exact header match.
+	arrDoc := "\n[[format.styles]]\nname = \"dbt\"\n"
+	if got := Locate([]byte(arrDoc), split("format.styles")); got != 2 {
+		t.Errorf("Locate([[format.styles]]) = %d, want 2", got)
+	}
+}
+
+func TestMultilineEscapedNewlineLineNumberAndSliceTypes(t *testing.T) {
+	// Escaped newline inside """...""" must advance s.line so later errors report
+	// the true line number.
+	bad := "a = \"\"\"hello\\\nworld\\\nend\"\"\"\n[broken\n"
+	if _, err := scan(bad); err == nil || !strings.Contains(err.Error(), "line 4:") {
+		t.Fatalf("escaped multiline error = %v, want line 4", err)
+	}
+
+	// encodeValue supports []int, []float64, and []bool in addition to []string/[]int64.
+	for _, tc := range []struct {
+		key  string
+		val  any
+		want string
+	}{
+		{"ints", []int{1, 2, 3}, "ints = [1, 2, 3]\n"},
+		{"floats", []float64{1.5, 2.25}, "floats = [1.5, 2.25]\n"},
+		{"bools", []bool{true, false}, "bools = [true, false]\n"},
+	} {
+		out, err := Set(nil, []string{tc.key}, tc.val)
+		if err != nil {
+			t.Fatalf("Set(%s, %T): %v", tc.key, tc.val, err)
+		}
+
+		if string(out) != tc.want {
+			t.Errorf("Set(%s) = %q, want %q", tc.key, out, tc.want)
 		}
 	}
 }
