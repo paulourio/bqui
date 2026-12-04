@@ -38,6 +38,7 @@ func walkedOf(stmts []lsp.StatementInfo) int {
 
 func BenchmarkBuild(b *testing.B) {
 	big := strings.Split(strings.TrimSpace(workload.Big()), "\n")
+	typical, _, _ := workload.Typical()
 
 	cases := []struct {
 		name string
@@ -52,6 +53,7 @@ func BenchmarkBuild(b *testing.B) {
 		{name: "EditOneBig", docs: [][]lsp.StatementInfo{benchDoc(1, 1150), variant(benchDoc(1, 1150), 0)}, warm: true},
 		{name: "Many", docs: [][]lsp.StatementInfo{docStmts(big...)}},
 		{name: "Unchanged", docs: [][]lsp.StatementInfo{benchDoc(40, 10)}, warm: true},
+		{name: "Typical", docs: [][]lsp.StatementInfo{docStmts(split(typical)...)}},
 	}
 
 	for _, c := range cases {
