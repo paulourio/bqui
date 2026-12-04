@@ -203,7 +203,7 @@ The type `lineage.View` holds one view's state: the magnification, the key of th
 
 When a build stops, everything built before the bound stays drawn, and a banner names the bound and the statement where the build stopped. Each bound has a test that crosses it and a control just under it.
 
-The plan first had a 256 KiB live limit, because a parse grows the parser's WASM memory and that memory never shrinks. The check in [WASM memory](#wasm-memory-2026-12-03) found that bqpls grows it at least as far for the same document, so the lineage parse added no pages in any shape tried, and the user dropped the limit. The 1 MiB document bound holds a one-statement edit of a 1 MiB statement to one 1 MiB parse under the shared parser lock; its time is pending, see [Build measurements](#build-measurements-2026-12-03).
+The plan first had a 256 KiB live limit, because a parse grows the parser's WASM memory and that memory never shrinks. The check in [WASM memory](#wasm-memory-2026-12-03) found that bqpls grows it at least as far for the same document, so the lineage parse added no pages in any shape tried, and the user dropped the limit. The 1 MiB document bound holds a one-statement edit of a 1 MiB statement to one 1 MiB parse under the shared parser lock, about 0.4 s on a P-core; see [Build measurements](#build-measurements-2026-12-03).
 
 ## Measured (2026-12-03)
 
@@ -235,39 +235,55 @@ The 5,000-statement document passes the 4,096 statements that bqpls parses per d
 
 ### Build measurements (2026-12-03)
 
-The benchmark `BenchmarkBuild` in `internal/lineage` builds the probe's generated scripts and the editor's 3,000-statement workload buffer. Each row is one build: the counts do not depend on the machine, and the time is the median of 10 runs pinned to one P-core thread (CPU 3, its sibling idle), with the spread across runs.
+The benchmark `BenchmarkBuild` in `internal/lineage` builds the probe's generated scripts, the editor's typical buffer and its 3,000-statement workload buffer. Each row is one build. The counts do not depend on the machine. Each time is the median of 12 runs on one P-core thread, with the spread across runs, for the first chain A tip (`5242477`) and after the performance commits (`a5fb023`). The two builds ran in alternation, and every row's change has p = 0.000 to 0.001 (benchstat).
 
-| Case | Input | Parses | Nodes walked | Graph nodes, edges | Allocations | Time |
-|---|---|---|---|---|---|---|
-| S | 1 statement × 3 CTEs, cold | 1 | 87 | 13, 11 | 1,460 | 2.6 ms ± 2% |
-| M | 10 × 5, cold | 10 | 1,390 | 100, 170 | 21,970 | 43 ms ± 2% |
-| L | 40 × 10 (342 KB), cold | 40 | 10,760 | 580, 1,280 | 166,700 | 362 ms ± 69% |
-| Edit | L, one statement changed | 1 | 10,760 | 580, 1,280 | 5,127 | 12 ms ± 24% |
-| Unchanged | L, nothing changed | 0 | 10,760 | 580, 1,280 | 985 | 1.6 ms ± 15% |
-| OneBig | 1 statement × 400 CTEs (343 KB), cold | 1 | 10,409 | 605, 754 | 158,400 | 333 ms ± 6% |
-| EditOneBig | 1 statement × 1,150 CTEs (987 KB), changed | 1 | 29,909 | 605, 754 | 453,100 | 973 ms ± 8% |
-| Many | 3,000 one-line statements, cold | 976 | 27,000 | 2,000, 1,950 (node bound) | 183,800 | 207 ms ± 10% |
+| Case | Input | Parses | Nodes walked | Graph nodes, edges | Allocations | Time before | Time after |
+|---|---|---|---|---|---|---|---|
+| S | 1 statement × 3 CTEs, cold | 1 | 87 | 13, 11 | 1,382 | 1.13 ms ± 1% | 1.11 ms ± 1% |
+| M | 10 × 5, cold | 10 | 1,390 | 100, 170 | 20,830 | 18.4 ms ± 0% | 18.0 ms ± 1% |
+| L | 40 × 10 (342 KB), cold | 40 | 10,760 | 580, 1,280 | 158,500 | 145 ms ± 1% | 142 ms ± 1% |
+| Edit | L, one statement changed | 1 | 10,760 | 580, 1,280 | 4,923 | 4.41 ms ± 1% | 3.87 ms ± 1% |
+| Unchanged | L, nothing changed | 0 | 10,760 | 580, 1,280 | 985 | 734 µs ± 1% | 246 µs ± 1% |
+| OneBig | 1 statement × 400 CTEs (343 KB), cold | 1 | 10,409 | 605, 754 | 151,200 | 141 ms ± 1% | 139 ms ± 1% |
+| EditOneBig | 1 statement × 1,150 CTEs (987 KB), changed | 1 | 29,909 | 605, 754 | 432,400 | 397 ms ± 1% | 391 ms ± 0% |
+| Many | 3,000 one-line statements, cold | 976 | 27,000 | 2,000, 1,950 (node bound) | 163,200 | 74.9 ms ± 1% | 37.5 ms ± 1% |
+| Typical | `workload.Typical`, 40 statements (11 KB), cold | 40 | 568 | 113, 96 | 9,643 | 5.10 ms ± 2% ¹ | 3.47 ms ± 1% |
 
-The pruned walk visits 87, 1,390 and 10,760 nodes for S, M and L, against the probe's 112, 1,742 and 13,362. OneBig and EditOneBig fold their reads past 300 into one node each, so a 1 MiB statement draws 605 nodes. Many stops parsing at statement 976, where the node bound stops the graph. Nearly all the time is the parse: an edit to a 1 MiB statement holds the shared parser lock for about 1 s, and a rebuild with nothing changed takes 1.6 ms.
+¹ Measured at `fe9b7c9`, the first commit with this case, against `f063ff9` in a separate run.
 
-During the run, no other P-core thread was above 8% and `/proc/pressure/cpu` `some avg10` stayed under 1, but a virtual machine and two other tests kept the E-cores (CPUs 16 to 31) 25% to 37% busy. They share the last-level cache, which likely explains the spread of L and Edit; read those two times as rough. The command:
+The allocation column is after the change; before it, each case allocated 4% to 11% more (L 166,700, Many 183,800). The pruned walk visits 87, 1,390 and 10,760 nodes for S, M and L, against the probe's 112, 1,742 and 13,362. OneBig and EditOneBig fold their reads past 300 into one node each, so a 1 MiB statement draws 605 nodes. Many stops at statement 976, where the node bound stops the graph; the parse column counts the statements a build reached.
+
+Where the time goes, from CPU profiles of the same runs:
+
+- **The parse** inside the WASM parser is 85% to 89% of L, OneBig and EditOneBig, and 76% of Edit. An edit to a 1 MiB statement holds the shared parser lock for about 0.4 s.
+- **AST accessors** called by the walk take 8% to 10% of those cases. Each visited node costs one `Child` call (two crossings into the parser and about seven allocations), and 80% to 95% of a build's allocations come from these calls.
+- **Forced collections.** bqlang runs two Go collections every 32 parses or 48 KiB parsed to reclaim parser memory. They were 36% of Many and 23% of Typical when each statement parsed alone; small statements now parse in batches (see [Built in chain A](#built-in-chain-a)), which leaves 6% and 5.5%.
+- **Positions.** Turning offsets into editor positions decoded every rune up to each statement's last node, 60% of Unchanged. It now counts newlines and decodes only the last line.
+
+Our own Go code, the walk, scopes, link and memo, is under 2% of every cold case. Profiles, the attribution table and the per-commit A/B runs are in `~/.cache/bqui-wt/lineage-core-perf/`, outside the tree.
+
+**Pinning.** The host resets the CPU affinity of these agent processes to the E-cores (CPUs 16 to 31) about every 2 s, so a plain `taskset -c 3` holds for the first 2 s of a run only. The numbers in an earlier version of this section (L 362 ms, Edit 12 ms, Unchanged 1.6 ms) were E-core times for that reason. These runs re-pinned every thread of the benchmark to CPU 3 every 10 ms, which leaves at most 10 ms per sweep elsewhere (5 to 7 sweeps in each 11 s run). CPU 3 and its sibling, CPU 2, stayed under 5% busy outside the benchmark. The only other busy P-core was CPU 8, at 100% during some rounds, from another session's pinned benchmark. The E-cores ran a virtual machine and other sessions' builds at 10% to 60%. The CPU pressure (`some avg10` in `/proc/pressure/cpu`) read 1 to 6 between rounds, part of it the benchmark's own threads queued on one CPU. The command:
 
 ```sh
 D=$(mktemp -d)
 go test -c -o "$D/lineage.test" ./internal/lineage
 cd internal/lineage
-taskset -c 3 "$D/lineage.test" -test.run '^$' -test.bench '^BenchmarkBuild$' \
-  -test.benchmem -test.cpu 1 -test.count 10 -test.benchtime 2s > "$D/bench.txt"
+for i in $(seq 12); do
+  taskset -c 3 "$D/lineage.test" -test.run '^$' -test.bench '^BenchmarkBuild$' \
+    -test.benchmem -test.cpu 1 -test.count 1 -test.benchtime 1s >> "$D/bench.txt" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do taskset -a -p -c 3 "$pid" >/dev/null 2>&1; sleep 0.01; done
+done
 benchstat "$D/bench.txt"
 ```
 
-For comparison, bqpls itself, pinned to the same core, published diagnostics for the 987 KB statement 2.7 s after the document opened, and 3.1 s to 3.6 s after each one-character edit (6 edits). The lineage build of the same edit adds about 1 s of parsing under the same lock.
+For comparison, bqpls published diagnostics for the 987 KB statement 2.7 s after the document opened, and 3.1 s to 3.6 s after each one-character edit (6 edits). That run used a plain `taskset`, so it likely ran on the E-cores as well; its P-core time is pending a re-run with the re-pinning loop above.
 
 ## Built in chain A
 
 The package `internal/lineage` follows the design above with these differences, each covered by tests.
 
-- **API.** `Builder.Build(ctx, stmts)` returns a `Graph` and checks `ctx` between parses (statements and literals); `Reset` forgets the memo and never waits for a running build, which then does not store its memo. There is no build mode. `Build` links each statement as it parses it, so it parses nothing past the statement where a bound stops it. `Node` adds `Op` (the statement kind) and `Stmt` (the statement number); `Frame` is its own type with `Label`, `Text`, `Kind`, `Flags`, `Parent` and a position; each lane of an `IF`, `CASE` or `BEGIN … EXCEPTION` frame is a frame of kind `FrameLane`; `Graph.LoopReads` names what each ↻ box reads; the node kind `KindMoreTables` holds a box's folded reads; `Notes` adds the first dynamic and unparsed positions, the cut statement and position, and the parse count. `Title` and `FrameTitle` hold every label rule, so every view shows one label.
+- **API.** `Builder.Build(ctx, stmts)` returns a `Graph` and checks `ctx` between parses (statements and literals); `Reset` forgets the memo and never waits for a running build, which then does not store its memo. There is no build mode. `Build` links each statement as it reaches it. A statement that no build has parsed parses in one batch with the small statements after it (at most 32 statements of 2 KiB each and 16 KiB in all); each is walked alone and its literals parse when the build reaches it, and a batch that does not parse into one statement per text falls back to one parse per text. A build therefore parses at most one batch past the statement where a bound stops it, and `Notes.Parsed` counts the statements and literals it reached. `Node` adds `Op` (the statement kind) and `Stmt` (the statement number); `Frame` is its own type with `Label`, `Text`, `Kind`, `Flags`, `Parent` and a position; each lane of an `IF`, `CASE` or `BEGIN … EXCEPTION` frame is a frame of kind `FrameLane`; `Graph.LoopReads` names what each ↻ box reads; the node kind `KindMoreTables` holds a box's folded reads; `Notes` adds the first dynamic and unparsed positions, the cut statement and position, and the parse count. `Title` and `FrameTitle` hold every label rule, so every view shows one label.
 - **Numbering.** Statements are numbered in pre-order, nested ones included, as in the control-flow picture. Statements parsed from a literal share their `EXECUTE IMMEDIATE`'s number.
 - **Prefilter.** A statement that mentions none of the lineage keywords (`SELECT`, `FROM`, `INSERT`, `IF`, …) is not parsed and counts as one statement: `SET i = 0` costs nothing.
 - **Condition boxes.** A table read in an `IF`, `ELSEIF` or `WHEN` condition, a `CASE` operand, a `FOR` query, or a `WHILE` or `UNTIL` condition draws a box of kind condition. The `IF` condition, the `CASE` operand and the `FOR` query sit in the enclosing frame; an `ELSEIF` or `WHEN` condition opens its own lane; `WHILE` and `UNTIL` conditions sit inside the loop.
