@@ -123,6 +123,59 @@ func randomCompoundCase(seed uint64, acyclic bool) testCase {
 	return testCase{nodes, edges, in}
 }
 
+// anyParents is n nodes whose parents are arbitrary earlier nodes, not
+// pre-order: a group's members need not follow it contiguously. Nesting
+// reaches maxDepth levels, past MaxDepth when maxDepth is larger, and
+// about one node in six has Lanes.
+func anyParents(r *rand.Rand, n, maxDepth int) []Node {
+	nodes := make([]Node, n)
+	depth := make([]int, n)
+
+	for i := range nodes {
+		p := int32(-1)
+		if i > 0 && r.IntN(3) != 0 {
+			if p = int32(r.IntN(i)); depth[p] >= maxDepth {
+				p = -1
+			}
+		}
+
+		depth[i] = 1
+		if p >= 0 {
+			depth[i] = depth[p] + 1
+		}
+
+		nodes[i] = Node{Parent: p, Key: uint64(r.Uint32())}
+		if r.IntN(6) == 0 {
+			nodes[i].Flags = Lanes
+		}
+	}
+
+	return nodes
+}
+
+// arbitraryCase is a graph from anyParents with nesting up to 21 levels,
+// random edges (cycles included) and a random collapsed set; one case in
+// three has no gaps and no insets, so rectangles touch everywhere.
+func arbitraryCase(seed uint64) testCase {
+	r := rng(seed ^ 0xabcdef)
+	n := 1 + r.IntN(150)
+	nodes := anyParents(r, n, 4+r.IntN(18))
+
+	edges := make([]Edge, r.IntN(3*n+1))
+	for i := range edges {
+		edges[i] = Edge{int32(r.IntN(n)), int32(r.IntN(n))}
+	}
+
+	in := randomInput(r, n, Dir(r.IntN(2)))
+	if r.IntN(3) == 0 {
+		in.Spacing, in.Insets = Spacing{}, nil
+	}
+
+	in.Collapsed = randomCollapsed(r, n)
+
+	return testCase{nodes, edges, in}
+}
+
 // randomCollapsed collapses about one node in four (leaves ignore it).
 func randomCollapsed(r *rand.Rand, n int) []bool {
 	c := make([]bool, n)

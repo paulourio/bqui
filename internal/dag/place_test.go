@@ -221,6 +221,16 @@ func TestLayoutProperties(t *testing.T) {
 		in := randomInput(r, n, Dir(seed%2))
 		checkLayout(t, fmt.Sprintf("flat seed %d", seed), g, in, mustLayout(t, g, in))
 	}
+
+	for seed := range uint64(600) {
+		c := arbitraryCase(seed)
+		g := mustGraph(t, c.nodes, c.edges)
+
+		for _, d := range []Dir{TopToBottom, LeftToRight} {
+			c.in.Dir = d
+			checkLayout(t, fmt.Sprintf("arbitrary seed %d dir %d", seed, d), g, c.in, mustLayout(t, g, c.in))
+		}
+	}
 }
 
 // TestLayerMonotone checks that on graphs without cycles every edge runs
