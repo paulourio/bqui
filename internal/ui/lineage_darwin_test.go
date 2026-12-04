@@ -66,7 +66,7 @@ func TestLineageTabClicks(t *testing.T) {
 
 	onMain(t, func() { s.ShowBottomTab(TabLineage) })
 
-	if !s.lineage.visible {
+	if !s.lineage.visible() {
 		t.Fatal("the Lineage tab is not visible")
 	}
 
