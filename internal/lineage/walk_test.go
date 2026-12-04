@@ -291,8 +291,8 @@ frame 0 IF "a" ⊂ -1 depth 1
 frame 1 IF "a" ⊂ 0 depth 1 lane 0
 frame 2 IF "b" ⊂ 1 depth 2
 frame 3 IF "b" ⊂ 2 depth 2 lane 0
-frame 4 IF "c" ⊂ 3 depth 3
-frame 5 IF "c" ⊂ 4 depth 3 lane 0 cut
+frame 4 IF "c" ⊂ 3 depth 3 cut
+frame 5 IF "c" ⊂ 4 depth 3 lane 0
 5 "SELECT" @5 query
 `},
 		{"definitions", "CREATE PROCEDURE p.pr() BEGIN SELECT * FROM prsrc; END;\nCREATE TABLE FUNCTION tf(x INT64) AS SELECT * FROM tfsrc", "count 2\n"},

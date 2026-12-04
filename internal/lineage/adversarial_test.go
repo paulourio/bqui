@@ -31,7 +31,7 @@ func TestDeepControlFlow(t *testing.T) {
 	}
 
 	g := buildStmts(t, docStmts(ifs(10)))
-	if g.Notes.Cut != CutNone || len(g.Frames) != 2*MaxFrameDepth || g.Frames[len(g.Frames)-1].Flags&FrameCut == 0 {
+	if g.Notes.Cut != CutNone || len(g.Frames) != 2*MaxFrameDepth || g.Frames[len(g.Frames)-2].Flags&FrameCut == 0 {
 		t.Fatalf("10 nested IFs:\n%s", dump(&g))
 	}
 

@@ -9,8 +9,14 @@ import (
 // returns false: deeper statements join it.
 func (w *walker) pushFrame(kind FrameKind, label, text string, off int32) bool {
 	if w.fdepth >= MaxFrameDepth {
-		if w.frame >= 0 {
-			w.f.frames[w.frame].cut = true
+		// The cut shows on the third frame itself, not on its lane.
+		fr := w.frame
+		if fr >= 0 && w.f.frames[fr].kind == FrameLane {
+			fr = w.f.frames[fr].parent
+		}
+
+		if fr >= 0 {
+			w.f.frames[fr].cut = true
 		}
 
 		return false
