@@ -159,7 +159,7 @@ func NewGraph(nodes []Node, edges []Edge) (*Graph, error) {
 	g.nest(nodes[:n])
 	g.members()
 	g.lift(edges)
-	g.levels()
+	g.groupEdges()
 	g.hashLevels()
 
 	return g, nil
@@ -283,9 +283,9 @@ func (g *Graph) common(a, b int32) (u, v int32) {
 	return u, v
 }
 
-// levels groups the lifted edges by level, as local pairs, merging
+// groupEdges groups the lifted edges by level, as local pairs, merging
 // duplicates and keeping the first occurrence's order.
-func (g *Graph) levels() {
+func (g *Graph) groupEdges() {
 	n := int(g.n)
 	g.lvlOff = make([]int32, n+2)
 

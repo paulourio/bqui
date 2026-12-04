@@ -86,7 +86,7 @@ func (p *Plan) LayoutAt(scale float64) Layout {
 		return l // impossible: sizes cover every node
 	}
 
-	p.fill(&l, d)
+	p.fill(&l, d, g.Dropped())
 
 	return l
 }
@@ -111,9 +111,8 @@ func (p *Plan) graph() (*dag.Graph, error) {
 }
 
 // fill copies a dag layout into l, by stage ID.
-func (p *Plan) fill(l *Layout, d dag.Layout) {
+func (p *Plan) fill(l *Layout, d dag.Layout, drop dag.Dropped) {
 	l.Width, l.Height = d.Width, d.Height
-	drop := d.Stats.Dropped
 	l.Dropped, l.DroppedInputs = drop.Nodes, drop.Cut+drop.Edges
 
 	// Every node is shown (nothing is collapsed), and each layer's orders
