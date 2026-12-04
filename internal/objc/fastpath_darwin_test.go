@@ -333,7 +333,7 @@ func TestPackInts(t *testing.T) {
 		{[]any{int8(-1), uint16(0xffff), true, ID(7)}, [maxFastArgs]uintptr{^uintptr(0), 0xffff, 1, 7}},
 		{[]any{int16(-2), int32(-3), int(-4), int64(-5)}, [maxFastArgs]uintptr{^uintptr(1), ^uintptr(2), ^uintptr(3), ^uintptr(4)}},
 		{[]any{uint8(0xff), uint32(0xffff_ffff), false, uint64(1 << 63)}, [maxFastArgs]uintptr{0xff, 0xffff_ffff, 0, 1 << 63}},
-		{[]any{SEL(8), Class(9), uintptr(10), uint(11)}, [maxFastArgs]uintptr{8, 9, 10, 11}},
+		{[]any{SEL(8), Class(9), Word(10), uint(11)}, [maxFastArgs]uintptr{8, 9, 10, 11}},
 		{[]any{ID(1), Range{Location: 2, Length: 3}, ID(4)}, [maxFastArgs]uintptr{1, 2, 3, 4}},
 		{[]any{Range{Location: 1 << 63, Length: ^uint64(0)}, Range{Location: 5, Length: 6}}, [maxFastArgs]uintptr{1 << 63, ^uintptr(0), 5, 6}},
 	} {
@@ -361,6 +361,7 @@ func TestPackInts(t *testing.T) {
 		{float32(1)},
 		{"s"},
 		{unsafe.Pointer(&a)},
+		{uintptr(10)},
 		{named(1)},
 		{rect{}},
 		{ID(1), ID(2), ID(3), ID(4), ID(5)},

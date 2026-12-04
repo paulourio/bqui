@@ -142,3 +142,36 @@ func TestPasteImageNoBitmap(t *testing.T) {
 		t.Errorf("pasteboard = %q after Drop and Copy, want -kept-", got)
 	}
 }
+
+// TestPasteboardDataCap verifies PasteboardData returns payloads within
+// MaxPasteboardBytes and rejects payloads exceeding the cap.
+func TestPasteboardDataCap(t *testing.T) {
+	const uti = "com.bqui.test.pasteboard-cap"
+
+	var under, over []byte
+
+	onMain(t, func() {
+		pb := objc.Msg(objc.Cls("NSPasteboard"), "generalPasteboard")
+		typ := objc.String(uti)
+
+		small := objc.Msg(objc.Cls("NSMutableData"), "dataWithLength:", uint64(64))
+		objc.Msg(pb, "clearContents")
+		objc.Send[bool](pb, "setData:forType:", small, typ)
+		under = PasteboardData(uti)
+
+		huge := objc.Msg(objc.Cls("NSMutableData"), "dataWithLength:", uint64(MaxPasteboardBytes+1))
+		objc.Msg(pb, "clearContents")
+		objc.Send[bool](pb, "setData:forType:", huge, typ)
+		over = PasteboardData(uti)
+
+		objc.Msg(pb, "clearContents")
+	})
+
+	if len(under) != 64 {
+		t.Errorf("under-cap PasteboardData len = %d, want 64", len(under))
+	}
+
+	if over != nil {
+		t.Errorf("over-cap PasteboardData len = %d, want nil", len(over))
+	}
+}

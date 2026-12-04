@@ -94,11 +94,12 @@ func SafeModeWarning() string { return safeModeWarning(safeEnv) }
 // and the first two float result registers. The float argument registers
 // are zero.
 //
-// Rule: every word passed must be a value (an object, class, selector or C
-// pointer, an integer, a bool), never a Go pointer. Nothing keeps a Go
+// Rule: every word passed must be a value (an object, class, selector, Word,
+// C pointer, integer, or bool), never a Go pointer. Nothing keeps a Go
 // pointer's target alive or in place for the duration of the call here;
 // purego.SyscallN, whose go:uintptrescapes does that, is the path for Go
-// pointers (see newNSString). packInts never accepts one.
+// pointers (see newNSString). packInts rejects raw uintptr (accepting only
+// explicit non-pointer Word values) so Go pointers always fall back to purego.
 //
 // With safeSend set, send goes through purego.SyscallN and returns zero
 // float results; callers that read them check safeSend first.
