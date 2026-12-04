@@ -60,10 +60,7 @@ func SetUIFontSize(size float64) bool {
 		textViewFont = objc.Nil
 	}
 
-	if headerAttrs != objc.Nil {
-		objc.Release(headerAttrs)
-		headerAttrs = objc.Nil
-	}
+	releaseHeaderAttrs()
 
 	return true
 }
@@ -218,7 +215,8 @@ func (o *Outline) applyRowHeight() {
 	objc.Msg(o.View, "setRowHeight:", math.Ceil(UISize(outlineRowHeight)))
 }
 
-// rescaleHeader gives a table's column titles the interface size.
+// rescaleHeader gives a table's column titles their size: the interface
+// size, or a Table's TitleFontSize, whose header row then fits them.
 func rescaleHeader(table objc.ID) {
 	header := objc.Msg(table, "headerView")
 	if header == objc.Nil {
@@ -226,29 +224,42 @@ func rescaleHeader(table objc.ID) {
 	}
 
 	t, _ := tableByView.Get(table)
+
+	size := uiTitleSize()
+	if t != nil {
+		size = t.TitleFontSize()
+	}
+
 	for _, col := range objc.ArrayItems(objc.Msg(table, "tableColumns")) {
-		setHeaderFont(objc.Msg(col, "headerCell"), t != nil && t.titleItalic(t.columnID(col)))
+		setHeaderFont(objc.Msg(col, "headerCell"), t != nil && t.titleItalic(t.columnID(col)), size)
+	}
+
+	if t != nil {
+		t.fitHeaderHeight()
 	}
 
 	objc.Msg(header, "setNeedsDisplay:", true)
 }
 
-// fitHeaderCell gives a new column title the interface size and, when
-// italic, the italic header font (no change for an upright title at the
-// default size).
-func fitHeaderCell(cell objc.ID, italic bool) {
-	if uiScaled() || italic {
-		setHeaderFont(cell, italic)
+// uiTitleSize is the column-title font size at the interface size.
+func uiTitleSize() float64 { return UISize(headerFontSize) }
+
+// fitHeaderCell gives a new column title the font size and, when italic,
+// the italic header font (no change for an upright title at AppKit's own
+// size).
+func fitHeaderCell(cell objc.ID, italic bool, size float64) {
+	if size != headerFontSize || italic {
+		setHeaderFont(cell, italic, size)
 	}
 }
 
-// setHeaderFont sets a column title in the header font at the interface
-// size, italic or upright. The header view resets its cells' fonts when
-// it draws (macOS 26), so the font travels in an attributed title; an
-// upright title at the default size is plain text again.
-func setHeaderFont(cell objc.ID, italic bool) {
+// setHeaderFont sets a column title in the header font at size, italic or
+// upright. The header view resets its cells' fonts when it draws (macOS
+// 26), so the font travels in an attributed title; an upright title at
+// AppKit's own size is plain text again.
+func setHeaderFont(cell objc.ID, italic bool, size float64) {
 	title := objc.Msg(cell, "stringValue")
-	if !uiScaled() && !italic {
+	if size == headerFontSize && !italic {
 		objc.Msg(cell, "setStringValue:", title)
 
 		return
@@ -256,7 +267,7 @@ func setHeaderFont(cell objc.ID, italic bool) {
 
 	fontKey, _ := attributeKeys()
 
-	font := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(headerFontSize))
+	font := objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", size)
 	if italic {
 		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
 		font = objc.Msg(fm, "convertFont:toHaveTrait:", font, italicFontMask)

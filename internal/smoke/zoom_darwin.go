@@ -30,10 +30,13 @@ const inspectorPreviewTab = 2
 const zoomQuery = "SELECT order_id, customer, total FROM orders LIMIT 50"
 
 // zoomSizes is the font size of each zoomable surface, and of History (a
-// table that must not zoom).
+// table that must not zoom). ResultsTitle and HistoryTitle are the size
+// of a column title, ResultsHeader the results header row's height.
 type zoomSizes struct {
 	Editor, Results, JSON, Preview, History float64
 	ResultsRow                              float64
+	ResultsTitle, HistoryTitle              float64
+	ResultsHeader                           float64
 }
 
 type zoomResult struct {
@@ -93,7 +96,10 @@ func zoomFlow(s *ui.Shell) zoomResult {
 			z = zoomSizes{
 				Results: s.Results.Table.FontSize(), JSON: s.JSON.Table.FontSize(),
 				Preview: s.Inspector.PreviewPane().Table.FontSize(), History: s.History.Table.FontSize(),
-				ResultsRow: objc.Send[float64](s.Results.Table.View, "rowHeight"),
+				ResultsRow:    objc.Send[float64](s.Results.Table.View, "rowHeight"),
+				ResultsTitle:  lastTitleFont(s.Results.Table),
+				HistoryTitle:  lastTitleFont(s.History.Table),
+				ResultsHeader: s.Results.Table.HeaderHeight(),
 			}
 		})
 
@@ -354,6 +360,17 @@ func viewMenuEnabled(s *ui.Shell, title string) bool {
 	return objc.Send[bool](objc.Msg(sub, "itemAtIndex:", i), "isEnabled")
 }
 
+// lastTitleFont is the size of t's last column title (the first can be
+// the results' Row gutter); 0 without columns.
+func lastTitleFont(t *appkit.Table) float64 {
+	ids := t.ColumnIDs()
+	if len(ids) == 0 {
+		return 0
+	}
+
+	return t.TitleFont(ids[len(ids)-1])
+}
+
 func zoomChecks(rep *Report, r zoomResult) {
 	b := r.Base
 	unchanged := func(z zoomSizes, keep ...string) string {
@@ -400,6 +417,15 @@ func zoomChecks(rep *Report, r zoomResult) {
 	rep.check("zoom-menu-in", r.MenuIn.Results == b.Results+2 && r.MenuIn.ResultsRow > b.ResultsRow && r.SavedResults == 2 && d == "",
 		"View ▸ Zoom In: results %v (want %v), row %v (was %v), saved level %d;%s",
 		r.MenuIn.Results, b.Results+2, r.MenuIn.ResultsRow, b.ResultsRow, r.SavedResults, d)
+	// Column titles zoom with the cells; History's stay; ⌘0 restores both
+	// the titles and the header row.
+	wantTitle := b.ResultsTitle * (b.Results + 2) / b.Results
+	rep.check("zoom-titles", b.ResultsTitle > 0 && math.Abs(r.MenuIn.ResultsTitle-wantTitle) < 0.01 &&
+		r.MenuIn.HistoryTitle == b.HistoryTitle && r.KeyReset.ResultsTitle == b.ResultsTitle &&
+		r.KeyReset.ResultsHeader == b.ResultsHeader,
+		"results title %v → %v (want %v) → %v after ⌘0; History title %v → %v; header row %v → %v",
+		b.ResultsTitle, r.MenuIn.ResultsTitle, wantTitle, r.KeyReset.ResultsTitle,
+		b.HistoryTitle, r.MenuIn.HistoryTitle, b.ResultsHeader, r.KeyReset.ResultsHeader)
 	rep.check("zoom-key-plus", r.KeyPlus.Results == b.Results+3, "⌘⇧=: results %v, want %v", r.KeyPlus.Results, b.Results+3)
 	rep.check("zoom-key-out", r.KeyOut.Results == b.Results+2, "⌘-: results %v, want %v", r.KeyOut.Results, b.Results+2)
 

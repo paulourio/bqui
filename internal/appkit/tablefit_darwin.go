@@ -35,9 +35,11 @@ type tableFit struct {
 	font       fontKey
 	// pending: a fit is queued; applying: widths are being set by a fit.
 	pending, applying bool
-	// cache holds measured widths for the cell font cacheFont.
-	cache     map[FitCell]float64
-	cacheFont fontKey
+	// cache holds measured widths for the cell font cacheFont and the
+	// title size cacheTitle.
+	cache      map[FitCell]float64
+	cacheFont  fontKey
+	cacheTitle float64
 }
 
 // fitLimits returns the table's limits, Max scaled with its cell font.
@@ -106,8 +108,9 @@ func (t *Table) fitColumns(withManual string) []TableColumn {
 func (t *Table) measureFit(cols []TableColumn) (widths []float64, rows int) {
 	lim := t.fitLimits()
 
-	if font := t.fontKey(); font != t.fit.cacheFont || len(t.fit.cache) >= maxFitCache {
-		t.fit.cache, t.fit.cacheFont = make(map[FitCell]float64), font
+	font, title := t.fontKey(), t.TitleFontSize()
+	if font != t.fit.cacheFont || title != t.fit.cacheTitle || len(t.fit.cache) >= maxFitCache {
+		t.fit.cache, t.fit.cacheFont, t.fit.cacheTitle = make(map[FitCell]float64), font, title
 	}
 
 	fit := make([]FitColumn, len(cols))
