@@ -1960,7 +1960,7 @@ Built in `8db9102` (2026-12-01), with two fixes on 2026-12-03. Any edit can turn
   - An installer (a `.dmg` or `.pkg`) for giving bqui to other people. It ships `THIRD_PARTY_NOTICES.md` and the full license texts (Monaco's LICENSE and ThirdPartyNotices, the Fira Code OFL, and the Go modules' licenses, collected at release time) next to the app, since the binary no longer carries them (decided 2026-11-29).
   - Update checks against Gitea releases.
 - **Extras:**
-  - A lineage view. The static part, a Lineage bottom tab drawn from the SQL alone, is planned in [lineage.md](lineage.md) (2026-12-03): chains on `feat/lineage-core` (the builder) and `feat/lineage-dag` (the layout) are merged; the tab, the window and the `[ui.lineage]` switch (chain C) are built on `feat/lineage-ui`, not merged yet. Lineage from job history (`INFORMATION_SCHEMA.JOBS` or `jobs.list`, on request and over a short window) stays open.
+  - A lineage view. The static part, a Lineage bottom tab drawn from the SQL alone, is built as planned in [lineage.md](lineage.md): the builder (`feat/lineage-core`), the layout (`feat/lineage-dag`), and the tab, the window and the `[ui.lineage]` switch (`feat/lineage-ui`) are merged on `integrate/2026-12-04-lineage-b`, which awaits its merge into master. Lineage from job history (`INFORMATION_SCHEMA.JOBS` or `jobs.list`, on request and over a short window) stays open.
   - A charts tab: **done**, merged in `3e25a0c` (see "Charts tab (planned 2026-11-29, merged in `3e25a0c`)" above). Alternatives considered: a JavaScript chart library vendored into the WKWebView, or `gonum/plot`, which renders static images with no hover and no theme support.
 
 ## Critical files
