@@ -584,24 +584,6 @@ func indexFold(s, kw string, whole bool) int {
 	return -1
 }
 
-// lastIndexFold is the last whole-word index of kw in s, or -1.
-func lastIndexFold(s, kw string) int {
-	last := -1
-
-	for i := indexFold(s, kw, true); i >= 0; {
-		last = i
-
-		j := indexFold(s[i+1:], kw, true)
-		if j < 0 {
-			break
-		}
-
-		i += 1 + j
-	}
-
-	return last
-}
-
 func identByte(b byte) bool {
 	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }

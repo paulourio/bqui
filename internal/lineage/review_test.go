@@ -227,6 +227,33 @@ func TestReviewWalkDepth(t *testing.T) {
 	}
 }
 
+// L4: an ELSE lane points at the ELSE keyword, not at a word in a
+// comment.
+func TestReviewElseLanePosition(t *testing.T) {
+	doc := strings.Join([]string{
+		"IF a THEN SELECT 1 FROM x1; -- or else",
+		"ELSE /* else */ -- otherwise else",
+		"  SELECT 1 FROM x2; END IF;",
+		"CASE WHEN b THEN SELECT 1 FROM y1; # else",
+		"ELSE SELECT 1 FROM y2; END CASE",
+	}, "\n")
+	g := buildSQL(t, doc)
+
+	want := []Pos{docPos(t, doc, "ELSE /*", 1), docPos(t, doc, "ELSE SELECT", 1)}
+
+	var got []Pos
+
+	for i, f := range g.Frames {
+		if g.FrameTitle(i) == "ELSE" {
+			got = append(got, Pos{Line: f.Line, Column: f.Column})
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("ELSE lanes at %v, want %v", got, want)
+	}
+}
+
 // stmtBox is the index of statement n's box, or -1.
 func stmtBox(g *Graph, n int32) int {
 	for i, nd := range g.Nodes {
