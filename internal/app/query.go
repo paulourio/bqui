@@ -361,7 +361,7 @@ type Runner struct {
 
 	// exportGate, when set by tests, runs after the temporary partial file
 	// is created and before rows are written.
-	exportGate func(ctx context.Context, tmp string) error
+	exportGate atomic.Pointer[func(ctx context.Context, tmp string) error]
 }
 
 // SetMaxSpillBytes changes the per-run spill cap (<= 0 restores the default).
@@ -371,6 +371,19 @@ func (rn *Runner) SetMaxSpillBytes(n int64) {
 	}
 
 	rn.maxSpill.Store(n)
+}
+
+// SetExportGate installs a test hook that runs after an export creates
+// its temporary partial file and before rows are written. Pass nil to
+// clear it.
+func (rn *Runner) SetExportGate(fn func(ctx context.Context, tmp string) error) {
+	if fn == nil {
+		rn.exportGate.Store(nil)
+
+		return
+	}
+
+	rn.exportGate.Store(&fn)
 }
 
 // NewRunner creates a Runner.

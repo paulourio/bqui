@@ -139,7 +139,7 @@ func TestExportConcurrentSameTargetIsolatedPartials(t *testing.T) {
 	release1 := make(chan struct{})
 	release2 := make(chan struct{})
 	call := 0
-	rn.exportGate = func(_ context.Context, tmp string) error {
+	rn.SetExportGate(func(_ context.Context, tmp string) error {
 		rn.mu.Lock()
 		call++
 		n := call
@@ -153,7 +153,8 @@ func TestExportConcurrentSameTargetIsolatedPartials(t *testing.T) {
 		}
 
 		return nil
-	}
+	})
+	defer rn.SetExportGate(nil)
 
 	done1 := make(chan ExportProgress, 1)
 	cancel1 := rn.Export(ExportSource{Grid: s.Grid}, dst, export.NDJSON, export.Options{}, func(p ExportProgress) {

@@ -203,8 +203,8 @@ func (ex *exporter) run(ctx context.Context) (err error) {
 		}
 	}()
 
-	if gate := ex.rn.exportGate; gate != nil {
-		if err = gate(ctx, tmp); err != nil {
+	if gate := ex.rn.exportGate.Load(); gate != nil {
+		if err = (*gate)(ctx, tmp); err != nil {
 			return err
 		}
 	}

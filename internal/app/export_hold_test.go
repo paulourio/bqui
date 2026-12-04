@@ -15,19 +15,20 @@ import (
 )
 
 // blockedExport starts an NDJSON export of r's grid to dir/name paused at
-// rn.exportGate until release is closed. It waits until the export has
+// rn.SetExportGate until release is closed. It waits until the export has
 // entered the gate (holding r) before returning.
 func blockedExport(t *testing.T, rn *Runner, r *Run, dir, name string) (<-chan ExportProgress, func(), func()) {
 	t.Helper()
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	rn.exportGate = func(_ context.Context, _ string) error {
+	rn.SetExportGate(func(_ context.Context, _ string) error {
 		close(entered)
 		<-release
 
 		return nil
-	}
+	})
+	t.Cleanup(func() { rn.SetExportGate(nil) })
 
 	src, _, _ := RunExportSource(r, false)
 	if src.Run != r {
