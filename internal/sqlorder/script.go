@@ -53,3 +53,9 @@ func Children(n googlesql.ASTNode) []googlesql.ASTNode { return children(n) }
 
 // Span returns n's byte offsets in the parsed SQL.
 func Span(n googlesql.ASTNode) (start, end int) { return span(n) }
+
+// Start returns n's start offset in the parsed SQL, at half Span's cost.
+func Start(n googlesql.ASTNode) int { return startOf(n) }
+
+// End returns n's end offset in the parsed SQL, at half Span's cost.
+func End(n googlesql.ASTNode) int { return endOf(n) }
