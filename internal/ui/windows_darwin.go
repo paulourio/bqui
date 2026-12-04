@@ -183,6 +183,7 @@ func (s *Shell) willClose() {
 	if !s.closing {
 		// The last editor window: its results windows, Help and Settings
 		// go first, so no window is left and the app quits as before.
+		s.lineage.closeWindow()
 		s.closeResultsWindows()
 		s.closeAppWindows()
 
@@ -204,6 +205,7 @@ func (s *Shell) Close() {
 	s.closed = true
 
 	s.closeComposeWindow()
+	s.lineage.closeWindow()
 
 	if s.exportCancel != nil {
 		s.exportCancel()

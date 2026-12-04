@@ -68,7 +68,7 @@ func sqlDetailsFlow(s *ui.Shell) sqlDetailsResult {
 	)
 
 	onMain(func() {
-		tab, scope = s.Tabs().Selected(), s.History.Scope()
+		tab, scope = s.SelectedTab(), s.History.Scope()
 		if q, ok := s.Workspace.CurrentQuery(); ok {
 			prev = q.Path
 		}

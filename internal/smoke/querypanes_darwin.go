@@ -65,7 +65,7 @@ func queryPanesFlow(s *ui.Shell) queryPanesResult {
 		s.SelectTab(ui.TabJSON)
 		s.OpenLibraryQuery(pathB)
 		r.BEmpty = s.Results.Current() == nil && !objc.Send[bool](s.Results.EmptyView(), "isHidden")
-		r.BOnResults = s.Tabs().Selected() == ui.TabResults
+		r.BOnResults = s.SelectedTab() == ui.TabResults
 	})
 
 	// B never ran: no offer appears (give the lookup time to answer).
@@ -75,7 +75,7 @@ func queryPanesFlow(s *ui.Shell) queryPanesResult {
 	onMain(func() {
 		s.OpenLibraryQuery(pathA)
 		r.ARestored = s.Results.Current() == runA
-		r.AOnJSON = s.Tabs().Selected() == ui.TabJSON
+		r.AOnJSON = s.SelectedTab() == ui.TabJSON
 
 		// As after a relaunch: nothing parked, A's last run is recorded.
 		s.OpenLibraryQuery(pathB)

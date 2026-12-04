@@ -30,6 +30,7 @@ func (s *Shell) viewMenu() appkit.Menu {
 			s.bottomTabItem(appkit.MenuItem{Title: "Results", Symbol: "tablecells", ID: "bqui.showResults"}, TabResults),
 			s.bottomTabItem(appkit.MenuItem{Title: "JSON", Symbol: "curlybraces", ID: "bqui.showJSON"}, TabJSON),
 			s.bottomTabItem(appkit.MenuItem{Title: "Chart", Symbol: "chart.bar", ID: "bqui.showChart"}, TabChart),
+			s.bottomTabItem(appkit.MenuItem{Title: "Lineage", Symbol: "arrow.triangle.branch", ID: "bqui.showLineage", Hidden: !s.lineageOn}, TabLineage),
 			s.bottomTabItem(appkit.MenuItem{Title: "Execution Details", Symbol: "list.bullet.indent", ID: "bqui.showExecutionDetails"}, TabPlan),
 			s.bottomTabItem(appkit.MenuItem{Title: "Execution Graph", Symbol: "point.3.connected.trianglepath.dotted", ID: "bqui.showExecutionGraph"}, TabGraph),
 			s.bottomTabItem(appkit.MenuItem{Title: "Job Info", Symbol: "info.circle", ID: "bqui.showJobInfo"}, TabJob),

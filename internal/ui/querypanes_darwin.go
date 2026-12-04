@@ -63,7 +63,7 @@ func (s *Shell) followPanes() {
 // going, and gives up the runs the store lets go: each closes unless a
 // results window still shares it.
 func (s *Shell) parkPanes(key string) {
-	e := app.PanesEntry[*parked]{Tab: s.tabs.Selected()}
+	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
 	styleKey := s.Results.StyleKey()
 
 	if r, release := s.Results.Detach(); r != nil {

@@ -275,9 +275,10 @@ func (s *Shell) reloadKeybindings() {
 	}
 
 	s.keys.loading = true
+	tabs := app.Tabs{Lineage: s.lineageOn}
 
 	go func() {
-		km, warnings := app.LoadKeybindings(path)
+		km, warnings := app.LoadKeybindings(path, tabs)
 
 		objc.Main(func() { // app-wide: the keymap is the App's
 			s.keys.loading = false

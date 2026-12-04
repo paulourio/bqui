@@ -60,6 +60,20 @@ func segmentWidth(label string) float64 {
 	return max(minWidth, float64(len([]rune(label)))*UISize(perChar)+padding)
 }
 
+// SetLabels replaces the segments with labels, all enabled, sized as
+// NewSegmented sizes them; the caller selects one and fits the widths.
+func (s *Segmented) SetLabels(labels []string) {
+	objc.Msg(s.View, "setSegmentCount:", int64(len(labels)))
+
+	for i, l := range labels {
+		objc.Msg(s.View, "setLabel:forSegment:", objc.String(l), int64(i))
+		objc.Msg(s.View, "setWidth:forSegment:", segmentWidth(l), int64(i))
+		objc.Msg(s.View, "setEnabled:forSegment:", true, int64(i))
+	}
+
+	s.SizeToFit()
+}
+
 // SetRounded uses the classic rounded style. The automatic style draws no
 // unselected labels in inspector panes on macOS 26.
 func (s *Segmented) SetRounded() {
@@ -296,6 +310,12 @@ func OpenFileWith(path, bundleID string) (name string, preferred, ok bool) {
 func SetHidden(v objc.ID, hidden bool) {
 	objc.Msg(v, "setHidden:", hidden)
 }
+
+// SetAlpha sets a view's opacity, 0 to 1; its subviews fade with it.
+func SetAlpha(v objc.ID, alpha float64) { objc.Msg(v, "setAlphaValue:", alpha) }
+
+// Alpha is a view's opacity (smoke checks).
+func Alpha(v objc.ID) float64 { return objc.Send[float64](v, "alphaValue") }
 
 const modalResponseOK int64 = 1
 

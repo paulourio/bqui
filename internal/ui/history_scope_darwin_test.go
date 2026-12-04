@@ -22,9 +22,10 @@ func TestHistoryRunsScope(t *testing.T) {
 	s := newReleaseShell(t)
 
 	onMain(t, func() {
-		// Results, JSON, Chart, the two plan tabs, Job info, History: no Runs.
-		if got := s.Tabs().SegmentCount(); got != 7 {
-			t.Errorf("bottom tabs = %d, want 7", got)
+		// Results, JSON, Chart, Lineage, the two plan tabs, Job info,
+		// History: no Runs.
+		if got := s.Tabs().SegmentCount(); got != 8 {
+			t.Errorf("bottom tabs = %d, want 8", got)
 		}
 
 		labels := s.History.ScopeLabels()
@@ -146,8 +147,8 @@ func TestRestoreLegacyRunsTab(t *testing.T) {
 			t.Fatal(serr)
 		}
 
-		if s.Tabs().Selected() != TabHistory || s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) {
-			t.Errorf("restored tab %d, scope %d, runs hidden %v", s.Tabs().Selected(), s.History.Scope(), hidden(s.Runs.View))
+		if s.SelectedTab() != TabHistory || s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) {
+			t.Errorf("restored tab %d, scope %d, runs hidden %v", s.SelectedTab(), s.History.Scope(), hidden(s.Runs.View))
 		}
 	})
 }

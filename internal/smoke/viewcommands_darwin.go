@@ -63,10 +63,10 @@ func viewCommandsFlow(s *ui.Shell) viewCommandsResult {
 
 	ctrlCmd := uint64(nsControlKey | nsCommandKey)
 
-	press("3", ctrlCmd, func() bool { return s.Tabs().Selected() == ui.TabChart })
-	onMain(func() { r.ChartTab = s.Tabs().Selected() })
-	press("1", ctrlCmd, func() bool { return s.Tabs().Selected() == ui.TabResults })
-	onMain(func() { r.ResultsTab = s.Tabs().Selected() })
+	press("3", ctrlCmd, func() bool { return s.SelectedTab() == ui.TabChart })
+	onMain(func() { r.ChartTab = s.SelectedTab() })
+	press("1", ctrlCmd, func() bool { return s.SelectedTab() == ui.TabResults })
+	onMain(func() { r.ResultsTab = s.SelectedTab() })
 
 	press("1", nsOptionKey|nsCommandKey, func() bool { return s.SidebarTab() == ui.SidebarWorkbooks })
 	onMain(func() { r.Workbooks = s.SidebarTab() })

@@ -63,7 +63,7 @@ func historyJobDocFlow(s *ui.Shell, dir string) jobDocResult {
 	defer onMain(func() { s.SelectTab(tab) })
 
 	onMain(func() {
-		tab = s.Tabs().Selected()
+		tab = s.SelectedTab()
 		s.SelectTab(ui.TabHistory)
 		s.History.SetScope(ui.HistoryScopeMine)
 	})

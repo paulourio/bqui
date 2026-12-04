@@ -86,7 +86,7 @@ func TestPanesFollowOpenQuery(t *testing.T) {
 			t.Error("B shows A's run")
 		}
 
-		if got := s.tabs.Selected(); got != TabResults {
+		if got := s.SelectedTab(); got != TabResults {
 			t.Errorf("B opened on tab %d, want Results", got)
 		}
 
@@ -109,7 +109,7 @@ func TestPanesFollowOpenQuery(t *testing.T) {
 			t.Error("A's run did not come back")
 		}
 
-		if got := s.tabs.Selected(); got != TabJSON {
+		if got := s.SelectedTab(); got != TabJSON {
 			t.Errorf("A came back on tab %d, want JSON", got)
 		}
 
