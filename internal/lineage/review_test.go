@@ -1,6 +1,7 @@
 package lineage
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -188,6 +189,41 @@ END LOOP`)
 
 	if box := stmtBox(&g, 2); box < 0 || g.Nodes[box].Flags&FlagLoop == 0 {
 		t.Errorf("box 2 reads the previous iteration's t, yet has no ↻\n%s", dump(&g))
+	}
+}
+
+// L5, L6: nested TVF arguments count as depth; a flat JOIN list does
+// not.
+func TestReviewWalkDepth(t *testing.T) {
+	tvfs := func(n int) string {
+		return "SELECT x FROM " + strings.Repeat("f(TABLE ", n) + "t" + strings.Repeat(")", n)
+	}
+
+	if f := parse(tvfs(1200)); f.cut != CutDepth {
+		t.Errorf("1,200 nested TVFs: cut %v, want the depth bound", f.cut)
+	}
+
+	if f := parse(tvfs(100)); f.cut != CutNone || len(f.units) != 1 || len(f.units[0].reads) != 1 {
+		t.Errorf("100 nested TVFs: cut %v", f.cut)
+	}
+
+	var b strings.Builder
+
+	b.WriteString("SELECT 1 FROM t0 AS a0")
+
+	for i := 1; i < 3000; i++ {
+		fmt.Fprintf(&b, " JOIN t%d USING (id)", i)
+	}
+
+	b.WriteString(", a0.items")
+
+	f := parse(b.String())
+	if f.cut != CutNone || len(f.units) != 1 || len(f.units[0].reads) != 3000 {
+		t.Fatalf("3,000 joined tables: cut %v, %d units", f.cut, len(f.units))
+	}
+
+	if r := f.units[0].reads; r[0].name != "t0" || r[2999].name != "t2999" {
+		t.Errorf("reads out of source order: %s … %s", r[0].name, r[2999].name)
 	}
 }
 
