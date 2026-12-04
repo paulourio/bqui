@@ -6,8 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -27,13 +27,19 @@ import (
 // scaleScanTimeout bounds one scan of the rows held.
 const scaleScanTimeout = time.Minute
 
+// backgroundCol pairs a coloured column with its unique ordinal in p.cols.
+type backgroundCol struct {
+	index int
+	col   results.Column
+}
+
 // columnScales is a pane's background state.
 type columnScales struct {
 	stops  [3]colorscale.RGB
 	shades [colstyle.ShadeSteps]objc.ID // retained colours for stops (nil until used)
 
 	grid    *results.Grid
-	anchors map[string]colorscale.Anchors // by column name, for grid
+	anchors map[int]colorscale.Anchors // by column ordinal, for grid
 	cov     colstyle.Coverage
 
 	gen      int // bumped when the grid or the coloured columns change
@@ -43,7 +49,7 @@ type columnScales struct {
 	last     time.Time
 	lastDur  time.Duration
 	rowsThen int64
-	wantCols string // the coloured columns the anchors were scanned for
+	wantCols []int // ordinals of the coloured columns the anchors were scanned for
 }
 
 // SetScaleStops sets the low, middle and high colours of background
@@ -91,7 +97,7 @@ func (p *ResultsPane) cellFill(i int, v any) objc.ID {
 		return objc.Nil
 	}
 
-	a, ok := p.scales.anchors[p.cols[i].Name]
+	a, ok := p.scales.anchors[i]
 	if !ok {
 		return objc.Nil
 	}
@@ -128,13 +134,13 @@ func scaleFloat(typ string, v any) (float64, bool) {
 	return 0, false
 }
 
-// backgroundColumns lists the coloured columns of the grid.
-func (p *ResultsPane) backgroundColumns() []results.Column {
-	var out []results.Column
+// backgroundColumns lists the coloured columns of the grid with their ordinals.
+func (p *ResultsPane) backgroundColumns() []backgroundCol {
+	var out []backgroundCol
 
 	for i, c := range p.cols {
 		if _, ok := p.styleOf(i).Background.Mode(); ok {
-			out = append(out, c)
+			out = append(out, backgroundCol{index: i, col: c})
 		}
 	}
 
@@ -151,16 +157,14 @@ func (p *ResultsPane) syncScales() {
 	sc := &p.scales
 	cols := p.backgroundColumns()
 
-	names := make([]string, len(cols))
-	for i, c := range cols {
-		names[i] = c.Name
+	want := make([]int, len(cols))
+	for i, bc := range cols {
+		want[i] = bc.index
 	}
 
-	key := strings.Join(names, "\x00")
-
-	if p.grid != sc.grid || key != sc.wantCols {
+	if p.grid != sc.grid || !slices.Equal(want, sc.wantCols) {
 		p.stopScan()
-		sc.grid, sc.wantCols, sc.anchors = p.grid, key, nil
+		sc.grid, sc.wantCols, sc.anchors = p.grid, want, nil
 		sc.cov, sc.last, sc.lastDur, sc.rowsThen = colstyle.Coverage{}, time.Time{}, 0, 0
 	}
 
@@ -192,17 +196,22 @@ func (p *ResultsPane) syncScales() {
 	p.startScan(cols, rows)
 }
 
-func (p *ResultsPane) startScan(cols []results.Column, rows int64) {
+func (p *ResultsPane) startScan(cols []backgroundCol, rows int64) {
 	sc := &p.scales
 	ctx, cancel := context.WithTimeout(context.Background(), scaleScanTimeout)
 	sc.cancel, sc.running, sc.last, sc.rowsThen = cancel, true, time.Now(), rows
 	g, gen := p.grid, sc.gen
 
+	rcols := make([]results.Column, len(cols))
+	for i, bc := range cols {
+		rcols[i] = bc.col
+	}
+
 	go func() {
 		defer cancel()
 
 		start := time.Now()
-		scales, cov, err := colstyle.ScanStats(ctx, g, cols, 0)
+		scales, cov, err := colstyle.ScanStats(ctx, g, rcols, 0)
 		dur := time.Since(start)
 
 		p.post(func() {
@@ -218,16 +227,15 @@ func (p *ResultsPane) startScan(cols []results.Column, rows int64) {
 				return
 			}
 
-			anchors := make(map[string]colorscale.Anchors, len(cols))
+			anchors := make(map[int]colorscale.Anchors, len(cols))
 
-			for i, c := range cols {
+			for i, bc := range cols {
 				if !scales[i].OK {
 					continue
 				}
 
-				idx := p.ColumnIndex(c.Name)
-				m, _ := p.styleOf(idx).Background.Mode()
-				anchors[c.Name] = scales[i].Stats.Anchors(m)
+				m, _ := p.styleOf(bc.index).Background.Mode()
+				anchors[bc.index] = scales[i].Stats.Anchors(m)
 			}
 
 			sc.anchors, sc.cov = anchors, cov
@@ -337,7 +345,7 @@ func (p *ResultsPane) CellShade(line, i int) (int, bool) {
 		return 0, false
 	}
 
-	a, ok := p.scales.anchors[p.cols[i].Name]
+	a, ok := p.scales.anchors[i]
 	if !ok || p.scales.grid != p.grid {
 		return 0, false
 	}
