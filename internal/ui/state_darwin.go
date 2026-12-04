@@ -87,6 +87,10 @@ func (s *Shell) restoreLayout() {
 	s.lineage.dir = s.lineageDirFor(l.LineageLayout)
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
+	if l.BottomTab == "" {
+		tab = s.defaultTab()
+	}
+
 	if runsScope {
 		s.History.SetScope(HistoryScopeRuns)
 	}

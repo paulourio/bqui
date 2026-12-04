@@ -41,7 +41,7 @@ type UIState struct {
 	ResultsZoom int `json:"resultsZoom,omitempty"`
 	PreviewZoom int `json:"previewZoom,omitempty"`
 	// LineageLayout is the lineage graph's direction, "left-to-right"
-	// or "top-to-bottom" (lineageview.DirName); empty is left to right.
+	// or "top-to-bottom" (lineageview.DirName); empty is top to bottom.
 	LineageLayout string `json:"lineageLayout,omitempty"`
 }
 

@@ -12,12 +12,12 @@ import (
 )
 
 // queryPanesResult captures the bottom panes following the open query: A
-// runs and leaves JSON selected, B (never run) opens empty on Results, A
+// runs and leaves JSON selected, B (never run) opens empty on Lineage, A
 // comes back with its run and tab, and, once nothing is parked (as after
 // a relaunch), A's empty panes offer its last run, which Show Results
 // loads again.
 type queryPanesResult struct {
-	BEmpty, BOnResults, BNoOffer bool
+	BEmpty, BOnLineage, BNoOffer bool
 	ARestored, AOnJSON           bool
 	Offer                        string // the past-run link's title
 	OfferRows                    int64  // rows of the run Show Results opened
@@ -65,7 +65,7 @@ func queryPanesFlow(s *ui.Shell) queryPanesResult {
 		s.SelectTab(ui.TabJSON)
 		s.OpenLibraryQuery(pathB)
 		r.BEmpty = s.Results.Current() == nil && !objc.Send[bool](s.Results.EmptyView(), "isHidden")
-		r.BOnResults = s.SelectedTab() == ui.TabResults
+		r.BOnLineage = s.SelectedTab() == ui.TabLineage
 	})
 
 	// B never ran: no offer appears (give the lookup time to answer).
@@ -127,8 +127,8 @@ func gridRowsOf(snap app.RunSnapshot) int64 {
 
 func queryPanesChecks(rep *Report, r queryPanesResult) {
 	rep.check("query-panes-flow", r.Err == "", "%s", r.Err)
-	rep.check("query-panes-new-empty", r.BEmpty && r.BOnResults,
-		"a never-run query shows empty panes on Results (empty %v, on Results %v)", r.BEmpty, r.BOnResults)
+	rep.check("query-panes-new-empty", r.BEmpty && r.BOnLineage,
+		"a never-run query shows empty panes on Lineage (empty %v, on Lineage %v)", r.BEmpty, r.BOnLineage)
 	rep.check("query-panes-new-no-offer", r.BNoOffer, "a never-run query offers no past run")
 	rep.check("query-panes-restored", r.ARestored && r.AOnJSON,
 		"opening A again shows its run (%v) on its JSON tab (%v)", r.ARestored, r.AOnJSON)
