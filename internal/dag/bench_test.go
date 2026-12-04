@@ -125,6 +125,15 @@ func BenchmarkLayout(b *testing.B) {
 	cin := randomInput(rng(3), MaxNodes, LeftToRight)
 	b.Run("compoundCap/cold", func(b *testing.B) { benchLayout(b, cn, ce, cin, nil) })
 	b.Run("compoundCap/warm", func(b *testing.B) { benchLayout(b, cn, ce, cin, NewCache()) })
+	b.Run("compoundCap/dirSwitch", func(b *testing.B) { benchDirSwitch(b, cn, ce, cin) })
+	b.Run("compoundCap/expandOne", func(b *testing.B) { benchExpandOne(b, cn, ce, cin, topGroups(cn)) })
+
+	lc := lineageGraph(rng(9), 124, 12)
+	lin := lineageInput(lc)
+	b.Run("lineageCap/cold", func(b *testing.B) { benchLayout(b, lc.nodes, lc.edges, lin, nil) })
+	b.Run("lineageCap/warm", func(b *testing.B) { benchLayout(b, lc.nodes, lc.edges, lin, NewCache()) })
+	b.Run("lineageCap/dirSwitch", func(b *testing.B) { benchDirSwitch(b, lc.nodes, lc.edges, lin) })
+	b.Run("lineageCap/expandOne", func(b *testing.B) { benchExpandOne(b, lc.nodes, lc.edges, lin, lc.boxes) })
 
 	for name, edges := range adversarial() {
 		b.Run("adversarial/"+name, func(b *testing.B) {
@@ -172,11 +181,80 @@ func benchToggle(b *testing.B, lg *lineage, in Input) {
 	}
 }
 
+// topGroups is the top-level nodes of a compound graph, the groups a
+// view with everything collapsed shows.
+func topGroups(nodes []Node) []int32 {
+	var out []int32
+
+	for i, n := range nodes {
+		if n.Parent < 0 {
+			out = append(out, int32(i))
+		}
+	}
+
+	return out
+}
+
+// benchExpandOne measures expanding one collapsed group whose ordering is
+// not cached yet, the cost of the first click on a box: each iteration
+// lays the graph out with every candidate collapsed into a new cache
+// (untimed), then expands the next candidate that has an ordered level
+// (timed). Candidates that are leaves or trivial levels are skipped.
+func benchExpandOne(b *testing.B, nodes []Node, edges []Edge, in Input, candidates []int32) {
+	g := mustGraph(b, nodes, edges)
+
+	var boxes []int32
+
+	for _, c := range candidates {
+		if c < int32(g.Len()) && !trivial(len(g.kidsOf(c)), len(g.edgesOf(c))/2, g.flags[c]) {
+			boxes = append(boxes, c)
+		}
+	}
+
+	if len(boxes) == 0 {
+		b.Fatal("no group with an ordered level")
+	}
+
+	in.Collapsed = make([]bool, len(nodes))
+	for _, c := range boxes {
+		in.Collapsed[c] = true
+	}
+
+	b.ReportAllocs()
+
+	for i := range b.N {
+		b.StopTimer()
+
+		box := boxes[i%len(boxes)]
+		c := NewCache()
+		cachedLayout(b, g, in, c)
+		in.Collapsed[box] = false
+
+		b.StartTimer()
+
+		if _, err := g.Layout(in, c); err != nil {
+			b.Fatal(err)
+		}
+
+		b.StopTimer()
+
+		in.Collapsed[box] = true
+
+		if c.Stats().Misses == 0 {
+			b.Fatal("expanding did not order a new level")
+		}
+
+		b.StartTimer()
+	}
+}
+
 func BenchmarkNewGraph(b *testing.B) {
 	fn, fe := flatN(rng(1), MaxNodes, MaxEdges)
 	cn, ce := compound(rng(2), MaxNodes, MaxEdges, 8, true)
 
-	for name, c := range map[string]testCase{"flatCap": {nodes: fn, edges: fe}, "compoundCap": {nodes: cn, edges: ce}} {
+	lc := lineageGraph(rng(9), 124, 12)
+
+	for name, c := range map[string]testCase{"flatCap": {nodes: fn, edges: fe}, "compoundCap": {nodes: cn, edges: ce}, "lineageCap": {nodes: lc.nodes, edges: lc.edges}} {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 
