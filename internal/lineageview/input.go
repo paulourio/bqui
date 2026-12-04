@@ -194,21 +194,27 @@ const (
 	DirTopToBottom = "top-to-bottom"
 )
 
+// DefaultDir is the direction of a window with none saved.
+const DefaultDir = dag.TopToBottom
+
 // DirName is dir's saved name.
 func DirName(dir dag.Dir) string {
-	if dir == dag.TopToBottom {
-		return DirTopToBottom
+	if dir == dag.LeftToRight {
+		return DirLeftToRight
 	}
 
-	return DirLeftToRight
+	return DirTopToBottom
 }
 
-// ParseDir reads a saved direction; anything else, "" included, is left
-// to right.
+// ParseDir reads a saved direction; anything else, "" included, is
+// DefaultDir.
 func ParseDir(s string) dag.Dir {
-	if s == DirTopToBottom {
+	switch s {
+	case DirLeftToRight:
+		return dag.LeftToRight
+	case DirTopToBottom:
 		return dag.TopToBottom
 	}
 
-	return dag.LeftToRight
+	return DefaultDir
 }

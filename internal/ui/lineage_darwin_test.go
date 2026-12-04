@@ -116,11 +116,11 @@ func TestLineageTabClicks(t *testing.T) {
 
 		for _, it := range items {
 			if it.Submenu != nil && it.Title == "Layout" {
-				it.Submenu.Items[1].Run()
+				it.Submenu.Items[0].Run() // Left to Right: the default is top to bottom
 			}
 		}
 
-		if s.LineageDir() != dag.TopToBottom || s.layout.UI().LineageLayout != lineageview.DirTopToBottom {
+		if s.LineageDir() != dag.LeftToRight || s.layout.UI().LineageLayout != lineageview.DirLeftToRight {
 			t.Errorf("direction %v, saved %q", s.LineageDir(), s.layout.UI().LineageLayout)
 		}
 
@@ -137,10 +137,10 @@ func TestLineageTabClicks(t *testing.T) {
 		}
 	})
 
-	waitMain(t, "the top-to-bottom layout", func() bool {
+	waitMain(t, "the left-to-right layout", func() bool {
 		l := s.Lineage().Layout()
 
-		return l != nil && l.Dir == dag.TopToBottom
+		return l != nil && l.Dir == dag.LeftToRight
 	})
 }
 
