@@ -101,21 +101,23 @@ func TestWorkloadBig(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(workload.Big()), "\n")
 	g := buildStmts(t, docStmts(lines...))
 
-	// Each statement costs at most 3 nodes; the first 50 add 3 (a new
-	// table), the rest reuse a table and add 2.
+	// The first 50 statements add 3 nodes (a new table, the box, the
+	// result), the rest reuse a table and add 2.
 	nodes, want := 0, int32(0)
 
 	for i := range lines {
-		if nodes+3 > MaxNodes {
+		cost := 2
+		if i < 50 {
+			cost++
+		}
+
+		if nodes+cost > MaxNodes {
 			want = int32(i + 1)
 
 			break
 		}
 
-		nodes += 2
-		if i < 50 {
-			nodes++
-		}
+		nodes += cost
 	}
 
 	if g.Notes.Cut != CutNodes || g.Notes.CutStmt != want || len(g.Nodes) != nodes {

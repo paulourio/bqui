@@ -43,14 +43,15 @@ type NodeKind uint8
 
 // The node kinds.
 const (
-	KindTable   NodeKind = iota // a table or view (written ones carry FlagWritten)
-	KindTemp                    // a temp table version
-	KindBox                     // a statement
-	KindDynamic                 // EXECUTE IMMEDIATE that bqui cannot read, or CALL
-	KindCTE                     // a top-level WITH entry
-	KindMore                    // the CTEs past MaxCTEs
-	KindFinal                   // the query after a top-level WITH
-	KindResult                  // a query statement's result
+	KindTable      NodeKind = iota // a table or view (written ones carry FlagWritten)
+	KindTemp                       // a temp table version
+	KindBox                        // a statement
+	KindDynamic                    // EXECUTE IMMEDIATE that bqui cannot read, or CALL
+	KindCTE                        // a top-level WITH entry
+	KindMore                       // the CTEs past MaxCTEs
+	KindFinal                      // the query after a top-level WITH
+	KindResult                     // a query statement's result
+	KindMoreTables                 // the reads of a box past MaxReadsPerBox, or past a cut
 )
 
 // NodeFlags are a node's badges.

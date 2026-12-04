@@ -115,14 +115,18 @@ func TestEdgesBound(t *testing.T) {
 		t.Fatalf("two dense WITHs: %d edges, want %d", len(g.Adj), 2*1772)
 	}
 
-	under := buildStmts(t, docStmts(append(base, wide(MaxEdges-2*1772-1))...))
+	// 456 edges are left: two queries of 227 reads take 228 each.
+	under := buildStmts(t, docStmts(append(base, wide(227), wide(227))...))
 	if under.Notes.Cut != CutNone || len(under.Adj) != MaxEdges {
 		t.Fatalf("control: cut %v, %d edges", under.Notes.Cut, len(under.Adj))
 	}
 
-	over := buildStmts(t, docStmts(append(base, wide(MaxEdges-2*1772))...))
-	if over.Notes.Cut != CutEdges || over.Notes.CutStmt != 3 {
-		t.Fatalf("cross: %+v", over.Notes)
+	// One read more: the last query draws its box, result and 226 reads,
+	// and folds the other 2 into one node (226 + 1 + 1 = 228 edges).
+	over := buildStmts(t, docStmts(append(base, wide(227), wide(228))...))
+	if over.Notes.Cut != CutEdges || over.Notes.CutStmt != 4 || len(over.Adj) != MaxEdges ||
+		!hasTitle(&over, "+2 more tables") || stmtBox(&over, 4) < 0 {
+		t.Fatalf("cross: %+v\n%d edges", over.Notes, len(over.Adj))
 	}
 }
 

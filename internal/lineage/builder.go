@@ -59,8 +59,9 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 	l := newLinker()
 
 	var (
-		cut   Cut
-		cutAt int
+		cut    Cut
+		cutAt  int
+		cutNum int32
 	)
 
 	for i, st := range stmts {
@@ -74,7 +75,13 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 		}
 
 		if c != CutNone {
-			cut, cutAt = c, i
+			cut, cutAt, cutNum = c, i, l.base+1
+
+			// A statement that alone crossed a walk bound keeps the units
+			// walked before the stop.
+			if f != nil && f.cut != CutNone {
+				l.input(input{st: st, f: f})
+			}
 
 			break
 		}
@@ -92,13 +99,12 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 	}
 	b.mu.Unlock()
 
-	number := l.base // statements linked
 	g := l.finish()
 	g.Notes.Parsed = r.parsed
 
 	if cut != CutNone && g.Notes.Cut == CutNone {
 		start := stmts[cutAt].Range.Start
-		g.Notes.Cut, g.Notes.CutStmt = cut, number+1
+		g.Notes.Cut, g.Notes.CutStmt = cut, cutNum
 		g.Notes.CutAt = Pos{Line: i32(start.Line + 1), Column: i32(start.Character + 1)}
 	}
 
