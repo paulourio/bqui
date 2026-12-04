@@ -59,7 +59,12 @@ func TestOrderTrivialLevels(t *testing.T) {
 
 	for _, c := range cases {
 		g := mustGraph(t, c.nodes, c.edges)
-		l := mustLayout(t, g, uniform(len(c.nodes), TopToBottom))
+		cache := NewCache()
+		l := cachedLayout(t, g, uniform(len(c.nodes), TopToBottom), cache)
+
+		if s := cache.Stats(); s != (CacheStats{}) {
+			t.Errorf("%s: trivial levels touched the cache: %+v", c.name, s)
+		}
 
 		for _, s := range append([]int32{g.n}, g.kids...) {
 			if s < g.n && !g.group[s] {

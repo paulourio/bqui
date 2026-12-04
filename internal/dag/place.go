@@ -87,10 +87,11 @@ type pad struct{ lBefore, lAfter, oBefore, oAfter float64 }
 
 // placer holds one Layout call's state.
 type placer struct {
-	g   *Graph
-	in  Input
-	ord *orderer
-	out *Layout
+	g     *Graph
+	in    Input
+	ord   *orderer
+	cache *Cache
+	out   *Layout
 
 	shown, expanded []bool
 	rep             []int32 // visible node standing for each node
@@ -101,8 +102,9 @@ type placer struct {
 	thick, start, row []float64 // per-layer scratch
 }
 
-// Layout lays the graph out for in.
-func (g *Graph) Layout(in Input) (Layout, error) {
+// Layout lays the graph out for in. c may be nil (no caching); a non-nil
+// cache changes only speed, never the result.
+func (g *Graph) Layout(in Input, c *Cache) (Layout, error) {
 	n := int(g.n)
 	if len(in.Sizes) < n || (in.Insets != nil && len(in.Insets) < n) || (in.Collapsed != nil && len(in.Collapsed) < n) {
 		return Layout{}, ErrInput
@@ -116,7 +118,7 @@ func (g *Graph) Layout(in Input) (Layout, error) {
 	}
 
 	p := &placer{
-		g: g, in: in, ord: newOrderer(g.maxK, g.maxE), out: &l,
+		g: g, in: in, ord: newOrderer(g.maxK, g.maxE), cache: c, out: &l,
 		shown: make([]bool, n), expanded: make([]bool, n), rep: make([]int32, n),
 		ext: make([]span, n), loc: make([]span, n),
 		thick: make([]float64, g.maxK+1), start: make([]float64, g.maxK+1), row: make([]float64, g.maxK+1),
@@ -218,14 +220,29 @@ func (p *placer) level(s int32) span {
 	return span{max(ext.l, minExt.l), max(ext.o, minExt.o)}
 }
 
-// ordering returns the level's layering and order.
+// ordering returns the level's layering and order, from the cache when
+// it holds them. Trivial levels never touch the cache.
 func (p *placer) ordering(s int32, flags Flags) ordering {
 	k, edges := len(p.g.kidsOf(s)), p.g.edgesOf(s)
-	if trivial(k, len(edges)/2, flags) {
+	e := len(edges) / 2
+
+	if trivial(k, e, flags) {
 		return p.ord.trivialOrder(k)
 	}
 
-	return p.ord.order(k, edges)
+	if p.cache == nil {
+		return p.ord.order(k, edges)
+	}
+
+	key := p.g.cacheKeyOf(s)
+	if ord, ok := p.cache.get(key, k, e, p.ord); ok {
+		return ord
+	}
+
+	ord := p.ord.order(k, edges)
+	p.cache.put(key, k, e, ord)
+
+	return ord
 }
 
 // stretch gives every lane the deepest lane's layer-axis extent.
