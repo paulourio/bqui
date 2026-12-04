@@ -114,7 +114,11 @@ func (m *graphMinimap) Draw(bounds appkit.Rect) {
 	maxSlot := float64(max(g.plan.MaxSlotMs(), 1))
 
 	for _, st := range g.plan.Stages {
-		n := g.layout.Nodes[st.ID]
+		n, ok := g.layout.Nodes[st.ID]
+		if !ok { // left out of the layout at its node cap
+			continue
+		}
+
 		r := m.geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: g.layout.NodeW, H: g.layout.NodeH})
 		appkit.FillRoundedRect(mapRect(r), 1.5, ink(pal.fill(slotShare(st.SlotMs, maxSlot))))
 	}
