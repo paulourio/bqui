@@ -19,4 +19,18 @@ func TestByteDocPos(t *testing.T) {
 			t.Errorf("offset %d: %d:%d, want %d:%d", c.off, l, ch, c.line, c.char)
 		}
 	}
+
+	// A lone '\r' ends a line, as in Monaco; CRLF counts once.
+	for _, c := range []struct {
+		sql        string
+		line, char int
+	}{
+		{"SELECT x\rFROM t", 1, 6},
+		{"SELECT x\r\nFROM t", 1, 6},
+		{"a\r\rb", 2, 1},
+	} {
+		if l, ch := ByteDocPos(c.sql, RunOrigin{}, len(c.sql)); l != c.line || ch != c.char {
+			t.Errorf("%q: end at %d:%d, want %d:%d", c.sql, l, ch, c.line, c.char)
+		}
+	}
 }

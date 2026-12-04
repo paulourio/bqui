@@ -132,6 +132,16 @@ func TestCRLF(t *testing.T) {
 	}
 }
 
+// TestLoneCR: a lone '\r' ends a line, as in Monaco and bqlang.
+func TestLoneCR(t *testing.T) {
+	doc := "SELECT x\rFROM\r  cr_t"
+	g := buildStmts(t, docStmts(doc))
+
+	if got := nodePos(t, &g, "cr_t"); got != (Pos{Line: 3, Column: 3}) {
+		t.Fatalf("cr_t at %d:%d, want 3:3", got.Line, got.Column)
+	}
+}
+
 // TestNotePositions: the first dynamic box, the first unparsed statement
 // and the cut statement carry positions.
 func TestNotePositions(t *testing.T) {
@@ -155,7 +165,7 @@ func runeWalkPositions(stmts []lsp.StatementInfo, reqs []posReq) {
 			c, size := utf8.DecodeRuneInString(text[i:])
 			i += size
 
-			if c == '\n' {
+			if c == '\n' || c == '\r' && (i >= len(text) || text[i] != '\n') {
 				line, col = line+1, 0
 
 				continue
@@ -172,7 +182,7 @@ func runeWalkPositions(stmts []lsp.StatementInfo, reqs []posReq) {
 // positions, for offsets inside runes, past the end and on invalid
 // UTF-8 too.
 func TestPositionsMatchRuneWalk(t *testing.T) {
-	pieces := []string{"a", "SELECT ", "\n", "\r\n", "é", "😀", "\xff", "\xe2", "\xe2\n", "\t"}
+	pieces := []string{"a", "SELECT ", "\n", "\r\n", "\r", "é", "😀", "\xff", "\xe2", "\xe2\n", "\t"}
 	rng := rand.New(rand.NewPCG(1, 2))
 
 	for trial := range 500 {

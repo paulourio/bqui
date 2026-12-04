@@ -3,7 +3,6 @@ package lineage
 import (
 	"cmp"
 	"slices"
-	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -18,7 +17,8 @@ type posReq struct {
 
 // resolvePositions fills every request's position: 1-based line and
 // 1-based UTF-16 column, counting from the statement's start in the
-// document ('\n' ends a line). It sorts the requests and scans each
+// document ('\n', "\r\n" and a lone '\r' end a line, as Monaco and
+// bqlang count them). It sorts the requests and scans each
 // statement's text once.
 func resolvePositions(stmts []lsp.StatementInfo, reqs []posReq) {
 	slices.SortFunc(reqs, func(a, b posReq) int {
@@ -45,12 +45,12 @@ func resolvePositions(stmts []lsp.StatementInfo, reqs []posReq) {
 
 		end := max(0, min(int(r.off), len(text)))
 
-		// Whole lines at once: a '\n' byte is never part of a multi-byte
-		// rune, so the rune walk below would reach each one.
+		// Whole lines at once: a '\n' or '\r' byte is never part of a
+		// multi-byte rune, so the rune walk below would reach each one.
 		if i < end {
-			if nl := strings.LastIndexByte(text[i:end], '\n'); nl >= 0 {
-				line += strings.Count(text[i:i+nl], "\n") + 1
-				i, col = i+nl+1, 0
+			if n, after := lineBreaks(text, i, end); n > 0 {
+				line += n
+				i, col = after, 0
 			}
 		}
 
@@ -60,7 +60,27 @@ func resolvePositions(stmts []lsp.StatementInfo, reqs []posReq) {
 	}
 }
 
-// advance walks text from i to end, which holds no '\n', adding each
+// lineBreaks counts the line breaks in text[i:end] and returns the
+// offset just past the last one. "\r\n" is one break, and so is a lone
+// '\r'; a '\r' at end-1 followed by '\n' in text breaks at the '\n'.
+func lineBreaks(text string, i, end int) (n, after int) {
+	for j := i; j < end; j++ {
+		switch text[j] {
+		case '\n':
+			n, after = n+1, j+1
+		case '\r':
+			if j+1 < len(text) && text[j+1] == '\n' {
+				continue
+			}
+
+			n, after = n+1, j+1
+		}
+	}
+
+	return n, after
+}
+
+// advance walks text from i to end, which holds no line break, adding each
 // rune's UTF-16 length to col (1 for an invalid byte). It returns the
 // new offset, past end when end falls inside a rune, and column.
 func advance(text string, i, end, col int) (int, int) {
