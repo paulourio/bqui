@@ -2,7 +2,11 @@
 
 package ui
 
-import "github.com/paulourio/bqui/internal/app"
+import (
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+)
 
 // readLineageOn reads [ui.lineage] enabled from the user file; a file
 // that does not load keeps the default, on (each window reports it).
@@ -20,3 +24,54 @@ func (a *App) readLineageOn() bool {
 
 	return on
 }
+
+// applyLineage follows [ui.lineage] enabled after the user file changed:
+// switched off, every window loses its Lineage tab, View menu item and
+// window, and forgets what it built; switched on, the tab comes back
+// after Chart. The ⌃⌘ digits follow the tabs, so the keymap reloads.
+func (a *App) applyLineage() {
+	on := a.readLineageOn()
+	if on == a.lineageOn {
+		return
+	}
+
+	a.lineageOn = on
+
+	for _, s := range a.windows {
+		s.setLineageTab(on)
+	}
+
+	a.RebuildMenus()
+
+	if len(a.windows) > 0 {
+		a.windows[0].reloadKeybindings()
+	}
+}
+
+// setLineageTab adds or removes the Lineage segment, keeping the
+// selected tab by ID (Results when Lineage itself goes).
+func (s *Shell) setLineageTab(on bool) {
+	sel := s.SelectedTab()
+	if !on {
+		s.lineage.setEnabled(false)
+
+		if sel == TabLineage {
+			sel = TabResults
+		}
+	}
+
+	s.tabOrder = bottomTabOrder(on)
+	s.tabs.SetLabels(labelsOf(s.tabOrder, bottomTabLabels))
+	s.tabs.SetFont(bottomTabFontSize)
+	s.fitBottomTabs(true)
+
+	for _, i := range []int{TabPlan, TabGraph, TabJob} {
+		s.tabs.SetEnabled(segOf(s.tabOrder, i), s.tabEnabled(i))
+	}
+
+	s.SelectTab(sel)
+}
+
+// SetLineageStaleDelay sets how long a broken build waits before the
+// graph turns grey (smoke checks; 2 s otherwise).
+func (s *Shell) SetLineageStaleDelay(d time.Duration) { s.lineage.tracker.SetDelay(d) }

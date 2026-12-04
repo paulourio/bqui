@@ -392,6 +392,7 @@ func (a *App) ApplyUserSettings() {
 		s.applyUserSettings()
 	}
 
+	a.applyLineage()
 	a.applyResultsSettings()
 }
 
