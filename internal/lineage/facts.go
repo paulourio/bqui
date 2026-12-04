@@ -64,6 +64,7 @@ type frameFact struct {
 	parent int32  // -1 at the text's top level
 	depth  uint8  // 1..MaxFrameDepth; a lane has its frame's depth
 	branch int16  // a lane's branch index in source order
+	paths  int16  // a laned frame's ways through: its lanes, plus one without ELSE
 	label  string // keyword
 	text   string // condition, white space folded, ≤ MaxText
 	offset int32

@@ -132,14 +132,23 @@ func (l *linker) leaveLane(lane openFrame) {
 	l.journal = l.journal[:lane.mark]
 }
 
-// merge ends a laned frame. A name one lane wrote takes that lane's
-// version. A name several lanes wrote gets one merged version: a lane's
-// final version that nothing in its lane read merges into it, and one
-// that its lane read keeps its node and gets an edge into it (merging it
-// could close a cycle).
+// merge ends a laned frame. When every way through the frame writes a
+// name, one lane's write gives the frame's version, and several lanes'
+// writes get one merged version. When some way does not write it, the
+// version from before the frame (if any) is one more final: either may
+// be current after the frame. A lane's final version that nothing in its
+// lane read merges into the merged version; one that its lane read, and
+// the version from before the frame, keep their nodes and get a version
+// edge into it (merging them could close a cycle or lose their source).
 func (l *linker) merge(fr openFrame) {
 	for _, key := range fr.order {
 		finals := fr.finals[key]
+		lanes := len(finals)
+
+		if pre, ok := l.cur[key]; ok && len(finals) < int(fr.fact.paths) {
+			finals = append(finals, pre)
+		}
+
 		if len(finals) == 1 {
 			l.set(key, finals[0])
 
@@ -158,9 +167,10 @@ func (l *linker) merge(fr openFrame) {
 		}
 
 		e := l.add(n, l.at[finals[0]])
+		l.mergedIn[e] = fr.global // placed outside this frame
 
-		for _, t := range finals {
-			if l.outDeg[t] == 0 {
+		for k, t := range finals {
+			if k < lanes && l.outDeg[t] == 0 {
 				l.alias[t] = e
 			} else {
 				l.edge(t, e)
@@ -301,11 +311,18 @@ func (l *linker) loops(renum []int32) []LoopRead {
 // assignFrames puts each table, temp and result node in the innermost
 // frame that holds every box it touches, lifted out of a laned frame:
 // a node sits in one lane or outside the frame, never between lanes.
-func (l *linker) assignFrames(g *Graph) {
+func (l *linker) assignFrames(g *Graph, renum []int32) {
 	m := meets{g: g, f: make([]int32, len(g.Nodes))}
 
 	for i := range m.f {
 		m.f[i] = unsetFrame
+	}
+
+	// A merged version belongs to the whole laned frame it merges.
+	for e, fr := range l.mergedIn {
+		if i := renum[e]; i >= 0 && fr >= 0 {
+			m.meet(int(i), fr)
+		}
 	}
 
 	for u := range g.Nodes {
