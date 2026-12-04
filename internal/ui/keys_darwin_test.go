@@ -49,7 +49,7 @@ func userKeymap(t *testing.T, src string) app.Keymap {
 		t.Fatalf("keybindings: %v %q", err, warnings)
 	}
 
-	km, warnings := app.ResolveKeymap(entries)
+	km, warnings := app.ResolveKeymap(entries, app.Tabs{Lineage: true})
 	if len(warnings) != 0 {
 		t.Fatalf("resolve: %q", warnings)
 	}
@@ -187,7 +187,7 @@ func TestMenusFollowKeymap(t *testing.T) {
 
 		s.EndSession()
 
-		s.applyKeymap(app.DefaultKeymap())
+		s.applyKeymap(app.DefaultKeymap(app.Tabs{Lineage: true}))
 
 		if key, mods := mainMenuKey(t, s, "File", "New Query"); key != "t" || mods != cmd {
 			t.Errorf("restored New Query = %q %#x", key, mods)

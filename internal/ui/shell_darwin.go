@@ -181,7 +181,8 @@ type Shell struct {
 	tabHeight    objc.ID   // the bottom tabs' height constraint
 	tabViews     []objc.ID // by tab ID
 	tabOrder     []int     // tab IDs in segment order (bottomTabOrder)
-	sqlErrorBar  objc.ID   // holds SQLErrors with its margin
+	lineage      *lineageCtl
+	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
 	fittingTabs  bool
 	sideTabs     *appkit.Segmented
@@ -356,6 +357,8 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	})
 	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
+
+	s.lineage = newLineageCtl(s) // before the bottom pane and the tables loader's first fetch
 
 	content := appkit.SplitViewController(false, "", []appkit.SplitItem{
 		{Controller: appkit.ViewController(s.editorArea()), MinThickness: editorMin, HoldingWeight: editorResultsHolding},
@@ -769,14 +772,14 @@ func (s *Shell) SideTabs() *appkit.Segmented { return s.sideTabs }
 
 // bottomPane stacks the bottom tabs' panes under a segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
-	s.tabOrder = bottomTabOrder(false)
+	s.tabOrder = bottomTabOrder(s.lineageOn)
 	s.tabs = appkit.NewSegmented(labelsOf(s.tabOrder, bottomTabLabels), func(seg int) { s.SelectTab(tabAt(s.tabOrder, seg)) })
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	// By ID, not segment.
-	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
+	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View, s.lineage.tab.View}
 
 	tabScroll := objc.Msg(objc.New("NSScrollView"), "autorelease") // see appkit.NewView
 	objc.Msg(tabScroll, "setBorderType:", uint64(0))
@@ -891,6 +894,10 @@ func (s *Shell) SelectTab(i int) {
 
 	if i == TabHistory {
 		s.History.Shown()
+	}
+
+	if s.lineage != nil {
+		s.lineage.sync()
 	}
 }
 

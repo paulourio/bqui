@@ -70,7 +70,17 @@ func (p *WorkbooksPane) initTables() {
 				return app.DocTablesReply{}, err
 			}
 
-			return app.DocTablesReply{Tables: tables, Temps: p.tables.temps.Temps(stmts)}, nil
+			reply := app.DocTablesReply{Tables: tables, Temps: p.tables.temps.Temps(stmts)}
+
+			// Lineage builds here only while its tab shows (Run is a no-op
+			// otherwise); its errors never fail the tables.
+			if l := p.s.lineage; l != nil {
+				if res := l.pipe.Run(ctx, stmts); res != nil {
+					p.s.main(func() { l.apply(res) })
+				}
+			}
+
+			return reply, nil
 		},
 		p.s.main, p.tablesChanged, app.DocTablesLoaderOptions{})
 	p.tables.groups = tableGroups(p.tables.view, "")
@@ -530,6 +540,10 @@ func (s *Shell) onDiagnostics(uri string) {
 func (s *Shell) followDocument() {
 	if s.Workbooks != nil {
 		s.Workbooks.tables.loader.SetDocument(s.docPath)
+	}
+
+	if s.lineage != nil {
+		s.lineage.follow(s.Workspace.DocKey())
 	}
 }
 

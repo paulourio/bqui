@@ -36,7 +36,7 @@ func resolve(t *testing.T, src string) (Keymap, []string) {
 		t.Fatal(err)
 	}
 
-	km, more := ResolveKeymap(entries)
+	km, more := ResolveKeymap(entries, Tabs{Lineage: true})
 
 	return km, append(warnings, more...)
 }
@@ -45,7 +45,7 @@ func resolve(t *testing.T, src string) (Keymap, []string) {
 // is ⇧⌘= on US and Dvorak layouts (the unshifted character depends on the
 // layout) and its own key on others, and ⌘= zooms in too.
 func TestZoomKeys(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(Tabs{Lineage: true})
 
 	for _, k := range []struct {
 		chars, unshifted string
@@ -73,10 +73,10 @@ func TestZoomKeys(t *testing.T) {
 }
 
 func TestDefaultKeymap(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(Tabs{Lineage: true})
 	seen := map[Shortcut]string{}
 
-	for _, d := range defaultKeys {
+	for _, d := range defaultsFor(Tabs{Lineage: true}) {
 		sc := mustShortcut(t, d.key)
 		if !IsCommand(d.cmd) || !sc.Dispatchable() {
 			t.Errorf("default %s → %s: command known %v, dispatchable %v", d.key, d.cmd, IsCommand(d.cmd), sc.Dispatchable())
@@ -252,7 +252,7 @@ func TestResolveKeymapRules(t *testing.T) {
 		b, _ := resolve(t, `[{"key": "cmd+u", "command": "editor.action.transformToUppercase"}]`)
 		c, _ := resolve(t, `[{"key": "cmd+u", "command": "editor.action.transformToLowercase"}]`)
 
-		if !a.Equal(b) || a.Equal(c) || a.Equal(DefaultKeymap()) || !DefaultKeymap().Equal(DefaultKeymap()) {
+		if !a.Equal(b) || a.Equal(c) || a.Equal(DefaultKeymap(Tabs{Lineage: true})) || !DefaultKeymap(Tabs{Lineage: true}).Equal(DefaultKeymap(Tabs{Lineage: true})) {
 			t.Error("Equal is wrong")
 		}
 	})
@@ -327,15 +327,15 @@ func TestLoadKeybindingsBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		km, w := LoadKeybindings(path)
-		if len(w) != 1 || !strings.Contains(w[0], "1 MiB limit") || !km.Equal(DefaultKeymap()) {
+		km, w := LoadKeybindings(path, Tabs{Lineage: true})
+		if len(w) != 1 || !strings.Contains(w[0], "1 MiB limit") || !km.Equal(DefaultKeymap(Tabs{Lineage: true})) {
 			t.Errorf("over the bound: warnings %q", w)
 		}
 
 		// Control: exactly the limit reads ("[", spaces, "]").
 		writeFile(t, path, "["+strings.Repeat(" ", MaxKeybindingsFileBytes-2)+"]")
 
-		if _, w := LoadKeybindings(path); len(w) != 0 {
+		if _, w := LoadKeybindings(path, Tabs{Lineage: true}); len(w) != 0 {
 			t.Errorf("at the bound: warnings %q", w)
 		}
 	})
@@ -359,7 +359,7 @@ func TestLoadKeybindingsBounds(t *testing.T) {
 		// MaxKeybindings+1 entries: the last (Format) is past the bound.
 		writeFile(t, path, strings.TrimSuffix(entries(MaxKeybindings), "]")+`,{"key": "cmd+j", "command": "bqui.stop"}]`)
 
-		km, w := LoadKeybindings(path)
+		km, w := LoadKeybindings(path, Tabs{Lineage: true})
 		if len(w) != 1 || !strings.Contains(w[0], fmt.Sprintf("only the first %d", MaxKeybindings)) {
 			t.Errorf("over the bound: warnings %q", w)
 		}
@@ -371,17 +371,17 @@ func TestLoadKeybindingsBounds(t *testing.T) {
 		// Control: exactly MaxKeybindings entries.
 		writeFile(t, path, entries(MaxKeybindings))
 
-		if _, w := LoadKeybindings(path); len(w) != 0 {
+		if _, w := LoadKeybindings(path, Tabs{Lineage: true}); len(w) != 0 {
 			t.Errorf("at the bound: warnings %q", w)
 		}
 	})
 
 	t.Run("missing and empty", func(t *testing.T) {
-		if km, w := LoadKeybindings(filepath.Join(t.TempDir(), "none.json")); len(w) != 0 || !km.Equal(DefaultKeymap()) {
+		if km, w := LoadKeybindings(filepath.Join(t.TempDir(), "none.json"), Tabs{Lineage: true}); len(w) != 0 || !km.Equal(DefaultKeymap(Tabs{Lineage: true})) {
 			t.Errorf("missing: %q", w)
 		}
 
-		if km, w := LoadKeybindings(""); len(w) != 0 || !km.Equal(DefaultKeymap()) {
+		if km, w := LoadKeybindings("", Tabs{Lineage: true}); len(w) != 0 || !km.Equal(DefaultKeymap(Tabs{Lineage: true})) {
 			t.Errorf("no path: %q", w)
 		}
 	})
@@ -390,7 +390,7 @@ func TestLoadKeybindingsBounds(t *testing.T) {
 		path := filepath.Join(t.TempDir(), KeybindingsFile)
 		writeFile(t, path, `[{"key": "cmd+r", "command": "bqui.run"`)
 
-		if km, w := LoadKeybindings(path); len(w) != 1 || !strings.Contains(w[0], "default shortcuts") || !km.Equal(DefaultKeymap()) {
+		if km, w := LoadKeybindings(path, Tabs{Lineage: true}); len(w) != 1 || !strings.Contains(w[0], "default shortcuts") || !km.Equal(DefaultKeymap(Tabs{Lineage: true})) {
 			t.Errorf("invalid: %q", w)
 		}
 	})
@@ -399,7 +399,7 @@ func TestLoadKeybindingsBounds(t *testing.T) {
 		path := filepath.Join(t.TempDir(), KeybindingsFile)
 		writeFile(t, path, "["+strings.Repeat(`{"key": "cmd+j", "command": "bqui.nope"},`, MaxKeybindingWarnings+5)+"]")
 
-		_, w := LoadKeybindings(path)
+		_, w := LoadKeybindings(path, Tabs{Lineage: true})
 		if len(w) != MaxKeybindingWarnings+1 || !strings.Contains(w[MaxKeybindingWarnings], "and 5 more") {
 			t.Errorf("%d warnings, last %q", len(w), w[len(w)-1])
 		}
@@ -407,7 +407,7 @@ func TestLoadKeybindingsBounds(t *testing.T) {
 		// Control: exactly the cap, no summary line.
 		writeFile(t, path, "["+strings.Repeat(`{"key": "cmd+j", "command": "bqui.nope"},`, MaxKeybindingWarnings)+"]")
 
-		if _, w := LoadKeybindings(path); len(w) != MaxKeybindingWarnings || strings.Contains(w[len(w)-1], "more") {
+		if _, w := LoadKeybindings(path, Tabs{Lineage: true}); len(w) != MaxKeybindingWarnings || strings.Contains(w[len(w)-1], "more") {
 			t.Errorf("at the cap: %d warnings", len(w))
 		}
 	})
@@ -467,7 +467,7 @@ func TestKeybindingsDoc(t *testing.T) {
 		}
 	}
 
-	for _, d := range defaultKeys {
+	for _, d := range append(defaultsFor(Tabs{Lineage: true}), defaultsFor(Tabs{})...) {
 		sym := mustShortcut(t, d.key).Symbols()
 
 		row := ""
@@ -486,6 +486,46 @@ func TestKeybindingsDoc(t *testing.T) {
 	for _, want := range []string{"1 MiB", "1,000 entries", "20 warnings"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs/keybindings.md does not state the bound %q", want)
+		}
+	}
+}
+
+// The ⌃⌘ digits number the bottom tabs by position: with Lineage on it
+// takes ⌃⌘4 and the tabs after it move up one; with it off the keys are
+// those from before the Lineage tab.
+func TestBottomTabKeysFollowPositions(t *testing.T) {
+	for _, c := range []struct {
+		tabs Tabs
+		want map[string]string // key → command
+	}{
+		{Tabs{Lineage: true}, map[string]string{
+			"ctrl+cmd+3": "bqui.showChart", "ctrl+cmd+4": "bqui.showLineage", "ctrl+cmd+5": "bqui.showExecutionDetails",
+			"ctrl+cmd+6": "bqui.showExecutionGraph", "ctrl+cmd+7": "bqui.showJobInfo", "ctrl+cmd+8": "bqui.showHistory",
+		}},
+		{Tabs{}, map[string]string{
+			"ctrl+cmd+3": "bqui.showChart", "ctrl+cmd+4": "bqui.showExecutionDetails", "ctrl+cmd+5": "bqui.showExecutionGraph",
+			"ctrl+cmd+6": "bqui.showJobInfo", "ctrl+cmd+7": "bqui.showHistory",
+		}},
+	} {
+		km := DefaultKeymap(c.tabs)
+
+		for key, cmd := range c.want {
+			got, _, ok := km.Lookup([]Shortcut{mustShortcut(t, key)}, Context(0))
+			if !ok || got != cmd {
+				t.Errorf("lineage %v: %s runs %q, want %q", c.tabs.Lineage, key, got, cmd)
+			}
+		}
+
+		if _, _, ok := km.Lookup([]Shortcut{mustShortcut(t, "ctrl+cmd+8")}, Context(0)); ok != c.tabs.Lineage {
+			t.Errorf("lineage %v: ctrl+cmd+8 bound %v", c.tabs.Lineage, ok)
+		}
+
+		if sc, ok := km.MenuShortcut("bqui.showHistory"); !ok || sc != mustShortcut(t, "cmd+y") {
+			t.Errorf("lineage %v: History's menu key %v", c.tabs.Lineage, sc)
+		}
+
+		if _, ok := km.MenuShortcut("bqui.showLineage"); ok != c.tabs.Lineage {
+			t.Errorf("lineage %v: Lineage has a menu key %v", c.tabs.Lineage, ok)
 		}
 	}
 }
