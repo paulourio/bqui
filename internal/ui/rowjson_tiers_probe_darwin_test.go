@@ -33,7 +33,16 @@ func TestRowJSONTierProbe(t *testing.T) {
 	var p *InspectorPane
 
 	onMain(t, func() {
+		colors := map[results.JSONKind]objc.ID{
+			results.JSONKey:     objc.Retain(appkit.RGB(0.2, 0.4, 0.8, 1)),
+			results.JSONString:  objc.Retain(appkit.RGB(0.1, 0.6, 0.2, 1)),
+			results.JSONNumber:  objc.Retain(appkit.RGB(0.7, 0.3, 0.1, 1)),
+			results.JSONLiteral: objc.Retain(appkit.RGB(0.5, 0.2, 0.7, 1)),
+		}
+
 		p = newInspectorPane(nil, &app.FakeBackend{})
+		p.rows.o.Colors = func() map[results.JSONKind]objc.ID { return colors }
+
 		win := appkit.NewWindow("rowjson-probe", appkit.MakeRect(0, 0, 440, 800))
 		appkit.AddFilling(objc.Msg(win, "contentView"), p.View, 0)
 		appkit.WindowResize(win, 440, 800)

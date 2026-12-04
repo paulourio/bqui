@@ -132,12 +132,16 @@ func monoTextFont() objc.ID {
 // color is the label color), scrolls to the top and clears the selection.
 func (t *TextView) SetSpans(spans []Span) {
 	objc.WithPool(func() {
-		storage := objc.Msg(t.View, "textStorage")
-		objc.Msg(storage, "setAttributedString:", attributed(spans, t.font()))
-		objc.Msg(t.View, "setSelectedRange:", objc.Range{})
+		t.replaceStorage(spans)
 		objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{})
 	})
 }
+
+// replaceEnsureMaxY caps how far from the top ReplaceSpans lays out
+// contiguously to keep an exact scroll offset (about 1,100 lines, a few
+// milliseconds); deeper offsets stay on non-contiguous layout so multi-MiB
+// rows never lay out from the top.
+const replaceEnsureMaxY = 16_384
 
 // ReplaceSpans replaces the text like SetSpans but keeps the vertical
 // scroll position, as far as the new text reaches (the same text laid
@@ -146,15 +150,37 @@ func (t *TextView) ReplaceSpans(spans []Span) {
 	clip := objc.Msg(t.Scroll, "contentView")
 	y := objc.Send[Rect](clip, "bounds").Origin.Y
 
-	objc.WithPool(func() {
-		storage := objc.Msg(t.View, "textStorage")
-		objc.Msg(storage, "setAttributedString:", attributed(spans, t.font()))
-		objc.Msg(t.View, "setSelectedRange:", objc.Range{})
-	})
+	objc.WithPool(func() { t.replaceStorage(spans) })
+
+	clipSize := objc.Send[Rect](clip, "bounds").Size
+	if y > 0 && y <= replaceEnsureMaxY {
+		// Emptying the storage clears the layout above y; without laying
+		// out up to y+clipH first, non-contiguous layout shifts the scroll
+		// origin when the next display resolves line heights.
+		lm := objc.Msg(t.View, "layoutManager")
+		tc := objc.Msg(t.View, "textContainer")
+		objc.Msg(lm, "ensureLayoutForBoundingRect:inTextContainer:", MakeRect(0, 0, clipSize.Width, y+clipSize.Height), tc)
+		_ = objc.Send[Rect](lm, "usedRectForTextContainer:", tc)
+	}
 
 	objc.Msg(t.View, "layoutSubtreeIfNeeded")
-	maxY := max(0, ViewBounds(t.View).Size.Height-objc.Send[Rect](clip, "bounds").Size.Height)
+	maxY := max(0, ViewBounds(t.View).Size.Height-clipSize.Height)
 	ScrollDocumentTo(t.Scroll, Point{Y: min(y, maxY)})
+}
+
+// replaceStorage sets spans into the text storage and clears the
+// selection. Emptying the storage first avoids NSMutableAttributedString's
+// quadratic replace when both the old and new text hold many color runs
+// (4.4 s at 100,000 colored values on an M4; under 1 ms to empty, then
+// about 35 ms to set).
+func (t *TextView) replaceStorage(spans []Span) {
+	storage := objc.Msg(t.View, "textStorage")
+	if n := objc.Send[uint64](storage, "length"); n > 0 {
+		objc.Msg(storage, "deleteCharactersInRange:", objc.Range{Length: n})
+	}
+
+	objc.Msg(storage, "setAttributedString:", attributed(spans, t.font()))
+	objc.Msg(t.View, "setSelectedRange:", objc.Range{})
 }
 
 // VisibleColumns is how many characters of the text's font fit across

@@ -101,10 +101,12 @@ func TestSpansCostProbe(t *testing.T) {
 	t.Logf("shape %s", shape)
 
 	type step struct {
-		name  string
-		plain bool
-		end   bool
-		view  string
+		name     string
+		plain    bool
+		end      bool
+		filled   bool
+		relayout bool
+		view     string
 	}
 
 	steps := []step{{name: "attributed only"}, {name: "setAttributes only"}}
@@ -123,6 +125,13 @@ func TestSpansCostProbe(t *testing.T) {
 
 				steps = append(steps, step{name: name, plain: plain, end: end, view: n})
 			}
+
+			if !plain && n == "tk1nc" {
+				steps = append(steps,
+					step{name: "tk1nc replace", filled: true, view: n},
+					step{name: "tk1nc relayout", filled: true, relayout: true, view: n},
+				)
+			}
 		}
 	}
 
@@ -130,6 +139,7 @@ func TestSpansCostProbe(t *testing.T) {
 
 	for kib := 16; kib <= maxKiB; kib *= 2 {
 		colored, runs := jsonLikeSpans(kib<<10, colors, shape)
+		prior, _ := jsonLikeSpans(kib<<10, []objc.ID{colors[1], colors[2], colors[0]}, shape)
 		plain, _ := jsonLikeSpans(kib<<10, []objc.ID{objc.Nil, objc.Nil, objc.Nil}, shape)
 
 		for _, st := range steps {
@@ -157,6 +167,10 @@ func TestSpansCostProbe(t *testing.T) {
 						v.SetSpans(nil)
 					}
 
+					if st.filled {
+						tv.SetSpans(prior)
+					}
+
 					objc.Msg(win, "displayIfNeeded")
 
 					start := time.Now()
@@ -173,7 +187,12 @@ func TestSpansCostProbe(t *testing.T) {
 						return
 					}
 
-					tv.SetSpans(spans)
+					if st.relayout {
+						tv.ReplaceSpans(spans)
+					} else {
+						tv.SetSpans(spans)
+					}
+
 					objc.Msg(win, "displayIfNeeded")
 
 					if st.end {
