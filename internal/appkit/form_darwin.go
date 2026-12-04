@@ -100,6 +100,27 @@ func Checkbox(title string, on bool, onChange func(on bool)) objc.ID {
 	return b
 }
 
+// Radio creates a radio button. Radio buttons that share a superview
+// form one group: AppKit turns the others off when one is clicked.
+// onChange, when set, runs when the user clicks it.
+func Radio(title string, on bool, onChange func()) objc.ID {
+	t := objc.NewTarget(func(objc.ID) {
+		if onChange != nil {
+			onChange()
+		}
+	})
+	b := objc.Msg(objc.Cls("NSButton"), "radioButtonWithTitle:target:action:", objc.String(title),
+		t, objc.Sel(objc.ActionSelector))
+	objc.Own(b, t) // the button keeps its target
+	FitUIFont(b)
+	SetChecked(b, on)
+
+	return b
+}
+
+// SetEnabled enables or disables a control.
+func SetEnabled(control objc.ID, on bool) { objc.Msg(control, "setEnabled:", on) }
+
 // SetChecked sets a check box's state.
 func SetChecked(b objc.ID, on bool) {
 	state := int64(0)
