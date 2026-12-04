@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"slices"
+
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/lineageview"
@@ -44,7 +46,8 @@ type LineagePane struct {
 	cteCount []int32 // CTECounts of cteScene
 	tip      string  // the canvas's tooltip
 	cteScene *lineageview.Scene
-	drawAll  bool // CopyImage: draw everything, not only the visible part
+	overview lineageview.Paint // the minimap's lists
+	drawAll  bool              // CopyImage: draw everything, not only the visible part
 }
 
 func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
@@ -278,30 +281,23 @@ func (p *LineagePane) drawOverview(geo plan.Minimap) {
 	}
 
 	frame, fill := appkit.SystemColor("separatorColor"), appkit.SystemColor("secondaryLabelColor")
-	for i := range int32(p.scene.Len()) { //nolint:gosec // G115: at most dag.MaxNodes
-		if !p.lay.Visible(i) {
-			continue
-		}
+	all := dag.Rect{W: p.lay.Width, H: p.lay.Height}
 
-		r := mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i])))
-		if p.scene.D.IsGroup(i) && !p.isCollapsed(i) {
-			appkit.StrokeRoundedRect(r, 1.5, 0.5, frame)
-		} else {
-			appkit.FillRoundedRect(r, 1.5, fill)
-		}
+	p.overview.Groups = p.lay.GroupsIn(all, p.overview.Groups[:0])
+	for _, i := range p.overview.Groups {
+		appkit.StrokeRoundedRect(mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i]))), 1.5, 0.5, frame)
+	}
+
+	p.overview.Leaves = p.lay.NodesIn(all, p.overview.Leaves[:0])
+	for _, i := range p.overview.Leaves {
+		appkit.FillRoundedRect(mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i]))), 1.5, fill)
 	}
 }
 
-// isCollapsed reports whether group i draws as one node: its members
-// are hidden.
+// isCollapsed reports whether group i draws as one node: it is not
+// among the expanded groups at its own rectangle.
 func (p *LineagePane) isCollapsed(i int32) bool {
-	for j := i + 1; j < int32(p.scene.Len()); j++ { //nolint:gosec // G115: at most dag.MaxNodes
-		if p.scene.D.Parent(j) == i {
-			return !p.lay.Visible(j)
-		}
-	}
-
-	return false
+	return !slices.Contains(p.lay.GroupsIn(p.lay.Rects[i], nil), i)
 }
 
 // --- Accessors for smoke and VM tests ---------------------------------------
