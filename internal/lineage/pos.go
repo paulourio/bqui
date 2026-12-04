@@ -3,6 +3,7 @@ package lineage
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -44,19 +45,36 @@ func resolvePositions(stmts []lsp.StatementInfo, reqs []posReq) {
 
 		end := max(0, min(int(r.off), len(text)))
 
-		for i < end {
-			c, size := utf8.DecodeRuneInString(text[i:])
-			i += size
-
-			if c == '\n' {
-				line, col = line+1, 0
-
-				continue
+		// Whole lines at once: a '\n' byte is never part of a multi-byte
+		// rune, so the rune walk below would reach each one.
+		if i < end {
+			if nl := strings.LastIndexByte(text[i:end], '\n'); nl >= 0 {
+				line += strings.Count(text[i:i+nl], "\n") + 1
+				i, col = i+nl+1, 0
 			}
-
-			col += max(1, utf16.RuneLen(c))
 		}
+
+		i, col = advance(text, i, end, col)
 
 		*r.dst = Pos{Line: i32(line + 1), Column: i32(col + 1)}
 	}
+}
+
+// advance walks text from i to end, which holds no '\n', adding each
+// rune's UTF-16 length to col (1 for an invalid byte). It returns the
+// new offset, past end when end falls inside a rune, and column.
+func advance(text string, i, end, col int) (int, int) {
+	for i < end {
+		if text[i] < utf8.RuneSelf {
+			i, col = i+1, col+1
+
+			continue
+		}
+
+		c, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+		col += max(1, utf16.RuneLen(c))
+	}
+
+	return i, col
 }
