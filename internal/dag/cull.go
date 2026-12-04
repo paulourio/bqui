@@ -123,10 +123,12 @@ func (l *Layout) RoutesIn(r Rect, dst []int32) []int32 {
 // included: a leaf or a collapsed group, else the deepest expanded group
 // (its title bar and padding belong to it), or -1 on empty canvas. Where
 // rectangles touch at p, the deeper element wins, and between elements
-// of one depth the larger index, the one drawn later. It allocates
-// nothing: a binary search finds the leaves near p along the layer axis,
-// and the groups are scanned deepest first, stopping above the depth
-// already found.
+// of one depth, leaves and groups alike, the larger node index wins. The
+// package defines no paint order: a view whose clicks must reach what it
+// shows on top paints the elements of each depth in node index order. It
+// allocates nothing: a binary search finds the leaves near p along the
+// layer axis, and the groups are scanned deepest first, stopping above
+// the depth already found.
 func (l *Layout) Hit(p Point) int32 {
 	at, best := Rect{X: p.X, Y: p.Y}, int32(-1)
 
