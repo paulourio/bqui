@@ -9,6 +9,14 @@ import (
 // MaxInspectorRunes caps a single value shown in the value inspector.
 const MaxInspectorRunes = 64 << 10
 
+// MaxTreeNodes caps the ValueNodes Tree materializes for one row; rows beyond
+// the cap end with an explicit truncation leaf so huge arrays cannot exhaust
+// memory.
+const MaxTreeNodes = 50_000
+
+// maxTreeNodes is a variable so unit tests can cross the cap cheaply.
+var maxTreeNodes = MaxTreeNodes
+
 // ValueNode is one node of a row's value tree (value inspector).
 type ValueNode struct {
 	Name     string // field name or "[i]"
@@ -20,39 +28,84 @@ type ValueNode struct {
 	Children []ValueNode
 }
 
-// Tree builds the value tree of one row.
+// Tree builds the value tree of one row, stopping at MaxTreeNodes with an
+// explicit truncation leaf when exceeded.
 func Tree(fields []Field, row []any) []ValueNode {
-	out := make([]ValueNode, 0, len(fields))
+	b := treeBuilder{limit: maxTreeNodes, left: maxTreeNodes}
+	out := make([]ValueNode, 0, min(len(fields), maxTreeNodes))
 
 	for i, f := range fields {
+		if b.left <= 0 {
+			if !b.marked {
+				b.marked = true
+				out = append(out, b.truncLeaf("…"))
+			}
+
+			break
+		}
+
 		var v any
 		if i < len(row) {
 			v = row[i]
 		}
 
-		out = append(out, fieldNode(f, f.Name, f.Name, v))
+		out = append(out, b.fieldNode(f, f.Name, f.Name, v))
+		if b.marked {
+			break
+		}
 	}
 
 	return out
 }
 
-func fieldNode(f Field, name, path string, v any) ValueNode {
-	if !f.Repeated {
-		return elemNode(f, name, path, v)
+type treeBuilder struct {
+	limit  int
+	left   int
+	marked bool
+}
+
+func (b *treeBuilder) truncLeaf(path string) ValueNode {
+	return ValueNode{
+		Name:    "…",
+		Path:    path,
+		Display: "truncated at " + strconv.Itoa(b.limit) + " nodes; export the result for all of it",
 	}
+}
+
+func (b *treeBuilder) fieldNode(f Field, name, path string, v any) ValueNode {
+	if !f.Repeated {
+		return b.elemNode(f, name, path, v)
+	}
+
+	b.left--
 
 	items, _ := v.([]any)
 	n := ValueNode{Name: name, Path: path, Type: "ARRAY<" + typeName(f) + ">", Display: plural(len(items), "item")}
 
 	for i, it := range items {
+		if b.left <= 0 {
+			if !b.marked {
+				b.marked = true
+				n.Children = append(n.Children, b.truncLeaf(path+"[…]"))
+			}
+
+			break
+		}
+
 		idx := "[" + strconv.Itoa(i) + "]"
-		n.Children = append(n.Children, elemNode(f, idx, path+idx, it))
+		n.Children = append(n.Children, b.elemNode(f, idx, path+idx, it))
+
+		if b.marked {
+			break
+		}
 	}
 
 	return n
 }
 
-func elemNode(f Field, name, path string, v any) ValueNode {
+func (b *treeBuilder) elemNode(f Field, name, path string, v any) ValueNode {
+	b.left--
+
 	n := ValueNode{Name: name, Path: path, Type: typeName(f)}
 
 	if v == nil {
@@ -66,12 +119,25 @@ func elemNode(f Field, name, path string, v any) ValueNode {
 		n.Display = plural(len(f.Fields), "field")
 
 		for i, c := range f.Fields {
+			if b.left <= 0 {
+				if !b.marked {
+					b.marked = true
+					n.Children = append(n.Children, b.truncLeaf(path+".…"))
+				}
+
+				break
+			}
+
 			var cv any
 			if i < len(s) {
 				cv = s[i]
 			}
 
-			n.Children = append(n.Children, fieldNode(c, c.Name, path+"."+c.Name, cv))
+			n.Children = append(n.Children, b.fieldNode(c, c.Name, path+"."+c.Name, cv))
+
+			if b.marked {
+				break
+			}
 		}
 
 		return n
