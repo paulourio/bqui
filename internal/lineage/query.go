@@ -611,7 +611,7 @@ func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc 
 
 			if s, isStr := c.(*googlesql.ASTStringLiteral); isStr && w.lit < MaxDynamicDepth {
 				if v, err := s.StringValue(); err == nil {
-					sql, src, srcStart, ok = v, w.text(s), start(s), true
+					sql, src, srcStart, ok = v, w.text(s), w.offset(s), true
 
 					return
 				}

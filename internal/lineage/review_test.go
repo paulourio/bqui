@@ -258,7 +258,9 @@ func TestReviewElseLanePosition(t *testing.T) {
 	}
 }
 
-// M6: a build parses nothing past the statement where a bound stops it.
+// M6: a build reaches nothing past the statement where a bound stops it
+// (it parses at most one batch past it): its parse count and memo hold
+// the statements up to the cut.
 func TestReviewParseStopsAtCut(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(workload.Big()), "\n")
 
