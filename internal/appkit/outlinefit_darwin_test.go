@@ -84,3 +84,46 @@ func TestOutlineContentWidthsRowBound(t *testing.T) {
 		}
 	})
 }
+
+type colCountingSrc struct {
+	manyRowsSrc
+	calls map[string]int
+}
+
+func (s *colCountingSrc) CellText(_ uint64, col string) CellText {
+	s.calls[col]++
+
+	return CellText{Text: strings.Repeat("Z", 80)}
+}
+
+func TestOutlineContentWidthsSkipColumn(t *testing.T) {
+	onMain(t, func() {
+		src := &colCountingSrc{calls: make(map[string]int)}
+		src.n = 10
+		o := NewOutline(src, OutlineOptions{
+			Columns: []Column{
+				{ID: "key", Title: "Key"},
+				{ID: "val", Title: "Value"},
+			},
+		})
+		o.Reload(0)
+
+		w := o.ContentWidths("val")
+		if _, ok := w["val"]; !ok {
+			t.Fatal("skipped column missing from ContentWidths map")
+		}
+
+		if src.calls["val"] != 0 {
+			t.Errorf("CellText called %d times for skipped column val, want 0", src.calls["val"])
+		}
+
+		full := o.ContentWidths()
+		if src.calls["val"] != 10 {
+			t.Errorf("CellText called %d times for unskipped val, want 10", src.calls["val"])
+		}
+
+		if full["val"] <= w["val"] {
+			t.Errorf("unskipped val width %.0f not wider than header-only skipped width %.0f", full["val"], w["val"])
+		}
+	})
+}
