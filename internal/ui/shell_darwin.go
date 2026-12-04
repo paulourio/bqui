@@ -776,7 +776,7 @@ const (
 
 // bottomTabLabels names the bottom tabs, in TabResults..TabHistory order.
 // A narrow pane switches to the compact labels in fitBottomTabs.
-var bottomTabLabels = []string{"Results", "JSON", "Chart", "Execution details", "Execution graph", "Job info", "History"}
+var bottomTabLabels = []string{"Results", "JSON", "Chart", "Exec Details", "Exec Graph", "Job info", "History"}
 
 // bottomPane stacks the bottom tabs' panes under a segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
