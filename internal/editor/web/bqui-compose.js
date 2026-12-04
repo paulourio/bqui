@@ -84,6 +84,7 @@
         getPosition: function () { return null; },
       };
       ed.addOverlayWidget(b.widget);
+      setAnchor(b, b.line);
       var zone = el('div');
       ed.changeViewZones(function (acc) {
         b.zone = {
@@ -104,7 +105,65 @@
       if (b.layoutSub) { b.layoutSub.dispose(); b.layoutSub = null; }
       ed.removeOverlayWidget(b.widget);
       ed.changeViewZones(function (acc) { acc.removeZone(b.zoneId); });
+      b.line = anchorLine(b);
+      ed.deltaDecorations([b.anchor], []);
+      b.anchor = null;
       b.node = null;
+    }
+
+    // The box's line is tracked by a decoration, as Monaco moves the zone
+    // with edits but re-reads afterLineNumber on every layoutZone: without
+    // it, a box whose height changes after lines were added above it
+    // would jump back to its old line number.
+    function setAnchor(b, line) {
+      var model = ed.getModel();
+      line = Math.max(1, Math.min(line, model.getLineCount()));
+      b.line = line;
+      b.anchor = ed.deltaDecorations(b.anchor ? [b.anchor] : [], [{
+        range: new monaco.Range(line, 1, line, model.getLineMaxColumn(line)),
+        options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+      }])[0];
+    }
+
+    function anchorLine(b) {
+      var r = b.anchor && ed.getModel().getDecorationRange(b.anchor);
+      return r ? r.endLineNumber : b.line;
+    }
+
+    // boxTop is the box's offset from the top of the text, in pixels:
+    // the bottom of its line plus the zones placed before it there (the
+    // removed lines of a change on that line).
+    function boxTop(b) {
+      var top = ed.getBottomForLineNumber(anchorLine(b));
+      var ws = ed.getWhitespaces();
+      var mine = null;
+      for (var i = 0; i < ws.length; i++) if (ws[i].id === b.zoneId) { mine = ws[i]; break; }
+      for (var j = 0; mine && j < ws.length && ws[j] !== mine; j++) {
+        if (ws[j].afterLineNumber === mine.afterLineNumber) top += ws[j].height;
+      }
+      return top;
+    }
+
+    // reveal scrolls a box that arrived with a result out of view back
+    // into it: the box and its changes in the middle when both fit, else
+    // the box alone. A box already in view stays where it is.
+    function reveal(b) {
+      if (!b.node || !b.zone) return;
+      var top = boxTop(b), bottom = top + b.zone.heightInPx;
+      var lo = top, hi = bottom;
+      if (b.review && b.review.entries.length) {
+        var model = ed.getModel();
+        b.review.entries.forEach(function (en) {
+          var r = model.getDecorationRange(en.deco);
+          if (!r) return;
+          lo = Math.min(lo, ed.getTopForLineNumber(r.startLineNumber, true));
+          hi = Math.max(hi, ed.getBottomForLineNumber(r.endLineNumber));
+        });
+      }
+      var h = ed.getLayoutInfo().height, st = ed.getScrollTop();
+      if (hi - lo > h) { lo = top; hi = bottom; }
+      if (lo >= st && hi <= st + h) return;
+      ed.setScrollTop(Math.max(0, hi - lo > h ? lo : (lo + hi - h) / 2));
     }
 
     function place(b) {
@@ -113,11 +172,14 @@
       b.node.style.width = Math.max(240, li.contentWidth - li.verticalScrollbarWidth - 24) + 'px';
     }
 
-    // fit makes the zone as tall as the box.
+    // fit makes the zone as tall as the box, after the anchor's line.
     function fit(b) {
       var h = b.node.offsetHeight + 8;
-      if (b.zone && Math.abs(h - b.zone.heightInPx) > 1) {
+      var line = anchorLine(b);
+      if (b.zone && (Math.abs(h - b.zone.heightInPx) > 1 || line !== b.zone.afterLineNumber)) {
         b.zone.heightInPx = h;
+        b.zone.afterLineNumber = line;
+        b.line = line;
         ed.changeViewZones(function (acc) { acc.layoutZone(b.zoneId); });
       }
     }
@@ -619,7 +681,29 @@
     // text in green, the removed lines above it in red.
     function apply(b, changes) { timed('apply', function () { applyChanges(b, changes); }); }
 
+    function addedLines(text) {
+      return (text.match(/\n/g) || []).length + (text && !text.endsWith('\n') ? 1 : 0);
+    }
+
+    // boxLineAfter is the box's line once Go's changes (in order, lines
+    // 0-based) are made: a change above it shifts it, and a change on its
+    // line, or inserted right below it, takes it under its last line, so
+    // the box sits below the change it reviews.
+    function boxLineAfter(line, changes) {
+      var delta = 0;
+      for (var i = 0; i < changes.length; i++) {
+        var ch = changes[i], added = addedLines(ch.text || '');
+        var first = ch.line + 1, last = ch.line + ch.oldLines;
+        if ((first <= line && line <= last) || (ch.oldLines === 0 && first === line + 1)) {
+          return Math.max(1, ch.line + delta + added);
+        }
+        if (last < line) delta += added - ch.oldLines;
+      }
+      return line + delta;
+    }
+
     function applyChanges(b, changes) {
+      var lineBefore = anchorLine(b);
       var model = ed.getModel();
       var edits = changes.map(function (ch) {
         return { range: lineRange(model, ch.line, ch.oldLines), text: ch.text, forceMoveMarkers: true };
@@ -636,7 +720,7 @@
         var startLine = ch.line + delta;
         var startOff = model.getOffsetAt(lineRange(model, startLine, 0).getStartPosition());
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
-        var added = (ch.text.match(/\n/g) || []).length + (ch.text && !ch.text.endsWith('\n') ? 1 : 0);
+        var added = addedLines(ch.text);
         delta += added - ch.oldLines;
         entries.push({ old: ch.old, range: range, startLine: startLine });
       });
@@ -673,8 +757,8 @@
         });
       });
 
-      b.review = { entries: entries };
-      if (entries.length) ed.revealRangeInCenterIfOutsideViewport(entries[0].range);
+      setAnchor(b, boxLineAfter(lineBefore, changes));
+      b.review = { entries: entries, lineBefore: lineBefore, lineAfter: b.line };
     }
 
     function clearMarks(b, entries) {
@@ -702,6 +786,7 @@
       }
       applying = false;
       clearMarks(b, b.review.entries);
+      if (b.node && anchorLine(b) === b.review.lineAfter) setAnchor(b, b.review.lineBefore);
       b.review = null;
       send({ op: 'done', id: b.id });
     }
@@ -838,6 +923,7 @@
           break;
       }
       render(b);
+      if (m.op === 'review' || m.op === 'answer') reveal(b);
       if (m.op !== 'state' || m.phase === 'stopped') focus(b);
     }
 
@@ -906,7 +992,11 @@
         retries: b.retries || 0, tables: tableRefs(b), placeholder: b.input ? b.input.placeholder : '',
         models: b.agent && b.agent.models ? b.agent.models.length : 0, modelId: b.agent ? b.agent.modelId || '' : '',
         switching: b.switching || '', warning: b.warning || '',
-        text: ed.getModel().getValue(),
+        text: ed.getModel().getValue(), line: b.node ? anchorLine(b) : b.line,
+        // The box against the editor's viewport, by Monaco's layout and by
+        // the DOM (the box is an overlay placed from its zone).
+        boxTop: b.node ? boxTop(b) - ed.getScrollTop() : 0, viewHeight: ed.getLayoutInfo().height,
+        domTop: b.node ? b.node.getBoundingClientRect().top - ed.getDomNode().getBoundingClientRect().top : 0,
       };
     }
 
