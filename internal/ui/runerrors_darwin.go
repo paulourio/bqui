@@ -141,19 +141,29 @@ func (s *Shell) runFocus() objc.ID {
 
 // focusAfterRun shows the run in the bottom tab it belongs in and gives
 // the keyboard focus back to kept (runFocus before the run was shown).
-// The Results, JSON and Chart tabs stay; any other tab gives way to
-// Results. When kept is Nil the focus goes to the Results grid, on its
-// tab. A new run hides the Results and JSON grids until rows arrive, and
-// AppKit then moves the focus they held to the next key view, so kept is
-// given it again even when it was there before. A hidden grid keeps the
-// focus and shows the rows when they come.
+// The Results, JSON and Chart tabs stay regardless of kept; any other tab
+// gives way to Results. When kept is Nil the focus goes to the Results or
+// JSON grid on those tabs, and stays unchanged on Chart (its canvas does
+// not accept first responder). A new run hides the Results and JSON grids
+// until rows arrive, and AppKit then moves the focus they held to the next
+// key view, so kept is given it again even when it was there before. A
+// hidden grid keeps the focus and shows the rows when they come.
 func (s *Shell) focusAfterRun(kept objc.ID) {
-	if tab := s.SelectedTab(); kept == objc.Nil || (tab != TabResults && tab != TabJSON && tab != TabChart) {
+	tab := s.SelectedTab()
+	if tab != TabResults && tab != TabJSON && tab != TabChart {
 		s.SelectTab(TabResults)
+		tab = TabResults
 	}
 
 	if kept == objc.Nil {
-		kept = s.Results.Table.View
+		switch tab {
+		case TabResults:
+			kept = s.Results.Table.View
+		case TabJSON:
+			kept = s.JSON.Table.View
+		case TabChart:
+			return
+		}
 	}
 
 	if objc.Msg(s.Window, "firstResponder") != kept {

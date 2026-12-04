@@ -11,10 +11,10 @@ import (
 )
 
 // TestFocusAfterRun: a run keeps focus in the editor, or in the Results,
-// JSON or Chart tab when it is there, and otherwise moves it to the
-// Results grid, on the Results tab. The Results, JSON and Chart tabs stay
-// shown; another tab, Lineage included, gives way to Results. The focus
-// holds while the grid is hidden for the run and after its rows arrive.
+// JSON or Chart tab when it is there. The Results, JSON and Chart tabs stay
+// shown regardless of kept focus; another tab, Lineage included, gives way to
+// Results. When kept is nil, Results and JSON focus their grids while Chart
+// leaves firstResponder unchanged (its canvas does not accept first responder).
 func TestFocusAfterRun(t *testing.T) {
 	s, a, _ := newPanesShell(t, &app.FakeBackend{})
 	openOnMain(t, s, a)
@@ -42,7 +42,8 @@ func TestFocusAfterRun(t *testing.T) {
 		{"results", TabResults, func() objc.ID { return s.Results.Table.View }, TabResults, func() objc.ID { return s.Results.Table.View }},
 		{"json", TabJSON, func() objc.ID { return s.JSON.Table.View }, TabJSON, func() objc.ID { return s.JSON.Table.View }},
 		{"history", TabHistory, func() objc.ID { return s.History.Table.View }, TabResults, func() objc.ID { return s.Results.Table.View }},
-		{"explorer", TabJSON, func() objc.ID { return s.Explorer.Outline.View }, TabResults, func() objc.ID { return s.Results.Table.View }},
+		{"explorer on json", TabJSON, func() objc.ID { return s.Explorer.Outline.View }, TabJSON, func() objc.ID { return s.JSON.Table.View }},
+		{"explorer on chart", TabChart, func() objc.ID { return s.Explorer.Outline.View }, TabChart, func() objc.ID { return s.Explorer.Outline.View }},
 	}
 
 	for _, c := range cases {
