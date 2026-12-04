@@ -1,11 +1,199 @@
 package results
 
 import (
+	"cmp"
 	"math/bits"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 )
+
+// MaxDecimalBytes caps the decimal text ParseDecimal accepts (BIGNUMERIC's
+// longest plain decimal is 79 bytes; anything longer is refused).
+const MaxDecimalBytes = 100
+
+// Decimal is an exact, pointer-free normalized base-10^19 decimal value for
+// sorting NUMERIC and BIGNUMERIC columns without big.Rat allocations.
+// Six uint64 words hold 114 significant decimal digits (> MaxDecimalBytes),
+// left-aligned from the most-significant non-zero digit so two same-sign
+// values order lexicographically by (exp, w[0], ..., w[5]).
+type Decimal struct {
+	w    [6]uint64
+	exp  int16
+	sign int8
+}
+
+var pow10Table = [20]uint64{
+	1,
+	10,
+	100,
+	1_000,
+	10_000,
+	100_000,
+	1_000_000,
+	10_000_000,
+	100_000_000,
+	1_000_000_000,
+	10_000_000_000,
+	100_000_000_000,
+	1_000_000_000_000,
+	10_000_000_000_000,
+	100_000_000_000_000,
+	1_000_000_000_000_000,
+	10_000_000_000_000_000,
+	100_000_000_000_000_000,
+	1_000_000_000_000_000_000,
+	10_000_000_000_000_000_000,
+}
+
+// ParseDecimal parses plain decimal text (optional sign, digits, optional
+// decimal point, at most MaxDecimalBytes bytes) into a normalized Decimal with
+// zero heap allocations. Scientific notation and strings over MaxDecimalBytes
+// return false.
+func ParseDecimal(s string) (Decimal, bool) {
+	if len(s) == 0 || len(s) > MaxDecimalBytes {
+		return Decimal{}, false
+	}
+
+	s, neg := cutDecimalSign(s)
+	if len(s) == 0 {
+		return Decimal{}, false
+	}
+
+	var p decParser
+	if !p.scan(s) {
+		return Decimal{}, false
+	}
+
+	return p.finish(neg), true
+}
+
+func cutDecimalSign(s string) (string, bool) {
+	switch s[0] {
+	case '-':
+		return s[1:], true
+	case '+':
+		return s[1:], false
+	default:
+		return s, false
+	}
+}
+
+type decParser struct {
+	d                 Decimal
+	seenDot           bool
+	seenDigit         bool
+	started           bool
+	intDigsAfterStart int16
+	fracLeadingZeros  int16
+	word              int
+	posInWord         int
+	acc               uint64
+}
+
+func (p *decParser) scan(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if c == '.' {
+			if p.seenDot {
+				return false
+			}
+
+			p.seenDot = true
+
+			continue
+		}
+
+		if c < '0' || c > '9' {
+			return false
+		}
+
+		p.pushDigit(uint64(c - '0'))
+	}
+
+	return p.seenDigit
+}
+
+func (p *decParser) pushDigit(dig uint64) {
+	p.seenDigit = true
+
+	if !p.started {
+		if dig == 0 {
+			if p.seenDot {
+				p.fracLeadingZeros++
+			}
+
+			return
+		}
+
+		p.started = true
+		if !p.seenDot {
+			p.intDigsAfterStart = 1
+		} else {
+			p.d.exp = -(p.fracLeadingZeros + 1)
+		}
+	} else if !p.seenDot {
+		p.intDigsAfterStart++
+	}
+
+	p.acc = p.acc*10 + dig
+	p.posInWord++
+
+	if p.posInWord == chunkDigs {
+		p.d.w[p.word] = p.acc
+		p.word++
+		p.acc = 0
+		p.posInWord = 0
+	}
+}
+
+func (p *decParser) finish(neg bool) Decimal {
+	if !p.started {
+		return Decimal{}
+	}
+
+	if p.posInWord > 0 {
+		p.d.w[p.word] = p.acc * pow10Table[chunkDigs-p.posInWord]
+	}
+
+	if p.intDigsAfterStart > 0 {
+		p.d.exp = p.intDigsAfterStart - 1
+	}
+
+	if neg {
+		p.d.sign = -1
+	} else {
+		p.d.sign = 1
+	}
+
+	return p.d
+}
+
+// Compare orders d against other numerically (-1, 0, +1).
+func (d Decimal) Compare(other Decimal) int {
+	if d.sign != other.sign {
+		return cmp.Compare(d.sign, other.sign)
+	}
+
+	if d.sign == 0 {
+		return 0
+	}
+
+	c := cmp.Compare(d.exp, other.exp)
+	if c == 0 {
+		for i := range d.w {
+			if c = cmp.Compare(d.w[i], other.w[i]); c != 0 {
+				break
+			}
+		}
+	}
+
+	if d.sign < 0 {
+		return -c
+	}
+
+	return c
+}
 
 // Decimal formatting without big.Int: the result is byte-identical to
 // trimDecimal(n.ToString(scale)), with one string allocation. Values the
