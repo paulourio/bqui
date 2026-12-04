@@ -338,6 +338,63 @@ func TestCopyRowMaxCopyBytes(t *testing.T) {
 	}
 }
 
+// TestCopyRowValuesStreaming verifies P2-16: CopyRowValues matches
+// results.ValuesText on complex nested rows (empty arrays, empty structs,
+// nulls, bytes) and aborts early on oversized rows without materializing a
+// full tree or base64-encoding an oversized []byte value.
+func TestCopyRowValuesStreaming(t *testing.T) {
+	fields := []results.Field{
+		{Name: "id", Type: results.TypeInt64},
+		{Name: "empty_arr", Type: results.TypeString, Repeated: true},
+		{Name: "empty_struct", Type: results.TypeStruct},
+		{Name: "nil_struct", Type: results.TypeStruct, Fields: []results.Field{{Name: "a", Type: results.TypeString}}},
+		{Name: "raw", Type: results.TypeBytes},
+		{Name: "items", Type: results.TypeStruct, Repeated: true, Fields: []results.Field{
+			{Name: "k", Type: results.TypeString},
+			{Name: "v", Type: results.TypeInt64},
+		}},
+	}
+	row := []any{
+		int64(9),
+		[]any{},
+		[]any{},
+		nil,
+		[]byte("hi"),
+		[]any{[]any{"x", int64(1)}, []any{"y", nil}},
+	}
+
+	want, cut := results.ValuesText(results.Tree(fields, row), MaxCopyBytes)
+	if cut {
+		t.Fatal("control row unexpectedly cut")
+	}
+
+	got, msg := CopyRow(CopyRowValues, fields, row, testCols)
+	if got != want || msg != "" {
+		t.Fatalf("CopyRowValues mismatch:\ngot:  %q\nwant: %q\nmsg:  %q", got, want, msg)
+	}
+
+	// Oversized []byte value aborts immediately without base64 encoding.
+	bigFields := []results.Field{{Name: "b", Type: results.TypeBytes}}
+	bigRow := []any{make([]byte, MaxCopyBytes)}
+
+	text, msg := CopyRow(CopyRowValues, bigFields, bigRow, testCols)
+	if text != "" || !strings.Contains(msg, MaxCopyLabel) || !strings.Contains(msg, "Export") {
+		t.Fatalf("oversized bytes: text=%q msg=%q", text, msg)
+	}
+
+	// Huge array aborts as soon as limit is exceeded.
+	arrFields := []results.Field{{Name: "n", Type: results.TypeInt64, Repeated: true}}
+	bigArr := make([]any, 100_000)
+	for i := range bigArr {
+		bigArr[i] = int64(i)
+	}
+
+	text, msg = copyRow(CopyRowValues, arrFields, []any{bigArr}, testCols, 256, "256 B")
+	if text != "" || !strings.Contains(msg, "256 B") || !strings.Contains(msg, "Export") {
+		t.Fatalf("oversized array: text=%q msg=%q", text, msg)
+	}
+}
+
 func TestWrapWords(t *testing.T) {
 	for _, c := range []struct {
 		in    string
