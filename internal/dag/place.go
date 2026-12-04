@@ -343,7 +343,8 @@ func (p *placer) absolute() {
 // draws, the level that holds the edge is shown and expanded, so its
 // members have layers.
 func (p *placer) routes() {
-	at := make(map[uint64]int32)
+	at := make(map[uint64]int32, len(p.g.from))
+	p.out.Routes = make([]Route, 0, len(p.g.from))
 
 	for e := range p.g.from {
 		u, v := p.rep[p.g.from[e]], p.rep[p.g.to[e]]
