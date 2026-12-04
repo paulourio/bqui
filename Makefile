@@ -49,12 +49,15 @@ all: test build-darwin-arm64 build-darwin-amd64
 test: puregomod
 	go test $(PUREGO) ./...
 
-vet:
-	go vet ./...
-	GOOS=darwin GOARCH=arm64 go vet ./...
-	GOOS=darwin GOARCH=amd64 go vet ./...
+vet: puregomod
+	go vet $(PUREGO) ./...
+	GOOS=darwin GOARCH=arm64 go vet $(PUREGO) ./...
+	GOOS=darwin GOARCH=amd64 go vet $(PUREGO) ./...
 
-lint:
+# golangci-lint invokes go/packages in a mode that rejects GOFLAGS=-modfile
+# ("build flag -modfile only valid when using modules"), so it lints against
+# go.mod while depending on puregomod to keep dist/puregomod fresh alongside vet.
+lint: puregomod
 	golangci-lint run ./...
 	GOOS=darwin GOARCH=arm64 golangci-lint run ./...
 	GOOS=darwin GOARCH=amd64 golangci-lint run ./...
@@ -151,6 +154,26 @@ VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
 VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
 	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
 
+# Per-slot artifact directories when VM_SLOTS lists multiple hosts so parallel
+# slot runs in one checkout never overwrite each other's fetched reports.
+VM_SLOT_TAG    := $(shell printf '%s' '$(VM_HOST)' | tr -c 'A-Za-z0-9._-' _)
+VM_SMOKE_OUT   ?= $(DIST)/smoke-vm$(if $(filter-out 1,$(words $(VM_SLOTS))),-$(VM_SLOT_TAG))
+VM_RESTORE_OUT ?= $(DIST)/restore-vm$(if $(filter-out 1,$(words $(VM_SLOTS))),-$(VM_SLOT_TAG))
+$(call check_rel,$(VM_SMOKE_OUT),VM_SMOKE_OUT)
+$(call check_rel,$(VM_RESTORE_OUT),VM_RESTORE_OUT)
+
+# Remote macOS hosts lack GNU timeout; guard open -W with a shell watchdog
+# that kills only this VM_DIR's bqui instance if it exceeds $(1) seconds.
+VM_OPEN_TIMEOUT    ?= 900
+VM_PROFILE_TIMEOUT ?= 1800
+VM_OPEN_RUN = rm -f -- "$(VM_DIR)/.timedout"; $(2) & open_pid=$$!; \
+	( trap "kill \$$sp 2>/dev/null; exit 0" TERM INT; sleep $(1) & sp=$$!; wait $$sp || exit 0; \
+		touch "$(VM_DIR)/.timedout"; echo "FAIL: remote open -W timed out after $(1)s" >&2; \
+		pkill -f "/$(VM_DIR)/bqui.app/Contents/MacOS/bqui" 2>/dev/null || true; \
+		kill $$open_pid 2>/dev/null || true ) & wd_pid=$$!; \
+	wait $$open_pid; open_rc=$$?; kill $$wd_pid 2>/dev/null || true; wait $$wd_pid 2>/dev/null || true; \
+	if [ -f "$(VM_DIR)/.timedout" ]; then open_rc=1; fi
+
 # The app's exit status never reaches us (open -W returns 0), so the
 # fetched report decides. Artifacts are fetched even when a check fails.
 # VM_SMOKE_ENV sets environment variables for the smoke run, for example
@@ -159,16 +182,16 @@ VM_SMOKE_ENV ?=
 
 vm-smoke-locked:
 	$(VM_COPY)
-	rm -rf -- '$(DIST)/smoke-vm'
+	rm -rf -- '$(VM_SMOKE_OUT)'
 	$(SSH) 'rm -rf -- "$(VM_DIR)/smoke" && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
-		open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
-		$(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
-		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke; rc=$$?; \
+		$(call VM_OPEN_RUN,$(VM_OPEN_TIMEOUT),open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
+			$(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
+			$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke); rc=$$open_rc; \
 		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
 		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'; rc=$$?; \
-	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(DIST)/smoke-vm || rc=1; \
-	cat $(DIST)/smoke-vm/report.json; \
-	jq -e '.failed == 0' $(DIST)/smoke-vm/report.json > /dev/null || { echo "FAIL: failed smoke checks or no report in $(DIST)/smoke-vm/report.json"; rc=1; }; \
+	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/smoke $(VM_SMOKE_OUT) || rc=1; \
+	cat $(VM_SMOKE_OUT)/report.json; \
+	jq -e '.failed == 0' $(VM_SMOKE_OUT)/report.json > /dev/null || { echo "FAIL: failed smoke checks or no report in $(VM_SMOKE_OUT)/report.json"; rc=1; }; \
 	exit $$rc
 
 # Relaunch test: set up a layout and quit (save), relaunch on that state
@@ -179,20 +202,21 @@ vm-restore: bundle-$(VM_ARCH)
 
 vm-restore-locked:
 	$(VM_COPY)
-	rm -rf -- '$(DIST)/restore-vm'
+	rm -rf -- '$(VM_RESTORE_OUT)'
 	$(SSH) 'rm -rf -- "$(VM_DIR)/restore" && mkdir -p $(VM_DIR)/restore && : > $(VM_DIR)/restore.log; rc=0; \
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe migrate; do echo "== $$p"; \
-			open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
-				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p || rc=1; \
+			$(call VM_OPEN_RUN,$(VM_OPEN_TIMEOUT),open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
+				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p); \
+			if [ $$open_rc -ne 0 ]; then rc=1; fi; \
 			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
 			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \
 		done; $(call VM_TABLE_LOG,$(VM_DIR)/restore.log); \
 		grep -i "error\|panic" $(VM_DIR)/restore.log | tail -20; \
 		$(call VM_TABLE_CHECK,$(VM_DIR)/restore.log); exit $$rc'; rc=$$?; \
-	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(DIST)/restore-vm || rc=1; \
-	jq -c '.checks[] | {name, ok, detail}' $(DIST)/restore-vm/report-restore-*.json; \
-	for p in save check safe migrate; do f=$(DIST)/restore-vm/report-restore-$$p.json; \
+	scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/restore $(VM_RESTORE_OUT) || rc=1; \
+	jq -c '.checks[] | {name, ok, detail}' $(VM_RESTORE_OUT)/report-restore-*.json; \
+	for p in save check safe migrate; do f=$(VM_RESTORE_OUT)/report-restore-$$p.json; \
 		jq -e '.failed == 0 and all(.checks[]; .ok)' $$f > /dev/null || { echo "FAIL: failed restore checks or no report in $$f"; rc=1; }; \
 	done; exit $$rc
 
@@ -214,19 +238,20 @@ vm-restore-locked:
 PROFILE_ONLY ?=
 PROFILE_CORPUS ?=
 VM_PROFILE_ENV ?=
-vm-profile: vm-deploy
-	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
-	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-profile-locked
+vm-profile: bundle-$(VM_ARCH)
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
+	$(VM_COPY)
 	@# A corpus from the Go module cache arrives read-only.
 	$(SSH) 'if [ -d "$(VM_DIR)/corpus" ]; then chmod -R u+w -- "$(VM_DIR)/corpus"; fi; rm -rf -- "$(VM_DIR)/corpus"'
 	$(if $(PROFILE_CORPUS),scp -q -P $(VM_PORT) -r '$(PROFILE_CORPUS)' $(VM_HOST):$(VM_DIR)/corpus)
-	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
-		--env BQUI_PROF_CORPUS=$(if $(PROFILE_CORPUS),$$HOME/$(VM_DIR)/corpus) \
-		$(foreach e,$(VM_PROFILE_ENV),--env $(e)) \
-		--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
-		$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile; rc=$$?; \
+	$(SSH) 'rm -rf -- "$(VM_DIR)/profile" && : > $(VM_DIR)/profile.log && \
+		$(call VM_OPEN_RUN,$(VM_PROFILE_TIMEOUT),open -W -n --env BQUI_PROF_ONLY=$(PROFILE_ONLY) \
+			--env BQUI_PROF_CORPUS=$(if $(PROFILE_CORPUS),$$HOME/$(VM_DIR)/corpus) \
+			$(foreach e,$(VM_PROFILE_ENV),--env $(e)) \
+			--stdout $$HOME/$(VM_DIR)/profile.log --stderr $$HOME/$(VM_DIR)/profile.log \
+			$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/profile --profile); rc=$$open_rc; \
 		grep -E "^profile " $(VM_DIR)/profile.log; exit $$rc'
 	rm -rf -- '$(DIST)/profile-vm' && scp -q -P $(VM_PORT) -r $(VM_HOST):$(VM_DIR)/profile $(DIST)/profile-vm
 	cp $(DIST)/darwin-$(VM_ARCH)/bqui $(DIST)/profile-vm/bqui.bin
@@ -264,13 +289,13 @@ vm-test-locked:
 		exit $$rc'
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording
-# permission for /usr/libexec/sshd-keygen-wrapper on the test Mac (one-time, GUI).
+# permission for /usr/libexec/sshd-session on the test Mac (one-time, GUI).
 # Runs the smoke flow (fixture data) and captures the state it leaves behind.
-vm-screen: vm-deploy
-	@flock -n $(VM_LOCK) true || echo "waiting for another worktree's VM run ($(VM_LOCK))"
-	flock $(VM_LOCK) $(MAKE) --no-print-directory vm-screen-locked
+vm-screen: bundle-$(VM_ARCH)
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-screen-locked
 
 vm-screen-locked:
+	$(VM_COPY)
 	$(SSH) 'pkill -x bqui; rm -f -- "$(VM_DIR)/shot/report.json"; \
 		: > $(VM_DIR)/shot.log; \
 		open -n --stdout $$HOME/$(VM_DIR)/shot.log --stderr $$HOME/$(VM_DIR)/shot.log \
