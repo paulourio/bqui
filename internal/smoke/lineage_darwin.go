@@ -42,7 +42,11 @@ type lineageResult struct {
 	ExpandedOK  bool
 	Applies     int
 	TabOnScreen bool
-	Err         string
+	// Clicks on daily and on the ELSE lane's title: where the editor went
+	// and where it should have.
+	DailyGoTo, DailyWant [2]int
+	ElseGoTo, ElseWant   [2]int
+	Err                  string
 }
 
 // lineageWaitTitle waits until the tab's scene holds title.
@@ -113,6 +117,7 @@ func lineageFlow(s *ui.Shell, _ string) lineageResult {
 
 	onMain(func() { lineageRead(s, &r) })
 	lineageExpand(s, &r)
+	onMain(func() { lineageClicks(s, &r) })
 
 	return r
 }
@@ -174,6 +179,47 @@ func lineageExpand(s *ui.Shell, r *lineageResult) {
 	})
 }
 
+// textPos is the 1-based line and column of the first word after
+// prefix in text (ASCII, so UTF-16 columns are byte columns).
+func textPos(text, prefix string) [2]int {
+	i := strings.Index(text, prefix)
+	if i < 0 {
+		return [2]int{}
+	}
+
+	i += len(prefix)
+	line := strings.Count(text[:i], "\n") + 1
+	col := i - strings.LastIndex(text[:i], "\n")
+
+	return [2]int{line, col}
+}
+
+// lineageClicks clicks daily and the ELSE lane's title bar and records
+// where the editor went.
+func lineageClicks(s *ui.Shell, r *lineageResult) {
+	p := s.Lineage()
+	sc, lay := p.Scene(), p.Layout()
+
+	if sc == nil || lay == nil {
+		return
+	}
+
+	// The ELSE keyword starts the line after the first lane's statement.
+	r.DailyWant, r.ElseWant = textPos(lineageScript, "WITH "), textPos(lineageScript, "prod.events;\n")
+
+	if i := sceneElem(sc, "daily"); i >= 0 {
+		rect := lay.Rects[i]
+		p.Click(dag.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2}, 1)
+		r.DailyGoTo[0], r.DailyGoTo[1] = s.Editor.LastGoTo()
+	}
+
+	if i := sceneElem(sc, "ELSE"); i >= 0 {
+		rect := lay.Rects[i]
+		p.Click(dag.Point{X: rect.X + rect.W - 4, Y: rect.Y + 4}, 1)
+		r.ElseGoTo[0], r.ElseGoTo[1] = s.Editor.LastGoTo()
+	}
+}
+
 func lineageChecks(rep *Report, r lineageResult) {
 	rep.check("lineage-tab-order",
 		slices.Equal(r.Labels, []string{"Results", "JSON", "Chart", "Lineage", "Exec Details", "Exec Graph", "Job info", "History"}) && r.TabOnScreen,
@@ -186,4 +232,6 @@ func lineageChecks(rep *Report, r lineageResult) {
 		"missing %q of %q; dynamic badge %v; banners %q; %d applies %s", missing, r.Titles, r.Dynamic, r.Banners, r.Applies, r.Err)
 	rep.check("lineage-expand", r.ExpandedOK,
 		"after a click on the ▸ of %s, shown %s", lineageBox, strings.Join(r.Expanded, ", "))
+	rep.check("lineage-click", r.DailyGoTo == r.DailyWant && r.ElseGoTo == r.ElseWant && r.DailyWant[0] > 0,
+		"daily went to %v (want %v), the ELSE lane to %v (want %v)", r.DailyGoTo, r.DailyWant, r.ElseGoTo, r.ElseWant)
 }

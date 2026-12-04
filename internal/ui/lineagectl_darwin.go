@@ -177,6 +177,34 @@ func (c *lineageCtl) toggle(p *LineagePane, key uint64) {
 	c.relayout(p)
 }
 
+// setExpanded expands (all) or collapses every box in pane's view.
+func (c *lineageCtl) setExpanded(p *LineagePane, all bool) {
+	if p.scene == nil {
+		return
+	}
+
+	v := c.tabViews.Get(c.doc)
+	if all {
+		v.ExpandAll(p.scene)
+	} else {
+		v.CollapseAll()
+	}
+
+	c.publish()
+	c.relayout(p)
+}
+
+// setDir lays the graph out in direction dir (Shell.setLineageDir).
+func (c *lineageCtl) setDir(dir dag.Dir) {
+	if dir == c.dir {
+		return
+	}
+
+	c.dir = dir
+	c.publish()
+	c.relayout(c.tab)
+}
+
 // relayout lays pane's scene out again for its view on the worker.
 func (c *lineageCtl) relayout(p *LineagePane) {
 	sc := p.scene
@@ -260,6 +288,13 @@ func (s *Shell) LineagePipeline() *lineageview.Pipeline { return s.lineage.pipe 
 
 // LineageStats are the main thread's lineage timings (profile checks).
 func (s *Shell) LineageStats() LineageStats { return s.lineage.stats }
+
+// LineageDir is the lineage graph's direction (smoke checks).
+func (s *Shell) LineageDir() dag.Dir { return s.lineage.dir }
+
+// SetLineageDir lays every window's lineage out in direction dir, as the
+// canvas menu does (smoke checks).
+func (s *Shell) SetLineageDir(dir dag.Dir) { s.setLineageDir(dir) }
 
 // LineageShown is what the Lineage tab shows (smoke checks).
 func (s *Shell) LineageShown() lineageview.Shown { return s.lineage.shown }

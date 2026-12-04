@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -83,6 +84,8 @@ func (s *Shell) restoreLayout() {
 			s.noteResultsFile(run, ref.FileID)
 		}
 	}
+
+	s.lineage.dir = lineageview.ParseDir(l.LineageLayout)
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
 	if runsScope {

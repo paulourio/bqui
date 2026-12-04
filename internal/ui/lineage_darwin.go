@@ -40,6 +40,7 @@ type LineagePane struct {
 	paint    lineageview.Paint
 	pts      []dag.Point
 	cteCount []int32 // CTECounts of cteScene
+	tip      string  // the canvas's tooltip
 	cteScene *lineageview.Scene
 	drawAll  bool // CopyImage: draw everything, not only the visible part
 }
@@ -185,7 +186,8 @@ func (p *LineagePane) bannerClicked(i int) {
 func (p *LineagePane) MouseDown(at appkit.Point) { p.MouseDownClicks(at, 1) }
 
 // MouseDownClicks implements appkit.CanvasClickHandler: the ▸ or a
-// double click toggles a box.
+// double click toggles a box; any other click on an element selects it
+// and moves the editor to its source (not while the graph is stale).
 func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
 	if p.scene == nil || p.lay == nil {
 		return
@@ -194,8 +196,17 @@ func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
 	m := p.ctl.metrics
 	act := lineageview.Click(p.scene, p.lay, dag.Point{X: at.X, Y: at.Y}, clicks, p.shown.Stale, lineageview.GeomAt(m.Scale), m)
 
-	if act.Kind == lineageview.ActToggle {
+	if act.Elem >= 0 {
+		p.views().Get(p.ctl.doc).Selected = p.scene.Key(act.Elem)
+		appkit.SetNeedsDisplay(p.Canvas)
+	}
+
+	switch act.Kind {
+	case lineageview.ActToggle:
 		p.ctl.toggle(p, act.Key)
+	case lineageview.ActGoTo:
+		p.ctl.s.Editor.GoTo(int(act.Pos.Line), int(act.Pos.Column))
+	case lineageview.ActNone:
 	}
 }
 
