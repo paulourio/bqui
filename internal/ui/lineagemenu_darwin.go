@@ -159,7 +159,7 @@ func (p *LineagePane) MouseExited() {
 
 // lineageDirFor is a window's direction at launch: the one its layout
 // saved, else the one the app's other windows use (a new window), else
-// left to right. The direction is app-wide, so the first saved one is
+// lineageview.DefaultDir (top to bottom). The direction is app-wide, so the first saved one is
 // kept for the windows that follow.
 func (s *Shell) lineageDirFor(saved string) dag.Dir {
 	if saved != "" {
@@ -175,7 +175,7 @@ func (s *Shell) lineageDirFor(saved string) dag.Dir {
 		return s.lineageDir
 	}
 
-	return dag.LeftToRight
+	return lineageview.DefaultDir
 }
 
 // setLineageDir lays every window's lineage out in direction dir and

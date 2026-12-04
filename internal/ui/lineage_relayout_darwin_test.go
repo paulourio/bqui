@@ -34,17 +34,17 @@ func TestLineageToggleDuringBuild(t *testing.T) {
 	onMain(t, func() {
 		p := s.Lineage()
 		s.lineage.toggle(p, p.Scene().Key(lineageElem(t, p.Scene(), "2 · SELECT")))
-		s.setLineageDir(dag.TopToBottom)
+		s.setLineageDir(dag.LeftToRight)
 	})
 
 	// …and the stale result is applied: the canvas must still end up
-	// expanded and top to bottom.
+	// expanded and left to right (the default is top to bottom).
 	onMain(t, func() { s.lineage.apply(res) })
 
 	waitMain(t, "the relayout for the current view", func() bool {
 		p := s.Lineage()
 		l := p.Layout()
 
-		return l != nil && p.Scene() == res.Scene && l.Dir == dag.TopToBottom && l.Visible(lineageElem(t, p.Scene(), "daily"))
+		return l != nil && p.Scene() == res.Scene && l.Dir == dag.LeftToRight && l.Visible(lineageElem(t, p.Scene(), "daily"))
 	})
 }

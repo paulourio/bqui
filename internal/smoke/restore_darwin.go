@@ -228,7 +228,7 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.CollapseTableGroup("reference")
 		s.SelectTab(ui.TabJSON)
-		s.SetLineageDir(dag.TopToBottom)
+		s.SetLineageDir(dag.LeftToRight) // not the default
 		s.SetSplitPositions(editorSplit, inspectorSplit)
 	})
 	time.Sleep(settleDelay)
@@ -420,7 +420,7 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	var dir dag.Dir
 
 	onMain(func() { dir = s.LineageDir() })
-	rep.check("restore-lineage-dir", dir == dag.TopToBottom, "lineage direction %v (top to bottom before quitting)", dir)
+	rep.check("restore-lineage-dir", dir == dag.LeftToRight, "lineage direction %v (left to right before quitting)", dir)
 
 	var dstOpen, refOpen bool
 

@@ -224,8 +224,8 @@ func TestDirNames(t *testing.T) {
 		}
 	}
 
-	if ParseDir("") != dag.LeftToRight || ParseDir("sideways") != dag.LeftToRight {
-		t.Error("unknown names are not left to right")
+	if ParseDir("") != dag.TopToBottom || ParseDir("sideways") != dag.TopToBottom || DefaultDir != dag.TopToBottom {
+		t.Error("unknown names are not top to bottom")
 	}
 }
 
