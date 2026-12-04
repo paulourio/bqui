@@ -133,7 +133,7 @@ func (s *Shell) runComposeItem(tag int) {
 
 	switch it.Action {
 	case compose.MenuModel:
-		s.SetComposeModel(it.Agent, it.Value)
+		s.SetComposeModel(it.Agent, compose.Pick{Model: it.Value, Effort: it.Effort})
 	case compose.MenuAgent:
 		s.SetComposeAgent(it.Value)
 	case compose.MenuStop:
@@ -144,28 +144,36 @@ func (s *Shell) runComposeItem(tag int) {
 	}
 }
 
-// SetComposeModel sets the model of one agent profile in the user file
-// ([ui.compose.agents.<agent>] model); the next box uses it.
-func (s *Shell) SetComposeModel(agent, model string) {
-	if s.saveComposeModel(agent, model) {
-		s.status("Compose uses " + model + " from the next box.")
+// SetComposeModel sets the model and level of one agent profile in the
+// user file ([ui.compose.agents.<agent>] model and effort); the next box
+// uses them.
+func (s *Shell) SetComposeModel(agent string, p compose.Pick) {
+	if s.saveComposeModel(agent, p) {
+		name := p.Model
+		if p.Effort != "" {
+			name += " (" + p.Effort + ")"
+		}
+
+		s.status("Compose uses " + name + " from the next box.")
 	}
 }
 
 // onComposeModel saves the model the user picked inside a Compose box, so
 // the status bar and the next box agree with it; the box already shows
 // the switch. It runs off the main thread.
-func (s *Shell) onComposeModel(agent, model string) {
-	s.main(func() { s.saveComposeModel(agent, model) })
+func (s *Shell) onComposeModel(agent string, p compose.Pick) {
+	s.main(func() { s.saveComposeModel(agent, p) })
 }
 
 // saveComposeModel writes [ui.compose.agents.<agent>] model and effort
-// for the agent's model ID id, such as model = "claude-haiku-5-5" and
-// effort = "high" for claude-haiku-5-5-high (effort "" for a model
-// without levels), and applies the user file; a model change keeps the
-// running agents (compose.Service.Configure). It reports success. A user
-// file the user turned off is a warning; a failed write is an error.
-func (s *Shell) saveComposeModel(agent, id string) bool {
+// for pick p: Antigravity's claude-opus-5-5-high is model =
+// "claude-opus-5-5" and effort = "high", Kiro's claude-haiku-5.5 at
+// high is model = "claude-haiku-5.5" and effort = "high", and a model
+// without levels has effort = "". It applies the user file; a model
+// change keeps the running agents (compose.Service.Configure). It reports
+// success. A user file the user turned off is a warning; a failed write
+// is an error.
+func (s *Shell) saveComposeModel(agent string, p compose.Pick) bool {
 	path := s.opts.Config.UserConfigPath()
 	if path == "" {
 		s.warn("Compose model: " + userFileDisabledText)
@@ -173,9 +181,9 @@ func (s *Shell) saveComposeModel(agent, id string) bool {
 		return false
 	}
 
-	model, effort := id, ""
+	model, effort := p.Model, p.Effort
 	if s.compose != nil {
-		model, effort = s.compose.SettingModel(agent, id)
+		model, effort = s.compose.SettingModel(agent, p)
 	}
 
 	keys := []app.UserKey{{Name: "model", Value: model}, {Name: "effort", Value: effort}}

@@ -13,6 +13,12 @@ import (
 // Model is a model the agent offers.
 type Model struct {
 	ID, Name string
+	// Efforts are the effort levels the model accepts through the
+	// session's effort option, and DefaultEffort the one it starts on.
+	// Kiro lists them per model choice; an agent that lists a model once
+	// per level (Antigravity) leaves them empty.
+	Efforts       []string
+	DefaultEffort string
 }
 
 // SessionParams configures session/new.
@@ -26,8 +32,8 @@ type SessionParams struct {
 }
 
 // Session is one ACP session on an Agent. It runs one turn at a time:
-// concurrent Prompt calls wait for each other. SelectModel and
-// SetConfigOption are not safe to call during a Prompt.
+// concurrent Prompt calls wait for each other. SelectModel, SelectEffort
+// and SetConfigOption are not safe to call during a Prompt.
 type Session struct {
 	agent *Agent
 	id    string
@@ -38,6 +44,11 @@ type Session struct {
 	currentModel string
 	configModels []Model
 	modelOption  string
+	// effortOption is the effort config option (category "thought_level";
+	// Kiro's "effortLevel", offered while the model has levels) and
+	// effort its value.
+	effortOption string
+	effort       string
 
 	busy      chan struct{} // holds a token while a turn runs or drains
 	closeOnce sync.Once
@@ -57,10 +68,6 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 
 	s := &Session{agent: a, id: res.SessionID, busy: make(chan struct{}, 1)}
 
-	a.mu.Lock()
-	a.sessions++
-	a.mu.Unlock()
-
 	if res.Models != nil {
 		for _, m := range res.Models.AvailableModels {
 			s.models = append(s.models, Model{ID: m.ModelID, Name: m.Name})
@@ -71,26 +78,85 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 
 	s.noteConfig(res.ConfigOptions)
 
+	a.mu.Lock()
+	a.sessions++
+	a.mu.Unlock()
+
 	return s, nil
 }
 
 // noteConfig keeps the model config option of a session/new or
 // session/set_config_option reply: its values, and the model in use when
 // session/new listed no "models". Kiro 3.8.0 leaves the option out of
-// session/new and sends it only in set_config_option replies.
+// session/new and sends it only in set_config_option replies. A reply
+// with options also says whether the effort option is offered: Kiro
+// offers it only while the model has levels.
 func (s *Session) noteConfig(opts []configOption) {
+	if len(opts) == 0 {
+		return
+	}
+
+	s.effortOption, s.effort = "", ""
+
 	for _, o := range opts {
-		if o.ID == "model" || o.Category == "model" {
+		switch {
+		case o.ID == "model" || o.Category == "model":
 			s.configModels = o.values()
 			s.modelOption = o.ID
 
 			if len(s.models) == 0 {
 				_ = json.Unmarshal(o.CurrentValue, &s.currentModel)
 			}
-
-			return
+		case o.Category == "thought_level":
+			s.effortOption = o.ID
+			_ = json.Unmarshal(o.CurrentValue, &s.effort)
 		}
 	}
+}
+
+// model is the listed model id, or false.
+func (s *Session) model(id string) (Model, bool) {
+	for _, ms := range [][]Model{s.models, s.configModels} {
+		if i := slices.IndexFunc(ms, func(m Model) bool { return m.ID == id }); i >= 0 {
+			return ms[i], true
+		}
+	}
+
+	return Model{}, false
+}
+
+// CurrentEffort is the effort level in use: the effort option's value
+// while the current model has levels (Model.Efforts), else "".
+func (s *Session) CurrentEffort() string {
+	if m, ok := s.model(s.currentModel); ok && len(m.Efforts) > 0 {
+		return s.effort
+	}
+
+	return ""
+}
+
+// SelectEffort sets the current model's effort level through the
+// effort option. A level the model does not list fails with KindModel
+// and changes nothing.
+func (s *Session) SelectEffort(ctx context.Context, effort string) error {
+	m, _ := s.model(s.currentModel)
+	option, cur, using := s.effortOption, s.currentModel, s.CurrentEffort()
+
+	if option == "" || !slices.Contains(m.Efforts, effort) {
+		return &Error{
+			Kind: KindModel, Agent: s.agent.name,
+			Message: fmt.Sprintf("effort %s unavailable for %s; using %s", effort, firstNonEmpty(cur, "the agent's model"),
+				firstNonEmpty(using, "the model's default")),
+		}
+	}
+
+	if err := s.SetConfigOption(ctx, option, effort); err != nil {
+		return err
+	}
+
+	s.effort = effort
+
+	return nil
 }
 
 // ID is the agent's session ID.
@@ -120,19 +186,21 @@ func (s *Session) SelectModel(ctx context.Context, id string) error {
 		return slices.ContainsFunc(ms, func(m Model) bool { return m.ID == id })
 	}
 
+	inModels, inConfig, option, cur := has(s.models), has(s.configModels), s.modelOption, s.currentModel
+
 	switch {
-	case has(s.models):
+	case inModels:
 		if err := s.agent.call(ctx, "session/set_model", map[string]string{"sessionId": s.id, "modelId": id}, nil); err != nil {
 			return err
 		}
-	case has(s.configModels):
-		if err := s.SetConfigOption(ctx, s.modelOption, id); err != nil {
+	case inConfig:
+		if err := s.SetConfigOption(ctx, option, id); err != nil {
 			return err
 		}
 	default:
 		return &Error{
 			Kind: KindModel, Agent: s.agent.name,
-			Message: fmt.Sprintf("%s unavailable; using %s", id, firstNonEmpty(s.currentModel, "the agent's default")),
+			Message: fmt.Sprintf("%s unavailable; using %s", id, firstNonEmpty(cur, "the agent's default")),
 		}
 	}
 

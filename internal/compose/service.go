@@ -45,7 +45,7 @@ type Service struct {
 	// lastKey the profile of the last box, for the status bar's menu.
 	failures map[string]string // why each profile's CLI did not start
 	models   map[string][]acp.Model
-	current  map[string]string // the model each profile's last session used
+	current  map[string]Pick // the model each profile's last session used
 	lastKey  string
 	onChange func()
 }
@@ -353,7 +353,7 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 	}
 
 	if p.Model != "" {
-		if err := sess.SelectModel(ctx, profileModel(sess.Models(), p)); err != nil {
+		if err := selectPick(ctx, sess, profileModel(sess.Models(), p)); err != nil {
 			var ae *acp.Error
 			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
 				b.Close()
@@ -367,10 +367,10 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 
 	s.mu.Lock()
 	if s.models == nil {
-		s.models, s.current = map[string][]acp.Model{}, map[string]string{}
+		s.models, s.current = map[string][]acp.Model{}, map[string]Pick{}
 	}
 
-	s.current[p.Key] = sess.CurrentModel()
+	s.current[p.Key] = sessionPick(sess)
 
 	if ms := sess.Models(); len(ms) > 0 {
 		s.models[p.Key] = slices.Clone(ms[:min(len(ms), maxModels)])
@@ -454,12 +454,14 @@ type Box struct {
 // Profile is the box's agent profile.
 func (b *Box) Profile() Profile { return b.launch.Profile }
 
-// Model is the model in use, as the agent names it.
+// Model is the model in use, as the agent names it, with its level when
+// the agent takes one through its effort option, such as
+// "claude-haiku-5.5 (High)".
 func (b *Box) Model() string {
 	b.modelMu.Lock()
 	defer b.modelMu.Unlock()
 
-	return modelName(b.sess.Models(), b.sess.CurrentModel())
+	return pickName(b.sess.Models(), sessionPick(b.sess))
 }
 
 // ModelID is the ID of the model in use, "" when the agent reports none.
@@ -468,6 +470,36 @@ func (b *Box) ModelID() string {
 	defer b.modelMu.Unlock()
 
 	return b.sess.CurrentModel()
+}
+
+// Effort is the level of the model in use when the agent takes one
+// through its effort option (Kiro), else "".
+func (b *Box) Effort() string {
+	b.modelMu.Lock()
+	defer b.modelMu.Unlock()
+
+	return b.sess.CurrentEffort()
+}
+
+// sessionPick is the session's model and level.
+func sessionPick(sess *acp.Session) Pick {
+	return Pick{Model: sess.CurrentModel(), Effort: sess.CurrentEffort()}
+}
+
+// selectPick selects p's model, unless the session already uses it, then
+// p's level when the model takes one.
+func selectPick(ctx context.Context, sess *acp.Session, p Pick) error {
+	if p.Model != sess.CurrentModel() {
+		if err := sess.SelectModel(ctx, p.Model); err != nil {
+			return err
+		}
+	}
+
+	if p = normalize(sess.Models(), p); p.Effort != "" && p.Effort != sess.CurrentEffort() {
+		return sess.SelectEffort(ctx, p.Effort)
+	}
+
+	return nil
 }
 
 // Models lists the models the box's session offers, from at most
@@ -484,21 +516,21 @@ func (b *Box) Models() []ModelChoice {
 	return out
 }
 
-// SettingModel is what [ui.compose.agents.<agent>] stores for the
-// agent's model id (see SettingModel), from the models its last session
-// offered.
-func (s *Service) SettingModel(agent, id string) (model, effort string) {
+// SettingModel is what [ui.compose.agents.<agent>] stores for a pick
+// (see SettingModel), from the models the agent's last session offered.
+func (s *Service) SettingModel(agent string, p Pick) (model, effort string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return SettingModel(s.models[agent], id)
+	return SettingModel(s.models[agent], p)
 }
 
-// SelectModel switches the box's session to model id; the conversation
+// SelectModel switches the box's session to pick p; the conversation
 // goes on with it. The status bar's segment learns the change.
-func (b *Box) SelectModel(ctx context.Context, id string) error {
+func (b *Box) SelectModel(ctx context.Context, p Pick) error {
 	b.modelMu.Lock()
-	err := b.sess.SelectModel(ctx, id)
+	err := selectPick(ctx, b.sess, p)
+	cur := sessionPick(b.sess)
 	b.modelMu.Unlock()
 
 	if err != nil {
@@ -509,7 +541,7 @@ func (b *Box) SelectModel(ctx context.Context, id string) error {
 
 	s.mu.Lock()
 	if s.current != nil {
-		s.current[key] = id
+		s.current[key] = cur
 	}
 
 	notify := s.onChange

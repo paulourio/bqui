@@ -221,23 +221,33 @@
       });
       sel.addEventListener('change', function () {
         var mc = models[sel.selectedIndex];
-        switchModel(b, mc.levels && mc.levels.length ? nearestLevel(mc.levels, currentEffort(b)).id : mc.id);
+        switchModel(b, mc.levels && mc.levels.length ? levelPick(nearestLevel(mc.levels, currentEffort(b))) : { model: mc.id, effort: '' });
       });
       status.appendChild(sel);
       if (!levels.length) return;
       var lsel = el('select', 'bqui-compose-effort');
       lsel.setAttribute('aria-label', 'Compose effort');
       lsel.title = 'Reasoning effort: higher levels answer better and slower';
-      levels.forEach(function (l) {
+      var now = currentLevel(b);
+      levels.forEach(function (l, i) {
         var o = el('option', '', l.name || l.effort);
-        o.value = l.id;
-        if (l.id === b.agent.modelId) o.selected = true;
+        o.value = String(i);
+        if (l === now) o.selected = true;
         lsel.appendChild(o);
       });
-      lsel.addEventListener('change', function () { switchModel(b, lsel.value); });
+      lsel.addEventListener('change', function () { switchModel(b, levelPick(levels[lsel.selectedIndex])); });
       status.appendChild(document.createTextNode(' '));
       status.appendChild(lsel);
     }
+
+    // A pick is what the box switches to: a model ID and, for a level, its
+    // effort. Antigravity's levels have IDs of their own; Kiro's share the
+    // model's ID and differ by effort (Go's Pick).
+    function levelPick(l) { return { model: l.id, effort: l.effort || '' }; }
+
+    // isLevel reports whether level l is the model id at effort ('' when
+    // the agent reports no effort, as for Antigravity's levels).
+    function isLevel(l, id, effort) { return l.id === id && (!effort || l.effort === effort); }
 
     // currentModel is the picker's entry holding the model in use.
     function currentModel(b) {
@@ -251,43 +261,56 @@
       return null;
     }
 
-    // currentEffort is the effort of the model in use, '' without levels.
-    function currentEffort(b) {
+    // currentLevel is the level in use, or null for a model without levels.
+    function currentLevel(b) {
       var mc = currentModel(b);
       for (var j = 0; mc && mc.levels && j < mc.levels.length; j++) {
-        if (mc.levels[j].id === b.agent.modelId) return mc.levels[j].effort;
+        if (isLevel(mc.levels[j], b.agent.modelId, b.agent.effort)) return mc.levels[j];
       }
-      return '';
+      return null;
+    }
+
+    // currentEffort is the effort of the model in use, '' without levels.
+    function currentEffort(b) {
+      var l = currentLevel(b);
+      return l ? l.effort : '';
     }
 
     // nearestLevel mirrors Go's nearestLevel: effort, else the closest
     // level, the lower of two equally close; 'high' when effort is ''.
-    var EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+    var EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+    function effortRank(e) { var i = EFFORTS.indexOf(e); return i < 0 ? EFFORTS.length : i; }
     function nearestLevel(levels, effort) {
-      var want = EFFORTS.indexOf(effort || 'high');
+      var want = effortRank(effort || 'high');
       var best = levels[0];
       levels.forEach(function (l) {
-        if (Math.abs(EFFORTS.indexOf(l.effort) - want) < Math.abs(EFFORTS.indexOf(best.effort) - want)) best = l;
+        if (Math.abs(effortRank(l.effort) - want) < Math.abs(effortRank(best.effort) - want)) best = l;
       });
       return best;
     }
 
-    function modelTitle(b, id) {
+    function modelTitle(b, p) {
       var models = (b.agent && b.agent.models) || [];
       for (var i = 0; i < models.length; i++) {
         var mc = models[i];
-        if (mc.id === id) return mc.name || id;
         for (var j = 0; mc.levels && j < mc.levels.length; j++) {
-          if (mc.levels[j].id === id) return (mc.name || mc.id) + ' (' + (mc.levels[j].name || mc.levels[j].effort) + ')';
+          var l = mc.levels[j];
+          if (isLevel(l, p.model, p.effort)) return (mc.name || mc.id) + ' (' + (l.name || l.effort) + ')';
         }
+        if (mc.id === p.model) return mc.name || p.model;
       }
-      return id;
+      return p.model;
     }
 
-    function switchModel(b, id) {
-      if (!id || !b.agent || id === b.agent.modelId) return;
-      b.switching = id;
-      send({ op: 'model', id: b.id, model: id });
+    // switchModel asks Go to switch the box to pick p ({model, effort}),
+    // or to a model ID given alone (smoke checks).
+    function switchModel(b, p) {
+      if (typeof p === 'string') p = { model: p, effort: '' };
+      if (!p || !p.model || !b.agent) return;
+      var now = currentLevel(b);
+      if (now ? isLevel(now, p.model, p.effort) && p.model === b.agent.modelId : p.model === b.agent.modelId) return;
+      b.switching = p;
+      send({ op: 'model', id: b.id, model: p.model, effort: p.effort || '' });
       render(b);
       focus(b);
     }
@@ -898,7 +921,7 @@
       switch (m.op) {
         case 'state':
           if (m.phase === 'ready') {
-            b.agent = { key: m.agent, name: m.name, model: m.model, modelId: m.modelId || '', models: m.models || [] };
+            b.agent = { key: m.agent, name: m.name, model: m.model, modelId: m.modelId || '', effort: m.effort || '', models: m.models || [] };
             b.switching = null;
             b.notice = m.notice || '';
             b.warning = m.warning || '';
@@ -1050,7 +1073,7 @@
         inputHeight: b.input ? b.input.offsetHeight : 0, inputText: b.input ? b.input.value : '', doc: b.doc,
         retries: b.retries || 0, tables: tableRefs(b), placeholder: b.input ? b.input.placeholder : '',
         models: b.agent && b.agent.models ? b.agent.models.length : 0, modelId: b.agent ? b.agent.modelId || '' : '',
-        switching: b.switching || '', warning: b.warning || '', efforts: effortOptions(b),
+        switching: b.switching ? b.switching.model : '', warning: b.warning || '', efforts: effortOptions(b),
         text: ed.getModel().getValue(), line: b.node ? anchorLine(b) : b.line,
         // The box against the editor's viewport, by Monaco's layout and by
         // the DOM (the box is an overlay placed from its zone).

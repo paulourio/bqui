@@ -106,6 +106,7 @@ type agent struct {
 	nextID   int
 	exitCode chan int
 	model    string // the model config option's value; "" is "auto"
+	effort   string // the effortLevel option's value; "" is the model's default
 }
 
 // Run runs the fake agent and returns its exit status. Flags: -script
@@ -298,9 +299,14 @@ func (a *agent) handle(m *msg) {
 			ConfigID string `json:"configId"`
 			Value    string `json:"value"`
 		}
-		if json.Unmarshal(m.Params, &p) == nil && p.ConfigID == "model" {
+		if json.Unmarshal(m.Params, &p) == nil {
 			a.mu.Lock()
-			a.model = p.Value
+			switch p.ConfigID {
+			case "model":
+				a.model, a.effort = p.Value, ""
+			case "effortLevel":
+				a.effort = p.Value
+			}
 			a.mu.Unlock()
 		}
 
@@ -362,18 +368,33 @@ func (a *agent) kiroStyle() bool {
 	return a.script.ModelStyle == "kiro" || a.script.ModelStyle == "kiro38"
 }
 
+// configOptions are the session's options as Kiro 3.8.2 sends them: the
+// model choices, with think-1's effort levels in _meta.kiro, and the
+// effortLevel option while think-1 is the model.
 func (a *agent) configOptions() []map[string]any {
 	a.mu.Lock()
-	cur := cmp.Or(a.model, "auto")
+	cur, effort := cmp.Or(a.model, "auto"), cmp.Or(a.effort, "medium")
 	a.mu.Unlock()
 
-	return []map[string]any{{
+	opts := []map[string]any{{
 		"id": "model", "category": "model", "type": "select", "currentValue": cur,
 		"options": []map[string]any{
 			{"value": "auto", "name": "auto"},
 			{"group": "fast", "name": "Fast", "options": []map[string]any{{"value": "fast-1", "name": "Fast 1"}}},
+			{"value": "think-1", "name": "Think 1", "_meta": map[string]any{"kiro": map[string]any{
+				"hasEffort": true, "effortLevels": []string{"low", "medium", "high"}, "defaultEffortLevel": "medium",
+			}}},
 		},
 	}}
+
+	if cur == "think-1" {
+		opts = append(opts, map[string]any{
+			"id": "effortLevel", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": effort,
+			"options": []map[string]any{{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}},
+		})
+	}
+
+	return opts
 }
 
 func (a *agent) newSession(m *msg) {

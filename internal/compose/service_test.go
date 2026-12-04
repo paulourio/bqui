@@ -134,7 +134,7 @@ func TestServiceKiro38(t *testing.T) {
 	}
 	defer box.Close()
 
-	if box.Warning != "" || box.ModelID() != "fast-1" || len(box.Models()) != 2 {
+	if box.Warning != "" || box.ModelID() != "fast-1" || len(box.Models()) != 3 {
 		t.Errorf("warning %q, model %q, models %+v", box.Warning, box.ModelID(), box.Models())
 	}
 
@@ -145,6 +145,60 @@ func TestServiceKiro38(t *testing.T) {
 
 	if title, _ := titleItems(svc.StatusMenu()); title != "✦ Kiro · Fast 1" {
 		t.Errorf("status title %q", title)
+	}
+}
+
+// TestServiceKiroEffort opens a Kiro box whose settings name a model with
+// effort levels: the session selects the model, then the level through
+// the effort option, and the status menu shows the levels as a submenu.
+// A switch to another level keeps the model.
+func TestServiceKiroEffort(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Prepare's Kiro layout is checked on Linux")
+	}
+
+	svc, record := fakeService(t, "kiro", fakeacp.Script{ModelStyle: "kiro38", SessionCaps: []string{"delete"}}, "think-1")
+
+	set := svc.Settings()
+	a := set.Agents["kiro"]
+	a.Effort = "high"
+	set.Agents["kiro"] = a
+	svc.Configure(set, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if box.Warning != "" || box.ModelID() != "think-1" || box.Effort() != "high" || box.Model() != "Think 1 (High)" {
+		t.Errorf("warning %q, model %q at %q (%q)", box.Warning, box.ModelID(), box.Effort(), box.Model())
+	}
+
+	got := params(t, record, "session/set_config_option")
+	if len(got) != 3 || !strings.Contains(got[1], `"think-1"`) || !strings.Contains(got[2], `"configId":"effortLevel","sessionId":"fake-session","value":"high"`) {
+		t.Errorf("set_config_option %q", got)
+	}
+
+	title, items := titleItems(svc.StatusMenu())
+	if menu := menuTitles(items); title != "✦ Kiro · Think 1 (High)" || menu[3] != "✓Think 1▸[Low|Medium|✓High]" {
+		t.Errorf("status %q %q", title, menu)
+	}
+
+	if lo := items[3].Items[0]; lo.Value != "think-1" || lo.Effort != "low" || lo.Action != MenuModel {
+		t.Errorf("level item %+v", lo)
+	}
+
+	if err := box.SelectModel(t.Context(), Pick{Model: "think-1", Effort: "low"}); err != nil || box.Effort() != "low" {
+		t.Fatalf("switch: %v, effort %q", err, box.Effort())
+	}
+
+	if got = params(t, record, "session/set_config_option"); len(got) != 4 || !strings.Contains(got[3], `"value":"low"`) {
+		t.Errorf("after the switch, set_config_option %q", got)
+	}
+
+	if m, e := svc.SettingModel("kiro", Pick{Model: "think-1", Effort: "low"}); m != "think-1" || e != "low" {
+		t.Errorf("SettingModel = %q, %q", m, e)
 	}
 }
 
@@ -401,12 +455,12 @@ func TestBoxSelectModel(t *testing.T) {
 	for id, want := range map[string][2]string{
 		"deep-1-low": {"deep-1", "low"}, "small-1": {"small-1", ""}, "nope": {"nope", ""},
 	} {
-		if m, e := svc.SettingModel("local", id); m != want[0] || e != want[1] {
+		if m, e := svc.SettingModel("local", Pick{Model: id}); m != want[0] || e != want[1] {
 			t.Errorf("SettingModel(%q) = %q, %q", id, m, e)
 		}
 	}
 
-	if err := box.SelectModel(t.Context(), "small-1"); err != nil {
+	if err := box.SelectModel(t.Context(), Pick{Model: "small-1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -422,7 +476,7 @@ func TestBoxSelectModel(t *testing.T) {
 		t.Errorf("set_model %q", got)
 	}
 
-	if err := box.SelectModel(t.Context(), "nope"); err == nil || box.ModelID() != "small-1" {
+	if err := box.SelectModel(t.Context(), Pick{Model: "nope"}); err == nil || box.ModelID() != "small-1" {
 		t.Errorf("unknown model: err %v, model %q", err, box.ModelID())
 	}
 }

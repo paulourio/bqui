@@ -14,6 +14,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -113,7 +114,7 @@ func TestOpenUserConfigFailureIsError(t *testing.T) {
 		wantError(t, s, "Could not set the Compose agent")
 
 		s.status("Layout reset.")
-		s.saveComposeModel("kiro", "claude-haiku-4.5")
+		s.saveComposeModel("kiro", compose.Pick{Model: "claude-haiku-4.5"})
 		wantError(t, s, "Could not save the Compose model")
 	})
 }

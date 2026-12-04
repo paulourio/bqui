@@ -70,36 +70,87 @@ func TestFamilies(t *testing.T) {
 	}
 }
 
+// kiroModels is what Kiro 3.8.2 lists in its model option, with think-5
+// standing in for a model whose choice carries effort levels in
+// _meta.kiro (none on the Linux host's account had them on 2026-12-04).
+var kiroModels = []acp.Model{
+	{ID: "auto", Name: "auto"},
+	{ID: "claude-haiku-4.5", Name: "claude-haiku-4.5"},
+	{ID: "think-5", Name: "think-5", Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium"},
+}
+
+func TestFamiliesKiro(t *testing.T) {
+	want := "auto=auto\nclaude-haiku-4.5=claude-haiku-4.5\n" +
+		"think-5=think-5 low:think-5:Low medium:think-5:Medium high:think-5:High max:think-5:Max"
+	if got := familyText(Families(kiroModels)); got != want {
+		t.Errorf("Families:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestResolveModel(t *testing.T) {
 	for _, c := range []struct {
-		model, effort, want string
+		models              []acp.Model
+		model, effort, want string // want is "model" or "model@effort"
 		ok                  bool
 	}{
-		{"claude-haiku-5-5", "high", "claude-haiku-5-5-high", true},
-		{"claude-haiku-5-5", "low", "claude-haiku-5-5-low", true},
-		{"claude-haiku-5-5", "", "claude-haiku-5-5-high", true},          // "" is high
-		{"claude-haiku-5-5", "medium", "claude-haiku-5-5-low", true},     // tie: the lower
-		{"claude-opus-5-5", "xhigh", "claude-opus-5-5-high", true},       // nearest
-		{"gemini-4-hydrogen-low", "high", "gemini-4-hydrogen-low", true}, // a listed ID as it is
-		{"gemini-pro-orchestrator-neon", "low", "gemini-pro-orchestrator-neon", true},
-		{"claude-sonnet-5-5", "high", "", false},
-		{"", "high", "", false},
+		{agyModels, "claude-haiku-5-5", "high", "claude-haiku-5-5-high", true},
+		{agyModels, "claude-haiku-5-5", "low", "claude-haiku-5-5-low", true},
+		{agyModels, "claude-haiku-5-5", "", "claude-haiku-5-5-high", true},          // "" is high
+		{agyModels, "claude-haiku-5-5", "medium", "claude-haiku-5-5-low", true},     // tie: the lower
+		{agyModels, "claude-opus-5-5", "xhigh", "claude-opus-5-5-high", true},       // nearest
+		{agyModels, "gemini-4-hydrogen-low", "high", "gemini-4-hydrogen-low", true}, // a listed ID as it is
+		{agyModels, "gemini-pro-orchestrator-neon", "low", "gemini-pro-orchestrator-neon", true},
+		{agyModels, "claude-sonnet-5-5", "high", "", false},
+		{agyModels, "", "high", "", false},
+		// Kiro: the level goes with the model's own ID.
+		{kiroModels, "think-5", "high", "think-5@high", true},
+		{kiroModels, "think-5", "", "think-5@medium", true},    // the model's default
+		{kiroModels, "think-5", "xhigh", "think-5@high", true}, // nearest
+		{kiroModels, "claude-haiku-4.5", "high", "claude-haiku-4.5", true},
+		{kiroModels, "claude-haiku-5.5", "high", "", false},
 	} {
-		if got, ok := ResolveModel(agyModels, c.model, c.effort); got != c.want || ok != c.ok {
-			t.Errorf("ResolveModel(%q, %q) = %q, %v; want %q, %v", c.model, c.effort, got, ok, c.want, c.ok)
+		got, ok := ResolveModel(c.models, c.model, c.effort)
+		if s := pickText(got); s != c.want || ok != c.ok {
+			t.Errorf("ResolveModel(%q, %q) = %q, %v; want %q, %v", c.model, c.effort, s, ok, c.want, c.ok)
 		}
 	}
 }
 
+func pickText(p Pick) string {
+	if p.Effort == "" {
+		return p.Model
+	}
+
+	return p.Model + "@" + p.Effort
+}
+
 func TestSettingModel(t *testing.T) {
-	for id, want := range map[string]string{
-		"claude-haiku-5-5-high":        "claude-haiku-5-5/high",
-		"gemini-4-neon-xhigh":          "gemini-4-neon/xhigh",
-		"gemini-pro-orchestrator-neon": "gemini-pro-orchestrator-neon/",
-		"unlisted-high":                "unlisted-high/",
+	for _, c := range []struct {
+		models []acp.Model
+		pick   Pick
+		want   string
+	}{
+		{agyModels, Pick{Model: "claude-haiku-5-5-high"}, "claude-haiku-5-5/high"},
+		{agyModels, Pick{Model: "gemini-4-neon-xhigh", Effort: "xhigh"}, "gemini-4-neon/xhigh"},
+		{agyModels, Pick{Model: "gemini-pro-orchestrator-neon"}, "gemini-pro-orchestrator-neon/"},
+		{agyModels, Pick{Model: "unlisted-high"}, "unlisted-high/"},
+		{kiroModels, Pick{Model: "think-5", Effort: "max"}, "think-5/max"},
+		{kiroModels, Pick{Model: "claude-haiku-4.5", Effort: "high"}, "claude-haiku-4.5/"},
 	} {
-		if m, e := SettingModel(agyModels, id); m+"/"+e != want {
-			t.Errorf("SettingModel(%q) = %s/%s, want %s", id, m, e, want)
+		if m, e := SettingModel(c.models, c.pick); m+"/"+e != c.want {
+			t.Errorf("SettingModel(%+v) = %s/%s, want %s", c.pick, m, e, c.want)
+		}
+	}
+}
+
+func TestPickName(t *testing.T) {
+	for p, want := range map[Pick]string{
+		{Model: "think-5", Effort: "xhigh"}: "think-5 (XHigh)",
+		{Model: "claude-haiku-4.5"}:         "claude-haiku-4.5",
+		{Model: "gone"}:                     "gone",
+	} {
+		if got := pickName(kiroModels, p); got != want {
+			t.Errorf("pickName(%+v) = %q, want %q", p, got, want)
 		}
 	}
 }
@@ -113,30 +164,30 @@ func TestProfileModel(t *testing.T) {
 		t.Fatalf("agy default %+v", agy)
 	}
 
-	if got := profileModel(agyModels, agy); got != "claude-haiku-5-5-high" {
-		t.Errorf("with Haiku 5.5: %q", got)
+	if got := profileModel(agyModels, agy); got.Model != "claude-haiku-5-5-high" {
+		t.Errorf("with Haiku 5.5: %+v", got)
 	}
 
 	noHaiku := agyModels[:len(agyModels)-2]
-	if got := profileModel(noHaiku, agy); got != "gemini-4-hydrogen-low" {
-		t.Errorf("without Haiku 5.5: %q", got)
+	if got := profileModel(noHaiku, agy); got.Model != "gemini-4-hydrogen-low" {
+		t.Errorf("without Haiku 5.5: %+v", got)
 	}
 
-	if got := profileModel(nil, agy); got != "claude-haiku-5-5" {
-		t.Errorf("no list: %q", got)
+	if got := profileModel(nil, agy); got.Model != "claude-haiku-5-5" {
+		t.Errorf("no list: %+v", got)
 	}
 
 	set := DefaultSettings()
 	set.Agents = map[string]AgentSettings{"agy": {Model: "claude-sonnet-5-5"}}
 
-	if got := profileModel(noHaiku, profile(set, "agy")); got != "claude-sonnet-5-5" {
-		t.Errorf("configured, unlisted: %q", got)
+	if got := profileModel(noHaiku, profile(set, "agy")); got.Model != "claude-sonnet-5-5" {
+		t.Errorf("configured, unlisted: %+v", got)
 	}
 
 	// An effort alone applies to the built-in model.
 	set.Agents = map[string]AgentSettings{"agy": {Effort: "low"}}
 
-	if got := profileModel(agyModels, profile(set, "agy")); got != "claude-haiku-5-5-low" {
-		t.Errorf("effort only: %q", got)
+	if got := profileModel(agyModels, profile(set, "agy")); got.Model != "claude-haiku-5-5-low" {
+		t.Errorf("effort only: %+v", got)
 	}
 }

@@ -156,7 +156,7 @@ func composeModelFlow(s *ui.Shell, d composeDriver, user string) {
 		r.More.LevelFile = string(b)
 	}
 
-	onMain(func() { s.SetComposeModel("fake", "small-1") })
+	onMain(func() { s.SetComposeModel("fake", compose.Pick{Model: "small-1"}) })
 
 	if b, err := os.ReadFile(user); err == nil {
 		r.More.ModelFile = string(b)

@@ -19,6 +19,7 @@ type MenuItem struct {
 	Title     string
 	Action    MenuAction
 	Value     string // the model ID or agent setting
+	Effort    string // with MenuModel, the level Kiro takes through its option
 	Agent     string // the profile a model belongs to
 	Checked   bool
 	Enabled   bool
@@ -107,7 +108,7 @@ func (s *Service) StatusMenu() StatusMenu {
 	if f := s.failures[AgentAuto]; f != "" && set.Agent == AgentAuto {
 		// auto found no CLI at all: the agent the last box used is gone
 		// too, so the segment names none.
-		key, fail, models, used = "", f, nil, ""
+		key, fail, models, used = "", f, nil, Pick{}
 	}
 	s.mu.Unlock()
 
@@ -142,7 +143,7 @@ func (s *Service) StatusMenu() StatusMenu {
 			cur = profileModel(models, p)
 		}
 
-		name := modelName(models, cur)
+		name := pickName(models, cur)
 
 		title = icon + p.Name
 		if name != "" {
@@ -179,15 +180,15 @@ func (s *Service) StatusMenu() StatusMenu {
 }
 
 // modelItems are the menu's models of the agent profile key, with cur
-// checked. A model listed per effort level is a submenu of its levels,
+// checked. A model with effort levels is a submenu of its levels,
 // checked when one of them is cur.
-func modelItems(models []acp.Model, key, cur string) []MenuItem {
+func modelItems(models []acp.Model, key string, cur Pick) []MenuItem {
 	var items []MenuItem
 
 	for _, f := range Families(models) {
 		if len(f.Levels) == 0 {
 			items = append(items, MenuItem{
-				Title: f.Name, Action: MenuModel, Value: f.ID, Agent: key, Checked: f.ID == cur, Enabled: true,
+				Title: f.Name, Action: MenuModel, Value: f.ID, Agent: key, Checked: f.ID == cur.Model, Enabled: true,
 			})
 
 			continue
@@ -196,10 +197,11 @@ func modelItems(models []acp.Model, key, cur string) []MenuItem {
 		it := MenuItem{Title: f.Name, Enabled: true, Items: make([]MenuItem, 0, len(f.Levels))}
 
 		for _, l := range f.Levels {
+			p := normalize(models, l.pick())
 			it.Items = append(it.Items, MenuItem{
-				Title: l.Name, Action: MenuModel, Value: l.ID, Agent: key, Checked: l.ID == cur, Enabled: true,
+				Title: l.Name, Action: MenuModel, Value: p.Model, Effort: p.Effort, Agent: key, Checked: l.is(cur), Enabled: true,
 			})
-			it.Checked = it.Checked || l.ID == cur
+			it.Checked = it.Checked || l.is(cur)
 		}
 
 		items = append(items, it)
