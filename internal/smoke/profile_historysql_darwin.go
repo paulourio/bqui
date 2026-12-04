@@ -41,7 +41,7 @@ func historySQLPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 	ids := make([]string, len(historySQLSizes))
 
 	for i, n := range historySQLSizes {
-		ids[i] = fmt.Sprintf("example-pipeline-job-0000-4000-8000-0001-%012d", n)
+		ids[i] = fmt.Sprintf("%s-%012d", jobDetailsPipelineID, n)
 		j := jobDetailsJob(ids[i], jobDetailsSQL(n, true, false), 3)
 		j.UserEmail = historySQLUser
 		adder.AddJob(j)

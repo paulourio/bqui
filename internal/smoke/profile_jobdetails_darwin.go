@@ -227,6 +227,13 @@ const (
 	scrollerOverlay int64 = 1
 )
 
+// jobDetailsPipelineID and jobDetailsPipelineProject shape a pipeline's
+// job: a long project ID and a job ID that a tool prefixes to a UUID.
+const (
+	jobDetailsPipelineID      = "example-pipeline-job-00000000-0000-4000-8000"
+	jobDetailsPipelineProject = "example-project-with-a-long-id"
+)
+
 // jobDetailsSweepMax is the most referenced tables the sweep shows.
 const jobDetailsSweepMax = 40
 
@@ -248,9 +255,9 @@ func jobDetailsSweep(s *ui.Shell, ph *phaseRun, adder interface{ AddJob(*bigquer
 	)
 
 	for n := range jobDetailsSweepMax + 1 {
-		id := fmt.Sprintf("example-pipeline-job-0000-4000-8000-0001-%s%04d", name[:4], n)
+		id := fmt.Sprintf("%s-%s%04d", jobDetailsPipelineID, name[:4], n)
 		j := jobDetailsJob(id, jobDetailsSQL(1536, true, false), n)
-		j.JobReference.ProjectId = "example-project-long-id-01"
+		j.JobReference.ProjectId = jobDetailsPipelineProject
 		adder.AddJob(j)
 
 		ref := bq.JobRef{Project: j.JobReference.ProjectId, JobID: id, Location: "US"}
