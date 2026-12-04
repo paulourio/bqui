@@ -161,7 +161,9 @@ func (o *orderer) order(k int, edges []int32) ordering {
 	copy(best, lay)
 	bestX := o.crossings(edges)
 
-	for s := range sweeps {
+	// A sweep keeps an ordering only when it has strictly fewer crossings,
+	// so none can improve on zero.
+	for s := 0; s < sweeps && bestX > 0; s++ {
 		if s%2 == 0 {
 			for j := 1; j < nl; j++ {
 				o.sortLayer(j, o.predOff, o.pred, -1)
