@@ -190,12 +190,14 @@ func (d *lineageDrawer) leaf(i int32) {
 		color = d.ink.secondary
 	}
 
-	badges := lineageview.Badges(n)
-	if int(i) < len(d.p.paint.Back) && d.p.paint.Back[i] {
-		badges = append(badges, "↻")
-	}
+	right := d.badges(r, lineageview.Badges(n))
 
-	right := d.badges(r, badges)
+	if int(i) < len(d.p.paint.Back) && d.p.paint.Back[i] && d.text {
+		pill := rect(lineageview.BackBadge(r, d.g, d.m))
+		appkit.FillRoundedRect(pill, pill.Size.Height/2, d.ink.window)
+		appkit.StrokeRoundedRect(pill, pill.Size.Height/2, 1, d.ink.separator)
+		appkit.DrawTextAligned("↻", pill, d.font.badge, d.ink.secondary, appkit.AlignCenter)
+	}
 	d.titleIn(r, d.sc.Title(i), color, inset, right)
 
 	if detail := lineageview.Detail(d.sc, i, d.p.ctes()); detail != "" && d.text {
