@@ -188,17 +188,35 @@ func parseScaled(s string) (int64, bool) {
 
 	var u uint64
 
-	text := whole + frac + strings.Repeat("0", decScale-len(frac))
-
-	for k := range len(text) {
+	for k := range len(whole) {
 		hi, lo := bits.Mul64(u, 10)
-		d := uint64(text[k] - '0')
+		d := uint64(whole[k] - '0')
 
 		if hi != 0 || lo > math.MaxInt64-d {
 			return 0, false
 		}
 
 		u = lo + d
+	}
+
+	for k := range len(frac) {
+		hi, lo := bits.Mul64(u, 10)
+		d := uint64(frac[k] - '0')
+
+		if hi != 0 || lo > math.MaxInt64-d {
+			return 0, false
+		}
+
+		u = lo + d
+	}
+
+	for range decScale - len(frac) {
+		hi, lo := bits.Mul64(u, 10)
+		if hi != 0 || lo > math.MaxInt64 {
+			return 0, false
+		}
+
+		u = lo
 	}
 
 	if neg {

@@ -64,6 +64,7 @@ type xlsxWriter struct {
 	sheet    io.Writer // the sheet1.xml entry
 	fields   []results.Field
 	cols     []results.Column
+	sr       sparseRow
 	refs     []string // column letters
 	names    []string // header texts, unique in a table
 	header   bool     // row 1 holds the header
@@ -88,7 +89,14 @@ func newXLSXWith(w io.Writer, fields []results.Field, opts Options, lim xlsxLimi
 		return nil, fmt.Errorf("%w: %d columns; a sheet holds %d", ErrTooManyColumns, len(cols), MaxSheetColumns)
 	}
 
-	x := &xlsxWriter{zw: zip.NewWriter(w), fields: fields, cols: cols, refs: make([]string, len(cols)), lim: lim}
+	x := &xlsxWriter{
+		zw:     zip.NewWriter(w),
+		fields: fields,
+		cols:   cols,
+		sr:     newSparseRow(fields, cols),
+		refs:   make([]string, len(cols)),
+		lim:    lim,
+	}
 	for i := range cols {
 		x.refs[i] = columnName(i)
 	}
@@ -249,18 +257,21 @@ func (x *xlsxWriter) WriteRows(rows [][]any) error {
 	tail := len(x.tail())
 
 	for i, r := range rows {
-		cells := results.Render(x.fields, r)
-		if len(cells) == 0 {
+		lines := x.sr.load(r)
+		if lines == 0 {
 			continue
 		}
 
-		lines := len(cells[0])
 		if x.rows+lines > x.lim.rows {
 			return x.fill(i, rowsLimit(x.lim.rows))
 		}
 
 		start := len(x.buf)
-		x.buf = x.appendRow(x.buf, cells, lines)
+		if x.sr.flat {
+			x.buf = x.appendFlatRow(x.buf, r)
+		} else {
+			x.buf = x.appendSparseRow(x.buf, lines)
+		}
 
 		if x.bytes+int64(len(x.buf)+tail) > x.lim.bytes {
 			x.buf = x.buf[:start]
@@ -291,19 +302,56 @@ func (x *xlsxWriter) fill(written int, limit string) error {
 	return x.full
 }
 
-// appendRow writes one rendered row as sheet rows. NULL and blank
-// continuation cells produce no <c>, so they show empty, as in CSV.
-func (x *xlsxWriter) appendRow(dst []byte, cells [][]results.Cell, lines int) []byte {
-	for l := range lines {
+// appendFlatRow writes one non-repeated row directly via results.LeafValue.
+func (x *xlsxWriter) appendFlatRow(dst []byte, row []any) []byte {
+	r := x.rows + 1
+
+	dst = append(dst, `<row r="`...)
+	dst = strconv.AppendInt(dst, int64(r), 10)
+	dst = append(dst, `">`...)
+
+	for c, col := range x.cols {
+		if v, ok := results.LeafValue(row, col); ok && v != nil {
+			dst = appendCell(dst, x.refs[c], r, col.Type, v, x.lim.cellChars, x.table)
+		}
+	}
+
+	return append(dst, "</row>"...)
+}
+
+// appendSparseRow writes one sparsely laid out nested row as sheet rows.
+// NULL and blank continuation cells produce no <c>, so they show empty.
+func (x *xlsxWriter) appendSparseRow(dst []byte, lines int) []byte {
+	// Line 0: every column may carry a value.
+	r0 := x.rows + 1
+	dst = append(dst, `<row r="`...)
+	dst = strconv.AppendInt(dst, int64(r0), 10)
+	dst = append(dst, `">`...)
+
+	for c := range x.cols {
+		sc := &x.sr.sparse[c]
+		if len(sc.lines) > 0 && sc.lines[0] == 0 {
+			dst = appendCell(dst, x.refs[c], r0, x.cols[c].Type, sc.vals[0], x.lim.cellChars, x.table)
+			x.sr.cur[c] = 1
+		}
+	}
+
+	dst = append(dst, "</row>"...)
+
+	for l := 1; l < lines; l++ {
 		r := x.rows + 1 + l
 
 		dst = append(dst, `<row r="`...)
 		dst = strconv.AppendInt(dst, int64(r), 10)
 		dst = append(dst, `">`...)
 
-		for c := range cells {
-			if cell := cells[c][l]; cell.Kind == results.Value {
-				dst = appendCell(dst, x.refs[c], r, x.cols[c].Type, cell.V, x.lim.cellChars, x.table)
+		for _, c := range x.sr.multi {
+			sc := &x.sr.sparse[c]
+			k := x.sr.cur[c]
+
+			if k < len(sc.lines) && int(sc.lines[k]) == l {
+				dst = appendCell(dst, x.refs[c], r, x.cols[c].Type, sc.vals[k], x.lim.cellChars, x.table)
+				x.sr.cur[c] = k + 1
 			}
 		}
 

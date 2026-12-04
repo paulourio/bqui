@@ -19,13 +19,36 @@ import (
 // jobReference and totalRows first, then the rows, sent slowly (BigQuery
 // streams rows at ~0.3 MB/s: a 10 MB row takes ~36 s), then metadata.
 type streamBQ struct {
-	job      bool          // the response names a job
-	total    int           // totalRows
-	rows     int           // rows in the body
-	rowDelay time.Duration // pause before each row
-	polls    atomic.Int32  // getQueryResults calls
-	pollMax  atomic.Value  // maxResults of the last poll
-	pending  bool          // the query response is incomplete (no rows)
+	job        bool          // the response names a job
+	schemaCols int           // schema fields when > 0 (default 1)
+	total      int           // totalRows
+	rows       int           // rows in the body
+	rowDelay   time.Duration // pause before each row
+	polls      atomic.Int32  // getQueryResults calls
+	pollMax    atomic.Value  // maxResults of the last poll
+	pending    bool          // the query response is incomplete (no rows)
+}
+
+func (f *streamBQ) schemaJSON() string {
+	if f.schemaCols <= 1 {
+		return `{"fields":[{"name":"n","type":"INTEGER"}]}`
+	}
+
+	var b strings.Builder
+
+	b.WriteString(`{"fields":[`)
+
+	for i := range f.schemaCols {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+
+		_, _ = fmt.Fprintf(&b, `{"name":"column_with_long_name_%04d","type":"INTEGER"}`, i)
+	}
+
+	b.WriteString(`]}`)
+
+	return b.String()
 }
 
 func (f *streamBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +74,7 @@ func (f *streamBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		_, _ = fmt.Fprintf(w, `{"kind":"bigquery#queryResponse","schema":{"fields":[{"name":"n","type":"INTEGER"}]},%s"totalRows":"%d","rows":[`, ref, f.total)
+		_, _ = fmt.Fprintf(w, `{"kind":"bigquery#queryResponse","schema":%s,%s"totalRows":"%d","rows":[`, f.schemaJSON(), ref, f.total)
 		flush()
 
 		for i := range f.rows {
@@ -292,4 +315,68 @@ func TestQueryKeepsDMLStats(t *testing.T) {
 	if res.Job != nil || res.DML == nil || res.DML.InsertedRowCount != 1204 || res.DMLAffected != 1204 {
 		t.Fatalf("job = %v, dml = %+v, affected = %d", res.Job, res.DML, res.DMLAffected)
 	}
+}
+
+// TestReadQueryResponseCutsWhenTotalExceedsMaxRows verifies that skipping
+// inline rows because totalRows > maxRows cancels the HTTP request via cut().
+func TestReadQueryResponseCutsWhenTotalExceedsMaxRows(t *testing.T) {
+	body := `{"jobReference":{"projectId":"p","jobId":"j"},"totalRows":"5000","rows":[{"f":[{"v":"1"}]}]}`
+	cutCalled := false
+
+	_, raw, skipped, err := readQueryResponse(strings.NewReader(body), 1000, true, func() { cutCalled = true })
+	if err != nil || !skipped || raw != nil || !cutCalled {
+		t.Fatalf("skipped=%v raw=%v cut=%v err=%v; want skipped=true cut=true", skipped, raw, cutCalled, err)
+	}
+}
+
+// TestQueryLargeSchemaCutsWithoutWaitingOnRows verifies that a >64 KiB schema
+// (which grows json.Decoder's internal read buffer >= 64 KiB) does not cause
+// greedyReader to block waiting for stalled "rows" before totalRows > maxRows
+// or inlineRowsWait can cut the request.
+func TestQueryLargeSchemaCutsWithoutWaitingOnRows(t *testing.T) {
+	const cols = 2000 // > 100 KiB JSON schema
+
+	t.Run("partial_page_total_exceeds_max", func(t *testing.T) {
+		withInlineRowsWait(t, time.Hour)
+
+		f := &streamBQ{job: true, schemaCols: cols, total: 5000, rows: 1000, rowDelay: 10 * time.Second}
+		c := newStreamClient(t, f)
+
+		start := time.Now()
+
+		res, err := c.Query(t.Context(), QueryRequest{SQL: "SELECT *", SkipJobRows: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if d := time.Since(start); d > 2*time.Second || !res.RowsSkipped || res.RawRows != nil {
+			t.Fatalf("after %v: skipped=%v rawRows=%d; want immediate cut", d, res.RowsSkipped, len(res.RawRows))
+		}
+
+		if len(res.Schema.Fields) != cols {
+			t.Fatalf("schema fields = %d, want %d", len(res.Schema.Fields), cols)
+		}
+	})
+
+	t.Run("slow_rows_inline_wait", func(t *testing.T) {
+		withInlineRowsWait(t, 50*time.Millisecond)
+
+		f := &streamBQ{job: true, schemaCols: cols, total: 1, rows: 1, rowDelay: 10 * time.Second}
+		c := newStreamClient(t, f)
+
+		start := time.Now()
+
+		res, err := c.Query(t.Context(), QueryRequest{SQL: "SELECT *", SkipJobRows: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if d := time.Since(start); d > 2*time.Second || !res.RowsSkipped || res.RawRows != nil {
+			t.Fatalf("after %v: skipped=%v rawRows=%d; want inlineRowsWait cut", d, res.RowsSkipped, len(res.RawRows))
+		}
+
+		if len(res.Schema.Fields) != cols {
+			t.Fatalf("schema fields = %d, want %d", len(res.Schema.Fields), cols)
+		}
+	})
 }

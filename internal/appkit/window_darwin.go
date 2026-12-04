@@ -87,19 +87,43 @@ const modifierMaskAll uint64 = 0xffff0000
 // keyHandlers maps windows to their key-equivalent handlers.
 var keyHandlers objc.Registry[func(KeyEvent) bool]
 
-// windowClass is NSWindow with a Go performKeyEquivalent:, which AppKit
-// calls for Command, Control and function keys before the first responder
-// (the WKWebView, a text field) and before the main menu. The main window
-// is KVO-observed, which isa-swizzles it to a runtime subclass, so the
-// override calls NSWindow's implementation by name (objc.SendSuperOf).
-var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Method {
-	return []objc.Method{{Sel: "performKeyEquivalent:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) bool {
-		if h, ok := keyHandlers.Get(self); ok && handleKeyEquivalent(self, event, h) {
-			return true
-		}
+type firstResponderHook struct {
+	allow func(responder objc.ID) bool
+	after func()
+}
 
-		return objc.SendSuperOf[bool](self, objc.Cls("NSWindow"), cmd, event)
-	}}}
+// firstResponderHooks maps windows to optional makeFirstResponder: guards and observers.
+var firstResponderHooks objc.Registry[firstResponderHook]
+
+// windowClass is NSWindow with Go performKeyEquivalent: and makeFirstResponder:
+// overrides. AppKit calls performKeyEquivalent: for Command, Control and
+// function keys before the first responder (the WKWebView, a text field) and
+// before the main menu. The main window is KVO-observed, which isa-swizzles it
+// to a runtime subclass, so the overrides call NSWindow's implementation by
+// name (objc.SendSuperOf).
+var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Method {
+	return []objc.Method{
+		{Sel: "performKeyEquivalent:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) bool {
+			if h, ok := keyHandlers.Get(self); ok && handleKeyEquivalent(self, event, h) {
+				return true
+			}
+
+			return objc.SendSuperOf[bool](self, objc.Cls("NSWindow"), cmd, event)
+		}},
+		{Sel: "makeFirstResponder:", Fn: func(self objc.ID, cmd objc.SEL, responder objc.ID) bool {
+			h, hasHook := firstResponderHooks.Get(self)
+			if hasHook && h.allow != nil && !h.allow(responder) {
+				return false
+			}
+
+			ok := objc.SendSuperOf[bool](self, objc.Cls("NSWindow"), cmd, responder)
+			if ok && hasHook && h.after != nil {
+				h.after()
+			}
+
+			return ok
+		}},
+	}
 })
 
 func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
@@ -127,6 +151,18 @@ func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
 // view, then the menus). Other windows keep the menus only.
 func SetKeyEquivalentHandler(window objc.ID, h func(KeyEvent) bool) {
 	keyHandlers.Bind(window, h)
+}
+
+// SetFirstResponderHook installs optional makeFirstResponder: allow/after
+// callbacks on a window made by NewWindow. Pass nil callbacks to remove it.
+func SetFirstResponderHook(window objc.ID, allow func(responder objc.ID) bool, after func()) {
+	if allow == nil && after == nil {
+		firstResponderHooks.Delete(window)
+
+		return
+	}
+
+	firstResponderHooks.Bind(window, firstResponderHook{allow: allow, after: after})
 }
 
 // SetToolbarToolTip sets the tooltip of a window's toolbar item.
@@ -244,6 +280,14 @@ var (
 // VM after windows close in quick succession), but then only an empty
 // one.
 func DetachContent(window objc.ID) {
+	keyHandlers.Delete(window)
+	firstResponderHooks.Delete(window)
+
+	if del := objc.Msg(window, "delegate"); del != objc.Nil {
+		windowDelegates.Delete(del)
+		objc.Msg(window, "setDelegate:", objc.Nil)
+	}
+
 	objc.Msg(window, "setContentViewController:", objc.Nil)
 	objc.Msg(window, "setContentView:", NewView())
 	objc.Msg(window, "setToolbar:", objc.Nil)

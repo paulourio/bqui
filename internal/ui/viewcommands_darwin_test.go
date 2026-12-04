@@ -18,7 +18,7 @@ func TestViewTabCommands(t *testing.T) {
 		run := func(id string) {
 			t.Helper()
 
-			it, ok := s.keys.commands[id]
+			it, ok := s.commandItem(id)
 			if !ok || it.Run == nil {
 				t.Fatalf("no menu item for %s", id)
 			}

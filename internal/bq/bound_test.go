@@ -12,33 +12,51 @@ import (
 	"google.golang.org/api/option"
 )
 
-// repeatReader yields pattern forever, without allocating its output.
+// repeatReader yields pattern forever, copying from a pre-filled 64 KiB
+// chunk so large bodies stay fast under -race.
 type repeatReader struct {
 	pattern []byte
+	chunk   []byte
 	off     int
 }
 
+const repeatChunkSize = 64 << 10
+
 func (r *repeatReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = r.pattern[r.off]
-		r.off = (r.off + 1) % len(r.pattern)
+	if len(r.chunk) == 0 {
+		n := max(len(r.pattern), (repeatChunkSize/len(r.pattern))*len(r.pattern))
+		r.chunk = make([]byte, n)
+
+		for off := 0; off < len(r.chunk); off += len(r.pattern) {
+			copy(r.chunk[off:], r.pattern)
+		}
 	}
 
-	return len(p), nil
+	written := 0
+	for written < len(p) {
+		n := copy(p[written:], r.chunk[r.off:])
+		written += n
+		r.off += n
+
+		if r.off == len(r.chunk) {
+			r.off = 0
+		}
+	}
+
+	return written, nil
 }
 
 // jsonBody streams a JSON object of exactly n bytes whose "rows" array
-// holds most of them, so a reader must consume the whole body to finish
-// the array.
+// holds most of them as ASCII whitespace before the closing element, so a
+// reader must consume the whole body in O(1) JSON token transitions.
 func jsonBody(prefix string, n int64) io.Reader {
 	const suffix = `1]}`
 
 	fill := n - int64(len(prefix)) - int64(len(suffix))
-	pairs, pad := fill/2, fill%2
 
 	return io.MultiReader(strings.NewReader(prefix),
-		io.LimitReader(&repeatReader{pattern: []byte("1,")}, 2*pairs),
-		strings.NewReader(strings.Repeat(" ", int(pad))+suffix))
+		io.LimitReader(&repeatReader{pattern: []byte(" ")}, fill),
+		strings.NewReader(suffix))
 }
 
 func TestBoundedReaderAtTheLimit(t *testing.T) {

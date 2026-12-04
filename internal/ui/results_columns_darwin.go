@@ -379,7 +379,7 @@ func (p *ResultsPane) forgetStyleCaches() {
 	st.perGrid, st.perCol, st.titleGrid, st.titles = nil, nil, nil, nil
 
 	p.stopScan()
-	p.scales.grid, p.scales.anchors, p.scales.wantCols = nil, nil, ""
+	p.scales.grid, p.scales.anchors, p.scales.wantCols = nil, nil, nil
 }
 
 // cellText is what column i shows for value v: its format's text, or the

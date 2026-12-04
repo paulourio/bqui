@@ -4,7 +4,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 
 	"github.com/paulourio/bqui/internal/appkit"
@@ -98,8 +97,8 @@ func (s *Shell) newComposeWindow(id int, doc string) *composeWindow {
 	w := &composeWindow{s: s, id: id}
 
 	title := "Compose"
-	if i := slices.IndexFunc(s.composeDocs, func(d composeDoc) bool { return d.key == doc }); i >= 0 {
-		title += " · " + s.composeDocs[i].name
+	if _, name, ok := s.resolveComposeDoc(doc); ok && name != "" {
+		title += " · " + name
 	}
 
 	w.window = appkit.NewPlainWindow(title, appkit.MakeRect(0, 0, composeWinWidth, composeWinHeight))
@@ -113,7 +112,13 @@ func (s *Shell) newComposeWindow(id int, doc string) *composeWindow {
 	w.cells = []objc.ID{objc.Retain(appkit.ListCell(w.header, 0))}
 	objc.Release(w.header) // the cell keeps it
 
-	w.list = appkit.NewViewList(func() int { return len(w.cells) }, func(i int) objc.ID { return w.cells[i] })
+	w.list = appkit.NewViewList(func() int { return len(w.cells) }, func(i int) objc.ID {
+		if i < 0 || i >= len(w.cells) {
+			return objc.Nil
+		}
+
+		return w.cells[i]
+	})
 	appkit.SetIdentifier(w.list.View, "compose-window-list")
 
 	w.agent = appkit.SecondaryLabel("")

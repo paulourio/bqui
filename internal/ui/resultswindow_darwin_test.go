@@ -380,7 +380,8 @@ func TestResultsWindowRoutingAddsNoTargets(t *testing.T) {
 		s.boundMenus()
 
 		for id, validated := range before {
-			if got := s.keys.commands[id].Enabled != nil; got != validated {
+			it, _ := s.commandItem(id)
+			if got := it.Enabled != nil; got != validated {
 				t.Errorf("%s: validates %v after binding, %v before", id, got, validated)
 			}
 		}

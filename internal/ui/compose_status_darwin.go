@@ -42,7 +42,7 @@ func (s *Shell) newComposeSegment() {
 // refreshComposeSegment rebuilds the pull-down from what Compose knows
 // now; it reads only cached state.
 func (s *Shell) refreshComposeSegment() {
-	if s.composeBar == nil || s.compose == nil {
+	if s.closed || s.composeBar == nil || s.compose == nil {
 		return
 	}
 

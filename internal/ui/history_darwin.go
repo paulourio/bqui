@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -88,15 +89,19 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		Menu:          p.menu,
 		OnDoubleClick: func(row int) { p.openInEditor(row) },
 		OnSelect: func(rows []int) {
-			if len(rows) == 1 && p.rows()[rows[0]].Ref.JobID != "" {
-				p.s.Inspector.ShowJob(p.rows()[rows[0]].Ref)
+			if len(rows) == 1 {
+				if r, ok := p.row(rows[0]); ok && r.Ref.JobID != "" {
+					p.s.Inspector.ShowJob(r.Ref)
+				}
 			}
 		},
 		OnReclick: p.reshowJob,
 		Copy: func(rows []int) string {
 			var b strings.Builder
-			for _, r := range rows {
-				b.WriteString(p.rows()[r].Ref.JobID + "\n")
+			for _, idx := range rows {
+				if r, ok := p.row(idx); ok {
+					b.WriteString(r.Ref.JobID + "\n")
+				}
 			}
 
 			return b.String()
@@ -418,7 +423,7 @@ func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Ref.JobID) }})
 
 	if hasSQL {
-		items = append(items, appkit.MenuItem{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }})
+		items = append(items, appkit.MenuItem{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { copySQLText(p.s, r.SQL) }})
 	}
 
 	return append(items,
@@ -441,6 +446,38 @@ func (s historySource) NumberOfRows() int { return len(s.p.rows()) }
 
 func (s historySource) RowSeparator(int) bool { return true }
 
+// maxSQLTipBytes caps the prefix passed to app.SQLTip so megabyte SQL strings
+// never stall tooltip rendering on the main thread.
+const maxSQLTipBytes = 8 << 10
+
+func clipUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+
+	return s[:i]
+}
+
+// copySQLText validates sql against app.CheckQuerySQL before copying it to the
+// pasteboard.
+func copySQLText(s *Shell, sql string) {
+	text, err := app.CheckQuerySQL(sql)
+	if err != nil {
+		if s != nil {
+			s.fail("Copy SQL", err)
+		}
+
+		return
+	}
+
+	appkit.CopyToPasteboard(text)
+}
+
 func (s historySource) CellText(i int, column string) appkit.CellText {
 	// Load the next page as the user nears the end (outside this callback).
 	r, ok := s.p.row(i)
@@ -452,7 +489,7 @@ func (s historySource) CellText(i int, column string) appkit.CellText {
 
 	if ok && column == "query" {
 		// Bounded like FitText: a job's SQL may be megabytes.
-		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(r.SQL)}
+		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(clipUTF8(r.SQL, maxSQLTipBytes))}
 	}
 
 	return s.FitText(i, column)

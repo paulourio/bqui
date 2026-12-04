@@ -106,6 +106,7 @@ func (s *Shell) SelectSidebar(i int) {
 	}
 
 	s.recordSidebar(i)
+	s.syncDocTablesVisible()
 
 	if i == SidebarWorkbooks {
 		s.Workbooks.Reload()

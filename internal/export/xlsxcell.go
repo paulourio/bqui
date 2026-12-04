@@ -397,7 +397,7 @@ func appendXMLText(dst []byte, s string, maxChars int) []byte {
 	limit := -1 // no cut
 
 	// UTF-16 units never exceed UTF-8 bytes, so short strings need no count.
-	if len(s) > maxChars && textUnits(s) > maxChars {
+	if len(s) > maxChars && textUnits(s, maxChars) > maxChars {
 		limit = maxChars - 1
 	}
 
@@ -420,13 +420,17 @@ func appendXMLText(dst []byte, s string, maxChars int) []byte {
 	return dst
 }
 
-func textUnits(s string) int {
+func textUnits(s string, maxChars int) int {
 	n := 0
 
 	for i := 0; i < len(s); {
 		r, size := nextRune(s, i)
 		i += size
 		n += utf16Units(r)
+
+		if n > maxChars {
+			return n
+		}
 	}
 
 	return n

@@ -264,6 +264,10 @@ type Outline struct {
 	// batching is set inside BatchRowHeights; heightsPending records that
 	// an InvalidateRowHeights was asked for meanwhile.
 	batching, heightsPending bool
+	// heightGen increments whenever row heights are invalidated or batched,
+	// suppressing a stale deferred onColumnDidResize invalidation when Fit
+	// already remeasured heights in the same turn.
+	heightGen uint64
 	// heightPasses counts the row-height passes run (tests, slow-show log).
 	heightPasses int
 }
@@ -583,6 +587,10 @@ func (o *Outline) InvalidateRowHeights() {
 
 	checkReentrancy("outline note heights")
 
+	// A same-turn invalidation or batch supersedes any deferred resize pass.
+	o.resizePending = false
+	o.heightGen++
+
 	if o.batching {
 		o.heightsPending = true
 
@@ -642,12 +650,27 @@ func (o *Outline) onColumnDidResize(notif objc.ID) {
 		o.noteColumnResized(col, userIndex)
 	}
 
-	if !o.opts.AutomaticRowHeights || o.resizePending {
+	if !o.opts.AutomaticRowHeights {
+		return
+	}
+
+	if o.batching {
+		o.heightsPending = true
+
+		return
+	}
+
+	if o.resizePending {
 		return
 	}
 
 	o.resizePending = true
+	gen := o.heightGen
 	o.later(func() {
+		if !o.resizePending || o.heightGen != gen {
+			return
+		}
+
 		o.resizePending = false
 		o.InvalidateRowHeights()
 	})
@@ -1078,7 +1101,10 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 	}
 
 	tf := objc.Msg(cell, "textField")
-	SetString(tf, c.Text)
+	if len(c.Spans) == 0 {
+		SetString(tf, c.Text)
+	}
+
 	setSecondary(tf, c.Secondary)
 
 	if c.Color != objc.Nil {

@@ -236,3 +236,110 @@ func TestHeavyTree(t *testing.T) {
 		t.Error("a small order is heavy")
 	}
 }
+
+func TestTreeMaxNodesBound(t *testing.T) {
+	old := maxTreeNodes
+	maxTreeNodes = 50
+
+	t.Cleanup(func() { maxTreeNodes = old })
+
+	count := func(ns []ValueNode) int {
+		var walk func([]ValueNode) int
+
+		walk = func(list []ValueNode) int {
+			n := 0
+			for i := range list {
+				n++
+				n += walk(list[i].Children)
+			}
+
+			return n
+		}
+
+		return walk(ns)
+	}
+
+	fields := []Field{{Name: "tags", Type: TypeString, Repeated: true}}
+
+	// Control: exactly maxTreeNodes (1 array node + 49 elements = 50 nodes).
+	atItems := make([]any, 49)
+	for i := range atItems {
+		atItems[i] = "x"
+	}
+
+	atTree := Tree(fields, []any{atItems})
+	if n := count(atTree); n != 50 {
+		t.Fatalf("at cap: got %d nodes, want 50", n)
+	}
+
+	if last := atTree[0].Children[len(atTree[0].Children)-1]; last.Name == "…" {
+		t.Fatalf("at cap unexpectedly truncated: %+v", last)
+	}
+
+	// Over cap: 500 elements stops at 50 nodes + 1 explicit truncation leaf.
+	overItems := make([]any, 500)
+	for i := range overItems {
+		overItems[i] = "x"
+	}
+
+	overTree := Tree(fields, []any{overItems})
+	if n := count(overTree); n != 51 {
+		t.Fatalf("over cap: got %d nodes, want 51 (50 + truncation leaf)", n)
+	}
+
+	last := overTree[0].Children[len(overTree[0].Children)-1]
+	if last.Name != "…" || !strings.Contains(last.Display, "truncated") {
+		t.Fatalf("missing truncation leaf: %+v", last)
+	}
+}
+
+func TestFormatCellBoundedStreaming(t *testing.T) {
+	// Control: exact MaxCellRunes string is not truncated.
+	atStr := strings.Repeat("é", MaxCellRunes)
+	if got := FormatCell(TypeString, atStr); got != atStr {
+		t.Fatalf("at MaxCellRunes: len=%d, want exact match", len(got))
+	}
+
+	// One rune over: truncated with ellipsis.
+	if got := FormatCell(TypeString, atStr+"z"); got != atStr+"…" {
+		t.Fatalf("over MaxCellRunes: got len=%d", len(got))
+	}
+
+	// CRLF counts as one output rune ⏎, matching NewReplacer behavior.
+	crlf := strings.Repeat("a", MaxCellRunes-1) + "\r\n"
+	if got := FormatCell(TypeString, crlf); got != strings.Repeat("a", MaxCellRunes-1)+"⏎" {
+		t.Fatalf("exact CRLF at boundary = %q", got)
+	}
+
+	if got := FormatCell(TypeString, crlf+"x"); got != strings.Repeat("a", MaxCellRunes-1)+"⏎…" {
+		t.Fatalf("CRLF + extra rune = %q", got)
+	}
+
+	// BYTES at exact 375 raw bytes (500 base64 chars) vs 376 raw bytes (504 chars -> cut to 500 + …).
+	atBytes := bytesRepeat('A', 375)
+	gotAt := FormatCell(TypeBytes, atBytes)
+	if len(gotAt) != MaxCellRunes || strings.HasSuffix(gotAt, "…") {
+		t.Fatalf("375 raw bytes: len=%d suffix=%q", len(gotAt), gotAt[len(gotAt)-3:])
+	}
+
+	overBytes := bytesRepeat('A', 376)
+	gotOver := FormatCell(TypeBytes, overBytes)
+	if gotOver != gotAt+"…" {
+		t.Fatalf("376 raw bytes: got %q, want %q", gotOver, gotAt+"…")
+	}
+
+	// Large BYTES (4 MiB) does not base64-encode the whole slice.
+	hugeBytes := make([]byte, 4<<20)
+	if got := FormatCell(TypeBytes, hugeBytes); utf8.RuneCountInString(got) != MaxCellRunes+1 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("huge BYTES: runes=%d", utf8.RuneCountInString(got))
+	}
+}
+
+func bytesRepeat(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+
+	return out
+}

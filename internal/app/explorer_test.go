@@ -513,3 +513,98 @@ func TestObjectInfoHasTableSchema(t *testing.T) {
 		}
 	}
 }
+
+type truncBackend struct {
+	FakeBackend
+	datasets []bq.Dataset
+	tables   []bq.TableEntry
+	routines []*bigquery.Routine
+	models   []*bigquery.Model
+}
+
+func (b *truncBackend) ListDatasets(_ context.Context, _ string, _ bool) ([]bq.Dataset, error) {
+	return b.datasets, nil
+}
+
+func (b *truncBackend) ListTables(_ context.Context, _ bq.DatasetRef) ([]bq.TableEntry, error) {
+	return b.tables, nil
+}
+
+func (b *truncBackend) ListRoutines(_ context.Context, _ bq.DatasetRef) ([]*bigquery.Routine, error) {
+	return b.routines, nil
+}
+
+func (b *truncBackend) ListModels(_ context.Context, _ bq.DatasetRef) ([]*bigquery.Model, error) {
+	return b.models, nil
+}
+
+// TestExplorerTruncationIndicators verifies P3-08: hitting maxListedObjects
+// appends a KindPlaceholder note for projects, datasets, and dataset objects,
+// and StarredProjects skips root placeholders cleanly.
+func TestExplorerTruncationIndicators(t *testing.T) {
+	prev := maxListedObjects
+	maxListedObjects = 2
+	t.Cleanup(func() { maxListedObjects = prev })
+
+	be := &truncBackend{
+		datasets: []bq.Dataset{
+			{Ref: bq.DatasetRef{Project: "p1", Dataset: "d1"}, Location: "US"},
+			{Ref: bq.DatasetRef{Project: "p1", Dataset: "d2"}, Location: "US"},
+		},
+		tables: []bq.TableEntry{
+			{Ref: bq.TableRef{Project: "p1", Dataset: "d1", Table: "t1"}, Type: "TABLE"},
+			{Ref: bq.TableRef{Project: "p1", Dataset: "d1", Table: "t2"}, Type: "TABLE"},
+		},
+	}
+	e, l := newTestExplorer(t, be)
+
+	hasPlaceholder := func(parent uint64, substr string) bool {
+		var found bool
+
+		l.do(func() {
+			for _, k := range e.Children(parent) {
+				n, ok := e.Tree().Node(k)
+				if ok && n.Kind == KindPlaceholder && strings.Contains(n.Title, substr) && n.Detail != "" {
+					found = true
+				}
+			}
+		})
+
+		return found
+	}
+
+	// Below limit: no placeholder.
+	l.do(func() { e.SetProjects([]string{"p1"}) })
+	if hasPlaceholder(RootID, "Showing first") {
+		t.Fatal("unexpected truncation placeholder below maxListedObjects")
+	}
+
+	// At limit: projects placeholder + StarredProjects ignores placeholder cleanly.
+	l.do(func() {
+		e.SetProjects([]string{"p1", "p2"})
+		e.SetStarred([]string{"p1.d1"})
+	})
+	if !hasPlaceholder(RootID, "2 projects") {
+		t.Fatalf("missing projects truncation placeholder in %v", titles(e, l, RootID))
+	}
+
+	var starred []uint64
+	l.do(func() { starred = e.StarredProjects() })
+	if len(starred) != 1 {
+		t.Fatalf("StarredProjects = %v, want 1 starred project", starred)
+	}
+
+	// Expand p1 -> datasets at limit -> placeholder.
+	p1 := find(t, e, l, "p1", "", "")
+	expandAndWait(t, e, l, p1)
+	if !hasPlaceholder(p1, "2 datasets") {
+		t.Fatalf("missing datasets truncation placeholder in %v", titles(e, l, p1))
+	}
+
+	// Expand p1.d1 -> tables at limit -> placeholder.
+	d1 := find(t, e, l, "p1", "d1", "")
+	expandAndWait(t, e, l, d1)
+	if !hasPlaceholder(d1, "2 objects") {
+		t.Fatalf("missing objects truncation placeholder in %v", titles(e, l, d1))
+	}
+}

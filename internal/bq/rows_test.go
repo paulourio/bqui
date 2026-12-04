@@ -125,6 +125,15 @@ func TestAppendRowJSONConsoleEncoding(t *testing.T) {
 	if !json.Valid([]byte(got)) {
 		t.Error("output is not valid JSON")
 	}
+
+	// Control: exact limit succeeds; 1 byte under aborts.
+	if out, ok := AppendRowJSONLimit(nil, nestedSchema(), decodeFixture(t), len(want)); !ok || string(out) != want {
+		t.Fatalf("AppendRowJSONLimit at exact cap: ok=%v len=%d want %d", ok, len(out), len(want))
+	}
+
+	if _, ok := AppendRowJSONLimit(nil, nestedSchema(), decodeFixture(t), len(want)-1); ok {
+		t.Fatal("AppendRowJSONLimit 1 byte under cap unexpectedly succeeded")
+	}
 }
 
 func TestDecodeRowsErrors(t *testing.T) {

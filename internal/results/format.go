@@ -43,18 +43,115 @@ func FormatValue(typ string, v any) string {
 
 // FormatCell renders a value for a single-line grid cell: newlines and tabs
 // become visible symbols and long values are truncated with an ellipsis.
+// Both BYTES and STRING inputs are truncated in a single bounded pass without
+// expanding full values into memory.
 func FormatCell(typ string, v any) string {
-	s := FormatValue(typ, v)
-	if strings.ContainsAny(s, "\n\r\t") {
-		s = strings.NewReplacer("\r\n", "⏎", "\n", "⏎", "\r", "⏎", "\t", "⇥").Replace(s)
+	if b, ok := v.([]byte); ok {
+		return formatBytesCell(b)
 	}
 
-	if utf8.RuneCountInString(s) > MaxCellRunes {
-		r := []rune(s)
-		s = string(r[:MaxCellRunes]) + "…"
+	return formatStringCell(FormatValue(typ, v))
+}
+
+// formatBytesCell base64-encodes at most the prefix needed for MaxCellRunes
+// output characters (375 raw bytes for 500 chars), avoiding multi-MiB encodes.
+func formatBytesCell(b []byte) string {
+	if base64.StdEncoding.EncodedLen(len(b)) <= MaxCellRunes {
+		return base64.StdEncoding.EncodeToString(b)
 	}
 
-	return s
+	const rawTake = ((MaxCellRunes + 3) / 4) * 3 // 375 raw bytes -> 500 base64 chars
+
+	var buf [((rawTake + 2) / 3) * 4]byte
+
+	base64.StdEncoding.Encode(buf[:], b[:rawTake])
+
+	return string(buf[:MaxCellRunes]) + "…"
+}
+
+// formatStringCell replaces newlines/tabs with visible symbols and cuts at
+// MaxCellRunes output runes in one streaming UTF-8 pass.
+func formatStringCell(s string) string {
+	var (
+		b       strings.Builder
+		written int // start of uncopied plain run in s
+		runes   int
+		dirty   bool
+	)
+
+	for i := 0; i < len(s); {
+		if runes == MaxCellRunes {
+			return finishTruncatedCell(&b, s, written, i, dirty)
+		}
+
+		if next, ok := writeControlSymbol(&b, s, written, i, &dirty); ok {
+			written, i = next, next
+			runes++
+
+			continue
+		}
+
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+		}
+
+		runes++
+	}
+
+	if !dirty {
+		return s
+	}
+
+	b.WriteString(s[written:])
+
+	return b.String()
+}
+
+func finishTruncatedCell(b *strings.Builder, s string, written, i int, dirty bool) string {
+	if !dirty {
+		return s[:i] + "…"
+	}
+
+	b.WriteString(s[written:i])
+	b.WriteString("…")
+
+	return b.String()
+}
+
+func writeControlSymbol(b *strings.Builder, s string, written, i int, dirty *bool) (int, bool) {
+	c := s[i]
+	if c != '\r' && c != '\n' && c != '\t' {
+		return i, false
+	}
+
+	if !*dirty {
+		b.Grow(min(len(s)+8, MaxCellRunes*4))
+		*dirty = true
+	}
+
+	b.WriteString(s[written:i])
+
+	switch c {
+	case '\r':
+		b.WriteString("⏎")
+
+		if i+1 < len(s) && s[i+1] == '\n' {
+			return i + 2, true
+		}
+
+		return i + 1, true
+	case '\n':
+		b.WriteString("⏎")
+
+		return i + 1, true
+	default:
+		b.WriteString("⇥")
+
+		return i + 1, true
+	}
 }
 
 // FormatFloat renders FLOAT64 like the console: shortest round-trip digits,

@@ -180,13 +180,24 @@ func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 
 func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 	var (
-		row  []byte
-		seen = make(map[int64]struct{})
+		row      []byte
+		seen     = make(map[int64]struct{})
+		hasCur   bool
+		curStart int64
+		curEnd   int64
 	)
+
+	fields := g.Fields()
 
 	for l := range lines {
 		if !c.tick(ctx) {
 			return
+		}
+
+		// Skip contiguous visual sub-lines of the logical row already handled
+		// without locking the grid or probing seen.
+		if hasCur && l >= curStart && l < curEnd {
+			continue
 		}
 
 		pos, err := g.Locate(l)
@@ -194,8 +205,18 @@ func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 			continue
 		}
 
+		curStart = l - int64(pos.Sub)
+		curEnd = curStart + int64(pos.Lines)
+		hasCur = true
+
 		if _, dup := seen[pos.Row]; dup {
 			continue
+		}
+
+		if c.lim.Lines > 0 && c.units >= c.lim.Lines {
+			c.cut = CutLines
+
+			return
 		}
 
 		values, err := g.Row(pos.Row)
@@ -203,7 +224,10 @@ func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 			continue
 		}
 
-		row = append(AppendRowJSON(row[:0], g.Fields(), values), '\n')
+		var ok bool
+		if row, ok = c.encodeNDJSONRow(fields, values, row); !ok {
+			return
+		}
 
 		if !c.add(nil, row) {
 			return
@@ -211,6 +235,28 @@ func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 
 		seen[pos.Row] = struct{}{}
 	}
+}
+
+func (c *copier) encodeNDJSONRow(fields []Field, values []any, row []byte) ([]byte, bool) {
+	if c.lim.Bytes <= 0 {
+		return append(AppendRowJSON(row[:0], fields, values), '\n'), true
+	}
+
+	rem := c.lim.Bytes - c.b.Len() - 1 // leave room for '\n'
+	if rem >= 0 {
+		var ok bool
+		if row, ok = AppendRowJSONLimit(row[:0], fields, values, rem); ok {
+			return append(row, '\n'), true
+		}
+	}
+
+	if c.units == 0 {
+		c.over = RowJSONBytes(fields, values) + 1
+	} else {
+		c.cut = CutBytes
+	}
+
+	return row, false
 }
 
 // lineCells returns the first n cells of a visual line in dst (cells that

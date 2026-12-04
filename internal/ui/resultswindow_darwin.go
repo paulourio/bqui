@@ -11,6 +11,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -63,6 +64,8 @@ type ResultsWindow struct {
 	themeColors []objc.ID
 	jobShown    string // job whose Job info is loaded ("" none)
 	noticeGen   int
+	chartPicks  *chartdata.Picks // initial chart picks, hydrated when TabChart shows
+	chartShown  bool
 }
 
 // ResultsWindows lists the open results windows (smoke checks).
@@ -137,7 +140,9 @@ func (s *Shell) OpenResultsWindow(tab int) *ResultsWindow {
 	}
 
 	snap := r.Snapshot()
-	w.build(app.ResultsWindowTitle(s.resultsName(snap), snap.Started, time.Now()))
+	initialTab := initialResultsTab(tab, snap)
+	w.chartPicks = chartPicksFor(s.Chart, r)
+	w.build(app.ResultsWindowTitle(s.resultsName(snap), snap.Started, time.Now()), initialTab)
 
 	w.panes.Results.SetFormatting(s.columnFormatter)
 	w.panes.Results.SetPricing(s.usage.Pricing())
@@ -146,11 +151,10 @@ func (s *Shell) OpenResultsWindow(tab int) *ResultsWindow {
 	w.panes.Results.CopyStyles(s.Results)
 	w.panes.Results.SetJSONColumns(s.Results.jsonCols)
 	w.drawer.rows.SetJSONColumns(s.Inspector.JSONColumns())
-	w.panes.Chart.ShowPicked(r, chartPicksFor(s.Chart, r))
 	w.follow(r)
 
 	w.applyTheme()
-	w.SelectTab(tab)
+	w.SelectTab(initialTab)
 
 	next := objc.Send[appkit.Point](s.Window, "cascadeTopLeftFromPoint:", appkit.Point{})
 	objc.Send[appkit.Point](w.Window, "cascadeTopLeftFromPoint:", next)
@@ -188,8 +192,31 @@ func chartPicksFor(c *ChartPane, r *app.Run) *chartdata.Picks {
 	return c.picks
 }
 
+// initialResultsTab picks the initial tab before the panes are added so
+// inactive panes start hidden and never trigger 0x0 Auto Layout conflicts.
+func initialResultsTab(tab int, snap app.RunSnapshot) int {
+	c := app.ControlsFor(app.ControlInputs{Run: &snap})
+
+	switch tab {
+	case TabPlan, TabGraph:
+		if !c.JobPlan {
+			return TabResults
+		}
+	case TabJob:
+		if !c.JobInfo {
+			return TabResults
+		}
+	default:
+		if tab < 0 || tab >= resultsTabCount {
+			return TabResults
+		}
+	}
+
+	return tab
+}
+
 // build makes the window and its views.
-func (w *ResultsWindow) build(title string) {
+func (w *ResultsWindow) build(title string, initialTab int) {
 	w.drawer = newRowDrawer(w)
 	// Chart picks live in the window only (no store, no editor query);
 	// the palette is the app's. Copy as Image works here as in an editor
@@ -203,7 +230,7 @@ func (w *ResultsWindow) build(title string) {
 	w.panes.JSON.OnZoomScroll = w.zoomScroll
 
 	w.split = appkit.SplitViewController(true, "", []appkit.SplitItem{
-		{Kind: appkit.SplitContent, Controller: appkit.ViewController(w.content()), MinThickness: resultsContentMin},
+		{Kind: appkit.SplitContent, Controller: appkit.ViewController(w.content(initialTab)), MinThickness: resultsContentMin},
 		{
 			Kind: appkit.SplitInspector, Controller: appkit.ViewController(w.drawer.view),
 			MinThickness: drawerMin, MaxThickness: drawerMax, Collapsed: true,
@@ -214,6 +241,7 @@ func (w *ResultsWindow) build(title string) {
 	objc.Msg(w.Window, "setRestorable:", false)
 	appkit.SetKeyEquivalentHandler(w.Window, w.handleKey)
 	appkit.SetWindowCloseHandlers(w.Window, appkit.WindowCloseHandlers{WillClose: w.Close})
+	objc.Msg(objc.Msg(w.split, "view"), "setFrame:", appkit.MakeRect(0, 0, resultsWindowWidth, resultsWindowHeight))
 	objc.Msg(w.Window, "setContentViewController:", w.split)
 	objc.Msg(w.Window, "setContentSize:", appkit.Size{Width: resultsWindowWidth, Height: resultsWindowHeight})
 	appkit.SetContentMinSize(w.Window, resultsWindowMinW, resultsWindowMinH)
@@ -221,7 +249,7 @@ func (w *ResultsWindow) build(title string) {
 }
 
 // content is the header over the tabs and their panes.
-func (w *ResultsWindow) content() objc.ID {
+func (w *ResultsWindow) content(initialTab int) objc.ID {
 	w.headLabel = appkit.SecondaryLabel("Job ID")
 	w.headValue = appkit.Label("", 0)
 	objc.Msg(w.headValue, "setSelectable:", true)
@@ -241,13 +269,15 @@ func (w *ResultsWindow) content() objc.ID {
 	objc.Msg(w.tabs.View, "setControlSize:", controlSizeSmall)
 	w.tabs.SetFont(bottomTabFontSize)
 	w.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
+	w.tabs.Select(initialTab)
 	appkit.UseAutoLayout(w.tabs.View)
 
 	p := w.panes
 	w.views = []objc.ID{p.Results.View, p.JSON.View, p.Chart.View, p.Plan.View, p.Graph.View, p.Job.View}
 
 	panes := appkit.NewView()
-	for _, v := range w.views {
+	for j, v := range w.views {
+		appkit.SetHidden(v, j != initialTab)
 		appkit.AddFilling(panes, v, 0)
 	}
 
@@ -318,18 +348,43 @@ func (w *ResultsWindow) onRunUpdate(r *app.Run) {
 	w.follow(r)
 }
 
-// follow routes an update of the run to the panes, the header and the
-// tabs.
+// follow routes an update of the run to the Results pane, the header, the
+// tabs, and only the currently selected tab; unselected tabs hydrate lazily
+// when selected.
 func (w *ResultsWindow) follow(r *app.Run) {
-	shown, snap := w.panes.follow(r)
-	if !shown {
+	w.panes.Results.Update(r)
+
+	if r != w.panes.Results.Current() {
 		return
 	}
 
+	snap := r.Snapshot()
 	w.syncHeader(snap)
 	w.syncTabs(snap)
+	w.hydrateTab(w.tabs.Selected(), snap)
+}
 
-	if w.tabs.Selected() == TabJob {
+// hydrateTab updates tab i with snap when tab i is shown.
+func (w *ResultsWindow) hydrateTab(i int, snap app.RunSnapshot) {
+	switch i {
+	case TabJSON:
+		w.panes.JSON.Update(snap)
+	case TabChart:
+		if w.run == nil {
+			return
+		}
+
+		if !w.chartShown {
+			w.chartShown = true
+			w.panes.Chart.ShowPicked(w.run, w.chartPicks)
+		} else {
+			w.panes.Chart.Update(w.run)
+		}
+	case TabPlan:
+		w.panes.Plan.SetPlan(plan.FromJob(snap.JobDetails))
+	case TabGraph:
+		w.panes.Graph.SetPlan(plan.FromJob(snap.JobDetails))
+	case TabJob:
 		w.loadJob(snap)
 	}
 }
@@ -386,16 +441,14 @@ func (w *ResultsWindow) SelectTab(i int) {
 		appkit.SetHidden(v, j != i)
 	}
 
+	if snap, ok := w.panes.Results.Snapshot(); ok {
+		w.hydrateTab(i, snap)
+	}
+
 	w.panes.Chart.SetVisible(i == TabChart)
 
 	if i == TabResults || i == TabJSON {
 		w.drawer.SyncRowForm(i == TabJSON)
-	}
-
-	if i == TabJob {
-		if snap, ok := w.panes.Results.Snapshot(); ok {
-			w.loadJob(snap)
-		}
 	}
 }
 
@@ -439,6 +492,7 @@ func (w *ResultsWindow) Close() {
 
 	w.closed = true
 	w.run = nil
+	w.drawer.rows.Close()
 	w.panes.closePanes()
 
 	for _, c := range w.themeColors {

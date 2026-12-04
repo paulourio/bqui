@@ -114,6 +114,13 @@ func NewRowWriter(w io.Writer, f Format, fields []results.Field, opts Options) (
 	return nil, ErrColumnar
 }
 
+const (
+	// ndjsonFlush bounds buffered NDJSON output between writes.
+	ndjsonFlush = 64 << 10
+	// ndjsonMaxBufCap releases a buffer that grew past 1 MiB for one huge row.
+	ndjsonMaxBufCap = 1 << 20
+)
+
 type ndjsonWriter struct {
 	w      io.Writer
 	fields []results.Field
@@ -121,13 +128,29 @@ type ndjsonWriter struct {
 }
 
 func (n *ndjsonWriter) WriteRows(rows [][]any) error {
-	n.buf = n.buf[:0]
-
 	for _, r := range rows {
 		n.buf = append(results.AppendRowJSON(n.buf, n.fields, r), '\n')
+		if len(n.buf) >= ndjsonFlush {
+			if err := n.flush(); err != nil {
+				return err
+			}
+		}
 	}
 
-	_, err := n.w.Write(n.buf)
+	return n.flush()
+}
+
+func (n *ndjsonWriter) flush() error {
+	var err error
+	if len(n.buf) > 0 {
+		_, err = n.w.Write(n.buf)
+	}
+
+	if cap(n.buf) > ndjsonMaxBufCap {
+		n.buf = nil
+	} else {
+		n.buf = n.buf[:0]
+	}
 
 	return err
 }
@@ -135,14 +158,31 @@ func (n *ndjsonWriter) WriteRows(rows [][]any) error {
 func (n *ndjsonWriter) Close() error { return nil }
 
 type csvWriter struct {
-	cw     *csv.Writer
-	fields []results.Field
-	cols   []results.Column
-	mode   CSVNesting
+	cw      *csv.Writer
+	fields  []results.Field
+	cols    []results.Column
+	mode    CSVNesting
+	sr      sparseRow
+	rec     []string
+	jsonBuf []byte
 }
 
 func newCSV(w io.Writer, fields []results.Field, opts Options) (*csvWriter, error) {
-	c := &csvWriter{cw: csv.NewWriter(w), fields: fields, cols: results.Leaves(fields), mode: opts.CSVNesting}
+	cols := results.Leaves(fields)
+
+	recLen := len(cols)
+	if opts.CSVNesting == CSVJSONCells {
+		recLen = len(fields)
+	}
+
+	c := &csvWriter{
+		cw:     csv.NewWriter(w),
+		fields: fields,
+		cols:   cols,
+		mode:   opts.CSVNesting,
+		sr:     newSparseRow(fields, cols),
+		rec:    make([]string, recLen),
+	}
 
 	if opts.NoHeader {
 		return c, nil
@@ -183,20 +223,67 @@ func (c *csvWriter) WriteRows(rows [][]any) error {
 }
 
 func (c *csvWriter) writeLines(row []any) error {
-	cells := results.Render(c.fields, row)
-	if len(cells) == 0 {
+	lines := c.sr.load(row)
+	if lines == 0 {
 		return nil
 	}
 
-	lines := len(cells[0])
-	rec := make([]string, len(cells))
+	if c.sr.flat {
+		return c.writeFlatLine(row)
+	}
 
-	for l := range lines {
-		for i := range cells {
-			rec[i] = csvCell(c.cols[i].Type, cells[i][l])
+	return c.writeSparseLines(lines)
+}
+
+func (c *csvWriter) writeFlatLine(row []any) error {
+	for i, col := range c.cols {
+		if v, ok := results.LeafValue(row, col); ok && v != nil {
+			c.rec[i] = results.FormatValue(col.Type, v)
+		} else {
+			c.rec[i] = ""
+		}
+	}
+
+	return c.cw.Write(c.rec)
+}
+
+func (c *csvWriter) writeSparseLines(lines int) error {
+	// Line 0: every column may carry a value.
+	for i, col := range c.cols {
+		sc := &c.sr.sparse[i]
+		if len(sc.lines) > 0 && sc.lines[0] == 0 {
+			c.rec[i] = results.FormatValue(col.Type, sc.vals[0])
+			c.sr.cur[i] = 1
+		} else {
+			c.rec[i] = ""
+		}
+	}
+
+	if err := c.cw.Write(c.rec); err != nil {
+		return err
+	}
+
+	if lines == 1 {
+		return nil
+	}
+
+	// Clear line-0 entries once; subsequent lines only touch sr.multi columns.
+	clear(c.rec)
+
+	for l := 1; l < lines; l++ {
+		for _, colIdx := range c.sr.multi {
+			sc := &c.sr.sparse[colIdx]
+			k := c.sr.cur[colIdx]
+
+			if k < len(sc.lines) && int(sc.lines[k]) == l {
+				c.rec[colIdx] = results.FormatValue(c.cols[colIdx].Type, sc.vals[k])
+				c.sr.cur[colIdx] = k + 1
+			} else {
+				c.rec[colIdx] = ""
+			}
 		}
 
-		if err := c.cw.Write(rec); err != nil {
+		if err := c.cw.Write(c.rec); err != nil {
 			return err
 		}
 	}
@@ -205,8 +292,6 @@ func (c *csvWriter) writeLines(row []any) error {
 }
 
 func (c *csvWriter) writeJSONCells(row []any) error {
-	rec := make([]string, len(c.fields))
-
 	for i, f := range c.fields {
 		var v any
 		if i < len(row) {
@@ -216,27 +301,22 @@ func (c *csvWriter) writeJSONCells(row []any) error {
 		switch {
 		case f.Repeated || results.IsStructType(f.Type):
 			// Encode the field as a one-field object and keep only its value.
-			obj := string(results.AppendRowJSON(nil, []results.Field{f}, []any{v}))
+			c.jsonBuf = results.AppendRowJSON(c.jsonBuf[:0], []results.Field{f}, []any{v})
 			key, _ := json.Marshal(f.Name)
-			rec[i] = strings.TrimSuffix(strings.TrimPrefix(obj, "{"+string(key)+":"), "}")
+			obj := string(c.jsonBuf)
+			c.rec[i] = strings.TrimSuffix(strings.TrimPrefix(obj, "{"+string(key)+":"), "}")
 		case v == nil:
-			rec[i] = ""
+			c.rec[i] = ""
 		default:
-			rec[i] = results.FormatValue(f.Type, v)
+			c.rec[i] = results.FormatValue(f.Type, v)
 		}
 	}
 
-	return c.cw.Write(rec)
-}
-
-// csvCell renders a grid cell: NULL and blanks are empty (BigQuery's CSV
-// convention), values use the console formatting.
-func csvCell(typ string, c results.Cell) string {
-	if c.Kind != results.Value {
-		return ""
+	if cap(c.jsonBuf) > ndjsonMaxBufCap {
+		c.jsonBuf = nil
 	}
 
-	return results.FormatValue(typ, c.V)
+	return c.cw.Write(c.rec)
 }
 
 func (c *csvWriter) Close() error {

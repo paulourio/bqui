@@ -67,22 +67,26 @@ func (s *Shell) SetComposeAgent(value string) {
 // next Compose starts one again.
 func (s *Shell) StopComposeAgents() {
 	s.compose.StopAgents()
-	s.status("Compose agents stopped.")
+
+	if !s.closed {
+		s.status("Compose agents stopped.")
+	}
 
 	appkit.After(agentsStatusDelay.Seconds(), func() {
 		s.refreshAgentsStatus()
-		s.refreshComposeSegment()
+
+		for _, w := range s.windows {
+			w.refreshComposeSegment()
+		}
 	})
 }
 
 // refreshAgentsStatus shows the running agents and their memory in the
 // Settings window's Compose section. ps runs off the main thread.
 func (a *App) refreshAgentsStatus() {
-	if a.prefs == nil || a.prefs.agentsStatus == objc.Nil {
+	if a.prefs == nil || a.prefs.agentsStatus == objc.Nil || a.compose == nil {
 		return
 	}
-
-	label := a.prefs.agentsStatus
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -90,7 +94,11 @@ func (a *App) refreshAgentsStatus() {
 
 		text := agentsStatusText(a.compose.Agents(ctx))
 
-		objc.Main(func() { appkit.SetString(label, text) }) // app-wide: the Settings window
+		objc.Main(func() { // app-wide: the Settings window
+			if a.prefs != nil && a.prefs.agentsStatus != objc.Nil {
+				appkit.SetString(a.prefs.agentsStatus, text)
+			}
+		})
 	}()
 }
 

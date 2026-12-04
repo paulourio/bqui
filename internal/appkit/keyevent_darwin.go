@@ -8,10 +8,13 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// NSEvent key event types.
+// NSEvent event types.
 const (
-	EventKeyDown uint64 = 10
-	EventKeyUp   uint64 = 11
+	EventLeftMouseDown  uint64 = 1
+	EventRightMouseDown uint64 = 3
+	EventKeyDown        uint64 = 10
+	EventKeyUp          uint64 = 11
+	EventOtherMouseDown uint64 = 25
 )
 
 // NewKeyEvent returns a synthetic key event of type typ (EventKeyDown or

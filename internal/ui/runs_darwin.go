@@ -62,8 +62,22 @@ func newRunsPane(s *Shell, onChange func()) *RunsPane {
 		OnReclick:     p.reshow,
 		Copy: func(rows []int) string {
 			var b strings.Builder
-			for _, r := range rows {
-				b.WriteString(p.runs[r].SQL + "\n")
+			for _, idx := range rows {
+				r, ok := p.run(idx)
+				if !ok {
+					continue
+				}
+
+				if next := b.Len() + len(r.SQL) + 1; next > app.MaxCopyBytes {
+					if p.s != nil {
+						p.s.notify(app.ValueTooLarge(next))
+					}
+
+					return ""
+				}
+
+				b.WriteString(r.SQL)
+				b.WriteByte('\n')
 			}
 
 			return b.String()
@@ -148,10 +162,12 @@ func (p *RunsPane) SetFilter(q string) {
 	p.filterGen++
 	g := p.filterGen
 
-	appkit.After(runsFilterDelay, func() {
-		if g == p.filterGen {
-			p.Reload()
-		}
+	time.AfterFunc(time.Duration(runsFilterDelay*float64(time.Second)), func() {
+		p.s.main(func() {
+			if g == p.filterGen {
+				p.Reload()
+			}
+		})
 	})
 }
 
@@ -217,7 +233,7 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	items := []appkit.MenuItem{
 		{Title: "Insert SQL into Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.AppendText(r.SQL) }},
 		{Title: "Run Again", Symbol: "play", Run: func() { p.RunAgain(i) }},
-		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.SQL) }},
+		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { copySQLText(p.s, r.SQL) }},
 	}
 
 	if r.JobID == "" {
@@ -283,7 +299,7 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 		return appkit.CellText{Text: app.CountInt(r.Rows), Right: true}
 	case "query":
 		// Bounded like FitText: a run's SQL may be megabytes.
-		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(r.SQL)}
+		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(clipUTF8(r.SQL, maxSQLTipBytes))}
 	case "job":
 		return appkit.CellText{Text: r.JobID, Secondary: true}
 	}

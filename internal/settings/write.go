@@ -71,11 +71,27 @@ func Reset(v *View, path string) (Stamp, error) {
 
 // SaveText replaces the view's file with text from the TOML view.
 func SaveText(v *View, text []byte) (Stamp, error) {
-	if v.Tab.Path == "" {
-		return Stamp{}, errors.New(v.ReadOnly)
+	if err := checkWritable(v); err != nil {
+		return Stamp{}, err
 	}
 
 	return write(v, func([]byte) ([]byte, error) { return text, nil })
+}
+
+func checkWritable(v *View) error {
+	if v.Unwritable || v.Tab.Path == "" {
+		if v.ReadOnly != "" {
+			return errors.New(v.ReadOnly)
+		}
+
+		return errors.New("settings: file is not writable")
+	}
+
+	if v.Tab.Dir != "" && !ownedByMe(v.Tab) {
+		return errors.New("Another user owns " + v.Tab.Path + ", so bqlang ignores it and bqui does not change it.")
+	}
+
+	return nil
 }
 
 // MaxLabels is how many labels BigQuery accepts on one job.
@@ -141,6 +157,10 @@ func settingFor(v *View, path string) (s Setting, key string, err error) {
 // folder. The rename changes the file's inode, which invalidates the
 // bqconfig loader's cache entry for it.
 func write(v *View, edit func(old []byte) ([]byte, error)) (Stamp, error) {
+	if err := checkWritable(v); err != nil {
+		return Stamp{}, err
+	}
+
 	path := v.Tab.Path
 
 	old, stamp, err := read(path)

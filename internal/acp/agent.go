@@ -56,6 +56,10 @@ const (
 	// has exited: a grandchild that left the process group can hold the
 	// pipe open for as long as it runs.
 	stderrDrain = time.Second
+	// maxQueuedReplies bounds outgoing responses to agent-initiated
+	// requests so read never blocks on stdin writes and cannot deadlock
+	// if both pipe buffers fill simultaneously.
+	maxQueuedReplies = 32
 )
 
 // cancelGrace is CancelGrace; tests shorten it.
@@ -115,6 +119,8 @@ type Agent struct {
 	initOK bool
 	fail   *Error // why the reader stopped early, when it chose to
 
+	replyQ     chan *message
+	replyDone  chan struct{}
 	readerDone chan struct{}
 	exitDone   chan struct{}
 	stderrDone chan struct{} // closed when stderr is read to its end
@@ -188,15 +194,19 @@ func spawn(cmd Command, opts Options) (*Agent, error) {
 	a := &Agent{
 		name: name, cmd: c, stdin: inW, log: log, stderr: newRing(StderrBytes),
 		pending: map[int64]chan *message{}, turns: map[string]*turn{}, open: map[string]*Session{},
-		lastUse: time.Now(), readerDone: make(chan struct{}),
+		lastUse: time.Now(), replyQ: make(chan *message, maxQueuedReplies),
+		replyDone: make(chan struct{}), readerDone: make(chan struct{}),
 		exitDone: make(chan struct{}), stderrDone: make(chan struct{}), done: make(chan struct{}),
 	}
 
 	go a.copyStderr(errR)
+	go a.writeReplies()
 	go a.read(outR)
 	go a.wait()
 	go func() {
 		<-a.readerDone
+		close(a.replyQ)
+		<-a.replyDone
 		<-a.exitDone
 		// Errors built after done quote the stderr tail: let the copy
 		// reach the lines the agent wrote before it exited.
@@ -345,20 +355,36 @@ func (a *Agent) Close() {
 
 // kill sends SIGKILL to the whole process group.
 func (a *Agent) kill() {
-	_ = syscall.Kill(-a.cmd.Process.Pid, syscall.SIGKILL)
-	_ = a.stdin.Close()
+	if a.cmd != nil && a.cmd.Process != nil {
+		_ = syscall.Kill(-a.cmd.Process.Pid, syscall.SIGKILL)
+	}
+
+	if a.stdin != nil {
+		_ = a.stdin.Close()
+	}
 }
 
 // stop records why the agent is being stopped and kills it.
 func (a *Agent) stop(e *Error) {
 	a.mu.Lock()
-	if a.fail == nil {
+	first := a.fail == nil
+	if first {
 		a.fail = e
 	}
 	a.mu.Unlock()
 
-	a.log.Warn("acp agent stopped", "agent", a.name, "reason", e.Error())
+	if first {
+		a.log.Warn("acp agent stopped", "agent", a.name, "reason", e.Error())
+	}
+
 	a.kill()
+}
+
+func (a *Agent) hasFailed() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.fail != nil
 }
 
 func (a *Agent) wait() {
@@ -428,6 +454,10 @@ func (a *Agent) read(r *os.File) {
 		}
 
 		a.dispatch(&m)
+
+		if a.hasFailed() {
+			return
+		}
 	}
 
 	if errors.Is(sc.Err(), bufio.ErrTooLong) {
@@ -549,7 +579,7 @@ func (a *Agent) noteConfigUpdate(sessionID string, raw json.RawMessage) {
 }
 
 func (a *Agent) respond(id json.RawMessage, result any, rerr *rpcError) {
-	m := message{JSONRPC: "2.0", ID: id, Error: rerr}
+	m := &message{JSONRPC: "2.0", ID: id, Error: rerr}
 
 	if rerr == nil {
 		b, err := json.Marshal(result)
@@ -560,10 +590,35 @@ func (a *Agent) respond(id json.RawMessage, result any, rerr *rpcError) {
 		m.Result = b
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-	defer cancel()
+	select {
+	case a.replyQ <- m:
+	default:
+		a.stop(&Error{
+			Kind:    KindMalformed,
+			Agent:   a.name,
+			Message: fmt.Sprintf("over %d unacknowledged requests", maxQueuedReplies),
+		})
+	}
+}
 
-	_ = a.write(ctx, &m)
+// writeReplies drains outgoing responses to agent-initiated requests on a
+// dedicated goroutine so read never blocks on stdin pipe writes.
+func (a *Agent) writeReplies() {
+	defer close(a.replyDone)
+
+	for m := range a.replyQ {
+		if !a.Alive() {
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+		err := a.write(ctx, m)
+		cancel()
+
+		if err != nil {
+			return
+		}
+	}
 }
 
 // write sends one message, bounded by ctx's deadline or writeTimeout. A

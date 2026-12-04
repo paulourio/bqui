@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 const (
@@ -17,6 +19,9 @@ const (
 	filePerm     = 0o600
 	settingsFile = "settings.json"
 	appDir       = "bqui"
+
+	// MaxSettingsBytes caps settings.json read by LoadSettings.
+	MaxSettingsBytes = 1 << 20
 )
 
 // DefaultPinned is pinned on first launch so the explorer is never empty.
@@ -96,9 +101,10 @@ func DefaultPath() (string, error) {
 	return filepath.Join(dir, appDir, settingsFile), nil
 }
 
-// LoadSettings reads settings from path. A missing file yields defaults.
+// LoadSettings reads settings from path (bounded by MaxSettingsBytes). A
+// missing file yields defaults.
 func LoadSettings(path string) (*Settings, error) {
-	b, err := os.ReadFile(path)
+	b, err := fsbound.ReadFile(path, MaxSettingsBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Settings{PinnedProjects: []string{DefaultPinned}}, nil
 	}
@@ -115,7 +121,7 @@ func LoadSettings(path string) (*Settings, error) {
 	return &s, nil
 }
 
-// Save writes settings atomically (temp file + rename).
+// Save writes settings atomically (temp file + sync + rename).
 func (s *Settings) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
 		return fmt.Errorf("store: %w", err)
@@ -140,6 +146,12 @@ func (s *Settings) Save(path string) error {
 	}
 
 	if err := tmp.Chmod(filePerm); err != nil {
+		_ = tmp.Close()
+
+		return fmt.Errorf("store: %w", err)
+	}
+
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 
 		return fmt.Errorf("store: %w", err)

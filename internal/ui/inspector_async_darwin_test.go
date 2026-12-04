@@ -44,9 +44,13 @@ func TestInspectorBuildsHeavyTreeOffMain(t *testing.T) {
 
 	var took time.Duration
 
+	// Focus an item inside results.MaxTreeNodes (50,000) while keeping the
+	// 40,000-item fixture heavy (> inspectorHeavyNodes = 20,000).
+	const focusPath = "items[4000].e"
+
 	onMain(t, func() {
 		start := time.Now()
-		p.ShowRow(fields, row, 0, "items[39999].e")
+		p.ShowRow(fields, row, 0, focusPath)
 		took = time.Since(start)
 	})
 
@@ -61,7 +65,7 @@ func TestInspectorBuildsHeavyTreeOffMain(t *testing.T) {
 
 		onMain(t, func() { _, path = p.ValueRows() })
 
-		if path == "items[39999].e" {
+		if path == focusPath {
 			break
 		}
 

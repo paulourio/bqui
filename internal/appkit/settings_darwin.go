@@ -87,6 +87,10 @@ var (
 					defer enterDelegate()()
 
 					if l, ok := viewLists.Get(self); ok {
+						if row < 0 || int(row) >= l.count() {
+							return objc.Nil
+						}
+
 						return l.view(int(row))
 					}
 

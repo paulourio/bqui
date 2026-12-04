@@ -360,13 +360,21 @@ const releaseWait = time.Second
 // sooner. A GC queues them; a sentinel finalizer queued in the same
 // cycle runs on the same finalizer goroutine, so waiting for it waits
 // for the tree's finalizers in practice (Go does not promise an order).
+// releaseSentinel is >= 32 bytes so it never lands in Go's tiny-object
+// allocator (< 16 bytes), which could delay finalization behind unrelated
+// tiny allocations.
+type releaseSentinel struct {
+	_ [32]byte
+}
+
 func releaseParses() {
 	done := make(chan struct{})
 
-	sentinel := new([16]byte)
-	runtime.SetFinalizer(sentinel, func(*[16]byte) { close(done) })
+	sentinel := new(releaseSentinel)
+	runtime.SetFinalizer(sentinel, func(*releaseSentinel) { close(done) })
 	sentinel = nil //nolint:ineffassign,wastedassign // drops the last reference before the GC
 
+	runtime.GC()
 	runtime.GC()
 
 	select {

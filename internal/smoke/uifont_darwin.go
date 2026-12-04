@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,6 +74,10 @@ func uiFontFlow(s *ui.Shell, dir string) uiFontResult {
 	user := filepath.Join(dir, "state", bqconfig.FileName)
 	saved, readErr := os.ReadFile(user)
 
+	var origThemes []*theme.Theme
+
+	onMain(func() { origThemes = slices.Clone(s.Themes) })
+
 	restore := func() {
 		if readErr == nil {
 			_ = os.WriteFile(user, saved, filePerm) //nolint:gosec // the smoke run's own settings file
@@ -80,7 +85,10 @@ func uiFontFlow(s *ui.Shell, dir string) uiFontResult {
 			_ = os.Remove(user)
 		}
 
-		onMain(s.ApplyUserSettings)
+		onMain(func() {
+			s.Themes = slices.Clone(origThemes)
+			s.ApplyUserSettings()
+		})
 	}
 	defer restore()
 
@@ -143,7 +151,10 @@ func uiFontFlow(s *ui.Shell, dir string) uiFontResult {
 
 	r.Themed = uiFontMeasure(s, uiFontThemeEditor)
 
-	onMain(func() { s.ApplyTheme(theme.DefaultName) })
+	onMain(func() {
+		s.Themes = slices.Clone(origThemes)
+		s.ApplyTheme(theme.DefaultName)
+	})
 
 	if !write(uiFontTooBig) {
 		return r
@@ -158,6 +169,7 @@ func uiFontFlow(s *ui.Shell, dir string) uiFontResult {
 	onMain(func() {
 		objc.Msg(s.Window, "makeFirstResponder:", s.Results.Table.View)
 		s.ActualSize()
+		s.Editor.Focus()
 	})
 
 	return r

@@ -105,7 +105,6 @@ const (
 	exportChunk   = 1000
 	exportUpdates = 200 * time.Millisecond
 	partialSuffix = ".partial"
-	filePerm      = 0o644
 )
 
 // Export writes src to path in format f. It returns a cancel function;
@@ -190,12 +189,12 @@ func (ex *exporter) report(rows, bytes int64) {
 func (ex *exporter) run(ctx context.Context) (err error) {
 	ex.p.Path = ex.path
 
-	tmp := ex.path + partialSuffix
-
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, filePerm)
+	f, err := os.CreateTemp(filepath.Dir(ex.path), "."+filepath.Base(ex.path)+".*"+partialSuffix)
 	if err != nil {
 		return fmt.Errorf("app: export: %w", err)
 	}
+
+	tmp := f.Name()
 
 	defer func() {
 		if err != nil {
@@ -203,6 +202,12 @@ func (ex *exporter) run(ctx context.Context) (err error) {
 			_ = os.Remove(tmp)
 		}
 	}()
+
+	if gate := ex.rn.exportGate.Load(); gate != nil {
+		if err = (*gate)(ctx, tmp); err != nil {
+			return err
+		}
+	}
 
 	cw := &countingWriter{w: bufio.NewWriterSize(f, exportBuffer)}
 

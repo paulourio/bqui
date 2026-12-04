@@ -416,14 +416,17 @@ func (s *Service) SetOnChange(fn func()) {
 // first use. The folder is not touched again while the CLI may run.
 func (s *Service) prepared(p Profile, path string) (*running, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if r, ok := s.running[p.Key]; ok && r.launch.Command.Path == path {
+		s.mu.Unlock()
+
 		return r, nil
 	}
 
 	l, err := Prepare(p, path, s.dir, Brief(s.rules))
 	if err != nil {
+		s.mu.Unlock()
+
 		return nil, fmt.Errorf("compose folder: %w", err)
 	}
 
@@ -439,7 +442,13 @@ func (s *Service) prepared(p Profile, path string) (*running, error) {
 		Options:     acp.Options{Logger: s.log, ClientName: "bqui"},
 		IdleTimeout: idle,
 	})}
+	old := s.running[p.Key]
 	s.running[p.Key] = r
+	s.mu.Unlock()
+
+	if old != nil {
+		old.sup.Stop()
+	}
 
 	return r, nil
 }

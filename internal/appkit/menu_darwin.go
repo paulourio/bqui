@@ -157,7 +157,7 @@ func SetMainMenu(app objc.ID, menus []Menu) {
 
 // newMenu returns a menu the caller owns.
 func newMenu(title string) objc.ID {
-	return objc.Msg(objc.Msg(objc.Cls("NSMenu"), "alloc"), "initWithTitle:", objc.String(title))
+	return objc.Msg(objc.Msg(objc.Cls("NSMenu"), "alloc"), "initWithTitle:", nsString(title))
 }
 
 // buildMenu returns a menu the caller owns.
@@ -203,7 +203,7 @@ func buildItem(it MenuItem) objc.ID {
 
 	mi := objc.Msg(objc.Msg(objc.Cls("NSMenuItem"), "alloc"),
 		"initWithTitle:action:keyEquivalent:",
-		objc.String(title), action, objc.String(it.Key))
+		nsString(title), action, nsString(it.Key))
 
 	if it.Run != nil {
 		objc.Msg(mi, "setTarget:", objc.Own(mi, it.target()))

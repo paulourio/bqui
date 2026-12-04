@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1003,5 +1004,110 @@ func TestRing(t *testing.T) {
 
 	if got := r.tail(5); got != nil {
 		t.Errorf("tail of one cut line = %q", got)
+	}
+}
+
+// TestSupervisorStopWhenIdleCancelThenClose verifies P2-19: cancelling an
+// in-flight Prompt and immediately closing the session before the cancelled
+// turn finishes draining still triggers onIdle when release() completes so
+// the agent subprocess is not orphaned under StopWhenIdle.
+func TestSupervisorStopWhenIdleCancelThenClose(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, fakeacp.Script{
+		SessionCaps: []string{"delete"},
+		Turns:       []fakeacp.Turn{{Hang: true}},
+	})
+	s := NewSupervisor(SupervisorConfig{Command: f.cmd, IdleTimeout: StopWhenIdle})
+	t.Cleanup(s.Stop)
+
+	sess, err := s.Open(t.Context(), SessionParams{Cwd: f.cmd.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() {
+		_, perr := sess.Prompt(pctx, []ContentBlock{Text("hi")}, PromptOptions{})
+		done <- perr
+	}()
+
+	// Wait until the turn is active on the agent.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sess.Agent().mu.Lock()
+		active := sess.Agent().active
+		sess.Agent().mu.Unlock()
+
+		if active == 1 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("prompt never became active")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	cancel()
+
+	if perr := <-done; perr == nil {
+		t.Fatal("cancelled prompt returned nil error")
+	}
+
+	// Close immediately while the abandoned turn may still be draining.
+	sess.Close(t.Context())
+	waitDead(t, sess.Agent())
+
+	if s.Pid() != 0 {
+		t.Fatalf("pid = %d after cancel-then-close under StopWhenIdle, want 0", s.Pid())
+	}
+}
+
+// TestAgentRespondQueueBounds verifies P3-11: outgoing responses are queued
+// without blocking read up to maxQueuedReplies, and overflow stops the
+// agent cleanly with KindMalformed.
+func TestAgentRespondQueueBounds(t *testing.T) {
+	t.Parallel()
+
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inR.Close()
+	defer inW.Close()
+
+	a := &Agent{
+		name:   "test-agent",
+		stdin:  inW,
+		log:    slog.New(slog.DiscardHandler),
+		replyQ: make(chan *message, maxQueuedReplies),
+	}
+
+	// Control: up to maxQueuedReplies replies queue without failing.
+	for i := range maxQueuedReplies {
+		a.respond(json.RawMessage(`1`), map[string]int{"i": i}, nil)
+
+		if a.hasFailed() {
+			t.Fatalf("failed at queued reply %d (cap %d)", i+1, maxQueuedReplies)
+		}
+	}
+
+	if len(a.replyQ) != maxQueuedReplies {
+		t.Fatalf("replyQ len = %d, want %d", len(a.replyQ), maxQueuedReplies)
+	}
+
+	// One reply over capacity stops the agent cleanly with KindMalformed.
+	a.respond(json.RawMessage(`99`), nil, &rpcError{Code: codeMethodNotFound, Message: "overflow"})
+
+	a.mu.Lock()
+	fail := a.fail
+	a.mu.Unlock()
+
+	if fail == nil || fail.Kind != KindMalformed {
+		t.Fatalf("overflow fail = %v, want KindMalformed", fail)
 	}
 }

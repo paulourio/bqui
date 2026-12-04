@@ -464,3 +464,59 @@ func TestChartRunPicksBeforeTheNewRows(t *testing.T) {
 		t.Fatalf("built %d times with no chart and no rows", len(s.starts)-n-1)
 	}
 }
+
+// TestChartRunClearSuppressesPhantomBuildAndStaleCompletion verifies P1-01:
+// (1) a hidden run's pending build does not fire as a phantom nil-grid build
+// when the pane becomes visible after Clear; (2) an in-flight build started
+// before Clear is rejected on completion; (3) a new run after Clear builds.
+func TestChartRunClearSuppressesPhantomBuildAndStaleCompletion(t *testing.T) {
+	// Case 1: hidden run finishes (want == true), Clear runs, then tab shows.
+	s := newChartSim(t, 50*time.Millisecond)
+	s.apply(s.r.Show(1, false, s.now))
+	s.apply(s.r.Update(1, ChartDone, 100, s.now)) // hidden: sets want = true
+
+	s.r.Clear()
+	s.apply(s.r.Visible(true, s.now))
+	s.after(time.Second)
+
+	if len(s.starts) != 0 || s.r.Shown() != 0 || !s.r.Idle() || s.r.Running() {
+		t.Fatalf("after hidden Clear+Visible: starts=%d shown=%d idle=%v running=%v",
+			len(s.starts), s.r.Shown(), s.r.Idle(), s.r.Running())
+	}
+
+	// PicksChanged, Resized, and old-run updates after Clear stay idle.
+	s.apply(s.r.PicksChanged(s.now))
+	s.apply(s.r.Resized(s.now))
+	s.apply(s.r.Update(1, ChartDone, 200, s.now))
+	s.after(time.Second)
+
+	if len(s.starts) != 0 || s.relayouts != 0 || s.r.Shown() != 0 {
+		t.Fatalf("events after Clear triggered work: starts=%d relayouts=%d shown=%d",
+			len(s.starts), s.relayouts, s.r.Shown())
+	}
+
+	// Case 2: Clear while a build is in flight rejects its stale completion.
+	s2 := newChartSim(t, 300*time.Millisecond)
+	s2.apply(s2.r.Visible(true, s2.now))
+	s2.apply(s2.r.Show(10, false, s2.now))
+	s2.apply(s2.r.Update(10, ChartDone, 50, s2.now)) // build 1 starts
+	s2.after(100 * time.Millisecond)
+
+	s2.r.Clear()
+	s2.after(time.Second) // build 1 finishes and must be rejected
+
+	if len(s2.accepted) != 0 || s2.r.Shown() != 0 || s2.touches != 0 || !s2.r.Idle() {
+		t.Fatalf("stale build after Clear: accepted=%v shown=%d touches=%d idle=%v",
+			s2.accepted, s2.r.Shown(), s2.touches, s2.r.Idle())
+	}
+
+	// Control: a new run after Clear builds and is accepted normally.
+	s2.apply(s2.r.Show(11, false, s2.now))
+	s2.apply(s2.r.Update(11, ChartDone, 25, s2.now))
+	s2.after(time.Second)
+
+	if len(s2.accepted) != 1 || s2.r.Shown() == 0 || s2.touches != 1 {
+		t.Fatalf("new run after Clear: accepted=%v shown=%d touches=%d",
+			s2.accepted, s2.r.Shown(), s2.touches)
+	}
+}

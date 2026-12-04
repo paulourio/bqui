@@ -111,6 +111,10 @@ type block struct {
 	key, text string
 }
 
+// maxRetainedBufCap caps the sinkState formatting buffer kept between records
+// so a single large stack dump does not pin a multi-megabyte backing array.
+const maxRetainedBufCap = 16 << 10
+
 // handle formats the record into the shared buffer and writes it with
 // one Write, so lines from other goroutines (and, for the file, from
 // native code writing to the same file) never split a record.
@@ -120,6 +124,12 @@ func (s sinkHandler) handle(ctx context.Context, r slog.Record) error {
 	st := s.state
 	st.mu.Lock()
 	defer st.mu.Unlock()
+
+	defer func() {
+		if st.buf.Cap() > maxRetainedBufCap {
+			st.buf = bytes.Buffer{}
+		}
+	}()
 
 	st.buf.Reset()
 

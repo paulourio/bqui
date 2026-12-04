@@ -64,6 +64,10 @@ func (s *Shell) followPanes() {
 // going, and gives up the runs the store lets go: each closes unless a
 // results window still shares it.
 func (s *Shell) parkPanes(key string) {
+	if key == "" {
+		return
+	}
+
 	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
 	styleKey := s.Results.StyleKey()
 
@@ -249,6 +253,38 @@ func (s *Shell) tooManyRunning() bool {
 	s.status(strconv.Itoa(app.MaxRunningQueries) + " queries are running in this window, the most it runs at once: stop one first.")
 
 	return true
+}
+
+// forgetQueryPanes cancels and drops any active or parked run tracked for the
+// given document keys (used when queries or workbooks are moved to the Trash
+// so running jobs are never parked and stranded).
+func (s *Shell) forgetQueryPanes(keys ...string) {
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+
+		if s.panesFollowed && s.panesDoc == key {
+			if r, release := s.Results.Detach(); r != nil {
+				r.Cancel()
+
+				if release != nil {
+					release()
+				}
+			}
+
+			s.clearPanes()
+			s.panesDoc = ""
+		}
+
+		if p, ok := s.panes.Forget(key); ok && p != nil {
+			if p.run != nil {
+				p.run.Cancel()
+			}
+
+			p.drop()
+		}
+	}
 }
 
 // closeParked gives up every parked run (the window closes): each closes

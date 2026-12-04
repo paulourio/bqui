@@ -124,3 +124,88 @@ type storageMeta struct{ *FakeBackend }
 func (storageMeta) GetTable(context.Context, bq.TableRef) (*bigquery.Table, error) {
 	return &bigquery.Table{Type: "TABLE", Schema: FakeOrdersSchema()}, nil
 }
+
+// TestExportConcurrentSameTargetIsolatedPartials verifies P2-10: two
+// concurrent exports targeting the same destination file stage into
+// distinct temporary partial files so cancelling export #1 cannot unlink
+// export #2's staged file.
+func TestExportConcurrentSameTargetIsolatedPartials(t *testing.T) {
+	rn, _ := newTestRunner(t)
+	s := wait(t, rn.Start(bq.QueryRequest{SQL: "SELECT * FROM orders LIMIT 50"}))
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "shared.ndjson")
+
+	tmps := make(chan string, 2)
+	release1 := make(chan struct{})
+	release2 := make(chan struct{})
+	call := 0
+	rn.SetExportGate(func(_ context.Context, tmp string) error {
+		rn.mu.Lock()
+		call++
+		n := call
+		rn.mu.Unlock()
+
+		tmps <- tmp
+		if n == 1 {
+			<-release1
+		} else {
+			<-release2
+		}
+
+		return nil
+	})
+	defer rn.SetExportGate(nil)
+
+	done1 := make(chan ExportProgress, 1)
+	cancel1 := rn.Export(ExportSource{Grid: s.Grid}, dst, export.NDJSON, export.Options{}, func(p ExportProgress) {
+		if p.Done {
+			done1 <- p
+		}
+	})
+
+	tmp1 := <-tmps
+
+	done2 := make(chan ExportProgress, 1)
+	rn.Export(ExportSource{Grid: s.Grid}, dst, export.NDJSON, export.Options{}, func(p ExportProgress) {
+		if p.Done {
+			done2 <- p
+		}
+	})
+
+	tmp2 := <-tmps
+
+	if tmp1 == tmp2 {
+		t.Fatalf("concurrent exports reused the same partial path %q", tmp1)
+	}
+
+	// Cancel export #1 and let it clean up its own partial file while #2 is still staged.
+	cancel1()
+	close(release1)
+
+	if p1 := <-done1; !p1.Cancelled {
+		t.Fatalf("export #1 = %+v, want cancelled", p1)
+	}
+
+	// Export #2's partial file must still exist and rename cleanly.
+	close(release2)
+
+	if p2 := <-done2; p2.Err != nil || p2.Cancelled || p2.Rows != 50 {
+		t.Fatalf("export #2 = %+v, want 50 rows with no error", p2)
+	}
+
+	b, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Count(string(b), "\n"); got != 50 {
+		t.Fatalf("dst has %d lines, want 50", got)
+	}
+
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), partialSuffix) {
+			t.Errorf("left behind partial file %q", e.Name())
+		}
+	}
+}

@@ -83,8 +83,8 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	appkit.SetHidden(b.icon, true)
 
 	b.message = appkit.Label("", statusFontSize)
-	click := objc.Msg(objc.Msg(objc.Cls("NSClickGestureRecognizer"), "alloc"), "initWithTarget:action:",
-		objc.NewTarget(func(objc.ID) { b.Click() }), objc.Sel(objc.ActionSelector))
+	click := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSClickGestureRecognizer"), "alloc"), "initWithTarget:action:",
+		objc.TargetFor(b.message, func(objc.ID) { b.Click() }), objc.Sel(objc.ActionSelector)), "autorelease")
 	objc.Msg(b.message, "addGestureRecognizer:", click)
 	objc.Msg(b.message, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	objc.Msg(b.message, "setUsesSingleLineMode:", true)

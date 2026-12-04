@@ -162,10 +162,17 @@ func (s *Shell) runExport(src app.ExportSource, path string, f export.Format, op
 		s.exportCancel()
 	}
 
+	s.exportSeq++
+	seq := s.exportSeq
+
 	name := filepath.Base(path)
 	s.progress("Exporting " + name + "…")
 
 	s.exportCancel = s.Runner.Export(src, path, f, opts, func(p app.ExportProgress) {
+		if seq != s.exportSeq {
+			return
+		}
+
 		s.lastExport = p
 
 		switch {

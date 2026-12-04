@@ -1,12 +1,11 @@
 package app
 
 import (
+	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -15,17 +14,21 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 )
 
-// blockedExport starts an NDJSON export of r's grid to dir/name whose
-// partial file is a FIFO, so the export blocks in OpenFile until the
-// FIFO is drained (drainFIFO). It returns the export's final progress
-// channel and its cancel function.
-func blockedExport(t *testing.T, rn *Runner, r *Run, dir, name string) (<-chan ExportProgress, func()) {
+// blockedExport starts an NDJSON export of r's grid to dir/name paused at
+// rn.SetExportGate until release is closed. It waits until the export has
+// entered the gate (holding r) before returning.
+func blockedExport(t *testing.T, rn *Runner, r *Run, dir, name string) (<-chan ExportProgress, func(), func()) {
 	t.Helper()
 
-	path := filepath.Join(dir, name)
-	if err := syscall.Mkfifo(path+partialSuffix, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	rn.SetExportGate(func(_ context.Context, _ string) error {
+		close(entered)
+		<-release
+
+		return nil
+	})
+	t.Cleanup(func() { rn.SetExportGate(nil) })
 
 	src, _, _ := RunExportSource(r, false)
 	if src.Run != r {
@@ -33,31 +36,19 @@ func blockedExport(t *testing.T, rn *Runner, r *Run, dir, name string) (<-chan E
 	}
 
 	done := make(chan ExportProgress, 1)
-	cancel := rn.Export(src, path, export.NDJSON, export.Options{}, func(p ExportProgress) {
+	cancel := rn.Export(src, filepath.Join(dir, name), export.NDJSON, export.Options{}, func(p ExportProgress) {
 		if p.Done {
 			done <- p
 		}
 	})
 
-	return done, cancel
-}
-
-// drainFIFO reads the FIFO the export writes to until it closes.
-func drainFIFO(t *testing.T, path string) string {
-	t.Helper()
-
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	b, err := io.ReadAll(f)
-	if err != nil {
-		t.Fatal(err)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("export did not reach gate")
 	}
 
-	return string(b)
+	return done, cancel, func() { close(release) }
 }
 
 func waitExport(t *testing.T, done <-chan ExportProgress) ExportProgress {
@@ -82,21 +73,26 @@ func TestExportSurvivesRunClose(t *testing.T) {
 	r := heldRun(t, &FakeBackend{}, spill)
 	loaded, _, _ := r.Snapshot().Grid.Size()
 
-	done, _ := blockedExport(t, rn, r, dir, "out.ndjson")
+	done, _, release := blockedExport(t, rn, r, dir, "out.ndjson")
 	r.Close()
 
 	if files := spillFiles(t, spill); len(files) != 1 {
 		t.Fatalf("spill files while the export holds the run = %v", files)
 	}
 
-	text := drainFIFO(t, filepath.Join(dir, "out.ndjson"+partialSuffix))
+	release()
 
 	p := waitExport(t, done)
 	if p.Err != nil || p.Cancelled {
 		t.Fatalf("export = %+v", p)
 	}
 
-	if n := int64(strings.Count(text, "\n")); n != loaded || p.Rows != loaded {
+	b, err := os.ReadFile(filepath.Join(dir, "out.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := int64(strings.Count(string(b), "\n")); n != loaded || p.Rows != loaded {
 		t.Errorf("exported %d lines, %d rows, want %d", n, p.Rows, loaded)
 	}
 
@@ -112,10 +108,10 @@ func TestExportCancelReleasesRun(t *testing.T) {
 	rn := NewRunner(RunnerOptions{Backend: &FakeBackend{}, Post: func(fn func()) { fn() }, SpillDir: spill})
 	r := heldRun(t, &FakeBackend{}, spill)
 
-	done, cancel := blockedExport(t, rn, r, dir, "out.ndjson")
+	done, cancel, release := blockedExport(t, rn, r, dir, "out.ndjson")
 	cancel()
 	r.Close()
-	drainFIFO(t, filepath.Join(dir, "out.ndjson"+partialSuffix))
+	release()
 
 	if p := waitExport(t, done); !p.Cancelled {
 		t.Fatalf("export = %+v, want cancelled", p)

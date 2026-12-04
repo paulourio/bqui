@@ -158,6 +158,7 @@ func (s *Shell) watchContent() {
 			if s.lineage != nil { // a drag may have collapsed the results
 				s.lineage.sync()
 			}
+			s.syncDocTablesVisible()
 		})
 	}
 
@@ -173,6 +174,10 @@ func (s *Shell) setPaneCollapsed(i int, collapsed bool) {
 
 	if i == contentItem && s.lineage != nil {
 		s.lineage.sync()
+	}
+
+	if i == sidebarItem {
+		s.syncDocTablesVisible()
 	}
 }
 

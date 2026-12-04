@@ -12,12 +12,12 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// keyState is the main window's keymap and the menu items its commands
-// run (keyboard shortcuts, docs/keybindings.md).
+// keyState is the shared keymap and reload state (keyboard shortcuts,
+// docs/keybindings.md). Each Shell builds its own commands map so secondary
+// windows never alias a.menuShell.
 type keyState struct {
-	keymap   app.Keymap
-	commands map[string]appkit.MenuItem // by command ID, from the last menu build
-	missing  bool                       // a command without a menu item was logged
+	keymap  app.Keymap
+	missing bool // a command without a menu item was logged
 	// hint is the run-blocked hint runBlocked posted, retracted when Run
 	// is enabled again (the keymap may change its text in between).
 	hint string
@@ -34,7 +34,7 @@ type keyState struct {
 // its key when a user binding without "when" takes it.
 func (s *Shell) boundMenus() []appkit.Menu {
 	menus := s.menus()
-	s.keys.commands = make(map[string]appkit.MenuItem, len(app.Commands))
+	s.commands = make(map[string]appkit.MenuItem, len(app.Commands))
 
 	for i := range menus {
 		s.bindItems(menus[i].Items)
@@ -42,7 +42,7 @@ func (s *Shell) boundMenus() []appkit.Menu {
 
 	if !s.keys.missing {
 		for _, c := range app.Commands {
-			if _, ok := s.keys.commands[c.ID]; !ok {
+			if _, ok := s.commands[c.ID]; !ok {
 				slog.Default().Warn("keybindings: command has no menu item", "command", c.ID)
 
 				s.keys.missing = true
@@ -51,6 +51,19 @@ func (s *Shell) boundMenus() []appkit.Menu {
 	}
 
 	return menus
+}
+
+// commandItem returns s's own menu item for command id, building s's
+// command table on demand so key handling and CommandEnabled never alias
+// another window's menuShell closures.
+func (s *Shell) commandItem(id string) (appkit.MenuItem, bool) {
+	if s.commands == nil {
+		s.boundMenus()
+	}
+
+	it, ok := s.commands[id]
+
+	return it, ok
 }
 
 // bindItems sets the key equivalents of items and their submenus from the
@@ -82,7 +95,7 @@ func (s *Shell) bindItems(items []appkit.MenuItem) {
 		}
 
 		s.routeResultsWindow(it)
-		s.keys.commands[it.ID] = *it
+		s.commands[it.ID] = *it
 	}
 }
 
@@ -170,7 +183,7 @@ func (a *App) gateMenuItems() {
 // CommandEnabled reports whether command id's menu item is enabled now,
 // as the menu validates it (smoke checks).
 func (s *Shell) CommandEnabled(id string) bool {
-	it, ok := s.keys.commands[id]
+	it, ok := s.commandItem(id)
 
 	return ok && s.commandAllowed(id) && (it.Enabled == nil || it.Enabled())
 }
@@ -192,7 +205,7 @@ func (s *Shell) handleKey(ev appkit.KeyEvent) bool {
 		return false
 	}
 
-	item, ok := s.keys.commands[cmd]
+	item, ok := s.commandItem(cmd)
 	if !ok || item.Run == nil {
 		return false
 	}
@@ -260,78 +273,99 @@ func focusContext(window objc.ID) (objc.ID, app.Context) {
 }
 
 // reloadKeybindings reads keybindings.json (next to the user's bqlang
-// config) on a worker goroutine and applies it when the keymap changed.
-// It runs at launch and on every activation, like the snippets.
-func (s *Shell) reloadKeybindings() {
-	if s.keys.loading {
-		s.keys.again = true
+// config) on a worker goroutine and applies it across every open window when
+// the keymap changed. It runs at launch and on every activation, like the
+// snippets.
+func (a *App) reloadKeybindings() {
+	if a.keys.loading {
+		a.keys.again = true
 
 		return
 	}
 
 	path := ""
-	if s.opts.Config != nil {
-		path = app.KeybindingsPath(s.opts.Config.UserConfigPath())
+	if a.opts.Config != nil {
+		path = app.KeybindingsPath(a.opts.Config.UserConfigPath())
 	}
 
-	s.keys.loading = true
-	tabs := app.Tabs{Lineage: s.lineageOn}
+	a.keys.loading = true
+	tabs := app.Tabs{Lineage: a.lineageOn}
 
 	go func() {
 		km, warnings := app.LoadKeybindings(path, tabs)
 
 		objc.Main(func() { // app-wide: the keymap is the App's
-			s.keys.loading = false
-			s.keys.loads++
-
-			if !km.Equal(s.keys.keymap) {
-				s.applyKeymap(km)
-			}
-
-			if !slices.Equal(warnings, s.keys.warnings) {
-				s.keys.warnings = warnings
-
-				for _, w := range warnings {
-					slog.Default().Warn("keybindings", "warning", w)
-				}
-
-				if len(warnings) > 0 {
-					s.warn(warnings[0])
-				}
-			}
-
-			if s.keys.again {
-				s.keys.again = false
-				s.reloadKeybindings()
-			}
+			a.finishKeybindingsReload(km, warnings)
 		})
 	}()
+}
+
+func (a *App) finishKeybindingsReload(km app.Keymap, warnings []string) {
+	a.keys.loading = false
+	a.keys.loads++
+
+	if len(a.windows) == 0 {
+		return
+	}
+
+	if !km.Equal(a.keys.keymap) {
+		a.applyKeymap(km)
+	}
+
+	if !slices.Equal(warnings, a.keys.warnings) {
+		a.keys.warnings = warnings
+
+		for _, w := range warnings {
+			slog.Default().Warn("keybindings", "warning", w)
+		}
+
+		if len(warnings) > 0 {
+			if m := a.Main(); m != nil && !m.closed {
+				m.warn(warnings[0])
+			}
+		}
+	}
+
+	if a.keys.again {
+		a.keys.again = false
+		a.reloadKeybindings()
+	}
 }
 
 // KeybindingLoads counts finished keybindings.json loads (smoke checks).
 func (s *Shell) KeybindingLoads() int { return s.keys.loads }
 
-// applyKeymap makes km the main window's keymap and shows its shortcuts
-// in the menus, tooltips and hints.
-func (s *Shell) applyKeymap(km app.Keymap) {
-	s.keys.keymap = km
-	s.RebuildMenus()
+// applyKeymap makes km the app's keymap and updates shortcuts in the menus,
+// tooltips, hints, and editors across every open window.
+func (a *App) applyKeymap(km app.Keymap) {
+	a.keys.keymap = km
 
-	for _, t := range []struct{ id, title, cmd string }{
-		{"run", "Run", "bqui.run"}, {"stop", "Stop", "bqui.stop"}, {"format", "Format SQL", "bqui.format"},
-	} {
-		appkit.SetToolbarToolTip(s.Window, t.id, s.shortcutTip(t.title, t.cmd))
+	for _, w := range a.windows {
+		w.commands = nil
 	}
 
-	s.Workbooks.setShortcutTips()
+	a.RebuildMenus()
 
 	sym := ""
 	if sc, ok := km.MenuShortcut("bqui.run"); ok {
 		sym = sc.Symbols()
 	}
 
-	s.Results.SetRunShortcut(sym)
-	s.Editor.SetKeybindings(km.EditorRules())
+	for _, w := range a.windows {
+		if w.closed {
+			continue
+		}
+
+		for _, t := range []struct{ id, title, cmd string }{
+			{"run", "Run", "bqui.run"}, {"stop", "Stop", "bqui.stop"}, {"format", "Format SQL", "bqui.format"},
+		} {
+			appkit.SetToolbarToolTip(w.Window, t.id, w.shortcutTip(t.title, t.cmd))
+		}
+
+		w.Workbooks.setShortcutTips()
+		w.Results.SetRunShortcut(sym)
+		w.Editor.SetKeybindings(km.EditorRules())
+	}
 }
 
 // shortcutTip is a tooltip naming a command's shortcut, "Run (⌘↩)", or

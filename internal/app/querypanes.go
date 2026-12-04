@@ -99,6 +99,25 @@ func (q *QueryPanes[R]) Clear() []R {
 	return out
 }
 
+// Forget removes key's tracked entry (its remembered tab and any parked
+// run) and returns the parked run to cancel and close, if one was present.
+func (q *QueryPanes[R]) Forget(key string) (R, bool) {
+	var zero R
+
+	e, ok := q.entries[key]
+	if !ok {
+		return zero, false
+	}
+
+	q.remove(key)
+
+	if e.Run == zero {
+		return zero, false
+	}
+
+	return e.Run, true
+}
+
 func (q *QueryPanes[R]) remove(key string) {
 	if _, ok := q.entries[key]; !ok {
 		return

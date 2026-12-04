@@ -302,6 +302,28 @@ func (c *Controller) Close() {
 	}
 }
 
+// CloseDoc ends every box belonging to doc (for example when that query
+// or workbook is trashed), cancelling any running turn and closing any
+// open Compose question window for doc.
+func (c *Controller) CloseDoc(doc string) {
+	if doc == "" {
+		return
+	}
+
+	c.mu.Lock()
+	var ids []int
+	for id, st := range c.boxes {
+		if st.doc == doc {
+			ids = append(ids, id)
+		}
+	}
+	c.mu.Unlock()
+
+	for _, id := range ids {
+		c.closeBox(id)
+	}
+}
+
 // open starts the CLI and the session in the background, so a missing
 // login shows while the user types.
 func (c *Controller) open(r request) {
@@ -366,7 +388,7 @@ func (c *Controller) openBox(r request, wait time.Duration) {
 		}
 
 		if err != nil {
-			be := c.boxError(ctx, err, "")
+			be := c.boxError(ctx, st.agent, err, "")
 
 			c.mu.Lock()
 			st.failKind = be.Kind
@@ -939,7 +961,7 @@ func (c *Controller) stopped(ctx context.Context, st *boxState, gen int, err err
 		c.release(st)
 	}
 
-	c.emit(st, gen, Message{Op: "state", ID: st.id, Phase: "stopped", Error: c.boxError(ctx, err, reply)})
+	c.emit(st, gen, Message{Op: "state", ID: st.id, Phase: "stopped", Error: c.boxError(ctx, st.agent, err, reply)})
 }
 
 // release ends the box's claim on the one-Compose rule.
@@ -993,20 +1015,28 @@ func (c *Controller) closeBox(id int) {
 	if c.active == id {
 		c.active = 0
 	}
+
+	var (
+		cancel context.CancelFunc
+		asking bool
+	)
+
+	if st != nil {
+		st.gen++
+		cancel = st.cancel
+		st.cancel = nil
+		asking = st.asking
+		st.asking, st.rounds = false, nil
+	}
 	c.mu.Unlock()
 
 	if st == nil {
 		return
 	}
 
-	if st.cancel != nil {
-		st.cancel()
+	if cancel != nil {
+		cancel()
 	}
-
-	c.mu.Lock()
-	asking := st.asking
-	st.asking, st.rounds = false, nil
-	c.mu.Unlock()
 
 	if asking {
 		c.host.Window(Message{Op: "close", ID: id})
@@ -1026,7 +1056,7 @@ func (c *Controller) closeBox(id int) {
 }
 
 // boxError turns a failure into the box's text and actions.
-func (c *Controller) boxError(ctx context.Context, err error, reply string) *BoxError {
+func (c *Controller) boxError(ctx context.Context, agent string, err error, reply string) *BoxError {
 	e := &BoxError{Text: err.Error(), Kind: "request"}
 
 	var (
@@ -1045,7 +1075,7 @@ func (c *Controller) boxError(ctx context.Context, err error, reply string) *Box
 		e.Details = details(ae)
 
 		if ae.Kind == acp.KindAuth {
-			p, _, _ := c.svc.Resolve(ctx, "")
+			p, _, _ := c.svc.Resolve(ctx, agent)
 			e.Login = p.Login
 			e.Text = loginText(p, ae)
 		}
@@ -1056,7 +1086,7 @@ func (c *Controller) boxError(ctx context.Context, err error, reply string) *Box
 	}
 
 	if e.Kind != "request" && e.Kind != "reply" && e.Kind != "off" {
-		cur, _, _ := c.svc.Resolve(ctx, "")
+		cur, _, _ := c.svc.Resolve(ctx, agent)
 		for _, k := range c.svc.Available(ctx) {
 			if k != cur.Key {
 				e.Others = append(e.Others, k)

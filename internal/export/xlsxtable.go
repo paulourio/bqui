@@ -117,22 +117,25 @@ func (x *xlsxWriter) tableWidths(rows [][]any) []int {
 	lines := 0
 
 	for _, r := range rows {
-		if lines >= widthSampleLines {
+		if lines >= widthSampleLines || len(x.cols) == 0 {
 			break
 		}
 
-		cells := results.Render(x.fields, r)
-		for c := range cells {
-			for _, cell := range cells[c] {
-				if cell.Kind == results.Value && widths[c] < maxColumnWidth {
-					widths[c] = max(widths[c], cellWidth(x.cols[c].Type, cell.V)+cellPadding)
-				}
+		for c, col := range x.cols {
+			if widths[c] >= maxColumnWidth {
+				continue
 			}
+
+			results.LeafValues(x.fields, r, col, func(v any) bool {
+				if v != nil {
+					widths[c] = max(widths[c], cellWidth(col.Type, v)+cellPadding)
+				}
+
+				return widths[c] < maxColumnWidth
+			})
 		}
 
-		if len(cells) > 0 {
-			lines += len(cells[0])
-		}
+		lines += results.Lines(x.fields, r)
 	}
 
 	for i := range widths {

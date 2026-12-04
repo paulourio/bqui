@@ -10,6 +10,7 @@
   'use strict';
 
   var HISTORY_MAX = 50;         // instructions recalled with ↑, per launch
+  var DRAFTS_MAX = 64;          // unsent drafts retained across documents (MRU)
   var STILL_WAITING_S = 10;     // "Still waiting…" after this long
   var REMOVED_MAX_LINES = 200;  // removed lines shown above a change
   var WIDGET_ID = 'bqui.compose';
@@ -21,9 +22,29 @@
     var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
     var nextId = 1;
     var box = null;         // the open box, or null
-    var drafts = {};        // doc → unsent instruction
+    var drafts = new Map(); // doc → unsent instruction (MRU, capped at DRAFTS_MAX)
     var history = [];       // earlier instructions, newest last
     var applying = false;   // our own edits are under way
+
+    function getDraft(doc) {
+      if (!drafts.has(doc)) return '';
+      var val = drafts.get(doc);
+      drafts.delete(doc);
+      drafts.set(doc, val);
+      return val;
+    }
+
+    function setDraft(doc, val) {
+      if (!val) {
+        drafts.delete(doc);
+        return;
+      }
+      drafts.delete(doc);
+      drafts.set(doc, val);
+      while (drafts.size > DRAFTS_MAX) {
+        drafts.delete(drafts.keys().next().value);
+      }
+    }
     // Timings for profiling (probe): renders of the box, and the apply of
     // a review (edits, decorations, removed-line zones).
     var perf = { renders: 0, renderMs: 0, renderMax: 0, applies: 0, applyMs: 0, applyMax: 0 };
@@ -601,7 +622,7 @@
       box = b;
       mount(b);
       b.node.addEventListener('keydown', onBoxKey);
-      setInput(b, drafts[b.doc] || '');
+      setInput(b, getDraft(b.doc));
       render(b);
       focus(b);
       send(openMessage(b, agent));
@@ -614,7 +635,7 @@
         history.push(text);
         if (history.length > HISTORY_MAX) history.shift();
       }
-      drafts[b.doc] = '';
+      setDraft(b.doc, '');
       b.refineDraft = '';
       b.instruction = text;
       b.blocked = '';
@@ -701,7 +722,7 @@
     function close(b, keepDraft) {
       if (!b) return;
       if (b.review) discard(b);
-      if (keepDraft && (b.phase === 'typing') && b.input) drafts[b.doc] = b.input.value;
+      if (keepDraft && (b.phase === 'typing') && b.input) setDraft(b.doc, b.input.value);
       send({ op: 'close', id: b.id });
       unmount(b);
       if (box === b) box = null;
@@ -1018,7 +1039,7 @@
       var b = box;
       if (!b || b.doc === nextDoc) return;
       if (b.review) { discard(b); b.phase = 'stopped'; b.error = { text: 'The review was discarded when you switched queries', kind: 'request' }; }
-      if (b.phase === 'typing' && b.input) drafts[b.doc] = b.input.value;
+      if (b.phase === 'typing' && b.input) setDraft(b.doc, b.input.value);
       unmount(b);
     }
 

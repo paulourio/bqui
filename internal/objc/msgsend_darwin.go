@@ -141,6 +141,12 @@ func packInts(args []any, a *[maxFastArgs]uintptr) bool {
 	return true
 }
 
+// Word is an explicit non-pointer machine word (for example a C NULL or raw
+// bit pattern) passed to objc.Msg / objc.Send on the integer fast path. Raw
+// uintptr is rejected by packInts so callers converting a Go pointer to
+// uintptr always route through purego rather than the no-barrier send path.
+type Word uintptr
+
 // packInt stores one integer-typed argument (see packInts) in w.
 func packInt(arg any, w *uintptr) bool {
 	switch v := arg.(type) {
@@ -150,8 +156,8 @@ func packInt(arg any, w *uintptr) bool {
 		*w = uintptr(v)
 	case Class:
 		*w = uintptr(v)
-	case uintptr:
-		*w = v
+	case Word:
+		*w = uintptr(v)
 	case uint:
 		*w = uintptr(v)
 	case uint64:

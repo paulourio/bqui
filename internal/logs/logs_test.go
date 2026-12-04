@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -268,5 +269,70 @@ func TestCrashIsKept(t *testing.T) {
 
 	if n := strings.Count(read(t, filepath.Join(dir, logName)), "the previous run crashed"); n != 1 {
 		t.Errorf("crash announced %d times", n)
+	}
+}
+
+func TestRotatingFileCountsExternalWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bqui.log")
+
+	var reopened int
+
+	rf, err := openRotating(path, 64, 2, func(*os.File) { reopened++ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rf.Close()
+
+	// Simulate native C/AppKit writing directly to redirected fd 2.
+	ext, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ext.WriteString(strings.Repeat("native", 12) + "\n"); err != nil {
+		_ = ext.Close()
+		t.Fatal(err)
+	}
+
+	_ = ext.Close()
+
+	// Next Go write must Stat(), observe size > 64, and rotate before writing.
+	if _, err := rf.Write([]byte("go-after\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	if reopened != 2 {
+		t.Errorf("reopened count = %d, want 2 (initial + rotated)", reopened)
+	}
+
+	if got := read(t, path); got != "go-after\n" {
+		t.Errorf("active log = %q, want %q", got, "go-after\n")
+	}
+
+	if rotated := read(t, path+".1"); !strings.Contains(rotated, "nativenative") {
+		t.Errorf("rotated log = %q, want native write", rotated)
+	}
+}
+
+func TestHandlerDropsOversizedBuffer(t *testing.T) {
+	var out bytes.Buffer
+
+	h := newHandler(sink{out: &out, level: slog.LevelDebug, blocks: true})
+	log := slog.New(h)
+
+	// Log a 64 KiB block (exceeds maxRetainedBufCap = 16 KiB).
+	log.Error("stall", "stack", strings.Repeat("goroutine 1\n", 6000))
+
+	if capNow := h.sinks[0].state.buf.Cap(); capNow > maxRetainedBufCap {
+		t.Errorf("retained buf cap = %d after large record, want <= %d", capNow, maxRetainedBufCap)
+	}
+
+	// Subsequent short record still formats cleanly into &st.buf.
+	out.Reset()
+	log.Info("after")
+
+	if !strings.Contains(out.String(), "msg=after") {
+		t.Errorf("post-reset output = %q, want msg=after", out.String())
 	}
 }

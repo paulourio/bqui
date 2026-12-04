@@ -382,7 +382,7 @@ func (s *scanner) multiline(delim string, escapes bool) error {
 	for s.pos < len(s.src) {
 		switch {
 		case escapes && s.src[s.pos] == '\\':
-			s.pos += 2
+			s.skipEscape()
 		case strings.HasPrefix(s.src[s.pos:], delim):
 			s.pos += len(delim)
 			// Up to two quotes may close the string's content ("""a"""").
@@ -403,6 +403,19 @@ func (s *scanner) multiline(delim string, escapes bool) error {
 	}
 
 	return s.fail("unterminated multi-line string")
+}
+
+func (s *scanner) skipEscape() {
+	s.pos++
+	if s.pos >= len(s.src) {
+		return
+	}
+
+	if s.src[s.pos] == '\n' {
+		s.line++
+	}
+
+	s.pos++
 }
 
 func (s *scanner) basicString() (string, error) {

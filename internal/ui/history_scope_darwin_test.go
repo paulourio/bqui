@@ -136,6 +136,8 @@ func TestRestoreLegacyRunsTab(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	defer st.Close()
+
 	fake := &app.FakeBackend{}
 
 	onMain(t, func() {
@@ -146,6 +148,8 @@ func TestRestoreLegacyRunsTab(t *testing.T) {
 		if serr != nil {
 			t.Fatal(serr)
 		}
+
+		defer s.Close()
 
 		if s.SelectedTab() != TabHistory || s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) {
 			t.Errorf("restored tab %d, scope %d, runs hidden %v", s.SelectedTab(), s.History.Scope(), hidden(s.Runs.View))

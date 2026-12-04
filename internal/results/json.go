@@ -1,32 +1,380 @@
 package results
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"math"
 	"strconv"
 	"time"
+	"unicode/utf8"
 )
+
+const jsonHex = "0123456789abcdef"
 
 // AppendRowJSON appends one row as a JSON object in the BigQuery console's
 // JSON encoding: field order preserved, INT64/NUMERIC/BIGNUMERIC as strings,
 // BYTES as base64, TIMESTAMP as "YYYY-MM-DD HH:MM:SS[.ffffff] UTC", FLOAT64
 // NaN/Infinity as strings, JSON values inlined.
 func AppendRowJSON(dst []byte, fields []Field, row []any) []byte {
-	return appendStruct(dst, fields, row)
+	out, _ := AppendRowJSONLimit(dst, fields, row, 0)
+
+	return out
 }
 
-func appendStruct(dst []byte, fields []Field, vals []any) []byte {
-	dst = append(dst, '{')
+// AppendRowJSONLimit behaves like AppendRowJSON, aborting as soon as len(dst)
+// exceeds maxBytes (when maxBytes > 0). It reports ok=true when the whole row
+// fit within maxBytes, and ok=false when aborted early.
+func AppendRowJSONLimit(dst []byte, fields []Field, row []any, maxBytes int) ([]byte, bool) {
+	return appendStructLimit(dst, fields, row, maxBytes)
+}
 
-	for i, f := range fields {
-		if i > 0 {
+func appendStructLimit(dst []byte, fields []Field, vals []any, maxBytes int) ([]byte, bool) {
+	dst = append(dst, '{')
+	if withinLimit(dst, maxBytes) {
+		var ok bool
+
+		for i, f := range fields {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+
+			var v any
+			if i < len(vals) {
+				v = vals[i]
+			}
+
+			if dst, ok = appendFieldLimit(dst, f, v, maxBytes); !ok {
+				return dst, false
+			}
+		}
+
+		dst = append(dst, '}')
+
+		return dst, withinLimit(dst, maxBytes)
+	}
+
+	return dst, false
+}
+
+func appendFieldLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
+	var ok bool
+	if dst, ok = appendStringLimit(dst, f.Name, maxBytes); !ok {
+		return dst, false
+	}
+
+	dst = append(dst, ':')
+	if !withinLimit(dst, maxBytes) {
+		return dst, false
+	}
+
+	if !f.Repeated {
+		return appendValueLimit(dst, f, v, maxBytes)
+	}
+
+	return appendArrayLimit(dst, f, v, maxBytes)
+}
+
+func appendArrayLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
+	items, _ := v.([]any)
+
+	dst = append(dst, '[')
+	if !withinLimit(dst, maxBytes) {
+		return dst, false
+	}
+
+	var ok bool
+
+	for j, it := range items {
+		if j > 0 {
 			dst = append(dst, ',')
 		}
 
-		dst = appendString(dst, f.Name)
-		dst = append(dst, ':')
+		if dst, ok = appendValueLimit(dst, f, it, maxBytes); !ok {
+			return dst, false
+		}
+	}
+
+	dst = append(dst, ']')
+
+	return dst, withinLimit(dst, maxBytes)
+}
+
+func withinLimit(dst []byte, maxBytes int) bool {
+	return maxBytes <= 0 || len(dst) <= maxBytes
+}
+
+func appendValue(dst []byte, f Field, v any) []byte {
+	out, _ := appendValueLimit(dst, f, v, 0)
+
+	return out
+}
+
+func appendValueLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
+	switch x := v.(type) {
+	case nil:
+		dst = append(dst, "null"...)
+
+		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+	case []any:
+		if IsStructType(f.Type) {
+			return appendStructLimit(dst, f.Fields, x, maxBytes)
+		}
+	case int64:
+		dst = append(dst, '"')
+		dst = strconv.AppendInt(dst, x, 10)
+		dst = append(dst, '"')
+
+		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+	case float64:
+		switch {
+		case math.IsNaN(x):
+			dst = append(dst, `"NaN"`...)
+		case math.IsInf(x, 1):
+			dst = append(dst, `"Infinity"`...)
+		case math.IsInf(x, -1):
+			dst = append(dst, `"-Infinity"`...)
+		default:
+			dst = strconv.AppendFloat(dst, x, 'g', -1, 64)
+		}
+
+		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+	case bool:
+		dst = strconv.AppendBool(dst, x)
+
+		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+	case []byte:
+		encLen := base64.StdEncoding.EncodedLen(len(x))
+		if maxBytes > 0 && len(dst)+2+encLen > maxBytes {
+			return dst, false
+		}
+
+		dst = append(dst, '"')
+		dst = base64.StdEncoding.AppendEncode(dst, x)
+		dst = append(dst, '"')
+
+		return dst, true
+	case time.Time:
+		dst = appendTimestampJSON(dst, x)
+
+		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+	case string:
+		if f.Type == TypeJSON && json.Valid(stringBytes(x)) {
+			return appendCompactJSONLimit(dst, x, maxBytes)
+		}
+
+		return appendStringLimit(dst, x, maxBytes)
+	}
+
+	b, _ := json.Marshal(v)
+	dst = append(dst, b...)
+
+	return dst, maxBytes <= 0 || len(dst) <= maxBytes
+}
+
+func appendTimestampJSON(dst []byte, t time.Time) []byte {
+	t = t.UTC()
+	dst = append(dst, '"')
+
+	if t.Nanosecond() == 0 {
+		dst = t.AppendFormat(dst, "2006-01-02 15:04:05")
+	} else {
+		dst = t.AppendFormat(dst, "2006-01-02 15:04:05.000000")
+	}
+
+	return append(dst, ` UTC"`...)
+}
+
+// appendCompactJSONLimit appends valid JSON s with insignificant whitespace
+// removed directly into dst, aborting when maxBytes > 0 and len(dst) > maxBytes.
+func appendCompactJSONLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
+	inStr, esc, start := false, false, 0
+
+	for i := range len(s) {
+		c := s[i]
+
+		switch {
+		case esc:
+			esc = false
+		case inStr && c == '\\':
+			esc = true
+		case inStr:
+			inStr = c != '"'
+		case c == '"':
+			inStr = true
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			if start < i {
+				if maxBytes > 0 && len(dst)+(i-start) > maxBytes {
+					return dst, false
+				}
+
+				dst = append(dst, s[start:i]...)
+			}
+
+			start = i + 1
+		}
+	}
+
+	if start < len(s) {
+		if maxBytes > 0 && len(dst)+(len(s)-start) > maxBytes {
+			return dst, false
+		}
+
+		dst = append(dst, s[start:]...)
+	}
+
+	return dst, maxBytes <= 0 || len(dst) <= maxBytes
+}
+
+func appendString(dst []byte, s string) []byte {
+	out, _ := appendStringLimit(dst, s, 0)
+
+	return out
+}
+
+// appendStringLimit writes s as a JSON string literal matching encoding/json's
+// Marshal escaping (HTML-safe, U+2028/U+2029, invalid UTF-8 as \ufffd),
+// aborting immediately if maxBytes > 0 and len(dst) would exceed maxBytes.
+func appendStringLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
+	if maxBytes > 0 && len(dst)+2+len(s) > maxBytes {
+		return dst, false
+	}
+
+	dst = append(dst, '"')
+	if !withinLimit(dst, maxBytes) {
+		return dst, false
+	}
+
+	start := 0
+
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if isPlainJSONASCII(b) {
+				i++
+
+				continue
+			}
+
+			var ok bool
+			if dst, ok = appendSpanLimit(dst, s[start:i], maxBytes); !ok {
+				return dst, false
+			}
+
+			dst = appendEscapedASCII(dst, b)
+			if !withinLimit(dst, maxBytes) {
+				return dst, false
+			}
+
+			i++
+			start = i
+
+			continue
+		}
+
+		var (
+			step int
+			ok   bool
+		)
+
+		dst, start, step, ok = appendNonASCIIJSON(dst, s, start, i, maxBytes)
+		if !ok {
+			return dst, false
+		}
+
+		i += step
+	}
+
+	var ok bool
+	if dst, ok = appendSpanLimit(dst, s[start:], maxBytes); !ok {
+		return dst, false
+	}
+
+	dst = append(dst, '"')
+
+	return dst, withinLimit(dst, maxBytes)
+}
+
+func isPlainJSONASCII(b byte) bool {
+	return b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&'
+}
+
+func appendSpanLimit(dst []byte, span string, maxBytes int) ([]byte, bool) {
+	if len(span) == 0 {
+		return dst, true
+	}
+
+	if maxBytes > 0 && len(dst)+len(span) > maxBytes {
+		return dst, false
+	}
+
+	return append(dst, span...), true
+}
+
+func appendEscapedASCII(dst []byte, b byte) []byte {
+	switch b {
+	case '\\', '"':
+		return append(dst, '\\', b)
+	case '\b':
+		return append(dst, '\\', 'b')
+	case '\f':
+		return append(dst, '\\', 'f')
+	case '\n':
+		return append(dst, '\\', 'n')
+	case '\r':
+		return append(dst, '\\', 'r')
+	case '\t':
+		return append(dst, '\\', 't')
+	default:
+		return append(dst, '\\', 'u', '0', '0', jsonHex[b>>4], jsonHex[b&0xF])
+	}
+}
+
+func appendNonASCIIJSON(dst []byte, s string, start, i, maxBytes int) (out []byte, nextStart, step int, ok bool) {
+	r, size := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError && size == 1 {
+		if dst, ok = appendSpanLimit(dst, s[start:i], maxBytes); !ok {
+			return dst, start, 0, false
+		}
+
+		dst = append(dst, "\uFFFD"...)
+
+		return dst, i + 1, 1, withinLimit(dst, maxBytes)
+	}
+
+	if r == '\u2028' || r == '\u2029' {
+		if dst, ok = appendSpanLimit(dst, s[start:i], maxBytes); !ok {
+			return dst, start, 0, false
+		}
+
+		dst = append(dst, '\\', 'u', '2', '0', '2', jsonHex[r&0xF])
+
+		return dst, i + size, size, withinLimit(dst, maxBytes)
+	}
+
+	return dst, start, size, true
+}
+
+// RowJSONBytes returns the exact byte length of AppendRowJSON(nil, fields, row)
+// without allocating an output buffer.
+func RowJSONBytes(fields []Field, row []any) int {
+	return structJSONBytes(fields, row, false)
+}
+
+// RowJSONValidUTF8Bytes returns the exact byte length of
+// bytes.ToValidUTF8(AppendRowJSON(nil, fields, row), []byte("\uFFFD")) without
+// allocating an output buffer.
+func RowJSONValidUTF8Bytes(fields []Field, row []any) int {
+	return structJSONBytes(fields, row, true)
+}
+
+func structJSONBytes(fields []Field, vals []any, validUTF8 bool) int {
+	n := 2 // '{' and '}'
+
+	for i, f := range fields {
+		if i > 0 {
+			n++ // ','
+		}
+
+		n += stringJSONBytes(f.Name) + 1 // key + ':'
 
 		var v any
 		if i < len(vals) {
@@ -35,67 +383,187 @@ func appendStruct(dst []byte, fields []Field, vals []any) []byte {
 
 		if f.Repeated {
 			items, _ := v.([]any)
-			dst = append(dst, '[')
+			n += 2 // '[' and ']'
 
 			for j, it := range items {
 				if j > 0 {
-					dst = append(dst, ',')
+					n++
 				}
 
-				dst = appendValue(dst, f, it)
+				n += valueJSONBytes(f, it, validUTF8)
 			}
-
-			dst = append(dst, ']')
 
 			continue
 		}
 
-		dst = appendValue(dst, f, v)
+		n += valueJSONBytes(f, v, validUTF8)
 	}
 
-	return append(dst, '}')
+	return n
 }
 
-func appendValue(dst []byte, f Field, v any) []byte {
+func valueJSONBytes(f Field, v any, validUTF8 bool) int {
+	var scratch [64]byte
+
 	switch x := v.(type) {
 	case nil:
-		return append(dst, "null"...)
+		return 4
 	case []any:
 		if IsStructType(f.Type) {
-			return appendStruct(dst, f.Fields, x)
+			return structJSONBytes(f.Fields, x, validUTF8)
 		}
 	case int64:
-		return appendString(dst, strconv.FormatInt(x, 10))
+		return 2 + len(strconv.AppendInt(scratch[:0], x, 10))
 	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return appendString(dst, FormatFloat(x))
+		switch {
+		case math.IsNaN(x):
+			return 5
+		case math.IsInf(x, 1):
+			return 10
+		case math.IsInf(x, -1):
+			return 11
+		default:
+			return len(strconv.AppendFloat(scratch[:0], x, 'g', -1, 64))
 		}
-
-		return strconv.AppendFloat(dst, x, 'g', -1, 64)
 	case bool:
-		return strconv.AppendBool(dst, x)
-	case []byte:
-		return appendString(dst, base64.StdEncoding.EncodeToString(x))
-	case time.Time:
-		return appendString(dst, FormatTimestamp(x))
-	case string:
-		if f.Type == TypeJSON {
-			var buf bytes.Buffer
-			if json.Compact(&buf, []byte(x)) == nil {
-				return append(dst, buf.Bytes()...)
-			}
+		if x {
+			return 4
 		}
 
-		return appendString(dst, x)
+		return 5
+	case []byte:
+		return 2 + base64.StdEncoding.EncodedLen(len(x))
+	case time.Time:
+		return len(appendTimestampJSON(scratch[:0], x))
+	case string:
+		if f.Type == TypeJSON && json.Valid(stringBytes(x)) {
+			if validUTF8 {
+				return compactJSONValidUTF8Bytes(x)
+			}
+
+			return compactJSONBytes(x)
+		}
+
+		return stringJSONBytes(x)
 	}
 
 	b, _ := json.Marshal(v)
 
-	return append(dst, b...)
+	return len(b)
 }
 
-func appendString(dst []byte, s string) []byte {
-	b, _ := json.Marshal(s)
+func compactJSONBytes(s string) int {
+	inStr, esc, n := false, false, 0
 
-	return append(dst, b...)
+	for i := range len(s) {
+		c := s[i]
+
+		switch {
+		case esc:
+			esc = false
+			n++
+		case inStr && c == '\\':
+			esc = true
+			n++
+		case inStr:
+			inStr = c != '"'
+			n++
+		case c == '"':
+			inStr = true
+			n++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		default:
+			n++
+		}
+	}
+
+	return n
+}
+
+func compactJSONValidUTF8Bytes(s string) int {
+	inStr, esc, inInvalid, n := false, false, false, 0
+
+	for i := 0; i < len(s); {
+		c := s[i]
+
+		switch {
+		case esc:
+			esc, inInvalid = false, false
+			n++
+			i++
+		case inStr && c == '\\':
+			esc, inInvalid = true, false
+			n++
+			i++
+		case inStr && c == '"':
+			inStr, inInvalid = false, false
+			n++
+			i++
+		case inStr && c < utf8.RuneSelf:
+			inInvalid = false
+			n++
+			i++
+		case inStr:
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				if !inInvalid {
+					n += len("\uFFFD")
+					inInvalid = true
+				}
+
+				i++
+			} else {
+				inInvalid = false
+				n += size
+				i += size
+			}
+		case c == '"':
+			inStr, inInvalid = true, false
+			n++
+			i++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		default:
+			n++
+			i++
+		}
+	}
+
+	return n
+}
+
+func stringJSONBytes(s string) int {
+	n := 2 // quotes
+
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			switch {
+			case b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&':
+				n++
+			case b == '\\' || b == '"' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
+				n += 2
+			default:
+				n += 6
+			}
+
+			i++
+
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			n += len("\uFFFD")
+			i++
+		case r == '\u2028' || r == '\u2029':
+			n += 6
+			i += size
+		default:
+			n += size
+			i += size
+		}
+	}
+
+	return n
 }

@@ -398,3 +398,58 @@ func TestDocTablesLoaderClose(t *testing.T) {
 		t.Fatalf("after Close: %d fetches, %d changes", r.fetchCount(), r.changes-changes)
 	}
 }
+
+// TestDocTablesLoaderVisibility verifies P3-03: while hidden, Analyzed and
+// Refresh mark the loader stale without issuing bqpls RPCs, and becoming
+// visible triggers a single debounced refresh (and none when not stale).
+func TestDocTablesLoaderVisibility(t *testing.T) {
+	r := newLoaderRig(t)
+	r.l.SetVisible(false)
+	r.l.SetDocument(pathA)
+
+	for range 5 {
+		r.l.Analyzed(uriA)
+	}
+	r.l.Refresh()
+	r.tick()
+
+	if n := r.fetchCount(); n != 0 {
+		t.Fatalf("fetched %d times while hidden, want 0", n)
+	}
+
+	// Becoming visible schedules one debounced fetch.
+	r.l.SetVisible(true)
+	r.tick()
+	r.settle()
+
+	if n := r.fetchCount(); n != 1 || r.l.Status() != DocTablesReady {
+		t.Fatalf("after reveal: fetches=%d status=%v, want 1 Ready", n, r.l.Status())
+	}
+
+	// Hiding and revealing without changes performs no redundant fetch.
+	r.l.SetVisible(false)
+	r.l.SetVisible(true)
+	r.tick()
+
+	if n := r.fetchCount(); n != 1 {
+		t.Fatalf("redundant fetch on unchanged reveal: %d", n)
+	}
+
+	// Hiding while a debounce timer is armed suppresses the pending fetch
+	// until revealed again.
+	r.l.Analyzed(uriA)
+	r.l.SetVisible(false)
+	r.tick()
+
+	if n := r.fetchCount(); n != 1 {
+		t.Fatalf("armed timer fired after hide: %d fetches", n)
+	}
+
+	r.l.SetVisible(true)
+	r.tick()
+	r.settle()
+
+	if n := r.fetchCount(); n != 2 {
+		t.Fatalf("after second reveal: fetches=%d, want 2", n)
+	}
+}

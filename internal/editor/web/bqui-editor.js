@@ -308,6 +308,12 @@
     focusWantedAt = 0;
     state.editor.focus();
   }
+  // cancelFocus revokes any pending wantFocus/focusNow when native first
+  // responder leaves the web view so a queued focusNow cannot steal focus.
+  function cancelFocus() {
+    focusSeq++;
+    focusWantedAt = 0;
+  }
   function isMonacoText(t) {
     if (state.editor && state.editor.hasTextFocus()) return true;
     return !!(t && t.classList && MONACO_TEXT_INPUTS.some(function (c) { return t.classList.contains(c); }));
@@ -702,6 +708,9 @@
       case 'focusNow':
         focusNow(p.seq);
         break;
+      case 'cancelFocus':
+        cancelFocus();
+        break;
       case 'reveal': {
         // Move the cursor to a 1-based line/column, show it and focus.
         var to = { lineNumber: p.line || 1, column: p.column || 1 };
@@ -997,6 +1006,7 @@
     },
     format: function () { if (state.editor) state.editor.getAction('editor.action.formatDocument').run(); },
     fixAll: function () { if (state.editor) state.editor.getAction('bqui.fixAll').run(); },
+    cancelFocus: cancelFocus,
     action: function (id) {
       var ed = state.editor;
       if (!ed) return;
