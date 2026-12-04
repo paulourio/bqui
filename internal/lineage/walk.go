@@ -1,6 +1,7 @@
 package lineage
 
 import (
+	"context"
 	"strings"
 
 	"github.com/goccy/go-googlesql"
@@ -46,12 +47,20 @@ type literal struct {
 // parse builds the facts of one statement text, its EXECUTE IMMEDIATE
 // literals included.
 func parse(text string) *facts {
+	f, _ := parseCtx(context.Background(), text)
+
+	return f
+}
+
+// parseCtx is parse, checking ctx before each literal parse: on cancel it
+// returns ctx.Err() and facts that must not be kept.
+func parseCtx(ctx context.Context, text string) (*facts, error) {
 	f := &facts{parses: 1}
 	w := &walker{sql: text, f: f, frame: -1}
 	w.keep = func(u unit) { f.units = append(f.units, u) }
 
 	if !w.run(text) {
-		return &facts{count: 1, failed: true, parses: 1}
+		return &facts{count: 1, failed: true, parses: 1}, nil
 	}
 
 	f.count = max(w.seq, 1)
@@ -59,10 +68,15 @@ func parse(text string) *facts {
 	f.cut = w.stop
 
 	if f.cut == CutNone && len(w.pending) > 0 {
-		f.units = spliceLiterals(f, w.pending)
+		units, err := spliceLiterals(ctx, f, w.pending)
+		if err != nil {
+			return nil, err
+		}
+
+		f.units = units
 	}
 
-	return f
+	return f, nil
 }
 
 // run parses sql and walks its top-level statements; false when it does
@@ -85,10 +99,14 @@ func (w *walker) run(sql string) bool {
 // each parsed literal's statements in place of its EXECUTE IMMEDIATE box.
 // A literal that does not parse leaves the box as a dynamic box. The
 // literal walks share f's frames and walk bounds.
-func spliceLiterals(f *facts, pending []literal) []unit {
+func spliceLiterals(ctx context.Context, f *facts, pending []literal) ([]unit, error) {
 	repl := make(map[int][]unit, len(pending))
 
 	for _, lit := range pending {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
 		var got []unit
 
 		lw := &walker{
@@ -107,7 +125,7 @@ func spliceLiterals(f *facts, pending []literal) []unit {
 		if lw.stop != CutNone {
 			f.cut = lw.stop
 
-			return f.units
+			return f.units, nil
 		}
 
 		if !ok {
@@ -132,7 +150,7 @@ func spliceLiterals(f *facts, pending []literal) []unit {
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // visit counts one syntax node; false once a walk bound is crossed.
@@ -439,7 +457,8 @@ func (w *walker) simple(n node) {
 		sql, src, srcStart, ok := w.execute(s, &u, sc)
 		w.finish(&u, bs, sh, "")
 
-		if ok {
+		// Past MaxLiterals, a literal stays a dynamic box unparsed.
+		if ok && len(w.pending) < MaxLiterals {
 			w.pending = append(w.pending, literal{
 				placeholder: w.kept - 1, sql: sql, src: src, srcStart: srcStart, frame: w.frame, fdepth: w.fdepth, seq: u.seq,
 			})

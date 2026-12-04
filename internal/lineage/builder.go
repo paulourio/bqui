@@ -34,12 +34,13 @@ func (b *Builder) Reset() {
 
 // Build builds the lineage of stmts (bqpls/statements, in document
 // order). It parses: call it off the main thread. It holds bqlang's WASM
-// lock only while one statement parses, and checks ctx between
-// statements, returning ctx.Err() on cancel and keeping the previous
-// memo. Statements that do not parse are counted in Notes and skipped;
-// a bound, MaxDocBytes among them, stops the build at a statement and
-// keeps what came before it. It links each statement as it parses it,
-// so it parses nothing past the statement where a bound stops it.
+// lock only while one statement or literal parses, and checks ctx
+// between parses, returning ctx.Err() on cancel and keeping the
+// previous memo. Statements that do not parse are counted in Notes and
+// skipped; a bound, MaxDocBytes among them, stops the build at a
+// statement and keeps what came before it. It links each statement as
+// it parses it, so it parses nothing past the statement where a bound
+// stops it.
 func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, error) {
 	// The generation is read before waiting for an earlier build, so a
 	// Reset made after this call keeps this build from storing a memo.
@@ -54,16 +55,12 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 	prev := b.memo
 	b.mu.Unlock()
 
-	memo := make(map[string]*facts)
-
+	r := &run{prev: prev, memo: make(map[string]*facts)}
 	l := newLinker()
 
 	var (
-		cut    Cut
-		cutAt  int
-		parsed int
-		walked int
-		bytes  int
+		cut   Cut
+		cutAt int
 	)
 
 	for i, st := range stmts {
@@ -71,37 +68,14 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 			return Graph{}, err
 		}
 
-		f := skipped
-
-		switch {
-		case len(st.Text) > sqlorder.MaxSQLBytes:
-			// Over the parser's limit: unparsed, and it costs no parse,
-			// so it does not count toward the document bound.
-			f = tooLarge
-		case bytes+len(st.Text) > MaxDocBytes:
-			cut, cutAt = CutDocBytes, i
-		case mayDraw(st.Text):
-			f = lookup(prev, memo, st.Text, &parsed)
+		f, c, err := r.next(ctx, st)
+		if err != nil {
+			return Graph{}, err
 		}
 
-		if cut != CutNone {
-			break
-		}
+		if c != CutNone {
+			cut, cutAt = c, i
 
-		if f != tooLarge {
-			bytes += len(st.Text)
-		}
-
-		walked += f.walked
-
-		switch {
-		case f.cut != CutNone:
-			cut, cutAt = f.cut, i
-		case walked > MaxWalkNodes:
-			cut, cutAt = CutWalk, i
-		}
-
-		if cut != CutNone {
 			break
 		}
 
@@ -114,13 +88,13 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 
 	b.mu.Lock()
 	if b.gen == gen {
-		b.memo = memo
+		b.memo = r.memo
 	}
 	b.mu.Unlock()
 
 	number := l.base // statements linked
 	g := l.finish()
-	g.Notes.Parsed = parsed
+	g.Notes.Parsed = r.parsed
 
 	if cut != CutNone && g.Notes.Cut == CutNone {
 		start := stmts[cutAt].Range.Start
@@ -131,22 +105,70 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 	return g, nil
 }
 
+// run is one build's progress through the statements.
+type run struct {
+	prev, memo map[string]*facts // the last build's statements; this build's
+	parsed     int               // parses run
+	walked     int               // nodes walked, remembered statements included
+	bytes      int               // statement text so far
+}
+
+// next gives statement st's facts, or the document-level bound that
+// stops the build at it.
+func (r *run) next(ctx context.Context, st lsp.StatementInfo) (*facts, Cut, error) {
+	switch {
+	case len(st.Text) > sqlorder.MaxSQLBytes:
+		// Over the parser's limit: unparsed, and it costs no parse, so it
+		// does not count toward the document bound.
+		return tooLarge, CutNone, nil
+	case r.bytes+len(st.Text) > MaxDocBytes:
+		return nil, CutDocBytes, nil
+	}
+
+	r.bytes += len(st.Text)
+
+	if !mayDraw(st.Text) {
+		return skipped, CutNone, nil
+	}
+
+	f, err := lookup(ctx, r.prev, r.memo, st.Text, &r.parsed)
+	if err != nil {
+		return nil, CutNone, err
+	}
+
+	r.walked += f.walked
+
+	switch {
+	case f.cut != CutNone:
+		return f, f.cut, nil
+	case r.walked > MaxWalkNodes:
+		return f, CutWalk, nil
+	}
+
+	return f, CutNone, nil
+}
+
 // lookup gives the facts of text: from this build's memo, the last
 // build's (prev), or a parse.
-func lookup(prev, memo map[string]*facts, text string, parsed *int) *facts {
+func lookup(ctx context.Context, prev, memo map[string]*facts, text string, parsed *int) (*facts, error) {
 	if f, ok := memo[text]; ok {
-		return f
+		return f, nil
 	}
 
 	f, ok := prev[text]
 	if !ok {
-		f = parse(text)
+		var err error
+
+		if f, err = parseCtx(ctx, text); err != nil {
+			return nil, err
+		}
+
 		*parsed += f.parses
 	}
 
 	memo[text] = f
 
-	return f
+	return f, nil
 }
 
 // skipped is the facts of a statement the prefilter skips: it draws
