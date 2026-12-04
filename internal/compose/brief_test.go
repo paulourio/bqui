@@ -16,7 +16,7 @@ func TestBriefBound(t *testing.T) {
 // The brief names every tag the parser knows and every marker the prompt
 // uses, so the two cannot drift apart.
 func TestBriefMatchesContract(t *testing.T) {
-	for s := ScopeInsert; s <= ScopeAnswer; s++ {
+	for s := ScopeInsert; s <= ScopeQuestions; s++ {
 		if !strings.Contains(brief, "`<"+s.Tag()+">`") {
 			t.Errorf("brief does not describe <%s>", s.Tag())
 		}

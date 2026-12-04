@@ -12,7 +12,7 @@ GROUP BY user_id⟦CURSOR⟧⟦/STMT⟧;
 
 </query>
 
-Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>.
+Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>, <questions>.
 
 <instruction>
 keep users with more than 10 events

@@ -17,6 +17,9 @@ const (
 	ScopeStatement
 	ScopeDocument
 	ScopeAnswer
+	// ScopeQuestions is a round of questions for the user, answered in
+	// the Compose window; it edits nothing.
+	ScopeQuestions
 )
 
 var scopeTags = [...]string{
@@ -25,6 +28,7 @@ var scopeTags = [...]string{
 	ScopeStatement: "replace_statement",
 	ScopeDocument:  "replace_document",
 	ScopeAnswer:    "answer",
+	ScopeQuestions: "questions",
 }
 
 // Tag returns the scope's tag name, such as "replace_statement".
@@ -50,6 +54,8 @@ func (s Scope) Label() string {
 		return "Replacing query"
 	case ScopeAnswer:
 		return "Answering"
+	case ScopeQuestions:
+		return "Asking"
 	default:
 		return ""
 	}
@@ -67,7 +73,7 @@ func (ss Scopes) with(s Scope) Scopes { return ss | 1<<s }
 func (ss Scopes) Tags() []string {
 	var out []string
 
-	for s := ScopeInsert; s <= ScopeAnswer; s++ {
+	for s := ScopeInsert; s <= ScopeQuestions; s++ {
 		if ss.Has(s) {
 			out = append(out, s.Tag())
 		}
@@ -88,6 +94,8 @@ type Reply struct {
 	Body string
 	// Summary is the optional one-line <summary>, whitespace collapsed.
 	Summary string
+	// Questions is the round a ScopeQuestions reply asks.
+	Questions Questions
 }
 
 // ReplyError is a reply that cannot be applied. Its text is what the box
@@ -107,13 +115,16 @@ const (
 // is ignored, and so is a tag name inside another tag's body, such as a
 // SQL comment that mentions <answer>. A reply should hold one tag, but
 // small models sometimes send more, so ParseReply makes the best of it:
-// an edit wins over an <answer>, whose text then serves as the summary,
-// and the last edit wins over earlier ones, since a model that restates
-// its edit corrects it. The scope must be in allowed.
+// an edit wins over questions and over an <answer>, whose text then
+// serves as the summary, and the last edit wins over earlier ones, since
+// a model that restates its edit corrects it. When questions are
+// allowed, a reply that asks without the tag (an <answer> or bare text
+// ending with a question mark) becomes a round of questions. The scope
+// must be in allowed.
 func ParseReply(text string, allowed Scopes) (Reply, error) {
 	blocks, unterminated := tagBlocks(text)
 
-	var edit, answer, refused *tagBlock
+	var edit, answer, asked, refused *tagBlock
 
 	for i := range blocks {
 		b := &blocks[i]
@@ -123,21 +134,36 @@ func ParseReply(text string, allowed Scopes) (Reply, error) {
 			refused = cmp.Or(refused, b)
 		case b.scope == ScopeAnswer:
 			answer = cmp.Or(answer, b)
+		case b.scope == ScopeQuestions:
+			if _, ok := parseQuestions(text[b.body:b.end]); ok {
+				asked = cmp.Or(asked, b)
+			}
 		default:
 			edit = b
 		}
 	}
 
-	pick := cmp.Or(edit, answer)
+	pick := cmp.Or(edit, asked, answer)
+	asks := allowed.Has(ScopeQuestions)
 
 	switch {
+	case pick == answer && pick != nil && asks && asksInText(text[pick.body:pick.end]):
+		return Reply{Scope: ScopeQuestions, Questions: textQuestions(text[pick.body:pick.end])}, nil
 	case pick != nil:
 	case refused != nil:
 		return Reply{}, fmt.Errorf("%w: <%s>", ErrScope, refused.scope.Tag())
 	case unterminated:
 		return Reply{}, ErrUnterminated
+	case asks && len(blocks) == 0 && strings.TrimSpace(text) != "" && asksInText(text):
+		return Reply{Scope: ScopeQuestions, Questions: textQuestions(text)}, nil
 	default:
 		return Reply{}, ErrNoEdit
+	}
+
+	if pick == asked {
+		q, _ := parseQuestions(text[pick.body:pick.end])
+
+		return Reply{Scope: ScopeQuestions, Questions: q, Summary: summary(text[:pick.open])}, nil
 	}
 
 	r := Reply{Scope: pick.scope, Body: cleanBody(text[pick.body:pick.end]), Summary: summary(text[:pick.open])}
@@ -190,7 +216,7 @@ func tagBlocks(text string) (blocks []tagBlock, unterminated bool) {
 func firstTag(text string, from int) (Scope, int) {
 	best, at := ScopeNone, -1
 
-	for s := ScopeInsert; s <= ScopeAnswer; s++ {
+	for s := ScopeInsert; s <= ScopeQuestions; s++ {
 		if i := strings.Index(text[from:], "<"+s.Tag()+">"); i >= 0 && (at < 0 || from+i < at) {
 			best, at = s, from+i
 		}

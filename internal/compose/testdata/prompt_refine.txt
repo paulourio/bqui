@@ -1,5 +1,5 @@
 Revise your previous answer. It replaces that answer, against the same query and markers as before.
-Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>.
+Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>, <questions>.
 
 <instruction>
 shorter
