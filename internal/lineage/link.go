@@ -31,7 +31,26 @@ type boxKey struct {
 	kind    NodeKind
 	op      Op
 	target  string
+	sig     string // for a box without target, what it reads first
 	dynamic bool
+}
+
+// signature tells apart boxes that write nothing (queries, conditions,
+// EXPORT DATA): their first CTE's name, else their first read, else
+// their label. Adding a query above another one keeps the other's key
+// unless both read the same thing first. An edit that changes a box's
+// first read changes its own key.
+func signature(u *unit) string {
+	switch {
+	case u.target.name != "":
+		return ""
+	case len(u.ctes) > 0:
+		return "cte " + u.ctes[0].name
+	case len(u.reads) > 0:
+		return "read " + u.reads[0].name
+	default:
+		return "label " + u.label
+	}
 }
 
 // interner keeps one copy of each string.
@@ -217,7 +236,7 @@ func (l *linker) box(in, num int32, u *unit) int32 {
 		flags |= FlagDynamic
 	}
 
-	bk := boxKey{kind: kind, op: u.op, target: u.target.name, dynamic: u.dynamic}
+	bk := boxKey{kind: kind, op: u.op, target: u.target.name, dynamic: u.dynamic, sig: signature(u)}
 	if kind == KindDynamic {
 		bk = boxKey{kind: kind, target: u.label}
 	}
@@ -225,7 +244,7 @@ func (l *linker) box(in, num int32, u *unit) int32 {
 	ord := l.ordinals[bk]
 	l.ordinals[bk] = ord + 1
 
-	key := newHasher(byte(kind)).int(int(u.op)).str(bk.target).byte(boolByte(u.dynamic)).int(ord).sum()
+	key := newHasher(byte(kind)).int(int(u.op)).str(bk.target).str(bk.sig).byte(boolByte(u.dynamic)).int(ord).sum()
 
 	id := l.add(Node{
 		Key: key, Kind: kind, Op: u.op, Flags: flags, Name: l.strs.id(u.label), Stmt: num, Parent: -1,

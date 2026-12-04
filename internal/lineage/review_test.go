@@ -471,3 +471,36 @@ func TestReviewWalkCutKeepsUnits(t *testing.T) {
 		t.Fatalf("notes %+v\n%s", g.Notes, dump(&g))
 	}
 }
+
+// L8: adding a query above others keeps their keys (and their results'
+// and CTEs'), unless the new one reads the same thing first.
+func TestReviewQueryKeys(t *testing.T) {
+	// readerKey is the key of the node table reads into.
+	readerKey := func(g *Graph, table string) uint64 {
+		if i := nodeIndex(g, table); i >= 0 && len(g.Edges(i)) > 0 {
+			return g.Nodes[g.Edges(i)[0]].Key
+		}
+
+		return 0
+	}
+
+	base := []string{"SELECT x FROM a", "WITH c AS (SELECT x FROM b) SELECT x FROM c"}
+	g1 := buildStmts(t, docStmts(base...))
+	g2 := buildStmts(t, docStmts(append([]string{"SELECT x FROM z"}, base...)...))
+
+	for _, table := range []string{"a", "b"} {
+		if readerKey(&g1, table) != readerKey(&g2, table) {
+			t.Errorf("a query added above changed the key of the node reading %s", table)
+		}
+	}
+
+	if g1.Nodes[stmtBox(&g1, 2)].Key != g2.Nodes[stmtBox(&g2, 3)].Key {
+		t.Error("a query added above changed the key of the WITH query's box")
+	}
+
+	// The same first read: the boxes are told apart by order only.
+	g3 := buildStmts(t, docStmts(append([]string{"SELECT y FROM a"}, base...)...))
+	if g3.Nodes[stmtBox(&g3, 2)].Key == g1.Nodes[stmtBox(&g1, 1)].Key {
+		t.Error("two queries reading a first: the second kept the first's key")
+	}
+}
