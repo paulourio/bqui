@@ -286,7 +286,7 @@ func TestControllerModel(t *testing.T) {
 	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
 
 	ready := h.next(t, "state", "ready")
-	if ready.ModelID != "big-1" || len(ready.Models) != 2 || ready.Models[1] != (ModelChoice{"small-1", "Small 1"}) {
+	if ready.ModelID != "big-1" || len(ready.Models) != 3 || ready.Models[1].ID != "small-1" || len(ready.Models[2].Levels) != 2 {
 		t.Errorf("ready %+v", ready)
 	}
 

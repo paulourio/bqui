@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +28,12 @@ type composeMore struct {
 	SegTitle, SegTitleAfter string
 	SegModels               []string
 	ModelFile               string
-	ModelBox                composeBox
+	// Effort levels: the entries with a submenu, whether its level was
+	// there to choose, the segment and the user file after.
+	SegLevels             []string
+	LevelChosen           bool
+	LevelTitle, LevelFile string
+	ModelBox              composeBox
 
 	// Retry when bqui comes back to the front.
 	RetryMissing, RetrySoon, RetryReady composeBox
@@ -116,8 +122,9 @@ func composeStatusFlow(s *ui.Shell, d composeDriver) {
 	d.probe("close", "")
 }
 
-// composeModelFlow reads the status bar's Compose segment and picks
-// another model there; the next box uses it.
+// composeModelFlow reads the status bar's Compose segment, picks a
+// model's effort level from its submenu, then another model; the next
+// box uses it.
 func composeModelFlow(s *ui.Shell, d composeDriver, user string) {
 	r := d.r
 
@@ -130,8 +137,24 @@ func composeModelFlow(s *ui.Shell, d composeDriver, user string) {
 			if it.Action == compose.MenuModel {
 				r.More.SegModels = append(r.More.SegModels, it.Title)
 			}
+
+			if len(it.Items) > 0 {
+				r.More.SegLevels = append(r.More.SegLevels, it.Title)
+			}
 		}
 	})
+
+	// The level, chosen in the real submenu, saves model and effort.
+	onMain(func() { r.More.LevelChosen = s.ChooseComposeLevel("Deep 1", "Low") })
+	waitMain(loadTimeout, func() bool {
+		r.More.LevelTitle, _ = s.ComposeSegmentState()
+
+		return strings.HasSuffix(r.More.LevelTitle, "Deep 1 (Low)")
+	})
+
+	if b, err := os.ReadFile(user); err == nil {
+		r.More.LevelFile = string(b)
+	}
 
 	onMain(func() { s.SetComposeModel("fake", "small-1") })
 
@@ -287,8 +310,15 @@ func composeMoreChecks(rep *Report, r composeResult) {
 	rep.check("compose-status-failed", strings.Contains(m.FailedMessage, "Quota exceeded for today") && m.FailedPath &&
 		m.FailedBack.Error != nil && strings.Contains(m.FailedBack.Error.Text, "Quota exceeded"),
 		"message %q, back %v, box %+v", m.FailedMessage, m.FailedPath, m.FailedBack.Error)
-	rep.check("compose-model-picker", m.SegTitle == "✦ fake · Big 1" && len(m.SegModels) == 2 &&
-		strings.Contains(m.ModelFile, "model = \"small-1\"") && m.SegTitleAfter == "✦ fake · Small 1" &&
+	rep.check("compose-model-levels", slices.Equal(m.SegLevels, []string{"Deep 1"}) && m.LevelChosen &&
+		m.LevelTitle == "✦ fake · Deep 1 (Low)" && strings.Contains(m.LevelFile, `model = "deep-1"`) &&
+		strings.Contains(m.LevelFile, `effort = "low"`),
+		"submenus %q, chosen %v, segment %q, file has deep-1 %v and low %v", m.SegLevels, m.LevelChosen, m.LevelTitle,
+		strings.Contains(m.LevelFile, `"deep-1"`), strings.Contains(m.LevelFile, `"low"`))
+	rep.check("compose-model-picker", m.SegTitle == "✦ fake · Big 1" &&
+		slices.Equal(m.SegModels, []string{"Big 1", "Small 1", "Low", "High"}) &&
+		strings.Contains(m.ModelFile, "model = \"small-1\"") && strings.Contains(m.ModelFile, `effort = ""`) &&
+		m.SegTitleAfter == "✦ fake · Small 1" &&
 		m.ModelBox.Agent != nil && m.ModelBox.Agent.Model == "Small 1",
 		"segment %q %q -> %q, file has model %v, box %+v", m.SegTitle, m.SegModels, m.SegTitleAfter,
 		strings.Contains(m.ModelFile, "small-1"), m.ModelBox.Agent)

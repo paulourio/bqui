@@ -68,6 +68,8 @@ func TestParseSettings(t *testing.T) {
 		"colour":             "red",
 		"agents": map[string]any{
 			"kiro":   map[string]any{"command": []any{"/opt/kiro/kiro-cli", "acp"}, "model": "claude-sonnet-4.5"},
+			"agy":    map[string]any{"model": "claude-opus-5-5", "effort": "xhigh"},
+			"agy2":   map[string]any{"command": []any{"agy", "acp"}, "effort": "max"},
 			"local":  map[string]any{"command": []any{"my-agent", "--acp"}},
 			"broken": map[string]any{"model": "x"},
 			"bad":    map[string]any{"command": []any{"a", int64(1)}},
@@ -85,11 +87,20 @@ func TestParseSettings(t *testing.T) {
 		t.Errorf("kiro override %+v", a)
 	}
 
+	if a := s.Agents["agy"]; a.Model != "claude-opus-5-5" || a.Effort != "xhigh" {
+		t.Errorf("agy override %+v", a)
+	}
+
+	if a := s.Agents["agy2"]; a.Effort != "" {
+		t.Errorf("bad effort kept: %+v", a)
+	}
+
 	if _, ok := s.Agents["broken"]; ok {
 		t.Error("a new profile without a command was kept")
 	}
 
 	want := []string{
+		"[ui.compose.agents.agy2] effort: use low, medium, high, xhigh, not \"max\"",
 		"[ui.compose.agents.bad] command: every word of the command must be a non-empty string",
 		"[ui.compose.agents.broken] command: a new profile needs a command",
 		"[ui.compose] colour: unknown option",

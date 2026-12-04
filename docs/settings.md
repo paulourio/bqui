@@ -66,18 +66,19 @@ Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md).
 | `total_timeout` | duration from `"1s"` to `"30m"` | `"180s"` | How long a whole answer may take. |
 | `rules` | a file path | none | A file of your own rules added to every request, at most 64 KiB; ~/ is the home folder. |
 | `path` | list of at most 64 absolute folders, such as `["~/.local/bin"]` | none | Folders searched first for the agent CLIs and put first on their PATH, which an app started from Finder lacks; ~/ is the home folder. |
-| `agents` | tables `[ui.compose.agents.<key>]` | none | Profiles by key: command (a list such as ["/usr/local/bin/kiro-cli", "acp"]) and model; kiro and agy override the built-in ones. |
+| `agents` | tables `[ui.compose.agents.<key>]` | none | Profiles by key: command (a list such as ["/usr/local/bin/kiro-cli", "acp"]), model, and effort (low, medium, high or xhigh) for a model the agent lists per level; kiro and agy override the built-in ones. |
 <!-- end generated -->
 
-A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/local/bin/kiro-cli", "acp"]`, and `model`. For `kiro` and `agy` it overrides the built-in profile; any other key adds an ACP agent.
+A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/local/bin/kiro-cli", "acp"]`, `model` and `effort`. For `kiro` and `agy` it overrides the built-in profile; any other key adds an ACP agent. The `effort` key is `"low"`, `"medium"`, `"high"` or `"xhigh"`, and applies to a model the agent lists once per level, as Antigravity does; `model` then names the model without the level. A model that lacks the level gets its nearest one, and no `effort` means `"high"`. Kiro lists no levels, so its models ignore `effort`.
 
 ```toml
 [ui.compose]
-agent = "kiro"
+agent = "agy"
 keep_warm = "10m"
 
-[ui.compose.agents.kiro]
-model = "claude-haiku-4.5"
+[ui.compose.agents.agy]
+model = "claude-haiku-5-5"
+effort = "high"
 ```
 
 ## `[ui.results]`

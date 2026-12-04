@@ -92,10 +92,12 @@ type Round struct {
 	Responses *Responses `json:"responses,omitempty"`
 }
 
-// ModelChoice is one entry of the box's model picker.
+// ModelChoice is one entry of the box's model picker: a Family. A model
+// with Levels is chosen by level, in a second picker.
 type ModelChoice struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Levels []Level `json:"levels,omitempty"`
 }
 
 // BoxError is a failure as the box shows it, with what the user can do.

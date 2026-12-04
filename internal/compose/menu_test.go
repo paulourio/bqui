@@ -23,6 +23,10 @@ func menuTitles(items []MenuItem) []string {
 		default:
 			out = append(out, it.Title)
 		}
+
+		if len(it.Items) > 0 {
+			out[len(out)-1] += "▸[" + strings.Join(menuTitles(it.Items), "|") + "]"
+		}
 	}
 
 	return out
@@ -46,12 +50,20 @@ func TestStatusMenu(t *testing.T) {
 
 	// After: the models the session offered, the one in use checked.
 	title, items = titleItems(svc.StatusMenu())
-	if got := strings.Join(menuTitles(items[:3]), "|"); title != "✦ local · Big 1" || got != "local model|✓Big 1|Small 1" {
+	// A model listed per effort level is a submenu of its levels, lowest
+	// first.
+	if got := strings.Join(menuTitles(items[:4]), "|"); title != "✦ local · Big 1" ||
+		got != "local model|✓Big 1|Small 1|Deep 1▸[Low|High]" {
 		t.Errorf("after: %q %q", title, got)
 	}
 
 	if it := items[2]; it.Action != MenuModel || it.Value != "small-1" || it.Agent != "local" || !it.Enabled {
 		t.Errorf("model item %+v", it)
+	}
+
+	if it := items[3]; it.Action != MenuNone || len(it.Items) != 2 ||
+		it.Items[1].Action != MenuModel || it.Items[1].Value != "deep-1-high" || it.Items[1].Agent != "local" {
+		t.Errorf("levels item %+v", it)
 	}
 
 	if stop := items[len(items)-2]; stop.Action != MenuStop || !stop.Enabled {
@@ -67,6 +79,16 @@ func TestStatusMenu(t *testing.T) {
 
 	if title, _ = titleItems(svc.StatusMenu()); title != "✦ local · Small 1" {
 		t.Errorf("configured: %q", title)
+	}
+
+	// A configured model and effort check the model and its level.
+	a.Model, a.Effort = "deep-1", "low"
+	set.Agents["local"] = a
+	svc.Configure(set, "")
+
+	title, items = titleItems(svc.StatusMenu())
+	if got := menuTitles(items)[3]; title != "✦ local · Deep 1 (Low)" || got != "✓Deep 1▸[✓Low|High]" {
+		t.Errorf("configured effort: %q %q", title, got)
 	}
 
 	set.Agent = AgentOff

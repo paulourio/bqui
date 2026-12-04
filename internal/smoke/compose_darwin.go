@@ -74,6 +74,8 @@ type composeBox struct {
 	ModelID     string   `json:"modelId"`
 	Switching   string   `json:"switching"`
 	Warning     string   `json:"warning"`
+	// Efforts lists the level picker's entries, the selected one with ✓.
+	Efforts []string `json:"efforts"`
 }
 
 type composeResult struct {

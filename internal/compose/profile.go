@@ -25,8 +25,11 @@ type Profile struct {
 	// Command is the program and its arguments. Command[0] is a bare name
 	// to look up, or an absolute path from the settings.
 	Command []string
-	// Model is the model to select; "" keeps the agent's default.
+	// Model is the model to select, as AgentSettings.Model names it; ""
+	// keeps the agent's default.
 	Model string
+	// Effort is Model's effort level (AgentSettings.Effort).
+	Effort string
 	// Provider is who receives the query, for the privacy notice.
 	Provider string
 	// Login is the command that logs the CLI in, shown when it is not.
@@ -94,7 +97,9 @@ func profile(s Settings, key string) Profile {
 		}
 
 		if a.Model != "" {
-			p.Model = a.Model
+			p.Model, p.Effort = a.Model, a.Effort
+		} else if a.Effort != "" {
+			p.Effort = a.Effort
 		}
 	}
 

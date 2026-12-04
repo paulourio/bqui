@@ -193,15 +193,19 @@
 
     // agentStatus fills the status line while the user types: the agent,
     // and its model as a picker when the session offers more than one.
-    // A switch takes effect for this box's next request and becomes the
-    // default model (Go saves it).
+    // A model the agent lists per effort level (Go's ModelChoice.levels)
+    // gets a second picker with only its levels. A switch takes effect
+    // for this box's next request and becomes the default model (Go
+    // saves it).
     function agentStatus(b, status) {
       var models = (b.agent && b.agent.models) || [];
       if (b.switching) {
         status.textContent = 'Switching to ' + modelTitle(b, b.switching) + '…';
         return;
       }
-      if (models.length < 2) {
+      var cur = currentModel(b);
+      var levels = (cur && cur.levels) || [];
+      if (models.length < 2 && levels.length < 2) {
         status.textContent = agentLine(b);
         return;
       }
@@ -209,19 +213,74 @@
       var sel = el('select', 'bqui-compose-model');
       sel.setAttribute('aria-label', 'Compose model');
       sel.title = 'Model for this box and the next ones';
-      models.forEach(function (m) {
-        var o = el('option', '', m.name || m.id);
-        o.value = m.id;
-        if (m.id === b.agent.modelId) o.selected = true;
+      models.forEach(function (mc) {
+        var o = el('option', '', mc.name || mc.id);
+        o.value = mc.id;
+        if (mc === cur) o.selected = true;
         sel.appendChild(o);
       });
-      sel.addEventListener('change', function () { switchModel(b, sel.value); });
+      sel.addEventListener('change', function () {
+        var mc = models[sel.selectedIndex];
+        switchModel(b, mc.levels && mc.levels.length ? nearestLevel(mc.levels, currentEffort(b)).id : mc.id);
+      });
       status.appendChild(sel);
+      if (!levels.length) return;
+      var lsel = el('select', 'bqui-compose-effort');
+      lsel.setAttribute('aria-label', 'Compose effort');
+      lsel.title = 'Reasoning effort: higher levels answer better and slower';
+      levels.forEach(function (l) {
+        var o = el('option', '', l.name || l.effort);
+        o.value = l.id;
+        if (l.id === b.agent.modelId) o.selected = true;
+        lsel.appendChild(o);
+      });
+      lsel.addEventListener('change', function () { switchModel(b, lsel.value); });
+      status.appendChild(document.createTextNode(' '));
+      status.appendChild(lsel);
+    }
+
+    // currentModel is the picker's entry holding the model in use.
+    function currentModel(b) {
+      var models = (b.agent && b.agent.models) || [];
+      var id = b.agent ? b.agent.modelId : '';
+      for (var i = 0; i < models.length; i++) {
+        var mc = models[i];
+        if (mc.id === id) return mc;
+        for (var j = 0; mc.levels && j < mc.levels.length; j++) if (mc.levels[j].id === id) return mc;
+      }
+      return null;
+    }
+
+    // currentEffort is the effort of the model in use, '' without levels.
+    function currentEffort(b) {
+      var mc = currentModel(b);
+      for (var j = 0; mc && mc.levels && j < mc.levels.length; j++) {
+        if (mc.levels[j].id === b.agent.modelId) return mc.levels[j].effort;
+      }
+      return '';
+    }
+
+    // nearestLevel mirrors Go's nearestLevel: effort, else the closest
+    // level, the lower of two equally close; 'high' when effort is ''.
+    var EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+    function nearestLevel(levels, effort) {
+      var want = EFFORTS.indexOf(effort || 'high');
+      var best = levels[0];
+      levels.forEach(function (l) {
+        if (Math.abs(EFFORTS.indexOf(l.effort) - want) < Math.abs(EFFORTS.indexOf(best.effort) - want)) best = l;
+      });
+      return best;
     }
 
     function modelTitle(b, id) {
       var models = (b.agent && b.agent.models) || [];
-      for (var i = 0; i < models.length; i++) if (models[i].id === id) return models[i].name || id;
+      for (var i = 0; i < models.length; i++) {
+        var mc = models[i];
+        if (mc.id === id) return mc.name || id;
+        for (var j = 0; mc.levels && j < mc.levels.length; j++) {
+          if (mc.levels[j].id === id) return (mc.name || mc.id) + ' (' + (mc.levels[j].name || mc.levels[j].effort) + ')';
+        }
+      }
       return id;
     }
 
@@ -991,13 +1050,21 @@
         inputHeight: b.input ? b.input.offsetHeight : 0, inputText: b.input ? b.input.value : '', doc: b.doc,
         retries: b.retries || 0, tables: tableRefs(b), placeholder: b.input ? b.input.placeholder : '',
         models: b.agent && b.agent.models ? b.agent.models.length : 0, modelId: b.agent ? b.agent.modelId || '' : '',
-        switching: b.switching || '', warning: b.warning || '',
+        switching: b.switching || '', warning: b.warning || '', efforts: effortOptions(b),
         text: ed.getModel().getValue(), line: b.node ? anchorLine(b) : b.line,
         // The box against the editor's viewport, by Monaco's layout and by
         // the DOM (the box is an overlay placed from its zone).
         boxTop: b.node ? boxTop(b) - ed.getScrollTop() : 0, viewHeight: ed.getLayoutInfo().height,
         domTop: b.node ? b.node.getBoundingClientRect().top - ed.getDomNode().getBoundingClientRect().top : 0,
       };
+    }
+
+    // effortOptions lists the box's level picker, the selected one marked
+    // with ✓ (smoke checks).
+    function effortOptions(b) {
+      var sel = b.node && b.node.querySelector('.bqui-compose-effort');
+      if (!sel) return [];
+      return Array.prototype.map.call(sel.options, function (o) { return (o.selected ? '✓' : '') + o.textContent; });
     }
 
     // type puts text in the instruction field and sends it (smoke checks).

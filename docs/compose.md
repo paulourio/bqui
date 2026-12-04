@@ -37,7 +37,7 @@ When the answer arrives, bqui applies it in place and highlights it. Added text 
 
 The box is a Monaco view zone, so the editor stays usable while a request runs. It stays under its line as the text around it changes; a change that replaces that line, or is inserted right below it, takes the box under the change. When a review or an answer arrives while the box is out of view, the editor scrolls it to the middle, with the change when both fit; a box already in view stays where it is.
 
-**Model picker.** While the user types an instruction or a refinement, the box's status line names the agent and shows its model as a pop-up menu of the models the session offers. A switch applies to the box's next request, in the same conversation, and also writes `model` into that agent's `[ui.compose.agents.<key>]` table, as the status bar's menu does, so the next box and the segment show the same model. While the switch runs, the line reads "Switching to …"; if the agent refuses it, the box keeps the old model and shows "Could not switch to …" as a warning. An agent that offers one model or none shows plain text. A model change never stops a running CLI: each session selects its model when it opens.
+**Model picker.** While the user types an instruction or a refinement, the box's status line names the agent and shows its model as a pop-up menu of the models the session offers. A model the agent lists once per effort level appears once, with a second pop-up of only the levels that model supports, such as "Claude Haiku 5.5 ▾ High ▾". Choosing another such model keeps the current level, or the nearest one it has. A switch applies to the box's next request, in the same conversation, and also writes `model` and `effort` into that agent's `[ui.compose.agents.<key>]` table, as the status bar's menu does, so the next box and the segment show the same model. While the switch runs, the line reads "Switching to …"; if the agent refuses it, the box keeps the old model and shows "Could not switch to …" as a warning. An agent that offers one model or none shows plain text. A model change never stops a running CLI: each session selects its model when it opens.
 
 **From a table's menu.** The context menu of a table, view or snapshot, in the explorer and in the referenced tables, offers **Compose in Current Query…** and **Compose in New Query…**. The first focuses the editor and opens the box at the cursor of the open query; the second creates Untitled-N in the selected workbook first. The box lists the table as a chip under the instruction, and an empty query's placeholder reads "Ask for a query on `proj.ds.table`". The prompt's table block names it `-- picked:`, with its metadata and schema, whether or not the query already uses it (see "Table metadata"). Picking another table while the box waits for an instruction adds it to the same box, up to 8; a chip's × removes it. A box that is waiting for an answer or holds a review keeps its tables and says to finish first. A shard group goes in as its newest shard.
 
@@ -94,7 +94,7 @@ An instruction such as "keep the active customers" can mean several queries, and
 - **Result.** When a reply holds an edit or an `<answer>`, the window closes, the focus returns to the editor, and the box shows the review or the answer as after any other request: Accept, Discard, Refine. A Refine that leads to questions opens the window again with every earlier round of the box.
 - **Failures** during an answer turn (a timeout, a crash, a reply that cannot be used) appear in the window's status line in red. The form becomes editable again and **Submit** sends the answers again.
 - **Cancel.** Closing the window (its close button, ⌘W, Esc or **Cancel**) cancels the Compose, as Esc does while waiting: a running turn stops, and the box returns to typing with the original instruction in its field. **Cancel** in the box does the same.
-- **Model picker.** The window's footer has the same picker as the box. A switch applies to the next turn of the same session and writes `[ui.compose.agents.<key>] model`.
+- **Model picker.** The window's footer has a model picker, with one entry per effort level, such as "Claude Haiku 5.5 (High)". A switch applies to the next turn of the same session and writes `[ui.compose.agents.<key>] model` and `effort`.
 - **Another query.** The window stays open while the user works on another query. A result that arrives then waits, as described in "One Compose at a time", and the window closes. Closing the query or its editor window closes the box and the Compose window with it.
 
 The brief allows a question only when the readings of the instruction give clearly different queries and nothing in the query or the table block settles it. Small details still get a guess, named in the summary. Each round costs one turn against the limit of 10 per box (see "Bounds") and takes as long as any other turn, 2–5 s with Claude Haiku 4.5 in the probes.
@@ -109,6 +109,7 @@ bqui knows two agent profiles. A profile holds the launch command, the fast defa
 | :--- | :--- | :--- |
 | Launch | `kiro-cli acp` | `agy acp --gemini-dir <compose dir>/agy-home` |
 | Default model | `claude-haiku-4.5` | `gemini-4-hydrogen-low` |
+| Effort levels | none | one model ID per level, such as `claude-opus-5-5-high` named "Claude Opus 5.5 (High)" |
 | Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
 | Model list for the picker | `configOptions` entry `model` in the `session/new` reply | `models.availableModels` in the `session/new` reply |
 | Extra session setup | set `autopilot` to `off`; select bqui's agent with `_meta.kiro.modeId` | none |
@@ -450,9 +451,13 @@ keep_warm = "30m"              # how long a CLI keeps running after its last box
 [ui.compose.agents.kiro]
 command = ["/Users/me/.local/bin/kiro-cli", "acp"]
 model = "claude-haiku-4.5"
+
+[ui.compose.agents.agy]
+model = "claude-haiku-5-5"     # a model Antigravity lists per level, named without the level
+effort = "high"                # "low", "medium", "high" or "xhigh"; the nearest level the model has
 ```
 
-The `kiro` and `agy` profiles work without an agents table. A table only overrides the command or the model. A settings change stops the running CLI; the next Compose starts the new one. A change of `model` alone keeps it running, since each session selects its model when it opens. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
+The `kiro` and `agy` profiles work without an agents table. A table only overrides the command, the model or the effort. A `model` that is a full ID the agent lists, such as `gemini-4-hydrogen-low`, is used as written and `effort` is ignored. A settings change stops the running CLI; the next Compose starts the new one. A change of `model` or `effort` alone keeps it running, since each session selects its model when it opens. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
 
 The app changes the common keys too, and writes them back into the same file:
 - **Settings window (⌘,):** a Compose section on the User tab with a row for each `[ui.compose]` key; `agents` opens in the TOML view. The agent menu lists the profiles the user file defines. The section ends with the CLIs that run and how much memory each holds, with **Stop Agents Now**. Each change is written at once, as everywhere in the window (see [settings-window.md](settings-window.md)).
@@ -460,7 +465,7 @@ The app changes the common keys too, and writes them back into the same file:
 
 bqui changes only the lines of the keys it sets, so comments, other keys and other tables stay as they were. It parses the result before writing it and replaces the file atomically. It refuses a file that already has a TOML error, or that defines these keys as dotted keys or an inline table, and leaves that file as it was.
 
-**Status bar.** A Compose segment on the right of the status bar, just left of the billing project, names the agent and model in use, such as "✦ Kiro · Claude Haiku 4.5". Its menu lists the models the agent's last session offered, with the one in use checked. Choosing one writes `model` into that agent's `[ui.compose.agents.<key>]` table, and the next box uses it; the box's own picker writes the same key. The menu also holds the agent choices, Stop Agents Now and Compose Settings. Before the first box of a launch the agent has not listed its models, so the menu shows only the configured or default one. While the agent's CLI cannot start (not logged in, not found, crashing), the segment shows ✕ instead of ✦, such as "✕ Antigravity", and the menu and tooltip begin with the reason; a failed request does not count, since the CLI works. The next successful start, including a retry on return, brings back ✦.
+**Status bar.** A Compose segment on the right of the status bar, just left of the billing project, names the agent and model in use, such as "✦ Kiro · Claude Haiku 4.5". Its menu lists the models the agent's last session offered, with the one in use checked. A model the agent lists per effort level opens a submenu of its levels instead of being chosen at once. Choosing a model or a level writes `model` and `effort` into that agent's `[ui.compose.agents.<key>]` table, and the next box uses it; the box's own pickers write the same keys. The menu also holds the agent choices, Stop Agents Now and Compose Settings. Before the first box of a launch the agent has not listed its models, so the menu shows only the configured or default one. While the agent's CLI cannot start (not logged in, not found, crashing), the segment shows ✕ instead of ✦, such as "✕ Antigravity", and the menu and tooltip begin with the reason; a failed request does not count, since the CLI works. The next successful start, including a retry on return, brings back ✦.
 
 **Memory.** A warm CLI is a separate process with its own memory. On the Linux host, with one open session, Kiro held about 404 MiB (`kiro-cli` plus a `node` child) and Antigravity about 188 MiB. The `keep_warm` setting trades that memory against the start time of the next Compose, about 1.3 s; the default of 30 minutes keeps a working session fast. Stopping a CLI returns all of its memory: **Stop Agents Now** stops every CLI, and `agent = "off"` stops them, ends any open box with a message, and returns bqui's freed heap to the system. What Compose keeps inside bqui is small: the open box's snapshot of the query, and the parser memory it shares with bqpls, which the check no longer grows on large queries.
 
@@ -565,6 +570,8 @@ Real answers through Compose, on 2026-11-29: the `live` test `TestLiveCompose` s
 The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` line; the formatter tidies that.
 
 On 2026-12-01, Antigravity 1.5.21 no longer offered Gemini 3.8 Flash (Low), so a box fell back to the CLI's default, Gemini 4 Neon (High), with a warning. The smallest model it offered was Gemini 4 Hydrogen (Low), which became the default. From the Linux host, `TestLiveCompose` ran its 12 tasks once on the new default and all passed; each reply took 2.4–4.1 s.
+
+On 2026-12-04, Antigravity 1.5.23 listed each model once per effort level it supports: Claude Opus and Sonnet 5.5 at Low, Medium and High, and Gemini 4 Neon and Hydrogen with XHigh as well. The pickers group those levels under one model. Kiro 3.8.0 lists no levels. It also no longer lists its models in `session/new`, so its picker shows only the configured model.
 
 ## Roadmap after the first version
 

@@ -193,7 +193,7 @@ func TestHappyPathAntigravityStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := sess.Models(); len(got) != 2 || got[1].ID != "small-1" || sess.CurrentModel() != "big-1" {
+	if got := sess.Models(); len(got) != 4 || got[1].ID != "small-1" || sess.CurrentModel() != "big-1" {
 		t.Errorf("Models = %+v, current %q", got, sess.CurrentModel())
 	}
 

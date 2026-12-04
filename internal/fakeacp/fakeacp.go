@@ -369,8 +369,15 @@ func (a *agent) newSession(m *msg) {
 	res := map[string]any{"sessionId": "fake-session", "configOptions": a.configOptions()}
 	if s.ModelStyle != "kiro" {
 		res["models"] = map[string]any{
-			"availableModels": []map[string]any{{"modelId": "big-1", "name": "Big 1"}, {"modelId": "small-1", "name": "Small 1"}},
-			"currentModelId":  "big-1",
+			// deep-1 is listed per effort level, as Antigravity lists its
+			// models.
+			"availableModels": []map[string]any{
+				{"modelId": "big-1", "name": "Big 1"},
+				{"modelId": "small-1", "name": "Small 1"},
+				{"modelId": "deep-1-high", "name": "Deep 1 (High)"},
+				{"modelId": "deep-1-low", "name": "Deep 1 (Low)"},
+			},
+			"currentModelId": "big-1",
 		}
 	}
 

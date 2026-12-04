@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -356,8 +356,24 @@ func TestBoxSelectModel(t *testing.T) {
 	}
 	defer box.Close()
 
-	if got := box.Models(); !slices.Equal(got, []ModelChoice{{"big-1", "Big 1"}, {"small-1", "Small 1"}}) {
+	want := []ModelChoice{
+		{ID: "big-1", Name: "Big 1"},
+		{ID: "small-1", Name: "Small 1"},
+		{ID: "deep-1", Name: "Deep 1", Levels: []Level{
+			{Effort: "low", ID: "deep-1-low", Name: "Low"}, {Effort: "high", ID: "deep-1-high", Name: "High"},
+		}},
+	}
+	if got := box.Models(); !reflect.DeepEqual(got, want) {
 		t.Errorf("models %+v", got)
+	}
+
+	// What the settings store for a pick, from the session's models.
+	for id, want := range map[string][2]string{
+		"deep-1-low": {"deep-1", "low"}, "small-1": {"small-1", ""}, "nope": {"nope", ""},
+	} {
+		if m, e := svc.SettingModel("local", id); m != want[0] || e != want[1] {
+			t.Errorf("SettingModel(%q) = %q, %q", id, m, e)
+		}
 	}
 
 	if err := box.SelectModel(t.Context(), "small-1"); err != nil {
@@ -378,6 +394,38 @@ func TestBoxSelectModel(t *testing.T) {
 
 	if err := box.SelectModel(t.Context(), "nope"); err == nil || box.ModelID() != "small-1" {
 		t.Errorf("unknown model: err %v, model %q", err, box.ModelID())
+	}
+}
+
+// TestOpenEffort opens a box whose settings name a model listed per
+// effort level: the session selects that level's ID, and the nearest
+// level when the model lacks the effort.
+func TestOpenEffort(t *testing.T) {
+	for _, c := range []struct{ effort, want string }{
+		{"low", "deep-1-low"}, {"", "deep-1-high"}, {"medium", "deep-1-low"}, {"xhigh", "deep-1-high"},
+	} {
+		svc, record := fakeService(t, "local", fakeacp.Script{}, "deep-1")
+
+		set := svc.Settings()
+		a := set.Agents["local"]
+		a.Effort = c.effort
+		set.Agents["local"] = a
+		svc.Configure(set, "")
+
+		box, err := svc.Open(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if box.ModelID() != c.want || box.Warning != "" {
+			t.Errorf("effort %q: model %q, warning %q", c.effort, box.ModelID(), box.Warning)
+		}
+
+		if got := params(t, record, "session/set_model"); len(got) != 1 || !strings.Contains(got[0], `"`+c.want+`"`) {
+			t.Errorf("effort %q: set_model %q", c.effort, got)
+		}
+
+		box.Close()
 	}
 }
 

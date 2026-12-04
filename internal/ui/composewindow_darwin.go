@@ -477,12 +477,23 @@ func (w *composeWindow) agentInfo(m compose.Message) {
 
 	titles, ids, sel := []string{}, []string{}, -1
 
-	for i, mc := range m.Models {
-		titles = append(titles, cmpOr(mc.Name, mc.ID))
-		ids = append(ids, mc.ID)
+	add := func(title, id string) {
+		if id == m.ModelID {
+			sel = len(ids)
+		}
 
-		if mc.ID == m.ModelID {
-			sel = i
+		titles, ids = append(titles, title), append(ids, id)
+	}
+
+	// A model with effort levels lists one entry per level, as the agent
+	// names them ("Claude Haiku 5.5 (High)").
+	for _, mc := range m.Models {
+		if len(mc.Levels) == 0 {
+			add(cmpOr(mc.Name, mc.ID), mc.ID)
+		}
+
+		for _, l := range mc.Levels {
+			add(cmpOr(mc.Name, mc.ID)+" ("+l.Name+")", l.ID)
 		}
 	}
 

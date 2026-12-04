@@ -127,12 +127,12 @@ func (s *Service) Configure(set Settings, rules string) {
 	}
 }
 
-// withoutModels is set with every agent's model cleared: what the running
-// CLIs depend on.
+// withoutModels is set with every agent's model and effort cleared: what
+// the running CLIs depend on.
 func withoutModels(set Settings) Settings {
 	agents := make(map[string]AgentSettings, len(set.Agents))
 	for k, a := range set.Agents {
-		a.Model = ""
+		a.Model, a.Effort = "", ""
 		agents[k] = a
 	}
 
@@ -345,7 +345,7 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 	b := &Box{svc: s, launch: r.launch, sess: sess}
 
 	if p.Model != "" {
-		if err := sess.SelectModel(ctx, p.Model); err != nil {
+		if err := sess.SelectModel(ctx, profileModel(sess.Models(), p)); err != nil {
 			var ae *acp.Error
 			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
 				b.Close()
@@ -468,16 +468,28 @@ func (b *Box) ModelID() string {
 	return b.sess.CurrentModel()
 }
 
-// Models lists the models the box's session offers, at most maxModels.
+// Models lists the models the box's session offers, from at most
+// maxModels of the agent's IDs, grouped by effort level.
 func (b *Box) Models() []ModelChoice {
 	ms := b.sess.Models()
-	out := make([]ModelChoice, 0, min(len(ms), maxModels))
+	fams := Families(ms[:min(len(ms), maxModels)])
+	out := make([]ModelChoice, 0, len(fams))
 
-	for _, m := range ms[:min(len(ms), maxModels)] {
-		out = append(out, ModelChoice{ID: m.ID, Name: modelName(ms, m.ID)})
+	for _, f := range fams {
+		out = append(out, ModelChoice(f))
 	}
 
 	return out
+}
+
+// SettingModel is what [ui.compose.agents.<agent>] stores for the
+// agent's model id (see SettingModel), from the models its last session
+// offered.
+func (s *Service) SettingModel(agent, id string) (model, effort string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return SettingModel(s.models[agent], id)
 }
 
 // SelectModel switches the box's session to model id; the conversation
