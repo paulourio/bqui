@@ -198,13 +198,19 @@ func encodeQuery(q SavedQuery, sqlText string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// writeQueryFile writes b to path atomically.
+// writeQueryFile writes b to path atomically, making its folder.
 func writeQueryFile(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".query-*.sql")
+	return atomicWrite(path, b, ".query-*.sql")
+}
+
+// atomicWrite writes b to path through a temporary file named by pattern
+// in the same folder, which must exist.
+func atomicWrite(path string, b []byte, pattern string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
