@@ -257,11 +257,17 @@ func TestSaveTextChecksTheFile(t *testing.T) {
 		t.Fatalf("folder file mode = %v, %v", info, err)
 	}
 
-	// A broken file opens read-only, with the line of the problem.
+	// A broken file opens read-only in the form, with the line of the
+	// problem, but stays writable in the TOML view so the user can fix it.
 	writeFile(t, tr.lib.Path, "[format]\nindentation = \"four\"\n")
 
-	if v := tr.load(t, tr.lib); !strings.HasPrefix(v.ReadOnly, "Line 2") {
-		t.Fatalf("ReadOnly = %q", v.ReadOnly)
+	broken := tr.load(t, tr.lib)
+	if !strings.HasPrefix(broken.ReadOnly, "Line 2") || broken.Unwritable {
+		t.Fatalf("ReadOnly = %q, Unwritable = %v", broken.ReadOnly, broken.Unwritable)
+	}
+
+	if _, err := SaveText(broken, []byte("[format]\nindentation = 4\n")); err != nil {
+		t.Fatalf("SaveText should repair owned broken file: %v", err)
 	}
 }
 
@@ -356,22 +362,45 @@ func TestFolderOwnedByAnotherUser(t *testing.T) {
 	}
 
 	v := tr.load(t, tr.lib)
-	if !strings.Contains(v.ReadOnly, "Another user owns") {
-		t.Fatalf("foreign file: ReadOnly = %q", v.ReadOnly)
+	if !strings.Contains(v.ReadOnly, "Another user owns") || !v.Unwritable {
+		t.Fatalf("foreign file: ReadOnly = %q, Unwritable = %v", v.ReadOnly, v.Unwritable)
 	}
 
 	if _, err := Set(v, "format.indentation", int64(2)); err == nil {
 		t.Fatal("a write to a foreign file must be refused")
 	}
 
+	// Negative control (P2-03): SaveText must also refuse a foreign-owned
+	// file and leave it untouched on disk.
+	if _, err := SaveText(v, []byte("[format]\nindentation = 2\n")); err == nil || !strings.Contains(err.Error(), "Another user owns") {
+		t.Fatalf("SaveText on foreign file: err = %v", err)
+	}
+
+	if got, _ := os.ReadFile(tr.lib.Path); string(got) != "[format]\nindentation = 4\n" {
+		t.Fatalf("foreign file was overwritten: %q", got)
+	}
+
+	// Negative control (P2-03): even if a view was loaded while owned by
+	// me (Unwritable == false), SaveText and write re-verify ownership.
+	forged := *v
+	forged.Unwritable, forged.ReadOnly = false, ""
+
+	if _, err := SaveText(&forged, []byte("[format]\nindentation = 2\n")); err == nil || !strings.Contains(err.Error(), "Another user owns") {
+		t.Fatalf("SaveText with cleared Unwritable on foreign file: err = %v", err)
+	}
+
+	if _, err := Set(&forged, "format.indentation", int64(2)); err == nil || !strings.Contains(err.Error(), "Another user owns") {
+		t.Fatalf("Set with cleared ReadOnly on foreign file: err = %v", err)
+	}
+
 	// A missing file is judged by the folder it would be created in.
-	if v := tr.load(t, tr.wb); !strings.Contains(v.ReadOnly, "Another user owns") {
-		t.Fatalf("foreign workbook folder: ReadOnly = %q", v.ReadOnly)
+	if v := tr.load(t, tr.wb); !strings.Contains(v.ReadOnly, "Another user owns") || !v.Unwritable {
+		t.Fatalf("foreign workbook folder: ReadOnly = %q, Unwritable = %v", v.ReadOnly, v.Unwritable)
 	}
 
 	// The user file is never judged this way.
-	if v := tr.load(t, tr.user); v.ReadOnly != "" {
-		t.Fatalf("user file: ReadOnly = %q", v.ReadOnly)
+	if v := tr.load(t, tr.user); v.ReadOnly != "" || v.Unwritable {
+		t.Fatalf("user file: ReadOnly = %q, Unwritable = %v", v.ReadOnly, v.Unwritable)
 	}
 }
 
