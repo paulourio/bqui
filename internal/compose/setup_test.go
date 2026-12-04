@@ -215,7 +215,7 @@ func TestCandidates(t *testing.T) {
 	}
 
 	// The override does not leak into the built-in table.
-	if b := builtin("agy"); b.Model != "claude-haiku-5-5" || b.Fallback != "gemini-4-hydrogen-low" {
+	if b := builtin("kiro"); b.Model != "claude-haiku-5.5" || b.Fallback != "claude-haiku-4.5" || builtin("agy").Model != "gemini-4-hydrogen-low" {
 		t.Error("builtin changed")
 	}
 

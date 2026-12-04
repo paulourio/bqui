@@ -108,7 +108,7 @@ bqui knows two agent profiles. A profile holds the launch command, the fast defa
 | | Kiro CLI | Antigravity CLI |
 | :--- | :--- | :--- |
 | Launch | `kiro-cli acp` | `agy acp --gemini-dir <compose dir>/agy-home` |
-| Default model | `claude-haiku-4.5` | `claude-haiku-5-5`, effort `high`; `gemini-4-hydrogen-low` when the account lacks it |
+| Default model | `claude-haiku-5.5`, effort `high`; `claude-haiku-4.5` when the account lacks it | `gemini-4-hydrogen-low` |
 | Effort levels | per model, in the model choice's `_meta.kiro.effortLevels` (with `defaultEffortLevel`); set through the `effortLevel` option (category `thought_level`), which Kiro offers only while the selected model has levels | one model ID per level, such as `claude-opus-5-5-high` named "Claude Opus 5.5 (High)" |
 | Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
 | Model list for the picker | `configOptions` entry `model` in the `session/new` reply, or from 3.8.0 only in `session/set_config_option` replies | `models.availableModels` in the `session/new` reply |
@@ -450,11 +450,12 @@ keep_warm = "30m"              # how long a CLI keeps running after its last box
 
 [ui.compose.agents.kiro]
 command = ["/Users/me/.local/bin/kiro-cli", "acp"]
-model = "claude-haiku-4.5"
+model = "claude-haiku-5.5"
+effort = "high"                # "low", "medium", "high", "xhigh" or "max"; the nearest level the model has
 
 [ui.compose.agents.agy]
-model = "claude-haiku-5-5"     # a model Antigravity lists per level, named without the level
-effort = "high"                # "low", "medium", "high", "xhigh" or "max"; the nearest level the model has
+model = "claude-opus-5-5"      # a model Antigravity lists per level, named without the level
+effort = "medium"
 ```
 
 The `kiro` and `agy` profiles work without an agents table. A table only overrides the command, the model or the effort. A `model` that is a full ID the agent lists, such as `gemini-4-hydrogen-low`, is used as written and `effort` is ignored. A settings change stops the running CLI; the next Compose starts the new one. A change of `model` or `effort` alone keeps it running, since each session selects its model when it opens. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
@@ -572,7 +573,9 @@ The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` l
 
 On 2026-12-01, Antigravity 1.5.21 no longer offered Gemini 3.8 Flash (Low), so a box fell back to the CLI's default, Gemini 4 Neon (High), with a warning. The smallest model it offered was Gemini 4 Hydrogen (Low), which became the default. From the Linux host, `TestLiveCompose` ran its 12 tasks once on the new default and all passed; each reply took 2.4–4.1 s.
 
-On 2026-12-04, Antigravity 1.5.23 listed each model once per effort level it supports: Claude Opus and Sonnet 5.5 at Low, Medium and High, and Gemini 4 Neon and Hydrogen with XHigh as well. The pickers group those levels under one model. The default then moved to Claude Haiku 5.5 (High), at the user's request: Haiku 5.5 at its lowest level answered Compose requests poorly on the corporate account. On the Linux host's account Antigravity lists no Haiku 5.5, so the profile keeps Gemini 4 Hydrogen (Low) as a silent fallback. The Haiku 5.5 default has not been measured with `TestLiveCompose`, since this host's account does not offer the model. Kiro's engine 3.8.2 gives each model choice its levels in `_meta.kiro.effortLevels`, and offers the `effortLevel` option once such a model is selected; no model on the Linux host's account had levels, so they are tested against the fake agent only. Kiro 3.8.0 also no longer lists its models in `session/new`; the list comes only in the reply to `session/set_config_option`, which accepts any value without an error. Before bqui read those replies, it found no models, refused the configured `claude-haiku-4.5` with "unavailable; using the agent's default", and every Kiro box ran on Kiro's `auto`. bqui now sets `autopilot` first and selects the model from that reply's list. While Kiro's model catalog has not loaded, which one live run hit on 2026-12-04, its replies list only the current model and the catalog arrives later as a `config_option_update`. bqui applies those updates, and a box whose configured model is missing from a list of one model waits up to 5 s for the catalog; `TestLiveModels` against kiro-cli 3.8.0 lists 8 models and selects `claude-haiku-4.5` with no warning.
+On 2026-12-04, Antigravity 1.5.23 listed each model once per effort level it supports: Claude Opus and Sonnet 5.5 at Low, Medium and High, and Gemini 4 Neon and Hydrogen with XHigh as well. The pickers group those levels under one model. Kiro's engine 3.8.2 gives each model choice its levels in `_meta.kiro.effortLevels`, and offers the `effortLevel` option once such a model is selected; no model on the Linux host's account had levels, so they are tested against the fake agent only. Kiro 3.8.0 also no longer lists its models in `session/new`; the list comes only in the reply to `session/set_config_option`, which accepts any value without an error. Before bqui read those replies, it found no models, refused the configured `claude-haiku-4.5` with "unavailable; using the agent's default", and every Kiro box ran on Kiro's `auto`. bqui now sets `autopilot` first and selects the model from that reply's list. While Kiro's model catalog has not loaded, which one live run hit on 2026-12-04, its replies list only the current model and the catalog arrives later as a `config_option_update`. bqui applies those updates, and a box whose configured model is missing from a list of one model waits up to 5 s for the catalog; `TestLiveModels` against kiro-cli 3.8.0 lists 8 models and selects `claude-haiku-4.5` with no warning.
+
+The same day, at the user's request, Kiro's default moved to Claude Haiku 5.5 at effort High: Haiku 5.5 at its lowest level answered Compose requests poorly on the corporate account, where Kiro offers it. Haiku is a Kiro model only; Antigravity lists none. The Linux host's Kiro account lists no Haiku 5.5, so the profile falls back to `claude-haiku-4.5` without a warning. The Haiku 5.5 default has not been measured with `TestLiveCompose`, and its ID, `claude-haiku-5.5`, is assumed from Kiro's naming of Haiku 4.5.
 
 ## Roadmap after the first version
 

@@ -189,7 +189,7 @@ func TestStatusMenuAuto(t *testing.T) {
 	svc.lastKey = "kiro"
 	svc.mu.Unlock()
 
-	if title, _ := titleItems(svc.StatusMenu()); title != "✦ Kiro · claude-haiku-4.5" {
+	if title, _ := titleItems(svc.StatusMenu()); title != "✦ Kiro · claude-haiku-5.5" {
 		t.Errorf("auto after Kiro: %q", title)
 	}
 }

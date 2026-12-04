@@ -73,11 +73,11 @@ A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/loca
 
 ```toml
 [ui.compose]
-agent = "agy"
+agent = "kiro"
 keep_warm = "10m"
 
-[ui.compose.agents.agy]
-model = "claude-haiku-5-5"
+[ui.compose.agents.kiro]
+model = "claude-haiku-5.5"
 effort = "high"
 ```
 

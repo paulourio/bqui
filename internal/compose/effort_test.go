@@ -2,6 +2,7 @@ package compose
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,7 +10,7 @@ import (
 )
 
 // agyModels is part of what Antigravity 1.5.23 listed in session/new on
-// 2026-12-04, plus the Haiku levels the corporate account lists.
+// 2026-12-04 (Claude Sonnet 5.5 without its Medium level).
 var agyModels = []acp.Model{
 	{ID: "gemini-4-neon-high", Name: "Gemini 4 Neon (High)"},
 	{ID: "gemini-4-neon-xhigh", Name: "Gemini 4 Neon (XHigh)"},
@@ -20,8 +21,8 @@ var agyModels = []acp.Model{
 	{ID: "claude-opus-5-5-low", Name: "Claude Opus 5.5 (Low)"},
 	{ID: "claude-opus-5-5-medium", Name: "Claude Opus 5.5 (Medium)"},
 	{ID: "claude-opus-5-5-high", Name: "Claude Opus 5.5 (High)"},
-	{ID: "claude-haiku-5-5-low", Name: "Claude Haiku 5.5 (Low)"},
-	{ID: "claude-haiku-5-5-high", Name: "Claude Haiku 5.5 (High)"},
+	{ID: "claude-sonnet-5-5-low", Name: "Claude Sonnet 5.5 (Low)"},
+	{ID: "claude-sonnet-5-5-high", Name: "Claude Sonnet 5.5 (High)"},
 }
 
 func familyText(fs []Family) string {
@@ -50,7 +51,7 @@ func TestFamilies(t *testing.T) {
 		"gemini-pro-orchestrator-neon=Orchestrator (Neon)",
 		"claude-opus-5-5=Claude Opus 5.5 low:claude-opus-5-5-low:Low medium:claude-opus-5-5-medium:Medium" +
 			" high:claude-opus-5-5-high:High",
-		"claude-haiku-5-5=Claude Haiku 5.5 low:claude-haiku-5-5-low:Low high:claude-haiku-5-5-high:High",
+		"claude-sonnet-5-5=Claude Sonnet 5.5 low:claude-sonnet-5-5-low:Low high:claude-sonnet-5-5-high:High",
 	}, "\n")
 
 	if got := familyText(Families(agyModels)); got != want {
@@ -93,14 +94,14 @@ func TestResolveModel(t *testing.T) {
 		model, effort, want string // want is "model" or "model@effort"
 		ok                  bool
 	}{
-		{agyModels, "claude-haiku-5-5", "high", "claude-haiku-5-5-high", true},
-		{agyModels, "claude-haiku-5-5", "low", "claude-haiku-5-5-low", true},
-		{agyModels, "claude-haiku-5-5", "", "claude-haiku-5-5-high", true},          // "" is high
-		{agyModels, "claude-haiku-5-5", "medium", "claude-haiku-5-5-low", true},     // tie: the lower
+		{agyModels, "claude-sonnet-5-5", "high", "claude-sonnet-5-5-high", true},
+		{agyModels, "claude-sonnet-5-5", "low", "claude-sonnet-5-5-low", true},
+		{agyModels, "claude-sonnet-5-5", "", "claude-sonnet-5-5-high", true},        // "" is high
+		{agyModels, "claude-sonnet-5-5", "medium", "claude-sonnet-5-5-low", true},   // tie: the lower
 		{agyModels, "claude-opus-5-5", "xhigh", "claude-opus-5-5-high", true},       // nearest
 		{agyModels, "gemini-4-hydrogen-low", "high", "gemini-4-hydrogen-low", true}, // a listed ID as it is
 		{agyModels, "gemini-pro-orchestrator-neon", "low", "gemini-pro-orchestrator-neon", true},
-		{agyModels, "claude-sonnet-5-5", "high", "", false},
+		{agyModels, "claude-haiku-5-5", "high", "", false},
 		{agyModels, "", "high", "", false},
 		// Kiro: the level goes with the model's own ID.
 		{kiroModels, "think-5", "high", "think-5@high", true},
@@ -130,7 +131,7 @@ func TestSettingModel(t *testing.T) {
 		pick   Pick
 		want   string
 	}{
-		{agyModels, Pick{Model: "claude-haiku-5-5-high"}, "claude-haiku-5-5/high"},
+		{agyModels, Pick{Model: "claude-sonnet-5-5-high"}, "claude-sonnet-5-5/high"},
 		{agyModels, Pick{Model: "gemini-4-neon-xhigh", Effort: "xhigh"}, "gemini-4-neon/xhigh"},
 		{agyModels, Pick{Model: "gemini-pro-orchestrator-neon"}, "gemini-pro-orchestrator-neon/"},
 		{agyModels, Pick{Model: "unlisted-high"}, "unlisted-high/"},
@@ -155,39 +156,46 @@ func TestPickName(t *testing.T) {
 	}
 }
 
-// TestProfileModel covers Antigravity's built-in default: Claude Haiku
-// 5.5 High where the account lists it, else Gemini 4 Hydrogen Low with
-// no warning; a model the settings name has no fallback.
+// TestProfileModel covers the built-in defaults: Kiro starts on Claude
+// Haiku 5.5 High where the account lists it, else on Claude Haiku 4.5
+// with no warning, and Antigravity on Gemini 4 Hydrogen Low. A model the
+// settings name has no fallback.
 func TestProfileModel(t *testing.T) {
-	agy := profile(DefaultSettings(), "agy")
-	if agy.Model != "claude-haiku-5-5" || agy.Effort != "high" {
-		t.Fatalf("agy default %+v", agy)
+	kiro := profile(DefaultSettings(), "kiro")
+	if kiro.Model != "claude-haiku-5.5" || kiro.Effort != "high" || kiro.Fallback != "claude-haiku-4.5" {
+		t.Fatalf("kiro default %+v", kiro)
 	}
 
-	if got := profileModel(agyModels, agy); got.Model != "claude-haiku-5-5-high" {
+	withHaiku := append(slices.Clone(kiroModels), acp.Model{
+		ID: "claude-haiku-5.5", Name: "claude-haiku-5.5", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "low",
+	})
+	if got := profileModel(withHaiku, kiro); got != (Pick{Model: "claude-haiku-5.5", Effort: "high"}) {
 		t.Errorf("with Haiku 5.5: %+v", got)
 	}
 
-	noHaiku := agyModels[:len(agyModels)-2]
-	if got := profileModel(noHaiku, agy); got.Model != "gemini-4-hydrogen-low" {
+	if got := profileModel(kiroModels, kiro); got != (Pick{Model: "claude-haiku-4.5"}) {
 		t.Errorf("without Haiku 5.5: %+v", got)
 	}
 
-	if got := profileModel(nil, agy); got.Model != "claude-haiku-5-5" {
+	if got := profileModel(nil, kiro); got != (Pick{Model: "claude-haiku-5.5"}) {
 		t.Errorf("no list: %+v", got)
 	}
 
-	set := DefaultSettings()
-	set.Agents = map[string]AgentSettings{"agy": {Model: "claude-sonnet-5-5"}}
+	if got := profileModel(agyModels, profile(DefaultSettings(), "agy")); got != (Pick{Model: "gemini-4-hydrogen-low"}) {
+		t.Errorf("agy default: %+v", got)
+	}
 
-	if got := profileModel(noHaiku, profile(set, "agy")); got.Model != "claude-sonnet-5-5" {
+	set := DefaultSettings()
+	set.Agents = map[string]AgentSettings{"kiro": {Model: "claude-sonnet-4.5"}}
+
+	if got := profileModel(kiroModels, profile(set, "kiro")); got != (Pick{Model: "claude-sonnet-4.5"}) {
 		t.Errorf("configured, unlisted: %+v", got)
 	}
 
 	// An effort alone applies to the built-in model.
-	set.Agents = map[string]AgentSettings{"agy": {Effort: "low"}}
+	set.Agents = map[string]AgentSettings{"kiro": {Effort: "medium"}}
 
-	if got := profileModel(agyModels, profile(set, "agy")); got.Model != "claude-haiku-5-5-low" {
+	if got := profileModel(withHaiku, profile(set, "kiro")); got != (Pick{Model: "claude-haiku-5.5", Effort: "medium"}) {
 		t.Errorf("effort only: %+v", got)
 	}
 }

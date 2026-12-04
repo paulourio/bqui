@@ -46,12 +46,12 @@ type Profile struct {
 var builtins = []Profile{
 	{
 		Key: "kiro", Name: "Kiro", Kind: KindKiro, Command: []string{"kiro-cli", "acp"},
-		Model: "claude-haiku-4.5", Provider: "AWS", Login: "kiro-cli login",
+		Model: "claude-haiku-5.5", Effort: "high", Fallback: "claude-haiku-4.5",
+		Provider: "AWS", Login: "kiro-cli login",
 	},
 	{
 		Key: "agy", Name: "Antigravity", Kind: KindAntigravity, Command: []string{"agy", "acp"},
-		Model: "claude-haiku-5-5", Effort: "high", Fallback: "gemini-4-hydrogen-low",
-		Provider: "Google", Login: "agy",
+		Model: "gemini-4-hydrogen-low", Provider: "Google", Login: "agy",
 	},
 }
 
