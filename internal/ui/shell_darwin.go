@@ -131,6 +131,9 @@ type Shell struct {
 	composeBar  *composeSegment
 	usageBar    *usageSegment
 	healthBar   *healthSegment
+	// composeWin is the Compose window, while an agent asks (nil
+	// otherwise).
+	composeWin *composeWindow
 
 	*App
 
@@ -273,6 +276,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnComposeOpen:     s.onComposeOpen,
 		OnComposeStatus:   s.onComposeStatus,
 		OnComposeModel:    s.onComposeModel,
+		OnComposeWindow:   s.onComposeWindow,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
