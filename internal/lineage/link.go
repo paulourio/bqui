@@ -288,12 +288,18 @@ func (l *linker) read(in int32, r ref) int32 {
 	}
 
 	k := nameKey{name: r.name}
-	if id, ok := l.cur[k]; ok {
-		return id
+
+	id, ok := l.cur[k]
+	if !ok {
+		id = l.add(Node{Kind: KindTable, Name: l.strs.id(r.name), Parent: -1}, place{in: in, off: r.offset})
+		l.cur[k] = id
 	}
 
-	id := l.add(Node{Kind: KindTable, Name: l.strs.id(r.name), Parent: -1}, place{in: in, off: r.offset})
-	l.cur[k] = id
+	// After a dynamic box, an unqualified name that is not a known temp
+	// table may be one the dynamic SQL created.
+	if l.sawUnknown && !r.qualified {
+		l.nodes[id].Flags |= FlagUnknown
+	}
 
 	return id
 }

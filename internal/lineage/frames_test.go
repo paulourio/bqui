@@ -325,7 +325,7 @@ notes
 nodes
   2 · EXECUTE IMMEDIATE @F0
   3 · CALL p.x @F0
-  t @F0
+  t {?} @F0
   4 · SELECT {dyn} @F0
   <Result> @F0
 edges
@@ -438,5 +438,48 @@ func TestFramePositions(t *testing.T) {
 	checkPositions(t, &g, doc, []posCase{
 		{"1 · IF (SELECT 1 FROM c1)", "(SELECT 1 FROM c1)", 1},
 		{"c1", "c1", 1},
+	})
+}
+
+func TestGoldenUnknown(t *testing.T) {
+	runGoldens(t, []golden{
+		{"38 unknown names", `SELECT * FROM t0;
+CALL p.x();
+SELECT * FROM t;
+SELECT * FROM ds.t;
+CREATE TEMP TABLE u AS SELECT 1 AS x;
+SELECT * FROM u;
+SELECT * FROM t0`, `nodes
+  t0 {?}
+  1 · SELECT
+  <Result 1>
+  2 · CALL p.x
+  t {?}
+  3 · SELECT
+  <Result 3>
+  ds.t
+  4 · SELECT
+  <Result 4>
+  5 · CREATE TEMP u
+  temp u
+  6 · SELECT
+  <Result 6>
+  7 · SELECT
+  <Result>
+edges
+  t0 -> 1 · SELECT
+  t0 -> 7 · SELECT
+  1 · SELECT -> <Result 1>
+  t -> 3 · SELECT
+  3 · SELECT -> <Result 3>
+  ds.t -> 4 · SELECT
+  4 · SELECT -> <Result 4>
+  5 · CREATE TEMP u -> temp u
+  temp u -> 6 · SELECT
+  6 · SELECT -> <Result 6>
+  7 · SELECT -> <Result>
+notes
+  dynamic 1, unparsed 0, cut none
+`},
 	})
 }
