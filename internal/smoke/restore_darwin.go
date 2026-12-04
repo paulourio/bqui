@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
@@ -227,6 +228,7 @@ func restoreSaveLayout(s *ui.Shell, rep *Report, exp *restoreExpect) {
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.CollapseTableGroup("reference")
 		s.SelectTab(ui.TabJSON)
+		s.SetLineageDir(dag.TopToBottom)
 		s.SetSplitPositions(editorSplit, inspectorSplit)
 	})
 	time.Sleep(settleDelay)
@@ -410,10 +412,16 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	var side, tab int
 
 	waitMain(loadTimeout, func() bool { return s.Workbooks.Outline.Rows() > 0 })
-	onMain(func() { side, tab = s.SideTabs().Selected(), s.Tabs().Selected() })
+	onMain(func() { side, tab = s.SideTabs().Selected(), s.SelectedTab() })
 
 	rep.check("restore-sidebar", side == ui.SidebarWorkbooks, "sidebar section %d", side)
 	rep.check("restore-bottom-tab", tab == ui.TabJSON, "bottom tab %d", tab)
+
+	var dir dag.Dir
+
+	onMain(func() { dir = s.LineageDir() })
+	rep.check("restore-lineage-dir", dir == dag.TopToBottom, "lineage direction %v (top to bottom before quitting)", dir)
+
 	var dstOpen, refOpen bool
 
 	onMain(func() {

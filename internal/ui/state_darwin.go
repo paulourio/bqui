@@ -12,11 +12,7 @@ import (
 // Names of panes and tabs in the saved layout (stable across releases,
 // unlike the tab indexes).
 var (
-	sidebarNames   = []string{SidebarExplorer: "explorer", SidebarWorkbooks: "workbooks"}
-	bottomTabNames = []string{
-		TabResults: "results", TabJSON: "json", TabChart: "chart", TabPlan: "plan",
-		TabGraph: "graph", TabJob: "job", TabHistory: "history",
-	}
+	sidebarNames      = []string{SidebarExplorer: "explorer", SidebarWorkbooks: "workbooks"}
 	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview"}
 	// schemaColumnIDs is the schema's default column order.
 	schemaColumnIDs = []string{"name", "type", "attr", "description"}
@@ -87,6 +83,8 @@ func (s *Shell) restoreLayout() {
 			s.noteResultsFile(run, ref.FileID)
 		}
 	}
+
+	s.lineage.dir = s.lineageDirFor(l.LineageLayout)
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
 	if runsScope {

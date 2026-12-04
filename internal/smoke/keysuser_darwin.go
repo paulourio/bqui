@@ -95,9 +95,9 @@ func keysUserFlow(s *ui.Shell) keysUserResult {
 	})
 
 	editor := func() { s.Editor.Focus() }
-	onMain(func() { r.TabBefore = s.Tabs().Selected() })
+	onMain(func() { r.TabBefore = s.SelectedTab() })
 	r.OldKey = keyNewQuery(s, editor, "t", nsCommandKey)
-	onMain(func() { r.Tab = s.Tabs().Selected() })
+	onMain(func() { r.Tab = s.SelectedTab() })
 	r.NewKey = keyNewQuery(s, editor, "T", nsCommandKey|nsShiftKey)
 
 	// Let the new query's first reports and tokens land before editing.

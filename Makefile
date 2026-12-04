@@ -203,7 +203,7 @@ vm-restore-locked:
 # Phases: idle, query, scroll-seq, scroll-random, autofit, copy, json,
 # query-storage and the same grid phases with -storage, explorer,
 # explorer-filter, job-details, history-sql, history-select, editor,
-# editor-typical, editor-burst, editor-corpus, window-1, window-2,
+# editor-typical, lineage, editor-burst, editor-corpus, window-1, window-2,
 # window-2-closed, doc-switch, wasm-stress, compose, settings-open,
 # settings-closed, churn,
 # idle-after. Grid phases read the rows their query phase loads.

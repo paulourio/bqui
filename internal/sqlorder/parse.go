@@ -186,19 +186,31 @@ func children(n googlesql.ASTNode) []googlesql.ASTNode {
 
 // span is n's byte range in the parsed SQL.
 func span(n googlesql.ASTNode) (start, end int) {
+	return startOf(n), endOf(n)
+}
+
+// startOf is where n starts in the parsed SQL. Each location accessor
+// crosses into the parser, so a caller that needs one end asks for it
+// alone.
+func startOf(n googlesql.ASTNode) int {
 	if s, err := n.StartLocation(); err == nil {
 		if o, err := s.GetByteOffset(); err == nil {
-			start = int(o)
+			return int(o)
 		}
 	}
 
+	return 0
+}
+
+// endOf is where n ends in the parsed SQL.
+func endOf(n googlesql.ASTNode) int {
 	if e, err := n.EndLocation(); err == nil {
 		if o, err := e.GetByteOffset(); err == nil {
-			end = int(o)
+			return int(o)
 		}
 	}
 
-	return start, end
+	return 0
 }
 
 // text is n's source text.

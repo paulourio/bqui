@@ -312,6 +312,10 @@ func TestFilterAndSections(t *testing.T) {
 		t.Errorf("an empty search keeps %d of %d rows", len(got), len(rows))
 	}
 
+	if got := strings.Join(Sections(LevelUser), ","); !strings.Contains(got, "Preview,Lineage,") {
+		t.Errorf("user sections = %s, want Lineage after Preview", got)
+	}
+
 	if got := strings.Join(Sections(LevelWorkbook), ","); got != "Format,Lint,Cost,Labels,File" {
 		t.Errorf("workbook sections = %s", got)
 	}
