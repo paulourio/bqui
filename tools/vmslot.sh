@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # vmslot.sh runs a command on the first free test Mac, or with every test
 # Mac held.
 #
@@ -15,7 +15,7 @@
 # of the other HOSTs in order, and runs COMMAND unchanged while it holds
 # them all. Runs that load the whole Mini (its tests, measurements) use
 # it, since the other slots are guests on the same machine.
-set -eu
+set -euo pipefail
 
 all=
 if [ "${1:-}" = --all ]; then
@@ -27,13 +27,13 @@ lock=${1:?lock file}
 default=${2:?default host}
 shift 2
 
-hosts=
+hosts=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
-	hosts="$hosts $1"
+	hosts+=("$1")
 	shift
 done
 
-if [ $# -lt 2 ] || [ -z "$hosts" ]; then
+if [ $# -lt 2 ] || [ ${#hosts[@]} -eq 0 ]; then
 	echo "usage: vmslot.sh [--all] LOCK DEFAULT_HOST HOST... -- COMMAND..." >&2
 	exit 2
 fi
@@ -50,33 +50,46 @@ lockfile() {
 }
 
 if [ -n "$all" ]; then
-	# Each lock stays open on its own descriptor, from 3 up; COMMAND
-	# inherits them, so the locks last until it exits.
-	fd=3
-	for h in "$default" $hosts; do
-		if [ "$h" = "$default" ] && [ $fd -gt 3 ]; then
+	# Allocate a fresh file descriptor per unique lock file ({fd}>> picks a
+	# free fd >= 10, leaving inherited descriptors such as Make jobserver
+	# pipes untouched). COMMAND inherits them, so every lock stays held
+	# until COMMAND exits.
+	declare -A seen_locks=()
+	for h in "$default" "${hosts[@]}"; do
+		f=$(lockfile "$h")
+		if [ -n "${seen_locks[$f]+x}" ]; then
 			continue
 		fi
+		seen_locks[$f]=1
 
-		f=$(lockfile "$h")
-		eval "exec $fd>>\"\$f\""
+		exec {fd}>>"$f"
 
 		if ! flock -n "$fd"; then
 			echo "waiting for test Mac $h ($f)"
 			flock "$fd"
 		fi
-
-		fd=$((fd + 1))
 	done
 
 	exec "$@"
 fi
 
+# Deduplicate hosts by lock file so repeated entries are not polled twice.
+declare -A seen_hosts=()
+unique_hosts=()
+for h in "${hosts[@]}"; do
+	f=$(lockfile "$h")
+	if [ -n "${seen_hosts[$f]+x}" ]; then
+		continue
+	fi
+	seen_hosts[$f]=1
+	unique_hosts+=("$h")
+done
+
 busy=75
 waiting=
 
 while :; do
-	for h in $hosts; do
+	for h in "${unique_hosts[@]}"; do
 		f=$(lockfile "$h")
 
 		rc=0
@@ -88,7 +101,7 @@ while :; do
 	done
 
 	if [ -z "$waiting" ]; then
-		echo "waiting for a free test Mac:$hosts"
+		echo "waiting for a free test Mac: ${unique_hosts[*]}"
 		waiting=1
 	fi
 

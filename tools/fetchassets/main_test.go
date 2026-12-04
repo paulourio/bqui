@@ -1,11 +1,15 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestVendoredAssetsMatchPins fails when the committed assets under
@@ -118,5 +122,60 @@ func TestKeepLanguagesFails(t *testing.T) {
 	files := map[string][]byte{"vs/basic-languages/monaco.contribution.js": []byte(registry)}
 	if err := keepLanguages("bigquery")(files); !errors.Is(err, errMissing) {
 		t.Errorf("unknown language: %v, want errMissing", err)
+	}
+}
+
+func makeTestTarGz(t *testing.T, name string, payload []byte) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return buf.Bytes()
+}
+
+func TestExtractMaxFileBoundAndHTTPTimeout(t *testing.T) {
+	if httpClient.Timeout != 60*time.Second {
+		t.Errorf("httpClient.Timeout = %v, want 60s", httpClient.Timeout)
+	}
+
+	orig := maxFile
+	maxFile = 64
+	t.Cleanup(func() { maxFile = orig })
+
+	a := asset{
+		name:   "test",
+		format: "tgz",
+		pick:   func(e string) (string, bool) { return e, true },
+	}
+
+	// Control: payload exactly at maxFile succeeds.
+	at := makeTestTarGz(t, "ok.txt", bytes.Repeat([]byte("a"), 64))
+	if files, _, err := extract(a, at, t.TempDir()); err != nil || files != 1 {
+		t.Fatalf("extract at cap: files=%d err=%v, want 1, nil", files, err)
+	}
+
+	// Over bound: maxFile+1 fails with errTooBig instead of silently truncating.
+	over := makeTestTarGz(t, "big.txt", bytes.Repeat([]byte("a"), 65))
+	if _, _, err := extract(a, over, t.TempDir()); !errors.Is(err, errTooBig) {
+		t.Fatalf("extract over cap: err=%v, want errTooBig", err)
 	}
 }

@@ -29,30 +29,14 @@ const (
 // indentation and disclosure triangle. Text is measured in the fonts
 // the cells draw with. Only the first 1,000 rows are measured, and only
 // the first DefaultFitLimits.TextBytes bytes of each text.
-func (o *Outline) ContentWidths() map[string]float64 {
-	type column struct {
-		id      string
-		index   int64
-		outline bool
-	}
-
-	out := make(map[string]float64)
-
-	var cols []column
-
-	all := objc.Msg(o.View, "tableColumns")
-	outlineCol := objc.Msg(o.View, "outlineTableColumn")
-
-	for i := range objc.Send[uint64](all, "count") {
-		col := objc.Msg(all, "objectAtIndex:", i)
-		if objc.Send[bool](col, "isHidden") {
-			continue
-		}
-
-		id := objc.GoString(objc.Msg(col, "identifier"))
-		title := objc.GoString(objc.Msg(objc.Msg(col, "headerCell"), "stringValue"))
-		out[id] = math.Ceil(TextWidth(title, FontHeader)) + headerTextInset
-		cols = append(cols, column{id: id, index: int64(i), outline: col == outlineCol})
+//
+// Columns listed in skip (such as a Fill column when Overflow is false)
+// still appear in the returned map with their header width, but skip
+// per-row CellText fetching and text measurement.
+func (o *Outline) ContentWidths(skip ...string) map[string]float64 {
+	out, cols := o.visibleFitColumns(skip)
+	if len(cols) == 0 {
+		return out
 	}
 
 	cs, _ := o.src.(ColumnSource)
@@ -92,6 +76,40 @@ func (o *Outline) ContentWidths() map[string]float64 {
 	})
 
 	return out
+}
+
+type fitColumn struct {
+	id      string
+	index   int64
+	outline bool
+}
+
+func (o *Outline) visibleFitColumns(skip []string) (map[string]float64, []fitColumn) {
+	out := make(map[string]float64)
+
+	var cols []fitColumn
+
+	all := objc.Msg(o.View, "tableColumns")
+	outlineCol := objc.Msg(o.View, "outlineTableColumn")
+
+	for i := range objc.Send[uint64](all, "count") {
+		col := objc.Msg(all, "objectAtIndex:", i)
+		if objc.Send[bool](col, "isHidden") {
+			continue
+		}
+
+		id := objc.GoString(objc.Msg(col, "identifier"))
+		title := objc.GoString(objc.Msg(objc.Msg(col, "headerCell"), "stringValue"))
+		out[id] = math.Ceil(TextWidth(title, FontHeader)) + headerTextInset
+
+		if slices.Contains(skip, id) {
+			continue
+		}
+
+		cols = append(cols, fitColumn{id: id, index: int64(i), outline: col == outlineCol})
+	}
+
+	return out, cols
 }
 
 // cellMeasure measures cell texts with font attributes built once (in the

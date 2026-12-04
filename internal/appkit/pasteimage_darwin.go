@@ -4,11 +4,19 @@ package appkit
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"runtime"
 	"sync/atomic"
 	"unsafe"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
+
+// MaxPasteboardBytes caps bytes copied out of NSPasteboard by PasteboardData
+// (32 MiB, matching app.MaxCopyBytes) so an untrusted external pasteboard item
+// cannot exhaust memory.
+const MaxPasteboardBytes = 32 << 20
 
 // Pasteboard types of an image: PNG for current apps (and what a
 // screenshot copied with ⌃⇧⌘4 puts there), TIFF for older Cocoa apps
@@ -130,7 +138,8 @@ func (d *imageData) release() {
 }
 
 // PasteboardData returns a copy of the general pasteboard's data of type
-// uti (nil when it has none). Main thread; O(data).
+// uti (nil when it has none or when the payload exceeds MaxPasteboardBytes).
+// Main thread; O(data).
 func PasteboardData(uti string) []byte {
 	var out []byte
 
@@ -143,9 +152,20 @@ func PasteboardData(uti string) []byte {
 		}
 
 		n := objc.Send[uint64](d, "length")
+		if n > MaxPasteboardBytes {
+			_, _ = fmt.Fprintf(os.Stderr, "bqui: appkit: pasteboard data for %q exceeds cap (%d > %d bytes)\n", uti, n, MaxPasteboardBytes)
+
+			return
+		}
+
 		out = make([]byte, n)
 
 		if n > 0 {
+			var pin runtime.Pinner
+
+			pin.Pin(&out[0])
+			defer pin.Unpin()
+
 			objc.Msg(d, "getBytes:length:", uintptr(unsafe.Pointer(&out[0])), n)
 		}
 	})

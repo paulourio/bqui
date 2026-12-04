@@ -8,9 +8,8 @@ import (
 
 // rotatingFile appends to path and, when a write would take it past max
 // bytes, shifts path → path.1 → … → path.keep (dropping the oldest) and
-// starts a new file. It counts only its own writes: lines that native
-// code writes to the same file through fd 2 are not counted, so the file
-// can end up somewhat past max.
+// starts a new file. Write reconciles its size via Stat before rotating so
+// direct native writes to redirected fd 2 count toward max.
 //
 // Callers serialize Write and Close (the handler's sink lock does).
 type rotatingFile struct {
@@ -61,6 +60,12 @@ func (r *rotatingFile) open() error {
 func (r *rotatingFile) Write(p []byte) (int, error) {
 	if r.closed {
 		return 0, os.ErrClosed
+	}
+
+	if r.f != nil {
+		if info, err := r.f.Stat(); err == nil {
+			r.size = info.Size()
+		}
 	}
 
 	if r.f != nil && r.size > 0 && r.size+int64(len(p)) > r.max {

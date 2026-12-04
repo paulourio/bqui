@@ -100,3 +100,69 @@ func TestPasteTextDrop(t *testing.T) {
 		}
 	})
 }
+
+// TestCopyToPasteboardAndNSStringSanitizeInvalidUTF8 checks that
+// CopyToPasteboard preserves interior NUL bytes and replaces invalid UTF-8,
+// and that appkit's nsString helper guards non-nullable AppKit selectors
+// without altering objc.String's C-string semantics.
+func TestCopyToPasteboardAndNSStringSanitizeInvalidUTF8(t *testing.T) {
+	const bad = "bad\xffutf8"
+	const wantBad = "bad\uFFFDutf8"
+
+	onMain(t, func() {
+		if objc.String(bad) != objc.Nil {
+			t.Fatal("objc.String must still return nil on invalid UTF-8 (REJ-08)")
+		}
+
+		CopyToPasteboard("a\x00b")
+		if gotLen := pasteboardLength(); gotLen != 3 {
+			t.Errorf("CopyToPasteboard(NUL) UTF-16 len = %d, want 3", gotLen)
+		}
+
+		CopyToPasteboard(bad)
+		if got := PasteboardString(); got != wantBad {
+			t.Errorf("CopyToPasteboard(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+
+		lbl := Label(bad, 0)
+		if got := StringValue(lbl); got != wantBad {
+			t.Errorf("Label(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+
+		SetString(lbl, bad)
+		if got := StringValue(lbl); got != wantBad {
+			t.Errorf("SetString(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+
+		menu := newMenu(bad)
+		defer objc.Release(menu)
+
+		if got := objc.GoString(objc.Msg(menu, "title")); got != wantBad {
+			t.Errorf("newMenu(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+
+		mi := buildItem(MenuItem{Title: bad})
+		defer objc.Release(mi)
+
+		if got := objc.GoString(objc.Msg(mi, "title")); got != wantBad {
+			t.Errorf("buildItem(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+
+		secondaryTitle(mi, bad)
+		if got := objc.GoString(objc.Msg(objc.Msg(mi, "attributedTitle"), "string")); got != wantBad {
+			t.Errorf("secondaryTitle(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+
+		pop := PopUp([]string{bad}, 0, nil)
+		if titles := PopUpTitles(pop); len(titles) != 1 || titles[0] != wantBad {
+			t.Errorf("PopUp(invalid UTF-8) titles = %q, want [%q]", titles, wantBad)
+		}
+
+		lt := linkTitle(bad)
+		defer objc.Release(lt)
+
+		if got := objc.GoString(objc.Msg(lt, "string")); got != wantBad {
+			t.Errorf("linkTitle(invalid UTF-8) = %q, want %q", got, wantBad)
+		}
+	})
+}

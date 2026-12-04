@@ -244,6 +244,13 @@ var (
 // VM after windows close in quick succession), but then only an empty
 // one.
 func DetachContent(window objc.ID) {
+	keyHandlers.Delete(window)
+
+	if del := objc.Msg(window, "delegate"); del != objc.Nil {
+		windowDelegates.Delete(del)
+		objc.Msg(window, "setDelegate:", objc.Nil)
+	}
+
 	objc.Msg(window, "setContentViewController:", objc.Nil)
 	objc.Msg(window, "setContentView:", NewView())
 	objc.Msg(window, "setToolbar:", objc.Nil)

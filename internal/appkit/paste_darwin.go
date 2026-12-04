@@ -43,9 +43,14 @@ func NewPasteText(text string) PasteText {
 			return
 		}
 
+		var pin runtime.Pinner
+
+		ptr := unsafe.StringData(text)
+		pin.Pin(ptr)
+		defer pin.Unpin()
+
 		id = objc.Msg(alloc, "initWithBytes:length:",
-			uintptr(unsafe.Pointer(unsafe.StringData(text))), uint64(len(text)))
-		runtime.KeepAlive(text)
+			uintptr(unsafe.Pointer(ptr)), uint64(len(text)))
 	})
 
 	p := PasteText{data: new(atomic.Uintptr)}

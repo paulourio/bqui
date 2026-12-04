@@ -7,6 +7,7 @@ package appkit
 
 import (
 	"runtime"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -69,9 +70,21 @@ const (
 	lineBreakByTruncatingTail uint64 = 4
 )
 
+// nsString converts s to a non-nil autoreleased NSString, replacing invalid
+// UTF-8 sequences with U+FFFD whenever objc.String returns nil. Use it for
+// non-nullable AppKit selectors so malformed text never raises
+// NSInvalidArgumentException while preserving objc.String's C-string semantics.
+func nsString(s string) objc.ID {
+	if id := objc.String(s); id != objc.Nil {
+		return id
+	}
+
+	return objc.String(strings.ToValidUTF8(s, "\uFFFD"))
+}
+
 // Label creates a non-editable NSTextField label using the system font.
 func Label(text string, pointSize float64) objc.ID {
-	l := objc.Msg(objc.Cls("NSTextField"), "labelWithString:", objc.String(text))
+	l := objc.Msg(objc.Cls("NSTextField"), "labelWithString:", nsString(text))
 	if pointSize > 0 {
 		objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(pointSize)))
 	} else {
@@ -101,7 +114,7 @@ func SetSingleLine(label objc.ID, single bool) {
 
 // WrappingLabel creates a non-editable, multi-line wrapping NSTextField label.
 func WrappingLabel(text string, pointSize float64) objc.ID {
-	l := objc.Msg(objc.Cls("NSTextField"), "wrappingLabelWithString:", objc.String(text))
+	l := objc.Msg(objc.Cls("NSTextField"), "wrappingLabelWithString:", nsString(text))
 	if pointSize > 0 {
 		objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(pointSize)))
 	} else {
@@ -120,7 +133,7 @@ func WrappingLabel(text string, pointSize float64) objc.ID {
 
 // SetString sets the stringValue of a control.
 func SetString(control objc.ID, s string) {
-	objc.MsgIDs(control, "setStringValue:", objc.String(s))
+	objc.MsgIDs(control, "setStringValue:", nsString(s))
 }
 
 // maxCachedSymbols bounds cached SF Symbols images (bqui uses ~30 distinct
