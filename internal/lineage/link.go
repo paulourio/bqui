@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/paulourio/bqlang/lsp"
 )
@@ -48,6 +49,9 @@ func (s *interner) id(v string) uint32 {
 		s.index = make(map[string]uint32)
 	}
 
+	// A copy: v may be a substring of a statement text that the graph
+	// must not keep alive.
+	v = strings.Clone(v)
 	i := uint32(len(s.list)) //nolint:gosec // G115: bounded by MaxNodes and MaxFrames
 	s.index[v] = i
 	s.list = append(s.list, v)
