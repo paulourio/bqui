@@ -115,6 +115,30 @@ func TestPipelineRequestChangesDuringRun(t *testing.T) {
 	}
 }
 
+// A fetch that read its statements for one document builds nothing once
+// the editor moved to another, even when both share a path.
+func TestPipelineRunForStaleDocument(t *testing.T) {
+	p := NewPipeline()
+	stmts := docStmts(twoStatements...)
+	old := &Request{Gen: 1, Doc: "untitled:1", Metrics: FixedMetrics(1), Tab: &View{Mag: 1}}
+	p.SetRequest(old)
+	p.SetRequest(&Request{Gen: 2, Doc: "untitled:2", Metrics: FixedMetrics(1), Tab: &View{Mag: 1}})
+
+	if res := p.RunFor(context.Background(), old, stmts); res != nil || p.Runs() != 0 {
+		t.Errorf("a stale fetch built for %q (runs %d)", res.Doc, p.Runs())
+	}
+
+	// The same document with a newer view still builds, with its request.
+	same := &Request{Gen: 2, Doc: "untitled:2", Metrics: FixedMetrics(1), Tab: &View{Mag: 1}}
+	if res := p.RunFor(context.Background(), same, stmts); res == nil || res.Req != same || res.Doc != "untitled:2" {
+		t.Errorf("result %+v for the current document", res)
+	}
+
+	if p.RunFor(context.Background(), nil, stmts) != nil {
+		t.Error("a nil request built")
+	}
+}
+
 // Disable during a build drops its result and leaves no request, memo or
 // cache behind.
 func TestPipelineDisableDuringBuild(t *testing.T) {
