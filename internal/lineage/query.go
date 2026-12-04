@@ -1,6 +1,7 @@
 package lineage
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-googlesql"
@@ -337,21 +338,64 @@ func (w *walker) tableExpr(n node, sc *scope) {
 				sc.addRange(aliasName(y))
 			}
 		})
-	case *googlesql.ASTJoin, *googlesql.ASTParenthesizedJoin:
-		w.each(x, func(c node) {
-			switch c.(type) {
-			case *googlesql.ASTLocation, *googlesql.ASTPipeJoinLhsPlaceholder, *googlesql.ASTHint:
-			case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin,
-				*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF:
-				w.tableExpr(c, sc)
-			default:
-				w.qnode(c, sc)
-			}
-		})
+	case *googlesql.ASTJoin:
+		w.join(x, sc)
+	case *googlesql.ASTParenthesizedJoin:
+		w.each(x, func(c node) { w.joinPart(c, sc) })
 	case *googlesql.ASTTVF:
 		w.tvf(x, sc)
 	default:
 		w.qnode(n, sc)
+	}
+}
+
+// join walks a join chain. A flat list a JOIN b JOIN c … parses
+// left-deep, so the walk descends its left spine in a loop rather than
+// by recursion: the list's length is not nesting depth.
+func (w *walker) join(j *googlesql.ASTJoin, sc *scope) {
+	var spine [][]node // each join's children below the top, innermost last
+
+	var cur node = j
+
+	for {
+		kids := w.kids(cur)
+		spine = append(spine, kids)
+
+		if len(kids) == 0 {
+			break
+		}
+
+		inner, ok := kids[0].(*googlesql.ASTJoin)
+		if !ok || w.stop != CutNone {
+			break
+		}
+
+		cur = inner
+	}
+
+	// Source order: the leftmost item, then each join's other parts
+	// from the innermost join out.
+	for i, kids := range slices.Backward(spine) {
+		for k, c := range kids {
+			if _, inner := c.(*googlesql.ASTJoin); k == 0 && inner && i < len(spine)-1 {
+				continue // walked as the next level of the spine
+			}
+
+			w.joinPart(c, sc)
+		}
+	}
+}
+
+// joinPart walks one child of a join: a FROM item, or an ON or USING
+// clause.
+func (w *walker) joinPart(c node, sc *scope) {
+	switch c.(type) {
+	case *googlesql.ASTLocation, *googlesql.ASTPipeJoinLhsPlaceholder, *googlesql.ASTHint:
+	case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin,
+		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF:
+		w.tableExpr(c, sc)
+	default:
+		w.qnode(c, sc)
 	}
 }
 
@@ -413,6 +457,11 @@ func (w *walker) pathAlias(e node) string {
 // tvf walks a table-valued function: TABLE arguments are reads, its own
 // name and MODEL, CONNECTION and DESCRIPTOR arguments draw nothing.
 func (w *walker) tvf(t *googlesql.ASTTVF, sc *scope) {
+	if !w.in() {
+		return
+	}
+	defer w.out()
+
 	w.each(t, func(c node) {
 		switch x := c.(type) {
 		case *googlesql.ASTPathExpression, *googlesql.ASTHint:
