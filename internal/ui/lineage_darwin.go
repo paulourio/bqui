@@ -111,7 +111,7 @@ const (
 // anchor at its offset and its magnification.
 func (p *LineagePane) show(sc *lineageview.Scene, lay *dag.Layout, v *lineageview.View) {
 	p.capture(v)
-	p.scene = sc
+	p.scene, p.lay = sc, nil // captured: setLayout must not capture again with the old layout
 	p.setLayout(lay, v)
 }
 
