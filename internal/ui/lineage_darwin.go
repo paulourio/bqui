@@ -189,6 +189,10 @@ const lineageStaleAlpha = 0.45
 // clear empties the canvas (the document changed, or nothing is shown).
 func (p *LineagePane) clear() {
 	p.scene, p.lay = nil, nil
+	// Every reference to a scene or a layout goes, so a hidden or
+	// switched-off pane keeps no graph alive.
+	p.cteScene, p.cteCount = nil, nil
+	p.paint, p.overview, p.pts = lineageview.Paint{}, lineageview.Paint{}, nil
 	appkit.SetFrameSize(p.Canvas, 1, 1)
 	p.chrome(lineageview.Shown{})
 	p.minimap.update()
@@ -307,6 +311,14 @@ func (p *LineagePane) Scene() *lineageview.Scene { return p.scene }
 
 // Layout is the canvas's layout, nil for none (smoke checks).
 func (p *LineagePane) Layout() *dag.Layout { return p.lay }
+
+// retains reports whether the pane still holds a scene, a layout or a
+// buffer built from them.
+func (p *LineagePane) retains() bool {
+	return p.scene != nil || p.lay != nil || p.cteScene != nil || p.cteCount != nil || p.shown.Scene != nil ||
+		p.paint.Groups != nil || p.paint.Leaves != nil || p.paint.Routes != nil || p.paint.Back != nil ||
+		p.overview.Groups != nil || p.overview.Leaves != nil || p.pts != nil
+}
 
 // Note is the note shown in place of the graph, "" when hidden (smoke
 // checks).

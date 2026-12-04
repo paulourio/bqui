@@ -37,8 +37,8 @@ func TestLineageSwitch(t *testing.T) {
 			t.Error("off: bqui.showLineage runs")
 		}
 
-		if s.LineagePipeline().Request() != nil || s.Lineage().Scene() != nil || s.lineage.tabViews.Len() != 0 {
-			t.Error("off: lineage kept its request, scene or views")
+		if s.LineagePipeline().Request() != nil || s.LineageRetained() || s.lineage.tabViews.Len() != 0 {
+			t.Error("off: lineage kept its request, a scene, a layout or its views")
 		}
 
 		s.ShowBottomTab(TabLineage) // inert: Results stays

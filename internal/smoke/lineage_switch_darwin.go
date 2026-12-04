@@ -29,6 +29,7 @@ type lineageSwitchResult struct {
 	OffCommand     bool // bqui.showLineage enabled while off
 	OffTab         int  // the tab after running bqui.showLineage while off
 	OffParsed      int64
+	OffRetained    bool // a scene, layout or buffer kept while off
 	OnSegments     int
 	OnTab          int
 	Err            string
@@ -100,6 +101,7 @@ func lineageSwitch(s *ui.Shell, dir string, r *lineageSwitchResult) {
 
 	onMain(func() {
 		r.OffParsed = s.LineagePipeline().Parsed() - before
+		r.OffRetained = s.LineageRetained()
 		s.SelectTab(ui.TabJSON)
 	})
 
@@ -119,8 +121,8 @@ func lineageSwitchChecks(rep *Report, r lineageSwitchResult) {
 	rep.check("lineage-stale", r.Grey && strings.HasPrefix(r.GreyBanner, "SQL does not parse (line") && !r.GreyClickMoved && r.Cleared,
 		"grey %v, banner %q, a click moved the editor %v, cleared after the fix %v", r.Grey, r.GreyBanner, r.GreyClickMoved, r.Cleared)
 	rep.check("lineage-off", r.Err == "" && r.OffSegments == 7 && !r.OffMenuShown && !r.OffCommand && r.OffTab != ui.TabLineage &&
-		r.OffParsed == 0 && r.OnSegments == 8 && r.OnTab == ui.TabJSON,
-		"off: %d segments, menu item enabled %v, command %v, tab %d, %d statements parsed after an edit; "+
+		r.OffParsed == 0 && !r.OffRetained && r.OnSegments == 8 && r.OnTab == ui.TabJSON,
+		"off: %d segments, menu item enabled %v, command %v, tab %d, %d statements parsed after an edit, graph kept %v; "+
 			"on: %d segments, tab %d (want JSON) %s",
-		r.OffSegments, r.OffMenuShown, r.OffCommand, r.OffTab, r.OffParsed, r.OnSegments, r.OnTab, r.Err)
+		r.OffSegments, r.OffMenuShown, r.OffCommand, r.OffTab, r.OffParsed, r.OffRetained, r.OnSegments, r.OnTab, r.Err)
 }

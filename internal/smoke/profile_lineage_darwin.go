@@ -182,8 +182,8 @@ func lineageHidden(s *ui.Shell, ph *phaseRun) {
 		ph.count("hidden_runs", dr)
 		ph.count("hidden_parsed", dp)
 
-		if dr != 0 || dp != 0 || s.Lineage().Scene() != nil {
-			ph.fail("hidden tab: %d builds, %d statements parsed, scene kept %v", dr, dp, s.Lineage().Scene() != nil)
+		if dr != 0 || dp != 0 || s.LineageRetained() {
+			ph.fail("hidden tab: %d builds, %d statements parsed, a scene or layout kept %v", dr, dp, s.LineageRetained())
 		}
 	})
 }
