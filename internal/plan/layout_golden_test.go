@@ -2,6 +2,7 @@ package plan
 
 import (
 	"bytes"
+	_ "embed"
 	"flag"
 	"fmt"
 	"math"
@@ -16,7 +17,11 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/layout.golden from the current layout")
 
-const goldenFile = "layout.golden"
+// goldenData is embedded because the test Mac runs test binaries
+// without their testdata folders.
+//
+//go:embed testdata/layout.golden
+var goldenData string
 
 // goldenCase is one plan laid out at one interface size.
 type goldenCase struct {
@@ -55,22 +60,15 @@ func TestLayoutGolden(t *testing.T) {
 		writeGolden(&got, c)
 	}
 
-	path := filepath.Join("testdata", goldenFile)
-
 	if *update {
-		if err := os.WriteFile(path, got.Bytes(), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join("testdata", "layout.golden"), got.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
 		return
 	}
 
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	compareGolden(t, string(want), got.String())
+	compareGolden(t, goldenData, got.String())
 }
 
 func writeGolden(w *bytes.Buffer, c goldenCase) {
