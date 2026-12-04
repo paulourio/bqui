@@ -1,0 +1,80 @@
+package lineage
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/paulourio/bqlang/lsp"
+)
+
+// posReq asks for the editor position of byte offset off in input in.
+type posReq struct {
+	in, off int32
+	dst     *Pos
+}
+
+// resolvePositions fills every request's position: 1-based line and
+// 1-based UTF-16 column, counting from the statement's start in the
+// document ('\n' ends a line). It sorts the requests and scans each
+// statement's text once.
+func resolvePositions(stmts []lsp.StatementInfo, reqs []posReq) {
+	slices.SortFunc(reqs, func(a, b posReq) int {
+		if c := cmp.Compare(a.in, b.in); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(a.off, b.off)
+	})
+
+	var (
+		in        int32 = -1
+		i         int
+		line, col int
+		text      string
+	)
+
+	for _, r := range reqs {
+		if r.in != in {
+			in, i = r.in, 0
+			st := stmts[in]
+			text, line, col = st.Text, st.Range.Start.Line, st.Range.Start.Character
+		}
+
+		end := max(0, min(int(r.off), len(text)))
+
+		// Whole lines at once: a '\n' byte is never part of a multi-byte
+		// rune, so the rune walk below would reach each one.
+		if i < end {
+			if nl := strings.LastIndexByte(text[i:end], '\n'); nl >= 0 {
+				line += strings.Count(text[i:i+nl], "\n") + 1
+				i, col = i+nl+1, 0
+			}
+		}
+
+		i, col = advance(text, i, end, col)
+
+		*r.dst = Pos{Line: i32(line + 1), Column: i32(col + 1)}
+	}
+}
+
+// advance walks text from i to end, which holds no '\n', adding each
+// rune's UTF-16 length to col (1 for an invalid byte). It returns the
+// new offset, past end when end falls inside a rune, and column.
+func advance(text string, i, end, col int) (int, int) {
+	for i < end {
+		if text[i] < utf8.RuneSelf {
+			i, col = i+1, col+1
+
+			continue
+		}
+
+		c, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+		col += max(1, utf16.RuneLen(c))
+	}
+
+	return i, col
+}
