@@ -2,7 +2,7 @@
 
 A Lineage bottom tab, placed before History, draws the open query's table lineage from its SQL alone. Source tables, temp tables and written tables are nodes. Each statement is a box, and a box with a top-level `WITH` expands into the DAG of its CTEs. bqui reads no job history and calls no BigQuery API to draw it, and it builds nothing while the tab and the lineage window are both closed. The feature is experimental: `[ui.lineage] enabled = false` removes it completely.
 
-**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Nothing is built yet.
+**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Chain A built `internal/lineage` on `feat/lineage-core` (not merged); [Built in chain A](#built-in-chain-a) lists where it differs from the plan below.
 
 ## Decisions (2026-12-03)
 
@@ -16,6 +16,8 @@ A Lineage bottom tab, placed before History, draws the open query's table lineag
 - **Broken SQL:** after 2 s of failing to parse, the last good graph turns grey under a banner.
 - **Zoom and minimap:** as in the Execution graph. The zoom, the expanded boxes, the selection and the node in view survive every rebuild.
 - **Direction:** left to right by default. The canvas menu's Layout › Left to Right / Top to Bottom switches it for every query, and bqui remembers the choice.
+- **No live limit (decided later the same day):** the graph follows edits for documents up to the parser's 1 MiB. The 256 KiB live limit and its Build Lineage button are gone, because the lineage parse adds no WASM memory beyond what bqpls already holds (see [WASM memory](#wasm-memory-2026-12-03)). A larger document stops the build at the statement that crosses 1 MiB, with a banner like any other bound.
+- **Click goes to the innermost element (decided later the same day):** a click anywhere in the graph moves the editor to the source of the innermost element under the pointer, so every node, frame and lane carries its own position. [Interaction](#interaction) lists them.
 
 ## What the graph shows
 
@@ -108,7 +110,23 @@ An edge runs from what a statement reads to the statement, and from the statemen
 
 ## Interaction
 
-- **Click** on a box, a CTE or a temp table moves the editor to its SQL (the statement, the CTE's name, the `CREATE`) and focuses it. A double click or the ▸ disclosure expands or collapses a box.
+- **Click** anywhere moves the editor to the source of the innermost element under the pointer and focuses it. A double click or the ▸ disclosure expands or collapses a box. The positions, 1-based lines and UTF-16 columns as Monaco counts them:
+
+  | Element | Position |
+  |---|---|
+  | Statement box | its first token (after an optimizer hint, the statement's keyword) |
+  | CTE | its name |
+  | Final query | its `SELECT`, or `FROM` in pipe syntax |
+  | Condition box | the condition expression, or the `FOR` query |
+  | Dynamic box | the `EXECUTE IMMEDIATE` or `CALL` keyword |
+  | Read-only table | its first read |
+  | Temp table or written table version | the written name in the statement that writes it |
+  | Version merged from `IF` branches | the written name in the first branch that writes it |
+  | Result | its statement's first token |
+  | Frame | its keyword: `IF`, `CASE`, `WHILE`, `LOOP`, `REPEAT`, `FOR`, `BEGIN` |
+  | Lane | its branch keyword (`ELSEIF`, `ELSE`, `WHEN`, `EXCEPTION`); the first lane of an `IF` or `BEGIN` block points at its first statement |
+
+  A statement parsed from an `EXECUTE IMMEDIATE` literal points inside the literal: bqui maps the literal's value back through its prefix, quotes and escapes. When it cannot follow an escape, or the literal is two adjacent strings, every position falls back to the literal's opening quote.
 - **Table node menu:** Copy Name, and Preview, which opens the inspector's Preview tab as the explorer's Preview does.
 - **Canvas menu:** Expand All, Collapse All, Layout ›, Zoom to Fit, Copy Image.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
@@ -164,19 +182,22 @@ The type `lineage.View` holds one view's state: the magnification, the key of th
 
 | Bound | Value | At the bound |
 |---|---|---|
-| Live document | 256 KiB (`lineage.MaxLiveBytes`) | The tab stops following edits and offers a Build Lineage button, which builds once up to the parser's 1 MiB (`sqlorder.MaxSQLBytes`) |
-| AST nodes visited per build | 100,000 (`MaxWalkNodes`) | The build stops at that statement |
+| Document | 1 MiB of statement text (`MaxDocBytes` = `sqlorder.MaxSQLBytes`) | The build stops at the statement that crosses it |
+| One statement | 1 MiB (`sqlorder.MaxSQLBytes`) | That statement counts as unparsed; the rest builds |
+| AST nodes visited per build | 100,000 (`MaxWalkNodes`), remembered statements included | The build stops at that statement, cold or warm alike |
+| Walk depth | 1,000 levels (`MaxWalkDepth`) | The build stops at that statement; the parser accepts 5,000 nested subqueries, and the walk recurses |
 | Graph nodes, edges | 2,000 and 4,000 (`MaxNodes`, `MaxEdges`) | The build stops at that statement |
 | CTEs per box | 300 (`MaxCTEs`) | The rest fold into a "+N more" node |
 | Frame depth, frames | 3 and 500 | Deeper statements join the third frame; the build stops at the 501st frame |
 | Dynamic literal depth | 1 | Nested literals stay unparsed |
 | Layout cache | 256 groups | Least recently used group out |
 | View states | 64 documents, 1,024 expanded keys each | Oldest document out; oldest expansion forgotten |
-| Labels | 80 characters, conditions 40 | Cut with an ellipsis, full text on hover |
+| Labels | 80 characters, conditions 40 (`Title`, `FrameTitle`) | Cut with an ellipsis, full text on hover |
+| Stored names, labels, conditions | 1 KiB each (`MaxText`) | Cut with an ellipsis at a character boundary |
 
 When a build stops, everything built before the bound stays drawn, and a banner names the bound and the statement where the build stopped. Each bound has a test that crosses it and a control just under it.
 
-The 256 KiB limit was set because a parse grows the parser's WASM memory and that memory never shrinks. The check in [WASM memory](#wasm-memory-2026-12-03) found that bqpls grows it at least as far for the same document, so the lineage parse added no pages in any shape tried. The limit stays for now; the user decides whether to drop it together with the Build Lineage button.
+The plan first had a 256 KiB live limit, because a parse grows the parser's WASM memory and that memory never shrinks. The check in [WASM memory](#wasm-memory-2026-12-03) found that bqpls grows it at least as far for the same document, so the lineage parse added no pages in any shape tried, and the user dropped the limit. The 1 MiB document bound holds a one-statement edit of a 1 MiB statement to one 1 MiB parse under the shared parser lock; its time is pending, see [Build measurements](#build-measurements-2026-12-03).
 
 ## Measured (2026-12-03)
 
@@ -205,6 +226,52 @@ The quantity is the parser's WASM linear memory in 64 KiB pages. Pages only grow
 | `SELEC;` then 1 statement × 400 CTEs | 342,826 | 2 | 565 | 1,330 (+765) | 1,330 (+0) |
 
 The 5,000-statement document passes the 4,096 statements that bqpls parses per document, and `bqpls/statements` still returned all 5,000. Without bqpls, the same probe in `internal/sqlorder` starts at 563 pages. Parsing the 343 KB single statement there adds 240 pages (15 MiB), which shows the probe sees growth; parsing the 40 statements one at a time adds 32 pages (2 MiB), and a run with no parse adds 0. Growth follows the largest statement parsed, and bqpls has always parsed the whole document before the lineage build runs.
+
+### Build measurements (2026-12-03)
+
+The benchmark `BenchmarkBuild` in `internal/lineage` builds the probe's generated scripts and the editor's 3,000-statement workload buffer. The counts below are per build and do not depend on the machine.
+
+| Case | Input | Parses | Nodes walked | Graph nodes, edges | Allocations |
+|---|---|---|---|---|---|
+| S | 1 statement × 3 CTEs, cold | 1 | 87 | 13, 11 | 1,430 |
+| M | 10 × 5, cold | 10 | 1,390 | 100, 170 | 21,584 |
+| L | 40 × 10 (342 KB), cold | 40 | 10,760 | 580, 1,280 | 164,034 |
+| Edit | L, one statement changed | 1 | 10,760 | 580, 1,280 | 4,829 |
+| Unchanged | L, nothing changed | 0 | 10,760 | 580, 1,280 | 748 |
+| OneBig | 1 statement × 400 CTEs (343 KB), cold | 1 | 10,409 | 1,105, 1,103 | 155,598 |
+| EditOneBig | 1 statement × 1,150 CTEs (987 KB), changed | 1 | 29,909 | 0, 0 (node bound) | 445,311 |
+| Many | 3,000 one-line statements, cold | 3,000 | 27,000 | 1,998, 1,948 (node bound) | 549,572 |
+
+The pruned walk visits 87, 1,390 and 10,760 nodes for S, M and L, against the probe's 112, 1,742 and 13,362. EditOneBig's statement reads 2,300 tables, so the node bound cuts it and draws nothing, but each run still parses the 1 MiB statement under the shared parser lock, which is the cost that case measures. A cold build parses every statement before the link pass, so Many parses all 3,000 although the node bound stops the graph at statement 975.
+
+Timings are pending. At the time of the run, `/proc/pressure/cpu` showed `some avg10` above 6, a virtual machine held the E-cores at about 40%, and another test held CPU 8. The pinned command, on a P-core whose two threads are idle:
+
+```sh
+D=$(mktemp -d)
+go test -c -o "$D/lineage.test" ./internal/lineage
+cd internal/lineage
+taskset -c 3 "$D/lineage.test" -test.run '^$' -test.bench '^BenchmarkBuild$' \
+  -test.benchmem -test.cpu 1 -test.count 10 -test.benchtime 2s > "$D/bench.txt"
+benchstat "$D/bench.txt"
+```
+
+For comparison, bqpls published diagnostics for the 987 KB single statement 3.1 s after the document opened, in the unpinned memory probe; a pinned figure for its reparse after an edit is pending too.
+
+## Built in chain A
+
+The package `internal/lineage` follows the design above with these differences, each covered by tests.
+
+- **API.** `Builder.Build(ctx, stmts)` returns a `Graph` and checks `ctx` between statements; `Reset` forgets the memo. There is no build mode. `Node` adds `Op` (the statement kind) and `Stmt` (the statement number); `Frame` is its own type with `Label`, `Text`, `Kind`, `Flags`, `Parent` and a position; each lane of an `IF`, `CASE` or `BEGIN … EXCEPTION` frame is a frame of kind `FrameLane`; `Graph.LoopReads` names what each ↻ box reads; `Notes` adds the first dynamic and unparsed positions, the cut statement and position, and the parse count. `Title` and `FrameTitle` hold every label rule, so every view shows one label.
+- **Numbering.** Statements are numbered in pre-order, nested ones included, as in the control-flow picture. Statements parsed from a literal share their `EXECUTE IMMEDIATE`'s number.
+- **Prefilter.** A statement that mentions none of the lineage keywords (`SELECT`, `FROM`, `INSERT`, `IF`, …) is not parsed and counts as one statement: `SET i = 0` costs nothing.
+- **Condition boxes.** A table read in an `IF`, `ELSEIF` or `WHEN` condition, a `CASE` operand, a `FOR` query, or a `WHILE` or `UNTIL` condition draws a box of kind condition. The `IF` condition, the `CASE` operand and the `FOR` query sit in the enclosing frame; an `ELSEIF` or `WHEN` condition opens its own lane; `WHILE` and `UNTIL` conditions sit inside the loop.
+- **More statement kinds.** `TRUNCATE` and `LOAD DATA` write; `EXPORT DATA`, `CREATE MODEL` and `ASSERT` read without output; `CLONE` and `COPY` sources are reads and `LIKE` is not; pipe `|> INSERT`, `|> EXPORT DATA` and `|> CREATE TABLE` are sinks; `CALL` arguments draw edges into the `CALL` box; function, table function and procedure bodies are ignored.
+- **Branch merge.** A name several lanes write gets one merged version. A lane's last version that nothing in its lane read merges into it; one that its lane read keeps its node and gets a version edge into the merged node, because merging it could close a cycle. A name one lane writes takes that lane's version after the frame.
+- **Loops.** A box gets ↻ when it reads a name that the same loop writes in that box or a later one, in the order the loop runs them, so an `UNTIL` condition after its body gets none.
+- **Lazy frames.** A frame or lane that holds no box is not drawn: an `IF` that only sets variables has no frame.
+- **Table placement.** A table, temp or result node sits in the innermost frame holding every box it touches, lifted out of an `IF`, `CASE` or `BEGIN` frame so it never sits between lanes. A table read in one branch only therefore sits in that lane.
+- **"?" at read time.** An unqualified name gets "?" when, at a read after the first dynamic box, it is not a temp table known from earlier statements. A table read both before and after the dynamic box carries it too.
+- **Keys.** A box's key counts boxes of the same kind and target before it, so an edit keeps the keys of boxes with other targets; a CTE's key is its box's key and its name.
 
 ## Work chains
 
