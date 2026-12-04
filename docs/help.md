@@ -11,7 +11,7 @@ bqui is a BigQuery client for the Mac. Browse projects, datasets and tables in t
 
 - **Sidebar:** the Explorer lists projects and their objects; Workbooks lists your saved queries. View > Sidebar switches between them.
 - **Editor:** Query > Run runs the whole script, the selection, or the statement at the cursor. The status bar shows the dry-run cost estimate before you run.
-- **Bottom pane:** Results, JSON, Chart, Execution Details, Execution Graph, Job Info and History. View > Bottom Pane switches tabs.
+- **Bottom pane:** Results, JSON, Chart, Exec Details (the execution details), Exec Graph (the execution graph), Job Info and History. View > Bottom Pane switches tabs.
 - **Inspector:** the schema, details and a free preview of the table the explorer or the editor points at.
 - **Settings:** bqui > Settings opens the Settings window. Its Library and Workbook tabs edit the settings of the open query's library and workbook.
 

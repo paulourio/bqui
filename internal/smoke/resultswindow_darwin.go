@@ -874,7 +874,7 @@ func resultsWindowChecks(rep *Report, r resultsWindowResult) {
 		"ran A %v; Results menu %v, JSON menu %v (no row %v); controls: preview %v, the copy's own %v",
 		r.Ran, r.ResultsMenu, r.JSONMenu, r.JSONMenuNoRow, r.PreviewMenu, r.CopyMenu)
 
-	wantLabels := []string{"Results", "JSON", "Chart", "Execution details", "Execution graph", "Job info"}
+	wantLabels := []string{"Results", "JSON", "Chart", "Exec Details", "Exec Graph", "Job info"}
 	rep.check("results-window-open", r.Opened == 1 && r.OwnersOpen == 2 && r.SameRun && slices.Equal(r.Labels, wantLabels) &&
 		strings.HasPrefix(r.Title, "Results — ") && strings.HasSuffix(r.Title, r.StartedAt) &&
 		r.Header == app.ResultsHeader{Label: "Job ID", Value: r.JobID, CanCopy: true} && r.OnResults,
