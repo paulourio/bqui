@@ -28,8 +28,11 @@ type lineageWindowResult struct {
 	AnchorMoved         float64 // the anchor's screen offset change after an edit
 	AnchorDetail        string
 	TitleBefore, Title  string
-	Closed              bool
-	Err                 string
+	// Followed: the window's graph became the other query's (it names
+	// other.table1 and no longer prod.events).
+	Followed bool
+	Closed   bool
+	Err      string
 }
 
 // lineageWindowFlow opens the lineage window on lineageScript and checks
@@ -197,10 +200,10 @@ func lineageWindowFollow(s *ui.Shell, other, back string, r *lineageWindowResult
 		r.TitleBefore = objc.GoString(objc.Msg(s.LineageWindowID(), "title"))
 		s.OpenLibraryQuery(other)
 	})
-	waitMain(loadTimeout, func() bool {
+	r.Followed = waitMain(loadTimeout, func() bool {
 		sc := s.LineageWindow().Scene()
 
-		return sc != nil && sceneElem(sc, "other.table1") >= 0
+		return sc != nil && sceneElem(sc, "other.table1") >= 0 && sceneElem(sc, "prod.events") < 0
 	})
 	onMain(func() {
 		r.Title = objc.GoString(objc.Msg(s.LineageWindowID(), "title"))
@@ -239,7 +242,7 @@ func lineageWindowChecks(rep *Report, r lineageWindowResult) {
 		"tab %v, window %v, saved %q", r.TabDir, r.WinDir, r.Saved)
 	rep.check("lineage-window-zoom", math.Abs(r.MagAfter-1.5) < 0.01 && math.Abs(r.MagBefore-1.5) < 0.01 && r.AnchorMoved <= 1,
 		"magnification %v → %v; the anchor moved %.2f pt on screen: %s", r.MagBefore, r.MagAfter, r.AnchorMoved, r.AnchorDetail)
-	rep.check("lineage-window-follow", r.Title != r.TitleBefore && strings.HasPrefix(r.Title, "Lineage — "),
-		"title %q → %q", r.TitleBefore, r.Title)
+	rep.check("lineage-window-follow", r.Followed && r.Title != r.TitleBefore && strings.HasPrefix(r.Title, "Lineage — "),
+		"the graph followed to the other query %v; title %q → %q", r.Followed, r.TitleBefore, r.Title)
 	rep.check("lineage-window-off", r.Closed, "the window closed when lineage was switched off: %v", r.Closed)
 }
