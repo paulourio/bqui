@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/paulourio/bqlang/lsp"
+
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 // Builder builds lineage graphs. It remembers the facts of the last
@@ -54,16 +56,25 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 			return Graph{}, err
 		}
 
-		bytes += len(st.Text)
-		if bytes > MaxDocBytes {
-			cut, cutAt = CutDocBytes, i
+		f := skipped
 
+		switch {
+		case len(st.Text) > sqlorder.MaxSQLBytes:
+			// Over the parser's limit: unparsed, and it costs no parse,
+			// so it does not count toward the document bound.
+			f = tooLarge
+		case bytes+len(st.Text) > MaxDocBytes:
+			cut, cutAt = CutDocBytes, i
+		case mayDraw(st.Text):
+			f = b.facts(memo, st.Text, &parsed)
+		}
+
+		if cut != CutNone {
 			break
 		}
 
-		f := skipped
-		if mayDraw(st.Text) {
-			f = b.facts(memo, st.Text, &parsed)
+		if f != tooLarge {
+			bytes += len(st.Text)
 		}
 
 		walked += f.walked
@@ -122,3 +133,6 @@ func (b *Builder) facts(memo map[string]*facts, text string, parsed *int) *facts
 // skipped is the facts of a statement the prefilter skips: it draws
 // nothing and holds one statement.
 var skipped = &facts{count: 1}
+
+// tooLarge is the facts of a statement over sqlorder.MaxSQLBytes.
+var tooLarge = &facts{count: 1, failed: true}

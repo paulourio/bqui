@@ -287,6 +287,25 @@ ELSE CREATE TEMP TABLE t AS SELECT 2 AS x; SELECT x FROM t; CREATE TEMP TABLE z 
 	}
 }
 
+// L2: a statement over the parser's 1 MiB counts as unparsed, costs no
+// parse, and the rest builds; one of exactly 1 MiB parses and draws.
+func TestReviewStatementOverLimit(t *testing.T) {
+	over := padded("big", MaxDocBytes+1)
+
+	var b Builder
+
+	g := mustBuild(t, &b, docStmts("SELECT x FROM before", over, "SELECT x FROM after"))
+	if !hasTitle(&g, "before") || !hasTitle(&g, "after") || g.Notes.Unparsed != 1 ||
+		g.Notes.FirstUnparsed != (Pos{Line: 2, Column: 1}) || g.Notes.Cut != CutNone || g.Notes.Parsed != 2 {
+		t.Fatalf("over the limit: %+v\n%s", g.Notes, dump(&g))
+	}
+
+	g = mustBuild(t, &Builder{}, docStmts(padded("big", MaxDocBytes)))
+	if !hasTitle(&g, "big") || g.Notes.Unparsed != 0 || g.Notes.Cut != CutNone {
+		t.Fatalf("exactly the limit: %+v", g.Notes)
+	}
+}
+
 // stmtBox is the index of statement n's box, or -1.
 func stmtBox(g *Graph, n int32) int {
 	for i, nd := range g.Nodes {
