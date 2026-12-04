@@ -81,6 +81,11 @@ type chartMoreResult struct {
 	// after the restore.
 	Titles                 [3][2]string
 	GridRenamed, GridAfter string
+	// Workbooks focus: RunSQL invoked while Workbooks.Outline holds focus
+	// keeps TabChart selected and builds the chart.
+	WorkbooksFocusedBefore bool
+	WorkbooksTabKept       bool
+	WorkbooksChartBuilt    bool
 	Shots                  []string
 	shotsOK, shotsFailed   int
 }
@@ -144,6 +149,7 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 		func() error { chartRename(s, &r, 0, ""); chartRename(s, &r, 1, chartRenamed); return nil },
 		func() error { r.Copy = copyChartImage(s, dir); return nil },
 		func() error { chartRename(s, &r, 2, ""); return nil },
+		func() error { return chartFromWorkbooks(s, &r) },
 	} {
 		if err := step(); err != nil {
 			r.Err = fmt.Sprintf("step %d: %v", i+1, err)
@@ -179,6 +185,32 @@ func chartRename(s *ui.Shell, r *chartMoreResult, i int, title string) {
 			r.GridAfter = grid
 		}
 	})
+}
+
+// chartFromWorkbooks invokes RunSQL while Workbooks.Outline holds focus
+// and TabChart is selected, verifying focusAfterRun keeps TabChart and
+// builds the chart instead of evicting back to Results.
+func chartFromWorkbooks(s *ui.Shell, r *chartMoreResult) error {
+	onMain(func() {
+		s.SelectTab(ui.TabChart)
+		s.SelectSidebar(ui.SidebarWorkbooks)
+		s.Workbooks.Outline.Focus()
+		r.WorkbooksFocusedBefore = s.Workbooks.Outline.Focused()
+	})
+
+	defer onMain(func() { s.SelectSidebar(ui.SidebarExplorer) })
+
+	if err := chartRun(s, chartRefundsSQL); err != nil {
+		return err
+	}
+
+	onMain(func() {
+		r.WorkbooksTabKept = s.Tabs().Selected() == ui.TabChart && !objc.Send[bool](s.Chart.View, "isHidden")
+		c, _ := s.Chart.Built()
+		r.WorkbooksChartBuilt = c != nil && c.Rows.Charted > 0
+	})
+
+	return nil
 }
 
 // copyChartImage presses the chart's Copy Image button: the image is the
@@ -576,5 +608,8 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 		"line scale %v, notes %q; bar notes %q (want %q in both); scale picker enabled %v, tips %q",
 		r.LogScale, r.LogNotes, r.LogBarNotes, r.LogWant, on, r.ScaleTips)
 
+	rep.check("chart-workbooks-focus", r.WorkbooksFocusedBefore && r.WorkbooksTabKept && r.WorkbooksChartBuilt,
+		"Workbooks focused before run %v, Chart tab kept %v, chart built %v",
+		r.WorkbooksFocusedBefore, r.WorkbooksTabKept, r.WorkbooksChartBuilt)
 	rep.check("chart-more-screenshots", r.shotsOK >= 12 && r.shotsFailed == 0, "%q", r.Shots)
 }
