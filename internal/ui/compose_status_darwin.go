@@ -20,17 +20,20 @@ type composeSegment struct {
 // newComposeSegment builds the pull-down and puts it right before the
 // billing project pull-down.
 func (s *Shell) newComposeSegment() {
-	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
+	// The status bar keeps the pull-down; the window's close frees it.
+	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
+		"initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true), "autorelease") // see appkit.NewView
 	objc.Msg(p, "setBordered:", false)
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
 	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
 	objc.Msg(p, "setToolTip:", objc.String("Compose agent and model. Choose another model or agent here."))
 	appkit.SetAccessibilityLabel(p, "Compose agent and model")
-	objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { s.onComposeMenu() }))
+	// The pull-down owns both targets, so they go with the window.
+	objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { s.onComposeMenu() }))
 	objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
 
-	sub := objc.NewTarget(func(item objc.ID) { s.runComposeItem(int(objc.Send[int64](item, "tag"))) })
+	sub := objc.TargetFor(p, func(item objc.ID) { s.runComposeItem(int(objc.Send[int64](item, "tag"))) })
 	s.composeBar = &composeSegment{popup: p, sub: sub}
 	s.Bar.insertNextTo(p, s.Bar.billing, false)
 	s.refreshComposeSegment()
