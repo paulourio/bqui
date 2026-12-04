@@ -73,7 +73,23 @@ type TextRange struct{ Start, End int }
 // it falls in (see RowJSONColorRuns). It lays out the whole row, up to
 // results.MaxLayoutBytes, so call it off the main thread.
 func ShownRowJSON(fields []results.Field, row []any, cols int) RowJSON {
-	text := results.IndentRowJSON(fields, row, cols)
+	flat, ok := results.AppendRowJSONLimit(nil, fields, row, results.MaxLayoutBytes)
+
+	var text []byte
+
+	if !ok {
+		validSize := results.RowJSONValidUTF8Bytes(fields, row)
+		if validSize > RowJSONPlainBytes {
+			// Compact AppendRowJSON never emits raw newlines, so lines == 1.
+			return RowJSON{Note: tooLargeNote(validSize, 1)}
+		}
+
+		// Invalid-UTF-8 collapsing in a TypeJSON value shrunk the row to
+		// <= RowJSONPlainBytes; fall back to full layout.
+		text = results.IndentRowJSON(fields, row, cols)
+	} else {
+		text, _ = results.IndentCompactJSON(flat, cols)
+	}
 	if !utf8.Valid(text) {
 		// A JSON-typed value may carry invalid UTF-8, which AppKit would
 		// turn into no text at all. A replacement can be longer than the
@@ -252,7 +268,20 @@ func copyRow(form RowCopy, fields []results.Field, row []any, cols, limit int, l
 
 		return text, ""
 	case CopyRowIndented:
-		laid, compact := results.IndentRowJSONReport(fields, row, cols)
+		flat, ok := results.AppendRowJSONLimit(nil, fields, row, max(limit, results.MaxLayoutBytes))
+		if !ok {
+			return refuse("indented JSON is " + Bytes(int64(results.RowJSONBytes(fields, row))) + ",")
+		}
+
+		if len(flat) > results.MaxLayoutBytes {
+			if len(flat) > limit {
+				return refuse("indented JSON is " + Bytes(int64(len(flat))) + ",")
+			}
+
+			return string(flat), compactNote(len(flat))
+		}
+
+		laid, compact := results.IndentCompactJSON(flat, cols)
 		if len(laid) > limit {
 			return refuse("indented JSON is " + Bytes(int64(len(laid))) + ",")
 		}
@@ -263,9 +292,9 @@ func copyRow(form RowCopy, fields []results.Field, row []any, cols, limit int, l
 
 		return string(laid), ""
 	default:
-		compact := results.AppendRowJSON(nil, fields, row)
-		if len(compact) > limit {
-			return refuse("JSON is " + Bytes(int64(len(compact))) + ",")
+		compact, ok := results.AppendRowJSONLimit(nil, fields, row, limit)
+		if !ok {
+			return refuse("JSON is " + Bytes(int64(results.RowJSONBytes(fields, row))) + ",")
 		}
 
 		return string(compact), ""

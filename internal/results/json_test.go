@@ -113,8 +113,8 @@ func TestAppendRowJSONLimitAndRowBytes(t *testing.T) {
 		t.Fatalf("invalid JSON: %s", full)
 	}
 
-	if got := rowJSONBytes(fields, row); got != len(full) {
-		t.Fatalf("rowJSONBytes = %d, want %d", got, len(full))
+	if got := RowJSONBytes(fields, row); got != len(full) {
+		t.Fatalf("RowJSONBytes = %d, want %d", got, len(full))
 	}
 
 	// Control: exact limit succeeds and matches AppendRowJSON byte-for-byte.
@@ -132,5 +132,33 @@ func TestAppendRowJSONLimitAndRowBytes(t *testing.T) {
 	bigRow := []any{strings.Repeat("a", 2<<20)}
 	if out, ok := AppendRowJSONLimit(nil, bigFields, bigRow, 1024); ok || len(out) > 2048 {
 		t.Fatalf("oversized string: ok=%v len=%d", ok, len(out))
+	}
+}
+
+func TestRowJSONValidUTF8Bytes(t *testing.T) {
+	fields := []Field{
+		{Name: "js", Type: TypeJSON},
+		{Name: "s", Type: TypeString},
+	}
+	cases := []struct {
+		name string
+		js   string
+		s    string
+	}{
+		{"valid utf8", `{ "a" : "olá" , "b" : [1, 2] }`, "olá"},
+		{"single invalid byte", `{"k": "a` + "\xff" + `b"}`, "a\xffb"},
+		{"contiguous invalid run", `{"k": "a` + "\x80\x81\x82\xff" + `b"}`, "a\x80\x81b"},
+		{"truncated multibyte", `{"k": "` + "\xe2\x82" + `x` + "\xf0\x9f" + `"}`, "x"},
+		{"interleaved and escaped", `{"k": "a` + "\xff" + `\"` + "\xfe\xfd" + `é` + "\x80" + `\\` + "\x81" + `"}`, "ok"},
+	}
+
+	for _, tc := range cases {
+		row := []any{tc.js, tc.s}
+		raw := AppendRowJSON(nil, fields, row)
+		want := len(bytes.ToValidUTF8(raw, []byte("\uFFFD")))
+
+		if got := RowJSONValidUTF8Bytes(fields, row); got != want {
+			t.Errorf("%s: RowJSONValidUTF8Bytes = %d, want %d (raw len %d)", tc.name, got, want, len(raw))
+		}
 	}
 }

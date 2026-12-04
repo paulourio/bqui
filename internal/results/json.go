@@ -235,6 +235,10 @@ func appendString(dst []byte, s string) []byte {
 // Marshal escaping (HTML-safe, U+2028/U+2029, invalid UTF-8 as \ufffd),
 // aborting immediately if maxBytes > 0 and len(dst) would exceed maxBytes.
 func appendStringLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
+	if maxBytes > 0 && len(dst)+2+len(s) > maxBytes {
+		return dst, false
+	}
+
 	dst = append(dst, '"')
 	if !withinLimit(dst, maxBytes) {
 		return dst, false
@@ -349,13 +353,20 @@ func appendNonASCIIJSON(dst []byte, s string, start, i, maxBytes int) (out []byt
 	return dst, start, size, true
 }
 
-// rowJSONBytes returns the exact byte length of AppendRowJSON(nil, fields, row)
+// RowJSONBytes returns the exact byte length of AppendRowJSON(nil, fields, row)
 // without allocating an output buffer.
-func rowJSONBytes(fields []Field, row []any) int {
-	return structJSONBytes(fields, row)
+func RowJSONBytes(fields []Field, row []any) int {
+	return structJSONBytes(fields, row, false)
 }
 
-func structJSONBytes(fields []Field, vals []any) int {
+// RowJSONValidUTF8Bytes returns the exact byte length of
+// bytes.ToValidUTF8(AppendRowJSON(nil, fields, row), []byte("\uFFFD")) without
+// allocating an output buffer.
+func RowJSONValidUTF8Bytes(fields []Field, row []any) int {
+	return structJSONBytes(fields, row, true)
+}
+
+func structJSONBytes(fields []Field, vals []any, validUTF8 bool) int {
 	n := 2 // '{' and '}'
 
 	for i, f := range fields {
@@ -379,19 +390,19 @@ func structJSONBytes(fields []Field, vals []any) int {
 					n++
 				}
 
-				n += valueJSONBytes(f, it)
+				n += valueJSONBytes(f, it, validUTF8)
 			}
 
 			continue
 		}
 
-		n += valueJSONBytes(f, v)
+		n += valueJSONBytes(f, v, validUTF8)
 	}
 
 	return n
 }
 
-func valueJSONBytes(f Field, v any) int {
+func valueJSONBytes(f Field, v any, validUTF8 bool) int {
 	var scratch [64]byte
 
 	switch x := v.(type) {
@@ -399,7 +410,7 @@ func valueJSONBytes(f Field, v any) int {
 		return 4
 	case []any:
 		if IsStructType(f.Type) {
-			return structJSONBytes(f.Fields, x)
+			return structJSONBytes(f.Fields, x, validUTF8)
 		}
 	case int64:
 		return 2 + len(strconv.AppendInt(scratch[:0], x, 10))
@@ -426,6 +437,10 @@ func valueJSONBytes(f Field, v any) int {
 		return len(appendTimestampJSON(scratch[:0], x))
 	case string:
 		if f.Type == TypeJSON && json.Valid(stringBytes(x)) {
+			if validUTF8 {
+				return compactJSONValidUTF8Bytes(x)
+			}
+
 			return compactJSONBytes(x)
 		}
 
@@ -459,6 +474,58 @@ func compactJSONBytes(s string) int {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 		default:
 			n++
+		}
+	}
+
+	return n
+}
+
+func compactJSONValidUTF8Bytes(s string) int {
+	inStr, esc, inInvalid, n := false, false, false, 0
+
+	for i := 0; i < len(s); {
+		c := s[i]
+
+		switch {
+		case esc:
+			esc, inInvalid = false, false
+			n++
+			i++
+		case inStr && c == '\\':
+			esc, inInvalid = true, false
+			n++
+			i++
+		case inStr && c == '"':
+			inStr, inInvalid = false, false
+			n++
+			i++
+		case inStr && c < utf8.RuneSelf:
+			inInvalid = false
+			n++
+			i++
+		case inStr:
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				if !inInvalid {
+					n += len("\uFFFD")
+					inInvalid = true
+				}
+
+				i++
+			} else {
+				inInvalid = false
+				n += size
+				i += size
+			}
+		case c == '"':
+			inStr, inInvalid = true, false
+			n++
+			i++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		default:
+			n++
+			i++
 		}
 	}
 

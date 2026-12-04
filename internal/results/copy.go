@@ -251,7 +251,7 @@ func (c *copier) encodeNDJSONRow(fields []Field, values []any, row []byte) ([]by
 	}
 
 	if c.units == 0 {
-		c.over = rowJSONBytes(fields, values) + 1
+		c.over = RowJSONBytes(fields, values) + 1
 	} else {
 		c.cut = CutBytes
 	}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -392,6 +393,61 @@ func TestCopyRowValuesStreaming(t *testing.T) {
 	text, msg = copyRow(CopyRowValues, arrFields, []any{bigArr}, testCols, 256, "256 B")
 	if text != "" || !strings.Contains(msg, "256 B") || !strings.Contains(msg, "Export") {
 		t.Fatalf("oversized array: text=%q msg=%q", text, msg)
+	}
+}
+
+// TestRowJSONLargeRowBoundedAllocs verifies P2-15: ShownRowJSON, CopyRowJSON,
+// and CopyRowIndented refuse a 64 MiB row without materializing the full JSON
+// buffer and produce exact note/refusal strings.
+func TestRowJSONLargeRowBoundedAllocs(t *testing.T) {
+	const rawSize = 64 << 20
+
+	fields := []results.Field{{Name: "s", Type: results.TypeString}}
+	row := []any{strings.Repeat("x", rawSize)}
+	wantBytes := results.RowJSONBytes(fields, row)
+
+	measureAlloc := func(fn func()) uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		fn()
+		runtime.ReadMemStats(&after)
+
+		if after.TotalAlloc < before.TotalAlloc {
+			return 0
+		}
+
+		return after.TotalAlloc - before.TotalAlloc
+	}
+
+	const maxAlloc = 4 << 20
+
+	var shown RowJSON
+	if alloc := measureAlloc(func() { shown = ShownRowJSON(fields, row, testCols) }); alloc > maxAlloc {
+		t.Errorf("ShownRowJSON allocated %d bytes on 64 MiB row, want <= %d", alloc, maxAlloc)
+	}
+
+	wantNote := tooLargeNote(wantBytes, 1)
+	if shown.Text != "" || shown.Note != wantNote {
+		t.Errorf("ShownRowJSON = (%q, %q), want (\"\", %q)", shown.Text, shown.Note, wantNote)
+	}
+
+	var text, msg string
+	if alloc := measureAlloc(func() { text, msg = CopyRow(CopyRowJSON, fields, row, testCols) }); alloc > maxAlloc {
+		t.Errorf("CopyRowJSON allocated %d bytes on 64 MiB row, want <= %d", alloc, maxAlloc)
+	}
+
+	wantJSONRefusal := refusal("the row's JSON is "+Bytes(int64(wantBytes))+",", MaxCopyLabel)
+	if text != "" || msg != wantJSONRefusal {
+		t.Errorf("CopyRowJSON = (%q, %q), want (\"\", %q)", text, msg, wantJSONRefusal)
+	}
+
+	if alloc := measureAlloc(func() { text, msg = CopyRow(CopyRowIndented, fields, row, testCols) }); alloc > maxAlloc {
+		t.Errorf("CopyRowIndented allocated %d bytes on 64 MiB row, want <= %d", alloc, maxAlloc)
+	}
+
+	wantIndentedRefusal := refusal("the row's indented JSON is "+Bytes(int64(wantBytes))+",", MaxCopyLabel)
+	if text != "" || msg != wantIndentedRefusal {
+		t.Errorf("CopyRowIndented = (%q, %q), want (\"\", %q)", text, msg, wantIndentedRefusal)
 	}
 }
 
