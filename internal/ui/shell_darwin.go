@@ -178,9 +178,10 @@ type Shell struct {
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
-	tabHeight    objc.ID // the bottom tabs' height constraint
-	tabViews     []objc.ID
-	sqlErrorBar  objc.ID // holds SQLErrors with its margin
+	tabHeight    objc.ID   // the bottom tabs' height constraint
+	tabViews     []objc.ID // by tab ID
+	tabOrder     []int     // tab IDs in segment order (bottomTabOrder)
+	sqlErrorBar  objc.ID   // holds SQLErrors with its margin
 	tabsCompact  bool
 	fittingTabs  bool
 	sideTabs     *appkit.Segmented
@@ -763,28 +764,15 @@ func (s *Shell) Tabs() *appkit.Segmented { return s.tabs }
 // SideTabs returns the sidebar segmented control (smoke checks).
 func (s *Shell) SideTabs() *appkit.Segmented { return s.sideTabs }
 
-// Bottom-pane tabs.
-const (
-	TabResults = iota
-	TabJSON
-	TabChart
-	TabPlan
-	TabGraph
-	TabJob
-	TabHistory
-)
-
-// bottomTabLabels names the bottom tabs, in TabResults..TabHistory order.
-// A narrow pane switches to the compact labels in fitBottomTabs.
-var bottomTabLabels = []string{"Results", "JSON", "Chart", "Exec Details", "Exec Graph", "Job info", "History"}
-
 // bottomPane stacks the bottom tabs' panes under a segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
-	s.tabs = appkit.NewSegmented(bottomTabLabels, s.SelectTab)
+	s.tabOrder = bottomTabOrder(false)
+	s.tabs = appkit.NewSegmented(labelsOf(s.tabOrder, bottomTabLabels), func(seg int) { s.SelectTab(tabAt(s.tabOrder, seg)) })
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
+	// By ID, not segment.
 	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View}
 
 	tabScroll := objc.Msg(objc.New("NSScrollView"), "autorelease") // see appkit.NewView
@@ -843,8 +831,8 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.fittingTabs = true
 	defer func() { s.fittingTabs = false }()
 
-	full := bottomTabLabels
-	compactLabels := []string{"Results", "JSON", "Chart", "Plan", "Graph", "Job", "History"}
+	full := labelsOf(s.tabOrder, bottomTabLabels)
+	compactLabels := labelsOf(s.tabOrder, compactTabLabels)
 
 	// The control's border and dividers count too: without them a row
 	// that misses by a few points is taken as fitting, and scrolls.
@@ -873,15 +861,17 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.tabs.FitWidths(pad, minW)
 }
 
-// SelectTab switches the bottom pane. Without a job to show, the job tabs
-// are disabled and Results is shown instead.
+// SelectTab switches the bottom pane to tab i, an ID (TabResults…).
+// Without a job to show, the job tabs are disabled and Results is shown
+// instead, as it is for a tab that has no segment.
 func (s *Shell) SelectTab(i int) {
-	if s.syncControls(); !s.tabEnabled(i) {
+	if s.syncControls(); !s.tabEnabled(i) || segOf(s.tabOrder, i) < 0 {
 		i = TabResults
 	}
 
-	s.tabs.Select(i)
-	s.scrollTabToVisible(i)
+	seg := segOf(s.tabOrder, i)
+	s.tabs.Select(seg)
+	s.scrollTabToVisible(seg)
 
 	for j, tv := range s.tabViews {
 		appkit.SetHidden(tv, j != i)
@@ -901,6 +891,24 @@ func (s *Shell) SelectTab(i int) {
 	}
 }
 
+// SelectedTab is the selected bottom tab's ID.
+func (s *Shell) SelectedTab() int {
+	if s.tabs == nil {
+		return TabResults
+	}
+
+	return tabAt(s.tabOrder, s.tabs.Selected())
+}
+
+// TabSegmentEnabled reports whether tab id's segment is enabled; false
+// when it has none (smoke checks).
+func (s *Shell) TabSegmentEnabled(id int) bool {
+	seg := segOf(s.tabOrder, id)
+
+	return seg >= 0 && s.tabs.Enabled(seg)
+}
+
+// scrollTabToVisible scrolls segment i of the tab bar into view.
 func (s *Shell) scrollTabToVisible(i int) {
 	if s.tabs == nil || s.tabs.View == objc.Nil {
 		return

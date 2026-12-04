@@ -156,7 +156,7 @@ const runAgainButton = "Run Again"
 // historyScopeNames returns the names VoiceOver reads for History's scope
 // segments (the tab is shown while it reads them).
 func historyScopeNames(s *ui.Shell) []string {
-	tab := s.Tabs().Selected()
+	tab := s.SelectedTab()
 	defer s.SelectTab(tab)
 
 	s.SelectTab(ui.TabHistory)

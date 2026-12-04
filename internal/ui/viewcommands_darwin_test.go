@@ -28,7 +28,7 @@ func TestViewTabCommands(t *testing.T) {
 
 		run("bqui.showChart")
 
-		if got := s.tabs.Selected(); got != TabChart {
+		if got := s.SelectedTab(); got != TabChart {
 			t.Errorf("showChart selected tab %d", got)
 		}
 
@@ -39,8 +39,8 @@ func TestViewTabCommands(t *testing.T) {
 		s.ToggleContent()
 		run("bqui.showResults")
 
-		if s.ContentCollapsed() || s.tabs.Selected() != TabResults {
-			t.Errorf("showResults: content collapsed %v, tab %d", s.ContentCollapsed(), s.tabs.Selected())
+		if s.ContentCollapsed() || s.SelectedTab() != TabResults {
+			t.Errorf("showResults: content collapsed %v, tab %d", s.ContentCollapsed(), s.SelectedTab())
 		}
 
 		for _, id := range []string{"bqui.inspectorSchema", "bqui.inspectorDetails", "bqui.inspectorPreview"} {

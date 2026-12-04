@@ -481,7 +481,7 @@ func (s *Shell) failText(text string) {
 func (s *Shell) problem(pr app.Problem) {
 	if s.Bar != nil {
 		text := pr.Summary()
-		if s.tabs != nil && s.tabs.Selected() != TabResults {
+		if s.tabs != nil && s.SelectedTab() != TabResults {
 			text += " (details in Results)"
 		}
 
