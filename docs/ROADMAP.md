@@ -1639,7 +1639,8 @@ Requested 2026-12-03: a Workbooks group for the tables the open query creates, w
 Requested 2026-12-03 ("format options for date and timestamp columns"); the formats below were chosen with the user the same day. Branch `worktree-format-dates`.
 
 - **Menu:** Format › gains two submenus for date and time columns. A submenu lists only the formats that change the column's text, so a DATE column has no Date, Seconds or ISO 8601, and a STRING column has neither submenu (decided 2026-12-03: "we should not even show timestamp options for date columns"). The numeric formats stay listed and disabled on other types, as before.
-- **Date & Time ›**, in four sections. Examples are for `2024-03-05 14:07:09.25`:
+  - **Changed later on 2026-12-03** ("We should only show options for the data type … Format > {either timestamp or numeric options}"): Format › lists only the formats that suit the column's type, with no disabled items. A numeric or BOOL column shows Default and its number formats. A date or time column shows Default, then the Date & Time sections below directly in Format › (the Date & Time › submenu is gone), then Time Zone › on TIMESTAMP. Format is disabled on a column no format suits (STRING, BYTES, JSON, GEOGRAPHY, ARRAY, STRUCT, …). `colstyle.Sections` gives the sections per type.
+- **Date & Time** formats, in four sections. Examples are for `2024-03-05 14:07:09.25`:
 
   | Format | DATE | DATETIME | TIMESTAMP (UTC) | TIME |
   |---|---|---|---|---|
@@ -1674,7 +1675,7 @@ Requested 2026-12-03 ("format options for date and timestamp columns"); the form
   - Smoke: `results-format-dates` (column-styles flow) checks created_at in Brazilian (Extended) and São Paulo, Copy Formatted Value, Mac Style, Relative and Reset Column. The check `restore-column-styles` saves Brazilian in America/Sao_Paulo and checks it after the relaunch.
 - **Open:**
   - Show an example from the column's first value next to each Date & Time item.
-  - Hide the numeric formats on date columns too, for the same reason as the dates.
+  - ~~Hide the numeric formats on date columns too, for the same reason as the dates.~~ Done 2026-12-03; see Menu above.
 - **Smoke runs (2026-12-03, on the Mini):** the full `make vm-smoke` passed 480 of 480 checks on `7c86ea3`, and `make vm-restore` passed 52 of 52.
 
 ### Job table buttons (2026-12-03)

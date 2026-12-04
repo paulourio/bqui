@@ -97,9 +97,10 @@ const (
 
 func colKey(i int) string { return colPrefix + strconv.Itoa(i) }
 
-// enabledFormats lists the enabled items of a column's Format menu
-// itself, submenus by their titles but not their items.
-func enabledFormats(p *ResultsPane, i int) []string {
+// menuFormats lists every item of a column's Format menu itself,
+// disabled ones in brackets and submenus by their titles but not their
+// items; nil when Format is disabled.
+func menuFormats(p *ResultsPane, i int) []string {
 	var out []string
 
 	inFormat := false
@@ -110,7 +111,7 @@ func enabledFormats(p *ResultsPane, i int) []string {
 			inFormat = true
 		case !strings.HasPrefix(line, "  "):
 			inFormat = false
-		case inFormat && line != "  —" && !strings.HasPrefix(line, "  [") && !strings.HasPrefix(line, "    "):
+		case inFormat && line != "  —" && !strings.HasPrefix(line, "    "):
 			out = append(out, strings.TrimPrefix(strings.TrimPrefix(line, "  "), "✓ "))
 		}
 	}
@@ -125,18 +126,28 @@ func TestResultsColumnStyles(t *testing.T) {
 		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
 		defer objc.Msg(win, "close")
 
-		// The menu offers what suits each column's type.
+		// The menu lists only what suits each column's type; a STRING
+		// column's Format is disabled.
 		numeric := []string{"Default", "Data Size", "Currency ($)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
+		dates := []string{
+			"Default", "Date", "Seconds", "Month", "Month (Name)", "ISO 8601", "Mac Style", "Mac Style (Date)",
+			"Brazilian", "Brazilian (Date)", "Brazilian (Extended)", "Brazilian (Extended, Date)", "Brazilian Month",
+			"Relative", "Time Zone",
+		}
 		for i, want := range map[int][]string{
-			colName:  {"Default"},
-			colAt:    {"Default", "Date & Time", "Time Zone"},
+			colName:  nil,
+			colAt:    dates,
 			colOK:    {"Default", "Yes/No"},
 			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)"),
 			colRatio: append(slices.Clone(numeric[:7]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)"),
 		} {
-			if got := enabledFormats(p, i); !slices.Equal(got, want) {
+			if got := menuFormats(p, i); !slices.Equal(got, want) {
 				t.Errorf("column %d formats %v, want %v", i, got, want)
 			}
+		}
+
+		if menu := p.HeaderMenuTitles(colName); !slices.Contains(menu, "[Format]") || p.RunHeaderMenuItem(colName, "Format", "Default") {
+			t.Errorf("STRING column's Format is not disabled: %q", menu)
 		}
 
 		if p.HeaderMenuTitles(-1) != nil || len(p.headerMenu(gutterID)) != 0 {
@@ -363,8 +374,8 @@ func checkDateFormats(t *testing.T, p *ResultsPane, fm colstyle.Formatter) strin
 		t.Errorf("local time %q, want %q", got, want)
 	}
 
-	if !p.RunHeaderMenuItem(colAt, "Format", "Date & Time", "Brazilian") {
-		t.Fatal("Date & Time › Brazilian not offered")
+	if !p.RunHeaderMenuItem(colAt, "Format", "Brazilian") {
+		t.Fatal("Format › Brazilian not offered")
 	}
 
 	want, _ = fm.Text(colstyle.Format{Kind: colstyle.FormatBrazilian, Zone: colstyle.ZoneLocal}, results.TypeTimestamp, at)
@@ -381,7 +392,7 @@ func checkDateFormats(t *testing.T, p *ResultsPane, fm colstyle.Formatter) strin
 	}
 
 	menu := strings.Join(p.HeaderMenuTitles(colAt), "\n")
-	for _, line := range []string{"    ✓ Brazilian", "    ✓ Local (Mac)", "    Relative"} {
+	for _, line := range []string{"  ✓ Brazilian", "    ✓ Local (Mac)", "  Relative"} {
 		if !strings.Contains(menu, line) {
 			t.Errorf("menu lacks %q:\n%s", line, menu)
 		}

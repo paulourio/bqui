@@ -52,8 +52,9 @@ type colStylesResult struct {
 	// Date* are the TIMESTAMP created_at: raw, Brazilian (Extended) in
 	// America/Sao_Paulo (cell, title tooltip, Copy Formatted Value), Mac
 	// Style, Relative and after Reset Column; DateMenu says its Format
-	// menu lists the Date & Time and Time Zone submenus, NameNoDates that
-	// the STRING customer.name lists neither.
+	// menu lists the date formats and Time Zone but no number format, and
+	// the numeric total's the reverse; NameNoDates that the STRING
+	// customer.name lists no date format.
 	DateRaw, DateExt, DateTip, DateCopy string
 	DateMac, DateRel, DateReset         string
 	DateMenu, DateItalic, NameNoDates   bool
@@ -161,8 +162,8 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 	})
 }
 
-// dateFlow shows the TIMESTAMP created_at in São Paulo, in the
-// Date & Time formats, then resets it.
+// dateFlow shows the TIMESTAMP created_at in São Paulo, in the date and
+// time formats, then resets it.
 func (r *colStylesResult) dateFlow(s *ui.Shell, name int) {
 	at := -1
 
@@ -173,13 +174,14 @@ func (r *colStylesResult) dateFlow(s *ui.Shell, name int) {
 		r.DateRaw = cell(p, at).Text
 
 		menu := p.HeaderMenuTitles(at)
-		r.DateMenu = slices.Contains(menu, "  Date & Time") && slices.Contains(menu, "  Time Zone") &&
-			slices.Contains(menu, "    Relative") && slices.Contains(menu, "    ✓ UTC") && !slices.Contains(menu, "    [Relative]")
-		names := p.HeaderMenuTitles(name)
-		r.NameNoDates = !slices.Contains(names, "  Date & Time") && !slices.Contains(names, "  Time Zone")
+		totals := p.HeaderMenuTitles(p.ColumnIndex("total"))
+		r.DateMenu = slices.Contains(menu, "  Relative") && slices.Contains(menu, "  Time Zone") && slices.Contains(menu, "    ✓ UTC") &&
+			!slices.ContainsFunc(menu, func(t string) bool { return strings.Contains(t, "Data Size") }) &&
+			slices.Contains(totals, "  Data Size") && !slices.ContainsFunc(totals, func(t string) bool { return strings.Contains(t, "Relative") })
+		r.NameNoDates = !slices.ContainsFunc(p.HeaderMenuTitles(name), func(t string) bool { return strings.Contains(t, "Relative") })
 
 		if !p.RunHeaderMenuItem(at, "Format", "Time Zone", "America/Sao_Paulo") ||
-			!p.RunHeaderMenuItem(at, "Format", "Date & Time", "Brazilian (Extended)") {
+			!p.RunHeaderMenuItem(at, "Format", "Brazilian (Extended)") {
 			return
 		}
 
@@ -191,9 +193,9 @@ func (r *colStylesResult) dateFlow(s *ui.Shell, name int) {
 
 	onMain(func() {
 		p := s.Results
-		p.RunHeaderMenuItem(at, "Format", "Date & Time", "Mac Style")
+		p.RunHeaderMenuItem(at, "Format", "Mac Style")
 		r.DateMac = cell(p, at).Text
-		p.RunHeaderMenuItem(at, "Format", "Date & Time", "Relative")
+		p.RunHeaderMenuItem(at, "Format", "Relative")
 		r.DateRel = cell(p, at).Text
 		p.RunHeaderMenuItem(at, "Reset Column")
 		r.DateReset = cell(p, at).Text
@@ -251,8 +253,8 @@ func colStylesChecks(rep *Report, r colStylesResult) {
 		r.CellRaw, r.Raw, r.CellFormatted, r.Currency, r.NameFormatted)
 	rep.check("results-align", r.AlignCell == appkit.AlignCenter && r.AlignTitle == r.WantTitle,
 		"cell align %d, title alignment %d (want %d)", r.AlignCell, r.AlignTitle, r.WantTitle)
-	rep.check("results-format-disabled", len(r.NameMenu) > 3 && slices.Contains(r.NameMenu, "  [Data Size]") &&
-		slices.Contains(r.NameMenu, "  ✓ Default"),
+	rep.check("results-format-disabled", len(r.NameMenu) > 3 && slices.Contains(r.NameMenu, "[Format]") &&
+		!slices.ContainsFunc(r.NameMenu, func(t string) bool { return strings.Contains(t, "Data Size") }),
 		"customer.name menu %q", r.NameMenu)
 	rep.check("results-style-saved", r.Saved == r.Currency && r.AfterReset == r.Raw,
 		"run again shows %q (want %q); after Reset Column %q", r.Saved, r.Currency, r.AfterReset)
