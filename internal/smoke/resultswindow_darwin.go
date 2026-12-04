@@ -197,7 +197,7 @@ func resultsWindowFlow(s *ui.Shell, dir string) resultsWindowResult {
 
 	defer func() { r.Left = closeResultsWindows(s) }()
 
-	spillsBefore := resultSpills()
+	spillsBefore := resultSpills(dir)
 
 	a := runQuery(s, copyQueryA)
 	if a == nil {
@@ -206,7 +206,7 @@ func resultsWindowFlow(s *ui.Shell, dir string) resultsWindowResult {
 
 	r.Ran = waitMain(loadTimeout, func() bool { snap := a.Snapshot(); return snap.More && !snap.LoadingMore })
 
-	for _, f := range resultSpills() {
+	for _, f := range resultSpills(dir) {
 		if !slices.Contains(spillsBefore, f) {
 			r.SpillA = f
 		}
@@ -217,7 +217,7 @@ func resultsWindowFlow(s *ui.Shell, dir string) resultsWindowResult {
 		return r
 	}
 
-	b := resultsWindowKeeps(s, a, w, &r)
+	b := resultsWindowKeeps(s, dir, a, w, &r)
 
 	resultsWindowDrawer(s, w, &r)
 	resultsWindowImage(s, dir, w, &r)
@@ -235,7 +235,7 @@ func resultsWindowFlow(s *ui.Shell, dir string) resultsWindowResult {
 
 	// Closing copy 1 frees A; B stays readable in copy 2.
 	r.Closed = closeResultsWindow(w)
-	r.SpillGone = waitMain(loadTimeout, func() bool { return r.SpillA != "" && !slices.Contains(resultSpills(), r.SpillA) })
+	r.SpillGone = waitMain(loadTimeout, func() bool { return r.SpillA != "" && !slices.Contains(resultSpills(dir), r.SpillA) })
 	_, err := a.Hold()
 	r.HoldRefused = errors.Is(err, app.ErrResultsClosed)
 
@@ -251,7 +251,7 @@ func resultsWindowFlow(s *ui.Shell, dir string) resultsWindowResult {
 		resultsWindowKeys(s, w2, c, b, &r)
 	}
 
-	r.Parked = resultsWindowParked(s)
+	r.Parked = resultsWindowParked(s, dir)
 	r.Unfinished = resultsWindowUnfinished(s)
 	r.Binding, r.BindingControl = resultsWindowMenuBinding(s, true), resultsWindowMenuBinding(s, false)
 
@@ -401,13 +401,13 @@ func pastedCopy(ran, image bool) string {
 // switches to another query (P parks), reopens the first (P comes back:
 // the copy only comes to the front), switches again and drops the parked
 // runs. The copy keeps P and loads more of it; closing the copy closes P.
-func resultsWindowParked(s *ui.Shell) resultsParkedResult {
+func resultsWindowParked(s *ui.Shell, dir string) resultsParkedResult {
 	var (
 		r            resultsParkedResult
 		pathA, pathB string
 	)
 
-	before := resultSpills()
+	before := resultSpills(dir)
 
 	onMain(func() {
 		s.NewWorkbook()
@@ -439,7 +439,7 @@ func resultsWindowParked(s *ui.Shell) resultsParkedResult {
 
 	spill := ""
 
-	for _, f := range resultSpills() {
+	for _, f := range resultSpills(dir) {
 		if !slices.Contains(before, f) {
 			spill = f
 		}
@@ -463,7 +463,7 @@ func resultsWindowParked(s *ui.Shell) resultsParkedResult {
 		s.DropParkedRuns()
 		r.OwnersDropped = p.Owners()
 		r.CopyKeeps = w != nil && w.Run() == p && w.Results().Current() == p
-		r.SpillKept = spill != "" && slices.Contains(resultSpills(), spill)
+		r.SpillKept = spill != "" && slices.Contains(resultSpills(dir), spill)
 
 		if rel, err := p.Hold(); err == nil {
 			r.Held = true
@@ -485,7 +485,7 @@ func resultsWindowParked(s *ui.Shell) resultsParkedResult {
 	onMain(func() { r.RowsAfter = gridRowsOf(p.Snapshot()) })
 
 	r.Closed = closeResultsWindow(w)
-	r.SpillGone = waitMain(loadTimeout, func() bool { return spill != "" && !slices.Contains(resultSpills(), spill) })
+	r.SpillGone = waitMain(loadTimeout, func() bool { return spill != "" && !slices.Contains(resultSpills(dir), spill) })
 	_, err := p.Hold()
 	r.ClosedRun = errors.Is(err, app.ErrResultsClosed)
 
@@ -739,14 +739,14 @@ func resultsWindowOpen(s *ui.Shell, a *app.Run, r *resultsWindowResult) *ui.Resu
 
 // resultsWindowKeeps runs B in the main window and checks the copy keeps
 // A and loads more of it.
-func resultsWindowKeeps(s *ui.Shell, a *app.Run, w *ui.ResultsWindow, r *resultsWindowResult) *app.Run {
+func resultsWindowKeeps(s *ui.Shell, dir string, a *app.Run, w *ui.ResultsWindow, r *resultsWindowResult) *app.Run {
 	b := runQuery(s, copyQueryB)
 
 	onMain(func() {
 		r.MainB = b != nil && s.Results.Current() == b && b.Snapshot().TotalRows == 20
 		r.CopyA = w.Run() == a && w.Results().Current() == a
 		r.CopyMore = a.Snapshot().More
-		r.SpillKept = r.SpillA != "" && slices.Contains(resultSpills(), r.SpillA)
+		r.SpillKept = r.SpillA != "" && slices.Contains(resultSpills(dir), r.SpillA)
 
 		if rel, err := a.Hold(); err == nil {
 			r.HeldA = true
