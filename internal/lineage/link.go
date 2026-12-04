@@ -88,6 +88,7 @@ type linker struct {
 	curFrame  int32 // the frame of the box being emitted
 	loopReads []LoopRead
 	loopSeen  map[[2]int32]bool
+	mergedIn  map[int32]int32 // merged version → the laned frame it merges
 }
 
 // link builds the graph of ins.
@@ -96,6 +97,7 @@ func link(ins []input) Graph {
 		ins: ins, cur: make(map[nameKey]int32), ordinals: make(map[boxKey]int), lastResult: -1,
 		firstDyn: place{in: -1}, firstBad: place{in: -1}, cutAt: place{in: -1},
 		frameOrd: make(map[frameKey]int), loopSeen: make(map[[2]int32]bool), curFrame: -1,
+		mergedIn: make(map[int32]int32),
 	}
 
 	var base int32
@@ -445,7 +447,7 @@ func (l *linker) finish() Graph {
 
 	g.Out, g.Adj = l.csr(renum, len(g.Nodes))
 	g.Frames = l.frames
-	l.assignFrames(&g)
+	l.assignFrames(&g, renum)
 	l.versions(&g)
 	g.LoopReads = l.loops(renum)
 

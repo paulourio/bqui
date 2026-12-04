@@ -58,6 +58,7 @@ nodes
 edges
   1 · CREATE TEMP t -> temp t
   temp t -> 3 · CREATE TEMP t
+  temp t -> temp t #2
   3 · CREATE TEMP t -> temp t #2
   temp t #2 -> 4 · SELECT
   4 · SELECT -> <Result>
@@ -147,7 +148,7 @@ nodes
   w @F6
   6 · WHEN (SELECT COUNT(*) FROM w) > 0 @F6
   7 · DELETE w @F6
-  w #2 {written} @F6
+  w #2 {written}
 edges
   a -> 2 · SELECT
   2 · SELECT -> <Result 2>
@@ -158,6 +159,7 @@ edges
   d -> 5 · SELECT
   5 · SELECT -> <Result>
   w -> 6 · WHEN (SELECT COUNT(*) FROM w) > 0
+  w -> w #2
   7 · DELETE w -> w #2
 notes
   dynamic 0, unparsed 0, cut none

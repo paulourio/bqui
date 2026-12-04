@@ -87,6 +87,20 @@ func (w *walker) condition(expr node, label string, seq int32) {
 	w.finish(&u, bs, shape{op: OpCondition, words: label}, "")
 }
 
+// setPaths records how many ways run through laned frame fr: one per
+// lane, plus one when no ELSE catches the case no branch takes.
+func (w *walker) setPaths(opened bool, fr int32, lanes int, hasElse bool) {
+	if !opened {
+		return
+	}
+
+	if !hasElse {
+		lanes++
+	}
+
+	w.f.frames[fr].paths = int16(min(lanes, 1<<15-1)) //nolint:gosec // G115: clamped
+}
+
 // isLabel reports a block or loop label (lbl: LOOP).
 func isLabel(n node) bool {
 	_, ok := n.(*googlesql.ASTLabel)
@@ -120,7 +134,7 @@ func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
 	seq := w.seq
 
 	w.framed(FrameIf, "IF", text, w.keyword(n, "IF"), func(opened bool, fr int32) {
-		branch, then := 0, true
+		branch, then, hasElse := 0, true, false
 
 		for _, c := range kids {
 			switch x := c.(type) {
@@ -128,6 +142,7 @@ func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
 				label, t, off := "IF", text, w.offset(c)
 				if !then {
 					label, t, off = "ELSE", "", w.keywordBefore(n, c, "ELSE")
+					hasElse = true
 				}
 
 				then = false
@@ -140,6 +155,8 @@ func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
 				})
 			}
 		}
+
+		w.setPaths(opened, fr, branch, hasElse)
 	})
 }
 
@@ -186,7 +203,7 @@ func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 	seq := w.seq
 
 	w.framed(FrameCase, "CASE", text, w.keyword(n, "CASE"), func(opened bool, fr int32) {
-		branch := 0
+		branch, hasElse := 0, false
 
 		for _, c := range kids {
 			switch x := c.(type) {
@@ -198,8 +215,11 @@ func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 			case *googlesql.ASTStatementList:
 				w.lane(opened, fr, branch, "ELSE", "", w.keywordBefore(n, c, "ELSE"), func() { w.stmts(x) })
 				branch++
+				hasElse = true
 			}
 		}
+
+		w.setPaths(opened, fr, branch, hasElse)
 	})
 }
 
@@ -347,5 +367,7 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 			})
 			branch++
 		})
+
+		w.setPaths(opened, fr, branch, true)
 	})
 }
