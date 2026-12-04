@@ -208,6 +208,10 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(results.MaxPreviewRows)),
 		convert: intRange(results.MinPreviewRows, results.MaxPreviewRows),
 	},
+	uiKey("ui.lineage.enabled", "Lineage",
+		"Show the Lineage tab and window, drawn from the query's SQL alone. "+
+			"Experimental: false removes them and parses nothing for them.",
+		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
 			"A label you set with either key keeps your value.",

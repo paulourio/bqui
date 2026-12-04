@@ -148,7 +148,7 @@ func (s *Shell) runFocus() objc.ID {
 // given it again even when it was there before. A hidden grid keeps the
 // focus and shows the rows when they come.
 func (s *Shell) focusAfterRun(kept objc.ID) {
-	if tab := s.tabs.Selected(); kept == objc.Nil || (tab != TabResults && tab != TabJSON && tab != TabChart) {
+	if tab := s.SelectedTab(); kept == objc.Nil || (tab != TabResults && tab != TabJSON && tab != TabChart) {
 		s.SelectTab(TabResults)
 	}
 

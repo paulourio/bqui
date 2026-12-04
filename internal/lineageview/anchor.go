@@ -1,0 +1,95 @@
+package lineageview
+
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/dag"
+)
+
+// Capture picks the anchor of a view showing visible of lay: the drawn
+// leaf or collapsed box nearest the visible area's top-left corner, else
+// the innermost expanded group in view, and its offset from that
+// corner. It returns the anchor's key, its
+// enclosing group's key (0 at the top level) and the offset; key 0 when
+// nothing is in view.
+func Capture(sc *Scene, lay *dag.Layout, visible dag.Rect) (key, up uint64, off dag.Point) {
+	best, bestD := int32(-1), math.Inf(1)
+
+	for _, i := range lay.NodesIn(visible, nil) {
+		r := lay.Rects[i]
+		dx, dy := max(r.X, visible.X)-visible.X, max(r.Y, visible.Y)-visible.Y
+
+		if d := dx*dx + dy*dy; d < bestD || d == bestD && i < best {
+			best, bestD = i, d
+		}
+	}
+
+	if best < 0 {
+		// No leaf in view (zoomed into a big box, or over a gap): the
+		// innermost group in view keeps its place instead.
+		for _, g := range lay.GroupsIn(visible, nil) {
+			if best < 0 || sc.Depth[g] > sc.Depth[best] || sc.Depth[g] == sc.Depth[best] && g > best {
+				best = g
+			}
+		}
+	}
+
+	if best < 0 {
+		return 0, 0, dag.Point{}
+	}
+
+	if p := sc.D.Parent(best); p >= 0 {
+		up = sc.Key(p)
+	}
+
+	r := lay.Rects[best]
+
+	return sc.Key(best), up, dag.Point{X: r.X - visible.X, Y: r.Y - visible.Y}
+}
+
+// Restore gives the scroll origin that puts v's anchor at its captured
+// offset in lay, clamped to the drawing for a visibleW × visibleH view
+// (in layout points). An anchor that is gone, or hidden in a collapsed
+// box, falls back to the visible element that stands for it, then to
+// its group, then to the origin.
+func Restore(sc *Scene, lay *dag.Layout, v *View, visibleW, visibleH float64) dag.Point {
+	i := shownElem(sc, lay, v.Anchor)
+	off := v.AnchorOff
+
+	if i < 0 {
+		i = shownElem(sc, lay, v.AnchorUp)
+		off = dag.Point{}
+	}
+
+	if i < 0 {
+		return dag.Point{}
+	}
+
+	r := lay.Rects[i]
+
+	return dag.Point{
+		X: clampScroll(r.X-off.X, lay.Width-visibleW),
+		Y: clampScroll(r.Y-off.Y, lay.Height-visibleH),
+	}
+}
+
+// shownElem is the drawn element with key, or the collapsed group that
+// hides it; -1 when there is none.
+func shownElem(sc *Scene, lay *dag.Layout, key uint64) int32 {
+	if key == 0 {
+		return -1
+	}
+
+	i := sc.Index(key)
+	for i >= 0 && !lay.Visible(i) {
+		i = sc.D.Parent(i)
+	}
+
+	return i
+}
+
+// clampScroll keeps a scroll coordinate within [0, hi] (0 when hi < 0:
+// the drawing is smaller than the view).
+func clampScroll(x, hi float64) float64 {
+	return max(0, min(x, max(0, hi)))
+}

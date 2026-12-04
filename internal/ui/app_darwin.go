@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/numfmt"
@@ -46,10 +47,16 @@ type App struct {
 	prefs     *prefsWindow
 	help      *helpWindow // the Help window, while open
 	keys      keyState
-	warned    map[string]bool        // configuration warnings already logged
-	fonts     appFonts               // the user file's font families, resolved
-	billing   atomic.Pointer[string] // readable from any goroutine
-	all       []string               // the user's projects (picker)
+	// lineageOn is [ui.lineage] enabled: the Lineage tab exists.
+	lineageOn bool
+	// lineageDir is the lineage direction every window uses, once a
+	// window restored or chose one (lineageDirSet).
+	lineageDir    dag.Dir
+	lineageDirSet bool
+	warned        map[string]bool        // configuration warnings already logged
+	fonts         appFonts               // the user file's font families, resolved
+	billing       atomic.Pointer[string] // readable from any goroutine
+	all           []string               // the user's projects (picker)
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
 	usage        *app.UsageTracker // daily & session slot-time usage across windows
@@ -122,7 +129,8 @@ func NewApp(opts Options) (*App, error) {
 	a.applyUIFontSize()   // before the first window: its views take the size
 	a.applyFontFamilies() // and its results take the family
 	a.loadThemes()
-	a.keys.keymap = app.DefaultKeymap()
+	a.lineageOn = a.readLineageOn()
+	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
 	a.gateMenuItems()
 	a.newAppCompose()
 
@@ -389,6 +397,7 @@ func (a *App) ApplyUserSettings() {
 		s.applyUserSettings()
 	}
 
+	a.applyLineage()
 	a.applyResultsSettings()
 }
 

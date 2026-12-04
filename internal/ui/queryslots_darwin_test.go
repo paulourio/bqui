@@ -157,7 +157,7 @@ func TestQuerySlotKeys(t *testing.T) {
 		}
 	})
 	expect("⌘J bound to slot 3", tree, "j", qs[2].Path, true)
-	onMain(t, func() { s.applyKeymap(app.DefaultKeymap()) })
+	onMain(t, func() { s.applyKeymap(app.DefaultKeymap(app.Tabs{Lineage: true})) })
 
 	// The slots follow the open query's workbook, not the tree selection:
 	// with a one-query workbook open and wb's row selected, ⌘2 opens
