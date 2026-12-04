@@ -26,15 +26,47 @@ type walker struct {
 	sk      *sink      // where reads go
 	litOff  int32      // the literal's offset in the outer text (lit > 0)
 	keep    func(unit) // receives each finished unit
+	kept    int        // units kept so far
+	pending []literal  // EXECUTE IMMEDIATE literals to parse after this parse
 }
 
-// parse builds the facts of one statement text.
+// literal is an EXECUTE IMMEDIATE string literal waiting for its parse:
+// the parser lock is not reentrant, so it runs after the outer parse.
+type literal struct {
+	placeholder int    // index in facts.units of the EXECUTE IMMEDIATE box
+	sql         string // the literal's value, escapes applied
+	frame       int32
+	fdepth      uint8
+	offset      int32 // the statement's offset: every literal unit sits there
+	seq         int32 // the EXECUTE IMMEDIATE's number, which its statements share
+}
+
+// parse builds the facts of one statement text, its EXECUTE IMMEDIATE
+// literals included.
 func parse(text string) *facts {
 	f := &facts{parses: 1}
 	w := &walker{sql: text, f: f, frame: -1}
 	w.keep = func(u unit) { f.units = append(f.units, u) }
 
-	err := sqlorder.ParseScript(text, func(stmts []node) {
+	if !w.run(text) {
+		return &facts{count: 1, failed: true, parses: 1}
+	}
+
+	f.count = max(w.seq, 1)
+	f.walked = w.visited
+	f.cut = w.stop
+
+	if f.cut == CutNone && len(w.pending) > 0 {
+		f.units = spliceLiterals(f, w.pending)
+	}
+
+	return f
+}
+
+// run parses sql and walks its top-level statements; false when it does
+// not parse.
+func (w *walker) run(sql string) bool {
+	err := sqlorder.ParseScript(sql, func(stmts []node) {
 		for _, st := range stmts {
 			if !w.visit() {
 				break
@@ -43,15 +75,62 @@ func parse(text string) *facts {
 			w.stmt(st)
 		}
 	})
-	if err != nil {
-		return &facts{count: 1, failed: true, parses: 1}
+
+	return err == nil
+}
+
+// spliceLiterals parses each pending literal and returns f's units with
+// each parsed literal's statements in place of its EXECUTE IMMEDIATE box.
+// A literal that does not parse leaves the box as a dynamic box. The
+// literal walks share f's frames and walk bounds.
+func spliceLiterals(f *facts, pending []literal) []unit {
+	repl := make(map[int][]unit, len(pending))
+
+	for _, lit := range pending {
+		var got []unit
+
+		lw := &walker{
+			sql: lit.sql, f: f, visited: f.walked, frame: lit.frame, fdepth: lit.fdepth,
+			lit: 1, litOff: lit.offset,
+		}
+		lw.keep = func(u unit) {
+			u.dynamic, u.seq = true, lit.seq
+			got = append(got, u)
+		}
+
+		f.parses++
+		ok := lw.run(lit.sql)
+		f.walked = lw.visited
+
+		if lw.stop != CutNone {
+			f.cut = lw.stop
+
+			return f.units
+		}
+
+		if !ok {
+			continue
+		}
+
+		if box := f.units[lit.placeholder]; len(box.reads) > 0 {
+			box.unknown = false // keep its USING reads in a plain box
+			got = append([]unit{box}, got...)
+		}
+
+		repl[lit.placeholder] = got
 	}
 
-	f.count = max(w.seq, 1)
-	f.walked = w.visited
-	f.cut = w.stop
+	out := make([]unit, 0, len(f.units))
 
-	return f
+	for i, u := range f.units {
+		if r, ok := repl[i]; ok {
+			out = append(out, r...)
+		} else {
+			out = append(out, u)
+		}
+	}
+
+	return out
 }
 
 // visit counts one syntax node; false once a walk bound is crossed.
@@ -274,8 +353,14 @@ func (w *walker) simple(n node) {
 	case *googlesql.ASTCallStatement:
 		u.unknown = true
 	case *googlesql.ASTExecuteImmediateStatement:
-		w.execute(s, &u, sc)
+		sql, ok := w.execute(s, &u, sc)
 		w.finish(&u, bs, sh, "")
+
+		if ok {
+			w.pending = append(w.pending, literal{
+				placeholder: w.kept - 1, sql: sql, frame: w.frame, fdepth: w.fdepth, offset: u.offset, seq: u.seq,
+			})
+		}
 
 		return
 	}
@@ -392,6 +477,7 @@ func (w *walker) finish(u *unit, bs *sink, sh shape, tail string) {
 
 	if u.draws() {
 		w.keep(*u)
+		w.kept++
 	}
 }
 

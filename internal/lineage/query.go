@@ -535,10 +535,34 @@ func upper(b byte) byte {
 	return b
 }
 
-// execute walks EXECUTE IMMEDIATE: a dynamic box, its other arguments
-// pruned into it.
-func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc *scope) {
+// execute walks EXECUTE IMMEDIATE into a dynamic box, its other
+// arguments pruned into it. When its SQL is a string literal and the
+// walk is not inside a literal already, it returns the literal's value
+// and true: the caller parses it once this parse ends.
+func (w *walker) execute(n *googlesql.ASTExecuteImmediateStatement, u *unit, sc *scope) (string, bool) {
 	u.unknown = true
 
-	w.each(n, func(c node) { w.qnode(c, sc) })
+	var (
+		sql   string
+		ok    bool
+		first = true
+	)
+
+	w.each(n, func(c node) {
+		if first {
+			first = false
+
+			if s, isStr := c.(*googlesql.ASTStringLiteral); isStr && w.lit < MaxDynamicDepth {
+				if v, err := s.StringValue(); err == nil {
+					sql, ok = v, true
+
+					return
+				}
+			}
+		}
+
+		w.qnode(c, sc)
+	})
+
+	return sql, ok
 }
