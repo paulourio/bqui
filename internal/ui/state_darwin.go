@@ -85,6 +85,7 @@ func (s *Shell) restoreLayout() {
 	}
 
 	s.lineage.dir = s.lineageDirFor(l.LineageLayout)
+	s.lineage.names = s.lineageNamesFor(l.LineageNames)
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
 	if l.BottomTab == "" {

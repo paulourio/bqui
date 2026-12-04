@@ -43,6 +43,7 @@ type LineagePane struct {
 
 	scene *lineageview.Scene
 	lay   *dag.Layout
+	names lineageview.Names // the table name detail lay was made for
 	shown lineageview.Shown
 
 	paint    lineageview.Paint
@@ -123,20 +124,20 @@ const (
 
 // show puts a new scene and its layout on the canvas, keeping the view's
 // anchor at its offset and its magnification.
-func (p *LineagePane) show(sc *lineageview.Scene, lay *dag.Layout, v *lineageview.View) {
+func (p *LineagePane) show(sc *lineageview.Scene, lay *dag.Layout, nm lineageview.Names, v *lineageview.View) {
 	p.capture(v)
 	p.scene, p.lay = sc, nil // captured: setLayout must not capture again with the old layout
-	p.setLayout(lay, v)
+	p.setLayout(lay, nm, v)
 }
 
-// setLayout lays the canvas out for lay (same scene), keeping the
-// anchor where it was on screen.
-func (p *LineagePane) setLayout(lay *dag.Layout, v *lineageview.View) {
+// setLayout lays the canvas out for lay (same scene), made with table
+// names in detail nm, keeping the anchor where it was on screen.
+func (p *LineagePane) setLayout(lay *dag.Layout, nm lineageview.Names, v *lineageview.View) {
 	if p.lay != nil && p.scene != nil {
 		p.capture(v)
 	}
 
-	p.lay = lay
+	p.lay, p.names = lay, nm
 	appkit.SetFrameSize(p.Canvas, lay.Width, lay.Height)
 
 	if v.Mag > 0 && objc.Send[float64](p.Scroll, "magnification") != v.Mag {
@@ -348,6 +349,9 @@ func (p *LineagePane) Scene() *lineageview.Scene { return p.scene }
 
 // Layout is the canvas's layout, nil for none (smoke checks).
 func (p *LineagePane) Layout() *dag.Layout { return p.lay }
+
+// Names is the table name detail the canvas draws (smoke checks).
+func (p *LineagePane) Names() lineageview.Names { return p.names }
 
 // retains reports whether the pane still holds a scene, a layout or a
 // buffer built from them.

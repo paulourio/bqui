@@ -155,7 +155,7 @@ func TestInputSizes(t *testing.T) {
 	long := scene(t, "SELECT id FROM a."+strings.Repeat("b", 60)+";")
 
 	size := func(sc *Scene, scale float64, title string) dag.Size {
-		in := Input(sc, nil, dag.LeftToRight, FixedMetrics(scale))
+		in := Input(sc, nil, dag.LeftToRight, NameFull, FixedMetrics(scale))
 
 		return in.Sizes[find(t, sc, title)]
 	}
@@ -169,7 +169,7 @@ func TestInputSizes(t *testing.T) {
 		t.Errorf("at 2× %v, at 1× %v", d, s2)
 	}
 
-	in := Input(scene(t, controlFlow...), nil, dag.TopToBottom, FixedMetrics(1))
+	in := Input(scene(t, controlFlow...), nil, dag.TopToBottom, NameFull, FixedMetrics(1))
 	if in.Dir != dag.TopToBottom || in.Spacing.LayerGap <= 0 {
 		t.Errorf("input %v %v", in.Dir, in.Spacing)
 	}
@@ -189,7 +189,7 @@ func TestInputLanes(t *testing.T) {
 			lanes++
 
 			if lay.Layer[i] != 0 {
-				t.Errorf("lane %q in layer %d", sc.Title(i), lay.Layer[i])
+				t.Errorf("lane %q in layer %d", sc.Title(i, NameFull), lay.Layer[i])
 			}
 		}
 	}
@@ -371,7 +371,7 @@ func TestAnchorWithoutLeaves(t *testing.T) {
 func layout(t *testing.T, sc *Scene, v *View, dir dag.Dir, m Metrics) dag.Layout {
 	t.Helper()
 
-	lay, err := sc.D.Layout(Input(sc, v, dir, m), nil)
+	lay, err := sc.D.Layout(Input(sc, v, dir, NameFull, m), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

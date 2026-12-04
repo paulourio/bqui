@@ -43,6 +43,10 @@ type UIState struct {
 	// LineageLayout is the lineage graph's direction, "left-to-right"
 	// or "top-to-bottom" (lineageview.DirName); empty is top to bottom.
 	LineageLayout string `json:"lineageLayout,omitempty"`
+	// LineageNames is how much of a table's path the lineage graph
+	// shows: "name", "dataset" or "full" (lineageview.NamesKey);
+	// empty is the name alone.
+	LineageNames string `json:"lineageNames,omitempty"`
 }
 
 // ObjectKey names a BigQuery object by kind and path.
