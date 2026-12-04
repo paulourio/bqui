@@ -14,8 +14,8 @@ type composeSegment struct {
 	items []compose.MenuItem // the menu's entries, by tag-1
 }
 
-// newComposeSegment builds the pull-down and puts it first among the
-// status bar's trailing segments.
+// newComposeSegment builds the pull-down and puts it right before the
+// billing project pull-down.
 func (s *Shell) newComposeSegment() {
 	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
 	objc.Msg(p, "setBordered:", false)
@@ -28,7 +28,7 @@ func (s *Shell) newComposeSegment() {
 	objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
 
 	s.composeBar = &composeSegment{popup: p}
-	s.Bar.InsertSegment(p, 0)
+	s.Bar.insertNextTo(p, s.Bar.billing, false)
 	s.refreshComposeSegment()
 }
 
