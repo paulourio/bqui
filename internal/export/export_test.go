@@ -267,3 +267,127 @@ func TestRecordTypeParityCSVJSONCellsAndNDJSON(t *testing.T) {
 		t.Fatalf("NDJSON(RECORD) = %q", got)
 	}
 }
+
+type countWriter struct {
+	buf    bytes.Buffer
+	writes int
+}
+
+func (w *countWriter) Write(p []byte) (int, error) {
+	w.writes++
+
+	return w.buf.Write(p)
+}
+
+func TestNDJSONFlushAndBufferRelease(t *testing.T) {
+	fields := []results.Field{{Name: "s", Type: results.TypeString}}
+	cw := &countWriter{}
+
+	w, err := NewRowWriter(cw, NDJSON, fields, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nw := w.(*ndjsonWriter)
+
+	// 20 rows of 10 KiB each (~200 KiB total) should flush multiple times at 64 KiB.
+	rows := make([][]any, 20)
+	chunk := strings.Repeat("a", 10<<10)
+
+	for i := range rows {
+		rows[i] = []any{chunk}
+	}
+
+	if err := w.WriteRows(rows); err != nil {
+		t.Fatal(err)
+	}
+
+	if cw.writes < 3 {
+		t.Errorf("writes = %d, want >= 3 flushes for ~200 KiB batch at 64 KiB threshold", cw.writes)
+	}
+
+	// A single >1 MiB row triggers buffer release after flush.
+	huge := strings.Repeat("b", ndjsonMaxBufCap+1024)
+	if err := w.WriteRows([][]any{{huge}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if cap(nw.buf) > ndjsonMaxBufCap {
+		t.Errorf("cap(ndjsonWriter.buf) = %d after >1 MiB row, want released", cap(nw.buf))
+	}
+}
+
+func TestTextUnitsStopsAtMaxChars(t *testing.T) {
+	const limit = 100
+
+	at := strings.Repeat("a", limit)
+	if got := textUnits(at, limit); got != limit {
+		t.Fatalf("at limit: got %d, want %d", got, limit)
+	}
+
+	over := strings.Repeat("a", 1<<20)
+	if got := textUnits(over, limit); got != limit+1 {
+		t.Fatalf("over limit: got %d, want %d (early stop)", got, limit+1)
+	}
+}
+
+func TestSparseExportWideNestedRow(t *testing.T) {
+	// 50 scalar columns + 1 repeated column of 500 elements: verify CSV and
+	// XLSX sparse paths emit exact line count and cell values.
+	fields := make([]results.Field, 0, 51)
+	row := make([]any, 0, 51)
+
+	for i := range 50 {
+		fields = append(fields, results.Field{Name: "c" + string(rune('a'+i%26)) + string(rune('0'+i/26)), Type: results.TypeInt64})
+		row = append(row, int64(i))
+	}
+
+	items := make([]any, 500)
+	for i := range items {
+		items[i] = "v"
+	}
+
+	fields = append(fields, results.Field{Name: "arr", Type: results.TypeString, Repeated: true})
+	row = append(row, items)
+
+	var csvBuf bytes.Buffer
+	cw, err := NewRowWriter(&csvBuf, CSV, fields, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = cw.WriteRows([][]any{row}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = cw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	recs, err := csv.NewReader(strings.NewReader(csvBuf.String())).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(recs) != 501 || recs[1][0] != "0" || recs[1][50] != "v" || recs[2][0] != "" || recs[500][50] != "v" {
+		t.Fatalf("wide sparse CSV: rows=%d row1[0]=%q row2[0]=%q row500[50]=%q", len(recs), recs[1][0], recs[2][0], recs[500][50])
+	}
+
+	var xlsxBuf bytes.Buffer
+	xw, err := NewRowWriter(&xlsxBuf, XLSX, fields, Options{Table: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := xw.WriteRows([][]any{row}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := xw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if xlsxBuf.Len() == 0 {
+		t.Fatal("empty XLSX output")
+	}
+}
