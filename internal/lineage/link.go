@@ -1,7 +1,6 @@
 package lineage
 
 import (
-	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -363,30 +362,26 @@ func (l *linker) compact() (keep int, renum []int32) {
 // csr rewrites the edges through merges and renumbering, sorts and
 // dedupes them, and builds the CSR arrays.
 func (l *linker) csr(renum []int32, n int) (out, adj []int32) {
-	pairs := make([][2]int32, 0, len(l.edges))
+	// Each edge is one integer, its source in the high half, so that a
+	// plain integer sort orders the edges by source, then destination.
+	pairs := make([]uint64, 0, len(l.edges))
 
 	for _, e := range l.edges {
 		s, d := renum[l.resolve(e[0])], renum[l.resolve(e[1])]
 		if s != d {
-			pairs = append(pairs, [2]int32{s, d})
+			pairs = append(pairs, uint64(s)<<32|uint64(d)) //nolint:gosec // G115: surviving nodes renumber to 0…n-1
 		}
 	}
 
-	slices.SortFunc(pairs, func(a, b [2]int32) int {
-		if c := cmp.Compare(a[0], b[0]); c != 0 {
-			return c
-		}
-
-		return cmp.Compare(a[1], b[1])
-	})
+	slices.Sort(pairs)
 	pairs = slices.Compact(pairs)
 
 	out = make([]int32, n+1)
 	adj = make([]int32, len(pairs))
 
 	for i, p := range pairs {
-		out[p[0]+1]++
-		adj[i] = p[1]
+		out[p>>32+1]++
+		adj[i] = int32(p & 0xFFFFFFFF) //nolint:gosec // G115: a node index below n
 	}
 
 	for i := range n {
