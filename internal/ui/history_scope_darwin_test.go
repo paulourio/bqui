@@ -146,8 +146,8 @@ func TestRestoreLegacyRunsTab(t *testing.T) {
 			t.Fatal(serr)
 		}
 
-		if s.Tabs().Selected() != TabHistory || s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) {
-			t.Errorf("restored tab %d, scope %d, runs hidden %v", s.Tabs().Selected(), s.History.Scope(), hidden(s.Runs.View))
+		if s.SelectedTab() != TabHistory || s.History.Scope() != HistoryScopeRuns || hidden(s.Runs.View) {
+			t.Errorf("restored tab %d, scope %d, runs hidden %v", s.SelectedTab(), s.History.Scope(), hidden(s.Runs.View))
 		}
 	})
 }

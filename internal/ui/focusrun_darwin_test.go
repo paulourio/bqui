@@ -64,7 +64,7 @@ func TestFocusAfterRun(t *testing.T) {
 			s.RunSQL("SELECT order_id FROM orders LIMIT 100")
 			run = s.Results.Current()
 
-			if got := s.tabs.Selected(); got != c.wantTab {
+			if got := s.SelectedTab(); got != c.wantTab {
 				t.Errorf("%s: tab %d after Run, want %d", c.name, got, c.wantTab)
 			}
 

@@ -1020,7 +1020,7 @@ func workspaceFlow(s *ui.Shell) workspaceResult {
 
 	onMain(func() {
 		s.ShowHistory()
-		r.HistoryTab = s.Tabs().Selected()
+		r.HistoryTab = s.SelectedTab()
 		r.HistoryScopes = s.History.ScopeLabels()
 		r.HistoryColumns = s.History.Table.ColumnIDs()
 		s.History.SetScope(ui.HistoryScopeRuns)

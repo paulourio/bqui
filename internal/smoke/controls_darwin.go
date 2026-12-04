@@ -77,7 +77,7 @@ type controlsResult struct {
 
 // jobTabsEnabled reads the job tabs' enabled state (main thread).
 func jobTabsEnabled(s *ui.Shell) []bool {
-	return []bool{s.Tabs().Enabled(ui.TabPlan), s.Tabs().Enabled(ui.TabGraph), s.Tabs().Enabled(ui.TabJob)}
+	return []bool{s.TabSegmentEnabled(ui.TabPlan), s.TabSegmentEnabled(ui.TabGraph), s.TabSegmentEnabled(ui.TabJob)}
 }
 
 func all(v []bool, want bool) bool {
@@ -148,21 +148,21 @@ func controlsFlow(s *ui.Shell, r *controlsResult) {
 	})
 	onMain(func() {
 		r.JoblessTabs = jobTabsEnabled(s)
-		r.JoblessSelected = s.Tabs().Selected()
+		r.JoblessSelected = s.SelectedTab()
 	})
 	// A finished job without a query plan (a cache hit; the fake backend's
 	// seeded history jobs have none) keeps Job information only.
 	waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 10") })
 	onMain(func() {
 		s.SelectTab(ui.TabGraph)
-		r.GraphBefore = s.Tabs().Selected() == ui.TabGraph
+		r.GraphBefore = s.SelectedTab() == ui.TabGraph
 	})
 	waitRun(s, func() {
 		s.ShowRun(s.Runner.OpenJob(bq.JobRef{Project: app.FakeProject, JobID: "job_seed_001", Location: "US"}))
 	})
 	onMain(func() {
 		r.PlanlessTabs = jobTabsEnabled(s)
-		r.PlanlessSelected = s.Tabs().Selected()
+		r.PlanlessSelected = s.SelectedTab()
 	})
 	// Later checks and screenshots expect a job in the job tabs.
 	waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 10") })

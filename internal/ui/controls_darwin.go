@@ -47,10 +47,12 @@ func (s *Shell) syncControls() {
 
 	if tabsChanged && s.tabs != nil {
 		for _, i := range []int{TabPlan, TabGraph, TabJob} {
-			s.tabs.SetEnabled(i, s.tabEnabled(i))
+			if seg := segOf(s.tabOrder, i); seg >= 0 {
+				s.tabs.SetEnabled(seg, s.tabEnabled(i))
+			}
 		}
 
-		if !s.tabEnabled(s.tabs.Selected()) {
+		if !s.tabEnabled(s.SelectedTab()) {
 			s.SelectTab(TabResults)
 		}
 	}
