@@ -46,6 +46,7 @@ type lineageResult struct {
 	// and where it should have.
 	DailyGoTo, DailyWant [2]int
 	ElseGoTo, ElseWant   [2]int
+	Switch               lineageSwitchResult
 	Err                  string
 }
 
@@ -80,7 +81,7 @@ func sceneElem(sc *lineageview.Scene, title string) int32 {
 
 // lineageFlow opens lineageScript, shows the Lineage tab and expands the
 // box with CTEs. It ends on the query that was open, on Results.
-func lineageFlow(s *ui.Shell, _ string) lineageResult {
+func lineageFlow(s *ui.Shell, dir string) lineageResult {
 	var r lineageResult
 
 	orig, ok := s.Workspace.CurrentQuery()
@@ -118,6 +119,8 @@ func lineageFlow(s *ui.Shell, _ string) lineageResult {
 	onMain(func() { lineageRead(s, &r) })
 	lineageExpand(s, &r)
 	onMain(func() { lineageClicks(s, &r) })
+	lineageStale(s, &r.Switch)
+	lineageSwitch(s, dir, &r.Switch)
 
 	return r
 }
@@ -234,4 +237,5 @@ func lineageChecks(rep *Report, r lineageResult) {
 		"after a click on the ▸ of %s, shown %s", lineageBox, strings.Join(r.Expanded, ", "))
 	rep.check("lineage-click", r.DailyGoTo == r.DailyWant && r.ElseGoTo == r.ElseWant && r.DailyWant[0] > 0,
 		"daily went to %v (want %v), the ELSE lane to %v (want %v)", r.DailyGoTo, r.DailyWant, r.ElseGoTo, r.ElseWant)
+	lineageSwitchChecks(rep, r.Switch)
 }

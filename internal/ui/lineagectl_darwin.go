@@ -53,6 +53,24 @@ func newLineageCtl(s *Shell) *lineageCtl {
 	return c
 }
 
+// setEnabled follows the switch. Off, it drops the request, the
+// builder's memo, the layout cache, the scenes, the stale timer and the
+// view states; nothing is parsed for lineage until it is on again. On,
+// nothing builds until the tab shows (sync).
+func (c *lineageCtl) setEnabled(on bool) {
+	if on {
+		c.sync()
+
+		return
+	}
+
+	c.tab.capture(c.tabViews.Get(c.doc))
+	c.visible = false
+	c.pipe.Disable()
+	c.drop()
+	c.tabViews.Clear()
+}
+
 // on reports whether [ui.lineage] enabled is on.
 func (c *lineageCtl) on() bool { return c.s.App != nil && c.s.lineageOn }
 
