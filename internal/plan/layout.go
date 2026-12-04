@@ -37,10 +37,14 @@ type Layout struct {
 	Layers        [][]int64
 	// NodeW and NodeH are every node's size at the layout's scale.
 	NodeW, NodeH float64
-	// Dropped counts the stages and stage inputs left out past
-	// dag.MaxNodes and dag.MaxEdges; zero for every plan BigQuery has
-	// returned so far. Stages left out have no entry in Nodes.
+	// Dropped counts the stages left out past dag.MaxNodes, the last ones
+	// listed; zero for every plan BigQuery has returned so far. They have
+	// no entry in Nodes, so the view can say "Showing len(Nodes) of
+	// len(Nodes)+Dropped stages".
 	Dropped int
+	// DroppedInputs counts the stage inputs left out: those that read a
+	// stage left out, and those past dag.MaxEdges.
+	DroppedInputs int
 }
 
 // Layout is LayoutAt(1).
@@ -110,7 +114,7 @@ func (p *Plan) graph() (*dag.Graph, error) {
 func (p *Plan) fill(l *Layout, d dag.Layout) {
 	l.Width, l.Height = d.Width, d.Height
 	drop := d.Stats.Dropped
-	l.Dropped = drop.Nodes + drop.Cut + drop.Edges
+	l.Dropped, l.DroppedInputs = drop.Nodes, drop.Cut+drop.Edges
 
 	// Every node is shown (nothing is collapsed), and each layer's orders
 	// run from 0 without gaps.
