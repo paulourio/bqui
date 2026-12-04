@@ -120,7 +120,7 @@ func Build(r Request) (Prompt, error) {
 		}
 	}
 
-	p.Scopes = p.Scopes.with(ScopeAnswer)
+	p.Scopes = p.Scopes.with(ScopeAnswer).with(ScopeQuestions)
 	if p.selection.Empty() {
 		p.Scopes = p.Scopes.with(ScopeInsert)
 	} else {
@@ -399,7 +399,7 @@ func (p Prompt) Refine(instruction string) (string, error) {
 func (p Prompt) RetryParse(parseErr string) string {
 	return fmt.Sprintf("Your answer does not parse: %s\nFix it. If the change needs text outside the scope "+
 		"you used, answer with a wider tag.\nAllowed tags: <%s>.\n",
-		cutRunes(parseErr, MaxSummaryRunes), strings.Join(p.Scopes.Tags(), ">, <"))
+		cutRunes(parseErr, MaxSummaryRunes), strings.Join((p.Scopes&^(1<<ScopeQuestions)).Tags(), ">, <"))
 }
 
 func clamp(v, hi int) int { return min(max(v, 0), hi) }

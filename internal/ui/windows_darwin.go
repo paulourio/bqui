@@ -203,6 +203,8 @@ func (s *Shell) Close() {
 
 	s.closed = true
 
+	s.closeComposeWindow()
+
 	if s.exportCancel != nil {
 		s.exportCancel()
 		s.exportCancel = nil

@@ -100,7 +100,7 @@ type composeResult struct {
 // composeScript is the fake agent's turns, in the order the flow sends.
 var composeScript = fakeacp.Script{
 	SessionCaps: []string{"delete"},
-	Turns: []fakeacp.Turn{
+	Turns: append([]fakeacp.Turn{
 		{ChunkDelayMS: 50, Chunks: []string{
 			"<summary>Kept orders above 10.</summary>\n<replace_statement>\n",
 			"SELECT order_id FROM orders WHERE order_id > 10\n", "</replace_statement>",
@@ -114,7 +114,7 @@ var composeScript = fakeacp.Script{
 		{DelayMS: 2000, Error: &fakeacp.RPCError{Code: -32603, Message: "Quota exceeded for today"}},
 		// For Compose in New Query… on a table.
 		{Chunks: []string{composeTableTurn}},
-	},
+	}, composeAskTurns...),
 }
 
 // composeSetup writes the fake agent's script and a user file whose
@@ -278,6 +278,7 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 	composeStatusFlow(s, d)
 	composeModelFlow(s, d, user)
 	composeTableFlow(s, d, user)
+	composeAskFlow(s, d)
 	composeSettingsFlow(s, d, user) // needs the agent the steps above left warm
 	composeRetryFlow(s, d, user)
 	composeFailuresFlow(s, d, user)

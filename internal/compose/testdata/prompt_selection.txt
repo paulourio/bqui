@@ -7,7 +7,7 @@ GROUP BY user_id⟦/STMT⟧;
 
 </query>
 
-Allowed tags: <replace_selection>, <replace_statement>, <replace_document>, <answer>.
+Allowed tags: <replace_selection>, <replace_statement>, <replace_document>, <answer>, <questions>.
 
 <instruction>
 count distinct sessions instead
