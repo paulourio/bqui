@@ -144,6 +144,69 @@ func TestPipelineDisableDuringBuild(t *testing.T) {
 	}
 }
 
+// Disable after the build, while the scene or the layouts run, leaves no
+// cache: a warm memo makes the build short, so the Disable lands there.
+func TestPipelineDisableAfterBuild(t *testing.T) {
+	stmts := docStmts(genScript(40)...)
+
+	for trial, delay := range []time.Duration{0, 50 * time.Microsecond, 100 * time.Microsecond, 200 * time.Microsecond, 400 * time.Microsecond, 800 * time.Microsecond, 1600 * time.Microsecond, 3200 * time.Microsecond} {
+		for range 8 {
+			p := NewPipeline()
+			p.SetRequest(&Request{Gen: 1, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}, Win: &View{Mag: 1}})
+
+			if p.Run(context.Background(), stmts) == nil { // warm the memo
+				t.Fatal("no warm result")
+			}
+
+			p.Drop()
+
+			done := make(chan *Result)
+
+			go func() { done <- p.Run(context.Background(), stmts) }()
+
+			time.Sleep(delay)
+			p.Disable()
+			<-done
+
+			if st := p.CacheStats(); st.Entries > 0 {
+				t.Fatalf("delay %d (%v): Disable left a cache of %d orderings", trial, delay, st.Entries)
+			}
+		}
+	}
+}
+
+// Drop does not wait for a layout holding the cache.
+func TestPipelineDropDoesNotWait(t *testing.T) {
+	p := NewPipeline()
+	p.SetRequest(&Request{Gen: 1, Metrics: FixedMetrics(1)})
+
+	sc := scene(t, twoStatements...)
+	if _, err := p.Relayout(sc, &View{Mag: 1}, dag.LeftToRight, FixedMetrics(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	box := p.cache.Load()
+	box.mu.Lock() // a layout in progress
+	defer box.mu.Unlock()
+
+	done := make(chan struct{})
+
+	go func() { p.Drop(); close(done) }()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drop waited for the running layout")
+	}
+
+	// With no request, a layout keeps no cache.
+	p.SetRequest(nil)
+
+	if _, err := p.Relayout(sc, &View{Mag: 1}, dag.LeftToRight, FixedMetrics(1)); err != nil || p.cache.Load() != nil {
+		t.Errorf("a layout without a request made a cache (%v)", err)
+	}
+}
+
 func TestWorkerSingleFlight(t *testing.T) {
 	var (
 		mu      sync.Mutex

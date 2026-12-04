@@ -53,9 +53,14 @@ type Pipeline struct {
 	runs  atomic.Int64  // builds started
 	parse atomic.Int64  // statements parsed, summed over builds
 
-	mu    sync.Mutex // guards cache
-	cache *dag.Cache
+	cache atomic.Pointer[cacheBox]
 	now   func() time.Time
+}
+
+// cacheBox is one layout cache and the lock its layouts hold.
+type cacheBox struct {
+	mu sync.Mutex
+	c  *dag.Cache
 }
 
 // NewPipeline makes an idle pipeline.
@@ -147,26 +152,52 @@ func NeedsRelayout(res *Result, cur *Request) bool {
 }
 
 // Relayout lays sc out for view v, through the shared ordering cache.
-// Any goroutine.
+// Any goroutine. While nothing is visible (no request) it lays out
+// without a cache, so a layout that outlives Drop or Disable never
+// leaves one behind.
 func (p *Pipeline) Relayout(sc *Scene, v *View, dir dag.Dir, m Metrics) (dag.Layout, error) {
 	in := Input(sc, v, dir, m)
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.cache == nil {
-		p.cache = dag.NewCache()
+	box := p.cacheBox()
+	if box == nil {
+		return sc.D.Layout(in, nil)
 	}
 
-	return sc.D.Layout(in, p.cache)
+	box.mu.Lock()
+	defer box.mu.Unlock()
+
+	return sc.D.Layout(in, box.c)
 }
 
-// Drop forgets the layout cache (nothing visible; the memo stays).
-func (p *Pipeline) Drop() {
-	p.mu.Lock()
-	p.cache = nil
-	p.mu.Unlock()
+// cacheBox is the cache to lay out with, made on first use; nil while
+// there is no request.
+func (p *Pipeline) cacheBox() *cacheBox {
+	if box := p.cache.Load(); box != nil {
+		return box
+	}
+
+	if p.req.Load() == nil {
+		return nil
+	}
+
+	box := &cacheBox{c: dag.NewCache()}
+	if !p.cache.CompareAndSwap(nil, box) {
+		return p.cache.Load()
+	}
+
+	// Disable or Drop may have cleared the request after the check
+	// above: then nothing may keep the new cache. They clear the request
+	// before the cache, so one of the two sees the other.
+	if p.req.Load() == nil {
+		p.cache.CompareAndSwap(box, nil)
+	}
+
+	return box
 }
+
+// Drop forgets the layout cache (nothing visible; the memo stays). It
+// never waits: a layout running on the old cache finishes with it.
+func (p *Pipeline) Drop() { p.cache.Store(nil) }
 
 // Disable forgets everything (lineage switched off): the request, the
 // builder's memo and the cache. A Run in flight returns nil. It never
@@ -187,12 +218,13 @@ func (p *Pipeline) Parsed() int64 { return p.parse.Load() }
 
 // CacheStats reports the layout cache, zero when there is none.
 func (p *Pipeline) CacheStats() dag.CacheStats {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.cache == nil {
+	box := p.cache.Load()
+	if box == nil {
 		return dag.CacheStats{}
 	}
 
-	return p.cache.Stats()
+	box.mu.Lock()
+	defer box.mu.Unlock()
+
+	return box.c.Stats()
 }
