@@ -27,7 +27,7 @@ func TestE2EVMSmokeAndLayoutValidation(t *testing.T) {
 		}
 
 		if smokeDir == "" {
-			smokeDir = filepath.Join(root, "dist", "smoke-vm")
+			smokeDir = newestSmokeDir(t, root)
 		}
 	}
 
@@ -99,6 +99,31 @@ func TestE2EVMSmokeAndLayoutValidation(t *testing.T) {
 			t.Fatalf("smoke.log validation failed: %v", err)
 		}
 	}
+}
+
+// newestSmokeDir is the per-slot smoke folder (dist/smoke-vm-<slot>)
+// whose report was written last: make vm-smoke runs on whichever slot
+// is free.
+func newestSmokeDir(t *testing.T, root string) string {
+	t.Helper()
+
+	reports, err := filepath.Glob(filepath.Join(root, "dist", "smoke-vm-*", "report.json"))
+	if err != nil || len(reports) == 0 {
+		t.Fatalf("no dist/smoke-vm-*/report.json after make vm-smoke (%v)", err)
+	}
+
+	newest := slices.MaxFunc(reports, func(a, b string) int {
+		ia, errA := os.Stat(a)
+		ib, errB := os.Stat(b)
+
+		if errA != nil || errB != nil {
+			return strings.Compare(a, b)
+		}
+
+		return ia.ModTime().Compare(ib.ModTime())
+	})
+
+	return filepath.Dir(newest)
 }
 
 func TestE2EPlanStandaloneTestBinaryPortability(t *testing.T) {

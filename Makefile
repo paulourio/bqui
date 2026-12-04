@@ -154,11 +154,13 @@ VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
 VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
 	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
 
-# Per-slot artifact directories when VM_SLOTS lists multiple hosts so parallel
-# slot runs in one checkout never overwrite each other's fetched reports.
+# Per-slot artifact directories, so runs on different slots from one
+# checkout never overwrite each other's fetched reports, even when each
+# run names a single slot (two single-slot runs at once once shared
+# dist/smoke-vm and one was judged by the other's report).
 VM_SLOT_TAG    := $(shell printf '%s' '$(VM_HOST)' | tr -c 'A-Za-z0-9._-' _)
-VM_SMOKE_OUT   ?= $(DIST)/smoke-vm$(if $(filter-out 1,$(words $(VM_SLOTS))),-$(VM_SLOT_TAG))
-VM_RESTORE_OUT ?= $(DIST)/restore-vm$(if $(filter-out 1,$(words $(VM_SLOTS))),-$(VM_SLOT_TAG))
+VM_SMOKE_OUT   ?= $(DIST)/smoke-vm-$(VM_SLOT_TAG)
+VM_RESTORE_OUT ?= $(DIST)/restore-vm-$(VM_SLOT_TAG)
 $(call check_rel,$(VM_SMOKE_OUT),VM_SMOKE_OUT)
 $(call check_rel,$(VM_RESTORE_OUT),VM_RESTORE_OUT)
 
