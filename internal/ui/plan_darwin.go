@@ -252,6 +252,9 @@ type GraphPane struct {
 	inks     graphInks // per stage, for the last palette drawn
 	selected int64
 	note     objc.ID
+	// dropNote says how many stages the layout left out (shown only
+	// then), at the pane's top-leading corner.
+	dropNote objc.ID
 	minimap  *graphMinimap
 	// Copy copies the whole graph as an image; shown with a plan.
 	Copy objc.ID
@@ -270,6 +273,15 @@ func newGraphPane(post func(func()), notify func(string), onStage func(*plan.Pla
 	appkit.AddFilling(g.View, g.Scroll, 0)
 	appkit.AddCenteredWrapping(g.View, g.note, 16)
 	g.minimap = newGraphMinimap(g, g.View, g.Scroll, g.post, "graph-minimap") // above the canvas
+
+	g.dropNote = appkit.SecondaryLabel("")
+	appkit.UseAutoLayout(g.dropNote)
+	objc.Msg(g.View, "addSubview:", g.dropNote)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(g.dropNote, "topAnchor"), appkit.Anchor(g.View, "topAnchor"), graphCopyInset),
+		appkit.Equal(appkit.Anchor(g.dropNote, "leadingAnchor"), appkit.Anchor(g.View, "leadingAnchor"), minimapInset),
+	)
+	appkit.SetHidden(g.dropNote, true)
 
 	g.Copy = appkit.IconButton(copyIcon, graphCopyTip, g.CopyImage)
 	objc.Msg(g.View, "addSubview:", g.Copy)
@@ -398,6 +410,10 @@ func (g *GraphPane) relayout() {
 		appkit.SetFrameSize(g.Canvas, g.layout.Width, g.layout.Height)
 	}
 
+	note := stagesNote(len(g.layout.Nodes), g.layout.Dropped)
+	objc.Msg(g.dropNote, "setStringValue:", objc.String(note))
+	appkit.SetHidden(g.dropNote, note == "")
+
 	appkit.SetNeedsDisplay(g.Canvas)
 	g.minimap.update()
 }
@@ -435,6 +451,16 @@ func (g *GraphPane) Layout() plan.Layout { return g.layout }
 
 // NoteView returns the placeholder note label (smoke checks).
 func (g *GraphPane) NoteView() objc.ID { return g.note }
+
+// DropNote is the note on stages left out, "" when it is hidden (smoke
+// checks).
+func (g *GraphPane) DropNote() string {
+	if objc.Send[bool](g.dropNote, "isHidden") {
+		return ""
+	}
+
+	return appkit.StringValue(g.dropNote)
+}
 
 // SelectStage selects a node as if clicked (smoke checks).
 func (g *GraphPane) SelectStage(id int64) {
