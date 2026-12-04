@@ -228,4 +228,13 @@ func BenchmarkCull(b *testing.B) {
 			l.Hit(Point{view.X + 600, view.Y + 400})
 		}
 	})
+
+	// Empty canvas in the margin: no leaf matches, every group is tried.
+	b.Run("HitMiss", func(b *testing.B) {
+		b.ReportAllocs()
+
+		for b.Loop() {
+			l.Hit(Point{1, 1})
+		}
+	})
 }

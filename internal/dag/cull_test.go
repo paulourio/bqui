@@ -37,7 +37,7 @@ func bruteHit(g *Graph, l Layout, p Point) int32 {
 
 	for i := range g.n {
 		r := l.Rects[i]
-		if l.Visible(i) && p.X >= r.X && p.X <= r.X+r.W && p.Y >= r.Y && p.Y <= r.Y+r.H && g.depth[i] > depth {
+		if l.Visible(i) && p.X >= r.X && p.X <= r.X+r.W && p.Y >= r.Y && p.Y <= r.Y+r.H && g.depth[i] >= depth {
 			hit, depth = i, g.depth[i]
 		}
 	}
@@ -72,9 +72,13 @@ func TestCull(t *testing.T) {
 				t.Fatalf("%s: NodesIn not ordered along the layer axis", name)
 			}
 
-			p := Point{r.Float64() * l.Width, r.Float64() * l.Height}
-			if got, want := l.Hit(p), bruteHit(g, l, p); got != want {
-				t.Fatalf("%s: Hit(%v) = %d, want %d", name, p, got, want)
+			// A random point, and two corners of a random node, where
+			// rectangles touch.
+			c := l.Rects[r.IntN(len(l.Rects))]
+			for _, p := range []Point{{r.Float64() * l.Width, r.Float64() * l.Height}, {c.X, c.Y}, {c.X + c.W, c.Y + c.H}} {
+				if got, want := l.Hit(p), bruteHit(g, l, p); got != want {
+					t.Fatalf("%s: Hit(%v) = %d, want %d", name, p, got, want)
+				}
 			}
 		}
 	}
