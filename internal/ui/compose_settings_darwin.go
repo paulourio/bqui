@@ -67,11 +67,17 @@ func (s *Shell) SetComposeAgent(value string) {
 // next Compose starts one again.
 func (s *Shell) StopComposeAgents() {
 	s.compose.StopAgents()
-	s.status("Compose agents stopped.")
+
+	if !s.closed {
+		s.status("Compose agents stopped.")
+	}
 
 	appkit.After(agentsStatusDelay.Seconds(), func() {
 		s.refreshAgentsStatus()
-		s.refreshComposeSegment()
+
+		for _, w := range s.windows {
+			w.refreshComposeSegment()
+		}
 	})
 }
 

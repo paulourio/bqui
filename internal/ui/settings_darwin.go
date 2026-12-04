@@ -292,9 +292,19 @@ func (p *prefsWindow) buildAgents() {
 	p.agentsStatus = appkit.SecondaryLabel("")
 	appkit.SetIdentifier(p.agentsStatus, "settings-compose-agents")
 
-	stop := appkit.Button("Stop Agents Now", func() { p.s.Main().StopComposeAgents() })
+	stop := appkit.Button("Stop Agents Now", func() { p.shell().StopComposeAgents() })
 	p.agents = objc.Retain(appkit.LeadingStack(8, appkit.HStack(8, rowTitle("Running agents", 140), p.agentsStatus), stop))
 	objc.Msg(p.agents, "setEdgeInsets:", objc.EdgeInsets{Bottom: 8})
+}
+
+// shell returns the live main window, falling back to the window that opened
+// Settings when every editor window has closed.
+func (p *prefsWindow) shell() *Shell {
+	if m := p.s.Main(); m != nil {
+		return m
+	}
+
+	return p.s
 }
 
 func rowTitle(text string, width float64) objc.ID {
@@ -308,8 +318,9 @@ func rowTitle(text string, width float64) objc.ID {
 // followOpenQuery points the Workbook tab at the open query's workbook.
 func (p *prefsWindow) followOpenQuery() {
 	p.workbooks = nil
+	s := p.shell()
 
-	lib := p.s.Main().Workspace.Library()
+	lib := s.Workspace.Library()
 	if lib == nil || lib.Root == "" {
 		return
 	}
@@ -336,7 +347,7 @@ func (p *prefsWindow) followOpenQuery() {
 
 	p.wbIndex = 0
 
-	if doc := p.s.Main().Workspace.DocPath(); doc != "" {
+	if doc := s.Workspace.DocPath(); doc != "" {
 		if i := slices.Index(p.workbooks, filepath.Dir(doc)); i >= 0 {
 			p.wbIndex = i
 		}
@@ -347,10 +358,7 @@ func (p *prefsWindow) followOpenQuery() {
 
 // env builds the tabs and the reference query of the selected tab.
 func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
-	s := p.s.Main()
-	if s == nil {
-		s = p.s
-	}
+	s := p.shell()
 
 	user := settings.Tab{Level: settings.LevelUser, Path: s.opts.Config.UserConfigPath()}
 	p.tabList = []settings.Tab{user}
@@ -1209,7 +1217,7 @@ func (p *prefsWindow) showTOML(line int) {
 	p.showLists(false)
 
 	p.page.SetText(string(p.view.Text), line)
-	p.setTOMLReadOnly(p.view.Unwritable || p.view.ReadOnly != "")
+	p.setTOMLReadOnly(p.view.Unwritable)
 	p.page.SetMarkers(markers(p.view.Problems))
 	p.page.Focus()
 }
@@ -1344,6 +1352,7 @@ func (p *prefsWindow) refreshFromDisk() {
 
 	if p.web != nil && p.modes.Selected() == settingsModeTOML {
 		p.page.SetText(string(p.view.Text), 0)
+		p.setTOMLReadOnly(p.view.Unwritable)
 		p.page.SetMarkers(markers(p.view.Problems))
 	}
 }
@@ -1366,6 +1375,9 @@ func (p *prefsWindow) reloadTOML() {
 
 	if p.page != nil {
 		p.page.SetText(string(p.view.Text), 0)
+		if p.modes.Selected() == settingsModeTOML {
+			p.setTOMLReadOnly(p.view.Unwritable)
+		}
 		p.page.SetMarkers(markers(p.view.Problems))
 	}
 }

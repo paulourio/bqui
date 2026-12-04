@@ -229,6 +229,7 @@ func (s *Shell) Close() {
 	}
 	s.themeColors = nil
 	s.commands = nil
+	s.composeBar = nil
 
 	// shouldClose saved the query. A late edit that cannot be saved now
 	// can only show in another window; the tab row goes with the window,
