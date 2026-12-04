@@ -3,53 +3,178 @@
 package objc
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"structs"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
 
-// Main-thread dispatch uses exactly one purego callback (drainTrampoline)
-// registered for the whole process. Go closures are queued on the Go side and
-// drained in FIFO order on the AppKit main thread.
-var (
-	mainQueue      uintptr
-	dispatchAsyncF func(queue, ctx, fn uintptr)
-	drainTramp     uintptr
+const (
+	coreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 
-	pendingMu sync.Mutex
-	pending   []func()
+	// defaultMaxPending caps queued objc.Main closures so a stalled main thread
+	// cannot grow pending without bound.
+	defaultMaxPending  = 4096
+	defaultWarnPending = 1024
+
+	// defaultDrainBudget limits a single run-loop turn's drainMain execution so
+	// bursts of queued closures yield back to AppKit event handling and drawing.
+	defaultDrainBudget = 8 * time.Millisecond
 )
 
+// cfRunLoopSourceContext mirrors CoreFoundation's CFRunLoopSourceContext (version 0)
+// on 64-bit Darwin.
+type cfRunLoopSourceContext struct {
+	_               structs.HostLayout
+	version         int64
+	info            uintptr
+	retain          uintptr
+	release         uintptr
+	copyDescription uintptr
+	equal           uintptr
+	hash            uintptr
+	schedule        uintptr
+	cancel          uintptr
+	perform         uintptr
+}
+
+// Main-thread dispatch uses one purego callback (drainTramp) wired to a
+// version-0 CFRunLoopSource added to the main run loop in kCFRunLoopCommonModes.
+// Using kCFRunLoopCommonModes ensures queued closures (and WatchStalls pings)
+// still drain while AppKit tracks an open NSMenu (NSEventTrackingRunLoopMode)
+// or modal panel, unlike _dispatch_main_q.
+var (
+	mainRunLoop uintptr
+	mainSource  uintptr
+	drainTramp  uintptr
+
+	cfRunLoopGetMain      func() uintptr
+	cfRunLoopSourceCreate func(allocator uintptr, order int64, ctx *cfRunLoopSourceContext) uintptr
+	cfRunLoopAddSource    func(rl, source, mode uintptr)
+	cfRunLoopSourceSignal func(source uintptr)
+	cfRunLoopWakeUp       func(rl uintptr)
+
+	pendingMu         sync.Mutex
+	pending           []func()
+	pendingDropped    uint64
+	pendingWarned     bool
+	pendingDropWarned bool
+
+	maxPending  = defaultMaxPending
+	warnPending = defaultWarnPending
+	drainBudget = defaultDrainBudget
+
+	// dispatchWarnOut receives queue backlog and drop warnings (os.Stderr,
+	// which internal/logs redirects to bqui.log on fd 2).
+	dispatchWarnOut io.Writer = os.Stderr
+)
+
+var errRunLoopSource = errors.New("objc: CFRunLoopSourceCreate returned nil")
+
 func initDispatch() error {
-	lib, err := purego.Dlopen(LibSystem, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	cf, err := lib(coreFoundation)
 	if err != nil {
-		return fmt.Errorf("objc: dlopen libSystem: %w", err)
+		return err
 	}
 
-	// dispatch_get_main_queue() is a macro for &_dispatch_main_q.
-	mainQueue, err = purego.Dlsym(lib, "_dispatch_main_q")
+	commonModes, err := Const(coreFoundation, "kCFRunLoopCommonModes")
 	if err != nil {
-		return fmt.Errorf("objc: dlsym _dispatch_main_q: %w", err)
+		return fmt.Errorf("objc: kCFRunLoopCommonModes: %w", err)
 	}
 
-	purego.RegisterLibFunc(&dispatchAsyncF, lib, "dispatch_async_f")
+	purego.RegisterLibFunc(&cfRunLoopGetMain, cf, "CFRunLoopGetMain")
+	purego.RegisterLibFunc(&cfRunLoopSourceCreate, cf, "CFRunLoopSourceCreate")
+	purego.RegisterLibFunc(&cfRunLoopAddSource, cf, "CFRunLoopAddSource")
+	purego.RegisterLibFunc(&cfRunLoopSourceSignal, cf, "CFRunLoopSourceSignal")
+	purego.RegisterLibFunc(&cfRunLoopWakeUp, cf, "CFRunLoopWakeUp")
+
 	drainTramp = purego.NewCallback(drainMain)
+	mainRunLoop = cfRunLoopGetMain()
+
+	ctx := cfRunLoopSourceContext{
+		version: 0,
+		perform: drainTramp,
+	}
+
+	mainSource = cfRunLoopSourceCreate(0, 0, &ctx)
+	if mainSource == 0 {
+		return errRunLoopSource
+	}
+
+	cfRunLoopAddSource(mainRunLoop, mainSource, uintptr(commonModes))
 
 	return nil
 }
 
+func signalMain() {
+	if mainSource == 0 || mainRunLoop == 0 {
+		return
+	}
+
+	cfRunLoopSourceSignal(mainSource)
+	cfRunLoopWakeUp(mainRunLoop)
+}
+
 // Main schedules fn to run on the AppKit main thread. It is safe to call from
 // any goroutine, including the main thread itself (fn then runs on the next
-// run-loop turn).
+// run-loop turn). Queued closures drain in kCFRunLoopCommonModes, including
+// menu-tracking and modal-panel run-loop modes.
 func Main(fn func()) {
+	if fn == nil {
+		return
+	}
+
+	var (
+		warnFull bool
+		warnHigh bool
+		qlen     int
+		lim      int
+		schedule bool
+	)
+
 	pendingMu.Lock()
+	lim = maxPending
+
+	if len(pending) >= lim {
+		pendingDropped++
+
+		if !pendingDropWarned {
+			pendingDropWarned = true
+			warnFull = true
+			qlen = len(pending)
+		}
+
+		pendingMu.Unlock()
+
+		if warnFull {
+			_, _ = fmt.Fprintf(dispatchWarnOut, "bqui: objc: main dispatch queue full (len=%d limit=%d), dropping closure\n", qlen, lim)
+		}
+
+		return
+	}
+
 	pending = append(pending, fn)
-	schedule := len(pending) == 1
+	schedule = len(pending) == 1
+
+	if !pendingWarned && len(pending) >= warnPending {
+		pendingWarned = true
+		warnHigh = true
+		qlen = len(pending)
+	}
+
 	pendingMu.Unlock()
 
+	if warnHigh {
+		_, _ = fmt.Fprintf(dispatchWarnOut, "bqui: objc: main dispatch queue backlog (len=%d limit=%d)\n", qlen, lim)
+	}
+
 	if schedule {
-		dispatchAsyncF(mainQueue, 0, drainTramp)
+		signalMain()
 	}
 }
 
@@ -57,9 +182,56 @@ func drainMain(_ uintptr) {
 	pendingMu.Lock()
 	fns := pending
 	pending = nil
+	dropped := pendingDropped
+	pendingDropped = 0
+	pendingWarned = false
+	pendingDropWarned = false
+	budget := drainBudget
+	lim := maxPending
 	pendingMu.Unlock()
 
-	for _, fn := range fns {
-		WithPool(fn)
+	if dropped > 0 {
+		_, _ = fmt.Fprintf(dispatchWarnOut, "bqui: objc: main dispatch queue dropped %d closures while full (limit=%d)\n", dropped, lim)
+	}
+
+	if len(fns) == 0 {
+		return
+	}
+
+	deadline := time.Now().Add(budget)
+	i := 0
+
+	for ; i < len(fns); i++ {
+		WithPool(fns[i])
+		fns[i] = nil
+
+		if i+1 < len(fns) && time.Now().After(deadline) {
+			i++
+
+			break
+		}
+	}
+
+	if i < len(fns) {
+		rest := fns[i:]
+
+		pendingMu.Lock()
+		merged := make([]func(), 0, min(len(rest)+len(pending), maxPending))
+		merged = append(merged, rest...)
+
+		for _, fn := range pending {
+			if len(merged) >= maxPending {
+				pendingDropped++
+
+				continue
+			}
+
+			merged = append(merged, fn)
+		}
+
+		pending = merged
+		pendingMu.Unlock()
+
+		signalMain()
 	}
 }
