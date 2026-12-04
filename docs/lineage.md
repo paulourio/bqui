@@ -176,7 +176,7 @@ The type `lineage.View` holds one view's state: the magnification, the key of th
 
 When a build stops, everything built before the bound stays drawn, and a banner names the bound and the statement where the build stopped. Each bound has a test that crosses it and a control just under it.
 
-The 256 KiB limit comes from the probe below: parsing a 355 KB script grew the parser's WASM memory by 43.5 MiB, and that memory never shrinks. bqpls parses the same text on every edit, so the growth may happen anyway; checking that is the first task of chain A.
+The 256 KiB limit was set because a parse grows the parser's WASM memory and that memory never shrinks. The check in [WASM memory](#wasm-memory-2026-12-03) found that bqpls grows it at least as far for the same document, so the lineage parse added no pages in any shape tried. The limit stays for now; the user decides whether to drop it together with the Build Lineage button.
 
 ## Measured (2026-12-03)
 
@@ -188,7 +188,23 @@ The probe `zz_lineage_probe_test.go` ran in `internal/sqlorder` through `go test
 | 10 statements × 5 CTEs | 45 KB | 15,720 / 1,742 | 3.0 / 0.5 MiB |
 | 40 statements × 10 CTEs | 355 KB | 124,880 / 13,362 | 23.7 / 3.7 MiB |
 
-The parser's WASM instance holds 44 MiB after its first parse, and bqpls already pays that cost in every window. The lineage graph adds no second parser.
+The lineage graph adds no second parser: it shares the WASM instance that bqpls already holds.
+
+### WASM memory (2026-12-03)
+
+The quantity is the parser's WASM linear memory in 64 KiB pages. Pages only grow, so the count after a step minus the count before it is what that step added. A probe test, kept outside the tree, ran the real in-process bqpls in `internal/editor`, one process per document. It read the page count after `initialize` (P0), after bqpls published diagnostics for the opened document and answered `bqpls/statements` (P1), and after parsing each returned statement with `sqlorder.ParseScript` plus a full AST walk (P2), which bounds the pruned walk from above. Each step ended with `bqlang.ReclaimWASM`.
+
+| Document | Bytes | Statements | P0 | P1, after bqpls | P2, after the lineage parse |
+|---|---|---|---|---|---|
+| `SELECT 1` (null control) | 10 | 1 | 565 | 576 (+11) | 576 (+0) |
+| 40 statements × 10 CTEs | 342,420 | 40 | 565 | 670 (+105) | 670 (+0) |
+| 1 statement × 400 CTEs | 342,819 | 1 | 565 | 1,330 (+765) | 1,330 (+0) |
+| 115 statements × 10 CTEs | 984,525 | 115 | 565 | 670 (+105) | 670 (+0) |
+| 1 statement × 1,150 CTEs | 986,919 | 1 | 565 | 2,936 (+2,371) | 2,936 (+0) |
+| 5,000 one-line `SELECT` statements | 177,780 | 5,000 | 565 | 586 (+21) | 586 (+0) |
+| `SELEC;` then 1 statement × 400 CTEs | 342,826 | 2 | 565 | 1,330 (+765) | 1,330 (+0) |
+
+The 5,000-statement document passes the 4,096 statements that bqpls parses per document, and `bqpls/statements` still returned all 5,000. Without bqpls, the same probe in `internal/sqlorder` starts at 563 pages. Parsing the 343 KB single statement there adds 240 pages (15 MiB), which shows the probe sees growth; parsing the 40 statements one at a time adds 32 pages (2 MiB), and a run with no parse adds 0. Growth follows the largest statement parsed, and bqpls has always parsed the whole document before the lineage build runs.
 
 ## Work chains
 
