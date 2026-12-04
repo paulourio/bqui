@@ -39,6 +39,9 @@ type composeMore struct {
 
 	// The box's model picker and Compose from a table's menu.
 	Table composeTable
+
+	// The Compose window.
+	Ask composeAsk
 }
 
 // waitStatus waits for a status bar message starting with prefix.
@@ -273,6 +276,7 @@ func segmentTitle(s *ui.Shell, icon string) string {
 func composeMoreChecks(rep *Report, r composeResult) {
 	m := r.More
 	composeTableChecks(rep, m)
+	composeAskChecks(rep, m)
 
 	multiPrompt := len(r.Prompts) > 2 && strings.Contains(r.Prompts[2], "<instruction>\n"+composeMultiline+"\n</instruction>")
 
