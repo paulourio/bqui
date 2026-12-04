@@ -9,11 +9,22 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
 )
 
-const dbFile = "bqui.db"
+const (
+	dbFile = "bqui.db"
+
+	// MaxRunTextBytes caps the SQL and error text stored per local run entry.
+	MaxRunTextBytes = 256 << 10
+	// MaxStoredRuns caps the rows retained in the local runs table.
+	MaxStoredRuns = 10_000
+)
+
+// maxStoredRuns is a variable so unit tests can cross the retention cap cheaply.
+var maxStoredRuns = MaxStoredRuns
 
 // schema is applied in order; the index is the schema version.
 var schema = []string{
@@ -127,6 +138,10 @@ var schema = []string{
 	`CREATE INDEX usage_jobs_day ON usage_jobs(day)`,
 	// The query file's path at the run, so History finds its sidecar.
 	`ALTER TABLE runs ADD COLUMN file_path TEXT NOT NULL DEFAULT ''`,
+	// Keep external-content runs_fts consistent when old runs are pruned.
+	`CREATE TRIGGER runs_ad AFTER DELETE ON runs BEGIN
+		INSERT INTO runs_fts(runs_fts, rowid, sql, job_id) VALUES('delete', old.id, old.sql, old.job_id);
+	END`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -330,17 +345,57 @@ type Run struct {
 	FilePath string // that file's path at the run ("" unknown)
 }
 
-// RecordRun appends a run to the local history.
+// RecordRun appends a run to the local history, capping stored SQL and error
+// text at MaxRunTextBytes and pruning the oldest rows beyond MaxStoredRuns.
 func (d *DB) RecordRun(ctx context.Context, r Run) error {
-	_, err := d.db.ExecContext(ctx, `
-		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, r.SQL, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), r.Error, r.FileID, r.FilePath)
+	sqlText := truncateUTF8Bytes(r.SQL, MaxRunTextBytes)
+	errText := truncateUTF8Bytes(r.Error, MaxRunTextBytes)
+
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: record run: %w", err)
 	}
 
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath); err != nil {
+		_ = tx.Rollback()
+
+		return fmt.Errorf("store: record run: %w", err)
+	}
+
+	if limit := maxStoredRuns; limit > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM runs WHERE id <= (
+				SELECT id FROM runs ORDER BY id DESC LIMIT 1 OFFSET ?
+			)`, limit); err != nil {
+			_ = tx.Rollback()
+
+			return fmt.Errorf("store: prune runs: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: record run: %w", err)
+	}
+
 	return nil
+}
+
+// truncateUTF8Bytes returns s cut to at most maxBytes bytes on a UTF-8 rune
+// boundary.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+
+	return s[:cut]
 }
 
 // SearchRuns returns runs newest first; a non-empty query matches SQL text
