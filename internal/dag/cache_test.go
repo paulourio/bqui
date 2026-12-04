@@ -245,3 +245,30 @@ func TestWarmEqualsCold(t *testing.T) {
 		}
 	}
 }
+
+// TestCacheGuardMismatch forces a level onto another level's key with
+// other member and edge counts (review finding 6). The guard turns the
+// lookup into a miss, and the new ordering must replace the old entry so
+// that later calls hit.
+func TestCacheGuardMismatch(t *testing.T) {
+	t.Parallel()
+
+	a := mustGraph(t, []Node{{Parent: -1}, {Parent: -1}, {Parent: -1}}, []Edge{{0, 1}, {1, 2}})
+	b := mustGraph(t, []Node{{Parent: -1}, {Parent: -1}, {Parent: -1}, {Parent: -1}}, []Edge{{0, 1}, {1, 2}})
+	b.hash[b.n] = a.hash[a.n]
+
+	c := NewCache()
+	cachedLayout(t, a, uniform(3, TopToBottom), c)
+
+	want := mustLayout(t, b, uniform(4, TopToBottom))
+	for range 3 {
+		if l := cachedLayout(t, b, uniform(4, TopToBottom), c); !reflect.DeepEqual(l, want) {
+			t.Fatal("layout through a mismatched entry differs from the uncached one")
+		}
+	}
+
+	// b's ordering: 4 members, 3 layers (lay 4 + lstart 4).
+	if s := c.Stats(); s.Misses != 2 || s.Hits != 2 || s.Entries != 1 || s.Ints != 8 {
+		t.Errorf("stats %+v: want b to replace a's entry once, then hit", s)
+	}
+}

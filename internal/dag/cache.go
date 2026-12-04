@@ -101,8 +101,12 @@ func (c *Cache) put(key cacheKey, k, e int, ord ordering) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if _, ok := c.index[key]; ok { // another goroutine got there first
-		return
+	if i, ok := c.index[key]; ok {
+		if int(c.ents[i].k) == k && int(c.ents[i].e) == e {
+			return // another goroutine got there first
+		}
+
+		c.drop(i) // a level with the same key and other counts: replace it
 	}
 
 	for len(c.index) == MaxCacheEntries || c.ints+need > MaxCacheInts {
@@ -129,12 +133,16 @@ func (c *Cache) put(key cacheKey, k, e int, ord ordering) {
 // evict drops the least recently used entry and keeps its slot for reuse.
 // Its buffers go, so that MaxCacheInts bounds the memory held.
 func (c *Cache) evict() {
-	i := c.tail
+	c.drop(c.tail)
+	c.stats.Evictions++
+}
+
+// drop removes entry i and frees its slot and buffers.
+func (c *Cache) drop(i int32) {
 	ent := &c.ents[i]
 	c.unlink(i)
 	delete(c.index, ent.key)
 	c.ints -= len(ent.lay) + len(ent.lstart)
-	c.stats.Evictions++
 	ent.lay, ent.lstart = nil, nil
 	ent.next, c.free = c.free, i
 }
