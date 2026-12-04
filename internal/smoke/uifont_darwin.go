@@ -254,10 +254,19 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 	rep.check("ui-font-size-base", b.UI == theme.DefaultUIFontSize && b.Cost > 0 && b.Header > 0 && b.ResultsLevel == 2,
 		"default: %+v", b)
 
-	rep.check("ui-font-size-text", g.UI == uiFontBig && near(g.Cost, b.Cost*ratio) && near(g.Header, b.Header*ratio) &&
+	// The zoomed results' column title also carries the cells' zoom over
+	// the grid size, which the zoom's added points change with the size.
+	baseGrid := theme.Fonts{}.Grid(theme.DefaultUIFontSize)
+	wantHeader := 0.0
+
+	if b.Results > 0 && grid > 0 {
+		wantHeader = b.Header * baseGrid / b.Results * ratio * g.Results / grid
+	}
+
+	rep.check("ui-font-size-text", g.UI == uiFontBig && near(g.Cost, b.Cost*ratio) && near(g.Header, wantHeader) &&
 		near(g.ExplorerCell, b.ExplorerCell*ratio),
-		"at %d: status label %.2f → %.2f, column title %.2f → %.2f, tree row %.2f → %.2f (×%.3f)",
-		uiFontBig, b.Cost, g.Cost, b.Header, g.Header, b.ExplorerCell, g.ExplorerCell, ratio)
+		"at %d: status label %.2f → %.2f, column title %.2f → %.2f (want %.2f), tree row %.2f → %.2f (×%.3f)",
+		uiFontBig, b.Cost, g.Cost, b.Header, g.Header, wantHeader, b.ExplorerCell, g.ExplorerCell, ratio)
 
 	rep.check("ui-font-size-editor-grids", g.Editor == uiFontBig && near(g.History, grid) &&
 		near(g.Results, grid+float64(g.ResultsLevel)) && g.ResultsLevel == 2,
