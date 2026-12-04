@@ -2,7 +2,7 @@
 
 A Lineage bottom tab, placed right after Chart, draws the open query's table lineage from its SQL alone. Source tables, temp tables and written tables are nodes. Each statement is a box, and a box with a top-level `WITH` expands into the DAG of its CTEs. bqui reads no job history and calls no BigQuery API to draw it, and it builds nothing while the tab and the lineage window are both closed. The feature is experimental: `[ui.lineage] enabled = false` removes it completely.
 
-**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`. The user agreed to the decisions below in chat the same day. Chain A built the builder, `internal/lineage`, on `feat/lineage-core`; chain B built the layout, `internal/dag`, on `feat/lineage-dag`; chain C built the tab, the window and the switch on `feat/lineage-ui` (2026-12-04). None is in master yet. [Built in chain A](#built-in-chain-a), [Layout decisions](#layout-decisions-2026-12-03) and [Built in chain C](#built-in-chain-c) list where they differ from the plan below.
+**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`; the user agreed to the decisions below in chat the same day. All three chains are built (2026-12-04): chain A, the builder `internal/lineage`, on `feat/lineage-core`; chain B, the layout `internal/dag`, on `feat/lineage-dag`; chain C, the tab, the window and the `[ui.lineage]` switch, on `feat/lineage-ui`. They are merged on `integrate/2026-12-04-lineage-b`, not yet in master. Lineage from job history is not built. [Built in chain A](#built-in-chain-a), [Layout decisions](#layout-decisions-2026-12-03) and [Built in chain C](#built-in-chain-c) list where the build differs from the plan below; [Layout](#layout-2026-12-04) under Measured gives the layout timings.
 
 ## Decisions (2026-12-03)
 
@@ -291,6 +291,31 @@ benchstat "$D/bench.txt"
 
 For comparison, bqpls published diagnostics for the 987 KB statement 2.7 s after the document opened, and 3.1 s to 3.6 s after each one-character edit (6 edits). That run used a plain `taskset`, so it likely ran on the E-cores as well; its P-core time is pending a re-run with the re-pinning loop above.
 
+### Layout (2026-12-04)
+
+`BenchmarkLayout`, `BenchmarkCull` and `BenchmarkNewGraph` in `internal/dag`, and `BenchmarkLayoutAt` against `BenchmarkRefLayoutAt` in `internal/plan`, ran at commit 9654ab2 on an i9-13900K. Each run was pinned to P-core CPU 8, whose SMT sibling is offline, and a watchdog re-pinned every thread every 10 ms, because this host moves pinned processes back to the E-cores. Each benchmark ran in 10 rounds of 300 ms, and a round started only when CPU 8 and all but one other P-core thread were under 10% busy and CPU pressure (`some avg10`) was under 5. During the runs the other P-core threads peaked at 11% (27% on CPU 0 during the plan rounds), and the E-cores at 32%. The table gives medians; every spread is within ±12%.
+
+"Caps" graphs have 2,000 nodes. The graph `flatCap` has 4,000 random edges, `compoundCap` nests groups up to 8 levels deep under 4,000 random edges, and `lineageCap` has 124 statements of 12 CTEs with 2,582 edges. "Warm" reuses every cached ordering, and "expand one" expands a box whose ordering is not cached yet.
+
+| Case | Cold | Warm | Expand one box |
+|---|---|---|---|
+| Execution graph fixture, 13 stages | 2.2 µs | | |
+| Lineage S, M, L | 1.0 µs, 25 µs, 113 µs | 0.9 µs, 4.7 µs, 25 µs | |
+| `lineageCap` | 0.58 ms | 94 µs | 116 µs |
+| `compoundCap` | 1.94 ms | 347 µs | 344 µs |
+| `flatCap` | 3.77 ms | 358 µs | |
+| Complete bipartite 63 × 63, star, chain | 1.42 ms, 176 µs, 163 µs | | |
+
+A warm layout at the caps and the first expansion of a box each take at most 0.36 ms, below the 2 ms target. With a warm cache, a direction switch costs the same as a warm layout, because only the geometry is computed again. The method `Hit` takes 361 ns, or 332 ns when the point misses every node. The method `NodesIn` takes 196 ns for a 1,200 × 800 pt view. Neither allocates. The function `NewGraph` takes 0.20 to 0.31 ms at the caps.
+
+| Execution graph | `plan.LayoutAt` over `dag` | Code it replaced | Allocations, new / old |
+|---|---|---|---|
+| Fixture, 13 stages | 6.9 µs | 23.4 µs | 116 / 308 |
+| 200 crossed stages | 77 µs | 474 µs | 359 / 2,652 |
+| 2,000 random stages | 3.05 ms | 32.6 ms | 2,327 / 13,227 |
+
+Two changes in this round lowered cold layouts without changing any result. The sweeps now stop at zero crossings, and levels of more than 64 edges count crossings with counting sorts. On 52 fixtures and random graphs, the crossings and a hash of every rectangle, layer and order matched the earlier code. In the A/B against commit 0acd3e3, cold layouts at the caps fell by 53% to 69%, the 13-stage fixture by 55%, and the chain and star by 69% and 75%. Three cases rose by less than 1% (p ≈ 0.04), and none of the warm cases runs the sweeps.
+
 ## Built in chain A
 
 The package `internal/lineage` follows the design above with these differences, each covered by tests.
@@ -323,31 +348,6 @@ Package `internal/lineageview` joins the builder and the layout, so neither impo
 - **Disabled state.** With the switch off, the segment, the View item and the window go; the command does nothing; the builder memo, layout cache, scenes and view states are dropped. Saving the user file applies the switch at once.
 - **Edges.** A route between two table versions is dashed, a route into or out of a dynamic box is grey and dashed, and a route between sibling lanes, which the builder does not emit today, would be a dashed elbow outside the lanes. Back routes are not drawn: their target gets a ↻ badge.
 - **Builder fix.** A box after an `IF` merge had CTEs whose `Parent` still used the provisional numbering; `finish` now maps it through the merge renumbering.
-
-### Layout (2026-12-04)
-
-`BenchmarkLayout`, `BenchmarkCull` and `BenchmarkNewGraph` in `internal/dag`, and `BenchmarkLayoutAt` against `BenchmarkRefLayoutAt` in `internal/plan`, ran at commit 9654ab2 on an i9-13900K. Each run was pinned to P-core CPU 8, whose SMT sibling is offline, and a watchdog re-pinned every thread every 10 ms, because this host moves pinned processes back to the E-cores. Each benchmark ran in 10 rounds of 300 ms, and a round started only when CPU 8 and all but one other P-core thread were under 10% busy and CPU pressure (`some avg10`) was under 5. During the runs the other P-core threads peaked at 11% (27% on CPU 0 during the plan rounds), and the E-cores at 32%. The table gives medians; every spread is within ±12%.
-
-"Caps" graphs have 2,000 nodes. The graph `flatCap` has 4,000 random edges, `compoundCap` nests groups up to 8 levels deep under 4,000 random edges, and `lineageCap` has 124 statements of 12 CTEs with 2,582 edges. "Warm" reuses every cached ordering, and "expand one" expands a box whose ordering is not cached yet.
-
-| Case | Cold | Warm | Expand one box |
-|---|---|---|---|
-| Execution graph fixture, 13 stages | 2.2 µs | | |
-| Lineage S, M, L | 1.0 µs, 25 µs, 113 µs | 0.9 µs, 4.7 µs, 25 µs | |
-| `lineageCap` | 0.58 ms | 94 µs | 116 µs |
-| `compoundCap` | 1.94 ms | 347 µs | 344 µs |
-| `flatCap` | 3.77 ms | 358 µs | |
-| Complete bipartite 63 × 63, star, chain | 1.42 ms, 176 µs, 163 µs | | |
-
-A warm layout at the caps and the first expansion of a box each take at most 0.36 ms, below the 2 ms target. With a warm cache, a direction switch costs the same as a warm layout, because only the geometry is computed again. The method `Hit` takes 361 ns, or 332 ns when the point misses every node. The method `NodesIn` takes 196 ns for a 1,200 × 800 pt view. Neither allocates. The function `NewGraph` takes 0.20 to 0.31 ms at the caps.
-
-| Execution graph | `plan.LayoutAt` over `dag` | Code it replaced | Allocations, new / old |
-|---|---|---|---|
-| Fixture, 13 stages | 6.9 µs | 23.4 µs | 116 / 308 |
-| 200 crossed stages | 77 µs | 474 µs | 359 / 2,652 |
-| 2,000 random stages | 3.05 ms | 32.6 ms | 2,327 / 13,227 |
-
-Two changes in this round lowered cold layouts without changing any result. The sweeps now stop at zero crossings, and levels of more than 64 edges count crossings with counting sorts. On 52 fixtures and random graphs, the crossings and a hash of every rectangle, layer and order matched the earlier code. In the A/B against commit 0acd3e3, cold layouts at the caps fell by 53% to 69%, the 13-stage fixture by 55%, and the chain and star by 69% and 75%. Three cases rose by less than 1% (p ≈ 0.04), and none of the warm cases runs the sweeps.
 
 ## Work chains
 
