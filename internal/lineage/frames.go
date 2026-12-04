@@ -388,19 +388,28 @@ func (m *meets) versionEdges() {
 	}
 }
 
-// place is node i's frame: the top level when no box touches it, and a
-// laned frame's parent instead of the laned frame.
+// place is node i's frame: the top level when no box touches it, else
+// placeNode's choice.
 func (m *meets) place(i int) int32 {
-	fr := m.f[i]
-	if fr == unsetFrame {
+	if m.f[i] == unsetFrame {
 		return -1
 	}
 
-	if fr >= 0 && m.g.Frames[fr].Kind.laned() {
-		return m.g.Frames[fr].Parent
+	return placeNode(m.g.Frames, &m.g.Nodes[i], m.f[i])
+}
+
+// placeNode decides the frame of a table, temp, merged or result node
+// n, given common, the innermost frame holding every box it touches (-1
+// for the top level). The rule: that frame, lifted out of an IF, CASE
+// or BEGIN frame so the node never sits between lanes; a table read in
+// one lane only sits in that lane. This is the one place to change to
+// keep source tables (KindTable without FlagWritten) outside frames.
+func placeNode(frames []Frame, _ *Node, common int32) int32 {
+	if common >= 0 && frames[common].Kind.laned() {
+		return frames[common].Parent
 	}
 
-	return fr
+	return common
 }
 
 // lca is the lowest common ancestor of frames a and b; -1 is the top
