@@ -56,6 +56,50 @@ The instruction field takes several lines: ⏎ sends and ⇧⏎ starts a new lin
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus.
 
+### When the agent asks
+
+An instruction such as "keep the active customers" can mean several queries, and a guess the user then has to undo costs more than a question. The agent may therefore answer with questions instead of an edit (the `<questions>` tag, see "Reply contract"). bqui then moves the conversation out of the box into the **Compose window**, a native window with one form per round of questions:
+
+```
+┌─ Compose · orders.sql ─────────────────────────────────────┐
+│ ✦ keep active customers from last month                    │
+│ ────────────────────────────────────────────────────────── │
+│ "Active" can mean several things in this schema.           │
+│                                                            │
+│ 1  What makes a customer active?                           │
+│    ○ placed an order                                       │
+│    ● logged in                                             │
+│    ○ either                                                │
+│    Add comment                                             │
+│                                                            │
+│ 2  Which columns should the result keep?  (choose any)     │
+│    ☑ customer_id                                           │
+│    ☑ email                                                 │
+│    ☐ country                                               │
+│    Comment: [only the primary email___________]            │
+│                                                            │
+│ 3  Any minimum order value?                                │
+│    [__________________________________________]            │
+│                                                            │
+│ Anything else: [____________________________________]      │
+│ ────────────────────────────────────────────────────────── │
+│ Kiro · Claude Haiku 4.5 ▾      [Cancel Esc]  [Submit ⌘⏎]   │
+└────────────────────────────────────────────────────────────┘
+```
+
+- **Opening.** The window opens when a complete reply holds questions. It grows out of the box's frame on screen and takes the focus. The box shrinks to one line, "The agent has questions in the Compose window", with **Show** and **Cancel**.
+- **Questions.** A single-choice question shows radio buttons, a multiple-choice question shows check boxes, and an open question shows a text field. Each choice question has an **Add comment** button that reveals a comment field, and every round ends with one "Anything else" field. Unanswered questions are allowed; the agent is told to use its judgment for them.
+- **Submit** (⌘⏎) sends every answer of the round as one follow-up turn in the same session. The agent keeps the conversation, so bqui sends only the answers, never the history. The round's controls are disabled at once and keep the chosen values, and a status line below counts the seconds. A new round of questions is added below the old one and scrolled into view, like a chat; earlier rounds stay visible and read-only.
+- **Result.** When a reply holds an edit or an `<answer>`, the window closes, the focus returns to the editor, and the box shows the review or the answer as after any other request: Accept, Discard, Refine. A Refine that leads to questions opens the window again with every earlier round of the box.
+- **Failures** during an answer turn (a timeout, a crash, a reply that cannot be used) appear in the window's status line in red. The form becomes editable again and **Submit** sends the answers again.
+- **Cancel.** Closing the window (its close button, ⌘W, Esc or **Cancel**) cancels the Compose, as Esc does while waiting: a running turn stops, and the box returns to typing with the original instruction in its field. **Cancel** in the box does the same.
+- **Model picker.** The window's footer has the same picker as the box. A switch applies to the next turn of the same session and writes `[ui.compose.agents.<key>] model`.
+- **Another query.** The window stays open while the user works on another query. A result that arrives then waits, as described in "One Compose at a time", and the window closes. Closing the query or its editor window closes the box and the Compose window with it.
+
+The brief allows a question only when the readings of the instruction give clearly different queries and nothing in the query or the table block settles it. Small details still get a guess, named in the summary. Each round costs one turn against the limit of 10 per box (see "Bounds") and takes as long as any other turn, 2–5 s with Claude Haiku 4.5 in the probes.
+
+**Memory.** The window is AppKit controls in a scroll view, with no web view. A web view would start its own WebContent process, which held 130–165 MB for the Settings window's TOML view. bqui creates the window on the first round of questions and releases it, with its views, when it closes. The rounds of the open box are the only other state, held in the controller and dropped with the box; a box has at most 10 turns, and each round is bounded (see "Bounds"). Nothing is created at launch or while no agent asks.
+
 ## Agents
 
 bqui knows two agent profiles. A profile holds the launch command, the fast default model, and the quirks needed to isolate the CLI.
@@ -190,12 +234,43 @@ The brief asks for exactly one of these tags; text outside the tag is ignored.
 | `<replace_statement>` | always | replaces the statement between the `STMT` markers |
 | `<replace_document>` | the whole query was sent | replaces the whole query |
 | `<answer>` | always | shows text; no edit |
+| `<questions>` | always | opens the Compose window with the agent's questions; no edit |
 
 The brief tells the model to pick the narrowest scope that does the job, and to widen it when the change needs text outside the selection. Reordering joins or moving logic into CTEs touches the `WITH` clause, `ON` conditions or the `SELECT` list, so those requests take `<replace_statement>` even when the user selected only the join. Tags stream well: once the opening tag arrives, the box can say "Replacing selection…". A reply with no valid tag fails with "The agent's reply had no edit" and a **Show reply** button.
 
 Small models do not always follow the contract, so the parser makes the best of a reply rather than rejecting it. It reads only top-level tags: a tag name inside a body or a `<summary>`, such as a SQL comment that mentions `<answer>`, is text. When a reply holds several tags, an edit wins over an `<answer>`, whose text becomes the summary when the reply has none; the last edit wins over earlier ones; and a tag whose scope was not offered is skipped when an offered one exists.
 
-The brief also forbids refusals, and keeps the `<answer>` tag for questions that ask for no change. An unfinished query (an open `CASE`, a missing `END`) gets completed, a missing table or column gets a guessed name, and a new query with no known table is written against `` `project.dataset.table` ``; the summary names each guess, and the review shows the diff before anything changes.
+The brief also forbids refusals, and keeps the `<answer>` tag for questions that ask for no change. It allows `<questions>` only when the instruction can be read in ways that give clearly different queries and neither the query nor the table block settles it; otherwise the agent guesses. An unfinished query (an open `CASE`, a missing `END`) gets completed, a missing table or column gets a guessed name, and a new query with no known table is written against `` `project.dataset.table` ``; the summary names each guess, and the review shows the diff before anything changes.
+
+A `<questions>` reply holds an optional `<intro>` and one `<question>` per question. The `kind` attribute is `single`, `multi` or `text`, and each option is a Markdown list item:
+
+```
+<questions>
+<intro>"Active" can mean several things in this schema.</intro>
+<question kind="single">What makes a customer active?
+- placed an order
+- logged in
+</question>
+<question kind="text">Any minimum order value?</question>
+</questions>
+```
+
+The parser accepts what small models write instead: options as `*`, `1.` or `1)` items, a missing or unknown `kind` (single choice when the question lists options, otherwise text), a choice question without options (text), an open question that lists options (single choice), and text before the first `<question>` (the intro). An edit wins over questions in the same reply, and questions win over an `<answer>`. A reply that asks without the tag, as an `<answer>` or as bare text whose last sentence ends with "?", becomes one round with that text as the intro and one open question, so the user can still reply. The answers go back as one turn:
+
+```
+Answers to your questions. Make the change against the same query and markers as before.
+Ask again with <questions> only if something essential is still unclear.
+Allowed tags: <insert_at_cursor>, <replace_statement>, <replace_document>, <answer>, <questions>.
+
+<answers>
+1. What makes a customer active?
+Answer: logged in
+Comment: in the app, not the website
+2. Any minimum order value?
+Answer: none given; use your judgment
+Anything else: keep it simple
+</answers>
+```
 
 The reply may also carry one optional `<summary>` line before the edit tag, one plain sentence naming what changed ("Moved the two subqueries into CTEs `orders` and `stores`; joins unchanged"). The box shows it above the diff. It costs a few tokens and makes a large rewrite easier to judge than the diff alone; the brief asks for it on a `<replace_statement>` or `<replace_document>` edit and allows it otherwise. A missing summary is never an error.
 
@@ -400,7 +475,9 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 | Model switch from the box | 15 s | keeps the old model with a warning |
 | Brief | 4,000 tokens | a unit test fails |
 | User rules file | 64 KiB, read with `fsbound.ReadFile` | error naming the limit |
-| Refine turns | 10 per box | offers a fresh start |
+| Turns (the first request, refinements and answer rounds) | 10 per box | offers a fresh start |
+| Questions per round | 6 questions, 8 options each; 500 characters per question, 200 per option, 2,000 for the intro | the window shows the first ones and notes the cut |
+| Answers of a round | 2,000 characters per field, 16 KiB in all | the window refuses Submit and names the limit |
 | Automatic retries after a parse failure | 1 per answer | opens the review with "Result doesn't parse" |
 | Compose requests | 1 app-wide | a new one discards the old, with a notice |
 | CLI processes | 1 per profile; stopped `keep_warm` after the last box closes (30 min by default) | started again on demand |
@@ -417,6 +494,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 - `internal/acp`: ACP client and process supervisor. It covers `initialize`, `session/new`, model and config selection, `session/prompt`, `session/cancel` and permission refusal. It also owns the warm process, idle stop, crash restart and the stderr ring.
 - `internal/compose`: everything that does not need macOS, tested on Linux. The pure parts build the prompt, render the table block, parse the streamed tags, check and format the answer, and run the three-way merge; the agent profiles, the settings and the embedded brief live here too. `Service` finds and starts the CLIs, one supervisor per profile, and `Controller` turns the page's compose messages into service calls on goroutines; its tests drive the fake agent.
 - `internal/editor/web/bqui-compose.js`: the box, an overlay widget drawn over a view zone, the review's decorations, the Run guard and the switch between queries.
+- `internal/ui/composewindow_darwin.go`: the Compose window, built when the agent asks and released when it closes.
 - `internal/ui/compose_darwin.go`: the controller's host (the bridge to the page, bqpls and the query's print options), the menu item and the settings.
 - bqlang (since v1.5.1): the `bqpls/documentTables` request; a bqpls without it leaves the table block out.
 
@@ -426,7 +504,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 - **Host tests:** the ACP client and supervisor run against the fake agent. The merge, the tag parser and the prompt builder are tested as pure functions against golden files.
 - **Live tests** (build tag `live`, run by hand): the ACP client against real `agy` and `kiro-cli` on the Linux host. Each Kiro run costs credits on the 50-credit free tier, so the suite stays small.
 - **No CLI at all:** a host test and a smoke check run with an empty `PATH` and `agent = "auto"`. The app must launch, run queries and open the box with the "No agent found" message. A second check points `command` at a binary that exits at once.
-- **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` runs the bqui binary itself as the fake agent (`--fake-acp`) and drives the box: open, an edit under review, Run held during the review, Accept, Stop, a text answer, Discard, and a deleted session per closed box. Timeouts and conflicts are covered by the host tests of `internal/acp` and `internal/compose`.
+- **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` runs the bqui binary itself as the fake agent (`--fake-acp`) and drives the box: open, an edit under review, Run held during the review, Accept, Stop, a text answer, Discard, a deleted session per closed box, and a round of questions answered in the Compose window that ends in a review. Timeouts and conflicts are covered by the host tests of `internal/acp` and `internal/compose`.
 
 ## To verify during implementation
 
