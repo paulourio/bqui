@@ -79,7 +79,6 @@ type linker struct {
 	firstBad   place
 	cutAt      place
 	done       bool  // a bound stopped the build
-	lastNum    int32 // the number of the last unit emitted
 	base       int32 // statements before the current input
 	emitted    int   // units emitted so far
 
@@ -220,8 +219,6 @@ func (l *linker) emit(in, base int32, u *unit) bool {
 	case !l.materialize(in):
 		return l.stop(CutFrames, in, u, num)
 	}
-
-	l.lastNum = num
 
 	// Reads first, so that every edge points forward; CTE reads before
 	// the final query's, in source order, so a table's position is its

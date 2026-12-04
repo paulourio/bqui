@@ -274,6 +274,19 @@ func TestReviewParseStopsAtCut(t *testing.T) {
 	t.Logf("3,000 statements: %d parses, cut at %d", g.Notes.Parsed, g.Notes.CutStmt)
 }
 
+// L7: a merge that crosses the node bound cuts at its IF, and nothing
+// after the cut counts as unparsed.
+func TestReviewMergeCutNotes(t *testing.T) {
+	parts := append(inserts(662), "SELECT 1", "SELECT 1", `IF c THEN CREATE TEMP TABLE t AS SELECT 1 AS x; SELECT x FROM t;
+ELSE CREATE TEMP TABLE t AS SELECT 2 AS x; SELECT x FROM t; CREATE TEMP TABLE z AS SELECT 3 AS x; END IF`, "SELEC 1 FROM broken")
+	g := buildStmts(t, docStmts(parts...))
+
+	if g.Notes.Cut != CutNodes || g.Notes.Unparsed != 0 || g.Notes.CutStmt != 665 ||
+		g.Notes.CutAt != (Pos{Line: 665, Column: 1}) {
+		t.Fatalf("notes %+v, want the node bound at the IF (665) and nothing unparsed", g.Notes)
+	}
+}
+
 // stmtBox is the index of statement n's box, or -1.
 func stmtBox(g *Graph, n int32) int {
 	for i, nd := range g.Nodes {
