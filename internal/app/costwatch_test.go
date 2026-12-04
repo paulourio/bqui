@@ -76,6 +76,129 @@ func TestCostWatcherJumpThreshold(t *testing.T) {
 	}
 }
 
+// costOf is one statement's estimate as bqpls publishes it.
+func costOf(gib int64, source string) DocCost {
+	return DocCost{
+		URI:                 "file:///events.sql",
+		TotalBytesProcessed: gib << 30,
+		Source:              source,
+		Statements:          []CostStatement{{Label: "Est.", Source: source, BytesProcessed: gib << 30}},
+	}
+}
+
+// After each edit bqpls publishes the offline upper bound (whole tables, no
+// pruning) until the debounced dry run returns. The bound must not count
+// against a dry-run baseline, or a pruned query warns after every edit.
+func TestCostWatcherOfflineBoundWhileDryRunPending(t *testing.T) {
+	var w CostWatcher
+
+	steps := []struct {
+		name string
+		cost DocCost
+		jump bool
+	}{
+		{"open: bound before the first dry run", costOf(340, "offline"), false},
+		{"first dry run (pruned)", costOf(1, "dry_run"), false},
+		{"edit: bound while the dry run is pending", costOf(340, "offline"), false},
+		{"edit's dry run, still pruned", costOf(2, "dry_run"), false},
+		{"filter dropped: bound while pending", costOf(340, "offline"), false},
+		{"filter dropped: dry run", costOf(340, "dry_run"), true},
+		{"next edit: bound while pending keeps the warning", costOf(340, "offline"), true},
+		{"filter restored: dry run", costOf(1, "dry_run"), false},
+	}
+
+	for _, s := range steps {
+		d := w.OnCost(s.cost)
+		if d.Jump != s.jump {
+			t.Fatalf("%s: jump = %v, want %v (%+v)", s.name, d.Jump, s.jump, d)
+		}
+
+		if s.jump && !strings.Contains(d.Text, "2.00 GiB → 340.00 GiB") {
+			t.Fatalf("%s: text = %q", s.name, d.Text)
+		}
+	}
+}
+
+// Without dry runs (BigQuery API off) bounds are compared with bounds: a
+// join to a much larger table still warns.
+func TestCostWatcherOfflineOnly(t *testing.T) {
+	var w CostWatcher
+
+	if d := w.OnCost(costOf(1, "offline")); d.Jump {
+		t.Fatalf("baseline: %+v", d)
+	}
+
+	if d := w.OnCost(costOf(50, "offline")); !d.Jump {
+		t.Fatalf("bigger join: %+v", d)
+	}
+
+	if d := w.OnCost(costOf(2, "dry_run")); d.Jump {
+		t.Fatalf("a dry run replaces an offline baseline: %+v", d)
+	}
+}
+
+// mibCost is a dry run of n MiB.
+func mibCost(n int64) DocCost {
+	return DocCost{
+		URI:                 "file:///events.sql",
+		TotalBytesProcessed: n << 20,
+		Statements:          []CostStatement{{Label: "Est.", Source: "dry_run", BytesProcessed: n << 20}},
+	}
+}
+
+// A pruned query can read no partition at all (a day not loaded yet):
+// its 0 B dry run is a baseline, not a missing estimate. Sizes under
+// BigQuery's 10 MiB minimum count as 10 MiB, so tiny queries do not warn.
+func TestCostWatcherZeroAndSmallBaselines(t *testing.T) {
+	cases := []struct {
+		name     string
+		from, to int64 // MiB
+		jump     bool
+	}{
+		{"0 B to a full scan", 0, 911, true},
+		{"0 B to just over ten times the floor", 0, 101, true},
+		{"0 B to exactly ten times the floor", 0, 100, false},
+		{"2 MiB to 30 MiB", 2, 30, false},
+		{"1 MiB to 200 MiB", 1, 200, true},
+		{"10 GiB to 101 GiB", 10 << 10, 101 << 10, true},
+	}
+
+	for _, c := range cases {
+		var w CostWatcher
+
+		_ = w.OnCost(mibCost(c.from))
+		if d := w.OnCost(mibCost(c.to)); d.Jump != c.jump {
+			t.Errorf("%s: jump = %v, want %v (%+v)", c.name, d.Jump, c.jump, d)
+		}
+	}
+
+	var w CostWatcher
+
+	_ = w.OnCost(mibCost(0))
+
+	d := w.OnCost(mibCost(911))
+	if !strings.Contains(d.Text, "0 B → ") || strings.Contains(d.ToolTip, "Inf") {
+		t.Errorf("from 0 B: %+v", d)
+	}
+}
+
+// A report with SQL errors totals only the statements that parse, so it
+// must not become the baseline.
+func TestCostWatcherErroredReportKeepsBaseline(t *testing.T) {
+	var w CostWatcher
+
+	_ = w.OnCost(mibCost(1 << 10))
+
+	partial := mibCost(1)
+	partial.ErrorCount = 1
+	partial.Errors = []CostError{{Line: 3, Message: "Syntax error"}}
+	_ = w.OnCost(partial)
+
+	if d := w.OnCost(mibCost(2 << 10)); d.Jump {
+		t.Errorf("a partial total became the baseline: %+v", d)
+	}
+}
+
 func TestCostWatcherDocumentSwitchAndAcknowledgeRun(t *testing.T) {
 	var w CostWatcher
 
@@ -93,8 +216,8 @@ func TestCostWatcherDocumentSwitchAndAcknowledgeRun(t *testing.T) {
 
 	// Trigger a jump on big.sql, then AcknowledgeRun clears the jump.
 	w.SetDocument("file:///edit.sql")
-	_ = w.OnCost(DocCost{URI: "file:///edit.sql", TotalBytesProcessed: 1 << 20})
-	d = w.OnCost(DocCost{URI: "file:///edit.sql", TotalBytesProcessed: 20 << 20, Statements: []CostStatement{{Label: "Est. 20 MiB", Source: "dry_run"}}})
+	_ = w.OnCost(DocCost{URI: "file:///edit.sql", TotalBytesProcessed: 1 << 20, Statements: []CostStatement{{Label: "Est. 1 MiB", Source: "dry_run"}}})
+	d = w.OnCost(DocCost{URI: "file:///edit.sql", TotalBytesProcessed: 200 << 20, Statements: []CostStatement{{Label: "Est. 200 MiB", Source: "dry_run"}}})
 
 	if !d.Jump {
 		t.Fatalf("expected jump: %+v", d)

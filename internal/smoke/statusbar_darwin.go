@@ -57,6 +57,7 @@ type healthSmokeResult struct {
 }
 
 type costWarnSmokeResult struct {
+	PendingWarn bool // an offline bound against a dry-run baseline warned
 	JumpText    string
 	JumpWarn    bool
 	PartText    string
@@ -195,6 +196,15 @@ func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
 		TotalBytesProcessed: 1 << 30,
 		Statements:          []app.CostStatement{{Label: "Est. 1.00 GiB ($0.01)", Source: "dry_run", BytesProcessed: 1 << 30}},
 	})
+	// bqpls' offline bound while the edit's dry run is pending: whole
+	// tables, no pruning, so it must not count as a jump.
+	s.ApplyCost(app.DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 200 << 30,
+		Source:              "offline",
+		Statements:          []app.CostStatement{{Label: "Est. ≤ 200 GiB ($1.22)", Source: "offline", BytesProcessed: 200 << 30}},
+	})
+	r.PendingWarn = s.CostDisplay().Warning
 	s.ApplyCost(app.DocCost{
 		URI:                 uri,
 		TotalBytesProcessed: 200 << 30,
@@ -473,9 +483,9 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 		"indicator text %q (want %q), tooltip %q", h.Title, h.WantTitle, h.ToolTip)
 
 	cw := r.CostWarn
-	rep.check("statusbar-cost-warn", cw.JumpWarn && strings.Contains(cw.JumpText, "→") && strings.Contains(cw.JumpText, "⚠") &&
+	rep.check("statusbar-cost-warn", !cw.PendingWarn && cw.JumpWarn && strings.Contains(cw.JumpText, "→") && strings.Contains(cw.JumpText, "⚠") &&
 		cw.PartWarn && strings.Contains(cw.PartText, "Partition filter required ⚠") && cw.ClearedWarn,
-		"jump %v %q, partition %v %q, cleared %v", cw.JumpWarn, cw.JumpText, cw.PartWarn, cw.PartText, cw.ClearedWarn)
+		"offline bound warned %v, jump %v %q, partition %v %q, cleared %v", cw.PendingWarn, cw.JumpWarn, cw.JumpText, cw.PartWarn, cw.PartText, cw.ClearedWarn)
 	rep.check("status-cost-empty-hidden", !cw.EmptyShown && !slices.Contains(cw.EmptyTexts, "—") && cw.ShownAfter && cw.AXShown,
 		"without an estimate shown %v, segment texts %q; with one shown %v, in the accessibility tree %v", cw.EmptyShown, cw.EmptyTexts, cw.ShownAfter, cw.AXShown)
 }

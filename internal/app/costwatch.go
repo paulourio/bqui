@@ -9,6 +9,11 @@ import (
 // a status-bar warning (strictly greater than 10×).
 const CostJumpFactor int64 = 10
 
+// CostJumpFloorBytes is the smallest size a jump is measured from. BigQuery
+// bills at least 10 MiB per table read, so smaller estimates, 0 B among
+// them, count as 10 MiB: "0 B → 900 MiB" warns, "2 MiB → 30 MiB" does not.
+const CostJumpFloorBytes int64 = 10 << 20
+
 // CostDisplay is what the status bar's cost estimate segment shows after a
 // bqpls/queryCost update or partition-filter diagnostic update.
 type CostDisplay struct {
@@ -30,7 +35,9 @@ type CostWatcher struct {
 	doc          string
 	lastCost     DocCost
 	hasCost      bool
-	baseBytes    int64 // last non-warning baseline estimate (> 0)
+	hasBase      bool
+	baseBytes    int64 // last non-warning baseline estimate (0 B is one)
+	baseOffline  bool  // baseBytes is bqpls' offline upper bound, not a dry run
 	jumpActive   bool
 	jumpFrom     int64
 	jumpTo       int64
@@ -61,9 +68,7 @@ func (w *CostWatcher) AcknowledgeRun() CostDisplay {
 		w.baseBytes = w.jumpTo
 	}
 
-	w.jumpActive = false
-	w.jumpFrom = 0
-	w.jumpTo = 0
+	w.clearJump()
 
 	return w.Display()
 }
@@ -83,29 +88,58 @@ func (w *CostWatcher) OnCost(c DocCost) CostDisplay {
 	w.lastCost = c
 	w.hasCost = true
 
-	bytes := effectiveCostBytes(c)
-	if bytes > 0 {
-		switch {
-		case w.jumpActive:
-			if exceedsJump(bytes, w.jumpFrom) {
-				w.jumpTo = bytes
-			} else {
-				// The edit brought the scan back within 10× of the baseline.
-				w.jumpActive = false
-				w.jumpFrom = 0
-				w.jumpTo = 0
-				w.baseBytes = bytes
-			}
-		case w.baseBytes > 0 && exceedsJump(bytes, w.baseBytes):
-			w.jumpActive = true
-			w.jumpFrom = w.baseBytes
-			w.jumpTo = bytes
-		default:
-			w.baseBytes = bytes
-		}
+	// A report with SQL errors totals only some statements, and one with no
+	// statements has no estimate yet; neither moves the baseline. A clean
+	// report of 0 B does: the query reads no partition.
+	if len(c.Statements) > 0 && !c.Errored() {
+		w.track(effectiveCostBytes(c), isOfflineCost(c))
 	}
 
 	return w.Display()
+}
+
+// track compares an estimate with the baseline when both are of the same
+// kind. After each edit bqpls publishes the offline upper bound (whole
+// tables, no partition pruning) until the debounced dry run returns, so an
+// offline bound never counts against a dry-run baseline: it would flash a
+// false jump after every edit of a pruned query. A dry run replaces an
+// offline baseline without a comparison.
+func (w *CostWatcher) track(bytes int64, offline bool) {
+	if w.hasBase && offline != w.baseOffline {
+		if !offline {
+			w.clearJump()
+			w.setBase(bytes, false)
+		}
+
+		return
+	}
+
+	switch {
+	case w.jumpActive:
+		if exceedsJump(bytes, max(w.jumpFrom, CostJumpFloorBytes)) {
+			w.jumpTo = bytes
+		} else {
+			// The edit brought the scan back within 10× of the baseline.
+			w.clearJump()
+			w.setBase(bytes, offline)
+		}
+	case w.hasBase && exceedsJump(bytes, max(w.baseBytes, CostJumpFloorBytes)):
+		w.jumpActive = true
+		w.jumpFrom = w.baseBytes
+		w.jumpTo = bytes
+	default:
+		w.setBase(bytes, offline)
+	}
+}
+
+func (w *CostWatcher) setBase(bytes int64, offline bool) {
+	w.hasBase, w.baseBytes, w.baseOffline = true, bytes, offline
+}
+
+func (w *CostWatcher) clearJump() {
+	w.jumpActive = false
+	w.jumpFrom = 0
+	w.jumpTo = 0
 }
 
 // OnPartitionFilter updates the BQP001 required-partition-filter diagnostic
@@ -164,8 +198,12 @@ func (w *CostWatcher) Display() CostDisplay {
 		toStr := Bytes(w.jumpTo)
 		parts = append(parts, fromStr+" → "+toStr)
 
-		ratio := float64(w.jumpTo) / float64(w.jumpFrom)
-		tips = append(tips, fmt.Sprintf("Cost jump: edit increased estimated scan %.1f× (%s → %s)", ratio, fromStr, toStr))
+		if w.jumpFrom > 0 {
+			ratio := float64(w.jumpTo) / float64(w.jumpFrom)
+			tips = append(tips, fmt.Sprintf("Cost jump: edit increased estimated scan %.1f× (%s → %s)", ratio, fromStr, toStr))
+		} else {
+			tips = append(tips, fmt.Sprintf("Cost jump: edit increased estimated scan from %s to %s", fromStr, toStr))
+		}
 	} else if est != "" {
 		parts = append(parts, est)
 	}
@@ -191,6 +229,22 @@ func exceedsJump(newBytes, prevBytes int64) bool {
 	r := newBytes % CostJumpFactor
 
 	return q > prevBytes || (q == prevBytes && r > 0)
+}
+
+// isOfflineCost reports whether any statement's estimate is bqpls' offline
+// upper bound; the document total then is one too.
+func isOfflineCost(c DocCost) bool {
+	if c.Source == costSourceOffline {
+		return true
+	}
+
+	for _, st := range c.Statements {
+		if st.Source == costSourceOffline {
+			return true
+		}
+	}
+
+	return false
 }
 
 func effectiveCostBytes(c DocCost) int64 {

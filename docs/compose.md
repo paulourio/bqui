@@ -368,7 +368,7 @@ Before the diff is shown, bqlang's formatter formats the answer, using the query
 
 ### Cost
 
-The review puts the change in the document, so bqpls re-estimates the query as it does after any edit, and the status bar's estimate shows the new cost when `bigquery_api_enabled` is on. Compose adds no cost check of its own. An AI rewrite can drop a partition filter, but so can a hand edit or a paste, so a warning when the estimate jumps belongs to the editor's cost display, for every edit: see "Cost-change warning" in the roadmap's deferred features.
+The review puts the change in the document, so bqpls re-estimates the query as it does after any edit, and the status bar's estimate shows the new cost when `bigquery_api_enabled` is on. Compose adds no cost check of its own. An AI rewrite can drop a partition filter, but so can a hand edit or a paste, so the warning when the estimate jumps belongs to the editor's cost display and covers every edit: see "Cost-change warning" in the roadmap.
 
 ### Privacy and first use
 
