@@ -28,7 +28,12 @@ type View struct {
 	// visible area's.
 	Anchor, AnchorUp uint64
 	AnchorOff        dag.Point
-	Selected         uint64
+	// PinTop and PinLeft are set when the view showed the drawing's top
+	// or left edge: a relayout keeps that edge in view rather than the
+	// anchor's offset, so what an edit adds above or left of the anchor
+	// is not pushed out of sight.
+	PinTop, PinLeft bool
+	Selected        uint64
 	// Touched is set once the user expands or collapses anything; until
 	// then the default expansion applies (DefaultExpanded).
 	Touched  bool

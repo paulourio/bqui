@@ -229,6 +229,57 @@ func TestDirNames(t *testing.T) {
 	}
 }
 
+// An edit that adds layers above the anchor keeps the drawing's top in
+// view when the view showed it (the top was cut off before), and keeps
+// the anchor's offset when the view was scrolled down.
+func TestAnchorKeepsTopEdge(t *testing.T) {
+	m := FixedMetrics(1)
+	before := scene(t, "CREATE TEMP TABLE m AS SELECT id FROM d.b;", "SELECT id FROM m;")
+	after := scene(t, "CREATE TABLE d.b AS SELECT id FROM d.a;", "CREATE TEMP TABLE m AS SELECT id FROM d.b;", "SELECT id FROM m;")
+
+	v := &View{Mag: 1}
+	lay := layout(t, before, v, dag.TopToBottom, m)
+	lay2 := layout(t, after, v, dag.TopToBottom, m)
+	b, b2 := lay.Rects[find(t, before, "d.b")], lay2.Rects[find(t, after, "d.b")]
+
+	if b2.Y <= b.Y {
+		t.Fatalf("d.b at %v after the edit, %v before: the case needs it to move down", b2, b)
+	}
+
+	const viewW, viewH = 400, 60
+
+	if lay2.Height <= viewH {
+		t.Fatalf("drawing %v tall: the case needs it taller than the view", lay2.Height)
+	}
+
+	v.Hold(before, &lay, dag.Rect{W: viewW, H: viewH})
+
+	if !v.PinTop || !v.PinLeft {
+		t.Fatalf("a view at the origin pins top %v, left %v", v.PinTop, v.PinLeft)
+	}
+
+	if at := Restore(after, &lay2, v, viewW, viewH); at.Y != 0 {
+		t.Errorf("the top was in view, restored to %v", at)
+	}
+
+	// Control: the anchor alone scrolls the new top away.
+	v.PinTop = false
+	if at := Restore(after, &lay2, v, viewW, viewH); at.Y <= 0 {
+		t.Errorf("control: unpinned restore at %v; the case does not reproduce the cut", at)
+	}
+
+	// Scrolled down: no pin, the anchor's offset holds.
+	v.Hold(before, &lay, dag.Rect{Y: b.Y - 4, W: viewW, H: viewH})
+
+	if v.PinTop {
+		t.Fatal("a view scrolled down pins the top")
+	}
+
+	if at := Restore(after, &lay2, v, viewW, viewH); at.Y != clampScroll(b2.Y-4, lay2.Height-viewH) {
+		t.Errorf("scrolled view restored to %v, d.b now at %v", at, b2)
+	}
+}
+
 // Capture and Restore keep the anchor at the same screen offset when a
 // relayout moves it, and fall back to its box, then to the origin.
 func TestAnchorRestore(t *testing.T) {
