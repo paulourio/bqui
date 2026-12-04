@@ -118,6 +118,36 @@ func stmtRequest(t *testing.T) Request {
 	return Request{Doc: stmtDoc, Statement: s, Cursor: s.End, Instruction: "count rows"}
 }
 
+// TestServiceKiro38 opens a box on a Kiro that lists its models only in
+// set_config_option replies (3.8.0): autopilot goes first, so the
+// configured model is selected from that list without a warning.
+func TestServiceKiro38(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Prepare's Kiro layout is checked on Linux")
+	}
+
+	svc, record := fakeService(t, "kiro", fakeacp.Script{ModelStyle: "kiro38", SessionCaps: []string{"delete"}}, "fast-1")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if box.Warning != "" || box.ModelID() != "fast-1" || len(box.Models()) != 2 {
+		t.Errorf("warning %q, model %q, models %+v", box.Warning, box.ModelID(), box.Models())
+	}
+
+	got := params(t, record, "session/set_config_option")
+	if len(got) != 2 || !strings.Contains(got[0], `"autopilot"`) || !strings.Contains(got[1], `"fast-1"`) {
+		t.Errorf("set_config_option %q", got)
+	}
+
+	if title, _ := titleItems(svc.StatusMenu()); title != "✦ Kiro · Fast 1" {
+		t.Errorf("status title %q", title)
+	}
+}
+
 func TestServiceKiro(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("Prepare's Kiro layout is checked on Linux")
@@ -167,14 +197,14 @@ func TestServiceKiro(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// The session asked for bqui's agent; the model went through the
-	// config option, then autopilot was turned off.
+	// The session asked for bqui's agent; autopilot was turned off, then
+	// the model went through the config option.
 	if p := params(t, record, "session/new"); len(p) != 1 || !strings.Contains(p[0], `"modeId":"bqui-compose"`) {
 		t.Errorf("session/new %q", p)
 	}
 
 	cfg := params(t, record, "session/set_config_option")
-	if len(cfg) != 2 || !strings.Contains(cfg[0], `"value":"fast-1"`) || !strings.Contains(cfg[1], `"configId":"autopilot"`) {
+	if len(cfg) != 2 || !strings.Contains(cfg[0], `"configId":"autopilot"`) || !strings.Contains(cfg[1], `"value":"fast-1"`) {
 		t.Errorf("config %q", cfg)
 	}
 

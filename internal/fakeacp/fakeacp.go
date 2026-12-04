@@ -6,6 +6,7 @@ package fakeacp
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -33,8 +34,10 @@ type Script struct {
 	// AuthRequired fails session/new with -32000, as a logged-out Kiro.
 	AuthRequired bool `json:"authRequired,omitempty"`
 	// ModelStyle "kiro" offers models only as the "model" config option
-	// and fails session/set_model with -32603; anything else also lists
-	// them under "models", as Antigravity does.
+	// and fails session/set_model with -32603; "kiro38" does the same but
+	// leaves the option out of session/new and sends it only in
+	// set_config_option replies, as Kiro 3.8.0 does; anything else also
+	// lists them under "models", as Antigravity does.
 	ModelStyle string `json:"modelStyle,omitempty"`
 	// SessionCaps are advertised session capabilities, such as "delete".
 	SessionCaps []string `json:"sessionCaps,omitempty"`
@@ -102,6 +105,7 @@ type agent struct {
 	replies  map[string]chan json.RawMessage
 	nextID   int
 	exitCode chan int
+	model    string // the model config option's value; "" is "auto"
 }
 
 // Run runs the fake agent and returns its exit status. Flags: -script
@@ -284,12 +288,22 @@ func (a *agent) handle(m *msg) {
 	case "session/new":
 		a.newSession(m)
 	case "session/set_model":
-		if a.script.ModelStyle == "kiro" {
+		if a.kiroStyle() {
 			a.fail(m.ID, -32603, "Internal error")
 		} else {
 			a.reply(m.ID, map[string]any{})
 		}
 	case "session/set_config_option":
+		var p struct {
+			ConfigID string `json:"configId"`
+			Value    string `json:"value"`
+		}
+		if json.Unmarshal(m.Params, &p) == nil && p.ConfigID == "model" {
+			a.mu.Lock()
+			a.model = p.Value
+			a.mu.Unlock()
+		}
+
 		a.reply(m.ID, map[string]any{"configOptions": a.configOptions()})
 	case "session/prompt":
 		go a.prompt(m)
@@ -344,9 +358,17 @@ func (a *agent) initialize(m *msg) {
 	})
 }
 
+func (a *agent) kiroStyle() bool {
+	return a.script.ModelStyle == "kiro" || a.script.ModelStyle == "kiro38"
+}
+
 func (a *agent) configOptions() []map[string]any {
+	a.mu.Lock()
+	cur := cmp.Or(a.model, "auto")
+	a.mu.Unlock()
+
 	return []map[string]any{{
-		"id": "model", "category": "model", "type": "select", "currentValue": "auto",
+		"id": "model", "category": "model", "type": "select", "currentValue": cur,
 		"options": []map[string]any{
 			{"value": "auto", "name": "auto"},
 			{"group": "fast", "name": "Fast", "options": []map[string]any{{"value": "fast-1", "name": "Fast 1"}}},
@@ -367,7 +389,11 @@ func (a *agent) newSession(m *msg) {
 	}
 
 	res := map[string]any{"sessionId": "fake-session", "configOptions": a.configOptions()}
-	if s.ModelStyle != "kiro" {
+	if s.ModelStyle == "kiro38" {
+		res["configOptions"] = []map[string]any{}
+	}
+
+	if !a.kiroStyle() {
 		res["models"] = map[string]any{
 			// deep-1 is listed per effort level, as Antigravity lists its
 			// models.

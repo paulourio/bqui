@@ -111,8 +111,8 @@ bqui knows two agent profiles. A profile holds the launch command, the fast defa
 | Default model | `claude-haiku-4.5` | `claude-haiku-5-5`, effort `high`; `gemini-4-hydrogen-low` when the account lacks it |
 | Effort levels | none | one model ID per level, such as `claude-opus-5-5-high` named "Claude Opus 5.5 (High)" |
 | Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
-| Model list for the picker | `configOptions` entry `model` in the `session/new` reply | `models.availableModels` in the `session/new` reply |
-| Extra session setup | set `autopilot` to `off`; select bqui's agent with `_meta.kiro.modeId` | none |
+| Model list for the picker | `configOptions` entry `model` in the `session/new` reply, or from 3.8.0 only in `session/set_config_option` replies | `models.availableModels` in the `session/new` reply |
+| Extra session setup | set `autopilot` to `off` before the model, since its reply lists the models; select bqui's agent with `_meta.kiro.modeId` | none |
 | Brief delivery | body of the workspace agent file | `_meta.antigravity.systemPrompt.append` in `session/new` (a plain string there is ignored) |
 | Usage reporting | none | `usage` in the `session/prompt` result |
 
@@ -571,7 +571,7 @@ The model inserted the `HAVING` without a newline, so it joined the `GROUP BY` l
 
 On 2026-12-01, Antigravity 1.5.21 no longer offered Gemini 3.8 Flash (Low), so a box fell back to the CLI's default, Gemini 4 Neon (High), with a warning. The smallest model it offered was Gemini 4 Hydrogen (Low), which became the default. From the Linux host, `TestLiveCompose` ran its 12 tasks once on the new default and all passed; each reply took 2.4–4.1 s.
 
-On 2026-12-04, Antigravity 1.5.23 listed each model once per effort level it supports: Claude Opus and Sonnet 5.5 at Low, Medium and High, and Gemini 4 Neon and Hydrogen with XHigh as well. The pickers group those levels under one model. The default then moved to Claude Haiku 5.5 (High), at the user's request: Haiku 5.5 at its lowest level answered Compose requests poorly on the corporate account. On the Linux host's account Antigravity lists no Haiku 5.5, so the profile keeps Gemini 4 Hydrogen (Low) as a silent fallback. The Haiku 5.5 default has not been measured with `TestLiveCompose`, since this host's account does not offer the model. Kiro 3.8.0 lists no levels. It also no longer lists its models in `session/new`, so its picker shows only the configured model.
+On 2026-12-04, Antigravity 1.5.23 listed each model once per effort level it supports: Claude Opus and Sonnet 5.5 at Low, Medium and High, and Gemini 4 Neon and Hydrogen with XHigh as well. The pickers group those levels under one model. The default then moved to Claude Haiku 5.5 (High), at the user's request: Haiku 5.5 at its lowest level answered Compose requests poorly on the corporate account. On the Linux host's account Antigravity lists no Haiku 5.5, so the profile keeps Gemini 4 Hydrogen (Low) as a silent fallback. The Haiku 5.5 default has not been measured with `TestLiveCompose`, since this host's account does not offer the model. Kiro 3.8.0 lists no levels. It also no longer lists its models in `session/new`; the list comes only in the reply to `session/set_config_option`, which accepts any value without an error. Before bqui read those replies, it found no models, refused the configured `claude-haiku-4.5` with "unavailable; using the agent's default", and every Kiro box ran on Kiro's `auto`. bqui now sets `autopilot` first and selects the model from that reply's list; `TestLiveModels` against kiro-cli 3.8.0 lists 8 models and selects `claude-haiku-4.5` with no warning.
 
 ## Roadmap after the first version
 

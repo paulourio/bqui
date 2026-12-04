@@ -344,6 +344,14 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 
 	b := &Box{svc: s, launch: r.launch, sess: sess}
 
+	// The config options go first: Kiro 3.8.0 lists its models only in
+	// their replies, and the model is chosen from that list.
+	for _, kv := range r.launch.Config {
+		if err := sess.SetConfigOption(ctx, kv[0], kv[1]); err != nil {
+			s.log.WarnContext(ctx, "compose: config option", "agent", p.Key, "option", kv[0], "error", err)
+		}
+	}
+
 	if p.Model != "" {
 		if err := sess.SelectModel(ctx, profileModel(sess.Models(), p)); err != nil {
 			var ae *acp.Error
@@ -354,12 +362,6 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 			}
 
 			b.Warning = ae.Error()
-		}
-	}
-
-	for _, kv := range r.launch.Config {
-		if err := sess.SetConfigOption(ctx, kv[0], kv[1]); err != nil {
-			s.log.WarnContext(ctx, "compose: config option", "agent", p.Key, "option", kv[0], "error", err)
 		}
 	}
 

@@ -255,6 +255,32 @@ func TestSelectModelKiroStyle(t *testing.T) {
 	}
 }
 
+// TestSelectModelKiro38 covers Kiro 3.8.0, which lists its models only
+// in set_config_option replies: the session learns them from any set.
+func TestSelectModelKiro38(t *testing.T) {
+	t.Parallel()
+
+	_, _, sess := open(t, fakeacp.Script{ModelStyle: "kiro38"})
+
+	if got := sess.Models(); len(got) != 0 || sess.CurrentModel() != "" {
+		t.Errorf("before a set: Models = %+v, current %q", got, sess.CurrentModel())
+	}
+
+	if err := sess.SetConfigOption(t.Context(), "autopilot", "off"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sess.Models(); len(got) != 2 || got[1].ID != "fast-1" || sess.CurrentModel() != "auto" {
+		t.Errorf("after a set: Models = %+v, current %q", got, sess.CurrentModel())
+	}
+
+	if err := sess.SelectModel(t.Context(), "fast-1"); err != nil || sess.CurrentModel() != "fast-1" {
+		t.Fatalf("select: %v, current %q", err, sess.CurrentModel())
+	}
+
+	wantKind(t, sess.SelectModel(t.Context(), "big-1"), KindModel)
+}
+
 func TestStartFailures(t *testing.T) {
 	t.Parallel()
 

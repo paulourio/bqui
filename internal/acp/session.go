@@ -69,20 +69,28 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 		s.currentModel = res.Models.CurrentModelID
 	}
 
-	for _, o := range res.ConfigOptions {
+	s.noteConfig(res.ConfigOptions)
+
+	return s, nil
+}
+
+// noteConfig keeps the model config option of a session/new or
+// session/set_config_option reply: its values, and the model in use when
+// session/new listed no "models". Kiro 3.8.0 leaves the option out of
+// session/new and sends it only in set_config_option replies.
+func (s *Session) noteConfig(opts []configOption) {
+	for _, o := range opts {
 		if o.ID == "model" || o.Category == "model" {
 			s.configModels = o.values()
 			s.modelOption = o.ID
 
-			if s.currentModel == "" {
+			if len(s.models) == 0 {
 				_ = json.Unmarshal(o.CurrentValue, &s.currentModel)
 			}
 
-			break
+			return
 		}
 	}
-
-	return s, nil
 }
 
 // ID is the agent's session ID.
@@ -134,9 +142,24 @@ func (s *Session) SelectModel(ctx context.Context, id string) error {
 }
 
 // SetConfigOption sets a session config option, such as Kiro's autopilot.
+// The reply's options refresh the session's models (noteConfig); options
+// bqui cannot read are ignored, as before it read them.
 func (s *Session) SetConfigOption(ctx context.Context, id, value string) error {
-	return s.agent.call(ctx, "session/set_config_option",
-		map[string]string{"sessionId": s.id, "configId": id, "value": value}, nil)
+	var res struct {
+		ConfigOptions json.RawMessage `json:"configOptions"`
+	}
+
+	if err := s.agent.call(ctx, "session/set_config_option",
+		map[string]string{"sessionId": s.id, "configId": id, "value": value}, &res); err != nil {
+		return err
+	}
+
+	var opts []configOption
+	if json.Unmarshal(res.ConfigOptions, &opts) == nil {
+		s.noteConfig(opts)
+	}
+
+	return nil
 }
 
 // Close ends the session on the agent: session/delete when advertised
