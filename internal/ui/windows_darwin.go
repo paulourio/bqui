@@ -208,13 +208,27 @@ func (s *Shell) Close() {
 	s.lineage.closeWindow()
 
 	if s.exportCancel != nil {
+		s.exportSeq++
 		s.exportCancel()
 		s.exportCancel = nil
+	}
+
+	if s.jobDocCancel != nil {
+		s.jobDocCancel()
+		s.jobDocCancel = nil
 	}
 
 	s.closePanes()
 	s.closeParked()
 	s.Inspector.preview.Reset()
+	s.Inspector.Close()
+	for _, c := range s.themeColors {
+		if c != objc.Nil {
+			objc.Release(c)
+		}
+	}
+	s.themeColors = nil
+	s.commands = nil
 
 	// shouldClose saved the query. A late edit that cannot be saved now
 	// can only show in another window; the tab row goes with the window,

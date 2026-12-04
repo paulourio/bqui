@@ -126,6 +126,7 @@ func (c *lineageCtl) sync() {
 	}
 
 	c.visTab, c.visWin = tab, win
+	c.s.syncDocTablesVisible()
 
 	if !c.visible() {
 		c.drop()

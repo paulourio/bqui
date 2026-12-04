@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
@@ -19,6 +20,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // composeHost gives the Compose controller the editor's page, bqpls and
@@ -26,6 +28,45 @@ import (
 type composeHost struct {
 	p   *EditorPane
 	cfg *bqconfig.Loader
+	ws  *app.Workspace
+	idx *composeDocIndex
+}
+
+// composeDocIndex maps snapshot file paths to stable document keys so
+// PrintOptions resolves renamed/moved queries dynamically off the main thread.
+type composeDocIndex struct {
+	mu     sync.RWMutex
+	byPath map[string]string
+}
+
+func (idx *composeDocIndex) record(path, doc string) {
+	if idx == nil || path == "" || doc == "" {
+		return
+	}
+
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+
+	if idx.byPath == nil {
+		idx.byPath = map[string]string{}
+	}
+
+	if len(idx.byPath) >= maxComposeDocs*2 {
+		clear(idx.byPath)
+	}
+
+	idx.byPath[filepath.Clean(path)] = doc
+}
+
+func (idx *composeDocIndex) docFor(path string) string {
+	if idx == nil || path == "" {
+		return ""
+	}
+
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+
+	return idx.byPath[filepath.Clean(path)]
 }
 
 func (h composeHost) Send(m compose.Message) { _ = h.p.Bridge.SendApp("compose", m) }
@@ -60,7 +101,8 @@ func (h composeHost) DocumentTables(ctx context.Context, uri string, refs []stri
 }
 
 // PrintOptions are the formatter options of the query's
-// .bqlang/config.toml, found from the model's file URI.
+// .bqlang/config.toml, resolving the query's current path dynamically when a
+// query or workbook has been renamed or moved since the Compose box opened.
 func (h composeHost) PrintOptions(uri string) *formatter.PrintOptions {
 	if h.cfg == nil {
 		return nil
@@ -71,12 +113,81 @@ func (h composeHost) PrintOptions(uri string) *formatter.PrintOptions {
 		path = u.Path
 	}
 
+	if doc := h.idx.docFor(path); doc != "" {
+		if live, _, ok := resolveLibraryDoc(h.ws, doc); ok && live != "" {
+			path = live
+		}
+	}
+
 	cfg, err := h.cfg.ConfigFor(path, path == "")
 	if err != nil || cfg == nil {
 		return nil
 	}
 
 	return cfg.PrintOptions
+}
+
+// resolveLibraryDoc resolves a query's stable file ID dynamically through ws's
+// sidecars and Library (safe off the main thread).
+func resolveLibraryDoc(ws *app.Workspace, doc string) (path, name string, ok bool) {
+	if ws == nil || doc == "" || strings.HasPrefix(doc, "untitled:") || strings.HasPrefix(doc, "job:") {
+		return "", "", false
+	}
+
+	lib := ws.Library()
+	if lib == nil {
+		return "", "", false
+	}
+
+	if p := ws.Sidecars().PathOf(doc); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			if q, found := lib.Find(p); found {
+				return q.Path, q.Name, true
+			}
+
+			return p, strings.TrimSuffix(filepath.Base(p), ".sql"), true
+		}
+	}
+
+	if p, n, found := scanLibraryDoc(lib, doc); found {
+		ws.Sidecars().Bind(doc, p)
+
+		return p, n, true
+	}
+
+	return "", "", false
+}
+
+func scanLibraryDoc(lib *store.Library, doc string) (path, name string, ok bool) {
+	wbs, _, err := lib.Workbooks()
+	if err != nil {
+		return "", "", false
+	}
+
+	checked := 0
+	for _, w := range wbs {
+		if checked >= maxTreeEntries {
+			break
+		}
+
+		qs, _, err := lib.Queries(w.Name)
+		if err != nil {
+			continue
+		}
+
+		for _, q := range qs {
+			checked++
+			if checked > maxTreeEntries {
+				break
+			}
+
+			if meta, _, err := store.ReadQuery(q.Path); err == nil && meta.ID == doc {
+				return q.Path, q.Name, true
+			}
+		}
+	}
+
+	return "", "", false
 }
 
 // composeDir is bqui's folder for the agent CLIs.
@@ -96,7 +207,12 @@ func composeDir(override string) string {
 // so the agent CLIs, their warm sessions and keep_warm are counted once
 // for the app. Nothing runs until the user opens a box.
 func (a *App) newAppCompose() {
-	a.compose = compose.NewService(compose.ServiceOptions{Dir: composeDir(a.opts.ComposeDir), Logger: slog.Default()})
+	opts := compose.ServiceOptions{Dir: composeDir(a.opts.ComposeDir), Logger: slog.Default()}
+	if a.opts.ChildPath != nil {
+		opts.Finder = composeFinderWithPath(a.opts.ChildPath)
+	}
+
+	a.compose = compose.NewService(opts)
 	// Each window's status bar segment follows boxes opening and
 	// settings changes.
 	a.compose.SetOnChange(func() {
@@ -112,7 +228,8 @@ func (a *App) newAppCompose() {
 
 // newCompose gives the window's editor its Compose controller.
 func (s *Shell) newCompose(cfg *bqconfig.Loader) {
-	s.Editor.compose = compose.NewController(s.compose, composeHost{p: s.Editor, cfg: cfg}, slog.Default())
+	s.composeIdx = &composeDocIndex{}
+	s.Editor.compose = compose.NewController(s.compose, composeHost{p: s.Editor, cfg: cfg, ws: s.Workspace, idx: s.composeIdx}, slog.Default())
 
 	if s.Bar != nil {
 		s.newComposeSegment()
@@ -263,11 +380,12 @@ const maxComposeDocs = 16
 type composeDoc struct{ key, path, name string }
 
 // onComposeOpen remembers the shown query's path and name under its key,
-// for a later "Compose ready in …" message.
+// for a later "Compose ready in …" message or format-time config lookup.
 func (s *Shell) onComposeOpen(doc string) {
 	d := composeDoc{key: doc}
 	if s.Workspace.Tab().File != "" {
 		d.path = s.Workspace.DocPath()
+		s.composeIdx.record(d.path, doc)
 	}
 
 	_, d.name = s.Workspace.Heading()
@@ -280,25 +398,73 @@ func (s *Shell) onComposeOpen(doc string) {
 	}
 }
 
+// resolveComposeDoc returns doc's live path and display name, resolving
+// library queries dynamically so banners and question dialogs follow renames
+// and moves.
+func (s *Shell) resolveComposeDoc(doc string) (path, name string, ok bool) {
+	if s.Workspace.DocKey() == doc {
+		if s.Workspace.Tab().File != "" {
+			path = s.Workspace.DocPath()
+		}
+
+		_, name = s.Workspace.Heading()
+
+		return path, name, true
+	}
+
+	for _, w := range s.windows {
+		if w.Workspace.DocKey() == doc {
+			if w.Workspace.Tab().File != "" {
+				path = w.Workspace.DocPath()
+			}
+
+			_, name = w.Workspace.Heading()
+
+			return path, name, true
+		}
+	}
+
+	if p, n, found := resolveLibraryDoc(s.Workspace, doc); found {
+		return p, n, true
+	}
+
+	if i := slices.IndexFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc }); i >= 0 {
+		return s.composeDocs[i].path, s.composeDocs[i].name, true
+	}
+
+	return "", "another query", false
+}
+
+// closeComposeDocs cancels any active Compose turn and closes question dialogs
+// for the given document keys (used when queries or workbooks are trashed).
+func (s *Shell) closeComposeDocs(keys ...string) {
+	for _, doc := range keys {
+		if doc == "" {
+			continue
+		}
+
+		if s.Editor != nil && s.Editor.compose != nil {
+			s.Editor.compose.CloseDoc(doc)
+		}
+
+		s.composeDocs = slices.DeleteFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc })
+	}
+}
+
 // onComposeStatus tells the user about a box whose query is not shown;
 // clicking the message opens that query, where the box shows the answer
 // or the failure.
 func (s *Shell) onComposeStatus(doc, kind, text string) {
-	d := composeDoc{name: "another query"}
-
-	if i := slices.IndexFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc }); i >= 0 {
-		d = s.composeDocs[i]
-	}
+	path, name, _ := s.resolveComposeDoc(doc)
 
 	var open func()
-	if d.path != "" {
-		path := d.path
+	if path != "" {
 		open = func() { s.OpenQuery(path) }
 	}
 
-	m := app.NewStatus(app.StatusInfo, "Compose ready in "+d.name)
+	m := app.NewStatus(app.StatusInfo, "Compose ready in "+name)
 	if kind == "failed" {
-		m = app.NewStatus(app.StatusWarning, "Compose failed in "+d.name+": "+text)
+		m = app.NewStatus(app.StatusWarning, "Compose failed in "+name+": "+text)
 	}
 
 	if s.Bar == nil {

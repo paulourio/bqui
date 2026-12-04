@@ -10,6 +10,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/lineageview"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // Table group item IDs: fixed, above the per-path workbook and query IDs
@@ -222,6 +223,10 @@ func (p *WorkbooksPane) expandTableGroup(role int) {
 		return
 	}
 
+	prev := p.expanding
+	p.expanding = true
+	defer func() { p.expanding = prev }()
+
 	p.Outline.Expand(tableGroupIDs[role], false)
 
 	var walk func(n app.TableTreeNode)
@@ -296,6 +301,7 @@ func (p *WorkbooksPane) setTableFolded(id uint64, folded bool) bool {
 		if p.filter == "" && p.tables.groupsFolded[role] != folded {
 			p.tables.groupsFolded[role] = folded
 			p.s.recordWorkbooksExpansion()
+			p.s.syncDocTablesVisible()
 		}
 
 		return true
@@ -329,6 +335,7 @@ func (p *WorkbooksPane) setTableFolded(id uint64, folded bool) bool {
 func (p *WorkbooksPane) resetTableFolds() {
 	p.tables.groupsFolded = [3]bool{}
 	p.tables.folded = nil
+	p.s.syncDocTablesVisible()
 }
 
 // collapsedTableGroups names the folded groups for the saved layout.
@@ -353,6 +360,8 @@ func (p *WorkbooksPane) restoreTableGroups(names []string) {
 			p.tables.groupsFolded[role] = true
 		}
 	}
+
+	p.s.syncDocTablesVisible()
 }
 
 func (p *WorkbooksPane) tableChildren(id uint64) ([]uint64, bool) {
@@ -555,6 +564,41 @@ func (s *Shell) followDocument() {
 	}
 }
 
+// docTablesVisible reports whether any surface displaying DocTablesLoader's
+// output is currently visible (an expanded Workbooks table group or Lineage).
+func (s *Shell) docTablesVisible() bool {
+	if s.lineage != nil && s.lineage.visible() {
+		return true
+	}
+
+	if s.Workbooks == nil || s.sideTabs == nil {
+		return false
+	}
+
+	if s.Split != objc.Nil && s.paneCollapsed(sidebarItem) {
+		return false
+	}
+
+	if s.sideTabs.Selected() != SidebarWorkbooks {
+		return false
+	}
+
+	p := s.Workbooks
+	if p.filter != "" {
+		return true
+	}
+
+	return !p.tables.groupsFolded[0] || !p.tables.groupsFolded[1] || !p.tables.groupsFolded[2]
+}
+
+// syncDocTablesVisible updates DocTablesLoader's visibility so hidden panes
+// defer bqpls documentTables/statements RPCs until revealed.
+func (s *Shell) syncDocTablesVisible() {
+	if s != nil && s.Workbooks != nil && s.Workbooks.tables.loader != nil {
+		s.Workbooks.tables.loader.SetVisible(s.docTablesVisible())
+	}
+}
+
 // refreshTables asks for the open query's tables again (the billing
 // project or default dataset changed).
 func (s *Shell) refreshTables() {
@@ -656,6 +700,7 @@ func (p *WorkbooksPane) RootTitles() []string {
 // disk; Reload, the app's writes and coming to the front read it again.
 func (p *WorkbooksPane) SetFilter(q string) {
 	p.filter = strings.ToLower(strings.TrimSpace(q))
+	p.s.syncDocTablesVisible()
 
 	if !p.read {
 		p.rebuild()

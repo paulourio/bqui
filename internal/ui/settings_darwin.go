@@ -73,9 +73,10 @@ type prefsWindow struct {
 	pane  *settingsPane
 
 	// The TOML view exists only while the window is open and has shown it.
-	web   *webkit.WebView
-	page  *editor.SettingsPage
-	dirty bool
+	web          *webkit.WebView
+	page         *editor.SettingsPage
+	dirty        bool
+	tomlReadOnly bool
 	// afterSave continues the action that asked to save the TOML view.
 	afterSave func()
 	// confirm asks a question with buttons (appkit.Confirm; smoke checks
@@ -346,7 +347,11 @@ func (p *prefsWindow) followOpenQuery() {
 
 // env builds the tabs and the reference query of the selected tab.
 func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
-	s := p.s
+	s := p.s.Main()
+	if s == nil {
+		s = p.s
+	}
+
 	user := settings.Tab{Level: settings.LevelUser, Path: s.opts.Config.UserConfigPath()}
 	p.tabList = []settings.Tab{user}
 
@@ -1204,8 +1209,22 @@ func (p *prefsWindow) showTOML(line int) {
 	p.showLists(false)
 
 	p.page.SetText(string(p.view.Text), line)
+	p.setTOMLReadOnly(p.view.Unwritable || p.view.ReadOnly != "")
 	p.page.SetMarkers(markers(p.view.Problems))
 	p.page.Focus()
+}
+
+func (p *prefsWindow) setTOMLReadOnly(ro bool) {
+	p.tomlReadOnly = ro
+	if p.web == nil || p.page == nil || !p.page.Ready() {
+		return
+	}
+
+	if ro {
+		p.web.Eval("window.monaco&&monaco.editor&&monaco.editor.getEditors().forEach(function(e){e.updateOptions({readOnly:true})})")
+	} else {
+		p.web.Eval("window.monaco&&monaco.editor&&monaco.editor.getEditors().forEach(function(e){e.updateOptions({readOnly:false})})")
+	}
 }
 
 func markers(problems []bqconfig.Problem) []editor.Marker {
@@ -1230,12 +1249,17 @@ func (p *prefsWindow) ensureWeb() error {
 		MessageName: editor.SettingsMessageName,
 		OnMessage:   page.Receive,
 		Inspectable: p.s.opts.Inspectable,
+		Ephemeral:   true,
+		Navigate:    allowEditorNavigation,
 	})
 	if err != nil {
 		return err
 	}
 
 	page.Eval = web.Eval
+	page.OnReady = func() {
+		p.setTOMLReadOnly(p.tomlReadOnly)
+	}
 	page.OnDirty = func(d bool) {
 		p.dirty = d
 		objc.Msg(p.window, "setDocumentEdited:", d)

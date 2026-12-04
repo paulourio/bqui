@@ -119,6 +119,9 @@ type Options struct {
 	ColumnStyles *app.ColumnStyles
 	// Usage tracks per-day and session slot-time totals (nil: in memory only).
 	Usage *app.UsageTracker
+	// ChildPath returns the resolved login PATH for child subprocesses (gcloud,
+	// ACP CLIs) without mutating process-wide C environ after startup.
+	ChildPath func() string
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
@@ -128,6 +131,7 @@ type Shell struct {
 	// for status bar messages; composeBar is its status bar segment. The
 	// agents run in App.compose.
 	composeDocs []composeDoc
+	composeIdx  *composeDocIndex
 	composeBar  *composeSegment
 	usageBar    *usageSegment
 	healthBar   *healthSegment
@@ -194,10 +198,13 @@ type Shell struct {
 	lastRuns     map[string]store.Run // query path → latest run (tooltips)
 
 	themeColors []objc.ID
-	readOnly    bool // editor read-only (job document)
+	commands    map[string]appkit.MenuItem // by command ID, bound to this window
+	readOnly    bool                       // editor read-only (job document)
 	revealGen   int
 
 	exportCancel func()
+	exportSeq    uint64
+	jobDocCancel context.CancelFunc
 	lastExport   app.ExportProgress
 
 	controls       app.Controls // what syncControls last derived
@@ -252,10 +259,6 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.id = id
 	s.layout = a.State.Window(s.id)
-	a.windows = append(a.windows, s)
-	a.last = s
-
-	s.RebuildMenus()
 
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:         s.lspOptions(),
@@ -290,6 +293,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	}
 
 	s.Editor = ed
+	a.windows = append(a.windows, s)
+	a.last = s
+	s.RebuildMenus()
 	s.newCompose(opts.Config)
 	s.newUsageSegment()
 	s.newHealthSegment()
@@ -374,6 +380,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.fitSidebarMin()
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
+	s.Editor.WatchFocus(s.Window)
 	// An autosave (on the timer goroutine) clears the edited dot.
 	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
 	appkit.SetKeyEquivalentHandler(s.Window, s.handleKey)
@@ -400,6 +407,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	}
 
 	s.restoreLayout()
+	s.syncDocTablesVisible()
 	s.watchFrames()
 	s.watchContent()
 
@@ -1131,7 +1139,14 @@ func (s *Shell) ResolveBillingProject() {
 		ctx, cancel := context.WithTimeout(context.Background(), projectsTimeout)
 		defer cancel()
 
-		if p := bq.DefaultProject(ctx); p != "" {
+		var p string
+		if s.opts.ChildPath != nil {
+			p = defaultProjectWithPath(ctx, s.opts.ChildPath)
+		} else {
+			p = bq.DefaultProject(ctx)
+		}
+
+		if p != "" {
 			objc.Main(func() { // app-wide
 				if s.settings.BillingProject == "" {
 					s.SetBillingProject(p)
