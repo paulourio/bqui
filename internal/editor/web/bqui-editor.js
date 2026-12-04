@@ -925,6 +925,7 @@
           else if (p.do === 'close') c.close();
           else if (p.do === 'runKey') window.bqui.requestRun(false);
           else if (p.do === 'model') c.selectModel(p.text || '');
+          else if (p.do === 'scrollEnd') state.editor.setScrollTop(state.editor.getScrollHeight());
         }
         app('composeProbe', c ? c.probe() : { missing: true });
         break;

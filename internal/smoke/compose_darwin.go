@@ -53,6 +53,13 @@ type composeBox struct {
 	Height     int    `json:"height"`
 	FocusInBox bool   `json:"focusInBox"`
 	Text       string `json:"text"`
+	// Line is the line the box sits under; BoxTop and DOMTop are its top
+	// against the editor's viewport, by Monaco's layout and by the DOM,
+	// and ViewHeight is the viewport's height.
+	Line       int     `json:"line"`
+	BoxTop     float64 `json:"boxTop"`
+	DOMTop     float64 `json:"domTop"`
+	ViewHeight float64 `json:"viewHeight"`
 	// InputHeight is the instruction field's height; Retries counts the
 	// retries when bqui came back to the front.
 	InputHeight int    `json:"inputHeight"`
@@ -81,6 +88,8 @@ type composeResult struct {
 	Discarding composeBox // the second edit under review
 	Refine     composeRefine
 	Discarded  composeBox // after Discard
+	InView     composeBox // a review that arrived with the box scrolled away
+	InViewSQL  string     // the workspace's text after that review was discarded
 
 	// Settings: the Compose section, the agents before and after Stop
 	// Agents Now, and Compose turned off from the menu.
@@ -109,6 +118,8 @@ var composeScript = fakeacp.Script{
 		{Hang: true},
 		{Chunks: []string{"<answer>It lists order IDs.</answer>"}},
 		{Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 20</replace_statement>"}},
+		// For the review that arrives while the box is scrolled away.
+		{DelayMS: 1500, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 40</replace_statement>"}},
 		// For the status bar: answers that arrive after the user moved to
 		// another query.
 		{DelayMS: 2000, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 30</replace_statement>"}},
@@ -271,6 +282,8 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 	composeRefineBack(d)
 	r.Discarded = d.probe("discard", "")
 
+	composeInView(d)
+
 	// Closed boxes delete their sessions in the background.
 	waitMain(5*time.Second, func() bool {
 		r.Deletes, r.Prompts = recordCounts(record)
@@ -344,6 +357,46 @@ func composeRunHeld(d composeDriver) {
 	time.Sleep(300 * time.Millisecond) // a run the page did start would show by now
 
 	onMain(func() { d.r.RunStarted = d.s.Results.Current() != before })
+}
+
+// composeFiller follows the statement in composeInView, long enough that
+// the editor can scroll the box out of view.
+var composeFiller = strings.Repeat("-- filler\n", 150)
+
+// composeInView sends from the WHERE line of a long query's first
+// statement, scrolls to its end while the agent works, and reads the box
+// once the review arrives: it must be back in view, under the changed
+// line. Discard then leaves the query as the steps after it expect.
+func composeInView(d composeDriver) {
+	s, r := d.s, d.r
+	long := composeEdited + composeFiller
+
+	// SetTextAt reports nothing to the workspace; the review's edits will.
+	onMain(func() { s.Editor.SetTextAt(long, 2, 0) })
+	d.until(func(b composeBox) bool { return b.Text == long })
+
+	d.ask("raise it again")
+	d.probe("scrollEnd", "")
+	d.until(settled)
+	time.Sleep(settleDelay) // the overlay follows its zone on Monaco's next frame
+	r.InView = d.probe("", "")
+	d.shot("compose-in-view.png")
+	d.probe("discard", "")
+
+	onMain(func() { s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(composeEdited) })
+	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == composeEdited })
+	onMain(func() { r.InViewSQL = s.Workspace.Tab().SQL })
+}
+
+// composeChangedLine is the 1-based line of text holding mark, or 0.
+func composeChangedLine(text, mark string) int {
+	for i, l := range strings.Split(text, "\n") {
+		if strings.Contains(l, mark) {
+			return i + 1
+		}
+	}
+
+	return 0
 }
 
 // composeRefine is Refine… given up during a review.
@@ -457,6 +510,13 @@ func composeChecks(rep *Report, r composeResult) {
 		rf.Again.Phase, rf.Again.InputText, rf.ButtonBack.Phase, rf.ButtonBack.Review, rf.ButtonBack.Text)
 	rep.check("compose-refine-run-held", !rf.RunStarted && rf.RunHeld.Phase == "refining" && strings.Contains(rf.RunHeld.Blocked, "Accept"),
 		"run started %v, phase %q, message %q", rf.RunStarted, rf.RunHeld.Phase, rf.RunHeld.Blocked)
+	iv := r.InView
+	inView := func(top float64) bool { return top >= 0 && top+float64(iv.Height) <= iv.ViewHeight }
+	rep.check("compose-review-in-view", iv.Phase == "review" && strings.Contains(iv.Text, "> 40") &&
+		iv.Line == composeChangedLine(iv.Text, "> 40") && iv.ViewHeight > 0 && inView(iv.BoxTop) && inView(iv.DOMTop) &&
+		r.InViewSQL == composeEdited,
+		"phase %q, box under line %d (change on %d), top %.0f by layout, %.0f by DOM, height %d of %.0f, error %+v, text after %q",
+		iv.Phase, iv.Line, composeChangedLine(iv.Text, "> 40"), iv.BoxTop, iv.DOMTop, iv.Height, iv.ViewHeight, iv.Error, r.InViewSQL)
 	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
 	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30m" && r.PrefsAgents == 5 &&
 		strings.HasPrefix(r.PrefsStatus, "fake running, "),
