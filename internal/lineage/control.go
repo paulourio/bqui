@@ -135,13 +135,14 @@ func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
 
 	w.framed(FrameIf, "IF", text, w.keyword(n, "IF"), func(opened bool, fr int32) {
 		branch, then, hasElse := 0, true, false
+		prev := kids[0]
 
 		for _, c := range kids {
 			switch x := c.(type) {
 			case *googlesql.ASTStatementList:
 				label, t, off := "IF", text, w.offset(c)
 				if !then {
-					label, t, off = "ELSE", "", w.keywordBefore(n, c, "ELSE")
+					label, t, off = "ELSE", "", w.keywordAfter(prev, c, "ELSE")
 					hasElse = true
 				}
 
@@ -154,6 +155,8 @@ func (w *walker) ifStmt(n *googlesql.ASTIfStatement) {
 					branch++
 				})
 			}
+
+			prev = c
 		}
 
 		w.setPaths(opened, fr, branch, hasElse)
@@ -188,6 +191,9 @@ func (w *walker) clause(c node, opened bool, fr int32, branch int, label string,
 // and one for ELSE.
 func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 	kids := w.kids(n)
+	if len(kids) == 0 {
+		return
+	}
 
 	var operand node
 
@@ -204,6 +210,7 @@ func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 
 	w.framed(FrameCase, "CASE", text, w.keyword(n, "CASE"), func(opened bool, fr int32) {
 		branch, hasElse := 0, false
+		prev := kids[0]
 
 		for _, c := range kids {
 			switch x := c.(type) {
@@ -213,10 +220,12 @@ func (w *walker) caseStmt(n *googlesql.ASTCaseStatement) {
 					branch++
 				})
 			case *googlesql.ASTStatementList:
-				w.lane(opened, fr, branch, "ELSE", "", w.keywordBefore(n, c, "ELSE"), func() { w.stmts(x) })
+				w.lane(opened, fr, branch, "ELSE", "", w.keywordAfter(prev, c, "ELSE"), func() { w.stmts(x) })
 				branch++
 				hasElse = true
 			}
+
+			prev = c
 		}
 
 		w.setPaths(opened, fr, branch, hasElse)

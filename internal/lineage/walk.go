@@ -246,18 +246,51 @@ func (w *walker) keyword(n node, kw string) int32 {
 	return w.at(s)
 }
 
-// keywordBefore is where the last keyword kw starts between from's start
-// and n's start (ELSE before its statement list), or n's start.
-func (w *walker) keywordBefore(from, n node, kw string) int32 {
-	lo, _ := sqlorder.Span(from)
+// keywordAfter is where the first keyword kw starts between the end of
+// prev and the start of n (ELSE after the previous branch), outside
+// comments; n's start when there is none.
+func (w *walker) keywordAfter(prev, n node, kw string) int32 {
+	_, lo := sqlorder.Span(prev)
 	hi, _ := sqlorder.Span(n)
 	lo, hi = max(0, min(lo, len(w.sql))), max(0, min(hi, len(w.sql)))
 
-	if i := lastIndexFold(w.sql[lo:max(lo, hi)], kw); i >= 0 {
+	if i := codeIndexFold(w.sql[lo:max(lo, hi)], kw); i >= 0 {
 		return w.at(lo + i)
 	}
 
 	return w.at(hi)
+}
+
+// codeIndexFold is the first whole-word index of kw in s outside "--",
+// "#" and "/* */" comments, or -1.
+func codeIndexFold(s, kw string) int {
+	for i := 0; i < len(s); {
+		switch {
+		case strings.HasPrefix(s[i:], "--") || s[i] == '#':
+			j := strings.IndexByte(s[i:], '\n')
+			if j < 0 {
+				return -1
+			}
+
+			i += j + 1
+		case strings.HasPrefix(s[i:], "/*"):
+			j := strings.Index(s[i+2:], "*/")
+			if j < 0 {
+				return -1
+			}
+
+			i += j + 4
+		default:
+			if indexFold(s[i:min(len(s), i+len(kw)+1)], kw, false) == 0 && (i == 0 || !identByte(s[i-1])) &&
+				(i+len(kw) == len(s) || !identByte(s[i+len(kw)])) {
+				return i
+			}
+
+			i++
+		}
+	}
+
+	return -1
 }
 
 // stmts walks a statement list.
