@@ -160,13 +160,12 @@ var (
 	instants  = []string{results.TypeDate, results.TypeTimestamp} // Relative: DATETIME has no zone
 )
 
-// group is where a format is listed: the Format menu itself, or a section
-// of its Date & Time submenu.
+// group is the Format menu section a format is listed in.
 type group uint8
 
 const (
 	groupNumber   group = iota // numeric, with a number spec
-	groupValue                 // Yes/No
+	groupValue                 // Yes/No, in the numbers' section
 	groupDate                  // Date & Time: fixed ISO-like forms
 	groupMac                   // Date & Time: the Mac's style
 	groupBrazil                // Date & Time: pt-BR forms
@@ -240,8 +239,8 @@ func lookup(k FormatKind) (kindInfo, bool) {
 	return kinds[i], true
 }
 
-// Kinds lists the formats of the Format menu itself in menu order,
-// without FormatDefault and the Date & Time formats.
+// Kinds lists the numeric formats and Yes/No in menu order, without
+// FormatDefault and the Date & Time formats.
 func Kinds() []FormatKind {
 	var out []FormatKind
 
@@ -254,26 +253,28 @@ func Kinds() []FormatKind {
 	return out
 }
 
-// DateSections lists the Date & Time formats that suit a column of type
-// typ, in submenu order, one slice per section (the runs between
-// separators); it is empty for other types.
-func DateSections(typ string) [][]FormatKind {
+// Sections lists the formats that suit a column of type typ, without
+// FormatDefault, in menu order: one slice per section (the runs between
+// separators). The numeric formats and Yes/No are one section, and the
+// Date & Time formats are four. It is empty for a type no format suits.
+func Sections(typ string) [][]FormatKind {
 	var (
 		out  [][]FormatKind
 		last group
 	)
 
 	for _, ki := range kinds {
-		if ki.group < groupDate || !slices.Contains(ki.types, typ) {
+		if !slices.Contains(ki.types, typ) {
 			continue
 		}
 
-		if len(out) == 0 || ki.group != last {
+		g := max(ki.group, groupValue) // numbers and Yes/No share a section
+		if len(out) == 0 || g != last {
 			out = append(out, nil)
 		}
 
 		out[len(out)-1] = append(out[len(out)-1], ki.kind)
-		last = ki.group
+		last = g
 	}
 
 	return out
