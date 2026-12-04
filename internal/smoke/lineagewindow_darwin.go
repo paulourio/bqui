@@ -7,27 +7,33 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
+	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
 // lineageWindowResult captures the lineage window.
 type lineageWindowResult struct {
-	TabNodes, WinNodes  int
-	Windows             int // windows after a second press
-	Key                 bool
-	TabDir, WinDir      dag.Dir
-	Saved               string
-	MagBefore, MagAfter float64
-	AnchorMoved         float64 // the anchor's screen offset change after an edit
-	AnchorDetail        string
-	TitleBefore, Title  string
+	TabNodes, WinNodes int
+	Windows            int // windows after a second press
+	Key                bool
+	TabDir, WinDir     dag.Dir
+	Saved              string
+	// NamesFull and NamesShort: both panes drew FullTitle under Full ID,
+	// then events under Name; SavedNames is the key saved for Full ID.
+	NamesFull, NamesShort bool
+	FullTitle, SavedNames string
+	MagBefore, MagAfter   float64
+	AnchorMoved           float64 // the anchor's screen offset change after an edit
+	AnchorDetail          string
+	TitleBefore, Title    string
 	// Followed: the window's graph became the other query's (it names
 	// other.table1 and no longer prod.events).
 	Followed bool
@@ -92,6 +98,7 @@ func lineageWindowFlow(s *ui.Shell, dir string) lineageWindowResult {
 
 	lineageWindowOpen(s, &r)
 	lineageWindowDirection(s, &r)
+	lineageWindowNames(s, &r)
 	lineageWindowZoom(s, &r)
 	lineageWindowFollow(s, other.Path, q.Path, &r)
 	r.Leaks = lineageLeaks(s)
@@ -128,6 +135,37 @@ func lineageWindowDirection(s *ui.Shell, r *lineageWindowResult) {
 		s.SetLineageDir(dag.TopToBottom)
 	})
 	waitMain(loadTimeout, func() bool { return s.LineageWindow().Layout().Dir == dag.TopToBottom })
+}
+
+// lineageWindowNames switches table names to Full ID and back to Name,
+// the default: both panes draw prod.events with the billing project in
+// front, then as events.
+func lineageWindowNames(s *ui.Shell, r *lineageWindowResult) {
+	onMain(func() {
+		r.FullTitle = "prod.events"
+		if p := s.BillingProject(); p != "" {
+			r.FullTitle = p + "." + r.FullTitle
+		}
+	})
+
+	shows := func(nm lineageview.Names, title string) bool {
+		for _, p := range []*ui.LineagePane{s.Lineage(), s.LineageWindow()} {
+			if p.Scene() == nil || p.Layout() == nil || p.Names() != nm || !slices.Contains(sceneTitlesIn(p.Scene(), nm), title) {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	onMain(func() { s.SetLineageNames(lineageview.NameFull) })
+	r.NamesFull = waitMain(loadTimeout, func() bool { return shows(lineageview.NameFull, r.FullTitle) })
+
+	onMain(func() {
+		r.SavedNames = s.SavedLineageNames()
+		s.SetLineageNames(lineageview.NameOnly)
+	})
+	r.NamesShort = waitMain(loadTimeout, func() bool { return shows(lineageview.NameOnly, "events") })
 }
 
 // lineageWindowZoom zooms the window to 1.5×, scrolls a node into view
@@ -243,6 +281,8 @@ func lineageWindowChecks(rep *Report, r lineageWindowResult) {
 		"window %d nodes, tab %d; one window after a second press %v, shown %v %s", r.WinNodes, r.TabNodes, r.Windows == 1, r.Key, r.Err)
 	rep.check("lineage-window-direction", r.TabDir == dag.LeftToRight && r.WinDir == dag.LeftToRight && r.Saved == "left-to-right",
 		"tab %v, window %v, saved %q", r.TabDir, r.WinDir, r.Saved)
+	rep.check("lineage-window-names", r.NamesFull && r.NamesShort && r.SavedNames == lineageview.NamesKeyFull,
+		"both panes drew %q under Full ID %v, events under Name %v; saved %q", r.FullTitle, r.NamesFull, r.NamesShort, r.SavedNames)
 	rep.check("lineage-window-zoom", math.Abs(r.MagAfter-1.5) < 0.01 && math.Abs(r.MagBefore-1.5) < 0.01 && r.AnchorMoved <= 1,
 		"magnification %v → %v; the anchor moved %.2f pt on screen: %s", r.MagBefore, r.MagAfter, r.AnchorMoved, r.AnchorDetail)
 	rep.check("lineage-window-follow", r.Followed && r.Title != r.TitleBefore && strings.HasPrefix(r.Title, "Lineage — "),

@@ -56,7 +56,7 @@ func unparsed(n int) *Scene {
 	sc, _ := NewScene(lineage.Graph{
 		Out:   []int32{0},
 		Notes: lineage.Notes{Unparsed: n, FirstUnparsed: lineage.Pos{Line: 14, Column: 1}},
-	}, time.Unix(int64(n), 0), 0)
+	}, time.Unix(int64(n), 0), 0, "")
 
 	return sc
 }

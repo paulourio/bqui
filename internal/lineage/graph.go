@@ -170,9 +170,12 @@ func (g *Graph) str(i uint32) string {
 
 // Title is node i's label as drawn, cut at MaxLabel: "3 · INSERT INTO
 // agg", "temp t #2", "<Result 4>", "+12 more".
-func (g *Graph) Title(i int) string {
+func (g *Graph) Title(i int) string { return g.TitleAs(i, g.str(g.Nodes[i].Name)) }
+
+// TitleAs is Title with name in place of node i's own name: a table
+// shown with less or more of its path.
+func (g *Graph) TitleAs(i int, name string) string {
 	n := &g.Nodes[i]
-	name := g.str(n.Name)
 
 	var s string
 

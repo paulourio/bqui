@@ -26,7 +26,7 @@ func paintScenes(t testing.TB) map[string]struct {
 		v := &View{Mag: 1}
 		v.ExpandAll(sc)
 
-		lay, err := sc.D.Layout(Input(sc, v, dag.LeftToRight, FixedMetrics(1)), nil)
+		lay, err := sc.D.Layout(Input(sc, v, dag.LeftToRight, NameFull, FixedMetrics(1)), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +41,7 @@ func paintScenes(t testing.TB) map[string]struct {
 	add("control", scene(t, controlFlow...))
 	add("large", scene(t, genScript(40)...))
 
-	sc, err := NewScene(nestedCap(), time.Time{}, 0)
+	sc, err := NewScene(nestedCap(), time.Time{}, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestEdgeStyles(t *testing.T) {
 	for name, s := range paintScenes(t) {
 		for _, r := range s.lay.Routes {
 			if st := EdgeStyle(s.sc, r); st == Lane {
-				t.Errorf("%s: a lane-to-lane route %s → %s", name, s.sc.Title(r.From), s.sc.Title(r.To))
+				t.Errorf("%s: a lane-to-lane route %s → %s", name, s.sc.Title(r.From, NameFull), s.sc.Title(r.To, NameFull))
 			}
 		}
 	}
@@ -288,7 +288,7 @@ func TestBanners(t *testing.T) {
 		lineage.CutEdges:    "Lineage stops at statement 976: the 4,000-edge limit",
 		lineage.CutFrames:   "Lineage stops at statement 976: the 500-frame limit",
 	} {
-		sc, _ := NewScene(lineage.Graph{Out: []int32{0}, Notes: lineage.Notes{Cut: cut, CutStmt: 976, CutAt: lineage.Pos{Line: 5}}}, when, 0)
+		sc, _ := NewScene(lineage.Graph{Out: []int32{0}, Notes: lineage.Notes{Cut: cut, CutStmt: 976, CutAt: lineage.Pos{Line: 5}}}, when, 0, "")
 		if b := Banners(Shown{Scene: sc}); len(b) != 1 || b[0].Text != want || b[0].Pos.Line != 5 {
 			t.Errorf("cut %v: %+v", cut, b)
 		}
@@ -296,7 +296,7 @@ func TestBanners(t *testing.T) {
 
 	g := flat(dag.MaxNodes, 1)
 	g.Notes = lineage.Notes{Dynamic: 2, FirstDynamic: lineage.Pos{Line: 7, Column: 3}, Unparsed: 3, Cut: lineage.CutNodes, CutStmt: 9}
-	sc, _ := NewScene(g, when, 0)
+	sc, _ := NewScene(g, when, 0, "")
 
 	b := Banners(Shown{Scene: sc, Stale: true, Since: when, Line: 14})
 	kinds := make([]BannerKind, len(b))
@@ -315,7 +315,7 @@ func TestBanners(t *testing.T) {
 		t.Errorf("banners %+v", b)
 	}
 
-	folded, _ := NewScene(boxes(400, 4, 1), when, 0)
+	folded, _ := NewScene(boxes(400, 4, 1), when, 0, "")
 	if b := Banners(Shown{Scene: folded}); len(b) != 1 || b[0].Text != "1 box stays collapsed: the 2,000-node layout limit" {
 		t.Errorf("folded banners %+v", b)
 	}

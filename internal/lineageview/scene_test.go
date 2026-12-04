@@ -13,7 +13,7 @@ func checkOrder(t *testing.T, sc *Scene) {
 
 	for i := range int32(sc.Len()) {
 		if p := sc.D.Parent(i); p >= i {
-			t.Errorf("element %d (%s) has parent %d", i, sc.Title(i), p)
+			t.Errorf("element %d (%s) has parent %d", i, sc.Title(i, NameFull), p)
 		}
 
 		if f, n := sc.Elem(i); (f < 0) == (n < 0) {
@@ -35,7 +35,7 @@ func TestSceneTwoStatements(t *testing.T) {
 	for i := range int32(sc.Len()) {
 		if sc.IsBox(i) {
 			if box >= 0 {
-				t.Fatalf("two expandable boxes: %q and %q", sc.Title(box), sc.Title(i))
+				t.Fatalf("two expandable boxes: %q and %q", sc.Title(box, NameFull), sc.Title(i, NameFull))
 			}
 
 			box = i
@@ -105,7 +105,7 @@ func TestSceneLayoutCap(t *testing.T) {
 		{dag.MaxNodes, 1, 1},
 		{lineage.MaxNodes, 0, 0},
 	} {
-		sc, err := NewScene(flat(c.nodes, c.frames), time.Time{}, 0)
+		sc, err := NewScene(flat(c.nodes, c.frames), time.Time{}, 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +135,7 @@ func TestSceneFoldsBoxesAtTheCap(t *testing.T) {
 		{1, 1},
 		{5, 2},
 	} {
-		sc, err := NewScene(boxes(400, 4, c.frames), time.Time{}, 0)
+		sc, err := NewScene(boxes(400, 4, c.frames), time.Time{}, 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,14 +164,14 @@ func BenchmarkScene(b *testing.B) {
 
 	b.Run("L", func(b *testing.B) {
 		for b.Loop() {
-			if _, err := NewScene(g, time.Time{}, 0); err != nil {
+			if _, err := NewScene(g, time.Time{}, 0, ""); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 	b.Run("Cap", func(b *testing.B) {
 		for b.Loop() {
-			if _, err := NewScene(atCap, time.Time{}, 0); err != nil {
+			if _, err := NewScene(atCap, time.Time{}, 0, ""); err != nil {
 				b.Fatal(err)
 			}
 		}

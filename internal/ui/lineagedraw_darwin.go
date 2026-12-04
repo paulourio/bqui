@@ -124,7 +124,7 @@ func (d *lineageDrawer) scaled(dash []float64) []float64 {
 // group draws a frame, a lane or an expanded box with its title bar.
 func (d *lineageDrawer) group(i int32) {
 	r := d.lay.Rects[i]
-	title := d.sc.Title(i)
+	title := d.sc.Title(i, d.p.names)
 
 	switch {
 	case d.sc.IsLane(i):
@@ -204,7 +204,7 @@ func (d *lineageDrawer) leaf(i int32) {
 		appkit.StrokeRoundedRect(pill, pill.Size.Height/2, 1, d.ink.separator)
 		appkit.DrawTextAligned("↻", pill, d.font.badge, d.ink.secondary, appkit.AlignCenter)
 	}
-	d.titleIn(r, d.sc.Title(i), color, inset, right)
+	d.titleIn(r, d.sc.Title(i, d.p.names), color, inset, right)
 
 	if detail := lineageview.Detail(d.sc, i, d.p.ctes()); detail != "" && d.text {
 		x := r.X + d.g.PadX + inset

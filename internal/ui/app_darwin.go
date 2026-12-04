@@ -19,6 +19,7 @@ import (
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/datefmt"
 	"github.com/paulourio/bqui/internal/editor"
+	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
@@ -53,10 +54,13 @@ type App struct {
 	// window restored or chose one (lineageDirSet).
 	lineageDir    dag.Dir
 	lineageDirSet bool
-	warned        map[string]bool        // configuration warnings already logged
-	fonts         appFonts               // the user file's font families, resolved
-	billing       atomic.Pointer[string] // readable from any goroutine
-	all           []string               // the user's projects (picker)
+	// lineageNames is the table name detail, likewise (lineageNamesSet).
+	lineageNames    lineageview.Names
+	lineageNamesSet bool
+	warned          map[string]bool        // configuration warnings already logged
+	fonts           appFonts               // the user file's font families, resolved
+	billing         atomic.Pointer[string] // readable from any goroutine
+	all             []string               // the user's projects (picker)
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
 	usage        *app.UsageTracker // daily & session slot-time usage across windows
