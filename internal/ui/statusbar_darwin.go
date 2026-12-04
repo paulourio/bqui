@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -415,10 +416,17 @@ func newStatusButton(title, tip, axLabel string, onClick func()) objc.ID {
 	return btn
 }
 
-// InsertSegment puts a view among the trailing segments at index.
-func (b *StatusBar) InsertSegment(v objc.ID, index int) {
+// insertNextTo puts v among the trailing segments right before anchor,
+// or right after it when after is set; the order the segments are
+// built in does not matter.
+func (b *StatusBar) insertNextTo(v, anchor objc.ID, after bool) {
+	idx := slices.Index(objc.ArrayItems(objc.Msg(b.trailing, "arrangedSubviews")), anchor)
+	if after {
+		idx++
+	}
+
 	appkit.UseAutoLayout(v)
-	objc.Msg(b.trailing, "insertArrangedSubview:atIndex:", v, int64(index))
+	objc.Msg(b.trailing, "insertArrangedSubview:atIndex:", v, int64(idx))
 }
 
 // AddSegment appends a view to the trailing segments.
