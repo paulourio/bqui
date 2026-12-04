@@ -177,11 +177,81 @@
     app('console', { level: 'error', msg: 'unhandled rejection: ' + fmt(e.reason) });
   });
 
+  // Bounds on the page's LSP document-open gate: open document URIs
+  // remembered between didOpen and didClose, and requests held while a
+  // synchronous turn (MonacoLspClient.setServerCapabilities) registers
+  // language providers ahead of sending didOpen.
+  var MAX_OPEN_LSP_DOCS = 64;
+  var MAX_HELD_LSP_REQS = 32;
+  var openLspURIs = Object.create(null);
+  var openLspOrder = [];
+  var heldLsp = [];
+  var heldLspScheduled = false;
+
+  function rememberLspOpen(uri) {
+    if (openLspURIs[uri]) return;
+    while (openLspOrder.length >= MAX_OPEN_LSP_DOCS) {
+      delete openLspURIs[openLspOrder.shift()];
+    }
+    openLspURIs[uri] = true;
+    openLspOrder.push(uri);
+  }
+
+  function forgetLspOpen(uri) {
+    if (!openLspURIs[uri]) return;
+    delete openLspURIs[uri];
+    var idx = openLspOrder.indexOf(uri);
+    if (idx >= 0) openLspOrder.splice(idx, 1);
+  }
+
+  function releaseHeldLsp(uri) {
+    var keep = [];
+    for (var i = 0; i < heldLsp.length; i++) {
+      if (!uri || heldLsp[i].uri === uri) post({ t: 'lsp', m: heldLsp[i].msg });
+      else keep.push(heldLsp[i]);
+    }
+    heldLsp = keep;
+  }
+
+  function flushHeldLsp() {
+    heldLspScheduled = false;
+    releaseHeldLsp('');
+  }
+
+  function postLsp(msg) {
+    var td = msg && msg.params && msg.params.textDocument;
+    // Monaco's LSP client lowercases URIs in didOpen/didChange/didClose
+    // but not in requests (for example "%3F" from "?" in a file name).
+    var uri = td && typeof td.uri === 'string' ? (td.uri = td.uri.toLowerCase()) : '';
+    if (msg && msg.method === 'textDocument/didOpen' && uri) {
+      rememberLspOpen(uri);
+      post({ t: 'lsp', m: msg });
+      releaseHeldLsp(uri);
+      return;
+    }
+    if (msg && msg.method === 'textDocument/didClose' && uri) {
+      releaseHeldLsp(uri);
+      forgetLspOpen(uri);
+      post({ t: 'lsp', m: msg });
+      return;
+    }
+    if (uri && msg.id !== undefined && msg.method && !openLspURIs[uri]) {
+      if (heldLsp.length >= MAX_HELD_LSP_REQS) post({ t: 'lsp', m: heldLsp.shift().msg });
+      heldLsp.push({ uri: uri, msg: msg });
+      if (!heldLspScheduled) {
+        heldLspScheduled = true;
+        Promise.resolve().then(flushHeldLsp);
+      }
+      return;
+    }
+    post({ t: 'lsp', m: msg });
+  }
+
   // A Worker-shaped port: Monaco's createTransportToWorker() only needs
   // postMessage and addEventListener('message').
   var lspListeners = [];
   var port = {
-    postMessage: function (msg) { post({ t: 'lsp', m: msg }); },
+    postMessage: postLsp,
     addEventListener: function (type, fn) { if (type === 'message') lspListeners.push(fn); },
     removeEventListener: function (type, fn) {
       lspListeners = lspListeners.filter(function (f) { return f !== fn; });
@@ -459,17 +529,28 @@
   // before the next swap: a second swap before them makes Monaco's word
   // highlighter throw "Unexpected error during occurrence request". Never
   // call ed.setModel elsewhere.
+  var disposeTimers = Object.create(null);
   function showModel(ed, path, text) {
     var uri = monaco.Uri.file(path.toLowerCase());
+    var nextKey = uri.toString();
+    if (disposeTimers[nextKey]) {
+      clearTimeout(disposeTimers[nextKey]);
+      delete disposeTimers[nextKey];
+    }
     var cur = ed.getModel();
-    if (cur && cur.uri.toString() === uri.toString()) { setValueKeepingUndo(cur, text); return; }
+    if (cur && cur.uri.toString() === nextKey) { setValueKeepingUndo(cur, text); return; }
     var next = monaco.editor.getModel(uri) || monaco.editor.createModel(text, 'sql', uri);
     if (next.getValue() !== text) next.setValue(text);
     ed.setModel(next);
     // Requests still running on the old model (semantic tokens, code lenses)
     // reject if it is disposed under them, so dispose it a little later.
     if (cur && cur !== next) {
-      setTimeout(function () { if (ed.getModel() !== cur && !cur.isDisposed()) cur.dispose(); }, MODEL_DISPOSE_DELAY_MS);
+      var curKey = cur.uri.toString();
+      if (disposeTimers[curKey]) clearTimeout(disposeTimers[curKey]);
+      disposeTimers[curKey] = setTimeout(function () {
+        delete disposeTimers[curKey];
+        if (ed.getModel() !== cur && !cur.isDisposed()) cur.dispose();
+      }, MODEL_DISPOSE_DELAY_MS);
     }
   }
 
