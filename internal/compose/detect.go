@@ -128,6 +128,9 @@ func (f *Finder) lookup(ctx context.Context, name string, first []string) string
 	return ""
 }
 
+// loginShellMaxBytes caps stdout read from the login-shell probe.
+const loginShellMaxBytes = 4096
+
 // loginShell asks $SHELL -l for the binary, as a terminal would find it.
 func loginShell(ctx context.Context, name string) (string, error) {
 	sh := os.Getenv("SHELL")
@@ -142,10 +145,7 @@ func loginShell(ctx context.Context, name string) (string, error) {
 	cmd.Stdin = nil
 	cmd.WaitDelay = time.Second
 
-	out, err := cmd.Output()
-	if len(out) > 4096 {
-		out = out[:4096]
-	}
+	out, _, err := readBoundedOutput(cmd, loginShellMaxBytes)
 
 	// A login profile may print banners; the path is the last line.
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")

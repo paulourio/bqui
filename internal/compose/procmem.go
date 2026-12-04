@@ -3,6 +3,7 @@ package compose
 import (
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -15,6 +16,41 @@ const (
 	psMaxBytes = 4 << 20 // a ps listing larger than this is refused
 )
 
+// readBoundedOutput runs cmd and reads at most limit bytes from stdout via
+// io.LimitReader so a runaway subprocess cannot allocate unbounded memory.
+// If output exceeds limit bytes, the subprocess is killed and truncated is
+// reported as true.
+func readBoundedOutput(cmd *exec.Cmd, limit int64) (out []byte, truncated bool, err error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+
+	out, rerr := io.ReadAll(io.LimitReader(stdout, limit+1))
+	_ = stdout.Close()
+
+	if int64(len(out)) > limit {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+
+		_ = cmd.Wait()
+
+		return out[:limit], true, nil
+	}
+
+	werr := cmd.Wait()
+	if rerr != nil {
+		return nil, false, rerr
+	}
+
+	return out, false, werr
+}
+
 // treeRSS returns the resident memory in bytes of each process tree
 // rooted at roots: the root and every descendant, since an agent CLI may
 // run its model client as a child (Kiro runs node).
@@ -22,12 +58,15 @@ func treeRSS(ctx context.Context, roots []int) (map[int]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, psTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,rss=").Output()
+	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,rss=")
+	cmd.WaitDelay = time.Second
+
+	out, truncated, err := readBoundedOutput(cmd, psMaxBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(out) > psMaxBytes {
+	if truncated {
 		return nil, errors.New("ps listing over 4 MiB")
 	}
 
