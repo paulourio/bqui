@@ -55,6 +55,7 @@ var sections = []struct{ key, title string }{
 	{"ui.compose", "Compose"},
 	{"ui.results", "Results"},
 	{"ui.preview", "Preview"},
+	{"ui.lineage", "Lineage"},
 	{"ui.snapshots", "Snapshots"},
 	{"ui.usage", "Usage"},
 	{"format", "Format"},

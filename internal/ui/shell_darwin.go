@@ -679,6 +679,9 @@ func (s *Shell) applyUserSettings() {
 	_, labelWarnings := app.AutoLabels(cfg.UI) // runs read it from the file (applyConfig)
 	warnings = append(warnings, labelWarnings...)
 
+	_, lineageWarnings := app.LineageEnabled(cfg.UI)
+	warnings = append(warnings, lineageWarnings...)
+
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)
