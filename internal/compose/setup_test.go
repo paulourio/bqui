@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -213,6 +214,19 @@ func TestCandidates(t *testing.T) {
 
 	if got := Candidates(s); got[0].Kind != KindOther || got[0].Name != "local" {
 		t.Errorf("configured: %+v", got)
+	}
+
+	// P2-21: under AgentAuto, custom non-builtin agents appear in sorted
+	// order after builtins without duplicating overridden builtins.
+	s.Agent = AgentAuto
+	s.Agents = map[string]AgentSettings{
+		"agy":   {Model: "custom-model"},
+		"zebra": {Command: []string{"z-cli"}},
+		"alpha": {Command: []string{"a-cli"}},
+	}
+
+	if got := keys(Candidates(s)); !slices.Equal(got, []string{"kiro", "agy", "alpha", "zebra"}) {
+		t.Errorf("auto with custom agents = %q, want [kiro agy alpha zebra]", got)
 	}
 }
 
@@ -548,4 +562,25 @@ func envValue(env []string, name string) string {
 	}
 
 	return v
+}
+
+// TestReadBoundedOutput verifies P3-02: subprocess stdout pipes stop at
+// limit via io.LimitReader instead of buffering unbounded output.
+func TestReadBoundedOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	// Control: output exactly at limit is not truncated.
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "printf '12345678'")
+	out, trunc, err := readBoundedOutput(cmd, 8)
+	if err != nil || trunc || string(out) != "12345678" {
+		t.Fatalf("at limit: out=%q trunc=%v err=%v", out, trunc, err)
+	}
+
+	// Over limit: huge output stops at limit and marks truncated.
+	cmd = exec.CommandContext(ctx, "/bin/sh", "-c", "while true; do printf '0123456789abcdef'; done")
+	out, trunc, err = readBoundedOutput(cmd, 64)
+	if err != nil || !trunc || len(out) != 64 {
+		t.Fatalf("over limit: len=%d trunc=%v err=%v", len(out), trunc, err)
+	}
 }

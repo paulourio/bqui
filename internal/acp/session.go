@@ -430,9 +430,14 @@ func (s *Session) release() {
 	delete(a.turns, s.id)
 	a.active--
 	a.lastUse = time.Now()
+	idle, onIdle := a.sessions == 0 && a.active == 0, a.onIdle
 	a.mu.Unlock()
 
 	<-s.busy
+
+	if idle && onIdle != nil {
+		onIdle()
+	}
 }
 
 // The note* methods run on the reader goroutine.

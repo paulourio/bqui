@@ -699,3 +699,112 @@ func TestByteOffset(t *testing.T) {
 		t.Error("a line past the end was accepted")
 	}
 }
+
+// TestControllerBoxErrorUsesBoxAgent verifies P2-21: when a box targets an
+// explicit agent (e.g. "agy") under AgentAuto, auth errors report that
+// agent's login hint and exclude it from e.Others.
+func TestControllerBoxErrorUsesBoxAgent(t *testing.T) {
+	t.Setenv(fakeEnv, "1")
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeScript := func(s fakeacp.Script) string {
+		p := filepath.Join(t.TempDir(), "script.json")
+		b, merr := json.Marshal(s)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+
+		if werr := os.WriteFile(p, b, 0o600); werr != nil {
+			t.Fatal(werr)
+		}
+
+		return p
+	}
+
+	kiroScript := writeScript(fakeacp.Script{})
+	agyScript := writeScript(fakeacp.Script{AuthRequired: true})
+
+	svc := NewService(ServiceOptions{Dir: t.TempDir(), Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(svc.Stop)
+
+	set := DefaultSettings()
+	set.Agent = AgentAuto
+	set.Agents = map[string]AgentSettings{
+		"kiro": {Command: []string{self, "-script", kiroScript, "--"}},
+		"agy":  {Command: []string{self, "-script", agyScript, "--"}},
+	}
+	svc.Configure(set, "")
+
+	h := newHost()
+	c := NewController(svc, h, slog.New(slog.DiscardHandler))
+	t.Cleanup(c.Close)
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "agent": "agy"})
+
+	m := h.next(t, "state", "stopped")
+	if m.Error == nil || m.Error.Kind != "auth" {
+		t.Fatalf("error = %+v, want auth", m.Error)
+	}
+
+	if m.Error.Login != "agy" || !strings.Contains(m.Error.Text, "Antigravity") {
+		t.Errorf("wrong agent in auth error: login=%q text=%q", m.Error.Login, m.Error.Text)
+	}
+
+	if slices.Contains(m.Error.Others, "agy") || !slices.Contains(m.Error.Others, "kiro") {
+		t.Errorf("Others = %q, want kiro without agy", m.Error.Others)
+	}
+}
+
+// TestControllerCloseDoc verifies P2-23: CloseDoc cancels any active turn,
+// clears busy state, and closes any Compose question window for that doc
+// while leaving boxes for other documents intact.
+func TestControllerCloseDoc(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{Turns: []fakeacp.Turn{{Hang: true}}})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "file:doc-a"})
+	handle(c, map[string]any{"op": "open", "id": 2, "doc": "file:doc-b"})
+	h.next(t, "state", "ready")
+	h.next(t, "state", "ready")
+
+	handle(c, map[string]any{"op": "send", "id": 1, "text": ctlDoc, "instruction": "rewrite"})
+	h.next(t, "state", "waiting")
+
+	if !c.Busy() {
+		t.Fatal("expected controller to be busy during turn")
+	}
+
+	// Simulate an open question window on box 1 as well.
+	c.mu.Lock()
+	c.boxes[1].asking = true
+	c.mu.Unlock()
+
+	c.CloseDoc("file:doc-a")
+
+	if c.Busy() {
+		t.Fatal("controller remained busy after CloseDoc")
+	}
+
+	select {
+	case wmsg := <-h.win:
+		if wmsg.Op != "close" || wmsg.ID != 1 {
+			t.Fatalf("window msg = %+v, want close id 1", wmsg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("CloseDoc did not close asking Compose window")
+	}
+
+	c.mu.Lock()
+	_, hasA := c.boxes[1]
+	_, hasB := c.boxes[2]
+	c.mu.Unlock()
+
+	if hasA || !hasB {
+		t.Fatalf("boxes after CloseDoc(doc-a): hasA=%v hasB=%v, want false true", hasA, hasB)
+	}
+
+	h.quiet(t, 250*time.Millisecond)
+}

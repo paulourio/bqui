@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -545,3 +546,113 @@ func TestOpenAssets(t *testing.T) {
 		t.Fatalf("loader: %v %d %q", err, len(loader.Body), loader.ContentType)
 	}
 }
+
+// TestBridgeQueueBounds verifies P3-02: sendQ rejects frames once
+// maxQueueFrames or maxQueueBytes is reached, and outbox drops oldest
+// envelopes to remain within both caps.
+func TestBridgeQueueBounds(t *testing.T) {
+	b := &Bridge{
+		log:      slogDiscard(),
+		sendWake: make(chan struct{}, 1),
+		opts:     Options{Schedule: func(func()) {}},
+	}
+
+	// sendQ frame cap: maxQueueFrames fits, next fails with errQueueFull.
+	body := []byte(`{"jsonrpc":"2.0","method":"noop"}`)
+	for i := range maxQueueFrames {
+		if err := b.queueServer(body, false); err != nil {
+			t.Fatalf("queueServer %d: %v", i, err)
+		}
+	}
+
+	if err := b.queueServer(body, false); !errors.Is(err, errQueueFull) {
+		t.Fatalf("over frame cap: err = %v, want errQueueFull", err)
+	}
+
+	// sendQ byte cap: a single frame larger than maxQueueBytes is rejected.
+	b.sendQ, b.sendBytes = nil, 0
+
+	if err := b.queueServer(make([]byte, maxQueueBytes+1), false); !errors.Is(err, errQueueFull) {
+		t.Fatalf("over byte cap: err = %v, want errQueueFull", err)
+	}
+
+	// outbox frame cap: pushing maxQueueFrames+10 keeps the newest maxQueueFrames.
+	for i := range maxQueueFrames + 10 {
+		m, _ := json.Marshal(fmt.Sprintf("m-%d", i))
+		b.enqueue(Envelope{T: "app", M: m})
+	}
+
+	if len(b.outbox) != maxQueueFrames {
+		t.Fatalf("outbox len = %d, want %d", len(b.outbox), maxQueueFrames)
+	}
+
+	if got := string(b.outbox[0].env.M); got != `"m-10"` {
+		t.Fatalf("outbox oldest = %s, want \"m-10\"", got)
+	}
+
+	// outbox byte cap: envelopes stay <= maxQueueBytes and oversized single envelope is dropped.
+	b.outbox, b.outBytes = nil, 0
+
+	b.enqueue(Envelope{T: "app", M: make(json.RawMessage, maxQueueBytes+1)})
+	if len(b.outbox) != 0 || b.outBytes != 0 {
+		t.Fatalf("oversized envelope queued: len=%d bytes=%d", len(b.outbox), b.outBytes)
+	}
+
+	big := make(json.RawMessage, maxQueueBytes/2)
+	b.enqueue(Envelope{T: "app", M: big})
+	b.enqueue(Envelope{T: "app", M: big})
+
+	if len(b.outbox) != 1 || b.outBytes > maxQueueBytes {
+		t.Fatalf("outbox byte bound violated: len=%d bytes=%d", len(b.outbox), b.outBytes)
+	}
+}
+
+// TestBridgePageStatsUnblocksOnClose verifies P3-12: closing the bridge
+// (or failing pending requests when bqpls stops) closes b.statsWait so
+// in-flight PageStats callers return ErrClosed promptly instead of waiting
+// for context timeout.
+func TestBridgePageStatsUnblocksOnClose(t *testing.T) {
+	h := newHarness(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := h.b.PageStats(ctx)
+		errCh <- err
+	}()
+
+	// Wait until PageStats has registered its waiter.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.b.pendMu.Lock()
+		n := len(h.b.statsWait)
+		h.b.pendMu.Unlock()
+
+		if n == 1 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("PageStats did not register waiter")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := h.b.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("PageStats err = %v, want ErrClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("PageStats remained blocked after Bridge.Close")
+	}
+}
+
+func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }

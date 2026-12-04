@@ -73,6 +73,8 @@ type DocTablesLoader struct {
 	stop     func()
 	inFlight bool
 	again    bool
+	visible  bool
+	stale    bool
 	closed   bool
 
 	status DocTablesStatus
@@ -98,7 +100,34 @@ func NewDocTablesLoader(fetch DocTablesFetch, post func(func()), changed func(),
 		}
 	}
 
-	return &DocTablesLoader{fetch: fetch, post: post, changed: changed, opts: opts}
+	return &DocTablesLoader{fetch: fetch, post: post, changed: changed, opts: opts, visible: true}
+}
+
+// SetVisible tells the loader whether any view showing the document's
+// tables (such as Workbooks table groups or a Lineage view) is visible.
+// While hidden, triggers record that the tables are stale instead of
+// running bqpls RPCs; becoming visible triggers one refresh if stale.
+func (l *DocTablesLoader) SetVisible(visible bool) {
+	if l.closed || l.visible == visible {
+		return
+	}
+
+	l.visible = visible
+
+	if !visible {
+		if l.stop != nil {
+			l.stop()
+			l.stop = nil
+			l.stale = true
+		}
+
+		return
+	}
+
+	if l.stale && l.uri != "" {
+		l.stale = false
+		l.trigger()
+	}
 }
 
 // SetDocument follows the editor to the document at path ("" for the
@@ -138,7 +167,7 @@ func (l *DocTablesLoader) reset() {
 		l.cancel = nil
 	}
 
-	l.inFlight, l.again, l.uri = false, false, ""
+	l.inFlight, l.again, l.stale, l.uri = false, false, false, ""
 	l.result, l.err = DocTablesReply{}, nil
 }
 
@@ -183,8 +212,14 @@ func (l *DocTablesLoader) Refresh() {
 }
 
 // trigger schedules a fetch Debounce from now, or one more after the
-// request in flight.
+// request in flight. While hidden it only marks the loader stale.
 func (l *DocTablesLoader) trigger() {
+	if !l.visible {
+		l.stale = true
+
+		return
+	}
+
 	if l.inFlight {
 		l.again = true
 
@@ -200,6 +235,12 @@ func (l *DocTablesLoader) trigger() {
 		l.post(func() {
 			if !l.closed && gen == l.gen && !l.inFlight {
 				l.stop = nil
+				if !l.visible {
+					l.stale = true
+
+					return
+				}
+
 				l.start()
 			}
 		})

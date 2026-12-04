@@ -1,12 +1,14 @@
 package app
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -74,5 +76,66 @@ func TestJobDocIsReadOnlyAndNotPersisted(t *testing.T) {
 
 	if _, body, _ := store.ReadQuery(q.Path); !strings.HasPrefix(body, "-- From job job_42\nSELECT 42") {
 		t.Errorf("saved body = %q", body)
+	}
+}
+
+// TestSaveJobDocToNilLibraryAndSizeCap verifies P2-20: SaveJobDocTo returns
+// an error instead of panicking when the workspace has no library, and
+// rejects job SQL whose prefixed text exceeds store.MaxNewQueryTextBytes
+// without leaving an unopenable file behind.
+func TestSaveJobDocToNilLibraryAndSizeCap(t *testing.T) {
+	// Negative control: nil library returns an error without panicking.
+	wNoLib, err := OpenWorkspace(WorkspaceOptions{Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ref := bq.JobRef{Project: "p", Location: "US", JobID: "job_nil"}
+	if err = wNoLib.OpenJobDoc(ref, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = wNoLib.SaveJobDocTo("wb"); err == nil {
+		t.Fatal("SaveJobDocTo with nil library succeeded")
+	}
+
+	// Size bound: prefix + SQL one byte over MaxNewQueryTextBytes is rejected.
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := OpenWorkspace(WorkspaceOptions{Library: lib, InitialSQL: "SELECT 1", Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	open, _ := w.CurrentQuery()
+	prefix := "-- From job job_big\n"
+	bigSQL := strings.Repeat("a", store.MaxNewQueryTextBytes-len(prefix)+1)
+
+	if err = w.OpenJobDoc(bq.JobRef{Project: "p", Location: "US", JobID: "job_big"}, bigSQL); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = w.SaveJobDocTo(open.Workbook); !errors.Is(err, fsbound.ErrTooLarge) {
+		t.Fatalf("oversized SaveJobDocTo err = %v, want ErrTooLarge", err)
+	}
+
+	// Exactly at MaxNewQueryTextBytes succeeds and opens cleanly.
+	exactSQL := strings.Repeat("a", store.MaxNewQueryTextBytes-len(prefix))
+	if err = w.OpenJobDoc(bq.JobRef{Project: "p", Location: "US", JobID: "job_big"}, exactSQL); err != nil {
+		t.Fatal(err)
+	}
+
+	q, err := w.SaveJobDocTo(open.Workbook)
+	if err != nil {
+		t.Fatalf("at-limit SaveJobDocTo failed: %v", err)
+	}
+
+	if w.Tab().File != q.Path {
+		t.Fatalf("open file = %q, want %q", w.Tab().File, q.Path)
 	}
 }

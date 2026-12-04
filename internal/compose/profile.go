@@ -69,9 +69,22 @@ func Candidates(s Settings) []Profile {
 	case AgentOff:
 		return nil
 	case AgentAuto:
-		out := make([]Profile, 0, len(builtins))
+		out := make([]Profile, 0, len(builtins)+len(s.Agents))
 		for _, b := range builtins {
 			out = append(out, profile(s, b.Key))
+		}
+
+		var custom []string
+		for k := range s.Agents {
+			if builtin(k) == nil {
+				custom = append(custom, k)
+			}
+		}
+
+		slices.Sort(custom)
+
+		for _, k := range custom {
+			out = append(out, profile(s, k))
 		}
 
 		return out

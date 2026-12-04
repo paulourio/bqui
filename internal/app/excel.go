@@ -121,7 +121,7 @@ func pruneExcel(dir string, keep int) error {
 		path := filepath.Join(dir, e.Name())
 
 		switch {
-		case strings.HasSuffix(e.Name(), ".xlsx"+partialSuffix):
+		case isExcelPartial(e.Name()):
 			if time.Since(info.ModTime()) > excelStalePartial {
 				_ = os.Remove(path)
 			}
@@ -143,4 +143,17 @@ func pruneExcel(dir string, keep int) error {
 	}
 
 	return nil
+}
+
+func isExcelPartial(name string) bool {
+	if !strings.HasSuffix(name, partialSuffix) {
+		return false
+	}
+
+	stem := strings.TrimSuffix(name, partialSuffix)
+	if strings.HasSuffix(stem, ".xlsx") {
+		return true
+	}
+
+	return strings.HasPrefix(stem, ".") && strings.Contains(stem, ".xlsx.")
 }

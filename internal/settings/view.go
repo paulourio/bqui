@@ -142,6 +142,12 @@ type View struct {
 	Problems []bqconfig.Problem
 	// ReadOnly says why the tab cannot be edited; "" when it can.
 	ReadOnly string
+	// Unwritable reports that neither the form nor the TOML view may write
+	// the file (disabled user config, unreadable/oversized file, or a
+	// folder file owned by another user). A file with a TOML syntax error
+	// sets ReadOnly for the form but leaves Unwritable false so the TOML
+	// view can repair it.
+	Unwritable bool
 	// Governing is the folder file that decides [format], [lint] and
 	// [cost] for the reference query, or the user file, or "".
 	Governing string
@@ -161,16 +167,22 @@ func Load(env Env, tab Tab) *View {
 
 	if tab.Path == "" {
 		v.ReadOnly = "The bqlang user file is disabled (" + bqconfig.UserConfigEnv + ")."
+		v.Unwritable = true
 	} else {
 		text, stamp, err := read(tab.Path)
 		if err != nil {
 			v.ReadOnly = err.Error()
+			v.Unwritable = true
 		}
 
 		v.Text, v.Stamp = text, stamp
 
-		if tab.Dir != "" && v.ReadOnly == "" && !ownedByMe(tab) {
-			v.ReadOnly = "Another user owns " + tab.Path + ", so bqlang ignores it and bqui does not change it."
+		if tab.Dir != "" && !ownedByMe(tab) {
+			if v.ReadOnly == "" {
+				v.ReadOnly = "Another user owns " + tab.Path + ", so bqlang ignores it and bqui does not change it."
+			}
+
+			v.Unwritable = true
 		}
 	}
 

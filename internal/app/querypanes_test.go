@@ -157,6 +157,45 @@ func TestQueryPanesClear(t *testing.T) {
 	}
 }
 
+func TestQueryPanesForget(t *testing.T) {
+	var q QueryPanes[*fakeRun]
+
+	// Zero value: unknown key returns zero, false.
+	if r, ok := q.Forget("missing"); ok || r != nil {
+		t.Fatalf("Forget on empty = (%v, %v), want (nil, false)", r, ok)
+	}
+
+	running := &fakeRun{id: 1, running: true}
+	finished := &fakeRun{id: 2}
+	q.Park("run", PanesEntry[*fakeRun]{Run: running, Tab: 1}, isRunning)
+	q.Park("done", PanesEntry[*fakeRun]{Run: finished, Tab: 2}, isRunning)
+	q.Park("tabonly", PanesEntry[*fakeRun]{Tab: 3}, isRunning)
+
+	// Forget drops a running parked run and returns it for cancellation.
+	r, ok := q.Forget("run")
+	if !ok || r != running {
+		t.Fatalf("Forget(run) = (%v, %v), want (%v, true)", r, ok, running)
+	}
+
+	if _, found := q.Take("run"); found {
+		t.Fatal("forgotten key still present in Take")
+	}
+
+	// Forget on a tab-only entry removes it and returns false (no run to cancel).
+	if r, ok := q.Forget("tabonly"); ok || r != nil {
+		t.Fatalf("Forget(tabonly) = (%v, %v), want (nil, false)", r, ok)
+	}
+
+	if _, found := q.Take("tabonly"); found {
+		t.Fatal("forgotten tab-only key still present in Take")
+	}
+
+	// Untouched entry remains intact.
+	if !slices.Equal(ids(q.Runs()), []int{2}) {
+		t.Fatalf("remaining runs = %v, want [2]", ids(q.Runs()))
+	}
+}
+
 func TestPastRunNote(t *testing.T) {
 	at := time.Date(2026, 12, 1, 14, 5, 0, 0, time.Local)
 

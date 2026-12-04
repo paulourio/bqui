@@ -86,10 +86,11 @@ type Bridge struct {
 	// Frames for bqls are queued and written by one goroutine: pipe writes
 	// block until bqls reads, and callers include the main thread (every
 	// keystroke), which must never wait on the language server.
-	sendMu   sync.Mutex
-	sendQ    []outFrame
-	sendWake chan struct{}
-	sendDone chan struct{}
+	sendMu    sync.Mutex
+	sendQ     []outFrame
+	sendBytes int
+	sendWake  chan struct{}
+	sendDone  chan struct{}
 
 	nextID    atomic.Int64
 	pendMu    sync.Mutex
@@ -98,6 +99,7 @@ type Bridge struct {
 
 	outMu     sync.Mutex
 	outbox    []queued
+	outBytes  int
 	scheduled bool
 	ready     bool
 	closed    atomic.Bool
@@ -134,6 +136,17 @@ type rpcError struct {
 
 // ErrClosed is returned after Close.
 var ErrClosed = errors.New("editor: bridge closed")
+
+// errQueueFull is returned when sendQ hits its frame or byte cap.
+var errQueueFull = errors.New("editor: send queue full")
+
+// maxQueueFrames and maxQueueBytes bound both sendQ (frames queued for
+// bqpls) and outbox (envelopes queued for the page) so a stalled server
+// or UI thread cannot grow either queue without limit.
+const (
+	maxQueueFrames = 4096
+	maxQueueBytes  = 64 << 20
+)
 
 // errRPC wraps JSON-RPC error responses.
 var errRPC = errors.New("editor: rpc error")
@@ -503,7 +516,18 @@ func (b *Bridge) queueServer(body []byte, page bool) error {
 	frame = append(frame, body...)
 
 	b.sendMu.Lock()
+	if len(b.sendQ) >= maxQueueFrames || b.sendBytes+len(frame) > maxQueueBytes {
+		frames, bytesQueued := len(b.sendQ), b.sendBytes
+		b.sendMu.Unlock()
+		b.log.Warn("editor: send queue full; dropping frame",
+			slog.Int("frames", frames), slog.Int("bytes", bytesQueued),
+			slog.Int("frameBytes", len(frame)), slog.Int("maxFrames", maxQueueFrames), slog.Int("maxBytes", maxQueueBytes))
+
+		return errQueueFull
+	}
+
 	b.sendQ = append(b.sendQ, outFrame{frame: frame, body: off, page: page})
+	b.sendBytes += len(frame)
 	b.sendMu.Unlock()
 	b.wake()
 
@@ -542,6 +566,7 @@ func (b *Bridge) writeLoop() {
 			b.sendMu.Lock()
 			q := b.sendQ
 			b.sendQ = nil
+			b.sendBytes = 0
 			b.sendMu.Unlock()
 
 			if len(q) == 0 {
@@ -664,6 +689,11 @@ func (b *Bridge) failPending() {
 		close(ch)
 		delete(b.pending, id)
 	}
+
+	for id, ch := range b.statsWait {
+		close(ch)
+		delete(b.statsWait, id)
+	}
 }
 
 // queued is an outbox entry. yield ends the delivery chunk after env, so
@@ -673,16 +703,51 @@ type queued struct {
 	yield bool
 }
 
+func envBytes(e Envelope) int { return len(e.T) + len(e.M) + len(e.P) }
+
 // enqueue adds env to the outbox and schedules one flush per burst.
 func (b *Bridge) enqueue(env Envelope) { b.push(queued{env: env}) }
 
-// push adds q to the outbox and schedules one flush per burst.
+// push adds q to the outbox and schedules one flush per burst. The outbox
+// is bounded to maxQueueFrames frames and maxQueueBytes bytes, dropping
+// the oldest queued envelopes when full so a stalled page cannot grow
+// memory without limit.
 func (b *Bridge) push(q queued) {
+	sz := envBytes(q.env)
+	if sz > maxQueueBytes {
+		b.log.Warn("editor: outbox envelope exceeds byte cap; dropping",
+			slog.Int("bytes", sz), slog.Int("limit", maxQueueBytes))
+
+		return
+	}
+
+	var dropped int
+
 	b.outMu.Lock()
 	b.outbox = append(b.outbox, q)
+	b.outBytes += sz
+
+	if len(b.outbox) > maxQueueFrames || b.outBytes > maxQueueBytes {
+		drop := 0
+		for drop < len(b.outbox) && (len(b.outbox)-drop > maxQueueFrames || b.outBytes > maxQueueBytes) {
+			b.outBytes -= envBytes(b.outbox[drop].env)
+			drop++
+		}
+
+		dropped = drop
+		remaining := copy(b.outbox, b.outbox[drop:])
+		clear(b.outbox[remaining:])
+		b.outbox = b.outbox[:remaining]
+	}
+
 	schedule := b.ready && !b.scheduled
 	b.scheduled = b.scheduled || schedule
 	b.outMu.Unlock()
+
+	if dropped > 0 {
+		b.log.Warn("editor: outbox full; dropped oldest envelopes",
+			slog.Int("dropped", dropped), slog.Int("maxFrames", maxQueueFrames), slog.Int("maxBytes", maxQueueBytes))
+	}
 
 	if schedule {
 		b.opts.Schedule(b.flush)
@@ -713,6 +778,7 @@ func (b *Bridge) flush() {
 	b.outMu.Lock()
 	batch := b.outbox
 	b.outbox = nil
+	b.outBytes = 0
 	b.scheduled = false
 	b.outMu.Unlock()
 

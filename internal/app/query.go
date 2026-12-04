@@ -358,6 +358,10 @@ type Runner struct {
 	nextID  int
 	lastUI  map[int]time.Time
 	trailer map[int]bool // a throttled update is scheduled
+
+	// exportGate, when set by tests, runs after the temporary partial file
+	// is created and before rows are written.
+	exportGate func(ctx context.Context, tmp string) error
 }
 
 // SetMaxSpillBytes changes the per-run spill cap (<= 0 restores the default).
