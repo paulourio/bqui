@@ -393,5 +393,23 @@ func (s *Shell) LineageDir() dag.Dir { return s.lineage.dir }
 // canvas menu does (smoke checks).
 func (s *Shell) SetLineageDir(dir dag.Dir) { s.setLineageDir(dir) }
 
+// LineageRetained reports whether the window's lineage still holds a
+// scene, a layout or a buffer built from one: false while it is hidden
+// or switched off (smoke and profile checks).
+func (s *Shell) LineageRetained() bool {
+	c := s.lineage
+	if c.shown.Scene != nil || c.tracker.Shown().Scene != nil || c.pipe.CacheStats().Entries > 0 {
+		return true
+	}
+
+	for _, p := range c.panes() {
+		if p.retains() {
+			return true
+		}
+	}
+
+	return false
+}
+
 // LineageShown is what the Lineage tab shows (smoke checks).
 func (s *Shell) LineageShown() lineageview.Shown { return s.lineage.shown }
