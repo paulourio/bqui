@@ -108,6 +108,7 @@ An edge runs from what a statement reads to the statement, and from the statemen
 
 ## Interaction
 
+- **Click** goes to the innermost element under the pointer: a CTE inside an expanded box inside a loop frame inside an `IF` lane is the CTE, and a point in a box's title bar or padding is the box. Where two rectangles touch, the deeper one wins, then the one drawn later.
 - **Click** on a box, a CTE or a temp table moves the editor to its SQL (the statement, the CTE's name, the `CREATE`) and focuses it. A double click or the ▸ disclosure expands or collapses a box.
 - **Table node menu:** Copy Name, and Preview, which opens the inspector's Preview tab as the explorer's Preview does.
 - **Canvas menu:** Expand All, Collapse All, Layout ›, Zoom to Fit, Copy Image.
@@ -156,7 +157,17 @@ type Node struct {
 
 The graph holds no pointers, so the garbage collector does not scan its arrays. At the caps below it takes about 80 KB for nodes and 16 KB for edges. The `Key` field lets the view keep its state when an edit renumbers the nodes: a table's key is its name, a box's key is its kind, target and position among boxes of that kind, and a CTE's key is its box's key plus its name.
 
-The layout cache maps a group's key and a content hash (members, expanded set, direction, interface scale) to that group's local layout. The cache holds 256 entries and evicts the least recently used one. Expanding one box therefore lays out only that box and the levels above it, and an edit inside one statement lays out only that statement's box again.
+The layout cache keeps each group's ordering, the costly part of a layout: the layering and the twelve barycenter sweeps. Its key is the group's key plus a 64-bit hash of the group's member keys and of the edges between its members. An ordering does not depend on the direction, the interface size, the node sizes or which member boxes are collapsed. Switching direction or text size therefore reuses every entry, expanding a box orders only that box, and an edit inside one statement orders only that statement's box again. Geometry is computed again on every layout, in time linear in the nodes and edges. The cache holds 256 orderings and 65,536 indices, and the least recently used ordering goes first.
+
+## Layout decisions (2026-12-03)
+
+Package `internal/dag` holds the layout; it knows nothing about lineage or plans. The coordinator accepted these choices for chain B, and the user has not objected:
+
+- **Scale outside the layout.** The view passes node sizes, insets and gaps already scaled to the interface size, because text measured at 18 pt is not a fixed multiple of its width at 13 pt.
+- **Execution graph.** The function `plan.LayoutAt` is an adapter over `dag`, checked against the code it replaced on 400 random plans at every size from 9 to 24 pt. Layers, orders, edges and crossings are identical for acyclic plans without repeated inputs. Coordinates are identical at 13 pt and within 1e-9 pt at other sizes, where the largest difference measured was 1.0e-10 pt: `dag` adds sizes where the old code multiplied them.
+- **Plans BigQuery does not return.** In a cycle, the edge that closes it no longer adds a layer. A stage listed as its own input draws no edge, and an input listed twice draws one edge.
+- **Caps.** The layout keeps the first 2,000 nodes and 4,000 edges in input order and reports what it cut (`dag.Dropped`, `plan.Layout.Dropped`). Groups nest at most 16 levels in the layout; a deeper node joins its ancestor's level. The 3-deep frame rule above is the builder's and comes first. Past 2,000 stages the Execution graph draws the first 2,000 without a note for now; chain C adds the note for both graphs.
+- **Back edges.** An edge whose lifted ends close a cycle inside one level, such as a frame that writes a top-level table and reads it again, is marked `Back`. An edge between two lanes stays in one layer and is not.
 
 The type `lineage.View` holds one view's state: the magnification, the key of the node in view with its offset, the expanded keys and the selected key. Views live in memory per document URI, for up to 64 documents (least recently used first out). Only the direction is saved, as `UIState.LineageLayout`.
 
@@ -170,7 +181,8 @@ The type `lineage.View` holds one view's state: the magnification, the key of th
 | CTEs per box | 300 (`MaxCTEs`) | The rest fold into a "+N more" node |
 | Frame depth, frames | 3 and 500 | Deeper statements join the third frame; the build stops at the 501st frame |
 | Dynamic literal depth | 1 | Nested literals stay unparsed |
-| Layout cache | 256 groups | Least recently used group out |
+| Layout input | 2,000 nodes, 4,000 edges, 16 nesting levels (`dag.MaxNodes`, `MaxEdges`, `MaxDepth`) | The rest is cut in input order and reported; deeper nodes join the 16th level |
+| Layout cache | 256 orderings, 65,536 indices (`dag.MaxCacheEntries`, `MaxCacheInts`) | Least recently used ordering out |
 | View states | 64 documents, 1,024 expanded keys each | Oldest document out; oldest expansion forgotten |
 | Labels | 80 characters, conditions 40 | Cut with an ellipsis, full text on hover |
 
