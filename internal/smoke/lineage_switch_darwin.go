@@ -10,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqlang/bqconfig"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/ui"
@@ -32,7 +33,10 @@ type lineageSwitchResult struct {
 	OffRetained    bool // a scene, layout or buffer kept while off
 	OnSegments     int
 	OnTab          int
-	Err            string
+	// The ⌃⌘ digits after each switch: what ⌃⌘4 runs, the key Execution
+	// Details shows, and the tabs ⌃⌘4 and ⌃⌘8 select.
+	OffKeys, OnKeys lineageKeys
+	Err             string
 }
 
 // lineageStale breaks the SQL, waits for the grey graph and checks that
@@ -84,6 +88,9 @@ func lineageSwitch(s *ui.Shell, dir string, r *lineageSwitchResult) {
 
 	var before int64
 
+	loads := 0
+	onMain(func() { loads = s.KeybindingLoads() })
+
 	onMain(func() {
 		s.ApplyUserSettings()
 		r.OffSegments = s.Tabs().SegmentCount()
@@ -99,6 +106,8 @@ func lineageSwitch(s *ui.Shell, dir string, r *lineageSwitchResult) {
 	// Long enough for bqpls, the 250 ms debounce and a fetch.
 	time.Sleep(2 * time.Second)
 
+	r.OffKeys = pressLineageKeys(s, loads)
+
 	onMain(func() {
 		r.OffParsed = s.LineagePipeline().Parsed() - before
 		r.OffRetained = s.LineageRetained()
@@ -112,12 +121,60 @@ func lineageSwitch(s *ui.Shell, dir string, r *lineageSwitchResult) {
 	}
 
 	onMain(func() {
+		loads = s.KeybindingLoads()
 		s.ApplyUserSettings()
 		r.OnSegments, r.OnTab = s.Tabs().SegmentCount(), s.SelectedTab()
 	})
+
+	r.OnKeys = pressLineageKeys(s, loads)
+	onMain(func() { s.SelectTab(ui.TabResults) })
+}
+
+// lineageKeys is what the bottom tabs' ⌃⌘ digits do.
+type lineageKeys struct {
+	Reloaded   bool   // the keymap reloaded after the switch
+	Four       string // the command ⌃⌘4 runs
+	DetailsKey string // the key View › Execution Details shows
+	FourTab    int    // the tab after pressing ⌃⌘4 on Results
+	EightTab   int    // … and after ⌃⌘8
+}
+
+// pressLineageKeys waits for the keymap reload that follows the switch,
+// then reads and presses ⌃⌘4 and ⌃⌘8.
+func pressLineageKeys(s *ui.Shell, loads int) lineageKeys {
+	var k lineageKeys
+
+	k.Reloaded = waitMain(loadTimeout, func() bool { return s.KeybindingLoads() > loads })
+
+	ctrlCmd := uint64(nsControlKey | nsCommandKey)
+
+	onMain(func() {
+		if sc, err := app.ParseShortcut("ctrl+cmd+4"); err == nil {
+			k.Four, _, _ = s.Keymap().Lookup([]app.Shortcut{sc}, 0)
+		}
+
+		st, _ := appkit.MenuItemByID(s.NSApp, "bqui.showExecutionDetails")
+		k.DetailsKey = st.Key
+		s.SelectTab(ui.TabResults)
+		sendKey(s, "4", ctrlCmd)
+	})
+	waitMain(viewKeyWait, func() bool { return s.SelectedTab() != ui.TabResults })
+	onMain(func() {
+		k.FourTab = s.SelectedTab()
+		sendKey(s, "8", ctrlCmd)
+	})
+	waitMain(viewKeyWait, func() bool { return s.SelectedTab() == ui.TabHistory })
+	onMain(func() { k.EightTab = s.SelectedTab() })
+
+	return k
 }
 
 func lineageSwitchChecks(rep *Report, r lineageSwitchResult) {
+	off, on := r.OffKeys, r.OnKeys
+	rep.check("lineage-keys",
+		off.Reloaded && off.Four == "bqui.showExecutionDetails" && off.DetailsKey == "4" && off.FourTab != ui.TabLineage &&
+			on.Reloaded && on.Four == "bqui.showLineage" && on.DetailsKey == "5" && on.FourTab == ui.TabLineage && on.EightTab == ui.TabHistory,
+		"off: %+v; on: %+v", off, on)
 	rep.check("lineage-stale", r.Grey && strings.HasPrefix(r.GreyBanner, "SQL does not parse (line") && !r.GreyClickMoved && r.Cleared,
 		"grey %v, banner %q, a click moved the editor %v, cleared after the fix %v", r.Grey, r.GreyBanner, r.GreyClickMoved, r.Cleared)
 	rep.check("lineage-off", r.Err == "" && r.OffSegments == 7 && !r.OffMenuShown && !r.OffCommand && r.OffTab != ui.TabLineage &&

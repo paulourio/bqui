@@ -29,8 +29,10 @@ func (a *App) readLineageOn() bool {
 // switched off, every window loses its Lineage tab, View menu item and
 // window, and forgets what it built; switched on, the tab comes back
 // after Chart. The ⌃⌘ digits follow the tabs, so the keymap reloads.
-func (a *App) applyLineage() {
-	on := a.readLineageOn()
+func (a *App) applyLineage() { a.setLineageOn(a.readLineageOn()) }
+
+// setLineageOn applies the switch's value (applyLineage).
+func (a *App) setLineageOn(on bool) {
 	if on == a.lineageOn {
 		return
 	}
