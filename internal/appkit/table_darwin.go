@@ -149,6 +149,12 @@ type Table struct {
 
 	// headerMenu is the column-title menu (HeaderMenu; owned by View).
 	headerMenu objc.ID
+	// headerH0 is the header row's own height, before titles grew it (0:
+	// not read yet).
+	headerH0 float64
+	// titleSize is the column-title size rescaleHeader last applied (0:
+	// none yet).
+	titleSize float64
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -761,7 +767,7 @@ func (t *Table) addColumn(idx int, c TableColumn, fittedW float64) {
 
 	header := objc.Msg(col, "headerCell")
 	objc.Msg(header, "setStringValue:", objc.String(c.Title))
-	fitHeaderCell(header, c.Italic)
+	fitHeaderCell(header, c.Italic, t.TitleFontSize())
 	objc.Msg(header, "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
 
 	if c.ToolTip != "" {
@@ -882,7 +888,7 @@ func (t *Table) SetColumnItalic(id string, italic bool) {
 	}
 
 	t.cols[i].Italic = italic
-	setHeaderFont(objc.Msg(col, "headerCell"), italic)
+	setHeaderFont(objc.Msg(col, "headerCell"), italic, t.TitleFontSize())
 
 	if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
 		objc.Msg(header, "setNeedsDisplay:", true)
@@ -906,7 +912,7 @@ func (t *Table) SetColumnTitle(id, title string) {
 	t.cols[i].Title = title
 	cell := objc.Msg(col, "headerCell")
 	objc.Msg(cell, "setStringValue:", objc.String(title))
-	fitHeaderCell(cell, t.cols[i].Italic)
+	fitHeaderCell(cell, t.cols[i].Italic, t.TitleFontSize())
 
 	if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
 		objc.Msg(header, "setNeedsDisplay:", true)
@@ -1494,9 +1500,10 @@ func (t *Table) SetFontFamily(family string) {
 func (t *Table) LineHeight() float64 { return textHeight(t.fonts().regular) }
 
 // SetFontSize gives the table its own cell font size (0: follow
-// SetGridFontSize) and redraws it. Columns the user sized by hand scale
-// with the font; auto-fit refits the others. The caller sets the row
-// height.
+// SetGridFontSize) and redraws it. The column titles scale with it
+// (TitleFontSize) and the header row grows to fit them. Columns the user
+// sized by hand scale with the font; auto-fit refits the others. The
+// caller sets the row height.
 func (t *Table) SetFontSize(size float64) {
 	checkReentrancy("table font size")
 
@@ -1505,6 +1512,11 @@ func (t *Table) SetFontSize(size float64) {
 
 	now := t.FontSize()
 	if now == old {
+		// The grid size may have moved under an unchanged cell size.
+		if t.TitleFontSize() != t.titleSize {
+			rescaleHeader(t.View)
+		}
+
 		return
 	}
 
@@ -1518,6 +1530,7 @@ func (t *Table) SetFontSize(size float64) {
 
 	t.fit.applying = false
 
+	rescaleHeader(t.View)
 	t.reloadView()
 	t.queueFit()
 }
@@ -1542,6 +1555,12 @@ func (t *Table) commandScroll(flags uint64, dy float64, precise bool, momentum u
 // regular or mono cell font.
 func (t *Table) MeasureTextWidth(text string, mono bool) float64 {
 	return measureAt(t.family, t.FontSize(), text, mono)
+}
+
+// MeasureTitleWidth returns the single-line width of text in the table's
+// column-title font (TitleFontSize).
+func (t *Table) MeasureTitleWidth(text string) float64 {
+	return textWidthAt(t.family, t.FontSize(), text, FontHeader)
 }
 
 // SetRowHeight changes the row height (for a new grid font size).

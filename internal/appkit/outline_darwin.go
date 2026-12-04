@@ -490,7 +490,7 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	for i, c := range cols {
 		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
 		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
-		fitHeaderCell(objc.Msg(col, "headerCell"), false)
+		fitHeaderCell(objc.Msg(col, "headerCell"), false, uiTitleSize())
 		objc.Msg(col, "setResizingMask:", columnResizeUserAndAuto)
 
 		if c.Width > 0 {
