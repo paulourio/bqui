@@ -210,13 +210,15 @@ func (l *linker) emit(in, base int32, u *unit) bool {
 
 	l.lastNum = num
 
-	// Reads first, so that every edge points forward.
-	boxReads := l.readAll(in, u.reads)
-
+	// Reads first, so that every edge points forward; CTE reads before
+	// the final query's, in source order, so a table's position is its
+	// first read.
 	cteReads := make([][]int32, len(u.ctes))
 	for i := range u.ctes {
 		cteReads[i] = l.readAll(in, u.ctes[i].reads)
 	}
+
+	boxReads := l.readAll(in, u.reads)
 
 	box := l.box(in, num, u)
 	out := box
