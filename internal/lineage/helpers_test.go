@@ -28,14 +28,37 @@ func docStmts(parts ...string) []lsp.StatementInfo {
 	return out
 }
 
-// split splits a script at ";" + newline into statement texts.
+// split splits a script into statement texts at ";" + newline, unless
+// the next line is indented or continues a block (ELSE, END, …).
 func split(sql string) []string {
 	var out []string
 
-	for p := range strings.SplitSeq(sql, ";\n") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
+	cont := func(p string) bool {
+		if p == "" || p[0] == ' ' || p[0] == '\t' {
+			return true
 		}
+
+		for _, kw := range []string{"ELSE", "ELSEIF", "END", "WHEN", "EXCEPTION", "UNTIL"} {
+			if strings.HasPrefix(p, kw+" ") || p == kw {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	for p := range strings.SplitSeq(sql, ";\n") {
+		if len(out) > 0 && cont(p) {
+			out[len(out)-1] += ";\n" + p
+
+			continue
+		}
+
+		out = append(out, p)
+	}
+
+	for i := range out {
+		out[i] = strings.TrimSpace(out[i])
 	}
 
 	return out
