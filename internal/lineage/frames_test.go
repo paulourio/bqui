@@ -344,8 +344,8 @@ notes
   F1 lane IF a ⊂ F0
   F2 IF b ⊂ F1
   F3 lane IF b ⊂ F2
-  F4 IF c ⊂ F3
-  F5 lane IF c · deeper blocks merged ⊂ F4
+  F4 IF c · deeper blocks merged ⊂ F3
+  F5 lane IF c ⊂ F4
 nodes
   deep @F5
   5 · SELECT @F5
