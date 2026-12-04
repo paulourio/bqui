@@ -68,6 +68,10 @@ type MenuItem struct {
 	// ToolTip is shown over the item: why a disabled item is disabled,
 	// say.
 	ToolTip string
+	// Hidden leaves the item out of its menu (a switched-off feature).
+	// It keeps its identifier and key equivalent; pair it with an
+	// Enabled that returns false so the key does nothing.
+	Hidden bool
 }
 
 func (it MenuItem) separator() bool {
@@ -234,6 +238,10 @@ func buildItem(it MenuItem) objc.ID {
 
 	if it.ToolTip != "" {
 		objc.Msg(mi, "setToolTip:", objc.String(it.ToolTip))
+	}
+
+	if it.Hidden {
+		objc.Msg(mi, "setHidden:", true)
 	}
 
 	if it.Secondary {
