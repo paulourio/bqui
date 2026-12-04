@@ -55,21 +55,21 @@ func Banners(sh Shown) []Banner {
 		pos := n.CutAt
 		out = append(out, Banner{
 			Kind: BannerCut, Pos: &pos,
-			Text: "Lineage stops at statement " + grouped(int(n.CutStmt)) + ": " + n.Cut.String(),
+			Text: "Lineage stops at statement " + Grouped(int(n.CutStmt)) + ": " + n.Cut.String(),
 		})
 	}
 
 	if sc.Folded > 0 {
 		out = append(out, Banner{
 			Kind: BannerFolded,
-			Text: count(sc.Folded, "box stays", "boxes stay") + " collapsed: the " + grouped(dag.MaxNodes) + "-node layout limit",
+			Text: count(sc.Folded, "box stays", "boxes stay") + " collapsed: the " + Grouped(dag.MaxNodes) + "-node layout limit",
 		})
 	}
 
 	if d := sc.D.Dropped(); d.Any() {
 		text := d.String()
 		if d.Nodes > 0 {
-			text = "Showing " + grouped(sc.Len()) + " of " + grouped(sc.Len()+d.Nodes) + " nodes: " + text
+			text = "Showing " + Grouped(sc.Len()) + " of " + Grouped(sc.Len()+d.Nodes) + " nodes: " + text
 		}
 
 		out = append(out, Banner{Kind: BannerDropped, Text: text})
@@ -108,14 +108,15 @@ func count(n int, one, many string) string {
 		return "1 " + one
 	}
 
-	return grouped(n) + " " + many
+	return Grouped(n) + " " + many
 }
 
-// grouped formats n with thousands separators: 2000 → "2,000".
-func grouped(n int) string {
+// Grouped formats n with thousands separators: 2000 → "2,000", -1234 →
+// "-1,234". The Lineage banners and the Execution graph's note share it.
+func Grouped(n int) string {
 	s := strconv.Itoa(n)
 
-	for i := len(s) - 3; i > 0; i -= 3 {
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
 		s = s[:i] + "," + s[i:]
 	}
 

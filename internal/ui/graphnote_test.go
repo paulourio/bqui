@@ -16,8 +16,4 @@ func TestStagesNote(t *testing.T) {
 			t.Errorf("stagesNote(%d, %d) = %q, want %q", c.shown, c.dropped, got, c.want)
 		}
 	}
-
-	if groupedInt(-1234) != "-1,234" || groupedInt(1234567) != "1,234,567" {
-		t.Errorf("groupedInt: %q, %q", groupedInt(-1234), groupedInt(1234567))
-	}
 }
