@@ -34,14 +34,17 @@ const lineageBox = "6 · SELECT"
 
 // lineageResult captures the Lineage tab.
 type lineageResult struct {
-	Labels      []string
-	Titles      []string // every element's title
-	Dynamic     bool     // a node with the "dynamic" badge
-	Banners     []string
-	Expanded    []string // titles visible after expanding lineageBox
-	ExpandedOK  bool
-	Applies     int
-	TabOnScreen bool
+	Labels  []string
+	Titles  []string // every element's title
+	Dynamic bool     // a node with the "dynamic" badge
+	Banners []string
+	// GraphTop and BannersBottom, in points from the pane's top: the
+	// graph starts below the banners.
+	GraphTop, BannersBottom float64
+	Expanded                []string // titles visible after expanding lineageBox
+	ExpandedOK              bool
+	Applies                 int
+	TabOnScreen             bool
 	// Clicks on daily and on the ELSE lane's title: where the editor went
 	// and where it should have.
 	DailyGoTo, DailyWant [2]int
@@ -131,6 +134,7 @@ func lineageRead(s *ui.Shell, r *lineageResult) {
 	r.TabOnScreen = s.SelectedTab() == ui.TabLineage
 	r.Applies = s.LineageStats().Applies
 	r.Banners = p.Banners()
+	r.GraphTop, r.BannersBottom = p.GraphTop(), p.BannersBottom()
 
 	sc := p.Scene()
 	if sc == nil {
@@ -233,6 +237,8 @@ func lineageChecks(rep *Report, r lineageResult) {
 	rep.check("lineage-drawn", r.Err == "" && len(missing) == 0 && r.Dynamic &&
 		len(r.Banners) > 0 && r.Banners[0] == "Partial lineage: 1 dynamic statement",
 		"missing %q of %q; dynamic badge %v; banners %q; %d applies %s", missing, r.Titles, r.Dynamic, r.Banners, r.Applies, r.Err)
+	rep.check("lineage-banners-clear", r.BannersBottom > 0 && r.GraphTop >= r.BannersBottom,
+		"with banners %q, the graph starts %.1f pt from the top, the banners end at %.1f", r.Banners, r.GraphTop, r.BannersBottom)
 	rep.check("lineage-expand", r.ExpandedOK,
 		"after a click on the ▸ of %s, shown %s", lineageBox, strings.Join(r.Expanded, ", "))
 	rep.check("lineage-click", r.DailyGoTo == r.DailyWant && r.ElseGoTo == r.ElseWant && r.DailyWant[0] > 0,

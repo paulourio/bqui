@@ -34,8 +34,12 @@ type LineagePane struct {
 	inWindow bool
 	note     objc.ID
 	banners  [lineageview.MaxBanners]objc.ID
-	list     []lineageview.Banner
-	minimap  *graphMinimap
+	stack    objc.ID // the banners, over the graph's top-left
+	// scrollTop places the graph's top: at the pane's top, or below the
+	// banners while any is shown, so they never cover the first row.
+	scrollTop objc.ID
+	list      []lineageview.Banner
+	minimap   *graphMinimap
 
 	scene *lineageview.Scene
 	lay   *dag.Layout
@@ -58,7 +62,15 @@ func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 	p.note = appkit.SecondaryLabel(lineageview.Note(lineageview.Shown{}))
 
 	p.View = appkit.NewView()
-	appkit.AddFilling(p.View, p.Scroll, 0)
+	appkit.UseAutoLayout(p.Scroll)
+	objc.Msg(p.View, "addSubview:", p.Scroll)
+	p.scrollTop = appkit.Equal(appkit.Anchor(p.Scroll, "topAnchor"), appkit.Anchor(p.View, "topAnchor"), 0)
+	appkit.Activate(
+		p.scrollTop,
+		appkit.Equal(appkit.Anchor(p.Scroll, "leadingAnchor"), appkit.Anchor(p.View, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.Scroll, "trailingAnchor"), appkit.Anchor(p.View, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.Scroll, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
+	)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
 	p.minimap = newGraphMinimap(p, p.View, p.Scroll, c.s.main, "lineage-minimap")
 
@@ -74,6 +86,7 @@ func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 	stack := appkit.VStack(2, 0, views...)
 	appkit.UseAutoLayout(stack)
 	objc.Msg(p.View, "addSubview:", stack)
+	p.stack = stack
 
 	p.Copy = appkit.IconButton(copyIcon, lineageCopyTip, p.CopyImage)
 	objc.Msg(p.View, "addSubview:", p.Copy)
@@ -138,16 +151,16 @@ func (p *LineagePane) setLayout(lay *dag.Layout, v *lineageview.View) {
 	p.minimap.update()
 }
 
-// capture records the element at the visible area's top-left, and the
-// magnification, in v, so the next layout keeps them.
+// capture records the element at the visible area's top-left, the
+// drawing edges in view and the magnification in v, so the next layout
+// keeps them.
 func (p *LineagePane) capture(v *lineageview.View) {
 	if p.scene == nil || p.lay == nil {
 		return
 	}
 
 	r := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
-	v.Anchor, v.AnchorUp, v.AnchorOff = lineageview.Capture(p.scene, p.lay,
-		dag.Rect{X: r.Origin.X, Y: r.Origin.Y, W: r.Size.Width, H: r.Size.Height})
+	v.Hold(p.scene, p.lay, dag.Rect{X: r.Origin.X, Y: r.Origin.Y, W: r.Size.Width, H: r.Size.Height})
 	v.Mag = objc.Send[float64](p.Scroll, "magnification")
 }
 
@@ -181,8 +194,25 @@ func (p *LineagePane) chrome(sh lineageview.Shown) {
 		appkit.SetHidden(b, i >= len(p.list))
 	}
 
+	p.placeGraph()
 	appkit.SetNeedsDisplay(p.Canvas)
 }
+
+// placeGraph starts the graph below the banners while any is shown, and
+// at the pane's top otherwise.
+func (p *LineagePane) placeGraph() {
+	top := 0.0
+	if len(p.list) > 0 {
+		top = graphCopyInset + objc.Send[appkit.Size](p.stack, "fittingSize").Height + lineageBannerGap
+	}
+
+	if objc.Send[float64](p.scrollTop, "constant") != top {
+		objc.Msg(p.scrollTop, "setConstant:", top)
+	}
+}
+
+// lineageBannerGap is the space between the banners and the graph.
+const lineageBannerGap = 4.0
 
 // lineageStaleAlpha is the opacity of a stale graph.
 const lineageStaleAlpha = 0.45
@@ -348,6 +378,37 @@ func (p *LineagePane) Banners() []string {
 	}
 
 	return out
+}
+
+// GraphTop is the graph's top, in points from the pane's top: below the
+// banners while any is shown (smoke checks).
+func (p *LineagePane) GraphTop() float64 {
+	objc.Msg(p.View, "layoutSubtreeIfNeeded")
+	r := objc.Send[appkit.Rect](p.Scroll, "frame")
+
+	return p.fromTop(r.Origin.Y + r.Size.Height)
+}
+
+// BannersBottom is the bottom of the banner stack, in points from the
+// pane's top; 0 without banners (smoke checks).
+func (p *LineagePane) BannersBottom() float64 {
+	if len(p.list) == 0 {
+		return 0
+	}
+
+	objc.Msg(p.View, "layoutSubtreeIfNeeded")
+
+	return p.fromTop(objc.Send[appkit.Rect](p.stack, "frame").Origin.Y)
+}
+
+// fromTop turns a y in the pane's (unflipped) coordinates into a
+// distance from its top.
+func (p *LineagePane) fromTop(y float64) float64 {
+	if objc.Send[bool](p.View, "isFlipped") {
+		return y
+	}
+
+	return objc.Send[appkit.Rect](p.View, "bounds").Size.Height - y
 }
 
 // Alpha is the canvas opacity: 0.45 while the graph is stale (smoke
