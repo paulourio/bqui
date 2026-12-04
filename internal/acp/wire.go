@@ -180,6 +180,8 @@ type sessionNotification struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
+		// ConfigOptions are the session's options in a config_option_update.
+		ConfigOptions json.RawMessage `json:"configOptions"`
 	} `json:"update"`
 }
 

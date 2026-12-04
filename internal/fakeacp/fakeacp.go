@@ -39,6 +39,10 @@ type Script struct {
 	// set_config_option replies, as Kiro 3.8.0 does; anything else also
 	// lists them under "models", as Antigravity does.
 	ModelStyle string `json:"modelStyle,omitempty"`
+	// CatalogDelayMS, with a Kiro style, lists only the current model
+	// until this long after session/new, then sends the whole catalog as
+	// a config_option_update, as a cold Kiro 3.8 does.
+	CatalogDelayMS int `json:"catalogDelayMs,omitempty"`
 	// SessionCaps are advertised session capabilities, such as "delete".
 	SessionCaps []string `json:"sessionCaps,omitempty"`
 	// SpawnChild starts a sleeping child process in the same group and
@@ -107,6 +111,7 @@ type agent struct {
 	exitCode chan int
 	model    string // the model config option's value; "" is "auto"
 	effort   string // the effortLevel option's value; "" is the model's default
+	cold     bool   // the catalog has not loaded yet (Script.CatalogDelayMS)
 }
 
 // Run runs the fake agent and returns its exit status. Flags: -script
@@ -373,8 +378,16 @@ func (a *agent) kiroStyle() bool {
 // effortLevel option while think-1 is the model.
 func (a *agent) configOptions() []map[string]any {
 	a.mu.Lock()
-	cur, effort := cmp.Or(a.model, "auto"), cmp.Or(a.effort, "medium")
+	cur, effort, cold := cmp.Or(a.model, "auto"), cmp.Or(a.effort, "medium"), a.cold
 	a.mu.Unlock()
+
+	if cold {
+		// Kiro's pinnedModelConfigOption: only the current model.
+		return []map[string]any{{
+			"id": "model", "category": "model", "type": "select", "currentValue": cur,
+			"options": []map[string]any{{"value": cur, "name": cur}},
+		}}
+	}
 
 	opts := []map[string]any{{
 		"id": "model", "category": "model", "type": "select", "currentValue": cur,
@@ -407,6 +420,24 @@ func (a *agent) newSession(m *msg) {
 		a.fail(m.ID, -32000, "Authentication required. Not logged in. Run `fake login` first.")
 
 		return
+	}
+
+	if s.CatalogDelayMS > 0 {
+		a.mu.Lock()
+		a.cold = true
+		a.mu.Unlock()
+
+		go func() {
+			time.Sleep(time.Duration(s.CatalogDelayMS) * time.Millisecond)
+
+			a.mu.Lock()
+			a.cold = false
+			a.mu.Unlock()
+
+			a.notify("session/update", map[string]any{"sessionId": "fake-session", "update": map[string]any{
+				"sessionUpdate": "config_option_update", "configOptions": a.configOptions(),
+			}})
+		}()
 	}
 
 	res := map[string]any{"sessionId": "fake-session", "configOptions": a.configOptions()}

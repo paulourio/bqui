@@ -148,6 +148,28 @@ func TestServiceKiro38(t *testing.T) {
 	}
 }
 
+// TestServiceKiroColdCatalog opens a box on a Kiro whose model catalog
+// has not loaded: its replies list only the current model, and the
+// catalog comes as a config_option_update. The box waits for it and
+// selects the configured model without a warning.
+func TestServiceKiroColdCatalog(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Prepare's Kiro layout is checked on Linux")
+	}
+
+	svc, _ := fakeService(t, "kiro", fakeacp.Script{ModelStyle: "kiro38", CatalogDelayMS: 300, SessionCaps: []string{"delete"}}, "fast-1")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if box.Warning != "" || box.ModelID() != "fast-1" || len(box.Models()) != 3 {
+		t.Errorf("warning %q, model %q, models %+v", box.Warning, box.ModelID(), box.Models())
+	}
+}
+
 // TestServiceKiroEffort opens a Kiro box whose settings name a model with
 // effort levels: the session selects the model, then the level through
 // the effort option, and the status menu shows the levels as a submenu.

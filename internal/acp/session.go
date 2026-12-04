@@ -33,11 +33,15 @@ type SessionParams struct {
 
 // Session is one ACP session on an Agent. It runs one turn at a time:
 // concurrent Prompt calls wait for each other. SelectModel, SelectEffort
-// and SetConfigOption are not safe to call during a Prompt.
+// and SetConfigOption are not safe to call during a Prompt; the model
+// state they read may also change from the agent's config updates.
 type Session struct {
 	agent *Agent
 	id    string
 
+	// cfgMu guards the model state: replies change it, and so do the
+	// agent's config_option_update notifications, on the reader goroutine.
+	cfgMu sync.Mutex
 	// models comes from session/new's "models", configModels from its
 	// "model" config option; Antigravity sends both, Kiro only the second.
 	models       []Model
@@ -49,6 +53,8 @@ type Session struct {
 	// effort its value.
 	effortOption string
 	effort       string
+	// cfgChanged has a token after a config update changed the models.
+	cfgChanged chan struct{}
 
 	busy      chan struct{} // holds a token while a turn runs or drains
 	closeOnce sync.Once
@@ -66,7 +72,7 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 		return nil, &Error{Kind: KindMalformed, Agent: a.name, Message: "session/new returned no sessionId"}
 	}
 
-	s := &Session{agent: a, id: res.SessionID, busy: make(chan struct{}, 1)}
+	s := &Session{agent: a, id: res.SessionID, busy: make(chan struct{}, 1), cfgChanged: make(chan struct{}, 1)}
 
 	if res.Models != nil {
 		for _, m := range res.Models.AvailableModels {
@@ -80,21 +86,26 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 
 	a.mu.Lock()
 	a.sessions++
+	a.open[s.id] = s
 	a.mu.Unlock()
 
 	return s, nil
 }
 
 // noteConfig keeps the model config option of a session/new or
-// session/set_config_option reply: its values, and the model in use when
-// session/new listed no "models". Kiro 3.8.0 leaves the option out of
-// session/new and sends it only in set_config_option replies. A reply
-// with options also says whether the effort option is offered: Kiro
-// offers it only while the model has levels.
+// session/set_config_option reply, or of a config_option_update: its
+// values, and the model in use when session/new listed no "models".
+// Kiro 3.8 may leave the option out of session/new, and lists only the
+// current model until its model catalog has loaded; the catalog then
+// comes as a config_option_update. Options also say whether the effort
+// option is offered: Kiro offers it only while the model has levels.
 func (s *Session) noteConfig(opts []configOption) {
 	if len(opts) == 0 {
 		return
 	}
+
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 
 	s.effortOption, s.effort = "", ""
 
@@ -114,7 +125,43 @@ func (s *Session) noteConfig(opts []configOption) {
 	}
 }
 
-// model is the listed model id, or false.
+// noteConfigUpdate applies a config_option_update and wakes WaitModels.
+// It runs on the reader goroutine.
+func (s *Session) noteConfigUpdate(opts []configOption) {
+	s.noteConfig(opts)
+
+	select {
+	case s.cfgChanged <- struct{}{}:
+	default:
+	}
+}
+
+// WaitModels returns the models once the session lists more than one,
+// waiting at most d for a config update that lists them (Kiro's catalog
+// loads after the session starts). It returns what the session lists
+// when d or ctx ends first.
+func (s *Session) WaitModels(ctx context.Context, d time.Duration) []Model {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	for {
+		if ms := s.Models(); len(ms) > 1 {
+			return ms
+		}
+
+		select {
+		case <-s.cfgChanged:
+		case <-timer.C:
+			return s.Models()
+		case <-ctx.Done():
+			return s.Models()
+		case <-s.agent.done:
+			return s.Models()
+		}
+	}
+}
+
+// model is the listed model id, or false. cfgMu is held.
 func (s *Session) model(id string) (Model, bool) {
 	for _, ms := range [][]Model{s.models, s.configModels} {
 		if i := slices.IndexFunc(ms, func(m Model) bool { return m.ID == id }); i >= 0 {
@@ -128,6 +175,13 @@ func (s *Session) model(id string) (Model, bool) {
 // CurrentEffort is the effort level in use: the effort option's value
 // while the current model has levels (Model.Efforts), else "".
 func (s *Session) CurrentEffort() string {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+
+	return s.currentEffort()
+}
+
+func (s *Session) currentEffort() string {
 	if m, ok := s.model(s.currentModel); ok && len(m.Efforts) > 0 {
 		return s.effort
 	}
@@ -139,8 +193,10 @@ func (s *Session) CurrentEffort() string {
 // effort option. A level the model does not list fails with KindModel
 // and changes nothing.
 func (s *Session) SelectEffort(ctx context.Context, effort string) error {
+	s.cfgMu.Lock()
 	m, _ := s.model(s.currentModel)
-	option, cur, using := s.effortOption, s.currentModel, s.CurrentEffort()
+	option, cur, using := s.effortOption, s.currentModel, s.currentEffort()
+	s.cfgMu.Unlock()
 
 	if option == "" || !slices.Contains(m.Efforts, effort) {
 		return &Error{
@@ -154,7 +210,9 @@ func (s *Session) SelectEffort(ctx context.Context, effort string) error {
 		return err
 	}
 
+	s.cfgMu.Lock()
 	s.effort = effort
+	s.cfgMu.Unlock()
 
 	return nil
 }
@@ -167,6 +225,9 @@ func (s *Session) Agent() *Agent { return s.agent }
 
 // Models lists the models the session can use, for the picker.
 func (s *Session) Models() []Model {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+
 	if len(s.models) > 0 {
 		return slices.Clone(s.models)
 	}
@@ -175,7 +236,12 @@ func (s *Session) Models() []Model {
 }
 
 // CurrentModel is the model in use, as the agent last reported it.
-func (s *Session) CurrentModel() string { return s.currentModel }
+func (s *Session) CurrentModel() string {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+
+	return s.currentModel
+}
 
 // SelectModel switches the model. It uses session/set_model when
 // session/new listed the model under "models" (Antigravity), else the
@@ -186,7 +252,9 @@ func (s *Session) SelectModel(ctx context.Context, id string) error {
 		return slices.ContainsFunc(ms, func(m Model) bool { return m.ID == id })
 	}
 
+	s.cfgMu.Lock()
 	inModels, inConfig, option, cur := has(s.models), has(s.configModels), s.modelOption, s.currentModel
+	s.cfgMu.Unlock()
 
 	switch {
 	case inModels:
@@ -204,7 +272,9 @@ func (s *Session) SelectModel(ctx context.Context, id string) error {
 		}
 	}
 
+	s.cfgMu.Lock()
 	s.currentModel = id
+	s.cfgMu.Unlock()
 
 	return nil
 }
@@ -241,6 +311,7 @@ func (s *Session) Close(ctx context.Context) {
 func (s *Session) close(ctx context.Context) {
 	s.agent.mu.Lock()
 	s.agent.sessions--
+	delete(s.agent.open, s.id)
 	s.agent.lastUse = time.Now()
 	idle, onIdle := s.agent.sessions == 0 && s.agent.active == 0, s.agent.onIdle
 	s.agent.mu.Unlock()

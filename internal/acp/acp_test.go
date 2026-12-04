@@ -314,6 +314,28 @@ func TestSelectEffortKiro(t *testing.T) {
 	}
 }
 
+// TestWaitModels covers a Kiro whose model catalog loads after the
+// session starts: a wait shorter than the load returns the one model
+// listed, a longer one returns the catalog from the config update.
+func TestWaitModels(t *testing.T) {
+	t.Parallel()
+
+	_, _, sess := open(t, fakeacp.Script{ModelStyle: "kiro", CatalogDelayMS: 400})
+
+	if err := sess.SetConfigOption(t.Context(), "autopilot", "off"); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if got := sess.WaitModels(t.Context(), 50*time.Millisecond); len(got) != 1 || time.Since(start) > time.Second {
+		t.Errorf("past the wait: %+v after %v", got, time.Since(start))
+	}
+
+	if got := sess.WaitModels(t.Context(), 5*time.Second); len(got) != 3 || got[2].ID != "think-1" {
+		t.Errorf("within the wait: %+v", got)
+	}
+}
+
 func TestStartFailures(t *testing.T) {
 	t.Parallel()
 

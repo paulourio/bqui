@@ -353,7 +353,14 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 	}
 
 	if p.Model != "" {
-		if err := selectPick(ctx, sess, profileModel(sess.Models(), p)); err != nil {
+		models := sess.Models()
+		if _, ok := ResolveModel(models, p.Model, p.Effort); !ok && len(models) <= 1 {
+			// Kiro lists only its current model until its catalog loads,
+			// then sends the catalog as a config update.
+			models = sess.WaitModels(ctx, catalogWait)
+		}
+
+		if err := selectPick(ctx, sess, profileModel(models, p)); err != nil {
 			var ae *acp.Error
 			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
 				b.Close()
@@ -389,6 +396,12 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 
 // maxModels bounds the models remembered per profile for the menu.
 const maxModels = 64
+
+// catalogWait bounds how long a box waits for an agent that lists one
+// model or none to send its model catalog, before it selects what it can
+// and warns. Kiro fetches the catalog over the network after the session
+// starts.
+const catalogWait = 5 * time.Second
 
 // SetOnChange sets fn to run after a box opens or the settings change,
 // when the status bar's Compose menu may read differently. fn runs on
