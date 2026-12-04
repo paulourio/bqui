@@ -22,34 +22,48 @@ const (
 	minimapRadius   = 6.0
 )
 
-// graphMinimap is the execution graph's overview: the whole graph scaled
-// down, with the visible area outlined. It shows only while the graph does
-// not fit the pane; clicking or dragging in it moves the view there.
+// minimapSource is a graph pane the overview draws: the Execution graph
+// and the lineage graph.
+type minimapSource interface {
+	// docSize is the drawing's size; ok is false when there is nothing to
+	// draw.
+	docSize() (w, h float64, ok bool)
+	// drawOverview draws the graph scaled down by geo, inside Draw.
+	drawOverview(geo plan.Minimap)
+}
+
+// graphMinimap is a graph's overview: the whole graph scaled down, with
+// the visible area outlined. It shows only while the graph does not fit
+// the pane; clicking or dragging in it moves the view there.
 type graphMinimap struct {
-	g    *GraphPane
-	View objc.ID
+	src          minimapSource
+	pane, scroll objc.ID
+	post         func(func())
+	View         objc.ID
 	// w and h size the view to the scaled graph.
 	w, h objc.ID
 	geo  plan.Minimap
 }
 
-func newGraphMinimap(g *GraphPane) *graphMinimap {
-	m := &graphMinimap{g: g}
+// newGraphMinimap adds the overview of src to pane, whose scroll view
+// scroll shows the graph; post is the window's main-thread dispatch.
+func newGraphMinimap(src minimapSource, pane, scroll objc.ID, post func(func()), id string) *graphMinimap {
+	m := &graphMinimap{src: src, pane: pane, scroll: scroll, post: post}
 	m.View = appkit.NewCanvas(m)
-	appkit.SetIdentifier(m.View, "graph-minimap")
+	appkit.SetIdentifier(m.View, id)
 	appkit.UseAutoLayout(m.View)
-	objc.Msg(g.View, "addSubview:", m.View)
+	objc.Msg(pane, "addSubview:", m.View)
 
 	m.w = appkit.EqualConst(appkit.Anchor(m.View, "widthAnchor"), minimapMaxW)
 	m.h = appkit.EqualConst(appkit.Anchor(m.View, "heightAnchor"), minimapMaxH)
 	appkit.Activate(
-		appkit.Equal(appkit.Anchor(m.View, "trailingAnchor"), appkit.Anchor(g.View, "trailingAnchor"), -minimapInset),
-		appkit.Equal(appkit.Anchor(m.View, "bottomAnchor"), appkit.Anchor(g.View, "bottomAnchor"), -minimapInset),
+		appkit.Equal(appkit.Anchor(m.View, "trailingAnchor"), appkit.Anchor(pane, "trailingAnchor"), -minimapInset),
+		appkit.Equal(appkit.Anchor(m.View, "bottomAnchor"), appkit.Anchor(pane, "bottomAnchor"), -minimapInset),
 		m.w, m.h,
 	)
 	appkit.SetHidden(m.View, true)
 
-	appkit.OnScrollChange(g.Scroll, m.update)
+	appkit.OnScrollChange(scroll, m.update)
 
 	return m
 }
@@ -58,17 +72,17 @@ func newGraphMinimap(g *GraphPane) *graphMinimap {
 // the graph overflows the pane, and redraws its outline of the visible
 // area (scrolls, magnification, resizes).
 func (m *graphMinimap) update() {
-	l := m.g.layout
-	pane := objc.Send[appkit.Rect](m.g.View, "bounds").Size
+	w, h, ok := m.src.docSize()
+	pane := objc.Send[appkit.Rect](m.pane, "bounds").Size
 	boxW := min(minimapMaxW, minimapMaxShare*pane.Width)
 	boxH := min(minimapMaxH, minimapMaxTall*pane.Height)
 
 	m.geo = plan.Minimap{}
-	if boxW >= minimapMinBox && boxH >= minimapMinBox {
-		m.geo = plan.NewMinimap(l.Width, l.Height, boxW, boxH, minimapPad)
+	if ok && boxW >= minimapMinBox && boxH >= minimapMinBox {
+		m.geo = plan.NewMinimap(w, h, boxW, boxH, minimapPad)
 	}
 
-	show := m.g.plan != nil && m.geo.Scale > 0 && plan.Overflows(l.Width, l.Height, m.visible())
+	show := ok && m.geo.Scale > 0 && plan.Overflows(w, h, m.visible())
 
 	appkit.SetHidden(m.View, !show)
 
@@ -79,7 +93,7 @@ func (m *graphMinimap) update() {
 	// This runs while the pane lays out (frame notifications): resize the
 	// overview on the next turn of the loop.
 	if w, h := m.geo.Width, m.geo.Height; objc.Send[float64](m.w, "constant") != w || objc.Send[float64](m.h, "constant") != h {
-		m.g.post(func() {
+		m.post(func() {
 			objc.Msg(m.w, "setConstant:", w)
 			objc.Msg(m.h, "setConstant:", h)
 		})
@@ -90,24 +104,38 @@ func (m *graphMinimap) update() {
 
 // visible is the graph area the pane shows, in graph coordinates.
 func (m *graphMinimap) visible() plan.Rect {
-	r := objc.Send[appkit.Rect](m.g.Scroll, "documentVisibleRect")
+	r := objc.Send[appkit.Rect](m.scroll, "documentVisibleRect")
 
 	return plan.Rect{X: r.Origin.X, Y: r.Origin.Y, W: r.Size.Width, H: r.Size.Height}
 }
 
 // Draw implements appkit.CanvasHandler.
 func (m *graphMinimap) Draw(bounds appkit.Rect) {
-	g := m.g
-	if g.plan == nil || m.geo.Scale <= 0 {
+	if _, _, ok := m.src.docSize(); !ok || m.geo.Scale <= 0 {
 		return
 	}
 
 	appkit.FillRoundedRect(bounds, minimapRadius, appkit.WithAlpha(appkit.SystemColor("windowBackgroundColor"), 0.92))
 	appkit.StrokeRoundedRect(bounds, minimapRadius, 1, appkit.SystemColor("separatorColor"))
+	m.src.drawOverview(m.geo)
 
+	accent := appkit.SystemColor("controlAccentColor")
+	v := mapRect(m.geo.Viewport(m.visible()))
+	appkit.FillRoundedRect(v, 2, appkit.WithAlpha(accent, 0.15))
+	appkit.StrokeRoundedRect(v, 2, 1, accent)
+}
+
+// docSize implements minimapSource.
+func (g *GraphPane) docSize() (w, h float64, ok bool) {
+	return g.layout.Width, g.layout.Height, g.plan != nil
+}
+
+// drawOverview implements minimapSource: edges, then stages filled with
+// their heat colour.
+func (g *GraphPane) drawOverview(geo plan.Minimap) {
 	edge := appkit.SystemColor("tertiaryLabelColor")
 	for _, e := range g.layout.Edges {
-		appkit.StrokeCurve(appkit.Point(m.geo.ToMap(e.A)), appkit.Point(m.geo.ToMap(e.B)), 0.75, edge)
+		appkit.StrokeCurve(appkit.Point(geo.ToMap(e.A)), appkit.Point(geo.ToMap(e.B)), 0.75, edge)
 	}
 
 	pal := g.palette()
@@ -119,14 +147,9 @@ func (m *graphMinimap) Draw(bounds appkit.Rect) {
 			continue
 		}
 
-		r := m.geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: g.layout.NodeW, H: g.layout.NodeH})
+		r := geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: g.layout.NodeW, H: g.layout.NodeH})
 		appkit.FillRoundedRect(mapRect(r), 1.5, ink(pal.fill(slotShare(st.SlotMs, maxSlot))))
 	}
-
-	accent := appkit.SystemColor("controlAccentColor")
-	v := mapRect(m.geo.Viewport(m.visible()))
-	appkit.FillRoundedRect(v, 2, appkit.WithAlpha(accent, 0.15))
-	appkit.StrokeRoundedRect(v, 2, 1, accent)
 }
 
 // MouseDown implements appkit.CanvasHandler: centers the view on p.
@@ -141,7 +164,7 @@ func (m *graphMinimap) panTo(p appkit.Point) {
 	}
 
 	v := m.visible()
-	appkit.ScrollDocumentTo(m.g.Scroll, appkit.Point(m.geo.PanTo(plan.Point(p), v.W, v.H)))
+	appkit.ScrollDocumentTo(m.scroll, appkit.Point(m.geo.PanTo(plan.Point(p), v.W, v.H)))
 }
 
 func mapRect(r plan.Rect) appkit.Rect { return appkit.MakeRect(r.X, r.Y, r.W, r.H) }
