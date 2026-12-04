@@ -180,6 +180,14 @@ func flagText(g *Graph, i int) string {
 
 	var fl []string
 
+	if n.Kind == KindVar {
+		fl = append(fl, "var")
+	}
+
+	if n.Flags&FlagBlock != 0 {
+		fl = append(fl, "block")
+	}
+
 	if n.Flags&FlagWritten != 0 {
 		fl = append(fl, "written")
 	}

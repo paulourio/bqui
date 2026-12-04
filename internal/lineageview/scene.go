@@ -297,8 +297,8 @@ func (sc *Scene) Title(i int32, nm Names) string {
 	return sc.G.Title(n)
 }
 
-// tableName is lineage node n's table name in detail nm, "" when n is
-// no table.
+// tableName is lineage node n's table name in detail nm, or a box's
+// label naming its table so; "" for other nodes.
 func (sc *Scene) tableName(n int, nm Names) string {
 	if nm < numNames && n < len(sc.names[nm]) {
 		return sc.names[nm][n]
@@ -308,7 +308,8 @@ func (sc *Scene) tableName(n int, nm Names) string {
 }
 
 // FullName is element i's name in full: a table's full ID (the project
-// filled in), else the node's own name; "" for a frame.
+// filled in), a box's label with the written table's full ID, else the
+// node's own name; "" for a frame.
 func (sc *Scene) FullName(i int32) string {
 	_, n := sc.Elem(i)
 	if n < 0 {
@@ -322,8 +323,9 @@ func (sc *Scene) FullName(i int32) string {
 	return sc.str(sc.G.Nodes[n].Name)
 }
 
-// Tooltip is element i's full label, uncut (a table's full ID), and for
-// a ↻ box what it reads from the loop's previous iteration.
+// Tooltip is element i's full label, uncut (a table's full ID), what a
+// variable is, and for a ↻ box what it reads from the loop's previous
+// iteration.
 func (sc *Scene) Tooltip(i int32) string {
 	f, n := sc.Elem(i)
 	if n < 0 {
@@ -340,6 +342,15 @@ func (sc *Scene) Tooltip(i int32) string {
 	s := sc.FullName(i)
 	if title := sc.Title(i, NameFull); !strings.HasSuffix(title, "…") {
 		s = title
+	}
+
+	if node := &sc.G.Nodes[n]; node.Kind == lineage.KindVar {
+		scope := "Script variable "
+		if node.Flags&lineage.FlagBlock != 0 {
+			scope = "Block variable (BEGIN … END) "
+		}
+
+		s = scope + s
 	}
 
 	var loops []string

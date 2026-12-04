@@ -5,8 +5,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/lineage"
 )
+
+// TestVariableNodes: a script variable draws as its name with the var
+// badge, its tooltip says what it is (script or block variable), the
+// edge out of it takes the Variable style and Names leaves it alone.
+func TestVariableNodes(t *testing.T) {
+	sc, err := NewScene(build(t,
+		"DECLARE sample_keys ARRAY<STRING> DEFAULT (SELECT ARRAY_AGG(cd) FROM ext.src);",
+		"BEGIN\n  DECLARE b INT64 DEFAULT (SELECT 1 FROM ext.src);\n  SELECT b;\nEND;",
+		"SELECT cd FROM ext.big WHERE cd IN UNNEST(sample_keys);",
+	), time.Time{}, 0, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys, b := find(t, sc, "sample_keys"), find(t, sc, "b")
+
+	for nm := range numNames {
+		if got := sc.Title(keys, nm); got != "sample_keys" {
+			t.Errorf("%s: title %q", NamesKey(nm), got)
+		}
+	}
+
+	if got := Badges(sc.Node(keys)); !slices.Equal(got, []string{"var"}) {
+		t.Errorf("badges %q", got)
+	}
+
+	if got := sc.Tooltip(keys); got != "Script variable sample_keys" {
+		t.Errorf("tooltip %q", got)
+	}
+
+	if got := sc.Tooltip(b); got != "Block variable (BEGIN … END) b" {
+		t.Errorf("block tooltip %q", got)
+	}
+
+	use := find(t, sc, "5 · SELECT")
+	if st := EdgeStyle(sc, dag.Route{From: keys, To: use}); st != Variable {
+		t.Errorf("variable edge style %v", st)
+	}
+
+	// The control: a table's edge into the same box is plain.
+	if st := EdgeStyle(sc, dag.Route{From: find(t, sc, "acme.ext.big"), To: use}); st != Plain {
+		t.Errorf("table edge style %v", st)
+	}
+}
 
 // tableTitles are the titles of sc's table and temp table nodes in
 // detail nm, sorted.
@@ -63,6 +108,43 @@ func TestTableNames(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestBoxLabelNames: a box that writes a table names it as the table's
+// node does, clashes and the default project included; a box without a
+// written table keeps its label.
+func TestBoxLabelNames(t *testing.T) {
+	sc, err := NewScene(build(t,
+		"CREATE TABLE `a.sales.orders` AS SELECT 1 AS id;",
+		"INSERT INTO b.raw.orders SELECT id FROM a.sales.orders;",
+		"CREATE OR REPLACE VIEW sales.v AS SELECT id FROM b.raw.orders;",
+		"SELECT id FROM sales.v;",
+	), time.Time{}, 0, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := [numNames][]string{
+		NameOnly:    {"1 · CREATE TABLE sales.orders", "2 · INSERT INTO raw.orders", "3 · CREATE VIEW v", "4 · SELECT"},
+		NameDataset: {"1 · CREATE TABLE sales.orders", "2 · INSERT INTO raw.orders", "3 · CREATE VIEW sales.v", "4 · SELECT"},
+		NameFull:    {"1 · CREATE TABLE a.sales.orders", "2 · INSERT INTO b.raw.orders", "3 · CREATE VIEW acme.sales.v", "4 · SELECT"},
+	}
+
+	for nm := range numNames {
+		var got []string
+
+		for i := range int32(sc.Len()) {
+			if n := sc.Node(i); n != nil && n.Kind == lineage.KindBox {
+				got = append(got, sc.Title(i, nm))
+			}
+		}
+
+		slices.Sort(got)
+
+		if !slices.Equal(got, want[nm]) {
+			t.Errorf("%s: %q, want %q", NamesKey(nm), got, want[nm])
+		}
 	}
 }
 

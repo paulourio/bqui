@@ -38,6 +38,12 @@ func dumpFacts(f *facts) string {
 	}
 
 	for _, u := range f.units {
+		// Units kept only as possible variable users draw nothing alone;
+		// TestVarUses covers their spans.
+		if !u.draws() && len(u.vars) == 0 {
+			continue
+		}
+
 		fmt.Fprintf(&b, "%d %q", u.seq, u.label)
 
 		if u.frame >= 0 {
@@ -55,6 +61,14 @@ func dumpFacts(f *facts) string {
 
 		if u.target.name != "" {
 			b.WriteString(" → " + refText(u.target))
+		}
+
+		if len(u.vars) > 0 {
+			fmt.Fprintf(&b, " vars %s", refsText(u.vars))
+
+			if u.block {
+				b.WriteString(" block")
+			}
 		}
 
 		b.WriteString("\n")
@@ -222,12 +236,14 @@ SET @@dataset_id = 'ds';
 BEGIN TRANSACTION;
 COMMIT TRANSACTION;
 @{optimizer_hint = 1} SELECT * FROM hinted`, `count 9
-1 "DECLARE x, z"
+1 "DECLARE x, z" vars [x z]
   reads [a]
-3 "SET x"
+2 "DECLARE y" vars [y]
+3 "SET x" vars [x]
   reads [b]
-4 "SET (x, y)"
+4 "SET (x, y)" vars [x y]
   reads [c]
+5 "SET y" vars [y]
 9 "SELECT" query
   reads [hinted]
 `},
@@ -263,9 +279,10 @@ frame 3 FOR "r IN (SELECT * FROM t)" ⊂ -1 depth 1
 1 "WHILE (SELECT COUNT(*) FROM wc) > 0" @0
   reads [wc]
 2 "DELETE wc" @0 → wc
+6 "SET i" @2 vars [i]
 5 "UNTIL (SELECT 1 FROM rc)" @2
   reads [rc]
-7 "FOR r IN"
+7 "FOR r IN" vars [r]
   reads [t]
 8 "SELECT" @3 query
 `},

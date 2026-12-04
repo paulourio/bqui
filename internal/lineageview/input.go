@@ -43,6 +43,10 @@ func BackBadge(r dag.Rect, g Geom, m Metrics) dag.Rect {
 func Badges(n *lineage.Node) []string {
 	var out []string
 
+	if n.Kind == lineage.KindVar {
+		out = append(out, "var")
+	}
+
 	if n.Flags&lineage.FlagDynamic != 0 {
 		out = append(out, "dynamic")
 	}

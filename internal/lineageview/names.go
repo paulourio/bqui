@@ -56,24 +56,41 @@ func ParseNames(s string) Names {
 	return DefaultNames
 }
 
-// tableNames gives each table node of g its shown name per detail; ""
-// for the other nodes. A two-part name gets project in front for
-// NameFull. A shortened name that two different tables share grows by
-// one path part at a time until the tables differ, so "a.sales.orders"
-// and "b.raw.orders" show as "sales.orders" and "raw.orders" in
-// NameOnly.
+// tableNames gives each table node of g its shown name per detail, and
+// each box whose label ends with the table it writes its label with
+// that table shown the same way ("CREATE TABLE daily"); "" for the
+// other nodes. A two-part name gets project in front for NameFull. A
+// shortened name that two different tables share grows by one path
+// part at a time until the tables differ, so "a.sales.orders" and
+// "b.raw.orders" show as "sales.orders" and "raw.orders" in NameOnly.
 func tableNames(g *lineage.Graph, project string) [numNames][]string {
 	var out [numNames][]string
 
-	full := make([]string, len(g.Nodes))
+	full := make([]string, len(g.Nodes)) // a table's full name, or the table a box's label ends with
+	prefix := make(map[int]string)       // box → its label's words, with the space
 	has := false
 
 	for i := range g.Nodes {
-		if g.Nodes[i].Kind != lineage.KindTable || int(g.Nodes[i].Name) >= len(g.Strings) {
+		n := &g.Nodes[i]
+		if int(n.Name) >= len(g.Strings) {
 			continue
 		}
 
-		name := g.Strings[g.Nodes[i].Name]
+		name := g.Strings[n.Name]
+
+		switch {
+		case n.Kind == lineage.KindTable:
+		case n.Kind == lineage.KindBox && n.Flags&lineage.FlagTargetLabel != 0:
+			cut := strings.LastIndexByte(name, ' ')
+			if cut < 0 {
+				continue
+			}
+
+			prefix[i], name = name[:cut+1], name[cut+1:]
+		default:
+			continue
+		}
+
 		if project != "" && strings.Count(name, ".") == 1 {
 			name = project + "." + name
 		}
@@ -85,9 +102,15 @@ func tableNames(g *lineage.Graph, project string) [numNames][]string {
 		return out
 	}
 
-	out[NameFull] = full
 	out[NameOnly] = shortNames(full, 1)
 	out[NameDataset] = shortNames(full, 2)
+	out[NameFull] = full
+
+	for i, p := range prefix {
+		for nm := range numNames {
+			out[nm][i] = p + out[nm][i]
+		}
+	}
 
 	return out
 }

@@ -183,6 +183,7 @@ nodes
   3 · UNTIL (SELECT COUNT(*) FROM r1) > 9 @F1
   t
   5 · FOR r IN
+  r {var}
   s3 @F2
   6 · INSERT INTO f1 @F2
   f1 {written} @F2
@@ -197,6 +198,7 @@ edges
   4 · INSERT INTO r1 -> r1
   r1 -> 3 · UNTIL (SELECT COUNT(*) FROM r1) > 9
   t -> 5 · FOR r IN
+  5 · FOR r IN -> r
   s3 -> 6 · INSERT INTO f1
   6 · INSERT INTO f1 -> f1
   wc -> 7 · WHILE (SELECT COUNT(*) FROM wc) > 0

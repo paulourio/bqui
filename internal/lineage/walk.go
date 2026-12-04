@@ -31,6 +31,7 @@ type walker struct {
 	kept    int        // units kept so far
 	litSeq  int32      // inside a literal, its EXECUTE IMMEDIATE's number
 	pending []literal  // EXECUTE IMMEDIATE literals to parse after this parse
+	blocks  int        // BEGIN … END blocks around the current statement
 }
 
 // literal is an EXECUTE IMMEDIATE string literal waiting for its parse:
@@ -456,6 +457,7 @@ func (w *walker) simple(n node) {
 		u.unknown = true
 	case *googlesql.ASTExecuteImmediateStatement:
 		sql, src, srcStart, ok := w.execute(s, &u, sc)
+		u.uses = w.usesOf(s)
 		w.finish(&u, bs, sh, "")
 
 		// Past MaxLiterals, a literal stays a dynamic box unparsed.
@@ -464,6 +466,12 @@ func (w *walker) simple(n node) {
 				placeholder: w.kept - 1, sql: sql, src: src, srcStart: srcStart, frame: w.frame, fdepth: w.fdepth, seq: u.seq,
 			})
 		}
+
+		return
+	}
+
+	if w.assign(n, &u, sc) {
+		w.finish(&u, bs, sh, w.labelTail(n, sh, ""))
 
 		return
 	}
@@ -483,6 +491,7 @@ func (w *walker) simple(n node) {
 		w.stmtChild(c, &u, sc)
 	})
 
+	u.uses = w.usesOf(n)
 	w.finish(&u, bs, sh, w.labelTail(n, sh, name))
 }
 
@@ -558,9 +567,19 @@ func (w *walker) labelTail(n node, sh shape, name string) string {
 	}
 }
 
-// finish completes u's reads and label and keeps it when it draws.
+// finish completes u's reads, label and variable-use spans (its CTEs'
+// queries are theirs) and keeps it when the linker must see it.
 func (w *walker) finish(u *unit, bs *sink, sh shape, tail string) {
 	u.reads, u.finalDeps = bs.reads, bs.deps
+
+	if len(u.ctes) > 0 && len(u.uses) > 0 {
+		cuts := make([]span, 0, len(u.ctes))
+		for i := range u.ctes {
+			cuts = append(cuts, u.ctes[i].uses...)
+		}
+
+		u.uses = minus(u.uses, cuts)
+	}
 
 	label := sh.words
 	if u.op != sh.op {
@@ -578,7 +597,7 @@ func (w *walker) finish(u *unit, bs *sink, sh shape, tail string) {
 
 	u.label = cutText(fold(label))
 
-	if u.draws() {
+	if u.kept() {
 		w.keep(*u)
 		w.kept++
 	}

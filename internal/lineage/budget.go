@@ -65,13 +65,17 @@ func (lo *layout) itemOffset(u *unit, k int) int32 {
 const moreSink = -2
 
 // cost is the exact number of nodes and edges the unit adds when its
-// first keep items are drawn.
-func (l *linker) cost(u *unit, lo *layout, keep int) (nodes, edges int) {
+// first keep items are drawn, its variables' versions and uses (vu)
+// included.
+func (l *linker) cost(u *unit, lo *layout, keep int, vu *varUses) (nodes, edges int) {
 	nodes = 1 // the box
 
 	if u.hasWith {
 		nodes++ // the final query
 	}
+
+	nodes, edges = nodes+len(u.vars), edges+len(u.vars)
+	edges += vu.edges(func(i int) bool { return lo.cteShown(i, keep) })
 
 	if u.query {
 		nodes, edges = nodes+1, edges+1
@@ -184,8 +188,8 @@ func (l *linker) fits(n, e int) Cut {
 
 // fit is the largest number of a unit's items that fits the caps, or -1
 // when not even its box, final query, result and written version fit.
-func (l *linker) fit(u *unit, lo *layout) int {
-	ok := func(keep int) bool { return l.fits(l.cost(u, lo, keep)) == CutNone }
+func (l *linker) fit(u *unit, lo *layout, vu *varUses) int {
+	ok := func(keep int) bool { return l.fits(l.cost(u, lo, keep, vu)) == CutNone }
 
 	// Drawing more items costs more, except that the fold nodes vanish
 	// when nothing folds; search below the full count, then step down
@@ -204,13 +208,23 @@ func (l *linker) fit(u *unit, lo *layout) int {
 // reads as fit, in source order, folds the rest, and stops the build
 // at the first item left out.
 func (l *linker) emit(in, base int32, u *unit) bool {
+	vu := l.uses(in, u)
+
+	// A unit kept only for its variables draws when it uses a traced one;
+	// otherwise what it assigns now holds a constant.
+	if !u.draws() && vu.empty() {
+		l.endVars(u)
+
+		return true
+	}
+
 	num := base + u.seq
 	lo := layoutOf(u)
 	keep := lo.total
-	c := l.fits(l.cost(u, &lo, keep))
+	c := l.fits(l.cost(u, &lo, keep, &vu))
 
 	if c != CutNone {
-		if keep = l.fit(u, &lo); keep < 0 {
+		if keep = l.fit(u, &lo, &vu); keep < 0 {
 			return l.stop(c, in, u.offset, num)
 		}
 	}
@@ -219,7 +233,7 @@ func (l *linker) emit(in, base int32, u *unit) bool {
 		return l.stop(CutFrames, in, u.offset, num)
 	}
 
-	l.draw(in, num, u, &lo, keep)
+	l.draw(in, num, u, &lo, keep, &vu)
 
 	if c != CutNone {
 		return l.stop(c, in, lo.itemOffset(u, keep), num)
@@ -256,8 +270,9 @@ func (f *folds) add(sink int, at int32) {
 	}
 }
 
-// draw adds a unit's nodes and edges, its first keep items drawn.
-func (l *linker) draw(in, num int32, u *unit, lo *layout, keep int) {
+// draw adds a unit's nodes and edges, its first keep items drawn, with
+// its variables' uses (vu) and versions.
+func (l *linker) draw(in, num int32, u *unit, lo *layout, keep int, vu *varUses) {
 	// Reads first, so that every edge points forward.
 	cteReads, boxReads, fold := l.drawReads(in, u, lo, keep)
 
@@ -295,8 +310,22 @@ func (l *linker) draw(in, num int32, u *unit, lo *layout, keep int) {
 		}
 	}
 
+	for _, v := range vu.box {
+		l.edge(v, out)
+	}
+
+	for i, ids := range vu.ctes {
+		for _, v := range ids {
+			l.edge(v, cteNode[i]) // the more node for a folded CTE
+		}
+	}
+
 	if u.target.name != "" {
 		l.write(in, u, out)
+	}
+
+	for _, v := range u.vars {
+		l.writeVar(in, u, v, out)
 	}
 
 	if u.query {
@@ -306,7 +335,7 @@ func (l *linker) draw(in, num int32, u *unit, lo *layout, keep int) {
 		l.lastResult = r
 	}
 
-	l.recordLoop(box, u)
+	l.recordLoop(box, u, vu)
 }
 
 // drawReads resolves the reads a unit draws, CTE reads before the final

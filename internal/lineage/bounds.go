@@ -48,6 +48,12 @@ const (
 	// MaxText bounds each stored name, label or condition, in bytes
 	// (plus the 3-byte ellipsis that marks a cut).
 	MaxText = 1 << 10
+	// MaxVarsPerUnit bounds the variables one DECLARE or SET assigns;
+	// the names past it are not traced (their uses draw no edge).
+	MaxVarsPerUnit = 64
+	// MaxVarName bounds a traced variable's name, in bytes; a longer
+	// name is not traced.
+	MaxVarName = 128
 )
 
 // Cut names the bound that stopped a build.

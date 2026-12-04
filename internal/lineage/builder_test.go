@@ -120,8 +120,9 @@ func TestMemo(t *testing.T) {
 	// A disjoint document replaces the memo; going back parses A again.
 	mustBuild(t, &b, docStmts(docB()...))
 
-	if len(b.memo) != 2 {
-		t.Fatalf("memo holds %d statements after document B, want 2", len(b.memo))
+	// Its SET is remembered too: its variables, read without a parse.
+	if len(b.memo) != 3 {
+		t.Fatalf("memo holds %d statements after document B, want 3", len(b.memo))
 	}
 
 	if g := mustBuild(t, &b, a); g.Notes.Parsed != 10 {

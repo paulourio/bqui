@@ -497,17 +497,25 @@ COMMIT TRANSACTION;
 @{optimizer_hint = 1} SELECT * FROM hinted`, `nodes
   a
   2 · DECLARE x
+  x {var}
   b
   4 · SET x
+  x #2 {var}
   c
   5 · SET (x, y)
+  x #3 {var}
+  y {var}
   hinted
   10 · SELECT
   <Result>
 edges
   a -> 2 · DECLARE x
+  2 · DECLARE x -> x
   b -> 4 · SET x
+  4 · SET x -> x #2
   c -> 5 · SET (x, y)
+  5 · SET (x, y) -> x #3
+  5 · SET (x, y) -> y
   hinted -> 10 · SELECT
   10 · SELECT -> <Result>
 notes

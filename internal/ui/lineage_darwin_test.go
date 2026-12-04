@@ -144,6 +144,45 @@ func TestLineageTabClicks(t *testing.T) {
 	})
 }
 
+// A script variable draws as a capsule node whose menu offers Copy Name
+// (its name) and Go to Source, never Preview, and whose outgoing edge
+// draws.
+func TestLineageVariableNode(t *testing.T) {
+	s := newReleaseShell(t)
+
+	onMain(t, func() { s.ShowBottomTab(TabLineage) })
+	applyLineage(t, s, []string{
+		"DECLARE keys ARRAY<STRING> DEFAULT (SELECT ARRAY_AGG(cd) FROM p.d.src);",
+		"SELECT cd FROM p.d.big WHERE cd IN UNNEST(keys);",
+	})
+
+	onMain(t, func() {
+		p := s.Lineage()
+		if p.Scene() == nil || p.Layout() == nil {
+			t.Fatal("nothing drawn")
+		}
+
+		v := lineageElem(t, p.Scene(), "keys")
+		if n := p.Scene().Node(v); n == nil || n.Kind != lineage.KindVar {
+			t.Fatalf("keys is %+v, want a variable", n)
+		}
+
+		r := p.Layout().Rects[v]
+
+		var titles []string
+		for _, it := range p.Menu(appkit.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}) {
+			titles = append(titles, it.Title)
+		}
+
+		if strings.Join(titles, ",") != "Copy Name,Go to Source" {
+			t.Errorf("variable menu %q", titles)
+		}
+
+		// Drawing the whole canvas paints the capsule and its dashed edge.
+		p.Draw(appkit.Rect{Size: appkit.Size{Width: p.Layout().Width, Height: p.Layout().Height}})
+	})
+}
+
 // Hiding the tab after a frame was drawn releases every scene reference,
 // the CTE counts the drawing caches included.
 func TestLineageHiddenReleases(t *testing.T) {
