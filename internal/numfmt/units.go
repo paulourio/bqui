@@ -183,7 +183,12 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 		}
 
 		ns := float64(unitNanos[s.unit])
-		s.pinned, s.pin = true, ladderIndex(floatDecimal(maxAbs*ns), ladderDays)
+		if maxAbs >= 1e20 || math.IsInf(maxAbs*ns, 0) {
+			s.pinned, s.pin = true, ladderDays
+		} else {
+			s.pinned, s.pin = true, ladderIndex(floatDecimal(maxAbs*ns), ladderDays)
+		}
+
 		step *= ns / float64(durLadder[s.pin].ns)
 	default:
 	}
