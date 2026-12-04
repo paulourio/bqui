@@ -1,9 +1,11 @@
 package lineage
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqlang/lsp"
 )
@@ -138,5 +140,74 @@ func TestNotePositions(t *testing.T) {
 
 	if g.Notes.FirstUnparsed != (Pos{Line: 2, Column: 1}) || g.Notes.FirstDynamic != (Pos{Line: 3, Column: 3}) {
 		t.Fatalf("notes %+v", g.Notes)
+	}
+}
+
+// runeWalkPositions is resolvePositions' rune-by-rune definition, the
+// reference for its line skipping.
+func runeWalkPositions(stmts []lsp.StatementInfo, reqs []posReq) {
+	for _, r := range reqs {
+		st := stmts[r.in]
+		text, line, col := st.Text, st.Range.Start.Line, st.Range.Start.Character
+		end := max(0, min(int(r.off), len(text)))
+
+		for i := 0; i < end; {
+			c, size := utf8.DecodeRuneInString(text[i:])
+			i += size
+
+			if c == '\n' {
+				line, col = line+1, 0
+
+				continue
+			}
+
+			col += max(1, utf16.RuneLen(c))
+		}
+
+		*r.dst = Pos{Line: i32(line + 1), Column: i32(col + 1)}
+	}
+}
+
+// TestPositionsMatchRuneWalk: skipping whole lines gives the rune walk's
+// positions, for offsets inside runes, past the end and on invalid
+// UTF-8 too.
+func TestPositionsMatchRuneWalk(t *testing.T) {
+	pieces := []string{"a", "SELECT ", "\n", "\r\n", "é", "😀", "\xff", "\xe2", "\xe2\n", "\t"}
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	for trial := range 500 {
+		var stmts []lsp.StatementInfo
+
+		for range 1 + rng.IntN(3) {
+			var b strings.Builder
+			for range rng.IntN(40) {
+				b.WriteString(pieces[rng.IntN(len(pieces))])
+			}
+
+			stmts = append(stmts, lsp.StatementInfo{
+				Range: lsp.Range{Start: lsp.Position{Line: rng.IntN(5), Character: rng.IntN(3)}},
+				Text:  b.String(),
+			})
+		}
+
+		n := rng.IntN(30)
+		got, want := make([]Pos, n), make([]Pos, n)
+		reqs, refs := make([]posReq, n), make([]posReq, n)
+
+		for k := range n {
+			in := rng.IntN(len(stmts))
+			off := i32(rng.IntN(len(stmts[in].Text)+3) - 1)
+			reqs[k] = posReq{in: i32(in), off: off, dst: &got[k]}
+			refs[k] = posReq{in: i32(in), off: off, dst: &want[k]}
+		}
+
+		resolvePositions(stmts, reqs)
+		runeWalkPositions(stmts, refs)
+
+		for k := range n {
+			if got[k] != want[k] {
+				t.Fatalf("trial %d: request %+v gives %+v, want %+v (statements %+v)", trial, refs[k], got[k], want[k], stmts)
+			}
+		}
 	}
 }
