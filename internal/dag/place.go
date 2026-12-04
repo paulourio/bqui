@@ -30,20 +30,25 @@ type Spacing struct {
 }
 
 // Input is one view of a graph: everything that may change without a
-// rebuild. Sizes and Insets are indexed by node and must be at least
-// Graph.Len() long (Insets may be nil).
+// rebuild. Sizes, Insets and Collapsed are indexed by node and must be at
+// least Graph.Len() long (Insets and Collapsed may be nil).
 type Input struct {
 	Dir     Dir
 	Spacing Spacing
-	// Sizes is each leaf's size and an expanded group's minimum size (its
-	// title). Never transposed by Dir.
+	// Sizes is each leaf's size, a collapsed group's size, and an expanded
+	// group's minimum size (its title). Never transposed by Dir.
 	Sizes  []Size
 	Insets []Insets
+	// Collapsed draws a group as one node of its Sizes entry, hiding its
+	// members; an edge with an end inside it moves to the group, and the
+	// edges that then join the same two nodes merge into one Route. It is
+	// ignored on leaves. Collapsing or expanding needs no new Graph.
+	Collapsed []bool
 }
 
 // Route is one drawn edge between visible nodes.
 type Route struct {
-	From, To int32 // visible endpoints
+	From, To int32 // visible endpoints (a collapsed group stands for its members)
 	A, B     Point // centre of From's out side, centre of To's in side
 	First    int32 // index of the first input edge it stands for
 	Count    int32 // input edges merged into it
@@ -88,8 +93,9 @@ type placer struct {
 	out *Layout
 
 	shown, expanded []bool
-	ext             []span // extent of each shown node
-	loc             []span // position inside its parent's content box
+	rep             []int32 // visible node standing for each node
+	ext             []span  // extent of each shown node
+	loc             []span  // position inside its parent's content box
 	stats           Stats
 
 	thick, start, row []float64 // per-layer scratch
@@ -98,7 +104,7 @@ type placer struct {
 // Layout lays the graph out for in.
 func (g *Graph) Layout(in Input) (Layout, error) {
 	n := int(g.n)
-	if len(in.Sizes) < n || (in.Insets != nil && len(in.Insets) < n) {
+	if len(in.Sizes) < n || (in.Insets != nil && len(in.Insets) < n) || (in.Collapsed != nil && len(in.Collapsed) < n) {
 		return Layout{}, ErrInput
 	}
 
@@ -111,7 +117,7 @@ func (g *Graph) Layout(in Input) (Layout, error) {
 
 	p := &placer{
 		g: g, in: in, ord: newOrderer(g.maxK, g.maxE), out: &l,
-		shown: make([]bool, n), expanded: make([]bool, n),
+		shown: make([]bool, n), expanded: make([]bool, n), rep: make([]int32, n),
 		ext: make([]span, n), loc: make([]span, n),
 		thick: make([]float64, g.maxK+1), start: make([]float64, g.maxK+1), row: make([]float64, g.maxK+1),
 	}
@@ -127,12 +133,23 @@ func (g *Graph) Layout(in Input) (Layout, error) {
 	return l, nil
 }
 
-// visibility marks the shown nodes and the expanded groups.
+// visibility marks the shown nodes and the expanded groups, and finds
+// the shown node that stands for each node: itself, or its outermost
+// collapsed ancestor. Parents precede members, so one pass suffices.
 func (p *placer) visibility() {
 	for i := range p.g.n {
 		par := p.g.parent[i]
 		p.shown[i] = par < 0 || p.expanded[par]
-		p.expanded[i] = p.shown[i] && p.g.group[i]
+		p.expanded[i] = p.shown[i] && p.g.group[i] && (p.in.Collapsed == nil || !p.in.Collapsed[i])
+
+		switch {
+		case p.shown[i]:
+			p.rep[i] = i
+		case p.shown[par]:
+			p.rep[i] = par
+		default:
+			p.rep[i] = p.rep[par]
+		}
 	}
 }
 
@@ -302,13 +319,15 @@ func (p *placer) absolute() {
 }
 
 // routes draws one route per distinct pair of visible ends, in input
-// edge order.
+// edge order. An edge inside one collapsed group draws nothing. When it
+// draws, the level that holds the edge is shown and expanded, so its
+// members have layers.
 func (p *placer) routes() {
 	at := make(map[uint64]int32)
 
 	for e := range p.g.from {
-		u, v := p.g.from[e], p.g.to[e]
-		if !p.shown[u] || !p.shown[v] {
+		u, v := p.rep[p.g.from[e]], p.rep[p.g.to[e]]
+		if u == v {
 			continue
 		}
 

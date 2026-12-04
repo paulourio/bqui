@@ -249,6 +249,10 @@ func TestLayerMonotone(t *testing.T) {
 				continue // lanes share one layer
 			}
 
+			if !visible(l, g.lvlU[e]) {
+				continue // inside a collapsed group
+			}
+
 			_, u1, _, _ := axes(c.in.Dir, l.Rects[g.lvlU[e]])
 			v0, _, _, _ := axes(c.in.Dir, l.Rects[g.lvlV[e]])
 
@@ -446,6 +450,13 @@ func TestInputShort(t *testing.T) {
 
 	if _, err := g.Layout(in); !errors.Is(err, ErrInput) {
 		t.Errorf("short Insets: %v", err)
+	}
+
+	in = uniform(2, TopToBottom)
+	in.Collapsed = make([]bool, 1)
+
+	if _, err := g.Layout(in); !errors.Is(err, ErrInput) {
+		t.Errorf("short Collapsed: %v", err)
 	}
 
 	if _, err := g.Layout(uniform(5, TopToBottom)); err != nil {

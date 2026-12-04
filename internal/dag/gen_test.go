@@ -117,8 +117,20 @@ func randomCompoundCase(seed uint64, acyclic bool) testCase {
 	r := rng(seed)
 	n := 1 + r.IntN(120)
 	nodes, edges := compound(r, n, r.IntN(2*n+1), 1+r.IntN(6), acyclic)
+	in := randomInput(r, n, Dir(r.IntN(2)))
+	in.Collapsed = randomCollapsed(r, n)
 
-	return testCase{nodes, edges, randomInput(r, n, Dir(r.IntN(2)))}
+	return testCase{nodes, edges, in}
+}
+
+// randomCollapsed collapses about one node in four (leaves ignore it).
+func randomCollapsed(r *rand.Rand, n int) []bool {
+	c := make([]bool, n)
+	for i := range c {
+		c[i] = r.IntN(4) == 0
+	}
+
+	return c
 }
 
 func mustGraph(t testing.TB, nodes []Node, edges []Edge) *Graph {
