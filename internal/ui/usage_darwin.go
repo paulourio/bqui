@@ -62,10 +62,7 @@ func (s *Shell) newUsageSegment() {
 	u.button = newStatusButton("Today $0.00", "", "Daily usage", u.toggle)
 	appkit.SetCompressionResistance(u.button, appkit.OrientHorizontal, appkit.PriorityDefaultHigh)
 
-	// Insert after Compose (if present) and Cost, right before Billing.
-	idx := max(len(objc.ArrayItems(objc.Msg(s.Bar.TrailingView(), "arrangedSubviews")))-1, 0)
-
-	s.Bar.InsertSegment(u.button, idx)
+	s.Bar.insertNextTo(u.button, s.Bar.cost, true)
 	s.usageBar = u
 	u.refresh()
 }
