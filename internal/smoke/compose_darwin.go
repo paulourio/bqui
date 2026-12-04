@@ -79,6 +79,7 @@ type composeResult struct {
 	Stopped    composeBox
 	Answer     composeBox
 	Discarding composeBox // the second edit under review
+	Refine     composeRefine
 	Discarded  composeBox // after Discard
 
 	// Settings: the Compose section, the agents before and after Stop
@@ -263,9 +264,11 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 	r.Answer = d.until(func(b composeBox) bool { return b.Phase == "answer" || b.Phase == "stopped" })
 	d.probe("close", "")
 
-	// Discard reverts the change through its tracked decorations.
+	// Discard reverts the change through its tracked decorations. Before
+	// that, Refine… is given up and the same review comes back.
 	d.ask("raise the bound")
 	r.Discarding = d.until(settled)
+	composeRefineBack(d)
 	r.Discarded = d.probe("discard", "")
 
 	// Closed boxes delete their sessions in the background.
@@ -343,6 +346,41 @@ func composeRunHeld(d composeDriver) {
 	onMain(func() { d.r.RunStarted = d.s.Results.Current() != before })
 }
 
+// composeRefine is Refine… given up during a review.
+type composeRefine struct {
+	Refining   composeBox // the refine field, with an unsent follow-up
+	Back       composeBox // after Esc in the field
+	Again      composeBox // Refine… again: the follow-up is back
+	RunHeld    composeBox // Run from the query text while refining
+	RunStarted bool       // a run started anyway
+	ButtonBack composeBox // after Esc on the box's first button
+}
+
+// composeRefineBack opens the refine field during a review and leaves it
+// with Esc, once in the field and once on a button: the change stays
+// applied and under review, and Run stays held while refining.
+func composeRefineBack(d composeDriver) {
+	rf := &d.r.Refine
+	rf.Refining = d.probe("refine", "use 30")
+	rf.Back = d.probe("escape", "")
+	rf.Again = d.probe("refine", "")
+
+	onMain(d.s.Editor.Focus)
+	d.until(func(b composeBox) bool { return !b.FocusInBox })
+
+	var before *app.Run
+
+	onMain(func() { before = d.s.Results.Current(); d.s.Editor.RequestRun(false) })
+
+	rf.RunHeld = d.until(func(b composeBox) bool { return b.Blocked != "" })
+
+	time.Sleep(300 * time.Millisecond) // a run the page did start would show by now
+
+	onMain(func() { rf.RunStarted = d.s.Results.Current() != before })
+
+	rf.ButtonBack = d.probe("escape", "button")
+}
+
 // recordCounts reads the fake agent's record: session/delete calls and
 // the prompt texts.
 func recordCounts(path string) (int, []string) {
@@ -408,6 +446,17 @@ func composeChecks(rep *Report, r composeResult) {
 	rep.check("compose-discard", r.Discarding.Phase == "review" && strings.Contains(r.Discarding.Text, "> 20") &&
 		!r.Discarded.Open && r.Discarded.Text == composeEdited,
 		"under review %q (%q), after discard open %v, text %q", r.Discarding.Phase, r.Discarding.Text, r.Discarded.Open, r.Discarded.Text)
+
+	rf := r.Refine
+	rep.check("compose-refine-back", rf.Refining.Phase == "refining" && rf.Refining.InputText == "use 30" &&
+		rf.Back.Phase == "review" && rf.Back.Review == 1 && strings.Contains(rf.Back.Text, "> 20") &&
+		rf.Again.Phase == "refining" && rf.Again.InputText == "use 30" &&
+		rf.ButtonBack.Phase == "review" && rf.ButtonBack.Review == 1 && strings.Contains(rf.ButtonBack.Text, "> 20"),
+		"refining %q %q, back %q (%d, %q), again %q %q, button back %q (%d, %q)",
+		rf.Refining.Phase, rf.Refining.InputText, rf.Back.Phase, rf.Back.Review, rf.Back.Text,
+		rf.Again.Phase, rf.Again.InputText, rf.ButtonBack.Phase, rf.ButtonBack.Review, rf.ButtonBack.Text)
+	rep.check("compose-refine-run-held", !rf.RunStarted && rf.RunHeld.Phase == "refining" && strings.Contains(rf.RunHeld.Blocked, "Accept"),
+		"run started %v, phase %q, message %q", rf.RunStarted, rf.RunHeld.Phase, rf.RunHeld.Blocked)
 	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
 	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30m" && r.PrefsAgents == 5 &&
 		strings.HasPrefix(r.PrefsStatus, "fake running, "),

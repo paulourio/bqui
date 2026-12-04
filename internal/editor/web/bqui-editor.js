@@ -919,6 +919,8 @@
           else if (p.do === 'type') c.typeText(p.text || '');
           else if (p.do === 'accept') c.accept();
           else if (p.do === 'discard') c.discard();
+          else if (p.do === 'refine') c.refine(p.text || '');
+          else if (p.do === 'escape') c.escape(p.text === 'button');
           else if (p.do === 'stop') c.stop();
           else if (p.do === 'close') c.close();
           else if (p.do === 'runKey') window.bqui.requestRun(false);

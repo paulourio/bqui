@@ -32,7 +32,7 @@ When the answer arrives, bqui applies it in place and highlights it. Added text 
 
 - **Accept** keeps the change as one undo step.
 - **Discard** reverts only the AI's change, located through tracked decorations, so edits the user made in between survive.
-- **Refine** sends a follow-up ("make it shorter") in the same conversation. One box allows at most 10 turns; after that it offers a fresh start.
+- **Refine** sends a follow-up ("make it shorter") in the same conversation. One box allows at most 10 turns; after that it offers a fresh start. While the follow-up is being typed, the change stays applied and under review: **Back** (Esc) returns to the review and keeps the unsent follow-up for the next Refine, and **Accept** keeps the change as it is. Sending the follow-up reverts the change before the agent answers.
 - An `<answer>` reply (for questions such as "what does this join do?") shows as text in the box and changes nothing.
 
 The box is a Monaco view zone, so the editor stays usable while a request runs.
@@ -48,13 +48,14 @@ The box is a Monaco view zone, so the editor stays usable while a request runs.
 | Typing | closes the box and keeps the instruction as a draft | sends (⏎ also sends) |
 | Waiting, Receiving | stops the request; the box stays open with Retry, and a second Esc closes it | nothing |
 | Review | discards the change and closes the box | accepts the change |
+| Refining | returns to the review, change kept | sends the follow-up (⏎ also sends) |
 | Stopped, error | closes the box | nothing |
 
 Esc and ⌘⏎ act on Compose only while the focus is inside the box. With the focus in the query text, Esc keeps closing Monaco's suggestions, find and hover widgets, so an Esc meant for them never cancels a request or discards a change, and ⌘⏎ keeps meaning Run.
 
 The instruction field takes several lines: ⏎ sends and ⇧⏎ starts a new line. The field grows with the text up to six lines, then scrolls. The draft is per query and held in memory; ⇧⌘I in the same query reopens the box with it. ↑ in an empty instruction field recalls earlier instructions, at most 50 per launch.
 
-Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus.
+Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus. While a follow-up is being typed, the change is still under review, and Run is held the same way.
 
 ### When the agent asks
 
@@ -307,6 +308,7 @@ Column names and descriptions leave the machine; `send_schemas = false` turns th
 | Waiting, past 10 s | `◌ Still waiting…  14 s   Esc stops it; the editor stays usable` |
 | Receiving | `▸ Replacing selection · 412 chars  4 s   [Stop]`, with the incoming SQL as grey text inside the box |
 | Review | the diff in place, the optional summary above it, with Accept, Discard and Refine |
+| Refining | the diff still in place, the follow-up field, with Send, Accept and Back |
 | Stopped | the reason and Retry, for example `✕ No reply after 60 s` or `kiro-cli is not logged in: run kiro-cli login` |
 
 The answer stays inside the box until it is complete. Writing it into the document while it streams would fight the user's typing, and the scope tag decides where it goes. The instruction field is locked from Send until the answer arrives or the user stops the request.

@@ -267,10 +267,17 @@
 
       switch (b.phase) {
         case 'typing':
-        case 'refining':
           agentStatus(b, status);
           actions.appendChild(button('Send ⏎', function () { submit(b); }, true));
           actions.appendChild(button('Close Esc', function () { close(b, true); }));
+          break;
+        case 'refining':
+          // The change stays under review until a refinement is sent:
+          // Back returns to it, Accept keeps it as it is.
+          agentStatus(b, status);
+          actions.appendChild(button('Send ⏎', function () { submit(b); }, true));
+          actions.appendChild(button('Accept', function () { accept(b); }));
+          actions.appendChild(button('Back Esc', function () { refineBack(b); }));
           break;
         case 'waiting': {
           var s = seconds(b);
@@ -405,7 +412,7 @@
         submit(b);
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        if (b.phase === 'refining') { b.phase = 'review'; render(b); focus(b); return; }
+        if (b.phase === 'refining') { refineBack(b); return; }
         close(b, true);
       } else if (e.key === 'ArrowUp' && !b.input.value && history.length) {
         e.preventDefault();
@@ -420,6 +427,7 @@
       e.preventDefault();
       if (b.phase === 'waiting' || b.phase === 'receiving') { stop(b); return; }
       if (b.phase === 'review') { discard(b); close(b, false); return; }
+      if (b.phase === 'refining') { refineBack(b); return; }
       if (b.phase === 'asking') { cancelAsk(b); return; }
       close(b, true);
     }
@@ -463,6 +471,7 @@
         if (history.length > HISTORY_MAX) history.shift();
       }
       drafts[b.doc] = '';
+      b.refineDraft = '';
       b.instruction = text;
       b.blocked = '';
       b.started = Date.now();
@@ -572,10 +581,23 @@
       send({ op: 'cancelAsk', id: b.id });
     }
 
+    // refineStart asks for a follow-up instruction; the change stays
+    // applied and under review until it is sent.
     function refineStart(b) {
       b.phase = 'refining';
-      setInput(b, '');
+      b.blocked = '';
+      setInput(b, b.refineDraft || '');
       b.input.placeholder = 'Refine: what should change? (⇧⏎ for a new line)';
+      render(b);
+      focus(b);
+    }
+
+    // refineBack gives up refining: the box shows the review again, and
+    // the unsent refinement comes back with the next Refine….
+    function refineBack(b) {
+      b.refineDraft = b.input.value;
+      b.phase = 'review';
+      b.blocked = '';
       render(b);
       focus(b);
     }
@@ -853,6 +875,7 @@
       var b = box;
       if (!b || !b.node) return false;
       var inBox = fromKey && b.node.contains(document.activeElement);
+      if (inBox && (b.phase === 'typing' || b.phase === 'refining')) { submit(b); return true; }
       if (b.phase === 'review') {
         if (inBox) accept(b);
         else {
@@ -862,7 +885,12 @@
         }
         return true;
       }
-      if (inBox && (b.phase === 'typing' || b.phase === 'refining')) { submit(b); return true; }
+      if (b.phase === 'refining') {
+        b.blocked = 'Accept the Compose change, or go back (Esc) and discard it, first';
+        render(b);
+        focus(b);
+        return true;
+      }
       return false;
     }
 
@@ -899,6 +927,15 @@
       typeText: function (text) { if (!box) open(); setInput(box, text); },
       accept: function () { if (box) accept(box); },
       discard: function () { if (box) { discard(box); close(box, false); } },
+      // refine opens the refine field, with text when given; escape
+      // presses Esc in the box's field, or on its first button when the
+      // field is hidden or onButton is set.
+      refine: function (text) { if (box && box.phase === 'review') { refineStart(box); if (text) setInput(box, text); } },
+      escape: function (onButton) {
+        if (!box || !box.node) return;
+        var t = box.input.isConnected && !onButton ? box.input : box.node.querySelector('button');
+        if (t) t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      },
       stop: function () { if (box) stop(box); },
       close: function () { if (box) close(box, true); },
     };
