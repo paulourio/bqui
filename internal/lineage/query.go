@@ -294,20 +294,23 @@ func (w *walker) qnode(n node, sc *scope) {
 }
 
 // selectNode walks a SELECT, its FROM first: FROM defines the range
-// variables that the rest may use.
+// variables that the rest may use. They live in the SELECT's own scope,
+// so one set-operation arm's aliases never hide a table in the next.
 func (w *walker) selectNode(sel *googlesql.ASTSelect, sc *scope) {
+	rs := &scope{parent: sc}
+
 	var rest []node
 
 	w.each(sel, func(c node) {
 		if fc, ok := c.(*googlesql.ASTFromClause); ok {
-			w.from(fc, sc)
+			w.from(fc, rs)
 		} else {
 			rest = append(rest, c)
 		}
 	})
 
 	for _, c := range rest {
-		w.qnode(c, sc)
+		w.qnode(c, rs)
 	}
 }
 
