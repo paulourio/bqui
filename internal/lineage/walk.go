@@ -220,11 +220,7 @@ func (w *walker) kids(n node) []node {
 }
 
 // start is n's byte offset in the walked text.
-func start(n node) int32 {
-	s, _ := sqlorder.Span(n)
-
-	return i32(s)
-}
+func start(n node) int32 { return i32(sqlorder.Start(n)) }
 
 // text is n's source text.
 func (w *walker) text(n node) string {
@@ -256,11 +252,7 @@ func (w *walker) at(off int) int32 {
 }
 
 // offset is where n starts in the statement text.
-func (w *walker) offset(n node) int32 {
-	s, _ := sqlorder.Span(n)
-
-	return w.at(s)
-}
+func (w *walker) offset(n node) int32 { return w.at(sqlorder.Start(n)) }
 
 // keyword is where the keyword kw starts in n's text (after a label,
 // say), or n's start when it is not found.
@@ -279,8 +271,8 @@ func (w *walker) keyword(n node, kw string) int32 {
 // prev and the start of n (ELSE after the previous branch), outside
 // comments; n's start when there is none.
 func (w *walker) keywordAfter(prev, n node, kw string) int32 {
-	_, lo := sqlorder.Span(prev)
-	hi, _ := sqlorder.Span(n)
+	lo := sqlorder.End(prev)
+	hi := sqlorder.Start(n)
 	lo, hi = max(0, min(lo, len(w.sql))), max(0, min(hi, len(w.sql)))
 
 	if i := codeIndexFold(w.sql[lo:max(lo, hi)], kw); i >= 0 {
