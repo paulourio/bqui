@@ -323,8 +323,9 @@ func (sc *Scene) FullName(i int32) string {
 	return sc.str(sc.G.Nodes[n].Name)
 }
 
-// Tooltip is element i's full label, uncut (a table's full ID), and for
-// a ↻ box what it reads from the loop's previous iteration.
+// Tooltip is element i's full label, uncut (a table's full ID), what a
+// variable is, and for a ↻ box what it reads from the loop's previous
+// iteration.
 func (sc *Scene) Tooltip(i int32) string {
 	f, n := sc.Elem(i)
 	if n < 0 {
@@ -341,6 +342,15 @@ func (sc *Scene) Tooltip(i int32) string {
 	s := sc.FullName(i)
 	if title := sc.Title(i, NameFull); !strings.HasSuffix(title, "…") {
 		s = title
+	}
+
+	if node := &sc.G.Nodes[n]; node.Kind == lineage.KindVar {
+		scope := "Script variable "
+		if node.Flags&lineage.FlagBlock != 0 {
+			scope = "Block variable (BEGIN … END) "
+		}
+
+		s = scope + s
 	}
 
 	var loops []string

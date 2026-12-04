@@ -30,7 +30,7 @@ type Node struct {
 	Kind    NodeKind
 	Op      Op // the statement kind of a box or dynamic box; OpNone otherwise
 	Flags   NodeFlags
-	Version uint16 // 1-based for table and temp nodes; 0 otherwise
+	Version uint16 // 1-based for table, temp and variable nodes; 0 otherwise
 	Stmt    int32  // 1-based statement number of a box, dynamic box or result; 0 otherwise
 	Parent  int32  // enclosing box of a CTE, more or final node; -1 otherwise
 	Frame   int32  // innermost frame or lane holding the node; -1 at top level
@@ -52,6 +52,7 @@ const (
 	KindFinal                      // the query after a top-level WITH
 	KindResult                     // a query statement's result
 	KindMoreTables                 // the reads of a box past MaxReadsPerBox, or past a cut
+	KindVar                        // a script variable's value, set by a DECLARE, SET or FOR that reads tables
 )
 
 // NodeFlags are a node's badges and label facts.
@@ -67,6 +68,9 @@ const (
 	// table it writes, as written ("CREATE TABLE p.d.t"), so a view can
 	// show that table's path as it shows the table's node.
 	FlagTargetLabel
+	// FlagBlock marks a variable declared inside BEGIN … END: it exists
+	// only in that block.
+	FlagBlock
 )
 
 // Op is a statement box's kind; its words start the box's label.
@@ -173,7 +177,7 @@ func (g *Graph) str(i uint32) string {
 }
 
 // Title is node i's label as drawn, cut at MaxLabel: "3 · INSERT INTO
-// agg", "temp t #2", "<Result 4>", "+12 more".
+// agg", "temp t #2", "<Result 4>", "+12 more", "keys #2" (a variable).
 func (g *Graph) Title(i int) string { return g.TitleAs(i, g.str(g.Nodes[i].Name)) }
 
 // TitleAs is Title with name in place of node i's own name: a table
@@ -184,7 +188,7 @@ func (g *Graph) TitleAs(i int, name string) string {
 	var s string
 
 	switch n.Kind {
-	case KindTable:
+	case KindTable, KindVar:
 		s = name + versionSuffix(n.Version)
 	case KindTemp:
 		s = "temp " + name + versionSuffix(n.Version)

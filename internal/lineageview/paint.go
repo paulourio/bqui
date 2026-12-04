@@ -76,10 +76,11 @@ type Style uint8
 
 // Route styles.
 const (
-	Plain   Style = iota
-	Version       // table or temp version to its next version: dashed
-	Dynamic       // into or out of a dynamic box: grey dashed
-	Lane          // between sibling lanes: a dashed elbow outside them
+	Plain    Style = iota
+	Version        // table or temp version to its next version: dashed
+	Dynamic        // into or out of a dynamic box: grey dashed
+	Lane           // between sibling lanes: a dashed elbow outside them
+	Variable       // out of a script variable's version: dashed, in the variable colour
 )
 
 // EdgeStyle is route r's style.
@@ -87,6 +88,8 @@ func EdgeStyle(sc *Scene, r dag.Route) Style {
 	a, b := sc.Node(r.From), sc.Node(r.To)
 
 	switch {
+	case a != nil && a.Kind == lineage.KindVar:
+		return Variable
 	case a != nil && a.Kind == lineage.KindDynamic || b != nil && b.Kind == lineage.KindDynamic:
 		return Dynamic
 	case a != nil && b != nil && isTable(a.Kind) && isTable(b.Kind):

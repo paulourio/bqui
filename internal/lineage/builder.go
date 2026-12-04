@@ -140,7 +140,7 @@ func (r *run) next(ctx context.Context, i int) (*facts, Cut, error) {
 	r.bytes += len(st.Text)
 
 	if !mayDraw(st.Text) {
-		return skipped, CutNone, nil
+		return r.assigned(st.Text), CutNone, nil
 	}
 
 	f, err := r.lookup(ctx, i)
@@ -158,6 +158,24 @@ func (r *run) next(ctx context.Context, i int) (*facts, Cut, error) {
 	}
 
 	return f, CutNone, nil
+}
+
+// assigned gives the facts of a statement the prefilter skips, without a
+// parse: a DECLARE's or SET's variables (textAssign), else skipped.
+// Remembered like parsed facts.
+func (r *run) assigned(text string) *facts {
+	if f, ok := r.memo[text]; ok {
+		return f
+	}
+
+	f, ok := r.prev[text]
+	if !ok {
+		f = textAssign(text)
+	}
+
+	r.memo[text] = f
+
+	return f
 }
 
 // lookup gives the facts of statement i: from this build's memo, the

@@ -19,10 +19,12 @@ type input struct {
 type place struct{ in, off int32 }
 
 // nameKey is a written or read name: temp and permanent tables of one
-// name are different tables.
+// name are different tables, and a script variable is neither (its name
+// in lower case: variables are case-insensitive).
 type nameKey struct {
-	temp bool
-	name string
+	temp     bool
+	variable bool
+	name     string
 }
 
 // boxKey counts boxes of one kind and target, for stable keys.
@@ -96,9 +98,10 @@ type linker struct {
 	firstDyn   place
 	firstBad   place
 	cutAt      place
-	done       bool  // a bound stopped the build
-	base       int32 // statements before the current input
-	emitted    int   // units emitted so far
+	done       bool            // a bound stopped the build
+	base       int32           // statements before the current input
+	emitted    int             // units emitted so far
+	varNames   map[string]bool // lower-cased names of every variable traced so far (vars.go)
 
 	// Frames (frames.go).
 	frames    []Frame
@@ -120,7 +123,7 @@ func newLinker() *linker {
 		cur: make(map[nameKey]int32), ordinals: make(map[boxKey]int), lastResult: -1,
 		firstDyn: place{in: -1}, firstBad: place{in: -1}, cutAt: place{in: -1},
 		frameOrd: make(map[frameKey]int), loopSeen: make(map[[2]int32]bool), curFrame: -1,
-		mergedIn: make(map[int32]int32),
+		mergedIn: make(map[int32]int32), varNames: make(map[string]bool),
 	}
 }
 
@@ -399,18 +402,21 @@ func (l *linker) csr(renum []int32, n int) (out, adj []int32) {
 	return out, adj
 }
 
-// versions numbers the table and temp nodes of each name 1, 2, 3… in
-// index order and keys them by kind, name and version.
+// versions numbers the table, temp and variable nodes of each name 1,
+// 2, 3… in index order and keys them by kind, name and version.
 func (l *linker) versions(g *Graph) {
 	count := make(map[nameKey]uint16)
 
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		if n.Kind != KindTable && n.Kind != KindTemp {
+		if n.Kind != KindTable && n.Kind != KindTemp && n.Kind != KindVar {
 			continue
 		}
 
 		k := nameKey{temp: n.Kind == KindTemp, name: l.strs.list[n.Name]}
+		if n.Kind == KindVar {
+			k = varKey(k.name)
+		}
 		count[k]++
 		n.Version = count[k]
 		n.Key = newHasher(byte(n.Kind)).str(k.name).int(int(n.Version)).sum()

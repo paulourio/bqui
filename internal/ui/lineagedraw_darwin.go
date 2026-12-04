@@ -18,6 +18,7 @@ type lineageInks struct {
 	label, secondary, tertiary, separator, accent  objc.ID
 	fill, tempFill, resultFill, cteFill, badgeFill objc.ID
 	window                                         objc.ID
+	variable, varFill                              objc.ID // script variables: their edges and border, their fill
 }
 
 func newLineageInks() lineageInks {
@@ -35,6 +36,8 @@ func newLineageInks() lineageInks {
 		cteFill:    appkit.Blend(appkit.SystemColor("controlBackgroundColor"), appkit.SystemColor("systemPurpleColor"), 0.08),
 		badgeFill:  appkit.SystemColor("quaternaryLabelColor"),
 		window:     appkit.SystemColor("windowBackgroundColor"),
+		variable:   appkit.SystemColor("systemOrangeColor"),
+		varFill:    appkit.Blend(appkit.SystemColor("controlBackgroundColor"), appkit.SystemColor("systemOrangeColor"), 0.14),
 	}
 }
 
@@ -165,6 +168,8 @@ func (d *lineageDrawer) leaf(i int32) {
 		}
 	case lineage.KindResult:
 		radius, fill = r.H/2, d.ink.resultFill
+	case lineage.KindVar: // a capsule, like a result, in the variable colour
+		radius, fill, border = r.H/2, d.ink.varFill, d.ink.variable
 	case lineage.KindCTE, lineage.KindFinal:
 		fill = d.ink.cteFill
 	case lineage.KindDynamic:
@@ -265,8 +270,8 @@ func (d *lineageDrawer) badges(r dag.Rect, badges []string) float64 {
 }
 
 // route draws one edge: a curve with an arrow head, dashed for table
-// versions and dynamic statements, an elbow outside the lanes between
-// sibling lanes.
+// versions, dynamic statements and script variables (in the variable
+// colour), an elbow outside the lanes between sibling lanes.
 func (d *lineageDrawer) route(rt dag.Route) {
 	color, width := d.ink.tertiary, 1.25
 	var dash []float64
@@ -278,6 +283,8 @@ func (d *lineageDrawer) route(rt dag.Route) {
 		dash = d.versionDash
 	case lineageview.Dynamic:
 		color, dash = d.ink.secondary, d.dynamicDash
+	case lineageview.Variable:
+		color, dash = d.ink.variable, d.versionDash
 	case lineageview.Lane:
 		pts := lineageview.Elbow(a, b, d.lay.Dir, 2*d.g.Inset)
 		appkit.StrokePolyline(d.points(pts), width, color, d.frameDash)

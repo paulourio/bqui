@@ -145,7 +145,7 @@ func (w *walker) topWith(wc *googlesql.ASTWithClause, sc *scope) {
 		w.sk = cs
 		w.walkQuery(e.query, sc)
 		u.ctes = append(u.ctes, cte{
-			name: cutText(e.name), offset: e.off, reads: cs.reads, deps: cs.deps, loop: cs.loop,
+			name: cutText(e.name), offset: e.off, reads: cs.reads, deps: cs.deps, loop: cs.loop, uses: w.usesOf(e.query),
 		})
 
 		if !recursive {

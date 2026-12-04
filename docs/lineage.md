@@ -62,6 +62,7 @@ Expanding statement 2 routes each read to the CTE that makes it:
 | Final query | `SELECT` | the query body after the `WITH`, visible while its box is expanded |
 | Result | `<Result>` for the last query statement, `<Result 4>` for an earlier one | each statement of query kind |
 | Dynamic box | `EXECUTE IMMEDIATE` or `CALL name` | dynamic SQL that bqui cannot read, and procedure calls |
+| Variable | the variable's name in an orange capsule with a `var` badge, then `#2`, `#3` for reassignments | a `DECLARE`, `SET` or `FOR … IN` whose value reads a table or a traced variable (see [Variables](#variables-2026-12-04)) |
 
 A query with a single statement opens with its box expanded, because the box would otherwise hide the whole graph.
 
@@ -95,7 +96,29 @@ An edge runs from what a statement reads to the statement, and from the statemen
 - A frame holds its statement boxes. A table node sits in the innermost frame or lane that holds every statement reading or writing it, and at the top level when no single frame holds them all. A table read in one branch only sits inside that branch's lane (confirmed by the user on 2026-12-03), and the version that merges several branches sits outside the frame. The table `agg` is read only inside the loop, so it sits there; the loop's write makes `agg #2`, with a version edge from `agg`.
 - Inside a loop, a statement that reads what the same loop writes gets a ↻ badge ("reads agg from the previous iteration") instead of an edge back to an earlier node.
 - Frames nest at most 3 deep. A deeper statement joins the third frame, which names the cut in its label.
-- `DECLARE` and `SET` without a subquery draw nothing. With a subquery, they draw a box with its reads and no output.
+- A `DECLARE` or `SET` whose value reads no table and no traced variable draws nothing. See [Variables](#variables-2026-12-04) for the others.
+
+### Variables (2026-12-04)
+
+The user's report: a `DECLARE … DEFAULT (WITH … SELECT …)` drew a box with its reads and nothing else, neither its CTEs nor where the variable is used.
+
+```
+ external.src_table                         external_table
+        │                                         │
+ ┌─ 1 · DECLARE sample_keys ─┐                    ▼
+ │ trimmed → clients → final │          ┌─ 2 · SELECT ──────────┐
+ └─────────────┬─────────────┘          │ rows_sample → SELECT  │──▶ <Result>
+               ▼                        └───────────────────────┘
+      ( var  sample_keys ) ─ ─ ─ ─ ─ ─ ─ ─ ─▶ rows_sample
+```
+
+- **Value with CTEs.** A `DECLARE` default or `SET` value that is a subquery (also `ARRAY(…)` and `EXISTS(…)`) walks as the statement's query, so a top-level `WITH` inside it expands into CTE nodes and a final query, as a query statement's does.
+- **Variable nodes.** A `DECLARE`, `SET` or `FOR … IN` whose value reads a table, or a variable that has a node, draws a variable node per name it assigns (`SET (a, b) = …` draws two), after its box. A reassignment draws the next version (`d #2`). Assignments in the lanes of one `IF` or `CASE` feed one merged version, as table writes do. A variable declared inside `BEGIN … END` carries the block flag, and its tooltip says "Block variable (BEGIN … END)" instead of "Script variable". A plain `BEGIN … END` still draws no frame.
+- **Uses.** A dashed orange edge runs from the variable's current version to the innermost element that names it: the CTE whose query names it, else the final query of a box with CTEs, else the box. Conditions (`IF`, `WHILE`, `UNTIL`), other `DECLARE` and `SET` values, `EXECUTE IMMEDIATE` and `CALL` count as uses too. Inside a loop, a use that runs before the loop reassigns the variable gets the ↻ badge.
+- **Constants.** A variable whose value reads nothing traced draws nothing, and an assignment of a constant (`SET d = NULL`) ends the traced value: later uses draw no edge.
+- **How uses are found.** The walker stores, per statement, CTE and condition, the text spans of its expressions (its value only, for `DECLARE` and `SET`). The linker, which knows the variables traced so far, scans those spans for bare names that match one, case-insensitively, skipping strings, comments, backquoted names, field and path parts after `.`, `@` parameters, function names before `(` and aliases after `AS`. It scans nothing until a script traces a variable. The SQL alone cannot tell a column from a variable of the same name, so such a column draws an edge too.
+- **Statements without table words.** The prefilter skips statements that name no table keyword (`SET d = d + 1`), so they are not parsed. A `DECLARE` or `SET` among them is read from its text instead (`textAssign`): its names and its value's span. Inside an `EXECUTE IMMEDIATE` literal, variables are not traced.
+- **Cost (measured 2026-12-04).** An A/B of `BenchmarkBuild` against `0469680` ran on one idle P-core thread (CPU 3, re-pinned by `pinwatch.py`, no re-pins needed), with 6 alternating runs per side. Cold builds stayed within 3%: `Many` +2.3%, `Typical` +1.5%, and a 80-statement variable script (`Vars`) +3.0%. The warm rebuild of that script (`VarsUnchanged`) went from 78 to 125 µs: that is the use scan. Allocations rose by 1–6%, from the kept units and spans. The same change made `lineBreaks` use `strings.Count` when a span holds no `\r`. Alone, on L's text, the old byte loop took 127 µs in one binary and 250 µs in another with identical code, so its speed depended on where the loop landed in the binary; the new code takes 6.3 µs. `Unchanged` went from 411 to 248 µs and `Edit` from 3.91 to 3.75 ms. Part of that gain is the base binary's unlucky loop placement.
 
 ### Dynamic SQL
 
@@ -132,7 +155,7 @@ An edge runs from what a statement reads to the statement, and from the statemen
   | Lane | its branch keyword (`ELSEIF`, `ELSE`, `WHEN`, `EXCEPTION`); the first lane of an `IF` or `BEGIN` block points at its first statement |
 
   A statement parsed from an `EXECUTE IMMEDIATE` literal points inside the literal: bqui maps the literal's value back through its prefix, quotes and escapes. When it cannot follow an escape, or the literal is two adjacent strings, every position falls back to the literal's opening quote.
-- **Node menu:** Go to Source on every element; Copy Name (the full ID) and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Expand or Collapse on statement boxes.
+- **Node menu:** Go to Source on every element; Copy Name (the full ID) and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Copy Name on variables; Expand or Collapse on statement boxes.
 - **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
 - **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it.
@@ -214,6 +237,8 @@ The type `lineageview.View` holds one view's state: the magnification, the key o
 | View states | 64 documents, 1,024 expanded keys each | Oldest document out; oldest expansion forgotten |
 | Labels | 80 characters, conditions 40 (`Title`, `FrameTitle`) | Cut with an ellipsis, full text on hover |
 | Stored names, labels, conditions | 1 KiB each (`MaxText`) | Cut with an ellipsis at a character boundary |
+| Variables per assignment | 64 (`MaxVarsPerUnit`) | The names past it are not traced: they draw no node and their uses no edge |
+| Variable name | 128 bytes (`MaxVarName`) | A longer name is not traced |
 
 When a build stops, everything built before the bound stays drawn, and a banner names the bound and the statement where the build stopped. Each bound has a test that crosses it and a control just under it.
 

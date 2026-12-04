@@ -35,11 +35,34 @@ type unit struct {
 	ctes      []cte  // its entries, source order
 	finalDeps []int32
 	finalOff  int32
+	vars      []ref  // the script variables it assigns (DECLARE, SET, FOR), names as written
+	block     bool   // its variables are declared inside BEGIN … END
+	uses      []span // where its own expressions may name variables, its CTEs' queries left out
 }
 
-// draws reports a unit worth a box.
+// span is a byte range of a statement text.
+type span struct{ lo, hi int32 }
+
+// draws reports a unit worth a box on its own: whether it draws when no
+// variable it may use has a traced value.
 func (u *unit) draws() bool {
 	return len(u.reads) > 0 || u.hasWith || u.target.name != "" || u.query || u.unknown
+}
+
+// kept reports a unit the linker must see: one that draws, assigns a
+// variable (a constant assignment ends the traced value) or may use one.
+func (u *unit) kept() bool {
+	if u.draws() || len(u.vars) > 0 || len(u.uses) > 0 {
+		return true
+	}
+
+	for i := range u.ctes {
+		if len(u.ctes[i].uses) > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // ref is one table reference.
@@ -57,6 +80,7 @@ type cte struct {
 	reads  []ref   // outside reads, its nested CTEs and subqueries included
 	deps   []int32 // earlier entries it reads
 	loop   bool    // reads itself or a later entry (WITH RECURSIVE)
+	uses   []span  // its query, where it may name variables
 }
 
 // frameFact is a control-flow frame or lane in the facts' text.

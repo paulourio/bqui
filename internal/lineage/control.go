@@ -71,13 +71,17 @@ func (w *walker) condText(n node) string {
 }
 
 // condition walks an expression that a control statement evaluates into
-// an OpCondition unit in the current frame, kept when it reads tables.
-func (w *walker) condition(expr node, label string, seq int32) {
+// an OpCondition unit in the current frame, kept when it reads tables or
+// may use variables. vars are the loop variable a FOR query assigns.
+func (w *walker) condition(expr node, label string, seq int32, vars ...ref) {
 	if expr == nil {
 		return
 	}
 
-	u := unit{op: OpCondition, seq: seq, frame: w.frame, offset: w.offset(expr)}
+	u := unit{op: OpCondition, seq: seq, frame: w.frame, offset: w.offset(expr), uses: w.usesOf(expr)}
+	if w.lit == 0 {
+		u.vars = vars
+	}
 	bs := &sink{self: -1}
 
 	prevU, prevS := w.u, w.sk
@@ -307,6 +311,7 @@ func (w *walker) repeatStmt(n *googlesql.ASTRepeatStatement) {
 func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
 	var (
 		variable string
+		varOff   int32
 		query    node
 		body     node
 	)
@@ -315,6 +320,7 @@ func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
 		switch x := k.(type) {
 		case *googlesql.ASTIdentifier:
 			variable, _ = x.GetAsString()
+			varOff = w.offset(x)
 		case *googlesql.ASTQuery:
 			query = x
 		case *googlesql.ASTStatementList:
@@ -322,7 +328,12 @@ func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
 		}
 	}
 
-	w.condition(query, "FOR "+variable+" IN", w.seq)
+	var loopVar []ref
+	if variable != "" {
+		loopVar = []ref{{name: cutText(variable), offset: varOff}}
+	}
+
+	w.condition(query, "FOR "+variable+" IN", w.seq, loopVar...)
 
 	text := variable + " IN (" + w.condText(query) + ")"
 
@@ -351,6 +362,9 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 			handlers = x
 		}
 	}
+
+	w.blocks++
+	defer func() { w.blocks-- }()
 
 	if handlers == nil {
 		if body != nil {

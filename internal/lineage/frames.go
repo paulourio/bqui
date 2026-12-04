@@ -32,9 +32,14 @@ type loopCtx struct {
 
 type loopRead struct {
 	box   int32
-	name  string
+	key   string // the name, or a variable's loopKey
+	name  string // as LoopRead shows it
 	order int
 }
+
+// loopKey keeps a variable apart from a table of its name in a loop's
+// writes and reads.
+func loopKey(k nameKey) string { return "\x00var " + k.name }
 
 // frameKey counts frames of one kind, label and text, for stable keys.
 type frameKey struct {
@@ -117,7 +122,10 @@ func (l *linker) leaveLane(lane openFrame) {
 			parent.order = append(parent.order, u.key)
 		}
 
-		parent.finals[u.key] = append(parent.finals[u.key], l.cur[u.key])
+		// A variable the lane ended with a constant has no final version.
+		if id, ok := l.cur[u.key]; ok {
+			parent.finals[u.key] = append(parent.finals[u.key], id)
+		}
 	}
 
 	for i := len(l.journal) - 1; i >= lane.mark; i-- {
@@ -149,7 +157,10 @@ func (l *linker) merge(fr openFrame) {
 			finals = append(finals, pre)
 		}
 
-		if len(finals) == 1 {
+		switch len(finals) {
+		case 0: // only constants: the variable stays untraced
+			continue
+		case 1:
 			l.set(key, finals[0])
 
 			continue
@@ -161,9 +172,16 @@ func (l *linker) merge(fr openFrame) {
 			return
 		}
 
-		n := Node{Kind: KindTemp, Name: l.strs.id(key.name), Parent: -1}
-		if !key.temp {
-			n = Node{Kind: KindTable, Flags: FlagWritten, Name: n.Name, Parent: -1}
+		var n Node
+
+		switch {
+		case key.variable: // named as its first lane's version is
+			f := &l.nodes[finals[0]]
+			n = Node{Kind: KindVar, Flags: f.Flags & FlagBlock, Name: f.Name, Parent: -1}
+		case key.temp:
+			n = Node{Kind: KindTemp, Name: l.strs.id(key.name), Parent: -1}
+		default:
+			n = Node{Kind: KindTable, Flags: FlagWritten, Name: l.strs.id(key.name), Parent: -1}
 		}
 
 		e := l.add(n, l.at[finals[0]])
@@ -198,7 +216,7 @@ func (l *linker) cutFrame(fr openFrame, c Cut, edges bool) {
 // iteration's version (↻).
 func (l *linker) closeLoop(lc *loopCtx) {
 	for _, r := range lc.reads {
-		if first, ok := lc.writes[r.name]; !ok || first < r.order {
+		if first, ok := lc.writes[r.key]; !ok || first < r.order {
 			continue
 		}
 
@@ -212,8 +230,9 @@ func (l *linker) closeLoop(lc *loopCtx) {
 	}
 }
 
-// recordLoop records a unit's reads and write in every open loop.
-func (l *linker) recordLoop(box int32, u *unit) {
+// recordLoop records a unit's reads and writes, its variables' uses (vu)
+// and versions included, in every open loop.
+func (l *linker) recordLoop(box int32, u *unit, vu *varUses) {
 	l.emitted++
 
 	for i := range l.open {
@@ -222,20 +241,36 @@ func (l *linker) recordLoop(box int32, u *unit) {
 			continue
 		}
 
+		read := func(key, name string) {
+			lc.reads = append(lc.reads, loopRead{box: box, key: key, name: name, order: l.emitted})
+		}
+
+		write := func(key string) {
+			if _, ok := lc.writes[key]; !ok {
+				lc.writes[key] = l.emitted
+			}
+		}
+
 		for _, r := range u.reads {
-			lc.reads = append(lc.reads, loopRead{box: box, name: r.name, order: l.emitted})
+			read(r.name, r.name)
 		}
 
 		for c := range u.ctes {
 			for _, r := range u.ctes[c].reads {
-				lc.reads = append(lc.reads, loopRead{box: box, name: r.name, order: l.emitted})
+				read(r.name, r.name)
 			}
 		}
 
+		for _, k := range vu.keys {
+			read(loopKey(k), l.strs.list[l.nodes[l.cur[k]].Name])
+		}
+
 		if u.target.name != "" {
-			if _, ok := lc.writes[u.target.name]; !ok {
-				lc.writes[u.target.name] = l.emitted
-			}
+			write(u.target.name)
+		}
+
+		for _, v := range u.vars {
+			write(loopKey(varKey(v.name)))
 		}
 	}
 }

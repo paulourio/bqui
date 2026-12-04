@@ -30,19 +30,23 @@ func (p *LineagePane) Menu(at appkit.Point) []appkit.MenuItem {
 	return p.canvasMenu()
 }
 
-// nodeMenu is element i's menu: Copy Name (a table's full ID) and
-// Preview on tables, Go to Source, and Expand or Collapse on boxes.
+// nodeMenu is element i's menu: Copy Name (a table's full ID) on tables
+// and variables, Preview on tables, Go to Source, and Expand or Collapse
+// on boxes.
 func (p *LineagePane) nodeMenu(i int32) []appkit.MenuItem {
 	sc := p.scene
 	n := sc.Node(i)
 
 	var items []appkit.MenuItem
 
-	if n != nil && (n.Kind == lineage.KindTable || n.Kind == lineage.KindTemp) {
+	if n != nil && (n.Kind == lineage.KindTable || n.Kind == lineage.KindTemp || n.Kind == lineage.KindVar) {
 		name := sc.FullName(i)
 		items = append(items,
-			appkit.MenuItem{Title: "Copy Name", Symbol: copyIcon.Symbol, Run: func() { appkit.CopyToPasteboard(name) }},
-			p.previewItem(n, name))
+			appkit.MenuItem{Title: "Copy Name", Symbol: copyIcon.Symbol, Run: func() { appkit.CopyToPasteboard(name) }})
+
+		if n.Kind != lineage.KindVar {
+			items = append(items, p.previewItem(n, name))
+		}
 	}
 
 	if pos, ok := sc.Pos(i); ok {
