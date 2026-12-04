@@ -307,6 +307,10 @@ func (l *linker) finish() Graph {
 
 	for i, n := range l.nodes {
 		if renum[i] >= 0 {
+			if n.Parent >= 0 { // a merge before the box moved it
+				n.Parent = renum[l.resolve(n.Parent)]
+			}
+
 			g.Nodes = append(g.Nodes, n)
 			places = append(places, l.at[i])
 		}
