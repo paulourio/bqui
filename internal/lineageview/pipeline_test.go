@@ -77,6 +77,44 @@ func TestPipelineRun(t *testing.T) {
 	}
 }
 
+// A request published while Run builds (a toggle, a direction) does not
+// reach that Run: the result says so, and the main thread lays the new
+// scene out again.
+func TestPipelineRequestChangesDuringRun(t *testing.T) {
+	p := NewPipeline()
+	stmts := docStmts(append(genScript(40), twoStatements...)...)
+	old := &Request{Gen: 1, Doc: "a", Dir: dag.LeftToRight, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}}
+	p.SetRequest(old)
+
+	done := make(chan *Result)
+
+	go func() { done <- p.Run(context.Background(), stmts) }()
+
+	time.Sleep(2 * time.Millisecond)
+
+	cur := &Request{Gen: 1, Doc: "a", Dir: dag.TopToBottom, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}}
+	p.SetRequest(cur)
+
+	res := <-done
+	if res == nil || res.Req != old {
+		t.Fatalf("result %+v: want the request Run started with", res)
+	}
+
+	if !NeedsRelayout(res, cur) {
+		t.Error("a result for a replaced request does not ask for a relayout")
+	}
+
+	if NeedsRelayout(res, old) || NeedsRelayout(res, nil) || NeedsRelayout(nil, cur) {
+		t.Error("NeedsRelayout without a change")
+	}
+
+	// The relayout the main thread runs uses the current direction.
+	lay, err := p.Relayout(res.Scene, cur.Tab, cur.Dir, cur.Metrics)
+	if err != nil || lay.Dir != dag.TopToBottom {
+		t.Errorf("relayout: %v, direction %v", err, lay.Dir)
+	}
+}
+
 // Disable during a build drops its result and leaves no request, memo or
 // cache behind.
 func TestPipelineDisableDuringBuild(t *testing.T) {
