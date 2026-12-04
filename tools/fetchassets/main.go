@@ -140,13 +140,17 @@ func pickFont(entry string) (string, bool) {
 
 const (
 	maxDownload = 64 << 20
-	maxFile     = 32 << 20
 	// maxPicked bounds the uncompressed files one archive contributes.
 	maxPicked   = 256 << 20
 	stampFile   = "VERSION"
 	dirPerm     = 0o755
 	filePerm    = 0o644
-	httpTimeout = 3 * time.Minute
+	httpTimeout = 60 * time.Second
+)
+
+var (
+	maxFile    int64 = 32 << 20
+	httpClient       = &http.Client{Timeout: httpTimeout}
 )
 
 var (
@@ -235,7 +239,7 @@ func download(url string) ([]byte, error) {
 		return nil, fmt.Errorf("fetchassets: %w", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetchassets: download %s: %w", url, err)
 	}
@@ -245,7 +249,16 @@ func download(url string) ([]byte, error) {
 		return nil, fmt.Errorf("fetchassets: download %s: HTTP %d", url, resp.StatusCode)
 	}
 
-	return io.ReadAll(io.LimitReader(resp.Body, maxDownload))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload+1))
+	if err != nil {
+		return nil, fmt.Errorf("fetchassets: download %s: %w", url, err)
+	}
+
+	if int64(len(body)) > maxDownload {
+		return nil, fmt.Errorf("%w: %s exceeds %d MiB", errTooBig, url, maxDownload>>20)
+	}
+
+	return body, nil
 }
 
 func verify(data []byte, want string) error {
@@ -287,9 +300,13 @@ func extract(a asset, data []byte, out string) (files int, compressed int64, err
 			return nil
 		}
 
-		body, rerr := io.ReadAll(io.LimitReader(r, maxFile))
+		body, rerr := io.ReadAll(io.LimitReader(r, maxFile+1))
 		if rerr != nil {
 			return fmt.Errorf("fetchassets: %s: %w", name, rerr)
+		}
+
+		if int64(len(body)) > maxFile {
+			return fmt.Errorf("%w: %s exceeds %d bytes", errTooBig, name, maxFile)
 		}
 
 		if total += len(body); total > maxPicked {
