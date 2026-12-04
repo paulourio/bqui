@@ -6,6 +6,7 @@ package fakeacp
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -33,9 +34,15 @@ type Script struct {
 	// AuthRequired fails session/new with -32000, as a logged-out Kiro.
 	AuthRequired bool `json:"authRequired,omitempty"`
 	// ModelStyle "kiro" offers models only as the "model" config option
-	// and fails session/set_model with -32603; anything else also lists
-	// them under "models", as Antigravity does.
+	// and fails session/set_model with -32603; "kiro38" does the same but
+	// leaves the option out of session/new and sends it only in
+	// set_config_option replies, as Kiro 3.8.0 does; anything else also
+	// lists them under "models", as Antigravity does.
 	ModelStyle string `json:"modelStyle,omitempty"`
+	// CatalogDelayMS, with a Kiro style, lists only the current model
+	// until this long after session/new, then sends the whole catalog as
+	// a config_option_update, as a cold Kiro 3.8 does.
+	CatalogDelayMS int `json:"catalogDelayMs,omitempty"`
 	// SessionCaps are advertised session capabilities, such as "delete".
 	SessionCaps []string `json:"sessionCaps,omitempty"`
 	// SpawnChild starts a sleeping child process in the same group and
@@ -102,6 +109,9 @@ type agent struct {
 	replies  map[string]chan json.RawMessage
 	nextID   int
 	exitCode chan int
+	model    string // the model config option's value; "" is "auto"
+	effort   string // the effortLevel option's value; "" is the model's default
+	cold     bool   // the catalog has not loaded yet (Script.CatalogDelayMS)
 }
 
 // Run runs the fake agent and returns its exit status. Flags: -script
@@ -284,12 +294,27 @@ func (a *agent) handle(m *msg) {
 	case "session/new":
 		a.newSession(m)
 	case "session/set_model":
-		if a.script.ModelStyle == "kiro" {
+		if a.kiroStyle() {
 			a.fail(m.ID, -32603, "Internal error")
 		} else {
 			a.reply(m.ID, map[string]any{})
 		}
 	case "session/set_config_option":
+		var p struct {
+			ConfigID string `json:"configId"`
+			Value    string `json:"value"`
+		}
+		if json.Unmarshal(m.Params, &p) == nil {
+			a.mu.Lock()
+			switch p.ConfigID {
+			case "model":
+				a.model, a.effort = p.Value, ""
+			case "effortLevel":
+				a.effort = p.Value
+			}
+			a.mu.Unlock()
+		}
+
 		a.reply(m.ID, map[string]any{"configOptions": a.configOptions()})
 	case "session/prompt":
 		go a.prompt(m)
@@ -344,14 +369,45 @@ func (a *agent) initialize(m *msg) {
 	})
 }
 
+func (a *agent) kiroStyle() bool {
+	return a.script.ModelStyle == "kiro" || a.script.ModelStyle == "kiro38"
+}
+
+// configOptions are the session's options as Kiro 3.8.2 sends them: the
+// model choices, with think-1's effort levels in _meta.kiro, and the
+// effortLevel option while think-1 is the model.
 func (a *agent) configOptions() []map[string]any {
-	return []map[string]any{{
-		"id": "model", "category": "model", "type": "select", "currentValue": "auto",
+	a.mu.Lock()
+	cur, effort, cold := cmp.Or(a.model, "auto"), cmp.Or(a.effort, "medium"), a.cold
+	a.mu.Unlock()
+
+	if cold {
+		// Kiro's pinnedModelConfigOption: only the current model.
+		return []map[string]any{{
+			"id": "model", "category": "model", "type": "select", "currentValue": cur,
+			"options": []map[string]any{{"value": cur, "name": cur}},
+		}}
+	}
+
+	opts := []map[string]any{{
+		"id": "model", "category": "model", "type": "select", "currentValue": cur,
 		"options": []map[string]any{
 			{"value": "auto", "name": "auto"},
 			{"group": "fast", "name": "Fast", "options": []map[string]any{{"value": "fast-1", "name": "Fast 1"}}},
+			{"value": "think-1", "name": "Think 1", "_meta": map[string]any{"kiro": map[string]any{
+				"hasEffort": true, "effortLevels": []string{"low", "medium", "high"}, "defaultEffortLevel": "medium",
+			}}},
 		},
 	}}
+
+	if cur == "think-1" {
+		opts = append(opts, map[string]any{
+			"id": "effortLevel", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": effort,
+			"options": []map[string]any{{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}},
+		})
+	}
+
+	return opts
 }
 
 func (a *agent) newSession(m *msg) {
@@ -366,11 +422,40 @@ func (a *agent) newSession(m *msg) {
 		return
 	}
 
+	if s.CatalogDelayMS > 0 {
+		a.mu.Lock()
+		a.cold = true
+		a.mu.Unlock()
+
+		go func() {
+			time.Sleep(time.Duration(s.CatalogDelayMS) * time.Millisecond)
+
+			a.mu.Lock()
+			a.cold = false
+			a.mu.Unlock()
+
+			a.notify("session/update", map[string]any{"sessionId": "fake-session", "update": map[string]any{
+				"sessionUpdate": "config_option_update", "configOptions": a.configOptions(),
+			}})
+		}()
+	}
+
 	res := map[string]any{"sessionId": "fake-session", "configOptions": a.configOptions()}
-	if s.ModelStyle != "kiro" {
+	if s.ModelStyle == "kiro38" {
+		res["configOptions"] = []map[string]any{}
+	}
+
+	if !a.kiroStyle() {
 		res["models"] = map[string]any{
-			"availableModels": []map[string]any{{"modelId": "big-1", "name": "Big 1"}, {"modelId": "small-1", "name": "Small 1"}},
-			"currentModelId":  "big-1",
+			// deep-1 is listed per effort level, as Antigravity lists its
+			// models.
+			"availableModels": []map[string]any{
+				{"modelId": "big-1", "name": "Big 1"},
+				{"modelId": "small-1", "name": "Small 1"},
+				{"modelId": "deep-1-high", "name": "Deep 1 (High)"},
+				{"modelId": "deep-1-low", "name": "Deep 1 (Low)"},
+			},
+			"currentModelId": "big-1",
 		}
 	}
 

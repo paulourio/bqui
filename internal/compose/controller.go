@@ -32,9 +32,9 @@ type Host interface {
 	// this URI, or nil for the defaults.
 	PrintOptions(uri string) *formatter.PrintOptions
 	// ModelChosen hears that the user switched a box of the agent profile
-	// to model, so the setting can follow ([ui.compose.agents.<agent>]
-	// model). It must not block.
-	ModelChosen(agent, model string)
+	// to a model and level, so the setting can follow
+	// ([ui.compose.agents.<agent>] model and effort). It must not block.
+	ModelChosen(agent string, p Pick)
 	// Window delivers one message to the Compose window, which holds the
 	// conversation while the agent asks: op "questions" opens it or adds
 	// a round, "state" reports a turn, "close" closes it. It must not
@@ -62,8 +62,9 @@ type Message struct {
 	ElapsedS float64   `json:"elapsed,omitempty"`
 
 	// ready: the box's model picker, filled when the session offers
-	// models.
+	// models; Effort is the level of a model with an effort option.
 	ModelID string        `json:"modelId,omitempty"`
+	Effort  string        `json:"effort,omitempty"`
 	Models  []ModelChoice `json:"models,omitempty"`
 
 	// answer and review
@@ -92,10 +93,12 @@ type Round struct {
 	Responses *Responses `json:"responses,omitempty"`
 }
 
-// ModelChoice is one entry of the box's model picker.
+// ModelChoice is one entry of the box's model picker: a Family. A model
+// with Levels is chosen by level, in a second picker.
 type ModelChoice struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Levels []Level `json:"levels,omitempty"`
 }
 
 // BoxError is a failure as the box shows it, with what the user can do.
@@ -197,8 +200,10 @@ type request struct {
 	// Tables are the tables the user picked from a table's context menu
 	// (Compose in Current Query…); PickedRefs bounds them.
 	Tables []string `json:"tables"`
-	// Model is the model ID to switch the box to (op "model").
-	Model string `json:"model"`
+	// Model is the model ID to switch the box to (op "model"), and Effort
+	// its level when the agent takes one through its effort option.
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 	// Rect is the box's frame in the page (op "show"), where the Compose
 	// window grows from; nil when the box is not shown.
 	Rect *BoxRect `json:"rect"`
@@ -425,7 +430,7 @@ func (c *Controller) readyMessage(id int, box *Box) Message {
 	p := box.Profile()
 	m := Message{
 		Op: "state", ID: id, Phase: "ready", Agent: p.Key, Name: p.Name, Model: box.Model(), Warning: box.Warning,
-		ModelID: box.ModelID(), Models: box.Models(),
+		ModelID: box.ModelID(), Effort: box.Effort(), Models: box.Models(),
 	}
 
 	c.mu.Lock()
@@ -473,7 +478,8 @@ func (c *Controller) selectModel(r request) {
 		ctx, cancel := context.WithTimeout(context.Background(), modelSwitchTimeout)
 		defer cancel()
 
-		err := box.SelectModel(ctx, r.Model)
+		pick := Pick{Model: r.Model, Effort: r.Effort}
+		err := box.SelectModel(ctx, pick)
 
 		c.mu.Lock()
 		live := c.boxes[r.ID] == st
@@ -485,10 +491,10 @@ func (c *Controller) selectModel(r request) {
 
 		m := c.readyMessage(r.ID, box)
 		if err != nil {
-			c.log.Warn("compose: model switch", "agent", box.Profile().Key, "model", r.Model, "error", err)
+			c.log.Warn("compose: model switch", "agent", box.Profile().Key, "model", r.Model, "effort", r.Effort, "error", err)
 			m.Warning = "Could not switch to " + r.Model + ": " + cutRunes(oneLine(err.Error()), 200)
 		} else {
-			c.host.ModelChosen(box.Profile().Key, r.Model)
+			c.host.ModelChosen(box.Profile().Key, Pick{Model: box.ModelID(), Effort: box.Effort()})
 		}
 
 		c.host.Send(m)

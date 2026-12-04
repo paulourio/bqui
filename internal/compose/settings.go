@@ -60,8 +60,13 @@ type Settings struct {
 type AgentSettings struct {
 	// Command is the program and its arguments; nil keeps the profile's.
 	Command []string
-	// Model is the model to select; "" keeps the profile's default.
+	// Model is the model to select; "" keeps the profile's default. It is
+	// a model ID the agent lists or, for a model listed per effort level,
+	// the levels' shared ID (Family.ID).
 	Model string
+	// Effort is the model's level, one of Efforts; "" picks "high".
+	// Models without levels ignore it.
+	Effort string
 }
 
 // DefaultSettings is Compose with no [ui.compose] table.
@@ -178,6 +183,8 @@ func parseAgents(v any) (map[string]AgentSettings, []string) {
 				badCommand = err != nil
 			case "model":
 				a.Model, err = asString(entry[field])
+			case "effort":
+				a.Effort, err = asEffort(entry[field])
 			default:
 				err = errors.New("unknown option")
 			}
@@ -208,6 +215,15 @@ func asString(v any) (string, error) {
 	}
 
 	return s, nil
+}
+
+func asEffort(v any) (string, error) {
+	e, err := asString(v)
+	if err != nil || e == "" || slices.Contains(Efforts, e) {
+		return e, err
+	}
+
+	return "", fmt.Errorf("use %s, not %q", strings.Join(Efforts, ", "), e)
 }
 
 func asFlag(v any, def bool) (bool, error) {

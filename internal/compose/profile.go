@@ -25,8 +25,15 @@ type Profile struct {
 	// Command is the program and its arguments. Command[0] is a bare name
 	// to look up, or an absolute path from the settings.
 	Command []string
-	// Model is the model to select; "" keeps the agent's default.
+	// Model is the model to select, as AgentSettings.Model names it; ""
+	// keeps the agent's default.
 	Model string
+	// Effort is Model's effort level (AgentSettings.Effort).
+	Effort string
+	// Fallback is the model selected, without a warning, when the agent
+	// does not list Model: a built-in default some accounts lack. It is
+	// "" once the settings name a model.
+	Fallback string
 	// Provider is who receives the query, for the privacy notice.
 	Provider string
 	// Login is the command that logs the CLI in, shown when it is not.
@@ -39,7 +46,8 @@ type Profile struct {
 var builtins = []Profile{
 	{
 		Key: "kiro", Name: "Kiro", Kind: KindKiro, Command: []string{"kiro-cli", "acp"},
-		Model: "claude-haiku-4.5", Provider: "AWS", Login: "kiro-cli login",
+		Model: "claude-haiku-5.5", Effort: "high", Fallback: "claude-haiku-4.5",
+		Provider: "AWS", Login: "kiro-cli login",
 	},
 	{
 		Key: "agy", Name: "Antigravity", Kind: KindAntigravity, Command: []string{"agy", "acp"},
@@ -94,7 +102,9 @@ func profile(s Settings, key string) Profile {
 		}
 
 		if a.Model != "" {
-			p.Model = a.Model
+			p.Model, p.Effort, p.Fallback = a.Model, a.Effort, ""
+		} else if a.Effort != "" {
+			p.Effort = a.Effort
 		}
 	}
 

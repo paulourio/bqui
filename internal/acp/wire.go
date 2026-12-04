@@ -118,6 +118,15 @@ type configOptValue struct {
 	Value   json.RawMessage  `json:"value"`
 	Name    string           `json:"name"`
 	Options []configOptValue `json:"options"` // a group
+	// Meta is Kiro's description of a model choice (kiro-cli 3.8.2,
+	// buildModelConfigOption): the effort levels the model accepts and
+	// its default one.
+	Meta struct {
+		Kiro struct {
+			EffortLevels       []string `json:"effortLevels"`
+			DefaultEffortLevel string   `json:"defaultEffortLevel"`
+		} `json:"kiro"`
+	} `json:"_meta"`
 }
 
 func (o configOption) values() []Model {
@@ -135,7 +144,8 @@ func (o configOption) values() []Model {
 
 			var s string
 			if json.Unmarshal(v.Value, &s) == nil {
-				out = append(out, Model{ID: s, Name: v.Name})
+				k := v.Meta.Kiro
+				out = append(out, Model{ID: s, Name: v.Name, Efforts: k.EffortLevels, DefaultEffort: k.DefaultEffortLevel})
 			}
 		}
 	}
@@ -170,6 +180,8 @@ type sessionNotification struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
+		// ConfigOptions are the session's options in a config_option_update.
+		ConfigOptions json.RawMessage `json:"configOptions"`
 	} `json:"update"`
 }
 

@@ -30,14 +30,19 @@ type fakeHost struct {
 	tables     *lsp.DocumentTablesResult
 	refs       []string   // the last call's extra refs
 	calls      [][]string // every call's extra refs
-	chosen     []string   // ModelChosen calls, as "agent/model"
+	chosen     []string   // ModelChosen calls, as "agent/model" or "agent/model@effort"
 }
 
-func (h *fakeHost) ModelChosen(agent, model string) {
+func (h *fakeHost) ModelChosen(agent string, p Pick) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.chosen = append(h.chosen, agent+"/"+model)
+	s := agent + "/" + p.Model
+	if p.Effort != "" {
+		s += "@" + p.Effort
+	}
+
+	h.chosen = append(h.chosen, s)
 }
 
 func newHost() *fakeHost {
@@ -286,7 +291,7 @@ func TestControllerModel(t *testing.T) {
 	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
 
 	ready := h.next(t, "state", "ready")
-	if ready.ModelID != "big-1" || len(ready.Models) != 2 || ready.Models[1] != (ModelChoice{"small-1", "Small 1"}) {
+	if ready.ModelID != "big-1" || len(ready.Models) != 3 || ready.Models[1].ID != "small-1" || len(ready.Models[2].Levels) != 2 {
 		t.Errorf("ready %+v", ready)
 	}
 
@@ -306,6 +311,33 @@ func TestControllerModel(t *testing.T) {
 	defer h.mu.Unlock()
 
 	if !slices.Equal(h.chosen, []string{"local/small-1"}) {
+		t.Errorf("chosen %q", h.chosen)
+	}
+}
+
+// TestControllerEffort switches a Kiro-style box to a model's level: the
+// page sends the model with the effort, ready reports the level, and the
+// host hears both.
+func TestControllerEffort(t *testing.T) {
+	c, h, _ := newController(t, fakeacp.Script{ModelStyle: "kiro"})
+
+	handle(c, map[string]any{"op": "open", "id": 1, "doc": "/q.sql", "uri": "file:///q.sql"})
+
+	ready := h.next(t, "state", "ready")
+	if len(ready.Models) != 3 || len(ready.Models[2].Levels) != 3 || ready.Models[2].Levels[0] != (Level{Effort: "low", ID: "think-1", Name: "Low"}) {
+		t.Errorf("ready %+v", ready.Models)
+	}
+
+	handle(c, map[string]any{"op": "model", "id": 1, "model": "think-1", "effort": "high"})
+
+	if m := h.next(t, "state", "ready"); m.ModelID != "think-1" || m.Effort != "high" || m.Model != "Think 1 (High)" || m.Warning != "" {
+		t.Errorf("after switch %+v", m)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !slices.Equal(h.chosen, []string{"local/think-1@high"}) {
 		t.Errorf("chosen %q", h.chosen)
 	}
 }

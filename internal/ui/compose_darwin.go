@@ -37,9 +37,9 @@ func (h composeHost) Window(m compose.Message) {
 	}
 }
 
-func (h composeHost) ModelChosen(agent, model string) {
+func (h composeHost) ModelChosen(agent string, p compose.Pick) {
 	if h.p.opts.OnComposeModel != nil {
-		h.p.opts.OnComposeModel(agent, model)
+		h.p.opts.OnComposeModel(agent, p)
 	}
 }
 

@@ -273,6 +273,8 @@ func TestLiveModels(t *testing.T) {
 	for _, m := range box.sess.Models() {
 		t.Logf("%s\t%s", m.ID, m.Name)
 	}
+
+	t.Logf("selected %q, warning %q", box.ModelID(), box.Warning)
 }
 
 // TestLiveProbe sends loosely specified requests, the kind users type, and

@@ -193,7 +193,7 @@ func TestHappyPathAntigravityStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := sess.Models(); len(got) != 2 || got[1].ID != "small-1" || sess.CurrentModel() != "big-1" {
+	if got := sess.Models(); len(got) != 4 || got[1].ID != "small-1" || sess.CurrentModel() != "big-1" {
 		t.Errorf("Models = %+v, current %q", got, sess.CurrentModel())
 	}
 
@@ -236,7 +236,7 @@ func TestSelectModelKiroStyle(t *testing.T) {
 
 	f, _, sess := open(t, fakeacp.Script{ModelStyle: "kiro"})
 
-	if got := sess.Models(); len(got) != 2 || got[1].ID != "fast-1" || sess.CurrentModel() != "auto" {
+	if got := sess.Models(); len(got) != 3 || got[1].ID != "fast-1" || sess.CurrentModel() != "auto" {
 		t.Errorf("Models = %+v, current %q", got, sess.CurrentModel())
 	}
 
@@ -252,6 +252,87 @@ func TestSelectModelKiroStyle(t *testing.T) {
 	got := f.methods(t)
 	if slices.Contains(got, "session/set_model") || !slices.Contains(got, "session/set_config_option") {
 		t.Errorf("methods = %v", got)
+	}
+}
+
+// TestSelectModelKiro38 covers Kiro 3.8.0, which lists its models only
+// in set_config_option replies: the session learns them from any set.
+func TestSelectModelKiro38(t *testing.T) {
+	t.Parallel()
+
+	_, _, sess := open(t, fakeacp.Script{ModelStyle: "kiro38"})
+
+	if got := sess.Models(); len(got) != 0 || sess.CurrentModel() != "" {
+		t.Errorf("before a set: Models = %+v, current %q", got, sess.CurrentModel())
+	}
+
+	if err := sess.SetConfigOption(t.Context(), "autopilot", "off"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sess.Models(); len(got) != 3 || got[1].ID != "fast-1" || sess.CurrentModel() != "auto" {
+		t.Errorf("after a set: Models = %+v, current %q", got, sess.CurrentModel())
+	}
+
+	if err := sess.SelectModel(t.Context(), "fast-1"); err != nil || sess.CurrentModel() != "fast-1" {
+		t.Fatalf("select: %v, current %q", err, sess.CurrentModel())
+	}
+
+	wantKind(t, sess.SelectModel(t.Context(), "big-1"), KindModel)
+}
+
+// TestSelectEffortKiro covers Kiro's per-model effort levels: the model
+// choice lists them in _meta.kiro, the effort option appears once such a
+// model is selected, and a level the model lacks changes nothing.
+func TestSelectEffortKiro(t *testing.T) {
+	t.Parallel()
+
+	_, _, sess := open(t, fakeacp.Script{ModelStyle: "kiro"})
+
+	think := sess.Models()[2]
+	if think.ID != "think-1" || !slices.Equal(think.Efforts, []string{"low", "medium", "high"}) || think.DefaultEffort != "medium" {
+		t.Fatalf("think-1 = %+v", think)
+	}
+
+	wantKind(t, sess.SelectEffort(t.Context(), "high"), KindModel) // auto has no levels
+
+	if err := sess.SelectModel(t.Context(), "think-1"); err != nil || sess.CurrentEffort() != "medium" {
+		t.Fatalf("select: %v, effort %q", err, sess.CurrentEffort())
+	}
+
+	if err := sess.SelectEffort(t.Context(), "high"); err != nil || sess.CurrentEffort() != "high" {
+		t.Fatalf("effort: %v, effort %q", err, sess.CurrentEffort())
+	}
+
+	e := wantKind(t, sess.SelectEffort(t.Context(), "xhigh"), KindModel)
+	if e.Error() != "effort xhigh unavailable for think-1; using high" || sess.CurrentEffort() != "high" {
+		t.Errorf("message = %q, effort %q", e.Error(), sess.CurrentEffort())
+	}
+
+	if err := sess.SelectModel(t.Context(), "fast-1"); err != nil || sess.CurrentEffort() != "" {
+		t.Errorf("fast-1: %v, effort %q", err, sess.CurrentEffort())
+	}
+}
+
+// TestWaitModels covers a Kiro whose model catalog loads after the
+// session starts: a wait shorter than the load returns the one model
+// listed, a longer one returns the catalog from the config update.
+func TestWaitModels(t *testing.T) {
+	t.Parallel()
+
+	_, _, sess := open(t, fakeacp.Script{ModelStyle: "kiro", CatalogDelayMS: 400})
+
+	if err := sess.SetConfigOption(t.Context(), "autopilot", "off"); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if got := sess.WaitModels(t.Context(), 50*time.Millisecond); len(got) != 1 || time.Since(start) > time.Second {
+		t.Errorf("past the wait: %+v after %v", got, time.Since(start))
+	}
+
+	if got := sess.WaitModels(t.Context(), 5*time.Second); len(got) != 3 || got[2].ID != "think-1" {
+		t.Errorf("within the wait: %+v", got)
 	}
 }
 

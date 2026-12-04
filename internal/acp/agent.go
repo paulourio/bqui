@@ -105,7 +105,8 @@ type Agent struct {
 	mu       sync.Mutex
 	nextID   int64
 	pending  map[int64]chan *message
-	turns    map[string]*turn // session ID → the running turn
+	turns    map[string]*turn    // session ID → the running turn
+	open     map[string]*Session // session ID → the open session, for config updates
 	lastUse  time.Time
 	active   int // turns in progress, including cancelled ones still draining
 	sessions int // sessions not yet closed
@@ -186,7 +187,7 @@ func spawn(cmd Command, opts Options) (*Agent, error) {
 
 	a := &Agent{
 		name: name, cmd: c, stdin: inW, log: log, stderr: newRing(StderrBytes),
-		pending: map[int64]chan *message{}, turns: map[string]*turn{},
+		pending: map[int64]chan *message{}, turns: map[string]*turn{}, open: map[string]*Session{},
 		lastUse: time.Now(), readerDone: make(chan struct{}),
 		exitDone: make(chan struct{}), stderrDone: make(chan struct{}), done: make(chan struct{}),
 	}
@@ -519,6 +520,9 @@ func (a *Agent) handleNotification(m *message) {
 			a.noteActivity(n.SessionID)
 		case kind == "tool_call":
 			a.noteTool(n.SessionID)
+		case kind == "config_option_update":
+			a.noteMessage(n.SessionID)
+			a.noteConfigUpdate(n.SessionID, n.Update.ConfigOptions)
 		case sessionUpdateKinds[kind]:
 			a.noteMessage(n.SessionID)
 		default:
@@ -528,6 +532,19 @@ func (a *Agent) handleNotification(m *message) {
 		a.noteMessage(n.SessionID) // an ACP extension, such as _kiro/*
 	default:
 		a.noteUnknown(n.SessionID, "notification "+m.Method)
+	}
+}
+
+// noteConfigUpdate hands a config_option_update to its open session;
+// options bqui cannot read are ignored.
+func (a *Agent) noteConfigUpdate(sessionID string, raw json.RawMessage) {
+	a.mu.Lock()
+	s := a.open[sessionID]
+	a.mu.Unlock()
+
+	var opts []configOption
+	if s != nil && json.Unmarshal(raw, &opts) == nil {
+		s.noteConfigUpdate(opts)
 	}
 }
 

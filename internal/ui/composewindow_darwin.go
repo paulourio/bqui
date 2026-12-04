@@ -38,7 +38,7 @@ type composeWindow struct {
 	rounds []*roundView
 
 	agent, model, status, submit, cancel objc.ID
-	modelIDs                             []string
+	modelIDs                             []compose.Pick
 
 	waiting bool
 	// quiet is set when the controller closed the window (a result, a
@@ -475,14 +475,25 @@ func (w *composeWindow) agentInfo(m compose.Message) {
 		appkit.SetString(w.agent, m.Name)
 	}
 
-	titles, ids, sel := []string{}, []string{}, -1
+	titles, ids, sel := []string{}, []compose.Pick{}, -1
 
-	for i, mc := range m.Models {
-		titles = append(titles, cmpOr(mc.Name, mc.ID))
-		ids = append(ids, mc.ID)
+	add := func(title string, p compose.Pick) {
+		if p.Model == m.ModelID && (p.Effort == "" || m.Effort == "" || p.Effort == m.Effort) {
+			sel = len(ids)
+		}
 
-		if mc.ID == m.ModelID {
-			sel = i
+		titles, ids = append(titles, title), append(ids, p)
+	}
+
+	// A model with effort levels lists one entry per level, such as
+	// "Claude Opus 5.5 (High)".
+	for _, mc := range m.Models {
+		if len(mc.Levels) == 0 {
+			add(cmpOr(mc.Name, mc.ID), compose.Pick{Model: mc.ID})
+		}
+
+		for _, l := range mc.Levels {
+			add(cmpOr(mc.Name, mc.ID)+" ("+l.Name+")", compose.Pick{Model: l.ID, Effort: l.Effort})
 		}
 	}
 

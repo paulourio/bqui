@@ -68,6 +68,8 @@ func TestParseSettings(t *testing.T) {
 		"colour":             "red",
 		"agents": map[string]any{
 			"kiro":   map[string]any{"command": []any{"/opt/kiro/kiro-cli", "acp"}, "model": "claude-sonnet-4.5"},
+			"agy":    map[string]any{"model": "claude-opus-5-5", "effort": "xhigh"},
+			"agy2":   map[string]any{"command": []any{"agy", "acp"}, "effort": "maximum"},
 			"local":  map[string]any{"command": []any{"my-agent", "--acp"}},
 			"broken": map[string]any{"model": "x"},
 			"bad":    map[string]any{"command": []any{"a", int64(1)}},
@@ -85,11 +87,20 @@ func TestParseSettings(t *testing.T) {
 		t.Errorf("kiro override %+v", a)
 	}
 
+	if a := s.Agents["agy"]; a.Model != "claude-opus-5-5" || a.Effort != "xhigh" {
+		t.Errorf("agy override %+v", a)
+	}
+
+	if a := s.Agents["agy2"]; a.Effort != "" {
+		t.Errorf("bad effort kept: %+v", a)
+	}
+
 	if _, ok := s.Agents["broken"]; ok {
 		t.Error("a new profile without a command was kept")
 	}
 
 	want := []string{
+		"[ui.compose.agents.agy2] effort: use low, medium, high, xhigh, max, not \"maximum\"",
 		"[ui.compose.agents.bad] command: every word of the command must be a non-empty string",
 		"[ui.compose.agents.broken] command: a new profile needs a command",
 		"[ui.compose] colour: unknown option",
@@ -198,13 +209,13 @@ func TestCandidates(t *testing.T) {
 	s.Agents = map[string]AgentSettings{"agy": {Model: "gemini-3.8-pro"}}
 
 	got := Candidates(s)
-	if len(got) != 1 || got[0].Kind != KindAntigravity || got[0].Model != "gemini-3.8-pro" ||
+	if len(got) != 1 || got[0].Kind != KindAntigravity || got[0].Model != "gemini-3.8-pro" || got[0].Fallback != "" ||
 		!slices.Equal(got[0].Command, []string{"agy", "acp"}) {
 		t.Errorf("agy override: %+v", got)
 	}
 
 	// The override does not leak into the built-in table.
-	if builtin("agy").Model != "gemini-4-hydrogen-low" {
+	if b := builtin("kiro"); b.Model != "claude-haiku-5.5" || b.Fallback != "claude-haiku-4.5" || builtin("agy").Model != "gemini-4-hydrogen-low" {
 		t.Error("builtin changed")
 	}
 

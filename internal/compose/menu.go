@@ -19,10 +19,14 @@ type MenuItem struct {
 	Title     string
 	Action    MenuAction
 	Value     string // the model ID or agent setting
+	Effort    string // with MenuModel, the level Kiro takes through its option
 	Agent     string // the profile a model belongs to
 	Checked   bool
 	Enabled   bool
 	Separator bool
+	// Items is the entry's submenu: a model's effort levels. An entry
+	// with Items has no action of its own.
+	Items []MenuItem
 }
 
 // HealthInfo summarizes Compose's cached state for the status bar health
@@ -104,7 +108,7 @@ func (s *Service) StatusMenu() StatusMenu {
 	if f := s.failures[AgentAuto]; f != "" && set.Agent == AgentAuto {
 		// auto found no CLI at all: the agent the last box used is gone
 		// too, so the segment names none.
-		key, fail, models, used = "", f, nil, ""
+		key, fail, models, used = "", f, nil, Pick{}
 	}
 	s.mu.Unlock()
 
@@ -134,12 +138,12 @@ func (s *Service) StatusMenu() StatusMenu {
 	case key != "":
 		p := profile(set, key)
 
-		cur := p.Model
-		if cur == "" {
-			cur = used // the agent's own default, as its last session reported
+		cur := used // the agent's own default, as its last session reported
+		if p.Model != "" {
+			cur = profileModel(models, p)
 		}
 
-		name := modelName(models, cur)
+		name := pickName(models, cur)
 
 		title = icon + p.Name
 		if name != "" {
@@ -147,13 +151,7 @@ func (s *Service) StatusMenu() StatusMenu {
 		}
 
 		items = append(items, MenuItem{Title: p.Name + " model"})
-
-		for _, m := range models {
-			items = append(items, MenuItem{
-				Title: modelName(models, m.ID), Action: MenuModel, Value: m.ID, Agent: key,
-				Checked: m.ID == cur, Enabled: true,
-			})
-		}
+		items = append(items, modelItems(models, key, cur)...)
 
 		if len(models) == 0 {
 			if name == "" {
@@ -179,6 +177,37 @@ func (s *Service) StatusMenu() StatusMenu {
 		MenuItem{Title: "Stop Agents Now", Action: MenuStop, Enabled: s.Running()},
 		MenuItem{Title: "Compose Settings…", Action: MenuSettings, Enabled: true},
 	)}
+}
+
+// modelItems are the menu's models of the agent profile key, with cur
+// checked. A model with effort levels is a submenu of its levels,
+// checked when one of them is cur.
+func modelItems(models []acp.Model, key string, cur Pick) []MenuItem {
+	var items []MenuItem
+
+	for _, f := range Families(models) {
+		if len(f.Levels) == 0 {
+			items = append(items, MenuItem{
+				Title: f.Name, Action: MenuModel, Value: f.ID, Agent: key, Checked: f.ID == cur.Model, Enabled: true,
+			})
+
+			continue
+		}
+
+		it := MenuItem{Title: f.Name, Enabled: true, Items: make([]MenuItem, 0, len(f.Levels))}
+
+		for _, l := range f.Levels {
+			p := normalize(models, l.pick())
+			it.Items = append(it.Items, MenuItem{
+				Title: l.Name, Action: MenuModel, Value: p.Model, Effort: p.Effort, Agent: key, Checked: l.is(cur), Enabled: true,
+			})
+			it.Checked = it.Checked || l.is(cur)
+		}
+
+		items = append(items, it)
+	}
+
+	return items
 }
 
 // modelName is the agent's name for model id, or the id itself.

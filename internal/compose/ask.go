@@ -182,8 +182,8 @@ func (c *Controller) CancelAsk(id int) {
 	c.host.Send(Message{Op: "resume", ID: id, Text: instr})
 }
 
-// SelectModel switches the box to model from the Compose window's
+// SelectModel switches the box to pick p from the Compose window's
 // picker, as the box's own picker does. It never blocks.
-func (c *Controller) SelectModel(id int, model string) {
-	c.selectModel(request{ID: id, Model: model})
+func (c *Controller) SelectModel(id int, p Pick) {
+	c.selectModel(request{ID: id, Model: p.Model, Effort: p.Effort})
 }

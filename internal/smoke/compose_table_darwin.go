@@ -19,6 +19,10 @@ type composeTable struct {
 	PickerBefore, PickerAfter composeBox
 	PickerFile, PickerSegment string
 	PidBefore, PidAfter       int
+	// Then deep-1-high, a model listed per effort level: the box with
+	// its level picker, the user file and the segment after.
+	LevelBox                composeBox
+	LevelFile, LevelSegment string
 
 	// Compose in New Query…: whether a new query opened, the box, and
 	// the prompt the fake agent received.
@@ -62,6 +66,14 @@ func composeTableFlow(s *ui.Shell, d composeDriver, user string) {
 
 	if b, err := os.ReadFile(user); err == nil {
 		r.PickerFile = string(b)
+	}
+
+	d.probe("model", "deep-1-high")
+	r.LevelBox = d.until(func(b composeBox) bool { return b.ModelID == "deep-1-high" && b.Switching == "" })
+	r.LevelSegment = segmentTitle(s, "✦ fake · Deep 1 (High)")
+
+	if b, err := os.ReadFile(user); err == nil {
+		r.LevelFile = string(b)
 	}
 
 	d.probe("close", "")
@@ -128,7 +140,13 @@ func composeTableFlow(s *ui.Shell, d composeDriver, user string) {
 func composeTableChecks(rep *Report, m composeMore) {
 	r := m.Table
 
-	rep.check("compose-box-model", r.PickerBefore.Models == 2 && r.PickerBefore.ModelID == "small-1" &&
+	rep.check("compose-box-effort", r.LevelBox.Agent != nil && r.LevelBox.Agent.Model == "Deep 1 (High)" &&
+		slices.Equal(r.LevelBox.Efforts, []string{"Low", "✓High"}) && r.LevelBox.Warning == "" &&
+		strings.Contains(r.LevelFile, `model = "deep-1"`) && strings.Contains(r.LevelFile, `effort = "high"`) &&
+		r.LevelSegment == "✦ fake · Deep 1 (High)",
+		"box %+v, levels %q, warning %q; file has deep-1 %v and high %v; segment %q", r.LevelBox.Agent, r.LevelBox.Efforts,
+		r.LevelBox.Warning, strings.Contains(r.LevelFile, `"deep-1"`), strings.Contains(r.LevelFile, `"high"`), r.LevelSegment)
+	rep.check("compose-box-model", r.PickerBefore.Models == 3 && r.PickerBefore.ModelID == "small-1" &&
 		r.PickerAfter.ModelID == "big-1" && r.PickerAfter.Agent != nil && r.PickerAfter.Agent.Model == "Big 1" &&
 		r.PickerAfter.Warning == "" && strings.Contains(r.PickerFile, `model = "big-1"`) &&
 		r.PickerSegment == "✦ fake · Big 1" && r.PidBefore != 0 && r.PidAfter == r.PidBefore,
