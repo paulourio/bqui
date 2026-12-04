@@ -503,3 +503,93 @@ func TestResultsRefFileIDRoundTrip(t *testing.T) {
 		t.Errorf("old record: %+v, %v", got, err)
 	}
 }
+
+// TestStateViewsBoundRemoveWindowAndClose verifies P3-02:
+// (1) in-memory views stay capped at maxViewStates;
+// (2) RemoveWindow deletes view states belonging to the removed window;
+// (3) Close stops the debounce timer and flushes synchronously before DB close.
+func TestStateViewsBoundRemoveWindowAndClose(t *testing.T) {
+	// 1. Cap in-memory views at maxViewStates.
+	sMem, err := OpenState(StateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range maxViewStates + 25 {
+		sMem.Window("w1").SetViewState(fmt.Sprintf("f-%d", i), fmt.Sprintf("v-%d", i))
+	}
+
+	sMem.mu.Lock()
+	gotViews, gotOrder := len(sMem.views), len(sMem.viewOrder)
+	sMem.mu.Unlock()
+
+	if gotViews != maxViewStates || gotOrder != maxViewStates {
+		t.Fatalf("views=%d order=%d, want %d", gotViews, gotOrder, maxViewStates)
+	}
+
+	if v := sMem.Window("w1").ViewState("f-0"); v != "" {
+		t.Fatalf("oldest view state survived past cap: %q", v)
+	}
+
+	if v := sMem.Window("w1").ViewState(fmt.Sprintf("f-%d", maxViewStates+24)); v != fmt.Sprintf("v-%d", maxViewStates+24) {
+		t.Fatalf("newest view state missing: %q", v)
+	}
+
+	// 2. RemoveWindow prunes views and dirty entries for that window only.
+	sMem.Window("w2").SetViewState("keep", "kept")
+	sMem.RemoveWindow("w1")
+
+	sMem.mu.Lock()
+	for k := range sMem.views {
+		if k.Window == "w1" {
+			t.Errorf("w1 view %+v left after RemoveWindow", k)
+		}
+	}
+
+	for k := range sMem.dirty {
+		if k.Window == "w1" {
+			t.Errorf("w1 dirty %+v left after RemoveWindow", k)
+		}
+	}
+	sMem.mu.Unlock()
+
+	if v := sMem.Window("w2").ViewState("keep"); v != "kept" {
+		t.Fatalf("w2 view lost after removing w1: %q", v)
+	}
+
+	// 3. Close stops debounce timer and flushes synchronously before DB close.
+	db, err := store.Open(filepath.Join(t.TempDir(), "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := OpenState(StateOptions{DB: db, Delay: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Started()
+	s.Window(win).UpdateUI(func(u *store.UIState) { u.BottomTab = "chart" })
+	s.Window(win).SetViewState("file-close", "scroll-99")
+	s.Close()
+	// Second Close is idempotent.
+	s.Close()
+
+	// Closing the DB immediately after Close must not race any pending timer.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Further updates and Flush after Close must not write to the closed DB.
+	s.Window(win).UpdateUI(func(u *store.UIState) { u.BottomTab = "plan" })
+	if err := s.Flush(); err != nil {
+		t.Fatalf("Flush after Close returned %v", err)
+	}
+
+	// Wait past the original 5ms delay to verify no timer fires on closed DB.
+	time.Sleep(25 * time.Millisecond)
+
+	if _, lastErr := s.Writes(); lastErr != nil {
+		t.Fatalf("unexpected write error after Close: %v", lastErr)
+	}
+}

@@ -61,11 +61,14 @@ type State struct {
 	v1     bool         // the saved layout predates per-window frames
 
 	mu        sync.Mutex
+	flushMu   sync.Mutex
 	layout    store.Layout
 	saved     []byte                   // layout as last written
-	views     map[store.ViewKey]string // view states (this session)
+	views     map[store.ViewKey]string // view states (this session), capped at maxViewStates
+	viewOrder []store.ViewKey          // least recently used view state first
 	dirty     map[store.ViewKey]bool   // view states not written yet
 	timer     *time.Timer
+	closed    bool
 	writes    int
 	lastError error
 
@@ -293,8 +296,8 @@ func (s *State) windowLocked(id string) *store.WindowLayout {
 	return &s.layout.Windows[0]
 }
 
-// RemoveWindow forgets a window closed for good: its layout entry, and the
-// key window when it was that one. Its view states age out of the table.
+// RemoveWindow forgets a window closed for good: its layout entry, its
+// in-memory view states, and the key window when it was that one.
 func (s *State) RemoveWindow(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,7 +311,43 @@ func (s *State) RemoveWindow(id string) {
 		}
 	}
 
+	for k := range s.views {
+		if k.Window == id {
+			delete(s.views, k)
+		}
+	}
+
+	for k := range s.dirty {
+		if k.Window == id {
+			delete(s.dirty, k)
+		}
+	}
+
+	s.viewOrder = slices.DeleteFunc(s.viewOrder, func(k store.ViewKey) bool { return k.Window == id })
+
 	s.scheduleLocked()
+}
+
+// putViewLocked records k->state in s.views, refreshes k's recency, and
+// evicts the least recently used entries past maxViewStates.
+func (s *State) putViewLocked(k store.ViewKey, state string) {
+	s.views[k] = state
+	s.touchViewLocked(k)
+
+	for len(s.views) > maxViewStates && len(s.viewOrder) > 0 {
+		old := s.viewOrder[0]
+		s.viewOrder = s.viewOrder[1:]
+		delete(s.views, old)
+		delete(s.dirty, old)
+	}
+}
+
+func (s *State) touchViewLocked(k store.ViewKey) {
+	if i := slices.Index(s.viewOrder, k); i >= 0 {
+		s.viewOrder = append(s.viewOrder[:i], s.viewOrder[i+1:]...)
+	}
+
+	s.viewOrder = append(s.viewOrder, k)
 }
 
 // ViewState returns the window's editor view state of a query file ("" if
@@ -325,9 +364,13 @@ func (w Window) ViewState(fileID string) string {
 
 	s.mu.Lock()
 	st, ok := s.views[k]
+	if ok {
+		s.touchViewLocked(k)
+	}
+	closed := s.closed
 	s.mu.Unlock()
 
-	if ok || s.opts.DB == nil || s.mode != RestoreAll {
+	if ok || closed || s.opts.DB == nil || s.mode != RestoreAll {
 		return st
 	}
 
@@ -345,7 +388,7 @@ func (w Window) ViewState(fileID string) string {
 	defer s.mu.Unlock()
 
 	if _, raced := s.views[k]; !raced {
-		s.views[k] = st
+		s.putViewLocked(k, st)
 	}
 
 	return s.views[k]
@@ -363,17 +406,19 @@ func (w Window) SetViewState(fileID, state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.views[k] == state {
+	if prev, ok := s.views[k]; ok && prev == state {
+		s.touchViewLocked(k)
+
 		return
 	}
 
-	s.views[k] = state
+	s.putViewLocked(k, state)
 	s.dirty[k] = true
 	s.scheduleLocked()
 }
 
 func (s *State) scheduleLocked() {
-	if s.opts.DB == nil {
+	if s.opts.DB == nil || s.closed {
 		return
 	}
 
@@ -384,6 +429,32 @@ func (s *State) scheduleLocked() {
 	}
 }
 
+// Close stops the debounce timer, flushes any pending changes to the
+// database, and suppresses further background writes so the database can
+// be closed cleanly afterwards.
+func (s *State) Close() {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+
+		return
+	}
+
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.mu.Unlock()
+
+	if s.opts.DB != nil {
+		_ = s.flushLocked()
+	}
+}
+
 // Flush writes pending changes now (also called on quit). Unchanged
 // layouts are not written.
 func (s *State) Flush() error {
@@ -391,6 +462,21 @@ func (s *State) Flush() error {
 		return nil
 	}
 
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+
+	if closed {
+		return nil
+	}
+
+	return s.flushLocked()
+}
+
+func (s *State) flushLocked() error {
 	s.mu.Lock()
 
 	encoded, err := store.EncodeLayout(s.layout)
@@ -440,7 +526,9 @@ func (s *State) Flush() error {
 	if err != nil {
 		// Retry these on the next write.
 		for k := range views {
-			s.dirty[k] = true
+			if _, ok := s.views[k]; ok {
+				s.dirty[k] = true
+			}
 		}
 
 		s.paletteDirty = s.paletteDirty || paletteDirty
@@ -495,7 +583,7 @@ func (s *State) Writes() (int, error) {
 func (s *State) Reset() error {
 	s.mu.Lock()
 	s.layout = store.Layout{Version: store.LayoutVersion}
-	s.views, s.dirty = map[store.ViewKey]string{}, map[store.ViewKey]bool{}
+	s.views, s.viewOrder, s.dirty = map[store.ViewKey]string{}, nil, map[store.ViewKey]bool{}
 	s.saved, _ = store.EncodeLayout(s.layout)
 	s.palette, s.paletteDirty = colorscale.Tableau10, false
 	s.mu.Unlock()
