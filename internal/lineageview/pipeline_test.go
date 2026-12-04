@@ -1,0 +1,220 @@
+package lineageview
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqlang/lsp"
+
+	"github.com/paulourio/bqui/internal/dag"
+)
+
+// stmtList is one build's statements.
+type stmtList = []lsp.StatementInfo
+
+func TestPipelineIdleWithoutRequest(t *testing.T) {
+	p := NewPipeline()
+	stmts := docStmts(controlFlow...)
+
+	if allocs := testing.AllocsPerRun(10, func() {
+		if p.Run(context.Background(), stmts) != nil {
+			t.Fatal("result without a request")
+		}
+	}); allocs != 0 {
+		t.Errorf("%v allocations without a request", allocs)
+	}
+
+	if p.Runs() != 0 || p.Parsed() != 0 {
+		t.Errorf("runs %d, parsed %d without a request", p.Runs(), p.Parsed())
+	}
+}
+
+func TestPipelineRun(t *testing.T) {
+	p := NewPipeline()
+	m := FixedMetrics(1)
+
+	sc := scene(t, twoStatements...)
+	tab, win := &View{Mag: 1}, &View{Mag: 1}
+	win.Toggle(sc, sc.Key(find(t, sc, "2 · SELECT")))
+
+	p.SetRequest(&Request{Gen: 7, Doc: "a.sql", Dir: dag.LeftToRight, Metrics: m, Tab: tab.Clone(), Win: win.Clone()})
+
+	res := p.Run(context.Background(), docStmts(twoStatements...))
+	if res == nil || res.Err != nil || res.Gen != 7 || res.Doc != "a.sql" || res.Scene == nil {
+		t.Fatalf("result %+v", res)
+	}
+
+	if res.Tab == nil || res.Win == nil {
+		t.Fatal("a visible surface got no layout")
+	}
+
+	daily := find(t, res.Scene, "daily")
+	if res.Tab.Visible(daily) || !res.Win.Visible(daily) {
+		t.Errorf("CTE visible in tab %v, window %v; want only the window, which expanded its box",
+			res.Tab.Visible(daily), res.Win.Visible(daily))
+	}
+
+	if p.Runs() != 1 || p.Parsed() == 0 || p.CacheStats().Entries == 0 {
+		t.Errorf("runs %d, parsed %d, cache %+v", p.Runs(), p.Parsed(), p.CacheStats())
+	}
+
+	// The tab hidden: only the window is laid out.
+	p.SetRequest(&Request{Gen: 8, Metrics: m, Win: win.Clone()})
+
+	if res := p.Run(context.Background(), docStmts(twoStatements...)); res == nil || res.Tab != nil || res.Win == nil {
+		t.Errorf("window-only result %+v", res)
+	}
+
+	// A cancelled context gives nothing.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if res := p.Run(ctx, docStmts(controlFlow...)); res != nil {
+		t.Errorf("cancelled run gave %+v", res)
+	}
+}
+
+// Disable during a build drops its result and leaves no request, memo or
+// cache behind.
+func TestPipelineDisableDuringBuild(t *testing.T) {
+	p := NewPipeline()
+	p.SetRequest(&Request{Gen: 1, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}})
+
+	stmts := docStmts(genScript(40)...)
+	done := make(chan *Result)
+
+	go func() { done <- p.Run(context.Background(), stmts) }()
+
+	time.Sleep(time.Millisecond)
+	p.Disable()
+
+	<-done // nil when Disable landed mid-build; either way nothing is kept
+
+	if p.Request() != nil || p.CacheStats().Entries != 0 {
+		t.Errorf("after Disable: request %v, cache %+v", p.Request(), p.CacheStats())
+	}
+
+	// The memo is gone: a new request parses every statement again.
+	p.SetRequest(&Request{Gen: 2, Metrics: FixedMetrics(1), Tab: &View{Mag: 1}})
+
+	before := p.Parsed()
+	if res := p.Run(context.Background(), stmts); res == nil || res.Scene.G.Notes.Parsed != 40 || p.Parsed()-before != 40 {
+		t.Errorf("rebuild after Disable parsed %d", p.Parsed()-before)
+	}
+}
+
+func TestWorkerSingleFlight(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		applied []int
+		posts   sync.WaitGroup
+	)
+
+	post := func(fn func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		fn()
+		posts.Done()
+	}
+
+	w := NewWorker(post)
+
+	var running, most, runs atomic.Int32
+
+	release := make(chan struct{})
+
+	for i := range 10 {
+		w.Submit(func() func() {
+			if n := running.Add(1); n > most.Load() {
+				most.Store(n)
+			}
+
+			runs.Add(1)
+
+			if i == 0 {
+				<-release
+			}
+
+			running.Add(-1)
+			posts.Add(1)
+
+			return func() { applied = append(applied, i) }
+		})
+	}
+
+	close(release)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for runs.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	time.Sleep(10 * time.Millisecond)
+	posts.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if most.Load() != 1 || runs.Load() != 2 || len(applied) != 2 || applied[1] != 9 {
+		t.Errorf("most %d at once, %d runs, applied %v; want 1, 2, [0 9]", most.Load(), runs.Load(), applied)
+	}
+}
+
+func TestWorkerDropsStaleResults(t *testing.T) {
+	applied := make(chan int, 2)
+	w := NewWorker(func(fn func()) { fn() })
+	started, release := make(chan struct{}), make(chan struct{})
+
+	w.Submit(func() func() {
+		close(started)
+		<-release
+
+		return func() { applied <- 1 }
+	})
+	<-started
+	w.Bump()
+	close(release)
+
+	w.Submit(func() func() { return func() { applied <- 2 } })
+
+	if got := <-applied; got != 2 {
+		t.Errorf("applied %d, want only the job after Bump", got)
+	}
+}
+
+func BenchmarkPipeline(b *testing.B) {
+	m := FixedMetrics(1)
+	typical := docStmts(controlFlow...)
+	large := docStmts(genScript(40)...)
+	edited := docStmts(append(genScript(39), genStatement(99, 10))...)
+
+	run := func(b *testing.B, stmts func(i int) []stmtList) {
+		p := NewPipeline()
+		p.SetRequest(&Request{Gen: 1, Metrics: m, Tab: &View{Mag: 1}})
+
+		i := 0
+		for b.Loop() {
+			for _, s := range stmts(i) {
+				if res := p.Run(context.Background(), s); res == nil || res.Err != nil {
+					b.Fatal("no result")
+				}
+			}
+			i++
+		}
+	}
+
+	b.Run("Typical", func(b *testing.B) { run(b, func(int) []stmtList { return []stmtList{typical} }) })
+	b.Run("UnchangedL", func(b *testing.B) { run(b, func(int) []stmtList { return []stmtList{large} }) })
+	b.Run("EditL", func(b *testing.B) {
+		run(b, func(i int) []stmtList {
+			if i%2 == 0 {
+				return []stmtList{edited}
+			}
+
+			return []stmtList{large}
+		})
+	})
+}
