@@ -108,9 +108,15 @@ type orderer struct {
 	predOff, pred, succOff, succ   []int32
 	best                           []int32
 	items                          []baryItem
+	lay, lstart                    []int32
+
+	// Crossings scratch. The small path's is sized at once; the counting
+	// path's is allocated on its first use, so that layouts whose levels
+	// all come from the cache never pay for it.
 	segs                           []Segment
 	segBuf                         []int32
-	lay, lstart                    []int32
+	maxK, maxE                     int
+	cnt, ka, kb, byB, byA, bs, tmp []int32
 }
 
 type baryItem struct {
@@ -125,8 +131,9 @@ func newOrderer(maxK, maxE int) *orderer {
 		predOff: make([]int32, maxK+1), pred: make([]int32, maxE),
 		succOff: make([]int32, maxK+1), succ: make([]int32, maxE),
 		best: make([]int32, maxK), items: make([]baryItem, maxK),
-		segs: make([]Segment, maxE), segBuf: make([]int32, 2*maxE),
 		lay: make([]int32, maxK), lstart: make([]int32, maxK+1),
+		segs: make([]Segment, min(maxE, smallLevel)), segBuf: make([]int32, 2*min(maxE, smallLevel)),
+		maxK: maxK, maxE: maxE,
 	}
 }
 
@@ -159,9 +166,11 @@ func (o *orderer) order(k int, edges []int32) ordering {
 	lay, ls := o.lay[:k], o.lstart[:nl+1]
 	best := o.best[:k]
 	copy(best, lay)
-	bestX := o.crossings(edges)
+	bestX := o.crossings(k, edges)
 
-	for s := range sweeps {
+	// A sweep keeps an ordering only when it has strictly fewer crossings,
+	// so none can improve on zero.
+	for s := 0; s < sweeps && bestX > 0; s++ {
 		if s%2 == 0 {
 			for j := 1; j < nl; j++ {
 				o.sortLayer(j, o.predOff, o.pred, -1)
@@ -172,7 +181,7 @@ func (o *orderer) order(k int, edges []int32) ordering {
 			}
 		}
 
-		if x := o.crossings(edges); x < bestX {
+		if x := o.crossings(k, edges); x < bestX {
 			copy(best, lay)
 			bestX = x
 		}
@@ -330,13 +339,120 @@ func (o *orderer) sortLayer(j int, off, adj []int32, dir int) {
 	o.refreshPos(j, j+1)
 }
 
-// crossings counts the current ordering's crossings over all edges.
-func (o *orderer) crossings(edges []int32) int {
-	segs := o.segs[:len(edges)/2]
-	for i := range segs {
-		u, v := edges[2*i], edges[2*i+1]
-		segs[i] = Segment{Layer: o.layer[u], A: o.pos[u], B: o.pos[v]}
+// smallLevel is the edge count up to which crossings sorts segments
+// with a comparison sort; above it, two counting sorts win.
+const smallLevel = 64
+
+// crossings counts the current ordering's crossings over all edges, as
+// Crossings would for the segments (layer[u], pos[u], pos[v]).
+func (o *orderer) crossings(k int, edges []int32) int {
+	e := len(edges) / 2
+	if e <= smallLevel {
+		segs := o.segs[:e]
+		for i := range segs {
+			u, v := edges[2*i], edges[2*i+1]
+			segs[i] = Segment{Layer: o.layer[u], A: o.pos[u], B: o.pos[v]}
+		}
+
+		return countCrossings(segs, o.segBuf)
 	}
 
-	return countCrossings(segs, o.segBuf)
+	return o.countingCrossings(k, edges)
+}
+
+// countingCrossings counts crossings in O(e + k + e log e). Each edge's
+// keys are the source's index in lay (layer, then order) and the
+// target's order. Two stable counting sorts order the edges by both
+// keys, and each layer's run of target orders then has as many
+// inversions as the layer has crossings.
+func (o *orderer) countingCrossings(k int, edges []int32) int {
+	e := len(edges) / 2
+	if o.cnt == nil {
+		o.cnt, o.ka, o.kb = make([]int32, o.maxK+1), make([]int32, o.maxE), make([]int32, o.maxE)
+		o.byB, o.byA, o.bs, o.tmp = make([]int32, o.maxE), make([]int32, o.maxE), make([]int32, o.maxE), make([]int32, o.maxE)
+	}
+
+	cnt, ka, kb, byB, byA := o.cnt[:k+1], o.ka[:e], o.kb[:e], o.byB[:e], o.byA[:e]
+
+	for i := range e {
+		u := edges[2*i]
+		ka[i] = o.lstart[o.layer[u]] + o.pos[u]
+		kb[i] = o.pos[edges[2*i+1]]
+	}
+
+	bs := o.bs[:e]
+
+	if inOrder(ka, kb) {
+		for i := range byA {
+			byA[i] = i32(i)
+		}
+
+		copy(bs, kb)
+	} else {
+		countingSort(cnt, kb, nil, byB)
+		countingSort(cnt, ka, byB, byA)
+
+		for t, i := range byA {
+			bs[t] = kb[i]
+		}
+	}
+
+	total, j := 0, 0
+
+	for lo := 0; lo < e; {
+		for ka[byA[lo]] >= o.lstart[j+1] {
+			j++
+		}
+
+		hi := lo + 1
+		for hi < e && ka[byA[hi]] < o.lstart[j+1] {
+			hi++
+		}
+
+		total += inversions(bs[lo:hi], o.tmp[lo:hi])
+		lo = hi
+	}
+
+	return total
+}
+
+// inOrder reports whether the edges are already sorted by (ka, kb), as
+// in a chain or a star listed in order, so that the sorts can be skipped.
+func inOrder(ka, kb []int32) bool {
+	for i := 1; i < len(ka); i++ {
+		if ka[i] < ka[i-1] || ka[i] == ka[i-1] && kb[i] < kb[i-1] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// countingSort writes to out the indices of order (or 0…len(key)-1 when
+// order is nil), stably sorted by key; keys are in [0, len(cnt)-1).
+func countingSort(cnt, key, order, out []int32) {
+	clear(cnt)
+
+	for _, v := range key {
+		cnt[v+1]++
+	}
+
+	for b := range len(cnt) - 1 {
+		cnt[b+1] += cnt[b]
+	}
+
+	if order == nil {
+		for i, v := range key {
+			out[cnt[v]] = i32(i)
+			cnt[v]++
+		}
+
+		return
+	}
+
+	for _, i := range order {
+		v := key[i]
+		out[cnt[v]] = i
+		cnt[v]++
+	}
 }
