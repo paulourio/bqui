@@ -51,7 +51,8 @@ func goldenCases(t *testing.T) []goldenCase {
 // coordinates, edges and crossings. At 13 pt every value must match
 // exactly; at other sizes the structure must match exactly and the
 // coordinates within 1e-9 pt, because a layout that sums sizes rounds
-// differently from one that multiplies them.
+// differently from one that multiplies them. The golden plans are small;
+// coordTolerance in layout_ref_test.go bounds the difference at the caps.
 func TestLayoutGolden(t *testing.T) {
 	t.Parallel()
 
