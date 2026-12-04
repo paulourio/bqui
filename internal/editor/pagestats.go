@@ -114,6 +114,12 @@ func (b *Bridge) PageStats(ctx context.Context) (PageStats, error) {
 	ch := make(chan json.RawMessage, 1)
 
 	b.pendMu.Lock()
+	if b.closed.Load() {
+		b.pendMu.Unlock()
+
+		return PageStats{}, ErrClosed
+	}
+
 	if b.statsWait == nil {
 		b.statsWait = map[int64]chan json.RawMessage{}
 	}
@@ -132,7 +138,11 @@ func (b *Bridge) PageStats(ctx context.Context) (PageStats, error) {
 	}
 
 	select {
-	case raw := <-ch:
+	case raw, ok := <-ch:
+		if !ok {
+			return PageStats{}, ErrClosed
+		}
+
 		var s PageStats
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return PageStats{}, fmt.Errorf("editor: page stats: %w", err)
@@ -162,13 +172,13 @@ func (b *Bridge) pageStatsReply(params json.RawMessage) {
 	}
 
 	b.pendMu.Lock()
-	ch := b.statsWait[r.ID]
-	b.pendMu.Unlock()
+	if ch := b.statsWait[r.ID]; ch != nil {
+		delete(b.statsWait, r.ID)
 
-	if ch != nil {
 		select {
 		case ch <- r.Stats:
 		default:
 		}
 	}
+	b.pendMu.Unlock()
 }
