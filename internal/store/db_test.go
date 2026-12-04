@@ -238,20 +238,20 @@ func TestFileRunsSearch(t *testing.T) {
 	}
 }
 
-// TestJobFileID finds the newest run of a job that came from a file,
+// TestJobFile finds the newest run of a job that came from a file,
 // ignoring runs without one and another project's job of the same ID.
-func TestJobFileID(t *testing.T) {
+func TestJobFile(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openTest(t)
 
-	if id, err := db.JobFileID(ctx, "p", "j1"); err != nil || id != "" {
-		t.Fatalf("no runs: %q, %v", id, err)
+	if id, path, err := db.JobFile(ctx, "p", "j1"); err != nil || id != "" || path != "" {
+		t.Fatalf("no runs: %q %q, %v", id, path, err)
 	}
 
 	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	for i, r := range []Run{
 		{Project: "p", JobID: "j1", FileID: "old"},
-		{Project: "p", JobID: "j1", FileID: "new"},
+		{Project: "p", JobID: "j1", FileID: "new", FilePath: "/wb/new.sql"},
 		{Project: "p", JobID: "j1"},                  // no file: ignored
 		{Project: "q", JobID: "j1", FileID: "other"}, // another project
 		{Project: "p", JobID: "j2", FileID: "j2file"},
@@ -262,11 +262,11 @@ func TestJobFileID(t *testing.T) {
 		}
 	}
 
-	for _, c := range []struct{ project, job, want string }{
-		{"p", "j1", "new"}, {"q", "j1", "other"}, {"p", "j2", "j2file"}, {"p", "j3", ""}, {"r", "j1", ""},
+	for _, c := range []struct{ project, job, want, path string }{
+		{"p", "j1", "new", "/wb/new.sql"}, {"q", "j1", "other", ""}, {"p", "j2", "j2file", ""}, {"p", "j3", "", ""}, {"r", "j1", "", ""},
 	} {
-		if id, err := db.JobFileID(ctx, c.project, c.job); err != nil || id != c.want {
-			t.Errorf("JobFileID(%s, %s) = %q, %v, want %q", c.project, c.job, id, err, c.want)
+		if id, path, err := db.JobFile(ctx, c.project, c.job); err != nil || id != c.want || path != c.path {
+			t.Errorf("JobFile(%s, %s) = %q %q, %v, want %q %q", c.project, c.job, id, path, err, c.want, c.path)
 		}
 	}
 

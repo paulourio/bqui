@@ -71,7 +71,7 @@ func TestResultsBackgroundScale(t *testing.T) {
 	onMain(t, func() {
 		var win objc.ID
 
-		p, win = styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win = styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
 
 		titles := strings.Join(p.HeaderMenuTitles(1), "\n")
@@ -150,7 +150,7 @@ func TestResultsBackgroundLimit(t *testing.T) {
 	run := styledRun(t, 3, 24)
 
 	onMain(t, func() {
-		p, win := styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		defer objc.Msg(win, "close")
 
 		colored := 0
@@ -190,7 +190,7 @@ func TestStyleChangeKeepsSelection(t *testing.T) {
 	onMain(t, func() {
 		var win objc.ID
 
-		p, win = styledPane(run, app.NewColumnStyles(nil, nil))
+		p, win = styledPane(run, app.NewColumnStyles(nil, nil, nil))
 		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
 
 		p.Table.SelectRows(3, 5)

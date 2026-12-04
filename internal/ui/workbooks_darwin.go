@@ -797,7 +797,15 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 		_ = s.Workspace.Save()
 	}
 
-	nq, err := s.Workspace.Library().MoveQuery(q, workbook, name)
+	// The sidecar moves with the query; what is kept for it follows.
+	var nq store.Query
+
+	err := s.Workspace.Sidecars().Move(q.Path, func() (string, error) {
+		var err error
+		nq, err = s.Workspace.Library().MoveQuery(q, workbook, name)
+
+		return nq.Path, err
+	})
 	if err != nil {
 		s.failText(renameError(err))
 
@@ -810,16 +818,19 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 	s.afterLibraryChange(follow)
 }
 
-// DuplicateQuery copies a query next to itself, with its chart picks.
+// DuplicateQuery copies a query next to itself, with its sidecar
+// (column styles and chart picks, pending changes included).
 func (s *Shell) DuplicateQuery(q store.Query) {
-	nq, err := s.Workspace.Library().DuplicateQuery(q)
+	err := s.Workspace.Sidecars().Copy(q.Path, func() error {
+		_, err := s.Workspace.Library().DuplicateQuery(q)
+
+		return err
+	})
 	if err != nil {
 		s.fail("", err)
 
 		return
 	}
-
-	s.Workspace.ChartPicks().Copy(q.Path, nq.Path)
 
 	s.afterLibraryChange(nil)
 }
@@ -827,7 +838,16 @@ func (s *Shell) DuplicateQuery(q store.Query) {
 // TrashQuery moves a query to the Trash; the open query is replaced by
 // another one in its workbook (or a new one).
 func (s *Shell) TrashQuery(q store.Query) {
-	if err := appkit.Trash(q.Path); err != nil {
+	err := s.Workspace.Sidecars().Remove(q.Path, func() error {
+		for _, f := range store.TrashQueryFiles(q.Path) { // the query first
+			if err := appkit.Trash(f); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
 		s.fail("", err)
 
 		return
@@ -867,7 +887,7 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 		return
 	}
 
-	if err := appkit.Trash(w.Path); err != nil {
+	if err := s.Workspace.Sidecars().Remove(w.Path, func() error { return appkit.Trash(w.Path) }); err != nil {
 		s.fail("", err)
 
 		return

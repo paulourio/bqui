@@ -262,7 +262,7 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 	var name string
 
 	for i := 1; name == ""; i++ {
-		if n := fmt.Sprintf("%s-%d", untitled, i); !pathExists(filepath.Join(dir, n+sqlExt)) {
+		if n := fmt.Sprintf("%s-%d", untitled, i); !nameTaken(dir, n) {
 			name = n
 		}
 	}
@@ -299,7 +299,7 @@ func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
 	}
 
 	dir := filepath.Join(l.Root, workbook)
-	name = uniqueName(func(n string) bool { return pathExists(filepath.Join(dir, n+sqlExt)) }, name)
+	name = uniqueName(func(n string) bool { return nameTaken(dir, n) }, name)
 
 	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
 
@@ -343,8 +343,9 @@ func (l *Library) RenameWorkbook(old, name string) (Workbook, error) {
 	return Workbook{Name: name, Path: to}, nil
 }
 
-// MoveQuery renames a query and/or moves it to another workbook. name is
-// without .sql (a typed ".sql" suffix is dropped).
+// MoveQuery renames a query and/or moves it to another workbook, its
+// sidecar with it. name is without .sql (a typed ".sql" suffix is
+// dropped). A name whose query or sidecar exists is ErrExists.
 func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
 	defer l.Invalidate()
 
@@ -358,7 +359,7 @@ func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
 		return to, nil
 	}
 
-	if pathExists(to.Path) {
+	if nameTaken(filepath.Dir(to.Path), name) {
 		return Query{}, ErrExists
 	}
 
@@ -366,10 +367,21 @@ func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
 		return Query{}, fmt.Errorf("store: %w", err)
 	}
 
+	// The sidecar goes with the query; when it cannot, the query goes
+	// back, so neither is left without the other.
+	if err := moveSidecar(q.Path, to.Path); err != nil {
+		if berr := os.Rename(to.Path, q.Path); berr != nil {
+			return Query{}, fmt.Errorf("%w; the query stays at %s: %w", err, to.Path, berr)
+		}
+
+		return Query{}, err
+	}
+
 	return to, nil
 }
 
-// DuplicateQuery copies a query as "<name> copy" (new file ID).
+// DuplicateQuery copies a query as "<name> copy" (new file ID), with
+// its sidecar.
 func (l *Library) DuplicateQuery(q Query) (Query, error) {
 	defer l.Invalidate()
 
@@ -379,10 +391,17 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 	}
 
 	dir := filepath.Join(l.Root, q.Workbook)
-	name := uniqueName(func(n string) bool { return pathExists(filepath.Join(dir, n+sqlExt)) }, q.Name+" copy")
+	name := uniqueName(func(n string) bool { return nameTaken(dir, n) }, q.Name+" copy")
 	meta.Path, meta.ID, meta.Title = filepath.Join(dir, name+sqlExt), NewID(), ""
 
+	// The sidecar first: a failed copy leaves no query behind.
+	if err := copySidecar(q.Path, meta.Path); err != nil {
+		return Query{}, err
+	}
+
 	if err := WriteQuery(meta, body); err != nil {
+		_ = os.Remove(SidecarPath(meta.Path))
+
 		return Query{}, err
 	}
 

@@ -66,7 +66,7 @@ func holdWrites(c *ColumnStyles) (release func(), started <-chan styleJob) {
 
 func TestColumnStylesPersist(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 	want := styled(t, "total", "created_at")
 
 	if err := c.Save("f1", want); err != nil {
@@ -78,7 +78,7 @@ func TestColumnStylesPersist(t *testing.T) {
 	}
 
 	// A new keeper (a relaunch) reads the record from the database.
-	got, err := NewColumnStyles(db, quietLog()).Load(context.Background(), "f1")
+	got, err := NewColumnStyles(db, nil, quietLog()).Load(context.Background(), "f1")
 	if err != nil || fmt.Sprint(got.Entries()) != fmt.Sprint(want.Entries()) {
 		t.Fatalf("loaded %+v, %v", got.Entries(), err)
 	}
@@ -97,7 +97,7 @@ func TestColumnStylesPersist(t *testing.T) {
 
 func TestColumnStylesLoadSeesQueuedWrite(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 	release, started := holdWrites(c)
 
 	defer release()
@@ -128,7 +128,7 @@ func TestColumnStylesLoadSeesQueuedWrite(t *testing.T) {
 
 func TestColumnStylesCoalesce(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 	release, started := holdWrites(c)
 
 	if err := c.Save("busy", styled(t, "a")); err != nil {
@@ -154,7 +154,7 @@ func TestColumnStylesCoalesce(t *testing.T) {
 	release()
 	c.Wait(5 * time.Second)
 
-	got, _ := NewColumnStyles(db, quietLog()).Load(context.Background(), "f")
+	got, _ := NewColumnStyles(db, nil, quietLog()).Load(context.Background(), "f")
 	if got.Len() != 1 || got.Get("col9").IsZero() {
 		t.Fatalf("saved %+v", got.Entries())
 	}
@@ -162,7 +162,7 @@ func TestColumnStylesCoalesce(t *testing.T) {
 
 func TestColumnStylesBacklog(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 	release, _ := holdWrites(c)
 
 	for i := range maxPendingStyleKeys {
@@ -203,7 +203,7 @@ func TestColumnStylesBacklog(t *testing.T) {
 
 func TestColumnStylesTooLarge(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 
 	cols := make([]string, 0, colstyle.MaxColumns)
 	for i := range colstyle.MaxColumns {
@@ -237,7 +237,7 @@ func TestColumnStylesTouchHourly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 
 	var touches atomic.Int32
 
@@ -271,10 +271,10 @@ func TestColumnStylesTouchHourly(t *testing.T) {
 
 func TestColumnStylesReset(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 	release, started := holdWrites(c)
 
-	if err := c.Save("f", styled(t, "a")); err != nil {
+	if err := c.Save(previewKey, styled(t, "a")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -287,17 +287,17 @@ func TestColumnStylesReset(t *testing.T) {
 		t.Fatal("writes did not finish")
 	}
 
-	if data, _ := db.ColumnStyles(context.Background(), "f"); data != nil {
+	if data, _ := db.ColumnStyles(context.Background(), previewKey); data != nil {
 		t.Fatalf("write in flight survived Reset: %s", data)
 	}
 
-	if got, _ := c.Load(context.Background(), "f"); got.Len() != 0 {
+	if got, _ := c.Load(context.Background(), previewKey); got.Len() != 0 {
 		t.Fatalf("memory survived Reset: %+v", got.Entries())
 	}
 }
 
 func TestColumnStylesWithoutDB(t *testing.T) {
-	c := NewColumnStyles(nil, quietLog())
+	c := NewColumnStyles(nil, nil, quietLog())
 
 	for i := range maxPendingStyleKeys * 2 {
 		if err := c.Save(fmt.Sprint("k", i), styled(t, "a")); err != nil {
@@ -325,7 +325,7 @@ func TestColumnStylesCleanBeside(t *testing.T) {
 		}
 	}
 
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 	done := c.CleanUnused()
 
 	for i := range 8 {
@@ -355,7 +355,7 @@ func TestColumnStylesCleanBeside(t *testing.T) {
 // -race).
 func TestColumnStylesRace(t *testing.T) {
 	db := openStyleDB(t)
-	c := NewColumnStyles(db, quietLog())
+	c := NewColumnStyles(db, nil, quietLog())
 
 	var wg sync.WaitGroup
 

@@ -57,14 +57,17 @@ type styleEntry struct {
 }
 
 // ColumnStyles keeps the result column styles of queries and table
-// previews: loads read through a small memory cache and the writes still
+// previews. A query's (keyed by its file ID) are in its sidecar, kept by
+// Sidecars. A preview's (store.ColumnStylesTableKey) are in the
+// database: loads read through a small memory cache and the writes still
 // queued, and saves are written off the caller's goroutine in order,
 // coalesced by key. A drain goroutine runs only while writes are queued.
-// Without a database styles live in memory only.
+// Without a database or sidecars styles live in memory only.
 type ColumnStyles struct {
-	db  *store.DB
-	log *slog.Logger
-	now func() time.Time
+	db   *store.DB
+	side *Sidecars // queries' styles; nil: kept as previews' are
+	log  *slog.Logger
+	now  func() time.Time
 	// apply runs one write; tests replace it to hold the writer.
 	apply func(styleJob) error
 
@@ -83,13 +86,14 @@ type ColumnStyles struct {
 	clearing int
 }
 
-// NewColumnStyles returns the column style keeper; db may be nil.
-func NewColumnStyles(db *store.DB, log *slog.Logger) *ColumnStyles {
+// NewColumnStyles returns the column style keeper; db and side may be
+// nil.
+func NewColumnStyles(db *store.DB, side *Sidecars, log *slog.Logger) *ColumnStyles {
 	if log == nil {
 		log = slog.Default()
 	}
 
-	c := &ColumnStyles{db: db, log: log, now: time.Now, mem: map[string]*list.Element{}, order: list.New()}
+	c := &ColumnStyles{db: db, side: side, log: log, now: time.Now, mem: map[string]*list.Element{}, order: list.New()}
 	c.apply = c.write
 
 	return c
@@ -107,14 +111,29 @@ func (c *ColumnStyles) write(j styleJob) error {
 	case styleTouch:
 		return c.db.TouchColumnStyles(ctx, j.key, j.at)
 	default:
-		return c.db.ClearColumnStyles(ctx)
+		return c.db.ClearTableColumnStyles(ctx)
 	}
 }
 
-// Load returns key's styles: from memory, from a write still queued, or
-// from the database (off the caller's thread: it may block on the
-// database up to ctx). Records it cannot fully read are logged.
+// inSidecar reports whether key's styles are kept in a query's sidecar.
+func (c *ColumnStyles) inSidecar(key string) bool {
+	return c.side != nil && key != "" && !store.IsColumnStylesTableKey(key)
+}
+
+// Load returns key's styles: a query's from its sidecar; a preview's
+// from memory, from a write still queued, or from the database. Call it
+// off the main thread: it may read a file or wait for the database up to
+// ctx. Records it cannot fully read are logged.
 func (c *ColumnStyles) Load(ctx context.Context, key string) (colstyle.Styles, error) {
+	if c.inSidecar(key) {
+		sc, err := c.side.Load(ctx, key)
+		if err != nil {
+			return colstyle.Styles{}, err
+		}
+
+		return c.decode(ctx, key, sc.Styles), nil
+	}
+
 	c.mu.Lock()
 	if s, ok := c.cachedLocked(key); ok {
 		c.mu.Unlock()
@@ -134,20 +153,7 @@ func (c *ColumnStyles) Load(ctx context.Context, key string) (colstyle.Styles, e
 		return colstyle.Styles{}, err
 	}
 
-	var s colstyle.Styles
-
-	if data != nil {
-		var notes []string
-
-		s, notes, err = colstyle.Decode(data)
-		if err != nil {
-			c.log.WarnContext(ctx, "column styles not read", "key", key, "err", err)
-		}
-
-		for _, n := range notes {
-			c.log.WarnContext(ctx, "column styles", "key", key, "note", n)
-		}
-	}
+	s := c.decode(ctx, key, data)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -168,6 +174,24 @@ func (c *ColumnStyles) Load(ctx context.Context, key string) (colstyle.Styles, e
 	}
 
 	return s, nil
+}
+
+// decode reads a saved record (nil: none), logging what it cannot read.
+func (c *ColumnStyles) decode(ctx context.Context, key string, data []byte) colstyle.Styles {
+	if data == nil {
+		return colstyle.Styles{}
+	}
+
+	s, notes, err := colstyle.Decode(data)
+	if err != nil {
+		c.log.WarnContext(ctx, "column styles not read", "key", key, "err", err)
+	}
+
+	for _, n := range notes {
+		c.log.WarnContext(ctx, "column styles", "key", key, "note", n)
+	}
+
+	return s
 }
 
 // cachedLocked finds key's styles in a queued write or in memory.
@@ -252,8 +276,13 @@ func (c *ColumnStyles) pendingLocked() int {
 // ErrColumnStylesBacklog when 16 keys' writes are pending,
 // colstyle.ErrTooLarge for a record over colstyle.MaxBytes, and
 // store.ErrColumnStylesTooLarge for a key over the store's key limit; in
-// each case the database keeps its earlier record.
+// each case the saved record stays as it was. A query's styles also fail
+// with the errors of Sidecars.Set.
 func (c *ColumnStyles) Save(key string, s colstyle.Styles) error {
+	if c.inSidecar(key) {
+		return c.saveSidecar(key, s)
+	}
+
 	if len(key) > store.MaxColumnStyleKeyBytes {
 		// The store would refuse it later, out of sight: say so now.
 		return fmt.Errorf("%w: the key of %d bytes exceeds the %d-byte key limit",
@@ -302,6 +331,24 @@ func (c *ColumnStyles) Save(key string, s colstyle.Styles) error {
 	return nil
 }
 
+func (c *ColumnStyles) saveSidecar(key string, s colstyle.Styles) error {
+	var data []byte
+
+	if s.Len() > 0 {
+		var err error
+		if data, err = colstyle.Encode(s); err != nil {
+			return err
+		}
+	}
+
+	err := c.side.Set(key, SectionStyles, data)
+	if errors.Is(err, ErrSidecarBacklog) {
+		return ErrColumnStylesBacklog
+	}
+
+	return err
+}
+
 func (c *ColumnStyles) enqueueLocked(j styleJob) {
 	c.queue = append(c.queue, j)
 
@@ -341,9 +388,13 @@ func (c *ColumnStyles) drain(done chan struct{}) {
 	}
 }
 
-// Reset forgets every saved style, in memory and (queued after any write
-// in flight, so none lands after it) on disk.
+// Reset forgets the styles of table previews, in memory and (queued
+// after any write in flight, so none lands after it) on disk. Queries'
+// stay in their sidecars; the copies kept in memory are dropped, so they
+// are read again.
 func (c *ColumnStyles) Reset() {
+	c.side.Forget()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
