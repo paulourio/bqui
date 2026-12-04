@@ -492,3 +492,41 @@ func TestLoadRules(t *testing.T) {
 		t.Errorf("over the bound: %v", err)
 	}
 }
+
+// TestServicePreparedStopsDisplacedSupervisor verifies P2-24: when a
+// profile key resolves to a different binary path, prepared stops the
+// displaced supervisor instead of leaking its warm subprocess.
+func TestServicePreparedStopsDisplacedSupervisor(t *testing.T) {
+	svc, _ := fakeService(t, "local", fakeacp.Script{}, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	box.Close()
+
+	svc.mu.Lock()
+	old := svc.running["local"]
+	svc.mu.Unlock()
+
+	if old == nil || old.sup.Pid() == 0 {
+		t.Fatalf("expected live supervisor before path change: %+v", old)
+	}
+
+	// Symlink the test binary to a distinct path so prepared() treats the
+	// binary path as changed for the same profile key.
+	altPath := filepath.Join(t.TempDir(), "fake-agent-alt")
+	if err := os.Symlink(old.launch.Command.Path, altPath); err != nil {
+		t.Fatal(err)
+	}
+
+	p := old.launch.Profile
+	if _, err := svc.prepared(p, altPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if pid := old.sup.Pid(); pid != 0 {
+		t.Fatalf("displaced supervisor still running with pid %d", pid)
+	}
+}
