@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,44 +12,52 @@ import (
 	"github.com/paulourio/bqui/internal/lineage"
 )
 
-// paintScenes are laid-out scenes with every box expanded: the golden
-// pictures and a nested scene near the caps.
-func paintScenes(t testing.TB) map[string]struct {
+type paintSceneEntry struct {
 	sc  *Scene
 	lay dag.Layout
-} {
-	out := map[string]struct {
-		sc  *Scene
-		lay dag.Layout
-	}{}
+}
 
-	add := func(name string, sc *Scene) {
-		v := &View{Mag: 1}
-		v.ExpandAll(sc)
+var (
+	paintScenesOnce   sync.Once
+	cachedPaintScenes map[string]paintSceneEntry
+)
 
-		lay, err := sc.D.Layout(Input(sc, v, dag.LeftToRight, NameFull, FixedMetrics(1)), nil)
+// paintScenes are laid-out scenes with every box expanded: the golden
+// pictures and a nested scene near the caps. Built once per test binary
+// because callers treat sc and lay as read-only.
+func paintScenes(t testing.TB) map[string]paintSceneEntry {
+	t.Helper()
+
+	paintScenesOnce.Do(func() {
+		out := map[string]paintSceneEntry{}
+
+		add := func(name string, sc *Scene) {
+			v := &View{Mag: 1}
+			v.ExpandAll(sc)
+
+			lay, err := sc.D.Layout(Input(sc, v, dag.LeftToRight, NameFull, FixedMetrics(1)), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out[name] = paintSceneEntry{sc, lay}
+		}
+
+		add("two", scene(t, twoStatements...))
+		add("control", scene(t, controlFlow...))
+		add("large", scene(t, genScript(40)...))
+
+		sc, err := NewScene(nestedCap(), time.Time{}, 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		out[name] = struct {
-			sc  *Scene
-			lay dag.Layout
-		}{sc, lay}
-	}
+		add("cap", sc)
 
-	add("two", scene(t, twoStatements...))
-	add("control", scene(t, controlFlow...))
-	add("large", scene(t, genScript(40)...))
+		cachedPaintScenes = out
+	})
 
-	sc, err := NewScene(nestedCap(), time.Time{}, 0, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	add("cap", sc)
-
-	return out
+	return cachedPaintScenes
 }
 
 // nestedCap is a synthetic graph at the caps: 100 loop frames, each with
