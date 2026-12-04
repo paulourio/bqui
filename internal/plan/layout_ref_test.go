@@ -379,8 +379,9 @@ func planOf(stages ...[]int64) *Plan {
 }
 
 // TestLayoutDeviations pins where the layout differs from the reference
-// on plans BigQuery does not return: cycles, self-loops and repeated
-// inputs. Each lays out deterministically with every stage placed.
+// on plans BigQuery does not return: cycles, self-loops, repeated inputs
+// and repeated stage IDs. Each lays out deterministically with every
+// stage placed in Layers.
 func TestLayoutDeviations(t *testing.T) {
 	t.Parallel()
 
@@ -389,21 +390,26 @@ func TestLayoutDeviations(t *testing.T) {
 		plan   *Plan
 		layers [][]int64
 		edges  int
+		nodes  int // distinct stage IDs
 	}{
 		// The reference let the edge back to a stage on its search stack
 		// add a layer, leaving layer 0 empty: [[] [2] [1]].
-		{"two-stage cycle", planOf([]int64{1, 2}, []int64{2, 1}), [][]int64{{2}, {1}}, 2},
+		{"two-stage cycle", planOf([]int64{1, 2}, []int64{2, 1}), [][]int64{{2}, {1}}, 2, 2},
 		// The reference pushed stage 1 down a layer and drew 1→1.
-		{"self-loop", planOf([]int64{1, 1}, []int64{2, 1}), [][]int64{{1}, {2}}, 1},
+		{"self-loop", planOf([]int64{1, 1}, []int64{2, 1}), [][]int64{{1}, {2}}, 1, 2},
 		// The reference drew 1→3 twice and weighted it twice.
-		{"repeated input", planOf([]int64{1}, []int64{2}, []int64{3, 1, 1, 2}), [][]int64{{1, 2}, {3}}, 2},
+		{"repeated input", planOf([]int64{1}, []int64{2}, []int64{3, 1, 1, 2}), [][]int64{{1, 2}, {3}}, 2, 3},
+		// Review finding 7: two stages with ID 2. The reference put both
+		// in layer 0, [[1 2 2]]; each listed stage is now a node of its
+		// own, and Nodes keeps the last one listed.
+		{"repeated stage ID", planOf([]int64{1}, []int64{2, 1}, []int64{2}), [][]int64{{1, 2}, {2}}, 1, 2},
 	}
 
 	for _, c := range cases {
 		l := c.plan.LayoutAt(1)
 
-		if !reflect.DeepEqual(l.Layers, c.layers) || len(l.Edges) != c.edges || len(l.Nodes) != len(c.plan.Stages) {
-			t.Errorf("%s: layers %v with %d edges, want %v with %d", c.name, l.Layers, len(l.Edges), c.layers, c.edges)
+		if !reflect.DeepEqual(l.Layers, c.layers) || len(l.Edges) != c.edges || len(l.Nodes) != c.nodes {
+			t.Errorf("%s: layers %v with %d edges and %d nodes, want %v with %d and %d", c.name, l.Layers, len(l.Edges), len(l.Nodes), c.layers, c.edges, c.nodes)
 		}
 
 		if again := c.plan.LayoutAt(1); !reflect.DeepEqual(again, l) {
