@@ -162,11 +162,16 @@ func cost(u *unit) (nodes, edges int) {
 		extra++
 	}
 
+	versionEdge := 0
+	if u.inPlace {
+		versionEdge = 1 // from the version it modifies
+	}
+
 	if u.query {
 		extra++
 	}
 
-	nodes, edges = 1+reads+extra, reads+deps+extra
+	nodes, edges = 1+reads+extra, reads+deps+extra+versionEdge
 
 	if u.hasWith {
 		c := len(u.ctes)
@@ -423,9 +428,19 @@ func (l *linker) write(in int32, u *unit, out int32) {
 		n = Node{Kind: KindTemp, Name: l.strs.id(t.name), Parent: -1}
 	}
 
+	key := nameKey{temp: temp, name: t.name}
+	prev, hadPrev := l.cur[key]
+
 	id := l.add(n, place{in: in, off: t.offset}) // at the written name
 	l.edge(out, id)
-	l.set(nameKey{temp: temp, name: t.name}, id)
+
+	// An in-place write's new version derives from the old one: a
+	// version edge, not a read edge into the box.
+	if u.inPlace && hadPrev {
+		l.edge(prev, id)
+	}
+
+	l.set(key, id)
 }
 
 // finish compacts the provisional graph and fills versions, result

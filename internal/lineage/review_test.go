@@ -106,3 +106,48 @@ SELECT x FROM t`)
 		t.Errorf("both lanes write t, yet src_a is upstream of the result\n%s", dump(&g))
 	}
 }
+
+// M7: an in-place write's new version derives from the old one; a
+// replacing write starts without it.
+func TestReviewInPlaceWrites(t *testing.T) {
+	for _, write := range []string{
+		"INSERT INTO agg SELECT x FROM b",
+		"UPDATE agg SET x = 1 FROM b WHERE TRUE",
+		"MERGE agg USING b ON FALSE WHEN NOT MATCHED THEN INSERT ROW",
+		"DELETE FROM agg WHERE x IN (SELECT x FROM b)",
+		"FROM b |> INSERT INTO agg",
+		"LOAD DATA INTO agg FROM FILES (format = 'CSV', uris = ['gs://b'])",
+	} {
+		g := buildSQL(t, "INSERT INTO agg SELECT x FROM a;\n"+write+";\nSELECT x FROM agg")
+		if !reaches(&g, nodeIndex(&g, "a"), nodeIndex(&g, "<Result>")) {
+			t.Errorf("%s: a is not upstream of the result\n%s", write, dump(&g))
+		}
+
+		// No read edge from the old version into the box.
+		if box := stmtBox(&g, 2); box < 0 || slices.Contains(g.Edges(nodeIndex(&g, "agg")), int32(box)) {
+			t.Errorf("%s: agg reads into box 2\n%s", write, dump(&g))
+		}
+	}
+
+	for _, write := range []string{
+		"CREATE OR REPLACE TABLE agg AS SELECT x FROM b",
+		"TRUNCATE TABLE agg",
+		"LOAD DATA OVERWRITE agg FROM FILES (format = 'CSV', uris = ['gs://b'])",
+	} {
+		g := buildSQL(t, "INSERT INTO agg SELECT x FROM a;\n"+write+";\nSELECT x FROM agg")
+		if reaches(&g, nodeIndex(&g, "a"), nodeIndex(&g, "<Result>")) {
+			t.Errorf("%s replaces agg, yet a is upstream of the result\n%s", write, dump(&g))
+		}
+	}
+}
+
+// stmtBox is the index of statement n's box, or -1.
+func stmtBox(g *Graph, n int32) int {
+	for i, nd := range g.Nodes {
+		if nd.Kind == KindBox && nd.Stmt == n {
+			return i
+		}
+	}
+
+	return -1
+}

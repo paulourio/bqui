@@ -380,9 +380,13 @@ func (w *walker) simple(n node) {
 
 	defer func() { w.u, w.sk = prevU, prevS }()
 
+	u.inPlace = sh.op == OpInsert || sh.op == OpUpdate || sh.op == OpMerge || sh.op == OpDelete
+
 	switch s := n.(type) {
 	case *googlesql.ASTAuxLoadDataStatement:
 		u.tempWrite, _ = s.IsTempTable()
+		mode, _ := s.InsertionMode()
+		u.inPlace = mode != googlesql.ASTAuxLoadDataStatementEnums_InsertionModeOverwrite
 	case *googlesql.ASTCreateTableStatement:
 		u.tempWrite = sh.op == OpCreateTemp
 	case *googlesql.ASTCallStatement:
