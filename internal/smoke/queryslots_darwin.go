@@ -197,7 +197,7 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 
 // focusSwitchRounds presses slot keys from the tree, alternating between
 // the workbook's two queries (the first one is open). In focusRounds
-// rounds the tree takes the focus back on the next main-thread turn,
+// rounds the tree takes the focus back in the same main-thread turn,
 // before the page handles the switch, and must keep it; then one key
 // alone must give Monaco the focus.
 func focusSwitchRounds(s *ui.Shell, tree func()) ([]focusRound, focusTake) {
@@ -215,8 +215,10 @@ func focusSwitchRounds(s *ui.Shell, tree func()) ([]focusRound, focusTake) {
 	for i := range focusRounds {
 		n := (i + 1) % 2
 		onMain(tree)
-		onMain(func() { sendKey(s, strconv.Itoa(n+1), nsCommandKey) })
-		onMain(tree)
+		onMain(func() {
+			sendKey(s, strconv.Itoa(n+1), nsCommandKey)
+			tree()
+		})
 		time.Sleep(focusHold)
 
 		var r focusRound

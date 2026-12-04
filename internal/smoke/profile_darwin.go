@@ -207,14 +207,16 @@ func rssMB() float64 {
 
 type profiler struct {
 	dir    string
+	only   map[string]bool
 	phases []PhaseStats
+	toolWG sync.WaitGroup
 }
 
 // phase runs fn under a CPU profile, lag probe and allocation accounting.
 // fn returns per-operation latencies (optional) and a note, and reports
 // counts, timings and failures through ph.
 func (pr *profiler) phase(name string, fn func(ph *phaseRun) ([]time.Duration, string)) {
-	if only := os.Getenv("BQUI_PROF_ONLY"); only != "" && !slices.Contains(strings.Split(only, ","), name) {
+	if !pr.only[name] {
 		return
 	}
 
@@ -245,6 +247,7 @@ func (pr *profiler) phase(name string, fn func(ph *phaseRun) ([]time.Duration, s
 
 	pprof.StopCPUProfile()
 	_ = f.Close()
+	pr.toolWG.Wait()
 
 	var after runtime.MemStats
 
@@ -344,12 +347,24 @@ func (pr *profiler) tool(name string, args ...string) {
 	_ = os.WriteFile(filepath.Join(pr.dir, name), out, 0o600)
 }
 
+// toolAsync runs tool in a goroutine joined before the current phase closes.
+func (pr *profiler) toolAsync(name string, args ...string) {
+	pr.toolWG.Go(func() { pr.tool(name, args...) })
+}
+
 // Profile drives a fixed workload through the real UI and writes CPU and
 // heap profiles per phase plus profile.json to dir.
 //
 //nolint:funlen,cyclop // one linear script
 func Profile(s *ui.Shell, dir string, done func(error)) {
-	pr := &profiler{dir: dir}
+	only, err := selectProfilePhases(os.Getenv(profileOnlyEnv), FakeStorage != nil)
+	if err != nil {
+		done(err)
+
+		return
+	}
+
+	pr := &profiler{dir: dir, only: only}
 	pid := strconv.Itoa(os.Getpid())
 
 	fmt.Fprintf(os.Stderr, "profile run arch=%s objc_safe=%v\n", runtime.GOARCH, objc.SafeMode())

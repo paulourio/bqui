@@ -212,8 +212,9 @@ func writeComposeAgent(user, key, path, dir string) (restore func()) {
 }
 
 // composeFailuresFlow checks a CLI that exits at once, then no CLI at
-// all: agent "auto" with nothing on PATH, no login shell, and a home
-// folder without ~/.local/bin.
+// all: agent "auto" with every built-in profile overridden to a
+// non-existent absolute path through [ui.compose.agents] (avoiding
+// process-wide os.Setenv mutation while AppKit and WebKit threads run).
 func composeFailuresFlow(s *ui.Shell, d composeDriver, user string) {
 	r := d.r
 	dir := filepath.Dir(filepath.Dir(user))
@@ -233,24 +234,14 @@ func composeFailuresFlow(s *ui.Shell, d composeDriver, user string) {
 	r.More.BrokenSegment = segmentTitle(s, "✕")
 	d.probe("close", "")
 
-	home := filepath.Join(dir, "compose-empty-home")
-	_ = os.MkdirAll(home, 0o700)
+	missingKiro := filepath.Join(dir, "compose-missing-kiro")
+	missingAgy := filepath.Join(dir, "compose-missing-agy")
+	_ = os.Remove(missingKiro)
+	_ = os.Remove(missingAgy)
 
-	env := map[string]string{"HOME": home, "PATH": "", "SHELL": ""}
-	saved := map[string]string{}
-
-	for k, v := range env {
-		saved[k] = os.Getenv(k)
-		_ = os.Setenv(k, v)
-	}
-
-	defer func() {
-		for k, v := range saved {
-			_ = os.Setenv(k, v)
-		}
-	}()
-
-	_ = os.WriteFile(user, []byte("[ui.compose]\nagent = \"auto\"\n"), filePerm)
+	noCLI := fmt.Sprintf("[ui.compose]\nagent = \"auto\"\n\n[ui.compose.agents.kiro]\ncommand = [%q]\n\n[ui.compose.agents.agy]\ncommand = [%q]\n",
+		missingKiro, missingAgy)
+	_ = os.WriteFile(user, []byte(noCLI), filePerm)
 
 	onMain(s.ApplyUserSettings)
 	d.probe("open", "")
