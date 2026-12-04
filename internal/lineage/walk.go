@@ -27,6 +27,7 @@ type walker struct {
 	litMap  litMap     // maps offsets in a literal to the outer text (lit > 0)
 	keep    func(unit) // receives each finished unit
 	kept    int        // units kept so far
+	litSeq  int32      // inside a literal, its EXECUTE IMMEDIATE's number
 	pending []literal  // EXECUTE IMMEDIATE literals to parse after this parse
 }
 
@@ -92,7 +93,7 @@ func spliceLiterals(f *facts, pending []literal) []unit {
 
 		lw := &walker{
 			sql: lit.sql, f: f, visited: f.walked, frame: lit.frame, fdepth: lit.fdepth,
-			lit: 1, litMap: mapLiteral(lit.src, lit.sql, lit.srcStart),
+			lit: 1, litMap: mapLiteral(lit.src, lit.sql, lit.srcStart), litSeq: lit.seq,
 		}
 		lw.keep = func(u unit) {
 			u.dynamic, u.seq = true, lit.seq
@@ -214,6 +215,16 @@ func (w *walker) text(n node) string {
 	e = max(s, min(e, len(w.sql)))
 
 	return w.sql[s:e]
+}
+
+// unitSeq is the number the current statement's units take: its own,
+// or inside a literal, its EXECUTE IMMEDIATE's.
+func (w *walker) unitSeq() int32 {
+	if w.lit > 0 {
+		return w.litSeq
+	}
+
+	return w.seq
 }
 
 // at maps a byte offset in the walked text to the statement text: inside

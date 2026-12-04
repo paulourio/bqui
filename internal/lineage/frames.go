@@ -187,7 +187,7 @@ func (l *linker) cutFrame(fr openFrame, c Cut, edges bool) {
 		c = CutEdges
 	}
 
-	l.notes.Cut, l.notes.CutStmt = c, l.lastNum
+	l.notes.Cut, l.notes.CutStmt = c, l.base+fr.fact.seq
 	l.cutAt = place{in: fr.in, off: fr.fact.offset}
 	l.done = true
 }

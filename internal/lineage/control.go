@@ -17,7 +17,7 @@ func (w *walker) pushFrame(kind FrameKind, label, text string, off int32) bool {
 	}
 
 	w.f.frames = append(w.f.frames, frameFact{
-		kind: kind, parent: w.frame, depth: w.fdepth + 1, label: label, text: text, offset: off,
+		kind: kind, parent: w.frame, depth: w.fdepth + 1, label: label, text: text, offset: off, seq: w.unitSeq(),
 	})
 	w.frame = i32(len(w.f.frames) - 1)
 	w.fdepth++
