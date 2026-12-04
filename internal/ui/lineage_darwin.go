@@ -43,8 +43,9 @@ type LineagePane struct {
 
 	paint    lineageview.Paint
 	pts      []dag.Point
-	cteCount []int32 // CTECounts of cteScene
-	tip      string  // the canvas's tooltip
+	apts     []appkit.Point // pts converted for drawing
+	cteCount []int32        // CTECounts of cteScene
+	tip      string         // the canvas's tooltip
 	cteScene *lineageview.Scene
 	overview lineageview.Paint // the minimap's lists
 	drawAll  bool              // CopyImage: draw everything, not only the visible part
@@ -192,7 +193,7 @@ func (p *LineagePane) clear() {
 	// Every reference to a scene or a layout goes, so a hidden or
 	// switched-off pane keeps no graph alive.
 	p.cteScene, p.cteCount = nil, nil
-	p.paint, p.overview, p.pts = lineageview.Paint{}, lineageview.Paint{}, nil
+	p.paint, p.overview, p.pts, p.apts = lineageview.Paint{}, lineageview.Paint{}, nil, nil
 	appkit.SetFrameSize(p.Canvas, 1, 1)
 	p.chrome(lineageview.Shown{})
 	p.minimap.update()
@@ -323,7 +324,7 @@ func (p *LineagePane) Layout() *dag.Layout { return p.lay }
 func (p *LineagePane) retains() bool {
 	return p.scene != nil || p.lay != nil || p.cteScene != nil || p.cteCount != nil || p.shown.Scene != nil ||
 		p.paint.Groups != nil || p.paint.Leaves != nil || p.paint.Routes != nil || p.paint.Back != nil ||
-		p.overview.Groups != nil || p.overview.Leaves != nil || p.pts != nil
+		p.overview.Groups != nil || p.overview.Leaves != nil || p.pts != nil || p.apts != nil
 }
 
 // Note is the note shown in place of the graph, "" when hidden (smoke
