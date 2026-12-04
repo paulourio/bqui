@@ -101,7 +101,7 @@ func TestQuerySlotKeys(t *testing.T) {
 
 		onMain(t, func() {
 			for k := 1; k <= app.QuerySlots; k++ {
-				item, ok := s.keys.commands[app.QuerySlotCommand(k)]
+				item, ok := s.commandItem(app.QuerySlotCommand(k))
 				if got := ok && item.Enabled != nil && item.Enabled(); got != (k <= n) {
 					t.Errorf("Open Query %d enabled = %v (item %v), want %v", k, got, ok, k <= n)
 				}

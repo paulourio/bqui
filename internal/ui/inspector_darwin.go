@@ -85,7 +85,8 @@ type InspectorPane struct {
 
 	cache *app.MetadataCache
 
-	jobCancel context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
+	metaCancel context.CancelFunc // cancels the last object metadata fetch
+	jobCancel  context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
@@ -285,6 +286,7 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 // selecting focus (a value path such as "items[1].sku"; "" for none).
 func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, focus string) {
 	p.s.recordInspected(nil)
+	p.cancelFetches()
 	p.gen++
 	p.rows.ShowTree(fields, row, index, focus)
 	p.showRowHeading()
@@ -588,6 +590,7 @@ func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
 // ShowTable loads table metadata directly on the main thread (smoke checks).
 func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.s.recordInspected(&info)
+	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
 	if info.FullID() != p.current.FullID() {
@@ -615,16 +618,49 @@ func (p *InspectorPane) prefetchView(info app.ObjectInfo) {
 // SetPricing sets the slot-time price and currency shown for inspected jobs.
 func (p *InspectorPane) SetPricing(pr app.Pricing) { p.fmt.Pricing = pr }
 
-// ShowJob displays a job's details (from the job history).
-func (p *InspectorPane) ShowJob(ref bq.JobRef) {
-	if p.jobs == nil {
-		return
+// cancelFetches cancels any in-flight object metadata or job fetch.
+func (p *InspectorPane) cancelFetches() {
+	if p.metaCancel != nil {
+		p.metaCancel()
+		p.metaCancel = nil
 	}
 
+	if p.jobCancel != nil {
+		p.jobCancel()
+		p.jobCancel = nil
+	}
+}
+
+func (p *InspectorPane) metaContext() context.Context {
+	p.cancelFetches()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p.metaCancel = cancel
+
+	return ctx
+}
+
+// Close cancels in-flight metadata, job, and row-tree goroutines and releases
+// retained constraints (window closed).
+func (p *InspectorPane) Close() {
+	p.cancelFetches()
+	p.gen++
+	p.rows.Close()
+
+	if p.copyToActions != objc.Nil {
+		objc.Release(p.copyToActions)
+		p.copyToActions = objc.Nil
+	}
+}
+
+// beginJob prepares the inspector for a job load and returns its generation
+// and placeholder ObjectInfo.
+func (p *InspectorPane) beginJob(ref bq.JobRef) (uint64, app.ObjectInfo) {
 	p.s.recordInspected(nil)
+	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
-	gen := p.gen
+
 	info := app.ObjectInfo{Kind: app.KindPlaceholder, Project: ref.Project, Name: ref.JobID}
 	p.current = info
 
@@ -635,8 +671,17 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 	appkit.SetString(p.status, "Loading…")
 	p.setState(stateLoading)
 
-	f := p.fmt
+	return p.gen, info
+}
 
+// ShowJob displays a job's details (from the job history).
+func (p *InspectorPane) ShowJob(ref bq.JobRef) {
+	if p.jobs == nil {
+		return
+	}
+
+	gen, info := p.beginJob(ref)
+	f := p.fmt
 	jobCtx := p.jobContext()
 
 	go func() {
@@ -656,6 +701,24 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 	}()
 }
 
+// ShowJobDetails displays an already-fetched job (sharing a single GetJob RPC
+// with JobPane when opening a job document).
+func (p *InspectorPane) ShowJobDetails(ref bq.JobRef, job *bigquery.Job, err error) {
+	gen, info := p.beginJob(ref)
+	if err != nil {
+		p.apply(gen, info, nil, err)
+
+		return
+	}
+
+	f := p.fmt
+
+	go func() {
+		v := jobView{job: job, sections: f.JobSections(job)}
+		p.s.main(func() { p.apply(gen, info, v, nil) })
+	}()
+}
+
 // jobView is a job with its detail sections, built off the main thread.
 type jobView struct {
 	job      *bigquery.Job
@@ -665,6 +728,7 @@ type jobView struct {
 // Show displays an explorer object, fetching its metadata off the main thread.
 func (p *InspectorPane) Show(info app.ObjectInfo) {
 	p.s.recordInspected(&info)
+	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
 	gen := p.gen
@@ -699,8 +763,10 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 	appkit.SetString(p.status, "Loading…")
 	p.setState(stateLoading)
 
+	metaCtx := p.metaContext()
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		ctx, cancel := context.WithTimeout(metaCtx, metadataTimeout)
 		defer cancel()
 
 		v, err := p.fetch(ctx, info)
@@ -881,18 +947,16 @@ func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fie
 	p.detailsSrc.set(sections)
 
 	// Columns no field fills are hidden. Reload before unhiding so
-	// NSOutlineView does not query stale handles.
+	// NSOutlineView does not query stale handles. Fitting runs once for the
+	// active segment inside showSegment below.
 	p.schema.Reload(0)
 	p.schema.ExpandAll(p.schemaSrc.groups())
 	p.showSchemaColumns(fields)
-	p.schemaFit.Fit(true)
 	t.mark("schema")
 	p.details.Reload(0)
 	t.mark("details_reload")
 	p.details.Expand(0, true)
 	t.mark("details_expand")
-	p.detailsFit.Fit(true)
-	t.mark("details_fit")
 
 	// Both tabs follow the value received: p.table may still hold the
 	// previous table while a job is shown.

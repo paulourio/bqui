@@ -81,6 +81,7 @@ func (p *InspectorPane) RowFitColumns() int { return p.rows.FitColumns() }
 // replaces a waiting one, and a stale build is dropped.
 func (p *InspectorPane) ShowRowJSON(fields []results.Field, row []any, index int64) {
 	p.s.recordInspected(nil)
+	p.cancelFetches()
 	p.gen++
 	p.rows.ShowJSON(fields, row, index)
 	p.showRowHeading()

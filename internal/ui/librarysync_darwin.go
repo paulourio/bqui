@@ -62,6 +62,12 @@ func (s *Shell) rebuildWorkbooksSoon() {
 
 	s.main(func() {
 		s.workbooksStale = false
+		if s.sideTabs != nil && s.sideTabs.Selected() != SidebarWorkbooks {
+			s.Workbooks.read = false
+
+			return
+		}
+
 		s.Workbooks.rebuild()
 	})
 }

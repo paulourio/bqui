@@ -296,6 +296,8 @@ func (p *ChartPane) Clear() {
 	}
 
 	p.worker.Cancel()
+	p.life.Clear()
+	p.loads++
 	p.clearChart()
 	p.run, p.snap, p.src, p.picks, p.refused = nil, app.RunSnapshot{}, chartSource{}, nil, ""
 	p.failed, p.buildErr = false, ""

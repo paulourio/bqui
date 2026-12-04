@@ -43,9 +43,11 @@ type WorkbooksPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
 
-	s         *Shell
-	filter    string
-	selecting bool // programmatic selection (no switch)
+	s             *Shell
+	filter        string
+	selecting     bool // programmatic selection (no switch)
+	expanding     bool // bulk programmatic expansion (skip per-row OnExpanded posts)
+	selectPending bool // a deferred selectCurrent is already queued
 
 	ids     map[string]uint64 // path → id
 	nodes   map[uint64]wbNode
@@ -83,14 +85,27 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		// parent, say): put it back on the open document. An opened
 		// table group also reopens its rows (tableGroupOpened).
 		OnExpanded: func(id uint64) {
-			p.s.main(func() {
-				p.tableGroupOpened(id)
-				p.selectCurrent()
-			})
+			if p.expanding {
+				return
+			}
+
+			if _, ok := tableRole(id); ok {
+				p.s.main(func() {
+					p.tableGroupOpened(id)
+					p.selectCurrent()
+				})
+
+				return
+			}
+
+			p.scheduleSelectCurrent()
 		},
 		OnCollapse: func(id uint64) {
 			p.setCollapsed(id, true)
-			p.s.main(p.selectCurrent)
+
+			if !p.tables.reloading {
+				p.scheduleSelectCurrent()
+			}
 		},
 		// The user may select a workbook (F2, New Query target) while
 		// the tree has focus; afterwards the open query is selected.
@@ -199,9 +214,19 @@ func (p *WorkbooksPane) show() {
 	p.roots, p.kids, p.notes, p.nodes = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}
 	p.loadErr = p.addListing(p.listing)
 
+	if p.filter == "" {
+		for path, id := range p.ids {
+			if _, ok := p.nodes[id]; !ok {
+				delete(p.ids, path)
+			}
+		}
+	}
+
 	p.rebuildTables()
 	p.reloadOutline(0)
 
+	prevExpanding := p.expanding
+	p.expanding = true
 	for _, id := range p.roots {
 		if n, ok := p.nodes[id]; !ok || n.workbook == nil || !slices.Contains(p.collapsed, n.workbook.Name) {
 			p.Outline.Expand(id, false)
@@ -211,6 +236,7 @@ func (p *WorkbooksPane) show() {
 	for role := range tableGroupIDs {
 		p.expandTableGroup(role)
 	}
+	p.expanding = prevExpanding
 
 	if kept != 0 && p.Outline.Selected() != kept {
 		p.selecting = true
@@ -389,6 +415,19 @@ func (p *WorkbooksPane) Notes(workbook string) []string {
 
 func (p *WorkbooksPane) matches(text string) bool {
 	return p.filter == "" || strings.Contains(strings.ToLower(text), p.filter)
+}
+
+func (p *WorkbooksPane) scheduleSelectCurrent() {
+	if p.selectPending {
+		return
+	}
+
+	p.selectPending = true
+
+	p.s.main(func() {
+		p.selectPending = false
+		p.selectCurrent()
+	})
 }
 
 // selectCurrent selects the open document's row, with the tree's native
@@ -835,9 +874,75 @@ func (s *Shell) DuplicateQuery(q store.Query) {
 	s.afterLibraryChange(nil)
 }
 
+// queryDocKeys resolves each query path to its stable document key (file ID)
+// before the file is moved to the Trash, checking open windows first to avoid
+// unnecessary disk reads.
+func (s *Shell) queryDocKeys(paths ...string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+
+	openIDs := make(map[string]string, len(s.windows))
+	for _, w := range s.windows {
+		if f := w.Workspace.Tab().File; f != "" {
+			if id := w.Workspace.FileID(); id != "" {
+				openIDs[f] = id
+			}
+		}
+	}
+
+	keys := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			keys = append(keys, id)
+		}
+	}
+
+	for _, path := range paths {
+		if id, ok := openIDs[path]; ok {
+			add(id)
+
+			continue
+		}
+
+		if meta, _, err := store.ReadQuery(path); err == nil && meta.ID != "" {
+			add(meta.ID)
+		}
+	}
+
+	return keys
+}
+
+// forgetTrashedQueries cancels and forgets parked/active runs and active
+// Compose sessions for trashed queries across every window sharing s's library.
+func (s *Shell) forgetTrashedQueries(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+
+	lib := s.Workspace.Library()
+	for _, w := range s.windows {
+		if w != s && (lib == nil || w.Workspace.Library() != lib) {
+			continue
+		}
+
+		w.forgetQueryPanes(keys...)
+		w.closeComposeDocs(keys...)
+	}
+}
+
 // TrashQuery moves a query to the Trash; the open query is replaced by
 // another one in its workbook (or a new one).
 func (s *Shell) TrashQuery(q store.Query) {
+	keys := s.queryDocKeys(q.Path)
+
 	err := s.Workspace.Sidecars().Remove(q.Path, func() error {
 		for _, f := range store.TrashQueryFiles(q.Path) { // the query first
 			if err := appkit.Trash(f); err != nil {
@@ -852,6 +957,8 @@ func (s *Shell) TrashQuery(q store.Query) {
 
 		return
 	}
+
+	s.forgetTrashedQueries(keys)
 
 	if s.Workspace.Tab().File == q.Path {
 		s.openAfterRemoval(q.Workbook)
@@ -887,11 +994,31 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 		return
 	}
 
+	paths := make([]string, 0, len(qs)+len(s.windows))
+	for _, q := range qs {
+		paths = append(paths, q.Path)
+	}
+
+	lib := s.Workspace.Library()
+	for _, win := range s.windows {
+		if win != s && (lib == nil || win.Workspace.Library() != lib) {
+			continue
+		}
+
+		if q, ok := win.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
+			paths = append(paths, q.Path)
+		}
+	}
+
+	keys := s.queryDocKeys(paths...)
+
 	if err := s.Workspace.Sidecars().Remove(w.Path, func() error { return appkit.Trash(w.Path) }); err != nil {
 		s.fail("", err)
 
 		return
 	}
+
+	s.forgetTrashedQueries(keys)
 
 	if q, ok := s.Workspace.CurrentQuery(); ok && q.Workbook == w.Name || s.Workspace.Tab().File == "" {
 		s.openAfterRemoval("")
@@ -969,32 +1096,64 @@ func renameError(err error) string {
 	return err.Error()
 }
 
-// queryMenu is the context menu of a library query.
-func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
-	lib := p.s.Workspace.Library()
-
+func (p *WorkbooksPane) moveMenuItems(q store.Query) []appkit.MenuItem {
 	var moves []appkit.MenuItem
 
-	if wbs, _, err := lib.Workbooks(); err == nil {
-		for _, w := range wbs {
-			if w.Name != q.Workbook {
-				to := w.Name
+	if p.read {
+		for _, wl := range p.listing.workbooks {
+			if wl.workbook.Name != q.Workbook {
+				to := wl.workbook.Name
 				moves = append(moves, appkit.MenuItem{Title: to, Run: func() { p.s.MoveQuery(q, to, q.Name) }})
+			}
+		}
+
+		return moves
+	}
+
+	if lib := p.s.Workspace.Library(); lib != nil {
+		if wbs, _, err := lib.Workbooks(); err == nil {
+			for _, w := range wbs {
+				if w.Name != q.Workbook {
+					to := w.Name
+					moves = append(moves, appkit.MenuItem{Title: to, Run: func() { p.s.MoveQuery(q, to, q.Name) }})
+				}
 			}
 		}
 	}
 
+	return moves
+}
+
+func (p *WorkbooksPane) runQueryFromMenu(q store.Query) {
+	if p.s.runBlocked() {
+		return
+	}
+
+	if p.s.Workspace.Tab().File == q.Path {
+		p.s.RunFileSQL(p.s.Workspace.Tab().SQL, q.Path)
+
+		return
+	}
+
+	path := q.Path
+	go func() {
+		if _, body, err := store.ReadQuery(path); err == nil {
+			p.s.main(func() {
+				if !p.s.runBlocked() {
+					p.s.RunFileSQL(body, path)
+				}
+			})
+		}
+	}()
+}
+
+// queryMenu is the context menu of a library query.
+func (p *WorkbooksPane) queryMenu(q store.Query) []appkit.MenuItem {
+	moves := p.moveMenuItems(q)
+
 	items := []appkit.MenuItem{
 		{Title: "Open", Symbol: "doc.text", Run: func() { p.s.OpenLibraryQuery(q.Path) }},
-		{Title: "Run", Symbol: "play.fill", Run: func() {
-			if p.s.runBlocked() {
-				return
-			}
-
-			if _, body, err := store.ReadQuery(q.Path); err == nil {
-				p.s.RunFileSQL(body, q.Path)
-			}
-		}},
+		{Title: "Run", Symbol: "play.fill", Run: func() { p.runQueryFromMenu(q) }},
 		{},
 		{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameQuery(q) }},
 		{Title: "Duplicate", Symbol: "plus.square.on.square", Run: func() { p.s.DuplicateQuery(q) }},

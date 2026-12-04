@@ -28,9 +28,41 @@ import (
 
 const (
 	editorScheme     = "bqui"
-	editorURL        = "bqui://editor/index.html"
+	editorURLPrefix  = "bqui://editor/"
+	editorURL        = editorURLPrefix + "index.html"
 	statementTimeout = 5 * time.Second
 	maxConsoleLines  = 200
+)
+
+// allowEditorNavigation restricts privileged editor and settings WKWebViews to
+// bundled bqui://editor/ assets, routing clicked external https:// links to
+// the system browser and refusing everything else.
+func allowEditorNavigation(n webkit.Navigation) bool {
+	if !n.Download && strings.HasPrefix(n.URL, editorURLPrefix) {
+		return true
+	}
+
+	if n.LinkActivated && !n.Download && strings.HasPrefix(n.URL, "https://") {
+		appkit.OpenURL(n.URL)
+	}
+
+	return false
+}
+
+var (
+	editorFocusObservers sync.Map // observer objc.ID -> *EditorPane
+	editorFocusObsClass  = objc.LazyClass("BQUIEditorFocusObserver", "NSObject", nil, func() []objc.Method {
+		return []objc.Method{{
+			Sel: "observeValueForKeyPath:ofObject:change:context:",
+			Fn: func(self objc.ID, _ objc.SEL, _, obj, _ objc.ID, _ uintptr) {
+				if v, ok := editorFocusObservers.Load(self); ok {
+					if p, ok := v.(*EditorPane); ok {
+						p.onFirstResponderChanged(obj)
+					}
+				}
+			},
+		}}
+	})
 )
 
 // Change is an editor report after edits or cursor moves.
@@ -188,6 +220,11 @@ type EditorPane struct {
 
 	lastGoTo [2]int // the last GoTo's line and column (main thread; smoke checks)
 
+	focusWin    objc.ID
+	focusObs    objc.ID
+	focusActive bool
+	closed      bool
+
 	mu            sync.Mutex
 	uri           string
 	changes       int
@@ -221,6 +258,8 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		MessageName: "bqui",
 		OnMessage:   func(body string) { p.Bridge.Receive(body) },
 		Inspectable: opts.Inspectable,
+		Ephemeral:   true,
+		Navigate:    allowEditorNavigation,
 	})
 	if err != nil {
 		return nil, err
@@ -265,6 +304,8 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		Logger: opts.Logger,
 	})
 	if err != nil {
+		web.Close()
+
 		return nil, err
 	}
 
@@ -568,6 +609,10 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 		settings["cost_currency_symbol"] = o.CostCurrencySymbol
 	}
 
+	if o.GcloudPath != "" {
+		settings["gcloud_path"] = o.GcloudPath
+	}
+
 	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})
 }
 
@@ -608,34 +653,73 @@ func (p *EditorPane) FixAll() {
 
 // Focus moves keyboard focus into Monaco.
 func (p *EditorPane) Focus() {
+	p.focusActive = true
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("focus", nil)
 }
 
-// onWantFocus answers the page's request to focus Monaco for the app
-// (takeFocus in bqui-editor.js): focusNow, only while the web view is
-// still the first responder of the key window. The page cannot tell by
-// itself: WebKit tells it late that the web view lost the first
-// responder, so a view focused right after Focus could read as unfocused
-// to AppKit and focused to the page, and Monaco's DOM focus would take
-// the first responder back from it. Main thread (the page's messages).
-func (p *EditorPane) onWantFocus(params json.RawMessage) {
-	var r struct {
-		Seq int `json:"seq"`
-	}
-
-	if json.Unmarshal(params, &r) != nil || !p.HasFirstResponder() {
+// CancelFocus revokes any pending wantFocus/focusNow request in the page so
+// Monaco cannot steal native first responder after focus has moved elsewhere.
+func (p *EditorPane) CancelFocus() {
+	if p.closed {
 		return
 	}
 
-	_ = p.Bridge.SendApp("focusNow", map[string]int{"seq": r.Seq})
+	if p.Web != nil {
+		p.Web.Eval("window.bqui&&window.bqui.cancelFocus&&window.bqui.cancelFocus()")
+	}
+
+	if p.Bridge != nil {
+		_ = p.Bridge.SendApp("cancelFocus", nil)
+	}
 }
 
-// HasFirstResponder reports whether the web view, or a view inside it, is
-// the first responder of the key window. Main thread.
-func (p *EditorPane) HasFirstResponder() bool {
-	win := objc.Msg(p.Web.View, "window")
-	if win == objc.Nil || !objc.Send[bool](win, "isKeyWindow") {
+// WatchFocus observes win's firstResponder so moving native focus away from
+// p.Web.View immediately cancels any in-flight Monaco focus handshake.
+func (p *EditorPane) WatchFocus(win objc.ID) {
+	if win == objc.Nil || p.focusWin == win {
+		return
+	}
+
+	p.unwatchFocus()
+
+	obs := objc.Msg(objc.Msg(editorFocusObsClass(), "alloc"), "init")
+	editorFocusObservers.Store(obs, p)
+	objc.Msg(win, "addObserver:forKeyPath:options:context:", obs, objc.String("firstResponder"), uint64(0), objc.Word(0))
+	p.focusWin, p.focusObs = win, obs
+	p.focusActive = p.hasViewFirstResponder(win)
+}
+
+func (p *EditorPane) unwatchFocus() {
+	if p.focusWin == objc.Nil || p.focusObs == objc.Nil {
+		return
+	}
+
+	objc.Msg(p.focusWin, "removeObserver:forKeyPath:", p.focusObs, objc.String("firstResponder"))
+	editorFocusObservers.Delete(p.focusObs)
+	objc.Release(p.focusObs)
+	p.focusWin, p.focusObs = objc.Nil, objc.Nil
+}
+
+func (p *EditorPane) onFirstResponderChanged(win objc.ID) {
+	if p.closed || win == objc.Nil || p.Web == nil || p.Web.View == objc.Nil {
+		return
+	}
+
+	if p.hasViewFirstResponder(win) {
+		p.focusActive = true
+
+		return
+	}
+
+	if p.focusActive {
+		p.focusActive = false
+		p.CancelFocus()
+	}
+}
+
+func (p *EditorPane) hasViewFirstResponder(win objc.ID) bool {
+	if win == objc.Nil || p.Web == nil || p.Web.View == objc.Nil {
 		return false
 	}
 
@@ -645,10 +729,51 @@ func (p *EditorPane) HasFirstResponder() bool {
 		objc.Send[bool](fr, "isDescendantOf:", p.Web.View)
 }
 
+// onWantFocus answers the page's request to focus Monaco for the app
+// (takeFocus in bqui-editor.js): focusNow, only while the web view is
+// still the first responder of the key window (or when no window is key).
+// Main thread (the page's messages).
+func (p *EditorPane) onWantFocus(params json.RawMessage) {
+	var r struct {
+		Seq int `json:"seq"`
+	}
+
+	if json.Unmarshal(params, &r) != nil {
+		return
+	}
+
+	if !p.HasFirstResponder() {
+		p.focusActive = false
+		p.CancelFocus()
+
+		return
+	}
+
+	p.focusActive = true
+	_ = p.Bridge.SendApp("focusNow", map[string]int{"seq": r.Seq})
+}
+
+// HasFirstResponder reports whether the web view, or a view inside it, is
+// the first responder of its window (when that window is key, or when no
+// window is key). Main thread.
+func (p *EditorPane) HasFirstResponder() bool {
+	win := objc.Msg(p.Web.View, "window")
+	if win == objc.Nil {
+		return false
+	}
+
+	if kw := objc.Msg(appkit.SharedApplication(), "keyWindow"); kw != objc.Nil && kw != win {
+		return false
+	}
+
+	return p.hasViewFirstResponder(win)
+}
+
 // GoTo moves the cursor to a 1-based line and column, scrolls it into view
 // and focuses the editor.
 func (p *EditorPane) GoTo(line, column int) {
 	p.lastGoTo = [2]int{line, column}
+	p.focusActive = true
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("reveal", map[string]int{"line": line, "column": column})
 }
@@ -801,6 +926,9 @@ func (p *EditorPane) GutterErrors() int {
 // page (webkit.WebView.Close), so the view and its WebKit process go even
 // while views around it live on, and nothing evaluates in it (main thread).
 func (p *EditorPane) Close() error {
+	p.closed = true
+	p.unwatchFocus()
+
 	err := p.Bridge.Close()
 
 	if p.Web.View != objc.Nil {

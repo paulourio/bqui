@@ -17,14 +17,14 @@ type composeSegment struct {
 // newComposeSegment builds the pull-down and puts it right before the
 // billing project pull-down.
 func (s *Shell) newComposeSegment() {
-	p := objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true)
+	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", appkit.MakeRect(0, 0, 0, 0), true), "autorelease")
 	objc.Msg(p, "setBordered:", false)
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
 	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
 	objc.Msg(p, "setToolTip:", objc.String("Compose agent and model. Choose another model or agent here."))
 	appkit.SetAccessibilityLabel(p, "Compose agent and model")
-	objc.Msg(p, "setTarget:", objc.NewTarget(func(objc.ID) { s.onComposeMenu() }))
+	objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { s.onComposeMenu() }))
 	objc.Msg(p, "setAction:", objc.Sel(objc.ActionSelector))
 
 	s.composeBar = &composeSegment{popup: p}
@@ -35,7 +35,7 @@ func (s *Shell) newComposeSegment() {
 // refreshComposeSegment rebuilds the pull-down from what Compose knows
 // now; it reads only cached state.
 func (s *Shell) refreshComposeSegment() {
-	if s.composeBar == nil || s.compose == nil {
+	if s.closed || s.composeBar == nil || s.compose == nil {
 		return
 	}
 

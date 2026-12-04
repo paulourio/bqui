@@ -24,13 +24,14 @@ type JobPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
 
-	be   app.JobsBackend
-	fmt  app.Formatter
-	src  *detailsSource
-	fit  *columnFit
-	note objc.ID
-	gen  int
-	post func(func()) // the window's main-thread dispatch (Shell.main)
+	be     app.JobsBackend
+	fmt    app.Formatter
+	src    *detailsSource
+	fit    *columnFit
+	note   objc.ID
+	gen    int
+	cancel context.CancelFunc // cancels the last GetJob fetch
+	post   func(func())       // the window's main-thread dispatch (Shell.main)
 	// shell is the window, for the SQL row's menu (nil: built alone).
 	shell *Shell
 }
@@ -65,9 +66,11 @@ func (p *JobPane) SetPricing(pr app.Pricing) { p.fmt.Pricing = pr }
 // ShowJob loads and displays a job (main thread).
 func (p *JobPane) ShowJob(ref bq.JobRef) {
 	gen, f := p.loading(), p.fmt
+	fetchCtx, fetchCancel := context.WithCancel(context.Background())
+	p.cancel = fetchCancel
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		ctx, cancel := context.WithTimeout(fetchCtx, metadataTimeout)
 		defer cancel()
 
 		job, err := p.be.GetJob(ctx, ref)
@@ -83,7 +86,34 @@ func (p *JobPane) ShowJobDetails(job *bigquery.Job) {
 	go p.format(f, gen, job, nil)
 }
 
+// ShowJobResult displays an already-fetched job or error (sharing a single
+// GetJob RPC with InspectorPane).
+func (p *JobPane) ShowJobResult(job *bigquery.Job, err error) {
+	gen, f := p.loading(), p.fmt
+	if err != nil {
+		p.apply(gen, nil, err)
+
+		return
+	}
+
+	go p.format(f, gen, job, nil)
+}
+
+func (p *JobPane) cancelFetch() {
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+}
+
+// Close cancels any in-flight GetJob fetch when the owning window closes.
+func (p *JobPane) Close() {
+	p.cancelFetch()
+	p.gen++
+}
+
 func (p *JobPane) loading() int {
+	p.cancelFetch()
 	p.gen++
 
 	appkit.SetString(p.note, "Loading job information…")
@@ -123,6 +153,7 @@ func (p *JobPane) menu(item uint64) []appkit.MenuItem {
 
 // Clear shows the placeholder (runs without a job, e.g. previews).
 func (p *JobPane) Clear(msg string) {
+	p.cancelFetch()
 	p.gen++
 	appkit.SetString(p.note, msg)
 	appkit.SetHidden(p.note, false)

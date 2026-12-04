@@ -118,7 +118,7 @@ func (f *columnFit) Fit(invalidate bool) {
 
 	f.lastW = avail
 
-	want := f.o.ContentWidths()
+	want := f.o.ContentWidths(f.skipContentColumns()...)
 	ids, needs := f.needs(want)
 
 	spacing := objc.Send[appkit.Size](f.o.View, "intercellSpacing").Width
@@ -139,6 +139,34 @@ func (f *columnFit) Fit(invalidate bool) {
 	case invalidate:
 		f.o.InvalidateRowHeights()
 	}
+}
+
+// skipContentColumns returns the active non-overflow Fill column (if any) so
+// ContentWidths skips measuring every row of a column whose width is derived
+// solely from the remaining budget.
+func (f *columnFit) skipContentColumns() []string {
+	if f.opts.Overflow {
+		return nil
+	}
+
+	for _, id := range f.opts.Fill {
+		col := objc.Msg(f.o.View, "tableColumnWithIdentifier:", objc.String(id))
+		if col == objc.Nil || objc.Send[bool](col, "isHidden") {
+			continue
+		}
+
+		if _, hand := f.o.UserWidth(id); hand {
+			continue
+		}
+
+		if slices.Contains(f.opts.Keep, id) {
+			return nil
+		}
+
+		return []string{id}
+	}
+
+	return nil
 }
 
 // needs turns content widths into FitColumns needs, in display order.

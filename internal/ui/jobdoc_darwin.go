@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -10,7 +11,8 @@ import (
 )
 
 // OpenJobDoc shows a job's SQL read-only in the editor, with its details in
-// the inspector and Job information tab (History's Open SQL).
+// the inspector and Job information tab (History's Open SQL). A single GetJob
+// RPC populates both panes and cancels any prior OpenJobDoc fetch.
 func (s *Shell) OpenJobDoc(r app.JobRow) {
 	if strings.TrimSpace(r.SQL) == "" {
 		s.status("Job " + r.Ref.JobID + " has no SQL (" + strings.ToLower(r.Type) + " job).")
@@ -26,8 +28,43 @@ func (s *Shell) OpenJobDoc(r app.JobRow) {
 
 	s.showDocument()
 	s.updateTitle()
-	s.Inspector.ShowJob(r.Ref)
-	s.Job.ShowJob(r.Ref)
+
+	if s.jobDocCancel != nil {
+		s.jobDocCancel()
+		s.jobDocCancel = nil
+	}
+
+	if s.opts.Jobs != nil {
+		inspGen, info := s.Inspector.beginJob(r.Ref)
+		jobGen := s.Job.loading()
+		f := s.Inspector.fmt
+
+		fetchCtx, fetchCancel := context.WithCancel(context.Background())
+		s.jobDocCancel = fetchCancel
+
+		go func() {
+			ctx, cancel := context.WithTimeout(fetchCtx, metadataTimeout)
+			defer cancel()
+
+			job, err := s.opts.Jobs.GetJob(ctx, r.Ref)
+
+			var (
+				sections []app.Section
+				v        jobView
+			)
+
+			if err == nil {
+				sections = f.JobSections(job)
+				v = jobView{job: job, sections: sections}
+			}
+
+			s.main(func() {
+				s.Inspector.apply(inspGen, info, v, err)
+				s.Job.apply(jobGen, sections, err)
+			})
+		}()
+	}
+
 	s.Runs.Reload()
 	s.status("Job " + r.Ref.JobID + " (read-only). File ▸ Save Job SQL to Workbook to edit it.")
 }

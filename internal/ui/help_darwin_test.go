@@ -30,7 +30,8 @@ func TestHelpWindow(t *testing.T) {
 			}
 		}
 
-		s.keys.commands["bqui.helpKeyboardShortcuts"].Run()
+		it, _ := s.commandItem("bqui.helpKeyboardShortcuts")
+		it.Run()
 	})
 
 	served := func(file string) func() bool {
