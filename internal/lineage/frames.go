@@ -26,7 +26,7 @@ type undo struct {
 // ordered as emitted, which is the order they run in one iteration (an
 // UNTIL condition after the body, a WHILE condition before it).
 type loopCtx struct {
-	writes map[string]int // name → the last unit writing it
+	writes map[string]int // name → the first unit writing it
 	reads  []loopRead
 }
 
@@ -193,11 +193,12 @@ func (l *linker) cutFrame(fr openFrame, c Cut, edges bool) {
 }
 
 // closeLoop marks each box that read, in this loop, a name the loop
-// writes in that unit or a later one: it reads the previous iteration's
-// version (↻).
+// writes, when no write of it comes before the read in the loop body
+// (the read's own unit counts as after): the read sees the previous
+// iteration's version (↻).
 func (l *linker) closeLoop(lc *loopCtx) {
 	for _, r := range lc.reads {
-		if w, ok := lc.writes[r.name]; !ok || w < r.order {
+		if first, ok := lc.writes[r.name]; !ok || first < r.order {
 			continue
 		}
 
@@ -232,7 +233,9 @@ func (l *linker) recordLoop(box int32, u *unit) {
 		}
 
 		if u.target.name != "" {
-			lc.writes[u.target.name] = l.emitted
+			if _, ok := lc.writes[u.target.name]; !ok {
+				lc.writes[u.target.name] = l.emitted
+			}
 		}
 	}
 }
