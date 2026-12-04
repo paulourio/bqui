@@ -104,26 +104,39 @@ func TestSettingModel(t *testing.T) {
 	}
 }
 
-// TestProfileModel resolves a profile's model and effort, and keeps a
-// model the agent does not list as it is, for the session's warning.
+// TestProfileModel covers Antigravity's built-in default: Claude Haiku
+// 5.5 High where the account lists it, else Gemini 4 Hydrogen Low with
+// no warning; a model the settings name has no fallback.
 func TestProfileModel(t *testing.T) {
-	set := DefaultSettings()
-	set.Agents = map[string]AgentSettings{"agy": {Model: "claude-opus-5-5", Effort: "medium"}}
-
-	if got := profileModel(agyModels, profile(set, "agy")); got != "claude-opus-5-5-medium" {
-		t.Errorf("configured: %q", got)
+	agy := profile(DefaultSettings(), "agy")
+	if agy.Model != "claude-haiku-5-5" || agy.Effort != "high" {
+		t.Fatalf("agy default %+v", agy)
 	}
 
+	if got := profileModel(agyModels, agy); got != "claude-haiku-5-5-high" {
+		t.Errorf("with Haiku 5.5: %q", got)
+	}
+
+	noHaiku := agyModels[:len(agyModels)-2]
+	if got := profileModel(noHaiku, agy); got != "gemini-4-hydrogen-low" {
+		t.Errorf("without Haiku 5.5: %q", got)
+	}
+
+	if got := profileModel(nil, agy); got != "claude-haiku-5-5" {
+		t.Errorf("no list: %q", got)
+	}
+
+	set := DefaultSettings()
 	set.Agents = map[string]AgentSettings{"agy": {Model: "claude-sonnet-5-5"}}
 
-	if got := profileModel(agyModels, profile(set, "agy")); got != "claude-sonnet-5-5" {
+	if got := profileModel(noHaiku, profile(set, "agy")); got != "claude-sonnet-5-5" {
 		t.Errorf("configured, unlisted: %q", got)
 	}
 
-	// The built-in model is a full ID, so an effort alone changes nothing.
-	set.Agents = map[string]AgentSettings{"agy": {Effort: "high"}}
+	// An effort alone applies to the built-in model.
+	set.Agents = map[string]AgentSettings{"agy": {Effort: "low"}}
 
-	if got := profileModel(agyModels, profile(set, "agy")); got != "gemini-4-hydrogen-low" {
+	if got := profileModel(agyModels, profile(set, "agy")); got != "claude-haiku-5-5-low" {
 		t.Errorf("effort only: %q", got)
 	}
 }

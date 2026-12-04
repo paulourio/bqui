@@ -209,13 +209,13 @@ func TestCandidates(t *testing.T) {
 	s.Agents = map[string]AgentSettings{"agy": {Model: "gemini-3.8-pro"}}
 
 	got := Candidates(s)
-	if len(got) != 1 || got[0].Kind != KindAntigravity || got[0].Model != "gemini-3.8-pro" ||
+	if len(got) != 1 || got[0].Kind != KindAntigravity || got[0].Model != "gemini-3.8-pro" || got[0].Fallback != "" ||
 		!slices.Equal(got[0].Command, []string{"agy", "acp"}) {
 		t.Errorf("agy override: %+v", got)
 	}
 
 	// The override does not leak into the built-in table.
-	if builtin("agy").Model != "gemini-4-hydrogen-low" {
+	if b := builtin("agy"); b.Model != "claude-haiku-5-5" || b.Fallback != "gemini-4-hydrogen-low" {
 		t.Error("builtin changed")
 	}
 

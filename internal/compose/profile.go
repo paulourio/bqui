@@ -30,6 +30,10 @@ type Profile struct {
 	Model string
 	// Effort is Model's effort level (AgentSettings.Effort).
 	Effort string
+	// Fallback is the model selected, without a warning, when the agent
+	// does not list Model: a built-in default some accounts lack. It is
+	// "" once the settings name a model.
+	Fallback string
 	// Provider is who receives the query, for the privacy notice.
 	Provider string
 	// Login is the command that logs the CLI in, shown when it is not.
@@ -46,7 +50,8 @@ var builtins = []Profile{
 	},
 	{
 		Key: "agy", Name: "Antigravity", Kind: KindAntigravity, Command: []string{"agy", "acp"},
-		Model: "gemini-4-hydrogen-low", Provider: "Google", Login: "agy",
+		Model: "claude-haiku-5-5", Effort: "high", Fallback: "gemini-4-hydrogen-low",
+		Provider: "Google", Login: "agy",
 	},
 }
 
@@ -97,7 +102,7 @@ func profile(s Settings, key string) Profile {
 		}
 
 		if a.Model != "" {
-			p.Model, p.Effort = a.Model, a.Effort
+			p.Model, p.Effort, p.Fallback = a.Model, a.Effort, ""
 		} else if a.Effort != "" {
 			p.Effort = a.Effort
 		}

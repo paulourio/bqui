@@ -163,10 +163,14 @@ func SettingModel(models []acp.Model, id string) (model, effort string) {
 }
 
 // profileModel is the model ID a session selects for p: its model and
-// effort, else p.Model as it is, which the session then reports
-// unavailable.
+// effort, else its fallback, else p.Model as it is, which the session
+// then reports unavailable.
 func profileModel(models []acp.Model, p Profile) string {
 	if id, ok := ResolveModel(models, p.Model, p.Effort); ok {
+		return id
+	}
+
+	if id, ok := ResolveModel(models, p.Fallback, ""); ok {
 		return id
 	}
 
