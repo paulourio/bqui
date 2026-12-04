@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -186,4 +187,48 @@ func tokenProviderWithPath(base catalog.TokenProvider, getPath func() string) ca
 
 		return "", err
 	}
+}
+
+// pathRefreshGate coordinates async login-shell PATH completion with AppKit's
+// DidFinishLaunching and WillTerminate hooks so RefreshChildPath runs only
+// after launch completes and never once termination begins.
+type pathRefreshGate struct {
+	mu          sync.Mutex
+	launched    bool
+	terminating bool
+	dispatch    func(func())
+	refresh     func()
+}
+
+func (g *pathRefreshGate) onPathUpdated() {
+	g.mu.Lock()
+	shouldRun := g.launched && !g.terminating && g.dispatch != nil && g.refresh != nil
+	dispatch, refresh := g.dispatch, g.refresh
+	g.mu.Unlock()
+
+	if shouldRun {
+		dispatch(func() {
+			g.mu.Lock()
+			ok := !g.terminating
+			g.mu.Unlock()
+
+			if ok {
+				refresh()
+			}
+		})
+	}
+}
+
+func (g *pathRefreshGate) markLaunched(dispatch func(func()), refresh func()) {
+	g.mu.Lock()
+	g.launched = true
+	g.dispatch = dispatch
+	g.refresh = refresh
+	g.mu.Unlock()
+}
+
+func (g *pathRefreshGate) markTerminating() {
+	g.mu.Lock()
+	g.terminating = true
+	g.mu.Unlock()
 }

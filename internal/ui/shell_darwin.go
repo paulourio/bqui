@@ -705,6 +705,9 @@ func (s *Shell) applyUserSettings() {
 
 	warnings = append(warnings, usageWarnings...)
 	warnings = append(warnings, s.applyComposeSettings(cfg.UI)...)
+	if lspo := s.lspOptions(); s.Editor != nil && s.Editor.Configured().GcloudPath != lspo.GcloudPath {
+		s.Editor.ConfigureLSP(lspo)
+	}
 	warnings = append(warnings, s.fonts.warnings...)
 	s.probeAutocomplete()
 

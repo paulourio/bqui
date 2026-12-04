@@ -158,3 +158,73 @@ func composeFinderWithPath(getPath func() string) *compose.Finder {
 		},
 	}
 }
+
+// appendChildPathDirs appends deduplicated absolute directories from childPath
+// after base so ACP child processes inherit login-shell PATH entries without
+// mutating process-wide C environ.
+func appendChildPathDirs(base []string, childPath string) []string {
+	if childPath == "" {
+		return base
+	}
+
+	seen := make(map[string]struct{}, len(base))
+	out := make([]string, 0, len(base))
+
+	for _, d := range base {
+		if d == "" {
+			continue
+		}
+
+		if _, ok := seen[d]; ok {
+			continue
+		}
+
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+
+	for _, d := range filepath.SplitList(childPath) {
+		if d == "" || !filepath.IsAbs(d) {
+			continue
+		}
+
+		if _, ok := seen[d]; ok {
+			continue
+		}
+
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+
+	return out
+}
+
+// RefreshChildPath propagates an updated login-shell PATH (resolved off-main
+// after startup) to embedded bqls instances, Compose agent settings across
+// open windows, billing-project discovery when unset, and health checks.
+// Must be called on the main thread.
+func (a *App) RefreshChildPath() {
+	if a == nil {
+		return
+	}
+
+	lspo := a.lspOptions()
+	for _, s := range a.windows {
+		if s.Editor != nil && s.Editor.Configured().GcloudPath != lspo.GcloudPath {
+			s.Editor.ConfigureLSP(lspo)
+		}
+
+		if s.opts.Config != nil {
+			path := s.Workspace.DocPath()
+			if cfg, err := s.opts.Config.ConfigFor(path, path == ""); err == nil {
+				_ = s.applyComposeSettings(cfg.UI)
+			}
+		}
+	}
+
+	if m := a.Main(); m != nil && a.BillingProject() == "" {
+		m.ResolveBillingProject()
+	}
+
+	a.refreshAllHealth()
+}

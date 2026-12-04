@@ -609,6 +609,10 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 		settings["cost_currency_symbol"] = o.CostCurrencySymbol
 	}
 
+	if o.GcloudPath != "" {
+		settings["gcloud_path"] = o.GcloudPath
+	}
+
 	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})
 }
 

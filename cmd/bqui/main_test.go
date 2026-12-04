@@ -143,8 +143,6 @@ func TestRunBoundedCmdWaitDelayOnInheritedStdout(t *testing.T) {
 }
 
 func TestTokenProviderWithPathInjectsCmdEnv(t *testing.T) {
-	t.Parallel()
-
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX sh required")
 	}
@@ -230,5 +228,54 @@ func TestSpillDirSmokeIsolationAndBound(t *testing.T) {
 
 	if len(entries) != 1 || entries[0].Name() != "fresh.spill" {
 		t.Fatalf("remaining entries = %d, want only fresh.spill", len(entries))
+	}
+}
+
+func TestPathRefreshGateLifecycle(t *testing.T) {
+	t.Parallel()
+
+	// Before launch: update must not dispatch.
+	var g pathRefreshGate
+	dispatched := 0
+	refreshed := 0
+	g.onPathUpdated()
+	if dispatched != 0 || refreshed != 0 {
+		t.Fatalf("unexpected callbacks before launch: dispatched=%d refreshed=%d", dispatched, refreshed)
+	}
+
+	// After launch, before terminate: update dispatches and runs refresh.
+	g.markLaunched(func(fn func()) {
+		dispatched++
+		fn()
+	}, func() {
+		refreshed++
+	})
+	g.onPathUpdated()
+	if dispatched != 1 || refreshed != 1 {
+		t.Fatalf("after launch: dispatched=%d refreshed=%d, want 1, 1", dispatched, refreshed)
+	}
+
+	// Queued before terminate, executed after terminate: refresh is skipped.
+	var queued func()
+	g.markLaunched(func(fn func()) {
+		dispatched++
+		queued = fn
+	}, func() {
+		refreshed++
+	})
+	g.onPathUpdated()
+	g.markTerminating()
+	if queued == nil {
+		t.Fatal("expected queued dispatch closure")
+	}
+	queued()
+	if refreshed != 1 {
+		t.Fatalf("refresh ran after markTerminating: refreshed=%d, want 1", refreshed)
+	}
+
+	// Update after terminate: does not dispatch at all.
+	g.onPathUpdated()
+	if dispatched != 2 || refreshed != 1 {
+		t.Fatalf("after terminate: dispatched=%d refreshed=%d, want 2, 1", dispatched, refreshed)
 	}
 }

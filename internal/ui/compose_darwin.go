@@ -248,6 +248,9 @@ func (s *Shell) closeCompose() {
 // with the other [ui] settings. It returns the configuration warnings.
 func (s *Shell) applyComposeSettings(ui map[string]any) []string {
 	set, warnings := compose.ParseSettings(ui)
+	if s.opts.ChildPath != nil {
+		set.Path = appendChildPathDirs(set.Path, s.opts.ChildPath())
+	}
 
 	rules, err := compose.LoadRules(set.Rules)
 	if err != nil {

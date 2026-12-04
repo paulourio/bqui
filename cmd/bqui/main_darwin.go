@@ -126,8 +126,10 @@ func main() {
 		slog.Default().Debug("launch", "step", name, "t", time.Since(launched).Round(time.Millisecond))
 	}
 
+	var pathGate pathRefreshGate
+
 	if !*fake {
-		startLoginShellPath(&guiPath)
+		startLoginShellPath(&guiPath, pathGate.onPathUpdated)
 	}
 
 	settings, settingsPath := loadSettings(*fake, *smokeDir != "")
@@ -214,6 +216,7 @@ func main() {
 			// Unsaved Settings TOML edits ask first; Cancel keeps the app.
 			CanTerminate: bqui.CanQuit,
 			WillTerminate: func() {
+				pathGate.markTerminating()
 				bqui.StopCompose()
 				bqui.StopProjectList()
 				_ = bqui.Flush()
@@ -229,6 +232,7 @@ func main() {
 			DidBecomeActive: bqui.DidBecomeActive,
 			DidFinishLaunching: func() {
 				step("finished launching")
+				pathGate.markLaunched(objc.Main, bqui.RefreshChildPath)
 				shell.ResolveBillingProject()
 				bqui.ApplyUserSettings()
 
@@ -701,7 +705,8 @@ func initGUIPath(store *guiPathStore) {
 
 // startLoginShellPath resolves the user's login shell PATH off the main thread
 // and stores it atomically in store without mutating C environ via os.Setenv.
-func startLoginShellPath(store *guiPathStore) {
+// When onUpdated is non-nil, it is invoked after store.Set completes.
+func startLoginShellPath(store *guiPathStore, onUpdated func()) {
 	if os.Getenv("SHELL") == "" {
 		return
 	}
@@ -719,6 +724,9 @@ func startLoginShellPath(store *guiPathStore) {
 		}
 
 		store.Set(app.GUIPath(inherited, out, home, dirExists))
+		if onUpdated != nil {
+			onUpdated()
+		}
 	}()
 }
 

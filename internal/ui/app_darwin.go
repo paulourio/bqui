@@ -243,6 +243,12 @@ func (a *App) lspOptions() *bqconfig.LSPOptions {
 	// [ui.usage] currency_symbol labels bqls' estimates too.
 	o.CostCurrencySymbol = a.usage.Pricing().Symbol
 
+	if o.GcloudPath == "" && a.opts.ChildPath != nil {
+		if p, ok := lookPathIn(a.opts.ChildPath(), "gcloud"); ok {
+			o.GcloudPath = p
+		}
+	}
+
 	return o
 }
 

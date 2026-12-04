@@ -4,18 +4,23 @@ package ui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/editor"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/webkit"
@@ -184,6 +189,157 @@ func TestDocTablesVisibilityGating(t *testing.T) {
 
 		if !s.docTablesVisible() {
 			t.Error("docTablesVisible = false after resetTableFolds")
+		}
+	})
+}
+
+func TestSettingsTOMLReadOnlyAndClosedWindowsFallback(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[ui\nbroken = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loader, err := bqconfig.NewLoader("", bqconfig.WithHome(t.TempDir()), bqconfig.WithUserConfig(cfgPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		be := &app.FakeBackend{}
+		s, err := NewShell(Options{
+			Deterministic: true,
+			Backend:       be,
+			Queries:       be,
+			SpillDir:      t.TempDir(),
+			Settings:      &store.Settings{BillingProject: app.FakeProject},
+			Config:        loader,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+
+		s.ShowPreferences()
+		defer objc.Msg(s.PreferencesWindow(), "orderOut:", objc.Nil)
+
+		p := s.prefs
+
+		// Broken TOML has ReadOnly != "" (list disabled) but Unwritable == false
+		// so the user can edit and repair it in TOML view.
+		if p.view.ReadOnly == "" {
+			t.Fatal("expected ReadOnly message for broken TOML")
+		}
+		if p.view.Unwritable {
+			t.Fatal("broken TOML unexpectedly marked Unwritable")
+		}
+
+		p.modes.Select(settingsModeTOML)
+		p.showTOML(0)
+		if p.tomlReadOnly {
+			t.Error("broken editable TOML locked read-only in TOML view")
+		}
+
+		// Oversized file sets Unwritable == true; refreshFromDisk and reloadTOML
+		// must lock the TOML view read-only.
+		big := strings.Repeat("# a\n", (bqconfig.MaxFileBytes/4)+16)
+		if err := os.WriteFile(cfgPath, []byte(big), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.refreshFromDisk()
+		if !p.view.Unwritable || !p.tomlReadOnly {
+			t.Errorf("oversized file: Unwritable=%v tomlReadOnly=%v, want true, true", p.view.Unwritable, p.tomlReadOnly)
+		}
+
+		// Restoring broken-but-writable TOML and reloading unlocks TOML view.
+		if err := os.WriteFile(cfgPath, []byte("[ui\nbroken = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.reloadTOML()
+		if p.view.Unwritable || p.tomlReadOnly {
+			t.Errorf("after reloadTOML of writable broken TOML: Unwritable=%v tomlReadOnly=%v, want false, false", p.view.Unwritable, p.tomlReadOnly)
+		}
+
+		// Closing all editor windows leaves a.Main() == nil; prefsWindow helpers
+		// must fall back to p.s without panicking.
+		prevWindows, prevLast := s.windows, s.last
+		s.windows = nil
+		s.last = nil
+		defer func() {
+			s.windows = prevWindows
+			s.last = prevLast
+		}()
+
+		if s.Main() != nil {
+			t.Fatal("expected Main() == nil when all windows removed")
+		}
+		if got := p.shell(); got != s {
+			t.Fatalf("p.shell() = %p, want fallback %p", got, s)
+		}
+		p.followOpenQuery()
+		_, _ = p.env(0)
+		p.shell().StopComposeAgents()
+	})
+}
+
+func TestChildPathPropagationToLSPAndCompose(t *testing.T) {
+	got := appendChildPathDirs([]string{"/custom/bin", ""}, "/custom/bin:relative/dir:/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/bin")
+	want := []string{"/custom/bin", "/opt/homebrew/bin", "/usr/local/bin"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("appendChildPathDirs = %v, want %v", got, want)
+	}
+
+	binDir := t.TempDir()
+	fakeGcloud := filepath.Join(binDir, "gcloud")
+	if err := os.WriteFile(fakeGcloud, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var curPath atomic.Pointer[string]
+	empty := ""
+	curPath.Store(&empty)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[ui.compose]\npath = [\"/explicit/bin\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loader, err := bqconfig.NewLoader("", bqconfig.WithHome(t.TempDir()), bqconfig.WithUserConfig(cfgPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		be := &app.FakeBackend{}
+		s, err := NewShell(Options{
+			Deterministic: true,
+			Backend:       be,
+			Queries:       be,
+			SpillDir:      t.TempDir(),
+			Settings:      &store.Settings{BillingProject: app.FakeProject},
+			Config:        loader,
+			ChildPath:     func() string { return *curPath.Load() },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+
+		if s.Editor.Configured().GcloudPath != "" {
+			t.Fatalf("initial GcloudPath = %q, want empty", s.Editor.Configured().GcloudPath)
+		}
+
+		updated := binDir + string(os.PathListSeparator) + "/opt/extra/bin"
+		curPath.Store(&updated)
+		s.RefreshChildPath()
+
+		if got := s.Editor.Configured().GcloudPath; got != fakeGcloud {
+			t.Errorf("after RefreshChildPath GcloudPath = %q, want %q", got, fakeGcloud)
+		}
+
+		composePath := s.compose.Settings().Path
+		if !slices.Contains(composePath, "/explicit/bin") || !slices.Contains(composePath, binDir) || !slices.Contains(composePath, "/opt/extra/bin") {
+			t.Errorf("compose Settings.Path = %v, want /explicit/bin, %s, /opt/extra/bin", composePath, binDir)
 		}
 	})
 }
