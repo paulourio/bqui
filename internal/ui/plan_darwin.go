@@ -465,7 +465,11 @@ func (g *GraphPane) Draw(appkit.Rect) {
 	inset, textW := 10*k, w-20*k
 
 	for _, st := range g.plan.Stages {
-		n := g.layout.Nodes[st.ID]
+		n, ok := g.layout.Nodes[st.ID]
+		if !ok { // left out of the layout at its node cap
+			continue
+		}
+
 		r := appkit.MakeRect(n.X, n.Y, w, h)
 		inks := g.inks.node(pal, st.ID, slotShare(st.SlotMs, maxSlot))
 
