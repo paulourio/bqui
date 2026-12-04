@@ -96,6 +96,15 @@ func (r *ChartRun) Show(run int, loadingPicks bool, now time.Time) ChartStep {
 	return ChartStep{}
 }
 
+// Clear forgets the shown run and its chart: any build in flight is
+// rejected when it finishes, and nothing builds until a new run shows.
+func (r *ChartRun) Clear() {
+	r.run, r.running, r.rows, r.final, r.touched = 0, false, 0, false, false
+	r.epoch++
+	r.want, r.urgent, r.relayout, r.loading = false, false, false, false
+	r.resizeAt, r.loadBy, r.shownGen = time.Time{}, time.Time{}, 0
+}
+
 // Update reports the state of run: its phase and the rows its grid holds.
 // Updates of another run than the one shown are ignored.
 func (r *ChartRun) Update(run int, phase ChartPhase, rows int64, now time.Time) ChartStep {
