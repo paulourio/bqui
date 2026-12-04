@@ -218,3 +218,34 @@ func TestRunRefusesUnexpectedLayouts(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildCopyToleratesConcurrentExistingDst(t *testing.T) {
+	t.Run("valid existing dst succeeds", func(t *testing.T) {
+		mod := project(t, nil)
+		dst := filepath.Join("out", filepath.Base(mod))
+		if err := buildCopy(mod, dst); err != nil {
+			t.Fatalf("initial buildCopy: %v", err)
+		}
+		if err := buildCopy(mod, dst); err != nil {
+			t.Fatalf("concurrent buildCopy with valid dst: %v", err)
+		}
+		if leftovers, _ := filepath.Glob(dst + ".tmp*"); len(leftovers) != 0 {
+			t.Errorf("leftover temp dirs: %v", leftovers)
+		}
+	})
+
+	t.Run("corrupted existing dst fails verifyCopy", func(t *testing.T) {
+		mod := project(t, nil)
+		dst := filepath.Join("out", filepath.Base(mod))
+		if err := buildCopy(mod, dst); err != nil {
+			t.Fatalf("initial buildCopy: %v", err)
+		}
+		replaceFile(t, filepath.Join(dst, "wasm2go.go"), "package wasm2go\nvar Tampered = 1\n")
+		if err := buildCopy(mod, dst); err == nil || !strings.Contains(err.Error(), "wasm2go.go") {
+			t.Fatalf("concurrent buildCopy with corrupted dst: got %v, want error naming wasm2go.go", err)
+		}
+		if leftovers, _ := filepath.Glob(dst + ".tmp*"); len(leftovers) != 0 {
+			t.Errorf("leftover temp dirs: %v", leftovers)
+		}
+	})
+}

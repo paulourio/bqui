@@ -40,6 +40,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // archs are the architectures the module ships assembly for.
@@ -143,9 +144,9 @@ func buildCopy(mod, dst string) (err error) {
 	}
 	rewritten := 0
 	for _, rel := range files {
-		changed, err := copyFile(filepath.Join(mod, rel), filepath.Join(tmp, rel))
-		if err != nil {
-			return err
+		changed, cerr := copyFile(filepath.Join(mod, rel), filepath.Join(tmp, rel))
+		if cerr != nil {
+			return cerr
 		}
 		if changed {
 			rewritten++
@@ -154,7 +155,15 @@ func buildCopy(mod, dst string) (err error) {
 	if rewritten == 0 {
 		return fmt.Errorf("no file in %s references the %s tag; the module layout changed", mod, tag)
 	}
-	return os.Rename(tmp, dst)
+	if err = os.Rename(tmp, dst); err != nil {
+		// Another concurrent build may have won the race to populate dst.
+		if errors.Is(err, os.ErrExist) || errors.Is(err, syscall.EEXIST) || errors.Is(err, syscall.ENOTEMPTY) {
+			_ = os.RemoveAll(tmp)
+			return verifyCopy(mod, dst)
+		}
+		return err
+	}
+	return nil
 }
 
 // action is what the copy holds for one file of the module.
