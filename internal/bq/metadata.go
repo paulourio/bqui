@@ -2,10 +2,21 @@ package bq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 )
+
+// MaxListedObjects caps the entries returned by metadata list calls
+// (ListProjects, ListDatasets, ListTables, ListRoutines, ListModels) so a
+// huge project or dataset cannot grow slices without bound.
+const MaxListedObjects = 50_000
+
+// maxListedObjects is a variable so tests can cross the cap cheaply.
+var maxListedObjects = MaxListedObjects
+
+var errStopPaging = errors.New("bq: list limit reached")
 
 // Project is one entry of projects.list.
 type Project struct {
@@ -14,12 +25,19 @@ type Project struct {
 	Number       uint64 `json:"number,omitempty"`
 }
 
-// ListProjects returns every project the caller can use with BigQuery.
+// ListProjects returns the projects the caller can use with BigQuery, up
+// to MaxListedObjects.
 func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 	var out []Project
 
+	limit := maxListedObjects
+
 	err := c.svc.Projects.List().MaxResults(pageSize).Pages(ctx, func(page *bigquery.ProjectList) error {
 		for _, p := range page.Projects {
+			if len(out) >= limit {
+				return errStopPaging
+			}
+
 			id := p.Id
 			if p.ProjectReference != nil {
 				id = p.ProjectReference.ProjectId
@@ -28,9 +46,13 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 			out = append(out, Project{ID: id, FriendlyName: p.FriendlyName, Number: p.NumericId})
 		}
 
+		if len(out) >= limit {
+			return errStopPaging
+		}
+
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return nil, fmt.Errorf("bq: list projects: %w", err)
 	}
 
@@ -47,7 +69,8 @@ type Dataset struct {
 	Labels       map[string]string `json:"labels,omitempty"`
 }
 
-// ListDatasets returns the datasets of project (including hidden ones when all is true).
+// ListDatasets returns the datasets of project (including hidden ones when
+// all is true), up to MaxListedObjects.
 func (c *Client) ListDatasets(ctx context.Context, project string, all bool) ([]Dataset, error) {
 	project, err := c.projectOr(project)
 	if err != nil {
@@ -56,8 +79,14 @@ func (c *Client) ListDatasets(ctx context.Context, project string, all bool) ([]
 
 	var out []Dataset
 
+	limit := maxListedObjects
+
 	err = c.svc.Datasets.List(project).All(all).MaxResults(pageSize).Pages(ctx, func(page *bigquery.DatasetList) error {
 		for _, d := range page.Datasets {
+			if len(out) >= limit {
+				return errStopPaging
+			}
+
 			out = append(out, Dataset{
 				Ref:          DatasetRef{Project: d.DatasetReference.ProjectId, Dataset: d.DatasetReference.DatasetId},
 				Location:     d.Location,
@@ -66,9 +95,13 @@ func (c *Client) ListDatasets(ctx context.Context, project string, all bool) ([]
 			})
 		}
 
+		if len(out) >= limit {
+			return errStopPaging
+		}
+
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return nil, fmt.Errorf("bq: list datasets %s: %w", project, err)
 	}
 
@@ -84,12 +117,19 @@ type TableEntry struct {
 	Clustered    bool     `json:"clustered,omitempty"`
 }
 
-// ListTables returns the tables, views and other table-like objects of a dataset.
+// ListTables returns the tables, views and other table-like objects of a
+// dataset, up to MaxListedObjects.
 func (c *Client) ListTables(ctx context.Context, ds DatasetRef) ([]TableEntry, error) {
 	var out []TableEntry
 
+	limit := maxListedObjects
+
 	err := c.svc.Tables.List(ds.Project, ds.Dataset).MaxResults(pageSize).Pages(ctx, func(page *bigquery.TableList) error {
 		for _, t := range page.Tables {
+			if len(out) >= limit {
+				return errStopPaging
+			}
+
 			out = append(out, TableEntry{
 				Ref:          TableRef{Project: t.TableReference.ProjectId, Dataset: t.TableReference.DatasetId, Table: t.TableReference.TableId},
 				Type:         t.Type,
@@ -99,9 +139,13 @@ func (c *Client) ListTables(ctx context.Context, ds DatasetRef) ([]TableEntry, e
 			})
 		}
 
+		if len(out) >= limit {
+			return errStopPaging
+		}
+
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return nil, fmt.Errorf("bq: list tables %s.%s: %w", ds.Project, ds.Dataset, err)
 	}
 
@@ -128,32 +172,68 @@ func (c *Client) GetTable(ctx context.Context, ref TableRef) (*bigquery.Table, e
 	return t, nil
 }
 
-// ListRoutines returns the routines (UDFs, TVFs, procedures) of a dataset.
+// ListRoutines returns the routines (UDFs, TVFs, procedures) of a dataset,
+// up to MaxListedObjects.
 func (c *Client) ListRoutines(ctx context.Context, ds DatasetRef) ([]*bigquery.Routine, error) {
 	var out []*bigquery.Routine
 
+	limit := maxListedObjects
+
 	err := c.svc.Routines.List(ds.Project, ds.Dataset).MaxResults(pageSize).Pages(ctx, func(page *bigquery.ListRoutinesResponse) error {
+		rem := limit - len(out)
+		if rem <= 0 {
+			return errStopPaging
+		}
+
+		if len(page.Routines) > rem {
+			out = append(out, page.Routines[:rem]...)
+
+			return errStopPaging
+		}
+
 		out = append(out, page.Routines...)
+
+		if len(out) >= limit {
+			return errStopPaging
+		}
 
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return nil, fmt.Errorf("bq: list routines %s.%s: %w", ds.Project, ds.Dataset, err)
 	}
 
 	return out, nil
 }
 
-// ListModels returns the BigQuery ML models of a dataset.
+// ListModels returns the BigQuery ML models of a dataset, up to
+// MaxListedObjects.
 func (c *Client) ListModels(ctx context.Context, ds DatasetRef) ([]*bigquery.Model, error) {
 	var out []*bigquery.Model
 
+	limit := maxListedObjects
+
 	err := c.svc.Models.List(ds.Project, ds.Dataset).MaxResults(pageSize).Pages(ctx, func(page *bigquery.ListModelsResponse) error {
+		rem := limit - len(out)
+		if rem <= 0 {
+			return errStopPaging
+		}
+
+		if len(page.Models) > rem {
+			out = append(out, page.Models[:rem]...)
+
+			return errStopPaging
+		}
+
 		out = append(out, page.Models...)
+
+		if len(out) >= limit {
+			return errStopPaging
+		}
 
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return nil, fmt.Errorf("bq: list models %s.%s: %w", ds.Project, ds.Dataset, err)
 	}
 

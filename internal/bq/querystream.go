@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,10 +85,29 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 // rows are needed is known when they start. cut cancels the request when
 // the rows run past inlineRowsWait. The rows stay raw JSON, which the
 // decoder validates (RowDecoder's precondition); a JSON null is no rows.
+// greedyReader passes small reads straight through so streamed header tokens
+// arrive without waiting, and fills large buffers (>= 64 KiB) via io.ReadFull
+// so decoding a large contiguous "rows" RawMessage does O(log N) fetches
+// instead of repeating buffer shifts on every 4 KiB HTTP chunk.
+type greedyReader struct{ r io.Reader }
+
+func (g greedyReader) Read(p []byte) (int, error) {
+	if len(p) < 64<<10 {
+		return g.r.Read(p)
+	}
+
+	n, err := io.ReadFull(g.r, p)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return n, io.EOF
+	}
+
+	return n, err
+}
+
 func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut context.CancelFunc) (
 	*bigquery.QueryResponse, []byte, bool, error,
 ) {
-	dec := json.NewDecoder(body)
+	dec := json.NewDecoder(greedyReader{r: body})
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, nil, false, fmt.Errorf("bq: query response is not an object: %v (%w)", tok, err)
@@ -188,6 +208,8 @@ func readRows(dec *json.Decoder, meta map[string]json.RawMessage, rows *json.Raw
 	}
 
 	if total, ok := totalRowsOf(meta); ok && total > uint64(max(0, maxRows)) {
+		cut()
+
 		return true, nil
 	}
 

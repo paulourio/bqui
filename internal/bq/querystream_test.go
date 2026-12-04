@@ -293,3 +293,15 @@ func TestQueryKeepsDMLStats(t *testing.T) {
 		t.Fatalf("job = %v, dml = %+v, affected = %d", res.Job, res.DML, res.DMLAffected)
 	}
 }
+
+// TestReadQueryResponseCutsWhenTotalExceedsMaxRows verifies that skipping
+// inline rows because totalRows > maxRows cancels the HTTP request via cut().
+func TestReadQueryResponseCutsWhenTotalExceedsMaxRows(t *testing.T) {
+	body := `{"jobReference":{"projectId":"p","jobId":"j"},"totalRows":"5000","rows":[{"f":[{"v":"1"}]}]}`
+	cutCalled := false
+
+	_, raw, skipped, err := readQueryResponse(strings.NewReader(body), 1000, true, func() { cutCalled = true })
+	if err != nil || !skipped || raw != nil || !cutCalled {
+		t.Fatalf("skipped=%v raw=%v cut=%v err=%v; want skipped=true cut=true", skipped, raw, cutCalled, err)
+	}
+}
