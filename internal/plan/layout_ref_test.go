@@ -274,35 +274,74 @@ func diffLayouts(got, want Layout, tol float64) (float64, error) {
 	return worst, nil
 }
 
+// coordTolerance bounds the coordinate difference from the reference at
+// sizes other than 13 pt, up to the caps. Package dag sums sizes along a
+// row or a column where the reference multiplies, so the rounding grows
+// with the drawing: about 1e-10 pt for 250 stages, and 4.4e-8 pt for one
+// layer of 2,000 stages at 21 pt.
+const coordTolerance = 1e-7
+
+// capPlans are the reference test's shapes at the caps: a 2,000-stage
+// chain listed in reverse, one layer of 2,000 stages, and a star whose
+// source is listed last.
+func capPlans() map[string]*Plan {
+	var chain, wide, star [][]int64
+
+	for i := int64(dag.MaxNodes - 1); i >= 0; i-- {
+		if i > 0 {
+			chain = append(chain, []int64{i, i - 1})
+		} else {
+			chain = append(chain, []int64{i})
+		}
+	}
+
+	for i := range int64(dag.MaxNodes) {
+		wide = append(wide, []int64{3*i - 3000})
+	}
+
+	for i := range int64(dag.MaxNodes - 1) {
+		star = append(star, []int64{i + 1, 0})
+	}
+
+	star = append(star, []int64{0})
+
+	return map[string]*Plan{"chain2000": planOf(chain...), "wide2000": planOf(wide...), "star1999": planOf(star...)}
+}
+
 // TestLayoutMatchesReference compares the layout with the code it
-// replaced on random acyclic plans without repeated inputs, at every
-// interface size from 9 to 24 pt: layers, orders and edges exactly,
-// coordinates exactly at 13 pt and within 1e-9 pt elsewhere (the
-// reference multiplies, package dag sums).
+// replaced, on 400 random acyclic plans without repeated inputs and on
+// the cap shapes, at every interface size from 9 to 24 pt: layers,
+// orders and edges exactly, coordinates exactly at 13 pt and within
+// coordTolerance elsewhere.
 func TestLayoutMatchesReference(t *testing.T) {
 	t.Parallel()
 
-	worst := 0.0
-
+	plans := capPlans()
 	for seed := range uint64(400) {
-		p := randomPlan(1000+seed, int(seed*7%251))
+		plans[fmt.Sprintf("seed %d", seed)] = randomPlan(1000+seed, int(seed*7%251))
+	}
 
+	worst, at := 0.0, ""
+
+	for name, p := range plans {
 		for pt := 9; pt <= 24; pt++ {
-			tol := 1e-9
+			tol := coordTolerance
 			if pt == 13 {
 				tol = 0
 			}
 
 			d, err := diffLayouts(p.LayoutAt(float64(pt)/13), refLayoutAt(p, float64(pt)/13), tol)
 			if err != nil {
-				t.Fatalf("seed %d, %d stages, %d pt: %v", seed, len(p.Stages), pt, err)
+				t.Fatalf("%s, %d stages, %d pt: %v", name, len(p.Stages), pt, err)
 			}
 
-			worst = max(worst, d)
+			if d > worst {
+				worst, at = d, fmt.Sprintf("%s at %d pt", name, pt)
+			}
 		}
 	}
 
-	t.Logf("largest coordinate difference: %g pt", worst)
+	t.Logf("largest coordinate difference: %g pt (%s)", worst, at)
 }
 
 func TestCrossingsMatchesReference(t *testing.T) {
