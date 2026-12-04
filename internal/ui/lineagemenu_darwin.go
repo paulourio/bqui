@@ -157,9 +157,32 @@ func (p *LineagePane) MouseExited() {
 	}
 }
 
+// lineageDirFor is a window's direction at launch: the one its layout
+// saved, else the one the app's other windows use (a new window), else
+// left to right. The direction is app-wide, so the first saved one is
+// kept for the windows that follow.
+func (s *Shell) lineageDirFor(saved string) dag.Dir {
+	if saved != "" {
+		dir := lineageview.ParseDir(saved)
+		if !s.lineageDirSet {
+			s.lineageDir, s.lineageDirSet = dir, true
+		}
+
+		return dir
+	}
+
+	if s.lineageDirSet {
+		return s.lineageDir
+	}
+
+	return dag.LeftToRight
+}
+
 // setLineageDir lays every window's lineage out in direction dir and
 // saves it with each window's layout.
 func (s *Shell) setLineageDir(dir dag.Dir) {
+	s.lineageDir, s.lineageDirSet = dir, true
+
 	for _, w := range s.windows {
 		w.lineage.setDir(dir)
 		w.updateUI(func(u *store.UIState) { u.LineageLayout = lineageview.DirName(dir) })
