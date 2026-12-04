@@ -1111,20 +1111,7 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 		objc.Msg(tf, "setTextColor:", c.Color)
 	}
 
-	font := uiSystemFont()
-
-	switch {
-	case c.Data && dataFamily != "":
-		fs := dataFonts(dataFamily)
-
-		font = fs.regular
-		if c.Italic {
-			font = fs.italic
-		}
-	case c.Mono:
-		font = objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0)
-	}
-
+	font := cellFont(c, dataFamily)
 	objc.MsgIDs(tf, "setFont:", font)
 
 	align := TextAlignmentLeft
@@ -1142,6 +1129,25 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 	}
 
 	return cell
+}
+
+// cellFont is the font an outline text cell draws c in: the data family
+// for Data cells when the outline has one, the monospaced system font for
+// Mono cells, else the interface font.
+func cellFont(c CellText, dataFamily string) objc.ID {
+	switch {
+	case c.Data && dataFamily != "":
+		fs := dataFonts(dataFamily)
+		if c.Italic {
+			return fs.italic
+		}
+
+		return fs.regular
+	case c.Mono:
+		return objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", UISize(monoFontSize), 0.0)
+	}
+
+	return uiSystemFont()
 }
 
 // setAttributedCellText shows text (an NSMutableAttributedString) in tf
