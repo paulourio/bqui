@@ -17,6 +17,7 @@ A Lineage bottom tab, placed right after Chart, draws the open query's table lin
 - **Broken SQL:** after 2 s of failing to parse, the last good graph turns grey under a banner.
 - **Zoom and minimap:** as in the Execution graph. The zoom, the expanded boxes, the selection and the node in view survive every rebuild.
 - **Direction:** top to bottom by default. The canvas menu's Layout › Left to Right / Top to Bottom switches it for every query, and bqui remembers the choice.
+- **Table names (2026-12-04):** a table node shows its name alone by default (`orders`). The canvas menu's Names › Name / Dataset and Name / Full ID switches every query, and bqui remembers the choice. Full ID puts the billing project in front of a two-part name. When two different tables would show the same short name, each of them gets one more part of its path until they differ, so `a.sales.orders` and `b.raw.orders` show as `sales.orders` and `raw.orders`. The tooltip and Copy Name always give the full ID. Temp tables, statements and CTEs keep their own names.
 - **No live limit (decided later the same day):** the graph follows edits for documents up to the parser's 1 MiB. The 256 KiB live limit and its Build Lineage button are gone, because the lineage parse adds no WASM memory beyond what bqpls already holds (see [WASM memory](#wasm-memory-2026-12-03)). A larger document stops the build at the statement that crosses 1 MiB, with a banner like any other bound.
 - **Click goes to the innermost element (decided later the same day):** a click anywhere in the graph moves the editor to the source of the innermost element under the pointer, so every node, frame and lane carries its own position. [Interaction](#interaction) lists them.
 
@@ -131,8 +132,8 @@ An edge runs from what a statement reads to the statement, and from the statemen
   | Lane | its branch keyword (`ELSEIF`, `ELSE`, `WHEN`, `EXCEPTION`); the first lane of an `IF` or `BEGIN` block points at its first statement |
 
   A statement parsed from an `EXECUTE IMMEDIATE` literal points inside the literal: bqui maps the literal's value back through its prefix, quotes and escapes. When it cannot follow an escape, or the literal is two adjacent strings, every position falls back to the literal's opening quote.
-- **Node menu:** Go to Source on every element; Copy Name and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Expand or Collapse on statement boxes.
-- **Canvas menu:** Expand All, Collapse All, Layout ›, Zoom to Fit, Copy Image.
+- **Node menu:** Go to Source on every element; Copy Name (the full ID) and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Expand or Collapse on statement boxes.
+- **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
 - **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it.
 

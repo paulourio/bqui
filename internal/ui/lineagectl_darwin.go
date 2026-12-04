@@ -41,6 +41,7 @@ type lineageCtl struct {
 	gen     uint64 // bumped when the document changes: older results drop
 	doc     string
 	dir     dag.Dir
+	names   lineageview.Names
 	metrics lineageview.Metrics
 	shown   lineageview.Shown
 	visTab  bool // the tab shows (and lineage is on)
@@ -50,7 +51,7 @@ type lineageCtl struct {
 }
 
 func newLineageCtl(s *Shell) *lineageCtl {
-	c := &lineageCtl{s: s, pipe: lineageview.NewPipeline(), worker: lineageview.NewWorker(s.main), dir: lineageview.DefaultDir}
+	c := &lineageCtl{s: s, pipe: lineageview.NewPipeline(), worker: lineageview.NewWorker(s.main), dir: lineageview.DefaultDir, names: lineageview.DefaultNames}
 	c.tracker = lineageview.NewTracker(func(d time.Duration, fn func()) func() {
 		t := time.AfterFunc(d, func() { s.main(fn) })
 
@@ -214,7 +215,9 @@ func (c *lineageCtl) publish() {
 		return
 	}
 
-	r := &lineageview.Request{Gen: c.gen, Doc: c.doc, Dir: c.dir, Metrics: c.metrics}
+	r := &lineageview.Request{
+		Gen: c.gen, Doc: c.doc, Dir: c.dir, Names: c.names, Project: c.s.BillingProject(), Metrics: c.metrics,
+	}
 	if c.visTab {
 		r.Tab = c.tabViews.Get(c.doc).Clone()
 	}
@@ -248,11 +251,11 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 
 	if c.shown.Scene == res.Scene {
 		if res.Tab != nil && c.visTab {
-			c.tab.show(res.Scene, res.Tab, c.tabViews.Get(c.doc))
+			c.tab.show(res.Scene, res.Tab, res.Req.Names, c.tabViews.Get(c.doc))
 		}
 
 		if res.Win != nil && c.visWin {
-			c.win.pane.show(res.Scene, res.Win, c.winViews.Get(c.doc))
+			c.win.pane.show(res.Scene, res.Win, res.Req.Names, c.winViews.Get(c.doc))
 		}
 	}
 
@@ -260,7 +263,7 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 		p.chrome(c.shown)
 	}
 
-	// The user toggled, switched direction or rescaled while this was
+	// The user toggled, switched direction or names, or rescaled while this was
 	// built: lay the new scene out for what they see now.
 	if c.shown.Scene == res.Scene && lineageview.NeedsRelayout(res, c.pipe.Request()) {
 		for _, p := range c.panes() {
@@ -324,6 +327,20 @@ func (c *lineageCtl) setDir(dir dag.Dir) {
 	}
 }
 
+// setNames shows table names in detail nm (Shell.setLineageNames).
+func (c *lineageCtl) setNames(nm lineageview.Names) {
+	if nm == c.names {
+		return
+	}
+
+	c.names = nm
+	c.publish()
+
+	for _, p := range c.panes() {
+		c.relayout(p)
+	}
+}
+
 // relayout lays pane's scene out again for its view on the worker.
 func (c *lineageCtl) relayout(p *LineagePane) {
 	sc := p.scene
@@ -332,12 +349,12 @@ func (c *lineageCtl) relayout(p *LineagePane) {
 	}
 
 	views := c.viewsOf(p)
-	v, dir, m, gen := views.Get(c.doc).Clone(), c.dir, c.metrics, c.gen
+	v, dir, nm, m, gen := views.Get(c.doc).Clone(), c.dir, c.names, c.metrics, c.gen
 
 	c.worker.Submit(func() func() {
 		t0 := time.Now()
 
-		lay, err := c.pipe.Relayout(sc, v, dir, m)
+		lay, err := c.pipe.Relayout(sc, v, dir, nm, m)
 		d := time.Since(t0)
 
 		return func() {
@@ -353,7 +370,7 @@ func (c *lineageCtl) relayout(p *LineagePane) {
 
 			c.stats.Relayouts++
 			c.stats.Relayout = d
-			p.setLayout(&lay, views.Get(c.doc))
+			p.setLayout(&lay, nm, views.Get(c.doc))
 		}
 	})
 }
@@ -418,6 +435,13 @@ func (s *Shell) LineageDir() dag.Dir { return s.lineage.dir }
 // SetLineageDir lays every window's lineage out in direction dir, as the
 // canvas menu does (smoke checks).
 func (s *Shell) SetLineageDir(dir dag.Dir) { s.setLineageDir(dir) }
+
+// LineageNames is the lineage graph's table name detail (smoke checks).
+func (s *Shell) LineageNames() lineageview.Names { return s.lineage.names }
+
+// SetLineageNames shows table names in detail nm in every window, as
+// the canvas menu's Names does (smoke checks).
+func (s *Shell) SetLineageNames(nm lineageview.Names) { s.setLineageNames(nm) }
 
 // LineageRetained reports whether the window's lineage still holds a
 // scene, a layout or a buffer built from one: false while it is hidden

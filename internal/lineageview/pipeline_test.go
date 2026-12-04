@@ -109,7 +109,7 @@ func TestPipelineRequestChangesDuringRun(t *testing.T) {
 	}
 
 	// The relayout the main thread runs uses the current direction.
-	lay, err := p.Relayout(res.Scene, cur.Tab, cur.Dir, cur.Metrics)
+	lay, err := p.Relayout(res.Scene, cur.Tab, cur.Dir, cur.Names, cur.Metrics)
 	if err != nil || lay.Dir != dag.TopToBottom {
 		t.Errorf("relayout: %v, direction %v", err, lay.Dir)
 	}
@@ -205,7 +205,7 @@ func TestPipelineDropDoesNotWait(t *testing.T) {
 	p.SetRequest(&Request{Gen: 1, Metrics: FixedMetrics(1)})
 
 	sc := scene(t, twoStatements...)
-	if _, err := p.Relayout(sc, &View{Mag: 1}, dag.LeftToRight, FixedMetrics(1)); err != nil {
+	if _, err := p.Relayout(sc, &View{Mag: 1}, dag.LeftToRight, NameFull, FixedMetrics(1)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,7 +226,7 @@ func TestPipelineDropDoesNotWait(t *testing.T) {
 	// With no request, a layout keeps no cache.
 	p.SetRequest(nil)
 
-	if _, err := p.Relayout(sc, &View{Mag: 1}, dag.LeftToRight, FixedMetrics(1)); err != nil || p.cache.Load() != nil {
+	if _, err := p.Relayout(sc, &View{Mag: 1}, dag.LeftToRight, NameFull, FixedMetrics(1)); err != nil || p.cache.Load() != nil {
 		t.Errorf("a layout without a request made a cache (%v)", err)
 	}
 }

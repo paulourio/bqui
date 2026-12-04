@@ -62,10 +62,15 @@ func lineageWaitTitle(s *ui.Shell, title string) bool {
 	})
 }
 
-func sceneTitles(sc *lineageview.Scene) []string {
+// sceneTitles are the element titles with table names as the script
+// writes them ("prod.events", "agg").
+func sceneTitles(sc *lineageview.Scene) []string { return sceneTitlesIn(sc, lineageview.NameDataset) }
+
+// sceneTitlesIn are the element titles with table names in detail nm.
+func sceneTitlesIn(sc *lineageview.Scene, nm lineageview.Names) []string {
 	out := make([]string, 0, sc.Len())
 	for i := range int32(sc.Len()) { //nolint:gosec // G115: at most dag.MaxNodes
-		out = append(out, sc.Title(i))
+		out = append(out, sc.Title(i, nm))
 	}
 
 	return out
@@ -74,7 +79,7 @@ func sceneTitles(sc *lineageview.Scene) []string {
 // sceneElem is the element titled title, or -1.
 func sceneElem(sc *lineageview.Scene, title string) int32 {
 	for i := range int32(sc.Len()) { //nolint:gosec // G115: at most dag.MaxNodes
-		if sc.Title(i) == title {
+		if sc.Title(i, lineageview.NameDataset) == title {
 			return i
 		}
 	}
@@ -179,7 +184,7 @@ func lineageExpand(s *ui.Shell, r *lineageResult) {
 		if sc, lay := p.Scene(), p.Layout(); sc != nil && lay != nil {
 			for i := range int32(sc.Len()) { //nolint:gosec // G115: at most dag.MaxNodes
 				if lay.Visible(i) {
-					r.Expanded = append(r.Expanded, sc.Title(i))
+					r.Expanded = append(r.Expanded, sc.Title(i, lineageview.NameDataset))
 				}
 			}
 		}

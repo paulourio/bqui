@@ -51,7 +51,7 @@ func lineageElem(t *testing.T, sc *lineageview.Scene, title string) int32 {
 	t.Helper()
 
 	for i := range int32(sc.Len()) {
-		if sc.Title(i) == title {
+		if sc.Title(i, lineageview.NameFull) == title {
 			return i
 		}
 	}
