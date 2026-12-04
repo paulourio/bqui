@@ -80,6 +80,7 @@ type linker struct {
 	cutAt      place
 	done       bool  // a bound stopped the build
 	lastNum    int32 // the number of the last unit emitted
+	base       int32 // statements before the current input
 	emitted    int   // units emitted so far
 
 	// Frames (frames.go).
@@ -95,48 +96,56 @@ type linker struct {
 	mergedIn  map[int32]int32 // merged version → the laned frame it merges
 }
 
-// link builds the graph of ins.
-func link(ins []input) Graph {
-	l := &linker{
-		ins: ins, cur: make(map[nameKey]int32), ordinals: make(map[boxKey]int), lastResult: -1,
+// newLinker starts a graph; feed it the statements in order with input,
+// then call finish.
+func newLinker() *linker {
+	return &linker{
+		cur: make(map[nameKey]int32), ordinals: make(map[boxKey]int), lastResult: -1,
 		firstDyn: place{in: -1}, firstBad: place{in: -1}, cutAt: place{in: -1},
 		frameOrd: make(map[frameKey]int), loopSeen: make(map[[2]int32]bool), curFrame: -1,
 		mergedIn: make(map[int32]int32),
 	}
-
-	var base int32
-
-	for i, in := range ins {
-		if in.f.failed {
-			l.unparsed(i)
-		}
-
-		for k := range in.f.units {
-			u := &in.f.units[k]
-			l.moveTo(i32(i), in.f, u.frame)
-
-			if l.done || !l.emit(i32(i), base, u) {
-				break
-			}
-		}
-
-		if l.done {
-			break
-		}
-
-		l.moveTo(i32(i), in.f, -1)
-
-		base += in.f.count
-	}
-
-	return l.finish()
 }
 
-func (l *linker) unparsed(i int) {
+// input links the next statement; false once a bound has stopped the
+// build (at this statement or before it), so the caller parses no more.
+func (l *linker) input(in input) bool {
+	if l.done {
+		return false
+	}
+
+	i := i32(len(l.ins))
+	l.ins = append(l.ins, in)
+
+	if in.f.failed {
+		l.unparsed(i)
+	}
+
+	for k := range in.f.units {
+		u := &in.f.units[k]
+		l.moveTo(i, in.f, u.frame)
+
+		if l.done || !l.emit(i, l.base, u) {
+			return false
+		}
+	}
+
+	l.moveTo(i, in.f, -1)
+
+	if l.done {
+		return false
+	}
+
+	l.base += in.f.count
+
+	return true
+}
+
+func (l *linker) unparsed(i int32) {
 	l.notes.Unparsed++
 
 	if l.firstBad.in < 0 {
-		l.firstBad = place{in: i32(i)}
+		l.firstBad = place{in: i}
 	}
 }
 

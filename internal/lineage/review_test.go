@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"github.com/paulourio/bqui/internal/workload"
 )
 
 // Regression tests for the chain A review (2026-12-03), one per finding.
@@ -252,6 +254,24 @@ func TestReviewElseLanePosition(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("ELSE lanes at %v, want %v", got, want)
 	}
+}
+
+// M6: a build parses nothing past the statement where a bound stops it.
+func TestReviewParseStopsAtCut(t *testing.T) {
+	lines := strings.Split(strings.TrimSpace(workload.Big()), "\n")
+
+	var b Builder
+
+	g := mustBuild(t, &b, docStmts(lines...))
+	if g.Notes.Cut != CutNodes || g.Notes.Parsed != int(g.Notes.CutStmt) {
+		t.Fatalf("cut %v at %d after %d parses, want one parse per statement up to the cut", g.Notes.Cut, g.Notes.CutStmt, g.Notes.Parsed)
+	}
+
+	if len(b.memo) != g.Notes.Parsed {
+		t.Fatalf("memo holds %d statements, want %d", len(b.memo), g.Notes.Parsed)
+	}
+
+	t.Logf("3,000 statements: %d parses, cut at %d", g.Notes.Parsed, g.Notes.CutStmt)
 }
 
 // stmtBox is the index of statement n's box, or -1.

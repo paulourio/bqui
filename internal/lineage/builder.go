@@ -29,23 +29,24 @@ func (b *Builder) Reset() {
 // order). It parses: call it off the main thread. It holds bqlang's WASM
 // lock only while one statement parses, and checks ctx between
 // statements, returning ctx.Err() on cancel and keeping the previous
-// memo. Statements that do not
-// parse are counted in Notes and skipped; a bound, MaxDocBytes among
-// them, stops the build at a statement and keeps what came before it.
+// memo. Statements that do not parse are counted in Notes and skipped;
+// a bound, MaxDocBytes among them, stops the build at a statement and
+// keeps what came before it. It links each statement as it parses it,
+// so it parses nothing past the statement where a bound stops it.
 func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	memo := make(map[string]*facts)
 
+	l := newLinker()
+
 	var (
-		ins    []input
 		cut    Cut
 		cutAt  int
 		parsed int
 		walked int
 		bytes  int
-		number int32
 	)
 
 	for i, st := range stmts {
@@ -78,13 +79,17 @@ func (b *Builder) Build(ctx context.Context, stmts []lsp.StatementInfo) (Graph, 
 			break
 		}
 
-		ins = append(ins, input{st: st, f: f})
-		number += f.count
+		// Link as the build goes: once a bound stops the graph, the
+		// statements after it are not parsed.
+		if !l.input(input{st: st, f: f}) {
+			break
+		}
 	}
 
 	b.memo = memo
 
-	g := link(ins)
+	number := l.base // statements linked
+	g := l.finish()
 	g.Notes.Parsed = parsed
 
 	if cut != CutNone && g.Notes.Cut == CutNone {
