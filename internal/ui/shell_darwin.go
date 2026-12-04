@@ -425,6 +425,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.syncControls()
 	objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+	s.Editor.AllowFocus()
 	objc.Msg(s.Window, "makeFirstResponder:", s.Editor.Web.View)
 
 	return s, nil

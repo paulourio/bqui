@@ -639,9 +639,16 @@ func (p *EditorPane) FixAll() {
 	p.Web.Eval("window.bqui&&window.bqui.fixAll()")
 }
 
+// AllowFocus clears any active post-cancel focus guard so an intentional
+// Go-initiated makeFirstResponder: targeting the editor succeeds even within
+// focusCancelGuard of focus leaving the editor.
+func (p *EditorPane) AllowFocus() {
+	p.focusCancelledUntil = time.Time{}
+}
+
 // Focus moves keyboard focus into Monaco.
 func (p *EditorPane) Focus() {
-	p.focusCancelledUntil = time.Time{}
+	p.AllowFocus()
 	p.focusActive = true
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("focus", nil)
@@ -794,7 +801,7 @@ func (p *EditorPane) HasFirstResponder() bool {
 // and focuses the editor.
 func (p *EditorPane) GoTo(line, column int) {
 	p.lastGoTo = [2]int{line, column}
-	p.focusCancelledUntil = time.Time{}
+	p.AllowFocus()
 	p.focusActive = true
 	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
 	_ = p.Bridge.SendApp("reveal", map[string]int{"line": line, "column": column})

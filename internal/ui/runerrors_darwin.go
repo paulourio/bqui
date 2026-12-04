@@ -167,6 +167,10 @@ func (s *Shell) focusAfterRun(kept objc.ID) {
 	}
 
 	if objc.Msg(s.Window, "firstResponder") != kept {
+		if s.Editor != nil && s.Editor.isViewOrDescendant(kept) {
+			s.Editor.AllowFocus()
+		}
+
 		objc.Msg(s.Window, "makeFirstResponder:", kept)
 	}
 }
