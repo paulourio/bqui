@@ -232,6 +232,37 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
+// FreeWorkbookName is the name CreateWorkbook("", now) would give a new
+// workbook now. It creates nothing.
+func (l *Library) FreeWorkbookName(now time.Time) string {
+	return uniqueName(func(n string) bool { return pathExists(filepath.Join(l.Root, n)) }, workbookPrefix+now.Format(time.DateOnly))
+}
+
+// WorkbookExists reports whether the library holds a workbook folder
+// named name.
+func (l *Library) WorkbookExists(name string) bool {
+	if ValidName(name) != nil {
+		return false
+	}
+
+	fi, err := os.Stat(filepath.Join(l.Root, name))
+
+	return err == nil && fi.IsDir()
+}
+
+// FreeQueryName is the name CreateNamedQuery would give a query named
+// name in workbook now: name, or name-2, -3, … when taken. A workbook that
+// does not exist yet takes name. It creates nothing.
+func (l *Library) FreeQueryName(workbook, name string) (string, error) {
+	if err := ValidName(name); err != nil {
+		return "", err
+	}
+
+	dir := filepath.Join(l.Root, workbook)
+
+	return uniqueName(func(n string) bool { return nameTaken(dir, n) }, name), nil
+}
+
 // CreateWorkbook makes a workbook; an empty name uses workbook-YYYY-MM-DD
 // (with -2, -3… on collisions).
 func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
@@ -304,10 +335,21 @@ var MaxNewQueryTextBytes = func() int {
 // would be over MaxQueryBytes (see MaxNewQueryTextBytes) fails with an
 // error wrapping fsbound.ErrTooLarge, and nothing is written.
 func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
+	return l.CreateNamedQueryID(workbook, name, NewID(), text)
+}
+
+// CreateNamedQueryID is CreateNamedQuery with the file's stable ID given:
+// a draft (Open Job) picks its ID when it opens, so its editor document
+// keeps its key when the file is created.
+func (l *Library) CreateNamedQueryID(workbook, name, id, text string) (Query, error) {
 	defer l.Invalidate()
 
 	if err := ValidName(name); err != nil {
 		return Query{}, err
+	}
+
+	if id == "" {
+		id = NewID()
 	}
 
 	dir := filepath.Join(l.Root, workbook)
@@ -315,7 +357,7 @@ func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
 
 	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
 
-	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: NewID()}, text)
+	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: id}, text)
 	if err != nil {
 		return Query{}, err
 	}
