@@ -349,7 +349,7 @@ func (f toggleFocus) judge(windowClass string, size, tip, menu *toggleVerdict) {
 		name := strings.TrimSuffix(strings.TrimPrefix(t.ID, "NSToolbarToggle"), "Item")
 		collapsed[name] = t.Collapsed
 
-		size.add(t.Height > 0 && t.Width <= t.Height+4, "%s/%s %gx%g", f.Focus, name, t.Width, t.Height)
+		size.add(t.Height > 0 && t.Width <= toggleMaxAspect*t.Height, "%s/%s %gx%g", f.Focus, name, t.Width, t.Height)
 		tip.add(t.ToolTip == paneWord(t.Collapsed, t.ID), "%s/%s %q", f.Focus, name, t.ToolTip)
 	}
 
@@ -358,6 +358,13 @@ func (f toggleFocus) judge(windowClass string, size, tip, menu *toggleVerdict) {
 		menu.add(ok && title == paneWord(collapsed[pane], pane), "%s/%s %q", f.Focus, pane, title)
 	}
 }
+
+// toggleMaxAspect bounds an icon-only toggle's width by its height. The
+// toggles are 36×36 on macOS 27; on macOS 26 the sidebar toggle beside
+// the window buttons is 34×28 and the inspector's glass button 40×36. A
+// title drawn on the button ("Hide Inspector") makes it about 2.5 times
+// wider than tall.
+const toggleMaxAspect = 1.5
 
 func toolbarTogglesChecks(rep *Report, r toolbarTogglesResult) {
 	ok := r.Err == "" && len(r.Seen) == 4
@@ -371,7 +378,7 @@ func toolbarTogglesChecks(rep *Report, r toolbarTogglesResult) {
 
 	shot := !strings.HasPrefix(r.Shot, "✕")
 
-	rep.check("toolbar-toggles-no-title", size.ok && shot, "icon-only buttons (width ≤ height+4): %s; responders %s; %s %s",
+	rep.check("toolbar-toggles-no-title", size.ok && shot, "icon-only buttons (width ≤ 1.5 × height): %s; responders %s; %s %s",
 		strings.Join(size.detail, ", "), strings.Join(responders, ", "), r.Shot, r.Err)
 	rep.check("toolbar-toggles-tooltip", tip.ok, "Show/Hide tooltips following the panes: %s %s", strings.Join(tip.detail, ", "), r.Err)
 	rep.check("view-menu-toggle-titles", menu.ok, "View menu Show/Hide titles: %s %s", strings.Join(menu.detail, ", "), r.Err)
