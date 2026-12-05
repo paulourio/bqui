@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -43,10 +44,16 @@ func (a *App) NewWindow() *Shell {
 		return nil
 	}
 
-	workbook := ""
-	if q, ok := from.Workspace.CurrentQuery(); ok {
-		workbook = q.Workbook
+	// The new query goes into the workbook of the open query or draft; a
+	// draft's placeholder workbook is created for it (the draft then sits
+	// in it, still a draft).
+	if err := from.Workspace.EnsureDraftWorkbook(time.Now()); err != nil {
+		from.fail("New window", err)
+
+		return nil
 	}
+
+	workbook := from.Workspace.Workbook()
 
 	id := newWindowID()
 
@@ -211,11 +218,6 @@ func (s *Shell) Close() {
 		s.exportSeq++
 		s.exportCancel()
 		s.exportCancel = nil
-	}
-
-	if s.jobDocCancel != nil {
-		s.jobDocCancel()
-		s.jobDocCancel = nil
 	}
 
 	s.closePanes()

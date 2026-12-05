@@ -407,7 +407,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
 		app.KindSnapshot, app.KindShardGroup:
 		items := []appkit.MenuItem{
-			{Title: "Query in Current Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }, Enabled: s.queryInCurrentEnabled},
+			{Title: "Query in Current Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }},
 			{Title: "Query in New Query", Symbol: "square.and.pencil", Run: func() { s.QueryInNewQuery(info) }},
 			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
 		}
@@ -422,7 +422,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 		}
 
 		items = append(items, appkit.MenuItem{},
-			appkit.MenuItem{Title: "Compose in Current Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, false) }, Enabled: s.composeInCurrentEnabled},
+			appkit.MenuItem{Title: "Compose in Current Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, false) }, Enabled: s.composeEnabled},
 			appkit.MenuItem{Title: "Compose in New Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, true) }, Enabled: s.composeEnabled})
 
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: "Refresh Metadata", Symbol: "arrow.clockwise", Run: func() { s.RefreshMetadata(info) }})

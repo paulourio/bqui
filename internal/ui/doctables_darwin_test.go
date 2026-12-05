@@ -73,7 +73,7 @@ func TestDocTablesGroups(t *testing.T) {
 
 		// Job History left the tree for History (negative control).
 		for _, id := range root {
-			if c := src.Cell(id); c.Title == app.JobHistoryTitle {
+			if c := src.Cell(id); c.Title == "Job History" {
 				t.Errorf("root row %d is %q", id, c.Title)
 			}
 		}

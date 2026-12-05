@@ -109,8 +109,8 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 			}
 		}
 
-		// Query in Current Query appends to the document, so a job's
-		// read-only SQL disables it; Query in New Query stays.
+		// Query in Current Query appends to the document; a draft takes it
+		// too (it then becomes its query).
 		view := app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"}
 		enabled := func(title string) bool {
 			for _, it := range s.objectMenu(view, explorer) {
@@ -124,16 +124,8 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 			return false
 		}
 
-		if !enabled("Query in Current Query") {
-			t.Error("Query in Current Query disabled on an editable query")
+		if !enabled("Query in Current Query") || !enabled("Query in New Query") {
+			t.Error("Query in Current/New Query disabled on an editable query")
 		}
-
-		s.readOnly = true
-
-		if enabled("Query in Current Query") || !enabled("Query in New Query") {
-			t.Errorf("read-only: current %v, new %v", enabled("Query in Current Query"), enabled("Query in New Query"))
-		}
-
-		s.readOnly = false
 	})
 }

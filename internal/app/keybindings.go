@@ -48,7 +48,6 @@ var Commands = []Command{
 	{"bqui.open", "Open…"},
 	{"bqui.save", "Save"},
 	{"bqui.saveAs", "Save As…"},
-	{"bqui.saveJobToWorkbook", "Save Job SQL to Workbook"},
 	{"bqui.newWorkbook", "New Workbook"},
 	{"bqui.openQuery1", "Open Query 1"},
 	{"bqui.openQuery2", "Open Query 2"},
@@ -182,6 +181,14 @@ var defaultKeys = []defaultKey{
 	// ⌘I is Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C); ⌘J is Join
 	// Lines in many editors. Monaco binds ⇧⌘I only on Linux.
 	{"cmd+shift+i", "bqui.compose", false},
+}
+
+// commandAliases maps retired command IDs to the command that does their
+// job now, so keybinding files that name them keep working.
+var commandAliases = map[string]string{
+	// Open Job's draft is saved with Save (M20); the read-only job
+	// document and its Save Job SQL to Workbook are gone.
+	"bqui.saveJobToWorkbook": "bqui.save",
 }
 
 // IsCommand reports whether id is a bqui command.
@@ -366,6 +373,10 @@ func parseEntry(r json.RawMessage) (Keybinding, error) {
 }
 
 func checkBquiEntry(kb *Keybinding) error {
+	if to, ok := commandAliases[kb.Command]; ok {
+		kb.Command = to
+	}
+
 	if !IsCommand(kb.Command) {
 		return fmt.Errorf("unknown command %q", kb.Command)
 	}

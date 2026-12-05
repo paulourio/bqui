@@ -96,13 +96,13 @@ func fileNameID(id string) string {
 	return id
 }
 
-// OpenMatches reports whether the open query's text would run sql. A job
-// document is never a match: Run Again then looks for a real query.
+// OpenMatches reports whether the open query's text would run sql. An
+// open draft matches too: running it creates its query.
 func (w *Workspace) OpenMatches(sql string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	return w.jobDoc == nil && SameRunSQL(w.tab.SQL, sql)
+	return SameRunSQL(w.tab.SQL, sql)
 }
 
 // FindQueryWithSQL looks in the library for a query whose text would run

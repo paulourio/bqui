@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
 )
@@ -34,13 +35,15 @@ func TestWorkspaceDocTitle(t *testing.T) {
 		t.Errorf("Heading = %q, %q: want no edited marker", g, n)
 	}
 
-	if err := w.OpenJobDoc(bq.JobRef{Project: "p", Location: "US", JobID: "job_42"}, "SELECT 42"); err != nil {
+	if err := w.OpenDraft(bq.JobRef{Project: "p", Location: "US", JobID: "job_42"}, q.Workbook, "SELECT 42", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
-	job := DocTitle{Title: "job_42", Subtitle: JobHistoryTitle}
-	if got := w.DocTitle(); got != job {
-		t.Errorf("job document: %+v, want %+v", got, job)
+	w.Edited("SELECT 43", 0, 0) // a draft is never Edited (dotted): nothing to save
+
+	draft := DocTitle{Title: "Copy of job_42", Subtitle: q.Workbook, Draft: true}
+	if got := w.DocTitle(); got != draft {
+		t.Errorf("draft: %+v, want %+v", got, draft)
 	}
 
 	// With a library, a file saved outside it autosaves too: the dot

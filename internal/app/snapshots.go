@@ -45,7 +45,7 @@ type runNote struct {
 // NoteRunText remembers the text an editor run started from (doc is
 // DocKey() when it started), so a successful run can keep it as a
 // snapshot. It is ignored unless doc is the open library query's file ID:
-// job documents and unlinked buffers take no snapshots.
+// drafts and unlinked buffers take no snapshots.
 func (w *Workspace) NoteRunText(runID int, doc, text string) {
 	if w.snaps == nil {
 		return
@@ -54,7 +54,7 @@ func (w *Workspace) NoteRunText(runID int, doc, text string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if doc == "" || w.jobDoc != nil || doc != w.fileID {
+	if doc == "" || w.draft != nil || doc != w.fileID {
 		return
 	}
 
@@ -114,7 +114,7 @@ func (w *Workspace) SnapshotSaved() error {
 	w.mu.Lock()
 	fileID, text := w.fileID, w.tab.SQL
 	_, lib := w.libraryQuery(w.tab.File)
-	job := w.jobDoc != nil
+	job := w.draft != nil
 	w.mu.Unlock()
 
 	if !lib || job || fileID == "" {

@@ -43,6 +43,7 @@ type sqlDetailsResult struct {
 	HistName, HistSQL        string
 	HistName2                string
 	HistPrevKept, HistHasJob bool // the query open before the double-click keeps its file
+	HistNoFile               bool // the draft wrote no file
 
 	Err string
 }
@@ -348,17 +349,27 @@ func historyOpenFlow(s *ui.Shell, r *sqlDetailsResult) {
 			return
 		}
 
+		// Open Job: a draft each time, the second replacing the first.
 		s.History.OpenRowInEditor(row)
-		q, _ := s.Workspace.CurrentQuery()
-		r.HistName, r.HistSQL = q.Name, s.Workspace.Tab().SQL
+		d, _ := s.Workspace.Draft()
+		r.HistName, r.HistSQL = d.Name, s.Workspace.Tab().SQL
 
 		s.History.OpenRowInEditor(row)
-		q, _ = s.Workspace.CurrentQuery()
-		r.HistName2 = q.Name
+		d, _ = s.Workspace.Draft()
+		r.HistName2 = d.Name
+		_, serr := os.Stat(d.Path)
+		r.HistNoFile = d.Path != "" && os.IsNotExist(serr)
 	})
 
 	after, err := os.ReadFile(prev)
 	r.HistPrevKept = prev != "" && len(before) > 0 && err == nil && string(after) == string(before)
+
+	// The untouched draft is dropped: later flows edit the open query.
+	onMain(func() {
+		if prev != "" {
+			s.OpenLibraryQuery(prev)
+		}
+	})
 }
 
 func sqlDetailsChecks(rep *Report, r sqlDetailsResult) {
@@ -378,7 +389,8 @@ func sqlDetailsChecks(rep *Report, r sqlDetailsResult) {
 		"Job tab SQL menu %q", r.JobTabTitles)
 	rep.check("sql-open-in-editor", r.OpenName == "Query of "+app.FakeProject+".analytics.v_active_users" && r.OpenSQL == r.AsWritten && r.MarkerKept,
 		"opened %q holding the view SQL %v, marker file kept %v", r.OpenName, r.OpenSQL == r.AsWritten, r.MarkerKept)
-	rep.check("sql-history-open", r.HistName == app.QueryOfName(r.HistJobID) && strings.TrimSpace(r.HistSQL) == strings.TrimSpace(r.HistJobSQL) &&
-		r.HistName2 == r.HistName+"-2" && r.HistPrevKept,
-		"opened %q then %q, SQL matches %v, previous query's file kept %v", r.HistName, r.HistName2, strings.TrimSpace(r.HistSQL) == strings.TrimSpace(r.HistJobSQL), r.HistPrevKept)
+	rep.check("sql-history-open", r.HistName == app.CopyOfName(r.HistJobID) && strings.TrimSpace(r.HistSQL) == strings.TrimSpace(r.HistJobSQL) &&
+		r.HistName2 == r.HistName && r.HistNoFile && r.HistPrevKept,
+		"drafts %q then %q, SQL matches %v, no file %v, previous query's file kept %v",
+		r.HistName, r.HistName2, strings.TrimSpace(r.HistSQL) == strings.TrimSpace(r.HistJobSQL), r.HistNoFile, r.HistPrevKept)
 }

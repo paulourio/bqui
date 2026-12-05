@@ -182,8 +182,8 @@ func runGoingState(st app.RunState) bool {
 func (s *Shell) offerPastRun() {
 	s.Results.SetPastRun("", nil)
 
-	if ref, ok := s.Workspace.JobDoc(); ok {
-		s.Results.SetPastRun("Job "+ref.JobID, func() { s.openPastJob(ref, "") })
+	if d, ok := s.Workspace.Draft(); ok {
+		s.Results.SetPastRun("Job "+d.Job.JobID, func() { s.openPastJob(d.Job, "") })
 
 		return
 	}

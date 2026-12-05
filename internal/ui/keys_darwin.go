@@ -188,6 +188,19 @@ func (s *Shell) CommandEnabled(id string) bool {
 	return ok && s.commandAllowed(id) && (it.Enabled == nil || it.Enabled())
 }
 
+// RunCommand runs command id's menu item as its key would, if it is
+// enabled, and reports whether it ran (smoke checks).
+func (s *Shell) RunCommand(id string) bool {
+	it, ok := s.commandItem(id)
+	if !ok || it.Run == nil || !s.CommandEnabled(id) {
+		return false
+	}
+
+	it.Run()
+
+	return true
+}
+
 // handleKey runs the command a key equivalent is bound to in the main
 // window, before the focused view (Monaco, a text field) or the menus see
 // it. It returns false to let AppKit handle the key as usual: unbound

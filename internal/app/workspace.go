@@ -68,10 +68,16 @@ type Workspace struct {
 
 	mu       sync.Mutex
 	tab      store.Tab
-	fileText string     // text as last read from/written to tab.File
-	fileID   string     // tab.File's stable ID (run history)
-	jobDoc   *bq.JobRef // read-only job document shown (M16)
-	prev     shownDoc   // the document shown before this one
+	fileText string   // text as last read from/written to tab.File
+	fileID   string   // tab.File's stable ID (run history)
+	prev     shownDoc // the document shown before this one
+	// draft is the job's SQL shown as a query not created yet (M20, Open
+	// Job), and draftText the SQL it opened with.
+	draft     *Draft
+	draftText string
+	// dropped names a draft another document replaced, until
+	// TakeDroppedDraft.
+	dropped string
 	// shown counts the documents shown, so each unlinked buffer has its
 	// own document key: the editor's late reports for one must not land
 	// on the next.
@@ -317,7 +323,7 @@ func (w *Workspace) Tab() store.Tab {
 // body, read up to store.MaxQueryBytes.
 func (w *Workspace) QueryText(path string) (string, error) {
 	w.mu.Lock()
-	open := w.jobDoc == nil && path != "" && path == w.tab.File
+	open := w.draft == nil && path != "" && path == w.tab.File
 	sql := w.tab.SQL
 	w.mu.Unlock()
 
@@ -338,12 +344,8 @@ func (w *Workspace) Edited(text string, line, col int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.jobDoc != nil {
-		return // job documents are read-only
-	}
-
 	w.tab.SQL, w.tab.CursorLine, w.tab.CursorCol = text, line, col
-	w.scheduleLocked()
+	w.scheduleLocked() // nothing for a draft: it is never autosaved
 }
 
 // Moved records a cursor move without a text change. Its autosave updates
@@ -352,7 +354,7 @@ func (w *Workspace) Moved(line, col int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.jobDoc != nil || w.tab.CursorLine == line && w.tab.CursorCol == col {
+	if w.tab.CursorLine == line && w.tab.CursorCol == col {
 		return
 	}
 
@@ -366,7 +368,8 @@ func (w *Workspace) Moved(line, col int) {
 }
 
 // DocKey identifies the document in the editor: the query file's stable
-// ID, "job:<id>" for a job document, or "" for an unlinked buffer. The
+// ID (for a draft, the ID its file will have), or "untitled:<n>" for an
+// unlinked buffer. The
 // editor tags its reports with it, so a report that arrives after a switch
 // is not applied to the next document.
 func (w *Workspace) DocKey() string {
@@ -377,8 +380,8 @@ func (w *Workspace) DocKey() string {
 }
 
 func (w *Workspace) docKeyLocked() string {
-	if w.jobDoc != nil {
-		return "job:" + w.jobDoc.JobID
+	if w.draft != nil {
+		return w.draft.ID
 	}
 
 	if w.fileID == "" {
@@ -392,24 +395,25 @@ func (w *Workspace) docKeyLocked() string {
 const untitledKeyPrefix = "untitled:"
 
 // DocPath is the path the editor's document resolves as, for its editor
-// URI and its .bqlang/config.toml configuration: the query file, or a virtual file
-// at the library root for a job document or an unlinked buffer
+// URI and its .bqlang/config.toml configuration: the query file (for a
+// draft, the file it will be), or a virtual file at the library root for
+// an unlinked buffer
 // (docs/config.md: text without a path resolves at the library root). It is
 // "" when there is neither a file nor a library.
 func (w *Workspace) DocPath() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.jobDoc == nil && w.tab.File != "" {
+	if w.draft != nil {
+		return w.draft.Path
+	}
+
+	if w.tab.File != "" {
 		return w.tab.File
 	}
 
 	if w.opts.Library == nil || w.opts.Library.Root == "" {
 		return ""
-	}
-
-	if w.jobDoc != nil {
-		return filepath.Join(w.opts.Library.Root, ".bqui-job-"+w.jobDoc.JobID+".sql")
 	}
 
 	return filepath.Join(w.opts.Library.Root, "untitled.sql")
@@ -453,9 +457,14 @@ func (w *Workspace) lateEdit(path, text string) {
 	}
 }
 
-// leaveLocked remembers the shown document before another replaces it.
+// leaveLocked remembers the shown document before another replaces it. A
+// draft is not remembered: it has no file for late edits, and the query
+// before it stays the one DiscardDraft goes back to.
 func (w *Workspace) leaveLocked() {
-	w.prev = shownDoc{key: w.docKeyLocked(), path: w.tab.File}
+	if w.draft == nil {
+		w.prev = shownDoc{key: w.docKeyLocked(), path: w.tab.File}
+	}
+
 	w.shown++
 }
 
@@ -465,7 +474,7 @@ func (w *Workspace) scheduleLocked() {
 }
 
 func (w *Workspace) scheduleTimerLocked() {
-	if w.opts.DB == nil && w.opts.Library == nil || w.jobDoc != nil {
+	if w.opts.DB == nil && w.opts.Library == nil || w.draft != nil {
 		return
 	}
 
@@ -574,8 +583,8 @@ func (w *Workspace) Dirty() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.jobDoc != nil {
-		return false
+	if w.draft != nil {
+		return false // never saved; Materialize creates its file
 	}
 
 	if w.tab.File == "" {
@@ -614,17 +623,19 @@ func (w *Workspace) autosaves() bool { return w.opts.Library != nil && w.Tab().F
 
 // DocTitle is how a window names its document.
 type DocTitle struct {
-	// Title is the query's name: the library query's, the job ID for a
-	// job document, the file's title for a linked file, else "Untitled".
+	// Title is the query's name: the library query's or the draft's,
+	// the file's title for a linked file, else "Untitled".
 	// A file that only ⌘S saves (no autosave) carries the edited marker
 	// while it has unsaved edits.
 	Title string
-	// Subtitle is the query's workbook, Job History for a job document,
-	// and "" otherwise. The Window menu shows it after the title, which
+	// Subtitle is the query's or the draft's workbook, and "" otherwise. The Window menu shows it after the title, which
 	// tells apart the Untitled-1 of two workbooks.
 	Subtitle string
 	// Edited is Unsaved (the close button's dot).
 	Edited bool
+	// Draft is true while the document is a draft (Open Job): the window
+	// shows its title in italics.
+	Draft bool
 }
 
 // DocTitle returns the window title of the open document. A file that
@@ -632,7 +643,8 @@ type DocTitle struct {
 // seconds, and a text marker would flicker.
 func (w *Workspace) DocTitle() DocTitle {
 	group, name := w.Heading()
-	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved()}
+	_, draft := w.Draft()
+	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved(), Draft: draft}
 
 	if d.Edited && !w.autosaves() {
 		d.Title += editedMarker
@@ -642,7 +654,7 @@ func (w *Workspace) DocTitle() DocTitle {
 }
 
 // Heading names the open document: name is the query (the window title)
-// and group its workbook or Job History (the subtitle). group is "" for a
+// and group its workbook (the subtitle), a draft's included. group is "" for a
 // file outside the library. Neither carries the edited marker.
 func (w *Workspace) Heading() (group, name string) {
 	t := w.Tab()
@@ -656,8 +668,8 @@ func (w *Workspace) Heading() (group, name string) {
 		group, name = q.Workbook, q.Name
 	}
 
-	if ref, ok := w.JobDoc(); ok {
-		group, name = JobHistoryTitle, ref.JobID
+	if d, ok := w.Draft(); ok {
+		group, name = d.Workbook, d.Name
 	}
 
 	return group, name
@@ -669,7 +681,7 @@ func (w *Workspace) New() {
 	defer w.mu.Unlock()
 
 	w.leaveLocked()
-	w.clearJobDocLocked()
+	w.clearDraftLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = "", "", "Untitled", 0, 0
 	w.fileText, w.fileID = "", ""
 	w.scheduleLocked()
@@ -706,7 +718,7 @@ func (w *Workspace) Open(path string) (string, error) {
 	}
 
 	w.leaveLocked()
-	w.clearJobDocLocked()
+	w.clearDraftLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
 	w.fileText, w.fileID = body, id
 	w.opts.Sidecars.Bind(id, path)
@@ -764,7 +776,7 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 	}
 
 	w.mu.Lock()
-	if w.tab.File != from || w.jobDoc != nil {
+	if w.tab.File != from || w.draft != nil {
 		w.mu.Unlock()
 
 		return nil // the file holds sql; the tab shows another document

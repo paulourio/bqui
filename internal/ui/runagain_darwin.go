@@ -231,11 +231,20 @@ func (p *InspectorPane) jobLoaded(j *bigquery.Job, err error) {
 }
 
 // syncRunAgain enables Run Again when the job has SQL to run and no query
-// is running; the tooltip says why it is disabled.
+// is running, and Open Job when it has SQL; the tooltips say why they are
+// disabled.
 func (p *InspectorPane) syncRunAgain() {
 	if p.job == nil || p.s == nil {
 		return
 	}
+
+	open := openJobTitle
+	if p.job.err != nil {
+		open += ": " + p.job.err.Error()
+	}
+
+	objc.Msg(p.openJobBtn, "setToolTip:", objc.String(open))
+	appkit.SetIconEnabled(p.openJobBtn, p.job.err == nil)
 
 	why := p.job.err
 	if why == nil && !p.s.controls.Run {
@@ -262,3 +271,15 @@ func (p *InspectorPane) RunAgain() {
 
 // RunAgainButton returns the Run Again button (smoke checks).
 func (p *InspectorPane) RunAgainButton() objc.ID { return p.runAgainBtn }
+
+// OpenJob opens the shown job as a draft (the Open Job button).
+func (p *InspectorPane) OpenJob() {
+	if p.s == nil || p.job == nil || p.job.err != nil {
+		return
+	}
+
+	p.s.OpenJob(p.job.ref, p.job.sql)
+}
+
+// OpenJobButton returns the Open Job button (smoke checks).
+func (p *InspectorPane) OpenJobButton() objc.ID { return p.openJobBtn }

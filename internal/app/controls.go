@@ -15,8 +15,8 @@ type ControlInputs struct {
 	Exporting bool
 	// SyntaxError is true while the open document has a syntax error.
 	SyntaxError bool
-	// JobDoc is true while a read-only job document is open.
-	JobDoc bool
+	// Draft is true while a draft of a job (Open Job) is open.
+	Draft bool
 }
 
 // Controls says which commands are enabled.
@@ -28,15 +28,15 @@ type Controls struct {
 	// Stop is on while there is something to cancel.
 	Stop bool
 	// Format is off when formatting would do nothing: on a syntax error
-	// (bqpls returns no edits) and on the read-only job document.
+	// (bqpls returns no edits).
 	Format bool
 	// JobPlan enables Execution details and Execution graph, which follow
 	// the run in Results: its job reported a query plan, or the query is
 	// still running and its plan may come. A cache hit, a metadata-only
 	// statement or a job cancelled before it started has none.
 	JobPlan bool
-	// JobInfo enables Job information, which also shows the job
-	// document's job: the run has a job, or will have one.
+	// JobInfo enables Job information, which also shows a draft's job:
+	// the run has a job, or will have one.
 	JobInfo bool
 }
 
@@ -51,8 +51,8 @@ func ControlsFor(in ControlInputs) Controls {
 	return Controls{
 		Run:     !active || r.Kind != RunKindQuery,
 		Stop:    in.Exporting || active,
-		Format:  !in.SyntaxError && !in.JobDoc,
+		Format:  !in.SyntaxError,
 		JobPlan: plan,
-		JobInfo: job || in.JobDoc,
+		JobInfo: job || in.Draft,
 	}
 }

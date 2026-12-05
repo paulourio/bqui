@@ -202,13 +202,14 @@ type Shell struct {
 
 	themeColors []objc.ID
 	commands    map[string]appkit.MenuItem // by command ID, bound to this window
-	readOnly    bool                       // editor read-only (job document)
 	revealGen   int
 
 	exportCancel func()
 	exportSeq    uint64
-	jobDocCancel context.CancelFunc
 	lastExport   app.ExportProgress
+	// openedJob is Open Job's job until its results run's GetJob reaches
+	// the inspector (one RPC for both).
+	openedJob *bq.JobRef
 
 	controls       app.Controls // what syncControls last derived
 	controlsSynced bool
@@ -527,7 +528,6 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Save", Symbol: "square.and.arrow.down", ID: "bqui.save", Run: s.SaveNow},
 			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
-			{Title: "Save Job SQL to Workbook", Symbol: "tray.and.arrow.down", ID: "bqui.saveJobToWorkbook", Run: func() { s.SaveJobDocToWorkbook() }},
 			{Title: "New Workbook", Symbol: "folder.badge.plus", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
 			{},
 			{Title: "Close Window", Symbol: "xmark.square", Action: "performClose:", Key: "w"},
@@ -992,11 +992,17 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	switch snap.State {
 	case app.RunDone, app.RunFailed, app.RunCancelled:
 		s.recordResults(snap)
+		s.feedOpenedJob(snap)
 
-		if snap.Job != nil {
-			s.Job.ShowJob(*snap.Job)
-		} else {
+		switch {
+		case snap.Job == nil:
 			s.Job.Clear(jobPaneNoJob)
+		case snap.Kind == app.RunKindJob && snap.JobDetails != nil:
+			// A reopened job had finished: the GetJob that loaded it is
+			// final, so it is not asked for again.
+			s.Job.ShowJobDetails(snap.JobDetails)
+		default:
+			s.Job.ShowJob(*snap.Job)
 		}
 
 		s.History.RefreshIfShown()

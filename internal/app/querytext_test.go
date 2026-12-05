@@ -55,13 +55,13 @@ func TestQueryText(t *testing.T) {
 		t.Errorf("other query: %q, %v; want its body without the header", got, err)
 	}
 
-	// With a job document open, a library path reads the file.
-	if err := w.OpenJobDoc(bq.JobRef{Project: "p", JobID: "j"}, "SELECT 'job'"); err != nil {
+	// With a draft open, a library path reads the file.
+	if err := w.OpenDraft(bq.JobRef{Project: "p", JobID: "j"}, open.Workbook, "SELECT 'job'", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
 	if got, err := w.QueryText(open.Path); err != nil || got == "SELECT 'job'" {
-		t.Errorf("job document open: %q, %v; want the file body", got, err)
+		t.Errorf("draft open: %q, %v; want the file body", got, err)
 	}
 
 	// Bound: one byte over store.MaxQueryBytes fails naming the limit; the

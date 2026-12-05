@@ -89,6 +89,12 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 		return nil
 	}
 
+	// Running a draft from the editor makes it a query first, so the run
+	// is recorded under its file.
+	if mark != nil && !s.keepDraft("") {
+		return nil
+	}
+
 	s.Workspace.Prepare(&req)
 
 	run := s.Runner.Start(req)
