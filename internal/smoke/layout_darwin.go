@@ -1141,15 +1141,35 @@ func runNarrowWindowChecks(s *ui.Shell, origFrame appkit.Rect, r *layoutResult) 
 	}
 }
 
+// splitWidths describes the main split view's panes for a failed size
+// check: each pane's width and minimum thickness, the divider, and the
+// window's minimum size.
+func splitWidths(s *ui.Shell, items []objc.ID) string {
+	parts := make([]string, 0, len(items)+2)
+
+	for i, it := range items {
+		vw := objc.Msg(objc.Msg(it, "viewController"), "view")
+		parts = append(parts, fmt.Sprintf("pane%d %.1f (min %.1f, frame x %.1f)", i,
+			appkit.ViewBounds(vw).Size.Width, objc.Send[float64](it, "minimumThickness"),
+			objc.Send[appkit.Rect](vw, "frame").Origin.X))
+	}
+
+	parts = append(parts,
+		fmt.Sprintf("divider %.1f", objc.Send[float64](objc.Msg(s.Split, "splitView"), "dividerThickness")),
+		fmt.Sprintf("window minSize %+v", objc.Send[appkit.Size](s.Window, "contentMinSize")))
+
+	return strings.Join(parts, ", ")
+}
+
 func verifyNarrowLayout(s *ui.Shell) []string {
 	var errs []string
 
+	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
+
 	cvB := appkit.ViewBounds(objc.Msg(s.Window, "contentView"))
 	if math.Abs(cvB.Size.Width-layoutNarrowWidth) > 1.5 || math.Abs(cvB.Size.Height-layoutNarrowHeight) > 1.5 {
-		errs = append(errs, fmt.Sprintf("contentView size=%.0fx%.0f want 900x600", cvB.Size.Width, cvB.Size.Height))
+		errs = append(errs, fmt.Sprintf("contentView size=%.0fx%.0f want 900x600 (%s)", cvB.Size.Width, cvB.Size.Height, splitWidths(s, items)))
 	}
-
-	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 	var contentView objc.ID
 
 	for idx, name := range []string{"sidebar", "content", "inspector"} {
