@@ -391,6 +391,7 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 
 	pr.tool("vmmap-query.txt", "vmmap", "--summary", pid)
 	pr.gridPhases(s, "", run, pid)
+	pr.phase("select-scroll", func(ph *phaseRun) ([]time.Duration, string) { return selectScrollPhase(s, ph) })
 
 	if FakeStorage != nil {
 		srun := pr.queryPhase(s, "query-storage", storageSQL, "storage", storageRows)
