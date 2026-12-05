@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/paulourio/bqlang"
 
+	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/ui"
 	"github.com/paulourio/bqui/internal/workload"
 )
@@ -26,6 +28,11 @@ const (
 	// switchSettle bounds the wait for a switched-to document's
 	// diagnostics; a switch past it counts as unsettled.
 	switchSettle = 30 * time.Second
+	// dwellSwitches more switches each wait switchDwell first, as a person
+	// reading a query does: past the page's model dispose delay (3 s), a
+	// query it does not keep is opened in bqls again.
+	dwellSwitches = 12
+	switchDwell   = 3500 * time.Millisecond
 
 	stressWindows  = 3 // the main window and two probe windows
 	stressDocBytes = 695 << 10
@@ -141,33 +148,96 @@ func docSwitchPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 		paths = append(paths, path)
 	}
 
-	b := s.Editor.Bridge
 	ops := make([]time.Duration, 0, docSwitches)
-	unsettled := 0
+	unsettled, reopened := 0, 0
 
 	for i := range docSwitches {
 		if i%15 == 0 {
 			sampleMemory(ph, fmt.Sprintf("switch%02d", i))
 		}
 
-		n0 := diagsRelayed(b)
-		t0 := time.Now()
-
-		onMain(func() { s.OpenLibraryQuery(paths[i%switchDocs]) })
-
-		if !waitEditorFor(switchSettle, func() bool { return diagsRelayed(b) > n0 }) {
-			unsettled++
-		}
-
-		ops = append(ops, time.Since(t0))
+		d, settled, again := timeSwitch(s, paths[i%switchDocs])
+		ops = append(ops, d)
+		unsettled += boolInt(!settled)
+		reopened += boolInt(again)
 	}
 
 	sampleMemory(ph, fmt.Sprintf("switch%02d", docSwitches))
+
+	dwell := make([]time.Duration, 0, dwellSwitches)
+	dwellReopened := 0
+
+	for i := range dwellSwitches {
+		time.Sleep(switchDwell)
+
+		d, settled, again := timeSwitch(s, paths[i%switchDocs])
+		dwell = append(dwell, d)
+		unsettled += boolInt(!settled)
+		dwellReopened += boolInt(again)
+	}
+
+	sampleMemory(ph, "dwell")
+	slices.Sort(dwell)
+	ph.timing("dwell_p50", dwell[len(dwell)/2])
+	ph.timing("dwell_max", dwell[len(dwell)-1])
 	ph.count("switches", int64(len(ops)))
 	ph.count("switches_unsettled", int64(unsettled))
+	ph.count("switches_reopened", int64(reopened))
+	ph.count("dwell_reopened", int64(dwellReopened))
 
-	return ops, fmt.Sprintf("%d switches among %d queries of %d KiB; op = switch → diagnostics",
-		docSwitches, switchDocs, switchDocSize>>10)
+	return ops, fmt.Sprintf("%d switches among %d queries of %d KiB, %d reopened in bqls; then %d after %v each, %d reopened, median %v; op = switch → shown, and diagnostics when reopened",
+		docSwitches, switchDocs, switchDocSize>>10, reopened, dwellSwitches, switchDwell, dwellReopened,
+		dwell[len(dwell)/2].Round(time.Millisecond))
+}
+
+// timeSwitch opens the workbook query at path and returns how long it
+// took to be ready, whether it got there within switchSettle, and whether
+// the page opened it in bqls again. The page has shown the query once a
+// flush sent after the switch comes back. A query whose model it had let
+// go is opened in bqls again (didOpen) and is ready once bqls sends its
+// diagnostics; one it kept has them already.
+func timeSwitch(s *ui.Shell, path string) (d time.Duration, settled, reopened bool) {
+	b := s.Editor.Bridge
+	n0, o0 := diagsRelayed(b), opensSent(b)
+	t0 := time.Now()
+
+	onMain(func() { s.OpenLibraryQuery(path) })
+
+	settled = editorFlushed(s.Editor, switchSettle)
+	if settled && opensSent(b) > o0 {
+		reopened = true
+		settled = waitEditorFor(switchSettle, func() bool { return diagsRelayed(b) > n0 })
+	}
+
+	return time.Since(t0), settled, reopened
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+
+	return 0
+}
+
+// opensSent counts the didOpen notifications the page sent to bqls.
+func opensSent(b *editor.Bridge) int64 {
+	return b.Stats().PageByMethod["textDocument/didOpen"].N
+}
+
+// editorFlushed asks p's page to flush and reports whether it answered
+// within timeout: the page has handled every message sent before.
+func editorFlushed(p *ui.EditorPane, timeout time.Duration) bool {
+	done := make(chan struct{})
+
+	onMain(func() { p.Flush(func() { close(done) }) })
+
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // wasmStressPhase opens two probe windows, loads a 695 KB document into
