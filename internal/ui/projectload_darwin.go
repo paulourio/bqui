@@ -118,7 +118,7 @@ func (a *App) projectIDs(ctx context.Context) ([]string, error) {
 
 	// The catalog index starts from this list; a list cut at the cap is
 	// left for the index to page through itself.
-	if len(ps) < bq.MaxListedObjects {
+	if a.opts.Live && len(ps) < bq.MaxListedObjects {
 		a.stores.PutProjects(sums)
 	}
 

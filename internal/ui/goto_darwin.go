@@ -211,7 +211,7 @@ func loadedParent(m *app.Explorer, project, dataset string) bool {
 // recordDatasetUse tells the catalog index the user looked at an object
 // of a dataset, so that dataset refreshes first.
 func (s *Shell) recordDatasetUse(info app.ObjectInfo) {
-	if info.Dataset != "" {
+	if s.opts.Live && info.Dataset != "" { // fake objects must not reach bqlang's shared cache
 		s.stores.RecordDatasetHit(info.Project, info.Dataset)
 	}
 }

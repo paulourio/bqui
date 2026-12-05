@@ -5,11 +5,13 @@ package ui
 import (
 	"log/slog"
 	"reflect"
+	"sync/atomic"
 
 	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // catalogIndexState is what applyCatalogIndex last gave the shared stores.
@@ -69,4 +71,26 @@ func (a *App) applyCatalogIndex() {
 	if err := a.stores.Prime(opts); err != nil {
 		slog.Warn("catalog index: no coordinator store", slog.Any("error", err))
 	}
+}
+
+// watchCatalogIndex follows the index's status: while it grows, every
+// window's explorer searches its filter again. Status changes arrive on
+// bqlang's goroutines and can come in bursts, so at most one refresh
+// waits for the main thread at a time.
+func (a *App) watchCatalogIndex() {
+	var pending atomic.Bool
+
+	a.stores.SubscribeIndex(func() {
+		if !pending.CompareAndSwap(false, true) {
+			return
+		}
+
+		objc.Main(func() { // app-wide: every window's explorer and health row
+			pending.Store(false)
+
+			for _, s := range a.windows {
+				s.Explorer.Model.RefreshSearch()
+			}
+		})
+	})
 }

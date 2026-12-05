@@ -140,6 +140,7 @@ func NewApp(opts Options) (*App, error) {
 	a.gateMenuItems()
 	a.newAppCompose()
 	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
+	a.watchCatalogIndex()
 
 	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
 		return nil, err
