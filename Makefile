@@ -42,7 +42,7 @@ export CGO_ENABLED := 0
 PUREGO_DIR := $(DIST)/puregomod
 PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-locked test-build puregomod clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-all vm-test-locked test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -62,16 +62,27 @@ lint: puregomod
 	GOOS=darwin GOARCH=arm64 golangci-lint run ./...
 	GOOS=darwin GOARCH=amd64 golangci-lint run ./...
 
-# Link every package's darwin test binary for both arches, and the arm64
-# commands. vet type-checks darwin code but never links it, so a bad
-# go:linkname or a missing symbol would only show up in the VM (amd64) or
-# on a Mac (arm64).
+# Packages with tests whose darwin file set differs from Linux (darwin-only
+# code or tests). Running and cross-linking only these avoids repeating the
+# ~35 pure-Go packages that `make test` already covers on Linux.
+DARWIN_TEST_PKGS = { \
+	GOOS=linux go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}} {{.GoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}{{end}}' ./...; \
+	GOOS=darwin go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}} {{.GoFiles}} {{.TestGoFiles}} {{.XTestGoFiles}}{{end}}' ./...; \
+} | sed '/^$$/d' | sort | uniq -u | awk '{print $$1}' | sort -u
+
+# All packages that have at least one test file on darwin (for vm-test-all).
+ALL_TEST_PKGS = GOOS=darwin go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | sed '/^$$/d'
+
+# Link every darwin-bearing package's test binary for both arches, and the
+# arm64 commands. vet type-checks darwin code but never links it, so a bad
+# go:linkname or a missing symbol would only show up on macOS.
 XTEST := $(DIST)/xtest
 test-build: puregomod
 	rm -rf -- '$(XTEST)'
+	pkgs="$$($(DARWIN_TEST_PKGS))"; \
 	for a in arm64 amd64; do \
 		mkdir -p $(XTEST)/$$a; \
-		for p in $$(GOOS=darwin go list ./...); do \
+		for p in $$pkgs; do \
 			GOOS=darwin GOARCH=$$a go test -c $(PUREGO) -o $(XTEST)/$$a/$$(echo $$p | tr / _).test $$p || exit 1; \
 		done; \
 	done
@@ -262,10 +273,12 @@ vm-profile-locked:
 	@# absent and 2 when the log is missing: only 1 passes.
 	$(SSH) 'grep "^bqui: profile: phase assertions failed" $(VM_DIR)/profile.log; test $$? -eq 1'
 
-# Cross-compile every package's tests for darwin/$(VM_ARCH) and run them on the
-# test Mac: the first pass uses the objc bridge's fast paths (the default),
-# then the appkit tests run again with its safety valve on
-# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way).
+# Cross-compile darwin-bearing packages' tests for darwin/$(VM_ARCH) and run
+# them on the test Mac: the first pass uses the objc bridge's fast paths (the
+# default), then the appkit tests run again with its safety valve on
+# (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way). Pure-Go
+# packages are covered locally by `make test`; use `make vm-test-all` to run
+# every package's tests on the Mac.
 # Each binary times out after VMTEST_TIMEOUT: a hung test panics with
 # every goroutine's stack instead of running on and skewing the Mac's
 # timings for every other run. The tests run while vm-test holds the lock
@@ -276,7 +289,15 @@ VMTEST_TIMEOUT ?= 10m
 vm-test: puregomod
 	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
-	for p in $$(GOOS=darwin go list ./...); do \
+	for p in $$($(DARWIN_TEST_PKGS)); do \
+		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+	done
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-test-locked
+
+vm-test-all: puregomod
+	rm -rf -- '$(VMTEST)'
+	mkdir -p $(VMTEST)
+	for p in $$($(ALL_TEST_PKGS)); do \
 		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
 	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-test-locked
