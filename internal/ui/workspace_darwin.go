@@ -156,7 +156,7 @@ func (s *Shell) updateTitle() {
 // autosave.
 func (s *Shell) showTitle() {
 	d := s.Workspace.DocTitle()
-	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited)
+	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited, false)
 }
 
 // keepChanges asks before replacing edited text; false cancels.

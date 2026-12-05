@@ -32,6 +32,7 @@ type OutlineCell struct {
 	Secondary bool // dimmed text (placeholders)
 	Wrap      bool // multi-line wrapping (needs OutlineOptions.AutomaticRowHeights)
 	CharWrap  bool // character-wrap unbroken tokens when Wrap is true
+	Italic    bool // the title in italics (a draft not saved yet)
 }
 
 // CellText is the content of a plain text column.
@@ -1010,6 +1011,7 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 	tf := objc.Msg(cell, "textField")
 	SetString(tf, c.Title)
 	setSecondary(tf, c.Secondary)
+	setItalic(tf, c.Italic) // cells are reused: upright again when not
 
 	if hasIcon {
 		if img := objc.Msg(cell, "imageView"); img != objc.Nil {
@@ -1297,6 +1299,51 @@ func setSecondary(tf objc.ID, secondary bool) {
 	}
 
 	objc.Msg(tf, "setTextColor:", objc.Msg(objc.Cls("NSColor"), color))
+}
+
+// setItalic sets a text field's font in italics or upright, keeping its
+// family and size (as setHeaderFont does for column titles).
+func setItalic(tf objc.ID, italic bool) {
+	font := objc.Msg(tf, "font")
+	if font == objc.Nil || FontIsItalic(font) == italic {
+		return
+	}
+
+	sel := "convertFont:toNotHaveTrait:"
+	if italic {
+		sel = "convertFont:toHaveTrait:"
+	}
+
+	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+	objc.Msg(tf, "setFont:", objc.Msg(fm, sel, font, italicFontMask))
+}
+
+// TitleItalic reports whether item's shown title is drawn in italics; ok
+// is false when its row is not shown (smoke checks).
+func (o *Outline) TitleItalic(item uint64) (italic, ok bool) {
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	if row < 0 {
+		return false, false
+	}
+
+	cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", int64(0), row, true)
+	if cell == objc.Nil {
+		return false, false
+	}
+
+	tf := objc.Msg(cell, "textField")
+	if tf == objc.Nil {
+		return false, false
+	}
+
+	return FontIsItalic(objc.Msg(tf, "font")), true
+}
+
+// FontIsItalic reports whether font has the italic trait (smoke checks).
+func FontIsItalic(font objc.ID) bool {
+	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+
+	return objc.Send[uint64](fm, "traitsOfFont:", font)&italicFontMask != 0
 }
 
 func stringOrNil(s string) objc.ID {
