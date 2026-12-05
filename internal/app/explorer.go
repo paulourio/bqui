@@ -153,6 +153,8 @@ type Explorer struct {
 
 	exp expansion
 
+	seed CatalogSeed // nil: listings are not shared with the catalog index
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -175,6 +177,10 @@ func (e *Explorer) Close() {
 	e.cancel()
 	e.wg.Wait()
 }
+
+// SetCatalogSeed shares later listings and opened datasets with the
+// catalog index (nil: stops). UI thread.
+func (e *Explorer) SetCatalogSeed(seed CatalogSeed) { e.seed = seed }
 
 // Tree returns the underlying tree.
 func (e *Explorer) Tree() *Tree { return e.tree }
@@ -284,15 +290,17 @@ func (e *Explorer) Expand(id uint64) {
 	e.refilter()
 	e.changed(id)
 
+	seed := e.seed
+
 	e.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(e.ctx, loadTimeout)
 		defer cancel()
 
 		var apply func()
 		if o.Kind == KindProject {
-			apply = e.loadProject(ctx, id, o)
+			apply = e.loadProject(ctx, id, o, seed)
 		} else {
-			apply = e.loadDataset(ctx, id, o)
+			apply = e.loadDataset(ctx, id, o, seed)
 		}
 
 		if ctx.Err() != nil && e.ctx.Err() != nil {
@@ -459,11 +467,13 @@ func (e *Explorer) fail(id uint64, err error) func() {
 	}
 }
 
-func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo) func() {
+func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo, seed CatalogSeed) func() {
 	sets, err := e.be.ListDatasets(ctx, o.Project, false)
 	if err != nil {
 		return e.fail(id, err)
 	}
+
+	seedDatasets(seed, o.Project, sets)
 
 	slices.SortFunc(sets, func(a, b bq.Dataset) int {
 		return strings.Compare(strings.ToLower(a.Ref.Dataset), strings.ToLower(b.Ref.Dataset))
@@ -496,7 +506,7 @@ type datasetListing struct {
 	err      error
 }
 
-func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo) func() {
+func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo, seed CatalogSeed) func() {
 	ds := o.DatasetRef()
 
 	var (
@@ -513,6 +523,8 @@ func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo) fun
 	if l.err != nil {
 		return e.fail(id, l.err)
 	}
+
+	seedTables(seed, ds, l.tables)
 
 	entries := buildDatasetEntries(o, l)
 

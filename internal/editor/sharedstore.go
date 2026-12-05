@@ -260,3 +260,35 @@ func (ss *SharedStores) Len() int {
 
 	return len(ss.entries)
 }
+
+// PutProjects hands the app's project list to the coordinator, the store
+// the catalog index runs in. It and the other seeding methods below do
+// nothing before the first store exists, and are safe from any goroutine.
+func (ss *SharedStores) PutProjects(projects []catalog.ProjectSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutProjects(projects)
+	}
+}
+
+// PutDatasetList hands a project's dataset list to the coordinator.
+func (ss *SharedStores) PutDatasetList(project string, datasets []catalog.DatasetSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutDatasetList(project, datasets)
+	}
+}
+
+// PutTableList hands a dataset's table list to the coordinator.
+func (ss *SharedStores) PutTableList(project, dataset string, tables []catalog.TableSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutTableList(project, dataset, tables)
+	}
+}
+
+// RecordDatasetHit tells the coordinator a dataset was used. It only
+// buffers; bqlang writes the hits on its own goroutine, so the main thread
+// may call it.
+func (ss *SharedStores) RecordDatasetHit(project, dataset string) {
+	if st := ss.Current(); st != nil {
+		st.RecordDatasetHit(project, dataset)
+	}
+}
