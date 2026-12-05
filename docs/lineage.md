@@ -2,7 +2,7 @@
 
 A Lineage bottom tab, placed right after Chart, draws the open query's table lineage from its SQL alone. Source tables, temp tables and written tables are nodes. Each statement is a box, and a box with a top-level `WITH` expands into the DAG of its CTEs. bqui reads no job history and calls no BigQuery API to draw it, and it builds nothing while the tab and the lineage window are both closed. The feature is experimental: `[ui.lineage] enabled = false` removes it completely.
 
-**Status:** planned 2026-12-03 on master `442eb1c`, branch `worktree-lineage`; the user agreed to the decisions below in chat the same day. All three chains are built (2026-12-04): chain A, the builder `internal/lineage`, on `feat/lineage-core`; chain B, the layout `internal/dag`, on `feat/lineage-dag`; chain C, the tab, the window and the `[ui.lineage]` switch, on `feat/lineage-ui`. They are merged on `integrate/2026-12-04-lineage-b`, not yet in master. Lineage from job history is not built. [Built in chain A](#built-in-chain-a), [Layout decisions](#layout-decisions-2026-12-03) and [Built in chain C](#built-in-chain-c) list where the build differs from the plan below; [Layout](#layout-2026-12-04) under Measured gives the layout timings.
+**Status:** planned 2026-12-03 on master `a772849`, branch `worktree-lineage`; the user agreed to the decisions below in chat the same day. All three chains are built (2026-12-04): chain A, the builder `internal/lineage`, on `feat/lineage-core`; chain B, the layout `internal/dag`, on `feat/lineage-dag`; chain C, the tab, the window and the `[ui.lineage]` switch, on `feat/lineage-ui`. They are merged on `integrate/2026-12-04-lineage-b`, not yet in master. Lineage from job history is not built. [Built in chain A](#built-in-chain-a), [Layout decisions](#layout-decisions-2026-12-03) and [Built in chain C](#built-in-chain-c) list where the build differs from the plan below; [Layout](#layout-2026-12-04) under Measured gives the layout timings.
 
 ## Decisions (2026-12-03)
 
@@ -118,7 +118,7 @@ The user's report: a `DECLARE … DEFAULT (WITH … SELECT …)` drew a box with
 - **Constants.** A variable whose value reads nothing traced draws nothing, and an assignment of a constant (`SET d = NULL`) ends the traced value: later uses draw no edge.
 - **How uses are found.** The walker stores, per statement, CTE and condition, the text spans of its expressions (its value only, for `DECLARE` and `SET`). The linker, which knows the variables traced so far, scans those spans for bare names that match one, case-insensitively, skipping strings, comments, backquoted names, field and path parts after `.`, `@` parameters, function names before `(` and aliases after `AS`. It scans nothing until a script traces a variable. The SQL alone cannot tell a column from a variable of the same name, so such a column draws an edge too.
 - **Statements without table words.** The prefilter skips statements that name no table keyword (`SET d = d + 1`), so they are not parsed. A `DECLARE` or `SET` among them is read from its text instead (`textAssign`): its names and its value's span. Inside an `EXECUTE IMMEDIATE` literal, variables are not traced.
-- **Cost (measured 2026-12-04).** An A/B of `BenchmarkBuild` against `0469680` ran on one idle P-core thread (CPU 3, re-pinned by `pinwatch.py`, no re-pins needed), with 6 alternating runs per side. Cold builds stayed within 3%: `Many` +2.3%, `Typical` +1.5%, and a 80-statement variable script (`Vars`) +3.0%. The warm rebuild of that script (`VarsUnchanged`) went from 78 to 125 µs: that is the use scan. Allocations rose by 1–6%, from the kept units and spans. The same change made `lineBreaks` use `strings.Count` when a span holds no `\r`. Alone, on L's text, the old byte loop took 127 µs in one binary and 250 µs in another with identical code, so its speed depended on where the loop landed in the binary; the new code takes 6.3 µs. `Unchanged` went from 411 to 248 µs and `Edit` from 3.91 to 3.75 ms. Part of that gain is the base binary's unlucky loop placement.
+- **Cost (measured 2026-12-04).** An A/B of `BenchmarkBuild` against `d435bc2` ran on one idle P-core thread (CPU 3, re-pinned by `pinwatch.py`, no re-pins needed), with 6 alternating runs per side. Cold builds stayed within 3%: `Many` +2.3%, `Typical` +1.5%, and a 80-statement variable script (`Vars`) +3.0%. The warm rebuild of that script (`VarsUnchanged`) went from 78 to 125 µs: that is the use scan. Allocations rose by 1–6%, from the kept units and spans. The same change made `lineBreaks` use `strings.Count` when a span holds no `\r`. Alone, on L's text, the old byte loop took 127 µs in one binary and 250 µs in another with identical code, so its speed depended on where the loop landed in the binary; the new code takes 6.3 µs. `Unchanged` went from 411 to 248 µs and `Edit` from 3.91 to 3.75 ms. Part of that gain is the base binary's unlucky loop placement.
 
 ### Dynamic SQL
 
@@ -274,7 +274,7 @@ The 5,000-statement document passes the 4,096 statements that bqpls parses per d
 
 ### Build measurements (2026-12-03)
 
-The benchmark `BenchmarkBuild` in `internal/lineage` builds the probe's generated scripts, the editor's typical buffer and its 3,000-statement workload buffer. Each row is one build. The counts do not depend on the machine. Each time is the median of 12 runs on one P-core thread, with the spread across runs, for the first chain A tip (`5242477`) and after the performance commits (`a5fb023`). The two builds ran in alternation, and every row's change has p = 0.000 to 0.001 (benchstat).
+The benchmark `BenchmarkBuild` in `internal/lineage` builds the probe's generated scripts, the editor's typical buffer and its 3,000-statement workload buffer. Each row is one build. The counts do not depend on the machine. Each time is the median of 12 runs on one P-core thread, with the spread across runs, for the first chain A tip (`61e5288`) and after the performance commits (`9b2098e`). The two builds ran in alternation, and every row's change has p = 0.000 to 0.001 (benchstat).
 
 | Case | Input | Parses | Nodes walked | Graph nodes, edges | Allocations | Time before | Time after |
 |---|---|---|---|---|---|---|---|
@@ -288,7 +288,7 @@ The benchmark `BenchmarkBuild` in `internal/lineage` builds the probe's generate
 | Many | 3,000 one-line statements, cold | 976 | 27,000 | 2,000, 1,950 (node bound) | 163,200 | 74.9 ms ± 1% | 37.5 ms ± 1% |
 | Typical | `workload.Typical`, 40 statements (11 KB), cold | 40 | 568 | 113, 96 | 9,643 | 5.10 ms ± 2% ¹ | 3.47 ms ± 1% |
 
-¹ Measured at `fe9b7c9`, the first commit with this case, against `f063ff9` in a separate run.
+¹ Measured at `0a76ca8`, the first commit with this case, against `ab05c3b` in a separate run.
 
 The allocation column is after the change; before it, each case allocated 4% to 11% more (L 166,700, Many 183,800). The pruned walk visits 87, 1,390 and 10,760 nodes for S, M and L, against the probe's 112, 1,742 and 13,362. OneBig and EditOneBig fold their reads past 300 into one node each, so a 1 MiB statement draws 605 nodes. Many stops at statement 976, where the node bound stops the graph; the parse column counts the statements a build reached.
 
@@ -320,7 +320,7 @@ For comparison, bqpls published diagnostics for the 987 KB statement 2.7 s after
 
 ### Layout (2026-12-04)
 
-`BenchmarkLayout`, `BenchmarkCull` and `BenchmarkNewGraph` in `internal/dag`, and `BenchmarkLayoutAt` against `BenchmarkRefLayoutAt` in `internal/plan`, ran at commit 9654ab2 on an i9-13900K. Each run was pinned to P-core CPU 8, whose SMT sibling is offline, and a watchdog re-pinned every thread every 10 ms, because this host moves pinned processes back to the E-cores. Each benchmark ran in 10 rounds of 300 ms, and a round started only when CPU 8 and all but one other P-core thread were under 10% busy and CPU pressure (`some avg10`) was under 5. During the runs the other P-core threads peaked at 11% (27% on CPU 0 during the plan rounds), and the E-cores at 32%. The table gives medians; every spread is within ±12%.
+`BenchmarkLayout`, `BenchmarkCull` and `BenchmarkNewGraph` in `internal/dag`, and `BenchmarkLayoutAt` against `BenchmarkRefLayoutAt` in `internal/plan`, ran at commit 45fe496 on an i9-13900K. Each run was pinned to P-core CPU 8, whose SMT sibling is offline, and a watchdog re-pinned every thread every 10 ms, because this host moves pinned processes back to the E-cores. Each benchmark ran in 10 rounds of 300 ms, and a round started only when CPU 8 and all but one other P-core thread were under 10% busy and CPU pressure (`some avg10`) was under 5. During the runs the other P-core threads peaked at 11% (27% on CPU 0 during the plan rounds), and the E-cores at 32%. The table gives medians; every spread is within ±12%.
 
 "Caps" graphs have 2,000 nodes. The graph `flatCap` has 4,000 random edges, `compoundCap` nests groups up to 8 levels deep under 4,000 random edges, and `lineageCap` has 124 statements of 12 CTEs with 2,582 edges. "Warm" reuses every cached ordering, and "expand one" expands a box whose ordering is not cached yet.
 
@@ -341,7 +341,7 @@ A warm layout at the caps and the first expansion of a box each take at most 0.3
 | 200 crossed stages | 77 µs | 474 µs | 359 / 2,652 |
 | 2,000 random stages | 3.05 ms | 32.6 ms | 2,327 / 13,227 |
 
-Two changes in this round lowered cold layouts without changing any result. The sweeps now stop at zero crossings, and levels of more than 64 edges count crossings with counting sorts. On 52 fixtures and random graphs, the crossings and a hash of every rectangle, layer and order matched the earlier code. In the A/B against commit 0acd3e3, cold layouts at the caps fell by 53% to 69%, the 13-stage fixture by 55%, and the chain and star by 69% and 75%. Three cases rose by less than 1% (p ≈ 0.04), and none of the warm cases runs the sweeps.
+Two changes in this round lowered cold layouts without changing any result. The sweeps now stop at zero crossings, and levels of more than 64 edges count crossings with counting sorts. On 52 fixtures and random graphs, the crossings and a hash of every rectangle, layer and order matched the earlier code. In the A/B against commit c1c6647, cold layouts at the caps fell by 53% to 69%, the 13-stage fixture by 55%, and the chain and star by 69% and 75%. Three cases rose by less than 1% (p ≈ 0.04), and none of the warm cases runs the sweeps.
 
 ## Built in chain A
 
