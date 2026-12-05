@@ -103,7 +103,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("compose", slow, composeFlow, composeChecks),
 		flowStep("graph-minimap", quick, minimapFlow, minimapChecks),
 		flowStep("chart", slow, chartFlow, chartChecks),
-		flowStep("chart-more", quick, chartMoreFlow, chartMoreChecks),
+		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks),        // depends on chart state; also multi-step chart rendering
 		flowStep("statement-summary", slow, statementFlow, statementChecks), // ~8 s: eleven fake runs
 		flowStep("results-window", slow, resultsWindowFlow, resultsWindowChecks),
 		flowStep("results-window-sort", slow, shellOnly(resultsWindowSortFlow), resultsWindowSortChecks),
