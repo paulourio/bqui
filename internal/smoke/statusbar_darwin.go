@@ -472,7 +472,7 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 		"label %q, days %d, jobs %d, slotMs %d, popover open %v close %v", u.Label, u.Days, u.Jobs, u.SlotMs, u.Opened, u.Closed)
 
 	h := r.Health
-	wantSvcs := []string{"BigQuery", "bqpls", "Compose", "Autocomplete"}
+	wantSvcs := []string{"BigQuery", "bqpls", "Compose", "Autocomplete", "Catalog"}
 	rep.check("statusbar-health", slices.Equal(h.Services, wantSvcs) && h.Opened && h.Closed,
 		"services %q, popover open %v close %v", h.Services, h.Opened, h.Closed)
 
