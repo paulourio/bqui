@@ -3,15 +3,72 @@
 package appkit
 
 import (
+	"fmt"
+	"path"
+	"runtime"
+	"strings"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
 // command is a Go action with a validation callback and, for a menu
-// item, an optional title callback.
+// item, an optional title callback. site is where it was made (leak
+// checks: CommandSites).
 type command struct {
 	run     func(sender objc.ID)
 	enabled func() bool
 	title   func() string
+	site    string
+}
+
+// commandSite is the first caller outside this package: the menu or
+// toolbar a command was made for.
+func commandSite() string {
+	var pcs [16]uintptr
+
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+
+	for {
+		f, more := frames.Next()
+		if !strings.Contains(f.Function, "/internal/appkit.") {
+			return fmt.Sprintf("%s:%d", path.Base(f.File), f.Line)
+		}
+
+		if !more {
+			return "appkit"
+		}
+	}
+}
+
+// MenuCommands counts the items of menu and its submenus whose target is
+// a command target (leak checks: how many one main menu holds).
+func MenuCommands(menu objc.ID) int {
+	if menu == objc.Nil {
+		return 0
+	}
+
+	n := 0
+
+	for _, it := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
+		if _, ok := commands.Get(objc.Msg(it, "target")); ok {
+			n++
+		}
+
+		n += MenuCommands(objc.Msg(it, "submenu"))
+	}
+
+	return n
+}
+
+// CommandSites counts the live command targets by where they were made
+// (leak checks: which menus or toolbars outlive their windows).
+func CommandSites() map[string]int {
+	out := map[string]int{}
+	for _, c := range commands.Values() {
+		out[c.site]++
+	}
+
+	return out
 }
 
 var (
@@ -60,7 +117,7 @@ var (
 // state.
 func newCommandTarget(run func(sender objc.ID), enabled func() bool, title func() string) objc.ID {
 	t := objc.Msg(objc.Msg(commandClass(), "alloc"), "init")
-	commands.Bind(t, command{run: run, enabled: enabled, title: title})
+	commands.Bind(t, command{run: run, enabled: enabled, title: title, site: commandSite()})
 
 	return t
 }
