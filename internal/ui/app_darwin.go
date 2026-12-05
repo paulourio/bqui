@@ -40,14 +40,16 @@ type App struct {
 	Themes []*theme.Theme
 	Theme  *theme.Theme
 
-	opts      Options
-	settings  *store.Settings
-	stores    *editor.SharedStores // the default catalog store of every window's bqls
-	compose   *compose.Service     // the Compose agents every window's boxes share
-	themeErrs []error
-	prefs     *prefsWindow
-	help      *helpWindow // the Help window, while open
-	keys      keyState
+	opts     Options
+	settings *store.Settings
+	stores   *editor.SharedStores // the default catalog store of every window's bqls
+	// catalogIndex is what applyCatalogIndex last gave stores.
+	catalogIndex catalogIndexState
+	compose      *compose.Service // the Compose agents every window's boxes share
+	themeErrs    []error
+	prefs        *prefsWindow
+	help         *helpWindow // the Help window, while open
+	keys         keyState
 	// lineageOn is [ui.lineage] enabled: the Lineage tab exists.
 	lineageOn bool
 	// lineageDir is the lineage direction every window uses, once a
@@ -137,6 +139,7 @@ func NewApp(opts Options) (*App, error) {
 	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
 	a.gateMenuItems()
 	a.newAppCompose()
+	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
 
 	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
 		return nil, err
@@ -289,6 +292,8 @@ func (a *App) UnpinProject(project string) {
 }
 
 func (a *App) saveSettings() {
+	a.applyCatalogIndex() // billing project, location, pins and stars steer the index
+
 	if a.opts.SettingsPath == "" {
 		return
 	}
@@ -409,6 +414,7 @@ func (a *App) ApplyUserSettings() {
 
 	a.applyLineage()
 	a.applyResultsSettings()
+	a.applyCatalogIndex()
 }
 
 // applyResultsSettings gives results windows the user file's JSON width
