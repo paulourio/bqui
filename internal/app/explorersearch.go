@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,8 +53,9 @@ type explorerSearch struct {
 	cancel   context.CancelFunc
 	inFlight bool
 
-	added map[uint64]bool // nodes the search added
-	hits  map[uint64]bool // nodes that are results, added or not
+	added   map[uint64]bool // nodes the search added
+	hits    map[uint64]bool // nodes that are results, added or not
+	holders map[uint64]bool // unloaded containers the search marked searched
 }
 
 // SetCatalogSearch lets the filter search the catalog index as well as
@@ -85,7 +87,9 @@ func (e *Explorer) RefreshSearch() {
 }
 
 // NoteSelected tells the index the user picked a search result, so it
-// lists the result's project or dataset soon. UI thread.
+// lists the result's project or dataset soon (opening a searched
+// container loads nothing, so this is how the index hears of it). UI
+// thread.
 func (e *Explorer) NoteSelected(id uint64) {
 	if !e.search.added[id] || e.search.cs == nil {
 		return
@@ -198,6 +202,17 @@ func (e *Explorer) applyHits(hits []catalog.SearchHit) {
 			e.removeSearchNode(id)
 		}
 	}
+
+	// A container left with no added node loads normally again.
+	for id := range s.holders {
+		if !slices.ContainsFunc(e.tree.Children(id), func(k uint64) bool { return s.added[k] }) {
+			if e.state[id] == searched {
+				e.state[id] = unloaded
+			}
+
+			delete(s.holders, id)
+		}
+	}
 }
 
 // placeHit finds or adds the nodes from h's project down to h and
@@ -281,6 +296,18 @@ func (e *Explorer) child(parent uint64, match func(ObjectInfo) bool) uint64 {
 }
 
 func (e *Explorer) addSearchNode(parent uint64, title, detail string, info ObjectInfo) uint64 {
+	// An unloaded container shows its results and opens without loading,
+	// so the filter can unfold it; a load would replace the results.
+	if parent != RootID && e.state[parent] == unloaded {
+		e.state[parent] = searched
+
+		if e.search.holders == nil {
+			e.search.holders = make(map[uint64]bool)
+		}
+
+		e.search.holders[parent] = true
+	}
+
 	id := e.tree.Add(parent, info.Kind, title, detail)
 	info.ID = id
 	e.info[id] = info
@@ -313,6 +340,7 @@ func (e *Explorer) removeSearchNode(id uint64) {
 		delete(e.info, k)
 		delete(e.state, k)
 		delete(e.search.added, k)
+		delete(e.search.holders, k)
 	}
 
 	forget(id)

@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -128,6 +127,7 @@ const (
 	loading
 	loaded
 	failed
+	searched // not loaded, holds catalog search results: opens without loading
 )
 
 // Explorer is the view model of the dataset browser: a lazily loaded
@@ -205,7 +205,7 @@ func (e *Explorer) SetProjects(projects []string) {
 
 	// The tree was rebuilt: the search's nodes are gone, so place the
 	// results again.
-	e.search.added, e.search.hits = nil, nil
+	e.search.added, e.search.hits, e.search.holders = nil, nil, nil
 	if e.filter != "" {
 		e.searchCatalog()
 	}
@@ -228,7 +228,7 @@ func (e *Explorer) Loading(id uint64) bool { return e.state[id] == loading }
 func (e *Explorer) Loaded(id uint64) bool {
 	s := e.state[id]
 
-	return s == loaded || s == failed
+	return s == loaded || s == failed || s == searched
 }
 
 // Find returns the node for project[.dataset[.name]], if it is in the tree,
@@ -282,7 +282,7 @@ func (e *Explorer) Expand(id uint64) {
 	}
 
 	switch e.state[id] {
-	case loading, loaded:
+	case loading, loaded, searched:
 		return
 	case unloaded, failed:
 	}
@@ -291,11 +291,6 @@ func (e *Explorer) Expand(id uint64) {
 	case KindProject, KindDataset:
 	default:
 		return
-	}
-
-	if e.search.added[id] && e.search.cs != nil {
-		// A search result's container: the index lists it soon too.
-		e.search.cs.Prefetch(catalog.IndexScope{Project: o.Project, Dataset: o.Dataset})
 	}
 
 	e.state[id] = loading

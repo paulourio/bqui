@@ -145,6 +145,13 @@ func TestExplorerSearchPlacesHits(t *testing.T) {
 	if present(e, l, "p1", "sales", "") {
 		t.Fatal("after clearing the filter: the added dataset is still there")
 	}
+
+	// p1 held a result, so it was searched; now it loads its real listing.
+	expandAndWait(t, e, l, find(t, e, l, "p1", "", ""))
+
+	if !present(e, l, "p1", "d1", "") || !present(e, l, "p1", "d2", "") {
+		t.Fatal("p1 did not load its datasets after the filter cleared")
+	}
 }
 
 // present reports whether the tree has the node.
@@ -156,9 +163,10 @@ func present(e *Explorer, l *uiLoop, project, dataset, name string) bool {
 	return ok
 }
 
-// A result inside a loaded dataset reuses the real node; expanding an
-// added dataset asks the index to list it and replaces the placed
-// result with the real listing.
+// A result inside a loaded dataset reuses the real node. A dataset that
+// holds placed results opens without loading (the filter unfolds it);
+// picking a result asks the index to list its dataset, and refreshing
+// the dataset replaces the placed result with the real listing.
 func TestExplorerSearchReusesAndReplaces(t *testing.T) {
 	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{
 		"t1": {{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "d1", Name: "t1", TableType: catalog.TableTypeTable}},
@@ -193,11 +201,27 @@ func TestExplorerSearchReusesAndReplaces(t *testing.T) {
 		t.Fatal("zz should be an added node")
 	}
 
+	var opened bool
+
+	l.do(func() {
+		e.Expand(d2)
+		opened = e.Loaded(d2) && !e.Loading(d2)
+	})
+
+	if !opened || !present(e, l, "p1", "d2", "zz") {
+		t.Fatalf("opening the searched d2: opened %v, zz kept %v; want both", opened, present(e, l, "p1", "d2", "zz"))
+	}
+
 	l.do(func() { e.NoteSelected(zz) })
-	expandAndWait(t, e, l, d2)
+	l.do(func() { e.Refresh(d2) })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for present(e, l, "p1", "d2", "zz") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	if present(e, l, "p1", "d2", "zz") {
-		t.Fatal("loading d2 kept the placed zz, which its listing lacks")
+		t.Fatal("refreshing d2 kept the placed zz, which its listing lacks")
 	}
 
 	fs.mu.Lock()
