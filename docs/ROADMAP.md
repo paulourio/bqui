@@ -118,7 +118,7 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 
 ### M20 — Open Job as a draft query
 
-**Status: built 2026-12-05 on branch `feat/job-copy`, not merged; full `vm-smoke` and `vm-restore` owed before the merge.** The spec is [job-copy.md](job-copy.md). One Open Job action (History's job menu, a History double-click, an inspector button) shows a job in the current window as a draft `Copy of <jobid>` in the active workbook, with the job's results and details. The first edit, ⌘S or Run turns the draft into a query; leaving it untouched drops it. The draft is italic in the Workbooks tree and in the window title. Open Job SQL, Save Job SQL to Workbook and the read-only job document go away.
+**Status: built 2026-12-05 on branch `feat/job-copy`, not merged; full `vm-smoke` (565/565) and `vm-restore` passed on the tip.** The spec is [job-copy.md](job-copy.md). One Open Job action (History's job menu, a History double-click, an inspector button) shows a job in the current window as a draft `Copy of <jobid>` in the active workbook, with the job's results and details. The first edit, ⌘S or Run turns the draft into a query; leaving it untouched drops it. The draft is italic in the Workbooks tree and in the window title. Open Job SQL, Save Job SQL to Workbook and the read-only job document go away.
 
 ---
 

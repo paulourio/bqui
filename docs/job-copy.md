@@ -96,4 +96,4 @@ A window holds at most one draft, in memory; the draft's text is the editor's an
 
 ## Measured (2026-12-05)
 
-On the Mini (macOS 27, dark): `make vm-test` and `make vm-smoke-quick FLOWS=windows` (run `quick,windows`, 0 failed) at the branch's last code change. The `job-copy` flow takes about 3.3 s. The full `make vm-smoke` and `make vm-restore` come before the merge.
+On the Mini (macOS 27, dark), at the branch's last code change (`780ce71a`): `make vm-test` passed; the full `make vm-smoke` (run `full`) passed 565 of 565 checks, the 9 Open Job checks among them; `make vm-restore` passed its four phases (55 checks, 0 failed). The `job-copy` flow takes about 3.3 s. Each commit before it builds for Linux and both Mac architectures and passes vet, lint and the store and app tests.
