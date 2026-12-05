@@ -41,7 +41,7 @@ func historySQLPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 	ids := make([]string, len(historySQLSizes))
 
 	for i, n := range historySQLSizes {
-		ids[i] = fmt.Sprintf("example-pipeline-job-0000-4000-8000-0001-%012d", n)
+		ids[i] = fmt.Sprintf("%s-%012d", jobDetailsPipelineID, n)
 		j := jobDetailsJob(ids[i], jobDetailsSQL(n, true, false), 3)
 		j.UserEmail = historySQLUser
 		adder.AddJob(j)
@@ -113,12 +113,14 @@ func historySQLPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 const historySQLMenuOpen = 1500 * time.Millisecond
 
 // historySQLMenuPing opens a context menu over History row r, as a
-// right-click does, posts a closure to the main queue (as objc.Main and
-// the stall watchdog do) while the menu is open, and returns how long
-// that closure waited. The menu cancels itself after historySQLMenuOpen
+// right-click does, posts a closure with objc.Main (as the stall
+// watchdog does) while the menu is open, and returns how long that
+// closure waited. The menu cancels itself after historySQLMenuOpen
 // through a perform in the common run loop modes. A wait near
-// historySQLMenuOpen means the main queue does not run during menu
-// tracking, so the watchdog reports an open menu as a stall.
+// historySQLMenuOpen means main-thread work does not run during menu
+// tracking, so the watchdog reports an open menu as a stall: 1.46 s on
+// the GCD main queue (2026-12-03); objc.Main's common-modes run loop
+// source (91d7c85) drains it at once (smoke check menu-open-main-runs).
 func historySQLMenuPing(s *ui.Shell, r int) time.Duration {
 	waited := make(chan time.Duration, 1)
 

@@ -6,6 +6,11 @@
 #	ssh owl@mac.home.arpa tart clone ghcr.io/cirruslabs/macos-golden-gate-vanilla:27.2 bqui-vm1
 #	tools/vmguest.sh bqui-vm1
 #
+# bqui-vm26 is a macOS 26 guest made the same way from
+# ghcr.io/cirruslabs/macos-tahoe-vanilla:26.6.2: some AppKit behavior
+# differs there (text layout cost, toolbar button shapes, control widths),
+# and corporate Macs run macOS 26.
+#
 # It sizes the guest, keeps it running headless under a LaunchAgent,
 # installs this PC's ssh key, and copies the test Mac's appearance and
 # keyboard layouts so a smoke run sees the same setup on every slot.

@@ -3,7 +3,10 @@
 package smoke
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
@@ -169,6 +173,101 @@ func jobDetailsJob(id, sql string, tables int) *bigquery.Job {
 	}
 }
 
+// jobDetailsPipelineCases are feature-pipeline jobs by the feature
+// columns their SQL selects: about 80 bytes a column, one per line.
+var jobDetailsPipelineCases = []struct {
+	name string
+	cols int
+}{
+	{"pipeline-110", 110},
+	{"pipeline-600", 600},
+	{"pipeline-2000", 2000},
+}
+
+// jobDetailsFeatureTables are the feature tables a pipeline job joins.
+var jobDetailsFeatureTables = []string{"features_spend_mix", "features_late_payments", "features_repayment", "features_repayment_weighted"}
+
+// jobDetailsFeature is the i-th made-up feature column name, 20 to 45
+// bytes of snake case, as feature stores name them.
+func jobDetailsFeature(i int) string {
+	domains := []string{"txn", "deposit", "loan", "card", "payment", "transfer"}
+	measures := []string{"amount", "count", "ratio", "balance", "days_late", "utilization"}
+	stats := []string{"mean", "max", "cv_rate", "slope", "share", "stddev"}
+	windows := []string{"p1m", "p3m", "p6m", "p12m"}
+
+	n := i
+	name := domains[n%6] + "_" + measures[n/6%6] + "_" + stats[n/36%6] + "_" + windows[n/216%4]
+
+	if v := n / 864; v > 0 {
+		name += fmt.Sprintf("_v%d", v)
+	}
+
+	return name
+}
+
+// jobDetailsPipelineSQL is a feature pipeline's training query: a
+// filtered population, then cols feature columns cast one per line from
+// four tables joined on the population's keys.
+func jobDetailsPipelineSQL(cols int) string {
+	var b strings.Builder
+
+	b.WriteString("WITH base AS (\nSELECT customer_id,\n       snapshot_dt,\n       CAST(default_90d_flag AS INT64) AS target_flag,\n" +
+		"  FROM `" + jobDetailsPipelineProject + ".risk_features_dev.population_sample`\n" +
+		" WHERE in_training_sample\n   AND NOT excluded_at_origin\n   AND default_90d_flag IS NOT NULL\n" +
+		"   AND (\n        (in_time_window = True AND in_region_scope = True)\n       )\n)\n\nSELECT base.customer_id,\n       base.snapshot_dt,\n       base.target_flag")
+
+	for i := range cols {
+		f := jobDetailsFeature(i)
+		fmt.Fprintf(&b, ",\n       CAST(f%d.%s AS FLOAT64) AS %s", i%len(jobDetailsFeatureTables), f, f)
+	}
+
+	b.WriteString("\n  FROM base")
+
+	for i, t := range jobDetailsFeatureTables {
+		fmt.Fprintf(&b, "\n       LEFT JOIN\n       `risk_features_dev.%s` AS f%d\n       USING (customer_id, snapshot_dt)\n", t, i)
+	}
+
+	return b.String()
+}
+
+// jobDetailsPipelineJob is a finished feature-pipeline job selecting
+// cols feature columns: about 25 Details rows (labels, destination, five
+// referenced tables) above its SQL, and a ten-stage plan.
+func jobDetailsPipelineJob(id string, cols int) *bigquery.Job {
+	j := jobDetailsJob(id, jobDetailsPipelineSQL(cols), 0)
+	j.JobReference.ProjectId = jobDetailsPipelineProject
+
+	ref := func(table string) *bigquery.TableReference {
+		return &bigquery.TableReference{ProjectId: jobDetailsPipelineProject, DatasetId: "risk_features_dev", TableId: table}
+	}
+
+	q := j.Configuration.Query
+	q.DestinationTable = &bigquery.TableReference{ProjectId: jobDetailsPipelineProject, DatasetId: "_0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3", TableId: "anon_0123456789abcdef0123456789abcdef01234567_training_set"}
+	q.WriteDisposition = "WRITE_TRUNCATE"
+	q.Priority = "INTERACTIVE"
+	j.Configuration.Labels = map[string]string{
+		"team": "risk-modeling", "env": "prod", "app": "feature-pipeline", "pipeline": "training-set-builder",
+		"stage": "develop", "cost_center": "analytics-0042", "owner": "model-platform", "schedule": "on-demand",
+		"run_kind": "batch", "tier": "standard", "version": "1",
+	}
+
+	st := j.Statistics.Query
+	st.ReferencedTables = []*bigquery.TableReference{ref("population_sample")}
+
+	for _, t := range jobDetailsFeatureTables {
+		st.ReferencedTables = append(st.ReferencedTables, ref(t))
+	}
+
+	for i := range 10 {
+		st.QueryPlan = append(st.QueryPlan, &bigquery.ExplainQueryStage{Id: int64(i), Name: fmt.Sprintf("S%02d: Join", i), Status: "COMPLETE"})
+	}
+
+	st.TotalPartitionsProcessed = 40
+	j.Statistics.ReservationId = "default-pipeline"
+
+	return j
+}
+
 // jobDetailsShow shows ref jobDetailsShows times and returns the longest
 // main-thread stall a show caused.
 func jobDetailsShow(s *ui.Shell, ph *phaseRun, name string, ref bq.JobRef) time.Duration {
@@ -198,11 +297,20 @@ func jobDetailsShowOnce(s *ui.Shell, ph *phaseRun, name string, ref bq.JobRef) t
 	return lag.finish().Max
 }
 
-// jobDetailsScroll scrolls Details to the middle of its tallest row (the
-// SQL) and back to the top, and returns that row's height and the main
-// thread time both scrolls took, drawing included.
+// jobDetailsScroll scrolls Details to its last row, then to the middle
+// of its tallest row (the SQL) and back to the top, and returns that
+// row's height and the main thread time the scrolls took, drawing
+// included.
 func jobDetailsScroll(s *ui.Shell) (float64, time.Duration) {
 	o := s.Inspector.DetailsOutline()
+
+	// Rows below the view keep estimated heights until they scroll into
+	// it: scroll to the last row first, so the tallest row is measured.
+	var last int64
+
+	onMain(func() { last = o.Rows() - 1 })
+
+	d := timedMain(s, func() { objc.Msg(o.View, "scrollRowToVisible:", last) })
 
 	var tall appkit.Rect
 
@@ -215,7 +323,7 @@ func jobDetailsScroll(s *ui.Shell) (float64, time.Duration) {
 	})
 
 	mid := appkit.MakeRect(0, tall.Origin.Y+tall.Size.Height/2, 1, 1)
-	d := timedMain(s, func() { objc.Msg(o.View, "scrollRectToVisible:", mid) })
+	d += timedMain(s, func() { objc.Msg(o.View, "scrollRectToVisible:", mid) })
 	d += timedMain(s, func() { objc.Msg(o.View, "scrollRectToVisible:", appkit.MakeRect(0, 0, 1, 1)) })
 
 	return tall.Size.Height, d
@@ -225,6 +333,13 @@ func jobDetailsScroll(s *ui.Shell) (float64, time.Duration) {
 const (
 	scrollerLegacy  int64 = 0 // always-shown scroll bars take width (a mouse attached)
 	scrollerOverlay int64 = 1
+)
+
+// jobDetailsPipelineID and jobDetailsPipelineProject shape a pipeline's
+// job: a long project ID and a job ID that a tool prefixes to a UUID.
+const (
+	jobDetailsPipelineID      = "example-pipeline-job-00000000-0000-4000-8000"
+	jobDetailsPipelineProject = "example-project-with-a-long-id"
 )
 
 // jobDetailsSweepMax is the most referenced tables the sweep shows.
@@ -248,9 +363,9 @@ func jobDetailsSweep(s *ui.Shell, ph *phaseRun, adder interface{ AddJob(*bigquer
 	)
 
 	for n := range jobDetailsSweepMax + 1 {
-		id := fmt.Sprintf("example-pipeline-job-0000-4000-8000-0001-%s%04d", name[:4], n)
+		id := fmt.Sprintf("%s-%s%04d", jobDetailsPipelineID, name[:4], n)
 		j := jobDetailsJob(id, jobDetailsSQL(1536, true, false), n)
-		j.JobReference.ProjectId = "example-project-long-id-01"
+		j.JobReference.ProjectId = jobDetailsPipelineProject
 		adder.AddJob(j)
 
 		ref := bq.JobRef{Project: j.JobReference.ProjectId, JobID: id, Location: "US"}
@@ -266,6 +381,59 @@ func jobDetailsSweep(s *ui.Shell, ph *phaseRun, adder interface{ AddJob(*bigquer
 	}
 
 	return worst, at, slow
+}
+
+// jobDetailsFilesMax bounds the job files jobDetailsFiles reads, and
+// jobDetailsFileBytes each one: a job resource holds at most 1 MB of SQL
+// plus its query plan.
+const (
+	jobDetailsFilesMax  = 32
+	jobDetailsFileBytes = 16 << 20
+)
+
+// jobDetailsFiles reads the job resources (jobs.get JSON, as `bq show
+// --format=json -j` prints) in the *.json files of dir, so the phase can
+// show a job someone reported without the job entering the repository.
+// An empty dir reads none.
+func jobDetailsFiles(dir string) ([]*bigquery.Job, error) {
+	if dir == "" {
+		return nil, nil
+	}
+
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var jobs []*bigquery.Job
+
+	for _, e := range ents {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+
+		if len(jobs) == jobDetailsFilesMax {
+			return jobs, fmt.Errorf("more than %d job files in %s", jobDetailsFilesMax, dir)
+		}
+
+		b, err := fsbound.ReadFile(filepath.Join(dir, e.Name()), jobDetailsFileBytes)
+		if err != nil {
+			return jobs, err
+		}
+
+		var j bigquery.Job
+		if err := json.Unmarshal(b, &j); err != nil {
+			return jobs, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+
+		if j.JobReference == nil {
+			return jobs, fmt.Errorf("%s: no jobReference", e.Name())
+		}
+
+		jobs = append(jobs, &j)
+	}
+
+	return jobs, nil
 }
 
 // jobDetailsPhase shows jobs with longer and longer SQL in the inspector,
@@ -314,6 +482,27 @@ func jobDetailsPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 
 	onMain(func() { editor, _ = s.SplitPositions() })
 
+	// measure shows the job ref names, scrolls through its Details and
+	// records the costs under name.
+	measure := func(name string, ref bq.JobRef) {
+		var passes int
+
+		onMain(func() { passes = s.Inspector.DetailsOutline().HeightPasses() })
+
+		stall := jobDetailsShow(s, ph, name, ref)
+
+		onMain(func() { passes = s.Inspector.DetailsOutline().HeightPasses() - passes })
+		ph.count("passes_per_show_"+name, int64(passes/jobDetailsShows))
+		tall, scroll := jobDetailsScroll(s)
+
+		ops = append(ops, stall, scroll)
+		ph.timing("stall_"+name, stall)
+		ph.count("tallest_row_"+name, int64(tall))
+		ph.timing("scroll_"+name, scroll)
+		notes = append(notes, fmt.Sprintf("%s=%v (row %.0f pt, scroll %v)", name,
+			stall.Round(time.Millisecond), tall, scroll.Round(time.Millisecond)))
+	}
+
 	for _, width := range jobDetailsWidths {
 		at := ""
 		if width > 0 {
@@ -323,24 +512,26 @@ func jobDetailsPhase(s *ui.Shell, ph *phaseRun) ([]time.Duration, string) {
 		}
 
 		for i, c := range jobDetailsCases {
-			name := c.name + at
-			var passes int
-
-			onMain(func() { passes = s.Inspector.DetailsOutline().HeightPasses() })
-
-			stall := jobDetailsShow(s, ph, name, refs[i])
-
-			onMain(func() { passes = s.Inspector.DetailsOutline().HeightPasses() - passes })
-			ph.count("passes_per_show_"+name, int64(passes/jobDetailsShows))
-			tall, scroll := jobDetailsScroll(s)
-
-			ops = append(ops, stall)
-			ph.timing("stall_"+name, stall)
-			ph.count("tallest_row_"+name, int64(tall))
-			ph.timing("scroll_"+name, scroll)
-			notes = append(notes, fmt.Sprintf("%s=%v (row %.0f pt, scroll %v)", name,
-				stall.Round(time.Millisecond), tall, scroll.Round(time.Millisecond)))
+			measure(c.name+at, refs[i])
 		}
+	}
+
+	// Jobs shaped like a feature pipeline's: their SQL row sits below
+	// about 25 other rows, out of view until Details scrolls to it.
+	for _, c := range jobDetailsPipelineCases {
+		j := jobDetailsPipelineJob("job_profile_details_"+strings.ReplaceAll(c.name, "-", "_"), c.cols)
+		adder.AddJob(j)
+		measure(c.name, bq.JobRef{Project: j.JobReference.ProjectId, JobID: j.JobReference.JobId, Location: "US"})
+	}
+
+	files, err := jobDetailsFiles(os.Getenv("BQUI_PROF_JOBS"))
+	if err != nil {
+		ph.fail("BQUI_PROF_JOBS: %v", err)
+	}
+
+	for i, j := range files {
+		adder.AddJob(j)
+		measure(fmt.Sprintf("file%d", i+1), bq.JobRef{Project: j.JobReference.ProjectId, JobID: j.JobReference.JobId, Location: j.JobReference.Location})
 	}
 
 	for _, style := range []struct {

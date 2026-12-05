@@ -34,6 +34,7 @@ func profilePhases() map[string]profilePhaseSpec {
 		"autofit-storage":       {requires: []string{"query-storage"}, needStorage: true},
 		"copy-storage":          {requires: []string{"query-storage"}, needStorage: true},
 		"json-storage":          {requires: []string{"query-storage"}, needStorage: true},
+		"select-scroll":         {requires: []string{"query"}},
 		"explorer":              {},
 		"explorer-filter":       {},
 		"job-details":           {},

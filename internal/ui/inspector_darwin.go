@@ -560,7 +560,11 @@ func sqlColorCount(o *appkit.Outline, src *detailsSource, key string) int {
 		}
 
 		cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
-		as := objc.Msg(objc.Msg(cell, "textField"), "attributedStringValue")
+		as := appkit.CellAttributedString(cell)
+		if as == objc.Nil {
+			return 0
+		}
+
 		n := min(objc.Send[uint64](as, "length"), 4096)
 		key := objc.String("NSColor")
 
@@ -1183,9 +1187,11 @@ func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
-	if len(r.SQL) > 0 {
-		// No tooltip: it would repeat up to app.MaxShownSQLBytes of SQL.
-		return appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), Spans: s.sqlSpans(r.SQL)}
+	if len(r.SQL) > 0 || r.Body != nil {
+		// A text view, not a text field (bug 02: see
+		// appkit/outline_body_darwin.go). No tooltip: it would repeat up
+		// to app.MaxShownSQLBytes of SQL.
+		return appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), Spans: s.sqlSpans(r.SQL), Body: true}
 	}
 
 	cell := appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), ToolTip: r.Value}

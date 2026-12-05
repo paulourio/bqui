@@ -21,7 +21,8 @@ VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
 # Test Macs that vm-smoke and vm-restore may use, as ssh destinations. Each
 # run takes the first free one (tools/vmslot.sh), so runs on different
 # slots go in parallel. Extra slots are macOS guests on the Mini, set from
-# the environment, for example VM_SLOTS='owl@mac.home.arpa bqui-vm1'.
+# the environment, for example VM_SLOTS='owl@mac.home.arpa bqui-vm1 bqui-vm26'
+# (bqui-vm1 runs macOS 27, bqui-vm26 macOS 26: see tools/vmguest.sh).
 # vm-profile, vm-screen, vm-run and vm-test use VM_HOST only.
 VM_SLOTS  ?= $(VM_HOST)
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
@@ -165,11 +166,13 @@ VM_TABLE_LOG = sleep 2; /usr/bin/log show --style compact --start "$$t0" \
 VM_TABLE_CHECK = n=$$(grep -c -e "$(VM_TABLE_WARNING)" -e "inside a delegate callback" $(1)); \
 	if [ "$$n" -gt 0 ]; then echo "FAIL: $$n table delegate reentrancy reports (AppKit warnings, Go stacks) in $(1)"; rc=1; fi
 
-# Per-slot artifact directories when VM_SLOTS lists multiple hosts so parallel
-# slot runs in one checkout never overwrite each other's fetched reports.
+# Per-slot artifact directories, so runs on different slots from one
+# checkout never overwrite each other's fetched reports, even when each
+# run names a single slot (two single-slot runs at once once shared
+# dist/smoke-vm and one was judged by the other's report).
 VM_SLOT_TAG    := $(shell printf '%s' '$(VM_HOST)' | tr -c 'A-Za-z0-9._-' _)
-VM_SMOKE_OUT   ?= $(DIST)/smoke-vm$(if $(filter-out 1,$(words $(VM_SLOTS))),-$(VM_SLOT_TAG))
-VM_RESTORE_OUT ?= $(DIST)/restore-vm$(if $(filter-out 1,$(words $(VM_SLOTS))),-$(VM_SLOT_TAG))
+VM_SMOKE_OUT   ?= $(DIST)/smoke-vm-$(VM_SLOT_TAG)
+VM_RESTORE_OUT ?= $(DIST)/restore-vm-$(VM_SLOT_TAG)
 $(call check_rel,$(VM_SMOKE_OUT),VM_SMOKE_OUT)
 $(call check_rel,$(VM_RESTORE_OUT),VM_RESTORE_OUT)
 
@@ -245,7 +248,10 @@ vm-restore-locked:
 # editor-corpus runs only with PROFILE_CORPUS set to bqlang's
 # e2e/testdata/bqlint_corpus folder, which is copied to the test Mac.
 # VM_PROFILE_ENV sets environment variables for the app, for example
-# VM_PROFILE_ENV=BQUI_OBJC_SAFE=1 to profile the objc bridge's safe paths.
+# VM_PROFILE_ENV=BQUI_OBJC_SAFE=1 to profile the objc bridge's safe paths,
+# or VM_PROFILE_ENV=BQUI_PROF_JOBS=<folder on the test Mac> to have
+# job-details also show the jobs.get JSON files in that folder (a reported
+# job, copied there by hand, that must stay out of the repository).
 PROFILE_ONLY ?=
 PROFILE_CORPUS ?=
 VM_PROFILE_ENV ?=

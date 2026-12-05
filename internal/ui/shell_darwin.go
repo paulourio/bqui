@@ -35,8 +35,11 @@ const (
 	windowMinHeight = 520
 	sidebarMin      = 172
 	contentMin      = 420
-	inspectorMin    = 300
-	inspectorWidth  = 440
+	// inspectorMin leaves the panes' minimums about 10 pt under
+	// windowMinWidth: the sidebar's minimum follows its switch, 177 pt on
+	// macOS 26, and at 300 the minimums held a 900 pt window at 905.
+	inspectorMin   = 290
+	inspectorWidth = 440
 	// The sidebar and the inspector have no maximum width: dragged past
 	// contentMin, the editor and results collapse and the inspector takes
 	// the window's width. inspectorHolding lets the inspector, not the
@@ -54,7 +57,7 @@ const (
 	bottomTabFontSize              = 11.0
 	bottomTabPadding               = 12.0
 	bottomTabMinWidth              = 36.0
-	bottomTabCompactPad            = 18.0
+	bottomTabCompactPad            = 16.0 // 18 made the compact tabs 405 pt in macOS 26's 400 pt pane at the minimum width
 	bottomTabCompactMinW           = 32.0
 	controlSizeSmall        uint64 = 1
 	lineBreakTruncatingTail uint64 = 4

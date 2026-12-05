@@ -175,6 +175,20 @@ func (r *Registry[T]) Len() int {
 	return len(r.m)
 }
 
+// Values returns a snapshot of every instance's state, in no order
+// (leak checks: what the live entries are).
+func (r *Registry[T]) Values() []T {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]T, 0, len(r.m))
+	for _, v := range r.m {
+		out = append(out, v)
+	}
+
+	return out
+}
+
 // ActionSelector is the selector sent to targets created by NewTarget.
 const ActionSelector = "invoke:"
 
