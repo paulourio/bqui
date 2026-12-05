@@ -1,0 +1,77 @@
+package app
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/paulourio/bqlang/catalog"
+
+	"github.com/paulourio/bqui/internal/settings"
+)
+
+// CatalogIndex is [ui.catalog] from the user file: whether the catalog
+// index runs and what it may do.
+type CatalogIndex struct {
+	On                bool     // index
+	InformationSchema bool     // information_schema
+	ExcludeProjects   []string // exclude_projects
+}
+
+// CatalogIndexSettings reads [ui.catalog] from the user file's [ui]
+// table. Missing keys take their defaults (index on, INFORMATION_SCHEMA
+// off, nothing excluded); an invalid value keeps the default and returns
+// a warning, as does an unknown key.
+func CatalogIndexSettings(ui map[string]any) (CatalogIndex, []string) {
+	values, warnings := settings.ReadUI(ui, "catalog")
+
+	var c CatalogIndex
+	c.On, _ = values["index"].(bool)
+	c.InformationSchema, _ = values["information_schema"].(bool)
+	c.ExcludeProjects, _ = values["exclude_projects"].([]string)
+
+	return c, warnings
+}
+
+// CatalogIndexInput is what the catalog index configuration follows:
+// the user file and the app's saved choices.
+type CatalogIndexInput struct {
+	Settings CatalogIndex
+	Billing  string   // billing project: runs INFORMATION_SCHEMA jobs
+	Location string   // query location ("" indexes every location)
+	Pinned   []string // explorer projects, in order
+	Starred  []string // starred datasets, "project.dataset"
+	Labels   bool     // [ui.labels] automatic: label INFORMATION_SCHEMA jobs
+}
+
+// CatalogIndexConfig turns in into bqlang's index configuration. The
+// billing project comes first among the priority projects, then the
+// pinned ones, without repeats; starred datasets are hot. Everything
+// else keeps bqlang's defaults (250 projects, 30 days kept, 2 workers at
+// 3 list calls a second).
+func CatalogIndexConfig(in CatalogIndexInput) catalog.IndexConfig {
+	cfg := catalog.DefaultIndexConfig()
+	cfg.Enabled = in.Settings.On
+	cfg.UseInformationSchema = in.Settings.InformationSchema
+	cfg.ExcludeProjects = slices.Clone(in.Settings.ExcludeProjects)
+	cfg.BillingProject = in.Billing
+	cfg.Location = in.Location
+
+	for _, p := range append([]string{in.Billing}, in.Pinned...) {
+		if p != "" && !slices.Contains(cfg.PriorityProjects, p) {
+			cfg.PriorityProjects = append(cfg.PriorityProjects, p)
+		}
+	}
+
+	for _, s := range in.Starred {
+		project, dataset, ok := strings.Cut(s, ".")
+		if ok && project != "" && dataset != "" {
+			cfg.PriorityDatasets = append(cfg.PriorityDatasets, catalog.DatasetRef{Project: project, Dataset: dataset})
+		}
+	}
+
+	if in.Labels {
+		cfg.InfoSchemaLabels = map[string]string{LabelRunBy: RunByBqui}
+	}
+
+	return cfg
+}
