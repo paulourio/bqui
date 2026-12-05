@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/paulourio/bqlang/catalog"
+
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -106,8 +109,17 @@ func (a *App) projectIDs(ctx context.Context) ([]string, error) {
 	}
 
 	ids := make([]string, 0, len(ps))
+	sums := make([]catalog.ProjectSummary, 0, len(ps))
+
 	for _, p := range ps {
 		ids = append(ids, p.ID)
+		sums = append(sums, catalog.ProjectSummary{ID: p.ID, FriendlyName: p.FriendlyName})
+	}
+
+	// The catalog index starts from this list; a list cut at the cap is
+	// left for the index to page through itself.
+	if len(ps) < bq.MaxListedObjects {
+		a.stores.PutProjects(sums)
 	}
 
 	slices.Sort(ids)

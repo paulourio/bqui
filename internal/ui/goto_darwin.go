@@ -26,6 +26,7 @@ func (s *Shell) objectAt(text string, line, character int) (app.ObjectAt, bool) 
 // they show: the explorer's Preview and a statement summary's. Cached
 // metadata is dropped first: a statement may have just replaced the table.
 func (s *Shell) Preview(info app.ObjectInfo) {
+	s.recordDatasetUse(info)
 	s.forgetMetadata(info.FullID())
 	s.setPaneCollapsed(inspectorItem, false)
 	s.Inspector.ShowPreview(info)
@@ -36,6 +37,7 @@ func (s *Shell) Preview(info app.ObjectInfo) {
 // on a project or dataset, which unfolds it, leaves the inspector as it
 // is.
 func (s *Shell) Inspect(info app.ObjectInfo) {
+	s.recordDatasetUse(info)
 	if opensInspector(info.Kind) {
 		s.setPaneCollapsed(inspectorItem, false)
 	}
@@ -204,4 +206,12 @@ func loadedParent(m *app.Explorer, project, dataset string) bool {
 	id, ok := m.Find(project, "", "")
 
 	return ok && m.Loaded(id)
+}
+
+// recordDatasetUse tells the catalog index the user looked at an object
+// of a dataset, so that dataset refreshes first.
+func (s *Shell) recordDatasetUse(info app.ObjectInfo) {
+	if info.Dataset != "" {
+		s.stores.RecordDatasetHit(info.Project, info.Dataset)
+	}
 }

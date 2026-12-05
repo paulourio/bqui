@@ -50,6 +50,7 @@ type ExplorerPane struct {
 func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	p := &ExplorerPane{s: s}
 	p.Model = app.NewExplorer(be, p.s.main, p.changed)
+	p.Model.SetCatalogSeed(s.stores) // listings seed the catalog index
 
 	p.Outline = appkit.NewOutline(explorerSource{p}, appkit.OutlineOptions{
 		OnSelect:            p.onSelect,
