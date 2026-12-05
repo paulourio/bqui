@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -50,6 +51,12 @@ type windowsResult struct {
 	// AppKit's windows when a settle wait timed out (diagnostics).
 	Lingering []string
 	Shells    int // empty closed windows AppKit still keeps
+
+	// CommandsBefore and CommandsAfter count live command targets by
+	// where they were made, around the cycles; MenuCommands is how many
+	// one main menu holds (AppKit may keep a few past main menus).
+	CommandsBefore, CommandsAfter map[string]int
+	MenuCommands                  int
 }
 
 // openWindow opens a window from s (⌘N) and waits for its editor.
@@ -161,6 +168,7 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 		r.TargetsBefore = objc.TargetCount()
 		r.WebBefore = webkit.Owners()
 		r.RegistriesBefore = appkit.RegistryStats()
+		r.CommandsBefore = appkit.CommandSites()
 		r.StoresBefore = s.CatalogStores()
 	})
 
@@ -193,6 +201,8 @@ func windowCyclesFlow(s *ui.Shell, r *windowsResult) {
 		r.TargetsAfter = objc.TargetCount()
 		r.WebAfter = webkit.Owners()
 		r.RegistriesAfter = appkit.RegistryStats()
+		r.CommandsAfter = appkit.CommandSites()
+		r.MenuCommands = appkit.MenuCommands(objc.Msg(s.NSApp, "mainMenu"))
 		r.StoresAfter = s.CatalogStores()
 	})
 }
@@ -212,10 +222,27 @@ func windowsChecks(rep *Report, r windowsResult) {
 		r.StoresAfter <= r.StoresBefore && r.Shells <= maxLingeringShells,
 		"%d cycles (closed windows freed before %v, after %v); web handlers %v → %v; goroutines %d → %d; targets %d → %d; heap %.1f → %.1f MB; "+
 			"footprint %d → %d KB; catalog stores %d → %d; empty windows AppKit keeps %d; AppKit windows %q; "+
-			"grown registries %v; registries %+v",
+			"grown registries %v; grown command sites %v; registries %+v",
 		r.Cycles, r.SettledBefore, r.SettledAfter, r.WebBefore, r.WebAfter, r.GoroutinesBefore, r.GoroutinesAfter,
 		r.TargetsBefore, r.TargetsAfter, r.HeapBeforeMB, r.HeapAfterMB,
-		r.FootBeforeKB, r.FootAfterKB, r.StoresBefore, r.StoresAfter, r.Shells, r.Lingering, grownRegistries(r), r.RegistriesAfter)
+		r.FootBeforeKB, r.FootAfterKB, r.StoresBefore, r.StoresAfter, r.Shells, r.Lingering, grownRegistries(r),
+		grownSites(r.CommandsBefore, r.CommandsAfter), r.RegistriesAfter)
+}
+
+// grownSites lists the sites with more live command targets after than
+// before, sorted.
+func grownSites(before, after map[string]int) []string {
+	var grown []string
+
+	for site, n := range after {
+		if n > before[site] {
+			grown = append(grown, fmt.Sprintf("%s %d→%d", site, before[site], n))
+		}
+	}
+
+	slices.Sort(grown)
+
+	return grown
 }
 
 // grownRegistries names the registries with more live entries after the
@@ -230,7 +257,7 @@ func grownRegistries(r windowsResult) []string {
 	var grown []string
 
 	for _, st := range r.RegistriesAfter {
-		if st.Live > before[st.Name]+registrySlack(st.Name, r.Shells) {
+		if st.Live > before[st.Name]+registrySlack(st.Name, r.Shells, r.MenuCommands) {
 			grown = append(grown, fmt.Sprintf("%s %d→%d", st.Name, before[st.Name], st.Live))
 		}
 	}
@@ -267,9 +294,10 @@ func liveEntries(name string) int {
 // delegates and key handlers follow the window object, not its content:
 // they vary with those windows, whose number is bounded separately
 // (maxLingeringShells). Targets and commands vary by one main menu per
-// kept window, and by one even when none is kept (menuTargetSlack,
+// kept window, and by one even when none is kept (menuTargetSlack;
+// commands: menuCommands, the count of one main menu, plus
 // menuCommandSlack). Every other registry must come back to its count.
-func registrySlack(name string, shells int) int {
+func registrySlack(name string, shells, menuCommands int) int {
 	menus := max(shells, 1)
 
 	switch name {
@@ -278,7 +306,7 @@ func registrySlack(name string, shells int) int {
 	case "targets":
 		return menus * menuTargetSlack
 	case "commands":
-		return menus * menuCommandSlack
+		return menus*menuCommands + menuCommandSlack
 	}
 
 	return 0
@@ -313,16 +341,19 @@ const windowSettleTimeout = 10 * time.Second
 
 // The main menu is rebuilt for each window that becomes main, and AppKit
 // keeps the menu it replaced for a while, so either count may include one
-// extra main menu: about 40 targets, and 19 commands (the items with an
-// Enabled func) today. Each empty closed window AppKit still keeps holds
-// one more such menu: runs that end with two kept windows show about 80
-// targets. A window that leaks three targets or one command shows over
-// the slack after the 20 cycles (60 targets or 20 commands on top of the
-// kept menus); the view registries, which have no slack, catch a leaked
-// view tree.
+// extra main menu: about 40 targets, and about 40 commands (the items with
+// an Enabled func; 19 in 2026-11, so the check counts them: menuCommands).
+// macOS 26 kept one more past main menu after the cycles than before
+// them (commands 120 → 160 from RebuildMenus, 2026-12-04). Each empty
+// closed window AppKit still keeps holds one more such menu: runs that
+// end with two kept windows show about 80 targets. A window that leaks
+// three targets or one command shows over the slack after the 20 cycles
+// (60 targets, or 20 commands against menuCommandSlack's 10, on top of
+// the kept menus); the view registries, which have no slack, catch a
+// leaked view tree.
 const (
 	menuTargetSlack  = 50
-	menuCommandSlack = 20
+	menuCommandSlack = 10
 )
 
 // windowGoroutineSlack allows for goroutines that come and go on their own
