@@ -298,7 +298,10 @@ func liveEntries(name string) int {
 // commands: menuCommands, the count of one main menu, plus
 // menuCommandSlack). Every other registry must come back to its count.
 func registrySlack(name string, shells, menuCommands int) int {
-	menus := max(shells, 1)
+	// One past main menu AppKit keeps anyway, and one per kept window: on
+	// macOS 26 a run that kept one empty window kept two menus (commands
+	// 160 → 240), and 80 cycles keep no more than 20 do.
+	menus := shells + 1
 
 	switch name {
 	case "windowDelegates", "keyHandlers":
