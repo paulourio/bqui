@@ -10,6 +10,13 @@
   var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bqui;
   var DEFAULT_URI = 'file:///bqui/tab-1.sql';
   var MODEL_DISPOSE_DELAY_MS = 3000;
+  // Models of documents shown before stay open (and so open in bqls, with
+  // their analysis) up to KEEP_MODELS of them and KEEP_MODEL_CHARS of
+  // text in all, so switching back to a recent query costs no didOpen and
+  // no analysis from scratch: 0.6 s and 90 MB for a 240 KiB query before.
+  // The least recently shown go first.
+  var KEEP_MODELS = 4;
+  var KEEP_MODEL_CHARS = 4 << 20;
   var FONT_FAMILY = '"bqui mono", ui-monospace, Menlo, monospace';
 
   // fontFamilyCSS puts the user's family ([ui.editor] font_family) before
@@ -536,6 +543,7 @@
   // highlighter throw "Unexpected error during occurrence request". Never
   // call ed.setModel elsewhere.
   var disposeTimers = Object.create(null);
+  var keptModels = []; // models shown before, least recent first
   function showModel(ed, path, text) {
     var uri = monaco.Uri.file(path.toLowerCase());
     var nextKey = uri.toString();
@@ -548,16 +556,39 @@
     var next = monaco.editor.getModel(uri) || monaco.editor.createModel(text, 'sql', uri);
     if (next.getValue() !== text) next.setValue(text);
     ed.setModel(next);
-    // Requests still running on the old model (semantic tokens, code lenses)
-    // reject if it is disposed under them, so dispose it a little later.
-    if (cur && cur !== next) {
-      var curKey = cur.uri.toString();
-      if (disposeTimers[curKey]) clearTimeout(disposeTimers[curKey]);
-      disposeTimers[curKey] = setTimeout(function () {
-        delete disposeTimers[curKey];
-        if (ed.getModel() !== cur && !cur.isDisposed()) cur.dispose();
-      }, MODEL_DISPOSE_DELAY_MS);
+    unkeepModel(next);
+    if (cur && cur !== next && !cur.isDisposed()) keepModel(ed, cur);
+  }
+
+  function unkeepModel(model) {
+    var i = keptModels.indexOf(model);
+    if (i >= 0) keptModels.splice(i, 1);
+  }
+
+  // keepModel keeps the model ed showed until now, then lets the least
+  // recently shown go past KEEP_MODELS or KEEP_MODEL_CHARS.
+  function keepModel(ed, model) {
+    unkeepModel(model);
+    keptModels.push(model);
+    var chars = 0;
+    for (var i = 0; i < keptModels.length; i++) chars += keptModels[i].getValueLength();
+    while (keptModels.length > KEEP_MODELS || (keptModels.length > 0 && chars > KEEP_MODEL_CHARS)) {
+      var old = keptModels.shift();
+      chars -= old.getValueLength();
+      disposeLater(ed, old);
     }
+  }
+
+  // disposeLater disposes a model ed no longer shows. Requests still
+  // running on it (semantic tokens, code lenses) reject if it is disposed
+  // under them, so it goes a little later.
+  function disposeLater(ed, model) {
+    var key = model.uri.toString();
+    if (disposeTimers[key]) clearTimeout(disposeTimers[key]);
+    disposeTimers[key] = setTimeout(function () {
+      delete disposeTimers[key];
+      if (ed.getModel() !== model && !model.isDisposed() && keptModels.indexOf(model) < 0) model.dispose();
+    }, MODEL_DISPOSE_DELAY_MS);
   }
 
   // setKeybindings replaces the keybindings.json rules Monaco applies
