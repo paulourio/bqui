@@ -78,6 +78,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
+| `bqui.reindexCatalog` | View > Re-index the Catalog | none |
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
 | `bqui.stop` | Query > Stop | ⌘. |

@@ -3,6 +3,8 @@ package app
 import (
 	"fmt"
 	"strings"
+
+	"github.com/paulourio/bqlang/catalog"
 )
 
 // HealthState is the operational status of a service bqui depends on.
@@ -302,4 +304,39 @@ func (h HealthSnapshot) ShortLabel() string {
 	}
 
 	return "1 issue"
+}
+
+// CatalogHealth summarizes the catalog index for the health popover: how
+// much of the catalog it has seen, and what holds it back. Only an index
+// error counts as a problem; off, waiting and rate limiting are notes.
+func CatalogHealth(live bool, st catalog.CatalogIndexStatus) ServiceHealth {
+	const name = "Catalog"
+
+	switch {
+	case !live:
+		return ServiceHealth{Name: name, State: HealthDisabled, Detail: "Offline fixture mode"}
+	case !st.Enabled:
+		return ServiceHealth{Name: name, State: HealthDisabled, Detail: "Index off ([ui.catalog] index)"}
+	}
+
+	c := st.Coverage
+	cov := fmt.Sprintf("%d of %d projects, %d of %d datasets, %d tables",
+		c.IndexedProjects, c.KnownProjects, c.IndexedDatasets, c.KnownDatasets, c.IndexedTables)
+
+	if c.BlockedProjects > 0 {
+		cov += fmt.Sprintf(", %d blocked", c.BlockedProjects)
+	}
+
+	switch {
+	case st.LastError != "":
+		return ServiceHealth{Name: name, State: HealthDegraded, Detail: trimHealthDetail(st.LastError + " · " + cov)}
+	case st.RateLimited:
+		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Slowed by BigQuery rate limits · " + cov)}
+	case st.Running && st.LeaseHeld:
+		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Indexing · " + cov)}
+	case st.Running:
+		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Another bqui is indexing · " + cov)}
+	}
+
+	return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Idle · " + cov)}
 }

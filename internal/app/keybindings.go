@@ -79,6 +79,7 @@ var Commands = []Command{
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},
 	{"bqui.refreshAllMetadata", "Refresh All Table Metadata"},
+	{"bqui.reindexCatalog", "Re-index the Catalog"},
 	{"bqui.run", "Run"},
 	{"bqui.runStatement", "Run Statement at Cursor"},
 	{"bqui.stop", "Stop"},

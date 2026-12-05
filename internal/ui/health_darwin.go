@@ -267,7 +267,9 @@ func (a *App) HealthSnapshot() app.HealthSnapshot {
 
 	autoSvc := app.AutocompleteHealth(bqplsSvc.State == app.HealthOK, kiroState, a.kiroDetail)
 
-	return app.HealthSnapshot{Services: []app.ServiceHealth{bqSvc, bqplsSvc, composeSvc, autoSvc}}
+	catalogSvc := app.CatalogHealth(a.opts.Live, a.stores.Current().CatalogIndexStatus()) // nil-safe
+
+	return app.HealthSnapshot{Services: []app.ServiceHealth{bqSvc, bqplsSvc, composeSvc, autoSvc, catalogSvc}}
 }
 
 func (a *App) aggregateBQPLSHealth() (state, detail string) {

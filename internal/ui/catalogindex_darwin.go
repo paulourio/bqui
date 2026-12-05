@@ -91,6 +91,21 @@ func (a *App) watchCatalogIndex() {
 			for _, s := range a.windows {
 				s.Explorer.Model.RefreshSearch()
 			}
+
+			a.refreshAllHealth() // the Catalog row
 		})
 	})
+}
+
+// ReindexCatalog forgets the index's backoffs and blocked projects and
+// asks it to list the whole catalog again (View ▸ Re-index the Catalog).
+func (s *Shell) ReindexCatalog() {
+	st := s.stores.Current()
+	if st == nil || !s.opts.Live {
+		return
+	}
+
+	st.ResetIndexState("")
+	st.Prefetch(catalog.IndexScope{Force: true})
+	s.status("Re-indexing the catalog in the background…")
 }
