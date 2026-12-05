@@ -21,7 +21,8 @@ VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
 # Test Macs that vm-smoke and vm-restore may use, as ssh destinations. Each
 # run takes the first free one (tools/vmslot.sh), so runs on different
 # slots go in parallel. Extra slots are macOS guests on the Mini, set from
-# the environment, for example VM_SLOTS='owl@mac.home.arpa bqui-vm1'.
+# the environment, for example VM_SLOTS='owl@mac.home.arpa bqui-vm1 bqui-vm26'
+# (bqui-vm1 runs macOS 27, bqui-vm26 macOS 26: see tools/vmguest.sh).
 # vm-profile, vm-screen, vm-run and vm-test use VM_HOST only.
 VM_SLOTS  ?= $(VM_HOST)
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
