@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -153,7 +154,8 @@ type Explorer struct {
 
 	exp expansion
 
-	seed CatalogSeed // nil: listings are not shared with the catalog index
+	seed   CatalogSeed // nil: listings are not shared with the catalog index
+	search explorerSearch
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -199,6 +201,13 @@ func (e *Explorer) SetProjects(projects []string) {
 
 	if len(projects) >= maxListedObjects {
 		addTruncatedPlaceholder(e.tree, RootID, "projects", maxListedObjects)
+	}
+
+	// The tree was rebuilt: the search's nodes are gone, so place the
+	// results again.
+	e.search.added, e.search.hits = nil, nil
+	if e.filter != "" {
+		e.searchCatalog()
 	}
 
 	e.refilter()
@@ -284,6 +293,11 @@ func (e *Explorer) Expand(id uint64) {
 		return
 	}
 
+	if e.search.added[id] && e.search.cs != nil {
+		// A search result's container: the index lists it soon too.
+		e.search.cs.Prefetch(catalog.IndexScope{Project: o.Project, Dataset: o.Dataset})
+	}
+
 	e.state[id] = loading
 	e.tree.Clear(id)
 	e.tree.Add(id, KindPlaceholder, "Loading…", "")
@@ -345,8 +359,12 @@ func (e *Explorer) isDescendant(k, ancestor uint64) bool {
 
 // SetFilter shows only nodes whose title contains q (case-insensitive), their
 // ancestors, and the descendants of matching containers. "" clears it.
+// With a catalog search (SetCatalogSearch) and two or more characters,
+// it also searches the catalog index and shows its results, placing
+// those the loaded tree lacks (searchCatalog).
 func (e *Explorer) SetFilter(q string) {
 	e.filter = strings.ToLower(strings.TrimSpace(q))
+	e.searchCatalog()
 	e.refilter()
 	e.changed(RootID)
 }
@@ -427,6 +445,7 @@ func (e *Explorer) refilter() {
 
 	if e.filter != "" {
 		e.textFilter()
+		e.showHits()
 	}
 
 	if !e.starredOnly {

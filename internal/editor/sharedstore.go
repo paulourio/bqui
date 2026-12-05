@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -290,5 +291,23 @@ func (ss *SharedStores) PutTableList(project, dataset string, tables []catalog.T
 func (ss *SharedStores) RecordDatasetHit(project, dataset string) {
 	if st := ss.Current(); st != nil {
 		st.RecordDatasetHit(project, dataset)
+	}
+}
+
+// Search searches the coordinator's catalog index (an empty result with
+// no store yet). Safe from any goroutine.
+func (ss *SharedStores) Search(ctx context.Context, req catalog.SearchRequest, onUpdate func(catalog.SearchUpdate)) catalog.SearchUpdate {
+	st := ss.Current()
+	if st == nil {
+		return catalog.SearchUpdate{Phase: catalog.SearchPhaseDone}
+	}
+
+	return st.Search(ctx, req, onUpdate)
+}
+
+// Prefetch asks the coordinator to list a project or dataset soon.
+func (ss *SharedStores) Prefetch(scope catalog.IndexScope) {
+	if st := ss.Current(); st != nil {
+		st.Prefetch(scope)
 	}
 }
