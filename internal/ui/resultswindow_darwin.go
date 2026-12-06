@@ -431,9 +431,20 @@ func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state s
 func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
 
 // goToStatement moves the opener's editor to a statement.
+// The window that opened this one has closed: no editor holds its query.
 func (w *ResultsWindow) goToStatement(st app.Statement, sql string, run int) {
+	if w.shell.closed {
+		w.notify(noEditorForStatement)
+
+		return
+	}
+
 	w.shell.goToStatement(st, sql, run)
 }
+
+// noEditorForStatement is a results window's answer to Go to Statement
+// once the editor window that ran the script has closed.
+const noEditorForStatement = "The editor window that ran this script is closed."
 
 // tintStatement does nothing: the opener's editor tints the statements
 // its own job tree picks.
@@ -443,9 +454,23 @@ func (*ResultsWindow) tintStatement(*app.Statement, string, int) {}
 func (*ResultsWindow) focusLineage(*app.Statement, string, int) {}
 
 // openWindow and copyJSON act through the window that opened this one.
-func (w *ResultsWindow) openWindow(r *app.Run, ref bq.JobRef) { w.shell.openWindow(r, ref) }
+// The opener may have closed: the App's live window opens it then.
+func (w *ResultsWindow) openWindow(r *app.Run, ref bq.JobRef) {
+	if r == nil {
+		w.app.openJobWindow(w.shell.Runner, ref, w.shell)
 
-func (w *ResultsWindow) copyJSON(ref bq.JobRef) { w.shell.copyJSON(ref) }
+		return
+	}
+
+	if s := w.app.liveShell(w.shell); s != nil {
+		s.openResultsWindowFor(r, TabResults)
+	}
+}
+
+// copyJSON reports in the window's own header.
+func (w *ResultsWindow) copyJSON(ref bq.JobRef) {
+	copyJobJSON(w.shell.scripts, ref, w.notify, func(err error) { w.fail(copyJobJSONTitle, err) })
+}
 
 // viewStatementResults is a listing row's View Results in the window.
 func (w *ResultsWindow) viewStatementResults(stmt int) {

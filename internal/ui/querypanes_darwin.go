@@ -11,6 +11,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -250,41 +251,95 @@ func (s *Shell) openWindow(run *app.Run, ref bq.JobRef) {
 		return
 	}
 
-	r := s.Runner.OpenJob(ref)
+	s.openJobWindow(s.Runner, ref, s)
+}
+
+// openJobWindow opens a Results window of job ref once a run of it (the
+// one it returns, for tests),
+// made by runner, has loaded: through from when it is still open, else
+// through the App's other editor window. The run is released on every
+// path (the window keeps its own share), also when every window closed
+// meanwhile.
+func (a *App) openJobWindow(runner *app.Runner, ref bq.JobRef, from *Shell) *app.Run {
+	r := runner.OpenJob(ref)
 
 	go func() {
 		<-r.Done()
 
-		s.main(func() {
-			s.openResultsWindowFor(r, TabResults) // the window shares r
-			r.Release()
+		objc.Main(func() { // app-wide: the opener may have closed (liveShell)
+			defer r.Release()
+
+			if s := a.liveShell(from); s != nil {
+				s.openResultsWindowFor(r, TabResults)
+			}
 		})
 	}()
+
+	return r
 }
 
-// copyJSON copies job ref's whole jobs.get answer, read off the main
-// thread (through the window's job cache), as indented JSON.
+// liveShell is s while it is open, else the App's last open editor
+// window (nil: none).
+func (a *App) liveShell(s *Shell) *Shell {
+	if s != nil && !s.closed {
+		return s
+	}
+
+	if a == nil {
+		return nil
+	}
+
+	if a.last != nil && !a.last.closed {
+		return a.last
+	}
+
+	for _, w := range a.windows {
+		if !w.closed {
+			return w
+		}
+	}
+
+	return nil
+}
+
+// copyJSON copies job ref's whole jobs.get answer as indented JSON and
+// says so in the status bar.
 func (s *Shell) copyJSON(ref bq.JobRef) {
+	copyJobJSON(s.scripts, ref, func(msg string) {
+		if !s.closed {
+			s.status(msg)
+		}
+	}, func(err error) {
+		if !s.closed {
+			s.fail(copyJobJSONTitle, err)
+		}
+	})
+}
+
+// copyJobJSON reads job ref through store (its job cache) off the main
+// thread and copies its JSON; say and fail report the outcome on the main
+// thread (they check that their window is still open).
+func copyJobJSON(store *app.ScriptStore, ref bq.JobRef, say func(string), fail func(error)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
 		defer cancel()
 
-		j, err := s.scripts.Job(ctx, ref)
+		j, err := store.Job(ctx, ref)
 
 		var b []byte
 		if err == nil {
 			b, err = app.JobJSON(j)
 		}
 
-		s.main(func() {
+		objc.Main(func() { // app-wide: say and fail check their window
 			if err != nil {
-				s.fail("Copy as JSON", err)
+				fail(err)
 
 				return
 			}
 
 			appkit.CopyToPasteboard(string(b))
-			s.status("Copied " + ref.JobID + " as JSON (" + app.Bytes(int64(len(b))) + ").")
+			say("Copied " + ref.JobID + " as JSON (" + app.Bytes(int64(len(b))) + ").")
 		})
 	}()
 }
