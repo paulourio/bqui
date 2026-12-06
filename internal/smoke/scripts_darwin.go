@@ -106,10 +106,12 @@ type scriptJobsResult struct {
 
 	// Lineage follows the pick.
 	LineagePicked, LineageBack int
+	LineageDimmed, DimmedBack  bool
 	// A script whose DECLARE and SET have no box: statements map by
 	// position, not by count.
 	DeclareCTAS, DeclareSelect, DeclareNone int
 	DeclareMismatch                         string
+	DeclareDimmed                           bool // dimmed with no box picked (must not be)
 
 	// Go to a statement in the editor.
 	GoTo, GoToAfterEdit [2]int
@@ -594,11 +596,11 @@ func scriptLineage(s *ui.Shell, r *scriptJobsResult) {
 
 	pickNode(s, 2)
 	waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == 3 })
-	onMain(func() { r.LineagePicked = s.Lineage().SelectedStatement() })
+	onMain(func() { r.LineagePicked, r.LineageDimmed = s.Lineage().SelectedStatement(), s.Lineage().Dimmed() })
 
 	pickNode(s, -1)
 	waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == 0 })
-	onMain(func() { r.LineageBack = s.Lineage().SelectedStatement() })
+	onMain(func() { r.LineageBack, r.DimmedBack = s.Lineage().SelectedStatement(), s.Lineage().Dimmed() })
 }
 
 // scriptGoTo clicks statement 3's line:col button: the editor goes to
@@ -783,7 +785,7 @@ func scriptLineageDeclare(s *ui.Shell, workbook string, r *scriptJobsResult) {
 	r.DeclareSelect = pick(3, 4)
 	r.DeclareNone = pick(0, 0)
 	waitMain(loadTimeout, func() bool { return s.Lineage().Mismatch() != "" })
-	onMain(func() { r.DeclareMismatch = s.Lineage().Mismatch() })
+	onMain(func() { r.DeclareMismatch, r.DeclareDimmed = s.Lineage().Mismatch(), s.Lineage().Dimmed() })
 	pickNode(s, -1)
 }
 
@@ -856,8 +858,9 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		"copied job %q, status %q", r.CopiedID, r.CopyStatus)
 	rep.check("script-window", r.WindowRows == 5 && r.WindowStart == -1 && r.WindowPlan == 3 && r.MainPickKept,
 		"window tree %d rows on %d; statement 2 there: %d plan rows; main pick kept %v", r.WindowRows, r.WindowStart, r.WindowPlan, r.MainPickKept)
-	rep.check("script-lineage", r.LineagePicked == 3 && r.LineageBack == 0,
-		"statement 3 picked: lineage box %d selected; the script picked: %d", r.LineagePicked, r.LineageBack)
+	rep.check("script-lineage", r.LineagePicked == 3 && r.LineageBack == 0 && r.LineageDimmed && !r.DimmedBack,
+		"statement 3 picked: lineage box %d selected, dimmed %v; the script picked: %d, dimmed %v",
+		r.LineagePicked, r.LineageDimmed, r.LineageBack, r.DimmedBack)
 	rep.check("script-goto", r.GoTo == [2]int{r.Line3, 1} && r.Line3 > 0 && r.GoToAfterEdit == [2]int{1, 1} &&
 		r.GoToStatus == "The open query does not contain this script" && r.GoToMenu,
 		"statement 3 → %v; after an edit (applied %v) → %v, status %q; menu item %v", r.GoTo, r.Edited, r.GoToAfterEdit, r.GoToStatus, r.GoToMenu)
@@ -868,7 +871,7 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		"running %q (second window %q), done %q, failed %q, opened %q",
 		r.StatusRunning, r.StatusOther, r.StatusDone, r.StatusFailed, r.StatusOpened)
 	rep.check("script-lineage-position", r.DeclareCTAS == 2 && r.DeclareSelect == 4 && r.DeclareNone == 0 &&
-		r.DeclareMismatch == "The open query no longer matches this run.",
+		r.DeclareMismatch == "The open query no longer matches this run." && !r.DeclareDimmed,
 		"DECLARE script: CTAS → box %d (want 2), SELECT → box %d (want 4), DECLARE → %d with %q",
 		r.DeclareCTAS, r.DeclareSelect, r.DeclareNone, r.DeclareMismatch)
 	rep.check("script-open-running", r.RunningOpenOff && r.RunningOpenTip == "The statement is still running",
