@@ -1,0 +1,380 @@
+//go:build darwin
+
+package ui
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/bq"
+)
+
+// scriptRefreshEvery is how often a running script's statements are
+// listed again.
+const scriptRefreshEvery = 2 * time.Second
+
+// pickHost is what a window does for its job tree's picks.
+type pickHost interface {
+	// detachShown takes the shown run out of Results with what showing
+	// it again needs (nil: none shown).
+	detachShown() *parked
+	// showHeld gives a run detachShown took back to Results.
+	showHeld(p *parked)
+	// openChild is a run of a statement's job, which showChild shows.
+	openChild(ref bq.JobRef) *app.Run
+	showChild(r *app.Run)
+	// main runs fn on the main thread unless the window closed.
+	main(fn func())
+}
+
+// jobPick is a run's job tree and the job its panes show. Picking a
+// statement shows a run of its job (app.Runner.OpenJob) in Results, which
+// every other tab follows; the script's own run is held meanwhile and
+// shown again when the root is picked. Main thread only.
+type jobPick struct {
+	host  pickHost
+	list  *JobList
+	store *app.ScriptStore
+
+	run    *app.Run // the run the tree describes (nil: none)
+	snap   app.RunSnapshot
+	parent *bigquery.Job // the run's job, as last reported
+	script app.Script
+	picked int // -1: the run's own job
+
+	// userPicked is set by a pick the user made during this run: the
+	// end of the run then leaves the pick alone.
+	userPicked bool
+	// sawRunning is set when the run was seen before it finished; only
+	// such a run picks its last statement when it ends (a run shown
+	// again, finished, stays on the script).
+	sawRunning, endPicked bool
+	unfolded              bool // the tree was unfolded for this run
+
+	held         *parked  // the script's run while a statement shows
+	child        *app.Run // the shown statement's run
+	childRunning bool     // the child was opened before its statement finished
+
+	gen         int
+	cancel      context.CancelFunc
+	loading     bool
+	again       bool // follow again when the load in flight ends
+	loadedAt    time.Time
+	finalLoaded bool
+	refresh     *time.Timer
+}
+
+func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
+	p := &jobPick{host: host, store: store, picked: -1}
+	p.list = newJobList(p.userPick)
+
+	return p
+}
+
+// update routes an update of r: the run the tree describes refreshes
+// it, held or shown; a statement's run is the panes' alone.
+func (p *jobPick) update(r *app.Run, shown bool) {
+	switch {
+	case r == p.child:
+	case p.held != nil && r == p.held.run, shown:
+		p.follow(r)
+	}
+}
+
+// follow notes that r, the run the tree describes, changed: a new run
+// starts a new tree; a script lists its statements (again every
+// scriptRefreshEvery while it runs, once more when it ends).
+func (p *jobPick) follow(r *app.Run) {
+	if r == nil {
+		p.drop(nil)
+
+		return
+	}
+
+	if r != p.run {
+		p.reset()
+		p.run = r
+	}
+
+	p.snap = r.Snapshot()
+	if p.snap.JobDetails != nil {
+		p.parent = p.snap.JobDetails
+	}
+
+	if runGoingState(p.snap.State) {
+		p.sawRunning = true
+	}
+
+	if !app.IsScriptJob(p.parent) {
+		p.show()
+
+		return
+	}
+
+	if !p.unfolded {
+		p.unfolded = true
+		p.list.SetFolded(false)
+	}
+
+	final := p.final()
+
+	switch {
+	case p.loading:
+		p.again = true
+	case final && p.finalLoaded:
+	case final || time.Since(p.loadedAt) >= scriptRefreshEvery:
+		p.load(final)
+	default:
+		p.schedule()
+	}
+
+	p.show()
+}
+
+// final reports that the run's job has finished, so its statement list
+// no longer changes.
+func (p *jobPick) final() bool {
+	if !runGoingState(p.snap.State) {
+		return true
+	}
+
+	return p.parent != nil && p.parent.Status != nil && p.parent.Status.State == "DONE"
+}
+
+// load lists the script's statements off the main thread.
+func (p *jobPick) load(final bool) {
+	if p.snap.Job == nil {
+		return
+	}
+
+	p.gen++
+	gen, ref, total := p.gen, *p.snap.Job, int64(0)
+
+	if st := p.parent.Statistics; st != nil {
+		total = st.NumChildJobs
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+	p.cancel, p.loading = cancel, true
+
+	go func() {
+		sc, err := p.store.Script(ctx, ref, final, total)
+		cancel()
+
+		p.host.main(func() {
+			if gen != p.gen {
+				return
+			}
+
+			p.loading, p.loadedAt = false, time.Now()
+
+			if err != nil {
+				slog.Default().Warn("script statements", "job", ref.JobID, "error", err)
+			} else {
+				p.loaded(sc, final)
+			}
+
+			if p.again {
+				p.again = false
+				p.follow(p.run)
+			} else if !final {
+				p.schedule()
+			}
+		})
+	}()
+}
+
+// loaded shows a listing; the final one of a run seen running picks its
+// last statement unless the user picked a node meanwhile.
+func (p *jobPick) loaded(sc app.Script, final bool) {
+	p.script = sc
+	p.finalLoaded = p.finalLoaded || final
+	p.show()
+	p.reopenChild()
+
+	if final && p.sawRunning && !p.userPicked && !p.endPicked {
+		p.endPicked = true
+
+		if i := sc.ResultStatement(); i >= 0 {
+			p.pick(i)
+		}
+	}
+}
+
+// schedule lists a running script again after scriptRefreshEvery, also
+// when no run update comes meanwhile.
+func (p *jobPick) schedule() {
+	if p.refresh != nil {
+		return
+	}
+
+	gen := p.gen
+	p.refresh = time.AfterFunc(scriptRefreshEvery, func() {
+		p.host.main(func() {
+			p.refresh = nil
+
+			if gen == p.gen && p.run != nil && !p.loading {
+				p.follow(p.run)
+			}
+		})
+	})
+}
+
+// show lists the run's job and its statements in the tree.
+func (p *jobPick) show() {
+	if p.run == nil || p.snap.Job == nil {
+		p.list.Show(nil, "")
+
+		return
+	}
+
+	rows := app.JobListRows(p.parent, p.script, time.Now())
+	if !strings.Contains(rows[0].Label, " · ") && !p.snap.Started.IsZero() {
+		rows[0].Label += " · " + p.snap.Started.Local().Format("15:04") // the job's creation time is not known yet
+	}
+	if rows[0].State = runNodeState(p.snap, rows[0].State); rows[0].ToolTip == "" {
+		rows[0].ToolTip = p.snap.Job.JobID
+	}
+
+	p.list.Show(rows, p.script.Note())
+	p.list.Select(p.picked)
+}
+
+// runNodeState is the root's state: the run's outcome once it ended (its
+// last job snapshot may predate it), else the job's.
+func runNodeState(snap app.RunSnapshot, job string) string {
+	switch snap.State {
+	case app.RunFailed:
+		return app.StatementFailed
+	case app.RunCancelled:
+		return app.StatementCancelled
+	case app.RunDone:
+		return app.StatementDone
+	case app.RunRunning, app.RunFetching:
+	}
+
+	if job == app.StatementDone {
+		return app.StatementRunning // rows still loading
+	}
+
+	return job
+}
+
+// userPick is a pick the user made in the tree, the listing or View
+// Results.
+func (p *jobPick) userPick(stmt int) {
+	if p.run == nil {
+		return
+	}
+
+	p.userPicked = true
+	p.pick(stmt)
+}
+
+// pick shows node stmt in the panes: the script's run for -1, a run of
+// that statement's job otherwise.
+func (p *jobPick) pick(stmt int) {
+	if stmt >= len(p.script.Statements) || stmt < -1 {
+		p.list.Select(p.picked)
+
+		return
+	}
+
+	if stmt < 0 {
+		p.picked = -1
+		p.list.Select(-1)
+
+		if h := p.held; h != nil {
+			p.held, p.child = nil, nil
+			p.host.showHeld(h)
+		}
+
+		return
+	}
+
+	if p.held == nil {
+		if p.held = p.host.detachShown(); p.held == nil {
+			return
+		}
+	}
+
+	st := p.script.Statements[stmt]
+	p.picked = stmt
+	p.list.Select(stmt)
+	p.child = p.host.openChild(st.Ref)
+	p.childRunning = st.State == app.StatementRunning || st.State == app.StatementPending
+	p.host.showChild(p.child)
+}
+
+// reopenChild opens the shown statement again once the listing reports
+// it finished: it was opened running, with a partial plan and rows.
+func (p *jobPick) reopenChild() {
+	if p.child == nil || !p.childRunning || p.picked < 0 || p.picked >= len(p.script.Statements) {
+		return
+	}
+
+	switch p.script.Statements[p.picked].State {
+	case app.StatementRunning, app.StatementPending:
+		return
+	}
+
+	p.pick(p.picked)
+}
+
+// heldGoing reports a held script run that still runs.
+func (p *jobPick) heldGoing() bool { return p.held != nil && runGoing(p.held.run) }
+
+// cancelHeld stops and gives up a held script run (its query goes to
+// the Trash), forgetting the tree.
+func (p *jobPick) cancelHeld() {
+	if p.held != nil {
+		p.held.run.Cancel()
+	}
+
+	p.drop(nil)
+}
+
+// backOut picks the script again (its query's panes are being parked:
+// they keep the script's run).
+func (p *jobPick) backOut() {
+	if p.held != nil {
+		p.pick(-1)
+	}
+}
+
+// drop forgets the tree's run (another run shows, the window closes):
+// the held script run is given up, unless it is keep, which Results
+// takes back. The shown statement's run is Results', which releases it
+// with whatever it shows next.
+func (p *jobPick) drop(keep *app.Run) {
+	if h := p.held; h != nil && h.run != keep {
+		h.drop()
+	}
+
+	p.held, p.child = nil, nil
+	p.reset()
+	p.list.Show(nil, "")
+}
+
+// reset forgets the run: its tree, pick and loads.
+func (p *jobPick) reset() {
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+
+	if p.refresh != nil {
+		p.refresh.Stop()
+		p.refresh = nil
+	}
+
+	p.gen++
+	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
+	p.picked, p.userPicked, p.sawRunning, p.endPicked, p.unfolded = -1, false, false, false, false
+	p.loading, p.again, p.finalLoaded, p.loadedAt = false, false, false, time.Time{}
+}

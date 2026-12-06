@@ -68,21 +68,55 @@ func (s *Shell) parkPanes(key string) {
 		return
 	}
 
-	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
-	styleKey := s.Results.StyleKey()
+	s.pick.backOut() // a statement's run is not parked: its script's is
 
-	if r, release := s.Results.Detach(); r != nil {
-		r.ParkCache()
-		e.Run = &parked{
-			run: r, release: release, chart: s.Chart.source(r), styleKey: styleKey,
-			fileID: s.resultsFileOf(r.Snapshot().ID),
-		}
+	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
+	if p := s.detachShown(); p != nil {
+		p.run.ParkCache()
+		e.Run = p
 	}
 
 	for _, p := range s.panes.Park(key, e, parkedGoing) {
 		p.drop()
 	}
 }
+
+// detachShown takes the shown run out of Results with what showing it
+// again needs (nil when none shows); the caller holds Results' ownership
+// of it.
+func (s *Shell) detachShown() *parked {
+	styleKey := s.Results.StyleKey()
+
+	r, release := s.Results.Detach()
+	if r == nil {
+		return nil
+	}
+
+	return &parked{
+		run: r, release: release, chart: s.Chart.source(r), styleKey: styleKey,
+		fileID: s.resultsFileOf(r.Snapshot().ID),
+	}
+}
+
+// showHeld shows a run detachShown took (parked or held by the job tree)
+// again: Results takes back its ownership.
+func (s *Shell) showHeld(p *parked) {
+	s.showRunCore(p.run, p.chart)
+
+	if p.fileID != "" {
+		s.resultsFile = shownFile{run: p.run.Snapshot().ID, file: p.fileID}
+	}
+
+	s.Results.SetStyleKey(p.styleKey)
+	s.showRunDetails(p.run.Snapshot())
+}
+
+// openChild is a run of a script statement's job (the job tree's pick).
+func (s *Shell) openChild(ref bq.JobRef) *app.Run { return s.Runner.OpenJob(ref) }
+
+// showChild shows a statement's run; the script's editor run keeps its
+// marks.
+func (s *Shell) showChild(r *app.Run) { s.showRunCore(r, s.chartSource(r)) }
 
 // drop gives up the slot's ownership of its run (never blocks).
 func (p *parked) drop() {
@@ -100,14 +134,10 @@ func (s *Shell) restorePanes(key string) {
 	e, ok := s.panes.Take(key)
 
 	if p := e.Run; p != nil {
-		s.showRunFrom(p.run, p.chart)
-
-		if p.fileID != "" {
-			s.resultsFile = shownFile{run: p.run.Snapshot().ID, file: p.fileID}
-		}
-
-		s.Results.SetStyleKey(p.styleKey)
-		s.showRunDetails(p.run.Snapshot())
+		s.pick.drop(p.run)
+		s.dropOtherRun(p.run)
+		s.showHeld(p)
+		s.pick.follow(p.run)
 	} else {
 		s.clearPanes()
 		s.offerPastRun()
@@ -135,6 +165,7 @@ func (s *Shell) defaultTab() int {
 // clearPanes empties the result panes (the run is already detached) and
 // forgets the saved results, so a relaunch does not show another query's.
 func (s *Shell) clearPanes() {
+	s.pick.drop(nil)
 	s.Results.SetStyleKey("")
 	s.resultsFile = shownFile{}
 	s.JSON.Update(app.RunSnapshot{})
@@ -241,6 +272,10 @@ func (s *Shell) runningQueries() int {
 		n++
 	}
 
+	if s.pick.heldGoing() {
+		n++ // a script whose statement shows
+	}
+
 	return n
 }
 
@@ -265,6 +300,8 @@ func (s *Shell) forgetQueryPanes(keys ...string) {
 		}
 
 		if s.panesFollowed && s.panesDoc == key {
+			s.pick.cancelHeld()
+
 			if r, release := s.Results.Detach(); r != nil {
 				r.Cancel()
 

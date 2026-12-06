@@ -1,0 +1,377 @@
+//go:build darwin
+
+package smoke
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+// scriptDoc is two blank lines, three CREATE TEMP TABLE statements and a
+// final query, each three lines: in the run's SQL the statements start
+// at 1:1, 4:1, 7:1 and 10:1, in the document on lines 3, 6, 9 and 12.
+// The fake gives statement i 2+i plan stages and (i+1) MiB processed; the
+// last returns 7 rows.
+const scriptDoc = "\n\n" +
+	"CREATE TEMP TABLE smoke_a AS\nSELECT 1 AS x\nFROM t;\n" +
+	"CREATE TEMP TABLE smoke_b AS\nSELECT 2 AS x\nFROM t;\n" +
+	"CREATE TEMP TABLE smoke_c AS\nSELECT 3 AS x\nFROM t;\n" +
+	"WITH w AS (SELECT 1 AS x)\nSELECT x FROM w\nLIMIT 7;\n"
+
+// scriptJobsResult captures the job tree of a script run.
+type scriptJobsResult struct {
+	// A plain run, the tree folded by hand first.
+	StartFolded, PlainFolded bool
+	StartWidth               float64
+	PlainRows                []string
+
+	// The script run.
+	Unfolded      bool
+	Labels        []string
+	Symbols       []string
+	EndPicked     int
+	EndKind       string
+	EndRows       int64
+	TabBefore     int
+	TabAfter      int
+	ScriptRunHeld bool
+
+	// Picks.
+	Pick2Job, Pick2JSON    string
+	Pick2Plan              int64
+	Pick2Graph             int
+	DDLSummary             ui.SummaryProbe
+	Rows4                  int64
+	Pick3Plan              int64
+	Pick2Owners            int
+	BackSame, BackHeldNone bool
+
+	// Fold, park, History.
+	FoldedWidth, UnfoldedWidth float64
+	NewWindowFolded            bool
+	ParkPicked                 int
+	ParkSame                   bool
+	HistoryRows                int
+
+	// A held run: the pick stays where the user put it.
+	RunningRows      int
+	RunningSymbols   []string
+	RunningPicked    int
+	AfterReleaseRows int
+	AfterPicked      int
+	CancelledSymbols []string
+
+	Err string
+}
+
+// treeLabels and treeSymbols read the job tree (main thread).
+func treeLabels(s *ui.Shell) []string {
+	var out []string
+	for _, r := range s.JobList().Rows() {
+		out = append(out, r.Label)
+	}
+
+	return out
+}
+
+func treeSymbols(s *ui.Shell) []string {
+	var out []string
+	for i := range s.JobList().Rows() {
+		out = append(out, s.JobList().Symbol(i))
+	}
+
+	return out
+}
+
+// pickNode selects node stmt (-1: the root) as a click does.
+func pickNode(s *ui.Shell, stmt int) {
+	onMain(func() { s.JobList().Outline().Select(s.JobList().Item(stmt)) })
+}
+
+// shownJob is the job of the run Results shows ("" none).
+func shownJob(s *ui.Shell) string {
+	if r := s.Results.Current(); r != nil {
+		if j := r.Snapshot().Job; j != nil {
+			return j.JobID
+		}
+	}
+
+	return ""
+}
+
+// shownDone reports Results showing a finished run of job id.
+func shownDone(s *ui.Shell, id string) bool {
+	r := s.Results.Current()
+
+	return r != nil && shownJob(s) == id && r.Snapshot().State == app.RunDone
+}
+
+// scriptJobsFlow runs a script and drives its job tree.
+func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
+	var r scriptJobsResult
+
+	orig, ok := s.Workspace.CurrentQuery()
+	if !ok {
+		r.Err = "no open query"
+
+		return r
+	}
+
+	lib := s.Workspace.Library()
+
+	q, err := lib.CreateQuery(orig.Workbook, scriptDoc)
+	if err != nil {
+		r.Err = err.Error()
+
+		return r
+	}
+
+	other, err := lib.CreateQuery(orig.Workbook, "SELECT 2;\n")
+	if err != nil {
+		r.Err = err.Error()
+
+		return r
+	}
+
+	defer onMain(func() { s.OpenLibraryQuery(orig.Path) })
+
+	onMain(func() {
+		s.OpenLibraryQuery(q.Path)
+		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
+		r.StartFolded, r.StartWidth = s.JobList().Folded(), s.JobList().Width()
+	})
+
+	// A single statement leaves the tree folded; unfolded, it is one job.
+	waitRun(s, func() { s.RunSQL("SELECT 1") })
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 1 })
+	onMain(func() {
+		r.PlainFolded = s.JobList().Folded()
+		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
+		r.PlainRows = treeLabels(s)
+		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
+	})
+
+	// The script unfolds it and picks its last statement when it ends;
+	// the tab the user chose meanwhile stays.
+	var run *app.Run
+
+	onMain(func() {
+		s.RunSQL(scriptDoc)
+		run = s.Results.Current()
+		s.SelectTab(ui.TabJSON)
+		r.TabBefore = s.SelectedTab()
+	})
+
+	if run == nil {
+		r.Err = "the script did not start"
+
+		return r
+	}
+
+	select {
+	case <-run.Done():
+	case <-time.After(loadTimeout):
+	}
+
+	if run.Snapshot().Job == nil {
+		r.Err = "the script did not run"
+
+		return r
+	}
+
+	job := run.Snapshot().Job.JobID
+	child := func(i int) string { return "script_job_" + job + "_" + strconv.Itoa(i) }
+
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && shownDone(s, child(3)) })
+	onMain(func() {
+		r.Unfolded = !s.JobList().Folded()
+		r.Labels, r.Symbols = treeLabels(s), treeSymbols(s)
+		r.EndPicked, r.EndKind = s.JobList().Picked(), s.Results.Current().Snapshot().Kind
+		r.EndRows, _ = s.Results.LoadedRows()
+		r.TabAfter = s.SelectedTab()
+		r.ScriptRunHeld = s.HeldRun() == run
+	})
+
+	// Statement 2: every tab shows its job.
+	pickNode(s, 1)
+	waitMain(loadTimeout, func() bool { return shownDone(s, child(1)) && s.Plan.Rows() == 3 })
+	waitMain(loadTimeout, func() bool { v, _ := s.Job.Value("Job ID"); return strings.HasSuffix(v, "_1") })
+
+	var pick2 *app.Run
+
+	onMain(func() {
+		pick2 = s.Results.Current()
+		r.Pick2Plan, r.Pick2Graph = s.Plan.Rows(), s.Graph.Nodes()
+		r.Pick2Job, _ = s.Job.Value("Job ID")
+		r.Pick2JSON = s.JSON.Note()
+	})
+
+	// Statement 1 (CTAS): its statement summary, no grid.
+	pickNode(s, 0)
+	waitMain(loadTimeout, func() bool { return shownDone(s, child(0)) && s.Results.Summary().Visible })
+	onMain(func() { r.DDLSummary = s.Results.Summary() })
+
+	// Statement 4: its 7 rows.
+	pickNode(s, 3)
+	waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return shownDone(s, child(3)) && n == 7 })
+	onMain(func() { r.Rows4, _ = s.Results.LoadedRows() })
+
+	// Statement 3 after 2: its own plan; statement 2's run is let go.
+	pickNode(s, 2)
+	waitMain(loadTimeout, func() bool { return shownDone(s, child(2)) && s.Plan.Rows() == 4 })
+	waitMain(loadTimeout, func() bool { return pick2.Owners() == 0 })
+	onMain(func() { r.Pick3Plan, r.Pick2Owners = s.Plan.Rows(), pick2.Owners() })
+
+	// The script again: the same run as before the first pick.
+	pickNode(s, -1)
+	waitMain(loadTimeout, func() bool { return s.Results.Current() == run })
+	onMain(func() { r.BackSame, r.BackHeldNone = s.Results.Current() == run, s.HeldRun() == nil })
+
+	// Fold and unfold; a new window starts folded.
+	onMain(func() {
+		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
+		r.FoldedWidth = s.JobList().Width()
+		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
+		r.UnfoldedWidth = s.JobList().Width()
+	})
+
+	if w := openWindow(s); w != nil {
+		onMain(func() { r.NewWindowFolded = w.JobList().Folded() && w.JobList().Width() == 28 })
+		closeWindow(w)
+	}
+
+	// A statement picked, another query and back: the script, on Script.
+	pickNode(s, 0)
+	waitMain(loadTimeout, func() bool { return shownDone(s, child(0)) })
+	onMain(func() { s.OpenLibraryQuery(other.Path) })
+	onMain(func() { s.OpenLibraryQuery(q.Path) })
+	waitMain(loadTimeout, func() bool { return s.Results.Current() == run && len(s.JobList().Rows()) == 5 })
+	onMain(func() { r.ParkPicked, r.ParkSame = s.JobList().Picked(), s.Results.Current() == run })
+
+	scriptHistory(s, job, &r)
+	scriptHeld(s, &r)
+
+	return r
+}
+
+// scriptHistory opens the script's job from History (Show Results): it
+// gets its own tree.
+func scriptHistory(s *ui.Shell, job string, r *scriptJobsResult) {
+	onMain(func() {
+		s.SelectTab(ui.TabHistory)
+		s.History.SetScope(0)
+		s.History.Reload()
+	})
+
+	found := -1
+
+	waitMain(loadTimeout, func() bool {
+		found = slices.IndexFunc(s.History.Rows(), func(j app.JobRow) bool { return j.Ref.JobID == job })
+
+		return found >= 0
+	})
+
+	if found < 0 {
+		r.Err = "History never listed " + job
+
+		return
+	}
+
+	onMain(func() { runMenuItem(s.History.Menu(found), "Show Results") })
+	waitMain(loadTimeout, func() bool {
+		return len(s.JobList().Rows()) == 5 && s.Results.Current().Snapshot().Kind == app.RunKindJob
+	})
+	onMain(func() { r.HistoryRows = len(s.JobList().Rows()) })
+}
+
+// scriptHeld runs the script held after its first step: its first
+// statement lists running, a pick during the run stays, and Stop cancels
+// the statement in progress and the script.
+func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
+	if Fake == nil {
+		r.Err = "no fake backend"
+
+		return
+	}
+
+	hold := make(chan struct{})
+	Fake.ProgressHold = hold
+
+	defer func() { Fake.ProgressHold = nil }()
+
+	var run *app.Run
+
+	onMain(func() {
+		s.SelectTab(ui.TabResults)
+		s.RunSQL(scriptDoc)
+		run = s.Results.Current()
+	})
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 2 })
+	onMain(func() { r.RunningRows, r.RunningSymbols = len(s.JobList().Rows()), treeSymbols(s) })
+
+	pickNode(s, 0)
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 0 && s.HeldRun() == run })
+	close(hold)
+
+	select {
+	case <-run.Done():
+	case <-time.After(loadTimeout):
+	}
+
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 5 })
+	time.Sleep(300 * time.Millisecond) // an end pick would land by now
+	onMain(func() { r.AfterReleaseRows, r.AfterPicked = len(s.JobList().Rows()), s.JobList().Picked() })
+
+	// Stop during the hold.
+	Fake.ProgressHold = make(chan struct{})
+
+	onMain(func() {
+		s.RunSQL(scriptDoc)
+		run = s.Results.Current()
+	})
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 2 })
+	onMain(s.Stop)
+	waitMain(loadTimeout, func() bool {
+		sy := treeSymbols(s)
+
+		return run.Snapshot().State == app.RunCancelled && len(sy) == 2 && sy[1] == "slash.circle"
+	})
+	onMain(func() { r.CancelledSymbols = treeSymbols(s) })
+}
+
+func scriptJobsChecks(rep *Report, r scriptJobsResult) {
+	rep.check("script-folded-start", r.Err == "" && r.StartFolded && r.StartWidth == 28 && r.PlainFolded &&
+		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
+		"folded %v (%v pt), after SELECT 1 folded %v, unfolded rows %q %s", r.StartFolded, r.StartWidth, r.PlainFolded, r.PlainRows, r.Err)
+	rep.check("script-list", r.Unfolded && len(r.Labels) == 5 && strings.HasPrefix(r.Labels[0], "Script · ") &&
+		r.Labels[1] == "1  CREATE TEMP TABLE smoke_a AS" && strings.HasPrefix(r.Labels[4], "4  WITH w AS") &&
+		slices.Equal(r.Symbols, []string{"checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle"}),
+		"unfolded %v, labels %q, symbols %q", r.Unfolded, r.Labels, r.Symbols)
+	rep.check("script-pick-last", r.EndPicked == 3 && r.EndKind == app.RunKindJob && r.EndRows == 7 &&
+		r.TabBefore == r.TabAfter && r.ScriptRunHeld,
+		"picked %d (%s run, %d rows), tab %d → %d, script held %v", r.EndPicked, r.EndKind, r.EndRows, r.TabBefore, r.TabAfter, r.ScriptRunHeld)
+	rep.check("script-pick", r.Pick2Plan == 3 && r.Pick2Graph == 3 && strings.HasSuffix(r.Pick2Job, "_1") &&
+		r.Pick2JSON == "This statement returns no rows.",
+		"statement 2: %d plan rows, %d graph nodes, Job ID %q, JSON %q", r.Pick2Plan, r.Pick2Graph, r.Pick2Job, r.Pick2JSON)
+	rep.check("script-pick-ddl", r.DDLSummary.Visible && strings.Contains(r.DDLSummary.Line, "Created"),
+		"statement 1 summary %+v", r.DDLSummary)
+	rep.check("script-pick-rows", r.Rows4 == 7, "statement 4: %d rows", r.Rows4)
+	rep.check("script-pick-step", r.Pick3Plan == 4 && r.Pick2Owners == 0,
+		"statement 3: %d plan rows; statement 2's run has %d owners", r.Pick3Plan, r.Pick2Owners)
+	rep.check("script-back", r.BackSame && r.BackHeldNone, "Script picked: same run %v, nothing held %v", r.BackSame, r.BackHeldNone)
+	rep.check("script-fold", r.FoldedWidth == 28 && r.UnfoldedWidth == 220 && r.NewWindowFolded,
+		"folded %v pt, unfolded %v pt, a new window folded %v", r.FoldedWidth, r.UnfoldedWidth, r.NewWindowFolded)
+	rep.check("script-park", r.ParkPicked == -1 && r.ParkSame, "back on the query: picked %d, script run %v", r.ParkPicked, r.ParkSame)
+	rep.check("script-history", r.HistoryRows == 5, "Show Results of the script job: %d tree rows", r.HistoryRows)
+	rep.check("script-running", r.RunningRows == 2 && slices.Equal(r.RunningSymbols, []string{"circle.dotted", "circle.dotted"}) &&
+		r.AfterReleaseRows == 5 && r.AfterPicked == 0,
+		"held: %d rows %q; after release %d rows, picked %d (want 0)", r.RunningRows, r.RunningSymbols, r.AfterReleaseRows, r.AfterPicked)
+	rep.check("script-cancelled", slices.Equal(r.CancelledSymbols, []string{"slash.circle", "slash.circle"}),
+		"after Stop: %q", r.CancelledSymbols)
+}

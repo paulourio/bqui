@@ -170,8 +170,13 @@ func (s *Shell) recordWorkbooksExpansion() {
 	s.updateUI(func(u *store.UIState) { u.CollapsedWorkbooks, u.CollapsedTableGroups = collapsed, groups })
 }
 
-// recordResults saves the results shown when a run finishes.
+// recordResults saves the results shown when a run finishes; nothing
+// while a script's statement shows, so a relaunch shows the script.
 func (s *Shell) recordResults(snap app.RunSnapshot) {
+	if s.pick != nil && s.pick.child != nil && s.pick.child.Snapshot().ID == snap.ID {
+		return
+	}
+
 	if ref, ok := app.ResultsRefOf(snap, s.resultsFileOf(snap.ID)); ok {
 		s.updateUI(func(u *store.UIState) { u.Results = &ref })
 	}

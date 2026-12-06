@@ -1,0 +1,338 @@
+//go:build darwin
+
+package ui
+
+import (
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// Job tree geometry.
+const (
+	jobListWidth       = 220.0
+	jobListFoldedWidth = 28.0
+	jobListDurWidth    = 52.0
+	jobListEmpty       = "No job yet"
+)
+
+// Job tree item handles: the run's job is the root, statement i is i+2.
+const jobRootItem uint64 = 1
+
+func jobItem(stmt int) uint64 { return uint64(stmt + 2) } //nolint:gosec // stmt ≥ -1
+
+func jobStmt(item uint64) int { return int(item) - 2 } //nolint:gosec // handles are small
+
+var (
+	foldJobsIcon   = appkit.Icon{Symbol: "chevron.left.2"}
+	unfoldJobsIcon = appkit.Icon{Symbol: "chevron.right.2"}
+)
+
+const (
+	foldJobsTip   = "Hide the job tree"
+	unfoldJobsTip = "Jobs: show the run's job and its statements"
+)
+
+// JobList is the job tree at the leading edge of the bottom pane: the
+// run's job as the root, a script's statements as its children, each with
+// a status icon and duration. It starts folded to a narrow strip; picking
+// a node calls onPick with the statement's index (-1: the root).
+type JobList struct {
+	View    objc.ID
+	outline *appkit.Outline
+
+	expanded, folded   objc.ID // the tree with its header; the strip
+	foldBtn, unfoldBtn objc.ID
+	note, empty        objc.ID
+	width              objc.ID // the width constraint (jobListWidth or jobListFoldedWidth)
+	isFolded           bool
+
+	rows   []app.JobListRow
+	picked int // -1: the root
+	onPick func(stmt int)
+	// menu builds a node's context menu (nil: none).
+	menu func(stmt int) []appkit.MenuItem
+}
+
+// newJobList builds a folded, empty job tree.
+func newJobList(onPick func(int)) *JobList {
+	l := &JobList{picked: -1, onPick: onPick, isFolded: true}
+
+	l.outline = appkit.NewOutline(jobListSource{l}, appkit.OutlineOptions{
+		Columns:            []appkit.Column{{ID: "job", Width: jobListWidth - jobListDurWidth - 8}, {ID: "dur", Width: jobListDurWidth}},
+		OnSelect:           l.selected,
+		NoHorizontalScroll: true,
+		Menu: func(item uint64) []appkit.MenuItem {
+			if l.menu == nil || item == 0 {
+				return nil
+			}
+
+			return l.menu(jobStmt(item))
+		},
+	})
+	objc.Msg(l.outline.View, "setHeaderView:", objc.Nil)
+
+	title := appkit.SecondaryLabel("Jobs")
+	fold := appkit.IconButton(foldJobsIcon, foldJobsTip, func() { l.SetFolded(true) })
+	appkit.SetIdentifier(fold, "job-list-fold")
+	l.foldBtn = fold
+	spacer := appkit.NewView()
+	appkit.SetHuggingPriority(spacer, appkit.OrientHorizontal, 1)
+	header := appkit.HStack(4, title, spacer, fold)
+
+	l.note = appkit.SecondaryLabel("")
+	objc.Msg(l.note, "setLineBreakMode:", lineBreakTruncatingTail)
+	appkit.SetHidden(l.note, true)
+	l.empty = appkit.SecondaryLabel(jobListEmpty)
+
+	l.expanded = appkit.NewView()
+	for _, v := range []objc.ID{header, l.outline.Scroll, l.note} {
+		appkit.UseAutoLayout(v)
+		objc.Msg(l.expanded, "addSubview:", v)
+	}
+
+	appkit.AddCenteredWrapping(l.expanded, l.empty, 8)
+
+	lead, trail := appkit.Anchor(l.expanded, "leadingAnchor"), appkit.Anchor(l.expanded, "trailingAnchor")
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(header, "topAnchor"), appkit.Anchor(l.expanded, "topAnchor"), 6),
+		appkit.Equal(appkit.Anchor(header, "leadingAnchor"), lead, 10),
+		appkit.Equal(appkit.Anchor(header, "trailingAnchor"), trail, -4),
+		appkit.Equal(appkit.Anchor(l.outline.Scroll, "topAnchor"), appkit.Anchor(header, "bottomAnchor"), 4),
+		appkit.Equal(appkit.Anchor(l.outline.Scroll, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(l.outline.Scroll, "trailingAnchor"), trail, 0),
+		appkit.Equal(appkit.Anchor(l.note, "topAnchor"), appkit.Anchor(l.outline.Scroll, "bottomAnchor"), 2),
+		appkit.Equal(appkit.Anchor(l.note, "leadingAnchor"), lead, 10),
+		appkit.LessOrEqual(appkit.Anchor(l.note, "trailingAnchor"), trail, -4),
+		appkit.Equal(appkit.Anchor(l.note, "bottomAnchor"), appkit.Anchor(l.expanded, "bottomAnchor"), -4),
+	)
+
+	unfold := appkit.IconButton(unfoldJobsIcon, unfoldJobsTip, func() { l.SetFolded(false) })
+	appkit.SetIdentifier(unfold, "job-list-unfold")
+	l.unfoldBtn = unfold
+	l.folded = appkit.NewView()
+	objc.Msg(l.folded, "addSubview:", unfold)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(unfold, "topAnchor"), appkit.Anchor(l.folded, "topAnchor"), 6),
+		appkit.Equal(appkit.Anchor(unfold, "centerXAnchor"), appkit.Anchor(l.folded, "centerXAnchor"), 0),
+	)
+
+	l.View = appkit.NewView()
+	appkit.SetIdentifier(l.View, "job-list")
+	appkit.UseAutoLayout(l.View)
+	appkit.AddFilling(l.View, l.expanded, 0)
+	appkit.AddFilling(l.View, l.folded, 0)
+
+	l.width = appkit.EqualConst(appkit.Anchor(l.View, "widthAnchor"), jobListFoldedWidth)
+	appkit.Activate(l.width)
+	l.syncFold()
+	l.syncEmpty()
+
+	return l
+}
+
+// SetFolded folds the tree to its strip, or unfolds it.
+func (l *JobList) SetFolded(folded bool) {
+	if l.isFolded == folded {
+		return
+	}
+
+	l.isFolded = folded
+	l.syncFold()
+}
+
+func (l *JobList) syncFold() {
+	w := jobListWidth
+	if l.isFolded {
+		w = jobListFoldedWidth
+	}
+
+	objc.Msg(l.width, "setConstant:", appkit.UISize(w))
+	appkit.SetHidden(l.expanded, l.isFolded)
+	appkit.SetHidden(l.folded, !l.isFolded)
+}
+
+func (l *JobList) syncEmpty() {
+	empty := len(l.rows) == 0
+	appkit.SetHidden(l.empty, !empty)
+	appkit.SetHidden(l.outline.Scroll, empty)
+}
+
+// Show lists rows (app.JobListRows: the root first) with note under the
+// tree, keeps the picked node selected and expands the root. Nil rows
+// show "No job yet".
+func (l *JobList) Show(rows []app.JobListRow, note string) {
+	grew := len(rows) != len(l.rows)
+	l.rows = rows
+
+	appkit.SetString(l.note, note)
+	appkit.SetHidden(l.note, note == "")
+	l.syncEmpty()
+
+	if grew {
+		l.outline.Reload(0)
+	} else {
+		for i := range rows {
+			l.outline.RedrawItem(jobItem(i - 1))
+		}
+	}
+
+	if len(rows) > 1 && !l.outline.IsExpanded(jobRootItem) {
+		l.outline.Expand(jobRootItem, false)
+	}
+
+	l.Select(l.picked)
+}
+
+// Select selects node stmt (-1: the root) without calling onPick.
+func (l *JobList) Select(stmt int) {
+	l.picked = stmt
+	if stmt+1 >= len(l.rows) {
+		return
+	}
+
+	if l.outline.Selected() != jobItem(stmt) {
+		l.outline.Select(jobItem(stmt))
+	}
+}
+
+// selected follows a selection the user made (OnSelect runs after
+// AppKit's selection change, also for Select's: those are the picked
+// node already and are ignored).
+func (l *JobList) selected(item uint64) {
+	if item == 0 {
+		return
+	}
+
+	stmt := jobStmt(item)
+	if stmt == l.picked {
+		return
+	}
+
+	l.picked = stmt
+	if l.onPick != nil {
+		l.onPick(stmt)
+	}
+}
+
+// FoldButton is the « button (smoke checks click it).
+func (l *JobList) FoldButton() objc.ID { return l.foldBtn }
+
+// UnfoldButton is the folded strip's button (smoke checks click it).
+func (l *JobList) UnfoldButton() objc.ID { return l.unfoldBtn }
+
+// Folded reports whether the tree is folded to its strip (smoke checks).
+func (l *JobList) Folded() bool { return l.isFolded }
+
+// Width is the tree's width constraint (smoke checks).
+func (l *JobList) Width() float64 { return objc.Send[float64](l.width, "constant") }
+
+// Rows returns the listed nodes, the root first (smoke checks).
+func (l *JobList) Rows() []app.JobListRow { return l.rows }
+
+// Picked is the picked node: a statement's index, -1 for the root.
+func (l *JobList) Picked() int { return l.picked }
+
+// Outline is the tree's outline view (smoke checks drive it).
+func (l *JobList) Outline() *appkit.Outline { return l.outline }
+
+// Item is the outline item of node stmt (-1: the root).
+func (l *JobList) Item(stmt int) uint64 { return jobItem(stmt) }
+
+// Symbol is the status icon node i (0: the root) shows (smoke checks).
+func (l *JobList) Symbol(i int) string {
+	if i < 0 || i >= len(l.rows) {
+		return ""
+	}
+
+	return treeSymbol(l.rows[i].State)
+}
+
+// Note is the line under the tree (smoke checks).
+func (l *JobList) Note() string { return appkit.StringValue(l.note) }
+
+// Menu is node stmt's context menu (smoke checks).
+func (l *JobList) Menu(stmt int) []appkit.MenuItem {
+	if l.menu == nil {
+		return nil
+	}
+
+	return l.menu(stmt)
+}
+
+// treeSymbol is the SF Symbol of a job state.
+func treeSymbol(state string) string {
+	switch state {
+	case app.StatementDone:
+		return "checkmark.circle"
+	case app.StatementRunning:
+		return "circle.dotted"
+	case app.StatementFailed:
+		return "xmark.octagon"
+	case app.StatementCancelled:
+		return "slash.circle"
+	}
+
+	return "clock"
+}
+
+// jobListSource feeds the tree.
+type jobListSource struct{ l *JobList }
+
+func (s jobListSource) Children(parent uint64) []uint64 {
+	rows := s.l.rows
+
+	switch {
+	case parent == 0 && len(rows) > 0:
+		return []uint64{jobRootItem}
+	case parent == jobRootItem && len(rows) > 1:
+		out := make([]uint64, len(rows)-1)
+		for i := range out {
+			out[i] = jobItem(i)
+		}
+
+		return out
+	}
+
+	return nil
+}
+
+func (s jobListSource) Expandable(item uint64) bool { return item == jobRootItem && len(s.l.rows) > 1 }
+
+func (s jobListSource) row(item uint64) (app.JobListRow, bool) {
+	i := jobStmt(item) + 1
+	if i < 0 || i >= len(s.l.rows) {
+		return app.JobListRow{}, false
+	}
+
+	return s.l.rows[i], true
+}
+
+func (s jobListSource) Cell(item uint64) appkit.OutlineCell {
+	r, ok := s.row(item)
+	if !ok {
+		return appkit.OutlineCell{}
+	}
+
+	return appkit.OutlineCell{Title: r.Label, Symbol: treeSymbol(r.State), ToolTip: r.ToolTip, Secondary: r.Expression}
+}
+
+func (s jobListSource) CellText(item uint64, column string) appkit.CellText {
+	r, ok := s.row(item)
+	if !ok || column != "dur" || r.Duration <= 0 {
+		return appkit.CellText{}
+	}
+
+	return appkit.CellText{Text: shortDuration(r.Duration), Secondary: true, Right: true}
+}
+
+// shortDuration is a duration in the tree: "850 ms", "4.2 s", "3m5s".
+func shortDuration(d time.Duration) string {
+	if d < time.Minute {
+		return seconds(d)
+	}
+
+	return d.Truncate(time.Second).String()
+}

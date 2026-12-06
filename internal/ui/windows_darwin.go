@@ -222,6 +222,7 @@ func (s *Shell) Close() {
 		s.exportCancel = nil
 	}
 
+	s.pick.drop(nil)
 	s.closePanes()
 	s.closeParked()
 	s.Inspector.preview.Reset()

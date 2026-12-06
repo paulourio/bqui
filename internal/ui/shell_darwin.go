@@ -237,6 +237,12 @@ type Shell struct {
 	lastCost  app.DocCost
 	editorRun *editorRun
 
+	// pick is the job tree at the bottom pane's leading edge and the job
+	// the panes show (jobpick_darwin.go); scripts lists script statements
+	// and keeps finished child jobs for it and the runner.
+	pick    *jobPick
+	scripts *app.ScriptStore
+
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).
 	// pastRunGen drops a stale last-run lookup.
@@ -361,11 +367,16 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		partitions = app.CatalogPartitions(s.catalogStore)
 	}
 
+	jobs := app.NewJobCache(app.MaxCachedJobs, app.MaxJobCacheBytes)
+	s.scripts = app.NewScriptStore(opts.Jobs, jobs)
+	s.pick = newJobPick(s, s.scripts)
+
 	s.Runner = app.NewRunner(app.RunnerOptions{
 		Backend:    opts.Queries,
 		Metadata:   opts.Backend,
 		Partitions: partitions,
 		Jobs:       opts.Jobs,
+		JobCache:   jobs,
 		Storage:    opts.Storage,
 		// Previews read one window: a single stream (nil: Storage).
 		PreviewStorage: opts.PreviewStorage,
@@ -775,9 +786,17 @@ func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string) error {
 
 func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }
 
-// showRunFrom shows r, whose chart uses src's picks.
+// showRunFrom shows r, whose chart uses src's picks, with a new job tree.
 func (s *Shell) showRunFrom(r *app.Run, src chartSource) {
+	s.pick.drop(r)
 	s.dropOtherRun(r)
+	s.showRunCore(r, src)
+	s.pick.follow(r)
+}
+
+// showRunCore shows r in Results, JSON and Chart. The editor run, its
+// marks and the job tree stay: a script's statement shows this way.
+func (s *Shell) showRunCore(r *app.Run, src chartSource) {
 	s.Results.Show(r)
 	s.Results.SetStyleKey("") // noteResultsFile names the query file, when there is one
 	s.JSON.Update(r.Snapshot())
@@ -829,6 +848,8 @@ func (s *Shell) bottomPane() objc.ID {
 	}
 
 	v := appkit.NewView()
+	jobs := s.pick.list.View
+	objc.Msg(v, "addSubview:", jobs)
 	appkit.UseAutoLayout(tabScroll)
 	objc.Msg(v, "addSubview:", tabScroll)
 
@@ -843,11 +864,14 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabHeight = appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight)
 	appkit.Activate(
 		s.tabHeight,
+		appkit.Equal(appkit.Anchor(jobs, "topAnchor"), appkit.Anchor(content, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(jobs, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(jobs, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(tabScroll, "topAnchor"), appkit.Anchor(v, "topAnchor"), 6),
 		appkit.Equal(appkit.Anchor(tabScroll, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 10),
 		appkit.Equal(appkit.Anchor(tabScroll, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -10),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(tabScroll, "bottomAnchor"), 2),
-		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(jobs, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 	)
@@ -983,6 +1007,7 @@ func (s *Shell) scrollTabToVisible(i int) {
 func (s *Shell) onRunUpdate(r *app.Run) {
 	shown, _ := s.follow(r)
 	s.Inspector.PreviewPane().Update(r)
+	s.pick.update(r, shown)
 
 	snap := r.Snapshot()
 
@@ -1047,7 +1072,8 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 	}()
 }
 
-// Stop cancels a running export, else the current run.
+// Stop cancels a running export, else the current run: a script whose
+// statement shows is stopped too.
 func (s *Shell) Stop() {
 	if s.exportCancel != nil {
 		s.exportCancel()
@@ -1055,9 +1081,26 @@ func (s *Shell) Stop() {
 		return
 	}
 
+	if s.pick.heldGoing() {
+		s.pick.held.run.Cancel()
+	}
+
 	if r := s.Results.Current(); r != nil {
 		r.Cancel()
 	}
+}
+
+// JobList is the job tree beside the bottom tabs (smoke checks).
+func (s *Shell) JobList() *JobList { return s.pick.list }
+
+// HeldRun is the script run held while one of its statements shows
+// (smoke checks; nil: none).
+func (s *Shell) HeldRun() *app.Run {
+	if s.pick.held == nil {
+		return nil
+	}
+
+	return s.pick.held.run
 }
 
 // Status returns the results pane's run status. Main thread only.
