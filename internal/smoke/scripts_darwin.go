@@ -115,6 +115,9 @@ type scriptJobsResult struct {
 	// The picked statement's tint.
 	Tint, TintBack [2]int
 
+	// Workbooks status icons.
+	StatusRunning, StatusOther, StatusDone, StatusFailed, StatusOpened string
+
 	Err string
 }
 
@@ -310,6 +313,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	scriptHistory(s, job, &r)
 	scriptHeld(s, &r)
 	scriptFailed(s, &r)
+	scriptStatus(s, q.Path, other.Path, &r)
 
 	// The windows this flow closed release their targets on later turns:
 	// let that finish before the next flow counts them.
@@ -630,6 +634,73 @@ func scriptTint(s *ui.Shell, r *scriptJobsResult) {
 	onMain(func() { r.TintBack[0], r.TintBack[1] = s.Editor.LastStatementTint() })
 }
 
+// scriptStatus runs query a held while query b is open: a's Workbooks row
+// shows it running, here and in a second window, then done; a failing
+// run shows failed until a is opened.
+func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
+	if Fake == nil {
+		return
+	}
+
+	w := s.Workbooks
+	hold := make(chan struct{})
+	Fake.ProgressHold = hold
+
+	defer func() { Fake.ProgressHold = nil }()
+
+	var run *app.Run
+
+	onMain(func() {
+		s.SelectSidebar(ui.SidebarWorkbooks)
+		s.OpenLibraryQuery(a)
+		s.RunSQL(scriptDoc)
+		run = s.Results.Current()
+		s.OpenLibraryQuery(b)
+	})
+	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "circle.dotted" })
+	onMain(func() { r.StatusRunning = w.QuerySymbol(a) })
+
+	if o := openWindow(s); o != nil {
+		onMain(func() {
+			o.SelectSidebar(ui.SidebarWorkbooks)
+			o.Workbooks.Reload()
+		})
+		waitMain(loadTimeout, func() bool { return o.Workbooks.QuerySymbol(a) == "circle.dotted" })
+		onMain(func() { r.StatusOther = o.Workbooks.QuerySymbol(a) })
+		closeWindow(o)
+	}
+
+	close(hold)
+	Fake.ProgressHold = nil
+
+	select {
+	case <-run.Done():
+	case <-time.After(loadTimeout):
+	}
+
+	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "checkmark.circle" })
+	onMain(func() {
+		r.StatusDone = w.QuerySymbol(a)
+		s.OpenLibraryQuery(a)
+		s.RunSQL("SELEC 1")
+		run = s.Results.Current()
+		s.OpenLibraryQuery(b)
+	})
+
+	select {
+	case <-run.Done():
+	case <-time.After(loadTimeout):
+	}
+
+	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "xmark.octagon" })
+	onMain(func() {
+		r.StatusFailed = w.QuerySymbol(a)
+		s.OpenLibraryQuery(a)
+	})
+	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "doc.text" })
+	onMain(func() { r.StatusOpened = w.QuerySymbol(a) })
+}
+
 // settleTargets waits, at most loadTimeout, until the live target count
 // stays put over half a second.
 func settleTargets() {
@@ -723,4 +794,8 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		"statement 3 → %v; after an edit (applied %v) → %v, status %q; menu item %v", r.GoTo, r.Edited, r.GoToAfterEdit, r.GoToStatus, r.GoToMenu)
 	rep.check("script-tint", r.Tint == [2]int{r.Line3, r.Line3 + 2} && r.TintBack == [2]int{},
 		"statement 3 tints lines %v; the script picked: %v", r.Tint, r.TintBack)
+	rep.check("workbooks-status", r.StatusRunning == "circle.dotted" && r.StatusOther == "circle.dotted" &&
+		r.StatusDone == "checkmark.circle" && r.StatusFailed == "xmark.octagon" && r.StatusOpened == "doc.text",
+		"running %q (second window %q), done %q, failed %q, opened %q",
+		r.StatusRunning, r.StatusOther, r.StatusDone, r.StatusFailed, r.StatusOpened)
 }

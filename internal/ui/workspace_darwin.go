@@ -398,6 +398,7 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	// started from a file has an entry.
 	fileID := s.runFiles[snap.ID]
 	delete(s.runFiles, snap.ID)
+	s.queryFinished(snap)
 	s.Workspace.SnapshotRun(snap)
 
 	if snap.SQL == app.EndSessionSQL {

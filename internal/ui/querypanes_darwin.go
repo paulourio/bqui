@@ -52,6 +52,7 @@ func (s *Shell) followPanes() {
 	first, prev := !s.panesFollowed, s.panesDoc
 	s.panesFollowed, s.panesDoc = true, key
 	s.pastRunGen++ // a lookup for the previous document is stale
+	s.querySeen(s.Workspace.DocPath())
 
 	if first {
 		s.offerPastRun()

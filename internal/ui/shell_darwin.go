@@ -247,6 +247,9 @@ type Shell struct {
 	focusChild *app.Run
 	// tintGen drops a statement tint whose lookup a newer pick overtook.
 	tintGen int
+	// statusPaths is the library query of each editor run still going,
+	// by run ID (queryStatus_darwin.go).
+	statusPaths map[int]string
 
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).

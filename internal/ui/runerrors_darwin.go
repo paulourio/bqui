@@ -107,6 +107,8 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 		s.runFiles[run.Snapshot().ID] = id
 	}
 
+	s.queryStarted(run.Snapshot().ID, path)
+
 	if mark != nil {
 		s.clearEditorRun()
 
