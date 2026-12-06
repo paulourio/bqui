@@ -321,16 +321,15 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 		appkit.Equal(appkit.Anchor(header, "leadingAnchor"), lead, resultsHeaderInset),
 		appkit.Equal(appkit.Anchor(header, "trailingAnchor"), trail, -resultsHeaderInset),
 		appkit.Equal(appkit.Anchor(w.tabs.View, "topAnchor"), appkit.Anchor(header, "bottomAnchor"), 8),
-		appkit.Equal(appkit.Anchor(w.tabs.View, "leadingAnchor"), lead, resultsHeaderInset),
 		appkit.LessOrEqual(appkit.Anchor(w.tabs.View, "trailingAnchor"), trail, -resultsHeaderInset),
 		appkit.Equal(appkit.Anchor(panes, "topAnchor"), appkit.Anchor(w.tabs.View, "bottomAnchor"), 4),
-		appkit.Equal(appkit.Anchor(jobs, "topAnchor"), appkit.Anchor(panes, "topAnchor"), 0),
-		appkit.Equal(appkit.Anchor(jobs, "leadingAnchor"), lead, 0),
-		appkit.Equal(appkit.Anchor(jobs, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
-		appkit.Equal(appkit.Anchor(panes, "leadingAnchor"), appkit.Anchor(jobs, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(panes, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(panes, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 	)
+	// The tree beside the tabs, as in the main window: unfolded from the
+	// tab bar's top, folded beside the panes only.
+	appkit.Activate(w.pick.list.placeBeside(appkit.Anchor(w.tabs.View, "topAnchor"), appkit.Anchor(v, "bottomAnchor"),
+		lead, w.tabs.View, panes, resultsHeaderInset)...)
 
 	return v
 }

@@ -4,11 +4,14 @@ package smoke
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -45,6 +48,10 @@ type scriptGroupsResult struct {
 	LoopTop         []string
 	LoopRun37       string
 	LoopRun37Label  string
+	// The tree beside the tabs: unfolded it spans the tab bar too,
+	// folded the tab bar keeps the pane's width.
+	OpenBeside, FoldedUnder bool
+	Place, Shot             string
 }
 
 // topLabels are the tree's labels outside groups, the root first.
@@ -95,7 +102,7 @@ func runEditorWhole(s *ui.Shell, text string) *app.Run {
 // scriptGroupsFlow runs the loop fixtures: their repeated statements
 // group in the tree, a group picks a listing of its runs, a run its own
 // rows.
-func scriptGroupsFlow(s *ui.Shell) scriptGroupsResult {
+func scriptGroupsFlow(s *ui.Shell, dir string) scriptGroupsResult {
 	var r scriptGroupsResult
 
 	orig, ok := s.Workspace.CurrentQuery()
@@ -134,6 +141,7 @@ func scriptGroupsFlow(s *ui.Shell) scriptGroupsResult {
 		}
 	})
 
+	scriptTreePlace(s, dir, &r)
 	scriptGroupPick(s, &r)
 	scriptGroupRun(s, &r)
 	scriptLoop150(s, &r)
@@ -200,7 +208,43 @@ func scriptLoop150(s *ui.Shell, r *scriptGroupsResult) {
 	})
 }
 
+// treePlacement reports the unfolded tree spanning the tab bar's height
+// with the tab bar after it (open), or the folded strip below the tab bar
+// with the tab bar at the pane's leading inset (folded).
+func treePlacement(s *ui.Shell) (open, folded bool, detail string) {
+	tree := s.JobList().View
+	pane := objc.Msg(tree, "superview")
+	bar := objc.Msg(objc.Msg(s.Tabs().View, "superview"), "superview") // the tab bar's scroll view
+	tf, bf := appkit.ViewFrameIn(tree, pane), appkit.ViewFrameIn(bar, pane)
+
+	spans := tf.Origin.Y <= bf.Origin.Y+0.5 && tf.Origin.Y+tf.Size.Height >= bf.Origin.Y+bf.Size.Height-0.5
+	after := bf.Origin.X >= tf.Origin.X+tf.Size.Width-0.5
+	below := tf.Origin.Y >= bf.Origin.Y+bf.Size.Height-0.5 || tf.Origin.Y+tf.Size.Height <= bf.Origin.Y+0.5
+
+	return spans && after, below && bf.Origin.X < 12, fmt.Sprintf("tree %+v, tab bar %+v", tf, bf)
+}
+
+// scriptTreePlace checks the tree beside the tabs, folded and unfolded,
+// and captures the window with the tree unfolded.
+func scriptTreePlace(s *ui.Shell, dir string, r *scriptGroupsResult) {
+	onMain(func() { objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil) })
+	time.Sleep(settleDelay)
+	onMain(func() { _, r.FoldedUnder, _ = treePlacement(s) })
+	onMain(func() { objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil) })
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.OpenBeside, _, r.Place = treePlacement(s)
+
+		r.Shot = "script-tree-beside-tabs.png"
+		if err := appkit.WriteWindowPNG(s.Window, filepath.Join(dir, r.Shot)); err != nil {
+			r.Shot = "✕ " + err.Error()
+		}
+	})
+}
+
 func scriptGroupsChecks(rep *Report, r scriptGroupsResult) {
+	rep.check("script-tree-beside-tabs", r.OpenBeside && r.FoldedUnder && !strings.HasPrefix(r.Shot, "✕"),
+		"unfolded beside the tab bar %v, folded under it %v; %s; shot %s", r.OpenBeside, r.FoldedUnder, r.Place, r.Shot)
 	wantTop := []string{
 		"×3  SELECT i AS odd", "×3  SELECT ERROR(CONCAT('boom ', CAST(i AS STRING))) AS e",
 		"×3  SELECT @@error.message AS handled", "10  SELECT 'after' AS done",

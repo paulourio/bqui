@@ -1135,7 +1135,7 @@ func runNarrowWindowChecks(s *ui.Shell, origFrame appkit.Rect, r *layoutResult) 
 
 	r.NarrowWindowOK = len(errs) == 0
 	if len(errs) == 0 {
-		r.NarrowWindowDetail = "900x600 narrow window containment, non-overlap, split panes, bottom tabs, schema header/rows, results status/gutter, editor bounds, explorer alignment, history header, toolbar, and status bar verified"
+		r.NarrowWindowDetail = "900x600 narrow window containment, non-overlap, split panes, bottom tabs (job tree folded: all fit; unfolded: the picked tab in view), schema header/rows, results status/gutter, editor bounds, explorer alignment, history header, toolbar, and status bar verified"
 	} else {
 		r.NarrowWindowDetail = strings.Join(errs, "; ")
 	}
@@ -1187,9 +1187,18 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 		}
 	}
 
+	// The job tree folded (its default): every tab fits.
+	folded := s.JobList().Folded()
+	s.JobList().SetFolded(true)
+	layoutWindow(s.Window)
+
 	if ok, d := checkBottomTabsFit(s); !ok {
 		errs = append(errs, "tabs@900x600: "+d)
 	}
+
+	errs = append(errs, checkNarrowTreeOpen(s)...)
+	s.JobList().SetFolded(folded)
+	layoutWindow(s.Window)
 
 	errs = append(errs, checkNarrowToolbar(s)...)
 	errs = append(errs, checkNarrowSchema(s)...)
@@ -1235,6 +1244,42 @@ func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 
 	return ok, fmt.Sprintf("switcher visible %v frame %+v, above search %v; sidebar subviews %d, pop-ups %d",
 		appkit.IsVisible(tabs), t, above, len(subviews), popups)
+}
+
+// checkNarrowTreeOpen unfolds the job tree beside the tabs at 900x600:
+// the tab bar may then scroll, but every tab stays reachable and the
+// picked one is always scrolled into view.
+func checkNarrowTreeOpen(s *ui.Shell) []string {
+	var errs []string
+
+	s.JobList().SetFolded(false)
+	layoutWindow(s.Window)
+
+	tabs := s.Tabs()
+	clip := objc.Msg(tabs.View, "superview")
+
+	for _, id := range []int{ui.TabResults, ui.TabJSON, ui.TabChart, ui.TabPlan, ui.TabGraph, ui.TabJob, ui.TabHistory, ui.TabLineage} {
+		s.SelectTab(id)
+		layoutWindow(s.Window)
+
+		seg := int(objc.Send[int64](tabs.View, "selectedSegment"))
+		geo := appkit.SegmentedGeometry(tabs)
+
+		if seg < 0 || seg >= len(geo) {
+			continue
+		}
+
+		vis := appkit.ViewBounds(clip)
+		f := geo[seg].Frame
+
+		if f.Origin.X < vis.Origin.X-layoutBoundTol || f.Origin.X+f.Size.Width > vis.Origin.X+vis.Size.Width+layoutBoundTol {
+			errs = append(errs, fmt.Sprintf("tree open@900x600: picked tab %q %+v outside the tab bar's view %+v", geo[seg].Label, f, vis))
+		}
+	}
+
+	s.SelectTab(ui.TabResults)
+
+	return errs
 }
 
 func checkNarrowToolbar(s *ui.Shell) []string {

@@ -883,17 +883,16 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabHeight = appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight)
 	appkit.Activate(
 		s.tabHeight,
-		appkit.Equal(appkit.Anchor(jobs, "topAnchor"), appkit.Anchor(content, "topAnchor"), 0),
-		appkit.Equal(appkit.Anchor(jobs, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
-		appkit.Equal(appkit.Anchor(jobs, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(tabScroll, "topAnchor"), appkit.Anchor(v, "topAnchor"), 6),
-		appkit.Equal(appkit.Anchor(tabScroll, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 10),
 		appkit.Equal(appkit.Anchor(tabScroll, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -10),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(tabScroll, "bottomAnchor"), 2),
-		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(jobs, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 	)
+	// The tree beside the tabs: unfolded from the pane's top, folded beside
+	// the tab content only (the tab bar keeps the full width).
+	appkit.Activate(s.pick.list.placeBeside(appkit.Anchor(v, "topAnchor"), appkit.Anchor(v, "bottomAnchor"),
+		appkit.Anchor(v, "leadingAnchor"), tabScroll, content, 10)...)
 
 	s.SelectTab(TabResults)
 

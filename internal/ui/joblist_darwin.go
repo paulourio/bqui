@@ -56,7 +56,9 @@ type JobList struct {
 	note, empty        objc.ID
 	width              objc.ID // the width constraint (jobListWidth or jobListFoldedWidth)
 	treeWidth          objc.ID // the tree's own width (jobListWidth), clipped while folded
-	isFolded           bool
+	// place is the tree's placement beside the tabs (placeBeside).
+	place    treePlace
+	isFolded bool
 
 	rows   []app.JobListRow
 	picked int // -1: the root (or a group: pickedGroup)
@@ -188,6 +190,72 @@ func (l *JobList) syncFold() {
 	objc.Msg(l.treeWidth, "setConstant:", appkit.UISize(jobListWidth))
 	appkit.SetHidden(l.expanded, l.isFolded)
 	appkit.SetHidden(l.folded, !l.isFolded)
+	l.place.sync(l.isFolded, appkit.UISize(w))
+}
+
+// Placement priorities: folded, the tree's top follows the tab content;
+// unfolded, the pane's top wins over it.
+const (
+	treeTopPane          = float32(500)
+	treeTopContentFolded = float32(999)
+	treeTopContentOpen   = float32(250)
+)
+
+// treePlace holds the constraints that move the tree between its two
+// placements; they stay active, only their priority and constant change.
+type treePlace struct {
+	topContent objc.ID // tree top == content top
+	tabLead    objc.ID // tab bar leading == pane leading + inset (+ the tree)
+	inset      float64
+}
+
+func (p treePlace) sync(folded bool, width float64) {
+	if p.topContent == objc.Nil {
+		return
+	}
+
+	prio, lead := treeTopContentOpen, p.inset+width
+	if folded {
+		prio, lead = treeTopContentFolded, p.inset
+	}
+
+	objc.Msg(p.topContent, "setPriority:", prio)
+	objc.Msg(p.tabLead, "setConstant:", lead)
+}
+
+// placeBeside lays the tree out at a pane's leading edge (lead) beside
+// its tab bar and the tab content below it, and returns the constraints
+// to activate. Unfolded, the tree spans the pane from its top (top) to
+// its bottom and the tab bar starts after it; folded, its strip runs
+// beside the content only, so the tab bar keeps the pane's whole width
+// (the 900 pt window fits every tab).
+func (l *JobList) placeBeside(top, bottom, lead, tabBar, content objc.ID, tabInset float64) []objc.ID {
+	l.place = treePlace{
+		topContent: appkit.Equal(appkit.Anchor(l.View, "topAnchor"), appkit.Anchor(content, "topAnchor"), 0),
+		tabLead:    appkit.Equal(appkit.Anchor(tabBar, "leadingAnchor"), lead, tabInset),
+		inset:      tabInset,
+	}
+
+	topPane := appkit.Equal(appkit.Anchor(l.View, "topAnchor"), top, 0)
+	objc.Msg(topPane, "setPriority:", treeTopPane)
+	objc.Msg(l.place.topContent, "setPriority:", treeTopContentFolded)
+
+	cs := []objc.ID{
+		l.place.topContent, topPane, l.place.tabLead,
+		appkit.GreaterOrEqual(appkit.Anchor(l.View, "topAnchor"), top, 0),
+		appkit.Equal(appkit.Anchor(l.View, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(l.View, "bottomAnchor"), bottom, 0),
+		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(l.View, "trailingAnchor"), 0),
+	}
+
+	w := jobListWidth
+	if l.isFolded {
+		w = jobListFoldedWidth
+	}
+
+	l.place.sync(l.isFolded, appkit.UISize(w))
+
+	return cs
 }
 
 func (l *JobList) syncEmpty() {
