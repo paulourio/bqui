@@ -429,6 +429,9 @@ func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state s
 
 func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
 
+// focusLineage does nothing: a results window has no lineage.
+func (*ResultsWindow) focusLineage(int) {}
+
 // openWindow and copyJSON act through the window that opened this one.
 func (w *ResultsWindow) openWindow(r *app.Run, ref bq.JobRef) { w.shell.openWindow(r, ref) }
 

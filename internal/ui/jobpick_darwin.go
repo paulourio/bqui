@@ -40,6 +40,9 @@ type pickHost interface {
 	// answer as JSON.
 	openWindow(r *app.Run, ref bq.JobRef)
 	copyJSON(ref bq.JobRef)
+	// focusLineage selects statement box n in the window's lineage (0:
+	// none).
+	focusLineage(n int)
 	// main runs fn on the main thread unless the window closed.
 	main(fn func())
 }
@@ -394,6 +397,7 @@ func (p *jobPick) pick(stmt int) {
 			p.host.showHeld(h)
 		}
 
+		p.host.focusLineage(0)
 		p.show()
 
 		return
@@ -413,6 +417,26 @@ func (p *jobPick) pick(stmt int) {
 	p.childRunning = st.State == app.StatementRunning || st.State == app.StatementPending
 	p.host.hideListing()
 	p.host.showChild(child, release)
+	p.host.focusLineage(lineageBox(p.script, stmt))
+}
+
+// lineageBox is the lineage box of statement stmt: the lineage numbers
+// the document's statements as BigQuery numbers a script's child jobs,
+// and an expression has no box (0).
+func lineageBox(s app.Script, stmt int) int {
+	if s.Statements[stmt].Expression || s.Cut {
+		return 0
+	}
+
+	n := 0
+
+	for _, st := range s.Statements[:stmt+1] {
+		if !st.Expression {
+			n++
+		}
+	}
+
+	return n
 }
 
 // reopenChild opens the shown statement again once the listing reports
@@ -509,6 +533,7 @@ func (p *jobPick) drop(keep *app.Run) {
 	p.reset()
 	p.list.Show(nil, "")
 	p.host.hideListing()
+	p.host.focusLineage(0)
 }
 
 // reset forgets the run: its tree, pick and loads.

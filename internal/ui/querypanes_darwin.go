@@ -135,6 +135,13 @@ func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string, d
 
 func (s *Shell) hideListing() { s.Script.hide() }
 
+// focusLineage selects statement box n in the lineage (0: none).
+func (s *Shell) focusLineage(n int) {
+	if s.lineage != nil {
+		s.lineage.focusStatement(n)
+	}
+}
+
 // openWindow opens a Results window of run, or, without one, of a run of
 // job ref once it has loaded (the job tree's Open in New Window).
 func (s *Shell) openWindow(run *app.Run, ref bq.JobRef) {

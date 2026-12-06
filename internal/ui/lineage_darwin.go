@@ -7,6 +7,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
+	"github.com/paulourio/bqui/internal/lineage"
 	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
@@ -54,6 +55,7 @@ type LineagePane struct {
 	cteScene *lineageview.Scene
 	overview lineageview.Paint // the minimap's lists
 	drawAll  bool              // CopyImage: draw everything, not only the visible part
+	focusKey uint64            // the box focusStatement selected (0: none)
 }
 
 func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
@@ -292,6 +294,70 @@ func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
 		p.ctl.s.Editor.GoTo(int(act.Pos.Line), int(act.Pos.Column))
 	case lineageview.ActNone:
 	}
+}
+
+// focusStatement selects statement box n (1-based; 0 clears the box it
+// selected before) and scrolls it into view.
+func (p *LineagePane) focusStatement(n int) {
+	if p.scene == nil || p.lay == nil {
+		return
+	}
+
+	v := p.views().Get(p.ctl.doc)
+
+	if n <= 0 {
+		if p.focusKey != 0 && v.Selected == p.focusKey {
+			v.Selected = 0
+			appkit.SetNeedsDisplay(p.Canvas)
+		}
+
+		p.focusKey = 0
+
+		return
+	}
+
+	i := p.statementBox(n)
+	if i < 0 {
+		return
+	}
+
+	p.focusKey = p.scene.Key(i)
+	v.Selected = p.focusKey
+
+	if int(i) < len(p.lay.Rects) {
+		r := p.lay.Rects[i]
+		objc.Send[bool](p.Canvas, "scrollRectToVisible:", appkit.MakeRect(r.X, r.Y, r.W, r.H))
+	}
+
+	appkit.SetNeedsDisplay(p.Canvas)
+}
+
+// statementBox is the element of statement n's box, or -1.
+func (p *LineagePane) statementBox(n int) int32 {
+	for i := range int32(p.scene.Len()) { //nolint:gosec // bounded by dag.MaxNodes
+		if nd := p.scene.Node(i); nd != nil && nd.Kind == lineage.KindBox && int(nd.Stmt) == n {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// SelectedStatement is the statement number of the selected box, 0 when
+// none is (smoke checks).
+func (p *LineagePane) SelectedStatement() int {
+	if p.scene == nil {
+		return 0
+	}
+
+	key := p.views().Get(p.ctl.doc).Selected
+	for i := range int32(p.scene.Len()) { //nolint:gosec // bounded by dag.MaxNodes
+		if nd := p.scene.Node(i); nd != nil && nd.Kind == lineage.KindBox && p.scene.Key(i) == key {
+			return int(nd.Stmt)
+		}
+	}
+
+	return 0
 }
 
 // CopyImage copies the whole graph to the pasteboard as an image over

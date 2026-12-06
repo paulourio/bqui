@@ -102,6 +102,9 @@ type scriptJobsResult struct {
 	WindowPlan              int64
 	MainPickKept            bool
 
+	// Lineage follows the pick.
+	LineagePicked, LineageBack int
+
 	Err string
 }
 
@@ -268,6 +271,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	waitMain(loadTimeout, func() bool { return s.Results.Current() == run })
 	onMain(func() { r.BackSame, r.BackHeldNone = s.Results.Current() == run, s.HeldRun() == nil })
 	scriptListing(s, &r)
+	scriptLineage(s, &r)
 	scriptMenu(s, run, &r)
 
 	// Fold and unfold; a new window starts folded.
@@ -542,6 +546,27 @@ func scriptWindow(s *ui.Shell, w *ui.ResultsWindow, r *scriptJobsResult) {
 	})
 }
 
+// scriptLineage picks statement 3 with the Lineage tab shown: its box is
+// selected; picking the script clears it.
+func scriptLineage(s *ui.Shell, r *scriptJobsResult) {
+	r.LineagePicked, r.LineageBack = -1, -1
+
+	if s.Lineage() == nil {
+		return
+	}
+
+	onMain(func() { s.SelectTab(ui.TabLineage) })
+	waitMain(loadTimeout, func() bool { return s.Lineage().Scene() != nil })
+
+	pickNode(s, 2)
+	waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == 3 })
+	onMain(func() { r.LineagePicked = s.Lineage().SelectedStatement() })
+
+	pickNode(s, -1)
+	waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == 0 })
+	onMain(func() { r.LineageBack = s.Lineage().SelectedStatement() })
+}
+
 // settleTargets waits, at most loadTimeout, until the live target count
 // stays put over half a second.
 func settleTargets() {
@@ -628,4 +653,6 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		"copied job %q, status %q", r.CopiedID, r.CopyStatus)
 	rep.check("script-window", r.WindowRows == 5 && r.WindowStart == -1 && r.WindowPlan == 3 && r.MainPickKept,
 		"window tree %d rows on %d; statement 2 there: %d plan rows; main pick kept %v", r.WindowRows, r.WindowStart, r.WindowPlan, r.MainPickKept)
+	rep.check("script-lineage", r.LineagePicked == 3 && r.LineageBack == 0,
+		"statement 3 picked: lineage box %d selected; the script picked: %d", r.LineagePicked, r.LineageBack)
 }

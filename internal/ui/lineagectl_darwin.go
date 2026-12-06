@@ -48,6 +48,10 @@ type lineageCtl struct {
 	visWin  bool // the window is open (and lineage is on)
 
 	stats LineageStats
+
+	// focus is the statement box the job tree's pick selects (1-based
+	// statement number; 0: none), kept across rebuilds.
+	focus int
 }
 
 func newLineageCtl(s *Shell) *lineageCtl {
@@ -262,6 +266,7 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 
 	for _, p := range c.panes() {
 		p.chrome(c.shown)
+		p.focusStatement(c.focus)
 	}
 
 	// The user toggled, switched direction or names, or rescaled while this was
@@ -275,6 +280,18 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 	d := time.Since(t0)
 	c.stats.Applies++
 	c.stats.Apply, c.stats.MaxApply = d, max(c.stats.MaxApply, d)
+}
+
+// focusStatement selects statement box n in every surface and scrolls it
+// into view (the job tree picked that statement); 0 clears what it
+// selected. A graph without box n (the query was edited, a CALL ran)
+// stays as it is.
+func (c *lineageCtl) focusStatement(n int) {
+	c.focus = n
+
+	for _, p := range c.panes() {
+		p.focusStatement(n)
+	}
 }
 
 // staleChanged redraws after the stale timer greyed the graph.
