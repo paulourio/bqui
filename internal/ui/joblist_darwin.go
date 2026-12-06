@@ -62,6 +62,9 @@ type JobList struct {
 	picked int // -1: the root (or a group: pickedGroup)
 	// pickedGroup is the picked group node (-1: none).
 	pickedGroup int
+	// pending is a selection made in the outline that selected has not
+	// handled yet (0: none).
+	pending     uint64
 	onPick      func(stmt int)
 	onPickGroup func(g int)
 	// tree is rows as outline items: each row's item, the root's
@@ -82,6 +85,7 @@ func newJobList(onPick func(int)) *JobList {
 	l.outline = appkit.NewOutline(jobListSource{l}, appkit.OutlineOptions{
 		Columns:            []appkit.Column{{ID: "job", Width: jobListWidth - jobListDurWidth - 8}, {ID: "dur", Width: jobListDurWidth}},
 		OnSelect:           l.selected,
+		OnSelectNow:        l.selecting,
 		NoHorizontalScroll: true,
 		Menu: func(item uint64) []appkit.MenuItem {
 			if l.menu == nil || item == 0 {
@@ -215,9 +219,11 @@ func (l *JobList) Show(rows []app.JobListRow, note string) {
 		l.outline.Expand(jobRootItem, false)
 	}
 
-	if l.pickedGroup >= 0 {
+	switch {
+	case l.pending != 0: // a selection on its way to selected: leave it
+	case l.pickedGroup >= 0:
 		l.SelectGroup(l.pickedGroup)
-	} else {
+	default:
 		l.Select(l.picked)
 	}
 }
@@ -286,7 +292,27 @@ func (l *JobList) SelectGroup(g int) {
 // AppKit's selection change, also for Select's: those are the picked
 // node already and are ignored). The pick is the panes': onPick selects
 // what they show, the node or back the one before.
+// selecting notes a selection the pick has not seen yet (a click, or a
+// smoke check's select): Show must not put the old pick back over it
+// before selected runs.
+func (l *JobList) selecting(item uint64) {
+	if item != 0 && item != l.pickedItem() {
+		l.pending = item
+	}
+}
+
+// pickedItem is the item of the pick the tree shows.
+func (l *JobList) pickedItem() uint64 {
+	if l.pickedGroup >= 0 {
+		return groupItem(l.pickedGroup)
+	}
+
+	return jobItem(l.picked)
+}
+
 func (l *JobList) selected(item uint64) {
+	l.pending = 0
+
 	if item == 0 {
 		return
 	}

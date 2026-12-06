@@ -94,11 +94,16 @@ type Column struct {
 
 // OutlineOptions configures an Outline.
 type OutlineOptions struct {
-	Columns    []Column // empty: one headerless column
-	OnSelect   func(item uint64)
-	OnExpand   func(item uint64) // before an item expands (user or programmatic)
-	OnExpanded func(item uint64) // after an item expands (user or programmatic)
-	OnCollapse func(item uint64) // after an item collapses
+	Columns  []Column // empty: one headerless column
+	OnSelect func(item uint64)
+	// OnSelectNow, when set, gets the newly selected item at once, inside
+	// AppKit's notification (OnSelect comes on a later turn): an owner that
+	// selects items itself can tell that a selection it has not seen yet is
+	// on its way. It must not change the outline.
+	OnSelectNow func(item uint64)
+	OnExpand    func(item uint64) // before an item expands (user or programmatic)
+	OnExpanded  func(item uint64) // after an item expands (user or programmatic)
+	OnCollapse  func(item uint64) // after an item collapses
 	// OnColumnsMoved runs after the user drags a column to a new place
 	// (not after SetColumnOrder).
 	OnColumnsMoved func()
@@ -394,9 +399,8 @@ func outlineMethods() []objc.Method {
 		{Sel: "outlineViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
-			if o, ok := get(self); ok && o.opts.OnSelect != nil {
-				// Run after AppKit finishes delivering the selection change.
-				o.later(func() { o.opts.OnSelect(o.Selected()) })
+			if o, ok := get(self); ok {
+				o.selectionChanged()
 			}
 		}},
 		{Sel: "outlineViewItemWillExpand:", Fn: func(self objc.ID, _ objc.SEL, notif objc.ID) {
@@ -751,6 +755,18 @@ func (o *Outline) Reload(item uint64) {
 func (o *Outline) RedrawItem(item uint64) {
 	checkReentrancy("outline redraw")
 	objc.Msg(o.View, "reloadItem:", objc.Number(item))
+}
+
+// selectionChanged hands a selection change to the owner: OnSelectNow at
+// once, OnSelect after AppKit finishes delivering the change.
+func (o *Outline) selectionChanged() {
+	if o.opts.OnSelectNow != nil {
+		o.opts.OnSelectNow(o.Selected())
+	}
+
+	if o.opts.OnSelect != nil {
+		o.later(func() { o.opts.OnSelect(o.Selected()) })
+	}
 }
 
 // RedrawVisible refreshes the rows on screen and those AppKit prepared
