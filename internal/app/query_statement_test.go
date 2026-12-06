@@ -140,7 +140,7 @@ func TestRunnerSelectKeepsGrid(t *testing.T) {
 }
 
 // A statement without rows has nothing to export: the created table is
-// not the run's result.
+// not the run's result. Its summary opens in a window.
 func TestRunExportSourceStatement(t *testing.T) {
 	rn, _ := newCTASRunner(t, true)
 	r := rn.Start(bq.QueryRequest{SQL: ctasSQL})
@@ -150,8 +150,9 @@ func TestRunExportSourceStatement(t *testing.T) {
 		t.Fatalf("export source = %+v", src)
 	}
 
-	if CanOpenResultsWindow(r.Snapshot()) {
-		t.Error("a statement summary offers Open in New Window")
+	// Its summary opens in a results window (user decision 2026-12-06).
+	if !CanOpenResultsWindow(r.Snapshot()) {
+		t.Error("a statement summary does not offer Open in New Window")
 	}
 }
 

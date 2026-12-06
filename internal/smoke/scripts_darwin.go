@@ -128,6 +128,12 @@ type scriptJobsResult struct {
 	// Workbooks status icons.
 	StatusRunning, StatusOther, StatusDone, StatusFailed, StatusOpened string
 
+	// Open in New Window without rows: a CTAS statement's summary, the
+	// tree of a script that ends in DDL.
+	CTASWindowLine   string
+	DDLScriptRows    int
+	DDLScriptListing bool
+
 	Err string
 }
 
@@ -327,6 +333,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	scriptHeld(s, &r)
 	scriptFailed(s, &r)
 	scriptLineageDeclare(s, orig.Workbook, &r)
+	scriptRowless(s, &r)
 	scriptStatus(s, q.Path, other.Path, &r)
 
 	// The windows this flow closed release their targets on later turns:
@@ -796,6 +803,59 @@ func scriptLineageDeclare(s *ui.Shell, workbook string, r *scriptJobsResult) {
 	pickNode(s, -1)
 }
 
+// ddlLastDoc is a script whose last statement returns no rows.
+const ddlLastDoc = "SELECT 1 AS x LIMIT 2;\nCREATE TEMP TABLE smoke_e AS SELECT 2 AS y;\n"
+
+// scriptRowless opens windows of jobs without rows: a CTAS statement
+// shows its summary; a script that ends in DDL its own tree and listing.
+func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
+	run := waitRun(s, func() { s.RunSQL(ddlLastDoc) })
+	if run == nil {
+		r.Err = "the DDL script did not run"
+
+		return
+	}
+
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 3 && s.JobList().Picked() == 1 })
+
+	open := func(stmt int) *ui.ResultsWindow {
+		before := 0
+
+		onMain(func() {
+			before = len(s.ResultsWindows())
+			runMenuItem(s.JobList().Menu(stmt), "Open in New Window")
+		})
+
+		var w *ui.ResultsWindow
+
+		waitMain(loadTimeout, func() bool {
+			if ws := s.ResultsWindows(); len(ws) > before {
+				w = ws[len(ws)-1]
+			}
+
+			return w != nil
+		})
+
+		return w
+	}
+
+	if w := open(1); w != nil {
+		waitMain(loadTimeout, func() bool { return w.Summary().Visible })
+		onMain(func() {
+			r.CTASWindowLine = w.Summary().Line + " " + w.Summary().Object
+			objc.Msg(w.Window, "performClose:", objc.Nil)
+		})
+	}
+
+	if w := open(-1); w != nil {
+		waitMain(loadTimeout, func() bool { return len(w.JobList().Rows()) == 3 })
+		onMain(func() {
+			r.DDLScriptRows, r.DDLScriptListing = len(w.JobList().Rows()), w.JobList().Picked() == -1
+			objc.Msg(w.Window, "performClose:", objc.Nil)
+		})
+	}
+}
+
 // scriptFailed runs the script with a syntax error in its third
 // statement: the script stops there.
 func scriptFailed(s *ui.Shell, r *scriptJobsResult) {
@@ -884,4 +944,8 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		r.DeclareCTAS, r.DeclareSelect, r.DeclareNone, r.DeclareMismatch)
 	rep.check("script-open-running", r.RunningOpenOff && r.RunningOpenTip == "The statement is still running",
 		"Open in New Window on a running statement: off %v, tip %q", r.RunningOpenOff, r.RunningOpenTip)
+	rep.check("script-window-rowless", strings.HasPrefix(r.CTASWindowLine, "Created temporary table") &&
+		r.DDLScriptRows == 3 && r.DDLScriptListing,
+		"CTAS statement's window: %q; window of a script ending in DDL: %d tree rows, on the script %v",
+		r.CTASWindowLine, r.DDLScriptRows, r.DDLScriptListing)
 }

@@ -479,6 +479,9 @@ func (w *ResultsWindow) viewStatementResults(stmt int) {
 	w.focusChild = w.pick.child
 }
 
+// Summary is what the window's statement summary shows (smoke checks).
+func (w *ResultsWindow) Summary() SummaryProbe { return w.panes.Results.Summary() }
+
 // JobList is the window's job tree (smoke checks).
 func (w *ResultsWindow) JobList() *JobList { return w.pick.list }
 
