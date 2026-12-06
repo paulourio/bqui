@@ -248,7 +248,6 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 			goTo:        func(st app.Statement) { w.pick.goTo(st) },
 		},
 	})
-	w.pick = newJobPick(w, w.shell.scripts)
 	w.panes.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { w.drawer.ShowRow(f, row, i, path) }
 	w.panes.Results.OnZoomScroll = w.zoomScroll
 	w.panes.JSON.OnZoomScroll = w.zoomScroll
@@ -311,6 +310,7 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 		objc.Msg(v, "addSubview:", c)
 	}
 
+	w.pick = newJobPick(w, w.shell.scripts) // its views join the tree at once
 	jobs := w.pick.list.View
 	objc.Msg(v, "addSubview:", jobs)
 

@@ -47,6 +47,7 @@ type JobList struct {
 	foldBtn, unfoldBtn objc.ID
 	note, empty        objc.ID
 	width              objc.ID // the width constraint (jobListWidth or jobListFoldedWidth)
+	treeWidth          objc.ID // the tree's own width (jobListWidth), clipped while folded
 	isFolded           bool
 
 	rows   []app.JobListRow
@@ -122,7 +123,19 @@ func newJobList(onPick func(int)) *JobList {
 	l.View = appkit.NewView()
 	appkit.SetIdentifier(l.View, "job-list")
 	appkit.UseAutoLayout(l.View)
-	appkit.AddFilling(l.View, l.expanded, 0)
+	// The tree keeps its full width when folded, clipped by the strip: a
+	// header squeezed into 28 pt would get a negative width, which AppKit
+	// traps on.
+	appkit.UseAutoLayout(l.expanded)
+	objc.Msg(l.View, "addSubview:", l.expanded)
+	l.treeWidth = appkit.EqualConst(appkit.Anchor(l.expanded, "widthAnchor"), appkit.UISize(jobListWidth))
+	objc.Msg(l.View, "setClipsToBounds:", true)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(l.expanded, "topAnchor"), appkit.Anchor(l.View, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(l.expanded, "bottomAnchor"), appkit.Anchor(l.View, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(l.expanded, "leadingAnchor"), appkit.Anchor(l.View, "leadingAnchor"), 0),
+		l.treeWidth,
+	)
 	appkit.AddFilling(l.View, l.folded, 0)
 
 	l.width = appkit.EqualConst(appkit.Anchor(l.View, "widthAnchor"), jobListFoldedWidth)
@@ -150,6 +163,7 @@ func (l *JobList) syncFold() {
 	}
 
 	objc.Msg(l.width, "setConstant:", appkit.UISize(w))
+	objc.Msg(l.treeWidth, "setConstant:", appkit.UISize(jobListWidth))
 	appkit.SetHidden(l.expanded, l.isFolded)
 	appkit.SetHidden(l.folded, !l.isFolded)
 }

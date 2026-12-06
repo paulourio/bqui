@@ -384,7 +384,6 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	jobs := app.NewJobCache(app.MaxCachedJobs, app.MaxJobCacheBytes)
 	s.scripts = app.NewScriptStore(opts.Jobs, jobs)
-	s.pick = newJobPick(s, s.scripts)
 
 	s.Runner = app.NewRunner(app.RunnerOptions{
 		Backend:    opts.Queries,
@@ -864,6 +863,9 @@ func (s *Shell) bottomPane() objc.ID {
 	}
 
 	v := appkit.NewView()
+	// The job tree's views are autoreleased: made here, where they join
+	// the view tree at once, so no autorelease pool drains them first.
+	s.pick = newJobPick(s, s.scripts)
 	jobs := s.pick.list.View
 	objc.Msg(v, "addSubview:", jobs)
 	appkit.UseAutoLayout(tabScroll)
