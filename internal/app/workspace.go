@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,11 +67,12 @@ type WorkspaceOptions struct {
 type Workspace struct {
 	opts WorkspaceOptions
 
-	mu       sync.Mutex
-	tab      store.Tab
-	fileText string   // text as last read from/written to tab.File
-	fileID   string   // tab.File's stable ID (run history)
-	prev     shownDoc // the document shown before this one
+	mu           sync.Mutex
+	tab          store.Tab
+	fileText     string      // text as last read from/written to tab.File
+	fileID       string      // tab.File's stable ID (run history)
+	pickerLegacy os.FileInfo // version of a headerless picker query until its first save
+	prev         shownDoc    // the document shown before this one
 	// draft is the job's SQL shown as a query not created yet (M20, Open
 	// Job), and draftText the SQL it opened with.
 	draft     *Draft
@@ -318,6 +320,13 @@ func (w *Workspace) Tab() store.Tab {
 	return w.tab
 }
 
+// PickerTab captures the editor text and its file ID under the same lock.
+func (w *Workspace) PickerTab() (store.Tab, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tab, w.fileID
+}
+
 // QueryText returns a query file's SQL without its header: the editor's
 // text for the open query (it may be newer than the file), else the file's
 // body, read up to store.MaxQueryBytes.
@@ -461,6 +470,7 @@ func (w *Workspace) lateEdit(path, text string) {
 // draft is not remembered: it has no file for late edits, and the query
 // before it stays the one DiscardDraft goes back to.
 func (w *Workspace) leaveLocked() {
+	w.pickerLegacy = nil
 	if w.draft == nil {
 		w.prev = shownDoc{key: w.docKeyLocked(), path: w.tab.File}
 	}
@@ -712,28 +722,84 @@ func (w *Workspace) Open(path string) (string, error) {
 		}
 	}
 
+	w.openQueryLocked(q, body, id)
+	return body, nil
+}
+
+func (w *Workspace) openQueryLocked(q store.SavedQuery, body, id string) {
 	title := q.Title
-	if lq, ok := w.libraryQuery(path); ok {
+	if lq, ok := w.libraryQuery(q.Path); ok {
 		title = lq.Name
 	}
 
 	w.leaveLocked()
 	w.clearDraftLocked()
-	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
+	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, q.Path, title, 0, 0
 	w.fileText, w.fileID = body, id
-	w.opts.Sidecars.Bind(id, path)
+	w.opts.Sidecars.Bind(id, q.Path)
 	w.scheduleLocked()
+}
 
-	return body, nil
+// OpenPickerDocument switches to the exact bytes captured by the picker worker.
+// Returning false leaves the selected editor in place, including any newer edits.
+func (w *Workspace) OpenPickerDocument(doc store.PickerDocument) (bool, error) {
+	tab, currentID := w.PickerTab()
+	if tab.File == doc.Query.Path && tab.File != "" {
+		if doc.Query.ID != currentID {
+			return false, store.ErrPickerQueryChanged
+		}
+		return false, nil
+	}
+	if doc.Version == nil {
+		return false, store.ErrPickerQueryChanged
+	}
+	if tab.File != "" && w.Dirty() {
+		if err := w.Save(); err != nil {
+			return false, err
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	info, err := os.Stat(doc.Query.Path)
+	if err != nil {
+		return false, err
+	}
+	if !store.SamePickerVersion(doc.Version, info) {
+		return false, store.ErrPickerQueryChanged
+	}
+	id := doc.Query.ID
+	if id == "" {
+		// Legacy files have no on-disk ID. Defer writing it until the user
+		// saves an edit; an activation must never rewrite a reused pathname.
+		id = store.NewID()
+	}
+	w.openQueryLocked(doc.Query, doc.SQL, id)
+	if doc.Query.ID == "" {
+		w.pickerLegacy = doc.Version
+	}
+	return true, nil
 }
 
 // Save writes the tab to its linked file, keeping the file's metadata.
 func (w *Workspace) Save() error {
-	t := w.Tab()
+	w.mu.Lock()
+	t, id, legacy := w.tab, w.fileID, w.pickerLegacy
+	w.mu.Unlock()
 	if t.File == "" {
 		return ErrNoFile
 	}
 
+	if legacy != nil {
+		doc, _, err := store.ReadPickerDocument(context.Background(), t.File, store.MaxQueryBytes, false)
+		if err != nil {
+			return err
+		}
+		if !store.SamePickerVersion(legacy, doc.Version) {
+			return store.ErrPickerQueryChanged
+		}
+		doc.Query.ID = id
+		return w.write(doc.Query, t.SQL, t.File)
+	}
 	meta, _, err := store.ReadQuery(t.File)
 	if err != nil {
 		meta = store.SavedQuery{Title: t.Title}
@@ -783,6 +849,7 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 	}
 
 	w.tab.File, w.tab.Title, w.fileText = q.Path, q.Title, sql
+	w.pickerLegacy = nil
 	w.scheduleLocked()
 	done := w.onWrite
 	w.mu.Unlock()
@@ -938,4 +1005,13 @@ func (w *Workspace) libraryQuery(path string) (store.Query, bool) {
 	}
 
 	return w.opts.Library.Find(path)
+}
+
+// OpenPickerReader gives a search window its own history reader. A workspace
+// without persistence has no local runs or snapshots.
+func (w *Workspace) OpenPickerReader(ctx context.Context) (*store.PickerReader, error) {
+	if w.opts.DB == nil {
+		return nil, errors.New("local run and snapshot history unavailable")
+	}
+	return w.opts.DB.OpenPickerReader(ctx)
 }

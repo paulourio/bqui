@@ -187,6 +187,7 @@ func (s *Shell) lastWindowClose() bool {
 // willClose answers windowWillClose:. A window that is not the last one is
 // closed for good (Close); the last one stays as it is for the quit.
 func (s *Shell) willClose() {
+	s.closePicker()
 	if !s.closing {
 		// The last editor window: its results windows, Help and Settings
 		// go first, so no window is left and the app quits as before.
@@ -211,6 +212,7 @@ func (s *Shell) Close() {
 
 	s.closed = true
 
+	s.closePicker()
 	s.closeComposeWindow()
 	s.lineage.closeWindow()
 

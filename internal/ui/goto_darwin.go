@@ -100,7 +100,11 @@ func (s *Shell) RevealObject(ref string) {
 		return
 	}
 
-	project, dataset, name := parsed.Project, parsed.Dataset, parsed.Table
+	s.revealQualified(app.ObjectInfo{Project: parsed.Project, Dataset: parsed.Dataset, Name: parsed.Table})
+}
+
+func (s *Shell) revealQualified(target app.ObjectInfo) {
+	project, dataset := target.Project, target.Dataset
 	m := s.Explorer.Model
 
 	s.SelectSidebar(SidebarExplorer)
@@ -125,7 +129,7 @@ func (s *Shell) RevealObject(ref string) {
 			return // a newer Go to Definition took over
 		}
 
-		done, err := s.revealStep(project, dataset, name)
+		done, err := s.revealStep(target)
 
 		switch {
 		case done:
@@ -135,7 +139,7 @@ func (s *Shell) RevealObject(ref string) {
 
 			return
 		case time.Now().After(deadline):
-			s.failText("Could not find " + ref + " in the explorer.")
+			s.failText("Could not find " + target.FullID() + " in the explorer.")
 
 			return
 		}
@@ -148,35 +152,31 @@ func (s *Shell) RevealObject(ref string) {
 
 // revealStep advances one level (project, dataset, object); done when the
 // object is selected.
-func (s *Shell) revealStep(project, dataset, name string) (done bool, errText string) {
+func (s *Shell) revealStep(target app.ObjectInfo) (done bool, errText string) {
+	project, dataset, name := target.Project, target.Dataset, target.Name
 	m, out := s.Explorer.Model, s.Explorer.Outline
 
-	for _, level := range [][2]string{{"", ""}, {dataset, ""}} {
-		id, ok := m.Find(project, level[0], level[1])
-		if !ok {
-			if loadedParent(m, project, level[0]) {
-				return false, "“" + project + "." + dataset + "” was not found."
-			}
-
-			return false, ""
+	// Expand each ancestor before selecting the target itself.
+	if dataset != "" {
+		if ready, msg := s.expandRevealParent(project, ""); !ready {
+			return false, msg
 		}
-
-		if !m.Loaded(id) {
-			m.Expand(id)
-			out.Expand(id, false)
-
-			return false, ""
+	}
+	if name != "" {
+		if ready, msg := s.expandRevealParent(project, dataset); !ready {
+			return false, msg
 		}
-
-		out.Expand(id, false)
 	}
 
-	id, ok := m.Find(project, dataset, name)
+	id, ok := m.FindObject(target)
 	if !ok {
-		if ds, _ := m.Find(project, dataset, ""); m.Loaded(ds) {
-			return false, "“" + project + "." + dataset + "." + name + "” was not found."
+		parent := dataset
+		if name == "" {
+			parent = ""
 		}
-
+		if parentID, found := m.Find(project, parent, ""); found && m.Loaded(parentID) {
+			return false, "“" + target.FullID() + "” was not found."
+		}
 		return false, ""
 	}
 
@@ -196,16 +196,24 @@ func (s *Shell) revealStep(project, dataset, name string) (done bool, errText st
 	return true, ""
 }
 
-// loadedParent reports whether the parent of (project, dataset) finished
-// loading, so a missing node really is missing.
-func loadedParent(m *app.Explorer, project, dataset string) bool {
-	if dataset == "" {
-		return false
+// expandRevealParent starts the ordinary listing and reports when it is ready.
+func (s *Shell) expandRevealParent(project, dataset string) (bool, string) {
+	m := s.Explorer.Model
+	id, ok := m.Find(project, dataset, "")
+	if !ok {
+		if dataset != "" {
+			if parent, found := m.Find(project, "", ""); found && m.Loaded(parent) {
+				return false, "“" + project + "." + dataset + "” was not found."
+			}
+		}
+		return false, ""
 	}
-
-	id, ok := m.Find(project, "", "")
-
-	return ok && m.Loaded(id)
+	ready := m.Loaded(id)
+	if !ready {
+		m.Expand(id)
+	}
+	s.Explorer.Outline.Expand(id, false)
+	return ready, ""
 }
 
 // recordDatasetUse tells the catalog index the user looked at an object

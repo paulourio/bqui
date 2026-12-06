@@ -366,3 +366,27 @@ func TestSearchStatusText(t *testing.T) {
 		}
 	}
 }
+
+func TestRevealUnloadedCatalogHitPreservesProjectListing(t *testing.T) {
+	e, l, _ := searchExplorer(t, &fakeSearch{})
+	hit := catalog.SearchHit{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "d1", Name: "t1"}
+	l.do(func() {
+		info, ok := e.RevealCatalogHit(hit)
+		if !ok || info.Name != hit.Name || info.ID != 0 {
+			t.Errorf("unloaded object = %+v, %v", info, ok)
+		}
+	})
+	project := find(t, e, l, "p1", "", "")
+	expandAndWait(t, e, l, project)
+	if !present(e, l, "p1", "d2", "") {
+		t.Fatal("unfiltered expansion lost the sibling dataset")
+	}
+	dataset := find(t, e, l, "p1", "d1", "")
+	expandAndWait(t, e, l, dataset)
+	l.do(func() {
+		info, ok := e.RevealCatalogHit(hit)
+		if !ok || info.ID == 0 {
+			t.Errorf("loaded object = %+v, %v", info, ok)
+		}
+	})
+}
