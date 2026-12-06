@@ -198,19 +198,14 @@ func (l *JobList) Select(stmt int) {
 
 // selected follows a selection the user made (OnSelect runs after
 // AppKit's selection change, also for Select's: those are the picked
-// node already and are ignored).
+// node already and are ignored). The pick is the panes': onPick selects
+// what they show, the node or back the one before.
 func (l *JobList) selected(item uint64) {
 	if item == 0 {
 		return
 	}
 
-	stmt := jobStmt(item)
-	if stmt == l.picked {
-		return
-	}
-
-	l.picked = stmt
-	if l.onPick != nil {
+	if stmt := jobStmt(item); stmt != l.picked && l.onPick != nil {
 		l.onPick(stmt)
 	}
 }

@@ -64,6 +64,8 @@ type scriptJobsResult struct {
 	// A held run: the pick stays where the user put it.
 	RunningRows      int
 	RunningSymbols   []string
+	RunningOpenOff   bool   // Open in New Window off on the running statement
+	RunningOpenTip   string // and why
 	RunningPicked    int
 	AfterReleaseRows int
 	AfterPicked      int
@@ -196,10 +198,16 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	defer onMain(func() { s.OpenLibraryQuery(orig.Path) })
 
+	// A window starts with the tree folded: a new one, as earlier flows
+	// ran scripts in this one.
+	if w := openWindow(s); w != nil {
+		onMain(func() { r.StartFolded, r.StartWidth = w.JobList().Folded(), w.JobList().Width() })
+		closeWindow(w)
+	}
+
 	onMain(func() {
 		s.OpenLibraryQuery(q.Path)
 		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
-		r.StartFolded, r.StartWidth = s.JobList().Folded(), s.JobList().Width()
 	})
 
 	// A single statement leaves the tree folded; unfolded, it is one job.
@@ -301,10 +309,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 		r.UnfoldedWidth = s.JobList().Width()
 	})
 
-	if w := openWindow(s); w != nil {
-		onMain(func() { r.NewWindowFolded = w.JobList().Folded() && w.JobList().Width() == 28 })
-		closeWindow(w)
-	}
+	r.NewWindowFolded = r.StartFolded && r.StartWidth == 28
 
 	// A statement picked, another query and back: the script, on Script.
 	pickNode(s, 0)
@@ -380,7 +385,15 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 		run = s.Results.Current()
 	})
 	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 2 })
-	onMain(func() { r.RunningRows, r.RunningSymbols = len(s.JobList().Rows()), treeSymbols(s) })
+	onMain(func() {
+		r.RunningRows, r.RunningSymbols = len(s.JobList().Rows()), treeSymbols(s)
+
+		for _, it := range s.JobList().Menu(0) {
+			if it.Title == "Open in New Window" && it.Enabled != nil {
+				r.RunningOpenOff, r.RunningOpenTip = !it.Enabled(), it.ToolTip
+			}
+		}
+	})
 
 	pickNode(s, 0)
 	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 0 && s.HeldRun() == run })
@@ -858,4 +871,6 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		r.DeclareMismatch == "The open query no longer matches this run.",
 		"DECLARE script: CTAS → box %d (want 2), SELECT → box %d (want 4), DECLARE → %d with %q",
 		r.DeclareCTAS, r.DeclareSelect, r.DeclareNone, r.DeclareMismatch)
+	rep.check("script-open-running", r.RunningOpenOff && r.RunningOpenTip == "The statement is still running",
+		"Open in New Window on a running statement: off %v, tip %q", r.RunningOpenOff, r.RunningOpenTip)
 }

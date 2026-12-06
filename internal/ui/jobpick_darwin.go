@@ -408,6 +408,8 @@ func (p *jobPick) showSoon() {
 // Results.
 func (p *jobPick) userPick(stmt int) {
 	if p.run == nil {
+		p.list.Select(p.picked)
+
 		return
 	}
 
@@ -442,6 +444,8 @@ func (p *jobPick) pick(stmt int) {
 
 	if p.held == nil {
 		if p.held = p.host.detachShown(); p.held == nil {
+			p.list.Select(p.picked) // nothing to show it in
+
 			return
 		}
 	}

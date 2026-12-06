@@ -233,11 +233,6 @@ func LoadScript(ctx context.Context, be JobsBackend, parent bq.JobRef, final boo
 	return s, nil
 }
 
-// Find is the index of the statement whose job is ref, or -1.
-func (s Script) Find(ref bq.JobRef) int {
-	return slices.IndexFunc(s.Statements, func(st Statement) bool { return st.Ref.JobID == ref.JobID })
-}
-
 // Note says what the listing leaves out: "" unless MaxChildJobs cut it.
 func (s Script) Note() string {
 	if !s.Cut {

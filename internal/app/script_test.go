@@ -158,14 +158,6 @@ func TestLoadScriptOrder(t *testing.T) {
 		}
 	}
 
-	if i := s.Find(bq.JobRef{JobID: "s3"}); i != 3 {
-		t.Errorf("Find s3 = %d", i)
-	}
-
-	if i := s.Find(bq.JobRef{JobID: "nope"}); i != -1 {
-		t.Errorf("Find nope = %d", i)
-	}
-
 	// Cut: the newest MaxChildJobs, numbered from the end.
 	be = scriptChildren(MaxChildJobs + 4)
 
