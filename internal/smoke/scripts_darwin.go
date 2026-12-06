@@ -208,13 +208,6 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	defer onMain(func() { s.OpenLibraryQuery(orig.Path) })
 
-	// A window starts with the tree folded: a new one, as earlier flows
-	// ran scripts in this one.
-	if w := openWindow(s); w != nil {
-		onMain(func() { r.StartFolded, r.StartWidth = w.JobList().Folded(), w.JobList().Width() })
-		closeWindow(w)
-	}
-
 	onMain(func() {
 		s.OpenLibraryQuery(q.Path)
 		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
@@ -318,6 +311,13 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
 		r.UnfoldedWidth = s.JobList().Width()
 	})
+
+	// A window starts with the tree folded: a new one, as earlier flows
+	// ran scripts in this one.
+	if w := openWindow(s); w != nil {
+		onMain(func() { r.StartFolded, r.StartWidth = w.JobList().Folded(), w.JobList().Width() })
+		closeWindow(w)
+	}
 
 	r.NewWindowFolded = r.StartFolded && r.StartWidth == 28
 

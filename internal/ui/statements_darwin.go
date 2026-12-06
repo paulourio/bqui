@@ -271,6 +271,8 @@ func stateWord(state, errText string) string {
 		return "Pending"
 	case app.StatementCancelled:
 		return "⊘ Cancelled"
+	case app.StatementUnknown:
+		return "? Unknown"
 	case app.StatementFailed:
 		if errText != "" {
 			return "✕ Failed: " + firstLineOf(errText)

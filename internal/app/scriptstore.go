@@ -59,14 +59,15 @@ func newScriptStore(be JobsBackend, jobs *JobCache, maxScripts int, maxBytes int
 }
 
 // Script lists parent's statements: from the store when it kept them,
-// else from BigQuery; a final listing (the parent has finished) is kept.
+// else from BigQuery; a final listing (the parent has finished) is kept
+// once it is settled (no statement still listed running).
 func (s *ScriptStore) Script(ctx context.Context, parent bq.JobRef, final bool, total int64) (Script, error) {
 	if sc, ok := s.Cached(parent); ok {
 		return sc, nil
 	}
 
 	sc, err := LoadScript(ctx, s.be, parent, final, total)
-	if err != nil || !final {
+	if err != nil || !final || !sc.Settled() {
 		return sc, err
 	}
 

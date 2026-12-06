@@ -280,6 +280,8 @@ func treeSymbol(state string) string {
 		return "xmark.octagon"
 	case app.StatementCancelled:
 		return "slash.circle"
+	case app.StatementUnknown:
+		return "questionmark.circle"
 	}
 
 	return "clock"

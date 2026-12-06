@@ -150,7 +150,7 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	}
 
 	if err := fakeQueryError(req.SQL); err != nil {
-		return nil, err
+		return nil, scriptError(err, script)
 	}
 
 	res = &bq.QueryResult{Job: &job, JobDetails: fakeJob(job, fakeStages), SlotMs: 1234, BytesProc: 2 << 20, BytesBilled: 10 << 20}
@@ -187,6 +187,27 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	}
 
 	return res, nil
+}
+
+// scriptError is a script's error as BigQuery reports it: the failing
+// statement's message and where that statement is in the script ("at
+// [2:1]"), unless the message already places itself (a syntax error,
+// found before the script runs).
+func scriptError(err error, script *fakeScriptRun) error {
+	if script == nil || script.failAt >= len(script.stmts) {
+		return err
+	}
+
+	qe, ok := errors.AsType[*bq.QueryError](script.failErr)
+	if !ok || strings.Contains(qe.Message, " at [") {
+		return err
+	}
+
+	pos := script.stmts[script.failAt].pos
+	out := *qe
+	out.Message = fmt.Sprintf("%s at [%d:%d]", qe.Message, pos.Line, pos.Column)
+
+	return &out
 }
 
 // scriptAnswer is a script's answer, as BigQuery gives it: statement
@@ -864,9 +885,15 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	page := &bq.JobPage{}
 
 	for _, j := range matched[min(start, end):end] {
+		stats := j.Statistics
+		if f.ListWithoutPlans {
+			stats = listedStatistics(stats)
+		}
+
+		status, errResult, state := f.listedChild(j)
 		page.Jobs = append(page.Jobs, &bigquery.JobListJobs{
 			JobReference: j.JobReference, UserEmail: j.UserEmail, Configuration: j.Configuration,
-			Statistics: listedStatistics(j.Statistics), Status: j.Status, ErrorResult: j.Status.ErrorResult, State: j.Status.State,
+			Statistics: stats, Status: status, ErrorResult: errResult, State: state,
 		})
 	}
 
@@ -877,8 +904,8 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	return page, nil
 }
 
-// listedStatistics is a job's statistics as jobs.list sends them: without
-// the query plan and timeline (jobs.get has them).
+// listedStatistics is a job's statistics without the query plan and
+// timeline (ListWithoutPlans).
 func listedStatistics(st *bigquery.JobStatistics) *bigquery.JobStatistics {
 	if st == nil || st.Query == nil {
 		return st
@@ -911,6 +938,10 @@ func (f *FakeBackend) GetJob(ctx context.Context, ref bq.JobRef) (*bigquery.Job,
 	defer f.mu.Unlock()
 
 	f.seedJobs()
+
+	if j := ref.JobID; len(j) > len("script_job_") && j[:len("script_job_")] == "script_job_" {
+		f.gets++
+	}
 
 	for _, j := range f.jobs {
 		if j.JobReference.JobId == ref.JobID {

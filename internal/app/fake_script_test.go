@@ -44,10 +44,20 @@ func TestFakeScriptStatements(t *testing.T) {
 }
 
 // A script's parent is SCRIPT without a plan; its children list in
-// execution order with their positions and no plan, and jobs.get gives
-// each SELECT-like statement 2+i stages.
+// execution order with their positions and their plans, as BigQuery
+// lists them (live check 2026-12-06): statement i has 2+i stages, the
+// same as jobs.get gives. Without listed plans (ListWithoutPlans) the
+// listing leaves the counts unknown.
 func TestLoadScriptFake(t *testing.T) {
-	f := &FakeBackend{}
+	for _, without := range []bool{false, true} {
+		loadScriptFake(t, without)
+	}
+}
+
+func loadScriptFake(t *testing.T, without bool) {
+	t.Helper()
+
+	f := &FakeBackend{ListWithoutPlans: without}
 	ctx := context.Background()
 
 	res, err := f.Query(ctx, bq.QueryRequest{SQL: fakeTestScript})
@@ -81,8 +91,14 @@ func TestLoadScriptFake(t *testing.T) {
 	}
 
 	for i, st := range s.Statements {
-		if st.Number != i+1 || st.Pos != (SQLPos{3*i + 1, 1}) || st.State != StatementDone || st.Stages.Known {
-			t.Errorf("statement %d: number %d pos %v state %s stages %+v", i, st.Number, st.Pos, st.State, st.Stages)
+		listed := StageCount{Done: 2 + i, Total: 2 + i, Known: true}
+		if without {
+			listed = StageCount{}
+		}
+
+		if st.Number != i+1 || st.Pos != (SQLPos{3*i + 1, 1}) || st.State != StatementDone || st.Stages != listed {
+			t.Errorf("without plans %v: statement %d: number %d pos %v state %s stages %+v",
+				without, i, st.Number, st.Pos, st.State, st.Stages)
 		}
 
 		if st.Processed != int64(i+1)<<20 {
@@ -103,6 +119,73 @@ func TestLoadScriptFake(t *testing.T) {
 	page, err := f.ResultPage(ctx, s.Statements[3].Ref, "", 100)
 	if err != nil || len(page.Rows) != 7 {
 		t.Errorf("statement 4 rows: %d, %v", len(page.Rows), err)
+	}
+}
+
+// A statement cancelled with its script may still list RUNNING, without
+// its error, for LateChildListings listings after the script ended; the
+// listing is not settled meanwhile, and the store keeps it only once it
+// is. LateChildListings 0 is the control.
+func TestFakeLateChildListings(t *testing.T) {
+	for _, late := range []int{0, 2} {
+		f := &FakeBackend{ProgressHold: make(chan struct{}), LateChildListings: late}
+		ctx, cancel := context.WithCancel(context.Background())
+		job := make(chan bq.JobRef, 1)
+
+		_, err := f.Query(ctx, bq.QueryRequest{
+			SQL: fakeTestScript, OnJob: func(r bq.JobRef) { job <- r },
+			OnProgress: func(*bigquery.Job) { cancel() },
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("late %d: %v", late, err)
+		}
+
+		ref := <-job
+		store := NewScriptStore(f, nil)
+
+		for i := range late {
+			s, lerr := store.Script(context.Background(), ref, true, 1)
+			if lerr != nil || s.Settled() || s.Statements[0].State != StatementRunning {
+				t.Errorf("late %d, listing %d: %+v, %v", late, i, s.Statements, lerr)
+			}
+
+			if _, ok := store.Cached(ref); ok {
+				t.Errorf("late %d, listing %d: an unsettled listing was kept", late, i)
+			}
+		}
+
+		s, err := store.Script(context.Background(), ref, true, 1)
+		if err != nil || !s.Settled() || s.Statements[0].State != StatementCancelled {
+			t.Errorf("late %d, settled: %+v, %v", late, s.Statements, err)
+		}
+
+		if _, ok := store.Cached(ref); !ok {
+			t.Errorf("late %d: the settled listing was not kept", late)
+		}
+
+		if u := (Script{Statements: []Statement{{State: StatementRunning}}}).MarkUnsettled(); u.Statements[0].State != StatementUnknown ||
+			u.Statements[0].Error != UnsettledNote {
+			t.Errorf("MarkUnsettled: %+v", u.Statements[0])
+		}
+	}
+}
+
+// A statement that fails at run time fails its script with its message
+// and where it is in the script, as BigQuery reports it.
+func TestFakeScriptRuntimeError(t *testing.T) {
+	f := &FakeBackend{}
+	sql := strings.Replace(fakeTestScript, "FROM t;\nCREATE TEMP TABLE c", "FROM secret.forbidden;\nCREATE TEMP TABLE c", 1)
+
+	var ref bq.JobRef
+
+	_, err := f.Query(context.Background(), bq.QueryRequest{SQL: sql, OnJob: func(r bq.JobRef) { ref = r }})
+	if err == nil || !strings.HasSuffix(err.Error(), "or perhaps it does not exist. at [4:1]") {
+		t.Fatalf("script error: %v", err)
+	}
+
+	s, _ := LoadScript(context.Background(), f, ref, true, 0)
+	if len(s.Statements) != 2 || s.Statements[1].State != StatementFailed || strings.Contains(s.Statements[1].Error, " at [") {
+		t.Errorf("failing statement: %+v", s.Statements)
 	}
 }
 
@@ -211,9 +294,10 @@ func TestFakeScriptFailure(t *testing.T) {
 	}
 }
 
-// jobs.list leaves out plans and timelines; jobs.get keeps them.
+// With ListWithoutPlans, jobs.list leaves out plans and timelines;
+// jobs.get keeps them.
 func TestFakeListWithoutPlan(t *testing.T) {
-	f := &FakeBackend{}
+	f := &FakeBackend{ListWithoutPlans: true}
 	ctx := context.Background()
 
 	res, err := f.Query(ctx, bq.QueryRequest{SQL: "SELECT 1 FROM t LIMIT 3"})

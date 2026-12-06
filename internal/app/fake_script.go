@@ -284,6 +284,7 @@ func (f *FakeBackend) finishScript(sr *fakeScriptRun, cancelled bool) int {
 	if cancelled {
 		if sr.recorded < len(sr.stmts) && f.hasJob(fakeChildID(sr.parent, sr.recorded)) {
 			f.putChild(sr, sr.recorded, "DONE", &bigquery.ErrorProto{Reason: "stopped", Message: "Job execution was cancelled: User requested cancellation"})
+			f.lateChild(fakeChildID(sr.parent, sr.recorded))
 
 			return sr.recorded + 1
 		}
@@ -330,6 +331,43 @@ func (f *FakeBackend) putChild(sr *fakeScriptRun, i int, state string, e *bigque
 	}
 
 	f.jobs = append(f.jobs, j)
+}
+
+// lateChild makes child job id read RUNNING in the next
+// LateChildListings child listings.
+func (f *FakeBackend) lateChild(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.LateChildListings <= 0 {
+		return
+	}
+
+	if f.late == nil {
+		f.late = map[string]int{}
+	}
+
+	f.late[id] = f.LateChildListings
+}
+
+// listedChild is child job j as a listing sends it: RUNNING without its
+// error while it is late (LateChildListings). Called under f.mu.
+func (f *FakeBackend) listedChild(j *bigquery.Job) (*bigquery.JobStatus, *bigquery.ErrorProto, string) {
+	if n := f.late[j.JobReference.JobId]; n > 0 {
+		f.late[j.JobReference.JobId] = n - 1
+
+		return &bigquery.JobStatus{State: "RUNNING"}, nil, "RUNNING"
+	}
+
+	return j.Status, j.Status.ErrorResult, j.Status.State
+}
+
+// ChildGets counts GetJob calls for script child jobs (smoke checks).
+func (f *FakeBackend) ChildGets() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.gets
 }
 
 func (f *FakeBackend) hasJob(id string) bool {

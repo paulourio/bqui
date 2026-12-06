@@ -54,11 +54,22 @@ type FakeBackend struct {
 	// listed, one of them RUNNING.
 	ProgressHold     chan struct{}
 	ProgressHoldStep int
+	// ListWithoutPlans leaves query plans out of ListJobs, as the plan
+	// assumed BigQuery did; BigQuery lists them (live check 2026-12-06),
+	// so the default lists them. Set it before use.
+	ListWithoutPlans bool
+	// LateChildListings makes a cancelled script's statement read as
+	// RUNNING, without its error, in that many child listings after the
+	// script ended, as BigQuery's listing sometimes does. Set it before
+	// use.
+	LateChildListings int
 	// DryRunBytes, when set, is every dry run's estimate (default: 100
 	// bytes per row read).
 	DryRunBytes int64
 
 	mu      sync.Mutex
+	late    map[string]int  // child job → listings it still reads RUNNING (LateChildListings)
+	gets    int             // GetJob calls for script child jobs (ChildGets)
 	expired map[string]bool // fake storage tables read as gone (ExpireTable)
 	nextJob int
 	jobs    []*bigquery.Job      // newest last

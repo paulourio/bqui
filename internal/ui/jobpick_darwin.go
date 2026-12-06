@@ -16,8 +16,13 @@ import (
 )
 
 // scriptRefreshEvery is how often a running script's statements are
-// listed again.
-const scriptRefreshEvery = 2 * time.Second
+// listed again; after the script ended, a listing that still shows a
+// statement running is made again as often, at most maxUnsettledListings
+// times (variables for tests).
+var (
+	scriptRefreshEvery   = 2 * time.Second
+	maxUnsettledListings = 15
+)
 
 // pickHost is what a window does for its job tree's picks.
 type pickHost interface {
@@ -102,6 +107,7 @@ type jobPick struct {
 	again       bool // follow again when the load in flight ends
 	loadedAt    time.Time
 	finalLoaded bool
+	unsettled   int // final listings that still showed a statement running
 	refresh     *time.Timer
 }
 
@@ -223,7 +229,7 @@ func (p *jobPick) load(final bool) {
 			if p.again {
 				p.again = false
 				p.follow(p.run)
-			} else if !final {
+			} else if !p.finalLoaded {
 				p.schedule()
 			}
 		})
@@ -234,6 +240,16 @@ func (p *jobPick) load(final bool) {
 // statement unless the user picked a node meanwhile or the run is shown
 // again for its query (stayOnScript).
 func (p *jobPick) loaded(sc app.Script, final bool) {
+	if final && !sc.Settled() {
+		// BigQuery may list a statement running for a while after its
+		// script ended: list again, and past the bound say so.
+		if p.unsettled++; p.unsettled < maxUnsettledListings {
+			final = false
+		} else {
+			sc = sc.MarkUnsettled()
+		}
+	}
+
 	p.script = sc
 	p.finalLoaded = p.finalLoaded || final
 	p.show()
@@ -615,5 +631,5 @@ func (p *jobPick) reset() {
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
 	p.picked, p.userPicked, p.stayOnScript, p.endPicked, p.unfolded = -1, false, false, false, false
-	p.loading, p.again, p.finalLoaded, p.loadedAt = false, false, false, time.Time{}
+	p.loading, p.again, p.finalLoaded, p.loadedAt, p.unsettled = false, false, false, time.Time{}, 0
 }

@@ -34,7 +34,13 @@ const (
 	StatementPending   = "pending"
 	StatementFailed    = "error"
 	StatementCancelled = "cancelled"
+	// StatementUnknown is a statement BigQuery still lists as running or
+	// pending well after its script ended (MarkUnsettled).
+	StatementUnknown = "unknown"
 )
+
+// UnsettledNote explains a StatementUnknown statement.
+const UnsettledNote = "Unknown: BigQuery still reports it running after its script ended"
 
 // Statement is one child job of a script, as jobs.list lists it.
 type Statement struct {
@@ -247,6 +253,29 @@ func (s Script) Note() string {
 	return "Showing the last " + shown + " statements"
 }
 
+// Settled reports that no statement is listed running or pending: a
+// listing made right after the script ended may still show one so for a
+// few seconds (live check 2026-12-06).
+func (s Script) Settled() bool {
+	return !slices.ContainsFunc(s.Statements, func(st Statement) bool {
+		return st.State == StatementRunning || st.State == StatementPending
+	})
+}
+
+// MarkUnsettled returns s with each statement still listed running or
+// pending marked StatementUnknown, UnsettledNote as its error.
+func (s Script) MarkUnsettled() Script {
+	s.Statements = slices.Clone(s.Statements)
+
+	for i, st := range s.Statements {
+		if st.State == StatementRunning || st.State == StatementPending {
+			s.Statements[i].State, s.Statements[i].Error = StatementUnknown, UnsettledNote
+		}
+	}
+
+	return s
+}
+
 // ResultStatement is the statement whose result is the script's: the
 // last one that is not an expression; -1 when there is none.
 func (s Script) ResultStatement() int {
@@ -349,6 +378,10 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 		tip := st.FirstLine(statementLabelBytes)
 		if st.Expression {
 			tip = "Expression: " + tip
+		}
+
+		if st.State == StatementUnknown {
+			tip = UnsettledNote + "\n" + tip
 		}
 
 		rows = append(rows, JobListRow{
