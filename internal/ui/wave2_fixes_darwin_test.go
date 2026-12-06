@@ -120,8 +120,21 @@ func (c *countingJobsBackend) GetJob(ctx context.Context, ref bq.JobRef) (*bigqu
 	return c.FakeBackend.GetJob(ctx, ref)
 }
 
-func TestOpenJobDocSharesSingleGetJobRPC(t *testing.T) {
+// Open Job shows the results, Job info and the inspector from one GetJob:
+// the inspector takes the results run's job (feedOpenedJob).
+func TestOpenJobSharesSingleGetJobRPC(t *testing.T) {
 	be := &countingJobsBackend{}
+	ref := bq.JobRef{Project: app.FakeProject, JobID: "job_seed_001", Location: "US"} // a fake job with statistics
+
+	lib, err := store.OpenLibrary(filepath.Join(t.TempDir(), "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := app.OpenWorkspace(app.WorkspaceOptions{Library: lib, InitialSQL: "SELECT 0", Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var s *Shell
 
@@ -132,6 +145,7 @@ func TestOpenJobDocSharesSingleGetJobRPC(t *testing.T) {
 			Backend:       be,
 			Queries:       be,
 			Jobs:          be,
+			Workspace:     w,
 			SpillDir:      t.TempDir(),
 			Settings:      &store.Settings{BillingProject: app.FakeProject},
 		})
@@ -142,22 +156,23 @@ func TestOpenJobDocSharesSingleGetJobRPC(t *testing.T) {
 
 	t.Cleanup(func() { onMain(t, s.Close) })
 
-	onMain(t, func() {
-		s.OpenJobDoc(app.JobRow{
-			Ref:  bq.JobRef{Project: app.FakeProject, JobID: "job-shared-1", Location: "US"},
-			Type: "QUERY",
-			SQL:  "SELECT 1",
-		})
-	})
+	onMain(t, func() { s.OpenJob(ref, "SELECT 1") })
 
-	if !waitFor(5*time.Second, func() bool { return be.getJobCalls.Load() >= 1 }) {
-		t.Fatal("GetJob was not called")
+	var loaded bool
+
+	if !waitFor(5*time.Second, func() bool {
+		// ShowsJob is false after a failed load: the job loaded.
+		onMain(t, func() { loaded = s.Inspector.ShowsJob(ref) && s.Inspector.JobLoaded() && s.Job.Rows() > 0 })
+
+		return loaded
+	}) {
+		t.Fatal("the inspector and Job info did not show the job")
 	}
 
 	time.Sleep(100 * time.Millisecond)
 
 	if got := be.getJobCalls.Load(); got != 1 {
-		t.Fatalf("GetJob called %d times for OpenJobDoc, want 1", got)
+		t.Fatalf("GetJob called %d times for Open Job, want 1", got)
 	}
 }
 

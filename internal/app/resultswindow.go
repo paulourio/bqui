@@ -96,7 +96,6 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.open":                  RoleNone,
 	"bqui.save":                  RoleNone,
 	"bqui.saveAs":                RoleNone,
-	"bqui.saveJobToWorkbook":     RoleNone,
 	"bqui.newWorkbook":           RoleNone,
 	"bqui.showWorkbooks":         RoleNone,
 	"bqui.openQuery1":            RoleNone,

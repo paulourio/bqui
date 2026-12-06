@@ -47,7 +47,6 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.open` | File > Open… | ⌘O |
 | `bqui.save` | File > Save | ⌘S |
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
-| `bqui.saveJobToWorkbook` | File > Save Job SQL to Workbook | none |
 | `bqui.newWorkbook` | File > New Workbook | ⇧⌘N |
 | `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
 | `bqui.openQuery2` | Query > Open Query > Open Query 2 | ⌘2 |
@@ -98,9 +97,11 @@ The bottom pane and inspector commands number their tabs by position, as Xcode d
 
 ⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
 
-Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. It is disabled for a job's read-only SQL. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
+Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
 
 Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
+
+On a job opened with Open Job, Save creates the query `Copy of <job ID>` from the draft. The retired command `bqui.saveJobToWorkbook` still binds its key, now to Save.
 
 Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, Show/Hide Sidebar, Show/Hide Inspector and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
 

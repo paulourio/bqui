@@ -142,12 +142,13 @@ func TestWorkspaceDocPath(t *testing.T) {
 		t.Fatalf("library query DocPath = %q, want its file %q", got, want)
 	}
 
-	if err := w.OpenJobDoc(bq.JobRef{Project: "p", JobID: "j1"}, "SELECT 42"); err != nil {
+	q, _ := w.CurrentQuery()
+	if err := w.OpenDraft(bq.JobRef{Project: "p", JobID: "j1"}, q.Workbook, "SELECT 42", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
-	want := filepath.Join(w.Library().Root, ".bqui-job-j1.sql")
+	want := filepath.Join(w.Library().Root, q.Workbook, "Copy of j1.sql")
 	if got := w.DocPath(); got != want {
-		t.Fatalf("job document DocPath = %q, want %q (resolved at the library root)", got, want)
+		t.Fatalf("draft DocPath = %q, want %q (the file it will be)", got, want)
 	}
 }

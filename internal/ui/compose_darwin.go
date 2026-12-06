@@ -306,10 +306,6 @@ func (s *Shell) ComposeWithTable(info app.ObjectInfo, newQuery bool) {
 	s.Editor.ComposeTables([]composeTable{pickedTable(info)})
 }
 
-// composeInCurrentEnabled offers Compose in Current Query… while Compose
-// is on and the editor holds an editable query.
-func (s *Shell) composeInCurrentEnabled() bool { return s.composeEnabled() && !s.readOnly }
-
 // ComposeTables focuses the editor and opens the Compose box with tables
 // picked for the prompt. It goes through the app queue, so it follows the
 // text of a query opened just before.

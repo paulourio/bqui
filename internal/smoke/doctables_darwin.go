@@ -366,7 +366,7 @@ func docTablesReset(s *ui.Shell, r *docTablesResult) {
 
 func docTablesChecks(rep *Report, r docTablesResult) {
 	hasGroups := slices.Contains(r.Roots, "Destination Tables") && slices.Contains(r.Roots, "Referenced Tables")
-	rep.check("tables-groups", r.Err == "" && hasGroups && !slices.Contains(r.Roots, app.JobHistoryTitle),
+	rep.check("tables-groups", r.Err == "" && hasGroups && !slices.Contains(r.Roots, "Job History"),
 		"top-level rows %q (no Job History) %s", r.Roots, r.Err)
 
 	noCTE := !slices.ContainsFunc(r.Ref, func(t string) bool { return strings.HasSuffix(t, "/cte") })

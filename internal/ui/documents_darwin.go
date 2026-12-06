@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"strings"
 	"sync"
 
 	"github.com/paulourio/bqui/internal/appkit"
@@ -19,10 +18,7 @@ func (s *Shell) showDocument() {
 	t := s.Workspace.Tab()
 	key := s.Workspace.DocKey()
 
-	var view string
-	if !strings.HasPrefix(key, "job:") {
-		view = s.layout.ViewState(key)
-	}
+	view := s.layout.ViewState(key) // a draft's new key has none
 
 	s.docPath = s.Workspace.DocPath()
 	s.resetCostWatch()
@@ -39,16 +35,23 @@ func (s *Shell) showDocument() {
 func (s *Shell) onEdited(c Change) {
 	s.Workspace.EditedDoc(c.Doc, c.Text, c.Line, c.Character)
 
-	// The title only changes with the text (its edited marker).
+	// The title only changes with the text (its edited marker). A draft's
+	// first change of its text makes it a query.
 	if c.Text != nil {
+		s.keepEditedDraft()
 		s.updateTitle()
 	}
 }
 
+// onView keeps a document's view state, except a draft's: a draft that is
+// dropped would leave its row behind (it is kept again after the draft
+// becomes a query).
 func (s *Shell) onView(doc, state string) {
-	if !strings.HasPrefix(doc, "job:") {
-		s.layout.SetViewState(doc, state)
+	if d, ok := s.Workspace.Draft(); ok && d.ID == doc {
+		return
 	}
+
+	s.layout.SetViewState(doc, state)
 }
 
 // PrepareQuit collects the editor's last reports (keystrokes and view

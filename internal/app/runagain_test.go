@@ -123,12 +123,13 @@ func TestOpenMatches(t *testing.T) {
 		t.Fatal("other text matched")
 	}
 
-	if err := w.OpenJobDoc(bq.JobRef{Project: "p", Location: "US", JobID: "job_x"}, "SELECT 'open'"); err != nil {
+	// A draft matches: running it creates its query.
+	if err := w.OpenDraft(bq.JobRef{Project: "p", Location: "US", JobID: "job_x"}, "", "SELECT 'draft'", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
-	if w.OpenMatches("SELECT 'open'") {
-		t.Fatal("a job document matched as the open query")
+	if !w.OpenMatches("SELECT 'draft'") || w.OpenMatches("SELECT 'open'") {
+		t.Fatal("a draft must match its own text only")
 	}
 }
 

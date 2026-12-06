@@ -431,11 +431,81 @@ func RevealInFinder(path string) {
 
 // SetWindowDocument sets the window title and subtitle and the edited dot
 // in the close button. AppKit lists the window in the Window menu as
-// "title (subtitle)".
-func SetWindowDocument(window objc.ID, title, subtitle string, edited bool) {
+// "title (subtitle)". italic draws the title in italics (a draft not saved
+// yet); the Window menu and Mission Control still show it upright.
+//
+// AppKit has no API for an italic title. The title is a text field in the
+// toolbar's title view (_NSToolbarTitleField on macOS 27), and AppKit sets
+// its font again when the title or the subtitle changes (measured on the
+// Mini: a key change or a resize keeps it). So the font is set after each
+// call and once more on the next turn of the run loop.
+func SetWindowDocument(window objc.ID, title, subtitle string, edited, italic bool) {
 	objc.Msg(window, "setTitle:", objc.String(title))
 	objc.Msg(window, "setSubtitle:", objc.String(subtitle))
 	objc.Msg(window, "setDocumentEdited:", edited)
+
+	setTitleItalic(window, title, italic)
+
+	objc.Retain(window)
+	After(0, func() {
+		defer objc.Release(window)
+
+		if objc.GoString(objc.Msg(window, "title")) == title {
+			setTitleItalic(window, title, italic)
+		}
+	})
+}
+
+// setTitleItalic sets the font of window's title field in italics or
+// upright. It does nothing when it finds no field showing title.
+func setTitleItalic(window objc.ID, title string, italic bool) {
+	if tf := titleField(window, title); tf != objc.Nil {
+		setItalic(tf, italic)
+	}
+}
+
+// TitleItalic reports whether window's title is drawn in italics; found is
+// false when no title field shows its title (smoke checks).
+func TitleItalic(window objc.ID) (italic, found bool) {
+	tf := titleField(window, objc.GoString(objc.Msg(window, "title")))
+	if tf == objc.Nil {
+		return false, false
+	}
+
+	return FontIsItalic(objc.Msg(tf, "font")), true
+}
+
+// titleField finds the text field that shows title in window's title bar:
+// a depth-first walk of the frame view that skips the content view.
+func titleField(window objc.ID, title string) objc.ID {
+	content := objc.Msg(window, "contentView")
+	if content == objc.Nil || title == "" {
+		return objc.Nil
+	}
+
+	textField := objc.Cls("NSTextField")
+
+	var walk func(v objc.ID) objc.ID
+
+	walk = func(v objc.ID) objc.ID {
+		if v == content {
+			return objc.Nil
+		}
+
+		if objc.Send[bool](v, "isKindOfClass:", textField) && objc.GoString(objc.Msg(v, "stringValue")) == title {
+			return v
+		}
+
+		for _, sub := range objc.ArrayItems(objc.Msg(v, "subviews")) {
+			if tf := walk(sub); tf != objc.Nil {
+				return tf
+			}
+		}
+
+		return objc.Nil
+	}
+
+	return walk(objc.Msg(content, "superview"))
 }
 
 const promptFieldWidth = 280.0

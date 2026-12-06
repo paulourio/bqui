@@ -11,14 +11,22 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// TestHistoryJobMenuSQLItems checks History's job-document items: present
-// for a job with SQL, absent for one without (a load job, the control).
+// TestHistoryJobMenuSQLItems checks History's SQL items (Open Job, Copy
+// SQL): present for a job with SQL, absent for one without (a load job,
+// the control). The read-only job document's items are gone.
 func TestHistoryJobMenuSQLItems(t *testing.T) {
 	onMain(t, func() {
 		s := newTablesShell(t)
 		defer objc.Msg(s.Window, "close")
 
-		sqlItems := []string{"Open Job SQL", "Save Job SQL to Workbook", "Copy SQL"}
+		sqlItems := []string{openJobTitle, "Copy SQL"}
+
+		for _, gone := range []string{"Open Job SQL", "Save Job SQL to Workbook"} {
+			ref := bq.JobRef{Project: "p", Location: "US", JobID: "job_0"}
+			if slices.Contains(menuTitles(s.History.jobMenu(app.JobRow{Ref: ref, Type: "QUERY", SQL: "SELECT 1"})), gone) {
+				t.Errorf("History still offers %q", gone)
+			}
+		}
 		ref := bq.JobRef{Project: "p", Location: "US", JobID: "job_1"}
 
 		withSQL := menuTitles(s.History.jobMenu(app.JobRow{Ref: ref, Type: "QUERY", State: "done", SQL: "SELECT 1"}))

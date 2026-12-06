@@ -32,13 +32,6 @@ func TestMenuValidation(t *testing.T) {
 			t.Error("Fix All disabled with a lint marker")
 		}
 
-		s.readOnly = true
-
-		if s.CommandEnabled("bqui.fixAll") {
-			t.Error("Fix All enabled on a read-only job document")
-		}
-
-		s.readOnly = false
 		gutter(0)
 
 		if s.CommandEnabled("bqui.fixAll") {

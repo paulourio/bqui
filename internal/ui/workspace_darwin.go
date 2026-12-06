@@ -137,10 +137,11 @@ func (s *Shell) syncDocPath() {
 	}
 }
 
-// updateTitle syncs the window with the open document: read-only state,
-// the editor's path, the title and the sidebar selection.
+// updateTitle syncs the window with the open document: the note for a
+// draft it replaced, the editor's path, the title and the sidebar
+// selection.
 func (s *Shell) updateTitle() {
-	s.syncReadOnly()
+	s.noteDroppedDraft()
 	s.syncDocPath()
 	s.showTitle()
 
@@ -156,7 +157,7 @@ func (s *Shell) updateTitle() {
 // autosave.
 func (s *Shell) showTitle() {
 	d := s.Workspace.DocTitle()
-	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited)
+	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited, d.Draft)
 }
 
 // keepChanges asks before replacing edited text; false cancels.
@@ -223,10 +224,9 @@ func (s *Shell) OpenQuery(path string) {
 // SaveQuery saves to the linked file, or asks for a file; false if the
 // save did not happen.
 func (s *Shell) SaveQuery() bool {
-	// A job document is read-only and has no file: Save copies it into a
-	// workbook, as File ▸ Save Job SQL to Workbook does.
-	if _, ok := s.Workspace.JobDoc(); ok {
-		return s.SaveJobDocToWorkbook()
+	// A draft has no file yet: Save creates its query.
+	if _, ok := s.Workspace.Draft(); ok {
+		return s.keepDraft("")
 	}
 
 	path := s.Workspace.Tab().File
@@ -250,11 +250,11 @@ func (s *Shell) SaveQuery() bool {
 	return true
 }
 
-// SaveQueryAs asks for a file name in the saved-queries folder. A job
-// document goes to a workbook instead (see SaveQuery).
+// SaveQueryAs asks for a file name in the saved-queries folder. A draft
+// becomes its query in its workbook instead (see SaveQuery).
 func (s *Shell) SaveQueryAs() bool {
-	if _, ok := s.Workspace.JobDoc(); ok {
-		return s.SaveJobDocToWorkbook()
+	if _, ok := s.Workspace.Draft(); ok {
+		return s.keepDraft("")
 	}
 
 	name := store.QueryFileName(s.Workspace.Tab().Title)

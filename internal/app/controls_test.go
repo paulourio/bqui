@@ -43,9 +43,10 @@ func TestControlsFor(t *testing.T) {
 		{"reopened job without a plan", ControlInputs{Run: run(RunKindJob, RunDone, job)}, Controls{Run: true, Format: true, JobInfo: true}},
 		{"export, no run", ControlInputs{Exporting: true}, Controls{Run: true, Stop: true, Format: true}},
 		{"syntax error", ControlInputs{SyntaxError: true}, Controls{Run: true}},
-		{"job document", ControlInputs{JobDoc: true}, Controls{Run: true, JobInfo: true}},
-		{"job document over a preview", ControlInputs{JobDoc: true, Run: run(RunKindPreview, RunDone, nil)}, Controls{Run: true, JobInfo: true}},
-		{"job document over a query", ControlInputs{JobDoc: true, Run: planned(RunKindQuery, RunDone)}, Controls{Run: true, JobPlan: true, JobInfo: true}},
+		{"draft", ControlInputs{Draft: true}, Controls{Run: true, Format: true, JobInfo: true}},
+		{"draft over a preview", ControlInputs{Draft: true, Run: run(RunKindPreview, RunDone, nil)}, Controls{Run: true, Format: true, JobInfo: true}},
+		{"draft over a query", ControlInputs{Draft: true, Run: planned(RunKindQuery, RunDone)}, Controls{Run: true, Format: true, JobPlan: true, JobInfo: true}},
+		{"draft with a syntax error", ControlInputs{Draft: true, SyntaxError: true}, Controls{Run: true, JobInfo: true}},
 	}
 
 	for _, tt := range tests {

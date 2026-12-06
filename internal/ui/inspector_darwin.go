@@ -51,9 +51,9 @@ type InspectorPane struct {
 	fmt  app.Formatter
 
 	title, subtitle, status objc.ID
-	copyButton, actions     objc.ID // actions: Query, Insert Reference, Run Again
+	copyButton, actions     objc.ID // actions: Query, Insert Reference, Run Again, Open Job
 	queryButton, insertBtn  objc.ID
-	runAgainBtn             objc.ID   // shown for jobs (see syncRunAgain)
+	runAgainBtn, openJobBtn objc.ID   // shown for jobs (see syncRunAgain)
 	job                     *jobAgain // the job shown, nil for other objects
 	copyToActions           objc.ID   // copy button trailing → actions leading
 	copyText                string    // what the copy button copies ("" hides it)
@@ -152,10 +152,11 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	appkit.SetToolTip(p.queryButton, queryButtonTip)
 	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
 	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
+	p.openJobBtn = appkit.IconButton(appkit.Icon{Symbol: openJobSymbol}, openJobTitle, p.OpenJob)
 	// The title takes the row's spare width.
 	appkit.SetHuggingPriority(p.title, 0, hugLowest)
 
-	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.queryButton, p.insertBtn, p.runAgainBtn))
+	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn))
 	objc.Msg(p.actions, "setSpacing:", actionSpacing)
 	// A stack view hugs weakly; without this it stretches over the title's
 	// space and its icons drift left with the leading gravity. A stack has
@@ -811,13 +812,15 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.layoutActions(queryable(info), info.CanInsert())
 }
 
-// layoutActions shows the editor actions given and, for a job, Run Again.
+// layoutActions shows the editor actions given and, for a job, Run Again
+// and Open Job.
 func (p *InspectorPane) layoutActions(query, insert bool) {
 	job := p.job != nil
 	shown := (query || insert || job) && p.s != nil
 	appkit.SetHidden(p.queryButton, !query)
 	appkit.SetHidden(p.insertBtn, !insert)
 	appkit.SetHidden(p.runAgainBtn, !job)
+	appkit.SetHidden(p.openJobBtn, !job)
 	appkit.SetHidden(p.actions, !shown)
 
 	gap := 0.0
@@ -829,14 +832,13 @@ func (p *InspectorPane) layoutActions(query, insert bool) {
 }
 
 // QueryCurrent appends a SELECT of the shown object to the editor and
-// focuses it; a ⌘-click puts it in a new query instead, as does any
-// click on a job's read-only SQL.
+// focuses it; a ⌘-click puts it in a new query instead.
 func (p *InspectorPane) QueryCurrent() {
 	if p.s == nil {
 		return
 	}
 
-	if appkit.CommandClick() || !p.s.queryInCurrentEnabled() {
+	if appkit.CommandClick() {
 		p.s.QueryInNewQuery(p.current)
 
 		return

@@ -33,7 +33,7 @@ func canCopy(info app.ObjectInfo) bool { return info.CopyText() != "" }
 // editor's cursor and focuses the editor (Edit ▸ Insert Reference).
 func (s *Shell) InsertReference() {
 	info, ok := s.referenceTarget(app.ObjectInfo.CanInsert)
-	if !ok || s.readOnly {
+	if !ok {
 		appkit.Beep()
 
 		return
@@ -46,7 +46,7 @@ func (s *Shell) InsertReference() {
 func (s *Shell) insertEnabled() bool {
 	_, ok := s.referenceTarget(app.ObjectInfo.CanInsert)
 
-	return ok && !s.readOnly
+	return ok
 }
 
 // CopyReference copies the selected object's SQL reference (Edit ▸ Copy

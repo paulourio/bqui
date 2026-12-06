@@ -27,6 +27,9 @@ type wbNode struct {
 	query    *store.Query
 	note     *appkit.OutlineCell
 	noteOf   *store.Workbook
+	// draft marks the open draft's row (query) and its placeholder
+	// workbook (workbook), which exist only in this window, in italics.
+	draft bool
 }
 
 // maxTreeEntries is the most folder entries (of every kind, not only
@@ -213,6 +216,7 @@ func (p *WorkbooksPane) show() {
 
 	p.roots, p.kids, p.notes, p.nodes = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}
 	p.loadErr = p.addListing(p.listing)
+	p.addDraft()
 
 	if p.filter == "" {
 		for path, id := range p.ids {
@@ -381,6 +385,31 @@ func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
 	}
 }
 
+// addDraft shows the window's open draft (Open Job) in italics after the
+// queries of its workbook, and its workbook in italics after the others
+// while that does not exist yet. The filter applies as to queries.
+func (p *WorkbooksPane) addDraft() {
+	d, ok := p.s.Workspace.Draft()
+	if !ok || !p.matches(d.Name) && !p.matches(d.Workbook) {
+		return
+	}
+
+	wbPath := filepath.Dir(d.Path)
+	wid := p.id(wbPath)
+
+	if _, listed := p.nodes[wid]; !listed {
+		w := store.Workbook{Name: d.Workbook, Path: wbPath}
+		lib := p.s.Workspace.Library()
+		p.nodes[wid] = wbNode{workbook: &w, draft: lib == nil || !lib.WorkbookExists(d.Workbook)}
+		p.roots = append(p.roots, wid)
+	}
+
+	q := store.Query{Name: d.Name, Path: d.Path, Workbook: d.Workbook}
+	qid := p.id(q.Path)
+	p.nodes[qid] = wbNode{query: &q, draft: true}
+	p.kids[wid] = append(p.kids[wid], qid)
+}
+
 // addNote adds a note row under parent (0: the root), after its other
 // rows; of is the parent's workbook (nil at the root). key gives the row a
 // stable ID across rebuilds.
@@ -454,13 +483,33 @@ func (p *WorkbooksPane) selectCurrent() {
 	}
 }
 
-// currentRow is the tree item of the open document.
+// currentRow is the tree item of the open document, a draft's included.
 func (p *WorkbooksPane) currentRow() (uint64, bool) {
-	if _, ok := p.s.Workspace.JobDoc(); ok {
-		return 0, false
+	if d, ok := p.s.Workspace.Draft(); ok {
+		return p.ID(d.Path)
 	}
 
 	return p.ID(p.s.Workspace.Tab().File)
+}
+
+// DraftRow reports whether the open draft has a row in the tree and
+// whether that row and its workbook's are drawn in italics (smoke
+// checks).
+func (p *WorkbooksPane) DraftRow() (shown, italic, workbookItalic bool) {
+	d, ok := p.s.Workspace.Draft()
+	if !ok {
+		return false, false, false
+	}
+
+	qid, ok := p.ID(d.Path)
+	if !ok {
+		return false, false, false
+	}
+
+	italic, shown = p.Outline.TitleItalic(qid)
+	wbItalic, _ := p.Outline.TitleItalic(p.ids[filepath.Dir(d.Path)])
+
+	return shown, italic, wbItalic
 }
 
 // Workbooks returns the listed workbooks; Queries a workbook's queries
@@ -527,8 +576,8 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 		}
 	}
 
-	if q, ok := p.s.Workspace.CurrentQuery(); ok {
-		return q.Workbook
+	if w := p.s.Workspace.Workbook(); w != "" {
+		return w
 	}
 
 	if len(p.roots) > 0 {
@@ -545,7 +594,7 @@ func (p *WorkbooksPane) onSelect(id uint64) {
 		return
 	}
 
-	if n, ok := p.nodes[id]; ok && n.query != nil && n.query.Path != p.s.Workspace.Tab().File {
+	if n, ok := p.nodes[id]; ok && n.query != nil && !n.draft && n.query.Path != p.s.Workspace.Tab().File {
 		p.s.OpenLibraryQuery(n.query.Path)
 	}
 }
@@ -563,6 +612,10 @@ func (p *WorkbooksPane) onKey(id uint64, key appkit.Key) bool {
 
 	// Ask after the key event is handled (the prompt is modal).
 	switch {
+	case n.draft && n.query != nil:
+		p.s.main(p.s.renameDraft)
+	case n.draft:
+		return false // a placeholder workbook: nothing to rename yet
 	case n.workbook != nil:
 		w := *n.workbook
 		p.s.main(func() { p.s.RenameWorkbook(w) })
@@ -595,6 +648,15 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	}
 
 	switch {
+	case ok && n.query != nil && n.draft:
+		return []appkit.MenuItem{
+			{Title: "Keep", Symbol: "square.and.arrow.down", Run: func() { p.s.keepDraft("") }},
+			{Title: "Rename…", Symbol: "pencil", Run: p.s.renameDraft},
+			{},
+			{Title: "Discard", Symbol: "trash", Run: p.s.discardDraft},
+		}
+	case ok && n.workbook != nil && n.draft:
+		return []appkit.MenuItem{newWorkbook, refresh}
 	case ok && n.workbook != nil:
 		w := *n.workbook
 
@@ -662,8 +724,12 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	n, ok := p.nodes[id]
 
 	switch {
+	case ok && n.workbook != nil && n.draft:
+		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", Italic: true, ToolTip: draftWorkbookTip}
 	case ok && n.workbook != nil:
 		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", ToolTip: n.workbook.Path}
+	case ok && n.query != nil && n.draft:
+		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", Italic: true, ToolTip: draftTip}
 	case ok && n.query != nil:
 		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", ToolTip: p.s.queryTip(*n.query)}
 	case ok && n.note != nil:
@@ -672,6 +738,12 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 
 	return appkit.OutlineCell{}
 }
+
+// Tooltips of the open draft's row and its placeholder workbook's.
+const (
+	draftTip         = "Not saved yet: edit, save or run it to keep it."
+	draftWorkbookTip = "Created when the query in it is kept."
+)
 
 // queryTip describes a query file for its tooltip (path and last run).
 func (s *Shell) queryTip(q store.Query) string {
@@ -750,6 +822,15 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 		}
 
 		workbook = w.Name
+	}
+
+	// The open draft's workbook may not exist yet (its placeholder row).
+	if d, ok := s.Workspace.Draft(); ok && d.Workbook == workbook {
+		if err := s.Workspace.EnsureDraftWorkbook(time.Now()); err != nil {
+			s.fail(what, err)
+
+			return false
+		}
 	}
 
 	var err error

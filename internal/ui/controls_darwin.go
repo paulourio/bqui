@@ -22,7 +22,7 @@ func (s *Shell) syncControls() {
 		in.Run = &snap
 	}
 
-	_, in.JobDoc = s.Workspace.JobDoc()
+	_, in.Draft = s.Workspace.Draft()
 
 	c := app.ControlsFor(in)
 	if s.controlsSynced && c == s.controls {

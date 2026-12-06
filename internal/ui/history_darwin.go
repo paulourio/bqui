@@ -375,9 +375,10 @@ func (p *HistoryPane) row(i int) (app.JobRow, bool) {
 	return rows[i], true
 }
 
+// openInEditor opens row i's job as Open Job does (a double-click).
 func (p *HistoryPane) openInEditor(i int) {
-	if r, ok := p.row(i); ok && r.SQL != "" {
-		p.s.OpenSQLInNewQuery(r.Ref.JobID, r.SQL)
+	if r, ok := p.row(i); ok && strings.TrimSpace(r.SQL) != "" {
+		p.s.OpenJob(r.Ref, r.SQL)
 	}
 }
 
@@ -401,13 +402,10 @@ func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 		{Title: "Run Again", Symbol: "play", Run: func() { p.s.RunJobAgain(r.Ref, r.SQL) }},
 	}
 
-	// A job's SQL as a read-only document, and its editable copy.
+	// The job as a draft of a query, with its results and details.
 	hasSQL := strings.TrimSpace(r.SQL) != ""
 	if hasSQL {
-		items = append(items,
-			appkit.MenuItem{Title: "Open Job SQL", Symbol: "doc.text", Run: func() { p.s.OpenJobDoc(r) }},
-			appkit.MenuItem{Title: "Save Job SQL to Workbook", Symbol: "tray.and.arrow.down", Run: func() { p.s.OpenJobDoc(r); p.s.SaveJobDocToWorkbook() }},
-		)
+		items = append(items, appkit.MenuItem{Title: openJobTitle, Symbol: openJobSymbol, Run: func() { p.s.OpenJob(r.Ref, r.SQL) }})
 	}
 
 	items = append(items, appkit.MenuItem{},

@@ -116,33 +116,14 @@ func (p *InspectorPane) TabEnabled(i int) bool {
 	return p.seg != nil && !objc.Send[bool](p.seg.View, "isHidden") && p.seg.Enabled(i)
 }
 
-// The inspector's Query button tooltips: as usual, and on a job's
-// read-only SQL, where a plain click opens a new query too.
-const (
-	queryButtonTip         = "Query in Current Query (⌘-click: Query in New Query)"
-	queryButtonTipReadOnly = "Query in New Query (the job's SQL is read-only)"
-)
-
-// updateQueryTip makes the inspector's Query tooltip say what a click
-// does in the open document.
-func (s *Shell) updateQueryTip() {
-	tip := queryButtonTip
-	if !s.queryInCurrentEnabled() {
-		tip = queryButtonTipReadOnly
-	}
-
-	appkit.SetToolTip(s.Inspector.queryButton, tip)
-}
-
-// queryInCurrentEnabled enables a table's Query in Current Query: it
-// appends to the document, which a job's read-only SQL must not take.
-func (s *Shell) queryInCurrentEnabled() bool { return !s.readOnly }
+// queryButtonTip is the inspector's Query button tooltip.
+const queryButtonTip = "Query in Current Query (⌘-click: Query in New Query)"
 
 // fixAllEnabled enables Fix All Lint Problems while the document has a
-// marker other than a syntax error and can be edited. A marker without
-// a fix still enables it; Monaco then says no fix is available.
+// marker other than a syntax error. A marker without a fix still enables
+// it; Monaco then says no fix is available.
 func (s *Shell) fixAllEnabled() bool {
-	return !s.readOnly && s.Editor != nil && s.Editor.LintMarkers() > 0
+	return s.Editor != nil && s.Editor.LintMarkers() > 0
 }
 
 // paneTitle is a View menu title for pane: "Show Sidebar" while it is

@@ -4,10 +4,9 @@ package ui
 
 import "github.com/paulourio/bqui/internal/app"
 
-// openSQLShowsWorkbooks is whether Open in Editor and a History
-// double-click switch the sidebar to Workbooks after they open the new
-// query. They leave it as it is (decided 2026-12-01), as ⌘-click's Query
-// in New Query does; ⌘N switches.
+// openSQLShowsWorkbooks is whether Open in Editor switches the sidebar to
+// Workbooks after it opens the new query. It leaves it as it is (decided
+// 2026-12-01), as ⌘-click's Query in New Query does; ⌘N switches.
 const openSQLShowsWorkbooks = false
 
 // OpenSQLInNewQuery opens sql (a job's or an object's whole SQL) in a new

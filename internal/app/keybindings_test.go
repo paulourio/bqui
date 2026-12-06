@@ -529,3 +529,22 @@ func TestBottomTabKeysFollowPositions(t *testing.T) {
 		}
 	}
 }
+
+// A retired command ID still binds its key, to the command that took over
+// its job: bqui.saveJobToWorkbook is Save since Open Job (M20). Control:
+// an ID that never existed is still rejected.
+func TestRetiredCommandAlias(t *testing.T) {
+	km, warnings := resolve(t, `[{"key": "cmd+alt+s", "command": "bqui.saveJobToWorkbook"}, {"key": "cmd+alt+x", "command": "bqui.noSuchCommand"}]`)
+
+	if cmd, _, ok := lookup(t, km, "cmd+alt+s", 0); !ok || cmd != "bqui.save" {
+		t.Fatalf("cmd+alt+s = %q %v, want bqui.save", cmd, ok)
+	}
+
+	if _, _, ok := lookup(t, km, "cmd+alt+x", 0); ok {
+		t.Fatal("an unknown command bound a key")
+	}
+
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "bqui.noSuchCommand") {
+		t.Fatalf("warnings = %q, want one for the unknown command", warnings)
+	}
+}
