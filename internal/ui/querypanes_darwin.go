@@ -143,6 +143,42 @@ const noStatementHere = "The open query does not contain this script"
 // whose SQL is sql: where sql occurs once in the open query, else where
 // the editor run of that script started (its marks still in place).
 func (s *Shell) goToStatement(st app.Statement, sql string, run int) {
+	s.statementInEditor(st, sql, run, func(line, col, _ int, ok bool) {
+		if !ok {
+			s.status(noStatementHere)
+
+			return
+		}
+
+		s.Editor.GoTo(line, col)
+	})
+}
+
+// tintStatement tints statement st's lines in the open query, if it holds
+// the run's script (nil: clears the tint).
+func (s *Shell) tintStatement(st *app.Statement, sql string, run int) {
+	s.tintGen++
+	gen := s.tintGen
+
+	s.Editor.ClearStatementTint()
+
+	if st == nil {
+		return
+	}
+
+	s.statementInEditor(*st, sql, run, func(line, _, endLine int, ok bool) {
+		if ok && gen == s.tintGen {
+			s.Editor.TintStatement(line, endLine)
+		}
+	})
+}
+
+// statementInEditor finds statement st of the run with ID run, whose SQL
+// is sql, in the open query off the main thread: where sql occurs once,
+// else where the editor run of that script started (its marks still in
+// place). done gets the statement's first line and column and its last
+// line on the main thread; ok is false when the query does not hold it.
+func (s *Shell) statementInEditor(st app.Statement, sql string, run int, done func(line, col, endLine int, ok bool)) {
 	doc := s.Workspace.Tab().SQL
 
 	var fallback *app.RunOrigin
@@ -159,18 +195,17 @@ func (s *Shell) goToStatement(st app.Statement, sql string, run int) {
 				o, ok = *fallback, true
 			}
 
-			line, col, found := 0, 0, false
+			line, col, endLine, found := 0, 0, 0, false
 			if ok {
 				line, col, found = app.DocPos(sql, o, st.Pos)
+				endLine = line
+
+				if e, _, eok := app.DocPos(sql, o, st.End); eok && e >= line {
+					endLine = e
+				}
 			}
 
-			if !found || s.Workspace.Tab().SQL != doc {
-				s.status(noStatementHere)
-
-				return
-			}
-
-			s.Editor.GoTo(line, col)
+			done(line, col, endLine, found && s.Workspace.Tab().SQL == doc)
 		})
 	}()
 }

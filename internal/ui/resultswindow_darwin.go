@@ -435,6 +435,10 @@ func (w *ResultsWindow) goToStatement(st app.Statement, sql string, run int) {
 	w.shell.goToStatement(st, sql, run)
 }
 
+// tintStatement does nothing: the opener's editor tints the statements
+// its own job tree picks.
+func (*ResultsWindow) tintStatement(*app.Statement, string, int) {}
+
 // focusLineage does nothing: a results window has no lineage.
 func (*ResultsWindow) focusLineage(int) {}
 

@@ -46,6 +46,9 @@ type pickHost interface {
 	// goToStatement moves the editor to a statement of the run whose SQL
 	// is sql (run is its run ID).
 	goToStatement(st app.Statement, sql string, run int)
+	// tintStatement tints a statement's lines in the editor (nil: clears
+	// the tint).
+	tintStatement(st *app.Statement, sql string, run int)
 	// main runs fn on the main thread unless the window closed.
 	main(fn func())
 }
@@ -401,6 +404,7 @@ func (p *jobPick) pick(stmt int) {
 		}
 
 		p.host.focusLineage(0)
+		p.host.tintStatement(nil, "", 0)
 		p.show()
 
 		return
@@ -421,6 +425,7 @@ func (p *jobPick) pick(stmt int) {
 	p.host.hideListing()
 	p.host.showChild(child, release)
 	p.host.focusLineage(lineageBox(p.script, stmt))
+	p.host.tintStatement(&st, p.runSQL(), p.snap.ID)
 }
 
 // lineageBox is the lineage box of statement stmt: the lineage numbers
@@ -562,6 +567,7 @@ func (p *jobPick) drop(keep *app.Run) {
 	p.list.Show(nil, "")
 	p.host.hideListing()
 	p.host.focusLineage(0)
+	p.host.tintStatement(nil, "", 0)
 }
 
 // reset forgets the run: its tree, pick and loads.

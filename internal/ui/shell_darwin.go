@@ -245,6 +245,8 @@ type Shell struct {
 	// focusChild is a statement's run whose grid takes the focus once it
 	// shows (View Results; nil: none).
 	focusChild *app.Run
+	// tintGen drops a statement tint whose lookup a newer pick overtook.
+	tintGen int
 
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).

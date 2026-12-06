@@ -112,6 +112,9 @@ type scriptJobsResult struct {
 	Line3               int  // the document line statement 3 starts on
 	Edited              bool // the edit reached the open query
 
+	// The picked statement's tint.
+	Tint, TintBack [2]int
+
 	Err string
 }
 
@@ -280,6 +283,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	scriptListing(s, &r)
 	scriptLineage(s, &r)
 	scriptGoTo(s, &r)
+	scriptTint(s, &r)
 	scriptMenu(s, run, &r)
 
 	// Fold and unfold; a new window starts folded.
@@ -614,6 +618,18 @@ func scriptGoTo(s *ui.Shell, r *scriptJobsResult) {
 	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == doc })
 }
 
+// scriptTint picks statement 3: its three lines are tinted; the script
+// again clears the tint.
+func scriptTint(s *ui.Shell, r *scriptJobsResult) {
+	pickNode(s, 2)
+	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastStatementTint(); return line == r.Line3 })
+	onMain(func() { r.Tint[0], r.Tint[1] = s.Editor.LastStatementTint() })
+
+	pickNode(s, -1)
+	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastStatementTint(); return line == 0 })
+	onMain(func() { r.TintBack[0], r.TintBack[1] = s.Editor.LastStatementTint() })
+}
+
 // settleTargets waits, at most loadTimeout, until the live target count
 // stays put over half a second.
 func settleTargets() {
@@ -705,4 +721,6 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-goto", r.GoTo == [2]int{r.Line3, 1} && r.Line3 > 0 && r.GoToAfterEdit == [2]int{1, 1} &&
 		r.GoToStatus == "The open query does not contain this script" && r.GoToMenu,
 		"statement 3 → %v; after an edit (applied %v) → %v, status %q; menu item %v", r.GoTo, r.Edited, r.GoToAfterEdit, r.GoToStatus, r.GoToMenu)
+	rep.check("script-tint", r.Tint == [2]int{r.Line3, r.Line3 + 2} && r.TintBack == [2]int{},
+		"statement 3 tints lines %v; the script picked: %v", r.Tint, r.TintBack)
 }
