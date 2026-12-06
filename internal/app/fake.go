@@ -56,12 +56,13 @@ type FakeBackend struct {
 	ProgressHoldStep int
 	// ListWithoutPlans leaves query plans out of ListJobs, as the plan
 	// assumed BigQuery did; BigQuery lists them (live check 2026-12-06),
-	// so the default lists them. Set it before use.
+	// so the default lists them. Set it before use, or with
+	// SetScriptListing.
 	ListWithoutPlans bool
 	// LateChildListings makes a cancelled script's statement read as
 	// RUNNING, without its error, in that many child listings after the
 	// script ended, as BigQuery's listing sometimes does. Set it before
-	// use.
+	// use, or with SetScriptListing.
 	LateChildListings int
 	// DryRunBytes, when set, is every dry run's estimate (default: 100
 	// bytes per row read).

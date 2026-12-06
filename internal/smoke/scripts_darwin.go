@@ -5,7 +5,6 @@ package smoke
 import (
 	"encoding/json"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -252,7 +251,9 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	}
 
 	job := run.Snapshot().Job.JobID
-	child := func(i int) string { return "script_job_" + job + "_" + strconv.Itoa(i) }
+	// The statements' jobs as the listing gives them, never made from
+	// the script's own job ID (read on the main thread, in waitMain).
+	child := s.StatementJob
 
 	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && shownDone(s, child(3)) })
 	onMain(func() {

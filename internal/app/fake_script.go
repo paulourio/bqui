@@ -409,3 +409,12 @@ func (f *FakeBackend) hasJob(id string) bool {
 
 	return false
 }
+
+// SetScriptListing sets ListWithoutPlans and LateChildListings while the
+// fake serves (smoke checks).
+func (f *FakeBackend) SetScriptListing(withoutPlans bool, late int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ListWithoutPlans, f.LateChildListings = withoutPlans, late
+}

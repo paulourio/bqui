@@ -119,7 +119,7 @@ func TestJobPickShowsStatements(t *testing.T) {
 	})
 
 	onMain(t, func() {
-		if got := first.Snapshot().Job.JobID; got != "script_job_"+script.Snapshot().Job.JobID+"_1" {
+		if got := first.Snapshot().Job.JobID; got != s.StatementJob(1) || got == "" {
 			t.Errorf("statement 2 shows job %s", got)
 		}
 

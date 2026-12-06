@@ -1160,6 +1160,16 @@ func (s *Shell) Listing() *ScriptPanes { return s.Script }
 // JobList is the job tree beside the bottom tabs (smoke checks).
 func (s *Shell) JobList() *JobList { return s.pick.list }
 
+// StatementJob is the job ID the listing gives statement i of the tree's
+// script ("" none; smoke checks).
+func (s *Shell) StatementJob(i int) string {
+	if i < 0 || i >= len(s.pick.script.Statements) {
+		return ""
+	}
+
+	return s.pick.script.Statements[i].Ref.JobID
+}
+
 // HeldRun is the script run held while one of its statements shows
 // (smoke checks; nil: none).
 func (s *Shell) HeldRun() *app.Run {
