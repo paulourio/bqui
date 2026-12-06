@@ -74,6 +74,7 @@ func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 	)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
 	p.minimap = newGraphMinimap(p, p.View, p.Scroll, c.s.main, "lineage-minimap")
+	appkit.OnScrollChange(p.Scroll, p.fit)
 
 	views := make([]objc.ID, 0, len(p.banners))
 
@@ -138,11 +139,12 @@ func (p *LineagePane) setLayout(lay *dag.Layout, nm lineageview.Names, v *lineag
 	}
 
 	p.lay, p.names = lay, nm
-	appkit.SetFrameSize(p.Canvas, lay.Width, lay.Height)
 
 	if v.Mag > 0 && objc.Send[float64](p.Scroll, "magnification") != v.Mag {
 		objc.Msg(p.Scroll, "setMagnification:", v.Mag)
 	}
+
+	p.fit()
 
 	clip := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "bounds").Size
 	at := lineageview.Restore(p.scene, lay, v, clip.Width, clip.Height)
@@ -150,6 +152,26 @@ func (p *LineagePane) setLayout(lay *dag.Layout, nm lineageview.Names, v *lineag
 
 	appkit.SetNeedsDisplay(p.Canvas)
 	p.minimap.update()
+}
+
+// fit sizes the canvas to fill the view, so the background under the
+// graph takes clicks and right clicks, and centres the graph across its
+// layers by moving the canvas's bounds origin (lineageview.Fit): layout
+// coordinates stay the canvas's own, for drawing, clicks and scrolling.
+// It runs on each layout and whenever the view resizes or zooms.
+func (p *LineagePane) fit() {
+	if p.lay == nil {
+		return
+	}
+
+	clip := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "bounds").Size
+	size, off := lineageview.Fit(p.lay.Width, p.lay.Height, clip.Width, clip.Height, p.lay.Dir)
+
+	if f := objc.Send[appkit.Rect](p.Canvas, "frame").Size; f.Width != size.W || f.Height != size.H {
+		appkit.SetFrameSize(p.Canvas, size.W, size.H)
+	}
+
+	appkit.SetBoundsOrigin(p.Canvas, appkit.Point{X: -off.X, Y: -off.Y})
 }
 
 // capture records the element at the visible area's top-left, the
@@ -226,6 +248,7 @@ func (p *LineagePane) clear() {
 	p.cteScene, p.cteCount = nil, nil
 	p.paint, p.overview, p.pts, p.apts = lineageview.Paint{}, lineageview.Paint{}, nil, nil
 	appkit.SetFrameSize(p.Canvas, 1, 1)
+	appkit.SetBoundsOrigin(p.Canvas, appkit.Point{})
 	p.chrome(lineageview.Shown{})
 	p.minimap.update()
 }

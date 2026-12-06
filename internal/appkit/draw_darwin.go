@@ -172,6 +172,15 @@ func SetNeedsDisplay(v objc.ID) { objc.Msg(v, "setNeedsDisplay:", true) }
 // SetFrameSize resizes a view.
 func SetFrameSize(v objc.ID, w, h float64) { objc.Msg(v, "setFrameSize:", Size{Width: w, Height: h}) }
 
+// SetBoundsOrigin moves the origin of v's own coordinates: drawing,
+// clicks and its document visible rect in a scroll view all shift with
+// it. An unchanged origin is not set again.
+func SetBoundsOrigin(v objc.ID, origin Point) {
+	if objc.Send[Rect](v, "bounds").Origin != origin {
+		objc.Msg(v, "setBoundsOrigin:", origin)
+	}
+}
+
 // DirtyRect is the part of view its drawRect: was asked to draw: the
 // union of getRectsBeingDrawn:count:, else the bounds. Call it only
 // while view draws. It can reach past the visible rect, as when AppKit
@@ -334,10 +343,19 @@ func OnFrameChange(view objc.ID, fn func()) {
 		objc.String(viewFrameChanged), view)
 }
 
-// ScrollDocumentTo scrolls so the document point origin is the visible
-// area's top-left corner (flipped documents), and updates the scrollers.
+// ScrollDocumentTo scrolls so the document point origin, in the document
+// view's own coordinates, is the visible area's top-left corner (flipped
+// documents), kept within the document, and updates the scrollers. A
+// document whose bounds origin is not zero (a centred drawing) scrolls
+// by its own coordinates all the same.
 func ScrollDocumentTo(scroll objc.ID, origin Point) {
 	clip := objc.Msg(scroll, "contentView")
-	objc.Msg(clip, "scrollToPoint:", origin)
+
+	if doc := objc.Msg(scroll, "documentView"); doc != objc.Nil {
+		origin = objc.Send[Point](clip, "convertPoint:fromView:", origin, doc)
+	}
+
+	want := Rect{Origin: origin, Size: objc.Send[Rect](clip, "bounds").Size}
+	objc.Msg(clip, "scrollToPoint:", objc.Send[Rect](clip, "constrainBoundsRect:", want).Origin)
 	objc.Msg(scroll, "reflectScrolledClipView:", clip)
 }

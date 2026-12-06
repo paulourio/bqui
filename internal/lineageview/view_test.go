@@ -378,3 +378,34 @@ func layout(t *testing.T, sc *Scene, v *View, dir dag.Dir, m Metrics) dag.Layout
 
 	return lay
 }
+
+// Fit: a drawing smaller than the view gets a canvas the view's size,
+// centred across its layers only; one larger than the view (the
+// control) keeps its size and its origin on that axis.
+func TestFitCentresAcrossLayers(t *testing.T) {
+	cases := []struct {
+		name       string
+		w, h       float64
+		visW, visH float64
+		dir        dag.Dir
+		size       dag.Size
+		off        dag.Point
+	}{
+		{"top to bottom, narrow and short", 100, 200, 501, 600, dag.TopToBottom, dag.Size{W: 501, H: 600}, dag.Point{X: 200}},
+		{"left to right, narrow and short", 300, 100, 800, 401, dag.LeftToRight, dag.Size{W: 800, H: 401}, dag.Point{Y: 150}},
+		{"top to bottom, wider than the view", 900, 200, 500, 600, dag.TopToBottom, dag.Size{W: 900, H: 600}, dag.Point{}},
+		{"left to right, taller than the view", 300, 700, 800, 400, dag.LeftToRight, dag.Size{W: 800, H: 700}, dag.Point{}},
+		{"exactly the view", 500, 400, 500, 400, dag.TopToBottom, dag.Size{W: 500, H: 400}, dag.Point{}},
+	}
+
+	for _, c := range cases {
+		size, off := Fit(c.w, c.h, c.visW, c.visH, c.dir)
+		if size != c.size || off != c.off {
+			t.Errorf("%s: Fit = %+v, %+v; want %+v, %+v", c.name, size, off, c.size, c.off)
+		}
+
+		if off.X+c.w > size.W || off.Y+c.h > size.H {
+			t.Errorf("%s: drawing at %+v overflows the %+v canvas", c.name, off, size)
+		}
+	}
+}

@@ -156,7 +156,8 @@ The user's report: a `DECLARE … DEFAULT (WITH … SELECT …)` drew a box with
 
   A statement parsed from an `EXECUTE IMMEDIATE` literal points inside the literal: bqui maps the literal's value back through its prefix, quotes and escapes. When it cannot follow an escape, or the literal is two adjacent strings, every position falls back to the literal's opening quote.
 - **Node menu:** Go to Source on every element; Copy Name (the full ID) and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Copy Name on variables; Expand or Collapse on statement boxes.
-- **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image.
+- **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image. It opens anywhere off the nodes, also on the background past a graph smaller than the view: the canvas is always at least the view's size (`lineageview.Fit`).
+- **Placement:** a graph smaller than the view is centred across its layers, horizontally top to bottom and vertically left to right. Along the layers it starts at the top or left edge. The canvas moves its bounds origin to centre the graph, so layout coordinates stay the canvas's own for drawing, clicks and scrolling.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
 - **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it.
 

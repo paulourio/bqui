@@ -138,6 +138,7 @@ func (p *LineagePane) zoomToFit() {
 	mag = max(lineageMinZoom, min(lineageMaxZoom, mag))
 
 	objc.Msg(p.Scroll, "setMagnification:", mag)
+	p.fit()
 	appkit.ScrollDocumentTo(p.Scroll, appkit.Point{})
 	p.minimap.update()
 }
