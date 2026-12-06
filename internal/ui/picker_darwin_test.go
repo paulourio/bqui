@@ -59,7 +59,7 @@ func TestPickerInspectsJobWithoutSQL(t *testing.T) {
 	onMain(t, func() {
 		s.opts.Jobs = pickerJobPageFixture{s.opts.Jobs}
 		s.History.Model.Reload(ref.Project, false)
-		s.openPicker(picker.Names)
+		s.openPicker()
 		w := s.searchWin
 		w.request.Sources = picker.Jobs
 		w.request.Prompt = ref.JobID

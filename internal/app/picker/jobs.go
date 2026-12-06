@@ -28,7 +28,7 @@ func jobTexts(rows []app.JobRow) map[bq.JobRef]string {
 }
 
 func (s *Session) fetchJobs() {
-	defer close(s.remoteDone)
+	defer close(s.jobs.remoteDone)
 	if s.opts.Jobs == nil || s.opts.Filter.Project == "" {
 		return
 	}
@@ -37,18 +37,18 @@ func (s *Session) fetchJobs() {
 	filter := s.opts.Filter
 	filter.Limit = app.HistoryPage
 	page, err := s.opts.Jobs.ListJobs(ctx, filter)
-	s.remoteErr = err
+	s.jobs.remoteErr = err
 	if page == nil {
 		return
 	}
-	s.remotePartial = page.NextPageToken != "" || len(page.Jobs) > app.HistoryPage
+	s.jobs.remotePartial = page.NextPageToken != "" || len(page.Jobs) > app.HistoryPage
 	for _, job := range page.Jobs[:min(len(page.Jobs), app.HistoryPage)] {
-		s.remote = append(s.remote, app.JobRowFromList(job))
+		s.jobs.remote = append(s.jobs.remote, app.JobRowFromList(job))
 	}
-	s.remoteSQL = jobTexts(s.remote)
+	s.jobs.remoteSQL = jobTexts(s.jobs.remote)
 }
 
-func searchJob(m matcher, row app.JobRow, runID int64, out *sendHits, emitSQL func(Hit)) {
+func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
 	key := Key{Source: Jobs, Project: row.Ref.Project, Dataset: row.Ref.Location, Name: row.Ref.JobID}
 	title := key.Name
 	if title == "" {
@@ -58,18 +58,30 @@ func searchJob(m matcher, row app.JobRow, runID int64, out *sendHits, emitSQL fu
 		key.ID = runID
 		title = fmt.Sprintf("Local run %d", runID)
 	}
-	h := Hit{Key: key, RunID: runID, Title: title, Detail: "Job · " + row.Ref.Project + " · " + row.State, JobType: row.Type}
+	makeHit := func(field Field) Hit {
+		return Hit{Key: key, RunID: runID, Title: title, Detail: "Job · " + row.Ref.Project + " · " + row.State, JobType: row.Type, Field: field}
+	}
 	if m.names() {
-		out.name(m, h, key.Project+"."+title)
+		qual := title
+		if key.Project != "" {
+			qual = key.Project + "." + title
+		}
+		if score := nameScore(m, title, qual); score > 0 {
+			h := makeHit(NameField)
+			h.Score = score
+			out.add(h)
+		}
 	}
 	if m.sql() && row.SQL != "" {
-		h.Field = SQLField
-		if v, ok := m.matchLines(out.ctx, row.SQL, h, runID != 0 && possibleRunPrefix(row.SQL)); ok {
-			emitSQL(v)
+		if span, ok := m.locateLines(out.ctx, row.SQL); ok {
+			out.add(fillMatchedLine(row.SQL, makeHit(SQLField), span))
 		}
 	}
 	if m.metadata() {
-		out.content(m, h, MetadataField, strings.Join([]string{row.User, row.Type, row.Statement, row.State, row.Ref.Project, row.Ref.Location, row.Error}, " "))
+		meta := strings.Join([]string{row.User, row.Type, row.Statement, row.State, row.Ref.Project, row.Ref.Location, row.Error}, " ")
+		if span, ok := m.locateLines(out.ctx, meta); ok {
+			out.add(fillMatchedLine(meta, makeHit(MetadataField), span))
+		}
 	}
 }
 
@@ -77,41 +89,23 @@ func searchJob(m matcher, row app.JobRow, runID int64, out *sendHits, emitSQL fu
 // UTF-8 rune can leave up to three unused bytes without recording a flag.
 func possibleRunPrefix(text string) bool { return len(text) >= store.MaxRunTextBytes-(utf8.UTFMax-1) }
 
-func (s *Session) searchJobPage(m matcher, rows []app.JobRow, out *sendHits) error {
+func (s *Session) searchJobPage(m *matcher, rows []app.JobRow, out *sendHits) error {
 	for _, row := range rows {
 		if err := out.ctx.Err(); err != nil {
 			return err
 		}
 		row.SQL = s.loadedJobText(row.Ref)
-		searchJob(m, row, 0, out, out.add)
+		searchJob(m, row, 0, out)
 	}
 	return nil
 }
 
-// SQLite stores a prefix of long job SQL. Keep the best matching local refs
-// until the remote page arrives. Its 50 entries can supersede at most 50
-// distinct local hits, so the remaining top 100 are still available.
-func (s *Session) localJobHits(m matcher, out *sendHits) (ranked, error) {
-	pending := ranked{index: make(map[Key]int)}
+func (s *Session) localJobHits(m *matcher, out *sendHits) error {
 	if s.reader == nil {
-		return pending, nil
-	}
-	emit := func(h Hit) {
-		if h.Key.Name == "" || s.opts.Jobs == nil || s.opts.Filter.Project == "" {
-			out.add(h)
-			return
-		}
-		select {
-		case <-s.remoteDone:
-			if s.remoteSQL[h.Key.Job()] == "" {
-				out.add(h)
-			}
-		default:
-			pending.offerLimit(h, resultLimit+app.HistoryPage)
-		}
+		return nil
 	}
 	short := false
-	cut, err := s.reader.WalkRuns(out.ctx, m.sql(), m.metadata(), func(r store.PickerRecord) bool {
+	cut, err := s.reader.WalkRuns(out.ctx, m.sql(), m.metadata(), func(r store.PickerRun) bool {
 		ref := bq.JobRef{Project: r.Project, Location: r.Location, JobID: r.JobID}
 		sql := r.SQL
 		if s.loadedJobText(ref) != "" {
@@ -119,7 +113,7 @@ func (s *Session) localJobHits(m matcher, out *sendHits) (ranked, error) {
 			sql = ""
 		}
 		short = short || possibleRunPrefix(sql)
-		searchJob(m, app.JobRow{Ref: ref, State: r.State, Type: "QUERY", SQL: sql, Error: r.Error}, r.ID, out, emit)
+		searchJob(m, app.JobRow{Ref: ref, State: r.State, Type: "QUERY", SQL: sql, Error: r.Error}, r.ID, out)
 		return true
 	})
 	if cut {
@@ -128,34 +122,28 @@ func (s *Session) localJobHits(m matcher, out *sendHits) (ranked, error) {
 	if short {
 		out.flush("Some local run SQL may be truncated")
 	}
-	return pending, err
+	return err
 }
 
-func (s *Session) searchJobs(ctx context.Context, m matcher, out *sendHits) error {
-	s.remoteOnce.Do(func() { s.tasks.Go(s.fetchJobs) })
+func (s *Session) searchJobs(ctx context.Context, m *matcher, out *sendHits) error {
+	s.jobs.remoteOnce.Do(func() { s.tasks.Go(s.fetchJobs) })
 	if err := s.searchJobPage(m, s.opts.Loaded, out); err != nil {
 		return err
 	}
-	pending, err := s.localJobHits(m, out)
-	if err != nil && ctx.Err() == nil {
+	if err := s.localJobHits(m, out); err != nil && ctx.Err() == nil {
 		out.flush(err.Error())
 	}
 	out.flush("")
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-s.remoteDone:
+	case <-s.jobs.remoteDone:
 	}
-	for _, h := range pending.hits {
-		if s.remoteSQL[h.Key.Job()] == "" {
-			out.add(h)
-		}
-	}
-	if s.remotePartial {
+	if s.jobs.remotePartial {
 		out.flush("Remote History coverage is partial")
 	}
-	if err := s.searchJobPage(m, s.remote, out); err != nil {
+	if err := s.searchJobPage(m, s.jobs.remote, out); err != nil {
 		return err
 	}
-	return s.remoteErr
+	return s.jobs.remoteErr
 }

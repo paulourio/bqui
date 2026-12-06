@@ -385,8 +385,6 @@ func Profile(s *ui.Shell, dir string, done func(error)) {
 		return nil, fmt.Sprintf("editor ready=%v after %v", ready, readyAfter.Round(time.Millisecond))
 	})
 
-	pr.phase("picker", func(ph *phaseRun) ([]time.Duration, string) { return pickerPhase(s, ph) })
-
 	pr.tool("vmmap-boot.txt", "vmmap", "--summary", pid)
 
 	run := pr.queryPhase(s, "query", restSQL, "rest", restRows)

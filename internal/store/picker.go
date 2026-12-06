@@ -1,11 +1,10 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
-	"io"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,9 +13,32 @@ import (
 	"github.com/paulourio/bqui/internal/fsbound"
 )
 
+const (
+	runPageSize      = 128
+	runBodyPageSize  = 32
+	snapshotPageSize = 128
+)
+
+// maxWalkSnapshots overrides DefaultSnapshotLimits.TotalRows in tests when positive.
+var maxWalkSnapshots int
+
 // PickerReader owns a read-only connection. Slow searches do not occupy the
 // connection used by autosave. Each page releases its cursor before delivery.
 type PickerReader struct{ db *sql.DB }
+
+// PickerRun is one retained local run row scanned for the picker.
+type PickerRun struct {
+	ID                                                  int64
+	FileID, Project, Location, JobID, State, SQL, Error string
+	Taken                                               time.Time
+}
+
+// PickerSnapshot is one kept query version row scanned for the picker.
+type PickerSnapshot struct {
+	ID             int64
+	FileID, Source string
+	Taken          time.Time
+}
 
 // OpenPickerReader opens the same database read-only on a separate connection.
 func (d *DB) OpenPickerReader(ctx context.Context) (*PickerReader, error) {
@@ -91,6 +113,31 @@ func pickerRegular(path string, entry os.DirEntry) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+// ReadPickerQuery reads either a query's 64 KiB header or the full file up to
+// min(remaining, MaxQueryBytes), returning the parsed metadata, optional SQL
+// body, and bytes read so the caller can debit its scan budget.
+func ReadPickerQuery(path string, remaining int64, headerOnly bool) (SavedQuery, string, int64, error) {
+	if remaining <= 0 {
+		return SavedQuery{}, "", 0, fsbound.ErrTooLarge
+	}
+	if headerOnly {
+		data, err := fsbound.ReadHead(path, int(min(remaining, int64(listHeadBytes))))
+		used := int64(len(data))
+		if err != nil {
+			return SavedQuery{}, "", used, err
+		}
+		meta, _, err := parseQueryBytes(path, data, false)
+		return meta, "", used, err
+	}
+	data, err := fsbound.ReadFile(path, min(remaining, int64(MaxQueryBytes)))
+	used := int64(len(data))
+	if err != nil {
+		return SavedQuery{}, "", used, err
+	}
+	meta, body, err := parseQueryBytes(path, data, true)
+	return meta, body, used, err
+}
+
 // HasSnapshots avoids reading library headers when there are no saved versions.
 func (r *PickerReader) HasSnapshots(ctx context.Context) (bool, error) {
 	var anyRows bool
@@ -98,66 +145,183 @@ func (r *PickerReader) HasSnapshots(ctx context.Context) (bool, error) {
 	return anyRows, err
 }
 
-// PickerRecord is either a local run or a saved query version. Text is
-// requested only by content scans; the lightweight inventory omits it.
-type PickerRecord struct {
-	ID                                                  int64
-	FileID, Project, Location, JobID, State, SQL, Error string
-	Taken                                               time.Time
-}
-
-// Walk pages through local runs or snapshots, newest first.
-func (r *PickerReader) Walk(ctx context.Context, snapshots, withText bool, visit func(PickerRecord) bool) (bool, error) {
-	return r.walkPicker(ctx, snapshots, withText, false, visit)
-}
-
-// WalkRuns pages through retained jobs, loading the requested bodies only.
-func (r *PickerReader) WalkRuns(ctx context.Context, withSQL, withError bool, visit func(PickerRecord) bool) (bool, error) {
-	return r.walkPicker(ctx, false, withSQL, withError, visit)
-}
-
-func (r *PickerReader) walkPicker(ctx context.Context, snapshots, withText, withError bool, visit func(PickerRecord) bool) (bool, error) {
-	size := 128
-	if withText || withError {
-		size = 1
+// WalkRuns pages through retained local runs newest first, loading the
+// requested text columns within MaxRunTextBytes.
+func (r *PickerReader) WalkRuns(ctx context.Context, withSQL, withError bool, visit func(PickerRun) bool) (truncated bool, err error) {
+	size := runPageSize
+	withBody := withSQL || withError
+	if withBody {
+		size = runBodyPageSize
 	}
-	return r.walk(ctx, pickerQuery(snapshots, withText, withError), size, visit)
-}
 
-func pickerQuery(snapshots, withText, withError bool) string {
-	columns := "id,file_id,project,location,job_id,state,started"
-	table := "runs"
-	if snapshots {
-		columns = "id,file_id,'','','',source,taken"
-		table = "snapshots"
+	stmt, err := r.db.PrepareContext(ctx, walkRunsQuery(withSQL, withError))
+	if err != nil {
+		return false, err
 	}
-	body := "''"
-	if withText {
-		body = "sql"
-		if snapshots {
-			body = "text"
-		}
-	}
-	errorColumn := "''"
-	if withError {
-		errorColumn = "error"
-	}
-	return "SELECT " + columns + "," + body + "," + errorColumn + " FROM " + table + " WHERE id < ? ORDER BY id DESC LIMIT ?"
-}
+	defer stmt.Close()
 
-func (r *PickerReader) walk(ctx context.Context, query string, size int, visit func(PickerRecord) bool) (bool, error) {
+	maxRuns := maxStoredRuns
 	cursor := int64(1<<63 - 1)
-	total := 0
-	for count := 0; count <= MaxStoredRuns; {
-		page, err := r.page(ctx, query, cursor, size)
+	var total int64
+	count := 0
+	buf := make([]PickerRun, 0, size)
+	var (
+		item         PickerRun
+		stamp        int64
+		rowOversized bool
+	)
+
+	for {
+		var pageOversized bool
+		buf, pageOversized, err = scanRunPage(ctx, stmt, cursor, size, withBody, buf[:0], &item, &stamp, &rowOversized)
 		if err != nil {
 			return false, err
 		}
-		for _, row := range page {
+		if pageOversized {
+			truncated = true
+		}
+
+		var stop, cut bool
+		cursor, count, total, stop, cut, err = deliverRunPage(ctx, buf, cursor, count, maxRuns, total, visit)
+		if err != nil {
+			return false, err
+		}
+		if cut {
+			return true, nil
+		}
+		if stop || len(buf) < size {
+			return truncated, nil
+		}
+	}
+}
+
+func walkRunsQuery(withSQL, withError bool) string {
+	switch {
+	case withSQL && withError:
+		return `SELECT id, file_id, project, location, job_id, state, started,
+			CASE WHEN octet_length(sql) <= ?3 THEN sql ELSE '' END,
+			CASE WHEN octet_length(error) <= ?3 THEN error ELSE '' END,
+			octet_length(sql) > ?3 OR octet_length(error) > ?3
+			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
+	case withSQL:
+		return `SELECT id, file_id, project, location, job_id, state, started,
+			CASE WHEN octet_length(sql) <= ?3 THEN sql ELSE '' END,
+			'',
+			octet_length(sql) > ?3
+			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
+	case withError:
+		return `SELECT id, file_id, project, location, job_id, state, started,
+			'',
+			CASE WHEN octet_length(error) <= ?3 THEN error ELSE '' END,
+			octet_length(error) > ?3
+			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
+	default:
+		return `SELECT id, file_id, project, location, job_id, state, started, '', '', 0
+			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
+	}
+}
+
+func deliverRunPage(
+	ctx context.Context,
+	buf []PickerRun,
+	cursor int64,
+	count, maxRuns int,
+	total int64,
+	visit func(PickerRun) bool,
+) (nextCursor int64, nextCount int, nextTotal int64, stop, cut bool, err error) {
+	for _, row := range buf {
+		cursor = row.ID
+		count++
+		if count > maxRuns {
+			return cursor, count, total, true, true, nil
+		}
+		total += int64(len(row.SQL)) + int64(len(row.Error))
+		if total > DefaultFindLimits.MaxBytes {
+			return cursor, count, total, true, true, nil
+		}
+		if err = ctx.Err(); err != nil {
+			return cursor, count, total, true, false, err
+		}
+		if !visit(row) {
+			return cursor, count, total, true, true, nil
+		}
+	}
+	return cursor, count, total, false, false, nil
+}
+
+func scanRunPage(
+	ctx context.Context,
+	stmt *sql.Stmt,
+	cursor int64,
+	size int,
+	withBody bool,
+	buf []PickerRun,
+	item *PickerRun,
+	stamp *int64,
+	rowOversized *bool,
+) ([]PickerRun, bool, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if withBody {
+		rows, err = stmt.QueryContext(ctx, cursor, size, MaxRunTextBytes)
+	} else {
+		rows, err = stmt.QueryContext(ctx, cursor, size)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	oversized := false
+	for rows.Next() {
+		if err = rows.Scan(
+			&item.ID, &item.FileID, &item.Project, &item.Location, &item.JobID,
+			&item.State, stamp, &item.SQL, &item.Error, rowOversized,
+		); err != nil {
+			return nil, false, err
+		}
+		item.Taken = time.UnixMilli(*stamp)
+		if *rowOversized {
+			oversized = true
+		}
+		buf = append(buf, *item)
+	}
+	return buf, oversized, rows.Err()
+}
+
+// WalkSnapshots pages through kept snapshots newest first, capped at
+// DefaultSnapshotLimits.TotalRows.
+func (r *PickerReader) WalkSnapshots(ctx context.Context, visit func(PickerSnapshot) bool) (truncated bool, err error) {
+	stmt, err := r.db.PrepareContext(ctx, `SELECT id, file_id, source, taken FROM snapshots WHERE id < ? ORDER BY id DESC LIMIT ?`)
+	if err != nil {
+		return false, err
+	}
+	defer stmt.Close()
+
+	maxRows := DefaultSnapshotLimits.TotalRows
+	if maxWalkSnapshots > 0 {
+		maxRows = maxWalkSnapshots
+	}
+
+	cursor := int64(1<<63 - 1)
+	count := 0
+	buf := make([]PickerSnapshot, 0, snapshotPageSize)
+	var (
+		item  PickerSnapshot
+		stamp int64
+	)
+
+	for {
+		buf, err = scanSnapshotPage(ctx, stmt, cursor, snapshotPageSize, buf[:0], &item, &stamp)
+		if err != nil {
+			return false, err
+		}
+		for _, row := range buf {
 			cursor = row.ID
 			count++
-			total += len(row.SQL) + len(row.Error)
-			if count > MaxStoredRuns || int64(total) > DefaultFindLimits.MaxBytes {
+			if count > maxRows {
 				return true, nil
 			}
 			if err = ctx.Err(); err != nil {
@@ -167,30 +331,35 @@ func (r *PickerReader) walk(ctx context.Context, query string, size int, visit f
 				return true, nil
 			}
 		}
-		if len(page) < size {
+		if len(buf) < snapshotPageSize {
 			return false, nil
 		}
 	}
-	return true, nil
 }
 
-func (r *PickerReader) page(ctx context.Context, q string, cursor int64, size int) ([]PickerRecord, error) {
-	rows, err := r.db.QueryContext(ctx, q, cursor, size)
+func scanSnapshotPage(
+	ctx context.Context,
+	stmt *sql.Stmt,
+	cursor int64,
+	size int,
+	buf []PickerSnapshot,
+	item *PickerSnapshot,
+	stamp *int64,
+) ([]PickerSnapshot, error) {
+	rows, err := stmt.QueryContext(ctx, cursor, size)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var page []PickerRecord
+
 	for rows.Next() {
-		var item PickerRecord
-		var stamp int64
-		if err = rows.Scan(&item.ID, &item.FileID, &item.Project, &item.Location, &item.JobID, &item.State, &stamp, &item.SQL, &item.Error); err != nil {
+		if err = rows.Scan(&item.ID, &item.FileID, &item.Source, stamp); err != nil {
 			return nil, err
 		}
-		item.Taken = time.UnixMilli(stamp)
-		page = append(page, item)
+		item.Taken = time.UnixMilli(*stamp)
+		buf = append(buf, *item)
 	}
-	return page, rows.Err()
+	return buf, rows.Err()
 }
 
 // JobRunID finds the newest retained SQL for a fully identified History job.
@@ -203,190 +372,42 @@ func (r *PickerReader) JobRunID(ctx context.Context, project, location, jobID st
 	return id, err
 }
 
-// RunText resolves a retained local run on demand.
+// RunText resolves a retained local run on demand within MaxRunTextBytes.
 func (r *PickerReader) RunText(ctx context.Context, id int64) (string, error) {
 	var body string
-	err := r.db.QueryRowContext(ctx, "SELECT sql FROM runs WHERE id=?", id).Scan(&body)
-	return body, err
-}
-
-// ErrPickerQueryChanged reports that a selected query was replaced or edited.
-var ErrPickerQueryChanged = errors.New("the selected query has changed; search again")
-
-// PickerDocument holds a query and the identity of the descriptor that supplied its bytes.
-// An editor buffer has no disk version.
-type PickerDocument struct {
-	Query   SavedQuery
-	SQL     string
-	Version os.FileInfo
-}
-
-// SamePickerVersion compares both file identity and the version used for match offsets.
-func SamePickerVersion(before, after os.FileInfo) bool {
-	return before != nil && after != nil && os.SameFile(before, after) &&
-		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
-}
-
-// ReadPickerDocument reads a whole query or just its header. The byte count
-// includes malformed headers and partial reads so a caller can debit its budget.
-func ReadPickerDocument(ctx context.Context, path string, remaining int64, headerOnly bool) (PickerDocument, int64, error) {
-	if err := ctx.Err(); err != nil {
-		return PickerDocument{}, 0, err
-	}
-	f, info, err := fsbound.OpenRegular(path)
-	if err != nil {
-		return PickerDocument{}, 0, err
-	}
-	defer f.Close()
-	if info.Size() > MaxQueryBytes {
-		return PickerDocument{}, 0, errors.New("oversized query")
-	}
-	var data []byte
-	if headerOnly {
-		data, err = pickerHeader(ctx, f, min(remaining, int64(MaxQueryBytes)))
-	} else {
-		data, err = fsbound.ReadOpenContext(ctx, f, info, min(remaining, int64(MaxQueryBytes)))
-	}
-	used := int64(len(data))
-	if err != nil {
-		return PickerDocument{}, used, err
-	}
-	meta, body, err := parseQuery(path, data)
-	if headerOnly {
-		body = ""
-	}
-	return PickerDocument{meta, body, info}, used, err
-}
-
-// pickerHeader reads only a prefix of an ordinary query and continues through
-// long bqui headers. Keep reading past the first block when a delimiter straddles it.
-func pickerHeader(ctx context.Context, f *os.File, remaining int64) ([]byte, error) {
-	var data []byte
-	var block [4096]byte
-	for remaining > 0 {
-		if err := ctx.Err(); err != nil {
-			return data, err
-		}
-		n, err := f.Read(block[:min(remaining, int64(len(block)))])
-		prev := len(data)
-		data = append(data, block[:n]...)
-		remaining -= int64(n)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return data, err
-		}
-		if len(data) >= len(headerOpen) && !bytes.HasPrefix(data, []byte(headerOpen)) {
-			return data, nil
-		}
-		if bytes.Contains(data[max(0, prev-len(headerClose)+1):], []byte(headerClose)) || errors.Is(err, io.EOF) {
-			return data, nil
-		}
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return data, err
-	}
-	if int64(len(data)) < info.Size() {
-		return data, fsbound.ErrTooLarge
-	}
-	return data, nil
-}
-
-// PickerQuery returns the body of a bounded full query read.
-func PickerQuery(ctx context.Context, path string, remaining int64) (string, int64, error) {
-	doc, used, err := ReadPickerDocument(ctx, path, remaining, false)
-	return doc.SQL, used, err
-}
-
-// PickerQueryID returns a saved query's ID without opening special files.
-func PickerQueryID(path string) (string, error) {
-	doc, _, err := ReadPickerDocument(context.Background(), path, MaxQueryBytes, true)
-	return doc.Query.ID, err
-}
-
-// SnapshotText verifies the version still belongs to the selected file.
-func (r *PickerReader) SnapshotText(ctx context.Context, fileID string, id int64, keep int) (string, error) {
-	var text string
-	err := r.db.QueryRowContext(ctx, "SELECT text FROM snapshots WHERE "+visibleSnapshot, id, fileID, fileID, keep).Scan(&text)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrSnapshotGone
-	}
-	return text, err
-}
-
-// The same statement verifies both identity and current per-file visibility.
-const visibleSnapshot = "id=? AND file_id=? AND id IN (SELECT id FROM snapshots WHERE file_id=? ORDER BY id DESC LIMIT ?)"
-
-// QueryPreview reads a bounded window of the saved SQL. For a name hit
-// the body start is still unknown, so parse just the library header.
-func QueryPreview(path string, header, offset, size int, located bool) (string, error) {
-	return PickerQueryPreview(context.Background(), path, nil, "", header, offset, size, located)
-}
-
-// PickerQueryPreview checks the captured file version on the same descriptor
-// that supplies the preview. Name hits first resolve their optional header.
-func PickerQueryPreview(ctx context.Context, path string, version os.FileInfo, id string, header, offset, size int, located bool) (string, error) {
-	f, info, err := fsbound.OpenRegular(path)
+	var oversized bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT CASE WHEN octet_length(sql) <= ?1 THEN sql ELSE '' END, octet_length(sql) > ?1 FROM runs WHERE id = ?2`,
+		MaxRunTextBytes, id,
+	).Scan(&body, &oversized)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	if version != nil && !SamePickerVersion(version, info) {
-		return "", ErrPickerQueryChanged
+	if oversized {
+		return "", fmt.Errorf("store: run SQL is over the %d KiB limit: %w", MaxRunTextBytes>>10, fsbound.ErrTooLarge)
 	}
-	if info.Size() > MaxQueryBytes {
-		return "", errors.New("oversized query")
-	}
-	if !located || id != "" && version == nil {
-		header, err = pickerBodyOffset(ctx, f, path, id)
-		if err != nil {
-			return "", err
-		}
-	}
-	buf := make([]byte, size)
-	n, err := f.ReadAt(buf, int64(header)+int64(offset))
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	return string(buf[:n]), err
+	return body, nil
 }
 
-func pickerBodyOffset(ctx context.Context, f *os.File, path, id string) (int, error) {
-	head, e := pickerHeader(ctx, f, MaxQueryBytes)
-	if e != nil {
-		return 0, e
-	}
-	meta, body, e := parseQuery(path, head)
-	if e != nil {
-		return 0, e
-	}
-	if id != "" && meta.ID != id {
-		return 0, ErrPickerQueryChanged
-	}
-	header := len(head) - len(body)
-	// parseQuery optionally consumes a second newline following the closing
-	// delimiter. It may lie just outside the last header block.
-	if header == len(head) && bytes.HasSuffix(head, []byte(headerClose)) {
-		var following [1]byte
-		if n, _ := f.ReadAt(following[:], int64(header)); n == 1 && following[0] == '\n' {
-			header++
-		}
-	}
-	return header, nil
-}
-
-// RunPreview reads a byte window without copying a full SQLite run into Go.
-func (r *PickerReader) RunPreview(ctx context.Context, id int64, offset, size int) (string, error) {
-	var body string
-	err := r.db.QueryRowContext(ctx, "SELECT substr(CAST(sql AS BLOB),?,?) FROM runs WHERE id=?", offset+1, size, id).Scan(&body)
-	return body, err
-}
-
-// SnapshotPreview checks visibility in the same statement as the byte-range read.
-func (r *PickerReader) SnapshotPreview(ctx context.Context, fileID string, id int64, offset, size, keep int) (string, error) {
-	var body string
-	err := r.db.QueryRowContext(ctx, "SELECT substr(CAST(text AS BLOB),?,?) FROM snapshots WHERE "+visibleSnapshot, offset+1, size, id, fileID, fileID, keep).Scan(&body)
+// SnapshotText verifies the version still belongs to the selected file and
+// returns its text within MaxSnapshotBytes.
+func (r *PickerReader) SnapshotText(ctx context.Context, fileID string, id int64, keep int) (string, error) {
+	var text string
+	var oversized bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT CASE WHEN octet_length(text) <= ?1 THEN text ELSE '' END, octet_length(text) > ?1
+		FROM snapshots
+		WHERE id = ?2 AND file_id = ?3 AND id IN (SELECT id FROM snapshots WHERE file_id = ?3 ORDER BY id DESC LIMIT ?4)`,
+		MaxSnapshotBytes, id, fileID, keep,
+	).Scan(&text, &oversized)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrSnapshotGone
 	}
-	return body, err
+	if err != nil {
+		return "", err
+	}
+	if oversized {
+		return "", fmt.Errorf("store: snapshot text is over the %d MiB limit: %w", MaxSnapshotBytes>>20, fsbound.ErrTooLarge)
+	}
+	return text, nil
 }

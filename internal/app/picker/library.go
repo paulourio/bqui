@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -15,28 +14,14 @@ import (
 
 type fileName struct {
 	store.Query
-	fileID string
+	qualified string
 }
 
 func queryHit(q fileName) Hit {
-	return Hit{Key: Key{Source: Queries, Name: q.Path, FileID: q.fileID}, FileID: q.fileID, Path: q.Path, Title: q.Name, Detail: "Query · " + q.Workbook}
+	return Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Title: q.Name, Detail: "Query · " + q.Workbook}
 }
 
-// Capture name-only locators after ranking, on the coordinator. This costs at
-// most one stat per visible row while it stays in the heap.
-func (r *ranked) captureQueryVersions() {
-	for i := range r.hits {
-		h := &r.hits[i]
-		if h.Key.Source == Queries && h.FileID == "" && h.queryVersion == nil {
-			info, err := os.Stat(h.Path)
-			if err == nil && info.Mode().IsRegular() {
-				h.queryVersion = info
-			}
-		}
-	}
-}
-
-func nameScore(m matcher, title, qualified string) int {
+func nameScore(m *matcher, title, qualified string) int {
 	s := m.nameScore(title)
 	if qualified != "" && qualified != title {
 		s = max(s, m.nameScore(qualified))
@@ -44,10 +29,11 @@ func nameScore(m matcher, title, qualified string) int {
 	return s
 }
 
-func (m matcher) names() bool    { return m.Mode == All || m.Mode == Names }
-func (m matcher) sql() bool      { return m.Prompt != "" && (m.Mode == All || m.Mode == SQL) }
-func (m matcher) metadata() bool { return m.Prompt != "" && (m.Mode == All || m.Mode == Metadata) }
-func (s *Session) searchFiles(ctx context.Context, m matcher, out *sendHits) error {
+func (m *matcher) names() bool    { return m.Mode == All || m.Mode == Names }
+func (m *matcher) sql() bool      { return m.Prompt != "" && (m.Mode == All || m.Mode == SQL) }
+func (m *matcher) metadata() bool { return m.Prompt != "" && (m.Mode == All || m.Mode == Metadata) }
+
+func (s *Session) searchFiles(ctx context.Context, m *matcher, out *sendHits) error {
 	w := s.opts.Workspace
 	if w == nil || w.Library() == nil {
 		return nil
@@ -68,13 +54,13 @@ func (s *Session) searchFiles(ctx context.Context, m matcher, out *sendHits) err
 			return err
 		}
 	}
-	if s.filesCut {
+	if s.library.filesCut {
 		out.flush("Library listing is partial")
 	}
 	if !snapshots {
 		return nil
 	}
-	if !s.idsReady {
+	if !s.library.idsReady {
 		anyRows, err := s.reader.HasSnapshots(ctx)
 		if err != nil || !anyRows {
 			return err
@@ -86,19 +72,29 @@ func (s *Session) searchFiles(ctx context.Context, m matcher, out *sendHits) err
 	return s.searchSnapshots(ctx, m, out)
 }
 
-func (s *Session) searchEditor(m matcher, out *sendHits) {
+func (s *Session) searchEditor(m *matcher, out *sendHits) {
 	w := s.opts.Workspace
 	tab, id := w.PickerTab()
 	q, ok := w.Library().Find(tab.File)
 	if !ok || strings.HasPrefix(q.Workbook, ".") || strings.HasPrefix(q.Name, ".") {
 		return
 	}
-	h := queryHit(fileName{Query: q, fileID: id})
+	f := fileName{Query: q, qualified: q.Workbook + "/" + q.Name}
 	if m.names() {
-		out.name(m, h, q.Workbook+"/"+q.Name)
+		if score := nameScore(m, f.Name, f.qualified); score > 0 {
+			h := queryHit(f)
+			h.FileID = id
+			h.Score = score
+			out.add(h)
+		}
 	}
 	if m.sql() {
-		out.content(m, h, SQLField, tab.SQL)
+		if span, ok := m.locateLines(out.ctx, tab.SQL); ok {
+			h := queryHit(f)
+			h.FileID = id
+			h.Field = SQLField
+			out.add(fillMatchedLine(tab.SQL, h, span))
+		}
 	}
 }
 
@@ -110,21 +106,16 @@ type filePage struct {
 
 func (s *Session) listFiles() {
 	var rows []fileName
-	tab, currentID := s.opts.Workspace.PickerTab()
 	flush := func(done, partial bool, err error) {
 		select {
-		case s.filePages <- filePage{rows, done, partial, err}:
+		case s.library.filePages <- filePage{rows, done, partial, err}:
 		case <-s.ctx.Done():
 		}
 		rows = nil
 	}
 	first := true
 	cut, err := s.opts.Workspace.Library().WalkPickerQueries(s.ctx, func(q store.Query) {
-		f := fileName{Query: q}
-		if q.Path == tab.File {
-			f.fileID = currentID
-		}
-		rows = append(rows, f)
+		rows = append(rows, fileName{Query: q, qualified: q.Workbook + "/" + q.Name})
 		if first || len(rows) == 64 {
 			flush(false, false, nil)
 			first = false
@@ -135,9 +126,10 @@ func (s *Session) listFiles() {
 
 // Discovery belongs to the opening. A new request resumes consuming the
 // same stream and can immediately search the prefix already discovered.
-func (s *Session) discoverFiles(ctx context.Context, m matcher, out *sendHits) error {
-	if s.filePages == nil {
-		s.filePages = make(chan filePage, 2)
+func (s *Session) discoverFiles(ctx context.Context, m *matcher, out *sendHits) error {
+	lib := &s.library
+	if lib.filePages == nil {
+		lib.filePages = make(chan filePage, 2)
 		s.tasks.Go(s.listFiles)
 	}
 	for i := 0; ; {
@@ -145,94 +137,64 @@ func (s *Session) discoverFiles(ctx context.Context, m matcher, out *sendHits) e
 			if err := s.matchFileNames(ctx, m, out, i); err != nil {
 				return err
 			}
-			i = len(s.files)
+			i = len(lib.files)
 		}
-		if s.filesReady {
-			return s.fileErr
+		if lib.filesReady {
+			return lib.fileErr
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case page := <-s.filePages:
-			s.files = append(s.files, page.rows...)
-			s.filesReady, s.filesCut, s.fileErr = page.done, page.partial, page.err
+		case page := <-lib.filePages:
+			lib.files = append(lib.files, page.rows...)
+			lib.filesReady, lib.filesCut, lib.fileErr = page.done, page.partial, page.err
 		}
 	}
 }
 
-func (s *Session) matchFileNames(ctx context.Context, m matcher, out *sendHits, i int) error {
-	s.names.begin(m.Request, len(s.files))
-	for ; i < len(s.files); i++ {
+func (s *Session) matchFileNames(ctx context.Context, m *matcher, out *sendHits, i int) error {
+	current, _ := s.opts.Workspace.PickerTab()
+	files := s.library.files
+	for ; i < len(files); i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.names.skip(i) {
+		q := &files[i]
+		if q.Path == current.File {
 			continue
 		}
-		q := s.files[i]
-		score := nameScore(m, q.Name, q.Workbook+"/"+q.Name)
+		score := nameScore(m, q.Name, q.qualified)
 		if score == 0 {
-			s.names.reject(i)
 			continue
 		}
-
-		h := queryHit(q)
+		h := queryHit(*q)
 		h.Score = score
 		out.add(h)
 	}
 	return nil
 }
 
-func (e *sendHits) name(m matcher, h Hit, qual string) {
-	h.Score = nameScore(m, h.Title, qual)
-	if h.Score > 0 {
-		e.add(h)
-	}
-}
-
-func (e *sendHits) content(m matcher, h Hit, field Field, text string) {
-	h.Field = field
-	if v, ok := m.contentMatch(e.ctx, text, h); ok {
-		e.add(v)
-	}
-}
-
-func (s *Session) searchQueries(ctx context.Context, m matcher, out *sendHits) error {
+func (s *Session) searchQueries(ctx context.Context, m *matcher, out *sendHits) error {
 	current, id := s.opts.Workspace.PickerTab()
 	remaining := store.DefaultFindLimits.MaxBytes
 	var cut bool
-	for _, q := range s.files {
+	for i := range s.library.files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		q := s.library.files[i]
 		isOpen := current.File == q.Path
-		if isOpen {
-			q.fileID = id
-		}
-		h := queryHit(q)
-		if m.metadata() {
-			out.content(m, h, MetadataField, "workbook  "+q.Workbook)
-		}
 		if !m.metadata() && isOpen {
 			continue
 		}
 		if remaining <= 0 {
 			cut = true
-			continue
+			break
 		}
-		headersOnly := !m.sql() || isOpen
-		doc, used, err := store.ReadPickerDocument(ctx, q.Path, remaining, headersOnly)
-		remaining -= used
-		if errors.Is(err, fsbound.ErrTooLarge) {
+		if stop := searchQueryFile(ctx, m, out, q, isOpen, id, &remaining); stop {
 			cut = true
-			remaining = 0
-			continue
+			break
 		}
-		if err != nil {
-			out.flush("Some queries could not be read")
-			continue
-		}
-		out.queryDocument(m, h, doc, used, isOpen)
 	}
 	if cut {
 		out.flush("Query scan reached its byte limit")
@@ -240,27 +202,54 @@ func (s *Session) searchQueries(ctx context.Context, m matcher, out *sendHits) e
 	return nil
 }
 
-// queryDocument matches metadata and body locations from the same descriptor.
-func (e *sendHits) queryDocument(m matcher, h Hit, doc store.PickerDocument, used int64, isOpen bool) {
-	if isOpen && doc.Query.ID != "" && doc.Query.ID != h.FileID {
-		e.flush("An open query's header has changed")
-		return
+func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName, isOpen bool, openID string, remaining *int64) bool {
+	headersOnly := !m.sql() || isOpen
+	meta, sql, used, err := store.ReadPickerQuery(q.Path, *remaining, headersOnly)
+	*remaining -= used
+	if err != nil {
+		if errors.Is(err, fsbound.ErrTooLarge) && *remaining+used <= int64(store.MaxQueryBytes) {
+			return true
+		}
+		out.flush("Some queries could not be read")
+		return false
 	}
-	if !isOpen {
-		h.queryVersion = doc.Version
-		h.FileID = doc.Query.ID
+	if isOpen && meta.ID != "" && meta.ID != openID {
+		out.flush("An open query's header has changed")
+		return false
 	}
+	fileID := meta.ID
+	if isOpen {
+		fileID = openID
+	}
+	emitQueryMatches(ctx, m, out, q, fileID, meta, sql, isOpen)
+	return false
+}
+
+func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName, fileID string, meta store.SavedQuery, sql string, isOpen bool) {
 	if m.metadata() {
-		e.content(m, h, MetadataField, queryMetadata(doc.Query))
+		body := queryMetadata(q.Workbook, meta)
+		if span, ok := m.locateLines(ctx, body); ok {
+			h := queryHit(q)
+			h.FileID = fileID
+			h.Field = MetadataField
+			out.add(fillMatchedLine(body, h, span))
+		}
 	}
 	if m.sql() && !isOpen {
-		h.headerBytes = int(used) - len(doc.SQL)
-		e.content(m, h, SQLField, doc.SQL)
+		if span, ok := m.locateLines(ctx, sql); ok {
+			h := queryHit(q)
+			h.FileID = fileID
+			h.Field = SQLField
+			out.add(fillMatchedLine(sql, h, span))
+		}
 	}
 }
 
-func queryMetadata(q store.SavedQuery) string {
-	fields := []string{"title  " + q.Title}
+func queryMetadata(workbook string, q store.SavedQuery) string {
+	fields := []string{"workbook  " + workbook}
+	if q.Title != "" {
+		fields = append(fields, "title  "+q.Title)
+	}
 	if q.Project != "" {
 		fields = append(fields, "project  "+q.Project)
 	}
@@ -274,59 +263,54 @@ func queryMetadata(q store.SavedQuery) string {
 }
 
 func (s *Session) loadQueryIDs(ctx context.Context) error {
-	if s.ids == nil {
-		s.ids = make(map[string]int)
+	lib := &s.library
+	if lib.ids == nil {
+		lib.ids = make(map[string]int)
 	}
 	current, id := s.opts.Workspace.PickerTab()
-	for ; s.idsCursor < len(s.files); s.idsCursor++ {
-		q := s.files[s.idsCursor]
+	for ; lib.idsCursor < len(lib.files); lib.idsCursor++ {
+		q := lib.files[lib.idsCursor]
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if q.Path == current.File && id != "" {
-			s.ids[id] = s.idsCursor
+			lib.ids[id] = lib.idsCursor
 			continue
 		}
-		doc, used, err := store.ReadPickerDocument(ctx, q.Path, store.DefaultFindLimits.MaxBytes-s.idsBytes, true)
+		meta, _, used, err := store.ReadPickerQuery(q.Path, store.DefaultFindLimits.MaxBytes-lib.idsBytes, true)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.idsBytes += used
+		lib.idsBytes += used
 		if err != nil {
-			s.idsCut = true
+			lib.idsCut = true
 			if errors.Is(err, fsbound.ErrTooLarge) {
 				break
 			}
 			continue
 		}
-		if id := doc.Query.ID; id != "" {
-			s.ids[id] = s.idsCursor
+		if qid := meta.ID; qid != "" {
+			lib.ids[qid] = lib.idsCursor
 		}
 	}
-	s.idsReady = true
+	lib.idsReady = true
 	return nil
 }
 
-func (s *Session) searchSnapshots(ctx context.Context, m matcher, out *sendHits) error {
+func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits) error {
 	var readErr error
 	var readBytes int64
+	var bytesCut bool
 	keep := s.opts.Workspace.SnapshotKeepCount()
 	counts := make(map[string]int)
-	cut, err := s.reader.Walk(ctx, true, false, func(row store.PickerRecord) bool {
-		i, ok := s.ids[row.FileID]
+	cut, err := s.reader.WalkSnapshots(ctx, func(row store.PickerSnapshot) bool {
+		i, ok := s.library.ids[row.FileID]
 		if !ok || counts[row.FileID] >= keep {
 			return true
 		}
 		counts[row.FileID]++
-		q := s.files[i]
-		label := row.Taken.Local().Format("2006-01-02 15:04")
-		h := Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.Name, Detail: fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)}
-		if m.names() {
-			out.name(m, h, "")
-		}
-		if m.metadata() {
-			out.content(m, h, MetadataField, strings.Join([]string{q.Workbook, row.State, label}, " "))
-		}
+		q := s.library.files[i]
+		emitSnapshotHead(m, out, q, row)
 		if !m.sql() {
 			return true
 		}
@@ -339,17 +323,49 @@ func (s *Session) searchSnapshots(ctx context.Context, m matcher, out *sendHits)
 			return false
 		}
 		readBytes += int64(len(body))
-		if readBytes > store.DefaultFindLimits.MaxBytes {
+		if readBytes > store.DefaultSnapshotLimits.TotalBytes {
+			bytesCut = true
 			return false
 		}
-		out.content(m, h, SQLField, body)
+		if span, ok := m.locateLines(out.ctx, body); ok {
+			h := snapshotHit(q, row, row.Taken.Local().Format("2006-01-02 15:04"))
+			h.Field = SQLField
+			out.add(fillMatchedLine(body, h, span))
+		}
 		return true
 	})
 	if readErr != nil {
 		return readErr
 	}
-	if cut || s.filesCut || s.idsCut {
+	if cut || bytesCut || s.library.filesCut || s.library.idsCut {
 		out.flush("Snapshot coverage is partial")
 	}
 	return err
+}
+
+func snapshotHit(q fileName, row store.PickerSnapshot, label string) Hit {
+	return Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.Name, Detail: fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)}
+}
+
+func emitSnapshotHead(m *matcher, out *sendHits, q fileName, row store.PickerSnapshot) {
+	var label string
+	if m.names() {
+		if score := nameScore(m, q.Name, ""); score > 0 {
+			label = row.Taken.Local().Format("2006-01-02 15:04")
+			h := snapshotHit(q, row, label)
+			h.Score = score
+			out.add(h)
+		}
+	}
+	if m.metadata() {
+		if label == "" {
+			label = row.Taken.Local().Format("2006-01-02 15:04")
+		}
+		meta := strings.Join([]string{q.Workbook, row.Source, label}, " ")
+		if span, ok := m.locateLines(out.ctx, meta); ok {
+			h := snapshotHit(q, row, label)
+			h.Field = MetadataField
+			out.add(fillMatchedLine(meta, h, span))
+		}
+	}
 }

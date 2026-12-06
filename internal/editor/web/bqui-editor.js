@@ -815,9 +815,8 @@
       case 'keyProbe':
         // Also where the focus is: Monaco's text input, the page and the
         // find widget.
-        var act = document.activeElement, cursor = ed.getPosition();
+        var act = document.activeElement;
         app('keyProbe', {
-          line: cursor ? cursor.lineNumber : 0, column: cursor ? cursor.column : 0,
           cmdZ: state.cmdZ || 0, textFocus: ed.hasTextFocus(), pageFocus: document.hasFocus(),
           findFocus: !!(act && act.closest && act.closest('.find-widget')),
         });

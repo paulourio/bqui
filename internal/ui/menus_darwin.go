@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -48,12 +47,7 @@ func (s *Shell) viewMenu() appkit.Menu {
 		{Title: "Actual Size", Symbol: "1.magnifyingglass", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
 		{},
 		{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
-		{Title: "Search", Symbol: "magnifyingglass", Submenu: &appkit.Menu{Title: "Search", Items: []appkit.MenuItem{
-			{Title: "Search Everywhere…", Symbol: "magnifyingglass", ID: "bqui.searchEverywhere", Run: func() { s.openPicker(picker.All) }},
-			{Title: "Find by Name…", Symbol: "text.magnifyingglass", ID: "bqui.findByName", Run: func() { s.openPicker(picker.Names) }},
-			{Title: "Grep SQL…", Symbol: "doc.text.magnifyingglass", ID: "bqui.grepSQL", Run: func() { s.openPicker(picker.SQL) }},
-			{Title: "Grep Metadata…", Symbol: "list.bullet", ID: "bqui.grepMetadata", Run: func() { s.openPicker(picker.Metadata) }},
-		}}},
+		{Title: "Search Everywhere…", Symbol: "magnifyingglass", ID: "bqui.searchEverywhere", Run: s.openPicker},
 		{Title: "Re-index the Catalog", Symbol: "magnifyingglass", ID: "bqui.reindexCatalog", Run: s.ReindexCatalog, Enabled: func() bool { return s.opts.Live }},
 		{},
 		s.themeMenu(),

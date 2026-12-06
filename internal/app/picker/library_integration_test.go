@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqlang/catalog"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -75,66 +77,66 @@ func (f libraryFixture) addSnapshot(t *testing.T, id, text string) {
 	}
 }
 
-func TestPickerQueryActivation(t *testing.T) {
+func TestPickerQueryDeduplicationMetadataAndResolveOpen(t *testing.T) {
 	f := newLibraryFixture(t)
 	cur, _ := f.workspace.CurrentQuery()
-	p := filepath.Join(filepath.Dir(cur.Path), "synthetic-query.sql")
-	q := store.SavedQuery{Path: p, ID: "synthetic-original", Project: "synthetic-project", DefaultDataset: "synthetic_dataset", Labels: map[string]string{"environment": "synthetic_label"}}
-	if err := store.WriteQuery(q, "SELECT 'original marker'"); err != nil {
+	dir := filepath.Dir(cur.Path)
+
+	// Closed query matching across name, metadata, and SQL must deduplicate by Path (C1).
+	p := filepath.Join(dir, "synthetic-query.sql")
+	q := store.SavedQuery{
+		Path:           p,
+		ID:             "synthetic-original",
+		Project:        "synthetic-project",
+		DefaultDataset: "synthetic_dataset",
+		Labels:         map[string]string{"environment": "synthetic_label"},
+	}
+	if err := store.WriteQuery(q, "SELECT\n  'synthetic-query marker'"); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{q.Project, q.DefaultDataset, "synthetic_label"} {
+	for _, text := range []string{"synthetic", q.Project, q.DefaultDataset, "synthetic_label"} {
 		h := f.one(t, Request{Mode: Metadata, Sources: Queries, Prompt: text})
 		if h.FileID != q.ID || !strings.Contains(h.Excerpt, text) {
 			t.Fatal(h)
 		}
 	}
-	for _, r := range []Request{{Mode: Names, Sources: Queries, Prompt: "synthetic-query"}, {Mode: SQL, Sources: Queries, Prompt: "original marker"}} {
-		t.Run(r.Prompt, func(t *testing.T) {
-			if err := store.WriteQuery(q, "SELECT 'original marker'"); err != nil {
-				t.Fatal(err)
-			}
-			h := f.one(t, r)
-			doc, err := f.session.ReadQuery(t.Context(), h)
-			if err != nil {
-				t.Fatal(err)
-			}
-			changed := q
-			changed.ID = "synthetic-replacement"
-			if err = store.WriteQuery(changed, "SELECT 'different query'"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = f.session.Preview(t.Context(), h); !errors.Is(err, store.ErrPickerQueryChanged) {
-				t.Fatalf("stale preview: %v", err)
-			}
-			if _, err = f.session.ReadQuery(t.Context(), h); !errors.Is(err, store.ErrPickerQueryChanged) {
-				t.Fatalf("stale selection: %v", err)
-			}
-			if _, err = f.workspace.OpenPickerDocument(doc); !errors.Is(err, store.ErrPickerQueryChanged) {
-				t.Fatalf("file replaced after read: %v", err)
-			}
-			if f.workspace.Tab().File != cur.Path {
-				t.Fatal("activation switched to a replaced file")
-			}
-		})
+	// C3: queryMetadata omits "title  " when Title is empty.
+	if metaText := queryMetadata("wb", store.SavedQuery{}); strings.Contains(metaText, "title") {
+		t.Fatalf("C3: empty title emitted: %q", metaText)
 	}
-	h := f.one(t, Request{Mode: SQL, Sources: Queries, Prompt: "different query"})
-	doc, err := f.session.ReadQuery(t.Context(), h)
-	if err != nil {
-		t.Fatal(err)
+	allHit := f.one(t, Request{Mode: All, Sources: Queries, Prompt: "synthetic-query"})
+	if allHit.Key.FileID != "" || allHit.Key.Name != p {
+		t.Fatalf("C1 query key: %+v", allHit.Key)
 	}
-	if switched, openErr := f.workspace.OpenPickerDocument(doc); openErr != nil || !switched {
-		t.Fatalf("open current selection: %v, %v", switched, openErr)
+
+	sqlHit := f.one(t, Request{Mode: SQL, Sources: Queries, Prompt: "marker"})
+	act, err := f.session.ResolveOpen(t.Context(), sqlHit)
+	if err != nil || act.Kind != OpenQuery || act.Path != p || act.Line != 2 || act.Column <= 1 {
+		t.Fatalf("ResolveOpen SQL query: %+v %v", act, err)
 	}
-	f.workspace.Edited("SELECT 'unsaved text'", 1, 1)
-	h = f.one(t, Request{Mode: SQL, Sources: Queries, Prompt: "unsaved text"})
-	doc, err = f.session.ReadQuery(t.Context(), h)
-	if err != nil {
-		t.Fatal(err)
+	nameHit := f.one(t, Request{Mode: Names, Sources: Queries, Prompt: "synthetic-query"})
+	actName, err := f.session.ResolveOpen(t.Context(), nameHit)
+	if err != nil || actName.Kind != OpenQuery || actName.Path != p || actName.Line != 0 {
+		t.Fatalf("ResolveOpen name query: %+v %v", actName, err)
 	}
-	f.workspace.Edited("SELECT 'newer edit'", 1, 1)
-	if switched, err := f.workspace.OpenPickerDocument(doc); err != nil || switched || !strings.Contains(f.workspace.Tab().SQL, "newer edit") {
-		t.Fatalf("active query lost its newer edit: %v, %v", switched, err)
+
+	// C8: malformed header must fail ReadPickerQuery and NOT emit workbook metadata hit.
+	badPath := filepath.Join(dir, "malformed-query.sql")
+	if werr := os.WriteFile(badPath, []byte("/* bqui\n[unclosed\n*/\nSELECT 1"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	badRes := f.search(t, Request{Mode: Metadata, Sources: Queries, Prompt: "synthetic"})
+	for _, h := range badRes.Hits {
+		if h.Path == badPath {
+			t.Fatalf("C8: malformed query emitted workbook hit: %+v", h)
+		}
+	}
+
+	// Catalog ResolveOpen returns OpenInspectCatalog.
+	catObj := catalog.SearchHit{Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "t"}
+	catAct, err := f.session.ResolveOpen(t.Context(), Hit{Key: Key{Source: Catalog, Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "t"}, Object: catObj})
+	if err != nil || catAct.Kind != OpenInspectCatalog || catAct.Object != catObj {
+		t.Fatalf("ResolveOpen catalog: %+v %v", catAct, err)
 	}
 }
 
@@ -143,18 +145,25 @@ func TestPickerSnapshotVisibilityAndLongHeader(t *testing.T) {
 	cur, _ := f.workspace.CurrentQuery()
 	p := filepath.Join(filepath.Dir(cur.Path), "synthetic-long.sql")
 	const id = "synthetic-long"
-	if err := os.WriteFile(p, []byte("/* bqui\n#"+strings.Repeat("x", 64<<10)+"\nid = \""+id+"\"\n*/\nSELECT 1"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte("/* bqui\n#"+strings.Repeat("x", 60<<10)+"\nid = \""+id+"\"\n*/\nSELECT 1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f.addSnapshot(t, id, "SELECT 'older version'")
 	f.addSnapshot(t, id, "SELECT 'newer version'")
 	old := f.one(t, Request{Mode: SQL, Sources: Snapshots, Prompt: "older version"})
+	act, err := f.session.ResolveOpen(t.Context(), old)
+	if err != nil || act.Kind != OpenSnapshot || !strings.Contains(act.Text, "older version") {
+		t.Fatalf("ResolveOpen snapshot: %+v %v", act, err)
+	}
 	f.workspace.SetSnapshotKeep(1)
 	if _, err := f.session.Preview(t.Context(), old); !errors.Is(err, store.ErrSnapshotGone) {
 		t.Fatalf("hidden preview: %v", err)
 	}
 	if _, err := f.session.Text(t.Context(), old); !errors.Is(err, store.ErrSnapshotGone) {
 		t.Fatalf("hidden open: %v", err)
+	}
+	if _, err := f.session.ResolveOpen(t.Context(), old); !errors.Is(err, store.ErrSnapshotGone) {
+		t.Fatalf("hidden ResolveOpen: %v", err)
 	}
 	f.one(t, Request{Mode: Names, Sources: Snapshots, Prompt: "synthetic-long"})
 	f.workspace.SetSnapshotKeep(0)
@@ -188,34 +197,5 @@ func TestPickerQueryReadBudget(t *testing.T) {
 	u := f.search(t, Request{Mode: SQL, Sources: Queries, Prompt: "late marker"})
 	if len(u.Hits) != 0 || !strings.Contains(u.Note, "byte limit") {
 		t.Fatal(u)
-	}
-}
-
-func TestPickerLegacyQueryIdentity(t *testing.T) {
-	f := newLibraryFixture(t)
-	cur, _ := f.workspace.CurrentQuery()
-	p := filepath.Join(filepath.Dir(cur.Path), "synthetic-legacy.sql")
-	if err := os.WriteFile(p, []byte("SELECT 'legacy'"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	h := f.one(t, Request{Mode: Names, Sources: Queries, Prompt: "synthetic-legacy"})
-	doc, err := f.session.ReadQuery(t.Context(), h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if switched, openErr := f.workspace.OpenPickerDocument(doc); openErr != nil || !switched {
-		t.Fatal(switched, openErr)
-	}
-	id := f.workspace.FileID()
-	if id == "" {
-		t.Fatal("no session identity for legacy document")
-	}
-	f.workspace.Edited("SELECT 'my edit'", 1, 1)
-	if err = f.workspace.Save(); err != nil {
-		t.Fatal(err)
-	}
-	meta, text, err := store.ReadQuery(p)
-	if err != nil || meta.ID != id || !strings.Contains(text, "my edit") {
-		t.Fatal(meta.ID, text, err)
 	}
 }

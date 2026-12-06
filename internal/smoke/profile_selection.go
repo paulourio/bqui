@@ -21,7 +21,6 @@ type profilePhaseSpec struct {
 // prerequisites each phase depends on.
 func profilePhases() map[string]profilePhaseSpec {
 	return map[string]profilePhaseSpec{
-		"picker":                {},
 		"idle":                  {},
 		"query":                 {},
 		"scroll-seq":            {requires: []string{"query"}},

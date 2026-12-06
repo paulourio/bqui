@@ -5,6 +5,7 @@ package ui
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +14,6 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/store"
 )
 
 type pickerWindow struct {
@@ -44,14 +44,12 @@ type pickerPreview struct {
 	open                  bool
 }
 
-func (s *Shell) openPicker(mode picker.Mode) {
+func (s *Shell) openPicker() {
 	if w := s.searchWin; w != nil {
-		w.modes.Select(int(mode))
-		w.mode(mode)
 		w.focus()
 		return
 	}
-	w := &pickerWindow{s: s, index: -1, request: picker.Request{Mode: mode, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
+	w := &pickerWindow{s: s, index: -1, request: picker.Request{Mode: picker.All, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
 	w.ctx, w.cancel = context.WithCancel(context.Background())
 	s.searchWin = w
 	w.window = appkit.NewSearchPanel("Search Everywhere", appkit.MakeRect(0, 0, 860, 490))
@@ -65,7 +63,7 @@ func (s *Shell) openPicker(mode picker.Mode) {
 	appkit.SetIdentifier(w.field, "picker-prompt")
 	w.navigateOff = appkit.SearchNavigation(w.field, w.navigate)
 	w.modes = appkit.NewSegmented([]string{"All", "Find by Name", "Grep SQL", "Grep Metadata"}, func(i int) { w.mode(picker.Mode(i)) })
-	w.modes.Select(int(mode))
+	w.modes.Select(int(picker.All))
 	w.regex = appkit.Checkbox("Regex", false, func(on bool) { w.request.Regex = on; w.search() })
 	w.showRegex()
 	var sources []objc.ID
@@ -310,14 +308,11 @@ func (w *pickerWindow) previewLoop(session *picker.Session) {
 
 func (w *pickerWindow) readPreview(session *picker.Session, req pickerPreview) {
 	var text string
-	var doc store.PickerDocument
+	var action picker.OpenAction
 	var err error
-	switch {
-	case req.open && req.hit.Key.Source == picker.Queries:
-		doc, err = session.ReadQuery(req.ctx, req.hit)
-	case req.open:
-		text, err = session.Text(req.ctx, req.hit)
-	default:
+	if req.open {
+		action, err = session.ResolveOpen(req.ctx, req.hit)
+	} else {
 		text, err = session.Preview(req.ctx, req.hit)
 	}
 	if req.ctx.Err() != nil {
@@ -333,7 +328,7 @@ func (w *pickerWindow) readPreview(session *picker.Session, req pickerPreview) {
 			return
 		}
 		if req.open {
-			w.open(req.hit, text, doc)
+			w.open(action)
 			return
 		}
 		w.preview.SetSpans([]appkit.Span{{Text: req.hit.Title + "\n" + req.hit.Detail + "\n\n" + text}})
@@ -346,31 +341,35 @@ func (w *pickerWindow) activate() {
 	}
 	h := w.rows[w.index]
 	if h.Key.Source == picker.Catalog {
-		w.open(h, "", store.PickerDocument{})
+		w.open(picker.OpenAction{Kind: picker.OpenInspectCatalog, Object: h.Object})
 		return
 	}
 	w.opening = true
 	w.load(true)
 }
 
-func (w *pickerWindow) open(h picker.Hit, text string, doc store.PickerDocument) {
+func (w *pickerWindow) open(action picker.OpenAction) {
 	s := w.s
-	if h.Key.Source == picker.Queries {
-		w.openQuery(h, doc)
-		return
-	}
 	objc.Msg(w.window, "close")
-	switch h.Key.Source {
-	case picker.Catalog:
+	switch action.Kind {
+	case picker.OpenQuery:
+		s.OpenLibraryQuery(action.Path)
+		if action.Line > 0 && s.isOpenQuery(action.Path) {
+			s.Editor.GoTo(action.Line, action.Column)
+		}
+	case picker.OpenInspectCatalog:
 		s.SelectSidebar(SidebarExplorer)
 		if s.Explorer.filter {
 			appkit.SetString(s.Explorer.search, "")
 			s.Explorer.SetFilter("")
 		}
-		if info, ok := s.Explorer.Model.RevealCatalogHit(h.Object); ok {
+		if s.Explorer.Model.StarredOnly() && !slices.Contains(s.settings.Starred, action.Object.Project+"."+action.Object.Dataset) {
+			s.Explorer.SetStarredOnly(false)
+		}
+		if info, ok := s.Explorer.Model.RevealCatalogHit(action.Object); ok {
 			if info.ID != 0 {
 				s.revealGen++
-				s.Explorer.reveal(info.ID)
+				s.Explorer.revealQuiet(info.ID)
 			} else {
 				s.revealQualified(info)
 			}
@@ -379,39 +378,13 @@ func (w *pickerWindow) open(h picker.Hit, text string, doc store.PickerDocument)
 				s.ShowInspectorTab(0)
 			}
 		}
-	case picker.Jobs:
-		switch {
-		case h.Key.Name == "":
-			s.OpenSQLInNewQuery(h.Title, text)
-		case strings.TrimSpace(text) == "" || (h.JobType != "" && h.JobType != "QUERY"):
-			s.Inspector.ShowJob(h.Key.Job())
-			s.setPaneCollapsed(inspectorItem, false)
-		default:
-			s.OpenJob(h.Key.Job(), text)
-		}
-	case picker.Snapshots:
-		s.OpenSQLInNewQuery(h.Title+" snapshot", text)
-	default:
-		return
-	}
-}
-
-func (w *pickerWindow) openQuery(h picker.Hit, doc store.PickerDocument) {
-	s := w.s
-	switched, err := s.Workspace.OpenPickerDocument(doc)
-	if err != nil {
-		w.opening = false
-		w.preview.SetSpans([]appkit.Span{{Text: err.Error()}})
-		return
-	}
-	objc.Msg(w.window, "close")
-	if switched {
-		s.showLibraryDocument()
-	} else {
-		s.Editor.Focus()
-	}
-	if h.Field == picker.SQLField && h.Line > 0 {
-		s.Editor.GoTo(h.Line, h.Column)
+	case picker.OpenJobSQL, picker.OpenSnapshot:
+		s.OpenSQLInNewQuery(action.Title, action.Text)
+	case picker.OpenInspectJob:
+		s.Inspector.ShowJob(action.Job)
+		s.setPaneCollapsed(inspectorItem, false)
+	case picker.OpenJob:
+		s.OpenJob(action.Job, action.Text)
 	}
 }
 

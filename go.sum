@@ -66,8 +66,8 @@ github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsRe
 github.com/mattn/go-isatty v0.0.24/go.mod h1:nMCL3Zebbrt45jsMDgnfIwz6ydEQApk5oEI3HqDio6A=
 github.com/ncruces/go-strftime v1.2.0 h1:YoXY6lZj7fKOGvyMS1pMFKFURdu6wXvnx5LYjyqTScQ=
 github.com/ncruces/go-strftime v1.2.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
-github.com/paulourio/bqlang v1.20.1-0.20261206163210-d3028dbbeab4 h1:9cELtHcSbkDhTYZLOdfb8YwVbc44ApN45zkELzM/NCs=
-github.com/paulourio/bqlang v1.20.1-0.20261206163210-d3028dbbeab4/go.mod h1:UOE/WjJYwO14oy1TWtw5qfxpfcD2kdKq0FMyOEmPxkI=
+github.com/paulourio/bqlang v1.21.0 h1:kbvTlhOmXSXhnIkhi+p7WkVwwXZDBTDXIAyqWkw2fxE=
+github.com/paulourio/bqlang v1.21.0/go.mod h1:UOE/WjJYwO14oy1TWtw5qfxpfcD2kdKq0FMyOEmPxkI=
 github.com/paulourio/go-jsonfmt v1.2.0 h1:BI7ysf7kho6Nuq66utDSmdG1tBH23jOWXujmmFi3tCU=
 github.com/paulourio/go-jsonfmt v1.2.0/go.mod h1:k3MGnHQDBd4KqoRUC+fv4ZSqUS5WgVvMO5ZUA1ebxhQ=
 github.com/pierrec/lz4/v4 v4.1.35 h1:gb6cKNrUwWd1R9W3Vo5o+ahQ61JgPMQmNJQqPkmrW7I=

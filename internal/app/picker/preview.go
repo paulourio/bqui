@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -18,21 +17,86 @@ import (
 
 const previewBytes = 8 << 10
 
-// Text resolves full SQL on activation. The caller revalidates the selected
-// generation before changing the document. No full text is kept in a Hit.
-func (s *Session) Text(ctx context.Context, h Hit) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+// OpenKind selects the action triggered when activating a picker hit.
+type OpenKind uint8
+
+// Supported OpenKind values.
+const (
+	OpenQuery OpenKind = iota
+	OpenInspectCatalog
+	OpenJob
+	OpenJobSQL
+	OpenInspectJob
+	OpenSnapshot
+)
+
+// OpenAction holds the resolved payload for activating a picker hit.
+type OpenAction struct {
+	Kind   OpenKind
+	Path   string
+	Line   int
+	Column int
+	Title  string
+	Text   string
+	Job    bq.JobRef
+	Object catalog.SearchHit
+}
+
+// ResolveOpen resolves the activation payload for a selected hit off the UI thread.
+func (s *Session) ResolveOpen(ctx context.Context, h Hit) (OpenAction, error) {
+	if !s.beginRead(ctx) {
+		return OpenAction{}, s.readErr(ctx)
 	}
+	defer s.endRead()
+
+	switch h.Key.Source {
+	case Catalog:
+		return OpenAction{Kind: OpenInspectCatalog, Object: h.Object}, nil
+	case Queries:
+		if h.Path == "" {
+			return OpenAction{}, errors.New("missing query path")
+		}
+		var line, col int
+		if h.Field == SQLField && h.Line > 0 {
+			line, col = h.Line, h.Column
+		}
+		return OpenAction{Kind: OpenQuery, Path: h.Path, Line: line, Column: col}, nil
+	case Snapshots:
+		text, err := s.snapshotText(ctx, h)
+		if err != nil {
+			return OpenAction{}, err
+		}
+		return OpenAction{Kind: OpenSnapshot, Title: h.Title + " snapshot", Text: text}, nil
+	case Jobs:
+		text, err := s.jobText(ctx, h)
+		if err != nil {
+			return OpenAction{}, err
+		}
+		switch {
+		case h.Key.Name == "":
+			return OpenAction{Kind: OpenJobSQL, Title: h.Title, Text: text}, nil
+		case strings.TrimSpace(text) == "" || (h.JobType != "" && h.JobType != "QUERY"):
+			return OpenAction{Kind: OpenInspectJob, Job: h.Key.Job()}, nil
+		default:
+			return OpenAction{Kind: OpenJob, Job: h.Key.Job(), Text: text}, nil
+		}
+	default:
+		return OpenAction{}, nil
+	}
+}
+
+// Text resolves full SQL on activation. No full text is kept in a Hit.
+func (s *Session) Text(ctx context.Context, h Hit) (string, error) {
+	if !s.beginRead(ctx) {
+		return "", s.readErr(ctx)
+	}
+	defer s.endRead()
+
 	switch h.Key.Source {
 	case Queries:
-		doc, err := s.ReadQuery(ctx, h)
-		return doc.SQL, err
+		return s.queryText(h)
 	case Snapshots:
-		if err := s.validateSnapshot(ctx, h); err != nil {
-			return "", err
-		}
-		return s.reader.SnapshotText(ctx, h.FileID, h.Key.ID, s.opts.Workspace.SnapshotKeepCount())
+		return s.snapshotText(ctx, h)
 	case Jobs:
 		return s.jobText(ctx, h)
 	default:
@@ -40,38 +104,22 @@ func (s *Session) Text(ctx context.Context, h Hit) (string, error) {
 	}
 }
 
-// ReadQuery resolves a selected query off the UI thread. The caller applies the
-// document only if its search generation and selection still own the action.
-func (s *Session) ReadQuery(ctx context.Context, h Hit) (store.PickerDocument, error) {
-	if err := ctx.Err(); err != nil {
-		return store.PickerDocument{}, err
-	}
-	if h.FileID == "" && h.queryVersion == nil {
-		return store.PickerDocument{}, store.ErrPickerQueryChanged
-	}
-	tab, id := s.opts.Workspace.PickerTab()
-	if h.Path == tab.File {
-		if h.FileID != "" && h.FileID != id {
-			return store.PickerDocument{}, store.ErrPickerQueryChanged
+func (s *Session) queryText(h Hit) (string, error) {
+	if s.opts.Workspace != nil {
+		tab, _ := s.opts.Workspace.PickerTab()
+		if h.Path == tab.File {
+			return tab.SQL, nil
 		}
-		if h.queryVersion != nil && h.FileID == "" {
-			// A name hit discovered before this document was opened has only a
-			// filesystem identity. Opening a legacy file can assign a new ID.
-			info, err := os.Stat(h.Path)
-			if err != nil || !store.SamePickerVersion(h.queryVersion, info) {
-				return store.PickerDocument{}, store.ErrPickerQueryChanged
-			}
-		}
-		return store.PickerDocument{Query: store.SavedQuery{Path: h.Path, ID: id}, SQL: tab.SQL}, nil
 	}
-	doc, _, err := store.ReadPickerDocument(ctx, h.Path, store.MaxQueryBytes, false)
-	if err != nil {
-		return store.PickerDocument{}, err
+	_, sqlText, err := store.ReadQuery(h.Path)
+	return sqlText, err
+}
+
+func (s *Session) snapshotText(ctx context.Context, h Hit) (string, error) {
+	if err := s.validateSnapshot(h); err != nil {
+		return "", err
 	}
-	if h.FileID != "" && doc.Query.ID != h.FileID || h.queryVersion != nil && !store.SamePickerVersion(h.queryVersion, doc.Version) {
-		return store.PickerDocument{}, store.ErrPickerQueryChanged
-	}
-	return doc, nil
+	return s.reader.SnapshotText(ctx, h.FileID, h.Key.ID, s.opts.Workspace.SnapshotKeepCount())
 }
 
 func (s *Session) jobText(ctx context.Context, h Hit) (string, error) {
@@ -80,20 +128,9 @@ func (s *Session) jobText(ctx context.Context, h Hit) (string, error) {
 		return "", nil
 	}
 	if ref.JobID != "" {
-		if text := s.loadedSQL[ref]; text != "" {
-			return text, nil
-		}
-		// A visible job came from searchJobs, which has already started the
-		// session's page fetch. Prefer its full text before opening a prefix.
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-s.ctx.Done():
-			return "", s.ctx.Err()
-		case <-s.remoteDone:
-		}
-		if text := s.remoteSQL[ref]; text != "" {
-			return text, nil
+		text, done, err := s.remoteOrLocalJobText(ctx, h, ref)
+		if done || err != nil {
+			return text, err
 		}
 	}
 	id, err := s.jobRunID(ctx, h)
@@ -105,6 +142,33 @@ func (s *Session) jobText(ctx context.Context, h Hit) (string, error) {
 		return app.CheckQuerySQL(text)
 	}
 	return text, err
+}
+
+func (s *Session) remoteOrLocalJobText(ctx context.Context, h Hit, ref bq.JobRef) (string, bool, error) {
+	if text := s.loadedJobText(ref); text != "" {
+		return text, true, nil
+	}
+	if h.RunID != 0 && s.reader != nil {
+		text, err := s.reader.RunText(ctx, h.RunID)
+		if err == nil && !possibleRunPrefix(text) {
+			return text, true, nil
+		}
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+	}
+	// Wait for the remote page when full SQL is not already available locally.
+	select {
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	case <-s.ctx.Done():
+		return "", false, s.ctx.Err()
+	case <-s.jobs.remoteDone:
+	}
+	if text := s.jobs.remoteSQL[ref]; text != "" {
+		return text, true, nil
+	}
+	return "", false, nil
 }
 
 // A result can match only History metadata such as the user. Its SQL may be
@@ -124,12 +188,12 @@ func (s *Session) loadedJobText(ref bq.JobRef) string {
 	if ref.JobID == "" {
 		return ""
 	}
-	if text := s.loadedSQL[ref]; text != "" {
+	if text := s.jobs.loadedSQL[ref]; text != "" {
 		return text
 	}
 	select {
-	case <-s.remoteDone:
-		return s.remoteSQL[ref]
+	case <-s.jobs.remoteDone:
+		return s.jobs.remoteSQL[ref]
 	default:
 		return ""
 	}
@@ -137,6 +201,11 @@ func (s *Session) loadedJobText(ref bq.JobRef) string {
 
 // Preview reads a bounded excerpt around a match.
 func (s *Session) Preview(ctx context.Context, h Hit) (string, error) {
+	if !s.beginRead(ctx) {
+		return "", s.readErr(ctx)
+	}
+	defer s.endRead()
+
 	if h.Key.Source == Catalog {
 		if h.Key.Kind == catalog.SearchKindTable || h.Key.Kind == catalog.SearchKindShardGroup {
 			return s.tablePreview(ctx, h)
@@ -156,21 +225,17 @@ func (s *Session) Preview(ctx context.Context, h Hit) (string, error) {
 }
 
 func (s *Session) snapshotPreview(ctx context.Context, h Hit) (string, error) {
-	if err := s.validateSnapshot(ctx, h); err != nil {
-		return "", err
-	}
-	size := previewBytes
-	if h.Field == MetadataField {
-		size = 0
-	}
-	body, err := s.reader.SnapshotPreview(ctx, h.FileID, h.Key.ID, h.previewOffset, size, s.opts.Workspace.SnapshotKeepCount())
-	if err != nil {
+	if err := s.validateSnapshot(h); err != nil {
 		return "", err
 	}
 	if h.Field == MetadataField {
 		return h.Excerpt, nil
 	}
-	return previewLines(ctx, body, h)
+	body, err := s.reader.SnapshotText(ctx, h.FileID, h.Key.ID, s.opts.Workspace.SnapshotKeepCount())
+	if err != nil {
+		return "", err
+	}
+	return previewMemory(ctx, body, h)
 }
 
 func (s *Session) jobPreview(ctx context.Context, h Hit) (string, error) {
@@ -184,48 +249,37 @@ func (s *Session) jobPreview(ctx context.Context, h Hit) (string, error) {
 	if err != nil || id == 0 {
 		return "", err
 	}
-	body, err := s.reader.RunPreview(ctx, id, h.previewOffset, previewBytes)
+	body, err := s.reader.RunText(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errors.New("this run is no longer in History")
 	}
 	if err != nil {
 		return "", err
 	}
-	return previewLines(ctx, body, h)
+	return previewMemory(ctx, body, h)
 }
 
 func (s *Session) queryPreview(ctx context.Context, h Hit) (string, error) {
-	tab, id := s.opts.Workspace.PickerTab()
-	if h.Path == tab.File {
-		if h.FileID != id {
-			return "", store.ErrPickerQueryChanged
+	if s.opts.Workspace != nil {
+		tab, _ := s.opts.Workspace.PickerTab()
+		if h.Path == tab.File {
+			if h.Field == MetadataField {
+				return h.Excerpt, nil
+			}
+			return previewMemory(ctx, tab.SQL, h)
 		}
-		if h.Field == MetadataField {
-			return h.Excerpt, nil
-		}
-		return previewMemory(ctx, tab.SQL, h)
-	}
-	if h.FileID == "" && h.queryVersion == nil {
-		return "", store.ErrPickerQueryChanged
 	}
 	if h.Field == MetadataField {
-		info, err := os.Stat(h.Path)
-		if err != nil {
-			return "", err
-		}
-		if !store.SamePickerVersion(h.queryVersion, info) {
-			return "", store.ErrPickerQueryChanged
-		}
 		return h.Excerpt, nil
 	}
-	body, err := store.PickerQueryPreview(ctx, h.Path, h.queryVersion, h.FileID, h.headerBytes, h.previewOffset, previewBytes, h.Field == SQLField)
+	_, body, err := store.ReadQuery(h.Path)
 	if err != nil {
 		return "", err
 	}
-	return previewLines(ctx, body, h)
+	return previewMemory(ctx, body, h)
 }
 
-func (s *Session) validateSnapshot(ctx context.Context, h Hit) error {
+func (s *Session) validateSnapshot(h Hit) error {
 	if s.reader == nil {
 		return store.ErrSnapshotGone
 	}
@@ -233,11 +287,11 @@ func (s *Session) validateSnapshot(ctx context.Context, h Hit) error {
 	if h.Path == tab.File && h.FileID == id {
 		return nil
 	}
-	doc, _, err := store.ReadPickerDocument(ctx, h.Path, store.MaxQueryBytes, true)
+	meta, _, _, err := store.ReadPickerQuery(h.Path, store.MaxQueryBytes, true)
 	if err != nil {
 		return err
 	}
-	if doc.Query.ID != h.FileID {
+	if meta.ID != h.FileID {
 		return store.ErrSnapshotGone
 	}
 	return nil
@@ -268,12 +322,38 @@ func previewMemory(ctx context.Context, body string, h Hit) (string, error) {
 	if h.previewOffset > len(body) {
 		return h.Excerpt, nil
 	}
-	end := min(len(body), h.previewOffset+previewBytes)
-	return previewLines(ctx, body[h.previewOffset:end], h)
+	start := h.previewOffset
+	for start < len(body) && !utf8.RuneStart(body[start]) {
+		start++
+	}
+	end := min(len(body), start+previewBytes)
+	if end < len(body) {
+		for end > start && !utf8.RuneStart(body[end]) {
+			end--
+		}
+	}
+	return previewLines(ctx, body[start:end], h)
+}
+
+func trimTrailingIncompleteRune(s string) string {
+	n := len(s)
+	limit := max(0, n-(utf8.UTFMax-1))
+	for i := n - 1; i >= limit; i-- {
+		if utf8.RuneStart(s[i]) {
+			if !utf8.FullRuneInString(s[i:]) {
+				return s[:i]
+			}
+			break
+		}
+	}
+	return s
 }
 
 func previewLines(ctx context.Context, body string, h Hit) (string, error) {
-	body = strings.ToValidUTF8(body, "�")
+	if len(body) >= previewBytes {
+		body = trimTrailingIncompleteRune(body)
+	}
+	body = strings.ToValidUTF8(body, "\ufffd")
 	lineNumber := h.Line
 	start := 1
 	if lineNumber > 5 {

@@ -84,7 +84,7 @@ func ListQueriesBounded(dir string) (out []SavedQuery, truncated bool, err error
 			return nil //nolint:nilerr // unreadable files are skipped, not fatal for the list
 		}
 
-		q, _, perr := parseQuery(path, head)
+		q, _, perr := parseQueryBytes(path, head, false)
 		if perr != nil {
 			return nil //nolint:nilerr // a bad header skips the file, as before
 		}
@@ -134,7 +134,7 @@ func QueryID(path string) (string, error) {
 		return "", fmt.Errorf("store: query id: %w", err)
 	}
 
-	q, _, err := parseQuery(path, head)
+	q, _, err := parseQueryBytes(path, head, false)
 	if err != nil {
 		return "", err
 	}
@@ -144,25 +144,46 @@ func QueryID(path string) (string, error) {
 
 // parseQuery splits a query file's header from its SQL body.
 func parseQuery(path string, b []byte) (SavedQuery, string, error) {
-	q := SavedQuery{Path: path}
-	body := string(b)
+	return parseQueryBytes(path, b, true)
+}
 
-	if rest, ok := strings.CutPrefix(body, headerOpen); ok {
-		if meta, sqlText, ok := strings.Cut(rest, headerClose); ok {
-			if _, err := toml.Decode(meta, &q); err != nil {
-				return SavedQuery{}, "", fmt.Errorf("store: %s header: %w", filepath.Base(path), err)
+func parseQueryBytes(path string, b []byte, needBody bool) (SavedQuery, string, error) {
+	var q SavedQuery
+	bodyBytes := b
+
+	if rest, ok := bytes.CutPrefix(b, []byte(headerOpen)); ok {
+		if meta, sqlBytes, ok := bytes.Cut(rest, []byte(headerClose)); ok {
+			decoded, err := decodeQueryHeader(path, meta)
+			if err != nil {
+				return SavedQuery{}, "", err
 			}
 
-			body = strings.TrimPrefix(sqlText, "\n")
+			q = decoded
+			bodyBytes = bytes.TrimPrefix(sqlBytes, []byte("\n"))
 		}
 	}
 
 	q.Path = path
 	if q.Title == "" {
-		q.Title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		base := filepath.Base(path)
+		q.Title = strings.TrimSuffix(base, filepath.Ext(base))
+	}
+
+	var body string
+	if needBody && len(bodyBytes) > 0 {
+		body = string(bodyBytes)
 	}
 
 	return q, body, nil
+}
+
+func decodeQueryHeader(path string, meta []byte) (SavedQuery, error) {
+	var q SavedQuery
+	if _, err := toml.Decode(string(meta), &q); err != nil {
+		return SavedQuery{}, fmt.Errorf("store: %s header: %w", filepath.Base(path), err)
+	}
+
+	return q, nil
 }
 
 // WriteQuery writes a saved query atomically with a stable header (keys in

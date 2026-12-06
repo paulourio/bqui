@@ -156,16 +156,33 @@ func (s *Shell) revealStep(target app.ObjectInfo) (done bool, errText string) {
 	project, dataset, name := target.Project, target.Dataset, target.Name
 	m, out := s.Explorer.Model, s.Explorer.Outline
 
-	// Expand each ancestor before selecting the target itself.
+	levels := make([][2]string, 0, 2)
 	if dataset != "" {
-		if ready, msg := s.expandRevealParent(project, ""); !ready {
-			return false, msg
-		}
+		levels = append(levels, [2]string{"", ""})
 	}
+
 	if name != "" {
-		if ready, msg := s.expandRevealParent(project, dataset); !ready {
-			return false, msg
+		levels = append(levels, [2]string{dataset, ""})
+	}
+
+	for _, level := range levels {
+		id, ok := m.Find(project, level[0], level[1])
+		if !ok {
+			if loadedParent(m, project, level[0]) {
+				return false, "“" + project + "." + dataset + "” was not found."
+			}
+
+			return false, ""
 		}
+
+		if !m.Loaded(id) {
+			m.Expand(id)
+			out.Expand(id, false)
+
+			return false, ""
+		}
+
+		out.Expand(id, false)
 	}
 
 	id, ok := m.FindObject(target)
@@ -174,9 +191,11 @@ func (s *Shell) revealStep(target app.ObjectInfo) (done bool, errText string) {
 		if name == "" {
 			parent = ""
 		}
-		if parentID, found := m.Find(project, parent, ""); found && m.Loaded(parentID) {
+
+		if ds, found := m.Find(project, parent, ""); found && m.Loaded(ds) {
 			return false, "“" + target.FullID() + "” was not found."
 		}
+
 		return false, ""
 	}
 
@@ -196,24 +215,16 @@ func (s *Shell) revealStep(target app.ObjectInfo) (done bool, errText string) {
 	return true, ""
 }
 
-// expandRevealParent starts the ordinary listing and reports when it is ready.
-func (s *Shell) expandRevealParent(project, dataset string) (bool, string) {
-	m := s.Explorer.Model
-	id, ok := m.Find(project, dataset, "")
-	if !ok {
-		if dataset != "" {
-			if parent, found := m.Find(project, "", ""); found && m.Loaded(parent) {
-				return false, "“" + project + "." + dataset + "” was not found."
-			}
-		}
-		return false, ""
+// loadedParent reports whether the parent of (project, dataset) finished
+// loading, so a missing node really is missing.
+func loadedParent(m *app.Explorer, project, dataset string) bool {
+	if dataset == "" {
+		return false
 	}
-	ready := m.Loaded(id)
-	if !ready {
-		m.Expand(id)
-	}
-	s.Explorer.Outline.Expand(id, false)
-	return ready, ""
+
+	id, ok := m.Find(project, "", "")
+
+	return ok && m.Loaded(id)
 }
 
 // recordDatasetUse tells the catalog index the user looked at an object

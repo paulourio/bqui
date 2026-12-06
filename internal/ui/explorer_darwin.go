@@ -211,6 +211,13 @@ func (p *ExplorerPane) restoreExpansion(sel uint64) {
 	p.s.main(func() { p.quiet = false })
 }
 
+// revealQuiet opens sel's parents and selects sel without firing onSelect.
+func (p *ExplorerPane) revealQuiet(sel uint64) {
+	p.quiet = true
+	p.reveal(sel)
+	p.s.main(func() { p.quiet = false })
+}
+
 // reveal opens sel's parents, then selects sel and scrolls to it without
 // running onSelect again: the inspector already shows it, and onSelect
 // would expand a project or dataset as if clicked.

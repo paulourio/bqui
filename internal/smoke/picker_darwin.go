@@ -4,7 +4,6 @@ package smoke
 
 import (
 	"bytes"
-	"encoding/json"
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
@@ -113,21 +112,10 @@ func pickerOpenQuery(s *ui.Shell) bool {
 		return false
 	}
 	defer onMain(func() { s.OpenLibraryQuery(q.Path) })
-	return waitForCursor(s, 2, 4)
-}
-
-func waitForCursor(s *ui.Shell, line, column int) bool {
-	var found bool
-	waitFor(loadTimeout, func() bool {
-		raw, err := s.Editor.ProbeKeys(keyProbeTimeout)
-		var state struct {
-			Line   int `json:"line"`
-			Column int `json:"column"`
-		}
-		found = err == nil && json.Unmarshal(raw, &state) == nil && state.Line == line && state.Column == column
-		return found
+	return waitMain(loadTimeout, func() bool {
+		tab := s.Workspace.Tab()
+		return tab.CursorLine == 1 && tab.CursorCol == 3
 	})
-	return found
 }
 
 func pickerRowTitle(table objc.ID) string {

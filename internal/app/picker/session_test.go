@@ -3,14 +3,18 @@ package picker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -80,7 +84,7 @@ func TestSearchAcrossSources(t *testing.T) {
 		t.Fatalf("hits: %+v", got)
 	}
 	for _, h := range got.Hits {
-		if h.Key.Source == Queries && (h.Path != q.Path || h.Key.FileID != id || h.Line != 2 || h.Column != 6 || h.Start != 7) {
+		if h.Key.Source == Queries && (h.Path != q.Path || h.Key.FileID != "" || h.FileID != id || h.Line != 2 || h.Column != 6 || h.Start != 7) {
 			t.Fatalf("editor hit: %+v", h)
 		}
 		if h.Key.Source == Snapshots {
@@ -96,7 +100,6 @@ func TestSearchAcrossSources(t *testing.T) {
 			if _, e = session.Text(t.Context(), h); !errors.Is(e, store.ErrSnapshotGone) {
 				t.Fatalf("evicted snapshot returned %v", e)
 			}
-
 		}
 	}
 	gone := search(Request{Mode: SQL, Sources: Snapshots, Prompt: "needleXvalue"})
@@ -116,8 +119,8 @@ func TestSearchAcrossSources(t *testing.T) {
 	}
 }
 
-func TestHeapAndIncrementalNegativeControl(t *testing.T) {
-	r := ranked{index: map[Key]int{}}
+func TestHeapAndJobTieBreak(t *testing.T) {
+	r := newRanked(resultLimit)
 	for i := range resultLimit + 9 {
 		h := Hit{Key: Key{Source: Queries, Name: strconv.Itoa(i)}, Score: i}
 		r.offer(h)
@@ -127,34 +130,76 @@ func TestHeapAndIncrementalNegativeControl(t *testing.T) {
 	if len(hits) != resultLimit || hits[0].Score != 999 || hits[len(hits)-1].Score != 9 {
 		t.Fatal(hits)
 	}
-	var memo rejected
-	q := Request{Mode: Names, Prompt: "od"}
-	memo.begin(q, 20000)
-	memo.reject(19999)
-	q.Prompt = "odr"
-	memo.begin(q, 20000)
-	if !memo.skip(19999) || len(memo.bits) != 313 {
-		t.Fatal("lost prefix rejections")
-	}
-	q.Prompt = "o"
-	memo.begin(q, 20000)
-	if memo.skip(19999) {
-		t.Fatal("backspace kept stale rejection")
+
+	// Remote full-SQL job hit (RunID==0) replaces local truncated hit (RunID!=0)
+	// on equal score while preserving RunID.
+	jr := newRanked(resultLimit)
+	jk := Key{Source: Jobs, Project: "p", Dataset: "US", Name: "job1"}
+	jr.offer(Hit{Key: jk, Title: "job1", Score: 2000, Field: SQLField, Excerpt: "local", RunID: 7})
+	jr.offer(Hit{Key: jk, Title: "job1", Score: 2000, Field: SQLField, Excerpt: "remote", RunID: 0})
+	jh := jr.sorted()
+	if len(jh) != 1 || jh[0].Excerpt != "remote" || jh[0].RunID != 7 {
+		t.Fatalf("job tie-break: %+v", jh)
 	}
 }
 
-func TestMetadataProjectionBound(t *testing.T) {
-	// The final column crosses the projection budget by one byte.
+func TestMetadataProjectionBoundAndOmittedDescription(t *testing.T) {
 	m := &catalog.TableMeta{Schema: []catalog.ColumnMeta{{Name: "nest", Fields: []catalog.ColumnMeta{{Name: "leaf", Type: "STRING"}}}}}
 	full, ok := projectTable(m, 4096)
 	if !ok || !strings.Contains(full.fields, "nest.leaf") {
 		t.Fatal(full)
+	}
+	if strings.Contains(full.fields, "description") {
+		t.Fatalf("C3: emitted empty description: %q", full.fields)
 	}
 	if _, ok = projectTable(m, len(full.fields)); !ok {
 		t.Fatal("rejected exact size")
 	}
 	if _, ok = projectTable(m, len(full.fields)-1); ok {
 		t.Fatal("accepted oversized projection")
+	}
+
+	withDesc := &catalog.TableMeta{FriendlyName: "Friendly", Description: "Desc"}
+	proj, ok := projectTable(withDesc, 4096)
+	if !ok || !strings.Contains(proj.fields, "description  Friendly Desc\n") {
+		t.Fatalf("expected description line, got %q (ok=%t)", proj.fields, ok)
+	}
+}
+
+func TestCompilePromptLimit(t *testing.T) {
+	if _, err := compile(Request{Prompt: strings.Repeat("a", 1024), Mode: SQL}); err != nil {
+		t.Fatalf("1024-byte prompt rejected: %v", err)
+	}
+	if _, err := compile(Request{Prompt: strings.Repeat("a", 1025), Mode: SQL}); err == nil {
+		t.Fatal("1025-byte prompt accepted")
+	}
+}
+
+func TestWriteFieldsDepthLimit(t *testing.T) {
+	makeNested := func(maxDepth int) []catalog.ColumnMeta {
+		cols := []catalog.ColumnMeta{{Name: "leaf", Type: "STRING"}}
+		for d := maxDepth; d > 0; d-- {
+			cols = []catalog.ColumnMeta{{Name: fmt.Sprintf("l%d", d), Fields: cols}}
+		}
+		return cols
+	}
+	if _, ok := projectTable(&catalog.TableMeta{Schema: makeNested(64)}, 1<<20); !ok {
+		t.Fatal("depth 64 rejected")
+	}
+	if _, ok := projectTable(&catalog.TableMeta{Schema: makeNested(65)}, 1<<20); ok {
+		t.Fatal("depth 65 accepted")
+	}
+}
+
+func TestNameScoreCamelCase(t *testing.T) {
+	m, err := compile(Request{Prompt: "gUN", Mode: Names})
+	if err != nil {
+		t.Fatal(err)
+	}
+	camel := m.nameScore("getUserName")
+	flat := m.nameScore("getusername")
+	if camel <= flat {
+		t.Fatalf("camelCase score %d did not beat flat %d", camel, flat)
 	}
 }
 
@@ -220,7 +265,7 @@ func TestDistantQueryPreview(t *testing.T) {
 	if err := os.WriteFile(p, []byte(header+sql), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	body, used, err := store.PickerQuery(t.Context(), p, store.MaxQueryBytes)
+	_, body, _, err := store.ReadPickerQuery(p, store.MaxQueryBytes, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,15 +277,41 @@ func TestDistantQueryPreview(t *testing.T) {
 	if !ok || h.Line != 2001 {
 		t.Fatal(h)
 	}
-	window, err := store.QueryPreview(p, int(used)-len(body), h.previewOffset, previewBytes, true)
-	if err != nil || len(window) > previewBytes || !strings.Contains(window, "marker") {
-		t.Fatalf("range read missed match, %d bytes, %v", len(window), err)
+	_, fullBody, err := store.ReadQuery(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := previewMemory(t.Context(), fullBody, h)
+	if err != nil || !strings.Contains(window, "marker") {
+		t.Fatalf("preview missed match, %d bytes, %v", len(window), err)
+	}
+}
+
+func TestPreviewUTF8Cut(t *testing.T) {
+	// Place a 4-byte rune straddling byte previewBytes (8192) inside a matching line.
+	prefix := strings.Repeat("a", previewBytes-2) + "🦉" + "tail"
+	got, err := previewMemory(t.Context(), prefix, Hit{Line: 1, previewOffset: 0, previewLine: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(got, utf8.RuneError) {
+		t.Fatalf("C9: previewMemory emitted replacement rune at cut: %q", got[max(0, len(got)-16):])
+	}
+
+	// Also verify previewLines trims a trailing incomplete rune on a previewBytes-sized window.
+	cutBuf := strings.Repeat("b", previewBytes-2) + "🦉"[:2]
+	got2, err := previewLines(t.Context(), cutBuf, Hit{Line: 1, previewLine: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(got2, utf8.RuneError) {
+		t.Fatalf("C9: previewLines emitted replacement rune at cut: %q", got2[max(0, len(got2)-16):])
 	}
 }
 
 func TestLiteralRangesAgreeWithRegex(t *testing.T) {
 	for _, text := range []string{"Kelvin vs kelvin", "ſame SAMe", "Σ σ ς", "İ I ı i", "ababaababac", "é😀é", string([]byte{255, 255, 'x'}), "aaaaaaaax"} {
-		for _, query := range []string{"k", "sam", "Σ", "σ", "s", "i", "ababa", "ababac", "é😀", "�", "aaaax", "missing"} {
+		for _, query := range []string{"k", "sam", "Σ", "σ", "s", "i", "ababa", "ababac", "é😀", "\ufffd", "aaaax", "missing"} {
 			m, err := compile(Request{Prompt: query, Mode: SQL})
 			if err != nil {
 				t.Fatal(err)
@@ -261,7 +332,7 @@ func TestLiteralRangesAgreeWithRegex(t *testing.T) {
 }
 
 // Cancel at a known progress checkpoint so the test exercises a superseded
-// request inside a read or match, independently of scheduler timing.
+// request inside a match, independently of scheduler timing.
 type cancelAtCheckpoint struct {
 	context.Context
 	stop      context.CancelFunc
@@ -277,30 +348,298 @@ func (c *cancelAtCheckpoint) Err() error {
 }
 
 func TestCancelLargeQuery(t *testing.T) {
-	line := strings.Repeat("λ", 3*matchChunk) + "tail"
-	path := filepath.Join(t.TempDir(), "synthetic.sql")
-	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	body := strings.Repeat(strings.Repeat("λ", matchChunk)+"\n", 3) + "tail"
 	newContext := func() *cancelAtCheckpoint {
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
 		return &cancelAtCheckpoint{ctx, cancel, 2}
-	}
-	if _, _, err := store.PickerQuery(newContext(), path, store.MaxQueryBytes); !errors.Is(err, context.Canceled) {
-		t.Fatalf("file read continued after cancellation: %v", err)
 	}
 	for _, regex := range []bool{false, true} {
 		m, err := compile(Request{Mode: SQL, Prompt: "tail", Regex: regex})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := m.contentMatch(newContext(), line, Hit{}); ok {
+		if _, ok := m.contentMatch(newContext(), body, Hit{}); ok {
 			t.Fatalf("superseded request matched the tail, regex=%t", regex)
 		}
-		h, ok := m.contentMatch(t.Context(), line, Hit{})
-		if !ok || h.Start != len(line)-4 || h.End != len(line) {
-			t.Fatalf("full search range %d..%d, regex=%t", h.Start, h.End, regex)
+		h, ok := m.contentMatch(t.Context(), body, Hit{})
+		if !ok || h.Line != 4 || h.Start != 0 || h.End != 4 {
+			t.Fatalf("full search hit %+v, ok=%t, regex=%t", h, ok, regex)
 		}
+	}
+}
+
+func newCatalogSession(t *testing.T, tables []*catalog.TableMeta) (*Session, func(Request) Update) {
+	t.Helper()
+	opts := bqconfig.DefaultLSPOptions()
+	opts.CacheDir = t.TempDir()
+	opts.BigQueryAPIEnabled = false
+	cs, err := catalog.NewStore(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	for _, tbl := range tables {
+		cs.PutTable(tbl)
+	}
+	updates := make(chan Update, 64)
+	s := New(Options{Catalog: cs}, func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+	search := func(r Request) Update {
+		t.Helper()
+		gen := s.Search(r)
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case u := <-updates:
+				if u.Generation == gen && u.Done {
+					return u
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for catalog search")
+			}
+		}
+	}
+	return s, search
+}
+
+func TestCatalogMetadataCasePreviewAndShards(t *testing.T) {
+	startDay := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	tables := make([]*catalog.TableMeta, 0, 110)
+	for i := range 105 {
+		name := "Events_" + startDay.AddDate(0, 0, i).Format("20060102")
+		col := "old_col"
+		if i == 104 {
+			col = "newest_shard_col"
+		}
+		tables = append(tables, &catalog.TableMeta{
+			Ref:    catalog.TableRef{Project: "ProjA", Dataset: "DsOne", Table: name},
+			Type:   catalog.TableTypeTable,
+			Schema: []catalog.ColumnMeta{{Name: col, Type: "STRING"}},
+		})
+	}
+	tables = append(tables,
+		&catalog.TableMeta{
+			Ref:         catalog.TableRef{Project: "ProjA", Dataset: "DsOne", Table: "MyTable"},
+			Type:        catalog.TableTypeTable,
+			Description: "target_desc_marker",
+			Schema:      []catalog.ColumnMeta{{Name: "col_one", Type: "INT64"}},
+		},
+		&catalog.TableMeta{
+			Ref:    catalog.TableRef{Project: "ProjA", Dataset: "DsOne", Table: "bad_20251301"},
+			Type:   catalog.TableTypeTable,
+			Schema: []catalog.ColumnMeta{{Name: "bad_date_col", Type: "STRING"}},
+		},
+		&catalog.TableMeta{
+			Ref:    catalog.TableRef{Project: "ProjA", Dataset: "DsOne", Table: "view_20250101"},
+			Type:   catalog.TableTypeView,
+			Schema: []catalog.ColumnMeta{{Name: "view_col", Type: "STRING"}},
+		},
+	)
+
+	s, search := newCatalogSession(t, tables)
+
+	// C7: backtick-stripped qualified match beats 3000-i fallback.
+	qual := search(Request{Mode: Names, Sources: Catalog, Prompt: "`DsOne.MyTable`"})
+	if len(qual.Hits) == 0 || qual.Hits[0].Object.Name != "MyTable" || qual.Hits[0].Score < 8000 {
+		t.Fatalf("C7 backtick/qualified score failed: %+v", qual.Hits)
+	}
+
+	// C4 + C14: Metadata search populates fieldCache; NameField preview returns
+	// summary while MetadataField preview returns metadata projection (case-insensitive).
+	metaHit := search(Request{Mode: Metadata, Sources: Catalog, Prompt: "target_desc_marker"})
+	if len(metaHit.Hits) != 1 || metaHit.Hits[0].Key.Project != "proja" || metaHit.Hits[0].Key.Dataset != "dsone" || metaHit.Hits[0].Key.Name != "mytable" {
+		t.Fatalf("C4 metadata hit key mismatch: %+v", metaHit.Hits)
+	}
+	metaPrev, err := s.Preview(t.Context(), metaHit.Hits[0])
+	if err != nil || !strings.Contains(metaPrev, "target_desc_marker") {
+		t.Fatalf("C4/C14 metadata preview failed: %q %v", metaPrev, err)
+	}
+	nameHit := search(Request{Mode: Names, Sources: Catalog, Prompt: "MyTable"})
+	if len(nameHit.Hits) == 0 {
+		t.Fatal("missing MyTable name hit")
+	}
+	namePrev, err := s.Preview(t.Context(), nameHit.Hits[0])
+	if err != nil || strings.Contains(namePrev, "target_desc_marker") || !strings.Contains(namePrev, "ProjA.DsOne.MyTable") {
+		t.Fatalf("C14 NameField preview leaked metadata or missed summary: %q %v", namePrev, err)
+	}
+
+	// C7: 105 shards collapse to a single SearchKindShardGroup (keeping newest shard metadata).
+	shardMeta := search(Request{Mode: Metadata, Sources: Catalog, Prompt: "newest_shard_col"})
+	if len(shardMeta.Hits) != 1 || shardMeta.Hits[0].Key.Kind != catalog.SearchKindShardGroup || shardMeta.Hits[0].Object.Name != "Events_" || shardMeta.Hits[0].Object.NewestShard != "Events_20250415" {
+		t.Fatalf("C7 shard collapse metadata hit: %+v", shardMeta.Hits)
+	}
+	oldShardMeta := search(Request{Mode: Metadata, Sources: Catalog, Prompt: "old_col"})
+	if len(oldShardMeta.Hits) != 0 {
+		t.Fatalf("C7 old shard metadata was not collapsed: %+v", oldShardMeta.Hits)
+	}
+	shardPrev, err := s.Preview(t.Context(), shardMeta.Hits[0])
+	if err != nil || !strings.Contains(shardPrev, "newest_shard_col") {
+		t.Fatalf("C7 shard group preview failed: %q %v", shardPrev, err)
+	}
+	allEvents := search(Request{Mode: All, Sources: Catalog, Prompt: "Events"})
+	shardGroups := 0
+	for _, h := range allEvents.Hits {
+		if h.Key.Kind == catalog.SearchKindShardGroup {
+			shardGroups++
+		}
+	}
+	if shardGroups != 1 || len(allEvents.Hits) > 5 {
+		t.Fatalf("C7 shards flooded or failed to deduplicate: %d groups, %d total", shardGroups, len(allEvents.Hits))
+	}
+
+	// Invalid MM/DD and non-table VIEW must not collapse as shard groups.
+	bad := search(Request{Mode: Metadata, Sources: Catalog, Prompt: "bad_date_col"})
+	if len(bad.Hits) != 1 || bad.Hits[0].Key.Kind != catalog.SearchKindTable {
+		t.Fatalf("invalid date collapsed: %+v", bad.Hits)
+	}
+	vw := search(Request{Mode: Metadata, Sources: Catalog, Prompt: "view_col"})
+	if len(vw.Hits) != 1 || vw.Hits[0].Key.Kind != catalog.SearchKindTable {
+		t.Fatalf("view collapsed: %+v", vw.Hits)
+	}
+}
+
+func TestCatalogBudgetAndSkipBehavior(t *testing.T) {
+	// C2: a deep/oversized table is skipped while smaller tables continue.
+	deepCols := []catalog.ColumnMeta{{Name: "leaf", Type: "STRING"}}
+	for d := 65; d > 0; d-- {
+		deepCols = []catalog.ColumnMeta{{Name: fmt.Sprintf("d%d", d), Fields: deepCols}}
+	}
+	_, searchSkip := newCatalogSession(t, []*catalog.TableMeta{
+		{Ref: catalog.TableRef{Project: "p", Dataset: "d", Table: "deep_tbl"}, Schema: deepCols},
+		{Ref: catalog.TableRef{Project: "p", Dataset: "d", Table: "small_tbl"}, Schema: []catalog.ColumnMeta{{Name: "small_marker", Type: "STRING"}}},
+	})
+	skipRes := searchSkip(Request{Mode: Metadata, Sources: Catalog, Prompt: "small_marker"})
+	if len(skipRes.Hits) != 1 || !strings.Contains(skipRes.Note, "(partial)") {
+		t.Fatalf("C2 skip failed: hits=%+v note=%q", skipRes.Hits, skipRes.Note)
+	}
+
+	// C13 / Q6: exact 32 MiB budget complete catalog is NOT partial; one more table makes it partial.
+	makeSizedTable := func(name string, targetTotal int) *catalog.TableMeta {
+		overhead := len("p") + len("d") + len(name) + 256
+		// line emitted by projectTable: "col  STRING  <desc>\n"
+		prefixLen := len("col  STRING  ") + len("\n")
+		descLen := targetTotal - overhead - prefixLen
+		return &catalog.TableMeta{
+			Ref:    catalog.TableRef{Project: "p", Dataset: "d", Table: name},
+			Schema: []catalog.ColumnMeta{{Name: "col", Type: "STRING", Description: strings.Repeat("x", descLen)}},
+		}
+	}
+	half := metadataBudget / 2
+	t1 := makeSizedTable("t1", half)
+	t2 := makeSizedTable("t2", metadataBudget-half)
+	_, searchExact := newCatalogSession(t, []*catalog.TableMeta{t1, t2})
+	exactRes := searchExact(Request{Mode: Metadata, Sources: Catalog, Prompt: "STRING"})
+	if len(exactRes.Hits) != 2 || strings.Contains(exactRes.Note, "(partial)") {
+		t.Fatalf("C13 exact budget marked partial: hits=%d note=%q", len(exactRes.Hits), exactRes.Note)
+	}
+
+	t3 := &catalog.TableMeta{Ref: catalog.TableRef{Project: "p", Dataset: "d", Table: "t3"}, Schema: []catalog.ColumnMeta{{Name: "c", Type: "STRING"}}}
+	_, searchOver := newCatalogSession(t, []*catalog.TableMeta{t1, t2, t3})
+	overRes := searchOver(Request{Mode: Metadata, Sources: Catalog, Prompt: "STRING"})
+	if !strings.Contains(overRes.Note, "(partial)") {
+		t.Fatalf("C13/Q6 over budget not marked partial: note=%q", overRes.Note)
+	}
+}
+
+func TestCloseConcurrentReads(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "race.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	lib, err := store.OpenLibrary(dir, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Flush() })
+	q, _ := w.CurrentQuery()
+	opts := bqconfig.DefaultLSPOptions()
+	opts.CacheDir = t.TempDir()
+	opts.BigQueryAPIEnabled = false
+	cs, err := catalog.NewStore(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	for range 20 {
+		s := New(Options{Workspace: w, Catalog: cs}, func(Update) {})
+		var wg sync.WaitGroup
+		hit := Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Field: SQLField, Line: 1, Column: 1}
+		for range 4 {
+			wg.Go(func() {
+				_, _ = s.Preview(t.Context(), hit)
+				_, _ = s.Text(t.Context(), hit)
+				_, _ = s.ResolveOpen(t.Context(), hit)
+			})
+		}
+		s.Close()
+		wg.Wait()
+		<-s.Done()
+	}
+}
+
+func BenchmarkPickerRequests(b *testing.B) {
+	lib := &store.Library{Root: b.TempDir()}
+	var firstPath string
+	for book := range 8 {
+		dir := filepath.Join(lib.Root, fmt.Sprintf("synthetic-book-%02d", book))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			b.Fatal(err)
+		}
+		for i := range 128 {
+			name, body := fmt.Sprintf("synthetic-query-%03d.sql", i), "/* bqui\ntitle = \"marker in header\"\n*/\nSELECT 1\n"
+			if i == 127 {
+				name, body = "synthetic-target.sql", body+"-- synthetic_marker\n"
+			}
+			p := filepath.Join(dir, name)
+			if firstPath == "" {
+				firstPath = p
+			}
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	db, err := store.Open(filepath.Join(b.TempDir(), "synthetic.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.SaveTab(b.Context(), store.Tab{ID: app.DefaultTabID, File: firstPath}); err != nil {
+		b.Fatal(err)
+	}
+	workspace, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer workspace.Flush()
+	for _, tc := range []struct {
+		name, prompt string
+		mode         Mode
+	}{{"name", "stgt", Names}, {"content", "synthetic_marker", SQL}, {"absent", "synthetic_absent_marker", SQL}} {
+		b.Run(tc.name, func(b *testing.B) {
+			updates := make(chan Update, 64)
+			session := New(Options{Workspace: workspace}, func(u Update) { updates <- u })
+			defer func() { session.Close(); <-session.Done() }()
+			run := func(prompt string) {
+				gen := session.Search(Request{Mode: tc.mode, Sources: Queries, Prompt: prompt})
+				for u := range updates {
+					if u.Generation == gen && u.Done {
+						return
+					}
+				}
+			}
+			run("")
+			for b.Loop() {
+				run(tc.prompt)
+			}
+		})
 	}
 }
