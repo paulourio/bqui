@@ -60,6 +60,8 @@ type scriptJobsResult struct {
 	ParkPicked                 int
 	ParkSame                   bool
 	HistoryRows                int
+	HistoryPicked              int
+	HistoryShows               string // the job Results shows after the pick
 
 	// A held run: the pick stays where the user put it.
 	RunningRows      int
@@ -335,7 +337,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 }
 
 // scriptHistory opens the script's job from History (Show Results): it
-// gets its own tree.
+// gets its own tree and picks its last statement.
 func scriptHistory(s *ui.Shell, job string, r *scriptJobsResult) {
 	onMain(func() {
 		s.SelectTab(ui.TabHistory)
@@ -361,7 +363,12 @@ func scriptHistory(s *ui.Shell, job string, r *scriptJobsResult) {
 	waitMain(loadTimeout, func() bool {
 		return len(s.JobList().Rows()) == 5 && s.Results.Current().Snapshot().Kind == app.RunKindJob
 	})
-	onMain(func() { r.HistoryRows = len(s.JobList().Rows()) })
+
+	// Like a run that just ended, it picks its last statement.
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && strings.HasSuffix(shownJob(s), "_3") })
+	onMain(func() {
+		r.HistoryRows, r.HistoryPicked, r.HistoryShows = len(s.JobList().Rows()), s.JobList().Picked(), shownJob(s)
+	})
 }
 
 // scriptHeld runs the script held after its first step: its first
@@ -820,7 +827,8 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-fold", r.FoldedWidth == 28 && r.UnfoldedWidth == 220 && r.NewWindowFolded,
 		"folded %v pt, unfolded %v pt, a new window folded %v", r.FoldedWidth, r.UnfoldedWidth, r.NewWindowFolded)
 	rep.check("script-park", r.ParkPicked == -1 && r.ParkSame, "back on the query: picked %d, script run %v", r.ParkPicked, r.ParkSame)
-	rep.check("script-history", r.HistoryRows == 5, "Show Results of the script job: %d tree rows", r.HistoryRows)
+	rep.check("script-history", r.HistoryRows == 5 && r.HistoryPicked == 3 && strings.HasSuffix(r.HistoryShows, "_3"),
+		"Show Results of the script job: %d tree rows, picked %d, Results shows %q", r.HistoryRows, r.HistoryPicked, r.HistoryShows)
 	rep.check("script-running", r.RunningRows == 2 && slices.Equal(r.RunningSymbols, []string{"circle.dotted", "circle.dotted"}) &&
 		r.AfterReleaseRows == 5 && r.AfterPicked == 0,
 		"held: %d rows %q; after release %d rows, picked %d (want 0)", r.RunningRows, r.RunningSymbols, r.AfterReleaseRows, r.AfterPicked)

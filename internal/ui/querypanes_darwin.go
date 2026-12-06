@@ -363,7 +363,7 @@ func (s *Shell) restorePanes(key string) {
 		s.pick.drop(p.run)
 		s.dropOtherRun(p.run)
 		s.showHeld(p)
-		s.pick.follow(p.run)
+		s.pick.followOnScript(p.run)
 	} else {
 		s.clearPanes()
 		s.offerPastRun()

@@ -71,11 +71,13 @@ type jobPick struct {
 	// userPicked is set by a pick the user made during this run: the
 	// end of the run then leaves the pick alone.
 	userPicked bool
-	// sawRunning is set when the run was seen before it finished; only
-	// such a run picks its last statement when it ends (a run shown
-	// again, finished, stays on the script).
-	sawRunning, endPicked bool
-	unfolded              bool // the tree was unfolded for this run
+	// stayOnScript is set for a run shown again when its query is
+	// opened again (D10) and in a Results window (D4 A): it keeps the
+	// script picked. Any other script run (run now, opened from History
+	// or Runs, restored at launch) picks its last statement once its
+	// listing is final.
+	stayOnScript, endPicked bool
+	unfolded                bool // the tree was unfolded for this run
 
 	held         *parked  // the script's run while a statement shows
 	child        *app.Run // the shown statement's run
@@ -141,10 +143,6 @@ func (p *jobPick) follow(r *app.Run) {
 		p.parent = p.snap.JobDetails
 	}
 
-	if runGoingState(p.snap.State) {
-		p.sawRunning = true
-	}
-
 	if !app.IsScriptJob(p.parent) {
 		p.show()
 
@@ -169,6 +167,14 @@ func (p *jobPick) follow(r *app.Run) {
 	}
 
 	p.show()
+}
+
+// followOnScript follows r and keeps the script picked when its listing
+// is final: a run shown again because its query was opened again (D10),
+// or a Results window's copy (D4 A).
+func (p *jobPick) followOnScript(r *app.Run) {
+	p.follow(r)
+	p.stayOnScript = true
 }
 
 // final reports that the run's job has finished, so its statement list
@@ -224,15 +230,16 @@ func (p *jobPick) load(final bool) {
 	}()
 }
 
-// loaded shows a listing; the final one of a run seen running picks its
-// last statement unless the user picked a node meanwhile.
+// loaded shows a listing; the final one picks the script's last
+// statement unless the user picked a node meanwhile or the run is shown
+// again for its query (stayOnScript).
 func (p *jobPick) loaded(sc app.Script, final bool) {
 	p.script = sc
 	p.finalLoaded = p.finalLoaded || final
 	p.show()
 	p.reopenChild()
 
-	if final && p.sawRunning && !p.userPicked && !p.endPicked {
+	if final && !p.stayOnScript && !p.userPicked && !p.endPicked {
 		p.endPicked = true
 
 		if i := sc.ResultStatement(); i >= 0 {
@@ -607,6 +614,6 @@ func (p *jobPick) reset() {
 
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
-	p.picked, p.userPicked, p.sawRunning, p.endPicked, p.unfolded = -1, false, false, false, false
+	p.picked, p.userPicked, p.stayOnScript, p.endPicked, p.unfolded = -1, false, false, false, false
 	p.loading, p.again, p.finalLoaded, p.loadedAt = false, false, false, time.Time{}
 }

@@ -168,7 +168,7 @@ func (s *Shell) openResultsWindowFor(r *app.Run, tab int) *ResultsWindow {
 	w.panes.Results.SetJSONColumns(s.Results.jsonCols)
 	w.drawer.rows.SetJSONColumns(s.Inspector.JSONColumns())
 	w.follow(r)
-	w.pick.follow(r)
+	w.pick.followOnScript(r) // a window starts on the script (D4 A)
 
 	w.applyTheme()
 	w.SelectTab(initialTab)
