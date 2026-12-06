@@ -141,6 +141,24 @@ func (s *ScriptStore) Job(ctx context.Context, ref bq.JobRef) (*bigquery.Job, er
 	return j, nil
 }
 
+// Refresh lists parent's statements again, incrementally on prev (the
+// listing shown, of the same parent; RefreshScript): from the store when
+// it kept them; a final, settled listing is kept.
+func (s *ScriptStore) Refresh(ctx context.Context, prev Script, parent bq.JobRef, final bool, total int64) (Script, error) {
+	if sc, ok := s.Cached(parent); ok {
+		return sc, nil
+	}
+
+	sc, err := RefreshScript(ctx, s.be, prev, parent, final, total)
+	if err != nil || !final || !sc.Settled() {
+		return sc, err
+	}
+
+	s.keep(sc)
+
+	return sc, nil
+}
+
 // StageCount is a finished job's stage count when the store read its job
 // before (no request: callable on the main thread).
 func (s *ScriptStore) StageCount(ref bq.JobRef) (StageCount, bool) {

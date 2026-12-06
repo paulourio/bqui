@@ -226,15 +226,7 @@ func LoadScript(ctx context.Context, be JobsBackend, parent bq.JobRef, final boo
 
 	s.Cut = cut
 	slices.Reverse(s.Statements) // jobs.list is newest first
-
-	first := 1
-	if n := int64(len(s.Statements)); cut && total > n {
-		first = int(total-n) + 1
-	}
-
-	for i := range s.Statements {
-		s.Statements[i].Number = first + i
-	}
+	numberStatements(&s)
 
 	return s, nil
 }

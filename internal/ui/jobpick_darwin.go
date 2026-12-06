@@ -150,7 +150,7 @@ func (p *jobPick) follow(r *app.Run) {
 	}
 
 	if !app.IsScriptJob(p.parent) {
-		p.show()
+		p.showSoon() // one rebuild per turn, however many updates came
 
 		return
 	}
@@ -172,7 +172,7 @@ func (p *jobPick) follow(r *app.Run) {
 		p.schedule()
 	}
 
-	p.show()
+	p.showSoon() // one rebuild per turn, however many updates came
 }
 
 // followOnScript follows r and keeps the script picked when its listing
@@ -200,7 +200,7 @@ func (p *jobPick) load(final bool) {
 	}
 
 	p.gen++
-	gen, ref, total := p.gen, *p.snap.Job, int64(0)
+	gen, ref, total, prev := p.gen, *p.snap.Job, int64(0), p.script
 
 	if st := p.parent.Statistics; st != nil {
 		total = st.NumChildJobs
@@ -210,7 +210,7 @@ func (p *jobPick) load(final bool) {
 	p.cancel, p.loading = cancel, true
 
 	go func() {
-		sc, err := p.store.Script(ctx, ref, final, total)
+		sc, err := p.store.Refresh(ctx, prev, ref, final, total) // reads only what is new
 		cancel()
 
 		p.host.main(func() {
