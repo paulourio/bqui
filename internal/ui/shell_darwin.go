@@ -1024,6 +1024,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	shown, _ := s.follow(r)
 	s.Inspector.PreviewPane().Update(r)
 	s.pick.update(r, shown)
+	s.followHeld(r)
 
 	if shown && r == s.focusChild {
 		s.focusChildResults()
@@ -1060,6 +1061,23 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 		}
 
 		s.History.RefreshIfShown()
+	case app.RunRunning, app.RunFetching:
+	}
+}
+
+// followHeld follows a script's run held while one of its statements
+// shows: Run and Stop follow it, and when it ends its results are
+// recorded, so a relaunch shows the script.
+func (s *Shell) followHeld(r *app.Run) {
+	if s.pick.held == nil || s.pick.held.run != r {
+		return
+	}
+
+	s.syncControls()
+
+	switch snap := r.Snapshot(); snap.State {
+	case app.RunDone, app.RunFailed, app.RunCancelled:
+		s.recordResults(snap)
 	case app.RunRunning, app.RunFetching:
 	}
 }

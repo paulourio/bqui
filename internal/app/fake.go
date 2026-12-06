@@ -49,9 +49,11 @@ type FakeBackend struct {
 	// (or the query is cancelled), for tests that check a running state.
 	QueryHold chan struct{}
 	// ProgressHold, when set, keeps every query running after its first
-	// progress step until it is closed (or the query is cancelled): a
-	// script then has its first child jobs listed, one of them RUNNING.
-	ProgressHold chan struct{}
+	// progress step (ProgressHoldStep, when set) until it is closed (or
+	// the query is cancelled): a script then has its first child jobs
+	// listed, one of them RUNNING.
+	ProgressHold     chan struct{}
+	ProgressHoldStep int
 	// DryRunBytes, when set, is every dry run's estimate (default: 100
 	// bytes per row read).
 	DryRunBytes int64

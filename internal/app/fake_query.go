@@ -235,7 +235,7 @@ func (f *FakeBackend) runStages(ctx context.Context, job bq.JobRef, req bq.Query
 			req.OnProgress(progress)
 		}
 
-		if stage == 1 && f.ProgressHold != nil {
+		if stage == max(f.ProgressHoldStep, 1) && f.ProgressHold != nil {
 			select {
 			case <-f.ProgressHold:
 			case <-ctx.Done():
