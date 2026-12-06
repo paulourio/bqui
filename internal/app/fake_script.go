@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,27 +13,57 @@ import (
 )
 
 // Fake scripts: SQL with several statements, split at a semicolon that
-// ends a line, records one child job per statement, as BigQuery runs a
-// script (no nested blocks: FOR or BEGIN bodies split too). A CREATE TEMP
-// TABLE child names its table in the script's dataset (_script<job>), a
-// SELECT child its anonymous result table there; ListJobs lists them only
-// for their parent's ParentJobID. The parent's own result is unchanged.
+// ends a line, runs as BigQuery runs a script (no nested blocks: FOR or
+// BEGIN bodies split too). The parent job reports statement type SCRIPT
+// and no query plan; each statement is a child job, listed by ListJobs
+// only for its parent's ParentJobID, recorded as the script progresses
+// (the one in progress RUNNING) with its position in the script. A CREATE
+// TEMP TABLE child names its table in the script's dataset
+// (_script<job>), a SELECT child its anonymous result table there, whose
+// rows ResultPage serves. SELECT-like and CTAS children have a small plan
+// of their own (fakeChildPlan). A statement the fake fails (fakeQueryError)
+// fails its child and stops the script there.
 
 // fakeMaxScriptStatements caps the child jobs of one fake script.
 const fakeMaxScriptStatements = 200
 
+// fakeChildStep is how far apart a fake script's children start.
+const fakeChildStep = 150 * time.Millisecond
+
 var fakeStatementEnd = regexp.MustCompile(`;[ \t]*(\r?\n|$)`)
+
+// fakeStmt is one statement of a fake script, with where it starts and
+// ends in the script (GoogleSQL positions).
+type fakeStmt struct {
+	sql      string
+	pos, end SQLPos
+}
 
 // fakeScriptStatements splits sql into statements; one statement is not
 // a script (nil).
-func fakeScriptStatements(sql string) []string {
-	var out []string
+func fakeScriptStatements(sql string) []fakeStmt {
+	var out []fakeStmt
 
-	for _, s := range fakeStatementEnd.Split(sql, fakeMaxScriptStatements+1) {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
+	add := func(from, to int) {
+		seg := sql[from:to]
+		trimmed := strings.TrimSpace(seg)
+
+		if trimmed == "" {
+			return
 		}
+
+		start := from + strings.Index(seg, trimmed)
+		out = append(out, fakeStmt{sql: trimmed, pos: googleSQLPos(sql, start), end: googleSQLPos(sql, start+len(trimmed))})
 	}
+
+	prev := 0
+
+	for _, loc := range fakeStatementEnd.FindAllStringIndex(sql, fakeMaxScriptStatements+1) {
+		add(prev, loc[0])
+		prev = loc[1]
+	}
+
+	add(prev, len(sql))
 
 	if len(out) < 2 {
 		return nil
@@ -41,52 +72,144 @@ func fakeScriptStatements(sql string) []string {
 	return out[:min(len(out), fakeMaxScriptStatements)]
 }
 
-// fakeChildJobs are the child jobs of a fake script run as parent.
-func fakeChildJobs(parent bq.JobRef, stmts []string, started time.Time) []*bigquery.Job {
+// fakeScriptFailure is the first statement of stmts the fake fails, and
+// its error; len(stmts) and nil when none does.
+func fakeScriptFailure(stmts []fakeStmt) (int, error) {
+	for i, st := range stmts {
+		if err := fakeQueryError(st.sql); err != nil {
+			return i, err
+		}
+	}
+
+	return len(stmts), nil
+}
+
+// fakeScriptJob is a fake script's parent job: SCRIPT, with children
+// child jobs so far and no plan of its own.
+func fakeScriptJob(ref bq.JobRef, done bool, children int) *bigquery.Job {
+	state := "RUNNING"
+	if done {
+		state = "DONE"
+	}
+
+	return &bigquery.Job{
+		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
+		Status:       &bigquery.JobStatus{State: state},
+		Statistics: &bigquery.JobStatistics{
+			NumChildJobs: int64(children),
+			Query:        &bigquery.JobStatistics2{StatementType: "SCRIPT"},
+		},
+	}
+}
+
+// fakeChildID is the job ID of statement i of a fake script.
+func fakeChildID(parent bq.JobRef, i int) string {
+	return fmt.Sprintf("script_job_%s_%d", parent.JobID, i)
+}
+
+// fakeChildJob is statement i of a fake script run as parent, in state
+// (RUNNING, DONE), failed with e when e is not nil.
+func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state string, e *bigquery.ErrorProto) *bigquery.Job {
 	ds := "_script" + parent.JobID
-	out := make([]*bigquery.Job, 0, len(stmts))
+	sql := st.sql
+	at := started.Add(time.Duration(i) * fakeChildStep)
+	q := &bigquery.JobStatistics2{StatementType: "OTHER"}
+	conf := &bigquery.JobConfigurationQuery{Query: sql, Priority: "INTERACTIVE"}
+	planned := false
 
-	for i, sql := range stmts {
-		at := started.Add(time.Duration(i) * time.Millisecond).UnixMilli()
-		q := &bigquery.JobStatistics2{StatementType: "OTHER"}
-		conf := &bigquery.JobConfigurationQuery{Query: sql, Priority: "INTERACTIVE"}
+	switch upper := strings.ToUpper(sql); {
+	case fakeCreateTable.MatchString(sql):
+		m := fakeCreateTable.FindStringSubmatch(sql)
+		q.StatementType, q.DdlOperationPerformed = "CREATE_TABLE", "CREATE"
 
-		switch upper := strings.ToUpper(sql); {
-		case fakeCreateTable.MatchString(sql):
-			m := fakeCreateTable.FindStringSubmatch(sql)
-			q.StatementType, q.DdlOperationPerformed = "CREATE_TABLE", "CREATE"
-
-			if fakeAsQuery.MatchString(sql[len(m[0]):]) {
-				q.StatementType = "CREATE_TABLE_AS_SELECT"
-			}
-
-			if m[1] != "" {
-				q.DdlOperationPerformed = "REPLACE"
-			}
-
-			q.DdlTargetTable = fakeDDLTarget(ds, m[3])
-		case fakeDropTable.MatchString(sql):
-			m := fakeDropTable.FindStringSubmatch(sql)
-			q.StatementType, q.DdlOperationPerformed = "DROP_TABLE", "DROP"
-			q.DdlTargetTable = fakeDDLTarget(ds, m[2])
-		case strings.HasPrefix(upper, "SELECT"), strings.HasPrefix(upper, "WITH"), strings.HasPrefix(upper, "FROM"):
-			q.StatementType = "SELECT"
-			conf.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: fmt.Sprintf("anon%d", i)}
+		if fakeAsQuery.MatchString(sql[len(m[0]):]) {
+			q.StatementType, planned = "CREATE_TABLE_AS_SELECT", true
 		}
 
-		out = append(out, &bigquery.Job{
-			JobReference:  &bigquery.JobReference{ProjectId: parent.Project, JobId: fmt.Sprintf("script_job_%s_%d", parent.JobID, i), Location: parent.Location},
-			UserEmail:     fakeUser,
-			Configuration: &bigquery.JobConfiguration{JobType: "QUERY", Query: conf},
-			Status:        &bigquery.JobStatus{State: "DONE"},
-			Statistics: &bigquery.JobStatistics{
-				CreationTime: at, StartTime: at, EndTime: at, ParentJobId: parent.JobID, Query: q,
-				ScriptStatistics: &bigquery.ScriptStatistics{
-					EvaluationKind: "STATEMENT",
-					StackFrames:    []*bigquery.ScriptStackFrame{{StartLine: 1, StartColumn: 1, Text: sql}},
-				},
+		if m[1] != "" {
+			q.DdlOperationPerformed = "REPLACE"
+		}
+
+		q.DdlTargetTable = fakeDDLTarget(ds, m[3])
+	case fakeDropTable.MatchString(sql):
+		m := fakeDropTable.FindStringSubmatch(sql)
+		q.StatementType, q.DdlOperationPerformed = "DROP_TABLE", "DROP"
+		q.DdlTargetTable = fakeDDLTarget(ds, m[2])
+	case strings.HasPrefix(upper, "SELECT"), strings.HasPrefix(upper, "WITH"), strings.HasPrefix(upper, "FROM"):
+		q.StatementType, planned = "SELECT", true
+		conf.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: fmt.Sprintf("anon%d", i)}
+	}
+
+	stats := &bigquery.JobStatistics{
+		CreationTime: at.UnixMilli(), StartTime: at.UnixMilli(), ParentJobId: parent.JobID, Query: q,
+		ScriptStatistics: &bigquery.ScriptStatistics{
+			EvaluationKind: "STATEMENT",
+			StackFrames: []*bigquery.ScriptStackFrame{{
+				StartLine: int64(st.pos.Line), StartColumn: int64(st.pos.Column),
+				EndLine: int64(st.end.Line), EndColumn: int64(st.end.Column), Text: sql,
+			}},
+		},
+	}
+
+	if state == "DONE" {
+		stats.EndTime = at.Add(fakeChildStep - 30*time.Millisecond).UnixMilli()
+
+		if planned && e == nil {
+			q.QueryPlan = fakeChildPlan(i, at)
+			q.TotalBytesProcessed = int64(i+1) << 20
+			q.TotalBytesBilled = 10 << 20
+			stats.TotalSlotMs = int64(100 * (i + 1))
+		}
+	}
+
+	return &bigquery.Job{
+		JobReference:  &bigquery.JobReference{ProjectId: parent.Project, JobId: fakeChildID(parent, i), Location: parent.Location},
+		UserEmail:     fakeUser,
+		Configuration: &bigquery.JobConfiguration{JobType: "QUERY", Query: conf},
+		Status:        &bigquery.JobStatus{State: state, ErrorResult: e},
+		Statistics:    stats,
+	}
+}
+
+// fakeChildPlan is the plan of a fake script's statement i: min(2+i, 8)
+// COMPLETE stages ending 100 ms apart, an input stage that reads
+// bqui-demo.analytics.events, aggregates and computes a variable, and an
+// output stage last.
+func fakeChildPlan(i int, started time.Time) []*bigquery.ExplainQueryStage {
+	n := min(2+i, 8)
+	out := make([]*bigquery.ExplainQueryStage, 0, n)
+	t0 := started.UnixMilli()
+
+	for k := range n {
+		st := &bigquery.ExplainQueryStage{
+			Id: int64(k), Name: fmt.Sprintf("S%02X: Compute", k), Status: "COMPLETE",
+			StartMs: t0 + int64(k)*100, EndMs: t0 + int64(k+1)*100,
+			RecordsRead: int64(1000 * (n - k)), RecordsWritten: int64(1000 * (n - k - 1)),
+			SlotMs: int64(10 * (k + 1)), ParallelInputs: 1, CompletedParallelInputs: 1,
+			Steps: []*bigquery.ExplainQueryStep{
+				{Kind: "READ", Substeps: []string{fmt.Sprintf("$%d", 10+k), fmt.Sprintf("FROM __stage%02X_output", k-1)}},
+				{Kind: "WRITE", Substeps: []string{fmt.Sprintf("$%d", 20+k), fmt.Sprintf("TO __stage%02X_output", k)}},
 			},
-		})
+		}
+
+		if k > 0 {
+			st.InputStages = []int64{int64(k - 1)}
+		}
+
+		switch k {
+		case 0:
+			st.Name = "S00: Input"
+			st.Steps = []*bigquery.ExplainQueryStep{
+				{Kind: "READ", Substeps: []string{"$1:user_id, $2:day", "FROM bqui-demo.analytics.events"}},
+				{Kind: "AGGREGATE", Substeps: []string{"GROUP BY $30 := $1", "$20 := COUNT($2)"}},
+				{Kind: "COMPUTE", Substeps: []string{"$3 := CAST($2 AS STRING)"}},
+				{Kind: "WRITE", Substeps: []string{"$30, $20, $3", "TO __stage00_output"}},
+			}
+		case n - 1:
+			st.Name = fmt.Sprintf("S%02X: Output", k)
+		}
+
+		out = append(out, st)
 	}
 
 	return out
@@ -118,4 +241,105 @@ func childOf(j *bigquery.Job, filter bq.JobFilter) bool {
 	}
 
 	return parent == filter.ParentJobID
+}
+
+// fakeScriptRun is a fake script while it runs: its statements, the one
+// it fails at (len(stmts): none) and how many children it has recorded.
+type fakeScriptRun struct {
+	parent   bq.JobRef
+	stmts    []fakeStmt
+	started  time.Time
+	failAt   int
+	failErr  error
+	recorded int
+}
+
+// progress records the children a script has started at progress step
+// step (1-based) of fakeStages: the finished ones DONE and the one in
+// progress RUNNING (none past the failing statement). It returns how many
+// children are listed now.
+func (f *FakeBackend) progress(sr *fakeScriptRun, step int) int {
+	done := min(len(sr.stmts)*(step-1)/fakeStages, sr.failAt)
+
+	for i := sr.recorded; i < done; i++ {
+		f.putChild(sr, i, "DONE", nil)
+	}
+
+	sr.recorded = max(sr.recorded, done)
+
+	if done < len(sr.stmts) && done < sr.failAt {
+		f.putChild(sr, done, "RUNNING", nil)
+
+		return done + 1
+	}
+
+	return done
+}
+
+// finishScript records the rest of a script's children once it ends:
+// all of them DONE after a success, up to the failing one (failed) after
+// a statement error, and the one in progress cancelled after a Stop.
+func (f *FakeBackend) finishScript(sr *fakeScriptRun, cancelled bool) int {
+	if cancelled {
+		if sr.recorded < len(sr.stmts) && f.hasJob(fakeChildID(sr.parent, sr.recorded)) {
+			f.putChild(sr, sr.recorded, "DONE", &bigquery.ErrorProto{Reason: "stopped", Message: "Job execution was cancelled: User requested cancellation"})
+
+			return sr.recorded + 1
+		}
+
+		return sr.recorded
+	}
+
+	for i := sr.recorded; i < sr.failAt; i++ {
+		f.putChild(sr, i, "DONE", nil)
+	}
+
+	if sr.failAt < len(sr.stmts) {
+		f.putChild(sr, sr.failAt, "DONE", fakeErrorProto(sr.failErr))
+
+		return sr.failAt + 1
+	}
+
+	return len(sr.stmts)
+}
+
+// putChild records child i of a script, replacing an earlier record of it
+// (a record is never changed in place: readers may hold it).
+func (f *FakeBackend) putChild(sr *fakeScriptRun, i int, state string, e *bigquery.ErrorProto) {
+	j := fakeChildJob(sr.parent, i, sr.stmts[i], sr.started, state, e)
+
+	if state == "DONE" && e == nil && j.Configuration.Query.DestinationTable != nil {
+		n := fakeDefaultRows
+		if m := fakeLimit.FindStringSubmatch(sr.stmts[i].sql); m != nil {
+			n, _ = strconv.Atoi(m[1])
+		}
+
+		f.setTotal(j.JobReference.JobId, fakeTotal{rows: min(n, fakeMaxRows), refunds: fakeRefunds.MatchString(sr.stmts[i].sql)})
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for k, old := range f.jobs {
+		if old.JobReference.JobId == j.JobReference.JobId {
+			f.jobs[k] = j
+
+			return
+		}
+	}
+
+	f.jobs = append(f.jobs, j)
+}
+
+func (f *FakeBackend) hasJob(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, j := range f.jobs {
+		if j.JobReference.JobId == id {
+			return true
+		}
+	}
+
+	return false
 }

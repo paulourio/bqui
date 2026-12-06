@@ -123,14 +123,19 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	f.mu.Unlock()
 
 	started := time.Now()
+	sql := strings.TrimSpace(req.SQL)
 
-	defer func() { f.record(job, req, started, res, err) }()
+	var script *fakeScriptRun
+	if stmts := fakeScriptStatements(sql); stmts != nil {
+		script = &fakeScriptRun{parent: job, stmts: stmts, started: started}
+		script.failAt, script.failErr = fakeScriptFailure(stmts)
+	}
+
+	defer func() { f.record(job, req, started, res, err, script) }()
 
 	if req.OnJob != nil {
 		req.OnJob(job)
 	}
-
-	sql := strings.TrimSpace(req.SQL)
 
 	if f.QueryHold != nil {
 		select {
@@ -140,17 +145,8 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		}
 	}
 
-	// Simulate execution with per-stage progress; honor cancellation.
-	for stage := 1; stage <= fakeStages; stage++ {
-		select {
-		case <-time.After(fakeRunTime / fakeStages):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-
-		if req.OnProgress != nil {
-			req.OnProgress(fakeJob(job, stage))
-		}
+	if err := f.runStages(ctx, job, req, script); err != nil {
+		return nil, err
 	}
 
 	if err := fakeQueryError(req.SQL); err != nil {
@@ -173,6 +169,7 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 
 	if st, ok := f.statement(sql); ok {
 		st.apply(res)
+		scriptResult(res, script)
 
 		return res, nil
 	}
@@ -186,7 +183,49 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		res.Statement = m[1]
 	}
 
+	scriptResult(res, script)
+
 	return res, nil
+}
+
+// scriptResult gives a script's answer its parent job: SCRIPT, with
+// all its statements as child jobs and no plan of its own.
+func scriptResult(res *bq.QueryResult, script *fakeScriptRun) {
+	if script != nil {
+		res.JobDetails = fakeScriptJob(*res.Job, true, len(script.stmts))
+	}
+}
+
+// runStages simulates execution with per-stage progress (a script's
+// children recorded as they start), held after the first step while
+// ProgressHold is set; it honors cancellation.
+func (f *FakeBackend) runStages(ctx context.Context, job bq.JobRef, req bq.QueryRequest, script *fakeScriptRun) error {
+	for stage := 1; stage <= fakeStages; stage++ {
+		select {
+		case <-time.After(fakeRunTime / fakeStages):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+
+		progress := fakeJob(job, stage)
+		if script != nil {
+			progress = fakeScriptJob(job, false, f.progress(script, stage))
+		}
+
+		if req.OnProgress != nil {
+			req.OnProgress(progress)
+		}
+
+		if stage == 1 && f.ProgressHold != nil {
+			select {
+			case <-f.ProgressHold:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	return nil
 }
 
 // selectResult fills res with the fake orders a SELECT returns: the
@@ -568,7 +607,7 @@ const fakeUser = "you@example.com"
 
 // record stores a finished fake job for ListJobs/GetJob, with the
 // request's SQL and labels.
-func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Time, res *bq.QueryResult, err error) {
+func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Time, res *bq.QueryResult, err error, script *fakeScriptRun) {
 	sql := req.SQL
 	j := &bigquery.Job{
 		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
@@ -624,15 +663,15 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 		}
 	}
 
-	var children []*bigquery.Job
-
-	if stmts := fakeScriptStatements(strings.TrimSpace(sql)); err == nil && stmts != nil {
-		children = fakeChildJobs(ref, stmts, started)
-		j.Statistics.NumChildJobs = int64(len(children))
+	// A script's parent has no plan of its own; its children are
+	// recorded as it ran, the rest now.
+	if script != nil {
+		j.Statistics.NumChildJobs = int64(f.finishScript(script, errors.Is(err, context.Canceled)))
+		j.Statistics.Query.StatementType, j.Statistics.Query.QueryPlan = "SCRIPT", nil
 	}
 
 	f.mu.Lock()
-	f.jobs = append(append(f.jobs, j), children...)
+	f.jobs = append(f.jobs, j)
 	f.mu.Unlock()
 }
 
@@ -808,7 +847,7 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	for _, j := range matched[min(start, end):end] {
 		page.Jobs = append(page.Jobs, &bigquery.JobListJobs{
 			JobReference: j.JobReference, UserEmail: j.UserEmail, Configuration: j.Configuration,
-			Statistics: j.Statistics, Status: j.Status, ErrorResult: j.Status.ErrorResult, State: j.Status.State,
+			Statistics: listedStatistics(j.Statistics), Status: j.Status, ErrorResult: j.Status.ErrorResult, State: j.Status.State,
 		})
 	}
 
@@ -817,6 +856,20 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	}
 
 	return page, nil
+}
+
+// listedStatistics is a job's statistics as jobs.list sends them: without
+// the query plan and timeline (jobs.get has them).
+func listedStatistics(st *bigquery.JobStatistics) *bigquery.JobStatistics {
+	if st == nil || st.Query == nil {
+		return st
+	}
+
+	out, q := *st, *st.Query
+	q.QueryPlan, q.Timeline = nil, nil
+	out.Query = &q
+
+	return &out
 }
 
 // AddJob records j as the newest job (profile workloads that need jobs
