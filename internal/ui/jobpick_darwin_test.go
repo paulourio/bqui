@@ -23,7 +23,8 @@ func TestJobListRowsAndFold(t *testing.T) {
 	)
 
 	onMain(t, func() {
-		l = newJobList(func(i int) { picked = append(picked, i) })
+		// The pick marks the tree, as jobPick.pick does.
+		l = newJobList(func(i int) { picked = append(picked, i); l.Select(i) })
 		keepView(l.View)
 
 		if !l.Folded() || l.Width() != jobListFoldedWidth {
