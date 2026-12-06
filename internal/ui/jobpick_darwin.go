@@ -84,8 +84,11 @@ type jobPick struct {
 	// details are the statements' stage counts read with jobs.get while
 	// the listing shows (at most maxStatementDetails, statementFetchers
 	// at once; fetchCtx ends them with the run).
+	// fetchGen is bumped only by reset: a newer listing does not stale a
+	// read of a finished job, so reads in flight keep their slot.
 	details  stageDetails
 	fetching int
+	fetchGen int
 	fetchCtx context.Context
 	fetchEnd context.CancelFunc
 
@@ -348,7 +351,7 @@ func (p *jobPick) prefetch() {
 
 // fetch reads one statement's job off the main thread.
 func (p *jobPick) fetch(ref bq.JobRef) {
-	parent, gen := p.fetchCtx, p.gen
+	parent, gen := p.fetchCtx, p.fetchGen
 
 	go func() {
 		ctx, cancel := context.WithTimeout(parent, metadataTimeout)
@@ -356,7 +359,7 @@ func (p *jobPick) fetch(ref bq.JobRef) {
 		cancel()
 
 		p.host.main(func() {
-			if gen != p.gen {
+			if gen != p.fetchGen {
 				return
 			}
 
@@ -588,6 +591,7 @@ func (p *jobPick) reset() {
 	}
 
 	p.details, p.fetching = stageDetails{}, 0
+	p.fetchGen++
 
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
