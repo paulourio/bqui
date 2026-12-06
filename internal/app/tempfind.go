@@ -14,16 +14,6 @@ import (
 	"github.com/paulourio/bqui/internal/temptables"
 )
 
-// Bounds of FindTempTable.
-const (
-	// MaxTempChildJobs bounds the child jobs one lookup reads. They come
-	// newest first and the newest match wins, so a lookup usually stops
-	// on its first page; a loop with more iterations than this may hide
-	// an older creation.
-	MaxTempChildJobs = 1000
-	tempChildPage    = 100
-)
-
 // scriptDatasetPrefix starts the dataset that holds a script's temp
 // tables: BigQuery names it _script and a hash, and keeps each table's
 // declared name (seen on BigQuery, 2026-12-03).
@@ -72,7 +62,7 @@ func FindTempTable(ctx context.Context, be JobsBackend, run bq.JobRef, name stri
 		notFound = ErrTempNoResult
 	}
 
-	if !scriptJob(job) {
+	if !IsScriptJob(job) {
 		if t := destination(job.Configuration); name == "" && t != nil {
 			return *t, nil
 		}
@@ -90,33 +80,32 @@ func FindTempTable(ctx context.Context, be JobsBackend, run bq.JobRef, name stri
 
 // scanChildren reads run's child jobs, newest first, until one decides
 // the lookup (found, or an error), they run out (not found) or
-// MaxTempChildJobs were read (ErrTempCap).
+// MaxChildJobs were read (ErrTempCap). The newest match wins, so a lookup
+// usually stops on its first page; a loop with more iterations than the
+// cap may hide an older creation.
 func scanChildren(ctx context.Context, be JobsBackend, run bq.JobRef, name string) (bq.TableRef, bool, error) {
-	token := ""
+	var (
+		t        bq.TableRef
+		decided  bool
+		matchErr error
+	)
 
-	for read := 0; read < MaxTempChildJobs; {
-		page, err := be.ListJobs(ctx, bq.JobFilter{
-			Project: run.Project, ParentJobID: run.JobID, Limit: min(tempChildPage, MaxTempChildJobs-read), PageToken: token,
-		})
-		if err != nil {
-			return bq.TableRef{}, false, err
-		}
+	cut, err := eachChild(ctx, be, run, func(c *bigquery.JobListJobs) bool {
+		t, decided, matchErr = matchChild(c, name)
 
-		for _, c := range page.Jobs {
-			if t, done, err := matchChild(c, name); done {
-				return t, err == nil, err
-			}
-		}
+		return decided
+	})
 
-		read += len(page.Jobs)
-		token = page.NextPageToken
-
-		if token == "" || len(page.Jobs) == 0 {
-			return bq.TableRef{}, false, nil
-		}
+	switch {
+	case err != nil:
+		return bq.TableRef{}, false, err
+	case decided:
+		return t, matchErr == nil, matchErr
+	case cut:
+		return bq.TableRef{}, false, ErrTempCap
 	}
 
-	return bq.TableRef{}, false, ErrTempCap
+	return bq.TableRef{}, false, nil
 }
 
 // matchChild decides a lookup at child job c, newest first. It returns
@@ -205,15 +194,6 @@ func childTarget(c *bigquery.JobListJobs) string {
 	return name
 }
 
-func scriptJob(j *bigquery.Job) bool {
-	st := j.Statistics
-	if st == nil {
-		return false
-	}
-
-	return st.NumChildJobs > 0 || st.Query != nil && st.Query.StatementType == "SCRIPT"
-}
-
 func destination(c *bigquery.JobConfiguration) *bq.TableRef {
 	if c == nil || c.Query == nil || c.Query.DestinationTable == nil {
 		return nil
@@ -243,7 +223,7 @@ func TempLookupMessage(name string, err error) string {
 	case errors.Is(err, ErrTempDropped):
 		return name + " was dropped in the last run"
 	case errors.Is(err, ErrTempCap):
-		return name + " is not among the newest " + strconv.Itoa(MaxTempChildJobs) + " child jobs of the last run"
+		return name + " is not among the newest " + strconv.Itoa(MaxChildJobs) + " child jobs of the last run"
 	}
 
 	return fmt.Sprintf("Could not find %s in the last run: %v", what, err)

@@ -167,15 +167,15 @@ func TestFindTempTableSingleStatement(t *testing.T) {
 	}
 }
 
-// The lookup reads at most MaxTempChildJobs child jobs: a match at the
+// The lookup reads at most MaxChildJobs child jobs: a match at the
 // last one read is found, one past it is not.
 func TestFindTempTableCap(t *testing.T) {
 	for _, tc := range []struct {
 		at  int
 		err error
-	}{{MaxTempChildJobs - 1, nil}, {MaxTempChildJobs, ErrTempCap}} {
+	}{{MaxChildJobs - 1, nil}, {MaxChildJobs, ErrTempCap}} {
 		be := &childJobs{parent: scriptParent()}
-		for i := range MaxTempChildJobs + 50 {
+		for i := range MaxChildJobs + 50 {
 			name := "other"
 			if i == tc.at {
 				name = "target"
@@ -189,7 +189,7 @@ func TestFindTempTableCap(t *testing.T) {
 			t.Errorf("match at %d: %v, want %v", tc.at, err, tc.err)
 		}
 
-		if be.listed > MaxTempChildJobs {
+		if be.listed > MaxChildJobs {
 			t.Errorf("match at %d: listed %d child jobs", tc.at, be.listed)
 		}
 	}
