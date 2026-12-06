@@ -1,0 +1,414 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/paulourio/bqlang/catalog"
+)
+
+// CatalogSearch finds objects in the catalog index. Its methods may be
+// called from any goroutine.
+type CatalogSearch interface {
+	// Search reports cached matches at once (SearchPhaseLocal), then
+	// fills missing listings from BigQuery and reports again; it returns
+	// the final result.
+	Search(ctx context.Context, req catalog.SearchRequest, onUpdate func(catalog.SearchUpdate)) catalog.SearchUpdate
+	// Prefetch asks the index to list a project or dataset soon.
+	Prefetch(scope catalog.IndexScope)
+}
+
+// SearchStatus is what the explorer's catalog search is doing, for the
+// status bar. The zero value means no search.
+type SearchStatus struct {
+	Active   bool                // a filter is being searched or shown
+	Phase    catalog.SearchPhase // local, remote or done
+	Matches  int                 // results shown from the index
+	Coverage catalog.IndexCoverage
+	Err      error
+}
+
+const (
+	searchMinChars = 2                      // shorter filters search the loaded tree only
+	searchLimit    = 50                     // results asked of the index, and placed
+	searchDelay    = 200 * time.Millisecond // typing pause before searching
+	searchTimeout  = 20 * time.Second       // a search's whole budget, BigQuery calls included
+)
+
+// explorerSearch is the filter's catalog search state. Hits the loaded
+// tree lacks are placed in it as nodes the search added: under a project
+// or dataset that has not loaded, or as a project that is not pinned.
+// Loading such a container replaces them with the real listing; clearing
+// the filter removes what is left.
+type explorerSearch struct {
+	cs       CatalogSearch
+	onStatus func(SearchStatus)
+
+	gen      int
+	cancel   context.CancelFunc
+	inFlight bool
+
+	added   map[uint64]bool // nodes the search added
+	hits    map[uint64]bool // nodes that are results, added or not
+	holders map[uint64]bool // unloaded containers the search marked searched
+}
+
+// SetCatalogSearch lets the filter search the catalog index as well as
+// the loaded tree (nil: only the tree). onStatus, which may be nil, hears
+// the search's progress on the UI thread. UI thread.
+func (e *Explorer) SetCatalogSearch(cs CatalogSearch, onStatus func(SearchStatus)) {
+	e.search.cs, e.search.onStatus = cs, onStatus
+}
+
+// IsSearchResult reports whether id is a node the catalog search added.
+func (e *Explorer) IsSearchResult(id uint64) bool { return e.search.added[id] }
+
+// searchStatus reports st to the status hook, if any.
+func (e *Explorer) searchStatus(st SearchStatus) {
+	if e.search.onStatus != nil {
+		e.search.onStatus(st)
+	}
+}
+
+// RefreshSearch searches the index again for the current filter, as the
+// index grows during a first load; it does nothing while a search runs.
+// UI thread.
+func (e *Explorer) RefreshSearch() {
+	if e.search.inFlight || e.search.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars {
+		return
+	}
+
+	e.searchCatalog()
+}
+
+// NoteSelected tells the index the user picked a search result, so it
+// lists the result's project or dataset soon (opening a searched
+// container loads nothing, so this is how the index hears of it). UI
+// thread.
+func (e *Explorer) NoteSelected(id uint64) {
+	if !e.search.added[id] || e.search.cs == nil {
+		return
+	}
+
+	o := e.info[id]
+	e.search.cs.Prefetch(catalog.IndexScope{Project: o.Project, Dataset: o.Dataset})
+}
+
+// searchCatalog starts a catalog search for the filter, replacing any
+// running one. A filter too short to search removes the search's nodes.
+func (e *Explorer) searchCatalog() {
+	s := &e.search
+	s.gen++
+
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+
+	s.inFlight = false
+
+	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars {
+		e.applyHits(nil)
+		e.searchStatus(SearchStatus{})
+
+		return
+	}
+
+	gen, cs := s.gen, s.cs
+	req := catalog.SearchRequest{
+		Query:            e.filter,
+		Limit:            searchLimit,
+		PriorityProjects: e.pinnedProjects(),
+		PriorityDatasets: e.starredDatasets(),
+	}
+
+	ctx, cancel := context.WithTimeout(e.ctx, searchTimeout)
+	s.cancel, s.inFlight = cancel, true
+	e.searchStatus(SearchStatus{Active: true, Phase: catalog.SearchPhaseLocal})
+
+	e.wg.Go(func() {
+		defer cancel()
+
+		t := time.NewTimer(searchDelay)
+		defer t.Stop()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+
+		post := func(u catalog.SearchUpdate) { e.post(func() { e.applySearch(gen, u) }) }
+		final := cs.Search(ctx, req, func(u catalog.SearchUpdate) {
+			if u.Phase != catalog.SearchPhaseDone {
+				post(u)
+			}
+		})
+
+		if e.ctx.Err() != nil {
+			return // explorer closed
+		}
+
+		final.Phase = catalog.SearchPhaseDone
+		post(final)
+	})
+}
+
+// applySearch shows a search update unless a later search replaced it.
+func (e *Explorer) applySearch(gen int, u catalog.SearchUpdate) {
+	if gen != e.search.gen {
+		return
+	}
+
+	if u.Phase == catalog.SearchPhaseDone {
+		e.search.inFlight = false
+	}
+
+	e.applyHits(u.Hits)
+	e.refilter()
+	e.changed(RootID)
+	e.searchStatus(SearchStatus{Active: true, Phase: u.Phase, Matches: len(e.search.hits), Coverage: u.Coverage, Err: u.Err})
+}
+
+// applyHits places hits in the tree and removes the added nodes no hit
+// needs any more.
+func (e *Explorer) applyHits(hits []catalog.SearchHit) {
+	s := &e.search
+	keep := make(map[uint64]bool)
+	s.hits = make(map[uint64]bool)
+
+	for i, h := range hits {
+		if i == searchLimit {
+			break
+		}
+
+		path := e.placeHit(h)
+		for _, id := range path {
+			keep[id] = true
+		}
+
+		if len(path) > 0 {
+			s.hits[path[len(path)-1]] = true
+		}
+	}
+
+	for id := range s.added {
+		if !keep[id] {
+			e.removeSearchNode(id)
+		}
+	}
+
+	// A container left with no added node loads normally again.
+	for id := range s.holders {
+		if !slices.ContainsFunc(e.tree.Children(id), func(k uint64) bool { return s.added[k] }) {
+			if e.state[id] == searched {
+				e.state[id] = unloaded
+			}
+
+			delete(s.holders, id)
+		}
+	}
+}
+
+// placeHit finds or adds the nodes from h's project down to h and
+// returns them in that order (nil: h cannot be shown).
+func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
+	if h.Project == "" {
+		return nil
+	}
+
+	proj := e.child(RootID, func(o ObjectInfo) bool { return o.Kind == KindProject && o.Project == h.Project })
+	if proj == 0 {
+		proj = e.addSearchNode(RootID, h.Project, "", ObjectInfo{Kind: KindProject, Project: h.Project})
+	}
+
+	if h.Kind == catalog.SearchKindProject {
+		return []uint64{proj}
+	}
+
+	if h.Dataset == "" {
+		return nil
+	}
+
+	ds := e.child(proj, func(o ObjectInfo) bool { return o.Kind == KindDataset && o.Dataset == h.Dataset })
+	if ds == 0 {
+		ds = e.addSearchNode(proj, h.Dataset, h.Location, ObjectInfo{Kind: KindDataset, Project: h.Project, Dataset: h.Dataset})
+	}
+
+	if h.Kind == catalog.SearchKindDataset {
+		return []uint64{proj, ds}
+	}
+
+	info, title, detail, ok := hitObject(h)
+	if !ok {
+		return []uint64{proj, ds}
+	}
+
+	obj := e.child(ds, func(o ObjectInfo) bool { return o.Kind == info.Kind && o.Name == info.Name })
+	if obj == 0 {
+		obj = e.addSearchNode(ds, title, detail, info)
+	}
+
+	return []uint64{proj, ds, obj}
+}
+
+// hitObject is the explorer node for a table-like, routine or model hit.
+func hitObject(h catalog.SearchHit) (info ObjectInfo, title, detail string, ok bool) {
+	info = ObjectInfo{Project: h.Project, Dataset: h.Dataset, Name: h.Name}
+	title = h.Name
+
+	switch h.Kind {
+	case catalog.SearchKindTable:
+		info.TableType = string(h.TableType)
+		info.Kind = tableKind(info.TableType)
+	case catalog.SearchKindShardGroup:
+		if h.NewestShard == "" {
+			return info, "", "", false
+		}
+
+		info.Kind, info.Shards = KindShardGroup, []string{h.NewestShard}
+		title, detail = fmt.Sprintf("%s(%d)", h.Name, max(h.ShardCount, 1)), "date-sharded table"
+	case catalog.SearchKindRoutine:
+		info.Kind, detail = KindRoutine, strings.ToLower(strings.ReplaceAll(h.RoutineType, "_", " "))
+	case catalog.SearchKindModel:
+		info.Kind, detail = KindModel, "model · "+strings.ToLower(h.ModelType)
+	default:
+		return info, "", "", false
+	}
+
+	return info, title, detail, true
+}
+
+// child returns the first child of parent whose info matches (0: none).
+func (e *Explorer) child(parent uint64, match func(ObjectInfo) bool) uint64 {
+	for _, k := range e.tree.Children(parent) {
+		if o, ok := e.info[k]; ok && match(o) {
+			return k
+		}
+	}
+
+	return 0
+}
+
+func (e *Explorer) addSearchNode(parent uint64, title, detail string, info ObjectInfo) uint64 {
+	// An unloaded container shows its results and opens without loading,
+	// so the filter can unfold it; a load would replace the results.
+	if parent != RootID && e.state[parent] == unloaded {
+		e.state[parent] = searched
+
+		if e.search.holders == nil {
+			e.search.holders = make(map[uint64]bool)
+		}
+
+		e.search.holders[parent] = true
+	}
+
+	id := e.tree.Add(parent, info.Kind, title, detail)
+	info.ID = id
+	e.info[id] = info
+
+	if e.search.added == nil {
+		e.search.added = make(map[uint64]bool)
+	}
+
+	e.search.added[id] = true
+
+	return id
+}
+
+// removeSearchNode removes an added node with what it holds (a loaded
+// container's listing included), unless a load already replaced it.
+func (e *Explorer) removeSearchNode(id uint64) {
+	delete(e.search.added, id)
+
+	if _, ok := e.tree.Node(id); !ok {
+		return
+	}
+
+	var forget func(k uint64)
+
+	forget = func(k uint64) {
+		for _, c := range e.tree.Children(k) {
+			forget(c)
+		}
+
+		delete(e.info, k)
+		delete(e.state, k)
+		delete(e.search.added, k)
+		delete(e.search.holders, k)
+	}
+
+	forget(id)
+	e.tree.Remove(id)
+	e.cache.refs = nil
+}
+
+// showHits makes every result and its ancestors visible: the index
+// matches more than the tree's substring filter does.
+func (e *Explorer) showHits() {
+	for id := range e.search.hits {
+		for n, ok := e.tree.Node(id); ok; n, ok = e.tree.Node(n.Parent) {
+			e.vis[n.ID] = true
+			if n.ID == RootID {
+				break
+			}
+		}
+	}
+}
+
+// pinnedProjects are the projects the user shows (not the added ones).
+func (e *Explorer) pinnedProjects() []string {
+	var out []string
+
+	for _, k := range e.tree.Children(RootID) {
+		if o, ok := e.info[k]; ok && o.Kind == KindProject && !e.search.added[k] {
+			out = append(out, o.Project)
+		}
+	}
+
+	return out
+}
+
+func (e *Explorer) starredDatasets() []catalog.DatasetRef {
+	out := make([]catalog.DatasetRef, 0, len(e.starred))
+
+	for k := range e.starred {
+		if p, d, ok := strings.Cut(k, "."); ok {
+			out = append(out, catalog.DatasetRef{Project: p, Dataset: d})
+		}
+	}
+
+	return out
+}
+
+// SearchStatusText is the status bar line for a catalog search ("": show
+// nothing). Coverage tells how much of the catalog the answer could see.
+func SearchStatusText(st SearchStatus) (string, StatusLevel) {
+	if !st.Active {
+		return "", StatusInfo
+	}
+
+	if st.Phase != catalog.SearchPhaseDone {
+		return "Searching the catalog…", StatusInfo
+	}
+
+	cov := ""
+	if c := st.Coverage; c.KnownDatasets > 0 {
+		cov = fmt.Sprintf(" (%d of %d datasets indexed)", c.IndexedDatasets, c.KnownDatasets)
+	}
+
+	if st.Err != nil && !errors.Is(st.Err, context.Canceled) {
+		return fmt.Sprintf("Catalog search stopped after %s: %s", plural(int64(st.Matches), "result"), shortError(st.Err)), StatusWarning
+	}
+
+	if st.Matches == 0 {
+		return "No catalog results" + cov, StatusInfo
+	}
+
+	return plural(int64(st.Matches), "catalog result") + cov, StatusInfo
+}

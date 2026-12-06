@@ -169,6 +169,37 @@ closes the lineage windows and forgets the graphs and their view states.
 The ⌃⌘ keys of the bottom tabs follow the tabs' positions, so with the
 switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
 
+## `[ui.catalog]`
+
+<!-- generated: ui.catalog -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `index` | `true` or `false` | `true` | Keep a local index of the projects, datasets and tables you can reach, so the explorer's filter finds tables in projects and datasets you have not opened. It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled). |
+| `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
+| `exclude_projects` | globs | none | Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads. |
+<!-- end generated -->
+
+```toml
+[ui.catalog]
+index = true
+information_schema = false
+exclude_projects = ["*-dev", "*-sandbox"]
+```
+
+The catalog index lets the explorer's filter find tables in projects
+and datasets you have not opened. bqui keeps it in bqlang's catalog
+cache (`cache.db`), which keeps entries for 30 days and refreshes them
+in the background: hourly for datasets you use often, daily or weekly
+for the rest. Your billing project, pinned projects and starred
+datasets come first. Only one bqui process indexes at a time, through a
+lease in the cache. The index needs the editor's BigQuery API calls
+(`bigquery_api_enabled`); without them the filter searches what is
+already cached.
+
+With `information_schema = true`, a region with many stale datasets is
+loaded with one `INFORMATION_SCHEMA.TABLES` query instead of one list
+call per dataset. That query runs in the billing project and is billed.
+
 ## `[ui.labels]`
 
 <!-- generated: ui.labels -->

@@ -94,11 +94,11 @@ func TestServiceHealthStatusBarAndPopover(t *testing.T) {
 		objc.Msg(s.Window, "orderFront:", objc.Nil)
 
 		snap := s.HealthSnapshot()
-		if len(snap.Services) != 4 {
-			t.Fatalf("services = %+v, want 4", snap.Services)
+		if len(snap.Services) != 5 {
+			t.Fatalf("services = %+v, want 5", snap.Services)
 		}
 
-		wantNames := []string{"BigQuery", "bqpls", "Compose", "Autocomplete"}
+		wantNames := []string{"BigQuery", "bqpls", "Compose", "Autocomplete", "Catalog"}
 		for i, want := range wantNames {
 			if snap.Services[i].Name != want {
 				t.Errorf("service[%d].Name = %q, want %q", i, snap.Services[i].Name, want)

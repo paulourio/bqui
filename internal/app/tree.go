@@ -3,6 +3,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -133,6 +134,24 @@ func (t *Tree) Clear(id uint64) {
 	}
 
 	n.Children = nil
+	t.version.Add(1)
+}
+
+// Remove deletes id and its descendants (never the root).
+func (t *Tree) Remove(id uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	n, ok := t.nodes[id]
+	if !ok || id == RootID {
+		return
+	}
+
+	if p, ok := t.nodes[n.Parent]; ok {
+		p.Children = slices.DeleteFunc(p.Children, func(c uint64) bool { return c == id })
+	}
+
+	t.removeLocked(id)
 	t.version.Add(1)
 }
 

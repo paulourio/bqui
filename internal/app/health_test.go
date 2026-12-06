@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/paulourio/bqlang/catalog"
 )
 
 // The status bar names a lone issue's service and counts several; a
@@ -130,6 +132,31 @@ func TestBigQueryHealthLoad(t *testing.T) {
 		svc := BigQueryHealth(true, tc.load, "p", tc.other)
 		if svc.State != tc.state || !strings.HasPrefix(svc.Detail, tc.detail) {
 			t.Errorf("%s: %v %q, want %v %q…", tc.name, svc.State, svc.Detail, tc.state, tc.detail)
+		}
+	}
+}
+
+func TestCatalogHealth(t *testing.T) {
+	cov := catalog.IndexCoverage{KnownProjects: 3, IndexedProjects: 2, KnownDatasets: 40, IndexedDatasets: 12, IndexedTables: 900}
+	covText := "2 of 3 projects, 12 of 40 datasets, 900 tables"
+
+	for _, tc := range []struct {
+		live   bool
+		st     catalog.CatalogIndexStatus
+		state  HealthState
+		detail string
+	}{
+		{false, catalog.CatalogIndexStatus{Enabled: true}, HealthDisabled, "Offline fixture mode"},
+		{true, catalog.CatalogIndexStatus{}, HealthDisabled, "Index off ([ui.catalog] index)"},
+		{true, catalog.CatalogIndexStatus{Enabled: true, Running: true, LeaseHeld: true, Coverage: cov}, HealthOK, "Indexing · " + covText},
+		{true, catalog.CatalogIndexStatus{Enabled: true, Running: true, Coverage: cov}, HealthOK, "Another bqui is indexing · " + covText},
+		{true, catalog.CatalogIndexStatus{Enabled: true, RateLimited: true, Coverage: cov}, HealthOK, "Slowed by BigQuery rate limits · " + covText},
+		{true, catalog.CatalogIndexStatus{Enabled: true, LastError: "403 forbidden", Coverage: cov}, HealthDegraded, "403 forbidden · " + covText},
+		{true, catalog.CatalogIndexStatus{Enabled: true, Coverage: catalog.IndexCoverage{KnownProjects: 1, BlockedProjects: 1}}, HealthOK, "Idle · 0 of 1 projects, 0 of 0 datasets, 0 tables, 1 blocked"},
+	} {
+		got := CatalogHealth(tc.live, tc.st)
+		if got.Name != "Catalog" || got.State != tc.state || got.Detail != tc.detail {
+			t.Errorf("%v %+v: got %v %q, want %v %q", tc.live, tc.st, got.State, got.Detail, tc.state, tc.detail)
 		}
 	}
 }

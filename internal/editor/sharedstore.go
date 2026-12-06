@@ -1,9 +1,11 @@
 package editor
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/paulourio/bqlang/bqconfig"
@@ -21,10 +23,22 @@ import (
 // store; the old one is closed when its last bridge closes. Every store
 // but the current one has a bridge, so there are at most one more stores
 // than open bridges.
+//
+// The current store is also the catalog index coordinator: it alone runs
+// bqlang's background indexer with the configuration SetIndexConfig gives.
+// A store that stops being current turns passive (its indexer releases the
+// cross-process lease), so one process never runs two indexers, and the
+// index status subscribers follow the current store.
 type SharedStores struct {
 	mu      sync.Mutex
 	entries []*sharedStore // the last one is current
 	log     *slog.Logger
+
+	index    catalog.IndexConfig
+	subs     map[int]func() // SubscribeIndex
+	nextSub  int
+	unsubCur func() // the current store's status subscription
+	watched  *catalog.Store
 }
 
 type sharedStore struct {
@@ -51,34 +65,160 @@ func (ss *SharedStores) acquire(opts *bqconfig.LSPOptions) (*catalog.Store, func
 	}
 
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+
+	var prev *catalog.Store // the current store before this call
+	if n := len(ss.entries); n > 0 {
+		prev = ss.entries[n-1].store
+	}
+
+	i := slices.IndexFunc(ss.entries, func(c *sharedStore) bool { return reflect.DeepEqual(c.opts, opts) })
 
 	var e *sharedStore
 
-	for _, c := range ss.entries {
-		if reflect.DeepEqual(c.opts, opts) {
-			e = c
-
-			break
-		}
-	}
-
-	if e == nil {
-		st, err := catalog.NewStore(opts, catalog.WithLogger(ss.log), stores.option())
+	if i >= 0 {
+		// The latest options are these again: their store becomes
+		// current (and the index coordinator).
+		e = ss.entries[i]
+		ss.entries = append(slices.Delete(ss.entries, i, i+1), e)
+	} else {
+		st, err := catalog.NewStore(opts, catalog.WithLogger(ss.log), stores.option(), catalog.WithIndexConfig(passive(ss.index)))
 		if err != nil {
+			ss.mu.Unlock()
+
 			return nil, nil, fmt.Errorf("editor: shared catalog store: %w", err)
 		}
 
 		e = &sharedStore{opts: opts, store: st}
 		ss.entries = append(ss.entries, e)
-		ss.closeUnusedLocked()
 	}
 
 	e.users++
+	ss.closeUnusedLocked()
+	cfg := ss.index
+	watched := ss.watched
+	ss.mu.Unlock()
+
+	// The current store coordinates the index; the one it replaces turns
+	// passive, as every other store was made.
+	if watched != e.store {
+		if prev != e.store {
+			prev.SetIndexConfig(passive(cfg)) // nil-safe; a closed store ignores it
+		}
+
+		ss.coordinate(e.store, cfg)
+	}
 
 	var once sync.Once
 
 	return e.store, func() { once.Do(func() { ss.release(e) }) }, nil
+}
+
+// passive is cfg with the indexer off, for stores that only serve bqls.
+func passive(cfg catalog.IndexConfig) catalog.IndexConfig {
+	cfg.Enabled = false
+
+	return cfg
+}
+
+// coordinate makes st the index coordinator: it gets cfg, starts its
+// indexer when cfg enables it, and carries the status subscribers.
+func (ss *SharedStores) coordinate(st *catalog.Store, cfg catalog.IndexConfig) {
+	st.SetIndexConfig(cfg)
+
+	if cfg.Enabled {
+		st.StartBackgroundIndex()
+	}
+
+	unsub := st.SubscribeIndexStatus(ss.notifyIndex)
+
+	ss.mu.Lock()
+	old := ss.unsubCur
+	ss.unsubCur, ss.watched = unsub, st
+	ss.mu.Unlock()
+
+	if old != nil {
+		old()
+	}
+
+	ss.notifyIndex() // the status now comes from another store
+}
+
+// Prime makes the store for opts current without a bridge, as the next
+// bridge with those options would: the index moves to it at once instead
+// of waiting for a window to open an editor. The store stays open as the
+// current one.
+func (ss *SharedStores) Prime(opts *bqconfig.LSPOptions) error {
+	_, release, err := ss.acquire(opts)
+	if err != nil {
+		return err
+	}
+
+	release()
+
+	return nil
+}
+
+// SetIndexConfig sets the catalog index configuration. The current store
+// applies it at once (starting or stopping its indexer); a store made
+// later starts with it. Safe from any goroutine.
+func (ss *SharedStores) SetIndexConfig(cfg catalog.IndexConfig) {
+	ss.mu.Lock()
+	ss.index = cfg
+	ss.mu.Unlock()
+
+	if st := ss.Current(); st != nil {
+		ss.coordinate(st, cfg)
+	}
+}
+
+// Current returns the index coordinator, the store new bridges get (nil:
+// no bridge has opened yet).
+func (ss *SharedStores) Current() *catalog.Store {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+
+	if len(ss.entries) == 0 {
+		return nil
+	}
+
+	return ss.entries[len(ss.entries)-1].store
+}
+
+// SubscribeIndex calls fn whenever the coordinator's index status changes,
+// and when another store becomes the coordinator. fn runs on the
+// indexer's goroutine or the caller of SetIndexConfig: it must not block,
+// and must not close stores.
+func (ss *SharedStores) SubscribeIndex(fn func()) (unsubscribe func()) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+
+	if ss.subs == nil {
+		ss.subs = map[int]func(){}
+	}
+
+	id := ss.nextSub
+	ss.nextSub++
+	ss.subs[id] = fn
+
+	return func() {
+		ss.mu.Lock()
+		delete(ss.subs, id)
+		ss.mu.Unlock()
+	}
+}
+
+func (ss *SharedStores) notifyIndex() {
+	ss.mu.Lock()
+	fns := make([]func(), 0, len(ss.subs))
+
+	for _, fn := range ss.subs {
+		fns = append(fns, fn)
+	}
+	ss.mu.Unlock()
+
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 func (ss *SharedStores) release(e *sharedStore) {
@@ -120,4 +260,54 @@ func (ss *SharedStores) Len() int {
 	defer ss.mu.Unlock()
 
 	return len(ss.entries)
+}
+
+// PutProjects hands the app's project list to the coordinator, the store
+// the catalog index runs in. It and the other seeding methods below do
+// nothing before the first store exists, and are safe from any goroutine.
+func (ss *SharedStores) PutProjects(projects []catalog.ProjectSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutProjects(projects)
+	}
+}
+
+// PutDatasetList hands a project's dataset list to the coordinator.
+func (ss *SharedStores) PutDatasetList(project string, datasets []catalog.DatasetSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutDatasetList(project, datasets)
+	}
+}
+
+// PutTableList hands a dataset's table list to the coordinator.
+func (ss *SharedStores) PutTableList(project, dataset string, tables []catalog.TableSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutTableList(project, dataset, tables)
+	}
+}
+
+// RecordDatasetHit tells the coordinator a dataset was used. It only
+// buffers; bqlang writes the hits on its own goroutine, so the main thread
+// may call it.
+func (ss *SharedStores) RecordDatasetHit(project, dataset string) {
+	if st := ss.Current(); st != nil {
+		st.RecordDatasetHit(project, dataset)
+	}
+}
+
+// Search searches the coordinator's catalog index (an empty result with
+// no store yet). Safe from any goroutine.
+func (ss *SharedStores) Search(ctx context.Context, req catalog.SearchRequest, onUpdate func(catalog.SearchUpdate)) catalog.SearchUpdate {
+	st := ss.Current()
+	if st == nil {
+		return catalog.SearchUpdate{Phase: catalog.SearchPhaseDone}
+	}
+
+	return st.Search(ctx, req, onUpdate)
+}
+
+// Prefetch asks the coordinator to list a project or dataset soon.
+func (ss *SharedStores) Prefetch(scope catalog.IndexScope) {
+	if st := ss.Current(); st != nil {
+		st.Prefetch(scope)
+	}
 }

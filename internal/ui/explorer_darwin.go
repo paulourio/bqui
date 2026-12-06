@@ -27,6 +27,10 @@ type ExplorerPane struct {
 	search objc.ID
 	star   objc.ID // starred-only toggle button
 
+	// searchText is the catalog search line this pane last posted, to
+	// take back when the search ends.
+	searchText string
+
 	// restoring is set while restoreExpansion folds and reopens the tree,
 	// whose expand and collapse events are not the user's.
 	restoring bool
@@ -50,6 +54,12 @@ type ExplorerPane struct {
 func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	p := &ExplorerPane{s: s}
 	p.Model = app.NewExplorer(be, p.s.main, p.changed)
+	// Live sessions only: bqlang's cache is shared with real sessions, so
+	// fake listings must not seed it, and a demo must not search it.
+	if s.opts.Live {
+		p.Model.SetCatalogSeed(s.stores) // listings seed the catalog index
+		p.UseCatalogSearch(s.stores)
+	}
 
 	p.Outline = appkit.NewOutline(explorerSource{p}, appkit.OutlineOptions{
 		OnSelect:            p.onSelect,
@@ -291,6 +301,7 @@ func (p *ExplorerPane) onSelect(id uint64) {
 	}
 
 	p.s.Inspect(info)
+	p.Model.NoteSelected(id) // a catalog search result: the index lists its container soon
 
 	// Clicking a project or dataset name expands it (not only the arrow).
 	// Selection callbacks are already deferred, so expanding is safe here.
@@ -571,4 +582,26 @@ func (s *Shell) EditorFocused() bool {
 
 	return fr != objc.Nil && objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSView")) &&
 		objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
+}
+
+// onSearchStatus shows the catalog search's progress in the status bar
+// and takes the line back when the filter clears.
+func (p *ExplorerPane) onSearchStatus(st app.SearchStatus) {
+	text, level := app.SearchStatusText(st)
+
+	if text == "" {
+		if p.searchText != "" && p.s.Bar != nil {
+			p.s.Bar.Retract(p.searchText)
+		}
+	} else {
+		p.s.post(app.NewStatus(level, text))
+	}
+
+	p.searchText = text
+}
+
+// UseCatalogSearch lets the filter search cs as well as the loaded tree
+// (live sessions use the shared stores; smoke checks a fake).
+func (p *ExplorerPane) UseCatalogSearch(cs app.CatalogSearch) {
+	p.Model.SetCatalogSearch(cs, p.onSearchStatus)
 }

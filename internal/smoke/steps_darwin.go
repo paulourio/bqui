@@ -42,6 +42,7 @@ const (
 func smokeSteps(ctl *controlsResult) []step {
 	return []step{
 		flowStep("explorer", quick, exploreFlow, explorerChecks),
+		flowStep("catalog-search", quick, catalogSearchFlow, catalogSearchChecks),
 		flowStep("results", quick, resultsFlow, resultsChecks),
 		flowStep("jobs", quick, shellOnly(jobsFlow), jobsChecks),
 		flowStep("job-reclick", quick, shellOnly(jobReclickFlow), jobReclickChecks),

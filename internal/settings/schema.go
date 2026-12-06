@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path"
 	"slices"
 	"strings"
 
@@ -212,6 +213,17 @@ var coreUISettings = []Setting{
 		"Show the Lineage tab and window, drawn from the query's SQL alone. "+
 			"Experimental: false removes them and parses nothing for them.",
 		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.catalog.index", "Index the Catalog",
+		"Keep a local index of the projects, datasets and tables you can reach, so the explorer's filter finds tables in projects and datasets you have not opened. "+
+			"It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled).",
+		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.catalog.information_schema", "Load Regions with INFORMATION_SCHEMA",
+		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. "+
+			"Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed.",
+		bqconfig.KindBool, false, nil, asBool),
+	uiKey("ui.catalog.exclude_projects", "Projects Not Indexed",
+		"Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads.",
+		bqconfig.KindGlobs, nil, nil, asProjectGlobs),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
 			"A label you set with either key keeps your value.",
@@ -423,6 +435,49 @@ func asInts(v any) (any, error) {
 		}
 
 		out = append(out, int(n))
+	}
+
+	return out, nil
+}
+
+// maxProjectGlobs bounds [ui.catalog] exclude_projects.
+const maxProjectGlobs = 256
+
+// asProjectGlobs reads a list of project name patterns as path.Match
+// reads them, which is how the catalog index matches project IDs.
+func asProjectGlobs(v any) (any, error) {
+	var list []any
+
+	switch l := v.(type) {
+	case []any:
+		list = l
+	case []string:
+		for _, p := range l {
+			list = append(list, p)
+		}
+	default:
+		return nil, fmt.Errorf("use a list of patterns such as [\"*-dev\"], not %v", v)
+	}
+
+	if len(list) > maxProjectGlobs {
+		return nil, fmt.Errorf("%d patterns: use at most %d", len(list), maxProjectGlobs)
+	}
+
+	out := make([]string, 0, len(list))
+
+	for _, item := range list {
+		p, ok := item.(string)
+		p = strings.TrimSpace(p)
+
+		if !ok || p == "" {
+			return nil, fmt.Errorf("pattern %v: use a project name or pattern such as *-dev", item)
+		}
+
+		if _, err := path.Match(p, ""); err != nil {
+			return nil, fmt.Errorf("pattern %q: %w", p, err)
+		}
+
+		out = append(out, p)
 	}
 
 	return out, nil
