@@ -115,11 +115,16 @@ func (s *Shell) showHeld(p *parked) {
 }
 
 // openChild is a run of a script statement's job (the job tree's pick).
-func (s *Shell) openChild(ref bq.JobRef) *app.Run { return s.Runner.OpenJob(ref) }
+func (s *Shell) openChild(ref bq.JobRef) (*app.Run, func()) {
+	r := s.Runner.OpenJob(ref)
+
+	return r, r.Release
+}
 
 // showChild shows a statement's run; the script's editor run keeps its
 // marks.
-func (s *Shell) showChild(r *app.Run) { s.showRunCore(r, s.chartSource(r)) }
+// Results takes the creator's ownership (release is r.Release).
+func (s *Shell) showChild(r *app.Run, _ func()) { s.showRunCore(r, s.chartSource(r)) }
 
 // showListing lists a script's statements in the tabs that follow the
 // job tree's pick, hideListing gives them back their own views.

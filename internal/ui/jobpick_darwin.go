@@ -26,9 +26,10 @@ type pickHost interface {
 	detachShown() *parked
 	// showHeld gives a run detachShown took back to Results.
 	showHeld(p *parked)
-	// openChild is a run of a statement's job, which showChild shows.
-	openChild(ref bq.JobRef) *app.Run
-	showChild(r *app.Run)
+	// openChild is a run of a statement's job and the window's ownership
+	// of it, which showChild hands to Results.
+	openChild(ref bq.JobRef) (*app.Run, func())
+	showChild(r *app.Run, release func())
 	// showListing shows a script's statement listing in the tabs that
 	// follow the pick (the script itself is picked; state is the run's),
 	// hideListing their own views again.
@@ -407,10 +408,11 @@ func (p *jobPick) pick(stmt int) {
 	st := p.script.Statements[stmt]
 	p.picked = stmt
 	p.list.Select(stmt)
-	p.child = p.host.openChild(st.Ref)
+	child, release := p.host.openChild(st.Ref)
+	p.child = child
 	p.childRunning = st.State == app.StatementRunning || st.State == app.StatementPending
 	p.host.hideListing()
-	p.host.showChild(p.child)
+	p.host.showChild(child, release)
 }
 
 // reopenChild opens the shown statement again once the listing reports

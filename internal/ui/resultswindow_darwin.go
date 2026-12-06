@@ -7,8 +7,11 @@ import (
 	"slices"
 	"time"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
@@ -55,6 +58,14 @@ type ResultsWindow struct {
 	tabs   *appkit.Segmented
 	views  []objc.ID // the tabs' panes, by tab
 	run    *app.Run
+	// shell is the window that opened this one: its runner opens the
+	// picked statements, its job cache serves them (scripts).
+	shell *Shell
+	// pick is the window's own job tree and pick (D4 A).
+	pick *jobPick
+	// chartRun is the run the chart shows; focusChild a statement whose
+	// grid takes the focus once it shows (View Results).
+	chartRun, focusChild *app.Run
 
 	headLabel, headValue, copyBtn, notice objc.ID
 
@@ -133,7 +144,7 @@ func (s *Shell) openResultsWindowFor(r *app.Run, tab int) *ResultsWindow {
 		return nil
 	}
 
-	w := &ResultsWindow{app: s.App, run: r, zoom: s.zoom.Level(app.ZoomResults)}
+	w := &ResultsWindow{app: s.App, run: r, shell: s, zoom: s.zoom.Level(app.ZoomResults)}
 
 	// The window is built before any update can arrive: updates post to
 	// the main thread, which is busy here.
@@ -157,6 +168,7 @@ func (s *Shell) openResultsWindowFor(r *app.Run, tab int) *ResultsWindow {
 	w.panes.Results.SetJSONColumns(s.Results.jsonCols)
 	w.drawer.rows.SetJSONColumns(s.Inspector.JSONColumns())
 	w.follow(r)
+	w.pick.follow(r)
 
 	w.applyTheme()
 	w.SelectTab(initialTab)
@@ -229,7 +241,13 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 	w.panes = newRunPanes(runPanesOptions{
 		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs,
 		Chart: chartHost{post: w.main, app: w.app, notify: w.notify},
+		Listing: &listingHost{
+			pick:        func(i int) { w.pick.userPick(i) },
+			viewResults: w.viewStatementResults,
+			menu:        func(i int) []appkit.MenuItem { return w.pick.menu(i) },
+		},
 	})
+	w.pick = newJobPick(w, w.shell.scripts)
 	w.panes.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { w.drawer.ShowRow(f, row, i, path) }
 	w.panes.Results.OnZoomScroll = w.zoomScroll
 	w.panes.JSON.OnZoomScroll = w.zoomScroll
@@ -292,6 +310,9 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 		objc.Msg(v, "addSubview:", c)
 	}
 
+	jobs := w.pick.list.View
+	objc.Msg(v, "addSubview:", jobs)
+
 	lead, trail := appkit.Anchor(v, "leadingAnchor"), appkit.Anchor(v, "trailingAnchor")
 	appkit.Activate(
 		appkit.Equal(appkit.Anchor(header, "topAnchor"), appkit.Anchor(v, "topAnchor"), resultsHeaderInset),
@@ -301,7 +322,10 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 		appkit.Equal(appkit.Anchor(w.tabs.View, "leadingAnchor"), lead, resultsHeaderInset),
 		appkit.LessOrEqual(appkit.Anchor(w.tabs.View, "trailingAnchor"), trail, -resultsHeaderInset),
 		appkit.Equal(appkit.Anchor(panes, "topAnchor"), appkit.Anchor(w.tabs.View, "bottomAnchor"), 4),
-		appkit.Equal(appkit.Anchor(panes, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(jobs, "topAnchor"), appkit.Anchor(panes, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(jobs, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(jobs, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(panes, "leadingAnchor"), appkit.Anchor(jobs, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(panes, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(panes, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 	)
@@ -344,14 +368,87 @@ func (w *ResultsWindow) notify(msg string) {
 	})
 }
 
-// onRunUpdate follows the shared run (the share's watcher).
+// onRunUpdate follows the shared run, or the picked statement's (the
+// shares' watcher).
 func (w *ResultsWindow) onRunUpdate(r *app.Run) {
-	if r != w.run {
+	if r != w.run && r != w.pick.child {
 		return
 	}
 
 	w.follow(r)
+	w.pick.update(r, r == w.panes.Results.Current())
+
+	if r == w.focusChild && r == w.panes.Results.Current() && w.panes.Results.FocusGrid(w.Window) {
+		w.focusChild = nil
+	}
 }
+
+// detachShown takes the shown run out of Results with the window's share
+// of it (the job tree holds the script's run while a statement shows).
+func (w *ResultsWindow) detachShown() *parked {
+	r, release := w.panes.Results.Detach()
+	if r == nil {
+		return nil
+	}
+
+	return &parked{run: r, release: release}
+}
+
+// showHeld gives Results the script's run back, with the window's share.
+func (w *ResultsWindow) showHeld(p *parked) {
+	w.panes.Results.ShowShared(p.run, p.release)
+	w.follow(p.run)
+}
+
+// openChild is a run of a statement's job, which the window owns through
+// a share: the opener's runner makes it, the window follows it.
+func (w *ResultsWindow) openChild(ref bq.JobRef) (*app.Run, func()) {
+	r := w.shell.Runner.OpenJob(ref)
+
+	release, err := r.Share(w.main, w.onRunUpdate)
+	r.Release() // the window's share keeps it
+
+	if err != nil {
+		w.fail("Open statement", err)
+
+		return r, nil
+	}
+
+	return r, release
+}
+
+func (w *ResultsWindow) showChild(r *app.Run, release func()) {
+	w.panes.Results.ShowShared(r, release)
+	w.follow(r)
+}
+
+func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state string, d stageDetails) {
+	w.panes.Script.show(parent, sc, state, w.shell.usage.Pricing(), d)
+	w.syncTabs(app.RunSnapshot{})
+}
+
+func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
+
+// openWindow and copyJSON act through the window that opened this one.
+func (w *ResultsWindow) openWindow(r *app.Run, ref bq.JobRef) { w.shell.openWindow(r, ref) }
+
+func (w *ResultsWindow) copyJSON(ref bq.JobRef) { w.shell.copyJSON(ref) }
+
+// viewStatementResults is a listing row's View Results in the window.
+func (w *ResultsWindow) viewStatementResults(stmt int) {
+	w.pick.userPick(stmt)
+	w.SelectTab(TabResults)
+	w.focusChild = w.pick.child
+}
+
+// JobList is the window's job tree (smoke checks).
+func (w *ResultsWindow) JobList() *JobList { return w.pick.list }
+
+// Shown is the run the window's Results shows (smoke checks).
+func (w *ResultsWindow) Shown() *app.Run { return w.panes.Results.Current() }
+
+// PlanRows is how many rows Exec Details lists (smoke checks).
+func (w *ResultsWindow) PlanRows() int64 { return w.panes.Plan.Rows() }
 
 // follow routes an update of the run to the Results pane, the header, the
 // tabs, and only the currently selected tab; unselected tabs hydrate lazily
@@ -375,15 +472,20 @@ func (w *ResultsWindow) hydrateTab(i int, snap app.RunSnapshot) {
 	case TabJSON:
 		w.panes.JSON.Update(snap)
 	case TabChart:
-		if w.run == nil {
+		r := w.panes.Results.Current()
+		if r == nil {
 			return
 		}
 
-		if !w.chartShown {
-			w.chartShown = true
-			w.panes.Chart.ShowPicked(w.run, w.chartPicks)
-		} else {
-			w.panes.Chart.Update(w.run)
+		switch {
+		case !w.chartShown:
+			w.chartShown, w.chartRun = true, r
+			w.panes.Chart.ShowPicked(r, w.chartPicks)
+		case r != w.chartRun: // a picked statement, or the script again
+			w.chartRun = r
+			w.panes.Chart.ShowPicked(r, nil)
+		default:
+			w.panes.Chart.Update(r)
 		}
 	case TabPlan:
 		w.panes.Plan.SetPlan(plan.FromJob(snap.JobDetails))
@@ -496,7 +598,8 @@ func (w *ResultsWindow) Close() {
 	}
 
 	w.closed = true
-	w.run = nil
+	w.run, w.chartRun, w.focusChild = nil, nil, nil
+	w.pick.drop(nil)
 	w.drawer.rows.Close()
 	w.panes.closePanes()
 

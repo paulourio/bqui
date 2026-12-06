@@ -97,6 +97,11 @@ type scriptJobsResult struct {
 	CopyStatus      string
 	ListingMenuSame bool
 
+	// The script's Results window.
+	WindowRows, WindowStart int
+	WindowPlan              int64
+	MainPickKept            bool
+
 	Err string
 }
 
@@ -484,14 +489,19 @@ func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
 		runMenuItem(s.JobList().Menu(-1), "Open in New Window")
 	})
 	waitMain(loadTimeout, func() bool { return len(s.ResultsWindows()) > before })
+	w = nil
+
 	onMain(func() {
 		ws := s.ResultsWindows()
 		if len(ws) > before {
 			w = ws[len(ws)-1]
 			r.RootWindowRun = w.Run() == run
-			objc.Msg(w.Window, "performClose:", objc.Nil)
 		}
 	})
+
+	if w != nil {
+		scriptWindow(s, w, r)
+	}
 
 	onMain(func() {
 		appkit.CopyToPasteboard("")
@@ -510,6 +520,25 @@ func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
 		}
 
 		r.CopyStatus = s.Message().Text
+	})
+}
+
+// scriptWindow picks statement 2 in the script's Results window: its own
+// tree, its own Exec Details; the main window's pick stays.
+func scriptWindow(s *ui.Shell, w *ui.ResultsWindow, r *scriptJobsResult) {
+	mainPick := -2
+
+	waitMain(loadTimeout, func() bool { return len(w.JobList().Rows()) == 5 })
+	onMain(func() {
+		r.WindowRows, r.WindowStart = len(w.JobList().Rows()), w.JobList().Picked()
+		mainPick = s.JobList().Picked()
+		w.SelectTab(ui.TabPlan)
+		w.JobList().Outline().Select(w.JobList().Item(1))
+	})
+	waitMain(loadTimeout, func() bool { return w.Shown() != w.Run() && w.PlanRows() == 3 })
+	onMain(func() {
+		r.WindowPlan, r.MainPickKept = w.PlanRows(), s.JobList().Picked() == mainPick
+		objc.Msg(w.Window, "performClose:", objc.Nil)
 	})
 }
 
@@ -597,4 +626,6 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		r.MenuTitles, r.ListingMenuSame, r.WindowJob, r.RootWindowRun)
 	rep.check("script-copy-json", strings.HasSuffix(r.CopiedID, "_2") && strings.Contains(r.CopyStatus, " as JSON (") && strings.Contains(r.CopyStatus, "B)"),
 		"copied job %q, status %q", r.CopiedID, r.CopyStatus)
+	rep.check("script-window", r.WindowRows == 5 && r.WindowStart == -1 && r.WindowPlan == 3 && r.MainPickKept,
+		"window tree %d rows on %d; statement 2 there: %d plan rows; main pick kept %v", r.WindowRows, r.WindowStart, r.WindowPlan, r.MainPickKept)
 }
