@@ -172,7 +172,7 @@ The graph rebuilds after bqpls publishes diagnostics, the trigger the Workbooks 
 4. **Link.** A pass in Go alone, with no parse, walks the facts in statement order. It keeps the current version of each written name, assigns the nodes to frames and emits the `Graph`. The pass is linear in the number of facts.
 5. **Project.** Collapsed boxes are a view of the graph: an edge whose end sits inside a collapsed box moves to the box, and duplicates merge. Expanding a box changes the projection without rebuilding the graph.
 6. **Lay out.** The layout is layered and compound. It lays out each expanded box and each frame first, which gives that group's size. The enclosing level then places the group as one node of that size. Layers and orders are computed without axes, and a final step maps them to x and y for either direction.
-7. **Draw.** One canvas draws only the nodes and edges that meet the visible area (the whole graph when it copies an image). Nodes are kept sorted along the layer axis, so drawing and hit testing find them by binary search.
+7. **Draw.** One canvas draws only the nodes and edges that meet the area AppKit asks it to draw (`appkit.DirtyRect`; the whole graph when it copies an image). That area can reach past the visible one: AppKit draws ahead of a scroll and shows what it kept, so a canvas that drew only the visible area left a node below the fold cut off. Nodes are kept sorted along the layer axis, so drawing and hit testing find them by binary search.
 
 ### Data structures
 
