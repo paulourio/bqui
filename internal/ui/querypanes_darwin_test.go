@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -40,6 +41,17 @@ func newPanesShell(t *testing.T, fake *app.FakeBackend) (s *Shell, a, b string) 
 		if err != nil {
 			t.Fatal(err)
 		}
+	})
+
+	// Each Shell runs an editor page: close the ones a test left open, so
+	// a test binary does not pile up windows (creating a window stalled
+	// late in vm-test runs once a few more tests made Shells).
+	t.Cleanup(func() {
+		onMain(t, func() {
+			if !s.closed {
+				objc.Msg(s.Window, "close")
+			}
+		})
 	})
 
 	return s, a, b
