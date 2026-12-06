@@ -22,7 +22,8 @@ import (
 // (_script<job>), a SELECT child its anonymous result table there, whose
 // rows ResultPage serves. SELECT-like and CTAS children have a small plan
 // of their own (fakeChildPlan). A statement the fake fails (fakeQueryError)
-// fails its child and stops the script there.
+// fails its child and stops the script there. The script's own answer is
+// its last statement's rows, if any (FakeBackend.scriptAnswer).
 
 // fakeMaxScriptStatements caps the child jobs of one fake script.
 const fakeMaxScriptStatements = 200
@@ -117,7 +118,7 @@ func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state
 	conf := &bigquery.JobConfigurationQuery{Query: sql, Priority: "INTERACTIVE"}
 	planned := false
 
-	switch upper := strings.ToUpper(sql); {
+	switch {
 	case fakeCreateTable.MatchString(sql):
 		m := fakeCreateTable.FindStringSubmatch(sql)
 		q.StatementType, q.DdlOperationPerformed = "CREATE_TABLE", "CREATE"
@@ -135,7 +136,7 @@ func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state
 		m := fakeDropTable.FindStringSubmatch(sql)
 		q.StatementType, q.DdlOperationPerformed = "DROP_TABLE", "DROP"
 		q.DdlTargetTable = fakeDDLTarget(ds, m[2])
-	case strings.HasPrefix(upper, "SELECT"), strings.HasPrefix(upper, "WITH"), strings.HasPrefix(upper, "FROM"):
+	case fakeSelectLike(sql):
 		q.StatementType, planned = "SELECT", true
 		conf.DestinationTable = &bigquery.TableReference{ProjectId: FakeProject, DatasetId: ds, TableId: fmt.Sprintf("anon%d", i)}
 	}

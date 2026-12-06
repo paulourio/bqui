@@ -167,9 +167,12 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		res.SessionID = "fake_session_" + job.JobID
 	}
 
+	if script != nil {
+		return f.scriptAnswer(res, script), nil
+	}
+
 	if st, ok := f.statement(sql); ok {
 		st.apply(res)
-		scriptResult(res, script)
 
 		return res, nil
 	}
@@ -183,17 +186,33 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		res.Statement = m[1]
 	}
 
-	scriptResult(res, script)
-
 	return res, nil
 }
 
-// scriptResult gives a script's answer its parent job: SCRIPT, with
-// all its statements as child jobs and no plan of its own.
-func scriptResult(res *bq.QueryResult, script *fakeScriptRun) {
-	if script != nil {
-		res.JobDetails = fakeScriptJob(*res.Job, true, len(script.stmts))
+// scriptAnswer is a script's answer, as BigQuery gives it: statement
+// type SCRIPT, the rows of its last statement when that is a query (none
+// otherwise), and its parent job, with every statement a child job and
+// no plan of its own. Each DDL statement applies to the fake's tables.
+func (f *FakeBackend) scriptAnswer(res *bq.QueryResult, script *fakeScriptRun) *bq.QueryResult {
+	for _, st := range script.stmts {
+		f.statement(st.sql)
 	}
+
+	if last := script.stmts[len(script.stmts)-1].sql; fakeSelectLike(last) {
+		res = f.selectResult(res, last)
+	}
+
+	res.Statement = "SCRIPT"
+	res.JobDetails = fakeScriptJob(*res.Job, true, len(script.stmts))
+
+	return res
+}
+
+// fakeSelectLike reports a statement that returns rows: a query.
+func fakeSelectLike(sql string) bool {
+	upper := strings.ToUpper(sql)
+
+	return strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") || strings.HasPrefix(upper, "FROM")
 }
 
 // runStages simulates execution with per-stage progress (a script's
