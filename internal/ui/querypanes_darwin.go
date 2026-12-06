@@ -9,6 +9,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/store"
@@ -128,6 +129,54 @@ func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string, d
 }
 
 func (s *Shell) hideListing() { s.Script.hide() }
+
+// openWindow opens a Results window of run, or, without one, of a run of
+// job ref once it has loaded (the job tree's Open in New Window).
+func (s *Shell) openWindow(run *app.Run, ref bq.JobRef) {
+	if run != nil {
+		s.openResultsWindowFor(run, TabResults)
+
+		return
+	}
+
+	r := s.Runner.OpenJob(ref)
+
+	go func() {
+		<-r.Done()
+
+		s.main(func() {
+			s.openResultsWindowFor(r, TabResults) // the window shares r
+			r.Release()
+		})
+	}()
+}
+
+// copyJSON copies job ref's whole jobs.get answer, read off the main
+// thread (through the window's job cache), as indented JSON.
+func (s *Shell) copyJSON(ref bq.JobRef) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		defer cancel()
+
+		j, err := s.scripts.Job(ctx, ref)
+
+		var b []byte
+		if err == nil {
+			b, err = app.JobJSON(j)
+		}
+
+		s.main(func() {
+			if err != nil {
+				s.fail("Copy as JSON", err)
+
+				return
+			}
+
+			appkit.CopyToPasteboard(string(b))
+			s.status("Copied " + ref.JobID + " as JSON (" + app.Bytes(int64(len(b))) + ").")
+		})
+	}()
+}
 
 // drop gives up the slot's ownership of its run (never blocks).
 func (p *parked) drop() {

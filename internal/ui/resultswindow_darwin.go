@@ -104,7 +104,12 @@ func (a *App) keyResultsWindow() *ResultsWindow {
 // successfully, MaxResultsWindows, or results already gone are refused:
 // the status bar says why and it returns nil.
 func (s *Shell) OpenResultsWindow(tab int) *ResultsWindow {
-	r := s.Results.Current()
+	return s.openResultsWindowFor(s.Results.Current(), tab)
+}
+
+// openResultsWindowFor is OpenResultsWindow for run r (the job tree's
+// Open in New Window gives a run it does not show).
+func (s *Shell) openResultsWindowFor(r *app.Run, tab int) *ResultsWindow {
 	if r == nil {
 		return nil
 	}

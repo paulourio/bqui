@@ -3,12 +3,14 @@
 package smoke
 
 import (
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/ui"
 )
@@ -86,6 +88,14 @@ type scriptJobsResult struct {
 	ViewRowsFocus              string
 	FailedSymbols              []string
 	Stages                     []string
+
+	// The context menu.
+	MenuTitles      []string
+	WindowJob       string
+	RootWindowRun   bool
+	CopiedID        string
+	CopyStatus      string
+	ListingMenuSame bool
 
 	Err string
 }
@@ -253,6 +263,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	waitMain(loadTimeout, func() bool { return s.Results.Current() == run })
 	onMain(func() { r.BackSame, r.BackHeldNone = s.Results.Current() == run, s.HeldRun() == nil })
 	scriptListing(s, &r)
+	scriptMenu(s, run, &r)
 
 	// Fold and unfold; a new window starts folded.
 	onMain(func() {
@@ -278,6 +289,10 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	scriptHistory(s, job, &r)
 	scriptHeld(s, &r)
 	scriptFailed(s, &r)
+
+	// The windows this flow closed release their targets on later turns:
+	// let that finish before the next flow counts them.
+	settleTargets()
 
 	return r
 }
@@ -431,6 +446,90 @@ func scriptListing(s *ui.Shell, r *scriptJobsResult) {
 	waitMain(loadTimeout, func() bool { return l.Shown() })
 }
 
+// scriptMenu opens statement 4 and the script in new windows and copies
+// statement 3's job as JSON, through the tree's context menu.
+func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
+	before := 0
+
+	onMain(func() {
+		before = len(s.ResultsWindows())
+		r.MenuTitles = menuTitles(s.JobList().Menu(3))
+		r.ListingMenuSame = slices.Equal(menuTitles(s.Listing().Results.Menu(3)), r.MenuTitles)
+		runMenuItem(s.JobList().Menu(3), "Open in New Window")
+	})
+
+	var w *ui.ResultsWindow
+
+	waitMain(loadTimeout, func() bool {
+		ws := s.ResultsWindows()
+		if len(ws) > before {
+			w = ws[len(ws)-1]
+		}
+
+		return w != nil
+	})
+
+	if w != nil {
+		onMain(func() {
+			if j := w.Run().Snapshot().Job; j != nil {
+				r.WindowJob = j.JobID
+			}
+
+			objc.Msg(w.Window, "performClose:", objc.Nil)
+		})
+	}
+
+	onMain(func() {
+		before = len(s.ResultsWindows())
+		runMenuItem(s.JobList().Menu(-1), "Open in New Window")
+	})
+	waitMain(loadTimeout, func() bool { return len(s.ResultsWindows()) > before })
+	onMain(func() {
+		ws := s.ResultsWindows()
+		if len(ws) > before {
+			w = ws[len(ws)-1]
+			r.RootWindowRun = w.Run() == run
+			objc.Msg(w.Window, "performClose:", objc.Nil)
+		}
+	})
+
+	onMain(func() {
+		appkit.CopyToPasteboard("")
+		runMenuItem(s.JobList().Menu(2), "Copy as JSON")
+	})
+	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Message().Text, "Copied ") })
+	onMain(func() {
+		var j struct {
+			JobReference struct {
+				JobID string `json:"jobId"`
+			} `json:"jobReference"`
+		}
+
+		if err := json.Unmarshal([]byte(appkit.PasteboardString()), &j); err == nil {
+			r.CopiedID = j.JobReference.JobID
+		}
+
+		r.CopyStatus = s.Message().Text
+	})
+}
+
+// settleTargets waits, at most loadTimeout, until the live target count
+// stays put over half a second.
+func settleTargets() {
+	last := -1
+
+	for end := time.Now().Add(loadTimeout); time.Now().Before(end); time.Sleep(500 * time.Millisecond) {
+		n := 0
+		onMain(func() { n = objc.TargetCount() })
+
+		if n == last {
+			return
+		}
+
+		last = n
+	}
+}
+
 // scriptFailed runs the script with a syntax error in its third
 // statement: the script stops there.
 func scriptFailed(s *ui.Shell, r *scriptJobsResult) {
@@ -492,4 +591,10 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-failed", len(r.FailedSymbols) == 4 && r.FailedSymbols[3] == "xmark.octagon" && r.FailedSymbols[0] == "xmark.octagon",
 		"SELEC in statement 3: %q", r.FailedSymbols)
 	rep.check("script-stages", slices.Equal(r.Stages, []string{"2", "3", "4", "5"}), "stage cells %q", r.Stages)
+	rep.check("script-open-window", len(r.MenuTitles) >= 2 && slices.Equal(r.MenuTitles[:2], []string{"Open in New Window", "Copy as JSON"}) && r.ListingMenuSame &&
+		strings.HasSuffix(r.WindowJob, "_3") && r.RootWindowRun,
+		"menu %q (listing same %v); statement 4's window shows %q; the root's window shows the script run %v",
+		r.MenuTitles, r.ListingMenuSame, r.WindowJob, r.RootWindowRun)
+	rep.check("script-copy-json", strings.HasSuffix(r.CopiedID, "_2") && strings.Contains(r.CopyStatus, " as JSON (") && strings.Contains(r.CopyStatus, "B)"),
+		"copied job %q, status %q", r.CopiedID, r.CopyStatus)
 }

@@ -205,6 +205,15 @@ func (p *StatementsPane) CostShown() bool {
 	return col != objc.Nil && !objc.Send[bool](col, "isHidden")
 }
 
+// Menu is statement stmt's row menu (smoke checks).
+func (p *StatementsPane) Menu(stmt int) []appkit.MenuItem {
+	if p.host.menu == nil {
+		return nil
+	}
+
+	return p.host.menu(stmt)
+}
+
 // ClickViewResults runs statement stmt's View Results (smoke checks):
 // false when it has none (not done).
 func (p *StatementsPane) ClickViewResults(stmt int) bool {

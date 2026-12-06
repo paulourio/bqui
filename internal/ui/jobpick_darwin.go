@@ -11,6 +11,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 )
 
@@ -33,6 +34,11 @@ type pickHost interface {
 	// hideListing their own views again.
 	showListing(parent *bigquery.Job, s app.Script, state string, d stageDetails)
 	hideListing()
+	// openWindow opens a Results window of a run (the run's own, for the
+	// root) or of a statement's job; copyJSON copies a job's jobs.get
+	// answer as JSON.
+	openWindow(r *app.Run, ref bq.JobRef)
+	copyJSON(ref bq.JobRef)
 	// main runs fn on the main thread unless the window closed.
 	main(fn func())
 }
@@ -85,6 +91,7 @@ type jobPick struct {
 func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
 	p := &jobPick{host: host, store: store, picked: -1}
 	p.list = newJobList(p.userPick)
+	p.list.menu = p.menu
 
 	return p
 }
@@ -432,6 +439,51 @@ func (p *jobPick) cancelHeld() {
 	}
 
 	p.drop(nil)
+}
+
+// Menu titles of a job tree node and a listing row.
+const (
+	openJobWindowTitle = "Open in New Window"
+	copyJobJSONTitle   = "Copy as JSON"
+	stillRunningTip    = "The statement is still running"
+)
+
+// menu is node stmt's context menu (-1: the run's job): Open in New
+// Window, Copy as JSON.
+func (p *jobPick) menu(stmt int) []appkit.MenuItem {
+	if p.run == nil || p.snap.Job == nil || stmt >= len(p.script.Statements) {
+		return nil
+	}
+
+	run, ref, running := p.nodeRun(stmt)
+	open := appkit.MenuItem{
+		Title: openJobWindowTitle, Symbol: "macwindow.badge.plus",
+		Run:     func() { p.host.openWindow(run, ref) },
+		Enabled: func() bool { return !running },
+	}
+
+	if running {
+		open.ToolTip = stillRunningTip
+	}
+
+	return []appkit.MenuItem{
+		open,
+		{Title: copyJobJSONTitle, Symbol: "curlybraces", Run: func() { p.host.copyJSON(ref) }},
+	}
+}
+
+// nodeRun is node stmt's job, and the run that shows it when it is the
+// root (nil for a statement); running says it has not finished.
+func (p *jobPick) nodeRun(stmt int) (*app.Run, bq.JobRef, bool) {
+	if stmt < 0 {
+		run := p.run
+
+		return run, *p.snap.Job, runGoingState(p.snap.State)
+	}
+
+	st := p.script.Statements[stmt]
+
+	return nil, st.Ref, st.State == app.StatementRunning || st.State == app.StatementPending
 }
 
 // backOut picks the script again (its query's panes are being parked:
