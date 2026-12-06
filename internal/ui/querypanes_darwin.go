@@ -211,11 +211,34 @@ func (s *Shell) statementInEditor(st app.Statement, sql string, run int, done fu
 	}()
 }
 
-// focusLineage selects statement box n in the lineage (0: none).
-func (s *Shell) focusLineage(n int) {
-	if s.lineage != nil {
-		s.lineage.focusStatement(n)
+// focusLineage selects statement st's box in the lineage: the box that
+// starts where st is in the open query (nil: clears it). A statement the
+// open query does not hold selects nothing, and the lineage says so.
+func (s *Shell) focusLineage(st *app.Statement, sql string, run int) {
+	if s.lineage == nil {
+		return
 	}
+
+	s.lineageGen++
+	gen := s.lineageGen
+
+	if st == nil {
+		s.lineage.focusLine(0, false)
+
+		return
+	}
+
+	s.statementInEditor(*st, sql, run, func(line, _, _ int, ok bool) {
+		if gen != s.lineageGen {
+			return
+		}
+
+		if !ok {
+			line = 0
+		}
+
+		s.lineage.focusLine(line, true)
+	})
 }
 
 // openWindow opens a Results window of run, or, without one, of a run of

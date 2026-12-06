@@ -245,8 +245,9 @@ type Shell struct {
 	// focusChild is a statement's run whose grid takes the focus once it
 	// shows (View Results; nil: none).
 	focusChild *app.Run
-	// tintGen drops a statement tint whose lookup a newer pick overtook.
-	tintGen int
+	// tintGen drops a statement tint whose lookup a newer pick overtook;
+	// lineageGen likewise for the lineage's selection.
+	tintGen, lineageGen int
 	// statusPaths is the library query of each editor run still going,
 	// by run ID (queryStatus_darwin.go).
 	statusPaths map[int]string

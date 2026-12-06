@@ -49,9 +49,11 @@ type lineageCtl struct {
 
 	stats LineageStats
 
-	// focus is the statement box the job tree's pick selects (1-based
-	// statement number; 0: none), kept across rebuilds.
-	focus int
+	// focus is the document line of the statement the job tree picked
+	// (0: none, or not in the open query), focusPicked that a statement
+	// is picked; both kept across rebuilds.
+	focus       int
+	focusPicked bool
 }
 
 func newLineageCtl(s *Shell) *lineageCtl {
@@ -266,7 +268,7 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 
 	for _, p := range c.panes() {
 		p.chrome(c.shown)
-		p.focusStatement(c.focus)
+		p.focusLine(c.focus, c.focusPicked)
 	}
 
 	// The user toggled, switched direction or names, or rescaled while this was
@@ -282,15 +284,15 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 	c.stats.Apply, c.stats.MaxApply = d, max(c.stats.MaxApply, d)
 }
 
-// focusStatement selects statement box n in every surface and scrolls it
-// into view (the job tree picked that statement); 0 clears what it
-// selected. A graph without box n (the query was edited, a CALL ran)
-// stays as it is.
-func (c *lineageCtl) focusStatement(n int) {
-	c.focus = n
+// focusLine selects, in every surface, the statement box that starts on
+// document line line, where the job tree's picked statement is (picked
+// false: none is picked). A picked statement without a box (line 0, or no
+// box there) selects nothing and says the open query does not match.
+func (c *lineageCtl) focusLine(line int, picked bool) {
+	c.focus, c.focusPicked = line, picked
 
 	for _, p := range c.panes() {
-		p.focusStatement(n)
+		p.focusLine(line, picked)
 	}
 }
 

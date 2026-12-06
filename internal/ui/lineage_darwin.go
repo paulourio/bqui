@@ -55,7 +55,10 @@ type LineagePane struct {
 	cteScene *lineageview.Scene
 	overview lineageview.Paint // the minimap's lists
 	drawAll  bool              // CopyImage: draw everything, not only the visible part
-	focusKey uint64            // the box focusStatement selected (0: none)
+	focusKey uint64            // the box focusLine selected (0: none)
+	// mismatch says the open query has no statement box where the job
+	// tree's picked statement starts.
+	mismatch objc.ID
 }
 
 func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
@@ -75,6 +78,16 @@ func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 		appkit.Equal(appkit.Anchor(p.Scroll, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
 	)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
+
+	p.mismatch = appkit.SecondaryLabel(lineageMismatch)
+	appkit.UseAutoLayout(p.mismatch)
+	objc.Msg(p.View, "addSubview:", p.mismatch)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(p.mismatch, "leadingAnchor"), appkit.Anchor(p.View, "leadingAnchor"), minimapInset),
+		appkit.Equal(appkit.Anchor(p.mismatch, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), -minimapInset),
+	)
+	appkit.SetHidden(p.mismatch, true)
+
 	p.minimap = newGraphMinimap(p, p.View, p.Scroll, c.s.main, "lineage-minimap")
 	appkit.OnScrollChange(p.Scroll, p.fit)
 
@@ -296,27 +309,37 @@ func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
 	}
 }
 
-// focusStatement selects statement box n (1-based; 0 clears the box it
-// selected before) and scrolls it into view.
-func (p *LineagePane) focusStatement(n int) {
+// lineageMismatch is the pane's line when the job tree picked a
+// statement the open query has no box for.
+const lineageMismatch = "The open query no longer matches this run."
+
+// focusLine selects the statement box that starts on document line line
+// and scrolls it into view (the job tree picked that statement). Line 0
+// with picked clears the selection and says the open query does not match
+// the run; without picked it only clears what focusLine selected.
+func (p *LineagePane) focusLine(line int, picked bool) {
 	if p.scene == nil || p.lay == nil {
+		appkit.SetHidden(p.mismatch, true)
+
 		return
 	}
 
 	v := p.views().Get(p.ctl.doc)
 
-	if n <= 0 {
-		if p.focusKey != 0 && v.Selected == p.focusKey {
-			v.Selected = 0
-			appkit.SetNeedsDisplay(p.Canvas)
-		}
-
-		p.focusKey = 0
-
-		return
+	if p.focusKey != 0 && v.Selected == p.focusKey {
+		v.Selected = 0
+		appkit.SetNeedsDisplay(p.Canvas)
 	}
 
-	i := p.statementBox(n)
+	p.focusKey = 0
+
+	i := int32(-1)
+	if line > 0 {
+		i = p.boxOnLine(line)
+	}
+
+	appkit.SetHidden(p.mismatch, !picked || i >= 0)
+
 	if i < 0 {
 		return
 	}
@@ -332,15 +355,26 @@ func (p *LineagePane) focusStatement(n int) {
 	appkit.SetNeedsDisplay(p.Canvas)
 }
 
-// statementBox is the element of statement n's box, or -1.
-func (p *LineagePane) statementBox(n int) int32 {
+// boxOnLine is the element of the statement box that starts on document
+// line line, or -1.
+func (p *LineagePane) boxOnLine(line int) int32 {
 	for i := range int32(p.scene.Len()) { //nolint:gosec // bounded by dag.MaxNodes
-		if nd := p.scene.Node(i); nd != nil && nd.Kind == lineage.KindBox && int(nd.Stmt) == n {
+		if nd := p.scene.Node(i); nd != nil && nd.Kind == lineage.KindBox && int(nd.Line) == line {
 			return i
 		}
 	}
 
 	return -1
+}
+
+// Mismatch is the line saying the open query does not match the picked
+// statement ("" while hidden; smoke checks).
+func (p *LineagePane) Mismatch() string {
+	if viewHidden(p.mismatch) {
+		return ""
+	}
+
+	return appkit.StringValue(p.mismatch)
 }
 
 // SelectedStatement is the statement number of the selected box, 0 when

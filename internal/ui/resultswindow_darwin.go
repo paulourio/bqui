@@ -440,7 +440,7 @@ func (w *ResultsWindow) goToStatement(st app.Statement, sql string, run int) {
 func (*ResultsWindow) tintStatement(*app.Statement, string, int) {}
 
 // focusLineage does nothing: a results window has no lineage.
-func (*ResultsWindow) focusLineage(int) {}
+func (*ResultsWindow) focusLineage(*app.Statement, string, int) {}
 
 // openWindow and copyJSON act through the window that opened this one.
 func (w *ResultsWindow) openWindow(r *app.Run, ref bq.JobRef) { w.shell.openWindow(r, ref) }

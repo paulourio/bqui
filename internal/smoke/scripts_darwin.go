@@ -104,6 +104,10 @@ type scriptJobsResult struct {
 
 	// Lineage follows the pick.
 	LineagePicked, LineageBack int
+	// A script whose DECLARE and SET have no box: statements map by
+	// position, not by count.
+	DeclareCTAS, DeclareSelect, DeclareNone int
+	DeclareMismatch                         string
 
 	// Go to a statement in the editor.
 	GoTo, GoToAfterEdit [2]int
@@ -313,6 +317,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	scriptHistory(s, job, &r)
 	scriptHeld(s, &r)
 	scriptFailed(s, &r)
+	scriptLineageDeclare(s, orig.Workbook, &r)
 	scriptStatus(s, q.Path, other.Path, &r)
 
 	// The windows this flow closed release their targets on later turns:
@@ -718,6 +723,57 @@ func settleTargets() {
 	}
 }
 
+// declareDoc's DECLARE and SET have no lineage box: its CTAS is box 2
+// and its query box 4, while the fake runs every statement as a job.
+const declareDoc = "DECLARE n INT64 DEFAULT 3;\nCREATE TEMP TABLE smoke_d AS SELECT 1 AS x;\nSET n = 4;\nSELECT x FROM smoke_d LIMIT 3;\n"
+
+// scriptLineageDeclare picks each statement of declareDoc with the Lineage
+// tab shown: the CTAS and the query select their own boxes; the DECLARE
+// selects none and the lineage says the query does not match.
+func scriptLineageDeclare(s *ui.Shell, workbook string, r *scriptJobsResult) {
+	r.DeclareCTAS, r.DeclareSelect, r.DeclareNone = -1, -1, -1
+
+	if s.Lineage() == nil {
+		return
+	}
+
+	q, err := s.Workspace.Library().CreateQuery(workbook, declareDoc)
+	if err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	onMain(func() { s.OpenLibraryQuery(q.Path) })
+
+	if run := waitRun(s, func() { s.RunSQL(declareDoc) }); run == nil {
+		r.Err = "the DECLARE script did not run"
+
+		return
+	}
+
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 5 })
+	onMain(func() { s.SelectTab(ui.TabLineage) })
+	waitMain(loadTimeout, func() bool { return s.Lineage().Scene() != nil })
+
+	pick := func(stmt, want int) int {
+		pickNode(s, stmt)
+		waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == want })
+
+		got := -1
+		onMain(func() { got = s.Lineage().SelectedStatement() })
+
+		return got
+	}
+
+	r.DeclareCTAS = pick(1, 2)
+	r.DeclareSelect = pick(3, 4)
+	r.DeclareNone = pick(0, 0)
+	waitMain(loadTimeout, func() bool { return s.Lineage().Mismatch() != "" })
+	onMain(func() { r.DeclareMismatch = s.Lineage().Mismatch() })
+	pickNode(s, -1)
+}
+
 // scriptFailed runs the script with a syntax error in its third
 // statement: the script stops there.
 func scriptFailed(s *ui.Shell, r *scriptJobsResult) {
@@ -798,4 +854,8 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		r.StatusDone == "checkmark.circle" && r.StatusFailed == "xmark.octagon" && r.StatusOpened == "doc.text",
 		"running %q (second window %q), done %q, failed %q, opened %q",
 		r.StatusRunning, r.StatusOther, r.StatusDone, r.StatusFailed, r.StatusOpened)
+	rep.check("script-lineage-position", r.DeclareCTAS == 2 && r.DeclareSelect == 4 && r.DeclareNone == 0 &&
+		r.DeclareMismatch == "The open query no longer matches this run.",
+		"DECLARE script: CTAS → box %d (want 2), SELECT → box %d (want 4), DECLARE → %d with %q",
+		r.DeclareCTAS, r.DeclareSelect, r.DeclareNone, r.DeclareMismatch)
 }

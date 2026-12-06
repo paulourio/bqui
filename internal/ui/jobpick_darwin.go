@@ -40,9 +40,9 @@ type pickHost interface {
 	// answer as JSON.
 	openWindow(r *app.Run, ref bq.JobRef)
 	copyJSON(ref bq.JobRef)
-	// focusLineage selects statement box n in the window's lineage (0:
-	// none).
-	focusLineage(n int)
+	// focusLineage selects a statement's box in the window's lineage, by
+	// where the statement is in the open query (nil: none).
+	focusLineage(st *app.Statement, sql string, run int)
 	// goToStatement moves the editor to a statement of the run whose SQL
 	// is sql (run is its run ID).
 	goToStatement(st app.Statement, sql string, run int)
@@ -406,7 +406,7 @@ func (p *jobPick) pick(stmt int) {
 			p.host.showHeld(h)
 		}
 
-		p.host.focusLineage(0)
+		p.host.focusLineage(nil, "", 0)
 		p.host.tintStatement(nil, "", 0)
 		p.show()
 
@@ -427,27 +427,8 @@ func (p *jobPick) pick(stmt int) {
 	p.childRunning = st.State == app.StatementRunning || st.State == app.StatementPending
 	p.host.hideListing()
 	p.host.showChild(child, release)
-	p.host.focusLineage(lineageBox(p.script, stmt))
+	p.host.focusLineage(&st, p.runSQL(), p.snap.ID)
 	p.host.tintStatement(&st, p.runSQL(), p.snap.ID)
-}
-
-// lineageBox is the lineage box of statement stmt: the lineage numbers
-// the document's statements as BigQuery numbers a script's child jobs,
-// and an expression has no box (0).
-func lineageBox(s app.Script, stmt int) int {
-	if s.Statements[stmt].Expression || s.Cut {
-		return 0
-	}
-
-	n := 0
-
-	for _, st := range s.Statements[:stmt+1] {
-		if !st.Expression {
-			n++
-		}
-	}
-
-	return n
 }
 
 // reopenChild opens the shown statement again once the listing reports
@@ -569,7 +550,7 @@ func (p *jobPick) drop(keep *app.Run) {
 	p.reset()
 	p.list.Show(nil, "")
 	p.host.hideListing()
-	p.host.focusLineage(0)
+	p.host.focusLineage(nil, "", 0)
 	p.host.tintStatement(nil, "", 0)
 }
 
