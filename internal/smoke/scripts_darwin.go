@@ -85,6 +85,7 @@ type scriptJobsResult struct {
 	ViewRowsPicked, ViewRowTab int
 	ViewRowsFocus              string
 	FailedSymbols              []string
+	Stages                     []string
 
 	Err string
 }
@@ -385,6 +386,21 @@ func scriptListing(s *ui.Shell, r *scriptJobsResult) {
 		r.Summary, r.PlanHint, r.GraphHint = l.Plan.Summary(), l.Plan.Hint(), l.Graph.Hint()
 		r.JSONLines, r.ChartNote = l.JSONLines(), l.ChartNote()
 		r.Cost = l.Results.CellText(0, "cost").Text
+	})
+
+	// The stage counts fill in from the statements' jobs.
+	stages := func() []string {
+		var out []string
+		for i := range 4 {
+			out = append(out, l.Plan.CellText(i, "stages").Text)
+		}
+
+		return out
+	}
+
+	waitMain(loadTimeout, func() bool { return slices.Equal(stages(), []string{"2", "3", "4", "5"}) })
+	onMain(func() {
+		r.Stages = stages()
 
 		// A row of the Exec Details listing picks its statement.
 		s.SelectTab(ui.TabPlan)
@@ -475,4 +491,5 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		r.ViewDDLPicked, r.ViewDDLTab, r.ViewDDLFocus, r.ViewRowsPicked, r.ViewRowTab, r.ViewRowsFocus)
 	rep.check("script-failed", len(r.FailedSymbols) == 4 && r.FailedSymbols[3] == "xmark.octagon" && r.FailedSymbols[0] == "xmark.octagon",
 		"SELEC in statement 3: %q", r.FailedSymbols)
+	rep.check("script-stages", slices.Equal(r.Stages, []string{"2", "3", "4", "5"}), "stage cells %q", r.Stages)
 }

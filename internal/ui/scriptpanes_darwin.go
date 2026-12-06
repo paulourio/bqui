@@ -82,9 +82,10 @@ func (sp *ScriptPanes) Tabs() [spCount]objc.ID { return sp.tabs }
 // show lists parent's statements (state: the run's, for the summary) in
 // place of the tabs' own views; picked is the statement to select (-1:
 // none).
-func (sp *ScriptPanes) show(parent *bigquery.Job, script app.Script, state string, pricing app.Pricing) {
+func (sp *ScriptPanes) show(parent *bigquery.Job, script app.Script, state string, pricing app.Pricing, d stageDetails) {
 	r := sp.rows
 	r.parent, r.script, r.state, r.pricing = parent, script, state, pricing
+	r.stages, r.pending, r.limit = d.Stages, d.Pending, d.Limit
 	sp.lines = app.ScriptListingJSON(script)
 
 	for _, p := range []*StatementsPane{sp.Results, sp.Plan, sp.Graph} {

@@ -122,8 +122,8 @@ func (s *Shell) showChild(r *app.Run) { s.showRunCore(r, s.chartSource(r)) }
 
 // showListing lists a script's statements in the tabs that follow the
 // job tree's pick, hideListing gives them back their own views.
-func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string) {
-	s.Script.show(parent, sc, state, s.usage.Pricing())
+func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string, d stageDetails) {
+	s.Script.show(parent, sc, state, s.usage.Pricing(), d)
 	s.syncControls()
 }
 

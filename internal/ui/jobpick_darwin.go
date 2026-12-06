@@ -31,7 +31,7 @@ type pickHost interface {
 	// showListing shows a script's statement listing in the tabs that
 	// follow the pick (the script itself is picked; state is the run's),
 	// hideListing their own views again.
-	showListing(parent *bigquery.Job, s app.Script, state string)
+	showListing(parent *bigquery.Job, s app.Script, state string, d stageDetails)
 	hideListing()
 	// main runs fn on the main thread unless the window closed.
 	main(fn func())
@@ -64,6 +64,14 @@ type jobPick struct {
 	held         *parked  // the script's run while a statement shows
 	child        *app.Run // the shown statement's run
 	childRunning bool     // the child was opened before its statement finished
+
+	// details are the statements' stage counts read with jobs.get while
+	// the listing shows (at most maxStatementDetails, statementFetchers
+	// at once; fetchCtx ends them with the run).
+	details  stageDetails
+	fetching int
+	fetchCtx context.Context
+	fetchEnd context.CancelFunc
 
 	gen         int
 	cancel      context.CancelFunc
@@ -250,7 +258,8 @@ func (p *jobPick) show() {
 	p.list.Show(rows, p.script.Note())
 
 	if p.held == nil && p.picked < 0 && app.IsScriptJob(p.parent) {
-		p.host.showListing(p.parent, p.script, rows[0].State)
+		p.prefetch()
+		p.host.showListing(p.parent, p.script, rows[0].State, p.details)
 	} else {
 		p.host.hideListing()
 	}
@@ -274,6 +283,78 @@ func runNodeState(snap app.RunSnapshot, job string) string {
 	}
 
 	return job
+}
+
+// statementFetchers is how many statement jobs the listing reads at once.
+const statementFetchers = 4
+
+// stageDetails are the stage counts the listing read from statements'
+// jobs, by job ID, and the reads in flight.
+type stageDetails struct {
+	Stages  map[string]app.StageCount
+	Pending map[string]bool
+	Limit   bool // the script has more statements than are read
+}
+
+// prefetch reads the stage counts the listing lacks: each finished
+// statement among the first maxStatementDetails without a listed plan,
+// statementFetchers at a time, through the window's job cache.
+func (p *jobPick) prefetch() {
+	sts := p.script.Statements
+	p.details.Limit = len(sts) > maxStatementDetails
+
+	if p.fetchCtx == nil {
+		p.fetchCtx, p.fetchEnd = context.WithCancel(context.Background())
+	}
+
+	for _, st := range sts[:min(len(sts), maxStatementDetails)] {
+		if p.fetching >= statementFetchers {
+			return
+		}
+
+		id := st.Ref.JobID
+		_, known := p.details.Stages[id]
+
+		if st.State != app.StatementDone || st.Stages.Known || known || p.details.Pending[id] {
+			continue
+		}
+
+		if p.details.Pending == nil {
+			p.details.Pending, p.details.Stages = map[string]bool{}, map[string]app.StageCount{}
+		}
+
+		p.details.Pending[id] = true
+		p.fetching++
+		p.fetch(st.Ref)
+	}
+}
+
+// fetch reads one statement's job off the main thread.
+func (p *jobPick) fetch(ref bq.JobRef) {
+	parent, gen := p.fetchCtx, p.gen
+
+	go func() {
+		ctx, cancel := context.WithTimeout(parent, metadataTimeout)
+		j, err := p.store.Job(ctx, ref)
+		cancel()
+
+		p.host.main(func() {
+			if gen != p.gen {
+				return
+			}
+
+			p.fetching--
+			delete(p.details.Pending, ref.JobID)
+
+			c := app.StagesOf(j)
+			if err != nil {
+				c = app.StageCount{} // unknown: shown as —, not read again
+			}
+
+			p.details.Stages[ref.JobID] = c
+			p.show()
+		})
+	}()
 }
 
 // userPick is a pick the user made in the tree, the listing or View
@@ -387,6 +468,13 @@ func (p *jobPick) reset() {
 		p.refresh.Stop()
 		p.refresh = nil
 	}
+
+	if p.fetchEnd != nil {
+		p.fetchEnd()
+		p.fetchCtx, p.fetchEnd = nil, nil
+	}
+
+	p.details, p.fetching = stageDetails{}, 0
 
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
