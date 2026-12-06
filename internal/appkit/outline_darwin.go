@@ -756,12 +756,21 @@ func (o *Outline) RedrawItem(item uint64) {
 // RedrawVisible refreshes the rows on screen and those AppKit prepared
 // around them (their content changed, not their number); the others are
 // asked for as they scroll in. Its cost follows the view, not the rows.
+// A hidden outline reloads in full instead (no views are made until it
+// shows): reloading rows of a hidden view-based outline left a freed
+// cell view behind, which the next layout messaged (NSZombieEnabled).
 func (o *Outline) RedrawVisible() {
 	if o == nil || o.View == objc.Nil {
 		return
 	}
 
 	checkReentrancy("outline redraw")
+
+	if objc.Send[bool](o.View, "isHiddenOrHasHiddenAncestor") || objc.Msg(o.View, "window") == objc.Nil {
+		objc.Msg(o.View, "reloadData")
+
+		return
+	}
 
 	r := unionRect(objc.Send[Rect](o.View, "visibleRect"), objc.Send[Rect](o.View, "preparedContentRect"))
 	rows := objc.Send[nsRange](o.View, "rowsInRect:", r)
@@ -771,13 +780,11 @@ func (o *Outline) RedrawVisible() {
 		return
 	}
 
-	// No inner autorelease pool here: the cell views the delegate returns
-	// are autoreleased, and AppKit may keep a prepared row's views without
-	// retaining them until the run loop's pool drains (zombie runs showed
-	// a freed NSTableCellView messaged on the next layout).
-	rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
-	colSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: cols})
-	objc.Msg(o.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
+	objc.WithPool(func() {
+		rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
+		colSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: cols})
+		objc.Msg(o.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
+	})
 }
 
 // Expand expands item; recursive also expands its descendants. Item 0 is the
