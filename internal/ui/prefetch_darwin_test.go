@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -69,6 +71,7 @@ func TestPrefetchSurvivesRelisting(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+			t.Cleanup(func() { onMain(t, func() { objc.Msg(s.Window, "close") }) })
 
 			var script *app.Run
 
@@ -84,15 +87,26 @@ func TestPrefetchSurvivesRelisting(t *testing.T) {
 
 			onMain(t, func() { s.JobList().Outline().Select(s.JobList().Item(-1)) })
 			waitMain(t, "the listing", func() bool { return s.Listing().Shown() })
-			time.Sleep(3 * time.Second)
 
+			// Lost reads leave a cell at "…" for good: give the reads up to
+			// 3 s to fill every cell.
 			var cells []string
 
-			onMain(t, func() {
-				for i := range 4 {
-					cells = append(cells, s.Listing().Plan.CellText(i, "stages").Text)
-				}
+			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+				cells = cells[:0]
 
+				onMain(t, func() {
+					for i := range 4 {
+						cells = append(cells, s.Listing().Plan.CellText(i, "stages").Text)
+					}
+				})
+
+				if !slices.Contains(cells, stagesFetching) && !slices.Contains(cells, stagesUnknown) || time.Now().After(deadline) {
+					break
+				}
+			}
+
+			onMain(t, func() {
 				t.Logf("delay %v: stage cells %q, fetching %d, pending %v", delay, cells, s.pick.fetching, s.pick.details.Pending)
 			})
 
