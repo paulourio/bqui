@@ -242,6 +242,9 @@ type Shell struct {
 	// and keeps finished child jobs for it and the runner.
 	pick    *jobPick
 	scripts *app.ScriptStore
+	// focusChild is a statement's run whose grid takes the focus once it
+	// shows (View Results; nil: none).
+	focusChild *app.Run
 
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).
@@ -328,6 +331,10 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.runPanes = newRunPanes(runPanesOptions{
 		Post: s.main, Notify: s.notify, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
+		Listing: &listingHost{
+			pick:        func(i int) { s.pick.userPick(i) },
+			viewResults: s.viewStatementResults,
+		},
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
 			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
@@ -822,7 +829,8 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	// By ID, not segment.
-	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View, s.lineage.host}
+	tabs := s.Script.Tabs() // Results … Graph, each with the statement listing
+	s.tabViews = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], s.Job.View, s.History.View, s.lineage.host}
 
 	if s.lineageOn {
 		s.lineage.buildTab()
@@ -1009,6 +1017,10 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	s.Inspector.PreviewPane().Update(r)
 	s.pick.update(r, shown)
 
+	if shown && r == s.focusChild {
+		s.focusChildResults()
+	}
+
 	snap := r.Snapshot()
 
 	if snap.State == app.RunDone || snap.State == app.RunFailed || snap.State == app.RunCancelled {
@@ -1089,6 +1101,32 @@ func (s *Shell) Stop() {
 		r.Cancel()
 	}
 }
+
+// viewStatementResults is a statement's View Results: it picks the
+// statement, selects Results and puts the focus in its grid (or on its
+// statement summary) once the statement's run shows them.
+func (s *Shell) viewStatementResults(stmt int) {
+	s.pick.userPick(stmt)
+	s.SelectTab(TabResults)
+	s.focusChild = s.pick.child
+	s.focusChildResults()
+}
+
+// focusChildResults puts the focus in the picked statement's grid or
+// summary once its run shows one (View Results).
+func (s *Shell) focusChildResults() {
+	if s.focusChild == nil || s.focusChild != s.Results.Current() {
+		return
+	}
+
+	if s.Results.FocusGrid(s.Window) {
+		s.focusChild = nil
+	}
+}
+
+// Listing is the statement listing shown while a script is picked
+// (smoke checks).
+func (s *Shell) Listing() *ScriptPanes { return s.Script }
 
 // JobList is the job tree beside the bottom tabs (smoke checks).
 func (s *Shell) JobList() *JobList { return s.pick.list }

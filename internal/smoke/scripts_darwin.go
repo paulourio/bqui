@@ -67,6 +67,25 @@ type scriptJobsResult struct {
 	AfterPicked      int
 	CancelledSymbols []string
 
+	// The statement listing (Script picked).
+	TabsEnabled                bool
+	Listing                    bool
+	PlanRows, GraphRows        int
+	ResultsRows                int
+	Pos, Bytes                 []string
+	Summary, PlanHint          string
+	GraphHint                  string
+	JSONLines                  int
+	ChartNote                  string
+	Cost                       string
+	TablePicked                int
+	TablePlan                  int64
+	ViewDDLPicked, ViewDDLTab  int
+	ViewDDLFocus               string
+	ViewRowsPicked, ViewRowTab int
+	ViewRowsFocus              string
+	FailedSymbols              []string
+
 	Err string
 }
 
@@ -232,6 +251,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	pickNode(s, -1)
 	waitMain(loadTimeout, func() bool { return s.Results.Current() == run })
 	onMain(func() { r.BackSame, r.BackHeldNone = s.Results.Current() == run, s.HeldRun() == nil })
+	scriptListing(s, &r)
 
 	// Fold and unfold; a new window starts folded.
 	onMain(func() {
@@ -256,6 +276,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	scriptHistory(s, job, &r)
 	scriptHeld(s, &r)
+	scriptFailed(s, &r)
 
 	return r
 }
@@ -345,6 +366,63 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 	onMain(func() { r.CancelledSymbols = treeSymbols(s) })
 }
 
+// scriptListing reads the statement listing with the script picked, picks
+// a statement from it and uses View Results.
+func scriptListing(s *ui.Shell, r *scriptJobsResult) {
+	l := s.Listing()
+
+	waitMain(loadTimeout, func() bool { return l.Shown() && l.Plan.Rows() == 4 })
+	onMain(func() {
+		r.TabsEnabled = s.TabSegmentEnabled(ui.TabPlan) && s.TabSegmentEnabled(ui.TabGraph)
+		r.Listing = l.Shown()
+		r.PlanRows, r.GraphRows, r.ResultsRows = l.Plan.Rows(), l.Graph.Rows(), l.Results.Rows()
+
+		for i := range 4 {
+			r.Pos = append(r.Pos, l.Plan.CellText(i, "pos").Text)
+			r.Bytes = append(r.Bytes, l.Plan.CellText(i, "bytes").Text)
+		}
+
+		r.Summary, r.PlanHint, r.GraphHint = l.Plan.Summary(), l.Plan.Hint(), l.Graph.Hint()
+		r.JSONLines, r.ChartNote = l.JSONLines(), l.ChartNote()
+		r.Cost = l.Results.CellText(0, "cost").Text
+
+		// A row of the Exec Details listing picks its statement.
+		s.SelectTab(ui.TabPlan)
+		l.Plan.Outline.Select(l.Plan.Item(2))
+	})
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 2 && s.Plan.Rows() == 4 })
+	onMain(func() { r.TablePicked, r.TablePlan = s.JobList().Picked(), s.Plan.Rows() })
+
+	// View Results on a CTAS statement: its summary takes the focus; on
+	// the query: its grid.
+	pickNode(s, -1)
+	waitMain(loadTimeout, func() bool { return l.Shown() })
+	onMain(func() { s.SelectTab(ui.TabPlan); l.Plan.ClickViewResults(1) })
+	waitMain(loadTimeout, func() bool { return s.Results.Focused(s.Window) == "summary" })
+	onMain(func() {
+		r.ViewDDLPicked, r.ViewDDLTab, r.ViewDDLFocus = s.JobList().Picked(), s.SelectedTab(), s.Results.Focused(s.Window)
+	})
+
+	pickNode(s, -1)
+	waitMain(loadTimeout, func() bool { return l.Shown() })
+	onMain(func() { s.SelectTab(ui.TabGraph); l.Graph.ClickViewResults(3) })
+	waitMain(loadTimeout, func() bool { return s.Results.Focused(s.Window) == "grid" })
+	onMain(func() {
+		r.ViewRowsPicked, r.ViewRowTab, r.ViewRowsFocus = s.JobList().Picked(), s.SelectedTab(), s.Results.Focused(s.Window)
+	})
+
+	pickNode(s, -1)
+	waitMain(loadTimeout, func() bool { return l.Shown() })
+}
+
+// scriptFailed runs the script with a syntax error in its third
+// statement: the script stops there.
+func scriptFailed(s *ui.Shell, r *scriptJobsResult) {
+	waitRun(s, func() { s.RunSQL(strings.Replace(scriptDoc, "SELECT 3", "SELEC 3", 1)) })
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 4 })
+	onMain(func() { r.FailedSymbols = treeSymbols(s) })
+}
+
 func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-folded-start", r.Err == "" && r.StartFolded && r.StartWidth == 28 && r.PlainFolded &&
 		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
@@ -374,4 +452,27 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 		"held: %d rows %q; after release %d rows, picked %d (want 0)", r.RunningRows, r.RunningSymbols, r.AfterReleaseRows, r.AfterPicked)
 	rep.check("script-cancelled", slices.Equal(r.CancelledSymbols, []string{"slash.circle", "slash.circle"}),
 		"after Stop: %q", r.CancelledSymbols)
+	scriptListingChecks(rep, r)
+}
+
+// scriptListingChecks are the checks of the listing and what follows it.
+func scriptListingChecks(rep *Report, r scriptJobsResult) {
+	rep.check("script-tabs-enabled", r.TabsEnabled, "Exec Details and Exec Graph enabled %v", r.TabsEnabled)
+	rep.check("script-table", r.Listing && r.PlanRows == 4 && slices.Equal(r.Pos, []string{"1:1", "4:1", "7:1", "10:1"}) &&
+		slices.Equal(r.Bytes, []string{"1.00 MiB", "2.00 MiB", "3.00 MiB", "4.00 MiB"}) &&
+		strings.Contains(r.Summary, "4 statements") && strings.Contains(r.Summary, "Succeeded") && strings.HasPrefix(r.PlanHint, "A script has no plan"),
+		"listing %v, %d rows, pos %q, bytes %q, summary %q, hint %q", r.Listing, r.PlanRows, r.Pos, r.Bytes, r.Summary, r.PlanHint)
+	rep.check("script-graph-table", r.GraphRows == 4 && strings.HasSuffix(r.GraphHint, "see its graph."),
+		"Exec Graph: %d rows, hint %q", r.GraphRows, r.GraphHint)
+	rep.check("script-listing", r.ResultsRows == 4 && r.JSONLines == 4 && r.ChartNote == "Pick a statement to chart its results." &&
+		strings.Contains(r.Cost, "$"),
+		"Results %d rows, JSON %d lines, Chart %q, cost %q", r.ResultsRows, r.JSONLines, r.ChartNote, r.Cost)
+	rep.check("script-table-pick", r.TablePicked == 2 && r.TablePlan == 4,
+		"listing row 3: picked %d, %d plan rows", r.TablePicked, r.TablePlan)
+	rep.check("script-view-results", r.ViewDDLPicked == 1 && r.ViewDDLTab == ui.TabResults && r.ViewDDLFocus == "summary" &&
+		r.ViewRowsPicked == 3 && r.ViewRowTab == ui.TabResults && r.ViewRowsFocus == "grid",
+		"row 2: picked %d tab %d focus %q; row 4: picked %d tab %d focus %q",
+		r.ViewDDLPicked, r.ViewDDLTab, r.ViewDDLFocus, r.ViewRowsPicked, r.ViewRowTab, r.ViewRowsFocus)
+	rep.check("script-failed", len(r.FailedSymbols) == 4 && r.FailedSymbols[3] == "xmark.octagon" && r.FailedSymbols[0] == "xmark.octagon",
+		"SELEC in statement 3: %q", r.FailedSymbols)
 }

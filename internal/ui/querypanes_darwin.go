@@ -6,6 +6,8 @@ import (
 	"context"
 	"strconv"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/plan"
@@ -117,6 +119,15 @@ func (s *Shell) openChild(ref bq.JobRef) *app.Run { return s.Runner.OpenJob(ref)
 // showChild shows a statement's run; the script's editor run keeps its
 // marks.
 func (s *Shell) showChild(r *app.Run) { s.showRunCore(r, s.chartSource(r)) }
+
+// showListing lists a script's statements in the tabs that follow the
+// job tree's pick, hideListing gives them back their own views.
+func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string) {
+	s.Script.show(parent, sc, state, s.usage.Pricing())
+	s.syncControls()
+}
+
+func (s *Shell) hideListing() { s.Script.hide() }
 
 // drop gives up the slot's ownership of its run (never blocks).
 func (p *parked) drop() {

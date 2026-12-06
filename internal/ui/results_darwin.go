@@ -397,6 +397,43 @@ func (p *ResultsPane) PastRunView() objc.ID { return p.pastRun }
 // SetEmptyText changes the text shown before anything runs.
 func (p *ResultsPane) SetEmptyText(text string) { appkit.SetString(p.empty, text) }
 
+// FocusGrid puts the focus in the grid, or on the statement summary of
+// a run without rows; false when neither shows yet.
+func (p *ResultsPane) FocusGrid(window objc.ID) bool {
+	switch {
+	case window == objc.Nil || p.run == nil:
+		return false
+	case p.grid != nil:
+		return objc.Send[bool](window, "makeFirstResponder:", p.Table.View)
+	case !viewHidden(p.summary.View):
+		// A selectable label takes the focus through its field editor.
+		objc.Msg(p.summary.object, "selectText:", objc.Nil)
+
+		return p.Focused(window) == "summary"
+	}
+
+	return false
+}
+
+// Focused says what of the pane holds window's focus: "grid",
+// "summary" (its object name, through the field editor) or "" (smoke
+// checks).
+func (p *ResultsPane) Focused(window objc.ID) string {
+	fr := objc.Msg(window, "firstResponder")
+
+	switch {
+	case fr == objc.Nil:
+		return ""
+	case fr == p.Table.View:
+		return "grid"
+	case fr == p.summary.object,
+		objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSTextView")) && objc.Msg(fr, "delegate") == p.summary.object:
+		return "summary"
+	}
+
+	return ""
+}
+
 // Current returns the run being shown (nil before the first run).
 func (p *ResultsPane) Current() *app.Run { return p.run }
 

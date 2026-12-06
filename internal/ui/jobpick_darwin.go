@@ -28,6 +28,11 @@ type pickHost interface {
 	// openChild is a run of a statement's job, which showChild shows.
 	openChild(ref bq.JobRef) *app.Run
 	showChild(r *app.Run)
+	// showListing shows a script's statement listing in the tabs that
+	// follow the pick (the script itself is picked; state is the run's),
+	// hideListing their own views again.
+	showListing(parent *bigquery.Job, s app.Script, state string)
+	hideListing()
 	// main runs fn on the main thread unless the window closed.
 	main(fn func())
 }
@@ -229,6 +234,7 @@ func (p *jobPick) schedule() {
 func (p *jobPick) show() {
 	if p.run == nil || p.snap.Job == nil {
 		p.list.Show(nil, "")
+		p.host.hideListing()
 
 		return
 	}
@@ -242,7 +248,12 @@ func (p *jobPick) show() {
 	}
 
 	p.list.Show(rows, p.script.Note())
-	p.list.Select(p.picked)
+
+	if p.held == nil && p.picked < 0 && app.IsScriptJob(p.parent) {
+		p.host.showListing(p.parent, p.script, rows[0].State)
+	} else {
+		p.host.hideListing()
+	}
 }
 
 // runNodeState is the root's state: the run's outcome once it ended (its
@@ -294,6 +305,8 @@ func (p *jobPick) pick(stmt int) {
 			p.host.showHeld(h)
 		}
 
+		p.show()
+
 		return
 	}
 
@@ -308,6 +321,7 @@ func (p *jobPick) pick(stmt int) {
 	p.list.Select(stmt)
 	p.child = p.host.openChild(st.Ref)
 	p.childRunning = st.State == app.StatementRunning || st.State == app.StatementPending
+	p.host.hideListing()
 	p.host.showChild(p.child)
 }
 
@@ -359,6 +373,7 @@ func (p *jobPick) drop(keep *app.Run) {
 	p.held, p.child = nil, nil
 	p.reset()
 	p.list.Show(nil, "")
+	p.host.hideListing()
 }
 
 // reset forgets the run: its tree, pick and loads.

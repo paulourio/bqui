@@ -97,8 +97,10 @@ func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal bool)
 		return
 	}
 
-	appkit.SetString(v.line, sum.Line)
-	appkit.SetString(v.object, sum.Object)
+	// Unchanged text is left alone: setting it again would end the
+	// selection, and the focus, View Results gave the object's name.
+	setIfChanged(v.line, sum.Line)
+	setIfChanged(v.object, sum.Object)
 	appkit.SetToolTip(v.object, sum.Object)
 	appkit.SetHidden(v.object, sum.Object == "")
 
@@ -172,3 +174,10 @@ func (p *JobPane) Value(key string) (string, bool) {
 }
 
 func viewHidden(v objc.ID) bool { return objc.Send[bool](v, "isHidden") }
+
+// setIfChanged sets a label's text unless it already shows it.
+func setIfChanged(label objc.ID, text string) {
+	if appkit.StringValue(label) != text {
+		appkit.SetString(label, text)
+	}
+}

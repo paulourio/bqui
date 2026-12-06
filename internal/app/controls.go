@@ -32,8 +32,9 @@ type Controls struct {
 	Format bool
 	// JobPlan enables Execution details and Execution graph, which follow
 	// the run in Results: its job reported a query plan, or the query is
-	// still running and its plan may come. A cache hit, a metadata-only
-	// statement or a job cancelled before it started has none.
+	// still running and its plan may come, or it is a script (the tabs
+	// list its statements). A cache hit, a metadata-only statement or a
+	// job cancelled before it started has none.
 	JobPlan bool
 	// JobInfo enables Job information, which also shows a draft's job:
 	// the run has a job, or will have one.
@@ -46,7 +47,7 @@ func ControlsFor(in ControlInputs) Controls {
 	active := r != nil && (r.State == RunRunning || r.State == RunFetching)
 	job := r != nil && (r.Job != nil || active && r.Kind != RunKindPreview)
 	// A reopened job has finished: its plan is known once it loads.
-	plan := r != nil && (r.Stages > 0 || active && r.Kind == RunKindQuery)
+	plan := r != nil && (r.Stages > 0 || active && r.Kind == RunKindQuery || IsScriptJob(r.JobDetails))
 
 	return Controls{
 		Run:     !active || r.Kind != RunKindQuery,

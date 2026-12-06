@@ -272,8 +272,8 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 	w.tabs.Select(initialTab)
 	appkit.UseAutoLayout(w.tabs.View)
 
-	p := w.panes
-	w.views = []objc.ID{p.Results.View, p.JSON.View, p.Chart.View, p.Plan.View, p.Graph.View, p.Job.View}
+	tabs := w.panes.Script.Tabs() // Results … Graph, each with the statement listing
+	w.views = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], w.panes.Job.View}
 
 	panes := appkit.NewView()
 	for j, v := range w.views {

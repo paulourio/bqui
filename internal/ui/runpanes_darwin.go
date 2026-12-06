@@ -21,6 +21,10 @@ type runPanes struct {
 	Plan    *PlanPane
 	Graph   *GraphPane
 	Job     *JobPane
+	// Script lists a script's statements in Results, JSON, Chart, Plan
+	// and Graph while the script itself is picked in the job tree; its
+	// containers stand in the window for those tabs' views.
+	Script *ScriptPanes
 }
 
 // runPanesOptions connect the panes to their window.
@@ -32,6 +36,7 @@ type runPanesOptions struct {
 	Chart   chartHost               // the chart's palette, picks and editor
 	Jobs    app.JobsBackend         // Job info
 	OnStage func(*plan.Plan, int64) // a selected plan stage (nil: none)
+	Listing *listingHost            // what the statement listing's rows do
 }
 
 func newRunPanes(o runPanesOptions) runPanes {
@@ -48,7 +53,7 @@ func newRunPanes(o runPanesOptions) runPanes {
 	chart.rename = res.RenameColumn
 	res.onStyles = chart.stylesChanged
 
-	return runPanes{
+	v := runPanes{
 		Results: res,
 		JSON:    json,
 		Chart:   chart,
@@ -56,6 +61,15 @@ func newRunPanes(o runPanesOptions) runPanes {
 		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),
 		Job:     newJobPane(o.Jobs, o.Post),
 	}
+
+	listing := o.Listing
+	if listing == nil {
+		listing = &listingHost{}
+	}
+
+	v.Script = newScriptPanes(&v, listing)
+
+	return v
 }
 
 // follow routes an update of r: Results and Chart take any run they show
@@ -127,4 +141,5 @@ func (v *runPanes) closePanes() {
 	v.Graph.SetPlan(nil)
 	v.Chart.Close()
 	v.Job.Close()
+	v.Script.hide()
 }
