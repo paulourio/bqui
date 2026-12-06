@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,11 +17,61 @@ func cacheRef(i int) bq.JobRef {
 	return bq.JobRef{Project: "p", JobID: "j" + strconv.Itoa(i), Location: "US"}
 }
 
-// sizedJob is a DONE job whose jobBytes is n (n ≥ 1024).
+// sizedJob is a job in state whose JSON is n bytes (n ≥ 200).
 func sizedJob(state string, n int) *bigquery.Job {
-	return &bigquery.Job{
+	j := &bigquery.Job{
 		Status:        &bigquery.JobStatus{State: state},
-		Configuration: &bigquery.JobConfiguration{Query: &bigquery.JobConfigurationQuery{Query: strings.Repeat("q", n-1024)}},
+		Configuration: &bigquery.JobConfiguration{Query: &bigquery.JobConfigurationQuery{Query: "q"}},
+	}
+	j.Configuration.Query.Query = strings.Repeat("q", n-int(jobBytes(j))+1)
+
+	return j
+}
+
+// A job's size counts all it holds: a large schema, timeline and
+// referenced tables weigh as much as their JSON, so such a job can be
+// over the budget even with a short query.
+func TestJobBytesCountsEverything(t *testing.T) {
+	j := sizedJob("DONE", 2000)
+	j.Statistics = &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{Schema: &bigquery.TableSchema{}}}
+
+	for i := range 3000 {
+		j.Statistics.Query.Schema.Fields = append(j.Statistics.Query.Schema.Fields,
+			&bigquery.TableFieldSchema{Name: "column_" + strconv.Itoa(i), Type: "STRING"})
+	}
+
+	for i := range 500 {
+		j.Statistics.Query.ReferencedTables = append(j.Statistics.Query.ReferencedTables,
+			&bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "t" + strconv.Itoa(i)})
+	}
+
+	for i := range 2000 {
+		j.Statistics.Query.Timeline = append(j.Statistics.Query.Timeline, &bigquery.QueryTimelineSample{ElapsedMs: int64(i)})
+	}
+
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := jobBytes(j); n < int64(len(b)) {
+		t.Errorf("jobBytes %d under the job's %d bytes of JSON", n, len(b))
+	}
+
+	// Over a budget its query alone would fit; a budget at its size keeps
+	// it (the control).
+	c := NewJobCache(10, int64(len(b))-1)
+	c.Put(cacheRef(0), j)
+
+	if _, ok := c.Get(cacheRef(0)); ok {
+		t.Error("a job over the budget was kept")
+	}
+
+	c = NewJobCache(10, int64(len(b)))
+	c.Put(cacheRef(0), j)
+
+	if _, ok := c.Get(cacheRef(0)); !ok {
+		t.Error("a job at the budget was not kept")
 	}
 }
 

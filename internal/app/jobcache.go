@@ -2,6 +2,8 @@ package app
 
 import (
 	"container/list"
+	"encoding/json"
+	"math"
 	"sync"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -14,10 +16,6 @@ const (
 	MaxCachedJobs    = 64
 	MaxJobCacheBytes = 32 << 20
 )
-
-// jobStageBytes is what a job's size estimate counts per plan stage, on
-// top of its steps' text.
-const jobStageBytes = 512
 
 // JobCache keeps finished jobs' jobs.get answers (they never change once
 // the job is DONE), least recently used first out, within a count and a
@@ -39,7 +37,7 @@ type jobEntry struct {
 }
 
 // NewJobCache makes a cache of at most maxJobs jobs and maxBytes bytes
-// (jobBytes' estimate).
+// of their JSON.
 func NewJobCache(maxJobs int, maxBytes int64) *JobCache {
 	return &JobCache{maxJobs: maxJobs, maxBytes: maxBytes, order: list.New(), byRef: map[string]*list.Element{}}
 }
@@ -110,33 +108,15 @@ func (c *JobCache) Len() int {
 	return c.order.Len()
 }
 
-// jobBytes estimates what a job holds: its query text, a fixed share per
-// plan stage and its steps' substeps.
+// jobBytes is what a job holds: the length of its JSON encoding, which
+// counts everything jobs.get answered (query, schema, plan, timeline,
+// referenced tables) alike. Put runs it off the main thread, once per
+// job kept.
 func jobBytes(j *bigquery.Job) int64 {
-	n := int64(1024)
-
-	if cf := j.Configuration; cf != nil && cf.Query != nil {
-		n += int64(len(cf.Query.Query))
+	b, err := json.Marshal(j)
+	if err != nil {
+		return math.MaxInt64 // never kept
 	}
 
-	if st := j.Statistics; st != nil && st.Query != nil {
-		for _, s := range st.Query.QueryPlan {
-			n += jobStageBytes
-			if s == nil {
-				continue
-			}
-
-			for _, step := range s.Steps {
-				if step == nil {
-					continue
-				}
-
-				for _, sub := range step.Substeps {
-					n += int64(len(sub))
-				}
-			}
-		}
-	}
-
-	return n
+	return int64(len(b))
 }
