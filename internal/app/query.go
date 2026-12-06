@@ -312,8 +312,11 @@ type RunnerOptions struct {
 	// Partitions finds the most recent partition of a view whose tables
 	// require a partition filter (nil: only their partitions lookups).
 	Partitions PartitionFinder
-	Jobs       JobsBackend   // past jobs (OpenJob)
-	Storage    StorageOpener // nil disables the Storage Read API path
+	Jobs       JobsBackend // past jobs (OpenJob)
+	// JobCache keeps the DONE jobs OpenJob fetched and serves them again
+	// without a request (nil: every OpenJob asks BigQuery).
+	JobCache *JobCache
+	Storage  StorageOpener // nil disables the Storage Read API path
 	// PreviewStorage opens table previews' read sessions (nil: Storage);
 	// the app gives it a single stream, as a preview reads one window.
 	PreviewStorage StorageOpener
@@ -985,9 +988,14 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return errors.New("app: job history is unavailable")
 	}
 
-	job, err := rn.opts.Jobs.GetJob(ctx, ref)
-	if err != nil {
-		return err
+	job, cached := rn.opts.JobCache.Get(ref)
+	if !cached {
+		var err error
+		if job, err = rn.opts.Jobs.GetJob(ctx, ref); err != nil {
+			return err
+		}
+
+		rn.opts.JobCache.Put(ref, job)
 	}
 
 	res := jobResult(job)
