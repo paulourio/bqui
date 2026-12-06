@@ -149,9 +149,7 @@ func (p *StatementsPane) reload() {
 		return
 	}
 
-	for i := range p.rows.script.Statements {
-		p.Outline.RedrawItem(listingItem(i))
-	}
+	p.Outline.RedrawVisible()
 }
 
 func (p *StatementsPane) setCostShown(on bool) {

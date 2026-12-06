@@ -174,9 +174,7 @@ func (l *JobList) Show(rows []app.JobListRow, note string) {
 	if grew {
 		l.outline.Reload(0)
 	} else {
-		for i := range rows {
-			l.outline.RedrawItem(jobItem(i - 1))
-		}
+		l.outline.RedrawVisible()
 	}
 
 	if len(rows) > 1 && !l.outline.IsExpanded(jobRootItem) {

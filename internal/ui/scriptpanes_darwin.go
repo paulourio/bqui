@@ -84,17 +84,27 @@ func (sp *ScriptPanes) Tabs() [spCount]objc.ID { return sp.tabs }
 // none).
 func (sp *ScriptPanes) show(parent *bigquery.Job, script app.Script, state string, pricing app.Pricing, d stageDetails) {
 	r := sp.rows
+	listed := !sameStatements(r.script, script) // a new listing, not a stage count
 	r.parent, r.script, r.state, r.pricing = parent, script, state, pricing
 	r.stages, r.pending, r.limit = d.Stages, d.Pending, d.Limit
-	sp.lines = app.ScriptListingJSON(script)
 
 	for _, p := range []*StatementsPane{sp.Results, sp.Plan, sp.Graph} {
 		p.reload()
 	}
 
-	sp.JSON.Reload()
+	if listed || !sp.on {
+		sp.lines = app.ScriptListingJSON(script)
+		sp.JSON.Reload()
+	}
 	sp.selectStmt(-1) // a click on any row picks it again
 	sp.setOn(true)
+}
+
+// sameStatements reports two listings sharing their statements (the
+// same load: only stage counts or the summary changed since).
+func sameStatements(a, b app.Script) bool {
+	return len(a.Statements) == len(b.Statements) &&
+		(len(a.Statements) == 0 || &a.Statements[0] == &b.Statements[0])
 }
 
 // hide shows the tabs' own views again.

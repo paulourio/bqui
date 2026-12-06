@@ -89,8 +89,10 @@ type jobPick struct {
 	details  stageDetails
 	fetching int
 	fetchGen int
-	fetchCtx context.Context
-	fetchEnd context.CancelFunc
+	// showQueued is set while a showSoon is posted.
+	showQueued bool
+	fetchCtx   context.Context
+	fetchEnd   context.CancelFunc
 
 	gen         int
 	cancel      context.CancelFunc
@@ -378,9 +380,28 @@ func (p *jobPick) fetch(ref bq.JobRef) {
 			}
 
 			p.details.Stages[ref.JobID] = c
-			p.show()
+			p.showSoon()
 		})
 	}()
+}
+
+// showSoon shows the tree and listing once on the next turn of the main
+// loop, however many stage reads end in this one.
+func (p *jobPick) showSoon() {
+	if p.showQueued {
+		return
+	}
+
+	p.showQueued = true
+	gen := p.fetchGen
+
+	p.host.main(func() {
+		p.showQueued = false
+
+		if gen == p.fetchGen {
+			p.show()
+		}
+	})
 }
 
 // userPick is a pick the user made in the tree, the listing or View

@@ -753,6 +753,33 @@ func (o *Outline) RedrawItem(item uint64) {
 	objc.Msg(o.View, "reloadItem:", objc.Number(item))
 }
 
+// RedrawVisible refreshes the rows on screen and those AppKit prepared
+// around them (their content changed, not their number); the others are
+// asked for as they scroll in. Its cost follows the view, not the rows.
+func (o *Outline) RedrawVisible() {
+	if o == nil || o.View == objc.Nil {
+		return
+	}
+
+	checkReentrancy("outline redraw")
+
+	r := unionRect(objc.Send[Rect](o.View, "visibleRect"), objc.Send[Rect](o.View, "preparedContentRect"))
+	rows := objc.Send[nsRange](o.View, "rowsInRect:", r)
+
+	cols := objc.Send[uint64](objc.Msg(o.View, "tableColumns"), "count")
+	if rows.Length == 0 || cols == 0 {
+		return
+	}
+
+	// No inner autorelease pool here: the cell views the delegate returns
+	// are autoreleased, and AppKit may keep a prepared row's views without
+	// retaining them until the run loop's pool drains (zombie runs showed
+	// a freed NSTableCellView messaged on the next layout).
+	rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
+	colSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: cols})
+	objc.Msg(o.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
+}
+
 // Expand expands item; recursive also expands its descendants. Item 0 is the
 // root, so Expand(0, true) expands the whole tree.
 func (o *Outline) Expand(item uint64, recursive bool) {
