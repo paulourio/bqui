@@ -202,6 +202,7 @@ const (
 
 var (
 	gridFontSize = 12.0
+	zebraRows    = true
 
 	tables          objc.Registry[*Table]
 	tableByView     objc.Registry[*Table]
@@ -637,6 +638,25 @@ func (t *Table) later(fn func()) {
 	})
 }
 
+// SetZebraRows applies native alternating backgrounds to existing and future
+// grids and to outlines that opt in. Call on the main thread.
+func SetZebraRows(enabled bool) {
+	if zebraRows == enabled {
+		return
+	}
+
+	zebraRows = enabled
+	for _, t := range tableByView.Values() {
+		objc.Msg(t.View, "setUsesAlternatingRowBackgroundColors:", enabled)
+	}
+
+	for _, o := range outlines.Values() {
+		if o.opts.Alternating {
+			objc.Msg(o.View, "setUsesAlternatingRowBackgroundColors:", enabled)
+		}
+	}
+}
+
 // NewTable creates an empty grid table.
 func NewTable(src TableSource, opts TableOptions) *Table {
 	t := &Table{src: src, opts: opts}
@@ -653,7 +673,7 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	objc.Msg(t.View, "setStyle:", tableStylePlain)
 	objc.Msg(t.View, "setRowHeight:", h)
 	objc.Msg(t.View, "setGridStyleMask:", gridVerticalLines)
-	objc.Msg(t.View, "setUsesAlternatingRowBackgroundColors:", false)
+	objc.Msg(t.View, "setUsesAlternatingRowBackgroundColors:", zebraRows)
 	objc.Msg(t.View, "setAllowsMultipleSelection:", true)
 	objc.Msg(t.View, "setAllowsColumnReordering:", true)
 	objc.Msg(t.View, "setAllowsColumnSelection:", false) // a title click sorts, never selects

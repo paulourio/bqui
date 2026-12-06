@@ -25,15 +25,33 @@ func TestUIFontSizeSetting(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		size, warnings := UIFontSize(c.ui)
-		if size != c.want || len(warnings) != c.warnings {
-			t.Errorf("%s: size %v, warnings %q", c.name, size, warnings)
+		appearance, warnings := ReadAppearance(c.ui)
+		if appearance.FontSize != c.want || !appearance.ZebraRows || len(warnings) != c.warnings {
+			t.Errorf("%s: appearance %+v, warnings %q", c.name, appearance, warnings)
 		}
 
 		for _, w := range warnings {
 			if !strings.HasPrefix(w, "[ui.appearance] ") {
 				t.Errorf("%s: warning %q does not name the table", c.name, w)
 			}
+		}
+	}
+}
+
+func TestZebraRowsSetting(t *testing.T) {
+	for _, c := range []struct {
+		value any
+		want  bool
+		warn  bool
+	}{
+		{true, true, false},
+		{false, false, false},
+		{"false", true, true},
+	} {
+		ui := map[string]any{"appearance": map[string]any{"zebra_rows": c.value}}
+		got, warnings := ReadAppearance(ui)
+		if got.ZebraRows != c.want || (len(warnings) > 0) != c.warn {
+			t.Errorf("zebra_rows = %#v: got %t, warnings %q", c.value, got.ZebraRows, warnings)
 		}
 	}
 }

@@ -144,6 +144,8 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true,
 		convert: intRange(int64(theme.MinUIFontSize), int64(theme.MaxUIFontSize)),
 	},
+	uiKey("ui.appearance.zebra_rows", "Zebra Rows", "Alternate row backgrounds in data tables, including query results and table previews.",
+		bqconfig.KindBool, true, nil, asBool),
 	fontFamilySetting(EditorFontFamily, "Font Family",
 		"Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. "+
 			"A family that is not installed falls back to Fira Code, with a warning.",

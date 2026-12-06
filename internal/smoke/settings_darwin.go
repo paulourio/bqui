@@ -26,23 +26,24 @@ import (
 // source markers, the label editor, the TOML view with its markers, saves,
 // unsaved-edit prompts and release, and screenshots of each state.
 type settingsResult struct {
-	Search      []string // rows shown for "keyword case"
-	Modified    []string // rows shown for @modified on the User tab
-	Sections    []string // the User tab's sidebar
-	MinimapFile string   // the user file after clicking the minimap check box
-	Minimap     *bool    // Monaco's minimap option after the click
-	Workbook    string   // the new workbook file after a pop-up edit
-	Formatted   string   // the open query formatted after that edit
-	UserMarker  string   // the User tab's keyword_style marker afterwards
-	BadValue    string   // the error shown for an invalid value
-	BadFile     string   // the workbook file after the invalid value
-	ResetFile   string   // the user file after clicking keyword_style's Reset
-	Labels      []string // the user file's labels after Add, edit and Remove
-	Scrolled    float64  // the list's scroll offset after the Labels link
-	OtherWB     string   // the Workbook tab's folder after picking another
-	ExternalRow string   // a row's value after another program edited the file
-	Unresolved  string   // the banner of a workbook below a broken library file
-	ReadOnly    string   // the banner of the broken library file's tab
+	Search      []string   // rows shown for "keyword case"
+	Modified    []string   // rows shown for @modified on the User tab
+	Sections    []string   // the User tab's sidebar
+	ZebraRows   [3][2]bool // results and preview before the click, after it and after Reset
+	MinimapFile string     // the user file after clicking the minimap check box
+	Minimap     *bool      // Monaco's minimap option after the click
+	Workbook    string     // the new workbook file after a pop-up edit
+	Formatted   string     // the open query formatted after that edit
+	UserMarker  string     // the User tab's keyword_style marker afterwards
+	BadValue    string     // the error shown for an invalid value
+	BadFile     string     // the workbook file after the invalid value
+	ResetFile   string     // the user file after clicking keyword_style's Reset
+	Labels      []string   // the user file's labels after Add, edit and Remove
+	Scrolled    float64    // the list's scroll offset after the Labels link
+	OtherWB     string     // the Workbook tab's folder after picking another
+	ExternalRow string     // a row's value after another program edited the file
+	Unresolved  string     // the banner of a workbook below a broken library file
+	ReadOnly    string     // the banner of the broken library file's tab
 	// EnabledReadOnly lists controls left enabled on that read-only tab.
 	EnabledReadOnly []string
 	Page            settingsProbe
@@ -127,6 +128,23 @@ func settingsFlow(s *ui.Shell, dir string) settingsResult {
 				r.Sections = append(r.Sections, title)
 			}
 		}
+
+		const zebraKey = "ui.appearance.zebra_rows"
+		rowColors := func() [2]bool {
+			return [2]bool{
+				objc.Send[bool](s.Results.Table.View, "usesAlternatingRowBackgroundColors"),
+				objc.Send[bool](s.Inspector.PreviewPane().Table.View, "usesAlternatingRowBackgroundColors"),
+			}
+		}
+
+		r.ZebraRows[0] = rowColors()
+		if box := s.SettingsControl(zebraKey); box != objc.Nil {
+			objc.Msg(box, "performClick:", objc.Nil)
+		}
+
+		r.ZebraRows[1] = rowColors()
+		rowClick(s, zebraKey, "settings-reset-"+zebraKey)
+		r.ZebraRows[2] = rowColors()
 
 		// A click on the real check box writes [ui.editor] minimap.
 		if box := s.SettingsControl("ui.editor.minimap"); box != objc.Nil {
@@ -615,6 +633,8 @@ func settingsChecks(rep *Report, r settingsResult) {
 	rep.check("settings-search", slices.Equal(r.Search, []string{"format.keyword_style"}) && slices.Contains(r.Modified, "format.keyword_style") &&
 		slices.Equal(r.Sections, []string{"This Mac", "Editor", "Labels", "File"}),
 		"keyword case → %v; @modified → %v; sidebar %v %s", r.Search, r.Modified, r.Sections, r.Err)
+	rep.check("settings-zebra-rows", r.ZebraRows == [3][2]bool{{true, true}, {false, false}, {true, true}},
+		"results and preview at default, after click and after Reset: %v", r.ZebraRows)
 	rep.check("settings-checkbox", strings.Contains(r.MinimapFile, "[ui.editor]\nminimap = false") &&
 		strings.HasPrefix(r.MinimapFile, "# smoke\n") && r.Minimap != nil && !*r.Minimap,
 		"user file %q; Monaco minimap %v", r.MinimapFile, r.Minimap)

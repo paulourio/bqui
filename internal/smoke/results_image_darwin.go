@@ -12,14 +12,13 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// resultsImageSQL gives two one-line rows, far shorter than the results
+// resultsImageSQL gives three orders, far shorter than the results
 // pane, so the picture must leave out the space below them. The fake
 // orders' columns are wider than the pane: the picture ends at its edge
 // (TestTableVisibleImageArea covers columns narrower than the pane).
 const (
-	resultsImageSQL  = "SELECT order_id, total FROM orders LIMIT 2"
-	resultsImageRows = 2
-	copyTableImage   = ui.CopyTableImagePath // a menu path (appkit.FindMenuItem)
+	resultsImageSQL = "SELECT order_id, total FROM orders LIMIT 3"
+	copyTableImage  = ui.CopyTableImagePath // a menu path (appkit.FindMenuItem)
 )
 
 // resultsImageResult is what Copy as Image on the results grid copied.
@@ -30,12 +29,11 @@ type resultsImageResult struct {
 	VisibleW float64     // the table's width in view
 	HeaderH  float64     // the column titles' height
 	Pitch    float64     // a row's height, spacing included
+	Lines    int         // displayed lines, including nested values
 	Right    float64     // the last column's right edge
 	Selected []int       // the grid's selection after the copy
-	// Row0 and Row1 are the picture's pixels near the left edge of row 0
-	// (selected) and row 1: the same colour when the selection is left
-	// out.
-	Row0, Row1 [3]uint32
+	// The left edge of each of the first three lines. The first is selected.
+	Row0, Row1, Row2 [3]uint32
 }
 
 // resultsImageFlow selects the first row of a small result and copies
@@ -44,10 +42,11 @@ func resultsImageFlow(s *ui.Shell, dir string) resultsImageResult {
 	var r resultsImageResult
 
 	waitRun(s, func() { s.SelectTab(ui.TabResults); s.RunSQL(resultsImageSQL) })
-	waitMain(loadTimeout, func() bool { return s.Results.Table.Rows() == resultsImageRows })
+	waitMain(loadTimeout, func() bool { return s.Results.Table.Rows() >= 3 })
 
 	onMain(func() {
 		t := s.Results.Table
+		r.Lines = t.Rows()
 		t.SelectRows(0, 0)
 
 		r.Size, _ = t.VisibleImage()
@@ -82,7 +81,7 @@ func resultsImageFlow(s *ui.Shell, dir string) resultsImageResult {
 
 			return [3]uint32{c >> 8, g >> 8, b >> 8}
 		}
-		r.Row0, r.Row1 = at(0), at(1)
+		r.Row0, r.Row1, r.Row2 = at(0), at(1), at(2)
 	}
 
 	return r
@@ -96,18 +95,18 @@ func resultsImageChecks(rep *Report, r resultsImageResult) {
 		slices.Equal(c.Menu, []string{copyTableImage}) && strings.HasPrefix(c.Status, "Copied the table as an image"),
 		"%s", c)
 
-	wantH := r.HeaderH + resultsImageRows*r.Pitch
+	wantH := r.HeaderH + float64(r.Lines)*r.Pitch
 	wantW := min(r.Right, r.VisibleW)
 	rep.check("results-copy-image-trim", r.Size.Width == wantW && math.Abs(r.Size.Height-wantH) < 0.5 &&
 		r.Size.Height < r.Area.Height,
 		"picture %.1f × %.1f pt, want %.1f × %.1f (columns end at %.1f, %.1f in view; titles %.1f + %d rows of %.1f) inside the %.1f × %.1f pt grid",
-		r.Size.Width, r.Size.Height, wantW, wantH, r.Right, r.VisibleW, r.HeaderH, resultsImageRows, r.Pitch, r.Area.Width, r.Area.Height)
+		r.Size.Width, r.Size.Height, wantW, wantH, r.Right, r.VisibleW, r.HeaderH, r.Lines, r.Pitch, r.Area.Width, r.Area.Height)
 
 	near := true
 	for i := range 3 {
-		near = near && math.Abs(float64(r.Row0[i])-float64(r.Row1[i])) <= 8
+		near = near && math.Abs(float64(r.Row0[i])-float64(r.Row2[i])) <= 8
 	}
 
-	rep.check("results-copy-image-selection", near && slices.Equal(r.Selected, []int{0}),
-		"row 0 (selected) %v, row 1 %v; selection after %v, want [0]", r.Row0, r.Row1, r.Selected)
+	rep.check("results-copy-image-selection", near && r.Row1 != r.Row2 && slices.Equal(r.Selected, []int{0}),
+		"row colors %v, %v, %v; selection after %v, want [0]", r.Row0, r.Row1, r.Row2, r.Selected)
 }

@@ -678,8 +678,8 @@ func (s *Shell) applyUserSettings() {
 	s.configErr = ""
 
 	opts, warnings := app.EditorOptions(cfg.UI)
-	_, sizeWarnings := app.UIFontSize(cfg.UI) // App applies the size
-	warnings = append(warnings, sizeWarnings...)
+	_, appearanceWarnings := app.ReadAppearance(cfg.UI) // App applies these across windows
+	warnings = append(warnings, appearanceWarnings...)
 	s.Editor.SetOptions(opts)
 	s.refreshTables() // the open query's configuration may set other defaults
 

@@ -533,7 +533,7 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 		objc.Msg(o.View, "setIntercellSpacing:", Size{Width: 3, Height: 2})
 	}
 	objc.Msg(o.View, "setFloatsGroupRows:", false)
-	objc.Msg(o.View, "setUsesAlternatingRowBackgroundColors:", opts.Alternating)
+	objc.Msg(o.View, "setUsesAlternatingRowBackgroundColors:", opts.Alternating && zebraRows)
 	objc.Msg(o.View, "setAutoresizesOutlineColumn:", false)
 	objc.Msg(o.View, "setUsesAutomaticRowHeights:", opts.AutomaticRowHeights)
 
