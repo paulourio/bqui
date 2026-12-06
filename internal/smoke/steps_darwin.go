@@ -102,6 +102,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout
 		flowStep("temp-tables", quick, tempTablesFlow, tempTablesChecks),
 		flowStep("script-jobs", slow, shellOnly(scriptJobsFlow), scriptJobsChecks),
+		flowStep("script-groups", slow, shellOnly(scriptGroupsFlow), scriptGroupsChecks),
 		flowStep("lineage", slow, lineageFlow, lineageChecks),
 		flowStep("lineage-window", slow, lineageWindowFlow, lineageWindowChecks),
 		flowStep("ui-font-size", quick, uiFontFlow, uiFontChecks),

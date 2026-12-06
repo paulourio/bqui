@@ -58,6 +58,7 @@ type fakeTotal struct {
 	refunds bool   // silver totals negative (fakeRefunds)
 	sortCol string // a server sort's column (fakeResort); "": the table's order
 	desc    bool   // sortCol descending
+	custom  *fakeRows
 }
 
 // fakeQueryError is the error BigQuery would report for sql in the fake's
@@ -219,8 +220,12 @@ func (f *FakeBackend) scriptAnswer(res *bq.QueryResult, script *fakeScriptRun) *
 		f.statement(st.sql)
 	}
 
-	if last := script.stmts[len(script.stmts)-1].sql; fakeSelectLike(last) {
-		res = f.selectResult(res, last)
+	switch last := script.stmts[len(script.stmts)-1]; {
+	case last.rows != nil:
+		rows, _ := bq.EncodeRows(last.rows.tableRows())
+		res.Schema, res.RawRows, res.TotalRows = last.rows.schema(), rows, uint64(len(last.rows.values))
+	case fakeSelectLike(last.sql):
+		res = f.selectResult(res, last.sql)
 	}
 
 	res.Statement = "SCRIPT"
@@ -302,6 +307,12 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 		return nil, err
 	}
 
+	if c := pg.custom; c != nil {
+		return &bigquery.GetQueryResultsResponse{
+			JobComplete: true, Schema: c.schema(), Rows: c.tableRows()[pg.start:pg.end], TotalRows: pg.total, PageToken: pg.next,
+		}, nil
+	}
+
 	var rows []*bigquery.TableRow
 
 	if pg.ids == nil {
@@ -327,6 +338,15 @@ func (f *FakeBackend) ResultPageRaw(ctx context.Context, job bq.JobRef, token st
 		return nil, err
 	}
 
+	if c := pg.custom; c != nil {
+		buf, err := bq.EncodeRows(c.tableRows()[pg.start:pg.end])
+		if err != nil {
+			return nil, err
+		}
+
+		return &bq.RawPage{Schema: c.schema(), Rows: buf, PageToken: pg.next, TotalRows: pg.total, JobComplete: true}, nil
+	}
+
 	buf := make([]byte, 0, fakeRowJSONBytes*(pg.end-pg.start)+2)
 	if pg.ids != nil {
 		buf = appendFakeOrderIDsJSON(buf, pg.ids)
@@ -343,8 +363,9 @@ type fakePage struct {
 	start, end int
 	total      uint64
 	next       string
-	refunds    bool  // silver totals negative (fakeRefunds)
-	ids        []int // a server sort's page: its 0-based order ids, in order; nil: [start, end)
+	refunds    bool      // silver totals negative (fakeRefunds)
+	ids        []int     // a server sort's page: its 0-based order ids, in order; nil: [start, end)
+	custom     *fakeRows // a fixture statement's own rows
 }
 
 // page waits like a request and resolves a page token. Tokens are
@@ -371,7 +392,7 @@ func (f *FakeBackend) page(ctx context.Context, job bq.JobRef, token string, max
 	}
 
 	end := min(start+int(maxRows), total)
-	pg := fakePage{start: start, end: end, total: uint64(total), refunds: ft.refunds} //nolint:gosec // bounded above
+	pg := fakePage{start: start, end: end, total: uint64(total), refunds: ft.refunds, custom: ft.custom} //nolint:gosec // bounded above
 
 	if end < total {
 		pg.next = fmt.Sprintf("%d/%d", end, total)

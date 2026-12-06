@@ -866,6 +866,7 @@ func (s *Shell) bottomPane() objc.ID {
 	// The job tree's views are autoreleased: made here, where they join
 	// the view tree at once, so no autorelease pool drains them first.
 	s.pick = newJobPick(s, s.scripts)
+	s.pick.formatter = s.Job.fmt
 	jobs := s.pick.list.View
 	objc.Msg(v, "addSubview:", jobs)
 	appkit.UseAutoLayout(tabScroll)

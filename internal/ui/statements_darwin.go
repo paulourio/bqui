@@ -24,8 +24,9 @@ const (
 	maxStatementDetails = 200
 )
 
-// Statement listing item handles: statement i is 2i+2, its expanded SQL
-// 2i+3.
+// Statement listing item handles: the row at listing position k is
+// 2k+2, its expanded SQL 2k+3 (rows.at maps a position to its
+// statement).
 func listingItem(stmt int) uint64 { return uint64(2*stmt + 2) } //nolint:gosec // stmt ≥ 0
 
 func listingBody(stmt int) uint64 { return uint64(2*stmt + 3) } //nolint:gosec // stmt ≥ 0
@@ -42,6 +43,11 @@ type statementRows struct {
 	stages  map[string]app.StageCount // by job ID, from jobs.get (stage prefetch)
 	pending map[string]bool           // a jobs.get in flight
 	limit   bool                      // past MaxStatementDetails: stage counts not fetched
+	// index lists the statements shown, by position (nil: all, in
+	// execution order); runOf labels a grouped statement's run ("#2 of
+	// 3").
+	index   []int
+	runOf   map[int]string
 	pricing app.Pricing
 	state   string // the run's state for the summary (app.Statement…)
 }
@@ -87,8 +93,8 @@ func newStatementsPane(rows *statementRows, host *listingHost, hint string) *Sta
 				return
 			}
 
-			if stmt, _ := listingStmt(item); host.pick != nil {
-				host.pick(stmt)
+			if k, _ := listingStmt(item); host.pick != nil && k < rows.count() {
+				host.pick(rows.at(k))
 			}
 		},
 		Menu: func(item uint64) []appkit.MenuItem {
@@ -96,9 +102,12 @@ func newStatementsPane(rows *statementRows, host *listingHost, hint string) *Sta
 				return nil
 			}
 
-			stmt, _ := listingStmt(item)
+			k, _ := listingStmt(item)
+			if k >= rows.count() {
+				return nil
+			}
 
-			return host.menu(stmt)
+			return host.menu(rows.at(k))
 		},
 	})
 	appkit.SetIdentifier(p.Outline.View, "statement-listing")
@@ -142,7 +151,7 @@ func (p *StatementsPane) reload() {
 	appkit.SetString(p.summary, p.rows.summaryLine())
 	p.setCostShown(p.rows.pricing.Shown())
 
-	if n := len(p.rows.script.Statements); n != p.shown {
+	if n := p.rows.count(); n != p.shown {
 		p.shown = n
 		p.Outline.Reload(0)
 
@@ -223,6 +232,24 @@ func (p *StatementsPane) ClickViewResults(stmt int) bool {
 	c.Buttons[0].Run()
 
 	return true
+}
+
+// count is how many statements the listing shows.
+func (r *statementRows) count() int {
+	if r.index != nil {
+		return len(r.index)
+	}
+
+	return len(r.script.Statements)
+}
+
+// at is the statement at listing position k.
+func (r *statementRows) at(k int) int {
+	if r.index != nil {
+		return r.index[k]
+	}
+
+	return k
 }
 
 // summaryLine sums the script up: "5.2 s elapsed · 4 statements · ✓
@@ -320,26 +347,30 @@ func (s statementSource) stmt(item uint64) (app.Statement, int, bool, bool) {
 		return app.Statement{}, 0, false, false
 	}
 
-	i, body := listingStmt(item)
-	if i < 0 || i >= len(s.p.rows.script.Statements) {
+	k, body := listingStmt(item)
+	if k < 0 || k >= s.p.rows.count() {
 		return app.Statement{}, 0, false, false
 	}
+
+	i := s.p.rows.at(k)
 
 	return s.p.rows.script.Statements[i], i, body, true
 }
 
 func (s statementSource) Children(parent uint64) []uint64 {
 	if parent == 0 {
-		out := make([]uint64, len(s.p.rows.script.Statements))
-		for i := range out {
-			out[i] = listingItem(i)
+		out := make([]uint64, s.p.rows.count())
+		for k := range out {
+			out[k] = listingItem(k)
 		}
 
 		return out
 	}
 
-	if _, i, body, ok := s.stmt(parent); ok && !body {
-		return []uint64{listingBody(i)}
+	if _, _, body, ok := s.stmt(parent); ok && !body {
+		k, _ := listingStmt(parent)
+
+		return []uint64{listingBody(k)}
 	}
 
 	return nil
@@ -385,8 +416,16 @@ func (s statementSource) rowCell(st app.Statement, i int, column string) appkit.
 	switch column {
 	case "status":
 		text := stateWord(st.State, st.Error)
+		if st.Handled {
+			text = "✕ Failed (handled): " + firstLineOf(st.Error)
+		}
+
 		if st.Expression {
 			text = "Expression · " + text
+		}
+
+		if run := s.p.rows.runOf[i]; run != "" {
+			text = run + " · " + text
 		}
 
 		return appkit.CellText{Text: text, Secondary: st.Expression, ToolTip: st.Error}

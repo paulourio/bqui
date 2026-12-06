@@ -58,8 +58,13 @@ type Statement struct {
 	// for a statement inside the procedure it calls).
 	Pos, End SQLPos
 	// Procedure is the procedure the statement runs in ("" outside a
-	// CALL): the leaf frame's procedureId.
+	// CALL): the leaf frame's procedureId; Leaf is where the leaf frame
+	// starts (its source identity with Procedure: Key).
 	Procedure string
+	Leaf      SQLPos
+	// Handled marks a failed statement an EXCEPTION handler caught: a
+	// later job ran, or the script succeeded (MarkHandled).
+	Handled bool
 	// Text is the statement's SQL (the leaf frame's, else the job's
 	// query), at most MaxStatementTextBytes; TextCut says it was cut.
 	Text           string
@@ -151,6 +156,7 @@ func readFrames(st *Statement, frames []*bigquery.ScriptStackFrame) {
 
 	leaf := frames[0]
 	st.Procedure = leaf.ProcedureId
+	st.Leaf = SQLPos{Line: int(leaf.StartLine), Column: int(leaf.StartColumn)}
 
 	if leaf.Text != "" {
 		st.Text = leaf.Text
@@ -325,12 +331,18 @@ func span(start, end, now time.Time) time.Duration {
 // JobListRow is one node of the job tree: the run's job (Stmt -1, the
 // root) or a statement (its child).
 type JobListRow struct {
-	Stmt       int
-	Label      string
-	State      string
-	Duration   time.Duration
-	Expression bool
-	ToolTip    string
+	Stmt int // the statement (-1: the root, or a group)
+	// Group is the group a group node stands for (-1: none); InGroup the
+	// group a run belongs to (-1: a top-level row).
+	Group, InGroup int
+	Label          string
+	State          string
+	Duration       time.Duration
+	Expression     bool
+	ToolTip        string
+	// Note is the right-hand column in place of the duration ("3
+	// failed" on a group).
+	Note string
 }
 
 // JobState is a job's state as the job tree shows it.
@@ -350,12 +362,14 @@ func JobState(j *bigquery.Job) string {
 	return strings.ToLower(j.Status.State)
 }
 
-// JobListRows are the job tree's nodes: the run's job, then each
-// statement of s. now times what still runs.
+// JobListRows are the job tree's nodes in tree order: the run's job,
+// then, in order of first execution, each statement run once and each
+// group of a statement run more than once, the group followed by its
+// runs ("#k of N").
 func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 	rows := make([]JobListRow, 0, len(s.Statements)+1)
 
-	root := JobListRow{Stmt: -1, Label: JobListTitle(parent), State: JobState(parent)}
+	root := JobListRow{Stmt: -1, Group: -1, InGroup: -1, Label: JobListTitle(parent), State: JobState(parent)}
 	if parent != nil && parent.Statistics != nil {
 		root.Duration = span(msTime(parent.Statistics.StartTime), msTime(parent.Statistics.EndTime), now)
 	}
@@ -366,23 +380,61 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 
 	rows = append(rows, root)
 
-	for i, st := range s.Statements {
-		tip := st.FirstLine(statementLabelBytes)
-		if st.Expression {
-			tip = "Expression: " + tip
+	for g, grp := range GroupStatements(s) {
+		if len(grp.Runs) == 1 {
+			i := grp.Runs[0]
+			rows = append(rows, statementRow(s, i, -1, s.Statements[i].Label(), now))
+
+			continue
 		}
 
-		if st.State == StatementUnknown {
-			tip = UnsettledNote + "\n" + tip
+		first := s.Statements[grp.Runs[0]]
+		row := JobListRow{
+			Stmt: -1, Group: g, InGroup: -1, Label: GroupLabel(s, grp), State: GroupState(s, grp),
+			Expression: first.Expression, ToolTip: first.FirstLine(statementLabelBytes),
 		}
 
-		rows = append(rows, JobListRow{
-			Stmt: i, Label: st.Label(), State: st.State, Duration: st.Duration(now),
-			Expression: st.Expression, ToolTip: tip,
-		})
+		if grp.Partial {
+			row.ToolTip += "\n" + "Older runs may be past the newest " + CountInt(MaxChildJobs) + " jobs the listing keeps"
+		}
+
+		if n := GroupFailures(s, grp); n > 0 {
+			row.Note = CountInt(int64(n)) + " failed"
+		}
+
+		rows = append(rows, row)
+
+		for k, i := range grp.Runs {
+			rows = append(rows, statementRow(s, i, g, RunLabel(k, len(grp.Runs)), now))
+		}
 	}
 
 	return rows
+}
+
+// statementRow is statement i's node: a top-level row, or a run of group
+// g labelled label.
+func statementRow(s Script, i, g int, label string, now time.Time) JobListRow {
+	st := s.Statements[i]
+
+	tip := st.FirstLine(statementLabelBytes)
+	if st.Expression {
+		tip = "Expression: " + tip
+	}
+
+	switch {
+	case st.State == StatementUnknown:
+		tip = UnsettledNote + "\n" + tip
+	case st.Handled:
+		tip = "Failed, handled: " + st.Error + "\n" + tip
+	case st.State == StatementFailed:
+		tip = "Failed: " + st.Error + "\n" + tip
+	}
+
+	return JobListRow{
+		Stmt: i, Group: -1, InGroup: g, Label: label, State: st.State, Duration: st.Duration(now),
+		Expression: st.Expression, ToolTip: tip,
+	}
 }
 
 // JobListTitle labels the job tree's root: "Script · 08:41" for a script,

@@ -38,11 +38,21 @@ var fakeStatementEnd = regexp.MustCompile(`;[ \t]*(\r?\n|$)`)
 type fakeStmt struct {
 	sql      string
 	pos, end SQLPos
+	// A fixture's statement (fake_fixtures.go) may be an expression,
+	// fail (an EXCEPTION handler catches it: the script goes on) and
+	// return rows of its own.
+	expression bool
+	fail       *bigquery.ErrorProto
+	rows       *fakeRows
 }
 
 // fakeScriptStatements splits sql into statements; one statement is not
 // a script (nil).
 func fakeScriptStatements(sql string) []fakeStmt {
+	if fx := fakeFixture(sql); fx != nil {
+		return fx
+	}
+
 	var out []fakeStmt
 
 	add := func(from, to int) {
@@ -144,7 +154,7 @@ func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state
 	stats := &bigquery.JobStatistics{
 		CreationTime: at.UnixMilli(), StartTime: at.UnixMilli(), ParentJobId: parent.JobID, Query: q,
 		ScriptStatistics: &bigquery.ScriptStatistics{
-			EvaluationKind: "STATEMENT",
+			EvaluationKind: evaluationKind(st),
 			StackFrames: []*bigquery.ScriptStackFrame{{
 				StartLine: int64(st.pos.Line), StartColumn: int64(st.pos.Column),
 				EndLine: int64(st.end.Line), EndColumn: int64(st.end.Column), Text: sql,
@@ -170,6 +180,15 @@ func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state
 		Status:        &bigquery.JobStatus{State: state, ErrorResult: e},
 		Statistics:    stats,
 	}
+}
+
+// evaluationKind is a child job's scriptStatistics.evaluationKind.
+func evaluationKind(st fakeStmt) string {
+	if st.expression {
+		return "EXPRESSION"
+	}
+
+	return "STATEMENT"
 }
 
 // fakeChildPlan is the plan of a fake script's statement i: min(2+i, 8)
@@ -308,9 +327,17 @@ func (f *FakeBackend) finishScript(sr *fakeScriptRun, cancelled bool) int {
 // putChild records child i of a script, replacing an earlier record of it
 // (a record is never changed in place: readers may hold it).
 func (f *FakeBackend) putChild(sr *fakeScriptRun, i int, state string, e *bigquery.ErrorProto) {
+	if st := sr.stmts[i]; state == "DONE" && e == nil && st.fail != nil {
+		e = st.fail // a fixture's statement fails, caught
+	}
+
 	j := fakeChildJob(sr.parent, i, sr.stmts[i], sr.started, state, e)
 
-	if state == "DONE" && e == nil && j.Configuration.Query.DestinationTable != nil {
+	switch {
+	case state != "DONE" || e != nil || j.Configuration.Query.DestinationTable == nil:
+	case sr.stmts[i].rows != nil:
+		f.setTotal(j.JobReference.JobId, fakeTotal{rows: len(sr.stmts[i].rows.values), custom: sr.stmts[i].rows})
+	default:
 		n := fakeDefaultRows
 		if m := fakeLimit.FindStringSubmatch(sr.stmts[i].sql); m != nil {
 			n, _ = strconv.Atoi(m[1])

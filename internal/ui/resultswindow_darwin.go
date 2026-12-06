@@ -311,6 +311,7 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 	}
 
 	w.pick = newJobPick(w, w.shell.scripts) // its views join the tree at once
+	w.pick.formatter = w.panes.Job.fmt
 	jobs := w.pick.list.View
 	objc.Msg(v, "addSubview:", jobs)
 
@@ -423,12 +424,18 @@ func (w *ResultsWindow) showChild(r *app.Run, release func()) {
 	w.follow(r)
 }
 
-func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state string, d stageDetails) {
-	w.panes.Script.show(parent, sc, state, w.shell.usage.Pricing(), d)
+func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state string, d stageDetails, v listingView) {
+	w.panes.Script.show(parent, sc, state, w.shell.usage.Pricing(), d, v)
 	w.syncTabs(app.RunSnapshot{})
 }
 
 func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
+
+// showGroupInfo shows a picked group's summary in the window's Job info.
+func (w *ResultsWindow) showGroupInfo(sections []app.Section) {
+	w.jobShown = "-group"
+	w.panes.Job.ShowSections(sections)
+}
 
 // goToStatement moves the opener's editor to a statement.
 // The window that opened this one has closed: no editor holds its query.

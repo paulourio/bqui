@@ -37,10 +37,10 @@ func TestJobListRowsAndFold(t *testing.T) {
 		}
 
 		l.Show([]app.JobListRow{
-			{Stmt: -1, Label: "Script · 08:41", State: app.StatementRunning},
-			{Stmt: 0, Label: "1  CREATE TEMP TABLE a", State: app.StatementDone, ToolTip: "CREATE TEMP TABLE a"},
-			{Stmt: 1, Label: "2  SELECT 1", State: app.StatementFailed},
-			{Stmt: 2, Label: "3  SELECT 2", State: app.StatementCancelled},
+			{Stmt: -1, Group: -1, InGroup: -1, Label: "Script · 08:41", State: app.StatementRunning},
+			{Stmt: 0, Group: -1, InGroup: -1, Label: "1  CREATE TEMP TABLE a", State: app.StatementDone, ToolTip: "CREATE TEMP TABLE a"},
+			{Stmt: 1, Group: -1, InGroup: -1, Label: "2  SELECT 1", State: app.StatementFailed},
+			{Stmt: 2, Group: -1, InGroup: -1, Label: "3  SELECT 2", State: app.StatementCancelled},
 		}, "")
 
 		if n := l.Outline().Rows(); n != 4 {

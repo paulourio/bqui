@@ -38,7 +38,9 @@ type pickHost interface {
 	// showListing shows a script's statement listing in the tabs that
 	// follow the pick (the script itself is picked; state is the run's),
 	// hideListing their own views again.
-	showListing(parent *bigquery.Job, s app.Script, state string, d stageDetails)
+	showListing(parent *bigquery.Job, s app.Script, state string, d stageDetails, v listingView)
+	// showGroupInfo shows a picked group's summary in Job info.
+	showGroupInfo(sections []app.Section)
 	hideListing()
 	// openWindow opens a Results window of a run (the run's own, for the
 	// root) or of a statement's job; copyJSON copies a job's jobs.get
@@ -71,7 +73,11 @@ type jobPick struct {
 	snap   app.RunSnapshot
 	parent *bigquery.Job // the run's job, as last reported
 	script app.Script
-	picked int // -1: the run's own job
+	picked int // -1: the run's own job, or a group (pickedKey)
+	// pickedKey is the picked group's statement (nil: no group picked).
+	pickedKey *app.StatementKey
+	// formatter words a group's summary (pricing, time zone).
+	formatter app.Formatter
 
 	// userPicked is set by a pick the user made during this run: the
 	// end of the run then leaves the pick alone.
@@ -114,6 +120,7 @@ type jobPick struct {
 func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
 	p := &jobPick{host: host, store: store, picked: -1}
 	p.list = newJobList(p.userPick)
+	p.list.onPickGroup = p.userPickGroup
 	p.list.menu = p.menu
 
 	return p
@@ -240,6 +247,8 @@ func (p *jobPick) load(final bool) {
 // statement unless the user picked a node meanwhile or the run is shown
 // again for its query (stayOnScript).
 func (p *jobPick) loaded(sc app.Script, final bool) {
+	sc = app.MarkHandled(sc, final && runNodeState(p.snap, app.JobState(p.parent)) == app.StatementDone)
+
 	if final && !sc.Settled() {
 		// BigQuery may list a statement running for a while after its
 		// script ended: list again, and past the bound say so.
@@ -300,14 +309,64 @@ func (p *jobPick) show() {
 		rows[0].ToolTip = p.snap.Job.JobID
 	}
 
+	groups := app.GroupStatements(p.script)
+	view, g := p.view(groups)
+	p.list.pickedGroup = g
 	p.list.Show(rows, p.script.Note())
 
 	if p.held == nil && p.picked < 0 && app.IsScriptJob(p.parent) {
 		p.prefetch()
-		p.host.showListing(p.parent, p.script, rows[0].State, p.details)
+		p.host.showListing(p.parent, p.script, rows[0].State, p.details, view)
+
+		if g >= 0 {
+			p.host.showGroupInfo(app.GroupSummary(p.script, groups[g], p.formatter))
+		}
 	} else {
 		p.host.hideListing()
 	}
+}
+
+// view is what the listing shows: the picked group's runs, or every
+// statement; each grouped run carries its "#k of N". g is the picked
+// group's index (-1: none).
+func (p *jobPick) view(groups []app.StatementGroup) (listingView, int) {
+	v, g := listingView{runOf: map[int]string{}}, -1
+
+	for i, grp := range groups {
+		if len(grp.Runs) > 1 {
+			for k, run := range grp.Runs {
+				v.runOf[run] = app.RunLabel(k, len(grp.Runs))
+			}
+		}
+
+		if p.pickedKey != nil && grp.Key == *p.pickedKey && len(grp.Runs) > 1 {
+			g, v.index = i, grp.Runs
+		}
+	}
+
+	return v, g
+}
+
+// userPickGroup picks group g of the tree: the listing narrows to its
+// runs, Job info sums them up, and the lineage and the editor show the
+// statement they all run.
+func (p *jobPick) userPickGroup(g int) {
+	groups := app.GroupStatements(p.script)
+	if p.run == nil || g < 0 || g >= len(groups) {
+		p.list.SelectGroup(p.list.pickedGroup)
+
+		return
+	}
+
+	p.userPicked = true
+	p.pick(-1)
+
+	key := groups[g].Key
+	p.pickedKey = &key
+	st := p.script.Statements[groups[g].Runs[0]]
+	p.host.focusLineage(&st, p.runSQL(), p.snap.ID)
+	p.host.tintStatement(&st, p.runSQL(), p.snap.ID)
+	p.show()
 }
 
 // runNodeState is the root's state: the run's outcome once it ended (its
@@ -448,6 +507,8 @@ func (p *jobPick) pick(stmt int) {
 
 		return
 	}
+
+	p.pickedKey = nil
 
 	if stmt < 0 {
 		p.picked = -1
@@ -631,5 +692,6 @@ func (p *jobPick) reset() {
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
 	p.picked, p.userPicked, p.stayOnScript, p.endPicked, p.unfolded = -1, false, false, false, false
+	p.pickedKey = nil
 	p.loading, p.again, p.finalLoaded, p.loadedAt, p.unsettled = false, false, false, time.Time{}, 0
 }

@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -82,22 +83,47 @@ func (sp *ScriptPanes) Tabs() [spCount]objc.ID { return sp.tabs }
 // show lists parent's statements (state: the run's, for the summary) in
 // place of the tabs' own views; picked is the statement to select (-1:
 // none).
-func (sp *ScriptPanes) show(parent *bigquery.Job, script app.Script, state string, pricing app.Pricing, d stageDetails) {
+func (sp *ScriptPanes) show(parent *bigquery.Job, script app.Script, state string, pricing app.Pricing, d stageDetails, v listingView) {
 	r := sp.rows
-	listed := !sameStatements(r.script, script) // a new listing, not a stage count
+	listed := !sameStatements(r.script, script) || !slices.Equal(r.index, v.index) // a new listing, not a stage count
 	r.parent, r.script, r.state, r.pricing = parent, script, state, pricing
 	r.stages, r.pending, r.limit = d.Stages, d.Pending, d.Limit
+	r.index, r.runOf = v.index, v.runOf
 
 	for _, p := range []*StatementsPane{sp.Results, sp.Plan, sp.Graph} {
 		p.reload()
 	}
 
 	if listed || !sp.on {
-		sp.lines = app.ScriptListingJSON(script)
+		sp.lines = app.ScriptListingJSON(v.script(script))
 		sp.JSON.Reload()
 	}
 	sp.selectStmt(-1) // a click on any row picks it again
 	sp.setOn(true)
+}
+
+// listingView is what the listing shows of a script: every statement in
+// execution order, or the runs of one group (index), each grouped run
+// labelled (runOf).
+type listingView struct {
+	index []int
+	runOf map[int]string
+}
+
+// script is s narrowed to the view's statements.
+func (v listingView) script(s app.Script) app.Script {
+	if v.index == nil {
+		return s
+	}
+
+	out := s
+	out.Statements = make([]app.Statement, 0, len(v.index))
+
+	for _, i := range v.index {
+		out.Statements = append(out.Statements, s.Statements[i])
+	}
+
+	return out
 }
 
 // sameStatements reports two listings sharing their statements (the

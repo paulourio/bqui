@@ -1,0 +1,92 @@
+package app
+
+import (
+	"strconv"
+	"strings"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+)
+
+// Fake script fixtures replay child job lists BigQuery produced for
+// scripts the fake cannot interpret (loops, BREAK, CONTINUE, RETURN,
+// EXCEPTION handlers): a script holding the marker "-- fake-fixture:
+// <name>" runs as that list (live checks of 2026-12-06), whatever its
+// text says.
+const fakeFixtureMarker = "-- fake-fixture: "
+
+// fakeRows are a child job's own result rows: one column, one value per
+// row.
+type fakeRows struct {
+	column, typ string
+	values      []string
+}
+
+func (r *fakeRows) schema() *bigquery.TableSchema {
+	return &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{{Name: r.column, Type: r.typ}}}
+}
+
+func (r *fakeRows) tableRows() []*bigquery.TableRow {
+	out := make([]*bigquery.TableRow, 0, len(r.values))
+	for _, v := range r.values {
+		out = append(out, &bigquery.TableRow{F: []*bigquery.TableCell{{V: v}}})
+	}
+
+	return out
+}
+
+// fakeFixture is the statements a fixture script runs as, or nil.
+func fakeFixture(sql string) []fakeStmt {
+	_, rest, ok := strings.Cut(sql, fakeFixtureMarker)
+	if !ok {
+		return nil
+	}
+
+	name, _, _ := strings.Cut(rest, "\n")
+
+	switch strings.TrimSpace(name) {
+	case "loop-handled":
+		return fakeLoopHandled()
+	case "loop-150":
+		return fakeLoop150()
+	}
+
+	return nil
+}
+
+func at(line, col int) SQLPos { return SQLPos{Line: line, Column: col} }
+
+// fakeLoopHandled replays the LOOP with BREAK, CONTINUE, a failing SELECT
+// an EXCEPTION handler catches, and RETURN: three odd turns of three
+// statements each, then the SELECT after the loop; the parent succeeds.
+func fakeLoopHandled() []fakeStmt {
+	var out []fakeStmt
+
+	for _, i := range []string{"1", "3", "5"} {
+		out = append(out,
+			fakeStmt{sql: "SELECT i AS odd", pos: at(6, 3), end: at(6, 18), rows: &fakeRows{"odd", "INTEGER", []string{i}}},
+			fakeStmt{
+				sql: "SELECT ERROR(CONCAT('boom ', CAST(i AS STRING))) AS e", pos: at(8, 5), end: at(8, 58),
+				fail: &bigquery.ErrorProto{Reason: "invalidQuery", Message: "boom " + i},
+			},
+			fakeStmt{sql: "SELECT @@error.message AS handled", pos: at(10, 5), end: at(10, 38), rows: &fakeRows{"handled", "STRING", []string{"boom " + i}}},
+		)
+	}
+
+	return append(out, fakeStmt{sql: "SELECT 'after' AS done", pos: at(13, 1), end: at(13, 23), rows: &fakeRows{"done", "STRING", []string{"after"}}})
+}
+
+// fakeLoop150 replays a 150-turn FOR loop: the loop's own query (an
+// expression), then per turn its body's SELECT and an IF condition that
+// reads data (an expression), then the final SELECT: 302 child jobs.
+func fakeLoop150() []fakeStmt {
+	out := []fakeStmt{{sql: "SELECT n FROM UNNEST(GENERATE_ARRAY(1, 150)) AS n", pos: at(2, 11), end: at(2, 59), expression: true}}
+
+	for n := 1; n <= 150; n++ {
+		out = append(out,
+			fakeStmt{sql: "SELECT r.n AS i", pos: at(3, 3), end: at(3, 18), rows: &fakeRows{"i", "INTEGER", []string{strconv.Itoa(n)}}},
+			fakeStmt{sql: "(SELECT COUNT(*) FROM UNNEST([r.n])) > 0", pos: at(4, 6), end: at(4, 46), expression: true},
+		)
+	}
+
+	return append(out, fakeStmt{sql: "SELECT 'done' AS d", pos: at(8, 1), end: at(8, 19), rows: &fakeRows{"d", "STRING", []string{"done"}}})
+}

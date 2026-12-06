@@ -93,9 +93,10 @@ func (*stubPickHost) detachShown() *parked                   { return nil }
 func (*stubPickHost) showHeld(*parked)                       {}
 func (*stubPickHost) openChild(bq.JobRef) (*app.Run, func()) { return nil, nil }
 func (*stubPickHost) showChild(*app.Run, func())             {}
-func (h *stubPickHost) showListing(_ *bigquery.Job, _ app.Script, _ string, d stageDetails) {
+func (h *stubPickHost) showListing(_ *bigquery.Job, _ app.Script, _ string, d stageDetails, _ listingView) {
 	h.details = d
 }
+func (*stubPickHost) showGroupInfo([]app.Section)               {}
 func (*stubPickHost) hideListing()                              {}
 func (*stubPickHost) openWindow(*app.Run, bq.JobRef)            {}
 func (*stubPickHost) copyJSON(bq.JobRef)                        {}
