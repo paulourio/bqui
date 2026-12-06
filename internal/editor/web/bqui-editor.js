@@ -272,6 +272,10 @@
     editor: null, mode: 'system', pendingObjects: {}, nextObject: 1, pendingClips: {}, nextClip: 1,
     doc: '', flushReports: function () {}, textSent: function () {}, resendText: function () {},
     keepOutgoing: function () {}, resendOutgoing: function () { return false; }, reportChange: null,
+    // syncedAt is the sync epoch and model version Go's copy of the text
+    // holds once the reports sent so far arrive; alignOnType follows
+    // [ui.editor] align_on_type (bqui-align.js).
+    syncedAt: function () { return { epoch: -1, version: -1 }; }, alignOnType: true, align: null,
   };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
@@ -771,6 +775,11 @@
       case 'setOptions': {
         var opts = Object.assign({}, p || {});
         if ('fontFamily' in opts) opts.fontFamily = fontFamilyCSS(opts.fontFamily);
+        // Not a Monaco option: alignment while typing reads it.
+        if ('bquiAlignOnType' in opts) {
+          state.alignOnType = opts.bquiAlignOnType !== false;
+          delete opts.bquiAlignOnType;
+        }
         ed.updateOptions(opts);
         break;
       }
@@ -984,6 +993,13 @@
         app('run', whole);
         break;
       }
+      case 'lineLayout':
+        if (state.align) state.align.onReply(p);
+        break;
+      case 'alignProbe':
+        if (state.align) state.align.probe(p);
+        else app('alignProbe', { missing: true });
+        break;
       case 'clipboardText': {
         var got = state.pendingClips[p.id];
         if (got) { delete state.pendingClips[p.id]; got(p.text || ''); }
@@ -1811,6 +1827,9 @@
       if (viewTimer) { clearTimeout(viewTimer); sendView(); }
     };
     state.reportChange = changed;
+    // held is false until a report carried the whole text since Go set
+    // it (textSent): Go has no copy of this text yet.
+    state.syncedAt = function () { return { epoch: syncEpoch, version: sentVersion, held: !needFull }; };
     ed.onDidChangeModelContent(function (e) {
       recordEdits(e);
       if (!state.quiet) { changed(); viewChanged(); }
@@ -1835,6 +1854,10 @@
 
     // In case the font finished loading after layout (timeout path).
     document.fonts.ready.then(function () { monaco.editor.remeasureFonts(); });
+
+    // Alignment while typing (bqui-align.js): its content listener comes
+    // after the report's, and it asks Go after both ran.
+    if (window.bquiAlign) state.align = window.bquiAlign({ editor: ed, monaco: monaco, app: app, state: state });
 
     app('ready', { uri: modelURI(model) });
   }

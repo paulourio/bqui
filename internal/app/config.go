@@ -75,6 +75,9 @@ var monacoOptions = map[string]string{
 	"bracket_pair_colorization": "bracketPairColorization.enabled",
 	"suggest_as_you_type":       "quickSuggestions",
 	"suggest_delay":             "quickSuggestionsDelay",
+	// Not a Monaco option: the page's alignment while typing
+	// (bqui-align.js) reads it from setOptions.
+	"align_on_type": "bquiAlignOnType",
 }
 
 // quickSuggestionsDefault is Monaco's: suggestions in code, not in

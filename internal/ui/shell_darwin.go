@@ -11,9 +11,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/formatter"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -150,6 +152,10 @@ type Shell struct {
 	// none), so coming to the front does not show it again.
 	configErr string
 
+	// layoutCache holds the format options alignment while typing uses
+	// for the open query (layoutOptions).
+	layoutCache layoutOptionsCache
+
 	// id names the window in the saved layout; layout is its part of it.
 	id     string
 	layout app.Window
@@ -265,16 +271,17 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.layout = a.State.Window(s.id)
 
 	ed, err := NewEditorPane(EditorOptions{
-		LSP:         s.lspOptions(),
-		Config:      opts.Config,
-		Inspectable: opts.Inspectable,
-		Post:        s.main,
-		Stores:      a.stores,
-		OnRun:       s.onRun,
-		OnCost:      s.onCost,
-		OnChange:    s.onEdited,
-		OnView:      s.onView,
-		ObjectAt:    s.objectAt,
+		LSP:           s.lspOptions(),
+		Config:        opts.Config,
+		Inspectable:   opts.Inspectable,
+		Post:          s.main,
+		Stores:        a.stores,
+		OnRun:         s.onRun,
+		OnCost:        s.onCost,
+		OnChange:      s.onEdited,
+		OnView:        s.onView,
+		ObjectAt:      s.objectAt,
+		LayoutOptions: s.layoutOptions,
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
 		},
@@ -650,6 +657,7 @@ func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 // effect without a restart.
 func (s *Shell) applyUserSettings() {
 	s.Editor.ReloadConfig()
+	s.layoutCache.clear()
 	s.reloadSnippets(true)
 	s.reloadKeybindings()
 
@@ -1179,3 +1187,49 @@ GROUP BY word
 ORDER BY total DESC
 LIMIT 100;
 `
+
+// layoutOptionsCache keeps the open query's resolved format options:
+// resolving walks the folder chain, too slow for every key typed. It is
+// keyed by the query's path and cleared when the configuration files are
+// read again (applyUserSettings). Safe for concurrent use.
+type layoutOptionsCache struct {
+	mu   sync.Mutex
+	set  bool
+	path string
+	opts *formatter.PrintOptions
+}
+
+func (c *layoutOptionsCache) clear() {
+	c.mu.Lock()
+	c.set = false
+	c.mu.Unlock()
+}
+
+// layoutOptions returns the open query's format options for alignment
+// while typing; nil (bqfmt's defaults) when its configuration has an
+// error. In-file "-- bqlang: format.*" directives are not applied. Any
+// goroutine.
+func (s *Shell) layoutOptions() *formatter.PrintOptions {
+	path := s.Workspace.DocPath()
+
+	c := &s.layoutCache
+	c.mu.Lock()
+	if c.set && c.path == path {
+		o := c.opts
+		c.mu.Unlock()
+
+		return o
+	}
+	c.mu.Unlock()
+
+	var o *formatter.PrintOptions
+	if cfg, err := s.opts.Config.ConfigFor(path, path == ""); err == nil {
+		o = cfg.PrintOptions
+	}
+
+	c.mu.Lock()
+	c.set, c.path, c.opts = true, path, o
+	c.mu.Unlock()
+
+	return o
+}
