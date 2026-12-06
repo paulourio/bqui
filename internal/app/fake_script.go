@@ -343,7 +343,16 @@ func (f *FakeBackend) putChild(sr *fakeScriptRun, i int, state string, e *bigque
 			n, _ = strconv.Atoi(m[1])
 		}
 
-		f.setTotal(j.JobReference.JobId, fakeTotal{rows: min(n, fakeMaxRows), refunds: fakeRefunds.MatchString(sr.stmts[i].sql)})
+		n = min(n, fakeMaxRows)
+		f.setTotal(j.JobReference.JobId, fakeTotal{rows: n, refunds: fakeRefunds.MatchString(sr.stmts[i].sql)})
+
+		d := j.Configuration.Query.DestinationTable
+		f.mu.Lock()
+		if f.scriptTables == nil {
+			f.scriptTables = map[string]int{}
+		}
+		f.scriptTables[d.DatasetId+"."+d.TableId] = n
+		f.mu.Unlock()
 	}
 
 	f.mu.Lock()

@@ -40,6 +40,10 @@ var (
 	// fakePreview matches a preview query (previewSQL), which only views
 	// and materialized views dry-run.
 	fakePreview = regexp.MustCompile("^SELECT \\* FROM `[^`]+` LIMIT \\d+$")
+	// fakeScriptResort matches ResortSQL over a script statement's result
+	// table (_script<job>.anon<i>).
+	fakeScriptResort = regexp.MustCompile("(?s)^-- bqui: re-sort of job [^\n]*\nSELECT \\* FROM `" + FakeProject +
+		"\\.(_script\\w+)\\.(anon\\d+)` ORDER BY `(\\w+)` (ASC|DESC)$")
 	// fakeResort matches ResortSQL over a fake storage table.
 	fakeResort = regexp.MustCompile("(?s)^-- bqui: re-sort of job [^\n]*\nSELECT \\* FROM `" + FakeProject +
 		"\\." + FakeStorageDataset + "\\." + fakeStorageTable + "(\\d+)` ORDER BY `(\\w+)` (ASC|DESC)$")
@@ -180,6 +184,10 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 
 	if m := fakeResort.FindStringSubmatch(sql); m != nil {
 		return f.resortResult(res, m, req.SkipJobRows)
+	}
+
+	if m := fakeScriptResort.FindStringSubmatch(sql); m != nil {
+		return f.scriptResortResult(res, m)
 	}
 
 	res = f.selectResult(res, sql)
@@ -718,6 +726,8 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 			// runner without a Storage Read opener (the smoke app).
 			if m := fakeResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
 				t.sortCol, t.desc = m[2], m[3] == "DESC"
+			} else if m := fakeScriptResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
+				t.sortCol, t.desc = m[3], m[4] == "DESC"
 			}
 
 			f.setTotal(ref.JobID, t)
@@ -806,6 +816,36 @@ func (f *FakeBackend) resortResult(res *bq.QueryResult, m []string, skipRows boo
 	// n ≤ fakeMaxRows: the order is built once per job, like a page's.
 	ids, _ := FakeSortedOrders(n, m[2], m[3] == "DESC")
 	first := min(n, fakeFirstPage)
+	res.RawRows = appendFakeOrderIDsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), ids[:first])
+
+	if first < n {
+		res.PageToken = fmt.Sprintf("%d/%d", first, n)
+	}
+
+	return res, nil
+}
+
+// scriptResortResult answers a re-sort of a script statement's result
+// table: that statement's orders, sorted, the first page inline (over
+// REST: the table is not a storage one).
+func (f *FakeBackend) scriptResortResult(res *bq.QueryResult, m []string) (*bq.QueryResult, error) {
+	f.mu.Lock()
+	n, ok := f.scriptTables[m[1]+"."+m[2]]
+	f.mu.Unlock()
+
+	if !ok {
+		return nil, &bq.QueryError{Status: 404, Reason: "notFound", Message: "Not found: Table " + m[1] + "." + m[2]}
+	}
+
+	ids, ok := FakeSortedOrders(n, m[3], m[4] == "DESC")
+	if !ok {
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "fake: cannot sort by " + m[3]}
+	}
+
+	first := min(n, fakeFirstPage)
+	res.Statement = "SELECT"
+	res.Schema = FakeOrdersSchema()
+	res.TotalRows = uint64(n) //nolint:gosec // bounded by fakeMaxRows
 	res.RawRows = appendFakeOrderIDsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), ids[:first])
 
 	if first < n {

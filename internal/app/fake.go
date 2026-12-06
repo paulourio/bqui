@@ -68,15 +68,18 @@ type FakeBackend struct {
 	// bytes per row read).
 	DryRunBytes int64
 
-	mu      sync.Mutex
-	late    map[string]int  // child job → listings it still reads RUNNING (LateChildListings)
-	gets    int             // GetJob calls for script child jobs (ChildGets)
-	expired map[string]bool // fake storage tables read as gone (ExpireTable)
-	nextJob int
-	jobs    []*bigquery.Job      // newest last
-	totals  map[string]fakeTotal // result rows per job ID
-	created []fakeCreated        // tables fake statements created, newest last (fakeMaxCreated)
-	seeded  bool
+	mu   sync.Mutex
+	late map[string]int // child job → listings it still reads RUNNING (LateChildListings)
+	gets int            // GetJob calls for script child jobs (ChildGets)
+	// scriptTables are the rows of each script statement's result table,
+	// by "_script<job>.anon<i>" (the server sort reads them).
+	scriptTables map[string]int
+	expired      map[string]bool // fake storage tables read as gone (ExpireTable)
+	nextJob      int
+	jobs         []*bigquery.Job      // newest last
+	totals       map[string]fakeTotal // result rows per job ID
+	created      []fakeCreated        // tables fake statements created, newest last (fakeMaxCreated)
+	seeded       bool
 }
 
 var _ Backend = (*FakeBackend)(nil)
@@ -269,6 +272,17 @@ func (f *FakeBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.
 
 	if ref.Project == FakeProject && ref.Dataset == FakeStorageDataset {
 		return f.storageTable(ref)
+	}
+
+	f.mu.Lock()
+	n, script := f.scriptTables[ref.Dataset+"."+ref.Table]
+	f.mu.Unlock()
+
+	if script {
+		return &bigquery.Table{
+			TableReference: restTable(ref), Type: "TABLE", Schema: FakeOrdersSchema(),
+			NumRows: uint64(n), NumBytes: int64(n) * fakeBytesPerRow, //nolint:gosec // bounded by fakeMaxRows
+		}, nil
 	}
 
 	if ref.Project != FakeProject && !strings.HasPrefix(ref.Table, "ga_sessions_") {

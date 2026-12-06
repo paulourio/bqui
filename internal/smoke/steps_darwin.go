@@ -103,6 +103,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("temp-tables", quick, tempTablesFlow, tempTablesChecks),
 		flowStep("script-jobs", slow, shellOnly(scriptJobsFlow), scriptJobsChecks),
 		flowStep("script-groups", slow, shellOnly(scriptGroupsFlow), scriptGroupsChecks),
+		flowStep("script-sort", slow, shellOnly(scriptSortFlow), scriptSortChecks),
 		flowStep("script-live", slow, shellOnly(scriptLiveFlow), scriptLiveChecks),
 		flowStep("lineage", slow, lineageFlow, lineageChecks),
 		flowStep("lineage-window", slow, lineageWindowFlow, lineageWindowChecks),

@@ -84,16 +84,16 @@ func TestRunTexts(t *testing.T) {
 		t.Errorf("fresh run %q", got)
 	}
 
-	noteRunText(er, "a")
-	noteRunText(er, "b")
-	noteRunText(er, "a") // an undo back to a, then the same edit again
+	noteRunText(er, "a", "q", nil)
+	noteRunText(er, "b", "a", nil)
+	noteRunText(er, "a", "q", nil) // an undo back to a, then the same edit again
 
 	if got := runTexts(er); !slices.Equal(got, []string{"a", "b", "q"}) {
 		t.Errorf("after a, b, a: %q", got)
 	}
 
 	for i := range 20 {
-		noteRunText(er, strconv.Itoa(i))
+		noteRunText(er, strconv.Itoa(i), "q", nil)
 	}
 
 	if got := runTexts(er); len(got) != maxRunTexts || got[0] != "19" || got[len(got)-1] != "q" {

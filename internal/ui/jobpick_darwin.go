@@ -695,3 +695,15 @@ func (p *jobPick) reset() {
 	p.pickedKey = nil
 	p.loading, p.again, p.finalLoaded, p.loadedAt, p.unsettled = false, false, false, time.Time{}, 0
 }
+
+// sortTarget is the statement a sort of cur edits when cur is the shown
+// statement of script run id: ok is false for any other result, and
+// reason says why the statement cannot be edited ("": it can).
+func (p *jobPick) sortTarget(id int, cur *app.Run) (st app.Statement, reason string, ok bool) {
+	if p.run == nil || p.snap.ID != id || p.child == nil || cur != p.child ||
+		p.picked < 0 || p.picked >= len(p.script.Statements) {
+		return app.Statement{}, "", false
+	}
+
+	return p.script.Statements[p.picked], app.StatementEditRefusal(p.script, p.picked), true
+}

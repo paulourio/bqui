@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"strconv"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -186,16 +187,23 @@ func (s *Shell) tintStatement(st *app.Statement, sql string, run int) {
 func (s *Shell) statementInEditor(st app.Statement, sql string, run int, done func(line, col, endLine int, ok bool)) {
 	doc := s.Workspace.Tab().SQL
 
-	var fallback *app.RunOrigin
-	if m := s.editorRun; m != nil && m.id == run && m.placed && !m.cleared && m.doc == s.Workspace.DocKey() {
-		o := m.origin
-		fallback = &o
-	}
+	fallback, edited, steps := s.runMarks(run, sql)
 
 	go func() {
 		o, ok := app.FindRunOrigin(doc, sql)
+		line, col, endLine, edit := 0, 0, 0, false
+
+		if !ok {
+			line, col, endLine, edit = statementInEdits(doc, sql, edited, steps, st)
+		}
 
 		s.main(func() {
+			if edit {
+				done(line, col, endLine, s.Workspace.Tab().SQL == doc)
+
+				return
+			}
+
 			if !ok && fallback != nil {
 				o, ok = *fallback, true
 			}
@@ -213,6 +221,53 @@ func (s *Shell) statementInEditor(st app.Statement, sql string, run int, done fu
 			done(line, col, endLine, found && s.Workspace.Tab().SQL == doc)
 		})
 	}()
+}
+
+// runMarks is what the editor run of script run id knows of where its
+// sql is: its first position while its marks stay (nil: none), and the
+// texts its sort edits left, newest first, with the edits that made them.
+func (s *Shell) runMarks(run int, sql string) (fallback *app.RunOrigin, edited []string, steps map[string]app.EditSteps) {
+	m := s.editorRun
+	if m == nil || m.id != run || !m.placed || m.doc != s.Workspace.DocKey() {
+		return nil, nil, nil
+	}
+
+	if !m.cleared {
+		o := m.origin
+		fallback = &o
+	}
+
+	if m.sql == sql {
+		edited, steps = runTexts(m), maps.Clone(m.steps)
+	}
+
+	return fallback, edited, steps
+}
+
+// statementInEdits finds statement st in doc through the texts sort
+// edits made of the run's sql (each found through its steps): its first
+// line and column and its last line, as statementInEditor gives them.
+// Off the main thread.
+func statementInEdits(doc, sql string, edited []string, steps map[string]app.EditSteps, st app.Statement) (line, col, endLine int, ok bool) {
+	for _, t := range edited {
+		if t == sql {
+			continue
+		}
+
+		o, found := app.FindRunOrigin(doc, t)
+		if !found {
+			continue
+		}
+
+		if start, end, in := app.StatementSpan(sql, steps[t], t, st); in {
+			l, c := app.ByteDocPos(t, o, start)
+			e, _ := app.ByteDocPos(t, o, end)
+
+			return l + 1, c + 1, e + 1, true
+		}
+	}
+
+	return 0, 0, 0, false
 }
 
 // focusLineage selects statement st's box in the lineage: the box that
