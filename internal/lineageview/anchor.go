@@ -111,6 +111,25 @@ func shownElem(sc *Scene, lay *dag.Layout, key uint64) int32 {
 	return i
 }
 
+// Fit sizes the canvas for a w × h drawing laid out in direction dir and
+// shown in a visibleW × visibleH view (layout points). The canvas is at
+// least the view, so a click anywhere on the view's background lands on
+// the canvas. Where the view is wider than a top-to-bottom drawing, or
+// taller than a left-to-right one, the drawing is centred across its
+// layers; along the layers it starts at the top or left edge. off is the
+// drawing's origin on the canvas, in whole points so lines stay sharp.
+func Fit(w, h, visibleW, visibleH float64, dir dag.Dir) (size dag.Size, off dag.Point) {
+	size = dag.Size{W: max(w, visibleW), H: max(h, visibleH)}
+
+	if dir == dag.TopToBottom {
+		off.X = math.Floor((size.W - w) / 2)
+	} else {
+		off.Y = math.Floor((size.H - h) / 2)
+	}
+
+	return size, off
+}
+
 // clampScroll keeps a scroll coordinate within [0, hi] (0 when hi < 0:
 // the drawing is smaller than the view).
 func clampScroll(x, hi float64) float64 {

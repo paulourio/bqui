@@ -156,7 +156,8 @@ The user's report: a `DECLARE … DEFAULT (WITH … SELECT …)` drew a box with
 
   A statement parsed from an `EXECUTE IMMEDIATE` literal points inside the literal: bqui maps the literal's value back through its prefix, quotes and escapes. When it cannot follow an escape, or the literal is two adjacent strings, every position falls back to the literal's opening quote.
 - **Node menu:** Go to Source on every element; Copy Name (the full ID) and Preview on tables, where Preview opens the inspector's Preview tab as the explorer's Preview does; Copy Name on variables; Expand or Collapse on statement boxes.
-- **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image.
+- **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image. It opens anywhere off the nodes, also on the background past a graph smaller than the view: the canvas is always at least the view's size (`lineageview.Fit`).
+- **Placement:** a graph smaller than the view is centred across its layers, horizontally top to bottom and vertically left to right. Along the layers it starts at the top or left edge. The canvas moves its bounds origin to centre the graph, so layout coordinates stay the canvas's own for drawing, clicks and scrolling.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
 - **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it.
 
@@ -172,7 +173,7 @@ The graph rebuilds after bqpls publishes diagnostics, the trigger the Workbooks 
 4. **Link.** A pass in Go alone, with no parse, walks the facts in statement order. It keeps the current version of each written name, assigns the nodes to frames and emits the `Graph`. The pass is linear in the number of facts.
 5. **Project.** Collapsed boxes are a view of the graph: an edge whose end sits inside a collapsed box moves to the box, and duplicates merge. Expanding a box changes the projection without rebuilding the graph.
 6. **Lay out.** The layout is layered and compound. It lays out each expanded box and each frame first, which gives that group's size. The enclosing level then places the group as one node of that size. Layers and orders are computed without axes, and a final step maps them to x and y for either direction.
-7. **Draw.** One canvas draws only the nodes and edges that meet the visible area (the whole graph when it copies an image). Nodes are kept sorted along the layer axis, so drawing and hit testing find them by binary search.
+7. **Draw.** One canvas draws only the nodes and edges that meet the area AppKit asks it to draw (`appkit.DirtyRect`; the whole graph when it copies an image). That area can reach past the visible one: AppKit draws ahead of a scroll and shows what it kept, so a canvas that drew only the visible area left a node below the fold cut off. Nodes are kept sorted along the layer axis, so drawing and hit testing find them by binary search.
 
 ### Data structures
 
