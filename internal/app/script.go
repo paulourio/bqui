@@ -1,0 +1,492 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+
+	"github.com/paulourio/bqui/internal/bq"
+)
+
+// Bounds of a script's statement listing.
+const (
+	// MaxStatementTextBytes bounds the SQL kept per statement; a longer
+	// statement is cut (Statement.TextCut) and the listing says so.
+	MaxStatementTextBytes = 64 << 10
+	// statementLabelBytes bounds a statement's label in the job tree and
+	// its SQL in the listing's JSON.
+	statementLabelBytes = 200
+	// MaxJobJSONBytes bounds Copy as JSON: a job's jobs.get answer past
+	// it is not copied.
+	MaxJobJSONBytes = 8 << 20
+)
+
+// Statement states (Statement.State, JobListRow.State).
+const (
+	StatementDone      = "done"
+	StatementRunning   = "running"
+	StatementPending   = "pending"
+	StatementFailed    = "error"
+	StatementCancelled = "cancelled"
+)
+
+// Statement is one child job of a script, as jobs.list lists it.
+type Statement struct {
+	Ref    bq.JobRef
+	Number int    // 1-based, in execution order (offset by the cut)
+	State  string // StatementDone, …
+	SlotMs int64  // totalSlotMs, for the cost column
+	Error  string
+	Kind   string // statementType
+	// Expression is a child job that evaluates an IF or WHILE condition
+	// or a SET with a query (scriptStatistics.evaluationKind EXPRESSION).
+	Expression bool
+	// Pos and End are where the statement is in the script: the
+	// outermost stack frame outside a procedure (a CALL's own position
+	// for a statement inside the procedure it calls).
+	Pos, End SQLPos
+	// Procedure is the procedure the statement runs in ("" outside a
+	// CALL): the leaf frame's procedureId.
+	Procedure string
+	// Text is the statement's SQL (the leaf frame's, else the job's
+	// query), at most MaxStatementTextBytes; TextCut says it was cut.
+	Text           string
+	TextCut        bool
+	Started, Ended time.Time
+	Processed      int64
+	CacheHit       bool
+	// Stages is the plan's stage count when the listing carries a plan
+	// (Known false otherwise: a jobs.get fills it in).
+	Stages StageCount
+}
+
+// StageCount is how many of a job's stages are complete.
+type StageCount struct {
+	Done, Total int
+	Known       bool
+}
+
+// Script is a script job's statements, in execution order.
+type Script struct {
+	Parent     bq.JobRef
+	Statements []Statement
+	Total      int64 // the parent's numChildJobs (0: unknown)
+	Cut        bool  // MaxChildJobs reached: the oldest are left out
+	Final      bool  // listed after the parent finished
+}
+
+// StatementFromList reads one child job of a jobs.list answer.
+func StatementFromList(c *bigquery.JobListJobs) Statement {
+	var st Statement
+	if c == nil {
+		return st
+	}
+
+	if r := c.JobReference; r != nil {
+		st.Ref = bq.JobRef{Project: r.ProjectId, JobID: r.JobId, Location: r.Location}
+	}
+
+	st.State = strings.ToLower(c.State)
+
+	e := c.ErrorResult
+	if e == nil && c.Status != nil {
+		e = c.Status.ErrorResult
+	}
+
+	if e != nil {
+		st.State, st.Error = StatementFailed, e.Message
+		if e.Reason == "stopped" {
+			st.State = StatementCancelled
+		}
+	}
+
+	if c.Configuration != nil && c.Configuration.Query != nil {
+		st.Text = c.Configuration.Query.Query
+	}
+
+	s := c.Statistics
+	if s == nil {
+		st.Text, st.TextCut = clipText(st.Text, MaxStatementTextBytes)
+
+		return st
+	}
+
+	st.SlotMs = s.TotalSlotMs
+	st.Started, st.Ended = msTime(s.StartTime), msTime(s.EndTime)
+
+	if q := s.Query; q != nil {
+		st.Kind, st.Processed, st.CacheHit = q.StatementType, q.TotalBytesProcessed, q.CacheHit
+		st.Stages = planStages(q.QueryPlan, false)
+	}
+
+	if ss := s.ScriptStatistics; ss != nil {
+		st.Expression = ss.EvaluationKind == "EXPRESSION"
+		readFrames(&st, ss.StackFrames)
+	}
+
+	st.Text, st.TextCut = clipText(st.Text, MaxStatementTextBytes)
+
+	return st
+}
+
+// readFrames takes the statement's position from the outermost frame
+// outside a procedure (frames run leaf first), and its text and procedure
+// from the leaf frame.
+func readFrames(st *Statement, frames []*bigquery.ScriptStackFrame) {
+	if len(frames) == 0 || frames[0] == nil {
+		return
+	}
+
+	leaf := frames[0]
+	st.Procedure = leaf.ProcedureId
+
+	if leaf.Text != "" {
+		st.Text = leaf.Text
+	}
+
+	for _, f := range slices.Backward(frames) {
+		if f != nil && f.ProcedureId == "" {
+			st.Pos = SQLPos{Line: int(f.StartLine), Column: int(f.StartColumn)}
+			st.End = SQLPos{Line: int(f.EndLine), Column: int(f.EndColumn)}
+
+			return
+		}
+	}
+}
+
+// clipText cuts s to at most n bytes at a rune boundary.
+func clipText(s string, n int) (string, bool) {
+	if len(s) <= n {
+		return s, false
+	}
+
+	return s[:runeCut(s, n)], true
+}
+
+func msTime(ms int64) time.Time {
+	if ms <= 0 {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(ms)
+}
+
+// planStages counts a plan's complete stages; fetched says the plan
+// comes from jobs.get, so a job without one is known to have none.
+func planStages(pl []*bigquery.ExplainQueryStage, fetched bool) StageCount {
+	if len(pl) == 0 {
+		return StageCount{Known: fetched}
+	}
+
+	c := StageCount{Total: len(pl), Known: true}
+
+	for _, s := range pl {
+		if s != nil && s.Status == "COMPLETE" {
+			c.Done++
+		}
+	}
+
+	return c
+}
+
+// StagesOf is the stage count of a job jobs.get returned.
+func StagesOf(j *bigquery.Job) StageCount {
+	if j == nil || j.Statistics == nil || j.Statistics.Query == nil {
+		return StageCount{Known: j != nil}
+	}
+
+	return planStages(j.Statistics.Query.QueryPlan, true)
+}
+
+// LoadScript lists parent's statements: final says the parent has
+// finished, total is its numChildJobs (0: unknown).
+func LoadScript(ctx context.Context, be JobsBackend, parent bq.JobRef, final bool, total int64) (Script, error) {
+	s := Script{Parent: parent, Total: total, Final: final}
+
+	cut, err := eachChild(ctx, be, parent, func(c *bigquery.JobListJobs) bool {
+		s.Statements = append(s.Statements, StatementFromList(c))
+
+		return false
+	})
+	if err != nil {
+		return Script{}, err
+	}
+
+	s.Cut = cut
+	slices.Reverse(s.Statements) // jobs.list is newest first
+
+	first := 1
+	if n := int64(len(s.Statements)); cut && total > n {
+		first = int(total-n) + 1
+	}
+
+	for i := range s.Statements {
+		s.Statements[i].Number = first + i
+	}
+
+	return s, nil
+}
+
+// Find is the index of the statement whose job is ref, or -1.
+func (s Script) Find(ref bq.JobRef) int {
+	return slices.IndexFunc(s.Statements, func(st Statement) bool { return st.Ref.JobID == ref.JobID })
+}
+
+// Note says what the listing leaves out: "" unless MaxChildJobs cut it.
+func (s Script) Note() string {
+	if !s.Cut {
+		return ""
+	}
+
+	shown := CountInt(int64(len(s.Statements)))
+	if s.Total > int64(len(s.Statements)) {
+		return "Showing the last " + shown + " of " + CountInt(s.Total) + " statements"
+	}
+
+	return "Showing the last " + shown + " statements"
+}
+
+// ResultStatement is the statement whose result is the script's: the
+// last one that is not an expression; -1 when there is none.
+func (s Script) ResultStatement() int {
+	for i, st := range slices.Backward(s.Statements) {
+		if !st.Expression {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// FirstLine is the statement's first non-blank line, collapsed and cut
+// to n bytes ("…" marks a cut).
+func (st Statement) FirstLine(n int) string {
+	line := ""
+
+	for l := range strings.Lines(st.Text) {
+		if l = strings.TrimSpace(l); l != "" {
+			line = l
+
+			break
+		}
+	}
+
+	line = strings.Join(strings.Fields(line), " ")
+	if len(line) > n {
+		return line[:runeCut(line, n)] + "…"
+	}
+
+	return line
+}
+
+// Label names the statement in the job tree: "1  CREATE TEMP TABLE abc".
+func (st Statement) Label() string {
+	return fmt.Sprintf("%d  %s", st.Number, st.FirstLine(statementLabelBytes))
+}
+
+// Duration is how long the statement ran (until now while it runs).
+func (st Statement) Duration(now time.Time) time.Duration {
+	return span(st.Started, st.Ended, now)
+}
+
+func span(start, end, now time.Time) time.Duration {
+	switch {
+	case start.IsZero():
+		return 0
+	case end.IsZero():
+		return max(now.Sub(start), 0)
+	}
+
+	return max(end.Sub(start), 0)
+}
+
+// JobListRow is one node of the job tree: the run's job (Stmt -1, the
+// root) or a statement (its child).
+type JobListRow struct {
+	Stmt       int
+	Label      string
+	State      string
+	Duration   time.Duration
+	Expression bool
+	ToolTip    string
+}
+
+// JobState is a job's state as the job tree shows it.
+func JobState(j *bigquery.Job) string {
+	if j == nil || j.Status == nil {
+		return StatementPending
+	}
+
+	if e := j.Status.ErrorResult; e != nil {
+		if e.Reason == "stopped" {
+			return StatementCancelled
+		}
+
+		return StatementFailed
+	}
+
+	return strings.ToLower(j.Status.State)
+}
+
+// JobListRows are the job tree's nodes: the run's job, then each
+// statement of s. now times what still runs.
+func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
+	rows := make([]JobListRow, 0, len(s.Statements)+1)
+
+	root := JobListRow{Stmt: -1, Label: JobListTitle(parent), State: JobState(parent)}
+	if parent != nil && parent.Statistics != nil {
+		root.Duration = span(msTime(parent.Statistics.StartTime), msTime(parent.Statistics.EndTime), now)
+	}
+
+	if parent != nil && parent.JobReference != nil {
+		root.ToolTip = parent.JobReference.JobId
+	}
+
+	rows = append(rows, root)
+
+	for i, st := range s.Statements {
+		tip := st.FirstLine(statementLabelBytes)
+		if st.Expression {
+			tip = "Expression: " + tip
+		}
+
+		rows = append(rows, JobListRow{
+			Stmt: i, Label: st.Label(), State: st.State, Duration: st.Duration(now),
+			Expression: st.Expression, ToolTip: tip,
+		})
+	}
+
+	return rows
+}
+
+// JobListTitle labels the job tree's root: "Script · 08:41" for a script,
+// "Query · 08:41" for a single statement (the job's creation time,
+// local).
+func JobListTitle(parent *bigquery.Job) string {
+	kind := "Query"
+	if IsScriptJob(parent) {
+		kind = "Script"
+	}
+
+	if parent == nil || parent.Statistics == nil || parent.Statistics.CreationTime <= 0 {
+		return kind
+	}
+
+	return kind + " · " + time.UnixMilli(parent.Statistics.CreationTime).Local().Format("15:04")
+}
+
+// ScriptSummary is the line over a script's statement listing.
+type ScriptSummary struct {
+	Elapsed    time.Duration
+	Statements int
+	State      string
+	Error      string
+	Processed  int64
+	SlotMs     int64
+}
+
+// ScriptSummaryOf sums a script up from its job and statements; now
+// times a script that still runs.
+func ScriptSummaryOf(parent *bigquery.Job, s Script, now time.Time) ScriptSummary {
+	sum := ScriptSummary{Statements: len(s.Statements), State: JobState(parent)}
+	if s.Total > int64(sum.Statements) {
+		sum.Statements = int(s.Total)
+	}
+
+	for _, st := range s.Statements {
+		sum.Processed += st.Processed
+		sum.SlotMs += st.SlotMs
+	}
+
+	if parent == nil {
+		return sum
+	}
+
+	if parent.Status != nil && parent.Status.ErrorResult != nil {
+		sum.Error = parent.Status.ErrorResult.Message
+	}
+
+	if st := parent.Statistics; st != nil {
+		sum.Elapsed = span(msTime(st.StartTime), msTime(st.EndTime), now)
+
+		if st.TotalSlotMs > 0 {
+			sum.SlotMs = st.TotalSlotMs
+		}
+
+		if q := st.Query; q != nil && q.TotalBytesProcessed > 0 {
+			sum.Processed = q.TotalBytesProcessed
+		}
+	}
+
+	return sum
+}
+
+// listingStatement is one statement of the listing's JSON.
+type listingStatement struct {
+	Number    int    `json:"number"`
+	JobID     string `json:"job_id"`
+	State     string `json:"state"`
+	Position  string `json:"position,omitempty"`
+	Statement string `json:"statement_type,omitempty"`
+	Processed int64  `json:"total_bytes_processed"`
+	SlotMs    int64  `json:"total_slot_ms"`
+	SQL       string `json:"sql"`
+	Error     string `json:"error,omitempty"`
+}
+
+// ScriptListingJSON is the statement listing as JSON lines (the JSON tab
+// with the script picked): one object per statement with its number, job
+// ID, state, line:col, statement type, bytes processed, slot ms and the
+// first statementLabelBytes of its SQL. Bounded by MaxChildJobs lines of
+// a few hundred bytes each.
+func ScriptListingJSON(s Script) [][]byte {
+	out := make([][]byte, 0, len(s.Statements))
+
+	for _, st := range s.Statements {
+		o := listingStatement{
+			Number: st.Number, JobID: st.Ref.JobID, State: st.State, Statement: st.Kind,
+			Processed: st.Processed, SlotMs: st.SlotMs, SQL: st.FirstLine(statementLabelBytes),
+		}
+		if st.Pos.Line > 0 {
+			o.Position = fmt.Sprintf("%d:%d", st.Pos.Line, st.Pos.Column)
+		}
+
+		if st.Error != "" {
+			o.Error, _ = clipText(st.Error, statementLabelBytes)
+		}
+
+		b, err := json.Marshal(o)
+		if err != nil {
+			continue // strings and numbers always encode
+		}
+
+		out = append(out, b)
+	}
+
+	return out
+}
+
+// JobJSON is a job's whole jobs.get answer, indented, for Copy as JSON.
+// Past MaxJobJSONBytes it fails naming the limit.
+func JobJSON(j *bigquery.Job) ([]byte, error) {
+	if j == nil {
+		return nil, errors.New("app: no job to copy")
+	}
+
+	b, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+
+	if len(b) > MaxJobJSONBytes {
+		return nil, fmt.Errorf("the job's JSON is %s, over the %s Copy as JSON copies", Bytes(int64(len(b))), Bytes(MaxJobJSONBytes))
+	}
+
+	return b, nil
+}
