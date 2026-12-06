@@ -215,6 +215,45 @@ func TestScriptStoreFinalOnly(t *testing.T) {
 	wg.Wait()
 }
 
+// Stage counts of DONE jobs read once are kept, up to MaxStageCounts:
+// at the bound the table starts over; a RUNNING job's is not kept.
+func TestScriptStoreStageCounts(t *testing.T) {
+	be := &countingJobs{childJobs: scriptChildren(1), job: sizedJob("DONE", 500)}
+	s := NewScriptStore(be, nil)
+	ctx := context.Background()
+
+	for i := range MaxStageCounts {
+		if _, err := s.Job(ctx, cacheRef(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, ok := s.StageCount(cacheRef(0)); !ok {
+		t.Error("at the bound: the first count was dropped")
+	}
+
+	if _, err := s.Job(ctx, cacheRef(MaxStageCounts)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := s.StageCount(cacheRef(0)); ok {
+		t.Error("past the bound: the table did not start over")
+	}
+
+	if _, ok := s.StageCount(cacheRef(MaxStageCounts)); !ok {
+		t.Error("past the bound: the newest count was not kept")
+	}
+
+	be.job = sizedJob("RUNNING", 500)
+	if _, err := s.Job(ctx, cacheRef(-1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := s.StageCount(cacheRef(-1)); ok {
+		t.Error("a running job's count was kept")
+	}
+}
+
 func TestScriptStoreBytes(t *testing.T) {
 	be := &countingJobs{childJobs: scriptChildren(2)}
 	one := scriptBytes(Script{Statements: []Statement{{Text: "SELECT 0"}, {Text: "SELECT 1"}}})

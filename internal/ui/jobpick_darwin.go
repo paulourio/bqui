@@ -343,6 +343,12 @@ func (p *jobPick) prefetch() {
 			p.details.Pending, p.details.Stages = map[string]bool{}, map[string]app.StageCount{}
 		}
 
+		if c, ok := p.store.StageCount(st.Ref); ok { // read before: no request
+			p.details.Stages[id] = c
+
+			continue
+		}
+
 		p.details.Pending[id] = true
 		p.fetching++
 		p.fetch(st.Ref)

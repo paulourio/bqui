@@ -14,6 +14,9 @@ import (
 const (
 	MaxCachedScripts    = 32
 	MaxScriptCacheBytes = 16 << 20
+	// MaxStageCounts bounds the finished statements whose stage counts
+	// the store keeps (a few bytes each); past it the table starts over.
+	MaxStageCounts = 4096
 )
 
 // statementBytes is what a statement's size estimate counts on top of
@@ -34,6 +37,9 @@ type ScriptStore struct {
 	byJob  map[string]*list.Element
 	max    int
 	budget int64
+	// stages are finished jobs' stage counts, so a listing shown again
+	// reads none of them twice (at most MaxStageCounts).
+	stages map[string]StageCount
 }
 
 type scriptEntry struct {
@@ -129,12 +135,38 @@ func (s *ScriptStore) Job(ctx context.Context, ref bq.JobRef) (*bigquery.Job, er
 	}
 
 	s.jobs.Put(ref, j)
+	s.keepStages(ref, j)
 
 	return j, nil
 }
 
-// Jobs is the store's job cache (a runner opening statements shares it).
-func (s *ScriptStore) Jobs() *JobCache { return s.jobs }
+// StageCount is a finished job's stage count when the store read its job
+// before (no request: callable on the main thread).
+func (s *ScriptStore) StageCount(ref bq.JobRef) (StageCount, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.stages[jobKey(ref)]
+
+	return c, ok
+}
+
+// keepStages notes a DONE job's stage count; past MaxStageCounts the
+// table starts over.
+func (s *ScriptStore) keepStages(ref bq.JobRef, j *bigquery.Job) {
+	if j == nil || j.Status == nil || j.Status.State != "DONE" {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stages == nil || len(s.stages) >= MaxStageCounts {
+		s.stages = make(map[string]StageCount)
+	}
+
+	s.stages[jobKey(ref)] = StagesOf(j)
+}
 
 // scriptBytes estimates what a script's listing holds.
 func scriptBytes(sc Script) int64 {
