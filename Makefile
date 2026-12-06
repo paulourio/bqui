@@ -43,7 +43,7 @@ export CGO_ENABLED := 0
 PUREGO_DIR := $(DIST)/puregomod
 PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-all vm-test-locked test-build puregomod clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-one vm-test-all vm-test-locked test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -313,6 +313,17 @@ vm-test: puregomod
 		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
 	done
 	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-test-locked
+
+# vm-test-one runs vm-test's binaries on the first free test Mac in
+# VM_SLOTS only, as vm-smoke does, for gates while work is in progress;
+# vm-test (every slot) stays the gate for a finished branch.
+vm-test-one: puregomod
+	rm -rf -- '$(VMTEST)'
+	mkdir -p $(VMTEST)
+	for p in $$($(DARWIN_TEST_PKGS)); do \
+		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+	done
+	$(call VM_SLOT_RUN,vm-test-locked)
 
 vm-test-all: puregomod
 	rm -rf -- '$(VMTEST)'
