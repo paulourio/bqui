@@ -335,6 +335,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 			pick:        func(i int) { s.pick.userPick(i) },
 			viewResults: s.viewStatementResults,
 			menu:        func(i int) []appkit.MenuItem { return s.pick.menu(i) },
+			goTo:        func(st app.Statement) { s.pick.goTo(st) },
 		},
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),

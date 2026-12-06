@@ -135,6 +135,46 @@ func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string, d
 
 func (s *Shell) hideListing() { s.Script.hide() }
 
+// noStatementHere is the status when the open query does not hold a
+// script whose statement the user wants to see.
+const noStatementHere = "The open query does not contain this script"
+
+// goToStatement moves the editor to statement st of the run with ID run,
+// whose SQL is sql: where sql occurs once in the open query, else where
+// the editor run of that script started (its marks still in place).
+func (s *Shell) goToStatement(st app.Statement, sql string, run int) {
+	doc := s.Workspace.Tab().SQL
+
+	var fallback *app.RunOrigin
+	if m := s.editorRun; m != nil && m.id == run && m.placed && !m.cleared && m.doc == s.Workspace.DocKey() {
+		o := m.origin
+		fallback = &o
+	}
+
+	go func() {
+		o, ok := app.FindRunOrigin(doc, sql)
+
+		s.main(func() {
+			if !ok && fallback != nil {
+				o, ok = *fallback, true
+			}
+
+			line, col, found := 0, 0, false
+			if ok {
+				line, col, found = app.DocPos(sql, o, st.Pos)
+			}
+
+			if !found || s.Workspace.Tab().SQL != doc {
+				s.status(noStatementHere)
+
+				return
+			}
+
+			s.Editor.GoTo(line, col)
+		})
+	}()
+}
+
 // focusLineage selects statement box n in the lineage (0: none).
 func (s *Shell) focusLineage(n int) {
 	if s.lineage != nil {

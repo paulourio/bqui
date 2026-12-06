@@ -105,6 +105,13 @@ type scriptJobsResult struct {
 	// Lineage follows the pick.
 	LineagePicked, LineageBack int
 
+	// Go to a statement in the editor.
+	GoTo, GoToAfterEdit [2]int
+	GoToStatus          string
+	GoToMenu            bool
+	Line3               int  // the document line statement 3 starts on
+	Edited              bool // the edit reached the open query
+
 	Err string
 }
 
@@ -272,6 +279,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	onMain(func() { r.BackSame, r.BackHeldNone = s.Results.Current() == run, s.HeldRun() == nil })
 	scriptListing(s, &r)
 	scriptLineage(s, &r)
+	scriptGoTo(s, &r)
 	scriptMenu(s, run, &r)
 
 	// Fold and unfold; a new window starts folded.
@@ -567,6 +575,45 @@ func scriptLineage(s *ui.Shell, r *scriptJobsResult) {
 	onMain(func() { r.LineageBack = s.Lineage().SelectedStatement() })
 }
 
+// scriptGoTo clicks statement 3's line:col button: the editor goes to
+// the line it starts on in the document; once the text no longer holds
+// the script, it stays and the status bar says why.
+func scriptGoTo(s *ui.Shell, r *scriptJobsResult) {
+	l := s.Listing()
+	click := func() {
+		onMain(func() {
+			if b := l.Plan.CellText(2, "pos").Buttons; len(b) == 1 {
+				b[0].Run()
+			}
+		})
+	}
+
+	var doc string
+
+	onMain(func() {
+		s.SelectTab(ui.TabPlan)
+		r.GoToMenu = slices.Contains(menuTitles(s.JobList().Menu(2)), "Go to Statement in Editor")
+		doc = s.Workspace.Tab().SQL
+		r.Line3 = strings.Count(doc[:max(strings.Index(doc, "CREATE TEMP TABLE smoke_c"), 0)], "\n") + 1
+	})
+	click()
+	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastGoTo(); return line == r.Line3 })
+	onMain(func() { r.GoTo[0], r.GoTo[1] = s.Editor.LastGoTo() })
+
+	edited := strings.Replace(doc, "smoke_c", "smoke_z", 1)
+	onMain(func() { s.Editor.ReplaceText(s.Workspace.DocKey(), edited) })
+	r.Edited = waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == edited })
+	onMain(func() { s.Editor.GoTo(1, 1) })
+	click()
+	waitMain(loadTimeout, func() bool { return s.Message().Text == "The open query does not contain this script" })
+	onMain(func() {
+		r.GoToAfterEdit[0], r.GoToAfterEdit[1] = s.Editor.LastGoTo()
+		r.GoToStatus = s.Message().Text
+		s.Editor.ReplaceText(s.Workspace.DocKey(), doc)
+	})
+	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == doc })
+}
+
 // settleTargets waits, at most loadTimeout, until the live target count
 // stays put over half a second.
 func settleTargets() {
@@ -655,4 +702,7 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		"window tree %d rows on %d; statement 2 there: %d plan rows; main pick kept %v", r.WindowRows, r.WindowStart, r.WindowPlan, r.MainPickKept)
 	rep.check("script-lineage", r.LineagePicked == 3 && r.LineageBack == 0,
 		"statement 3 picked: lineage box %d selected; the script picked: %d", r.LineagePicked, r.LineageBack)
+	rep.check("script-goto", r.GoTo == [2]int{r.Line3, 1} && r.Line3 > 0 && r.GoToAfterEdit == [2]int{1, 1} &&
+		r.GoToStatus == "The open query does not contain this script" && r.GoToMenu,
+		"statement 3 → %v; after an edit (applied %v) → %v, status %q; menu item %v", r.GoTo, r.Edited, r.GoToAfterEdit, r.GoToStatus, r.GoToMenu)
 }

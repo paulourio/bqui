@@ -43,6 +43,9 @@ type pickHost interface {
 	// focusLineage selects statement box n in the window's lineage (0:
 	// none).
 	focusLineage(n int)
+	// goToStatement moves the editor to a statement of the run whose SQL
+	// is sql (run is its run ID).
+	goToStatement(st app.Statement, sql string, run int)
 	// main runs fn on the main thread unless the window closed.
 	main(fn func())
 }
@@ -471,6 +474,7 @@ func (p *jobPick) cancelHeld() {
 const (
 	openJobWindowTitle = "Open in New Window"
 	copyJobJSONTitle   = "Copy as JSON"
+	goToStatementTitle = "Go to Statement in Editor"
 	stillRunningTip    = "The statement is still running"
 )
 
@@ -492,10 +496,34 @@ func (p *jobPick) menu(stmt int) []appkit.MenuItem {
 		open.ToolTip = stillRunningTip
 	}
 
-	return []appkit.MenuItem{
+	items := []appkit.MenuItem{
 		open,
 		{Title: copyJobJSONTitle, Symbol: "curlybraces", Run: func() { p.host.copyJSON(ref) }},
 	}
+
+	if stmt >= 0 && p.script.Statements[stmt].Pos.Line > 0 {
+		st := p.script.Statements[stmt]
+		items = append(items, appkit.MenuItem{Title: goToStatementTitle, Symbol: "text.cursor", Run: func() { p.goTo(st) }})
+	}
+
+	return items
+}
+
+// goTo moves the editor to statement st of the run.
+func (p *jobPick) goTo(st app.Statement) { p.host.goToStatement(st, p.runSQL(), p.snap.ID) }
+
+// runSQL is the SQL the run sent: its own, or its job's query (a job
+// opened from History).
+func (p *jobPick) runSQL() string {
+	if p.snap.SQL != "" {
+		return p.snap.SQL
+	}
+
+	if j := p.parent; j != nil && j.Configuration != nil && j.Configuration.Query != nil {
+		return j.Configuration.Query.Query
+	}
+
+	return ""
 }
 
 // nodeRun is node stmt's job, and the run that shows it when it is the

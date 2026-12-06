@@ -245,6 +245,7 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 			pick:        func(i int) { w.pick.userPick(i) },
 			viewResults: w.viewStatementResults,
 			menu:        func(i int) []appkit.MenuItem { return w.pick.menu(i) },
+			goTo:        func(st app.Statement) { w.pick.goTo(st) },
 		},
 	})
 	w.pick = newJobPick(w, w.shell.scripts)
@@ -428,6 +429,11 @@ func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state s
 }
 
 func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
+
+// goToStatement moves the opener's editor to a statement.
+func (w *ResultsWindow) goToStatement(st app.Statement, sql string, run int) {
+	w.shell.goToStatement(st, sql, run)
+}
 
 // focusLineage does nothing: a results window has no lineage.
 func (*ResultsWindow) focusLineage(int) {}
