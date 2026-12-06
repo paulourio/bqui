@@ -13,24 +13,30 @@ import (
 // A statement BigQuery keeps listing RUNNING after its script was
 // cancelled: the tree lists again until it settles; past
 // maxUnsettledListings it says the state is unknown. Control: with no
-// late listings the statement reads cancelled at once.
+// late listings the statement reads cancelled at once. At the real 2 s
+// pace a refresh timer set while the script ran must not swallow the
+// next listing (it did, and the tree kept the statement running).
 func TestUnsettledListingBound(t *testing.T) {
 	defer func(d time.Duration) { scriptRefreshEvery = d }(scriptRefreshEvery)
 
-	scriptRefreshEvery = 20 * time.Millisecond
+	pace := scriptRefreshEvery
 
 	cases := []struct {
-		name string
-		late int
-		want string
+		name  string
+		late  int
+		want  string
+		every time.Duration
 	}{
-		{"control", 0, app.StatementCancelled},
-		{"settles", maxUnsettledListings / 2, app.StatementCancelled},
-		{"past the bound", maxUnsettledListings * 4, app.StatementUnknown},
+		{"control", 0, app.StatementCancelled, 20 * time.Millisecond},
+		{"settles", maxUnsettledListings / 2, app.StatementCancelled, 20 * time.Millisecond},
+		{"past the bound", maxUnsettledListings * 4, app.StatementUnknown, 20 * time.Millisecond},
+		{"settles at the real pace", 3, app.StatementCancelled, pace},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			scriptRefreshEvery = c.every
+
 			f := &app.FakeBackend{ProgressHold: make(chan struct{}), LateChildListings: c.late}
 			s, _, _ := newPanesShell(t, f)
 

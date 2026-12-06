@@ -206,6 +206,13 @@ func (p *jobPick) load(final bool) {
 		return
 	}
 
+	// A timer set before this load would fire for an older generation and
+	// do nothing; the load sets the next one when it ends.
+	if p.refresh != nil {
+		p.refresh.Stop()
+		p.refresh = nil
+	}
+
 	p.gen++
 	gen, ref, total, prev := p.gen, *p.snap.Job, int64(0), p.script
 
