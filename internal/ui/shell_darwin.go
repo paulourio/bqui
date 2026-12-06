@@ -248,9 +248,9 @@ type Shell struct {
 	// tintGen drops a statement tint whose lookup a newer pick overtook;
 	// lineageGen likewise for the lineage's selection.
 	tintGen, lineageGen int
-	// statusPaths is the library query of each editor run still going,
-	// by run ID (queryStatus_darwin.go).
-	statusPaths map[int]string
+	// statusRuns is the QueryStatus token of each editor run of a
+	// library query still going, by run ID (querystatus_darwin.go).
+	statusRuns map[int]int
 
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).

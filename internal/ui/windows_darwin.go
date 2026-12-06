@@ -225,6 +225,7 @@ func (s *Shell) Close() {
 	s.pick.drop(nil)
 	s.closePanes()
 	s.closeParked()
+	s.queryRunsStopped()
 	s.Inspector.preview.Reset()
 	s.Inspector.Close()
 	for _, c := range s.themeColors {

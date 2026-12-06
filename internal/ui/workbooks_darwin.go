@@ -903,6 +903,11 @@ func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 		return
 	}
 
+	// A run of one of its queries ends on the query's new path.
+	if qs := s.queryStatus(); qs != nil {
+		qs.MovedDir(w.Path, nw.Path)
+	}
+
 	// Every window with a query of the workbook open follows it.
 	follow := func(o *Shell) {
 		if q, ok := o.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {

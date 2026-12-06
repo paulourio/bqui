@@ -1,6 +1,8 @@
 package app
 
 import (
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,57 +26,84 @@ const (
 const MaxQueryStatuses = 512
 
 // QueryStatus is the run status of each library query, by path: running
-// while an editor run of it goes, then how it ended until the user opens
-// the query (Seen). Safe for concurrent use.
+// while an editor run of it goes (in any window), then how its last run
+// ended until the user opens the query (Seen). Each run is a token
+// Started hands out, so its end lands on the query's current path after
+// a rename or move. Safe for concurrent use.
 type QueryStatus struct {
 	mu   sync.Mutex
 	byID map[string]queryEntry
+	runs map[int]string // run token → its query's path
+	next int
 	now  func() time.Time
 }
 
 type queryEntry struct {
-	state QueryState
-	at    time.Time // started while running, finished after
+	state   QueryState
+	at      time.Time // started while running, finished after
+	running int       // runs of the query still going
 }
 
 // NewQueryStatus makes an empty status table.
 func NewQueryStatus() *QueryStatus {
-	return &QueryStatus{byID: map[string]queryEntry{}, now: time.Now}
+	return &QueryStatus{byID: map[string]queryEntry{}, runs: map[int]string{}, now: time.Now}
 }
 
-// Started notes a run of the query at path.
-func (q *QueryStatus) Started(path string) {
-	if path == "" {
-		return
-	}
-
+// Started notes a run of the query at path and returns its token for
+// Finished.
+func (q *QueryStatus) Started(path string) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	q.byID[path] = queryEntry{state: QueryRunning, at: q.now()}
-}
-
-// Finished notes how the query's run ended.
-func (q *QueryStatus) Finished(path string, st RunState) {
-	if path == "" {
-		return
+	e := q.byID[path]
+	if e.running == 0 {
+		e.at = q.now()
 	}
 
-	state := QueryDone
+	e.state = QueryRunning
+	e.running++
+	q.byID[path] = e
+	q.next++
+	q.runs[q.next] = path
+
+	return q.next
+}
+
+// Finished notes how run token ended and returns its query's path (false
+// for an unknown token). The query stays running while another run of
+// it goes.
+func (q *QueryStatus) Finished(token int, st RunState) (string, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	path, ok := q.runs[token]
+	if !ok {
+		return "", false
+	}
+
+	delete(q.runs, token)
+
+	e := q.byID[path]
+	if e.running--; e.running > 0 {
+		q.byID[path] = e
+
+		return path, true
+	}
+
+	e.running, e.state, e.at = 0, QueryDone, q.now()
 
 	switch st {
 	case RunFailed:
-		state = QueryFailed
+		e.state = QueryFailed
 	case RunCancelled:
-		state = QueryCancelled
+		e.state = QueryCancelled
 	case RunDone, RunRunning, RunFetching:
 	}
 
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	q.byID[path] = queryEntry{state: state, at: q.now()}
+	q.byID[path] = e
 	q.evict()
+
+	return path, true
 }
 
 // evict drops the oldest finished entries past MaxQueryStatuses.
@@ -121,14 +150,43 @@ func (q *QueryStatus) State(path string) (QueryState, time.Time) {
 	return e.state, e.at
 }
 
-// Moved follows a query renamed or moved from one path to another.
+// Moved follows a query renamed or moved from one path to another, its
+// runs included.
 func (q *QueryStatus) Moved(from, to string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if e, ok := q.byID[from]; ok {
-		delete(q.byID, from)
-		q.byID[to] = e
+	q.move(func(p string) (string, bool) { return to, p == from })
+}
+
+// MovedDir follows the queries of a workbook folder renamed from one path
+// to another.
+func (q *QueryStatus) MovedDir(from, to string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	prefix := filepath.Clean(from) + string(filepath.Separator)
+
+	q.move(func(p string) (string, bool) {
+		rest, ok := strings.CutPrefix(p, prefix)
+
+		return filepath.Join(to, rest), ok
+	})
+}
+
+// move rewrites every path rename maps (entries and runs).
+func (q *QueryStatus) move(rename func(string) (string, bool)) {
+	for p, e := range q.byID {
+		if np, ok := rename(p); ok {
+			delete(q.byID, p)
+			q.byID[np] = e
+		}
+	}
+
+	for t, p := range q.runs {
+		if np, ok := rename(p); ok {
+			q.runs[t] = np
+		}
 	}
 }
 

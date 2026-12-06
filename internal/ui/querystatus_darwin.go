@@ -31,30 +31,39 @@ func (s *Shell) queryStarted(id int, path string) {
 		return
 	}
 
-	if s.statusPaths == nil {
-		s.statusPaths = map[int]string{}
+	if s.statusRuns == nil {
+		s.statusRuns = map[int]int{}
 	}
 
-	s.statusPaths[id] = path
-	qs.Started(path)
+	s.statusRuns[id] = qs.Started(path)
 	s.queryStatusChanged(path)
 }
 
 // queryFinished notes how a query's run ended; a query open in a window
 // goes straight back to its own icon (the user is looking at it).
 func (s *Shell) queryFinished(snap app.RunSnapshot) {
-	path, ok := s.statusPaths[snap.ID]
+	s.queryEnded(snap.ID, snap.State)
+}
+
+// queryEnded notes how run id of the window ended; the query keeps
+// running while another window runs it.
+func (s *Shell) queryEnded(id int, state app.RunState) {
+	token, ok := s.statusRuns[id]
 	if !ok {
 		return
 	}
 
-	delete(s.statusPaths, snap.ID)
+	delete(s.statusRuns, id)
 
 	qs := s.queryStatus()
-	qs.Finished(path, snap.State)
+
+	path, ok := qs.Finished(token, state)
+	if !ok {
+		return
+	}
 
 	for _, w := range s.windows {
-		if w.Workspace.DocPath() == path {
+		if !w.closed && w.Workspace.DocPath() == path {
 			qs.Seen(path)
 
 			break
@@ -62,6 +71,14 @@ func (s *Shell) queryFinished(snap app.RunSnapshot) {
 	}
 
 	s.queryStatusChanged(path)
+}
+
+// queryRunsStopped notes every editor run of the window as cancelled
+// (the window closes: their last updates never arrive).
+func (s *Shell) queryRunsStopped() {
+	for id := range s.statusRuns {
+		s.queryEnded(id, app.RunCancelled)
+	}
 }
 
 // querySeen notes that the query at path was opened.
