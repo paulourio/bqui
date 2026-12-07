@@ -49,6 +49,7 @@ type lineageResult struct {
 	// and where it should have.
 	DailyGoTo, DailyWant [2]int
 	ElseGoTo, ElseWant   [2]int
+	Canvas               lineageCanvasResult
 	Switch               lineageSwitchResult
 	Err                  string
 }
@@ -127,6 +128,7 @@ func lineageFlow(s *ui.Shell, dir string) lineageResult {
 	onMain(func() { lineageRead(s, &r) })
 	lineageExpand(s, &r)
 	onMain(func() { lineageClicks(s, &r) })
+	lineageCanvas(s, &r.Canvas)
 	lineageStale(s, &r.Switch)
 	lineageSwitch(s, dir, &r.Switch)
 
@@ -248,5 +250,6 @@ func lineageChecks(rep *Report, r lineageResult) {
 		"after a click on the ▸ of %s, shown %s", lineageBox, strings.Join(r.Expanded, ", "))
 	rep.check("lineage-click", r.DailyGoTo == r.DailyWant && r.ElseGoTo == r.ElseWant && r.DailyWant[0] > 0,
 		"daily went to %v (want %v), the ELSE lane to %v (want %v)", r.DailyGoTo, r.DailyWant, r.ElseGoTo, r.ElseWant)
+	lineageCanvasChecks(rep, r.Canvas)
 	lineageSwitchChecks(rep, r.Switch)
 }

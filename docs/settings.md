@@ -18,6 +18,7 @@ schema by `go run ./tools/settingsdoc`.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `font_size` | whole number from 9 to 24 | `13` | Points of the interface text: sidebar, tabs, tables and labels. The editor and the grids follow it unless the theme sets their sizes; zoom (⌘+, ⌘−) adds to it. |
+| `zebra_rows` | `true` or `false` | `true` | Alternate row backgrounds in data tables, including query results and table previews. |
 <!-- end generated -->
 
 The key `font_size` sets every interface text size at once. Each size bqui draws text
@@ -46,6 +47,7 @@ size, so its Explorer and Workbooks switch always shows both titles.
 | `bracket_pair_colorization` | `true` or `false` | `true` | Color matching brackets by nesting depth. |
 | `suggest_as_you_type` | `true` or `false` | `true` | Open the completion list while typing; when off, Ctrl-Space still opens it. |
 | `suggest_delay` | whole number from 0 to 2000 | `10` | Milliseconds of typing pause before the completion list opens. |
+| `align_on_type` | `true` or `false` | `true` | Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply. |
 <!-- end generated -->
 
 Removing a key returns the editor to its default.

@@ -132,7 +132,7 @@ func NewApp(opts Options) (*App, error) {
 	}
 
 	a.setUpColumnStyles()
-	a.applyUIFontSize()   // before the first window: its views take the size
+	a.applyAppearance()   // before the first window builds its views
 	a.applyFontFamilies() // and its results take the family
 	a.loadThemes()
 	a.lineageOn = a.readLineageOn()
@@ -406,7 +406,7 @@ func (a *App) Flush() error {
 // ApplyUserSettings rereads the user's configuration files into every
 // window (the app became active, or Settings saved).
 func (a *App) ApplyUserSettings() {
-	a.applyUIFontSize()
+	a.applyAppearance()
 	a.applyFontFamilies()
 
 	for _, s := range a.windows {

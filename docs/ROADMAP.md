@@ -120,6 +120,20 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 
 **Status: built 2026-12-05 on branch `feat/job-copy`, not merged; full `vm-smoke` (565/565) and `vm-restore` passed on the tip.** The spec is [job-copy.md](job-copy.md). One Open Job action (History's job menu, a History double-click, an inspector button) shows a job in the current window as a draft `Copy of <jobid>` in the active workbook, with the job's results and details. The first edit, ⌘S or Run turns the draft into a query; leaving it untouched drops it. The draft is italic in the Workbooks tree and in the window title. Open Job SQL, Save Job SQL to Workbook and the read-only job document go away.
 
+### M21 — Alignment while typing
+
+**Status: built 2026-12-06 on worktree `indent-guides`, not merged; the full `make vm-smoke` passed on the Mini (582/582).** Lines go where `bqfmt` puts them while the user types: `SELECT abc⏎` leaves the cursor under `abc`, and `FROM` followed by a space on that line moves back to column 2, right-aligned to the river that `SELECT` ends. The columns come from bqlang's `formatter.LineLayout` (v1.20.0), which scans tokens without parsing and honors the query's format settings; bqui never copies bqfmt's rules.
+- **Triggers** (`internal/editor/web/bqui-align.js`): Enter places each line it made; a line's first one or two words followed by a space, `)` or `;` move the line only when the word decides its column, so `xy` typed at a chosen column stays there. Backspace and Tab at the end of a line's indentation move it to the previous or next alignment stop, and Tab wraps to the first. Each move is its own undo step.
+- **Path:** the page sends its change report, then asks Go (`lineLayout`). Go copies at most 1 MiB of its mirror before the line plus 4 KiB of the line (`TextMirror.LayoutWindow`) and lays it out off the main thread, at most four at once (`editor.Layout`). The page applies the answer only while the line's indentation and first characters are as they were, so a fast typist's next keys do not void it. bqpls is not on this path: it handles each edit's diagnostics before later requests.
+- **Bound:** past 1 MiB before the line, layout starts at the last line in column 0 after a line ending in `;`; with none in that window the line keeps Monaco's indentation.
+- **Setting:** `[ui.editor] align_on_type`, on by default.
+- **Owed:**
+  - Real Backspace and Tab keys on the Mini: the smoke flow calls the stop moves the way the keybinding does, not through key events.
+  - The time from a key to the realigned line on the Mini, which nothing has measured yet.
+  - In-file `-- bqlang: format.*` directives do not reach `LineLayout`; only the folder and user files do.
+  - Tab characters in the indentation count as one column.
+  - `menu-release` failed twice on `bqui-vm26` (targets 251 → 216 during 50 menu rebuilds) and passed on the Mini. It is unclear whether master fails there too.
+
 ---
 
 ## Open follow-ups
@@ -274,6 +288,7 @@ We audit `bqui` at snapshot commit `9db028ad46f9e0525c5a2186f89595a233a9c99e` (`
 - `bqlang` allocates about 16 MB per keystroke in a 3,000-line document (4.8 GB for the `editor` phase's 300 inserts) and about 26 MB in a 695 KiB one (profiled 2026-12-04 on `v1.18.0`): it rebuilds whole-document token and statement arrays on every edit, and the collector took 47% of CPU in the `doc-switch` phase. Reopening a 240 KiB document took 540 ms, and once 25 s. Recorded with fixes and exit criteria in `bqlang` `docs/TODO.md`, section "Requested by `bqui` (Allocation per Edit)"; it closes when a `bqlang` release meets them and `bqui` bumps it.
   - `v1.19.0` against `v1.18.0` (2026-12-05, `make vm-profile PROFILE_ONLY=editor,doc-switch,wasm-stress` on the Mini, two alternating runs per side, master `32b01ab7` against `9ca17d36`): bytes allocated fell 15% in `editor` (16.1 to 13.7 MB per insert), 12% in `doc-switch` and 20% in `wasm-stress` (26.3 to 21.0 MB per insert); heap after GC fell 5–7% and RSS 3–7%. The allocation counts stayed within 1.5% and the time from insert to change report stayed at about 310 ms, so the smaller tokens shrank each allocation but no allocation went away. The issue stays open.
   - For a bqlang session (2026-12-05): the regular expression compiled in `ParseGoogleSQLError`, the full token copy in `spliceRescanTokens`, a new statement slab on every pass, `buildPreparedStatements`, and the worst reopen of 25 s. These are bqlang changes; bqui needs only the version bump.
+- **Monaco's suggest model can throw while a word is typed** (found 2026-12-06 by the M21 smoke flow): `undefined is not an object (evaluating 'this._completionModel.getItemsByProvider')` in `_onNewContext`. When a new word starts while a completion list is open, `_onNewContext` calls `shouldAutoTrigger`, whose `tokenizeIfCheap` can tokenize the line on the spot. The token event makes Monaco deliver the same content change again before the first delivery ends; the nested delivery retriggers and cancels the session, and the outer one then reads the cleared list. A stack logged around `SuggestModel.cancel` (2026-12-06) shows that chain. It needs an open list and an untokenized line: in the smoke run, `editor-sync` typed ` AND y` after `x` at the end of a 100 KB text right after the `align` flow had typed `FROM`, `WHERE` and `AND`. The same flow with alignment off throughout still reproduced it on `bqui-vm1`, and without the `align` flow before it the error did not appear on the Mini, so it does not come from M21's code. The `align` flow now runs after `editor-sync`. A user loses the completion list for that one key; no fix is planned in bqui.
 
 ### Fixed since v1.0.0
 

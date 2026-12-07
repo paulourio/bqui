@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/formatter"
 	"github.com/paulourio/bqlang/lsp"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -161,6 +162,10 @@ type EditorOptions struct {
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
 	Post func(func())
+	// LayoutOptions returns the open query's format options for alignment
+	// while typing (nil result: bqfmt's defaults). It runs on a worker
+	// goroutine and must not block for long: cache the resolution.
+	LayoutOptions func() *formatter.PrintOptions
 	// Stores shares the default catalog store with the other windows'
 	// editors (nil: bqls makes its own).
 	Stores *editor.SharedStores
@@ -172,20 +177,21 @@ type EditorPane struct {
 	Web    *webkit.WebView
 	Bridge *editor.Bridge
 
-	opts      EditorOptions
-	ready     chan struct{}
-	readyOnce sync.Once
-	selfTest  chan json.RawMessage
-	menuProbe chan json.RawMessage
-	optsProbe chan json.RawMessage
-	lspProbe  chan json.RawMessage
-	compProbe chan json.RawMessage
-	markProbe chan json.RawMessage
-	undoProbe chan json.RawMessage
-	keyProbe  chan json.RawMessage
-	dropProbe chan json.RawMessage
-	syncProbe chan json.RawMessage
-	ruleProbe chan json.RawMessage
+	opts       EditorOptions
+	ready      chan struct{}
+	readyOnce  sync.Once
+	selfTest   chan json.RawMessage
+	menuProbe  chan json.RawMessage
+	optsProbe  chan json.RawMessage
+	lspProbe   chan json.RawMessage
+	compProbe  chan json.RawMessage
+	markProbe  chan json.RawMessage
+	undoProbe  chan json.RawMessage
+	keyProbe   chan json.RawMessage
+	dropProbe  chan json.RawMessage
+	syncProbe  chan json.RawMessage
+	ruleProbe  chan json.RawMessage
+	alignProbe chan json.RawMessage
 
 	// compose runs the Compose boxes; composeProbe receives the page's
 	// reports to smoke checks.
@@ -230,6 +236,11 @@ type EditorPane struct {
 	configured    bqconfig.LSPOptions // the options ConfigureLSP sent last (main thread)
 	consoleErrors []string
 	bootError     string
+	layoutStats   LayoutStats
+
+	// layoutSlots bounds the line layouts computing at once
+	// (editor_layout_darwin.go).
+	layoutSlots chan struct{}
 }
 
 // NewEditorPane creates the WebView and starts the in-process bqls bridge.
@@ -238,7 +249,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -992,6 +1003,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		}
 	case "changed":
 		p.onChanged(params)
+	case "lineLayout":
+		p.onLineLayout(params)
 	case "wantFocus":
 		p.onWantFocus(params)
 	case "view":
@@ -1080,6 +1093,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.ruleProbe, params)
 	case "syncProbe":
 		deliverProbe(p.syncProbe, params)
+	case "alignProbe":
+		deliverProbe(p.alignProbe, params)
 	case "dropProbe":
 		deliverProbe(p.dropProbe, params)
 	case "runMarkCleared":

@@ -59,9 +59,11 @@ func newLineageFonts() lineageFonts {
 	}
 }
 
-// Draw implements appkit.CanvasHandler: the visible part of the graph
-// (everything while copying an image), groups, then routes, then
-// leaves, each depth in index order (lineageview.PaintList).
+// Draw implements appkit.CanvasHandler: the part of the graph AppKit
+// asks for (everything while copying an image), groups, then routes,
+// then leaves, each depth in index order (lineageview.PaintList). That
+// part is not only the visible one: AppKit draws ahead of a scroll and
+// shows what it kept when the view scrolls there.
 func (p *LineagePane) Draw(bounds appkit.Rect) {
 	if p.scene == nil || p.lay == nil {
 		return
@@ -69,7 +71,7 @@ func (p *LineagePane) Draw(bounds appkit.Rect) {
 
 	dirty := bounds
 	if !p.drawAll {
-		dirty = objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+		dirty = appkit.DirtyRect(p.Canvas)
 	}
 
 	lineageview.PaintList(p.scene, p.lay, dag.Rect{X: dirty.Origin.X, Y: dirty.Origin.Y, W: dirty.Size.Width, H: dirty.Size.Height}, &p.paint)

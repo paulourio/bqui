@@ -137,6 +137,12 @@ func TestEditorOptions(t *testing.T) {
 	if defaults["quickSuggestionsDelay"] != 10 || !reflect.DeepEqual(defaults["quickSuggestions"], quickSuggestionsDefault) {
 		t.Errorf("autocomplete defaults = %v, %v", defaults["quickSuggestionsDelay"], defaults["quickSuggestions"])
 	}
+
+	// Alignment while typing is on unless the file turns it off.
+	off, _ := EditorOptions(map[string]any{"editor": map[string]any{"align_on_type": false}})
+	if defaults["bquiAlignOnType"] != true || off["bquiAlignOnType"] != false {
+		t.Errorf("bquiAlignOnType: default %v, off %v", defaults["bquiAlignOnType"], off["bquiAlignOnType"])
+	}
 }
 
 // The editor gets the family's bare name ("" when unset, so removing the

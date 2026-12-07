@@ -144,6 +144,8 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true,
 		convert: intRange(int64(theme.MinUIFontSize), int64(theme.MaxUIFontSize)),
 	},
+	uiKey("ui.appearance.zebra_rows", "Zebra Rows", "Alternate row backgrounds in data tables, including query results and table previews.",
+		bqconfig.KindBool, true, nil, asBool),
 	fontFamilySetting(EditorFontFamily, "Font Family",
 		"Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. "+
 			"A family that is not installed falls back to Fira Code, with a warning.",
@@ -182,6 +184,10 @@ var coreUISettings = []Setting{
 		Kind: bqconfig.KindInt, Default: int64(defaultSuggestDelay), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(maxSuggestDelay)), convert: intRange(0, maxSuggestDelay),
 	},
+	uiKey("ui.editor.align_on_type", "Align While Typing",
+		"Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. "+
+			"Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply.",
+		bqconfig.KindBool, true, nil, asBool),
 	fontFamilySetting(ResultsFontFamily, "Font Family",
 		"Font family of query data: the results grid, the JSON view, table previews and the inspector's row values. "+
 			"The Settings list offers the families whose digits have one width, so numbers line up. "+

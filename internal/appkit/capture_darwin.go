@@ -55,6 +55,38 @@ func WriteRegionPNG(view objc.ID, r Rect, path string) error {
 	return writeRepPNG(rep, path)
 }
 
+// ViewPaints renders the part r of view (its own coordinates) offscreen,
+// as AppKit does when it draws ahead of a scroll, and reports whether
+// view paints there: any pixel of a blankSampleGrid sample that is not
+// fully transparent. Only for a view that draws no background of its
+// own, such as a canvas.
+func ViewPaints(view objc.ID, r Rect) (bool, error) {
+	rep := objc.Msg(view, "bitmapImageRepForCachingDisplayInRect:", r)
+	if rep == objc.Nil {
+		return false, fmt.Errorf("%w: rect %+v", errNoBitmap, r)
+	}
+
+	objc.Msg(view, "cacheDisplayInRect:toBitmapImageRep:", r, rep)
+
+	w, h := objc.Send[int64](rep, "pixelsWide"), objc.Send[int64](rep, "pixelsHigh")
+	paints := false
+
+	objc.WithPool(func() {
+		for i := range int64(blankSampleGrid) {
+			for j := range int64(blankSampleGrid) {
+				x, y := (2*i+1)*w/(2*blankSampleGrid), (2*j+1)*h/(2*blankSampleGrid)
+				if c := objc.Msg(rep, "colorAtX:y:", x, y); c != objc.Nil && objc.Send[float64](c, "alphaComponent") > 0 {
+					paints = true
+
+					return
+				}
+			}
+		}
+	})
+
+	return paints, nil
+}
+
 const (
 	coreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 

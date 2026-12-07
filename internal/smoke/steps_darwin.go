@@ -94,6 +94,9 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("keys-user", slow, shellOnly(keysUserFlow), keysUserChecks),
 		flowStep("query-slots", slow, shellOnly(querySlotsFlow), querySlotsChecks),
 		flowStep("editor-sync", slow, shellOnly(editorSyncFlow), editorSyncChecks),
+		// After editor-sync: its typed words before editor-sync's typing in
+		// a 100 KB text reach a Monaco suggest bug (ROADMAP Known issues).
+		flowStep("align", quick, shellOnly(alignFlow), alignChecks),
 		flowStep("query-panes", quick, shellOnly(queryPanesFlow), queryPanesChecks),
 		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout

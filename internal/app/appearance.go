@@ -1,23 +1,21 @@
 package app
 
-import (
-	"github.com/paulourio/bqui/internal/settings"
-	"github.com/paulourio/bqui/internal/theme"
-)
+import "github.com/paulourio/bqui/internal/settings"
 
-// UIFontSize reads [ui.appearance] font_size from the user file's [ui]
-// table: the interface font size in points. A missing key gives
-// theme.DefaultUIFontSize; an invalid value keeps it and returns a warning,
-// as does an unknown key.
-func UIFontSize(ui map[string]any) (size float64, warnings []string) {
+// Appearance contains the user settings for native interface elements.
+type Appearance struct {
+	FontSize  float64
+	ZebraRows bool
+}
+
+// ReadAppearance reads [ui.appearance], using schema defaults for missing
+// or invalid values.
+func ReadAppearance(ui map[string]any) (Appearance, []string) {
 	values, warnings := settings.ReadUI(ui, "appearance")
+	size, _ := values["font_size"].(int)
+	zebra, _ := values["zebra_rows"].(bool)
 
-	n, ok := values["font_size"].(int)
-	if !ok {
-		return theme.DefaultUIFontSize, warnings
-	}
-
-	return float64(n), warnings
+	return Appearance{FontSize: float64(size), ZebraRows: zebra}, warnings
 }
 
 // FontFamilies reads [ui.editor] and [ui.results] font_family from the user

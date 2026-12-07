@@ -181,14 +181,15 @@ func TestTextViewReplaceSpans(t *testing.T) {
 			t.Errorf("after SetSpans: origin = %+v, want %+v", origin, topOrigin)
 		}
 
-		// Shorter replacement clamps vertical scroll to the new end.
+		// Shorter replacement clamps vertical scroll to the new end: here
+		// the top, which sits above 0 by the clip view's top inset.
 		ScrollDocumentTo(tv.Scroll, Point{Y: 600})
 		objc.Msg(win, "displayIfNeeded")
 		tv.ReplaceSpans(manyLines("short", blue, 3))
 		objc.Msg(win, "displayIfNeeded")
 
-		if got := objc.Send[Rect](clip, "bounds").Origin.Y; got != 0 {
-			t.Errorf("after shrinking ReplaceSpans: scroll Y = %v, want 0", got)
+		if got := objc.Send[Rect](clip, "bounds").Origin.Y; got != topOrigin.Y {
+			t.Errorf("after shrinking ReplaceSpans: scroll Y = %v, want the top, %v", got, topOrigin.Y)
 		}
 	})
 }

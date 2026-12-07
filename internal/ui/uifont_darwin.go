@@ -17,18 +17,19 @@ import (
 // through the theme (theme.Fonts.Editor and Grid), keeping each pane's zoom
 // offset. Warnings are logged by each window's applyUserSettings.
 
-// applyUIFontSize reads the interface font size and, when it changed,
-// applies it to the open windows.
-func (a *App) applyUIFontSize() {
+// applyAppearance applies the user’s row colors and interface font size.
+func (a *App) applyAppearance() {
 	cfg, err := a.opts.Config.ConfigFor("", true)
 	if err != nil {
 		return // the window reports the broken file
 	}
 
-	size, _ := app.UIFontSize(cfg.UI)
+	appearance, _ := app.ReadAppearance(cfg.UI)
+	appkit.SetZebraRows(appearance.ZebraRows)
+
 	old := appkit.UIFontSize()
 
-	if !appkit.SetUIFontSize(size) || len(a.windows) == 0 {
+	if !appkit.SetUIFontSize(appearance.FontSize) || len(a.windows) == 0 {
 		return
 	}
 
