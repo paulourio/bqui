@@ -24,6 +24,12 @@ type Model struct {
 // SessionParams configures session/new.
 type SessionParams struct {
 	Cwd string // absolute; the agent's workspace
+	// MCPServers are the stdio MCP servers the agent may start for this
+	// session; empty sends [].
+	MCPServers []MCPServer
+	// AllowPermission, when non-nil, decides whether a session/request_permission
+	// call is answered with allow_once. Nil refuses every request.
+	AllowPermission func(PermissionRequest) bool
 	// Meta is sent as _meta: {"kiro":{"modeId":"bqui-compose"}} selects a
 	// Kiro agent, {"antigravity":{"systemPrompt":{"append":brief}}} adds
 	// to Antigravity's system prompt (verified 2026-11-29; a plain string
@@ -36,8 +42,9 @@ type SessionParams struct {
 // and SetConfigOption are not safe to call during a Prompt; the model
 // state they read may also change from the agent's config updates.
 type Session struct {
-	agent *Agent
-	id    string
+	agent     *Agent
+	id        string
+	allowPerm func(PermissionRequest) bool
 
 	// cfgMu guards the model state: replies change it, and so do the
 	// agent's config_option_update notifications, on the reader goroutine.
@@ -63,8 +70,21 @@ type Session struct {
 // NewSession runs session/new. An auth failure (-32000) stops the process
 // and returns KindAuth with the agent's message.
 func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, error) {
+	servers := make([]MCPServer, len(p.MCPServers))
+	for i, srv := range p.MCPServers {
+		if srv.Args == nil {
+			srv.Args = []string{}
+		}
+
+		if srv.Env == nil {
+			srv.Env = []EnvVar{}
+		}
+
+		servers[i] = srv
+	}
+
 	var res newSessionResult
-	if err := a.call(ctx, "session/new", newSessionParams{Cwd: p.Cwd, MCPServers: []any{}, Meta: p.Meta}, &res); err != nil {
+	if err := a.call(ctx, "session/new", newSessionParams{Cwd: p.Cwd, MCPServers: servers, Meta: p.Meta}, &res); err != nil {
 		return nil, err
 	}
 
@@ -72,7 +92,10 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 		return nil, &Error{Kind: KindMalformed, Agent: a.name, Message: "session/new returned no sessionId"}
 	}
 
-	s := &Session{agent: a, id: res.SessionID, busy: make(chan struct{}, 1), cfgChanged: make(chan struct{}, 1)}
+	s := &Session{
+		agent: a, id: res.SessionID, allowPerm: p.AllowPermission,
+		busy: make(chan struct{}, 1), cfgChanged: make(chan struct{}, 1),
+	}
 
 	if res.Models != nil {
 		for _, m := range res.Models.AvailableModels {
@@ -344,7 +367,14 @@ type PromptOptions struct {
 	// OnText, when set, receives each cleaned text chunk in order, on the
 	// goroutine that called Prompt.
 	OnText func(chunk string)
+	// OnTool, when set, receives tool_call and tool_call_update events on
+	// the goroutine that called Prompt.
+	OnTool func(ev ToolEvent)
 }
+
+// maxQueuedToolEvents bounds pending ToolEvent notifications per turn so a
+// chatty agent cannot grow memory unboundedly if the caller drains slowly.
+const maxQueuedToolEvents = 64
 
 // Result is a finished turn.
 type Result struct {
@@ -360,17 +390,18 @@ type Result struct {
 
 // turn is the state the reader goroutine updates for a running prompt.
 type turn struct {
-	mu       sync.Mutex
-	raw      strings.Builder
-	start    time.Time
-	firstAt  time.Time
-	lastAt   time.Time
-	tools    int
-	messages int
-	unknown  int
-	fail     *Error // a limit the reader hit
-	stopped  bool   // the caller gave up; late updates are dropped
-	wake     chan struct{}
+	mu         sync.Mutex
+	raw        strings.Builder
+	toolEvents []ToolEvent
+	start      time.Time
+	firstAt    time.Time
+	lastAt     time.Time
+	tools      int
+	messages   int
+	unknown    int
+	fail       *Error // a limit the reader hit
+	stopped    bool   // the caller gave up; late updates are dropped
+	wake       chan struct{}
 }
 
 func (t *turn) signal() {
@@ -443,7 +474,13 @@ func (s *Session) await(ctx context.Context, t *turn, ch chan *message, opts Pro
 	defer timer.Stop()
 
 	for {
-		raw, fail, deadline, which, limit := t.snapshot(opts)
+		raw, evs, fail, deadline, which, limit := t.snapshot(opts)
+		if opts.OnTool != nil {
+			for _, ev := range evs {
+				opts.OnTool(ev)
+			}
+		}
+
 		sent = deliver(raw, sent, opts.OnText)
 
 		if fail != nil {
@@ -492,9 +529,9 @@ func deliver(raw string, sent int, onText func(string)) int {
 	return len(raw)
 }
 
-// snapshot returns the text so far, a limit failure, and the next deadline
-// with the name and length of the timeout behind it.
-func (t *turn) snapshot(opts PromptOptions) (raw string, fail *Error, deadline time.Time, which string, limit time.Duration) {
+// snapshot returns the text so far, pending tool events, a limit failure,
+// and the next deadline with the name and length of the timeout behind it.
+func (t *turn) snapshot(opts PromptOptions) (raw string, evs []ToolEvent, fail *Error, deadline time.Time, which string, limit time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -513,7 +550,12 @@ func (t *turn) snapshot(opts PromptOptions) (raw string, fail *Error, deadline t
 		pick(opts.Silence, t.lastAt, "silence")
 	}
 
-	return t.raw.String(), t.fail, deadline, which, limit
+	if len(t.toolEvents) > 0 {
+		evs = t.toolEvents
+		t.toolEvents = nil
+	}
+
+	return t.raw.String(), evs, t.fail, deadline, which, limit
 }
 
 func (t *turn) result(raw string) Result {
@@ -699,6 +741,34 @@ func (a *Agent) noteTool(sessionID string) {
 	}
 
 	a.log.Info("acp tool request refused", "agent", a.name, "session", sessionID)
+}
+
+func (a *Agent) noteToolEvent(sessionID string, ev ToolEvent, refused bool) {
+	if t := a.turnFor(sessionID); t != nil {
+		t.mu.Lock()
+		if a.count(t) {
+			if refused {
+				t.tools++
+			} else {
+				if !t.firstAt.IsZero() {
+					t.lastAt = time.Now()
+				}
+
+				if len(t.toolEvents) >= maxQueuedToolEvents {
+					copy(t.toolEvents, t.toolEvents[1:])
+					t.toolEvents = t.toolEvents[:maxQueuedToolEvents-1]
+				}
+
+				t.toolEvents = append(t.toolEvents, ev)
+				t.signal()
+			}
+		}
+		t.mu.Unlock()
+	}
+
+	if refused {
+		a.log.Info("acp tool call refused", "agent", a.name, "session", sessionID, "tool", ev.Name, "title", ev.Title)
+	}
 }
 
 // noteUnknown counts a message bqui does not understand. Beyond MaxUnknown

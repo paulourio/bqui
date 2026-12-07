@@ -87,9 +87,23 @@ type AuthMethod struct {
 	Description string `json:"description"`
 }
 
+// MCPServer is a stdio MCP server advertised to the agent in session/new.
+type MCPServer struct {
+	Name    string   `json:"name"`
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+	Env     []EnvVar `json:"env"`
+}
+
+// EnvVar is one environment variable in MCPServer.Env (ACP v1).
+type EnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type newSessionParams struct {
 	Cwd        string         `json:"cwd"`
-	MCPServers []any          `json:"mcpServers"`
+	MCPServers []MCPServer    `json:"mcpServers"`
 	Meta       map[string]any `json:"_meta,omitempty"`
 }
 
@@ -172,6 +186,34 @@ type Usage struct {
 	TotalTokens      int `json:"totalTokens"`
 }
 
+type toolMeta struct {
+	Kiro struct {
+		ServerName string `json:"serverName"`
+		ToolName   string `json:"toolName"`
+	} `json:"kiro"`
+}
+
+// ToolEvent describes a tool_call or tool_call_update notification during a turn.
+type ToolEvent struct {
+	Kind       string // "tool_call" or "tool_call_update"
+	ToolCallID string
+	Name       string
+	Title      string
+	Status     string // "pending", "in_progress", "completed", "failed"
+	ServerName string
+	RawInput   json.RawMessage
+}
+
+// PermissionRequest describes a session/request_permission call from the agent.
+type PermissionRequest struct {
+	SessionID  string
+	ToolCallID string
+	ToolName   string // toolCall.name (e.g. "mcp_bqui_describe_table") or _meta.kiro.toolName
+	Title      string // toolCall.title (e.g. "@bqui/describe_table")
+	ServerName string // _meta.kiro.serverName
+	RawInput   json.RawMessage
+}
+
 type sessionNotification struct {
 	SessionID string `json:"sessionId"`
 	Update    struct {
@@ -182,7 +224,43 @@ type sessionNotification struct {
 		} `json:"content"`
 		// ConfigOptions are the session's options in a config_option_update.
 		ConfigOptions json.RawMessage `json:"configOptions"`
+		// Tool call fields for tool_call and tool_call_update.
+		ToolCallID string          `json:"toolCallId"`
+		Name       string          `json:"name"`
+		Title      string          `json:"title"`
+		Status     string          `json:"status"`
+		RawInput   json.RawMessage `json:"rawInput"`
+		Meta       toolMeta        `json:"_meta"`
 	} `json:"update"`
+}
+
+func (n sessionNotification) toolEvent() ToolEvent {
+	u := n.Update
+	name := u.Name
+	if name == "" {
+		name = u.Meta.Kiro.ToolName
+	}
+
+	return ToolEvent{
+		Kind:       u.SessionUpdate,
+		ToolCallID: u.ToolCallID,
+		Name:       name,
+		Title:      u.Title,
+		Status:     u.Status,
+		ServerName: u.Meta.Kiro.ServerName,
+		RawInput:   u.RawInput,
+	}
+}
+
+func (e ToolEvent) permissionRequest(sessionID string) PermissionRequest {
+	return PermissionRequest{
+		SessionID:  sessionID,
+		ToolCallID: e.ToolCallID,
+		ToolName:   e.Name,
+		Title:      e.Title,
+		ServerName: e.ServerName,
+		RawInput:   e.RawInput,
+	}
 }
 
 // sessionUpdateKinds are the session/update kinds of ACP v1 and the ones
@@ -203,10 +281,43 @@ var sessionUpdateKinds = map[string]bool{
 
 type permissionParams struct {
 	SessionID string `json:"sessionId"`
-	Options   []struct {
+	ToolCall  struct {
+		ToolCallID string          `json:"toolCallId"`
+		Name       string          `json:"name"`
+		Title      string          `json:"title"`
+		RawInput   json.RawMessage `json:"rawInput"`
+		Meta       toolMeta        `json:"_meta"`
+	} `json:"toolCall"`
+	Meta    toolMeta `json:"_meta"`
+	Options []struct {
 		OptionID string `json:"optionId"`
 		Kind     string `json:"kind"`
 	} `json:"options"`
+}
+
+func (p permissionParams) request() PermissionRequest {
+	name := p.ToolCall.Name
+	if name == "" {
+		name = p.ToolCall.Meta.Kiro.ToolName
+	}
+
+	if name == "" {
+		name = p.Meta.Kiro.ToolName
+	}
+
+	server := p.ToolCall.Meta.Kiro.ServerName
+	if server == "" {
+		server = p.Meta.Kiro.ServerName
+	}
+
+	return PermissionRequest{
+		SessionID:  p.SessionID,
+		ToolCallID: p.ToolCall.ToolCallID,
+		ToolName:   name,
+		Title:      p.ToolCall.Title,
+		ServerName: server,
+		RawInput:   p.ToolCall.RawInput,
+	}
 }
 
 type permissionOutcome struct {
@@ -214,6 +325,23 @@ type permissionOutcome struct {
 		Outcome  string `json:"outcome"`
 		OptionID string `json:"optionId,omitempty"`
 	} `json:"outcome"`
+}
+
+// approval picks the allow_once option; when the agent did not offer one,
+// ok is false and the caller refuses instead of widening to allow_always.
+func approval(p permissionParams) (permissionOutcome, bool) {
+	for _, o := range p.Options {
+		if o.Kind == "allow_once" {
+			var out permissionOutcome
+
+			out.Outcome.Outcome = "selected"
+			out.Outcome.OptionID = o.OptionID
+
+			return out, true
+		}
+	}
+
+	return refusal(p), false
 }
 
 // refusal picks the reject_once option, else reject_always, else the
