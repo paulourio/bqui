@@ -91,6 +91,11 @@ type App struct {
 	menuShell *Shell
 }
 
+// appOpened, when set, is told of each App that NewApp opens: the tests
+// close, after each test, the windows of every App it opened. Main
+// thread; nil in the app.
+var appOpened func(*App)
+
 // NewApp sets up the shared state and opens the first window.
 func NewApp(opts Options) (*App, error) {
 	if opts.Settings == nil {
@@ -151,6 +156,10 @@ func NewApp(opts Options) (*App, error) {
 	a.watchAppearance()
 	a.watchMainWindow()
 	a.probeAutocomplete()
+
+	if appOpened != nil {
+		appOpened(a)
+	}
 
 	return a, nil
 }

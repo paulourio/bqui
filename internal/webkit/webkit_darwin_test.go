@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,6 +88,80 @@ func TestEphemeralDataStore(t *testing.T) {
 			t.Error("control: Ephemeral: false did not create a persistent WKWebsiteDataStore")
 		}
 	})
+}
+
+// TestClosedViewHeldElsewhereKeepsNoGoState closes a view that something
+// outside bqui still holds, as Writing Tools holds the last view that
+// showed a selection (see Close), and checks that the Go state its
+// callbacks capture is freed anyway. The control: the held view's scheme
+// handler is still alive, so the view did outlive Close; it goes once the
+// holder lets go.
+func TestClosedViewHeldElsewhereKeepsNoGoState(t *testing.T) {
+	var (
+		gone            atomic.Bool
+		held            objc.ID
+		owners0, owners OwnerCounts
+	)
+
+	onMain(t, func() {
+		owners0 = Owners()
+		w := newCapturingView(t, &gone)
+		held = objc.Retain(w.View)
+		w.Close()
+		owners = Owners()
+	})
+
+	if owners.Scheme != owners0.Scheme+1 {
+		t.Fatalf("control: WebKit owners %+v after Close of a held view, %+v before it; want one live scheme handler", owners, owners0)
+	}
+
+	for deadline := time.Now().Add(5 * time.Second); !gone.Load() && time.Now().Before(deadline); {
+		runtime.GC()
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if !gone.Load() {
+		t.Error("the Go state the callbacks capture outlives Close while the view is held")
+	}
+
+	onMain(t, func() { objc.Release(held) })
+
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		onMain(t, func() { owners = Owners() })
+
+		if owners == owners0 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("WebKit owners %+v after the holder let go, %+v before the view", owners, owners0)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// newCapturingView makes a view whose Serve, OnMessage and Navigate
+// callbacks capture a 1 MiB block, and sets *gone once the block is freed.
+func newCapturingView(t *testing.T, gone *atomic.Bool) *WebView {
+	t.Helper()
+
+	state := new([1 << 20]byte)
+	runtime.AddCleanup(state, func(g *atomic.Bool) { g.Store(true) }, gone)
+
+	w, err := New(Options{
+		Scheme:      "bquitest",
+		Serve:       func(_, _ string) Response { return Response{Body: state[:1]} },
+		MessageName: "bquitest",
+		OnMessage:   func(string) { state[0]++ },
+		Navigate:    func(Navigation) bool { return state[0] == 0 },
+		Ephemeral:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	return w
 }
 
 func TestNavigateAllowlistBlocksDisallowedSchemesAndDownloads(t *testing.T) {

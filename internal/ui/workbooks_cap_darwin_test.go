@@ -46,17 +46,37 @@ func fillFolder(t *testing.T, lib *store.Library, name string, sql, txt int) str
 	return dir
 }
 
+// testFolderLimit and testTreeBudget stand for store.MaxFolderEntries and
+// maxTreeEntries in the tree's tests, which cross them with a few files;
+// internal/store tests the real folder bound.
+const (
+	testFolderLimit = 20
+	testTreeBudget  = 50
+)
+
 // TestWorkbooksTreeCapNotes checks the notes the Workbooks tree shows when
-// it lists less than the library holds: a workbook folder over
-// store.MaxFolderEntries entries, and a library over the tree's query
-// budget. Controls sit just under each bound.
+// it lists less than the library holds: a workbook folder over the
+// library's folder limit, and a library over the tree's entry budget.
+// Controls sit just under each bound.
 func TestWorkbooksTreeCapNotes(t *testing.T) {
 	t.Run("folder", func(t *testing.T) {
 		s, lib, _ := newLibraryShell(t, "SELECT 1")
 		defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
-		big := fillWorkbook(t, lib, "big", store.MaxFolderEntries+1)
-		fillWorkbook(t, lib, "edge", store.MaxFolderEntries)
+		// The defaults the app runs with, which the tests lower below.
+		if got := lib.FolderLimit(); got != store.MaxFolderEntries {
+			t.Errorf("a library's folder limit is %d, want store.MaxFolderEntries (%d)", got, store.MaxFolderEntries)
+		}
+
+		onMain(t, func() {
+			if s.Workbooks.budget != maxTreeEntries {
+				t.Errorf("the Workbooks budget is %d, want maxTreeEntries (%d)", s.Workbooks.budget, maxTreeEntries)
+			}
+		})
+
+		lib.SetFolderLimit(testFolderLimit)
+		big := fillWorkbook(t, lib, "big", testFolderLimit+1)
+		fillWorkbook(t, lib, "edge", testFolderLimit)
 
 		before := openQuery(t, s)
 
@@ -65,16 +85,16 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 			s.Workbooks.rebuild()
 
 			p := s.Workbooks
-			if got := len(p.Queries("big")); got != store.MaxFolderEntries {
-				t.Errorf("big lists %d queries, want %d", got, store.MaxFolderEntries)
+			if got := len(p.Queries("big")); got != testFolderLimit {
+				t.Errorf("big lists %d queries, want %d", got, testFolderLimit)
 			}
 
-			if notes := p.Notes("big"); len(notes) != 1 || !strings.HasPrefix(notes[0], "Only 5,000 files") {
+			if notes := p.Notes("big"); len(notes) != 1 || !strings.HasPrefix(notes[0], "Only 20 files") {
 				t.Errorf("big notes = %q, want one cap note", notes)
 			}
 
-			if got := len(p.Queries("edge")); got != store.MaxFolderEntries {
-				t.Errorf("edge lists %d queries, want %d", got, store.MaxFolderEntries)
+			if got := len(p.Queries("edge")); got != testFolderLimit {
+				t.Errorf("edge lists %d queries, want %d", got, testFolderLimit)
 			}
 
 			if notes := p.Notes("edge"); len(notes) != 0 {
@@ -114,11 +134,11 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 		}
 	})
 
-	// The tree stops reading workbooks once it has read maxTreeEntries
+	// The tree stops reading workbooks once it has read its budget of
 	// folder entries, queries or not; "a…" workbooks sort before the
 	// shell's own "wb". Each case fills a0…a3 with sql+txt files and a4
 	// with sql+lastTxt (or lastSQL) files.
-	const share = maxTreeEntries / 5
+	const share = testTreeBudget / 5
 
 	for _, c := range []struct {
 		name             string
@@ -142,6 +162,7 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 			fillFolder(t, lib, "a4", c.lastSQL, c.lastTxt)
 
 			onMain(t, func() {
+				s.Workbooks.budget = testTreeBudget
 				s.SelectSidebar(SidebarWorkbooks)
 				s.Workbooks.rebuild()
 
@@ -159,9 +180,9 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 }
 
 // TestWorkbooksTreeLibraryCapNote fills the library folder to just over
-// store.MaxFolderEntries entries, and to exactly that as a control.
+// its folder limit, and to exactly that as a control.
 func TestWorkbooksTreeLibraryCapNote(t *testing.T) {
-	const note = "Only 5,000 folders of the library are read"
+	const note = "Only 20 folders of the library are read"
 
 	for _, c := range []struct {
 		name  string
@@ -175,12 +196,14 @@ func TestWorkbooksTreeLibraryCapNote(t *testing.T) {
 			s, lib, _ := newLibraryShell(t, "SELECT 1")
 			defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
+			lib.SetFolderLimit(testFolderLimit)
+
 			have, err := os.ReadDir(lib.Root)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			for i := range store.MaxFolderEntries - len(have) + c.extra {
+			for i := range testFolderLimit - len(have) + c.extra {
 				if err := os.Mkdir(filepath.Join(lib.Root, fmt.Sprintf("w%05d", i)), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -200,18 +223,20 @@ func TestWorkbooksTreeLibraryCapNote(t *testing.T) {
 }
 
 // The Move to Trash confirmation counts the queries of a workbook, or
-// gives the bound when the listing was cut there.
+// gives the bound the listing was cut at: the app's own, or a lowered one.
 func TestTrashWorkbookDetail(t *testing.T) {
 	for _, c := range []struct {
-		queries   int
-		truncated bool
-		want      string
+		queries, limit int
+		truncated      bool
+		want           string
 	}{
-		{1_234, false, "1,234 queries go with it. You can restore it from the Trash."},
-		{store.MaxFolderEntries, true, "More than 5,000 files go with it. You can restore it from the Trash."},
+		{1_234, store.MaxFolderEntries, false, "1,234 queries go with it. You can restore it from the Trash."},
+		{store.MaxFolderEntries, store.MaxFolderEntries, true, "More than 5,000 files go with it. You can restore it from the Trash."},
+		{testFolderLimit, testFolderLimit, true, "More than 20 files go with it. You can restore it from the Trash."},
 	} {
-		if got := trashWorkbookDetail(c.queries, c.truncated); got != c.want {
-			t.Errorf("trashWorkbookDetail(%d, %v) = %q, want %q", c.queries, c.truncated, got, c.want)
+		ls := store.Listing{Queries: make([]store.Query, c.queries), Truncated: c.truncated, Limit: c.limit}
+		if got := trashWorkbookDetail(ls); got != c.want {
+			t.Errorf("trashWorkbookDetail(%d queries, truncated %v, limit %d) = %q, want %q", c.queries, c.truncated, c.limit, got, c.want)
 		}
 	}
 }
