@@ -167,3 +167,61 @@ func TestGraphTabNarrow(t *testing.T) {
 		}
 	})
 }
+
+// TestGraphTabShrinks: when the split narrows after its first size (a job
+// tree unfolds beside the tabs, the window shrinks), the pane gives way so
+// the graph keeps its minimum, and it takes its saved width back once the
+// split widens again. AppKit alone takes the width from the graph.
+func TestGraphTabShrinks(t *testing.T) {
+	var (
+		tab *graphTab
+		win objc.ID
+	)
+
+	onMain(t, func() {
+		win = appkit.NewWindow("Shrinking graph tab", appkit.MakeRect(100, 100, 900, 300))
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		objc.Msg(win, "setContentView:", tab.View)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+
+	resize := func(w float64) {
+		onMain(t, func() {
+			objc.Msg(win, "setContentSize:", appkit.Size{Width: w, Height: 300})
+			objc.Msg(tab.View, "layoutSubtreeIfNeeded")
+		})
+	}
+
+	near := func(want float64) func() bool {
+		return func() bool { return math.Abs(tab.StatementWidth()-want) < 3 }
+	}
+
+	if !pumpUntil(t, near(app.StatementWidth)) {
+		onMain(t, func() { t.Errorf("wide start: width %v, want %v", tab.StatementWidth(), app.StatementWidth) })
+
+		return
+	}
+
+	resize(420)
+
+	if want := 420 - statementMinGraphW; !pumpUntil(t, near(want)) {
+		onMain(t, func() { t.Errorf("after shrinking: width %v, want about %v", tab.StatementWidth(), want) })
+
+		return
+	}
+
+	onMain(t, func() {
+		if tab.width != app.StatementWidth {
+			t.Errorf("the shrink replaced the saved width: %v", tab.width)
+		}
+	})
+
+	resize(900)
+
+	if !pumpUntil(t, near(app.StatementWidth)) {
+		onMain(t, func() { t.Errorf("after widening: width %v, want %v", tab.StatementWidth(), app.StatementWidth) })
+	}
+}
