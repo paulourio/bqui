@@ -32,7 +32,8 @@ func TestResultsWindowPick(t *testing.T) {
 		}
 	})
 
-	waitMain(t, "the window's tree", func() bool { return len(w.JobList().Rows()) == 5 })
+	// The window's own listing, final: no listing lands after the pick.
+	waitMain(t, "the window's tree", func() bool { return len(w.JobList().Rows()) == 5 && w.pick.finalLoaded })
 
 	var child *app.Run
 
@@ -48,7 +49,7 @@ func TestResultsWindowPick(t *testing.T) {
 	waitMain(t, "statement 2 in the window", func() bool {
 		child = w.Shown()
 
-		return child != script && child.Snapshot().State == app.RunDone && w.PlanRows() == 3
+		return child != nil && child != script && child.Snapshot().State == app.RunDone && w.PlanRows() == 3
 	})
 
 	onMain(t, func() {
