@@ -139,18 +139,17 @@ func defaultsFor(t Tabs) []defaultKey {
 // digits, which defaultsFor adds.
 var defaultKeys = []defaultKey{
 	{"cmd+,", "bqui.settings", false},
-	{"cmd+t", "bqui.newQuery", false},
-	{"cmd+n", "bqui.newWindow", false},
+	{"cmd+n", "bqui.newQuery", false},
+	{"cmd+shift+n", "bqui.newWindow", false},
 	{"cmd+o", "bqui.open", false},
 	{"cmd+s", "bqui.save", false},
 	{"cmd+shift+s", "bqui.saveAs", false},
-	{"cmd+shift+n", "bqui.newWorkbook", false},
 	// The sidebar, bottom pane and inspector tabs, numbered by position
 	// as in Xcode; ⌘1 to ⌘9 stay with the query slots. ⌘Y comes before
 	// History's ⌃⌘ digit, so its menu item shows ⌘Y.
 	{"cmd+alt+0", "bqui.showExplorer", false},
 	{"cmd+alt+1", "bqui.showWorkbooks", false},
-	{"f3", "bqui.searchEverywhere", false},
+	{"cmd+t", "bqui.searchEverywhere", false},
 	{"cmd+y", "bqui.showHistory", false},
 	{"ctrl+alt+cmd+1", "bqui.inspectorSchema", false},
 	{"ctrl+alt+cmd+2", "bqui.inspectorDetails", false},
@@ -657,7 +656,7 @@ func KeybindingsTemplate() string {
 // Add entries to the array at the end, in VS Code's format:
 //   {"key": "cmd+r", "command": "bqui.run"}
 //   {"key": "cmd+.", "command": "-bqui.stop"}  (removes a default)
-//   {"key": "cmd+t", "command": "bqui.newQuery", "when": "!textInputFocus"}
+//   {"key": "cmd+n", "command": "bqui.newQuery", "when": "!textInputFocus"}
 //   {"key": "cmd+u", "command": "editor.action.transformToUppercase"}
 //
 // Rules:

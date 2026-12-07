@@ -8,9 +8,9 @@ Open Job shows a BigQuery job in the current window as if the user had just run 
 
 - **One action, current window.** History's job menu gets a single item, Open Job, and a double-click on a History row does the same. The inspector's title row gets an Open Job button while it shows a job. Opening in a new window was considered and dropped as confusing.
 - **Name:** `Copy of <jobid>`, made fit for a file name the way `app.QueryOfName` does, with `-2`, `-3` and so on when the name is taken (`Workspace.NewNamedQuery`).
-- **Workbook:** the one selected in the window the user works in, as New Query (⌘T) picks it. With no workbook, the draft sits under an italic placeholder workbook, named as ⌘T would name a new one, which is created only when the draft becomes a query.
+- **Workbook:** the one selected in the window the user works in, as New Query (⌘N) picks it. With no workbook, the draft sits under an italic placeholder workbook, named as ⌘N would name a new one, which is created only when the draft becomes a query.
 - **Becoming a query:** the first change to the text, ⌘S or Run. Edits that arrive through the editor count, including Format, Compose's Accept and a header sort that rewrites `ORDER BY`. Moving the cursor, selecting text and browsing results do not.
-- **Dropping it:** leaving an untouched draft drops it, with a status note `Copy of job_x was not kept.` The user leaves by picking another query, opening another job, ⌘T, ⇧⌘N, closing the window or quitting. Quitting shows no note.
+- **Dropping it:** leaving an untouched draft drops it, with a status note `Copy of job_x was not kept.` The user leaves by picking another query, opening another job, ⌘N, choosing New Workbook, closing the window or quitting. Quitting shows no note.
 - **Unsaved marks:** the draft's row in the window's Workbooks tree is italic, and so is the window title (option B below). Other windows do not list a draft.
 - **Run history:** the job is not recorded as a run of the new query. It may be another user's job, and listing it under the query's Runs would suggest the user ran it.
 - **Starting text:** the job's SQL exactly, with no `-- From job` line. The name carries the ID, and an untouched draft stays equal to the job's SQL.
@@ -39,13 +39,13 @@ A job without SQL (load, extract, copy) gets no Open Job item, and the inspector
 
 | Key | The draft | What opens |
 |---|---|---|
-| ⌘N New Window | stays in its window, still italic; the new window does not list it | a new window with `Untitled-N` in the draft's workbook |
-| ⌘T New Query | dropped, with the note | `Untitled-N` in the same workbook, in this window |
-| ⇧⌘N New Workbook | dropped, with the note | a new workbook with its first query, in this window |
+| ⇧⌘N New Window | stays in its window, still italic; the new window does not list it | a new window with `Untitled-N` in the draft's workbook |
+| ⌘N New Query | dropped, with the note | `Untitled-N` in the same workbook, in this window |
+| New Workbook | dropped, with the note | a new workbook with its first query, in this window |
 | ⌘S | becomes a query | nothing else |
 | ⌘W, last window or not | dropped without asking | nothing else |
 
-`App.NewWindow` takes its workbook from `Workspace.CurrentQuery()`, which a draft does not have; without a change the new window would land in the library's first workbook. A new `Workspace.Workbook()` answers for drafts too. When the draft's workbook is still a placeholder, ⌘N creates it for the new window's query, and the draft then sits under the real workbook. Dropping the draft later leaves that workbook, which holds the other window's query.
+`App.NewWindow` takes its workbook from `Workspace.CurrentQuery()`, which a draft does not have; without a change the new window would land in the library's first workbook. A new `Workspace.Workbook()` answers for drafts too. When the draft's workbook is still a placeholder, ⇧⌘N creates it for the new window's query, and the draft then sits under the real workbook. Dropping the draft later leaves that workbook, which holds the other window's query.
 
 ### The italic row's menu
 
@@ -92,7 +92,7 @@ A window holds at most one draft, in memory; the draft's text is the editor's an
 
 - **Host tests (`internal/app/draft_test.go`):** the first edit creates exactly one query with the draft's text, name, ID and path, keeping the cursor and key; it then autosaves. Null control: the same text, cursor moves and a flush write nothing, and relaunch shows the query from before the draft. Leaving drops the draft and names it once; Discard names nothing. A taken name gives `-2`, and a name taken after the open gives `-2-2`. A placeholder workbook is created once, by `EnsureDraftWorkbook` or with the query. A failed create (a read-only workbook) keeps the draft and its text, and the retry succeeds. Bounds: blank SQL and SQL one byte over `store.MaxNewQueryTextBytes` open nothing; SQL at the limit opens, is kept, and opens again. The keybinding alias has its own test, with an unknown ID as the control.
 - **Mac tests (`internal/ui`, `internal/appkit`):** Save keeps the draft and the row turns upright; New Query drops it with the note; Discard goes back without one; a placeholder workbook shows in italics and New Query creates it; Open Job asks `GetJob` once; the window title stays italic across a subtitle change, a key change and a resize, and an upright title is the control.
-- **Smoke flow `job-copy`** (quick): History's menu has Open Job and Copy SQL, not the old items; the draft writes nothing and shows an italic row and title (`job-copy.png`); ⌘N opens in the draft's workbook and does not list it; the first edit keeps it and the other window lists it; a second Open Job gets `-2` and New Query drops it with the note; the inspector's button opens it and Run keeps it; a draft in a window that closes leaves nothing. `sql-history-open` checks that two double-clicks give one draft and no file.
+- **Smoke flow `job-copy`** (quick): History's menu has Open Job and Copy SQL, not the old items; the draft writes nothing and shows an italic row and title (`job-copy.png`); ⇧⌘N opens in the draft's workbook and does not list it; the first edit keeps it and the other window lists it; a second Open Job gets `-2` and New Query drops it with the note; the inspector's button opens it and Run keeps it; a draft in a window that closes leaves nothing. `sql-history-open` checks that two double-clicks give one draft and no file.
 
 ## Measured (2026-12-05)
 

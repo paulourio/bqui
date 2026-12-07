@@ -27,8 +27,6 @@ func keyCodeFor(ch string) (uint16, bool) {
 	switch ch {
 	case "\r":
 		return kVKReturn, true
-	case "\uf706": // F3
-		return 99, true
 	case keyF12:
 		return kVKF12, true
 	}
@@ -183,7 +181,7 @@ func performMenu(s *ui.Shell, menu, item string) bool {
 type keysResult struct {
 	Menus map[string]string
 
-	EditorNewQuery, ExplorerNewQuery, EditorCmdN bool
+	EditorNewQuery, ExplorerNewQuery, EditorNewWindow bool
 
 	Blocked, SameRun bool
 	StopStatus       string
@@ -222,7 +220,7 @@ func keyNewQuery(s *ui.Shell, focus func(), chars string, flags uint64) bool {
 	return waitMain(keyWait, func() bool { return s.Workspace.DocKey() != before })
 }
 
-// keyNewWindow presses ⌘N with focus in the editor and reports whether a
+// keyNewWindow presses ⇧⌘N with focus in the editor and reports whether a
 // window opened; it closes that window again.
 func keyNewWindow(s *ui.Shell) bool {
 	var before int
@@ -231,7 +229,7 @@ func keyNewWindow(s *ui.Shell) bool {
 	time.Sleep(settleDelay)
 	onMain(func() {
 		before = len(s.Windows())
-		sendKey(s, "n", nsCommandKey)
+		sendKey(s, "N", nsShiftKey|nsCommandKey)
 	})
 
 	if !waitMain(keyWait, func() bool { return len(s.Windows()) == before+1 }) {
@@ -263,9 +261,9 @@ func keysFlow(s *ui.Shell) keysResult {
 	editor := func() { s.Editor.Focus() }
 	explorer := func() { s.Explorer.Outline.Focus() }
 
-	r.EditorNewQuery = keyNewQuery(s, editor, "t", nsCommandKey)
-	r.ExplorerNewQuery = keyNewQuery(s, explorer, "t", nsCommandKey)
-	r.EditorCmdN = keyNewWindow(s)
+	r.EditorNewQuery = keyNewQuery(s, editor, "n", nsCommandKey)
+	r.ExplorerNewQuery = keyNewQuery(s, explorer, "n", nsCommandKey)
+	r.EditorNewWindow = keyNewWindow(s)
 
 	keysRun(s, &r)
 	keysReference(s, &r)
@@ -430,7 +428,7 @@ func keysSave(s *ui.Shell, r *keysResult) {
 
 func keysChecks(rep *Report, r keysResult) {
 	want := map[string]string{
-		"File ▸ New Query": "⌘t", "Edit ▸ Insert Reference": "⌘i", "Query ▸ Stop": "⌘.", "Query ▸ Run": "⌘↩",
+		"File ▸ New Query": "⌘n", "Edit ▸ Insert Reference": "⌘i", "Query ▸ Stop": "⌘.", "Query ▸ Run": "⌘↩",
 		"View ▸ Hide Editor and Results": "⌃⌘e",
 	}
 	menus := true
@@ -440,9 +438,9 @@ func keysChecks(rep *Report, r keysResult) {
 	}
 
 	rep.check("keys-menu-defaults", menus, "menus %v", r.Menus)
-	rep.check("keys-editor-new-query", r.EditorNewQuery, "⌘T in the editor opened a query: %v", r.EditorNewQuery)
-	rep.check("keys-explorer-new-query", r.ExplorerNewQuery, "⌘T in the explorer opened a query: %v", r.ExplorerNewQuery)
-	rep.check("keys-editor-cmd-n", r.EditorCmdN, "⌘N in the editor opened a window (closed again): %v", r.EditorCmdN)
+	rep.check("keys-editor-new-query", r.EditorNewQuery, "⌘N in the editor opened a query: %v", r.EditorNewQuery)
+	rep.check("keys-explorer-new-query", r.ExplorerNewQuery, "⌘N in the explorer opened a query: %v", r.ExplorerNewQuery)
+	rep.check("keys-editor-new-window", r.EditorNewWindow, "⇧⌘N in the editor opened a window (closed again): %v", r.EditorNewWindow)
 	rep.check("keys-editor-run-blocked", r.Blocked && r.SameRun, "⌘↩ during a run: blocked %v, same run %v", r.Blocked, r.SameRun)
 	rep.check("keys-editor-stop", strings.HasPrefix(r.StopStatus, "Cancelled"), "status after ⌘. %q", r.StopStatus)
 	rep.check("keys-editor-insert-reference", r.EditorInsert, "⌘I in the editor inserted %s: %v (%q)", r.Reference, r.EditorInsert, r.ReferenceSQL)

@@ -28,7 +28,7 @@ type jobCopyResult struct {
 	TitleFound, TitleItalic    bool
 	CopiesBefore, CopiesOpened int
 
-	// ⌘N with the draft open.
+	// ⇧⌘N with the draft open.
 	NewWindowWorkbook string
 	NewWindowLists    bool // the new window lists the draft (it must not)
 	StillDraft        bool
@@ -234,7 +234,7 @@ func jobCopyOpen(s *ui.Shell, dir string, r *jobCopyResult, row int, job app.Job
 	})
 }
 
-// jobCopyKeep opens a new window (⌘N) beside the draft, then edits the
+// jobCopyKeep opens a new window (⇧⌘N) beside the draft, then edits the
 // draft, which keeps it; the new window then lists it. It closes the new
 // window and reports whether it opened.
 func jobCopyKeep(s *ui.Shell, r *jobCopyResult) bool {

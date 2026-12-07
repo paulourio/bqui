@@ -860,7 +860,7 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	return true
 }
 
-// NewWorkbook creates workbook-YYYY-MM-DD with its first query (⇧⌘N).
+// NewWorkbook creates workbook-YYYY-MM-DD with its first query.
 func (s *Shell) NewWorkbook() {
 	lib := s.Workspace.Library()
 	if lib == nil {

@@ -30,7 +30,7 @@ type windowsResult struct {
 	WindowsAfter    int
 	Sync            windowsSyncResult
 	// Whether every closed window was freed at three points: the start
-	// (after the keys phase's ⌘N window), after the window that ran a
+	// (after the keys phase's ⇧⌘N window), after the window that ran a
 	// query closed, and after the sync flow's windows closed.
 	FreedAtStart, FreedAfterRun, FreedAfterSync bool
 
@@ -59,7 +59,7 @@ type windowsResult struct {
 	MenuCommands                  int
 }
 
-// openWindow opens a window from s (⌘N) and waits for its editor.
+// openWindow opens a window from s (⇧⌘N) and waits for its editor.
 func openWindow(s *ui.Shell) *ui.Shell {
 	var w *ui.Shell
 

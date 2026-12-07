@@ -18,7 +18,7 @@ import (
 const smokeKeybindings = `// bqui smoke
 [
 	{"key": "cmd+shift+t", "command": "bqui.newQuery"},
-	{"key": "cmd+t", "command": "-bqui.newQuery"},
+	{"key": "cmd+n", "command": "-bqui.newQuery"},
 	{"key": "cmd+r", "command": "bqui.run"},
 	{"key": "cmd+u", "command": "editor.action.transformToUppercase"},
 	{"key": "cmd+e", "command": "bqui.noSuchCommand"},
@@ -32,8 +32,8 @@ type keysUserResult struct {
 	RunTip           string
 	Status           string
 	Warning          bool // posted at warning level
-	OldKey, NewKey   bool // ⌘T and ⇧⌘T opened a query
-	TabBefore, Tab   int  // the content tab around ⌘T (unbound: nothing runs)
+	OldKey, NewKey   bool // ⌘N and ⇧⌘T opened a query
+	TabBefore, Tab   int  // the content tab around ⌘N (unbound: nothing runs)
 	Stray            string
 	Upper            string
 	Restored         bool
@@ -96,7 +96,7 @@ func keysUserFlow(s *ui.Shell) keysUserResult {
 
 	editor := func() { s.Editor.Focus() }
 	onMain(func() { r.TabBefore = s.SelectedTab() })
-	r.OldKey = keyNewQuery(s, editor, "t", nsCommandKey)
+	r.OldKey = keyNewQuery(s, editor, "n", nsCommandKey)
 	onMain(func() { r.Tab = s.SelectedTab() })
 	r.NewKey = keyNewQuery(s, editor, "T", nsCommandKey|nsShiftKey)
 
@@ -117,7 +117,7 @@ func keysUserFlow(s *ui.Shell) keysUserResult {
 
 	onMain(s.ApplyUserSettings)
 
-	r.Restored = waitMain(loadTimeout, func() bool { return menuKey(s, "File", "New Query") == "⌘t" })
+	r.Restored = waitMain(loadTimeout, func() bool { return menuKey(s, "File", "New Query") == "⌘n" })
 	onMain(func() {
 		r.RestoredNewQuery = menuKey(s, "File", "New Query")
 		r.Stray = closeStrayModal(s)
@@ -132,7 +132,7 @@ func keysUserChecks(rep *Report, r keysUserResult) {
 	rep.check("keys-user-warnings", strings.Contains(r.Status, "bqui.noSuchCommand") && r.Warning,
 		"status bar %q (warning level %v)", r.Status, r.Warning)
 	rep.check("keys-user-dispatch", !r.OldKey && r.NewKey && r.Tab == r.TabBefore,
-		"⌘T opened a query: %v; ⇧⌘T: %v; tab %d → %d after ⌘T", r.OldKey, r.NewKey, r.TabBefore, r.Tab)
+		"⌘N opened a query: %v; ⇧⌘T: %v; tab %d → %d after ⌘N", r.OldKey, r.NewKey, r.TabBefore, r.Tab)
 	rep.check("keys-user-no-modal", r.Stray == "", "left open after the key presses: %q", r.Stray)
 	rep.check("keys-user-editor-rule", r.Upper == "SELECT 1", "after ⌘U (transformToUppercase) %q", r.Upper)
 	rep.check("keys-restored", r.Restored, "without the file New Query shows %q", r.RestoredNewQuery)

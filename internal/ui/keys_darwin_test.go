@@ -82,9 +82,9 @@ func TestMenusFollowKeymap(t *testing.T) {
 			menu, item, key string
 			mods            uint64
 		}{
-			{"File", "New Query", "t", cmd},
-			{"File", "New Window", "n", cmd},
-			{"File", "New Workbook", "n", cmd | shift},
+			{"File", "New Query", "n", cmd},
+			{"File", "New Window", "n", cmd | shift},
+			{"File", "New Workbook", "", 0},
 			{"Edit", "Insert Reference", "i", cmd},
 			{"Edit", "Copy SQL Reference", "", 0},
 			{"Query", "Stop", ".", cmd},
@@ -121,7 +121,7 @@ func TestMenusFollowKeymap(t *testing.T) {
 
 		s.applyKeymap(userKeymap(t, `[
 			{"key": "cmd+shift+t", "command": "bqui.newQuery"},
-			{"key": "cmd+t", "command": "-bqui.newQuery"},
+			{"key": "cmd+n", "command": "-bqui.newQuery"},
 			{"key": "cmd+r", "command": "bqui.run"},
 			{"key": "cmd+f", "command": "bqui.format"},
 			{"key": "cmd+g", "command": "bqui.fixAll", "when": "editorFocus"},
@@ -189,7 +189,7 @@ func TestMenusFollowKeymap(t *testing.T) {
 
 		s.applyKeymap(app.DefaultKeymap(app.Tabs{Lineage: true}))
 
-		if key, mods := mainMenuKey(t, s, "File", "New Query"); key != "t" || mods != cmd {
+		if key, mods := mainMenuKey(t, s, "File", "New Query"); key != "n" || mods != cmd {
 			t.Errorf("restored New Query = %q %#x", key, mods)
 		}
 

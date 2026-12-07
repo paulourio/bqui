@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -401,6 +402,37 @@ func newCatalogSession(t *testing.T, tables []*catalog.TableMeta) (*Session, fun
 		}
 	}
 	return s, search
+}
+
+func TestCatalogNameScope(t *testing.T) {
+	const project, dataset = "scope_project", "scope_dataset"
+	s, search := newCatalogSession(t, []*catalog.TableMeta{{
+		Ref:  catalog.TableRef{Project: project, Dataset: dataset, Table: "scope_table"},
+		Type: catalog.TableTypeTable,
+	}})
+	c := s.opts.Catalog
+	c.PutProjects([]catalog.ProjectSummary{{ID: project}})
+	c.PutDatasetList(project, []catalog.DatasetSummary{{Ref: catalog.DatasetRef{Project: project, Dataset: dataset}}})
+	c.PutModelList(project, dataset, []catalog.ObjectSummary{{Name: "scope_model"}})
+	c.PutRoutineList(project, dataset, []catalog.ObjectSummary{{Name: "scope_routine"}})
+
+	for _, restricted := range []bool{true, false} {
+		update := search(Request{Prompt: "scope", Mode: Names, Sources: Catalog, TableObjectsOnly: restricted})
+		kinds := map[catalog.SearchObjectKind]bool{}
+		for _, hit := range update.Hits {
+			kinds[hit.Key.Kind] = true
+		}
+		want := map[catalog.SearchObjectKind]bool{
+			catalog.SearchKindTable: true, catalog.SearchKindDataset: true, catalog.SearchKindModel: true,
+		}
+		if !restricted {
+			want[catalog.SearchKindProject] = true
+			want[catalog.SearchKindRoutine] = true
+		}
+		if !maps.Equal(kinds, want) {
+			t.Errorf("TableObjectsOnly=%v: got %v, want %v", restricted, kinds, want)
+		}
+	}
 }
 
 func TestCatalogMetadataCasePreviewAndShards(t *testing.T) {

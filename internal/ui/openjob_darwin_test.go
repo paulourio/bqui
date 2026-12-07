@@ -76,7 +76,7 @@ func TestOpenJobSaveKeepsTheDraft(t *testing.T) {
 	}
 }
 
-// New Query (⌘T) leaves an untouched draft: it is dropped with a note, and
+// New Query (⌘N) leaves an untouched draft: it is dropped with a note, and
 // only the new query is written. Discard on the row goes back to the
 // query from before the draft, without a note.
 func TestOpenJobDraftDroppedWhenLeft(t *testing.T) {
@@ -148,7 +148,7 @@ func TestOpenJobPlaceholderWorkbook(t *testing.T) {
 			t.Errorf("selected workbook %q, want the draft's %q", got, d.Workbook)
 		}
 
-		// ⌘T into the placeholder creates it.
+		// ⌘N into the placeholder creates it.
 		s.NewQueryIn(d.Workbook)
 
 		if !lib.WorkbookExists(d.Workbook) {

@@ -99,7 +99,7 @@ func editorFocused(s *ui.Shell) bool {
 		objc.Send[bool](fr, "isDescendantOf:", s.Editor.Web.View)
 }
 
-// querySlotsFlow makes a workbook with two queries (⇧⌘N, then New Query),
+// querySlotsFlow makes a workbook with two queries (New Workbook, then New Query),
 // so the slots do not depend on what earlier flows created, and presses
 // the slot keys with the editor and then the tree focused.
 func querySlotsFlow(s *ui.Shell) querySlotsResult {

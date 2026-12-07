@@ -15,7 +15,7 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-type pickerResult struct{ Opened, Focused, Found, Closed, Activated, Released bool }
+type pickerResult struct{ Opened, Focused, Scopes, Found, Closed, Activated, Released bool }
 
 // pickerFlow drives the real window shortcut, field target, result table and
 // escape key. All controls are resolved in the key window.
@@ -25,7 +25,7 @@ func pickerFlow(s *ui.Shell, dir string) pickerResult {
 	onMain(func() {
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
 		s.Editor.Focus()
-		sendKey(s, "\uf706", nsFunctionKey)
+		sendKey(s, "t", nsCommandKey)
 		panel = objc.Msg(s.NSApp, "keyWindow")
 		result.Opened = panel != s.Window && objc.GoString(objc.Msg(panel, "title")) == "Search Everywhere"
 		if !result.Opened {
@@ -37,6 +37,7 @@ func pickerFlow(s *ui.Shell, dir string) pickerResult {
 		preview = pickerControl(root, "picker-preview")
 		result.Focused = field != objc.Nil && objc.Msg(field, "currentEditor") != objc.Nil
 		if field != objc.Nil {
+			result.Scopes = pickerScopeKeys(s, panel, root, field)
 			q, ok := s.Workspace.CurrentQuery()
 			if ok {
 				objc.Msg(field, "setStringValue:", objc.String(q.Name))
@@ -69,12 +70,34 @@ func pickerFlow(s *ui.Shell, dir string) pickerResult {
 	return result
 }
 
+// Exercise NSApp's key dispatch while the prompt is being edited. The main
+// window has menu shortcuts on the same digits for opening query slots.
+func pickerScopeKeys(s *ui.Shell, panel, root, field objc.ID) bool {
+	path := s.Workspace.Tab().File
+	active := func(key string) bool {
+		button := pickerControl(root, "picker-scope-"+key)
+		return button != objc.Nil && appkit.Checked(button)
+	}
+	if !active("1") {
+		return false
+	}
+	sendKeyTo(s, panel, "7", 0)
+	for _, digit := range []string{"2", "3", "4", "1", "3"} {
+		sendKeyTo(s, panel, digit, nsCommandKey)
+		if !active(digit) || objc.Msg(field, "currentEditor") == objc.Nil ||
+			appkit.StringValue(field) != "7" || s.Workspace.Tab().File != path {
+			return false
+		}
+	}
+	return true
+}
+
 func pickerOpenQuery(s *ui.Shell) bool {
 	q, ok := s.Workspace.CurrentQuery()
 	if !ok {
 		return false
 	}
-	const marker = "synthetic_f3_cursor_marker"
+	const marker = "synthetic_picker_cursor_marker"
 	id := store.NewID()
 	target, err := s.Workspace.Library().CreateNamedQueryID(q.Workbook, "Picker activation target", id, "SELECT 1;\n-- "+marker+"\nSELECT 2")
 	if err != nil {
@@ -82,7 +105,7 @@ func pickerOpenQuery(s *ui.Shell) bool {
 	}
 	var win, table objc.ID
 	onMain(func() {
-		sendKey(s, "\uf706", nsFunctionKey)
+		sendKey(s, "t", nsCommandKey)
 		win = objc.Msg(s.NSApp, "keyWindow")
 		root := objc.Msg(win, "contentView")
 		field := pickerControl(root, "picker-prompt")
@@ -154,6 +177,7 @@ func pickerControl(view objc.ID, id string) objc.ID {
 
 func pickerChecks(r *Report, p pickerResult) {
 	r.check("picker-keyboard", p.Opened && p.Focused && p.Found && p.Closed, "opened %v, field focused %v, results %v, Esc restored focus %v", p.Opened, p.Focused, p.Found, p.Closed)
+	r.check("picker-scopes", p.Scopes, "⌘1–4 switched scopes while keeping the typed digit, field focus and editor query: %v", p.Scopes)
 	r.check("picker-enter", p.Activated, "Return opened the selected library query: %v", p.Activated)
 	r.check("picker-released", p.Released, "picker workers and field delegates released: %v", p.Released)
 }
