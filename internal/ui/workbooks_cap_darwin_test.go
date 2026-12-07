@@ -63,6 +63,17 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 		s, lib, _ := newLibraryShell(t, "SELECT 1")
 		defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
+		// The defaults the app runs with, which the tests lower below.
+		if got := lib.FolderLimit(); got != store.MaxFolderEntries {
+			t.Errorf("a library's folder limit is %d, want store.MaxFolderEntries (%d)", got, store.MaxFolderEntries)
+		}
+
+		onMain(t, func() {
+			if s.Workbooks.budget != maxTreeEntries {
+				t.Errorf("the Workbooks budget is %d, want maxTreeEntries (%d)", s.Workbooks.budget, maxTreeEntries)
+			}
+		})
+
 		lib.SetFolderLimit(testFolderLimit)
 		big := fillWorkbook(t, lib, "big", testFolderLimit+1)
 		fillWorkbook(t, lib, "edge", testFolderLimit)
@@ -212,18 +223,20 @@ func TestWorkbooksTreeLibraryCapNote(t *testing.T) {
 }
 
 // The Move to Trash confirmation counts the queries of a workbook, or
-// gives the bound when the listing was cut there.
+// gives the bound the listing was cut at: the app's own, or a lowered one.
 func TestTrashWorkbookDetail(t *testing.T) {
 	for _, c := range []struct {
-		queries   int
-		truncated bool
-		want      string
+		queries, limit int
+		truncated      bool
+		want           string
 	}{
-		{1_234, false, "1,234 queries go with it. You can restore it from the Trash."},
-		{store.MaxFolderEntries, true, "More than 5,000 files go with it. You can restore it from the Trash."},
+		{1_234, store.MaxFolderEntries, false, "1,234 queries go with it. You can restore it from the Trash."},
+		{store.MaxFolderEntries, store.MaxFolderEntries, true, "More than 5,000 files go with it. You can restore it from the Trash."},
+		{testFolderLimit, testFolderLimit, true, "More than 20 files go with it. You can restore it from the Trash."},
 	} {
-		if got := trashWorkbookDetail(c.queries, c.truncated); got != c.want {
-			t.Errorf("trashWorkbookDetail(%d, %v) = %q, want %q", c.queries, c.truncated, got, c.want)
+		ls := store.Listing{Queries: make([]store.Query, c.queries), Truncated: c.truncated, Limit: c.limit}
+		if got := trashWorkbookDetail(ls); got != c.want {
+			t.Errorf("trashWorkbookDetail(%d queries, truncated %v, limit %d) = %q, want %q", c.queries, c.truncated, c.limit, got, c.want)
 		}
 	}
 }

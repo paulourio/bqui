@@ -1067,13 +1067,12 @@ func (s *Shell) TrashQuery(q store.Query) {
 }
 
 // trashWorkbookDetail is the Move to Trash confirmation's detail for a
-// workbook listed with queries; a listing cut at store.MaxFolderEntries
-// does not know the count, so it gives the bound (of files: subfolders
-// count too).
-func trashWorkbookDetail(queries int, truncated bool) string {
-	goes := app.CountInt(int64(queries)) + " queries go with it."
-	if truncated {
-		goes = "More than " + app.Count(store.MaxFolderEntries) + " files go with it."
+// workbook's listing; a listing cut at its limit does not know the count,
+// so it gives the bound (of files: subfolders count too).
+func trashWorkbookDetail(ls store.Listing) string {
+	goes := app.CountInt(int64(len(ls.Queries))) + " queries go with it."
+	if ls.Truncated {
+		goes = "More than " + app.CountInt(int64(ls.Limit)) + " files go with it."
 	}
 
 	return goes + " You can restore it from the Trash."
@@ -1081,10 +1080,11 @@ func trashWorkbookDetail(queries int, truncated bool) string {
 
 // TrashWorkbook moves a workbook folder to the Trash (after confirming).
 func (s *Shell) TrashWorkbook(w store.Workbook) {
-	qs, truncated, _ := s.Workspace.Library().Queries(w.Name)
+	ls, _ := s.Workspace.Library().List(w.Name)
+	qs := ls.Queries
 
 	if !s.opts.Deterministic && appkit.Confirm("Move “"+w.Name+"” to the Trash?",
-		trashWorkbookDetail(len(qs), truncated), "Move to Trash", "Cancel") != appkit.AlertFirst {
+		trashWorkbookDetail(ls), "Move to Trash", "Cancel") != appkit.AlertFirst {
 		return
 	}
 

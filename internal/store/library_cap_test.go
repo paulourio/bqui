@@ -145,6 +145,10 @@ func TestSetFolderLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if got := l.FolderLimit(); got != MaxFolderEntries {
+				t.Errorf("a new library's FolderLimit = %d, want %d", got, MaxFolderEntries)
+			}
+
 			l.SetFolderLimit(limit)
 
 			if err = os.Mkdir(filepath.Join(l.Root, "wb"), dirPerm); err != nil {
