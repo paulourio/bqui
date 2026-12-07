@@ -31,6 +31,85 @@ type PlanPane struct {
 	plan    *plan.Plan
 	fit     *columnFit
 	note    objc.ID
+
+	// steps renders step rows (one per plan); stepVars shows them in the
+	// $n form (false: Names); sqlColors are the theme's SQL colours.
+	steps     *app.StepRender
+	stepVars  bool
+	sqlColors map[app.SQLKind]objc.ID
+	// big marks a plan whose step rows show their own $n text only.
+	big bool
+}
+
+// maxStepRowBytes is the step text one Exec Details row shows on its
+// single line (its tooltip has every substep).
+const maxStepRowBytes = 2 << 10
+
+// SetStepNames shows step rows in the Names form (false: $n).
+func (p *PlanPane) SetStepNames(names bool) {
+	if p.stepVars == !names {
+		return
+	}
+
+	p.stepVars = !names
+	p.Outline.Reload(0)
+}
+
+// stepCell is step i of stage's row text: its substeps on one line,
+// "; " apart, with SQL colours and variable chips, cut at
+// maxStepRowBytes.
+func (p *PlanPane) stepCell(st plan.Stage, i int) appkit.CellText {
+	tip := plan.CutText(strings.Join(st.Steps[i].Substeps, "\n"), 4*maxStepRowBytes)
+	cell := appkit.CellText{Mono: true, Secondary: true, ToolTip: tip}
+
+	var (
+		lines [][]app.StepSeg
+		order map[int]int
+	)
+
+	if !p.big {
+		if p.steps == nil {
+			p.steps = app.NewStepRender(p.plan)
+		}
+
+		lines, order = p.steps.Lines(st.ID, i, !p.stepVars)
+	} else {
+		// A large plan: the row's own $n text, without explaining
+		// variables across stages on the main thread.
+		lines = [][]app.StepSeg{app.RawSegs(plan.Pieces(plan.CutText(strings.Join(st.Steps[i].Substeps, "; "), maxStepRowBytes)))}
+	}
+
+	var (
+		spans []stepSpan
+		size  int
+	)
+
+	for j, line := range lines {
+		if j > 0 {
+			spans = append(spans, stepSpan{Text: "; ", Var: plan.NoVar})
+		}
+
+		for _, s := range line {
+			if size += len(s.Text); size > maxStepRowBytes {
+				spans = append(spans, stepSpan{Text: "…", Var: plan.NoVar})
+
+				break
+			}
+
+			spans = append(spans, stepSpan{Text: s.Text, Kind: s.Kind, Var: s.Var, Color: colorIndex(order, s.Var)})
+		}
+
+		if size > maxStepRowBytes {
+			break
+		}
+	}
+
+	cell.Spans = stepAppkitSpans(spans, p.sqlColors, viewDark(p.Outline.View))
+	for k := range cell.Spans {
+		cell.Spans[k].Link, cell.Spans[k].ToolTip = "", ""
+	}
+
+	return cell
 }
 
 // planFitOptions fit the stage table: every column keeps its content on
@@ -83,6 +162,8 @@ func newPlanPane(post func(func()), onStage func(*plan.Plan, int64)) *PlanPane {
 // SetPlan shows a plan (nil shows the placeholder).
 func (p *PlanPane) SetPlan(pl *plan.Plan) {
 	p.plan = pl
+	p.steps = nil // made on the first step row drawn
+	p.big = pl.StepBytes() > stageSyncBytes
 	appkit.SetHidden(p.Outline.Scroll, pl == nil)
 	appkit.SetHidden(p.note, pl != nil)
 	p.Outline.Reload(0)
@@ -166,9 +247,7 @@ func (s planSource) CellText(item uint64, column string) appkit.CellText {
 		i := int((item - stepBase) & 0xff)
 
 		if i < len(st.Steps) {
-			text := strings.Join(st.Steps[i].Substeps, "; ")
-
-			return appkit.CellText{Text: text, Mono: true, Secondary: true, ToolTip: strings.Join(st.Steps[i].Substeps, "\n")}
+			return s.p.stepCell(st, i)
 		}
 
 		return appkit.CellText{}

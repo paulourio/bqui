@@ -286,6 +286,26 @@ func (p *Plan) MaxSlotMs() int64 {
 	return m
 }
 
+// StepBytes is the size of the plan's step text: every substep of every
+// stage, as kept.
+func (p *Plan) StepBytes() int {
+	if p == nil {
+		return 0
+	}
+
+	n := 0
+
+	for _, s := range p.Stages {
+		for _, st := range s.Steps {
+			for _, sub := range st.Substeps {
+				n += len(sub)
+			}
+		}
+	}
+
+	return n
+}
+
 // StepText renders a stage's steps as lines ("READ: $1, $2 FROM ...").
 func StepText(s Stage) []string {
 	out := make([]string, 0, len(s.Steps))

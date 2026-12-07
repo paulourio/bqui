@@ -81,6 +81,13 @@ type CellButton struct {
 type Span struct {
 	Text  string
 	Color objc.ID
+	// Background, ToolTip and Link apply in body cells only (CellText.Body);
+	// grid and text cells ignore them. Background tints the run, ToolTip
+	// shows on hover over it, and a click on a run with a Link calls
+	// OutlineOptions.OnLink.
+	Background objc.ID
+	ToolTip    string
+	Link       string
 }
 
 // Column describes one outline column. The first column is the outline
@@ -104,7 +111,10 @@ type OutlineOptions struct {
 	OnColumnsMoved func()
 	OnDoubleClick  func(item uint64)
 	// Menu builds the context menu for the clicked item (0 = empty area).
-	Menu        func(item uint64) []MenuItem
+	Menu func(item uint64) []MenuItem
+	// OnLink runs after a click on a body cell's span with a Link, on the
+	// next turn of the main loop, with the row's item and the link.
+	OnLink      func(item uint64, link string)
 	Alternating bool // alternating row backgrounds
 	// AutomaticRowHeights sizes each row to its cell's Auto Layout height
 	// (multi-line values). Row heights cannot come from a Go delegate:
@@ -1143,7 +1153,9 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 	// Colored runs replace the plain text; a reused cell gets plain text
 	// again from SetString above.
 	if len(c.Spans) > 0 {
-		setAttributedCellText(tf, attributed(c.Spans, font), align)
+		text := attributed(c.Spans, font)
+		addSpanBackgrounds(text, c.Spans)
+		setAttributedCellText(tf, text, align)
 	}
 
 	return cell
