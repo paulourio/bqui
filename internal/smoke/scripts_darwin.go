@@ -25,6 +25,10 @@ const scriptDoc = "\n\n" +
 	"CREATE TEMP TABLE smoke_c AS\nSELECT 3 AS x\nFROM t;\n" +
 	"WITH w AS (SELECT 1 AS x)\nSELECT x FROM w\nLIMIT 7;\n"
 
+// scriptCTASRows is how many rows the fake's CTAS statements create (no
+// LIMIT: app's fakeCTASRows).
+const scriptCTASRows = 12
+
 // scriptJobsResult captures the job tree of a script run.
 type scriptJobsResult struct {
 	precond
@@ -47,6 +51,7 @@ type scriptJobsResult struct {
 
 	// Picks.
 	Pick2Job, Pick2JSON    string
+	Pick2JSONRows          int64 // statement 2 is a CTAS: its created rows as JSON
 	Pick2Plan              int64
 	Pick2Graph             int
 	DDLSummary             ui.SummaryProbe
@@ -282,6 +287,8 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 		r.Pick2Job, _ = s.Job.Value("Job ID")
 		r.Pick2JSON = s.JSON.Note()
 	})
+	r.wait("statement 2's created rows as JSON", func() bool { return s.JSON.Rows() == scriptCTASRows })
+	onMain(func() { r.Pick2JSONRows = s.JSON.Rows() })
 
 	// Statement 1 (CTAS): its statement summary, no grid.
 	pickNode(s, 0)
@@ -917,8 +924,9 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 		r.TabBefore == r.TabAfter && r.ScriptRunHeld,
 		"picked %d (%s run, %d rows), tab %d → %d, script held %v", r.EndPicked, r.EndKind, r.EndRows, r.TabBefore, r.TabAfter, r.ScriptRunHeld)
 	rep.check("script-pick", r.Pick2Plan == 3 && r.Pick2Graph == 3 && strings.HasSuffix(r.Pick2Job, "_1") &&
-		r.Pick2JSON != "This statement returns no rows.",
-		"statement 2: %d plan rows, %d graph nodes, Job ID %q, JSON %q", r.Pick2Plan, r.Pick2Graph, r.Pick2Job, r.Pick2JSON)
+		r.Pick2JSONRows == scriptCTASRows,
+		"statement 2: %d plan rows, %d graph nodes, Job ID %q, %d JSON lines (want %d, note %q)",
+		r.Pick2Plan, r.Pick2Graph, r.Pick2Job, r.Pick2JSONRows, scriptCTASRows, r.Pick2JSON)
 	rep.check("script-pick-ddl", r.DDLSummary.Visible && strings.Contains(r.DDLSummary.Line, "Created"),
 		"statement 1 summary %+v", r.DDLSummary)
 	rep.check("script-pick-rows", r.Rows4 == 7, "statement 4: %d rows", r.Rows4)

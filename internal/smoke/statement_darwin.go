@@ -51,7 +51,9 @@ type statementResult struct {
 	AbsentBefore bool // orders_2026 not in the loaded analytics listing
 	CTAS         stmtView
 	JSONNote     string
-	JSONWindow   bool // the JSON menus offer Open in New Window
+	JSONRows     int64 // the JSON tab's lines for the CTAS's rows
+	ChartBuilt   bool  // the Chart tab charted the CTAS's rows
+	JSONWindow   bool  // the JSON menus offer Open in New Window
 	ChartMessage string
 	JobOp        string
 	JobTarget    string
@@ -234,6 +236,15 @@ func (r *statementResult) observeCTAS(s *ui.Shell, dir string) {
 		r.ChartMessage, _ = s.Chart.Message()
 	})
 
+	// JSON and Chart show the created table's rows.
+	waitMain(loadTimeout, func() bool { return s.JSON.Rows() == stmtCTASRows })
+	onMain(func() {
+		r.JSONRows = s.JSON.Rows()
+		s.SelectTab(ui.TabChart)
+	})
+	r.ChartBuilt = waitMain(loadTimeout, func() bool { c, _ := s.Chart.Built(); return c != nil })
+	onMain(func() { s.SelectTab(ui.TabResults) })
+
 	// The WindowServer shows the last frame drawn: let the summary reach
 	// the screen first.
 	time.Sleep(settleDelay)
@@ -326,8 +337,9 @@ func statementChecks(rep *Report, r statementResult) {
 	rep.check("statement-summary-ctas", stmtCTASOK(r.CTAS, "Created table", stmtTable),
 		"%s (shot %s)", r.CTAS, r.Shot)
 	rep.check("statement-summary-tabs",
-		r.JSONWindow && r.JSONNote != "This statement returns no rows." && r.ChartMessage != "This statement returns no rows to chart.",
-		"a CTAS has rows: JSON window %v, note %q; chart %q", r.JSONWindow, r.JSONNote, r.ChartMessage)
+		r.JSONWindow && r.JSONRows == stmtCTASRows && r.ChartBuilt,
+		"a CTAS's created rows: JSON window %v, %d JSON lines (want %d, note %q); charted %v (%q)",
+		r.JSONWindow, r.JSONRows, stmtCTASRows, r.JSONNote, r.ChartBuilt, r.ChartMessage)
 	rep.check("statement-summary-job-info", r.JobOp == "Created" && r.JobTarget == stmtTable,
 		"DDL operation %q, DDL target %q", r.JobOp, r.JobTarget)
 	rep.check("statement-summary-parked", r.ParkedSame && stmtCTASOK(r.Parked, "Created table", stmtTable),
