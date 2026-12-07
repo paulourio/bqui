@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,8 +29,6 @@ const fakeMaxScriptStatements = 200
 
 // fakeChildStep is how far apart a fake script's children start.
 const fakeChildStep = 150 * time.Millisecond
-
-var fakeStatementEnd = regexp.MustCompile(`;[ \t]*(\r?\n|$)`)
 
 // fakeStmt is one statement of a fake script, with where it starts and
 // ends in the script (GoogleSQL positions).
@@ -63,7 +60,7 @@ func fakeScriptStatements(sql string) []fakeStmt {
 		seg := sql[from:to]
 		trimmed := strings.TrimSpace(seg)
 
-		if trimmed == "" {
+		if trimmed == "" || onlyComments(trimmed) {
 			return
 		}
 
@@ -73,9 +70,9 @@ func fakeScriptStatements(sql string) []fakeStmt {
 
 	prev := 0
 
-	for _, loc := range fakeStatementEnd.FindAllStringIndex(sql, fakeMaxScriptStatements+1) {
-		add(prev, loc[0])
-		prev = loc[1]
+	for _, end := range fakeStatementEnds(sql, fakeMaxScriptStatements+1) {
+		add(prev, end)
+		prev = end + 1
 	}
 
 	add(prev, len(sql))
@@ -455,4 +452,86 @@ func (f *FakeBackend) SetScriptListing(withoutPlans bool, late int) {
 	defer f.mu.Unlock()
 
 	f.ListWithoutPlans, f.LateChildListings = withoutPlans, late
+}
+
+// fakeStatementEnds is the offsets of the semicolons that end statements
+// in sql, at most limit of them: those outside string literals ('…',
+// "…", their triple-quoted forms, with backslash escapes), quoted
+// identifiers (`…`) and comments (--, # and /* */).
+func fakeStatementEnds(sql string, limit int) []int {
+	var out []int
+
+	for i := 0; i < len(sql) && len(out) < limit; i++ {
+		switch c := sql[i]; {
+		case c == ';':
+			out = append(out, i)
+		case c == '-' && strings.HasPrefix(sql[i:], "--"), c == '#':
+			i = lineEnd(sql, i)
+		case c == '/' && strings.HasPrefix(sql[i:], "/*"):
+			if j := strings.Index(sql[i+2:], "*/"); j >= 0 {
+				i += j + 3
+			} else {
+				i = len(sql)
+			}
+		case c == '`':
+			i = quotedEnd(sql, i, "`")
+		case c == '\'' || c == '"':
+			q := string(c)
+			if strings.HasPrefix(sql[i:], q+q+q) {
+				q += q + q
+			}
+
+			i = quotedEnd(sql, i, q)
+		}
+	}
+
+	return out
+}
+
+// lineEnd is the offset of the newline ending the line at i (or the
+// text's end).
+func lineEnd(sql string, i int) int {
+	if j := strings.IndexByte(sql[i:], '\n'); j >= 0 {
+		return i + j
+	}
+
+	return len(sql)
+}
+
+// quotedEnd is the offset of the last byte of the quoted text that
+// starts at i with quote q (the text's end when unclosed); a backslash
+// escapes the next byte.
+func quotedEnd(sql string, i int, q string) int {
+	for j := i + len(q); j < len(sql); j++ {
+		switch {
+		case sql[j] == '\\':
+			j++
+		case strings.HasPrefix(sql[j:], q):
+			return j + len(q) - 1
+		}
+	}
+
+	return len(sql)
+}
+
+// onlyComments reports text that is comments and blanks only.
+func onlyComments(text string) bool {
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		case c == '-' && strings.HasPrefix(text[i:], "--"), c == '#':
+			i = lineEnd(text, i)
+		case c == '/' && strings.HasPrefix(text[i:], "/*"):
+			j := strings.Index(text[i+2:], "*/")
+			if j < 0 {
+				return true
+			}
+
+			i += j + 3
+		default:
+			return false
+		}
+	}
+
+	return true
 }
