@@ -13,7 +13,7 @@ func TestTablesFixture(t *testing.T) {
 	p := fixture(t)
 	tables, dropped := p.Tables()
 
-	want := []TableNode{{shakespeare, 0, 164656}, {shakespeare, 1, 164656}, {shakespeare, 9, 164656}}
+	want := []TableNode{{shakespeare, 0, 164656, false}, {shakespeare, 1, 164656, false}, {shakespeare, 9, 164656, true}}
 	if dropped != 0 || len(tables) != len(want) {
 		t.Fatalf("tables %+v, dropped %d", tables, dropped)
 	}

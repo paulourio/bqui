@@ -36,7 +36,7 @@ func TestEdgeLabel(t *testing.T) {
 	t.Parallel()
 
 	for in, want := range map[int64]string{164656: "164,656 records", 1: "1 record", 0: "0 records", -1: ""} {
-		if got := edgeLabel(in); got != want {
+		if got := edgeLabel(in, false); got != want {
 			t.Errorf("edgeLabel(%d) = %q, want %q", in, got, want)
 		}
 	}

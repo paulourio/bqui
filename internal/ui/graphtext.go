@@ -69,17 +69,23 @@ func msShort(v int64) string {
 }
 
 // edgeLabel is the record count under a node with edges leaving it:
-// "164,656 records" (Exec Details' format); "" when unknown.
-func edgeLabel(records int64) string {
+// "164,656 records" (Exec Details' format), "≈164,656 records" for an
+// estimate; "" when unknown.
+func edgeLabel(records int64, estimate bool) string {
 	if records < 0 {
 		return ""
 	}
 
+	text := app.CountInt(records) + " records"
 	if records == 1 {
-		return "1 record"
+		text = "1 record"
 	}
 
-	return app.CountInt(records) + " records"
+	if estimate {
+		text = "≈" + text
+	}
+
+	return text
 }
 
 // graphCallsBudget is the most step text the graph reads for call pills

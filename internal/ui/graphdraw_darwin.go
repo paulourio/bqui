@@ -86,15 +86,15 @@ func (g *GraphPane) layoutLabels() []GraphLabel {
 			continue
 		}
 
-		records := int64(-1)
+		records, estimate := int64(-1), false
 
 		if n.Table >= 0 {
-			records = g.layout.Tables[n.Table].Records
+			records, estimate = g.layout.Tables[n.Table].Records, g.layout.Tables[n.Table].Estimate
 		} else if st, ok := g.plan.Stage(n.ID); ok {
 			records = st.RecordsWritten
 		}
 
-		if text := edgeLabel(records); text != "" {
+		if text := edgeLabel(records, estimate); text != "" {
 			gap := plan.VGap * g.layout.NodeW / plan.NodeWidth
 			out = append(out, GraphLabel{
 				ID: n.ID, Text: text, At: appkit.Point{X: n.X + n.W/2, Y: n.Y + n.H + gap/2},

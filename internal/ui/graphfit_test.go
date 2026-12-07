@@ -41,3 +41,15 @@ func TestFitPills(t *testing.T) {
 		t.Error("morePill")
 	}
 }
+
+func TestEdgeLabelEstimate(t *testing.T) {
+	t.Parallel()
+
+	if got := edgeLabel(164656, true); got != "≈164,656 records" {
+		t.Errorf("estimate %q", got)
+	}
+
+	if got := edgeLabel(-1, true); got != "" {
+		t.Errorf("unknown estimate %q", got)
+	}
+}
