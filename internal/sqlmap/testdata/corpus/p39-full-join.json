@@ -3,6 +3,5 @@
  "sql": "SELECT COALESCE(a.corpus, b.corpus) AS c FROM (SELECT DISTINCT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date < 1600) a FULL JOIN (SELECT DISTINCT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date > 1600) b ON a.corpus = b.corpus",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }

@@ -3,6 +3,5 @@
  "sql": "SELECT a.station_id, b.station_id FROM `bigquery-public-data.austin_bikeshare.bikeshare_stations` a CROSS JOIN `bigquery-public-data.austin_bikeshare.bikeshare_stations` b WHERE a.station_id < b.station_id",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }

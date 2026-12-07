@@ -3,6 +3,5 @@
  "sql": "SELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date BETWEEN 1590 AND 1600 AND corpus IN ('hamlet', 'macbeth')",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }

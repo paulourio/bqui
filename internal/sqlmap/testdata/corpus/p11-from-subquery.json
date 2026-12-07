@@ -3,6 +3,5 @@
  "sql": "SELECT x.corpus, MAX(x.n) AS m FROM (SELECT corpus, word, SUM(word_count) AS n FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus, word) x GROUP BY x.corpus",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }

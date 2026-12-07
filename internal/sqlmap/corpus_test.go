@@ -29,7 +29,8 @@ type corpusCase struct {
 	Plan   struct {
 		QueryPlan []*bigquery.ExplainQueryStage `json:"queryPlan"`
 	} `json:"plan"`
-	// Want are the boxes expected, as "S01 Column \"word\" @179" lines
+	// Want are the boxes expected (nil: a captured case nobody has
+	// reviewed yet), as "S01 Column \"word\" @179" lines
 	// (the golden format without the weak marker). "S07 -" says a stage
 	// draws nothing.
 	Want []string `json:"want"`
@@ -115,7 +116,11 @@ func TestCorpus(t *testing.T) {
 		}
 
 		name := strings.TrimSuffix(filepath.Base(f), ".json")
+
 		got := checkCase(t, name, c)
+		if c.Want == nil {
+			continue
+		}
 
 		st := stats[c.Source]
 		if st == nil {
@@ -171,6 +176,12 @@ func checkCase(t *testing.T, name string, c corpusCase) []string {
 		t.Errorf("%s: %v (run with -update)", name, err)
 	} else if g := strings.Join(got, "\n") + "\n"; g != string(want) {
 		t.Errorf("%s: boxes differ from %s:\n%s", name, golden, g)
+	}
+
+	if c.Want == nil {
+		t.Logf("%s: unreviewed, %d lines drawn; write its want lines", name, len(got))
+
+		return nil
 	}
 
 	var drawn []string

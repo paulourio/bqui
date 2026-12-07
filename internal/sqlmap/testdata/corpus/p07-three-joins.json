@@ -3,6 +3,5 @@
  "sql": "SELECT a.word, b.corpus_date, c.word_count FROM `bigquery-public-data.samples.shakespeare` a JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus AND a.word = b.word JOIN `bigquery-public-data.samples.shakespeare` c USING (word) WHERE a.word_count > 100",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }

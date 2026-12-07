@@ -3,6 +3,5 @@
  "sql": "SELECT SAFE_CAST(corpus_date AS STRING) AS y, UPPER(word) AS w FROM `bigquery-public-data.samples.shakespeare` WHERE LOWER(corpus) LIKE 'h%'",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }

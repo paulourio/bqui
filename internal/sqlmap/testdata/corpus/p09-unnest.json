@@ -3,6 +3,5 @@
  "sql": "SELECT h.hitNumber, t.visitId FROM `bigquery-public-data.google_analytics_sample.ga_sessions_20170801` t CROSS JOIN UNNEST(t.hits) AS h WHERE h.isEntrance",
  "plan": {
   "queryPlan": []
- },
- "want": []
+ }
 }
