@@ -41,6 +41,12 @@ func Pieces(substep string) []Piece {
 	text := 0 // where the current plain run starts
 
 	for i := 0; i < len(substep); {
+		if j := quoteEnd(substep, i); j > i { // '$100' in a string is text
+			i = j
+
+			continue
+		}
+
 		v, n := varAt(substep, i)
 		if n == 0 {
 			i++
@@ -541,8 +547,14 @@ func SplitTopLevel(s string) []string {
 		word  int // where the identifier ending at i starts
 	)
 
-	for i := range len(s) {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
+
+		if j := quoteEnd(s, i); j > i { // commas and brackets in strings are text
+			i, word = j-1, j
+
+			continue
+		}
 
 		switch c {
 		case '(', '{', '[':
@@ -602,14 +614,53 @@ func closeBracket(open []byte, c byte) []byte {
 // names a parameterized type (ARRAY, STRUCT, RANGE): upper case and not a
 // number, so "$1<$2" and "a < b" stay comparisons.
 func isTypeName(word string) bool {
-	return word != "" && !isDigit(word[0]) && word == strings.ToUpper(word) && strings.ToLower(word) != word
+	switch word {
+	case "ARRAY", "STRUCT", "RANGE":
+		return true
+	}
+
+	return false
 }
 
-// cutTopLevel cuts s around the first sep that lies outside brackets.
+// quoteEnd is the index just past the quoted run that starts at s[i]
+// ('…' or "…" with backslash escapes, triple-quoted strings, which may
+// hold single quotes, and `…`), len(s) when it does not close; i when
+// s[i] opens none.
+func quoteEnd(s string, i int) int {
+	q := s[i]
+	if q != '\'' && q != '"' && q != '`' {
+		return i
+	}
+
+	delim := s[i : i+1]
+	if q != '`' && strings.HasPrefix(s[i:], strings.Repeat(delim, 3)) {
+		delim = strings.Repeat(delim, 3)
+	}
+
+	for j := i + len(delim); j < len(s); j++ {
+		switch {
+		case s[j] == '\\' && q != '`':
+			j++
+		case strings.HasPrefix(s[j:], delim):
+			return j + len(delim)
+		}
+	}
+
+	return len(s)
+}
+
+// cutTopLevel cuts s around the first sep that lies outside brackets and
+// quotes.
 func cutTopLevel(s, sep string) (before, after string, found bool) {
 	depth := 0
 
-	for i := range len(s) {
+	for i := 0; i < len(s); i++ {
+		if j := quoteEnd(s, i); j > i {
+			i = j - 1
+
+			continue
+		}
+
 		switch s[i] {
 		case '(', '{', '[':
 			depth++

@@ -4,9 +4,11 @@ package ui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 )
@@ -58,10 +60,11 @@ var chips chipInks
 // a var: link.
 func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) []appkit.Span {
 	out := make([]appkit.Span, len(spans))
+	base := fallbackGraphPalette(dark).Base
 
-	var mark objc.ID // a picked call's uses
+	var accent colorscale.RGB // a picked call's mark, resolved once
 	if slices.ContainsFunc(spans, func(s stepSpan) bool { return s.Call }) {
-		mark = appkit.WithAlpha(appkit.SystemColor("controlAccentColor"), callMarkAlpha)
+		accent = resolveRGB(appkit.SystemColor("controlAccentColor"), colorscale.RGB{B: 1})
 	}
 
 	for i, s := range spans {
@@ -73,15 +76,29 @@ func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) [
 		}
 
 		if s.Call {
-			out[i].Background = mark
+			// The mark is opaque and the text moves to AA on it.
+			label := appkit.SystemColor("labelColor")
+			if out[i].Color != objc.Nil {
+				label = out[i].Color
+			}
+
+			fg, bg := markInk(base, accent, resolveRGB(label, fallbackGraphPalette(dark).Label))
+			out[i].Color, out[i].Background = ink(fg), ink(bg)
 		}
 	}
 
 	return out
 }
 
-// callMarkAlpha is the accent's opacity behind a picked call's uses.
-const callMarkAlpha = 0.35
+// resolveRGB is c as sRGB composited over nothing (its alpha dropped),
+// or fallback when it does not resolve.
+func resolveRGB(c objc.ID, fallback colorscale.RGB) colorscale.RGB {
+	if r, g, b, _, ok := appkit.ResolveRGBA(c); ok {
+		return colorscale.RGB{R: r, G: g, B: b}
+	}
+
+	return fallback
+}
 
 // markCall marks the uses of call ("": none) in the stage panel's steps
 // (the Exec Graph's picked call).
@@ -91,7 +108,7 @@ func (p *InspectorPane) markCall(call string) {
 	}
 
 	p.detailsSrc.call = call
-	p.redrawSteps()
+	p.restyleSteps()
 }
 
 // MarkedCall is the call whose uses the steps mark, "" for none (smoke
@@ -138,10 +155,31 @@ func (p *InspectorPane) onLink(_ uint64, link string) {
 	}
 
 	p.detailsSrc.selVar = v
-	p.redrawSteps()
+	p.restyleSteps()
 }
 
-// redrawSteps redraws the step rows (their text or marks changed).
+// restyleSteps gives the step rows on screen their new marks (a chip
+// click, a picked call): only colours change, so the text views are
+// restyled in place, with no reload and no new row heights. A row whose
+// text no longer matches is reloaded.
+func (p *InspectorPane) restyleSteps() {
+	reloaded := false
+
+	for _, item := range p.detailsSrc.stepItems() {
+		if p.details.RestyleBody(item, "value", p.detailsSrc.stepCell(p.detailsSrc.rows[item]).Spans) {
+			continue
+		}
+
+		p.details.RedrawItem(item)
+		reloaded = true
+	}
+
+	if reloaded {
+		p.details.InvalidateRowHeights()
+	}
+}
+
+// redrawSteps reloads the step rows (their text changed: the form).
 func (p *InspectorPane) redrawSteps() {
 	for _, item := range p.detailsSrc.stepItems() {
 		p.details.RedrawItem(item)
@@ -227,6 +265,76 @@ func (s *Shell) SetStepNames(names bool) {
 	s.Plan.SetStepNames(names)
 	s.recordStepNames(names)
 }
+
+// stageSyncBytes is the most plan step text showStage renders on the
+// main thread; a larger plan's stage renders on a goroutine (its
+// variables are explained across stages, so the whole plan counts).
+// Tests lower it to reach the goroutine path.
+var stageSyncBytes = 32 << 10
+
+// stageJob is one request to show a stage: the plan, the stage, and the
+// inspector's request count and generation when it was made.
+type stageJob struct {
+	pl       *plan.Plan
+	st       plan.Stage
+	req, gen uint64
+}
+
+// showStage shows stage id of pl in the Details tab. A large plan's
+// stage renders off the main thread, one at a time: a request made while
+// one renders waits, and only the newest waiting one runs next, so
+// clicks through many stages never start more than one render. A result
+// shows only if no later stage, and nothing else, was shown meanwhile.
+func (p *InspectorPane) showStage(pl *plan.Plan, id int64, post func(func())) {
+	st, ok := pl.Stage(id)
+	if !ok {
+		return
+	}
+
+	p.stageReq++
+	job := stageJob{pl: pl, st: st, req: p.stageReq, gen: p.gen}
+
+	if pl.StepBytes() <= stageSyncBytes {
+		p.finishStage(job, app.StageSections(pl, st))
+
+		return
+	}
+
+	p.stageNext = &job
+	p.runStage(post)
+}
+
+// runStage starts the waiting render unless one is running.
+func (p *InspectorPane) runStage(post func(func())) {
+	if p.stageBusy || p.stageNext == nil {
+		return
+	}
+
+	job := *p.stageNext
+	p.stageNext, p.stageBusy = nil, true
+	p.stageRuns++
+
+	go func() {
+		secs := app.StageSections(job.pl, job.st)
+
+		post(func() {
+			p.stageBusy = false
+			p.finishStage(job, secs)
+			p.runStage(post)
+		})
+	}()
+}
+
+// finishStage shows a rendered stage if it is still the one asked for.
+func (p *InspectorPane) finishStage(job stageJob, secs []app.Section) {
+	if job.req == p.stageReq && job.gen == p.gen {
+		p.ShowSections(job.st.Name, "plan stage · "+strings.ToLower(job.st.Status), secs)
+	}
+}
+
+// StageRenders counts the stage renders started off the main thread
+// (tests).
+func (p *InspectorPane) StageRenders() int { return p.stageRuns }
 
 // InspectorCollapsed reports whether the inspector pane is collapsed
 // (smoke checks).

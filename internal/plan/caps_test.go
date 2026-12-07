@@ -85,6 +85,9 @@ func TestCutText(t *testing.T) {
 		{"abcd", 3, "abc…"},
 		{"ab€", 3, "ab…"},
 		{"€", 0, "…"},
+		{"ab$12345", 5, "ab…"},   // never inside a variable
+		{"ab$12 x", 5, "ab$12…"}, // control: the cut follows a whole one
+		{"ab12345", 5, "ab123…"}, // control: digits without $ cut as text
 	}
 	for _, c := range cases {
 		if got := CutText(c.in, c.limit); got != c.want {

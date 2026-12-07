@@ -56,6 +56,7 @@ type graphViewResult struct {
 const (
 	graphViewZoom = 0.5
 	graphViewDeep = 2.0
+	graphViewShot = 0.8 // the screenshot's: several layers in view
 )
 
 func graphViewFlow(s *ui.Shell, dir string) graphViewResult {
@@ -81,9 +82,15 @@ func graphViewFlow(s *ui.Shell, dir string) graphViewResult {
 
 	onMain(func() {
 		g := s.Graph
-		objc.Msg(g.Scroll, "setMagnification:", 1.0)
+		objc.Msg(g.Scroll, "setMagnification:", graphViewShot)
+		layoutWindow(s.Window)
 		appkit.ScrollDocumentTo(g.Scroll, appkit.Point{})
+		g.SelectStage(3)
 		g.PickCall("COUNT")
+	})
+	time.Sleep(settleDelay)
+	onMain(func() {
+		g := s.Graph
 		layoutWindow(s.Window)
 
 		r.Shot = "pane-exec-graph.png"
@@ -310,7 +317,7 @@ func graphViewChecks(rep *Report, r graphViewResult) {
 	rep.check("graph-tables", slices.Equal(r.Tables, []string{shk + "@0", shk + "@1", shk + "@9"}) && r.TablesAbove,
 		"%q; each one layer above its reader %v", r.Tables, r.TablesAbove)
 	rep.check("graph-records",
-		r.RecS00Table == "164,656 records" && r.RecS00 == "164,656 records" && r.RecS09Table == "164,656 records" && r.RecS0D == "",
+		r.RecS00Table == "164,656 records" && r.RecS00 == "164,656 records" && r.RecS09Table == "≈164,656 records" && r.RecS0D == "",
 		"S00 table %q, S00 %q, S09 table %q, S0D %q", r.RecS00Table, r.RecS00, r.RecS09Table, r.RecS0D)
 	rep.check("graph-table-tip", strings.HasPrefix(r.TableTip, shk) && strings.Contains(r.TableTip, "read by S09"), "%q", r.TableTip)
 	rep.check("graph-highlight", r.ShuffleMetric == plan.MetricShuffle && r.ShuffleHottest && r.SpilledIdle && r.MapIdle,

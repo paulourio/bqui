@@ -38,6 +38,14 @@ type PlanPane struct {
 	big bool
 }
 
+// bigPlanMark leads an Exec Details step row of a plan too large to name
+// variables in on the main thread, while the switch asks for names;
+// bigPlanTip explains it in the row's tooltip.
+const (
+	bigPlanMark = "$n only · "
+	bigPlanTip  = "This plan is too large to name variables here, so this row shows them as $n. A click on the stage shows the names in the inspector."
+)
+
 // maxStepRowBytes is the step text one Exec Details row shows on its
 // single line (its tooltip has every substep).
 const maxStepRowBytes = 2 << 10
@@ -62,6 +70,8 @@ func (p *PlanPane) stepCell(st plan.Stage, i int) appkit.CellText {
 	var (
 		lines [][]app.StepSeg
 		order map[int]int
+		spans []stepSpan
+		size  int
 	)
 
 	if !p.big {
@@ -74,12 +84,13 @@ func (p *PlanPane) stepCell(st plan.Stage, i int) appkit.CellText {
 		// A large plan: the row's own $n text, without explaining
 		// variables across stages on the main thread.
 		lines = [][]app.StepSeg{app.RawSegs(plan.Pieces(plan.CutText(strings.Join(st.Steps[i].Substeps, "; "), maxStepRowBytes)))}
-	}
 
-	var (
-		spans []stepSpan
-		size  int
-	)
+		// Say so when the switch asks for names: the row shows $n.
+		if !p.stepVars {
+			spans = append(spans, stepSpan{Text: bigPlanMark, Kind: app.SQLComment, Var: plan.NoVar})
+			cell.ToolTip = bigPlanTip + "\n" + cell.ToolTip
+		}
+	}
 
 	for j, line := range lines {
 		if j > 0 {

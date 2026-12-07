@@ -89,6 +89,61 @@ func (o *Outline) bodyLink(tv, link objc.ID) bool {
 	return true
 }
 
+// RestyleBody gives item's body cell in column the colours and
+// backgrounds of spans, whose text must be the text it shows: only the
+// attributes change, so the row keeps its height and AppKit lays out
+// nothing again. It reports false when the cell's text differs (the
+// caller reloads the row); a row with no cell view (scrolled away)
+// needs nothing and reports true, since its next cell is made from
+// the data source.
+func (o *Outline) RestyleBody(item uint64, column string, spans []Span) bool {
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String(column))
+
+	if row < 0 || col < 0 {
+		return true
+	}
+
+	cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, false)
+	if cell == objc.Nil {
+		return true
+	}
+
+	b, ok := o.bodies[cell]
+	if !ok {
+		return false
+	}
+
+	text, runs, length := spanRuns(spans)
+	storage := objc.Msg(b.tv, "textStorage")
+
+	if objc.Send[uint64](storage, "length") != length || objc.GoString(objc.Msg(storage, "string")) != text {
+		return false
+	}
+
+	_, colorKey := attributeKeys()
+	all := objc.Range{Length: length}
+
+	objc.Msg(storage, "beginEditing")
+	objc.Msg(storage, "addAttribute:value:range:", colorKey, textColor(false), all)
+
+	for _, r := range runs {
+		objc.Msg(storage, "addAttribute:value:range:", colorKey, r.color, r.rng)
+	}
+
+	objc.Msg(storage, "removeAttribute:range:", backgroundKey(), all)
+
+	for _, x := range spanExtras(spans) {
+		if x.background != objc.Nil {
+			objc.Msg(storage, "addAttribute:value:range:", backgroundKey(), x.background, x.rng)
+		}
+	}
+
+	objc.Msg(storage, "endEditing")
+
+	return true
+}
+
 // ClickBodyLink sends the text view of item's body cell in column the
 // click on the link at index that AppKit sends its delegate (smoke
 // checks and tests: it drives the real delegate binding). False when the

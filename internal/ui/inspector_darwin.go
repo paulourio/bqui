@@ -68,8 +68,13 @@ type InspectorPane struct {
 	stepMode   *appkit.Segmented
 	stageShown bool
 	// stageReq counts Shell.ShowStage calls: a stage rendered off the
-	// main thread shows only if no later one was asked for.
-	stageReq uint64
+	// main thread shows only if no later one was asked for. stageNext
+	// waits while the one render allowed runs (stageBusy); stageRuns
+	// counts renders started (stagepanel_darwin.go).
+	stageReq  uint64
+	stageNext *stageJob
+	stageBusy bool
+	stageRuns int
 
 	gen     uint64
 	rows    *rowInspector // a result row, as a tree or JSON (inspector_rows_darwin.go)

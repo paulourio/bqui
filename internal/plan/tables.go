@@ -18,6 +18,10 @@ type TableNode struct {
 	// Records is the records read from it, -1 when the plan does not say
 	// (TableRecords).
 	Records int64
+	// Estimate marks Records inferred from the reader's other inputs
+	// (TableRecords subtracts what they wrote); a stage that reads only
+	// its table gives the count itself.
+	Estimate bool
 }
 
 // TableID is the node ID of the k-th data source node; stage IDs are
@@ -26,6 +30,17 @@ func TableID(k int) int64 { return -1 - int64(k) }
 
 // TableIndex is the index of the data source node id (TableID's inverse).
 func TableIndex(id int64) int { return int(-1 - id) }
+
+// readsStages reports whether s has an input stage in the plan.
+func (p *Plan) readsStages(s Stage) bool {
+	for _, in := range s.Inputs {
+		if _, ok := p.Stage(in); ok {
+			return true
+		}
+	}
+
+	return false
+}
 
 // Tables lists the data sources of the plan, one per stage and distinct
 // table it reads, in stage then step order, and how many past
@@ -55,7 +70,7 @@ func (p *Plan) Tables() ([]TableNode, int) {
 				continue
 			}
 
-			out = append(out, TableNode{Name: name, Stage: s.ID, Records: rec})
+			out = append(out, TableNode{Name: name, Stage: s.ID, Records: rec, Estimate: rec >= 0 && p.readsStages(s)})
 		}
 	}
 

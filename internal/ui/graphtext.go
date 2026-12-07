@@ -69,17 +69,134 @@ func msShort(v int64) string {
 }
 
 // edgeLabel is the record count under a node with edges leaving it:
-// "164,656 records" (Exec Details' format); "" when unknown.
-func edgeLabel(records int64) string {
+// "164,656 records" (Exec Details' format), "≈164,656 records" for an
+// estimate; "" when unknown.
+func edgeLabel(records int64, estimate bool) string {
 	if records < 0 {
 		return ""
 	}
 
+	text := app.CountInt(records) + " records"
 	if records == 1 {
-		return "1 record"
+		text = "1 record"
 	}
 
-	return app.CountInt(records) + " records"
+	if estimate {
+		text = "≈" + text
+	}
+
+	return text
+}
+
+// graphCallsBudget is the most step text the graph reads for call pills
+// per plan update: past it, the remaining stages show no pills until a
+// later update (each stage reads at most plan.MaxCallScanBytes).
+const graphCallsBudget = 1 << 20
+
+// stageCalls is a stage's calls as read once, with what identifies the
+// stage's steps: a complete stage whose key is unchanged keeps them.
+type stageCalls struct {
+	key      stageKey
+	complete bool
+	calls    []string
+}
+
+// stageKey tells one stage's steps from another's with the same ID (a
+// new query's plan): its name, step count and first substep.
+type stageKey struct {
+	name  string
+	steps int
+	first string
+}
+
+func keyOf(st plan.Stage) stageKey {
+	k := stageKey{name: st.Name, steps: len(st.Steps)}
+	if len(st.Steps) > 0 && len(st.Steps[0].Substeps) > 0 {
+		k.first = st.Steps[0].Substeps[0]
+	}
+
+	return k
+}
+
+// graphCalls is each stage's notable calls for pl. A stage that was
+// complete in the last update (prev), with the same steps, keeps the
+// calls read then, since a complete stage's steps no longer change; the
+// others are read again, within graphCallsBudget. The stages past the
+// budget are returned as pending, for readCalls off the main thread.
+func graphCalls(pl *plan.Plan, prev map[int64]stageCalls) (map[int64]stageCalls, []plan.Stage) {
+	out := make(map[int64]stageCalls)
+	if pl == nil {
+		return out, nil
+	}
+
+	var pending []plan.Stage
+
+	budget := graphCallsBudget
+
+	for _, st := range pl.Stages {
+		key := keyOf(st)
+		if c, ok := prev[st.ID]; ok && c.complete && c.key == key {
+			out[st.ID] = c
+
+			continue
+		}
+
+		if budget <= 0 {
+			pending = append(pending, st)
+
+			continue
+		}
+
+		out[st.ID] = readStage(st)
+		budget -= min(stageBytes(st), plan.MaxCallScanBytes)
+	}
+
+	return out, pending
+}
+
+// unread is pl's stages that calls has no entry for.
+func unread(pl *plan.Plan, calls map[int64]stageCalls) []plan.Stage {
+	if pl == nil {
+		return nil
+	}
+
+	var out []plan.Stage
+
+	for _, st := range pl.Stages {
+		if _, ok := calls[st.ID]; !ok {
+			out = append(out, st)
+		}
+	}
+
+	return out
+}
+
+// readStage reads one stage's calls.
+func readStage(st plan.Stage) stageCalls {
+	return stageCalls{key: keyOf(st), complete: st.Status == "COMPLETE", calls: st.Calls()}
+}
+
+// readCalls reads the calls of stages (graphCalls' pending ones); each
+// reads at most plan.MaxCallScanBytes.
+func readCalls(stages []plan.Stage) map[int64]stageCalls {
+	out := make(map[int64]stageCalls, len(stages))
+	for _, st := range stages {
+		out[st.ID] = readStage(st)
+	}
+
+	return out
+}
+
+func stageBytes(st plan.Stage) int {
+	n := 0
+
+	for _, step := range st.Steps {
+		for _, sub := range step.Substeps {
+			n += len(sub)
+		}
+	}
+
+	return n
 }
 
 // graphMaxPills is the most call pills a node shows; the rest fold into
@@ -95,7 +212,43 @@ func nodePills(calls []string) []string {
 
 	out := append([]string(nil), calls[:graphMaxPills]...)
 
-	return append(out, "+"+app.CountInt(int64(len(calls)-graphMaxPills)))
+	return append(out, morePills(len(calls)-graphMaxPills))
+}
+
+// morePills is the pill that stands for n calls not shown: "+n".
+func morePills(n int) string { return "+" + strconv.Itoa(n) }
+
+// morePill reports whether a pill text is a "+n" pill.
+func morePill(t string) bool { return strings.HasPrefix(t, "+") }
+
+// fitPills is the pills a node of width avail shows for calls, gap
+// apart (width measures one pill): nodePills, then, while they do not
+// fit, the last call pill folds into the "+n" pill. When even "+n"
+// alone does not fit, it is shown all the same (cut by the node), so a
+// node with calls never looks as if it had none.
+func fitPills(calls []string, width func(string) float64, avail, gap float64) []string {
+	texts := nodePills(calls)
+	shown := min(len(calls), graphMaxPills)
+
+	fits := func(ts []string) bool {
+		total := 0.0
+		for i, t := range ts {
+			if i > 0 {
+				total += gap
+			}
+
+			total += width(t)
+		}
+
+		return total <= avail
+	}
+
+	for !fits(texts) && shown > 0 {
+		shown--
+		texts = append(append([]string(nil), calls[:shown]...), morePills(len(calls)-shown))
+	}
+
+	return texts
 }
 
 // callsTip is a node's tooltip over its pills: every call.

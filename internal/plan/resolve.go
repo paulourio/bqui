@@ -309,8 +309,11 @@ func (r *Resolver) Translate(stage int64, expr string, depth int) string {
 func (r *Resolver) translateCall(stage int64, name string, args []string, depth int) string {
 	up := strings.ToUpper(name)
 
-	// The COUNT(DISTINCT) helper: if(equal($flag, n), X, NULL) is X.
-	if up == "IF" && len(args) == 3 && strings.TrimSpace(args[2]) == "NULL" && strings.HasPrefix(strings.TrimSpace(args[0]), "equal(") {
+	// The COUNT(DISTINCT) helper: if(equal($flag, n), X, NULL) is X. Only
+	// when the flag is BigQuery's own (it has no label): a user's
+	// IF(status = 1, amount, NULL) has the same shape and keeps its
+	// condition.
+	if up == "IF" && len(args) == 3 && strings.TrimSpace(args[2]) == "NULL" && r.internalFlag(stage, args[0], depth) {
 		return r.Translate(stage, args[1], depth)
 	}
 
@@ -338,6 +341,20 @@ func (r *Resolver) translateCall(stage int64, name string, args []string, depth 
 	}
 
 	return name + "(" + strings.Join(out, ", ") + ")"
+}
+
+// internalFlag reports whether cond is "equal($flag, n)" with a flag
+// variable the plan gives no label: one BigQuery made, not a column or
+// an expression of the query.
+func (r *Resolver) internalFlag(stage int64, cond string, depth int) bool {
+	name, args, ok := call(strings.TrimSpace(cond))
+	if !ok || name != "equal" || len(args) != 2 {
+		return false
+	}
+
+	v, ok := oneVar(args[0])
+
+	return ok && r.label(stage, v, depth+1) == ""
 }
 
 func firstArg(args []string) string {
@@ -421,6 +438,12 @@ func call(s string) (name string, args []string, ok bool) {
 	depth := 0
 
 	for j := i; j < len(s); j++ {
+		if k := quoteEnd(s, j); k > j { // brackets in strings are text
+			j = k - 1
+
+			continue
+		}
+
 		switch s[j] {
 		case '(':
 			depth++
