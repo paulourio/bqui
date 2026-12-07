@@ -52,47 +52,22 @@ func (g *GraphPane) layoutPills() []GraphPill {
 			continue
 		}
 
-		calls := g.calls[st.ID].calls
-		texts := nodePills(calls)
-		x, right := n.X+graphInset*k, n.X+n.W-graphInset*k
+		width := func(t string) float64 { return appkit.FontTextWidth(t, font) + 2*graphPillPad*k }
+		x := n.X + graphInset*k
 
-		for i, t := range texts {
-			w := appkit.FontTextWidth(t, font) + 2*graphPillPad*k
-			if x+w > right && i < len(calls) {
-				// Fold this pill and the rest into "+n".
-				t = "+" + itoa(len(calls)-i)
-				w = appkit.FontTextWidth(t, font) + 2*graphPillPad*k
-				texts = texts[:i+1]
-			}
-
-			if x+w > right {
-				break
-			}
-
+		for _, t := range fitPills(g.calls[st.ID].calls, width, n.W-2*graphInset*k, graphPillGap*k) {
 			call := ""
-			if t[0] != '+' {
+			if !morePill(t) {
 				call = t
 			}
 
+			w := width(t)
 			out = append(out, GraphPill{ID: st.ID, Call: call, Text: t, R: appkit.MakeRect(x, n.Y+graphPillY*k, w, graphPillH*k)})
 			x += w + graphPillGap*k
 		}
 	}
 
 	return out
-}
-
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-
-	var b []byte
-	for ; v > 0; v /= 10 {
-		b = append([]byte{byte('0' + v%10)}, b...)
-	}
-
-	return string(b)
 }
 
 // layoutLabels places the record count of each node with edges leaving
@@ -103,6 +78,8 @@ func (g *GraphPane) layoutLabels() []GraphLabel {
 	}
 
 	var out []GraphLabel
+
+	font := newGraphFonts().label
 
 	for _, n := range g.layout.Nodes {
 		if !n.Out {
@@ -119,8 +96,26 @@ func (g *GraphPane) layoutLabels() []GraphLabel {
 
 		if text := edgeLabel(records); text != "" {
 			gap := plan.VGap * g.layout.NodeW / plan.NodeWidth
-			out = append(out, GraphLabel{ID: n.ID, Text: text, At: appkit.Point{X: n.X + n.W/2, Y: n.Y + n.H + gap/2}})
+			out = append(out, GraphLabel{
+				ID: n.ID, Text: text, At: appkit.Point{X: n.X + n.W/2, Y: n.Y + n.H + gap/2},
+				W: appkit.FontTextWidth(text, font),
+			})
 		}
+	}
+
+	return out
+}
+
+// layoutTableNames cuts each data source's name from the left to fit its
+// node, by Layout.Tables index.
+func (g *GraphPane) layoutTableNames() []string {
+	font := newGraphFonts().title
+	k := g.layout.NodeW / plan.NodeWidth
+	textW := g.layout.NodeW - 2*graphInset*k
+	out := make([]string, len(g.layout.Tables))
+
+	for i, t := range g.layout.Tables {
+		out[i] = cutLeft(t.Name, func(s string) bool { return appkit.FontTextWidth(s, font) <= textW })
 	}
 
 	return out
@@ -182,7 +177,7 @@ func (g *GraphPane) drawLabels(fonts graphFonts, k float64) {
 	h := 14 * k
 
 	for _, l := range g.labels {
-		w := appkit.FontTextWidth(l.Text, fonts.label) + 10*k
+		w := l.W + 10*k
 		r := appkit.MakeRect(l.At.X-w/2, l.At.Y-h/2, w, h)
 		appkit.FillRoundedRect(r, h/2, bg)
 		appkit.DrawTextAligned(l.Text, r, fonts.label, text, appkit.AlignCenter)
@@ -199,7 +194,11 @@ func (g *GraphPane) drawTable(n *plan.Node, fonts graphFonts, pal graphPalette, 
 	appkit.StrokeRoundedRectDash(r, 8*k, 1, appkit.SystemColor("secondaryLabelColor"), []float64{4 * k, 3 * k})
 
 	textW := n.W - 2*graphInset*k
-	name := cutLeft(g.layout.Tables[n.Table].Name, func(s string) bool { return appkit.FontTextWidth(s, fonts.title) <= textW })
+	name := g.layout.Tables[n.Table].Name
+	if n.Table < len(g.tableNames) {
+		name = g.tableNames[n.Table]
+	}
+
 	appkit.DrawText(name, appkit.MakeRect(n.X+graphInset*k, n.Y+5*k, textW, 16*k), fonts.title, ink(in.Title))
 	appkit.DrawText("Data source", appkit.MakeRect(n.X+graphInset*k, n.Y+22*k, textW, 14*k), fonts.small, ink(in.Detail))
 }

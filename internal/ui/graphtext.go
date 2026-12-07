@@ -168,7 +168,43 @@ func nodePills(calls []string) []string {
 
 	out := append([]string(nil), calls[:graphMaxPills]...)
 
-	return append(out, "+"+app.CountInt(int64(len(calls)-graphMaxPills)))
+	return append(out, morePills(len(calls)-graphMaxPills))
+}
+
+// morePills is the pill that stands for n calls not shown: "+n".
+func morePills(n int) string { return "+" + strconv.Itoa(n) }
+
+// morePill reports whether a pill text is a "+n" pill.
+func morePill(t string) bool { return strings.HasPrefix(t, "+") }
+
+// fitPills is the pills a node of width avail shows for calls, gap
+// apart (width measures one pill): nodePills, then, while they do not
+// fit, the last call pill folds into the "+n" pill. When even "+n"
+// alone does not fit, it is shown all the same (cut by the node), so a
+// node with calls never looks as if it had none.
+func fitPills(calls []string, width func(string) float64, avail, gap float64) []string {
+	texts := nodePills(calls)
+	shown := min(len(calls), graphMaxPills)
+
+	fits := func(ts []string) bool {
+		total := 0.0
+		for i, t := range ts {
+			if i > 0 {
+				total += gap
+			}
+
+			total += width(t)
+		}
+
+		return total <= avail
+	}
+
+	for !fits(texts) && shown > 0 {
+		shown--
+		texts = append(append([]string(nil), calls[:shown]...), morePills(len(calls)-shown))
+	}
+
+	return texts
 }
 
 // callsTip is a node's tooltip over its pills: every call.

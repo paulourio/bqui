@@ -59,7 +59,9 @@ type GraphPane struct {
 	// with the layout.
 	pills  []GraphPill
 	labels []GraphLabel
-	tip    string
+	// tableNames are the data sources' names as drawn (cut to fit).
+	tableNames []string
+	tip        string
 }
 
 // GraphPill is one call pill on a stage node: its call ("" for the "+n"
@@ -76,6 +78,7 @@ type GraphLabel struct {
 	ID   int64
 	Text string
 	At   appkit.Point
+	W    float64 // the text's width, measured once
 }
 
 // Graph text sizes at the default interface size; the nodes, gaps and
@@ -333,6 +336,7 @@ func (g *GraphPane) relayout() {
 
 	g.pills = g.layoutPills()
 	g.labels = g.layoutLabels()
+	g.tableNames = g.layoutTableNames()
 	g.fit()
 
 	appkit.SetNeedsDisplay(g.Canvas)
