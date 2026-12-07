@@ -489,7 +489,7 @@ func (g *GraphPane) relayout() {
 		appkit.SetFrameSize(g.Canvas, g.layout.Width, g.layout.Height)
 	}
 
-	note := stagesNote(len(g.layout.Nodes), g.layout.Dropped)
+	note := stagesNote(g.layout.Stages(), g.layout.Dropped)
 	objc.Msg(g.dropNote, "setStringValue:", objc.String(note))
 	appkit.SetHidden(g.dropNote, note == "")
 
@@ -520,7 +520,7 @@ func (g *GraphPane) RescaleUI(float64) {
 }
 
 // Nodes reports how many nodes are laid out (smoke checks).
-func (g *GraphPane) Nodes() int { return len(g.layout.Nodes) }
+func (g *GraphPane) Nodes() int { return g.layout.Stages() }
 
 // Plan returns the shown plan, nil for none (smoke checks).
 func (g *GraphPane) Plan() *plan.Plan { return g.plan }
@@ -602,7 +602,7 @@ func (g *GraphPane) MouseDown(p appkit.Point) {
 	g.selected = -1
 
 	for id, n := range g.layout.Nodes {
-		if p.X >= n.X && p.X <= n.X+g.layout.NodeW && p.Y >= n.Y && p.Y <= n.Y+g.layout.NodeH {
+		if n.Table < 0 && p.X >= n.X && p.X <= n.X+n.W && p.Y >= n.Y && p.Y <= n.Y+n.H {
 			g.selected = id
 		}
 	}
