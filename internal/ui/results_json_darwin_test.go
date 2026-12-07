@@ -67,6 +67,7 @@ func onMain(t *testing.T, fn func()) {
 	objc.Main(func() {
 		defer close(done)
 
+		closeLeftoversAfter(t)
 		fn()
 	})
 	<-done
