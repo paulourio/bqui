@@ -69,13 +69,19 @@ func newSummaryView(onPreview, onReveal func(app.StatementTarget), onLoad func()
 
 	v.preview = appkit.Button(summaryPreviewTitle, click(onPreview))
 	v.reveal = appkit.Button(summaryRevealTitle, click(onReveal))
-	v.buttons = appkit.HStack(8, v.preview, v.reveal)
+	buttons := []objc.ID{v.preview, v.reveal}
 
 	if onLoad != nil {
 		v.load = appkit.Button(summaryLoadTitle, onLoad)
 		appkit.SetToolTip(v.load, "Read the created table's rows into the grid")
-		objc.Msg(v.buttons, "insertView:atIndex:inGravity:", v.load, uint64(0), int64(1)) // NSStackViewGravityLeading
+		buttons = append([]objc.ID{v.load}, buttons...)
 	}
+
+	// The row starts hidden, and hides with the view (set): pinned in the
+	// pane even while hidden, the view would otherwise keep the width of
+	// every button as the pane's minimum.
+	v.buttons = appkit.HStack(8, buttons...)
+	appkit.SetHidden(v.buttons, true)
 	v.note = appkit.SecondaryLabel("")
 	appkit.SetHidden(v.note, true)
 
@@ -116,6 +122,7 @@ func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal, canL
 
 	if sum == nil {
 		appkit.SetHidden(v.View, true)
+		appkit.SetHidden(v.buttons, true)
 
 		return
 	}
