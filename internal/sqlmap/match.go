@@ -235,36 +235,12 @@ func (m *matcher) stage(ctx context.Context, s plan.Stage) ([]Box, error) {
 	st := &stageMatch{m: m, s: s, sv: sv, fixed: make(map[int32]bool), aggBlocks: make(map[int]map[int32]bool)}
 	st.foreign = m.foreignStage(s.ID)
 
-	st.shapes = map[string]int{}
-
-	for i, step := range s.Steps {
-		if step.Kind != "ANALYTIC_FUNCTION" {
-			continue
-		}
-
-		st.analytic = true
-
-		for _, d := range stepDefs(sv, i) {
-			if x := ParseExpr(d.Expr); x.Kind == XCall && x.Over != nil {
-				st.shapes[windowShape(x)]++
-			}
-		}
-	}
+	st.countShapes()
 
 	// Aggregates first: GROUP BY affinity needs them.
 	for n, pass := range [][]string{{"READ", "JOIN"}, {"AGGREGATE"}, {"FILTER", "ANALYTIC_FUNCTION", "SORT", "LIMIT", "COMPUTE", "WRITE"}} {
-		for i, step := range s.Steps {
-			if !slices.Contains(pass, step.Kind) {
-				continue
-			}
-
-			// One stage can hold thousands of substeps: the time bound
-			// holds inside a stage too.
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-
-			st.step(i, step)
+		if err := st.pass(ctx, pass); err != nil {
+			return nil, err
 		}
 
 		if n == 0 {
@@ -275,6 +251,43 @@ func (m *matcher) stage(ctx context.Context, s plan.Stage) ([]Box, error) {
 	st.settle()
 
 	return st.boxes, nil
+}
+
+// countShapes counts the stage's analytic calls by windowShape.
+func (st *stageMatch) countShapes() {
+	st.shapes = map[string]int{}
+
+	for i, step := range st.s.Steps {
+		if step.Kind != "ANALYTIC_FUNCTION" {
+			continue
+		}
+
+		st.analytic = true
+
+		for _, d := range stepDefs(st.sv, i) {
+			if x := ParseExpr(d.Expr); x.Kind == XCall && x.Over != nil {
+				st.shapes[windowShape(x)]++
+			}
+		}
+	}
+}
+
+// pass maps the stage's steps of the given kinds. One stage can hold
+// thousands of substeps, so the time bound is checked before each step.
+func (st *stageMatch) pass(ctx context.Context, kinds []string) error {
+	for i, step := range st.s.Steps {
+		if !slices.Contains(kinds, step.Kind) {
+			continue
+		}
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		st.step(i, step)
+	}
+
+	return nil
 }
 
 func (st *stageMatch) step(i int, step plan.Step) {
