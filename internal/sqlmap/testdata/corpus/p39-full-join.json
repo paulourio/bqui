@@ -75,7 +75,6 @@
  ],
  "nested": [
   "S00 Column \"corpus\" @173",
-  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @185",
-  "S00 Filter \"corpus_date > 1600\" @234"
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @185"
  ]
 }
