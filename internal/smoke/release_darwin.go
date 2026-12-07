@@ -15,6 +15,8 @@ const (
 	menuRebuilds = 50
 	// releaseSettle bounds the wait for AppKit to drop the old menus.
 	releaseSettle = 2 * time.Second
+	// settledPolls is how many unchanged polls count as settled.
+	settledPolls = 5
 )
 
 type releaseResult struct {
@@ -38,6 +40,20 @@ func releaseFlow(s *ui.Shell) releaseResult {
 	)
 
 	onMain(s.RebuildMenus) // settle: the first rebuild may differ
+
+	// Earlier flows' views can still be freeing their targets; measure
+	// once the count holds still for settledPolls polls.
+	last, same := -1, 0
+	waitMain(releaseSettle, func() bool {
+		n := objc.TargetCount()
+		if n == last {
+			same++
+		} else {
+			last, same = n, 0
+		}
+
+		return same >= settledPolls
+	})
 
 	onMain(func() {
 		r.TargetsBefore, r.CommandsBefore = objc.TargetCount(), appkit.CommandCount()
