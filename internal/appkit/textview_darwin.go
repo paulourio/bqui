@@ -17,6 +17,10 @@ type TextView struct {
 
 	// family is the text's font family ("": the system's monospaced font).
 	family string
+
+	// boxes and overlay draw SetBoxes' outlines (nil until first used).
+	boxes   *textBoxes
+	overlay objc.ID
 }
 
 // SetFontFamily draws the next SetSpans text in a font family at the mono
