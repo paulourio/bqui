@@ -193,6 +193,7 @@ func (rn *Runner) LoadCreatedRows(from *Run) *Run {
 		s.SQL, s.Job, s.Result, s.JobDetails = src.SQL, src.Job, src.Result, src.JobDetails
 		s.Stages, s.StagesDone, s.SlotMs, s.Summary = src.Stages, src.StagesDone, src.SlotMs, src.Summary
 		s.Started = time.Now().Add(-src.Elapsed) // the query's time, plus the read
+		s.LoadsRows = true
 	})
 
 	go func() {

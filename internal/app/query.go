@@ -194,6 +194,10 @@ type RunSnapshot struct {
 	// Summary describes a finished statement that returns no rows (DDL,
 	// DML, …), shown instead of a grid (Grid stays nil); nil otherwise.
 	Summary *StatementSummary
+	// LoadsRows marks a Load Rows run (LoadCreatedRows): it continues a
+	// finished run, which the Runs history and the usage already count,
+	// so Workspace.Finished and the UI's recording leave it out.
+	LoadsRows bool
 }
 
 // Run is one query execution or table preview.
