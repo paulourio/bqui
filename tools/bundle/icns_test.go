@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/appicon"
+	"github.com/paulourio/bqui/internal/bundle"
 )
 
 // TestBundleHasAppIcon checks that the bundle carries the icon and that
@@ -21,7 +22,7 @@ func TestBundleHasAppIcon(t *testing.T) {
 	}
 
 	app := filepath.Join(dir, "bqui.app")
-	if err := build(exe, app, "", bundleInfo{Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0"}); err != nil {
+	if err := bundle.Build(exe, app, "", bundle.Info{Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0"}); err != nil {
 		t.Fatal(err)
 	}
 

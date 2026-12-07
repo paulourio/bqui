@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/bundle"
 )
 
 func TestZipBundleKeepsLayoutAndModes(t *testing.T) {
@@ -16,7 +18,7 @@ func TestZipBundleKeepsLayoutAndModes(t *testing.T) {
 	}
 
 	app := filepath.Join(dir, "bqui.app")
-	if err := build(exe, app, "", bundleInfo{Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0"}); err != nil {
+	if err := bundle.Build(exe, app, "", bundle.Info{Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -51,7 +53,7 @@ func TestZipBundleKeepsLayoutAndModes(t *testing.T) {
 
 func TestShortVersion(t *testing.T) {
 	for in, want := range map[string]string{"1.2.3": "1.2.3", "0.4.0-rc1": "0.4.0", "190d644-dirty": "0.0.0", "1234567": "0.0.0", "dev": "0.0.0", "2": "2", "1.2.3-4-gabcdef0": "1.2.3"} {
-		if got := (bundleInfo{Version: in}).Short(); got != want {
+		if got := (bundle.Info{Version: in}).Short(); got != want {
 			t.Errorf("Short(%q) = %q, want %q", in, got, want)
 		}
 	}
