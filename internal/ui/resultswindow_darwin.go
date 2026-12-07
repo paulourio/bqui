@@ -161,6 +161,7 @@ func (s *Shell) openResultsWindowFor(r *app.Run, tab int) *ResultsWindow {
 	w.build(app.ResultsWindowTitle(s.resultsName(snap), snap.Started, time.Now()), initialTab)
 
 	w.panes.Results.SetFormatting(s.columnFormatter)
+	w.panes.Results.LoadRows = w.loadCreatedRows
 	w.panes.Results.SetPricing(s.usage.Pricing())
 	w.panes.Job.SetPricing(s.usage.Pricing())
 	w.panes.Results.ShowShared(r, release)
@@ -421,6 +422,37 @@ func (w *ResultsWindow) openChild(ref bq.JobRef) (*app.Run, func()) {
 func (w *ResultsWindow) showChild(r *app.Run, release func()) {
 	w.panes.Results.ShowShared(r, release)
 	w.follow(r)
+}
+
+// loadCreatedRows is Load Rows in the window: a run of the opener's
+// runner reads the rows of the table r's CTAS created and shows instead
+// of r, through the window's share of it. It takes r's place as the
+// picked statement, or as the window's run.
+func (w *ResultsWindow) loadCreatedRows(r *app.Run) {
+	if r == nil || r != w.panes.Results.Current() || !app.CanLoadRows(r.Snapshot()) {
+		return
+	}
+
+	next := w.shell.Runner.LoadCreatedRows(r)
+
+	release, err := next.Share(w.main, w.onRunUpdate)
+	next.Release() // the window's share keeps it
+
+	if err != nil {
+		w.fail("Load Rows", err)
+
+		return
+	}
+
+	switch r {
+	case w.pick.child:
+		w.pick.child = next
+	case w.run:
+		w.run = next
+	}
+
+	w.panes.Results.ShowShared(next, release)
+	w.follow(next)
 }
 
 func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state string, d stageDetails, v listingView) {
