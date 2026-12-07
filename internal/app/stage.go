@@ -44,12 +44,39 @@ func StageSections(p *plan.Plan, s plan.Stage) []Section {
 		data.add("Spilled to disk", Bytes(s.SpilledBytes))
 	}
 
+	return nonEmpty(info, flags, timing, data, stepSection(p, s))
+}
+
+// StepKey is a step row's key: its kind and an ⓘ, whose tooltip is
+// StepHelp.
+func StepKey(kind string) string { return kind + " ⓘ" }
+
+// stepSection is the Steps section: one row per step with its body, a
+// row for steps the cap left out, and a note when variables past the
+// stage's bounds are not linked.
+func stepSection(p *plan.Plan, s plan.Stage) Section {
 	steps := Section{Title: "Steps"}
-	for _, st := range s.Steps {
-		steps.mono(st.Kind, strings.Join(st.Substeps, "\n"))
+	sr := NewStepRender(p)
+
+	for i, st := range s.Steps {
+		d := Detail{Key: StepKey(st.Kind), KeyTip: StepHelp(st.Kind), Value: strings.Join(st.Substeps, "\n"), Mono: true}
+		if b, ok := sr.Body(s.ID, i); ok {
+			d.Step = b
+		}
+
+		steps.Rows = append(steps.Rows, d)
 	}
 
-	return nonEmpty(info, flags, timing, data, steps)
+	if s.CutSteps > 0 {
+		steps.add("…", CountInt(int64(s.CutSteps))+" more steps not shown")
+	}
+
+	if sv, ok := sr.r.Stage(s.ID); ok && sv.Cut.Pieces+sv.Cut.Defs > 0 {
+		steps.add("Note", "Variables past the first "+CountInt(plan.MaxStagePieces)+" uses or "+
+			CountInt(plan.MaxStageVars)+" definitions of this stage are not linked.")
+	}
+
+	return steps
 }
 
 func stageNames(p *plan.Plan, ids []int64) string {

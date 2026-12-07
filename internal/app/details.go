@@ -26,6 +26,11 @@ type Detail struct {
 	// Table is set on rows that name a table: the details views offer
 	// to copy its ID and preview it.
 	Table *bq.TableRef
+	// KeyTip is the key cell's tooltip ("": none).
+	KeyTip string
+	// Step is set on a plan step row: its substeps with variables as
+	// chips (Value is its plain $n text).
+	Step *StepBody
 }
 
 // Section groups detail rows under a heading.
