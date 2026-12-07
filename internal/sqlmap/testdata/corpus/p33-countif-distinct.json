@@ -6,6 +6,8 @@
   "queryPlan": [
    {
     "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
     "steps": [
      {
       "kind": "READ",
@@ -93,7 +95,7 @@
      {
       "kind": "COMPUTE",
       "substeps": [
-       "$100 := ARRAY<...>"
+       "$100 := ARRAY\u003c...\u003e"
       ]
      },
      {

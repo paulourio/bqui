@@ -6,6 +6,7 @@
   "queryPlan": [
    {
     "name": "S00: Input",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "COMPUTE",
@@ -28,6 +29,8 @@
      "0"
     ],
     "name": "S01: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "READ",
@@ -64,6 +67,8 @@
      "1"
     ],
     "name": "S02: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "READ",
@@ -96,10 +101,12 @@
    {
     "id": "3",
     "inputStages": [
-     "2",
-     "0"
+     "0",
+     "2"
     ],
     "name": "S03: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "READ",
@@ -136,6 +143,8 @@
      "0"
     ],
     "name": "S04: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "READ",
@@ -172,6 +181,7 @@
      "0"
     ],
     "name": "S05: Compute+",
+    "recordsRead": "1",
     "steps": [
      {
       "kind": "READ",
@@ -204,14 +214,16 @@
    {
     "id": "6",
     "inputStages": [
+     "4",
      "3",
      "1",
      "2",
      "5",
-     "0",
-     "4"
+     "0"
     ],
     "name": "S06: Compute",
+    "recordsRead": "5",
+    "recordsWritten": "5",
     "steps": [
      {
       "kind": "READ",
@@ -246,6 +258,8 @@
      "6"
     ],
     "name": "S07: Aggregate",
+    "recordsRead": "5",
+    "recordsWritten": "100",
     "steps": [
      {
       "kind": "READ",
@@ -275,6 +289,8 @@
      "7"
     ],
     "name": "S08: Output",
+    "recordsRead": "100",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "READ",

@@ -6,6 +6,8 @@
   "queryPlan": [
    {
     "name": "S00: Input",
+    "recordsRead": "164656",
+    "recordsWritten": "164656",
     "steps": [
      {
       "kind": "READ",
@@ -29,6 +31,8 @@
      "0"
     ],
     "name": "S02: Build",
+    "recordsRead": "164656",
+    "recordsWritten": "8",
     "steps": [
      {
       "kind": "READ",
@@ -58,6 +62,8 @@
      "2"
     ],
     "name": "S03: Join",
+    "recordsRead": "164664",
+    "recordsWritten": "673400036",
     "steps": [
      {
       "kind": "READ",
@@ -95,6 +101,8 @@
      "3"
     ],
     "name": "S04: Repartition",
+    "recordsRead": "10485760",
+    "recordsWritten": "10485760",
     "steps": [
      {
       "kind": "READ",
@@ -107,15 +115,17 @@
    {
     "id": "5",
     "inputStages": [
-     "4",
-     "3"
+     "3",
+     "4"
     ],
     "name": "S05: Repartition",
+    "recordsRead": "100760033",
+    "recordsWritten": "100760033",
     "steps": [
      {
       "kind": "READ",
       "substeps": [
-       "FROM __stage04_output"
+       "FROM __stage03_output"
       ]
      }
     ]
@@ -123,10 +133,12 @@
    {
     "id": "6",
     "inputStages": [
-     "5",
-     "3"
+     "3",
+     "5"
     ],
     "name": "S06: Output",
+    "recordsRead": "673400036",
+    "recordsWritten": "673400036",
     "steps": [
      {
       "kind": "READ",

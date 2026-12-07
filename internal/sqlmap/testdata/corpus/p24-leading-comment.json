@@ -6,6 +6,8 @@
   "queryPlan": [
    {
     "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "5",
     "steps": [
      {
       "kind": "READ",

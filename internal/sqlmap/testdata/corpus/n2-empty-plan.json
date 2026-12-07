@@ -6,6 +6,7 @@
   "queryPlan": [
    {
     "name": "S00: Output",
+    "recordsWritten": "1",
     "steps": [
      {
       "kind": "COMPUTE",

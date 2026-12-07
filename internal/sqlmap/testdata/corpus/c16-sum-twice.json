@@ -6,6 +6,8 @@
   "queryPlan": [
    {
     "name": "S00: Input",
+    "recordsRead": "329312",
+    "recordsWritten": "1377012",
     "steps": [
      {
       "kind": "READ",
@@ -71,6 +73,8 @@
      "0"
     ],
     "name": "S01: Repartition",
+    "recordsRead": "1377012",
+    "recordsWritten": "1377012",
     "steps": [
      {
       "kind": "READ",
@@ -87,6 +91,8 @@
      "0"
     ],
     "name": "S02: Output",
+    "recordsRead": "1377012",
+    "recordsWritten": "1377012",
     "steps": [
      {
       "kind": "READ",

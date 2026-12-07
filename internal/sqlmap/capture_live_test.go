@@ -89,7 +89,10 @@ func TestLiveCapture(t *testing.T) {
 // capturable reports a case whose statement is a query over public
 // tables only: no DDL or DML (they would write), no made-up tables.
 func capturable(c corpusCase) bool {
-	if c.Source != "pending" && c.Source != "synthetic" {
+	// BQUI_LIVE_RECAPTURE=1 also refreshes cases this test captured
+	// before (their note says so); the recorded fixture stays.
+	again := os.Getenv("BQUI_LIVE_RECAPTURE") == "1" && c.Source == "captured" && strings.HasPrefix(c.Note, "captured ")
+	if c.Source != "pending" && c.Source != "synthetic" && !again {
 		return false
 	}
 
@@ -108,7 +111,7 @@ func capturable(c corpusCase) bool {
 }
 
 // runForPlan runs sql and returns its plan's stages, trimmed to what the
-// corpus keeps: IDs, names, inputs and steps.
+// corpus keeps: IDs, names, inputs, steps and record counts.
 func runForPlan(t *testing.T, svc *bigquery.Service, project, sql string) ([]*bigquery.ExplainQueryStage, error) {
 	t.Helper()
 
@@ -147,7 +150,11 @@ func runForPlan(t *testing.T, svc *bigquery.Service, project, sql string) ([]*bi
 
 	out := make([]*bigquery.ExplainQueryStage, 0, len(j.Statistics.Query.QueryPlan))
 	for _, s := range j.Statistics.Query.QueryPlan {
-		out = append(out, &bigquery.ExplainQueryStage{Id: s.Id, Name: s.Name, InputStages: s.InputStages, Steps: s.Steps})
+		// Record counts let the graph check the edge counts it infers.
+		out = append(out, &bigquery.ExplainQueryStage{
+			Id: s.Id, Name: s.Name, InputStages: s.InputStages, Steps: s.Steps,
+			RecordsRead: s.RecordsRead, RecordsWritten: s.RecordsWritten,
+		})
 	}
 
 	return out, nil
