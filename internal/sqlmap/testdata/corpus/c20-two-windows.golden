@@ -1,6 +1,4 @@
-S00 Column "corpus" @39
-S00 Column "word_count" @55
-S00 Column "word" @110
-S00 Column "word_count" @124
+S00 Window "ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC)" @7 weak
+S00 Window "ROW_NUMBER() OVER (PARTITION BY word ORDER BY word_count DESC)" @78 weak
 S00 Table "`bigquery-public-data.samples.shakespeare`" @151
 S01 -

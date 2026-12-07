@@ -24,8 +24,9 @@ type matcher struct {
 // aggPick is the SQL call an aggregate origin maps to; call < 0 when
 // none does.
 type aggPick struct {
-	call int
-	weak bool
+	calls []int // the calls boxed; several only when identical
+	weak  bool
+	cands []int // a strong match's candidates when they were several
 }
 
 func newMatcher(d *Doc, p *plan.Plan) *matcher {
@@ -134,6 +135,10 @@ type stageMatch struct {
 	// pending are steps with several options, settled by affinity.
 	pending  [][]option
 	analytic bool
+	// shapes counts the stage's analytic calls by windowShape.
+	shapes map[string]int
+	// reads are the stage's table READs, assigned to sources together.
+	reads []tableRead
 }
 
 // stage maps one stage.
@@ -145,16 +150,32 @@ func (m *matcher) stage(s plan.Stage) []Box {
 
 	st := &stageMatch{m: m, s: s, sv: sv, fixed: make(map[int32]bool), aggBlocks: make(map[int]map[int32]bool)}
 
-	for _, step := range s.Steps {
-		st.analytic = st.analytic || step.Kind == "ANALYTIC_FUNCTION"
+	st.shapes = map[string]int{}
+
+	for i, step := range s.Steps {
+		if step.Kind != "ANALYTIC_FUNCTION" {
+			continue
+		}
+
+		st.analytic = true
+
+		for _, d := range stepDefs(sv, i) {
+			if x := ParseExpr(d.Expr); x.Kind == XCall && x.Over != nil {
+				st.shapes[windowShape(x)]++
+			}
+		}
 	}
 
 	// Aggregates first: GROUP BY affinity needs them.
-	for _, pass := range [][]string{{"READ", "JOIN"}, {"AGGREGATE"}, {"FILTER", "ANALYTIC_FUNCTION", "SORT", "LIMIT", "COMPUTE", "WRITE"}} {
+	for n, pass := range [][]string{{"READ", "JOIN"}, {"AGGREGATE"}, {"FILTER", "ANALYTIC_FUNCTION", "SORT", "LIMIT", "COMPUTE", "WRITE"}} {
 		for i, step := range s.Steps {
 			if slices.Contains(pass, step.Kind) {
 				st.step(i, step)
 			}
+		}
+
+		if n == 0 {
+			st.assignReads()
 		}
 	}
 
@@ -279,14 +300,18 @@ func (st *stageMatch) sharedBlock() (int32, bool) {
 	return found, n == 1
 }
 
-// take keeps the option in block b.
+// take keeps the option in block b, when it is the only one there.
 func (st *stageMatch) take(opts []option, b int32) {
+	var in []option
+
 	for _, o := range opts {
 		if o.block == b {
-			st.add(o.block, o.boxes...)
-
-			return
+			in = append(in, o)
 		}
+	}
+
+	if len(in) == 1 {
+		st.add(in[0].block, in[0].boxes...)
 	}
 }
 

@@ -2,6 +2,7 @@ package sqlmap
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/plan"
@@ -280,29 +281,56 @@ func (st *stageMatch) window(i int) {
 			continue
 		}
 
-		dirs := orderDirs(x.Over.Order)
 		parts, traced := st.m.traceAll(st.sv.Stage, x.Over.Part)
+		cands := st.m.windowCands(x, parts, traced)
 
-		var cands []int
-
-		for k, c := range st.m.d.Calls {
-			w := c.Window
-			if w == nil || c.Name != x.Name || w.PartN != len(x.Over.Part) || !slices.Equal(w.OrderDir, dirs) {
-				continue
+		// The stage computes as many calls of this shape as the SQL
+		// holds: it computes them all (two identical windows over
+		// different columns that the plan does not trace).
+		if len(cands) == 1 || (!traced && len(cands) == st.shapes[windowShape(x)]) {
+			for _, k := range cands {
+				c := st.m.d.Calls[k]
+				st.add(c.Block, box(c.Span, KWindow, i, !traced))
 			}
-
-			if traced && !slices.EqualFunc(w.PartArgs, parts, sameSet) {
-				continue
-			}
-
-			cands = append(cands, k)
-		}
-
-		if len(cands) == 1 {
-			c := st.m.d.Calls[cands[0]]
-			st.add(c.Block, box(c.Span, KWindow, i, !traced))
 		}
 	}
+}
+
+// windowCands are the analytic calls with x's name and window shape, and
+// its PARTITION BY columns when they trace.
+func (m *matcher) windowCands(x *Expr, parts [][]string, traced bool) []int {
+	dirs := orderDirs(x.Over.Order)
+
+	var cands []int
+
+	for k, c := range m.d.Calls {
+		w := c.Window
+		if w == nil || c.Name != x.Name || w.PartN != len(x.Over.Part) || !slices.Equal(w.OrderDir, dirs) {
+			continue
+		}
+
+		if traced && !slices.EqualFunc(w.PartArgs, parts, sameSet) {
+			continue
+		}
+
+		cands = append(cands, k)
+	}
+
+	return cands
+}
+
+// windowShape keys an analytic call by name, partition count and order
+// directions.
+func windowShape(x *Expr) string {
+	var key strings.Builder
+
+	key.WriteString(x.Name + "/" + strconv.Itoa(len(x.Over.Part)))
+
+	for _, it := range x.Over.Order {
+		key.WriteString("/" + strconv.FormatBool(it.Desc))
+	}
+
+	return key.String()
 }
 
 // traceAll traces each expression; traced is true when all are complete

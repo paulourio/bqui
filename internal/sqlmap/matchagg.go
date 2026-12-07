@@ -10,16 +10,20 @@ import (
 // aggregate maps an AGGREGATE step: its aggregate calls, then its GROUP
 // BY keys.
 func (st *stageMatch) aggregate(i int) {
+	defs := stepDefs(st.sv, i)
+
 	var keys []Trace
 
-	for _, d := range stepDefs(st.sv, i) {
-		if d.Kind != plan.DefExpr && d.Kind != plan.DefUnpack {
-			continue
-		}
-
-		if d.GroupKey {
+	for _, d := range defs {
+		if d.GroupKey && (d.Kind == plan.DefExpr || d.Kind == plan.DefUnpack) {
 			keys = append(keys, st.m.t.trace(st.sv.Stage, d.Var))
+		}
+	}
 
+	hint := st.groupHint(i, keys)
+
+	for _, d := range defs {
+		if d.Kind != plan.DefExpr || d.GroupKey {
 			continue
 		}
 
@@ -32,12 +36,27 @@ func (st *stageMatch) aggregate(i int) {
 			continue
 		}
 
-		pick := st.m.aggCall(tr.Agg)
-		if pick.call < 0 {
-			continue
-		}
+		st.addAgg(i, st.m.aggCall(tr.Agg), hint)
+	}
 
-		c := st.m.d.Calls[pick.call]
+	st.groupBy(i, keys)
+}
+
+// addAgg boxes an aggregate's calls. Several strong candidates of one
+// shape settle on the block of the step's own GROUP BY, when it has one
+// (SUM(x) in two CTEs, each grouped by other keys).
+func (st *stageMatch) addAgg(i int, pick aggPick, hint int32) {
+	calls := pick.calls
+
+	if len(calls) == 0 && hint >= 0 {
+		in := slices.DeleteFunc(slices.Clone(pick.cands), func(c int) bool { return st.m.d.Calls[c].Block != hint })
+		if st.m.oneCall(in) {
+			calls = in
+		}
+	}
+
+	for _, k := range calls {
+		c := st.m.d.Calls[k]
 		st.add(c.Block, box(c.Span, KAggregate, i, pick.weak))
 
 		if st.aggBlocks[i] == nil {
@@ -46,8 +65,32 @@ func (st *stageMatch) aggregate(i int) {
 
 		st.aggBlocks[i][c.Block] = true
 	}
+}
 
-	st.groupBy(i, keys)
+// groupHint is the one block whose GROUP BY holds a step's traced keys as
+// grouping items; -1 when none or several do.
+func (st *stageMatch) groupHint(i int, keys []Trace) int32 {
+	hint := int32(-1)
+
+	for b, blk := range st.m.d.Blocks {
+		if blk.Group < 0 {
+			continue
+		}
+
+		for _, k := range keys {
+			if k.Complete && len(k.Cols) > 0 && k.Agg == nil && !k.Distinct && hasItem(st.m.d.Groups[blk.Group], k.Cols) {
+				if hint >= 0 && hint != int32(b) {
+					return -1
+				}
+
+				hint = int32(b)
+			}
+		}
+	}
+
+	_ = i
+
+	return hint
 }
 
 // aggCall finds the SQL call an aggregate origin stands for, once per
@@ -80,18 +123,43 @@ func (m *matcher) findAgg(o *AggOrigin) aggPick {
 			cands = m.countDistinct(cands, o.Arg.Distinct || o.Arg.Keyed)
 		}
 
-		if len(cands) == 1 {
-			return aggPick{call: cands[0]}
+		if m.oneCall(cands) {
+			return aggPick{calls: cands}
 		}
 
-		return aggPick{call: -1}
+		return aggPick{cands: cands}
 	}
 
-	if !weakAgg(o) || len(cands) != 1 {
-		return aggPick{call: -1}
+	if !weakAgg(o) || !m.oneCall(cands) {
+		return aggPick{}
 	}
 
-	return aggPick{call: cands[0], weak: true}
+	return aggPick{calls: cands, weak: true}
+}
+
+// oneCall reports whether calls are one computation: a single call, or
+// identical calls of one block (COUNT(*) in SELECT and in HAVING).
+func (m *matcher) oneCall(calls []int) bool {
+	if len(calls) == 0 {
+		return false
+	}
+
+	first := m.d.Calls[calls[0]]
+	text := sameText(m.d.Text(first.Span))
+
+	for _, c := range calls[1:] {
+		if m.d.Calls[c].Block != first.Block || sameText(m.d.Text(m.d.Calls[c].Span)) != text {
+			return false
+		}
+	}
+
+	return true
+}
+
+// sameText is SQL text with spaces dropped and letters upper-cased, to
+// compare calls as written.
+func sameText(s string) string {
+	return strings.ToUpper(strings.Join(strings.Fields(s), ""))
 }
 
 // sqlName is the plan's name for a SQL aggregate: STRING_AGG runs as
@@ -170,6 +238,13 @@ func (st *stageMatch) groupBy(i int, keys []Trace) {
 		}
 
 		return
+	}
+
+	if len(opts) > 1 {
+		mine := slices.DeleteFunc(slices.Clone(opts), func(o option) bool { return !st.aggBlocks[i][o.block] })
+		if len(mine) == 1 {
+			opts = mine
+		}
 	}
 
 	st.choose(opts)

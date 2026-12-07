@@ -4,3 +4,4 @@ S00 Column "word" @52
 S00 Aggregate "SUM(word_count)" @58
 S00 Table "`bigquery-public-data.samples.shakespeare`" @84
 S00 GroupBy "GROUP BY corpus, word" @127
+S00 GroupBy "GROUP BY x.corpus" @152

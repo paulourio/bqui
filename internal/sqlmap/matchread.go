@@ -93,12 +93,7 @@ func (st *stageMatch) read(i int, step plan.Step) {
 			st.add(m.d.Sources[src].Block, m.readBoxes(src, cols, i)...)
 		}
 	} else {
-		opts := make([]option, 0, len(cands))
-		for _, src := range cands {
-			opts = append(opts, option{block: m.d.Sources[src].Block, boxes: m.readBoxes(src, cols, i)})
-		}
-
-		st.choose(opts)
+		st.reads = append(st.reads, tableRead{step: i, cols: cols, cands: st.whereCands(cands, step)})
 	}
 
 	for _, sub := range step.Substeps {
@@ -106,6 +101,89 @@ func (st *stageMatch) read(i int, step plan.Step) {
 			st.filter(i, ParseExpr(cond))
 		}
 	}
+}
+
+// tableRead is a READ of a table and the sources it can be.
+type tableRead struct {
+	step  int
+	cols  []string
+	cands []int32
+}
+
+// whereCands keeps, of several candidates, those whose references the
+// READ's WHERE condition names, when that condition matches one
+// predicate of the statement.
+func (st *stageMatch) whereCands(cands []int32, step plan.Step) []int32 {
+	if len(cands) < 2 {
+		return cands
+	}
+
+	for _, sub := range step.Substeps {
+		cond, ok := strings.CutPrefix(sub, "WHERE ")
+		if !ok {
+			continue
+		}
+
+		p, _, ok := st.m.pred(st.sv.Stage, ParseExpr(cond))
+		if !ok {
+			continue
+		}
+
+		span := st.m.d.Preds[p].Span
+		in := slices.DeleteFunc(slices.Clone(cands), func(src int32) bool {
+			return !slices.ContainsFunc(st.m.owned(src), func(r int) bool {
+				s := st.m.d.Refs[r].Span
+
+				return s.Start >= span.Start && s.End <= span.End
+			})
+		})
+
+		if len(in) > 0 {
+			return in
+		}
+	}
+
+	return cands
+}
+
+// assignReads gives each READ of the stage its source: a source can be
+// read by one READ only, so a READ left with one candidate takes it and
+// leaves the others; the rest settle on blocks other steps matched.
+func (st *stageMatch) assignReads() {
+	taken := map[int32]int{} // source -> the READ (index in st.reads) that took it
+
+	for changed := true; changed; {
+		changed = false
+
+		for k := range st.reads {
+			rd := &st.reads[k]
+			rd.cands = slices.DeleteFunc(rd.cands, func(src int32) bool {
+				by, ok := taken[src]
+
+				return ok && by != k
+			})
+
+			if len(rd.cands) == 1 {
+				if _, ok := taken[rd.cands[0]]; !ok {
+					taken[rd.cands[0]] = k
+					changed = true
+				}
+			}
+		}
+	}
+
+	m := st.m
+
+	for _, rd := range st.reads {
+		opts := make([]option, 0, len(rd.cands))
+		for _, src := range rd.cands {
+			opts = append(opts, option{block: m.d.Sources[src].Block, boxes: m.readBoxes(src, rd.cols, rd.step)})
+		}
+
+		st.choose(opts)
+	}
+
+	st.reads = nil
 }
 
 // readBoxes are a READ's boxes in one source: its path and the
