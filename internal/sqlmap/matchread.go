@@ -274,7 +274,7 @@ func (m *matcher) resolve(i int) resolved {
 	res := resolved{src: r.Src, path: r.Path()}
 
 	if r.Src < 0 {
-		res.src = m.unqualifiedOwner(i)
+		res.src = m.unqualifiedOwner(i, false)
 	}
 
 	if res.src >= 0 {
@@ -293,10 +293,11 @@ func (m *matcher) resolve(i int) resolved {
 // unqualifiedOwner is the only source of an unqualified reference's block
 // that can hold its name; -1 when none or several can, when a source's
 // columns are unknown, in a pipe query, for a select-list name and for a
-// USING column.
-func (m *matcher) unqualifiedOwner(i int) int32 {
+// USING column. With alias, a select-list name counts too: its column
+// is a source's all the same when only that source holds it.
+func (m *matcher) unqualifiedOwner(i int, alias bool) int32 {
 	r := m.d.Refs[i]
-	if r.Block < 0 || r.Alias {
+	if r.Block < 0 || (r.Alias && !alias) {
 		return -1
 	}
 

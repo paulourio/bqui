@@ -19,6 +19,83 @@ type matcher struct {
 	aggs  map[varKey]aggPick
 	owns  map[int32][]int // owned's memo
 	res   map[int]resolved
+	// foreign memoizes foreignStage.
+	foreign map[int64]bool
+}
+
+// foreignStage reports a stage whose data comes only from tables the SQL
+// does not name: its own READ tables and those of the stages it reads
+// all match nothing (a view's body). Such a stage draws no box found by
+// name and shape alone.
+func (m *matcher) foreignStage(id int64) bool {
+	named, unnamed := m.stageTables(id, map[int64]bool{})
+
+	return unnamed > 0 && named == 0
+}
+
+// stageTables counts the READ tables of a stage and of the stages it
+// reads, named in the SQL or not.
+func (m *matcher) stageTables(id int64, seen map[int64]bool) (named, unnamed int) {
+	if seen[id] {
+		return 0, 0
+	}
+
+	seen[id] = true
+
+	sv, ok := m.r.Stage(id)
+	if !ok {
+		return 0, 0
+	}
+
+	for _, rd := range sv.Reads {
+		switch {
+		case rd.Table && len(m.tableCands(rd.Source)) > 0:
+			named++
+		case rd.Table:
+			unnamed++
+		}
+	}
+
+	if s, ok := m.p.Stage(id); ok {
+		for _, in := range s.Inputs {
+			n, u := m.stageTables(in, seen)
+			named, unnamed = named+n, unnamed+u
+		}
+	}
+
+	return named, unnamed
+}
+
+// fitsTables reports whether the table sources the references inside a
+// span of a block resolve to are tables a trace reads: a SUM(x) over
+// another table with the same column names is not this one. A trace
+// without tables, and references to CTEs or subqueries, fit.
+func (m *matcher) fitsTables(s Span, block int32, tables []string) bool {
+	if len(tables) == 0 {
+		return true
+	}
+
+	for i, r := range m.d.Refs {
+		if r.Block != block || r.Span.Start < s.Start || r.Span.End > s.End {
+			continue
+		}
+
+		src := m.resolve(i).src
+		if src < 0 && r.Alias && r.Src < 0 {
+			src = m.unqualifiedOwner(i, true)
+		}
+
+		if src < 0 || m.d.Sources[src].Kind != SrcTable {
+			continue
+		}
+
+		path := m.d.Sources[src].Path
+		if !slices.ContainsFunc(tables, func(t string) bool { return pathSuffix(path, strings.Split(t, ".")) }) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // aggPick is the SQL call an aggregate origin maps to; call < 0 when
@@ -31,7 +108,11 @@ type aggPick struct {
 
 func newMatcher(d *Doc, p *plan.Plan) *matcher {
 	r := plan.NewResolver(p)
-	m := &matcher{d: d, p: p, r: r, t: newTracer(r), known: make(map[int32][]string), aggs: make(map[varKey]aggPick), owns: make(map[int32][]int), res: make(map[int]resolved)}
+	m := &matcher{
+		d: d, p: p, r: r, known: make(map[int32][]string), aggs: make(map[varKey]aggPick),
+		owns: make(map[int32][]int), res: make(map[int]resolved), foreign: make(map[int64]bool),
+	}
+	m.t = newTracer(r, func(source string) bool { return !plan.IsTable(source) || len(m.tableCands(source)) > 0 })
 
 	for _, s := range p.Stages {
 		sv, ok := r.Stage(s.ID)
@@ -139,6 +220,8 @@ type stageMatch struct {
 	shapes map[string]int
 	// reads are the stage's table READs, assigned to sources together.
 	reads []tableRead
+	// foreign: the stage reads only tables the SQL does not name.
+	foreign bool
 }
 
 // stage maps one stage.
@@ -149,6 +232,7 @@ func (m *matcher) stage(s plan.Stage) []Box {
 	}
 
 	st := &stageMatch{m: m, s: s, sv: sv, fixed: make(map[int32]bool), aggBlocks: make(map[int]map[int32]bool)}
+	st.foreign = m.foreignStage(s.ID)
 
 	st.shapes = map[string]int{}
 

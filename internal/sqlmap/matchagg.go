@@ -32,11 +32,16 @@ func (st *stageMatch) aggregate(i int) {
 		}
 
 		tr := st.m.t.trace(st.sv.Stage, d.Var)
-		if tr.Agg == nil || tr.Agg.PassThrough {
+		if tr.Agg == nil || tr.Agg.PassThrough || tr.Foreign {
 			continue
 		}
 
-		st.addAgg(i, st.m.aggCall(tr.Agg), hint)
+		pick := st.m.aggCall(tr.Agg)
+		if pick.weak && st.foreign {
+			continue
+		}
+
+		st.addAgg(i, pick, hint)
 	}
 
 	st.groupBy(i, keys)
@@ -117,7 +122,11 @@ func (m *matcher) findAgg(o *AggOrigin) aggPick {
 	}
 
 	if o.Arg.Complete && len(o.Arg.Cols) > 0 && !o.OverAgg {
-		cands = slices.DeleteFunc(cands, func(i int) bool { return !sameSet(m.d.Calls[i].Args, o.Arg.Cols) })
+		cands = slices.DeleteFunc(cands, func(i int) bool {
+			c := m.d.Calls[i]
+
+			return !sameSet(c.Args, o.Arg.Cols) || !m.fitsTables(c.Span, c.Block, o.Arg.Tables)
+		})
 
 		if o.Name == "COUNT" {
 			cands = m.countDistinct(cands, o.Arg.Distinct || o.Arg.Keyed)
@@ -214,6 +223,10 @@ func (st *stageMatch) groupBy(i int, keys []Trace) {
 	var complete []Trace
 
 	for _, k := range keys {
+		if k.Foreign {
+			return // a view's grouping, not the statement's
+		}
+
 		if k.Complete && len(k.Cols) > 0 && k.Agg == nil {
 			complete = append(complete, k)
 		}
@@ -232,7 +245,7 @@ func (st *stageMatch) groupBy(i int, keys []Trace) {
 	if len(opts) == 0 && len(complete) == 0 {
 		// No key traces: the GROUP BY of the block the step's aggregates
 		// matched, when there is one such block.
-		if b, ok := st.affinity(i); ok {
+		if b, ok := st.affinity(i); ok && !st.foreign {
 			g := st.m.d.Groups[st.m.d.Blocks[b].Group]
 			st.add(b, box(g.Span, KGroupBy, i, true))
 		}
@@ -283,6 +296,10 @@ func (st *stageMatch) groupIn(b int32, i int, keys []Trace) (option, bool) {
 	o := option{block: b}
 	item := false
 
+	if blk.Group >= 0 && !st.m.fitsTables(d.Groups[blk.Group].Span, b, keyTables(keys)) {
+		return option{}, false
+	}
+
 	for _, k := range keys {
 		if !k.Distinct && blk.Group >= 0 && hasItem(d.Groups[blk.Group], k.Cols) {
 			item = true
@@ -305,6 +322,16 @@ func (st *stageMatch) groupIn(b int32, i int, keys []Trace) (option, bool) {
 	}
 
 	return o, true
+}
+
+// keyTables are the tables a step's GROUP BY keys read.
+func keyTables(keys []Trace) []string {
+	var out []string
+	for _, k := range keys {
+		out = append(out, k.Tables...)
+	}
+
+	return sortUnique(out)
 }
 
 func hasItem(g Group, cols []string) bool {

@@ -2,5 +2,5 @@ S00 Column "word" @7
 S00 Column "word_count" @13
 S00 Table "`bigquery-public-data.samples.shakespeare`" @29
 S00 Filter "corpus = 'hamlet'" @78
-S00 Sort "ORDER BY word_count DESC" @96 weak
+S00 Sort "ORDER BY word_count DESC" @96
 S00 Limit "LIMIT 10" @121 weak

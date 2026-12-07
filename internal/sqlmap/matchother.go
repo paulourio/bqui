@@ -28,7 +28,7 @@ func (st *stageMatch) filter(i int, x *Expr) {
 		return
 	}
 
-	if p, weak, ok := st.m.pred(st.sv.Stage, x); ok {
+	if p, weak, ok := st.m.pred(st.sv.Stage, x); ok && (!weak || !st.foreign) {
 		pr := st.m.d.Preds[p]
 		st.add(pr.Block, box(pr.Span, KFilter, i, weak))
 	}
@@ -44,15 +44,20 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 	}
 
 	tr := m.t.expr(stage, plan.NoVar, c.col)
+	if tr.Foreign {
+		return -1, false, false
+	}
+
 	strong := tr.Complete && len(tr.Cols) > 0 && tr.Agg == nil
 
 	if c.other != nil {
 		tl := m.t.expr(stage, plan.NoVar, c.other)
-		if !strong || !tl.Complete || tl.Agg != nil {
+		if !strong || !tl.Complete || tl.Agg != nil || tl.Foreign {
 			return -1, false, false
 		}
 
 		tr.Cols = sortUnique(append(slices.Clone(tr.Cols), tl.Cols...))
+		tr.Tables = sortUnique(append(slices.Clone(tr.Tables), tl.Tables...))
 	}
 
 	if !strong && !slices.ContainsFunc(c.lits, func(l string) bool { return !trivial[l] }) {
@@ -62,7 +67,7 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 	found := -1
 
 	for k, p := range m.d.Preds {
-		if p.Op != c.op || !slices.Equal(p.Lits, c.lits) || (strong && !sameSet(p.Cols, tr.Cols)) {
+		if p.Op != c.op || !slices.Equal(p.Lits, c.lits) || (strong && (!sameSet(p.Cols, tr.Cols) || !m.fitsTables(p.Span, p.Block, tr.Tables))) {
 			continue
 		}
 
@@ -282,6 +287,10 @@ func (st *stageMatch) window(i int) {
 		}
 
 		parts, traced := st.m.traceAll(st.sv.Stage, x.Over.Part)
+		if !traced && st.foreign {
+			continue
+		}
+
 		cands := st.m.windowCands(x, parts, traced)
 
 		// The stage computes as many calls of this shape as the SQL
@@ -340,7 +349,7 @@ func (m *matcher) traceAll(stage int64, xs []*Expr) ([][]string, bool) {
 
 	for _, x := range xs {
 		tr := m.t.expr(stage, plan.NoVar, x)
-		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil {
+		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
 			return nil, false
 		}
 
@@ -365,17 +374,29 @@ func orderDirs(items []OrderItem) []bool {
 func (st *stageMatch) sort(i int, step plan.Step) {
 	for _, sub := range step.Substeps {
 		if lim, ok := ParseLimit(sub); ok {
-			st.limit(i, lim) // "$2 DESC | LIMIT 10": the LIMIT is its own substep
+			if !st.foreign {
+				st.limit(i, lim) // "$2 DESC | LIMIT 10": the LIMIT is its own substep
+			}
 
 			continue
 		}
 
 		items, lim, ok := ParseSort(sub)
-		if !ok {
+		if !ok || st.foreign {
 			continue
 		}
 
-		wins, ords := st.sortCands(i, orderDirs(items))
+		keys := make([]*Expr, 0, len(items))
+		for _, it := range items {
+			keys = append(keys, it.X)
+		}
+
+		cols, traced := st.m.traceAll(st.sv.Stage, slices.DeleteFunc(keys, func(x *Expr) bool { return x == nil }))
+		if traced && len(cols) != len(items) {
+			traced = false
+		}
+
+		wins, ords := st.sortCands(i, orderDirs(items), cols, traced)
 
 		switch {
 		case st.analytic && len(wins) == 1:
@@ -392,17 +413,28 @@ func (st *stageMatch) sort(i int, step plan.Step) {
 
 // sortCands are the windows and query-level ORDER BYs that sort in these
 // directions.
-func (st *stageMatch) sortCands(i int, dirs []bool) (wins, ords []Box) {
+// When the sort keys trace (cols, traced), their columns must be the
+// ORDER BY items' or the window's PARTITION BY and ORDER BY columns.
+func (st *stageMatch) sortCands(i int, dirs []bool, cols [][]string, traced bool) (wins, ords []Box) {
 	for _, c := range st.m.d.Calls {
-		if w := c.Window; w != nil && slices.Equal(append(make([]bool, w.PartN), w.OrderDir...), dirs) {
-			wins = append(wins, box(c.Span, KWindow, i, true))
+		w := c.Window
+		if w == nil || !slices.Equal(append(make([]bool, w.PartN), w.OrderDir...), dirs) {
+			continue
 		}
+
+		if traced && !slices.EqualFunc(slices.Concat(w.PartArgs, w.OrderArgs), cols, sameSet) {
+			continue
+		}
+
+		wins = append(wins, box(c.Span, KWindow, i, !traced))
 	}
 
 	for _, o := range st.m.d.Orders {
-		if slices.Equal(o.Dir, dirs) {
-			ords = append(ords, box(o.Span, KSort, i, true))
+		if !slices.Equal(o.Dir, dirs) || (traced && !slices.EqualFunc(o.Items, cols, sameSet)) {
+			continue
 		}
+
+		ords = append(ords, box(o.Span, KSort, i, !traced))
 	}
 
 	return wins, ords
@@ -410,6 +442,10 @@ func (st *stageMatch) sortCands(i int, dirs []bool) (wins, ords []Box) {
 
 // limitStep maps a LIMIT step.
 func (st *stageMatch) limitStep(i int, step plan.Step) {
+	if st.foreign {
+		return
+	}
+
 	for _, sub := range step.Substeps {
 		if lim, ok := ParseLimit(sub); ok {
 			st.limit(i, lim)

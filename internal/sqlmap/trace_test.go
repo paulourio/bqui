@@ -44,7 +44,7 @@ func fixturePlan(t testing.TB) *plan.Plan {
 	return c.plan()
 }
 
-func newT(p *plan.Plan) *tracer { return newTracer(plan.NewResolver(p)) }
+func newT(p *plan.Plan) *tracer { return newTracer(plan.NewResolver(p), nil) }
 
 func TestTraceFixture(t *testing.T) {
 	t.Parallel()

@@ -27,6 +27,13 @@ type Trace struct {
 	// aggregates of the same block.
 	Distinct bool
 	Keyed    bool // the value passed through a GROUP BY key
+	// Tables are the READ tables the columns come from, as the plan names
+	// them (copy suffix dropped), sorted and unique.
+	Tables []string
+	// Foreign: a column comes from a table the SQL does not name (a
+	// view's body, a table behind a function): the value cannot be the
+	// statement's own and matches nothing.
+	Foreign bool
 }
 
 // AggOrigin is the first phase of an aggregate: the plan's view of one
@@ -60,6 +67,7 @@ type tracer struct {
 	memo  map[varKey]Trace
 	busy  map[varKey]bool
 	depth int
+	named func(source string) bool
 }
 
 type varKey struct {
@@ -67,8 +75,14 @@ type varKey struct {
 	v     int
 }
 
-func newTracer(r *plan.Resolver) *tracer {
-	return &tracer{r: r, memo: make(map[varKey]Trace), busy: make(map[varKey]bool)}
+// newTracer returns a tracer; named reports whether the SQL names a READ
+// table (nil: every table counts as named).
+func newTracer(r *plan.Resolver, named func(source string) bool) *tracer {
+	if named == nil {
+		named = func(string) bool { return true }
+	}
+
+	return &tracer{r: r, memo: make(map[varKey]Trace), busy: make(map[varKey]bool), named: named}
 }
 
 // trace returns where variable v of stage comes from.
@@ -114,7 +128,8 @@ func (t *tracer) explain(stage int64, v int) Trace {
 	switch last.Def.Kind {
 	case plan.DefColumn:
 		if c := strings.ToLower(last.Def.Column); c != "" {
-			tr = Trace{Cols: []string{c}, Complete: true}
+			src := tableName(last.Def.Source)
+			tr = Trace{Cols: []string{c}, Complete: true, Tables: []string{src}, Foreign: !t.named(last.Def.Source)}
 		}
 	case plan.DefExpr:
 		tr = t.expr(last.Stage, last.Def.Var, ParseExpr(last.Def.Expr))
@@ -162,6 +177,8 @@ func (t *tracer) union(stage int64, xs []*Expr, order []OrderItem) Trace {
 		u.Complete = u.Complete && tr.Complete
 		u.Distinct = u.Distinct || tr.Distinct
 		u.Keyed = u.Keyed || tr.Keyed
+		u.Foreign = u.Foreign || tr.Foreign
+		u.Tables = append(u.Tables, tr.Tables...)
 
 		if u.Agg == nil {
 			u.Agg = tr.Agg
@@ -169,6 +186,8 @@ func (t *tracer) union(stage int64, xs []*Expr, order []OrderItem) Trace {
 	}
 
 	u.Cols = sortUnique(u.Cols)
+	u.Tables = sortUnique(u.Tables)
+
 	if len(u.Cols) > MaxTraceCols {
 		u.Cols, u.Complete = u.Cols[:MaxTraceCols], false
 	}
@@ -200,14 +219,19 @@ func (t *tracer) call(stage int64, v int, x *Expr) Trace {
 	if inner := arg.Agg; inner != nil {
 		switch {
 		case inner.PassThrough:
-			return Trace{Agg: inner, Complete: false}
+			return Trace{Agg: inner, Complete: false, Foreign: inner.Arg.Foreign}
 		case finishes(x.Name, name, phase, inner.Name):
-			return Trace{Cols: inner.Arg.Cols, Complete: inner.Arg.Complete, Agg: inner, Distinct: inner.Arg.Distinct, Keyed: inner.Arg.Keyed}
+			a := inner.Arg
+
+			return Trace{
+				Cols: a.Cols, Complete: a.Complete, Agg: inner, Distinct: a.Distinct, Keyed: a.Keyed,
+				Tables: a.Tables, Foreign: a.Foreign,
+			}
 		case name == "ANY_VALUE":
 			pass := *inner
 			pass.PassThrough = true
 
-			return Trace{Agg: &pass}
+			return Trace{Agg: &pass, Foreign: inner.Arg.Foreign}
 		}
 	}
 
@@ -215,7 +239,13 @@ func (t *tracer) call(stage int64, v int, x *Expr) Trace {
 	arg.Agg = nil
 	o.Arg = arg
 
-	return Trace{Cols: arg.Cols, Complete: arg.Complete, Agg: o}
+	return Trace{Cols: arg.Cols, Complete: arg.Complete, Agg: o, Tables: arg.Tables, Foreign: arg.Foreign}
+}
+
+// tableName is a READ source without backticks or the copy suffix a
+// plan gives a table read twice in a stage.
+func tableName(source string) string {
+	return readCopy.ReplaceAllString(strings.ReplaceAll(source, "`", ""), "")
 }
 
 // flagWrapper recognizes if(equal($g, <int>), x, NULL) where $g traces to
