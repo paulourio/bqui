@@ -1,0 +1,6 @@
+S00 Column "a.station_id" @7
+S00 Column "b.station_id" @21
+S00 Table "`bigquery-public-data.austin_bikeshare.bikeshare_stations`" @39
+S00 Join "CROSS JOIN `bigquery-public-data.austin_bikeshare.bikeshare_stations` b" @100
+S00 Column "a.station_id" @178
+S00 Column "b.station_id" @193

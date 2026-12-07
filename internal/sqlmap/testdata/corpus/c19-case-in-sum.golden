@@ -1,0 +1,5 @@
+S00 Column "corpus" @7
+S00 Aggregate "SUM(CASE WHEN word_count > 5 THEN LENGTH(word) END)" @15
+S00 Aggregate "SUM(word_count)" @73
+S00 Table "`bigquery-public-data.samples.shakespeare`" @99
+S00 GroupBy "GROUP BY corpus" @142

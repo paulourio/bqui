@@ -1,0 +1,172 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT a.word, b.corpus_date FROM `bigquery-public-data.samples.shakespeare` a JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Input",
+    "recordsRead": "164656",
+    "recordsWritten": "164656",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:corpus, $11:corpus_date",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10, $11",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "2",
+    "inputStages": [
+     "0"
+    ],
+    "name": "S02: Build",
+    "recordsRead": "164656",
+    "recordsWritten": "8",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10, $11",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "BUILD_JOIN_TABLE",
+      "substeps": [
+       "$22 := { { $10 }, { $11 } }"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$22",
+       "TO __stage02_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "3",
+    "inputStages": [
+     "2"
+    ],
+    "name": "S03: Join",
+    "recordsRead": "164664",
+    "recordsWritten": "673400036",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$22",
+       "FROM __stage02_output"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$20 := $1, {$23, $21} := $22",
+       "INNER HASH JOIN EACH  WITH ALL  ON $2 = $23"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20, $21",
+       "TO __stage03_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "4",
+    "inputStages": [
+     "3"
+    ],
+    "name": "S04: Repartition",
+    "recordsRead": "10485760",
+    "recordsWritten": "10485760",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "FROM __stage03_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "5",
+    "inputStages": [
+     "3",
+     "4"
+    ],
+    "name": "S05: Repartition",
+    "recordsRead": "100760033",
+    "recordsWritten": "100760033",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "FROM __stage03_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "6",
+    "inputStages": [
+     "3",
+     "5"
+    ],
+    "name": "S06: Output",
+    "recordsRead": "673400036",
+    "recordsWritten": "673400036",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$20, $21",
+       "FROM __stage03_output"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20, $21",
+       "TO __stage06_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"b.corpus_date\" @15",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @84",
+  "S00 Column \"b.corpus\" @143",
+  "S03 Column \"a.word\" @7",
+  "S03 Table \"`bigquery-public-data.samples.shakespeare`\" @34",
+  "S03 Join \"JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus\" @79"
+ ],
+ "nested": [
+  "S03 Column \"a.corpus\" @132"
+ ]
+}

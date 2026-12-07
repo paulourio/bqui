@@ -1,0 +1,6 @@
+S00 Table "`bigquery-public-data.samples.shakespeare`" @5
+S00 Filter "word_count > 10" @57
+S00 Aggregate "SUM(word_count)" @86
+S00 GroupBy "GROUP BY corpus" @107
+S00 Sort "ORDER BY n DESC" @126 weak
+S00 Limit "LIMIT 3" @145 weak

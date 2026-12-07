@@ -31,6 +31,16 @@ type Layout struct {
 	// Export Results menu (app.ExportChoices), shared by every window;
 	// "" before any pick.
 	ExportFormat string `json:"exportFormat,omitempty"`
+	// Statement is the Exec Graph tab's statement pane, shared by every
+	// window; nil before the user resizes or folds it.
+	Statement *StatementPane `json:"statement,omitempty"`
+}
+
+// StatementPane is the statement pane's width beside the execution graph
+// and whether it is folded away.
+type StatementPane struct {
+	Width  float64 `json:"width,omitempty"`
+	Folded bool    `json:"folded,omitempty"`
 }
 
 // WindowLayout is one window's saved state.

@@ -63,7 +63,7 @@ func newScriptPanes(v *runPanes, host *listingHost) *ScriptPanes {
 	chartBox := appkit.NewView()
 	appkit.AddCenteredWrapping(chartBox, sp.chartNote, 16)
 
-	sp.own = [spCount]objc.ID{v.Results.View, v.JSON.View, v.Chart.View, v.Plan.View, v.Graph.View}
+	sp.own = [spCount]objc.ID{v.Results.View, v.JSON.View, v.Chart.View, v.Plan.View, v.GraphTab.View}
 	sp.over = [spCount]objc.ID{sp.Results.View, sp.JSON.Scroll, chartBox, sp.Plan.View, sp.Graph.View}
 
 	for i := range sp.tabs {

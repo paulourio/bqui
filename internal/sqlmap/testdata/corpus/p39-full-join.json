@@ -1,0 +1,80 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT COALESCE(a.corpus, b.corpus) AS c FROM (SELECT DISTINCT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date < 1600) a FULL JOIN (SELECT DISTINCT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date > 1600) b ON a.corpus = b.corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "329312",
+    "recordsWritten": "40",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:corpus, $2:corpus_date",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "(1 similar table omitted)",
+       "WHERE less($2, 1600)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$20 := coalesce($70, $71)"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$70 := $40, $71 := $60",
+       "FULL OUTER HASH JOIN ALL  WITH ALL  ON $40 = $60"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $30"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $30 := $1"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $60 := $50"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $50 := $10"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Function \"COALESCE(a.corpus, b.corpus)\" @7",
+  "S00 Column \"corpus\" @63",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @75",
+  "S00 Filter \"corpus_date < 1600\" @124",
+  "S00 Join \"FULL JOIN (SELECT DISTINCT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date > 1600) b ON a.corpus = b.corpus\" @146"
+ ],
+ "nested": [
+  "S00 Column \"corpus\" @173",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @185"
+ ]
+}

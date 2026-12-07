@@ -1,0 +1,64 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT status, COUNT(*) AS n, MAX(LENGTH(name)) AS l FROM `bigquery-public-data.austin_bikeshare.bikeshare_stations` WHERE council_district IS NOT NULL GROUP BY status",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "101",
+    "recordsWritten": "2",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:name, $2:status, $3:council_district",
+       "FROM bigquery-public-data.austin_bikeshare.bikeshare_stations",
+       "WHERE not(is_null($3))"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $50 := $40",
+       "$10 := SUM_OF_COUNTS($20)",
+       "$11 := MAX($21)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $2",
+       "$20 := COUNT_STAR()",
+       "$21 := MAX($30)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$30 := length($1)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$50, $10, $11",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"status\" @7",
+  "S00 Aggregate \"COUNT(*)\" @15",
+  "S00 Aggregate \"MAX(LENGTH(name))\" @30",
+  "S00 Table \"`bigquery-public-data.austin_bikeshare.bikeshare_stations`\" @58",
+  "S00 Filter \"council_district IS NOT NULL\" @123",
+  "S00 GroupBy \"GROUP BY status\" @152"
+ ],
+ "nested": [
+  "S00 Column \"council_district\" @123"
+ ]
+}

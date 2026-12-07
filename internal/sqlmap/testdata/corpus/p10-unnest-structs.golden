@@ -1,0 +1,4 @@
+S00 Column "visitId" @7
+S00 Column "hitNumber" @16
+S00 Table "`bigquery-public-data.google_analytics_sample.ga_sessions_20170801`" @31
+S00 Column "hits" @107

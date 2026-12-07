@@ -1,0 +1,67 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT x.corpus, MAX(x.n) AS m FROM (SELECT corpus, word, SUM(word_count) AS n FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus, word) x GROUP BY x.corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $80 := $70",
+       "$10 := MAX($20)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $70 := $60",
+       "$20 := MAX($30)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $60 := $50, $61 := $51",
+       "$30 := SUM($40)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $50 := $3, $51 := $1",
+       "$40 := SUM($2)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$80, $10",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Aggregate \"MAX(x.n)\" @17",
+  "S00 Column \"corpus\" @44",
+  "S00 Column \"word\" @52",
+  "S00 Aggregate \"SUM(word_count)\" @58",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @84",
+  "S00 GroupBy \"GROUP BY corpus, word\" @127",
+  "S00 GroupBy \"GROUP BY x.corpus\" @152"
+ ]
+}

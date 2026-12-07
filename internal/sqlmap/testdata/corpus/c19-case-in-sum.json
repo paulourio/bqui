@@ -1,0 +1,59 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT corpus, SUM(CASE WHEN word_count > 5 THEN LENGTH(word) END) AS n, SUM(word_count) AS w FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $50 := $40",
+       "$10 := SUM($20)",
+       "$11 := SUM($21)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $3",
+       "$20 := SUM($30)",
+       "$21 := SUM($2)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$30 := case_no_value(greater($2, 5), length($1), NULL)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$50, $10, $11",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Aggregate \"SUM(CASE WHEN word_count > 5 THEN LENGTH(word) END)\" @15",
+  "S00 Aggregate \"SUM(word_count)\" @73",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @99",
+  "S00 GroupBy \"GROUP BY corpus\" @142"
+ ]
+}

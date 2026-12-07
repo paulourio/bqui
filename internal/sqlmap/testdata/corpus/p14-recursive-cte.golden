@@ -1,0 +1,9 @@
+S00 -
+S01 Filter "n < 5" @71 weak
+S02 Filter "n < 5" @71 weak
+S03 Filter "n < 5" @71 weak
+S04 Filter "n < 5" @71 weak
+S05 Filter "n < 5" @71 weak
+S06 -
+S07 Aggregate "SUM(n)" @85 weak
+S08 Aggregate "SUM(n)" @85 weak

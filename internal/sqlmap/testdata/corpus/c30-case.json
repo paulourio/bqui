@@ -1,0 +1,60 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT Word, CORPUS FROM `bigquery-public-data.samples.shakespeare`",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Input",
+    "recordsRead": "164656",
+    "recordsWritten": "164656",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $2",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "inputStages": [
+     "0"
+    ],
+    "name": "S01: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "164656",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1, $2",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $2",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"Word\" @7",
+  "S00 Column \"CORPUS\" @13",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @25"
+ ]
+}

@@ -1,0 +1,10 @@
+S00 Column "b.corpus_date" @15
+S00 Table "`bigquery-public-data.samples.shakespeare`" @84
+S00 Column "b.corpus" @143
+S02 -
+S03 Column "a.word" @7
+S03 Table "`bigquery-public-data.samples.shakespeare`" @34
+S03 Join "JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus" @79
+S04 -
+S05 -
+S06 -

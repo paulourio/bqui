@@ -1,0 +1,57 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT corpus, COUNT(*) AS n FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus HAVING COUNT(*) > 100",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "greater($10, 100)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $30",
+       "$10 := SUM_OF_COUNTS($20)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $30 := $1",
+       "$20 := COUNT_STAR()"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$40, $10",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Aggregate \"COUNT(*)\" @15",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @34",
+  "S00 GroupBy \"GROUP BY corpus\" @77",
+  "S00 Filter \"COUNT(*) > 100\" @100"
+ ]
+}

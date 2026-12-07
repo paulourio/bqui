@@ -1,0 +1,6 @@
+S00 Column "word" @23
+S00 Aggregate "SUM(word_count)" @29
+S00 Table "`bigquery-public-data.samples.shakespeare`" @55
+S00 GroupBy "GROUP BY word" @98
+S00 Sort "ORDER BY n DESC" @112 weak
+S00 Limit "LIMIT 5" @128 weak

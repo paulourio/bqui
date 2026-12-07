@@ -1,0 +1,120 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT corpus, COUNTIF(word_count > 10) AS c, COUNT(DISTINCT word) AS d, MIN(word) AS f FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $170 := $160",
+       "$10 := ANY_VALUE($20)",
+       "$11 := ANY_VALUE($21)",
+       "$12 := ANY_VALUE($22)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $160 := $150",
+       "$20 := ANY_VALUE($32)",
+       "$21 := ANY_VALUE($31)",
+       "$22 := ANY_VALUE($30)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$30 := if(equal($151, 0), $42, NULL)",
+       "$31 := if(equal($151, 0), $41, NULL)",
+       "$32 := if(equal($151, 1), $40, NULL)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $150 := $140, $151 := $141",
+       "$40 := SUM_OF_COUNTS($50)",
+       "$41 := ANY_VALUE($51)",
+       "$42 := ANY_VALUE($52)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $140 := $130, $141 := $131",
+       "$50 := COUNT($62)",
+       "$51 := ANY_VALUE($61)",
+       "$52 := ANY_VALUE($60)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$60 := if(equal($131, 0), $71, NULL)",
+       "$61 := if(equal($131, 0), $70, NULL)",
+       "$62 := if(equal($131, 1), $132, NULL)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $130 := $120, $131 := $121, $132 := $122",
+       "$70 := SUM_OF_COUNTS($80)",
+       "$71 := MIN($81)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $120 := $3, $121 := $110, $122 := $90",
+       "$80 := COUNTIF($92)",
+       "$81 := MIN($91)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$90 := if(equal($110, 1), $1, NULL)",
+       "$91 := if(equal($110, 0), $1, NULL)",
+       "$92 := if(equal($110, 0), greater($2, 10), NULL)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := ARRAY<...>"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$170, $10, $11, $12",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Aggregate \"COUNTIF(word_count > 10)\" @15",
+  "S00 Aggregate \"COUNT(DISTINCT word)\" @46",
+  "S00 Aggregate \"MIN(word)\" @73",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @93",
+  "S00 GroupBy \"GROUP BY corpus\" @136"
+ ]
+}

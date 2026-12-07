@@ -14,7 +14,6 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -240,7 +239,7 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 	// the palette is the app's. Copy as Image works here as in an editor
 	// window; its messages show in the header.
 	w.panes = newRunPanes(runPanesOptions{
-		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs,
+		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs, State: w.app.State,
 		Chart: chartHost{post: w.main, app: w.app, notify: w.notify},
 		Listing: &listingHost{
 			pick:        func(i int) { w.pick.userPick(i) },
@@ -570,10 +569,8 @@ func (w *ResultsWindow) hydrateTab(i int, snap app.RunSnapshot) {
 		default:
 			w.panes.Chart.Update(r)
 		}
-	case TabPlan:
-		w.panes.Plan.SetPlan(plan.FromJob(snap.JobDetails))
-	case TabGraph:
-		w.panes.Graph.SetPlan(plan.FromJob(snap.JobDetails))
+	case TabPlan, TabGraph:
+		w.panes.showJob(snap.JobDetails)
 	case TabJob:
 		w.loadJob(snap)
 	}

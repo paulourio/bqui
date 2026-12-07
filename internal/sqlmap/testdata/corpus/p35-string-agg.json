@@ -1,0 +1,82 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT corpus, STRING_AGG(word, ',' ORDER BY word_count DESC LIMIT 3) AS w FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Input",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $30 := $3",
+       "$20 := SHARD_ARRAY_AGG($1, ',' ORDER BY $2 DESC LIMIT 3)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$30, $20",
+       "TO __stage00_output",
+       "BY HASH($30)"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "inputStages": [
+     "0"
+    ],
+    "name": "S01: Output",
+    "recordsRead": "42",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$30, $20",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $30",
+       "$10 := MULTI_KEY_STRING_ARRAY_AGG($20, ',' ORDER BY  DESC LIMIT 3)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$40, $10",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Aggregate \"STRING_AGG(word, ',' ORDER BY word_count DESC LIMIT 3)\" @15",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @80",
+  "S00 GroupBy \"GROUP BY corpus\" @123",
+  "S01 Aggregate \"STRING_AGG(word, ',' ORDER BY word_count DESC LIMIT 3)\" @15",
+  "S01 GroupBy \"GROUP BY corpus\" @123"
+ ],
+ "nested": [
+  "S00 Column \"word\" @26",
+  "S00 Column \"word_count\" @45"
+ ]
+}

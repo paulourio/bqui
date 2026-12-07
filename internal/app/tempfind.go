@@ -180,16 +180,7 @@ func childTarget(c *bigquery.JobListJobs) string {
 		return ""
 	}
 
-	text := ""
-	if s := c.Statistics.ScriptStatistics; s != nil && len(s.StackFrames) > 0 && s.StackFrames[0] != nil {
-		text = s.StackFrames[0].Text // the leaf frame: this statement
-	}
-
-	if text == "" && c.Configuration != nil && c.Configuration.Query != nil {
-		text = c.Configuration.Query.Query
-	}
-
-	name, _ := temptables.Target(text)
+	name, _ := temptables.Target(statementText(c.Statistics, c.Configuration))
 
 	return name
 }

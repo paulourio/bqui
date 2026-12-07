@@ -1,0 +1,35 @@
+{
+ "source": "synthetic",
+ "sql": "INSERT INTO ds.word_counts (word, n) SELECT word, word_count FROM `bigquery-public-data.samples.shakespeare`",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $2",
+       "TO project-x.ds.word_counts"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Target \"ds.word_counts\" @12",
+  "S00 Column \"word\" @44",
+  "S00 Column \"word_count\" @50",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @66"
+ ]
+}

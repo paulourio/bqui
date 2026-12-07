@@ -1,0 +1,3 @@
+S00 Column "s.word" @7
+S00 Table "`bigquery-public-data.samples.shakespeare`" @19
+S00 Filter "s.word_count > 10" @73

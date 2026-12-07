@@ -1,0 +1,41 @@
+S00 Column "word" @18
+S00 Column "corpus" @24
+S00 Column "word_count" @32
+S00 Column "corpus" @76
+S00 Column "word_count" @92
+S00 Table "`bigquery-public-data.samples.shakespeare`" @120
+S01 Column "word" @179
+S01 Aggregate "COUNT(DISTINCT corpus)" @185
+S01 Table "`bigquery-public-data.samples.shakespeare`" @218
+S01 GroupBy "GROUP BY word" @261
+S02 Window "ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC)" @44 weak
+S02 Aggregate "ARRAY_AGG(word ORDER BY rk LIMIT 5)" @300 weak
+S02 Filter "rk <= 5" @358 weak
+S02 GroupBy "GROUP BY corpus" @366 weak
+S03 Aggregate "COUNT(DISTINCT corpus)" @185
+S03 GroupBy "GROUP BY word" @261
+S04 Aggregate "COUNT(DISTINCT corpus)" @185
+S04 GroupBy "GROUP BY word" @261
+S04 Filter "n > 30" @421 weak
+S06 Aggregate "ARRAY_AGG(word ORDER BY rk LIMIT 5)" @300 weak
+S06 GroupBy "GROUP BY corpus" @366 weak
+S07 -
+S08 -
+S09 Column "word" @18
+S09 Column "corpus" @24
+S09 Column "word_count" @32
+S09 Column "corpus" @76
+S09 Column "word_count" @92
+S09 Table "`bigquery-public-data.samples.shakespeare`" @120
+S09 Aggregate "COUNT(DISTINCT c.word)" @475
+S09 Aggregate "APPROX_QUANTILES(w.word_count, 4)" @509
+S09 Join "JOIN w ON w.corpus = t.corpus" @559
+S09 Join "JOIN common c ON c.word = w.word" @589
+S09 GroupBy "GROUP BY t.corpus" @622 weak
+S0A Aggregate "COUNT(DISTINCT c.word)" @475
+S0A Aggregate "APPROX_QUANTILES(w.word_count, 4)" @509
+S0A GroupBy "GROUP BY t.corpus" @622 weak
+S0B Aggregate "COUNT(DISTINCT c.word)" @475
+S0B GroupBy "GROUP BY t.corpus" @622 weak
+S0C -
+S0D Sort "ORDER BY shared DESC" @640 weak

@@ -1,0 +1,328 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT SUM(n) FROM r",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Input",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$70 := 1"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$70",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "inputStages": [
+     "0"
+    ],
+    "name": "S01: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$70",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := add($110, 1)"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "less($110, 5)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$100",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "2",
+    "inputStages": [
+     "0",
+     "1"
+    ],
+    "name": "S02: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$70",
+       "FROM __stage01_output"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := add($110, 1)"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "less($110, 5)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$100",
+       "TO __stage02_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "3",
+    "inputStages": [
+     "0",
+     "2"
+    ],
+    "name": "S03: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$70",
+       "FROM __stage02_output"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := add($110, 1)"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "less($110, 5)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$100",
+       "TO __stage03_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "4",
+    "inputStages": [
+     "3",
+     "0"
+    ],
+    "name": "S04: Compute+",
+    "recordsRead": "1",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$70",
+       "FROM __stage03_output"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := add($110, 1)"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "less($110, 5)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$100",
+       "TO __stage04_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "5",
+    "inputStages": [
+     "4",
+     "0"
+    ],
+    "name": "S05: Compute+",
+    "recordsRead": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$70",
+       "FROM __stage04_output"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := add($110, 1)"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "less($110, 5)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$100",
+       "TO __stage05_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "6",
+    "inputStages": [
+     "4",
+     "3",
+     "1",
+     "2",
+     "5",
+     "0"
+    ],
+    "name": "S06: Compute",
+    "recordsRead": "5",
+    "recordsWritten": "5",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$70",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$100",
+       "FROM __stage01_output",
+       "FROM __stage02_output",
+       "FROM __stage03_output",
+       "FROM __stage04_output",
+       "FROM __stage05_output"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$60",
+       "TO __stage06_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "7",
+    "inputStages": [
+     "6"
+    ],
+    "name": "S07: Aggregate",
+    "recordsRead": "5",
+    "recordsWritten": "100",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$60",
+       "FROM __stage06_output"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "$20 := SUM($40)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20",
+       "TO __stage07_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "8",
+    "inputStages": [
+     "7"
+    ],
+    "name": "S08: Output",
+    "recordsRead": "100",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$20",
+       "FROM __stage07_output"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "$10 := SUM($20)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10",
+       "TO __stage08_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S01 Filter \"n < 5\" @71",
+  "S02 Filter \"n < 5\" @71",
+  "S03 Filter \"n < 5\" @71",
+  "S04 Filter \"n < 5\" @71",
+  "S05 Filter \"n < 5\" @71",
+  "S07 Aggregate \"SUM(n)\" @85",
+  "S08 Aggregate \"SUM(n)\" @85"
+ ]
+}

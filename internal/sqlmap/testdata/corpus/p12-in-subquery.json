@@ -1,0 +1,55 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus IN (SELECT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date > 1600) AND word_count > 50",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "329312",
+    "recordsWritten": "1248",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $3:corpus, $2:word_count",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE greater($2, 50)"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:corpus, $11:corpus_date",
+       "FROM bigquery-public-data.samples.shakespeare__1_",
+       "WHERE greater($11, 1600)"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$20 := $1",
+       "SEMI HASH JOIN ALL  WITH ALL  ON $3 = $10"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"word\" @7",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @17",
+  "S00 Column \"corpus\" @66",
+  "S00 Column \"corpus\" @84",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @96",
+  "S00 Filter \"corpus_date > 1600\" @145",
+  "S00 Filter \"word_count > 50\" @169"
+ ]
+}

@@ -3,6 +3,8 @@
 package ui
 
 import (
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
@@ -25,6 +27,10 @@ type runPanes struct {
 	// and Graph while the script itself is picked in the job tree; its
 	// containers stand in the window for those tabs' views.
 	Script *ScriptPanes
+	// Statement shows the statement left of the graph; GraphTab holds
+	// both and is the Exec Graph tab's view.
+	Statement *StatementPane
+	GraphTab  *graphTab
 }
 
 // runPanesOptions connect the panes to their window.
@@ -37,6 +43,7 @@ type runPanesOptions struct {
 	Jobs    app.JobsBackend         // Job info
 	OnStage func(*plan.Plan, int64) // a selected plan stage (nil: none)
 	Listing *listingHost            // what the statement listing's rows do
+	State   *app.State              // keeps the statement pane's width (nil: none)
 }
 
 func newRunPanes(o runPanesOptions) runPanes {
@@ -53,13 +60,27 @@ func newRunPanes(o runPanesOptions) runPanes {
 	chart.rename = res.RenameColumn
 	res.onStyles = chart.stylesChanged
 
+	// A stage selected in the graph boxes its SQL, then shows its details
+	// as before.
+	stmt := newStatementPane(o.Post)
+	onStage := func(p *plan.Plan, id int64) {
+		stmt.ShowStage(id)
+
+		if o.OnStage != nil {
+			o.OnStage(p, id)
+		}
+	}
+	graph := newGraphPane(o.Post, o.Notify, onStage)
+
 	v := runPanes{
-		Results: res,
-		JSON:    json,
-		Chart:   chart,
-		Plan:    newPlanPane(o.Post, o.OnStage),
-		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),
-		Job:     newJobPane(o.Jobs, o.Post),
+		Results:   res,
+		JSON:      json,
+		Chart:     chart,
+		Plan:      newPlanPane(o.Post, o.OnStage),
+		Graph:     graph,
+		Job:       newJobPane(o.Jobs, o.Post),
+		Statement: stmt,
+		GraphTab:  newGraphTab(stmt, graph.View, o.State, o.Post),
 	}
 
 	listing := o.Listing
@@ -86,11 +107,23 @@ func (v *runPanes) follow(r *app.Run) (shown bool, snap app.RunSnapshot) {
 	snap = r.Snapshot()
 	v.JSON.Update(snap)
 
-	pl := plan.FromJob(snap.JobDetails)
-	v.Plan.SetPlan(pl)
-	v.Graph.SetPlan(pl)
+	v.showJob(snap.JobDetails)
 
 	return true, snap
+}
+
+// showJob shows a job's plan in Exec Details and Exec Graph and its
+// statement beside the graph (nil clears them). Every path that sets a
+// run's plan goes through here, so the statement pane never shows
+// another query's SQL beside the graph: a run update, a query switch, a
+// Results window's tab and a script's statement pick (feat/ji-scripts
+// calls Graph.SetPlan directly there; the integration must call this
+// instead).
+func (v *runPanes) showJob(job *bigquery.Job) {
+	pl := plan.FromJob(job)
+	v.Plan.SetPlan(pl)
+	v.Graph.SetPlan(pl)
+	v.Statement.SetJob(job, pl)
 }
 
 // sqlColors are the theme's SQL token colors, through color (which
@@ -116,6 +149,7 @@ func (v *runPanes) applyPalette(p theme.Palette, color func(string) objc.ID, sql
 	v.Graph.Func = color(p.Tokens["function"].Color)
 	v.Graph.inks.reset()
 	v.Job.src.sqlColors = sql
+	v.Statement.SetColors(sql)
 	v.Plan.sqlColors = sql
 
 	v.Results.Table.Reload()
@@ -141,8 +175,7 @@ func (v *runPanes) closePanes() {
 	v.Results.Reset()
 	v.Results.releaseShades()
 	v.JSON.Update(app.RunSnapshot{})
-	v.Plan.SetPlan(nil)
-	v.Graph.SetPlan(nil)
+	v.showJob(nil)
 	v.Chart.Close()
 	v.Job.Close()
 	v.Script.hide()

@@ -1,0 +1,55 @@
+{
+ "source": "synthetic",
+ "note": "two FROM paths fit the READ's name and USING hides the key's owner: no box",
+ "sql": "SELECT x.word, y.word FROM samples.shakespeare x JOIN shakespeare y USING (corpus)",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $2",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "name": "S01: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:word, $11:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10, $11",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 -",
+  "S01 -"
+ ]
+}

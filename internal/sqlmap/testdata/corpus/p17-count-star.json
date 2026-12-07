@@ -1,0 +1,46 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT COUNT(*) FROM `bigquery-public-data.samples.shakespeare`",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "$1 := SUM_OF_COUNTS($10)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "$10 := COUNT_STAR()"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Aggregate \"COUNT(*)\" @7",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @21"
+ ]
+}

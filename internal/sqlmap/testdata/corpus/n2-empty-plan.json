@@ -1,0 +1,29 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT 1",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsWritten": "1",
+    "steps": [
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$1 := 1"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": []
+}

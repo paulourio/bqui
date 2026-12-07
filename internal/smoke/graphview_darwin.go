@@ -43,6 +43,7 @@ type graphViewResult struct {
 	// lineage-background-menu check the Lineage tab.
 	Off                      float64
 	Fits                     bool
+	Zoom                     float64 // the zoom the centring was checked at
 	BackgroundHit, HitCanvas bool
 	BackgroundMenu           []string
 	// S0D below the fold at graphViewDeep.
@@ -254,12 +255,20 @@ func graphPills(s *ui.Shell, r *graphViewResult) {
 	onMain(func() { r.PillClear = s.Graph.CallNote() == "" && s.Inspector.MarkedCall() == "" })
 }
 
-// graphCanvas checks the centring at graphViewZoom, the background past
-// the graph, and S0D below the fold at graphViewDeep.
+// graphCanvas checks the centring at graphViewZoom, or smaller when the
+// graph is wider than its view at that zoom (beside the statement pane),
+// the background past the graph, and S0D below the fold at graphViewDeep.
 func graphCanvas(g *ui.GraphPane, r *graphViewResult) {
-	objc.Msg(g.Scroll, "setMagnification:", graphViewZoom)
-
 	l := g.Layout()
+	frame := objc.Send[appkit.Rect](g.Scroll, "frame").Size.Width
+
+	r.Zoom = graphViewZoom
+	if l.Width > 0 && frame > 0 {
+		r.Zoom = min(graphViewZoom, 0.9*frame/l.Width)
+	}
+
+	objc.Msg(g.Scroll, "setMagnification:", r.Zoom)
+
 	clip := objc.Msg(g.Scroll, "contentView")
 	view := objc.Send[appkit.Rect](clip, "bounds")
 	mid := objc.Send[appkit.Point](clip, "convertPoint:fromView:", appkit.Point{X: l.Width / 2, Y: l.Height / 2}, g.Canvas)
@@ -318,7 +327,7 @@ func graphViewChecks(rep *Report, r graphViewResult) {
 		r.S03Pills == "COUNT" && strings.HasPrefix(r.PillNote, "Stages calling COUNT: S03") && slices.Contains(r.Calling, 3) &&
 			r.PillMarked && r.PillClear,
 		"S03 pills %q; note %q; outlined %v; inspector marks %v; cleared %v", r.S03Pills, r.PillNote, r.Calling, r.PillMarked, r.PillClear)
-	rep.check("graph-centred", r.Fits && math.Abs(r.Off) <= 1, "at %.1f×, %.1f pt off the centre (fits %v)", graphViewZoom, r.Off, r.Fits)
+	rep.check("graph-centred", r.Fits && math.Abs(r.Off) <= 1, "at %.2f×, %.1f pt off the centre (fits %v)", r.Zoom, r.Off, r.Fits)
 	rep.check("graph-background-menu", r.BackgroundHit && r.HitCanvas && slices.Contains(r.BackgroundMenu, "Copy Image"),
 		"background point found %v; a click there reaches the canvas %v; its menu %q", r.BackgroundHit, r.HitCanvas, r.BackgroundMenu)
 	rep.check("graph-below-fold", r.LastHidden && r.LastPainted, "at %.1f×, S0D out of view %v and painted offscreen %v %s",

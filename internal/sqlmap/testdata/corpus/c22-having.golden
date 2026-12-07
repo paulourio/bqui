@@ -1,0 +1,5 @@
+S00 Column "corpus" @7
+S00 Aggregate "COUNT(*)" @15
+S00 Table "`bigquery-public-data.samples.shakespeare`" @34
+S00 GroupBy "GROUP BY corpus" @77
+S00 Filter "COUNT(*) > 100" @100 weak

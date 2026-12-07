@@ -1,0 +1,56 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT a.station_id, b.station_id FROM `bigquery-public-data.austin_bikeshare.bikeshare_stations` a CROSS JOIN `bigquery-public-data.austin_bikeshare.bikeshare_stations` b WHERE a.station_id < b.station_id",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "202",
+    "recordsWritten": "5050",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:station_id",
+       "FROM bigquery-public-data.austin_bikeshare.bikeshare_stations",
+       "(1 similar table omitted)"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "less($20, $21)"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$20 := $1, $21 := $10",
+       "CROSS ALL  WITH ALL "
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20, $21",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"a.station_id\" @7",
+  "S00 Column \"b.station_id\" @21",
+  "S00 Table \"`bigquery-public-data.austin_bikeshare.bikeshare_stations`\" @39",
+  "S00 Join \"CROSS JOIN `bigquery-public-data.austin_bikeshare.bikeshare_stations` b\" @100",
+  "S00 Filter \"a.station_id < b.station_id\" @178"
+ ],
+ "nested": [
+  "S00 Table \"`bigquery-public-data.austin_bikeshare.bikeshare_stations`\" @111",
+  "S00 Column \"a.station_id\" @178",
+  "S00 Column \"b.station_id\" @193"
+ ]
+}

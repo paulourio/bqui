@@ -1,0 +1,57 @@
+{
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT corpus, word FROM `bigquery-public-data.samples.shakespeare` QUALIFY ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC) = 1",
+ "plan": {
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "recordsRead": "164656",
+    "recordsWritten": "42",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "equal($10, 1)"
+      ]
+     },
+     {
+      "kind": "ANALYTIC_FUNCTION",
+      "substeps": [
+       "$10 := ROW_NUMBER() OVER (PARTITION BY $22 ORDER BY $21 DESC)"
+      ]
+     },
+     {
+      "kind": "SORT",
+      "substeps": [
+       "$3 ASC, $2 DESC"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$30, $31",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Column \"word\" @15",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @25",
+  "S00 Filter \"ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC) = 1\" @76"
+ ],
+ "nested": [
+  "S00 Window \"ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC)\" @76"
+ ]
+}
