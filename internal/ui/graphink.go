@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"math"
-
 	"github.com/paulourio/bqui/internal/colorscale"
 )
 
@@ -21,11 +19,19 @@ const (
 type graphPalette struct {
 	Base, Hot, Label, Secondary colorscale.RGB
 	HotA, LabelA, SecondaryA    float64
+	// Func is the editor theme's function colour (function call pills).
+	Func  colorscale.RGB
+	FuncA float64
 }
 
 // nodeInks are the opaque colours of one node: its fill and the texts
-// drawn on it.
-type nodeInks struct{ Fill, Title, Detail, Flag colorscale.RGB }
+// drawn on it, and its function pills' fill and text.
+type nodeInks struct{ Fill, Title, Detail, Flag, PillFill, Pill colorscale.RGB }
+
+// graphPillTint is how far a pill's fill moves from the node fill toward
+// the title colour: a darker pill on a light node, a lighter one on a
+// dark or hot node.
+const graphPillTint = 0.14
 
 // node is the inks of a stage with the given share (slot time over the
 // busiest stage's, clamped to [0, 1]; NaN reads as 0). The flag wants
@@ -36,12 +42,21 @@ type nodeInks struct{ Fill, Title, Detail, Flag colorscale.RGB }
 func (p graphPalette) node(share float64) nodeInks {
 	fill := p.fill(share)
 	idle := colorscale.Contrast(p.Secondary, p.SecondaryA, p.Base)
+	title := colorscale.Readable(p.Label, p.LabelA, fill, graphTextContrast)
+	pill := colorscale.Mix(fill, title, graphPillTint)
+
+	fn, fnA := p.Func, p.FuncA
+	if fnA <= 0 {
+		fn, fnA = p.Label, p.LabelA
+	}
 
 	return nodeInks{
-		Fill:   fill,
-		Title:  colorscale.Readable(p.Label, p.LabelA, fill, graphTextContrast),
-		Detail: colorscale.Readable(p.Secondary, p.SecondaryA, fill, min(graphTextContrast, idle)),
-		Flag:   colorscale.Readable(p.Hot, 1, fill, graphTextContrast),
+		Fill:     fill,
+		Title:    title,
+		Detail:   colorscale.Readable(p.Secondary, p.SecondaryA, fill, min(graphTextContrast, idle)),
+		Flag:     colorscale.Readable(p.Hot, 1, fill, graphTextContrast),
+		PillFill: pill,
+		Pill:     colorscale.Readable(fn, fnA, pill, graphTextContrast),
 	}
 }
 
@@ -105,13 +120,4 @@ func fallbackGraphPalette(dark bool) graphPalette {
 		Base: colorscale.RGB{R: 1, G: 1, B: 1}, Hot: defaultGraphHot,
 		HotA: 1, LabelA: 0.85, SecondaryA: 0.5,
 	}
-}
-
-// slotShare is a stage's share of the busiest stage's slot time.
-func slotShare(slotMs int64, maxSlot float64) float64 {
-	if maxSlot <= 0 || math.IsNaN(maxSlot) {
-		return 0
-	}
-
-	return float64(slotMs) / maxSlot
 }

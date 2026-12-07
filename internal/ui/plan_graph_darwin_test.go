@@ -228,7 +228,7 @@ func TestGraphNewPlanFreshInks(t *testing.T) {
 		g.SetPlan(idle)
 		appkit.DrawAs(g.Canvas, func() {
 			after, _, _, _ = g.NodeInks(0)
-			want = g.palette().node(slotShare(5, 9000)).Fill
+			want = g.palette().node(plan.ShareOf(5, 9000)).Fill
 		})
 
 		if after != want || after == before {

@@ -130,8 +130,9 @@ func (g *GraphPane) docSize() (w, h float64, ok bool) {
 	return g.layout.Width, g.layout.Height, g.plan != nil
 }
 
-// drawOverview implements minimapSource: edges, then stages filled with
-// their heat colour.
+// drawOverview implements minimapSource: edges, then nodes filled with
+// their heat colour (share, as the graph draws them); data sources with
+// the idle fill and a separator outline.
 func (g *GraphPane) drawOverview(geo plan.Minimap) {
 	edge := appkit.SystemColor("tertiaryLabelColor")
 	for _, e := range g.layout.Edges {
@@ -139,16 +140,15 @@ func (g *GraphPane) drawOverview(geo plan.Minimap) {
 	}
 
 	pal := g.palette()
-	maxSlot := float64(max(g.plan.MaxSlotMs(), 1))
+	sep := appkit.SystemColor("separatorColor")
 
-	for _, st := range g.plan.Stages {
-		n, ok := g.layout.Nodes[st.ID]
-		if !ok { // left out of the layout at its node cap
-			continue
+	for _, n := range g.layout.Nodes {
+		r := mapRect(geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: n.W, H: n.H}))
+		appkit.FillRoundedRect(r, 1.5, ink(pal.fill(g.share(n.ID))))
+
+		if n.Table >= 0 {
+			appkit.StrokeRoundedRect(r, 1.5, 0.5, sep)
 		}
-
-		r := geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: g.layout.NodeW, H: g.layout.NodeH})
-		appkit.FillRoundedRect(mapRect(r), 1.5, ink(pal.fill(slotShare(st.SlotMs, maxSlot))))
 	}
 }
 

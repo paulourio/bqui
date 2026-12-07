@@ -1166,6 +1166,9 @@ type detailsSource struct {
 	// is the variable whose chips are marked (plan.NoVar: none).
 	stepVars bool
 	selVar   int
+	// call is the call picked in the Exec Graph, whose uses the steps
+	// mark ("": none).
+	call string
 }
 
 func (s *detailsSource) set(sections []app.Section) {

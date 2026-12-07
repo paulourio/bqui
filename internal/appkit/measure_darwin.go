@@ -12,6 +12,24 @@ func TextWidth(text string, font TextFont) float64 {
 	return textWidthAt("", gridFontSize, text, font)
 }
 
+// FontTextWidth returns the rendered single-line width of text in font
+// (an NSFont), as DrawText draws it.
+func FontTextWidth(text string, font objc.ID) float64 {
+	if text == "" || font == objc.Nil {
+		return 0
+	}
+
+	var w float64
+
+	objc.WithPool(func() {
+		fontKey, _ := attributeKeys()
+		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
+		w = objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs).Width
+	})
+
+	return w
+}
+
 // textWidthAt is TextWidth with cell fonts of family at size, and the
 // header font at the title size of cells that size (titleSizeFor).
 func textWidthAt(family string, size float64, text string, font TextFont) float64 {

@@ -35,12 +35,12 @@ func TestStepSpans(t *testing.T) {
 		return sb.String()
 	}
 
-	raw := stepSpans(b, false, 2)
+	raw := stepSpans(b, false, 2, "")
 	if got := join(raw); got != "$1:word, $2\nFROM t\n3 more substeps not shown" {
 		t.Errorf("raw text %q", got)
 	}
 
-	names := stepSpans(b, true, plan.NoVar)
+	names := stepSpans(b, true, plan.NoVar, "")
 	if got := join(names); got != "word, $2\nFROM t\n3 more substeps not shown" {
 		t.Errorf("names text %q", got)
 	}

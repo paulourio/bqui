@@ -328,6 +328,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 			source: s.chartSource, notify: s.notify,
 		},
 	})
+	s.Graph.onCall = s.Inspector.markCall
 	s.Results.SetPricing(a.usage.Pricing())
 
 	// The status bar says what Results and JSON say about the shown run.

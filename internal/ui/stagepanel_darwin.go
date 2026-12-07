@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"slices"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
@@ -57,23 +59,48 @@ var chips chipInks
 func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) []appkit.Span {
 	out := make([]appkit.Span, len(spans))
 
+	var mark objc.ID // a picked call's uses
+	if slices.ContainsFunc(spans, func(s stepSpan) bool { return s.Call }) {
+		mark = appkit.WithAlpha(appkit.SystemColor("controlAccentColor"), callMarkAlpha)
+	}
+
 	for i, s := range spans {
 		if s.Var == plan.NoVar {
 			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind]}
-
-			continue
+		} else {
+			fg, bg := chips.ink(dark, s.Color, s.Selected)
+			out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
 		}
 
-		fg, bg := chips.ink(dark, s.Color, s.Selected)
-		out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
+		if s.Call {
+			out[i].Background = mark
+		}
 	}
 
 	return out
 }
 
+// callMarkAlpha is the accent's opacity behind a picked call's uses.
+const callMarkAlpha = 0.35
+
+// markCall marks the uses of call ("": none) in the stage panel's steps
+// (the Exec Graph's picked call).
+func (p *InspectorPane) markCall(call string) {
+	if p.detailsSrc.call == call {
+		return
+	}
+
+	p.detailsSrc.call = call
+	p.redrawSteps()
+}
+
+// MarkedCall is the call whose uses the steps mark, "" for none (smoke
+// checks).
+func (p *InspectorPane) MarkedCall() string { return p.detailsSrc.call }
+
 // stepCell is a step row's value cell in the inspector: a body cell.
 func (s *detailsSource) stepCell(r app.Detail) appkit.CellText {
-	spans := stepSpans(r.Step, !s.stepVars, s.selVar)
+	spans := stepSpans(r.Step, !s.stepVars, s.selVar, s.call)
 
 	return appkit.CellText{Body: true, Mono: true, Wrap: true, Spans: stepAppkitSpans(spans, s.sqlColors, s.dark())}
 }
@@ -168,7 +195,7 @@ func (p *InspectorPane) ClickVar(item uint64, v int) bool {
 
 	at := uint64(0)
 
-	for _, sp := range stepSpans(r.Step, !p.detailsSrc.stepVars, p.detailsSrc.selVar) {
+	for _, sp := range stepSpans(r.Step, !p.detailsSrc.stepVars, p.detailsSrc.selVar, p.detailsSrc.call) {
 		if sp.Var == v {
 			return p.details.ClickBodyLink(item, "value", at)
 		}

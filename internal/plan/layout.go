@@ -7,7 +7,7 @@ import (
 // Node geometry (points) at scale 1, the default interface size.
 const (
 	NodeWidth  = 190.0
-	NodeHeight = 58.0
+	NodeHeight = 76.0 // title, detail, flag and call pill rows
 	// TableHeight is a data source node's height (NodeWidth wide).
 	TableHeight = 40.0
 	HGap        = 36.0

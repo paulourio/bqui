@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/colorscale"
@@ -19,13 +20,16 @@ type stepSpan struct {
 	Color    int // the chip's colour index (first appearance in the plan)
 	Tip      string
 	Selected bool
+	// Call marks a use of the call picked in the graph.
+	Call bool
 }
 
 // stepSpans lays out a step body in a form (Names or $n), substeps one
-// per line, with selVar's chips marked (plan.NoVar: none). The spans'
-// texts concatenate to the body's text in that form; the cut note, if
-// any, ends it on its own line.
-func stepSpans(b *app.StepBody, names bool, selVar int) []stepSpan {
+// per line, with selVar's chips marked (plan.NoVar: none) and the uses of
+// call ("": none) marked: function names that read as call, and chips
+// whose name starts with it. The spans' texts concatenate to the body's
+// text in that form; the cut note, if any, ends it on its own line.
+func stepSpans(b *app.StepBody, names bool, selVar int, call string) []stepSpan {
 	var out []stepSpan
 
 	for i, line := range b.Lines(names) {
@@ -34,7 +38,7 @@ func stepSpans(b *app.StepBody, names bool, selVar int) []stepSpan {
 		}
 
 		for _, s := range line {
-			sp := stepSpan{Text: s.Text, Kind: s.Kind, Var: s.Var}
+			sp := stepSpan{Text: s.Text, Kind: s.Kind, Var: s.Var, Call: callUse(s, call)}
 
 			if s.Var != plan.NoVar {
 				sp.Color = colorIndex(b.Order, s.Var)
@@ -57,6 +61,21 @@ func stepSpans(b *app.StepBody, names bool, selVar int) []stepSpan {
 	}
 
 	return out
+}
+
+// callUse reports whether s uses call: a function name that reads as it
+// (SUM_OF_COUNTS reads as COUNT) or a chip named "call(…)".
+func callUse(s app.StepSeg, call string) bool {
+	switch {
+	case call == "":
+		return false
+	case s.Var != plan.NoVar:
+		return strings.HasPrefix(s.Text, call+"(")
+	case s.Kind == app.SQLFunction:
+		return plan.QueryName(s.Text) == call
+	}
+
+	return false
 }
 
 // colorIndex is variable v's colour index: its first appearance in the
