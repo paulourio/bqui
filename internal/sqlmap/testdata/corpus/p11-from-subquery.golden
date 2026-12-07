@@ -1,3 +1,4 @@
+S00 Aggregate "MAX(x.n)" @17 weak
 S00 Column "corpus" @44
 S00 Column "word" @52
 S00 Aggregate "SUM(word_count)" @58

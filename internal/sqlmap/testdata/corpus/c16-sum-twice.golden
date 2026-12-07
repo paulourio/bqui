@@ -6,5 +6,6 @@ S00 Column "word" @126
 S00 Column "word_count" @136
 S00 Table "`bigquery-public-data.samples.shakespeare`" @158
 S00 GroupBy "GROUP BY word" @201
+S00 Join "CROSS JOIN y" @239
 S01 -
 S02 -

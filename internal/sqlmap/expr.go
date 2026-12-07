@@ -96,7 +96,7 @@ type Cond struct {
 
 // ParseJoin parses a JOIN substep such as
 // "INNER HASH JOIN EACH  WITH ALL  ON $302 = $353": the words before
-// JOIN and the ON conjuncts.
+// JOIN and the ON conjuncts. "CROSS ALL  WITH ALL" is a cross join.
 func ParseJoin(s string) (words []string, conds []Cond, ok bool) {
 	p := newExprParser(s)
 
@@ -110,7 +110,8 @@ func ParseJoin(s string) (words []string, conds []Cond, ok bool) {
 	}
 
 	if !p.peekWord("JOIN") {
-		return nil, nil, false
+		// "CROSS ALL  WITH ALL": a cross join names no JOIN.
+		return words, nil, len(words) > 0 && words[0] == "CROSS"
 	}
 
 	for !p.done() && !p.peekWord("ON") {
@@ -132,7 +133,8 @@ func ParseJoin(s string) (words []string, conds []Cond, ok bool) {
 
 		conds = append(conds, c)
 
-		if !p.peekWord("AND") {
+		// Keys come as "ON $1 = $2 AND $3 = $4" or "ON $1 = $2, $3 = $4".
+		if !p.peekWord("AND") && p.peek().text != "," {
 			break
 		}
 

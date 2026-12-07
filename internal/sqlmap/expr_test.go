@@ -136,6 +136,19 @@ func TestParseSortLimitJoin(t *testing.T) {
 	if _, conds, ok := ParseJoin("CROSS JOIN EACH WITH ALL"); !ok || conds != nil {
 		t.Errorf("cross join = %v %+v", ok, conds)
 	}
+
+	// Captured forms: keys after commas, and a cross join without JOIN.
+	if _, conds, ok := ParseJoin("INNER HASH JOIN ALL  WITH ALL  ON $30 = $1, $31 = $3"); !ok || len(conds) != 2 || show(conds[1].R) != "$3" {
+		t.Errorf("comma keys = %v %+v", ok, conds)
+	}
+
+	if words, conds, ok := ParseJoin("CROSS ALL  WITH ALL "); !ok || conds != nil || words[0] != "CROSS" {
+		t.Errorf("bare cross = %v %q %+v", ok, words, conds)
+	}
+
+	if _, _, ok := ParseJoin("$20 := $1, $21 := $10"); ok {
+		t.Error("a definition list read as a join")
+	}
 }
 
 // TestParseExprBounds crosses MaxExprDepth and MaxExprNodes with controls

@@ -40,6 +40,9 @@ type AggOrigin struct {
 	// PassThrough: an ANY_VALUE BigQuery added to carry another
 	// aggregate's value through a later stage; it draws no box.
 	PassThrough bool
+	// OverAgg: the first phase aggregates another aggregate's value (MAX
+	// of a subquery's SUM), so its columns are not its SQL arguments.
+	OverAgg bool
 }
 
 // Shape is what a call looks like apart from its columns.
@@ -190,6 +193,9 @@ func (t *tracer) call(stage int64, v int, x *Expr) Trace {
 	}
 
 	arg := t.union(stage, x.Args, x.Order)
+	if strings.EqualFold(x.Name, "COUNT_STAR") {
+		arg = Trace{Cols: []string{"*"}, Complete: true}
+	}
 
 	if inner := arg.Agg; inner != nil {
 		switch {
@@ -205,7 +211,7 @@ func (t *tracer) call(stage int64, v int, x *Expr) Trace {
 		}
 	}
 
-	o := &AggOrigin{Name: name, Stage: stage, Var: v, Arg: arg, Shape: shapeOf(x)}
+	o := &AggOrigin{Name: name, Stage: stage, Var: v, Shape: shapeOf(x), OverAgg: arg.Agg != nil}
 	arg.Agg = nil
 	o.Arg = arg
 
@@ -260,8 +266,16 @@ func shapeOf(x *Expr) Shape {
 // SUM_OF_COUNTS finishes COUNT. phase is true when a marker was removed.
 func normAgg(name string) (string, bool) {
 	n := strings.ToUpper(name)
-	if n == "SUM_OF_COUNTS" {
+
+	switch {
+	case n == "SUM_OF_COUNTS":
 		return "COUNT", true
+	case n == "COUNT_STAR":
+		return "COUNT", false
+	case strings.HasSuffix(n, "STRING_ARRAY_AGG"):
+		// MULTI_KEY_STRING_ARRAY_AGG finishes a STRING_AGG, whose first
+		// phase the plan calls SHARD_ARRAY_AGG.
+		return "ARRAY_AGG", true
 	}
 
 	for _, p := range []string{"SHARD_", "ROOT_"} {
@@ -288,6 +302,8 @@ func finishes(raw, name string, phase bool, inner string) bool {
 	switch {
 	case raw == "SUM_OF_COUNTS":
 		return inner == "COUNT" || inner == "COUNTIF"
+	case strings.HasSuffix(raw, "STRING_ARRAY_AGG"):
+		return inner == "ARRAY_AGG"
 	case phase:
 		return name == inner && !strings.HasPrefix(raw, "SHARD_") && !strings.HasSuffix(raw, "_SHARD")
 	case name == inner:

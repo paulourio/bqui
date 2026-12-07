@@ -68,12 +68,12 @@ func (m *matcher) findAgg(o *AggOrigin) aggPick {
 	var cands []int
 
 	for i, c := range m.d.Calls {
-		if c.Agg && c.Name == o.Name && sameShape(c, o.Shape) {
+		if c.Agg && sqlName(c.Name) == o.Name && sameShape(c, o.Shape) {
 			cands = append(cands, i)
 		}
 	}
 
-	if o.Arg.Complete && len(o.Arg.Cols) > 0 && o.Arg.Agg == nil {
+	if o.Arg.Complete && len(o.Arg.Cols) > 0 && !o.OverAgg {
 		cands = slices.DeleteFunc(cands, func(i int) bool { return !sameSet(m.d.Calls[i].Args, o.Arg.Cols) })
 
 		if o.Name == "COUNT" {
@@ -92,6 +92,16 @@ func (m *matcher) findAgg(o *AggOrigin) aggPick {
 	}
 
 	return aggPick{call: cands[0], weak: true}
+}
+
+// sqlName is the plan's name for a SQL aggregate: STRING_AGG runs as
+// ARRAY_AGG with its separator as a literal argument.
+func sqlName(name string) string {
+	if name == "STRING_AGG" {
+		return "ARRAY_AGG"
+	}
+
+	return name
 }
 
 // countDistinct keeps the COUNT calls whose DISTINCT matches the plan's
@@ -120,7 +130,9 @@ func weakAgg(o *AggOrigin) bool {
 		return o.Shape.OrderDir != nil || o.Shape.Limit != ""
 	}
 
-	return o.Arg.Agg == nil
+	// An aggregate over another one (MAX of a subquery's SUM) still
+	// names its own call.
+	return true
 }
 
 // sameShape compares a SQL call with a plan call apart from columns.

@@ -1,1 +1,2 @@
+S00 Aggregate "COUNT(*)" @7
 S00 Table "`bigquery-public-data.samples.shakespeare`" @21

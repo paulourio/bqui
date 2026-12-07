@@ -1,6 +1,6 @@
 S00 Column "corpus" @7
-S00 Column "word" @26
-S00 Column "word_count" @45
+S00 Aggregate "STRING_AGG(word, ',' ORDER BY word_count DESC LIMIT 3)" @15
 S00 Table "`bigquery-public-data.samples.shakespeare`" @80
 S00 GroupBy "GROUP BY corpus" @123
+S01 Aggregate "STRING_AGG(word, ',' ORDER BY word_count DESC LIMIT 3)" @15
 S01 GroupBy "GROUP BY corpus" @123

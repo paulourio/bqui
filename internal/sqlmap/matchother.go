@@ -33,25 +33,20 @@ func (st *stageMatch) filter(i int, x *Expr) {
 	}
 }
 
-// pred finds the SQL conjunct a plan comparison stands for: by operator,
-// literal and traced columns, or, when the column side does not trace,
+// pred finds the SQL conjunct a plan condition stands for: by operator,
+// literals and traced columns, or, when the column side does not trace,
 // by operator and a literal BigQuery's rewrites do not use.
 func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
-	op, col, lit, ok := orient(x)
+	c, ok := readCond(x)
 	if !ok {
 		return -1, false, false
 	}
 
-	var lits []string
-	if lit.Kind == XLit {
-		lits = []string{lit.Lit}
-	}
-
-	tr := m.t.expr(stage, plan.NoVar, col)
+	tr := m.t.expr(stage, plan.NoVar, c.col)
 	strong := tr.Complete && len(tr.Cols) > 0 && tr.Agg == nil
 
-	if lit.Kind != XLit {
-		tl := m.t.expr(stage, plan.NoVar, lit)
+	if c.other != nil {
+		tl := m.t.expr(stage, plan.NoVar, c.other)
 		if !strong || !tl.Complete || tl.Agg != nil {
 			return -1, false, false
 		}
@@ -59,14 +54,14 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 		tr.Cols = sortUnique(append(slices.Clone(tr.Cols), tl.Cols...))
 	}
 
-	if !strong && (lits == nil || trivial[lits[0]]) {
+	if !strong && !slices.ContainsFunc(c.lits, func(l string) bool { return !trivial[l] }) {
 		return -1, false, false
 	}
 
 	found := -1
 
 	for k, p := range m.d.Preds {
-		if p.Op != op || !slices.Equal(p.Lits, lits) || (strong && !sameSet(p.Cols, tr.Cols)) {
+		if p.Op != c.op || !slices.Equal(p.Lits, c.lits) || (strong && !sameSet(p.Cols, tr.Cols)) {
 			continue
 		}
 
@@ -80,24 +75,78 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 	return found, !strong, found >= 0
 }
 
-// orient reads a plan comparison as column side, operator and other
-// side, flipping it when the literal comes first.
-func orient(x *Expr) (Op, *Expr, *Expr, bool) {
-	op, ok := filterOps[x.Name]
-	if x.Kind != XCall || !ok || len(x.Args) != 2 {
-		return OpOther, nil, nil, false
+// cond is a plan condition read as SQL would write it: an operator, the
+// column side, and the other side (a non-literal) or the literals.
+type cond struct {
+	op    Op
+	col   *Expr
+	other *Expr
+	lits  []string
+}
+
+// readCond reads a comparison (flipped when the literal comes first),
+// is_null(x), not(is_null(x)), between(x, lo, hi) and in(x, v...).
+func readCond(x *Expr) (cond, bool) {
+	if x.Kind != XCall || len(x.Args) == 0 {
+		return cond{}, false
 	}
 
-	col, lit := x.Args[0], x.Args[1]
+	switch {
+	case x.Name == "IS_NULL" && len(x.Args) == 1:
+		return cond{op: OpIsNull, col: x.Args[0]}, x.Args[0].Kind != XLit
+	case x.Name == "NOT" && len(x.Args) == 1 && x.Args[0].Kind == XCall && x.Args[0].Name == "IS_NULL" && len(x.Args[0].Args) == 1:
+		col := x.Args[0].Args[0]
+
+		return cond{op: OpIsNotNull, col: col}, col.Kind != XLit
+	case x.Name == "BETWEEN" && len(x.Args) == 3:
+		return litsCond(OpBetween, x.Args)
+	case x.Name == "IN" && len(x.Args) >= 2:
+		return litsCond(OpIn, x.Args)
+	}
+
+	return compareCond(x)
+}
+
+// compareCond reads a two-sided comparison, flipped when the literal
+// comes first.
+func compareCond(x *Expr) (cond, bool) {
+	op, ok := filterOps[x.Name]
+	if !ok || len(x.Args) != 2 {
+		return cond{}, false
+	}
+
+	col, other := x.Args[0], x.Args[1]
 	if col.Kind == XLit {
-		col, lit = lit, col
+		col, other = other, col
 
 		if f, ok := flipped[op]; ok {
 			op = f
 		}
 	}
 
-	return op, col, lit, col.Kind != XLit
+	switch {
+	case col.Kind == XLit:
+		return cond{}, false
+	case other.Kind == XLit:
+		return cond{op: op, col: col, lits: []string{other.Lit}}, true
+	}
+
+	return cond{op: op, col: col, other: other}, true
+}
+
+// litsCond is x op (literals...): BETWEEN and IN.
+func litsCond(op Op, args []*Expr) (cond, bool) {
+	c := cond{op: op, col: args[0]}
+
+	for _, a := range args[1:] {
+		if a.Kind != XLit {
+			return cond{}, false
+		}
+
+		c.lits = append(c.lits, a.Lit)
+	}
+
+	return c, c.col.Kind != XLit
 }
 
 // join maps a JOIN step: its family and ON equalities against the
@@ -114,19 +163,7 @@ func (st *stageMatch) join(i int, step plan.Step) {
 			return
 		}
 
-		pairs := st.m.pairs(st.sv.Stage, conds)
-		if pairs == nil {
-			return
-		}
-
-		var cands []int
-
-		for k, j := range st.m.d.Joins {
-			if j.Type == fam && hasPairs(j, pairs) {
-				cands = append(cands, k)
-			}
-		}
-
+		cands := st.joinCands(fam, conds)
 		if len(cands) == 1 {
 			j := st.m.d.Joins[cands[0]]
 			st.add(j.Block, box(j.Span, KJoin, i, false))
@@ -134,6 +171,36 @@ func (st *stageMatch) join(i int, step plan.Step) {
 
 		return
 	}
+}
+
+// joinCands are the SQL joins of a plan join's family whose equality
+// pairs hold the traced ON columns; a cross join matches any cross or
+// comma join.
+func (st *stageMatch) joinCands(fam JoinFamily, conds []Cond) []int {
+	var cands []int
+
+	if fam == JoinCross {
+		for k, j := range st.m.d.Joins {
+			if j.Type == JoinCross || (j.Type == JoinComma && len(j.Pairs) == 0) {
+				cands = append(cands, k)
+			}
+		}
+
+		return cands
+	}
+
+	pairs := st.m.pairs(st.sv.Stage, conds)
+	if pairs == nil {
+		return nil
+	}
+
+	for k, j := range st.m.d.Joins {
+		if j.Type == fam && hasPairs(j, pairs) {
+			cands = append(cands, k)
+		}
+	}
+
+	return cands
 }
 
 // planFamily reads a JOIN's family from the words before JOIN; SEMI and
@@ -269,26 +336,18 @@ func orderDirs(items []OrderItem) []bool {
 // come first in a stage that computes an analytic function.
 func (st *stageMatch) sort(i int, step plan.Step) {
 	for _, sub := range step.Substeps {
+		if lim, ok := ParseLimit(sub); ok {
+			st.limit(i, lim) // "$2 DESC | LIMIT 10": the LIMIT is its own substep
+
+			continue
+		}
+
 		items, lim, ok := ParseSort(sub)
 		if !ok {
 			continue
 		}
 
-		dirs := orderDirs(items)
-
-		var wins, ords []Box
-
-		for _, c := range st.m.d.Calls {
-			if w := c.Window; w != nil && slices.Equal(append(make([]bool, w.PartN), w.OrderDir...), dirs) {
-				wins = append(wins, box(c.Span, KWindow, i, true))
-			}
-		}
-
-		for _, o := range st.m.d.Orders {
-			if slices.Equal(o.Dir, dirs) {
-				ords = append(ords, box(o.Span, KSort, i, true))
-			}
-		}
+		wins, ords := st.sortCands(i, orderDirs(items))
 
 		switch {
 		case st.analytic && len(wins) == 1:
@@ -301,6 +360,24 @@ func (st *stageMatch) sort(i int, step plan.Step) {
 			st.limit(i, lim)
 		}
 	}
+}
+
+// sortCands are the windows and query-level ORDER BYs that sort in these
+// directions.
+func (st *stageMatch) sortCands(i int, dirs []bool) (wins, ords []Box) {
+	for _, c := range st.m.d.Calls {
+		if w := c.Window; w != nil && slices.Equal(append(make([]bool, w.PartN), w.OrderDir...), dirs) {
+			wins = append(wins, box(c.Span, KWindow, i, true))
+		}
+	}
+
+	for _, o := range st.m.d.Orders {
+		if slices.Equal(o.Dir, dirs) {
+			ords = append(ords, box(o.Span, KSort, i, true))
+		}
+	}
+
+	return wins, ords
 }
 
 // limitStep maps a LIMIT step.
