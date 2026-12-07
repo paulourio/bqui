@@ -32,6 +32,13 @@ type Flags uint8
 // the layer axis. Edges between lanes do not affect their placement.
 const Lanes Flags = 1 << iota
 
+// Tight places a member with no predecessors in its level and at least one
+// successor one layer before its earliest successor instead of
+// in the first layer, so a source that feeds a deep member sits right
+// above it. Other members' layers and the number of layers stay as they
+// are.
+const Tight Flags = 1 << 1
+
 // Node is one input node. A node is a group when another node names it
 // as Parent.
 type Node struct {
