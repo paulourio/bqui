@@ -335,6 +335,8 @@ func (l *JobList) Select(stmt int) {
 
 	i, ok := l.rowOf[jobItem(stmt)]
 	if !ok {
+		l.outline.Deselect() // a pick no longer listed: mark nothing
+
 		return
 	}
 

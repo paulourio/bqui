@@ -43,14 +43,34 @@ func fakeFixture(sql string) []fakeStmt {
 
 	name, _, _ := strings.Cut(rest, "\n")
 
-	switch strings.TrimSpace(name) {
+	switch name = strings.TrimSpace(name); name {
 	case "loop-handled":
 		return fakeLoopHandled()
 	case "loop-150":
 		return fakeLoop150()
 	}
 
+	if n, err := strconv.Atoi(strings.TrimPrefix(name, "many-")); err == nil && strings.HasPrefix(name, "many-") {
+		return fakeMany(min(n, fakeMaxFixtureJobs))
+	}
+
 	return nil
+}
+
+// fakeMaxFixtureJobs bounds the many-N fixture.
+const fakeMaxFixtureJobs = 5_000
+
+// fakeMany is n statements, each on its own line: a long script that can
+// pass MaxChildJobs.
+func fakeMany(n int) []fakeStmt {
+	out := make([]fakeStmt, 0, n)
+
+	for k := range n {
+		sql := "SELECT " + strconv.Itoa(k) + " AS k"
+		out = append(out, fakeStmt{sql: sql, pos: at(k+2, 1), end: at(k+2, 1+len(sql))})
+	}
+
+	return out
 }
 
 func at(line, col int) SQLPos { return SQLPos{Line: line, Column: col} }

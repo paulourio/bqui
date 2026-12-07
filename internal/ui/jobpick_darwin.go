@@ -73,7 +73,11 @@ type jobPick struct {
 	snap   app.RunSnapshot
 	parent *bigquery.Job // the run's job, as last reported
 	script app.Script
-	picked int // -1: the run's own job, or a group (pickedKey)
+	picked int // -1: the run's own job, or a group (pickedKey); pickGone: see pickedJob
+	// pickedJob is the picked statement's job ID ("" none): its index
+	// shifts once the listing passes MaxChildJobs and drops the oldest
+	// jobs, so each listing finds it again (resolvePick).
+	pickedJob string
 	// pickedKey is the picked group's statement (nil: no group picked).
 	pickedKey *app.StatementKey
 	// formatter words a group's summary (pricing, time zone).
@@ -267,6 +271,7 @@ func (p *jobPick) loaded(sc app.Script, final bool) {
 	}
 
 	p.script = sc
+	p.resolvePick()
 	p.finalLoaded = p.finalLoaded || final
 	p.show()
 	p.reopenChild()
@@ -493,6 +498,27 @@ func (p *jobPick) showSoon() {
 	})
 }
 
+// pickGone is picked for a statement whose job left the listing (past
+// MaxChildJobs): the panes keep showing it, the tree marks nothing.
+const pickGone = -2
+
+// resolvePick finds the picked statement in a new listing by its job.
+func (p *jobPick) resolvePick() {
+	if p.pickedJob == "" {
+		return
+	}
+
+	p.picked = pickGone
+
+	for i, st := range p.script.Statements {
+		if st.Ref.JobID == p.pickedJob {
+			p.picked = i
+
+			break
+		}
+	}
+}
+
 // userPick is a pick the user made in the tree, the listing or View
 // Results.
 func (p *jobPick) userPick(stmt int) {
@@ -518,16 +544,7 @@ func (p *jobPick) pick(stmt int) {
 	p.pickedKey = nil
 
 	if stmt < 0 {
-		p.picked = -1
-		p.list.Select(-1)
-
-		if h := p.held; h != nil {
-			p.held, p.child = nil, nil
-			p.host.showHeld(h)
-		}
-
-		p.host.focusLineage(nil, "", 0)
-		p.host.tintStatement(nil, "", 0)
+		p.backToScript()
 		p.show()
 
 		return
@@ -542,7 +559,7 @@ func (p *jobPick) pick(stmt int) {
 	}
 
 	st := p.script.Statements[stmt]
-	p.picked = stmt
+	p.picked, p.pickedJob = stmt, st.Ref.JobID
 	p.list.Select(stmt)
 	child, release := p.host.openChild(st.Ref)
 	p.child = child
@@ -551,6 +568,21 @@ func (p *jobPick) pick(stmt int) {
 	p.host.showChild(child, release)
 	p.host.focusLineage(&st, p.runSQL(), p.snap.ID)
 	p.host.tintStatement(&st, p.runSQL(), p.snap.ID)
+}
+
+// backToScript picks the script's own run in the tree and the panes,
+// without showing the listing yet.
+func (p *jobPick) backToScript() {
+	p.picked, p.pickedJob = -1, ""
+	p.list.Select(-1)
+
+	if h := p.held; h != nil {
+		p.held, p.child = nil, nil
+		p.host.showHeld(h)
+	}
+
+	p.host.focusLineage(nil, "", 0)
+	p.host.tintStatement(nil, "", 0)
 }
 
 // reopenChild opens the shown statement again once the listing reports
@@ -699,7 +731,7 @@ func (p *jobPick) reset() {
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
 	p.picked, p.userPicked, p.stayOnScript, p.endPicked, p.unfolded = -1, false, false, false, false
-	p.pickedKey = nil
+	p.pickedKey, p.pickedJob = nil, ""
 	p.loading, p.again, p.finalLoaded, p.loadedAt, p.unsettled = false, false, false, time.Time{}, 0
 }
 
@@ -708,7 +740,7 @@ func (p *jobPick) reset() {
 // reason says why the statement cannot be edited ("": it can).
 func (p *jobPick) sortTarget(id int, cur *app.Run) (st app.Statement, reason string, ok bool) {
 	if p.run == nil || p.snap.ID != id || p.child == nil || cur != p.child ||
-		p.picked < 0 || p.picked >= len(p.script.Statements) {
+		p.picked < 0 || p.picked >= len(p.script.Statements) || p.script.Statements[p.picked].Ref.JobID != p.pickedJob {
 		return app.Statement{}, "", false
 	}
 
