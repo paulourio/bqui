@@ -296,7 +296,8 @@ func (r *statementResult) statementPreview(s *ui.Shell) {
 // summary line (user decision 2026-12-06).
 func stmtCTASOK(v stmtView, line, object string) bool {
 	return !v.Summary.Visible && v.Line.Visible && v.Line.Line == line && v.Line.Object == object &&
-		v.Line.Preview && v.Line.Reveal && v.GridShow && v.Rows == stmtCTASRows && v.Window
+		v.Line.Preview && v.Line.Reveal && v.GridShow && v.Rows == stmtCTASRows && v.Window &&
+		strings.HasPrefix(v.Status, "✓ CREATE TABLE ·")
 }
 
 // stmtSummaryOK reports whether v shows a summary instead of a grid.

@@ -644,7 +644,16 @@ func (p *ResultsPane) doneText() string {
 	}
 
 	if p.grid != nil {
-		parts = append(parts, p.rowsText()...)
+		rows := p.rowsText()
+
+		// A CTAS's created rows: the statement first ("✓ CREATE TABLE ·
+		// 12 rows").
+		if s.Summary != nil && len(rows) > 0 {
+			parts = append(parts, "✓ "+s.Summary.Head)
+			rows[0] = strings.TrimPrefix(rows[0], "✓ ")
+		}
+
+		parts = append(parts, rows...)
 
 		if sorting := p.sortStatus(); sorting != "" {
 			parts = append(parts, sorting)
