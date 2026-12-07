@@ -47,6 +47,8 @@
   "S00 Filter \"a.station_id < b.station_id\" @178"
  ],
  "nested": [
-  "S00 Table \"`bigquery-public-data.austin_bikeshare.bikeshare_stations`\" @111"
+  "S00 Table \"`bigquery-public-data.austin_bikeshare.bikeshare_stations`\" @111",
+  "S00 Column \"a.station_id\" @178",
+  "S00 Column \"b.station_id\" @193"
  ]
 }

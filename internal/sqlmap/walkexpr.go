@@ -85,7 +85,7 @@ func (w *walker) ref(pe *googlesql.ASTPathExpression, b int32, cl Clause) {
 	}
 
 	w.d.Refs = append(w.d.Refs, r)
-	w.collect(r.Col)
+	w.collect(r.Path())
 }
 
 // aggregates are the SQL aggregate functions, by upper-case name.

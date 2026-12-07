@@ -18,6 +18,7 @@ type matcher struct {
 	known map[int32][]string
 	aggs  map[varKey]aggPick
 	owns  map[int32][]int // owned's memo
+	res   map[int]resolved
 }
 
 // aggPick is the SQL call an aggregate origin maps to; call < 0 when
@@ -29,7 +30,7 @@ type aggPick struct {
 
 func newMatcher(d *Doc, p *plan.Plan) *matcher {
 	r := plan.NewResolver(p)
-	m := &matcher{d: d, p: p, r: r, t: newTracer(r), known: make(map[int32][]string), aggs: make(map[varKey]aggPick), owns: make(map[int32][]int)}
+	m := &matcher{d: d, p: p, r: r, t: newTracer(r), known: make(map[int32][]string), aggs: make(map[varKey]aggPick), owns: make(map[int32][]int), res: make(map[int]resolved)}
 
 	for _, s := range p.Stages {
 		sv, ok := r.Stage(s.ID)

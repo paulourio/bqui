@@ -62,7 +62,7 @@ func (w *walker) target(pe *googlesql.ASTPathExpression, b int32, reads bool) in
 		return -1
 	}
 
-	return w.addSource(Source{Kind: SrcTable, Block: b, Path: names, Alias: names[len(names)-1], Span: w.span(pe), Def: -1})
+	return w.addSource(Source{Kind: SrcTable, Block: b, Path: names, Alias: names[len(names)-1], Span: w.span(pe), Def: -1, Elem: -1})
 }
 
 // mergeOn records MERGE's ON condition as a join.

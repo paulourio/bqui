@@ -30,7 +30,7 @@ func (w *walker) tableExpr(n node, b int32) {
 	case *googlesql.ASTTableSubquery:
 		w.tableSubquery(x, b)
 	case *googlesql.ASTTVF:
-		w.addSource(Source{Kind: SrcTVF, Block: b, Span: w.span(x), Def: -1})
+		w.addSource(Source{Kind: SrcTVF, Block: b, Span: w.span(x), Def: -1, Elem: -1})
 
 		for _, c := range sqlorder.Children(x) {
 			if _, name := c.(*googlesql.ASTPathExpression); !name {
@@ -82,15 +82,22 @@ func (w *walker) tablePath(x *googlesql.ASTTablePathExpression, b int32) {
 
 	switch {
 	case unnest != nil:
+		refs := len(w.d.Refs)
 		w.expr(unnest, b, InFrom)
-		w.addSource(Source{Kind: SrcUnnest, Block: b, Alias: alias, Span: w.span(unnest), Def: -1})
+
+		elem := int32(-1)
+		if len(w.d.Refs) == refs+1 {
+			elem = int32(refs) //nolint:gosec // bounded by MaxIndexNodes
+		}
+
+		w.addSource(Source{Kind: SrcUnnest, Block: b, Alias: alias, Span: w.span(unnest), Def: -1, Elem: elem})
 	case path != nil:
 		w.pathSource(path, alias, b)
 	}
 
 	if offset != "" {
 		// The offset is a range variable with no columns of its own.
-		w.addSource(Source{Kind: SrcUnnest, Block: b, Alias: offset, Def: -1, Cols: []string{}})
+		w.addSource(Source{Kind: SrcUnnest, Block: b, Alias: offset, Def: -1, Elem: -1, Cols: []string{}})
 	}
 }
 
@@ -106,7 +113,7 @@ func (w *walker) pathSource(pe *googlesql.ASTPathExpression, alias string, b int
 		alias = names[len(names)-1]
 	}
 
-	s := Source{Kind: SrcTable, Block: b, Path: names, Alias: alias, Span: w.span(pe), Def: -1}
+	s := Source{Kind: SrcTable, Block: b, Path: names, Alias: alias, Span: w.span(pe), Def: -1, Elem: -1}
 
 	if c, ok := w.cteNamed(names[0]); ok && len(names) == 1 {
 		s.Kind, s.Def, s.Cols = SrcCTE, c.def, c.cols
@@ -120,7 +127,7 @@ func (w *walker) pathSource(pe *googlesql.ASTPathExpression, alias string, b int
 
 // tableSubquery indexes (SELECT …) AS x in FROM.
 func (w *walker) tableSubquery(x *googlesql.ASTTableSubquery, b int32) {
-	s := Source{Kind: SrcSubquery, Block: b, Span: w.span(x), Def: -1}
+	s := Source{Kind: SrcSubquery, Block: b, Span: w.span(x), Def: -1, Elem: -1}
 
 	for _, c := range sqlorder.Children(x) {
 		switch y := c.(type) {

@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/goccy/go-googlesql"
 
@@ -32,6 +33,27 @@ func normNumber(s string) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
+// timestampLayouts are the TIMESTAMP literal forms without a time zone,
+// which BigQuery reads as UTC.
+var timestampLayouts = []string{
+	"2006-01-02", "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02 15:04:05.999999999",
+	"2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05Z07:00", "2006-01-02T15:04:05Z07:00",
+	"2006-01-02 15:04:05.999999999Z07:00", "2006-01-02T15:04:05.999999999Z07:00",
+}
+
+// epochOf is a TIMESTAMP literal's value in seconds since the epoch, as a
+// plan's FILTER writes it (1577836800.000000000); text it cannot read
+// comes back unchanged.
+func epochOf(v string) string {
+	for _, l := range timestampLayouts {
+		if t, err := time.Parse(l, v); err == nil {
+			return normNumber(strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', -1, 64))
+		}
+	}
+
+	return v
+}
+
 // literal is n's value when n is a literal, normalized as the plan side
 // normalizes its literals: numbers by value, strings and dates by their
 // content, NULL, TRUE and FALSE in upper case.
@@ -54,7 +76,12 @@ func (w *walker) literal(n googlesql.ASTNode) (string, bool) {
 	case *googlesql.ASTNullLiteral:
 		return "NULL", true
 	case *googlesql.ASTDateOrTimeLiteral:
-		return stringOf(x.StringLiteral())
+		v, ok := stringOf(x.StringLiteral())
+		if ok && strings.HasPrefix(strings.ToUpper(w.text(n)), "TIMESTAMP") {
+			v = epochOf(v)
+		}
+
+		return v, ok
 	case *googlesql.ASTUnaryExpression:
 		return w.negative(x)
 	}

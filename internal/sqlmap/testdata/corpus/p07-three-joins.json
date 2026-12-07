@@ -65,6 +65,15 @@
  ],
  "nested": [
   "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @98",
-  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @191"
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @191",
+  "S00 Column \"a.word_count\" @285",
+  "S00 Column \"a.corpus\" @146",
+  "S00 Column \"b.corpus\" @157",
+  "S00 Column \"a.word\" @170",
+  "S00 Column \"b.word\" @179",
+  "S00 Column \"c.word\" @30",
+  "S00 Column \"a.word\" @248",
+  "S00 Column \"c.corpus\" @259",
+  "S00 Column \"b.corpus\" @270"
  ]
 }

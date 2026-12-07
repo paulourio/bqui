@@ -34,5 +34,9 @@
   "S00 Column \"word\" @101",
   "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @111",
   "S00 Filter \"corpus = 'macbeth'\" @160"
+ ],
+ "nested": [
+  "S00 Column \"corpus\" @66",
+  "S00 Column \"corpus\" @160"
  ]
 }

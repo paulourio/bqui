@@ -125,6 +125,9 @@ type Source struct {
 	Span  Span     // the path (or the UNNEST, subquery, call), alias left out
 	Def   int32    // SrcCTE, SrcSubquery: the block that defines its output; -1 unknown
 	Cols  []string // SrcCTE, SrcSubquery: output names; nil when unknown
+	// Elem is, for UNNEST(path), the reference in Doc.Refs whose array it
+	// unnests; -1 otherwise.
+	Elem int32
 }
 
 // Ref is a column-like path in an expression.
@@ -137,6 +140,16 @@ type Ref struct {
 	Span   Span   // the whole path, qualifier included
 	Clause Clause
 	Alias  bool // the name is one of the block's select-list names
+}
+
+// Path is the column and its struct fields, as a plan's READ names them
+// ("totals.visits").
+func (r Ref) Path() string {
+	if r.Field == "" {
+		return r.Col
+	}
+
+	return r.Col + "." + r.Field
 }
 
 // Call is a function call, aggregate or analytic call.
