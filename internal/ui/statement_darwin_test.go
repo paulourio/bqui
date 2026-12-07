@@ -128,3 +128,42 @@ func TestGraphTabFold(t *testing.T) {
 		}
 	})
 }
+
+// TestGraphTabNarrow: in a window too narrow for the saved width the pane
+// leaves the graph its minimum, keeps the saved width, and still records
+// the user's divider moves (review P3).
+func TestGraphTabNarrow(t *testing.T) {
+	var (
+		tab *graphTab
+		win objc.ID
+	)
+
+	onMain(t, func() {
+		win = appkit.NewWindow("Narrow graph tab", appkit.MakeRect(100, 100, 420, 300))
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		objc.Msg(win, "setContentView:", tab.View)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+
+	want := 420 - statementMinGraphW
+	if !pumpUntil(t, func() bool { return math.Abs(tab.StatementWidth()-want) < 3 }) {
+		onMain(t, func() { t.Errorf("narrow start: width %v, want about %v", tab.StatementWidth(), want) })
+
+		return
+	}
+
+	onMain(t, func() {
+		if tab.width != app.StatementWidth {
+			t.Errorf("the clamped width replaced the saved one: %v", tab.width)
+		}
+
+		objc.Msg(tab.split, "setPosition:ofDividerAtIndex:", 180.0, int64(0))
+
+		if math.Abs(tab.width-180) > 2 {
+			t.Errorf("a divider move in a narrow window was not recorded: width %v", tab.width)
+		}
+	})
+}

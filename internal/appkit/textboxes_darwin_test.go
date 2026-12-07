@@ -131,5 +131,17 @@ func TestBoxesOffscreen(t *testing.T) {
 		if !tv.BoxInView() {
 			t.Error("ScrollToRange did not bring the box into view")
 		}
+
+		// A box over the whole text lays out only the visible lines: a few
+		// line queries, not one per line of the 3,000.
+		tv.ScrollToRange(Range16{})
+		tv.SetBoxes([]Range16{{Start: 0, End: len(text)}}, SystemColor("systemOrangeColor"))
+
+		before = boxRectQueries
+		rects := tv.BoxRects()
+
+		if n := boxRectQueries - before; len(rects) == 0 || n > 100 {
+			t.Errorf("a box over 3,000 lines: %d rects, %d line queries, want the visible lines only", len(rects), n)
+		}
 	})
 }

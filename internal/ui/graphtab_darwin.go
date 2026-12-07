@@ -24,6 +24,7 @@ type graphTab struct {
 	width    float64
 	folded   bool
 	restored bool // the saved width was applied once the split had a size
+	moving   bool // restore is moving the divider: not the user's width
 }
 
 // Split view settings.
@@ -83,28 +84,35 @@ func newGraphTab(stmt *StatementPane, graph objc.ID, state *app.State, post func
 	return t
 }
 
-// restore applies the saved width once the split has its first real
-// size: AppKit lays the subviews out proportionally before that.
+// restore applies the saved width once the split has its first size:
+// AppKit lays the subviews out proportionally before that. From then on
+// record keeps the user's divider moves, in narrow windows too.
 func (t *graphTab) restore() {
 	w := appkit.ViewBounds(t.split).Size.Width
-	if t.restored || w < t.width+statementMinGraphW {
+	if t.restored || w <= 0 {
 		return
 	}
 
 	t.restored = true
 
-	// Inside the layout pass that sized the split, AppKit would undo a new
-	// divider position: move it on the next main-loop turn.
+	// In a window too narrow for the saved width, the pane takes what
+	// leaves the graph statementMinGraphW, without forgetting the saved
+	// width. Inside the layout pass that sized the split, AppKit would
+	// undo a new divider position: move it on the next main-loop turn.
+	at := max(min(t.width, w-statementMinGraphW), app.MinStatementWidth)
+
 	t.post(func() {
 		if !t.folded {
-			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.width, int64(0))
+			t.moving = true
+			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", at, int64(0))
+			t.moving = false
 		}
 	})
 }
 
 // record remembers a divider the user moved.
 func (t *graphTab) record() {
-	if !t.restored || t.folded {
+	if !t.restored || t.folded || t.moving {
 		return
 	}
 

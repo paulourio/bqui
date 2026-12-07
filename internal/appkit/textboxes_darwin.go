@@ -124,7 +124,10 @@ func (b *textBoxes) rects(overlay objc.ID) []Rect {
 			continue
 		}
 
-		chars := objc.Range{Location: uint64(r.Start), Length: uint64(r.End - r.Start)} //nolint:gosec // sorted, non-negative ranges
+		// A box that reaches past the visible lines (a JOIN over a long
+		// subquery) is laid out only where it is visible.
+		start, end := max(r.Start, visStart), min(r.End, visEnd)
+		chars := objc.Range{Location: uint64(start), Length: uint64(end - start)} //nolint:gosec // sorted, non-negative ranges
 		glyphs := objc.Send[objc.Range](lm, "glyphRangeForCharacterRange:actualCharacterRange:", chars, unsafe.Pointer(nil))
 		out = append(out, lineRects(lm, tc, glyphs, origin)...)
 	}

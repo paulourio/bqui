@@ -97,6 +97,14 @@ func newStatementPane(post func(func())) *StatementPane {
 
 	p.belowNote = objc.Retain(appkit.Equal(anchor(p.Text.Scroll, "topAnchor"), anchor(p.note, "bottomAnchor"), in/2))
 	p.belowTitle = objc.Retain(appkit.Equal(anchor(p.Text.Scroll, "topAnchor"), anchor(title, "bottomAnchor"), in/2))
+
+	// Inactive constraints belong to no view: release them with the pane.
+	below := []objc.ID{p.belowNote, p.belowTitle}
+	objc.Tie(p.View, func() {
+		for _, c := range below {
+			objc.Release(c)
+		}
+	})
 	p.showNote("")
 
 	return p
