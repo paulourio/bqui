@@ -75,6 +75,7 @@ type chartMoreResult struct {
 	LogWant     string // both notes; the grid has more than one such total
 	ScaleOn     map[chartdata.Kind]bool
 	ScaleTips   map[chartdata.Kind]string
+	LegendMoved bool      // the native menu moved the one-series key across the resting pointer
 	Copy        imageCopy // the log10 chart, copied as an image
 	// Titles: the axis titles before the grid renamed total, after, and
 	// after it got its name back; the grid's title after the rename and
@@ -147,7 +148,11 @@ func chartMoreFlow(s *ui.Shell, dir string) chartMoreResult {
 		func() error { return chartHeatmap(s, dir, &r) },
 		func() error { return chartLog(s, dir, &r) },
 		func() error { chartRename(s, &r, 0, ""); chartRename(s, &r, 1, chartRenamed); return nil },
-		func() error { r.Copy = copyChartImage(s, dir); return nil },
+		func() error {
+			onMain(func() { r.LegendMoved = chartMoveLegend(s) })
+			r.Copy = copyChartImage(s, dir)
+			return nil
+		},
 		func() error { chartRename(s, &r, 2, ""); return nil },
 		func() error { return chartFromWorkbooks(s, &r) },
 	} {
@@ -211,6 +216,41 @@ func chartFromWorkbooks(s *ui.Shell, r *chartMoreResult) error {
 	})
 
 	return nil
+}
+
+// chartMoveLegend exercises the canvas's native submenu on the one-series
+// chart before copying that placement to the pasteboard.
+func chartMoveLegend(s *ui.Shell) bool {
+	p := s.Chart
+	menu := appkit.CanvasMenu(p.Canvas, plotPoint(s, 0.5))
+	sub := objc.Msg(objc.Msg(menu, "itemWithTitle:", objc.String("Legend")), "submenu")
+	if sub == objc.Nil {
+		return false
+	}
+	choose := func(title string) bool {
+		i := objc.Send[int64](sub, "indexOfItemWithTitle:", objc.String(title))
+		if i < 0 {
+			return false
+		}
+		objc.Msg(sub, "update")
+		objc.Msg(sub, "performActionForItemAtIndex:", i)
+		renderChart(s)
+		return true
+	}
+	builds := p.Builds()
+	if !choose("Hidden") {
+		return false
+	}
+	pl := p.Frame().Plot
+	p.MouseMoved(appkit.Point{X: pl.Origin.X + 3, Y: pl.Origin.Y + 3})
+	_, _, names := p.AxisTitles()
+	if !p.Hover().Active || len(names) != 0 || !choose("Inside Top Left") {
+		return false
+	}
+	_, _, names = p.AxisTitles()
+	it := objc.Msg(sub, "itemWithTitle:", objc.String("Inside Top Left"))
+	objc.Msg(sub, "update")
+	return objc.Send[int64](it, "state") == 1 && !p.Hover().Active && slices.Equal(names, []string{chartRenamed}) && p.Builds() == builds
 }
 
 // copyChartImage presses the chart's Copy Image button: the image is the
@@ -561,6 +601,7 @@ func chartMoreChecks(rep *Report, r chartMoreResult) {
 		rep.check("chart-more-flow", false, "%s", r.Err)
 	}
 
+	rep.check("chart-legend-menu", r.LegendMoved, "native placement, single renamed key and stationary hover %v", r.LegendMoved)
 	rep.check("chart-copy-image", r.Copy.ok(), "%s", r.Copy)
 	rep.check("chart-axis-titles", r.Titles == [3][2]string{
 		{"customer.name", "total"}, {"customer.name", chartRenamed}, {"customer.name", "total"},

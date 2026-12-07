@@ -263,3 +263,27 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func TestLegendPicks(t *testing.T) {
+	for pos := LegendAutomatic; pos <= LegendHidden; pos++ {
+		roundTrip(t, Picks{Legend: pos, X: "month", Y: []string{"count"}})
+		roundTrip(t, Picks{Legend: pos, AutoColumns: true})
+	}
+	for _, input := range []string{`{"v":1}`, `{"v":1,"legend":"unknown"}`} {
+		got, err := Decode([]byte(input))
+		if err != nil || got.Legend != LegendAutomatic {
+			t.Errorf("Decode(%s) = %+v, %v", input, got, err)
+		}
+	}
+	if _, err := (Picks{Legend: LegendHidden + 1}).Encode(); !errors.Is(err, ErrBadPicks) {
+		t.Errorf("invalid legend: %v", err)
+	}
+
+	pk := Picks{Legend: LegendInsideTopLeft, AutoColumns: true}
+	for _, name := range []string{"month", "year"} {
+		r := Resolve(&pk, columns(name+":DATE", "count:INT64"))
+		if !r.Auto || r.Picks.AutoColumns || r.Picks.X != name || r.Picks.Legend != pk.Legend {
+			t.Fatalf("automatic columns with explicit legend: %+v", r)
+		}
+	}
+}

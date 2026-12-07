@@ -81,7 +81,7 @@ func (p *ChartPane) hoverAt(pt appkit.Point) {
 	c, l := p.shown, p.layout
 	p.clearHover()
 
-	if c == nil || p.paused || !l.ok || l.chart != c || !inside(l.plot, pt) {
+	if c == nil || p.paused || !l.ok || l.chart != c || !inside(l.plot, pt) || (l.position.Inside() && len(l.legend) > 0 && inside(l.legendBox, pt)) {
 		return
 	}
 

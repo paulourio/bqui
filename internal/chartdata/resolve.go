@@ -182,9 +182,12 @@ func columnIndex(cols []results.Column) map[string]int {
 func Resolve(p *Picks, cols []results.Column) Resolved {
 	r := Resolved{X: -1, Breakdown: -1}
 
-	if p == nil {
+	if p == nil || p.AutoColumns {
 		auto, ok, cut := automatic(cols)
 		r.Auto, r.Picks = true, auto
+		if p != nil {
+			r.Picks.Legend = p.Legend
+		}
 
 		if !ok {
 			r.NoChart = "Nothing to chart: the result needs a number column and a column for X."

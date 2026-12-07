@@ -314,6 +314,7 @@ func (t *chartToolbar) sync() {
 	appkit.SetIconEnabled(t.Copy, p.CanCopyImage())
 
 	picks, cols := p.effective()
+	picks.Legend = chartdata.LegendAutomatic // the canvas menu owns this setting
 	key := toolbarKey{
 		ncols: len(cols), picks: fmt.Sprintf("%+v", picks), order: p.resolved.Picks.Order,
 		category: p.shown != nil && p.shown.X.Category, noChart: p.resolved.NoChart != "",
@@ -651,6 +652,7 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 	items := []appkit.MenuItem{
 		{Title: chartCopyTitle, Symbol: copyIcon.Symbol, Run: p.CopyImage, Enabled: p.CanCopyImage},
 		{},
+		{Title: "Legend", Symbol: "list.bullet.rectangle", Submenu: &appkit.Menu{Title: "Legend", Items: p.legendItems()}},
 		{Title: "Number Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Title: "Number Format", Items: p.formatItems()}},
 	}
 
@@ -668,6 +670,37 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 		items = append(items, appkit.MenuItem{}, appkit.MenuItem{Title: chartRenameTitle, Symbol: "pencil", Submenu: &appkit.Menu{Title: chartRenameTitle, Items: rename}})
 	}
 
+	return items
+}
+
+// legendItems reads the saved choice, even when Automatic resolved to an edge.
+func (p *ChartPane) legendItems() []appkit.MenuItem {
+	titles := [...]string{
+		chartdata.LegendAutomatic: "Automatic", chartdata.LegendTop: "Top",
+		chartdata.LegendRight: "Right", chartdata.LegendBottom: "Bottom", chartdata.LegendLeft: "Left",
+		chartdata.LegendInsideTopLeft: "Inside Top Left", chartdata.LegendInsideTopRight: "Inside Top Right",
+		chartdata.LegendInsideBottomLeft: "Inside Bottom Left", chartdata.LegendInsideBottomRight: "Inside Bottom Right",
+		chartdata.LegendHidden: "Hidden",
+	}
+	var items []appkit.MenuItem
+	for i, title := range titles {
+		pos := chartdata.LegendPosition(i)
+		if pos == chartdata.LegendTop || pos == chartdata.LegendInsideTopLeft || pos == chartdata.LegendHidden {
+			items = append(items, appkit.MenuItem{})
+		}
+		items = append(items, appkit.MenuItem{
+			Title:   title,
+			Checked: func() bool { return p.chosenPicks().Legend == pos },
+			Enabled: func() bool { return p.CanCopyImage() && !p.loadingPicks && !p.src.AwaitJob },
+			Run: func() {
+				q := p.chosenPicks()
+				if q.Legend != pos {
+					q.Legend = pos
+					p.setPicks(q)
+				}
+			},
+		})
+	}
 	return items
 }
 
@@ -808,10 +841,10 @@ func (p *ChartPane) CopyImage() {
 	}
 
 	b := appkit.ViewBounds(p.Canvas)
-	hover := p.hover
-
+	hover, pointerIn := p.hover, p.pointerIn
+	p.pointerIn = false
 	p.clearHover()
-	defer func() { p.hover = hover }()
+	defer func() { p.hover, p.pointerIn = hover, pointerIn }()
 
 	size := p.ImageSize()
 	copyImage(p.main, p.notify, "chart", p.Canvas, size, func() {

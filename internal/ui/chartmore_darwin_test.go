@@ -347,7 +347,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		renderView(p.Canvas)
 		restyled = p.Frame()
 
-		legend = l.heatLegend
+		legend = p.HeatLegend()
 		a := p.heat.Anchors(colorscale.MinAvgMax)
 		want = colorscale.Legend(colorscale.MinAvgMax, a, c.AnchorFormat(a))
 
@@ -415,7 +415,7 @@ func TestChartPaneHeatmap(t *testing.T) {
 		same = same && p.Builds() == builds
 		layoutShell(s)
 		renders = p.HeatRenders() - renders
-		legend = p.layout.heatLegend
+		legend = p.HeatLegend()
 		c, _ := p.Built()
 		a := p.heat.Anchors(colorscale.Percentiles)
 		want = colorscale.Legend(colorscale.Percentiles, a, c.AnchorFormat(a))
@@ -606,7 +606,7 @@ func TestChartPaneHeatRowHeight(t *testing.T) {
 	)
 
 	onMain(t, func() {
-		l = p.heatLayout(c, appkit.MakeRect(0, 0, 600, 150))
+		l = p.layoutFor(c, appkit.MakeRect(0, 0, 600, 150))
 		p.layout = l
 		notes = p.Notes()
 		h = ChartHover{Group: -1, Row: -1}

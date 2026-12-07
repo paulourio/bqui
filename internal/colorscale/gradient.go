@@ -83,12 +83,18 @@ func (g Gradient) Stops() [3]RGB { return g.stops }
 // A formatted anchor that starts with "≈" (an approximation) takes that
 // sign in place of "=": "avg ≈ 541.7", not "avg = ≈541.7".
 func Legend(m Mode, a Anchors, format func(float64) string) string {
+	parts := LegendLabels(m, a, format)
+	return strings.Join(parts[:], " · ")
+}
+
+// LegendLabels pairs each colour stop with its formatted anchor.
+func LegendLabels(m Mode, a Anchors, format func(float64) string) [3]string {
 	if format == nil {
 		format = func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 	}
 
 	names := m.AnchorNames()
-	parts := make([]string, len(names))
+	var parts [3]string
 
 	for i, n := range names {
 		v, sign := format(a[i]), " = "
@@ -99,5 +105,5 @@ func Legend(m Mode, a Anchors, format func(float64) string) string {
 		parts[i] = n + sign + v
 	}
 
-	return strings.Join(parts, " · ")
+	return parts
 }

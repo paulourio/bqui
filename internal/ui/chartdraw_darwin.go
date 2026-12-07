@@ -16,17 +16,13 @@ import (
 
 // Plot geometry, in points.
 const (
-	chartMinLeft    = 40.0  // left margin before Y labels are measured
-	chartRight      = 18.0  // right margin
-	chartTop        = 8.0   // above the legend
-	chartLabelGap   = 6.0   // between axis labels and the plot
-	chartLegendRow  = 18.0  // one legend row
-	chartLegendRows = 2     // legend rows at most
-	chartLegendName = 200.0 // longest legend name
-	chartLegendGap  = 14.0  // between legend entries
-	chartSwatch     = 10.0
-	chartFontSize   = 10.5
-	chartMinPlot    = 40.0 // narrower or lower: no plot
+	chartMinLeft   = 40.0 // left margin before Y labels are measured
+	chartRight     = 18.0 // right margin
+	chartTop       = 8.0  // above the legend
+	chartLabelGap  = 6.0  // between axis labels and the plot
+	chartLegendRow = 18.0 // one legend row
+	chartFontSize  = 10.5
+	chartMinPlot   = 40.0 // narrower or lower: no plot
 	// Axis titles: their font size, the gap between a title and its
 	// axis' labels, and the Y title's inset from the canvas' left edge.
 	chartTitleSize  = 11.0
@@ -146,6 +142,7 @@ func (p *ChartPane) setLook(dark bool) {
 	l.legendRow, l.hoverRow = math.Ceil(appkit.UISize(chartLegendRow)), math.Ceil(appkit.UISize(hoverRow))
 	l.title = objc.Retain(appkit.UIFont(chartTitleSize, appkit.WeightMedium, false))
 	p.look = l
+	p.layout = chartLayout{}
 }
 
 // release gives back the retained colours and fonts (the pane closed).
@@ -191,15 +188,19 @@ func paletteNote(pal colorscale.Palette, series int) string {
 
 // chartLayout is where a chart's parts go in a canvas of some size.
 type chartLayout struct {
-	ok     bool
-	chart  *chartdata.Chart // the chart it was made for
-	bounds appkit.Rect
-	plot   appkit.Rect
-	y      chart.Axis
-	x      chart.Axis      // Continuous X
-	bands  chartdata.Bands // Band X
-	stride int             // Band X: every stride-th label shows
-	legend []legendEntry
+	ok        bool
+	chart     *chartdata.Chart // the chart it was made for
+	bounds    appkit.Rect
+	body      appkit.Rect // plot and axes, excluding outside legends
+	legendBox appkit.Rect
+	position  chartdata.LegendPosition // resolved for these bounds
+	complete  int                      // full labels in this layout
+	plot      appkit.Rect
+	y         chart.Axis
+	x         chart.Axis      // Continuous X
+	bands     chartdata.Bands // Band X
+	stride    int             // Band X: every stride-th label shows
+	legend    []legendEntry
 	// titles name the axes and series in the user's column names; xTitle
 	// and yTitle are where the axis titles go (empty: none).
 	titles         chartdata.Titles
@@ -207,16 +208,9 @@ type chartLayout struct {
 
 	// Heatmap: the rows shown (heatRowsShown), a row's height, every
 	// rowStride-th row label shows, and the colour legend's anchors.
-	heatRows   int
-	rowH       float64
-	rowStride  int
-	heatLegend string
-}
-
-type legendEntry struct {
-	series int         // -1: the "+N more" entry, without a swatch
-	at     appkit.Rect // swatch and name
-	name   string
+	heatRows  int
+	rowH      float64
+	rowStride int
 }
 
 // ChartFrame counts what the last Draw drew (smoke checks: the per-frame
@@ -312,7 +306,7 @@ func (p *ChartPane) placeTitles(l *chartLayout, lineH float64) {
 	}
 
 	if h := p.titleH(l.titles.Y); h > 0 {
-		l.yTitle = appkit.MakeRect(l.bounds.Origin.X+chartTitleInset, l.plot.Origin.Y, h, l.plot.Size.Height)
+		l.yTitle = appkit.MakeRect(l.body.Origin.X+chartTitleInset, l.plot.Origin.Y, h, l.plot.Size.Height)
 	}
 }
 
@@ -340,72 +334,6 @@ func (l chartLayout) seriesTitle(s int) string {
 	}
 
 	return ""
-}
-
-// layoutFor lays c out in bounds: legend on top, Y labels left, X labels
-// below. ok is false when the canvas is too small to plot.
-func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayout {
-	l := chartLayout{chart: c, bounds: bounds}
-	if c == nil || !c.HasY {
-		return l
-	}
-
-	if c.Kind == chartdata.Heatmap {
-		return p.heatLayout(c, bounds)
-	}
-
-	lineH := p.textH("0")
-	l.titles = c.Titles(p.columnTitle())
-	l.legend = p.legendFor(c, l.titles.Series, bounds.Size.Width-chartMinLeft-chartRight)
-	rows := 0
-
-	for _, e := range l.legend {
-		rows = max(rows, int(e.at.Origin.Y/p.look.legendH())+1)
-	}
-
-	top := chartTop + float64(rows)*p.look.legendH() + 6
-	bottom := lineH + chartLabelGap + 6
-	bottom += p.xTitleSpace(&l, bounds.Size.Height-top-bottom)
-	plotH := bounds.Size.Height - top - bottom
-
-	if plotH < chartMinPlot {
-		return l
-	}
-
-	l.y = p.yAxis(c, plotH)
-
-	left := chartMinLeft
-	for _, t := range l.y.Ticks {
-		left = max(left, p.textW(t.Label)+chartLabelGap+8)
-	}
-
-	left += p.yTitleSpace(&l, bounds.Size.Width-left-chartRight)
-
-	plotW := bounds.Size.Width - left - chartRight
-	if plotW < chartMinPlot {
-		return l
-	}
-
-	l.plot = appkit.MakeRect(left, top, plotW, plotH)
-
-	for i := range l.legend {
-		l.legend[i].at.Origin.X += left
-		l.legend[i].at.Origin.Y += chartTop
-	}
-
-	if c.X.Class == chartdata.Continuous {
-		l.x = p.xAxis(c, plotW)
-	} else {
-		l.bands = c.Bands(plotW)
-		shown := l.bands.Shown
-		l.stride = chart.LabelStride(func(i int) string { return c.Groups[i].Label }, shown,
-			chart.Space{ExtentPx: plotW, LabelPx: p.textW})
-	}
-
-	p.placeTitles(&l, lineH)
-	l.ok = true
-
-	return l
 }
 
 // yAxis lays out the Y axis over the plot height: log10 when the chart
@@ -448,65 +376,8 @@ func (p *ChartPane) xAxis(c *chartdata.Chart, w float64) chart.Axis {
 	return a
 }
 
-// legendFor places the series names in rows of width w (relative to the
-// legend's origin), at most chartLegendRows rows. Series that do not fit
-// are counted in a last "+N more" entry (their values show in the hover).
-func (p *ChartPane) legendFor(c *chartdata.Chart, names []string, w float64) []legendEntry {
-	if len(c.Series) < 2 {
-		return nil
-	}
-
-	out := make([]legendEntry, 0, len(c.Series))
-	x, row := 0.0, 0
-
-	for i, name := range names {
-		nameW := min(p.textW(name), chartLegendName)
-		entryW := chartSwatch + 4 + nameW
-
-		if x > 0 && x+entryW > w {
-			x, row = 0, row+1
-		}
-
-		if row >= chartLegendRows {
-			return p.legendMore(out, len(c.Series)-i, w)
-		}
-
-		out = append(out, legendEntry{series: i, name: name, at: appkit.MakeRect(x, float64(row)*p.look.legendH(), entryW, p.look.legendH())})
-		x += entryW + chartLegendGap
-	}
-
-	return out
-}
-
-// legendMore ends a full legend with "+N more", taking the place of the
-// last entries of its last row until it fits in w.
-func (p *ChartPane) legendMore(out []legendEntry, left int, w float64) []legendEntry {
-	for len(out) > 0 {
-		last := out[len(out)-1]
-		text := fmt.Sprintf("+%d more", left)
-		textW := p.textW(text)
-
-		if x := last.at.Origin.X + last.at.Size.Width + chartLegendGap; x+textW <= w {
-			return append(out, legendEntry{series: -1, name: text, at: appkit.MakeRect(x, last.at.Origin.Y, textW, p.look.legendH())})
-		}
-
-		out, left = out[:len(out)-1], left+1
-	}
-
-	return out
-}
-
 // Draw implements appkit.CanvasHandler.
 func (p *ChartPane) Draw(bounds appkit.Rect) {
-	if w := bounds.Size.Width; w != p.lastW {
-		resized := p.lastW != 0
-		p.lastW = w
-
-		if resized {
-			p.apply(p.life.Resized(time.Now()))
-		}
-	}
-
 	if dark := viewDark(p.Canvas); dark != p.look.dark {
 		p.setLook(dark) // the window's appearance changed (screenshots)
 	}
@@ -520,6 +391,9 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 
 	if p.layout.chart != c || p.layout.bounds != bounds || !p.layout.ok {
 		p.layout = p.layoutFor(c, bounds)
+		if p.pointerIn {
+			p.hoverAt(p.pointer)
+		}
 	}
 
 	l := p.layout
@@ -527,6 +401,13 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 		return
 	}
 
+	if w := l.plot.Size.Width; w != p.lastW {
+		resized := p.lastW != 0 && c.Kind == chartdata.Line
+		p.lastW = w
+		if resized {
+			p.apply(p.life.Resized(time.Now()))
+		}
+	}
 	p.frame.Plot = l.plot
 	if c.Kind != chartdata.Heatmap { // rows are labelled with their series
 		p.drawYAxis(l)
@@ -552,11 +433,7 @@ func (p *ChartPane) Draw(bounds appkit.Rect) {
 		p.drawLines(c, l)
 	}
 
-	if c.Kind == chartdata.Heatmap {
-		p.drawHeatLegend(l)
-	} else {
-		p.drawLegend(l)
-	}
+	p.drawLegend(l)
 	p.drawHover(c, l)
 }
 
@@ -580,7 +457,7 @@ func (p *ChartPane) drawYAxis(l chartLayout) {
 	for _, t := range l.y.Ticks {
 		y := l.yPos(t.Value)
 		appkit.StrokeLine(appkit.Point{X: x0, Y: y}, appkit.Point{X: x1, Y: y}, 0.5, p.look.grid, nil)
-		appkit.DrawTextAligned(t.Label, appkit.MakeRect(0, y-h/2, x0-chartLabelGap, h), p.look.font, p.look.secondary, appkit.AlignRight)
+		appkit.DrawTextAligned(t.Label, appkit.MakeRect(l.body.Origin.X, y-h/2, x0-l.body.Origin.X-chartLabelGap, h), p.look.font, p.look.secondary, appkit.AlignRight)
 		p.frame.Labels++
 	}
 }
@@ -596,7 +473,7 @@ func (p *ChartPane) drawXAxis(c *chartdata.Chart, l chartLayout) {
 		for _, t := range l.x.Ticks {
 			x := l.plot.Origin.X + t.Pos
 			w := p.textW(t.Label) + 2
-			appkit.DrawTextAligned(t.Label, appkit.MakeRect(x-w/2, y, w, h), p.look.font, p.look.secondary, appkit.AlignCenter)
+			appkit.DrawTextAligned(t.Label, l.xLabelRect(x, y, w, h), p.look.font, p.look.secondary, appkit.AlignCenter)
 			p.frame.Labels++
 		}
 
@@ -608,9 +485,15 @@ func (p *ChartPane) drawXAxis(c *chartdata.Chart, l chartLayout) {
 
 	for g := 0; g < l.bands.Shown; g += step {
 		x := l.xPos(c, float64(g))
-		appkit.DrawTextAligned(c.Groups[g].Label, appkit.MakeRect(x-slot/2, y, slot, h), p.look.font, p.look.secondary, appkit.AlignCenter)
+		appkit.DrawTextAligned(c.Groups[g].Label, l.xLabelRect(x, y, slot, h), p.look.font, p.look.secondary, appkit.AlignCenter)
 		p.frame.Labels++
 	}
+}
+
+func (l chartLayout) xLabelRect(center, y, w, h float64) appkit.Rect {
+	left := max(center-w/2, l.body.Origin.X)
+	right := min(center+w/2, l.body.Origin.X+l.body.Size.Width)
+	return appkit.MakeRect(left, y, right-left, h)
 }
 
 // drawLines strokes each series' downsampled line, under it a casing of
@@ -678,29 +561,4 @@ func edgeRect(r appkit.Rect) appkit.Rect {
 	const d = 0.5
 
 	return appkit.MakeRect(r.Origin.X+d, r.Origin.Y+d, math.Max(r.Size.Width-2*d, 0), math.Max(r.Size.Height-2*d, 0))
-}
-
-func (p *ChartPane) drawLegend(l chartLayout) {
-	h := p.textH("0")
-
-	for _, e := range l.legend {
-		if e.series < 0 {
-			appkit.DrawText(e.name, appkit.MakeRect(e.at.Origin.X, e.at.Origin.Y+(p.look.legendH()-h)/2, e.at.Size.Width+2, h), p.look.font, p.look.secondary)
-			p.frame.Labels++
-
-			continue
-		}
-
-		k := e.series % len(p.look.fill)
-		sw := appkit.MakeRect(e.at.Origin.X, e.at.Origin.Y+(p.look.legendH()-chartSwatch)/2, chartSwatch, chartSwatch)
-		appkit.FillRoundedRect(sw, 2, p.look.fill[k])
-
-		if p.look.series[k].HasEdge {
-			appkit.StrokeRoundedRect(edgeRect(sw), 2, 1, p.look.edge[k])
-		}
-
-		name := appkit.MakeRect(sw.Origin.X+chartSwatch+4, e.at.Origin.Y+(p.look.legendH()-h)/2, e.at.Size.Width-chartSwatch-4, h)
-		appkit.DrawText(e.name, name, p.look.font, p.look.label)
-		p.frame.Labels++
-	}
 }

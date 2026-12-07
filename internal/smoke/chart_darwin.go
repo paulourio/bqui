@@ -687,7 +687,7 @@ func chartThrottle(s *ui.Shell, r *chartResult) error {
 // another query's run; Duplicate copies them; a run opened from History
 // uses them; frame bounds hold for a long line.
 func chartPersist(s *ui.Shell, dir string, q, other store.Query, r *chartResult) error {
-	want := chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}, Agg: chartdata.Avg}
+	want := chartdata.Picks{Kind: chartdata.Bar, X: "customer.name", Y: []string{"total"}, Agg: chartdata.Avg, Legend: chartdata.LegendLeft}
 
 	onMain(func() { s.OpenLibraryQuery(q.Path) })
 

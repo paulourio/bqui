@@ -95,14 +95,37 @@ const (
 	GradientPercentiles
 )
 
+// LegendPosition places a key relative to the chart's plot.
+type LegendPosition uint8
+
+// Legend positions. Automatic chooses between Right and Bottom at layout time.
+const (
+	LegendAutomatic LegendPosition = iota
+	LegendTop
+	LegendRight
+	LegendBottom
+	LegendLeft
+	LegendInsideTopLeft
+	LegendInsideTopRight
+	LegendInsideBottomLeft
+	LegendInsideBottomRight
+	LegendHidden
+)
+
+// Inside reports whether the key overlays the plot.
+func (pos LegendPosition) Inside() bool {
+	return pos >= LegendInsideTopLeft && pos <= LegendInsideBottomRight
+}
+
 // Enum strings of the stored form; the index is the value.
 var (
-	kindNames  = []string{"line", "bar", "stacked", "heatmap"}
-	scaleNames = []string{"linear", "log10", "percent"}
-	aggNames   = []string{"sum", "avg", "min", "max", "count"}
-	orderNames = []string{"x-asc", "x-desc", "y-asc", "y-desc"}
-	heatNames  = []string{"min-avg-max", "percentiles"}
-	rowNames   = []string{"total-desc", "total-asc", "name-asc", "name-desc"}
+	legendNames = []string{"automatic", "top", "right", "bottom", "left", "inside-top-left", "inside-top-right", "inside-bottom-left", "inside-bottom-right", "hidden"}
+	kindNames   = []string{"line", "bar", "stacked", "heatmap"}
+	scaleNames  = []string{"linear", "log10", "percent"}
+	aggNames    = []string{"sum", "avg", "min", "max", "count"}
+	orderNames  = []string{"x-asc", "x-desc", "y-asc", "y-desc"}
+	heatNames   = []string{"min-avg-max", "percentiles"}
+	rowNames    = []string{"total-desc", "total-asc", "name-asc", "name-desc"}
 )
 
 func enumName[T ~uint8](v T, names []string) string {
@@ -118,6 +141,8 @@ func parseEnum[T ~uint8](s string, names []string) T {
 	return T(max(slices.Index(names, s), 0))
 }
 
+func (pos LegendPosition) String() string { return enumName(pos, legendNames) }
+
 func (k Kind) String() string       { return enumName(k, kindNames) }
 func (s Scale) String() string      { return enumName(s, scaleNames) }
 func (a Agg) String() string        { return enumName(a, aggNames) }
@@ -129,15 +154,18 @@ func (r RowOrder) String() string   { return enumName(r, rowNames) }
 // column names (results.Column.Name, dotted for STRUCT leaves). A run
 // never changes picks; only the user does.
 type Picks struct {
-	Kind      Kind
-	X         string
-	Y         []string // at most MaxY, no repeats
-	Breakdown string   // "" for none
-	Scale     Scale
-	Order     Order
-	Agg       Agg
-	Heat      HeatColors
-	Rows      RowOrder // Heatmap only
+	// AutoColumns keeps automatic chart selection when only a legend was picked.
+	AutoColumns bool
+	Legend      LegendPosition
+	Kind        Kind
+	X           string
+	Y           []string // at most MaxY, no repeats
+	Breakdown   string   // "" for none
+	Scale       Scale
+	Order       Order
+	Agg         Agg
+	Heat        HeatColors
+	Rows        RowOrder // Heatmap only
 	// Format is the number format of every drawn value (axis, hover,
 	// cells, legend): a numeric colstyle format (colstyle.NumberSpec), or
 	// "" for each Y column's own (Options.Format).
@@ -177,7 +205,7 @@ func (p Picks) Validate() error {
 		}
 	}
 
-	if int(p.Kind) >= len(kindNames) || int(p.Scale) >= len(scaleNames) || int(p.Order) >= len(orderNames) ||
+	if int(p.Legend) >= len(legendNames) || int(p.Kind) >= len(kindNames) || int(p.Scale) >= len(scaleNames) || int(p.Order) >= len(orderNames) ||
 		int(p.Agg) >= len(aggNames) || int(p.Heat) >= len(heatNames) || int(p.Rows) >= len(rowNames) {
 		return fmt.Errorf("%w: an option is out of range", ErrBadPicks)
 	}
@@ -192,18 +220,20 @@ func (p Picks) Validate() error {
 // picksJSON is the stored form (version 1). Keys added after the first
 // release are left out at their default, so older picks read the same.
 type picksJSON struct {
-	V         int      `json:"v"`
-	Type      string   `json:"type"`
-	X         string   `json:"x"`
-	Y         []string `json:"y"`
-	Breakdown string   `json:"breakdown,omitempty"`
-	Scale     string   `json:"scale"`
-	Order     string   `json:"order"`
-	Agg       string   `json:"agg"`
-	Heat      string   `json:"heat"`
-	Rows      string   `json:"rows,omitempty"`
-	Format    string   `json:"format,omitempty"`
-	Hide      bool     `json:"hide_values,omitempty"`
+	Legend      string   `json:"legend,omitempty"`
+	AutoColumns bool     `json:"auto_columns,omitempty"`
+	V           int      `json:"v"`
+	Type        string   `json:"type"`
+	X           string   `json:"x"`
+	Y           []string `json:"y"`
+	Breakdown   string   `json:"breakdown,omitempty"`
+	Scale       string   `json:"scale"`
+	Order       string   `json:"order"`
+	Agg         string   `json:"agg"`
+	Heat        string   `json:"heat"`
+	Rows        string   `json:"rows,omitempty"`
+	Format      string   `json:"format,omitempty"`
+	Hide        bool     `json:"hide_values,omitempty"`
 }
 
 // Encode validates p and returns its stored form, JSON of at most
@@ -214,9 +244,13 @@ func (p Picks) Encode() ([]byte, error) {
 	}
 
 	w := picksJSON{
-		V: picksVersion, Type: p.Kind.String(), X: p.X, Y: append([]string{}, p.Y...),
+		AutoColumns: p.AutoColumns, V: picksVersion, Type: p.Kind.String(), X: p.X, Y: append([]string{}, p.Y...),
 		Breakdown: p.Breakdown, Scale: p.Scale.String(), Order: p.Order.String(),
 		Agg: p.Agg.String(), Heat: p.Heat.String(), Format: string(p.Format), Hide: p.HideValues,
+	}
+
+	if p.Legend != LegendAutomatic {
+		w.Legend = p.Legend.String()
 	}
 
 	if p.Rows != RowsTotalDesc {
@@ -267,6 +301,7 @@ func Decode(b []byte) (Picks, error) {
 	}
 
 	p := Picks{
+		AutoColumns: w.AutoColumns, Legend: parseEnum[LegendPosition](w.Legend, legendNames),
 		Kind: parseEnum[Kind](w.Type, kindNames), X: w.X, Y: w.Y, Breakdown: w.Breakdown,
 		Scale: parseEnum[Scale](w.Scale, scaleNames), Order: parseEnum[Order](w.Order, orderNames),
 		Agg: parseEnum[Agg](w.Agg, aggNames), Heat: parseEnum[HeatColors](w.Heat, heatNames),
@@ -287,7 +322,7 @@ func Decode(b []byte) (Picks, error) {
 // Equal reports whether p and q pick the same (a nil and an empty Y are
 // equal).
 func (p Picks) Equal(q Picks) bool {
-	return p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
+	return p.Legend == q.Legend && p.AutoColumns == q.AutoColumns && p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
 		p.Scale == q.Scale && p.Order == q.Order && p.Agg == q.Agg && p.Heat == q.Heat &&
 		p.Rows == q.Rows && p.Format == q.Format && p.HideValues == q.HideValues
 }

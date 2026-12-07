@@ -80,9 +80,10 @@ type ChartPane struct {
 	// picks are the user's (nil: the automatic choice); loads counts
 	// stored-picks loads so a stale one is dropped; refused is the note of
 	// a picks change that was refused.
-	picks   *chartdata.Picks
-	loads   int
-	refused string
+	picks        *chartdata.Picks
+	loads        int
+	loadingPicks bool
+	refused      string
 
 	// The chart on screen and what was built with it. paused: a catch-up
 	// took over its memory; draw its lines but do not hover it.
@@ -264,6 +265,8 @@ func (p *ChartPane) Show(r *app.Run, src chartSource) {
 
 	loading := false
 	if !same {
+		p.loads++
+		p.loadingPicks = false
 		p.picks, p.refused = nil, ""
 		// A job's reference comes with its first update: the first build
 		// waits for its picks as for a file's (ChartPicksWait at most).
@@ -298,6 +301,7 @@ func (p *ChartPane) Clear() {
 	p.worker.Cancel()
 	p.life.Clear()
 	p.loads++
+	p.loadingPicks = false
 	p.clearChart()
 	p.run, p.snap, p.src, p.picks, p.refused = nil, app.RunSnapshot{}, chartSource{}, nil, ""
 	p.failed, p.buildErr = false, ""
@@ -312,6 +316,7 @@ func (p *ChartPane) ShowPicked(r *app.Run, picks *chartdata.Picks) {
 	p.src = chartSource{}
 	p.picks, p.refused = nil, ""
 	p.loads++ // a load in flight is stale
+	p.loadingPicks = false
 
 	if picks != nil {
 		c := *picks
@@ -615,8 +620,10 @@ func (p *ChartPane) swap(r app.ChartResult) {
 	p.heat, p.heatOK = r.Heat, r.HeatOK
 
 	if p.picks != nil { // a mode picked since the build started (recolourOnly)
-		p.resolved.Picks.Heat = p.picks.Heat
+		p.resolved.Picks.Heat, p.resolved.Picks.HideValues = p.picks.Heat, p.picks.HideValues
 	}
+
+	p.resolved.Picks.Legend = p.chosenPicks().Legend
 
 	if r.Chart == nil || r.Chart.Kind != chartdata.Heatmap { // the image and its chart go
 		p.heatImg.release()
@@ -773,16 +780,26 @@ func (p *ChartPane) effective() (chartdata.Picks, []results.Column) {
 		cols = p.shownJob.Grid.Columns()
 	}
 
-	switch {
-	case p.picks != nil:
-		return *p.picks, cols
-	case p.resolved.Auto:
-		return p.resolved.Picks, cols
+	q := p.chosenPicks()
+	if !q.AutoColumns {
+		return q, cols
 	}
 
-	auto, _ := chartdata.Automatic(cols)
-
+	auto := p.resolved.Picks
+	if !p.resolved.Auto {
+		auto, _ = chartdata.Automatic(cols)
+	}
+	auto.Legend = q.Legend
 	return auto, cols
+}
+
+// chosenPicks represents an automatic chart independently of the current
+// result's inferred columns, so moving a legend cannot pin them.
+func (p *ChartPane) chosenPicks() chartdata.Picks {
+	if p.picks != nil {
+		return *p.picks
+	}
+	return chartdata.Picks{AutoColumns: true}
 }
 
 // setPicks applies a picks change from the toolbar: stored for the query
@@ -799,15 +816,32 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 
 	p.refused = ""
 
+	allAutomatic := np.AutoColumns && np.Legend == chartdata.LegendAutomatic
 	if cp := p.store(); cp != nil && p.src.FileID != "" {
-		if err := cp.Save(p.src.FileID, p.savePath(), data); err != nil {
+		if allAutomatic {
+			cp.Forget(p.src.FileID)
+		} else if err := cp.Save(p.src.FileID, p.savePath(), data); err != nil {
 			p.refused = "Not saved: " + err.Error()
 		}
 	}
 
+	old := p.chosenPicks()
+	oldPos := old.Legend
+	old.Legend = np.Legend
+	legendOnly := np.Legend != oldPos && old.Equal(np)
 	recolour := p.recolourOnly(np)
 	p.picks = &np
+	if allAutomatic {
+		p.picks = nil
+	}
 	p.loads++ // a load still in flight would overwrite the change
+	p.loadingPicks = false
+
+	if legendOnly {
+		p.updateLegend(np.Legend)
+		p.sync()
+		return
+	}
 
 	if recolour { // the cells' statistics hold both modes' anchors
 		p.resolved.Picks.Heat, p.resolved.Picks.HideValues = np.Heat, np.HideValues
@@ -819,6 +853,13 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 
 	p.apply(p.life.PicksChanged(time.Now()))
 	p.sync()
+}
+
+// updateLegend moves the key and repicks the hover at the resting pointer.
+func (p *ChartPane) updateLegend(pos chartdata.LegendPosition) {
+	p.resolved.Picks.Legend = pos
+	p.layout = p.layoutFor(p.shown, appkit.ViewBounds(p.Canvas))
+	p.rehover()
 }
 
 // recolourOnly reports whether np changes only the colour mode or Show
@@ -862,6 +903,7 @@ func (p *ChartPane) UseAutomatic() {
 func (p *ChartPane) ForgetPicks() {
 	p.picks, p.refused = nil, ""
 	p.loads++
+	p.loadingPicks = false
 	p.apply(p.life.PicksChanged(time.Now()))
 	p.sync()
 }
@@ -876,6 +918,7 @@ func (p *ChartPane) loadPicks() bool {
 
 	p.loads++
 	gen := p.loads
+	p.loadingPicks = true
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), chartPicksLoad)
@@ -907,6 +950,7 @@ func (p *ChartPane) picksLoaded(gen int, fileID string, data []byte, ok bool, er
 		return
 	}
 
+	p.loadingPicks = false
 	log := slog.Default()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Warn("chart picks unavailable", "file", fileID, "err", err)
@@ -929,8 +973,14 @@ func (p *ChartPane) picksLoaded(gen int, fileID string, data []byte, ok bool, er
 		}
 	}
 
-	changed := (picks == nil) != (p.picks == nil) || picks != nil && !picks.Equal(*p.picks)
+	old := p.chosenPicks()
 	p.picks = picks
+	next := p.chosenPicks()
+	if old.Legend != next.Legend {
+		p.updateLegend(next.Legend)
+		old.Legend = next.Legend
+	}
+	changed := !old.Equal(next)
 	p.apply(p.life.PicksLoaded(changed, time.Now()))
 	p.sync()
 }
@@ -1011,7 +1061,13 @@ func (p *ChartPane) AxisTitles() (x, y string, legend []string) {
 }
 
 // HeatLegend is the drawn heatmap's legend text ("" for none).
-func (p *ChartPane) HeatLegend() string { return p.layout.heatLegend }
+func (p *ChartPane) HeatLegend() string {
+	if p.layout.chart == nil || p.layout.chart.Kind != chartdata.Heatmap {
+		return ""
+	}
+	_, _, names := p.AxisTitles()
+	return strings.Join(names, " · ")
+}
 
 // BandPoint is the canvas point at the middle of X group g at value v on
 // the drawn Band chart (smoke checks): on a heatmap, v is a row.
