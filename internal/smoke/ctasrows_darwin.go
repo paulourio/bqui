@@ -22,6 +22,8 @@ const (
 
 // ctasRowsResult captures a CTAS's created rows in Results.
 type ctasRowsResult struct {
+	precond
+
 	Err                   string
 	EditorRows            int64
 	EditorLine            ui.SummaryProbe
@@ -70,7 +72,7 @@ func ctasRowsFlow(s *ui.Shell) ctasRowsResult {
 		return r
 	}
 
-	waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return n == 7 && s.Results.SummaryLine().Visible })
+	r.wait("ctasRowsFlow: n, _ := s.Results.LoadedRows(); return n == 7 && s.Results.SummaryLine().Visible", func() bool { n, _ := s.Results.LoadedRows(); return n == 7 && s.Results.SummaryLine().Visible })
 	onMain(func() {
 		r.EditorRows, _ = s.Results.LoadedRows()
 		r.EditorLine, r.EditorBig = s.Results.SummaryLine(), s.Results.Summary().Visible
@@ -94,7 +96,7 @@ func ctasSortRefusal(s *ui.Shell, r *ctasRowsResult) {
 		s.Results.RunHeaderMenuItem(id, "Sort Descending")
 	})
 	r.Sorted = shownSort(s.Results, results.SortBy(id, true))
-	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Message().Text, "Query not changed") })
+	r.wait("ctasSortRefusal: strings.HasPrefix(s.Message().Text, \"Query not changed\")", func() bool { return strings.HasPrefix(s.Message().Text, "Query not changed") })
 	time.Sleep(settleDelay)
 	onMain(func() {
 		r.SortStatus, r.SortText = s.Message().Text, s.Workspace.Tab().SQL
@@ -106,9 +108,9 @@ func ctasSortRefusal(s *ui.Shell, r *ctasRowsResult) {
 // script that dropped the table (the summary with the reason).
 func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
 	runQuery(s, ctasScriptSQL)
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 1 })
+	r.wait("ctasInScripts: s.JobList().Picked() == 1", func() bool { return s.JobList().Picked() == 1 })
 	pickNode(s, 0)
-	waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4 })
+	r.wait("ctasInScripts: n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4", func() bool { n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4 })
 	onMain(func() {
 		r.ScriptPicked = s.JobList().Picked()
 		r.ScriptRows, _ = s.Results.LoadedRows()
@@ -116,9 +118,9 @@ func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
 	})
 
 	runQuery(s, ctasDroppedSQL)
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 2 })
+	r.wait("ctasInScripts: s.JobList().Picked() == 2", func() bool { return s.JobList().Picked() == 2 })
 	pickNode(s, 0)
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 0 && s.Results.Summary().Note != "" })
+	r.wait("ctasInScripts: s.JobList().Picked() == 0 && s.Results.Summary().Note != \"\"", func() bool { return s.JobList().Picked() == 0 && s.Results.Summary().Note != "" })
 	onMain(func() {
 		r.Dropped = s.JobList().Picked()
 		r.DroppedSummary = s.Results.Summary()
@@ -128,6 +130,8 @@ func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
 }
 
 func ctasRowsChecks(rep *Report, r ctasRowsResult) {
+	r.checkPreconditions(rep, "ctas-rows")
+
 	rep.check("ctas-rows-standalone", r.Err == "" && r.EditorRows == 7 && r.EditorLine.Visible && !r.EditorBig &&
 		r.EditorLine.Line == "Created temporary table" && r.EditorLine.Object == "smoke_ctas",
 		"7 rows %d, summary line %+v, centred summary %v %s", r.EditorRows, r.EditorLine, r.EditorBig, r.Err)

@@ -27,6 +27,8 @@ const scriptDoc = "\n\n" +
 
 // scriptJobsResult captures the job tree of a script run.
 type scriptJobsResult struct {
+	precond
+
 	// A plain run, the tree folded by hand first.
 	StartFolded, PlainFolded bool
 	StartWidth               float64
@@ -214,7 +216,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	// A single statement leaves the tree folded; unfolded, it is one job.
 	waitRun(s, func() { s.RunSQL("SELECT 1") })
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 1 })
+	r.wait("scriptJobsFlow: len(s.JobList().Rows()) == 1", func() bool { return len(s.JobList().Rows()) == 1 })
 	onMain(func() {
 		r.PlainFolded = s.JobList().Folded()
 		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
@@ -255,7 +257,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	// the script's own job ID (read on the main thread, in waitMain).
 	child := s.StatementJob
 
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && shownDone(s, child(3)) })
+	r.wait("scriptJobsFlow: s.JobList().Picked() == 3 && shownDone(s, child(3))", func() bool { return s.JobList().Picked() == 3 && shownDone(s, child(3)) })
 	onMain(func() {
 		r.Unfolded = !s.JobList().Folded()
 		r.Labels, r.Symbols = treeLabels(s), treeSymbols(s)
@@ -267,8 +269,8 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	// Statement 2: every tab shows its job.
 	pickNode(s, 1)
-	waitMain(loadTimeout, func() bool { return shownDone(s, child(1)) && s.Plan.Rows() == 3 })
-	waitMain(loadTimeout, func() bool { v, _ := s.Job.Value("Job ID"); return strings.HasSuffix(v, "_1") })
+	r.wait("scriptJobsFlow: shownDone(s, child(1)) && s.Plan.Rows() == 3", func() bool { return shownDone(s, child(1)) && s.Plan.Rows() == 3 })
+	r.wait("scriptJobsFlow: v, _ := s.Job.Value(\"Job ID\"); return strings.HasSuffix(v, \"_1\")", func() bool { v, _ := s.Job.Value("Job ID"); return strings.HasSuffix(v, "_1") })
 
 	var pick2 *app.Run
 
@@ -281,23 +283,23 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	// Statement 1 (CTAS): its statement summary, no grid.
 	pickNode(s, 0)
-	waitMain(loadTimeout, func() bool { return shownDone(s, child(0)) && s.Results.SummaryLine().Visible })
+	r.wait("scriptJobsFlow: shownDone(s, child(0)) && s.Results.SummaryLine().Visible", func() bool { return shownDone(s, child(0)) && s.Results.SummaryLine().Visible })
 	onMain(func() { r.DDLSummary = s.Results.SummaryLine() }) // a CTAS: its rows under the line
 
 	// Statement 4: its 7 rows.
 	pickNode(s, 3)
-	waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return shownDone(s, child(3)) && n == 7 })
+	r.wait("scriptJobsFlow: n, _ := s.Results.LoadedRows(); return shownDone(s, child(3)) && n == 7", func() bool { n, _ := s.Results.LoadedRows(); return shownDone(s, child(3)) && n == 7 })
 	onMain(func() { r.Rows4, _ = s.Results.LoadedRows() })
 
 	// Statement 3 after 2: its own plan; statement 2's run is let go.
 	pickNode(s, 2)
-	waitMain(loadTimeout, func() bool { return shownDone(s, child(2)) && s.Plan.Rows() == 4 })
-	waitMain(loadTimeout, func() bool { return pick2.Owners() == 0 })
+	r.wait("scriptJobsFlow: shownDone(s, child(2)) && s.Plan.Rows() == 4", func() bool { return shownDone(s, child(2)) && s.Plan.Rows() == 4 })
+	r.wait("scriptJobsFlow: pick2.Owners() == 0", func() bool { return pick2.Owners() == 0 })
 	onMain(func() { r.Pick3Plan, r.Pick2Owners = s.Plan.Rows(), pick2.Owners() })
 
 	// The script again: the same run as before the first pick.
 	pickNode(s, -1)
-	waitMain(loadTimeout, func() bool { return s.Results.Current() == run })
+	r.wait("scriptJobsFlow: s.Results.Current() == run", func() bool { return s.Results.Current() == run })
 	onMain(func() { r.BackSame, r.BackHeldNone = s.Results.Current() == run, s.HeldRun() == nil })
 	scriptListing(s, &r)
 	scriptLineage(s, &r)
@@ -324,10 +326,10 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	// A statement picked, another query and back: the script, on Script.
 	pickNode(s, 0)
-	waitMain(loadTimeout, func() bool { return shownDone(s, child(0)) })
+	r.wait("scriptJobsFlow: shownDone(s, child(0))", func() bool { return shownDone(s, child(0)) })
 	onMain(func() { s.OpenLibraryQuery(other.Path) })
 	onMain(func() { s.OpenLibraryQuery(q.Path) })
-	waitMain(loadTimeout, func() bool { return s.Results.Current() == run && len(s.JobList().Rows()) == 5 })
+	r.wait("scriptJobsFlow: s.Results.Current() == run && len(s.JobList().Rows()) == 5", func() bool { return s.Results.Current() == run && len(s.JobList().Rows()) == 5 })
 	onMain(func() { r.ParkPicked, r.ParkSame = s.JobList().Picked(), s.Results.Current() == run })
 
 	scriptHistory(s, job, &r)
@@ -355,7 +357,7 @@ func scriptHistory(s *ui.Shell, job string, r *scriptJobsResult) {
 
 	found := -1
 
-	waitMain(loadTimeout, func() bool {
+	r.wait("scriptHistory wait 1", func() bool {
 		found = slices.IndexFunc(s.History.Rows(), func(j app.JobRow) bool { return j.Ref.JobID == job })
 
 		return found >= 0
@@ -368,12 +370,12 @@ func scriptHistory(s *ui.Shell, job string, r *scriptJobsResult) {
 	}
 
 	onMain(func() { runMenuItem(s.History.Menu(found), "Show Results") })
-	waitMain(loadTimeout, func() bool {
+	r.wait("scriptHistory wait 2", func() bool {
 		return len(s.JobList().Rows()) == 5 && s.Results.Current().Snapshot().Kind == app.RunKindJob
 	})
 
 	// Like a run that just ended, it picks its last statement.
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && strings.HasSuffix(shownJob(s), "_3") })
+	r.wait("scriptHistory: s.JobList().Picked() == 3 && strings.HasSuffix(shownJob(s), \"_3\")", func() bool { return s.JobList().Picked() == 3 && strings.HasSuffix(shownJob(s), "_3") })
 	onMain(func() {
 		r.HistoryRows, r.HistoryPicked, r.HistoryShows = len(s.JobList().Rows()), s.JobList().Picked(), shownJob(s)
 	})
@@ -401,7 +403,7 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 		s.RunSQL(scriptDoc)
 		run = s.Results.Current()
 	})
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 2 })
+	r.wait("scriptHeld: len(s.JobList().Rows()) == 2", func() bool { return len(s.JobList().Rows()) == 2 })
 	onMain(func() {
 		r.RunningRows, r.RunningSymbols = len(s.JobList().Rows()), treeSymbols(s)
 
@@ -413,7 +415,7 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 	})
 
 	pickNode(s, 0)
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 0 && s.HeldRun() == run })
+	r.wait("scriptHeld: s.JobList().Picked() == 0 && s.HeldRun() == run", func() bool { return s.JobList().Picked() == 0 && s.HeldRun() == run })
 	close(hold)
 
 	select {
@@ -421,7 +423,7 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 	case <-time.After(loadTimeout):
 	}
 
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 5 })
+	r.wait("scriptHeld: len(s.JobList().Rows()) == 5", func() bool { return len(s.JobList().Rows()) == 5 })
 	time.Sleep(300 * time.Millisecond) // an end pick would land by now
 	onMain(func() { r.AfterReleaseRows, r.AfterPicked = len(s.JobList().Rows()), s.JobList().Picked() })
 
@@ -432,9 +434,9 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 		s.RunSQL(scriptDoc)
 		run = s.Results.Current()
 	})
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 2 })
+	r.wait("scriptHeld: len(s.JobList().Rows()) == 2", func() bool { return len(s.JobList().Rows()) == 2 })
 	onMain(s.Stop)
-	waitMain(loadTimeout, func() bool {
+	r.wait("scriptHeld wait 1", func() bool {
 		sy := treeSymbols(s)
 
 		return run.Snapshot().State == app.RunCancelled && len(sy) == 2 && sy[1] == "slash.circle"
@@ -447,7 +449,7 @@ func scriptHeld(s *ui.Shell, r *scriptJobsResult) {
 func scriptListing(s *ui.Shell, r *scriptJobsResult) {
 	l := s.Listing()
 
-	waitMain(loadTimeout, func() bool { return l.Shown() && l.Plan.Rows() == 4 })
+	r.wait("scriptListing: l.Shown() && l.Plan.Rows() == 4", func() bool { return l.Shown() && l.Plan.Rows() == 4 })
 	onMain(func() {
 		r.TabsEnabled = s.TabSegmentEnabled(ui.TabPlan) && s.TabSegmentEnabled(ui.TabGraph)
 		r.Listing = l.Shown()
@@ -473,7 +475,7 @@ func scriptListing(s *ui.Shell, r *scriptJobsResult) {
 		return out
 	}
 
-	waitMain(loadTimeout, func() bool { return slices.Equal(stages(), []string{"2", "3", "4", "5"}) })
+	r.wait("scriptListing: slices.Equal(stages(), []string{\"2\", \"3\", \"4\", \"5\"})", func() bool { return slices.Equal(stages(), []string{"2", "3", "4", "5"}) })
 	onMain(func() {
 		r.Stages = stages()
 
@@ -481,29 +483,29 @@ func scriptListing(s *ui.Shell, r *scriptJobsResult) {
 		s.SelectTab(ui.TabPlan)
 		l.Plan.Outline.Select(l.Plan.Item(2))
 	})
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 2 && s.Plan.Rows() == 4 })
+	r.wait("scriptListing: s.JobList().Picked() == 2 && s.Plan.Rows() == 4", func() bool { return s.JobList().Picked() == 2 && s.Plan.Rows() == 4 })
 	onMain(func() { r.TablePicked, r.TablePlan = s.JobList().Picked(), s.Plan.Rows() })
 
 	// View Results on a CTAS statement: the grid of its created rows
 	// takes the focus; on the query: its grid.
 	pickNode(s, -1)
-	waitMain(loadTimeout, func() bool { return l.Shown() })
+	r.wait("scriptListing: l.Shown()", func() bool { return l.Shown() })
 	onMain(func() { s.SelectTab(ui.TabPlan); l.Plan.ClickViewResults(1) })
-	waitMain(loadTimeout, func() bool { return s.Results.Focused(s.Window) == "grid" })
+	r.wait("scriptListing: s.Results.Focused(s.Window) == \"grid\"", func() bool { return s.Results.Focused(s.Window) == "grid" })
 	onMain(func() {
 		r.ViewDDLPicked, r.ViewDDLTab, r.ViewDDLFocus = s.JobList().Picked(), s.SelectedTab(), s.Results.Focused(s.Window)
 	})
 
 	pickNode(s, -1)
-	waitMain(loadTimeout, func() bool { return l.Shown() })
+	r.wait("scriptListing: l.Shown()", func() bool { return l.Shown() })
 	onMain(func() { s.SelectTab(ui.TabGraph); l.Graph.ClickViewResults(3) })
-	waitMain(loadTimeout, func() bool { return s.Results.Focused(s.Window) == "grid" })
+	r.wait("scriptListing: s.Results.Focused(s.Window) == \"grid\"", func() bool { return s.Results.Focused(s.Window) == "grid" })
 	onMain(func() {
 		r.ViewRowsPicked, r.ViewRowTab, r.ViewRowsFocus = s.JobList().Picked(), s.SelectedTab(), s.Results.Focused(s.Window)
 	})
 
 	pickNode(s, -1)
-	waitMain(loadTimeout, func() bool { return l.Shown() })
+	r.wait("scriptListing: l.Shown()", func() bool { return l.Shown() })
 }
 
 // scriptMenu opens statement 4 and the script in new windows and copies
@@ -520,7 +522,7 @@ func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
 
 	var w *ui.ResultsWindow
 
-	waitMain(loadTimeout, func() bool {
+	r.wait("scriptMenu wait 1", func() bool {
 		ws := s.ResultsWindows()
 		if len(ws) > before {
 			w = ws[len(ws)-1]
@@ -543,7 +545,7 @@ func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
 		before = len(s.ResultsWindows())
 		runMenuItem(s.JobList().Menu(-1), "Open in New Window")
 	})
-	waitMain(loadTimeout, func() bool { return len(s.ResultsWindows()) > before })
+	r.wait("scriptMenu: len(s.ResultsWindows()) > before", func() bool { return len(s.ResultsWindows()) > before })
 	w = nil
 
 	onMain(func() {
@@ -562,7 +564,7 @@ func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
 		appkit.CopyToPasteboard("")
 		runMenuItem(s.JobList().Menu(2), "Copy as JSON")
 	})
-	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Message().Text, "Copied ") })
+	r.wait("scriptMenu: strings.HasPrefix(s.Message().Text, \"Copied \")", func() bool { return strings.HasPrefix(s.Message().Text, "Copied ") })
 	onMain(func() {
 		var j struct {
 			JobReference struct {
@@ -583,14 +585,14 @@ func scriptMenu(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
 func scriptWindow(s *ui.Shell, w *ui.ResultsWindow, r *scriptJobsResult) {
 	mainPick := -2
 
-	waitMain(loadTimeout, func() bool { return len(w.JobList().Rows()) == 5 })
+	r.wait("scriptWindow: len(w.JobList().Rows()) == 5", func() bool { return len(w.JobList().Rows()) == 5 })
 	onMain(func() {
 		r.WindowRows, r.WindowStart = len(w.JobList().Rows()), w.JobList().Picked()
 		mainPick = s.JobList().Picked()
 		w.SelectTab(ui.TabPlan)
 		w.JobList().Outline().Select(w.JobList().Item(1))
 	})
-	waitMain(loadTimeout, func() bool { return w.Shown() != w.Run() && w.PlanRows() == 3 })
+	r.wait("scriptWindow: w.Shown() != w.Run() && w.PlanRows() == 3", func() bool { return w.Shown() != w.Run() && w.PlanRows() == 3 })
 	onMain(func() {
 		r.WindowPlan, r.MainPickKept = w.PlanRows(), s.JobList().Picked() == mainPick
 		objc.Msg(w.Window, "performClose:", objc.Nil)
@@ -607,14 +609,14 @@ func scriptLineage(s *ui.Shell, r *scriptJobsResult) {
 	}
 
 	onMain(func() { s.SelectTab(ui.TabLineage) })
-	waitMain(loadTimeout, func() bool { return s.Lineage().Scene() != nil })
+	r.wait("scriptLineage: s.Lineage().Scene() != nil", func() bool { return s.Lineage().Scene() != nil })
 
 	pickNode(s, 2)
-	waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == 3 })
+	r.wait("scriptLineage: s.Lineage().SelectedStatement() == 3", func() bool { return s.Lineage().SelectedStatement() == 3 })
 	onMain(func() { r.LineagePicked, r.LineageDimmed = s.Lineage().SelectedStatement(), s.Lineage().Dimmed() })
 
 	pickNode(s, -1)
-	waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == 0 })
+	r.wait("scriptLineage: s.Lineage().SelectedStatement() == 0", func() bool { return s.Lineage().SelectedStatement() == 0 })
 	onMain(func() { r.LineageBack, r.DimmedBack = s.Lineage().SelectedStatement(), s.Lineage().Dimmed() })
 }
 
@@ -640,7 +642,7 @@ func scriptGoTo(s *ui.Shell, r *scriptJobsResult) {
 		r.Line3 = strings.Count(doc[:max(strings.Index(doc, "CREATE TEMP TABLE smoke_c"), 0)], "\n") + 1
 	})
 	click()
-	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastGoTo(); return line == r.Line3 })
+	r.wait("scriptGoTo: line, _ := s.Editor.LastGoTo(); return line == r.Line3", func() bool { line, _ := s.Editor.LastGoTo(); return line == r.Line3 })
 	onMain(func() { r.GoTo[0], r.GoTo[1] = s.Editor.LastGoTo() })
 
 	edited := strings.Replace(doc, "smoke_c", "smoke_z", 1)
@@ -648,24 +650,24 @@ func scriptGoTo(s *ui.Shell, r *scriptJobsResult) {
 	r.Edited = waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == edited })
 	onMain(func() { s.Editor.GoTo(1, 1) })
 	click()
-	waitMain(loadTimeout, func() bool { return s.Message().Text == "The open query does not contain this script" })
+	r.wait("scriptGoTo: s.Message().Text == \"The open query does not contain this script\"", func() bool { return s.Message().Text == "The open query does not contain this script" })
 	onMain(func() {
 		r.GoToAfterEdit[0], r.GoToAfterEdit[1] = s.Editor.LastGoTo()
 		r.GoToStatus = s.Message().Text
 		s.Editor.ReplaceText(s.Workspace.DocKey(), doc)
 	})
-	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == doc })
+	r.wait("scriptGoTo: s.Workspace.Tab().SQL == doc", func() bool { return s.Workspace.Tab().SQL == doc })
 }
 
 // scriptTint picks statement 3: its three lines are tinted; the script
 // again clears the tint.
 func scriptTint(s *ui.Shell, r *scriptJobsResult) {
 	pickNode(s, 2)
-	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastStatementTint(); return line == r.Line3 })
+	r.wait("scriptTint: line, _ := s.Editor.LastStatementTint(); return line == r.Line3", func() bool { line, _ := s.Editor.LastStatementTint(); return line == r.Line3 })
 	onMain(func() { r.Tint[0], r.Tint[1] = s.Editor.LastStatementTint() })
 
 	pickNode(s, -1)
-	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastStatementTint(); return line == 0 })
+	r.wait("scriptTint: line, _ := s.Editor.LastStatementTint(); return line == 0", func() bool { line, _ := s.Editor.LastStatementTint(); return line == 0 })
 	onMain(func() { r.TintBack[0], r.TintBack[1] = s.Editor.LastStatementTint() })
 }
 
@@ -692,7 +694,7 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 		run = s.Results.Current()
 		s.OpenLibraryQuery(b)
 	})
-	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "circle.dotted" })
+	r.wait("scriptStatus: w.QuerySymbol(a) == \"circle.dotted\"", func() bool { return w.QuerySymbol(a) == "circle.dotted" })
 	onMain(func() { r.StatusRunning = w.QuerySymbol(a) })
 
 	if o := openWindow(s); o != nil {
@@ -700,7 +702,7 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 			o.SelectSidebar(ui.SidebarWorkbooks)
 			o.Workbooks.Reload()
 		})
-		waitMain(loadTimeout, func() bool { return o.Workbooks.QuerySymbol(a) == "circle.dotted" })
+		r.wait("scriptStatus: o.Workbooks.QuerySymbol(a) == \"circle.dotted\"", func() bool { return o.Workbooks.QuerySymbol(a) == "circle.dotted" })
 		onMain(func() { r.StatusOther = o.Workbooks.QuerySymbol(a) })
 		closeWindow(o)
 	}
@@ -713,7 +715,7 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 	case <-time.After(loadTimeout):
 	}
 
-	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "checkmark.circle" })
+	r.wait("scriptStatus: w.QuerySymbol(a) == \"checkmark.circle\"", func() bool { return w.QuerySymbol(a) == "checkmark.circle" })
 	onMain(func() {
 		r.StatusDone = w.QuerySymbol(a)
 		s.OpenLibraryQuery(a)
@@ -727,12 +729,12 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 	case <-time.After(loadTimeout):
 	}
 
-	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "xmark.octagon" })
+	r.wait("scriptStatus: w.QuerySymbol(a) == \"xmark.octagon\"", func() bool { return w.QuerySymbol(a) == "xmark.octagon" })
 	onMain(func() {
 		r.StatusFailed = w.QuerySymbol(a)
 		s.OpenLibraryQuery(a)
 	})
-	waitMain(loadTimeout, func() bool { return w.QuerySymbol(a) == "doc.text" })
+	r.wait("scriptStatus: w.QuerySymbol(a) == \"doc.text\"", func() bool { return w.QuerySymbol(a) == "doc.text" })
 	onMain(func() { r.StatusOpened = w.QuerySymbol(a) })
 }
 
@@ -782,13 +784,13 @@ func scriptLineageDeclare(s *ui.Shell, workbook string, r *scriptJobsResult) {
 		return
 	}
 
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 5 })
+	r.wait("scriptLineageDeclare: len(s.JobList().Rows()) == 5", func() bool { return len(s.JobList().Rows()) == 5 })
 	onMain(func() { s.SelectTab(ui.TabLineage) })
-	waitMain(loadTimeout, func() bool { return s.Lineage().Scene() != nil })
+	r.wait("scriptLineageDeclare: s.Lineage().Scene() != nil", func() bool { return s.Lineage().Scene() != nil })
 
 	pick := func(stmt, want int) int {
 		pickNode(s, stmt)
-		waitMain(loadTimeout, func() bool { return s.Lineage().SelectedStatement() == want })
+		r.wait("scriptLineageDeclare: s.Lineage().SelectedStatement() == want", func() bool { return s.Lineage().SelectedStatement() == want })
 
 		got := -1
 		onMain(func() { got = s.Lineage().SelectedStatement() })
@@ -799,7 +801,7 @@ func scriptLineageDeclare(s *ui.Shell, workbook string, r *scriptJobsResult) {
 	r.DeclareCTAS = pick(1, 2)
 	r.DeclareSelect = pick(3, 4)
 	r.DeclareNone = pick(0, 0)
-	waitMain(loadTimeout, func() bool { return s.Lineage().Mismatch() != "" })
+	r.wait("scriptLineageDeclare: s.Lineage().Mismatch() != \"\"", func() bool { return s.Lineage().Mismatch() != "" })
 	onMain(func() { r.DeclareMismatch, r.DeclareDimmed = s.Lineage().Mismatch(), s.Lineage().Dimmed() })
 	pickNode(s, -1)
 
@@ -819,7 +821,7 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 		return
 	}
 
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 3 && s.JobList().Picked() == 1 })
+	r.wait("scriptRowless: len(s.JobList().Rows()) == 3 && s.JobList().Picked() == 1", func() bool { return len(s.JobList().Rows()) == 3 && s.JobList().Picked() == 1 })
 
 	open := func(stmt int) *ui.ResultsWindow {
 		before := 0
@@ -831,7 +833,7 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 
 		var w *ui.ResultsWindow
 
-		waitMain(loadTimeout, func() bool {
+		r.wait("scriptRowless wait 1", func() bool {
 			if ws := s.ResultsWindows(); len(ws) > before {
 				w = ws[len(ws)-1]
 			}
@@ -843,7 +845,7 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 	}
 
 	if w := open(1); w != nil {
-		waitMain(loadTimeout, func() bool { return w.SummaryLine().Visible })
+		r.wait("scriptRowless: w.SummaryLine().Visible", func() bool { return w.SummaryLine().Visible })
 		onMain(func() {
 			r.CTASWindowLine = w.SummaryLine().Line + " " + w.SummaryLine().Object
 			objc.Msg(w.Window, "performClose:", objc.Nil)
@@ -851,7 +853,7 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 	}
 
 	if w := open(-1); w != nil {
-		waitMain(loadTimeout, func() bool { return len(w.JobList().Rows()) == 3 })
+		r.wait("scriptRowless: len(w.JobList().Rows()) == 3", func() bool { return len(w.JobList().Rows()) == 3 })
 		onMain(func() {
 			r.DDLScriptRows, r.DDLScriptListing = len(w.JobList().Rows()), w.JobList().Picked() == -1
 			objc.Msg(w.Window, "performClose:", objc.Nil)
@@ -863,11 +865,13 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 // statement: the script stops there.
 func scriptFailed(s *ui.Shell, r *scriptJobsResult) {
 	waitRun(s, func() { s.RunSQL(strings.Replace(scriptDoc, "SELECT 3", "SELEC 3", 1)) })
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 4 })
+	r.wait("scriptFailed: len(s.JobList().Rows()) == 4", func() bool { return len(s.JobList().Rows()) == 4 })
 	onMain(func() { r.FailedSymbols = treeSymbols(s) })
 }
 
 func scriptJobsChecks(rep *Report, r scriptJobsResult) {
+	r.checkPreconditions(rep, "script-jobs")
+
 	rep.check("script-folded-start", r.Err == "" && r.StartFolded && r.StartWidth == 28 && r.PlainFolded &&
 		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
 		"folded %v (%v pt), after SELECT 1 folded %v, unfolded rows %q %s", r.StartFolded, r.StartWidth, r.PlainFolded, r.PlainRows, r.Err)

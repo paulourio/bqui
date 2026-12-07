@@ -25,6 +25,8 @@ const (
 
 // scriptSortResult captures sorts of a script statement's result.
 type scriptSortResult struct {
+	precond
+
 	Err                     string
 	AscText, DescText       string
 	DescFirst               string
@@ -87,7 +89,7 @@ func scriptSortFlow(s *ui.Shell) scriptSortResult {
 		return r
 	}
 
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 })
+	r.wait("scriptSortFlow: s.JobList().Picked() == 3", func() bool { return s.JobList().Picked() == 3 })
 
 	if !pickStatement2(s) {
 		r.Err = "statement 2 never showed its rows"
@@ -104,10 +106,10 @@ func scriptSortFlow(s *ui.Shell) scriptSortResult {
 	desc := sortScriptHead + sortScriptMid + "\n|> ORDER BY total DESC" + sortScriptTail
 
 	sortBy("total", "Sort Ascending")
-	waitMain(loadTimeout, sqlIs(asc))
+	r.wait("scriptSortFlow wait 1", sqlIs(asc))
 	onMain(func() { r.AscText = s.Workspace.Tab().SQL })
 	sortBy("total", "Sort Descending")
-	waitMain(loadTimeout, sqlIs(desc))
+	r.wait("scriptSortFlow wait 2", sqlIs(desc))
 	onMain(func() {
 		r.DescText, r.DescFirst = s.Workspace.Tab().SQL, plainNumber(firstCell(s, "total"))
 		r.DescPicked, r.DescHeld = s.JobList().Picked(), s.HeldRun() == run
@@ -115,7 +117,7 @@ func scriptSortFlow(s *ui.Shell) scriptSortResult {
 
 	// Statement 3 moved down a line: its tint follows.
 	pickNode(s, 2)
-	waitMain(loadTimeout, func() bool { line, _ := s.Editor.LastStatementTint(); return line == 5 })
+	r.wait("scriptSortFlow: line, _ := s.Editor.LastStatementTint(); return line == 5", func() bool { line, _ := s.Editor.LastStatementTint(); return line == 5 })
 	onMain(func() { r.Tint[0], r.Tint[1] = s.Editor.LastStatementTint() })
 
 	scriptSortServer(s, run, &r)
@@ -156,7 +158,7 @@ func scriptSortServer(s *ui.Shell, run *app.Run, r *scriptSortResult) {
 	})
 
 	r.ServerShown = shownSort(s.Results, results.SortBy(id, true))
-	waitMain(loadTimeout, func() bool { return strings.Contains(s.Workspace.Tab().SQL, "order_id DESC") })
+	r.wait("scriptSortServer: strings.Contains(s.Workspace.Tab().SQL, \"order_id DESC\")", func() bool { return strings.Contains(s.Workspace.Tab().SQL, "order_id DESC") })
 	onMain(func() {
 		r.ServerFirst = plainNumber(firstCell(s, "order_id"))
 		r.ServerPicked, r.ServerHeld = s.JobList().Picked(), s.HeldRun() == run
@@ -179,7 +181,7 @@ func scriptSortControls(s *ui.Shell, r *scriptSortResult) {
 		s.SetSortEditsMode(app.SortEditsJobs)
 		s.Results.RunHeaderMenuItem(s.Results.ColumnIndex("total"), "Sort Ascending")
 	})
-	waitMain(loadTimeout, func() bool { key, _ := s.Results.SortState(); return key.On })
+	r.wait("scriptSortControls: key, _ := s.Results.SortState(); return key.On", func() bool { key, _ := s.Results.SortState(); return key.On })
 	time.Sleep(settleDelay)
 	onMain(func() {
 		r.JobsModeText, r.JobsFirst = strings.TrimPrefix(s.Workspace.Tab().SQL, before), plainNumber(firstCell(s, "total"))
@@ -187,7 +189,7 @@ func scriptSortControls(s *ui.Shell, r *scriptSortResult) {
 	})
 
 	runQuery(s, sortScriptDoc)
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 })
+	r.wait("scriptSortControls: s.JobList().Picked() == 3", func() bool { return s.JobList().Picked() == 3 })
 
 	if !pickStatement2(s) {
 		return
@@ -197,7 +199,7 @@ func scriptSortControls(s *ui.Shell, r *scriptSortResult) {
 		before = s.Workspace.Tab().SQL
 		s.Results.RunHeaderMenuItem(s.Results.ColumnIndex("total"), "Sort Descending")
 	})
-	waitMain(loadTimeout, func() bool { key, _ := s.Results.SortState(); return key.On && key.Desc })
+	r.wait("scriptSortControls: key, _ := s.Results.SortState(); return key.On && key.Desc", func() bool { key, _ := s.Results.SortState(); return key.On && key.Desc })
 	time.Sleep(settleDelay)
 	onMain(func() {
 		r.ControlText = strings.TrimPrefix(s.Workspace.Tab().SQL, before)
@@ -213,12 +215,12 @@ func scriptSortLoop(s *ui.Shell, r *scriptSortResult) {
 		return
 	}
 
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 9 })
+	r.wait("scriptSortLoop: s.JobList().Picked() == 9", func() bool { return s.JobList().Picked() == 9 })
 	onMain(func() {
 		s.JobList().Outline().Expand(s.JobList().GroupItem(0), false)
 		s.JobList().Outline().Select(s.JobList().Item(3))
 	})
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && firstCell(s, "odd") == "3" })
+	r.wait("scriptSortLoop: s.JobList().Picked() == 3 && firstCell(s, \"odd\") == \"3\"", func() bool { return s.JobList().Picked() == 3 && firstCell(s, "odd") == "3" })
 
 	var before string
 
@@ -226,7 +228,7 @@ func scriptSortLoop(s *ui.Shell, r *scriptSortResult) {
 		before = s.Workspace.Tab().SQL
 		s.Results.RunHeaderMenuItem(s.Results.ColumnIndex("odd"), "Sort Descending")
 	})
-	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Message().Text, "Query not changed") })
+	r.wait("scriptSortLoop: strings.HasPrefix(s.Message().Text, \"Query not changed\")", func() bool { return strings.HasPrefix(s.Message().Text, "Query not changed") })
 	onMain(func() {
 		r.LoopRefusal = s.Message().Text
 		r.LoopUnedited = s.Workspace.Tab().SQL == before
@@ -239,6 +241,8 @@ func plainNumber(s string) string {
 }
 
 func scriptSortChecks(rep *Report, r scriptSortResult) {
+	r.checkPreconditions(rep, "script-sort")
+
 	asc := sortScriptHead + sortScriptMid + "\n|> ORDER BY total" + sortScriptTail
 	desc := sortScriptHead + sortScriptMid + "\n|> ORDER BY total DESC" + sortScriptTail
 

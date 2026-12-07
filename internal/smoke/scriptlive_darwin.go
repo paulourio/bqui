@@ -21,6 +21,8 @@ var scriptStages = []string{"2", "3", "4", "5"}
 // scriptLiveResult captures listings shaped like BigQuery's (live checks
 // of 2026-12-06).
 type scriptLiveResult struct {
+	precond
+
 	Err string
 	// Plans in the listing: stage cells filled without reading the
 	// statements' jobs (control: a listing without plans reads them).
@@ -47,7 +49,7 @@ func listingStages(s *ui.Shell, want []string) []string {
 
 	var out []string
 
-	waitMain(loadTimeout, func() bool {
+	waitMain(loadTimeout, func() bool { // the check compares the cells it returns
 		out = stages()
 
 		return l.Shown() && l.Plan.Rows() == n && slices.Equal(out, want)
@@ -80,7 +82,7 @@ func scriptLiveFlow(s *ui.Shell) scriptLiveResult {
 		}
 
 		// The end pick opens statement 4: one read of its job.
-		waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 })
+		r.wait("scriptLiveFlow: s.JobList().Picked() == 3", func() bool { return s.JobList().Picked() == 3 })
 		pickNode(s, -1)
 		stages := listingStages(s, scriptStages)
 
@@ -105,11 +107,11 @@ func scriptLiveFlow(s *ui.Shell) scriptLiveResult {
 		s.RunSQL(scriptDoc)
 		run = s.Results.Current()
 	})
-	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 2 })
+	r.wait("scriptLiveFlow: len(s.JobList().Rows()) == 2", func() bool { return len(s.JobList().Rows()) == 2 })
 	onMain(s.Stop)
-	waitMain(loadTimeout, func() bool { return run.Snapshot().State == app.RunCancelled })
+	r.wait("scriptLiveFlow: run.Snapshot().State == app.RunCancelled", func() bool { return run.Snapshot().State == app.RunCancelled })
 	onMain(func() { r.LateSymbols = treeSymbols(s) })
-	waitMain(loadTimeout, func() bool { sy := treeSymbols(s); return len(sy) == 2 && sy[1] == "slash.circle" })
+	r.wait("scriptLiveFlow: sy := treeSymbols(s); return len(sy) == 2 && sy[1] == \"slash.circle\"", func() bool { sy := treeSymbols(s); return len(sy) == 2 && sy[1] == "slash.circle" })
 	onMain(func() { r.SettledSymbols = treeSymbols(s) })
 	time.Sleep(settleDelay)
 
@@ -117,6 +119,8 @@ func scriptLiveFlow(s *ui.Shell) scriptLiveResult {
 }
 
 func scriptLiveChecks(rep *Report, r scriptLiveResult) {
+	r.checkPreconditions(rep, "script-live")
+
 	want := scriptStages
 	rep.check("script-live-plans", r.Err == "" && slices.Equal(r.PlanStages, want) && r.PlanGets <= 1 &&
 		slices.Equal(r.NoPlanStages, want) && r.NoPlanGets >= 3,

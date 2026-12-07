@@ -36,6 +36,8 @@ const dynamicDoc = "-- fake-fixture: dynamic-sql\n" +
 
 // scriptGroupsResult captures statements a script runs several times.
 type scriptGroupsResult struct {
+	precond
+
 	Err             string
 	Top             []string // the tree's top-level labels after the root
 	RootSymbol      string
@@ -137,7 +139,7 @@ func scriptGroupsFlow(s *ui.Shell, dir string) scriptGroupsResult {
 	}
 
 	// The end picks the last job: SELECT 'after'.
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 9 && firstCell(s, "done") == "after" })
+	r.wait("scriptGroupsFlow: s.JobList().Picked() == 9 && firstCell(s, \"done\") == \"after\"", func() bool { return s.JobList().Picked() == 9 && firstCell(s, "done") == "after" })
 	onMain(func() {
 		r.Top, r.EndPicked, r.EndShows = topLabels(s), s.JobList().Picked(), firstCell(s, "done")
 		r.RootSymbol = s.JobList().Symbol(0)
@@ -165,7 +167,7 @@ func scriptGroupPick(s *ui.Shell, r *scriptGroupsResult) {
 	l := s.Listing()
 
 	onMain(func() { s.JobList().Outline().Select(s.JobList().GroupItem(1)) })
-	waitMain(loadTimeout, func() bool { return l.Shown() && l.Plan.Rows() == 3 })
+	r.wait("scriptGroupPick: l.Shown() && l.Plan.Rows() == 3", func() bool { return l.Shown() && l.Plan.Rows() == 3 })
 	onMain(func() {
 		r.GroupListing = l.Plan.Rows()
 		for i := range r.GroupListing {
@@ -184,7 +186,7 @@ func scriptGroupRun(s *ui.Shell, r *scriptGroupsResult) {
 		s.JobList().Outline().Expand(s.JobList().GroupItem(0), false)
 		s.JobList().Outline().Select(s.JobList().Item(3))
 	})
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 3 && firstCell(s, "odd") == "3" })
+	r.wait("scriptGroupRun: s.JobList().Picked() == 3 && firstCell(s, \"odd\") == \"3\"", func() bool { return s.JobList().Picked() == 3 && firstCell(s, "odd") == "3" })
 	onMain(func() {
 		r.OddRun2, r.OddRun2Picked, r.OddRun2Expanded = firstCell(s, "odd"), s.JobList().Picked(), s.JobList().IsExpanded(0)
 	})
@@ -199,14 +201,14 @@ func scriptLoop150(s *ui.Shell, r *scriptGroupsResult) {
 		return
 	}
 
-	waitMain(loadTimeout, func() bool { return len(topLabels(s)) == 5 && s.JobList().Picked() == 301 })
+	r.wait("scriptLoop150: len(topLabels(s)) == 5 && s.JobList().Picked() == 301", func() bool { return len(topLabels(s)) == 5 && s.JobList().Picked() == 301 })
 	onMain(func() {
 		r.LoopTop = topLabels(s)
 		// Statement 2 + 2·36: the 37th turn's SELECT.
 		s.JobList().Outline().Expand(s.JobList().GroupItem(1), false)
 		s.JobList().Outline().Select(s.JobList().Item(73))
 	})
-	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 73 && firstCell(s, "i") == "37" })
+	r.wait("scriptLoop150: s.JobList().Picked() == 73 && firstCell(s, \"i\") == \"37\"", func() bool { return s.JobList().Picked() == 73 && firstCell(s, "i") == "37" })
 	onMain(func() {
 		r.LoopRun37 = firstCell(s, "i")
 		for _, row := range s.JobList().Rows() {
@@ -260,11 +262,13 @@ func scriptDynamic(s *ui.Shell, r *scriptGroupsResult) {
 		return
 	}
 
-	waitMain(loadTimeout, func() bool { return len(topLabels(s)) == 4 })
+	r.wait("scriptDynamic: len(topLabels(s)) == 4", func() bool { return len(topLabels(s)) == 4 })
 	onMain(func() { r.DynamicTop = topLabels(s) })
 }
 
 func scriptGroupsChecks(rep *Report, r scriptGroupsResult) {
+	r.checkPreconditions(rep, "script-groups")
+
 	rep.check("script-groups-dynamic", len(r.DynamicTop) == 4 && r.DynamicTop[1] == "1  SELECT 1 AS a" &&
 		r.DynamicTop[2] == "2  SELECT 2 AS b" && r.DynamicTop[3] == "×2  SELECT 1 AS loop_1",
 		"EXECUTE IMMEDIATE: tree %q (two rows, one ×2 group)", r.DynamicTop)
