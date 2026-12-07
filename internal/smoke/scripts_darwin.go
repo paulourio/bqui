@@ -112,7 +112,9 @@ type scriptJobsResult struct {
 	// position, not by count.
 	DeclareCTAS, DeclareSelect, DeclareNone int
 	DeclareMismatch                         string
-	DeclareDimmed                           bool // dimmed with no box picked (must not be)
+	// Two statements on one line: the boxes the picks select.
+	SameLineCTAS, SameLineSelect int
+	DeclareDimmed                bool // dimmed with no box picked (must not be)
 
 	// Go to a statement in the editor.
 	GoTo, GoToAfterEdit [2]int
@@ -802,7 +804,35 @@ func scriptLineageDeclare(s *ui.Shell, workbook string, r *scriptJobsResult) {
 	waitMain(loadTimeout, func() bool { return s.Lineage().Mismatch() != "" })
 	onMain(func() { r.DeclareMismatch, r.DeclareDimmed = s.Lineage().Mismatch(), s.Lineage().Dimmed() })
 	pickNode(s, -1)
+
+	// Two statements on one line: the box at the statement's column.
+	r.SameLineCTAS, r.SameLineSelect = -1, -1
+
+	one, err := s.Workspace.Library().CreateQuery(workbook, sameLineDoc)
+	if err != nil {
+		r.Err = err.Error()
+
+		return
+	}
+
+	onMain(func() { s.OpenLibraryQuery(one.Path) })
+
+	if run := waitRun(s, func() { s.RunSQL(sameLineDoc) }); run == nil {
+		r.Err = "the one-line script did not run"
+
+		return
+	}
+
+	waitMain(loadTimeout, func() bool { return len(s.JobList().Rows()) == 3 })
+	waitMain(loadTimeout, func() bool { return s.Lineage().Scene() != nil })
+
+	r.SameLineSelect = pick(1, 2)
+	r.SameLineCTAS = pick(0, 1)
+	pickNode(s, -1)
 }
+
+// sameLineDoc is a script of two statements on one line.
+const sameLineDoc = "CREATE TEMP TABLE sl_a AS SELECT 1 AS x; SELECT x FROM sl_a LIMIT 1;\n"
 
 // ddlLastDoc is a script whose last statement returns no rows.
 const ddlLastDoc = "SELECT 1 AS x LIMIT 2;\nCREATE TEMP TABLE smoke_e AS SELECT 2 AS y;\n"
@@ -939,6 +969,8 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		r.StatusDone == "checkmark.circle" && r.StatusFailed == "xmark.octagon" && r.StatusOpened == "doc.text",
 		"running %q (second window %q), done %q, failed %q, opened %q",
 		r.StatusRunning, r.StatusOther, r.StatusDone, r.StatusFailed, r.StatusOpened)
+	rep.check("script-lineage-same-line", r.SameLineSelect == 2 && r.SameLineCTAS == 1,
+		"one line, two statements: the SELECT selects box %d (want 2), the CTAS box %d (want 1)", r.SameLineSelect, r.SameLineCTAS)
 	rep.check("script-lineage-position", r.DeclareCTAS == 2 && r.DeclareSelect == 4 && r.DeclareNone == 0 &&
 		r.DeclareMismatch == "The open query no longer matches this run." && !r.DeclareDimmed,
 		"DECLARE script: CTAS → box %d (want 2), SELECT → box %d (want 4), DECLARE → %d with %q",

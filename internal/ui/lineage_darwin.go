@@ -313,11 +313,15 @@ func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
 // statement the open query has no box for.
 const lineageMismatch = "The open query no longer matches this run."
 
-// focusLine selects the statement box that starts on document line line
-// and scrolls it into view (the job tree picked that statement). Line 0
-// with picked clears the selection and says the open query does not match
-// the run; without picked it only clears what focusLine selected.
-func (p *LineagePane) focusLine(line int, picked bool) {
+// lineFocus is where a statement starts in the document: 1-based line
+// and column (line 0: nowhere).
+type lineFocus struct{ line, col int }
+
+// focusLine selects the statement box that starts at at and scrolls it
+// into view (the job tree picked that statement). Line 0 with picked
+// clears the selection and says the open query does not match the run;
+// without picked it only clears what focusLine selected.
+func (p *LineagePane) focusLine(at lineFocus, picked bool) {
 	if p.scene == nil || p.lay == nil {
 		appkit.SetHidden(p.mismatch, true)
 
@@ -334,8 +338,8 @@ func (p *LineagePane) focusLine(line int, picked bool) {
 	p.focusKey = 0
 
 	i := int32(-1)
-	if line > 0 {
-		i = p.boxOnLine(line)
+	if at.line > 0 {
+		i = p.boxAt(at)
 	}
 
 	appkit.SetHidden(p.mismatch, !picked || i >= 0)
@@ -355,13 +359,41 @@ func (p *LineagePane) focusLine(line int, picked bool) {
 	appkit.SetNeedsDisplay(p.Canvas)
 }
 
-// boxOnLine is the element of the statement box that starts on document
-// line line, or -1.
-func (p *LineagePane) boxOnLine(line int) int32 {
+// boxAt is the element of the statement that starts at at, or -1: its
+// box, else the CALL or EXECUTE IMMEDIATE node there (a statement that
+// runs in a called procedure or dynamic SQL sits at its CALL or EXECUTE
+// IMMEDIATE). Line and column both match: two statements may share a
+// line. A line with a single box takes it whatever the column (columns
+// can count differently, as with tabs).
+func (p *LineagePane) boxAt(at lineFocus) int32 {
+	dynamic, onLine, boxes := int32(-1), int32(-1), 0
+
 	for i := range int32(p.scene.Len()) { //nolint:gosec // bounded by dag.MaxNodes
-		if nd := p.scene.Node(i); nd != nil && nd.Kind == lineage.KindBox && int(nd.Line) == line {
-			return i
+		nd := p.scene.Node(i)
+		if nd == nil || int(nd.Line) != at.line {
+			continue
 		}
+
+		switch nd.Kind {
+		case lineage.KindBox:
+			if int(nd.Column) == at.col {
+				return i
+			}
+
+			onLine, boxes = i, boxes+1
+		case lineage.KindDynamic:
+			if int(nd.Column) == at.col && dynamic < 0 {
+				dynamic = i
+			}
+		default: // tables, CTEs, variables: not statements
+		}
+	}
+
+	switch {
+	case dynamic >= 0:
+		return dynamic
+	case boxes == 1:
+		return onLine
 	}
 
 	return -1

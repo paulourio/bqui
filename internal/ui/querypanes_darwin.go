@@ -282,21 +282,22 @@ func (s *Shell) focusLineage(st *app.Statement, sql string, run int) {
 	gen := s.lineageGen
 
 	if st == nil {
-		s.lineage.focusLine(0, false)
+		s.lineage.focusLine(lineFocus{}, false)
 
 		return
 	}
 
-	s.statementInEditor(*st, sql, run, func(line, _, _ int, ok bool) {
+	s.statementInEditor(*st, sql, run, func(line, col, _ int, ok bool) {
 		if gen != s.lineageGen {
 			return
 		}
 
+		at := lineFocus{line: line, col: col}
 		if !ok {
-			line = 0
+			at = lineFocus{}
 		}
 
-		s.lineage.focusLine(line, true)
+		s.lineage.focusLine(at, true)
 	})
 }
 
