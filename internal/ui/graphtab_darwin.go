@@ -27,10 +27,11 @@ type graphTab struct {
 
 // Split view settings.
 const (
-	splitDividerThin   = int64(2) // NSSplitViewDividerStyleThin
-	statementHolding   = float32(260)
-	graphHolding       = float32(250)
-	statementMinGraphW = 200.0 // the graph keeps at least this much
+	splitDividerThin     = int64(2) // NSSplitViewDividerStyleThin
+	statementHolding     = float32(260)
+	graphHolding         = float32(250)
+	statementMinGraphW   = 200.0 // the graph keeps at least this much
+	statementStartHeight = 100.0
 )
 
 func newGraphTab(stmt *StatementPane, graph objc.ID, state *app.State) *graphTab {
@@ -44,8 +45,11 @@ func newGraphTab(stmt *StatementPane, graph objc.ID, state *app.State) *graphTab
 	objc.Msg(t.split, "setDividerStyle:", splitDividerThin)
 	appkit.SetIdentifier(t.split, "graph-tab-split")
 
-	for _, v := range []objc.ID{stmt.View, graph} {
+	// Starting frames in the saved proportion: AppKit scales them to the
+	// split's first size, and restore then sets the exact width.
+	for i, v := range []objc.ID{stmt.View, graph} {
 		objc.Msg(v, "setTranslatesAutoresizingMaskIntoConstraints:", true)
+		objc.Msg(v, "setFrame:", appkit.MakeRect(0, 0, []float64{t.width, t.width * 2}[i], statementStartHeight))
 		objc.Msg(t.split, "addSubview:", v)
 	}
 
@@ -87,9 +91,13 @@ func (t *graphTab) restore() {
 
 	t.restored = true
 
-	if !t.folded {
-		objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.width, int64(0))
-	}
+	// Inside the layout pass that sized the split, AppKit would undo a new
+	// divider position: move it on the next main-loop turn.
+	objc.Main(func() {
+		if !t.folded {
+			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.width, int64(0))
+		}
+	})
 }
 
 // record remembers a divider the user moved.

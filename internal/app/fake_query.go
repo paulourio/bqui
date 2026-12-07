@@ -315,6 +315,12 @@ func (f *FakeBackend) page(ctx context.Context, job bq.JobRef, token string, max
 // CancelJob implements QueryBackend.
 func (f *FakeBackend) CancelJob(context.Context, bq.JobRef) error { return nil }
 
+// FakePlanJob is the fake backend's finished job: the recorded plan with
+// its statement (darwin tests, which run without the package folder).
+func FakePlanJob() *bigquery.Job {
+	return fakeJob(bq.JobRef{Project: FakeProject, JobID: "job_fake_plan", Location: "US"}, fakeStages)
+}
+
 // fakeJob replays a real recorded 13-stage plan (fixtures/plan.job.json):
 // after `done` of fakeStages progress steps, that share of stages is
 // COMPLETE, the next one RUNNING, the rest PENDING.

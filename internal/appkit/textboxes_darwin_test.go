@@ -43,7 +43,7 @@ func TestBoxesWrap(t *testing.T) {
 
 		rects := tv.BoxRects()
 		if len(rects) < 3 {
-			t.Fatalf("a wrapped range and a short one gave %d rects, want at least 3", len(rects))
+			t.Errorf("a wrapped range and a short one gave %d rects, want at least 3", len(rects))
 		}
 
 		if objc.Msg(tv.overlay, "hitTest:", Point{X: 10, Y: 10}) != objc.Nil {
@@ -76,7 +76,9 @@ func TestBoxesUTF16(t *testing.T) {
 			rects := tv.BoxRects()
 
 			if len(rects) != 1 {
-				t.Fatalf("box at %d: %d rects", start, len(rects))
+				t.Errorf("box at %d: %d rects", start, len(rects))
+
+				return Rect{}
 			}
 
 			return rects[0]

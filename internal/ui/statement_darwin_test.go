@@ -3,14 +3,10 @@
 package ui
 
 import (
-	"encoding/json"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"testing"
-
-	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -18,27 +14,12 @@ import (
 	"github.com/paulourio/bqui/internal/plan"
 )
 
-func planFixture(t *testing.T) (*bigquery.Job, *plan.Plan) {
-	t.Helper()
-
-	data, err := os.ReadFile("../app/fixtures/plan.job.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var j bigquery.Job
-	if err := json.Unmarshal(data, &j); err != nil {
-		t.Fatal(err)
-	}
-
-	return &j, plan.FromJob(&j)
-}
-
 // TestStatementPaneBoxes: the pane shows the job's statement, and a stage
 // boxes what it computes (the same boxes the overlay draws), says when it
 // matches nothing, and scrolls its boxes into view.
 func TestStatementPaneBoxes(t *testing.T) {
-	job, pl := planFixture(t)
+	job := app.FakePlanJob()
+	pl := plan.FromJob(job)
 
 	var (
 		p   *StatementPane
@@ -124,15 +105,19 @@ func TestGraphTabFold(t *testing.T) {
 
 	near := func(a, b float64) bool { return math.Abs(a-b) < 2 }
 
-	onMain(t, func() {
-		if tab.Folded() || !near(tab.StatementWidth(), app.StatementWidth) {
-			t.Fatalf("start: folded %v width %v", tab.Folded(), tab.StatementWidth())
-		}
+	// The saved width applies on the main-loop turn after the first
+	// layout.
+	if !pumpUntil(t, func() bool { return near(tab.StatementWidth(), app.StatementWidth) }) {
+		onMain(t, func() { t.Errorf("start: width %v, want %v", tab.StatementWidth(), app.StatementWidth) })
 
+		return
+	}
+
+	onMain(t, func() {
 		objc.Msg(tab.stmt.Fold, "performClick:", objc.Nil)
 
 		if !tab.Folded() || objc.Send[bool](tab.Unfold, "isHidden") || !objc.Send[bool](tab.stmt.View, "isHidden") {
-			t.Fatal("the fold button did not fold the pane")
+			t.Error("the fold button did not fold the pane")
 		}
 
 		objc.Msg(tab.Unfold, "performClick:", objc.Nil)
