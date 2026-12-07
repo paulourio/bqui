@@ -438,6 +438,12 @@ func call(s string) (name string, args []string, ok bool) {
 	depth := 0
 
 	for j := i; j < len(s); j++ {
+		if k := quoteEnd(s, j); k > j { // brackets in strings are text
+			j = k - 1
+
+			continue
+		}
+
 		switch s[j] {
 		case '(':
 			depth++
