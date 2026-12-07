@@ -217,6 +217,17 @@ func TestGraphTabShrinks(t *testing.T) {
 		if tab.width != app.StatementWidth {
 			t.Errorf("the shrink replaced the saved width: %v", tab.width)
 		}
+
+		// Folding and unfolding in the narrow split comes back at the
+		// width the split has room for, and keeps the saved one.
+		before := tab.StatementWidth()
+		tab.setFolded(true)
+		tab.setFolded(false)
+		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
+
+		if got := tab.StatementWidth(); math.Abs(got-before) > 2 || tab.width != app.StatementWidth {
+			t.Errorf("unfolded narrow: width %v, want %v; saved %v", got, before, tab.width)
+		}
 	})
 
 	resize(900)

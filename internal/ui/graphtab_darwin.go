@@ -102,11 +102,9 @@ func (t *graphTab) restore() {
 	first := !t.restored
 	t.restored = true
 
-	// In a split too narrow for the saved width, the pane takes what
-	// leaves the graph statementMinGraphW, without forgetting the saved
-	// width. Inside the layout pass that sized the split, AppKit would
-	// undo a new divider position: move it on the next main-loop turn.
-	at := max(min(t.width, w-statementMinGraphW), app.MinStatementWidth)
+	// Inside the layout pass that sized the split, AppKit would undo a
+	// new divider position: move it on the next main-loop turn.
+	at := t.fitWidth()
 	if !first && (t.folded || math.Abs(t.StatementWidth()-at) < 0.5) {
 		return
 	}
@@ -118,6 +116,15 @@ func (t *graphTab) restore() {
 			t.moving = false
 		}
 	})
+}
+
+// fitWidth is the pane's width in the split: the saved width or, in a
+// split too narrow for it, what leaves the graph statementMinGraphW,
+// without forgetting the saved width.
+func (t *graphTab) fitWidth() float64 {
+	w := appkit.ViewBounds(t.split).Size.Width
+
+	return max(min(t.width, w-statementMinGraphW), app.MinStatementWidth)
 }
 
 // record remembers a divider the user moved. A resize of the split itself
@@ -160,7 +167,10 @@ func (t *graphTab) setFolded(folded bool) {
 	objc.Msg(t.split, "adjustSubviews")
 
 	if !folded {
-		objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.width, int64(0))
+		// Back at the saved width, or what the split has room for.
+		t.moving = true
+		objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.fitWidth(), int64(0))
+		t.moving = false
 	}
 
 	t.save()
