@@ -93,17 +93,23 @@ const (
 // indexed gives a Map with a Note and no boxes, and the index error.
 func Build(ctx context.Context, sql string, p *plan.Plan) (*Map, error) {
 	d, err := Index(sql)
-
-	switch {
-	case errors.Is(err, ErrTooLarge):
-		return &Map{Note: NoteTooLarge}, err
-	case errors.Is(err, ErrNotOne):
-		return &Map{Note: NoteNotOne}, err
-	case err != nil:
-		return &Map{Note: NoteParse}, err
+	if err != nil {
+		return &Map{Note: NoteFor(err)}, err
 	}
 
 	return d.MapPlan(ctx, p)
+}
+
+// NoteFor is the note a map shows when Index fails with err.
+func NoteFor(err error) string {
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		return NoteTooLarge
+	case errors.Is(err, ErrNotOne):
+		return NoteNotOne
+	}
+
+	return NoteParse
 }
 
 // MapPlan maps the stages of p over an index already built: a running

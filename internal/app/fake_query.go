@@ -344,9 +344,17 @@ func fakeJob(ref bq.JobRef, done int) *bigquery.Job {
 		state = "DONE"
 	}
 
+	// The recorded statement rides along, so the Exec Graph tab's
+	// statement pane boxes what each stage computes.
+	var config *bigquery.JobConfiguration
+	if c := recorded.Configuration; c != nil && c.Query != nil {
+		config = &bigquery.JobConfiguration{Query: &bigquery.JobConfigurationQuery{Query: c.Query.Query}}
+	}
+
 	return &bigquery.Job{
-		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
-		Status:       &bigquery.JobStatus{State: state},
+		JobReference:  &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
+		Configuration: config,
+		Status:        &bigquery.JobStatus{State: state},
 		Statistics: &bigquery.JobStatistics{
 			TotalSlotMs: stats.TotalSlotMs * int64(done) / fakeStages,
 			Query:       &bigquery.JobStatistics2{QueryPlan: plan, Timeline: stats.Query.Timeline, StatementType: "SELECT"},
