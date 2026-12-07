@@ -394,24 +394,9 @@ func spanRuns(spans []Span) (text string, runs []colorRun, length uint64) {
 	var b strings.Builder
 
 	for _, sp := range spans {
-		t := sp.Text
-		if i := strings.IndexByte(t, 0); i >= 0 {
-			t = t[:i]
-		}
-
-		// NSString drops one leading byte order mark from UTF-8.
-		t = strings.TrimPrefix(t, "\ufeff")
-
-		if !utf8.ValidString(t) || t == "" {
+		t, n := cleanSpanText(sp.Text)
+		if n == 0 {
 			continue
-		}
-
-		var n uint64
-		for _, r := range t {
-			n++
-			if r >= 0x10000 {
-				n++
-			}
 		}
 
 		b.WriteString(t)
@@ -428,6 +413,64 @@ func spanRuns(spans []Span) (text string, runs []colorRun, length uint64) {
 	}
 
 	return b.String(), runs, length
+}
+
+// cleanSpanText is a span's text as spanRuns keeps it (cut at its first
+// NUL, without a leading byte order mark) and its UTF-16 length; 0 when
+// the span is dropped (empty or not valid UTF-8).
+func cleanSpanText(t string) (string, uint64) {
+	if i := strings.IndexByte(t, 0); i >= 0 {
+		t = t[:i]
+	}
+
+	// NSString drops one leading byte order mark from UTF-8.
+	t = strings.TrimPrefix(t, "\ufeff")
+
+	if !utf8.ValidString(t) || t == "" {
+		return "", 0
+	}
+
+	var n uint64
+	for _, r := range t {
+		n++
+		if r >= 0x10000 {
+			n++
+		}
+	}
+
+	return t, n
+}
+
+// spanExtra is a span's background, tooltip or link over its UTF-16 range.
+type spanExtra struct {
+	rng        nsRange
+	background objc.ID
+	toolTip    string
+	link       string
+}
+
+// spanExtras returns the ranges of the spans that set a Background,
+// ToolTip or Link, at the offsets spanRuns gives the same spans.
+func spanExtras(spans []Span) []spanExtra {
+	var (
+		out []spanExtra
+		at  uint64
+	)
+
+	for _, sp := range spans {
+		_, n := cleanSpanText(sp.Text)
+		if n == 0 {
+			continue
+		}
+
+		if sp.Background != objc.Nil || sp.ToolTip != "" || sp.Link != "" {
+			out = append(out, spanExtra{rng: nsRange{Location: at, Length: n}, background: sp.Background, toolTip: sp.ToolTip, link: sp.Link})
+		}
+
+		at += n
+	}
+
+	return out
 }
 
 // spanAttributes returns the cached {font, label color} attributes for
