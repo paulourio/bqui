@@ -84,7 +84,7 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 ### M17 — Compose (remaining work)
 
 **Status:** Core ACP client (`internal/acp`), service/controller (`internal/compose`), editor box, model picker, table-menu Compose, and interactive `<questions>` window are shipped ([roadmap-v0.md](roadmap-v0.md); full spec in [compose.md](compose.md)). Remaining open items:
-- **Step 6 (Planned):** agent tools (`describe_table`, `search_tables` over MCP through `session/new`, allowing only bqui tools) and automated before/after dry-run check with a **Fix** button for new rejections ([compose.md](compose.md)).
+- **Step 6 (Shipped, 2026-12-07):** agent tools (`describe_table`, `search_tables` over stdio MCP `bqui --compose-mcp` + authenticated Unix socket through `session/new`, `[ui.compose] tools`, allowing only bqui tools) and automated before/after BigQuery dry-run check with a **Fix** button for new rejections ([compose.md](compose.md)). Live Kiro/agy MCP and live BigQuery dry-run latency checks on macOS remain owed.
 - **Later:**
   - An evaluation set of 15–20 SQL tasks with automatic checks, run by hand against both CLIs before changing the brief or default model (shared with M18).
   - A `bquictl compose check` diagnostic exercising detection, login, one prompt, and one completion (shared with M18).
