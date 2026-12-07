@@ -43,12 +43,15 @@ func newPanesShell(t *testing.T, fake *app.FakeBackend) (s *Shell, a, b string) 
 		}
 	})
 
-	// Each Shell runs an editor page: close the ones a test left open, so
-	// a test binary does not pile up windows (creating a window stalled
-	// late in vm-test runs once a few more tests made Shells).
+	// Each Shell runs an editor page and may list a script: close the
+	// ones a test left open, so a test binary does not pile up windows
+	// and main-thread work (the ui binary timed out in vm-test).
 	t.Cleanup(func() {
 		onMain(t, func() {
 			if !s.closed {
+				// Close stops the Shell's work (a script's listing goes on
+				// refreshing otherwise); closing the window alone does not.
+				s.Close()
 				objc.Msg(s.Window, "close")
 			}
 		})
