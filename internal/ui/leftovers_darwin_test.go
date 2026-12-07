@@ -125,10 +125,6 @@ func closeApp(a *App) {
 // web views in about 0.3 s.
 const settleTimeout = 10 * time.Second
 
-// writingToolsGrace is how long settleFrees waits for the frees before it
-// looks for a view that Writing Tools holds.
-const writingToolsGrace = time.Second
-
 // settleFrees waits until the web views of the Apps the cleanup closed
 // are freed, that is until the WebKit owner counts are back to owners0,
 // what they were when the test began. Shell.Close releases its window,
@@ -138,97 +134,32 @@ const writingToolsGrace = time.Second
 // test, and a test that counts WebKit owners from its start
 // (TestHelpWindow) sees them. Past settleTimeout it fails the test.
 //
-// On a Mac with Apple Intelligence (the Mini, not the guests), Writing
-// Tools keeps the last view that showed a selection of some length, a
-// closed editor's too, until a selection elsewhere replaces it; a test
-// that leaves the editor's text selected (Query in the inspector selects
-// the template it appends) leaves that view alive. When the counts look
-// like that view (heldByWritingTools), settleFrees gives Writing Tools
-// another selection (releaseWritingTools), so the view goes and the
-// check stays strict for every other leftover.
+// A closed view that Writing Tools holds (Macs with Apple Intelligence)
+// counts too: webkit.WebView.Close makes Writing Tools let it go, so the
+// check fails if that release stops working.
 func settleFrees(t *testing.T, owners0 webkit.OwnerCounts) {
 	back := func(o webkit.OwnerCounts) bool {
 		return o.Scheme <= owners0.Scheme && o.Message <= owners0.Message && o.Navigation <= owners0.Navigation
 	}
 
-	var throwaway objc.ID
-
-	defer func() {
-		if throwaway != objc.Nil {
-			mainWait(func() { closeThrowaway(throwaway) })
-		}
-	}()
-
-	start := time.Now()
-
-	for deadline := start.Add(settleTimeout); ; {
+	for deadline := time.Now().Add(settleTimeout); ; {
 		var now webkit.OwnerCounts
 
-		mainWait(func() {
-			now = webkit.Owners()
-
-			if throwaway == objc.Nil && !back(now) && time.Since(start) > writingToolsGrace && heldByWritingTools(now, owners0) {
-				throwaway = releaseWritingTools()
-			}
-		})
+		mainWait(func() { now = webkit.Owners() })
 
 		if back(now) {
 			return
 		}
 
 		if time.Now().After(deadline) {
-			t.Errorf("the web views of the windows this test left were not freed in %v: WebKit owners %+v, %+v when the test began (Writing Tools given another selection: %v)",
-				settleTimeout, now, owners0, throwaway != objc.Nil)
+			t.Errorf("the web views of the windows this test left were not freed in %v: WebKit owners %+v, %+v when the test began",
+				settleTimeout, now, owners0)
 
 			return
 		}
 
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// heldByWritingTools reports whether the owners past owners0 are the one
-// closed view Writing Tools may hold: a single scheme handler whose view
-// was closed (WebView.Close removed its message handler and navigation
-// delegate), while Writing Tools' affordance window exists. Main thread.
-func heldByWritingTools(now, owners0 webkit.OwnerCounts) bool {
-	if now.Scheme != owners0.Scheme+1 || now.Message > owners0.Message || now.Navigation > owners0.Navigation {
-		return false
-	}
-
-	return slices.ContainsFunc(nsAppWindows(), func(w objc.ID) bool {
-		return objc.GoString(objc.Msg(w, "className")) == "WTAffordanceWindow"
-	})
-}
-
-// releaseWritingTools selects all of a text view in a window that is
-// never shown. Writing Tools takes that selection's view in place of the
-// one it held, which frees it within about 0.15 s on the Mini; a
-// 1-character selection does not. It returns the window for
-// closeThrowaway. Main thread.
-func releaseWritingTools() objc.ID {
-	win := appkit.NewWindow("writing tools", appkit.MakeRect(0, 0, 400, 300))
-	tv := objc.Msg(objc.Msg(objc.Cls("NSTextView"), "alloc"), "initWithFrame:", appkit.MakeRect(0, 0, 400, 300))
-	objc.Msg(tv, "setString:", objc.String(strings.Repeat("Writing Tools takes this selection. ", 8)))
-	objc.Msg(objc.Msg(win, "contentView"), "addSubview:", tv)
-	objc.Release(tv)
-	objc.Msg(win, "makeFirstResponder:", tv)
-	objc.Msg(tv, "selectAll:", objc.Nil)
-
-	return win
-}
-
-// closeThrowaway closes the window releaseWritingTools made. Its text view
-// leaves the window first: Writing Tools keeps it. Main thread.
-func closeThrowaway(win objc.ID) {
-	objc.Msg(win, "makeFirstResponder:", objc.Nil)
-
-	for _, v := range objc.ArrayItems(objc.Msg(objc.Msg(win, "contentView"), "subviews")) {
-		objc.Msg(v, "removeFromSuperview")
-	}
-
-	objc.Msg(win, "close")
-	objc.Release(win)
 }
 
 // mainWait runs fn on the main thread and waits for it, like onMain
