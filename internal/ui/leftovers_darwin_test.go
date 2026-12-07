@@ -57,6 +57,7 @@ func closeLeftoversAfter(t *testing.T) {
 
 	watched[t] = true
 	apps := len(testApps)
+	owners0 := webkit.Owners()
 	before := map[objc.ID]bool{}
 
 	for _, w := range nsAppWindows() {
@@ -84,7 +85,7 @@ func closeLeftoversAfter(t *testing.T) {
 		})
 
 		if closed {
-			settleFrees(t)
+			settleFrees(t, owners0)
 		}
 	})
 }
@@ -121,42 +122,34 @@ func closeApp(a *App) {
 }
 
 // settleTimeout bounds settleFrees; a guest test Mac frees a closed
-// window and its web views in well under a second.
+// window's web views in about 0.3 s.
 const settleTimeout = 10 * time.Second
 
-// settleFrees waits until the windows and web views that closing a
-// test's Apps freed are gone: Shell.Close releases its window, and with
-// it the editor's web view, on later turns of the main loop. Without the
-// wait those frees land in the next test, and a test that counts WebKit
-// owners from its start (TestHelpWindow) sees them. It waits until the
-// window count and the WebKit owner counts stay the same over three
-// turns, and fails the test past settleTimeout.
-func settleFrees(t *testing.T) {
-	type counts struct {
-		windows int
-		owners  webkit.OwnerCounts
+// settleFrees waits until the web views of the Apps the cleanup closed
+// are freed, that is until the WebKit owner counts are back to owners0,
+// what they were when the test began. Shell.Close releases its window,
+// and WebKit lets go of the editor's handlers about 0.3 s later, after a
+// quiet spell of the main loop, so no wait for the counts to stop
+// changing would see it. Without the wait those frees land in the next
+// test, and a test that counts WebKit owners from its start
+// (TestHelpWindow) sees them. Past settleTimeout it fails the test.
+func settleFrees(t *testing.T, owners0 webkit.OwnerCounts) {
+	back := func(o webkit.OwnerCounts) bool {
+		return o.Scheme <= owners0.Scheme && o.Message <= owners0.Message && o.Navigation <= owners0.Navigation
 	}
 
-	var last counts
-
-	same := 0
-
 	for deadline := time.Now().Add(settleTimeout); ; {
-		var now counts
+		var now webkit.OwnerCounts
 
-		mainWait(func() { now = counts{len(nsAppWindows()), webkit.Owners()} })
+		mainWait(func() { now = webkit.Owners() })
 
-		if now == last {
-			if same++; same == 3 {
-				return
-			}
-		} else {
-			last, same = now, 0
+		if back(now) {
+			return
 		}
 
 		if time.Now().After(deadline) {
-			t.Errorf("the windows this test left did not finish closing in %v: %d windows, WebKit owners %+v",
-				settleTimeout, now.windows, now.owners)
+			t.Errorf("the web views of the windows this test left were not freed in %v: WebKit owners %+v, %+v when the test began",
+				settleTimeout, now, owners0)
 
 			return
 		}
