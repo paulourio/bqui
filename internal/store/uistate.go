@@ -47,6 +47,10 @@ type UIState struct {
 	// shows: "name", "dataset" or "full" (lineageview.NamesKey);
 	// empty is the name alone.
 	LineageNames string `json:"lineageNames,omitempty"`
+	// PlanSteps is how plan steps show in the stage panel and Exec
+	// Details: "vars" as the plan's $n variables; empty is with
+	// readable names.
+	PlanSteps string `json:"planSteps,omitempty"`
 }
 
 // ObjectKey names a BigQuery object by kind and path.

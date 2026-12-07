@@ -86,6 +86,8 @@ func (s *Shell) restoreLayout() {
 
 	s.lineage.dir = s.lineageDirFor(l.LineageLayout)
 	s.lineage.names = s.lineageNamesFor(l.LineageNames)
+	s.Inspector.setStepNames(l.PlanSteps != "vars")
+	s.Plan.SetStepNames(l.PlanSteps != "vars")
 
 	tab, runsScope := bottomTabFor(l.BottomTab)
 	if l.BottomTab == "" {
@@ -122,6 +124,11 @@ func (s *Shell) recordSidebar(i int) {
 
 func (s *Shell) recordBottomTab(i int) {
 	s.updateUI(func(u *store.UIState) { u.BottomTab = nameAt(bottomTabNames, i) })
+}
+
+// recordStepNames saves how plan steps show (Names or $n).
+func (s *Shell) recordStepNames(names bool) {
+	s.updateUI(func(u *store.UIState) { u.PlanSteps = stepNamesValue(names) })
 }
 
 func (s *Shell) recordInspectorTab(i int) {
