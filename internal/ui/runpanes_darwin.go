@@ -116,9 +116,8 @@ func (v *runPanes) follow(r *app.Run) (shown bool, snap app.RunSnapshot) {
 // statement beside the graph (nil clears them). Every path that sets a
 // run's plan goes through here, so the statement pane never shows
 // another query's SQL beside the graph: a run update, a query switch, a
-// Results window's tab and a script's statement pick (feat/ji-scripts
-// calls Graph.SetPlan directly there; the integration must call this
-// instead).
+// Results window's tab and a script's statement pick. Nothing else
+// gives Plan or Graph a plan.
 func (v *runPanes) showJob(job *bigquery.Job) {
 	pl := plan.FromJob(job)
 	v.Plan.SetPlan(pl)
