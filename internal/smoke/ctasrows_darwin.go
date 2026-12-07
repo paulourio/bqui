@@ -1,0 +1,141 @@
+//go:build darwin
+
+package smoke
+
+import (
+	"strings"
+	"time"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/ui"
+)
+
+// Queries of the ctas-rows flow: a standalone CTAS run from the editor, a
+// script whose first statement is a CTAS, and one that drops its created
+// table before it ends.
+const (
+	ctasEditorSQL  = "CREATE TEMP TABLE smoke_ctas AS SELECT order_id, total FROM orders LIMIT 7"
+	ctasScriptSQL  = "CREATE TEMP TABLE smoke_ct AS SELECT order_id, total FROM orders LIMIT 4;\nSELECT 2 AS y LIMIT 2;\n"
+	ctasDroppedSQL = "CREATE TEMP TABLE smoke_gone AS SELECT order_id FROM orders LIMIT 3;\nDROP TABLE smoke_gone;\nSELECT 3 AS z LIMIT 2;\n"
+)
+
+// ctasRowsResult captures a CTAS's created rows in Results.
+type ctasRowsResult struct {
+	Err                   string
+	EditorRows            int64
+	EditorLine            ui.SummaryProbe
+	EditorBig             bool // the centred summary shows (it should not)
+	SortStatus, SortText  string
+	SortUnedited, Sorted  bool
+	ScriptRows            int64
+	ScriptLine            ui.SummaryProbe
+	DroppedSummary        ui.SummaryProbe
+	DroppedGrid           bool
+	DroppedRows           int64
+	ScriptPicked, Dropped int
+}
+
+// ctasRowsFlow: a CTAS shows its created table's rows under a one-line
+// summary, standalone and picked in a script; a sort of them sorts the
+// grid but leaves the query (a created table keeps no order); a created
+// table dropped later in the script leaves the summary with the reason.
+func ctasRowsFlow(s *ui.Shell) ctasRowsResult {
+	var r ctasRowsResult
+
+	orig, ok := s.Workspace.CurrentQuery()
+	if !ok {
+		r.Err = "no open query"
+
+		return r
+	}
+
+	q, err := s.Workspace.Library().CreateQuery(orig.Workbook, ctasEditorSQL)
+	if err != nil {
+		r.Err = err.Error()
+
+		return r
+	}
+
+	defer onMain(func() { s.OpenLibraryQuery(orig.Path) })
+	onMain(func() {
+		s.OpenLibraryQuery(q.Path)
+		s.SelectTab(ui.TabResults)
+		s.SetSortEditsMode(app.SortEditsAlways)
+	})
+
+	if runEditorWhole(s, ctasEditorSQL) == nil {
+		r.Err = "the CTAS did not run"
+
+		return r
+	}
+
+	waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return n == 7 && s.Results.SummaryLine().Visible })
+	onMain(func() {
+		r.EditorRows, _ = s.Results.LoadedRows()
+		r.EditorLine, r.EditorBig = s.Results.SummaryLine(), s.Results.Summary().Visible
+	})
+
+	ctasSortRefusal(s, &r)
+	ctasInScripts(s, &r)
+
+	return r
+}
+
+// ctasSortRefusal sorts the CTAS's rows: the grid sorts, the query stays.
+func ctasSortRefusal(s *ui.Shell, r *ctasRowsResult) {
+	var before string
+
+	id := -1
+
+	onMain(func() {
+		before = s.Workspace.Tab().SQL
+		id = s.Results.ColumnIndex("total")
+		s.Results.RunHeaderMenuItem(id, "Sort Descending")
+	})
+	r.Sorted = shownSort(s.Results, results.SortBy(id, true))
+	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Message().Text, "Query not changed") })
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.SortStatus, r.SortText = s.Message().Text, s.Workspace.Tab().SQL
+		r.SortUnedited = r.SortText == before
+	})
+}
+
+// ctasInScripts picks the CTAS of a script (its rows), then the CTAS of a
+// script that dropped the table (the summary with the reason).
+func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
+	runQuery(s, ctasScriptSQL)
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 1 })
+	pickNode(s, 0)
+	waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4 })
+	onMain(func() {
+		r.ScriptPicked = s.JobList().Picked()
+		r.ScriptRows, _ = s.Results.LoadedRows()
+		r.ScriptLine = s.Results.SummaryLine()
+	})
+
+	runQuery(s, ctasDroppedSQL)
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 2 })
+	pickNode(s, 0)
+	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 0 && s.Results.Summary().Note != "" })
+	onMain(func() {
+		r.Dropped = s.JobList().Picked()
+		r.DroppedSummary = s.Results.Summary()
+		r.DroppedRows, _ = s.Results.LoadedRows()
+		r.DroppedGrid = s.Results.SummaryLine().Visible
+	})
+}
+
+func ctasRowsChecks(rep *Report, r ctasRowsResult) {
+	rep.check("ctas-rows-standalone", r.Err == "" && r.EditorRows == 7 && r.EditorLine.Visible && !r.EditorBig &&
+		r.EditorLine.Line == "Created temporary table" && r.EditorLine.Object == "smoke_ctas",
+		"7 rows %d, summary line %+v, centred summary %v %s", r.EditorRows, r.EditorLine, r.EditorBig, r.Err)
+	rep.check("ctas-rows-sort", r.Sorted && r.SortUnedited && r.SortStatus == "Query not changed: "+app.ReasonCreatedTable,
+		"grid sorted %v, status %q, query unchanged %v (%q)", r.Sorted, r.SortStatus, r.SortUnedited, r.SortText)
+	rep.check("ctas-rows-script", r.ScriptPicked == 0 && r.ScriptRows == 4 && r.ScriptLine.Visible,
+		"statement 1 picked %d: %d rows, summary line %+v", r.ScriptPicked, r.ScriptRows, r.ScriptLine)
+	rep.check("ctas-rows-dropped", r.Dropped == 0 && r.DroppedSummary.Visible && strings.Contains(r.DroppedSummary.Note, "gone") &&
+		r.DroppedRows == 0 && !r.DroppedGrid,
+		"a dropped created table: summary %+v, rows %d, summary line %v", r.DroppedSummary, r.DroppedRows, r.DroppedGrid)
+}

@@ -488,6 +488,10 @@ func (w *ResultsWindow) viewStatementResults(stmt int) {
 // Summary is what the window's statement summary shows (smoke checks).
 func (w *ResultsWindow) Summary() SummaryProbe { return w.panes.Results.Summary() }
 
+// SummaryLine is the summary line above a CTAS's rows in the window
+// (smoke checks).
+func (w *ResultsWindow) SummaryLine() SummaryProbe { return w.panes.Results.SummaryLine() }
+
 // JobList is the window's job tree (smoke checks).
 func (w *ResultsWindow) JobList() *JobList { return w.pick.list }
 

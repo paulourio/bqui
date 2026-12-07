@@ -47,6 +47,14 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 		return
 	}
 
+	// The rows of a table a CTAS created: its ORDER BY would not order
+	// the stored table.
+	if sum := cur.Snapshot().Summary; sum != nil && app.ShowsCreatedRows(sum.Statement) && s.editsRun(er, cur) {
+		s.status("Query not changed: " + app.ReasonCreatedTable)
+
+		return
+	}
+
 	// A picked statement of the editor's script run edits that statement.
 	var stmt *app.Statement
 
@@ -153,6 +161,13 @@ func noteRunText(er *editorRun, text, from string, edits []sqlorder.Edit) {
 			delete(er.steps, t)
 		}
 	}
+}
+
+// editsRun reports cur being er's run or a statement picked in it.
+func (s *Shell) editsRun(er *editorRun, cur *app.Run) bool {
+	_, _, ok := s.pick.sortTarget(er.id, cur)
+
+	return ok || er.id == cur.Snapshot().ID
 }
 
 // sortSpans are where a sort edit may go in er's texts, newest first:

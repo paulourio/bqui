@@ -114,6 +114,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("chart", slow, chartFlow, chartChecks),
 		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks),        // depends on chart state; also multi-step chart rendering
 		flowStep("statement-summary", slow, statementFlow, statementChecks), // ~8 s: eleven fake runs
+		flowStep("ctas-rows", slow, shellOnly(ctasRowsFlow), ctasRowsChecks),
 		flowStep("results-window", slow, resultsWindowFlow, resultsWindowChecks),
 		flowStep("results-window-sort", slow, shellOnly(resultsWindowSortFlow), resultsWindowSortChecks),
 		flowStep("results-window-cycles", slow, shellOnly(resultsWindowCyclesFlow), resultsWindowCyclesChecks),

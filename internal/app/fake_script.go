@@ -333,6 +333,17 @@ func (f *FakeBackend) putChild(sr *fakeScriptRun, i int, state string, e *bigque
 
 	j := fakeChildJob(sr.parent, i, sr.stmts[i], sr.started, state, e)
 
+	if q := j.Statistics.Query; state == "DONE" && e == nil && q.DdlTargetTable != nil {
+		t := bq.TableRef{Project: q.DdlTargetTable.ProjectId, Dataset: q.DdlTargetTable.DatasetId, Table: q.DdlTargetTable.TableId}
+
+		switch q.StatementType {
+		case "CREATE_TABLE_AS_SELECT":
+			f.noteCTAS(t, sr.stmts[i].sql)
+		case "DROP_TABLE":
+			f.dropCTAS(t)
+		}
+	}
+
 	switch {
 	case state != "DONE" || e != nil || j.Configuration.Query.DestinationTable == nil:
 	case sr.stmts[i].rows != nil:

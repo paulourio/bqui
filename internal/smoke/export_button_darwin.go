@@ -87,7 +87,9 @@ func exportButtonFlow(s *ui.Shell, dir string) exportButtonResult {
 		r.ClickedLines = int64(strings.Count(string(b), "\n"))
 	}
 
-	r.DDLRan = waitRun(s, func() { s.RunSQL("CREATE TEMP TABLE smoke_button AS SELECT 1 AS x") }) != nil
+	// A CREATE TABLE without rows (a CTAS shows its created rows, which
+	// export).
+	r.DDLRan = waitRun(s, func() { s.RunSQL("CREATE TEMP TABLE smoke_button (x INT64)") }) != nil
 	onMain(func() { _, r.DDLShown = s.Results.ExportButton() })
 
 	r.Restored = waitRun(s, func() { s.RunSQL(replacedSQL) }) != nil

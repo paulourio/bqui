@@ -611,7 +611,8 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	pub.RawRows = nil
 
 	// A statement without rows has no result table: a CTAS's schema and
-	// destination describe the table it created, not a result set.
+	// destination describe the table it created, not a result set (a CTAS
+	// then reads that table's rows: createdRows).
 	sum := statementSummary(res, res.JobDetails)
 
 	r.update(func(s *RunSnapshot) {
@@ -632,6 +633,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	})
 
 	if sum != nil {
+		if t := CreatedTable(sum, res.JobDetails); t != nil {
+			return rn.createdRows(ctx, r, *t)
+		}
+
 		return nil
 	}
 
@@ -1013,7 +1018,13 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 	if sum := statementSummary(res, job); sum != nil {
 		r.update(func(s *RunSnapshot) { s.Summary = sum })
 
-		return nil // never read a DDL job's destination as its results
+		// Never read a DDL job's destination as its results; a CTAS shows
+		// the rows of the table it created.
+		if t := CreatedTable(sum, job); t != nil {
+			return rn.createdRows(ctx, r, *t)
+		}
+
+		return nil
 	}
 
 	dest := Destination(job)

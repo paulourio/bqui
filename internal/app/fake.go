@@ -71,6 +71,9 @@ type FakeBackend struct {
 	mu   sync.Mutex
 	late map[string]int // child job → listings it still reads RUNNING (LateChildListings)
 	gets int            // GetJob calls for script child jobs (ChildGets)
+	// ctas are the tables fake CTAS statements created: their fake
+	// orders' count, -1 once dropped (fake_ctas.go).
+	ctas map[bq.TableRef]int
 	// scriptTables are the rows of each script statement's result table,
 	// by "_script<job>.anon<i>" (the server sort reads them).
 	scriptTables map[string]int
@@ -263,6 +266,12 @@ func (f *FakeBackend) GetDataset(ctx context.Context, ds bq.DatasetRef) (*bigque
 func (f *FakeBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.Table, error) {
 	if err := f.wait(ctx); err != nil {
 		return nil, err
+	}
+
+	// A table a fake CTAS made (or dropped) comes first: it replaces any
+	// fixture of the same name.
+	if ct, ok, err := f.ctasTable(ref); ok {
+		return ct, err
 	}
 
 	var t bigquery.Table

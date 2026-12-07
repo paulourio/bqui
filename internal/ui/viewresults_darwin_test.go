@@ -9,8 +9,14 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// viewResultsScript has a statement without rows (a plain CREATE TABLE),
+// a CTAS (its created table's rows) and a query.
+const viewResultsScript = "CREATE TEMP TABLE plain_v (x INT64);\n" +
+	"CREATE TEMP TABLE ctas_v AS SELECT order_id FROM orders LIMIT 3;\n" +
+	"SELECT order_id FROM orders LIMIT 2;\n"
+
 // View Results on a statement without rows puts the focus on its
-// statement summary; on a query, in its grid.
+// statement summary; on a CTAS, in the grid of its created rows.
 func TestViewResultsFocus(t *testing.T) {
 	s, _, _ := newPanesShell(t, &app.FakeBackend{})
 
@@ -18,26 +24,35 @@ func TestViewResultsFocus(t *testing.T) {
 
 	onMain(t, func() {
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
-		s.RunSQL(pickTestScript)
+		s.RunSQL(viewResultsScript)
 		script = s.Results.Current()
 	})
 
-	waitMain(t, "the end pick", func() bool { return s.HeldRun() == script && s.JobList().Picked() == 3 })
-	onMain(t, func() { s.JobList().Outline().Select(s.JobList().Item(-1)) })
-	waitMain(t, "the listing", func() bool { return s.Listing().Shown() })
+	waitMain(t, "the end pick", func() bool { return s.HeldRun() == script && s.JobList().Picked() == 2 })
 
-	onMain(t, func() { s.viewStatementResults(1) })
-	waitMain(t, "statement 2's summary", func() bool { return s.Results.Summary().Visible })
+	view := func(stmt int, what, want string, shown func() bool) {
+		onMain(t, func() { s.JobList().Outline().Select(s.JobList().Item(-1)) })
+		waitMain(t, "the listing", func() bool { return s.Listing().Shown() })
+		onMain(t, func() { s.viewStatementResults(stmt) })
+		waitMain(t, what, shown)
 
-	onMain(t, func() {
-		fr := objc.Msg(s.Window, "firstResponder")
-		cls := ""
-		if fr != objc.Nil {
-			cls = objc.GoString(objc.Msg(objc.Msg(fr, "className"), "description"))
-		}
+		onMain(t, func() {
+			fr := objc.Msg(s.Window, "firstResponder")
+			cls := ""
+			if fr != objc.Nil {
+				cls = objc.GoString(objc.Msg(objc.Msg(fr, "className"), "description"))
+			}
 
-		if got := s.Results.Focused(s.Window); got != "summary" {
-			t.Errorf("focus %q (first responder %s), want the summary", got, cls)
-		}
+			if got := s.Results.Focused(s.Window); got != want {
+				t.Errorf("%s: focus %q (first responder %s), want %q", what, got, cls, want)
+			}
+		})
+	}
+
+	view(0, "statement 1's summary", "summary", func() bool { return s.Results.Summary().Visible })
+	view(1, "statement 2's created rows", "grid", func() bool {
+		n, _ := s.Results.LoadedRows()
+
+		return s.JobList().Picked() == 1 && n == 3 && s.Results.SummaryLine().Visible
 	})
 }

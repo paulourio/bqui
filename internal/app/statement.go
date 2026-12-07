@@ -62,6 +62,9 @@ type StatementSummary struct {
 	Object string
 	// Target is what Preview and Show in Explorer act on (nil: neither).
 	Target *StatementTarget
+	// RowsNote says why a CTAS's created table shows no rows ("": it
+	// shows them, or the statement has none).
+	RowsNote string
 }
 
 // StatementTarget is an object a statement left in place.

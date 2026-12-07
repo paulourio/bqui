@@ -281,8 +281,8 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	// Statement 1 (CTAS): its statement summary, no grid.
 	pickNode(s, 0)
-	waitMain(loadTimeout, func() bool { return shownDone(s, child(0)) && s.Results.Summary().Visible })
-	onMain(func() { r.DDLSummary = s.Results.Summary() })
+	waitMain(loadTimeout, func() bool { return shownDone(s, child(0)) && s.Results.SummaryLine().Visible })
+	onMain(func() { r.DDLSummary = s.Results.SummaryLine() }) // a CTAS: its rows under the line
 
 	// Statement 4: its 7 rows.
 	pickNode(s, 3)
@@ -484,12 +484,12 @@ func scriptListing(s *ui.Shell, r *scriptJobsResult) {
 	waitMain(loadTimeout, func() bool { return s.JobList().Picked() == 2 && s.Plan.Rows() == 4 })
 	onMain(func() { r.TablePicked, r.TablePlan = s.JobList().Picked(), s.Plan.Rows() })
 
-	// View Results on a CTAS statement: its summary takes the focus; on
-	// the query: its grid.
+	// View Results on a CTAS statement: the grid of its created rows
+	// takes the focus; on the query: its grid.
 	pickNode(s, -1)
 	waitMain(loadTimeout, func() bool { return l.Shown() })
 	onMain(func() { s.SelectTab(ui.TabPlan); l.Plan.ClickViewResults(1) })
-	waitMain(loadTimeout, func() bool { return s.Results.Focused(s.Window) == "summary" })
+	waitMain(loadTimeout, func() bool { return s.Results.Focused(s.Window) == "grid" })
 	onMain(func() {
 		r.ViewDDLPicked, r.ViewDDLTab, r.ViewDDLFocus = s.JobList().Picked(), s.SelectedTab(), s.Results.Focused(s.Window)
 	})
@@ -841,9 +841,9 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 	}
 
 	if w := open(1); w != nil {
-		waitMain(loadTimeout, func() bool { return w.Summary().Visible })
+		waitMain(loadTimeout, func() bool { return w.SummaryLine().Visible })
 		onMain(func() {
-			r.CTASWindowLine = w.Summary().Line + " " + w.Summary().Object
+			r.CTASWindowLine = w.SummaryLine().Line + " " + w.SummaryLine().Object
 			objc.Msg(w.Window, "performClose:", objc.Nil)
 		})
 	}
@@ -877,7 +877,7 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 		r.TabBefore == r.TabAfter && r.ScriptRunHeld,
 		"picked %d (%s run, %d rows), tab %d → %d, script held %v", r.EndPicked, r.EndKind, r.EndRows, r.TabBefore, r.TabAfter, r.ScriptRunHeld)
 	rep.check("script-pick", r.Pick2Plan == 3 && r.Pick2Graph == 3 && strings.HasSuffix(r.Pick2Job, "_1") &&
-		r.Pick2JSON == "This statement returns no rows.",
+		r.Pick2JSON != "This statement returns no rows.",
 		"statement 2: %d plan rows, %d graph nodes, Job ID %q, JSON %q", r.Pick2Plan, r.Pick2Graph, r.Pick2Job, r.Pick2JSON)
 	rep.check("script-pick-ddl", r.DDLSummary.Visible && strings.Contains(r.DDLSummary.Line, "Created"),
 		"statement 1 summary %+v", r.DDLSummary)
@@ -912,7 +912,7 @@ func scriptListingChecks(rep *Report, r scriptJobsResult) {
 		"Results %d rows, JSON %d lines, Chart %q, cost %q", r.ResultsRows, r.JSONLines, r.ChartNote, r.Cost)
 	rep.check("script-table-pick", r.TablePicked == 2 && r.TablePlan == 4,
 		"listing row 3: picked %d, %d plan rows", r.TablePicked, r.TablePlan)
-	rep.check("script-view-results", r.ViewDDLPicked == 1 && r.ViewDDLTab == ui.TabResults && r.ViewDDLFocus == "summary" &&
+	rep.check("script-view-results", r.ViewDDLPicked == 1 && r.ViewDDLTab == ui.TabResults && r.ViewDDLFocus == "grid" &&
 		r.ViewRowsPicked == 3 && r.ViewRowTab == ui.TabResults && r.ViewRowsFocus == "grid",
 		"row 2: picked %d tab %d focus %q; row 4: picked %d tab %d focus %q",
 		r.ViewDDLPicked, r.ViewDDLTab, r.ViewDDLFocus, r.ViewRowsPicked, r.ViewRowTab, r.ViewRowsFocus)

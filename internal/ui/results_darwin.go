@@ -93,6 +93,8 @@ type ResultsPane struct {
 	// summary replaces the grid for a statement without rows
 	// (results_summary_darwin.go).
 	summary *summaryView
+	// summaryLine is the summary as one line above a CTAS's rows.
+	summaryLine *summaryView
 
 	// pastRun offers the open query's last recorded run under the empty
 	// text (SetPastRun); pastOpen shows its results.
@@ -181,9 +183,22 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.Banner = appkit.NewBanner()
 	p.sample = newSampleNote(0)
 
-	// Status line, sample note and error banner (hidden unless they
-	// apply), grid. The stack drops hidden views from the layout.
-	top := appkit.VStack(6, statusInset, appkit.HStack(8, p.status, p.exportButton), p.sample.View, p.Banner.View)
+	preview := func(t app.StatementTarget) {
+		if f := p.PreviewObject; f != nil {
+			f(t.Info)
+		}
+	}
+	reveal := func(t app.StatementTarget) {
+		if f := p.ShowInExplorer; f != nil {
+			f(t.Info)
+		}
+	}
+	p.summaryLine = newSummaryView(preview, reveal, true)
+
+	// Status line, a CTAS's summary line, sample note and error banner
+	// (hidden unless they apply), grid. The stack drops hidden views from
+	// the layout.
+	top := appkit.VStack(6, statusInset, appkit.HStack(8, p.status, p.exportButton), p.summaryLine.View, p.sample.View, p.Banner.View)
 	p.View = appkit.NewView()
 	appkit.OnFrameChange(p.View, p.fitStatusLine)
 
@@ -194,17 +209,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	appkit.AddCenteredWrapping(p.View, p.empty, 16)
 
-	p.summary = newSummaryView(
-		func(t app.StatementTarget) {
-			if f := p.PreviewObject; f != nil {
-				f(t.Info)
-			}
-		},
-		func(t app.StatementTarget) {
-			if f := p.ShowInExplorer; f != nil {
-				f(t.Info)
-			}
-		})
+	p.summary = newSummaryView(preview, reveal, false)
 	p.summary.place(p.View, top)
 	p.waiting = appkit.SecondaryLabel("")
 	appkit.AddCenteredWrapping(p.View, p.waiting, 16)

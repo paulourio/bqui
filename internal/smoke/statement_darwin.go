@@ -16,18 +16,22 @@ import (
 
 // Statements the statement-summary flow runs on the fake.
 const (
-	stmtTable  = app.FakeProject + ".analytics.orders_2026"
-	stmtCTAS   = "CREATE OR REPLACE TABLE `" + stmtTable + "` AS SELECT event_id FROM `" + app.FakeProject + ".analytics.events`"
-	stmtInsert = "INSERT INTO `" + stmtTable + "` SELECT event_id FROM `" + app.FakeProject + ".analytics.events`"
-	stmtMerge  = "MERGE `" + stmtTable + "` t USING `" + app.FakeProject + ".analytics.events` s ON FALSE WHEN NOT MATCHED THEN INSERT ROW"
-	stmtDrop   = "DROP TABLE `" + stmtTable + "`"
-	stmtSelect = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 5"
-	stmtFuture = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 3 -- fake-statement: FUTURE_KIND"
+	stmtTable = app.FakeProject + ".analytics.orders_2026"
+	stmtCTAS  = "CREATE OR REPLACE TABLE `" + stmtTable + "` AS SELECT event_id FROM `" + app.FakeProject + ".analytics.events`"
+	// stmtCTASRows is how many rows the fake's created table holds (its
+	// SELECT has no LIMIT).
+	stmtCTASRows = 12
+	stmtInsert   = "INSERT INTO `" + stmtTable + "` SELECT event_id FROM `" + app.FakeProject + ".analytics.events`"
+	stmtMerge    = "MERGE `" + stmtTable + "` t USING `" + app.FakeProject + ".analytics.events` s ON FALSE WHEN NOT MATCHED THEN INSERT ROW"
+	stmtDrop     = "DROP TABLE `" + stmtTable + "`"
+	stmtSelect   = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 5"
+	stmtFuture   = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 3 -- fake-statement: FUTURE_KIND"
 )
 
 // stmtView is what the Results pane shows for one run.
 type stmtView struct {
 	Summary  ui.SummaryProbe
+	Line     ui.SummaryProbe // the summary line above a CTAS's rows
 	Status   string
 	Rows     int64
 	GridShow bool
@@ -36,8 +40,8 @@ type stmtView struct {
 }
 
 func (v stmtView) String() string {
-	return fmt.Sprintf("summary %+v, status %q, rows %d, grid %v, export %v, window %v",
-		v.Summary, v.Status, v.Rows, v.GridShow, v.Export, v.Window)
+	return fmt.Sprintf("summary %+v, line %+v, status %q, rows %d, grid %v, export %v, window %v",
+		v.Summary, v.Line, v.Status, v.Rows, v.GridShow, v.Export, v.Window)
 }
 
 // statementResult captures the statement-summary flow.
@@ -70,7 +74,7 @@ type statementResult struct {
 
 // stmtShow reads what Results shows (main thread).
 func stmtShow(s *ui.Shell) stmtView {
-	v := stmtView{Summary: s.Results.Summary(), Status: s.Results.StatusText()}
+	v := stmtView{Summary: s.Results.Summary(), Line: s.Results.SummaryLine(), Status: s.Results.StatusText()}
 	v.Rows, _ = s.Results.LoadedRows()
 	v.GridShow = !objc.Send[bool](s.Results.Table.Scroll, "isHidden")
 	_, v.Export = s.Results.ExportButton()
@@ -288,6 +292,13 @@ func (r *statementResult) statementPreview(s *ui.Shell) {
 	onMain(func() { r.AfterPreview = stmtShow(s) })
 }
 
+// stmtCTASOK reports whether v shows a CTAS's created rows under its
+// summary line (user decision 2026-12-06).
+func stmtCTASOK(v stmtView, line, object string) bool {
+	return !v.Summary.Visible && v.Line.Visible && v.Line.Line == line && v.Line.Object == object &&
+		v.Line.Preview && v.Line.Reveal && v.GridShow && v.Rows == stmtCTASRows && v.Window
+}
+
 // stmtSummaryOK reports whether v shows a summary instead of a grid.
 func stmtSummaryOK(v stmtView, line, object string, buttons bool) bool {
 	return v.Summary.Visible && v.Summary.Line == line && v.Summary.Object == object &&
@@ -311,23 +322,22 @@ func statementChecks(rep *Report, r statementResult) {
 		rep.Screenshots = append(rep.Screenshots, r.Shot)
 	}
 
-	rep.check("statement-summary-ctas",
-		stmtSummaryOK(r.CTAS, "Created table", stmtTable, true) && strings.HasPrefix(r.CTAS.Status, "✓ CREATE TABLE ·"),
+	rep.check("statement-summary-ctas", stmtCTASOK(r.CTAS, "Created table", stmtTable),
 		"%s (shot %s)", r.CTAS, r.Shot)
 	rep.check("statement-summary-tabs",
-		!r.JSONWindow && r.JSONNote == "This statement returns no rows." && r.ChartMessage == "This statement returns no rows to chart.",
-		"JSON window %v, note %q; chart %q", r.JSONWindow, r.JSONNote, r.ChartMessage)
+		r.JSONWindow && r.JSONNote != "This statement returns no rows." && r.ChartMessage != "This statement returns no rows to chart.",
+		"a CTAS has rows: JSON window %v, note %q; chart %q", r.JSONWindow, r.JSONNote, r.ChartMessage)
 	rep.check("statement-summary-job-info", r.JobOp == "Created" && r.JobTarget == stmtTable,
 		"DDL operation %q, DDL target %q", r.JobOp, r.JobTarget)
-	rep.check("statement-summary-parked", r.ParkedSame && stmtSummaryOK(r.Parked, "Created table", stmtTable, true),
+	rep.check("statement-summary-parked", r.ParkedSame && stmtCTASOK(r.Parked, "Created table", stmtTable),
 		"same run %v; %s", r.ParkedSame, r.Parked)
-	rep.check("statement-summary-reopen", stmtSummaryOK(r.Reopened, "Created table", stmtTable, true),
+	rep.check("statement-summary-reopen", stmtCTASOK(r.Reopened, "Created table", stmtTable),
 		"%s", r.Reopened)
 	rep.check("statement-summary-reveal", r.AbsentBefore && r.Revealed,
 		"absent before %v; selected after the click %v", r.AbsentBefore, r.Revealed)
-	rep.check("statement-summary-preview", r.Previewed && r.Repreviewed && r.AfterPreview.Summary.Visible,
-		"inspector preview %v, new preview after a replace %v (%d rows); summary after it %+v",
-		r.Previewed, r.Repreviewed, r.PreviewRows, r.AfterPreview.Summary)
+	rep.check("statement-summary-preview", r.Previewed && r.Repreviewed && r.AfterPreview.Line.Visible,
+		"inspector preview %v, new preview after a replace %v (%d rows); summary line after it %+v",
+		r.Previewed, r.Repreviewed, r.PreviewRows, r.AfterPreview.Line)
 	rep.check("statement-summary-dml",
 		stmtSummaryOK(r.Insert, "1,204 rows inserted", "", false) && strings.HasPrefix(r.Insert.Status, "✓ 1,204 rows inserted ·") &&
 			stmtSummaryOK(r.Merge, "1,204 rows inserted · 3 updated · 0 deleted", "", false) &&

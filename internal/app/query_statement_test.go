@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,7 +36,7 @@ func ctasJob(ref bq.JobRef) *bigquery.Job {
 }
 
 func (c *ctasBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
-	if !strings.HasPrefix(req.SQL, "CREATE TABLE") {
+	if !strings.HasPrefix(req.SQL, "CREATE TABLE") || !strings.Contains(req.SQL, " AS SELECT ") {
 		return c.FakeBackend.Query(ctx, req)
 	}
 
@@ -85,37 +84,24 @@ func newCTASRunner(t *testing.T, storage bool) (*Runner, *ctasBackend) {
 
 const ctasSQL = "CREATE TABLE `bqui-demo.analytics.orders_2026` AS SELECT event_id FROM `bqui-demo.analytics.events`"
 
-// The reported bug: a CTAS showed an empty grid of the new table's columns.
-func TestRunnerStatementShowsNoGrid(t *testing.T) {
+// The reported bug: a CTAS showed an empty grid of the new table's
+// columns, its job's (empty) result. A CTAS now shows the created table's
+// rows (TestRunnerCTASShowsCreatedRows); other DDL still shows its
+// summary alone and never reads a destination as its results, also when
+// reopened.
+func TestRunnerDDLShowsNoGrid(t *testing.T) {
 	for _, storage := range []bool{false, true} {
 		rn, _ := newCTASRunner(t, storage)
 
-		s := wait(t, rn.Start(bq.QueryRequest{SQL: ctasSQL}))
-		if s.State != RunDone || s.Grid != nil || s.ResultTable != nil {
-			t.Fatalf("storage %v: state %v, grid %v, result table %v (%v)", storage, s.State, s.Grid != nil, s.ResultTable, s.Err)
+		run := wait(t, rn.Start(bq.QueryRequest{SQL: "CREATE TABLE `bqui-demo.analytics.plain_2026` (x INT64)"}))
+		reopened := wait(t, rn.OpenJob(*run.Job))
+
+		for name, s := range map[string]RunSnapshot{"run": run, "reopened": reopened} {
+			if s.State != RunDone || s.Grid != nil || s.ResultTable != nil || s.Summary == nil || s.Summary.Line != "Created table" {
+				t.Fatalf("storage %v, %s: state %v, grid %v, result table %v, summary %+v (%v)",
+					storage, name, s.State, s.Grid != nil, s.ResultTable, s.Summary, s.Err)
+			}
 		}
-
-		if s.Summary == nil || s.Summary.Line != "Created table" || s.Summary.Object != ctasTable.String() {
-			t.Fatalf("storage %v: summary = %+v", storage, s.Summary)
-		}
-	}
-}
-
-// Reopening the CTAS job (History, the past-run link, restore) shows the
-// same summary and never reads the created table as its results.
-func TestRunnerOpenJobStatementShowsNoGrid(t *testing.T) {
-	rn, be := newCTASRunner(t, true)
-
-	run := wait(t, rn.Start(bq.QueryRequest{SQL: ctasSQL}))
-	s := wait(t, rn.OpenJob(*run.Job))
-
-	if s.State != RunDone || s.Grid != nil || s.ResultTable != nil || be.tableReads.Load() != 0 {
-		t.Fatalf("state %v, grid %v, result table %v, table reads %d (%v)",
-			s.State, s.Grid != nil, s.ResultTable, be.tableReads.Load(), s.Err)
-	}
-
-	if s.Summary == nil || run.Summary == nil || !reflect.DeepEqual(*s.Summary, *run.Summary) {
-		t.Fatalf("reopened summary %+v, run's %+v", s.Summary, run.Summary)
 	}
 }
 
@@ -139,15 +125,23 @@ func TestRunnerSelectKeepsGrid(t *testing.T) {
 	}
 }
 
-// A statement without rows has nothing to export: the created table is
-// not the run's result. Its summary opens in a window.
+// A CTAS exports the table it created, the rows it shows; a statement
+// without rows has nothing to export. Its summary opens in a window.
 func TestRunExportSourceStatement(t *testing.T) {
-	rn, _ := newCTASRunner(t, true)
+	rn, be := newCTASRunner(t, true)
+	be.noteCTAS(ctasTable, ctasSQL)
 	r := rn.Start(bq.QueryRequest{SQL: ctasSQL})
 	wait(t, r)
 
-	if src, _, _ := RunExportSource(r, true); src.Table != nil || src.Run != nil {
-		t.Fatalf("export source = %+v", src)
+	if src, _, _ := RunExportSource(r, true); src.Table == nil || *src.Table != ctasTable {
+		t.Fatalf("CTAS export source = %+v", src)
+	}
+
+	plain := rn.Start(bq.QueryRequest{SQL: "CREATE TABLE `bqui-demo.analytics.plain_2026` (x INT64)"})
+	wait(t, plain)
+
+	if src, _, _ := RunExportSource(plain, true); src.Table != nil || src.Run != nil {
+		t.Fatalf("CREATE TABLE export source = %+v", src)
 	}
 
 	// Its summary opens in a results window (user decision 2026-12-06).

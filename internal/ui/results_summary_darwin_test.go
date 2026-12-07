@@ -10,13 +10,19 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 )
 
-const summaryCTAS = "CREATE OR REPLACE TABLE `bqui-demo.analytics.orders_2026` AS SELECT 1 AS x"
+// summaryDDL creates a table without rows: its summary stands where the
+// grid would be. A CTAS shows its created rows under a summary line
+// instead (TestResultsCTASRowsUnderSummary).
+const (
+	summaryDDL  = "CREATE OR REPLACE TABLE `bqui-demo.analytics.orders_2026` (x INT64)"
+	summaryCTAS = "CREATE OR REPLACE TABLE `bqui-demo.analytics.orders_2026` AS SELECT order_id FROM orders LIMIT 5"
+)
 
-// A CTAS shows its summary where the grid was; the next SELECT shows its
-// grid again.
+// A CREATE TABLE shows its summary where the grid was; the next SELECT
+// shows its grid again.
 func TestResultsSummaryReplacesGrid(t *testing.T) {
 	s := newReleaseShell(t)
-	runToEnd(t, s, summaryCTAS)
+	runToEnd(t, s, summaryDDL)
 
 	onMain(t, func() {
 		sum := s.Results.Summary()
@@ -25,7 +31,7 @@ func TestResultsSummaryReplacesGrid(t *testing.T) {
 		}
 
 		if !viewHidden(s.Results.Table.Scroll) {
-			t.Error("the grid shows for a CTAS")
+			t.Error("the grid shows for a CREATE TABLE")
 		}
 
 		if st := s.Results.StatusText(); !strings.HasPrefix(st, "✓ CREATE TABLE ·") {
@@ -61,7 +67,7 @@ func TestResultsSummaryReplacesGrid(t *testing.T) {
 // An app error over a summary hides it; clearing the error shows it again.
 func TestResultsSummaryUnderProblem(t *testing.T) {
 	s := newReleaseShell(t)
-	runToEnd(t, s, summaryCTAS)
+	runToEnd(t, s, summaryDDL)
 
 	onMain(t, func() {
 		s.Results.ShowProblem(app.Problem{Title: "Something went wrong"})
@@ -95,13 +101,13 @@ func TestResultsSummaryReleasesRun(t *testing.T) {
 	}
 }
 
-// A CTAS offers both buttons; Preview opens the table on the inspector's
-// Preview tab and keeps the summary; Show in Explorer selects the table,
+// A CREATE TABLE offers both buttons; Preview opens the table on the
+// inspector's Preview tab and keeps the summary; Show in Explorer selects the table,
 // which the explorer's dataset listing did not have before. DROP offers
 // none, nor does a pane whose host wires no actions.
 func TestResultsSummaryButtons(t *testing.T) {
 	s := newReleaseShell(t)
-	ctas := runToEnd(t, s, summaryCTAS)
+	ctas := runToEnd(t, s, summaryDDL)
 
 	onMain(t, func() {
 		if sum := s.Results.Summary(); !sum.Preview || !sum.Reveal {
@@ -152,6 +158,32 @@ func TestResultsSummaryButtons(t *testing.T) {
 
 		if s.Results.ClickSummary(summaryPreviewTitle) {
 			t.Error("Preview clickable after DROP")
+		}
+	})
+}
+
+// A CTAS shows the rows of the table it created under its summary as one
+// line, whose Preview button still works; JSON shows the rows too.
+func TestResultsCTASRowsUnderSummary(t *testing.T) {
+	s := newReleaseShell(t)
+	runToEnd(t, s, summaryCTAS)
+
+	onMain(t, func() {
+		line, big := s.Results.SummaryLine(), s.Results.Summary()
+		if !line.Visible || big.Visible || line.Line != "Created table" || !line.Preview || !line.Reveal {
+			t.Errorf("summary line %+v, centred summary %+v", line, big)
+		}
+
+		if rows, _ := s.Results.LoadedRows(); rows != 5 || viewHidden(s.Results.Table.Scroll) {
+			t.Errorf("%d rows, grid hidden %v", rows, viewHidden(s.Results.Table.Scroll))
+		}
+
+		if note := appkit.StringValue(s.JSON.note); note == jsonStatement {
+			t.Errorf("JSON note = %q for a CTAS with rows", note)
+		}
+
+		if !s.Results.ClickSummary(summaryPreviewTitle) {
+			t.Error("Preview not clickable on the summary line")
 		}
 	})
 }

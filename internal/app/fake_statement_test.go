@@ -127,7 +127,8 @@ func TestFakeDropForgetsTable(t *testing.T) {
 }
 
 // End to end over the fake: statements show summaries (also when
-// reopened), queries keep their grid.
+// reopened), a CTAS with its created table's rows under it, queries keep
+// their grid.
 func TestRunnerFakeStatements(t *testing.T) {
 	be := &FakeBackend{}
 	rn := NewRunner(RunnerOptions{Backend: be, Metadata: be, Jobs: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir()})
@@ -141,12 +142,17 @@ func TestRunnerFakeStatements(t *testing.T) {
 		},
 	}
 
-	if ctas.State != RunDone || ctas.Grid != nil || !reflect.DeepEqual(ctas.Summary, want) {
+	if ctas.State != RunDone || ctas.Grid == nil || !reflect.DeepEqual(ctas.Summary, want) {
 		t.Fatalf("CTAS: state %v, grid %v, summary %+v (%v)", ctas.State, ctas.Grid != nil, ctas.Summary, ctas.Err)
 	}
 
-	if s := wait(t, rn.OpenJob(*ctas.Job)); s.Grid != nil || !reflect.DeepEqual(s.Summary, want) {
+	if s := wait(t, rn.OpenJob(*ctas.Job)); s.Grid == nil || !reflect.DeepEqual(s.Summary, want) {
 		t.Fatalf("reopened CTAS: grid %v, summary %+v (%v)", s.Grid != nil, s.Summary, s.Err)
+	}
+
+	plain := wait(t, rn.Start(bq.QueryRequest{SQL: "CREATE TABLE `bqui-demo.analytics.plain_2026` (x INT64)"}))
+	if plain.Summary == nil || plain.Grid != nil || plain.ResultTable != nil {
+		t.Fatalf("CREATE TABLE: summary %+v, grid %v, result table %v", plain.Summary, plain.Grid != nil, plain.ResultTable)
 	}
 
 	merge := wait(t, rn.Start(bq.QueryRequest{SQL: "MERGE analytics.users t USING s ON FALSE WHEN NOT MATCHED THEN INSERT ROW"}))
