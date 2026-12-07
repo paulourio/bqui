@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -202,4 +203,51 @@ func TestLastWindowSavesBeforeSettings(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || !strings.Contains(string(b), "SELECT 'edited'") {
 		t.Errorf("saved file %q, %v: want the edits", b, err)
 	}
+}
+
+// Closing the last editor window (the close button, ⌘W) closes its
+// Compose questions window too: a window left open would keep the app,
+// and the closed window's editor, bqls and timers, running.
+func TestLastWindowClosesComposeWindow(t *testing.T) {
+	s := newReleaseShell(t)
+	t.Cleanup(func() { onMain(t, s.Close) })
+
+	var cw objc.ID
+
+	onMain(t, func() {
+		if n := len(s.Windows()); n != 1 {
+			t.Fatalf("%d editor windows: want the last one", n)
+		}
+
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.onComposeWindow(compose.Message{Op: "questions", ID: 1})
+
+		st := s.ComposeWindow()
+		if !st.Open || !objc.Send[bool](st.Window, "isVisible") {
+			t.Fatalf("Compose window %+v: want it open and visible", st)
+		}
+
+		cw = st.Window
+	})
+
+	onMain(t, func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
+
+	onMain(t, func() {
+		if objc.Send[bool](s.Window, "isVisible") {
+			t.Error("the last editor window is still visible")
+		}
+
+		if st := s.ComposeWindow(); st.Open {
+			t.Errorf("Compose window %+v: want it closed with the last editor window", st)
+		}
+
+		// The window itself may be freed: look for it among the app's
+		// windows instead of messaging it.
+		wins := objc.Msg(objc.Msg(objc.Cls("NSApplication"), "sharedApplication"), "windows")
+		for i := range objc.Send[uint64](wins, "count") {
+			if w := objc.Msg(wins, "objectAtIndex:", i); w == cw && objc.Send[bool](w, "isVisible") {
+				t.Error("the Compose window is still on screen: the app would not quit")
+			}
+		}
+	})
 }

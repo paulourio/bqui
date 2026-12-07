@@ -189,8 +189,11 @@ func (s *Shell) lastWindowClose() bool {
 func (s *Shell) willClose() {
 	s.closePicker()
 	if !s.closing {
-		// The last editor window: its results windows, Help and Settings
-		// go first, so no window is left and the app quits as before.
+		// The last editor window: its Compose questions, lineage and
+		// results windows, Help and Settings go first, so no window is
+		// left and the app quits as before. The quit (StopCompose) ends a
+		// Compose turn the questions window was waiting on.
+		s.closeComposeWindow()
 		s.lineage.closeWindow()
 		s.closeResultsWindows()
 		s.closeAppWindows()
