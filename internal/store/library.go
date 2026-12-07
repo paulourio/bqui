@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -25,6 +26,10 @@ type Library struct {
 
 	mu    sync.Mutex
 	cache listingCache // CachedQueries
+
+	// folderLimit lowers MaxFolderEntries for this library when above 0
+	// (SetFolderLimit).
+	folderLimit atomic.Int64
 }
 
 // Workbook is a folder of queries.
@@ -98,12 +103,33 @@ const MaxFolderEntries = 5_000
 // listDir reads a folder for Workbooks and Queries (a test hook).
 var listDir = fsbound.ReadDir
 
+// FolderLimit is the most directory entries one listing of this library
+// reads: MaxFolderEntries unless SetFolderLimit lowered it.
+func (l *Library) FolderLimit() int {
+	if n := l.folderLimit.Load(); n > 0 {
+		return int(n)
+	}
+
+	return MaxFolderEntries
+}
+
+// SetFolderLimit makes listings read at most n entries, n between 1 and
+// MaxFolderEntries; any other n restores MaxFolderEntries. Tests use it to
+// cross the bound with a few files instead of thousands.
+func (l *Library) SetFolderLimit(n int) {
+	if n < 1 || n > MaxFolderEntries {
+		n = 0
+	}
+
+	l.folderLimit.Store(int64(n))
+}
+
 // Workbooks lists the workbooks by name. truncated reports that the
-// library folder holds more than MaxFolderEntries entries; the kept ones
+// library folder holds more than FolderLimit entries; the kept ones
 // are then the first the system returned (disk order, not name order),
 // sorted afterwards.
 func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
-	entries, truncated, err := listDir(l.Root, MaxFolderEntries)
+	entries, truncated, err := listDir(l.Root, l.FolderLimit())
 	if err != nil {
 		return nil, false, fmt.Errorf("store: %w", err)
 	}
@@ -122,10 +148,12 @@ func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
 // A Listing is one read of a workbook folder.
 type Listing struct {
 	Queries []Query // by name
-	// Truncated reports that the folder holds more than MaxFolderEntries
-	// entries; the kept ones are then the first the system returned (disk
-	// order, not name order), sorted afterwards.
+	// Truncated reports that the folder holds more than Limit entries;
+	// the kept ones are then the first the system returned (disk order,
+	// not name order), sorted afterwards.
 	Truncated bool
+	// Limit is the bound the listing applied (Library.FolderLimit).
+	Limit int
 	// Entries counts the directory entries read, of every kind: the I/O
 	// the listing cost, for callers that budget several listings.
 	Entries int
@@ -149,12 +177,14 @@ func (l *Library) List(workbook string) (Listing, error) {
 func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
 	dir := filepath.Join(l.Root, workbook)
 
-	entries, truncated, err := listDir(dir, MaxFolderEntries)
+	limit := l.FolderLimit()
+
+	entries, truncated, err := listDir(dir, limit)
 	if err != nil {
 		return Listing{}, fmt.Errorf("store: %w", err)
 	}
 
-	ls := Listing{Truncated: truncated, Entries: len(entries)}
+	ls := Listing{Truncated: truncated, Limit: limit, Entries: len(entries)}
 
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), sqlExt)

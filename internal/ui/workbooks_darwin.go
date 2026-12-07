@@ -67,6 +67,10 @@ type WorkbooksPane struct {
 
 	libraryReads int // rebuilds that read the library (tests)
 
+	// budget is the folder entries one read of the library may take:
+	// maxTreeEntries, lowered by tests to cross it with a few files.
+	budget int
+
 	newWorkbookBtn, newQueryBtn objc.ID
 
 	// collapsed lists the workbooks the user folded (the rest start
@@ -75,7 +79,10 @@ type WorkbooksPane struct {
 }
 
 func newWorkbooksPane(s *Shell) *WorkbooksPane {
-	p := &WorkbooksPane{s: s, ids: map[string]uint64{}, nodes: map[uint64]wbNode{}, kids: map[uint64][]uint64{}}
+	p := &WorkbooksPane{
+		s: s, ids: map[string]uint64{}, nodes: map[uint64]wbNode{}, kids: map[uint64][]uint64{},
+		budget: maxTreeEntries,
+	}
 
 	p.Outline = appkit.NewOutline(workbooksSource{p}, appkit.OutlineOptions{
 		OnSelect:            p.onSelect,
@@ -197,7 +204,7 @@ func (p *WorkbooksPane) rebuild() {
 	p.libraryReads++
 
 	if lib := p.s.Workspace.Library(); lib != nil {
-		p.listing = readLibrary(lib)
+		p.listing = readLibrary(lib, p.budget)
 		// ⌘1–⌘9 then number the queries this read shows.
 		lib.Invalidate()
 	}
@@ -277,9 +284,11 @@ func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
 // workbooks read, in order, and what was left out.
 type libraryListing struct {
 	root      string
-	truncated bool // the library folder is over store.MaxFolderEntries
+	truncated bool // the library folder is over limit entries
+	limit     int  // the library's folder limit (store.Library.FolderLimit)
 	workbooks []workbookListing
-	skipped   int   // workbooks left unread past maxTreeEntries
+	skipped   int   // workbooks left unread past budget
+	budget    int   // the folder entries the read could take
 	err       error // the read that failed (the workbooks before it are kept)
 }
 
@@ -289,10 +298,10 @@ type workbookListing struct {
 }
 
 // readLibrary reads the library for the tree. It stops reading workbooks
-// once maxTreeEntries folder entries were read; each workbook costs the
-// entries its folder holds, at least 1.
-func readLibrary(lib *store.Library) libraryListing {
-	out := libraryListing{root: lib.Root}
+// once budget folder entries were read; each workbook costs the entries
+// its folder holds, at least 1.
+func readLibrary(lib *store.Library, budget int) libraryListing {
+	out := libraryListing{root: lib.Root, limit: lib.FolderLimit(), budget: budget}
 
 	wbs, truncated, err := lib.Workbooks()
 	if err != nil {
@@ -305,7 +314,7 @@ func readLibrary(lib *store.Library) libraryListing {
 	read := 0
 
 	for i, w := range wbs {
-		if read >= maxTreeEntries {
+		if read >= budget {
 			out.skipped = len(wbs) - i
 
 			break
@@ -326,12 +335,12 @@ func readLibrary(lib *store.Library) libraryListing {
 }
 
 // addListing shows a library listing through the filter, with a note for
-// each cut: a workbook or library folder over store.MaxFolderEntries, and
-// the workbooks past the budget. It returns the listing's read error.
+// each cut: a workbook or library folder over the library's folder limit,
+// and the workbooks past the budget. It returns the listing's read error.
 func (p *WorkbooksPane) addListing(l libraryListing) error {
 	if l.truncated {
-		p.addNote(0, nil, l.root+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" folders of the library are read",
-			"The library folder holds more than "+app.Count(store.MaxFolderEntries)+" entries; workbooks past them are not listed. "+
+		p.addNote(0, nil, l.root+"\x00note", "Only "+app.CountInt(int64(l.limit))+" folders of the library are read",
+			"The library folder holds more than "+app.CountInt(int64(l.limit))+" entries; workbooks past them are not listed. "+
 				"Which ones are read follows the folder's order on disk, not their names.")
 	}
 
@@ -346,7 +355,7 @@ func (p *WorkbooksPane) addListing(l libraryListing) error {
 		}
 
 		p.addNote(0, nil, l.root+"\x00budget", title,
-			"The Workbooks tree reads at most "+app.Count(maxTreeEntries)+" files across the workbook folders. "+
+			"The Workbooks tree reads at most "+app.CountInt(int64(l.budget))+" files across the workbook folders. "+
 				"Use Show Library in Finder to see the rest.")
 	}
 
@@ -354,7 +363,7 @@ func (p *WorkbooksPane) addListing(l libraryListing) error {
 }
 
 // addWorkbook shows a workbook and its queries that pass the filter, with
-// a note when its folder is over store.MaxFolderEntries.
+// a note when its folder is over the library's folder limit.
 func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
 	w := wl.workbook
 	wid := p.id(w.Path)
@@ -378,8 +387,8 @@ func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
 	p.roots = append(p.roots, wid)
 
 	if wl.Truncated {
-		p.addNote(wid, &w, w.Path+"\x00note", "Only "+app.Count(store.MaxFolderEntries)+" files of this folder are read",
-			"The folder holds more than "+app.Count(store.MaxFolderEntries)+" files; queries past them are not listed, "+
+		p.addNote(wid, &w, w.Path+"\x00note", "Only "+app.CountInt(int64(wl.Limit))+" files of this folder are read",
+			"The folder holds more than "+app.CountInt(int64(wl.Limit))+" files; queries past them are not listed, "+
 				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
 				"Move queries into other workbooks to list them all.")
 	}
