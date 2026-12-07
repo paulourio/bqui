@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 )
@@ -15,7 +16,22 @@ import (
 type Step struct {
 	Kind     string
 	Substeps []string
+	// CutSubsteps counts the substeps left out past MaxSubsteps.
+	CutSubsteps int
 }
+
+// Caps on what FromJob keeps of a stage's steps. Every view reads the
+// capped steps, so the cut is made once.
+const (
+	// MaxSteps is the steps kept per stage; Stage.CutSteps counts the rest.
+	MaxSteps = 256
+	// MaxSubsteps is the substeps kept per step; Step.CutSubsteps counts
+	// the rest.
+	MaxSubsteps = 256
+	// MaxSubstepBytes is the bytes kept of one substep, cut at a rune
+	// boundary and ended with "…".
+	MaxSubstepBytes = 8 << 10
+)
 
 // Stage is one plan stage.
 type Stage struct {
@@ -36,6 +52,8 @@ type Stage struct {
 	StartMs, EndMs              int64
 
 	Steps []Step
+	// CutSteps counts the steps left out past MaxSteps.
+	CutSteps int
 }
 
 // DurationMs is the stage's wall-clock time.
@@ -71,6 +89,10 @@ func FromJob(j *bigquery.Job) *Plan {
 	p := &Plan{Insights: make(map[int64][]string), byID: make(map[int64]int)}
 
 	for _, s := range q.QueryPlan {
+		if s == nil || s.Id < 0 { // BigQuery never sends one; negative IDs name data source nodes
+			continue
+		}
+
 		st := Stage{
 			ID: s.Id, Name: s.Name, Status: s.Status, Inputs: slices.Clone([]int64(s.InputStages)),
 			WaitAvgMs: s.WaitMsAvg, WaitMaxMs: s.WaitMsMax, ReadAvgMs: s.ReadMsAvg, ReadMaxMs: s.ReadMsMax,
@@ -81,9 +103,7 @@ func FromJob(j *bigquery.Job) *Plan {
 			StartMs: s.StartMs, EndMs: s.EndMs,
 		}
 
-		for _, step := range s.Steps {
-			st.Steps = append(st.Steps, Step{Kind: step.Kind, Substeps: slices.Clone(step.Substeps)})
-		}
+		st.Steps, st.CutSteps = capSteps(s.Steps)
 
 		p.byID[st.ID] = len(p.Stages)
 		p.Stages = append(p.Stages, st)
@@ -107,6 +127,52 @@ func FromJob(j *bigquery.Job) *Plan {
 	}
 
 	return p
+}
+
+// capSteps copies at most MaxSteps steps, each cut as capSubsteps says,
+// and counts the steps left out.
+func capSteps(in []*bigquery.ExplainQueryStep) ([]Step, int) {
+	n := min(len(in), MaxSteps)
+	out := make([]Step, 0, n)
+
+	for _, step := range in[:n] {
+		if step == nil {
+			continue
+		}
+
+		subs, cut := capSubsteps(step.Substeps)
+		out = append(out, Step{Kind: step.Kind, Substeps: subs, CutSubsteps: cut})
+	}
+
+	return out, len(in) - n
+}
+
+// capSubsteps copies at most MaxSubsteps substeps, each cut to
+// MaxSubstepBytes, and counts the substeps left out.
+func capSubsteps(in []string) ([]string, int) {
+	n := min(len(in), MaxSubsteps)
+	out := make([]string, n)
+
+	for i, sub := range in[:n] {
+		out[i] = CutText(sub, MaxSubstepBytes)
+	}
+
+	return out, len(in) - n
+}
+
+// CutText returns s when it has at most limit bytes, else its longest
+// prefix of at most limit bytes that ends on a rune boundary, plus "…".
+func CutText(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+
+	cut := max(limit, 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+
+	return s[:cut] + "…"
 }
 
 func standaloneInsight(in *bigquery.StagePerformanceStandaloneInsight) []string {
