@@ -18,13 +18,18 @@ VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $
 # Host-side lock shared by all worktrees: smoke and screen runs take the
 # whole test Mac (timing limits, pkill, full-screen capture), so they run one at a time.
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
-# Test Macs that vm-smoke and vm-restore may use, as ssh destinations. Each
-# run takes the first free one (tools/vmslot.sh), so runs on different
-# slots go in parallel. Extra slots are macOS guests on the Mini, set from
-# the environment, for example VM_SLOTS='owl@mac.home.arpa bqui-vm1 bqui-vm26'
-# (bqui-vm1 runs macOS 27, bqui-vm26 macOS 26: see tools/vmguest.sh).
-# vm-profile, vm-screen, vm-run and vm-test use VM_HOST only.
+# Test Macs (slots) the vm-* jobs may use, as ssh destinations. All jobs,
+# from every worktree, wait in one FIFO queue and each runs on the first
+# free slot that fits it (tools/vmslot.sh, tools/vmqueue), which checks
+# and repairs the slot first. Extra slots are macOS guests on the Mini,
+# set from the environment, for example
+# VM_SLOTS='owl@mac.home.arpa bqui-vm1 bqui-vm26' (bqui-vm1 runs macOS 27,
+# bqui-vm26 macOS 26: see tools/vmguest.sh). VM_NEED restricts a job:
+# mini (the Mini itself, e.g. Apple Intelligence), macos26, or a host. A
+# single-host VM_SLOTS also works but pins the job. make vm-queue shows
+# the slots, the queue and the queue's last automatic actions.
 VM_SLOTS  ?= $(VM_HOST)
+VM_NEED   ?=
 SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 # Recipes delete paths under DIST (here) and VM_DIR (the VM home), and both
@@ -43,7 +48,7 @@ export CGO_ENABLED := 0
 PUREGO_DIR := $(DIST)/puregomod
 PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-only vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-one vm-test-all vm-test-locked test-build puregomod clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-only vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-one vm-test-all vm-test-bin vm-queue vm-clean vm-clean-locked test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -125,15 +130,36 @@ release-%: build-darwin-%
 	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%) \
 		-zip $(DIST)/bqui-$(VERSION)-darwin-$*.zip
 
-# Copy the VM_ARCH bundle to the test Mac.
-VM_COPY = $(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"' && \
-	scp -q -P $(VM_PORT) -r $(DIST)/darwin-$(VM_ARCH)/bqui.app $(VM_HOST):$(VM_DIR)/
+# Copy the VM_ARCH bundle to the test Mac. VM_DIR is one fixed folder per
+# worktree on each test Mac, reused by every run, so rsync sends only the
+# files that changed (the Monaco assets stay put; an unchanged binary costs
+# a checksum pass) and drops files the bundle no longer has. rsync writes
+# each changed file under a new name and renames it into place, so macOS
+# never sees a signed binary modified in place. Without a local rsync the
+# bundle is copied whole with scp, as before. make vm-clean removes VM_DIR.
+VM_RSYNC = rsync -a --delete -e 'ssh -p $(VM_PORT) -o BatchMode=yes' --rsync-path='mkdir -p $(VM_DIR) && rsync'
+VM_COPY = if command -v rsync > /dev/null; then \
+		$(VM_RSYNC) $(DIST)/darwin-$(VM_ARCH)/bqui.app/ $(VM_HOST):$(VM_DIR)/bqui.app/; \
+	else \
+		$(SSH) 'mkdir -p $(VM_DIR) && rm -rf -- "$(VM_DIR)/bqui.app"' && \
+		scp -q -P $(VM_PORT) -r $(DIST)/darwin-$(VM_ARCH)/bqui.app $(VM_HOST):$(VM_DIR)/; \
+	fi
 vm-deploy: bundle-$(VM_ARCH)
 	$(VM_COPY)
 
-# Run make targets $(1) on the first free test Mac in VM_SLOTS, which the
-# bundle is copied to first.
-VM_SLOT_RUN = tools/vmslot.sh '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory $(1)
+# Run make targets $(1) as a queued job on the first free test Mac in
+# VM_SLOTS with VM_SLOT_DISK MB free (the bundle and a run's output fit
+# in 1 GiB). A job that runs past VM_JOB_TIMEOUT is ended, with its
+# processes in VM_DIR on the slot.
+VM_SLOT_DISK   ?= 1024
+VM_JOB_TIMEOUT ?= 1h
+VM_QUEUE_FLAGS = --remote-dir '$(VM_DIR)' --timeout '$(VM_JOB_TIMEOUT)' $(if $(VM_NEED),--need '$(VM_NEED)')
+VM_SLOT_RUN = tools/vmslot.sh $(VM_QUEUE_FLAGS) --disk $(VM_SLOT_DISK) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory $(1)
+
+# Print what runs on each test Mac, the queue and its last automatic
+# actions (restarts, clean-ups, stuck jobs ended).
+vm-queue:
+	@tools/vmslot.sh --status '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
 
 # Launch the app in the VM's GUI session.
 vm-run: vm-deploy
@@ -294,12 +320,11 @@ vm-profile-locked:
 # default), then the appkit tests run again with its safety valve on
 # (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way). Pure-Go
 # packages are covered locally by `make test`; use `make vm-test-all` to run
-# every package's tests on the Mac.
+# every package's tests on every slot.
 # Each binary times out after VMTEST_TIMEOUT: a hung test panics with
 # every goroutine's stack instead of running on and skewing the Mac's
-# timings for every other run. The tests run while vm-test holds the lock
-# of the Mini and of every VM_SLOTS guest on it, so they do not load the
-# Mac during another worktree's smoke or measurement.
+# timings for every other run. Each binary is its own queued job and
+# holds one slot only.
 # VMTEST_RUN, when set, is a test name regex passed as -test.run to every
 # binary (vm-test, vm-test-one and vm-test-all alike), for gates that
 # need only some tests: make vm-test-one VMTEST_RUN='Summary|Listing'.
@@ -316,44 +341,67 @@ endif
 # -test.run in remote single quotes, inside the local single-quoted
 # command (hence '\'').
 VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
+# VMTEST_BUILD builds the test binaries of the packages that $(1) lists
+# and VMTEST_RUN selects (tools/vmtestpkgs.sh reads the test names from
+# the sources), so a filtered run neither builds nor copies nor starts a
+# binary without a matching test; it lists those packages instead.
+VMTEST_BUILD = rm -rf -- '$(VMTEST)' && mkdir -p '$(VMTEST)' && \
+	all=$$($(1)) && pkgs=$$(printf '%s\n' "$$all" | tools/vmtestpkgs.sh '$(VMTEST_RUN)') && \
+	skipped=$$(printf '%s\n' "$$all" | grep -vxF -e "$$pkgs" || true) && \
+	if [ -n "$$skipped" ]; then echo "vm-test: no test matches VMTEST_RUN in (not built or run):" $$skipped; fi && \
+	for p in $$pkgs; do \
+		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+	done
+# VMTEST_NONE succeeds, saying so, when no binary was built: the run then
+# takes no test Mac.
+VMTEST_NONE = { [ -z "$$(find '$(VMTEST)' -name '*.test' -print -quit)" ] && echo "vm-test: no test to run"; }
+
+# vm-test queues one job per test binary (tools/vmtests.sh), so the ui
+# binary runs on one slot while the others run elsewhere, then prints each
+# binary's output and passes only if every one passed. Each job removes
+# its binary from the slot when it ends.
 vm-test: puregomod
-	rm -rf -- '$(VMTEST)'
-	mkdir -p $(VMTEST)
-	for p in $$($(DARWIN_TEST_PKGS)); do \
-		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
-	done
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-test-locked
+	$(call VMTEST_BUILD,$(DARWIN_TEST_PKGS))
+	$(VMTEST_NONE) || tools/vmtests.sh any '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
 
-# vm-test-one runs vm-test's binaries on the first free test Mac in
-# VM_SLOTS only, as vm-smoke does, for gates while work is in progress;
-# vm-test (every slot) stays the gate for a finished branch.
-vm-test-one: puregomod
-	rm -rf -- '$(VMTEST)'
-	mkdir -p $(VMTEST)
-	for p in $$($(DARWIN_TEST_PKGS)); do \
-		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
-	done
-	$(call VM_SLOT_RUN,vm-test-locked)
+# vm-test-one is vm-test, kept for scripts that call it.
+vm-test-one: vm-test
 
+# vm-test-all runs every package's tests on every slot (one job per
+# binary and slot), so each macOS version runs them all.
 vm-test-all: puregomod
-	rm -rf -- '$(VMTEST)'
-	mkdir -p $(VMTEST)
-	for p in $$($(ALL_TEST_PKGS)); do \
-		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
-	done
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-test-locked
+	$(call VMTEST_BUILD,$(ALL_TEST_PKGS))
+	$(VMTEST_NONE) || tools/vmtests.sh every '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
 
-vm-test-locked:
-	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
-	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
-	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; \
-		run() { { "$$1" -test.count=1 -test.timeout $(VMTEST_TIMEOUT) $(VMTEST_RUN_FLAG); echo $$? > .status; } 2>&1 | tee .out; \
-			[ "$$(cat .status)" = 0 ] || rc=1; if grep -q "no tests to run" .out; then zero="$$zero $$2"; fi; }; \
-		for t in *.test; do echo "== $$t"; run ./$$t $$t; done; \
-		export BQUI_OBJC_SAFE=1; \
-		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; run ./$$t "$$t (BQUI_OBJC_SAFE=1)"; done; \
+# vm-test-bin runs test binary VMTEST_BIN on VM_HOST (a queued job of
+# vm-test): the appkit binary also with the objc bridge's safety valve
+# (BQUI_OBJC_SAFE=1). It removes the binary from the slot afterwards.
+VMTEST_BIN ?=
+vm-test-bin:
+	$(if $(filter-out 1,$(words $(VMTEST_BIN)))$(findstring /,$(VMTEST_BIN))$(findstring ',$(VMTEST_BIN)),$(error VMTEST_BIN must be one file name))
+	rsync -a -e 'ssh -p $(VM_PORT) -o BatchMode=yes' --rsync-path='mkdir -p $(VM_DIR)/vmtest && rsync' \
+		'$(VMTEST)/$(VMTEST_BIN)' $(VM_HOST):$(VM_DIR)/vmtest/
+	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; b=$(VMTEST_BIN); \
+		run() { { ./$$b -test.count=1 -test.timeout $(VMTEST_TIMEOUT) $(VMTEST_RUN_FLAG); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
+			[ "$$(cat .status.$$b)" = 0 ] || rc=1; if grep -q "no tests to run" .out.$$b; then zero="$$zero $$1"; fi; }; \
+		echo "== $$b"; run "$$b"; \
+		case $$b in *_internal_appkit.test) echo "== $$b (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 run "$$b (BQUI_OBJC_SAFE=1)";; esac; \
 		if [ -n "$$zero" ]; then echo "vm-test: no test matched VMTEST_RUN in:$$zero"; fi; \
-		exit $$rc'
+		rm -f -- ".out.$$b" ".status.$$b" "$$b"; exit $$rc'
+
+# vm-clean removes this worktree's folder (VM_DIR) from every test Mac in
+# VM_SLOTS, holding every slot's lock so it never pulls the bundle from
+# under a run of this worktree. Run it when a worktree is done with. (The
+# queue also removes guests' copies untouched for 12 hours when a guest
+# runs low on disk.)
+vm-clean:
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
+
+vm-clean-locked:
+	for h in $(VM_SLOTS); do \
+		ssh -p $(VM_PORT) -o BatchMode=yes $$h 'if [ -d "$(VM_DIR)/corpus" ]; then chmod -R u+w -- "$(VM_DIR)/corpus"; fi; rm -rf -- "$(VM_DIR)"' || exit 1; \
+		echo "removed $(VM_DIR) on $$h"; \
+	done
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording
 # permission for /usr/libexec/sshd-session on the test Mac (one-time, GUI).
