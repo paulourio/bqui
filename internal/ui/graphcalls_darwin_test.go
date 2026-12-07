@@ -16,7 +16,7 @@ import (
 func TestGraphCallsFinishedPlan(t *testing.T) {
 	sub := "$1 := SUM($2), " + strings.Repeat("x", 8<<10-20)
 	n := graphCallsBudget/plan.MaxCallScanBytes + 6
-	pl := stagePlan(n, 3, func(int, int) string { return sub })
+	pl := callsPlan(n, "COMPLETE", sub)
 
 	var g *GraphPane
 
