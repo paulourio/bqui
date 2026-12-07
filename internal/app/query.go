@@ -359,6 +359,7 @@ type Runner struct {
 
 	mu      sync.Mutex
 	nextID  int
+	loads   rowLoads // CTAS jobs whose rows were asked for
 	lastUI  map[int]time.Time
 	trailer map[int]bool // a throttled update is scheduled
 
@@ -611,8 +612,8 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	pub.RawRows = nil
 
 	// A statement without rows has no result table: a CTAS's schema and
-	// destination describe the table it created, not a result set (a CTAS
-	// then reads that table's rows: createdRows).
+	// destination describe the table it created, not a result set (its
+	// rows are read only on demand: LoadCreatedRows).
 	sum := statementSummary(res, res.JobDetails)
 
 	r.update(func(s *RunSnapshot) {
@@ -633,10 +634,6 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	})
 
 	if sum != nil {
-		if t := CreatedTable(sum, res.JobDetails); t != nil {
-			return rn.createdRows(ctx, r, *t)
-		}
-
 		return nil
 	}
 
@@ -1018,9 +1015,10 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 	if sum := statementSummary(res, job); sum != nil {
 		r.update(func(s *RunSnapshot) { s.Summary = sum })
 
-		// Never read a DDL job's destination as its results; a CTAS shows
-		// the rows of the table it created.
-		if t := CreatedTable(sum, job); t != nil {
+		// Never read a DDL job's destination as its results. A CTAS
+		// shows the rows of the table it created only once they were
+		// asked for (LoadCreatedRows remembers the job).
+		if t := sum.Rows; t != nil && rn.rowsLoaded(ref) {
 			return rn.createdRows(ctx, r, *t)
 		}
 

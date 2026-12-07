@@ -371,6 +371,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OnServerOrder = s.cancelSortEdit
 	s.Results.PreviewObject = s.Preview
 	s.Results.ShowInExplorer = s.showInExplorer
+	s.Results.LoadRows = s.loadCreatedRows
 	s.Job.shell, s.Job.src.shell = s, s
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)
@@ -799,6 +800,36 @@ func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string) error {
 }
 
 func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }
+
+// loadCreatedRows shows, instead of r, a run that reads the rows of the
+// table r's CTAS created (Load Rows). A script statement's run stays the
+// job tree's pick; another run keeps the editor's marks and query file.
+func (s *Shell) loadCreatedRows(r *app.Run) {
+	if r == nil || r != s.Results.Current() || !app.CanLoadRows(r.Snapshot()) {
+		return
+	}
+
+	next := s.Runner.LoadCreatedRows(r)
+
+	if s.pick.child == r {
+		s.pick.child = next
+		s.showChild(next, next.Release)
+
+		return
+	}
+
+	id, nextID := r.Snapshot().ID, next.Snapshot().ID
+	if m := s.editorRun; m != nil && m.id == id {
+		m.id = nextID
+	}
+
+	file := s.resultsFileOf(id)
+	s.showRun(next)
+
+	if file != "" {
+		s.noteResultsFile(next, file)
+	}
+}
 
 // showRunFrom shows r, whose chart uses src's picks, with a new job tree.
 func (s *Shell) showRunFrom(r *app.Run, src chartSource) {

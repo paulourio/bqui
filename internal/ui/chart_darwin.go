@@ -27,6 +27,7 @@ const (
 	chartBeforeRun   = "Run a query to chart its results."
 	chartNoRows      = "The result has no rows to chart."
 	chartStatement   = "This statement returns no rows to chart."
+	chartNotLoaded   = "The created table's rows are not loaded. Click Load Rows in Results to chart them."
 	chartFailed      = "The query failed."
 	chartWaiting     = "The chart appears when the first rows arrive."
 	chartNoValues    = "Nothing to draw: the Y columns have no values in these rows."
@@ -696,6 +697,8 @@ func (p *ChartPane) messageText() (string, bool) {
 		return p.resolved.NoChart, !p.resolved.Auto
 	case p.shown != nil:
 		return chartNoValues, false
+	case app.CanLoadRows(p.snap):
+		return chartNotLoaded, false
 	case done && p.snap.Grid == nil:
 		return chartStatement, false
 	case done && rows == 0:

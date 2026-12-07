@@ -46,11 +46,25 @@ func (f *FakeBackend) dropCTAS(ref bq.TableRef) {
 	}
 }
 
+// CTASReads counts the reads of tables fake CTAS statements created:
+// their metadata and their rows (smoke checks).
+func (f *FakeBackend) CTASReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.ctasReads
+}
+
 // ctasTable is a created table's metadata: ok is false for any other
-// table; a dropped one is not found.
+// table; a dropped one is not found. Each call on a created table counts
+// as a read (CTASReads).
 func (f *FakeBackend) ctasTable(ref bq.TableRef) (*bigquery.Table, bool, error) {
 	f.mu.Lock()
 	n, ok := f.ctas[ref]
+
+	if ok {
+		f.ctasReads++
+	}
 	f.mu.Unlock()
 
 	switch {

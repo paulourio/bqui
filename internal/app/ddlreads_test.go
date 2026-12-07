@@ -30,9 +30,10 @@ func (c *countingTables) ListRowsRaw(ctx context.Context, ref bq.TableRef, token
 	return c.FakeBackend.ListRowsRaw(ctx, ref, token, maxRows)
 }
 
-// Only a CTAS reads a table for its results: a plain CREATE TABLE, DROP,
-// ALTER and DML show their summary alone, run and reopened, and read no
-// table at all (the control: a CTAS reads its created table).
+// No statement reads a table for its results when it finishes: a plain
+// CREATE TABLE, DROP, ALTER, DML and a CTAS show their summary alone, run
+// and reopened. A CTAS reads its created table only when Load Rows asks
+// (the control).
 func TestStatementsReadNoTable(t *testing.T) {
 	for _, storage := range []bool{false, true} {
 		be := &countingTables{FakeBackend: &FakeBackend{}}
@@ -49,6 +50,7 @@ func TestStatementsReadNoTable(t *testing.T) {
 		rn := NewRunner(opts)
 
 		for _, sql := range []string{
+			"CREATE TABLE `bqui-demo.analytics.ctas_2026` AS SELECT 1 AS x",
 			"CREATE TABLE `bqui-demo.analytics.plain_2026` (x INT64)",
 			"ALTER TABLE `bqui-demo.analytics.plain_2026` ADD COLUMN y INT64",
 			"DROP TABLE `bqui-demo.analytics.plain_2026`",
@@ -70,11 +72,12 @@ func TestStatementsReadNoTable(t *testing.T) {
 			}
 		}
 
-		at := be.reads.Load()
-		wait(t, rn.Start(bq.QueryRequest{SQL: "CREATE TABLE `bqui-demo.analytics.ctas_2026` AS SELECT 1 AS x"}))
+		ctas := rn.Start(bq.QueryRequest{SQL: "CREATE TABLE `bqui-demo.analytics.ctas_2027` AS SELECT 1 AS x"})
+		wait(t, ctas)
 
-		if be.reads.Load() == at {
-			t.Errorf("storage %v: the CTAS control read no table", storage)
+		at := be.reads.Load()
+		if s := wait(t, rn.LoadCreatedRows(ctas)); be.reads.Load() == at || s.Grid == nil {
+			t.Errorf("storage %v: Load Rows read no table (grid %v, %v)", storage, s.Grid != nil, s.Err)
 		}
 	}
 }

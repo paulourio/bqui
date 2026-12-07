@@ -51,7 +51,7 @@ type scriptJobsResult struct {
 
 	// Picks.
 	Pick2Job, Pick2JSON    string
-	Pick2JSONRows          int64 // statement 2 is a CTAS: its created rows as JSON
+	Pick2JSONRows          int64 // statement 2 is a CTAS: its created rows as JSON, after Load Rows
 	Pick2Plan              int64
 	Pick2Graph             int
 	DDLSummary             ui.SummaryProbe
@@ -281,19 +281,23 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	var pick2 *app.Run
 
+	r.wait("statement 2 offers Load Rows", func() bool { return s.Results.Summary().Load })
 	onMain(func() {
-		pick2 = s.Results.Current()
 		r.Pick2Plan, r.Pick2Graph = s.Plan.Rows(), s.Graph.Nodes()
 		r.Pick2Job, _ = s.Job.Value("Job ID")
 		r.Pick2JSON = s.JSON.Note()
+		s.Results.ClickSummary("Load Rows")
 	})
 	r.wait("statement 2's created rows as JSON", func() bool { return s.JSON.Rows() == scriptCTASRows })
-	onMain(func() { r.Pick2JSONRows = s.JSON.Rows() })
+	onMain(func() {
+		pick2 = s.Results.Current()
+		r.Pick2JSONRows = s.JSON.Rows()
+	})
 
-	// Statement 1 (CTAS): its statement summary, no grid.
+	// Statement 1 (CTAS): its statement summary and Load Rows, no grid.
 	pickNode(s, 0)
-	r.wait("scriptJobsFlow: shownDone(s, child(0)) && s.Results.SummaryLine().Visible", func() bool { return shownDone(s, child(0)) && s.Results.SummaryLine().Visible })
-	onMain(func() { r.DDLSummary = s.Results.SummaryLine() }) // a CTAS: its rows under the line
+	r.wait("scriptJobsFlow: shownDone(s, child(0)) && s.Results.Summary().Visible", func() bool { return shownDone(s, child(0)) && s.Results.Summary().Visible })
+	onMain(func() { r.DDLSummary = s.Results.Summary() })
 
 	// Statement 4: its 7 rows.
 	pickNode(s, 3)
@@ -886,9 +890,9 @@ func scriptRowless(s *ui.Shell, r *scriptJobsResult) {
 	}
 
 	if w := open(1); w != nil {
-		r.wait("scriptRowless: w.SummaryLine().Visible", func() bool { return w.SummaryLine().Visible })
+		r.wait("scriptRowless: w.Summary().Visible", func() bool { return w.Summary().Visible })
 		onMain(func() {
-			r.CTASWindowLine = w.SummaryLine().Line + " " + w.SummaryLine().Object
+			r.CTASWindowLine = w.Summary().Line + " " + w.Summary().Object
 			objc.Msg(w.Window, "performClose:", objc.Nil)
 		})
 	}
@@ -924,10 +928,10 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 		r.TabBefore == r.TabAfter && r.ScriptRunHeld,
 		"picked %d (%s run, %d rows), tab %d → %d, script held %v", r.EndPicked, r.EndKind, r.EndRows, r.TabBefore, r.TabAfter, r.ScriptRunHeld)
 	rep.check("script-pick", r.Pick2Plan == 3 && r.Pick2Graph == 3 && strings.HasSuffix(r.Pick2Job, "_1") &&
-		r.Pick2JSONRows == scriptCTASRows,
+		strings.Contains(r.Pick2JSON, "Load Rows") && r.Pick2JSONRows == scriptCTASRows,
 		"statement 2: %d plan rows, %d graph nodes, Job ID %q, %d JSON lines (want %d, note %q)",
 		r.Pick2Plan, r.Pick2Graph, r.Pick2Job, r.Pick2JSONRows, scriptCTASRows, r.Pick2JSON)
-	rep.check("script-pick-ddl", r.DDLSummary.Visible && strings.Contains(r.DDLSummary.Line, "Created"),
+	rep.check("script-pick-ddl", r.DDLSummary.Visible && r.DDLSummary.Load && strings.Contains(r.DDLSummary.Line, "Created"),
 		"statement 1 summary %+v", r.DDLSummary)
 	rep.check("script-pick-rows", r.Rows4 == 7, "statement 4: %d rows", r.Rows4)
 	rep.check("script-pick-step", r.Pick3Plan == 4 && r.Pick2Owners == 0,

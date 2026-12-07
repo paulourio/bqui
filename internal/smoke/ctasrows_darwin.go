@@ -24,24 +24,31 @@ const (
 type ctasRowsResult struct {
 	precond
 
-	Err                   string
-	EditorRows            int64
-	EditorLine            ui.SummaryProbe
-	EditorBig             bool // the centred summary shows (it should not)
-	SortStatus, SortText  string
-	SortUnedited, Sorted  bool
-	ScriptRows            int64
-	ScriptLine            ui.SummaryProbe
-	DroppedSummary        ui.SummaryProbe
-	DroppedGrid           bool
-	DroppedRows           int64
-	ScriptPicked, Dropped int
+	Err string
+	// Before* is what Results showed before Load Rows was clicked, and
+	// how many times the created tables were read by then.
+	EditorBefore, ScriptBefore ui.SummaryProbe
+	EditorReads, ScriptReads   int
+	Repicked                   int64 // the script CTAS's rows when picked again
+	EditorRows                 int64
+	EditorLine                 ui.SummaryProbe
+	EditorBig                  bool // the centred summary shows (it should not)
+	SortStatus, SortText       string
+	SortUnedited, Sorted       bool
+	ScriptRows                 int64
+	ScriptLine                 ui.SummaryProbe
+	DroppedSummary             ui.SummaryProbe
+	DroppedGrid                bool
+	DroppedRows                int64
+	ScriptPicked, Dropped      int
 }
 
-// ctasRowsFlow: a CTAS shows its created table's rows under a one-line
-// summary, standalone and picked in a script; a sort of them sorts the
-// grid but leaves the query (a created table keeps no order); a created
-// table dropped later in the script leaves the summary with the reason.
+// ctasRowsFlow: a CTAS shows its summary and Load Rows, reading
+// nothing; Load Rows shows its created table's rows under a one-line
+// summary, standalone and picked in a script (picked again, they show
+// at once); a sort of them sorts the grid but leaves the query (a created
+// table keeps no order); a created table dropped later in the script
+// leaves the summary with the reason.
 func ctasRowsFlow(s *ui.Shell) ctasRowsResult {
 	var r ctasRowsResult
 
@@ -66,12 +73,20 @@ func ctasRowsFlow(s *ui.Shell) ctasRowsResult {
 		s.SetSortEditsMode(app.SortEditsAlways)
 	})
 
+	reads := ctasReads()
+
 	if runEditorWhole(s, ctasEditorSQL) == nil {
 		r.Err = "the CTAS did not run"
 
 		return r
 	}
 
+	r.wait("ctasRowsFlow: the summary offers Load Rows", func() bool { return s.Results.Summary().Load })
+	time.Sleep(settleDelay) // a read would have started by now
+	onMain(func() {
+		r.EditorBefore, r.EditorReads = s.Results.Summary(), ctasReads()-reads
+		s.Results.ClickSummary("Load Rows")
+	})
 	r.wait("ctasRowsFlow: n, _ := s.Results.LoadedRows(); return n == 7 && s.Results.SummaryLine().Visible", func() bool { n, _ := s.Results.LoadedRows(); return n == 7 && s.Results.SummaryLine().Visible })
 	onMain(func() {
 		r.EditorRows, _ = s.Results.LoadedRows()
@@ -109,7 +124,16 @@ func ctasSortRefusal(s *ui.Shell, r *ctasRowsResult) {
 func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
 	runQuery(s, ctasScriptSQL)
 	r.wait("ctasInScripts: s.JobList().Picked() == 1", func() bool { return s.JobList().Picked() == 1 })
+
+	reads := ctasReads()
+
 	pickNode(s, 0)
+	r.wait("ctasInScripts: statement 1 offers Load Rows", func() bool { return s.JobList().Picked() == 0 && s.Results.Summary().Load })
+	time.Sleep(settleDelay)
+	onMain(func() {
+		r.ScriptBefore, r.ScriptReads = s.Results.Summary(), ctasReads()-reads
+		s.Results.ClickSummary("Load Rows")
+	})
 	r.wait("ctasInScripts: n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4", func() bool { n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4 })
 	onMain(func() {
 		r.ScriptPicked = s.JobList().Picked()
@@ -117,9 +141,18 @@ func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
 		r.ScriptLine = s.Results.SummaryLine()
 	})
 
+	// Picked again, the statement shows its rows without another click.
+	pickNode(s, 1)
+	r.wait("ctasInScripts: s.JobList().Picked() == 1", func() bool { return s.JobList().Picked() == 1 })
+	pickNode(s, 0)
+	r.wait("ctasInScripts: statement 1 picked again shows 4 rows", func() bool { n, _ := s.Results.LoadedRows(); return s.JobList().Picked() == 0 && n == 4 })
+	onMain(func() { r.Repicked, _ = s.Results.LoadedRows() })
+
 	runQuery(s, ctasDroppedSQL)
 	r.wait("ctasInScripts: s.JobList().Picked() == 2", func() bool { return s.JobList().Picked() == 2 })
 	pickNode(s, 0)
+	r.wait("ctasInScripts: the dropped CTAS offers Load Rows", func() bool { return s.JobList().Picked() == 0 && s.Results.Summary().Load })
+	onMain(func() { s.Results.ClickSummary("Load Rows") })
 	r.wait("ctasInScripts: s.JobList().Picked() == 0 && s.Results.Summary().Note != \"\"", func() bool { return s.JobList().Picked() == 0 && s.Results.Summary().Note != "" })
 	onMain(func() {
 		r.Dropped = s.JobList().Picked()
@@ -129,8 +162,23 @@ func ctasInScripts(s *ui.Shell, r *ctasRowsResult) {
 	})
 }
 
+// ctasReads counts the reads of tables fake CTAS statements created (-1
+// without the fake backend).
+func ctasReads() int {
+	if Fake == nil {
+		return -1
+	}
+
+	return Fake.CTASReads()
+}
+
 func ctasRowsChecks(rep *Report, r ctasRowsResult) {
 	r.checkPreconditions(rep, "ctas-rows")
+
+	rep.check("ctas-rows-on-demand", r.EditorBefore.Visible && r.EditorBefore.Load && r.EditorReads == 0 &&
+		r.ScriptBefore.Visible && r.ScriptBefore.Load && r.ScriptReads == 0 && Fake != nil,
+		"before Load Rows: standalone %+v, %d reads; script statement %+v, %d reads", r.EditorBefore, r.EditorReads, r.ScriptBefore, r.ScriptReads)
+	rep.check("ctas-rows-repick", r.Repicked == 4, "the script CTAS picked again shows %d rows (want 4)", r.Repicked)
 
 	rep.check("ctas-rows-standalone", r.Err == "" && r.EditorRows == 7 && r.EditorLine.Visible && !r.EditorBig &&
 		r.EditorLine.Line == "Created temporary table" && r.EditorLine.Object == "smoke_ctas",

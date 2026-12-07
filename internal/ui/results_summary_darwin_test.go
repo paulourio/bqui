@@ -162,11 +162,34 @@ func TestResultsSummaryButtons(t *testing.T) {
 	})
 }
 
-// A CTAS shows the rows of the table it created under its summary as one
-// line, whose Preview button still works; JSON shows the rows too.
-func TestResultsCTASRowsUnderSummary(t *testing.T) {
+// A CTAS shows its summary with Load Rows, and JSON says its rows are not
+// loaded. Load Rows shows the rows of the table it created under the
+// summary as one line, whose Preview button still works; JSON shows the
+// rows too.
+func TestResultsCTASLoadRows(t *testing.T) {
 	s := newReleaseShell(t)
 	runToEnd(t, s, summaryCTAS)
+
+	onMain(t, func() {
+		big := s.Results.Summary()
+		if !big.Visible || !big.Load || big.Line != "Created table" || !big.Preview || s.Results.SummaryLine().Visible {
+			t.Errorf("before Load Rows: summary %+v, line %+v", big, s.Results.SummaryLine())
+		}
+
+		if rows, _ := s.Results.LoadedRows(); rows != 0 {
+			t.Errorf("before Load Rows: %d rows", rows)
+		}
+
+		if note := appkit.StringValue(s.JSON.note); note != jsonNotLoaded {
+			t.Errorf("JSON note before Load Rows = %q", note)
+		}
+
+		if !s.Results.ClickSummary(summaryLoadTitle) {
+			t.Fatal("Load Rows not clickable")
+		}
+	})
+
+	waitMain(t, "the created rows", func() bool { n, _ := s.Results.LoadedRows(); return n == 5 })
 
 	onMain(t, func() {
 		line, big := s.Results.SummaryLine(), s.Results.Summary()

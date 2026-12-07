@@ -24,8 +24,10 @@ const (
 	stmtInsert   = "INSERT INTO `" + stmtTable + "` SELECT event_id FROM `" + app.FakeProject + ".analytics.events`"
 	stmtMerge    = "MERGE `" + stmtTable + "` t USING `" + app.FakeProject + ".analytics.events` s ON FALSE WHEN NOT MATCHED THEN INSERT ROW"
 	stmtDrop     = "DROP TABLE `" + stmtTable + "`"
-	stmtSelect   = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 5"
-	stmtFuture   = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 3 -- fake-statement: FUTURE_KIND"
+	// stmtSkip finds stmtTable in place: it creates nothing.
+	stmtSkip   = "CREATE TABLE IF NOT EXISTS `" + stmtTable + "` AS SELECT event_id FROM `" + app.FakeProject + ".analytics.events`"
+	stmtSelect = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 5"
+	stmtFuture = "SELECT event_id FROM `" + app.FakeProject + ".analytics.events` LIMIT 3 -- fake-statement: FUTURE_KIND"
 )
 
 // stmtView is what the Results pane shows for one run.
@@ -49,29 +51,35 @@ type statementResult struct {
 	Err string
 
 	AbsentBefore bool // orders_2026 not in the loaded analytics listing
-	CTAS         stmtView
-	JSONNote     string
-	JSONRows     int64 // the JSON tab's lines for the CTAS's rows
-	ChartBuilt   bool  // the Chart tab charted the CTAS's rows
-	JSONWindow   bool  // the JSON menus offer Open in New Window
-	ChartMessage string
-	JobOp        string
-	JobTarget    string
-	Parked       stmtView
-	ParkedSame   bool // the parked run came back
-	Reopened     stmtView
-	Revealed     bool // Show in Explorer selected orders_2026
-	Previewed    bool // the inspector shows orders_2026's rows on its Preview tab
-	Repreviewed  bool // after a CREATE OR REPLACE, Preview starts a new preview run
-	PreviewRows  int64
-	AfterPreview stmtView
-	Insert       stmtView
-	Merge        stmtView
-	MergeRows    string // Job info's Rows inserted for the MERGE
-	Select       stmtView
-	Future       stmtView
-	Drop         stmtView
-	Shot         string
+	// Before* is the CTAS before Load Rows: Results, the JSON and Chart
+	// notes, and how many times created tables were read by then.
+	Before                  stmtView
+	BeforeJSON, BeforeChart string
+	BeforeReads             int
+	CTAS                    stmtView
+	JSONNote                string
+	JSONRows                int64 // the JSON tab's lines for the CTAS's rows
+	ChartBuilt              bool  // the Chart tab charted the CTAS's rows
+	JSONWindow              bool  // the JSON menus offer Open in New Window
+	ChartMessage            string
+	JobOp                   string
+	JobTarget               string
+	Parked                  stmtView
+	ParkedSame              bool // the parked run came back
+	Reopened                stmtView
+	Revealed                bool // Show in Explorer selected orders_2026
+	Previewed               bool // the inspector shows orders_2026's rows on its Preview tab
+	Repreviewed             bool // after a CREATE OR REPLACE, Preview starts a new preview run
+	PreviewRows             int64
+	AfterPreview            stmtView
+	Insert                  stmtView
+	Merge                   stmtView
+	MergeRows               string // Job info's Rows inserted for the MERGE
+	Select                  stmtView
+	Future                  stmtView
+	Drop                    stmtView
+	Skip                    stmtView
+	Shot                    string
 }
 
 // stmtShow reads what Results shows (main thread).
@@ -122,9 +130,15 @@ func statementFlow(s *ui.Shell, dir string) statementResult {
 
 	r.AbsentBefore = absent
 
+	reads := ctasReads()
 	ctas := waitRun(s, func() { s.RunSQL(stmtCTAS) })
 	if ctas == nil {
 		return failed("the CTAS did not start")
+	}
+
+	loaded := r.loadRows(s, reads)
+	if loaded == nil {
+		return failed("Load Rows did not show the created table's rows")
 	}
 
 	r.observeCTAS(s, dir)
@@ -133,7 +147,7 @@ func statementFlow(s *ui.Shell, dir string) statementResult {
 	onMain(func() {
 		s.OpenLibraryQuery(pathB)
 		s.OpenLibraryQuery(pathA)
-		r.ParkedSame = s.Results.Current() == ctas
+		r.ParkedSame = s.Results.Current() == loaded
 		r.Parked = stmtShow(s)
 	})
 
@@ -160,6 +174,10 @@ func statementFlow(s *ui.Shell, dir string) statementResult {
 	r.statementPreview(s)
 
 	var ok bool
+	if r.Skip, ok = stmtRun(s, stmtSkip); !ok {
+		return failed("the CREATE TABLE IF NOT EXISTS did not start")
+	}
+
 	if r.Insert, ok = stmtRun(s, stmtInsert); !ok {
 		return failed("the INSERT did not start")
 	}
@@ -220,8 +238,35 @@ func stmtSetup(s *ui.Shell) (pathA, pathB string, absent bool, err string) {
 	return pathA, pathB, absent, ""
 }
 
-// observeCTAS reads the finished CTAS: Results, the JSON and Chart tabs,
-// a screenshot, and Job info once it loads.
+// loadRows reads the finished CTAS before Load Rows (its summary, the
+// JSON and Chart notes, no table read), clicks Load Rows and waits for
+// the created table's rows; it returns the run that shows them (nil:
+// they did not show).
+func (r *statementResult) loadRows(s *ui.Shell, reads int) *app.Run {
+	waitMain(loadTimeout, func() bool { return s.Results.Summary().Load })
+	time.Sleep(settleDelay) // a read would have started by now
+
+	onMain(func() {
+		r.BeforeReads = ctasReads() - reads
+		r.Before = stmtShow(s)
+		r.BeforeJSON = s.JSON.Note()
+		r.BeforeChart, _ = s.Chart.Message()
+		s.Results.ClickSummary("Load Rows")
+	})
+
+	if !waitMain(loadTimeout, func() bool { n, _ := s.Results.LoadedRows(); return n == stmtCTASRows }) {
+		return nil
+	}
+
+	var cur *app.Run
+
+	onMain(func() { cur = s.Results.Current() })
+
+	return cur
+}
+
+// observeCTAS reads the CTAS once its rows show: Results, the JSON and
+// Chart tabs, a screenshot, and Job info once it loads.
 func (r *statementResult) observeCTAS(s *ui.Shell, dir string) {
 	onMain(func() {
 		r.CTAS = stmtShow(s)
@@ -334,6 +379,10 @@ func statementChecks(rep *Report, r statementResult) {
 		rep.Screenshots = append(rep.Screenshots, r.Shot)
 	}
 
+	rep.check("statement-summary-on-demand", r.Before.Summary.Visible && r.Before.Summary.Load && r.Before.Summary.Line == "Created table" &&
+		!r.Before.GridShow && r.Before.Rows == 0 && r.BeforeReads == 0 && strings.HasPrefix(r.Before.Status, "✓ CREATE TABLE ·") &&
+		strings.Contains(r.BeforeJSON, "Load Rows") && strings.Contains(r.BeforeChart, "Load Rows"),
+		"before Load Rows: %s; %d created-table reads; JSON %q; Chart %q", r.Before, r.BeforeReads, r.BeforeJSON, r.BeforeChart)
 	rep.check("statement-summary-ctas", stmtCTASOK(r.CTAS, "Created table", stmtTable),
 		"%s (shot %s)", r.CTAS, r.Shot)
 	rep.check("statement-summary-tabs",
@@ -348,9 +397,12 @@ func statementChecks(rep *Report, r statementResult) {
 		"%s", r.Reopened)
 	rep.check("statement-summary-reveal", r.AbsentBefore && r.Revealed,
 		"absent before %v; selected after the click %v", r.AbsentBefore, r.Revealed)
-	rep.check("statement-summary-preview", r.Previewed && r.Repreviewed && r.AfterPreview.Line.Visible,
-		"inspector preview %v, new preview after a replace %v (%d rows); summary line after it %+v",
-		r.Previewed, r.Repreviewed, r.PreviewRows, r.AfterPreview.Line)
+	rep.check("statement-summary-preview", r.Previewed && r.Repreviewed && r.AfterPreview.Summary.Visible && r.AfterPreview.Summary.Load,
+		"inspector preview %v, new preview after a replace %v (%d rows); summary after it %+v",
+		r.Previewed, r.Repreviewed, r.PreviewRows, r.AfterPreview.Summary)
+	rep.check("statement-summary-skip", stmtSummaryOK(r.Skip, "Table already exists: nothing was created", stmtTable, true) &&
+		!r.Skip.Summary.Load && strings.HasPrefix(r.Skip.Status, "✓ CREATE TABLE ·"),
+		"CREATE TABLE IF NOT EXISTS on an existing table: %s", r.Skip)
 	rep.check("statement-summary-dml",
 		stmtSummaryOK(r.Insert, "1,204 rows inserted", "", false) && strings.HasPrefix(r.Insert.Status, "✓ 1,204 rows inserted ·") &&
 			stmtSummaryOK(r.Merge, "1,204 rows inserted · 3 updated · 0 deleted", "", false) &&

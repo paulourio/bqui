@@ -125,15 +125,23 @@ func TestRunnerSelectKeepsGrid(t *testing.T) {
 	}
 }
 
-// A CTAS exports the table it created, the rows it shows; a statement
-// without rows has nothing to export. Its summary opens in a window.
+// A CTAS exports the table it created once its rows show (Load Rows);
+// before that, like a statement without rows, it has nothing to export.
+// Its summary opens in a window.
 func TestRunExportSourceStatement(t *testing.T) {
 	rn, be := newCTASRunner(t, true)
 	be.noteCTAS(ctasTable, ctasSQL)
 	r := rn.Start(bq.QueryRequest{SQL: ctasSQL})
 	wait(t, r)
 
-	if src, _, _ := RunExportSource(r, true); src.Table == nil || *src.Table != ctasTable {
+	if src, _, _ := RunExportSource(r, true); src.Table != nil {
+		t.Fatalf("CTAS export source before Load Rows = %+v", src)
+	}
+
+	loaded := rn.LoadCreatedRows(r)
+	wait(t, loaded)
+
+	if src, _, _ := RunExportSource(loaded, true); src.Table == nil || *src.Table != ctasTable {
 		t.Fatalf("CTAS export source = %+v", src)
 	}
 

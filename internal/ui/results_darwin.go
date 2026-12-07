@@ -74,6 +74,9 @@ type ResultsPane struct {
 	// summary names (nil: that button stays hidden, as in the preview
 	// pane and a results window).
 	PreviewObject, ShowInExplorer func(app.ObjectInfo)
+	// LoadRows reads the shown CTAS's created table (Load Rows); nil
+	// leaves the button hidden, as in a results window.
+	LoadRows func(*app.Run)
 	// onStyles is told when the column styles shown change (nil: none);
 	// the chart beside the grid follows their number formats and titles.
 	onStyles func()
@@ -193,7 +196,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 			f(t.Info)
 		}
 	}
-	p.summaryLine = newSummaryView(preview, reveal, true)
+	p.summaryLine = newSummaryView(preview, reveal, nil, true)
 
 	// Status line, a CTAS's summary line, sample note and error banner
 	// (hidden unless they apply), grid. The stack drops hidden views from
@@ -209,7 +212,11 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	appkit.AddCenteredWrapping(p.View, p.empty, 16)
 
-	p.summary = newSummaryView(preview, reveal, false)
+	p.summary = newSummaryView(preview, reveal, func() {
+		if f, r := p.LoadRows, p.run; f != nil && r != nil {
+			f(r)
+		}
+	}, false)
 	p.summary.place(p.View, top)
 	p.waiting = appkit.SecondaryLabel("")
 	appkit.AddCenteredWrapping(p.View, p.waiting, 16)

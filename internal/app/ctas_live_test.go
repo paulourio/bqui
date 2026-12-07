@@ -5,9 +5,13 @@
 // (BigQuery takes CREATE TEMP TABLE only inside a script; the table gets
 // a unique name and is dropped when the test ends, also on failure), and
 // a script's CTAS, whose temporary table lives in the script's anonymous
-// "_script…" dataset. For each it runs the Runner as the app does (job,
-// summary, then the created table's rows over the Storage Read API, and
-// over tabledata.list) and logs what it read. Run with:
+// "_script…" dataset. For each it runs the Runner as the app does: the
+// job and its summary with no rows read, then Load Rows
+// (LoadCreatedRows) reading the created table over the Storage Read API,
+// and over tabledata.list, then the job reopened, which reads them again
+// once they were loaded. It logs what it read. The standalone case also
+// runs CREATE TABLE IF NOT EXISTS on its table, which creates nothing.
+// Run with:
 //
 //	BQUI_LIVE_PROJECT=my-project BQUI_LIVE_DATASET=scratch \
 //	  go test -tags live ./internal/app -run LiveCTASRows -v -count=1 -timeout 10m
@@ -87,11 +91,14 @@ func TestLiveCTASRows(t *testing.T) {
 				}
 			})
 
-			run := wait(t, rn.Start(bq.QueryRequest{Project: project, SQL: "CREATE TABLE " + table + " AS " + liveCTASSelect, RequireJob: true}))
-			checkLiveCTAS(t, name+", standalone run", run, 25)
+			run := rn.Start(bq.QueryRequest{Project: project, SQL: "CREATE TABLE " + table + " AS " + liveCTASSelect, RequireJob: true})
+			checkLiveLoad(t, rn, name+", standalone", run, 25)
 
-			if run.Job != nil {
-				checkLiveCTAS(t, name+", standalone reopened", wait(t, rn.OpenJob(*run.Job)), 25)
+			skip := wait(t, rn.Start(bq.QueryRequest{Project: project, SQL: "CREATE TABLE IF NOT EXISTS " + table + " AS " + liveCTASSelect}))
+			t.Logf("%s, IF NOT EXISTS: state %v, err %v, summary %+v", name, skip.State, skip.Err, skip.Summary)
+
+			if skip.Summary == nil || skip.Summary.Line != "Table already exists: nothing was created" || skip.Summary.Rows != nil || CanLoadRows(skip) {
+				t.Errorf("%s, IF NOT EXISTS on an existing table: summary %+v", name, skip.Summary)
 			}
 		}
 
@@ -106,7 +113,29 @@ func TestLiveCTASRows(t *testing.T) {
 			t.Fatalf("%s: listing the script: %v (%d statements)", name, err, len(s.Statements))
 		}
 
-		checkLiveCTAS(t, name+", script statement 1", wait(t, rn.OpenJob(s.Statements[0].Ref)), 7)
+		checkLiveLoad(t, rn, name+", script statement 1", rn.OpenJob(s.Statements[0].Ref), 7)
+	}
+}
+
+// checkLiveLoad checks a CTAS run before Load Rows (its summary, no rows
+// read), after it (the created table's want rows), and its job reopened
+// after it (the rows again).
+func checkLiveLoad(t *testing.T, rn *Runner, what string, run *Run, want int64) {
+	t.Helper()
+
+	before := wait(t, run)
+	t.Logf("%s before Load Rows: state %v, err %v, summary %+v, grid %v", what, before.State, before.Err, before.Summary, before.Grid != nil)
+
+	if !CanLoadRows(before) || before.ResultTable != nil {
+		t.Errorf("%s before Load Rows: can load %v, result table %v", what, CanLoadRows(before), before.ResultTable)
+
+		return
+	}
+
+	checkLiveCTAS(t, what+", Load Rows", wait(t, rn.LoadCreatedRows(run)), want)
+
+	if before.Job != nil {
+		checkLiveCTAS(t, what+", reopened after Load Rows", wait(t, rn.OpenJob(*before.Job)), want)
 	}
 }
 

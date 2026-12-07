@@ -20,11 +20,13 @@ const (
 	stackVertical       = int64(1)  // NSUserInterfaceLayoutOrientationVertical
 	summaryPreviewTitle = "Preview"
 	summaryRevealTitle  = "Show in Explorer"
+	// summaryLoadTitle reads a CTAS's created table into the grid.
+	summaryLoadTitle = "Load Rows"
 )
 
 // summaryView shows a statement's summary in the Results pane, where the
-// grid would be: a sentence, the object's name, and Preview and Show in
-// Explorer buttons. It uses system colours and standard buttons only, so
+// grid would be: a sentence, the object's name, and Load Rows (a CTAS's
+// created table), Preview and Show in Explorer buttons. It uses system colours and standard buttons only, so
 // theme changes need nothing here.
 //
 // The view lives as long as its pane: it is built once, never per run.
@@ -34,16 +36,18 @@ type summaryView struct {
 	View            objc.ID
 	line, object    objc.ID // labels
 	note            objc.ID // why a CTAS's created table shows no rows
+	load            objc.ID // Load Rows (nil in the compact line)
 	preview, reveal objc.ID // buttons
 	buttons         objc.ID // their row
 	target          *app.StatementTarget
 }
 
 // newSummaryView builds the hidden view; onPreview and onReveal receive
-// the shown target when a button is clicked. compact lays it out as one
-// line (the summary above a CTAS's rows); otherwise it stands centred
-// where the grid would be.
-func newSummaryView(onPreview, onReveal func(app.StatementTarget), compact bool) *summaryView {
+// the shown target when a button is clicked, onLoad (nil: no Load Rows)
+// a click of Load Rows. compact lays it out as one line (the summary
+// above a CTAS's rows); otherwise it stands centred where the grid would
+// be.
+func newSummaryView(onPreview, onReveal func(app.StatementTarget), onLoad func(), compact bool) *summaryView {
 	v := &summaryView{}
 
 	v.line = appkit.Label("", summaryLineSize)
@@ -66,6 +70,12 @@ func newSummaryView(onPreview, onReveal func(app.StatementTarget), compact bool)
 	v.preview = appkit.Button(summaryPreviewTitle, click(onPreview))
 	v.reveal = appkit.Button(summaryRevealTitle, click(onReveal))
 	v.buttons = appkit.HStack(8, v.preview, v.reveal)
+
+	if onLoad != nil {
+		v.load = appkit.Button(summaryLoadTitle, onLoad)
+		appkit.SetToolTip(v.load, "Read the created table's rows into the grid")
+		objc.Msg(v.buttons, "insertView:atIndex:inGravity:", v.load, uint64(0), int64(1)) // NSStackViewGravityLeading
+	}
 	v.note = appkit.SecondaryLabel("")
 	appkit.SetHidden(v.note, true)
 
@@ -99,8 +109,9 @@ func (v *summaryView) place(pane, above objc.ID) {
 }
 
 // set shows sum (nil hides the view and forgets the target); canPreview
-// and canReveal say whether the host wired those actions.
-func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal bool) {
+// and canReveal say whether the host wired those actions, canLoad that
+// Load Rows applies (a CTAS whose rows are not shown yet).
+func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal, canLoad bool) {
 	v.target = nil
 
 	if sum == nil {
@@ -124,9 +135,14 @@ func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal bool)
 		preview, reveal = canPreview && t.Preview, canReveal && t.Reveal
 	}
 
+	load := canLoad && v.load != objc.Nil
+	if v.load != objc.Nil {
+		appkit.SetHidden(v.load, !load)
+	}
+
 	appkit.SetHidden(v.preview, !preview)
 	appkit.SetHidden(v.reveal, !reveal)
-	appkit.SetHidden(v.buttons, !preview && !reveal)
+	appkit.SetHidden(v.buttons, !preview && !reveal && !load)
 	setIfChanged(v.note, sum.RowsNote)
 	appkit.SetHidden(v.note, sum.RowsNote == "")
 	appkit.SetHidden(v.View, false)
@@ -145,8 +161,9 @@ func (p *ResultsPane) syncSummary() {
 		}
 	}
 
-	p.summary.set(sum, p.PreviewObject != nil, p.ShowInExplorer != nil)
-	p.summaryLine.set(line, p.PreviewObject != nil, p.ShowInExplorer != nil)
+	canLoad := sum != nil && p.LoadRows != nil && app.CanLoadRows(p.snap)
+	p.summary.set(sum, p.PreviewObject != nil, p.ShowInExplorer != nil, canLoad)
+	p.summaryLine.set(line, p.PreviewObject != nil, p.ShowInExplorer != nil, false)
 }
 
 // SummaryProbe is what the summary view shows (smoke checks).
@@ -155,6 +172,7 @@ type SummaryProbe struct {
 	Line, Object    string
 	Note            string // why a CTAS's rows are not shown
 	Preview, Reveal bool   // the buttons are shown
+	Load            bool   // Load Rows is shown
 }
 
 // Summary reports the summary view (smoke checks).
@@ -172,11 +190,12 @@ func (v *summaryView) probe() SummaryProbe {
 		Note:    appkit.StringValue(v.note),
 		Preview: !viewHidden(v.View) && !viewHidden(v.preview),
 		Reveal:  !viewHidden(v.View) && !viewHidden(v.reveal),
+		Load:    !viewHidden(v.View) && v.load != objc.Nil && !viewHidden(v.load),
 	}
 }
 
-// ClickSummary clicks the summary button titled title ("Preview" or
-// "Show in Explorer"), in the summary shown (where the grid would be, or
+// ClickSummary clicks the summary button titled title ("Load Rows",
+// "Preview" or "Show in Explorer"), in the summary shown (where the grid would be, or
 // the line above a CTAS's rows); false when it is hidden (smoke checks).
 func (p *ResultsPane) ClickSummary(title string) bool {
 	v := p.summary
@@ -184,7 +203,7 @@ func (p *ResultsPane) ClickSummary(title string) bool {
 		v = p.summaryLine
 	}
 
-	b := map[string]objc.ID{summaryPreviewTitle: v.preview, summaryRevealTitle: v.reveal}[title]
+	b := map[string]objc.ID{summaryPreviewTitle: v.preview, summaryRevealTitle: v.reveal, summaryLoadTitle: v.load}[title]
 	if b == objc.Nil || viewHidden(v.View) || viewHidden(b) {
 		return false
 	}

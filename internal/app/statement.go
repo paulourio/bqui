@@ -55,15 +55,18 @@ type StatementSummary struct {
 	// statement's counts ("1,204 rows inserted · 3 updated · 0 deleted").
 	Head string
 	// Line is the pane's sentence: "Created table", "Table already
-	// existed: nothing changed", or a DML statement's counts.
+	// exists: nothing was created", or a DML statement's counts.
 	Line string
 	// Object names the statement's object after Line ("" none):
 	// "my-proj.sales.orders_2026"; a temporary table's bare name.
 	Object string
 	// Target is what Preview and Show in Explorer act on (nil: neither).
 	Target *StatementTarget
-	// RowsNote says why a CTAS's created table shows no rows ("": it
-	// shows them, or the statement has none).
+	// Rows is the table a CTAS created, whose rows Load Rows reads (nil:
+	// none, or the statement skipped because the table existed).
+	Rows *bq.TableRef
+	// RowsNote says why a CTAS's created table shows no rows after Load
+	// Rows ("": it shows them, or they were not asked for).
 	RowsNote string
 }
 
@@ -221,13 +224,13 @@ func summarizeDDL(stmt string, q *bigquery.JobStatistics2) StatementSummary {
 }
 
 // ddlLine is the sentence before a DDL statement's object: "Created
-// table", "Table already existed: nothing changed", …
+// table", "Table already exists: nothing was created", …
 func ddlLine(stmt, noun string, q *bigquery.JobStatistics2) string {
 	op := q.DdlOperationPerformed
 	if op == "SKIP" {
 		switch {
 		case strings.HasPrefix(stmt, "CREATE_"):
-			return capitalize(noun) + " already existed: nothing changed"
+			return capitalize(noun) + " already exists: nothing was created"
 		case strings.HasPrefix(stmt, "DROP_"):
 			return capitalize(noun) + " did not exist: nothing changed"
 		default:

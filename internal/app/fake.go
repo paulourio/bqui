@@ -73,7 +73,8 @@ type FakeBackend struct {
 	gets int            // GetJob calls for script child jobs (ChildGets)
 	// ctas are the tables fake CTAS statements created: their fake
 	// orders' count, -1 once dropped (fake_ctas.go).
-	ctas map[bq.TableRef]int
+	ctas      map[bq.TableRef]int
+	ctasReads int // reads of those tables (CTASReads)
 	// scriptTables are the rows of each script statement's result table,
 	// by "_script<job>.anon<i>" (the server sort reads them).
 	scriptTables map[string]int

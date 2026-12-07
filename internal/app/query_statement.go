@@ -14,5 +14,7 @@ func statementSummary(res *bq.QueryResult, job *bigquery.Job) *StatementSummary 
 		return nil
 	}
 
+	sum.Rows = CreatedTable(&sum, job)
+
 	return &sum
 }

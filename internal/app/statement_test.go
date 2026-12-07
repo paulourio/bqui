@@ -125,7 +125,7 @@ func TestSummarizeStatement(t *testing.T) {
 		},
 		{
 			"if not exists", nil, ddl("CREATE_TABLE", "SKIP"),
-			StatementSummary{Head: "CREATE TABLE", Line: "Table already existed: nothing changed", Object: "p.d.t", Target: tableTarget},
+			StatementSummary{Head: "CREATE TABLE", Line: "Table already exists: nothing was created", Object: "p.d.t", Target: tableTarget},
 		},
 		{
 			"drop", nil, ddl("DROP_TABLE", "DROP"),
