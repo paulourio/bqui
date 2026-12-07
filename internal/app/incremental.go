@@ -72,6 +72,14 @@ func RefreshScript(ctx context.Context, be JobsBackend, prev Script, parent bq.J
 
 	slices.Reverse(newer)
 
+	// The kept statements keep their numbers; the new ones follow them
+	// (the parent's child count, read when the listing started, may lag
+	// behind it, so it is not used to number past a cut).
+	next := prev.Statements[stop].Number + 1
+	for i := range newer {
+		newer[i].Number = next + i
+	}
+
 	s := Script{Parent: parent, Total: total, Final: final, Cut: prev.Cut}
 	s.Statements = append(slices.Clone(prev.Statements[:stop+1]), newer...)
 
@@ -79,13 +87,12 @@ func RefreshScript(ctx context.Context, be JobsBackend, prev Script, parent bq.J
 		s.Statements, s.Cut = s.Statements[over:], true
 	}
 
-	numberStatements(&s)
-
 	return s, nil
 }
 
-// numberStatements numbers s's statements in execution order: from 1,
-// or from the end of the total when the oldest were cut.
+// numberStatements numbers a whole listing's statements in execution
+// order: from 1, or from the end of the total when the oldest were cut
+// (a total that lags behind the listing gives no better start than 1).
 func numberStatements(s *Script) {
 	first := 1
 	if n := int64(len(s.Statements)); s.Cut && s.Total > n {

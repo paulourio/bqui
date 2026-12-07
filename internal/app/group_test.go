@@ -154,6 +154,15 @@ func TestGroupPartialUnderCut(t *testing.T) {
 		if len(grp.Runs) == 2 && grp.Partial {
 			t.Errorf("runs %v: partial, the first run is at the gap", grp.Runs)
 		}
+
+		// Listed once: partial only as the first job listed.
+		if len(grp.Runs) == 1 && grp.Partial != (grp.Runs[0] == 0) {
+			t.Errorf("single run %v: partial %v", grp.Runs, grp.Partial)
+		}
+	}
+
+	if rows := JobListRows(nil, s, time.Now()); !strings.HasPrefix(rows[1].Label, "×1+  ") {
+		t.Errorf("the first job listed after a cut: %q, want ×1+", rows[1].Label)
 	}
 
 	whole := mk()

@@ -225,6 +225,13 @@ func (p *jobPick) load(final bool) {
 	p.gen++
 	gen, ref, total, prev := p.gen, *p.snap.Job, int64(0), p.script
 
+	// An incremental listing stops at the newest child it knew finished,
+	// taking every older one as finished too; the last retry of a listing
+	// that stays unsettled reads them all again in case one was not.
+	if p.unsettled == maxUnsettledListings-1 {
+		prev = app.Script{}
+	}
+
 	if st := p.parent.Statistics; st != nil {
 		total = st.NumChildJobs
 	}
@@ -402,7 +409,7 @@ func (p *jobPick) userPickGroup(g int) {
 	}
 
 	p.userPicked = true
-	p.pick(-1)
+	p.backToScript() // shown once, below, with the group's listing
 
 	key := groups[g].Key
 	p.pickedKey = &key

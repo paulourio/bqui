@@ -102,3 +102,31 @@ func (p *pageCounter) ListJobs(ctx context.Context, f bq.JobFilter) (*bq.JobPage
 
 	return p.childJobs.ListJobs(ctx, f)
 }
+
+// Past the cap, a refresh numbers the new statements after the kept ones,
+// even when the parent's child count it was given lags behind the
+// listing (numbering from that count restarted the numbers).
+func TestRefreshNumbersWithStaleTotal(t *testing.T) {
+	ctx := context.Background()
+
+	prev, err := LoadScript(ctx, growing(1200, true), runRef, false, 1200)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := RefreshScript(ctx, growing(1500, true), prev, runRef, false, 1200) // stale count
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n := len(got.Statements)
+	if first, last := got.Statements[0].Number, got.Statements[n-1].Number; first != 501 || last != 1500 {
+		t.Errorf("numbers %d…%d, want 501…1500", first, last)
+	}
+
+	for i := 1; i < n; i++ {
+		if got.Statements[i].Number != got.Statements[i-1].Number+1 {
+			t.Fatalf("statement %d numbered %d after %d", i, got.Statements[i].Number, got.Statements[i-1].Number)
+		}
+	}
+}

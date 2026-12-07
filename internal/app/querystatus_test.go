@@ -89,6 +89,21 @@ func TestQueryStatusMoves(t *testing.T) {
 	if p, _ := q.Finished(keep, RunDone); p != filepath.Join(other, "q.sql") {
 		t.Errorf("a workbook whose name starts alike moved: %q", p)
 	}
+
+	// A folder moved under itself: each status moves once, never again
+	// as the move goes on (it ranged over the map it inserted into).
+	for i := range 50 {
+		q.Started(filepath.Join("lib", "nest", "q"+strconv.Itoa(i)+".sql"))
+	}
+
+	q.MovedDir(filepath.Join("lib", "nest"), filepath.Join("lib", "nest", "inner"))
+
+	for i := range 50 {
+		name := "q" + strconv.Itoa(i) + ".sql"
+		if st, _ := q.State(filepath.Join("lib", "nest", "inner", name)); st != QueryRunning {
+			t.Fatalf("%s after a move under itself: %v", name, st)
+		}
+	}
 }
 
 // The same query running twice stays running until both runs end.

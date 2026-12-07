@@ -1,6 +1,7 @@
 package app
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -176,12 +177,18 @@ func (q *QueryStatus) MovedDir(from, to string) {
 
 // move rewrites every path rename maps (entries and runs).
 func (q *QueryStatus) move(rename func(string) (string, bool)) {
+	// Collect, then apply: a moved entry is never ranged over again, even
+	// when its new path would be renamed too.
+	moved := map[string]queryEntry{}
+
 	for p, e := range q.byID {
 		if np, ok := rename(p); ok {
 			delete(q.byID, p)
-			q.byID[np] = e
+			moved[np] = e
 		}
 	}
+
+	maps.Copy(q.byID, moved)
 
 	for t, p := range q.runs {
 		if np, ok := rename(p); ok {

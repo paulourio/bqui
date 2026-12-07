@@ -81,12 +81,16 @@ func GroupStatements(s Script) []StatementGroup {
 	return out
 }
 
-// mayHaveCutRuns reports a repeated statement whose first listed run is
-// near the cut: closer to the listing's start than the widest gap
-// between two of its listed runs, so an older run fits before it.
+// mayHaveCutRuns reports a statement whose first listed run is near the
+// cut: closer to the listing's start than the widest gap between two of
+// its listed runs, so an older run fits before it; a statement listed
+// once may have run before the cut when it is the first job listed.
 func mayHaveCutRuns(runs []int) bool {
-	if len(runs) < 2 {
+	switch len(runs) {
+	case 0:
 		return false
+	case 1:
+		return runs[0] == 0
 	}
 
 	gap := 0

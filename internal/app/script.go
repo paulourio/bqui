@@ -395,7 +395,14 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 	for g, grp := range GroupStatements(s) {
 		if len(grp.Runs) == 1 {
 			i := grp.Runs[0]
-			rows = append(rows, statementRow(s, i, -1, s.Statements[i].Label(), now))
+			row := statementRow(s, i, -1, s.Statements[i].Label(), now)
+
+			if grp.Partial { // listed once, but older runs may be past the cut
+				row.Label = GroupLabel(s, grp)
+				row.ToolTip += "\nOlder runs may be past the newest " + CountInt(MaxChildJobs) + " jobs the listing keeps"
+			}
+
+			rows = append(rows, row)
 
 			continue
 		}
