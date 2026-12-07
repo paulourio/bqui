@@ -55,6 +55,7 @@ type graphViewResult struct {
 const (
 	graphViewZoom = 0.5
 	graphViewDeep = 2.0
+	graphViewShot = 0.8 // the screenshot's: several layers in view
 )
 
 func graphViewFlow(s *ui.Shell, dir string) graphViewResult {
@@ -80,9 +81,15 @@ func graphViewFlow(s *ui.Shell, dir string) graphViewResult {
 
 	onMain(func() {
 		g := s.Graph
-		objc.Msg(g.Scroll, "setMagnification:", 1.0)
+		objc.Msg(g.Scroll, "setMagnification:", graphViewShot)
+		layoutWindow(s.Window)
 		appkit.ScrollDocumentTo(g.Scroll, appkit.Point{})
+		g.SelectStage(3)
 		g.PickCall("COUNT")
+	})
+	time.Sleep(settleDelay)
+	onMain(func() {
+		g := s.Graph
 		layoutWindow(s.Window)
 
 		r.Shot = "pane-exec-graph.png"
