@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -210,10 +211,12 @@ func (w *WebView) Eval(js string) {
 //
 // Something else may hold it for a while: on macOS 27 with Apple
 // Intelligence, Writing Tools keeps the last view that showed a selection
-// until a selection elsewhere replaces it. Its scheme handler keeps w in
-// schemeOwners until then, so the callbacks, and whatever they capture (an
-// editor pane and its window's state), are dropped here rather than with
-// the view. Main thread only; safe to call more than once.
+// until a selection elsewhere replaces it. Close makes that selection when
+// the view is still alive shortly after (releaseHeldAfterClose). Until the
+// view goes, its scheme handler keeps w in schemeOwners, so the callbacks,
+// and whatever they capture (an editor pane and its window's state), are
+// dropped here rather than with the view. Main thread only; safe to call
+// more than once.
 func (w *WebView) Close() {
 	if w.View == objc.Nil {
 		return
@@ -230,8 +233,12 @@ func (w *WebView) Close() {
 	}
 
 	objc.Msg(w.View, "setNavigationDelegate:", objc.Nil)
+
+	gone := new(atomic.Bool)
+	objc.Tie(w.View, func() { gone.Store(true) })
 	objc.Release(w.View)
 	w.View = objc.Nil
+	releaseHeldAfterClose(gone)
 
 	if w.nav != objc.Nil {
 		objc.Release(w.nav)
