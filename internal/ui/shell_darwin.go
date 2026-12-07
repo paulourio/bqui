@@ -237,6 +237,21 @@ type Shell struct {
 	lastCost  app.DocCost
 	editorRun *editorRun
 
+	// pick is the job tree at the bottom pane's leading edge and the job
+	// the panes show (jobpick_darwin.go); scripts lists script statements
+	// and keeps finished child jobs for it and the runner.
+	pick    *jobPick
+	scripts *app.ScriptStore
+	// focusChild is a statement's run whose grid takes the focus once it
+	// shows (View Results; nil: none).
+	focusChild *app.Run
+	// tintGen drops a statement tint whose lookup a newer pick overtook;
+	// lineageGen likewise for the lineage's selection.
+	tintGen, lineageGen int
+	// statusRuns is the QueryStatus token of each editor run of a
+	// library query still going, by run ID (querystatus_darwin.go).
+	statusRuns map[int]int
+
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).
 	// pastRunGen drops a stale last-run lookup.
@@ -322,6 +337,12 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.runPanes = newRunPanes(runPanesOptions{
 		Post: s.main, Notify: s.notify, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage,
+		Listing: &listingHost{
+			pick:        func(i int) { s.pick.userPick(i) },
+			viewResults: s.viewStatementResults,
+			menu:        func(i int) []appkit.MenuItem { return s.pick.menu(i) },
+			goTo:        func(st app.Statement) { s.pick.goTo(st) },
+		},
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
 			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
@@ -350,6 +371,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OnServerOrder = s.cancelSortEdit
 	s.Results.PreviewObject = s.Preview
 	s.Results.ShowInExplorer = s.showInExplorer
+	s.Results.LoadRows = s.loadCreatedRows
 	s.Job.shell, s.Job.src.shell = s, s
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)
@@ -361,11 +383,15 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		partitions = app.CatalogPartitions(s.catalogStore)
 	}
 
+	jobs := app.NewJobCache(app.MaxCachedJobs, app.MaxJobCacheBytes)
+	s.scripts = app.NewScriptStore(opts.Jobs, jobs)
+
 	s.Runner = app.NewRunner(app.RunnerOptions{
 		Backend:    opts.Queries,
 		Metadata:   opts.Backend,
 		Partitions: partitions,
 		Jobs:       opts.Jobs,
+		JobCache:   jobs,
 		Storage:    opts.Storage,
 		// Previews read one window: a single stream (nil: Storage).
 		PreviewStorage: opts.PreviewStorage,
@@ -775,9 +801,47 @@ func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string) error {
 
 func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }
 
-// showRunFrom shows r, whose chart uses src's picks.
+// loadCreatedRows shows, instead of r, a run that reads the rows of the
+// table r's CTAS created (Load Rows). A script statement's run stays the
+// job tree's pick; another run keeps the editor's marks and query file.
+func (s *Shell) loadCreatedRows(r *app.Run) {
+	if r == nil || r != s.Results.Current() || !app.CanLoadRows(r.Snapshot()) {
+		return
+	}
+
+	next := s.Runner.LoadCreatedRows(r)
+
+	if s.pick.child == r {
+		s.pick.child = next
+		s.showChild(next, next.Release)
+
+		return
+	}
+
+	id, nextID := r.Snapshot().ID, next.Snapshot().ID
+	if m := s.editorRun; m != nil && m.id == id {
+		m.id = nextID
+	}
+
+	file := s.resultsFileOf(id)
+	s.showRun(next)
+
+	if file != "" {
+		s.noteResultsFile(next, file)
+	}
+}
+
+// showRunFrom shows r, whose chart uses src's picks, with a new job tree.
 func (s *Shell) showRunFrom(r *app.Run, src chartSource) {
+	s.pick.drop(r)
 	s.dropOtherRun(r)
+	s.showRunCore(r, src)
+	s.pick.follow(r)
+}
+
+// showRunCore shows r in Results, JSON and Chart. The editor run, its
+// marks and the job tree stay: a script's statement shows this way.
+func (s *Shell) showRunCore(r *app.Run, src chartSource) {
 	s.Results.Show(r)
 	s.Results.SetStyleKey("") // noteResultsFile names the query file, when there is one
 	s.JSON.Update(r.Snapshot())
@@ -803,7 +867,8 @@ func (s *Shell) bottomPane() objc.ID {
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	// By ID, not segment.
-	s.tabViews = []objc.ID{s.Results.View, s.JSON.View, s.Chart.View, s.Plan.View, s.Graph.View, s.Job.View, s.History.View, s.lineage.host}
+	tabs := s.Script.Tabs() // Results … Graph, each with the statement listing
+	s.tabViews = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], s.Job.View, s.History.View, s.lineage.host}
 
 	if s.lineageOn {
 		s.lineage.buildTab()
@@ -829,6 +894,12 @@ func (s *Shell) bottomPane() objc.ID {
 	}
 
 	v := appkit.NewView()
+	// The job tree's views are autoreleased: made here, where they join
+	// the view tree at once, so no autorelease pool drains them first.
+	s.pick = newJobPick(s, s.scripts)
+	s.pick.formatter = s.Job.fmt
+	jobs := s.pick.list.View
+	objc.Msg(v, "addSubview:", jobs)
 	appkit.UseAutoLayout(tabScroll)
 	objc.Msg(v, "addSubview:", tabScroll)
 
@@ -844,13 +915,15 @@ func (s *Shell) bottomPane() objc.ID {
 	appkit.Activate(
 		s.tabHeight,
 		appkit.Equal(appkit.Anchor(tabScroll, "topAnchor"), appkit.Anchor(v, "topAnchor"), 6),
-		appkit.Equal(appkit.Anchor(tabScroll, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 10),
 		appkit.Equal(appkit.Anchor(tabScroll, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -10),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(tabScroll, "bottomAnchor"), 2),
-		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
 	)
+	// The tree beside the tabs: unfolded from the pane's top, folded beside
+	// the tab content only (the tab bar keeps the full width).
+	appkit.Activate(s.pick.list.placeBeside(appkit.Anchor(v, "topAnchor"), appkit.Anchor(v, "bottomAnchor"),
+		appkit.Anchor(v, "leadingAnchor"), tabScroll, content, 10)...)
 
 	s.SelectTab(TabResults)
 
@@ -983,6 +1056,12 @@ func (s *Shell) scrollTabToVisible(i int) {
 func (s *Shell) onRunUpdate(r *app.Run) {
 	shown, _ := s.follow(r)
 	s.Inspector.PreviewPane().Update(r)
+	s.pick.update(r, shown)
+	s.followHeld(r)
+
+	if shown && r == s.focusChild {
+		s.focusChildResults()
+	}
 
 	snap := r.Snapshot()
 
@@ -1019,6 +1098,23 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	}
 }
 
+// followHeld follows a script's run held while one of its statements
+// shows: Run and Stop follow it, and when it ends its results are
+// recorded, so a relaunch shows the script.
+func (s *Shell) followHeld(r *app.Run) {
+	if s.pick.held == nil || s.pick.held.run != r {
+		return
+	}
+
+	s.syncControls()
+
+	switch snap := r.Snapshot(); snap.State {
+	case app.RunDone, app.RunFailed, app.RunCancelled:
+		s.recordResults(snap)
+	case app.RunRunning, app.RunFetching:
+	}
+}
+
 // ShowStage shows a plan stage in the inspector.
 func (s *Shell) ShowStage(pl *plan.Plan, id int64) {
 	st, ok := pl.Stage(id)
@@ -1047,7 +1143,8 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 	}()
 }
 
-// Stop cancels a running export, else the current run.
+// Stop cancels a running export, else the current run: a script whose
+// statement shows is stopped too.
 func (s *Shell) Stop() {
 	if s.exportCancel != nil {
 		s.exportCancel()
@@ -1055,9 +1152,62 @@ func (s *Shell) Stop() {
 		return
 	}
 
+	if s.pick.heldGoing() {
+		s.pick.held.run.Cancel()
+	}
+
 	if r := s.Results.Current(); r != nil {
 		r.Cancel()
 	}
+}
+
+// viewStatementResults is a statement's View Results: it picks the
+// statement, selects Results and puts the focus in its grid (or on its
+// statement summary) once the statement's run shows them.
+func (s *Shell) viewStatementResults(stmt int) {
+	s.pick.userPick(stmt)
+	s.SelectTab(TabResults)
+	s.focusChild = s.pick.child
+	s.focusChildResults()
+}
+
+// focusChildResults puts the focus in the picked statement's grid or
+// summary once its run shows one (View Results).
+func (s *Shell) focusChildResults() {
+	if s.focusChild == nil || s.focusChild != s.Results.Current() {
+		return
+	}
+
+	if s.Results.FocusGrid(s.Window) {
+		s.focusChild = nil
+	}
+}
+
+// Listing is the statement listing shown while a script is picked
+// (smoke checks).
+func (s *Shell) Listing() *ScriptPanes { return s.Script }
+
+// JobList is the job tree beside the bottom tabs (smoke checks).
+func (s *Shell) JobList() *JobList { return s.pick.list }
+
+// StatementJob is the job ID the listing gives statement i of the tree's
+// script ("" none; smoke checks).
+func (s *Shell) StatementJob(i int) string {
+	if i < 0 || i >= len(s.pick.script.Statements) {
+		return ""
+	}
+
+	return s.pick.script.Statements[i].Ref.JobID
+}
+
+// HeldRun is the script run held while one of its statements shows
+// (smoke checks; nil: none).
+func (s *Shell) HeldRun() *app.Run {
+	if s.pick.held == nil {
+		return nil
+	}
+
+	return s.pick.held.run
 }
 
 // Status returns the results pane's run status. Main thread only.

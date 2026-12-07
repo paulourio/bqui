@@ -127,26 +127,38 @@ func TestFakeDropForgetsTable(t *testing.T) {
 }
 
 // End to end over the fake: statements show summaries (also when
-// reopened), queries keep their grid.
+// reopened), a CTAS with its created table's rows under it once Load
+// Rows asked for them, queries keep their grid.
 func TestRunnerFakeStatements(t *testing.T) {
 	be := &FakeBackend{}
 	rn := NewRunner(RunnerOptions{Backend: be, Metadata: be, Jobs: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir()})
 
-	ctas := wait(t, rn.Start(bq.QueryRequest{SQL: "CREATE OR REPLACE TABLE `bqui-demo.analytics.orders_2026` AS SELECT 1 AS x"}))
+	started := rn.Start(bq.QueryRequest{SQL: "CREATE OR REPLACE TABLE `bqui-demo.analytics.orders_2026` AS SELECT 1 AS x"})
+	ctas := wait(t, started)
 	want := &StatementSummary{
 		Statement: "CREATE_TABLE_AS_SELECT", Head: "CREATE TABLE", Line: "Created table", Object: "bqui-demo.analytics.orders_2026",
 		Target: &StatementTarget{
 			Info:    ObjectInfo{Kind: KindTable, Project: FakeProject, Dataset: "analytics", Name: "orders_2026", TableType: "TABLE"},
 			Preview: true, Reveal: true,
 		},
+		Rows: &bq.TableRef{Project: FakeProject, Dataset: "analytics", Table: "orders_2026"},
 	}
 
 	if ctas.State != RunDone || ctas.Grid != nil || !reflect.DeepEqual(ctas.Summary, want) {
 		t.Fatalf("CTAS: state %v, grid %v, summary %+v (%v)", ctas.State, ctas.Grid != nil, ctas.Summary, ctas.Err)
 	}
 
-	if s := wait(t, rn.OpenJob(*ctas.Job)); s.Grid != nil || !reflect.DeepEqual(s.Summary, want) {
+	if s := wait(t, rn.LoadCreatedRows(started)); s.Grid == nil || !reflect.DeepEqual(s.Summary, want) {
+		t.Fatalf("CTAS after Load Rows: grid %v, summary %+v (%v)", s.Grid != nil, s.Summary, s.Err)
+	}
+
+	if s := wait(t, rn.OpenJob(*ctas.Job)); s.Grid == nil || !reflect.DeepEqual(s.Summary, want) {
 		t.Fatalf("reopened CTAS: grid %v, summary %+v (%v)", s.Grid != nil, s.Summary, s.Err)
+	}
+
+	plain := wait(t, rn.Start(bq.QueryRequest{SQL: "CREATE TABLE `bqui-demo.analytics.plain_2026` (x INT64)"}))
+	if plain.Summary == nil || plain.Grid != nil || plain.ResultTable != nil {
+		t.Fatalf("CREATE TABLE: summary %+v, grid %v, result table %v", plain.Summary, plain.Grid != nil, plain.ResultTable)
 	}
 
 	merge := wait(t, rn.Start(bq.QueryRequest{SQL: "MERGE analytics.users t USING s ON FALSE WHEN NOT MATCHED THEN INSERT ROW"}))

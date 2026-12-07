@@ -186,12 +186,17 @@ func (p *JSONPane) Note() string { return appkit.StringValue(p.note) }
 const (
 	jsonBeforeRun = "Run a query to see its rows as JSON."
 	jsonStatement = "This statement returns no rows."
+	// jsonNotLoaded is a CTAS before Load Rows read its created table.
+	jsonNotLoaded = "The created table's rows are not loaded. Click Load Rows in Results to see them here."
 )
 
 // Update follows the current run's grid (main thread).
 func (p *JSONPane) Update(snap app.RunSnapshot) {
 	note := jsonBeforeRun
-	if snap.State == app.RunDone && snap.Grid == nil && snap.Kind != app.RunKindPreview {
+	switch {
+	case app.CanLoadRows(snap):
+		note = jsonNotLoaded
+	case snap.State == app.RunDone && snap.Grid == nil && snap.Kind != app.RunKindPreview:
 		note = jsonStatement
 	}
 

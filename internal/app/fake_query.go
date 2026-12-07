@@ -40,6 +40,10 @@ var (
 	// fakePreview matches a preview query (previewSQL), which only views
 	// and materialized views dry-run.
 	fakePreview = regexp.MustCompile("^SELECT \\* FROM `[^`]+` LIMIT \\d+$")
+	// fakeScriptResort matches ResortSQL over a script statement's result
+	// table (_script<job>.anon<i>).
+	fakeScriptResort = regexp.MustCompile("(?s)^-- bqui: re-sort of job [^\n]*\nSELECT \\* FROM `" + FakeProject +
+		"\\.(_script\\w+)\\.(anon\\d+)` ORDER BY `(\\w+)` (ASC|DESC)$")
 	// fakeResort matches ResortSQL over a fake storage table.
 	fakeResort = regexp.MustCompile("(?s)^-- bqui: re-sort of job [^\n]*\nSELECT \\* FROM `" + FakeProject +
 		"\\." + FakeStorageDataset + "\\." + fakeStorageTable + "(\\d+)` ORDER BY `(\\w+)` (ASC|DESC)$")
@@ -58,6 +62,7 @@ type fakeTotal struct {
 	refunds bool   // silver totals negative (fakeRefunds)
 	sortCol string // a server sort's column (fakeResort); "": the table's order
 	desc    bool   // sortCol descending
+	custom  *fakeRows
 }
 
 // fakeQueryError is the error BigQuery would report for sql in the fake's
@@ -123,14 +128,19 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	f.mu.Unlock()
 
 	started := time.Now()
+	sql := strings.TrimSpace(req.SQL)
 
-	defer func() { f.record(job, req, started, res, err) }()
+	var script *fakeScriptRun
+	if stmts := fakeScriptStatements(sql); stmts != nil {
+		script = &fakeScriptRun{parent: job, stmts: stmts, started: started}
+		script.failAt, script.failErr = fakeScriptFailure(stmts)
+	}
+
+	defer func() { f.record(job, req, started, res, err, script) }()
 
 	if req.OnJob != nil {
 		req.OnJob(job)
 	}
-
-	sql := strings.TrimSpace(req.SQL)
 
 	if f.QueryHold != nil {
 		select {
@@ -140,21 +150,12 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		}
 	}
 
-	// Simulate execution with per-stage progress; honor cancellation.
-	for stage := 1; stage <= fakeStages; stage++ {
-		select {
-		case <-time.After(fakeRunTime / fakeStages):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-
-		if req.OnProgress != nil {
-			req.OnProgress(fakeJob(job, stage))
-		}
+	if err := f.runStages(ctx, job, req, script); err != nil {
+		return nil, err
 	}
 
 	if err := fakeQueryError(req.SQL); err != nil {
-		return nil, err
+		return nil, scriptError(err, script)
 	}
 
 	res = &bq.QueryResult{Job: &job, JobDetails: fakeJob(job, fakeStages), SlotMs: 1234, BytesProc: 2 << 20, BytesBilled: 10 << 20}
@@ -171,6 +172,10 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		res.SessionID = "fake_session_" + job.JobID
 	}
 
+	if script != nil {
+		return f.scriptAnswer(res, script), nil
+	}
+
 	if st, ok := f.statement(sql); ok {
 		st.apply(res)
 
@@ -181,12 +186,99 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		return f.resortResult(res, m, req.SkipJobRows)
 	}
 
+	if m := fakeScriptResort.FindStringSubmatch(sql); m != nil {
+		return f.scriptResortResult(res, m)
+	}
+
 	res = f.selectResult(res, sql)
 	if m := fakeStatementOverride.FindStringSubmatch(sql); m != nil {
 		res.Statement = m[1]
 	}
 
 	return res, nil
+}
+
+// scriptError is a script's error as BigQuery reports it: the failing
+// statement's message and where that statement is in the script ("at
+// [2:1]"), unless the message already places itself (a syntax error,
+// found before the script runs).
+func scriptError(err error, script *fakeScriptRun) error {
+	if script == nil || script.failAt >= len(script.stmts) {
+		return err
+	}
+
+	qe, ok := errors.AsType[*bq.QueryError](script.failErr)
+	if !ok || strings.Contains(qe.Message, " at [") {
+		return err
+	}
+
+	pos := script.stmts[script.failAt].pos
+	out := *qe
+	out.Message = fmt.Sprintf("%s at [%d:%d]", qe.Message, pos.Line, pos.Column)
+
+	return &out
+}
+
+// scriptAnswer is a script's answer, as BigQuery gives it: statement
+// type SCRIPT, the rows of its last statement when that is a query (none
+// otherwise), and its parent job, with every statement a child job and
+// no plan of its own. Each DDL statement applies to the fake's tables.
+func (f *FakeBackend) scriptAnswer(res *bq.QueryResult, script *fakeScriptRun) *bq.QueryResult {
+	for _, st := range script.stmts {
+		f.statement(st.sql)
+	}
+
+	switch last := script.stmts[len(script.stmts)-1]; {
+	case last.rows != nil:
+		rows, _ := bq.EncodeRows(last.rows.tableRows())
+		res.Schema, res.RawRows, res.TotalRows = last.rows.schema(), rows, uint64(len(last.rows.values))
+	case fakeSelectLike(last.sql):
+		res = f.selectResult(res, last.sql)
+	}
+
+	res.Statement = "SCRIPT"
+	res.JobDetails = fakeScriptJob(*res.Job, true, len(script.stmts))
+
+	return res
+}
+
+// fakeSelectLike reports a statement that returns rows: a query.
+func fakeSelectLike(sql string) bool {
+	upper := strings.ToUpper(sql)
+
+	return strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH") || strings.HasPrefix(upper, "FROM")
+}
+
+// runStages simulates execution with per-stage progress (a script's
+// children recorded as they start), held after the first step while
+// ProgressHold is set; it honors cancellation.
+func (f *FakeBackend) runStages(ctx context.Context, job bq.JobRef, req bq.QueryRequest, script *fakeScriptRun) error {
+	for stage := 1; stage <= fakeStages; stage++ {
+		select {
+		case <-time.After(fakeRunTime / fakeStages):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+
+		progress := fakeJob(job, stage)
+		if script != nil {
+			progress = fakeScriptJob(job, false, f.progress(script, stage))
+		}
+
+		if req.OnProgress != nil {
+			req.OnProgress(progress)
+		}
+
+		if stage == max(f.ProgressHoldStep, 1) && f.ProgressHold != nil {
+			select {
+			case <-f.ProgressHold:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	return nil
 }
 
 // selectResult fills res with the fake orders a SELECT returns: the
@@ -223,6 +315,12 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 		return nil, err
 	}
 
+	if c := pg.custom; c != nil {
+		return &bigquery.GetQueryResultsResponse{
+			JobComplete: true, Schema: c.schema(), Rows: c.tableRows()[pg.start:pg.end], TotalRows: pg.total, PageToken: pg.next,
+		}, nil
+	}
+
 	var rows []*bigquery.TableRow
 
 	if pg.ids == nil {
@@ -248,6 +346,15 @@ func (f *FakeBackend) ResultPageRaw(ctx context.Context, job bq.JobRef, token st
 		return nil, err
 	}
 
+	if c := pg.custom; c != nil {
+		buf, err := bq.EncodeRows(c.tableRows()[pg.start:pg.end])
+		if err != nil {
+			return nil, err
+		}
+
+		return &bq.RawPage{Schema: c.schema(), Rows: buf, PageToken: pg.next, TotalRows: pg.total, JobComplete: true}, nil
+	}
+
 	buf := make([]byte, 0, fakeRowJSONBytes*(pg.end-pg.start)+2)
 	if pg.ids != nil {
 		buf = appendFakeOrderIDsJSON(buf, pg.ids)
@@ -264,8 +371,9 @@ type fakePage struct {
 	start, end int
 	total      uint64
 	next       string
-	refunds    bool  // silver totals negative (fakeRefunds)
-	ids        []int // a server sort's page: its 0-based order ids, in order; nil: [start, end)
+	refunds    bool      // silver totals negative (fakeRefunds)
+	ids        []int     // a server sort's page: its 0-based order ids, in order; nil: [start, end)
+	custom     *fakeRows // a fixture statement's own rows
 }
 
 // page waits like a request and resolves a page token. Tokens are
@@ -292,7 +400,7 @@ func (f *FakeBackend) page(ctx context.Context, job bq.JobRef, token string, max
 	}
 
 	end := min(start+int(maxRows), total)
-	pg := fakePage{start: start, end: end, total: uint64(total), refunds: ft.refunds} //nolint:gosec // bounded above
+	pg := fakePage{start: start, end: end, total: uint64(total), refunds: ft.refunds, custom: ft.custom} //nolint:gosec // bounded above
 
 	if end < total {
 		pg.next = fmt.Sprintf("%d/%d", end, total)
@@ -568,7 +676,7 @@ const fakeUser = "you@example.com"
 
 // record stores a finished fake job for ListJobs/GetJob, with the
 // request's SQL and labels.
-func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Time, res *bq.QueryResult, err error) {
+func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Time, res *bq.QueryResult, err error, script *fakeScriptRun) {
 	sql := req.SQL
 	j := &bigquery.Job{
 		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
@@ -618,21 +726,23 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 			// runner without a Storage Read opener (the smoke app).
 			if m := fakeResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
 				t.sortCol, t.desc = m[2], m[3] == "DESC"
+			} else if m := fakeScriptResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
+				t.sortCol, t.desc = m[3], m[4] == "DESC"
 			}
 
 			f.setTotal(ref.JobID, t)
 		}
 	}
 
-	var children []*bigquery.Job
-
-	if stmts := fakeScriptStatements(strings.TrimSpace(sql)); err == nil && stmts != nil {
-		children = fakeChildJobs(ref, stmts, started)
-		j.Statistics.NumChildJobs = int64(len(children))
+	// A script's parent has no plan of its own; its children are
+	// recorded as it ran, the rest now.
+	if script != nil {
+		j.Statistics.NumChildJobs = int64(f.finishScript(script, errors.Is(err, context.Canceled)))
+		j.Statistics.Query.StatementType, j.Statistics.Query.QueryPlan = "SCRIPT", nil
 	}
 
 	f.mu.Lock()
-	f.jobs = append(append(f.jobs, j), children...)
+	f.jobs = append(f.jobs, j)
 	f.mu.Unlock()
 }
 
@@ -706,6 +816,36 @@ func (f *FakeBackend) resortResult(res *bq.QueryResult, m []string, skipRows boo
 	// n ≤ fakeMaxRows: the order is built once per job, like a page's.
 	ids, _ := FakeSortedOrders(n, m[2], m[3] == "DESC")
 	first := min(n, fakeFirstPage)
+	res.RawRows = appendFakeOrderIDsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), ids[:first])
+
+	if first < n {
+		res.PageToken = fmt.Sprintf("%d/%d", first, n)
+	}
+
+	return res, nil
+}
+
+// scriptResortResult answers a re-sort of a script statement's result
+// table: that statement's orders, sorted, the first page inline (over
+// REST: the table is not a storage one).
+func (f *FakeBackend) scriptResortResult(res *bq.QueryResult, m []string) (*bq.QueryResult, error) {
+	f.mu.Lock()
+	n, ok := f.scriptTables[m[1]+"."+m[2]]
+	f.mu.Unlock()
+
+	if !ok {
+		return nil, &bq.QueryError{Status: 404, Reason: "notFound", Message: "Not found: Table " + m[1] + "." + m[2]}
+	}
+
+	ids, ok := FakeSortedOrders(n, m[3], m[4] == "DESC")
+	if !ok {
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "fake: cannot sort by " + m[3]}
+	}
+
+	first := min(n, fakeFirstPage)
+	res.Statement = "SELECT"
+	res.Schema = FakeOrdersSchema()
+	res.TotalRows = uint64(n) //nolint:gosec // bounded by fakeMaxRows
 	res.RawRows = appendFakeOrderIDsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), ids[:first])
 
 	if first < n {
@@ -806,9 +946,15 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	page := &bq.JobPage{}
 
 	for _, j := range matched[min(start, end):end] {
+		stats := j.Statistics
+		if f.ListWithoutPlans {
+			stats = listedStatistics(stats)
+		}
+
+		status, errResult, state := f.listedChild(j)
 		page.Jobs = append(page.Jobs, &bigquery.JobListJobs{
 			JobReference: j.JobReference, UserEmail: j.UserEmail, Configuration: j.Configuration,
-			Statistics: j.Statistics, Status: j.Status, ErrorResult: j.Status.ErrorResult, State: j.Status.State,
+			Statistics: stats, Status: status, ErrorResult: errResult, State: state,
 		})
 	}
 
@@ -817,6 +963,20 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	}
 
 	return page, nil
+}
+
+// listedStatistics is a job's statistics without the query plan and
+// timeline (ListWithoutPlans).
+func listedStatistics(st *bigquery.JobStatistics) *bigquery.JobStatistics {
+	if st == nil || st.Query == nil {
+		return st
+	}
+
+	out, q := *st, *st.Query
+	q.QueryPlan, q.Timeline = nil, nil
+	out.Query = &q
+
+	return &out
 }
 
 // AddJob records j as the newest job (profile workloads that need jobs
@@ -839,6 +999,10 @@ func (f *FakeBackend) GetJob(ctx context.Context, ref bq.JobRef) (*bigquery.Job,
 	defer f.mu.Unlock()
 
 	f.seedJobs()
+
+	if j := ref.JobID; len(j) > len("script_job_") && j[:len("script_job_")] == "script_job_" {
+		f.gets++
+	}
 
 	for _, j := range f.jobs {
 		if j.JobReference.JobId == ref.JobID {

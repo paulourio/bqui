@@ -111,6 +111,10 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("zoom", quick, shellOnly(zoomFlow), zoomChecks),
 		flowStep("doc-tables", quick, docTablesFlow, docTablesChecks), // after zoom: both end with Reset Layout
 		flowStep("temp-tables", quick, tempTablesFlow, tempTablesChecks),
+		flowStep("script-jobs", slow, shellOnly(scriptJobsFlow), scriptJobsChecks),
+		flowStep("script-groups", slow, scriptGroupsFlow, scriptGroupsChecks),
+		flowStep("script-sort", slow, shellOnly(scriptSortFlow), scriptSortChecks),
+		flowStep("script-live", slow, shellOnly(scriptLiveFlow), scriptLiveChecks),
 		flowStep("lineage", slow, lineageFlow, lineageChecks),
 		flowStep("lineage-window", slow, lineageWindowFlow, lineageWindowChecks),
 		flowStep("ui-font-size", quick, uiFontFlow, uiFontChecks),
@@ -120,6 +124,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("chart", slow, chartFlow, chartChecks),
 		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks).after("chart"), // depends on chart state; also multi-step chart rendering
 		flowStep("statement-summary", slow, statementFlow, statementChecks),         // ~8 s: eleven fake runs
+		flowStep("ctas-rows", slow, shellOnly(ctasRowsFlow), ctasRowsChecks),
 		flowStep("results-window", slow, resultsWindowFlow, resultsWindowChecks),
 		flowStep("results-window-sort", slow, shellOnly(resultsWindowSortFlow), resultsWindowSortChecks),
 		flowStep("results-window-cycles", slow, shellOnly(resultsWindowCyclesFlow), resultsWindowCyclesChecks),

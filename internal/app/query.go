@@ -194,6 +194,10 @@ type RunSnapshot struct {
 	// Summary describes a finished statement that returns no rows (DDL,
 	// DML, …), shown instead of a grid (Grid stays nil); nil otherwise.
 	Summary *StatementSummary
+	// LoadsRows marks a Load Rows run (LoadCreatedRows): it continues a
+	// finished run, which the Runs history and the usage already count,
+	// so Workspace.Finished and the UI's recording leave it out.
+	LoadsRows bool
 }
 
 // Run is one query execution or table preview.
@@ -312,8 +316,11 @@ type RunnerOptions struct {
 	// Partitions finds the most recent partition of a view whose tables
 	// require a partition filter (nil: only their partitions lookups).
 	Partitions PartitionFinder
-	Jobs       JobsBackend   // past jobs (OpenJob)
-	Storage    StorageOpener // nil disables the Storage Read API path
+	Jobs       JobsBackend // past jobs (OpenJob)
+	// JobCache keeps the DONE jobs OpenJob fetched and serves them again
+	// without a request (nil: every OpenJob asks BigQuery).
+	JobCache *JobCache
+	Storage  StorageOpener // nil disables the Storage Read API path
 	// PreviewStorage opens table previews' read sessions (nil: Storage);
 	// the app gives it a single stream, as a preview reads one window.
 	PreviewStorage StorageOpener
@@ -356,6 +363,7 @@ type Runner struct {
 
 	mu      sync.Mutex
 	nextID  int
+	loads   rowLoads // CTAS jobs whose rows were asked for
 	lastUI  map[int]time.Time
 	trailer map[int]bool // a throttled update is scheduled
 
@@ -608,7 +616,8 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	pub.RawRows = nil
 
 	// A statement without rows has no result table: a CTAS's schema and
-	// destination describe the table it created, not a result set.
+	// destination describe the table it created, not a result set (its
+	// rows are read only on demand: LoadCreatedRows).
 	sum := statementSummary(res, res.JobDetails)
 
 	r.update(func(s *RunSnapshot) {
@@ -985,9 +994,14 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return errors.New("app: job history is unavailable")
 	}
 
-	job, err := rn.opts.Jobs.GetJob(ctx, ref)
-	if err != nil {
-		return err
+	job, cached := rn.opts.JobCache.Get(ref)
+	if !cached {
+		var err error
+		if job, err = rn.opts.Jobs.GetJob(ctx, ref); err != nil {
+			return err
+		}
+
+		rn.opts.JobCache.Put(ref, job)
 	}
 
 	res := jobResult(job)
@@ -1005,7 +1019,14 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 	if sum := statementSummary(res, job); sum != nil {
 		r.update(func(s *RunSnapshot) { s.Summary = sum })
 
-		return nil // never read a DDL job's destination as its results
+		// Never read a DDL job's destination as its results. A CTAS
+		// shows the rows of the table it created only once they were
+		// asked for (LoadCreatedRows remembers the job).
+		if t := sum.Rows; t != nil && rn.rowsLoaded(ref) {
+			return rn.createdRows(ctx, r, *t)
+		}
+
+		return nil
 	}
 
 	dest := Destination(job)

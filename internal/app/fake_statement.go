@@ -99,6 +99,10 @@ func (f *FakeBackend) statement(sql string) (fakeStatement, bool) {
 		st := f.create(typ, "TABLE", fakeTableRef(m[3]), m[1] != "", m[2] != "")
 		st.schema = typ == "CREATE_TABLE_AS_SELECT"
 
+		if st.schema && st.op != "SKIP" {
+			f.noteCTAS(fakeTableRef(m[3]), sql)
+		}
+
 		return st, true
 	}
 
@@ -180,6 +184,7 @@ func (f *FakeBackend) drop(ref bq.TableRef, ifExists bool) fakeStatement {
 	f.mu.Lock()
 	f.created = slices.DeleteFunc(f.created, func(c fakeCreated) bool { return c.ref == ref })
 	f.mu.Unlock()
+	f.dropCTAS(ref)
 
 	return st
 }

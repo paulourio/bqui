@@ -51,6 +51,10 @@ type WorkbooksPane struct {
 	selecting     bool // programmatic selection (no switch)
 	expanding     bool // bulk programmatic expansion (skip per-row OnExpanded posts)
 	selectPending bool // a deferred selectCurrent is already queued
+	// statusDirty are the query rows whose run status changed, redrawn on
+	// the next turn of the main loop (statusQueued).
+	statusDirty  map[string]bool
+	statusQueued bool
 
 	ids     map[string]uint64 // path → id
 	nodes   map[uint64]wbNode
@@ -210,6 +214,7 @@ func (p *WorkbooksPane) rebuild() {
 	}
 
 	p.show()
+	p.dropLeftStatuses()
 }
 
 // show rebuilds the tree from the last library listing, through the
@@ -740,7 +745,9 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	case ok && n.query != nil && n.draft:
 		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", Italic: true, ToolTip: draftTip}
 	case ok && n.query != nil:
-		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", ToolTip: p.s.queryTip(*n.query)}
+		sym, tip := p.s.queryStatusCell(n.query.Path)
+
+		return appkit.OutlineCell{Title: n.query.Name, Symbol: sym, ToolTip: p.s.queryTip(*n.query) + tip}
 	case ok && n.note != nil:
 		return *n.note
 	}
@@ -905,6 +912,11 @@ func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 		return
 	}
 
+	// A run of one of its queries ends on the query's new path.
+	if qs := s.queryStatus(); qs != nil {
+		qs.MovedDir(w.Path, nw.Path)
+	}
+
 	// Every window with a query of the workbook open follows it.
 	follow := func(o *Shell) {
 		if q, ok := o.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
@@ -946,6 +958,10 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 	}
 
 	follow := func(o *Shell) { o.Workspace.Relink(q, nq) } // only the window showing q moves
+
+	if qs := s.queryStatus(); qs != nil {
+		qs.Moved(q.Path, nq.Path)
+	}
 
 	follow(s)
 	s.afterLibraryChange(follow)

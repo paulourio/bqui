@@ -7,6 +7,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
+	"github.com/paulourio/bqui/internal/lineage"
 	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
@@ -54,6 +55,10 @@ type LineagePane struct {
 	cteScene *lineageview.Scene
 	overview lineageview.Paint // the minimap's lists
 	drawAll  bool              // CopyImage: draw everything, not only the visible part
+	focusKey uint64            // the box focusLine selected (0: none)
+	// mismatch says the open query has no statement box where the job
+	// tree's picked statement starts.
+	mismatch objc.ID
 }
 
 func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
@@ -73,6 +78,16 @@ func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 		appkit.Equal(appkit.Anchor(p.Scroll, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
 	)
 	appkit.AddCenteredWrapping(p.View, p.note, 16)
+
+	p.mismatch = appkit.SecondaryLabel(lineageMismatch)
+	appkit.UseAutoLayout(p.mismatch)
+	objc.Msg(p.View, "addSubview:", p.mismatch)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(p.mismatch, "leadingAnchor"), appkit.Anchor(p.View, "leadingAnchor"), minimapInset),
+		appkit.Equal(appkit.Anchor(p.mismatch, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), -minimapInset),
+	)
+	appkit.SetHidden(p.mismatch, true)
+
 	p.minimap = newGraphMinimap(p, p.View, p.Scroll, c.s.main, "lineage-minimap")
 	appkit.OnScrollChange(p.Scroll, p.fit)
 
@@ -292,6 +307,123 @@ func (p *LineagePane) MouseDownClicks(at appkit.Point, clicks int) {
 		p.ctl.s.Editor.GoTo(int(act.Pos.Line), int(act.Pos.Column))
 	case lineageview.ActNone:
 	}
+}
+
+// lineageMismatch is the pane's line when the job tree picked a
+// statement the open query has no box for.
+const lineageMismatch = "The open query no longer matches this run."
+
+// lineFocus is where a statement starts in the document: 1-based line
+// and column (line 0: nowhere).
+type lineFocus struct{ line, col int }
+
+// focusLine selects the statement box that starts at at and scrolls it
+// into view (the job tree picked that statement). Line 0 with picked
+// clears the selection and says the open query does not match the run;
+// without picked it only clears what focusLine selected.
+func (p *LineagePane) focusLine(at lineFocus, picked bool) {
+	if p.scene == nil || p.lay == nil {
+		appkit.SetHidden(p.mismatch, true)
+
+		return
+	}
+
+	v := p.views().Get(p.ctl.doc)
+
+	if p.focusKey != 0 && v.Selected == p.focusKey {
+		v.Selected = 0
+		appkit.SetNeedsDisplay(p.Canvas)
+	}
+
+	p.focusKey = 0
+
+	i := int32(-1)
+	if at.line > 0 {
+		i = p.boxAt(at)
+	}
+
+	appkit.SetHidden(p.mismatch, !picked || i >= 0)
+
+	if i < 0 {
+		return
+	}
+
+	p.focusKey = p.scene.Key(i)
+	v.Selected = p.focusKey
+
+	if int(i) < len(p.lay.Rects) {
+		r := p.lay.Rects[i]
+		objc.Send[bool](p.Canvas, "scrollRectToVisible:", appkit.MakeRect(r.X, r.Y, r.W, r.H))
+	}
+
+	appkit.SetNeedsDisplay(p.Canvas)
+}
+
+// boxAt is the element of the statement that starts at at, or -1: its
+// box, else the CALL or EXECUTE IMMEDIATE node there (a statement that
+// runs in a called procedure or dynamic SQL sits at its CALL or EXECUTE
+// IMMEDIATE). Line and column both match: two statements may share a
+// line. A line with a single box takes it whatever the column (columns
+// can count differently, as with tabs).
+func (p *LineagePane) boxAt(at lineFocus) int32 {
+	dynamic, onLine, boxes := int32(-1), int32(-1), 0
+
+	for i := range int32(p.scene.Len()) { //nolint:gosec // bounded by dag.MaxNodes
+		nd := p.scene.Node(i)
+		if nd == nil || int(nd.Line) != at.line {
+			continue
+		}
+
+		switch nd.Kind {
+		case lineage.KindBox:
+			if int(nd.Column) == at.col {
+				return i
+			}
+
+			onLine, boxes = i, boxes+1
+		case lineage.KindDynamic:
+			if int(nd.Column) == at.col && dynamic < 0 {
+				dynamic = i
+			}
+		default: // tables, CTEs, variables: not statements
+		}
+	}
+
+	switch {
+	case dynamic >= 0:
+		return dynamic
+	case boxes == 1:
+		return onLine
+	}
+
+	return -1
+}
+
+// Mismatch is the line saying the open query does not match the picked
+// statement ("" while hidden; smoke checks).
+func (p *LineagePane) Mismatch() string {
+	if viewHidden(p.mismatch) {
+		return ""
+	}
+
+	return appkit.StringValue(p.mismatch)
+}
+
+// SelectedStatement is the statement number of the selected box, 0 when
+// none is (smoke checks).
+func (p *LineagePane) SelectedStatement() int {
+	if p.scene == nil {
+		return 0
+	}
+
+	key := p.views().Get(p.ctl.doc).Selected
+	for i := range int32(p.scene.Len()) { //nolint:gosec // bounded by dag.MaxNodes
+		if nd := p.scene.Node(i); nd != nil && nd.Kind == lineage.KindBox && p.scene.Key(i) == key {
+			return int(nd.Stmt)
+		}
+	}
+
+	return 0
 }
 
 // CopyImage copies the whole graph to the pasteboard as an image over

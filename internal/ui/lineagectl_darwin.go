@@ -48,6 +48,12 @@ type lineageCtl struct {
 	visWin  bool // the window is open (and lineage is on)
 
 	stats LineageStats
+
+	// focus is where in the document the statement the job tree picked
+	// starts (line 0: none, or not in the open query), focusPicked that
+	// a statement is picked.
+	focus       lineFocus
+	focusPicked bool
 }
 
 func newLineageCtl(s *Shell) *lineageCtl {
@@ -262,6 +268,7 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 
 	for _, p := range c.panes() {
 		p.chrome(c.shown)
+		p.focusLine(c.focus, c.focusPicked)
 	}
 
 	// The user toggled, switched direction or names, or rescaled while this was
@@ -275,6 +282,18 @@ func (c *lineageCtl) apply(res *lineageview.Result) {
 	d := time.Since(t0)
 	c.stats.Applies++
 	c.stats.Apply, c.stats.MaxApply = d, max(c.stats.MaxApply, d)
+}
+
+// focusLine selects, in every surface, the statement box that starts at
+// at, where the job tree's picked statement is (picked false: none is
+// picked). A picked statement without a box (line 0, or no box there)
+// selects nothing and says the open query does not match.
+func (c *lineageCtl) focusLine(at lineFocus, picked bool) {
+	c.focus, c.focusPicked = at, picked
+
+	for _, p := range c.panes() {
+		p.focusLine(at, picked)
+	}
 }
 
 // staleChanged redraws after the stale timer greyed the graph.

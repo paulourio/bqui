@@ -66,6 +66,7 @@ type App struct {
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
 	usage        *app.UsageTracker // daily & session slot-time usage across windows
+	queryStatus  *app.QueryStatus  // each library query's run status (Workbooks icons)
 	numberLocale numfmt.Locale     // the Mac's number locale, for column formats
 	dateStyle    datefmt.Style     // the Mac's medium date style (Mac Style)
 	timeZone     *time.Location    // the Mac's time zone (Time Zone › Local)
@@ -118,7 +119,7 @@ func NewApp(opts Options) (*App, error) {
 
 	a := &App{
 		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
-		stores: editor.NewSharedStores(nil), usage: opts.Usage,
+		stores: editor.NewSharedStores(nil), usage: opts.Usage, queryStatus: app.NewQueryStatus(),
 	}
 	if a.usage == nil {
 		a.usage = app.NewUsageTracker(nil, slog.Default())

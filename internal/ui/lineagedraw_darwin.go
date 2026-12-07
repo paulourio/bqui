@@ -96,7 +96,37 @@ func (p *LineagePane) Draw(bounds appkit.Rect) {
 	for _, i := range p.paint.Leaves {
 		d.leaf(i)
 	}
+
+	// The job tree picked a statement: the rest of the graph fades under
+	// a veil and its box is drawn again over it.
+	if i := p.focusedElem(); i >= 0 {
+		appkit.FillRect(dirty, appkit.WithAlpha(d.ink.window, lineageDimAlpha))
+
+		if slices.Contains(p.paint.Groups, i) {
+			d.group(i)
+		} else {
+			d.leaf(i)
+		}
+	}
 }
+
+// lineageDimAlpha is how opaque the veil over the rest of the graph is
+// while the job tree picks a statement.
+const lineageDimAlpha = 0.6
+
+// focusedElem is the element of the box the job tree's pick selected, or
+// -1 when none is (the user selected something else since, too).
+func (p *LineagePane) focusedElem() int32 {
+	if p.scene == nil || p.focusKey == 0 || p.selected() != p.focusKey {
+		return -1
+	}
+
+	return p.scene.Index(p.focusKey)
+}
+
+// Dimmed reports whether the graph is dimmed around a picked statement's
+// box (smoke checks).
+func (p *LineagePane) Dimmed() bool { return p.focusedElem() >= 0 }
 
 // lineageDrawer draws one Draw call's elements.
 type lineageDrawer struct {

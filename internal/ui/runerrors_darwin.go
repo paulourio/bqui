@@ -13,13 +13,16 @@ import (
 // cancels the previous run). It places a failed run's error in the
 // document and marks the SQL it ran in the page.
 type editorRun struct {
-	id         int
-	doc        string        // Workspace.DocKey() at start
-	sql        string        // what was sent (dropped once the error is placed)
-	origin     app.RunOrigin // where sql starts in the document
-	texts      []string      // its texts a sort edit may meet: sql, then its edits' results (sortedit_darwin.go)
-	indent     string        // the blanks before sql on its first line
-	placed     bool          // origin is known to be right
+	id     int
+	doc    string        // Workspace.DocKey() at start
+	sql    string        // what was sent (dropped once the error is placed)
+	origin app.RunOrigin // where sql starts in the document
+	texts  []string      // its texts a sort edit may meet: sql, then its edits' results (sortedit_darwin.go)
+	// steps are the edits that made each of texts from sql (a script's
+	// statements are found in them through these).
+	steps      map[string]app.EditSteps
+	indent     string // the blanks before sql on its first line
+	placed     bool   // origin is known to be right
 	defProject string
 	defDataset string
 	err        *app.RunError // computed once, on failure
@@ -106,6 +109,8 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 
 		s.runFiles[run.Snapshot().ID] = id
 	}
+
+	s.queryStarted(run.Snapshot().ID, path)
 
 	if mark != nil {
 		s.clearEditorRun()

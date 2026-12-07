@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // googleSQLTab is the tab stop GoogleSQL uses for error columns.
@@ -74,6 +76,30 @@ func DocPos(sql string, o RunOrigin, p SQLPos) (line, column int, ok bool) {
 	}
 
 	return o.Line + p.Line, column, true
+}
+
+// FindRunOrigin is where sql, a run's SQL, starts in doc, the editor's
+// text: found only when sql occurs in doc exactly once. False for an
+// empty sql, no match, two matches, or a doc over store.MaxQueryBytes.
+// Linear in doc; called off the main thread.
+func FindRunOrigin(doc, sql string) (RunOrigin, bool) {
+	if sql == "" || len(doc) > store.MaxQueryBytes {
+		return RunOrigin{}, false
+	}
+
+	i := strings.Index(doc, sql)
+	if i < 0 || strings.Contains(doc[i+1:], sql) {
+		return RunOrigin{}, false
+	}
+
+	start := strings.LastIndexByte(doc[:i], '\n') + 1
+	o := RunOrigin{Line: strings.Count(doc[:i], "\n")}
+
+	for _, r := range doc[start:i] {
+		o.Character += utf16.RuneLen(r)
+	}
+
+	return o, true
 }
 
 // googleSQLPos is the GoogleSQL position of the byte offset off in sql

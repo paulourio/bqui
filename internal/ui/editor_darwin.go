@@ -211,6 +211,7 @@ type EditorPane struct {
 	resync editor.ResyncGate
 
 	lastGoTo [2]int // the last GoTo's line and column (main thread; smoke checks)
+	lastTint [2]int // the tinted statement's first and last line (0, 0: none; smoke checks)
 
 	focusWin            objc.ID
 	focusActive         bool
@@ -1343,6 +1344,28 @@ func (p *EditorPane) probe(method string, params any, ch chan json.RawMessage, t
 
 // Edit runs an Edit menu command ("undo" or "redo") in the page.
 func (p *EditorPane) Edit(cmd string) { _ = p.Bridge.SendApp("edit", map[string]string{"cmd": cmd}) }
+
+// TintStatement tints lines line to endLine (1-based), the statement the
+// job tree picked; another tint, ClearStatementTint or another document
+// clears it.
+func (p *EditorPane) TintStatement(line, endLine int) {
+	p.lastTint = [2]int{line, endLine}
+	_ = p.Bridge.SendApp("statementTint", map[string]int{"line": line, "endLine": endLine})
+}
+
+// ClearStatementTint removes the picked statement's tint.
+func (p *EditorPane) ClearStatementTint() {
+	if p.lastTint == [2]int{} {
+		return
+	}
+
+	p.lastTint = [2]int{}
+	_ = p.Bridge.SendApp("statementTintClear", nil)
+}
+
+// LastStatementTint is the tinted statement's first and last line (0, 0:
+// none; smoke checks).
+func (p *EditorPane) LastStatementTint() (line, endLine int) { return p.lastTint[0], p.lastTint[1] }
 
 // ClearRunMark removes the run's mark and error underline.
 func (p *EditorPane) ClearRunMark() { _ = p.Bridge.SendApp("runMarkClear", nil) }

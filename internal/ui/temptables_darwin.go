@@ -11,7 +11,7 @@ import (
 )
 
 // tempLookupTimeout bounds one Preview lookup: reading the last run and up
-// to app.MaxTempChildJobs of its child jobs.
+// to app.MaxChildJobs of its child jobs.
 const tempLookupTimeout = 30 * time.Second
 
 // goToTemp moves the editor to the statement that creates a temp table

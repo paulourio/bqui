@@ -38,6 +38,7 @@
   /* Run Statement at Cursor: the statement while it runs, then a green or
      red bar that fades (bqui-editor.js runMark). */
   .bqui-run-tint { background: rgba(0, 120, 212, .07); }
+  .bqui-statement-tint { background: color-mix(in srgb, var(--vscode-focusBorder, #0078d4) 14%, transparent); }
   .bqui-run-bar { border-left: 3px solid var(--vscode-focusBorder, #0078d4); margin-left: 2px; }
   .bqui-run-bar.bqui-run-ok { border-left-color: var(--vscode-testing-iconPassed, #388a34); animation: bqui-run-fade 1.2s ease-in .6s forwards; }
   .bqui-run-bar.bqui-run-failed { border-left-color: var(--vscode-editorError-foreground, #e51400); animation: bqui-run-fade 1.2s ease-in .6s forwards; }

@@ -74,6 +74,9 @@ type ResultsPane struct {
 	// summary names (nil: that button stays hidden, as in the preview
 	// pane and a results window).
 	PreviewObject, ShowInExplorer func(app.ObjectInfo)
+	// LoadRows reads the shown CTAS's created table (Load Rows); nil
+	// leaves the button hidden, as in a results window.
+	LoadRows func(*app.Run)
 	// onStyles is told when the column styles shown change (nil: none);
 	// the chart beside the grid follows their number formats and titles.
 	onStyles func()
@@ -93,6 +96,8 @@ type ResultsPane struct {
 	// summary replaces the grid for a statement without rows
 	// (results_summary_darwin.go).
 	summary *summaryView
+	// summaryLine is the summary as one line above a CTAS's rows.
+	summaryLine *summaryView
 
 	// pastRun offers the open query's last recorded run under the empty
 	// text (SetPastRun); pastOpen shows its results.
@@ -181,9 +186,22 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.Banner = appkit.NewBanner()
 	p.sample = newSampleNote(0)
 
-	// Status line, sample note and error banner (hidden unless they
-	// apply), grid. The stack drops hidden views from the layout.
-	top := appkit.VStack(6, statusInset, appkit.HStack(8, p.status, p.exportButton), p.sample.View, p.Banner.View)
+	preview := func(t app.StatementTarget) {
+		if f := p.PreviewObject; f != nil {
+			f(t.Info)
+		}
+	}
+	reveal := func(t app.StatementTarget) {
+		if f := p.ShowInExplorer; f != nil {
+			f(t.Info)
+		}
+	}
+	p.summaryLine = newSummaryView(preview, reveal, nil, true)
+
+	// Status line, a CTAS's summary line, sample note and error banner
+	// (hidden unless they apply), grid. The stack drops hidden views from
+	// the layout.
+	top := appkit.VStack(6, statusInset, appkit.HStack(8, p.status, p.exportButton), p.summaryLine.View, p.sample.View, p.Banner.View)
 	p.View = appkit.NewView()
 	appkit.OnFrameChange(p.View, p.fitStatusLine)
 
@@ -194,17 +212,11 @@ func newResultsPane(post func(func())) *ResultsPane {
 
 	appkit.AddCenteredWrapping(p.View, p.empty, 16)
 
-	p.summary = newSummaryView(
-		func(t app.StatementTarget) {
-			if f := p.PreviewObject; f != nil {
-				f(t.Info)
-			}
-		},
-		func(t app.StatementTarget) {
-			if f := p.ShowInExplorer; f != nil {
-				f(t.Info)
-			}
-		})
+	p.summary = newSummaryView(preview, reveal, func() {
+		if f, r := p.LoadRows, p.run; f != nil && r != nil {
+			f(r)
+		}
+	}, false)
 	p.summary.place(p.View, top)
 	p.waiting = appkit.SecondaryLabel("")
 	appkit.AddCenteredWrapping(p.View, p.waiting, 16)
@@ -396,6 +408,43 @@ func (p *ResultsPane) PastRunView() objc.ID { return p.pastRun }
 
 // SetEmptyText changes the text shown before anything runs.
 func (p *ResultsPane) SetEmptyText(text string) { appkit.SetString(p.empty, text) }
+
+// FocusGrid puts the focus in the grid, or on the statement summary of
+// a run without rows; false when neither shows yet.
+func (p *ResultsPane) FocusGrid(window objc.ID) bool {
+	switch {
+	case window == objc.Nil || p.run == nil:
+		return false
+	case p.grid != nil:
+		return objc.Send[bool](window, "makeFirstResponder:", p.Table.View)
+	case !viewHidden(p.summary.View):
+		// A selectable label takes the focus through its field editor.
+		objc.Msg(p.summary.object, "selectText:", objc.Nil)
+
+		return p.Focused(window) == "summary"
+	}
+
+	return false
+}
+
+// Focused says what of the pane holds window's focus: "grid",
+// "summary" (its object name, through the field editor) or "" (smoke
+// checks).
+func (p *ResultsPane) Focused(window objc.ID) string {
+	fr := objc.Msg(window, "firstResponder")
+
+	switch {
+	case fr == objc.Nil:
+		return ""
+	case fr == p.Table.View:
+		return "grid"
+	case fr == p.summary.object,
+		objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSTextView")) && objc.Msg(fr, "delegate") == p.summary.object:
+		return "summary"
+	}
+
+	return ""
+}
 
 // Current returns the run being shown (nil before the first run).
 func (p *ResultsPane) Current() *app.Run { return p.run }
@@ -602,7 +651,16 @@ func (p *ResultsPane) doneText() string {
 	}
 
 	if p.grid != nil {
-		parts = append(parts, p.rowsText()...)
+		rows := p.rowsText()
+
+		// A CTAS's created rows: the statement first ("✓ CREATE TABLE ·
+		// 12 rows").
+		if s.Summary != nil && len(rows) > 0 {
+			parts = append(parts, "✓ "+s.Summary.Head)
+			rows[0] = strings.TrimPrefix(rows[0], "✓ ")
+		}
+
+		parts = append(parts, rows...)
 
 		if sorting := p.sortStatus(); sorting != "" {
 			parts = append(parts, sorting)

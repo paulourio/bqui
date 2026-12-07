@@ -17,10 +17,12 @@ type ResultsHeader struct {
 // job done and its first window of rows in. Rows past it still load on
 // demand in the copy, and a later load-more failure (FetchErr) does not
 // undo it. Finished previews and reopened past jobs qualify too (both
-// confirmed by the user). This is the one place that decides it: the
+// confirmed by the user). A finished statement without rows (its
+// summary) and a finished script (its statement listing) open too (user
+// decision 2026-12-06). This is the one place that decides it: the
 // Results and JSON menus and the open path all ask it.
 func CanOpenResultsWindow(s RunSnapshot) bool {
-	return s.State == RunDone && s.Grid != nil
+	return s.State == RunDone && (s.Grid != nil || s.Summary != nil || IsScriptJob(s.JobDetails))
 }
 
 // ResultsHeaderOf heads a results window showing s: a preview gives the

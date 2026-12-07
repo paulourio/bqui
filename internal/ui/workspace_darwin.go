@@ -390,7 +390,8 @@ func (s *Shell) markRecorded(id int) bool {
 func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	// Keyed by ID: a *Run key would keep every finished run, with its
 	// grid and rows, alive for the whole session.
-	if !s.markRecorded(snap.ID) {
+	// A Load Rows run continues a run recorded already.
+	if !s.markRecorded(snap.ID) || snap.LoadsRows {
 		return
 	}
 
@@ -398,6 +399,7 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 	// started from a file has an entry.
 	fileID := s.runFiles[snap.ID]
 	delete(s.runFiles, snap.ID)
+	s.queryFinished(snap)
 	s.Workspace.SnapshotRun(snap)
 
 	if snap.SQL == app.EndSessionSQL {

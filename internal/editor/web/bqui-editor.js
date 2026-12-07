@@ -462,6 +462,34 @@
     };
   }
 
+  // The statement the job tree picked is tinted whole-line until another
+  // pick, the script again, or a change of document clears it.
+  function tintStatement(ed, p) {
+    clearStatementTint();
+    var model = ed.getModel();
+    if (!model) return;
+    var n = model.getLineCount();
+    var from = clamp(p.line, 1, n), to = clamp(p.endLine || p.line, from, n);
+    state.statementTint = {
+      model: model,
+      coll: ed.createDecorationsCollection([{
+        range: new monaco.Range(from, 1, to, 1),
+        options: { description: 'bqui-statement', isWholeLine: true, className: 'bqui-statement-tint' },
+      }]),
+    };
+    if (!state.statementTintHooked) {
+      state.statementTintHooked = true;
+      ed.onDidChangeModel(clearStatementTint);
+    }
+  }
+
+  function clearStatementTint() {
+    var t = state.statementTint;
+    if (!t) return;
+    state.statementTint = null;
+    t.coll.clear();
+  }
+
   function startRunMark(ed, p) {
     clearRunMark(false);
     var model = ed.getModel();
@@ -808,6 +836,13 @@
         break;
       case 'runMarkClear':
         clearRunMark(false);
+        break;
+      case 'statementTint':
+        // p: { line, endLine } (1-based): the job tree's picked statement.
+        tintStatement(ed, p);
+        break;
+      case 'statementTintClear':
+        clearStatementTint();
         break;
       case 'runMarkProbe':
         window.bqui.runMarkProbe();

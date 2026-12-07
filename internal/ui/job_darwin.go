@@ -86,6 +86,10 @@ func (p *JobPane) ShowJobDetails(job *bigquery.Job) {
 	go p.format(f, gen, job, nil)
 }
 
+// ShowSections displays sections made without a job (a statement
+// group's summary).
+func (p *JobPane) ShowSections(sections []app.Section) { p.apply(p.loading(), sections, nil) }
+
 // ShowJobResult displays an already-fetched job or error (sharing a single
 // GetJob RPC with InspectorPane).
 func (p *JobPane) ShowJobResult(job *bigquery.Job, err error) {

@@ -4,10 +4,15 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"strconv"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -49,6 +54,7 @@ func (s *Shell) followPanes() {
 	first, prev := !s.panesFollowed, s.panesDoc
 	s.panesFollowed, s.panesDoc = true, key
 	s.pastRunGen++ // a lookup for the previous document is stale
+	s.querySeen(s.Workspace.DocPath())
 
 	if first {
 		s.offerPastRun()
@@ -68,20 +74,333 @@ func (s *Shell) parkPanes(key string) {
 		return
 	}
 
-	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
-	styleKey := s.Results.StyleKey()
+	s.pick.backOut() // a statement's run is not parked: its script's is
 
-	if r, release := s.Results.Detach(); r != nil {
-		r.ParkCache()
-		e.Run = &parked{
-			run: r, release: release, chart: s.Chart.source(r), styleKey: styleKey,
-			fileID: s.resultsFileOf(r.Snapshot().ID),
-		}
+	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
+	if p := s.detachShown(); p != nil {
+		p.run.ParkCache()
+		e.Run = p
 	}
 
 	for _, p := range s.panes.Park(key, e, parkedGoing) {
 		p.drop()
 	}
+}
+
+// detachShown takes the shown run out of Results with what showing it
+// again needs (nil when none shows); the caller holds Results' ownership
+// of it.
+func (s *Shell) detachShown() *parked {
+	styleKey := s.Results.StyleKey()
+
+	r, release := s.Results.Detach()
+	if r == nil {
+		return nil
+	}
+
+	return &parked{
+		run: r, release: release, chart: s.Chart.source(r), styleKey: styleKey,
+		fileID: s.resultsFileOf(r.Snapshot().ID),
+	}
+}
+
+// showHeld shows a run detachShown took (parked or held by the job tree)
+// again: Results takes back its ownership.
+func (s *Shell) showHeld(p *parked) {
+	s.showRunCore(p.run, p.chart)
+
+	if p.fileID != "" {
+		s.resultsFile = shownFile{run: p.run.Snapshot().ID, file: p.fileID}
+	}
+
+	s.Results.SetStyleKey(p.styleKey)
+	s.showRunDetails(p.run.Snapshot())
+}
+
+// openChild is a run of a script statement's job (the job tree's pick).
+func (s *Shell) openChild(ref bq.JobRef) (*app.Run, func()) {
+	r := s.Runner.OpenJob(ref)
+
+	return r, r.Release
+}
+
+// showChild shows a statement's run; the script's editor run keeps its
+// marks.
+// Results takes the creator's ownership (release is r.Release).
+func (s *Shell) showChild(r *app.Run, _ func()) { s.showRunCore(r, s.chartSource(r)) }
+
+// showListing lists a script's statements in the tabs that follow the
+// job tree's pick, hideListing gives them back their own views.
+func (s *Shell) showListing(parent *bigquery.Job, sc app.Script, state string, d stageDetails, v listingView) {
+	s.Script.show(parent, sc, state, s.usage.Pricing(), d, v)
+	s.syncControls()
+}
+
+func (s *Shell) hideListing() { s.Script.hide() }
+
+// showGroupInfo shows a picked group's summary in Job info.
+func (s *Shell) showGroupInfo(sections []app.Section) { s.Job.ShowSections(sections) }
+
+// noStatementHere is the status when the open query does not hold a
+// script whose statement the user wants to see.
+const noStatementHere = "The open query does not contain this script"
+
+// goToStatement moves the editor to statement st of the run with ID run,
+// whose SQL is sql: where sql occurs once in the open query, else where
+// the editor run of that script started (its marks still in place).
+func (s *Shell) goToStatement(st app.Statement, sql string, run int) {
+	s.statementInEditor(st, sql, run, func(line, col, _ int, ok bool) {
+		if !ok {
+			s.status(noStatementHere)
+
+			return
+		}
+
+		s.Editor.GoTo(line, col)
+	})
+}
+
+// tintStatement tints statement st's lines in the open query, if it holds
+// the run's script (nil: clears the tint).
+func (s *Shell) tintStatement(st *app.Statement, sql string, run int) {
+	s.tintGen++
+	gen := s.tintGen
+
+	s.Editor.ClearStatementTint()
+
+	if st == nil {
+		return
+	}
+
+	s.statementInEditor(*st, sql, run, func(line, _, endLine int, ok bool) {
+		if ok && gen == s.tintGen {
+			s.Editor.TintStatement(line, endLine)
+		}
+	})
+}
+
+// statementInEditor finds statement st of the run with ID run, whose SQL
+// is sql, in the open query off the main thread: where sql occurs once,
+// else where the editor run of that script started (its marks still in
+// place). done gets the statement's first line and column and its last
+// line on the main thread; ok is false when the query does not hold it.
+func (s *Shell) statementInEditor(st app.Statement, sql string, run int, done func(line, col, endLine int, ok bool)) {
+	doc := s.Workspace.Tab().SQL
+
+	fallback, edited, steps := s.runMarks(run, sql)
+
+	go func() {
+		o, ok := app.FindRunOrigin(doc, sql)
+		line, col, endLine, edit := 0, 0, 0, false
+
+		if !ok {
+			line, col, endLine, edit = statementInEdits(doc, sql, edited, steps, st)
+		}
+
+		s.main(func() {
+			if edit {
+				done(line, col, endLine, s.Workspace.Tab().SQL == doc)
+
+				return
+			}
+
+			if !ok && fallback != nil {
+				o, ok = *fallback, true
+			}
+
+			line, col, endLine, found := 0, 0, 0, false
+			if ok {
+				line, col, found = app.DocPos(sql, o, st.Pos)
+				endLine = line
+
+				if e, _, eok := app.DocPos(sql, o, st.End); eok && e >= line {
+					endLine = e
+				}
+			}
+
+			done(line, col, endLine, found && s.Workspace.Tab().SQL == doc)
+		})
+	}()
+}
+
+// runMarks is what the editor run of script run id knows of where its
+// sql is: its first position while its marks stay (nil: none), and the
+// texts its sort edits left, newest first, with the edits that made them.
+func (s *Shell) runMarks(run int, sql string) (fallback *app.RunOrigin, edited []string, steps map[string]app.EditSteps) {
+	m := s.editorRun
+	if m == nil || m.id != run || !m.placed || m.doc != s.Workspace.DocKey() {
+		return nil, nil, nil
+	}
+
+	if !m.cleared {
+		o := m.origin
+		fallback = &o
+	}
+
+	if m.sql == sql {
+		edited, steps = runTexts(m), maps.Clone(m.steps)
+	}
+
+	return fallback, edited, steps
+}
+
+// statementInEdits finds statement st in doc through the texts sort
+// edits made of the run's sql (each found through its steps): its first
+// line and column and its last line, as statementInEditor gives them.
+// Off the main thread.
+func statementInEdits(doc, sql string, edited []string, steps map[string]app.EditSteps, st app.Statement) (line, col, endLine int, ok bool) {
+	for _, t := range edited {
+		if t == sql {
+			continue
+		}
+
+		o, found := app.FindRunOrigin(doc, t)
+		if !found {
+			continue
+		}
+
+		if start, end, in := app.StatementSpan(sql, steps[t], t, st); in {
+			l, c := app.ByteDocPos(t, o, start)
+			e, _ := app.ByteDocPos(t, o, end)
+
+			return l + 1, c + 1, e + 1, true
+		}
+	}
+
+	return 0, 0, 0, false
+}
+
+// focusLineage selects statement st's box in the lineage: the box that
+// starts where st is in the open query (nil: clears it). A statement the
+// open query does not hold selects nothing, and the lineage says so.
+func (s *Shell) focusLineage(st *app.Statement, sql string, run int) {
+	if s.lineage == nil {
+		return
+	}
+
+	s.lineageGen++
+	gen := s.lineageGen
+
+	if st == nil {
+		s.lineage.focusLine(lineFocus{}, false)
+
+		return
+	}
+
+	s.statementInEditor(*st, sql, run, func(line, col, _ int, ok bool) {
+		if gen != s.lineageGen {
+			return
+		}
+
+		at := lineFocus{line: line, col: col}
+		if !ok {
+			at = lineFocus{}
+		}
+
+		s.lineage.focusLine(at, true)
+	})
+}
+
+// openWindow opens a Results window of run, or, without one, of a run of
+// job ref once it has loaded (the job tree's Open in New Window).
+func (s *Shell) openWindow(run *app.Run, ref bq.JobRef) {
+	if run != nil {
+		s.openResultsWindowFor(run, TabResults)
+
+		return
+	}
+
+	s.openJobWindow(s.Runner, ref, s)
+}
+
+// openJobWindow opens a Results window of job ref once a run of it (the
+// one it returns, for tests),
+// made by runner, has loaded: through from when it is still open, else
+// through the App's other editor window. The run is released on every
+// path (the window keeps its own share), also when every window closed
+// meanwhile.
+func (a *App) openJobWindow(runner *app.Runner, ref bq.JobRef, from *Shell) *app.Run {
+	r := runner.OpenJob(ref)
+
+	go func() {
+		<-r.Done()
+
+		objc.Main(func() { // app-wide: the opener may have closed (liveShell)
+			defer r.Release()
+
+			if s := a.liveShell(from); s != nil {
+				s.openResultsWindowFor(r, TabResults)
+			}
+		})
+	}()
+
+	return r
+}
+
+// liveShell is s while it is open, else the App's last open editor
+// window (nil: none).
+func (a *App) liveShell(s *Shell) *Shell {
+	if s != nil && !s.closed {
+		return s
+	}
+
+	if a == nil {
+		return nil
+	}
+
+	if a.last != nil && !a.last.closed {
+		return a.last
+	}
+
+	for _, w := range a.windows {
+		if !w.closed {
+			return w
+		}
+	}
+
+	return nil
+}
+
+// copyJSON copies job ref's whole jobs.get answer as indented JSON and
+// says so in the status bar.
+func (s *Shell) copyJSON(ref bq.JobRef) {
+	copyJobJSON(s.scripts, ref, func(msg string) {
+		if !s.closed {
+			s.status(msg)
+		}
+	}, func(err error) {
+		if !s.closed {
+			s.fail(copyJobJSONTitle, err)
+		}
+	})
+}
+
+// copyJobJSON reads job ref through store (its job cache) off the main
+// thread and copies its JSON; say and fail report the outcome on the main
+// thread (they check that their window is still open).
+func copyJobJSON(store *app.ScriptStore, ref bq.JobRef, say func(string), fail func(error)) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		defer cancel()
+
+		j, err := store.Job(ctx, ref)
+
+		var b []byte
+		if err == nil {
+			b, err = app.JobJSON(j)
+		}
+
+		objc.Main(func() { // app-wide: say and fail check their window
+			if err != nil {
+				fail(err)
+
+				return
+			}
+
+			appkit.CopyToPasteboard(string(b))
+			say("Copied " + ref.JobID + " as JSON (" + app.Bytes(int64(len(b))) + ").")
+		})
+	}()
 }
 
 // drop gives up the slot's ownership of its run (never blocks).
@@ -100,14 +419,10 @@ func (s *Shell) restorePanes(key string) {
 	e, ok := s.panes.Take(key)
 
 	if p := e.Run; p != nil {
-		s.showRunFrom(p.run, p.chart)
-
-		if p.fileID != "" {
-			s.resultsFile = shownFile{run: p.run.Snapshot().ID, file: p.fileID}
-		}
-
-		s.Results.SetStyleKey(p.styleKey)
-		s.showRunDetails(p.run.Snapshot())
+		s.pick.drop(p.run)
+		s.dropOtherRun(p.run)
+		s.showHeld(p)
+		s.pick.followOnScript(p.run)
 	} else {
 		s.clearPanes()
 		s.offerPastRun()
@@ -135,6 +450,7 @@ func (s *Shell) defaultTab() int {
 // clearPanes empties the result panes (the run is already detached) and
 // forgets the saved results, so a relaunch does not show another query's.
 func (s *Shell) clearPanes() {
+	s.pick.drop(nil)
 	s.Results.SetStyleKey("")
 	s.resultsFile = shownFile{}
 	s.JSON.Update(app.RunSnapshot{})
@@ -241,6 +557,10 @@ func (s *Shell) runningQueries() int {
 		n++
 	}
 
+	if s.pick.heldGoing() {
+		n++ // a script whose statement shows
+	}
+
 	return n
 }
 
@@ -265,6 +585,8 @@ func (s *Shell) forgetQueryPanes(keys ...string) {
 		}
 
 		if s.panesFollowed && s.panesDoc == key {
+			s.pick.cancelHeld()
+
 			if r, release := s.Results.Detach(); r != nil {
 				r.Cancel()
 

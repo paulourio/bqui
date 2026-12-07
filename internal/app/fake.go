@@ -48,17 +48,42 @@ type FakeBackend struct {
 	// QueryHold, when set, keeps every query running until it is closed
 	// (or the query is cancelled), for tests that check a running state.
 	QueryHold chan struct{}
+	// ProgressHold, when set, keeps every query running after its first
+	// progress step (ProgressHoldStep, when set) until it is closed (or
+	// the query is cancelled): a script then has its first child jobs
+	// listed, one of them RUNNING.
+	ProgressHold     chan struct{}
+	ProgressHoldStep int
+	// ListWithoutPlans leaves query plans out of ListJobs, as the plan
+	// assumed BigQuery did; BigQuery lists them (live check 2026-12-06),
+	// so the default lists them. Set it before use, or with
+	// SetScriptListing.
+	ListWithoutPlans bool
+	// LateChildListings makes a cancelled script's statement read as
+	// RUNNING, without its error, in that many child listings after the
+	// script ended, as BigQuery's listing sometimes does. Set it before
+	// use, or with SetScriptListing.
+	LateChildListings int
 	// DryRunBytes, when set, is every dry run's estimate (default: 100
 	// bytes per row read).
 	DryRunBytes int64
 
-	mu      sync.Mutex
-	expired map[string]bool // fake storage tables read as gone (ExpireTable)
-	nextJob int
-	jobs    []*bigquery.Job      // newest last
-	totals  map[string]fakeTotal // result rows per job ID
-	created []fakeCreated        // tables fake statements created, newest last (fakeMaxCreated)
-	seeded  bool
+	mu   sync.Mutex
+	late map[string]int // child job → listings it still reads RUNNING (LateChildListings)
+	gets int            // GetJob calls for script child jobs (ChildGets)
+	// ctas are the tables fake CTAS statements created: their fake
+	// orders' count, -1 once dropped (fake_ctas.go).
+	ctas      map[bq.TableRef]int
+	ctasReads int // reads of those tables (CTASReads)
+	// scriptTables are the rows of each script statement's result table,
+	// by "_script<job>.anon<i>" (the server sort reads them).
+	scriptTables map[string]int
+	expired      map[string]bool // fake storage tables read as gone (ExpireTable)
+	nextJob      int
+	jobs         []*bigquery.Job      // newest last
+	totals       map[string]fakeTotal // result rows per job ID
+	created      []fakeCreated        // tables fake statements created, newest last (fakeMaxCreated)
+	seeded       bool
 }
 
 var _ Backend = (*FakeBackend)(nil)
@@ -244,6 +269,12 @@ func (f *FakeBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.
 		return nil, err
 	}
 
+	// A table a fake CTAS made (or dropped) comes first: it replaces any
+	// fixture of the same name.
+	if ct, ok, err := f.ctasTable(ref); ok {
+		return ct, err
+	}
+
 	var t bigquery.Table
 	if err := readFixture("table."+ref.String(), &t); err == nil {
 		return &t, nil
@@ -251,6 +282,17 @@ func (f *FakeBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.
 
 	if ref.Project == FakeProject && ref.Dataset == FakeStorageDataset {
 		return f.storageTable(ref)
+	}
+
+	f.mu.Lock()
+	n, script := f.scriptTables[ref.Dataset+"."+ref.Table]
+	f.mu.Unlock()
+
+	if script {
+		return &bigquery.Table{
+			TableReference: restTable(ref), Type: "TABLE", Schema: FakeOrdersSchema(),
+			NumRows: uint64(n), NumBytes: int64(n) * fakeBytesPerRow, //nolint:gosec // bounded by fakeMaxRows
+		}, nil
 	}
 
 	if ref.Project != FakeProject && !strings.HasPrefix(ref.Table, "ga_sessions_") {

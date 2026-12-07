@@ -235,8 +235,11 @@ func lineageClicks(s *ui.Shell, r *lineageResult) {
 }
 
 func lineageChecks(rep *Report, r lineageResult) {
+	// The compact labels count too: with the job tree unfolded beside the
+	// tabs (a script ran before), the tab bar may need them.
 	rep.check("lineage-tab-order",
-		slices.Equal(r.Labels, []string{"Results", "JSON", "Chart", "Lineage", "Exec Details", "Exec Graph", "Job info", "History"}) && r.TabOnScreen,
+		(slices.Equal(r.Labels, []string{"Results", "JSON", "Chart", "Lineage", "Exec Details", "Exec Graph", "Job info", "History"}) ||
+			slices.Equal(r.Labels, []string{"Results", "JSON", "Chart", "Lineage", "Plan", "Graph", "Job", "History"})) && r.TabOnScreen,
 		"tabs %q, Lineage selected %v", r.Labels, r.TabOnScreen)
 
 	want := []string{"temp src", "agg #2", "<Result>", "prod.events", "IF is_full", "ELSE", lineageBox}

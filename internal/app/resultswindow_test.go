@@ -5,15 +5,19 @@ import (
 	"testing"
 	"time"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/results"
 )
 
 // TestCanOpenResultsWindow: only a run that finished successfully, with
-// its rows, opens in a results window (user decision 2026-12-01). The
-// refused cases carry a grid, so they are refused for their state.
+// its rows (user decision 2026-12-01), its statement summary or its
+// script's listing (2026-12-06), opens in a results window. The refused
+// cases carry a grid, so they are refused for their state.
 func TestCanOpenResultsWindow(t *testing.T) {
 	g := results.NewGrid(results.FieldsFromREST(FakeOrdersSchema().Fields), &results.MemoryStore{})
+	script := &bigquery.Job{Statistics: &bigquery.JobStatistics{NumChildJobs: 2}}
 
 	cases := []struct {
 		name string
@@ -24,7 +28,11 @@ func TestCanOpenResultsWindow(t *testing.T) {
 		{"first window streaming", RunSnapshot{Kind: RunKindQuery, State: RunFetching, Grid: g}, false},
 		{"failed with rows", RunSnapshot{Kind: RunKindQuery, State: RunFailed, Grid: g, Err: errors.New("x")}, false},
 		{"cancelled with rows", RunSnapshot{Kind: RunKindQuery, State: RunCancelled, Grid: g}, false},
-		{"done without rows (DDL)", RunSnapshot{Kind: RunKindQuery, State: RunDone}, false},
+		{"done without rows or summary", RunSnapshot{Kind: RunKindQuery, State: RunDone}, false},
+		{"DDL done: its summary", RunSnapshot{Kind: RunKindJob, State: RunDone, Summary: &StatementSummary{Line: "Created table"}}, true},
+		{"DDL failed", RunSnapshot{Kind: RunKindJob, State: RunFailed, Summary: &StatementSummary{}}, false},
+		{"script done: its listing", RunSnapshot{Kind: RunKindQuery, State: RunDone, JobDetails: script}, true},
+		{"script running", RunSnapshot{Kind: RunKindQuery, State: RunRunning, JobDetails: script}, false},
 		{"done", RunSnapshot{Kind: RunKindQuery, State: RunDone, Grid: g}, true},
 		{"done, more on demand", RunSnapshot{Kind: RunKindQuery, State: RunDone, Grid: g, More: true}, true},
 		{"done, loading more", RunSnapshot{Kind: RunKindQuery, State: RunDone, Grid: g, More: true, LoadingMore: true}, true},

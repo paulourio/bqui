@@ -94,11 +94,16 @@ type Column struct {
 
 // OutlineOptions configures an Outline.
 type OutlineOptions struct {
-	Columns    []Column // empty: one headerless column
-	OnSelect   func(item uint64)
-	OnExpand   func(item uint64) // before an item expands (user or programmatic)
-	OnExpanded func(item uint64) // after an item expands (user or programmatic)
-	OnCollapse func(item uint64) // after an item collapses
+	Columns  []Column // empty: one headerless column
+	OnSelect func(item uint64)
+	// OnSelectNow, when set, gets the newly selected item at once, inside
+	// AppKit's notification (OnSelect comes on a later turn): an owner that
+	// selects items itself can tell that a selection it has not seen yet is
+	// on its way. It must not change the outline.
+	OnSelectNow func(item uint64)
+	OnExpand    func(item uint64) // before an item expands (user or programmatic)
+	OnExpanded  func(item uint64) // after an item expands (user or programmatic)
+	OnCollapse  func(item uint64) // after an item collapses
 	// OnColumnsMoved runs after the user drags a column to a new place
 	// (not after SetColumnOrder).
 	OnColumnsMoved func()
@@ -281,6 +286,10 @@ type Outline struct {
 	// views' shared delegate.
 	bodies       map[objc.ID]*bodyCell
 	bodyDelegate objc.ID
+	// drawn is what each cell showed when its view was handed to AppKit,
+	// by item and column (at most maxDrawnCells): RedrawVisible reloads
+	// only the rows that changed (outline_redraw_darwin.go).
+	drawn map[drawnKey]string
 }
 
 const (
@@ -394,9 +403,8 @@ func outlineMethods() []objc.Method {
 		{Sel: "outlineViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
-			if o, ok := get(self); ok && o.opts.OnSelect != nil {
-				// Run after AppKit finishes delivering the selection change.
-				o.later(func() { o.opts.OnSelect(o.Selected()) })
+			if o, ok := get(self); ok {
+				o.selectionChanged()
 			}
 		}},
 		{Sel: "outlineViewItemWillExpand:", Fn: func(self objc.ID, _ objc.SEL, notif objc.ID) {
@@ -753,6 +761,69 @@ func (o *Outline) RedrawItem(item uint64) {
 	objc.Msg(o.View, "reloadItem:", objc.Number(item))
 }
 
+// selectionChanged hands a selection change to the owner: OnSelectNow at
+// once, OnSelect after AppKit finishes delivering the change.
+func (o *Outline) selectionChanged() {
+	if o.opts.OnSelectNow != nil {
+		o.opts.OnSelectNow(o.Selected())
+	}
+
+	if o.opts.OnSelect != nil {
+		o.later(func() { o.opts.OnSelect(o.Selected()) })
+	}
+}
+
+// RedrawVisible refreshes the rows on screen and those AppKit prepared
+// around them (their content changed, not their number); the others are
+// asked for as they scroll in. Its cost follows the view, not the rows.
+//
+// With automatic row heights the rows reload one item at a time
+// (reloadItem:), and only those whose cells would change (redrawChanged).
+// reloadDataForRowIndexes:columnIndexes: there leaves the table's layout
+// holding the cell views it replaced: a freed one (a cell with buttons is
+// made fresh each time) was messaged by the next resize (NSZombieEnabled
+// names an NSTableCellView; without it the app crashed in
+// -[NSTableRowData _updateConstraintsAtColumn:row:rowView:]), and a
+// reused one, moved to another row, raised "no common ancestor". The
+// same call on a hidden outline was an earlier form of this crash.
+// Without automatic row heights it stays: one call, the cheapest.
+//
+// A hidden or window-less outline reloads in full: it has no visible
+// rect to find its rows by, and it makes no views until it shows.
+func (o *Outline) RedrawVisible() {
+	if o == nil || o.View == objc.Nil {
+		return
+	}
+
+	checkReentrancy("outline redraw")
+
+	if objc.Send[bool](o.View, "isHiddenOrHasHiddenAncestor") || objc.Msg(o.View, "window") == objc.Nil {
+		objc.Msg(o.View, "reloadData")
+
+		return
+	}
+
+	r := unionRect(objc.Send[Rect](o.View, "visibleRect"), objc.Send[Rect](o.View, "preparedContentRect"))
+	rows := objc.Send[nsRange](o.View, "rowsInRect:", r)
+
+	if objc.Send[bool](o.View, "usesAutomaticRowHeights") {
+		o.redrawChanged(rows)
+
+		return
+	}
+
+	cols := objc.Send[uint64](objc.Msg(o.View, "tableColumns"), "count")
+	if rows.Length == 0 || cols == 0 {
+		return
+	}
+
+	objc.WithPool(func() {
+		rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
+		colSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: cols})
+		objc.Msg(o.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
+	})
+}
+
 // Expand expands item; recursive also expands its descendants. Item 0 is the
 // root, so Expand(0, true) expands the whole tree.
 func (o *Outline) Expand(item uint64, recursive bool) {
@@ -950,7 +1021,10 @@ func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {
 
 	outlineCol := objc.Msg(ov, "outlineTableColumn")
 	if col == objc.Nil || col == outlineCol {
-		return o.outlineCell(ov, o.src.Cell(item))
+		c := o.src.Cell(item)
+		o.noteDrawn(item, colID, outlineCellContent(c))
+
+		return o.outlineCell(ov, c)
 	}
 
 	cs, ok := o.src.(ColumnSource)
@@ -959,6 +1033,8 @@ func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {
 	}
 
 	c := cs.CellText(item, colID)
+	o.noteDrawn(item, colID, textCellContent(c))
+
 	if c.Body && o.opts.AutomaticRowHeights {
 		return o.showBody(ov, col, c)
 	}

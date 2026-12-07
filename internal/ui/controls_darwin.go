@@ -7,6 +7,26 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 )
 
+// controlsNow derives the command states from the shown run.
+func (s *Shell) controlsNow() app.Controls {
+	in := app.ControlInputs{Exporting: s.exportCancel != nil, SyntaxError: s.syntaxError}
+	if snap, ok := s.Results.Snapshot(); ok {
+		in.Run = &snap
+	}
+
+	_, in.Draft = s.Workspace.Draft()
+
+	c := app.ControlsFor(in)
+
+	// A script whose statement shows still runs: Run waits for it, Stop
+	// stops it.
+	if s.pick != nil && s.pick.heldGoing() {
+		c.Run, c.Stop = false, true
+	}
+
+	return c
+}
+
 // syncControls recomputes which commands are enabled (app.ControlsFor) and,
 // when that changed, revalidates the toolbar. Menu items validate when they
 // open. Call it after anything ControlsFor reads changes: the run shown in
@@ -17,14 +37,7 @@ func (s *Shell) syncControls() {
 		return // still building the shell
 	}
 
-	in := app.ControlInputs{Exporting: s.exportCancel != nil, SyntaxError: s.syntaxError}
-	if snap, ok := s.Results.Snapshot(); ok {
-		in.Run = &snap
-	}
-
-	_, in.Draft = s.Workspace.Draft()
-
-	c := app.ControlsFor(in)
+	c := s.controlsNow()
 	if s.controlsSynced && c == s.controls {
 		return
 	}

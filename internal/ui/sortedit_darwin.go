@@ -43,8 +43,34 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 	}
 
 	er, cur := s.editorRun, s.Results.Current()
-	if er == nil || cur == nil || er.id != cur.Snapshot().ID || !er.placed || er.sql == "" {
+	if er == nil || cur == nil || !er.placed || er.sql == "" {
 		return
+	}
+
+	// The rows of a table a CTAS created: its ORDER BY would not order
+	// the stored table.
+	if sum := cur.Snapshot().Summary; sum != nil && app.ShowsCreatedRows(sum.Statement) && s.editsRun(er, cur) {
+		s.status("Query not changed: " + app.ReasonCreatedTable)
+
+		return
+	}
+
+	// A picked statement of the editor's script run edits that statement.
+	var stmt *app.Statement
+
+	if er.id != cur.Snapshot().ID {
+		st, reason, ok := s.pick.sortTarget(er.id, cur)
+		if !ok {
+			return
+		}
+
+		if reason != "" {
+			s.status("Query not changed: " + reason)
+
+			return
+		}
+
+		stmt = &st
 	}
 
 	// Edit on the text the pending edit leaves, and only for this run: a
@@ -59,6 +85,13 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 		return
 	}
 
+	spans := sortSpans(er, stmt)
+	if len(spans) == 0 {
+		s.status("Query not changed: " + app.ReasonStatementMoved)
+
+		return
+	}
+
 	if er.doc != s.Workspace.DocKey() {
 		s.status("Query not changed: " + editor.ReasonOtherDoc)
 
@@ -66,10 +99,10 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 	}
 
 	s.sortEdits.busy = true
-	texts, indent, path := runTexts(er), er.indent, strings.Split(col.Name, ".")
+	path := strings.Split(col.Name, ".")
 
 	go func() {
-		plans, err := planSortEdits(texts, indent, path, desc)
+		plans, err := planSortEdits(spans, path, desc)
 
 		s.main(func() { s.applySortEdit(er, plans, err, path, desc) })
 	}()
@@ -94,8 +127,20 @@ func runTexts(er *editorRun) []string {
 }
 
 // noteRunText records a text an edit left, newest last: the run's SQL
-// stays first, and the oldest edit results go past maxRunTexts.
-func noteRunText(er *editorRun, text string) {
+// stays first, and the oldest edit results go past maxRunTexts. from and
+// edits made it: its steps (a script's statements are found through
+// them) extend from's, while they stay under app.MaxEditSteps.
+func noteRunText(er *editorRun, text, from string, edits []sqlorder.Edit) {
+	if prev, ok := er.steps[from]; ok || from == er.sql {
+		if steps, ok := prev.Then(edits); ok && text != er.sql {
+			if er.steps == nil {
+				er.steps = map[string]app.EditSteps{}
+			}
+
+			er.steps[text] = steps
+		}
+	}
+
 	if len(er.texts) == 0 {
 		er.texts = []string{er.sql}
 	}
@@ -110,6 +155,69 @@ func noteRunText(er *editorRun, text string) {
 	if len(er.texts) > maxRunTexts {
 		er.texts = append(er.texts[:1], er.texts[len(er.texts)-maxRunTexts+1:]...)
 	}
+
+	for t := range er.steps {
+		if !slices.Contains(er.texts, t) {
+			delete(er.steps, t)
+		}
+	}
+}
+
+// editsRun reports cur being er's run or a statement picked in it.
+func (s *Shell) editsRun(er *editorRun, cur *app.Run) bool {
+	_, _, ok := s.pick.sortTarget(er.id, cur)
+
+	return ok || er.id == cur.Snapshot().ID
+}
+
+// sortSpans are where a sort edit may go in er's texts, newest first:
+// each whole text, or statement st's span in the texts it can be found
+// in (nil st: the whole run).
+func sortSpans(er *editorRun, st *app.Statement) []textSpan {
+	texts := runTexts(er)
+	spans := make([]textSpan, 0, len(texts))
+
+	for _, t := range texts {
+		if st == nil {
+			spans = append(spans, textSpan{text: t, end: len(t), indent: er.indent})
+
+			continue
+		}
+
+		steps, ok := er.steps[t]
+		if start, end, found := app.StatementSpan(er.sql, steps, t, *st); found && (ok || t == er.sql) {
+			spans = append(spans, textSpan{text: t, start: start, end: end, indent: spanIndent(t, start, er.indent)})
+		}
+	}
+
+	return spans
+}
+
+// textSpan is where a sort edit goes in one text of the run: the whole
+// text, or a picked statement's span, with the blanks before its first
+// line.
+type textSpan struct {
+	text       string
+	start, end int
+	indent     string
+}
+
+// spanIndent is the indentation of a span starting at start in text:
+// the blanks before it on its line (after the run's own indent on the
+// first line), "" when other text precedes it.
+func spanIndent(text string, start int, runIndent string) string {
+	ls := strings.LastIndexByte(text[:start], '\n') + 1
+	prefix := text[ls:start]
+
+	if ls == 0 {
+		prefix = runIndent + prefix
+	}
+
+	if strings.Trim(prefix, " \t") != "" {
+		return ""
+	}
+
+	return prefix
 }
 
 // sortPlan is a sort's edit planned on one text of the run.
@@ -118,16 +226,17 @@ type sortPlan struct {
 	edits []sqlorder.Edit
 }
 
-// planSortEdits plans the edit on each text (off the main thread); the
-// error is the newest text's when none can be edited.
-func planSortEdits(texts []string, indent string, path []string, desc bool) ([]sortPlan, error) {
+// planSortEdits plans the edit on each text's span (off the main
+// thread), in the whole text's offsets; the error is the newest text's
+// when none can be edited.
+func planSortEdits(spans []textSpan, path []string, desc bool) ([]sortPlan, error) {
 	var (
 		plans []sortPlan
 		first error
 	)
 
-	for _, t := range texts {
-		edits, err := sqlorder.PlanAt(t, indent, path, desc)
+	for _, sp := range spans {
+		edits, err := sqlorder.PlanAt(sp.text[sp.start:sp.end], sp.indent, path, desc)
 		if err != nil {
 			if first == nil {
 				first = err
@@ -136,7 +245,12 @@ func planSortEdits(texts []string, indent string, path []string, desc bool) ([]s
 			continue
 		}
 
-		plans = append(plans, sortPlan{text: t, edits: edits})
+		for i := range edits {
+			edits[i].Start += sp.start
+			edits[i].End += sp.start
+		}
+
+		plans = append(plans, sortPlan{text: sp.text, edits: edits})
 	}
 
 	if len(plans) == 0 {
@@ -190,7 +304,7 @@ func (s *Shell) applySortEdit(er *editorRun, plans []sortPlan, err error, path [
 		}
 
 		pl := plans[a.Candidate]
-		noteRunText(er, sqlorder.Apply(pl.text, pl.edits))
+		noteRunText(er, sqlorder.Apply(pl.text, pl.edits), pl.text, pl.edits)
 
 		dir := ""
 		if desc {
