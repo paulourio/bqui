@@ -31,6 +31,13 @@ type fakeHost struct {
 	refs       []string   // the last call's extra refs
 	calls      [][]string // every call's extra refs
 	chosen     []string   // ModelChosen calls, as "agent/model" or "agent/model@effort"
+	docTables  func(uri string, refs []string) (lsp.DocumentTablesResult, error)
+	searchHits []TableSearchHit
+	searchGot  []string
+	dryEnabled bool
+	dryOK      map[string]bool
+	dryRunFn   func(ctx context.Context, uri, sql string) (string, error)
+	dryCalls   []string
 }
 
 func (h *fakeHost) ModelChosen(agent string, p Pick) {
@@ -62,21 +69,62 @@ func (h *fakeHost) Statements(context.Context, string) ([]lsp.StatementInfo, err
 	return h.statements, nil
 }
 
-func (h *fakeHost) DocumentTables(_ context.Context, _ string, refs []string) (lsp.DocumentTablesResult, error) {
+func (h *fakeHost) DocumentTables(_ context.Context, uri string, refs []string) (lsp.DocumentTablesResult, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
 	h.refs = refs
 	h.calls = append(h.calls, refs)
+	fn := h.docTables
+	tables := h.tables
+	h.mu.Unlock()
 
-	if h.tables == nil {
+	if fn != nil {
+		return fn(uri, refs)
+	}
+
+	if tables == nil {
 		return lsp.DocumentTablesResult{}, errors.New("method not found")
 	}
 
-	return *h.tables, nil
+	return *tables, nil
 }
 
 func (h *fakeHost) PrintOptions(string) *formatter.PrintOptions { return nil }
+
+func (h *fakeHost) SearchTables(_ context.Context, words string) []TableSearchHit {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.searchGot = append(h.searchGot, words)
+
+	return slices.Clone(h.searchHits)
+}
+
+func (h *fakeHost) DryRunEnabled(string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.dryEnabled
+}
+
+func (h *fakeHost) HasDryRunOK(_, sql string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.dryOK[strings.TrimSpace(sql)]
+}
+
+func (h *fakeHost) DryRun(ctx context.Context, uri, sql string) (string, error) {
+	h.mu.Lock()
+	h.dryCalls = append(h.dryCalls, sql)
+	fn := h.dryRunFn
+	h.mu.Unlock()
+
+	if fn != nil {
+		return fn(ctx, uri, sql)
+	}
+
+	return "", nil
+}
 
 // next waits for the next message of op (and phase, when given),
 // failing on any stopped state that was not asked for.

@@ -377,9 +377,9 @@ The review puts the change in the document, so bqpls re-estimates the query as i
 
 Compose sends the whole target statement and the schemas of the tables it uses to the agent's provider: Kiro to AWS, Antigravity to Google. A query's `WHERE` clauses can hold literal emails, identifiers or customer names, so the first time each backend is used in a launch the box shows a one-line notice above the instruction field — "Compose sends this query and its table schemas to AWS (Kiro)" — with an **OK** that dismisses it for the launch and a link to the `send_schemas` and `agent` settings. The notice states a fact; it is not a consent gate, and Send stays available. The `send_schemas = false` setting drops the table block but still sends the query text.
 
-## Agent tools (planned)
+## Agent tools
 
-Compose will give the agent two read-only tools, `describe_table` and `search_tables`, so the model can fetch a schema the table block lacks instead of guessing a name. Neither tool runs a query or costs money. bqui, not the model, checks the answer against BigQuery with a dry run.
+Compose gives the agent two read-only tools, `describe_table` and `search_tables`, so the model can fetch a schema the table block lacks instead of guessing a name. Neither tool runs a query or costs money. bqui, not the model, checks the answer against BigQuery with a dry run.
 
 ### Transport
 
@@ -427,11 +427,10 @@ The model gets no dry-run tool, for four reasons:
 
 A tool `sample_values(table, column)` would show a column's distinct values, such as the status codes in use. It runs a billed query and sends row data to the agent's provider, so it waits for an explicit opt-in setting and a byte cap.
 
-### To verify before building
+### To verify on real CLIs and BigQuery
 
-- Whether the macOS agents can start bqui's executable from inside the app bundle. The probe ran on Linux only.
-- Whether Kiro's "Tool Load" step can load tools other than `@bqui` when the agent file names only bqui's server.
-- How long the dry run takes from the VM and the Mac Mini, and whether the review should wait for it on small statements.
+- Whether Kiro's "Tool Load" step can load tools other than `@bqui` when the agent file names only bqui's server. (Starting `bqui --compose-mcp` from inside `bqui.app` on macOS is verified in the VM smoke `compose-mcp-tools`.)
+- How long the dry run takes from the VM and the Mac Mini against live BigQuery, and whether the review should wait for it on small statements.
 
 ## Settings
 
@@ -445,6 +444,7 @@ silence_timeout = "30s"
 total_timeout = "180s"
 send_schemas = true
 format_result = true
+tools = true
 rules = "~/notes/sql-rules.md" # optional, at most 64 KiB
 keep_warm = "30m"              # how long a CLI keeps running after its last box closes; "0s" stops it at once
 
@@ -477,7 +477,7 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 | Query text sent | 256 KiB | sends the target statement plus 100 lines on each side; `replace_document` is refused |
 | Reply | 1 MiB | stops the request: "Reply over 1 MiB" |
 | Table block | 20 tables, 500 columns each (nested fields count), 200-char descriptions, 64 KiB total | notes the cut, such as "(37 more columns omitted)" |
-| Agent tool calls (planned) | 6 per turn; 16 KiB per result; `describe_table` waits at most 5 s for a fetch; `search_tables` returns 30 tables | the server answers "Tool limit reached", or cuts the result with a note |
+| Agent tool calls | 6 per turn; 16 KiB per result; `describe_table` waits at most 5 s for a fetch; `search_tables` returns 30 tables | the server answers "Tool limit reached", or cuts the result with a note |
 | Table names looked up | 16 from the instruction, 8 picked from table menus | later names are not looked up |
 | Wait for the agent's model catalog | 5 s when a box opens, only while the agent lists one model or none and not the configured one | selects what the agent lists, with the "unavailable" warning |
 | Tables picked from table menus | 8 per box; a name over 1 KiB is dropped | the box says it takes at most 8 tables |

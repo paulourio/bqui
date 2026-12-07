@@ -69,6 +69,11 @@ func Keys() []Key {
 			Values:      "`true` or `false`", Check: flag,
 		},
 		{
+			Name: "tools", Title: "Agent Tools", Kind: "bool", Default: true,
+			Description: "Give the agent read-only describe_table and search_tables tools over MCP to look up schemas the prompt lacks.",
+			Values:      "`true` or `false`", Check: flag,
+		},
+		{
 			Name: "first_text_timeout", Title: "First Text Timeout", Kind: "duration", Default: "60s",
 			Description: "How long a request waits for the first text of an answer.",
 			Values:      timeoutValues, Check: timeout,

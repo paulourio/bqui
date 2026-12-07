@@ -44,6 +44,9 @@ type Settings struct {
 	FirstText, Silence, Total time.Duration
 	SendSchemas               bool
 	FormatResult              bool
+	// Tools gives the agent read-only describe_table and search_tables MCP
+	// tools through session/new (default true).
+	Tools bool
 	// KeepWarm is how long an agent stays running after its last box
 	// closes; 0 stops it at once.
 	KeepWarm time.Duration
@@ -78,6 +81,7 @@ func DefaultSettings() Settings {
 		Total:        DefaultTotal,
 		SendSchemas:  true,
 		FormatResult: true,
+		Tools:        true,
 		KeepWarm:     DefaultKeepWarm,
 	}
 }
@@ -113,6 +117,8 @@ func ParseSettings(ui map[string]any) (Settings, []string) {
 			s.SendSchemas, err = asFlag(v, true)
 		case "format_result":
 			s.FormatResult, err = asFlag(v, true)
+		case "tools":
+			s.Tools, err = asFlag(v, true)
 		case "keep_warm":
 			s.KeepWarm, err = asKeepWarm(v)
 		case "rules":
