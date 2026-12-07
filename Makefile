@@ -290,8 +290,22 @@ vm-profile-locked:
 # timings for every other run. The tests run while vm-test holds the lock
 # of the Mini and of every VM_SLOTS guest on it, so they do not load the
 # Mac during another worktree's smoke or measurement.
+# VMTEST_RUN, when set, is a test name regex passed as -test.run to every
+# binary (vm-test, vm-test-one and vm-test-all alike), for gates that
+# need only some tests: make vm-test-one VMTEST_RUN='Summary|Listing'.
+# Empty runs every test. A binary with no matching test passes, but the
+# run lists such binaries at the end so a mistyped pattern shows. A
+# value with a single quote is refused: it could not be quoted for the
+# remote shell.
 VMTEST := $(DIST)/vmtest
 VMTEST_TIMEOUT ?= 10m
+VMTEST_RUN ?=
+ifneq (,$(findstring ',$(VMTEST_RUN)))
+$(error VMTEST_RUN must not contain a single quote)
+endif
+# -test.run in remote single quotes, inside the local single-quoted
+# command (hence '\'').
+VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
 vm-test: puregomod
 	rm -rf -- '$(VMTEST)'
 	mkdir -p $(VMTEST)
@@ -322,8 +336,13 @@ vm-test-all: puregomod
 vm-test-locked:
 	$(SSH) 'rm -rf -- "$(VM_DIR)/vmtest" && mkdir -p $(VM_DIR)/vmtest'
 	scp -q -P $(VM_PORT) $(VMTEST)/*.test $(VM_HOST):$(VM_DIR)/vmtest/
-	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; for t in *.test; do echo "== $$t"; ./$$t -test.count=1 -test.timeout $(VMTEST_TIMEOUT) || rc=1; done; \
-		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 ./$$t -test.count=1 -test.timeout $(VMTEST_TIMEOUT) || rc=1; done; \
+	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; \
+		run() { { "$$1" -test.count=1 -test.timeout $(VMTEST_TIMEOUT) $(VMTEST_RUN_FLAG); echo $$? > .status; } 2>&1 | tee .out; \
+			[ "$$(cat .status)" = 0 ] || rc=1; if grep -q "no tests to run" .out; then zero="$$zero $$2"; fi; }; \
+		for t in *.test; do echo "== $$t"; run ./$$t $$t; done; \
+		export BQUI_OBJC_SAFE=1; \
+		for t in *_internal_appkit.test; do echo "== $$t (BQUI_OBJC_SAFE=1)"; run ./$$t "$$t (BQUI_OBJC_SAFE=1)"; done; \
+		if [ -n "$$zero" ]; then echo "vm-test: no test matched VMTEST_RUN in:$$zero"; fi; \
 		exit $$rc'
 
 # Real on-screen capture (Liquid Glass included). Needs Screen Recording
