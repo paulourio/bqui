@@ -34,6 +34,8 @@ type StatementPane struct {
 	scroll    bool  // scroll to the first box once the stage's boxes arrive
 	sqlColors map[app.SQLKind]objc.ID
 	onFold    func()
+	// The text sits under the note while it shows, else under the title.
+	belowNote, belowTitle objc.ID
 }
 
 // Statement pane geometry and text.
@@ -88,11 +90,14 @@ func newStatementPane(post func(func())) *StatementPane {
 		appkit.Equal(anchor(p.note, "topAnchor"), anchor(title, "bottomAnchor"), in/2),
 		appkit.Equal(anchor(p.note, "leadingAnchor"), anchor(p.View, "leadingAnchor"), in),
 		appkit.Equal(anchor(p.note, "trailingAnchor"), anchor(p.View, "trailingAnchor"), -in),
-		appkit.Equal(anchor(p.Text.Scroll, "topAnchor"), anchor(p.note, "bottomAnchor"), in/2),
 		appkit.Equal(anchor(p.Text.Scroll, "leadingAnchor"), anchor(p.View, "leadingAnchor"), 0),
 		appkit.Equal(anchor(p.Text.Scroll, "trailingAnchor"), anchor(p.View, "trailingAnchor"), 0),
 		appkit.Equal(anchor(p.Text.Scroll, "bottomAnchor"), anchor(p.View, "bottomAnchor"), 0),
 	)
+
+	p.belowNote = objc.Retain(appkit.Equal(anchor(p.Text.Scroll, "topAnchor"), anchor(p.note, "bottomAnchor"), in/2))
+	p.belowTitle = objc.Retain(appkit.Equal(anchor(p.Text.Scroll, "topAnchor"), anchor(title, "bottomAnchor"), in/2))
+	p.showNote("")
 
 	return p
 }
@@ -172,9 +177,7 @@ func (p *StatementPane) apply() {
 
 	p.Text.SetBoxes(ranges, statementStroke())
 
-	note := p.noteText(sb)
-	objc.Msg(p.note, "setStringValue:", objc.String(note))
-	appkit.SetHidden(p.note, note == "")
+	p.showNote(p.noteText(sb))
 
 	if p.scroll && p.m != nil && p.stage >= 0 {
 		p.scroll = false
@@ -183,6 +186,20 @@ func (p *StatementPane) apply() {
 			p.Text.ScrollToRange(ranges[0])
 		}
 	}
+}
+
+// showNote shows a note under the title, or hides it and moves the text
+// up.
+func (p *StatementPane) showNote(note string) {
+	objc.Msg(p.note, "setStringValue:", objc.String(note))
+	appkit.SetHidden(p.note, note == "")
+	on, off := p.belowTitle, p.belowNote
+	if note != "" {
+		on, off = off, on
+	}
+
+	objc.Msg(off, "setActive:", false) // first, so the two never conflict
+	objc.Msg(on, "setActive:", true)
 }
 
 func (p *StatementPane) boxes() sqlmap.StageBoxes {
