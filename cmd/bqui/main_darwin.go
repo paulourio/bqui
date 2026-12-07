@@ -99,7 +99,16 @@ func main() {
 	profile := flag.Bool("profile", false, "with --smoke-test: run the profiling workload instead of the smoke checks")
 	verbose := flag.Bool("verbose", os.Getenv("BQUI_LOG") == "debug",
 		"log launch steps, network connections, token timings and native samples of main-thread stalls (also BQUI_LOG=debug)")
+	installApp := flag.Bool("install-app", false, "install or update ~/Applications/bqui.app from this binary and exit")
+	installAppDir := flag.String("install-app-dir", "", "target .app bundle path for --install-app (default ~/Applications/bqui.app)")
+	newInstance := flag.Bool("new-instance", false, "start a separate bqui process instead of opening a new window in a running instance")
 	flag.Parse()
+
+	maybeInstallApp(*installApp, *installAppDir)
+	syncInstalledBundle(*smokeDir)
+
+	instHost := mustStartSingleInstanceHost(*smokeDir, *fake, *newInstance, *library)
+	defer instHost.Close()
 
 	launched := time.Now()
 
@@ -216,6 +225,7 @@ func main() {
 			// Unsaved Settings TOML edits ask first; Cancel keeps the app.
 			CanTerminate: bqui.CanQuit,
 			WillTerminate: func() {
+				instHost.Close()
 				pathGate.markTerminating()
 				bqui.StopCompose()
 				bqui.StopProjectList()
@@ -230,8 +240,12 @@ func main() {
 				closeLogs()
 			},
 			DidBecomeActive: bqui.DidBecomeActive,
+			DockMenu: func() []appkit.MenuItem {
+				return dockMenuItems(bqui)
+			},
 			DidFinishLaunching: func() {
 				step("finished launching")
+				instHost.Serve(bqui)
 				pathGate.markLaunched(objc.Main, bqui.RefreshChildPath)
 				shell.ResolveBillingProject()
 				bqui.ApplyUserSettings()

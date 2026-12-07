@@ -30,6 +30,18 @@ quarantine flag once:
 xattr -dr com.apple.quarantine /Applications/bqui.app
 ```
 
+Or install from source with `go install` and build a user bundle in `~/Applications/bqui.app`
+once (for a persistent Dock icon and Spotlight entry):
+
+```sh
+go install github.com/paulourio/bqui/cmd/bqui@latest
+bqui --install-app
+```
+
+Pin `~/Applications/bqui.app` to the Dock. Later `go install` upgrades are picked up
+automatically the next time you open `bqui.app`. Launching `bqui` while it is already running
+opens a new window in the running instance; pass `--new-instance` to start a separate process.
+
 You need macOS 26 (Tahoe) and Google credentials. Use Application Default Credentials
 (`gcloud auth application-default login`) or a logged-in `gcloud`.
 
