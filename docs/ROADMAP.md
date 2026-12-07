@@ -296,15 +296,16 @@ We audit `bqui` at snapshot commit `9db028ad46f9e0525c5a2186f89595a233a9c99e` (`
   - A data source's record count under a stage that also reads other stages is an estimate, marked ≈, and has not been checked against a real plan's counts; a broadcast join could inflate it.
   - Exec Details shows the step rows of a plan with more than 32 KiB of step text as `$n` only, with a "$n only ·" mark, since naming variables there would run on the main thread.
 - **SQL boxes in Exec Graph** (`feat/ji-sqlmap`, 2026-12-07; design and corpus in [sqlmap.md](sqlmap.md)):
-  - On 36 captured plans the mapper draws 214 boxes, all true (precision 100%), and 199 of the 207 expected (recall 96%). The 8 misses:
+  - On 36 captured plans the mapper draws 214 boxes, all true (precision 100%), and 200 of the 207 expected (recall 97%). The 7 misses:
     - p07: neither join of a three-way self-join gets a box. Their keys trace, but both joins pair the same column names.
     - p09: a boolean column used alone as a filter (`WHERE h.isEntrance`) gets no box.
-    - p15: the filter of a `UNION ALL`'s second branch gets no box, because the plan folds that branch's READ into the first.
     - p21: a `QUALIFY` on a window gets no box.
     - p37: `SAFE_CAST` gets no box.
-    - p39: `COALESCE` over a folded read gets no box, and neither does the filter of that read.
+    - p39: `COALESCE` over a folded read gets no box.
     - p38: a filter between two copies of one table gets no box.
-  - No second reader has confirmed the expected boxes of p09, p15, p21, p37 and p39 yet.
+  - When a READ folds identical tables ("(1 similar table omitted)"), the plan prints only the first table's filter, so the other branch's filter (p15, p39) is not expected.
+  - No second reader has confirmed the expected boxes of p09, p21, p37 and p39 yet.
+  - BigQuery may plan an uncorrelated scalar subquery as a CROSS join; if so, that join step boxes the statement's only CROSS JOIN, or nothing when there is none. The suspicion comes from review round 2 and is not checked against a real plan.
   - The c01 and n1 cases hold the recorded fixture, which has no record counts, so the graph's ≈ estimates are not checked against real counts there.
   - The check that the graph is centred beside the statement pane (`4e331664`) first runs in the integration's full smoke.
   - The statement pane's width and fold state are shared by every window, not kept per window.
