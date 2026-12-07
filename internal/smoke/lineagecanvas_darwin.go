@@ -20,9 +20,11 @@ type lineageCanvasResult struct {
 	// Centring at lineageCanvasZoom, per direction: the graph's centre
 	// minus the view's centre across the layers, and whether the graph
 	// fits the view on that axis (otherwise there is nothing to centre).
-	TBOff, LROff float64
-	TBFits       bool
-	LRFits       bool
+	// TBZoom and LRZoom are the magnifications measured at.
+	TBOff, LROff   float64
+	TBZoom, LRZoom float64
+	TBFits         bool
+	LRFits         bool
 	// The background on the view's right, past the graph: the view a
 	// click there reaches, and the menu a right click opens.
 	BackgroundHit  bool // a point off every node was found
@@ -39,6 +41,9 @@ type lineageCanvasResult struct {
 const (
 	lineageCanvasZoom = 0.5
 	lineageCanvasDeep = 2.0
+	// lineageFitShare is the share of the view the graph may span across
+	// its layers when lineageFitZoom lowers the magnification.
+	lineageFitShare = 0.9
 )
 
 // lineageCanvas measures the canvas in both directions and restores the
@@ -63,13 +68,16 @@ func lineageCanvas(s *ui.Shell, r *lineageCanvasResult) {
 			break
 		}
 
+		var zoom float64
+
+		onMain(func() { zoom = lineageFitZoom(s.Lineage()) })
 		onMain(func() {
 			off, fits := lineageCentring(s.Lineage())
 			if d == dag.TopToBottom {
-				r.TBOff, r.TBFits = off, fits
+				r.TBOff, r.TBFits, r.TBZoom = off, fits, zoom
 				lineageBackground(s.Lineage(), r)
 			} else {
-				r.LROff, r.LRFits = off, fits
+				r.LROff, r.LRFits, r.LRZoom = off, fits, zoom
 			}
 		})
 	}
@@ -102,6 +110,30 @@ func lineageCanvasDir(s *ui.Shell, d dag.Dir) bool {
 
 		return lay != nil && lay.Dir == d
 	})
+}
+
+// lineageFitZoom sets the magnification to lineageCanvasZoom, or lower,
+// down to the view's minimum, when the graph across its layers would
+// span more than lineageFitShare of the view, and returns the
+// magnification set. The job tree beside the tabs can leave the tab too
+// narrow for the graph at lineageCanvasZoom.
+func lineageFitZoom(p *ui.LineagePane) float64 {
+	lay := p.Layout()
+	frame := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "frame")
+
+	across, room := lay.Width, frame.Size.Width
+	if lay.Dir == dag.LeftToRight {
+		across, room = lay.Height, frame.Size.Height
+	}
+
+	mag := lineageCanvasZoom
+	if across > 0 && across*mag > lineageFitShare*room {
+		mag = max(lineageFitShare*room/across, objc.Send[float64](p.Scroll, "minMagnification"))
+	}
+
+	objc.Msg(p.Scroll, "setMagnification:", mag)
+
+	return mag
 }
 
 // lineageCentring is the graph's centre minus the view's centre across
@@ -173,8 +205,8 @@ func lineageBelowFold(p *ui.LineagePane, r *lineageCanvasResult) {
 
 func lineageCanvasChecks(rep *Report, r lineageCanvasResult) {
 	rep.check("lineage-centred", r.Err == "" && r.TBFits && r.LRFits && math.Abs(r.TBOff) <= 1 && math.Abs(r.LROff) <= 1,
-		"at %.1f×, top to bottom %.1f pt off the centre (fits %v), left to right %.1f pt (fits %v) %s",
-		lineageCanvasZoom, r.TBOff, r.TBFits, r.LROff, r.LRFits, r.Err)
+		"top to bottom at %.2f×: %.1f pt off the centre (fits %v); left to right at %.2f×: %.1f pt (fits %v) %s",
+		r.TBZoom, r.TBOff, r.TBFits, r.LRZoom, r.LROff, r.LRFits, r.Err)
 	rep.check("lineage-background-menu", r.BackgroundHit && r.HitCanvas && slices.Contains(r.BackgroundMenu, "Expand All"),
 		"background point found %v; a click there reaches the canvas %v; its menu %q", r.BackgroundHit, r.HitCanvas, r.BackgroundMenu)
 	rep.check("lineage-below-fold", r.ResultHidden && r.ResultPainted,
