@@ -24,25 +24,44 @@ func Build(ldVersion string) []slog.Attr {
 	return describeBuild(ldVersion, bi)
 }
 
-func describeBuild(ldVersion string, bi *debug.BuildInfo) []slog.Attr {
-	version, goVersion := ldVersion, runtime.Version()
+// Version resolves the human-readable build version: ldVersion when the
+// linker set a non-dev value, otherwise the Go module version embedded by
+// `go install` (a tag or pseudo-version), falling back to "dev".
+func Version(ldVersion string) string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		bi = nil
+	}
 
-	var commit, built string
+	return resolveVersion(ldVersion, bi)
+}
 
+func resolveVersion(ldVersion string, bi *debug.BuildInfo) string {
+	version := ldVersion
 	if bi != nil {
 		if v := bi.Main.Version; (version == "" || version == devVersion) && v != "" && v != "(devel)" {
 			version = v
 		}
+	}
 
+	if version == "" {
+		return devVersion
+	}
+
+	return version
+}
+
+func describeBuild(ldVersion string, bi *debug.BuildInfo) []slog.Attr {
+	version, goVersion := resolveVersion(ldVersion, bi), runtime.Version()
+
+	var commit, built string
+
+	if bi != nil {
 		if bi.GoVersion != "" {
 			goVersion = bi.GoVersion
 		}
 
 		commit, built = vcsStamp(bi.Settings)
-	}
-
-	if version == "" {
-		version = devVersion
 	}
 
 	attrs := []slog.Attr{slog.String("version", version)}

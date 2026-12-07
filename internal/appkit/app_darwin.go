@@ -31,6 +31,13 @@ type AppDelegate struct {
 	WillTerminate func()
 	// DidBecomeActive runs each time the app comes to the front.
 	DidBecomeActive func()
+	// DockMenu, if set, returns the items shown when right-clicking the
+	// app's Dock icon.
+	DockMenu func() []MenuItem
+	// ShouldHandleReopen, if set, answers clicking the Dock icon while the
+	// app is running; when nil, returns true so AppKit brings existing
+	// windows forward.
+	ShouldHandleReopen func(hasVisibleWindows bool) bool
 }
 
 // NSApplicationTerminateReply values.
@@ -73,6 +80,26 @@ var (
 					d.WillTerminate()
 				}
 			}},
+			{Sel: "applicationDockMenu:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) objc.ID {
+				d, ok := appDelegates.Get(self)
+				if !ok || d.DockMenu == nil {
+					return objc.Nil
+				}
+
+				items := d.DockMenu()
+				if len(items) == 0 {
+					return objc.Nil
+				}
+
+				return objc.Msg(buildMenu(&Menu{Items: items}), "autorelease")
+			}},
+			{Sel: "applicationShouldHandleReopen:hasVisibleWindows:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID, hasVisible bool) bool {
+				if d, ok := appDelegates.Get(self); ok && d.ShouldHandleReopen != nil {
+					return d.ShouldHandleReopen(hasVisible)
+				}
+
+				return true
+			}},
 			{Sel: "applicationShouldTerminateAfterLastWindowClosed:", Fn: func(objc.ID, objc.SEL, objc.ID) bool {
 				return true
 			}},
@@ -114,6 +141,12 @@ func SetDelegate(app objc.ID, d *AppDelegate) {
 	obj := objc.Msg(objc.Msg(appDelegateClass(), "alloc"), "init")
 	appDelegates.Put(obj, d)
 	objc.Msg(app, "setDelegate:", obj)
+}
+
+// ActivateApp brings app to the foreground, including when a second CLI launch
+// opens a new window in the running instance.
+func ActivateApp(app objc.ID) {
+	objc.Msg(app, "activateIgnoringOtherApps:", true)
 }
 
 // Run activates the app and enters the AppKit run loop. It does not return.
