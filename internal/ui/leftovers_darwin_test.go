@@ -4,6 +4,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,15 @@ import (
 // turn visits them, and their Apps keep their timers. Left alone, the
 // ui tests ran up to 100 times slower near the end of the binary than
 // alone (a usage popover test: 1.2 s alone, 104 to 130 s in the binary).
+//
+// The bookkeeping relies on two rules:
+//   - Tests that call onMain never run in parallel: the cleanup closes
+//     every App opened since the test started, a parallel sibling's too.
+//     closeLeftoversAfter fails a test that runs beside another one.
+//   - A cleanup that touches a window is registered after the test's
+//     first onMain. Cleanups run last in, first out, and the leftover
+//     cleanup is registered at that first onMain, so a cleanup registered
+//     before it runs after the windows are freed.
 
 // Main thread.
 var (
@@ -29,12 +39,20 @@ func init() {
 	appOpened = func(a *App) { testApps = append(testApps, a) }
 }
 
-// closeLeftoversAfter makes t close, when it ends, the Apps opened and
-// the windows shown from now on. onMain calls it on the main thread
-// before t's first closure runs; later calls do nothing.
+// closeLeftoversAfter makes t close, when it ends, the Apps opened from
+// now on and, for a top-level test, hide the other windows shown since.
+// A subtest hides nothing: a window its parent's App opened meanwhile is
+// the parent's. onMain calls it on the main thread before t's first
+// closure runs; later calls do nothing.
 func closeLeftoversAfter(t *testing.T) {
 	if watched[t] {
 		return
+	}
+
+	for w := range watched {
+		if !strings.HasPrefix(t.Name(), w.Name()+"/") {
+			t.Errorf("%s runs beside %s: tests that call onMain must not run in parallel", t.Name(), w.Name())
+		}
 	}
 
 	watched[t] = true
@@ -60,13 +78,8 @@ func closeLeftoversAfter(t *testing.T) {
 				closed = true
 			}
 
-			// Windows of no App (a pane's test window) and closed windows
-			// AppKit still shows leave the screen too; their owners free
-			// them.
-			for _, w := range nsAppWindows() {
-				if !before[w] && objc.Send[bool](w, "isVisible") {
-					objc.Msg(w, "orderOut:", objc.Nil)
-				}
+			if !strings.Contains(t.Name(), "/") {
+				hideNewWindows(before)
 			}
 		})
 
@@ -74,6 +87,17 @@ func closeLeftoversAfter(t *testing.T) {
 			settleFrees(t)
 		}
 	})
+}
+
+// hideNewWindows orders out the windows shown that are not in before:
+// windows of no App (a pane's test window) and closed windows AppKit
+// still shows. Their owners free them.
+func hideNewWindows(before map[objc.ID]bool) {
+	for _, w := range nsAppWindows() {
+		if !before[w] && objc.Send[bool](w, "isVisible") {
+			objc.Msg(w, "orderOut:", objc.Nil)
+		}
+	}
 }
 
 // closeApp closes every window of a, for good, as closing them one by one
@@ -158,17 +182,20 @@ func nsAppWindows() []objc.ID {
 	return objc.ArrayItems(objc.Msg(objc.Msg(objc.Cls("NSApplication"), "sharedApplication"), "windows"))
 }
 
-// A test that leaves its window open, with a Settings window and a bare
-// pane window shown, finds them closed once it ends, and so does the
-// Shell of a window the test closed itself (the usual objc.Msg(s.Window,
-// "close"), which skips Shell.Close). The control: the window its parent
-// opened before it stays open and shown until the parent ends.
+// A subtest that leaves its window open, with a Settings window shown,
+// finds them closed once it ends, and so does the Shell of a window the
+// subtest closed itself (the usual objc.Msg(s.Window, "close"), which
+// skips Shell.Close). The controls: the window its parent opened before
+// it, and the Settings window of the parent's App it opened, stay open
+// and shown; a bare pane window it showed stays shown until a top-level
+// test ends, when hideNewWindows hides it.
 func TestLeftoverWindowsCloseAfterTest(t *testing.T) {
 	kept := newReleaseShell(t)
 
 	var (
 		left, shut *Shell
 		bare       objc.ID
+		before     map[objc.ID]bool
 	)
 
 	onMain(t, func() { objc.Msg(kept.Window, "orderFront:", objc.Nil) })
@@ -179,6 +206,12 @@ func TestLeftoverWindowsCloseAfterTest(t *testing.T) {
 		onMain(t, func() {
 			objc.Msg(left.Window, "orderFront:", objc.Nil)
 			left.ShowPreferences()
+			kept.ShowPreferences()
+
+			before = map[objc.ID]bool{}
+			for _, w := range nsAppWindows() {
+				before[w] = true
+			}
 
 			bare = appkit.NewWindow("leftover", appkit.MakeRect(0, 0, 200, 100))
 			objc.Msg(bare, "orderFront:", objc.Nil)
@@ -209,12 +242,26 @@ func TestLeftoverWindowsCloseAfterTest(t *testing.T) {
 			t.Error("the Settings window is still shown")
 		}
 
-		if objc.Send[bool](bare, "isVisible") {
-			t.Error("the bare pane window is still shown")
-		}
-
 		if kept.closed || !objc.Send[bool](kept.Window, "isVisible") {
 			t.Error("the parent's window closed with the subtest")
+		}
+
+		if w := kept.PreferencesWindow(); w == objc.Nil || !objc.Send[bool](w, "isVisible") {
+			t.Error("the parent App's Settings window closed with the subtest")
+		}
+
+		if !objc.Send[bool](bare, "isVisible") {
+			t.Error("the subtest hid the bare pane window")
+		}
+
+		hideNewWindows(before)
+
+		if objc.Send[bool](bare, "isVisible") {
+			t.Error("hideNewWindows left the bare pane window shown")
+		}
+
+		if !objc.Send[bool](kept.Window, "isVisible") {
+			t.Error("hideNewWindows hid a window shown before")
 		}
 
 		if slices.Contains(testApps, left.App) || slices.Contains(testApps, shut.App) || !slices.Contains(testApps, kept.App) {

@@ -59,6 +59,10 @@ func TestMain(m *testing.M) {
 // pool) keeps the view itself.
 func keepView(v objc.ID) { objc.Retain(v) }
 
+// onMain runs fn on the main thread and waits for it. The first call of a
+// test also arranges for the windows it leaves to close when it ends; see
+// leftovers_darwin_test.go for what that asks of tests (no parallel runs,
+// window cleanups registered after the first onMain).
 func onMain(t *testing.T, fn func()) {
 	t.Helper()
 
