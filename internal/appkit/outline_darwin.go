@@ -772,9 +772,19 @@ func (o *Outline) selectionChanged() {
 // RedrawVisible refreshes the rows on screen and those AppKit prepared
 // around them (their content changed, not their number); the others are
 // asked for as they scroll in. Its cost follows the view, not the rows.
-// A hidden outline reloads in full instead (no views are made until it
-// shows): reloading rows of a hidden view-based outline left a freed
-// cell view behind, which the next layout messaged (NSZombieEnabled).
+//
+// Each row reloads as an item (reloadItem:), never through
+// reloadDataForRowIndexes:columnIndexes:. With automatic row heights,
+// that call left the cell views it replaced referenced by the table's
+// layout; a replaced view that no reuse queue kept (a cell with
+// buttons is made fresh each time) was freed, and the next resize
+// messaged it: NSZombieEnabled names an NSTableCellView, and without
+// it the app crashed in -[NSTableRowData _updateConstraintsAtColumn:
+// row:rowView:]. The same call on a hidden outline was an earlier form
+// of this crash.
+//
+// A hidden or window-less outline reloads in full: it has no visible
+// rect to find its rows by, and it makes no views until it shows.
 func (o *Outline) RedrawVisible() {
 	if o == nil || o.View == objc.Nil {
 		return
@@ -791,16 +801,15 @@ func (o *Outline) RedrawVisible() {
 	r := unionRect(objc.Send[Rect](o.View, "visibleRect"), objc.Send[Rect](o.View, "preparedContentRect"))
 	rows := objc.Send[nsRange](o.View, "rowsInRect:", r)
 
-	cols := objc.Send[uint64](objc.Msg(o.View, "tableColumns"), "count")
-	if rows.Length == 0 || cols == 0 {
-		return
-	}
+	n := o.Rows()
+	first := min(int64(rows.Location), n)           //nolint:gosec // bounded by the row count
+	end := min(int64(rows.Location+rows.Length), n) //nolint:gosec // bounded by the row count
 
-	objc.WithPool(func() {
-		rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
-		colSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: cols})
-		objc.Msg(o.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
-	})
+	for row := first; row < end; row++ {
+		if item := objc.Msg(o.View, "itemAtRow:", row); item != objc.Nil {
+			objc.Msg(o.View, "reloadItem:", item)
+		}
+	}
 }
 
 // Expand expands item; recursive also expands its descendants. Item 0 is the
