@@ -108,6 +108,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("compose", slow, composeFlow, composeChecks),
 		flowStep("graph-minimap", quick, minimapFlow, minimapChecks),
 		flowStep("stage-vars", quick, stageVarsFlow, stageVarsChecks),
+		flowStep("graph-view", quick, graphViewFlow, graphViewChecks),
 		flowStep("graph-sql", quick, graphSQLFlow, graphSQLChecks),
 		flowStep("chart", slow, chartFlow, chartChecks),
 		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks),        // depends on chart state; also multi-step chart rendering

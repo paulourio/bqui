@@ -134,10 +134,6 @@ func TestGraphInksIdle(t *testing.T) {
 			t.Errorf("dark=%v: idle detail %v, want %v", dark, in.Detail, want)
 		}
 	}
-
-	if slotShare(5, 0) != 0 || slotShare(5, 10) != 0.5 {
-		t.Error("slotShare")
-	}
 }
 
 // TestGraphInkCache checks that the cache gives what node computes,

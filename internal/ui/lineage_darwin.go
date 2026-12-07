@@ -154,24 +154,15 @@ func (p *LineagePane) setLayout(lay *dag.Layout, nm lineageview.Names, v *lineag
 	p.minimap.update()
 }
 
-// fit sizes the canvas to fill the view, so the background under the
-// graph takes clicks and right clicks, and centres the graph across its
-// layers by moving the canvas's bounds origin (lineageview.Fit): layout
-// coordinates stay the canvas's own, for drawing, clicks and scrolling.
-// It runs on each layout and whenever the view resizes or zooms.
+// fit sizes the canvas to fill the view and centres the graph across its
+// layers (fitCanvas). It runs on each layout and whenever the view
+// resizes or zooms.
 func (p *LineagePane) fit() {
 	if p.lay == nil {
 		return
 	}
 
-	clip := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "bounds").Size
-	size, off := lineageview.Fit(p.lay.Width, p.lay.Height, clip.Width, clip.Height, p.lay.Dir)
-
-	if f := objc.Send[appkit.Rect](p.Canvas, "frame").Size; f.Width != size.W || f.Height != size.H {
-		appkit.SetFrameSize(p.Canvas, size.W, size.H)
-	}
-
-	appkit.SetBoundsOrigin(p.Canvas, appkit.Point{X: -off.X, Y: -off.Y})
+	fitCanvas(p.Scroll, p.Canvas, p.lay.Width, p.lay.Height, p.lay.Dir)
 }
 
 // capture records the element at the visible area's top-left, the
