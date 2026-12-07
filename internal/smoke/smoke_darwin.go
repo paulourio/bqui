@@ -68,7 +68,7 @@ type Report struct {
 	WindowFrame   appkit.Rect   `json:"windowFrame"`
 	DispatchDelay time.Duration `json:"dispatchDelayNs"`
 	Screenshots   []string      `json:"screenshots"`
-	Run           string        `json:"run"` // BQUI_SMOKE: "full", "quick" or "quick,<flow>,…"
+	Run           string        `json:"run"` // BQUI_SMOKE: "full", "quick", "quick,<flow>,…" or "only,<flow>,…"
 	Checks        []Check       `json:"checks"`
 	Failed        int           `json:"failed"`
 }
@@ -124,7 +124,7 @@ func Start(s *ui.Shell, dir, version string, done func(error)) {
 
 	spec := os.Getenv(smokeEnv)
 	steps := smokeSteps(&ctl)
-	runs, selErr := selectFlows(spec, slowFlows(steps))
+	runs, selErr := selectFlows(spec, flowInfos(steps))
 
 	checks := make([]func(*Report), len(steps))
 

@@ -7,17 +7,27 @@ import "github.com/paulourio/bqui/internal/ui"
 // step is one flow of the smoke run: it drives the UI and returns the
 // checks of what it saw, run later on the main thread.
 type step struct {
-	name string // as BQUI_SMOKE names it
-	slow bool   // left out of a quick run (make vm-smoke-quick)
-	run  func(s *ui.Shell, dir string) func(*Report)
+	name  string   // as BQUI_SMOKE names it
+	slow  bool     // left out of a quick run (make vm-smoke-quick)
+	needs []string // earlier flows whose state this one starts from
+	run   func(s *ui.Shell, dir string) func(*Report)
 }
 
 func flowStep[R any](name string, slow bool, flow func(*ui.Shell, string) R, checks func(*Report, R)) step {
-	return step{name, slow, func(s *ui.Shell, dir string) func(*Report) {
+	return step{name: name, slow: slow, run: func(s *ui.Shell, dir string) func(*Report) {
 		r := flow(s, dir)
 
 		return func(rep *Report) { checks(rep, r) }
 	}}
+}
+
+// after records the earlier flows st starts from: a run that names st
+// (make vm-smoke-only, or FLOWS on a quick run) runs them too. Each flow
+// must pass alone with its needs, and the list must stay minimal.
+func (st step) after(flows ...string) step {
+	st.needs = flows
+
+	return st
 }
 
 // shellOnly adapts a flow that does not write files.
@@ -51,14 +61,14 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("json-row", quick, shellOnly(jsonRowFlow), jsonRowChecks),
 		flowStep("plan", quick, shellOnly(planFlow), planChecks),
 		flowStep("export", quick, exportFlow, exportChecks),
-		flowStep("json-copy", quick, shellOnly(jsonCopyFlow), jsonCopyChecks), // on the 5,000-row result export leaves
-		flowStep("sample-note", slow, shellOnly(sampleFlow), sampleChecks),    // loads 200,000 rows; ends on the 5,000-row result again
+		flowStep("json-copy", quick, shellOnly(jsonCopyFlow), jsonCopyChecks).after("export"), // on the 5,000-row result export leaves
+		flowStep("sample-note", slow, shellOnly(sampleFlow), sampleChecks),                    // loads 200,000 rows; ends on the 5,000-row result again
 		flowStep("workspace", quick, shellOnly(workspaceFlow), workspaceChecks),
 		flowStep("theme", quick, themeFlow, themeChecks),
 		flowStep("prefs", quick, prefsFlow, prefsChecks),
 		flowStep("inspect", quick, inspectFlow, inspectChecks),
-		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks),      // after a table shows in the inspector
-		flowStep("view-commands", quick, shellOnly(viewCommandsFlow), viewCommandsChecks), // after toolbar-toggles: a table in the inspector
+		flowStep("toolbar-toggles", quick, toolbarTogglesFlow, toolbarTogglesChecks).after("inspect"),              // after a table shows in the inspector
+		flowStep("view-commands", quick, shellOnly(viewCommandsFlow), viewCommandsChecks).after("toolbar-toggles"), // after toolbar-toggles: a table in the inspector
 		flowStep("definition", quick, shellOnly(definitionFlow), definitionChecks),
 		flowStep("job-copy", quick, jobCopyFlow, jobCopyChecks),
 		flowStep("sql-details", quick, shellOnly(sqlDetailsFlow), sqlDetailsChecks),
@@ -67,7 +77,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("layout", quick, layoutFlow, layoutChecks),
 		flowStep("menu", quick, menuFlow, menuChecks),
 		flowStep("paging", quick, shellOnly(pagingFlow), pagingChecks),
-		flowStep("autofit", quick, shellOnly(autofitFlow), autofitChecks), // while Results shows the paged grid
+		flowStep("autofit", quick, shellOnly(autofitFlow), autofitChecks).after("paging"), // while Results shows the paged grid
 		flowStep("attr", quick, attrFlow, attrChecks),
 		flowStep("no-schema", quick, noSchemaFlow, noSchemaChecks),
 		flowStep("copy", quick, shellOnly(copyFlow), copyChecks),
@@ -108,8 +118,8 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("compose", slow, composeFlow, composeChecks),
 		flowStep("graph-minimap", quick, minimapFlow, minimapChecks),
 		flowStep("chart", slow, chartFlow, chartChecks),
-		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks),        // depends on chart state; also multi-step chart rendering
-		flowStep("statement-summary", slow, statementFlow, statementChecks), // ~8 s: eleven fake runs
+		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks).after("chart"), // depends on chart state; also multi-step chart rendering
+		flowStep("statement-summary", slow, statementFlow, statementChecks),         // ~8 s: eleven fake runs
 		flowStep("results-window", slow, resultsWindowFlow, resultsWindowChecks),
 		flowStep("results-window-sort", slow, shellOnly(resultsWindowSortFlow), resultsWindowSortChecks),
 		flowStep("results-window-cycles", slow, shellOnly(resultsWindowCyclesFlow), resultsWindowCyclesChecks),
@@ -123,11 +133,11 @@ func smokeSteps(ctl *controlsResult) []step {
 	}
 }
 
-// slowFlows maps each step's name to whether it is slow.
-func slowFlows(steps []step) map[string]bool {
-	out := make(map[string]bool, len(steps))
-	for _, st := range steps {
-		out[st.name] = st.slow
+// flowInfos lists what the selection reads of steps, in run order.
+func flowInfos(steps []step) []flowInfo {
+	out := make([]flowInfo, len(steps))
+	for i, st := range steps {
+		out[i] = flowInfo{name: st.name, slow: st.slow, needs: st.needs}
 	}
 
 	return out

@@ -43,7 +43,7 @@ export CGO_ENABLED := 0
 PUREGO_DIR := $(DIST)/puregomod
 PUREGO     := -modfile=$(PUREGO_DIR)/go.mod
 
-.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-one vm-test-all vm-test-locked test-build puregomod clean
+.PHONY: all test vet lint update-assets app-icon build-linux vm-deploy vm-run vm-smoke vm-smoke-quick vm-smoke-only vm-smoke-locked vm-restore vm-restore-locked vm-screen vm-screen-locked vm-profile vm-profile-locked vm-test vm-test-one vm-test-all vm-test-locked test-build puregomod clean
 
 all: test build-darwin-arm64 build-darwin-amd64
 
@@ -151,6 +151,16 @@ vm-smoke: bundle-$(VM_ARCH)
 comma := ,
 vm-smoke-quick:
 	$(MAKE) --no-print-directory vm-smoke VM_SMOKE_ENV='$(VM_SMOKE_ENV) BQUI_SMOKE=quick$(if $(FLOWS),$(comma)$(FLOWS))'
+
+# vm-smoke-only runs just the flows FLOWS names (required), plus the
+# earlier flows they need (the after(...) lists in
+# internal/smoke/steps_darwin.go), in registry order: the smallest run
+# for a feature in progress. The report's run field says only,<FLOWS>
+# and lists every other flow as skipped. It never stands in for
+# vm-smoke-quick or vm-smoke.
+vm-smoke-only:
+	$(if $(strip $(FLOWS)),,$(error vm-smoke-only needs FLOWS=<flow>[,<flow>…]; the flows are in internal/smoke/steps_darwin.go))
+	$(MAKE) --no-print-directory vm-smoke VM_SMOKE_ENV='$(VM_SMOKE_ENV) BQUI_SMOKE=only$(comma)$(FLOWS)'
 
 # AppKit reports table reentrancy through os_log; the log file only holds
 # what reaches stderr. VM_TABLE_LOG (run in the VM after the app exits,
