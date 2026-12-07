@@ -20,6 +20,8 @@ type pickerWindow struct {
 	s                                  *Shell
 	window, field, regex, action, note objc.ID
 	modes                              *appkit.Segmented
+	scopeButtons                       [len(pickerScopes)]objc.ID
+	sourceChecks                       map[picker.Source]objc.ID
 	table                              *appkit.Table
 	preview                            *appkit.TextView
 	navigateOff                        func()
@@ -44,9 +46,24 @@ type pickerPreview struct {
 	open                  bool
 }
 
+type pickerScope struct {
+	title            string
+	mode             picker.Mode
+	sources          picker.Source
+	tableObjectsOnly bool
+}
+
+var pickerScopes = [...]pickerScope{
+	{"All", picker.All, picker.AllSources, false},
+	{"Tables, datasets, models", picker.Names, picker.Catalog, true},
+	{"Queries", picker.Names, picker.Queries, false},
+	{"Jobs", picker.Names, picker.Jobs, false},
+}
+
 func (s *Shell) openPicker() {
 	if w := s.searchWin; w != nil {
 		w.focus()
+		w.selectScope(0)
 		return
 	}
 	w := &pickerWindow{s: s, index: -1, request: picker.Request{Mode: picker.All, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
@@ -62,23 +79,37 @@ func (s *Shell) openPicker() {
 	})
 	appkit.SetIdentifier(w.field, "picker-prompt")
 	w.navigateOff = appkit.SearchNavigation(w.field, w.navigate)
-	w.modes = appkit.NewSegmented([]string{"All", "Find by Name", "Grep SQL", "Grep Metadata"}, func(i int) { w.mode(picker.Mode(i)) })
+	for i, scope := range pickerScopes {
+		key := strconv.Itoa(i + 1)
+		button := appkit.Radio(scope.title+" ⌘"+key, i == 0, func() { w.selectScope(i) })
+		objc.Msg(button, "setKeyEquivalent:", objc.String(key))
+		objc.Msg(button, "setKeyEquivalentModifierMask:", appkit.ModCommand)
+		appkit.SetIdentifier(button, "picker-scope-"+key)
+		w.scopeButtons[i] = button
+	}
+	w.modes = appkit.NewSegmented([]string{"All", "Find by Name", "Grep SQL", "Grep Metadata"}, func(i int) {
+		w.request.Mode = picker.Mode(i)
+		w.customFilters()
+	})
 	w.modes.Select(int(picker.All))
 	w.regex = appkit.Checkbox("Regex", false, func(on bool) { w.request.Regex = on; w.search() })
 	w.showRegex()
+	w.sourceChecks = make(map[picker.Source]objc.ID)
 	var sources []objc.ID
 	for _, item := range []struct {
 		name  string
 		value picker.Source
 	}{{"Catalog", picker.Catalog}, {"Queries", picker.Queries}, {"Jobs", picker.Jobs}, {"Snapshots", picker.Snapshots}} {
-		sources = append(sources, appkit.Checkbox(item.name, true, func(on bool) {
+		check := appkit.Checkbox(item.name, true, func(on bool) {
 			if on {
 				w.request.Sources |= item.value
 			} else {
 				w.request.Sources &^= item.value
 			}
-			w.search()
-		}))
+			w.customFilters()
+		})
+		w.sourceChecks[item.value] = check
+		sources = append(sources, check)
 	}
 	w.table = appkit.NewTable(w, appkit.TableOptions{OnSelect: func(rows []int) {
 		if len(rows) > 0 {
@@ -110,7 +141,7 @@ func (w *pickerWindow) layout(sources []objc.ID) {
 	a := appkit.Anchor
 	appkit.Activate(appkit.Equal(a(w.table.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.preview.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.table.Scroll, "widthAnchor"), a(w.preview.Scroll, "widthAnchor"), -32))
 	foot := appkit.HStack(10, w.note, appkit.SecondaryLabel("↑ ↓  Move    Esc  Close"), w.action)
-	stack := appkit.VStack(8, 0, w.field, appkit.HStack(10, w.modes.View, w.regex), appkit.HStack(14, sources...), panes, foot)
+	stack := appkit.VStack(8, 0, appkit.HStack(12, w.scopeButtons[:]...), w.field, appkit.HStack(10, w.modes.View, w.regex), appkit.HStack(14, sources...), panes, foot)
 	objc.Msg(content, "addSubview:", stack)
 	for _, edge := range []string{"leadingAnchor", "topAnchor", "trailingAnchor", "bottomAnchor"} {
 		pad := 12.0
@@ -125,7 +156,36 @@ func (w *pickerWindow) focus() {
 	objc.Msg(w.window, "makeKeyAndOrderFront:", objc.Nil)
 	objc.Msg(w.window, "makeFirstResponder:", w.field)
 }
-func (w *pickerWindow) mode(m picker.Mode) { w.request.Mode = m; w.showRegex(); w.search() }
+
+func (w *pickerWindow) selectScope(i int) {
+	scope := pickerScopes[i]
+	w.request.Mode = scope.mode
+	w.request.Sources = scope.sources
+	w.request.TableObjectsOnly = scope.tableObjectsOnly
+	w.modes.Select(int(scope.mode))
+	for source, check := range w.sourceChecks {
+		appkit.SetChecked(check, scope.sources&source != 0)
+	}
+	w.updateFilters()
+	if objc.Msg(w.field, "currentEditor") == objc.Nil {
+		objc.Msg(w.window, "makeFirstResponder:", w.field)
+	}
+}
+
+func (w *pickerWindow) customFilters() {
+	w.request.TableObjectsOnly = false
+	w.updateFilters()
+}
+
+func (w *pickerWindow) updateFilters() {
+	for i, scope := range pickerScopes {
+		appkit.SetChecked(w.scopeButtons[i], w.request.Mode == scope.mode &&
+			w.request.Sources == scope.sources && w.request.TableObjectsOnly == scope.tableObjectsOnly)
+	}
+	w.showRegex()
+	w.search()
+}
+
 func (w *pickerWindow) showRegex() {
 	objc.Msg(w.regex, "setHidden:", w.request.Mode != picker.SQL && w.request.Mode != picker.Metadata)
 }

@@ -18,7 +18,7 @@ const (
 
 // OpenJob shows a job in the window as if the user had just run it (M20,
 // docs/job-copy.md): its SQL as a draft of the query "Copy of <job>" in
-// the workbook ⌘T would use, its results, and its details in the inspector
+// the workbook ⌘N would use, its results, and its details in the inspector
 // and Job info. Nothing is written until the draft's first edit, Save or
 // Run (keepDraft); leaving it untouched drops it.
 func (s *Shell) OpenJob(ref bq.JobRef, sql string) {

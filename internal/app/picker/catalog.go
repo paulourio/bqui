@@ -149,7 +149,11 @@ func (s *Session) searchCatalogNames(ctx context.Context, m *matcher, out *sendH
 			nm = &sub
 		}
 	}
-	res := s.catalog.Names(ctx, catalog.SearchRequest{Query: m.Prompt, Limit: resultLimit, LocalOnly: true})
+	req := catalog.SearchRequest{Query: m.Prompt, Limit: resultLimit, LocalOnly: true}
+	if m.TableObjectsOnly {
+		req.Kinds = []catalog.SearchObjectKind{catalog.SearchKindTable, catalog.SearchKindShardGroup, catalog.SearchKindDataset, catalog.SearchKindModel}
+	}
+	res := s.catalog.Names(ctx, req)
 	for i, obj := range res.Hits {
 		h := catalogHit(obj)
 		h.Score = max(catalogNameScore(nm, obj), 3000-i)

@@ -42,10 +42,11 @@ const (
 
 // Request describes a single immutable search.
 type Request struct {
-	Prompt  string
-	Mode    Mode
-	Sources Source
-	Regex   bool
+	Prompt           string
+	Mode             Mode
+	Sources          Source
+	Regex            bool
+	TableObjectsOnly bool // restrict catalog name matches to tables, datasets and models
 }
 
 // Key identifies the target independently of its display order.

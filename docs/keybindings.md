@@ -22,9 +22,9 @@ The format is VS Code's: a JSON array of objects with `key`, `command` and an op
   {"key": "cmd+r", "command": "bqui.run"},
   // Give ⌘. back to Monaco's Quick Fix in the editor.
   {"key": "cmd+.", "command": "-bqui.stop"},
-  // ⌘T opens a query only outside text fields.
-  {"key": "cmd+t", "command": "-bqui.newQuery"},
-  {"key": "cmd+t", "command": "bqui.newQuery", "when": "!textInputFocus"},
+  // ⌘N opens a query only outside text fields.
+  {"key": "cmd+n", "command": "-bqui.newQuery"},
+  {"key": "cmd+n", "command": "bqui.newQuery", "when": "!textInputFocus"},
   // An editor command, active while the editor has focus.
   {"key": "cmd+u", "command": "editor.action.transformToUppercase"},
 ]
@@ -42,12 +42,12 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.openUserConfig` | bqui > Open bqlang Settings File | none |
 | `bqui.openKeybindings` | bqui > Open Keyboard Shortcuts File | none |
 | `bqui.resetLayout` | bqui > Reset Interface to Defaults… | none |
-| `bqui.newWindow` | File > New Window | ⌘N |
-| `bqui.newQuery` | File > New Query | ⌘T |
+| `bqui.newWindow` | File > New Window | ⇧⌘N |
+| `bqui.newQuery` | File > New Query | ⌘N |
 | `bqui.open` | File > Open… | ⌘O |
 | `bqui.save` | File > Save | ⌘S |
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
-| `bqui.newWorkbook` | File > New Workbook | ⇧⌘N |
+| `bqui.newWorkbook` | File > New Workbook | none |
 | `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
 | `bqui.openQuery2` | Query > Open Query > Open Query 2 | ⌘2 |
 | `bqui.openQuery3` | Query > Open Query > Open Query 3 | ⌘3 |
@@ -77,7 +77,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
-| `bqui.searchEverywhere` | View > Search Everywhere… | F3 |
+| `bqui.searchEverywhere` | View > Search Everywhere… | ⌘T |
 | `bqui.reindexCatalog` | View > Re-index the Catalog | none |
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
@@ -92,11 +92,13 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.helpKeyboardShortcuts` | Help > Keyboard Shortcuts | none |
 | `bqui.helpSettings` | Help > Settings Reference | none |
 
-⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
+In Search Everywhere, ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID. Switching scopes keeps the search text.
+
+In the main window, ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
 
 The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘8 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the four tabs after it take ⌃⌘4 to ⌃⌘7 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
-⌘N opens a new window holding a new query in the workbook of the current window's query; ⌘T creates a new query in the current window.
+⌘N creates a query in the current window. ⇧⌘N opens a new window with a new query in the current query’s workbook.
 
 Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
 
@@ -154,4 +156,4 @@ An entry that removes a default gives its key back to Monaco, for example `{"key
 - An invalid entry is skipped with a warning naming its position, key and command. bqui logs at most 20 warnings, then the count of the rest, and shows the first one in the status bar. A missing file produces no warning.
 - Chords (`cmd+k cmd+c`) and `args` are not supported; such entries are skipped with a warning.
 
-Only the main window routes keys through the keymap. In other windows (Settings, alerts, panels) a command answers only to the shortcut its menu item shows, so second defaults such as ⌘N and bindings with `when` do not apply there.
+Only the main window routes keys through the keymap. In other windows (Settings, alerts, panels) a command answers only to the shortcut its menu item shows, so secondary shortcuts such as ⌘= and bindings with `when` do not apply there.

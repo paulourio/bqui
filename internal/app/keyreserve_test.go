@@ -76,6 +76,7 @@ var reservedKeys = map[string]string{
 	"cmd+shift+enter":   "Insert Line Above",
 	"f1":                "Command Palette",
 	"f2":                "Rename Symbol",
+	"f3":                "Find Next",
 	"f8":                "Go to Next Problem",
 	"shift+f8":          "Go to Previous Problem",
 	"alt+f12":           "Peek Definition",

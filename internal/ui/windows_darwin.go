@@ -30,7 +30,7 @@ func newWindowID() string {
 }
 
 // NewWindow opens a window holding a new query in the workbook of the main
-// window's query (File ▸ New Window, ⌘N). At MaxWindows it opens nothing
+// window's query (File ▸ New Window, ⇧⌘N). At MaxWindows it opens nothing
 // and says why.
 func (a *App) NewWindow() *Shell {
 	from := a.Main()
