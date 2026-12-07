@@ -78,6 +78,19 @@ func callUse(s app.StepSeg, call string) bool {
 	return false
 }
 
+// callMarkAlpha is the accent's opacity in the mark behind a picked
+// call's uses.
+const callMarkAlpha = 0.35
+
+// markInk is the opaque mark behind a picked call's use (the accent at
+// callMarkAlpha over base) and its text: text moved only as far as it
+// takes to reach WCAG AA on the mark.
+func markInk(base, accent, text colorscale.RGB) (fg, bg colorscale.RGB) {
+	bg = colorscale.Over(accent, callMarkAlpha, base)
+
+	return colorscale.Readable(text, 1, bg, colorscale.MaxTextContrast), bg
+}
+
 // colorIndex is variable v's colour index: its first appearance in the
 // plan, or its number when the order's scan did not reach it.
 func colorIndex(order map[int]int, v int) int {

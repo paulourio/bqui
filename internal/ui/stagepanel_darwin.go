@@ -8,6 +8,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 )
@@ -59,10 +60,11 @@ var chips chipInks
 // a var: link.
 func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) []appkit.Span {
 	out := make([]appkit.Span, len(spans))
+	base := fallbackGraphPalette(dark).Base
 
-	var mark objc.ID // a picked call's uses
+	var accent colorscale.RGB // a picked call's mark, resolved once
 	if slices.ContainsFunc(spans, func(s stepSpan) bool { return s.Call }) {
-		mark = appkit.WithAlpha(appkit.SystemColor("controlAccentColor"), callMarkAlpha)
+		accent = resolveRGB(appkit.SystemColor("controlAccentColor"), colorscale.RGB{B: 1})
 	}
 
 	for i, s := range spans {
@@ -74,15 +76,29 @@ func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) [
 		}
 
 		if s.Call {
-			out[i].Background = mark
+			// The mark is opaque and the text moves to AA on it.
+			label := appkit.SystemColor("labelColor")
+			if out[i].Color != objc.Nil {
+				label = out[i].Color
+			}
+
+			fg, bg := markInk(base, accent, resolveRGB(label, fallbackGraphPalette(dark).Label))
+			out[i].Color, out[i].Background = ink(fg), ink(bg)
 		}
 	}
 
 	return out
 }
 
-// callMarkAlpha is the accent's opacity behind a picked call's uses.
-const callMarkAlpha = 0.35
+// resolveRGB is c as sRGB composited over nothing (its alpha dropped),
+// or fallback when it does not resolve.
+func resolveRGB(c objc.ID, fallback colorscale.RGB) colorscale.RGB {
+	if r, g, b, _, ok := appkit.ResolveRGBA(c); ok {
+		return colorscale.RGB{R: r, G: g, B: b}
+	}
+
+	return fallback
+}
 
 // markCall marks the uses of call ("": none) in the stage panel's steps
 // (the Exec Graph's picked call).
