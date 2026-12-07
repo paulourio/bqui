@@ -55,7 +55,9 @@ func (r *slowJobs) GetJob(ctx context.Context, ref bq.JobRef) (*bigquery.Job, er
 func TestPrefetchSurvivesRelisting(t *testing.T) {
 	for _, delay := range []time.Duration{0, 600 * time.Millisecond} {
 		t.Run(delay.String(), func(t *testing.T) {
-			fake := &app.FakeBackend{}
+			// Without plans in the listing, as R1 found it: the stage counts
+			// come from jobs.get (a listing with plans reads none).
+			fake := &app.FakeBackend{ListWithoutPlans: true}
 			jobs := &slowJobs{FakeBackend: fake, listDelay: delay, gate: make(chan struct{})}
 
 			var s *Shell
