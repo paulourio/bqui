@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT COUNT(*) AS sessions FROM `bigquery-public-data.google_analytics_sample.ga_sessions_*` WHERE _TABLE_SUFFIX = '20170801'",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

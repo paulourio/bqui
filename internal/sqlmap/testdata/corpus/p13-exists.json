@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT DISTINCT a.corpus FROM `bigquery-public-data.samples.shakespeare` a WHERE EXISTS (SELECT 1 FROM `bigquery-public-data.samples.shakespeare` b WHERE b.corpus = a.corpus AND b.word = 'love')",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT corpus, COUNTIF(word_count > 10) AS c, COUNT(DISTINCT word) AS d, MIN(word) AS f FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

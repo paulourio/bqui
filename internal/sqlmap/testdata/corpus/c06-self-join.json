@@ -1,0 +1,97 @@
+{
+ "source": "synthetic",
+ "sql": "SELECT a.word, b.corpus_date FROM `bigquery-public-data.samples.shakespeare` a JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $2",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "name": "S01: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:corpus_date, $11:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10, $11",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "2",
+    "name": "S02: Join+",
+    "inputStages": [
+     "0",
+     "1"
+    ],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1, $2",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10, $11",
+       "FROM __stage01_output"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$20 := $1, $21 := $10",
+       "INNER HASH JOIN EACH  WITH ALL  ON $2 = $11"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20, $21",
+       "TO __stage02_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"a.word\" @7",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @34",
+  "S00 Column \"a.corpus\" @132",
+  "S01 Column \"b.corpus_date\" @15",
+  "S01 Table \"`bigquery-public-data.samples.shakespeare`\" @84",
+  "S01 Column \"b.corpus\" @143",
+  "S02 Join \"JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus\" @79"
+ ]
+}

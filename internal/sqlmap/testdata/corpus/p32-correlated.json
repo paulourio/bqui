@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT a.corpus, (SELECT MAX(b.word_count) FROM `bigquery-public-data.samples.shakespeare` b WHERE b.corpus = a.corpus) AS m FROM `bigquery-public-data.samples.shakespeare` a WHERE a.word = 'king'",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

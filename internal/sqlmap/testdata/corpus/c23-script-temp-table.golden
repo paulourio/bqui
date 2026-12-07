@@ -1,0 +1,4 @@
+S00 Column "corpus_nm" @7
+S00 Column "total_word_qty" @18
+S00 Table "corpus_totals" @38
+S00 Filter "total_word_qty > 1000" @58

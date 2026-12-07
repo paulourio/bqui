@@ -193,6 +193,7 @@ type Join struct {
 	Span  Span // from the join keyword to the end of ON or USING
 	Type  JoinFamily
 	Pairs [][2]string // ON equality pairs and USING names, lower case
+	Using []string    // USING names, lower case: either side's column
 	Other bool        // ON holds conditions other than column equalities
 }
 

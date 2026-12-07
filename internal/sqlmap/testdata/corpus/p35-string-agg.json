@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT corpus, STRING_AGG(word, ',' ORDER BY word_count DESC LIMIT 3) AS w FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

@@ -1,0 +1,8 @@
+{
+ "source": "synthetic",
+ "sql": "SELECT 1",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

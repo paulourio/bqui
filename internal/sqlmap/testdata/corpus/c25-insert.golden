@@ -1,0 +1,4 @@
+S00 Target "ds.word_counts" @12
+S00 Column "word" @44
+S00 Column "word_count" @50
+S00 Table "`bigquery-public-data.samples.shakespeare`" @66

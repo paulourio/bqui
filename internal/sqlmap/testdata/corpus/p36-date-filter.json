@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT name FROM `bigquery-public-data.austin_bikeshare.bikeshare_stations` WHERE modified_date > TIMESTAMP '2020-01-01'",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

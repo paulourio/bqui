@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus = 'hamlet' UNION ALL SELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus = 'macbeth'",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

@@ -1,0 +1,3 @@
+S00 Column "Word" @7
+S00 Column "CORPUS" @13
+S00 Table "`bigquery-public-data.samples.shakespeare`" @25

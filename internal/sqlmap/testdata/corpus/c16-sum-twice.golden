@@ -1,0 +1,4 @@
+S00 Column "corpus" @18
+S00 Column "word_count" @30
+S00 Table "`bigquery-public-data.samples.shakespeare`" @52
+S00 GroupBy "GROUP BY corpus" @95

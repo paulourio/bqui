@@ -1,0 +1,41 @@
+{
+ "source": "synthetic",
+ "sql": "SELECT corpus_nm, total_word_qty FROM corpus_totals WHERE total_word_qty > 1000",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:corpus_nm, $2:total_word_qty",
+       "FROM project-x._script0a1b2c3d.corpus_totals"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "greater($2, 1000)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $2",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus_nm\" @7",
+  "S00 Column \"total_word_qty\" @18",
+  "S00 Table \"corpus_totals\" @38",
+  "S00 Filter \"total_word_qty > 1000\" @58"
+ ]
+}

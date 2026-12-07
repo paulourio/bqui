@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT corpus, AVG(word_count) AS a FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

@@ -1,0 +1,50 @@
+{
+ "source": "synthetic",
+ "sql": "SELECT corpus, SUM(CASE WHEN word_count > 5 THEN LENGTH(word) END) AS n, SUM(word_count) AS w FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Aggregate+",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $10 := $3",
+       "$11 := SUM($20)",
+       "$12 := SUM($2)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$20 := if(greater($2, 5), LENGTH($1), NULL)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10, $11, $12",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Aggregate \"SUM(CASE WHEN word_count > 5 THEN LENGTH(word) END)\" @15",
+  "S00 Aggregate \"SUM(word_count)\" @73",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @99",
+  "S00 GroupBy \"GROUP BY corpus\" @142"
+ ]
+}

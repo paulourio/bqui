@@ -1,0 +1,40 @@
+{
+ "source": "synthetic",
+ "sql": "-- café ☃ 😀\nSELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus = 'ñ😀'",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "equal($3, 'ñ😀')"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"word\" @25",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @35",
+  "S00 Filter \"corpus = 'ñ😀'\" @84"
+ ]
+}

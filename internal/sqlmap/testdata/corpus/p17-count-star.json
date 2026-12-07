@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT COUNT(*) FROM `bigquery-public-data.samples.shakespeare`",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

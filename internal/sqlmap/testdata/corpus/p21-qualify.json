@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT corpus, word FROM `bigquery-public-data.samples.shakespeare` QUALIFY ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC) = 1",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

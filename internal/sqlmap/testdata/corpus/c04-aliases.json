@@ -1,0 +1,40 @@
+{
+ "source": "synthetic",
+ "sql": "SELECT s.word FROM `bigquery-public-data.samples.shakespeare` AS s WHERE s.word_count > 10",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "greater($2, 10)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"s.word\" @7",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @19",
+  "S00 Filter \"s.word_count > 10\" @73"
+ ]
+}

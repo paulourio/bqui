@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT t.totals.visits, t.device.browser FROM `bigquery-public-data.google_analytics_sample.ga_sessions_20170801` AS t WHERE t.totals.visits > 0",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

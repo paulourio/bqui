@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "FROM `bigquery-public-data.samples.shakespeare` |> WHERE word_count > 10 |> AGGREGATE SUM(word_count) AS n GROUP BY corpus |> ORDER BY n DESC |> LIMIT 3",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

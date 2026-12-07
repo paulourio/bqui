@@ -1,0 +1,93 @@
+{
+ "source": "synthetic",
+ "note": "S00 copied from the BigQuery console screenshot; S01 written by hand",
+ "sql": "CREATE TEMPORARY TABLE corpus_totals\nAS\nSELECT corpus AS corpus_nm,\n       corpus_date AS corpus_year_num,\n       SUM(word_count) AS total_word_qty,\n       COUNT(DISTINCT word) AS unique_word_qty\n  FROM `bigquery-public-data.samples.shakespeare`\n GROUP BY ALL",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Input",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus, $4:corpus_date",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $120 := $3, $121 := $4, $122 := $110, $123 := $90",
+       "$80 := SUM($91)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$90 := if(equal($110, 1), $1, NULL)",
+       "$91 := if(equal($110, 0), $2, NULL)"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$100 := ARRAY<...>"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$120, $121, $80, $123, $122",
+       "TO __stage00_output",
+       "BY HASH($120, $121, $122, $123)"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "name": "S01: Aggregate+",
+    "inputStages": [
+     "0"
+    ],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$120, $121, $80, $123, $122",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $140 := $120, $141 := $121, $142 := $122",
+       "$130 := COUNT($123)",
+       "$131 := SUM($80)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$140, $141, $130, $131",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @47",
+  "S00 Column \"corpus_date\" @75",
+  "S00 Aggregate \"SUM(word_count)\" @114",
+  "S00 Aggregate \"COUNT(DISTINCT word)\" @156",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @203",
+  "S00 GroupBy \"GROUP BY ALL\" @247",
+  "S01 Aggregate \"COUNT(DISTINCT word)\" @156",
+  "S01 Aggregate \"SUM(word_count)\" @114",
+  "S01 GroupBy \"GROUP BY ALL\" @247"
+ ]
+}

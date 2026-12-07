@@ -170,6 +170,7 @@ func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 				name, _ := id.GetAsString()
 				name = strings.ToLower(name)
 				j.Pairs = append(j.Pairs, [2]string{name, name})
+				j.Using = append(j.Using, name)
 			}
 		}
 	}

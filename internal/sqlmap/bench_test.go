@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/plan"
 )
 
 // fixtureSQL is the statement of internal/plan/testdata/job.json.
@@ -53,6 +55,33 @@ func analytic(size int) string {
 	b.WriteString("\nORDER BY 1 DESC\nLIMIT 100")
 
 	return b.String()
+}
+
+func BenchmarkMapPlan(b *testing.B) {
+	d, err := Index(fixtureSQL)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	stages := make([][]string, MaxMapStages)
+	for i := range stages {
+		stages[i] = []string{"READ: $1:word, $2:corpus | FROM bigquery-public-data.samples.shakespeare", "AGGREGATE: GROUP BY $3 := $1 | $4 := COUNT($2)"}
+	}
+
+	fixture := loadCase(b, "testdata/corpus/c01-fixture.json").plan()
+
+	for _, c := range []struct {
+		name string
+		p    *plan.Plan
+	}{{"fixture", fixture}, {"2000stages", mkPlan(stages...)}} {
+		b.Run(c.name, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := d.MapPlan(b.Context(), c.p); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 func BenchmarkIndex(b *testing.B) {

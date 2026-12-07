@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus IN (SELECT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date > 1600) AND word_count > 50",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

@@ -1,0 +1,49 @@
+{
+ "source": "synthetic",
+ "note": "COUNT_STAR() is a guess at the plan's COUNT(*); it draws no box until captured",
+ "sql": "SELECT corpus, COUNT(*) AS n FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus HAVING COUNT(*) > 100",
+ "plan": {
+  "queryPlan": [
+   {
+    "id": "0",
+    "name": "S00: Aggregate+",
+    "inputStages": [],
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $10 := $3",
+       "$11 := COUNT_STAR()"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "greater($11, 100)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10, $11",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"corpus\" @7",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @34",
+  "S00 GroupBy \"GROUP BY corpus\" @77",
+  "S00 Filter \"COUNT(*) > 100\" @100"
+ ]
+}

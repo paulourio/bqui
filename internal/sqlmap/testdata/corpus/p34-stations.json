@@ -1,0 +1,8 @@
+{
+ "source": "pending",
+ "sql": "SELECT status, COUNT(*) AS n, MAX(LENGTH(name)) AS l FROM `bigquery-public-data.austin_bikeshare.bikeshare_stations` WHERE council_district IS NOT NULL GROUP BY status",
+ "plan": {
+  "queryPlan": []
+ },
+ "want": []
+}

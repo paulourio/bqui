@@ -1,0 +1,9 @@
+S00 Column "corpus" @47
+S00 Column "corpus_date" @75
+S00 Aggregate "SUM(word_count)" @114
+S00 Aggregate "COUNT(DISTINCT word)" @156
+S00 Table "`bigquery-public-data.samples.shakespeare`" @203
+S00 GroupBy "GROUP BY ALL" @247
+S01 Aggregate "SUM(word_count)" @114
+S01 Aggregate "COUNT(DISTINCT word)" @156
+S01 GroupBy "GROUP BY ALL" @247
