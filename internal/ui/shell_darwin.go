@@ -1020,41 +1020,13 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	}
 }
 
-// stageSyncBytes is the most plan step text ShowStage renders on the
-// main thread; a larger plan's stage renders on a goroutine (its
-// variables are explained across stages, so the whole plan counts).
-const stageSyncBytes = 32 << 10
-
 // ShowStage shows a plan stage in the inspector, revealing a collapsed
-// inspector.
+// inspector (stagepanel_darwin.go).
 func (s *Shell) ShowStage(pl *plan.Plan, id int64) {
-	st, ok := pl.Stage(id)
-	if !ok {
-		return
+	if _, ok := pl.Stage(id); ok {
+		s.setPaneCollapsed(inspectorItem, false)
+		s.Inspector.showStage(pl, id, s.main)
 	}
-
-	s.setPaneCollapsed(inspectorItem, false)
-
-	p := s.Inspector
-	p.stageReq++
-	req, gen := p.stageReq, p.gen
-	show := func(secs []app.Section) {
-		// Nothing else was shown meanwhile (Show* bump gen).
-		if req == p.stageReq && gen == p.gen {
-			p.ShowSections(st.Name, "plan stage · "+strings.ToLower(st.Status), secs)
-		}
-	}
-
-	if pl.StepBytes() <= stageSyncBytes {
-		show(app.StageSections(pl, st))
-
-		return
-	}
-
-	go func() {
-		secs := app.StageSections(pl, st)
-		s.main(func() { show(secs) })
-	}()
 }
 
 // CancelJob asks BigQuery to cancel a job from the history.

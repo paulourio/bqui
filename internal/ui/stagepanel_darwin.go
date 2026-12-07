@@ -4,6 +4,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -227,6 +228,76 @@ func (s *Shell) SetStepNames(names bool) {
 	s.Plan.SetStepNames(names)
 	s.recordStepNames(names)
 }
+
+// stageSyncBytes is the most plan step text showStage renders on the
+// main thread; a larger plan's stage renders on a goroutine (its
+// variables are explained across stages, so the whole plan counts).
+// Tests lower it to reach the goroutine path.
+var stageSyncBytes = 32 << 10
+
+// stageJob is one request to show a stage: the plan, the stage, and the
+// inspector's request count and generation when it was made.
+type stageJob struct {
+	pl       *plan.Plan
+	st       plan.Stage
+	req, gen uint64
+}
+
+// showStage shows stage id of pl in the Details tab. A large plan's
+// stage renders off the main thread, one at a time: a request made while
+// one renders waits, and only the newest waiting one runs next, so
+// clicks through many stages never start more than one render. A result
+// shows only if no later stage, and nothing else, was shown meanwhile.
+func (p *InspectorPane) showStage(pl *plan.Plan, id int64, post func(func())) {
+	st, ok := pl.Stage(id)
+	if !ok {
+		return
+	}
+
+	p.stageReq++
+	job := stageJob{pl: pl, st: st, req: p.stageReq, gen: p.gen}
+
+	if pl.StepBytes() <= stageSyncBytes {
+		p.finishStage(job, app.StageSections(pl, st))
+
+		return
+	}
+
+	p.stageNext = &job
+	p.runStage(post)
+}
+
+// runStage starts the waiting render unless one is running.
+func (p *InspectorPane) runStage(post func(func())) {
+	if p.stageBusy || p.stageNext == nil {
+		return
+	}
+
+	job := *p.stageNext
+	p.stageNext, p.stageBusy = nil, true
+	p.stageRuns++
+
+	go func() {
+		secs := app.StageSections(job.pl, job.st)
+
+		post(func() {
+			p.stageBusy = false
+			p.finishStage(job, secs)
+			p.runStage(post)
+		})
+	}()
+}
+
+// finishStage shows a rendered stage if it is still the one asked for.
+func (p *InspectorPane) finishStage(job stageJob, secs []app.Section) {
+	if job.req == p.stageReq && job.gen == p.gen {
+		p.ShowSections(job.st.Name, "plan stage · "+strings.ToLower(job.st.Status), secs)
+	}
+}
+
+// StageRenders counts the stage renders started off the main thread
+// (tests).
+func (p *InspectorPane) StageRenders() int { return p.stageRuns }
 
 // InspectorCollapsed reports whether the inspector pane is collapsed
 // (smoke checks).
