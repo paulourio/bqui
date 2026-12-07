@@ -349,6 +349,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 			source: s.chartSource, notify: s.notify,
 		},
 	})
+	s.Graph.onCall = s.Inspector.markCall
 	s.Results.SetPricing(a.usage.Pricing())
 
 	// The status bar says what Results and JSON say about the shown run.
@@ -1115,14 +1116,13 @@ func (s *Shell) followHeld(r *app.Run) {
 	}
 }
 
-// ShowStage shows a plan stage in the inspector.
+// ShowStage shows a plan stage in the inspector, revealing a collapsed
+// inspector (stagepanel_darwin.go).
 func (s *Shell) ShowStage(pl *plan.Plan, id int64) {
-	st, ok := pl.Stage(id)
-	if !ok {
-		return
+	if _, ok := pl.Stage(id); ok {
+		s.setPaneCollapsed(inspectorItem, false)
+		s.Inspector.showStage(pl, id, s.main)
 	}
-
-	s.Inspector.ShowSections(st.Name, "plan stage · "+strings.ToLower(st.Status), app.StageSections(pl, st))
 }
 
 // CancelJob asks BigQuery to cancel a job from the history.

@@ -231,6 +231,11 @@ func (p *placer) ordering(s int32, flags Flags) ordering {
 		return p.ord.trivialOrder(k)
 	}
 
+	p.ord.tight = p.ord.tight[:0]
+	for _, m := range p.g.kidsOf(s) {
+		p.ord.tight = append(p.ord.tight, p.g.flags[m]&Tight != 0)
+	}
+
 	if p.cache == nil {
 		return p.ord.order(k, edges)
 	}

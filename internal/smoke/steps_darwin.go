@@ -121,6 +121,8 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("fonts", quick, fontsFlow, fontsChecks),
 		flowStep("compose", slow, composeFlow, composeChecks),
 		flowStep("graph-minimap", quick, minimapFlow, minimapChecks),
+		flowStep("stage-vars", quick, stageVarsFlow, stageVarsChecks),
+		flowStep("graph-view", quick, graphViewFlow, graphViewChecks),
 		flowStep("chart", slow, chartFlow, chartChecks),
 		flowStep("chart-more", slow, chartMoreFlow, chartMoreChecks).after("chart"), // depends on chart state; also multi-step chart rendering
 		flowStep("statement-summary", slow, statementFlow, statementChecks),         // ~8 s: eleven fake runs

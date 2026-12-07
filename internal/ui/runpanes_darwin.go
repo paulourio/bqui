@@ -113,11 +113,15 @@ func (v *runPanes) applyPalette(p theme.Palette, color func(string) objc.ID, sql
 		results.JSONNumber: color(p.JSON.Number), results.JSONLiteral: color(p.JSON.Literal),
 	}
 	v.Graph.Hot = color(p.Plan.Hot)
+	v.Graph.Func = color(p.Tokens["function"].Color)
+	v.Graph.inks.reset()
 	v.Job.src.sqlColors = sql
+	v.Plan.sqlColors = sql
 
 	v.Results.Table.Reload()
 	v.JSON.Table.Reload()
 	v.Job.Outline.Reload(0)
+	v.Plan.Outline.Reload(0)
 	appkit.SetNeedsDisplay(v.Graph.Canvas)
 	v.Chart.restyle()
 }

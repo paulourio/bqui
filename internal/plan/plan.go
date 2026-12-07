@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 )
@@ -15,7 +16,26 @@ import (
 type Step struct {
 	Kind     string
 	Substeps []string
+	// CutSubsteps counts the substeps left out past MaxSubsteps.
+	CutSubsteps int
 }
+
+// Caps on what FromJob keeps of a stage's steps. Every view reads the
+// capped steps, so the cut is made once.
+const (
+	// MaxSteps is the steps kept per stage; Stage.CutSteps counts the rest.
+	MaxSteps = 256
+	// MaxSubsteps is the substeps kept per step; Step.CutSubsteps counts
+	// the rest.
+	MaxSubsteps = 256
+	// MaxSubstepBytes is the bytes kept of one substep, cut at a rune
+	// boundary and ended with "…".
+	MaxSubstepBytes = 8 << 10
+	// MaxStageBytes is the step text kept per stage: the substeps after
+	// it are counted in CutSubsteps and CutSteps, and Stage.TextCut says
+	// the budget cut them.
+	MaxStageBytes = 256 << 10
+)
 
 // Stage is one plan stage.
 type Stage struct {
@@ -36,6 +56,10 @@ type Stage struct {
 	StartMs, EndMs              int64
 
 	Steps []Step
+	// CutSteps counts the steps left out past MaxSteps or MaxStageBytes.
+	CutSteps int
+	// TextCut reports that MaxStageBytes left steps or substeps out.
+	TextCut bool
 }
 
 // DurationMs is the stage's wall-clock time.
@@ -71,6 +95,10 @@ func FromJob(j *bigquery.Job) *Plan {
 	p := &Plan{Insights: make(map[int64][]string), byID: make(map[int64]int)}
 
 	for _, s := range q.QueryPlan {
+		if s == nil || s.Id < 0 { // BigQuery never sends one; negative IDs name data source nodes
+			continue
+		}
+
 		st := Stage{
 			ID: s.Id, Name: s.Name, Status: s.Status, Inputs: slices.Clone([]int64(s.InputStages)),
 			WaitAvgMs: s.WaitMsAvg, WaitMaxMs: s.WaitMsMax, ReadAvgMs: s.ReadMsAvg, ReadMaxMs: s.ReadMsMax,
@@ -81,9 +109,7 @@ func FromJob(j *bigquery.Job) *Plan {
 			StartMs: s.StartMs, EndMs: s.EndMs,
 		}
 
-		for _, step := range s.Steps {
-			st.Steps = append(st.Steps, Step{Kind: step.Kind, Substeps: slices.Clone(step.Substeps)})
-		}
+		st.Steps, st.CutSteps, st.TextCut = capSteps(s.Steps)
 
 		p.byID[st.ID] = len(p.Stages)
 		p.Stages = append(p.Stages, st)
@@ -107,6 +133,82 @@ func FromJob(j *bigquery.Job) *Plan {
 	}
 
 	return p
+}
+
+// capSteps copies at most MaxSteps steps, each cut as capSubsteps says,
+// until the stage's MaxStageBytes of text are used; it counts the steps
+// left out and reports whether the byte budget cut anything.
+func capSteps(in []*bigquery.ExplainQueryStep) ([]Step, int, bool) {
+	n := min(len(in), MaxSteps)
+	out := make([]Step, 0, n)
+	budget := MaxStageBytes
+
+	for i, step := range in[:n] {
+		if step == nil {
+			continue
+		}
+
+		if budget <= 0 {
+			return out, len(in) - i, true
+		}
+
+		subs, cut, full := capSubsteps(step.Substeps, &budget)
+		out = append(out, Step{Kind: step.Kind, Substeps: subs, CutSubsteps: cut})
+
+		if full {
+			return out, len(in) - i - 1, true
+		}
+	}
+
+	return out, len(in) - n, false
+}
+
+// capSubsteps copies at most MaxSubsteps substeps, each cut to
+// MaxSubstepBytes, while *budget lasts; it counts the substeps left out
+// and reports whether the budget ran out before the step's end.
+func capSubsteps(in []string, budget *int) ([]string, int, bool) {
+	n := min(len(in), MaxSubsteps)
+	out := make([]string, 0, n)
+
+	for i, sub := range in[:n] {
+		if *budget <= 0 {
+			return out, len(in) - i, true
+		}
+
+		s := CutText(sub, min(MaxSubstepBytes, *budget))
+		*budget -= len(s)
+		out = append(out, s)
+	}
+
+	return out, len(in) - n, false
+}
+
+// CutText returns s when it has at most limit bytes, else its longest
+// prefix of at most limit bytes that ends on a rune boundary and not
+// inside a $n variable, plus "…".
+func CutText(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+
+	cut := max(limit, 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+
+	// Never inside a variable: "$12345" cut to "$12…" would read as $12.
+	if isDigit(s[cut]) {
+		j := cut
+		for j > 0 && isDigit(s[j-1]) {
+			j--
+		}
+
+		if j > 0 && s[j-1] == '$' {
+			cut = j - 1
+		}
+	}
+
+	return s[:cut] + "…"
 }
 
 func standaloneInsight(in *bigquery.StagePerformanceStandaloneInsight) []string {
@@ -218,6 +320,26 @@ func (p *Plan) MaxSlotMs() int64 {
 	}
 
 	return m
+}
+
+// StepBytes is the size of the plan's step text: every substep of every
+// stage, as kept.
+func (p *Plan) StepBytes() int {
+	if p == nil {
+		return 0
+	}
+
+	n := 0
+
+	for _, s := range p.Stages {
+		for _, st := range s.Steps {
+			for _, sub := range st.Substeps {
+				n += len(sub)
+			}
+		}
+	}
+
+	return n
 }
 
 // StepText renders a stage's steps as lines ("READ: $1, $2 FROM ...").

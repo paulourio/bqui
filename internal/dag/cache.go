@@ -209,6 +209,8 @@ func (g *Graph) hashLevels() {
 
 		for _, k := range kids {
 			h = mix(h, g.key[k])
+			// Tight moves members, so it is part of the level's topology.
+			h = mix(h, uint64(g.flags[k]&Tight))
 		}
 
 		h = mix(h, uint64(len(edges)/2))

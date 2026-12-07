@@ -50,8 +50,176 @@ var bodyDelegateClass = objc.LazyClass("BQUIBodyTextDelegate", "NSObject", []str
 
 			return o.bodyMenu(tv)
 		},
+	}, {
+		Sel: "textView:clickedOnLink:atIndex:",
+		Fn: func(self objc.ID, _ objc.SEL, tv, link objc.ID, _ uint64) bool {
+			defer enterDelegate()()
+
+			o, ok := bodyDelegates.Get(self)
+			if !ok {
+				return false
+			}
+
+			return o.bodyLink(tv, link)
+		},
 	}}
 })
+
+// bodyLink hands a click on a link in body text view tv to OnLink, on
+// the next turn of the main loop: the handler may reload the row whose
+// text view is still handling the click. True when the outline takes
+// links.
+func (o *Outline) bodyLink(tv, link objc.ID) bool {
+	if o.opts.OnLink == nil {
+		return false
+	}
+
+	item := uint64(0)
+	if row := objc.Send[int64](o.View, "rowForView:", tv); row >= 0 {
+		item = objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
+	}
+
+	text := ""
+	if link != objc.Nil {
+		text = objc.GoString(objc.Msg(link, "description"))
+	}
+
+	o.later(func() { o.opts.OnLink(item, text) })
+
+	return true
+}
+
+// RestyleBody gives item's body cell in column the colours and
+// backgrounds of spans, whose text must be the text it shows: only the
+// attributes change, so the row keeps its height and AppKit lays out
+// nothing again. It reports false when the cell's text differs (the
+// caller reloads the row); a row with no cell view (scrolled away)
+// needs nothing and reports true, since its next cell is made from
+// the data source.
+func (o *Outline) RestyleBody(item uint64, column string, spans []Span) bool {
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String(column))
+
+	if row < 0 || col < 0 {
+		return true
+	}
+
+	cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, false)
+	if cell == objc.Nil {
+		return true
+	}
+
+	b, ok := o.bodies[cell]
+	if !ok {
+		return false
+	}
+
+	text, runs, length := spanRuns(spans)
+	storage := objc.Msg(b.tv, "textStorage")
+
+	if objc.Send[uint64](storage, "length") != length || objc.GoString(objc.Msg(storage, "string")) != text {
+		return false
+	}
+
+	_, colorKey := attributeKeys()
+	all := objc.Range{Length: length}
+
+	objc.Msg(storage, "beginEditing")
+	objc.Msg(storage, "addAttribute:value:range:", colorKey, textColor(false), all)
+
+	for _, r := range runs {
+		objc.Msg(storage, "addAttribute:value:range:", colorKey, r.color, r.rng)
+	}
+
+	objc.Msg(storage, "removeAttribute:range:", backgroundKey(), all)
+
+	for _, x := range spanExtras(spans) {
+		if x.background != objc.Nil {
+			objc.Msg(storage, "addAttribute:value:range:", backgroundKey(), x.background, x.rng)
+		}
+	}
+
+	objc.Msg(storage, "endEditing")
+
+	return true
+}
+
+// ClickBodyLink sends the text view of item's body cell in column the
+// click on the link at index that AppKit sends its delegate (smoke
+// checks and tests: it drives the real delegate binding). False when the
+// cell is no body cell or has no link there.
+func (o *Outline) ClickBodyLink(item uint64, column string, index uint64) bool {
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String(column))
+
+	if row < 0 || col < 0 {
+		return false
+	}
+
+	cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+
+	b, ok := o.bodies[cell]
+	if !ok {
+		return false
+	}
+
+	storage := objc.Msg(b.tv, "textStorage")
+	if index >= objc.Send[uint64](storage, "length") {
+		return false
+	}
+
+	link := objc.Msg(storage, "attribute:atIndex:effectiveRange:", linkKey(), index, objc.Nil)
+	if link == objc.Nil {
+		return false
+	}
+
+	return objc.Send[bool](objc.Msg(b.tv, "delegate"), "textView:clickedOnLink:atIndex:", b.tv, link, index)
+}
+
+// Attribute names of body cell spans (spanExtra).
+func linkKey() objc.ID       { return constant("NSLinkAttributeName", "NSLink") }
+func toolTipKey() objc.ID    { return constant("NSToolTipAttributeName", "NSToolTip") }
+func backgroundKey() objc.ID { return constant("NSBackgroundColorAttributeName", "NSBackgroundColor") }
+
+// addSpanExtras sets the backgrounds, tooltips and links of spans on
+// text, which attributed made from the same spans; nothing when text is
+// shorter than the spans say (a span AppKit did not take as sent).
+func addSpanExtras(text objc.ID, spans []Span) { addSpanAttrs(text, spans, true) }
+
+// addSpanBackgrounds sets only the backgrounds of spans on text: a text
+// field shows neither per-range tooltips nor clickable links.
+func addSpanBackgrounds(text objc.ID, spans []Span) { addSpanAttrs(text, spans, false) }
+
+func addSpanAttrs(text objc.ID, spans []Span, all bool) {
+	extras := spanExtras(spans)
+	if len(extras) == 0 {
+		return
+	}
+
+	if last := extras[len(extras)-1].rng; last.Location+last.Length > objc.Send[uint64](text, "length") {
+		return
+	}
+
+	bg, tip, link := backgroundKey(), toolTipKey(), linkKey()
+
+	for _, x := range extras {
+		if x.background != objc.Nil {
+			objc.Msg(text, "addAttribute:value:range:", bg, x.background, x.rng)
+		}
+
+		if !all {
+			continue
+		}
+
+		if x.toolTip != "" {
+			objc.Msg(text, "addAttribute:value:range:", tip, objc.String(x.toolTip), x.rng)
+		}
+
+		if x.link != "" {
+			objc.Msg(text, "addAttribute:value:range:", link, objc.String(x.link), x.rng)
+		}
+	}
+}
 
 // bodyTextDelegate returns the outline's text view delegate, made on
 // first use and kept as long as the outline view.
@@ -131,6 +299,10 @@ func (o *Outline) newBodyCell() (objc.ID, *bodyCell) {
 	objc.Msg(tv, "setHorizontallyResizable:", false)
 	objc.Msg(tv, "setTextContainerInset:", Size{})
 	objc.Msg(tv, "setDelegate:", o.bodyTextDelegate())
+	// Links keep their span's colours, with no underline: only the
+	// pointing hand says they can be clicked.
+	objc.Msg(tv, "setLinkTextAttributes:", objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:",
+		objc.Msg(objc.Cls("NSCursor"), "pointingHandCursor"), constant("NSCursorAttributeName", "NSCursor")))
 
 	// The text fills the view's width exactly, so the width measured is
 	// the width drawn.
@@ -184,6 +356,7 @@ func (b *bodyCell) setText(c CellText, font objc.ID) {
 
 	objc.WithPool(func() {
 		text := attributed(spans, font)
+		addSpanExtras(text, spans)
 
 		mode := lineBreakByWordWrapping
 		if c.CharWrap {

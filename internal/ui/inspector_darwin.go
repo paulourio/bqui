@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -62,6 +63,18 @@ type InspectorPane struct {
 	schemaSrc               *schemaSource
 	detailsSrc              *detailsSource
 	s                       *Shell
+	// stepMode is a plan stage's Names | $n switch, shown with a stage
+	// (stageShown) among the actions.
+	stepMode   *appkit.Segmented
+	stageShown bool
+	// stageReq counts Shell.ShowStage calls: a stage rendered off the
+	// main thread shows only if no later one was asked for. stageNext
+	// waits while the one render allowed runs (stageBusy); stageRuns
+	// counts renders started (stagepanel_darwin.go).
+	stageReq  uint64
+	stageNext *stageJob
+	stageBusy bool
+	stageRuns int
 
 	gen     uint64
 	rows    *rowInspector // a result row, as a tree or JSON (inspector_rows_darwin.go)
@@ -92,7 +105,7 @@ type InspectorPane struct {
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p := &InspectorPane{s: s, be: be, cache: app.NewMetadataCache(metadataCacheTTL, metadataCacheMax)}
 	p.schemaSrc = &schemaSource{}
-	p.detailsSrc = &detailsSource{shell: s}
+	p.detailsSrc = &detailsSource{shell: s, selVar: plan.NoVar}
 
 	p.schema = appkit.NewOutline(p.schemaSrc, appkit.OutlineOptions{
 		Columns: []appkit.Column{ // in schemaColumnIDs order
@@ -123,11 +136,13 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 			{ID: "value", Title: "Value", Width: 160, MinWidth: 100},
 		},
 		Menu:                p.detailsMenu,
+		OnLink:              p.onLink,
 		AutomaticRowHeights: true,
 		NoHorizontalScroll:  true,
 		OnExpanded:          func(uint64) { p.detailsFit.Soon() },
 		OnCollapse:          func(uint64) { p.detailsFit.Soon() },
 	})
+	p.detailsSrc.view = p.details.View
 	p.detailsFit = newColumnFit(p.details, p.s.main, detailsFitOptions)
 
 	p.title = appkit.WrappingLabel("No selection", 0)
@@ -156,7 +171,12 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	// The title takes the row's spare width.
 	appkit.SetHuggingPriority(p.title, 0, hugLowest)
 
-	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn))
+	// A plan stage's Names | $n switch (stagepanel_darwin.go).
+	p.stepMode = appkit.NewSegmented(stepNamesLabels, func(i int) { p.s.SetStepNames(i == 0) })
+	p.stepMode.SetRounded()
+	appkit.SetToolTip(p.stepMode.View, "Show plan steps with readable names or as the plan's $n variables")
+
+	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.stepMode.View, p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn))
 	objc.Msg(p.actions, "setSpacing:", actionSpacing)
 	// A stack view hugs weakly; without this it stretches over the title's
 	// space and its icons drift left with the leading gravity. A stack has
@@ -268,6 +288,8 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 	p.setTitle(title)
 	p.setSubtitle(subtitle)
 	p.setActions(app.ObjectInfo{}, "")
+	p.stageShown = true
+	p.layoutActions(false, false)
 	p.schemaSrc.set(nil)
 	p.detailsSrc.set(sections)
 	p.schema.Reload(0)
@@ -802,6 +824,7 @@ const (
 // copy button after it, for the row.
 func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.job = nil
+	p.stageShown = false
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
 
@@ -816,7 +839,8 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 // and Open Job.
 func (p *InspectorPane) layoutActions(query, insert bool) {
 	job := p.job != nil
-	shown := (query || insert || job) && p.s != nil
+	shown := (query || insert || job || p.stageShown) && p.s != nil
+	appkit.SetHidden(p.stepMode.View, !p.stageShown)
 	appkit.SetHidden(p.queryButton, !query)
 	appkit.SetHidden(p.insertBtn, !insert)
 	appkit.SetHidden(p.runAgainBtn, !job)
@@ -1141,6 +1165,15 @@ type detailsSource struct {
 	// shell gives rows naming a table their buttons (nil: panes built
 	// alone in tests show none).
 	shell *Shell
+	// view is the details outline view (its appearance colours chips).
+	view objc.ID
+	// stepVars shows plan steps in the $n form (false: Names); selVar
+	// is the variable whose chips are marked (plan.NoVar: none).
+	stepVars bool
+	selVar   int
+	// call is the call picked in the Exec Graph, whose uses the steps
+	// mark ("": none).
+	call string
 }
 
 func (s *detailsSource) set(sections []app.Section) {
@@ -1148,6 +1181,7 @@ func (s *detailsSource) set(sections []app.Section) {
 	s.rows = make(map[uint64]app.Detail)
 	s.children = make(map[uint64][]uint64)
 	s.sqlRows = nil
+	s.selVar = plan.NoVar
 	s.gen++
 
 	next := uint64(1)
@@ -1178,15 +1212,19 @@ func (s *detailsSource) Cell(item uint64) appkit.OutlineCell {
 		return appkit.OutlineCell{Title: t, Group: true}
 	}
 
-	key := s.rows[item].Key
+	r := s.rows[item]
 
-	return appkit.OutlineCell{Title: key, Wrap: true, CharWrap: needsCharWrap(key)}
+	return appkit.OutlineCell{Title: r.Key, Wrap: true, CharWrap: needsCharWrap(r.Key), ToolTip: r.KeyTip}
 }
 
 func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
 	r, ok := s.shownRow(item)
 	if !ok || column != "value" {
 		return appkit.CellText{}
+	}
+
+	if r.Step != nil {
+		return s.stepCell(r)
 	}
 
 	if len(r.SQL) > 0 || r.Body != nil {

@@ -61,7 +61,7 @@ func TestLayoutRealPlan(t *testing.T) {
 	p := fixture(t)
 	l := p.Layout()
 
-	if len(l.Nodes) != 13 || len(l.Edges) != 12 {
+	if len(l.Nodes) != 16 || len(l.Edges) != 15 || l.Stages() != 13 || len(l.Tables) != 3 {
 		t.Fatalf("nodes %d edges %d", len(l.Nodes), len(l.Edges))
 	}
 
@@ -78,12 +78,12 @@ func TestLayoutRealPlan(t *testing.T) {
 
 	// No overlapping nodes; all inside the canvas.
 	for _, a := range l.Nodes {
-		if a.X < 0 || a.Y < 0 || a.X+NodeWidth > l.Width || a.Y+NodeHeight > l.Height {
+		if a.X < 0 || a.Y < 0 || a.X+a.W > l.Width || a.Y+a.H > l.Height {
 			t.Errorf("node %d outside canvas", a.ID)
 		}
 
 		for _, b := range l.Nodes {
-			if a.ID < b.ID && a.Layer == b.Layer && (a.X < b.X+NodeWidth && b.X < a.X+NodeWidth) {
+			if a.ID < b.ID && a.Layer == b.Layer && (a.X < b.X+a.W && b.X < a.X+a.W) {
 				t.Errorf("nodes %d and %d overlap", a.ID, b.ID)
 			}
 		}

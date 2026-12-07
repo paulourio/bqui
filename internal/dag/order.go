@@ -109,6 +109,9 @@ type orderer struct {
 	best                           []int32
 	items                          []baryItem
 	lay, lstart                    []int32
+	// tight marks the level's members with Tight (empty: none), set by
+	// the placer before order.
+	tight []bool
 
 	// Crossings scratch. The small path's is sized at once; the counting
 	// path's is allocated on its first use, so that layouts whose levels
@@ -161,6 +164,7 @@ func (o *orderer) trivialOrder(k int) ordering {
 func (o *orderer) order(k int, edges []int32) ordering {
 	o.adjacency(k, edges)
 	nl := o.assignLayers(k)
+	o.tighten(k)
 	o.bucket(k, nl)
 
 	lay, ls := o.lay[:k], o.lstart[:nl+1]
@@ -269,6 +273,30 @@ func (o *orderer) assignLayers(k int) int {
 	}
 
 	return nl
+}
+
+// tighten moves each Tight member without predecessors to one layer
+// before its earliest successor. Nothing depends on a source's layer, so
+// no other layer moves; every successor is at least one layer down, so
+// the layer stays in range.
+func (o *orderer) tighten(k int) {
+	if len(o.tight) < k {
+		return
+	}
+
+	for m := range k {
+		lo, hi := o.succOff[m], o.succOff[m+1]
+		if !o.tight[m] || o.predOff[m] != o.predOff[m+1] || lo == hi {
+			continue
+		}
+
+		first := o.layer[o.succ[lo]]
+		for _, s := range o.succ[lo+1 : hi] {
+			first = min(first, o.layer[s])
+		}
+
+		o.layer[m] = first - 1
+	}
 }
 
 // bucket sorts members by layer, ascending index within a layer, and sets
