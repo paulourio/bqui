@@ -95,7 +95,7 @@ func TestGraphTabFold(t *testing.T) {
 
 	onMain(t, func() {
 		win = appkit.NewWindow("Graph tab", appkit.MakeRect(100, 100, 900, 400))
-		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil)
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
 		objc.Msg(win, "setContentView:", tab.View)
 		objc.Msg(win, "orderFront:", objc.Nil)
 		objc.Msg(tab.View, "layoutSubtreeIfNeeded")

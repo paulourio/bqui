@@ -19,6 +19,7 @@ type graphTab struct {
 	stmt   *StatementPane
 	Unfold objc.ID    // shown while the pane is folded
 	state  *app.State // nil: nothing is remembered
+	post   func(func())
 
 	width    float64
 	folded   bool
@@ -34,8 +35,9 @@ const (
 	statementStartHeight = 100.0
 )
 
-func newGraphTab(stmt *StatementPane, graph objc.ID, state *app.State) *graphTab {
-	t := &graphTab{stmt: stmt, state: state, width: app.StatementWidth}
+// newGraphTab builds the tab; post is the window's main-thread dispatch.
+func newGraphTab(stmt *StatementPane, graph objc.ID, state *app.State, post func(func())) *graphTab {
+	t := &graphTab{stmt: stmt, state: state, post: orMain(post), width: app.StatementWidth}
 	if state != nil {
 		t.width, t.folded = state.StatementPane()
 	}
@@ -93,7 +95,7 @@ func (t *graphTab) restore() {
 
 	// Inside the layout pass that sized the split, AppKit would undo a new
 	// divider position: move it on the next main-loop turn.
-	objc.Main(func() {
+	t.post(func() {
 		if !t.folded {
 			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.width, int64(0))
 		}
