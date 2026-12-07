@@ -4,10 +4,8 @@ package ui
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/objc"
@@ -72,58 +70,6 @@ func (p *ChartPane) heatAnchors() (colorscale.Anchors, bool) {
 	return p.heat.Anchors(heatMode(p.resolved.Picks.Heat)), true
 }
 
-// heatLayout lays a heatmap out in bounds: the colour legend on top, row
-// labels left, X labels below, one row of cells per series and one
-// column per X group.
-func (p *ChartPane) heatLayout(c *chartdata.Chart, bounds appkit.Rect) chartLayout {
-	l := chartLayout{chart: c, bounds: bounds}
-	if len(c.Series) == 0 {
-		return l
-	}
-
-	lineH := p.textH("0")
-	l.titles = c.Titles(p.columnTitle())
-	top := chartTop + p.look.legendH() + 6
-	bottom := lineH + chartLabelGap + 6
-	bottom += p.xTitleSpace(&l, bounds.Size.Height-top-bottom)
-	plotH := bounds.Size.Height - top - bottom
-
-	left := chartMinLeft
-	for _, name := range l.titles.Series {
-		left = max(left, min(p.textW(name), heatLabelMax)+chartLabelGap+8)
-	}
-
-	left += p.yTitleSpace(&l, bounds.Size.Width-left-chartRight)
-
-	// On a device pixel, so the image's snapped cell edges stay on the
-	// screen's pixels (the label widths are fractional).
-	scale := backingScale(p.Canvas)
-	left = math.Ceil(left*scale) / scale
-
-	plotW := bounds.Size.Width - left - chartRight
-	if plotH < chartMinPlot || plotW < chartMinPlot {
-		return l
-	}
-
-	l.plot = appkit.MakeRect(left, top, plotW, plotH)
-	l.bands = c.Bands(plotW)
-	l.stride = chart.LabelStride(func(i int) string { return c.Groups[i].Label }, l.bands.Shown,
-		chart.Space{ExtentPx: plotW, LabelPx: p.textW})
-	l.heatRows = heatRowsShown(len(c.Series), plotH)
-	l.rowH = plotH / float64(l.heatRows)
-	l.rowStride = chart.LabelStride(func(i int) string { return l.titles.Series[i] }, l.heatRows,
-		chart.Space{ExtentPx: plotH, Vertical: true, LabelPx: p.textH, GapPx: 2})
-
-	if a, ok := p.heatAnchors(); ok {
-		l.heatLegend = p.heatLegendText(c, a)
-	}
-
-	p.placeTitles(&l, lineH)
-	l.ok = true
-
-	return l
-}
-
 // heatLegend is a heatmap's legend text, kept for the chart and anchors
 // it was made for: chartdata's AnchorFormat reads every cell, so it is
 // built once per chart and colour mode, not on every layout.
@@ -131,19 +77,19 @@ type heatLegend struct {
 	chart   *chartdata.Chart
 	mode    colorscale.Mode
 	anchors colorscale.Anchors
-	text    string
+	labels  [3]string
 }
 
-// heatLegendText is the legend of c's anchors a in the colour mode:
+// heatLegendLabels is the legend of c's anchors a in the colour mode:
 // each anchor as AnchorFormat writes it (exact for a cell's value,
 // rounded with "≈" for a computed one).
-func (p *ChartPane) heatLegendText(c *chartdata.Chart, a colorscale.Anchors) string {
+func (p *ChartPane) heatLegendLabels(c *chartdata.Chart, a colorscale.Anchors) []string {
 	m := heatMode(p.resolved.Picks.Heat)
 	if p.heatLeg.chart != c || p.heatLeg.mode != m || p.heatLeg.anchors != a {
-		p.heatLeg = heatLegend{chart: c, mode: m, anchors: a, text: colorscale.Legend(m, a, c.AnchorFormat(a))}
+		p.heatLeg = heatLegend{chart: c, mode: m, anchors: a, labels: colorscale.LegendLabels(m, a, c.AnchorFormat(a))}
 	}
 
-	return p.heatLeg.text
+	return p.heatLeg.labels[:]
 }
 
 // cellRect is the canvas rect of row r's cell in group g.
@@ -162,7 +108,7 @@ func (p *ChartPane) drawHeat(c *chartdata.Chart, l chartLayout) {
 
 	for r := 0; r < l.heatRows; r += max(l.rowStride, 1) {
 		y := l.plot.Origin.Y + (float64(r)+0.5)*l.rowH
-		x0 := l.yTitle.Origin.X + l.yTitle.Size.Width // right of the Y title, if any
+		x0 := max(l.body.Origin.X, l.yTitle.Origin.X+l.yTitle.Size.Width) // right of the Y title, if any
 		appkit.DrawTextAligned(l.seriesTitle(r), appkit.MakeRect(x0, y-h/2, l.plot.Origin.X-chartLabelGap-x0, h), p.look.font, p.look.secondary, appkit.AlignRight)
 		p.frame.Labels++
 	}
@@ -351,28 +297,6 @@ func backingScale(v objc.ID) float64 {
 	}
 
 	return 2
-}
-
-// drawHeatLegend draws the three stops' swatches and the anchors they
-// stand for ("p10 = 12 · p50 = 48 · p90 = 310").
-func (p *ChartPane) drawHeatLegend(l chartLayout) {
-	if l.heatLegend == "" || p.heatImg.colors[0] == objc.Nil {
-		return
-	}
-
-	x, y := l.plot.Origin.X, chartTop+(p.look.legendH()-chartSwatch)/2
-
-	for _, k := range []int{0, (heatSteps - 1) / 2, heatSteps - 1} {
-		sw := appkit.MakeRect(x, y, chartSwatch, chartSwatch)
-		appkit.FillRect(sw, p.heatImg.colors[k])
-		x += chartSwatch
-	}
-
-	appkit.StrokeRect(edgeRect(appkit.MakeRect(l.plot.Origin.X, y, 3*chartSwatch, chartSwatch)), 1, p.look.boxBorder)
-
-	h := p.textH("0")
-	appkit.DrawText(l.heatLegend, appkit.MakeRect(x+6, chartTop+(p.look.legendH()-h)/2, l.plot.Size.Width-3*chartSwatch-6, h), p.look.font, p.look.secondary)
-	p.frame.Labels++
 }
 
 // heatHover fills h for the cell of group g under pt: its X, row and
