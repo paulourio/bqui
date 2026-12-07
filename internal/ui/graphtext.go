@@ -82,6 +82,79 @@ func edgeLabel(records int64) string {
 	return app.CountInt(records) + " records"
 }
 
+// graphCallsBudget is the most step text the graph reads for call pills
+// per plan update: past it, the remaining stages show no pills until a
+// later update (each stage reads at most plan.MaxCallScanBytes).
+const graphCallsBudget = 1 << 20
+
+// stageCalls is a stage's calls as read once, with what identifies the
+// stage's steps: a complete stage whose key is unchanged keeps them.
+type stageCalls struct {
+	key      stageKey
+	complete bool
+	calls    []string
+}
+
+// stageKey tells one stage's steps from another's with the same ID (a
+// new query's plan): its name, step count and first substep.
+type stageKey struct {
+	name  string
+	steps int
+	first string
+}
+
+func keyOf(st plan.Stage) stageKey {
+	k := stageKey{name: st.Name, steps: len(st.Steps)}
+	if len(st.Steps) > 0 && len(st.Steps[0].Substeps) > 0 {
+		k.first = st.Steps[0].Substeps[0]
+	}
+
+	return k
+}
+
+// graphCalls is each stage's notable calls for pl. A stage that was
+// complete in the last update (prev), with the same steps, keeps the
+// calls read then, since a complete stage's steps no longer change; the
+// others are read again, within graphCallsBudget.
+func graphCalls(pl *plan.Plan, prev map[int64]stageCalls) map[int64]stageCalls {
+	out := make(map[int64]stageCalls)
+	if pl == nil {
+		return out
+	}
+
+	budget := graphCallsBudget
+
+	for _, st := range pl.Stages {
+		key := keyOf(st)
+		if c, ok := prev[st.ID]; ok && c.complete && c.key == key {
+			out[st.ID] = c
+
+			continue
+		}
+
+		if budget <= 0 {
+			continue
+		}
+
+		out[st.ID] = stageCalls{key: key, complete: st.Status == "COMPLETE", calls: st.Calls()}
+		budget -= min(stageBytes(st), plan.MaxCallScanBytes)
+	}
+
+	return out
+}
+
+func stageBytes(st plan.Stage) int {
+	n := 0
+
+	for _, step := range st.Steps {
+		for _, sub := range step.Substeps {
+			n += len(sub)
+		}
+	}
+
+	return n
+}
+
 // graphMaxPills is the most call pills a node shows; the rest fold into
 // a "+n" pill.
 const graphMaxPills = 3

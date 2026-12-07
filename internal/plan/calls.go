@@ -5,8 +5,13 @@ import (
 	"strings"
 )
 
-// MaxStageCalls is the most distinct calls Calls lists per stage.
-const MaxStageCalls = 64
+// Bounds of Calls: the distinct calls it lists per stage, and the step
+// text it reads per stage (the graph shows three pills; the rest of a
+// huge stage's text adds little and would cost the main thread).
+const (
+	MaxStageCalls    = 64
+	MaxCallScanBytes = 16 << 10
+)
 
 // Calls lists the notable calls a stage makes, distinct and in step
 // order, by the names the query wrote: aggregates and window functions
@@ -14,7 +19,8 @@ const MaxStageCalls = 64
 // BigQuery's partial forms such as SHARD_ARRAY_AGG and SUM_OF_COUNTS
 // read as ARRAY_AGG and COUNT), user-defined functions, AI and ML
 // functions anywhere, and joins ("INNER JOIN"). Helpers such as if,
-// equal, UNNEST and ARRAY are left out.
+// equal, UNNEST and ARRAY are left out. It reads at most
+// MaxCallScanBytes of the stage's step text.
 func (s Stage) Calls() []string {
 	var out []string
 
@@ -24,8 +30,17 @@ func (s Stage) Calls() []string {
 		}
 	}
 
+	budget := MaxCallScanBytes
+
 	for _, step := range s.Steps {
 		for _, sub := range step.Substeps {
+			if budget <= 0 {
+				return out
+			}
+
+			sub = sub[:min(len(sub), budget)]
+			budget -= len(sub)
+
 			if step.Kind == "JOIN" {
 				add(joinName(sub))
 

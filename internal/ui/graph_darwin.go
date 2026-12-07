@@ -52,7 +52,7 @@ type GraphPane struct {
 	top    int64 // the metric's largest stage value
 	// calls are each stage's notable calls (plan.Stage.Calls), call the
 	// one picked from a pill ("" none) and calling the stages calling it.
-	calls   map[int64][]string
+	calls   map[int64]stageCalls
 	call    string
 	calling map[int64]bool
 	// pills and labels are what Draw draws and hit tests use, computed
@@ -281,13 +281,7 @@ func ink(c colorscale.RGB) objc.ID { return appkit.RGB(c.R, c.G, c.B, 1) }
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.plan = pl
 	g.inks.reset()
-	g.calls = make(map[int64][]string)
-
-	if pl != nil {
-		for _, st := range pl.Stages {
-			g.calls[st.ID] = st.Calls()
-		}
-	}
+	g.calls = graphCalls(pl, g.calls)
 
 	g.top = g.plan.MaxOf(g.metric)
 	appkit.SetHidden(g.note, pl != nil)
@@ -493,7 +487,7 @@ func (g *GraphPane) setCall(call string) {
 
 	if call != "" && g.plan != nil {
 		for _, st := range g.plan.Stages {
-			if slices.Contains(g.calls[st.ID], call) {
+			if slices.Contains(g.calls[st.ID].calls, call) {
 				g.calling[st.ID] = true
 				names = append(names, plan.ShortName(st))
 			}
@@ -539,7 +533,7 @@ func (g *GraphPane) tipAt(p appkit.Point) string {
 
 	for _, pl := range g.pills {
 		if inRect(p, pl.R) {
-			return callsTip(g.calls[pl.ID])
+			return callsTip(g.calls[pl.ID].calls)
 		}
 	}
 

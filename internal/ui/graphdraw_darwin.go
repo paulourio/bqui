@@ -52,7 +52,7 @@ func (g *GraphPane) layoutPills() []GraphPill {
 			continue
 		}
 
-		calls := g.calls[st.ID]
+		calls := g.calls[st.ID].calls
 		texts := nodePills(calls)
 		x, right := n.X+graphInset*k, n.X+n.W-graphInset*k
 
