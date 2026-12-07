@@ -623,20 +623,26 @@ func isTypeName(word string) bool {
 }
 
 // quoteEnd is the index just past the quoted run that starts at s[i]
-// ('…' or "…" with backslash escapes, `…`), len(s) when it does not
-// close; i when s[i] opens none.
+// ('…' or "…" with backslash escapes, triple-quoted strings, which may
+// hold single quotes, and `…`), len(s) when it does not close; i when
+// s[i] opens none.
 func quoteEnd(s string, i int) int {
 	q := s[i]
 	if q != '\'' && q != '"' && q != '`' {
 		return i
 	}
 
-	for j := i + 1; j < len(s); j++ {
+	delim := s[i : i+1]
+	if q != '`' && strings.HasPrefix(s[i:], strings.Repeat(delim, 3)) {
+		delim = strings.Repeat(delim, 3)
+	}
+
+	for j := i + len(delim); j < len(s); j++ {
 		switch {
 		case s[j] == '\\' && q != '`':
 			j++
-		case s[j] == q:
-			return j + 1
+		case strings.HasPrefix(s[j:], delim):
+			return j + len(delim)
 		}
 	}
 
