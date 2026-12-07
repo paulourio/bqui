@@ -401,3 +401,16 @@ func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {
 
 	return item
 }
+
+// NewSearchPanel creates a transient key panel belonging to an editor.
+// AppKit leaves transient panels out of window restoration and the Window menu.
+func NewSearchPanel(title string, frame Rect) objc.ID {
+	style := WindowStyleTitled | WindowStyleClosable | WindowStyleResizable
+	panel := objc.Msg(objc.Msg(objc.Cls("NSPanel"), "alloc"), "initWithContentRect:styleMask:backing:defer:", frame, style, backingStoreBuffered, false)
+	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setReleasedWhenClosed:", false)
+	objc.Msg(panel, "setRestorable:", false)
+	objc.Msg(panel, "setExcludedFromWindowsMenu:", true)
+	objc.Msg(panel, "setAnimationBehavior:", int64(2)) // NSWindowAnimationBehaviorNone
+	return panel
+}

@@ -27,6 +27,8 @@ func keyCodeFor(ch string) (uint16, bool) {
 	switch ch {
 	case "\r":
 		return kVKReturn, true
+	case "\uf706": // F3
+		return 99, true
 	case keyF12:
 		return kVKF12, true
 	}

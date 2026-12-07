@@ -47,6 +47,7 @@ func (s *Shell) viewMenu() appkit.Menu {
 		{Title: "Actual Size", Symbol: "1.magnifyingglass", ID: "bqui.actualSize", Run: s.ActualSize, Enabled: func() bool { return s.zoomEnabled(0) }},
 		{},
 		{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
+		{Title: "Search Everywhere…", Symbol: "magnifyingglass", ID: "bqui.searchEverywhere", Run: s.openPicker},
 		{Title: "Re-index the Catalog", Symbol: "magnifyingglass", ID: "bqui.reindexCatalog", Run: s.ReindexCatalog, Enabled: func() bool { return s.opts.Live }},
 		{},
 		s.themeMenu(),

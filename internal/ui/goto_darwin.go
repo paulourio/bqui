@@ -100,7 +100,11 @@ func (s *Shell) RevealObject(ref string) {
 		return
 	}
 
-	project, dataset, name := parsed.Project, parsed.Dataset, parsed.Table
+	s.revealQualified(app.ObjectInfo{Project: parsed.Project, Dataset: parsed.Dataset, Name: parsed.Table})
+}
+
+func (s *Shell) revealQualified(target app.ObjectInfo) {
+	project, dataset := target.Project, target.Dataset
 	m := s.Explorer.Model
 
 	s.SelectSidebar(SidebarExplorer)
@@ -125,7 +129,7 @@ func (s *Shell) RevealObject(ref string) {
 			return // a newer Go to Definition took over
 		}
 
-		done, err := s.revealStep(project, dataset, name)
+		done, err := s.revealStep(target)
 
 		switch {
 		case done:
@@ -135,7 +139,7 @@ func (s *Shell) RevealObject(ref string) {
 
 			return
 		case time.Now().After(deadline):
-			s.failText("Could not find " + ref + " in the explorer.")
+			s.failText("Could not find " + target.FullID() + " in the explorer.")
 
 			return
 		}
@@ -148,10 +152,20 @@ func (s *Shell) RevealObject(ref string) {
 
 // revealStep advances one level (project, dataset, object); done when the
 // object is selected.
-func (s *Shell) revealStep(project, dataset, name string) (done bool, errText string) {
+func (s *Shell) revealStep(target app.ObjectInfo) (done bool, errText string) {
+	project, dataset, name := target.Project, target.Dataset, target.Name
 	m, out := s.Explorer.Model, s.Explorer.Outline
 
-	for _, level := range [][2]string{{"", ""}, {dataset, ""}} {
+	levels := make([][2]string, 0, 2)
+	if dataset != "" {
+		levels = append(levels, [2]string{"", ""})
+	}
+
+	if name != "" {
+		levels = append(levels, [2]string{dataset, ""})
+	}
+
+	for _, level := range levels {
 		id, ok := m.Find(project, level[0], level[1])
 		if !ok {
 			if loadedParent(m, project, level[0]) {
@@ -171,10 +185,15 @@ func (s *Shell) revealStep(project, dataset, name string) (done bool, errText st
 		out.Expand(id, false)
 	}
 
-	id, ok := m.Find(project, dataset, name)
+	id, ok := m.FindObject(target)
 	if !ok {
-		if ds, _ := m.Find(project, dataset, ""); m.Loaded(ds) {
-			return false, "“" + project + "." + dataset + "." + name + "” was not found."
+		parent := dataset
+		if name == "" {
+			parent = ""
+		}
+
+		if ds, found := m.Find(project, parent, ""); found && m.Loaded(ds) {
+			return false, "“" + target.FullID() + "” was not found."
 		}
 
 		return false, ""

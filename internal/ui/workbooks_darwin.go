@@ -777,6 +777,10 @@ func (s *Shell) OpenLibraryQuery(path string) {
 		return
 	}
 
+	s.showLibraryDocument()
+}
+
+func (s *Shell) showLibraryDocument() {
 	s.showDocument()
 	s.updateTitle()
 	s.Workbooks.selectCurrent()

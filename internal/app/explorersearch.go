@@ -412,3 +412,45 @@ func SearchStatusText(st SearchStatus) (string, StatusLevel) {
 
 	return plural(int64(st.Matches), "catalog result") + cov, StatusInfo
 }
+
+// RevealCatalogHit resolves a hit for inspection. An ID of zero means the
+// regular Explorer listing must load its parents before the row can be selected.
+func (e *Explorer) RevealCatalogHit(hit catalog.SearchHit) (ObjectInfo, bool) {
+	if hit.Project == "" {
+		return ObjectInfo{}, false
+	}
+	var info ObjectInfo
+	switch hit.Kind {
+	case catalog.SearchKindProject:
+		info = ObjectInfo{Kind: KindProject, Project: hit.Project}
+	case catalog.SearchKindDataset:
+		info = ObjectInfo{Kind: KindDataset, Project: hit.Project, Dataset: hit.Dataset}
+	default:
+		var ok bool
+		info, _, _, ok = hitObject(hit)
+		if !ok {
+			return ObjectInfo{}, false
+		}
+	}
+	if id, ok := e.FindObject(info); ok {
+		return e.Info(id)
+	}
+	return info, true
+}
+
+// FindObject disambiguates a table, routine or model sharing the same name.
+// KindRoot is the unspecified kind in an editor reference.
+func (e *Explorer) FindObject(target ObjectInfo) (uint64, bool) {
+	id, ok := e.Find(target.Project, target.Dataset, target.Name)
+	if !ok || target.Kind == KindRoot || e.info[id].Kind == target.Kind {
+		return id, ok
+	}
+	n, _ := e.tree.Node(id)
+	for _, sibling := range e.tree.Children(n.Parent) {
+		obj := e.info[sibling]
+		if obj.Kind == target.Kind && obj.Name == target.Name {
+			return sibling, true
+		}
+	}
+	return 0, false
+}

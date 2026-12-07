@@ -17,6 +17,12 @@ bqui is a BigQuery client for the Mac. Browse projects, datasets and tables in t
 - **Inspector:** the schema, details and a free preview of the table the explorer or the editor points at.
 - **Settings:** bqui > Settings opens the Settings window. Its Library and Workbook tabs edit the settings of the open query's library and workbook.
 
+## Search Everywhere
+
+Press F3 to search catalog names and metadata, queries in the active library, jobs and saved snapshots. Choose **Find by Name** for abbreviations, **Grep SQL** for query text or **Grep Metadata** for descriptions, labels and nested field names. The source checkboxes narrow the search. Both grep modes support literal text and regular expressions.
+
+Use the arrow keys to preview a result. Press Return to inspect a catalog object, open a query at its matching line, open a job or open a snapshot as an editable copy. Escape returns to the invoking window.
+
 ## Where your files are
 
 | What | Path |

@@ -11,11 +11,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
+
+const maxPreallocCap = 16<<20 + 1
 
 // ErrTooLarge reports a file over the caller's size limit.
 var ErrTooLarge = errors.New("file too large")
@@ -193,7 +196,12 @@ func ReadFile(path string, limit int64) ([]byte, error) {
 	}
 
 	// The file can grow between Stat and the read.
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	readLimit := limit
+	if limit < math.MaxInt64 {
+		readLimit = limit + 1
+	}
+
+	b, err := readBounded(f, info.Size(), readLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +215,10 @@ func ReadFile(path string, limit int64) ([]byte, error) {
 
 // ReadHead reads at most n bytes from the start of a regular file.
 func ReadHead(path string, n int) ([]byte, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -222,7 +234,41 @@ func ReadHead(path string, n int) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
 
-	return io.ReadAll(io.LimitReader(f, int64(n)))
+	return readBounded(f, info.Size(), int64(n))
+}
+
+func readBounded(f *os.File, sizeHint, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	initCap := min(max(sizeHint, 0)+1, min(limit, int64(maxPreallocCap)))
+	b := make([]byte, 0, initCap)
+
+	for int64(len(b)) < limit {
+		if len(b) == cap(b) {
+			grow := min(limit-int64(len(b)), 4096)
+			b = slices.Grow(b, int(grow))
+		}
+
+		end := cap(b)
+		if rem := limit - int64(len(b)); rem < int64(end-len(b)) {
+			end = len(b) + int(rem)
+		}
+
+		n, err := f.Read(b[len(b):end])
+		b = b[:len(b)+n]
+
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return b, nil
+			}
+
+			return nil, err
+		}
+	}
+
+	return b, nil
 }
 
 func tooLarge(path string, size, limit int64) error {

@@ -78,6 +78,7 @@ var Commands = []Command{
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},
 	{"bqui.refreshAllMetadata", "Refresh All Table Metadata"},
+	{"bqui.searchEverywhere", "Search Everywhere…"},
 	{"bqui.reindexCatalog", "Re-index the Catalog"},
 	{"bqui.run", "Run"},
 	{"bqui.runStatement", "Run Statement at Cursor"},
@@ -149,6 +150,7 @@ var defaultKeys = []defaultKey{
 	// History's ⌃⌘ digit, so its menu item shows ⌘Y.
 	{"cmd+alt+0", "bqui.showExplorer", false},
 	{"cmd+alt+1", "bqui.showWorkbooks", false},
+	{"f3", "bqui.searchEverywhere", false},
 	{"cmd+y", "bqui.showHistory", false},
 	{"ctrl+alt+cmd+1", "bqui.inspectorSchema", false},
 	{"ctrl+alt+cmd+2", "bqui.inspectorDetails", false},

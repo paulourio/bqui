@@ -579,3 +579,6 @@ func FilterJobRows(rows []JobRow, q string) []JobRow {
 
 	return out
 }
+
+// Project is the project used by the current History scope.
+func (h *History) Project() string { return h.project }

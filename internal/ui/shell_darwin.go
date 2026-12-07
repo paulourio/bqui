@@ -143,6 +143,7 @@ type Shell struct {
 	// composeWin is the Compose window, while an agent asks (nil
 	// otherwise).
 	composeWin *composeWindow
+	searchWin  *pickerWindow
 
 	*App
 

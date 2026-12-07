@@ -1,0 +1,371 @@
+package picker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/paulourio/bqui/internal/fsbound"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+type fileName struct {
+	store.Query
+	qualified string
+}
+
+func queryHit(q fileName) Hit {
+	return Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Title: q.Name, Detail: "Query · " + q.Workbook}
+}
+
+func nameScore(m *matcher, title, qualified string) int {
+	s := m.nameScore(title)
+	if qualified != "" && qualified != title {
+		s = max(s, m.nameScore(qualified))
+	}
+	return s
+}
+
+func (m *matcher) names() bool    { return m.Mode == All || m.Mode == Names }
+func (m *matcher) sql() bool      { return m.Prompt != "" && (m.Mode == All || m.Mode == SQL) }
+func (m *matcher) metadata() bool { return m.Prompt != "" && (m.Mode == All || m.Mode == Metadata) }
+
+func (s *Session) searchFiles(ctx context.Context, m *matcher, out *sendHits) error {
+	w := s.opts.Workspace
+	if w == nil || w.Library() == nil {
+		return nil
+	}
+	queries := m.Sources&Queries != 0
+	snapshots := m.Sources&Snapshots != 0 && s.reader != nil && w.SnapshotKeepCount() > 0
+	if !queries && !snapshots {
+		return nil
+	}
+	if queries {
+		s.searchEditor(m, out)
+	}
+	if err := s.discoverFiles(ctx, m, out); err != nil {
+		return err
+	}
+	if queries && (m.sql() || m.metadata()) {
+		if err := s.searchQueries(ctx, m, out); err != nil {
+			return err
+		}
+	}
+	if s.library.filesCut {
+		out.flush("Library listing is partial")
+	}
+	if !snapshots {
+		return nil
+	}
+	if !s.library.idsReady {
+		anyRows, err := s.reader.HasSnapshots(ctx)
+		if err != nil || !anyRows {
+			return err
+		}
+		if err := s.loadQueryIDs(ctx); err != nil {
+			return err
+		}
+	}
+	return s.searchSnapshots(ctx, m, out)
+}
+
+func (s *Session) searchEditor(m *matcher, out *sendHits) {
+	w := s.opts.Workspace
+	tab, id := w.PickerTab()
+	q, ok := w.Library().Find(tab.File)
+	if !ok || strings.HasPrefix(q.Workbook, ".") || strings.HasPrefix(q.Name, ".") {
+		return
+	}
+	f := fileName{Query: q, qualified: q.Workbook + "/" + q.Name}
+	if m.names() {
+		if score := nameScore(m, f.Name, f.qualified); score > 0 {
+			h := queryHit(f)
+			h.FileID = id
+			h.Score = score
+			out.add(h)
+		}
+	}
+	if m.sql() {
+		if span, ok := m.locateLines(out.ctx, tab.SQL); ok {
+			h := queryHit(f)
+			h.FileID = id
+			h.Field = SQLField
+			out.add(fillMatchedLine(tab.SQL, h, span))
+		}
+	}
+}
+
+type filePage struct {
+	rows          []fileName
+	done, partial bool
+	err           error
+}
+
+func (s *Session) listFiles() {
+	var rows []fileName
+	flush := func(done, partial bool, err error) {
+		select {
+		case s.library.filePages <- filePage{rows, done, partial, err}:
+		case <-s.ctx.Done():
+		}
+		rows = nil
+	}
+	first := true
+	cut, err := s.opts.Workspace.Library().WalkPickerQueries(s.ctx, func(q store.Query) {
+		rows = append(rows, fileName{Query: q, qualified: q.Workbook + "/" + q.Name})
+		if first || len(rows) == 64 {
+			flush(false, false, nil)
+			first = false
+		}
+	})
+	flush(true, cut, err)
+}
+
+// Discovery belongs to the opening. A new request resumes consuming the
+// same stream and can immediately search the prefix already discovered.
+func (s *Session) discoverFiles(ctx context.Context, m *matcher, out *sendHits) error {
+	lib := &s.library
+	if lib.filePages == nil {
+		lib.filePages = make(chan filePage, 2)
+		s.tasks.Go(s.listFiles)
+	}
+	for i := 0; ; {
+		if m.names() && m.Sources&Queries != 0 {
+			if err := s.matchFileNames(ctx, m, out, i); err != nil {
+				return err
+			}
+			i = len(lib.files)
+		}
+		if lib.filesReady {
+			return lib.fileErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case page := <-lib.filePages:
+			lib.files = append(lib.files, page.rows...)
+			lib.filesReady, lib.filesCut, lib.fileErr = page.done, page.partial, page.err
+		}
+	}
+}
+
+func (s *Session) matchFileNames(ctx context.Context, m *matcher, out *sendHits, i int) error {
+	current, _ := s.opts.Workspace.PickerTab()
+	files := s.library.files
+	for ; i < len(files); i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		q := &files[i]
+		if q.Path == current.File {
+			continue
+		}
+		score := nameScore(m, q.Name, q.qualified)
+		if score == 0 {
+			continue
+		}
+		h := queryHit(*q)
+		h.Score = score
+		out.add(h)
+	}
+	return nil
+}
+
+func (s *Session) searchQueries(ctx context.Context, m *matcher, out *sendHits) error {
+	current, id := s.opts.Workspace.PickerTab()
+	remaining := store.DefaultFindLimits.MaxBytes
+	var cut bool
+	for i := range s.library.files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		q := s.library.files[i]
+		isOpen := current.File == q.Path
+		if !m.metadata() && isOpen {
+			continue
+		}
+		if remaining <= 0 {
+			cut = true
+			break
+		}
+		if stop := searchQueryFile(ctx, m, out, q, isOpen, id, &remaining); stop {
+			cut = true
+			break
+		}
+	}
+	if cut {
+		out.flush("Query scan reached its byte limit")
+	}
+	return nil
+}
+
+func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName, isOpen bool, openID string, remaining *int64) bool {
+	headersOnly := !m.sql() || isOpen
+	meta, sql, used, err := store.ReadPickerQuery(q.Path, *remaining, headersOnly)
+	*remaining -= used
+	if err != nil {
+		if errors.Is(err, fsbound.ErrTooLarge) && *remaining+used <= int64(store.MaxQueryBytes) {
+			return true
+		}
+		out.flush("Some queries could not be read")
+		return false
+	}
+	if isOpen && meta.ID != "" && meta.ID != openID {
+		out.flush("An open query's header has changed")
+		return false
+	}
+	fileID := meta.ID
+	if isOpen {
+		fileID = openID
+	}
+	emitQueryMatches(ctx, m, out, q, fileID, meta, sql, isOpen)
+	return false
+}
+
+func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName, fileID string, meta store.SavedQuery, sql string, isOpen bool) {
+	if m.metadata() {
+		body := queryMetadata(q.Workbook, meta)
+		if span, ok := m.locateLines(ctx, body); ok {
+			h := queryHit(q)
+			h.FileID = fileID
+			h.Field = MetadataField
+			out.add(fillMatchedLine(body, h, span))
+		}
+	}
+	if m.sql() && !isOpen {
+		if span, ok := m.locateLines(ctx, sql); ok {
+			h := queryHit(q)
+			h.FileID = fileID
+			h.Field = SQLField
+			out.add(fillMatchedLine(sql, h, span))
+		}
+	}
+}
+
+func queryMetadata(workbook string, q store.SavedQuery) string {
+	fields := []string{"workbook  " + workbook}
+	if q.Title != "" {
+		fields = append(fields, "title  "+q.Title)
+	}
+	if q.Project != "" {
+		fields = append(fields, "project  "+q.Project)
+	}
+	if q.DefaultDataset != "" {
+		fields = append(fields, "default_dataset  "+q.DefaultDataset)
+	}
+	for _, k := range slices.Sorted(maps.Keys(q.Labels)) {
+		fields = append(fields, "labels."+k+"  "+q.Labels[k])
+	}
+	return strings.Join(fields, "\n")
+}
+
+func (s *Session) loadQueryIDs(ctx context.Context) error {
+	lib := &s.library
+	if lib.ids == nil {
+		lib.ids = make(map[string]int)
+	}
+	current, id := s.opts.Workspace.PickerTab()
+	for ; lib.idsCursor < len(lib.files); lib.idsCursor++ {
+		q := lib.files[lib.idsCursor]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if q.Path == current.File && id != "" {
+			lib.ids[id] = lib.idsCursor
+			continue
+		}
+		meta, _, used, err := store.ReadPickerQuery(q.Path, store.DefaultFindLimits.MaxBytes-lib.idsBytes, true)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		lib.idsBytes += used
+		if err != nil {
+			lib.idsCut = true
+			if errors.Is(err, fsbound.ErrTooLarge) {
+				break
+			}
+			continue
+		}
+		if qid := meta.ID; qid != "" {
+			lib.ids[qid] = lib.idsCursor
+		}
+	}
+	lib.idsReady = true
+	return nil
+}
+
+func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits) error {
+	var readErr error
+	var readBytes int64
+	var bytesCut bool
+	keep := s.opts.Workspace.SnapshotKeepCount()
+	counts := make(map[string]int)
+	cut, err := s.reader.WalkSnapshots(ctx, func(row store.PickerSnapshot) bool {
+		i, ok := s.library.ids[row.FileID]
+		if !ok || counts[row.FileID] >= keep {
+			return true
+		}
+		counts[row.FileID]++
+		q := s.library.files[i]
+		emitSnapshotHead(m, out, q, row)
+		if !m.sql() {
+			return true
+		}
+		body, e := s.reader.SnapshotText(ctx, row.FileID, row.ID, keep)
+		if errors.Is(e, store.ErrSnapshotGone) {
+			return true
+		}
+		if e != nil {
+			readErr = e
+			return false
+		}
+		readBytes += int64(len(body))
+		if readBytes > store.DefaultSnapshotLimits.TotalBytes {
+			bytesCut = true
+			return false
+		}
+		if span, ok := m.locateLines(out.ctx, body); ok {
+			h := snapshotHit(q, row, row.Taken.Local().Format("2006-01-02 15:04"))
+			h.Field = SQLField
+			out.add(fillMatchedLine(body, h, span))
+		}
+		return true
+	})
+	if readErr != nil {
+		return readErr
+	}
+	if cut || bytesCut || s.library.filesCut || s.library.idsCut {
+		out.flush("Snapshot coverage is partial")
+	}
+	return err
+}
+
+func snapshotHit(q fileName, row store.PickerSnapshot, label string) Hit {
+	return Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.Name, Detail: fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)}
+}
+
+func emitSnapshotHead(m *matcher, out *sendHits, q fileName, row store.PickerSnapshot) {
+	var label string
+	if m.names() {
+		if score := nameScore(m, q.Name, ""); score > 0 {
+			label = row.Taken.Local().Format("2006-01-02 15:04")
+			h := snapshotHit(q, row, label)
+			h.Score = score
+			out.add(h)
+		}
+	}
+	if m.metadata() {
+		if label == "" {
+			label = row.Taken.Local().Format("2006-01-02 15:04")
+		}
+		meta := strings.Join([]string{q.Workbook, row.Source, label}, " ")
+		if span, ok := m.locateLines(out.ctx, meta); ok {
+			h := snapshotHit(q, row, label)
+			h.Field = MetadataField
+			out.add(fillMatchedLine(meta, h, span))
+		}
+	}
+}

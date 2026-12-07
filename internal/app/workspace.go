@@ -318,6 +318,13 @@ func (w *Workspace) Tab() store.Tab {
 	return w.tab
 }
 
+// PickerTab captures the editor text and its file ID under the same lock.
+func (w *Workspace) PickerTab() (store.Tab, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tab, w.fileID
+}
+
 // QueryText returns a query file's SQL without its header: the editor's
 // text for the open query (it may be newer than the file), else the file's
 // body, read up to store.MaxQueryBytes.
@@ -938,4 +945,13 @@ func (w *Workspace) libraryQuery(path string) (store.Query, bool) {
 	}
 
 	return w.opts.Library.Find(path)
+}
+
+// OpenPickerReader gives a search window its own history reader. A workspace
+// without persistence has no local runs or snapshots.
+func (w *Workspace) OpenPickerReader(ctx context.Context) (*store.PickerReader, error) {
+	if w.opts.DB == nil {
+		return nil, errors.New("local run and snapshot history unavailable")
+	}
+	return w.opts.DB.OpenPickerReader(ctx)
 }

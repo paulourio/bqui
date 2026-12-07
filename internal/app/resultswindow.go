@@ -109,6 +109,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.openQuery9":            RoleNone,
 	"bqui.insertReference":       RoleNone,
 	"bqui.copyReference":         RoleNone,
+	"bqui.searchEverywhere":      RoleNone,
 	"bqui.showHistory":           RoleNone,
 	"bqui.toggleContent":         RoleNone,
 	"bqui.showExplorer":          RoleNone,
