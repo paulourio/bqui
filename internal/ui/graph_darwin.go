@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/paulourio/bqui/internal/appkit"
@@ -52,9 +53,12 @@ type GraphPane struct {
 	top    int64 // the metric's largest stage value
 	// calls are each stage's notable calls (plan.Stage.Calls), call the
 	// one picked from a pill ("" none) and calling the stages calling it.
-	calls   map[int64]stageCalls
-	call    string
-	calling map[int64]bool
+	calls map[int64]stageCalls
+	// callsBusy: a read of stages SetPlan left pending runs
+	// (readPending).
+	callsBusy bool
+	call      string
+	calling   map[int64]bool
 	// pills and labels are what Draw draws and hit tests use, computed
 	// with the layout.
 	pills  []GraphPill
@@ -284,7 +288,11 @@ func ink(c colorscale.RGB) objc.ID { return appkit.RGB(c.R, c.G, c.B, 1) }
 func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.plan = pl
 	g.inks.reset()
-	g.calls = graphCalls(pl, g.calls)
+
+	var pending []plan.Stage
+
+	g.calls, pending = graphCalls(pl, g.calls)
+	g.readPending(pl, pending)
 
 	g.top = g.plan.MaxOf(g.metric)
 	appkit.SetHidden(g.note, pl != nil)
@@ -293,6 +301,49 @@ func (g *GraphPane) SetPlan(pl *plan.Plan) {
 	g.relayout()
 	g.setCall(g.call)
 }
+
+// readPending reads the calls of the stages SetPlan left pending, off the
+// main thread, one read at a time: a finished job shown once (Open Job,
+// a run shown again, a Results window) gets no later update, so its
+// pills must not wait for one. The result applies only to the plan still
+// shown; if the plan changed meanwhile, the new plan's pending stages
+// are read next.
+func (g *GraphPane) readPending(pl *plan.Plan, pending []plan.Stage) {
+	if len(pending) == 0 || g.callsBusy {
+		return
+	}
+
+	g.callsBusy = true
+
+	go func() {
+		got := readCalls(pending)
+
+		g.post(func() {
+			g.callsBusy = false
+
+			if g.plan != pl {
+				// The plan changed meanwhile: its SetPlan found this read
+				// busy, so read what it left pending now.
+				g.readPending(g.plan, unread(g.plan, g.calls))
+
+				return
+			}
+
+			maps.Copy(g.calls, got)
+
+			g.pills = g.layoutPills()
+			g.setCall(g.call)
+			appkit.SetNeedsDisplay(g.Canvas)
+		})
+	}()
+}
+
+// CallsPending reports whether a read of pending stages' calls is in
+// flight (tests).
+func (g *GraphPane) CallsPending() bool { return g.callsBusy }
+
+// StageCalls is the calls shown for stage id (tests).
+func (g *GraphPane) StageCalls(id int64) []string { return g.calls[id].calls }
 
 // setMetric colours the nodes by metric i of plan.Metrics.
 func (g *GraphPane) setMetric(i int) {

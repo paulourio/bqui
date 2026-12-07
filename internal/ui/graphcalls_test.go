@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -29,7 +30,7 @@ func callsPlan(n int, status, sub string) *plan.Plan {
 func TestGraphCallsReuse(t *testing.T) {
 	t.Parallel()
 
-	first := graphCalls(callsPlan(2, "COMPLETE", "$1 := SUM($2)"), nil)
+	first, _ := graphCalls(callsPlan(2, "COMPLETE", "$1 := SUM($2)"), nil)
 	if !reflect.DeepEqual(first[0].calls, []string{"SUM"}) {
 		t.Fatalf("calls %+v", first)
 	}
@@ -39,22 +40,22 @@ func TestGraphCallsReuse(t *testing.T) {
 	c.calls = []string{"KEPT"}
 	first[0] = c
 
-	again := graphCalls(callsPlan(2, "COMPLETE", "$1 := SUM($2)"), first)
+	again, _ := graphCalls(callsPlan(2, "COMPLETE", "$1 := SUM($2)"), first)
 	if !reflect.DeepEqual(again[0].calls, []string{"KEPT"}) {
 		t.Errorf("a complete stage was read again: %q", again[0].calls)
 	}
 
-	changed := graphCalls(callsPlan(2, "COMPLETE", "$1 := MAX($2)"), first)
+	changed, _ := graphCalls(callsPlan(2, "COMPLETE", "$1 := MAX($2)"), first)
 	if !reflect.DeepEqual(changed[0].calls, []string{"MAX"}) {
 		t.Errorf("another plan's stage kept old calls: %q", changed[0].calls)
 	}
 
-	running := graphCalls(callsPlan(2, "RUNNING", "$1 := SUM($2)"), nil)
+	running, _ := graphCalls(callsPlan(2, "RUNNING", "$1 := SUM($2)"), nil)
 	r := running[0]
 	r.calls = []string{"KEPT"}
 	running[0] = r
 
-	if got := graphCalls(callsPlan(2, "RUNNING", "$1 := SUM($2)"), running); !reflect.DeepEqual(got[0].calls, []string{"SUM"}) {
+	if got, _ := graphCalls(callsPlan(2, "RUNNING", "$1 := SUM($2)"), running); !reflect.DeepEqual(got[0].calls, []string{"SUM"}) {
 		t.Errorf("a running stage was not read again: %q", got[0].calls)
 	}
 }
@@ -68,12 +69,22 @@ func TestGraphCallsBudget(t *testing.T) {
 	per := plan.MaxCallScanBytes // each stage reads its cap (3 × 8 KiB of text)
 
 	under := graphCallsBudget / per
-	if got := graphCalls(callsPlan(under, "RUNNING", sub), nil); len(got) != under {
+	if got, pending := graphCalls(callsPlan(under, "RUNNING", sub), nil); len(got) != under || len(pending) != 0 {
 		t.Errorf("under the budget: %d of %d stages read", len(got), under)
 	}
 
-	if got := graphCalls(callsPlan(under+3, "RUNNING", sub), nil); len(got) != under {
-		t.Errorf("over the budget: %d stages read, want %d", len(got), under)
+	over := callsPlan(under+3, "COMPLETE", sub)
+
+	got, pending := graphCalls(over, nil)
+	if len(got) != under || len(pending) != 3 {
+		t.Errorf("over the budget: %d stages read, %d pending; want %d and 3", len(got), len(pending), under)
+	}
+
+	// The pending ones are read later, and then every stage has its call.
+	maps.Copy(got, readCalls(pending))
+
+	if left := unread(over, got); len(left) != 0 || !reflect.DeepEqual(got[int64(under+2)].calls, []string{"SUM"}) {
+		t.Errorf("after the pending read: %d unread, last stage %q", len(left), got[int64(under+2)].calls)
 	}
 
 	// Calls reads at most MaxCallScanBytes of a stage: a call past it

@@ -121,12 +121,15 @@ func keyOf(st plan.Stage) stageKey {
 // graphCalls is each stage's notable calls for pl. A stage that was
 // complete in the last update (prev), with the same steps, keeps the
 // calls read then, since a complete stage's steps no longer change; the
-// others are read again, within graphCallsBudget.
-func graphCalls(pl *plan.Plan, prev map[int64]stageCalls) map[int64]stageCalls {
+// others are read again, within graphCallsBudget. The stages past the
+// budget are returned as pending, for readCalls off the main thread.
+func graphCalls(pl *plan.Plan, prev map[int64]stageCalls) (map[int64]stageCalls, []plan.Stage) {
 	out := make(map[int64]stageCalls)
 	if pl == nil {
-		return out
+		return out, nil
 	}
+
+	var pending []plan.Stage
 
 	budget := graphCallsBudget
 
@@ -139,11 +142,46 @@ func graphCalls(pl *plan.Plan, prev map[int64]stageCalls) map[int64]stageCalls {
 		}
 
 		if budget <= 0 {
+			pending = append(pending, st)
+
 			continue
 		}
 
-		out[st.ID] = stageCalls{key: key, complete: st.Status == "COMPLETE", calls: st.Calls()}
+		out[st.ID] = readStage(st)
 		budget -= min(stageBytes(st), plan.MaxCallScanBytes)
+	}
+
+	return out, pending
+}
+
+// unread is pl's stages that calls has no entry for.
+func unread(pl *plan.Plan, calls map[int64]stageCalls) []plan.Stage {
+	if pl == nil {
+		return nil
+	}
+
+	var out []plan.Stage
+
+	for _, st := range pl.Stages {
+		if _, ok := calls[st.ID]; !ok {
+			out = append(out, st)
+		}
+	}
+
+	return out
+}
+
+// readStage reads one stage's calls.
+func readStage(st plan.Stage) stageCalls {
+	return stageCalls{key: keyOf(st), complete: st.Status == "COMPLETE", calls: st.Calls()}
+}
+
+// readCalls reads the calls of stages (graphCalls' pending ones); each
+// reads at most plan.MaxCallScanBytes.
+func readCalls(stages []plan.Stage) map[int64]stageCalls {
+	out := make(map[int64]stageCalls, len(stages))
+	for _, st := range stages {
+		out[st.ID] = readStage(st)
 	}
 
 	return out
