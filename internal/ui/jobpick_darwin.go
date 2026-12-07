@@ -118,7 +118,12 @@ type jobPick struct {
 	loadedAt    time.Time
 	finalLoaded bool
 	unsettled   int // final listings that still showed a statement running
-	refresh     *time.Timer
+	// listFailures counts final listings that failed (jobs.list denied,
+	// an outage); past maxUnsettledListings the tree stops listing and
+	// says why (listFailed).
+	listFailures int
+	listFailed   string
+	refresh      *time.Timer
 }
 
 func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
@@ -240,7 +245,9 @@ func (p *jobPick) load(final bool) {
 
 			if err != nil {
 				slog.Default().Warn("script statements", "job", ref.JobID, "error", err)
+				p.listingFailed(err, final)
 			} else {
+				p.listFailed = ""
 				p.loaded(sc, final)
 			}
 
@@ -253,6 +260,25 @@ func (p *jobPick) load(final bool) {
 		})
 	}()
 }
+
+// listingFailed counts a failed final listing: past the bound on
+// listings after a script ends, the tree stops listing and says why. A
+// failing listing while the script runs is retried with the run.
+func (p *jobPick) listingFailed(err error, final bool) {
+	if !final {
+		return
+	}
+
+	if p.listFailures++; p.listFailures >= maxUnsettledListings {
+		p.finalLoaded = true
+		p.listFailed = listingFailedNote + err.Error()
+		p.show()
+	}
+}
+
+// listingFailedNote leads the tree's note when its script's statements
+// could not be listed.
+const listingFailedNote = "Statements could not be listed: "
 
 // loaded shows a listing; the final one picks the script's last
 // statement unless the user picked a node meanwhile or the run is shown
@@ -324,7 +350,12 @@ func (p *jobPick) show() {
 	groups := app.GroupStatements(p.script)
 	view, g := p.view(groups)
 	p.list.pickedGroup = g
-	p.list.Show(rows, p.script.Note())
+	note := p.script.Note()
+	if p.listFailed != "" {
+		note = p.listFailed
+	}
+
+	p.list.Show(rows, note)
 
 	if p.held == nil && p.picked < 0 && app.IsScriptJob(p.parent) {
 		p.prefetch()
@@ -733,6 +764,7 @@ func (p *jobPick) reset() {
 	p.picked, p.userPicked, p.stayOnScript, p.endPicked, p.unfolded = -1, false, false, false, false
 	p.pickedKey, p.pickedJob = nil, ""
 	p.loading, p.again, p.finalLoaded, p.loadedAt, p.unsettled = false, false, false, time.Time{}, 0
+	p.listFailures, p.listFailed = 0, ""
 }
 
 // sortTarget is the statement a sort of cur edits when cur is the shown
