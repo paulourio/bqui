@@ -34,6 +34,10 @@ type corpusCase struct {
 	// (the golden format without the weak marker). "S07 -" says a stage
 	// draws nothing.
 	Want []string `json:"want"`
+	// Nested are true parts inside a wanted part of the same stage: the
+	// mapper draws the outer one, but drawing one of these when it misses
+	// the outer one is not wrong.
+	Nested []string `json:"nested,omitempty"`
 	// Note is the expected Map.Note, when not "".
 	WantNote string `json:"wantNote,omitempty"`
 }
@@ -93,7 +97,7 @@ func lines(sql string, p *plan.Plan, m *Map) []string {
 }
 
 // corpusStats counts boxes against the hand-written expectations.
-type corpusStats struct{ want, drawn, right int }
+type corpusStats struct{ want, drawn, right, hit int }
 
 // TestCorpus maps every corpus case, compares the boxes with the golden
 // (regressions) and with the hand-written expectations: a wrong box
@@ -127,13 +131,13 @@ func TestCorpus(t *testing.T) {
 			t.Fatalf("%s: source %q", name, c.Source)
 		}
 
-		count(st, got, c.Want)
+		count(st, got, c)
 	}
 
 	for _, src := range []string{"captured", "synthetic"} {
 		st := stats[src]
-		t.Logf("%s: %d boxes expected, %d drawn, %d right (precision %s, recall %s)",
-			src, st.want, st.drawn, st.right, pct(st.right, st.drawn), pct(st.right, st.want))
+		t.Logf("%s: %d boxes expected, %d drawn, %d true, %d expected found (precision %s, recall %s)",
+			src, st.want, st.drawn, st.right, st.hit, pct(st.right, st.drawn), pct(st.hit, st.want))
 	}
 }
 
@@ -201,7 +205,7 @@ func checkCase(t *testing.T, name string, c corpusCase) []string {
 	}
 
 	for _, d := range drawn {
-		if !slices.Contains(wantBoxes, d) {
+		if !slices.Contains(wantBoxes, d) && !slices.Contains(c.Nested, d) {
 			t.Errorf("%s: wrong box %s", name, d)
 		}
 	}
@@ -215,8 +219,10 @@ func checkCase(t *testing.T, name string, c corpusCase) []string {
 	return drawn
 }
 
-func count(st *corpusStats, drawn, want []string) {
-	for _, w := range want {
+// count adds a case: right boxes are true parts (wanted or nested in a
+// wanted one), hits are wanted boxes drawn.
+func count(st *corpusStats, drawn []string, c corpusCase) {
+	for _, w := range c.Want {
 		if !strings.HasSuffix(w, " -") {
 			st.want++
 		}
@@ -225,7 +231,11 @@ func count(st *corpusStats, drawn, want []string) {
 	st.drawn += len(drawn)
 
 	for _, d := range drawn {
-		if slices.Contains(want, d) {
+		if slices.Contains(c.Want, d) {
+			st.hit++
+		}
+
+		if slices.Contains(c.Want, d) || slices.Contains(c.Nested, d) {
 			st.right++
 		}
 	}

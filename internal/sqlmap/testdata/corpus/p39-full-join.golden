@@ -1,0 +1,4 @@
+S00 Column "corpus" @63
+S00 Table "`bigquery-public-data.samples.shakespeare`" @75
+S00 Filter "corpus_date < 1600" @124
+S00 Join "FULL JOIN (SELECT DISTINCT corpus FROM `bigquery-public-data.samples.shakespeare` WHERE corpus_date > 1600) b ON a.corpus = b.corpus" @146

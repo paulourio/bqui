@@ -1,7 +1,65 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "FROM `bigquery-public-data.samples.shakespeare` |> WHERE word_count > 10 |> AGGREGATE SUM(word_count) AS n GROUP BY corpus |> ORDER BY n DESC |> LIMIT 3",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word_count, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE greater($1, 10)"
+      ]
+     },
+     {
+      "kind": "SORT",
+      "substeps": [
+       "$51 DESC",
+       "LIMIT 3"
+      ]
+     },
+     {
+      "kind": "SORT",
+      "substeps": [
+       "$10 DESC",
+       "LIMIT 3"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $30",
+       "$10 := SUM($20)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $30 := $2",
+       "$20 := SUM($1)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$60, $61",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @5",
+  "S00 Filter \"word_count > 10\" @57",
+  "S00 Aggregate \"SUM(word_count)\" @86",
+  "S00 GroupBy \"GROUP BY corpus\" @107",
+  "S00 Sort \"ORDER BY n DESC\" @126",
+  "S00 Limit \"LIMIT 3\" @145"
+ ]
 }

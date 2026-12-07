@@ -1,7 +1,63 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT DISTINCT a.corpus FROM `bigquery-public-data.samples.shakespeare` a WHERE EXISTS (SELECT 1 FROM `bigquery-public-data.samples.shakespeare` b WHERE b.corpus = a.corpus AND b.word = 'love')",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:corpus",
+       "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$11:corpus, $10:word",
+       "FROM bigquery-public-data.samples.shakespeare__1_",
+       "WHERE equal($10, 'love')"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $30"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $30 := $20"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$20 := $1",
+       "SEMI HASH JOIN ALL  WITH ALL  ON $1 = $11"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$40",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"a.corpus\" @16",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @30",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @103",
+  "S00 Column \"b.corpus\" @154",
+  "S00 Column \"a.corpus\" @165",
+  "S00 Filter \"b.word = 'love'\" @178"
+ ]
 }

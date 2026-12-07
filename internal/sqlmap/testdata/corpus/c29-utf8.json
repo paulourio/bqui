@@ -1,24 +1,18 @@
 {
- "source": "synthetic",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "-- café ☃ 😀\nSELECT word FROM `bigquery-public-data.samples.shakespeare` WHERE corpus = 'ñ😀'",
  "plan": {
   "queryPlan": [
    {
-    "id": "0",
-    "name": "S00: Input",
-    "inputStages": [],
+    "name": "S00: Output",
     "steps": [
      {
       "kind": "READ",
       "substeps": [
-       "$1:word, $3:corpus",
-       "FROM bigquery-public-data.samples.shakespeare"
-      ]
-     },
-     {
-      "kind": "FILTER",
-      "substeps": [
-       "equal($3, 'ñ😀')"
+       "$1:word, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE equal($2, 'ñ😀')"
       ]
      },
      {

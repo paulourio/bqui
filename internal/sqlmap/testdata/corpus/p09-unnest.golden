@@ -1,0 +1,2 @@
+S00 Column "t.visitId" @20
+S00 Table "`bigquery-public-data.google_analytics_sample.ga_sessions_20170801`" @35

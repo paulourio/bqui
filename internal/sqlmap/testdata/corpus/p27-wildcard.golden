@@ -1,0 +1,3 @@
+S00 Table "`bigquery-public-data.google_analytics_sample.ga_sessions_*`" @33
+S00 Filter "_TABLE_SUFFIX = '20170801'" @100
+S01 -

@@ -1,7 +1,45 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT SAFE_CAST(corpus_date AS STRING) AS y, UPPER(word) AS w FROM `bigquery-public-data.samples.shakespeare` WHERE LOWER(corpus) LIKE 'h%'",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $3:corpus_date, $2:corpus",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE like(lower($2), 'h%')"
+      ]
+     },
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$10 := SAFE_EXPR(CAST($3 AS STRING))",
+       "$11 := upper($1)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10, $11",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Function \"SAFE_CAST(corpus_date AS STRING)\" @7",
+  "S00 Function \"UPPER(word)\" @46",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @68",
+  "S00 Filter \"LOWER(corpus) LIKE 'h%'\" @117"
+ ],
+ "nested": [
+  "S00 Column \"corpus_date\" @17"
+ ]
 }

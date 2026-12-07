@@ -1,0 +1,4 @@
+S00 Column "t.totals.visits" @7
+S00 Column "t.device.browser" @24
+S00 Table "`bigquery-public-data.google_analytics_sample.ga_sessions_20170801`" @46
+S00 Column "t.totals.visits" @125

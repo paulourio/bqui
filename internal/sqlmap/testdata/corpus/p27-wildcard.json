@@ -1,7 +1,70 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT COUNT(*) AS sessions FROM `bigquery-public-data.google_analytics_sample.ga_sessions_*` WHERE _TABLE_SUFFIX = '20170801'",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Input",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:_TABLE_SUFFIX",
+       "FROM bigquery-public-data.google_analytics_sample.ga_sessions_*",
+       "WHERE equal($1, '20170801')"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "$20 := COUNT_STAR()"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$20",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "inputStages": [
+     "0"
+    ],
+    "name": "S01: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$20",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "$10 := SUM_OF_COUNTS($20)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$10",
+       "TO __stage01_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Aggregate \"COUNT(*)\" @7",
+  "S00 Table \"`bigquery-public-data.google_analytics_sample.ga_sessions_*`\" @33",
+  "S00 Filter \"_TABLE_SUFFIX = '20170801'\" @100",
+  "S01 Aggregate \"COUNT(*)\" @7"
+ ]
 }

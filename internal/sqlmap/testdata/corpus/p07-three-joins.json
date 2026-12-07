@@ -1,7 +1,70 @@
 {
- "source": "pending",
- "sql": "SELECT a.word, b.corpus_date, c.word_count FROM `bigquery-public-data.samples.shakespeare` a JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus AND a.word = b.word JOIN `bigquery-public-data.samples.shakespeare` c USING (word) WHERE a.word_count > 100",
+ "source": "captured",
+ "note": "captured 2026-12-07",
+ "sql": "SELECT a.word, b.corpus_date, c.word_count FROM `bigquery-public-data.samples.shakespeare` a JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus AND a.word = b.word JOIN `bigquery-public-data.samples.shakespeare` c ON c.word = a.word AND c.corpus = b.corpus WHERE a.word_count > 100",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$20:word, $22:corpus, $21:word_count",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE greater($21, 100)"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:word, $11:corpus, $12:corpus_date",
+       "FROM bigquery-public-data.samples.shakespeare__1_"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:word, $2:word_count, $3:corpus",
+       "FROM bigquery-public-data.samples.shakespeare__2_"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$40 := $32, $41 := $30, $42 := $2",
+       "INNER HASH JOIN ALL  WITH ALL  ON $30 = $1, $31 = $3"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$30 := $20, $31 := $11, $32 := $12",
+       "INNER HASH JOIN ALL  WITH ALL  ON $22 = $11, $20 = $10"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$42, $40, $41",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"a.word\" @7",
+  "S00 Column \"b.corpus_date\" @15",
+  "S00 Column \"c.word_count\" @30",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @48",
+  "S00 Join \"JOIN `bigquery-public-data.samples.shakespeare` b ON a.corpus = b.corpus AND a.word = b.word\" @93",
+  "S00 Join \"JOIN `bigquery-public-data.samples.shakespeare` c ON c.word = a.word AND c.corpus = b.corpus\" @186",
+  "S00 Filter \"a.word_count > 100\" @285"
+ ],
+ "nested": [
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @98",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @191"
+ ]
 }

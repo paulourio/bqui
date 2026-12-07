@@ -1,0 +1,5 @@
+S00 Column "a.corpus" @7
+S00 Aggregate "MAX(b.word_count)" @25
+S00 Column "a.corpus" @110
+S00 Table "`bigquery-public-data.samples.shakespeare`" @130
+S00 Filter "a.word = 'king'" @181

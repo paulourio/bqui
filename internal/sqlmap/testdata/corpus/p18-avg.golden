@@ -1,0 +1,4 @@
+S00 Column "corpus" @7
+S00 Aggregate "AVG(word_count)" @15
+S00 Table "`bigquery-public-data.samples.shakespeare`" @41
+S00 GroupBy "GROUP BY corpus" @84

@@ -1,0 +1,6 @@
+S00 Column "corpus" @7
+S00 Aggregate "COUNTIF(word_count > 10)" @15
+S00 Aggregate "COUNT(DISTINCT word)" @46
+S00 Aggregate "MIN(word)" @73
+S00 Table "`bigquery-public-data.samples.shakespeare`" @93
+S00 GroupBy "GROUP BY corpus" @136

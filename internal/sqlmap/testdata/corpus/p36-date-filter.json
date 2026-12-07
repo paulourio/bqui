@@ -1,7 +1,37 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT name FROM `bigquery-public-data.austin_bikeshare.bikeshare_stations` WHERE modified_date > TIMESTAMP '2020-01-01'",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:name, $2:modified_date",
+       "FROM bigquery-public-data.austin_bikeshare.bikeshare_stations",
+       "WHERE greater($2, 1577836800.000000000)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"name\" @7",
+  "S00 Table \"`bigquery-public-data.austin_bikeshare.bikeshare_stations`\" @17",
+  "S00 Filter \"modified_date > TIMESTAMP '2020-01-01'\" @82"
+ ],
+ "nested": [
+  "S00 Column \"modified_date\" @82"
+ ]
 }

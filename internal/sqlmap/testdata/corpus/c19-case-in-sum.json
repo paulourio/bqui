@@ -1,12 +1,11 @@
 {
- "source": "synthetic",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT corpus, SUM(CASE WHEN word_count > 5 THEN LENGTH(word) END) AS n, SUM(word_count) AS w FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus",
  "plan": {
   "queryPlan": [
    {
-    "id": "0",
-    "name": "S00: Aggregate+",
-    "inputStages": [],
+    "name": "S00: Output",
     "steps": [
      {
       "kind": "READ",
@@ -18,21 +17,29 @@
      {
       "kind": "AGGREGATE",
       "substeps": [
-       "GROUP BY $10 := $3",
-       "$11 := SUM($20)",
-       "$12 := SUM($2)"
+       "GROUP BY $50 := $40",
+       "$10 := SUM($20)",
+       "$11 := SUM($21)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $3",
+       "$20 := SUM($30)",
+       "$21 := SUM($2)"
       ]
      },
      {
       "kind": "COMPUTE",
       "substeps": [
-       "$20 := if(greater($2, 5), LENGTH($1), NULL)"
+       "$30 := case_no_value(greater($2, 5), length($1), NULL)"
       ]
      },
      {
       "kind": "WRITE",
       "substeps": [
-       "$10, $11, $12",
+       "$50, $10, $11",
        "TO __stage00_output"
       ]
      }

@@ -1,24 +1,18 @@
 {
- "source": "synthetic",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT s.word FROM `bigquery-public-data.samples.shakespeare` AS s WHERE s.word_count > 10",
  "plan": {
   "queryPlan": [
    {
-    "id": "0",
-    "name": "S00: Input",
-    "inputStages": [],
+    "name": "S00: Output",
     "steps": [
      {
       "kind": "READ",
       "substeps": [
        "$1:word, $2:word_count",
-       "FROM bigquery-public-data.samples.shakespeare"
-      ]
-     },
-     {
-      "kind": "FILTER",
-      "substeps": [
-       "greater($2, 10)"
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE greater($2, 10)"
       ]
      },
      {

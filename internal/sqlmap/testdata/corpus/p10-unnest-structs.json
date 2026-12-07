@@ -1,7 +1,34 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT visitId, hitNumber FROM `bigquery-public-data.google_analytics_sample.ga_sessions_20170801`, UNNEST(hits)",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:visitId, $2:hits.hitNumber",
+       "FROM bigquery-public-data.google_analytics_sample.ga_sessions_20170801"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $10",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"visitId\" @7",
+  "S00 Column \"hitNumber\" @16",
+  "S00 Table \"`bigquery-public-data.google_analytics_sample.ga_sessions_20170801`\" @31",
+  "S00 Column \"hits\" @107"
+ ]
 }

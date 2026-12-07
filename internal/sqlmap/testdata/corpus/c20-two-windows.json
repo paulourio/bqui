@@ -1,13 +1,11 @@
 {
- "source": "synthetic",
- "note": "S01's window keys do not trace and two calls have its shape: no box",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC) AS a, ROW_NUMBER() OVER (PARTITION BY word ORDER BY word_count DESC) AS b FROM `bigquery-public-data.samples.shakespeare`",
  "plan": {
   "queryPlan": [
    {
-    "id": "0",
     "name": "S00: Input",
-    "inputStages": [],
     "steps": [
      {
       "kind": "READ",
@@ -19,19 +17,31 @@
      {
       "kind": "ANALYTIC_FUNCTION",
       "substeps": [
-       "$30 := ROW_NUMBER() OVER (PARTITION BY $3 ORDER BY $2 DESC)"
+       "$10 := ROW_NUMBER() OVER (PARTITION BY $50 ORDER BY $51 DESC)"
+      ]
+     },
+     {
+      "kind": "SORT",
+      "substeps": [
+       "$40 ASC, $41 DESC"
       ]
      },
      {
       "kind": "ANALYTIC_FUNCTION",
       "substeps": [
-       "$31 := ROW_NUMBER() OVER (PARTITION BY $1 ORDER BY $2 DESC)"
+       "$20 := ROW_NUMBER() OVER (PARTITION BY $32 ORDER BY $31 DESC)"
+      ]
+     },
+     {
+      "kind": "SORT",
+      "substeps": [
+       "$3 ASC, $2 DESC"
       ]
      },
      {
       "kind": "WRITE",
       "substeps": [
-       "$30, $31",
+       "$10, $60",
        "TO __stage00_output"
       ]
      }
@@ -39,26 +49,22 @@
    },
    {
     "id": "1",
-    "name": "S01: Sort+",
-    "inputStages": [],
+    "inputStages": [
+     "0"
+    ],
+    "name": "S01: Output",
     "steps": [
      {
       "kind": "READ",
       "substeps": [
-       "$40, $41",
-       "FROM __SHUFFLE0"
-      ]
-     },
-     {
-      "kind": "ANALYTIC_FUNCTION",
-      "substeps": [
-       "$50 := ROW_NUMBER() OVER (PARTITION BY $40 ORDER BY $41 DESC)"
+       "$10, $60",
+       "FROM __stage00_output"
       ]
      },
      {
       "kind": "WRITE",
       "substeps": [
-       "$50",
+       "$10, $60",
        "TO __stage01_output"
       ]
      }
@@ -69,7 +75,12 @@
  "want": [
   "S00 Window \"ROW_NUMBER() OVER (PARTITION BY corpus ORDER BY word_count DESC)\" @7",
   "S00 Window \"ROW_NUMBER() OVER (PARTITION BY word ORDER BY word_count DESC)\" @78",
-  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @151",
-  "S01 -"
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @151"
+ ],
+ "nested": [
+  "S00 Column \"corpus\" @39",
+  "S00 Column \"word_count\" @55",
+  "S00 Column \"word\" @110",
+  "S00 Column \"word_count\" @124"
  ]
 }

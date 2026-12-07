@@ -1,7 +1,66 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT a.corpus, (SELECT MAX(b.word_count) FROM `bigquery-public-data.samples.shakespeare` b WHERE b.corpus = a.corpus) AS m FROM `bigquery-public-data.samples.shakespeare` a WHERE a.word = 'king'",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$2:corpus, $1:word",
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE equal($1, 'king')"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:word_count, $11:corpus",
+       "FROM bigquery-public-data.samples.shakespeare__1_"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$60 := $2, $61 := $20",
+       "LEFT OUTER HASH JOIN ALL  WITH ALL  ON $2 = $50"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $50 := $40",
+       "$20 := MAX($30)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $40 := $11",
+       "$30 := MAX($10)"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$60, $61",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"a.corpus\" @7",
+  "S00 Aggregate \"MAX(b.word_count)\" @25",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @48",
+  "S00 Column \"b.corpus\" @99",
+  "S00 Column \"a.corpus\" @110",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @130",
+  "S00 Filter \"a.word = 'king'\" @181"
+ ]
 }

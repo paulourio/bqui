@@ -1,33 +1,105 @@
 {
- "source": "synthetic",
- "note": "SUM(word_count) sits in two CTEs: the SUM gets no box",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "WITH x AS (SELECT corpus, SUM(word_count) AS s FROM `bigquery-public-data.samples.shakespeare` GROUP BY corpus), y AS (SELECT word, SUM(word_count) AS s FROM `bigquery-public-data.samples.shakespeare` GROUP BY word) SELECT x.s, y.s FROM x CROSS JOIN y",
  "plan": {
   "queryPlan": [
    {
-    "id": "0",
-    "name": "S00: Aggregate+",
-    "inputStages": [],
+    "name": "S00: Input",
     "steps": [
      {
       "kind": "READ",
       "substeps": [
-       "$1:corpus, $2:word_count",
+       "$1:word_count, $2:corpus",
        "FROM bigquery-public-data.samples.shakespeare"
+      ]
+     },
+     {
+      "kind": "READ",
+      "substeps": [
+       "$10:word, $11:word_count",
+       "FROM bigquery-public-data.samples.shakespeare__1_"
+      ]
+     },
+     {
+      "kind": "JOIN",
+      "substeps": [
+       "$100 := $20, $101 := $30",
+       "CROSS ALL  WITH ALL "
       ]
      },
      {
       "kind": "AGGREGATE",
       "substeps": [
-       "GROUP BY $10 := $1",
-       "$11 := SUM($2)"
+       "GROUP BY $70 := $60",
+       "$20 := SUM($40)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $60 := $2",
+       "$40 := SUM($1)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $90 := $80",
+       "$30 := SUM($50)"
+      ]
+     },
+     {
+      "kind": "AGGREGATE",
+      "substeps": [
+       "GROUP BY $80 := $10",
+       "$50 := SUM($11)"
       ]
      },
      {
       "kind": "WRITE",
       "substeps": [
-       "$10, $11",
+       "$100, $101",
        "TO __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "1",
+    "inputStages": [
+     "0"
+    ],
+    "name": "S01: Repartition",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "FROM __stage00_output"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "2",
+    "inputStages": [
+     "1",
+     "0"
+    ],
+    "name": "S02: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$100, $101",
+       "FROM __stage00_output"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$100, $101",
+       "TO __stage02_output"
       ]
      }
     ]
@@ -36,8 +108,17 @@
  },
  "want": [
   "S00 Column \"corpus\" @18",
-  "S00 Column \"word_count\" @30",
   "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @52",
-  "S00 GroupBy \"GROUP BY corpus\" @95"
+  "S00 Aggregate \"SUM(word_count)\" @26",
+  "S00 GroupBy \"GROUP BY corpus\" @95",
+  "S00 Column \"word\" @126",
+  "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @158",
+  "S00 Aggregate \"SUM(word_count)\" @132",
+  "S00 GroupBy \"GROUP BY word\" @201",
+  "S00 Join \"CROSS JOIN y\" @239"
+ ],
+ "nested": [
+  "S00 Column \"word_count\" @30",
+  "S00 Column \"word_count\" @136"
  ]
 }

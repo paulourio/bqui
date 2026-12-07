@@ -1,0 +1,3 @@
+S00 Column "word" @7
+S00 Table "`bigquery-public-data.samples.shakespeare`" @17
+S00 Filter "corpus = 'hamlet'" @66

@@ -1,66 +1,32 @@
 {
- "source": "synthetic",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT word, word_count FROM `bigquery-public-data.samples.shakespeare` WHERE corpus = 'hamlet' ORDER BY word_count DESC LIMIT 10",
  "plan": {
   "queryPlan": [
    {
-    "id": "0",
-    "name": "S00: Input",
-    "inputStages": [],
+    "name": "S00: Output",
     "steps": [
      {
       "kind": "READ",
       "substeps": [
        "$1:word, $2:word_count, $3:corpus",
-       "FROM bigquery-public-data.samples.shakespeare"
-      ]
-     },
-     {
-      "kind": "FILTER",
-      "substeps": [
-       "equal($3, 'hamlet')"
+       "FROM bigquery-public-data.samples.shakespeare",
+       "WHERE equal($3, 'hamlet')"
       ]
      },
      {
       "kind": "SORT",
       "substeps": [
-       "$2 DESC LIMIT 10"
+       "$2 DESC",
+       "LIMIT 10"
       ]
      },
      {
       "kind": "WRITE",
       "substeps": [
-       "$1, $2",
+       "$10, $11",
        "TO __stage00_output"
-      ]
-     }
-    ]
-   },
-   {
-    "id": "1",
-    "name": "S01: Output",
-    "inputStages": [
-     "0"
-    ],
-    "steps": [
-     {
-      "kind": "READ",
-      "substeps": [
-       "$1, $2",
-       "FROM __stage00_output"
-      ]
-     },
-     {
-      "kind": "SORT",
-      "substeps": [
-       "$2 DESC LIMIT 10"
-      ]
-     },
-     {
-      "kind": "WRITE",
-      "substeps": [
-       "$1, $2",
-       "TO __stage01_output"
       ]
      }
     ]
@@ -73,8 +39,6 @@
   "S00 Table \"`bigquery-public-data.samples.shakespeare`\" @29",
   "S00 Filter \"corpus = 'hamlet'\" @78",
   "S00 Sort \"ORDER BY word_count DESC\" @96",
-  "S00 Limit \"LIMIT 10\" @121",
-  "S01 Sort \"ORDER BY word_count DESC\" @96",
-  "S01 Limit \"LIMIT 10\" @121"
+  "S00 Limit \"LIMIT 10\" @121"
  ]
 }

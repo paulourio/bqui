@@ -1,7 +1,41 @@
 {
- "source": "pending",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT h.hitNumber, t.visitId FROM `bigquery-public-data.google_analytics_sample.ga_sessions_20170801` t CROSS JOIN UNNEST(t.hits) AS h WHERE h.isEntrance",
  "plan": {
-  "queryPlan": []
- }
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "READ",
+      "substeps": [
+       "$1:visitId, $2:hits.isEntrance, $3:hits.hitNumber",
+       "FROM bigquery-public-data.google_analytics_sample.ga_sessions_20170801"
+      ]
+     },
+     {
+      "kind": "FILTER",
+      "substeps": [
+       "$10"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1, $11",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "want": [
+  "S00 Column \"h.hitNumber\" @7",
+  "S00 Column \"t.visitId\" @20",
+  "S00 Table \"`bigquery-public-data.google_analytics_sample.ga_sessions_20170801`\" @35",
+  "S00 Column \"t.hits\" @123",
+  "S00 Filter \"h.isEntrance\" @142"
+ ]
 }

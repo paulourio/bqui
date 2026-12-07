@@ -1,8 +1,28 @@
 {
- "source": "synthetic",
+ "source": "captured",
+ "note": "captured 2026-12-07",
  "sql": "SELECT 1",
  "plan": {
-  "queryPlan": []
+  "queryPlan": [
+   {
+    "name": "S00: Output",
+    "steps": [
+     {
+      "kind": "COMPUTE",
+      "substeps": [
+       "$1 := 1"
+      ]
+     },
+     {
+      "kind": "WRITE",
+      "substeps": [
+       "$1",
+       "TO __stage00_output"
+      ]
+     }
+    ]
+   }
+  ]
  },
  "want": []
 }
