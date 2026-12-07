@@ -380,7 +380,7 @@ func (st *stageMatch) compute(i int) {
 		}
 
 		tr := st.m.t.union(st.sv.Stage, x.Args, nil)
-		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil {
+		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
 			continue
 		}
 
@@ -392,7 +392,7 @@ func (st *stageMatch) compute(i int) {
 		var cands []int
 
 		for k, c := range st.m.d.Calls {
-			if !c.Agg && c.Window == nil && c.Name == name && sameSet(c.Args, tr.Cols) {
+			if !c.Agg && c.Window == nil && c.Name == name && sameSet(c.Args, tr.Cols) && st.m.fitsTables(c.Span, c.Block, tr.Tables) {
 				cands = append(cands, k)
 			}
 		}

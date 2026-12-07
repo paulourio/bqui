@@ -158,6 +158,10 @@ func litsCond(op Op, args []*Expr) (cond, bool) {
 // join maps a JOIN step: its family and ON equalities against the
 // statement's joins.
 func (st *stageMatch) join(i int, step plan.Step) {
+	if st.foreign {
+		return // a view's join, not the statement's
+	}
+
 	for _, sub := range step.Substeps {
 		words, conds, ok := ParseJoin(sub)
 		if !ok {
@@ -243,7 +247,7 @@ func (m *matcher) pairs(stage int64, conds []Cond) [][2]string {
 		var p [2]string
 
 		for k, x := range []*Expr{c.L, c.R} {
-			if tr := m.t.expr(stage, plan.NoVar, x); tr.Complete && tr.Agg == nil && len(tr.Cols) == 1 {
+			if tr := m.t.expr(stage, plan.NoVar, x); tr.Complete && tr.Agg == nil && !tr.Foreign && len(tr.Cols) == 1 {
 				p[k] = tr.Cols[0]
 				traced = true
 			}
