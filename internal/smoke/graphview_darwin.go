@@ -76,7 +76,15 @@ func graphViewFlow(s *ui.Shell, dir string) graphViewResult {
 	onMain(func() { graphTables(s.Graph, &r) })
 	onMain(func() { graphHighlight(s.Graph, &r) })
 	graphPills(s, &r)
-	onMain(func() { graphCanvas(s.Graph, &r) })
+	// The centring check wants the tab's whole width: fold the statement
+	// pane meanwhile.
+	onMain(func() {
+		objc.Msg(s.Statement.Fold, "performClick:", objc.Nil)
+		layoutWindow(s.Window)
+		graphCanvas(s.Graph, &r)
+		objc.Msg(s.GraphTab.Unfold, "performClick:", objc.Nil)
+		layoutWindow(s.Window)
+	})
 
 	onMain(func() {
 		g := s.Graph
