@@ -44,6 +44,10 @@ type fakeStmt struct {
 	expression bool
 	fail       *bigquery.ErrorProto
 	rows       *fakeRows
+	// outer is where an EXECUTE IMMEDIATE ran this statement (zero: the
+	// statement is in the script itself): its leaf frame is then
+	// "Dynamic SQL" at 1:1, under a frame at outer.
+	outer SQLPos
 }
 
 // fakeScriptStatements splits sql into statements; one statement is not
@@ -155,10 +159,7 @@ func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state
 		CreationTime: at.UnixMilli(), StartTime: at.UnixMilli(), ParentJobId: parent.JobID, Query: q,
 		ScriptStatistics: &bigquery.ScriptStatistics{
 			EvaluationKind: evaluationKind(st),
-			StackFrames: []*bigquery.ScriptStackFrame{{
-				StartLine: int64(st.pos.Line), StartColumn: int64(st.pos.Column),
-				EndLine: int64(st.end.Line), EndColumn: int64(st.end.Column), Text: sql,
-			}},
+			StackFrames:    fakeFrames(st, sql),
 		},
 	}
 
@@ -180,6 +181,23 @@ func fakeChildJob(parent bq.JobRef, i int, st fakeStmt, started time.Time, state
 		Status:        &bigquery.JobStatus{State: state, ErrorResult: e},
 		Statistics:    stats,
 	}
+}
+
+// fakeFrames is a child job's stack, leaf first: the statement's own
+// frame, or for dynamic SQL a "Dynamic SQL" leaf at 1:1 over the frame of
+// its EXECUTE IMMEDIATE (live check 2026-12-06).
+func fakeFrames(st fakeStmt, sql string) []*bigquery.ScriptStackFrame {
+	if st.outer.Line > 0 {
+		return []*bigquery.ScriptStackFrame{
+			{StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: int64(len(sql) + 1), ProcedureId: DynamicSQLProcedure, Text: sql},
+			{StartLine: int64(st.outer.Line), StartColumn: int64(st.outer.Column), EndLine: int64(st.end.Line), EndColumn: int64(st.end.Column)},
+		}
+	}
+
+	return []*bigquery.ScriptStackFrame{{
+		StartLine: int64(st.pos.Line), StartColumn: int64(st.pos.Column),
+		EndLine: int64(st.end.Line), EndColumn: int64(st.end.Column), Text: sql,
+	}}
 }
 
 // evaluationKind is a child job's scriptStatistics.evaluationKind.

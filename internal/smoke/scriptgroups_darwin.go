@@ -28,6 +28,12 @@ const loop150Doc = "-- fake-fixture: loop-150\n" +
 	"FOR r IN (SELECT n FROM UNNEST(GENERATE_ARRAY(1, 150)) AS n) DO\n  SELECT r.n AS i;\n" +
 	"  IF (SELECT COUNT(*) FROM UNNEST([r.n])) > 0 THEN SELECT 1; END IF;\nEND FOR;\n\n\nSELECT 'done' AS d;\n"
 
+// dynamicDoc runs as the fake's dynamic-sql fixture: two EXECUTE
+// IMMEDIATE statements, and one a WHILE loop runs twice.
+const dynamicDoc = "-- fake-fixture: dynamic-sql\n" +
+	"EXECUTE IMMEDIATE 'SELECT 1 AS a';\nEXECUTE IMMEDIATE 'SELECT 2 AS b';\nDECLARE i INT64 DEFAULT 0;\n" +
+	"WHILE i < 2 DO\n  EXECUTE IMMEDIATE FORMAT('SELECT %d AS loop_%d', i, i);\n  SET i = i + 1;\nEND WHILE;\n"
+
 // scriptGroupsResult captures statements a script runs several times.
 type scriptGroupsResult struct {
 	Err             string
@@ -51,7 +57,9 @@ type scriptGroupsResult struct {
 	// The tree beside the tabs: unfolded it spans the tab bar too,
 	// folded the tab bar keeps the pane's width.
 	OpenBeside, FoldedUnder bool
-	Place, Shot             string
+	// Dynamic SQL: the tree's top-level labels.
+	DynamicTop  []string
+	Place, Shot string
 }
 
 // topLabels are the tree's labels outside groups, the root first.
@@ -145,6 +153,7 @@ func scriptGroupsFlow(s *ui.Shell, dir string) scriptGroupsResult {
 	scriptGroupPick(s, &r)
 	scriptGroupRun(s, &r)
 	scriptLoop150(s, &r)
+	scriptDynamic(s, &r)
 	settleTargets()
 
 	return r
@@ -242,7 +251,23 @@ func scriptTreePlace(s *ui.Shell, dir string, r *scriptGroupsResult) {
 	})
 }
 
+// scriptDynamic runs the dynamic SQL fixture: the statements share their
+// leaf frame, but only the two runs of one EXECUTE IMMEDIATE group.
+func scriptDynamic(s *ui.Shell, r *scriptGroupsResult) {
+	if runEditorWhole(s, dynamicDoc) == nil {
+		r.Err = "the dynamic SQL script did not run"
+
+		return
+	}
+
+	waitMain(loadTimeout, func() bool { return len(topLabels(s)) == 4 })
+	onMain(func() { r.DynamicTop = topLabels(s) })
+}
+
 func scriptGroupsChecks(rep *Report, r scriptGroupsResult) {
+	rep.check("script-groups-dynamic", len(r.DynamicTop) == 4 && r.DynamicTop[1] == "1  SELECT 1 AS a" &&
+		r.DynamicTop[2] == "2  SELECT 2 AS b" && r.DynamicTop[3] == "×2  SELECT 1 AS loop_1",
+		"EXECUTE IMMEDIATE: tree %q (two rows, one ×2 group)", r.DynamicTop)
 	rep.check("script-tree-beside-tabs", r.OpenBeside && r.FoldedUnder && !strings.HasPrefix(r.Shot, "✕"),
 		"unfolded beside the tab bar %v, folded under it %v; %s; shot %s", r.OpenBeside, r.FoldedUnder, r.Place, r.Shot)
 	wantTop := []string{

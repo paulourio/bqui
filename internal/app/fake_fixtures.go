@@ -48,6 +48,8 @@ func fakeFixture(sql string) []fakeStmt {
 		return fakeLoopHandled()
 	case "loop-150":
 		return fakeLoop150()
+	case "dynamic-sql":
+		return fakeDynamicSQL()
 	}
 
 	if n, err := strconv.Atoi(strings.TrimPrefix(name, "many-")); err == nil && strings.HasPrefix(name, "many-") {
@@ -109,4 +111,21 @@ func fakeLoop150() []fakeStmt {
 	}
 
 	return append(out, fakeStmt{sql: "SELECT 'done' AS d", pos: at(8, 1), end: at(8, 19), rows: &fakeRows{"d", "STRING", []string{"done"}}})
+}
+
+// fakeDynamicSQL replays four EXECUTE IMMEDIATE statements (live check
+// 2026-12-06): one at line 2, one at line 3, and the one in a WHILE loop
+// at 6:3 twice. Each child's leaf frame is "Dynamic SQL" at 1:1; only the
+// outer frame says where it ran.
+func fakeDynamicSQL() []fakeStmt {
+	dyn := func(sql string, line, col int, rows *fakeRows) fakeStmt {
+		return fakeStmt{sql: sql, pos: at(line, col), end: at(line, col+40), outer: at(line, col), rows: rows}
+	}
+
+	return []fakeStmt{
+		dyn("SELECT 1 AS a", 2, 1, &fakeRows{"a", "INTEGER", []string{"1"}}),
+		dyn("SELECT 2 AS b", 3, 1, &fakeRows{"b", "INTEGER", []string{"2"}}),
+		dyn("SELECT 1 AS loop_1", 6, 3, &fakeRows{"loop_1", "INTEGER", []string{"1"}}),
+		dyn("SELECT 2 AS loop_2", 6, 3, &fakeRows{"loop_2", "INTEGER", []string{"2"}}),
+	}
 }

@@ -62,6 +62,9 @@ type Statement struct {
 	// starts (its source identity with Procedure: Key).
 	Procedure string
 	Leaf      SQLPos
+	// Stack is every frame's procedure and start, leaf first: the
+	// statement's source identity (Key).
+	Stack string
 	// Handled marks a failed statement an EXCEPTION handler caught: a
 	// later job ran, or the script succeeded (MarkHandled).
 	Handled bool
@@ -157,6 +160,15 @@ func readFrames(st *Statement, frames []*bigquery.ScriptStackFrame) {
 	leaf := frames[0]
 	st.Procedure = leaf.ProcedureId
 	st.Leaf = SQLPos{Line: int(leaf.StartLine), Column: int(leaf.StartColumn)}
+
+	keys := make([]string, 0, len(frames))
+	for _, f := range frames {
+		if f != nil {
+			keys = append(keys, frameKey(f.ProcedureId, SQLPos{Line: int(f.StartLine), Column: int(f.StartColumn)}))
+		}
+	}
+
+	st.Stack = strings.Join(keys, "|")
 
 	if leaf.Text != "" {
 		st.Text = leaf.Text

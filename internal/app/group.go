@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -11,18 +12,29 @@ import (
 // iteration index, so runs are numbered in order of execution within
 // their group ("#2 of 6").
 
-// StatementKey is a statement's source identity: the procedure its leaf
-// stack frame runs in ("" outside a CALL) and where that frame starts.
-// Statements inside one CALLed procedure share the CALL's outer frame
-// but not their leaf frames, so they stay apart.
+// StatementKey is a statement's source identity: its whole stack of
+// frames, each frame's procedure and start, leaf first. The leaf alone
+// is not enough: every EXECUTE IMMEDIATE statement's leaf is the same
+// ("Dynamic SQL" at 1:1, live check 2026-12-06), only its outer frame
+// tells where it ran. So the runs at one EXECUTE IMMEDIATE group, and a
+// procedure's statement called from two CALLs makes two groups.
 type StatementKey struct {
-	Procedure    string
-	Line, Column int
+	Stack string
 }
 
-// Key is the statement's source identity.
+// Key is the statement's source identity: its frames (Stack), else, for
+// a statement listed without them, its leaf.
 func (st Statement) Key() StatementKey {
-	return StatementKey{Procedure: st.Procedure, Line: st.Leaf.Line, Column: st.Leaf.Column}
+	if st.Stack != "" {
+		return StatementKey{Stack: st.Stack}
+	}
+
+	return StatementKey{Stack: frameKey(st.Procedure, st.Leaf)}
+}
+
+// frameKey is one stack frame's part of a key.
+func frameKey(procedure string, at SQLPos) string {
+	return procedure + "@" + strconv.Itoa(at.Line) + ":" + strconv.Itoa(at.Column)
 }
 
 // StatementGroup is the runs of one source statement, in execution order.
@@ -44,7 +56,7 @@ func GroupStatements(s Script) []StatementGroup {
 
 	for i, st := range s.Statements {
 		k := st.Key()
-		if k.Line <= 0 {
+		if st.Stack == "" && st.Leaf.Line <= 0 {
 			out = append(out, StatementGroup{Key: k, Runs: []int{i}})
 
 			continue

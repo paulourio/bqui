@@ -21,6 +21,7 @@ const MaxEditSteps = 32
 const (
 	ReasonStatementInLoop      = "the statement runs in a loop"
 	ReasonStatementInProcedure = "the statement runs in a called procedure"
+	ReasonStatementDynamic     = "the statement is dynamic SQL (EXECUTE IMMEDIATE)"
 	ReasonStatementMoved       = "the query no longer holds the statement the run sent"
 )
 
@@ -137,6 +138,10 @@ func StatementSpan(sql string, steps EditSteps, text string, st Statement) (star
 	return start, end, true
 }
 
+// DynamicSQLProcedure is the procedureId BigQuery gives the leaf frame
+// of a statement EXECUTE IMMEDIATE runs (live check 2026-12-06).
+const DynamicSQLProcedure = "Dynamic SQL"
+
 // StatementEditRefusal is why statement i of s cannot take a sort edit
 // ("": it can): one the script runs several times, or one inside a
 // called procedure, has no single place in the query to edit.
@@ -144,6 +149,8 @@ func StatementEditRefusal(s Script, i int) string {
 	st := s.Statements[i]
 
 	switch {
+	case st.Procedure == DynamicSQLProcedure:
+		return ReasonStatementDynamic
 	case st.Procedure != "":
 		return ReasonStatementInProcedure
 	case runsRepeatedly(s, st.Key()):
