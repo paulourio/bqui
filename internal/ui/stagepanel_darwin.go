@@ -108,7 +108,7 @@ func (p *InspectorPane) markCall(call string) {
 	}
 
 	p.detailsSrc.call = call
-	p.redrawSteps()
+	p.restyleSteps()
 }
 
 // MarkedCall is the call whose uses the steps mark, "" for none (smoke
@@ -155,10 +155,31 @@ func (p *InspectorPane) onLink(_ uint64, link string) {
 	}
 
 	p.detailsSrc.selVar = v
-	p.redrawSteps()
+	p.restyleSteps()
 }
 
-// redrawSteps redraws the step rows (their text or marks changed).
+// restyleSteps gives the step rows on screen their new marks (a chip
+// click, a picked call): only colours change, so the text views are
+// restyled in place, with no reload and no new row heights. A row whose
+// text no longer matches is reloaded.
+func (p *InspectorPane) restyleSteps() {
+	reloaded := false
+
+	for _, item := range p.detailsSrc.stepItems() {
+		if p.details.RestyleBody(item, "value", p.detailsSrc.stepCell(p.detailsSrc.rows[item]).Spans) {
+			continue
+		}
+
+		p.details.RedrawItem(item)
+		reloaded = true
+	}
+
+	if reloaded {
+		p.details.InvalidateRowHeights()
+	}
+}
+
+// redrawSteps reloads the step rows (their text changed: the form).
 func (p *InspectorPane) redrawSteps() {
 	for _, item := range p.detailsSrc.stepItems() {
 		p.details.RedrawItem(item)

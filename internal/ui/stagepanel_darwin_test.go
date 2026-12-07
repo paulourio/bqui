@@ -87,6 +87,60 @@ func TestStageRenderQueue(t *testing.T) {
 	})
 }
 
+// TestStageChipRestyle clicks a chip: the step text view on screen keeps
+// its text and the body cells their count, and the chip gets the
+// selected tint in place; a second click restores it.
+func TestStageChipRestyle(t *testing.T) {
+	pl := stagePlan(1, 3, func(_, i int) string { return "$" + strconv.Itoa(i+10) + " := f($2), $3 := g($2)" })
+	st, _ := pl.Stage(0)
+	s := newStageShell(t)
+
+	bgAt := func(v int) objc.ID {
+		o := s.Inspector.DetailsOutline()
+		item := s.Inspector.StepRowItems()[0]
+		row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+		col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String("value"))
+		cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, false)
+		as := objc.Msg(objc.Msg(objc.Msg(cell, "subviews"), "firstObject"), "textStorage")
+		i := strings.Index(objc.GoString(objc.Msg(as, "string")), "$"+strconv.Itoa(v))
+
+		if cell == objc.Nil || i < 0 {
+			return objc.Nil
+		}
+
+		return objc.Msg(as, "attribute:atIndex:effectiveRange:", objc.String("NSBackgroundColor"), uint64(i), objc.Nil)
+	}
+
+	onMain(t, func() {
+		layoutShell(s)
+		s.Inspector.setStepNames(false)
+		s.Inspector.ShowSections(st.Name, "plan stage", app.StageSections(pl, st))
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+		before := bgAt(2)
+		h0, _ := s.Inspector.DetailsOutline().BodyHeights()
+
+		s.Inspector.onLink(0, varLink(2))
+
+		marked := bgAt(2)
+		h1, _ := s.Inspector.DetailsOutline().BodyHeights()
+
+		s.Inspector.onLink(0, varLink(2))
+
+		if before == objc.Nil || marked == objc.Nil || objc.Send[bool](marked, "isEqual:", before) {
+			t.Errorf("the chip's tint did not change in place: before %v, marked %v", before, marked)
+		}
+
+		if after := bgAt(2); after == objc.Nil || !objc.Send[bool](after, "isEqual:", before) {
+			t.Error("a second click did not restore the tint")
+		}
+
+		if len(h0) == 0 || len(h0) != len(h1) {
+			t.Errorf("body cells %d before, %d after the click", len(h0), len(h1))
+		}
+	})
+}
+
 // TestStagePanelBudgetTiming shows a stage at the step text budget
 // (MaxStageBytes, as many variables as MaxStagePieces links) and times
 // the main-thread work: showing it, switching Names | $n, and a chip
