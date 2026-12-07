@@ -1,6 +1,7 @@
 package sqlmap
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -225,10 +226,10 @@ type stageMatch struct {
 }
 
 // stage maps one stage.
-func (m *matcher) stage(s plan.Stage) []Box {
+func (m *matcher) stage(ctx context.Context, s plan.Stage) ([]Box, error) {
 	sv, ok := m.r.Stage(s.ID)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	st := &stageMatch{m: m, s: s, sv: sv, fixed: make(map[int32]bool), aggBlocks: make(map[int]map[int32]bool)}
@@ -253,9 +254,17 @@ func (m *matcher) stage(s plan.Stage) []Box {
 	// Aggregates first: GROUP BY affinity needs them.
 	for n, pass := range [][]string{{"READ", "JOIN"}, {"AGGREGATE"}, {"FILTER", "ANALYTIC_FUNCTION", "SORT", "LIMIT", "COMPUTE", "WRITE"}} {
 		for i, step := range s.Steps {
-			if slices.Contains(pass, step.Kind) {
-				st.step(i, step)
+			if !slices.Contains(pass, step.Kind) {
+				continue
 			}
+
+			// One stage can hold thousands of substeps: the time bound
+			// holds inside a stage too.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+
+			st.step(i, step)
 		}
 
 		if n == 0 {
@@ -265,7 +274,7 @@ func (m *matcher) stage(s plan.Stage) []Box {
 
 	st.settle()
 
-	return st.boxes
+	return st.boxes, nil
 }
 
 func (st *stageMatch) step(i int, step plan.Step) {

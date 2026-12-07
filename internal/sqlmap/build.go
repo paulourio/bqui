@@ -153,7 +153,12 @@ func (d *Doc) MapPlan(ctx context.Context, p *plan.Plan) (*Map, error) {
 			break
 		}
 
-		sb := d.finish(mm.stage(s))
+		boxes, err := mm.stage(ctx, s)
+		if err != nil {
+			return nil, err
+		}
+
+		sb := d.finish(boxes)
 		total += len(sb.Boxes)
 		m.stages[s.ID] = sb
 	}
