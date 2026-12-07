@@ -11,7 +11,6 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chartdata"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -380,10 +379,8 @@ func (w *ResultsWindow) hydrateTab(i int, snap app.RunSnapshot) {
 		} else {
 			w.panes.Chart.Update(w.run)
 		}
-	case TabPlan:
-		w.panes.Plan.SetPlan(plan.FromJob(snap.JobDetails))
-	case TabGraph:
-		w.panes.Graph.SetPlan(plan.FromJob(snap.JobDetails))
+	case TabPlan, TabGraph:
+		w.panes.showJob(snap.JobDetails)
 	case TabJob:
 		w.loadJob(snap)
 	}

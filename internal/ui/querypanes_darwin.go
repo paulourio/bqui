@@ -8,7 +8,6 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -139,8 +138,7 @@ func (s *Shell) clearPanes() {
 	s.resultsFile = shownFile{}
 	s.JSON.Update(app.RunSnapshot{})
 	s.Chart.Clear()
-	s.Plan.SetPlan(nil)
-	s.Graph.SetPlan(nil)
+	s.showJob(nil)
 	s.Job.Clear(jobPaneEmpty)
 	s.syncControls()
 	s.updateUI(func(u *store.UIState) { u.Results = nil })
@@ -150,9 +148,7 @@ func (s *Shell) clearPanes() {
 // (the runner sends no further update for a finished run). The job comes
 // from the run's last snapshot when it has one, without a request.
 func (s *Shell) showRunDetails(snap app.RunSnapshot) {
-	pl := plan.FromJob(snap.JobDetails)
-	s.Plan.SetPlan(pl)
-	s.Graph.SetPlan(pl)
+	s.showJob(snap.JobDetails)
 
 	if runGoingState(snap.State) {
 		s.Job.Clear(jobPaneEmpty)

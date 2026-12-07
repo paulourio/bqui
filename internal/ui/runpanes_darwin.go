@@ -3,6 +3,8 @@
 package ui
 
 import (
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
@@ -91,12 +93,23 @@ func (v *runPanes) follow(r *app.Run) (shown bool, snap app.RunSnapshot) {
 	snap = r.Snapshot()
 	v.JSON.Update(snap)
 
-	pl := plan.FromJob(snap.JobDetails)
-	v.Plan.SetPlan(pl)
-	v.Graph.SetPlan(pl)
-	v.Statement.SetJob(snap.JobDetails, pl)
+	v.showJob(snap.JobDetails)
 
 	return true, snap
+}
+
+// showJob shows a job's plan in Exec Details and Exec Graph and its
+// statement beside the graph (nil clears them). Every path that sets a
+// run's plan goes through here, so the statement pane never shows
+// another query's SQL beside the graph: a run update, a query switch, a
+// Results window's tab and a script's statement pick (feat/ji-scripts
+// calls Graph.SetPlan directly there; the integration must call this
+// instead).
+func (v *runPanes) showJob(job *bigquery.Job) {
+	pl := plan.FromJob(job)
+	v.Plan.SetPlan(pl)
+	v.Graph.SetPlan(pl)
+	v.Statement.SetJob(job, pl)
 }
 
 // sqlColors are the theme's SQL token colors, through color (which
@@ -148,9 +161,7 @@ func (v *runPanes) closePanes() {
 	v.Results.Reset()
 	v.Results.releaseShades()
 	v.JSON.Update(app.RunSnapshot{})
-	v.Plan.SetPlan(nil)
-	v.Graph.SetPlan(nil)
-	v.Statement.SetJob(nil, nil)
+	v.showJob(nil)
 	v.Chart.Close()
 	v.Job.Close()
 }
