@@ -205,9 +205,15 @@ func (w *WebView) Eval(js string) {
 
 // Close detaches the page from Go: it stops loading, takes the view out of
 // its superview, removes the message handler, drops the reference New
-// keeps, and makes Eval a no-op. The view then goes with its WebKit
-// process once nothing else holds it. Main thread only; safe to call more
-// than once.
+// keeps and the Options callbacks, and makes Eval a no-op. The view then
+// goes with its WebKit process once nothing else holds it.
+//
+// Something else may hold it for a while: on macOS 27 with Apple
+// Intelligence, Writing Tools keeps the last view that showed a selection
+// until a selection elsewhere replaces it. Its scheme handler keeps w in
+// schemeOwners until then, so the callbacks, and whatever they capture (an
+// editor pane and its window's state), are dropped here rather than with
+// the view. Main thread only; safe to call more than once.
 func (w *WebView) Close() {
 	if w.View == objc.Nil {
 		return
@@ -231,6 +237,8 @@ func (w *WebView) Close() {
 		objc.Release(w.nav)
 		w.nav = objc.Nil
 	}
+
+	w.opts = Options{}
 }
 
 // URL is the address of the page the view shows, "" for none (tests).
@@ -264,7 +272,12 @@ func (w *WebView) serveTask(task objc.ID) {
 	host := objc.GoString(objc.Msg(url, "host"))
 	path := objc.GoString(objc.Msg(url, "path"))
 
-	res := w.opts.Serve(host, path)
+	// A closed view (Close dropped Serve) gets an empty 404.
+	res := Response{Status: http.StatusNotFound}
+	if w.opts.Serve != nil {
+		res = w.opts.Serve(host, path)
+	}
+
 	if res.Status == 0 {
 		res.Status = http.StatusOK
 	}
