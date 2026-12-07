@@ -282,11 +282,20 @@ func appendText(out []StepSeg, text string) []StepSeg {
 // nameSegs is a substep with variables named: each variable the plan
 // describes shows its label, and an item that only names its variable
 // ("$310 := $10", "$20:word", "$170 := COUNT($321)") collapses to the
-// variable's chip.
+// variable's chip. It makes no more chips than line links (the parse
+// leaves variables past plan.MaxStagePieces as text), so the Names form
+// keeps that bound too.
 func (sr *StepRender) nameSegs(stage int64, line []plan.Piece) []StepSeg {
 	var text strings.Builder
+
+	chips := 0
+
 	for _, pc := range line {
 		text.WriteString(pc.Text)
+
+		if pc.Var != plan.NoVar {
+			chips++
+		}
 	}
 
 	var out []StepSeg
@@ -296,14 +305,15 @@ func (sr *StepRender) nameSegs(stage int64, line []plan.Piece) []StepSeg {
 			out = appendText(out, ",")
 		}
 
-		out = sr.nameItem(out, stage, item)
+		out = sr.nameItem(out, stage, item, &chips)
 	}
 
 	return out
 }
 
-// nameItem appends one top-level item of a substep.
-func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string) []StepSeg {
+// nameItem appends one top-level item of a substep, making at most
+// *chips chips (and counting them off).
+func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string, chips *int) []StepSeg {
 	body := strings.TrimLeft(item, " \t")
 	lead := item[:len(item)-len(body)]
 
@@ -312,20 +322,25 @@ func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string) []StepSe
 		body = rest
 	}
 
-	if v, label, ok := sr.collapse(stage, body); ok {
-		out = appendText(out, lead)
+	if *chips > 0 {
+		if v, label, ok := sr.collapse(stage, body); ok {
+			*chips--
+			out = appendText(out, lead)
 
-		return append(out, StepSeg{Text: label, Var: v})
+			return append(out, StepSeg{Text: label, Var: v})
+		}
 	}
 
 	out = appendText(out, lead)
 
 	for _, pc := range plan.Pieces(body) {
-		if pc.Var == plan.NoVar {
+		if pc.Var == plan.NoVar || *chips <= 0 {
 			out = appendText(out, pc.Text)
 
 			continue
 		}
+
+		*chips--
 
 		t := pc.Text
 		if l := sr.r.Label(stage, pc.Var); l != "" {

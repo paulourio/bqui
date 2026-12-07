@@ -71,6 +71,10 @@ func stepSection(p *plan.Plan, s plan.Stage) Section {
 		steps.add("…", CountInt(int64(s.CutSteps))+" more steps not shown")
 	}
 
+	if s.TextCut {
+		steps.add("Cut", "The stage's steps are cut after the first "+Bytes(plan.MaxStageBytes)+" of their text.")
+	}
+
 	if sv, ok := sr.r.Stage(s.ID); ok && sv.Cut.Pieces+sv.Cut.Defs > 0 {
 		steps.add("Note", "Variables past the first "+CountInt(plan.MaxStagePieces)+" uses or "+
 			CountInt(plan.MaxStageVars)+" definitions of this stage are not linked.")

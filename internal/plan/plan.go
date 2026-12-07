@@ -31,6 +31,10 @@ const (
 	// MaxSubstepBytes is the bytes kept of one substep, cut at a rune
 	// boundary and ended with "…".
 	MaxSubstepBytes = 8 << 10
+	// MaxStageBytes is the step text kept per stage: the substeps after
+	// it are counted in CutSubsteps and CutSteps, and Stage.TextCut says
+	// the budget cut them.
+	MaxStageBytes = 256 << 10
 )
 
 // Stage is one plan stage.
@@ -52,8 +56,10 @@ type Stage struct {
 	StartMs, EndMs              int64
 
 	Steps []Step
-	// CutSteps counts the steps left out past MaxSteps.
+	// CutSteps counts the steps left out past MaxSteps or MaxStageBytes.
 	CutSteps int
+	// TextCut reports that MaxStageBytes left steps or substeps out.
+	TextCut bool
 }
 
 // DurationMs is the stage's wall-clock time.
@@ -103,7 +109,7 @@ func FromJob(j *bigquery.Job) *Plan {
 			StartMs: s.StartMs, EndMs: s.EndMs,
 		}
 
-		st.Steps, st.CutSteps = capSteps(s.Steps)
+		st.Steps, st.CutSteps, st.TextCut = capSteps(s.Steps)
 
 		p.byID[st.ID] = len(p.Stages)
 		p.Stages = append(p.Stages, st)
@@ -130,34 +136,51 @@ func FromJob(j *bigquery.Job) *Plan {
 }
 
 // capSteps copies at most MaxSteps steps, each cut as capSubsteps says,
-// and counts the steps left out.
-func capSteps(in []*bigquery.ExplainQueryStep) ([]Step, int) {
+// until the stage's MaxStageBytes of text are used; it counts the steps
+// left out and reports whether the byte budget cut anything.
+func capSteps(in []*bigquery.ExplainQueryStep) ([]Step, int, bool) {
 	n := min(len(in), MaxSteps)
 	out := make([]Step, 0, n)
+	budget := MaxStageBytes
 
-	for _, step := range in[:n] {
+	for i, step := range in[:n] {
 		if step == nil {
 			continue
 		}
 
-		subs, cut := capSubsteps(step.Substeps)
+		if budget <= 0 {
+			return out, len(in) - i, true
+		}
+
+		subs, cut, full := capSubsteps(step.Substeps, &budget)
 		out = append(out, Step{Kind: step.Kind, Substeps: subs, CutSubsteps: cut})
+
+		if full {
+			return out, len(in) - i - 1, true
+		}
 	}
 
-	return out, len(in) - n
+	return out, len(in) - n, false
 }
 
 // capSubsteps copies at most MaxSubsteps substeps, each cut to
-// MaxSubstepBytes, and counts the substeps left out.
-func capSubsteps(in []string) ([]string, int) {
+// MaxSubstepBytes, while *budget lasts; it counts the substeps left out
+// and reports whether the budget ran out before the step's end.
+func capSubsteps(in []string, budget *int) ([]string, int, bool) {
 	n := min(len(in), MaxSubsteps)
-	out := make([]string, n)
+	out := make([]string, 0, n)
 
 	for i, sub := range in[:n] {
-		out[i] = CutText(sub, MaxSubstepBytes)
+		if *budget <= 0 {
+			return out, len(in) - i, true
+		}
+
+		s := CutText(sub, min(MaxSubstepBytes, *budget))
+		*budget -= len(s)
+		out = append(out, s)
 	}
 
-	return out, len(in) - n
+	return out, len(in) - n, false
 }
 
 // CutText returns s when it has at most limit bytes, else its longest

@@ -2,8 +2,51 @@ package plan
 
 import (
 	"reflect"
+	"strings"
 	"testing"
+
+	bigquery "google.golang.org/api/bigquery/v2"
 )
+
+// TestFromJobStageBudget crosses MaxStageBytes with 4 KiB substeps and a
+// one-byte second step: a stage of exactly the budget is kept whole
+// (control), one byte more cuts the second step and says so.
+func TestFromJobStageBudget(t *testing.T) {
+	t.Parallel()
+
+	stage := func(last int) Stage {
+		subs := make([]string, 64)
+		for i := range subs {
+			subs[i] = strings.Repeat("a", 4<<10)
+		}
+
+		subs[63] = strings.Repeat("a", last)
+
+		return FromJob(capJob(&bigquery.ExplainQueryStep{Kind: "COMPUTE", Substeps: subs},
+			&bigquery.ExplainQueryStep{Kind: "COMPUTE", Substeps: []string{"x"}})).Stages[0]
+	}
+
+	at := stage(4<<10 - 1) // 256 KiB with the second step's byte
+	if at.TextCut || at.CutSteps != 0 || len(at.Steps) != 2 {
+		t.Errorf("at the budget: cut %v, %d steps cut, %d kept", at.TextCut, at.CutSteps, len(at.Steps))
+	}
+
+	over := stage(4 << 10)
+	if !over.TextCut || over.CutSteps != 1 || len(over.Steps) != 1 || over.Steps[0].CutSubsteps != 0 {
+		t.Errorf("over the budget: cut %v, %d steps cut, %d kept", over.TextCut, over.CutSteps, len(over.Steps))
+	}
+
+	// A substep that crosses the budget is cut at it.
+	big := make([]string, 40)
+	for i := range big {
+		big[i] = strings.Repeat("b", 8<<10)
+	}
+
+	st := FromJob(capJob(&bigquery.ExplainQueryStep{Kind: "COMPUTE", Substeps: big})).Stages[0]
+	if !st.TextCut || len(st.Steps[0].Substeps) != 32 || st.Steps[0].CutSubsteps != 8 {
+		t.Errorf("40 × 8 KiB: cut %v, %d kept, %d cut", st.TextCut, len(st.Steps[0].Substeps), st.Steps[0].CutSubsteps)
+	}
+}
 
 // TestParseQuoted checks that commas, brackets and $ inside string
 // literals and backquoted names are text, and that an upper-case word
