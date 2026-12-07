@@ -18,7 +18,9 @@ import (
 	"github.com/paulourio/bqlang/lsp"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -26,10 +28,13 @@ import (
 // composeHost gives the Compose controller the editor's page, bqpls and
 // the query's configuration. Every method is safe off the main thread.
 type composeHost struct {
-	p   *EditorPane
-	cfg *bqconfig.Loader
-	ws  *app.Workspace
-	idx *composeDocIndex
+	p            *EditorPane
+	cfg          *bqconfig.Loader
+	ws           *app.Workspace
+	idx          *composeDocIndex
+	stores       *editor.SharedStores
+	loadedTables func() []app.ObjectInfo
+	queries      app.QueryBackend
 }
 
 // composeDocIndex maps snapshot file paths to stable document keys so
@@ -125,6 +130,108 @@ func (h composeHost) PrintOptions(uri string) *formatter.PrintOptions {
 	}
 
 	return cfg.PrintOptions
+}
+
+// SearchTables implements Compose's search_tables agent tool over bqpls's
+// local catalog cache and already-loaded Explorer datasets without remote
+// listing calls.
+func (h composeHost) SearchTables(ctx context.Context, words string) []compose.TableSearchHit {
+	st := h.p.Bridge.SharedStore()
+	if st == nil && h.stores != nil {
+		st = h.stores.Current()
+	}
+
+	var loaded []app.ObjectInfo
+	if h.loadedTables != nil {
+		loaded = h.loadedTables()
+	}
+
+	return app.SearchComposeTables(ctx, st, loaded, words)
+}
+
+func (h composeHost) dryRunTarget(uri string) (project, dataset string, apiEnabled bool) {
+	o := h.p.Configured()
+	merged := &o
+
+	if h.cfg != nil {
+		path := ""
+		if u, err := url.Parse(uri); err == nil && u.Scheme == "file" {
+			path = u.Path
+		}
+
+		if doc := h.idx.docFor(path); doc != "" {
+			if live, _, ok := resolveLibraryDoc(h.ws, doc); ok && live != "" {
+				path = live
+			}
+		}
+
+		if cfg, err := h.cfg.ConfigFor(path, path == ""); err == nil && cfg != nil && cfg.LSP != nil {
+			merged = bqconfig.MergeLSPOptionsOver(&o, cfg.LSP, cfg.LSPDefined, nil, bqconfig.LSPDefinedFields{})
+		}
+	}
+
+	project, dataset, apiEnabled = merged.DefaultProject, merged.DefaultDataset, merged.BigQueryAPIEnabled
+	if h.p.composeDryRunForTest() {
+		apiEnabled = true
+	}
+
+	return project, dataset, apiEnabled
+}
+
+// DryRunEnabled reports whether BigQuery dry-run validation is active.
+func (h composeHost) DryRunEnabled(uri string) bool {
+	if h.queries == nil {
+		return false
+	}
+
+	_, _, enabled := h.dryRunTarget(uri)
+
+	return enabled
+}
+
+// HasDryRunOK checks whether bqpls already holds a recent successful dry-run
+// estimate for sql.
+func (h composeHost) HasDryRunOK(uri, sql string) bool {
+	st := h.p.Bridge.SharedStore()
+	if st == nil && h.stores != nil {
+		st = h.stores.Current()
+	}
+
+	if st == nil {
+		return false
+	}
+
+	project, dataset, _ := h.dryRunTarget(uri)
+	_, ok := st.GetDryRun(project, dataset, sql)
+
+	return ok
+}
+
+// DryRun executes a BigQuery dry run of sql and returns BigQuery's rejection
+// message when BigQuery rejects the query, or ("", err) on transport errors.
+func (h composeHost) DryRun(ctx context.Context, uri, sql string) (string, error) {
+	if h.queries == nil {
+		return "", nil
+	}
+
+	project, dataset, _ := h.dryRunTarget(uri)
+	req := bq.QueryRequest{SQL: sql, Project: project, DryRun: true}
+	if dataset != "" {
+		if ds, err := bq.ParseDatasetRef(dataset, project); err == nil {
+			req.DefaultDataset = &ds
+		}
+	}
+
+	_, err := h.queries.Query(ctx, req)
+	if err == nil {
+		return "", nil
+	}
+
+	if qe, ok := errors.AsType[*bq.QueryError](err); ok {
+		return qe.Message, nil
+	}
+
+	return "", err
 }
 
 // resolveLibraryDoc resolves a query's stable file ID dynamically through ws's
@@ -229,7 +336,19 @@ func (a *App) newAppCompose() {
 // newCompose gives the window's editor its Compose controller.
 func (s *Shell) newCompose(cfg *bqconfig.Loader) {
 	s.composeIdx = &composeDocIndex{}
-	s.Editor.compose = compose.NewController(s.compose, composeHost{p: s.Editor, cfg: cfg, ws: s.Workspace, idx: s.composeIdx}, slog.Default())
+
+	host := composeHost{
+		p: s.Editor, cfg: cfg, ws: s.Workspace, idx: s.composeIdx,
+		stores: s.stores, queries: s.opts.Queries,
+		loadedTables: func() []app.ObjectInfo {
+			if s.Explorer == nil {
+				return nil
+			}
+
+			return s.Explorer.Model.LoadedTables()
+		},
+	}
+	s.Editor.compose = compose.NewController(s.compose, host, slog.Default())
 
 	if s.Bar != nil {
 		s.newComposeSegment()

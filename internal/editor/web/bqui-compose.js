@@ -446,22 +446,31 @@
           break;
         case 'waiting': {
           var s = seconds(b);
-          status.textContent = s >= STILL_WAITING_S
-            ? '◌ Still waiting…  ' + s + ' s   Esc stops it; the editor stays usable'
-            : '◌ Waiting for ' + agentLine(b) + '   ' + s + ' s';
+          if (b.toolStatus) {
+            status.textContent = '◌ ' + b.toolStatus + '   ' + s + ' s';
+          } else {
+            status.textContent = s >= STILL_WAITING_S
+              ? '◌ Still waiting…  ' + s + ' s   Esc stops it; the editor stays usable'
+              : '◌ Waiting for ' + agentLine(b) + '   ' + s + ' s';
+          }
           actions.appendChild(button('Stop Esc', function () { stop(b); }));
           break;
         }
         case 'receiving':
-          status.textContent = '▸ ' + (b.label || 'Receiving') + ' · ' + b.bytes + ' chars   ' + seconds(b) + ' s';
+          status.textContent = b.toolStatus
+            ? '◌ ' + b.toolStatus + '   ' + seconds(b) + ' s'
+            : '▸ ' + (b.label || 'Receiving') + ' · ' + b.bytes + ' chars   ' + seconds(b) + ' s';
           actions.appendChild(button('Stop Esc', function () { stop(b); }));
           if (b.tail) n.appendChild(el('pre', 'bqui-compose-preview', b.tail));
           break;
         case 'review':
           if (b.summary) n.appendChild(el('div', 'bqui-compose-summary', b.summary));
           if (b.parseError) n.appendChild(el('div', 'bqui-compose-warning', '⚠ Result doesn\'t parse: ' + b.parseError));
+          if (b.dryRunPending) n.appendChild(el('div', 'bqui-compose-checking', 'Checking with BigQuery…'));
+          if (b.dryRunError) n.appendChild(el('div', 'bqui-compose-warning', '⚠ BigQuery: ' + b.dryRunError));
           status.textContent = b.elapsed ? b.elapsed.toFixed(1) + ' s' : '';
           actions.appendChild(button('Accept ⌘⏎', function () { accept(b); }, true));
+          if (b.dryRunError) actions.appendChild(button('Fix', function () { fixDryRun(b); }));
           actions.appendChild(button('Discard Esc', function () { discard(b); close(b, false); }));
           actions.appendChild(button('Refine…', function () { refineStart(b); }));
           break;
@@ -639,6 +648,9 @@
       b.refineDraft = '';
       b.instruction = text;
       b.blocked = '';
+      b.toolStatus = '';
+      b.dryRunPending = false;
+      b.dryRunError = '';
       b.started = Date.now();
       if (b.phase === 'refining') {
         discard(b);
@@ -680,10 +692,31 @@
 
     function resend(b) {
       b.phase = 'waiting';
+      b.toolStatus = '';
+      b.dryRunPending = false;
+      b.dryRunError = '';
       b.started = Date.now();
       send(sendMessage(b, b.instruction));
       render(b);
       tick(b);
+    }
+
+    // fixDryRun sends BigQuery's dry-run rejection as a follow-up turn in the
+    // same session, discarding the rejected edit first (as Refine submit does).
+    function fixDryRun(b) {
+      var errText = b.dryRunError || '';
+      if (!errText) return;
+      b.dryRunError = '';
+      b.dryRunPending = false;
+      b.toolStatus = '';
+      b.blocked = '';
+      discard(b);
+      b.phase = 'waiting';
+      b.started = Date.now();
+      send({ op: 'fix', id: b.id, instruction: errText });
+      render(b);
+      tick(b);
+      focus(b);
     }
 
     function stop(b) {
@@ -962,15 +995,20 @@
           } else if (m.phase === 'waiting') {
             if (m.name) b.agent = Object.assign({}, b.agent, { name: m.name, model: m.model });
             if (b.phase !== 'stopped') b.phase = 'waiting';
+            b.toolStatus = m.toolStatus || '';
           } else if (m.phase === 'receiving') {
             if (b.phase === 'stopped') return;
             b.phase = 'receiving';
             b.label = m.label;
+            b.toolStatus = m.toolStatus || '';
             b.bytes = m.bytes || 0;
             b.tail = m.tail || '';
           } else if (m.phase === 'stopped') {
             if (b.review) discard(b);
             b.phase = 'stopped';
+            b.toolStatus = '';
+            b.dryRunPending = false;
+            b.dryRunError = '';
             b.error = m.error;
             // A box whose query is not shown cannot say it failed.
             if (b.doc !== state.doc && m.error && m.error.text !== 'Stopped') {
@@ -990,6 +1028,9 @@
           b.label = m.label;
           b.summary = m.summary || '';
           b.parseError = m.parseError || '';
+          b.toolStatus = '';
+          b.dryRunPending = !!m.dryRunPending;
+          b.dryRunError = m.dryRunError || '';
           b.elapsed = m.elapsed || 0;
           if (m.conflict) {
             b.phase = 'conflict';
@@ -1001,8 +1042,17 @@
             b.phase = 'review';
           }
           break;
+        case 'dryRun':
+          if (b.phase !== 'review' && b.phase !== 'refining') return;
+          b.dryRunPending = false;
+          b.dryRunError = m.dryRunError || '';
+          render(b);
+          return;
         case 'answer':
           b.phase = 'answer';
+          b.toolStatus = '';
+          b.dryRunPending = false;
+          b.dryRunError = '';
           b.answer = m.text || '';
           break;
         case 'asking':
@@ -1095,6 +1145,7 @@
         retries: b.retries || 0, tables: tableRefs(b), placeholder: b.input ? b.input.placeholder : '',
         models: b.agent && b.agent.models ? b.agent.models.length : 0, modelId: b.agent ? b.agent.modelId || '' : '',
         switching: b.switching ? b.switching.model : '', warning: b.warning || '', efforts: effortOptions(b),
+        toolStatus: b.toolStatus || '', dryRunPending: !!b.dryRunPending, dryRunError: b.dryRunError || '',
         text: ed.getModel().getValue(), line: b.node ? anchorLine(b) : b.line,
         // The box against the editor's viewport, by Monaco's layout and by
         // the DOM (the box is an overlay placed from its zone).
@@ -1128,6 +1179,7 @@
       typeText: function (text) { if (!box) open(); setInput(box, text); },
       accept: function () { if (box) accept(box); },
       discard: function () { if (box) { discard(box); close(box, false); } },
+      fix: function () { if (box && box.phase === 'review' && box.dryRunError) fixDryRun(box); },
       // refine opens the refine field, with text when given; escape
       // presses Esc in the box's field, or on its first button when the
       // field is hidden or onButton is set.
