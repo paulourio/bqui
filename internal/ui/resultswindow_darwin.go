@@ -222,7 +222,7 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 	// the palette is the app's. Copy as Image works here as in an editor
 	// window; its messages show in the header.
 	w.panes = newRunPanes(runPanesOptions{
-		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs,
+		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs, State: w.app.State,
 		Chart: chartHost{post: w.main, app: w.app, notify: w.notify},
 	})
 	w.panes.Results.Inspect = func(f []results.Field, row []any, i int64, path string) { w.drawer.ShowRow(f, row, i, path) }
@@ -273,7 +273,7 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 	appkit.UseAutoLayout(w.tabs.View)
 
 	p := w.panes
-	w.views = []objc.ID{p.Results.View, p.JSON.View, p.Chart.View, p.Plan.View, p.Graph.View, p.Job.View}
+	w.views = []objc.ID{p.Results.View, p.JSON.View, p.Chart.View, p.Plan.View, p.GraphTab.View, p.Job.View}
 
 	panes := appkit.NewView()
 	for j, v := range w.views {

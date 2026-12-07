@@ -21,6 +21,10 @@ type runPanes struct {
 	Plan    *PlanPane
 	Graph   *GraphPane
 	Job     *JobPane
+	// Statement shows the statement left of the graph; GraphTab holds
+	// both and is the Exec Graph tab's view.
+	Statement *StatementPane
+	GraphTab  *graphTab
 }
 
 // runPanesOptions connect the panes to their window.
@@ -32,6 +36,7 @@ type runPanesOptions struct {
 	Chart   chartHost               // the chart's palette, picks and editor
 	Jobs    app.JobsBackend         // Job info
 	OnStage func(*plan.Plan, int64) // a selected plan stage (nil: none)
+	State   *app.State              // keeps the statement pane's width (nil: none)
 }
 
 func newRunPanes(o runPanesOptions) runPanes {
@@ -48,13 +53,27 @@ func newRunPanes(o runPanesOptions) runPanes {
 	chart.rename = res.RenameColumn
 	res.onStyles = chart.stylesChanged
 
+	// A stage selected in the graph boxes its SQL, then shows its details
+	// as before.
+	stmt := newStatementPane(o.Post)
+	onStage := func(p *plan.Plan, id int64) {
+		stmt.ShowStage(id)
+
+		if o.OnStage != nil {
+			o.OnStage(p, id)
+		}
+	}
+	graph := newGraphPane(o.Post, o.Notify, onStage)
+
 	return runPanes{
-		Results: res,
-		JSON:    json,
-		Chart:   chart,
-		Plan:    newPlanPane(o.Post, o.OnStage),
-		Graph:   newGraphPane(o.Post, o.Notify, o.OnStage),
-		Job:     newJobPane(o.Jobs, o.Post),
+		Results:   res,
+		JSON:      json,
+		Chart:     chart,
+		Plan:      newPlanPane(o.Post, o.OnStage),
+		Graph:     graph,
+		Job:       newJobPane(o.Jobs, o.Post),
+		Statement: stmt,
+		GraphTab:  newGraphTab(stmt, graph.View, o.State),
 	}
 }
 
@@ -75,6 +94,7 @@ func (v *runPanes) follow(r *app.Run) (shown bool, snap app.RunSnapshot) {
 	pl := plan.FromJob(snap.JobDetails)
 	v.Plan.SetPlan(pl)
 	v.Graph.SetPlan(pl)
+	v.Statement.SetJob(snap.JobDetails, pl)
 
 	return true, snap
 }
@@ -100,6 +120,7 @@ func (v *runPanes) applyPalette(p theme.Palette, color func(string) objc.ID, sql
 	}
 	v.Graph.Hot = color(p.Plan.Hot)
 	v.Job.src.sqlColors = sql
+	v.Statement.SetColors(sql)
 	v.Plan.sqlColors = sql
 
 	v.Results.Table.Reload()
@@ -127,6 +148,7 @@ func (v *runPanes) closePanes() {
 	v.JSON.Update(app.RunSnapshot{})
 	v.Plan.SetPlan(nil)
 	v.Graph.SetPlan(nil)
+	v.Statement.SetJob(nil, nil)
 	v.Chart.Close()
 	v.Job.Close()
 }
