@@ -13,11 +13,12 @@ import (
 // cancels the previous run). It places a failed run's error in the
 // document and marks the SQL it ran in the page.
 type editorRun struct {
-	id     int
-	doc    string        // Workspace.DocKey() at start
-	sql    string        // what was sent (dropped once the error is placed)
-	origin app.RunOrigin // where sql starts in the document
-	texts  []string      // its texts a sort edit may meet: sql, then its edits' results (sortedit_darwin.go)
+	id      int
+	shownID int           // promoted derived run ID currently displayed (0: id itself)
+	doc     string        // Workspace.DocKey() at start
+	sql     string        // what was sent (dropped once the error is placed)
+	origin  app.RunOrigin // where sql starts in the document
+	texts   []string      // its texts a sort edit may meet: sql, then its edits' results (sortedit_darwin.go)
 	// steps are the edits that made each of texts from sql (a script's
 	// statements are found in them through these).
 	steps      map[string]app.EditSteps
@@ -28,6 +29,10 @@ type editorRun struct {
 	err        *app.RunError // computed once, on failure
 	finished   bool
 	cleared    bool // the page dropped the mark (an edit touched the run's lines)
+}
+
+func (m *editorRun) ownsRun(id int) bool {
+	return m != nil && (m.id == id || (m.shownID != 0 && m.shownID == id))
 }
 
 // runFromEditor runs what the editor resolved (selection, statement at the
@@ -189,7 +194,7 @@ func (s *Shell) focusAfterRun(kept objc.ID) {
 // dropOtherRun forgets the editor run when the results show another run
 // (a preview, Run Again, a workbook run).
 func (s *Shell) dropOtherRun(r *app.Run) {
-	if m := s.editorRun; m != nil && m.id != r.Snapshot().ID {
+	if m := s.editorRun; m != nil && !m.ownsRun(r.Snapshot().ID) {
 		s.clearEditorRun()
 	}
 }

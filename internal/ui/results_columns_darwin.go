@@ -564,8 +564,11 @@ func (p *ResultsPane) setStyle(i int, st colstyle.Style) {
 		return
 	}
 
-	name := p.cols[i].Name
+	p.setStyleByName(p.cols[i].Name, st)
+}
 
+// setStyleByName changes the named column's style, shows it and saves it.
+func (p *ResultsPane) setStyleByName(name string, st colstyle.Style) {
 	s, dropped, err := p.style.styles.With(name, st)
 	if err != nil {
 		p.fail("Column style not set", err)
@@ -634,6 +637,7 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 
 	st := p.styleOf(i)
 	items := append(p.sortItems(i), appkit.MenuItem{})
+	items = append(items, p.addColumnMenuItem(i), appkit.MenuItem{})
 
 	return append(items,
 		appkit.MenuItem{Title: renameColumnTitle, Symbol: "pencil", Run: func() { p.promptRename(i) }},
