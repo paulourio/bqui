@@ -31,10 +31,12 @@ type copyResult struct {
 	// Copy Rows as NDJSON of lines 0-9 under a byte limit one byte under
 	// the whole copy (Cut*) and at it (Whole*).
 	CapFull, CapLimit, CutPasted, CutMsg, WholePasted, WholeMsg string
+	CutErr                                                      bool
 
 	// Copy Row as JSON of line 0 under a limit one byte under the row
 	// (Over*) and at it (At*).
 	RowOverPasted, RowOverMsg, RowAtPasted string
+	RowOverErr                             bool
 
 	CellWant, CellPasted string // Copy Cell Value of line 0, column 1
 
@@ -61,16 +63,34 @@ type copyResult struct {
 // thread, waits for the copy job to end and returns the pasteboard and
 // the last message the results pane posted meanwhile ("" for none).
 func pasteAfter(s *ui.Shell, fn func()) (pasted, msg string) {
-	var orig func(string)
+	pasted, msg, _ = pasteAfterKind(s, fn)
+
+	return pasted, msg
+}
+
+// pasteAfterKind is pasteAfter, also reporting whether the last message
+// arrived through NotifyError (true) rather than Notify (false).
+func pasteAfterKind(s *ui.Shell, fn func()) (pasted, msg string, isErr bool) {
+	var orig, origErr func(string)
 
 	onMain(func() {
 		orig = s.Results.Notify
+		origErr = s.Results.NotifyError
 		s.Results.Notify = func(m string) {
 			if m != "Copying…" && m != "Copied." {
-				msg = m
+				msg, isErr = m, false
 			}
 
-			orig(m)
+			if orig != nil {
+				orig(m)
+			}
+		}
+		s.Results.NotifyError = func(m string) {
+			msg, isErr = m, true
+
+			if origErr != nil {
+				origErr(m)
+			}
 		}
 
 		appkit.CopyToPasteboard(copyMarker)
@@ -80,9 +100,10 @@ func pasteAfter(s *ui.Shell, fn func()) (pasted, msg string) {
 	onMain(func() {
 		pasted = appkit.PasteboardString()
 		s.Results.Notify = orig
+		s.Results.NotifyError = origErr
 	})
 
-	return pasted, msg
+	return pasted, msg, isErr
 }
 
 // copyFlow reads what the results menu copies for the first rows of the
@@ -116,7 +137,7 @@ func copyFlow(s *ui.Shell) copyResult {
 	under := len(r.CapFull) - 1
 	r.CapLimit = app.Bytes(int64(under))
 
-	r.CutPasted, r.CutMsg = pasteAfter(s, func() {
+	r.CutPasted, r.CutMsg, r.CutErr = pasteAfterKind(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: under})
 		s.Results.Table.SelectRows(0, 9)
 		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
@@ -126,7 +147,7 @@ func copyFlow(s *ui.Shell) copyResult {
 		s.Results.RunMenuItem(ui.CopyRowsNDJSONPath, 0, "")
 	})
 
-	r.RowOverPasted, r.RowOverMsg = pasteAfter(s, func() {
+	r.RowOverPasted, r.RowOverMsg, r.RowOverErr = pasteAfterKind(s, func() {
 		ui.SetCopyLimits(results.CopyLimits{Bytes: len(r.RowJSON) - 1})
 		s.Results.RunMenuItem(ui.CopyRowJSONPath, 0, "")
 	})
@@ -235,16 +256,16 @@ func copyChecks(rep *Report, r copyResult) {
 	cutRows := strings.Count(r.CutPasted, "\n")
 	rep.check("results-copy-cap",
 		fullRows >= 2 && cutRows == fullRows-1 && strings.HasPrefix(r.CapFull, r.CutPasted) &&
-			strings.Contains(r.CutMsg, "at most "+r.CapLimit) && strings.Contains(r.CutMsg, "Export") &&
+			!r.CutErr && strings.Contains(r.CutMsg, "at most "+r.CapLimit) && strings.Contains(r.CutMsg, "Export") &&
 			r.WholePasted == r.CapFull && !strings.Contains(r.WholeMsg, "Copied the first"),
-		"%d of %d rows under %s: %q; at the limit whole %v (%q)", cutRows, fullRows, r.CapLimit, r.CutMsg,
+		"%d of %d rows under %s: %q (err=%v); at the limit whole %v (%q)", cutRows, fullRows, r.CapLimit, r.CutMsg, r.CutErr,
 		r.WholePasted == r.CapFull, r.WholeMsg)
 
 	size := app.Bytes(int64(len(r.RowJSON)))
 	rep.check("results-copy-row-cap",
-		r.RowOverPasted == copyMarker && strings.Contains(r.RowOverMsg, "Nothing copied") && strings.Contains(r.RowOverMsg, size) &&
+		r.RowOverPasted == copyMarker && r.RowOverErr && strings.Contains(r.RowOverMsg, "Nothing copied") && strings.Contains(r.RowOverMsg, size) &&
 			r.RowAtPasted == r.RowJSON,
-		"over: pasted %.20q, %q (want size %s); at the cap pasted the row %v", r.RowOverPasted, r.RowOverMsg, size, r.RowAtPasted == r.RowJSON)
+		"over: pasted %.20q, %q (err=%v, want size %s); at the cap pasted the row %v", r.RowOverPasted, r.RowOverMsg, r.RowOverErr, size, r.RowAtPasted == r.RowJSON)
 
 	rep.check("results-copy-cell", r.CellWant != "" && r.CellPasted == r.CellWant, "pasted %.40q, want %.40q", r.CellPasted, r.CellWant)
 

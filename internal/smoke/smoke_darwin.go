@@ -307,6 +307,10 @@ type exploreResult struct {
 	// before it (FilterDetail says what was seen).
 	FilterRestore bool
 	FilterDetail  string
+	// ReclickOther / ReclickRestored verify re-clicking an already-selected
+	// explorer item after inspecting another object.
+	ReclickOther    string
+	ReclickRestored bool
 }
 
 // filterView is the explorer as the filter-restore check sees it: rows,
@@ -418,7 +422,7 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 		r.DatasetSegment = s.Inspector.Segment()
 	})
 
-	// Nested table: schema tab.
+	// Nested table: schema tab, plus re-click after inspecting another object.
 	if nested := find("bigquery-public-data", "samples", "github_nested"); nested != 0 {
 		onMain(func() { out.Select(nested) })
 		waitMain(loadTimeout, func() bool {
@@ -428,6 +432,22 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 			r.SchemaFields = s.Inspector.SchemaFields()
 			r.SchemaRows = s.Inspector.SchemaRows()
 			r.SchemaSegment = s.Inspector.Segment()
+		})
+
+		other := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"}
+		onMain(func() { s.Inspector.Show(other) })
+		waitMain(loadTimeout, func() bool {
+			return s.Inspector.Current().Name == "users" && s.Inspector.TableLoaded()
+		})
+		onMain(func() {
+			r.ReclickOther = s.Inspector.Current().Name
+			appkit.ClickItem(out, nested, 1, 0)
+		})
+		waitMain(loadTimeout, func() bool {
+			return s.Inspector.Current().Name == "github_nested" && s.Inspector.TableLoaded()
+		})
+		onMain(func() {
+			r.ReclickRestored = s.Inspector.Current().Name == "github_nested"
 		})
 	}
 
@@ -461,6 +481,8 @@ func explorerChecks(rep *Report, r exploreResult) {
 	// bqml_kmeans_model: one "Input features (13)" group, expanded.
 	rep.check("inspector-model-schema", r.ModelFields == 14 && r.ModelRows == 14 && r.ModelSegment == 0,
 		"%d schema handles, %d visible rows, segment %d", r.ModelFields, r.ModelRows, r.ModelSegment)
+	rep.check("explorer-reclick-inspects", r.ReclickOther == "users" && r.ReclickRestored,
+		"other %q, restored %v", r.ReclickOther, r.ReclickRestored)
 	rep.Screenshots = append(rep.Screenshots, modelShot)
 }
 

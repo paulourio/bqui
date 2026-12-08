@@ -95,6 +95,7 @@ type composeResult struct {
 	Discarded  composeBox // after Discard
 	InView     composeBox // a review that arrived with the box scrolled away
 	InViewSQL  string     // the workspace's text after that review was discarded
+	Focus      composeFocus
 
 	// Settings: the Compose section, the agents before and after Stop
 	// Agents Now, and Compose turned off from the menu.
@@ -125,6 +126,8 @@ var composeScript = fakeacp.Script{
 		{Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 20</replace_statement>"}},
 		// For the review that arrives while the box is scrolled away.
 		{DelayMS: 1500, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 40</replace_statement>"}},
+		// For the review that arrives after focus moved to the Workbooks tree.
+		{DelayMS: 500, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 50</replace_statement>"}},
 		// For the status bar: answers that arrive after the user moved to
 		// another query.
 		{DelayMS: 2000, Chunks: []string{"<replace_statement>SELECT order_id FROM orders WHERE order_id > 30</replace_statement>"}},
@@ -237,7 +240,7 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 	}()
 
 	onMain(s.ApplyUserSettings)
-	onMain(func() { s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(composeSQL) })
+	onMain(func() { s.Editor.Focus(); s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(composeSQL) })
 
 	if !waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == composeSQL }) {
 		r.Err = "the query never reached the workspace"
@@ -296,6 +299,7 @@ func composeFlow(s *ui.Shell, dir string) composeResult {
 		return r.Deletes >= 4
 	})
 
+	composeFocusFlow(s, d)
 	composeStatusFlow(s, d)
 	composeModelFlow(s, d, user)
 	composeTableFlow(s, d, user)
@@ -392,6 +396,42 @@ func composeInView(d composeDriver) {
 	onMain(func() { s.Editor.SetTextAt("", 0, 0); s.Editor.InsertText(composeEdited) })
 	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().SQL == composeEdited })
 	onMain(func() { r.InViewSQL = s.Workspace.Tab().SQL })
+}
+
+type composeFocus struct {
+	Away      bool       // Workbooks tree stayed focused after async reply + focusHold
+	Reply     composeBox // review that landed while focus was away
+	CloseBack bool       // closing Compose while focused restored editor text focus
+}
+
+// composeFocusFlow verifies async Compose replies do not steal native focus
+// from another view, and closing Compose while focused restores editor focus.
+func composeFocusFlow(s *ui.Shell, d composeDriver) {
+	f := &d.r.Focus
+
+	onMain(s.Editor.Focus)
+	d.ask("check focus")
+
+	onMain(func() {
+		s.SelectSidebar(ui.SidebarWorkbooks)
+		s.Workbooks.Outline.Focus()
+	})
+
+	f.Reply = d.until(settled)
+	time.Sleep(focusHold)
+	onMain(func() { f.Away = s.Workbooks.Outline.Focused() })
+
+	d.probe("discard", "")
+	onMain(func() {
+		s.SelectSidebar(ui.SidebarExplorer)
+		s.Editor.Focus()
+	})
+	waitPageFocus(s, keyWait, func(p pageFocus) bool { return p.TextFocus })
+
+	d.probe("open", "")
+	d.until(func(b composeBox) bool { return b.Open && b.FocusInBox })
+	d.probe("close", "")
+	f.CloseBack = waitPageFocus(s, keyWait, func(p pageFocus) bool { return p.TextFocus })
 }
 
 // composeChangedLine is the 1-based line of text holding mark, or 0.
@@ -523,6 +563,9 @@ func composeChecks(rep *Report, r composeResult) {
 		r.InViewSQL == composeEdited,
 		"phase %q, box under line %d (change on %d), top %.0f by layout, %.0f by DOM, height %d of %.0f, error %+v, text after %q",
 		iv.Phase, iv.Line, composeChangedLine(iv.Text, "> 40"), iv.BoxTop, iv.DOMTop, iv.Height, iv.ViewHeight, iv.Error, r.InViewSQL)
+	rep.check("compose-focus-away", r.Focus.Away && r.Focus.Reply.Phase == "review" && r.Focus.CloseBack,
+		"workbooks stayed focused %v, reply phase %q (error %+v), close restored editor focus %v",
+		r.Focus.Away, r.Focus.Reply.Phase, r.Focus.Reply.Error, r.Focus.CloseBack)
 	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
 	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30m" && r.PrefsAgents == 5 &&
 		strings.HasPrefix(r.PrefsStatus, "fake running, "),
