@@ -1305,6 +1305,9 @@ func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
 	if c.Symbol != "" {
 		return symbolCell(tv, c)
 	}
+	if c.Pill != objc.Nil {
+		return t.pillCell(tv, c)
+	}
 
 	return t.gridCell(tv, c, row)
 }

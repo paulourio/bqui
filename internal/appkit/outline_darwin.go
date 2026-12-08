@@ -52,6 +52,11 @@ type CellText struct {
 	// Fill, if set, colours the cell's background (grid cells); a selected
 	// row hides it under the selection highlight.
 	Fill objc.ID
+	// Pill, if set, draws Text inside a rounded tinted badge with Pill as
+	// the fill colour and Color as the text colour (table cells). On an
+	// emphasized selected row it switches to translucent white over the
+	// selection highlight.
+	Pill objc.ID
 	// Align, unless AlignAuto, overrides Right (grid cells).
 	Align   CellAlign
 	ToolTip string

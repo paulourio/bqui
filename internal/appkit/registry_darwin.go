@@ -25,6 +25,7 @@ func RegistryStats() []RegistryStat {
 		stat("tableHeaders", &tableHeaders),
 		stat("rowSeparators", &rowSeparators),
 		stat("cellFills", &cellFills),
+		stat("pillCells", &pillCells),
 		stat("canvases", &canvases),
 		stat("toolbars", &toolbars),
 		stat("keyHandlers", &keyHandlers),
