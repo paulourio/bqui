@@ -76,12 +76,28 @@ func (q Query) Empty() bool { return len(q.terms) == 0 }
 
 // Match reports whether row satisfies every term of q.
 func (q Query) Match(row Row) bool {
+	return q.Includes(row) && !q.Excludes(row)
+}
+
+// Includes reports whether row hits every positive term of q. A query with no
+// positive term includes every row.
+func (q Query) Includes(row Row) bool {
 	for _, t := range q.terms {
-		if t.hit(row, q.defaults) == t.Negated {
+		if !t.Negated && !t.hit(row, q.defaults) {
 			return false
 		}
 	}
 	return true
+}
+
+// Excludes reports whether row hits a negated term of q.
+func (q Query) Excludes(row Row) bool {
+	for _, t := range q.terms {
+		if t.Negated && t.hit(row, q.defaults) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t Term) hit(row Row, defaults []string) bool {
