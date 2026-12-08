@@ -18,7 +18,7 @@ type fileName struct {
 }
 
 func queryHit(q fileName) Hit {
-	return Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Title: q.Name, Detail: "Query · " + q.Workbook}
+	return Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Title: q.Name, Place: q.Workbook, Detail: "Query · " + q.Workbook}
 }
 
 func nameScore(m *matcher, title, qualified string) int {
@@ -344,7 +344,7 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 }
 
 func snapshotHit(q fileName, row store.PickerSnapshot, label string) Hit {
-	return Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.Name, Detail: fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)}
+	return Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.Name, Place: q.Workbook, Detail: fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)}
 }
 
 func emitSnapshotHead(m *matcher, out *sendHits, q fileName, row store.PickerSnapshot) {

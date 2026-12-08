@@ -134,9 +134,9 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
   - Tab characters in the indentation count as one column.
   - `menu-release` failed twice on `bqui-vm26` (targets 251 → 216 during 50 menu rebuilds) and passed on the Mini. It is unclear whether master fails there too.
 
-### Search Everywhere (F3)
+### Telescope (⌘T)
 
-**Status: merged to `master` (`5e2adf0a`, 2026-12-06), upgrading `bqlang` to v1.21.0.** The spec is [search-everywhere.md](search-everywhere.md). Pressing `F3` (`bqui.searchEverywhere`) opens a native AppKit search panel (`internal/ui/picker_darwin.go`) backed by `picker.Session` (`internal/app/picker`). Each query searches catalog names and projected metadata (`bqlang/catalog` `PickerReader`), active library queries, BigQuery jobs, and saved snapshots across four modes (All, Find by Name, Grep SQL, and Grep Metadata), ranks hits in a bounded 100-entry heap, loads bounded previews on selection, and dispatches Return to the matching shell open action.
+**Status: merged to `master` (`5e2adf0a`, 2026-12-06), upgrading `bqlang` to v1.21.0.** The spec is [telescope.md](telescope.md). Pressing `⌘T` (`bqui.searchEverywhere`) opens Telescope, a native AppKit search panel (`internal/ui/picker_darwin.go`) backed by `picker.Session` (`internal/app/picker`). Each query searches catalog names and projected metadata (`bqlang/catalog` `PickerReader`), active library queries, BigQuery jobs, and saved snapshots across four modes (All, Find by Name, Grep SQL, and Grep Metadata), ranks hits in a bounded 100-entry heap, loads bounded previews on selection, and dispatches Return to the matching shell open action.
 
 ---
 

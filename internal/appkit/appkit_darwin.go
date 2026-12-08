@@ -241,6 +241,12 @@ func Equal(a, b objc.ID, constant float64) objc.ID {
 	return objc.Msg(a, "constraintEqualToAnchor:constant:", b, constant)
 }
 
+// EqualRatio returns an inactive constraint a == b * ratio for two widths
+// or heights.
+func EqualRatio(a, b objc.ID, ratio float64) objc.ID {
+	return objc.Msg(a, "constraintEqualToAnchor:multiplier:", b, ratio)
+}
+
 // EqualConst returns an inactive constraint dimension == constant.
 func EqualConst(dim objc.ID, constant float64) objc.ID {
 	return objc.Msg(dim, "constraintEqualToConstant:", constant)
