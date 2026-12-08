@@ -58,11 +58,12 @@ const FakeDryRunBytes = 121 << 40 / 100
 
 // fakeTotal is what ResultPage needs of a finished job's results.
 type fakeTotal struct {
-	rows    int
-	refunds bool   // silver totals negative (fakeRefunds)
-	sortCol string // a server sort's column (fakeResort); "": the table's order
-	desc    bool   // sortCol descending
-	custom  *fakeRows
+	rows        int
+	refunds     bool   // silver totals negative (fakeRefunds)
+	sortCol     string // a server sort's column (fakeResort); "": the table's order
+	desc        bool   // sortCol descending
+	custom      *fakeRows
+	deriveTable string // a derived-column job's destination table name
 }
 
 // fakeQueryError is the error BigQuery would report for sql in the fake's
@@ -188,6 +189,10 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 
 	if m := fakeScriptResort.FindStringSubmatch(sql); m != nil {
 		return f.scriptResortResult(res, m)
+	}
+
+	if srcTable, step, ok := parseFakeDeriveSQL(sql); ok {
+		return f.deriveResult(res, srcTable, step, req.SkipJobRows)
 	}
 
 	res = f.selectResult(res, sql)
@@ -321,11 +326,19 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 		}, nil
 	}
 
+	schema := FakeOrdersSchema()
+	if len(pg.steps) > 0 {
+		schema = fakeOrdersSchemaWith(pg.steps)
+	}
+
 	var rows []*bigquery.TableRow
 
-	if pg.ids == nil {
+	switch {
+	case len(pg.steps) > 0:
+		rows = fakeOrdersWithDerived(pg.ids, pg.derived)
+	case pg.ids == nil:
 		rows = fakeOrders(pg.start, pg.end-pg.start, pg.refunds)
-	} else {
+	default:
 		rows = make([]*bigquery.TableRow, 0, len(pg.ids))
 		for _, id := range pg.ids {
 			rows = append(rows, fakeOrders(id, 1, false)...)
@@ -333,7 +346,7 @@ func (f *FakeBackend) ResultPage(ctx context.Context, job bq.JobRef, token strin
 	}
 
 	return &bigquery.GetQueryResultsResponse{
-		JobComplete: true, Schema: FakeOrdersSchema(), Rows: rows, TotalRows: pg.total, PageToken: pg.next,
+		JobComplete: true, Schema: schema, Rows: rows, TotalRows: pg.total, PageToken: pg.next,
 	}, nil
 }
 
@@ -355,14 +368,22 @@ func (f *FakeBackend) ResultPageRaw(ctx context.Context, job bq.JobRef, token st
 		return &bq.RawPage{Schema: c.schema(), Rows: buf, PageToken: pg.next, TotalRows: pg.total, JobComplete: true}, nil
 	}
 
+	schema := FakeOrdersSchema()
+	if len(pg.steps) > 0 {
+		schema = fakeOrdersSchemaWith(pg.steps)
+	}
+
 	buf := make([]byte, 0, fakeRowJSONBytes*(pg.end-pg.start)+2)
-	if pg.ids != nil {
+	switch {
+	case len(pg.steps) > 0:
+		buf = appendFakeOrdersWithDerivedJSON(buf, pg.ids, pg.derived)
+	case pg.ids != nil:
 		buf = appendFakeOrderIDsJSON(buf, pg.ids)
-	} else {
+	default:
 		buf = appendFakeOrdersJSON(buf, pg.start, pg.end-pg.start, pg.refunds)
 	}
 
-	return &bq.RawPage{Schema: FakeOrdersSchema(), Rows: buf, PageToken: pg.next, TotalRows: pg.total, JobComplete: true}, nil
+	return &bq.RawPage{Schema: schema, Rows: buf, PageToken: pg.next, TotalRows: pg.total, JobComplete: true}, nil
 }
 
 // fakePage is one result page: rows [start, end) of total, and the token
@@ -371,9 +392,11 @@ type fakePage struct {
 	start, end int
 	total      uint64
 	next       string
-	refunds    bool      // silver totals negative (fakeRefunds)
-	ids        []int     // a server sort's page: its 0-based order ids, in order; nil: [start, end)
-	custom     *fakeRows // a fixture statement's own rows
+	refunds    bool             // silver totals negative (fakeRefunds)
+	ids        []int            // a server sort's or derived job's page: its 0-based order ids, in order; nil: [start, end)
+	custom     *fakeRows        // a fixture statement's own rows
+	steps      []fakeDeriveStep // derived columns (if any)
+	derived    [][]float64      // derived column values indexed by [step][id]
 }
 
 // page waits like a request and resolves a page token. Tokens are
@@ -406,9 +429,24 @@ func (f *FakeBackend) page(ctx context.Context, job bq.JobRef, token string, max
 		pg.next = fmt.Sprintf("%d/%d", end, total)
 	}
 
-	// A server sort pages its table's orders sorted. The order is built
-	// per page, bounded by fakeMaxRows, with no cache to bound.
-	if ft.sortCol != "" {
+	switch {
+	case ft.deriveTable != "":
+		n, sc, sd, steps, ok := parseFakeStorageTable(ft.deriveTable)
+		if !ok {
+			return fakePage{}, fmt.Errorf("fake: bad derived table %q", ft.deriveTable)
+		}
+
+		order, vals, ok := fakeComputeDerived(n, sc, sd, steps)
+		if !ok {
+			return fakePage{}, fmt.Errorf("fake: cannot compute derived columns for %q", ft.deriveTable)
+		}
+
+		pg.ids = order[min(start, end):end]
+		pg.steps = steps
+		pg.derived = vals
+	case ft.sortCol != "":
+		// A server sort pages its table's orders sorted. The order is built
+		// per page, bounded by fakeMaxRows, with no cache to bound.
 		order, ok := FakeSortedOrders(total, ft.sortCol, ft.desc)
 		if !ok {
 			return fakePage{}, fmt.Errorf("fake: cannot sort by %s", ft.sortCol)
@@ -571,6 +609,45 @@ func appendFakeOrderIDsJSON(dst []byte, ids []int) []byte {
 	}
 
 	return append(dst, ']')
+}
+
+// appendFakeOrdersWithDerivedJSON appends orders ids (0-based) with extra
+// derived float64 columns as the REST "rows" JSON array.
+func appendFakeOrdersWithDerivedJSON(dst []byte, ids []int, derived [][]float64) []byte {
+	dst = append(dst, '[')
+
+	for i, id := range ids {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+
+		dst = appendFakeOrderJSON(dst, id, false)
+		// Replace trailing "]}" with the extra cells, then close "]}".
+		dst = dst[:len(dst)-2]
+		for _, col := range derived {
+			dst = append(dst, `,{"v":"`...)
+			dst = strconv.AppendFloat(dst, col[id], 'f', -1, 64)
+			dst = append(dst, `"}`...)
+		}
+
+		dst = append(dst, `]}`...)
+	}
+
+	return append(dst, ']')
+}
+
+func fakeOrdersWithDerived(ids []int, derived [][]float64) []*bigquery.TableRow {
+	rows := make([]*bigquery.TableRow, 0, len(ids))
+	for _, id := range ids {
+		base := fakeOrders(id, 1, false)[0]
+		for _, col := range derived {
+			base.F = append(base.F, &bigquery.TableCell{V: strconv.FormatFloat(col[id], 'f', -1, 64)})
+		}
+
+		rows = append(rows, base)
+	}
+
+	return rows
 }
 
 // appendFakeOrderJSON appends order id as one REST row; refunds makes
@@ -736,12 +813,14 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 			j.Configuration.Query.DestinationTable = dest
 			t := fakeTotal{rows: int(res.TotalRows), refunds: fakeRefunds.MatchString(sql)} //nolint:gosec // bounded by fakeMaxRows
 
-			// A server sort pages its rows sorted over REST too, for a
-			// runner without a Storage Read opener (the smoke app).
+			// A server sort or derived-column job pages its rows over REST too,
+			// for a runner without a Storage Read opener (the smoke app).
 			if m := fakeResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
 				t.sortCol, t.desc = m[2], m[3] == "DESC"
 			} else if m := fakeScriptResort.FindStringSubmatch(strings.TrimSpace(sql)); m != nil {
 				t.sortCol, t.desc = m[3], m[4] == "DESC"
+			} else if d := res.Destination; d != nil && strings.Contains(d.Table, "__drv_") {
+				t.deriveTable = d.Table
 			}
 
 			f.setTotal(ref.JobID, t)
@@ -781,6 +860,13 @@ func (f *FakeBackend) dryRun(sql string) (*bq.QueryResult, error) {
 	n := fakeDefaultRows
 	if m := fakeResort.FindStringSubmatch(sql); m != nil {
 		n, _ = strconv.Atoi(m[1])
+	} else if srcTable, _, ok := parseFakeDeriveSQL(sql); ok {
+		parsedN, _, _, _, tok := parseFakeStorageTable(srcTable)
+		if !tok || f.isExpired(srcTable) {
+			return nil, &bq.QueryError{Status: 404, Reason: "notFound", Message: "Not found: Table " + srcTable}
+		}
+
+		n = parsedN
 	} else if m := fakeLimit.FindStringSubmatch(sql); m != nil {
 		n, _ = strconv.Atoi(m[1])
 	}
@@ -861,6 +947,49 @@ func (f *FakeBackend) scriptResortResult(res *bq.QueryResult, m []string) (*bq.Q
 	res.Schema = FakeOrdersSchema()
 	res.TotalRows = uint64(n) //nolint:gosec // bounded by fakeMaxRows
 	res.RawRows = appendFakeOrderIDsJSON(make([]byte, 0, fakeRowJSONBytes*first+2), ids[:first])
+
+	if first < n {
+		res.PageToken = fmt.Sprintf("%d/%d", first, n)
+	}
+
+	return res, nil
+}
+
+func (f *FakeBackend) deriveResult(res *bq.QueryResult, srcTable string, step fakeDeriveStep, skipRows bool) (*bq.QueryResult, error) {
+	n, sc, sd, prevSteps, ok := parseFakeStorageTable(srcTable)
+	if !ok || f.isExpired(srcTable) {
+		return nil, &bq.QueryError{Status: 404, Reason: "notFound", Message: "Not found: Table " + srcTable}
+	}
+
+	if n > fakeMaxRows {
+		return nil, &bq.QueryError{Status: 400, Reason: "resourcesExceeded", Message: "Resources exceeded during query execution"}
+	}
+
+	destTable, ok := encodeFakeDeriveTable(srcTable, step)
+	if !ok {
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "fake: too many chained derived columns"}
+	}
+
+	allSteps := append(slices.Clone(prevSteps), step)
+
+	order, vals, ok := fakeComputeDerived(n, sc, sd, allSteps)
+	if !ok {
+		return nil, &bq.QueryError{Status: 400, Reason: "invalidQuery", Message: "fake: cannot compute derived column " + step.Alias}
+	}
+
+	res.Statement = "SELECT"
+	res.Schema = fakeOrdersSchemaWith(allSteps)
+	res.TotalRows = uint64(n) //nolint:gosec // bounded above
+	res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: destTable}
+
+	if skipRows {
+		res.RowsSkipped = true
+
+		return res, nil
+	}
+
+	first := min(n, fakeFirstPage)
+	res.RawRows = appendFakeOrdersWithDerivedJSON(make([]byte, 0, fakeRowJSONBytes*first+2), order[:first], vals)
 
 	if first < n {
 		res.PageToken = fmt.Sprintf("%d/%d", first, n)

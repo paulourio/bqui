@@ -13,6 +13,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 const (
@@ -62,10 +63,21 @@ type ResultsPane struct {
 	// Server sorts results too large to sort on this Mac (nil: no server
 	// tier, as in the preview pane).
 	Server ServerSorter
+	// Deriver adds derived columns over a finished job's result table (nil:
+	// disabled, as in preview panes and detached results windows).
+	Deriver ColumnDeriver
 	// OnSortEdit is told of each ▲ or ▼ sort that goes ahead, with
 	// whether a sort job runs it, so the Shell can write the order into
 	// the query (nil: none).
 	OnSortEdit func(col results.Column, desc, onServer bool)
+	// OnDeriveEdit rewrites the editor query for a newly added derived column.
+	OnDeriveEdit func(spec sqlorder.ExtendSpec)
+	// OnDerivePromote notifies the Shell when a derived job becomes the shown run.
+	OnDerivePromote func(prevID int, r *app.Run)
+	// OnInferOrderBy reads the editor run's latest SQL for ORDER BY inference.
+	OnInferOrderBy func() string
+	// OnDeriveState notifies the Shell when a derived-column operation starts or ends.
+	OnDeriveState func()
 	// OpenWindow opens the results in a new window (nil: no menu item, as
 	// in the preview pane and a results window).
 	OpenWindow func()
@@ -137,6 +149,10 @@ type ResultsPane struct {
 	// alert (smoke checks; nil: the alert).
 	sort        resultSort
 	confirmSort func(billed int64) bool
+	// derive is the active Add Column to Right popover, dry-run, or job.
+	derive        resultDerive
+	confirmDerive func(billed int64) bool
+	noPopoverAnim bool
 	// sortLimits bound the sort on this Mac (zero: results.DefaultSortLimits;
 	// tests lower them to reach the server tier with fewer rows).
 	sortLimits results.SortLimits
@@ -287,6 +303,7 @@ func (p *ResultsPane) show(r *app.Run, release func()) {
 
 	p.run, p.grid, p.cols, p.lines, p.fontSize, p.problem = r, nil, nil, 0, p.Table.FontSize(), false
 	p.SetPastRun("", nil)
+	p.dropDerive()
 	p.dropSort()
 	p.src.forget()
 	p.Table.SetColumns(nil)
@@ -374,6 +391,7 @@ func (p *ResultsPane) Detach() (*app.Run, func()) {
 	// The snapshot holds the grid, its caches and the first page: drop it
 	// so the pane does not keep the last run alive.
 	p.run, p.snap, p.grid, p.cols, p.lines, p.problem = nil, app.RunSnapshot{}, nil, nil, 0, false
+	p.dropDerive()
 	p.dropSort()
 	p.src.forget()
 	p.Table.SetColumns(nil)
@@ -474,6 +492,8 @@ func (p *ResultsPane) Update(r *app.Run) {
 	if r != p.run {
 		if r != nil && r == p.sort.job {
 			p.jobUpdate(r)
+		} else if r != nil && r == p.derive.job {
+			p.deriveUpdate(r)
 		}
 
 		return
@@ -650,6 +670,8 @@ func (p *ResultsPane) doneText() string {
 	// restore) says what it is: its rows are another run's, sorted.
 	if label, ok := app.ResortLabel(runSQL(s)); ok {
 		parts = append(parts, label)
+	} else if label, ok := app.DeriveLabel(runSQL(s)); ok {
+		parts = append(parts, label)
 	}
 
 	if p.grid != nil {
@@ -666,6 +688,10 @@ func (p *ResultsPane) doneText() string {
 
 		if sorting := p.sortStatus(); sorting != "" {
 			parts = append(parts, sorting)
+		}
+
+		if deriving := p.deriveStatus(); deriving != "" {
+			parts = append(parts, deriving)
 		}
 	} else if res := s.Result; res != nil {
 		switch {
@@ -1107,6 +1133,7 @@ func (p *ResultsPane) rescaleUI() {
 	p.exportTitleW = appkit.TitledIconWidth(exportIcon, p.exportTitle)
 	appkit.SetTitledIconCompact(p.exportButton, exportIcon, p.exportTitle, p.exportCompact)
 	p.fitStatusLine()
+	p.derive.rescaleUI()
 }
 
 // Status line fitting (fitStatusLine).

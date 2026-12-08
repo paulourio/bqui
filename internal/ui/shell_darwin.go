@@ -376,7 +376,13 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OpenInExcel = s.OpenInExcel
 	s.Results.ExportAs = s.exportAs
 	s.Results.Server = resultsSorter{s} // reads s.Runner, set below
+	s.Results.Deriver = resultsSorter{s}
+	s.Results.noPopoverAnim = opts.Deterministic
 	s.Results.OnSortEdit = s.editQueryForSort
+	s.Results.OnDeriveEdit = s.editQueryForExtend
+	s.Results.OnDerivePromote = s.promoteDerivedRun
+	s.Results.OnInferOrderBy = s.inferOrderByForResults
+	s.Results.OnDeriveState = s.syncControls
 	s.Results.OpenWindow = func() { s.OpenResultsWindow(TabResults) }
 	s.JSON.OpenWindow = func() { s.OpenResultsWindow(TabJSON) }
 	s.Results.OnServerOrder = s.cancelSortEdit
@@ -1168,11 +1174,30 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 	}()
 }
 
-// Stop cancels a running export, else the current run: a script whose
-// statement shows is stopped too.
+// promoteDerivedRun adopts a newly promoted derived-column run into the Shell's
+// secondary panes without resetting column styles.
+func (s *Shell) promoteDerivedRun(prevID int, r *app.Run) {
+	if s.editorRun != nil && s.editorRun.ownsRun(prevID) {
+		s.editorRun.shownID = r.Snapshot().ID
+	}
+
+	s.rebindResultsRun(r)
+	s.JSON.Update(r.Snapshot())
+	s.Chart.Show(r, s.chartSource(r))
+	s.syncControls()
+}
+
+// Stop cancels a running export or derived-column job, else the current run:
+// a script whose statement shows is stopped too.
 func (s *Shell) Stop() {
 	if s.exportCancel != nil {
 		s.exportCancel()
+
+		return
+	}
+
+	if s.Results != nil && s.Results.DerivePending() {
+		s.Results.CancelDerive()
 
 		return
 	}

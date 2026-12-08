@@ -15,10 +15,32 @@ import (
 // Runs lists them with the query they re-sort.
 type resultsSorter struct{ s *Shell }
 
-var _ ServerSorter = resultsSorter{}
+var (
+	_ ServerSorter  = resultsSorter{}
+	_ ColumnDeriver = resultsSorter{}
+)
 
 func (rs resultsSorter) ProbeTable(ctx context.Context, ref bq.TableRef) (app.TableProbe, error) {
 	return rs.s.Runner.ProbeTable(ctx, ref)
+}
+
+func (rs resultsSorter) DeriveBase() (app.DeriveRequest, error) {
+	base, err := rs.ResortBase()
+	if err != nil {
+		return app.DeriveRequest{}, err
+	}
+
+	return app.DeriveRequest{
+		Project: base.Project, MaxBytesBilled: base.MaxBytesBilled, Labels: base.Labels,
+	}, nil
+}
+
+func (rs resultsSorter) PrepareDerive(ctx context.Context, req app.DeriveRequest) (bq.QueryRequest, error) {
+	return rs.s.Runner.PrepareDerive(ctx, req)
+}
+
+func (rs resultsSorter) StartDerive(base *app.Run, q bq.QueryRequest) *app.Run {
+	return rs.StartResort(base, q)
 }
 
 func (rs resultsSorter) ResortBase() (app.ResortRequest, error) {
