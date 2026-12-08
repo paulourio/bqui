@@ -256,6 +256,16 @@ func (b *Bridge) Health() (ServerState, string) {
 	return b.state, b.stateDetail
 }
 
+// Diagnostics returns a copy of the bounded diagnostics bqpls last published
+// for uri. Safe to call from any goroutine.
+func (b *Bridge) Diagnostics(uri string) DiagnosticList {
+	if b == nil || b.diags == nil {
+		return DiagnosticList{URI: uri}
+	}
+
+	return b.diags.list(uri)
+}
+
 func (b *Bridge) setState(state ServerState, detail string) {
 	b.stateMu.Lock()
 	if b.state == ServerStopped && state != ServerStopped {
