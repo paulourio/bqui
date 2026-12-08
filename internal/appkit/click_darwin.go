@@ -105,17 +105,45 @@ func ClickView(view objc.ID, flags uint64) (tracked bool) {
 	return clickMiddle(view, objc.Send[Rect](view, "bounds"), 1, flags)
 }
 
+// DoubleClickHeaderDivider sends a synthesized double-click on the right
+// divider edge of column col in tableView's header (an NSTableView or
+// NSOutlineView), returning whether the header view exists and col was found.
+// Tests and smoke checks call it on the main thread.
+func DoubleClickHeaderDivider(tableView objc.ID, col string) bool {
+	if tableView == objc.Nil {
+		return false
+	}
+
+	header := objc.Msg(tableView, "headerView")
+	if header == objc.Nil {
+		return false
+	}
+
+	ci := objc.Send[int64](tableView, "columnWithIdentifier:", objc.String(col))
+	if ci < 0 {
+		return false
+	}
+
+	r := objc.Send[Rect](header, "headerRectOfColumn:", ci)
+	clickPoint(header, Point{X: r.Origin.X + r.Size.Width, Y: r.Origin.Y + r.Size.Height/2}, 2, 0)
+
+	return true
+}
+
 // clickMiddle sends view a mouse-down at the middle of r (view
 // coordinates) after queuing the matching mouse-up, and removes that
 // mouse-up if the view left it.
 func clickMiddle(view objc.ID, r Rect, clicks int, flags uint64) (tracked bool) {
+	return clickPoint(view, Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}, clicks, flags)
+}
+
+func clickPoint(view objc.ID, pt Point, clicks int, flags uint64) (tracked bool) {
 	win := objc.Msg(view, "window")
 	if win == objc.Nil {
 		return false
 	}
 
-	mid := Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
-	at := objc.Send[Point](view, "convertPoint:toView:", mid, objc.Nil)
+	at := objc.Send[Point](view, "convertPoint:toView:", pt, objc.Nil)
 	wn := objc.Send[int64](win, "windowNumber")
 	now := objc.Send[float64](objc.Msg(objc.Cls("NSProcessInfo"), "processInfo"), "systemUptime")
 

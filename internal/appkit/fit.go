@@ -2,6 +2,7 @@ package appkit
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -232,4 +233,29 @@ func (f *fitter) average(font TextFont) float64 {
 	f.avg[font] = w
 
 	return w
+}
+
+// DividerEdge describes one visible column's right edge in header coordinates
+// for double-click auto-fit hit testing.
+type DividerEdge struct {
+	Right     float64
+	Resizable bool
+}
+
+// DividerColumnAt returns the index of the user-resizable column whose right
+// edge is closest to x within slop points (-1 if none).
+func DividerColumnAt(x float64, edges []DividerEdge, slop float64) int {
+	best, bestDist := -1, slop+1
+
+	for i, e := range edges {
+		if !e.Resizable {
+			continue
+		}
+
+		if d := math.Abs(x - e.Right); d <= slop && d < bestDist {
+			best, bestDist = i, d
+		}
+	}
+
+	return best
 }

@@ -104,10 +104,14 @@ func (t *Table) fitColumns(withManual string) []TableColumn {
 	return out
 }
 
-// measureFit computes widths for cols from the first sampled rows.
+// measureFit computes widths for cols from the first sampled rows using the
+// table's default fit limits.
 func (t *Table) measureFit(cols []TableColumn) (widths []float64, rows int) {
-	lim := t.fitLimits()
+	return t.measureFitWith(cols, t.fitLimits())
+}
 
+// measureFitWith computes widths for cols from the first sampled rows using lim.
+func (t *Table) measureFitWith(cols []TableColumn, lim FitLimits) (widths []float64, rows int) {
 	font, title := t.fontKey(), t.TitleFontSize()
 	if font != t.fit.cacheFont || title != t.fit.cacheTitle || len(t.fit.cache) >= maxFitCache {
 		t.fit.cache, t.fit.cacheFont, t.fit.cacheTitle = make(map[FitCell]float64), font, title
@@ -235,6 +239,67 @@ func (t *Table) fitNow() {
 func (t *Table) ResetColumnWidths() {
 	clear(t.fit.manual)
 	t.fitNow()
+}
+
+// explicitFitMaxWidth caps an explicit single-column auto-fit (double-clicking
+// a column edge), scaled with the grid font.
+const explicitFitMaxWidth = 1200.0
+
+// FitColumn sizes column id to its header and sampled rows (bounded by
+// explicitFitMaxWidth scaled with the grid font), leaving other columns
+// unchanged. When the fitted width fits within the default AutoFit cap, manual
+// sizing is cleared so auto-fit tracks column id again; when it exceeds the
+// default cap, it is held as manual so subsequent row-arrival fits do not
+// shrink it back.
+func (t *Table) FitColumn(id string) {
+	if !t.opts.AutoFit || t.View == objc.Nil {
+		return
+	}
+
+	idx, ok := t.colIndex[id]
+	if !ok {
+		return
+	}
+
+	c := t.cols[idx]
+	if c.Fixed {
+		return
+	}
+
+	if col, ok := t.colByID[id]; !ok || objc.Send[bool](col, "isHidden") {
+		return
+	}
+
+	defaultLim := t.fitLimits()
+	lim := defaultLim
+	lim.Max = max(defaultLim.Max, explicitFitMaxWidth*max(1, t.FontSize()/defaultGridFont))
+
+	widths, _ := t.measureFitWith([]TableColumn{c}, lim)
+	if len(widths) == 0 {
+		return
+	}
+
+	w := widths[0]
+	if w > defaultLim.Max {
+		if t.fit.manual == nil {
+			t.fit.manual = make(map[string]bool)
+		}
+
+		t.fit.manual[id] = true
+	} else {
+		delete(t.fit.manual, id)
+	}
+
+	t.fit.applying = true
+	changed := t.ColumnWidth(id) != w
+	if changed {
+		t.SetColumnWidth(id, w)
+	}
+	t.fit.applying = false
+
+	if changed {
+		t.syncVisibleColumns(false)
+	}
 }
 
 // FitWidth returns the width auto-fit gives column id now, whether or not

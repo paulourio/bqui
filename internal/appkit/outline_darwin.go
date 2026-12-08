@@ -1432,6 +1432,17 @@ func (o *Outline) SetUserWidth(id string, w float64) {
 // ResetUserSizes forgets the columns the user resized.
 func (o *Outline) ResetUserSizes() { clear(o.manual) }
 
+// SetOnHeaderDividerDoubleClick installs a header view that calls fn with the
+// identifier of the user-resizable column to the left of a double-clicked
+// header divider. Does nothing on headerless outlines.
+func (o *Outline) SetOnHeaderDividerDoubleClick(fn func(column string)) {
+	if o == nil || o.View == objc.Nil || fn == nil {
+		return
+	}
+
+	installHeaderView(o.View, headerHooks{view: o.View, onDividerClick: fn})
+}
+
 // IsExpanded reports whether item is expanded.
 func (o *Outline) IsExpanded(item uint64) bool {
 	return objc.Send[bool](o.View, "isItemExpanded:", objc.Number(item))

@@ -736,8 +736,8 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 		objc.Release(menu)
 	}
 
-	if opts.HeaderMenu != nil {
-		t.installHeaderMenu()
+	if opts.HeaderMenu != nil || opts.AutoFit {
+		t.installHeader()
 	}
 
 	if opts.OnDoubleClick != nil {

@@ -4,44 +4,96 @@ package appkit
 
 import "github.com/paulourio/bqui/internal/objc"
 
-// The column-title menu: a header view subclass builds its menu for the
-// column under the click (TableOptions.HeaderMenu), apart from the rows'
-// context menu.
+// Header view subclass for column-title context menus (TableOptions.HeaderMenu)
+// and double-clicking a column divider to auto-fit the column on its left
+// (Tables with AutoFit and Outlines wired via SetOnHeaderDividerDoubleClick).
+
+const (
+	// dividerHitSlop is how close to a column's right edge a double-click must
+	// land (in header view points) to auto-fit that column.
+	dividerHitSlop = 5.0
+	// columnResizeUserMask is NSTableColumnUserResizingMask.
+	columnResizeUserMask uint64 = 1
+)
+
+type headerHooks struct {
+	view           objc.ID
+	menuFor        func(header, event objc.ID) objc.ID
+	onDividerClick func(colID string)
+}
 
 var (
-	tableHeaders    objc.Registry[*Table] // header view → its table
+	tableHeaders    objc.Registry[headerHooks] // header view → its table/outline hooks
 	gridHeaderClass = objc.LazyClass("BQUIGridHeaderView", "NSTableHeaderView", nil, func() []objc.Method {
 		return []objc.Method{
-			{Sel: "menuForEvent:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) objc.ID {
+			{Sel: "menuForEvent:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) objc.ID {
 				defer enterDelegate()()
 
-				t, ok := tableHeaders.Get(self)
-				if !ok {
-					return objc.Nil
+				if h, ok := tableHeaders.Get(self); ok && h.menuFor != nil {
+					return h.menuFor(self, event)
 				}
 
-				return t.headerMenuFor(self, event)
+				return objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableHeaderView"), cmd, event)
+			}},
+			{Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) objc.ID {
+				if h, ok := tableHeaders.Get(self); ok && h.onDividerClick != nil &&
+					objc.Send[int64](event, "clickCount") == 2 {
+					if colID := dividerColumnAt(self, h.view, eventPoint(self, event)); colID != "" {
+						h.onDividerClick(colID)
+
+						return objc.Nil
+					}
+				}
+
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableHeaderView"), cmd, event)
+
+				return objc.Nil
 			}},
 		}
 	})
 )
 
-// installHeaderMenu replaces the table's header view with one that shows
-// the column-title menu, keeping the old one's frame.
-func (t *Table) installHeaderMenu() {
+// installHeaderView replaces tableView's header view with BQUIGridHeaderView
+// wired to hooks, keeping the existing header's frame. Returns false when
+// tableView has no header view.
+func installHeaderView(tableView objc.ID, hooks headerHooks) bool {
+	old := objc.Msg(tableView, "headerView")
+	if old == objc.Nil {
+		return false
+	}
+
+	frame := objc.Send[Rect](old, "frame")
+	header := objc.Msg(objc.Msg(gridHeaderClass(), "alloc"), "initWithFrame:", frame)
+	tableHeaders.Bind(header, hooks)
+	objc.Msg(tableView, "setHeaderView:", header)
+	objc.Release(header)
+
+	return true
+}
+
+// installHeader replaces the table's header view with one that handles the
+// column-title menu and/or double-click divider auto-fit.
+func (t *Table) installHeader() {
+	hooks := headerHooks{view: t.View}
+	if t.opts.HeaderMenu != nil {
+		t.headerMenu = objc.Own(t.View, newMenu(""))
+		hooks.menuFor = t.headerMenuFor
+	}
+
+	if t.opts.AutoFit {
+		hooks.onDividerClick = t.FitColumn
+	}
+
 	old := objc.Msg(t.View, "headerView")
 	frame := MakeRect(0, 0, 100, 24)
-
 	if old != objc.Nil {
 		frame = objc.Send[Rect](old, "frame")
 	}
 
 	header := objc.Msg(objc.Msg(gridHeaderClass(), "alloc"), "initWithFrame:", frame)
-	tableHeaders.Bind(header, t)
+	tableHeaders.Bind(header, hooks)
 	objc.Msg(t.View, "setHeaderView:", header)
 	objc.Release(header)
-
-	t.headerMenu = objc.Own(t.View, newMenu(""))
 }
 
 // headerMenuFor fills the header menu for the column under event in the
@@ -76,4 +128,43 @@ func (t *Table) headerColumnAt(header objc.ID, p Point) string {
 	}
 
 	return t.columnID(objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i)))
+}
+
+// dividerColumnAt returns the identifier of the user-resizable visible column
+// whose right edge is within dividerHitSlop of p in header view coordinates
+// ("" if none).
+func dividerColumnAt(header, tableView objc.ID, p Point) string {
+	b := ViewBounds(header)
+	if p.Y < b.Origin.Y || p.Y > b.Origin.Y+b.Size.Height {
+		return ""
+	}
+
+	all := objc.Msg(tableView, "tableColumns")
+	n := objc.Send[uint64](all, "count")
+
+	edges := make([]DividerEdge, 0, n)
+	ids := make([]string, 0, n)
+
+	for i := range n {
+		col := objc.Msg(all, "objectAtIndex:", i)
+		if objc.Send[bool](col, "isHidden") {
+			continue
+		}
+
+		r := objc.Send[Rect](header, "headerRectOfColumn:", int64(i))
+		mask := objc.Send[uint64](col, "resizingMask")
+
+		edges = append(edges, DividerEdge{
+			Right:     r.Origin.X + r.Size.Width,
+			Resizable: mask&columnResizeUserMask != 0,
+		})
+		ids = append(ids, objc.GoString(objc.Msg(col, "identifier")))
+	}
+
+	idx := DividerColumnAt(p.X, edges, dividerHitSlop)
+	if idx < 0 {
+		return ""
+	}
+
+	return ids[idx]
 }

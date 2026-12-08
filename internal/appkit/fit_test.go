@@ -238,3 +238,40 @@ func TestClipFitText(t *testing.T) {
 		t.Errorf("one byte over: len %d", len(got))
 	}
 }
+
+func TestDividerColumnAt(t *testing.T) {
+	edges := []DividerEdge{
+		{Right: 40, Resizable: false}, // fixed gutter
+		{Right: 160, Resizable: true}, // col 1
+		{Right: 280, Resizable: true}, // col 2
+	}
+
+	tests := []struct {
+		name string
+		x    float64
+		want int
+	}{
+		{"fixed gutter edge ignored", 40, -1},
+		{"col 1 exact edge", 160, 1},
+		{"col 1 left slop boundary", 155, 1},
+		{"col 1 right slop boundary", 165, 1},
+		{"outside col 1 slop", 165.1, -1},
+		{"middle of col 2 title", 220, -1},
+		{"last col edge", 280, 2},
+		{"past last col slop", 286, -1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DividerColumnAt(tc.x, edges, 5); got != tc.want {
+				t.Errorf("DividerColumnAt(%v) = %d, want %d", tc.x, got, tc.want)
+			}
+		})
+	}
+
+	// Closest edge wins when two resizable columns are very narrow.
+	tight := []DividerEdge{{Right: 20, Resizable: true}, {Right: 26, Resizable: true}}
+	if got := DividerColumnAt(24, tight, 5); got != 1 {
+		t.Errorf("tie-break closer right edge = %d, want 1", got)
+	}
+}
