@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,8 +139,8 @@ func TestResultsColumnStyles(t *testing.T) {
 			colName:  nil,
 			colAt:    dates,
 			colOK:    {"Default", "Yes/No"},
-			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)"),
-			colRatio: append(slices.Clone(numeric[:7]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)"),
+			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)", "Precision"),
+			colRatio: append(slices.Clone(numeric[:7]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)", "Precision"),
 		} {
 			if got := menuFormats(p, i); !slices.Equal(got, want) {
 				t.Errorf("column %d formats %v, want %v", i, got, want)
@@ -417,4 +418,172 @@ func checkDateFormats(t *testing.T, p *ResultsPane, fm colstyle.Formatter) strin
 	want, _ = fm.Text(colstyle.Format{Zone: colstyle.ZoneLocal}, results.TypeTimestamp, at)
 
 	return want
+}
+
+func TestResultsDecimalAlign(t *testing.T) {
+	fields := []*bigquery.TableFieldSchema{
+		{Name: "amount", Type: "FLOAT"},
+		{Name: "rate", Type: "FLOAT"},
+		{Name: "label", Type: "STRING"},
+	}
+	rawAmounts := []any{"12345.6", "123.45", "42", "0.1234565", "0.1500001", "1.5e-7", nil, "NaN"}
+	rawRates := []any{"0.125", "0.1234", "0.5", "0.125", "0.125", "0.125", nil, "0.125"}
+
+	rows := make([]*bigquery.TableRow, len(rawAmounts))
+	for i := range rawAmounts {
+		rows[i] = &bigquery.TableRow{F: []*bigquery.TableCell{
+			{V: rawAmounts[i]},
+			{V: rawRates[i]},
+			{V: "row-" + strconv.Itoa(i)},
+		}}
+	}
+
+	runner := app.NewRunner(app.RunnerOptions{
+		Backend:  &stubQueryBackend{schema: &bigquery.TableSchema{Fields: fields}, rows: rows},
+		Post:     func(fn func()) { fn() },
+		SpillDir: t.TempDir(),
+	})
+	run := runner.Start(bq.QueryRequest{SQL: "SELECT amount, rate, label FROM t"})
+	<-run.Done()
+	t.Cleanup(run.Close)
+
+	onMain(t, func() {
+		p, win := styledPane(run, app.NewColumnStyles(nil, nil, nil))
+		defer objc.Msg(win, "close")
+
+		// STRING column disables Align ▸ Decimal; FLOAT64 enables it.
+		if menu := p.HeaderMenuTitles(2); !slices.Contains(menu, "  [Decimal]") || p.RunHeaderMenuItem(2, "Align", "Decimal") {
+			t.Errorf("STRING column Align ▸ Decimal not disabled: %v", menu)
+		}
+
+		if !p.RunHeaderMenuItem(0, "Align", "Decimal") {
+			t.Fatal("FLOAT64 column Align ▸ Decimal not offered")
+		}
+
+		digitW, dotW, ok := p.Table.DecimalMetrics(".")
+		if !ok || digitW <= 0 || dotW <= 0 {
+			t.Fatalf("DecimalMetrics(\".\") = (%v, %v, %v)", digitW, dotW, ok)
+		}
+
+		// Check display rounding (0.1234565 → 0.123457, 0.1500001 → 0.15) and trailing pads.
+		wantRows := []struct {
+			text string
+			pad  float64
+		}{
+			{"12345.6", 5 * digitW},
+			{"123.45", 4 * digitW},
+			{"42", 6*digitW + dotW},
+			{"0.123457", 0},
+			{"0.15", 4 * digitW},
+			{"1.5e-07", 0},
+			{"null", 0},
+			{"NaN", 0},
+		}
+
+		for row, w := range wantRows {
+			c := p.Table.VisibleText(row, colKey(0))
+			if c.Text != w.text {
+				t.Errorf("row %d text = %q, want %q", row, c.Text, w.text)
+			}
+
+			if math.Abs(c.TrailingPad-w.pad) > 1e-6 {
+				t.Errorf("row %d (%q) TrailingPad = %.4f, want %.4f", row, c.Text, c.TrailingPad, w.pad)
+			}
+		}
+
+		// Copy keeps exact raw values (never rounded, never padded).
+		copied := app.BuildCopy(context.Background(), app.CopyRequest{Kind: app.CopyTSV, Grid: p.grid, Lines: intLines([]int{3, 4})})
+		if !strings.Contains(copied.Text, "0.1234565\t") || !strings.Contains(copied.Text, "0.1500001\t") {
+			t.Errorf("Copy Rows did not preserve raw float values: %q", copied.Text)
+		}
+
+		// Compose Format ▸ Percentage with Align ▸ Decimal: 12.5%, 12.34%, 50%.
+		if !p.RunHeaderMenuItem(1, "Format", "Percentage") || !p.RunHeaderMenuItem(1, "Align", "Decimal") {
+			t.Fatal("Percentage + Align ▸ Decimal not offered")
+		}
+
+		wantPct := []struct {
+			text string
+			pad  float64
+		}{
+			{"12.5%", 1 * digitW},
+			{"12.34%", 0},
+			{"50%", 2*digitW + dotW},
+		}
+		for row, w := range wantPct {
+			c := p.Table.VisibleText(row, colKey(1))
+			if c.Text != w.text || math.Abs(c.TrailingPad-w.pad) > 1e-6 {
+				t.Errorf("pct row %d: got (%q, %.4f), want (%q, %.4f)", row, c.Text, c.TrailingPad, w.text, w.pad)
+			}
+		}
+
+		// Composing Data Size with Align ▸ Decimal degrades to right alignment (pad 0).
+		if !p.RunHeaderMenuItem(1, "Format", "Data Size") {
+			t.Fatal("Data Size not offered")
+		}
+
+		if c := p.Table.VisibleText(0, colKey(1)); c.TrailingPad != 0 || c.Align != appkit.AlignRight {
+			t.Errorf("Data Size + Align ▸ Decimal: got (%v, pad %v), want (Right, 0)", c.Align, c.TrailingPad)
+		}
+
+		// Precision ▸ 1..6 works complementarily with Format and Align ▸ Decimal.
+		// Default + Precision ▸ 1 + Align ▸ Decimal: 0.15 → 0.2, 123.45 → 123.5, 42 padded by 1 digit + dot.
+		if !p.RunHeaderMenuItem(0, "Format", "Precision", "1") {
+			t.Fatal("Format ▸ Precision ▸ 1 not offered")
+		}
+
+		if got := p.Table.ColumnToolTip(colKey(0)); !strings.HasSuffix(got, "FLOAT64 · Default, 1 decimal") {
+			t.Errorf("precision tooltip = %q", got)
+		}
+
+		wantP1 := []struct {
+			row  int
+			text string
+			pad  float64
+		}{
+			{0, "12345.6", 0},
+			{1, "123.5", 0},
+			{2, "42", 1*digitW + dotW},
+			{3, "0.1", 0},
+			{4, "0.2", 0}, // 0.1500001 rounds half-away-from-zero at 1 decimal to 0.2
+		}
+		for _, w := range wantP1 {
+			c := p.Table.VisibleText(w.row, colKey(0))
+			if c.Text != w.text || math.Abs(c.TrailingPad-w.pad) > 1e-6 {
+				t.Errorf("precision 1 row %d: got (%q, %.4f), want (%q, %.4f)", w.row, c.Text, c.TrailingPad, w.text, w.pad)
+			}
+		}
+
+		// Precision ▸ 3 + Align ▸ Decimal: 0.1234565 → 0.123, 123.45 padded by 1 digit, 42 by 3 digits + dot.
+		if !p.RunHeaderMenuItem(0, "Format", "Precision", "3") {
+			t.Fatal("Format ▸ Precision ▸ 3 not offered")
+		}
+
+		if c := p.Table.VisibleText(3, colKey(0)); c.Text != "0.123" || c.TrailingPad != 0 {
+			t.Errorf("precision 3 row 3: got (%q, %.4f), want (\"0.123\", 0)", c.Text, c.TrailingPad)
+		}
+
+		if c := p.Table.VisibleText(1, colKey(0)); c.Text != "123.45" || math.Abs(c.TrailingPad-1*digitW) > 1e-6 {
+			t.Errorf("precision 3 row 1: got (%q, %.4f), want (\"123.45\", %.4f)", c.Text, c.TrailingPad, 1*digitW)
+		}
+
+		// Percentage + Precision ▸ 3 + Align ▸ Decimal: 12.5% (2 digits), 12.34% (1 digit), 50% (3 digits + dot)?
+		// Here max frac in rawRates is 2 (12.34%), so maxFrac stays tight at 2 while Precision ▸ 3 allows up to 3.
+		if !p.RunHeaderMenuItem(1, "Format", "Percentage") || !p.RunHeaderMenuItem(1, "Format", "Precision", "3") {
+			t.Fatal("Percentage + Precision ▸ 3 not offered")
+		}
+
+		if c := p.Table.VisibleText(0, colKey(1)); c.Text != "12.5%" || math.Abs(c.TrailingPad-1*digitW) > 1e-6 {
+			t.Errorf("pct precision 3 row 0: got (%q, %.4f), want (\"12.5%%\", %.4f)", c.Text, c.TrailingPad, 1*digitW)
+		}
+
+		// Precision ▸ Auto restores the default cap (6 for Default + Align ▸ Decimal).
+		if !p.RunHeaderMenuItem(0, "Format", "Precision", "Auto") {
+			t.Fatal("Format ▸ Precision ▸ Auto not offered")
+		}
+
+		if c := p.Table.VisibleText(3, colKey(0)); c.Text != "0.123457" || c.TrailingPad != 0 {
+			t.Errorf("precision automatic row 3: got (%q, %.4f), want (\"0.123457\", 0)", c.Text, c.TrailingPad)
+		}
+	})
 }

@@ -203,13 +203,18 @@ func (p *ResultsPane) jobUpdate(r *app.Run) {
 	case p.sort.base == nil && (lines > 0 || snap.State == app.RunDone):
 		p.sort.base, p.grid, p.lines = p.grid, g, lines
 		p.src.forget()
+		p.syncDecimalAlign()
 		p.Table.Reload()
 		p.sort.waiting, p.sort.server = false, false
 		p.showSort(p.sort.jobKey, nil)
 		p.syncScales()
 	case p.sort.base != nil && lines != p.lines:
 		p.lines = lines
+		decChanged := p.syncDecimalAlign()
 		p.Table.NoteRowsChanged()
+		if decChanged {
+			p.Table.Redraw()
+		}
 	}
 
 	p.setStatus()
@@ -234,6 +239,7 @@ func (p *ResultsPane) closeJob() {
 	p.sort.base, p.grid = nil, b
 	_, p.lines, _ = b.Size()
 	p.src.forget()
+	p.syncDecimalAlign()
 	p.Table.Reload()
 	p.sort.key, p.sort.view = results.ServerOrder, nil
 	p.syncSortIndicators()
