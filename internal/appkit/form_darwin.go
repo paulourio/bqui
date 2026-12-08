@@ -14,13 +14,16 @@ func NewPanelWindow(title string, frame Rect) objc.ID {
 	return w
 }
 
-// TextField creates an editable single-line text field.
+// TextField creates an editable single-line text field. When width <= 0,
+// no fixed width constraint is added so its container controls its width.
 func TextField(placeholder string, width float64) objc.ID {
 	f := objc.Msg(objc.Cls("NSTextField"), "textFieldWithString:", objc.String(""))
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	FitUIFont(f)
 	UseAutoLayout(f)
-	Activate(EqualConst(Anchor(f, "widthAnchor"), width))
+	if width > 0 {
+		Activate(EqualConst(Anchor(f, "widthAnchor"), width))
+	}
 
 	return f
 }
@@ -164,4 +167,125 @@ const (
 	gridColumnSpacing             = 10.0
 	gridCellPlacementTrailing     = int64(3) // NSGridCellPlacementTrailing
 	gridRowAlignmentFirstBaseline = int64(2) // NSGridRowAlignmentFirstBaseline
+
+	focusRingTypeDefault = uint64(0)
+	focusRingTypeNone    = uint64(1)
+	fieldBoxCornerRadius = 6.0
+	fieldBoxBorderWidth  = 1.5
 )
+
+// TextFieldHandlers receives change, Return, and Escape callbacks from an NSTextField.
+type TextFieldHandlers struct {
+	OnChange func(text string)
+	OnSubmit func()
+	OnCancel func()
+}
+
+type textFieldEntry struct {
+	field    objc.ID
+	handlers TextFieldHandlers
+}
+
+var (
+	textFieldEntries     objc.Registry[textFieldEntry]
+	textFieldDelegateCls = objc.LazyClass("BQUITextFieldDelegate", "NSObject", []string{"NSTextFieldDelegate"}, func() []objc.Method {
+		return []objc.Method{
+			{Sel: "controlTextDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+				defer enterDelegate()()
+
+				if e, ok := textFieldEntries.Get(self); ok && e.handlers.OnChange != nil {
+					e.handlers.OnChange(StringValue(e.field))
+				}
+			}},
+			{Sel: "control:textView:doCommandBySelector:", Fn: func(self objc.ID, _ objc.SEL, _, _ objc.ID, sel objc.SEL) bool {
+				defer enterDelegate()()
+
+				e, ok := textFieldEntries.Get(self)
+				if !ok {
+					return false
+				}
+
+				switch sel {
+				case objc.Sel("insertNewline:"):
+					if e.handlers.OnSubmit != nil {
+						e.handlers.OnSubmit()
+
+						return true
+					}
+				case objc.Sel("cancelOperation:"):
+					if e.handlers.OnCancel != nil {
+						e.handlers.OnCancel()
+
+						return true
+					}
+				}
+
+				return false
+			}},
+		}
+	})
+)
+
+// SetTextFieldHandlers installs a delegate on field for text changes, Return,
+// and Escape. field owns the delegate.
+func SetTextFieldHandlers(field objc.ID, h TextFieldHandlers) {
+	del := objc.Msg(objc.Msg(textFieldDelegateCls(), "alloc"), "init")
+	textFieldEntries.Bind(del, textFieldEntry{field: field, handlers: h})
+	objc.Msg(field, "setDelegate:", objc.Own(field, del))
+}
+
+// FieldFrame wraps an editable NSTextField inside an NSBox so an invalid
+// border can be drawn cleanly around the field.
+type FieldFrame struct {
+	Box   objc.ID
+	Field objc.ID
+}
+
+// NewFieldFrame creates a single-line editable text field wrapped in a
+// custom NSBox for validation highlighting.
+func NewFieldFrame(placeholder string, width float64) FieldFrame {
+	f := TextField(placeholder, width)
+
+	box := objc.New("NSBox")
+	objc.Msg(box, "setBoxType:", boxTypeCustom)
+	objc.Msg(box, "setTitlePosition:", bannerNoTitle)
+	objc.Msg(box, "setCornerRadius:", fieldBoxCornerRadius)
+	objc.Msg(box, "setBorderWidth:", 0.0)
+	objc.Msg(box, "setFillColor:", SystemColor("clearColor"))
+	objc.Msg(box, "setContentViewMargins:", Size{Width: 0, Height: 0})
+	UseAutoLayout(box)
+
+	AddFilling(objc.Msg(box, "contentView"), f, 1)
+
+	return FieldFrame{Box: objc.Msg(box, "autorelease"), Field: f}
+}
+
+// SetFieldInvalid toggles the red validation border around f and suppresses the
+// system focus ring while invalid so the red border stays visible during typing.
+func SetFieldInvalid(f FieldFrame, invalid bool) {
+	if invalid {
+		objc.Msg(f.Field, "setFocusRingType:", focusRingTypeNone)
+		objc.Msg(f.Box, "setBorderColor:", SystemColor("systemRedColor"))
+		objc.Msg(f.Box, "setBorderWidth:", fieldBoxBorderWidth)
+	} else {
+		objc.Msg(f.Box, "setBorderWidth:", 0.0)
+		objc.Msg(f.Field, "setFocusRingType:", focusRingTypeDefault)
+	}
+
+	objc.Msg(f.Field, "noteFocusRingMaskChanged")
+	SetNeedsDisplay(f.Box)
+	SetNeedsDisplay(f.Field)
+}
+
+// FocusTextField makes field its window's first responder and optionally selects all text.
+func FocusTextField(field objc.ID, selectAll bool) {
+	win := objc.Msg(field, "window")
+	if win == objc.Nil {
+		return
+	}
+
+	objc.Msg(win, "makeFirstResponder:", field)
+	if selectAll {
+		objc.Msg(field, "selectText:", objc.Nil)
+	}
+}
