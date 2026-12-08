@@ -4,6 +4,8 @@ package appkit
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -152,8 +154,23 @@ type OutlineOptions struct {
 	OnCommandClick func(item uint64) bool
 	// DragText makes rows drag sources: an item drags its text as a
 	// plain string, which the editor drops at the pointer; "" leaves the
-	// item undraggable.
+	// item to DragItem (or undraggable).
 	DragText func(item uint64) string
+	// DragItem makes rows internal outline drag sources (using private UTI
+	// OutlineDragType) when DragText returns "".
+	DragItem func(item uint64) bool
+	// SpringLoad reports whether hovering a drag over a collapsed expandable
+	// target (with childIndex == -1) should spring-open it after 500 ms. When
+	// nil, any collapsed expandable target may spring-open.
+	SpringLoad func(dragged, target uint64) bool
+	// ValidateDrop inspects a proposed internal outline drop (target == 0 is the
+	// root; index == -1 is drop-on-item) and returns whether the drop is allowed
+	// along with the retargeted (parent, childIndex).
+	ValidateDrop func(dragged, target uint64, index int) (ok bool, parent uint64, childIndex int)
+	// AcceptDrop performs a validated internal outline drop and reports whether
+	// it succeeded. It runs inside an AppKit data-source callback, so any
+	// outline Reload/Expand/Select must be deferred to the next main-loop turn.
+	AcceptDrop func(dragged, target uint64, index int) bool
 	// PersistentSelection draws the selection as a rounded accent-tinted
 	// fill that looks the same whether or not the outline has focus, so
 	// the sidebar trees keep showing the item in use (the open query, the
@@ -252,8 +269,12 @@ type Key struct {
 	Flags uint64
 }
 
-// KeyF2 is the F2 key's code (kVK_F2).
-const KeyF2 uint16 = 120
+// Virtual key codes for outline keyboard shortcuts.
+const (
+	KeyReturn uint16 = 36  // kVK_Return
+	KeyDelete uint16 = 51  // kVK_Delete (Backspace ⌫)
+	KeyF2     uint16 = 120 // kVK_F2
+)
 
 // modifierMask keeps the user-pressed modifiers (Shift, Control, Option,
 // Command) out of NSEvent.modifierFlags; function keys also report the
@@ -263,6 +284,10 @@ const modifierMask uint64 = 1<<17 | 1<<18 | 1<<19 | 1<<20
 // Plain reports whether code was pressed without Shift/Control/Option/
 // Command.
 func (k Key) Plain(code uint16) bool { return k.Code == code && k.Flags&modifierMask == 0 }
+
+// Command reports whether code was pressed with Command and no other
+// Shift/Control/Option modifier.
+func (k Key) Command(code uint16) bool { return k.Code == code && k.Flags&modifierMask == ModCommand }
 
 // Outline is a Go-backed NSOutlineView inside an NSScrollView.
 type Outline struct {
@@ -308,7 +333,15 @@ type Outline struct {
 	// by item and column (at most maxDrawnCells): RedrawVisible reloads
 	// only the rows that changed (outline_redraw_darwin.go).
 	drawn map[drawnKey]string
+
+	// springTarget and springGen track the 500 ms spring-loaded hover timer
+	// while dragging over a collapsed expandable row.
+	springTarget uint64
+	springGen    uint64
 }
+
+// OutlineDragType is the private pasteboard UTI for internal outline row drags.
+const OutlineDragType = "com.bqui.outline-item"
 
 const (
 	outlineCellIconID  = "BQUIOutlineCellIcon"
@@ -321,7 +354,10 @@ const (
 	monoFontSize                       = 11.0
 	notificationObjectKeyString        = "NSObject"
 	cellPad                            = 3.0
-	dragOperationCopy           uint64 = 1 // NSDragOperationCopy
+	dragOperationNone           uint64 = 0  // NSDragOperationNone
+	dragOperationCopy           uint64 = 1  // NSDragOperationCopy
+	dragOperationMove           uint64 = 16 // NSDragOperationMove
+	springLoadDelay                    = 0.5
 )
 
 var (
@@ -384,6 +420,12 @@ var (
 			if text := outlineCopyText(self); text != "" {
 				CopyToPasteboard(text)
 			}
+		}}, {Sel: "draggingExited:", Fn: func(self objc.ID, cmd objc.SEL, info objc.ID) {
+			if o, ok := outlineViews.Get(self); ok {
+				o.cancelSpringHover()
+			}
+
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, info)
 		}}, {Sel: "validateMenuItem:", Fn: validateOutlineMenuItem}}
 	})
 
@@ -447,6 +489,8 @@ func outlineMethods() []objc.Method {
 		}},
 		{Sel: "outlineView:rowViewForItem:", Fn: outlineRowView},
 		{Sel: "outlineView:pasteboardWriterForItem:", Fn: outlinePasteboardWriter},
+		{Sel: "outlineView:validateDrop:proposedItem:proposedChildIndex:", Fn: outlineValidateDrop},
+		{Sel: "outlineView:acceptDrop:item:childIndex:", Fn: outlineAcceptDrop},
 		{Sel: "outlineViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
@@ -576,24 +620,165 @@ func pointInRect(p Point, r Rect) bool {
 		p.Y >= r.Origin.Y && p.Y < r.Origin.Y+r.Size.Height
 }
 
-// outlinePasteboardWriter is outlineView:pasteboardWriterForItem:: the
-// item's DragText as an NSString, or nil (not draggable).
+// outlinePasteboardWriter is outlineView:pasteboardWriterForItem:: the item's
+// DragText as an NSString, or an NSPasteboardItem with OutlineDragType when
+// DragItem allows it, or nil (not draggable).
 func outlinePasteboardWriter(self objc.ID, _ objc.SEL, _, item objc.ID) objc.ID {
 	defer enterDelegate()()
 
 	o, ok := outlines.Get(self)
-	if !ok || o.opts.DragText == nil {
+	if !ok {
 		return objc.Nil
 	}
 
-	text := o.opts.DragText(objc.Uint64(item))
-	if text == "" {
-		return objc.Nil
+	id := objc.Uint64(item)
+	if o.opts.DragText != nil {
+		if text := o.opts.DragText(id); text != "" {
+			o.dragged = true
+
+			return objc.String(text) // autoreleased; NSString is an NSPasteboardWriting
+		}
 	}
 
-	o.dragged = true
+	if o.opts.DragItem != nil && o.opts.DragItem(id) {
+		o.dragged = true
 
-	return objc.String(text) // autoreleased; NSString is an NSPasteboardWriting
+		return o.newDragPasteboardItem(id)
+	}
+
+	return objc.Nil
+}
+
+func (o *Outline) dragPayload(id uint64) string {
+	return strconv.FormatUint(uint64(o.View), 16) + ":" + strconv.FormatUint(id, 10)
+}
+
+func (o *Outline) newDragPasteboardItem(id uint64) objc.ID {
+	pbItem := objc.Msg(objc.New("NSPasteboardItem"), "autorelease")
+	objc.Send[bool](pbItem, "setString:forType:", objc.String(o.dragPayload(id)), objc.StaticString(OutlineDragType))
+
+	return pbItem
+}
+
+func (o *Outline) draggedItemFromPasteboard(pboard objc.ID) (uint64, bool) {
+	if pboard == objc.Nil {
+		return 0, false
+	}
+
+	raw := objc.GoString(objc.Msg(pboard, "stringForType:", objc.StaticString(OutlineDragType)))
+	if raw == "" {
+		return 0, false
+	}
+
+	prefix := strconv.FormatUint(uint64(o.View), 16) + ":"
+	rest, ok := strings.CutPrefix(raw, prefix)
+	if !ok {
+		return 0, false
+	}
+
+	id, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+
+	return id, true
+}
+
+func (o *Outline) draggedItemFromInfo(info objc.ID) (uint64, bool) {
+	if info == objc.Nil {
+		return 0, false
+	}
+
+	return o.draggedItemFromPasteboard(objc.Msg(info, "draggingPasteboard"))
+}
+
+func (o *Outline) cancelSpringHover() {
+	o.springTarget = 0
+	o.springGen++
+}
+
+func (o *Outline) updateSpringHover(dragged, target uint64, index int64) {
+	want := index == -1 && target != 0 && target != dragged &&
+		o.src.Expandable(target) && !o.IsExpanded(target) &&
+		(o.opts.SpringLoad == nil || o.opts.SpringLoad(dragged, target))
+	if !want {
+		o.cancelSpringHover()
+
+		return
+	}
+
+	if o.springTarget == target {
+		return
+	}
+
+	o.springTarget = target
+	o.springGen++
+	gen := o.springGen
+
+	After(springLoadDelay, func() {
+		got, alive := outlineViews.Get(o.View)
+		if !alive || got != o || o.springGen != gen || o.springTarget != target {
+			return
+		}
+
+		o.springTarget = 0
+		if o.src.Expandable(target) && !o.IsExpanded(target) {
+			o.Expand(target, false)
+		}
+	})
+}
+
+func outlineValidateDrop(self objc.ID, _ objc.SEL, ov, info, item objc.ID, index int64) uint64 {
+	defer enterDelegate()()
+
+	o, ok := outlines.Get(self)
+	if !ok || o.opts.ValidateDrop == nil {
+		return dragOperationNone
+	}
+
+	dragged, ok := o.draggedItemFromInfo(info)
+	if !ok {
+		o.cancelSpringHover()
+
+		return dragOperationNone
+	}
+
+	target := objc.Uint64(item)
+	o.updateSpringHover(dragged, target, index)
+
+	allowed, newParent, newIndex := o.opts.ValidateDrop(dragged, target, int(index))
+	if !allowed {
+		return dragOperationNone
+	}
+
+	if newParent != target || int64(newIndex) != index {
+		var dropItem objc.ID
+		if newParent != 0 {
+			dropItem = objc.Number(newParent)
+		}
+
+		objc.Msg(ov, "setDropItem:dropChildIndex:", dropItem, int64(newIndex))
+	}
+
+	return dragOperationMove
+}
+
+func outlineAcceptDrop(self objc.ID, _ objc.SEL, _, info, item objc.ID, index int64) bool {
+	defer enterDelegate()()
+
+	o, ok := outlines.Get(self)
+	if !ok || o.opts.AcceptDrop == nil {
+		return false
+	}
+
+	o.cancelSpringHover()
+
+	dragged, ok := o.draggedItemFromInfo(info)
+	if !ok {
+		return false
+	}
+
+	return o.opts.AcceptDrop(dragged, objc.Uint64(item), int(index))
 }
 
 // later runs fn on the next turn of the main loop if o's view still
@@ -613,7 +798,66 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	o.View = objc.Msg(objc.Msg(outlineViewClass(), "alloc"), "init")
 	outlineViews.Bind(o.View, o)
 
-	cols := opts.Columns
+	o.initColumns(opts.Columns)
+
+	objc.Msg(o.View, "setColumnAutoresizingStyle:", columnAutoresizeLastOnly)
+	if len(opts.Columns) > 1 {
+		objc.Msg(o.View, "setStyle:", tableStylePlain)
+		objc.Msg(o.View, "setIntercellSpacing:", Size{Width: 3, Height: 2})
+	}
+	objc.Msg(o.View, "setFloatsGroupRows:", false)
+	objc.Msg(o.View, "setUsesAlternatingRowBackgroundColors:", opts.Alternating && zebraRows)
+	objc.Msg(o.View, "setAutoresizesOutlineColumn:", false)
+	objc.Msg(o.View, "setUsesAutomaticRowHeights:", opts.AutomaticRowHeights)
+
+	// The view keeps its controller (data source and delegate are weak).
+	ctl := objc.Msg(objc.Msg(outlineClass(), "alloc"), "init")
+	outlines.Bind(ctl, o)
+	objc.Msg(o.View, "setDataSource:", ctl)
+	objc.Msg(o.View, "setDelegate:", objc.Own(o.View, ctl))
+
+	if opts.OnDoubleClick != nil {
+		fn := opts.OnDoubleClick
+		objc.Msg(o.View, "setTarget:", objc.TargetFor(o.View, func(objc.ID) {
+			row := objc.Send[int64](o.View, "clickedRow")
+			if row >= 0 {
+				fn(objc.Uint64(objc.Msg(o.View, "itemAtRow:", row)))
+			}
+		}))
+		objc.Msg(o.View, "setDoubleAction:", objc.Sel(objc.ActionSelector))
+	}
+
+	configureOutlineDrag(o.View, opts)
+
+	if opts.Menu != nil {
+		menu := newMenu("")
+		objc.Msg(menu, "setDelegate:", ctl)
+		objc.Msg(o.View, "setMenu:", menu)
+		objc.Release(menu)
+	}
+
+	// The scroll view keeps the outline view; the caller's view tree keeps
+	// the scroll view (see NewView).
+	o.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
+	objc.Msg(o.Scroll, "setDocumentView:", o.View)
+
+	o.rowStyle0 = objc.Send[int64](o.View, "rowSizeStyle")
+	o.rowHeight0 = objc.Send[float64](o.View, "rowHeight")
+
+	if uiScaled() {
+		o.applyRowHeight()
+	}
+
+	objc.Release(o.View)
+	objc.Msg(o.Scroll, "setHasVerticalScroller:", true)
+	objc.Msg(o.Scroll, "setHasHorizontalScroller:", len(opts.Columns) > 1 && !opts.NoHorizontalScroll)
+	objc.Msg(o.Scroll, "setAutohidesScrollers:", true)
+	objc.Msg(o.Scroll, "setDrawsBackground:", false)
+
+	return o
+}
+
+func (o *Outline) initColumns(cols []Column) {
 	if len(cols) == 0 {
 		cols = []Column{{ID: "main"}}
 		objc.Msg(o.View, "setHeaderView:", objc.Nil)
@@ -643,67 +887,26 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 
 		objc.Release(col)
 	}
+}
 
-	objc.Msg(o.View, "setColumnAutoresizingStyle:", columnAutoresizeLastOnly)
-	if len(opts.Columns) > 1 {
-		objc.Msg(o.View, "setStyle:", tableStylePlain)
-		objc.Msg(o.View, "setIntercellSpacing:", Size{Width: 3, Height: 2})
-	}
-	objc.Msg(o.View, "setFloatsGroupRows:", false)
-	objc.Msg(o.View, "setUsesAlternatingRowBackgroundColors:", opts.Alternating && zebraRows)
-	objc.Msg(o.View, "setAutoresizesOutlineColumn:", false)
-	objc.Msg(o.View, "setUsesAutomaticRowHeights:", opts.AutomaticRowHeights)
-
-	// The view keeps its controller (data source and delegate are weak).
-	ctl := objc.Msg(objc.Msg(outlineClass(), "alloc"), "init")
-	outlines.Bind(ctl, o)
-	objc.Msg(o.View, "setDataSource:", ctl)
-	objc.Msg(o.View, "setDelegate:", objc.Own(o.View, ctl))
-
-	if opts.OnDoubleClick != nil {
-		fn := opts.OnDoubleClick
-		objc.Msg(o.View, "setTarget:", objc.TargetFor(o.View, func(objc.ID) {
-			row := objc.Send[int64](o.View, "clickedRow")
-			if row >= 0 {
-				fn(objc.Uint64(objc.Msg(o.View, "itemAtRow:", row)))
-			}
-		}))
-		objc.Msg(o.View, "setDoubleAction:", objc.Sel(objc.ActionSelector))
-	}
-
+func configureOutlineDrag(view objc.ID, opts OutlineOptions) {
+	var localMask, externalMask uint64
 	if opts.DragText != nil {
-		// Copy, never move: the tree keeps its rows. Drops in the editor
-		// are local, drops in other apps are not.
-		objc.Msg(o.View, "setDraggingSourceOperationMask:forLocal:", dragOperationCopy, true)
-		objc.Msg(o.View, "setDraggingSourceOperationMask:forLocal:", dragOperationCopy, false)
+		// Copy, never move: table rows stay in place. Drops in the editor are
+		// local, drops in other apps are not.
+		localMask |= dragOperationCopy
+		externalMask |= dragOperationCopy
 	}
-
-	if opts.Menu != nil {
-		menu := newMenu("")
-		objc.Msg(menu, "setDelegate:", ctl)
-		objc.Msg(o.View, "setMenu:", menu)
-		objc.Release(menu)
+	if opts.DragItem != nil {
+		localMask |= dragOperationMove
 	}
-
-	// The scroll view keeps the outline view; the caller's view tree keeps
-	// the scroll view (see NewView).
-	o.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
-	objc.Msg(o.Scroll, "setDocumentView:", o.View)
-
-	o.rowStyle0 = objc.Send[int64](o.View, "rowSizeStyle")
-	o.rowHeight0 = objc.Send[float64](o.View, "rowHeight")
-
-	if uiScaled() {
-		o.applyRowHeight()
+	if localMask != 0 || externalMask != 0 {
+		objc.Msg(view, "setDraggingSourceOperationMask:forLocal:", localMask, true)
+		objc.Msg(view, "setDraggingSourceOperationMask:forLocal:", externalMask, false)
 	}
-
-	objc.Release(o.View)
-	objc.Msg(o.Scroll, "setHasVerticalScroller:", true)
-	objc.Msg(o.Scroll, "setHasHorizontalScroller:", len(cols) > 1 && !opts.NoHorizontalScroll)
-	objc.Msg(o.Scroll, "setAutohidesScrollers:", true)
-	objc.Msg(o.Scroll, "setDrawsBackground:", false)
-
-	return o
+	if opts.ValidateDrop != nil || opts.AcceptDrop != nil {
+		objc.Msg(view, "registerForDraggedTypes:", objc.Array(objc.StaticString(OutlineDragType)))
+	}
 }
 
 // InvalidateRowHeights notifies the outline view that automatic row heights

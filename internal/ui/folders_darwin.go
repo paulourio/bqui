@@ -1,0 +1,527 @@
+//go:build darwin
+
+package ui
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+type openLibrary struct {
+	lib  *store.Library
+	refs int
+}
+
+func libraryLayoutPath(lib *store.Library) string {
+	if lib == nil || (lib.Managed && lib.Name == store.DefaultLibrary) {
+		return ""
+	}
+
+	return lib.Root
+}
+
+func (a *App) primaryLaunchWindowID(ws *app.Workspace) string {
+	if ws != nil {
+		if id := ws.Tab().ID; id != "" {
+			return id
+		}
+	}
+
+	return store.FirstWindow
+}
+
+func (a *App) retainLibrary(lib *store.Library) {
+	if lib == nil || lib.Root == "" {
+		return
+	}
+
+	if a.libraries == nil {
+		a.libraries = map[string]*openLibrary{}
+	}
+
+	key := store.CanonicalPath(lib.Root)
+	if entry, ok := a.libraries[key]; ok {
+		entry.refs++
+
+		return
+	}
+
+	a.libraries[key] = &openLibrary{lib: lib, refs: 1}
+}
+
+func (a *App) acquireFolder(dir string) (*store.Library, error) {
+	canon, err := store.CanonicalDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if a.libraries == nil {
+		a.libraries = map[string]*openLibrary{}
+	}
+
+	if entry, ok := a.libraries[canon]; ok {
+		entry.refs++
+
+		return entry.lib, nil
+	}
+
+	lib, err := store.OpenFolder(canon)
+	if err != nil {
+		return nil, err
+	}
+
+	a.libraries[canon] = &openLibrary{lib: lib, refs: 1}
+
+	return lib, nil
+}
+
+func (a *App) releaseLibrary(lib *store.Library) {
+	if lib == nil || lib.Root == "" || a.libraries == nil {
+		return
+	}
+
+	key := store.CanonicalPath(lib.Root)
+	entry, ok := a.libraries[key]
+	if !ok {
+		return
+	}
+
+	entry.refs--
+	if entry.refs <= 0 {
+		delete(a.libraries, key)
+		entry.lib.Close()
+	}
+}
+
+// LibraryRefCount returns the live window reference count of canonicalRoot
+// (tests).
+func (a *App) LibraryRefCount(dir string) int {
+	key := store.CanonicalPath(dir)
+	if entry, ok := a.libraries[key]; ok {
+		return entry.refs
+	}
+
+	return 0
+}
+
+func (a *App) distinctLibraryCount() int {
+	seen := make([]string, 0, len(a.windows))
+	for _, w := range a.windows {
+		if w.closed {
+			continue
+		}
+
+		if lib := w.Workspace.Library(); lib != nil && lib.Root != "" {
+			root := store.CanonicalPath(lib.Root)
+			if !slices.Contains(seen, root) {
+				seen = append(seen, root)
+			}
+		}
+	}
+
+	return len(seen)
+}
+
+func (a *App) refreshWindowTitles() {
+	for _, w := range a.windows {
+		if !w.closed {
+			w.showTitle()
+		}
+	}
+}
+
+func (s *Shell) recordLibrary() {
+	if s == nil || s.App == nil || s.State == nil {
+		return
+	}
+
+	s.layout.SetLibrary(libraryLayoutPath(s.Workspace.Library()))
+}
+
+func (a *App) openWorkspaceForLibrary(tabID string, lib *store.Library) (*app.Workspace, error) {
+	var (
+		db     *store.DB
+		sc     *app.Sidecars
+		picks  *app.ChartPicks
+		qDir   string
+		fromWS *app.Workspace
+	)
+
+	if m := a.Main(); m != nil {
+		fromWS = m.Workspace
+	} else if a.opts.Workspace != nil {
+		fromWS = a.opts.Workspace
+	}
+
+	if fromWS != nil {
+		db = fromWS.DB()
+		sc = fromWS.Sidecars()
+		picks = fromWS.ChartPicks()
+		qDir = fromWS.QueriesDir()
+	}
+
+	if lib != nil && lib.Root != "" {
+		qDir = lib.Root
+	}
+
+	return app.OpenWorkspace(app.WorkspaceOptions{
+		DB:         db,
+		QueriesDir: qDir,
+		Library:    lib,
+		TabID:      tabID,
+		Sidecars:   sc,
+		ChartPicks: picks,
+	})
+}
+
+func (a *App) restoreAdditionalWindows(primaryID string) {
+	launchWins := a.State.LaunchWindows()
+	if len(launchWins) <= 1 {
+		return
+	}
+
+	var defaultLib *store.Library
+	if m := a.Main(); m != nil {
+		defaultLib = m.Workspace.Library()
+	}
+
+	// Open saved non-primary windows; restore key window frontmost at the end.
+	for _, lw := range launchWins {
+		if lw.ID == "" || lw.ID == primaryID || len(a.windows) >= MaxWindows {
+			continue
+		}
+
+		var lib *store.Library
+		if lw.Library != "" {
+			if opened, err := a.acquireFolder(lw.Library); err == nil {
+				lib = opened
+			}
+		}
+
+		if lib == nil && defaultLib != nil {
+			a.retainLibrary(defaultLib)
+			lib = defaultLib
+		}
+
+		tabID := lw.Tab
+		if tabID == "" {
+			tabID = lw.ID
+		}
+
+		ws, err := a.openWorkspaceForLibrary(tabID, lib)
+		if err != nil {
+			a.releaseLibrary(lib)
+
+			continue
+		}
+
+		if _, err := a.newWindow(ws, lw.ID); err != nil {
+			a.releaseLibrary(lib)
+		}
+	}
+
+	a.refreshWindowTitles()
+}
+
+func (a *App) noteRecentFolder(canonDir string) {
+	if canonDir == "" {
+		return
+	}
+
+	if !a.opts.Deterministic {
+		appkit.NoteRecentDocumentURL(canonDir)
+	}
+
+	if a.settings != nil && a.settings.NoteRecentFolder(canonDir) {
+		a.saveSettings()
+		a.RebuildMenus()
+	}
+}
+
+func (a *App) clearRecentFolders() {
+	if !a.opts.Deterministic {
+		appkit.ClearRecentDocuments()
+	}
+
+	if a.settings != nil && a.settings.ClearRecentFolders() {
+		a.saveSettings()
+		a.RebuildMenus()
+	}
+}
+
+func (s *Shell) canReuseForFolder() bool {
+	if s == nil || s.closed || s.busy() {
+		return false
+	}
+
+	if _, hasDraft := s.Workspace.Draft(); hasDraft {
+		return false
+	}
+
+	return s.Workspace.Tab().File == "" && !s.Workspace.Dirty()
+}
+
+func (s *Shell) switchLibraryInPlace(lib *store.Library) error {
+	oldWS := s.Workspace
+	oldLib := oldWS.Library()
+
+	newWS, err := s.openWorkspaceForLibrary(s.id, lib)
+	if err != nil {
+		return err
+	}
+
+	oldWS.SetOnWrite(nil)
+	_ = oldWS.Forget()
+
+	s.Workspace = newWS
+	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
+	s.releaseLibrary(oldLib)
+
+	s.recordLibrary()
+	s.Workbooks.expanded = nil
+	s.Workbooks.lastExpandedDoc = ""
+	s.restoreWorkspace()
+	s.Runs.Reload()
+	s.SelectSidebar(SidebarWorkbooks)
+	s.Workbooks.Reload()
+	s.refreshWindowTitles()
+	s.RebuildMenus()
+
+	return nil
+}
+
+// ChooseFolder runs an NSOpenPanel to choose a query folder (File ▸ Open Folder…,
+// ⌥⌘O) and opens or focuses its window.
+func (s *Shell) ChooseFolder() {
+	startDir := s.Workspace.QueriesDir()
+	if lib := s.Workspace.Library(); lib != nil && lib.Root != "" {
+		startDir = filepath.Dir(lib.Root)
+	}
+
+	if dir, ok := appkit.OpenFolder("Open Folder", startDir); ok {
+		s.OpenFolder(dir)
+	}
+}
+
+// OpenFolder opens dir as a query folder following macOS window conventions:
+//  1. If an open window already displays dir, bring that window to the front.
+//  2. Else if the active window holds an untouched unlinked buffer, switch it
+//     to dir in place.
+//  3. Else open a new window on dir (up to MaxWindows).
+func (a *App) OpenFolder(dir string) *Shell {
+	cur := a.Main()
+
+	canon, err := store.CanonicalDir(dir)
+	if err != nil {
+		if cur != nil {
+			cur.fail("Open Folder", err)
+		}
+
+		return nil
+	}
+
+	if existing := a.focusExistingFolderWindow(canon); existing != nil {
+		return existing
+	}
+
+	if cur != nil && cur.canReuseForFolder() {
+		return a.reuseWindowForFolder(cur, canon)
+	}
+
+	return a.openNewFolderWindow(cur, canon)
+}
+
+func (a *App) focusExistingFolderWindow(canon string) *Shell {
+	for _, w := range a.windows {
+		if w.closed {
+			continue
+		}
+
+		if lib := w.Workspace.Library(); lib != nil && store.CanonicalPath(lib.Root) == canon {
+			objc.Msg(w.Window, "makeKeyAndOrderFront:", objc.Nil)
+			a.last = w
+			a.noteRecentFolder(canon)
+
+			return w
+		}
+	}
+
+	return nil
+}
+
+func (a *App) reuseWindowForFolder(cur *Shell, canon string) *Shell {
+	lib, err := a.acquireFolder(canon)
+	if err != nil {
+		cur.fail("Open Folder", err)
+
+		return nil
+	}
+
+	if err = cur.switchLibraryInPlace(lib); err != nil {
+		a.releaseLibrary(lib)
+		cur.fail("Open Folder", err)
+
+		return nil
+	}
+
+	objc.Msg(cur.Window, "makeKeyAndOrderFront:", objc.Nil)
+	a.noteRecentFolder(canon)
+
+	return cur
+}
+
+func (a *App) openNewFolderWindow(cur *Shell, canon string) *Shell {
+	if len(a.windows) >= MaxWindows {
+		if cur != nil {
+			cur.status(atMaxWindows)
+		}
+
+		return nil
+	}
+
+	lib, err := a.acquireFolder(canon)
+	if err != nil {
+		if cur != nil {
+			cur.fail("Open Folder", err)
+		}
+
+		return nil
+	}
+
+	id := newWindowID()
+	ws, err := a.openWorkspaceForLibrary(id, lib)
+	if err != nil {
+		a.releaseLibrary(lib)
+		if cur != nil {
+			cur.fail("Open Folder", err)
+		}
+
+		return nil
+	}
+
+	s, err := a.newWindow(ws, id)
+	if err != nil {
+		a.releaseLibrary(lib)
+		if cur != nil {
+			cur.fail("Open Folder", err)
+		}
+
+		return nil
+	}
+
+	if cur != nil && cur.Window != objc.Nil {
+		next := objc.Send[appkit.Point](cur.Window, "cascadeTopLeftFromPoint:", appkit.Point{})
+		objc.Send[appkit.Point](s.Window, "cascadeTopLeftFromPoint:", next)
+		s.recordFrame()
+	}
+
+	s.SelectSidebar(SidebarWorkbooks)
+	a.noteRecentFolder(canon)
+	a.refreshWindowTitles()
+
+	return s
+}
+
+// OpenExternalPaths opens each folder or .sql file handed to bqui by Finder,
+// Dock drop (`application:openURLs:`), or single-instance CLI forwarding.
+func (a *App) OpenExternalPaths(paths []string) {
+	for _, p := range paths {
+		a.OpenExternalPath(p)
+	}
+}
+
+// OpenExternalPath opens a directory via OpenFolder or a .sql file in an
+// enclosing folder window (or the active window).
+func (a *App) OpenExternalPath(path string) {
+	if path == "" {
+		return
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		if cur := a.Main(); cur != nil {
+			cur.fail("Open", err)
+		}
+
+		return
+	}
+
+	if info.IsDir() {
+		a.OpenFolder(path)
+
+		return
+	}
+
+	canon := store.CanonicalPath(path)
+	for _, w := range a.windows {
+		if w.closed {
+			continue
+		}
+
+		if lib := w.Workspace.Library(); lib != nil {
+			if q, ok := lib.Find(canon); ok {
+				objc.Msg(w.Window, "makeKeyAndOrderFront:", objc.Nil)
+				a.last = w
+				w.OpenLibraryQuery(q.Path)
+
+				return
+			}
+		}
+	}
+
+	if cur := a.Main(); cur != nil {
+		objc.Msg(cur.Window, "makeKeyAndOrderFront:", objc.Nil)
+		cur.OpenQuery(canon)
+	}
+}
+
+func (s *Shell) openRecentFolderMenu() appkit.MenuItem {
+	var items []appkit.MenuItem
+
+	var recents []string
+	if s.settings != nil {
+		recents = s.settings.RecentFolders
+	}
+
+	baseCounts := make(map[string]int, len(recents))
+	for _, p := range recents {
+		baseCounts[filepath.Base(p)]++
+	}
+
+	for _, p := range recents {
+		folder := p
+		label := filepath.Base(folder)
+		if baseCounts[label] > 1 {
+			label = label + " — " + filepath.Base(filepath.Dir(folder))
+		}
+
+		items = append(items, appkit.MenuItem{
+			Title:  label,
+			Symbol: "folder",
+			Run:    func() { s.OpenFolder(folder) },
+		})
+	}
+
+	if len(items) > 0 {
+		items = append(items,
+			appkit.MenuItem{},
+			appkit.MenuItem{
+				Title: "Clear Menu",
+				Run:   s.clearRecentFolders,
+			},
+		)
+	}
+
+	return appkit.MenuItem{
+		Title:   "Open Recent Folder",
+		Symbol:  "clock",
+		Enabled: func() bool { return len(recents) > 0 },
+		Submenu: &appkit.Menu{Title: "Open Recent Folder", Items: items},
+	}
+}

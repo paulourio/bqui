@@ -29,9 +29,19 @@ const (
 // ErrNoFile is returned by Save when the tab is not linked to a file yet.
 var ErrNoFile = errors.New("app: query has no file yet; use Save As")
 
-// ensureID gives a query file a stable ID (store.EnsureID); tests replace
-// it to reach the case where no ID comes back.
-var ensureID = store.EnsureID
+// resolveIdentity assigns or looks up a stable local file ID for a headerless
+// .sql file in SQLite without touching the file on disk; tests replace it to
+// reach error paths.
+var resolveIdentity = func(db *store.DB, path string) (string, error) {
+	if db == nil {
+		return store.NewID(), nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+	defer cancel()
+
+	return db.FileIdentity(ctx, path)
+}
 
 // WorkspaceOptions configures a Workspace.
 type WorkspaceOptions struct {
@@ -182,26 +192,72 @@ func (w *Workspace) adopt() error {
 		return nil
 	}
 
-	if w.tab.File != "" {
-		if _, ok := l.Find(w.tab.File); ok {
-			line, col := w.tab.CursorLine, w.tab.CursorCol
-			if _, err := w.Open(w.tab.File); err != nil {
-				return err
-			}
-
-			// Reopening the same file keeps the restored cursor.
-			w.mu.Lock()
-			w.tab.CursorLine, w.tab.CursorCol = line, col
-			w.mu.Unlock()
-
-			return nil
-		}
+	if reopened, err := w.reopenRestoredTab(l); reopened || err != nil {
+		return err
 	}
 
 	q, err := l.EnsureStarted(w.tab.SQL, time.Now())
 	if err != nil {
 		return err
 	}
+
+	if !l.Managed {
+		return w.adoptUnmanaged(l, q)
+	}
+
+	return w.adoptManaged(l, q)
+}
+
+func (w *Workspace) reopenRestoredTab(l *store.Library) (bool, error) {
+	if w.tab.File == "" {
+		return false, nil
+	}
+
+	if _, ok := l.Find(w.tab.File); !ok {
+		return false, nil
+	}
+
+	line, col := w.tab.CursorLine, w.tab.CursorCol
+	if _, err := w.Open(w.tab.File); err != nil {
+		return true, err
+	}
+
+	// Reopening the same file keeps the restored cursor.
+	w.mu.Lock()
+	w.tab.CursorLine, w.tab.CursorCol = line, col
+	w.mu.Unlock()
+
+	return true, nil
+}
+
+// adoptUnmanaged opens an existing query when EnsureStarted found one; when an
+// opened arbitrary folder has no queries yet, the window starts with an
+// unlinked buffer unless Sibling explicitly requested a new query in NewQueryIn.
+func (w *Workspace) adoptUnmanaged(l *store.Library, q store.Query) error {
+	if q.Path != "" {
+		_, err := w.Open(q.Path)
+
+		return err
+	}
+
+	if w.opts.NewQueryIn != "" {
+		created, err := l.CreateQuery(w.opts.NewQueryIn, w.tab.SQL)
+		if err != nil {
+			return err
+		}
+
+		_, err = w.Open(created.Path)
+
+		return err
+	}
+
+	w.New()
+
+	return nil
+}
+
+func (w *Workspace) adoptManaged(l *store.Library, q store.Query) error {
+	var err error
 
 	if q.Path == "" && w.opts.NewQueryIn != "" {
 		if q, err = l.CreateQuery(w.opts.NewQueryIn, w.tab.SQL); err != nil {
@@ -211,11 +267,16 @@ func (w *Workspace) adopt() error {
 
 	if q.Path == "" {
 		wbs, _, werr := l.Workbooks()
-		if werr != nil || len(wbs) == 0 {
+		if werr != nil {
 			return werr
 		}
 
-		if q, err = l.CreateQuery(wbs[0].Name, w.tab.SQL); err != nil {
+		targetWb := ""
+		if len(wbs) > 0 {
+			targetWb = wbs[0].Name
+		}
+
+		if q, err = l.CreateQuery(targetWb, w.tab.SQL); err != nil {
 			return err
 		}
 	}
@@ -227,6 +288,43 @@ func (w *Workspace) adopt() error {
 
 // Library returns the workbook library (nil without one).
 func (w *Workspace) Library() *store.Library { return w.opts.Library }
+
+// DB returns the local history and identity database (nil without one).
+func (w *Workspace) DB() *store.DB { return w.opts.DB }
+
+// FileIDForPath returns the stable file ID of path without mutating disk: the
+// open document's ID if path is open, else any in-memory sidecar binding, else
+// the file's TOML header ID, else its recorded SQLite file_identities entry.
+func (w *Workspace) FileIDForPath(ctx context.Context, path string) string {
+	if path == "" {
+		return ""
+	}
+
+	w.mu.Lock()
+	if w.draft == nil && w.tab.File == path && w.fileID != "" {
+		id := w.fileID
+		w.mu.Unlock()
+
+		return id
+	}
+	w.mu.Unlock()
+
+	if id := w.opts.Sidecars.IDOf(path); id != "" {
+		return id
+	}
+
+	if id, err := store.QueryID(path); err == nil && id != "" {
+		return id
+	}
+
+	if w.opts.DB != nil {
+		if id, err := w.opts.DB.LookupFileIdentity(ctx, path); err == nil {
+			return id
+		}
+	}
+
+	return ""
+}
 
 // Sidecars returns the queries' sidecar keeper, shared by Sibling
 // workspaces.
@@ -279,16 +377,28 @@ func (w *Workspace) NewQuery(workbook, text string) (store.Query, error) {
 
 // Relink follows a rename or move of the open query.
 func (w *Workspace) Relink(from, to store.Query) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	if from.Path != "" && to.Path != "" && from.Path != to.Path && w.opts.DB != nil {
+		fromCanon, toCanon := store.CanonicalPath(from.Path), store.CanonicalPath(to.Path)
+		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		_ = w.opts.DB.MoveFileIdentity(ctx, fromCanon, toCanon, false)
+		cancel()
+	}
 
+	w.mu.Lock()
+	var movedID string
 	if w.tab.File == from.Path {
-		w.tab.File, w.tab.Title = to.Path, to.Name
+		w.tab.File, w.tab.Title = to.Path, to.DisplayTitle()
+		movedID = w.fileID
 		w.scheduleLocked()
 	}
 
 	if w.prev.path == from.Path {
 		w.prev.path = to.Path
+	}
+	w.mu.Unlock()
+
+	if movedID != "" && to.Path != "" {
+		w.opts.Sidecars.Bind(movedID, to.Path)
 	}
 }
 
@@ -672,7 +782,7 @@ func (w *Workspace) Heading() (group, name string) {
 	}
 
 	if q, ok := w.libraryQuery(t.File); ok {
-		group, name = q.Workbook, q.Name
+		group, name = q.Workbook, q.DisplayTitle()
 	}
 
 	if d, ok := w.Draft(); ok {
@@ -694,24 +804,24 @@ func (w *Workspace) New() {
 	w.scheduleLocked()
 }
 
-// Open loads a saved query into the tab and returns its SQL.
+// Open loads a saved query into the tab and returns its SQL. Plain .sql files
+// without a /* bqui id = ... */ header are never modified on disk; their stable
+// identity is recorded locally in SQLite (or kept in memory for this session).
 func (w *Workspace) Open(path string) (string, error) {
 	q, body, err := store.ReadQuery(path)
 	if err != nil {
 		return "", err
 	}
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	id := q.ID
 	if id == "" {
-		// Give the file a stable ID for its run history. When it cannot be
-		// written (a read-only file), a new ID still keys this session's
-		// reports and history; the next open makes another.
-		var err error
-		if id, err = ensureID(path); err != nil {
-			w.opts.Logger.Warn("saving the query's ID failed; using one for this session", "path", path, "err", err)
+		id = w.opts.Sidecars.IDOf(path)
+	}
+
+	if id == "" {
+		var ierr error
+		if id, ierr = resolveIdentity(w.opts.DB, path); ierr != nil {
+			w.opts.Logger.Warn("recording the query's local ID failed; using one for this session", "path", path, "err", ierr)
 
 			if id == "" {
 				id = store.NewID()
@@ -719,9 +829,12 @@ func (w *Workspace) Open(path string) (string, error) {
 		}
 	}
 
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	title := q.Title
 	if lq, ok := w.libraryQuery(path); ok {
-		title = lq.Name
+		title = lq.DisplayTitle()
 	}
 
 	w.leaveLocked()
@@ -782,6 +895,11 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 		w.afterWrite()
 	}
 
+	title := q.Title
+	if lq, ok := w.libraryQuery(q.Path); ok {
+		title = lq.DisplayTitle()
+	}
+
 	w.mu.Lock()
 	if w.tab.File != from || w.draft != nil {
 		w.mu.Unlock()
@@ -789,7 +907,7 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 		return nil // the file holds sql; the tab shows another document
 	}
 
-	w.tab.File, w.tab.Title, w.fileText = q.Path, q.Title, sql
+	w.tab.File, w.tab.Title, w.fileText = q.Path, title, sql
 	w.scheduleLocked()
 	done := w.onWrite
 	w.mu.Unlock()

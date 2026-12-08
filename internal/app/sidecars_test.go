@@ -199,6 +199,10 @@ func TestSidecarsNeverOverwriteUnreadable(t *testing.T) {
 	q := queryFile(t, t.TempDir(), "q")
 	bad := []byte(`{"v":1, oops`)
 
+	if err := os.MkdirAll(filepath.Dir(store.SidecarPath(q)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := os.WriteFile(store.SidecarPath(q), bad, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -32,12 +32,14 @@ const (
 	// CommandNewWindow asks the running instance to open a new window and come
 	// to the front.
 	CommandNewWindow = "new-window"
+	// CommandOpenPrefix prefixes a path-forwarding request ("open\t<path>").
+	CommandOpenPrefix = "open\t"
 
 	replyOK  = "ok"
 	replyErr = "err"
 
-	// MaxCommandBytes bounds a single IPC request or reply line.
-	MaxCommandBytes    = 256
+	// MaxCommandBytes bounds a single IPC request or reply line (> PATH_MAX).
+	MaxCommandBytes    = 4096
 	maxConcurrentConns = 4
 	// maxSunPathBytes stays safely under macOS's 104-byte sockaddr_un.sun_path.
 	maxSunPathBytes = 96
@@ -47,12 +49,50 @@ const (
 	dialRetryInterval  = 25 * time.Millisecond
 )
 
+// OpenCommand formats an IPC command asking the primary instance to open or
+// focus path (a folder or .sql file).
+func OpenCommand(path string) (string, error) {
+	if path == "" || strings.ContainsAny(path, "\r\n\x00") {
+		return "", errors.New("invalid open path")
+	}
+
+	cmd := CommandOpenPrefix + path
+	if len(cmd)+1 > MaxCommandBytes {
+		return "", fmt.Errorf("open command exceeds %d bytes", MaxCommandBytes)
+	}
+
+	return cmd, nil
+}
+
+// ParseOpenCommand extracts path from an "open\t<path>" IPC command.
+func ParseOpenCommand(cmd string) (string, bool) {
+	path, ok := strings.CutPrefix(cmd, CommandOpenPrefix)
+	if !ok || path == "" || strings.ContainsAny(path, "\r\n\x00") {
+		return "", false
+	}
+
+	return path, true
+}
+
+func isValidCommand(cmd string) bool {
+	if cmd == CommandNewWindow {
+		return true
+	}
+
+	_, ok := ParseOpenCommand(cmd)
+
+	return ok
+}
+
 // Options configures Acquire.
 type Options struct {
 	// Dir holds the lock and socket files. When empty, DefaultDir is used.
 	Dir string
-	// Key scopes single-instance coordination (for example, the library name).
+	// Key scopes single-instance coordination (for example, "app").
 	Key string
+	// Command is sent when forwarding to an already-running primary; empty
+	// defaults to CommandNewWindow.
+	Command string
 	// DialTimeout bounds how long a secondary waits to reach the primary socket.
 	DialTimeout time.Duration
 	// IOTimeout bounds read/write deadlines on each IPC connection.
@@ -103,6 +143,14 @@ func Acquire(opts Options) (*Instance, bool, error) {
 		opts.IOTimeout = defaultIOTimeout
 	}
 
+	fwdCmd := opts.Command
+	if fwdCmd == "" {
+		fwdCmd = CommandNewWindow
+	}
+	if !isValidCommand(fwdCmd) || len(fwdCmd)+1 > MaxCommandBytes {
+		return nil, false, errors.New("invalid instance command")
+	}
+
 	lockPath, sockPath, err := resolvePaths(dir, opts.Key)
 	if err != nil {
 		return nil, false, err
@@ -120,7 +168,7 @@ func Acquire(opts Options) (*Instance, bool, error) {
 			return inst, false, nil
 		}
 
-		sendErr := sendCommand(sockPath, CommandNewWindow, opts.DialTimeout, opts.IOTimeout)
+		sendErr := sendCommand(sockPath, fwdCmd, opts.DialTimeout, opts.IOTimeout)
 		if sendErr == nil {
 			return nil, true, nil
 		}
@@ -186,7 +234,7 @@ func (i *Instance) handleConn(conn net.Conn, onCommand func(cmd string) error) {
 		return
 	}
 
-	if line != CommandNewWindow || onCommand == nil {
+	if !isValidCommand(line) || onCommand == nil {
 		_, _ = io.WriteString(conn, replyErr+"\n")
 
 		return

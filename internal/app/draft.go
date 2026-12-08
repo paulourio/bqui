@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -64,17 +65,17 @@ func (w *Workspace) OpenDraft(ref bq.JobRef, workbook, sql string, now time.Time
 	}
 
 	d := Draft{Job: ref, Workbook: workbook, ID: store.NewID()}
-	if d.Workbook == "" {
+	if d.Workbook == "" && lib.Managed {
 		d.Workbook = lib.FreeWorkbookName(now)
 	}
 
-	d.Placeholder = !lib.WorkbookExists(d.Workbook)
+	d.Placeholder = d.Workbook != "" && !lib.WorkbookExists(d.Workbook)
 
 	if d.Name, err = lib.FreeQueryName(d.Workbook, CopyOfName(ref.JobID)); err != nil {
 		return err
 	}
 
-	d.Path = filepath.Join(lib.Root, d.Workbook, d.Name+".sql")
+	d.Path = filepath.Join(lib.Root, filepath.FromSlash(d.Workbook), d.Name+".sql")
 
 	if w.Tab().File != "" && w.Dirty() {
 		if err := w.Save(); err != nil {
@@ -145,7 +146,7 @@ func (w *Workspace) Materialize(name string, now time.Time) (store.Query, error)
 	}
 
 	workbook := d.Workbook
-	if !lib.WorkbookExists(workbook) {
+	if workbook != "" && !lib.WorkbookExists(workbook) {
 		wb, err := lib.CreateWorkbook(workbook, now)
 		if err != nil {
 			return store.Query{}, err
@@ -154,9 +155,17 @@ func (w *Workspace) Materialize(name string, now time.Time) (store.Query, error)
 		workbook = wb.Name
 	}
 
-	q, err := lib.CreateNamedQueryID(workbook, name, d.ID, text)
+	q, err := lib.CreateNamedQuery(workbook, name, text)
 	if err != nil {
 		return store.Query{}, err
+	}
+
+	if w.opts.DB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		if berr := w.opts.DB.BindFileIdentity(ctx, q.Path, d.ID); berr != nil {
+			w.opts.Logger.Warn("binding the draft's local ID failed", "path", q.Path, "err", berr)
+		}
+		cancel()
 	}
 
 	w.mu.Lock()
@@ -167,7 +176,7 @@ func (w *Workspace) Materialize(name string, now time.Time) (store.Query, error)
 	}
 
 	w.draft, w.draftText = nil, ""
-	w.tab.File, w.tab.Title = q.Path, q.Name
+	w.tab.File, w.tab.Title = q.Path, q.DisplayTitle()
 	w.fileText, w.fileID = text, d.ID
 	w.opts.Sidecars.Bind(d.ID, q.Path)
 	w.scheduleLocked()
@@ -184,7 +193,7 @@ func (w *Workspace) EnsureDraftWorkbook(now time.Time) error {
 	w.mu.Unlock()
 
 	lib := w.Library()
-	if d == nil || lib == nil || lib.WorkbookExists(d.Workbook) {
+	if d == nil || lib == nil || d.Workbook == "" || lib.WorkbookExists(d.Workbook) {
 		return nil
 	}
 
@@ -199,7 +208,7 @@ func (w *Workspace) EnsureDraftWorkbook(now time.Time) error {
 	if w.draft == d {
 		nd := *d
 		nd.Workbook, nd.Placeholder = wb.Name, false
-		nd.Path = filepath.Join(lib.Root, nd.Workbook, nd.Name+".sql")
+		nd.Path = filepath.Join(lib.Root, filepath.FromSlash(nd.Workbook), nd.Name+".sql")
 		w.draft = &nd
 	}
 

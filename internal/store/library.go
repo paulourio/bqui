@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,14 +17,24 @@ import (
 	"github.com/paulourio/bqui/internal/fsbound"
 )
 
-// A Library is a folder of workbooks (folders) holding queries (.sql
-// files): ~/Documents/bqui/libraries/<name>/<workbook>/<query>.sql. Disk is
-// the source of truth, so the tree can be edited in Finder or kept in git.
+// A Library is a root folder holding queries (.sql files) directly and in
+// nested subfolders (workbooks). Disk is the source of truth, so the tree can
+// be edited in Finder or kept in git; workspace metadata (custom ordering,
+// custom display titles, column styles and chart picks) lives under
+// <anchor>/.bqlang/bqui/ where <anchor> is the enclosing .git repository root
+// or the library root itself.
 //
-// Every window on a library shares one *Library; it must not be copied.
+// Every window on a folder shares one *Library; it must not be copied.
 type Library struct {
 	Name string
 	Root string
+	// Managed is true for named libraries under ~/Documents/bqui/libraries
+	// (OpenLibrary), where an empty library auto-creates its first dated
+	// workbook and query; false for arbitrary folders opened via OpenFolder.
+	Managed bool
+
+	anchorOnce sync.Once
+	anchor     *AnchorStore
 
 	mu    sync.Mutex
 	cache listingCache // CachedQueries
@@ -32,18 +44,43 @@ type Library struct {
 	folderLimit atomic.Int64
 }
 
-// Workbook is a folder of queries.
+// Workbook is a folder of queries inside a Library. Name is its slash-separated
+// path relative to Library.Root (e.g. "finance" or "analytics/finance").
 type Workbook struct {
 	Name string
 	Path string
 }
 
-// Query is one .sql file. Name is the file name without .sql.
+// LeafName returns the final path segment of w.Name ("finance" for
+// "analytics/finance").
+func (w Workbook) LeafName() string {
+	if _, leaf, ok := strings.CutLast(w.Name, "/"); ok {
+		return leaf
+	}
+
+	return w.Name
+}
+
+// Query is one .sql file. Name is the file name on disk without .sql; Title is
+// its custom display name when set in .bqlang/bqui/tree.json (empty or equal
+// to Name otherwise). Workbook is the slash-separated folder relative to
+// Library.Root ("" for .sql files directly in Root).
 type Query struct {
 	Name     string
+	Title    string
 	Path     string
 	Workbook string
 	Modified time.Time
+}
+
+// DisplayTitle returns the query's custom display title when present, else its
+// filename stem Name.
+func (q Query) DisplayTitle() string {
+	if q.Title != "" {
+		return q.Title
+	}
+
+	return q.Name
 }
 
 // DefaultLibrary is used when no --library is given.
@@ -71,24 +108,184 @@ func DefaultLibrariesDir() (string, error) {
 	return filepath.Join(home, "Documents", appDir, "libraries"), nil
 }
 
-// OpenLibrary opens (creating) librariesDir/name.
+// OpenLibrary opens (creating) librariesDir/name as a managed library.
 func OpenLibrary(librariesDir, name string) (*Library, error) {
-	if err := ValidName(name); err != nil {
+	if err := ValidFolderSegment(name); err != nil {
 		return nil, err
 	}
 
-	l := &Library{Name: name, Root: filepath.Join(librariesDir, name)}
-	if err := os.MkdirAll(l.Root, dirPerm); err != nil {
+	dir := filepath.Join(librariesDir, name)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
+
+	canon, err := CanonicalDir(dir)
+	if err != nil {
+		canon = filepath.Clean(dir)
+	}
+
+	l := &Library{Name: name, Root: canon, Managed: true}
+	l.AnchorStore()
 
 	return l, nil
 }
 
-// ValidName checks a workbook or query name typed by the user.
+// OpenFolder opens an existing directory at dir without creating files in it.
+func OpenFolder(dir string) (*Library, error) {
+	canon, err := CanonicalDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+
+	name := filepath.Base(canon)
+	if name == "" || name == string(filepath.Separator) || name == "." {
+		name = canon
+	}
+
+	l := &Library{Name: name, Root: canon, Managed: false}
+	l.AnchorStore()
+
+	return l, nil
+}
+
+// AnchorStore returns the shared metadata AnchorStore for l, initializing it on
+// first call (safe even when a test constructs &Library{Root: ...} directly).
+func (l *Library) AnchorStore() *AnchorStore {
+	l.anchorOnce.Do(func() {
+		if l.Root == "" {
+			return
+		}
+
+		canonRoot := CanonicalPath(l.Root)
+		anchor := MetadataAnchor(canonRoot)
+		l.anchor = AcquireAnchor(anchor)
+		registerAnchorRoot(canonRoot, l.anchor.Anchor)
+	})
+
+	return l.anchor
+}
+
+// Anchor returns the canonical metadata anchor folder for l ("" when unset).
+func (l *Library) Anchor() string {
+	if a := l.AnchorStore(); a != nil {
+		return a.Anchor
+	}
+
+	return ""
+}
+
+// Close releases the library's shared AnchorStore reference.
+func (l *Library) Close() {
+	if l == nil {
+		return
+	}
+
+	if l.anchor != nil {
+		l.anchor.Release()
+	}
+}
+
+func (l *Library) anchorRelFile(absPath string) (string, bool) {
+	a := l.AnchorStore()
+	if a == nil {
+		return "", false
+	}
+
+	return a.RelPath(absPath)
+}
+
+func (l *Library) anchorRelDir(absDir string) string {
+	a := l.AnchorStore()
+	if a == nil {
+		return ""
+	}
+
+	rel, ok := a.RelPath(absDir)
+	if !ok {
+		return ""
+	}
+
+	return rel
+}
+
+func (l *Library) titleFromMeta(m TreeMeta, absPath, stem string) string {
+	if len(m.Titles) == 0 {
+		return ""
+	}
+
+	if rel, ok := l.anchorRelFile(absPath); ok {
+		if t := m.TitleOf(rel); t != "" && t != stem {
+			return t
+		}
+	}
+
+	return ""
+}
+
+func (l *Library) customTitle(absPath, stem string) string {
+	a := l.AnchorStore()
+	if a == nil {
+		return ""
+	}
+
+	m, err := a.Meta()
+	if err != nil {
+		return ""
+	}
+
+	return l.titleFromMeta(m, absPath, stem)
+}
+
+// ValidName checks a single file or folder segment typed by the user.
 func ValidName(name string) error {
-	if name == "" || strings.TrimSpace(name) != name || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/:\x00") {
+	if name == "" || strings.TrimSpace(name) != name || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/:\\\x00") {
 		return ErrBadName
+	}
+
+	return nil
+}
+
+// ValidFolderSegment checks a single folder name segment, rejecting hidden and
+// skipped dependency/build folder names (which the tree walker hides).
+func ValidFolderSegment(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+
+	if fsbound.SkipDir(name) {
+		return ErrBadName
+	}
+
+	return nil
+}
+
+// ValidRelDir validates a slash-separated folder path relative to Library.Root.
+// "" is valid and refers to Library.Root itself.
+func ValidRelDir(rel string) error {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return nil
+	}
+
+	return ValidNewRelDir(rel)
+}
+
+// ValidNewRelDir validates a non-empty slash-separated relative folder path
+// (such as "finance" or "analytics/finance/q4") within fsbound.DefaultLimits.MaxDepth.
+func ValidNewRelDir(rel string) error {
+	if rel == "" || strings.TrimSpace(rel) != rel || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
+		return ErrBadName
+	}
+
+	parts := strings.Split(rel, "/")
+	if len(parts) > fsbound.DefaultLimits.MaxDepth {
+		return ErrBadName
+	}
+
+	for _, p := range parts {
+		if err := ValidFolderSegment(p); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -124,10 +321,8 @@ func (l *Library) SetFolderLimit(n int) {
 	l.folderLimit.Store(int64(n))
 }
 
-// Workbooks lists the workbooks by name. truncated reports that the
-// library folder holds more than FolderLimit entries; the kept ones
-// are then the first the system returned (disk order, not name order),
-// sorted afterwards.
+// Workbooks lists the non-skipped top-level folders of l.Root by name. For the
+// full recursive pruned tree, call ReadTree.
 func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
 	entries, truncated, err := listDir(l.Root, l.FolderLimit())
 	if err != nil {
@@ -135,7 +330,7 @@ func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
 	}
 
 	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() && !fsbound.SkipDir(e.Name()) {
 			wbs = append(wbs, Workbook{Name: e.Name(), Path: filepath.Join(l.Root, e.Name())})
 		}
 	}
@@ -145,9 +340,9 @@ func (l *Library) Workbooks() (wbs []Workbook, truncated bool, err error) {
 	return wbs, truncated, nil
 }
 
-// A Listing is one read of a workbook folder.
+// A Listing is one read of a folder inside the library.
 type Listing struct {
-	Queries []Query // by name
+	Queries []Query // in display order (custom order, else by DisplayTitle)
 	// Truncated reports that the folder holds more than Limit entries;
 	// the kept ones are then the first the system returned (disk order,
 	// not name order), sorted afterwards.
@@ -159,23 +354,33 @@ type Listing struct {
 	Entries int
 }
 
-// Queries lists a workbook's queries by name; see Listing for truncated.
+// Queries lists a folder's direct queries ("" for l.Root, or a relative path
+// such as "analytics/finance") in display order.
 func (l *Library) Queries(workbook string) (qs []Query, truncated bool, err error) {
 	ls, err := l.List(workbook)
 
 	return ls.Queries, ls.Truncated, err
 }
 
-// List reads a workbook folder: its queries by name, with what the read
-// cost, and each query's modification time.
+// List reads a folder's direct queries, with what the read cost and each
+// query's modification time and custom display title.
 func (l *Library) List(workbook string) (Listing, error) {
 	return l.list(workbook, true)
 }
 
-// list reads a workbook folder; modTimes fills Query.Modified, one lstat
-// per query.
+func (l *Library) dirOf(relDir string) string {
+	relDir = cleanSlashRel(relDir)
+	if relDir == "" {
+		return l.Root
+	}
+
+	return filepath.Join(l.Root, filepath.FromSlash(relDir))
+}
+
+// list reads a folder; modTimes fills Query.Modified, one lstat per query.
 func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
-	dir := filepath.Join(l.Root, workbook)
+	relDir := cleanSlashRel(workbook)
+	dir := l.dirOf(relDir)
 
 	limit := l.FolderLimit()
 
@@ -183,6 +388,8 @@ func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
 	if err != nil {
 		return Listing{}, fmt.Errorf("store: %w", err)
 	}
+
+	meta, _ := l.AnchorStore().Meta()
 
 	ls := Listing{Truncated: truncated, Limit: limit, Entries: len(entries)}
 
@@ -192,18 +399,27 @@ func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
 			continue
 		}
 
-		q := Query{Name: name, Path: filepath.Join(dir, e.Name()), Workbook: workbook}
+		qPath := filepath.Join(dir, e.Name())
+		info, reg := regularQueryStat(qPath, e, modTimes)
+		if !reg {
+			continue
+		}
 
-		if modTimes {
-			if info, err := e.Info(); err == nil {
-				q.Modified = info.ModTime()
-			}
+		q := Query{
+			Name:     name,
+			Title:    l.titleFromMeta(meta, qPath, name),
+			Path:     qPath,
+			Workbook: relDir,
+		}
+		if modTimes && info != nil {
+			q.Modified = info.ModTime()
 		}
 
 		ls.Queries = append(ls.Queries, q)
 	}
 
-	slices.SortFunc(ls.Queries, func(a, b Query) int { return compareNames(a.Name, b.Name) })
+	savedOrder := meta.OrderOf(l.anchorRelDir(dir))
+	_, ls.Queries, _ = orderSiblings(nil, ls.Queries, savedOrder)
 
 	return ls, nil
 }
@@ -262,77 +478,128 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
+func joinSlash(parent, leaf string) string {
+	parent = cleanSlashRel(parent)
+	if parent == "" {
+		return leaf
+	}
+
+	return parent + "/" + leaf
+}
+
 // FreeWorkbookName is the name CreateWorkbook("", now) would give a new
-// workbook now. It creates nothing.
+// dated folder at Root now. It creates nothing.
 func (l *Library) FreeWorkbookName(now time.Time) string {
 	return uniqueName(func(n string) bool { return pathExists(filepath.Join(l.Root, n)) }, workbookPrefix+now.Format(time.DateOnly))
 }
 
-// WorkbookExists reports whether the library holds a workbook folder
-// named name.
-func (l *Library) WorkbookExists(name string) bool {
-	if ValidName(name) != nil {
+// WorkbookExists reports whether the library holds an existing folder at relDir
+// ("" checks l.Root itself).
+func (l *Library) WorkbookExists(relDir string) bool {
+	relDir = cleanSlashRel(relDir)
+	if relDir != "" && ValidNewRelDir(relDir) != nil {
 		return false
 	}
 
-	fi, err := os.Stat(filepath.Join(l.Root, name))
+	fi, err := os.Stat(l.dirOf(relDir))
 
 	return err == nil && fi.IsDir()
 }
 
-// FreeQueryName is the name CreateNamedQuery would give a query named
-// name in workbook now: name, or name-2, -3, … when taken. A workbook that
-// does not exist yet takes name. It creates nothing.
-func (l *Library) FreeQueryName(workbook, name string) (string, error) {
-	if err := ValidName(name); err != nil {
+// FreeQueryName is the filename stem CreateNamedQuery would give a query with
+// rawTitle in workbook now: stem, or stem-2, -3, … when taken. It creates nothing.
+func (l *Library) FreeQueryName(workbook, rawTitle string) (string, error) {
+	_, stem, _, err := SanitizeQueryStem(rawTitle)
+	if err != nil {
 		return "", err
 	}
 
-	dir := filepath.Join(l.Root, workbook)
+	if err := ValidRelDir(workbook); err != nil {
+		return "", err
+	}
 
-	return uniqueName(func(n string) bool { return nameTaken(dir, n) }, name), nil
+	dir := l.dirOf(workbook)
+
+	return uniqueName(func(n string) bool { return nameTaken(dir, n) }, stem), nil
 }
 
-// CreateWorkbook makes a workbook; an empty name uses workbook-YYYY-MM-DD
-// (with -2, -3… on collisions).
+// CreateDir creates a folder at relDir (single-segment or nested, such as
+// "analytics/finance/q4") inside l.Root; ErrExists if the target folder already
+// exists.
+func (l *Library) CreateDir(relDir string) (Workbook, error) {
+	defer l.Invalidate()
+
+	if err := ValidNewRelDir(relDir); err != nil {
+		return Workbook{}, err
+	}
+
+	relDir = cleanSlashRel(relDir)
+	p := l.dirOf(relDir)
+	if pathExists(p) {
+		return Workbook{}, ErrExists
+	}
+
+	if err := os.MkdirAll(p, dirPerm); err != nil {
+		return Workbook{}, fmt.Errorf("store: %w", err)
+	}
+
+	return Workbook{Name: relDir, Path: p}, nil
+}
+
+// CreateWorkbook makes a folder (single-segment or nested); an empty name uses
+// workbook-YYYY-MM-DD at Root, and leaf collisions add -2, -3, ….
 func (l *Library) CreateWorkbook(name string, now time.Time) (Workbook, error) {
 	defer l.Invalidate()
 
 	if name == "" {
 		name = workbookPrefix + now.Format(time.DateOnly)
-	} else if err := ValidName(name); err != nil {
+	} else if err := ValidNewRelDir(name); err != nil {
 		return Workbook{}, err
 	}
 
-	name = uniqueName(func(n string) bool { return pathExists(filepath.Join(l.Root, n)) }, name)
-	w := Workbook{Name: name, Path: filepath.Join(l.Root, name)}
+	name = cleanSlashRel(name)
 
-	if err := os.Mkdir(w.Path, dirPerm); err != nil {
+	parentRel, leaf := splitSlashDir(name)
+	parentDir := l.dirOf(parentRel)
+
+	leaf = uniqueName(func(n string) bool { return pathExists(filepath.Join(parentDir, n)) }, leaf)
+	rel := joinSlash(parentRel, leaf)
+	w := Workbook{Name: rel, Path: l.dirOf(rel)}
+
+	if err := os.MkdirAll(w.Path, dirPerm); err != nil {
 		return Workbook{}, fmt.Errorf("store: %w", err)
 	}
 
 	return w, nil
 }
 
-// CreateQuery adds Untitled-N.sql (the lowest free N) with text. Text whose
-// encoded file would exceed MaxQueryBytes fails with an error wrapping
-// fsbound.ErrTooLarge and writes nothing.
+// CreateQuery adds Untitled-N.sql (the lowest free N) with text in workbook
+// ("" for Root), written as plain SQL without a bqui header. Text over
+// MaxNewQueryTextBytes fails wrapping fsbound.ErrTooLarge and writes nothing.
 func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 	defer l.Invalidate()
 
-	dir := filepath.Join(l.Root, workbook)
+	if err := ValidRelDir(workbook); err != nil {
+		return Query{}, err
+	}
+
+	if len(text) > MaxNewQueryTextBytes {
+		return Query{}, fmt.Errorf("store: the query file would be over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
+
+	relDir := cleanSlashRel(workbook)
+	dir := l.dirOf(relDir)
 
 	var name string
-
 	for i := 1; name == ""; i++ {
 		if n := fmt.Sprintf("%s-%d", untitled, i); !nameTaken(dir, n) {
 			name = n
 		}
 	}
 
-	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
+	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: relDir}
 
-	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: NewID()}, text)
+	b, err := encodeQuery(SavedQuery{Path: q.Path}, text)
 	if err != nil {
 		return Query{}, err
 	}
@@ -349,8 +616,8 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 }
 
 // MaxNewQueryTextBytes is the most SQL CreateNamedQuery takes: a new
-// query's file (its ID header, the SQL and a closing newline) then stays
-// within MaxQueryBytes, so the query can be opened.
+// query's file (an optional ID header, the SQL and a closing newline) then
+// stays within MaxQueryBytes, so the query can always be opened.
 var MaxNewQueryTextBytes = func() int {
 	b, err := encodeQuery(SavedQuery{ID: NewID()}, "")
 	if err != nil {
@@ -360,32 +627,39 @@ var MaxNewQueryTextBytes = func() int {
 	return MaxQueryBytes - len(b)
 }()
 
-// CreateNamedQuery adds <name>.sql with text, or <name>-2.sql, -3, …
-// when that name is taken. The name must pass ValidName. Text whose file
-// would be over MaxQueryBytes (see MaxNewQueryTextBytes) fails with an
-// error wrapping fsbound.ErrTooLarge, and nothing is written.
-func (l *Library) CreateNamedQuery(workbook, name, text string) (Query, error) {
-	return l.CreateNamedQueryID(workbook, name, NewID(), text)
+// CreateNamedQuery adds a query named rawTitle (sanitizing invalid path
+// characters for the filename and storing rawTitle in tree.json when needed),
+// written as plain SQL without a bqui header.
+func (l *Library) CreateNamedQuery(workbook, rawTitle, text string) (Query, error) {
+	return l.CreateNamedQueryID(workbook, rawTitle, "", text)
 }
 
-// CreateNamedQueryID is CreateNamedQuery with the file's stable ID given:
-// a draft (Open Job) picks its ID when it opens, so its editor document
-// keeps its key when the file is created.
-func (l *Library) CreateNamedQueryID(workbook, name, id, text string) (Query, error) {
+// CreateNamedQueryID is CreateNamedQuery with an optional explicit header ID
+// (when id is "", no /* bqui */ header is written to the .sql file).
+func (l *Library) CreateNamedQueryID(workbook, rawTitle, id, text string) (Query, error) {
 	defer l.Invalidate()
 
-	if err := ValidName(name); err != nil {
+	title, stem, custom, err := SanitizeQueryStem(rawTitle)
+	if err != nil {
 		return Query{}, err
 	}
 
-	if id == "" {
-		id = NewID()
+	if err = ValidRelDir(workbook); err != nil {
+		return Query{}, err
 	}
 
-	dir := filepath.Join(l.Root, workbook)
-	name = uniqueName(func(n string) bool { return nameTaken(dir, n) }, name)
+	if len(text) > MaxNewQueryTextBytes {
+		return Query{}, fmt.Errorf("store: the query file would be over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
 
-	q := Query{Name: name, Path: filepath.Join(dir, name+sqlExt), Workbook: workbook}
+	relDir := cleanSlashRel(workbook)
+	dir := l.dirOf(relDir)
+	stem = uniqueName(func(n string) bool { return nameTaken(dir, n) }, stem)
+
+	q := Query{Name: stem, Path: filepath.Join(dir, stem+sqlExt), Workbook: relDir}
+	if custom {
+		q.Title = title
+	}
 
 	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: id}, text)
 	if err != nil {
@@ -396,76 +670,299 @@ func (l *Library) CreateNamedQueryID(workbook, name, id, text string) (Query, er
 		return Query{}, fmt.Errorf("store: the query file would be over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
 	}
 
-	if err := writeQueryFile(q.Path, b); err != nil {
+	if err = writeQueryFile(q.Path, b); err != nil {
 		return Query{}, err
+	}
+
+	if custom {
+		if relFile, ok := l.anchorRelFile(q.Path); ok {
+			_ = l.AnchorStore().Update(func(m *TreeMeta) (bool, error) {
+				return m.SetTitle(relFile, title, stem), nil
+			})
+		}
 	}
 
 	return q, nil
 }
 
-// RenameWorkbook renames a workbook folder.
-func (l *Library) RenameWorkbook(old, name string) (Workbook, error) {
+// RenameWorkbook renames a folder's leaf segment within its parent folder.
+func (l *Library) RenameWorkbook(oldRel, newLeaf string) (Workbook, error) {
+	return l.RenameDir(oldRel, newLeaf)
+}
+
+// RenameDir renames the leaf segment of oldRel to newLeaf within oldRel's
+// parent folder, moving any .bqlang/bqui/ metadata with it. Case-only renames
+// on case-insensitive APFS ("Finance" -> "finance") succeed cleanly.
+func (l *Library) RenameDir(oldRel, newLeaf string) (Workbook, error) {
 	defer l.Invalidate()
 
-	if err := ValidName(name); err != nil {
+	oldRel = cleanSlashRel(oldRel)
+	if err := ValidNewRelDir(oldRel); err != nil {
 		return Workbook{}, err
 	}
 
-	to := filepath.Join(l.Root, name)
-	if old == name {
-		return Workbook{Name: name, Path: to}, nil
+	if err := ValidFolderSegment(newLeaf); err != nil {
+		return Workbook{}, err
 	}
 
-	if pathExists(to) {
+	parentRel, _ := splitSlashDir(oldRel)
+	newRel := joinSlash(parentRel, newLeaf)
+	fromPath := l.dirOf(oldRel)
+	toPath := l.dirOf(newRel)
+
+	if oldRel == newRel {
+		return Workbook{Name: newRel, Path: toPath}, nil
+	}
+
+	if !SameFileOrAbsent(fromPath, toPath) {
 		return Workbook{}, ErrExists
 	}
 
-	if err := os.Rename(filepath.Join(l.Root, old), to); err != nil {
+	fromAnchorRel := l.anchorRelDir(fromPath)
+
+	if err := os.Rename(fromPath, toPath); err != nil {
 		return Workbook{}, fmt.Errorf("store: %w", err)
 	}
 
-	return Workbook{Name: name, Path: to}, nil
+	toAnchorRel := l.anchorRelDir(toPath)
+	if a := l.AnchorStore(); a != nil {
+		_ = moveSidecarDir(a.Anchor, fromAnchorRel, toAnchorRel)
+		_ = a.Update(func(m *TreeMeta) (bool, error) {
+			return m.MoveEntry(fromAnchorRel, toAnchorRel, true), nil
+		})
+	}
+
+	return Workbook{Name: newRel, Path: toPath}, nil
 }
 
-// MoveQuery renames a query and/or moves it to another workbook, its
-// sidecar with it. name is without .sql (a typed ".sql" suffix is
-// dropped). A name whose query or sidecar exists is ErrExists.
-func (l *Library) MoveQuery(q Query, workbook, name string) (Query, error) {
+// MoveDir moves the folder at oldRel under targetParentRel ("" moves to Root),
+// keeping its leaf name and moving its .bqlang/bqui/ metadata with it. Moving a
+// folder into itself or one of its own descendants returns ErrBadName; a target
+// name collision returns ErrExists.
+func (l *Library) MoveDir(oldRel, targetParentRel string) (Workbook, error) {
 	defer l.Invalidate()
 
-	name = strings.TrimSuffix(strings.TrimSpace(name), sqlExt)
-	if err := ValidName(name); err != nil {
+	oldRel = cleanSlashRel(oldRel)
+	targetParentRel = cleanSlashRel(targetParentRel)
+
+	if err := ValidNewRelDir(oldRel); err != nil {
+		return Workbook{}, err
+	}
+
+	if err := ValidRelDir(targetParentRel); err != nil {
+		return Workbook{}, err
+	}
+
+	if targetParentRel == oldRel || strings.HasPrefix(targetParentRel, oldRel+"/") {
+		return Workbook{}, ErrBadName
+	}
+
+	_, leaf := splitSlashDir(oldRel)
+	newRel := joinSlash(targetParentRel, leaf)
+	fromPath := l.dirOf(oldRel)
+	toPath := l.dirOf(newRel)
+
+	if newRel == oldRel {
+		return Workbook{Name: newRel, Path: toPath}, nil
+	}
+
+	if pathExists(toPath) {
+		return Workbook{}, ErrExists
+	}
+
+	fromAnchorRel := l.anchorRelDir(fromPath)
+
+	if err := os.MkdirAll(filepath.Dir(toPath), dirPerm); err != nil {
+		return Workbook{}, fmt.Errorf("store: %w", err)
+	}
+
+	if err := os.Rename(fromPath, toPath); err != nil {
+		return Workbook{}, fmt.Errorf("store: %w", err)
+	}
+
+	toAnchorRel := l.anchorRelDir(toPath)
+	if a := l.AnchorStore(); a != nil {
+		_ = moveSidecarDir(a.Anchor, fromAnchorRel, toAnchorRel)
+		_ = a.Update(func(m *TreeMeta) (bool, error) {
+			return m.MoveEntry(fromAnchorRel, toAnchorRel, true), nil
+		})
+	}
+
+	return Workbook{Name: newRel, Path: toPath}, nil
+}
+
+// Reorder saves the custom child display order for relDir ("" for Root) in
+// <anchor>/.bqlang/bqui/tree.json. Entries are on-disk child names (folder
+// names and "<stem>.sql" filenames).
+func (l *Library) Reorder(relDir string, orderedDiskNames []string) error {
+	defer l.Invalidate()
+
+	if err := ValidRelDir(relDir); err != nil {
+		return err
+	}
+
+	a := l.AnchorStore()
+	if a == nil {
+		return nil
+	}
+
+	anchorRel := l.anchorRelDir(l.dirOf(relDir))
+
+	return a.Update(func(m *TreeMeta) (bool, error) {
+		return m.SetOrder(anchorRel, orderedDiskNames), nil
+	})
+}
+
+// ForgetMeta removes any custom title and custom order entry for path (a query
+// file or folder) from <anchor>/.bqlang/bqui/tree.json after path is trashed.
+func (l *Library) ForgetMeta(absPath string, isDir bool) {
+	defer l.Invalidate()
+
+	a := l.AnchorStore()
+	if a == nil {
+		return
+	}
+
+	rel, ok := a.RelPath(absPath)
+	if !ok || rel == "" {
+		return
+	}
+
+	_ = a.Update(func(m *TreeMeta) (bool, error) {
+		return m.RemoveEntry(rel, isDir), nil
+	})
+}
+
+// MoveQuery renames a query (supporting custom display titles with invalid path
+// characters sanitized for the filename) and/or moves it to another folder
+// ("" for Root), moving its sidecar and tree.json metadata with it.
+func (l *Library) MoveQuery(q Query, workbook, rawTitle string) (Query, error) {
+	defer l.Invalidate()
+
+	to, title, err := l.resolveMovedQuery(q, workbook, rawTitle)
+	if err != nil {
 		return Query{}, err
 	}
 
-	to := Query{Name: name, Workbook: workbook, Path: filepath.Join(l.Root, workbook, name+sqlExt)}
-	if to.Path == q.Path {
-		return to, nil
-	}
+	fromAnchorRel, hasFromRel := l.anchorRelFile(q.Path)
 
-	if nameTaken(filepath.Dir(to.Path), name) {
-		return Query{}, ErrExists
-	}
-
-	if err := os.Rename(q.Path, to.Path); err != nil {
-		return Query{}, fmt.Errorf("store: %w", err)
-	}
-
-	// The sidecar goes with the query; when it cannot, the query goes
-	// back, so neither is left without the other.
-	if err := moveSidecar(q.Path, to.Path); err != nil {
-		if berr := os.Rename(to.Path, q.Path); berr != nil {
-			return Query{}, fmt.Errorf("%w; the query stays at %s: %w", err, to.Path, berr)
+	if to.Path != q.Path {
+		if err = renameQueryWithSidecar(q.Path, to.Path); err != nil {
+			return Query{}, err
 		}
-
-		return Query{}, err
 	}
+
+	l.syncMovedQueryMeta(fromAnchorRel, hasFromRel, to, title)
 
 	return to, nil
 }
 
-// DuplicateQuery copies a query as "<name> copy" (new file ID), with
-// its sidecar.
+func (l *Library) resolveMovedQuery(q Query, workbook, rawTitle string) (to Query, title string, err error) {
+	title, stem, custom, err := SanitizeQueryStem(rawTitle)
+	if err != nil {
+		return Query{}, "", err
+	}
+
+	if err = ValidRelDir(workbook); err != nil {
+		return Query{}, "", err
+	}
+
+	relDir := cleanSlashRel(workbook)
+	targetDir := l.dirOf(relDir)
+
+	if !custom {
+		if nameTakenExcept(targetDir, stem, q.Path) {
+			return Query{}, "", ErrExists
+		}
+	} else {
+		if l.displayTitleTakenExcept(relDir, title, q.Path) {
+			return Query{}, "", ErrExists
+		}
+
+		// Disambiguate sanitized stem collisions against OTHER files while
+		// keeping q's own stem when only its custom title changed.
+		if nameTakenExcept(targetDir, stem, q.Path) {
+			stem = uniqueName(func(n string) bool { return nameTakenExcept(targetDir, n, q.Path) }, stem)
+		}
+	}
+
+	to = Query{Name: stem, Workbook: relDir, Path: filepath.Join(targetDir, stem+sqlExt)}
+	if custom {
+		to.Title = title
+	}
+
+	return to, title, nil
+}
+
+func renameQueryWithSidecar(fromPath, toPath string) error {
+	if err := os.MkdirAll(filepath.Dir(toPath), dirPerm); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+
+	if err := os.Rename(fromPath, toPath); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+
+	// The sidecar goes with the query; when it cannot, the query goes back, so
+	// neither is left without the other.
+	if err := moveSidecar(fromPath, toPath); err != nil {
+		if berr := os.Rename(toPath, fromPath); berr != nil {
+			return fmt.Errorf("%w; the query stays at %s: %w", err, toPath, berr)
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+func (l *Library) syncMovedQueryMeta(fromAnchorRel string, hasFromRel bool, to Query, title string) {
+	a := l.AnchorStore()
+	if a == nil {
+		return
+	}
+
+	toAnchorRel, hasToRel := a.RelPath(to.Path)
+	if !hasFromRel && !hasToRel {
+		return
+	}
+
+	_ = a.Update(func(m *TreeMeta) (bool, error) {
+		changed := false
+		if hasFromRel && hasToRel && fromAnchorRel != toAnchorRel {
+			changed = m.MoveEntry(fromAnchorRel, toAnchorRel, false) || changed
+		}
+
+		if hasToRel {
+			changed = m.SetTitle(toAnchorRel, title, to.Name) || changed
+		}
+
+		return changed, nil
+	})
+}
+
+func (l *Library) displayTitleTakenExcept(relDir, title, exceptPath string) bool {
+	ls, err := l.list(relDir, false)
+	if err != nil {
+		return false
+	}
+
+	exceptCanon := CanonicalPath(exceptPath)
+	for _, existing := range ls.Queries {
+		if CanonicalPath(existing.Path) == exceptCanon {
+			continue
+		}
+
+		if existing.DisplayTitle() == title {
+			return true
+		}
+	}
+
+	return false
+}
+
+// DuplicateQuery copies a query as "<name> copy" (and "<title> copy" when
+// custom-titled), with its sidecar.
 func (l *Library) DuplicateQuery(q Query) (Query, error) {
 	defer l.Invalidate()
 
@@ -474,9 +971,17 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 		return Query{}, err
 	}
 
-	dir := filepath.Join(l.Root, q.Workbook)
+	dir := l.dirOf(q.Workbook)
 	name := uniqueName(func(n string) bool { return nameTaken(dir, n) }, q.Name+" copy")
-	meta.Path, meta.ID, meta.Title = filepath.Join(dir, name+sqlExt), NewID(), ""
+
+	// Preserve a legacy header ID style only when the source file itself had an
+	// embedded header ID; plain .sql files duplicate as plain .sql files.
+	newID := ""
+	if meta.ID != "" {
+		newID = NewID()
+	}
+
+	meta.Path, meta.ID, meta.Title = filepath.Join(dir, name+sqlExt), newID, ""
 
 	// The sidecar first: a failed copy leaves no query behind.
 	if err := copySidecar(q.Path, meta.Path); err != nil {
@@ -489,18 +994,78 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 		return Query{}, err
 	}
 
-	return Query{Name: name, Path: meta.Path, Workbook: q.Workbook}, nil
+	out := Query{Name: name, Path: meta.Path, Workbook: q.Workbook}
+	srcTitle := q.DisplayTitle()
+	if srcTitle == "" || srcTitle == q.Name {
+		srcTitle = l.customTitle(q.Path, q.Name)
+	}
+
+	if srcTitle != "" && srcTitle != q.Name {
+		dupTitle := truncateUTF8Bytes(srcTitle+" copy", MaxQueryTitleBytes)
+		if dupTitle != name {
+			out.Title = dupTitle
+			if relFile, ok := l.anchorRelFile(out.Path); ok {
+				_ = l.AnchorStore().Update(func(m *TreeMeta) (bool, error) {
+					return m.SetTitle(relFile, dupTitle, name), nil
+				})
+			}
+		}
+	}
+
+	return out, nil
 }
 
-// EnsureStarted creates the first workbook and query when the library is
-// empty, holding text; it returns the query to open ("" if not empty).
-//
-// A listing cut at MaxFolderEntries still has workbooks, so truncation is
-// ignored here.
+// HasAnyQuery reports whether l holds at least one .sql query within
+// DefaultTreeLimits without creating anything on disk.
+func (l *Library) HasAnyQuery() (Query, bool, error) {
+	var first Query
+	found := false
+
+	t := l.ReadTree(context.Background(), TreeLimits{
+		MaxEntries:       DefaultTreeLimits.MaxEntries,
+		MaxDepth:         DefaultTreeLimits.MaxDepth,
+		MaxFolderEntries: l.FolderLimit(),
+		ModTimes:         false,
+	})
+	if t.Err != nil {
+		return Query{}, false, t.Err
+	}
+
+	t.WalkQueries(func(q Query) bool {
+		first, found = q, true
+
+		return false
+	})
+
+	return first, found, nil
+}
+
+// EnsureStarted creates the first workbook and query when a managed library is
+// empty, holding text; for an arbitrary opened folder (Managed == false), it
+// never creates files on disk and instead returns the first existing query if
+// any (or Query{} when the folder has no queries).
 func (l *Library) EnsureStarted(text string, now time.Time) (Query, error) {
+	if !l.Managed {
+		first, ok, err := l.HasAnyQuery()
+		if err != nil || !ok {
+			return Query{}, err
+		}
+
+		return first, nil
+	}
+
 	wbs, _, err := l.Workbooks()
-	if err != nil || len(wbs) > 0 {
+	if err != nil {
 		return Query{}, err
+	}
+
+	if len(wbs) > 0 {
+		return Query{}, nil
+	}
+
+	// Also do not create a dated folder if root itself already holds .sql files.
+	if qs, _, qerr := l.Queries(""); qerr == nil && len(qs) > 0 {
+		return Query{}, nil
 	}
 
 	w, err := l.CreateWorkbook("", now)
@@ -533,21 +1098,94 @@ func (l *Library) ImportQueries(oldDir string) (bool, error) {
 	return true, nil
 }
 
-// Find returns the query at path, if it is inside the library.
+// Find returns the query at path, if it lies inside l.Root (at Root or nested
+// up to fsbound.DefaultLimits.MaxDepth inside non-skipped folders).
 func (l *Library) Find(path string) (Query, bool) {
-	rel, err := filepath.Rel(l.Root, path)
-	if err != nil {
+	if l == nil || l.Root == "" || path == "" {
 		return Query{}, false
 	}
 
-	workbook, file, ok := strings.Cut(filepath.ToSlash(rel), "/")
+	rel, ok := relWithinRoot(l.Root, path)
+	if !ok {
+		return Query{}, false
+	}
+
+	relSlash := filepath.ToSlash(rel)
+	relDir, file := splitSlashDir(relSlash)
+
 	name, isSQL := strings.CutSuffix(file, sqlExt)
-
-	if !ok || !isSQL || strings.Contains(file, "/") || strings.HasPrefix(workbook, "..") {
+	if !isSQL || name == "" || strings.HasPrefix(name, ".") {
 		return Query{}, false
 	}
 
-	return Query{Name: name, Path: path, Workbook: workbook}, true
+	if relDir != "" {
+		parts := strings.Split(relDir, "/")
+		if len(parts) > fsbound.DefaultLimits.MaxDepth {
+			return Query{}, false
+		}
+
+		for _, seg := range parts {
+			if seg == "" || seg == "." || seg == ".." || fsbound.SkipDir(seg) {
+				return Query{}, false
+			}
+		}
+	}
+
+	resolved := filepath.Join(l.Root, rel)
+
+	return Query{
+		Name:     name,
+		Title:    l.customTitle(resolved, name),
+		Path:     resolved,
+		Workbook: relDir,
+	}, true
+}
+
+func relWithinRoot(root, path string) (string, bool) {
+	if rel, err := filepath.Rel(root, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return rel, true
+	}
+
+	cRoot, cPath := CanonicalPath(root), CanonicalPath(path)
+	if cRoot == "" || cPath == "" {
+		return "", false
+	}
+
+	rel, err := filepath.Rel(cRoot, cPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+
+	return rel, true
+}
+
+// FolderHasNonSQLFiles reports whether dirPath contains any regular files other
+// than .sql queries, legacy .bqui.json sidecars, .DS_Store, or files under
+// .bqlang/bqui/ (bounded by fsbound.DefaultLimits). Used to guard folder Move
+// to Trash in mixed repositories.
+func FolderHasNonSQLFiles(dirPath string) (hasOther, truncated bool, err error) {
+	stopErr := errors.New("non-sql file found")
+
+	truncated, err = fsbound.Walk(dirPath, fsbound.DefaultLimits, func(p string, _ fs.DirEntry) error {
+		base := filepath.Base(p)
+		if base == ".DS_Store" {
+			return nil
+		}
+
+		lower := strings.ToLower(base)
+		if strings.HasSuffix(lower, sqlExt) || strings.HasSuffix(lower, LegacySidecarExt) {
+			return nil
+		}
+
+		hasOther = true
+
+		return stopErr
+	})
+	if errors.Is(err, stopErr) {
+		return true, truncated, nil
+	}
+
+	return hasOther, truncated, err
 }
 
 // EnsureID gives a query file a stable ID (header) and returns it.
@@ -580,8 +1218,7 @@ func NewID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// MustWorkbooks lists workbooks, or none on error (UI conveniences). A
-// listing cut at MaxFolderEntries is returned without saying so.
+// MustWorkbooks lists top-level workbooks, or none on error (UI conveniences).
 func (l *Library) MustWorkbooks() []Workbook {
 	wbs, _, _ := l.Workbooks()
 

@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -66,43 +69,120 @@ func (d *DB) OpenPickerReader(ctx context.Context) (*PickerReader, error) {
 // Close releases the picker connection.
 func (r *PickerReader) Close() error { return r.db.Close() }
 
-// WalkPickerQueries streams names immediately. Header IDs are resolved only
-// when needed for snapshots. Match the library tree, including regular-file
-// symlinks but never linked directories, devices or pipes.
+// WalkPickerQueries streams query names and custom display titles across root
+// and nested non-skipped folders up to fsbound.DefaultLimits.MaxDepth, matching
+// the sidebar tree (including regular-file symlinks, never directory symlinks,
+// devices or pipes).
 func (l *Library) WalkPickerQueries(ctx context.Context, visit func(Query)) (bool, error) {
-	left := DefaultFindLimits.MaxEntries
-	wbs, cut, err := fsbound.ReadDir(l.Root, left)
+	meta, _ := l.AnchorStore().Meta()
+	w := pickerTreeWalker{
+		ctx:      ctx,
+		lib:      l,
+		meta:     meta,
+		visit:    visit,
+		left:     DefaultFindLimits.MaxEntries,
+		maxDepth: fsbound.DefaultLimits.MaxDepth,
+	}
+
+	entries, cut, err := fsbound.ReadDir(l.Root, w.left)
 	if err != nil {
 		return false, err
 	}
-	left -= len(wbs)
-	for _, wb := range dirsOf(wbs) {
-		if err = ctx.Err(); err != nil {
-			return cut, err
+	w.cut = cut
+	w.left -= len(entries)
+
+	err = w.walkDir(l.Root, "", 0, entries)
+
+	return w.cut, err
+}
+
+type pickerTreeWalker struct {
+	ctx      context.Context
+	lib      *Library
+	meta     TreeMeta
+	visit    func(Query)
+	left     int
+	maxDepth int
+	cut      bool
+}
+
+func (w *pickerTreeWalker) walkDir(dirPath, relDir string, depth int, es []fs.DirEntry) error {
+	dirs := dirsOf(es)
+	qFiles := w.sortedQueryFiles(dirPath, es)
+	saved := w.meta.OrderOf(w.lib.anchorRelDir(dirPath))
+
+	for _, item := range buildEntryOrder(dirs, qFiles, saved) {
+		if err := w.ctx.Err(); err != nil {
+			return err
 		}
-		if left <= 0 {
-			return true, nil
-		}
-		dir := filepath.Join(l.Root, wb)
-		entries, trunc, e := fsbound.ReadDir(dir, left)
-		if e != nil {
-			cut = true
+		if !item.isDir {
+			w.visitFile(dirPath, relDir, qFiles[item.idx])
 			continue
 		}
-		cut = cut || trunc
-		left -= len(entries)
-		for _, f := range treeQueries(entries) {
-			if err = ctx.Err(); err != nil {
-				return cut, err
-			}
-			path := filepath.Join(dir, f.Name())
-			if !pickerRegular(path, f) {
-				continue
-			}
-			visit(Query{Name: f.Name()[:len(f.Name())-len(sqlExt)], Path: path, Workbook: wb})
+		stop, err := w.visitSubdir(dirPath, relDir, dirs[item.idx], depth)
+		if err != nil || stop {
+			return err
 		}
 	}
-	return cut, nil
+
+	return nil
+}
+
+func (w *pickerTreeWalker) sortedQueryFiles(dirPath string, es []fs.DirEntry) []fs.DirEntry {
+	qFiles := treeQueries(es)
+	slices.SortFunc(qFiles, func(a, b fs.DirEntry) int {
+		sa, sb := strings.TrimSuffix(a.Name(), sqlExt), strings.TrimSuffix(b.Name(), sqlExt)
+		ta := w.lib.titleFromMeta(w.meta, filepath.Join(dirPath, a.Name()), sa)
+		if ta == "" {
+			ta = sa
+		}
+		tb := w.lib.titleFromMeta(w.meta, filepath.Join(dirPath, b.Name()), sb)
+		if tb == "" {
+			tb = sb
+		}
+		if c := compareNames(ta, tb); c != 0 {
+			return c
+		}
+		return compareNames(sa, sb)
+	})
+
+	return qFiles
+}
+
+func (w *pickerTreeWalker) visitFile(dirPath, relDir string, f fs.DirEntry) {
+	path := filepath.Join(dirPath, f.Name())
+	if !pickerRegular(path, f) {
+		return
+	}
+	stem := f.Name()[:len(f.Name())-len(sqlExt)]
+	w.visit(Query{
+		Name:     stem,
+		Title:    w.lib.titleFromMeta(w.meta, path, stem),
+		Path:     path,
+		Workbook: relDir,
+	})
+}
+
+func (w *pickerTreeWalker) visitSubdir(dirPath, relDir, subName string, depth int) (stop bool, err error) {
+	if depth+1 > w.maxDepth {
+		w.cut = true
+		return false, nil
+	}
+	if w.left <= 0 {
+		w.cut = true
+		return true, nil
+	}
+	subPath := filepath.Join(dirPath, subName)
+	subRel := joinSlash(relDir, subName)
+	subEntries, trunc, rerr := fsbound.ReadDir(subPath, w.left)
+	if rerr != nil {
+		w.cut = true
+		return false, nil //nolint:nilerr // unreadable subfolder marks cut and continues
+	}
+	w.cut = w.cut || trunc
+	w.left -= len(subEntries)
+
+	return false, w.walkDir(subPath, subRel, depth+1, subEntries)
 }
 
 func pickerRegular(path string, entry os.DirEntry) bool {

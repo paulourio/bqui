@@ -48,6 +48,10 @@ func checkReentrancy(op string) {
 	fmt.Fprintf(reentrancyOut, "bqui: table mutation %q inside a delegate callback:\n%s\n", op, debug.Stack())
 }
 
+// InDelegate reports whether a table or outline delegate callback is currently
+// active on the main thread.
+func InDelegate() bool { return delegateDepth > 0 }
+
 // ReentrantMutations returns the table and outline mutations made inside
 // one of their delegate callbacks so far (at most 64), oldest first. Call
 // it on the main thread.

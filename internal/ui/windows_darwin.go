@@ -56,6 +56,7 @@ func (a *App) NewWindow() *Shell {
 	workbook := from.Workspace.Workbook()
 
 	id := newWindowID()
+	lib := from.Workspace.Library()
 
 	ws, err := from.Workspace.Sibling(id, workbook)
 	if err != nil {
@@ -64,8 +65,10 @@ func (a *App) NewWindow() *Shell {
 		return nil
 	}
 
+	a.retainLibrary(lib)
 	s, err := a.newWindow(ws, id)
 	if err != nil {
+		a.releaseLibrary(lib)
 		from.fail("New window", err)
 
 		return nil
@@ -254,6 +257,7 @@ func (s *Shell) Close() {
 	}
 
 	s.Workspace.SetOnWrite(nil)
+	closedLib := s.Workspace.Library()
 
 	_ = s.Workspace.Forget()
 	s.State.RemoveWindow(s.id)
@@ -264,6 +268,8 @@ func (s *Shell) Close() {
 	_ = s.Editor.Close()
 	s.Explorer.Model.Close()
 	s.removeWindow(s)
+	s.releaseLibrary(closedLib)
+	s.refreshWindowTitles()
 	s.refreshAllHealth()
 
 	if saveErr != nil {

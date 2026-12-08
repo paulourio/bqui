@@ -74,7 +74,7 @@ func TestLibraryWorkbooksAndQueries(t *testing.T) {
 		t.Errorf("collision = %v", err)
 	}
 
-	for _, bad := range []string{"", "a/b", ".hidden", "x:y"} {
+	for _, bad := range []string{"", "   ", "\x00\n"} {
 		if _, err := l.MoveQuery(qs[1], first.Workbook, bad); !errors.Is(err, ErrBadName) {
 			t.Errorf("name %q = %v", bad, err)
 		}
@@ -198,8 +198,8 @@ func TestCreateNamedQuery(t *testing.T) {
 	}
 
 	meta, body, err := ReadQuery(q.Path)
-	if err != nil || meta.ID == "" || strings.TrimSpace(body) != "SELECT 1" {
-		t.Errorf("first file: id %q body %q %v", meta.ID, body, err)
+	if err != nil || meta.ID != "" || strings.TrimSpace(body) != "SELECT 1" {
+		t.Errorf("first file (plain SQL): id %q body %q %v", meta.ID, body, err)
 	}
 
 	q2, err := l.CreateNamedQuery(wb.Name, "Query of p.d.v", "SELECT 2")
@@ -207,15 +207,11 @@ func TestCreateNamedQuery(t *testing.T) {
 		t.Fatalf("second = %+v %v", q2, err)
 	}
 
-	if m2, _, _ := ReadQuery(q2.Path); m2.ID == meta.ID {
-		t.Error("second query reuses the first one's ID")
-	}
-
 	if _, body, _ := ReadQuery(q.Path); strings.TrimSpace(body) != "SELECT 1" {
 		t.Errorf("first file changed: %q", body)
 	}
 
-	for _, bad := range []string{"a/b", " x", ".x", "a:b", ""} {
+	for _, bad := range []string{"", "   ", "\x00"} {
 		if _, err := l.CreateNamedQuery(wb.Name, bad, "SELECT 3"); !errors.Is(err, ErrBadName) {
 			t.Errorf("%q: %v", bad, err)
 		}
@@ -248,8 +244,8 @@ func TestCreateNamedQueryBound(t *testing.T) {
 	}
 
 	info, statErr := os.Stat(q.Path)
-	if statErr != nil || info.Size() != MaxQueryBytes {
-		t.Fatalf("at the bound: file %v; want %d bytes", statErr, MaxQueryBytes)
+	if statErr != nil || info.Size() > MaxQueryBytes || info.Size() != int64(MaxNewQueryTextBytes+1) {
+		t.Fatalf("at the bound: file %v size %d; want %d bytes (<= %d)", statErr, info.Size(), MaxNewQueryTextBytes+1, MaxQueryBytes)
 	}
 
 	if _, body, readErr := ReadQuery(q.Path); readErr != nil || strings.TrimSpace(body) != at {

@@ -36,14 +36,16 @@ func sortedIDs(s IDScan) []string { return slices.Sorted(maps.Keys(s.IDs)) }
 // read through its link.
 func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	l := findLib(t, map[string]string{
-		"wb/a.sql":        header("a"),
-		"wb/b.sql":        header("b"),
-		"wb/noid.sql":     "SELECT 2\n",
-		"wb/.hidden.sql":  header("hidden-file"),
-		"wb/notes.txt":    header("txt"),
-		"wb/sub/deep.sql": header("deep"),
-		".hidden/x.sql":   header("hidden-wb"),
-		"other/c.sql":     header("c"),
+		"root.sql":             header("root"),
+		"wb/a.sql":             header("a"),
+		"wb/b.sql":             header("b"),
+		"wb/noid.sql":          "SELECT 2\n",
+		"wb/.hidden.sql":       header("hidden-file"),
+		"wb/notes.txt":         header("txt"),
+		"wb/sub/deep.sql":      header("deep"),
+		".hidden/x.sql":        header("hidden-wb"),
+		"node_modules/pkg.sql": header("skipped-dir"),
+		"other/c.sql":          header("c"),
 	})
 
 	// Links to a file and a workbook outside the library.
@@ -57,29 +59,23 @@ func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	}
 
 	scan := queryIDs(t, l, DefaultFindLimits)
-	if got, want := sortedIDs(scan), []string{"a", "b", "c", "linked-file"}; !slices.Equal(got, want) {
+	if got, want := sortedIDs(scan), []string{"a", "b", "c", "deep", "linked-file", "root"}; !slices.Equal(got, want) {
 		t.Fatalf("ids = %q, want %q", got, want)
 	}
 
-	if scan.Truncated || scan.Read != 5 || scan.Skipped != 1 {
+	if scan.Truncated || scan.Read != 7 || scan.Skipped != 1 {
 		t.Fatalf("scan = %+v", scan)
 	}
 
 	// The tree's own listing gives the same IDs.
 	var tree []string
-
-	for _, wb := range l.MustWorkbooks() {
-		qs, _, err := l.Queries(wb.Name)
-		if err != nil {
-			t.Fatal(err)
+	l.ReadTree(context.Background(), DefaultTreeLimits).WalkQueries(func(q Query) bool {
+		if id, _ := QueryID(q.Path); id != "" {
+			tree = append(tree, id)
 		}
 
-		for _, q := range qs {
-			if id, _ := QueryID(q.Path); id != "" {
-				tree = append(tree, id)
-			}
-		}
-	}
+		return true
+	})
 
 	slices.Sort(tree)
 

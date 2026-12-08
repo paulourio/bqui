@@ -124,6 +124,10 @@ func RenderPlist(info Info) ([]byte, error) {
 		{"BQUIBuild", info.Version},
 		{"LSApplicationCategoryType", "public.app-category.developer-tools"},
 		{"LSMinimumSystemVersion", info.MinOS},
+		{"NSDocumentsFolderUsageDescription", "bqui reads and saves SQL query folders you open in Documents."},
+		{"NSDesktopFolderUsageDescription", "bqui reads and saves SQL query folders you open on the Desktop."},
+		{"NSDownloadsFolderUsageDescription", "bqui reads and saves SQL query folders you open in Downloads."},
+		{"NSNetworkVolumesUsageDescription", "bqui reads and saves SQL query folders you open on network volumes."},
 	}
 
 	for _, kv := range pairs {
@@ -132,7 +136,32 @@ func RenderPlist(info Info) ([]byte, error) {
 		}
 	}
 
-	buf.WriteString(`	<key>NSHighResolutionCapable</key><true/>
+	buf.WriteString(`	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Folder</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>SQL Query</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.sql</string>
+			</array>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sql</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>NSSupportsAutomaticTermination</key><false/>
 	<key>NSSupportsSuddenTermination</key><false/>

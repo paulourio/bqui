@@ -81,6 +81,9 @@ type App struct {
 	kiroProbing bool
 
 	windows []*Shell
+	// libraries ref-counts open *store.Library roots across windows so shared
+	// folders share one Library and release their AnchorStore on last close.
+	libraries map[string]*openLibrary
 	// results are the open results windows (at most MaxResultsWindows).
 	results []*ResultsWindow
 	// inspectors are the open inspector windows (at most MaxInspectorWindows).
@@ -122,6 +125,7 @@ func NewApp(opts Options) (*App, error) {
 	a := &App{
 		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
 		stores: editor.NewSharedStores(nil), usage: opts.Usage, queryStatus: app.NewQueryStatus(),
+		libraries: map[string]*openLibrary{},
 	}
 	if a.usage == nil {
 		a.usage = app.NewUsageTracker(nil, slog.Default())
@@ -150,8 +154,17 @@ func NewApp(opts Options) (*App, error) {
 	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
 	a.watchCatalogIndex()
 
-	if _, err := a.newWindow(opts.Workspace, store.FirstWindow); err != nil {
+	firstID := a.primaryLaunchWindowID(opts.Workspace)
+	if opts.Workspace != nil && opts.Workspace.Library() != nil {
+		a.retainLibrary(opts.Workspace.Library())
+	}
+
+	if _, err := a.newWindow(opts.Workspace, firstID); err != nil {
 		return nil, err
+	}
+
+	if opts.RestoreWindows {
+		a.restoreAdditionalWindows(firstID)
 	}
 
 	a.setUpFontLists() // after the first window: the scan runs while it shows

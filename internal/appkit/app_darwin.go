@@ -38,6 +38,9 @@ type AppDelegate struct {
 	// app is running; when nil, returns true so AppKit brings existing
 	// windows forward.
 	ShouldHandleReopen func(hasVisibleWindows bool) bool
+	// OpenURLs, if set, receives file paths dropped onto the Dock icon or
+	// opened via Finder / `open -a bqui`.
+	OpenURLs func(paths []string)
 }
 
 // NSApplicationTerminateReply values.
@@ -99,6 +102,25 @@ var (
 				}
 
 				return true
+			}},
+			{Sel: "application:openURLs:", Fn: func(self objc.ID, _ objc.SEL, _, urls objc.ID) {
+				d, ok := appDelegates.Get(self)
+				if !ok || d.OpenURLs == nil {
+					return
+				}
+
+				var paths []string
+				for _, u := range objc.ArrayItems(urls) {
+					if objc.Send[bool](u, "isFileURL") {
+						if p := objc.GoString(objc.Msg(u, "path")); p != "" {
+							paths = append(paths, p)
+						}
+					}
+				}
+
+				if len(paths) > 0 {
+					d.OpenURLs(paths)
+				}
 			}},
 			{Sel: "applicationShouldTerminateAfterLastWindowClosed:", Fn: func(objc.ID, objc.SEL, objc.ID) bool {
 				return true

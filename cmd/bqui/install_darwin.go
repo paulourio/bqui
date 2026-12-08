@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -15,8 +17,11 @@ import (
 	"github.com/paulourio/bqui/internal/instance"
 	"github.com/paulourio/bqui/internal/logs"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
+
+const appInstanceKey = "app"
 
 // maybeInstallApp handles --install-app and exits when set.
 func maybeInstallApp(install bool, target string) {
@@ -83,8 +88,8 @@ type singleInstanceHost struct {
 	closeOnce sync.Once
 }
 
-func mustStartSingleInstanceHost(smokeDir string, fake, newInstance bool, library string) *singleInstanceHost {
-	inst, forwarded := acquireSingleInstance(smokeDir, fake, newInstance, library)
+func mustStartSingleInstanceHost(smokeDir string, fake, newInstance bool, openTarget string) *singleInstanceHost {
+	inst, forwarded := acquireSingleInstance(smokeDir, fake, newInstance, openTarget)
 	if forwarded {
 		os.Exit(0)
 	}
@@ -111,15 +116,64 @@ func (h *singleInstanceHost) Close() {
 	})
 }
 
-// acquireSingleInstance claims the per-library instance lock or forwards a
-// new-window request to the running instance. Smoke runs, fake runs, and
-// --new-instance launches bypass it.
-func acquireSingleInstance(smokeDir string, fake, newInstance bool, library string) (*instance.Instance, bool) {
+// resolveForwardTarget turns an explicit CLI folder/file/library argument into
+// an absolute path for forwarding to a running primary instance ("" when none
+// was explicitly requested).
+func resolveForwardTarget(target string) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+
+	if strings.HasPrefix(target, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			target = filepath.Join(home, target[2:])
+		}
+	}
+
+	if isLibraryPathSpec(target) {
+		if abs, err := filepath.Abs(target); err == nil {
+			return store.CanonicalPath(abs)
+		}
+
+		return store.CanonicalPath(target)
+	}
+
+	if st, err := os.Stat(target); err == nil && (st.IsDir() || strings.HasSuffix(strings.ToLower(target), ".sql")) {
+		if abs, aerr := filepath.Abs(target); aerr == nil {
+			return store.CanonicalPath(abs)
+		}
+	}
+
+	if libsDir, err := store.DefaultLibrariesDir(); err == nil && store.ValidFolderSegment(target) == nil {
+		return filepath.Join(libsDir, target)
+	}
+
+	return ""
+}
+
+func isLibraryPathSpec(spec string) bool {
+	return filepath.IsAbs(spec) || spec == "." || spec == ".." ||
+		strings.ContainsRune(spec, '/') || strings.ContainsRune(spec, filepath.Separator) ||
+		strings.HasPrefix(spec, "~")
+}
+
+// acquireSingleInstance claims the app-wide instance lock or forwards a
+// new-window / open-path request to the running instance. Smoke runs, fake
+// runs, and --new-instance launches bypass it.
+func acquireSingleInstance(smokeDir string, fake, newInstance bool, openTarget string) (*instance.Instance, bool) {
 	if smokeDir != "" || fake || newInstance {
 		return nil, false
 	}
 
-	inst, forwarded, err := instance.Acquire(instance.Options{Key: library})
+	cmd := instance.CommandNewWindow
+	if resolved := resolveForwardTarget(openTarget); resolved != "" {
+		if openCmd, err := instance.OpenCommand(resolved); err == nil {
+			cmd = openCmd
+		}
+	}
+
+	inst, forwarded, err := instance.Acquire(instance.Options{Key: appInstanceKey, Command: cmd})
 	if err != nil {
 		slog.Default().Warn("single-instance check failed; continuing anyway", "err", err)
 
@@ -130,16 +184,17 @@ func acquireSingleInstance(smokeDir string, fake, newInstance bool, library stri
 }
 
 // serveSingleInstance connects the primary instance listener to the running
-// App, opening and activating a new window on each external launch. Closing
-// stop before inst.Close guarantees termination never deadlocks waiting for
-// the main thread.
+// App, opening or focusing requested folders/files or opening a new window on
+// external launches. Closing stop before inst.Close guarantees termination
+// never deadlocks waiting for the main thread.
 func serveSingleInstance(inst *instance.Instance, bqui *ui.App, stop <-chan struct{}) {
 	if inst == nil {
 		return
 	}
 
 	inst.Serve(func(cmd string) error {
-		if cmd != instance.CommandNewWindow {
+		openPath, isOpen := instance.ParseOpenCommand(cmd)
+		if !isOpen && cmd != instance.CommandNewWindow {
 			return nil
 		}
 
@@ -153,7 +208,12 @@ func serveSingleInstance(inst *instance.Instance, bqui *ui.App, stop <-chan stru
 			default:
 			}
 
-			bqui.NewWindow()
+			if isOpen {
+				bqui.OpenExternalPath(openPath)
+			} else {
+				bqui.NewWindow()
+			}
+
 			appkit.ActivateApp(bqui.NSApp)
 		})
 

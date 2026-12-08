@@ -127,6 +127,8 @@ type Options struct {
 	// ChildPath returns the resolved login PATH for child subprocesses (gcloud,
 	// ACP CLIs) without mutating process-wide C environ after startup.
 	ChildPath func() string
+	// RestoreWindows reopens additional windows saved in State.LaunchWindows().
+	RestoreWindows bool
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
@@ -285,6 +287,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 
 	s.id = id
 	s.layout = a.State.Window(s.id)
+	s.recordLibrary()
 
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:           s.lspOptions(),
@@ -559,11 +562,14 @@ func (s *Shell) menus() []appkit.Menu {
 		{Title: "File", Items: []appkit.MenuItem{
 			{Title: "New Window", Symbol: "macwindow.badge.plus", ID: "bqui.newWindow", Run: func() { s.NewWindow() }},
 			{Title: "New Query", Symbol: "square.and.pencil", ID: "bqui.newQuery", Run: s.NewQuery},
-			{Title: "Open…", Symbol: "folder", ID: "bqui.open", Run: s.ChooseQuery},
+			{Title: "New Folder…", Symbol: "folder.badge.plus", ID: "bqui.newWorkbook", Run: func() { s.PromptNewFolder("") }},
+			{},
+			{Title: "Open…", Symbol: "doc.text", ID: "bqui.open", Run: s.ChooseQuery},
+			{Title: "Open Folder…", Symbol: "folder", ID: "bqui.openFolder", Run: s.ChooseFolder},
+			s.openRecentFolderMenu(),
 			{},
 			{Title: "Save", Symbol: "square.and.arrow.down", ID: "bqui.save", Run: s.SaveNow},
 			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
-			{Title: "New Workbook", Symbol: "folder.badge.plus", ID: "bqui.newWorkbook", Run: func() { s.NewWorkbook() }},
 			{},
 			{Title: "Close Window", Symbol: "xmark.square", Action: "performClose:", Key: "w"},
 		}},

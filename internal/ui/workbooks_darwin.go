@@ -3,9 +3,11 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,33 +17,47 @@ import (
 	"github.com/paulourio/bqui/internal/store"
 )
 
-// Workbooks and queries get stable tree IDs per path (so selection and
-// expansion survive reloads); the table groups use fixed IDs above them
-// (see doctables_darwin.go).
+// Folders and queries get stable tree IDs per path (so selection and expansion
+// survive reloads); the table groups use fixed IDs above them (see
+// doctables_darwin.go).
 
-// A wbNode is a workbook, a query, or a note saying the tree lists less
-// than the library holds (exactly one of the three is set). A note under
-// a workbook stands for it (noteOf) as a target: ⌘N, its context menu.
+// A wbNode is a folder (possibly a compacted chain "a/b/c"), a query, or a
+// note saying the tree lists less than the folder holds (exactly one of
+// workbook, query or note is set). A note under a folder stands for it
+// (noteOf) as a target: ⌘N, its context menu.
 type wbNode struct {
+	// workbook is the leaf (deepest) folder represented by this row (e.g.
+	// Name: "a/b/c", Path: "<root>/a/b/c"). New Query, New Folder…, Show in
+	// Finder, Rename… (renaming leaf "c") and drops onto the row target it.
 	workbook *store.Workbook
-	query    *store.Query
-	note     *appkit.OutlineCell
-	noteOf   *store.Workbook
-	// draft marks the open draft's row (query) and its placeholder
-	// workbook (workbook), which exist only in this window, in italics.
+	// topWorkbook is the shallowest folder represented by this row ("a" for a
+	// compacted "a/b/c" row, equal to *workbook otherwise). Dragging the row or
+	// moving it to the Trash acts on topWorkbook.
+	topWorkbook store.Workbook
+	folderLabel string // "c" normally, or "a/b/c" when compacted
+	parentRel   string // parent RelDir containing topWorkbook or query ("" at root)
+	diskName    string // on-disk entry name inside parentRel ("a" or "stem.sql")
+
+	query  *store.Query
+	note   *appkit.OutlineCell
+	noteOf *store.Workbook
+	// draft marks the open draft's row (query) and its placeholder folder
+	// (workbook), which exist only in this window, in italics.
 	draft bool
 }
 
-// maxTreeEntries is the most folder entries (of every kind, not only
-// queries) one read of the library for the tree takes before it stops
-// reading workbooks: the same budget as fsbound.DefaultLimits. Each
-// workbook costs at least one entry, so one read takes at most this plus
-// one workbook folder (store.MaxFolderEntries) plus the library folder
-// itself (store.MaxFolderEntries).
-const maxTreeEntries = 20_000
+// maxTreeEntries is the most folder entries (of every kind, not only queries)
+// one recursive scan of the folder tree takes before it stops entering more
+// subfolders: the same budget as fsbound.DefaultLimits.
+const (
+	maxTreeEntries       = 20_000
+	maxExpandedUI        = 256
+	maxMoveMenuLocations = 100
+	asyncFastWait        = 5 * time.Millisecond
+)
 
-// WorkbooksPane is the Library › Workbook › Query tree, plus the
-// Destination Tables and Referenced Tables groups of the open query.
+// WorkbooksPane is the Queries folder tree, plus the Destination Tables,
+// Referenced Tables and Temp Tables groups of the open query.
 type WorkbooksPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
@@ -56,20 +72,23 @@ type WorkbooksPane struct {
 	statusDirty  map[string]bool
 	statusQueued bool
 
-	ids     map[string]uint64 // path → id
-	nodes   map[uint64]wbNode
-	next    uint64
-	roots   []uint64
-	kids    map[uint64][]uint64
-	notes   map[uint64][]uint64 // parent (0: the root) → note rows, after its other rows
-	loadErr error
+	ids      map[string]uint64 // path → id
+	nodes    map[uint64]wbNode
+	parentOf map[uint64]uint64 // child id → parent folder id (0: root)
+	next     uint64
+	roots    []uint64
+	kids     map[uint64][]uint64
+	notes    map[uint64][]uint64 // parent (0: the root) → note rows, after its other rows
+	loadErr  error
 
-	listing libraryListing // the last read, which the filter narrows
-	read    bool           // listing holds a read
+	tree       store.Tree // the last recursive scan, which the filter narrows
+	read       bool       // tree holds a scan
+	scanGen    uint64     // coalesces background scans on activation
+	scanCancel context.CancelFunc
 
 	tables docTables
 
-	libraryReads int // rebuilds that read the library (tests)
+	libraryReads int // scans applied to the tree (tests)
 
 	// budget is the folder entries one read of the library may take:
 	// maxTreeEntries, lowered by tests to cross it with a few files.
@@ -77,14 +96,16 @@ type WorkbooksPane struct {
 
 	newWorkbookBtn, newQueryBtn objc.ID
 
-	// collapsed lists the workbooks the user folded (the rest start
-	// expanded).
-	collapsed []string
+	// expanded lists the folder RelDirs the user expanded (folders start
+	// collapsed except these and the open query's ancestors).
+	expanded        []string
+	lastExpandedDoc string
 }
 
 func newWorkbooksPane(s *Shell) *WorkbooksPane {
 	p := &WorkbooksPane{
-		s: s, ids: map[string]uint64{}, nodes: map[uint64]wbNode{}, kids: map[uint64][]uint64{},
+		s: s, ids: map[string]uint64{}, nodes: map[uint64]wbNode{},
+		parentOf: map[uint64]uint64{}, kids: map[uint64][]uint64{},
 		budget: maxTreeEntries,
 	}
 
@@ -94,7 +115,7 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 		OnDoubleClick:       func(id uint64) { p.s.main(func() { p.open(id) }) },
 		Menu:                p.menu,
 		OnKey:               p.onKey,
-		OnExpand:            func(id uint64) { p.setCollapsed(id, false) },
+		OnExpand:            func(id uint64) { p.setExpanded(id, true) },
 		// Expanding or collapsing may move the selection (to a folded
 		// parent, say): put it back on the open document. An opened
 		// table group also reopens its rows (tableGroupOpened).
@@ -115,26 +136,30 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 			p.scheduleSelectCurrent()
 		},
 		OnCollapse: func(id uint64) {
-			p.setCollapsed(id, true)
+			p.setExpanded(id, false)
 
 			if !p.tables.reloading {
 				p.scheduleSelectCurrent()
 			}
 		},
-		// The user may select a workbook (F2, New Query target) while
+		// The user may select a folder (Return/F2, New Query target) while
 		// the tree has focus; afterwards the open query is selected.
 		OnBlur: p.selectCurrent,
 		Copy:   p.copyText,
-		// Table rows drag what they copy, ⌘-click opens a query for
-		// them (queries copy nothing, so they do not drag).
+		// Table rows drag what they copy, ⌘-click opens a query for them;
+		// folders and queries drag locally to move or reorder.
 		DragText:       p.copyText,
+		DragItem:       p.canDragItem,
+		SpringLoad:     p.canSpringLoad,
+		ValidateDrop:   p.validateDrop,
+		AcceptDrop:     p.acceptDrop,
 		OnCommandClick: p.tableCommandClick,
 	})
 	p.initTables()
 
 	search := appkit.NewSearchField("Filter", p.SetFilter)
 
-	newWorkbook := symbolButton("folder.badge.plus", s.shortcutTip("New Workbook", "bqui.newWorkbook"), s.NewWorkbook)
+	newWorkbook := symbolButton("folder.badge.plus", s.shortcutTip("New Folder…", "bqui.newWorkbook"), func() { s.PromptNewFolder("") })
 	newQuery := symbolButton("square.and.pencil", s.shortcutTip("New Query", "bqui.newQuery"), s.NewQuery)
 	p.newWorkbookBtn, p.newQueryBtn = newWorkbook, newQuery
 
@@ -190,9 +215,27 @@ func (p *WorkbooksPane) id(path string) uint64 {
 	return p.next
 }
 
+func (p *WorkbooksPane) cancelScan() {
+	p.scanGen++
+	if p.scanCancel != nil {
+		p.scanCancel()
+		p.scanCancel = nil
+	}
+}
+
+func (p *WorkbooksPane) treeLimits(lib *store.Library) store.TreeLimits {
+	return store.TreeLimits{
+		MaxEntries:       p.budget,
+		MaxDepth:         store.DefaultTreeLimits.MaxDepth,
+		MaxFolderEntries: lib.FolderLimit(),
+		ModTimes:         true,
+	}
+}
+
 // Reload rereads the library (dropping its cached listings) and asks for
 // the open query's tables again.
 func (p *WorkbooksPane) Reload() {
+	p.lastExpandedDoc = ""
 	if lib := p.s.Workspace.Library(); lib != nil {
 		lib.Invalidate()
 	}
@@ -201,14 +244,78 @@ func (p *WorkbooksPane) Reload() {
 	p.tables.loader.Refresh()
 }
 
-// rebuild rereads the library from disk (folder listings, bounded by
-// maxTreeEntries) and shows it.
+// rebuild rereads the library from disk synchronously (for direct mutations and
+// deterministic tests) and shows it.
 func (p *WorkbooksPane) rebuild() {
-	p.listing, p.read = libraryListing{}, true
+	p.cancelScan()
+
+	var tree store.Tree
+	if lib := p.s.Workspace.Library(); lib != nil {
+		tree = lib.ReadTree(context.Background(), p.treeLimits(lib))
+	}
+
+	p.applyTree(tree)
+}
+
+// refreshAsync rescans the folder tree off the main thread, cancelling any
+// superseded in-flight scan so repeated app activations never stall AppKit on
+// large or cloud-backed directories. Small local folders that finish within
+// asyncFastWait land on the next turn of the main loop.
+func (p *WorkbooksPane) refreshAsync() {
+	p.cancelScan()
+	gen := p.scanGen
+
+	lib := p.s.Workspace.Library()
+	if lib == nil {
+		p.s.main(func() {
+			if gen == p.scanGen {
+				p.applyTree(store.Tree{})
+			}
+		})
+
+		return
+	}
+
+	lim := p.treeLimits(lib)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.scanCancel = cancel
+	ch := make(chan store.Tree, 1)
+
+	go func() {
+		tree := lib.ReadTree(ctx, lim)
+		if ctx.Err() != nil {
+			return
+		}
+
+		ch <- tree
+		p.s.main(func() {
+			if gen == p.scanGen {
+				p.scanCancel = nil
+				p.applyTree(tree)
+			}
+		})
+	}()
+
+	p.s.main(func() {
+		if gen != p.scanGen {
+			return
+		}
+
+		select {
+		case tree := <-ch:
+			p.scanGen++ // mark consumed so the worker's later post is a no-op
+			p.scanCancel = nil
+			p.applyTree(tree)
+		case <-time.After(asyncFastWait):
+		}
+	})
+}
+
+func (p *WorkbooksPane) applyTree(tree store.Tree) {
+	p.tree, p.read = tree, true
 	p.libraryReads++
 
 	if lib := p.s.Workspace.Library(); lib != nil {
-		p.listing = readLibrary(lib, p.budget)
 		// ⌘1–⌘9 then number the queries this read shows.
 		lib.Invalidate()
 	}
@@ -217,8 +324,8 @@ func (p *WorkbooksPane) rebuild() {
 	p.dropLeftStatuses()
 }
 
-// show rebuilds the tree from the last library listing, through the
-// filter; it reads nothing from disk.
+// show rebuilds the outline from the last scanned tree, through the filter; it
+// reads nothing from disk.
 func (p *WorkbooksPane) show() {
 	// A row the user selected in the focused tree survives the reload.
 	kept := uint64(0)
@@ -226,8 +333,15 @@ func (p *WorkbooksPane) show() {
 		kept = p.Outline.Selected()
 	}
 
-	p.roots, p.kids, p.notes, p.nodes = nil, map[uint64][]uint64{}, map[uint64][]uint64{}, map[uint64]wbNode{}
-	p.loadErr = p.addListing(p.listing)
+	p.ensureActiveAncestorsExpanded()
+
+	p.roots = nil
+	p.kids = map[uint64][]uint64{}
+	p.notes = map[uint64][]uint64{}
+	p.nodes = map[uint64]wbNode{}
+	p.parentOf = map[uint64]uint64{}
+
+	p.loadErr = p.addTree(p.filteredTree(p.tree))
 	p.addDraft()
 
 	if p.filter == "" {
@@ -243,11 +357,7 @@ func (p *WorkbooksPane) show() {
 
 	prevExpanding := p.expanding
 	p.expanding = true
-	for _, id := range p.roots {
-		if n, ok := p.nodes[id]; !ok || n.workbook == nil || !slices.Contains(p.collapsed, n.workbook.Name) {
-			p.Outline.Expand(id, false)
-		}
-	}
+	p.syncFolderExpansion(p.roots)
 
 	for role := range tableGroupIDs {
 		p.expandTableGroup(role)
@@ -263,187 +373,449 @@ func (p *WorkbooksPane) show() {
 	p.selectCurrent()
 }
 
-// setCollapsed records a workbook or a table group row being folded or
-// opened.
-func (p *WorkbooksPane) setCollapsed(id uint64, collapsed bool) {
-	if p.setTableFolded(id, collapsed) {
+func (p *WorkbooksPane) ensureActiveAncestorsExpanded() {
+	var curPath, curRel string
+
+	if d, ok := p.s.Workspace.Draft(); ok {
+		curPath, curRel = d.Path, d.Workbook
+	} else if q, ok := p.s.Workspace.CurrentQuery(); ok {
+		curPath, curRel = q.Path, q.Workbook
+	}
+
+	if curPath == "" || curPath == p.lastExpandedDoc {
+		return
+	}
+
+	p.lastExpandedDoc = curPath
+	if curRel != "" && p.rememberExpandedRel(curRel) {
+		p.s.recordWorkbooksExpansion()
+	}
+}
+
+func (p *WorkbooksPane) rememberExpandedRel(relDir string) bool {
+	if relDir == "" {
+		return false
+	}
+
+	changed := false
+	parts := strings.Split(relDir, "/")
+	for i := 1; i <= len(parts); i++ {
+		prefix := strings.Join(parts[:i], "/")
+		if !slices.Contains(p.expanded, prefix) {
+			p.expanded = append(p.expanded, prefix)
+			changed = true
+		}
+	}
+
+	if len(p.expanded) > maxExpandedUI {
+		p.expanded = slices.Clone(p.expanded[len(p.expanded)-maxExpandedUI:])
+		changed = true
+	}
+
+	return changed
+}
+
+func (p *WorkbooksPane) isFolderNodeExpanded(n wbNode) bool {
+	if p.filter != "" || n.draft {
+		return true
+	}
+
+	if n.workbook == nil {
+		return false
+	}
+
+	return slices.Contains(p.expanded, n.workbook.Name)
+}
+
+func (p *WorkbooksPane) syncFolderExpansion(ids []uint64) {
+	for _, id := range ids {
+		n, ok := p.nodes[id]
+		if !ok || n.workbook == nil {
+			continue
+		}
+
+		if p.isFolderNodeExpanded(n) {
+			p.Outline.Expand(id, false)
+			p.syncFolderExpansion(p.kids[id])
+		} else if p.Outline.IsExpanded(id) {
+			p.Outline.Collapse(id, false)
+		}
+	}
+}
+
+func (p *WorkbooksPane) folderAncestorsOpen(id uint64) bool {
+	for cur := p.parentOf[id]; cur != 0; cur = p.parentOf[cur] {
+		if !p.Outline.IsExpanded(cur) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// setExpanded records a folder or table group row being opened or folded.
+func (p *WorkbooksPane) setExpanded(id uint64, open bool) {
+	if p.setTableFolded(id, !open) {
+		return
+	}
+
+	if p.expanding || p.filter != "" || p.tables.reloading {
 		return
 	}
 
 	n, ok := p.nodes[id]
-	if !ok || n.workbook == nil || slices.Contains(p.collapsed, n.workbook.Name) == collapsed {
+	if !ok || n.workbook == nil {
 		return
 	}
 
-	if collapsed {
-		p.collapsed = append(p.collapsed, n.workbook.Name)
-		slices.Sort(p.collapsed)
+	// Collapsing an outer folder causes NSOutlineView to report open nested
+	// subfolders as collapsed too; keep their saved state unless the row itself
+	// had open ancestors.
+	if !open && !p.folderAncestorsOpen(id) {
+		return
+	}
+
+	rel := n.workbook.Name
+	has := slices.Contains(p.expanded, rel)
+	if has == open {
+		return
+	}
+
+	if open {
+		p.rememberExpandedRel(rel)
 	} else {
-		p.collapsed = slices.DeleteFunc(p.collapsed, func(w string) bool { return w == n.workbook.Name })
+		p.expanded = slices.DeleteFunc(p.expanded, func(r string) bool {
+			return r == rel || (n.topWorkbook.Name != "" && n.topWorkbook.Name != rel && strings.HasPrefix(r, n.topWorkbook.Name+"/") && strings.HasPrefix(rel, r+"/"))
+		})
 	}
 
 	p.s.recordWorkbooksExpansion()
 }
 
-// A libraryListing is one read of the library for the tree: the
-// workbooks read, in order, and what was left out.
-type libraryListing struct {
-	root      string
-	truncated bool // the library folder is over limit entries
-	limit     int  // the library's folder limit (store.Library.FolderLimit)
-	workbooks []workbookListing
-	skipped   int   // workbooks left unread past budget
-	budget    int   // the folder entries the read could take
-	err       error // the read that failed (the workbooks before it are kept)
-}
-
-type workbookListing struct {
-	workbook store.Workbook
-	store.Listing
-}
-
-// readLibrary reads the library for the tree. It stops reading workbooks
-// once budget folder entries were read; each workbook costs the entries
-// its folder holds, at least 1.
-func readLibrary(lib *store.Library, budget int) libraryListing {
-	out := libraryListing{root: lib.Root, limit: lib.FolderLimit(), budget: budget}
-
-	wbs, truncated, err := lib.Workbooks()
-	if err != nil {
-		out.err = err
-
-		return out
+func (p *WorkbooksPane) rewriteExpandedPrefix(oldRel, newRel string) {
+	if oldRel == "" || oldRel == newRel {
+		return
 	}
 
-	out.truncated = truncated
-	read := 0
-
-	for i, w := range wbs {
-		if read >= budget {
-			out.skipped = len(wbs) - i
-
-			break
+	changed := false
+	for i, r := range p.expanded {
+		switch {
+		case r == oldRel:
+			p.expanded[i] = newRel
+			changed = true
+		case strings.HasPrefix(r, oldRel+"/"):
+			p.expanded[i] = newRel + strings.TrimPrefix(r, oldRel)
+			changed = true
 		}
-
-		ls, err := lib.List(w.Name)
-		if err != nil {
-			out.err = err
-
-			break
-		}
-
-		out.workbooks = append(out.workbooks, workbookListing{workbook: w, Listing: ls})
-		read += max(ls.Entries, 1)
 	}
+
+	if changed {
+		p.s.recordWorkbooksExpansion()
+	}
+}
+
+func (p *WorkbooksPane) filteredTree(t store.Tree) store.Tree {
+	if p.filter == "" {
+		return t
+	}
+
+	out := t
+	out.Dirs, out.Queries, out.Children = p.filterChildren(t.Dirs, t.Queries, t.Children, false)
 
 	return out
 }
 
-// addListing shows a library listing through the filter, with a note for
-// each cut: a workbook or library folder over the library's folder limit,
-// and the workbooks past the budget. It returns the listing's read error.
-func (p *WorkbooksPane) addListing(l libraryListing) error {
-	if l.truncated {
-		p.addNote(0, nil, l.root+"\x00note", "Only "+app.CountInt(int64(l.limit))+" folders of the library are read",
-			"The library folder holds more than "+app.CountInt(int64(l.limit))+" entries; workbooks past them are not listed. "+
+func (p *WorkbooksPane) filterChildren(dirs []store.DirNode, queries []store.Query, children []store.TreeChild, ancestorMatched bool) ([]store.DirNode, []store.Query, []store.TreeChild) {
+	var outDirs []store.DirNode
+	var outQueries []store.Query
+	var outChildren []store.TreeChild
+
+	emitDir := func(d store.DirNode) {
+		dirMatch := ancestorMatched || p.matches(d.Name) || p.matches(d.RelDir)
+		subDirs, subQueries, subChildren := p.filterChildren(d.Dirs, d.Queries, d.Children, dirMatch)
+		if !dirMatch && len(subDirs) == 0 && len(subQueries) == 0 {
+			return
+		}
+
+		nd := d
+		nd.Dirs, nd.Queries, nd.Children = subDirs, subQueries, subChildren
+		idx := len(outDirs)
+		outDirs = append(outDirs, nd)
+		outChildren = append(outChildren, store.TreeChild{IsDir: true, Index: idx})
+	}
+
+	emitQuery := func(q store.Query) {
+		if !ancestorMatched && !p.queryMatches(q) {
+			return
+		}
+
+		idx := len(outQueries)
+		outQueries = append(outQueries, q)
+		outChildren = append(outChildren, store.TreeChild{IsDir: false, Index: idx})
+	}
+
+	if len(children) == 0 {
+		for _, d := range dirs {
+			emitDir(d)
+		}
+
+		for _, q := range queries {
+			emitQuery(q)
+		}
+
+		return outDirs, outQueries, outChildren
+	}
+
+	for _, c := range children {
+		if c.IsDir {
+			emitDir(dirs[c.Index])
+		} else {
+			emitQuery(queries[c.Index])
+		}
+	}
+
+	return outDirs, outQueries, outChildren
+}
+
+func (p *WorkbooksPane) queryMatches(q store.Query) bool {
+	if p.matches(q.DisplayTitle()) || p.matches(q.Name) {
+		return true
+	}
+
+	if q.Workbook != "" {
+		return p.matches(q.Workbook+"/"+q.Name) || p.matches(q.Workbook+"/"+q.DisplayTitle())
+	}
+
+	return false
+}
+
+// addTree populates the outline nodes from t (already narrowed by p.filter),
+// compacting single-child folder chains ("a/b/c") that hold no direct queries
+// and adding truncation notes where bounds were reached.
+func (p *WorkbooksPane) addTree(t store.Tree) error {
+	if t.RootTruncated {
+		p.addNote(0, nil, t.Root+"\x00note", "Only "+app.CountInt(int64(t.FolderLimit))+" folders of the library are read",
+			"The root folder holds more than "+app.CountInt(int64(t.FolderLimit))+" entries; items past them are not listed. "+
 				"Which ones are read follows the folder's order on disk, not their names.")
 	}
 
-	for _, wl := range l.workbooks {
-		p.addWorkbook(wl)
+	draftRel := ""
+	hasDraft := false
+	if d, ok := p.s.Workspace.Draft(); ok {
+		draftRel, hasDraft = d.Workbook, true
 	}
 
-	if l.skipped > 0 {
-		title := app.CountInt(int64(l.skipped)) + " more workbooks are not listed"
-		if l.skipped == 1 {
-			title = "1 more workbook is not listed"
+	p.addLevelChildren(0, "", t.Dirs, t.Queries, t.Children, hasDraft, draftRel)
+
+	if t.SkippedDirs > 0 {
+		title := app.CountInt(int64(t.SkippedDirs)) + " more folders are not listed"
+		if t.SkippedDirs == 1 {
+			title = "1 more folder is not listed"
 		}
 
-		p.addNote(0, nil, l.root+"\x00budget", title,
-			"The Workbooks tree reads at most "+app.CountInt(int64(l.budget))+" files across the workbook folders. "+
-				"Use Show Library in Finder to see the rest.")
+		p.addNote(0, nil, t.Root+"\x00budget", title,
+			"The Queries tree reads at most "+app.CountInt(int64(t.EntryBudget))+" entries across folders. "+
+				"Use Show Folder in Finder to see the rest.")
 	}
 
-	return l.err
+	if t.HitDepthLimit {
+		p.addNote(0, nil, t.Root+"\x00depth", "Folders deeper than "+strconv.Itoa(t.MaxDepth)+" levels are not listed",
+			"The Queries tree descends at most "+strconv.Itoa(t.MaxDepth)+" folder levels below the opened root folder.")
+	}
+
+	return t.Err
 }
 
-// addWorkbook shows a workbook and its queries that pass the filter, with
-// a note when its folder is over the library's folder limit.
-func (p *WorkbooksPane) addWorkbook(wl workbookListing) {
-	w := wl.workbook
-	wid := p.id(w.Path)
-	wbMatch := p.matches(w.Name)
-
-	for _, q := range wl.Queries {
-		if !wbMatch && !p.matches(q.Name) {
-			continue
+func (p *WorkbooksPane) addLevelChildren(parentID uint64, parentRel string, dirs []store.DirNode, queries []store.Query, children []store.TreeChild, hasDraft bool, draftRel string) {
+	appendChild := func(cid uint64) {
+		p.parentOf[cid] = parentID
+		if parentID == 0 {
+			p.roots = append(p.roots, cid)
+		} else {
+			p.kids[parentID] = append(p.kids[parentID], cid)
 		}
-
-		qid := p.id(q.Path)
-		p.nodes[qid] = wbNode{query: &q}
-		p.kids[wid] = append(p.kids[wid], qid)
 	}
 
-	if !wbMatch && len(p.kids[wid]) == 0 {
+	emitDir := func(d store.DirNode) {
+		top := store.Workbook{Name: d.RelDir, Path: d.Path}
+		diskName := d.Name
+		labels := []string{d.Name}
+
+		cur := d
+		for len(cur.Queries) == 0 && len(cur.Dirs) == 1 && !cur.Truncated && (!hasDraft || cur.RelDir != draftRel) {
+			cur = cur.Dirs[0]
+			labels = append(labels, cur.Name)
+		}
+
+		leaf := store.Workbook{Name: cur.RelDir, Path: cur.Path}
+		wid := p.id(leaf.Path)
+		p.nodes[wid] = wbNode{
+			workbook:    &leaf,
+			topWorkbook: top,
+			folderLabel: strings.Join(labels, "/"),
+			parentRel:   parentRel,
+			diskName:    diskName,
+		}
+		appendChild(wid)
+
+		p.addLevelChildren(wid, leaf.Name, cur.Dirs, cur.Queries, cur.Children, hasDraft, draftRel)
+
+		if cur.Truncated {
+			p.addNote(wid, &leaf, leaf.Path+"\x00note", "Only "+app.CountInt(int64(cur.Limit))+" files of this folder are read",
+				"The folder holds more than "+app.CountInt(int64(cur.Limit))+" files; queries past them are not listed, "+
+					"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
+					"Move queries into subfolders to list them all.")
+		}
+	}
+
+	emitQuery := func(q store.Query) {
+		qc := q
+		qid := p.id(qc.Path)
+		p.nodes[qid] = wbNode{
+			query:     &qc,
+			parentRel: parentRel,
+			diskName:  filepath.Base(qc.Path),
+		}
+		appendChild(qid)
+	}
+
+	if len(children) == 0 {
+		for _, d := range dirs {
+			emitDir(d)
+		}
+
+		for _, q := range queries {
+			emitQuery(q)
+		}
+
 		return
 	}
 
-	p.nodes[wid] = wbNode{workbook: &w}
-	p.roots = append(p.roots, wid)
-
-	if wl.Truncated {
-		p.addNote(wid, &w, w.Path+"\x00note", "Only "+app.CountInt(int64(wl.Limit))+" files of this folder are read",
-			"The folder holds more than "+app.CountInt(int64(wl.Limit))+" files; queries past them are not listed, "+
-				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
-				"Move queries into other workbooks to list them all.")
+	for _, c := range children {
+		if c.IsDir {
+			emitDir(dirs[c.Index])
+		} else {
+			emitQuery(queries[c.Index])
+		}
 	}
 }
 
 // addDraft shows the window's open draft (Open Job) in italics after the
-// queries of its workbook, and its workbook in italics after the others
-// while that does not exist yet. The filter applies as to queries.
+// queries of its folder, and its folder in italics after the others while that
+// folder does not exist yet. The filter applies as to queries.
 func (p *WorkbooksPane) addDraft() {
 	d, ok := p.s.Workspace.Draft()
 	if !ok || !p.matches(d.Name) && !p.matches(d.Workbook) {
 		return
 	}
 
-	wbPath := filepath.Dir(d.Path)
-	wid := p.id(wbPath)
-
-	if _, listed := p.nodes[wid]; !listed {
-		w := store.Workbook{Name: d.Workbook, Path: wbPath}
-		lib := p.s.Workspace.Library()
-		p.nodes[wid] = wbNode{workbook: &w, draft: lib == nil || !lib.WorkbookExists(d.Workbook)}
-		p.roots = append(p.roots, wid)
-	}
-
 	q := store.Query{Name: d.Name, Path: d.Path, Workbook: d.Workbook}
 	qid := p.id(q.Path)
-	p.nodes[qid] = wbNode{query: &q, draft: true}
+
+	if d.Workbook == "" {
+		p.nodes[qid] = wbNode{query: &q, draft: true, parentRel: "", diskName: filepath.Base(q.Path)}
+		p.parentOf[qid] = 0
+		p.roots = append(p.roots, qid)
+
+		return
+	}
+
+	wid, listed := p.folderIDByRel(d.Workbook)
+	if !listed {
+		ancID, ancRel := p.deepestFolderAncestor(d.Workbook)
+		relLabel := d.Workbook
+		if ancRel != "" {
+			relLabel = strings.TrimPrefix(d.Workbook, ancRel+"/")
+		}
+
+		firstSeg, _, _ := strings.Cut(relLabel, "/")
+		topRel := firstSeg
+		if ancRel != "" {
+			topRel = ancRel + "/" + firstSeg
+		}
+
+		wbPath := filepath.Dir(d.Path)
+		topPath := wbPath
+		if lib := p.s.Workspace.Library(); lib != nil && lib.Root != "" {
+			topPath = filepath.Join(lib.Root, filepath.FromSlash(topRel))
+		}
+
+		w := store.Workbook{Name: d.Workbook, Path: wbPath}
+		top := store.Workbook{Name: topRel, Path: topPath}
+		lib := p.s.Workspace.Library()
+		wid = p.id(wbPath)
+		p.nodes[wid] = wbNode{
+			workbook:    &w,
+			topWorkbook: top,
+			folderLabel: relLabel,
+			parentRel:   ancRel,
+			diskName:    firstSeg,
+			draft:       lib == nil || !lib.WorkbookExists(d.Workbook),
+		}
+		p.parentOf[wid] = ancID
+		if ancID == 0 {
+			p.roots = append(p.roots, wid)
+		} else {
+			p.kids[ancID] = append(p.kids[ancID], wid)
+		}
+	}
+
+	p.nodes[qid] = wbNode{query: &q, draft: true, parentRel: d.Workbook, diskName: filepath.Base(q.Path)}
+	p.parentOf[qid] = wid
 	p.kids[wid] = append(p.kids[wid], qid)
 }
 
-// addNote adds a note row under parent (0: the root), after its other
-// rows; of is the parent's workbook (nil at the root). key gives the row a
-// stable ID across rebuilds.
+func (p *WorkbooksPane) folderIDByRel(relDir string) (uint64, bool) {
+	for id, n := range p.nodes {
+		if n.workbook != nil && n.workbook.Name == relDir {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
+func (p *WorkbooksPane) deepestFolderAncestor(relDir string) (uint64, string) {
+	var bestID uint64
+	var bestRel string
+
+	for id, n := range p.nodes {
+		if n.workbook == nil {
+			continue
+		}
+
+		cand := n.workbook.Name
+		if strings.HasPrefix(relDir, cand+"/") && len(cand) > len(bestRel) {
+			bestID, bestRel = id, cand
+		}
+	}
+
+	return bestID, bestRel
+}
+
+// addNote adds a note row under parent (0: the root), after its other rows; of
+// is the parent's folder (nil at the root). key gives the row a stable ID
+// across rebuilds.
 func (p *WorkbooksPane) addNote(parent uint64, of *store.Workbook, key, title, tip string) {
 	id := p.id(key)
 	p.nodes[id] = wbNode{note: &appkit.OutlineCell{Title: title, Symbol: "exclamationmark.triangle", ToolTip: tip, Secondary: true}, noteOf: of}
+	p.parentOf[id] = parent
 	p.notes[parent] = append(p.notes[parent], id)
 }
 
-// Notes lists the titles of a workbook's note rows, or the root's for ""
-// (tests and smoke checks).
+// Notes lists the titles of a folder's note rows, or the root's for "" (tests
+// and smoke checks).
 func (p *WorkbooksPane) Notes(workbook string) []string {
 	parent := uint64(0)
 
 	if workbook != "" {
 		parent = ^uint64(0)
 
-		for _, id := range p.roots {
-			if p.nodes[id].workbook.Name == workbook {
+		for id, n := range p.nodes {
+			if n.workbook != nil && (n.workbook.Name == workbook || n.topWorkbook.Name == workbook) {
 				parent = id
+
+				break
 			}
 		}
 	}
@@ -475,18 +847,35 @@ func (p *WorkbooksPane) scheduleSelectCurrent() {
 
 // selectCurrent selects the open document's row, with the tree's native
 // selection: the open query. Nothing is selected when that row is hidden
-// (folded, filtered out) or when a job document is open. It does not switch documents (the row is already open).
-//
-// It leaves the tree alone when the open row is already selected (no
-// scroll on every edit report or save), and while the tree has focus with
-// a row selected: the user may have picked a workbook (F2, New Query
-// target). OnBlur reselects afterwards.
+// (folded, filtered out) or when an unlinked buffer is open. It does not switch
+// documents (the row is already open).
 func (p *WorkbooksPane) selectCurrent() {
+	p.ensureActiveAncestorsExpanded()
+
 	id, ok := p.currentRow()
 	sel := p.Outline.Selected()
 
 	if ok && sel == id || sel != 0 && p.Outline.Focused() {
 		return
+	}
+
+	// Ensure ancestors in the outline are expanded if the active document just
+	// switched to a query inside a collapsed folder without rebuilding the tree.
+	if ok {
+		var chain []uint64
+		for anc := p.parentOf[id]; anc != 0; anc = p.parentOf[anc] {
+			if !p.Outline.IsExpanded(anc) {
+				chain = append(chain, anc)
+			}
+		}
+
+		if len(chain) > 0 {
+			slices.Reverse(chain)
+			prev := p.expanding
+			p.expanding = true
+			p.Outline.ExpandAll(chain)
+			p.expanding = prev
+		}
 	}
 
 	p.selecting = true
@@ -506,9 +895,8 @@ func (p *WorkbooksPane) currentRow() (uint64, bool) {
 	return p.ID(p.s.Workspace.Tab().File)
 }
 
-// DraftRow reports whether the open draft has a row in the tree and
-// whether that row and its workbook's are drawn in italics (smoke
-// checks).
+// DraftRow reports whether the open draft has a row in the tree and whether
+// that row and its folder's are drawn in italics (smoke checks).
 func (p *WorkbooksPane) DraftRow() (shown, italic, workbookItalic bool) {
 	d, ok := p.s.Workspace.Draft()
 	if !ok {
@@ -521,47 +909,128 @@ func (p *WorkbooksPane) DraftRow() (shown, italic, workbookItalic bool) {
 	}
 
 	italic, shown = p.Outline.TitleItalic(qid)
-	wbItalic, _ := p.Outline.TitleItalic(p.ids[filepath.Dir(d.Path)])
+	var wbItalic bool
+	if wid, ok := p.ID(filepath.Dir(d.Path)); ok {
+		wbItalic, _ = p.Outline.TitleItalic(wid)
+	}
 
 	return shown, italic, wbItalic
 }
 
-// Workbooks returns the listed workbooks; Queries a workbook's queries
-// (smoke checks).
+// Workbooks returns the listed folder paths in display order (smoke checks).
 func (p *WorkbooksPane) Workbooks() []string {
 	var out []string
-	for _, id := range p.roots {
-		out = append(out, p.nodes[id].workbook.Name)
+
+	var walk func(ids []uint64)
+	walk = func(ids []uint64) {
+		for _, id := range ids {
+			if n, ok := p.nodes[id]; ok && n.workbook != nil {
+				out = append(out, n.workbook.Name)
+				walk(p.kids[id])
+			}
+		}
 	}
+	walk(p.roots)
 
 	return out
 }
 
-// Queries lists the shown query names of a workbook (smoke checks).
-func (p *WorkbooksPane) Queries(workbook string) []string {
+// FolderLabels returns the rendered titles of folder rows at parentRel ("" for
+// root), including compacted labels such as "a/b/c" (tests).
+func (p *WorkbooksPane) FolderLabels(parentRel string) []string {
+	ids := p.roots
+	if parentRel != "" {
+		wid, ok := p.folderIDByRel(parentRel)
+		if !ok {
+			return nil
+		}
+
+		ids = p.kids[wid]
+	}
+
 	var out []string
-
-	for _, id := range p.roots {
-		if p.nodes[id].workbook.Name != workbook {
-			continue
-		}
-
-		for _, q := range p.kids[id] {
-			out = append(out, p.nodes[q].query.Name)
+	for _, id := range ids {
+		if n, ok := p.nodes[id]; ok && n.workbook != nil {
+			out = append(out, n.folderLabel)
 		}
 	}
 
 	return out
 }
 
-// ID returns the tree item of a workbook or query path (smoke checks).
+// Queries lists the shown direct query titles of a folder ("" for root queries;
+// smoke checks and tests).
+func (p *WorkbooksPane) Queries(workbook string) []string {
+	ids := p.roots
+	if workbook != "" {
+		wid, ok := p.folderIDByRel(workbook)
+		if !ok {
+			return nil
+		}
+
+		ids = p.kids[wid]
+	}
+
+	var out []string
+	for _, q := range ids {
+		if n, ok := p.nodes[q]; ok && n.query != nil {
+			out = append(out, n.query.DisplayTitle())
+		}
+	}
+
+	return out
+}
+
+// ID returns the tree item of a folder or query path (smoke checks). For a
+// compacted folder chain "a/b/c", passing the path of "a", "a/b" or "a/b/c"
+// resolves to the compacted row's ID. Symlinked prefixes (such as /var ->
+// /private/var on macOS) are canonicalized automatically.
 func (p *WorkbooksPane) ID(path string) (uint64, bool) {
-	id, ok := p.ids[path]
-	if _, shown := p.nodes[id]; !shown {
+	if path == "" {
 		return 0, false
 	}
 
-	return id, ok
+	if id, ok := p.lookupShownID(path); ok {
+		return id, true
+	}
+
+	canon := store.CanonicalPath(path)
+	if canon != path {
+		if id, ok := p.lookupShownID(canon); ok {
+			return id, true
+		}
+	}
+
+	clean := filepath.Clean(path)
+	sep := string(filepath.Separator)
+	for id, n := range p.nodes {
+		if n.workbook == nil {
+			continue
+		}
+
+		top := filepath.Clean(n.topWorkbook.Path)
+		leaf := filepath.Clean(n.workbook.Path)
+		if inFolderChain(clean, top, leaf, sep) || (canon != clean && inFolderChain(canon, top, leaf, sep)) {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
+func (p *WorkbooksPane) lookupShownID(path string) (uint64, bool) {
+	if id, ok := p.ids[path]; ok {
+		if _, shown := p.nodes[id]; shown {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
+func inFolderChain(target, top, leaf, sep string) bool {
+	return target == top || target == leaf ||
+		(strings.HasPrefix(target, top+sep) && strings.HasPrefix(leaf, target+sep))
 }
 
 // SelectedQuery returns the query selected in the tree (smoke checks).
@@ -574,7 +1043,8 @@ func (p *WorkbooksPane) SelectedQuery() (store.Query, bool) {
 	return *n.query, true
 }
 
-// SelectedWorkbook is the workbook of the selection, or of the open query.
+// SelectedWorkbook is the target folder RelDir of the selection, or of the open
+// query ("" when at the library root).
 func (p *WorkbooksPane) SelectedWorkbook() string {
 	if n, ok := p.nodes[p.Outline.Selected()]; ok {
 		if n.workbook != nil {
@@ -590,15 +1060,49 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 		}
 	}
 
-	if w := p.s.Workspace.Workbook(); w != "" {
-		return w
+	if d, ok := p.s.Workspace.Draft(); ok {
+		return d.Workbook
 	}
 
-	if len(p.roots) > 0 {
-		return p.nodes[p.roots[0]].workbook.Name
+	if q, ok := p.s.Workspace.CurrentQuery(); ok {
+		return q.Workbook
+	}
+
+	lib := p.s.Workspace.Library()
+	if lib != nil && !lib.Managed {
+		return ""
+	}
+
+	for _, id := range p.roots {
+		if n := p.nodes[id]; n.workbook != nil {
+			return n.workbook.Name
+		}
 	}
 
 	return ""
+}
+
+// selectedFocusedFolder returns the selected folder's RelDir only when the
+// outline itself has keyboard focus on a folder row.
+func (p *WorkbooksPane) selectedFocusedFolder() (string, bool) {
+	if !p.Outline.Focused() {
+		return "", false
+	}
+
+	n, ok := p.nodes[p.Outline.Selected()]
+	if !ok {
+		return "", false
+	}
+
+	if n.workbook != nil && !n.draft {
+		return n.workbook.Name, true
+	}
+
+	if n.noteOf != nil {
+		return n.noteOf.Name, true
+	}
+
+	return "", false
 }
 
 // onSelect opens a query when it is selected (one click, like a file
@@ -613,34 +1117,54 @@ func (p *WorkbooksPane) onSelect(id uint64) {
 	}
 }
 
-// onKey renames the selected workbook or query on F2.
+// onKey handles macOS outline keyboard shortcuts: Return or F2 renames the
+// selected folder or query; ⌘⌫ moves it to the Trash.
 func (p *WorkbooksPane) onKey(id uint64, key appkit.Key) bool {
-	if !key.Plain(appkit.KeyF2) {
-		return false
-	}
-
 	n, ok := p.nodes[id]
 	if !ok {
 		return false
 	}
 
-	// Ask after the key event is handled (the prompt is modal).
 	switch {
-	case n.draft && n.query != nil:
-		p.s.main(p.s.renameDraft)
-	case n.draft:
-		return false // a placeholder workbook: nothing to rename yet
-	case n.workbook != nil:
-		w := *n.workbook
-		p.s.main(func() { p.s.RenameWorkbook(w) })
-	case n.query != nil:
-		q := *n.query
-		p.s.main(func() { p.s.RenameQuery(q) })
-	default:
-		return false
+	case key.Plain(appkit.KeyF2) || key.Plain(appkit.KeyReturn):
+		// Ask after the key event is handled (the prompt is modal).
+		switch {
+		case n.draft && n.query != nil:
+			p.s.main(p.s.renameDraft)
+		case n.draft:
+			return false // a placeholder folder: nothing to rename yet
+		case n.workbook != nil:
+			w := *n.workbook
+			p.s.main(func() { p.s.RenameWorkbook(w) })
+		case n.query != nil:
+			q := *n.query
+			p.s.main(func() { p.s.RenameQuery(q) })
+		default:
+			return false
+		}
+
+		return true
+
+	case key.Command(appkit.KeyDelete):
+		switch {
+		case n.draft && n.query != nil:
+			p.s.main(p.s.discardDraft)
+		case n.draft:
+			return false
+		case n.workbook != nil:
+			top := n.topWorkbook
+			p.s.main(func() { p.s.TrashWorkbook(top) })
+		case n.query != nil:
+			q := *n.query
+			p.s.main(func() { p.s.TrashQuery(q) })
+		default:
+			return false
+		}
+
+		return true
 	}
 
-	return true
+	return false
 }
 
 func (p *WorkbooksPane) open(id uint64) {
@@ -649,7 +1173,7 @@ func (p *WorkbooksPane) open(id uint64) {
 
 func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	lib := p.s.Workspace.Library()
-	newWorkbook := appkit.MenuItem{Title: "New Workbook", Symbol: "folder.badge.plus", Run: p.s.NewWorkbook}
+	newFolderRoot := appkit.MenuItem{Title: "New Folder…", Symbol: "folder.badge.plus", Run: func() { p.s.PromptNewFolder("") }}
 	refresh := appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: p.Reload}
 
 	if items, ok := p.tableMenu(id); ok {
@@ -658,7 +1182,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 
 	n, ok := p.nodes[id]
 	if ok && n.noteOf != nil {
-		n = wbNode{workbook: n.noteOf} // a workbook's note acts for it
+		n = wbNode{workbook: n.noteOf, topWorkbook: *n.noteOf, folderLabel: n.noteOf.LeafName()}
 	}
 
 	switch {
@@ -670,27 +1194,34 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 			{Title: "Discard", Symbol: "trash", Run: p.s.discardDraft},
 		}
 	case ok && n.workbook != nil && n.draft:
-		return []appkit.MenuItem{newWorkbook, refresh}
+		return []appkit.MenuItem{newFolderRoot, refresh}
 	case ok && n.workbook != nil:
-		w := *n.workbook
+		leaf := *n.workbook
+		top := n.topWorkbook
+		if top.Path == "" {
+			top = leaf
+		}
 
 		return []appkit.MenuItem{
-			{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn(w.Name) }},
+			{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn(leaf.Name) }},
+			{Title: "New Folder…", Symbol: "folder.badge.plus", Run: func() { p.s.PromptNewFolder(leaf.Name) }},
 			{},
-			{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameWorkbook(w) }},
-			{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(w.Path) }},
+			{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameWorkbook(leaf) }},
+			{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(leaf.Path) }},
 			{},
-			{Title: "Move to Trash…", Symbol: "trash", Run: func() { p.s.TrashWorkbook(w) }},
+			{Title: "Move to Trash…", Symbol: "trash", Run: func() { p.s.TrashWorkbook(top) }},
 			{},
-			newWorkbook, refresh,
+			refresh,
 		}
 	case ok && n.query != nil:
 		return p.queryMenu(*n.query)
 	}
 
 	return []appkit.MenuItem{
-		newWorkbook, refresh,
-		{Title: "Show Library in Finder", Symbol: "folder", Run: func() {
+		{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn("") }},
+		newFolderRoot,
+		refresh,
+		{Title: "Show Folder in Finder", Symbol: "folder", Run: func() {
 			if lib != nil {
 				appkit.RevealInFinder(lib.Root)
 			}
@@ -739,15 +1270,25 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 
 	switch {
 	case ok && n.workbook != nil && n.draft:
-		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", Italic: true, ToolTip: draftWorkbookTip}
+		label := n.folderLabel
+		if label == "" {
+			label = n.workbook.LeafName()
+		}
+
+		return appkit.OutlineCell{Title: label, Symbol: "folder", Italic: true, ToolTip: draftWorkbookTip}
 	case ok && n.workbook != nil:
-		return appkit.OutlineCell{Title: n.workbook.Name, Symbol: "folder", ToolTip: n.workbook.Path}
+		label := n.folderLabel
+		if label == "" {
+			label = n.workbook.LeafName()
+		}
+
+		return appkit.OutlineCell{Title: label, Symbol: "folder", ToolTip: n.workbook.Path}
 	case ok && n.query != nil && n.draft:
-		return appkit.OutlineCell{Title: n.query.Name, Symbol: "doc.text", Italic: true, ToolTip: draftTip}
+		return appkit.OutlineCell{Title: n.query.DisplayTitle(), Symbol: "doc.text", Italic: true, ToolTip: draftTip}
 	case ok && n.query != nil:
 		sym, tip := p.s.queryStatusCell(n.query.Path)
 
-		return appkit.OutlineCell{Title: n.query.Name, Symbol: sym, ToolTip: p.s.queryTip(*n.query) + tip}
+		return appkit.OutlineCell{Title: n.query.DisplayTitle(), Symbol: sym, ToolTip: p.s.queryTip(*n.query) + tip}
 	case ok && n.note != nil:
 		return *n.note
 	}
@@ -755,15 +1296,19 @@ func (s workbooksSource) Cell(id uint64) appkit.OutlineCell {
 	return appkit.OutlineCell{}
 }
 
-// Tooltips of the open draft's row and its placeholder workbook's.
+// Tooltips of the open draft's row and its placeholder folder's.
 const (
 	draftTip         = "Not saved yet: edit, save or run it to keep it."
 	draftWorkbookTip = "Created when the query in it is kept."
 )
 
-// queryTip describes a query file for its tooltip (path and last run).
+// queryTip describes a query file for its tooltip (relative on-disk path and
+// last run).
 func (s *Shell) queryTip(q store.Query) string {
-	tip := q.Workbook + "/" + filepath.Base(q.Path)
+	tip := filepath.Base(q.Path)
+	if q.Workbook != "" {
+		tip = q.Workbook + "/" + tip
+	}
 
 	if !q.Modified.IsZero() {
 		tip += "\nEdited " + q.Modified.Local().Format("2006-01-02 15:04")
@@ -781,6 +1326,12 @@ func (s *Shell) queryTip(q store.Query) string {
 // OpenLibraryQuery switches the editor to a library query (the current one
 // is saved first). The open query only gets the focus.
 func (s *Shell) OpenLibraryQuery(path string) {
+	if lib := s.Workspace.Library(); lib != nil {
+		if q, ok := lib.Find(path); ok {
+			path = q.Path
+		}
+	}
+
 	if s.isOpenQuery(path) {
 		s.Editor.Focus()
 
@@ -803,67 +1354,54 @@ func (s *Shell) showLibraryDocument() {
 	s.Runs.Reload()
 }
 
-// NewQuery creates Untitled-N in the selected workbook (⌘N).
+// NewQuery creates Untitled-N in the selected folder, or at the folder root
+// when none is selected (⌘N).
 func (s *Shell) NewQuery() { s.NewQueryIn(s.Workbooks.SelectedWorkbook()) }
 
-// NewQueryIn creates Untitled-N in a workbook, opens it and shows it in
-// the Workbooks tree.
+// NewQueryIn creates Untitled-N in workbook ("" for the library root), opens it
+// and shows it in the Queries tree.
 func (s *Shell) NewQueryIn(workbook string) {
 	if s.createQuery(workbook, "", "", "") {
 		s.SelectSidebar(SidebarWorkbooks)
 	}
 }
 
-// QueryInNewQuery creates Untitled-N holding the Query template of a
-// table (⌘-click on it) in the selected workbook and opens it. The
-// sidebar stays as it is, so the user can ⌘-click one table after another.
+// QueryInNewQuery creates Untitled-N holding the Query template of a table
+// (⌘-click on it) in the selected folder and opens it. The sidebar stays as it
+// is, so the user can ⌘-click one table after another.
 func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
 	s.createQuery(s.Workbooks.SelectedWorkbook(), "", selectStar(info), "")
 }
 
-// createQuery creates a query holding text in a workbook, or in a new
-// workbook when none is given, and opens it with the editor focused; it
-// reports whether it did. The query is Untitled-N when name is "", else
-// name, with -2, -3, … when taken (Workspace.NewNamedQuery, which removes
-// a file it cannot open). It leaves the sidebar to the caller. A failure
-// shows as an error, with what ("" for none) as its context.
+// createQuery creates a query holding text in workbook ("" for the root folder,
+// or a new dated folder when a managed library is completely empty), and opens
+// it with the editor focused; it reports whether it did.
 func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	lib := s.Workspace.Library()
 	if lib == nil {
 		return false
 	}
 
-	if workbook == "" {
-		w, err := lib.CreateWorkbook("", time.Now())
-		if err != nil {
-			s.fail(what, err)
-
-			return false
-		}
-
-		workbook = w.Name
-	}
-
-	// The open draft's workbook may not exist yet (its placeholder row).
-	if d, ok := s.Workspace.Draft(); ok && d.Workbook == workbook {
-		if err := s.Workspace.EnsureDraftWorkbook(time.Now()); err != nil {
-			s.fail(what, err)
-
-			return false
-		}
+	targetWb, ok := s.resolveCreateTargetWorkbook(lib, workbook, what)
+	if !ok {
+		return false
 	}
 
 	var err error
 	if name == "" {
-		_, err = s.Workspace.NewQuery(workbook, text)
+		_, err = s.Workspace.NewQuery(targetWb, text)
 	} else {
-		_, err = s.Workspace.NewNamedQuery(workbook, name, text)
+		_, err = s.Workspace.NewNamedQuery(targetWb, name, text)
 	}
 
 	if err != nil {
 		s.fail(what, err)
 
 		return false
+	}
+
+	if targetWb != "" && s.Workbooks.rememberExpandedRel(targetWb) {
+		s.recordWorkbooksExpansion()
 	}
 
 	s.showDocument()
@@ -876,7 +1414,137 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	return true
 }
 
-// NewWorkbook creates workbook-YYYY-MM-DD with its first query.
+func (s *Shell) resolveCreateTargetWorkbook(lib *store.Library, workbook, what string) (string, bool) {
+	if workbook == "" && lib.Managed {
+		cur, hasCur := s.Workspace.CurrentQuery()
+		if !hasCur || cur.Workbook != "" {
+			if _, anyQuery, _ := lib.HasAnyQuery(); !anyQuery {
+				w, err := lib.CreateWorkbook("", time.Now())
+				if err != nil {
+					s.fail(what, err)
+
+					return "", false
+				}
+
+				workbook = w.Name
+			}
+		}
+	}
+
+	// The open draft's folder may not exist yet (its placeholder row).
+	if d, ok := s.Workspace.Draft(); ok && workbook != "" && d.Workbook == workbook {
+		if err := s.Workspace.EnsureDraftWorkbook(time.Now()); err != nil {
+			s.fail(what, err)
+
+			return "", false
+		}
+	}
+
+	return workbook, true
+}
+
+// PromptNewFolder asks for a folder name (or nested path such as "finance/q4")
+// relative to parentRel (or the focused folder selection when parentRel == ""),
+// creates it along with its first query Untitled-1.sql, and focuses the editor.
+func (s *Shell) PromptNewFolder(parentRel string) {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return
+	}
+
+	if parentRel == "" {
+		if sel, ok := s.Workbooks.selectedFocusedFolder(); ok {
+			parentRel = sel
+		}
+	}
+
+	title := "New Folder"
+	info := "Enter a folder name or nested path (for example finance or analytics/finance)."
+	initial := lib.FreeWorkbookName(time.Now())
+	if parentRel != "" {
+		title = "New Folder in “" + parentRel + "”"
+		info = "Enter a subfolder name or nested path (for example q4 or 2026/q4)."
+		initial = ""
+	}
+
+	raw, ok := s.prompt(title, info, initial)
+	if !ok {
+		return
+	}
+
+	s.CreateFolderWithQuery(parentRel, raw)
+}
+
+// CreateFolderWithQuery creates rel (under parentRel) and opens its first
+// query Untitled-1.sql. If the folder already exists on disk with no queries
+// (so it was hidden from the pruned tree), creating Untitled-1.sql reveals it.
+func (s *Shell) CreateFolderWithQuery(parentRel, raw string) bool {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return false
+	}
+
+	raw = strings.TrimSpace(raw)
+	if err := store.ValidNewRelDir(raw); err != nil {
+		s.failText(folderNameError(err))
+
+		return false
+	}
+
+	targetRel := raw
+	if parentRel != "" {
+		targetRel = parentRel + "/" + raw
+	}
+
+	if err := store.ValidNewRelDir(targetRel); err != nil {
+		s.failText(folderNameError(err))
+
+		return false
+	}
+
+	_, err := lib.CreateDir(targetRel)
+	if errors.Is(err, store.ErrExists) {
+		// Allow bringing an already-existing empty directory to life with its
+		// first query; reject if it already contains queries in the tree.
+		if folderHasAnyQuery(lib, targetRel) {
+			s.failText(folderNameError(err))
+
+			return false
+		}
+	} else if err != nil {
+		s.failText(folderNameError(err))
+
+		return false
+	}
+
+	s.NewQueryIn(targetRel)
+
+	return true
+}
+
+func folderHasAnyQuery(lib *store.Library, relDir string) bool {
+	t := lib.ReadTree(context.Background(), store.TreeLimits{
+		MaxEntries:       store.DefaultTreeLimits.MaxEntries,
+		MaxDepth:         store.DefaultTreeLimits.MaxDepth,
+		MaxFolderEntries: lib.FolderLimit(),
+	})
+
+	found := false
+	t.WalkQueries(func(q store.Query) bool {
+		if q.Workbook == relDir || strings.HasPrefix(q.Workbook, relDir+"/") {
+			found = true
+
+			return false
+		}
+
+		return true
+	})
+
+	return found
+}
+
+// NewWorkbook creates workbook-YYYY-MM-DD at the root with its first query
+// (used by deterministic smoke flows and empty managed libraries).
 func (s *Shell) NewWorkbook() {
 	lib := s.Workspace.Library()
 	if lib == nil {
@@ -893,44 +1561,135 @@ func (s *Shell) NewWorkbook() {
 	s.NewQueryIn(w.Name)
 }
 
-// RenameWorkbook asks for a new workbook name.
+// RenameWorkbook asks for a new folder leaf name.
 func (s *Shell) RenameWorkbook(w store.Workbook) {
-	name, ok := s.prompt("Rename Workbook", "", w.Name)
+	name, ok := s.prompt("Rename Folder", "", w.LeafName())
 	if ok {
 		s.RenameWorkbookTo(w, name)
 	}
 }
 
-// RenameWorkbookTo renames a workbook folder, following the open query.
+// RenameWorkbookTo renames a folder's leaf segment, following open queries and
+// nested subfolders across windows.
 func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 	name = strings.TrimSpace(name)
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return
+	}
 
-	nw, err := s.Workspace.Library().RenameWorkbook(w.Name, name)
+	s.flushOpenUnderDir(w.Path)
+
+	var nw store.Workbook
+	err := s.Workspace.Sidecars().MoveDir(w.Path, func() (string, error) {
+		var err error
+		nw, err = lib.RenameDir(w.Name, name)
+
+		return nw.Path, err
+	})
 	if err != nil {
-		s.failText(renameError(err))
+		s.failText(folderNameError(err))
 
 		return
 	}
 
-	// A run of one of its queries ends on the query's new path.
-	if qs := s.queryStatus(); qs != nil {
-		qs.MovedDir(w.Path, nw.Path)
+	s.finishDirMove(w, nw)
+}
+
+// MoveFolderTo moves folder w under targetParentRel ("" for root), following
+// open queries and nested subfolders across windows.
+func (s *Shell) MoveFolderTo(w store.Workbook, targetParentRel string) bool {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return false
 	}
 
-	// Every window with a query of the workbook open follows it.
-	follow := func(o *Shell) {
-		if q, ok := o.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
-			o.Workspace.Relink(q, store.Query{Name: q.Name, Workbook: nw.Name, Path: filepath.Join(nw.Path, filepath.Base(q.Path))})
+	s.flushOpenUnderDir(w.Path)
+
+	var nw store.Workbook
+	err := s.Workspace.Sidecars().MoveDir(w.Path, func() (string, error) {
+		var err error
+		nw, err = lib.MoveDir(w.Name, targetParentRel)
+
+		return nw.Path, err
+	})
+	if err != nil {
+		s.failText(folderNameError(err))
+
+		return false
+	}
+
+	if targetParentRel != "" && s.Workbooks.rememberExpandedRel(targetParentRel) {
+		s.recordWorkbooksExpansion()
+	}
+
+	s.finishDirMove(w, nw)
+
+	return true
+}
+
+func (s *Shell) flushOpenUnderDir(dirPath string) {
+	cleanDir := filepath.Clean(dirPath)
+	prefix := cleanDir + string(filepath.Separator)
+
+	for _, win := range s.windows {
+		f := filepath.Clean(win.Workspace.Tab().File)
+		if strings.HasPrefix(f, prefix) && win.Workspace.Dirty() {
+			_ = win.Workspace.Save()
 		}
+	}
+}
+
+func (s *Shell) finishDirMove(from, to store.Workbook) {
+	if qs := s.queryStatus(); qs != nil {
+		qs.MovedDir(from.Path, to.Path)
+	}
+
+	cleanFrom := filepath.Clean(from.Path)
+	prefix := cleanFrom + string(filepath.Separator)
+
+	follow := func(o *Shell) {
+		if o.Workbooks != nil {
+			o.Workbooks.rewriteExpandedPrefix(from.Name, to.Name)
+		}
+
+		f := o.Workspace.Tab().File
+		if f == "" {
+			return
+		}
+
+		cleanFile := filepath.Clean(f)
+		if !strings.HasPrefix(cleanFile, prefix) {
+			return
+		}
+
+		rel, err := filepath.Rel(cleanFrom, cleanFile)
+		if err != nil {
+			return
+		}
+
+		newPath := filepath.Join(to.Path, rel)
+		if oLib := o.Workspace.Library(); oLib != nil {
+			if nq, ok := oLib.Find(newPath); ok {
+				o.Workspace.Relink(store.Query{Path: f}, nq)
+
+				return
+			}
+		}
+
+		stem := strings.TrimSuffix(filepath.Base(newPath), ".sql")
+		o.Workspace.Relink(store.Query{Path: f}, store.Query{Name: stem, Path: newPath})
 	}
 
 	follow(s)
 	s.afterLibraryChange(follow)
 }
 
-// RenameQuery asks for a new query name (without .sql).
+// RenameQuery asks for a new query display title (invalid path characters are
+// sanitized for the on-disk filename while keeping the exact title in
+// .bqlang/bqui/tree.json).
 func (s *Shell) RenameQuery(q store.Query) {
-	name, ok := s.prompt("Rename Query", "", q.Name)
+	name, ok := s.prompt("Rename Query", "", q.DisplayTitle())
 	if ok {
 		s.MoveQuery(q, q.Workbook, name)
 	}
@@ -938,8 +1697,10 @@ func (s *Shell) RenameQuery(q store.Query) {
 
 // MoveQuery renames and/or moves a query, following it if it is open.
 func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
-	if s.Workspace.Tab().File == q.Path && s.Workspace.Dirty() {
-		_ = s.Workspace.Save()
+	for _, win := range s.windows {
+		if win.Workspace.Tab().File == q.Path && win.Workspace.Dirty() {
+			_ = win.Workspace.Save()
+		}
 	}
 
 	// The sidecar moves with the query; what is kept for it follows.
@@ -952,9 +1713,13 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 		return nq.Path, err
 	})
 	if err != nil {
-		s.failText(renameError(err))
+		s.failText(queryNameError(err))
 
 		return
+	}
+
+	if workbook != "" && workbook != q.Workbook && s.Workbooks.rememberExpandedRel(workbook) {
+		s.recordWorkbooksExpansion()
 	}
 
 	follow := func(o *Shell) { o.Workspace.Relink(q, nq) } // only the window showing q moves
@@ -967,8 +1732,8 @@ func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 	s.afterLibraryChange(follow)
 }
 
-// DuplicateQuery copies a query next to itself, with its sidecar
-// (column styles and chart picks, pending changes included).
+// DuplicateQuery copies a query next to itself, with its sidecar (column styles
+// and chart picks, pending changes included) and custom title.
 func (s *Shell) DuplicateQuery(q store.Query) {
 	err := s.Workspace.Sidecars().Copy(q.Path, func() error {
 		_, err := s.Workspace.Library().DuplicateQuery(q)
@@ -985,8 +1750,8 @@ func (s *Shell) DuplicateQuery(q store.Query) {
 }
 
 // queryDocKeys resolves each query path to its stable document key (file ID)
-// before the file is moved to the Trash, checking open windows first to avoid
-// unnecessary disk reads.
+// before the file is moved to the Trash, checking open windows, sidecar
+// bindings, headers, and SQLite file_identities.
 func (s *Shell) queryDocKeys(paths ...string) []string {
 	if len(paths) == 0 {
 		return nil
@@ -1015,6 +1780,9 @@ func (s *Shell) queryDocKeys(paths ...string) []string {
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
 	for _, path := range paths {
 		if id, ok := openIDs[path]; ok {
 			add(id)
@@ -1022,9 +1790,7 @@ func (s *Shell) queryDocKeys(paths ...string) []string {
 			continue
 		}
 
-		if meta, _, err := store.ReadQuery(path); err == nil && meta.ID != "" {
-			add(meta.ID)
-		}
+		add(s.Workspace.FileIDForPath(ctx, path))
 	}
 
 	return keys
@@ -1039,7 +1805,7 @@ func (s *Shell) forgetTrashedQueries(keys []string) {
 
 	lib := s.Workspace.Library()
 	for _, w := range s.windows {
-		if w != s && (lib == nil || w.Workspace.Library() != lib) {
+		if w != s && !librariesOverlap(lib, w.Workspace.Library()) {
 			continue
 		}
 
@@ -1048,10 +1814,11 @@ func (s *Shell) forgetTrashedQueries(keys []string) {
 	}
 }
 
-// TrashQuery moves a query to the Trash; the open query is replaced by
-// another one in its workbook (or a new one).
+// TrashQuery moves a query to the Trash; the open query is replaced by another
+// remaining query (or an empty unlinked buffer when none remain).
 func (s *Shell) TrashQuery(q store.Query) {
 	keys := s.queryDocKeys(q.Path)
+	lib := s.Workspace.Library()
 
 	err := s.Workspace.Sidecars().Remove(q.Path, func() error {
 		for _, f := range store.TrashQueryFiles(q.Path) { // the query first
@@ -1068,13 +1835,17 @@ func (s *Shell) TrashQuery(q store.Query) {
 		return
 	}
 
+	if lib != nil {
+		lib.ForgetMeta(q.Path, false)
+	}
+
 	s.forgetTrashedQueries(keys)
 
 	if s.Workspace.Tab().File == q.Path {
 		s.openAfterRemoval(q.Workbook)
 	}
 
-	s.status("Moved “" + q.Name + "” to the Trash.")
+	s.status("Moved “" + q.DisplayTitle() + "” to the Trash.")
 	s.afterLibraryChange(func(o *Shell) {
 		if o.Workspace.Tab().File == q.Path {
 			o.openAfterRemoval(q.Workbook)
@@ -1082,9 +1853,9 @@ func (s *Shell) TrashQuery(q store.Query) {
 	})
 }
 
-// trashWorkbookDetail is the Move to Trash confirmation's detail for a
-// workbook's listing; a listing cut at its limit does not know the count,
-// so it gives the bound (of files: subfolders count too).
+// trashWorkbookDetail is the Move to Trash confirmation's detail for a folder's
+// listing; a listing cut at its limit does not know the count, so it gives the
+// bound (of files: subfolders count too).
 func trashWorkbookDetail(ls store.Listing) string {
 	goes := app.CountInt(int64(len(ls.Queries))) + " queries go with it."
 	if ls.Truncated {
@@ -1094,84 +1865,178 @@ func trashWorkbookDetail(ls store.Listing) string {
 	return goes + " You can restore it from the Trash."
 }
 
-// TrashWorkbook moves a workbook folder to the Trash (after confirming).
-func (s *Shell) TrashWorkbook(w store.Workbook) {
-	ls, _ := s.Workspace.Library().List(w.Name)
-	qs := ls.Queries
+func isUnderWorkbook(rel, target string) bool {
+	return rel == target || strings.HasPrefix(rel, target+"/")
+}
 
+// TrashWorkbook moves a folder to the Trash after verifying it contains no
+// non-SQL files and confirming with the user.
+func (s *Shell) TrashWorkbook(w store.Workbook) {
+	lib := s.Workspace.Library()
+	if lib == nil || s.rejectFolderTrashIfNonSQL(w) {
+		return
+	}
+
+	ls := folderTrashListing(lib, w.Name)
 	if !s.opts.Deterministic && appkit.Confirm("Move “"+w.Name+"” to the Trash?",
 		trashWorkbookDetail(ls), "Move to Trash", "Cancel") != appkit.AlertFirst {
 		return
 	}
 
-	paths := make([]string, 0, len(qs)+len(s.windows))
-	for _, q := range qs {
-		paths = append(paths, q.Path)
-	}
-
-	lib := s.Workspace.Library()
-	for _, win := range s.windows {
-		if win != s && (lib == nil || win.Workspace.Library() != lib) {
-			continue
-		}
-
-		if q, ok := win.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
-			paths = append(paths, q.Path)
-		}
-	}
-
+	dirPrefix := filepath.Clean(w.Path) + string(filepath.Separator)
+	paths := s.collectFolderTrashPaths(lib, dirPrefix, ls.Queries)
 	keys := s.queryDocKeys(paths...)
 
-	if err := s.Workspace.Sidecars().Remove(w.Path, func() error { return appkit.Trash(w.Path) }); err != nil {
+	if err := s.trashFolderAndSidecars(w.Path, paths); err != nil {
 		s.fail("", err)
 
 		return
 	}
 
+	lib.ForgetMeta(w.Path, true)
 	s.forgetTrashedQueries(keys)
 
-	if q, ok := s.Workspace.CurrentQuery(); ok && q.Workbook == w.Name || s.Workspace.Tab().File == "" {
+	fileUnderTrashed := func(o *Shell) bool {
+		f := o.Workspace.Tab().File
+
+		return f != "" && strings.HasPrefix(filepath.Clean(f), dirPrefix)
+	}
+
+	if fileUnderTrashed(s) || (s.Workspace.Tab().File == "" && lib.Managed) {
 		s.openAfterRemoval("")
 	}
 
 	s.afterLibraryChange(func(o *Shell) {
-		if q, ok := o.Workspace.CurrentQuery(); ok && q.Workbook == w.Name {
+		if fileUnderTrashed(o) {
 			o.openAfterRemoval("")
 		}
 	})
 }
 
-// openAfterRemoval opens the first query of a workbook (or anywhere), or
-// creates one, after the open query was removed.
-func (s *Shell) openAfterRemoval(workbook string) {
-	lib := s.Workspace.Library()
+func (s *Shell) rejectFolderTrashIfNonSQL(w store.Workbook) bool {
+	hasNonSQL, _, err := store.FolderHasNonSQLFiles(w.Path)
+	if err != nil {
+		s.fail("", err)
 
-	wbs, _, _ := lib.Workbooks()
-	for _, w := range wbs {
-		if workbook != "" && w.Name != workbook {
+		return true
+	}
+
+	if !hasNonSQL {
+		return false
+	}
+
+	msg := "Folder “" + w.Name + "” contains files other than SQL queries."
+	if s.opts.Deterministic {
+		s.failText(msg)
+
+		return true
+	}
+
+	if appkit.Confirm("Can't move “"+w.Name+"” to the Trash",
+		msg+" Move or delete non-SQL files in Finder first.",
+		"Show in Finder", "Cancel") == appkit.AlertFirst {
+		appkit.RevealInFinder(w.Path)
+	}
+
+	return true
+}
+
+func folderTrashListing(lib *store.Library, relDir string) store.Listing {
+	tree := lib.ReadTree(context.Background(), store.TreeLimits{
+		MaxEntries:       store.DefaultTreeLimits.MaxEntries,
+		MaxDepth:         store.DefaultTreeLimits.MaxDepth,
+		MaxFolderEntries: lib.FolderLimit(),
+	})
+
+	var qs []store.Query
+	tree.WalkQueries(func(q store.Query) bool {
+		if isUnderWorkbook(q.Workbook, relDir) {
+			qs = append(qs, q)
+		}
+
+		return true
+	})
+
+	return store.Listing{
+		Queries:   qs,
+		Truncated: tree.HitEntryLimit || tree.HitDepthLimit,
+		Limit:     lib.FolderLimit(),
+	}
+}
+
+func (s *Shell) collectFolderTrashPaths(lib *store.Library, dirPrefix string, qs []store.Query) []string {
+	paths := make([]string, 0, len(qs)+len(s.windows))
+	for _, q := range qs {
+		paths = append(paths, q.Path)
+	}
+
+	for _, win := range s.windows {
+		if win != s && !librariesOverlap(lib, win.Workspace.Library()) {
 			continue
 		}
 
-		if qs, _, _ := lib.Queries(w.Name); len(qs) > 0 {
-			s.openWithoutSaving(qs[0].Path)
-
-			return
+		if f := win.Workspace.Tab().File; f != "" && strings.HasPrefix(filepath.Clean(f), dirPrefix) {
+			paths = append(paths, f)
 		}
 	}
 
-	if workbook != "" {
-		s.NewQueryIn(workbook)
+	return paths
+}
+
+func (s *Shell) trashFolderAndSidecars(dirPath string, queryPaths []string) error {
+	return s.Workspace.Sidecars().Remove(dirPath, func() error {
+		if err := appkit.Trash(dirPath); err != nil {
+			return err
+		}
+
+		for _, p := range queryPaths {
+			if sc := store.SidecarPath(p); sc != "" {
+				_ = appkit.Trash(sc)
+			}
+		}
+
+		return nil
+	})
+}
+
+// openAfterRemoval opens another existing query in workbook, or the first
+// remaining query anywhere in the tree. When no queries remain at all, an
+// opened folder (!lib.Managed) switches to an empty unlinked buffer without
+// creating files on disk; a managed default library creates its dated folder.
+func (s *Shell) openAfterRemoval(workbook string) {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		s.openEmptyBuffer()
 
 		return
 	}
 
-	if len(wbs) > 0 {
-		s.NewQueryIn(wbs[0].Name)
+	if qs, _, err := lib.Queries(workbook); err == nil && len(qs) > 0 {
+		s.openWithoutSaving(qs[0].Path)
+
+		return
+	}
+
+	if first, ok, err := lib.HasAnyQuery(); err == nil && ok {
+		s.openWithoutSaving(first.Path)
+
+		return
+	}
+
+	if !lib.Managed {
+		s.openEmptyBuffer()
 
 		return
 	}
 
 	s.NewWorkbook()
+}
+
+func (s *Shell) openEmptyBuffer() {
+	s.Workspace.New()
+	s.showDocument()
+	s.updateTitle()
+	s.Runs.Reload()
 }
 
 // openWithoutSaving opens a query when the open file no longer exists.
@@ -1195,40 +2060,72 @@ func (s *Shell) afterLibraryChange(follow func(o *Shell)) {
 	s.libraryEdited(follow)
 }
 
-func renameError(err error) string {
+func folderNameError(err error) string {
 	switch {
 	case errors.Is(err, store.ErrExists):
 		return "An item with that name already exists."
 	case errors.Is(err, store.ErrBadName):
-		return "Names can't be empty, start with a dot, or contain / or :."
+		return "Folder names can't be empty, start with a dot, use reserved dependency names, or contain : or \\."
+	}
+
+	return err.Error()
+}
+
+func queryNameError(err error) string {
+	switch {
+	case errors.Is(err, store.ErrExists):
+		return "A query with that name already exists in this folder."
+	case errors.Is(err, store.ErrBadName):
+		return "Query names can't be empty."
 	}
 
 	return err.Error()
 }
 
 func (p *WorkbooksPane) moveMenuItems(q store.Query) []appkit.MenuItem {
-	var moves []appkit.MenuItem
-
-	if p.read {
-		for _, wl := range p.listing.workbooks {
-			if wl.workbook.Name != q.Workbook {
-				to := wl.workbook.Name
-				moves = append(moves, appkit.MenuItem{Title: to, Run: func() { p.s.MoveQuery(q, to, q.Name) }})
-			}
-		}
-
-		return moves
+	lib := p.s.Workspace.Library()
+	if lib == nil {
+		return nil
 	}
 
-	if lib := p.s.Workspace.Library(); lib != nil {
-		if wbs, _, err := lib.Workbooks(); err == nil {
-			for _, w := range wbs {
-				if w.Name != q.Workbook {
-					to := w.Name
-					moves = append(moves, appkit.MenuItem{Title: to, Run: func() { p.s.MoveQuery(q, to, q.Name) }})
-				}
+	var targets []string
+	if q.Workbook != "" {
+		targets = append(targets, "")
+	}
+
+	tree := p.tree
+	if !p.read {
+		tree = lib.ReadTree(context.Background(), p.treeLimits(lib))
+	}
+
+	var collect func(dirs []store.DirNode)
+	collect = func(dirs []store.DirNode) {
+		for _, d := range dirs {
+			if len(targets) >= maxMoveMenuLocations {
+				return
 			}
+
+			if d.RelDir != q.Workbook {
+				targets = append(targets, d.RelDir)
+			}
+
+			collect(d.Dirs)
 		}
+	}
+	collect(tree.Dirs)
+
+	moves := make([]appkit.MenuItem, 0, len(targets))
+	for _, to := range targets {
+		dest := to
+		label := dest
+		if dest == "" {
+			label = lib.Name + " (Root)"
+		}
+
+		moves = append(moves, appkit.MenuItem{
+			Title: label,
+			Run:   func() { p.s.MoveQuery(q, dest, q.DisplayTitle()) },
+		})
 	}
 
 	return moves
@@ -1321,6 +2218,6 @@ func (p *WorkbooksPane) QueryMenu(path string) []appkit.MenuItem {
 
 // setShortcutTips shows the keymap's shortcuts in the buttons' tooltips.
 func (p *WorkbooksPane) setShortcutTips() {
-	objc.Msg(p.newWorkbookBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Workbook", "bqui.newWorkbook")))
+	objc.Msg(p.newWorkbookBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Folder…", "bqui.newWorkbook")))
 	objc.Msg(p.newQueryBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Query", "bqui.newQuery")))
 }

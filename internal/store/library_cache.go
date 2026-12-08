@@ -2,11 +2,10 @@ package store
 
 import (
 	"os"
-	"path/filepath"
 	"time"
 )
 
-// maxCachedListings is the most workbook listings a Library keeps for
+// maxCachedListings is the most folder listings a Library keeps for
 // CachedQueries; the least recently used goes first.
 const maxCachedListings = 16
 
@@ -15,6 +14,7 @@ type listing struct {
 	queries   []Query
 	truncated bool
 	modified  time.Time // the folder's, taken before the read
+	treeMod   time.Time // tree.json's mtime (zero when absent)
 	used      uint64    // cache.tick when last returned
 }
 
@@ -27,42 +27,42 @@ type listingCache struct {
 }
 
 // CachedQueries is Queries served from memory, without Query.Modified
-// (left zero): a workbook's folder is read
-// once, then again when its modification time moves or after Invalidate.
-// A hit costs one stat of the folder. A failed read is not kept, so a
-// passing error (too many open files, a network volume waking up) lasts
-// one call. The slice is shared between callers, who must not modify it.
-//
-// The modification time catches adds, removes and renames by any program,
-// but some file systems keep it to the second or coarser, so the
-// Library's own writes also invalidate the cache, and callers that write
-// to the library by other means should call Invalidate.
+// (left zero): a folder is read once, then again when its modification time or
+// <anchor>/.bqlang/bqui/tree.json's modification time moves, or after Invalidate.
 func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
+	key := cleanSlashRel(workbook)
+	dir := l.dirOf(key)
+
 	// Before the read: a write between this stat and the read leaves an
 	// older time with the listing, which the next call then rereads.
-	info, statErr := os.Stat(filepath.Join(l.Root, workbook))
+	info, statErr := os.Stat(dir)
+
+	var treeMod time.Time
+	if a := l.AnchorStore(); a != nil {
+		if ti, terr := os.Stat(a.TreePath()); terr == nil {
+			treeMod = ti.ModTime()
+		}
+	}
 
 	l.mu.Lock()
 	c := &l.cache
 	c.tick++
 
-	if e, ok := c.listings[workbook]; ok {
-		if statErr == nil && info.ModTime().Equal(e.modified) {
+	if e, ok := c.listings[key]; ok {
+		if statErr == nil && info.ModTime().Equal(e.modified) && treeMod.Equal(e.treeMod) {
 			e.used = c.tick
 			l.mu.Unlock()
 
 			return e.queries, e.truncated, nil
 		}
 
-		delete(c.listings, workbook)
+		delete(c.listings, key)
 	}
 
 	gen := c.gen
 	l.mu.Unlock()
 
-	// No modification times: the slots need names and paths only, and a
-	// miss then costs one folder read, not one lstat per query as well.
-	ls, err := l.list(workbook, false)
+	ls, err := l.list(key, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -72,8 +72,6 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// A concurrent Invalidate wins: the listing may predate its write.
-	// Without a folder time there is nothing to check a hit against.
 	if c.gen != gen || statErr != nil {
 		return qs, truncated, nil
 	}
@@ -87,7 +85,13 @@ func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
 	}
 
 	c.tick++
-	c.listings[workbook] = &listing{queries: qs, truncated: truncated, modified: info.ModTime(), used: c.tick}
+	c.listings[key] = &listing{
+		queries:   qs,
+		truncated: truncated,
+		modified:  info.ModTime(),
+		treeMod:   treeMod,
+		used:      c.tick,
+	}
 
 	return qs, truncated, nil
 }
@@ -109,9 +113,17 @@ func (c *listingCache) evictOldest() {
 	delete(c.listings, oldest)
 }
 
-// Invalidate forgets every cached listing (no I/O): the next
-// CachedQueries reads the folder again.
+// Invalidate forgets every cached listing (no I/O): the next CachedQueries
+// reads the folder and tree.json again.
 func (l *Library) Invalidate() {
+	if l == nil {
+		return
+	}
+
+	if l.anchor != nil {
+		l.anchor.Invalidate()
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 

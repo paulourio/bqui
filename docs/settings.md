@@ -28,7 +28,7 @@ example, the 12-point grid text becomes about 13.8 points. A theme's
 as an offset: an editor zoomed by +2 stays 2 points above the new size. Menus,
 the window title and toolbar buttons follow macOS and keep the system size, and
 the execution graph keeps its own. The sidebar's minimum width grows with the
-size, so its Explorer and Workbooks switch always shows both titles.
+size, so its Explorer and Queries switch always shows both titles.
 
 ## `[ui.editor]`
 
@@ -274,11 +274,12 @@ Snapshots live in bqui's local database and have fixed bounds:
 | One query's snapshots | 16 MiB | The query's oldest go; its newest stays |
 | All snapshots | 128 MiB and 10,000 snapshots | The oldest of any query go |
 
-A snapshot belongs to the ID in the query file's header. Renaming or moving
-a query keeps its snapshots, and Duplicate starts with none. Moving a query
-to the Trash keeps them, so restoring the file from the Trash brings them
-back. A file copied in Finder keeps the same ID and shares its original's
-snapshots and runs.
+A snapshot belongs to the query file's stable ID in bqui's local database (or
+an explicit `id` in the file's header when present), so plain `.sql` files stay
+free of injected headers on disk. Renaming or moving
+a query in bqui keeps its snapshots, and Duplicate starts with none. Moving a query
+to the Trash keeps them, so restoring the file to its path brings them
+back.
 
 ## `[ui.usage]`
 

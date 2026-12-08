@@ -118,8 +118,8 @@ func TestDraftBecomesAQueryOnItsFirstEdit(t *testing.T) {
 	}
 
 	meta, body, err := store.ReadQuery(q.Path)
-	if err != nil || strings.TrimSpace(body) != "SELECT 43" || meta.ID != d.ID {
-		t.Fatalf("file = %+v %q %v", meta, body, err)
+	if err != nil || strings.TrimSpace(body) != "SELECT 43" || meta.ID != "" {
+		t.Fatalf("file = %+v %q %v (expected plain headerless SQL)", meta, body, err)
 	}
 
 	tab := w.Tab()

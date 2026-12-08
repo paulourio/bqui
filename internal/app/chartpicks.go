@@ -59,6 +59,10 @@ func (c *ChartPicks) ForJob(ctx context.Context, project, jobID string) (fileID 
 	if path != "" && c.side.PathOf(fileID) == "" {
 		if id, qerr := store.QueryID(path); qerr == nil && id == fileID {
 			c.side.Bind(fileID, path)
+		} else if id == "" {
+			if lid, lerr := c.db.LookupFileIdentity(ctx, path); lerr == nil && lid == fileID {
+				c.side.Bind(fileID, path)
+			}
 		}
 	}
 

@@ -243,4 +243,29 @@ func TestBoundedCommandHandling(t *testing.T) {
 	if accepted.Load() != 1 {
 		t.Fatalf("accepted = %d, want 1", accepted.Load())
 	}
+
+	// OpenCommand boundary: exact MaxCommandBytes-1 (plus '\n' == MaxCommandBytes)
+	// succeeds; +1 byte fails cleanly.
+	maxPathLen := MaxCommandBytes - len(CommandOpenPrefix) - 1
+	exactPath := "/" + strings.Repeat("p", maxPathLen-1)
+	openCmd, err := OpenCommand(exactPath)
+	if err != nil {
+		t.Fatalf("OpenCommand at exact cap: %v", err)
+	}
+
+	if _, err := OpenCommand(exactPath + "x"); err == nil {
+		t.Fatal("OpenCommand over cap succeeded")
+	}
+
+	if _, err := OpenCommand("/bad\npath"); err == nil {
+		t.Fatal("OpenCommand with newline succeeded")
+	}
+
+	if _, fwd, err := Acquire(Options{Dir: dir, Key: "default", Command: openCmd}); err != nil || !fwd {
+		t.Fatalf("Acquire forwarding open command at cap: fwd=%v err=%v", fwd, err)
+	}
+
+	if accepted.Load() != 2 {
+		t.Fatalf("accepted after open command = %d, want 2", accepted.Load())
+	}
 }

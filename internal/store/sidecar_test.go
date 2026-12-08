@@ -20,8 +20,9 @@ func writeSidecarT(t *testing.T, queryPath string, s Sidecar) {
 }
 
 func TestSidecarPath(t *testing.T) {
-	if got := SidecarPath(filepath.Join("wb", "top words.sql")); got != filepath.Join("wb", "top words.bqui.json") {
-		t.Errorf("SidecarPath = %q", got)
+	want := filepath.Join("wb", ".bqlang", "bqui", "queries", "top words.json")
+	if got := SidecarPath(filepath.Join("wb", "top words.sql")); got != want {
+		t.Errorf("SidecarPath = %q, want %q", got, want)
 	}
 }
 
@@ -65,6 +66,9 @@ func TestSidecarRoundTrip(t *testing.T) {
 
 func TestSidecarKeepsUnknownSections(t *testing.T) {
 	q := filepath.Join(t.TempDir(), "q.sql")
+	if err := os.MkdirAll(filepath.Dir(SidecarPath(q)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(SidecarPath(q), []byte(`{"v":2,"styles":{"v":1},"zeta":[1, 2],"alpha":{"x":true},"chart":null}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +125,9 @@ func TestSidecarUnreadable(t *testing.T) {
 		}},
 	} {
 		q := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-")+".sql")
+		if err := os.MkdirAll(filepath.Dir(SidecarPath(q)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := tc.make(SidecarPath(q)); err != nil {
 			t.Fatal(err)
 		}
@@ -213,9 +220,13 @@ func TestLibraryMovesSidecars(t *testing.T) {
 	}
 
 	// A sidecar left behind at the target name blocks the move instead
-	// of being adopted.
+	// of being adopted (both new .bqlang/bqui/queries/ and legacy .bqui.json).
 	other, _ := l.CreateNamedQuery(w1.Name, "other", "SELECT 3")
-	if err := os.WriteFile(filepath.Join(w2.Path, "orphan"+SidecarExt), []byte(`{"v":1}`), 0o600); err != nil {
+	orphanSidecar := SidecarPath(filepath.Join(w2.Path, "orphan.sql"))
+	if err := os.MkdirAll(filepath.Dir(orphanSidecar), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanSidecar, []byte(`{"v":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -225,6 +236,14 @@ func TestLibraryMovesSidecars(t *testing.T) {
 
 	if !pathExists(other.Path) {
 		t.Error("a refused move moved the query")
+	}
+
+	if err := os.WriteFile(LegacySidecarPath(filepath.Join(w2.Path, "legacy-orphan.sql")), []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.MoveQuery(other, w2.Name, "legacy-orphan"); !errors.Is(err, ErrExists) {
+		t.Errorf("move onto a legacy orphan sidecar: %v, want ErrExists", err)
 	}
 }
 
@@ -245,7 +264,11 @@ func TestLibraryDuplicateCopiesSidecar(t *testing.T) {
 	writeSidecarT(t, q.Path, sc)
 
 	// "q copy" is taken by a sidecar left behind: the copy skips it.
-	if err = os.WriteFile(filepath.Join(w.Path, "q copy"+SidecarExt), []byte(`{"v":1}`), 0o600); err != nil {
+	orphanCopy := SidecarPath(filepath.Join(w.Path, "q copy.sql"))
+	if err = os.MkdirAll(filepath.Dir(orphanCopy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(orphanCopy, []byte(`{"v":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -269,7 +292,7 @@ func TestLibraryDuplicateCopiesSidecar(t *testing.T) {
 		t.Errorf("duplicate without a sidecar: %+v, %v", d, err)
 	}
 
-	if err := os.WriteFile(filepath.Join(w.Path, "Untitled-1"+SidecarExt), []byte(`{"v":1}`), 0o600); err != nil {
+	if err := os.WriteFile(LegacySidecarPath(filepath.Join(w.Path, "Untitled-1.sql")), []byte(`{"v":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

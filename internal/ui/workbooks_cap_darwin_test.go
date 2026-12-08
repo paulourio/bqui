@@ -106,7 +106,12 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 			}
 
 			// Selecting the note opens nothing, and the helpers that walk
-			// the tree take it in their stride.
+			// the tree take it in their stride. Expand big first since
+			// non-active folders start collapsed by default.
+			if bigID, ok := p.ID(big); ok {
+				p.Outline.Expand(bigID, false)
+			}
+
 			id, ok := p.ids[big+"\x00note"]
 			if !ok {
 				t.Fatal("no note row for big")
@@ -146,9 +151,9 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 		lastSQL, lastTxt int
 		want             string
 	}{
-		{name: "queries reach the budget", sql: share, lastSQL: share, want: "1 more workbook is not listed"},
+		{name: "queries reach the budget", sql: share, lastSQL: share, want: "1 more folder is not listed"},
 		{name: "queries under the budget", sql: share, lastSQL: share - 1},
-		{name: "other files reach the budget", sql: 1, txt: share - 1, lastSQL: 1, lastTxt: share - 1, want: "1 more workbook is not listed"},
+		{name: "other files reach the budget", sql: 1, txt: share - 1, lastSQL: 1, lastTxt: share - 1, want: "1 more folder is not listed"},
 		{name: "other files under the budget", sql: 1, txt: share - 1, lastSQL: 1, lastTxt: share - 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {

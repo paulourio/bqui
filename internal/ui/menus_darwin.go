@@ -24,7 +24,7 @@ func (s *Shell) viewMenu() appkit.Menu {
 		{},
 		{Title: "Sidebar", Symbol: "sidebar.left", Submenu: &appkit.Menu{Title: "Sidebar", Items: []appkit.MenuItem{
 			{Title: "Explorer", Symbol: "cylinder.split.1x2", ID: "bqui.showExplorer", Run: func() { s.ShowSidebarTab(SidebarExplorer) }},
-			{Title: "Workbooks", Symbol: "books.vertical", ID: "bqui.showWorkbooks", Run: func() { s.ShowSidebarTab(SidebarWorkbooks) }},
+			{Title: "Queries", Symbol: "folder", ID: "bqui.showWorkbooks", Run: func() { s.ShowSidebarTab(SidebarWorkbooks) }},
 		}}},
 		{Title: "Bottom Pane", Symbol: "rectangle.bottomhalf.inset.filled", Submenu: &appkit.Menu{Title: "Bottom Pane", Items: []appkit.MenuItem{
 			s.bottomTabItem(appkit.MenuItem{Title: "Results", Symbol: "tablecells", ID: "bqui.showResults"}, TabResults),

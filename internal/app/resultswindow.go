@@ -86,6 +86,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.openUserConfig":        RoleApp,
 	"bqui.openKeybindings":       RoleApp,
 	"bqui.newWindow":             RoleApp,
+	"bqui.openFolder":            RoleApp,
 	"bqui.refreshAllMetadata":    RoleApp,
 	"bqui.reindexCatalog":        RoleApp,
 	"bqui.help":                  RoleApp,

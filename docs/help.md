@@ -9,7 +9,7 @@ bqui is a BigQuery client for the Mac. Browse projects, datasets and tables in t
 
 ## Getting around
 
-- **Sidebar:** the Explorer lists projects and their objects; Workbooks lists your saved queries. View > Sidebar switches between them. A query that runs shows a dotted circle in Workbooks, then ✓, ✗ or ⊘ for how it ended, until you open it.
+- **Sidebar:** the Explorer lists projects and their objects; Queries lists the `.sql` files and nested query folders of the window's open folder. View > Sidebar switches between them. File > Open Folder… (⌥⌘O) opens any folder or Git repository in a window, omits folders that hold no `.sql` files, and compacts single-child folder chains onto one row. Drag queries or folders to move them across folders or reorder siblings; hover over a folded folder to spring it open. Press Return or F2 to rename a query or folder, and ⌘⌫ to move one to the Trash. Custom query titles, sibling order, column styles and chart choices live under `.bqlang/bqui/` at the enclosing `.git` root (or the opened folder root when outside Git). A query that runs shows a dotted circle in Queries, then ✓, ✗ or ⊘ for how it ended, until you open it.
 - **Editor:** Query > Run runs the whole script, the selection, or the statement at the cursor. The status bar shows the dry-run cost estimate before you run. It turns orange with ⚠ when an edit makes the scan more than ten times larger, as in "1.00 GiB → 340.00 GiB ⚠", or reads a table that requires a partition filter without one. Sizes under 10 MiB, BigQuery's minimum per table, count as 10 MiB. Running the query accepts the larger size.
 - **Bottom pane:** Results, JSON, Chart, Lineage, Exec Details (the execution details), Exec Graph (the execution graph), Job Info and History. View > Bottom Pane switches tabs.
 - **Scripts:** a query with several statements runs as a script, and BigQuery runs each statement as a job of its own. The job tree, a column at the bottom pane's left edge beside the tabs, lists them under the script, each with its status and duration; it unfolds when a script runs, and » or « folds it to a strip beside the tab content. The statement you pick fills Results, JSON, Chart, Exec Details, Exec Graph and Job Info, and Lineage selects its statement. When the script ends, bqui picks its last statement, unless you picked one while it ran. With the script itself picked, Results, Exec Details and Exec Graph list its statements with their status, position, SQL, stages, bytes and cost: View Results opens a statement's rows, the line:col button moves the editor to it, and the triangle shows its whole SQL. A right click on a statement opens it in a new window or copies its job as JSON.
@@ -33,7 +33,8 @@ Use the arrow keys to preview a result. Press Return to inspect a catalog object
 
 | What | Path |
 |---|---|
-| Saved queries, one folder per library and workbook | `~/Documents/bqui/libraries` |
-| bqui settings (billing project, pinned projects, theme) | `~/Library/Application Support/bqui/settings.json` |
+| Default saved-queries folder | `~/Documents/bqui/libraries/default` |
+| Workspace metadata (custom order, custom query titles, column styles, chart choices) | `<repo-or-folder>/.bqlang/bqui` |
+| bqui settings (billing project, pinned projects, recent folders, theme) | `~/Library/Application Support/bqui/settings.json` |
 | bqlang settings and keyboard shortcuts | `~/Library/Application Support/bqlang` |
 | Logs | `~/Library/Logs/bqui` |

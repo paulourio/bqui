@@ -22,22 +22,15 @@ type IDScan struct {
 	Read, Skipped int
 }
 
-// QueryIDs reads the header ID of every query the tree shows, the files
-// Library.Queries lists: in each non-hidden workbook folder (a link to
-// a folder is not one), every non-hidden .sql entry that is not a
-// folder, a symbolic link included (its target is read). It reads 64 KiB
-// per file, within lim (entries, bytes); each file counts at most 64 KiB
-// against lim.MaxBytes.
-//
-// A file without a header has no ID and is skipped. A query the scan
-// cannot be sure about (an unreadable workbook or file, a bad header, a
-// header that does not end within 64 KiB) may still hold an ID, so it
-// makes the scan incomplete: Truncated is set with Limit counting the
-// unreadable entries, and the scan goes on. When a limit is reached the
-// scan stops with Truncated set and Limit naming the limit. Neither is an
-// error. A cancelled ctx returns ctx.Err().
+// QueryIDs reads the header ID of every query the tree shows across root and
+// nested non-skipped folders up to fsbound.DefaultLimits.MaxDepth (regular
+// files and symlinks to regular files, never directory symlinks). It reads
+// 64 KiB per file, within lim (entries, bytes).
 func (l *Library) QueryIDs(ctx context.Context, lim FindLimits) (IDScan, error) {
-	s := idScanner{f: finder{lim: lim, left: lim.MaxEntries}, scan: IDScan{IDs: map[string]bool{}}}
+	s := idScanner{
+		f:    finder{lib: l, lim: lim, left: lim.MaxEntries, maxDepth: fsbound.DefaultLimits.MaxDepth},
+		scan: IDScan{IDs: map[string]bool{}},
+	}
 
 	err := s.run(ctx, l.Root)
 	if !s.f.res.Truncated && s.unsure > 0 {
@@ -53,40 +46,68 @@ type idScanner struct {
 	f finder
 
 	read   int64 // head bytes counted against lim.MaxBytes
-	unsure int   // workbooks and files that may hold IDs the scan could not read
+	unsure int   // folders and files that may hold IDs the scan could not read
 	scan   IDScan
 }
 
 func (s *idScanner) run(ctx context.Context, root string) error {
-	wbs, err := s.f.list(root)
+	entries, err := s.f.list(root)
 	if err != nil {
 		return fmt.Errorf("store: query ids: %w", err)
 	}
 
-	for _, wb := range dirsOf(wbs) {
-		if s.f.res.Truncated {
+	return s.walkDir(ctx, root, 0, entries)
+}
+
+func (s *idScanner) walkDir(ctx context.Context, dirPath string, depth int, entries []fs.DirEntry) error {
+	for _, e := range treeQueries(entries) {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+
+		if !s.visit(filepath.Join(dirPath, e.Name())) {
 			return nil
 		}
+	}
 
-		files, lerr := s.f.list(filepath.Join(root, wb))
-		if lerr != nil {
-			s.unsure++ // a workbook that vanished or is unreadable
-
-			continue
+	for _, sub := range dirsOf(entries) {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
 		}
 
-		for _, e := range treeQueries(files) {
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
-			}
-
-			if !s.visit(filepath.Join(root, wb, e.Name())) {
-				return nil
-			}
+		stop, err := s.walkSubdir(ctx, dirPath, sub, depth)
+		if err != nil || stop {
+			return err
 		}
 	}
 
 	return ctx.Err()
+}
+
+func (s *idScanner) walkSubdir(ctx context.Context, dirPath, sub string, depth int) (stop bool, err error) {
+	if s.f.res.Truncated && s.f.left <= 0 {
+		return true, nil
+	}
+
+	if depth+1 > s.f.maxDepth {
+		s.f.cut(fmt.Sprintf("%d folder levels", s.f.maxDepth))
+
+		return false, nil
+	}
+
+	subPath := filepath.Join(dirPath, sub)
+	subEntries, lerr := s.f.list(subPath)
+	if lerr != nil {
+		s.unsure++ // a subfolder that vanished or is unreadable
+
+		return false, nil //nolint:nilerr // unreadable subfolder is recorded in unsure
+	}
+
+	if err = s.walkDir(ctx, subPath, depth+1, subEntries); err != nil {
+		return true, err
+	}
+
+	return s.f.res.Truncated && s.f.left <= 0, nil
 }
 
 // visit reads one file's ID; false means the byte limit cut the scan.

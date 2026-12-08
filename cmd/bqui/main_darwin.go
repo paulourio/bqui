@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,7 +101,7 @@ func main() {
 	inspect := flag.Bool("inspect", version == "dev", "enable the Safari Web Inspector for the editor")
 	fake := flag.Bool("fake", os.Getenv("BQUI_FAKE") == "1", "serve recorded fixture metadata instead of BigQuery")
 	hold := flag.Duration("smoke-hold", 0, "keep the window open this long after a passing smoke test (for screen captures)")
-	library := flag.String("library", store.DefaultLibrary, "library of workbooks to open (~/Documents/bqui/libraries/<name>)")
+	library := flag.String("library", store.DefaultLibrary, "folder path or named library to open (default ~/Documents/bqui/libraries/default)")
 	resetState := flag.Bool("reset-state", false, "start with the default layout, forgetting the saved one (queries and settings are kept)")
 	smokeRestore := flag.String("smoke-restore", "", "with --smoke-test: run a restore test phase ('save', then 'check' or 'safe' on the state it left)")
 	profile := flag.Bool("profile", false, "with --smoke-test: run the profiling workload instead of the smoke checks")
@@ -111,10 +112,12 @@ func main() {
 	newInstance := flag.Bool("new-instance", false, "start a separate bqui process instead of opening a new window in a running instance")
 	flag.Parse()
 
+	explicitLib, cliOpenTarget, initialFiles := resolveCLITargets(library)
+
 	maybeInstallApp(*installApp, *installAppDir)
 	syncInstalledBundle(*smokeDir)
 
-	instHost := mustStartSingleInstanceHost(*smokeDir, *fake, *newInstance, *library)
+	instHost := mustStartSingleInstanceHost(*smokeDir, *fake, *newInstance, cliOpenTarget)
 	defer instHost.Close()
 
 	launched := time.Now()
@@ -151,11 +154,13 @@ func main() {
 	settings, settingsPath := loadSettings(*fake, *smokeDir != "")
 
 	keepState := *smokeRestore == smoke.RestoreCheck || *smokeRestore == smoke.RestoreSafe
-	workspace, db, closeDB := openWorkspace(*fake, *smokeDir, *library, keepState)
+	db, queriesDir, librariesDir, closeDB := openLocalDB(*fake, *smokeDir, keepState)
 	defer closeDB()
 
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 	defer state.Close()
+
+	workspace := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state)
 	step("local state open")
 
 	// Result column styles: queries' in their sidecars, previews' in the
@@ -216,6 +221,7 @@ func main() {
 			ColumnStyles:   columnStyles,
 			Usage:          usage,
 			ChildPath:      childPath,
+			RestoreWindows: *smokeDir == "" || keepState,
 		})
 		if err != nil {
 			fatal(err)
@@ -247,6 +253,7 @@ func main() {
 				closeLogs()
 			},
 			DidBecomeActive: bqui.DidBecomeActive,
+			OpenURLs:        bqui.OpenExternalPaths,
 			DockMenu: func() []appkit.MenuItem {
 				return dockMenuItems(bqui)
 			},
@@ -254,21 +261,7 @@ func main() {
 				step("finished launching")
 				instHost.Serve(bqui)
 				pathGate.markLaunched(objc.Main, bqui.RefreshChildPath)
-				shell.ResolveBillingProject()
-				bqui.ApplyUserSettings()
-
-				if *smokeDir != "" {
-					// Smoke runs keep stall reports for the checks
-					// themselves, not for building the window.
-					ui.WatchStalls(slog.Default(), nil)
-				}
-				// A launch that gets this far without crashing or hanging
-				// restores everything next time.
-				time.AfterFunc(launchGrace, state.Started)
-
-				if *smokeDir != "" {
-					startSmoke(shell, *smokeDir, *smokeRestore, *profile, *hold)
-				}
+				onFinishedLaunching(bqui, shell, state, initialFiles, *smokeDir, *smokeRestore, *profile, *hold)
 			},
 		})
 	})
@@ -277,6 +270,36 @@ func main() {
 	objc.WithPool(func() {
 		appkit.Run(bqui.NSApp)
 	})
+}
+
+func onFinishedLaunching(
+	bqui *ui.App,
+	shell *ui.Shell,
+	state *app.State,
+	initialFiles []string,
+	smokeDir, smokeRestore string,
+	profile bool,
+	hold time.Duration,
+) {
+	shell.ResolveBillingProject()
+	bqui.ApplyUserSettings()
+	if len(initialFiles) > 0 {
+		bqui.OpenExternalPaths(initialFiles)
+	}
+
+	if smokeDir != "" {
+		// Smoke runs keep stall reports for the checks themselves, not for
+		// building the window.
+		ui.WatchStalls(slog.Default(), nil)
+	}
+
+	// A launch that gets this far without crashing or hanging restores
+	// everything next time.
+	time.AfterFunc(launchGrace, state.Started)
+
+	if smokeDir != "" {
+		startSmoke(shell, smokeDir, smokeRestore, profile, hold)
+	}
 }
 
 // startLogging opens the log file and starts the stall watchdog, at
@@ -642,11 +665,10 @@ func smokeAutosaveSuffix(phase string) string {
 	return "Smoke"
 }
 
-// openWorkspace opens the local database and saved-queries folder. Smoke
-// runs use a fresh database and folder under the smoke directory (keep
-// reuses the last one: the restore test's check phase); fake runs keep
-// nothing.
-func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspace, *store.DB, func()) {
+// openLocalDB opens the local database and resolves the saved-queries and
+// managed-libraries directories. Smoke runs use a fresh folder under smokeDir
+// (keep reuses the last one); fake runs keep no database.
+func openLocalDB(fake bool, smokeDir string, keep bool) (*store.DB, string, string, func()) {
 	var dbPath, queries, libraries string
 
 	switch {
@@ -676,8 +698,6 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 		}
 	}
 
-	lib := openLibrary(libraries, library, queries, !fake && smokeDir == "")
-
 	var db *store.DB
 
 	if dbPath != "" {
@@ -687,7 +707,53 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 		}
 	}
 
-	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: store.FirstWindow}
+	var once sync.Once
+
+	return db, queries, libraries, func() {
+		once.Do(func() {
+			if db != nil {
+				_ = db.Close()
+			}
+		})
+	}
+}
+
+func resolveCLITargets(library *string) (explicitLib bool, cliOpenTarget string, initialFiles []string) {
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "library" {
+			explicitLib = true
+		}
+	})
+
+	if flag.NArg() == 0 {
+		if explicitLib {
+			cliOpenTarget = *library
+		}
+
+		return explicitLib, cliOpenTarget, nil
+	}
+
+	arg0 := flag.Arg(0)
+	cliOpenTarget = arg0
+	if !explicitLib && dirExists(arg0) {
+		*library = arg0
+		explicitLib = true
+
+		return explicitLib, cliOpenTarget, nil
+	}
+
+	return explicitLib, cliOpenTarget, flag.Args()
+}
+
+func openPrimaryWorkspace(db *store.DB, queries, libraries, librarySpec string, explicitLib, importOld bool, state *app.State) *app.Workspace {
+	tabID, targetSpec := store.FirstWindow, librarySpec
+	if !explicitLib {
+		tabID, targetSpec = savedPrimaryLaunch(state, librarySpec)
+	}
+
+	lib := openLibrary(libraries, targetSpec, queries, importOld && targetSpec == store.DefaultLibrary)
+
+	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: tabID}
 	if lib != nil {
 		opts.QueriesDir = lib.Root
 	}
@@ -700,15 +766,31 @@ func openWorkspace(fake bool, smokeDir, library string, keep bool) (*app.Workspa
 		w, _ = app.OpenWorkspace(opts)
 	}
 
-	var once sync.Once
+	return w
+}
 
-	return w, opts.DB, func() {
-		once.Do(func() {
-			if db != nil {
-				_ = db.Close()
-			}
-		})
+func savedPrimaryLaunch(state *app.State, fallbackSpec string) (tabID, targetSpec string) {
+	tabID, targetSpec = store.FirstWindow, fallbackSpec
+	if state == nil {
+		return tabID, targetSpec
 	}
+
+	wins := state.LaunchWindows()
+	if len(wins) == 0 {
+		return tabID, targetSpec
+	}
+
+	if wins[0].ID != "" {
+		tabID = wins[0].ID
+	}
+	if wins[0].Tab != "" {
+		tabID = wins[0].Tab
+	}
+	if wins[0].Library != "" && dirExists(wins[0].Library) {
+		targetSpec = wins[0].Library
+	}
+
+	return tabID, targetSpec
 }
 
 // themesDir is the user themes folder (a fresh one for smoke runs, which
@@ -768,21 +850,40 @@ func startLoginShellPath(store *guiPathStore, onUpdated func()) {
 	}()
 }
 
-// openLibrary opens the workbook library; the default library adopts the
-// old saved-queries folder (M10) once, as the "imported" workbook.
-func openLibrary(librariesDir, name, oldQueries string, importOld bool) *store.Library {
+// openLibrary opens either an explicit folder path (via store.OpenFolder) or a
+// named managed library under librariesDir; the default library adopts the old
+// saved-queries folder (M10) once, as the "imported" folder.
+func openLibrary(librariesDir, spec, oldQueries string, importOld bool) *store.Library {
+	spec = strings.TrimSpace(spec)
+	if strings.HasPrefix(spec, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			spec = filepath.Join(home, spec[2:])
+		}
+	}
+
+	if isLibraryPathSpec(spec) {
+		lib, err := store.OpenFolder(spec)
+		if err != nil {
+			slog.Default().Warn("folder unavailable", "path", spec, "err", err)
+
+			return nil
+		}
+
+		return lib
+	}
+
 	if librariesDir == "" {
 		return nil
 	}
 
-	lib, err := store.OpenLibrary(librariesDir, name)
+	lib, err := store.OpenLibrary(librariesDir, spec)
 	if err != nil {
-		slog.Default().Warn("library unavailable", "name", name, "err", err)
+		slog.Default().Warn("library unavailable", "name", spec, "err", err)
 
 		return nil
 	}
 
-	if importOld && name == store.DefaultLibrary && oldQueries != "" {
+	if importOld && spec == store.DefaultLibrary && oldQueries != "" {
 		if moved, err := lib.ImportQueries(oldQueries); err != nil {
 			slog.Default().Warn("importing saved queries", "from", oldQueries, "err", err)
 		} else if moved {
