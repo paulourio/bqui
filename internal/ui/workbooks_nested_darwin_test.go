@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -441,4 +442,124 @@ func TestOpenFolderFocusReuseProxyIconAndMultiRootSubtitles(t *testing.T) {
 			t.Errorf("OpenFolder(repoA again) = %v, windows=%d; want existing s1 focused", focused, len(appInst.Windows()))
 		}
 	})
+}
+
+func TestRestorePreservesTableGroupFoldsAndExpandedFolders(t *testing.T) {
+	repo := t.TempDir()
+	activeDir := filepath.Join(repo, "active", "sub")
+	otherDir := filepath.Join(repo, "other")
+	if err := os.MkdirAll(activeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	activePath := filepath.Join(activeDir, "q1.sql")
+	if err := os.WriteFile(activePath, []byte("SELECT 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherDir, "q2.sql"), []byte("SELECT 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "bqui.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	lib, err := store.OpenFolder(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := app.OpenWorkspace(app.WorkspaceOptions{
+		DB:         db,
+		QueriesDir: lib.Root,
+		Library:    lib,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ws.Open(activePath); err != nil {
+		t.Fatal(err)
+	}
+
+	enc, err := store.EncodeLayout(store.Layout{Windows: []store.WindowLayout{
+		{
+			ID:  store.FirstWindow,
+			Tab: store.FirstWindow,
+			UI: store.UIState{
+				Sidebar:              "workbooks",
+				ExpandedFolders:      []string{"other"},
+				CollapsedTableGroups: []string{"reference"},
+			},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SaveLayout(context.Background(), enc); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := app.OpenState(app.StateOptions{DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &app.FakeBackend{}
+	var s *Shell
+	onMain(t, func() {
+		var serr error
+		s, serr = NewShell(Options{
+			Deterministic: true,
+			Backend:       fake,
+			Queries:       &stubQueryBackend{},
+			Jobs:          fake,
+			SpillDir:      t.TempDir(),
+			Workspace:     ws,
+			State:         st,
+		})
+		if serr != nil {
+			t.Errorf("NewShell: %v", serr)
+
+			return
+		}
+
+		if s.Workbooks.TableGroupExpanded("reference") {
+			t.Error("reference table group unexpectedly expanded on first restore")
+		}
+	})
+	if s == nil {
+		t.Fatal("shell not created")
+	}
+	defer onMain(t, s.Close)
+
+	// Flush state while the window is open (as on app quit), then reopen in
+	// RestoreSafe (no Started() call) to mirror the check -> safe sequence.
+	st.Close()
+
+	st2, err := app.OpenState(app.StateOptions{DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	if st2.Mode() != app.RestoreSafe {
+		t.Errorf("second launch mode = %v, want RestoreSafe", st2.Mode())
+	}
+
+	saved := st2.Window(store.FirstWindow).Launch()
+	if !slices.Equal(saved.CollapsedTableGroups, []string{"reference"}) {
+		t.Errorf("saved CollapsedTableGroups after launch = %q, want [reference]", saved.CollapsedTableGroups)
+	}
+	if !slices.Contains(saved.ExpandedFolders, "other") {
+		t.Errorf("saved ExpandedFolders after launch = %q, missing \"other\"", saved.ExpandedFolders)
+	}
+	if !slices.Contains(saved.ExpandedFolders, "active/sub") {
+		t.Errorf("saved ExpandedFolders after launch = %q, missing active query folder \"active/sub\"", saved.ExpandedFolders)
+	}
 }

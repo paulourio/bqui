@@ -304,7 +304,7 @@ func (p *WorkbooksPane) setTableFolded(id uint64, folded bool) bool {
 	if role, ok := tableRole(id); ok {
 		if p.filter == "" && p.tables.groupsFolded[role] != folded {
 			p.tables.groupsFolded[role] = folded
-			p.s.recordWorkbooksExpansion()
+			p.s.recordTableGroupsExpansion()
 			p.s.syncDocTablesVisible()
 		}
 

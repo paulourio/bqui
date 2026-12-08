@@ -166,6 +166,7 @@ type Shell struct {
 	// closing is set once a close is decided (shouldClose); closed once
 	// Close released the window.
 	closing, closed bool
+	layoutRestored  bool   // set once restoreLayout loads saved expansion and table folds
 	workbooksStale  bool   // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
 	slotErr         string // the Open Query listing error last shown ("" after a good read)
 

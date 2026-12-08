@@ -374,6 +374,10 @@ func (p *WorkbooksPane) show() {
 }
 
 func (p *WorkbooksPane) ensureActiveAncestorsExpanded() bool {
+	if p.s == nil || !p.s.layoutRestored {
+		return false
+	}
+
 	var curPath, curRel string
 
 	if d, ok := p.s.Workspace.Draft(); ok {

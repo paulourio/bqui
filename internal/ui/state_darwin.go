@@ -71,7 +71,9 @@ func (s *Shell) restoreLayout() {
 	// Expansion first: showing the Queries section builds its tree.
 	s.Explorer.Model.RestoreExpanded(l.Expanded)
 	s.Workbooks.expanded = slices.Clone(l.ExpandedFolders)
+	s.Workbooks.lastExpandedDoc = ""
 	s.Workbooks.restoreTableGroups(l.CollapsedTableGroups)
+	s.layoutRestored = true
 	s.SelectSidebar(sidebarIndex(l.Sidebar))
 	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
 	s.Inspector.schema.SetColumnOrder(l.SchemaColumns)
@@ -181,13 +183,24 @@ func (s *Shell) recordExplorerExpansion() {
 }
 
 func (s *Shell) recordWorkbooksExpansion() {
-	if s == nil {
+	if s == nil || !s.layoutRestored {
 		return
 	}
 
-	expanded, groups := slices.Clone(s.Workbooks.expanded), s.Workbooks.collapsedTableGroups()
+	expanded := slices.Clone(s.Workbooks.expanded)
 	s.updateUI(func(u *store.UIState) {
-		u.ExpandedFolders, u.CollapsedWorkbooks, u.CollapsedTableGroups = expanded, nil, groups
+		u.ExpandedFolders, u.CollapsedWorkbooks = expanded, nil
+	})
+}
+
+func (s *Shell) recordTableGroupsExpansion() {
+	if s == nil || !s.layoutRestored {
+		return
+	}
+
+	groups := s.Workbooks.collapsedTableGroups()
+	s.updateUI(func(u *store.UIState) {
+		u.CollapsedTableGroups = groups
 	})
 }
 
