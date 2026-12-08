@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -135,7 +136,7 @@ func TestPickerQueryDeduplicationMetadataAndResolveOpen(t *testing.T) {
 	// Catalog ResolveOpen returns OpenInspectCatalog.
 	catObj := catalog.SearchHit{Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "t"}
 	catAct, err := f.session.ResolveOpen(t.Context(), Hit{Key: Key{Source: Catalog, Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "t"}, Object: catObj})
-	if err != nil || catAct.Kind != OpenInspectCatalog || catAct.Object != catObj {
+	if err != nil || catAct.Kind != OpenInspectCatalog || !reflect.DeepEqual(catAct.Object, catObj) {
 		t.Fatalf("ResolveOpen catalog: %+v %v", catAct, err)
 	}
 }

@@ -68,6 +68,8 @@ github.com/ncruces/go-strftime v1.2.0 h1:YoXY6lZj7fKOGvyMS1pMFKFURdu6wXvnx5LYjyq
 github.com/ncruces/go-strftime v1.2.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/paulourio/bqlang v1.23.0 h1:9pplggjKOIxFRAW66oWXt/BaygHskzDRU9EuVmLs0m4=
 github.com/paulourio/bqlang v1.23.0/go.mod h1:UOE/WjJYwO14oy1TWtw5qfxpfcD2kdKq0FMyOEmPxkI=
+github.com/paulourio/bqlang v1.24.0 h1:LlhDs9vW8K0PBg9Y6xPFF6sxE2h8mosfI8PjavnDBbY=
+github.com/paulourio/bqlang v1.24.0/go.mod h1:UOE/WjJYwO14oy1TWtw5qfxpfcD2kdKq0FMyOEmPxkI=
 github.com/paulourio/go-jsonfmt v1.2.0 h1:BI7ysf7kho6Nuq66utDSmdG1tBH23jOWXujmmFi3tCU=
 github.com/paulourio/go-jsonfmt v1.2.0/go.mod h1:k3MGnHQDBd4KqoRUC+fv4ZSqUS5WgVvMO5ZUA1ebxhQ=
 github.com/pierrec/lz4/v4 v4.1.35 h1:gb6cKNrUwWd1R9W3Vo5o+ahQ61JgPMQmNJQqPkmrW7I=
