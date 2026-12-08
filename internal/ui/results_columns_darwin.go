@@ -202,6 +202,25 @@ type columnStyles struct {
 	// titles are the title looks last applied to titleGrid.
 	titleGrid *results.Grid
 	titles    []titleLook
+
+	// decGrid..decCols hold the sampled maximum fractional digits of each
+	// AlignDecimal column for decGrid at styles version decVer and sort
+	// view decSort, scanned over the first decSampled lines (up to
+	// decimalSampleRows).
+	decGrid    *results.Grid
+	decSort    *results.View
+	decVer     int
+	decSampled int64
+	decCols    map[int]decimalColInfo
+}
+
+// decimalSampleRows is how many leading lines AlignDecimal samples to size
+// its fractional column, matching auto-fit so later pages never shift the dot.
+const decimalSampleRows = 200
+
+type decimalColInfo struct {
+	sep     string
+	maxFrac int
 }
 
 // titleLook is how a column's title shows its style: its text (the
@@ -221,6 +240,7 @@ type titleLook struct {
 func (p *ResultsPane) SetFormatting(f colstyle.Formatter) {
 	p.style.formatter = f
 	if p.style.styles.Len() > 0 {
+		p.style.ver++
 		p.applyStyles()
 
 		if p.onStyles != nil {
@@ -393,17 +413,126 @@ func (p *ResultsPane) styleOf(i int) colstyle.Style {
 func (p *ResultsPane) forgetStyleCaches() {
 	st := &p.style
 	st.perGrid, st.perCol, st.titleGrid, st.titles = nil, nil, nil, nil
+	st.decGrid, st.decSort, st.decCols, st.decSampled = nil, nil, nil, 0
 
 	p.stopScan()
 	p.scales.grid, p.scales.anchors, p.scales.wantCols = nil, nil, nil
 }
 
-// cellText is what column i shows for value v: its format's text, or the
-// raw text when it has none or the value does not suit it.
+// syncDecimalAlign updates the sampled maximum fractional digits for every
+// AlignDecimal column over the first decimalSampleRows lines, reporting
+// whether any column's maximum grew.
+func (p *ResultsPane) syncDecimalAlign() bool {
+	st := &p.style
+	if p.grid == nil {
+		st.decGrid, st.decSort, st.decCols, st.decSampled = nil, nil, nil, 0
+
+		return false
+	}
+
+	if st.decGrid != p.grid || st.decVer != st.ver || st.decSort != p.sort.view {
+		p.resetDecimalCols()
+	}
+
+	want := min(p.lines, int64(decimalSampleRows))
+	if len(st.decCols) == 0 || st.decSampled >= want {
+		st.decSampled = want
+
+		return false
+	}
+
+	changed := false
+	for line := st.decSampled; line < want; line++ {
+		if p.scanDecimalLine(line) {
+			changed = true
+		}
+	}
+
+	st.decSampled = want
+
+	return changed
+}
+
+func (p *ResultsPane) resetDecimalCols() {
+	st := &p.style
+
+	var cols map[int]decimalColInfo
+
+	for i, c := range p.cols {
+		cs := p.styleOf(i)
+		if cs.Align != colstyle.AlignDecimal {
+			continue
+		}
+
+		if sep, ok := st.formatter.DecimalSeparator(cs.Format, c.Type); ok {
+			if cols == nil {
+				cols = make(map[int]decimalColInfo)
+			}
+
+			cols[i] = decimalColInfo{sep: sep}
+		}
+	}
+
+	st.decGrid, st.decSort, st.decVer, st.decCols, st.decSampled = p.grid, p.sort.view, st.ver, cols, 0
+}
+
+func (p *ResultsPane) scanDecimalLine(line int64) bool {
+	cells, ok := p.src.lineCells(p.grid, p.gridLine(line))
+	if !ok {
+		return false
+	}
+
+	changed := false
+
+	for i, info := range p.style.decCols {
+		if i >= len(cells) || cells[i].Kind != results.Value {
+			continue
+		}
+
+		text := p.cellText(i, cells[i].V)
+		if frac, _, ok := colstyle.DecimalFraction(text, info.sep); ok && frac > info.maxFrac {
+			info.maxFrac = frac
+			p.style.decCols[i] = info
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+// cellTrailingPad returns the extra trailing inset in points needed to
+// align text's decimal separator in column i (0 when not decimal-aligned
+// or when text does not align).
+func (p *ResultsPane) cellTrailingPad(i int, text string) float64 {
+	info, ok := p.style.decCols[i]
+	if !ok || info.maxFrac <= 0 {
+		return 0
+	}
+
+	digits, needSep := colstyle.DecimalPad(text, info.sep, info.maxFrac)
+	if digits == 0 && !needSep {
+		return 0
+	}
+
+	digitW, sepW, ok := p.Table.DecimalMetrics(info.sep)
+	if !ok {
+		return 0
+	}
+
+	pad := float64(digits) * digitW
+	if needSep {
+		pad += sepW
+	}
+
+	return pad
+}
+
+// cellText is what column i shows for value v: its style's display text,
+// or the raw text when it has none or the value does not suit it.
 func (p *ResultsPane) cellText(i int, v any) string {
 	typ := p.cols[i].Type
-	if f := p.styleOf(i).Format; f != (colstyle.Format{}) {
-		if text, ok := p.style.formatter.Text(f, typ, v); ok {
+	if st := p.styleOf(i); st.Format != (colstyle.Format{}) || st.Align == colstyle.AlignDecimal {
+		if text, ok := p.style.formatter.CellText(st, typ, v); ok {
 			return text
 		}
 	}
@@ -426,7 +555,7 @@ func (p *ResultsPane) hasFormat(i int) bool {
 // booleans and times only, so the text is short.
 func (p *ResultsPane) formattedValue(i int, v any) string {
 	typ := p.cols[i].Type
-	if text, ok := p.style.formatter.Text(p.styleOf(i).Format, typ, v); ok {
+	if text, ok := p.style.formatter.CellText(p.styleOf(i), typ, v); ok {
 		return text
 	}
 
@@ -454,6 +583,12 @@ func (p *ResultsPane) cellAlign(i int) appkit.CellAlign {
 		return appkit.AlignCenter
 	case colstyle.AlignRight:
 		return appkit.AlignRight
+	case colstyle.AlignDecimal:
+		if i >= 0 && i < len(p.cols) && colstyle.AlignEnabled(colstyle.AlignDecimal, p.cols[i].Type) {
+			return appkit.AlignRight
+		}
+
+		return appkit.AlignAuto
 	default:
 		return appkit.AlignAuto
 	}
@@ -493,6 +628,15 @@ func (p *ResultsPane) titleTip(i int) string {
 	tip += " · " + title
 	if colstyle.HasZone(c.Type) {
 		tip += ", in " + colstyle.ZoneTitle(f.Zone)
+	}
+
+	if f.Precision > 0 && colstyle.HasPrecision(c.Type) {
+		unit := " decimals"
+		if f.Precision == 1 {
+			unit = " decimal"
+		}
+
+		tip += ", " + strconv.Itoa(f.Precision) + unit
 	}
 
 	return tip
@@ -561,6 +705,7 @@ func (p *ResultsPane) applyStyles() {
 		p.Table.SetColumnToolTip(id, look.tip)
 	}
 
+	p.syncDecimalAlign()
 	p.syncScales()
 
 	if st.titles == nil {
@@ -759,16 +904,44 @@ func (p *ResultsPane) formatMenuItem(i int, st colstyle.Style) appkit.MenuItem {
 			appkit.MenuItem{Title: timeZoneTitle, Symbol: "globe", Submenu: &appkit.Menu{Items: p.zoneItems(i, st)}})
 	}
 
+	if colstyle.HasPrecision(typ) {
+		items = append(items, appkit.MenuItem{},
+			appkit.MenuItem{Title: precisionTitle, Symbol: "number", Submenu: &appkit.Menu{Items: p.precisionItems(i, st)}})
+	}
+
 	it.Submenu = &appkit.Menu{Items: items}
 
 	return it
 }
 
-// Titles of the Format menu and its Time Zone submenu.
+// Titles of the Format menu and its submenus.
 const (
-	formatTitle   = "Format"
-	timeZoneTitle = "Time Zone"
+	formatTitle    = "Format"
+	timeZoneTitle  = "Time Zone"
+	precisionTitle = "Precision"
 )
+
+func (p *ResultsPane) precisionItems(i int, st colstyle.Style) []appkit.MenuItem {
+	items := make([]appkit.MenuItem, 0, len(colstyle.Precisions)+1)
+
+	for j, prec := range colstyle.Precisions {
+		items = append(items, appkit.MenuItem{
+			Title: colstyle.PrecisionTitle(prec),
+			Run: func() {
+				next := p.styleOf(i)
+				next.Format.Precision = prec
+				p.setStyle(i, next)
+			},
+			Checked: func() bool { return st.Format.Precision == prec },
+		})
+
+		if j == 0 {
+			items = append(items, appkit.MenuItem{}) // Automatic apart from 1–6
+		}
+	}
+
+	return items
+}
 
 func (p *ResultsPane) zoneItems(i int, st colstyle.Style) []appkit.MenuItem {
 	items := make([]appkit.MenuItem, 0, len(colstyle.Zones))
@@ -789,18 +962,28 @@ func (p *ResultsPane) zoneItems(i int, st colstyle.Style) []appkit.MenuItem {
 }
 
 func (p *ResultsPane) alignItems(i int, st colstyle.Style) []appkit.MenuItem {
+	typ := p.cols[i].Type
+	effective := st.Align
+	if !colstyle.AlignEnabled(effective, typ) {
+		effective = colstyle.AlignAuto
+	}
+
 	items := make([]appkit.MenuItem, 0, len(colstyle.Aligns)+1)
 
 	for j, a := range colstyle.Aligns {
-		items = append(items, appkit.MenuItem{
-			Title: colstyle.AlignTitle(a),
-			Run: func() {
+		it := appkit.MenuItem{
+			Title:   colstyle.AlignTitle(a),
+			Checked: func() bool { return effective == a },
+		}
+		if colstyle.AlignEnabled(a, typ) {
+			it.Run = func() {
 				next := p.styleOf(i)
 				next.Align = a
 				p.setStyle(i, next)
-			},
-			Checked: func() bool { return st.Align == a },
-		})
+			}
+		}
+
+		items = append(items, it)
 
 		if j == 0 {
 			items = append(items, appkit.MenuItem{}) // Automatic apart from the fixed sides

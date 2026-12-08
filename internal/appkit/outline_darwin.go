@@ -58,8 +58,11 @@ type CellText struct {
 	// selection highlight.
 	Pill objc.ID
 	// Align, unless AlignAuto, overrides Right (grid cells).
-	Align   CellAlign
-	ToolTip string
+	Align CellAlign
+	// TrailingPad adds extra trailing inset in points to a right-aligned
+	// grid cell so decimal points line up vertically.
+	TrailingPad float64
+	ToolTip     string
 	// Color overrides the text color (grid cells; nil = system colors).
 	Color objc.ID
 	// Spans, if set, replace Text with colored runs (grid cells).

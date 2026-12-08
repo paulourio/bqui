@@ -43,6 +43,7 @@ const (
 type Spec struct {
 	kind    Kind
 	dec     int // fixed decimals + 1; 0 means automatic
+	maxDec  int // maximum automatic decimals + 1 (KindNumber only); 0 means uncapped
 	noGroup bool
 	neg     Negative
 	symbol  string
@@ -96,6 +97,20 @@ func (s Spec) WithDecimals(n int) Spec {
 	return s
 }
 
+// WithMaxDecimals caps automatic fraction digits to n (clamped to
+// MaxDecimals), rounding half away from zero and trimming trailing
+// fractional zeros; n < 0 removes the cap. Only Number and Percent take
+// it; fixed decimals ignore it.
+func (s Spec) WithMaxDecimals(n int) Spec {
+	if n < 0 {
+		s.maxDec = 0
+	} else {
+		s.maxDec = min(n, MaxDecimals) + 1
+	}
+
+	return s
+}
+
 // WithGrouping turns thousands separators on or off.
 func (s Spec) WithGrouping(on bool) Spec {
 	s.noGroup = !on
@@ -115,6 +130,10 @@ func (s Spec) Kind() Kind { return s.kind }
 
 // Decimals returns the fixed fraction digits; ok is false when automatic.
 func (s Spec) Decimals() (n int, ok bool) { return s.dec - 1, s.dec > 0 }
+
+// MaxDecimals returns the automatic fraction-digit cap; ok is false when
+// uncapped.
+func (s Spec) MaxDecimals() (n int, ok bool) { return s.maxDec - 1, s.maxDec > 0 }
 
 // Grouping reports whether thousands separators are on.
 func (s Spec) Grouping() bool { return !s.noGroup }
@@ -173,6 +192,10 @@ func (s Spec) Validate() error {
 
 	if s.short && s.kind != KindCurrency {
 		return fmt.Errorf("%w: short on kind %d", ErrSpec, s.kind)
+	}
+
+	if s.maxDec > 0 && s.kind != KindNumber && s.kind != KindPercent {
+		return fmt.Errorf("%w: max decimals on kind %d", ErrSpec, s.kind)
 	}
 
 	if s.unit > Days || s.style > Compact || (s.kind != KindDuration && (s.unit != Millis || s.style != Units)) {

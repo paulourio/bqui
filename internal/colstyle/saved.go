@@ -287,6 +287,14 @@ func (c savedColumn) format() (Format, []string) {
 		notes = append(notes, fmt.Sprintf("column %q: unknown time zone %q", c.Name, c.Format.Zone))
 	}
 
+	switch {
+	case c.Format.Precision == 0:
+	case knownPrecision(c.Format.Precision):
+		f.Precision = c.Format.Precision
+	default:
+		notes = append(notes, fmt.Sprintf("column %q: unknown precision %d", c.Name, c.Format.Precision))
+	}
+
 	return f, notes
 }
 

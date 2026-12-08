@@ -99,14 +99,19 @@ func (l Locale) group(s string) string {
 		return s
 	}
 
+	var buf [MaxOutputBytes]byte
+	if b, ok := l.appendGroupBytes(buf[:0], []byte(s)); ok {
+		return string(b)
+	}
+
+	var b strings.Builder
+
 	left, sec := len(s)-l.Primary, l.secondary()
 
 	head := left % sec
 	if head == 0 {
 		head = sec
 	}
-
-	var b strings.Builder
 
 	b.Grow(len(s) + (left/sec+1)*len(l.Group))
 	b.WriteString(s[:head])
@@ -120,6 +125,42 @@ func (l Locale) group(s string) string {
 	b.WriteString(s[left:])
 
 	return b.String()
+}
+
+// appendGroupBytes appends digits with l's grouping separators to dst when it
+// fits in cap(dst); ok is false otherwise.
+func (l Locale) appendGroupBytes(dst, digits []byte) ([]byte, bool) {
+	if l.Group == "" || len(digits) <= l.Primary {
+		if len(dst)+len(digits) > cap(dst) {
+			return dst, false
+		}
+
+		return append(dst, digits...), true
+	}
+
+	left, sec := len(digits)-l.Primary, l.secondary()
+
+	head := left % sec
+	if head == 0 {
+		head = sec
+	}
+
+	need := len(digits) + ((left-head)/sec+1)*len(l.Group)
+	if len(dst)+need > cap(dst) {
+		return dst, false
+	}
+
+	dst = append(dst, digits[:head]...)
+
+	for i := head; i < left; i += sec {
+		dst = append(dst, l.Group...)
+		dst = append(dst, digits[i:i+sec]...)
+	}
+
+	dst = append(dst, l.Group...)
+	dst = append(dst, digits[left:]...)
+
+	return dst, true
 }
 
 // FormatIn renders n with the separators of loc. Format(n) is

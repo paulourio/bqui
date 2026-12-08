@@ -519,15 +519,21 @@ func (p *ResultsPane) Update(r *app.Run) {
 		switch {
 		case gridAdded:
 			p.lines = lines
+			p.syncDecimalAlign()
 			p.Table.SetColumns(p.columns())
 			p.Table.Reload()
 			p.Table.ScrollToTop()
 		case lines != p.lines:
 			first := p.lines == 0
 			p.lines = lines
+			decChanged := p.syncDecimalAlign()
 
 			// The table refits while its sample of lines fills.
 			p.Table.NoteRowsChanged()
+
+			if decChanged {
+				p.Table.Redraw()
+			}
 
 			if first {
 				p.Table.ScrollToTop()
@@ -951,7 +957,13 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 	case results.Null:
 		return appkit.CellText{Text: "null", Secondary: true, Italic: true, Color: s.p.NullColor, Align: s.p.cellAlign(i)}
 	case results.Value:
-		c := appkit.CellText{Text: s.p.cellText(i, cell.V), Right: s.p.cols[i].Numeric(), Align: s.p.cellAlign(i)}
+		text := s.p.cellText(i, cell.V)
+		c := appkit.CellText{
+			Text:        text,
+			Right:       s.p.cols[i].Numeric(),
+			Align:       s.p.cellAlign(i),
+			TrailingPad: s.p.cellTrailingPad(i, text),
+		}
 		if c.Right {
 			c.Color = s.p.NumberColor
 		}

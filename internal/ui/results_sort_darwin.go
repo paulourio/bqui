@@ -302,6 +302,7 @@ func (p *ResultsPane) sortDone(gen int, g *results.Grid, key results.SortKey, v 
 // the table scrolls to the top.
 func (p *ResultsPane) showSort(key results.SortKey, v *results.View) {
 	p.sort.key, p.sort.view = key, v
+	p.syncDecimalAlign()
 
 	p.Table.DeselectAll()
 	p.Table.Redraw()

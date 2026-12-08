@@ -69,10 +69,13 @@ func (l FitLimits) WithDefaults() FitLimits {
 	return l
 }
 
-// FitCell is one text to measure and the font it renders in.
+// FitCell is one text to measure and the font it renders in. Extra adds
+// trailing padding in points (such as decimal-alignment inset) after
+// measuring Text.
 type FitCell struct {
-	Text string
-	Font TextFont
+	Text  string
+	Font  TextFont
+	Extra float64
 }
 
 // FitColumn is one column to fit: its header, its minimum width (0: the
@@ -149,7 +152,7 @@ func FitWidths(cols []FitColumn, measure func(FitCell) float64, known func(FitCe
 				continue
 			}
 
-			w = max(w, f.width(FitCell{Text: ClipFitText(t.Text, lim.TextBytes), Font: t.Font})+lim.Pad)
+			w = max(w, f.width(FitCell{Text: ClipFitText(t.Text, lim.TextBytes), Font: t.Font})+t.Extra+lim.Pad)
 		}
 
 		minW := c.Min
@@ -175,7 +178,11 @@ func sortFitTexts(texts []FitCell) int {
 			return c
 		}
 
-		return cmp.Compare(a.Font, b.Font)
+		if c := cmp.Compare(a.Font, b.Font); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(b.Extra, a.Extra)
 	})
 
 	n := 0

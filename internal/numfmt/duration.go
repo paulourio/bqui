@@ -78,7 +78,7 @@ func (s Spec) DurStyle() DurStyle { return s.style }
 
 // quanta is |d| / (q·10^qexp) rounded half away from zero.
 func (d decimal) quanta(q int64, qexp int) *big.Int {
-	num, den := d.mant, big.NewInt(q)
+	num, den := d.bigInt(), big.NewInt(q)
 	if e := d.exp - qexp; e >= 0 {
 		num = new(big.Int).Mul(num, pow10(e))
 	} else {
@@ -101,7 +101,7 @@ func ladderIndex(ns decimal, top int) int {
 }
 
 func (s Spec) duration(d decimal) (string, bool) {
-	ns := decimal{neg: d.neg, mant: new(big.Int).Mul(d.mant, big.NewInt(unitNanos[s.unit])), exp: d.exp}
+	ns := decimalFromBig(d.neg, new(big.Int).Mul(d.bigInt(), big.NewInt(unitNanos[s.unit])), d.exp)
 	neg := ns.negative()
 
 	if ns.intDigits() > MaxIntegerDigits {
@@ -144,7 +144,7 @@ func (s Spec) oneUnit(ns decimal, i, top int) (string, int) {
 			places = durDigits - 1 - unitOrder(ns, u.ns)
 		}
 
-		r := decimal{mant: ns.quanta(u.ns, -places), exp: -places}
+		r := decimalFromBig(false, ns.quanta(u.ns, -places), -places)
 		sciFrac := places
 
 		if !fixed {
@@ -155,7 +155,7 @@ func (s Spec) oneUnit(ns decimal, i, top int) (string, int) {
 		if !s.pinned && i < top && r.floorAbs().Cmp(big.NewInt(u.next)) >= 0 {
 			// Rounding reached the next unit: carry the rounded value, so
 			// 59.95s reads "1m" and not "0.999m".
-			ns = decimal{neg: ns.neg, mant: new(big.Int).Mul(r.mant, big.NewInt(u.ns)), exp: r.exp}
+			ns = decimalFromBig(ns.neg, new(big.Int).Mul(r.bigInt(), big.NewInt(u.ns)), r.exp)
 			i++
 
 			continue
@@ -183,7 +183,7 @@ func unitOrder(ns decimal, unit int64) int {
 	u := big.NewInt(unit)
 	o := ns.order() - (numDigits(u) - 1)
 
-	lhs, rhs := ns.mant, u
+	lhs, rhs := ns.bigInt(), u
 	if e := ns.exp - o; e >= 0 {
 		lhs = new(big.Int).Mul(lhs, pow10(e))
 	} else {
