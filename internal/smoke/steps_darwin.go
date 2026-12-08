@@ -87,6 +87,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("background", quick, shellOnly(backgroundFlow), backgroundChecks),
 		flowStep("results-sort", quick, shellOnly(sortFlow), sortChecks),
 		flowStep("results-sort-edit", slow, shellOnly(sortEditFlow), sortEditChecks),
+		flowStep("derive", slow, shellOnly(deriveFlow), deriveChecks),
 		flowStep("sql-errors", slow, sqlErrorsFlow, sqlErrorsChecks),
 		flowStep("status-bar", quick, shellOnly(statusBarFlow), statusBarChecks),
 		flowStep("run-errors", slow, shellOnly(runErrorsFlow), runErrorsChecks),
