@@ -562,7 +562,7 @@ func TestRowAndJSONRefusedCopyUsesNotifyError(t *testing.T) {
 
 	info, errs = nil, nil
 	onMain(t, func() {
-		SetCopyLimits(results.CopyLimits{Bytes: 15})
+		SetCopyLimits(results.CopyLimits{Bytes: 50})
 		jp := newJSONPane(objc.Main, nil, nil, nil)
 		keepView(jp.View)
 		jp.notifyHook = func(m string) { info = append(info, m) }

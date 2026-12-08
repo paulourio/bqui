@@ -62,18 +62,18 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 			{
 				app.ObjectInfo{Kind: app.KindDataset, Project: "p", Dataset: "d"},
 				explorer,
-				[]string{"Add to Starred", "-", "Refresh", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+				[]string{"Add to Starred", "Open in New Window", "-", "Refresh", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
 			},
 			{
 				app.ObjectInfo{Kind: app.KindDataset, Project: "p", Dataset: "d"},
 				starred,
-				[]string{"Remove from Starred", "-", "Refresh", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+				[]string{"Remove from Starred", "Open in New Window", "-", "Refresh", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
 			},
 			{
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				explorer,
 				[]string{
-					"Query in Current Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
+					"Query in Current Query", "Query in New Query", "Insert Reference", "Open in New Window", "-", "Compose in Current Query…", "Compose in New Query…",
 					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
 				},
 			},
@@ -81,12 +81,12 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				// A model's columns are not a table schema: no Copy Schema as JSON.
 				app.ObjectInfo{Kind: app.KindModel, Project: "p", Dataset: "d", Name: "m"},
 				explorer,
-				[]string{"Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+				[]string{"Open in New Window", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
 			},
 			{
 				app.ObjectInfo{Kind: app.KindRoutine, Project: "p", Dataset: "d", Name: "r"},
 				explorer,
-				[]string{"Insert Reference", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
+				[]string{"Insert Reference", "Open in New Window", "-", "Copy ID", "Copy SQL Reference", "Open in BigQuery Console"},
 			},
 			{
 				// The tables tree: no listing Refresh, no pinning, Show in Explorer.
@@ -98,7 +98,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				objectMenuOptions{Reveal: true},
 				[]string{
-					"Query in Current Query", "Query in New Query", "Insert Reference", "-", "Compose in Current Query…", "Compose in New Query…",
+					"Query in Current Query", "Query in New Query", "Insert Reference", "Open in New Window", "-", "Compose in Current Query…", "Compose in New Query…",
 					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
 					"-", "Show in Explorer",
 				},

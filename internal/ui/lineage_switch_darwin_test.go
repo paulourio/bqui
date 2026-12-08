@@ -26,7 +26,7 @@ func TestLineageSwitch(t *testing.T) {
 		s.setLineageTab(false)
 		s.RebuildMenus()
 
-		if n := s.Tabs().SegmentCount(); n != 7 || s.SelectedTab() != TabResults {
+		if n := s.Tabs().SegmentCount(); n != 8 || s.SelectedTab() != TabResults {
 			t.Errorf("off: %d segments, tab %d", n, s.SelectedTab())
 		}
 
@@ -69,7 +69,7 @@ func TestLineageSwitch(t *testing.T) {
 			t.Fatal("on: no Lineage pane")
 		}
 
-		if n := s.Tabs().SegmentCount(); n != 8 || s.SelectedTab() != TabJSON || s.Tabs().SegmentLabel(3) != "Lineage" {
+		if n := s.Tabs().SegmentCount(); n != 9 || s.SelectedTab() != TabJSON || s.Tabs().SegmentLabel(3) != "Lineage" {
 			t.Errorf("on: %d segments, tab %d, segment 3 %q", n, s.SelectedTab(), s.Tabs().SegmentLabel(3))
 		}
 	})

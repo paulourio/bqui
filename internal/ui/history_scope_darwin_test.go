@@ -22,10 +22,10 @@ func TestHistoryRunsScope(t *testing.T) {
 	s := newReleaseShell(t)
 
 	onMain(t, func() {
-		// Results, JSON, Chart, Lineage, the two plan tabs, Job info,
+		// Results, JSON, Chart, Lineage, Diags, the two plan tabs, Job info,
 		// History: no Runs.
-		if got := s.Tabs().SegmentCount(); got != 8 {
-			t.Errorf("bottom tabs = %d, want 8", got)
+		if got := s.Tabs().SegmentCount(); got != 9 {
+			t.Errorf("bottom tabs = %d, want 9", got)
 		}
 
 		labels := s.History.ScopeLabels()
