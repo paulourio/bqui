@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,7 +129,9 @@ func TestSchemaColumnsHideEmptyAndFollowExpansion(t *testing.T) {
 		}
 
 		assertNamesOnOneLine(t, p, "expanded")
-		assertNoOutlineHorizontalOverflow(t, p.schema, "expanded")
+		if !objc.Send[bool](p.schema.Scroll, "hasHorizontalScroller") {
+			t.Error("schema outline expected hasHorizontalScroller == true")
+		}
 		p.schema.Collapse(item, false)
 	})
 	settleSchema(t)
@@ -140,7 +143,7 @@ func TestSchemaColumnsHideEmptyAndFollowExpansion(t *testing.T) {
 	})
 }
 
-func TestSchemaColumnsNameFillsWithoutDescriptions(t *testing.T) {
+func TestSchemaColumnsWithoutDescriptionsStayFixedOnResize(t *testing.T) {
 	m, err := (&app.FakeBackend{}).GetModel(context.Background(),
 		bq.ObjectRef{Project: "bigquery-public-data", Dataset: "ml_datasets", Table: "bqml_kmeans_model"})
 	if err != nil {
@@ -149,21 +152,174 @@ func TestSchemaColumnsNameFillsWithoutDescriptions(t *testing.T) {
 
 	p := schemaPane(t, "model", m)
 
+	var nameAt440, typeAt440 float64
+
 	onMain(t, func() {
 		if !columnHidden(p, "description") || !columnHidden(p, "attr") {
 			t.Errorf("description hidden %v, attr hidden %v; want both hidden", columnHidden(p, "description"), columnHidden(p, "attr"))
 		}
 
-		// Field name takes the width Type leaves.
-		contentW := appkit.ViewBounds(objc.Msg(p.schema.Scroll, "contentView")).Size.Width
-		spacing := objc.Send[appkit.Size](p.schema.View, "intercellSpacing").Width
+		nameAt440, typeAt440 = columnWidth(p, "name"), columnWidth(p, "type")
+		assertNamesOnOneLine(t, p, "model")
 
-		if used := columnWidth(p, "name") + columnWidth(p, "type") + 2*spacing; math.Abs(used-contentW) > 1.5 {
-			t.Errorf("name+type+spacing = %.1f, want the content width %.1f", used, contentW)
+		// Resizing the panel alone does not change Field name or Type widths.
+		win := objc.Msg(p.View, "window")
+		appkit.WindowResize(win, 760, 640)
+	})
+	settleSchema(t)
+
+	onMain(t, func() {
+		if got := columnWidth(p, "name"); math.Abs(got-nameAt440) > 0.5 {
+			t.Errorf("name width after widening pane = %.1f, want %.1f", got, nameAt440)
 		}
 
-		assertNamesOnOneLine(t, p, "model")
-		assertNoOutlineHorizontalOverflow(t, p.schema, "model")
+		if got := columnWidth(p, "type"); math.Abs(got-typeAt440) > 0.5 {
+			t.Errorf("type width after widening pane = %.1f, want %.1f", got, typeAt440)
+		}
+	})
+}
+
+func TestSchemaColumnsCappedAutoFitAndPanelResize(t *testing.T) {
+	longName := strings.Repeat("very_long_field_segment_", 6) // > 1000 px un-capped
+	longDesc := strings.Repeat("Detailed business description for column. ", 12)
+	tbl := &bigquery.Table{
+		TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "capped"},
+		Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+			{Name: longName, Type: "STRING", Mode: "REQUIRED", Description: longDesc},
+			{Name: "id", Type: "INTEGER", Mode: "NULLABLE", Description: "Row id"},
+		}},
+	}
+	p := schemaPane(t, "capped", tbl)
+
+	var (
+		nameW, typeW, attrW, descAt440, fullDesc float64
+		win                                      objc.ID
+	)
+
+	onMain(t, func() {
+		win = objc.Msg(p.View, "window")
+		if !objc.Send[bool](p.schema.Scroll, "hasHorizontalScroller") {
+			t.Error("schema outline expected hasHorizontalScroller == true")
+		}
+
+		raw := p.schema.ContentWidths()
+		fullDesc = raw["description"]
+		nameW, typeW, attrW, descAt440 = columnWidth(p, "name"), columnWidth(p, "type"), columnWidth(p, "attr"), columnWidth(p, "description")
+
+		// Default caps keep a 1,000+ px field name and long description sensible.
+		nameCap := p.schemaFit.scaledCap(schemaColumnMax["name"])
+		descCap := p.schemaFit.scaledCap(schemaColumnMax["description"])
+
+		if raw["name"] <= nameCap+100 {
+			t.Errorf("fixture longName raw width = %.0f, expected well above cap %.0f", raw["name"], nameCap)
+		}
+
+		if math.Abs(nameW-nameCap) > 1 {
+			t.Errorf("capped name width = %.1f, want %.1f", nameW, nameCap)
+		}
+
+		if math.Abs(descAt440-descCap) > 1 {
+			t.Errorf("capped description width at 440 = %.1f, want %.1f", descAt440, descCap)
+		}
+
+		// Narrowing panel to 300pt keeps every column width unchanged (scrolls horizontally).
+		appkit.WindowResize(win, 300, 640)
+	})
+	settleSchema(t)
+
+	onMain(t, func() {
+		if math.Abs(columnWidth(p, "name")-nameW) > 0.5 ||
+			math.Abs(columnWidth(p, "type")-typeW) > 0.5 ||
+			math.Abs(columnWidth(p, "attr")-attrW) > 0.5 ||
+			math.Abs(columnWidth(p, "description")-descAt440) > 0.5 {
+			t.Errorf("narrowing pane changed columns: got (%.1f, %.1f, %.1f, %.1f), want (%.1f, %.1f, %.1f, %.1f)",
+				columnWidth(p, "name"), columnWidth(p, "type"), columnWidth(p, "attr"), columnWidth(p, "description"),
+				nameW, typeW, attrW, descAt440)
+		}
+
+		// Growing panel past sum of capped widths gives extra space only to Description.
+		appkit.WindowResize(win, 820, 640)
+	})
+	settleSchema(t)
+
+	onMain(t, func() {
+		if math.Abs(columnWidth(p, "name")-nameW) > 0.5 ||
+			math.Abs(columnWidth(p, "type")-typeW) > 0.5 ||
+			math.Abs(columnWidth(p, "attr")-attrW) > 0.5 {
+			t.Errorf("widening pane changed non-description columns: got (%.1f, %.1f, %.1f), want (%.1f, %.1f, %.1f)",
+				columnWidth(p, "name"), columnWidth(p, "type"), columnWidth(p, "attr"), nameW, typeW, attrW)
+		}
+
+		descAt820 := columnWidth(p, "description")
+		if descAt820 <= descAt440+50 {
+			t.Errorf("description at 820 = %.1f, want > %.1f", descAt820, descAt440+50)
+		}
+
+		// Growing panel far beyond full description width stops Description at its full auto-fit width.
+		appkit.WindowResize(win, 2600, 640)
+	})
+	settleSchema(t)
+
+	onMain(t, func() {
+		descAt2600 := columnWidth(p, "description")
+		if math.Abs(descAt2600-fullDesc) > 2 {
+			t.Errorf("description at 2600 = %.1f, want full auto-fit width %.1f", descAt2600, fullDesc)
+		}
+
+		if math.Abs(columnWidth(p, "name")-nameW) > 0.5 ||
+			math.Abs(columnWidth(p, "type")-typeW) > 0.5 ||
+			math.Abs(columnWidth(p, "attr")-attrW) > 0.5 {
+			t.Errorf("non-description columns changed at 2600: got (%.1f, %.1f, %.1f), want (%.1f, %.1f, %.1f)",
+				columnWidth(p, "name"), columnWidth(p, "type"), columnWidth(p, "attr"), nameW, typeW, attrW)
+		}
+	})
+}
+
+func TestSchemaHeaderDividerDoubleClick(t *testing.T) {
+	longName := strings.Repeat("nested_field_segment_", 3) // ~400-500 px: > 260 cap, < 1200 explicit cap
+	tbl := &bigquery.Table{
+		TableReference: &bigquery.TableReference{ProjectId: "p", DatasetId: "d", TableId: "dblclick"},
+		Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+			{Name: longName, Type: "TIMESTAMP", Mode: "REQUIRED", Description: "Short note"},
+		}},
+	}
+	p := schemaPane(t, "dblclick", tbl)
+
+	onMain(t, func() {
+		raw := p.schema.ContentWidths()
+		typeBefore := columnWidth(p, "type")
+		descBefore := columnWidth(p, "description")
+
+		// Narrow Type by hand, then double-click its right edge -> fits back to content.
+		p.schema.SetColumnWidth("type", 40)
+		p.schema.SetUserWidth("type", 40)
+		objc.Msg(objc.Msg(objc.Msg(p.View, "window"), "contentView"), "layoutSubtreeIfNeeded")
+
+		if !appkit.DoubleClickHeaderDivider(p.schema.View, "type") {
+			t.Fatal("DoubleClickHeaderDivider(type) returned false")
+		}
+
+		if got := columnWidth(p, "type"); math.Abs(got-typeBefore) > 1 {
+			t.Errorf("type after divider double-click = %.1f, want %.1f", got, typeBefore)
+		}
+
+		if _, ok := p.schema.UserWidth("type"); ok {
+			t.Error("type stayed user-sized after snapping within default cap")
+		}
+
+		// Double-click capped Field name's right edge -> expands to full content width.
+		nameCapped := columnWidth(p, "name")
+		if !appkit.DoubleClickHeaderDivider(p.schema.View, "name") {
+			t.Fatal("DoubleClickHeaderDivider(name) returned false")
+		}
+
+		if got := columnWidth(p, "name"); math.Abs(got-raw["name"]) > 2 || got <= nameCapped+20 {
+			t.Errorf("name after divider double-click = %.1f, want full %.1f (> capped %.1f)", got, raw["name"], nameCapped)
+		}
+
+		if got := columnWidth(p, "description"); math.Abs(got-descBefore) > 0.5 {
+			t.Errorf("description changed from %.1f to %.1f when double-clicking name divider", descBefore, got)
+		}
 	})
 }
 

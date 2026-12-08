@@ -21,19 +21,18 @@ import (
 )
 
 const (
-	inspectorInset                  = 12.0
-	inspectorCenteredInset          = 16.0
-	charWrapTokenRunes              = 18
-	lineBreakWordWrap        uint64 = 0
-	inspectorTitleSize              = 14.0
-	lineBreakCharWrap        uint64 = 1
-	tableAutoresizingUniform uint64 = 1
-	metadataTimeout                 = 30 * time.Second
-	metadataCacheTTL                = 5 * time.Minute
-	metadataCacheMax                = 64 // objects the inspector keeps metadata of
-	segSchema                       = 0
-	segDetails                      = 1
-	segPreview                      = 2
+	inspectorInset                = 12.0
+	inspectorCenteredInset        = 16.0
+	charWrapTokenRunes            = 18
+	lineBreakWordWrap      uint64 = 0
+	inspectorTitleSize            = 14.0
+	lineBreakCharWrap      uint64 = 1
+	metadataTimeout               = 30 * time.Second
+	metadataCacheTTL              = 5 * time.Minute
+	metadataCacheMax              = 64 // objects the inspector keeps metadata of
+	segSchema                     = 0
+	segDetails                    = 1
+	segPreview                    = 2
 
 	// A row's value tree beyond inspectorHeavyNodes nodes (or holding a
 	// value to truncate) is built off the main thread: a nested row of 1M
@@ -177,7 +176,6 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 		},
 		Alternating:         true,
 		AutomaticRowHeights: true,
-		NoHorizontalScroll:  true,
 		Menu:                p.schemaMenu,
 		// Name and Type widths follow the rows on show.
 		OnExpanded: func(uint64) { p.schemaFit.Soon() },
@@ -188,11 +186,17 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 			}
 		},
 	})
-	objc.Msg(p.schema.View, "setColumnAutoresizingStyle:", tableAutoresizingUniform)
-	// Description, or Field name when Description is hidden or sized by
-	// hand, takes what is left. Attr never shrinks: its codes do not wrap.
+	// Schema columns auto-fit their content up to schemaColumnMax and scroll
+	// horizontally when wider than the pane. Extra panel width goes only to
+	// Description, up to its full content width; resizing the panel leaves
+	// the other columns alone.
 	p.schemaFit = newColumnFit(p.schema, p.post, columnFitOptions{
-		Fill: []string{"description", "name"}, Min: schemaColumnMin, Keep: []string{"attr"},
+		Fill:          []string{"description"},
+		Min:           schemaColumnMin,
+		Max:           schemaColumnMax,
+		Keep:          []string{"attr"},
+		Overflow:      true,
+		FillToContent: true,
 	})
 
 	p.details = appkit.NewOutline(p.detailsSrc, appkit.OutlineOptions{
@@ -618,9 +622,14 @@ func (p *InspectorPane) showSegment(i int) {
 	}
 }
 
-// schemaColumnMin is how narrow each schema column may get before the
-// columns overflow the pane (Attr is never narrower than its codes).
-var schemaColumnMin = map[string]float64{"name": 80, "type": 48, "description": 80}
+// schemaColumnMin is the minimum width of each schema column; schemaColumnMax
+// caps each column's default auto-fit width (Description may grow past its
+// default cap when the inspector panel has spare space, up to its full content
+// width; double-clicking any column divider fits that column to its content).
+var (
+	schemaColumnMin = map[string]float64{"name": 80, "type": 48, "description": 80}
+	schemaColumnMax = map[string]float64{"name": 300, "type": 200, "attr": 100, "description": 300}
+)
 
 // detailsFitOptions fit a Property/Value list (Details, Job info): Value
 // takes what is left, and long values wrap.

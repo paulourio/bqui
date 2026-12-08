@@ -155,8 +155,9 @@ func TestInspectorDetailsAndSchemaWrapping(t *testing.T) {
 	}
 
 	var (
-		p   *InspectorPane
-		win objc.ID
+		p                               *InspectorPane
+		win                             objc.ID
+		pvName440, pvType440, pvAttr440 float64
 	)
 
 	onMain(t, func() {
@@ -246,28 +247,35 @@ func TestInspectorDetailsAndSchemaWrapping(t *testing.T) {
 
 		assertWrappedOutlineCell(t, p.details, uriRow, "value", int(lineBreakCharWrap), "details@300 gs:// URI")
 
-		// pageviews_2024 schema (key column visible).
+		// pageviews_2024 schema (key column visible, no field descriptions -> description hidden, horizontal scroll enabled).
 		pvInfo := app.ObjectInfo{Kind: app.KindTable, Project: "bigquery-public-data", Dataset: "wikipedia", Name: "pageviews_2024"}
 		p.current = pvInfo
 		p.apply(p.gen, pvInfo, pvTbl, nil)
 		p.SelectSegment(segSchema)
 		appkit.WindowResize(win, 440, 640)
 
-		descCol := objc.Msg(p.schema.View, "tableColumnWithIdentifier:", objc.String("description"))
-		if w := objc.Send[float64](descCol, "width"); w < 120 {
-			t.Errorf("pageviews schema description width at 440pt = %v, want >= 120", w)
+		if !objc.Send[bool](p.schema.Scroll, "hasHorizontalScroller") {
+			t.Error("schema-pageviews@440: expected hasHorizontalScroller == true")
 		}
 
-		assertNoOutlineHorizontalOverflow(t, p.schema, "schema-pageviews@440")
+		pvName440 = p.schema.ColumnWidth("name")
+		pvType440 = p.schema.ColumnWidth("type")
+		pvAttr440 = p.schema.ColumnWidth("attr")
 		appkit.WindowResize(win, 300, 640)
 	})
 
 	pumpMain(t)
 
 	onMain(t, func() {
-		assertNoOutlineHorizontalOverflow(t, p.schema, "schema-pageviews@300")
+		if math.Abs(p.schema.ColumnWidth("name")-pvName440) > 0.5 ||
+			math.Abs(p.schema.ColumnWidth("type")-pvType440) > 0.5 ||
+			math.Abs(p.schema.ColumnWidth("attr")-pvAttr440) > 0.5 {
+			t.Errorf("schema-pageviews@300 resized non-description columns: got (%.1f, %.1f, %.1f), want (%.1f, %.1f, %.1f)",
+				p.schema.ColumnWidth("name"), p.schema.ColumnWidth("type"), p.schema.ColumnWidth("attr"),
+				pvName440, pvType440, pvAttr440)
+		}
 
-		// natality schema (only modes in Attr -> a narrow Attr column, description claims space, child_race multi-line wraps).
+		// natality schema (only modes in Attr -> a narrow Attr column, description capped at sensible width, child_race multi-line wraps).
 		natInfo := app.ObjectInfo{Kind: app.KindTable, Project: "bigquery-public-data", Dataset: "samples", Name: "natality"}
 		p.current = natInfo
 		p.apply(p.gen, natInfo, natTbl, nil)
@@ -286,8 +294,6 @@ func TestInspectorDetailsAndSchemaWrapping(t *testing.T) {
 			t.Errorf("natality schema description width = %v, expected > 120 with a narrow Attr column", w)
 		}
 
-		assertNoOutlineHorizontalOverflow(t, p.schema, "schema-natality@440")
-
 		raceRow := findOutlineRowByKey(p.schema, "name", "child_race")
 		if raceRow < 0 {
 			t.Fatal("natality child_race row not found")
@@ -302,8 +308,6 @@ func TestInspectorDetailsAndSchemaWrapping(t *testing.T) {
 
 	onMain(t, func() {
 		defer objc.Msg(win, "close")
-
-		assertNoOutlineHorizontalOverflow(t, p.schema, "schema-natality@300")
 
 		raceRow := findOutlineRowByKey(p.schema, "name", "child_race")
 		if raceRow < 0 {
@@ -354,7 +358,9 @@ func TestInspectorOutlineColumnCharWrap(t *testing.T) {
 	pumpMain(t)
 
 	onMain(t, func() {
-		assertNoOutlineHorizontalOverflow(t, p.schema, "schema-long-name@300")
+		if !objc.Send[bool](p.schema.Scroll, "hasHorizontalScroller") {
+			t.Error("schema-long-name@300: expected hasHorizontalScroller == true")
+		}
 
 		schemaRow := findOutlineRowByKey(p.schema, "name", longFieldName)
 		if schemaRow < 0 {
@@ -1030,7 +1036,9 @@ func TestInspectorSchemaPartitionedClustered300(t *testing.T) {
 			t.Error("expected Attr column to be visible for partitioned+clustered pageviews_2024")
 		}
 
-		assertNoOutlineHorizontalOverflow(t, p.schema, "pageviews@300")
+		if !objc.Send[bool](p.schema.Scroll, "hasHorizontalScroller") {
+			t.Error("pageviews@300: expected hasHorizontalScroller == true")
+		}
 
 		colW, textW, found := appkit.OutlineHeaderGeometry(p.schema, "name")
 		if !found || colW < math.Ceil(textW)+8 {

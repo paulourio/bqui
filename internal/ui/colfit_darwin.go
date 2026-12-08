@@ -30,10 +30,15 @@ type columnFit struct {
 // columnNoAutoresizing is NSTableViewNoColumnAutoresizing.
 const columnNoAutoresizing uint64 = 0
 
+const (
+	outlineMaxExplicitFit = 1200.0
+	outlineBaseUIFont     = 12.0
+)
+
 type columnFitOptions struct {
 	// Fill lists the columns that take spare width, in preference: the
 	// first one shown and not sized by hand fills. Without one the last
-	// column fills.
+	// column fills (unless FillToContent is set).
 	Fill []string
 	// Min is how narrow each column may get before the columns overflow
 	// the pane (absent: 0).
@@ -48,6 +53,10 @@ type columnFitOptions struct {
 	// the pane's width the outline scrolls sideways (its rows do not
 	// wrap).
 	Overflow bool
+	// FillToContent caps spare-width expansion of Fill columns at their
+	// full measured content width (before Max), and prevents non-Fill
+	// columns from expanding when the pane widens past the columns' widths.
+	FillToContent bool
 }
 
 // newColumnFit fits o's columns from now on; call Fit after o's rows
@@ -60,6 +69,8 @@ func newColumnFit(o *appkit.Outline, post func(func()), opts columnFitOptions) *
 		// sizes every column itself, and refits when the pane resizes.
 		objc.Msg(o.View, "setColumnAutoresizingStyle:", columnNoAutoresizing)
 	}
+
+	o.SetOnHeaderDividerDoubleClick(f.FitColumn)
 
 	objc.Msg(o.Scroll, "setPostsFrameChangedNotifications:", true)
 	resized := objc.TargetFor(o.Scroll, func(objc.ID) { f.fitIfResized() })
@@ -84,9 +95,10 @@ func (f *columnFit) fitIfResized() {
 		return
 	}
 
-	f.Fit(false)
-	// Outside the frame-change callback: rows wrap to the new widths.
-	f.post(func() { f.o.InvalidateRowHeights() })
+	if f.fit(false) {
+		// Outside the frame-change callback: rows wrap to the new widths.
+		f.post(func() { f.o.InvalidateRowHeights() })
+	}
 }
 
 // Soon refits once the outline settles after items expand or collapse
@@ -108,9 +120,13 @@ func (f *columnFit) Soon() {
 // old widths are measured again; with invalidate, rows are also asked
 // for their heights when no width changed (new rows).
 func (f *columnFit) Fit(invalidate bool) {
+	f.fit(invalidate)
+}
+
+func (f *columnFit) fit(invalidate bool) bool {
 	avail := f.width()
 	if f.fitting || avail <= 0 {
-		return
+		return false
 	}
 
 	f.fitting = true
@@ -138,6 +154,60 @@ func (f *columnFit) Fit(invalidate bool) {
 		f.o.RemeasureRowHeights()
 	case invalidate:
 		f.o.InvalidateRowHeights()
+	}
+
+	return changed
+}
+
+func (f *columnFit) scaledCap(base float64) float64 {
+	return math.Ceil(base * max(1, appkit.UISize(outlineBaseUIFont)/outlineBaseUIFont))
+}
+
+// FitColumn sizes column id to its full visible content width (bounded by
+// outlineMaxExplicitFit scaled with the UI font), leaving other columns
+// unchanged in Overflow mode (and refitting the fill column otherwise).
+// When the full width fits within the column's default cap, manual sizing is
+// cleared; otherwise it is held as a user width so panel resizes do not snap
+// it back to the default cap.
+func (f *columnFit) FitColumn(id string) {
+	if f == nil || f.fitting || id == "" {
+		return
+	}
+
+	want := f.o.ContentWidths()
+	raw, ok := want[id]
+	if !ok {
+		return
+	}
+
+	target := min(math.Ceil(max(raw, f.opts.Min[id])), f.scaledCap(outlineMaxExplicitFit))
+
+	defaultCap := 0.0
+	if m, has := f.opts.Max[id]; has {
+		defaultCap = f.scaledCap(m)
+	}
+
+	if defaultCap > 0 && target > defaultCap {
+		f.o.SetUserWidth(id, target)
+	} else {
+		f.o.SetUserWidth(id, 0)
+	}
+
+	if !f.opts.Overflow {
+		f.Fit(true)
+
+		return
+	}
+
+	f.fitting = true
+	changed := math.Abs(f.o.ColumnWidth(id)-target) > 0.5
+	if changed {
+		f.o.SetColumnWidth(id, target)
+	}
+	f.fitting = false
+
+	if changed {
+		f.o.RemeasureRowHeights()
 	}
 }
 
@@ -191,27 +261,45 @@ func (f *columnFit) needs(want map[string]float64) ([]string, []app.ColumnNeed) 
 	)
 
 	for _, id := range f.o.ColumnOrder() {
-		w, shown := want[id]
+		raw, shown := want[id]
 		if !shown {
 			continue
 		}
 
-		if m, ok := f.opts.Max[id]; ok {
-			w = min(w, m)
-		}
-
-		need := app.ColumnNeed{Want: w, Min: f.opts.Min[id], Fill: id == fill}
-
-		switch hand, ok := f.o.UserWidth(id); {
-		case ok:
-			need = app.ColumnNeed{Want: hand, Min: hand}
-		case f.opts.Overflow || slices.Contains(f.opts.Keep, id):
-			need.Min = max(need.Min, w)
-		}
-
 		ids = append(ids, id)
-		needs = append(needs, need)
+		needs = append(needs, f.needFor(id, raw, id == fill))
 	}
 
 	return ids, needs
+}
+
+func (f *columnFit) needFor(id string, raw float64, isFill bool) app.ColumnNeed {
+	if hand, ok := f.o.UserWidth(id); ok {
+		need := app.ColumnNeed{Want: hand, Min: hand}
+		if f.opts.FillToContent {
+			need.FillMax = hand
+		}
+
+		return need
+	}
+
+	w := raw
+	if m, ok := f.opts.Max[id]; ok {
+		w = min(w, f.scaledCap(m))
+	}
+
+	need := app.ColumnNeed{Want: w, Min: f.opts.Min[id], Fill: isFill}
+	if f.opts.Overflow || slices.Contains(f.opts.Keep, id) {
+		need.Min = max(need.Min, w)
+	}
+
+	if f.opts.FillToContent {
+		if isFill {
+			need.FillMax = max(need.Min, raw)
+		} else {
+			need.FillMax = need.Min
+		}
+	}
+
+	return need
 }

@@ -637,8 +637,8 @@ func checkInspectorNatalitySchema(s *ui.Shell, dir string, r *layoutResult) []st
 
 	onMain(func() {
 		schema := s.Inspector.SchemaOutline()
-		if ok, d := checkOutlineNoHorizontalOverflow(schema); !ok {
-			errs = append(errs, "natality@440: "+d)
+		if !objc.Send[bool](schema.Scroll, "hasHorizontalScroller") {
+			errs = append(errs, "natality@440: hasHorizontalScroller=false")
 		}
 
 		descCol := objc.Msg(schema.View, "tableColumnWithIdentifier:", objc.String("description"))
@@ -668,10 +668,6 @@ func checkInspectorNatalitySchema(s *ui.Shell, dir string, r *layoutResult) []st
 
 	onMain(func() {
 		schema := s.Inspector.SchemaOutline()
-
-		if ok, d := checkOutlineNoHorizontalOverflow(schema); !ok {
-			errs = append(errs, "natality@300: "+d)
-		}
 
 		if colW, textW, found := appkit.OutlineHeaderGeometry(schema, "name"); !found || colW < math.Ceil(textW)+8 {
 			errs = append(errs, fmt.Sprintf("natality@300 Field name header truncated: colW=%.1f textW=%.1f found=%v", colW, textW, found))
@@ -716,8 +712,8 @@ func checkInspectorPageviewsSchema(s *ui.Shell) []string {
 			errs = append(errs, "pageviews@440 Attr column unexpectedly hidden")
 		}
 
-		if ok, d := checkOutlineNoHorizontalOverflow(schema); !ok {
-			errs = append(errs, "pageviews@440: "+d)
+		if !objc.Send[bool](schema.Scroll, "hasHorizontalScroller") {
+			errs = append(errs, "pageviews@440: hasHorizontalScroller=false")
 		}
 
 		setInspectorWidth(s, layoutInspectorNarrow)
@@ -726,9 +722,6 @@ func checkInspectorPageviewsSchema(s *ui.Shell) []string {
 
 	onMain(func() {
 		schema := s.Inspector.SchemaOutline()
-		if ok, d := checkOutlineNoHorizontalOverflow(schema); !ok {
-			errs = append(errs, "pageviews@300: "+d)
-		}
 
 		if colW, textW, found := appkit.OutlineHeaderGeometry(schema, "name"); !found || colW < math.Ceil(textW)+8 {
 			errs = append(errs, fmt.Sprintf("pageviews@300 Field name header truncated: colW=%.1f textW=%.1f found=%v", colW, textW, found))
@@ -1321,8 +1314,8 @@ func checkNarrowSchema(s *ui.Shell) []string {
 	var errs []string
 
 	schema := s.Inspector.SchemaOutline()
-	if ok, d := checkOutlineNoHorizontalOverflow(schema); !ok {
-		errs = append(errs, "schema@900x600: "+d)
+	if !objc.Send[bool](schema.Scroll, "hasHorizontalScroller") {
+		errs = append(errs, "schema@900x600: hasHorizontalScroller=false")
 	}
 
 	if colW, textW, found := appkit.OutlineHeaderGeometry(schema, "name"); !found || colW < math.Ceil(textW)+8 {
