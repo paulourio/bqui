@@ -373,7 +373,7 @@ func (p *WorkbooksPane) show() {
 	p.selectCurrent()
 }
 
-func (p *WorkbooksPane) ensureActiveAncestorsExpanded() {
+func (p *WorkbooksPane) ensureActiveAncestorsExpanded() bool {
 	var curPath, curRel string
 
 	if d, ok := p.s.Workspace.Draft(); ok {
@@ -383,13 +383,15 @@ func (p *WorkbooksPane) ensureActiveAncestorsExpanded() {
 	}
 
 	if curPath == "" || curPath == p.lastExpandedDoc {
-		return
+		return false
 	}
 
 	p.lastExpandedDoc = curPath
 	if curRel != "" && p.rememberExpandedRel(curRel) {
 		p.s.recordWorkbooksExpansion()
 	}
+
+	return true
 }
 
 func (p *WorkbooksPane) rememberExpandedRel(relDir string) bool {
@@ -850,7 +852,7 @@ func (p *WorkbooksPane) scheduleSelectCurrent() {
 // (folded, filtered out) or when an unlinked buffer is open. It does not switch
 // documents (the row is already open).
 func (p *WorkbooksPane) selectCurrent() {
-	p.ensureActiveAncestorsExpanded()
+	switched := p.ensureActiveAncestorsExpanded()
 
 	id, ok := p.currentRow()
 	sel := p.Outline.Selected()
@@ -859,9 +861,10 @@ func (p *WorkbooksPane) selectCurrent() {
 		return
 	}
 
-	// Ensure ancestors in the outline are expanded if the active document just
-	// switched to a query inside a collapsed folder without rebuilding the tree.
-	if ok {
+	// Ensure ancestors in the outline are expanded only when the active
+	// document switched to a query inside a collapsed folder; collapsing the
+	// current query's folder must stay collapsed with nothing selected.
+	if ok && switched {
 		var chain []uint64
 		for anc := p.parentOf[id]; anc != 0; anc = p.parentOf[anc] {
 			if !p.Outline.IsExpanded(anc) {

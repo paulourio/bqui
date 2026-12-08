@@ -169,8 +169,6 @@ func (s *Shell) showTitle() {
 		}
 	}
 
-	appkit.SetWindowDocument(s.Window, d.Title, subtitle, d.Edited, d.Draft)
-
 	repPath := ""
 	if !d.Draft {
 		if f := s.Workspace.Tab().File; f != "" {
@@ -181,6 +179,7 @@ func (s *Shell) showTitle() {
 	}
 
 	appkit.SetWindowRepresentedPath(s.Window, repPath)
+	appkit.SetWindowDocument(s.Window, d.Title, subtitle, d.Edited, d.Draft)
 }
 
 // keepChanges asks before replacing edited text; false cancels.
