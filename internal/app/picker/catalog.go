@@ -9,11 +9,16 @@ import (
 	"sync"
 
 	"github.com/paulourio/bqlang/catalog"
+
+	"github.com/paulourio/bqui/internal/search"
 )
 
 type tableText struct {
 	hit    catalog.SearchHit
 	fields string
+	// folded holds search.Fold(fields) when fields contains non-ASCII bytes;
+	// empty when fields is pure ASCII so pure-ASCII tables pay zero extra RAM.
+	folded string
 }
 
 const metadataBudget = 32 << 20
@@ -108,7 +113,15 @@ func projectTable(m *catalog.TableMeta, remaining int) (tableText, bool) {
 	if !writeFields(m.Schema, "", 0, text.field) {
 		return tableText{}, false
 	}
-	return tableText{obj, text.body.String()}, true
+	fields := text.body.String()
+	var folded string
+	if search.IndexNonASCII(fields) >= 0 {
+		folded = search.Fold(fields)
+		if len(folded) > text.remaining {
+			return tableText{}, false
+		}
+	}
+	return tableText{hit: obj, fields: fields, folded: folded}, true
 }
 
 func writeFields(fields []catalog.ColumnMeta, parent string, depth int, write func(string, ...string) bool) bool {
@@ -235,7 +248,7 @@ func (f *fieldIndexer) visit(meta *catalog.TableMeta) bool {
 		f.skipped = true
 		return f.left > 0
 	}
-	f.left -= len(t.fields) + overhead
+	f.left -= len(t.fields) + len(t.folded) + overhead
 	f.batch = append(f.batch, t)
 	if f.first || len(f.batch) == 32 {
 		f.cache.publish(f.batch, false, false, nil)
@@ -271,7 +284,7 @@ func (f *fieldIndexer) visitShard(meta *catalog.TableMeta, prefix string, overhe
 		}
 		return f.left > 0
 	}
-	cost := len(t.fields) + overhead
+	cost := len(t.fields) + len(t.folded) + overhead
 	f.left = avail - cost
 	if !exists {
 		f.shards[sk] = &shardGroup{key: sk, prefix: prefix, newest: meta.Ref.Table, count: 1, text: t, cost: cost}
@@ -335,7 +348,19 @@ func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) e
 				return e
 			}
 			t := &tables[i]
-			if span, ok := m.locateLines(ctx, t.fields); ok {
+			var (
+				span lineSpan
+				ok   bool
+			)
+			switch {
+			case m.pattern != nil:
+				span, ok = m.locateLines(ctx, t.fields)
+			case t.folded == "":
+				span, ok = m.locateLinesPureASCII(ctx, t.fields)
+			default:
+				span, ok = m.locateLinesFolded(ctx, t.folded, t.fields)
+			}
+			if ok {
 				h := catalogHit(t.hit)
 				h.Field = MetadataField
 				out.add(fillMatchedLine(t.fields, h, span))

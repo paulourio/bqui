@@ -10,9 +10,10 @@
 //	ds:sales tb:daily    several qualifiers must all match
 //	job:bhv -error       a qualified term can be negated too
 //
-// Matching ignores case. A qualifier the surface does not declare is bare
-// text, so "a:b" still finds "a:b". A qualifier with no value ("tb:") adds
-// no term, so a list keeps every row while the query is being typed.
+// Matching ignores case and Unicode accents (diacritics). A qualifier the
+// surface does not declare is bare text, so "a:b" still finds "a:b". A
+// qualifier with no value ("tb:") adds no term, so a list keeps every row
+// while the query is being typed.
 package search
 
 import (
@@ -40,6 +41,8 @@ type Row interface {
 type Query struct {
 	defaults []string
 	terms    []Term
+	folded   []string // Fold(t.Text) parallel to terms; "" when t.Text is diacritic-only
+	ascii    []bool   // IndexNonASCII(t.Text) < 0 parallel to terms
 }
 
 // Term is one parsed clause of a Query.
@@ -67,6 +70,8 @@ func Parse(input string, s Schema) Query {
 		t, rest = readTerm(rest, s.Fields)
 		if t.Text != "" {
 			q.terms = append(q.terms, t)
+			q.folded = append(q.folded, Fold(t.Text))
+			q.ascii = append(q.ascii, IndexNonASCII(t.Text) < 0)
 		}
 	}
 }
@@ -76,29 +81,39 @@ func (q Query) Empty() bool { return len(q.terms) == 0 }
 
 // Match reports whether row satisfies every term of q.
 func (q Query) Match(row Row) bool {
-	for _, t := range q.terms {
-		if t.hit(row, q.defaults) == t.Negated {
+	for i, t := range q.terms {
+		if q.termHit(row, i, t) == t.Negated {
 			return false
 		}
 	}
 	return true
 }
 
-func (t Term) hit(row Row, defaults []string) bool {
+func (q Query) termHit(row Row, i int, t Term) bool {
+	folded, isASCII := q.folded[i], q.ascii[i]
 	if t.Field != "" {
-		return contains(row, t.Field, t.Text)
+		return containsTerm(row, t.Field, t.Text, folded, isASCII)
 	}
-	for _, f := range defaults {
-		if contains(row, f, t.Text) {
+	for _, f := range q.defaults {
+		if containsTerm(row, f, t.Text, folded, isASCII) {
 			return true
 		}
 	}
 	return false
 }
 
-func contains(row Row, field, needle string) bool {
+func containsTerm(row Row, field, raw, folded string, rawASCII bool) bool {
 	text, ok := row.Field(field)
-	return ok && strings.Contains(strings.ToLower(text), needle)
+	if !ok || text == "" {
+		return false
+	}
+	if rawASCII && IndexNonASCII(text) < 0 {
+		return containsFoldASCII(text, raw)
+	}
+	if folded == "" {
+		return containsFoldRaw(text, raw)
+	}
+	return strings.Contains(Fold(text), folded)
 }
 
 // readTerm reads one term from the start of s, which has no leading space,

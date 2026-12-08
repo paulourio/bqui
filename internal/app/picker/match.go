@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"math/bits"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/search"
 )
 
 // Mode selects the fields and matching rule.
@@ -92,16 +92,18 @@ func (k Key) Job() bq.JobRef {
 
 type matcher struct {
 	Request
-	pattern        *regexp.Regexp
-	needle         []rune
-	literal        []rune
-	failure        []int
-	asciiUpper     string
-	anchorIdx      int
-	anchorLo       byte
-	anchorCaseless bool
-	anchorUnicode  bool
-	hasUnicodeFold bool
+	pattern    *regexp.Regexp
+	needle     []rune
+	literal    []rune
+	failure    []int
+	foldedUTF8 string
+	asciiUpper string
+	stripMarks bool
+	lo0        byte
+	caseless0  bool
+	lo1        byte
+	caseless1  bool
+	hasNewline bool
 }
 
 func compile(r Request) (matcher, error) {
@@ -112,9 +114,15 @@ func compile(r Request) (matcher, error) {
 	if r.Prompt == "" {
 		return m, nil
 	}
-	m.needle = []rune(r.Prompt)
-	for i, c := range m.needle {
-		m.needle[i] = foldLiteral(c)
+	m.hasNewline = strings.ContainsAny(r.Prompt, "\n\r")
+	folded := search.Fold(r.Prompt)
+	if folded != "" {
+		m.stripMarks = true
+		m.foldedUTF8 = folded
+		m.needle = []rune(folded)
+	} else {
+		// Prompt consists solely of combining marks; fall back to raw case-fold.
+		m.needle = search.FoldRunes(r.Prompt)
 	}
 	if r.Mode == Names {
 		return m, nil
@@ -140,57 +148,28 @@ func compile(r Request) (matcher, error) {
 }
 
 func initASCII(m *matcher) {
-	if len(m.literal) == 0 {
+	if len(m.literal) == 0 || !m.stripMarks || m.hasNewline {
 		return
 	}
 	buf := make([]byte, len(m.literal))
-	caseless, pureLetter := -1, -1
 	for i, c := range m.literal {
 		if c < 0 || c >= utf8.RuneSelf || c == '\n' || c == '\r' {
 			return
 		}
-		b := byte(c & 0x7f)
-		buf[i] = b
-		if b < 'A' || b > 'Z' {
-			if caseless < 0 {
-				caseless = i
-			}
-			continue
-		}
-		if b == 'K' || b == 'S' {
-			m.hasUnicodeFold = true
-		} else if pureLetter < 0 {
-			pureLetter = i
-		}
+		buf[i] = byte(c & 0x7f)
 	}
 	m.asciiUpper = string(buf)
-	switch {
-	case caseless >= 0:
-		m.anchorIdx, m.anchorLo, m.anchorCaseless = caseless, buf[caseless], true
-	case pureLetter >= 0:
-		m.anchorIdx, m.anchorLo = pureLetter, buf[pureLetter]|0x20
-	default:
-		m.anchorIdx, m.anchorLo, m.anchorUnicode = 0, buf[0]|0x20, true
+	m.lo0, m.caseless0 = anchorByte(buf[0])
+	if len(buf) >= 2 {
+		m.lo1, m.caseless1 = anchorByte(buf[len(buf)-1])
 	}
 }
 
-// Use the same simple case-fold equivalence classes as Go's regexp engine.
-func foldLiteral(r rune) rune {
-	if r < utf8.RuneSelf {
-		if 'a' <= r && r <= 'z' {
-			return r - ('a' - 'A')
-		}
-		return r
+func anchorByte(upper byte) (lo byte, caseless bool) {
+	if upper >= 'A' && upper <= 'Z' {
+		return upper | 0x20, false
 	}
-	return foldLiteralUnicode(r)
-}
-
-func foldLiteralUnicode(r rune) rune {
-	smallest := r
-	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-		smallest = min(smallest, next)
-	}
-	return smallest
+	return upper, true
 }
 
 const matchChunk = 64 << 10
@@ -214,8 +193,16 @@ func (m *matcher) literalMatch(ctx context.Context, line string) (int, int) {
 	return m.literalMatchRunes(ctx, line)
 }
 
+func (m *matcher) findAnchor(s string, stopNonASCII bool) int {
+	if len(m.asciiUpper) >= 2 {
+		return search.IndexAnchorPair(s, m.lo0, m.caseless0, m.lo1, m.caseless1, len(m.asciiUpper)-1, stopNonASCII)
+	}
+	return search.IndexAnchor(s, m.lo0, m.caseless0, stopNonASCII)
+}
+
 func (m *matcher) asciiLineMatch(ctx context.Context, line string) (int, int) {
 	n := len(m.asciiUpper)
+	gap := n - 1
 	nextCheck := matchChunk
 	for searchFrom := 0; searchFrom < len(line); {
 		if searchFrom >= nextCheck {
@@ -225,57 +212,26 @@ func (m *matcher) asciiLineMatch(ctx context.Context, line string) (int, int) {
 			nextCheck = searchFrom + matchChunk
 		}
 		winEnd := min(len(line), nextCheck)
-		rel := nextAnchor(line[searchFrom:winEnd], m.anchorLo, m.anchorCaseless, m.anchorUnicode)
+		scanEnd := min(len(line), winEnd+gap)
+		rel := m.findAnchor(line[searchFrom:scanEnd], true)
 		if rel < 0 {
 			searchFrom = winEnd
 			continue
 		}
 		pos := searchFrom + rel
-		if m.hasUnicodeFold && hasHighByteNear(line, pos, n) {
+		if line[pos] >= utf8.RuneSelf {
 			return m.literalMatchRunes(ctx, line)
 		}
-		cand := pos - m.anchorIdx
-		if cand >= 0 && cand+n <= len(line) && asciiEqualUpper(line[cand:cand+n], m.asciiUpper) {
-			return cand, cand + n
+		if pos+n <= len(line) && asciiEqualUpper(line[pos:pos+n], m.asciiUpper) {
+			end := pos + n
+			if end < len(line) && line[end] >= utf8.RuneSelf {
+				end = extendCombiningMarks(line, end)
+			}
+			return pos, end
 		}
 		searchFrom = pos + 1
 	}
 	return -1, -1
-}
-
-func nextAnchor(s string, anchorLo byte, caseless, unicodeFold bool) int {
-	if caseless {
-		return strings.IndexByte(s, anchorLo)
-	}
-	const (
-		loOnes = 0x0101010101010101
-		hiBits = 0x8080808080808080
-		case32 = 0x2020202020202020
-	)
-	mask := uint64(anchorLo) * loOnes
-	offset := 0
-	rem := s
-	for len(rem) >= 8 {
-		w := uint64(rem[0]) | uint64(rem[1])<<8 | uint64(rem[2])<<16 | uint64(rem[3])<<24 |
-			uint64(rem[4])<<32 | uint64(rem[5])<<40 | uint64(rem[6])<<48 | uint64(rem[7])<<56
-		diff := (w | case32) ^ mask
-		hits := ((diff - loOnes) &^ diff) & hiBits
-		if unicodeFold {
-			hits |= w & hiBits
-		}
-		if hits != 0 {
-			return offset + (bits.TrailingZeros64(hits) >> 3)
-		}
-		offset += 8
-		rem = rem[8:]
-	}
-	for i := range len(rem) {
-		b := rem[i]
-		if (b|0x20) == anchorLo || (unicodeFold && b >= utf8.RuneSelf) {
-			return offset + i
-		}
-	}
-	return -1
 }
 
 func asciiEqualUpper(sub, upper string) bool {
@@ -297,60 +253,76 @@ func asciiEqualUpper(sub, upper string) bool {
 	return true
 }
 
-func hasHighByteNear(s string, pos, n int) bool {
-	lo := max(0, pos-3*n)
-	hi := min(len(s), pos+3*n+3)
-	sub := s[lo:hi]
-	for i := range len(sub) {
-		if sub[i] >= utf8.RuneSelf {
-			return true
+func extendCombiningMarks(s string, end int) int {
+	for end < len(s) && s[end] >= utf8.RuneSelf {
+		r, w := utf8.DecodeRuneInString(s[end:])
+		if !unicode.Is(unicode.Mn, r) {
+			break
 		}
+		end += w
 	}
-	return false
+	return end
+}
+
+func (m *matcher) foldRuneInto(dst []rune, r rune) []rune {
+	if m.stripMarks {
+		return search.AppendFoldRune(dst, r)
+	}
+	return append(dst, search.FoldRune(r))
+}
+
+func (m *matcher) kmpStep(j int, rf rune) int {
+	for j > 0 && m.literal[j] != rf {
+		j = m.failure[j-1]
+	}
+	if m.literal[j] == rf {
+		j++
+	}
+	return j
 }
 
 func (m *matcher) literalMatchRunes(ctx context.Context, line string) (int, int) {
-	lit := m.literal
-	fail := m.failure
-	n := len(lit)
-	if n == 0 || len(fail) < n {
+	n := len(m.literal)
+	if n == 0 || len(m.failure) < n {
 		return -1, -1
 	}
-	fail = fail[:n]
-	j, nextCheck := 0, matchChunk
-	for pos, r := range line {
+	var originStack [64]int
+	var origin []int
+	if n <= len(originStack) {
+		origin = originStack[:n]
+	} else {
+		origin = make([]int, n)
+	}
+	var fbuf [8]rune
+	j, emitted, nextCheck := 0, 0, matchChunk
+	for pos := 0; pos < len(line); {
 		if pos >= nextCheck {
 			if ctx.Err() != nil {
 				return -1, -1
 			}
 			nextCheck = pos + matchChunk
 		}
-		rFold := foldLiteral(r)
-		for j > 0 && j < n && lit[j] != rFold {
-			j = fail[j-1]
+		r, w := utf8.DecodeRuneInString(line[pos:])
+		for _, rf := range m.foldRuneInto(fbuf[:0], r) {
+			origin[emitted%n] = pos
+			j = m.kmpStep(j, rf)
+			if j == n {
+				start := origin[(emitted-n+1)%n]
+				end := m.finishMatchEnd(line, pos+w)
+				return start, end
+			}
+			emitted++
 		}
-		if j < n && lit[j] != rFold {
-			continue
-		}
-		j++
-		if j == n {
-			return literalSpanEnd(line, pos, n)
-		}
+		pos += w
 	}
 	return -1, -1
 }
 
-func literalSpanEnd(line string, pos, count int) (int, int) {
-	if uint(pos) >= uint(len(line)) {
-		return -1, -1
+func (m *matcher) finishMatchEnd(line string, end int) int {
+	if m.stripMarks && end < len(line) && line[end] >= utf8.RuneSelf {
+		return extendCombiningMarks(line, end)
 	}
-	_, width := utf8.DecodeRuneInString(line[pos:])
-	start, end := pos, pos+width
-	for left := count - 1; left > 0 && start > 0; left-- {
-		_, width = utf8.DecodeLastRuneInString(line[:start])
-		start -= width
-	}
-	return start, end
+	return end
 }
 
 func isWordBoundary(prev, cur rune, sep bool) bool {
@@ -367,42 +339,130 @@ func isCamelBoundary(prev, cur rune) bool {
 	return unicode.IsLower(prev) && unicode.IsUpper(cur)
 }
 
+func isNameSep(c rune) bool {
+	return c == '_' || c == '.' || c == '/' || c == '-' || c == ' '
+}
+
 // nameScore prefers exact, prefix, adjacent, then separated letters. A miss
 // on an identifier stays a miss when more letters are appended to the prompt.
 func (m *matcher) nameScore(name string) int {
 	if len(m.needle) == 0 {
 		return 1
 	}
-	if strings.EqualFold(name, m.Prompt) {
+	if m.asciiUpper != "" && search.IndexNonASCII(name) < 0 {
+		return m.nameScoreASCII(name)
+	}
+	return m.nameScoreUnicode(name)
+}
+
+func asciiUpperByte(b byte) byte {
+	if 'a' <= b && b <= 'z' {
+		return b - ('a' - 'A')
+	}
+	return b
+}
+
+func isASCIIBoundary(prev, b byte, sep bool) bool {
+	return sep || (prev >= 'a' && prev <= 'z' && b >= 'A' && b <= 'Z')
+}
+
+func (m *matcher) nameScoreASCII(name string) int {
+	needle := m.asciiUpper
+	if len(name) == len(needle) && asciiEqualUpper(name, needle) {
 		return 10000
 	}
 	i, score, previous := 0, 0, -2
 	prefix, boundary := true, true
-	var prevRune rune
-	for pos, c := range name {
-		if foldLiteral(c) != m.needle[i] {
+	var prev byte
+	for pos := range len(name) {
+		b := name[pos]
+		if asciiUpperByte(b) != needle[i] {
 			prefix = false
-			boundary = c == '_' || c == '.' || c == '/' || c == '-' || c == ' '
-			prevRune = c
+			boundary = isNameSep(rune(b))
+			prev = b
 			continue
 		}
 		score += 3
-		if isWordBoundary(prevRune, c, boundary) {
+		if isASCIIBoundary(prev, b, boundary) {
 			score += 15
 		}
 		if previous == pos {
 			score += 8
 		}
-		previous = pos + utf8.RuneLen(c)
+		previous = pos + 1
 		i++
-		if i == len(m.needle) {
+		if i == len(needle) {
 			if prefix {
 				return 8000
 			}
 			return 3000 + min(score, 2000)
 		}
-		boundary = c == '_' || c == '.' || c == '/' || c == '-' || c == ' '
-		prevRune = c
+		boundary = isNameSep(rune(b))
+		prev = b
+	}
+	return 0
+}
+
+type unicodeNameScorer struct {
+	needle   []rune
+	i, score int
+	previous int
+	prefix   bool
+	boundary bool
+	matched  bool
+	prevRune rune
+}
+
+func (u *unicodeNameScorer) step(pos, w int, c, fc rune) (int, bool) {
+	if u.matched {
+		// Trailing base runes remain after a prefix match, so it is not exact.
+		return 8000, true
+	}
+	if fc != u.needle[u.i] {
+		u.prefix = false
+		u.boundary = isNameSep(c)
+		u.prevRune = c
+		return 0, false
+	}
+	u.score += 3
+	if isWordBoundary(u.prevRune, c, u.boundary) {
+		u.score += 15
+	}
+	if u.previous == pos {
+		u.score += 8
+	}
+	u.previous = pos + w
+	u.i++
+	if u.i == len(u.needle) {
+		if !u.prefix {
+			return 3000 + min(u.score, 2000), true
+		}
+		u.matched = true
+	}
+	u.boundary = isNameSep(c)
+	u.prevRune = c
+	return 0, false
+}
+
+func (m *matcher) nameScoreUnicode(name string) int {
+	st := unicodeNameScorer{
+		needle:   m.needle,
+		previous: -2,
+		prefix:   true,
+		boundary: true,
+	}
+	var fbuf [8]rune
+	for pos := 0; pos < len(name); {
+		c, w := utf8.DecodeRuneInString(name[pos:])
+		for _, fc := range m.foldRuneInto(fbuf[:0], c) {
+			if score, done := st.step(pos, w, c, fc); done {
+				return score
+			}
+		}
+		pos += w
+	}
+	if st.matched {
+		return 10000
 	}
 	return 0
 }
@@ -429,9 +489,99 @@ func (m *matcher) locateLines(ctx context.Context, body string) (lineSpan, bool)
 		return lineSpan{}, false
 	}
 	if m.asciiUpper != "" {
-		return m.locateLinesASCII(ctx, body)
+		return m.locateLinesASCII(ctx, body, true)
 	}
 	return m.locateLinesSlow(ctx, body)
+}
+
+// locateLinesPureASCII scans a body already known to contain only ASCII bytes.
+func (m *matcher) locateLinesPureASCII(ctx context.Context, body string) (lineSpan, bool) {
+	if m.pattern != nil || m.hasNewline || !m.stripMarks {
+		return m.locateLines(ctx, body)
+	}
+	if len(m.literal) == 0 || m.asciiUpper == "" {
+		// Pure-ASCII text cannot contain a non-ASCII literal.
+		return lineSpan{}, false
+	}
+	return m.locateLinesASCII(ctx, body, false)
+}
+
+// locateLinesFolded searches a pre-folded copy (same line breaks as raw) and
+// resolves exact byte offsets on the single matching line of raw.
+func (m *matcher) locateLinesFolded(ctx context.Context, folded, raw string) (lineSpan, bool) {
+	if m.pattern != nil || !m.stripMarks || m.hasNewline {
+		return m.locateLinesSlow(ctx, raw)
+	}
+	needle := m.foldedUTF8
+	if needle == "" {
+		return lineSpan{}, false
+	}
+	gap := len(needle) - 1
+	nextCheck := 0
+	for searchFrom := 0; searchFrom < len(folded); {
+		if searchFrom >= nextCheck {
+			if ctx.Err() != nil {
+				return lineSpan{}, false
+			}
+			nextCheck = searchFrom + matchChunk
+		}
+		winEnd := min(len(folded), nextCheck)
+		scanEnd := min(len(folded), winEnd+gap)
+		rel := indexExactSIMD(folded[searchFrom:scanEnd], needle)
+		if rel < 0 {
+			searchFrom = winEnd
+			continue
+		}
+		pos := searchFrom + rel
+		lineNum := 1 + strings.Count(folded[:pos], "\n")
+		rawLine, lineStart := sliceLineByNumber(raw, lineNum)
+		if start, end := m.literalMatchRunes(ctx, rawLine); start >= 0 {
+			return lineSpan{line: rawLine, lineNum: lineNum, offset: lineStart, start: start, end: end}, true
+		}
+		searchFrom = pos + 1
+	}
+	return lineSpan{}, false
+}
+
+func indexExactSIMD(s, needle string) int {
+	n := len(needle)
+	if n == 0 {
+		return 0
+	}
+	if n == 1 {
+		return strings.IndexByte(s, needle[0])
+	}
+	b0, b1 := needle[0], needle[n-1]
+	gap := n - 1
+	for off := 0; off+n <= len(s); {
+		rel := search.IndexAnchorPair(s[off:], b0, true, b1, true, gap, false)
+		if rel < 0 {
+			return -1
+		}
+		pos := off + rel
+		if s[pos:pos+n] == needle {
+			return pos
+		}
+		off = pos + 1
+	}
+	return -1
+}
+
+func sliceLineByNumber(body string, targetLine int) (line string, lineStart int) {
+	for cur := 1; cur < targetLine && lineStart < len(body); cur++ {
+		nl := strings.IndexByte(body[lineStart:], '\n')
+		if nl < 0 {
+			lineStart = len(body)
+			break
+		}
+		lineStart += nl + 1
+	}
+	raw, _, hasNL := strings.Cut(body[lineStart:], "\n")
+	line = raw
+	if hasNL {
+		line = strings.TrimSuffix(line, "\r")
+	}
+	return line, lineStart
 }
 
 func (m *matcher) locateLinesSlow(ctx context.Context, body string) (lineSpan, bool) {
@@ -462,8 +612,8 @@ func (m *matcher) locateLinesSlow(ctx context.Context, body string) (lineSpan, b
 	}
 }
 
-func (m *matcher) locateLinesASCII(ctx context.Context, body string) (lineSpan, bool) {
-	n := len(m.asciiUpper)
+func (m *matcher) locateLinesASCII(ctx context.Context, body string, stopNonASCII bool) (lineSpan, bool) {
+	gap := len(m.asciiUpper) - 1
 	nextCheck := 0
 	for searchFrom := 0; searchFrom < len(body); {
 		if searchFrom >= nextCheck {
@@ -473,26 +623,41 @@ func (m *matcher) locateLinesASCII(ctx context.Context, body string) (lineSpan, 
 			nextCheck = searchFrom + matchChunk
 		}
 		winEnd := min(len(body), nextCheck)
-		rel := nextAnchor(body[searchFrom:winEnd], m.anchorLo, m.anchorCaseless, m.anchorUnicode)
+		rel := m.findAnchor(body[searchFrom:min(len(body), winEnd+gap)], stopNonASCII)
 		if rel < 0 {
 			searchFrom = winEnd
 			continue
 		}
-		pos := searchFrom + rel
-		needLine := m.hasUnicodeFold && hasHighByteNear(body, pos, n)
-		cand := pos - m.anchorIdx
-		if !needLine && (cand < 0 || cand+n > len(body) || !asciiEqualUpper(body[cand:cand+n], m.asciiUpper)) {
-			searchFrom = pos + 1
-			continue
+		span, nextFrom, matched := m.verifyAnchorHit(ctx, body, searchFrom+rel, stopNonASCII)
+		if matched {
+			return span, true
 		}
-		line, lineStart, rawEnd := sliceEnclosingLine(body, pos)
-		if start, end := m.lineMatch(ctx, line); start >= 0 {
-			lineNum := 1 + strings.Count(body[:lineStart], "\n")
-			return lineSpan{line: line, lineNum: lineNum, offset: lineStart, start: start, end: end}, true
-		}
-		searchFrom = rawEnd + 1
+		searchFrom = nextFrom
 	}
 	return lineSpan{}, false
+}
+
+func (m *matcher) verifyAnchorHit(ctx context.Context, body string, pos int, stopNonASCII bool) (lineSpan, int, bool) {
+	if stopNonASCII && body[pos] >= utf8.RuneSelf {
+		line, lineStart, rawEnd := sliceEnclosingLine(body, pos)
+		if start, end := m.literalMatchRunes(ctx, line); start >= 0 {
+			lineNum := 1 + strings.Count(body[:lineStart], "\n")
+			return lineSpan{line: line, lineNum: lineNum, offset: lineStart, start: start, end: end}, 0, true
+		}
+		return lineSpan{}, rawEnd + 1, false
+	}
+	n := len(m.asciiUpper)
+	if pos+n <= len(body) && asciiEqualUpper(body[pos:pos+n], m.asciiUpper) {
+		line, lineStart, _ := sliceEnclosingLine(body, pos)
+		start := pos - lineStart
+		end := start + n
+		if stopNonASCII && end < len(line) && line[end] >= utf8.RuneSelf {
+			end = extendCombiningMarks(line, end)
+		}
+		lineNum := 1 + strings.Count(body[:lineStart], "\n")
+		return lineSpan{line: line, lineNum: lineNum, offset: lineStart, start: start, end: end}, 0, true
+	}
+	return lineSpan{}, pos + 1, false
 }
 
 func sliceEnclosingLine(body string, pos int) (line string, lineStart, rawEnd int) {

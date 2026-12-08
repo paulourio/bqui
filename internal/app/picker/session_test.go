@@ -311,7 +311,7 @@ func TestPreviewUTF8Cut(t *testing.T) {
 }
 
 func TestLiteralRangesAgreeWithRegex(t *testing.T) {
-	for _, text := range []string{"Kelvin vs kelvin", "ſame SAMe", "Σ σ ς", "İ I ı i", "ababaababac", "é😀é", string([]byte{255, 255, 'x'}), "aaaaaaaax"} {
+	for _, text := range []string{"Kelvin vs kelvin", "ſame SAMe", "Σ σ ς", "ababaababac", "é😀é", string([]byte{255, 255, 'x'}), "aaaaaaaax"} {
 		for _, query := range []string{"k", "sam", "Σ", "σ", "s", "i", "ababa", "ababac", "é😀", "\ufffd", "aaaax", "missing"} {
 			m, err := compile(Request{Prompt: query, Mode: SQL})
 			if err != nil {
@@ -329,6 +329,163 @@ func TestLiteralRangesAgreeWithRegex(t *testing.T) {
 				t.Fatalf("%q in %q: %d..%d, want %v", query, text, start, end, want)
 			}
 		}
+	}
+	// İ (U+0130, NFD 'I' + U+0307) folds to 'I', matching "i" at bytes 0..2.
+	m, err := compile(Request{Prompt: "i", Mode: SQL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start, end := m.lineMatch(t.Context(), "İ I ı i"); start != 0 || end != 2 {
+		t.Fatalf(`"i" in "İ I ı i": got %d..%d, want 0..2`, start, end)
+	}
+}
+
+func TestLiteralAccentFoldingAndByteSpans(t *testing.T) {
+	cases := []struct {
+		name      string
+		text      string
+		prompt    string
+		wantMatch string
+		wantLine  int
+		wantCol   int
+	}{
+		{"nfc_nao_by_ascii", "SELECT 'não' AS flag", "nao", "não", 1, 9},
+		{"nfd_nao_by_ascii", "SELECT 'na\u0303o' AS flag", "nao", "na\u0303o", 1, 9},
+		{"ascii_by_accented", "SELECT 'nao' AS flag", "não", "nao", 1, 9},
+		{"nfd_trailing_mark_kept", "na\u0303o", "na", "na\u0303", 1, 1},
+		{"desc_cao_second_line", "line 1\ndescrição do cartão", "cao", "ção", 2, 7},
+		{"desc_cartao_ascii", "line 1\ndescrição do cartão", "cartao", "cartão", 2, 14},
+		{"emoji_before_accent", "🦉 café", "cafe", "café", 1, 4},
+		{"sao_paulo_mixed_case", "Cidade: São Paulo", "SAO PAULO", "São Paulo", 1, 9},
+		{"bare_combining_mark", "a\u0301bc", "\u0301", "\u0301", 1, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := compile(Request{Prompt: tc.prompt, Mode: SQL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, ok := m.contentMatch(t.Context(), tc.text, Hit{Field: SQLField})
+			if !ok {
+				t.Fatalf("prompt %q did not match %q", tc.prompt, tc.text)
+			}
+			lines := strings.Split(tc.text, "\n")
+			gotSub := lines[h.Line-1][h.Start:h.End]
+			if gotSub != tc.wantMatch || h.Line != tc.wantLine || h.Column != tc.wantCol {
+				t.Fatalf("got sub=%q line=%d col=%d (start=%d end=%d), want sub=%q line=%d col=%d",
+					gotSub, h.Line, h.Column, h.Start, h.End, tc.wantMatch, tc.wantLine, tc.wantCol)
+			}
+		})
+	}
+
+	// Bare combining mark must not match plain ASCII text.
+	markMatcher, err := compile(Request{Prompt: "\u0301", Mode: SQL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := markMatcher.contentMatch(t.Context(), "plain ascii", Hit{}); ok {
+		t.Fatal("bare combining mark matched plain ASCII")
+	}
+
+	// nameScore accent-insensitivity (exact, prefix, subsequence).
+	nm, err := compile(Request{Prompt: "avaliacao", Mode: Names})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if score := nm.nameScore("Avaliação"); score != 10000 {
+		t.Fatalf("exact accent nameScore = %d, want 10000", score)
+	}
+	if score := nm.nameScore("Avaliação_mensal"); score != 8000 {
+		t.Fatalf("prefix accent nameScore = %d, want 8000", score)
+	}
+	if score := nm.nameScore("relatorio_avaliação"); score < 3000 {
+		t.Fatalf("subsequence accent nameScore = %d, want >= 3000", score)
+	}
+	nmAcc, err := compile(Request{Prompt: "avaliação", Mode: Names})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if score := nmAcc.nameScore("avaliacao"); score != 10000 {
+		t.Fatalf("accented prompt on ASCII nameScore = %d, want 10000", score)
+	}
+}
+
+func TestCatalogMetadataAccentFoldingAndBudget(t *testing.T) {
+	tables := []*catalog.TableMeta{
+		{
+			Ref:          catalog.TableRef{Project: "proj", Dataset: "fin", Table: "transacoes_cartao"},
+			Type:         catalog.TableTypeTable,
+			FriendlyName: "Transações de Cartão",
+			Description:  "Registros que não foram cancelados em São Paulo",
+			Labels:       map[string]string{"regiao": "são_paulo"},
+			Schema: []catalog.ColumnMeta{
+				{Name: "valor_liquido", Type: "NUMERIC", Description: "Valor líquido após dedução"},
+				{
+					Name: "cliente",
+					Type: "RECORD",
+					Fields: []catalog.ColumnMeta{
+						{Name: "situacao", Type: "STRING", Description: "Situação cadastral: não confirmado"},
+					},
+				},
+			},
+		},
+		{
+			Ref:         catalog.TableRef{Project: "proj", Dataset: "fin", Table: "pure_ascii"},
+			Type:        catalog.TableTypeTable,
+			Description: "Plain English table",
+			Schema:      []catalog.ColumnMeta{{Name: "amount", Type: "INT64", Description: "Net amount"}},
+		},
+	}
+
+	s, searchFn := newCatalogSession(t, tables)
+
+	// Pure-ASCII table must not allocate a folded copy; non-ASCII table must.
+	asciiProj, ok := projectTable(tables[1], 4096)
+	if !ok || asciiProj.folded != "" {
+		t.Fatalf("pure-ASCII table allocated folded copy: ok=%v folded=%q", ok, asciiProj.folded)
+	}
+	ptProj, ok := projectTable(tables[0], 4096)
+	if !ok || ptProj.folded == "" {
+		t.Fatalf("accented table missing folded copy: ok=%v", ok)
+	}
+	// Budget cap must account for both fields and folded.
+	if _, ok := projectTable(tables[0], len(ptProj.fields)+len(ptProj.folded)); !ok {
+		t.Fatal("rejected exact combined fields+folded budget")
+	}
+	if _, ok := projectTable(tables[0], len(ptProj.fields)+len(ptProj.folded)-1); ok {
+		t.Fatal("accepted oversized combined fields+folded budget")
+	}
+
+	// Search accented descriptions, nested column descriptions, and labels with ASCII queries.
+	for _, tc := range []struct {
+		prompt   string
+		wantPath string
+		wantWord string
+	}{
+		{"nao foram", "description", "não foram"},
+		{"deducao", "valor_liquido", "dedução"},
+		{"nao confirmado", "cliente.situacao", "não confirmado"},
+		{"sao_paulo", "labels.regiao", "são_paulo"},
+		{"dedução", "valor_liquido", "dedução"},
+		{"SAO PAULO", "description", "São Paulo"},
+	} {
+		u := searchFn(Request{Mode: Metadata, Sources: Catalog, Prompt: tc.prompt})
+		if len(u.Hits) != 1 || u.Hits[0].MetadataPath != tc.wantPath {
+			t.Fatalf("prompt %q: hits=%+v, want path %q", tc.prompt, u.Hits, tc.wantPath)
+		}
+		if !strings.Contains(u.Hits[0].Excerpt, tc.wantWord) {
+			t.Fatalf("prompt %q: excerpt %q missing %q", tc.prompt, u.Hits[0].Excerpt, tc.wantWord)
+		}
+		prev, err := s.Preview(t.Context(), u.Hits[0])
+		if err != nil || !strings.Contains(prev, tc.wantWord) {
+			t.Fatalf("prompt %q: preview %q (%v) missing %q", tc.prompt, prev, err, tc.wantWord)
+		}
+	}
+
+	// Typing an accented query in Names mode also finds ASCII catalog table names.
+	nameRes := searchFn(Request{Mode: Names, Sources: Catalog, Prompt: "cartão"})
+	if len(nameRes.Hits) != 1 || nameRes.Hits[0].Object.Name != "transacoes_cartao" {
+		t.Fatalf("accented Names search for ASCII table: %+v", nameRes.Hits)
 	}
 }
 

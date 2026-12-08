@@ -77,17 +77,47 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 		if m.TableObjectsOnly {
 			req.Kinds = tableObjectKinds
 		}
-		plan.reqs = []catalog.SearchRequest{req}
+		plan.reqs = appendFoldedCatalogReqs([]catalog.SearchRequest{req})
 		return plan
 	}
 	plan.scoreMatcher = compileNameMatcher(bestScoringTerm(terms))
-	plan.reqs = catalogGrammarRequests(
+	plan.reqs = appendFoldedCatalogReqs(catalogGrammarRequests(
 		terms,
 		m.TableObjectsOnly,
 		s.opts.Explorer.PriorityProjects,
 		s.opts.Explorer.PriorityDatasets,
-	)
+	))
 	return plan
+}
+
+// appendFoldedCatalogReqs adds an accent-folded lowercase catalog request for
+// any non-ASCII query so typing "cartão" also finds ASCII catalog names like
+// "cartao" in bqlang/catalog.
+func appendFoldedCatalogReqs(reqs []catalog.SearchRequest) []catalog.SearchRequest {
+	base := len(reqs)
+	for i := range base {
+		q := reqs[i].Query
+		if search.IndexNonASCII(q) < 0 {
+			continue
+		}
+		folded := strings.ToLower(search.Fold(q))
+		if folded == "" || strings.EqualFold(folded, q) {
+			continue
+		}
+		dup := false
+		for j := range reqs {
+			if strings.EqualFold(reqs[j].Query, folded) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			alt := reqs[i]
+			alt.Query = folded
+			reqs = append(reqs, alt)
+		}
+	}
+	return reqs
 }
 
 func compileNameMatcher(raw string) *matcher {
@@ -529,7 +559,7 @@ func violatesNegatedTerms(terms []search.Term, row *catalogSearchRow) bool {
 
 func rowFieldContains(row *catalogSearchRow, field, needle string) bool {
 	text, ok := row.Field(field)
-	return ok && strings.Contains(strings.ToLower(text), needle)
+	return ok && search.ContainsFold(text, needle)
 }
 
 func (s *Session) searchExplorerObjects(ctx context.Context, m *matcher, plan *catalogSearchPlan, out *sendHits) {
