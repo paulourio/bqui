@@ -51,8 +51,11 @@ type pickHost interface {
 	// where the statement is in the open query (nil: none).
 	focusLineage(st *app.Statement, sql string, run int)
 	// goToStatement moves the editor to a statement of the run whose SQL
-	// is sql (run is its run ID).
+	// is sql (run is its run ID) and focuses the editor.
 	goToStatement(st app.Statement, sql string, run int)
+	// revealStatement scrolls the editor to the beginning of statement st
+	// without taking keyboard focus (nil: cancels a pending reveal).
+	revealStatement(st *app.Statement, sql string, run int)
 	// tintStatement tints a statement's lines in the editor (nil: clears
 	// the tint).
 	tintStatement(st *app.Statement, sql string, run int)
@@ -130,6 +133,10 @@ func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
 	p := &jobPick{host: host, store: store, picked: -1}
 	p.list = newJobList(p.userPick)
 	p.list.onPickGroup = p.userPickGroup
+	p.list.onReclick = p.userReclick
+	p.list.onReclickGroup = p.userReclickGroup
+	p.list.onDoubleClick = p.userDoubleClick
+	p.list.onDoubleClickGroup = p.userDoubleClickGroup
 	p.list.menu = p.menu
 
 	return p
@@ -416,7 +423,54 @@ func (p *jobPick) userPickGroup(g int) {
 	st := p.script.Statements[groups[g].Runs[0]]
 	p.host.focusLineage(&st, p.runSQL(), p.snap.ID)
 	p.host.tintStatement(&st, p.runSQL(), p.snap.ID)
+	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
 	p.show()
+}
+
+// userReclick reveals an already-picked statement's beginning in the editor
+// again without reloading its run.
+func (p *jobPick) userReclick(stmt int) {
+	if p.run == nil || stmt < 0 || stmt >= len(p.script.Statements) {
+		return
+	}
+
+	st := p.script.Statements[stmt]
+	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
+}
+
+// userReclickGroup reveals an already-picked group's statement in the editor.
+func (p *jobPick) userReclickGroup(g int) {
+	groups := app.GroupStatements(p.script)
+	if p.run == nil || g < 0 || g >= len(groups) || len(groups[g].Runs) == 0 {
+		return
+	}
+
+	st := p.script.Statements[groups[g].Runs[0]]
+	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
+}
+
+// userDoubleClick moves the editor cursor and keyboard focus to statement stmt.
+func (p *jobPick) userDoubleClick(stmt int) {
+	if p.run == nil || stmt < 0 || stmt >= len(p.script.Statements) {
+		return
+	}
+
+	if st := p.script.Statements[stmt]; st.Pos.Line > 0 {
+		p.goTo(st)
+	}
+}
+
+// userDoubleClickGroup moves the editor cursor and keyboard focus to group g's
+// statement.
+func (p *jobPick) userDoubleClickGroup(g int) {
+	groups := app.GroupStatements(p.script)
+	if p.run == nil || g < 0 || g >= len(groups) || len(groups[g].Runs) == 0 {
+		return
+	}
+
+	if st := p.script.Statements[groups[g].Runs[0]]; st.Pos.Line > 0 {
+		p.goTo(st)
+	}
 }
 
 // runNodeState is the root's state: the run's outcome once it ended (its
@@ -568,6 +622,11 @@ func (p *jobPick) userPick(stmt int) {
 
 	p.userPicked = true
 	p.pick(stmt)
+
+	if stmt >= 0 && stmt < len(p.script.Statements) && p.picked == stmt {
+		st := p.script.Statements[stmt]
+		p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
+	}
 }
 
 // pick shows node stmt in the panes: the script's run for -1, a run of
@@ -621,6 +680,7 @@ func (p *jobPick) backToScript() {
 
 	p.host.focusLineage(nil, "", 0)
 	p.host.tintStatement(nil, "", 0)
+	p.host.revealStatement(nil, "", 0)
 }
 
 // reopenChild opens the shown statement again once the listing reports
@@ -744,6 +804,7 @@ func (p *jobPick) drop(keep *app.Run) {
 	p.host.hideListing()
 	p.host.focusLineage(nil, "", 0)
 	p.host.tintStatement(nil, "", 0)
+	p.host.revealStatement(nil, "", 0)
 }
 
 // reset forgets the run: its tree, pick and loads.

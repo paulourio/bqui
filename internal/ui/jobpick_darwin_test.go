@@ -3,10 +3,16 @@
 package ui
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // pickTestScript is three CREATE TEMP TABLE statements and a final query
@@ -190,5 +196,312 @@ func TestJobPickParksTheScript(t *testing.T) {
 		if p := s.JobList().Picked(); p != -1 {
 			t.Errorf("picked %d after coming back, want the script", p)
 		}
+	})
+}
+
+// editorViewLine returns the top visible 1-based line from a Monaco view state.
+func editorViewLine(state string) int {
+	var v struct {
+		ViewState struct {
+			FirstPosition struct {
+				LineNumber int `json:"lineNumber"`
+			} `json:"firstPosition"`
+		} `json:"viewState"`
+	}
+
+	_ = json.Unmarshal([]byte(state), &v)
+
+	return v.ViewState.FirstPosition.LineNumber
+}
+
+// flushEditor waits for pending JS view and cursor reports to reach Go.
+func flushEditor(t *testing.T, s *Shell) {
+	t.Helper()
+
+	done := make(chan struct{})
+	onMain(t, func() { s.Editor.Flush(func() { close(done) }) })
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("editor flush timed out")
+	}
+}
+
+// buildTallScript creates a 4-statement script where each statement spans
+// roughly 30 lines so scrolling to statement 2..4 requires real viewport motion.
+func buildTallScript() (sql string, startLines [4]int) {
+	var b strings.Builder
+
+	line := 1
+	for i := range 4 {
+		startLines[i] = line
+
+		if i < 3 {
+			fmt.Fprintf(&b, "CREATE TEMP TABLE tall_%d AS\nSELECT\n", i+1)
+		} else {
+			b.WriteString("SELECT\n  0 AS head,\n")
+		}
+
+		line += 2
+
+		for k := 1; k <= 27; k++ {
+			fmt.Fprintf(&b, "  %d AS c%d,\n", k, k)
+			line++
+		}
+
+		fmt.Fprintf(&b, "  %d AS last_col;\n", i+1)
+		line++
+	}
+
+	return b.String(), startLines
+}
+
+// Clicking a statement in the job tree scrolls the editor near the top of that
+// statement without stealing keyboard focus from the tree; re-clicking scrolls
+// back without reloading the statement's run; double-clicking focuses the
+// editor; programmatic end-pick, detached Results windows, and edited-away
+// queries leave the editor alone.
+func TestJobPickRevealsStatementInEditor(t *testing.T) {
+	scriptSQL, startLines := buildTallScript()
+
+	s, a, _ := newPanesShell(t, &app.FakeBackend{})
+	if err := os.WriteFile(a, []byte(scriptSQL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	openOnMain(t, s, a)
+
+	var script *app.Run
+
+	onMain(t, func() {
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.RunSQL(scriptSQL)
+		script = s.Results.Current()
+	})
+
+	waitMain(t, "the end pick", func() bool { return s.HeldRun() == script && s.JobList().Picked() == 3 })
+	settle(t)
+
+	// Programmatic end-pick must not move the editor.
+	onMain(t, func() {
+		if l, c := s.Editor.LastGoTo(); l != 0 || c != 0 {
+			t.Errorf("auto end-pick moved editor to %d:%d, want untouched", l, c)
+		}
+	})
+
+	// Selecting statement 3 scrolls it near the top while keeping keyboard
+	// focus in the job tree.
+	onMain(t, func() {
+		layoutContent(s)
+		s.JobList().Outline().Focus()
+		s.JobList().Outline().Select(s.JobList().Item(2))
+	})
+
+	waitMain(t, "statement 3 reveal", func() bool {
+		l, c := s.Editor.LastGoTo()
+
+		return l == startLines[2] && c == 1
+	})
+	flushEditor(t, s)
+
+	var stmt3Run *app.Run
+
+	onMain(t, func() {
+		stmt3Run = s.Results.Current()
+
+		if !s.JobList().Outline().Focused() {
+			t.Error("single click on job tree statement stole focus from the job tree")
+		}
+
+		firstLine := editorViewLine(s.Layout().ViewState(s.Workspace.DocKey()))
+		if firstLine < startLines[2]-15 || firstLine > startLines[2] {
+			t.Errorf("viewport first line = %d after clicking statement 3 (starts line %d), want near top", firstLine, startLines[2])
+		}
+
+		// Scroll editor away to line 1, then re-click statement 3.
+		s.Editor.Reveal(1, 1)
+	})
+	flushEditor(t, s)
+
+	var resetFirst int
+
+	onMain(t, func() {
+		resetFirst = editorViewLine(s.Layout().ViewState(s.Workspace.DocKey()))
+		s.JobList().Outline().Focus()
+		appkit.ClickItem(s.JobList().Outline(), s.JobList().Item(2), 1, 0)
+	})
+
+	if resetFirst != 1 {
+		t.Fatalf("reset scroll failed: first line = %d, want 1", resetFirst)
+	}
+
+	waitMain(t, "statement 3 re-click reveal", func() bool {
+		l, c := s.Editor.LastGoTo()
+
+		return l == startLines[2] && c == 1
+	})
+	flushEditor(t, s)
+
+	onMain(t, func() {
+		if s.Results.Current() != stmt3Run {
+			t.Error("re-clicking statement 3 reloaded its run")
+		}
+
+		if !s.JobList().Outline().Focused() {
+			t.Error("re-clicking statement 3 stole focus from the job tree")
+		}
+
+		firstLine := editorViewLine(s.Layout().ViewState(s.Workspace.DocKey()))
+		if firstLine < startLines[2]-15 || firstLine > startLines[2] {
+			t.Errorf("viewport first line = %d after re-clicking statement 3 (starts line %d), want near top", firstLine, startLines[2])
+		}
+
+		// Double-clicking the script root does nothing; double-clicking
+		// statement 2 moves keyboard focus to the editor.
+		ov := s.JobList().Outline().View
+		if objc.Send[objc.SEL](ov, "doubleAction") == 0 || objc.Msg(ov, "target") == objc.Nil {
+			t.Error("job list outline missing doubleAction wiring")
+		}
+
+		s.JobList().doubleClicked(s.JobList().Item(-1))
+		if s.Editor.HasFirstResponder() {
+			t.Error("double-clicking script root focused editor")
+		}
+
+		s.JobList().doubleClicked(s.JobList().Item(1))
+	})
+
+	waitMain(t, "statement 2 double-click goto", func() bool {
+		l, c := s.Editor.LastGoTo()
+
+		return l == startLines[1] && c == 1 && s.Editor.HasFirstResponder()
+	})
+	flushEditor(t, s)
+
+	onMain(t, func() {
+		firstLine := editorViewLine(s.Layout().ViewState(s.Workspace.DocKey()))
+		if firstLine < startLines[1]-15 || firstLine > startLines[1] {
+			t.Errorf("viewport first line = %d after double-clicking statement 2 (starts line %d), want near top", firstLine, startLines[1])
+		}
+	})
+
+	// Detached ResultsWindow picks must not move the opener's editor.
+	var w *ResultsWindow
+
+	onMain(t, func() {
+		w = s.openResultsWindowFor(script, TabResults)
+	})
+
+	if w == nil {
+		t.Fatal("no results window for script")
+	}
+
+	waitMain(t, "results window tree", func() bool { return len(w.JobList().Rows()) == 5 && w.pick.finalLoaded })
+
+	onMain(t, func() { w.JobList().Outline().Select(w.JobList().Item(0)) })
+	waitMain(t, "results window pick", func() bool { return w.JobList().Picked() == 0 })
+	settle(t)
+
+	onMain(t, func() {
+		if l, c := s.Editor.LastGoTo(); l != startLines[1] || c != 1 {
+			t.Errorf("detached ResultsWindow pick moved opener editor to %d:%d, want %d:1", l, c, startLines[1])
+		}
+
+		w.Close()
+	})
+
+	// When the open query no longer holds the script, clicking a statement
+	// silently leaves the editor alone without showing an error status.
+	onMain(t, func() { s.Editor.ReplaceText(s.Workspace.DocKey(), "SELECT 999;\n") })
+	waitMain(t, "edited doc", func() bool { return s.Workspace.Tab().SQL == "SELECT 999;\n" })
+
+	onMain(t, func() {
+		s.Editor.Reveal(1, 1)
+		s.JobList().Outline().Select(s.JobList().Item(0))
+	})
+	waitMain(t, "statement 1 picked after edit", func() bool { return s.JobList().Picked() == 0 })
+	settle(t)
+
+	onMain(t, func() {
+		if l, c := s.Editor.LastGoTo(); l != 1 || c != 1 {
+			t.Errorf("edited-away query moved editor to %d:%d, want 1:1", l, c)
+		}
+
+		if got := s.Message().Text; got == noStatementHere {
+			t.Errorf("clicking statement on edited query showed error status %q", got)
+		}
+	})
+}
+
+// Clicking and re-clicking a repeated-statement group row reveals its statement
+// without stealing focus, and double-clicking focuses the editor there.
+func TestJobPickGroupRevealsStatement(t *testing.T) {
+	const loopDoc = "-- fake-fixture: loop-handled\n" +
+		"DECLARE i INT64 DEFAULT 0;\nLOOP\n  SET i = i + 1;\n  IF MOD(i, 2) = 0 THEN CONTINUE; END IF;\n" +
+		"  SELECT i AS odd;\n  BEGIN\n    SELECT ERROR(CONCAT('boom ', CAST(i AS STRING))) AS e;\n  EXCEPTION WHEN ERROR THEN\n" +
+		"    SELECT @@error.message AS handled;\n  END;\n  IF i >= 5 THEN BREAK; END IF;\nEND LOOP;\nSELECT 'after' AS done;\n"
+
+	s, a, _ := newPanesShell(t, &app.FakeBackend{})
+	if err := os.WriteFile(a, []byte(loopDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	openOnMain(t, s, a)
+
+	onMain(t, func() {
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.RunSQL(loopDoc)
+	})
+
+	waitMain(t, "loop-handled tree", func() bool { return s.pick.finalLoaded && len(app.GroupStatements(s.pick.script)) == 4 })
+
+	// Group 1 is the repeated statement at line 8, column 5.
+	onMain(t, func() {
+		layoutContent(s)
+		s.JobList().Outline().Focus()
+		s.JobList().Outline().Select(s.JobList().GroupItem(1))
+	})
+
+	waitMain(t, "group 1 reveal", func() bool {
+		l, c := s.Editor.LastGoTo()
+
+		return l == 8 && c == 5
+	})
+
+	onMain(t, func() {
+		if !s.JobList().Outline().Focused() {
+			t.Error("single click on group stole focus from the job tree")
+		}
+
+		// Reset and re-click group 1.
+		s.Editor.Reveal(1, 1)
+		s.JobList().Outline().Focus()
+		appkit.ClickItem(s.JobList().Outline(), s.JobList().GroupItem(1), 1, 0)
+	})
+
+	waitMain(t, "group 1 re-click reveal", func() bool {
+		l, c := s.Editor.LastGoTo()
+
+		return l == 8 && c == 5
+	})
+
+	// Double-click group 0 (line 6, col 3) to focus editor.
+	onMain(t, func() {
+		s.JobList().doubleClicked(s.JobList().GroupItem(0))
+	})
+
+	waitMain(t, "group 0 double-click goto", func() bool {
+		l, c := s.Editor.LastGoTo()
+
+		return l == 6 && c == 3 && s.Editor.HasFirstResponder()
 	})
 }

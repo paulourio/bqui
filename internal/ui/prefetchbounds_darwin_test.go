@@ -96,14 +96,15 @@ func (*stubPickHost) showChild(*app.Run, func())             {}
 func (h *stubPickHost) showListing(_ *bigquery.Job, _ app.Script, _ string, d stageDetails, _ listingView) {
 	h.details = d
 }
-func (*stubPickHost) showGroupInfo([]app.Section)               {}
-func (*stubPickHost) hideListing()                              {}
-func (*stubPickHost) openWindow(*app.Run, bq.JobRef)            {}
-func (*stubPickHost) copyJSON(bq.JobRef)                        {}
-func (*stubPickHost) focusLineage(*app.Statement, string, int)  {}
-func (*stubPickHost) goToStatement(app.Statement, string, int)  {}
-func (*stubPickHost) tintStatement(*app.Statement, string, int) {}
-func (*stubPickHost) main(fn func())                            { objc.Main(fn) }
+func (*stubPickHost) showGroupInfo([]app.Section)                 {}
+func (*stubPickHost) hideListing()                                {}
+func (*stubPickHost) openWindow(*app.Run, bq.JobRef)              {}
+func (*stubPickHost) copyJSON(bq.JobRef)                          {}
+func (*stubPickHost) focusLineage(*app.Statement, string, int)    {}
+func (*stubPickHost) goToStatement(app.Statement, string, int)    {}
+func (*stubPickHost) revealStatement(*app.Statement, string, int) {}
+func (*stubPickHost) tintStatement(*app.Statement, string, int)   {}
+func (*stubPickHost) main(fn func())                              { objc.Main(fn) }
 
 // The listing reads at most statementFetchers jobs at once and the first
 // maxStatementDetails statements only; past them its Stages cell says

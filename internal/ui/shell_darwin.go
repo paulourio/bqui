@@ -254,8 +254,9 @@ type Shell struct {
 	// shows (View Results; nil: none).
 	focusChild *app.Run
 	// tintGen drops a statement tint whose lookup a newer pick overtook;
-	// lineageGen likewise for the lineage's selection.
-	tintGen, lineageGen int
+	// lineageGen and stmtRevealGen likewise for the lineage's selection and
+	// the editor's statement scroll.
+	tintGen, lineageGen, stmtRevealGen int
 	// statusRuns is the QueryStatus token of each editor run of a
 	// library query still going, by run ID (querystatus_darwin.go).
 	statusRuns map[int]int
