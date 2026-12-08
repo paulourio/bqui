@@ -119,6 +119,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.showJSON":              RoleNone,
 	"bqui.showChart":             RoleNone,
 	"bqui.showLineage":           RoleNone,
+	"bqui.showDiagnostics":       RoleNone,
 	"bqui.showExecutionDetails":  RoleNone,
 	"bqui.showExecutionGraph":    RoleNone,
 	"bqui.showJobInfo":           RoleNone,

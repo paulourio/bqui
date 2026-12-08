@@ -294,21 +294,28 @@ func (s *Shell) clearEditorRun() {
 }
 
 // renderEditorNote shows bqpls' local errors and a placed run error in the
-// bar under the editor, or hides it.
+// bar under the editor, or hides it, and syncs the Diagnostics tab.
 func (s *Shell) renderEditorNote() {
-	var run *app.RunError
-	if m := s.editorRun; m != nil && m.finished && !m.cleared && m.doc == s.Workspace.DocKey() {
-		run = m.err
-	}
+	run := s.currentEditorRunError()
 
 	title, errs, more, ok := app.EditorNote(s.lastCost, run)
 	if ok {
-		s.SQLErrors.ShowNoteLinks(title, s.noteLinks(errs), more)
+		links := s.noteLinks(errs)
+		if more != "" {
+			links = append(links, appkit.BannerLink{
+				Label: "Show all in Diags",
+				Text:  "(" + more + ")",
+				Run:   func() { s.ShowBottomTab(TabDiags) },
+			})
+		}
+
+		s.SQLErrors.ShowNoteLinks(title, links, "")
 	} else {
 		s.SQLErrors.Hide()
 	}
 
 	appkit.SetHidden(s.sqlErrorBar, !ok)
+	s.refreshDiagnostics()
 }
 
 // noteLinks lists errors as links ("Line 2, column 1") that move the

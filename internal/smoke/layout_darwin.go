@@ -788,7 +788,7 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 		s.SetBillingProject(app.FakeProject)
 		layoutWindow(s.Window)
 
-		r.BottomTabsOK, r.BottomTabsDetail = checkBottomTabsFit(s)
+		r.BottomTabsOK, r.BottomTabsDetail = checkBottomTabs(s, true)
 		r.SidebarHeadOK, r.SidebarHeadDetail = checkSidebarHead(s)
 	})
 
@@ -815,11 +815,10 @@ func runBottomTabsAndToolbarChecks(s *ui.Shell, r *layoutResult) {
 }
 
 // bottomTabCount is the number of bottom-pane tabs: Results, JSON,
-// Chart, Lineage (on by default), Execution details, Execution graph,
-// Job information and History.
-const bottomTabCount = 8
+// Chart, Lineage (on by default), Diags, Plan, Graph, Job and History.
+const bottomTabCount = 9
 
-func checkBottomTabsFit(s *ui.Shell) (bool, string) {
+func checkBottomTabs(s *ui.Shell, requireUnscrolled bool) (bool, string) {
 	tabs := s.Tabs()
 	n := tabs.SegmentCount()
 	if n != bottomTabCount {
@@ -864,12 +863,14 @@ func checkBottomTabsFit(s *ui.Shell) (bool, string) {
 		}
 	}
 
-	tabF := appkit.ViewFrameIn(tabs.View, clip)
-	if tabF.Origin.X < -layoutBoundTol || tabF.Origin.X+tabF.Size.Width > clipB.Size.Width+layoutBoundTol {
-		return false, fmt.Sprintf("%d bottom tabs clipped by NSClipView: tabF=%+v clipB=%+v", n, tabF, clipB)
+	if requireUnscrolled {
+		tabF := appkit.ViewFrameIn(tabs.View, clip)
+		if tabF.Origin.X < -layoutBoundTol || tabF.Origin.X+tabF.Size.Width > clipB.Size.Width+layoutBoundTol {
+			return false, fmt.Sprintf("%d bottom tabs clipped by NSClipView: tabF=%+v clipB=%+v", n, tabF, clipB)
+		}
 	}
 
-	return true, fmt.Sprintf("%d bottom tabs fit (sum=%.0f <= clip=%.0f)", n, segSum, clipB.Size.Width)
+	return true, fmt.Sprintf("%d bottom tabs ok (sum=%.0f, clip=%.0f)", n, segSum, clipB.Size.Width)
 }
 
 func runHistoryNotesAndThemeChecks(s *ui.Shell, dir string, r *layoutResult) {
@@ -1007,6 +1008,7 @@ func checkCenteredNotes(s *ui.Shell) []string {
 		{"job.note", s.Job.View, s.Job.NoteView()},
 		{"runs.note", s.Runs.View, s.Runs.NoteView()},
 		{"history.note", s.History.View, s.History.NoteView()},
+		{"diags.note", s.Diags.View, s.Diags.NoteView()},
 		{"inspector.status", s.Inspector.View, s.Inspector.StatusView()},
 	}
 
@@ -1085,6 +1087,7 @@ func checkThemeGridScaling(s *ui.Shell) []string {
 		"JSON":    s.JSON.Table,
 		"History": s.History.Table,
 		"Runs":    s.Runs.Table,
+		"Diags":   s.Diags.Table,
 		"Preview": s.Inspector.PreviewPane().Table,
 	} {
 		if rh := objc.Send[float64](tbl.View, "rowHeight"); rh < layoutThemeMinRowH {
@@ -1187,15 +1190,17 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 		}
 	}
 
-	// The job tree folded (its default): every tab fits.
+	// At 900x600 (400 pt center pane), tabScroll may scroll horizontally;
+	// every tab stays reachable with the job tree folded and unfolded.
 	folded := s.JobList().Folded()
 	s.JobList().SetFolded(true)
 	layoutWindow(s.Window)
 
-	if ok, d := checkBottomTabsFit(s); !ok {
+	if ok, d := checkBottomTabs(s, false); !ok {
 		errs = append(errs, "tabs@900x600: "+d)
 	}
 
+	errs = append(errs, checkNarrowTabsVisible(s, "tree folded@900x600")...)
 	errs = append(errs, checkNarrowTreeOpen(s)...)
 	s.JobList().SetFolded(folded)
 	layoutWindow(s.Window)
@@ -1206,6 +1211,13 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 	errs = append(errs, checkNarrowEditor(s, contentView)...)
 	errs = append(errs, checkNarrowExplorer(s)...)
 	errs = append(errs, checkStatusBar(s)...)
+
+	s.SelectTab(ui.TabDiags)
+	layoutWindow(s.Window)
+
+	if ok, d := checkDiagsHeader(s); !ok {
+		errs = append(errs, "diags@900x600: "+d)
+	}
 
 	s.SelectTab(ui.TabHistory)
 	layoutWindow(s.Window)
@@ -1246,19 +1258,29 @@ func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 		appkit.IsVisible(tabs), t, above, len(subviews), popups)
 }
 
+func checkDiagsHeader(s *ui.Shell) (bool, string) {
+	count, fixBtn, copyBtn, search := s.Diags.HeaderViews()
+
+	return checkNoOverlap(s.Diags.View, []objc.ID{count, fixBtn, copyBtn, search}, []string{"count", "fix", "copy", "search"})
+}
+
 // checkNarrowTreeOpen unfolds the job tree beside the tabs at 900x600:
 // the tab bar may then scroll, but every tab stays reachable and the
 // picked one is always scrolled into view.
 func checkNarrowTreeOpen(s *ui.Shell) []string {
-	var errs []string
-
 	s.JobList().SetFolded(false)
 	layoutWindow(s.Window)
+
+	return checkNarrowTabsVisible(s, "tree open@900x600")
+}
+
+func checkNarrowTabsVisible(s *ui.Shell, where string) []string {
+	var errs []string
 
 	tabs := s.Tabs()
 	clip := objc.Msg(tabs.View, "superview")
 
-	for _, id := range []int{ui.TabResults, ui.TabJSON, ui.TabChart, ui.TabPlan, ui.TabGraph, ui.TabJob, ui.TabHistory, ui.TabLineage} {
+	for _, id := range []int{ui.TabResults, ui.TabJSON, ui.TabChart, ui.TabLineage, ui.TabDiags, ui.TabPlan, ui.TabGraph, ui.TabJob, ui.TabHistory} {
 		s.SelectTab(id)
 		layoutWindow(s.Window)
 
@@ -1273,7 +1295,7 @@ func checkNarrowTreeOpen(s *ui.Shell) []string {
 		f := geo[seg].Frame
 
 		if f.Origin.X < vis.Origin.X-layoutBoundTol || f.Origin.X+f.Size.Width > vis.Origin.X+vis.Size.Width+layoutBoundTol {
-			errs = append(errs, fmt.Sprintf("tree open@900x600: picked tab %q %+v outside the tab bar's view %+v", geo[seg].Label, f, vis))
+			errs = append(errs, fmt.Sprintf("%s: picked tab %q %+v outside the tab bar's view %+v", where, geo[seg].Label, f, vis))
 		}
 	}
 

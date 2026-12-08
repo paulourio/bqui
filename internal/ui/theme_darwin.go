@@ -43,6 +43,7 @@ func (s *Shell) applyTheme(t *theme.Theme) {
 	h := gridRowHeight(t.Fonts.Grid(appkit.UIFontSize()))
 	s.History.Table.SetRowHeight(h)
 	s.Runs.Table.SetRowHeight(h)
+	s.Diags.Table.SetRowHeight(h)
 	// The editor, results and preview: the theme's sizes at their zoom.
 	s.applyZoom()
 	s.Inspector.rows.setFontFamily(s.fonts.results)
@@ -78,6 +79,7 @@ func (s *Shell) restyle() {
 
 	s.History.Table.Reload()
 	s.Runs.Table.Reload()
+	s.Diags.Table.Reload()
 	preview.Table.Reload()
 	s.Inspector.details.Reload(0)
 	s.Inspector.rows.Recolor()

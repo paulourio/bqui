@@ -499,12 +499,14 @@ func TestBottomTabKeysFollowPositions(t *testing.T) {
 		want map[string]string // key → command
 	}{
 		{Tabs{Lineage: true}, map[string]string{
-			"ctrl+cmd+3": "bqui.showChart", "ctrl+cmd+4": "bqui.showLineage", "ctrl+cmd+5": "bqui.showExecutionDetails",
-			"ctrl+cmd+6": "bqui.showExecutionGraph", "ctrl+cmd+7": "bqui.showJobInfo", "ctrl+cmd+8": "bqui.showHistory",
+			"ctrl+cmd+3": "bqui.showChart", "ctrl+cmd+4": "bqui.showLineage", "ctrl+cmd+5": "bqui.showDiagnostics",
+			"ctrl+cmd+6": "bqui.showExecutionDetails", "ctrl+cmd+7": "bqui.showExecutionGraph",
+			"ctrl+cmd+8": "bqui.showJobInfo", "ctrl+cmd+9": "bqui.showHistory",
 		}},
 		{Tabs{}, map[string]string{
-			"ctrl+cmd+3": "bqui.showChart", "ctrl+cmd+4": "bqui.showExecutionDetails", "ctrl+cmd+5": "bqui.showExecutionGraph",
-			"ctrl+cmd+6": "bqui.showJobInfo", "ctrl+cmd+7": "bqui.showHistory",
+			"ctrl+cmd+3": "bqui.showChart", "ctrl+cmd+4": "bqui.showDiagnostics",
+			"ctrl+cmd+5": "bqui.showExecutionDetails", "ctrl+cmd+6": "bqui.showExecutionGraph",
+			"ctrl+cmd+7": "bqui.showJobInfo", "ctrl+cmd+8": "bqui.showHistory",
 		}},
 	} {
 		km := DefaultKeymap(c.tabs)
@@ -516,8 +518,8 @@ func TestBottomTabKeysFollowPositions(t *testing.T) {
 			}
 		}
 
-		if _, _, ok := km.Lookup([]Shortcut{mustShortcut(t, "ctrl+cmd+8")}, Context(0)); ok != c.tabs.Lineage {
-			t.Errorf("lineage %v: ctrl+cmd+8 bound %v", c.tabs.Lineage, ok)
+		if _, _, ok := km.Lookup([]Shortcut{mustShortcut(t, "ctrl+cmd+9")}, Context(0)); ok != c.tabs.Lineage {
+			t.Errorf("lineage %v: ctrl+cmd+9 bound %v", c.tabs.Lineage, ok)
 		}
 
 		if sc, ok := km.MenuShortcut("bqui.showHistory"); !ok || sc != mustShortcut(t, "cmd+y") {

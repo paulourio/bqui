@@ -136,11 +136,11 @@ type lineageKeys struct {
 	Four       string // the command ⌃⌘4 runs
 	DetailsKey string // the key View › Execution Details shows
 	FourTab    int    // the tab after pressing ⌃⌘4 on Results
-	EightTab   int    // … and after ⌃⌘8
+	NineTab    int    // … and after ⌃⌘9
 }
 
 // pressLineageKeys waits for the keymap reload that follows the switch,
-// then reads and presses ⌃⌘4 and ⌃⌘8.
+// then reads and presses ⌃⌘4 and ⌃⌘9.
 func pressLineageKeys(s *ui.Shell, loads int) lineageKeys {
 	var k lineageKeys
 
@@ -161,10 +161,10 @@ func pressLineageKeys(s *ui.Shell, loads int) lineageKeys {
 	waitMain(viewKeyWait, func() bool { return s.SelectedTab() != ui.TabResults })
 	onMain(func() {
 		k.FourTab = s.SelectedTab()
-		sendKey(s, "8", ctrlCmd)
+		sendKey(s, "9", ctrlCmd)
 	})
 	waitMain(viewKeyWait, func() bool { return s.SelectedTab() == ui.TabHistory })
-	onMain(func() { k.EightTab = s.SelectedTab() })
+	onMain(func() { k.NineTab = s.SelectedTab() })
 
 	return k
 }
@@ -172,13 +172,13 @@ func pressLineageKeys(s *ui.Shell, loads int) lineageKeys {
 func lineageSwitchChecks(rep *Report, r lineageSwitchResult) {
 	off, on := r.OffKeys, r.OnKeys
 	rep.check("lineage-keys",
-		off.Reloaded && off.Four == "bqui.showExecutionDetails" && off.DetailsKey == "4" && off.FourTab != ui.TabLineage &&
-			on.Reloaded && on.Four == "bqui.showLineage" && on.DetailsKey == "5" && on.FourTab == ui.TabLineage && on.EightTab == ui.TabHistory,
+		off.Reloaded && off.Four == "bqui.showDiagnostics" && off.DetailsKey == "5" && off.FourTab == ui.TabDiags &&
+			on.Reloaded && on.Four == "bqui.showLineage" && on.DetailsKey == "6" && on.FourTab == ui.TabLineage && on.NineTab == ui.TabHistory,
 		"off: %+v; on: %+v", off, on)
 	rep.check("lineage-stale", r.Grey && strings.HasPrefix(r.GreyBanner, "SQL does not parse (line") && !r.GreyClickMoved && r.Cleared,
 		"grey %v, banner %q, a click moved the editor %v, cleared after the fix %v", r.Grey, r.GreyBanner, r.GreyClickMoved, r.Cleared)
-	rep.check("lineage-off", r.Err == "" && r.OffSegments == 7 && !r.OffMenuEnabled && !r.OffCommand && r.OffTab != ui.TabLineage &&
-		r.OffParsed == 0 && !r.OffRetained && r.OnSegments == 8 && r.OnTab == ui.TabJSON,
+	rep.check("lineage-off", r.Err == "" && r.OffSegments == 8 && !r.OffMenuEnabled && !r.OffCommand && r.OffTab != ui.TabLineage &&
+		r.OffParsed == 0 && !r.OffRetained && r.OnSegments == 9 && r.OnTab == ui.TabJSON,
 		"off: %d segments, menu item enabled %v, command %v, tab %d, %d statements parsed after an edit, graph kept %v; "+
 			"on: %d segments, tab %d (want JSON) %s",
 		r.OffSegments, r.OffMenuEnabled, r.OffCommand, r.OffTab, r.OffParsed, r.OffRetained, r.OnSegments, r.OnTab, r.Err)

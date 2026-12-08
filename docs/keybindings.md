@@ -66,10 +66,11 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
 | `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
 | `bqui.showLineage` | View > Bottom Pane > Lineage | ⌃⌘4; none with Lineage off |
-| `bqui.showExecutionDetails` | View > Bottom Pane > Execution Details | ⌃⌘5; ⌃⌘4 with Lineage off |
-| `bqui.showExecutionGraph` | View > Bottom Pane > Execution Graph | ⌃⌘6; ⌃⌘5 with Lineage off |
-| `bqui.showJobInfo` | View > Bottom Pane > Job Info | ⌃⌘7; ⌃⌘6 with Lineage off |
-| `bqui.showHistory` | View > Bottom Pane > History | ⌘Y, ⌃⌘8; ⌃⌘7 with Lineage off |
+| `bqui.showDiagnostics` | View > Bottom Pane > Diagnostics | ⌃⌘5; ⌃⌘4 with Lineage off |
+| `bqui.showExecutionDetails` | View > Bottom Pane > Execution Details | ⌃⌘6; ⌃⌘5 with Lineage off |
+| `bqui.showExecutionGraph` | View > Bottom Pane > Execution Graph | ⌃⌘7; ⌃⌘6 with Lineage off |
+| `bqui.showJobInfo` | View > Bottom Pane > Job Info | ⌃⌘8; ⌃⌘7 with Lineage off |
+| `bqui.showHistory` | View > Bottom Pane > History | ⌘Y, ⌃⌘9; ⌃⌘8 with Lineage off |
 | `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⌥⌘1 |
 | `bqui.inspectorDetails` | View > Inspector > Details | ⌃⌥⌘2 |
 | `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⌥⌘3 |
@@ -96,7 +97,7 @@ In Search Everywhere, ⌘1 searches all sources, ⌘2 searches tables, datasets 
 
 In the main window, ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
 
-The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘8 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the four tabs after it take ⌃⌘4 to ⌃⌘7 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
+The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
 ⌘N creates a query in the current window. ⇧⌘N opens a new window with a new query in the current query’s workbook.
 

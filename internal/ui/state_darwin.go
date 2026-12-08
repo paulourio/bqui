@@ -30,6 +30,10 @@ func bottomTabFor(name string) (tab int, runsScope bool) {
 		return TabHistory, true
 	}
 
+	if name == "diagnostics" {
+		return TabDiags, false
+	}
+
 	return nameIndex(bottomTabNames, name, TabResults), false
 }
 

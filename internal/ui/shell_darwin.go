@@ -57,9 +57,9 @@ const (
 	editorShare                    = 0.55
 	projectsTimeout                = 30 * time.Second
 	bottomTabFontSize              = 11.0
-	bottomTabPadding               = 12.0
+	bottomTabPadding               = 16.0
 	bottomTabMinWidth              = 36.0
-	bottomTabCompactPad            = 16.0 // 18 made the compact tabs 405 pt in macOS 26's 400 pt pane at the minimum width
+	bottomTabCompactPad            = 12.0
 	bottomTabCompactMinW           = 32.0
 	controlSizeSmall        uint64 = 1
 	lineBreakTruncatingTail uint64 = 4
@@ -187,6 +187,7 @@ type Shell struct {
 	History      *HistoryPane
 	Workbooks    *WorkbooksPane
 	Runs         *RunsPane
+	Diags        *DiagnosticsPane
 	Runner       *app.Runner
 	Workspace    *app.Workspace
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
@@ -224,9 +225,13 @@ type Shell struct {
 	blockedRuns    int  // run requests ignored during a run
 	runAgain       runAgainState
 
-	docPath  string // the path the editor's model is named after
-	snippets snippetLoads
-	refresh  refreshState
+	docPath        string   // the path the editor's model is named after
+	docDiagURIs    []string // recent file:// URIs seen from bqpls or the page (<= maxDiagRememberedURIs)
+	lastScratchURI string
+	hasTestDiags   bool
+	testDiags      editor.DiagnosticList
+	snippets       snippetLoads
+	refresh        refreshState
 
 	// prompt asks for one line of text (appkit.Prompt; smoke checks
 	// answer it with SetPrompt).
@@ -303,6 +308,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		},
 		OnSyntax:          s.onSyntax,
 		OnDiagnostics:     s.onDiagnostics,
+		OnMarkers:         func(uri string) { s.noteDiagnosticURI(uri); s.refreshDiagnostics() },
 		OnPartitionFilter: s.onPartitionFilter,
 		OnState:           func(editor.ServerState, string) { s.refreshAllHealth() },
 		OnComposeOpen:     s.onComposeOpen,
@@ -377,6 +383,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
+	s.Diags = newDiagnosticsPane(s)
 	s.wireZoom()
 
 	partitions := opts.Partitions
@@ -862,14 +869,14 @@ func (s *Shell) SideTabs() *appkit.Segmented { return s.sideTabs }
 // bottomPane stacks the bottom tabs' panes under a segmented switcher.
 func (s *Shell) bottomPane() objc.ID {
 	s.tabOrder = bottomTabOrder(s.lineageOn)
-	s.tabs = appkit.NewSegmented(labelsOf(s.tabOrder, bottomTabLabels), func(seg int) { s.SelectTab(tabAt(s.tabOrder, seg)) })
+	s.tabs = appkit.NewSegmented(s.bottomLabels(), func(seg int) { s.SelectTab(tabAt(s.tabOrder, seg)) })
 	objc.Msg(s.tabs.View, "setControlSize:", controlSizeSmall)
 	s.tabs.SetFont(bottomTabFontSize)
 	s.tabs.FitWidths(bottomTabPadding, bottomTabMinWidth)
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	// By ID, not segment.
 	tabs := s.Script.Tabs() // Results … Graph, each with the statement listing
-	s.tabViews = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], s.Job.View, s.History.View, s.lineage.host}
+	s.tabViews = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], s.Job.View, s.History.View, s.lineage.host, s.Diags.View}
 
 	if s.lineageOn {
 		s.lineage.buildTab()
@@ -939,13 +946,12 @@ func (s *Shell) fitBottomTabs(force bool) {
 	s.fittingTabs = true
 	defer func() { s.fittingTabs = false }()
 
-	full := labelsOf(s.tabOrder, bottomTabLabels)
-	compactLabels := labelsOf(s.tabOrder, compactTabLabels)
+	labels := s.bottomLabels()
 
 	// The control's border and dividers count too: without them a row
 	// that misses by a few points is taken as fitting, and scrolls.
 	fullSum := s.tabs.ChromeWidth()
-	for _, w := range s.tabs.MeasureWidths(full, bottomTabPadding, bottomTabMinWidth) {
+	for _, w := range s.tabs.MeasureWidths(labels, bottomTabPadding, bottomTabMinWidth) {
 		fullSum += w
 	}
 
@@ -957,9 +963,9 @@ func (s *Shell) fitBottomTabs(force bool) {
 	}
 
 	s.tabsCompact = compact
-	labels, pad, minW := full, bottomTabPadding, bottomTabMinWidth
+	pad, minW := bottomTabPadding, bottomTabMinWidth
 	if compact {
-		labels, pad, minW = compactLabels, bottomTabCompactPad, bottomTabCompactMinW
+		pad, minW = bottomTabCompactPad, bottomTabCompactMinW
 	}
 
 	for i, lbl := range labels {
