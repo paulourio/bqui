@@ -69,6 +69,24 @@ func Parse(input string, s Schema) Query {
 // Empty reports whether the query has no terms and so matches every row.
 func (q Query) Empty() bool { return len(q.terms) == 0 }
 
+// Term is one parsed term of a query, for callers that send the terms to
+// another search.
+type Term struct {
+	Field   string // lower-case qualifier; empty for a bare term
+	Text    string // lower-case needle
+	Negated bool
+}
+
+// Terms returns the terms of q in input order.
+func (q Query) Terms() []Term {
+	out := make([]Term, len(q.terms))
+	for i, t := range q.terms {
+		out[i] = Term{Field: t.field, Text: t.text, Negated: t.negated}
+	}
+
+	return out
+}
+
 // Match reports whether row satisfies every term of q.
 func (q Query) Match(row Row) bool {
 	return q.Includes(row) && !q.Excludes(row)
