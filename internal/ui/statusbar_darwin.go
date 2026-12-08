@@ -465,6 +465,14 @@ func (s *Shell) status(msg string) {
 	s.post(app.NewStatus(app.StatusInfo, msg))
 }
 
+// notifyError shows an error message in the status bar without replacing
+// the results grid with a problem banner.
+func (s *Shell) notifyError(msg string) {
+	if s != nil {
+		s.post(app.NewStatus(app.StatusError, msg))
+	}
+}
+
 // fail shows an app error, what failed ("" for none) and why, in the
 // results banner, with its summary in the status bar (see problem).
 // No-op on a nil Shell (panes built without a window).

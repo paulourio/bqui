@@ -37,6 +37,9 @@ func (a *App) applyAppearance() {
 
 	for _, w := range a.results {
 		w.panes.Results.rescaleUI()
+		if w.pick != nil && w.pick.list != nil {
+			w.pick.list.rescaleUI()
+		}
 	}
 
 	if a.prefs != nil {
@@ -59,9 +62,9 @@ func rescaleWindows(windows []*Shell, old float64) {
 	}
 }
 
-// rescaleUI resizes the window's fixed-height bars, the usage segment and
-// the Export as button to the interface size; appkit.RescaleWindows has
-// resized their text.
+// rescaleUI resizes the window's fixed-height bars, the usage and health
+// segments and the Export as button to the interface size;
+// appkit.RescaleWindows has resized their text.
 func (s *Shell) rescaleUI() {
 	objc.Msg(s.Bar.height, "setConstant:", math.Ceil(appkit.UISize(statusBarHeight)))
 
@@ -70,7 +73,11 @@ func (s *Shell) rescaleUI() {
 	objc.Msg(s.tabHeight, "setConstant:", objc.Send[appkit.Size](s.tabs.View, "fittingSize").Height)
 	s.fitSidebarMin()
 	s.usageBar.rescaleUI()
+	s.healthBar.rescaleUI()
 	s.Results.rescaleUI()
+	if s.pick != nil && s.pick.list != nil {
+		s.pick.list.rescaleUI()
+	}
 }
 
 // rescaleUI resizes the Settings rows built so far: the lists keep them

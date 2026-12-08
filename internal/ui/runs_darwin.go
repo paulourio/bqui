@@ -70,7 +70,7 @@ func newRunsPane(s *Shell, onChange func()) *RunsPane {
 
 				if next := b.Len() + len(r.SQL) + 1; next > app.MaxCopyBytes {
 					if p.s != nil {
-						p.s.notify(app.ValueTooLarge(next))
+						p.s.notifyError(app.ValueTooLarge(next))
 					}
 
 					return ""

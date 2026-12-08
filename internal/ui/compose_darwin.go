@@ -35,6 +35,7 @@ type composeHost struct {
 	stores       *editor.SharedStores
 	loadedTables func() []app.ObjectInfo
 	queries      app.QueryBackend
+	fake         bool
 }
 
 // composeDocIndex maps snapshot file paths to stable document keys so
@@ -136,14 +137,20 @@ func (h composeHost) PrintOptions(uri string) *formatter.PrintOptions {
 // local catalog cache and already-loaded Explorer datasets without remote
 // listing calls.
 func (h composeHost) SearchTables(ctx context.Context, words string) []compose.TableSearchHit {
-	st := h.p.Bridge.SharedStore()
-	if st == nil && h.stores != nil {
-		st = h.stores.Current()
-	}
-
 	var loaded []app.ObjectInfo
 	if h.loadedTables != nil {
 		loaded = h.loadedTables()
+	}
+
+	// Fake/smoke sessions must not search the shared bqlang cache.db, which
+	// can hold real user tables and crowd out fake Explorer tables.
+	if h.fake {
+		return app.SearchComposeTables(ctx, nil, loaded, words)
+	}
+
+	st := h.p.Bridge.SharedStore()
+	if st == nil && h.stores != nil {
+		st = h.stores.Current()
 	}
 
 	return app.SearchComposeTables(ctx, st, loaded, words)
@@ -339,7 +346,7 @@ func (s *Shell) newCompose(cfg *bqconfig.Loader) {
 
 	host := composeHost{
 		p: s.Editor, cfg: cfg, ws: s.Workspace, idx: s.composeIdx,
-		stores: s.stores, queries: s.opts.Queries,
+		stores: s.stores, queries: s.opts.Queries, fake: !s.opts.Live,
 		loadedTables: func() []app.ObjectInfo {
 			if s.Explorer == nil {
 				return nil

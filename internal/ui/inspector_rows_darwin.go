@@ -16,10 +16,11 @@ import (
 // rowInspectorOptions configure a row view: where its deferred work and
 // messages go, and what its menus can reach.
 type rowInspectorOptions struct {
-	Post       func(func())                        // the window's dispatch (nil: objc.Main, tests)
-	Notify     func(string)                        // app messages (nil: dropped)
-	InsertPath func(string)                        // nil: no "Insert Path in Editor"
-	Colors     func() map[results.JSONKind]objc.ID // JSON colors by token kind (nil: none)
+	Post        func(func())                        // the window's dispatch (nil: objc.Main, tests)
+	Notify      func(string)                        // app messages (nil: dropped)
+	NotifyError func(string)                        // error messages (nil: falls back to Notify)
+	InsertPath  func(string)                        // nil: no "Insert Path in Editor"
+	Colors      func() map[results.JSONKind]objc.ID // JSON colors by token kind (nil: none)
 }
 
 // rowForm is what a row view shows.
@@ -309,7 +310,7 @@ func (r *rowInspector) Copy() {
 		form = app.CopyRowIndented
 	}
 
-	copyRowLater(r.o.Post, r.notify, form, row.fields, row.row, r.rj.fit)
+	copyRowLater(r.o.Post, r.notify, r.notifyError, form, row.fields, row.row, r.rj.fit)
 }
 
 // CopyTip is the copy button's tooltip for the shown row.
@@ -325,6 +326,16 @@ func (r *rowInspector) notify(msg string) {
 	if r.o.Notify != nil {
 		r.o.Notify(msg)
 	}
+}
+
+func (r *rowInspector) notifyError(msg string) {
+	if r.o.NotifyError != nil {
+		r.o.NotifyError(msg)
+
+		return
+	}
+
+	r.notify(msg)
 }
 
 // SetJSONColumns applies [ui.results] json_width, the widest layout: the
@@ -561,7 +572,7 @@ func (r *rowInspector) valueMenu(item uint64) []appkit.MenuItem {
 // unless it is larger than a copy holds.
 func (r *rowInspector) copyValue(v string) {
 	if msg := app.ValueTooLarge(len(v)); msg != "" {
-		r.notify(msg)
+		r.notifyError(msg)
 
 		return
 	}

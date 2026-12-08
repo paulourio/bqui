@@ -360,8 +360,16 @@ func startVerbose(verbose bool, logDir string) func() {
 // startSmoke runs the smoke test, a restore test phase, or the profiling
 // workload, then quits.
 func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold time.Duration) {
+	stopWatchdog := smoke.StartWatchdog(smoke.WatchdogConfig{
+		ReportPath: smoke.ReportPath(dir, restorePhase),
+		Version:    version,
+		OSVersion:  appkit.OSVersion(),
+	})
+
 	if restorePhase != "" {
 		go smoke.StartRestore(shell, dir, restorePhase, func(err error) {
+			stopWatchdog()
+
 			if err != nil {
 				fatal(err)
 			}
@@ -378,6 +386,8 @@ func startSmoke(shell *ui.Shell, dir, restorePhase string, profile bool, hold ti
 	}
 
 	go run(shell, dir, version, func(err error) {
+		stopWatchdog()
+
 		if err != nil {
 			fatal(err)
 		}
@@ -468,16 +478,22 @@ const (
 	profileStorageBatch = 10_000
 )
 
+// profileMetadata hides tableLister (ListRowsRaw) from FakeBackend so
+// table previews in --profile mode route through FakeStorage instead of
+// FakeBackend's CTAS-only tabledata.list stub.
+type profileMetadata struct{ app.Backend }
+
 // profileStorage serves fake "orders_storage" queries through an
 // in-process Storage Read server, for the profile's -storage phases.
 //
 // With an opener set, table previews, job reopening and table exports
-// also take the Storage Read path, and the fake serves only
-// _storage.orders_<n>: other tables fail with NotFound instead of the
-// fake backend's LIMIT-query fallback. That is harmless today because
-// it is set only for --profile with --smoke-test (no restore phase),
-// which runs nothing but smoke.Profile, and no profile phase previews,
-// reopens or exports. A phase that does must serve its tables here first.
+// also take the Storage Read path; the fake serves _storage.orders_<n>
+// and analytics.users (for select-scroll's previewTable), while other
+// tables fail with NotFound instead of the fake backend's LIMIT-query
+// fallback. That is harmless today because it is set only for
+// --profile with --smoke-test (no restore phase), which runs nothing
+// but smoke.Profile, and no profile phase previews, reopens or exports
+// another table. A phase that does must serve its tables here first.
 func profileStorage(b *backends, smokeDir string) {
 	f, ok := b.queries.(*app.FakeBackend)
 	if !ok {
@@ -492,6 +508,7 @@ func profileStorage(b *backends, smokeDir string) {
 	}
 
 	f.StorageResults = true
+	b.metadata = profileMetadata{b.metadata}
 	b.storage = fs.Opener()
 	smoke.FakeStorage = fs
 }

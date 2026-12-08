@@ -38,20 +38,27 @@ func SetCopyLimits(l results.CopyLimits) { copyLimits = l }
 // ends, landed or not (closing a selection); done runs on the main
 // thread after the copy lands, with what it copied.
 type copyJob struct {
-	run     *app.Run
-	req     app.CopyRequest
-	cleanup func()
-	done    func(app.CopyResult)
+	run         *app.Run
+	req         app.CopyRequest
+	cleanup     func()
+	done        func(app.CopyResult)
+	NotifyError func(string)
 }
 
 // startCopy runs job: on the main thread it cancels the previous copy and
 // holds the run, then builds the text and its pasteboard data in a
 // goroutine, and back through post puts it on the pasteboard and passes
-// the message to notify. A copy that is still running after 250 ms shows
-// "Copying…" until it ends. Main thread only.
+// the message to notify (or job.NotifyError when a copy is refused). A
+// copy that is still running after 250 ms shows "Copying…" until it
+// ends. Main thread only.
 func startCopy(post func(func()), notify func(string), job copyJob) {
 	if notify == nil {
 		notify = func(string) {}
+	}
+
+	notifyErr := job.NotifyError
+	if notifyErr == nil {
+		notifyErr = notify
 	}
 
 	copySeq++
@@ -67,7 +74,7 @@ func startCopy(post func(func()), notify func(string), job copyJob) {
 		rel, err := job.run.Hold()
 		if err != nil {
 			job.clean()
-			notify(holdRefusal(err))
+			notifyErr(holdRefusal(err))
 
 			return
 		}
@@ -77,7 +84,7 @@ func startCopy(post func(func()), notify func(string), job copyJob) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	copyCancel = cancel
-	c := &runningCopy{seq: copySeq, job: job, post: post, notify: notify, cancel: cancel}
+	c := &runningCopy{seq: copySeq, job: job, post: post, notify: notify, notifyError: notifyErr, cancel: cancel}
 	c.timer = time.AfterFunc(copyingAfter, func() { post(c.showCopying) })
 
 	req := job.req
@@ -97,13 +104,24 @@ func (j copyJob) clean() {
 
 // runningCopy is a copy that startCopy started.
 type runningCopy struct {
-	seq     uint64
-	job     copyJob
-	post    func(func())
-	notify  func(string)
-	cancel  context.CancelFunc
-	timer   *time.Timer
-	showing bool // "Copying…" is shown (main thread)
+	seq         uint64
+	job         copyJob
+	post        func(func())
+	notify      func(string)
+	notifyError func(string)
+	cancel      context.CancelFunc
+	timer       *time.Timer
+	showing     bool // "Copying…" is shown (main thread)
+}
+
+func (c *runningCopy) reportError(msg string) {
+	if c.notifyError != nil {
+		c.notifyError(msg)
+
+		return
+	}
+
+	c.notify(msg)
 }
 
 // showCopying says the copy is still running (main thread).
@@ -171,6 +189,8 @@ func (c *runningCopy) land(res app.CopyResult, paste appkit.PasteText) {
 	paste.Copy()
 
 	switch {
+	case res.Msg != "" && res.Text == "":
+		c.reportError(res.Msg)
 	case res.Msg != "":
 		c.notify(res.Msg)
 	case c.showing:
@@ -196,10 +216,13 @@ func copyBusy() bool { return copyCancel != nil }
 
 // copyRowLater copies a row already in hand in form, laid out at cols
 // columns when indented: built off the main thread, then put on the
-// pasteboard, or the reason it was refused passed to notify (nil:
-// dropped). Main thread only.
-func copyRowLater(post func(func()), notify func(string), form app.RowCopy, fields []results.Field, row []any, cols int) {
-	startCopy(post, notify, copyJob{req: app.CopyRequest{Kind: form, Fields: fields, Row: row, Cols: cols}})
+// pasteboard, or the reason it was refused passed to notifyError (nil:
+// notify). Main thread only.
+func copyRowLater(post func(func()), notify, notifyError func(string), form app.RowCopy, fields []results.Field, row []any, cols int) {
+	startCopy(post, notify, copyJob{
+		NotifyError: notifyError,
+		req:         app.CopyRequest{Kind: form, Fields: fields, Row: row, Cols: cols},
+	})
 }
 
 // notify shows an app message in the status bar (no-op without a window,

@@ -1,0 +1,364 @@
+//go:build darwin
+
+package ui
+
+import (
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+const (
+	testMouseDown    = uint64(1)
+	testMouseUp      = uint64(2)
+	testMouseDragged = uint64(6)
+	testHostW        = 800.0
+	testHostH        = 400.0
+)
+
+func buildJobListHost() (win, pane, tabBar, content objc.ID, list *JobList) {
+	win = appkit.NewWindow("JobList", appkit.MakeRect(100, 100, testHostW, testHostH))
+	pane = appkit.NewView()
+	objc.Msg(win, "setContentView:", pane)
+
+	list = newJobList(nil)
+	tabBar = appkit.NewView()
+	content = appkit.NewView()
+
+	for _, v := range []objc.ID{list.View, tabBar, content} {
+		appkit.UseAutoLayout(v)
+		objc.Msg(pane, "addSubview:", v)
+	}
+
+	appkit.Activate(
+		appkit.EqualConst(appkit.Anchor(tabBar, "heightAnchor"), 24),
+		appkit.Equal(appkit.Anchor(tabBar, "topAnchor"), appkit.Anchor(pane, "topAnchor"), 6),
+		appkit.Equal(appkit.Anchor(tabBar, "trailingAnchor"), appkit.Anchor(pane, "trailingAnchor"), -10),
+		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(tabBar, "bottomAnchor"), 2),
+		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(pane, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(pane, "bottomAnchor"), 0),
+	)
+	appkit.Activate(list.placeBeside(
+		appkit.Anchor(pane, "topAnchor"),
+		appkit.Anchor(pane, "bottomAnchor"),
+		appkit.Anchor(pane, "leadingAnchor"),
+		tabBar, content, 10)...)
+
+	objc.Msg(win, "setContentSize:", appkit.Size{Width: testHostW, Height: testHostH})
+	objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+	return win, pane, tabBar, content, list
+}
+
+func dragJobDivider(div objc.ID, deltas ...float64) {
+	win := objc.Msg(div, "window")
+	wn := int64(0)
+	if win != objc.Nil {
+		wn = objc.Send[int64](win, "windowNumber")
+	}
+
+	b := appkit.ViewBounds(div)
+	mid := appkit.Point{X: b.Size.Width / 2, Y: b.Size.Height / 2}
+	start := objc.Send[appkit.Point](div, "convertPoint:toView:", mid, objc.Nil)
+
+	ev := func(kind uint64, pt appkit.Point) objc.ID {
+		return objc.Msg(objc.Cls("NSEvent"),
+			"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+			kind, pt, uint64(0), float64(0), wn, objc.Nil, int64(0), int64(1), float32(1))
+	}
+
+	objc.Msg(div, "mouseDown:", ev(testMouseDown, start))
+
+	last := start
+	for _, dx := range deltas {
+		last = appkit.Point{X: start.X + dx, Y: start.Y}
+		objc.Msg(div, "mouseDragged:", ev(testMouseDragged, last))
+	}
+
+	objc.Msg(div, "mouseUp:", ev(testMouseUp, last))
+}
+
+func TestJobListDividerDrag(t *testing.T) {
+	var (
+		win, pane, tabBar, content objc.ID
+		list                       *JobList
+	)
+
+	onMain(t, func() {
+		win, pane, tabBar, content, list = buildJobListHost()
+		list.SetFolded(false)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		if got := list.Width(); got != jobListWidth {
+			t.Fatalf("initial unfolded width = %v, want %v", got, jobListWidth)
+		}
+
+		div := list.Divider()
+		if !appkit.IsVisible(div) {
+			t.Fatal("divider hidden when unfolded")
+		}
+
+		objc.Msg(div, "discardCursorRects")
+		objc.Msg(div, "resetCursorRects")
+
+		b := appkit.ViewBounds(div)
+		pt := objc.Send[appkit.Point](div, "convertPoint:toView:",
+			appkit.Point{X: b.Size.Width / 2, Y: b.Size.Height / 2}, pane)
+		if hit := objc.Msg(pane, "hitTest:", pt); hit != div {
+			t.Fatalf("hitTest at divider = %#x, want %#x", hit, div)
+		}
+
+		// Multi-step positive drag: 220 -> 300.
+		dragJobDivider(div, 30, 80)
+
+		if got := list.Width(); got != 300 {
+			t.Errorf("after +80 drag: width = %v, want 300", got)
+		}
+
+		if got := appkit.ViewBounds(list.View).Size.Width; got != 300 {
+			t.Errorf("after +80 drag: view width = %v, want 300", got)
+		}
+
+		if got := appkit.ViewFrameIn(tabBar, pane).Origin.X; got != 310 {
+			t.Errorf("after +80 drag: tabBar origin X = %v, want 310", got)
+		}
+
+		cf := appkit.ViewFrameIn(content, pane)
+		if cf.Origin.X != 300 || cf.Size.Width != 500 {
+			t.Errorf("after +80 drag: content frame = %+v, want x=300 w=500", cf)
+		}
+
+		if got := list.Outline().ColumnWidth("dur"); got != jobListDurWidth {
+			t.Errorf("after +80 drag: dur column = %v, want %v", got, jobListDurWidth)
+		}
+
+		wantJobW := 300 - jobListDurWidth - jobListColumnPad
+		if got := list.Outline().ColumnWidth("job"); got != wantJobW {
+			t.Errorf("after +80 drag: job column = %v, want %v", got, wantJobW)
+		}
+
+		// Negative drag: 300 -> 180.
+		dragJobDivider(div, -120)
+
+		if got := list.Width(); got != 180 {
+			t.Errorf("after -120 drag: width = %v, want 180", got)
+		}
+
+		if got := appkit.ViewFrameIn(content, pane).Origin.X; got != 180 {
+			t.Errorf("after -120 drag: content origin X = %v, want 180", got)
+		}
+
+		if got := list.Outline().ColumnWidth("dur"); got != jobListDurWidth {
+			t.Errorf("after -120 drag: dur column = %v, want %v", got, jobListDurWidth)
+		}
+
+		wantJobW = 180 - jobListDurWidth - jobListColumnPad
+		if got := list.Outline().ColumnWidth("job"); got != wantJobW {
+			t.Errorf("after -120 drag: job column = %v, want %v", got, wantJobW)
+		}
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+}
+
+func TestJobListDividerClamp(t *testing.T) {
+	var (
+		win, pane objc.ID
+		list      *JobList
+	)
+
+	onMain(t, func() {
+		win, pane, _, _, list = buildJobListHost()
+		list.SetFolded(false)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		div := list.Divider()
+
+		dragJobDivider(div, -500)
+
+		if got := list.Width(); got != jobListMinWidth {
+			t.Errorf("min clamp: width = %v, want %v", got, jobListMinWidth)
+		}
+
+		dragJobDivider(div, 500)
+
+		if got := list.Width(); got != jobListMaxWidth {
+			t.Errorf("max clamp (800 pt pane): width = %v, want %v", got, jobListMaxWidth)
+		}
+
+		// Overshoot then drag back in one gesture: dragStartW (480) - 100 = 380.
+		dragJobDivider(div, 1000, -100)
+
+		if got := list.Width(); got != 380 {
+			t.Errorf("drag back from max: width = %v, want 380", got)
+		}
+
+		// Narrower pane (600 pt): max is 600 - 240 = 360.
+		objc.Msg(win, "setContentSize:", appkit.Size{Width: 600, Height: 400})
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+		dragJobDivider(div, 500)
+
+		if got := list.Width(); got != 360 {
+			t.Errorf("pane-relative max clamp (600 pt pane): width = %v, want 360", got)
+		}
+
+		// Very narrow pane (300 pt, 300 - 240 < 140): falls back to 140.
+		objc.Msg(win, "setContentSize:", appkit.Size{Width: 300, Height: 400})
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+		dragJobDivider(div, 100)
+
+		if got := list.Width(); got != jobListMinWidth {
+			t.Errorf("small pane fallback (300 pt pane): width = %v, want %v", got, jobListMinWidth)
+		}
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+}
+
+func TestJobListDividerFoldPreservesWidthAndDisablesDrag(t *testing.T) {
+	var (
+		win, pane objc.ID
+		list      *JobList
+	)
+
+	onMain(t, func() {
+		win, pane, _, _, list = buildJobListHost()
+		list.SetFolded(false)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		div := list.Divider()
+		dragJobDivider(div, 90) // 220 -> 310
+
+		if got := list.Width(); got != 310 {
+			t.Fatalf("dragged width = %v, want 310", got)
+		}
+
+		list.SetFolded(true)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		if got := list.Width(); got != jobListFoldedWidth {
+			t.Errorf("folded width = %v, want %v", got, jobListFoldedWidth)
+		}
+
+		if appkit.IsVisible(div) {
+			t.Error("divider must be hidden while folded")
+		}
+
+		// Dragging while folded is a no-op and hitTest does not land on divider.
+		lf := appkit.ViewFrameIn(list.View, pane)
+		pt := appkit.Point{X: lf.Origin.X + lf.Size.Width - 2, Y: lf.Origin.Y + lf.Size.Height/2}
+		if hit := objc.Msg(pane, "hitTest:", pt); hit == div {
+			t.Errorf("folded hitTest landed on hidden divider %#x", div)
+		}
+
+		dragJobDivider(div, 80)
+
+		if got := list.Width(); got != jobListFoldedWidth {
+			t.Errorf("drag while folded changed width to %v", got)
+		}
+
+		list.SetFolded(false)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		if got := list.Width(); got != 310 {
+			t.Errorf("unfolded width = %v, want preserved 310", got)
+		}
+
+		if !appkit.IsVisible(div) {
+			t.Error("divider still hidden after unfolding")
+		}
+
+		wantJobW := 310 - jobListDurWidth - jobListColumnPad
+		if got := list.Outline().ColumnWidth("job"); got != wantJobW {
+			t.Errorf("unfolded job column = %v, want %v", got, wantJobW)
+		}
+
+		if got := list.Outline().ColumnWidth("dur"); got != jobListDurWidth {
+			t.Errorf("unfolded dur column = %v, want %v", got, jobListDurWidth)
+		}
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+}
+
+func TestJobListDividerRegistryCleanup(t *testing.T) {
+	var (
+		base int
+		win  objc.ID
+	)
+
+	onMain(t, func() {
+		base = jobDividers.Len()
+		win, _, _, _, _ = buildJobListHost()
+
+		if got := jobDividers.Len(); got != base+1 {
+			t.Fatalf("live dividers = %d, want %d", got, base+1)
+		}
+
+		objc.Msg(win, "close")
+		appkit.DetachContent(win)
+		objc.Release(win)
+		win = objc.Nil
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		done := false
+		onMain(t, func() {
+			done = jobDividers.Len() == base
+		})
+		if done {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	onMain(t, func() {
+		t.Errorf("jobDividers leaked: len = %d, want %d", jobDividers.Len(), base)
+	})
+}
+
+func TestJobListShrinkAndWidenSuperview(t *testing.T) {
+	var (
+		win, pane, content objc.ID
+		list               *JobList
+	)
+
+	onMain(t, func() {
+		win, pane, _, content, list = buildJobListHost()
+		list.SetFolded(false)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		// Drag unfolded JobList wide (450 pt in an 800 pt host).
+		dragJobDivider(list.Divider(), 450-list.Width())
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+		if got := list.Width(); got != 450 {
+			t.Fatalf("after wide drag: width = %v, want 450", got)
+		}
+
+		// Narrow host pane to 420 pt (Shell SplitContent minimum): JobList must
+		// clamp to 420 - jobListMinContentW = 180 pt without crushing content < 240 pt.
+		objc.Msg(win, "setContentSize:", appkit.Size{Width: 420, Height: testHostH})
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+		wantClamped := 420.0 - jobListMinContentW
+		if got := list.Width(); got != wantClamped {
+			t.Errorf("narrowed host: width = %v, want %v", got, wantClamped)
+		}
+		if cw := appkit.ViewBounds(content).Size.Width; cw < jobListMinContentW-1 {
+			t.Errorf("narrowed host crushed content width to %v, want >= %v", cw, jobListMinContentW)
+		}
+
+		// Widening host back to 800 pt restores the user's 450 pt width.
+		objc.Msg(win, "setContentSize:", appkit.Size{Width: testHostW, Height: testHostH})
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+		if got := list.Width(); got != 450 {
+			t.Errorf("widened host: width = %v, want restored 450", got)
+		}
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+}

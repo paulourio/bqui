@@ -195,7 +195,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	appkit.AddFilling(content, p.details.Scroll, 0)
 
 	p.rows = newRowInspector(rowInspectorOptions{
-		Post: s.main, Notify: s.notify, InsertPath: s.insertPath(), Colors: s.jsonColors,
+		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, InsertPath: s.insertPath(), Colors: s.jsonColors,
 	})
 	appkit.AddFilling(content, p.rows.View(), 0)
 	appkit.AddFilling(content, p.newPreview(), 0)
@@ -1296,6 +1296,7 @@ func (p *InspectorPane) setSubtitle(text string) {
 func (p *InspectorPane) newPreview() objc.ID {
 	p.preview = newResultsPane(p.s.main)
 	p.preview.Notify = p.s.notify
+	p.preview.NotifyError = p.s.notifyError
 	p.preview.SetEmptyText(previewEmptyText)
 
 	p.prompt = newPreviewPrompt(func() { p.LoadViewPreview() })

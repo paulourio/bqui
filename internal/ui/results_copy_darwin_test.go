@@ -130,6 +130,7 @@ func TestResultsCopyOffMain(t *testing.T) {
 
 	var (
 		notes []string
+		errs  []string
 		p     *ResultsPane
 		took  time.Duration
 	)
@@ -137,6 +138,7 @@ func TestResultsCopyOffMain(t *testing.T) {
 	clearPasteboard(t)
 	onMain(t, func() {
 		p = gridPane(g, &notes)
+		p.NotifyError = func(m string) { errs = append(errs, m) }
 		p.Table.SelectRows(0, int(lines)-1)
 
 		start := time.Now()
@@ -154,8 +156,8 @@ func TestResultsCopyOffMain(t *testing.T) {
 			t.Errorf("pasted %d bytes, want %d", len(got), len(want.Text))
 		}
 
-		if len(notes) == 0 || notes[len(notes)-1] != want.Msg || !strings.Contains(want.Msg, "100,000 lines") {
-			t.Errorf("notes %q, want %q", notes, want.Msg)
+		if len(notes) == 0 || notes[len(notes)-1] != want.Msg || !strings.Contains(want.Msg, "100,000 lines") || len(errs) != 0 {
+			t.Errorf("notes %q, errs %q, want %q", notes, errs, want.Msg)
 		}
 	})
 }
@@ -208,6 +210,7 @@ func TestCopyCellLazy(t *testing.T) {
 
 	var (
 		notes []string
+		errs  []string
 		p     *ResultsPane
 		took  time.Duration
 		items []appkit.MenuItem
@@ -216,6 +219,7 @@ func TestCopyCellLazy(t *testing.T) {
 	clearPasteboard(t)
 	onMain(t, func() {
 		p = gridPane(g, &notes)
+		p.NotifyError = func(m string) { errs = append(errs, m) }
 
 		start := time.Now()
 		items = p.menu(0, colPrefix+"0")
@@ -235,8 +239,8 @@ func TestCopyCellLazy(t *testing.T) {
 	})
 	waitMain(t, "the refused copy", func() bool { return !copyBusy() })
 	onMain(t, func() {
-		if got := appkit.PasteboardString(); got != "-marker-" || len(notes) != 1 || !strings.Contains(notes[0], "the value is 85.33 MiB") {
-			t.Errorf("64 MiB cell: pasted %.20q, notes %q", got, notes)
+		if got := appkit.PasteboardString(); got != "-marker-" || len(notes) != 0 || len(errs) != 1 || !strings.Contains(errs[0], "the value is 85.33 MiB") {
+			t.Errorf("64 MiB cell: pasted %.20q, notes %q, errs %q", got, notes, errs)
 		}
 
 		p.RunMenuItem("Copy Cell Value", 0, colPrefix+"1")

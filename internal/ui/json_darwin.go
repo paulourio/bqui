@@ -51,8 +51,10 @@ type JSONPane struct {
 
 	post   func(func()) // the window's main-thread dispatch
 	notify func(string) // app messages (nil: dropped)
-	sink   rowSink      // where rows open (nil: nowhere)
-	res    *ResultsPane // the results pane whose run the rows are (nil: none)
+	// NotifyError shows copy errors (nil: falls back to notify).
+	NotifyError func(string)
+	sink        rowSink      // where rows open (nil: nowhere)
+	res         *ResultsPane // the results pane whose run the rows are (nil: none)
 
 	grid    *results.Grid
 	rows    int64
@@ -503,6 +505,14 @@ func (p *JSONPane) startCopy(job copyJob) {
 
 	if notify == nil {
 		notify = func(string) {}
+	}
+
+	if job.NotifyError == nil {
+		if p.NotifyError != nil {
+			job.NotifyError = p.NotifyError
+		} else {
+			job.NotifyError = notify
+		}
 	}
 
 	startCopy(p.post, notify, job)

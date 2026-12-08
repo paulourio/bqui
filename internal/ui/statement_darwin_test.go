@@ -236,3 +236,161 @@ func TestGraphTabShrinks(t *testing.T) {
 		onMain(t, func() { t.Errorf("after widening: width %v, want %v", tab.StatementWidth(), app.StatementWidth) })
 	}
 }
+
+// TestGraphTabStatementPanePerWindow checks that two main windows persist
+// distinct Exec Graph statement-pane width and fold states independently,
+// while an ephemeral tab (nil store, as in ResultsWindow) keeps its state
+// in memory only without overwriting any window.
+func TestGraphTabStatementPanePerWindow(t *testing.T) {
+	st, err := app.OpenState(app.StateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		tab1, tab2, tabRW *graphTab
+		win1, win2, winRW objc.ID
+	)
+
+	onMain(t, func() {
+		win1 = appkit.NewWindow("W1", appkit.MakeRect(100, 100, 900, 300))
+		tab1 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("main"), nil)
+		objc.Msg(win1, "setContentView:", tab1.View)
+		objc.Msg(win1, "orderFront:", objc.Nil)
+		objc.Msg(tab1.View, "layoutSubtreeIfNeeded")
+
+		win2 = appkit.NewWindow("W2", appkit.MakeRect(100, 100, 900, 300))
+		tab2 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("w2"), nil)
+		objc.Msg(win2, "setContentView:", tab2.View)
+		objc.Msg(win2, "orderFront:", objc.Nil)
+		objc.Msg(tab2.View, "layoutSubtreeIfNeeded")
+
+		winRW = appkit.NewWindow("RW", appkit.MakeRect(100, 100, 900, 300))
+		tabRW = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		objc.Msg(winRW, "setContentView:", tabRW.View)
+		objc.Msg(winRW, "orderFront:", objc.Nil)
+		objc.Msg(tabRW.View, "layoutSubtreeIfNeeded")
+	})
+
+	defer onMain(t, func() {
+		objc.Msg(win1, "close")
+		objc.Msg(win2, "close")
+		objc.Msg(winRW, "close")
+	})
+
+	if !pumpUntil(t, func() bool { return tab1.Restored() && tab2.Restored() && tabRW.Restored() }) {
+		t.Fatal("tabs never restored initial size")
+	}
+
+	onMain(t, func() {
+		tab1.SetStatementWidth(260)
+
+		if w1, f1 := st.Window("main").StatementPane(); math.Abs(w1-260) > 2 || f1 {
+			t.Errorf("main window after SetStatementWidth = (%v, %v), want (~260, false)", w1, f1)
+		}
+
+		objc.Msg(tab1.stmt.Fold, "performClick:", objc.Nil)
+
+		tab2.SetStatementWidth(480)
+
+		tabRW.SetStatementWidth(210)
+		objc.Msg(tabRW.stmt.Fold, "performClick:", objc.Nil)
+
+		w1, f1 := st.Window("main").StatementPane()
+		w2, f2 := st.Window("w2").StatementPane()
+
+		if math.Abs(w1-260) > 2 || !f1 {
+			t.Errorf("main window = (%v, %v), want (~260, true)", w1, f1)
+		}
+
+		if math.Abs(w2-480) > 2 || f2 {
+			t.Errorf("w2 = (%v, %v), want (~480, false)", w2, f2)
+		}
+
+		if !tabRW.Folded() || math.Abs(tabRW.width-210) > 2 {
+			t.Errorf("ResultsWindow tab = (%v, %v), want (~210, true)", tabRW.width, tabRW.Folded())
+		}
+	})
+
+	// New tabs opened on the same window IDs restore their distinct states.
+	var (
+		reopen1, reopen2 *graphTab
+		rwin1, rwin2     objc.ID
+	)
+
+	onMain(t, func() {
+		rwin1 = appkit.NewWindow("R1", appkit.MakeRect(100, 100, 900, 300))
+		reopen1 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("main"), nil)
+		objc.Msg(rwin1, "setContentView:", reopen1.View)
+		objc.Msg(rwin1, "orderFront:", objc.Nil)
+		objc.Msg(reopen1.View, "layoutSubtreeIfNeeded")
+
+		rwin2 = appkit.NewWindow("R2", appkit.MakeRect(100, 100, 900, 300))
+		reopen2 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("w2"), nil)
+		objc.Msg(rwin2, "setContentView:", reopen2.View)
+		objc.Msg(rwin2, "orderFront:", objc.Nil)
+		objc.Msg(reopen2.View, "layoutSubtreeIfNeeded")
+	})
+
+	defer onMain(t, func() {
+		objc.Msg(rwin1, "close")
+		objc.Msg(rwin2, "close")
+	})
+
+	if !pumpUntil(t, func() bool { return reopen1.Restored() && reopen2.Restored() }) {
+		t.Fatal("reopened tabs never restored")
+	}
+
+	onMain(t, func() {
+		if !reopen1.Folded() || math.Abs(reopen1.width-260) > 2 {
+			t.Errorf("reopened main = (%v, %v), want (~260, true)", reopen1.width, reopen1.Folded())
+		}
+
+		if reopen2.Folded() || math.Abs(reopen2.StatementWidth()-480) > 2 {
+			t.Errorf("reopened w2 = (%v, %v), want (~480, false)", reopen2.StatementWidth(), reopen2.Folded())
+		}
+	})
+}
+
+func TestStatementPaneFoldedStageScroll(t *testing.T) {
+	job := app.FakePlanJob()
+	pl := plan.FromJob(job)
+
+	var (
+		tab *graphTab
+		win objc.ID
+	)
+
+	onMain(t, func() {
+		win = appkit.NewWindow("Folded statement stage", appkit.MakeRect(100, 100, 900, 180))
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		objc.Msg(win, "setContentView:", tab.View)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
+		tab.stmt.SetJob(job, pl)
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+
+	if !pumpUntil(t, func() bool { return tab.Restored() && tab.stmt.Mapped() }) {
+		t.Fatal("tab or statement mapping never settled")
+	}
+
+	onMain(t, func() {
+		// Fold StatementPane, then select stage 13 (box at end of statement).
+		objc.Msg(tab.stmt.Fold, "performClick:", objc.Nil)
+		if !tab.Folded() {
+			t.Fatal("expected folded StatementPane")
+		}
+
+		tab.stmt.ShowStage(13)
+
+		// Unfolding must reveal and scroll stage 13's box into view.
+		objc.Msg(tab.Unfold, "performClick:", objc.Nil)
+		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
+
+		if !tab.stmt.Text.BoxInView() {
+			t.Error("unfolding StatementPane did not scroll stage 13's box into view")
+		}
+	})
+}

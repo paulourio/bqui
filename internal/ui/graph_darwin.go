@@ -26,9 +26,10 @@ type GraphPane struct {
 	// Func the editor theme's function colour, for call pills.
 	Hot, Func objc.ID
 
-	post    func(func())
-	notify  func(string)            // app messages (image copies)
-	onStage func(*plan.Plan, int64) // nil: a click only selects
+	post        func(func())
+	notify      func(string)            // app messages (image copies)
+	NotifyError func(string)            // error messages (nil: falls back to notify)
+	onStage     func(*plan.Plan, int64) // nil: a click only selects
 	// onCall hears the call picked from a pill ("" when cleared; nil:
 	// nobody listens).
 	onCall func(string)
@@ -205,11 +206,23 @@ func (g *GraphPane) CopyImage() {
 
 	defer func() { g.selected = sel }()
 
-	copyImage(g.post, g.notify, "execution graph", g.Canvas, size, func() {
+	copyImage(g.post, g.notify, g.notifyError, "execution graph", g.Canvas, size, func() {
 		r := appkit.Rect{Size: size}
 		appkit.FillRect(r, bg)
 		g.Draw(r)
 	})
+}
+
+func (g *GraphPane) notifyError(msg string) {
+	if g.NotifyError != nil {
+		g.NotifyError(msg)
+
+		return
+	}
+
+	if g.notify != nil {
+		g.notify(msg)
+	}
 }
 
 // palette resolves the graph's colours for the current drawing

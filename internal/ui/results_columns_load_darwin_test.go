@@ -111,6 +111,7 @@ func TestFailedLoadDoesNotSave(t *testing.T) {
 	var (
 		p     *ResultsPane
 		notes []string
+		errs  []string
 	)
 
 	onMain(t, func() {
@@ -120,11 +121,16 @@ func TestFailedLoadDoesNotSave(t *testing.T) {
 		t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
 
 		p.Notify = func(msg string) { notes = append(notes, msg) }
+		p.NotifyError = func(msg string) { errs = append(errs, msg) }
 		p.SetStyleKey("k")
 	})
 
-	if !pumpUntil(t, func() bool { return len(notes) > 0 }) {
-		t.Fatal("no message about the failed load")
+	if !pumpUntil(t, func() bool { return len(errs) > 0 }) {
+		t.Fatal("no error message about the failed load")
+	}
+
+	if len(notes) != 0 {
+		t.Errorf("Notify was called on failed column-style load: %q", notes)
 	}
 
 	onMain(t, func() {
