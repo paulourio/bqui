@@ -52,6 +52,13 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 
 	var costBefore appkit.Rect
 
+	edited := func() bool { return objc.Send[bool](s.Window, "isDocumentEdited") }
+
+	// Start from a clean document so window-edited-dot observes this flow's
+	// own edit rather than any pending autosave left by an earlier flow.
+	_ = s.Workspace.Flush()
+	waitMain(loadTimeout, func() bool { return !edited() })
+
 	onMain(func() {
 		r.CostBefore, costBefore = showEstimate(s)
 		r.Title = objc.GoString(objc.Msg(s.Window, "title"))
@@ -61,10 +68,10 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 			r.WantTitle, r.WantSubtitle = q.Name, q.Workbook
 		}
 
-		s.Editor.SetText(sqlErrorsBad)
+		s.Editor.SetTextAt("", 0, 0)
+		s.Editor.InsertText(sqlErrorsBad)
 	})
 
-	edited := func() bool { return objc.Send[bool](s.Window, "isDocumentEdited") }
 	r.DotShown = waitMain(loadTimeout, edited)
 
 	shown := waitMain(loadTimeout, func() bool { return s.SQLErrors.Visible() && s.Editor.GutterErrors() > 0 })
@@ -102,7 +109,8 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 	waitMain(loadTimeout, func() bool { return s.Workspace.Tab().CursorLine == 1 })
 	onMain(func() {
 		r.JumpedLine, r.JumpFocused = s.Workspace.Tab().CursorLine, s.EditorFocused()
-		s.Editor.SetText(sqlErrorsGood)
+		s.Editor.SetTextAt("", 0, 0)
+		s.Editor.InsertText(sqlErrorsGood)
 	})
 
 	r.ClearedBar = waitMain(loadTimeout, func() bool { return !s.SQLErrors.Visible() })
