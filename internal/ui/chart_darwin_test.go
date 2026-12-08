@@ -208,9 +208,9 @@ func TestChartTabName(t *testing.T) {
 	}
 }
 
-// The context menu offers Copy Image, disabled without a chart, Number
-// Format, and the three palettes with the current one checked; Show
-// Values only on a heatmap.
+// The context menu offers Copy Image, disabled without a chart, Legend,
+// Number Format, and the three palettes with the current one checked;
+// Show Values only on a heatmap.
 func TestChartPaletteMenu(t *testing.T) {
 	s := newChartShell(t)
 
@@ -223,7 +223,7 @@ func TestChartPaletteMenu(t *testing.T) {
 		}
 
 		pal := menuAt(items, "Palette")
-		if !slices.Equal(titles, []string{chartCopyTitle, "", "Number Format", "Palette"}) || items[0].Enabled() ||
+		if !slices.Equal(titles, []string{chartCopyTitle, "", "Legend", "Number Format", "Palette"}) || items[0].Enabled() ||
 			pal.Submenu == nil || len(pal.Submenu.Items) != 3 {
 			t.Errorf("menu %q", titles)
 
