@@ -768,9 +768,23 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	objc.Msg(t.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
 	objc.Msg(t.Scroll, "setAutohidesScrollers:", true)
+	keepScrollersOutOfKeyLoop(t.Scroll)
 	OnScrollChange(t.Scroll, func() { t.syncVisibleColumns(false) })
 
 	return t
+}
+
+// keepScrollersOutOfKeyLoop stops a table's scrollers from taking keyboard
+// focus. From macOS 26 a visible scroller follows the table in the window's
+// Tab loop, so Tab out of the grid landed on the scroller rather than on the
+// next field. Rows are moved with the arrow keys, so nothing needs scroller
+// focus.
+func keepScrollersOutOfKeyLoop(scroll objc.ID) {
+	for _, sel := range []string{"verticalScroller", "horizontalScroller"} {
+		if s := objc.Msg(scroll, sel); s != objc.Nil {
+			objc.Msg(s, "setRefusesFirstResponder:", true)
+		}
+	}
 }
 
 // SetColumns replaces all columns.

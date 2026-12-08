@@ -320,8 +320,12 @@ func TestToolbarTogglesDrawNoTitle(t *testing.T) {
 			} {
 				for id, want := range s.want {
 					l := s.got[id]
-					if l.height == 0 || l.width > l.height+4 {
-						t.Errorf("%s, %s: button %gx%g, want an icon-only button at most %g wide", s.state, id, l.width, l.height, l.height+4)
+					// An icon-only toggle is about as wide as it is tall, with a
+					// few points of bezel: 34x28 for the sidebar and 40x36 for
+					// the inspector on macOS 26, 36x36 on macOS 27. A drawn
+					// title adds far more than the 8 points allowed here.
+					if l.height == 0 || l.width > l.height+8 {
+						t.Errorf("%s, %s: button %gx%g, want an icon-only button at most %g wide", s.state, id, l.width, l.height, l.height+8)
 					}
 
 					if !l.enabled {
