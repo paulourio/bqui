@@ -9,6 +9,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -550,30 +551,47 @@ func JobRowsFromRuns(runs []store.Run) []JobRow {
 	return out
 }
 
-// FilterJobRows keeps rows whose SQL, job ID or user contain every word of
-// q (case-insensitive).
+// jobGrammar is the job lists' grammar: job: matches the job ID, and each
+// other field has a qualifier of its own. A bare term searches all of them.
+var jobGrammar = search.Schema{
+	Fields:  []string{"job", "user", "state", "type", "error", "sql"},
+	Default: []string{"job", "user", "state", "type", "error", "sql"},
+}
+
+// Field implements search.Row for the job lists.
+func (r JobRow) Field(name string) (string, bool) {
+	switch name {
+	case "job":
+		return r.Ref.JobID, true
+	case "user":
+		return r.User, true
+	case "state":
+		return r.State, true
+	case "type":
+		return r.Type, true
+	case "error":
+		return r.Error, true
+	case "sql":
+		return r.SQL, true
+	}
+
+	return "", false
+}
+
+// FilterJobRows keeps the rows that match q under the job grammar (see
+// jobGrammar): every term must match, so "word shakes" keeps the rows whose
+// SQL, job ID or user contain both words.
 func FilterJobRows(rows []JobRow, q string) []JobRow {
-	words := strings.Fields(strings.ToLower(q))
-	if len(words) == 0 {
+	query := search.Parse(q, jobGrammar)
+	if query.Empty() {
 		return rows
 	}
 
 	var out []JobRow
 
-	for _, r := range rows {
-		hay := strings.ToLower(r.SQL + " " + r.Ref.JobID + " " + r.User)
-		match := true
-
-		for _, w := range words {
-			if !strings.Contains(hay, w) {
-				match = false
-
-				break
-			}
-		}
-
-		if match {
-			out = append(out, r)
+	for i := range rows {
+		if query.Match(&rows[i]) {
+			out = append(out, rows[i])
 		}
 	}
 

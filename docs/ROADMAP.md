@@ -138,6 +138,15 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 
 **Status: merged to `master` (`5e2adf0a`, 2026-12-06), upgrading `bqlang` to v1.21.0.** The spec is [search-everywhere.md](search-everywhere.md). Pressing `F3` (`bqui.searchEverywhere`) opens a native AppKit search panel (`internal/ui/picker_darwin.go`) backed by `picker.Session` (`internal/app/picker`). Each query searches catalog names and projected metadata (`bqlang/catalog` `PickerReader`), active library queries, BigQuery jobs, and saved snapshots across four modes (All, Find by Name, Grep SQL, and Grep Metadata), ranks hits in a bounded 100-entry heap, loads bounded previews on selection, and dispatches Return to the matching shell open action.
 
+### Search grammar
+
+**Status: partly built on `worktree-searchgrammar`, not merged.** `internal/search` parses one search-box grammar: whitespace-separated terms that must all match, `"phrases"`, `-negation`, and `field:value` qualifiers. The explorer tree filter uses `tb:` (table name), `ds:` (dataset), `pj:` (project); the job lists use `job:`, `user:`, `state:`, `type:`, `error:` and `sql:`. A bare term searches the item's own name or detail (explorer) or every job field (jobs). Search Everywhere, the runs pane and the other filters still use their old rules.
+
+Planned, not built:
+- **`q:` for query text:** matches the SQL of a job, a saved query or an open query, like Grep SQL. It would replace `sql:`, which is built but has no name in the spec.
+- **`label:key=value`:** matches objects whose labels have a key that contains `key` and a value that contains `value`. BigQuery jobs and tables carry labels; the job rows do not load them yet, so this needs the labels added to the job and table listings. The reading (`key` matches label keys, `value` matches label values) still needs confirming; the wording in the note was unclear.
+- **Subtree search:** `ds:foo bar` where `bar` appears in table schemas and field descriptions. The explorer tree does not load schemas, so this needs the catalog metadata that Grep Metadata uses.
+
 ---
 
 ## Open follow-ups

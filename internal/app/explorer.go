@@ -12,6 +12,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/search"
 )
 
 const loadTimeout = 60 * time.Second
@@ -146,6 +147,7 @@ type Explorer struct {
 	info   map[uint64]ObjectInfo
 	state  map[uint64]loadState
 	filter string
+	query  search.Query    // the parsed filter; no terms when none is set
 	vis    map[uint64]bool // nil when no filter
 	cache  explorerCache
 
@@ -385,13 +387,14 @@ func (e *Explorer) isDescendant(k, ancestor uint64) bool {
 	return false
 }
 
-// SetFilter shows only nodes whose title contains q (case-insensitive), their
-// ancestors, and the descendants of matching containers. "" clears it.
-// With a catalog search (SetCatalogSearch) and two or more characters,
-// it also searches the catalog index and shows its results, placing
-// those the loaded tree lacks (searchCatalog).
+// SetFilter shows only nodes that match q under the explorer grammar (see
+// search), their ancestors, and the descendants of matching containers. ""
+// clears it. With a catalog search (SetCatalogSearch) and two or more
+// characters, it also searches the catalog index with the raw text and shows
+// its results, placing those the loaded tree lacks (searchCatalog).
 func (e *Explorer) SetFilter(q string) {
 	e.filter = strings.ToLower(strings.TrimSpace(q))
+	e.query = search.Parse(e.filter, explorerGrammar)
 	e.searchCatalog()
 	e.refilter()
 	e.changed(RootID)
@@ -471,7 +474,7 @@ func (e *Explorer) refilter() {
 	e.cache = explorerCache{}
 	e.vis = nil
 
-	if e.filter != "" {
+	if !e.query.Empty() {
 		e.textFilter()
 		e.showHits()
 	}
@@ -501,7 +504,7 @@ func (e *Explorer) refilter() {
 }
 
 func (e *Explorer) textFilter() {
-	e.vis = e.tree.textVisible(e.filter)
+	e.vis = e.tree.textVisible(e.query)
 }
 
 func (e *Explorer) fail(id uint64, err error) func() {
