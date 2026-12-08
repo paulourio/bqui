@@ -1,6 +1,8 @@
 package results
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
 	"runtime"
 	"strings"
@@ -250,6 +252,120 @@ func TestRowJSONLineBoundsMemory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAppendRowJSONLimitBoundsMemory verifies AppendRowJSONLimit never grows
+// by len(s) when maxBytes is small, and matches encoding/json across the
+// smallStringThreshold boundary (<= 64 vs > 64 bytes).
+func TestAppendRowJSONLimitBoundsMemory(t *testing.T) {
+	const (
+		size     = 64 << 20
+		limit    = 1 << 20
+		maxBytes = 4096
+	)
+
+	fields := []Field{{Name: "s", Type: TypeString}}
+
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"plain", strings.Repeat("a", size)},
+		{"escaped", strings.Repeat("ab<日\n", size/8)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := []any{tc.val}
+
+			var (
+				out []byte
+				ok  bool
+			)
+
+			got := allocated(func() { out, ok = AppendRowJSONLimit(nil, fields, row, maxBytes) })
+			if ok || len(out) > maxBytes {
+				t.Fatalf("AppendRowJSONLimit(maxBytes=%d): ok=%v len=%d", maxBytes, ok, len(out))
+			}
+
+			if got >= limit {
+				t.Fatalf("AppendRowJSONLimit allocated %d bytes, want < %d", got, limit)
+			}
+		})
+	}
+
+	t.Run("threshold and escapes", func(t *testing.T) {
+		unit := "a\"b\\c\nd\x01e<f>g&h\u2028i\u2029j日\xff"
+		samples := []string{
+			strings.Repeat("x", smallStringThreshold-1),
+			strings.Repeat("x", smallStringThreshold),
+			strings.Repeat("x", smallStringThreshold+1),
+			strings.Repeat(unit, 3),
+			strings.Repeat(unit, 200),
+		}
+
+		for _, s := range samples {
+			wantStr, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := `{"s":` + string(wantStr) + `}`
+			row := []any{s}
+			full := AppendRowJSON(nil, fields, row)
+
+			if string(full) != want {
+				t.Fatalf("len=%d: got %s, want %s", len(s), clip(string(full)), clip(want))
+			}
+
+			if n := RowJSONBytes(fields, row); n != len(full) {
+				t.Fatalf("len=%d: RowJSONBytes=%d, want %d", len(s), n, len(full))
+			}
+
+			if out, ok := AppendRowJSONLimit(nil, fields, row, len(full)); !ok || !bytes.Equal(out, full) {
+				t.Fatalf("len=%d exact limit: ok=%v len=%d want=%d", len(s), ok, len(out), len(full))
+			}
+
+			if out, ok := AppendRowJSONLimit(nil, fields, row, len(full)-1); ok || len(out) > len(full)-1 {
+				t.Fatalf("len=%d under limit: ok=%v len=%d", len(s), ok, len(out))
+			}
+		}
+	})
+
+	t.Run("maxInt, multi-byte escape cap, TypeJSON cap, and CopyNDJSON rem==0", func(t *testing.T) {
+		out, ok := AppendRowJSONLimit(nil, fields, []any{"hello"}, math.MaxInt)
+		if !ok || string(out) != `{"s":"hello"}` {
+			t.Fatalf("MaxInt: ok=%v out=%q", ok, out)
+		}
+
+		// len(s) == 1000 <= maxBytes-2 enters appendStringBounded, where '<' expands 6x.
+		escOut, escOK := AppendRowJSONLimit(nil, fields, []any{strings.Repeat("<", 1000)}, maxBytes)
+		if escOK || len(escOut) > maxBytes {
+			t.Fatalf("escaped bounded overshoot: ok=%v len=%d max=%d", escOK, len(escOut), maxBytes)
+		}
+
+		// Huge TypeJSON value aborts at maxBytes without scanning/allocating 64 MiB.
+		jsonFields := []Field{{Name: "j", Type: TypeJSON}}
+		hugeJSON := `{"a":"` + strings.Repeat("x", size) + `"}`
+		var jOut []byte
+		var jOK bool
+		got := allocated(func() { jOut, jOK = AppendRowJSONLimit(nil, jsonFields, []any{hugeJSON}, maxBytes) })
+		if jOK || len(jOut) > maxBytes || got >= limit {
+			t.Fatalf("huge TypeJSON: ok=%v len=%d alloc=%d", jOK, len(jOut), got)
+		}
+
+		// CopyLines(CopyNDJSON) with rem == 0 on row 1 must not treat 0 as unlimited.
+		m := &MemoryStore{}
+		g := NewGrid(fields, m)
+		AppendRows(g, m, [][]any{{"x"}, {strings.Repeat("y", 16<<20)}})
+		g.Finish(nil)
+
+		var cp CopyOut
+		cpAlloc := allocated(func() {
+			cp = mustCopy(t, g, CopyNDJSON, lineSeq(0, 1), CopyLimits{Bytes: 11, Lines: 10})
+		})
+		if cp.Lines != 1 || cp.Cut != CutBytes || cpAlloc >= limit {
+			t.Fatalf("CopyNDJSON rem==0: lines=%d cut=%v alloc=%d", cp.Lines, cp.Cut, cpAlloc)
+		}
+	})
 }
 
 func benchRow() ([]Field, []any) {

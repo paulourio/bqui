@@ -243,7 +243,7 @@ func (c *copier) encodeNDJSONRow(fields []Field, values []any, row []byte) ([]by
 	}
 
 	rem := c.lim.Bytes - c.b.Len() - 1 // leave room for '\n'
-	if rem >= 0 {
+	if rem > 0 {
 		var ok bool
 		if row, ok = AppendRowJSONLimit(row[:0], fields, values, rem); ok {
 			return append(row, '\n'), true
