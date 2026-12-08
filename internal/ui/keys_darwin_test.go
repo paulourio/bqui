@@ -84,7 +84,8 @@ func TestMenusFollowKeymap(t *testing.T) {
 		}{
 			{"File", "New Query", "n", cmd},
 			{"File", "New Window", "n", cmd | shift},
-			{"File", "New Workbook", "", 0},
+			{"File", "New Folder…", "", 0},
+			{"File", "Open Folder…", "o", cmd | appkit.ModOption},
 			{"Edit", "Insert Reference", "i", cmd},
 			{"Edit", "Copy SQL Reference", "", 0},
 			{"Query", "Stop", ".", cmd},

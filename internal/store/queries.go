@@ -226,8 +226,10 @@ func encodeQuery(q SavedQuery, sqlText string) ([]byte, error) {
 		buf.WriteString(headerClose)
 	}
 
-	buf.WriteString(strings.TrimRight(sqlText, "\n"))
-	buf.WriteString("\n")
+	if sqlText != "" || meta.Len() > 0 {
+		buf.WriteString(strings.TrimRight(sqlText, "\n"))
+		buf.WriteString("\n")
+	}
 
 	return buf.Bytes(), nil
 }

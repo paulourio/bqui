@@ -112,6 +112,6 @@ func renameChecks(rep *Report, r renameResult) {
 	rep.check("workbooks-arrow-keys", r.ArrowMoved, "Down arrow moved the selection: %v", r.ArrowMoved)
 	rep.check("workbooks-f2-query", r.Err == "" && r.QueryAsked == "Rename Query" && r.QueryName == renamedQuery,
 		"prompt %q, query now %q %s", r.QueryAsked, r.QueryName, r.Err)
-	rep.check("workbooks-f2-workbook", r.WorkbookAsked == "Rename Workbook" && r.WorkbookName == renamedWorkbook,
+	rep.check("workbooks-f2-workbook", r.WorkbookAsked == "Rename Folder" && r.WorkbookName == renamedWorkbook,
 		"prompt %q, workbook now %q", r.WorkbookAsked, r.WorkbookName)
 }

@@ -4,6 +4,7 @@ package ui
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/editor"
@@ -171,15 +172,27 @@ func (s *Shell) SettingsBuilt() bool {
 	return s.prefs != nil && s.prefs.pane != nil
 }
 
-// SettingsSelectWorkbook picks a workbook in the Workbook tab's menu, as a
-// click does.
+// SettingsSelectWorkbook picks a folder in the Workbook tab's menu by relative
+// path or basename, as a click does.
 func (s *Shell) SettingsSelectWorkbook(name string) bool {
 	if s.prefs == nil {
 		return false
 	}
 
+	var root string
+	if lib := s.prefs.shell().Workspace.Library(); lib != nil {
+		root = lib.Root
+	}
+
 	for i, dir := range s.prefs.workbooks {
-		if filepath.Base(dir) == name {
+		rel := ""
+		if root != "" {
+			if r, err := filepath.Rel(root, dir); err == nil && !strings.HasPrefix(r, "..") {
+				rel = filepath.ToSlash(r)
+			}
+		}
+
+		if rel == name || filepath.Base(dir) == name {
 			appkit.SelectPopUp(s.prefs.workbook, i)
 			s.prefs.wbIndex = i
 			s.prefs.selectTab(int(settings.LevelWorkbook))

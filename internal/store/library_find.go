@@ -13,7 +13,7 @@ import (
 
 // FindLimits bounds a content search of the library.
 type FindLimits struct {
-	MaxEntries int   // workbooks and files listed, in all
+	MaxEntries int   // folders and files listed, in all
 	MaxBytes   int64 // file bytes read, in all
 }
 
@@ -30,59 +30,216 @@ type FindResult struct {
 	Skipped   int    // files over MaxQueryBytes or unreadable
 }
 
-// FindQuery returns the first query, in tree order (workbooks, then their
-// queries, both by compareNames), whose SQL body satisfies match.
+// FindQuery returns the first query, in tree display order (root and nested
+// non-skipped folders up to fsbound.DefaultLimits.MaxDepth, honoring custom
+// order and custom display titles), whose SQL body satisfies match.
 //
-// It looks only where the tree does: non-hidden workbook folders and the
-// non-hidden regular .sql files directly inside them (no subfolders, no
-// symbolic links). It skips the file at skip and does not read a file
-// smaller than minSize bytes, since its body cannot match. A file over
-// MaxQueryBytes or one that fails to read is counted in Skipped. When a
-// limit is reached the search stops with Truncated set and Limit naming
-// it; that is not an error. A cancelled ctx returns ctx.Err().
+// It skips symbolic links, hidden files, and skip, and does not read a file
+// smaller than minSize bytes. A file over MaxQueryBytes or unreadable counts in
+// Skipped. When a limit is reached the search stops with Truncated set and
+// Limit naming it; that is not an error. A cancelled ctx returns ctx.Err().
 func (l *Library) FindQuery(ctx context.Context, lim FindLimits, skip string, minSize int64,
 	match func(body string) bool,
 ) (FindResult, error) {
-	f := finder{lim: lim, left: lim.MaxEntries}
+	meta, _ := l.AnchorStore().Meta()
+	f := finder{
+		lib:      l,
+		meta:     meta,
+		lim:      lim,
+		left:     lim.MaxEntries,
+		maxDepth: fsbound.DefaultLimits.MaxDepth,
+	}
 
-	wbs, err := f.list(l.Root)
+	entries, err := f.list(l.Root)
 	if err != nil {
 		return f.res, fmt.Errorf("store: search library: %w", err)
 	}
 
-	for _, wb := range dirsOf(wbs) {
-		files, lerr := f.list(filepath.Join(l.Root, wb))
-		if lerr != nil {
-			continue // a workbook that vanished or is unreadable is not fatal
-		}
-
-		for _, e := range queriesOf(files) {
-			path := filepath.Join(l.Root, wb, e.Name())
-
-			done, ferr := f.visit(ctx, path, e, skip, minSize, match)
-			if ferr != nil || done {
-				if f.res.Found {
-					name := strings.TrimSuffix(e.Name(), sqlExt)
-					f.res.Query = Query{Name: name, Path: path, Workbook: wb}
-				}
-
-				return f.res, ferr
-			}
-		}
-
-		if f.res.Truncated {
-			break
-		}
+	if err := f.walkDir(ctx, l.Root, "", 0, entries, skip, minSize, match); err != nil {
+		return f.res, err
 	}
 
 	return f.res, ctx.Err()
 }
 
 type finder struct {
-	lim  FindLimits
-	left int   // entries still allowed
-	read int64 // bytes read so far
-	res  FindResult
+	lib      *Library
+	meta     TreeMeta
+	lim      FindLimits
+	left     int // entries still allowed
+	maxDepth int
+	read     int64 // bytes read so far
+	res      FindResult
+}
+
+func (f *finder) walkDir(ctx context.Context, dirPath, relDir string, depth int, entries []fs.DirEntry,
+	skip string, minSize int64, match func(string) bool,
+) error {
+	dirs, files, order := f.partitionEntries(dirPath, entries)
+
+	for _, item := range order {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		var (
+			stop bool
+			err  error
+		)
+		if item.isDir {
+			stop, err = f.walkSubdir(ctx, dirPath, relDir, dirs[item.idx], depth, skip, minSize, match)
+		} else {
+			stop, err = f.visitQueryEntry(ctx, dirPath, relDir, files[item.idx], skip, minSize, match)
+		}
+
+		if err != nil || stop {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (f *finder) walkSubdir(
+	ctx context.Context,
+	dirPath, relDir, subName string,
+	depth int,
+	skip string,
+	minSize int64,
+	match func(string) bool,
+) (stop bool, err error) {
+	if depth+1 > f.maxDepth {
+		f.cut(fmt.Sprintf("%d folder levels", f.maxDepth))
+
+		return false, nil
+	}
+
+	if f.res.Truncated && f.left <= 0 {
+		return true, nil
+	}
+
+	subPath := filepath.Join(dirPath, subName)
+	subRel := joinSlash(relDir, subName)
+
+	subEntries, lerr := f.list(subPath)
+	if lerr != nil {
+		return false, nil //nolint:nilerr // a folder that vanished or is unreadable is not fatal
+	}
+
+	if err = f.walkDir(ctx, subPath, subRel, depth+1, subEntries, skip, minSize, match); err != nil || f.res.Found {
+		return true, err
+	}
+
+	return f.res.Truncated && f.left <= 0, nil
+}
+
+func (f *finder) visitQueryEntry(
+	ctx context.Context,
+	dirPath, relDir string,
+	e fs.DirEntry,
+	skip string,
+	minSize int64,
+	match func(string) bool,
+) (stop bool, err error) {
+	path := filepath.Join(dirPath, e.Name())
+	done, ferr := f.visit(ctx, path, e, skip, minSize, match)
+	if ferr != nil || done {
+		if f.res.Found {
+			stem := strings.TrimSuffix(e.Name(), sqlExt)
+			f.res.Query = Query{
+				Name:     stem,
+				Title:    f.lib.titleFromMeta(f.meta, path, stem),
+				Path:     path,
+				Workbook: relDir,
+			}
+		}
+
+		return true, ferr
+	}
+
+	return false, nil
+}
+
+type orderedEntry struct {
+	isDir bool
+	idx   int
+}
+
+func (f *finder) partitionEntries(dirPath string, es []fs.DirEntry) (dirs []string, files []fs.DirEntry, order []orderedEntry) {
+	dirs = dirsOf(es)
+	files = queriesOf(es, func(fileName string) string {
+		stem := strings.TrimSuffix(fileName, sqlExt)
+		if t := f.lib.titleFromMeta(f.meta, filepath.Join(dirPath, fileName), stem); t != "" {
+			return t
+		}
+
+		return stem
+	})
+
+	var saved []string
+	if f.lib != nil {
+		saved = f.meta.OrderOf(f.lib.anchorRelDir(dirPath))
+	}
+
+	order = buildEntryOrder(dirs, files, saved)
+
+	return dirs, files, order
+}
+
+func buildEntryOrder(dirs []string, files []fs.DirEntry, saved []string) []orderedEntry {
+	out := make([]orderedEntry, 0, len(dirs)+len(files))
+	if len(saved) == 0 {
+		for i := range dirs {
+			out = append(out, orderedEntry{isDir: true, idx: i})
+		}
+
+		for i := range files {
+			out = append(out, orderedEntry{isDir: false, idx: i})
+		}
+
+		return out
+	}
+
+	dirByName := make(map[string]int, len(dirs))
+	for i, d := range dirs {
+		dirByName[d] = i
+	}
+
+	fileByName := make(map[string]int, len(files))
+	for i, e := range files {
+		fileByName[e.Name()] = i
+	}
+
+	usedDir := make([]bool, len(dirs))
+	usedFile := make([]bool, len(files))
+
+	for _, name := range saved {
+		if di, ok := dirByName[name]; ok && !usedDir[di] {
+			usedDir[di] = true
+			out = append(out, orderedEntry{isDir: true, idx: di})
+
+			continue
+		}
+
+		if fi, ok := fileByName[name]; ok && !usedFile[fi] {
+			usedFile[fi] = true
+			out = append(out, orderedEntry{isDir: false, idx: fi})
+		}
+	}
+
+	for i := range dirs {
+		if !usedDir[i] {
+			out = append(out, orderedEntry{isDir: true, idx: i})
+		}
+	}
+
+	for i := range files {
+		if !usedFile[i] {
+			out = append(out, orderedEntry{isDir: false, idx: i})
+		}
+	}
+
+	return out
 }
 
 func (f *finder) cut(limit string) {
@@ -155,7 +312,7 @@ func dirsOf(es []fs.DirEntry) []string {
 	var out []string
 
 	for _, e := range es {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() && !fsbound.SkipDir(e.Name()) {
 			out = append(out, e.Name())
 		}
 	}
@@ -165,7 +322,7 @@ func dirsOf(es []fs.DirEntry) []string {
 	return out
 }
 
-func queriesOf(es []fs.DirEntry) []fs.DirEntry {
+func queriesOf(es []fs.DirEntry, label func(fileName string) string) []fs.DirEntry {
 	var out []fs.DirEntry
 
 	for _, e := range es {
@@ -176,6 +333,10 @@ func queriesOf(es []fs.DirEntry) []fs.DirEntry {
 	}
 
 	slices.SortFunc(out, func(a, b fs.DirEntry) int {
+		if c := compareNames(label(a.Name()), label(b.Name())); c != 0 {
+			return c
+		}
+
 		return compareNames(strings.TrimSuffix(a.Name(), sqlExt), strings.TrimSuffix(b.Name(), sqlExt))
 	})
 

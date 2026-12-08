@@ -246,13 +246,21 @@ func resolveLibraryDoc(ws *app.Workspace, doc string) (path, name string, ok boo
 		return "", "", false
 	}
 
-	if p := ws.Sidecars().PathOf(doc); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			if q, found := lib.Find(p); found {
-				return q.Path, q.Name, true
-			}
+	if p, n, found := statLibraryDoc(lib, ws.Sidecars().PathOf(doc)); found {
+		return p, n, true
+	}
 
-			return p, strings.TrimSuffix(filepath.Base(p), ".sql"), true
+	if db := ws.DB(); db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		dbPath, err := db.PathByFileIdentity(ctx, doc)
+		cancel()
+
+		if err == nil {
+			if p, n, found := statLibraryDoc(lib, dbPath); found {
+				ws.Sidecars().Bind(doc, p)
+
+				return p, n, true
+			}
 		}
 	}
 
@@ -265,36 +273,42 @@ func resolveLibraryDoc(ws *app.Workspace, doc string) (path, name string, ok boo
 	return "", "", false
 }
 
-func scanLibraryDoc(lib *store.Library, doc string) (path, name string, ok bool) {
-	wbs, _, err := lib.Workbooks()
-	if err != nil {
+func statLibraryDoc(lib *store.Library, p string) (path, name string, ok bool) {
+	if p == "" {
 		return "", "", false
 	}
 
-	checked := 0
-	for _, w := range wbs {
-		if checked >= maxTreeEntries {
-			break
-		}
-
-		qs, _, err := lib.Queries(w.Name)
-		if err != nil {
-			continue
-		}
-
-		for _, q := range qs {
-			checked++
-			if checked > maxTreeEntries {
-				break
-			}
-
-			if meta, _, err := store.ReadQuery(q.Path); err == nil && meta.ID == doc {
-				return q.Path, q.Name, true
-			}
-		}
+	if _, err := os.Stat(p); err != nil {
+		return "", "", false
 	}
 
-	return "", "", false
+	if q, found := lib.Find(p); found {
+		return q.Path, q.DisplayTitle(), true
+	}
+
+	return p, strings.TrimSuffix(filepath.Base(p), ".sql"), true
+}
+
+func scanLibraryDoc(lib *store.Library, doc string) (path, name string, ok bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	checked := 0
+	_, _ = lib.WalkPickerQueries(ctx, func(q store.Query) {
+		checked++
+		if checked > maxTreeEntries {
+			cancel()
+
+			return
+		}
+
+		if id, err := store.QueryID(q.Path); err == nil && id == doc {
+			path, name, ok = q.Path, q.DisplayTitle(), true
+			cancel()
+		}
+	})
+
+	return path, name, ok
 }
 
 // composeDir is bqui's folder for the agent CLIs.

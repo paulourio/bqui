@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -177,6 +178,26 @@ func (k *Sidecars) PathOf(id string) string {
 	defer k.mu.Unlock()
 
 	return k.pathLocked(id)
+}
+
+// IDOf returns the bound file ID of path when known in memory ("" unknown).
+func (k *Sidecars) IDOf(path string) string {
+	if k == nil || path == "" {
+		return ""
+	}
+
+	clean := filepath.Clean(path)
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	for el := k.idOrder.Front(); el != nil; el = el.Next() {
+		if b := bindingOf(el); b.path == clean {
+			return b.id
+		}
+	}
+
+	return ""
 }
 
 func (k *Sidecars) pathLocked(id string) string {
@@ -532,12 +553,23 @@ func (k *Sidecars) Move(from string, move func() (string, error)) error {
 	k.io.Lock()
 	defer k.io.Unlock()
 
+	fromCanon := store.CanonicalPath(from)
+
 	to, err := move()
 	if err != nil {
 		return err
 	}
 
+	toCanon := store.CanonicalPath(to)
 	from, to = filepath.Clean(from), filepath.Clean(to)
+
+	if k.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		if merr := k.db.MoveFileIdentity(ctx, fromCanon, toCanon, false); merr != nil {
+			k.log.Warn("file identity not moved", "from", from, "to", to, "err", merr)
+		}
+		cancel()
+	}
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -545,7 +577,7 @@ func (k *Sidecars) Move(from string, move func() (string, error)) error {
 	if el, ok := k.entries[from]; ok {
 		delete(k.entries, from)
 
-		if old, taken := k.entries[to]; taken { // a stale entry of a file gone from there
+		if old, taken := k.entries[to]; taken && old != el { // a stale entry of a file gone from there
 			k.order.Remove(old)
 		}
 
@@ -562,6 +594,74 @@ func (k *Sidecars) Move(from string, move func() (string, error)) error {
 	for _, el := range k.ids {
 		if b := bindingOf(el); b.path == from {
 			b.path = to
+		}
+	}
+
+	return nil
+}
+
+// MoveDir runs move, which renames or moves the directory fromDir on disk and
+// returns its new directory path, while no sidecar is read or written; then
+// every in-memory sidecar, pending write, ID binding, and SQLite
+// file_identities row under fromDir follows the new directory path.
+func (k *Sidecars) MoveDir(fromDir string, move func() (string, error)) error {
+	if k == nil {
+		_, err := move()
+
+		return err
+	}
+
+	k.io.Lock()
+	defer k.io.Unlock()
+
+	fromCanon := store.CanonicalPath(fromDir)
+
+	toDir, err := move()
+	if err != nil {
+		return err
+	}
+
+	toCanon := store.CanonicalPath(toDir)
+	fromDir, toDir = filepath.Clean(fromDir), filepath.Clean(toDir)
+
+	if k.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		if merr := k.db.MoveFileIdentity(ctx, fromCanon, toCanon, true); merr != nil {
+			k.log.Warn("folder file identities not moved", "from", fromDir, "to", toDir, "err", merr)
+		}
+		cancel()
+	}
+
+	prefix := fromDir + string(filepath.Separator)
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	moved := map[string]*list.Element{}
+	for p, el := range k.entries {
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			delete(k.entries, p)
+			np := filepath.Join(toDir, rest)
+			if old, taken := k.entries[np]; taken && old != el {
+				k.order.Remove(old)
+			}
+
+			entryOf(el).path = np
+			moved[np] = el
+		}
+	}
+
+	maps.Copy(k.entries, moved)
+
+	for i, p := range k.queue {
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			k.queue[i] = filepath.Join(toDir, rest)
+		}
+	}
+
+	for _, el := range k.ids {
+		if b := bindingOf(el); strings.HasPrefix(b.path, prefix) {
+			b.path = filepath.Join(toDir, strings.TrimPrefix(b.path, prefix))
 		}
 	}
 

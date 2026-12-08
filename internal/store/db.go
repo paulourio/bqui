@@ -142,6 +142,14 @@ var schema = []string{
 	`CREATE TRIGGER runs_ad AFTER DELETE ON runs BEGIN
 		INSERT INTO runs_fts(runs_fts, rowid, sql, job_id) VALUES('delete', old.id, old.sql, old.job_id);
 	END`,
+	// Stable local identities for plain .sql files without a /* bqui */ header,
+	// so opening or running queries in a repository never modifies them on disk.
+	`CREATE TABLE file_identities (
+		path TEXT PRIMARY KEY,
+		file_id TEXT UNIQUE NOT NULL,
+		last_seen INTEGER NOT NULL
+	)`,
+	`CREATE INDEX file_identities_seen ON file_identities(last_seen)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.

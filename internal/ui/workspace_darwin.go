@@ -21,10 +21,10 @@ const (
 	SidebarWorkbooks
 )
 
-// sidebar stacks the Explorer and Workbooks panes under a switcher.
+// sidebar stacks the Explorer and Queries panes under a switcher.
 func (s *Shell) sidebar() objc.ID {
 	s.Workbooks = newWorkbooksPane(s)
-	s.sideTabs = appkit.NewSegmented([]string{"Explorer", "Workbooks"}, s.SelectSidebar)
+	s.sideTabs = appkit.NewSegmented([]string{"Explorer", "Queries"}, s.SelectSidebar)
 	s.sideViews = []objc.ID{s.Explorer.View, s.Workbooks.View}
 
 	v := appkit.NewView()
@@ -152,12 +152,35 @@ func (s *Shell) updateTitle() {
 	s.syncControls()
 }
 
-// showTitle sets the window's title (the query), subtitle (its workbook)
-// and edited dot from the open document; cheap enough to call after every
-// autosave.
+// showTitle sets the window's title (the query), subtitle (its folder, prefixed
+// with the root folder name when windows span more than one root), titlebar
+// proxy icon (representedURL), and edited dot from the open document; cheap
+// enough to call after every autosave.
 func (s *Shell) showTitle() {
 	d := s.Workspace.DocTitle()
-	appkit.SetWindowDocument(s.Window, d.Title, d.Subtitle, d.Edited, d.Draft)
+	lib := s.Workspace.Library()
+
+	subtitle := d.Subtitle
+	if s.App != nil && lib != nil && lib.Name != "" && s.distinctLibraryCount() > 1 {
+		if subtitle == "" {
+			subtitle = lib.Name
+		} else {
+			subtitle = lib.Name + " · " + subtitle
+		}
+	}
+
+	appkit.SetWindowDocument(s.Window, d.Title, subtitle, d.Edited, d.Draft)
+
+	repPath := ""
+	if !d.Draft {
+		if f := s.Workspace.Tab().File; f != "" {
+			repPath = f
+		} else if lib != nil && lib.Root != "" {
+			repPath = lib.Root
+		}
+	}
+
+	appkit.SetWindowRepresentedPath(s.Window, repPath)
 }
 
 // keepChanges asks before replacing edited text; false cancels.

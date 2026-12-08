@@ -27,8 +27,10 @@ type UIState struct {
 	// Expanded lists the expanded explorer containers ("project",
 	// "project.dataset"), parents first.
 	Expanded []string `json:"explorerExpanded,omitempty"`
-	// CollapsedWorkbooks lists the workbooks folded in the Workbooks tree
-	// (they start expanded).
+	// ExpandedFolders lists the relative folder paths expanded in the Queries
+	// tree (folders start collapsed except the open query's ancestors).
+	ExpandedFolders []string `json:"expandedFolders,omitempty"`
+	// CollapsedWorkbooks lists the workbooks folded in earlier builds.
 	CollapsedWorkbooks []string `json:"collapsedWorkbooks,omitempty"`
 	// CollapsedTableGroups lists the Workbooks table groups the user
 	// folded ("destination", "reference"); the rest start expanded.

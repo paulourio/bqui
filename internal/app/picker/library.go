@@ -17,8 +17,32 @@ type fileName struct {
 	qualified string
 }
 
+func makeFileName(q store.Query) fileName {
+	qual := q.Name
+	if q.Workbook != "" {
+		qual = q.Workbook + "/" + q.Name
+	}
+	return fileName{Query: q, qualified: qual}
+}
+
 func queryHit(q fileName) Hit {
-	return Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Title: q.Name, Detail: "Query · " + q.Workbook}
+	detail := "Query"
+	if q.Workbook != "" {
+		detail = "Query · " + q.Workbook
+	}
+	return Hit{Key: Key{Source: Queries, Name: q.Path}, Path: q.Path, Title: q.DisplayTitle(), Detail: detail}
+}
+
+func queryNameScore(m *matcher, q fileName) int {
+	title := q.DisplayTitle()
+	s := nameScore(m, title, q.qualified)
+	if q.Name != title {
+		s = max(s, m.nameScore(q.Name))
+	}
+	if q.Workbook != "" && q.Name != title {
+		s = max(s, m.nameScore(q.Workbook+"/"+title))
+	}
+	return s
 }
 
 func nameScore(m *matcher, title, qualified string) int {
@@ -79,9 +103,9 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 	if !ok || strings.HasPrefix(q.Workbook, ".") || strings.HasPrefix(q.Name, ".") {
 		return
 	}
-	f := fileName{Query: q, qualified: q.Workbook + "/" + q.Name}
+	f := makeFileName(q)
 	if m.names() {
-		if score := nameScore(m, f.Name, f.qualified); score > 0 {
+		if score := queryNameScore(m, f); score > 0 {
 			h := queryHit(f)
 			h.FileID = id
 			h.Score = score
@@ -115,7 +139,7 @@ func (s *Session) listFiles() {
 	}
 	first := true
 	cut, err := s.opts.Workspace.Library().WalkPickerQueries(s.ctx, func(q store.Query) {
-		rows = append(rows, fileName{Query: q, qualified: q.Workbook + "/" + q.Name})
+		rows = append(rows, makeFileName(q))
 		if first || len(rows) == 64 {
 			flush(false, false, nil)
 			first = false
@@ -163,7 +187,7 @@ func (s *Session) matchFileNames(ctx context.Context, m *matcher, out *sendHits,
 		if q.Path == current.File {
 			continue
 		}
-		score := nameScore(m, q.Name, q.qualified)
+		score := queryNameScore(m, *q)
 		if score == 0 {
 			continue
 		}
@@ -227,7 +251,13 @@ func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName,
 
 func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName, fileID string, meta store.SavedQuery, sql string, isOpen bool) {
 	if m.metadata() {
-		body := queryMetadata(q.Workbook, meta)
+		metaTitle := meta.Title
+		if q.Title != "" {
+			metaTitle = q.Title
+		}
+		metaCopy := meta
+		metaCopy.Title = metaTitle
+		body := queryMetadata(q.Workbook, metaCopy)
 		if span, ok := m.locateLines(ctx, body); ok {
 			h := queryHit(q)
 			h.FileID = fileID
@@ -268,33 +298,67 @@ func (s *Session) loadQueryIDs(ctx context.Context) error {
 		lib.ids = make(map[string]int)
 	}
 	current, id := s.opts.Workspace.PickerTab()
+	var missingPaths []string
+	missingIdx := make(map[string]int)
 	for ; lib.idsCursor < len(lib.files); lib.idsCursor++ {
-		q := lib.files[lib.idsCursor]
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if q.Path == current.File && id != "" {
-			lib.ids[id] = lib.idsCursor
-			continue
-		}
-		meta, _, used, err := store.ReadPickerQuery(q.Path, store.DefaultFindLimits.MaxBytes-lib.idsBytes, true)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		lib.idsBytes += used
+		q := lib.files[lib.idsCursor]
+		qid, stop, err := s.scanQueryHeaderID(ctx, q, current.File, id)
 		if err != nil {
-			lib.idsCut = true
-			if errors.Is(err, fsbound.ErrTooLarge) {
-				break
-			}
-			continue
+			return err
 		}
-		if qid := meta.ID; qid != "" {
+		if stop {
+			break
+		}
+		if qid != "" {
 			lib.ids[qid] = lib.idsCursor
+		} else {
+			missingPaths = append(missingPaths, q.Path)
+			missingIdx[q.Path] = lib.idsCursor
 		}
 	}
+	s.fillSQLiteQueryIDs(ctx, missingPaths, missingIdx)
 	lib.idsReady = true
 	return nil
+}
+
+func (s *Session) scanQueryHeaderID(ctx context.Context, q fileName, currentFile, currentID string) (qid string, stop bool, err error) {
+	if q.Path == currentFile && currentID != "" {
+		return currentID, false, nil
+	}
+	if sid := s.opts.Workspace.Sidecars().IDOf(q.Path); sid != "" {
+		return sid, false, nil
+	}
+	lib := &s.library
+	meta, _, used, rerr := store.ReadPickerQuery(q.Path, store.DefaultFindLimits.MaxBytes-lib.idsBytes, true)
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
+	lib.idsBytes += used
+	if rerr != nil {
+		lib.idsCut = true
+		return "", errors.Is(rerr, fsbound.ErrTooLarge), nil
+	}
+	return meta.ID, false, nil
+}
+
+func (s *Session) fillSQLiteQueryIDs(ctx context.Context, missingPaths []string, missingIdx map[string]int) {
+	if len(missingPaths) == 0 || s.reader == nil {
+		return
+	}
+	mapped, err := s.reader.LookupFileIdentities(ctx, missingPaths)
+	if err != nil {
+		return
+	}
+	for p, fid := range mapped {
+		if idx, ok := missingIdx[p]; ok && fid != "" {
+			if _, exists := s.library.ids[fid]; !exists {
+				s.library.ids[fid] = idx
+			}
+		}
+	}
 }
 
 func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits) error {
@@ -344,13 +408,17 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 }
 
 func snapshotHit(q fileName, row store.PickerSnapshot, label string) Hit {
-	return Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.Name, Detail: fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)}
+	detail := "Snapshot · " + label
+	if q.Workbook != "" {
+		detail = fmt.Sprintf("Snapshot · %s · %s", q.Workbook, label)
+	}
+	return Hit{Key: Key{Source: Snapshots, Name: row.FileID, ID: row.ID}, FileID: row.FileID, Path: q.Path, Title: q.DisplayTitle(), Detail: detail}
 }
 
 func emitSnapshotHead(m *matcher, out *sendHits, q fileName, row store.PickerSnapshot) {
 	var label string
 	if m.names() {
-		if score := nameScore(m, q.Name, ""); score > 0 {
+		if score := max(nameScore(m, q.DisplayTitle(), ""), nameScore(m, q.Name, "")); score > 0 {
 			label = row.Taken.Local().Format("2006-01-02 15:04")
 			h := snapshotHit(q, row, label)
 			h.Score = score

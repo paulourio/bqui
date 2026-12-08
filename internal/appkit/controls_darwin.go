@@ -367,6 +367,77 @@ func newSavePanel(title, dir, defaultName string) objc.ID {
 	return panel
 }
 
+// OpenFolder runs an open panel for choosing a single directory.
+func OpenFolder(title, dir string) (string, bool) {
+	panel := objc.Msg(objc.Cls("NSOpenPanel"), "openPanel")
+	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setCanChooseFiles:", false)
+	objc.Msg(panel, "setCanChooseDirectories:", true)
+	objc.Msg(panel, "setCanCreateDirectories:", true)
+	objc.Msg(panel, "setAllowsMultipleSelection:", false)
+
+	if dir != "" {
+		objc.Msg(panel, "setDirectoryURL:", fileURL(dir))
+	}
+
+	if objc.Send[int64](panel, "runModal") != modalResponseOK {
+		return "", false
+	}
+
+	return objc.GoString(objc.Msg(objc.Msg(panel, "URL"), "path")), true
+}
+
+// NoteRecentDocumentURL registers path with macOS's shared NSDocumentController
+// so Dock recents list opened folders natively.
+func NoteRecentDocumentURL(path string) {
+	if path == "" {
+		return
+	}
+
+	dc := objc.Msg(objc.Cls("NSDocumentController"), "sharedDocumentController")
+	if dc != objc.Nil {
+		objc.Msg(dc, "noteNewRecentDocumentURL:", fileURL(path))
+	}
+}
+
+// ClearRecentDocuments clears macOS's NSDocumentController recent items list.
+func ClearRecentDocuments() {
+	dc := objc.Msg(objc.Cls("NSDocumentController"), "sharedDocumentController")
+	if dc != objc.Nil {
+		objc.Msg(dc, "clearRecentDocuments:", objc.Nil)
+	}
+}
+
+// SetWindowRepresentedPath sets window's representedURL for the native macOS
+// titlebar proxy icon and ⌘-click path menu ("" clears representedURL).
+func SetWindowRepresentedPath(window objc.ID, path string) {
+	if window == objc.Nil {
+		return
+	}
+
+	var u objc.ID
+	if path != "" {
+		u = fileURL(path)
+	}
+
+	objc.Msg(window, "setRepresentedURL:", u)
+}
+
+// WindowRepresentedPath returns the filesystem path of window's representedURL
+// ("" when unset; tests and smoke checks).
+func WindowRepresentedPath(window objc.ID) string {
+	if window == objc.Nil {
+		return ""
+	}
+
+	u := objc.Msg(window, "representedURL")
+	if u == objc.Nil {
+		return ""
+	}
+
+	return objc.GoString(objc.Msg(u, "path"))
+}
+
 // OpenFile runs an open panel for one file with one of the extensions.
 func OpenFile(title, dir string, extensions ...string) (string, bool) {
 	panel := objc.Msg(objc.Cls("NSOpenPanel"), "openPanel")

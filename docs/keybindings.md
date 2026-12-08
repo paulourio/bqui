@@ -44,10 +44,11 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.resetLayout` | bqui > Reset Interface to Defaults… | none |
 | `bqui.newWindow` | File > New Window | ⇧⌘N |
 | `bqui.newQuery` | File > New Query | ⌘N |
+| `bqui.newWorkbook` | File > New Folder… | none |
 | `bqui.open` | File > Open… | ⌘O |
+| `bqui.openFolder` | File > Open Folder… | ⌥⌘O |
 | `bqui.save` | File > Save | ⌘S |
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
-| `bqui.newWorkbook` | File > New Workbook | none |
 | `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
 | `bqui.openQuery2` | Query > Open Query > Open Query 2 | ⌘2 |
 | `bqui.openQuery3` | Query > Open Query > Open Query 3 | ⌘3 |
@@ -61,7 +62,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
 | `bqui.toggleContent` | View > Show/Hide Editor and Results | ⌃⌘E |
 | `bqui.showExplorer` | View > Sidebar > Explorer | ⌥⌘0 |
-| `bqui.showWorkbooks` | View > Sidebar > Workbooks | ⌥⌘1 |
+| `bqui.showWorkbooks` | View > Sidebar > Queries | ⌥⌘1 |
 | `bqui.showResults` | View > Bottom Pane > Results | ⌃⌘1 |
 | `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
 | `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
@@ -94,11 +95,11 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 
 In Search Everywhere, ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID. Switching scopes keeps the search text.
 
-In the main window, ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
+In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Queries tree lists them, and put the focus in the editor. Dragging sibling queries in the Queries tree updates that same slot order. Those keys work while the Explorer shows, and a filter in the Queries tree does not change them. A slot with no query disables its menu item and its key beeps. While the Queries tree itself has focus, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
 
 The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘8 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the four tabs after it take ⌃⌘4 to ⌃⌘7 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
-⌘N creates a query in the current window. ⇧⌘N opens a new window with a new query in the current query’s workbook.
+⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌥⌘O opens another folder in a window, or focuses its window when that folder is already open.
 
 Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
 
@@ -122,7 +123,7 @@ A `when` clause on a `bqui.*` binding joins up to 8 conditions with `&&`, each o
 | `textInputFocus` | the SQL editor or a text field has focus |
 | `listFocus` | any tree, list or table has focus |
 | `explorerFocus` | the explorer tree has focus |
-| `workbooksFocus` | the Workbooks tree has focus |
+| `workbooksFocus` | the Queries tree has focus |
 | `resultsFocus` | the results grid has focus |
 
 Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry with a warning. Editor commands pass their `when` to Monaco unchanged, which evaluates its own context keys.

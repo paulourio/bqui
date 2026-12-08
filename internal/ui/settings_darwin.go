@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/paulourio/bqui/internal/logs"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/settings"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/tomledit"
 	"github.com/paulourio/bqui/internal/webkit"
 )
@@ -315,7 +317,10 @@ func rowTitle(text string, width float64) objc.ID {
 	return l
 }
 
-// followOpenQuery points the Workbook tab at the open query's workbook.
+// followOpenQuery populates the folder selector with any enclosing .git anchor
+// above lib.Root, the pruned query folder tree, direct non-skipped top-level
+// folders, and the open query's ancestor chain, pointing at the open query's
+// folder.
 func (p *prefsWindow) followOpenQuery() {
 	p.workbooks = nil
 	s := p.shell()
@@ -325,19 +330,9 @@ func (p *prefsWindow) followOpenQuery() {
 		return
 	}
 
-	entries, truncated, err := fsbound.ReadDir(lib.Root, maxSettingsWorkbooks)
-	if err != nil {
-		return
-	}
-
-	names := []string{}
-
-	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			p.workbooks = append(p.workbooks, filepath.Join(lib.Root, e.Name()))
-			names = append(names, e.Name())
-		}
-	}
+	doc := s.Workspace.DocPath()
+	paths, names, truncated := collectSettingsFolders(lib, doc)
+	p.workbooks = paths
 
 	if truncated {
 		names = append(names, fmt.Sprintf("(only the first %d folders are listed)", maxSettingsWorkbooks))
@@ -346,14 +341,83 @@ func (p *prefsWindow) followOpenQuery() {
 	appkit.SetPopUpItems(p.workbook, names, -1)
 
 	p.wbIndex = 0
-
-	if doc := s.Workspace.DocPath(); doc != "" {
-		if i := slices.Index(p.workbooks, filepath.Dir(doc)); i >= 0 {
+	if doc != "" {
+		if i := slices.Index(p.workbooks, filepath.Clean(filepath.Dir(doc))); i >= 0 {
 			p.wbIndex = i
 		}
 	}
 
 	appkit.SelectPopUp(p.workbook, p.wbIndex)
+}
+
+func collectSettingsFolders(lib *store.Library, doc string) (paths, names []string, truncated bool) {
+	seen := map[string]bool{}
+	cleanRoot := filepath.Clean(lib.Root)
+
+	add := func(dir, label string) {
+		clean := filepath.Clean(dir)
+		if clean == cleanRoot || seen[clean] {
+			return
+		}
+
+		if len(paths) >= maxSettingsWorkbooks {
+			truncated = true
+
+			return
+		}
+
+		seen[clean] = true
+		paths = append(paths, clean)
+		names = append(names, label)
+	}
+
+	if anchor := lib.Anchor(); anchor != "" && store.CanonicalPath(anchor) != store.CanonicalPath(lib.Root) {
+		add(anchor, "Repo: "+filepath.Base(anchor))
+	}
+
+	tree := lib.ReadTree(context.Background(), store.TreeLimits{
+		MaxEntries:       store.DefaultTreeLimits.MaxEntries,
+		MaxDepth:         store.DefaultTreeLimits.MaxDepth,
+		MaxFolderEntries: lib.FolderLimit(),
+	})
+	addSettingsTreeDirs(tree.Dirs, add)
+
+	if entries, topTrunc, err := fsbound.ReadDir(lib.Root, maxSettingsWorkbooks); err == nil {
+		truncated = truncated || topTrunc
+		for _, e := range entries {
+			if e.IsDir() && !fsbound.SkipDir(e.Name()) {
+				add(filepath.Join(lib.Root, e.Name()), e.Name())
+			}
+		}
+	}
+
+	addSettingsDocAncestors(lib.Root, doc, add)
+
+	return paths, names, truncated
+}
+
+func addSettingsTreeDirs(dirs []store.DirNode, add func(dir, label string)) {
+	for _, d := range dirs {
+		add(d.Path, d.RelDir)
+		addSettingsTreeDirs(d.Dirs, add)
+	}
+}
+
+func addSettingsDocAncestors(root, doc string, add func(dir, label string)) {
+	if doc == "" {
+		return
+	}
+
+	rel, err := filepath.Rel(root, filepath.Dir(doc))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
+
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i := 1; i <= len(parts); i++ {
+		subRel := strings.Join(parts[:i], "/")
+		add(filepath.Join(root, filepath.FromSlash(subRel)), subRel)
+	}
 }
 
 // env builds the tabs and the reference query of the selected tab.
@@ -394,7 +458,7 @@ func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
 	case settings.LevelWorkbook:
 		tab = wb
 
-		if wb.Dir != "" && filepath.Dir(ref) != wb.Dir {
+		if wb.Dir != "" && !strings.HasPrefix(ref, wb.Dir+string(filepath.Separator)) {
 			ref = filepath.Join(wb.Dir, "untitled.sql")
 		}
 	case settings.LevelUser:

@@ -84,27 +84,34 @@ func TestFindQueryTreeOrder(t *testing.T) {
 
 func TestFindQueryLooksWhereTheTreeDoes(t *testing.T) {
 	l := findLib(t, map[string]string{
-		"a/.hidden.sql":        "SELECT 1",
-		"a/.query-x.sql":       "SELECT 1",
-		"a/old/x.sql":          "SELECT 1",
-		".git/x.sql":           "SELECT 1",
-		"a/notes.txt":          "SELECT 1",
-		"build/Untitled-1.sql": "SELECT 9", // fsbound.SkipDir would leave this out
+		"a/.hidden.sql":         "SELECT 1",
+		"a/.query-x.sql":        "SELECT 1",
+		"node_modules/x.sql":    "SELECT 1",
+		"dbt_packages/x.sql":    "SELECT 1",
+		"target/x.sql":          "SELECT 1",
+		".git/x.sql":            "SELECT 1",
+		"a/notes.txt":           "SELECT 1",
+		"a/old/x.sql":           "SELECT 8", // nested subfolders are shown and searched
+		"models/Untitled-1.sql": "SELECT 9",
 	})
 
 	if res := find(t, l, DefaultFindLimits, "", 0, "SELECT 1"); res.Found {
 		t.Fatalf("found a file the tree hides: %+v", res)
 	}
 
-	if res := find(t, l, DefaultFindLimits, "", 0, "SELECT 9"); !res.Found || res.Query.Workbook != "build" {
-		t.Fatalf("workbook named build not searched: %+v", res)
+	if res := find(t, l, DefaultFindLimits, "", 0, "SELECT 8"); !res.Found || res.Query.Workbook != "a/old" {
+		t.Fatalf("nested folder a/old not searched: %+v", res)
 	}
 
-	if err := os.Symlink(filepath.Join(l.Root, "build", "Untitled-1.sql"), filepath.Join(l.Root, "a", "link.sql")); err != nil {
+	if res := find(t, l, DefaultFindLimits, "", 0, "SELECT 9"); !res.Found || res.Query.Workbook != "models" {
+		t.Fatalf("folder models not searched: %+v", res)
+	}
+
+	if err := os.Symlink(filepath.Join(l.Root, "models", "Untitled-1.sql"), filepath.Join(l.Root, "a", "link.sql")); err != nil {
 		t.Fatal(err)
 	}
 
-	if res := find(t, l, DefaultFindLimits, filepath.Join(l.Root, "build", "Untitled-1.sql"), 0, "SELECT 9"); res.Found {
+	if res := find(t, l, DefaultFindLimits, filepath.Join(l.Root, "models", "Untitled-1.sql"), 0, "SELECT 9"); res.Found {
 		t.Fatalf("followed a symbolic link: %+v", res)
 	}
 }

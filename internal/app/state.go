@@ -38,6 +38,8 @@ const (
 	// maxExpanded bounds restored explorer expansion, so a launch fetches
 	// at most this many projects and datasets.
 	maxExpanded = 64
+	// maxExpandedFolders bounds restored folder expansion in the Queries tree.
+	maxExpandedFolders = 256
 )
 
 // StateOptions configures a State.
@@ -182,6 +184,10 @@ func launchState(saved store.UIState, mode RestoreMode) store.UIState {
 		saved.Expanded = saved.Expanded[:maxExpanded]
 	}
 
+	if len(saved.ExpandedFolders) > maxExpandedFolders {
+		saved.ExpandedFolders = saved.ExpandedFolders[:maxExpandedFolders]
+	}
+
 	return cloneUI(saved)
 }
 
@@ -192,6 +198,12 @@ func (s *State) Mode() RestoreMode { return s.mode }
 // (layout version 1): this launch reads the first window's frame and
 // split sizes once from AppKit's autosave, then forgets those keys.
 func (s *State) FromAutosave() bool { return s.v1 }
+
+// LaunchWindows returns the saved window layouts this launch restores, in
+// front-to-back order.
+func (s *State) LaunchWindows() []store.WindowLayout {
+	return slices.Clone(s.launch.Windows)
+}
 
 // Started records that the launch completed, so the next one restores
 // everything again.
@@ -238,6 +250,40 @@ func (w Window) LaunchFrame() (frame string, splits *store.Splits) {
 	}
 
 	return l.Frame, splits
+}
+
+// LaunchLibrary returns the folder path saved for this window at quit ("" for
+// the default library).
+func (w Window) LaunchLibrary() string {
+	l, _ := w.s.launch.Window(w.id)
+
+	return l.Library
+}
+
+// Library returns the folder path recorded for this window ("" for the default
+// library).
+func (w Window) Library() string {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+
+	l, _ := w.s.layout.Window(w.id)
+
+	return l.Library
+}
+
+// SetLibrary records the window's folder path ("" for the default library) and
+// schedules a write when changed.
+func (w Window) SetLibrary(root string) {
+	w.s.mu.Lock()
+	defer w.s.mu.Unlock()
+
+	e := w.s.windowLocked(w.id)
+	if e.Library == root {
+		return
+	}
+
+	e.Library = root
+	w.s.scheduleLocked()
 }
 
 // UI returns a copy of the window's current panes and tabs.
@@ -612,14 +658,15 @@ type OpenFile struct{ Window, File string }
 // opened; the saved order and the key window are kept.
 func (s *State) ResetInterface(open []OpenFile) error {
 	type kept struct {
-		ui   store.UIState
-		view string
+		ui      store.UIState
+		library string
+		view    string
 	}
 
 	keep := make([]kept, len(open))
 	for i, o := range open {
 		w := s.Window(o.Window)
-		keep[i] = kept{ui: w.UI(), view: w.ViewState(o.File)}
+		keep[i] = kept{ui: w.UI(), library: w.Library(), view: w.ViewState(o.File)}
 	}
 
 	s.mu.Lock()
@@ -657,6 +704,9 @@ func (s *State) ResetInterface(open []OpenFile) error {
 
 		k, o := keep[i], open[i]
 		w := s.Window(o.Window)
+		if k.library != "" {
+			w.SetLibrary(k.library)
+		}
 		w.UpdateUI(func(u *store.UIState) {
 			u.Inspected, u.InspectorTab, u.Results = k.ui.Inspected, k.ui.InspectorTab, k.ui.Results
 		})
@@ -678,6 +728,7 @@ func (s *State) ResetInterface(open []OpenFile) error {
 
 func cloneUI(u store.UIState) store.UIState {
 	u.Expanded = slices.Clone(u.Expanded)
+	u.ExpandedFolders = slices.Clone(u.ExpandedFolders)
 	u.CollapsedWorkbooks = slices.Clone(u.CollapsedWorkbooks)
 	u.CollapsedTableGroups = slices.Clone(u.CollapsedTableGroups)
 	u.SchemaColumns = slices.Clone(u.SchemaColumns)

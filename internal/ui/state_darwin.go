@@ -33,6 +33,14 @@ func bottomTabFor(name string) (tab int, runsScope bool) {
 	return nameIndex(bottomTabNames, name, TabResults), false
 }
 
+func sidebarIndex(name string) int {
+	if name == "queries" {
+		return SidebarWorkbooks
+	}
+
+	return nameIndex(sidebarNames, name, SidebarExplorer)
+}
+
 func nameIndex(names []string, name string, fallback int) int {
 	if i := slices.Index(names, name); i >= 0 {
 		return i
@@ -56,11 +64,11 @@ func nameAt(names []string, i int) string {
 func (s *Shell) restoreLayout() {
 	l := s.layout.Launch()
 
-	// Expansion first: showing the Workbooks section builds its tree.
+	// Expansion first: showing the Queries section builds its tree.
 	s.Explorer.Model.RestoreExpanded(l.Expanded)
-	s.Workbooks.collapsed = slices.Clone(l.CollapsedWorkbooks)
+	s.Workbooks.expanded = slices.Clone(l.ExpandedFolders)
 	s.Workbooks.restoreTableGroups(l.CollapsedTableGroups)
-	s.SelectSidebar(nameIndex(sidebarNames, l.Sidebar, SidebarExplorer))
+	s.SelectSidebar(sidebarIndex(l.Sidebar))
 	s.Inspector.wantSeg = nameIndex(inspectorTabNames, l.InspectorTab, segSchema)
 	s.Inspector.schema.SetColumnOrder(l.SchemaColumns)
 	s.zoom = app.ZoomOf(l)
@@ -173,8 +181,10 @@ func (s *Shell) recordWorkbooksExpansion() {
 		return
 	}
 
-	collapsed, groups := slices.Clone(s.Workbooks.collapsed), s.Workbooks.collapsedTableGroups()
-	s.updateUI(func(u *store.UIState) { u.CollapsedWorkbooks, u.CollapsedTableGroups = collapsed, groups })
+	expanded, groups := slices.Clone(s.Workbooks.expanded), s.Workbooks.collapsedTableGroups()
+	s.updateUI(func(u *store.UIState) {
+		u.ExpandedFolders, u.CollapsedWorkbooks, u.CollapsedTableGroups = expanded, nil, groups
+	})
 }
 
 // recordResults saves the results shown when a run finishes; nothing

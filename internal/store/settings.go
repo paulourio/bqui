@@ -22,6 +22,8 @@ const (
 
 	// MaxSettingsBytes caps settings.json read by LoadSettings.
 	MaxSettingsBytes = 1 << 20
+	// MaxRecentFolders caps the recent folders list in settings.json.
+	MaxRecentFolders = 10
 )
 
 // DefaultPinned is pinned on first launch so the explorer is never empty.
@@ -41,6 +43,58 @@ type Settings struct {
 	Starred []string `json:"starredDatasets,omitempty"`
 	// StarredOnly shows only starred datasets in the explorer.
 	StarredOnly bool `json:"starredOnly,omitempty"`
+	// RecentFolders lists recently opened query folders, most recent first,
+	// capped at MaxRecentFolders.
+	RecentFolders []string `json:"recentFolders,omitempty"`
+}
+
+// NoteRecentFolder places folder at the front of RecentFolders, deduplicating
+// any earlier entry and capping the list at MaxRecentFolders. It reports
+// whether RecentFolders changed.
+func (s *Settings) NoteRecentFolder(folder string) bool {
+	if folder == "" {
+		return false
+	}
+
+	if len(s.RecentFolders) > 0 && s.RecentFolders[0] == folder && len(s.RecentFolders) <= MaxRecentFolders {
+		// Check there are no later duplicates.
+		if !slices.Contains(s.RecentFolders[1:], folder) {
+			return false
+		}
+	}
+
+	out := make([]string, 0, min(len(s.RecentFolders)+1, MaxRecentFolders))
+	out = append(out, folder)
+	for _, existing := range s.RecentFolders {
+		if existing == "" || existing == folder {
+			continue
+		}
+
+		if len(out) >= MaxRecentFolders {
+			break
+		}
+
+		out = append(out, existing)
+	}
+
+	if slices.Equal(s.RecentFolders, out) {
+		return false
+	}
+
+	s.RecentFolders = out
+
+	return true
+}
+
+// ClearRecentFolders empties RecentFolders and reports whether any were removed.
+func (s *Settings) ClearRecentFolders() bool {
+	if len(s.RecentFolders) == 0 {
+		return false
+	}
+
+	s.RecentFolders = nil
+
+	return true
 }
 
 // ToggleStar stars or unstars a dataset and reports whether it is now

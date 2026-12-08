@@ -26,12 +26,10 @@ const (
 // snapshotsItem is the query menu's "Snapshots" submenu: the query's
 // earlier versions, newest first, each restoring that version.
 func (p *WorkbooksPane) snapshotsItem(q store.Query) appkit.MenuItem {
-	fileID := ""
-	if p.s.isOpenQuery(q.Path) {
-		fileID = p.s.Workspace.FileID()
-	} else if id, err := store.QueryID(q.Path); err == nil {
-		fileID = id
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotMenuTimeout)
+	defer cancel()
+
+	fileID := p.s.Workspace.FileIDForPath(ctx, q.Path)
 
 	var (
 		list []store.Snapshot
@@ -39,11 +37,7 @@ func (p *WorkbooksPane) snapshotsItem(q store.Query) appkit.MenuItem {
 	)
 
 	if fileID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), snapshotMenuTimeout)
 		list, err = p.s.Workspace.Snapshots(ctx, fileID)
-
-		cancel()
-
 		if err != nil {
 			slog.Default().Warn("listing snapshots failed", "query", q.Path, "err", err)
 		}

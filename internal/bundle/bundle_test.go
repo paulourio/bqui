@@ -66,6 +66,21 @@ func TestRenderPlistEscapesXML(t *testing.T) {
 	if !strings.Contains(s, "<key>BQUIBuild</key><string>v1.2.3</string>") {
 		t.Fatalf("plist missing BQUIBuild:\n%s", s)
 	}
+
+	for _, want := range []string{
+		"<key>CFBundleDocumentTypes</key>",
+		"<string>public.folder</string>",
+		"<string>public.sql</string>",
+		"<key>LSHandlerRank</key><string>Alternate</string>",
+		"<key>NSDocumentsFolderUsageDescription</key>",
+		"<key>NSDesktopFolderUsageDescription</key>",
+		"<key>NSDownloadsFolderUsageDescription</key>",
+		"<key>NSNetworkVolumesUsageDescription</key>",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("plist missing %s:\n%s", want, s)
+		}
+	}
 }
 
 func TestRoot(t *testing.T) {

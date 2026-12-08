@@ -73,7 +73,8 @@ func (s *Shell) resetInterface(center bool) {
 
 	s.applyDefaultSplits()
 
-	s.Workbooks.collapsed = nil
+	s.Workbooks.expanded = nil
+	s.Workbooks.lastExpandedDoc = ""
 	s.Workbooks.resetTableFolds()
 	s.Explorer.Outline.Collapse(0, true)
 	s.Explorer.Model.ResetExpansion()

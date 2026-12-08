@@ -41,6 +41,7 @@ var skippedDirs = map[string]bool{
 	"vendor":           true,
 	"site-packages":    true,
 	"__pycache__":      true,
+	"dbt_packages":     true,
 	"target":           true,
 	"dist":             true,
 	"build":            true,

@@ -102,11 +102,15 @@ func tableGroups(v app.DocTablesView, filter string) [3]app.TableTreeNode {
 	return [3]app.TableTreeNode{g[app.RoleDestination], g[app.RoleReference], app.TempTableGroup(v, filter)}
 }
 
-// closeTables stops the loader when the window closes, so no request or
-// reload follows the closed window's diagnostics.
+// closeTables stops the loader and any background folder scan when the window
+// closes, so no request or reload follows the closed window's diagnostics.
 func (p *WorkbooksPane) closeTables() {
-	if p != nil && p.tables.loader != nil {
-		p.tables.loader.Close()
+	if p != nil {
+		p.cancelScan()
+
+		if p.tables.loader != nil {
+			p.tables.loader.Close()
+		}
 	}
 }
 
