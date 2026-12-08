@@ -245,7 +245,7 @@ func TestShows(t *testing.T) {
 func TestSections(t *testing.T) {
 	t.Parallel()
 
-	numbers := []FormatKind{FormatBytes, FormatCurrency, FormatQuantity, FormatPercent, FormatSI, FormatNumber}
+	numbers := []FormatKind{FormatBytes, FormatCurrency, FormatShortCurrency, FormatQuantity, FormatPercent, FormatSI, FormatNumber}
 
 	want := map[string][][]FormatKind{
 		results.TypeInt64: {

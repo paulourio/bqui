@@ -64,6 +64,12 @@ func TestFormatterFixedForms(t *testing.T) {
 		{kind: FormatBytes, typ: results.TypeInt64, v: int64(512), en: "512 B", br: "512 B"},
 		{kind: FormatCurrency, typ: results.TypeFloat64, v: 1234.5, en: "R$1,234.50", br: "R$" + nbsp + "1.234,50"},
 		{kind: FormatCurrency, typ: results.TypeNumeric, v: "-1234.5", en: "-R$1,234.50", br: "-R$" + nbsp + "1.234,50"},
+		{kind: FormatShortCurrency, typ: results.TypeFloat64, v: 500.75, en: "R$501", br: "R$" + nbsp + "501"},
+		{kind: FormatShortCurrency, typ: results.TypeInt64, v: int64(1000), en: "R$1k", br: "R$" + nbsp + "1k"},
+		{kind: FormatShortCurrency, typ: results.TypeFloat64, v: 1240.0, en: "R$1.2k", br: "R$" + nbsp + "1,2k"},
+		{kind: FormatShortCurrency, typ: results.TypeNumeric, v: "-1500000", en: "-R$1.5M", br: "-R$" + nbsp + "1,5M"},
+		{kind: FormatShortCurrency, typ: results.TypeInt64, v: int64(2340000000), en: "R$2.3B", br: "R$" + nbsp + "2,3B"},
+		{kind: FormatShortCurrency, typ: results.TypeBigNumeric, v: "1250000000000", en: "R$1.3T", br: "R$" + nbsp + "1,3T"},
 		{kind: FormatQuantity, typ: results.TypeFloat64, v: 1234.56, en: "1,235", br: "1.235"},
 		{kind: FormatPercent, typ: results.TypeFloat64, v: 0.125, en: "12.5%", br: "12,5%"},
 		{kind: FormatSI, typ: results.TypeInt64, v: int64(1234567), en: "1.23M", br: "1,23M"},
@@ -120,6 +126,8 @@ func TestFormatterRaw(t *testing.T) {
 		{FormatNumber, results.TypeFloat64, math.NaN()},
 		{FormatNumber, results.TypeFloat64, math.Inf(1)},
 		{FormatCurrency, results.TypeFloat64, math.Inf(-1)},
+		{FormatShortCurrency, results.TypeFloat64, math.Inf(-1)},
+		{FormatShortCurrency, results.TypeString, "1000"},
 		{FormatYesNo, results.TypeInt64, int64(2)},
 		{FormatYesNo, results.TypeInt64, int64(-1)},
 		// Type mismatches: the value's Go type disagrees with the column.
@@ -200,18 +208,19 @@ func TestFormatterCurrencySymbol(t *testing.T) {
 	t.Parallel()
 
 	cur := Format{Kind: FormatCurrency}
+	shortCur := Format{Kind: FormatShortCurrency}
 
 	for _, c := range []struct {
-		symbol, text, title string
-		refused             bool
+		symbol, text, title, shortText, shortTitle string
+		refused                                    bool
 	}{
-		{DefaultCurrencySymbol, "$1,234.50", "Currency ($)", false},
-		{"R$", "R$1,234.50", "Currency (R$)", false},
-		{"€", "€1,234.50", "Currency (€)", false},
-		{"EUR", "EUR 1,234.50", "Currency (EUR)", false},
-		{"", "$1,234.50", "Currency ($)", true},
-		{"R $", "$1,234.50", "Currency ($)", true},
-		{"$$$$$$$$$$$$$$$$$", "$1,234.50", "Currency ($)", true}, // 17 bytes, over numfmt.MaxSymbolBytes
+		{DefaultCurrencySymbol, "$1,234.50", "Currency ($)", "$1.2k", "Short Currency ($)", false},
+		{"R$", "R$1,234.50", "Currency (R$)", "R$1.2k", "Short Currency (R$)", false},
+		{"€", "€1,234.50", "Currency (€)", "€1.2k", "Short Currency (€)", false},
+		{"EUR", "EUR 1,234.50", "Currency (EUR)", "EUR 1.2k", "Short Currency (EUR)", false},
+		{"", "$1,234.50", "Currency ($)", "$1.2k", "Short Currency ($)", true},
+		{"R $", "$1,234.50", "Currency ($)", "$1.2k", "Short Currency ($)", true},
+		{"$$$$$$$$$$$$$$$$$", "$1,234.50", "Currency ($)", "$1.2k", "Short Currency ($)", true}, // 17 bytes, over numfmt.MaxSymbolBytes
 	} {
 		fm, err := NewFormatter(numfmt.EnUS, datefmt.Style{}, time.UTC, c.symbol)
 		if (err != nil) != c.refused {
@@ -226,6 +235,18 @@ func TestFormatterCurrencySymbol(t *testing.T) {
 			t.Errorf("%q: Title = %q, want %q", c.symbol, got, c.title)
 		}
 
+		if got, ok := fm.Text(shortCur, results.TypeFloat64, 1234.5); !ok || got != c.shortText {
+			t.Errorf("%q: Short Text = %q, %v; want %q", c.symbol, got, ok, c.shortText)
+		}
+
+		if got := fm.Title(FormatShortCurrency); got != c.shortTitle {
+			t.Errorf("%q: Short Title = %q, want %q", c.symbol, got, c.shortTitle)
+		}
+
+		if spec, ok := fm.NumberSpec(FormatShortCurrency); !ok || !spec.Short() || spec.Symbol() != fm.Symbol() {
+			t.Errorf("%q: NumberSpec(FormatShortCurrency) = %+v, %v", c.symbol, spec, ok)
+		}
+
 		if got := fm.Title(FormatNumber); got != Title(FormatNumber) {
 			t.Errorf("%q: Number title = %q", c.symbol, got)
 		}
@@ -236,6 +257,10 @@ func TestFormatterCurrencySymbol(t *testing.T) {
 	var zero Formatter
 	if got, ok := zero.Text(cur, results.TypeInt64, int64(5)); !ok || got != "$5.00" {
 		t.Errorf("zero Formatter: %q, %v", got, ok)
+	}
+
+	if got, ok := zero.Text(shortCur, results.TypeInt64, int64(1500)); !ok || got != "$1.5k" {
+		t.Errorf("zero Formatter short: %q, %v", got, ok)
 	}
 
 	if _, ok := zero.Text(Format{Zone: ZoneLocal}, results.TypeTimestamp, time.Unix(0, 0)); !ok {
@@ -263,6 +288,7 @@ func BenchmarkFormatterText(b *testing.B) {
 	}{
 		{"bytes", Format{Kind: FormatBytes}, results.TypeInt64, int64(1572864)},
 		{"currency", Format{Kind: FormatCurrency}, results.TypeNumeric, "-1234567.891"},
+		{"shortcurrency", Format{Kind: FormatShortCurrency}, results.TypeNumeric, "-1234567.891"},
 		{"quantity", Format{Kind: FormatQuantity}, results.TypeFloat64, 1234.56},
 		{"percent", Format{Kind: FormatPercent}, results.TypeFloat64, 0.125},
 		{"si", Format{Kind: FormatSI}, results.TypeInt64, int64(1234567)},

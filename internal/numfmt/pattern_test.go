@@ -79,6 +79,9 @@ func TestCurrencyLayoutOptions(t *testing.T) {
 		{Currency("$"), deDE, Float(-0.001), "0,00 $"},
 		{Currency("USD"), EnUS, Float(-2.5), "-USD 2.50"},
 		{Currency("USD"), Locale{Decimal: ".", Group: ",", Primary: 3, Currency: Affixes{Suffix: "¤"}}, Float(2.5), "2.50 USD"},
+		{Currency("EUR").WithShort(true), deDE, Float(-1500000), "-1,5M EUR"},
+		{Currency("$").WithShort(true).WithNegative(Parens), deDE, Float(-1250), "(1,3k $)"},
+		{Currency("$").WithShort(true), deDE, Float(-0.4), "0 $"},
 	}
 
 	for _, c := range cases {

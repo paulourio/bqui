@@ -14,7 +14,7 @@ const MaxSpecBytes = 128
 //
 //	number   [decimals=N] [nogroup] [parens]
 //	percent  [decimals=N] [nogroup] [parens]
-//	currency SYMBOL [decimals=N] [nogroup] [parens]
+//	currency SYMBOL [short] [decimals=N] [nogroup] [parens]
 //	bytes    [iec|si] [trim] [decimals=N] [nogroup] [parens]
 //	si       [decimals=N] [nogroup] [parens]
 //	duration [ns|us|ms|s|min|h|d] [units|clock|compact] [decimals=N] [nogroup] [parens]
@@ -39,6 +39,9 @@ func (s Spec) String() string {
 	switch s.kind {
 	case KindCurrency:
 		parts = append(parts, s.symbol)
+		if s.short {
+			parts = append(parts, "short")
+		}
 	case KindBytes:
 		if s.bytes == SIBytes {
 			parts = append(parts, "si")
@@ -142,6 +145,8 @@ func (s Spec) option(tok string) (group string, next Spec, err error) {
 		n, err := parseDecimals(tok)
 
 		return "decimals", s.WithDecimals(n), err
+	case s.kind == KindCurrency && tok == "short":
+		return "short", s.WithShort(true), nil
 	case s.kind == KindBytes && tok == "trim":
 		return "trim", s.WithTrimmedZeros(true), nil
 	case s.kind == KindBytes && (tok == "iec" || tok == "si"):

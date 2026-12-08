@@ -285,7 +285,7 @@ snapshots and runs.
 <!-- generated: ui.usage -->
 | Key | Values | Default | Description |
 |---|---|---|---|
-| `currency_symbol` | string | `"$"` | Symbol written with slot-time costs and by the Currency column format, such as $, R$, € or EUR. Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted. |
+| `currency_symbol` | string | `"$"` | Symbol written with slot-time costs and by the Currency and Short Currency column formats, such as $, R$, € or EUR. Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted. |
 | `price_per_slot_hour` | number from 0 to 1000 | `0.06` | Price of one slot-hour, in the currency of Currency Symbol, used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06 USD; 0 hides slot-time costs). |
 <!-- end generated -->
 
@@ -306,8 +306,9 @@ shows slot time without a cost.
 The `currency_symbol` key is written before every cost (`3.2 slot-s · R$0.42`
 on a finished job, `Today R$3.10`;
 a letter code such as `EUR` gets a space) and by the results grid's
-Format › Currency column format, whose menu item names it (`Currency (R$)`).
-That format takes the separators and the symbol's place from the Mac's region
-settings (`R$ 1.234,50` on a Brazilian Mac). Changing the symbol changes the
-text of every column already formatted as Currency; it does not convert any
-amount.
+Format › Currency and Short Currency column formats, whose menu items name it
+(`Currency (R$)`, `Short Currency (R$)`).
+Those formats take the separators and the symbol's place from the Mac's region
+settings (`R$ 1.234,50` and `R$ 1,2k` on a Brazilian Mac). Changing the symbol
+changes the text of every column already formatted as Currency or Short
+Currency; it does not convert any amount.

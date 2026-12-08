@@ -127,6 +127,7 @@ func TestBuildFormatPick(t *testing.T) {
 	}{
 		{"", Sum, "0.625"}, // Options.Format is nil: Number
 		{colstyle.FormatPercent, Sum, "62.5%"},
+		{colstyle.FormatShortCurrency, Sum, "$1"},
 		{colstyle.FormatRatio2, Avg, "0.31"},
 		{colstyle.FormatPercent, Count, "200%"},
 		{"", Count, "2"},
@@ -157,7 +158,7 @@ func TestBuildFormatPick(t *testing.T) {
 // and reads picks stored before them as the defaults.
 func TestPicksNewKeys(t *testing.T) {
 	for rows := range RowOrder(len(rowNames)) {
-		for _, f := range []colstyle.FormatKind{"", colstyle.FormatRatioFull, colstyle.FormatDuration} {
+		for _, f := range []colstyle.FormatKind{"", colstyle.FormatShortCurrency, colstyle.FormatRatioFull, colstyle.FormatDuration} {
 			for _, hide := range []bool{false, true} {
 				roundTrip(t, Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Rows: rows, Format: f, HideValues: hide})
 			}

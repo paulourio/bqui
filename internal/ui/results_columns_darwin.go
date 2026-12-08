@@ -210,6 +210,10 @@ func (p *ResultsPane) SetFormatting(f colstyle.Formatter) {
 	p.style.formatter = f
 	if p.style.styles.Len() > 0 {
 		p.applyStyles()
+
+		if p.onStyles != nil {
+			p.onStyles()
+		}
 	}
 }
 
@@ -231,7 +235,7 @@ func (p *ResultsPane) numberFormats() map[string]numfmt.Spec {
 	var out map[string]numfmt.Spec
 
 	for _, e := range p.style.styles.Entries() {
-		if spec, ok := colstyle.NumberSpec(e.Style.Format.Kind); ok {
+		if spec, ok := p.style.formatter.NumberSpec(e.Style.Format.Kind); ok {
 			if out == nil {
 				out = make(map[string]numfmt.Spec)
 			}

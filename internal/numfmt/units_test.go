@@ -85,6 +85,67 @@ func TestFormatSI(t *testing.T) {
 	}
 }
 
+func TestFormatShortCurrency(t *testing.T) {
+	t.Parallel()
+
+	usd := Currency("$").WithShort(true)
+	brl := Currency("R$").WithShort(true)
+	code := Currency("USD").WithShort(true)
+
+	cases := []struct {
+		spec Spec
+		in   Value
+		want string
+	}{
+		{usd, Int(0), "$0"},
+		{usd, Float(math.Copysign(0, -1)), "$0"},
+		{usd, Float(-0.49), "$0"},
+		{usd, Float(0.49), "$0"},
+		{usd, Float(0.5), "$1"},
+		{usd, Float(-0.5), "-$1"},
+		{usd, Float(12.34), "$12"},
+		{usd, Float(500.75), "$501"},
+		{usd, Float(999.49), "$999"},
+		{usd, Float(999.5), "$1k"},
+		{usd, Float(-999.5), "-$1k"},
+		{usd, Int(1000), "$1k"},
+		{usd, Int(1049), "$1k"},
+		{usd, Int(1050), "$1.1k"},
+		{usd, Int(1200), "$1.2k"},
+		{usd, Int(1249), "$1.2k"},
+		{usd, Int(1250), "$1.3k"},
+		{usd, Int(-1250), "-$1.3k"},
+		{usd.WithNegative(Parens), Int(-1250), "($1.3k)"},
+		{usd, Int(12340), "$12.3k"},
+		{usd, Int(123450), "$123.5k"},
+		{usd, Int(999949), "$999.9k"},
+		{usd, Int(999950), "$1M"},
+		{usd, Int(1000000), "$1M"},
+		{usd, Int(1500000), "$1.5M"},
+		{usd, Int(2340000000), "$2.3B"},
+		{usd, Int(999950000000), "$1T"},
+		{usd, Int(1250000000000), "$1.3T"},
+		{usd, Int(1234000000000000), "$1,234T"},
+		{usd, Int(1234560000000000), "$1,234.6T"},
+		{usd.WithGrouping(false), Int(1234560000000000), "$1234.6T"},
+		{usd, mustDecimal(t, "1e400"), "$1.0e+388T"},
+		{usd, mustDecimal(t, "1.26e400"), "$1.3e+388T"},
+		{usd, Float(math.NaN()), "NaN"},
+		{usd, Float(math.Inf(-1)), "-Infinity"},
+		{brl, Float(1250000), "R$1.3M"},
+		{code, Float(1500000), "USD 1.5M"},
+		{usd.WithDecimals(0), Int(1250), "$1k"},
+		{usd.WithDecimals(2), Int(1250), "$1.25k"},
+		{usd.WithDecimals(2), Float(999.999), "$1.00k"},
+	}
+
+	for _, c := range cases {
+		if got := mustFormat(t, c.spec, c.in); got != c.want {
+			t.Errorf("%+v %+v: got %q, want %q", c.spec, c.in, got, c.want)
+		}
+	}
+}
+
 func TestForTicks(t *testing.T) {
 	t.Parallel()
 
@@ -113,6 +174,11 @@ func TestForTicks(t *testing.T) {
 		{Percent(), 0.05, []float64{0, 0.05, 0.1}, "0%, 5%, 10%"},
 		{Currency("$"), 0.5, []float64{0, 0.5}, "$0.00, $0.50"},
 		{Currency("$"), 5, []float64{0, 5}, "$0, $5"},
+		{Currency("$").WithShort(true), 500000, []float64{0, 500000, 1000000, 1500000}, "$0.0M, $0.5M, $1.0M, $1.5M"},
+		{Currency("$").WithShort(true), 2000000, []float64{0, 2000000, 4000000}, "$0M, $2M, $4M"},
+		{Currency("$").WithShort(true), 200, []float64{0, 200, 400}, "$0, $200, $400"},
+		{Currency("$").WithShort(true), 0.5, []float64{0, 0.5, 1}, "$0.0, $0.5, $1.0"},
+		{Currency("$").WithShort(true), 1e39, []float64{1e40, 1.1e40}, "$1e+28T, $1.1e+28T"},
 		{Number(), 1e-10, []float64{0, 1e-10, 2e-10}, "0, 1e-10, 2e-10"},
 		{Number(), 1e40, []float64{1e41, 1.1e41}, "1e+41, 1.1e+41"},
 		{Number(), 1e307, []float64{1.6e308, 1.7e308}, "1.6e+308, 1.7e+308"},

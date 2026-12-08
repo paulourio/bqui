@@ -26,6 +26,8 @@ func TestParseSpec(t *testing.T) {
 		{"duration µs compact", Duration(Micros, Compact), "duration us compact"},
 		{"duration clock min decimals=3", Duration(Minutes, Clock).WithDecimals(3), "duration min clock decimals=3"},
 		{"currency $ parens", Currency("$").WithNegative(Parens), "currency $ parens"},
+		{"currency R$ short", Currency("R$").WithShort(true), "currency R$ short"},
+		{"currency USD short decimals=0 nogroup", Currency("USD").WithShort(true).WithDecimals(0).WithGrouping(false), "currency USD short decimals=0 nogroup"},
 		{"currency USD decimals=0 nogroup", Currency("USD").WithDecimals(0).WithGrouping(false), "currency USD decimals=0 nogroup"},
 		{"number decimals=38", Number().WithDecimals(38), "number decimals=38"},
 	}
@@ -62,6 +64,8 @@ func TestParseSpecErrors(t *testing.T) {
 		"number nogroup nogroup":       "nogroup",
 		"number decimals=1 decimals=2": "decimals=2",
 		"number si":                    `"si"`,
+		"number short":                 `"short"`,
+		"currency $ short short":       `"short"`,
 		"percent ms":                   `"ms"`,
 		"duration ms s":                `"s"`,
 		"duration clock compact":       `"compact"`,
@@ -91,7 +95,7 @@ func TestParseSpecBound(t *testing.T) {
 }
 
 func FuzzParseSpec(f *testing.F) {
-	for _, s := range []string{"number", "currency R$ parens decimals=2", "duration us clock", "bytes si nogroup", "si decimals=38", "percent decimals=7 parens"} {
+	for _, s := range []string{"number", "currency R$ parens decimals=2", "currency R$ short parens", "duration us clock", "bytes si nogroup", "si decimals=38", "percent decimals=7 parens"} {
 		f.Add(s)
 	}
 

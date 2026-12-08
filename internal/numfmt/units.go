@@ -16,12 +16,15 @@ var (
 		"q", "r", "y", "z", "a", "f", "p", "n", "µ", "m", "",
 		"k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q",
 	}
+	// shortCurrencyUnits[p] is the suffix of 10^(3p) for short Currency.
+	shortCurrencyUnits = [...]string{"", "k", "M", "B", "T"}
 )
 
 const (
-	maxBytePower = len(iecUnits) - 1
-	siMaxPower   = len(siPrefixes) / 2
-	siDigits     = 3 // automatic significant digits of SI
+	maxBytePower          = len(iecUnits) - 1
+	siMaxPower            = len(siPrefixes) / 2
+	siDigits              = 3 // automatic significant digits of SI
+	maxShortCurrencyPower = len(shortCurrencyUnits) - 1
 )
 
 // floorAbs is floor(|d|).
@@ -143,10 +146,65 @@ func (s Spec) si(d decimal) (string, bool) {
 	}
 }
 
+// shortCurrencyPower is the largest p ≤ maxShortCurrencyPower with
+// 10^(3p) ≤ |d|.
+func shortCurrencyPower(d decimal) int {
+	if d.isZero() {
+		return 0
+	}
+
+	o := d.order()
+	if o < 3 {
+		return 0
+	}
+
+	return min(o/3, maxShortCurrencyPower)
+}
+
+func (s Spec) shortCurrency(d decimal) (string, bool) {
+	p := shortCurrencyPower(d)
+	if s.pinned {
+		p = min(max(s.pin, 0), maxShortCurrencyPower)
+	}
+
+	fixedDec, fixed := s.Decimals()
+
+	for {
+		m := d.shift(-3 * p)
+
+		var (
+			r       decimal
+			dec     int
+			sciFrac int
+		)
+
+		switch {
+		case fixed:
+			dec, sciFrac = fixedDec, fixedDec
+			r = m.round(dec)
+		case p == 0:
+			r = m.round(0)
+		default:
+			r = m.round(1).trimFrac()
+			dec, sciFrac = r.fracDigits(), 1
+		}
+
+		if !s.pinned && p < maxShortCurrencyPower && r.intDigits() > 3 {
+			p++ // rounding carried to the next suffix: 999.5 → 1k, 999,950 → 1M
+			continue
+		}
+
+		body := s.pos(r, dec, sciFrac) + shortCurrencyUnits[p]
+
+		return s.currencyLayout(body, r.negative())
+	}
+}
+
 // ForTicks returns the spec for the labels of axis ticks spaced step
-// apart, up to maxAbs in magnitude. Bytes, SI and Compact durations pin
-// the prefix or unit Format picks for maxAbs, so every tick of an axis
-// shares one unit; Units and Clock durations are returned unchanged.
+// apart, up to maxAbs in magnitude. Bytes, SI, short Currency and
+// Compact durations pin the prefix or unit Format picks for maxAbs, so
+// every tick of an axis shares one unit; Units and Clock durations are
+// returned unchanged.
 //
 // The labels keep the step's precision, replacing the spec's own
 // decimals: fixed decimals down to the step's last digit (at least two for
@@ -161,6 +219,11 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 	switch s.kind {
 	case KindPercent:
 		scale = 0.01
+	case KindCurrency:
+		if s.short {
+			s.pinned, s.pin = true, shortCurrencyPower(floatDecimal(maxAbs))
+			scale = math.Pow(1000, float64(s.pin))
+		}
 	case KindBytes:
 		base := 1024.0
 		if s.bytes == SIBytes {
@@ -201,7 +264,7 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 	}
 
 	dec := max(0, -place)
-	if s.kind == KindCurrency && dec > 0 {
+	if s.kind == KindCurrency && !s.short && dec > 0 {
 		dec = max(dec, 2)
 	}
 
@@ -246,6 +309,10 @@ func (s Spec) sciTick(d decimal) (string, bool) {
 		pre = s.symbol
 		if IsCode(pre) {
 			pre += " "
+		}
+
+		if s.short {
+			d, suf = d.shift(-3*s.pin), shortCurrencyUnits[s.pin]
 		}
 	case KindBytes:
 		units := iecUnits

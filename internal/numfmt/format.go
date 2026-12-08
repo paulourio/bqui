@@ -101,19 +101,26 @@ func (s Spec) percent(d decimal) (string, bool) {
 }
 
 func (s Spec) currency(d decimal) (string, bool) {
+	if s.short {
+		return s.shortCurrency(d)
+	}
+
 	dec := 2
 	if n, ok := s.Decimals(); ok {
 		dec = n
 	}
 
 	r := d.round(dec)
-	body := s.pos(r, dec, dec)
 
-	if r.negative() && s.neg == Minus {
+	return s.currencyLayout(s.pos(r, dec, dec), r.negative())
+}
+
+func (s Spec) currencyLayout(body string, neg bool) (string, bool) {
+	if neg && s.neg == Minus {
 		return s.loc.currencyNeg().layout(s.symbol, body), false // the pattern holds the sign
 	}
 
-	return s.loc.currency().layout(s.symbol, body), r.negative()
+	return s.loc.currency().layout(s.symbol, body), neg
 }
 
 // pos renders |d| in positional notation with s's locale and grouping;
