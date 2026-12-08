@@ -320,7 +320,7 @@ vm-profile-locked:
 # default), then the appkit tests run again with its safety valve on
 # (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way). Pure-Go
 # packages are covered locally by `make test`; use `make vm-test-all` to run
-# every package's tests on every slot.
+# every package's tests on the Mac.
 # Each binary times out after VMTEST_TIMEOUT: a hung test panics with
 # every goroutine's stack instead of running on and skewing the Mac's
 # timings for every other run. Each binary is its own queued job and
@@ -362,16 +362,17 @@ VMTEST_NONE = { [ -z "$$(find '$(VMTEST)' -name '*.test' -print -quit)" ] && ech
 # its binary from the slot when it ends.
 vm-test: puregomod
 	$(call VMTEST_BUILD,$(DARWIN_TEST_PKGS))
-	$(VMTEST_NONE) || tools/vmtests.sh any '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
+	$(VMTEST_NONE) || tools/vmtests.sh '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
 
 # vm-test-one is vm-test, kept for scripts that call it.
 vm-test-one: vm-test
 
-# vm-test-all runs every package's tests on every slot (one job per
-# binary and slot), so each macOS version runs them all.
+# vm-test-all is vm-test for every package with darwin tests: each binary
+# runs once, on the first free slot, so over many runs every slot (and
+# macOS version) sees every package.
 vm-test-all: puregomod
 	$(call VMTEST_BUILD,$(ALL_TEST_PKGS))
-	$(VMTEST_NONE) || tools/vmtests.sh every '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
+	$(VMTEST_NONE) || tools/vmtests.sh '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
 
 # vm-test-bin runs test binary VMTEST_BIN on VM_HOST (a queued job of
 # vm-test): the appkit binary also with the objc bridge's safety valve
