@@ -196,6 +196,7 @@ func (s *Shell) willClose() {
 		s.closeComposeWindow()
 		s.lineage.closeWindow()
 		s.closeResultsWindows()
+		s.closeInspectorWindows()
 		s.closeAppWindows()
 
 		return

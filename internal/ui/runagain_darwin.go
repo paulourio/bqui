@@ -200,12 +200,13 @@ func (s *Shell) runOpenQuery() {
 	s.Editor.RunWhole(s.Workspace.DocKey())
 }
 
-// jobAgain is the job the inspector shows, for Run Again.
+// jobAgain is the job the inspector shows, for Run Again and Open Job.
 type jobAgain struct {
-	ref bq.JobRef
-	sql string
-	err error  // why it cannot run again (nil: it can)
-	gen uint64 // the inspector's gen when it showed the job (ShowsJob)
+	ref  bq.JobRef
+	sql  string
+	data *bigquery.Job // the loaded job, reused when opening a copy window
+	err  error         // why it cannot run again (nil: it can)
+	gen  uint64        // the inspector's gen when it showed the job (ShowsJob)
 }
 
 // showJobActions shows Run Again for a job still loading.
@@ -224,61 +225,91 @@ func (p *InspectorPane) jobLoaded(j *bigquery.Job, err error) {
 	if err != nil {
 		p.job.err = errJobFailed
 	} else {
+		p.job.data = j
 		p.job.sql, p.job.err = app.JobRunSQL(j)
 	}
 
 	p.syncRunAgain()
 }
 
+// loadedJob returns the shown job's BigQuery record when already loaded.
+func (p *InspectorPane) loadedJob() *bigquery.Job {
+	if p.job == nil || p.job.gen != p.gen {
+		return nil
+	}
+
+	return p.job.data
+}
+
+// jobActionStatus reports whether Run Again and Open Job are enabled for
+// the shown job (targeting sh) and their tooltips.
+func (p *InspectorPane) jobActionStatus(sh *Shell) (runOK bool, runTip string, openOK bool, openTip string) {
+	if p.job == nil {
+		return false, runAgainTitle, false, openJobTitle
+	}
+
+	openTip = openJobTitle
+	if p.job.err != nil {
+		openTip += ": " + p.job.err.Error()
+	} else if sh == nil {
+		openTip += ": no editor window"
+	}
+
+	openOK = p.job.err == nil && sh != nil
+
+	why := p.job.err
+	if why == nil && sh == nil {
+		why = errors.New("no editor window")
+	}
+
+	if why == nil && !sh.controls.Run {
+		why = errors.New("a query is running")
+	}
+
+	runTip = runAgainTitle
+	if why != nil {
+		runTip += ": " + why.Error()
+	}
+
+	return why == nil, runTip, openOK, openTip
+}
+
 // syncRunAgain enables Run Again when the job has SQL to run and no query
 // is running, and Open Job when it has SQL; the tooltips say why they are
 // disabled.
 func (p *InspectorPane) syncRunAgain() {
-	if p.job == nil || p.s == nil {
+	if p.job == nil || p.s == nil || p.host.detached {
 		return
 	}
 
-	open := openJobTitle
-	if p.job.err != nil {
-		open += ": " + p.job.err.Error()
-	}
-
-	objc.Msg(p.openJobBtn, "setToolTip:", objc.String(open))
-	appkit.SetIconEnabled(p.openJobBtn, p.job.err == nil)
-
-	why := p.job.err
-	if why == nil && !p.s.controls.Run {
-		why = errors.New("a query is running")
-	}
-
-	tip := runAgainTitle
-	if why != nil {
-		tip += ": " + why.Error()
-	}
-
-	objc.Msg(p.runAgainBtn, "setToolTip:", objc.String(tip))
-	appkit.SetIconEnabled(p.runAgainBtn, why == nil)
+	runOK, runTip, openOK, openTip := p.jobActionStatus(p.s)
+	objc.Msg(p.openJobBtn, "setToolTip:", objc.String(openTip))
+	appkit.SetIconEnabled(p.openJobBtn, openOK)
+	objc.Msg(p.runAgainBtn, "setToolTip:", objc.String(runTip))
+	appkit.SetIconEnabled(p.runAgainBtn, runOK)
 }
 
-// RunAgain runs the shown job's SQL again (the Run Again button).
+// RunAgain runs the shown job's SQL again (the Run Again button or menu).
 func (p *InspectorPane) RunAgain() {
-	if p.s == nil || p.job == nil || p.job.err != nil {
+	sh := p.editorShell()
+	if sh == nil || p.job == nil || p.job.err != nil {
 		return
 	}
 
-	p.s.RunJobAgain(p.job.ref, p.job.sql)
+	sh.RunJobAgain(p.job.ref, p.job.sql)
 }
 
 // RunAgainButton returns the Run Again button (smoke checks).
 func (p *InspectorPane) RunAgainButton() objc.ID { return p.runAgainBtn }
 
-// OpenJob opens the shown job as a draft (the Open Job button).
+// OpenJob opens the shown job as a draft (the Open Job button or menu).
 func (p *InspectorPane) OpenJob() {
-	if p.s == nil || p.job == nil || p.job.err != nil {
+	sh := p.editorShell()
+	if sh == nil || p.job == nil || p.job.err != nil {
 		return
 	}
 
-	p.s.OpenJob(p.job.ref, p.job.sql)
+	sh.OpenJob(p.job.ref, p.job.sql)
 }
 
 // OpenJobButton returns the Open Job button (smoke checks).

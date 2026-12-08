@@ -74,6 +74,10 @@ func (a *App) redrawRelative() {
 	for _, w := range a.results {
 		w.panes.Results.redrawRelative()
 	}
+
+	for _, w := range a.inspectors {
+		w.pane.PreviewPane().redrawRelative()
+	}
 }
 
 // newColumnFormatter builds the column formatter from the Mac's number
@@ -105,6 +109,10 @@ func (a *App) refreshColumnFormats() {
 
 	for _, w := range a.results {
 		w.panes.Results.SetFormatting(a.columnFormatter)
+	}
+
+	for _, w := range a.inspectors {
+		w.pane.PreviewPane().SetFormatting(a.columnFormatter)
 	}
 }
 
@@ -148,6 +156,10 @@ func (a *App) resetColumnStyles() {
 
 	for _, w := range a.results {
 		w.panes.Results.ReloadStyles()
+	}
+
+	for _, w := range a.inspectors {
+		w.pane.PreviewPane().ReloadStyles()
 	}
 }
 

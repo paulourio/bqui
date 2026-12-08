@@ -40,6 +40,11 @@ func (s *Shell) viewMenu() appkit.Menu {
 			s.inspectorTabItem(appkit.MenuItem{Title: "Schema", Symbol: "list.bullet.rectangle", ID: "bqui.inspectorSchema"}, segSchema),
 			s.inspectorTabItem(appkit.MenuItem{Title: "Details", Symbol: "info.circle", ID: "bqui.inspectorDetails"}, segDetails),
 			s.inspectorTabItem(appkit.MenuItem{Title: "Preview", Symbol: "eye", ID: "bqui.inspectorPreview"}, segPreview),
+			{},
+			{
+				Title: openWindowTitle, Symbol: "macwindow.badge.plus", ID: "bqui.inspectorOpenWindow",
+				Run: func() { s.OpenInspectorWindow() }, Enabled: func() bool { return s.Inspector.CanOpenWindow() },
+			},
 		}}},
 		{},
 		{Title: "Zoom In", Symbol: "plus.magnifyingglass", ID: "bqui.zoomIn", Run: s.ZoomIn, Enabled: func() bool { return s.zoomEnabled(1) }},

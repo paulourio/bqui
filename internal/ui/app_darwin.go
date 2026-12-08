@@ -83,6 +83,8 @@ type App struct {
 	windows []*Shell
 	// results are the open results windows (at most MaxResultsWindows).
 	results []*ResultsWindow
+	// inspectors are the open inspector windows (at most MaxInspectorWindows).
+	inspectors []*InspectorWindow
 	// last is the window that was main most recently, so commands still
 	// reach a window while none is main (the app is inactive, or a
 	// window is being built). menuShell is the window the main menu's
@@ -345,6 +347,10 @@ func (a *App) ApplyTheme(name string) {
 		w.applyTheme()
 	}
 
+	for _, w := range a.inspectors {
+		w.applyTheme()
+	}
+
 	if a.settings.Theme != t.Name {
 		a.settings.Theme = t.Name
 		a.saveSettings()
@@ -371,6 +377,10 @@ func (a *App) watchAppearance() {
 			}
 
 			for _, w := range a.results {
+				w.restyle()
+			}
+
+			for _, w := range a.inspectors {
 				w.restyle()
 			}
 		})
@@ -428,10 +438,10 @@ func (a *App) ApplyUserSettings() {
 	a.applyCatalogIndex()
 }
 
-// applyResultsSettings gives results windows the user file's JSON width
-// (they show no query, so no workbook or library file applies).
+// applyResultsSettings gives results and inspector windows the user file's
+// JSON width (they show no query, so no workbook or library file applies).
 func (a *App) applyResultsSettings() {
-	if len(a.results) == 0 {
+	if len(a.results) == 0 && len(a.inspectors) == 0 {
 		return
 	}
 
@@ -444,6 +454,11 @@ func (a *App) applyResultsSettings() {
 
 	for _, w := range a.results {
 		w.panes.Results.SetJSONColumns(cols)
+		w.drawer.rows.SetJSONColumns(cols)
+	}
+
+	for _, w := range a.inspectors {
+		w.pane.SetJSONColumns(cols)
 		w.drawer.rows.SetJSONColumns(cols)
 	}
 }

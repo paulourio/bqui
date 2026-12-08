@@ -245,6 +245,7 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	return append(items, appkit.MenuItem{},
 		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.openResults(i) }},
 		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(row.Ref) }},
+		appkit.MenuItem{Title: "Inspect in New Window", Symbol: "macwindow.badge.plus", Run: func() { p.s.OpenJobInspectorWindow(row.Ref) }},
 		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.JobID) }},
 		appkit.MenuItem{Title: "Open in BigQuery Console", Symbol: "arrow.up.right.square", Run: func() { appkit.OpenURL(jobConsoleURL(row)) }},
 	)

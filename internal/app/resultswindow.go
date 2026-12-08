@@ -73,9 +73,10 @@ type CommandRole int
 
 // Command roles.
 const (
-	RoleNone    CommandRole = iota // disabled: it acts on an editor window
-	RoleApp                        // acts on the app: runs as usual
-	RoleResults                    // acts on the key results window
+	RoleNone      CommandRole = iota // disabled: it acts on an editor window
+	RoleApp                          // acts on the app: runs as usual
+	RoleResults                      // acts on the key results window
+	RoleInspector                    // acts on the key inspector window
 )
 
 // resultsWindowRoles classifies every command in Commands (a test fails
@@ -125,6 +126,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.inspectorSchema":       RoleNone,
 	"bqui.inspectorDetails":      RoleNone,
 	"bqui.inspectorPreview":      RoleNone,
+	"bqui.inspectorOpenWindow":   RoleNone,
 	"bqui.run":                   RoleNone,
 	"bqui.runStatement":          RoleNone,
 	"bqui.stop":                  RoleNone,

@@ -35,18 +35,26 @@ func (s *Shell) copySchema(sc *app.SchemaCopy) {
 }
 
 // forgetMetadata drops key ("": every object) from every window's
-// inspector metadata cache, so a refresh reaches the next Copy Schema as
-// JSON and the next look at the object, not only the editor's language
-// server. Main thread only.
-func (s *Shell) forgetMetadata(key string) {
-	for _, w := range s.windows {
+// inspector metadata cache (editor and inspector windows alike), so a
+// refresh reaches the next Copy Schema as JSON and the next look at the
+// object, not only the editor's language server. Main thread only.
+func (a *App) forgetMetadata(key string) {
+	drop := func(p *InspectorPane) {
 		switch {
-		case w.Inspector == nil:
+		case p == nil:
 		case key == "":
-			w.Inspector.cache.Clear()
+			p.cache.Clear()
 		default:
-			w.Inspector.cache.Delete(key)
+			p.cache.Delete(key)
 		}
+	}
+
+	for _, w := range a.windows {
+		drop(w.Inspector)
+	}
+
+	for _, w := range a.inspectors {
+		drop(w.pane)
 	}
 }
 
@@ -94,12 +102,18 @@ func (p *InspectorPane) schemaJSONItems(item uint64) []appkit.MenuItem {
 	return []appkit.MenuItem{
 		{},
 		{Title: copyFieldTitle, Symbol: schemaJSONIcon, Run: func() {
-			p.s.copySchema(&app.SchemaCopy{Name: name, Load: load, Path: path})
+			p.copySchema(&app.SchemaCopy{Name: name, Load: load, Path: path})
 		}},
 		{Title: copySchemaTitle, Symbol: schemaJSONIcon, Run: func() {
-			p.s.copySchema(&app.SchemaCopy{Name: name, Load: load})
+			p.copySchema(&app.SchemaCopy{Name: name, Load: load})
 		}},
 	}
+}
+
+// copySchema runs a schema copy through this inspector's own post and
+// notify callbacks.
+func (p *InspectorPane) copySchema(sc *app.SchemaCopy) {
+	startCopy(p.post, p.host.notify, copyJob{req: app.CopyRequest{Kind: app.CopySchema, Schema: sc}})
 }
 
 // pathParts is the field's names from the top, group headings left out,

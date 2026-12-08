@@ -94,24 +94,48 @@ func (s *Shell) bindItems(items []appkit.MenuItem) {
 			it.NoModifiers = it.Mods == 0
 		}
 
-		s.routeResultsWindow(it)
+		s.routeSecondaryWindow(it)
 		s.commands[it.ID] = *it
 	}
 }
 
-// routeResultsWindow makes a RoleResults item (zoom) act on and validate
-// against a key results window. It wraps only the item's closures: the
-// zoom items already validate, so no item gains a target. Editor-window
-// commands are disabled there by one central check, commandAllowed.
-func (s *Shell) routeResultsWindow(it *appkit.MenuItem) {
-	if app.ResultsWindowRole(it.ID) != app.RoleResults || it.Run == nil || it.Enabled == nil {
+type secondaryCommandWindow interface {
+	runCommand(id string)
+	commandEnabled(id string) bool
+}
+
+// secondaryTarget returns the key results or inspector window if command
+// id acts on it, or nil to let the editor window handle id.
+func (s *Shell) secondaryTarget(id string) secondaryCommandWindow {
+	if app.ResultsWindowRole(id) == app.RoleResults {
+		if w := s.keyResultsWindow(); w != nil {
+			return w
+		}
+	}
+
+	if app.InspectorWindowRole(id) == app.RoleInspector {
+		if w := s.keyInspectorWindow(); w != nil {
+			return w
+		}
+	}
+
+	return nil
+}
+
+// routeSecondaryWindow makes commands that act on a key results window
+// (RoleResults) or key inspector window (RoleInspector) run and validate
+// against that window. Editor-window commands are disabled there by one
+// central check, commandAllowed.
+func (s *Shell) routeSecondaryWindow(it *appkit.MenuItem) {
+	if (app.ResultsWindowRole(it.ID) != app.RoleResults && app.InspectorWindowRole(it.ID) != app.RoleInspector) ||
+		it.Run == nil || it.Enabled == nil {
 		return
 	}
 
 	id, run, enabled := it.ID, it.Run, it.Enabled
 
 	it.Run = func() {
-		if w := s.keyResultsWindow(); w != nil {
+		if w := s.secondaryTarget(id); w != nil {
 			w.runCommand(id)
 
 			return
@@ -120,7 +144,7 @@ func (s *Shell) routeResultsWindow(it *appkit.MenuItem) {
 		run()
 	}
 	it.Enabled = func() bool {
-		if w := s.keyResultsWindow(); w != nil {
+		if w := s.secondaryTarget(id); w != nil {
 			return w.commandEnabled(id)
 		}
 
@@ -129,16 +153,24 @@ func (s *Shell) routeResultsWindow(it *appkit.MenuItem) {
 }
 
 // commandAllowed is the central check of every bqui command's menu item
-// (objc.MenuItemGate, by the item's identifier): while a results window
-// is key, the commands that act on an editor window (app.RoleNone) are
-// disabled. Other items, and every item while no results window is key,
-// are left to their own validation.
+// (objc.MenuItemGate, by the item's identifier): while a results or
+// inspector window is key, the commands that act on an editor window
+// (app.RoleNone) are disabled. Other items, and every item while an
+// editor window is key, are left to their own validation.
 func (a *App) commandAllowed(id string) bool {
-	if id == "" || !app.GatedMenuID(id) || a.keyResultsWindow() == nil {
+	if id == "" || !app.GatedMenuID(id) {
 		return true
 	}
 
-	return app.ResultsWindowRole(id) != app.RoleNone
+	if a.keyResultsWindow() != nil {
+		return app.ResultsWindowRole(id) != app.RoleNone
+	}
+
+	if a.keyInspectorWindow() != nil {
+		return app.InspectorWindowRole(id) != app.RoleNone
+	}
+
+	return true
 }
 
 // menuGateDepth bounds the walk from a menu item up to the submenu item

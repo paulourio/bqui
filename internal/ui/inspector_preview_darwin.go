@@ -100,7 +100,8 @@ func (p *InspectorPane) startEstimate() {
 	pp := p.prompt
 	pp.stopEstimate()
 
-	if p.s == nil || p.s.Runner == nil {
+	rn := p.runner()
+	if rn == nil || p.host.app == nil {
 		appkit.SetString(pp.estimate, "")
 
 		return
@@ -110,19 +111,19 @@ func (p *InspectorPane) startEstimate() {
 	pp.cancel = cancel
 	appkit.SetString(pp.estimate, app.EstimatingText)
 
-	rn, asked, id, ref := p.s.Runner, pp.asked, p.previewFor, p.current.ObjectRef()
+	asked, id, ref := pp.asked, p.previewFor, p.current.ObjectRef()
 
 	// The preview's request: its byte limit for the warning, and what a
 	// partitions lookup for a partition filter runs under.
-	req, err := p.s.previewRequest(p.table.Location)
+	req, err := p.host.app.previewRequest(p.table.Location)
 	if err != nil {
-		req = bq.QueryRequest{Project: p.s.BillingProject(), Location: p.table.Location}
+		req = bq.QueryRequest{Project: p.billingProject(), Location: p.table.Location}
 	}
 
 	// show sets the estimate line unless a newer request, a stop or
 	// another object came since (a late answer).
 	show := func(text string) {
-		p.s.main(func() {
+		p.post(func() {
 			if asked == pp.asked && id == p.previewFor {
 				appkit.SetString(pp.estimate, text)
 			}
@@ -157,12 +158,12 @@ func (s *Shell) catalogStore() *catalog.Store {
 // query's folder configuration does not apply. Settings' default
 // dataset is left out: the preview names the view in full, and a
 // dataset elsewhere could clash with the view's location.
-func (s *Shell) previewRequest(location string) (bq.QueryRequest, error) {
-	req := bq.QueryRequest{Project: s.BillingProject(), Location: location}
-	app.ApplyPreferences(s.settings.Prefs, &req)
+func (a *App) previewRequest(location string) (bq.QueryRequest, error) {
+	req := bq.QueryRequest{Project: a.BillingProject(), Location: location}
+	app.ApplyPreferences(a.settings.Prefs, &req)
 	req.DefaultDataset = nil
 
-	cfg, err := s.opts.Config.ConfigFor("", true)
+	cfg, err := a.opts.Config.ConfigFor("", true)
 	if err != nil {
 		return req, err
 	}

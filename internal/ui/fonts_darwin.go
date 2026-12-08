@@ -52,6 +52,11 @@ func (a *App) applyFontFamilies() {
 		w.applyZoom()
 		w.drawer.rows.setFontFamily(a.fonts.results)
 	}
+
+	for _, w := range a.inspectors {
+		w.applyZoom()
+		w.drawer.rows.setFontFamily(a.fonts.results)
+	}
 }
 
 // resolveFonts checks the named families: a results family that is not

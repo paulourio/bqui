@@ -39,6 +39,10 @@ func (a *App) applyAppearance() {
 		w.panes.Results.rescaleUI()
 	}
 
+	for _, w := range a.inspectors {
+		w.pane.PreviewPane().rescaleUI()
+	}
+
 	if a.prefs != nil {
 		a.prefs.rescaleUI(appkit.UIFontSize() / old)
 	}
