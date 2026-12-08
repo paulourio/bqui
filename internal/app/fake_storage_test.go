@@ -162,6 +162,67 @@ func TestFakeStorageCountsRecordDecodes(t *testing.T) {
 	}
 }
 
+type storagePreviewMeta struct{ Backend }
+
+// TestFakeStorageServesUsersPreview verifies that FakeStorage serves
+// FakeProject.analytics.users through PreviewTable when StorageResults is on
+// (used by select-scroll in profile mode).
+func TestFakeStorageServesUsersPreview(t *testing.T) {
+	fs, err := NewFakeStorage(t.TempDir(), 2_000, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = fs.Close() })
+
+	be := &FakeBackend{StorageResults: true}
+	rn := NewRunner(RunnerOptions{
+		Backend: be, Metadata: storagePreviewMeta{be}, Storage: fs.Opener(), Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+	})
+	rn.SetPreviewRows(results.MaxPreviewRows)
+
+	ref := bq.TableRef{Project: FakeProject, Dataset: fakeUsersDataset, Table: fakeUsersTable}
+	r := rn.PreviewTable(ref, nil)
+	t.Cleanup(r.Close)
+
+	s := wait(t, r)
+	if s.Err != nil || s.Source != "storage" {
+		t.Fatalf("source = %q, err = %v", s.Source, s.Err)
+	}
+
+	if s.Grid == nil {
+		t.Fatal("preview grid is nil")
+	}
+
+	rows, _, _ := s.Grid.Size()
+	if rows != PreviewWindow || !s.More {
+		t.Fatalf("rows = %d (more %v), want %d with more=true", rows, s.More, PreviewWindow)
+	}
+
+	cols := s.Grid.Columns()
+	if len(cols) != 4 || cols[0].Name != "id" || cols[1].Name != "created_at" || cols[2].Name != "payload" || cols[3].Name != "account_id" {
+		t.Fatalf("columns = %+v", cols)
+	}
+
+	row0, err := s.Grid.Row(0)
+	if err != nil {
+		t.Fatalf("row 0: %v", err)
+	}
+
+	if row0[0] != int64(1) || row0[3] != nil {
+		t.Errorf("row 0 = %#v, want id=1 and nil account_id", row0)
+	}
+
+	lastRow, err := s.Grid.Row(rows - 1)
+	if err != nil {
+		t.Fatalf("last row: %v", err)
+	}
+
+	if lastRow[0] != rows {
+		t.Errorf("last row id = %#v, want %d", lastRow[0], rows)
+	}
+}
+
 // texts renders cells as the grid shows them, with their kind.
 func texts(cols []results.Column, cells []results.Cell) []string {
 	out := make([]string, len(cells))

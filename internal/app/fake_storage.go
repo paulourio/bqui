@@ -26,7 +26,56 @@ import (
 // "orders_<n>" holds the first n fake orders.
 const FakeStorageDataset = "_storage"
 
-const fakeStorageTable = "orders_"
+const (
+	fakeStorageTable = "orders_"
+	fakeUsersDataset = "analytics"
+	fakeUsersTable   = "users"
+	fakeUsersRows    = 1234 // matches syntheticTable NumRows (>= PreviewWindow)
+)
+
+// fakeUsersArrowSchema matches FakeBackend.GetTable's schema for
+// bqui-demo.analytics.users (internal/app/fake.go).
+func fakeUsersArrowSchema() *arrow.Schema {
+	return arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "created_at", Type: &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}, Nullable: true},
+		{Name: "payload", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "account_id", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+	}, nil)
+}
+
+// fakeUsersBatch encodes deterministic synthetic users [start, start+n)
+// as an Arrow record matching fakeUsersArrowSchema.
+func fakeUsersBatch(sc *arrow.Schema, start, n int) (arrow.RecordBatch, error) {
+	bld := array.NewRecordBuilder(memory.DefaultAllocator, sc)
+	defer bld.Release()
+
+	ids, ok1 := bld.Field(0).(*array.Int64Builder)
+	ts, ok2 := bld.Field(1).(*array.TimestampBuilder)
+	payload, ok3 := bld.Field(2).(*array.StringBuilder)
+	acct, ok4 := bld.Field(3).(*array.Int64Builder)
+
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		return nil, errBuilder
+	}
+
+	plans := []string{"free", "pro", "team"}
+
+	for offset := range n {
+		id := start + offset
+		ids.Append(int64(id + 1))
+		ts.Append(arrow.Timestamp(int64(1_704_067_200_000_000) + int64(id)*60_000_000))
+		payload.Append(fmt.Sprintf(`{"user":%d,"plan":%q}`, id+1, plans[id%len(plans)]))
+
+		if id%5 == 0 {
+			acct.AppendNull()
+		} else {
+			acct.Append(int64(100 + id%50))
+		}
+	}
+
+	return bld.NewRecordBatch(), nil
+}
 
 // FakeOrdersArrowSchema is FakeOrdersSchema as the Storage Read API sends
 // it in Arrow.
@@ -154,13 +203,14 @@ type FakeStorage struct {
 	client *bqstorage.Client
 	file   *os.File
 
-	schema     []byte
-	batchRows  int
-	maxRows    int
-	offsets    []int64 // batch i is file[offsets[i]:offsets[i+1]]
-	decodeRows atomic.Int64
-	decodeRecs atomic.Int64
-	lineCounts atomic.Int64
+	schema      []byte
+	usersSchema []byte
+	batchRows   int
+	maxRows     int
+	offsets     []int64 // batch i is file[offsets[i]:offsets[i+1]]
+	decodeRows  atomic.Int64
+	decodeRecs  atomic.Int64
+	lineCounts  atomic.Int64
 }
 
 // NewFakeStorage encodes rows fake orders in batches of batchRows into a
@@ -173,12 +223,17 @@ func NewFakeStorage(dir string, rows, batchRows int) (*FakeStorage, error) {
 		return nil, err
 	}
 
+	usersSchema, err := bqstorage.EncodeSchema(fakeUsersArrowSchema())
+	if err != nil {
+		return nil, err
+	}
+
 	f, err := os.CreateTemp(dir, "bqui-fake-storage-*.arrow")
 	if err != nil {
 		return nil, fmt.Errorf("fake storage: %w", err)
 	}
 
-	s := &FakeStorage{file: f, schema: schema, batchRows: batchRows, maxRows: rows, offsets: []int64{0}}
+	s := &FakeStorage{file: f, schema: schema, usersSchema: usersSchema, batchRows: batchRows, maxRows: rows, offsets: []int64{0}}
 
 	for start := 0; start < rows; start += batchRows {
 		data, eerr := encodeOrders(sc, schema, start, min(batchRows, rows-start))
@@ -216,10 +271,15 @@ func encodeOrders(sc *arrow.Schema, schemaMsg []byte, start, n int) ([]byte, err
 }
 
 // table serves orders_<n>: the first n orders, the last batch encoded on
-// demand when n is not a multiple of the batch size; and
+// demand when n is not a multiple of the batch size;
 // orders_<n>_by_<column>_<asc|desc>, the same orders sorted (a server
-// sort's result table), encoded on demand.
+// sort's result table), encoded on demand; and analytics.users for
+// profile table previews.
 func (s *FakeStorage) table(t bqstorage.Table) (bqstorage.FakeTable, bool) {
+	if t.Project == FakeProject && t.Dataset == fakeUsersDataset && t.Table == fakeUsersTable {
+		return s.usersTable()
+	}
+
 	ns, ok := strings.CutPrefix(t.Table, fakeStorageTable)
 	ns, sortSpec, sorted := strings.Cut(ns, "_by_")
 	n, err := strconv.Atoi(ns)
@@ -252,6 +312,30 @@ func (s *FakeStorage) table(t bqstorage.Table) (bqstorage.FakeTable, bool) {
 		_, err := s.file.ReadAt(buf, s.offsets[i])
 
 		return buf, err
+	}}, true
+}
+
+// usersTable serves FakeProject.analytics.users in batches so table
+// previews work when StorageResults is enabled (profile mode).
+func (s *FakeStorage) usersTable() (bqstorage.FakeTable, bool) {
+	step := max(s.batchRows, 1)
+
+	var rows []int64
+	for start := 0; start < fakeUsersRows; start += step {
+		rows = append(rows, int64(min(step, fakeUsersRows-start)))
+	}
+
+	return bqstorage.FakeTable{Schema: s.usersSchema, BatchRows: rows, Batch: func(i int) ([]byte, error) {
+		start := i * step
+		n := min(step, fakeUsersRows-start)
+
+		rec, err := fakeUsersBatch(fakeUsersArrowSchema(), start, n)
+		if err != nil {
+			return nil, err
+		}
+		defer rec.Release()
+
+		return bqstorage.EncodeBatch(s.usersSchema, rec)
 	}}, true
 }
 

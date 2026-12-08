@@ -31,8 +31,9 @@ type Layout struct {
 	// Export Results menu (app.ExportChoices), shared by every window;
 	// "" before any pick.
 	ExportFormat string `json:"exportFormat,omitempty"`
-	// Statement is the Exec Graph tab's statement pane, shared by every
-	// window; nil before the user resizes or folds it.
+	// Statement is the legacy shared Exec Graph statement pane, kept for
+	// fallback when a window has no Statement of its own; nil before the
+	// user resizes or folds it.
 	Statement *StatementPane `json:"statement,omitempty"`
 }
 
@@ -52,9 +53,10 @@ type WindowLayout struct {
 	Library string `json:"library,omitempty"`
 	// Frame is NSWindow's saved-frame string ("x y w h sx sy sw sh": the
 	// window, then the screen it was on).
-	Frame  string  `json:"frame,omitempty"`
-	Splits *Splits `json:"splits,omitempty"`
-	UI     UIState `json:"ui"`
+	Frame     string         `json:"frame,omitempty"`
+	Splits    *Splits        `json:"splits,omitempty"`
+	Statement *StatementPane `json:"statement,omitempty"`
+	UI        UIState        `json:"ui"`
 }
 
 // Splits are a window's divider positions, in points.

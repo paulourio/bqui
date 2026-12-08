@@ -160,3 +160,59 @@ func TestCatalogHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthSnapshotWithCatalog(t *testing.T) {
+	okSnap := HealthSnapshot{Services: []ServiceHealth{
+		BigQueryHealth(true, RetryState{}, "proj-a", nil),
+		BQPLSHealth("running", ""),
+		ComposeHealth(false, "", "Kiro", 0),
+		AutocompleteHealth(true, "ready", ""),
+		CatalogHealth(true, catalog.CatalogIndexStatus{Enabled: true, RateLimited: true}),
+	}}
+
+	if okSnap.Overall() != HealthOK || okSnap.IssueCount() != 0 || okSnap.ShortLabel() != "" {
+		t.Fatalf("rate-limited catalog should not count as issue: overall=%v issues=%d label=%q",
+			okSnap.Overall(), okSnap.IssueCount(), okSnap.ShortLabel())
+	}
+
+	catalogOnly := HealthSnapshot{Services: []ServiceHealth{
+		BigQueryHealth(true, RetryState{}, "proj-a", nil),
+		BQPLSHealth("running", ""),
+		ComposeHealth(false, "", "Kiro", 0),
+		AutocompleteHealth(true, "ready", ""),
+		CatalogHealth(true, catalog.CatalogIndexStatus{Enabled: true, LastError: "403 forbidden"}),
+	}}
+
+	if catalogOnly.Overall() != HealthDegraded || catalogOnly.IssueCount() != 1 || catalogOnly.ShortLabel() != "Catalog" {
+		t.Fatalf("catalog alone: overall=%v issues=%d label=%q",
+			catalogOnly.Overall(), catalogOnly.IssueCount(), catalogOnly.ShortLabel())
+	}
+
+	if got := catalogOnly.AccessibilityLabel(); got != "Service health: Catalog, degraded" {
+		t.Errorf("catalog alone AX label = %q", got)
+	}
+
+	twoIssues := HealthSnapshot{Services: []ServiceHealth{
+		BigQueryHealth(true, RetryState{}, "proj-a", nil),
+		BQPLSHealth("running", ""),
+		ComposeHealth(false, "", "Kiro", 0),
+		AutocompleteHealth(true, "expired", ""),
+		CatalogHealth(true, catalog.CatalogIndexStatus{Enabled: true, LastError: "403 forbidden"}),
+	}}
+
+	if twoIssues.Overall() != HealthDegraded || twoIssues.IssueCount() != 2 || twoIssues.ShortLabel() != "2 issues" {
+		t.Fatalf("catalog + autocomplete: overall=%v issues=%d label=%q",
+			twoIssues.Overall(), twoIssues.IssueCount(), twoIssues.ShortLabel())
+	}
+
+	if got := twoIssues.AccessibilityLabel(); got != "Service health: 2 issues" {
+		t.Errorf("two issues AX label = %q", got)
+	}
+
+	tip := twoIssues.ToolTip()
+	for _, want := range []string{"2 issues", "Autocomplete: Degraded", "Catalog: Degraded"} {
+		if !strings.Contains(tip, want) {
+			t.Errorf("tooltip missing %q:\n%s", want, tip)
+		}
+	}
+}

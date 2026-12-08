@@ -14,6 +14,7 @@ type DocCost struct {
 	Version             int             `json:"version"`
 	Summary             string          `json:"summary"`
 	Status              string          `json:"status"`
+	Pending             bool            `json:"pending"`
 	TotalBytesProcessed int64           `json:"totalBytesProcessed"`
 	TotalBytesBilled    int64           `json:"totalBytesBilled"`
 	FormattedBytes      string          `json:"formattedBytes"`
