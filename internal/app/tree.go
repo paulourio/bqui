@@ -236,13 +236,15 @@ func (t *Tree) Len() int {
 	return len(t.nodes) - 1
 }
 
-// explorerGrammar is the explorer filter's grammar. tb: matches table names,
-// ds: the dataset a node sits in (a dataset is its own), and pj: the project.
-// A bare term matches a node's own name or detail text.
-var explorerGrammar = search.Schema{
+// ExplorerGrammar is the explorer filter's grammar (shared with Telescope).
+// tb: matches table names, ds: the dataset a node sits in (a dataset is its
+// own), and pj: the project. A bare term matches a node's own name or detail.
+var ExplorerGrammar = search.Schema{
 	Fields:  []string{"tb", "ds", "pj"},
 	Default: []string{"name", "detail"},
 }
+
+var explorerGrammar = ExplorerGrammar
 
 // treeRow is the explorer's view of one node for the filter grammar. ds and
 // pj are the names of the dataset and project the node sits in, or its own

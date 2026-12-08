@@ -981,8 +981,8 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		w.tab.SessionID = snap.Result.SessionID
 	}
 
-	// A server sort's job is not the query's last job (LatestQueryRun).
-	if snap.Job != nil && !IsResort(snap.SQL) {
+	// A server sort's or derived-column's job is not the query's last job (LatestQueryRun).
+	if snap.Job != nil && !IsResort(snap.SQL) && !IsDerive(snap.SQL) {
 		w.tab.LastJob = snap.Job.Project + ":" + snap.Job.Location + "." + snap.Job.JobID
 	}
 
@@ -1039,15 +1039,12 @@ func (w *Workspace) String() string {
 	return fmt.Sprintf("tab %s (%s, %d bytes)", t.ID, t.File, len(t.SQL))
 }
 
-// ApplyPreferences sets the location, byte limit and default dataset on a
-// query request (explicit request values win).
+// ApplyPreferences sets the location and default dataset on a query request
+// (explicit request values win). The byte limit comes from the query's
+// configuration (ApplyConfig).
 func ApplyPreferences(p store.Preferences, req *bq.QueryRequest) {
 	if req.Location == "" {
 		req.Location = p.Location
-	}
-
-	if req.MaxBytesBilled == 0 {
-		req.MaxBytesBilled = p.MaxBytesBilled
 	}
 
 	if req.DefaultDataset == nil && p.DefaultDataset != "" {

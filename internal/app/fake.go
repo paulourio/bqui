@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -303,19 +302,16 @@ func (f *FakeBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.
 }
 
 // storageTable describes a fake query result table: orders_<n>, sorted
-// or not, 100 bytes a row.
+// or derived, 100 bytes a row.
 func (f *FakeBackend) storageTable(ref bq.TableRef) (*bigquery.Table, error) {
-	ns, ok := strings.CutPrefix(ref.Table, fakeStorageTable)
-	ns, _, _ = strings.Cut(ns, "_by_")
-	n, err := strconv.Atoi(ns)
-
-	if !ok || err != nil || f.isExpired(ref.Table) {
+	n, _, _, steps, ok := parseFakeStorageTable(ref.Table)
+	if !ok || f.isExpired(ref.Table) {
 		return nil, fmt.Errorf("%w: table %s", ErrFakeNotFound, ref)
 	}
 
 	return &bigquery.Table{
 		TableReference: &bigquery.TableReference{ProjectId: ref.Project, DatasetId: ref.Dataset, TableId: ref.Table},
-		Type:           "TABLE", Location: "US", Schema: FakeOrdersSchema(),
+		Type:           "TABLE", Location: "US", Schema: fakeOrdersSchemaWith(steps),
 		NumRows: uint64(n), NumBytes: int64(n) * fakeBytesPerRow, //nolint:gosec // n ≥ 0
 	}, nil
 }

@@ -59,14 +59,15 @@ type pickerScope struct {
 	title            string
 	mode             picker.Mode
 	sources          picker.Source
+	useSavedSources  bool
 	tableObjectsOnly bool
 }
 
 var pickerScopes = [...]pickerScope{
-	{"All", picker.All, picker.AllSources, false},
-	{"Tables, datasets, models", picker.Names, picker.Catalog, true},
-	{"Queries", picker.Names, picker.Queries, false},
-	{"Jobs", picker.Names, picker.Jobs, false},
+	{"All", picker.All, 0, true, false},
+	{"Tables, datasets, models", picker.Names, picker.Catalog, false, true},
+	{"Queries", picker.Names, picker.Queries, false, false},
+	{"Jobs", picker.Names, picker.Jobs, false, false},
 }
 
 const (
@@ -103,13 +104,26 @@ func pickerPanelRect(parent, screen appkit.Rect) appkit.Rect {
 	return appkit.MakeRect(x, y, w, h)
 }
 
+func (s *Shell) pickerSources() picker.Source {
+	if st := s.savedState(); st != nil {
+		return picker.SourcesFromOverrides(st.PickerSources())
+	}
+	return picker.DefaultSources
+}
+
+func (s *Shell) savePickerSources(sources picker.Source) {
+	if st := s.savedState(); st != nil {
+		st.SetPickerSources(picker.SourceOverrides(sources))
+	}
+}
+
 func (s *Shell) openPicker() {
 	if w := s.searchWin; w != nil {
 		w.focus()
 		w.selectScope(0)
 		return
 	}
-	w := &pickerWindow{s: s, index: -1, dark: s.Dark(), request: picker.Request{Mode: picker.All, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
+	w := &pickerWindow{s: s, index: -1, dark: s.Dark(), request: picker.Request{Mode: picker.All, Sources: s.pickerSources()}, previewQueue: make(chan pickerPreview, 1)}
 	w.ctx, w.cancel = context.WithCancel(context.Background())
 	s.searchWin = w
 	parent := objc.Send[appkit.Rect](s.Window, "frame")
@@ -130,7 +144,7 @@ func (s *Shell) openPicker() {
 	w.navigateOff = appkit.SearchNavigation(w.field, w.navigate)
 	for i, scope := range pickerScopes {
 		key := strconv.Itoa(i + 1)
-		button := appkit.Radio(scope.title+" ⌘"+key, i == 0, func() { w.selectScope(i) })
+		button := appkit.Radio(scope.title+" ⌘"+key, w.matchesScope(scope), func() { w.selectScope(i) })
 		objc.Msg(button, "setKeyEquivalent:", objc.String(key))
 		objc.Msg(button, "setKeyEquivalentModifierMask:", appkit.ModCommand)
 		appkit.SetIdentifier(button, "picker-scope-"+key)
@@ -143,21 +157,20 @@ func (s *Shell) openPicker() {
 	w.modes.Select(int(picker.All))
 	w.regex = appkit.Checkbox("Regex", false, func(on bool) { w.request.Regex = on; w.search() })
 	w.showRegex()
-	w.sourceChecks = make(map[picker.Source]objc.ID)
-	var sources []objc.ID
-	for _, item := range []struct {
-		name  string
-		value picker.Source
-	}{{"Catalog", picker.Catalog}, {"Queries", picker.Queries}, {"Jobs", picker.Jobs}, {"Snapshots", picker.Snapshots}} {
-		check := appkit.Checkbox(item.name, true, func(on bool) {
+	w.sourceChecks = make(map[picker.Source]objc.ID, len(picker.SourceList))
+	sources := make([]objc.ID, 0, len(picker.SourceList))
+	for _, item := range picker.SourceList {
+		check := appkit.Checkbox(item.Label, w.request.Sources&item.Bit != 0, func(on bool) {
 			if on {
-				w.request.Sources |= item.value
+				w.request.Sources |= item.Bit
 			} else {
-				w.request.Sources &^= item.value
+				w.request.Sources &^= item.Bit
 			}
+			w.s.savePickerSources(w.request.Sources)
 			w.customFilters()
 		})
-		w.sourceChecks[item.value] = check
+		appkit.SetIdentifier(check, "picker-source-"+item.ID)
+		w.sourceChecks[item.Bit] = check
 		sources = append(sources, check)
 	}
 	w.table = appkit.NewTable(w, appkit.TableOptions{OnSelect: func(rows []int) {
@@ -180,7 +193,14 @@ func (s *Shell) openPicker() {
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})
 	objc.Msg(w.window, "setFrame:display:", rect, false)
 	w.focus()
-	opts := picker.Options{Workspace: s.Workspace, Catalog: s.stores.Current(), Jobs: s.opts.Jobs, Filter: bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()}, Loaded: s.History.Model.Rows()}
+	opts := picker.Options{
+		Workspace: s.Workspace,
+		Catalog:   s.stores.Current(),
+		Explorer:  s.Explorer.Model.SearchSnapshot(),
+		Jobs:      s.opts.Jobs,
+		Filter:    bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()},
+		Loaded:    s.History.Model.Rows(),
+	}
 	w.session = picker.New(opts, w.post)
 	go w.previewLoop(w.session)
 	w.search()
@@ -209,19 +229,36 @@ func (w *pickerWindow) focus() {
 	objc.Msg(w.window, "makeFirstResponder:", w.field)
 }
 
-func (w *pickerWindow) selectScope(i int) {
-	scope := pickerScopes[i]
-	w.request.Mode = scope.mode
-	w.request.Sources = scope.sources
-	w.request.TableObjectsOnly = scope.tableObjectsOnly
-	w.modes.Select(int(scope.mode))
+func (w *pickerWindow) scopeSources(scope pickerScope) picker.Source {
+	if scope.useSavedSources {
+		return w.s.pickerSources()
+	}
+	return scope.sources
+}
+
+func (w *pickerWindow) matchesScope(scope pickerScope) bool {
+	return w.request.Mode == scope.mode &&
+		w.request.Sources == w.scopeSources(scope) &&
+		w.request.TableObjectsOnly == scope.tableObjectsOnly
+}
+
+func (w *pickerWindow) applyFilter(mode picker.Mode, sources picker.Source, tableObjectsOnly bool) {
+	w.request.Mode = mode
+	w.request.Sources = sources
+	w.request.TableObjectsOnly = tableObjectsOnly
+	w.modes.Select(int(mode))
 	for source, check := range w.sourceChecks {
-		appkit.SetChecked(check, scope.sources&source != 0)
+		appkit.SetChecked(check, sources&source != 0)
 	}
 	w.updateFilters()
 	if objc.Msg(w.field, "currentEditor") == objc.Nil {
 		objc.Msg(w.window, "makeFirstResponder:", w.field)
 	}
+}
+
+func (w *pickerWindow) selectScope(i int) {
+	scope := pickerScopes[i]
+	w.applyFilter(scope.mode, w.scopeSources(scope), scope.tableObjectsOnly)
 }
 
 func (w *pickerWindow) customFilters() {
@@ -231,8 +268,7 @@ func (w *pickerWindow) customFilters() {
 
 func (w *pickerWindow) updateFilters() {
 	for i, scope := range pickerScopes {
-		appkit.SetChecked(w.scopeButtons[i], w.request.Mode == scope.mode &&
-			w.request.Sources == scope.sources && w.request.TableObjectsOnly == scope.tableObjectsOnly)
+		appkit.SetChecked(w.scopeButtons[i], w.matchesScope(scope))
 	}
 	w.showRegex()
 	w.search()

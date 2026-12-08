@@ -20,34 +20,34 @@ func (r mapRow) Field(name string) (string, bool) {
 func TestParseTerms(t *testing.T) {
 	tests := []struct {
 		in   string
-		want []term
+		want []Term
 	}{
 		{"", nil},
 		{"   \t ", nil},
-		{"Orders", []term{{text: "orders"}}},
-		{"a  b", []term{{text: "a"}, {text: "b"}}},
-		{`"daily orders"`, []term{{text: "daily orders"}}},
-		{`"unclosed phrase`, []term{{text: "unclosed phrase"}}},
+		{"Orders", []Term{{Text: "orders"}}},
+		{"a  b", []Term{{Text: "a"}, {Text: "b"}}},
+		{`"daily orders"`, []Term{{Text: "daily orders"}}},
+		{`"unclosed phrase`, []Term{{Text: "unclosed phrase"}}},
 		{`""`, nil},
-		{"-staging", []term{{text: "staging", negated: true}}},
-		{"-", []term{{text: "-"}}},
-		{`-"a b"`, []term{{text: "a b", negated: true}}},
-		{"sql:select", []term{{field: "sql", text: "select"}}},
-		{"SQL:Select", []term{{field: "sql", text: "select"}}},
-		{`sql:"from t"`, []term{{field: "sql", text: "from t"}}},
-		{"-state:error", []term{{field: "state", text: "error", negated: true}}},
+		{"-staging", []Term{{Text: "staging", Negated: true}}},
+		{"-", []Term{{Text: "-"}}},
+		{`-"a b"`, []Term{{Text: "a b", Negated: true}}},
+		{"sql:select", []Term{{Field: "sql", Text: "select"}}},
+		{"SQL:Select", []Term{{Field: "sql", Text: "select"}}},
+		{`sql:"from t"`, []Term{{Field: "sql", Text: "from t"}}},
+		{"-state:error", []Term{{Field: "state", Text: "error", Negated: true}}},
 		{"state:", nil},
 		{`state:""`, nil},
-		{"state: sql", []term{{text: "sql"}}},
+		{"state: sql", []Term{{Text: "sql"}}},
 		// Undeclared qualifiers stay bare text, including the colon.
-		{"a:b", []term{{text: "a:b"}}},
-		{"-a:b", []term{{text: "a:b", negated: true}}},
-		{"nope:x y", []term{{text: "nope:x"}, {text: "y"}}},
+		{"a:b", []Term{{Text: "a:b"}}},
+		{"-a:b", []Term{{Text: "a:b", Negated: true}}},
+		{"nope:x y", []Term{{Text: "nope:x"}, {Text: "y"}}},
 		// A quote inside a bare word is not a phrase.
-		{`ab"c`, []term{{text: `ab"c`}}},
+		{`ab"c`, []Term{{Text: `ab"c`}}},
 	}
 	for _, tc := range tests {
-		got := Parse(tc.in, testSchema).terms
+		got := Parse(tc.in, testSchema).Terms()
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("Parse(%q) terms = %+v, want %+v", tc.in, got, tc.want)
 		}

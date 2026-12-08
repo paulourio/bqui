@@ -792,7 +792,8 @@
         // Move the cursor to a 1-based line/column, show it and optionally focus.
         var to = { lineNumber: p.line || 1, column: p.column || 1 };
         ed.setPosition(to);
-        ed.revealPositionInCenterIfOutsideViewport(to);
+        if (p.nearTop) ed.revealPositionNearTop(to);
+        else ed.revealPositionInCenterIfOutsideViewport(to);
         if (p.focus !== false) takeFocus();
         if (state.reportChange) state.reportChange();
         break;

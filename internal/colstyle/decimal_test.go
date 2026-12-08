@@ -1,0 +1,294 @@
+package colstyle
+
+import (
+	"math"
+	"reflect"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/numfmt"
+	"github.com/paulourio/bqui/internal/results"
+)
+
+func TestAlignDecimalEncodeDecode(t *testing.T) {
+	t.Parallel()
+
+	var s Styles
+	s = mustWith(t, s, "amount", Style{Align: AlignDecimal})
+	s = mustWith(t, s, "rate", Style{Format: Format{Kind: FormatPercent}, Align: AlignDecimal})
+
+	b, err := Encode(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, notes, err := Decode(b)
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("Decode: %v %v", err, notes)
+	}
+
+	if !reflect.DeepEqual(got, s) {
+		t.Fatalf("round trip: %+v, want %+v", got, s)
+	}
+
+	if AlignTitle(AlignDecimal) != "Decimal" {
+		t.Errorf("AlignTitle(AlignDecimal) = %q, want Decimal", AlignTitle(AlignDecimal))
+	}
+}
+
+func TestAlignEnabled(t *testing.T) {
+	t.Parallel()
+
+	for _, typ := range []string{results.TypeInt64, results.TypeFloat64, results.TypeNumeric, results.TypeBigNumeric} {
+		if !AlignEnabled(AlignDecimal, typ) {
+			t.Errorf("AlignEnabled(AlignDecimal, %s) = false, want true", typ)
+		}
+	}
+
+	for _, typ := range []string{results.TypeString, results.TypeBool, results.TypeDate, results.TypeTimestamp, results.TypeBytes, results.TypeJSON} {
+		if AlignEnabled(AlignDecimal, typ) {
+			t.Errorf("AlignEnabled(AlignDecimal, %s) = true, want false", typ)
+		}
+
+		for _, a := range []Align{AlignAuto, AlignLeft, AlignCenter, AlignRight} {
+			if !AlignEnabled(a, typ) {
+				t.Errorf("AlignEnabled(%q, %s) = false, want true", a, typ)
+			}
+		}
+	}
+}
+
+func TestDecimalAlignSeparator(t *testing.T) {
+	t.Parallel()
+
+	enUS, ptBR := formatters(t)
+
+	cases := []struct {
+		fm      Formatter
+		f       Format
+		typ     string
+		wantSep string
+		wantOK  bool
+	}{
+		{enUS, Format{}, results.TypeFloat64, ".", true},
+		{ptBR, Format{}, results.TypeFloat64, ".", true}, // Default stays raw '.' even on pt-BR Mac
+		{ptBR, Format{Kind: FormatRatioFull}, results.TypeFloat64, ",", true},
+		{ptBR, Format{Kind: FormatPercent}, results.TypeFloat64, ",", true},
+		{ptBR, Format{Kind: FormatNumber}, results.TypeNumeric, ",", true},
+		{enUS, Format{Kind: FormatBytes}, results.TypeInt64, "", false},
+		{enUS, Format{Kind: FormatSI}, results.TypeFloat64, "", false},
+		{enUS, Format{Kind: FormatDuration}, results.TypeInt64, "", false},
+		{enUS, Format{Kind: FormatYesNo}, results.TypeInt64, "", false},
+		{enUS, Format{}, results.TypeString, "", false},
+		// Saved date format on a column whose type changed to FLOAT64 degrades to Default.
+		{ptBR, Format{Kind: FormatDate}, results.TypeFloat64, ".", true},
+	}
+
+	for _, c := range cases {
+		sep, ok := c.fm.DecimalSeparator(c.f, c.typ)
+		if sep != c.wantSep || ok != c.wantOK {
+			t.Errorf("DecimalSeparator(%+v, %s) = (%q, %v), want (%q, %v)", c.f, c.typ, sep, ok, c.wantSep, c.wantOK)
+		}
+	}
+}
+
+func TestFormatterCellTextDecimalAlign(t *testing.T) {
+	t.Parallel()
+
+	enUS, ptBR := formatters(t)
+
+	cases := []struct {
+		fm     Formatter
+		st     Style
+		typ    string
+		v      any
+		want   string
+		wantOK bool
+	}{
+		// Default + AlignDecimal: round to at most 6 fractional digits, half away from zero, trimmed.
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, 12345.6, "12345.6", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, 123.45, "123.45", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0.123457", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, -0.1234565, "-0.123457", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, 0.1500001, "0.15", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, 9.9999995, "10", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, 1.5e-7, "1.5e-07", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, math.NaN(), "", false},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, math.Inf(1), "", false},
+		{enUS, Style{Align: AlignDecimal}, results.TypeFloat64, nil, "", false},
+		{enUS, Style{Align: AlignDecimal}, results.TypeInt64, int64(42), "42", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeNumeric, "0.1234565", "0.123457", true},
+		{enUS, Style{Align: AlignDecimal}, results.TypeBigNumeric, "12345678901234567890.1234565", "12345678901234567890.123457", true},
+		// Default stays '.' on pt-BR; Ratio (Full) uses pt-BR ','.
+		{ptBR, Style{Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0.123457", true},
+		{ptBR, Style{Format: Format{Kind: FormatRatioFull}, Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0,123457", true},
+		// Other formats keep their own formatting untouched.
+		{enUS, Style{Format: Format{Kind: FormatPercent}, Align: AlignDecimal}, results.TypeFloat64, 0.125, "12.5%", true},
+		{enUS, Style{Format: Format{Kind: FormatNumber}, Align: AlignDecimal}, results.TypeFloat64, 1234.5678, "1,234.57", true},
+		// Non-AlignDecimal Default still returns ok=false (raw FormatCell).
+		{enUS, Style{Align: AlignRight}, results.TypeFloat64, 0.1234565, "", false},
+		// AlignDecimal on a STRING column is ignored.
+		{enUS, Style{Align: AlignDecimal}, results.TypeString, "12.34", "", false},
+	}
+
+	for _, c := range cases {
+		got, ok := c.fm.CellText(c.st, c.typ, c.v)
+		if got != c.want || ok != c.wantOK {
+			t.Errorf("CellText(%+v, %s, %v) = (%q, %v), want (%q, %v)", c.st, c.typ, c.v, got, ok, c.want, c.wantOK)
+		}
+	}
+
+	// Zero Formatter uses en-US and still handles DecimalSeparator.
+	var zero Formatter
+	if sep, ok := zero.DecimalSeparator(Format{Kind: FormatNumber}, results.TypeFloat64); sep != "." || !ok {
+		t.Errorf("zero Formatter.DecimalSeparator = (%q, %v), want (\".\", true)", sep, ok)
+	}
+
+	if sep, ok := DecimalAlignSeparator(Format{Kind: FormatNumber}, results.TypeFloat64, numfmt.Locale{}); sep != "." || !ok {
+		t.Errorf("empty Locale DecimalAlignSeparator = (%q, %v), want (\".\", true)", sep, ok)
+	}
+}
+
+func TestDecimalFractionAndPad(t *testing.T) {
+	t.Parallel()
+
+	fracCases := []struct {
+		text, sep string
+		frac      int
+		hasSep    bool
+		ok        bool
+	}{
+		{"12345.6", ".", 1, true, true},
+		{"123.45", ".", 2, true, true},
+		{"0.125", ".", 3, true, true},
+		{"42", ".", 0, false, true},
+		{"-42", ".", 0, false, true},
+		{"1,234", ".", 0, false, true},
+		{"1,234.50", ".", 2, true, true},
+		{"1.234,5", ",", 1, true, true},
+		{"1.234", ",", 0, false, true},
+		{"12.5%", ".", 1, true, true},
+		{"12,34%", ",", 2, true, true},
+		{"50%", ".", 0, false, true},
+		{"1\u202f234,5", ",", 1, true, true},
+		{"1\u202f234", ",", 0, false, true},
+		// Non-alignable values fall back to right alignment.
+		{"", ".", 0, false, false},
+		{"1.5e-07", ".", 0, false, false},
+		{"1e+21", ".", 0, false, false},
+		{"NaN", ".", 0, false, false},
+		{"Infinity", ".", 0, false, false},
+		{"-Infinity", ".", 0, false, false},
+		{"null", ".", 0, false, false},
+		{"512 B", ".", 0, false, false},
+		{"1.5 MiB", ".", 0, false, false},
+		{"1.5k", ".", 0, false, false},
+		{"Yes", ".", 0, false, false},
+		{"12.", ".", 0, false, false},
+		{".5", ".", 0, false, false},
+	}
+
+	for _, c := range fracCases {
+		frac, hasSep, ok := DecimalFraction(c.text, c.sep)
+		if frac != c.frac || hasSep != c.hasSep || ok != c.ok {
+			t.Errorf("DecimalFraction(%q, %q) = (%d, %v, %v), want (%d, %v, %v)",
+				c.text, c.sep, frac, hasSep, ok, c.frac, c.hasSep, c.ok)
+		}
+	}
+
+	padCases := []struct {
+		text, sep string
+		maxFrac   int
+		digits    int
+		needSep   bool
+	}{
+		{"0.125", ".", 3, 0, false},
+		{"123.45", ".", 3, 1, false},
+		{"12345.6", ".", 3, 2, false},
+		{"42", ".", 3, 3, true},
+		{"12.5%", ".", 2, 1, false},
+		{"50%", ".", 2, 2, true},
+		{"1.5e-07", ".", 3, 0, false},
+		{"NaN", ".", 3, 0, false},
+		{"0.1234", ".", 3, 0, false}, // exceeds maxFrac → flush right, never negative
+		{"42", ".", 0, 0, false},     // integer-only column → no wasted separator space
+	}
+
+	for _, c := range padCases {
+		d, sep := DecimalPad(c.text, c.sep, c.maxFrac)
+		if d != c.digits || sep != c.needSep {
+			t.Errorf("DecimalPad(%q, %q, %d) = (%d, %v), want (%d, %v)",
+				c.text, c.sep, c.maxFrac, d, sep, c.digits, c.needSep)
+		}
+	}
+}
+
+func TestFormatPrecision(t *testing.T) {
+	t.Parallel()
+
+	enUS, ptBR := formatters(t)
+
+	// Encode/decode round-trip and out-of-range precision rejection.
+	var s Styles
+	s = mustWith(t, s, "a", Style{Format: Format{Precision: 3}, Align: AlignDecimal})
+	s = mustWith(t, s, "b", Style{Format: Format{Kind: FormatPercent, Precision: 4}})
+
+	b, err := Encode(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, notes, err := Decode(b)
+	if err != nil || len(notes) != 0 || !reflect.DeepEqual(got, s) {
+		t.Fatalf("Precision round trip: %+v, notes %v, err %v", got, notes, err)
+	}
+
+	bad := []byte(`{"v":1,"columns":[{"name":"x","format":{"kind":"number","precision":9},"align":"decimal"}]}`)
+	dec, notes, err := Decode(bad)
+	if err != nil || len(notes) != 1 || dec.Get("x").Format != (Format{Kind: FormatNumber}) || dec.Get("x").Align != AlignDecimal {
+		t.Fatalf("bad precision decode: %+v, notes %v, err %v", dec, notes, err)
+	}
+
+	if PrecisionTitle(0) != "Auto" || PrecisionTitle(1) != "1" || PrecisionTitle(6) != "6" {
+		t.Errorf("PrecisionTitle unexpected: %q %q %q", PrecisionTitle(0), PrecisionTitle(1), PrecisionTitle(6))
+	}
+
+	if !Shows(Format{Precision: 2}, results.TypeFloat64) || Shows(Format{Precision: 2}, results.TypeString) {
+		t.Error("Shows(Precision) mismatch")
+	}
+
+	cases := []struct {
+		fm   Formatter
+		st   Style
+		typ  string
+		v    any
+		want string
+	}{
+		// Default + Precision (standalone and with AlignDecimal): rounded, trimmed, 0.15 → 0.2.
+		{enUS, Style{Format: Format{Precision: 1}}, results.TypeFloat64, 0.15, "0.2"},
+		{enUS, Style{Format: Format{Precision: 1}, Align: AlignDecimal}, results.TypeFloat64, 0.15, "0.2"},
+		{enUS, Style{Format: Format{Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0.123"},
+		{enUS, Style{Format: Format{Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 12345.6, "12345.6"},
+		{enUS, Style{Format: Format{Precision: 3}, Align: AlignDecimal}, results.TypeInt64, int64(42), "42"},
+		// Ratio (Full) + Precision in pt-BR: trimmed with locale comma.
+		{ptBR, Style{Format: Format{Kind: FormatRatioFull, Precision: 1}}, results.TypeFloat64, 0.15, "0,2"},
+		{ptBR, Style{Format: Format{Kind: FormatRatioFull, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 1.5, "1,5"},
+		// Percentage + Precision: trimmed, complements AlignDecimal.
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.123455, "12.346%"},
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.125, "12.5%"},
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.5, "50%"},
+		// Fixed-decimal formats override their fixed decimals with Precision.
+		{enUS, Style{Format: Format{Kind: FormatNumber, Precision: 4}}, results.TypeFloat64, 1234.5, "1,234.5000"},
+		{enUS, Style{Format: Format{Kind: FormatCurrency, Precision: 3}}, results.TypeFloat64, 12.3456, "R$12.346"},
+		{enUS, Style{Format: Format{Kind: FormatQuantity, Precision: 2}}, results.TypeFloat64, 1234.5, "1,234.50"},
+		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: 3}}, results.TypeInt64, int64(1572864), "1.500 MiB"},
+		{enUS, Style{Format: Format{Kind: FormatSI, Precision: 4}}, results.TypeInt64, int64(1500), "1.5000k"},
+		{enUS, Style{Format: Format{Kind: FormatYesNo, Precision: 2}}, results.TypeInt64, int64(1), "Yes"},
+	}
+
+	for _, c := range cases {
+		got, ok := c.fm.CellText(c.st, c.typ, c.v)
+		if !ok || got != c.want {
+			t.Errorf("CellText(%+v, %s, %v) = (%q, %v), want (%q, true)", c.st, c.typ, c.v, got, ok, c.want)
+		}
+	}
+}

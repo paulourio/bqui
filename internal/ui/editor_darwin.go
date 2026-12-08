@@ -616,10 +616,6 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 		settings["cost_warning_threshold_usd"] = o.CostWarningThresholdUSD
 	}
 
-	if o.CostCurrencySymbol != "" {
-		settings["cost_currency_symbol"] = o.CostCurrencySymbol
-	}
-
 	if o.GcloudPath != "" {
 		settings["gcloud_path"] = o.GcloudPath
 	}
@@ -842,19 +838,39 @@ func (p *EditorPane) HasFirstResponder() bool {
 
 // GoTo moves the cursor to a 1-based line and column, scrolls it into view
 // and focuses the editor.
-func (p *EditorPane) GoTo(line, column int) {
-	p.lastGoTo = [2]int{line, column}
-	p.AllowFocus()
-	p.focusActive = true
-	objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
-	_ = p.Bridge.SendApp("reveal", map[string]int{"line": line, "column": column})
-}
+func (p *EditorPane) GoTo(line, column int) { p.reveal(line, column, true, false) }
+
+// GoToNearTop moves the cursor to a 1-based line and column, scrolls it near
+// the top of the viewport and focuses the editor.
+func (p *EditorPane) GoToNearTop(line, column int) { p.reveal(line, column, true, true) }
 
 // Reveal moves the cursor to a 1-based line and column and scrolls it into
 // view without taking keyboard focus away from the active native control.
-func (p *EditorPane) Reveal(line, column int) {
+func (p *EditorPane) Reveal(line, column int) { p.reveal(line, column, false, false) }
+
+// RevealNearTop moves the cursor to a 1-based line and column and scrolls it
+// near the top of the viewport without taking keyboard focus away from the
+// active native control.
+func (p *EditorPane) RevealNearTop(line, column int) { p.reveal(line, column, false, true) }
+
+func (p *EditorPane) reveal(line, column int, focus, nearTop bool) {
 	p.lastGoTo = [2]int{line, column}
-	_ = p.Bridge.SendApp("reveal", map[string]any{"line": line, "column": column, "focus": false})
+	if focus {
+		p.AllowFocus()
+		p.focusActive = true
+		objc.Msg(objc.Msg(p.Web.View, "window"), "makeFirstResponder:", p.Web.View)
+	}
+
+	msg := map[string]any{"line": line, "column": column}
+	if !focus {
+		msg["focus"] = false
+	}
+
+	if nearTop {
+		msg["nearTop"] = true
+	}
+
+	_ = p.Bridge.SendApp("reveal", msg)
 }
 
 // LastGoTo is the position the last GoTo asked for (smoke checks).

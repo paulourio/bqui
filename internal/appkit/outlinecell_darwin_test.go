@@ -12,9 +12,13 @@ import (
 // fixed-identifier cells the inspector and plan outlines show per row.
 // Outside a delegate call the outline has no cell to reuse, so these
 // include building a new cell; the identifier lookup itself costs none.
-// Each keeps one allocation of headroom over the measured 58 and 61.
+// Each keeps one allocation of headroom over the measured counts. The text
+// budget grew from 59 to 66 when a non-wrapping label began lowering its
+// horizontal compression resistance (so the Status column truncates rather
+// than overflowing): objc.Msg sends that float argument by reflection, six
+// allocations per new cell. Reused cells pay none of it.
 const (
-	textCellAllocs    = 59
+	textCellAllocs    = 66
 	outlineCellAllocs = 62
 )
 

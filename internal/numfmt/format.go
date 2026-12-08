@@ -86,6 +86,12 @@ func (s Spec) number(n Value, d decimal) (string, bool) {
 		return s.sci(d, -1), d.negative()
 	}
 
+	if capDec, ok := s.MaxDecimals(); ok {
+		r := d.round(capDec).trimFrac()
+
+		return s.pos(r, r.fracDigits(), -1), r.negative()
+	}
+
 	t := d.trimFrac()
 	if t.fracDigits() > MaxDecimals {
 		return s.sci(t, -1), t.negative()
@@ -95,7 +101,12 @@ func (s Spec) number(n Value, d decimal) (string, bool) {
 }
 
 func (s Spec) percent(d decimal) (string, bool) {
-	body, neg := s.fixedOr(d.shift(2), 2)
+	auto := 2
+	if capDec, ok := s.MaxDecimals(); ok {
+		auto = capDec
+	}
+
+	body, neg := s.fixedOr(d.shift(2), auto)
 
 	return body + "%", neg
 }

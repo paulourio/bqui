@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,24 +85,64 @@ func TestReadPricing(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		ui       map[string]any
+		symbol   string
 		want     Pricing
 		warnings int
 	}{
-		{"unset", nil, DefaultPricing(), 0},
-		{"price", usage("price_per_slot_hour", 0.12), Pricing{0.12, "$"}, 0},
-		{"zero int price", usage("price_per_slot_hour", int64(0)), Pricing{0, "$"}, 0},
-		{"negative price", usage("price_per_slot_hour", -1.0), DefaultPricing(), 1},
-		{"symbol", usage("currency_symbol", "R$", "price_per_slot_hour", 0.33), Pricing{0.33, "R$"}, 0},
-		{"code", usage("currency_symbol", "BRL"), Pricing{DefaultSlotHourUSD, "BRL"}, 0},
-		{"empty symbol", usage("currency_symbol", ""), DefaultPricing(), 1},
-		{"spaced symbol", usage("currency_symbol", "R $"), DefaultPricing(), 1},
-		{"long symbol", usage("currency_symbol", strings.Repeat("$", 17)), DefaultPricing(), 1},
-		{"not a string", usage("currency_symbol", int64(1)), DefaultPricing(), 1},
+		{"unset", nil, "$", DefaultPricing(), 0},
+		{"price", usage("price_per_slot_hour", 0.12), "$", Pricing{0.12, "$"}, 0},
+		{"zero int price", usage("price_per_slot_hour", int64(0)), "$", Pricing{0, "$"}, 0},
+		{"negative price", usage("price_per_slot_hour", -1.0), "$", DefaultPricing(), 1},
+		{"price in the user file's currency", usage("price_per_slot_hour", 0.33), "R$", Pricing{0.33, "R$"}, 0},
 	} {
-		got, w := ReadPricing(c.ui)
+		got, w := ReadPricing(c.ui, c.symbol)
 		if got != c.want || len(w) != c.warnings {
 			t.Errorf("%s: ReadPricing = %+v, warnings %q; want %+v and %d", c.name, got, w, c.want, c.warnings)
 		}
+	}
+}
+
+func TestReadUserCurrencySymbol(t *testing.T) {
+	dir := t.TempDir()
+
+	for _, c := range []struct {
+		name     string
+		file     string
+		want     string
+		warnings int
+	}{
+		{"no cost table", "[labels]\nteam = \"x\"\n", "$", 0},
+		{"symbol", "[cost]\ncurrency_symbol = \"R$\"\n", "R$", 0},
+		{"code", "[cost]\ncurrency_symbol = \"BRL\"\n", "BRL", 0},
+		{"trimmed", "[cost]\ncurrency_symbol = \"  €  \"\n", "€", 0},
+		{"empty", "[cost]\ncurrency_symbol = \"\"\n", "$", 1},
+		{"too long", "[cost]\ncurrency_symbol = \"" + strings.Repeat("$", 9) + "\"\n", "$", 1},
+		{"control character", "[cost]\ncurrency_symbol = \"R\\u0007\"\n", "$", 1},
+		// bqlang takes an inner space; the Currency format writes none.
+		{"inner space", "[cost]\ncurrency_symbol = \"R $\"\n", "$", 1},
+		{"not a string", "[cost]\ncurrency_symbol = 1\n", "$", 0},
+		{"earlier key", "[ui.usage]\ncurrency_symbol = \"R$\"\n", "R$", 1},
+		{"earlier key under [cost]", "[cost]\ncurrency_symbol = \"€\"\n[ui.usage]\ncurrency_symbol = \"R$\"\n", "€", 0},
+		{"earlier key with a space", "[ui.usage]\ncurrency_symbol = \"R $\"\n", "$", 2},
+		{"does not decode", "[cost\n", "$", 0},
+	} {
+		path := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(path, []byte(c.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		got, w := ReadUserCurrencySymbol(path)
+		if got != c.want || len(w) != c.warnings {
+			t.Errorf("%s: ReadUserCurrencySymbol = %q, warnings %q; want %q and %d", c.name, got, w, c.want, c.warnings)
+		}
+	}
+
+	if got, w := ReadUserCurrencySymbol(filepath.Join(dir, "missing.toml")); got != "$" || w != nil {
+		t.Errorf("missing file: got %q, warnings %q", got, w)
+	}
+
+	if got, w := ReadUserCurrencySymbol(""); got != "$" || w != nil {
+		t.Errorf("disabled user file: got %q, warnings %q", got, w)
 	}
 }
 

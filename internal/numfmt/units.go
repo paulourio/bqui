@@ -29,11 +29,16 @@ const (
 
 // floorAbs is floor(|d|).
 func (d decimal) floorAbs() *big.Int {
-	if d.exp >= 0 {
-		return new(big.Int).Mul(d.mant, pow10(d.exp))
+	if d.big == nil && d.exp == 0 {
+		return new(big.Int).SetUint64(d.small)
 	}
 
-	return new(big.Int).Quo(d.mant, pow10(-d.exp))
+	m := d.bigInt()
+	if d.exp >= 0 {
+		return new(big.Int).Mul(m, pow10(d.exp))
+	}
+
+	return new(big.Int).Quo(m, pow10(-d.exp))
 }
 
 // bytePower is the largest p ≤ maxBytePower with base^p ≤ |d|.
@@ -60,7 +65,7 @@ func divBytes(d decimal, iec bool, p int) decimal {
 
 	f := new(big.Int).Exp(big.NewInt(5), big.NewInt(int64(10*p)), nil)
 
-	return decimal{neg: d.neg, mant: f.Mul(f, d.mant), exp: d.exp - 10*p}
+	return decimalFromBig(d.neg, f.Mul(f, d.bigInt()), d.exp-10*p)
 }
 
 func (s Spec) byteCount(d decimal) (string, bool) {

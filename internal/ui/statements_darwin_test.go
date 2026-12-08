@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 func listingScript() app.Script {
@@ -22,6 +24,46 @@ func listingScript() app.Script {
 		},
 		{Number: 3, Ref: bq.JobRef{JobID: "c2"}, State: app.StatementDone, Text: "SELECT 3", CacheHit: true},
 	}}
+}
+
+// TestStatementStatusCellFitsColumn: an Expression row's status is wider
+// than the 110 pt Status column. Its cell must keep the column's width and
+// truncate, not grow over the Line column (macOS 26 and 27 both did).
+func TestStatementStatusCellFitsColumn(t *testing.T) {
+	script := app.Script{Statements: []app.Statement{
+		{
+			Number: 1, Ref: bq.JobRef{JobID: "e1"}, State: app.StatementDone, Expression: true,
+			Pos: app.SQLPos{Line: 3, Column: 5}, Text: "(\n  SELECT n > 0 FROM t\n)",
+		},
+		{Number: 2, Ref: bq.JobRef{JobID: "c2"}, State: app.StatementDone, Text: "SELECT 2"},
+	}}
+
+	onMain(t, func() {
+		rows := &statementRows{script: script, pricing: app.DefaultPricing()}
+		host := &listingHost{pick: func(int) {}, viewResults: func(int) {}}
+		p := newStatementsPane(rows, host, "")
+		win := appkit.NewWindow("status", appkit.MakeRect(100, 100, 900, 300))
+		defer objc.Msg(win, "close")
+		objc.Msg(win, "setContentView:", p.View)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		keepView(p.View)
+		p.reload()
+
+		ov := p.Outline.View
+		objc.Msg(ov, "layoutSubtreeIfNeeded")
+
+		col := objc.Send[int64](ov, "columnWithIdentifier:", objc.String("status"))
+		colWidth := objc.Send[float64](objc.Msg(ov, "tableColumnWithIdentifier:", objc.String("status")), "width")
+
+		for row := range p.Outline.Rows() {
+			cell := objc.Msg(ov, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+			objc.Msg(cell, "layoutSubtreeIfNeeded")
+
+			if w := objc.Send[appkit.Rect](cell, "frame").Size.Width; w > colWidth+0.5 {
+				t.Errorf("row %d status cell is %.1f pt wide in a %.1f pt column", row, w, colWidth)
+			}
+		}
+	})
 }
 
 func TestStatementsPaneCells(t *testing.T) {

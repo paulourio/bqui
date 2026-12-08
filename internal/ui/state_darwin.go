@@ -230,6 +230,16 @@ func (s *Shell) noteResultsFile(r *app.Run, fileID string) {
 	s.Results.SetStyleKey(fileID)
 }
 
+// rebindResultsRun updates the shown run ID for the current results file
+// without resetting or reloading column styles (used when a derived job is promoted).
+func (s *Shell) rebindResultsRun(r *app.Run) {
+	if r == nil {
+		return
+	}
+
+	s.resultsFile.run = r.Snapshot().ID
+}
+
 // resultsFileOf is the query file of run id when the results pane shows
 // it, "" otherwise (a preview, a History job, Run Again).
 func (s *Shell) resultsFileOf(id int) string {

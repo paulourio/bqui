@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqlang/catalog"
+	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
 )
@@ -14,11 +15,18 @@ type recordSeed struct {
 	mu       sync.Mutex
 	datasets map[string][]catalog.DatasetSummary
 	tables   map[string][]catalog.TableSummary
+	routines map[string][]catalog.ObjectSummary
+	models   map[string][]catalog.ObjectSummary
 	hits     []string
 }
 
 func newRecordSeed() *recordSeed {
-	return &recordSeed{datasets: map[string][]catalog.DatasetSummary{}, tables: map[string][]catalog.TableSummary{}}
+	return &recordSeed{
+		datasets: map[string][]catalog.DatasetSummary{},
+		tables:   map[string][]catalog.TableSummary{},
+		routines: map[string][]catalog.ObjectSummary{},
+		models:   map[string][]catalog.ObjectSummary{},
+	}
 }
 
 func (r *recordSeed) PutDatasetList(project string, ds []catalog.DatasetSummary) {
@@ -31,6 +39,18 @@ func (r *recordSeed) PutTableList(project, dataset string, ts []catalog.TableSum
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.tables[project+"."+dataset] = ts
+}
+
+func (r *recordSeed) PutRoutineList(project, dataset string, rs []catalog.ObjectSummary) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.routines[project+"."+dataset] = rs
+}
+
+func (r *recordSeed) PutModelList(project, dataset string, ms []catalog.ObjectSummary) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.models[project+"."+dataset] = ms
 }
 
 func (r *recordSeed) RecordDatasetHit(project, dataset string) {
@@ -48,6 +68,12 @@ func seedBackend() *truncBackend {
 		tables: []bq.TableEntry{
 			{Ref: bq.TableRef{Project: "p1", Dataset: "d1", Table: "t1"}, Type: "TABLE", CreationTime: 1_700_000_000_000},
 			{Ref: bq.TableRef{Project: "p1", Dataset: "d1", Table: "v1"}, Type: "VIEW"},
+		},
+		routines: []*bigquery.Routine{
+			{RoutineReference: &bigquery.RoutineReference{RoutineId: "r1"}, RoutineType: "SCALAR_FUNCTION"},
+		},
+		models: []*bigquery.Model{
+			{ModelReference: &bigquery.ModelReference{ModelId: "m1"}, ModelType: "LINEAR_REG"},
 		},
 	}
 }
@@ -77,6 +103,16 @@ func TestExplorerSeedsCatalog(t *testing.T) {
 	ts := seed.tables["p1.d1"]
 	if len(ts) != 2 || ts[0].Type != catalog.TableTypeTable || ts[1].Type != catalog.TableTypeView || ts[0].CreationTime.UnixMilli() != 1_700_000_000_000 {
 		t.Fatalf("tables seeded: %+v", ts)
+	}
+
+	rs := seed.routines["p1.d1"]
+	if len(rs) != 1 || rs[0].Name != "r1" || rs[0].Type != "SCALAR_FUNCTION" {
+		t.Fatalf("routines seeded: %+v", rs)
+	}
+
+	ms := seed.models["p1.d1"]
+	if len(ms) != 1 || ms[0].Name != "m1" || ms[0].Type != "LINEAR_REG" {
+		t.Fatalf("models seeded: %+v", ms)
 	}
 
 	if len(seed.hits) != 1 || seed.hits[0] != "p1.d1" {

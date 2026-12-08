@@ -14,9 +14,7 @@ import (
 
 	"github.com/paulourio/bqlang/bqconfig"
 
-	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/compose"
-	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
@@ -146,13 +144,13 @@ var coreUISettings = []Setting{
 	},
 	uiKey("ui.appearance.zebra_rows", "Zebra Rows", "Alternate row backgrounds in data tables, including query results and table previews.",
 		bqconfig.KindBool, true, nil, asBool),
-	fontFamilySetting(EditorFontFamily, "Font Family",
+	fontFamilySetting(EditorFontFamily, "Editor Font Family",
 		"Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. "+
 			"A family that is not installed falls back to Fira Code, with a warning.",
 		"Default (Fira Code)", func() func() []string { return fontLists.editor }),
 	uiKey("ui.editor.minimap", "Minimap", "Show a narrow overview of the query beside the editor.",
 		bqconfig.KindBool, true, nil, asBool),
-	uiKey("ui.editor.word_wrap", "Word Wrap", "How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded).",
+	uiKey("ui.editor.word_wrap", "Word Wrap", "How long lines wrap in the query editor: off, at the window edge (on), or at the editor's own width limit (bounded), which is not [format] Line Width.",
 		bqconfig.KindEnum, "off", []string{"off", "on", "bounded"}, oneOf("off", "on", "bounded")),
 	{
 		Path: "ui.editor.rulers", Title: "Rulers", Description: "Columns at which the editor draws vertical guide lines.",
@@ -160,7 +158,7 @@ var coreUISettings = []Setting{
 		UserOnly: true, Max: new(float64(maxRulerColumn)), convert: asInts,
 	},
 	{
-		Path: "ui.editor.tab_size", Title: "Tab Size", Description: "Spaces the Tab key inserts and a tab character spans.",
+		Path: "ui.editor.tab_size", Title: "Tab Size", Description: "Spaces the Tab key inserts and a tab character spans. The SQL's own indentation is [format] Indentation, which this does not change.",
 		Kind: bqconfig.KindInt, Default: int64(2), Min: new(float64(1)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(maxTabSize)), convert: intRange(1, maxTabSize),
 	},
@@ -188,7 +186,7 @@ var coreUISettings = []Setting{
 		"Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. "+
 			"Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply.",
 		bqconfig.KindBool, true, nil, asBool),
-	fontFamilySetting(ResultsFontFamily, "Font Family",
+	fontFamilySetting(ResultsFontFamily, "Results Font Family",
 		"Font family of query data: the results grid, the JSON view, table previews and the inspector's row values. "+
 			"The Settings list offers the families whose digits have one width, so numbers line up. "+
 			"A family that is not installed falls back to the system font, with a warning. "+
@@ -239,13 +237,9 @@ var coreUISettings = []Setting{
 		Kind: bqconfig.KindInt, Default: int64(store.DefaultSnapshotKeep), Min: new(float64(0)), Combine: bqconfig.CombineNearest,
 		UserOnly: true, Max: new(float64(store.MaxSnapshotKeep)), convert: intRange(0, store.MaxSnapshotKeep),
 	},
-	uiKey("ui.usage.currency_symbol", "Currency Symbol",
-		"Symbol written with slot-time costs and by the Currency and Short Currency column formats, such as $, R$, € or EUR. "+
-			"Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted.",
-		bqconfig.KindString, colstyle.DefaultCurrencySymbol, nil, asCurrencySymbol),
 	{
 		Path: "ui.usage.price_per_slot_hour", Title: "Price per Slot-Hour",
-		Description: "Price of one slot-hour, in the currency of Currency Symbol, used to price finished queries and daily usage totals " +
+		Description: "Price of one slot-hour, in the currency of [cost] Currency Symbol, used to price finished queries and daily usage totals " +
 			"(BigQuery Enterprise pay-as-you-go is 0.06 USD; 0 hides slot-time costs).",
 		Kind: bqconfig.KindFloat, Default: store.DefaultSlotHourUSD, Min: new(float64(0)),
 		Combine: bqconfig.CombineNearest, UserOnly: true, Max: new(float64(store.MaxSlotHourUSD)),
@@ -369,21 +363,6 @@ func oneOf(values ...string) func(any) (any, error) {
 
 		return s, nil
 	}
-}
-
-// asCurrencySymbol accepts the symbols the Currency format writes: 1 to
-// numfmt.MaxSymbolBytes bytes of printable text without spaces or "=".
-func asCurrencySymbol(v any) (any, error) {
-	s, ok := v.(string)
-	if !ok {
-		return nil, fmt.Errorf("use a currency symbol such as \"$\" or \"R$\", not %v", v)
-	}
-
-	if err := numfmt.Currency(s).Validate(); err != nil {
-		return nil, fmt.Errorf("use a currency symbol of 1 to %d bytes without spaces, not %q", numfmt.MaxSymbolBytes, s)
-	}
-
-	return s, nil
 }
 
 func intRange(lo, hi int64) func(any) (any, error) {

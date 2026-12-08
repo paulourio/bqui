@@ -92,12 +92,21 @@ func (p *Popover) Show(anchor objc.ID, preferredEdge uint64) {
 		return
 	}
 
+	p.ShowAt(ViewBounds(anchor), anchor, preferredEdge)
+}
+
+// ShowAt displays the popover anchored to rect within anchor's coordinate
+// system on preferredEdge.
+func (p *Popover) ShowAt(rect Rect, anchor objc.ID, preferredEdge uint64) {
+	if p == nil || p.id == objc.Nil || anchor == objc.Nil {
+		return
+	}
+
 	if objc.Msg(anchor, "window") == objc.Nil {
 		return
 	}
 
-	bounds := ViewBounds(anchor)
-	objc.Msg(p.id, "showRelativeToRect:ofView:preferredEdge:", bounds, anchor, preferredEdge)
+	objc.Msg(p.id, "showRelativeToRect:ofView:preferredEdge:", rect, anchor, preferredEdge)
 }
 
 // Close closes the popover if shown.

@@ -69,8 +69,8 @@ func (h Hit) kind() (string, Cue) {
 		return "snapshot", CueSnapshot
 	case Catalog:
 		return catalogKind(h.Object)
-	case AllSources:
-		// A mask of sources, never the source of a hit.
+	case AllSources, DefaultSources:
+		// Masks of sources, never the source of a hit.
 		return "", CueTable
 	}
 	return "", CueTable

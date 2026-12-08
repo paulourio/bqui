@@ -58,7 +58,7 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 	// A picked statement of the editor's script run edits that statement.
 	var stmt *app.Statement
 
-	if er.id != cur.Snapshot().ID {
+	if !er.ownsRun(cur.Snapshot().ID) {
 		st, reason, ok := s.pick.sortTarget(er.id, cur)
 		if !ok {
 			return
@@ -101,11 +101,89 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 	s.sortEdits.busy = true
 	path := strings.Split(col.Name, ".")
 
+	dir := ""
+	if desc {
+		dir = " DESC"
+	}
+
+	msg := "Added ORDER BY " + strings.Join(path, ".") + dir + " to the query"
+
 	go func() {
 		plans, err := planSortEdits(spans, path, desc)
 
-		s.main(func() { s.applySortEdit(er, plans, err, path, desc) })
+		s.main(func() { s.applyQueryEdits(er, plans, err, msg) })
 	}()
+}
+
+// editQueryForExtend rewrites the editor query to append |> EXTEND and |> ORDER BY
+// for a newly added derived column.
+func (s *Shell) editQueryForExtend(spec sqlorder.ExtendSpec) {
+	er, cur := s.editorRun, s.Results.Current()
+	if er == nil || cur == nil || !er.placed || er.sql == "" {
+		return
+	}
+
+	var stmt *app.Statement
+
+	if !er.ownsRun(cur.Snapshot().ID) {
+		st, reason, ok := s.pick.sortTarget(er.id, cur)
+		if !ok {
+			return
+		}
+
+		if reason != "" {
+			s.status("Query not changed: " + reason)
+
+			return
+		}
+
+		stmt = &st
+	}
+
+	if s.sortEdits.busy {
+		s.sortEdits.next = func() {
+			if s.editorRun == er {
+				s.editQueryForExtend(spec)
+			}
+		}
+
+		return
+	}
+
+	spans := sortSpans(er, stmt)
+	if len(spans) == 0 {
+		s.status("Query not changed: " + app.ReasonStatementMoved)
+
+		return
+	}
+
+	if er.doc != s.Workspace.DocKey() {
+		s.status("Query not changed: " + editor.ReasonOtherDoc)
+
+		return
+	}
+
+	s.sortEdits.busy = true
+	msg := "Added " + spec.Alias + " to the query"
+
+	go func() {
+		plans, err := planQueryEdits(spans, func(t, indent string) ([]sqlorder.Edit, error) {
+			return sqlorder.PlanExtendAt(t, indent, spec)
+		})
+
+		s.main(func() { s.applyQueryEdits(er, plans, err, msg) })
+	}()
+}
+
+// inferOrderByForResults returns the newest edited query text for ORDER BY
+// inference when the shown result belongs to the active editor run.
+func (s *Shell) inferOrderByForResults() string {
+	er, cur := s.editorRun, s.Results.Current()
+	if er != nil && cur != nil && er.ownsRun(cur.Snapshot().ID) {
+		return runTexts(er)[0]
+	}
+
+	return ""
 }
 
 // maxRunTexts bounds the texts of a run a sort edit may meet: the run's
@@ -167,7 +245,7 @@ func noteRunText(er *editorRun, text, from string, edits []sqlorder.Edit) {
 func (s *Shell) editsRun(er *editorRun, cur *app.Run) bool {
 	_, _, ok := s.pick.sortTarget(er.id, cur)
 
-	return ok || er.id == cur.Snapshot().ID
+	return ok || er.ownsRun(cur.Snapshot().ID)
 }
 
 // sortSpans are where a sort edit may go in er's texts, newest first:
@@ -226,17 +304,25 @@ type sortPlan struct {
 	edits []sqlorder.Edit
 }
 
-// planSortEdits plans the edit on each text's span (off the main
+// planSortEdits plans an ORDER BY edit on each text's span (off the main
 // thread), in the whole text's offsets; the error is the newest text's
 // when none can be edited.
 func planSortEdits(spans []textSpan, path []string, desc bool) ([]sortPlan, error) {
+	return planQueryEdits(spans, func(t, indent string) ([]sqlorder.Edit, error) {
+		return sqlorder.PlanAt(t, indent, path, desc)
+	})
+}
+
+// planQueryEdits plans an edit on each text's span (off the main thread), in
+// the whole text's offsets; the error is the newest text's when none can be edited.
+func planQueryEdits(spans []textSpan, planFn func(text, indent string) ([]sqlorder.Edit, error)) ([]sortPlan, error) {
 	var (
 		plans []sortPlan
 		first error
 	)
 
 	for _, sp := range spans {
-		edits, err := sqlorder.PlanAt(sp.text[sp.start:sp.end], sp.indent, path, desc)
+		edits, err := planFn(sp.text[sp.start:sp.end], sp.indent)
 		if err != nil {
 			if first == nil {
 				first = err
@@ -260,10 +346,10 @@ func planSortEdits(spans []textSpan, path []string, desc bool) ([]sortPlan, erro
 	return plans, nil
 }
 
-// applySortEdit asks the editor to apply the plan whose text the document
-// still holds, and records the text the edit leaves, so later sorts of the
-// same result (and sorts after an undo) keep editing it.
-func (s *Shell) applySortEdit(er *editorRun, plans []sortPlan, err error, path []string, desc bool) {
+// applyQueryEdits asks the editor to apply the plan whose text the document
+// still holds, and records the text the edit leaves, so later edits of the
+// same result (and edits after an undo) keep editing it.
+func (s *Shell) applyQueryEdits(er *editorRun, plans []sortPlan, err error, successMsg string) {
 	if err != nil {
 		reason := err.Error()
 		if r, ok := errors.AsType[*sqlorder.RefusalError](err); ok {
@@ -305,13 +391,7 @@ func (s *Shell) applySortEdit(er *editorRun, plans []sortPlan, err error, path [
 
 		pl := plans[a.Candidate]
 		noteRunText(er, sqlorder.Apply(pl.text, pl.edits), pl.text, pl.edits)
-
-		dir := ""
-		if desc {
-			dir = " DESC"
-		}
-
-		s.status("Added ORDER BY " + strings.Join(path, ".") + dir + " to the query")
+		s.status(successMsg)
 	})
 }
 

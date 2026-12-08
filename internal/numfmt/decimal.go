@@ -2,44 +2,148 @@ package numfmt
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
 )
 
 // decimal is the exact value (-1)^neg × mant × 10^exp, mant ≥ 0. Every
-// operation returns a new value; mant is never mutated after creation.
+// operation returns a new value; big is never mutated after creation.
+// When big is nil, small holds mant with zero heap allocations: all int64,
+// all finite float64 (≤17 shortest digits from Go's Ryū), and decimal
+// strings up to 19–20 digits fit in small.
 type decimal struct {
-	neg  bool
-	mant *big.Int
-	exp  int
+	neg   bool
+	small uint64
+	big   *big.Int
+	exp   int
 }
 
 var (
 	bigOne = big.NewInt(1)
 	bigTen = big.NewInt(10)
+
+	// pow10U64[k] is 10^k for 0 ≤ k ≤ 19 (10^19 < 2^64).
+	pow10U64 = [20]uint64{
+		1,
+		10,
+		100,
+		1_000,
+		10_000,
+		100_000,
+		1_000_000,
+		10_000_000,
+		100_000_000,
+		1_000_000_000,
+		10_000_000_000,
+		100_000_000_000,
+		1_000_000_000_000,
+		10_000_000_000_000,
+		100_000_000_000_000,
+		1_000_000_000_000_000,
+		10_000_000_000_000_000,
+		100_000_000_000_000_000,
+		1_000_000_000_000_000_000,
+		10_000_000_000_000_000_000,
+	}
 )
 
 func pow10(n int) *big.Int {
 	return new(big.Int).Exp(bigTen, big.NewInt(int64(n)), nil)
 }
 
-func intDecimal(v int64) decimal {
-	m := new(big.Int).SetInt64(v)
-	neg := m.Sign() < 0
+func decimalFromBig(neg bool, m *big.Int, exp int) decimal {
+	if m == nil {
+		return decimal{neg: neg, exp: exp}
+	}
 
-	return decimal{neg: neg, mant: m.Abs(m)}
+	if m.IsUint64() {
+		return decimal{neg: neg, small: m.Uint64(), exp: exp}
+	}
+
+	return decimal{neg: neg, big: m, exp: exp}
+}
+
+func (d decimal) bigInt() *big.Int {
+	if d.big != nil {
+		return d.big
+	}
+
+	return new(big.Int).SetUint64(d.small)
+}
+
+func intDecimal(v int64) decimal {
+	if v < 0 {
+		// Works for math.MinInt64 too: uint64(-math.MinInt64) == 1<<63.
+		return decimal{neg: true, small: uint64(-v)}
+	}
+
+	return decimal{small: uint64(v)}
 }
 
 // floatDecimal is the shortest decimal that round-trips to f, the digits
-// the grid shows. f must be finite.
+// the grid shows. f must be finite. Uses Go's Ryū (strconv.AppendFloat)
+// into a stack buffer with zero heap allocations.
 func floatDecimal(f float64) decimal {
-	d, err := parseDecimal(strconv.FormatFloat(f, 'e', -1, 64))
-	if err != nil {
-		return decimal{mant: new(big.Int)}
+	var buf [32]byte
+
+	b := strconv.AppendFloat(buf[:0], f, 'e', -1, 64)
+
+	i, neg := 0, false
+	if i < len(b) && b[i] == '-' {
+		neg = true
+		i++
 	}
 
-	return d
+	var (
+		mant  uint64
+		nFrac int
+		dot   bool
+	)
+
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c == '.' {
+			dot = true
+			continue
+		}
+
+		if c == 'e' || c == 'E' {
+			i++
+			break
+		}
+
+		if !isDigit(c) {
+			return decimal{}
+		}
+
+		mant = mant*10 + uint64(c-'0')
+		if dot {
+			nFrac++
+		}
+	}
+
+	expNeg := false
+	if i < len(b) && (b[i] == '+' || b[i] == '-') {
+		expNeg = b[i] == '-'
+		i++
+	}
+
+	exp := 0
+	for ; i < len(b); i++ {
+		if !isDigit(b[i]) {
+			return decimal{}
+		}
+
+		exp = exp*10 + int(b[i]-'0')
+	}
+
+	if expNeg {
+		exp = -exp
+	}
+
+	return decimal{neg: neg, small: mant, exp: exp - nFrac}
 }
 
 func badNumber(s string) error { return fmt.Errorf("%w: %q", ErrBadNumber, s) }
@@ -69,18 +173,22 @@ func parseDecimal(s string) (decimal, error) {
 	}
 
 	intEnd := scanDigits(s, i)
-	digits := s[i:intEnd]
+	intPart := s[i:intEnd]
 	i = intEnd
-	nFrac := 0
+
+	var (
+		fracPart string
+		nFrac    int
+	)
 
 	if i < len(s) && s[i] == '.' {
 		fracEnd := scanDigits(s, i+1)
-		nFrac = fracEnd - i - 1
-		digits += s[i+1 : fracEnd]
+		fracPart = s[i+1 : fracEnd]
+		nFrac = len(fracPart)
 		i = fracEnd
 	}
 
-	if digits == "" {
+	if len(intPart)+len(fracPart) == 0 {
 		return decimal{}, badNumber(s)
 	}
 
@@ -89,12 +197,38 @@ func parseDecimal(s string) (decimal, error) {
 		return decimal{}, badNumber(s)
 	}
 
-	mant, ok := new(big.Int).SetString(digits, 10)
+	if small, fits := parseUint64Pair(intPart, fracPart); fits {
+		return decimal{neg: neg, small: small, exp: exp - nFrac}, nil
+	}
+
+	mant, ok := new(big.Int).SetString(intPart+fracPart, 10)
 	if !ok {
 		return decimal{}, badNumber(s)
 	}
 
-	return decimal{neg: neg, mant: mant, exp: exp - nFrac}, nil
+	return decimal{neg: neg, big: mant, exp: exp - nFrac}, nil
+}
+
+func parseUint64Pair(a, b string) (uint64, bool) {
+	const (
+		maxMul10 = math.MaxUint64 / 10
+		maxRem10 = math.MaxUint64 % 10
+	)
+
+	var v uint64
+
+	for _, part := range [...]string{a, b} {
+		for j := range len(part) {
+			d := uint64(part[j] - '0')
+			if v > maxMul10 || (v == maxMul10 && d > maxRem10) {
+				return 0, false
+			}
+
+			v = v*10 + d
+		}
+	}
+
+	return v, true
 }
 
 // parseExponent reads an optional exponent at s[i:]; ok is false when it
@@ -129,21 +263,49 @@ func parseExponent(s string, i int) (exp, next int, ok bool) {
 	return n, end, true
 }
 
-func (d decimal) isZero() bool { return d.mant.Sign() == 0 }
+func (d decimal) isZero() bool {
+	if d.big != nil {
+		return d.big.Sign() == 0
+	}
+
+	return d.small == 0
+}
 
 // negative reports whether the value shows a minus sign: zero never does.
 func (d decimal) negative() bool { return d.neg && !d.isZero() }
+
+func digitsU64(v uint64) int {
+	for i := 1; i < len(pow10U64); i++ {
+		if v < pow10U64[i] {
+			return i
+		}
+	}
+
+	return len(pow10U64)
+}
 
 func numDigits(m *big.Int) int {
 	if m.Sign() == 0 {
 		return 1
 	}
 
+	if m.IsUint64() {
+		return digitsU64(m.Uint64())
+	}
+
 	return len(m.String())
 }
 
+func (d decimal) digits() int {
+	if d.big != nil {
+		return numDigits(d.big)
+	}
+
+	return digitsU64(d.small)
+}
+
 // order is floor(log10|d|) for a non-zero d.
-func (d decimal) order() int { return numDigits(d.mant) - 1 + d.exp }
+func (d decimal) order() int { return d.digits() - 1 + d.exp }
 
 // intDigits is the length of the integer part in positional notation.
 func (d decimal) intDigits() int {
@@ -172,7 +334,23 @@ func (d decimal) round(places int) decimal {
 		return d
 	}
 
-	return decimal{neg: d.neg, mant: divRound(d.mant, pow10(k)), exp: -places}
+	if d.big == nil {
+		if k >= len(pow10U64) {
+			// d.small < 2^64 < 5×10^19 = 10^20/2, so any k ≥ 20 rounds to 0.
+			return decimal{neg: d.neg, exp: -places}
+		}
+
+		den := pow10U64[k]
+		q, r := d.small/den, d.small%den
+
+		if r >= den/2 {
+			q++
+		}
+
+		return decimal{neg: d.neg, small: q, exp: -places}
+	}
+
+	return decimalFromBig(d.neg, divRound(d.big, pow10(k)), -places)
 }
 
 // roundSig rounds to sig significant digits.
@@ -186,14 +364,28 @@ func (d decimal) roundSig(sig int) decimal {
 
 // shift multiplies by 10^k.
 func (d decimal) shift(k int) decimal {
-	return decimal{neg: d.neg, mant: d.mant, exp: d.exp + k}
+	return decimal{neg: d.neg, small: d.small, big: d.big, exp: d.exp + k}
 }
 
 // trimFrac drops trailing zeros of the fraction.
 func (d decimal) trimFrac() decimal {
-	m, exp := d.mant, d.exp
+	if d.big == nil {
+		if d.small == 0 {
+			return decimal{neg: d.neg}
+		}
+
+		m, exp := d.small, d.exp
+		for exp < 0 && m%10 == 0 {
+			m /= 10
+			exp++
+		}
+
+		return decimal{neg: d.neg, small: m, exp: exp}
+	}
+
+	m, exp := d.big, d.exp
 	if m.Sign() == 0 {
-		return decimal{neg: d.neg, mant: m}
+		return decimal{neg: d.neg}
 	}
 
 	r := new(big.Int)
@@ -206,7 +398,7 @@ func (d decimal) trimFrac() decimal {
 		m, exp = q, exp+1
 	}
 
-	return decimal{neg: d.neg, mant: m, exp: exp}
+	return decimalFromBig(d.neg, m, exp)
 }
 
 // fracDigits is the count of fraction digits d carries.
@@ -215,7 +407,13 @@ func (d decimal) fracDigits() int { return max(0, -d.exp) }
 // fixed renders |d| with exactly decimals fraction digits in loc; d must
 // already be rounded to at most that many.
 func (d decimal) fixed(decimals int, loc Locale, group bool) string {
-	m := d.mant
+	if d.big == nil {
+		if s, ok := d.fixedSmall(decimals, loc, group); ok {
+			return s
+		}
+	}
+
+	m := d.bigInt()
 	if e := d.exp + decimals; e > 0 {
 		m = new(big.Int).Mul(m, pow10(e))
 	}
@@ -237,6 +435,81 @@ func (d decimal) fixed(decimals int, loc Locale, group bool) string {
 	return ip + loc.Decimal + fp
 }
 
+// fixedSmall formats a small decimal into stack buffers (one allocation for
+// the returned string). Returns ok = false if the digits exceed the stack cap.
+func (d decimal) fixedSmall(decimals int, loc Locale, group bool) (string, bool) {
+	var (
+		raw    [20]byte
+		digits [128]byte
+		out    [MaxOutputBytes]byte
+	)
+
+	b := strconv.AppendUint(raw[:0], d.small, 10)
+
+	zeros := 0
+	if d.small != 0 {
+		if e := d.exp + decimals; e > 0 {
+			zeros = e
+		}
+	}
+
+	total := len(b) + zeros
+	lead := 0
+	if total <= decimals {
+		lead = decimals - total + 1
+	}
+
+	if lead+total > len(digits) {
+		return "", false
+	}
+
+	pos := 0
+	for range lead {
+		digits[pos] = '0'
+		pos++
+	}
+
+	pos += copy(digits[pos:], b)
+
+	for range zeros {
+		digits[pos] = '0'
+		pos++
+	}
+
+	ipLen := pos - decimals
+
+	var (
+		dst []byte
+		ok  bool
+	)
+
+	if group {
+		dst, ok = loc.appendGroupBytes(out[:0], digits[:ipLen])
+		if !ok {
+			return "", false
+		}
+	} else {
+		if ipLen > len(out) {
+			return "", false
+		}
+
+		dst = append(out[:0], digits[:ipLen]...)
+	}
+
+	if decimals == 0 {
+		return string(dst), true
+	}
+
+	if len(dst)+len(loc.Decimal)+decimals > len(out) {
+		return "", false
+	}
+
+	dst = append(dst, loc.Decimal...)
+	dst = append(dst, digits[ipLen:pos]...)
+
+	return string(dst), true
+}
+
 // sci renders |d| in scientific notation with frac mantissa fraction
 // digits, or the significant digits (at most MaxDecimals+1) when frac < 0,
 // with point as the decimal separator. The exponent has at least two
@@ -248,7 +521,18 @@ func (d decimal) sci(frac int, point string) string {
 	}
 
 	r := d.roundSig(sig)
-	digits := r.mant.String()
+
+	var (
+		raw    [20]byte
+		digits string
+	)
+
+	if r.big == nil {
+		digits = string(strconv.AppendUint(raw[:0], r.small, 10))
+	} else {
+		digits = r.big.String()
+	}
+
 	e := len(digits) - 1 + r.exp
 
 	switch {

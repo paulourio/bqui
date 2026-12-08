@@ -121,9 +121,13 @@ type JobList struct {
 	pickedGroup int
 	// pending is a selection made in the outline that selected has not
 	// handled yet (0: none).
-	pending     uint64
-	onPick      func(stmt int)
-	onPickGroup func(g int)
+	pending            uint64
+	onPick             func(stmt int)
+	onPickGroup        func(g int)
+	onReclick          func(stmt int)
+	onReclickGroup     func(g int)
+	onDoubleClick      func(stmt int)
+	onDoubleClickGroup func(g int)
 	// tree is rows as outline items: each row's item, the root's
 	// children, a group's runs, and the row of each item.
 	items []uint64
@@ -143,6 +147,8 @@ func newJobList(onPick func(int)) *JobList {
 		Columns:            []appkit.Column{{ID: "job", Width: jobListWidth - jobListDurWidth - 8}, {ID: "dur", Width: jobListDurWidth}},
 		OnSelect:           l.selected,
 		OnSelectNow:        l.selecting,
+		OnReclick:          l.reclicked,
+		OnDoubleClick:      l.doubleClicked,
 		NoHorizontalScroll: true,
 		Menu: func(item uint64) []appkit.MenuItem {
 			if l.menu == nil || item == 0 {
@@ -598,6 +604,42 @@ func (l *JobList) selected(item uint64) {
 
 	if stmt := jobStmt(item); (stmt != l.picked || l.pickedGroup >= 0) && l.onPick != nil {
 		l.onPick(stmt)
+	}
+}
+
+func (l *JobList) reclicked(item uint64) {
+	if item == 0 {
+		return
+	}
+
+	if item >= groupItemBase {
+		if l.onReclickGroup != nil {
+			l.onReclickGroup(int(item - groupItemBase)) //nolint:gosec // small
+		}
+
+		return
+	}
+
+	if stmt := jobStmt(item); stmt >= 0 && l.onReclick != nil {
+		l.onReclick(stmt)
+	}
+}
+
+func (l *JobList) doubleClicked(item uint64) {
+	if item == 0 {
+		return
+	}
+
+	if item >= groupItemBase {
+		if l.onDoubleClickGroup != nil {
+			l.onDoubleClickGroup(int(item - groupItemBase)) //nolint:gosec // small
+		}
+
+		return
+	}
+
+	if stmt := jobStmt(item); stmt >= 0 && l.onDoubleClick != nil {
+		l.onDoubleClick(stmt)
 	}
 }
 

@@ -182,7 +182,7 @@ func fitCellText(c CellText, n int) FitCell {
 		font = FontMono
 	}
 
-	return FitCell{Text: ClipFitText(text, n), Font: font}
+	return FitCell{Text: ClipFitText(text, n), Font: font, Extra: max(c.TrailingPad, 0)}
 }
 
 // preFitWidths computes initial auto-fit widths for cols before they are

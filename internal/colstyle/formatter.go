@@ -128,7 +128,15 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 
 	switch {
 	case f.Kind == FormatDefault:
-		return fm.zonedRaw(f.Zone, v)
+		if HasZone(typ) {
+			return fm.zonedRaw(f.Zone, v)
+		}
+
+		if f.Precision > 0 && knownPrecision(f.Precision) && HasPrecision(typ) {
+			return fm.defaultPrecisionText(f.Precision, typ, v)
+		}
+
+		return "", false
 	case f.Kind == FormatYesNo:
 		return yesNo(typ, v)
 	case IsDate(f.Kind):
@@ -149,7 +157,31 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return "", false
 	}
 
+	if f.Precision > 0 && knownPrecision(f.Precision) {
+		switch f.Kind {
+		case FormatRatioFull, FormatPercent:
+			spec = spec.WithMaxDecimals(f.Precision)
+		default:
+			spec = spec.WithDecimals(f.Precision)
+		}
+	}
+
 	out, err := spec.FormatChecked(fm.loc, n)
+
+	return out, err == nil
+}
+
+func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string, bool) {
+	n, ok := results.NumberValue(typ, v)
+	if !ok {
+		return "", false
+	}
+
+	if x, isFloat := v.(float64); isFloat && (math.IsNaN(x) || math.IsInf(x, 0)) {
+		return "", false
+	}
+
+	out, err := numfmt.Number().WithGrouping(false).WithMaxDecimals(precision).Format(n)
 
 	return out, err == nil
 }

@@ -148,14 +148,40 @@ const noStatementHere = "The open query does not contain this script"
 // whose SQL is sql: where sql occurs once in the open query, else where
 // the editor run of that script started (its marks still in place).
 func (s *Shell) goToStatement(st app.Statement, sql string, run int) {
+	s.stmtRevealGen++
+	gen := s.stmtRevealGen
+
 	s.statementInEditor(st, sql, run, func(line, col, _ int, ok bool) {
+		if gen != s.stmtRevealGen {
+			return
+		}
+
 		if !ok {
 			s.status(noStatementHere)
 
 			return
 		}
 
-		s.Editor.GoTo(line, col)
+		s.Editor.GoToNearTop(line, col)
+	})
+}
+
+// revealStatement scrolls the editor to show the beginning of statement st
+// near the top of the viewport without taking keyboard focus (nil: cancels
+// any pending reveal). Does nothing when the open query does not hold the
+// run's script.
+func (s *Shell) revealStatement(st *app.Statement, sql string, run int) {
+	s.stmtRevealGen++
+	gen := s.stmtRevealGen
+
+	if st == nil {
+		return
+	}
+
+	s.statementInEditor(*st, sql, run, func(line, col, _ int, ok bool) {
+		if ok && gen == s.stmtRevealGen {
+			s.Editor.RevealNearTop(line, col)
+		}
 	})
 }
 

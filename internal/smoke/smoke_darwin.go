@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paulourio/bqlang/bqconfig"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
@@ -1155,11 +1157,10 @@ func themeFlow(s *ui.Shell, dir string) themeResult {
 	return r
 }
 
-// prefsResult captures the Settings window and query guards.
+// prefsResult captures the Settings window's own validation and screenshot.
 type prefsResult struct {
-	BadErr, LimitedErr, Shot string
-	Limited, Unlimited       app.RunState
-	WindowShown              bool
+	BadErr, Shot string
+	WindowShown  bool
 }
 
 func prefsFlow(s *ui.Shell, dir string) prefsResult {
@@ -1169,7 +1170,7 @@ func prefsFlow(s *ui.Shell, dir string) prefsResult {
 		s.ShowPreferences()
 		r.WindowShown = objc.Send[bool](s.PreferencesWindow(), "isVisible")
 
-		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "lots"}); err != nil {
+		if err := s.ApplyPreferences(store.PreferenceText{DefaultDataset: "nodot"}); err != nil {
 			r.BadErr = err.Error()
 		}
 	})
@@ -1183,24 +1184,6 @@ func prefsFlow(s *ui.Shell, dir string) prefsResult {
 
 		objc.Msg(s.PreferencesWindow(), "orderOut:", objc.Nil)
 	})
-
-	// The fake bills 10 MiB: a 1 MB guard must fail the run like BigQuery.
-	onMain(func() { _ = s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB", Location: "US"}) })
-
-	if run := waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 5") }); run != nil {
-		snap := run.Snapshot()
-		r.Limited = snap.State
-
-		if snap.Err != nil {
-			r.LimitedErr = snap.Err.Error()
-		}
-	}
-
-	onMain(func() { _ = s.ApplyPreferences(store.PreferenceText{}) })
-
-	if run := waitRun(s, func() { s.RunSQL("SELECT order_id FROM orders LIMIT 5") }); run != nil {
-		r.Unlimited = run.Snapshot().State
-	}
 
 	return r
 }
@@ -1321,7 +1304,7 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 	r.ViewPreview, r.ViewRows = runDone()
 
 	// Under Settings' byte limit, the prompt warns and the preview fails.
-	r.Limit = viewLimitFlow(s, func() bool {
+	r.Limit = viewLimitFlow(s, filepath.Join(dir, "state", bqconfig.FileName), func() bool {
 		return sel("bigquery-public-data", "samples", "shakespeare") && sel(app.FakeProject, "analytics", "v_active_users")
 	}, runDone)
 
@@ -1444,10 +1427,8 @@ func inspectChecks(rep *Report, r inspectResult) {
 }
 
 func prefsChecks(rep *Report, r prefsResult) {
-	rep.check("prefs-window", r.WindowShown && !strings.HasPrefix(r.Shot, "✕") && strings.Contains(r.BadErr, "maximum bytes billed"),
+	rep.check("prefs-window", r.WindowShown && !strings.HasPrefix(r.Shot, "✕") && strings.Contains(r.BadErr, "default dataset"),
 		"shown %v, %s, invalid input: %q", r.WindowShown, r.Shot, r.BadErr)
-	rep.check("prefs-bytes-guard", r.Limited == app.RunFailed && strings.Contains(r.LimitedErr, "bytes billed") && r.Unlimited == app.RunDone,
-		"limited run %v (%s); unlimited run %v", r.Limited, r.LimitedErr, r.Unlimited)
 }
 
 func themeChecks(rep *Report, r themeResult) {

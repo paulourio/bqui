@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -213,6 +214,63 @@ func (e *Explorer) LoadedTables() []ObjectInfo {
 	}
 
 	return out
+}
+
+// ExplorerEntry is one loaded object from the explorer tree, captured for
+// Telescope so its results always include at least what the explorer shows.
+type ExplorerEntry struct {
+	Info         ObjectInfo
+	Title        string
+	Detail       string
+	IsShardChild bool
+}
+
+// ExplorerSnapshot is an immutable snapshot of the explorer's loaded tree,
+// priorities and catalog search handle, taken on the UI thread when Telescope
+// opens.
+type ExplorerSnapshot struct {
+	Objects          []ExplorerEntry
+	PriorityProjects []string
+	PriorityDatasets []catalog.DatasetRef
+	CatalogSearch    CatalogSearch
+}
+
+// SearchSnapshot captures the explorer's loaded tree (excluding transient
+// catalog-search nodes), pinned projects, starred datasets and catalog search
+// source. UI thread.
+func (e *Explorer) SearchSnapshot() ExplorerSnapshot {
+	snap := ExplorerSnapshot{
+		PriorityProjects: e.pinnedProjects(),
+		PriorityDatasets: e.starredDatasets(),
+		CatalogSearch:    e.search.cs,
+	}
+
+	var walk func(id uint64, shardChild bool)
+	walk = func(id uint64, shardChild bool) {
+		for _, k := range e.tree.Children(id) {
+			if e.search.added[k] {
+				continue
+			}
+			n, ok := e.tree.Node(k)
+			if !ok {
+				continue
+			}
+			info, hasInfo := e.info[k]
+			if hasInfo && n.Kind != KindRoot && n.Kind != KindSection && n.Kind != KindPlaceholder {
+				info.Shards = slices.Clone(info.Shards)
+				snap.Objects = append(snap.Objects, ExplorerEntry{
+					Info:         info,
+					Title:        n.Title,
+					Detail:       n.Detail,
+					IsShardChild: shardChild,
+				})
+			}
+			walk(k, n.Kind == KindShardGroup)
+		}
+	}
+	walk(RootID, false)
+
+	return snap
 }
 
 // Tree returns the underlying tree.
@@ -560,21 +618,23 @@ func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo, see
 	ds := o.DatasetRef()
 
 	var (
-		l  datasetListing
-		wg sync.WaitGroup
+		l           datasetListing
+		routinesErr error
+		modelsErr   error
+		wg          sync.WaitGroup
 	)
 
 	wg.Go(func() { l.tables, l.err = e.be.ListTables(ctx, ds) })
 	// Routines and models are optional: missing permissions must not hide tables.
-	wg.Go(func() { l.routines, _ = e.be.ListRoutines(ctx, ds) })
-	wg.Go(func() { l.models, _ = e.be.ListModels(ctx, ds) })
+	wg.Go(func() { l.routines, routinesErr = e.be.ListRoutines(ctx, ds) })
+	wg.Go(func() { l.models, modelsErr = e.be.ListModels(ctx, ds) })
 	wg.Wait()
 
 	if l.err != nil {
 		return e.fail(id, l.err)
 	}
 
-	seedTables(seed, ds, l.tables)
+	seedDataset(seed, ds, l, routinesErr, modelsErr)
 
 	entries := buildDatasetEntries(o, l)
 

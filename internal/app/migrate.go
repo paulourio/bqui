@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/BurntSushi/toml"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/settings"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -21,49 +24,85 @@ const userConfigHeader = `# Your bqlang settings: bqui, bqfmt, bqlint and bqpls 
 `
 
 // MigratePreferences moves the byte limit, the cost warning and the spill
-// limit from bqui's settings into the user's config.toml, where they now
-// live. It only creates the file: when one already exists it is left alone
-// and the preferences stay in force (ok is false). The returned preferences
-// have the moved fields cleared when the migration happened.
+// limit from settings.json into the user's config.toml, where they now
+// live, and returns the preferences with those limits cleared (ok is true).
+// A key the file already sets keeps the file's value and the old limit is
+// dropped; the file's comments and other keys stay as they are, and a
+// missing file is created. An error leaves the limits in place to retry.
 func MigratePreferences(p store.Preferences, userFile string) (store.Preferences, bool, error) {
-	if userFile == "" || (p.MaxBytesBilled <= 0 && p.CostWarningUSD <= 0 && p.MaxSpillBytes <= 0) {
+	legacy := p.Legacy()
+	if userFile == "" || legacy == (store.LegacyLimits{}) {
 		return p, false, nil
 	}
 
-	if _, err := os.Stat(userFile); err == nil {
-		return p, false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return p, false, fmt.Errorf("migrate preferences: %w", err)
-	}
-
-	var b strings.Builder
-
-	b.WriteString(userConfigHeader)
-	b.WriteString("# bqui moved these from its Settings window.\n")
-
-	if p.MaxBytesBilled > 0 || p.CostWarningUSD > 0 {
-		b.WriteString("\n[cost]\n")
-
-		if p.MaxBytesBilled > 0 {
-			fmt.Fprintf(&b, "max_bytes_billed = %q\n", strconv.FormatInt(p.MaxBytesBilled, 10))
+	for _, k := range legacyKeys(legacy) {
+		set, err := userFileSets(userFile, k.table, k.key)
+		if err != nil {
+			return p, false, fmt.Errorf("migrate preferences: %w", err)
 		}
 
-		if p.CostWarningUSD > 0 {
-			fmt.Fprintf(&b, "warn_above = %q\n", "$"+strconv.FormatFloat(p.CostWarningUSD, 'f', -1, 64))
+		if set {
+			continue
+		}
+
+		if err := SetUserKeys(userFile, k.table, []UserKey{{Name: k.key, Value: k.value}}); err != nil {
+			return p, false, fmt.Errorf("migrate preferences: %w", err)
 		}
 	}
 
-	if p.MaxSpillBytes > 0 {
-		fmt.Fprintf(&b, "\n[ui.results]\nspill_limit = %q\n", strconv.FormatInt(p.MaxSpillBytes, 10))
+	return p.Moved(), true, nil
+}
+
+// legacyKey is one user-file key a legacy limit moves to.
+type legacyKey struct {
+	table, key string
+	value      string
+}
+
+func legacyKeys(l store.LegacyLimits) []legacyKey {
+	var out []legacyKey
+
+	if l.MaxBytesBilled > 0 {
+		out = append(out, legacyKey{"cost", "max_bytes_billed", strconv.FormatInt(l.MaxBytesBilled, 10)})
 	}
 
-	if err := writeUserConfig(userFile, b.String()); err != nil {
-		return p, false, err
+	if l.CostWarningUSD > 0 {
+		out = append(out, legacyKey{"cost", "warn_above", "$" + strconv.FormatFloat(l.CostWarningUSD, 'f', -1, 64)})
 	}
 
-	p.MaxBytesBilled, p.CostWarningUSD, p.MaxSpillBytes = 0, 0, 0
+	if l.MaxSpillBytes > 0 {
+		out = append(out, legacyKey{"ui.results", "spill_limit", strconv.FormatInt(l.MaxSpillBytes, 10)})
+	}
 
-	return p, true, nil
+	return out
+}
+
+// userFileSets reports whether the user file at path already sets key in
+// table. A missing file sets nothing.
+func userFileSets(path, table, key string) (bool, error) {
+	b, err := fsbound.ReadFile(path, MaxUserFileBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	var doc map[string]any
+	if _, err := toml.Decode(string(b), &doc); err != nil {
+		return false, fmt.Errorf("the settings file has an error; fix it first: %w", err)
+	}
+
+	t := doc
+
+	for part := range strings.SplitSeq(table, ".") {
+		t, _ = t[part].(map[string]any)
+	}
+
+	_, ok := t[key]
+
+	return ok, nil
 }
 
 // EnsureUserConfig creates the user file with a short header when it does

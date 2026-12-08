@@ -165,9 +165,10 @@ type gridCellState struct {
 	tf, font, color objc.ID
 	fill            objc.ID // the fill last set (nil: none; fillUnknown: unknown)
 	align           int64
-	// rowH and textH are the row and text heights the text field's frame
-	// was computed for (zero: not laid out yet).
-	rowH, textH float64
+	// rowH, textH and trailingPad are the row height, text height and
+	// trailing inset the text field's frame was computed for (zero: not
+	// laid out yet).
+	rowH, textH, trailingPad float64
 }
 
 const (
@@ -284,6 +285,10 @@ var (
 // rebuilt on demand.
 const maxFontSets = 32
 
+// maxSepWidths bounds fontSet.sepWidths (in practice one or two decimal
+// separators).
+const maxSepWidths = 16
+
 // fontSet is the grid cell fonts of one family at one size, with retained
 // {NSFont: font} attribute dictionaries for measuring text.
 type fontSet struct {
@@ -293,6 +298,8 @@ type fontSet struct {
 	installed bool
 	// fixedDigits: the regular font's digits have one width.
 	fixedDigits bool
+	digitWidth  float64
+	sepWidths   map[string]float64
 }
 
 // SetGridFontSize changes the cell font size of the tables without a size
@@ -326,6 +333,9 @@ func fontsAt(family string, size float64) *fontSet {
 		fs.measureRegular, fs.measureMono = fontAttributes(fs.regular), fontAttributes(fs.mono)
 		fs.installed = installed
 		fs.fixedDigits = hasFixedDigits(fs.measureRegular)
+		if fs.fixedDigits {
+			fs.digitWidth = objc.Send[Size](objc.String("0"), "sizeWithAttributes:", fs.measureRegular).Width
+		}
 	})
 
 	fontSets[key] = fs
@@ -758,9 +768,23 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	objc.Msg(t.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
 	objc.Msg(t.Scroll, "setAutohidesScrollers:", true)
+	keepScrollersOutOfKeyLoop(t.Scroll)
 	OnScrollChange(t.Scroll, func() { t.syncVisibleColumns(false) })
 
 	return t
+}
+
+// keepScrollersOutOfKeyLoop stops a table's scrollers from taking keyboard
+// focus. From macOS 26 a visible scroller follows the table in the window's
+// Tab loop, so Tab out of the grid landed on the scroller rather than on the
+// next field. Rows are moved with the arrow keys, so nothing needs scroller
+// focus.
+func keepScrollersOutOfKeyLoop(scroll objc.ID) {
+	for _, sel := range []string{"verticalScroller", "horizontalScroller"} {
+		if s := objc.Msg(scroll, sel); s != objc.Nil {
+			objc.Msg(s, "setRefusesFirstResponder:", true)
+		}
+	}
 }
 
 // SetColumns replaces all columns.
@@ -1309,7 +1333,7 @@ func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
 		return t.pillCell(tv, c)
 	}
 
-	return t.gridCell(tv, c, row)
+	return t.gridCellAt(tv, c, row, objc.Send[float64](col, "width"))
 }
 
 func (t *Table) handleColumnResize(notif objc.ID) {
@@ -1321,6 +1345,10 @@ func (t *Table) handleColumnResize(notif objc.ID) {
 }
 
 func (t *Table) gridCell(tv objc.ID, c CellText, row int) objc.ID {
+	return t.gridCellAt(tv, c, row, 0)
+}
+
+func (t *Table) gridCellAt(tv objc.ID, c CellText, row int, colW float64) objc.ID {
 	cellID := identifierString(&gridCellNS, gridCellID)
 
 	cell := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
@@ -1330,7 +1358,7 @@ func (t *Table) gridCell(tv objc.ID, c CellText, row int) objc.ID {
 		cell = newGridCell(cellID, t.rowH)
 	}
 
-	t.fillGridCell(cell, isNew, c)
+	t.fillGridCellAt(cell, isNew, c, colW)
 
 	if c.Fill != objc.Nil {
 		// The row view may not show the selection yet: ask the table.
@@ -1346,6 +1374,10 @@ func (t *Table) gridCell(tv objc.ID, c CellText, row int) objc.ID {
 // changed since the cell was last filled. isNew marks a cell just made by
 // newGridCell, whose address may be that of a freed cell still recorded.
 func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
+	t.fillGridCellAt(cell, isNew, c, 0)
+}
+
+func (t *Table) fillGridCellAt(cell objc.ID, isNew bool, c CellText, colW float64) {
 	st := t.cells[cell]
 	if isNew || st == nil {
 		if t.cells == nil || len(t.cells) >= maxCellStates {
@@ -1410,19 +1442,32 @@ func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
 		st.fill = c.Fill
 	}
 
-	if h := textHeight(font); st.rowH != t.rowH || st.textH != h {
-		t.layOutGridCell(cell, tf, h)
-		st.rowH, st.textH = t.rowH, h
+	pad := max(c.TrailingPad, 0)
+	if align != TextAlignmentRight {
+		pad = 0
+	}
+
+	if h := textHeight(font); st.rowH != t.rowH || st.textH != h || st.trailingPad != pad {
+		t.layOutGridCell(cell, tf, h, pad, colW)
+		st.rowH, st.textH, st.trailingPad = t.rowH, h, pad
 	}
 }
 
 // layOutGridCell sizes cell to the row height and centers its text field
-// vertically, inset on both sides, aligned to the backing pixels. The text
-// field's autoresizing mask keeps that when the table sets the cell's width.
-// Frames instead of constraints keep the row layout of each prepared row
-// from re-measuring every text field.
-func (t *Table) layOutGridCell(cell, tf objc.ID, h float64) {
+// vertically, inset on both sides (plus trailing pad for decimal alignment),
+// aligned to the backing pixels. The text field's autoresizing mask keeps
+// both margins when the table sets the cell's width. Frames instead of
+// constraints keep the row layout of each prepared row from re-measuring
+// every text field.
+func (t *Table) layOutGridCell(cell, tf objc.ID, h, pad, colW float64) {
 	w := objc.Send[Rect](cell, "frame").Size.Width
+	if pad > 0 && colW > 0 {
+		// Size cell to its column width first so NSViewWidthSizable records
+		// the exact right margin (cellInset + pad) rather than clamping at a
+		// smaller recycled or initial width.
+		w = colW
+	}
+
 	objc.Msg(cell, "setFrameSize:", Size{Width: w, Height: t.rowH})
 
 	// h is an alignment-rect height (intrinsicContentSize), so place the
@@ -1434,7 +1479,8 @@ func (t *Table) layOutGridCell(cell, tf objc.ID, h float64) {
 	}
 
 	y := math.Floor((t.rowH-h)/2*scale+0.5) / scale
-	r := objc.Send[Rect](tf, "frameForAlignmentRect:", MakeRect(cellInset, y, max(w-2*cellInset, 0), h))
+	pad = math.Floor(pad*scale+0.5) / scale
+	r := objc.Send[Rect](tf, "frameForAlignmentRect:", MakeRect(cellInset, y, max(w-2*cellInset-pad, 0), h))
 	objc.Msg(tf, "setFrame:", r)
 }
 
@@ -1540,6 +1586,47 @@ func (t *Table) FontSize() float64 {
 
 // fonts returns the table's cell fonts.
 func (t *Table) fonts() *fontSet { return fontsAt(t.family, t.FontSize()) }
+
+// DecimalMetrics returns the advance of one digit and of the decimal
+// separator sep in the table's regular cell font. When the font's digits
+// do not share one width or sep is empty, ok is false. Main thread only.
+func (t *Table) DecimalMetrics(sep string) (digitW, sepW float64, ok bool) {
+	if sep == "" {
+		return 0, 0, false
+	}
+
+	fs := t.fonts()
+	if !fs.fixedDigits || fs.digitWidth <= 0 {
+		return 0, 0, false
+	}
+
+	if w, hit := fs.sepWidths[sep]; hit {
+		return fs.digitWidth, w, true
+	}
+
+	var w float64
+
+	objc.WithPool(func() {
+		pair := objc.Send[Size](objc.String("0"+sep+"0"), "sizeWithAttributes:", fs.measureRegular).Width
+		two := objc.Send[Size](objc.String("00"), "sizeWithAttributes:", fs.measureRegular).Width
+		w = pair - two
+		if w <= 0 {
+			w = objc.Send[Size](objc.String(sep), "sizeWithAttributes:", fs.measureRegular).Width
+		}
+	})
+
+	if w <= 0 {
+		return 0, 0, false
+	}
+
+	if fs.sepWidths == nil || len(fs.sepWidths) >= maxSepWidths {
+		fs.sepWidths = make(map[string]float64, 4)
+	}
+
+	fs.sepWidths[sep] = w
+
+	return fs.digitWidth, w, true
+}
 
 // FontFamily returns the table's cell font family ("": the system's).
 func (t *Table) FontFamily() string { return t.family }

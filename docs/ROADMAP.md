@@ -140,12 +140,12 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 
 ### Search grammar
 
-**Status: partly built on `worktree-searchgrammar`, not merged.** `internal/search` parses one search-box grammar: whitespace-separated terms that must all match, `"phrases"`, `-negation`, and `field:value` qualifiers. The explorer tree filter uses `tb:` (table name), `ds:` (dataset), `pj:` (project); the job lists use `job:`, `user:`, `state:`, `type:`, `error:` and `sql:`. A bare term searches the item's own name or detail (explorer) or every job field (jobs). Search Everywhere, the runs pane and the other filters still use their old rules.
+**Status: merged on `master` (Explorer, History job lists, and Telescope catalog search as of `17ff4107`); unified prefix set and `bqlang/catalog` predicate API specified in [search-grammar.md](search-grammar.md).** `internal/search` parses whitespace-separated AND terms, `"phrases"`, `-negation`, and `field:value` qualifiers. Explorer and Telescope currently use `tb:`, `ds:`, `pj:`; job lists use `job:`, `user:`, `state:`, `type:`, `error:`, and `sql:`. The Runs tab, Workbooks, Diagnostics, and Settings still use their previous filters.
 
-Planned, not built:
-- **`q:` for query text:** matches the SQL of a job, a saved query or an open query, like Grep SQL. It would replace `sql:`, which is built but has no name in the spec.
-- **`label:key=value`:** matches objects whose labels have a key that contains `key` and a value that contains `value`. BigQuery jobs and tables carry labels; the job rows do not load them yet, so this needs the labels added to the job and table listings. The reading (`key` matches label keys, `value` matches label values) still needs confirming; the wording in the note was unclear.
-- **Subtree search:** `ds:foo bar` where `bar` appears in table schemas and field descriptions. The explorer tree does not load schemas, so this needs the catalog metadata that Grep Metadata uses.
+Finalized target grammar and `bqlang/catalog` work (detailed in [search-grammar.md](search-grammar.md)):
+- **Unified prefixes:** `p:` (replaces `pj:`), `ds:`, `tb:` (all dataset leaves: tables, views, MVs, external tables, snapshots, shard groups, models, and routines — replacing separate `vw:`/`model:`), `l:` / `label:` (`key=value`, `key`, or `=value`), `j:` / `job:` (replaces `id:`), `u:` / `user:`, `q:` (any SQL code; replaces `sql:`), `w:` (workbooks), `past:` and `between:` (for example `between:30d-15d`, **jobs only**, documented as such), plus `state:`, `type:`, and `error:`.
+- **Telescope kind exclusions:** negated empty kind prefixes (`-p:`, `-ds:`, `-tb:`, `-j:`/`-job:`, `-w:`, `-q:`) drop that result category without flashing empty lists on positive prefixes.
+- **`bqlang/catalog` `SearchPredicate` API:** add structured `TextFilter` / `LabelFilter` / `SearchPredicate` on `SearchRequest` plus `PickerReader.WalkMetadataFiltered` and `object_label_cache` so multi-term, negated, label, and subtree queries push down before `LIMIT` and replace Telescope's client-side fan-out in `internal/app/picker/catalog_search.go`.
 
 ---
 

@@ -275,3 +275,23 @@ func TestDividerColumnAt(t *testing.T) {
 		t.Errorf("tie-break closer right edge = %d, want 1", got)
 	}
 }
+
+func TestFitWidthsExtra(t *testing.T) {
+	cols := []FitColumn{{
+		Header: "n",
+		Texts: []FitCell{
+			{Text: "12345.6", Extra: 20},
+			{Text: "0.125"},
+			{Text: "12345.6", Extra: 10},
+		},
+	}}
+
+	var calls int
+
+	lim := FitLimits{Pad: testPad, Min: 10, Max: 500}.WithDefaults()
+	got := FitWidths(cols, fakeMeasure(&calls), nil, lim)
+	want := fakeMeasure(new(int))(FitCell{Text: "12345.6"}) + 20 + testPad
+	if got[0] != want {
+		t.Errorf("FitWidths with Extra = %v, want %v", got[0], want)
+	}
+}

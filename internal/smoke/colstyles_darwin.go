@@ -42,12 +42,13 @@ type colStylesResult struct {
 	ItalicSaved, ItalicReset    bool
 	PreviewItalic, PreviewReset bool
 	// Symbol* are the total column and its Currency menu item with
-	// [ui.usage] currency_symbol = "R$", and the text after it is unset.
+	// [cost] currency_symbol = "R$" in the user file, and the text after
+	// it is unset.
 	SymbolText, SymbolBack string
 	SymbolMenu             bool
 	SymbolErr              string
-	// SymbolLSP* are the symbols the editor last sent bqls, which labels
-	// its estimates with them.
+	// SymbolLSP* are the symbols bqlang resolves for the open query, which
+	// bqls labels its estimates with.
 	SymbolLSP, SymbolLSPBack string
 	// Date* are the TIMESTAMP created_at: raw, Brazilian (Extended) in
 	// America/Sao_Paulo (cell, title tooltip, Copy Formatted Value), Mac
@@ -129,14 +130,14 @@ func colStylesFlow(s *ui.Shell, dir string) colStylesResult {
 	return r
 }
 
-// symbolFlow sets [ui.usage] currency_symbol = "R$" in the user file and
+// symbolFlow sets [cost] currency_symbol = "R$" in the user file and
 // has the app reread it, as coming to the front does: the Currency column
 // and its menu item follow. It then puts the user file back.
 func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 	user := filepath.Join(dir, "state", bqconfig.FileName)
 	saved, readErr := os.ReadFile(user)
 
-	if err := os.WriteFile(user, []byte("[ui.usage]\ncurrency_symbol = \"R$\"\n"), filePerm); err != nil {
+	if err := os.WriteFile(user, []byte("[cost]\ncurrency_symbol = \"R$\"\n"), filePerm); err != nil {
 		r.SymbolErr = err.Error()
 
 		return
@@ -147,7 +148,7 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 		titles := s.Results.HeaderMenuTitles(total)
 		r.SymbolText = cell(s.Results, total).Text
 		r.SymbolMenu = slices.Contains(titles, "  ✓ Currency (R$)") && slices.Contains(titles, "  Short Currency (R$)")
-		r.SymbolLSP = s.Editor.Configured().CostCurrencySymbol
+		r.SymbolLSP = resolvedSymbol(s)
 	})
 
 	if readErr == nil {
@@ -159,8 +160,21 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 	onMain(s.ApplyUserSettings)
 	onMain(func() {
 		r.SymbolBack = cell(s.Results, total).Text
-		r.SymbolLSPBack = s.Editor.Configured().CostCurrencySymbol
+		r.SymbolLSPBack = resolvedSymbol(s)
 	})
+}
+
+// resolvedSymbol is the currency symbol bqlang resolves for the open query,
+// as the editor's estimates see it.
+func resolvedSymbol(s *ui.Shell) string {
+	path := s.Workspace.DocPath()
+
+	cfg, err := s.Config().ConfigFor(path, path == "")
+	if err != nil {
+		return "error: " + err.Error()
+	}
+
+	return cfg.LSP.CostCurrencySymbol
 }
 
 // dateFlow shows the TIMESTAMP created_at in São Paulo, in the date and

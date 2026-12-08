@@ -119,6 +119,41 @@ func (t *Table) headerMenuFor(header, event objc.ID) objc.ID {
 	return t.headerMenu
 }
 
+// HeaderRect returns the visible rectangle of column id's header within the
+// table's header view, along with the header view itself.
+func (t *Table) HeaderRect(colID string) (Rect, objc.ID, bool) {
+	header := objc.Msg(t.View, "headerView")
+	if header == objc.Nil {
+		return Rect{}, objc.Nil, false
+	}
+
+	i := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(colID))
+	if i < 0 {
+		return Rect{}, objc.Nil, false
+	}
+
+	r := objc.Send[Rect](header, "headerRectOfColumn:", i)
+	vis := objc.Send[Rect](header, "visibleRect")
+	if vis.Size.Width <= 0 || vis.Size.Height <= 0 {
+		return r, header, true
+	}
+
+	x0 := max(r.Origin.X, vis.Origin.X)
+	x1 := min(r.Origin.X+r.Size.Width, vis.Origin.X+vis.Size.Width)
+	if x1 <= x0 {
+		// Column scrolled horizontally offscreen: clamp to the nearest visible edge.
+		if r.Origin.X < vis.Origin.X {
+			x0 = vis.Origin.X
+		} else {
+			x0 = vis.Origin.X + vis.Size.Width - 1
+		}
+
+		x1 = x0 + 1
+	}
+
+	return MakeRect(x0, vis.Origin.Y, x1-x0, vis.Size.Height), header, true
+}
+
 // headerColumnAt is the identifier of the column whose title is at p in
 // the header view's coordinates ("" if none).
 func (t *Table) headerColumnAt(header objc.ID, p Point) string {

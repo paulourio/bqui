@@ -48,19 +48,16 @@ func DefaultPricing() Pricing {
 	return Pricing{PerSlotHour: DefaultSlotHourUSD, Symbol: DefaultCurrencySymbol}
 }
 
-// ReadPricing reads [ui.usage] price_per_slot_hour and currency_symbol
-// from the user file's [ui] table. A missing or invalid value keeps its
-// default; an invalid one adds a warning.
-func ReadPricing(ui map[string]any) (Pricing, []string) {
+// ReadPricing reads [ui.usage] price_per_slot_hour from the user file's
+// [ui] table and pairs it with symbol, the user file's [cost]
+// currency_symbol (ReadUserCurrencySymbol). A missing or invalid price
+// keeps its default; an invalid one adds a warning.
+func ReadPricing(ui map[string]any, symbol string) (Pricing, []string) {
 	values, warnings := settings.ReadUI(ui, "usage")
-	p := DefaultPricing()
+	p := Pricing{PerSlotHour: DefaultSlotHourUSD, Symbol: symbol}
 
 	if f, ok := values["price_per_slot_hour"].(float64); ok {
 		p.PerSlotHour = f
-	}
-
-	if sym, ok := values["currency_symbol"].(string); ok {
-		p.Symbol = sym
 	}
 
 	return p, warnings

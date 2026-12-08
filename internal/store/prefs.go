@@ -2,80 +2,73 @@ package store
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
 )
 
-// Preferences are the user-tunable query and result settings.
+// Preferences are the query settings the app keeps itself. The byte limit,
+// the cost warning and the spill limit live in the bqlang user file.
 type Preferences struct {
 	// Location runs queries in a location ("" = automatic).
 	Location string `json:"location,omitempty"`
 	// DefaultDataset ("project.dataset") resolves unqualified table names.
 	DefaultDataset string `json:"defaultDataset,omitempty"`
-	// MaxBytesBilled fails queries that would bill more (0 = no limit).
-	MaxBytesBilled int64 `json:"maxBytesBilled,omitempty"`
-	// CostWarningUSD makes bqls warn above this estimated cost (0 = off).
+
+	legacyLimits
+}
+
+// legacyLimits are the limits settings.json held before they moved to the
+// bqlang user file. The JSON keeps their names so an older file still
+// decodes; the migration reads them once and clears them, and nothing
+// else reads or writes them.
+type legacyLimits struct {
+	MaxBytesBilled int64   `json:"maxBytesBilled,omitempty"`
 	CostWarningUSD float64 `json:"costWarningUSD,omitempty"`
-	// MaxSpillBytes caps a large result's spill file (0 = default).
-	MaxSpillBytes int64 `json:"maxSpillBytes,omitempty"`
+	MaxSpillBytes  int64   `json:"maxSpillBytes,omitempty"`
+}
+
+// LegacyLimits are the limits that still await the move to the user file.
+type LegacyLimits struct {
+	MaxBytesBilled int64
+	CostWarningUSD float64
+	MaxSpillBytes  int64
+}
+
+// Legacy returns the limits still held in settings.json; the zero value
+// once they have moved.
+func (p Preferences) Legacy() LegacyLimits {
+	return LegacyLimits(p.legacyLimits)
+}
+
+// Moved returns p with the legacy limits cleared, after the migration has
+// written them to the user file.
+func (p Preferences) Moved() Preferences {
+	p.legacyLimits = legacyLimits{}
+
+	return p
 }
 
 // PreferenceText is Preferences as the user types them.
 type PreferenceText struct {
-	Location, DefaultDataset, MaxBytesBilled, CostWarningUSD, MaxSpillBytes string
+	Location, DefaultDataset string
 }
 
 // Text formats preferences for editing.
 func (p Preferences) Text() PreferenceText {
-	t := PreferenceText{Location: p.Location, DefaultDataset: p.DefaultDataset}
-
-	if p.MaxBytesBilled > 0 {
-		t.MaxBytesBilled = FormatBytes(p.MaxBytesBilled)
-	}
-
-	if p.CostWarningUSD > 0 {
-		t.CostWarningUSD = strconv.FormatFloat(p.CostWarningUSD, 'f', -1, 64)
-	}
-
-	if p.MaxSpillBytes > 0 {
-		t.MaxSpillBytes = FormatBytes(p.MaxSpillBytes)
-	}
-
-	return t
+	return PreferenceText{Location: p.Location, DefaultDataset: p.DefaultDataset}
 }
 
-// Parse validates typed preferences. Errors name the field.
-func (t PreferenceText) Parse() (Preferences, error) {
-	var (
-		p   Preferences
-		err error
-	)
+// Parse validates typed preferences over current, which keeps any legacy
+// limit still waiting for the migration. Errors name the field.
+func (t PreferenceText) Parse(current Preferences) (Preferences, error) {
+	p := Preferences{legacyLimits: current.legacyLimits}
 
 	p.Location = strings.TrimSpace(t.Location)
 	p.DefaultDataset = strings.TrimSpace(t.DefaultDataset)
 	if p.DefaultDataset != "" {
 		if !validDefaultDataset(p.DefaultDataset) {
 			return p, errors.New("default dataset: use project.dataset")
-		}
-	}
-
-	if p.MaxBytesBilled, err = ParseBytes(t.MaxBytesBilled); err != nil {
-		return p, fmt.Errorf("maximum bytes billed: %w", err)
-	}
-
-	if p.MaxSpillBytes, err = ParseBytes(t.MaxSpillBytes); err != nil {
-		return p, fmt.Errorf("result spill limit: %w", err)
-	}
-
-	if s := strings.TrimPrefix(strings.TrimSpace(t.CostWarningUSD), "$"); s != "" {
-		if p.CostWarningUSD, err = strconv.ParseFloat(s, 64); err != nil || math.IsNaN(p.CostWarningUSD) || math.IsInf(p.CostWarningUSD, 0) || p.CostWarningUSD < 0 {
-			return p, errors.New("cost warning: enter dollars, like 1.50")
-		}
-
-		if p.CostWarningUSD == 0 {
-			p.CostWarningUSD = 0
 		}
 	}
 

@@ -58,8 +58,11 @@ type CellText struct {
 	// selection highlight.
 	Pill objc.ID
 	// Align, unless AlignAuto, overrides Right (grid cells).
-	Align   CellAlign
-	ToolTip string
+	Align CellAlign
+	// TrailingPad adds extra trailing inset in points to a right-aligned
+	// grid cell so decimal points line up vertically.
+	TrailingPad float64
+	ToolTip     string
 	// Color overrides the text color (grid cells; nil = system colors).
 	Color objc.ID
 	// Spans, if set, replace Text with colored runs (grid cells).
@@ -1625,7 +1628,7 @@ func newOutlineCellWithBreak(id string, hasIcon, wrap, charWrap, auto bool) objc
 
 		tf = newWrappingCellField(false, mode)
 	} else {
-		tf = Label("", 0)
+		tf = truncatingLabelCell()
 	}
 
 	UseAutoLayout(tf)
@@ -1801,7 +1804,7 @@ func newTextCellView(id string, wrap, charWrap, auto bool, buttons []CellButton)
 
 		tf = newWrappingCellField(true, mode)
 	} else {
-		tf = Label("", 0)
+		tf = truncatingLabelCell()
 		objc.Msg(tf, "setSelectable:", true)
 	}
 
@@ -1868,6 +1871,18 @@ func newTextCellView(id string, wrap, charWrap, auto bool, buttons []CellButton)
 	Activate(constraints...)
 
 	return objc.Msg(cell, "autorelease")
+}
+
+// truncatingLabelCell is a one-line label for a text cell. A label's default
+// horizontal compression resistance (750) outranks the cell's free width, so
+// the cell grows to the text's full width and draws over the next column.
+// Lowering it lets the label shrink, and it truncates with "…" inside the
+// column's width.
+func truncatingLabelCell() objc.ID {
+	tf := Label("", 0)
+	SetCompressionResistance(tf, OrientHorizontal, PriorityDefaultLow)
+
+	return tf
 }
 
 func newWrappingCellField(selectable bool, lineBreak uint64) objc.ID {

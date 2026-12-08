@@ -492,6 +492,9 @@ func (w *ResultsWindow) goToStatement(st app.Statement, sql string, run int) {
 // once the editor window that ran the script has closed.
 const noEditorForStatement = "The editor window that ran this script is closed."
 
+// revealStatement does nothing: the opener's editor follows its own job tree.
+func (*ResultsWindow) revealStatement(*app.Statement, string, int) {}
+
 // tintStatement does nothing: the opener's editor tints the statements
 // its own job tree picks.
 func (*ResultsWindow) tintStatement(*app.Statement, string, int) {}

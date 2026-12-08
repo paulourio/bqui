@@ -4,6 +4,9 @@ package ui
 
 import (
 	"context"
+	"maps"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // The preview lane is held until the next main-thread turn. A finished read
@@ -124,4 +128,264 @@ func TestPickerPanelRectProportionalAndClamped(t *testing.T) {
 	if noScreen.Size.Width != 1176 || noScreen.Size.Height != 720 {
 		t.Errorf("no-screen size = %vx%v, want 1176x720", noScreen.Size.Width, noScreen.Size.Height)
 	}
+}
+
+func TestPickerSearchesLoadedExplorerTree(t *testing.T) {
+	s := newReleaseShell(t)
+	_ = openExplorerFixture(t, s)
+
+	await := func(check func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var done bool
+			onMain(t, func() { done = check() })
+			if done {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("picker explorer search timed out")
+	}
+
+	onMain(t, func() { s.openPicker() })
+	t.Cleanup(func() { onMain(t, func() { s.closePicker() }) })
+
+	for _, query := range []string{"shakespeare", "tb:shakes", "ds:samples shakes"} {
+		onMain(t, func() {
+			w := s.searchWin
+			w.request.Prompt = query
+			w.search()
+		})
+		await(func() bool {
+			w := s.searchWin
+			if w == nil {
+				return false
+			}
+			for _, row := range w.rows {
+				if row.Key.Source == picker.Catalog && row.Object.Name == "shakespeare" {
+					return true
+				}
+			}
+			return false
+		})
+	}
+}
+
+func TestPickerPersistsSourceSelections(t *testing.T) {
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := lib.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fileID := store.NewID()
+	if _, err = lib.CreateNamedQueryID(wb.Name, "Current", fileID, "SELECT 'current_query_text'"); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	const snapMarker = "synthetic_snapshot_only_marker"
+	if _, err = db.AddSnapshot(t.Context(), fileID, "manual", "SELECT '"+snapMarker+"'", time.Now(), store.SnapshotLimits{Keep: 10, MaxBytes: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+
+	openShell := func() *Shell {
+		t.Helper()
+
+		st, serr := app.OpenState(app.StateOptions{DB: db, Delay: time.Hour})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		st.Started()
+		t.Cleanup(st.Close)
+
+		ws, werr := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+		if werr != nil {
+			t.Fatal(werr)
+		}
+
+		fake := &app.FakeBackend{}
+
+		var sh *Shell
+		onMain(t, func() {
+			var nerr error
+			sh, nerr = NewShell(Options{
+				Deterministic: true,
+				Backend:       fake,
+				Queries:       fake,
+				Jobs:          fake,
+				Workspace:     ws,
+				State:         st,
+				SpillDir:      t.TempDir(),
+				Settings:      &store.Settings{BillingProject: "bqui-test"},
+			})
+			if nerr != nil {
+				t.Fatal(nerr)
+			}
+		})
+		t.Cleanup(func() { onMain(t, func() { sh.closePicker() }) })
+
+		return sh
+	}
+
+	await := func(sh *Shell, check func(*pickerWindow) bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var done bool
+			onMain(t, func() { done = sh.searchWin != nil && check(sh.searchWin) })
+			if done {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var note string
+		var nRows int
+		onMain(t, func() {
+			if sh.searchWin != nil {
+				note = objc.GoString(objc.Msg(sh.searchWin.note, "stringValue"))
+				nRows = len(sh.searchWin.rows)
+			}
+		})
+		t.Fatalf("picker condition timed out (note=%q rows=%d)", note, nRows)
+	}
+
+	s := openShell()
+
+	// Fresh launch: Catalog, Queries and Jobs checked, Query Snapshot unchecked
+	// by default, All scope active, and snapshot hits excluded.
+	onMain(t, func() {
+		s.openPicker()
+		w := s.searchWin
+		if w.request.Sources != picker.DefaultSources {
+			t.Fatalf("initial sources = %b, want %b", w.request.Sources, picker.DefaultSources)
+		}
+		if !appkit.Checked(w.scopeButtons[0]) {
+			t.Error("All scope radio should be checked by default")
+		}
+		if title := objc.GoString(objc.Msg(w.sourceChecks[picker.Snapshots], "title")); title != "Query Snapshot" {
+			t.Errorf("snapshots checkbox title = %q, want %q", title, "Query Snapshot")
+		}
+		for _, item := range picker.SourceList {
+			if got := appkit.Checked(w.sourceChecks[item.Bit]); got != item.DefaultEnabled {
+				t.Errorf("source %s initial checked = %v, want %v", item.ID, got, item.DefaultEnabled)
+			}
+		}
+		w.request.Prompt = snapMarker
+		w.search()
+	})
+	await(s, func(w *pickerWindow) bool {
+		return len(w.rows) == 0 && strings.HasPrefix(objc.GoString(objc.Msg(w.note, "stringValue")), "No matches")
+	})
+
+	// Check Query Snapshot and uncheck Jobs via real checkbox clicks.
+	wantCustom := picker.Catalog | picker.Queries | picker.Snapshots
+	wantOverrides := map[string]bool{"jobs": false, "snapshots": true}
+	onMain(t, func() {
+		w := s.searchWin
+		objc.Msg(w.sourceChecks[picker.Snapshots], "performClick:", objc.Nil)
+		objc.Msg(w.sourceChecks[picker.Jobs], "performClick:", objc.Nil)
+		if w.request.Sources != wantCustom {
+			t.Fatalf("after toggling checkboxes: %b, want %b", w.request.Sources, wantCustom)
+		}
+		if !appkit.Checked(w.sourceChecks[picker.Snapshots]) || appkit.Checked(w.sourceChecks[picker.Jobs]) {
+			t.Error("checkbox states did not reflect clicks")
+		}
+		if !appkit.Checked(w.scopeButtons[0]) {
+			t.Error("All scope radio should remain checked in All mode")
+		}
+		if got := s.savedState().PickerSources(); !maps.Equal(got, wantOverrides) {
+			t.Fatalf("saved overrides = %v, want %v", got, wantOverrides)
+		}
+
+		// Temporary scope switches (⌘3, ⌘1) must not overwrite saved checkboxes,
+		// and ⌘1 returns to the saved source selection.
+		w.selectScope(2)
+		if got := s.savedState().PickerSources(); !maps.Equal(got, wantOverrides) {
+			t.Fatalf("saved overrides after ⌘3 = %v, want %v", got, wantOverrides)
+		}
+		w.selectScope(0)
+		if w.request.Sources != wantCustom || !appkit.Checked(w.sourceChecks[picker.Snapshots]) || appkit.Checked(w.sourceChecks[picker.Jobs]) {
+			t.Fatalf("⌘1 did not restore saved sources: %b", w.request.Sources)
+		}
+
+		// Re-invoking ⌘T while open also preserves saved checkboxes.
+		s.openPicker()
+		if w.request.Sources != wantCustom {
+			t.Fatalf("re-invoking openPicker while open: sources=%b, want %b", w.request.Sources, wantCustom)
+		}
+
+		s.closePicker()
+	})
+
+	// Reopening Telescope in the same window restores the saved selection
+	// and finds the snapshot hit while Query Snapshot is enabled.
+	onMain(t, func() {
+		s.openPicker()
+		w := s.searchWin
+		if w.request.Sources != wantCustom {
+			t.Fatalf("reopened sources = %b, want %b", w.request.Sources, wantCustom)
+		}
+		if !appkit.Checked(w.sourceChecks[picker.Snapshots]) || appkit.Checked(w.sourceChecks[picker.Jobs]) {
+			t.Error("reopened checkboxes did not restore saved state")
+		}
+		w.request.Prompt = snapMarker
+		w.search()
+	})
+	await(s, func(w *pickerWindow) bool {
+		for _, row := range w.rows {
+			if row.Key.Source == picker.Snapshots {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Flushing and relaunching in a fresh Shell keeps the saved selection.
+	if err = s.State.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	onMain(t, func() { s.closePicker() })
+
+	s2 := openShell()
+	onMain(t, func() {
+		s2.openPicker()
+		w := s2.searchWin
+		if w.request.Sources != wantCustom {
+			t.Fatalf("relaunched sources = %b, want %b", w.request.Sources, wantCustom)
+		}
+		if !appkit.Checked(w.sourceChecks[picker.Snapshots]) || appkit.Checked(w.sourceChecks[picker.Jobs]) {
+			t.Error("relaunched checkboxes did not restore saved state")
+		}
+		if !appkit.Checked(w.sourceChecks[picker.Catalog]) || !appkit.Checked(w.sourceChecks[picker.Queries]) {
+			t.Error("Catalog and Queries should stay checked after relaunch")
+		}
+
+		// Toggling back to defaults clears saved overrides and hides snapshots again.
+		objc.Msg(w.sourceChecks[picker.Snapshots], "performClick:", objc.Nil)
+		objc.Msg(w.sourceChecks[picker.Jobs], "performClick:", objc.Nil)
+		if w.request.Sources != picker.DefaultSources {
+			t.Fatalf("after restoring defaults: sources=%b, want %b", w.request.Sources, picker.DefaultSources)
+		}
+		if got := s2.savedState().PickerSources(); len(got) != 0 {
+			t.Fatalf("saved overrides after restoring defaults = %v, want empty", got)
+		}
+		w.request.Prompt = snapMarker
+		w.search()
+	})
+	await(s2, func(w *pickerWindow) bool {
+		return len(w.rows) == 0 && strings.HasPrefix(objc.GoString(objc.Msg(w.note, "stringValue")), "No matches")
+	})
 }

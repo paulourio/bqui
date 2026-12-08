@@ -9,7 +9,9 @@ import (
 
 // controlsNow derives the command states from the shown run.
 func (s *Shell) controlsNow() app.Controls {
-	in := app.ControlInputs{Exporting: s.exportCancel != nil, SyntaxError: s.syntaxError}
+	in := app.ControlInputs{
+		Exporting: s.exportCancel != nil, Deriving: s.Results.DerivePending(), SyntaxError: s.syntaxError,
+	}
 	if snap, ok := s.Results.Snapshot(); ok {
 		in.Run = &snap
 	}

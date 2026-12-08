@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqlang/bqconfig"
+
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/store"
 )
@@ -203,12 +205,12 @@ func TestJobRowsFromRunsAndFilter(t *testing.T) {
 }
 
 func TestApplyPreferencesAndBytesLimit(t *testing.T) {
-	p := store.Preferences{Location: "EU", DefaultDataset: "proj.ds", MaxBytesBilled: 1 << 20}
+	p := store.Preferences{Location: "EU", DefaultDataset: "proj.ds"}
 
 	req := bq.QueryRequest{SQL: "SELECT 1 FROM orders"}
 	ApplyPreferences(p, &req)
 
-	if req.Location != "EU" || req.MaxBytesBilled != 1<<20 || req.DefaultDataset == nil || req.DefaultDataset.Dataset != "ds" {
+	if req.Location != "EU" || req.MaxBytesBilled != 0 || req.DefaultDataset == nil || req.DefaultDataset.Dataset != "ds" {
 		t.Fatalf("req = %+v", req)
 	}
 
@@ -219,7 +221,15 @@ func TestApplyPreferencesAndBytesLimit(t *testing.T) {
 		t.Errorf("explicit values overridden: %+v", keep)
 	}
 
-	// The fake bills 10 MiB: a 1 MiB limit fails like BigQuery does.
+	// The byte limit comes from the query's configuration. The fake bills
+	// 10 MiB: a 1 MiB limit fails like BigQuery does.
+	cfg := bqconfig.DefaultLoadedConfig()
+	cfg.MaxBytesBilled = 1 << 20
+
+	if err := ApplyConfig(cfg, &req, ""); err != nil {
+		t.Fatal(err)
+	}
+
 	rn, _ := newTestRunner(t)
 	if s := wait(t, rn.Start(req)); s.State != RunFailed || !strings.Contains(s.Err.Error(), "exceeded limit for bytes billed") {
 		t.Errorf("limited run = %v %v", s.State, s.Err)

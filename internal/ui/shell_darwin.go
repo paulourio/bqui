@@ -254,8 +254,9 @@ type Shell struct {
 	// shows (View Results; nil: none).
 	focusChild *app.Run
 	// tintGen drops a statement tint whose lookup a newer pick overtook;
-	// lineageGen likewise for the lineage's selection.
-	tintGen, lineageGen int
+	// lineageGen and stmtRevealGen likewise for the lineage's selection and
+	// the editor's statement scroll.
+	tintGen, lineageGen, stmtRevealGen int
 	// statusRuns is the QueryStatus token of each editor run of a
 	// library query still going, by run ID (querystatus_darwin.go).
 	statusRuns map[int]int
@@ -376,7 +377,13 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Results.OpenInExcel = s.OpenInExcel
 	s.Results.ExportAs = s.exportAs
 	s.Results.Server = resultsSorter{s} // reads s.Runner, set below
+	s.Results.Deriver = resultsSorter{s}
+	s.Results.noPopoverAnim = opts.Deterministic
 	s.Results.OnSortEdit = s.editQueryForSort
+	s.Results.OnDeriveEdit = s.editQueryForExtend
+	s.Results.OnDerivePromote = s.promoteDerivedRun
+	s.Results.OnInferOrderBy = s.inferOrderByForResults
+	s.Results.OnDeriveState = s.syncControls
 	s.Results.OpenWindow = func() { s.OpenResultsWindow(TabResults) }
 	s.JSON.OpenWindow = func() { s.OpenResultsWindow(TabJSON) }
 	s.Results.OnServerOrder = s.cancelSortEdit
@@ -411,7 +418,6 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnUpdate:       s.onRunUpdate,
 		SpillDir:       opts.SpillDir,
 	})
-	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
 	s.lineage = newLineageCtl(s) // before the bottom pane and the tables loader's first fetch
@@ -725,11 +731,7 @@ func (s *Shell) applyUserSettings() {
 	s.Editor.SetOptions(opts)
 	s.refreshTables() // the open query's configuration may set other defaults
 
-	spill, ok, warning := app.SpillLimit(cfg.UI)
-	if !ok {
-		spill = s.settings.Prefs.MaxSpillBytes // not migrated, or 0: the default
-	}
-
+	spill, _, warning := app.SpillLimit(cfg.UI) // 0 when unset: the default
 	s.Runner.SetMaxSpillBytes(spill)
 
 	jsonCols := app.JSONWidth(cfg.UI) // [ui.results] warnings come with SpillLimit's
@@ -751,7 +753,9 @@ func (s *Shell) applyUserSettings() {
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)
 
-	pricing, usageWarnings := app.ReadPricing(cfg.UI)
+	symbol, symbolWarnings := app.ReadUserCurrencySymbol(s.opts.Config.UserConfigPath())
+	pricing, usageWarnings := app.ReadPricing(cfg.UI, symbol)
+	usageWarnings = append(symbolWarnings, usageWarnings...)
 	if s.usage != nil {
 		s.usage.SetPricing(pricing)
 	}
@@ -1168,11 +1172,30 @@ func (s *Shell) CancelJob(ref bq.JobRef) {
 	}()
 }
 
-// Stop cancels a running export, else the current run: a script whose
-// statement shows is stopped too.
+// promoteDerivedRun adopts a newly promoted derived-column run into the Shell's
+// secondary panes without resetting column styles.
+func (s *Shell) promoteDerivedRun(prevID int, r *app.Run) {
+	if s.editorRun != nil && s.editorRun.ownsRun(prevID) {
+		s.editorRun.shownID = r.Snapshot().ID
+	}
+
+	s.rebindResultsRun(r)
+	s.JSON.Update(r.Snapshot())
+	s.Chart.Show(r, s.chartSource(r))
+	s.syncControls()
+}
+
+// Stop cancels a running export or derived-column job, else the current run:
+// a script whose statement shows is stopped too.
 func (s *Shell) Stop() {
 	if s.exportCancel != nil {
 		s.exportCancel()
+
+		return
+	}
+
+	if s.Results != nil && s.Results.DerivePending() {
+		s.Results.CancelDerive()
 
 		return
 	}
