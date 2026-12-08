@@ -11,8 +11,11 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/paulourio/bqlang/bqconfig"
 
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/fsbound"
+	"github.com/paulourio/bqui/internal/numfmt"
 )
 
 // MaxUserFileBytes bounds the user file bqui edits.
@@ -32,6 +35,77 @@ var ErrUserFileForm = errors.New("the settings file sets these options in a form
 
 // bareKey is a TOML bare key; bqui writes only those.
 var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// ReadUserCurrencySymbol reads [cost] currency_symbol from the user file at
+// path: the one symbol bqui writes with every amount it shows, and the
+// symbol bqls labels estimates with in a file that sets none. A missing or
+// unusable value gives colstyle.DefaultCurrencySymbol; a value bqlang
+// accepts but bqui's Currency format cannot write (it has a space, say)
+// adds a warning and gives the default too.
+func ReadUserCurrencySymbol(path string) (string, []string) {
+	fallback := colstyle.DefaultCurrencySymbol
+	if path == "" {
+		return fallback, nil
+	}
+
+	b, err := fsbound.ReadFile(path, MaxUserFileBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return fallback, nil
+	}
+
+	if err != nil {
+		return fallback, []string{"settings file: " + err.Error()}
+	}
+
+	// A file that does not decode is reported by the bqlang loader; here
+	// it only means no symbol.
+	var file struct {
+		Cost struct {
+			CurrencySymbol *string `toml:"currency_symbol"`
+		} `toml:"cost"`
+		UI struct {
+			Usage struct {
+				CurrencySymbol *string `toml:"currency_symbol"`
+			} `toml:"usage"`
+		} `toml:"ui"`
+	}
+
+	if _, decodeErr := toml.Decode(string(b), &file); decodeErr != nil {
+		return fallback, nil
+	}
+
+	if file.Cost.CurrencySymbol != nil {
+		return checkCurrencySymbol(*file.Cost.CurrencySymbol, "[cost]")
+	}
+
+	// Before this key moved, the Settings window wrote it under [ui.usage].
+	// It still applies, with a warning, until [cost] sets its own.
+	if file.UI.Usage.CurrencySymbol != nil {
+		sym, warnings := checkCurrencySymbol(*file.UI.Usage.CurrencySymbol, "[ui.usage]")
+		warnings = append(warnings, "[ui.usage] currency_symbol moved to [cost] currency_symbol; set it there")
+
+		return sym, warnings
+	}
+
+	return fallback, nil
+}
+
+// checkCurrencySymbol validates a symbol the user file sets in table (such
+// as "[cost]"), and returns it, or the default with a warning that names it.
+func checkCurrencySymbol(raw, table string) (string, []string) {
+	fallback := colstyle.DefaultCurrencySymbol
+
+	sym, err := bqconfig.NormalizeCurrencySymbol(raw)
+	if err != nil {
+		return fallback, []string{table + " " + err.Error() + "; using " + fallback}
+	}
+
+	if numfmt.Currency(sym).Validate() != nil {
+		return fallback, []string{fmt.Sprintf("%s currency_symbol %q: the Currency format takes no spaces; using %s", table, sym, fallback)}
+	}
+
+	return sym, nil
+}
 
 // SetUserKeys sets keys of one table, such as "ui.compose", in the user
 // file at path, and leaves every other line as it is: a key already set

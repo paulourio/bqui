@@ -228,7 +228,7 @@ func (a *App) openInspectorWindow(spec inspectorOpenSpec) *InspectorWindow {
 		OnUpdate:       func(r *app.Run) { w.pane.PreviewPane().Update(r) },
 		SpillDir:       a.opts.SpillDir,
 	})
-	w.runner.SetMaxSpillBytes(a.settings.Prefs.MaxSpillBytes)
+	w.runner.SetMaxSpillBytes(a.userSpillLimit())
 	w.runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return a.previewRequest("") })
 
 	title := app.InspectorWindowTitle(spec.info, spec.jobRef)

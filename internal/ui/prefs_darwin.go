@@ -60,14 +60,14 @@ func (a *App) Preferences() store.Preferences { return a.settings.Prefs }
 // ApplyPreferences validates, saves and applies preferences to every
 // window (runs, bqls, spill limit).
 func (a *App) ApplyPreferences(text store.PreferenceText) error {
-	p, err := text.Parse()
+	p, err := text.Parse(a.settings.Prefs)
 	if err != nil {
 		return err
 	}
 
 	a.settings.Prefs = p
 	a.saveSettings()
-	a.ApplyUserSettings() // the spill limit: the user file, else the old preference
+	a.ApplyUserSettings() // the limits the user file holds
 
 	for _, s := range a.windows {
 		s.Editor.ConfigureLSP(a.lspOptions())

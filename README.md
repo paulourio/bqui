@@ -60,12 +60,11 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 
 **Settings (⌘,):**
 - Default location and default dataset.
-- Maximum bytes billed: BigQuery enforces it, and runs fail instead of billing more.
-- bqls cost warning threshold.
-- Result spill limit.
 
-bqui also reads `[ui]` keys from the bqlang user file: editor options, the spill limit and
-how many query snapshots to keep. [docs/settings.md](docs/settings.md) lists them.
+The rest lives in the bqlang user file, which the Settings window edits too: the maximum bytes
+billed and the cost warning threshold (`[cost]`), the result spill limit and the currency symbol
+(`[cost] currency_symbol`) are there, next to the `[ui]` keys for editor options and query
+snapshots. [docs/settings.md](docs/settings.md) lists them.
 
 ## Logs and crash reports
 

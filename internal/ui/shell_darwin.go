@@ -418,7 +418,6 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnUpdate:       s.onRunUpdate,
 		SpillDir:       opts.SpillDir,
 	})
-	s.Runner.SetMaxSpillBytes(s.settings.Prefs.MaxSpillBytes)
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
 	s.lineage = newLineageCtl(s) // before the bottom pane and the tables loader's first fetch
@@ -732,11 +731,7 @@ func (s *Shell) applyUserSettings() {
 	s.Editor.SetOptions(opts)
 	s.refreshTables() // the open query's configuration may set other defaults
 
-	spill, ok, warning := app.SpillLimit(cfg.UI)
-	if !ok {
-		spill = s.settings.Prefs.MaxSpillBytes // not migrated, or 0: the default
-	}
-
+	spill, _, warning := app.SpillLimit(cfg.UI) // 0 when unset: the default
 	s.Runner.SetMaxSpillBytes(spill)
 
 	jsonCols := app.JSONWidth(cfg.UI) // [ui.results] warnings come with SpillLimit's
@@ -758,7 +753,9 @@ func (s *Shell) applyUserSettings() {
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)
 
-	pricing, usageWarnings := app.ReadPricing(cfg.UI)
+	symbol, symbolWarnings := app.ReadUserCurrencySymbol(s.opts.Config.UserConfigPath())
+	pricing, usageWarnings := app.ReadPricing(cfg.UI, symbol)
+	usageWarnings = append(symbolWarnings, usageWarnings...)
 	if s.usage != nil {
 		s.usage.SetPricing(pricing)
 	}
