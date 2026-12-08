@@ -34,7 +34,7 @@ func catalogHit(obj catalog.SearchHit) Hit {
 		Dataset: strings.ToLower(obj.Dataset),
 		Name:    strings.ToLower(obj.Name),
 	}
-	return Hit{Key: key, Object: obj, Title: obj.Name, Detail: string(obj.Kind) + " · " + strings.TrimSuffix(obj.Project+"."+obj.Dataset, ".")}
+	return Hit{Key: key, Object: obj, Title: obj.Name, Place: strings.TrimSuffix(obj.Project+"."+obj.Dataset, "."), Detail: string(obj.Kind) + " · " + strings.TrimSuffix(obj.Project+"."+obj.Dataset, ".")}
 }
 
 // projection prefixes each line with its owner, including continuation lines

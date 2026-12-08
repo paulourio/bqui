@@ -7,9 +7,9 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
@@ -31,13 +31,18 @@ type pickerWindow struct {
 	rows                               []picker.Hit
 	index                              int
 	selected                           picker.Hit
-	opening                            bool
-	ctx                                context.Context
-	cancel, stopPreview                context.CancelFunc
-	previewQueue                       chan pickerPreview
-	mu                                 sync.Mutex
-	queued                             bool
-	latest                             picker.Update
+	// sql colors the SQL body of a preview; shown is the preview's text,
+	// kept so a restyle can color it again.
+	sql                  map[app.SQLKind]objc.ID
+	shownHead, shownBody string
+	shownSQL             bool
+	opening              bool
+	ctx                  context.Context
+	cancel, stopPreview  context.CancelFunc
+	previewQueue         chan pickerPreview
+	mu                   sync.Mutex
+	queued               bool
+	latest               picker.Update
 }
 type pickerPreview struct {
 	ctx                   context.Context
@@ -69,9 +74,9 @@ func (s *Shell) openPicker() {
 	w := &pickerWindow{s: s, index: -1, request: picker.Request{Mode: picker.All, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
 	w.ctx, w.cancel = context.WithCancel(context.Background())
 	s.searchWin = w
-	w.window = appkit.NewSearchPanel("Search Everywhere", appkit.MakeRect(0, 0, 860, 490))
+	w.window = appkit.NewSearchPanel("Telescope", appkit.MakeRect(0, 0, 860, 490))
 	appkit.SetContentMinSize(w.window, 630, 340)
-	w.field = appkit.NewSearchField("Search everywhere", func(text string) {
+	w.field = appkit.NewSearchField("Search", func(text string) {
 		if w.request.Prompt != text {
 			w.request.Prompt = text
 			w.search()
@@ -116,7 +121,10 @@ func (s *Shell) openPicker() {
 			w.selectRow(rows[0])
 		}
 	}, OnDoubleClick: func(i int) { w.selectRow(i); w.activate() }})
-	w.table.SetColumns([]appkit.TableColumn{{ID: "match", Title: "Matches", Width: 330}})
+	w.table.SetColumns(pickerColumns())
+	if s.Theme != nil {
+		w.sql = sqlColors(s.Theme.Palette(s.Dark()), s.color)
+	}
 	appkit.SetIdentifier(w.table.View, "picker-results")
 	w.preview = appkit.NewTextView()
 	appkit.SetIdentifier(w.preview.View, "picker-preview")
@@ -139,7 +147,8 @@ func (w *pickerWindow) layout(sources []objc.ID) {
 	content := objc.Msg(w.window, "contentView")
 	panes := appkit.HStack(8, w.table.Scroll, w.preview.Scroll)
 	a := appkit.Anchor
-	appkit.Activate(appkit.Equal(a(w.table.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.preview.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.table.Scroll, "widthAnchor"), a(w.preview.Scroll, "widthAnchor"), -32))
+	// The results take more width than the preview: their columns need it.
+	appkit.Activate(appkit.Equal(a(w.table.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.preview.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.EqualRatio(a(w.table.Scroll, "widthAnchor"), a(w.preview.Scroll, "widthAnchor"), 1.4))
 	foot := appkit.HStack(10, w.note, appkit.SecondaryLabel("↑ ↓  Move    Esc  Close"), w.action)
 	stack := appkit.VStack(8, 0, appkit.HStack(12, w.scopeButtons[:]...), w.field, appkit.HStack(10, w.modes.View, w.regex), appkit.HStack(14, sources...), panes, foot)
 	objc.Msg(content, "addSubview:", stack)
@@ -208,7 +217,7 @@ func (w *pickerWindow) clearPreview() {
 	w.selection++
 	w.selected = picker.Hit{}
 	w.opening = false
-	w.preview.SetSpans(nil)
+	w.blankPreview()
 	objc.Msg(w.action, "setEnabled:", false)
 }
 
@@ -276,21 +285,6 @@ func (w *pickerWindow) display(u picker.Update) {
 }
 func (w *pickerWindow) NumberOfRows() int     { return len(w.rows) }
 func (w *pickerWindow) RowSeparator(int) bool { return false }
-func (w *pickerWindow) CellText(row int, _ string) appkit.CellText {
-	if row < 0 || row >= len(w.rows) {
-		return appkit.CellText{}
-	}
-	h := w.rows[row]
-	detail := h.Detail
-	if h.Field == picker.SQLField {
-		detail += " · L" + strconv.Itoa(h.Line) + "  " + strings.TrimSpace(h.Excerpt)
-	}
-	if h.Field == picker.MetadataField {
-		detail += " · " + strings.TrimSpace(h.Excerpt)
-	}
-	return appkit.CellText{Text: h.Title + "    " + detail, ToolTip: h.Title + "\n" + detail}
-}
-
 func (w *pickerWindow) selectRow(i int) {
 	if i < 0 || i >= len(w.rows) {
 		return
@@ -301,7 +295,7 @@ func (w *pickerWindow) selectRow(i int) {
 		return
 	}
 	w.selected = h
-	w.preview.SetSpans(nil)
+	w.blankPreview()
 	w.opening = false
 	action := "Open query"
 	switch h.Key.Source {
@@ -384,6 +378,7 @@ func (w *pickerWindow) readPreview(session *picker.Session, req pickerPreview) {
 		}
 		if err != nil {
 			w.opening = false
+			w.blankPreview()
 			w.preview.SetSpans([]appkit.Span{{Text: err.Error()}})
 			return
 		}
@@ -391,7 +386,7 @@ func (w *pickerWindow) readPreview(session *picker.Session, req pickerPreview) {
 			w.open(action)
 			return
 		}
-		w.preview.SetSpans([]appkit.Span{{Text: req.hit.Title + "\n" + req.hit.Detail + "\n\n" + text}})
+		w.setPreview(req.hit.Title+"\n"+req.hit.Detail+"\n\n", text, req.hit.SQLBody())
 	})
 }
 

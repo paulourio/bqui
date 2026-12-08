@@ -27,7 +27,7 @@ func pickerFlow(s *ui.Shell, dir string) pickerResult {
 		s.Editor.Focus()
 		sendKey(s, "t", nsCommandKey)
 		panel = objc.Msg(s.NSApp, "keyWindow")
-		result.Opened = panel != s.Window && objc.GoString(objc.Msg(panel, "title")) == "Search Everywhere"
+		result.Opened = panel != s.Window && objc.GoString(objc.Msg(panel, "title")) == "Telescope"
 		if !result.Opened {
 			return
 		}

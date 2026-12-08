@@ -1,4 +1,4 @@
-// Package picker matches and ranks results for a single Search Everywhere panel.
+// Package picker matches and ranks results for a single Telescope panel.
 package picker
 
 import (
@@ -69,8 +69,11 @@ const (
 
 // Hit holds a result and the body-relative location of its best match.
 type Hit struct {
-	Key                        Key
-	Title, Detail, Excerpt     string
+	Key                    Key
+	Title, Detail, Excerpt string
+	// Place is where the hit lives: project and dataset, the job's
+	// project and location, or a query's workbook. Detail repeats it.
+	Place                      string
 	Line, Start, End, Column   int
 	Score                      int
 	Field                      Field

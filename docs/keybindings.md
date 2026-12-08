@@ -78,7 +78,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
-| `bqui.searchEverywhere` | View > Search Everywhere… | ⌘T |
+| `bqui.searchEverywhere` | View > Telescope… | ⌘T |
 | `bqui.reindexCatalog` | View > Re-index the Catalog | none |
 | `bqui.run` | Query > Run | ⌘↩ |
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
@@ -93,7 +93,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.helpKeyboardShortcuts` | Help > Keyboard Shortcuts | none |
 | `bqui.helpSettings` | Help > Settings Reference | none |
 
-In Search Everywhere, ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID. Switching scopes keeps the search text.
+In Telescope, ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID. Switching scopes keeps the search text.
 
 In the main window, ⌘1 to ⌘9 open the first nine queries of the workbook that holds the open query, in the order the Workbooks tree lists them, and put the focus in the editor. They work while the Explorer shows, and a filter in the Workbooks tree does not change them. A slot with no query disables its menu item and its key beeps.
 

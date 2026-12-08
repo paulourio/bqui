@@ -59,7 +59,11 @@ func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
 		title = fmt.Sprintf("Local run %d", runID)
 	}
 	makeHit := func(field Field) Hit {
-		return Hit{Key: key, RunID: runID, Title: title, Detail: "Job · " + row.Ref.Project + " · " + row.State, JobType: row.Type, Field: field}
+		place := row.Ref.Project
+		if row.Ref.Location != "" {
+			place += " · " + row.Ref.Location
+		}
+		return Hit{Key: key, RunID: runID, Title: title, Place: place, Detail: "Job · " + row.Ref.Project + " · " + row.State, JobType: row.Type, Field: field}
 	}
 	if m.names() {
 		qual := title
@@ -85,7 +89,7 @@ func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
 	}
 }
 
-// The retained runs schema predates F3. At the limit, trimming a partial
+// The retained runs schema predates Telescope. At the limit, trimming a partial
 // UTF-8 rune can leave up to three unused bytes without recording a flag.
 func possibleRunPrefix(text string) bool { return len(text) >= store.MaxRunTextBytes-(utf8.UTFMax-1) }
 
