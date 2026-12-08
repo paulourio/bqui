@@ -4,7 +4,7 @@ Press ⌘T (`bqui.searchEverywhere`) to open Telescope, a native AppKit search p
 
 ## Search and Ranking
 
-The panel opens in All. Its four scope buttons show their shortcuts above the search field. ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID.
+The panel opens in All with the last selected source checkboxes (**Catalog**, **Queries**, and **Jobs** are enabled by default; **Query Snapshot** starts unchecked). Toggling a source checkbox persists across openings, windows, and restarts in the shared UI state (`store.Layout.PickerSources`). Its four scope buttons show their shortcuts above the search field: ⌘1 searches the selected sources across all modes, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID, without overwriting the saved checkbox selection.
 
 Four modes run across the selected source checkboxes: **All**, **Find by Name** (substring, ordered abbreviation, and the Explorer search grammar `tb:`, `ds:`, `pj:`, phrases, and `-negation`), **Grep SQL**, and **Grep Metadata**. Both grep modes match literal text by default and accept regular expressions. SQL and metadata hits record body-relative line numbers, byte excerpts, and UTF-16 editor columns.
 

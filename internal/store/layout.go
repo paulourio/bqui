@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -13,6 +14,9 @@ const (
 	LayoutVersion = 2
 	// MaxLayoutWindows bounds the windows a saved layout keeps.
 	MaxLayoutWindows = 8
+	// MaxPickerSources bounds the Telescope source-override map decoded
+	// from a saved layout.
+	MaxPickerSources = 16
 	// FirstWindow is the ID of the window a version 1 layout becomes. It
 	// equals the editor tab ID of the single-window workspace.
 	FirstWindow = "main"
@@ -35,6 +39,10 @@ type Layout struct {
 	// fallback when a window has no Statement of its own; nil before the
 	// user resizes or folds it.
 	Statement *StatementPane `json:"statement,omitempty"`
+	// PickerSources records Telescope source checkboxes whose state differs
+	// from the default (for example "snapshots": true or "jobs": false);
+	// omitted when every source is at its default. Shared by every window.
+	PickerSources map[string]bool `json:"pickerSources,omitempty"`
 }
 
 // StatementPane is the statement pane's width beside the execution graph
@@ -119,6 +127,22 @@ func DecodeLayout(b []byte) (l Layout, v1 bool, err error) {
 
 	if len(l.Windows) > MaxLayoutWindows {
 		l.Windows = l.Windows[:MaxLayoutWindows]
+	}
+
+	if len(l.PickerSources) > MaxPickerSources {
+		keys := make([]string, 0, len(l.PickerSources))
+		for k := range l.PickerSources {
+			keys = append(keys, k)
+		}
+
+		slices.Sort(keys)
+
+		capped := make(map[string]bool, MaxPickerSources)
+		for _, k := range keys[:MaxPickerSources] {
+			capped[k] = l.PickerSources[k]
+		}
+
+		l.PickerSources = capped
 	}
 
 	return l, false, nil
