@@ -115,6 +115,11 @@ type OutlineOptions struct {
 	// (not after SetColumnOrder).
 	OnColumnsMoved func()
 	OnDoubleClick  func(item uint64)
+	// OnReclick runs after a plain single click on the row that was
+	// already the only selected row before the click and stayed so
+	// without toggling its disclosure state. It runs on the next turn
+	// of the main loop.
+	OnReclick func(item uint64)
 	// Menu builds the context menu for the clicked item (0 = empty area).
 	Menu func(item uint64) []MenuItem
 	// OnLink runs after a click on a body cell's span with a Link, on the
@@ -282,6 +287,9 @@ type Outline struct {
 	// commandClicked is the item OnCommandClick last took, so the rest
 	// of a ⌘-double-click on it is consumed too.
 	commandClicked uint64
+	// dragged records that mouseDown: initiated a pasteboard drag, so
+	// OnReclick is suppressed when the drag tracking loop returns.
+	dragged bool
 	// batching is set inside BatchRowHeights; heightsPending records that
 	// an InvalidateRowHeights was asked for meanwhile.
 	batching, heightsPending bool
@@ -331,11 +339,40 @@ var (
 
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
 		}}, {Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
-			if o, ok := outlineViews.Get(self); ok && o.commandClick(event) {
+			o, ok := outlineViews.Get(self)
+			if !ok {
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
+
 				return
 			}
 
+			if o.commandClick(event) {
+				return
+			}
+
+			if o.opts.OnReclick == nil {
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
+
+				return
+			}
+
+			before := o.soleSelectedItem()
+			wasExpanded := before != 0 && o.IsExpanded(before)
+			prevEvent := objc.Msg(SharedApplication(), "currentEvent")
+			o.dragged = false
+
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSOutlineView"), cmd, event)
+
+			if !o.dragged {
+				endEvent := objc.Nil
+				if cur := objc.Msg(SharedApplication(), "currentEvent"); cur != prevEvent && cur != event {
+					endEvent = cur
+				}
+
+				if item := o.reclickedItem(before, wasExpanded, event, endEvent); item != 0 {
+					o.later(func() { o.opts.OnReclick(item) })
+				}
+			}
 		}}, {Sel: "resignFirstResponder", Fn: func(self objc.ID, cmd objc.SEL) bool {
 			ok := objc.SendSuperOf[bool](self, objc.Cls("NSOutlineView"), cmd)
 			if o, found := outlineViews.Get(self); ok && found && o.opts.OnBlur != nil {
@@ -479,6 +516,66 @@ func (o *Outline) commandClick(event objc.ID) bool {
 	return true
 }
 
+// soleSelectedItem returns the selected item when exactly one row is
+// selected, else 0.
+func (o *Outline) soleSelectedItem() uint64 {
+	if objc.Send[int64](o.View, "numberOfSelectedRows") != 1 {
+		return 0
+	}
+
+	row := objc.Send[int64](o.View, "selectedRow")
+	if row < 0 {
+		return 0
+	}
+
+	return objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
+}
+
+// reclickedItem returns before when event was a plain single click on
+// the row of before, before was the sole selected item before the click
+// and remained so, its disclosure state did not toggle nor was its
+// disclosure triangle clicked, and any mouse-up event dequeued during
+// tracking (endEvent) landed on the same row; else 0.
+func (o *Outline) reclickedItem(before uint64, wasExpanded bool, event, endEvent objc.ID) uint64 {
+	const mods = ModShift | ModControl | ModOption | ModCommand
+
+	if before == 0 || objc.Send[int64](event, "clickCount") != 1 || objc.Send[uint64](event, "modifierFlags")&mods != 0 {
+		return 0
+	}
+
+	at := objc.Send[Point](o.View, "convertPoint:fromView:", objc.Send[Point](event, "locationInWindow"), objc.Nil)
+	row := objc.Send[int64](o.View, "rowAtPoint:", at)
+
+	if row < 0 || objc.Uint64(objc.Msg(o.View, "itemAtRow:", row)) != before || o.soleSelectedItem() != before {
+		return 0
+	}
+
+	if o.IsExpanded(before) != wasExpanded {
+		return 0
+	}
+
+	if cell := objc.Send[Rect](o.View, "frameOfOutlineCellAtRow:", row); pointInRect(at, cell) {
+		return 0
+	}
+
+	if endEvent != objc.Nil &&
+		objc.Send[uint64](endEvent, "type") == eventLeftMouseUp &&
+		objc.Msg(endEvent, "window") == objc.Msg(o.View, "window") {
+		upAt := objc.Send[Point](o.View, "convertPoint:fromView:", objc.Send[Point](endEvent, "locationInWindow"), objc.Nil)
+		if objc.Send[int64](o.View, "rowAtPoint:", upAt) != row {
+			return 0
+		}
+	}
+
+	return before
+}
+
+func pointInRect(p Point, r Rect) bool {
+	return r.Size.Width > 0 && r.Size.Height > 0 &&
+		p.X >= r.Origin.X && p.X < r.Origin.X+r.Size.Width &&
+		p.Y >= r.Origin.Y && p.Y < r.Origin.Y+r.Size.Height
+}
+
 // outlinePasteboardWriter is outlineView:pasteboardWriterForItem:: the
 // item's DragText as an NSString, or nil (not draggable).
 func outlinePasteboardWriter(self objc.ID, _ objc.SEL, _, item objc.ID) objc.ID {
@@ -493,6 +590,8 @@ func outlinePasteboardWriter(self objc.ID, _ objc.SEL, _, item objc.ID) objc.ID 
 	if text == "" {
 		return objc.Nil
 	}
+
+	o.dragged = true
 
 	return objc.String(text) // autoreleased; NSString is an NSPasteboardWriting
 }
@@ -756,6 +855,7 @@ func (o *Outline) Reload(item uint64) {
 	checkReentrancy("outline reload")
 
 	if item == 0 {
+		clear(o.drawn)
 		objc.Msg(o.View, "reloadData")
 
 		return
@@ -783,6 +883,168 @@ func (o *Outline) selectionChanged() {
 	}
 }
 
+// isHiddenOrDetached reports whether the outline is hidden or has no window.
+func (o *Outline) isHiddenOrDetached() bool {
+	return o == nil || o.View == objc.Nil ||
+		objc.Send[bool](o.View, "isHiddenOrHasHiddenAncestor") ||
+		objc.Msg(o.View, "window") == objc.Nil
+}
+
+// materializedRows returns the row indices currently backed by a live row
+// view: rows inside visibleRect ∪ preparedContentRect plus any off-screen
+// rows AppKit kept alive (body cells, firstResponder, or selected rows).
+func (o *Outline) materializedRows() []int64 {
+	r := unionRect(objc.Send[Rect](o.View, "visibleRect"), objc.Send[Rect](o.View, "preparedContentRect"))
+	rows := objc.Send[nsRange](o.View, "rowsInRect:", r)
+
+	n := o.Rows()
+	first := min(int64(rows.Location), n)           //nolint:gosec // bounded by the row count
+	end := min(int64(rows.Location+rows.Length), n) //nolint:gosec // bounded by the row count
+
+	var out []int64
+
+	for row := first; row < end; row++ {
+		if objc.Msg(o.View, "rowViewAtRow:makeIfNecessary:", row, false) != objc.Nil {
+			out = append(out, row)
+		}
+	}
+
+	addPinned := func(row int64) {
+		if row < 0 || row >= n || (row >= first && row < end) || slices.Contains(out, row) {
+			return
+		}
+
+		if objc.Msg(o.View, "rowViewAtRow:makeIfNecessary:", row, false) != objc.Nil {
+			out = append(out, row)
+		}
+	}
+
+	for cell := range o.bodies {
+		addPinned(objc.Send[int64](o.View, "rowForView:", cell))
+	}
+
+	if win := objc.Msg(o.View, "window"); win != objc.Nil {
+		if fr := objc.Msg(win, "firstResponder"); fr != objc.Nil && fr != win {
+			addPinned(objc.Send[int64](o.View, "rowForView:", fr))
+		}
+	}
+
+	forEachIndex(objc.Msg(o.View, "selectedRowIndexes"), n, addPinned)
+
+	return out
+}
+
+// forEachIndex calls fn for each index in an NSIndexSet below limit.
+func forEachIndex(set objc.ID, limit int64, fn func(int64)) {
+	if set == objc.Nil || limit <= 0 || objc.Send[uint64](set, "count") == 0 {
+		return
+	}
+
+	maxIdx := uint64(limit)
+
+	for idx := objc.Send[uint64](set, "firstIndex"); idx < maxIdx; {
+		fn(int64(idx)) //nolint:gosec // idx < maxIdx == uint64(limit)
+
+		next := objc.Send[uint64](set, "indexGreaterThanIndex:", idx)
+		if next <= idx {
+			break
+		}
+
+		idx = next
+	}
+}
+
+// VisibleItems returns the item handles of rows currently backed by a live
+// row view (visible, prepared, or pinned off-screen by AppKit).
+func (o *Outline) VisibleItems() []uint64 {
+	if o.isHiddenOrDetached() {
+		return nil
+	}
+
+	var items []uint64
+
+	for _, row := range o.materializedRows() {
+		if item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", row)); item != 0 {
+			items = append(items, item)
+		}
+	}
+
+	return items
+}
+
+func (o *Outline) hasCellView(item uint64, column string) bool {
+	if o.isHiddenOrDetached() || item == 0 {
+		return false
+	}
+
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String(column))
+
+	if row < 0 || col < 0 {
+		return false
+	}
+
+	return objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, false) != objc.Nil
+}
+
+// RestyleBodies updates live body cells in column in place using spans(item),
+// falling back to reloading rows whose text changed and invalidating row
+// heights only when a row reloaded. Hidden or detached outlines reload in full.
+func (o *Outline) RestyleBodies(column string, spans func(item uint64) ([]Span, bool)) {
+	if o == nil || o.View == objc.Nil {
+		return
+	}
+
+	if o.isHiddenOrDetached() {
+		o.Reload(0)
+
+		return
+	}
+
+	reloaded := false
+
+	for _, item := range o.VisibleItems() {
+		sp, ok := spans(item)
+		if !ok || !o.hasCellView(item, column) {
+			continue
+		}
+
+		if o.RestyleBody(item, column, sp) {
+			continue
+		}
+
+		o.RedrawItem(item)
+		reloaded = true
+	}
+
+	if reloaded {
+		o.InvalidateRowHeights()
+	}
+}
+
+// RedrawItems reloads live rows matching match(item) and invalidates row
+// heights so off-screen rows remeasure on demand. Hidden or detached outlines
+// reload in full.
+func (o *Outline) RedrawItems(match func(item uint64) bool) {
+	if o == nil || o.View == objc.Nil {
+		return
+	}
+
+	if o.isHiddenOrDetached() {
+		o.Reload(0)
+
+		return
+	}
+
+	for _, item := range o.VisibleItems() {
+		if match(item) {
+			o.RedrawItem(item)
+		}
+	}
+
+	o.InvalidateRowHeights()
+}
+
 // RedrawVisible refreshes the rows on screen and those AppKit prepared
 // around them (their content changed, not their number); the others are
 // asked for as they scroll in. Its cost follows the view, not the rows.
@@ -807,28 +1069,29 @@ func (o *Outline) RedrawVisible() {
 
 	checkReentrancy("outline redraw")
 
-	if objc.Send[bool](o.View, "isHiddenOrHasHiddenAncestor") || objc.Msg(o.View, "window") == objc.Nil {
+	if o.isHiddenOrDetached() {
 		objc.Msg(o.View, "reloadData")
 
 		return
 	}
 
-	r := unionRect(objc.Send[Rect](o.View, "visibleRect"), objc.Send[Rect](o.View, "preparedContentRect"))
-	rows := objc.Send[nsRange](o.View, "rowsInRect:", r)
-
 	if objc.Send[bool](o.View, "usesAutomaticRowHeights") {
-		o.redrawChanged(rows)
+		o.redrawChanged(o.materializedRows())
 
 		return
 	}
 
 	cols := objc.Send[uint64](objc.Msg(o.View, "tableColumns"), "count")
-	if rows.Length == 0 || cols == 0 {
+	liveRows := o.materializedRows()
+	if len(liveRows) == 0 || cols == 0 {
 		return
 	}
 
 	objc.WithPool(func() {
-		rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
+		rowSet := objc.Msg(objc.Cls("NSMutableIndexSet"), "indexSet")
+		for _, row := range liveRows {
+			objc.Msg(rowSet, "addIndex:", uint64(row)) //nolint:gosec // materializedRows filters row >= 0
+		}
 		colSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: cols})
 		objc.Msg(o.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
 	})
@@ -1043,7 +1306,9 @@ func (o *Outline) viewFor(ov, col objc.ID, item uint64) objc.ID {
 	}
 
 	c := cs.CellText(item, colID)
-	o.noteDrawn(item, colID, textCellContent(c))
+	if !c.Body {
+		o.noteDrawn(item, colID, textCellContent(c))
+	}
 
 	if c.Body && o.opts.AutomaticRowHeights {
 		return o.showBody(ov, col, c)
@@ -1067,8 +1332,7 @@ func (o *Outline) SetDataFamily(family string) {
 // dataFonts is the data family's cell fonts at the mono cell size.
 func dataFonts(family string) *fontSet { return fontsAt(family, UISize(monoFontSize)) }
 
-func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
-	auto := o.opts.AutomaticRowHeights
+func outlineCellViewID(c OutlineCell, auto bool) string {
 	hasIcon := c.Symbol != "" && !c.Group
 
 	id := outlineCellPlainID
@@ -1087,19 +1351,31 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 		id += "Auto"
 	}
 
-	id += uiCellTag() // cells built at another interface size keep its font
+	return id + uiCellTag() // cells built at another interface size keep its font
+}
+
+func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
+	auto := o.opts.AutomaticRowHeights
+	hasIcon := c.Symbol != "" && !c.Group
+	id := outlineCellViewID(c, auto)
 
 	cell := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
 	if cell == objc.Nil {
 		cell = newOutlineCellWithBreak(id, hasIcon, c.Wrap, c.CharWrap, auto)
 	}
 
+	applyOutlineCell(cell, c)
+
+	return cell
+}
+
+func applyOutlineCell(cell objc.ID, c OutlineCell) {
 	tf := objc.Msg(cell, "textField")
 	SetString(tf, c.Title)
 	setSecondary(tf, c.Secondary)
 	setItalic(tf, c.Italic) // cells are reused: upright again when not
 
-	if hasIcon {
+	if c.Symbol != "" && !c.Group {
 		if img := objc.Msg(cell, "imageView"); img != objc.Nil {
 			objc.Msg(img, "setImage:", SymbolImage(c.Symbol, ""))
 			objc.Msg(img, "setHidden:", false)
@@ -1107,8 +1383,6 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 	}
 
 	objc.Msg(cell, "setToolTip:", stringOrNil(c.ToolTip))
-
-	return cell
 }
 
 // newOutlineCell builds an outline cell, omitting the leading icon view and its
@@ -1181,7 +1455,7 @@ func newOutlineCellWithBreak(id string, hasIcon, wrap, charWrap, auto bool) objc
 	return objc.Msg(cell, "autorelease")
 }
 
-func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
+func textCellViewID(c CellText, auto bool) string {
 	id := textCellID
 	if c.Wrap {
 		id += "Wrap"
@@ -1194,6 +1468,12 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 		id += "Auto"
 	}
 
+	return id
+}
+
+func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
+	id := textCellViewID(c, auto)
+
 	var cell objc.ID
 	if len(c.Buttons) > 0 {
 		cell = newTextCellView("", c.Wrap, c.CharWrap, auto, c.Buttons)
@@ -1204,6 +1484,12 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 		}
 	}
 
+	applyTextCell(cell, c, cellFont(c, dataFamily))
+
+	return cell
+}
+
+func applyTextCell(cell objc.ID, c CellText, font objc.ID) {
 	tf := objc.Msg(cell, "textField")
 	if len(c.Spans) == 0 {
 		SetString(tf, c.Text)
@@ -1215,7 +1501,6 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 		objc.Msg(tf, "setTextColor:", c.Color)
 	}
 
-	font := cellFont(c, dataFamily)
 	objc.MsgIDs(tf, "setFont:", font)
 
 	align := TextAlignmentLeft
@@ -1233,8 +1518,6 @@ func textCell(ov objc.ID, c CellText, auto bool, dataFamily string) objc.ID {
 		addSpanBackgrounds(text, c.Spans)
 		setAttributedCellText(tf, text, align)
 	}
-
-	return cell
 }
 
 // cellFont is the font an outline text cell draws c in: the data family
